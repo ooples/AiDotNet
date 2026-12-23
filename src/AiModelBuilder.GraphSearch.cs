@@ -75,6 +75,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         int notices = _trainingNotices.Count;
         int trial = 0;
         string? firstError = null;
+        bool hasScore = false;
         T Objective(Dictionary<string, object> values)
         {
             int number = trial++;
@@ -89,9 +90,18 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 RunGraphEpochs(training, epochs, bridge: null, record: null);
                 T loss = training.ValidationLoss();
                 double value = numOps.ToDouble(loss);
-                if (double.IsNaN(value) || double.IsInfinity(value))
-                    throw new InvalidOperationException($"The validation loss is {value}.");
                 record.LogTrial(number, values, loss);
+                // A trial that diverged is the worst one, not one without a score.
+                if (double.IsNaN(value) || double.IsInfinity(value))
+                {
+                    firstError ??= $"The validation loss is {value}.";
+                    loss = numOps.MaxValue;
+                }
+                else
+                {
+                    hasScore = true;
+                }
+
                 return maximizes ? numOps.Negate(loss) : loss;
             }
             catch (Exception ex)
@@ -105,6 +115,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         try
         {
             result = search.Optimize(Objective, space, _hyperparameterTrials);
+            if (!hasScore) throw new InvalidOperationException("No trial has a finite validation loss.");
+            // The caller gets validation losses, whichever direction the search looks in.
+            if (maximizes) result = WithNegatedScores(result);
         }
         catch (Exception ex)
         {
@@ -124,6 +137,32 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         Restart();
         record.LogBest(result.BestTrial?.TrialNumber ?? 0, best.Where(value => properties.ContainsKey(value.Key)).ToDictionary(value => value.Key, value => value.Value));
         return result;
+    }
+
+    /// <summary>
+    /// Copies a result with every score negated. The search optimizer keeps its own trials as it ranked them.
+    /// </summary>
+    private static HyperparameterOptimizationResult<T> WithNegatedScores(HyperparameterOptimizationResult<T> result)
+    {
+        var ops = MathHelper.GetNumericOperations<T>();
+        var trials = result.AllTrials.ToDictionary(trial => trial, trial => trial.WithScores(ops.Negate));
+        var best = result.BestTrial is null ? null
+            : trials.TryGetValue(result.BestTrial, out var copy) ? copy : result.BestTrial.WithScores(ops.Negate);
+        return new HyperparameterOptimizationResult<T>
+        {
+            BestTrial = best,
+            AllTrials = result.AllTrials.Select(trial => trials[trial]).ToList(),
+            BestParameters = result.BestParameters,
+            BestObjectiveValue = best is null ? result.BestObjectiveValue : best.ObjectiveValue,
+            SearchSpace = result.SearchSpace,
+            TotalTrials = result.TotalTrials,
+            CompletedTrials = result.CompletedTrials,
+            PrunedTrials = result.PrunedTrials,
+            FailedTrials = result.FailedTrials,
+            TotalTime = result.TotalTime,
+            StartTime = result.StartTime,
+            EndTime = result.EndTime,
+        };
     }
 
     // The option a name of the search space sets. A name that sets nothing would make all trials of it equal.
