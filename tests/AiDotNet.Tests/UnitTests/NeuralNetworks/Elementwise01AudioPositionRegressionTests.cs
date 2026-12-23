@@ -70,18 +70,28 @@ public partial class Elementwise01NumericalRegressionTests
         }
     }
 
+    private static double ReferenceAlibiSlope(int numHeads, int head)
+    {
+        int closest = 1;
+        while (closest * 2 <= numHeads)
+            closest *= 2;
+        return head < closest
+            ? Math.Pow(2.0, -8.0 * (head + 1) / closest)
+            : Math.Pow(2.0, -4.0 * (2 * (head - closest) + 1) / closest);
+    }
+
     [Fact]
     public void ALiBiSlopes_AreExactPowersOfTwo()
     {
         using var single = new ALiBiPositionalBiasLayer<float>(numHeads: 12, maxSequenceLength: 4);
         var slopes = single.GetSlopes();
         for (int h = 0; h < 12; h++)
-            Assert.Equal((float)Math.Pow(2.0, -8.0 / 12 * (h + 1)), slopes[h]);
+            Assert.Equal((float)ReferenceAlibiSlope(12, h), slopes[h]);
 
         using var half = new ALiBiPositionalBiasLayer<Half>(numHeads: 3, maxSequenceLength: 4);
         var halfSlopes = half.GetSlopes();
         for (int h = 0; h < 3; h++)
-            Assert.Equal((Half)Math.Pow(2.0, -8.0 / 3 * (h + 1)), halfSlopes[h]);
+            Assert.Equal((Half)ReferenceAlibiSlope(3, h), halfSlopes[h]);
     }
 
     [Fact]

@@ -33,7 +33,7 @@ public class OptimizerVectorUpdateStateSafetyTests
     }
 
     [Fact]
-    public void UpdateParameters_LengthMismatchDoesNotMutateStateOrInputs()
+    public void JoinedStep_LengthMismatchDoesNotMutateStateOrInputs()
     {
         foreach ((string name, OptimizerFactory create) in Factories())
         {
@@ -42,12 +42,19 @@ public class OptimizerVectorUpdateStateSafetyTests
             var shortGradient = new Vector<double>(new[] { 0.25, -0.5 });
 
             ArgumentException error = Assert.Throws<ArgumentException>(
-                () => optimizer.UpdateParameters(parameters, shortGradient));
+                () => optimizer.StepJoined(parameters, shortGradient));
             Assert.Equal("gradient", error.ParamName);
 
             var gradient = new Vector<double>(new[] { 0.25, -0.5, 0.75 });
-            Vector<double> actual = optimizer.UpdateParameters(parameters, gradient);
-            Vector<double> expected = create().UpdateParameters(
+            if (NeedsMoreThanAGradient(name))
+            {
+                Assert.Throws<NotSupportedException>(() => optimizer.StepJoined(parameters, gradient));
+                Assert.Equal(new[] { 1.0, -2.0, 3.0 }, parameters.ToArray());
+                continue;
+            }
+
+            Vector<double> actual = optimizer.StepJoined(parameters, gradient);
+            Vector<double> expected = create().StepJoined(
                 new Vector<double>(new[] { 1.0, -2.0, 3.0 }),
                 new Vector<double>(new[] { 0.25, -0.5, 0.75 }));
 
@@ -65,19 +72,20 @@ public class OptimizerVectorUpdateStateSafetyTests
     }
 
     [Fact]
-    public void UpdateParameters_ParameterLengthChangeResetsVectorState()
+    public void JoinedStep_ParameterLengthChangeResetsVectorState()
     {
         foreach ((string name, OptimizerFactory create) in Factories())
         {
+            if (NeedsMoreThanAGradient(name)) continue;
             var optimizer = create();
-            optimizer.UpdateParameters(
+            optimizer.StepJoined(
                 new Vector<double>(new[] { 1.0, -2.0, 3.0 }),
                 new Vector<double>(new[] { 0.25, -0.5, 0.75 }));
 
             var parameters = new Vector<double>(new[] { 0.5, -0.25 });
             var gradient = new Vector<double>(new[] { 0.1, -0.2 });
-            Vector<double> actual = optimizer.UpdateParameters(parameters, gradient);
-            Vector<double> expected = create().UpdateParameters(
+            Vector<double> actual = optimizer.StepJoined(parameters, gradient);
+            Vector<double> expected = create().StepJoined(
                 new Vector<double>(new[] { 0.5, -0.25 }),
                 new Vector<double>(new[] { 0.1, -0.2 }));
 
@@ -90,6 +98,12 @@ public class OptimizerVectorUpdateStateSafetyTests
             }
         }
     }
+
+    /// <summary>
+    /// Newton's method needs the curvature of the loss and Levenberg-Marquardt the Jacobian of the residuals. Handed only a
+    /// gradient they refuse; they train through Optimize, which has the data.
+    /// </summary>
+    private static bool NeedsMoreThanAGradient(string name) => name is "NewtonMethod" or "LevenbergMarquardt";
 
     private static (string Name, OptimizerFactory Create)[] Factories() =>
     [

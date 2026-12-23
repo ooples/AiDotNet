@@ -76,4 +76,10 @@ internal interface IChannelPrunableLayer<T>
 
     /// <summary>Keeps only the input channels <paramref name="keep"/> lists (ascending).</summary>
     void SlimInputChannels(int[] keep);
+
+    /// <summary>
+    /// Takes back every removed channel, input channels included, with the weights of <paramref name="original"/>: a copy
+    /// of this layer made before it was pruned.
+    /// </summary>
+    void RestoreChannels(IChannelPrunableLayer<T> original);
 }

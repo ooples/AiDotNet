@@ -427,8 +427,22 @@ public abstract class DiffusionModelTestBase<TNum> : IAsyncLifetime
                 var noiseVec = new Vector<TNum>(x0.Length);
                 for (int i = 0; i < noiseVec.Length; i++)
                     noiseVec[i] = _numOps.FromDouble(probeRng.NextDouble() * 2.0 - 1.0);
-                var noisy = new Tensor<TNum>(x0._shape, model.Scheduler.AddNoise(x0.ToVector(), noiseVec, t));
-                acc += ComputeMSE(model.PredictNoise(noisy, t), new Tensor<TNum>(x0._shape, noiseVec));
+                var noiseTensor = new Tensor<TNum>(x0._shape, noiseVec);
+                if (model is AiDotNet.Diffusion.DiffusionModelBase<TNum> diffusionBase
+                    && (model.Scheduler is AiDotNet.Diffusion.Schedulers.IContinuousModelTimesteps
+                        || model.Scheduler is AiDotNet.Interfaces.INoiseSchedulerTrainingTarget<TNum>
+                        || model.Scheduler.Config.PredictionType != AiDotNet.Enums.DiffusionPredictionType.Epsilon))
+                {
+                    // EDM-preconditioned, flow-matching, v-prediction, and sample-prediction schedulers train against
+                    // their own transformed input/target (e.g. EDM's (x0 - c_skip * x_t) / c_out, which is
+                    // anti-correlated with raw +noise), so evaluate the model's actual denoising loss at t.
+                    acc += _numOps.ToDouble(diffusionBase.ComputeLoss(x0, noiseTensor, new[] { t }));
+                }
+                else
+                {
+                    var noisy = new Tensor<TNum>(x0._shape, model.Scheduler.AddNoise(x0.ToVector(), noiseVec, t));
+                    acc += ComputeMSE(model.PredictNoise(noisy, t), noiseTensor);
+                }
             }
             return acc / ts.Length;
         }

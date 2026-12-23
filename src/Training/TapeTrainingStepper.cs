@@ -233,7 +233,8 @@ internal sealed class TapeTrainingStepper<T>
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> optimizer,
         Action<IReadOnlyDictionary<Tensor<T>, Tensor<T>>>? onGradients,
         double modelGradientClip,
-        out T loss)
+        out T loss,
+        string? graphBreakReason = null)
     {
         loss = NumOps.Zero;
         if (!AiDotNet.Tensors.Engines.Optimization.TensorCodecOptions.Current.EnableCompilation)
@@ -256,11 +257,14 @@ internal sealed class TapeTrainingStepper<T>
             return false;
 
         var placeholder = new Tensor<T>(new[] { 1 });
-        var request = new FusedTrainingStepRequest<T>
+        FusedTrainingStepRequest<T> Request(string? breakReason) => new()
         {
             Layers = Array.Empty<ITrainableLayer<T>>(),
             Input = placeholder,
             Target = placeholder,
+            GraphBreakReason = breakReason,
+            ClosureGraphBreakPolicy = breakReason is null
+                ? ClosureGraphBreakPolicy.Disallow : ClosureGraphBreakPolicy.UseConfiguredOptimizer,
             // The eager fallback and any verification evaluate the same closure.
             Forward = _ => objective(),
             ComputeLoss = (value, _) => value,
@@ -272,6 +276,8 @@ internal sealed class TapeTrainingStepper<T>
             ClosureObjective = objective,
         };
 
+        var request = Request(null);
+        if (graphBreakReason is not null && LaneFor(request).Session.IsCommitted) request = Request(graphBreakReason);
         if (!TryFusedStep(request, out loss))
         {
             EagerStepCount++;
@@ -423,6 +429,9 @@ internal sealed class TapeTrainingStepper<T>
     /// The objective step with the parameters read AFTER the objective has run, for models whose lazy layers allocate
     /// their weights on the first forward.
     /// </summary>
+    /// <param name="graphBreakReason">Why this one step should not add a compiled plan, or null. Once a plan holds the
+    /// optimizer's state, such a step takes its gradients from the eager tape and that same optimizer applies them; a
+    /// tensor the objective did not reach is left alone, with its moments and its decay.</param>
     public static T EagerObjectiveStep(
         Func<IReadOnlyList<Tensor<T>>> parameters,
         Func<Tensor<T>> objective,
@@ -430,7 +439,8 @@ internal sealed class TapeTrainingStepper<T>
         Action<IReadOnlyDictionary<Tensor<T>, Tensor<T>>>? onGradients = null,
         double modelGradientClip = 0.0,
         Action? beforeUpdate = null,
-        bool applyOptimizerRegularization = true)
+        bool applyOptimizerRegularization = true,
+        string? graphBreakReason = null)
     {
         Guard.NotNull(parameters);
         var owner = ResolveOwner(null, parameters, objective, onGradients, beforeUpdate)
@@ -443,7 +453,8 @@ internal sealed class TapeTrainingStepper<T>
             onGradients,
             modelGradientClip,
             beforeUpdate,
-            applyOptimizerRegularization);
+            applyOptimizerRegularization,
+            graphBreakReason);
     }
 
     private static T EagerObjectiveStepCore(
@@ -454,7 +465,8 @@ internal sealed class TapeTrainingStepper<T>
         Action<IReadOnlyDictionary<Tensor<T>, Tensor<T>>>? onGradients,
         double modelGradientClip,
         Action? beforeUpdate,
-        bool applyOptimizerRegularization)
+        bool applyOptimizerRegularization,
+        string? graphBreakReason = null)
     {
         Guard.NotNull(parameters);
         Guard.NotNull(objective);
@@ -467,7 +479,7 @@ internal sealed class TapeTrainingStepper<T>
         if (beforeUpdate is null
             && (applyOptimizerRegularization || FusedTrainingSession<T>.OptimizerRegularizationOf(optimizer) is null)
             && ForOwner(optimizer).TryClosureObjectiveStep(parameters, objective, optimizer, onGradients,
-                modelGradientClip, out T compiledLoss))
+                modelGradientClip, out T compiledLoss, graphBreakReason))
             return compiledLoss;
 
         var placeholder = new Tensor<T>(new[] { 1 });
@@ -525,7 +537,10 @@ internal sealed class TapeTrainingStepper<T>
                 var engine = AiDotNetEngine.Current;
                 using var noGrad = new NoGradScope<T>();
                 foreach (var parameter in context.Parameters)
-                    engine.TensorSubtractInPlace(parameter, engine.TensorMultiplyScalar(context.Gradients[parameter], learningRate));
+                {
+                    if (context.Gradients.TryGetValue(parameter, out var gradient))
+                        engine.TensorSubtractInPlace(parameter, engine.TensorMultiplyScalar(gradient, learningRate));
+                }
                 RetainedOutputCapture<T>.MarkUpdateAccepted();
             },
             placeholder,
@@ -666,7 +681,7 @@ internal sealed class TapeTrainingStepper<T>
 
             var placeholder = new Tensor<T>(new[] { 1 });
             OptimizerUpdate(optimizer)(new TapeStepContext<T>(
-                reached, accumulated, meanLoss, placeholder, placeholder,
+                StepParameters(parameters), accumulated, meanLoss, placeholder, placeholder,
                 (_, _) => MeanObjective(), (value, _) => value, parameterBuffer: null));
             if (ownerNet is not null && mpCtx is not null)
             {
@@ -679,6 +694,21 @@ internal sealed class TapeTrainingStepper<T>
         {
             NeuralNetworks.NeuralNetworkBase<T>.RestoreMixedPrecisionMasterWeights(mpSnapshots, mpTargets, ref mpRestored);
         }
+    }
+
+    /// <summary>
+    /// The parameters a step hands to its optimizer: every parameter being trained, also one without a gradient this
+    /// step. The optimizer decides what a missing gradient means (torch.optim leaves the parameter alone, ScaledAdam
+    /// takes it as zero), and it saves its state by position in this list, which must not depend on which parameters
+    /// one batch reached.
+    /// </summary>
+    internal static IReadOnlyList<Tensor<T>> StepParameters(IReadOnlyList<Tensor<T>> parameters)
+    {
+        var seen = new HashSet<Tensor<T>>(TensorReferenceComparer<Tensor<T>>.Instance);
+        var unique = new List<Tensor<T>>(parameters.Count);
+        foreach (var parameter in parameters)
+            if (parameter is not null && seen.Add(parameter)) unique.Add(parameter);
+        return unique.Count == parameters.Count ? parameters : unique;
     }
 
     /// <summary>
@@ -857,7 +887,7 @@ internal sealed class TapeTrainingStepper<T>
         using var updateOutcome = RetainedOutputCapture<T>.BeginEagerUpdate();
 
         update(new TapeStepContext<T>(
-            reached, gradients, lossValue, input, target, recomputeForward, recomputeLoss, parameterBuffer: null));
+            StepParameters(parameters), gradients, lossValue, input, target, recomputeForward, recomputeLoss, parameterBuffer: null));
         if (updateOutcome?.Accepted == true)
             RetainedOutputCapture<T>.PublishEager(tape);
 
@@ -1463,7 +1493,7 @@ internal sealed class TapeTrainingStepper<T>
                 hooks.BeforeUpdate?.Invoke();
 
                 update(new TapeStepContext<T>(
-                    termReached, termGradients, totalLoss, input, target, recomputeForward, recomputeLoss, parameterBuffer: null));
+                    StepParameters(termParameters), termGradients, totalLoss, input, target, recomputeForward, recomputeLoss, parameterBuffer: null));
                 mpNet.InvalidateLayerWeightCaches();
                 return totalLoss;
             }
@@ -1502,7 +1532,7 @@ internal sealed class TapeTrainingStepper<T>
             using var updateOutcome = RetainedOutputCapture<T>.BeginEagerUpdate();
 
             update(new TapeStepContext<T>(
-                reached, gradients, lossValue, input, target, recomputeForward, recomputeLoss, parameterBuffer: null));
+                StepParameters(parameters), gradients, lossValue, input, target, recomputeForward, recomputeLoss, parameterBuffer: null));
             mpNet.InvalidateLayerWeightCaches();
             if (updateOutcome?.Accepted == true)
                 RetainedOutputCapture<T>.PublishEager(tape);

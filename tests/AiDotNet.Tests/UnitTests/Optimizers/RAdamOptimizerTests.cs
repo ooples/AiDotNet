@@ -134,9 +134,9 @@ public class RAdamOptimizerTests
         var small = CreateOptimizer();
         var large = CreateOptimizer();
 
-        var afterSmall = small.UpdateParameters(
+        var afterSmall = small.StepJoined(
             new Vector<double>(new[] { 0.0 }), new Vector<double>(new[] { 1.0 }));
-        var afterLarge = large.UpdateParameters(
+        var afterLarge = large.StepJoined(
             new Vector<double>(new[] { 0.0 }), new Vector<double>(new[] { 1000.0 }));
 
         // Step 1: m = 0.1*g, mHat = m/(1-0.9) = g, so the update is exactly lr*g.
@@ -163,8 +163,8 @@ public class RAdamOptimizerTests
         double lastSmallStep = 0.0, lastLargeStep = 0.0;
         for (int t = 1; t <= 5; t++)
         {
-            var nextSmall = small.UpdateParameters(pSmall, gSmall);
-            var nextLarge = large.UpdateParameters(pLarge, gLarge);
+            var nextSmall = small.StepJoined(pSmall, gSmall);
+            var nextLarge = large.StepJoined(pLarge, gLarge);
             lastSmallStep = nextSmall[0] - pSmall[0];
             lastLargeStep = nextLarge[0] - pLarge[0];
             pSmall = nextSmall;
@@ -193,7 +193,7 @@ public class RAdamOptimizerTests
 
         for (int t = 1; t <= steps; t++)
         {
-            parameters = optimizer.UpdateParameters(parameters, gradient);
+            parameters = optimizer.StepJoined(parameters, gradient);
         }
 
         Assert.Equal(ReferenceRAdam(0.5, 0.1, steps), parameters[0], 10);
@@ -245,15 +245,15 @@ public class RAdamOptimizerTests
 
         for (int t = 1; t <= 6; t++)
         {
-            parameters = original.UpdateParameters(parameters, gradient);
+            parameters = original.StepJoined(parameters, gradient);
         }
 
         var restored = CreateOptimizer();
         restored.Deserialize(original.Serialize());
 
         // Step 7 lands on the rectified branch for both only if the restored optimizer resumed at t = 6.
-        var fromOriginal = original.UpdateParameters(parameters, gradient);
-        var fromRestored = restored.UpdateParameters(parameters, gradient);
+        var fromOriginal = original.StepJoined(parameters, gradient);
+        var fromRestored = restored.StepJoined(parameters, gradient);
 
         Assert.Equal(fromOriginal[0], fromRestored[0], 12);
         Assert.Equal(ReferenceRAdam(1.0, 0.3, 7), fromOriginal[0], 10);

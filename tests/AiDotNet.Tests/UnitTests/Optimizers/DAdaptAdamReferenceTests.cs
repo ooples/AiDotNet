@@ -58,7 +58,7 @@ public class DAdaptAdamReferenceTests
         var trajectory = c.GetProperty("trajectory").EnumerateArray().ToArray();
         for (int step = 0; step < gradients.Length; step++)
         {
-            parameters = optimizer.UpdateParameters(parameters, new Vector<double>(gradients[step]));
+            parameters = optimizer.StepJoined(parameters, new Vector<double>(gradients[step]));
             var expected = Values(trajectory[step].GetProperty("params"));
             double d = trajectory[step].GetProperty("d").GetDouble();
             Assert.Equal(d, optimizer.Distance, 12);

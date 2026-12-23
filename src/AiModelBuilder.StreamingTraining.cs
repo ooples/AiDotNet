@@ -65,7 +65,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         var layers = neuralNet.CollectStochasticLayers();
         int worldSize = distBackend is null ? 1 : Math.Max(1, distBackend.WorldSize);
         int rank = worldSize > 1 ? distBackend!.Rank : 0;
-        bool needsSeed = layers.Any(layer => layer.RandomSeed is null);
+        bool needsSeed = layers.Any(layer => layer.RandomSeed is null || neuralNet.LayerSeedIsUnchosen(layer));
         int baseSeed = 0;
         if (worldSize > 1)
         {
@@ -87,15 +87,15 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         }
 
         foreach (var layer in layers) layer.StochasticStream = rank;
-        if (needsSeed) ApplyStochasticBaseSeed(layers, baseSeed);
+        if (needsSeed) ApplyStochasticBaseSeed(neuralNet, layers, baseSeed);
     }
 
-    private void ApplyStochasticBaseSeed(IReadOnlyList<NeuralNetworks.Layers.LayerBase<T>> layers, int baseSeed)
+    private void ApplyStochasticBaseSeed(NeuralNetworks.NeuralNetworkBase<T> neuralNet, IReadOnlyList<NeuralNetworks.Layers.LayerBase<T>> layers, int baseSeed)
     {
         _stochasticBaseSeed = baseSeed;
         for (int i = 0; i < layers.Count; i++)
         {
-            layers[i].StochasticFallbackSeed = layers[i].RandomSeed is null
+            layers[i].StochasticFallbackSeed = layers[i].RandomSeed is null || neuralNet.LayerSeedIsUnchosen(layers[i])
                 ? unchecked(baseSeed * 31 + (i + 1) * (int)0x9E3779B1u)
                 : null;
         }
@@ -189,13 +189,13 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         if (_model is not NeuralNetworks.NeuralNetworkBase<T> neuralNet) return;
         var layers = neuralNet.CollectStochasticLayers();
         foreach (var layer in layers) layer.StochasticStream = rank;
-        if (_stochasticBaseSeed is int configuredBaseSeed) ApplyStochasticBaseSeed(layers, configuredBaseSeed);
+        if (_stochasticBaseSeed is int configuredBaseSeed) ApplyStochasticBaseSeed(neuralNet, layers, configuredBaseSeed);
         if (string.IsNullOrEmpty(state)) return;
         int bar = state.IndexOf('|');
         string seedText = bar < 0 ? state : state.Substring(0, bar);
         string countersText = bar < 0 ? string.Empty : state.Substring(bar + 1);
         if (seedText.Length > 0)
-            ApplyStochasticBaseSeed(layers, int.Parse(seedText, CultureInfo.InvariantCulture));
+            ApplyStochasticBaseSeed(neuralNet, layers, int.Parse(seedText, CultureInfo.InvariantCulture));
         if (seedText.Length == 0 && countersText.Length == 0)
         {
             // A checkpoint written before draw counters were recorded: resume, with the masks restarting their sequence.
@@ -292,7 +292,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
         if (_optimizer is IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> gbo)
         {
-            neuralNet.SetBaseTrainOptimizer(gbo);
+            InstallTrainingOptimizer(neuralNet, gbo);
         }
 
         if (distBackend is null || distBackend.WorldSize <= 1)
@@ -817,7 +817,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(rank0Error).Throw();
             }
 
-            throw new IOException("Rank 0 failed while writing a distributed checkpoint.");
+            throw new IOException("Rank 0 failed while writing or reading a distributed checkpoint.");
         }
     }
 
@@ -833,6 +833,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         DistributedTraining.DistributedTapeCoordinator<T>? distCoordinator)
     {
         _resumedStreamingQatState = null;
+        _resumedCheckpointId = null;
         if (_checkpointManager is not { } checkpointManager)
         {
             throw new InvalidOperationException(
@@ -911,6 +912,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // After the model state: restoring it can rebuild the layers, which would drop draw counters restored earlier.
         RestoreStochasticCheckpointState(ReadStochasticCheckpointState(metadata), rank: 0, latest.CheckpointId);
         _resumedStreamingQatState = ReadStreamingQatState(metadata);
+        _resumedCheckpointId = latest.CheckpointId;
 
         if (model is NeuralNetworks.NeuralNetworkBase<T> restoredNn)
         {
@@ -1033,6 +1035,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     rank0RngState = System.Text.Encoding.UTF8.GetBytes(ReadStochasticCheckpointState(metadata));
                     rank0QatState = System.Text.Encoding.UTF8.GetBytes(ReadStreamingQatState(metadata) ?? string.Empty);
                     rngCheckpointId = latest.CheckpointId;
+                    _resumedCheckpointId = latest.CheckpointId;
                     hasMpScale = TryReadMpMetadata(metadata, out mpScale, out mpGrowthTracker, out mpTotalUpdates, out mpSkippedUpdates);
                     status = 1;
                 }
@@ -1275,6 +1278,20 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         int sharedSeed = ReadIntFromU7Chunks(numOps, r, 0);
         int sharedBatchSize = Math.Max(1, ReadIntFromU7Chunks(numOps, r, 5));
         return (sharedSeed, sharedBatchSize);
+    }
+
+    /// <summary>The mean of a scalar over all ranks; the value itself when training is not distributed.</summary>
+    private static T AverageAcrossRanks(DistributedTraining.ICommunicationBackend<T>? distBackend, T value)
+    {
+        if (distBackend is not { WorldSize: > 1 })
+        {
+            return value;
+        }
+
+        var shared = new Vector<T>(1);
+        shared.AsWritableSpan()[0] = value;
+        distBackend.AllReduce(shared, DistributedTraining.ReductionOperation.Average);
+        return shared.AsSpan()[0];
     }
 
     private static bool SynchronizeDistributedStopSignal(
@@ -1569,6 +1586,19 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         List<(Tensor<T> Input, Tensor<T> Target)> microBatchBuffer,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? gboTrain)
     {
+        // The accumulated step minimizes the plain prediction error of its micro-batches.
+        if (neuralNet.MayTrainOwnObjective)
+        {
+            string? refusal = microBatchBuffer.Count == 0 ? null
+                : neuralNet.DescribeIgnoredObjective(microBatchBuffer[0].Input, microBatchBuffer[0].Target,
+                    "gradient accumulation, or a distributed step without the compiled data-parallel update");
+            // A process without rows cannot tell, and would wait for the others' gradients: all of them stop together.
+            bool accepted = refusal is null;
+            if (!(neuralNet.DistributedCoordinator?.AllRanks(accepted) ?? accepted))
+                throw new NotSupportedException(refusal
+                    ?? $"Another process cannot train {neuralNet.GetType().Name} with this setting; its error names the reason.");
+        }
+
         neuralNet.TrainWithTapeAccumulated(microBatchBuffer, optimizer: gboTrain);
         microBatchBuffer.Clear();
     }
@@ -1790,6 +1820,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         int batches = 0;
         double localWeightedLossSum = 0.0;
         long localSampleCount = 0L;
+        // A distillation run that averages its student's weights returns the average, so that is what is validated.
+        var weightAverage = _studentWeightAverage;
+        var trainedWeights = weightAverage?.SwapIn();
         try
         {
             await foreach (var (inputs, outputs) in loader.GetBatchesAsync(shuffle: false).ConfigureAwait(false))
@@ -1848,6 +1881,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         }
         finally
         {
+            if (trainedWeights is not null) weightAverage?.Restore(trainedWeights);
             if (network is not null && wasTraining)
             {
                 network.SetTrainingMode(true);
@@ -2148,41 +2182,34 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     /// Applies the configured quantizer to the stream-trained (or stream-distilled) model, mirroring the
     /// in-memory <see cref="BuildSupervisedInternalAsync"/> pipeline.
     /// </summary>
-    private QuantizationInfo? ApplyStreamingPostTrainingQuantization(
+    private (QuantizationInfo? Info, AiDotNet.Diagnostics.QuantizationRetentionReport? RetentionReport) ApplyStreamingPostTrainingQuantization(
         OptimizationResult<T, TInput, TOutput> optimizationResult,
         List<TInput>? calibrationSamples,
         bool skipPostTrainingQatSimulation)
     {
         if (_quantizer is null || optimizationResult.BestSolution is null)
         {
-            return null;
+            return (null, null);
         }
 
         ValidateQuantizationConfiguration(optimizationResult.BestSolution, _quantizer);
-        try
-        {
-            IEnumerable<TInput>? calibrationData = calibrationSamples is not null && calibrationSamples.Count > 0
-                ? calibrationSamples
-                : null;
+        IEnumerable<TInput>? calibrationData = calibrationSamples is not null && calibrationSamples.Count > 0
+            ? calibrationSamples
+            : null;
 
-            var (quantizedModel, quantizationInfo) = ApplyQuantizationIfConfigured(
-                optimizationResult.BestSolution,
-                _quantizer,
-                calibrationData,
-                skipPostTrainingQatSimulation: skipPostTrainingQatSimulation);
+        var (quantizedModel, quantizationInfo, retentionReport) = ApplyQuantizationIfConfigured(
+            optimizationResult.BestSolution,
+            _quantizer,
+            calibrationData,
+            skipPostTrainingQatSimulation: skipPostTrainingQatSimulation);
 
-            if (quantizedModel is not null && quantizationInfo is not null)
-            {
-                optimizationResult.BestSolution = quantizedModel;
-                return quantizationInfo;
-            }
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException && ex is not OutOfMemoryException)
+        if (quantizedModel is not null && quantizationInfo is not null)
         {
-            System.Diagnostics.Trace.TraceWarning($"Warning: Streaming quantization failed: {ex}. Model will use original precision.");
+            optimizationResult.BestSolution = quantizedModel;
+            return (quantizationInfo, retentionReport);
         }
 
-        return null;
+        return (null, null);
     }
 
     /// <summary>
@@ -2399,6 +2426,12 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             paramModel.SetParameters(fakeQuantized);
             return new StreamingQatStep(shadowWeights, fakeQuantized, slices);
         }
+
+        /// <summary>
+        /// Leaves <paramref name="model"/> with the fake-quantized weights the next update's forward pass would use, or as
+        /// it is while quantization is not active yet.
+        /// </summary>
+        internal void QuantizeWeights(IFullModel<T, TInput, TOutput> model) => _ = BeginStep(model);
 
         /// <summary>
         /// Runs one optimizer update on fake-quantized weights: <see cref="BeginStep"/>, the update, then

@@ -486,7 +486,7 @@ public sealed class AdamHalfStateTests
             var current = original;
             for (int step = 0; step < 3; step++)
             {
-                current = optimizer.UpdateParameters(current, Values(0, 0, 0));
+                current = optimizer.StepJoined(current, Values(0, 0, 0));
                 Assert.Equal(original.ToArray(), current.ToArray());
             }
         });
@@ -518,7 +518,7 @@ public sealed class AdamHalfStateTests
                     master[i] -= update;
                     expected[i] = (Half)master[i];
                 }
-                actual = optimizer.UpdateParameters(actual, gradient);
+                actual = optimizer.StepJoined(actual, gradient);
                 Assert.Equal(expected, actual.ToArray());
             }
         });
@@ -532,43 +532,41 @@ public sealed class AdamHalfStateTests
             var original = Adam(amsgrad);
             var parameters = Values(0.125, -0.25, 0.375);
             for (int step = 0; step < 5; step++)
-                parameters = original.UpdateParameters(parameters, Gradient(step));
+                parameters = original.StepJoined(parameters, Gradient(step));
             var bytes = original.Serialize();
             var restored = Adam(amsgrad); restored.Deserialize(bytes);
             var copy = Adam(amsgrad); copy.Deserialize(bytes);
             var expected = parameters; var resumed = parameters; var copied = parameters;
             for (int step = 5; step < 12; step++)
             {
-                expected = original.UpdateParameters(expected, Gradient(step));
-                resumed = restored.UpdateParameters(resumed, Gradient(step));
-                copied = copy.UpdateParameters(copied, Gradient(step));
+                expected = original.StepJoined(expected, Gradient(step));
+                resumed = restored.StepJoined(resumed, Gradient(step));
+                copied = copy.StepJoined(copied, Gradient(step));
                 Assert.Equal(expected.ToArray(), resumed.ToArray());
                 Assert.Equal(expected.ToArray(), copied.ToArray());
             }
             // Advancing one copy must not mutate another copy's saved moments.
-            original.UpdateParameters(expected, Values(0.5, -0.25, 0.125));
-            Assert.Equal(restored.UpdateParameters(resumed, Gradient(12)).ToArray(),
-                copy.UpdateParameters(copied, Gradient(12)).ToArray());
+            original.StepJoined(expected, Values(0.5, -0.25, 0.125));
+            Assert.Equal(restored.StepJoined(resumed, Gradient(12)).ToArray(),
+                copy.StepJoined(copied, Gradient(12)).ToArray());
         });
 
     [Fact]
-    public void ResetAndShapeChange_ClearMoments_AndReverseSurvivesCheckpoint()
+    public void ResetAndShapeChange_ClearMoments()
         => OnCpu(() =>
         {
             var optimizer = Adam();
             var initial = Values(0.125, -0.25, 0.375);
-            var first = optimizer.UpdateParameters(initial, Gradient(0));
+            var first = optimizer.StepJoined(initial, Gradient(0));
             var copy = Adam(); copy.Deserialize(optimizer.Serialize());
-            Assert.Equal(initial.ToArray(), copy.ReverseUpdate(first, Gradient(0)).ToArray());
-            // ReverseUpdate returns weights; like the existing API it does not roll back optimizer time.
-            Assert.Equal(optimizer.UpdateParameters(first, Gradient(1)).ToArray(),
-                copy.UpdateParameters(first, Gradient(1)).ToArray());
+            Assert.Equal(optimizer.StepJoined(first, Gradient(1)).ToArray(),
+                copy.StepJoined(first, Gradient(1)).ToArray());
             optimizer.Reset();
-            Assert.Equal(Adam().UpdateParameters(initial, Gradient(0)).ToArray(),
-                optimizer.UpdateParameters(initial, Gradient(0)).ToArray());
+            Assert.Equal(Adam().StepJoined(initial, Gradient(0)).ToArray(),
+                optimizer.StepJoined(initial, Gradient(0)).ToArray());
             var smaller = Values(0.125, -0.25);
-            Assert.Equal(Adam().UpdateParameters(smaller, Values(1e-4, -2e-4)).ToArray(),
-                optimizer.UpdateParameters(smaller, Values(1e-4, -2e-4)).ToArray());
+            Assert.Equal(Adam().StepJoined(smaller, Values(1e-4, -2e-4)).ToArray(),
+                optimizer.StepJoined(smaller, Values(1e-4, -2e-4)).ToArray());
         });
 
     [Fact]
@@ -582,14 +580,14 @@ public sealed class AdamHalfStateTests
             var matrixGradient = new Matrix<Half>(new[,] { { gradient[0], gradient[1] }, { gradient[2], gradient[3] } });
             for (int step = 0; step < 5; step++)
             {
-                vector = vectorOptimizer.UpdateParameters(vector, gradient);
-                matrix = matrixOptimizer.UpdateParameters(matrix, matrixGradient);
+                vector = vectorOptimizer.StepJoined(vector, gradient);
+                matrix = matrixOptimizer.StepJoined(matrix, matrixGradient);
                 Assert.Equal(vector.ToArray(), matrix.ToRowVector().ToArray());
             }
         });
 
     [Fact]
-    public void SubHalfUlpUpdates_AccumulateThroughCheckpointMatrixAndReverseCalls()
+    public void SubHalfUlpUpdates_AccumulateThroughCheckpointAndMatrixCalls()
         => OnCpu(() =>
         {
             var optimizer = Adam(); var matrixOptimizer = Adam(); var restored = Adam();
@@ -606,23 +604,18 @@ public sealed class AdamHalfStateTests
                 float mHat = m / (float)(1 - Math.Pow(0.9, step));
                 float vHat = v / (float)(1 - Math.Pow(0.999, step));
                 master -= (float)(Half)0.01 * (mHat / ((float)Math.Sqrt(vHat) + 1e-8f));
-                var previous = parameters;
-                parameters = optimizer.UpdateParameters(parameters, gradient);
-                matrix = matrixOptimizer.UpdateParameters(matrix, matrixGradient);
+                parameters = optimizer.StepJoined(parameters, gradient);
+                matrix = matrixOptimizer.StepJoined(matrix, matrixGradient);
                 Assert.Equal((Half)master, parameters[0]);
                 Assert.Equal(parameters[0], matrix[0, 0]);
-                // Reverse returns the old published weights, while the optimizer retains the
-                // current step's hidden FP32 residual and time for the next forward update.
-                Assert.Equal(previous.ToArray(), optimizer.ReverseUpdate(parameters, gradient).ToArray());
                 if (step == 17)
                 {
                     restored.Deserialize(optimizer.Serialize());
                     resumed = parameters;
-                    Assert.Equal(previous.ToArray(), restored.ReverseUpdate(resumed, gradient).ToArray());
                 }
                 else if (step > 17)
                 {
-                    resumed = restored.UpdateParameters(resumed, gradient);
+                    resumed = restored.StepJoined(resumed, gradient);
                     Assert.Equal(parameters.ToArray(), resumed.ToArray());
                 }
             }
@@ -644,7 +637,7 @@ public sealed class AdamHalfStateTests
                 v = 0.999f * v + 0.001f * (g * g);
                 if (step == 6)
                     parameters = Values(10);
-                parameters = optimizer.UpdateParameters(parameters, gradient);
+                parameters = optimizer.StepJoined(parameters, gradient);
                 if (step == 6)
                 {
                     float mHat = m / (float)(1 - Math.Pow(0.9, step));
@@ -653,47 +646,6 @@ public sealed class AdamHalfStateTests
                     Assert.Equal((Half)expected, parameters[0]);
                 }
             }
-        });
-
-    [Theory]
-    [InlineData("legacy")]
-    [InlineData("master")]
-    [InlineData("second-moment")]
-    public void UnsupportedOrIncompleteState_IsRejectedWithoutMutation(string state)
-        => OnCpu(() =>
-        {
-            var optimizer = Adam();
-            var parameters = Values(0.125, -0.25, 0.375);
-            const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
-            var type = optimizer.GetType();
-            if (state == "legacy")
-            {
-                // The materialized fields of an older Half checkpoint: only T moments and time.
-                type.GetField("_m", flags)!.SetValue(optimizer, Values(1e-4, -2e-4, 5e-5));
-                type.GetField("_v", flags)!.SetValue(optimizer, Values(1e-4, 2e-4, 5e-5));
-                type.GetField("_t", flags)!.SetValue(optimizer, 3);
-            }
-            else
-            {
-                parameters = optimizer.UpdateParameters(parameters, Gradient(0));
-                type.GetField(state == "master" ? "_halfMaster" : "_halfV", flags)!.SetValue(optimizer, null);
-            }
-            var restored = Adam();
-            restored.Deserialize(optimizer.Serialize());
-            var before = restored.Serialize();
-            var weights = parameters.ToArray();
-            if (state == "legacy")
-            {
-                Assert.Throws<NotSupportedException>(() => restored.UpdateParameters(parameters, Gradient(1)));
-                Assert.Throws<NotSupportedException>(() => restored.ReverseUpdate(parameters, Gradient(1)));
-            }
-            else
-            {
-                Assert.Throws<InvalidOperationException>(() => restored.UpdateParameters(parameters, Gradient(1)));
-                Assert.Throws<InvalidOperationException>(() => restored.ReverseUpdate(parameters, Gradient(1)));
-            }
-            Assert.Equal(before, restored.Serialize());
-            Assert.Equal(weights, parameters.ToArray());
         });
 
     [SkippableTheory]
@@ -714,16 +666,14 @@ public sealed class AdamHalfStateTests
             var reference = Adam(amsgrad);
             var expected = parameters;
             AiDotNetEngine.Current = gpu;
-            Vector<Half> prior = parameters;
             for (int step = 0; step < 19; step++)
             {
-                prior = parameters;
                 long launchesBefore = GpuLaunchProbe.TotalEver;
-                parameters = optimizer.UpdateParameters(parameters, Gradient(step));
+                parameters = optimizer.StepJoined(parameters, Gradient(step));
                 Assert.True(GpuLaunchProbe.TotalEver > launchesBefore,
                     "The FP32 optimizer state update executed no GPU work.");
                 AiDotNetEngine.Current = new CpuEngine();
-                expected = reference.UpdateParameters(expected, Gradient(step));
+                expected = reference.StepJoined(expected, Gradient(step));
                 Assert.Equal(expected.ToArray(), parameters.ToArray());
                 AiDotNetEngine.Current = gpu;
             }
@@ -731,14 +681,10 @@ public sealed class AdamHalfStateTests
             var checkpoint = optimizer.Serialize();
             AiDotNetEngine.Current = new CpuEngine();
             var restored = Adam(amsgrad); restored.Deserialize(checkpoint);
-            if (!amsgrad)
-                Assert.Equal(prior.ToArray(), restored.ReverseUpdate(parameters, Gradient(18)).ToArray());
-            else
-                Assert.Throws<NotSupportedException>(() => restored.ReverseUpdate(parameters, Gradient(18)));
             for (int step = 19; step < 64; step++)
             {
-                parameters = restored.UpdateParameters(parameters, Gradient(step));
-                expected = reference.UpdateParameters(expected, Gradient(step));
+                parameters = restored.StepJoined(parameters, Gradient(step));
+                expected = reference.StepJoined(expected, Gradient(step));
                 Assert.Equal(expected.ToArray(), parameters.ToArray());
             }
         }

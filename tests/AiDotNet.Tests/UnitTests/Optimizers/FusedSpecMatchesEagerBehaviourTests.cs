@@ -238,7 +238,7 @@ public class FusedSpecMatchesEagerBehaviourTests
 
         foreach (var g in gradients)
         {
-            actual = optimizer.UpdateParameters(actual, new Vector<double>((double[])g.Clone()));
+            actual = optimizer.StepJoined(actual, new Vector<double>((double[])g.Clone()));
             for (int i = 0; i < reference.Length; i++)
             {
                 v[i] = m * v[i] + g[i];
@@ -350,7 +350,7 @@ public class FusedSpecMatchesEagerBehaviourTests
         var start = new Vector<double>(new[] { 0.0 });
         var g = new Vector<double>(new[] { 1.0 });
 
-        var after = optimizer.UpdateParameters(start, g);
+        var after = optimizer.StepJoined(start, g);
 
         // v = 0.9*0 + 1 = 1; update = 1 + 0.9*1 = 1.9; p -= 0.1*1.9
         Assert.Equal(-lr * (1.0 + mu), after[0], 12);
@@ -387,7 +387,7 @@ public class FusedSpecMatchesEagerBehaviourTests
 
         foreach (var g in gradients)
         {
-            actual = optimizer.UpdateParameters(actual, new Vector<double>((double[])g.Clone()));
+            actual = optimizer.StepJoined(actual, new Vector<double>((double[])g.Clone()));
             for (int i = 0; i < reference.Length; i++)
             {
                 v[i] = mu * v[i] + g[i];
@@ -485,7 +485,7 @@ public class FusedSpecMatchesEagerBehaviourTests
         var parameters = new Vector<double>(new[] { 0.5, -0.4, 0.02 });
         var gradient = new Vector<double>(new[] { 0.6, -0.9, 0.01 });
 
-        var actual = optimizer.UpdateParameters(parameters, gradient);
+        var actual = optimizer.StepJoined(parameters, gradient);
 
         // Independent transcription of McMahan et al. (2013), Algorithm 1.
         var z = new double[3];
@@ -588,7 +588,7 @@ public class FusedSpecMatchesEagerBehaviourTests
         Assert.Equal(Tensors.Engines.Compilation.OptimizerType.SGD, config.Type);
 
         // And the eager path really is plain SGD at that strength.
-        var updated = optimizer.UpdateParameters(
+        var updated = optimizer.StepJoined(
             new Vector<double>(new[] { 1.0, -2.0 }),
             new Vector<double>(new[] { 0.5, 0.25 }));
         Assert.Equal(1.0 - 0.05 * 0.5, updated[0], 12);
@@ -653,7 +653,7 @@ public class FusedSpecMatchesEagerBehaviourTests
         var parameters = new Vector<double>(new[] { 0.5, -0.3, 0.02, -0.03 });
         var gradient = new Vector<double>(new[] { 1.0, -2.0, 0.05, 0.0 });
 
-        var actual = optimizer.UpdateParameters(parameters, gradient);
+        var actual = optimizer.StepJoined(parameters, gradient);
 
         // ProximalL1UpdateSimd: z = param - lr*grad; param = sign(z)*max(|z| - lr*l1, 0).
         double kernelLr = config.LearningRate;
@@ -729,7 +729,7 @@ public class FusedSpecMatchesEagerBehaviourTests
         var parameters = new Vector<double>(new[] { 0.5, -0.3, 0.02, -0.03 });
         var gradient = new Vector<double>(new[] { 1.0, -2.0, 0.05, 0.0 });
 
-        var actual = optimizer.UpdateParameters(parameters, gradient);
+        var actual = optimizer.StepJoined(parameters, gradient);
 
         // CPU SGD with weight decay: grad += wd * param; param -= lr' * grad.
         for (int i = 0; i < parameters.Length; i++)

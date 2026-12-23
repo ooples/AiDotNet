@@ -267,12 +267,6 @@ public partial class ProximalGradientDescentOptimizer<T, TInput, TOutput> : Grad
     }
 
     /// <summary>
-    /// Stores the pre-update parameters for approximate reverse updates.
-    /// </summary>
-    [AiDotNet.Attributes.Buffer]
-    private Vector<T>? _previousParameters;
-
-    /// <summary>
     /// Initializes a new instance of the <see cref="ProximalGradientDescentOptimizer{T}"/> class with the specified options and components.
     /// </summary>
     /// <param name="model">The model to optimize.</param>
@@ -541,93 +535,14 @@ public partial class ProximalGradientDescentOptimizer<T, TInput, TOutput> : Grad
     {
         // #1413 CONSOLIDATION: NN solutions go through base.UpdateSolution
         // which synthesizes a TapeStepContext and delegates to Step
-        // (one source of truth, matches PyTorch/TF/JAX). Non-NN solutions
-        // (regression, clustering, classical models) keep the legacy
-        // flat-vector path below for backward compatibility.
+        // (one source of truth, matches PyTorch/TF/JAX). Other solutions
+        // (regression, clustering, classical models) step on their joined parameters.
         if (currentSolution is AiDotNet.Interfaces.INeuralNetwork<T>)
         {
             return base.UpdateSolution(currentSolution, gradient);
         }
-        // === Vectorized Proximal GD Update using IEngine (Phase B: US-GPU-015) ===
-        // params_new = params - stepSize * gradient
-        // Then apply proximal operator (regularization)
 
-        var stepSize = CurrentLearningRate;
-        var parameters = InterfaceGuard.Parameterizable(currentSolution).GetParameters();
-
-        // Save pre-update parameters for reverse updates (vectorized copy)
-        _previousParameters = new Vector<T>(parameters);
-
-        // Vectorized gradient descent step
-        var gradientStep = (Vector<T>)Engine.Multiply(gradient, stepSize);
-        var newCoefficients = (Vector<T>)Engine.Subtract(parameters, gradientStep);
-
-        // Apply proximal operator (regularization)
-        newCoefficients = _regularization.Regularize(newCoefficients);
-
-        return InterfaceGuard.Parameterizable(currentSolution).WithParameters(newCoefficients);
-    }
-
-    /// <summary>
-    /// Updates parameters using GPU-accelerated proximal gradient descent.
-    /// </summary>
-    /// <remarks>
-    /// Proximal gradient descent requires applying proximal operators which vary by regularizer type.
-    /// GPU implementation is not yet available due to the variety of proximal operators
-    /// (soft-thresholding for L1, projection for constraints, etc.).
-    /// </remarks>
-    public override void UpdateParametersGpu(IGpuBuffer parameters, IGpuBuffer gradients, int parameterCount, IDirectGpuBackend backend)
-    {
-        throw new NotSupportedException(
-            "GPU-accelerated proximal gradient descent is not yet implemented. " +
-            "Proximal operators vary by regularizer type and require specialized kernels. " +
-            "Use CPU-based UpdateParameters or consider using Adam/AdamW with weight decay for GPU-resident training.");
-    }
-
-    /// <summary>
-    /// Reverses a Proximal Gradient Descent update to recover original parameters.
-    /// </summary>
-    /// <param name="updatedParameters">Parameters after PGD update</param>
-    /// <param name="appliedGradients">The gradients that were applied</param>
-    /// <returns>Original parameters before the update</returns>
-    /// <remarks>
-    /// <para>
-    /// PGD applies vanilla gradient descent followed by a proximal operator (regularization).
-    /// The reverse update undoes the gradient step. Note: The regularization cannot be perfectly
-    /// reversed since the proximal operator is generally not invertible.
-    /// </para>
-    /// <para><b>For Beginners:</b> This calculates where parameters were before a PGD update.
-    /// PGD takes a gradient step then applies regularization. We can reverse the gradient step
-    /// but the regularization effect remains, since regularization is one-way (like rounding numbers).
-    /// </para>
-    /// </remarks>
-    public override Vector<T> ReverseUpdate(Vector<T> updatedParameters, Vector<T> appliedGradients)
-    {
-        if (updatedParameters == null)
-            throw new ArgumentNullException(nameof(updatedParameters));
-        if (appliedGradients == null)
-            throw new ArgumentNullException(nameof(appliedGradients));
-
-        if (updatedParameters.Length != appliedGradients.Length)
-        {
-            throw new ArgumentException(
-                $"Updated parameters size ({updatedParameters.Length}) must match applied gradients size ({appliedGradients.Length})",
-                nameof(appliedGradients));
-        }
-
-        if (_previousParameters == null || _previousParameters.Length != updatedParameters.Length)
-        {
-            throw new InvalidOperationException(
-                "Proximal GD optimizer state is not initialized. ReverseUpdate must be called after a step " +
-                "(UpdateSolution or UpdateParameters), which is what records the pre-update parameters it " +
-                "returns.");
-        }
-
-        // === Vectorized Reverse PGD Update (Phase B: US-GPU-015) ===
-        // PGD's proximal operator (regularization) cannot be inverted.
-        // Return the pre-update parameters that were saved in UpdateSolution.
-        // This is the best we can do since the proximal operator is irreversible.
-        return new Vector<T>(_previousParameters);
+        return StepJoinedSolution(currentSolution, gradient);
     }
 
     /// <summary>
@@ -766,59 +681,9 @@ public partial class ProximalGradientDescentOptimizer<T, TInput, TOutput> : Grad
         return $"{baseKey}_PGD_{_options.InitialLearningRate}_{_regularization.GetType().Name}_{_options.Tolerance}_{_iteration}";
     }
 
-    /// <summary>
-    /// Applies one proximal-gradient step to a flat parameter vector: a gradient step, then the proximal
-    /// operator.
-    /// </summary>
-    /// <param name="parameters">The current parameters.</param>
-    /// <param name="gradient">The gradient at those parameters.</param>
-    /// <returns>The updated parameters.</returns>
-    /// <remarks>
-    /// <para>
-    /// Without this override the vector path inherited the base class's plain <c>param -= lr*grad</c> and
-    /// never applied the proximal operator at all — so a caller who asked for proximal gradient descent got
-    /// gradient descent, silently, with the regularizer they configured having no effect on the result. The
-    /// prox is not an add-on to PGD; it is the half of the algorithm that makes it PGD.
-    /// </para>
-    /// <para>
-    /// This is the same update <see cref="Step"/> applies on the tape path, so both eager paths and the fused
-    /// kernel now agree.
-    /// </para>
-    /// </remarks>
-    public override Vector<T> UpdateParameters(Vector<T> parameters, Vector<T> gradient)
-    {
-        if (parameters.Length != gradient.Length)
-        {
-            throw new ArgumentException(
-                $"Parameter vector length ({parameters.Length}) must match gradient vector length ({gradient.Length}).",
-                nameof(gradient));
-        }
-
-        // Snapshot before stepping, exactly as UpdateSolution does. ReverseUpdate hands this vector back —
-        // the proximal operator is not invertible, so the saved pre-update state is the only answer it
-        // has. Without this, a session that only ever called UpdateParameters would make ReverseUpdate
-        // throw an error naming UpdateSolution (no longer the only stepping path), and a session that
-        // called UpdateSolution earlier would get a stale snapshot from that older step, silently.
-        _previousParameters = new Vector<T>(parameters);
-
-        var gradientStep = (Vector<T>)Engine.Multiply(gradient, CurrentLearningRate);
-        var stepped = (Vector<T>)Engine.Subtract(parameters, gradientStep);
-
-        return _regularization.Regularize(stepped);
-    }
-
     /// <inheritdoc />
     protected override void StepCore(TapeStepContext<T> context)
     {
-        // Snapshot before the tensors are mutated, for the same reason UpdateSolution and
-        // UpdateParameters do it: the proximal operator is not invertible, so the saved pre-update
-        // state is the only thing ReverseUpdate can return. This override steps the tensors itself
-        // instead of routing through UpdateParameters — which is where the sibling optimizers get
-        // their snapshot for free — so without this line a tape-trained session leaves
-        // _previousParameters either null, making ReverseUpdate throw about a step it did take, or
-        // holding a stale vector from some earlier eager step, which it would hand back silently.
-        _previousParameters = new Vector<T>(context.GetFlatParameters());
-
         // GPU-resident ISTA step: when the regularizer is L1 (the canonical
         // proximal-gradient case), one proximal_l1_update kernel does
         // tmp = param - lr*grad; param = sign(tmp)*max(|tmp| - strength, 0),

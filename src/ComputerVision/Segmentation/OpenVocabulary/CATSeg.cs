@@ -239,6 +239,11 @@ public partial class CATSeg<T> : Common.OpenVocabSegmentationBase<T>, ITrainingO
         return true;
     }
 
+    /// <inheritdoc />
+    // The condition under which the rule above takes the step.
+    private protected override bool LearningRuleTakesStep(Tensor<T> input, Tensor<T> expected)
+        => _usesPaperLoss;
+
     /// <summary>CAT-Seg's loss of one batch: the stride-4 logits resized to the target and scored by BCE against its
     /// one-hot.</summary>
     internal Tensor<T> PaperLoss(Tensor<T> input, Tensor<T> expected)
@@ -295,11 +300,6 @@ public partial class CATSeg<T> : Common.OpenVocabSegmentationBase<T>, ITrainingO
             preparedTarget = Engine.Reshape(preparedTarget, new[] { 1, preparedTarget.Shape[0], preparedTarget.Shape[1] });
         return (preparedInput, preparedTarget);
     }
-
-    /// <summary>
-    /// CAT-Seg builds the one-hot target on the host and, past 256 classes, picks the classes to aggregate from the cost volume on the host, which a compiled training plan would replay as constants, so this model trains on the eager tape.
-    /// </summary>
-    protected override bool SupportsFusedCompiledTraining => false;
 
     /// <inheritdoc />
     TrainingObjectiveKind ITrainingObjectiveProvider<T>.TrainingObjectiveKind => TrainingObjectiveKind.Supervised;

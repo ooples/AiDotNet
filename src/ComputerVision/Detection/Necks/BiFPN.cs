@@ -135,6 +135,11 @@ public partial class BiFPN<T> : NeckBase<T>
         _bottomUpPointwiseBiases = new List<Tensor<T>>();
         _bottomUpNorms = new List<BatchNormalizationLayer<T>>();
 
+        // Arm the per-layer initialization seed scope before building any BatchNormalizationLayer or drawing
+        // initial weights: BiFPN is a standalone public neck (not built inside another armed model, unlike
+        // YOLO's necks on NeckBase) and takes no explicit seed, so it resets to the ambient seed or unseeded.
+        LayerInitializationSeedScope.ResetForModelConstruction(null);
+
         InitializeWeightsForNetwork();
     }
 

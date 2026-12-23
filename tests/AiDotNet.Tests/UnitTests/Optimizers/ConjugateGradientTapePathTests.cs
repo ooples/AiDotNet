@@ -45,7 +45,7 @@ public class ConjugateGradientTapePathTests
         var parameters = new Vector<double>(new[] { 1.0, -2.0, 0.5 });
         var gradient = new Vector<double>(new[] { 0.4, 0.8, -0.2 });
 
-        var updated = optimizer.UpdateParameters(parameters, gradient);
+        var updated = optimizer.StepJoined(parameters, gradient);
 
         for (int i = 0; i < parameters.Length; i++)
         {
@@ -68,8 +68,8 @@ public class ConjugateGradientTapePathTests
         var g1 = new Vector<double>(new[] { 0.4, 0.8, -0.2 });
         var g2 = new Vector<double>(new[] { 0.2, 0.5, -0.1 });
 
-        var afterFirst = optimizer.UpdateParameters(start, g1);
-        var afterSecond = optimizer.UpdateParameters(afterFirst, g2);
+        var afterFirst = optimizer.StepJoined(start, g1);
+        var afterSecond = optimizer.StepJoined(afterFirst, g2);
 
         // Fletcher-Reeves, computed independently from the paper formula.
         double beta = Dot(g2, g2) / Dot(g1, g1);
@@ -107,7 +107,7 @@ public class ConjugateGradientTapePathTests
         var g1 = new Vector<double>(new[] { 1.0 });
         var g2 = new Vector<double>(new[] { -4.0 });
 
-        var afterFirst = optimizer.UpdateParameters(start, g1);
+        var afterFirst = optimizer.StepJoined(start, g1);
 
         // Raw FR here: beta = 16, d1 = -1, so d2 = 4 + 16*(-1) = -12, and d2.g2 = (-12)(-4) = +48 >= 0,
         // i.e. uphill. The restart must reject it and use -g2 = +4 instead.
@@ -115,7 +115,7 @@ public class ConjugateGradientTapePathTests
         double rawDirection = -g2[0] + beta * (-g1[0]);
         Assert.True(rawDirection * g2[0] >= 0, "fixture no longer produces an ascent direction; the test would prove nothing");
 
-        var afterSecond = optimizer.UpdateParameters(afterFirst, g2);
+        var afterSecond = optimizer.StepJoined(afterFirst, g2);
 
         Assert.Equal(afterFirst[0] + Lr * (-g2[0]), afterSecond[0], 12);
         Assert.NotEqual(afterFirst[0] + Lr * rawDirection, afterSecond[0], 6);
@@ -130,8 +130,8 @@ public class ConjugateGradientTapePathTests
         var optimizer = CreateOptimizer();
         var parameters = new Vector<double>(new[] { 1.0, 2.0 });
 
-        var afterZero = optimizer.UpdateParameters(parameters, new Vector<double>(new[] { 0.0, 0.0 }));
-        var afterNext = optimizer.UpdateParameters(afterZero, new Vector<double>(new[] { 0.3, -0.7 }));
+        var afterZero = optimizer.StepJoined(parameters, new Vector<double>(new[] { 0.0, 0.0 }));
+        var afterNext = optimizer.StepJoined(afterZero, new Vector<double>(new[] { 0.3, -0.7 }));
 
         foreach (var v in afterNext)
         {
@@ -170,7 +170,7 @@ public class ConjugateGradientTapePathTests
         {
             var g = new Vector<double>(new double[c.Length]);
             for (int i = 0; i < c.Length; i++) g[i] = c[i] * cgX[i];
-            cgX = cg.UpdateParameters(cgX, g);
+            cgX = cg.StepJoined(cgX, g);
         }
 
         var sgdX = new Vector<double>((double[])start.Clone());

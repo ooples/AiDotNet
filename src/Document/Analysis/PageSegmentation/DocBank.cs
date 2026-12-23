@@ -289,7 +289,7 @@ public partial class DocBank<T> : DocumentNeuralNetworkBase<T>, IPageSegmenter<T
 
         var preprocessed = PreprocessDocument(documentImage);
         var output = _useNativeMode
-            ? Forward(preprocessed)
+            ? RunBackbone(preprocessed)
             : RunOnnxInference(preprocessed);
 
         var result = ParseSegmentationOutput(output, confidenceThreshold);
@@ -311,7 +311,7 @@ public partial class DocBank<T> : DocumentNeuralNetworkBase<T>, IPageSegmenter<T
 
         var preprocessed = PreprocessDocument(documentImage);
         var output = _useNativeMode
-            ? Forward(preprocessed)
+            ? RunBackbone(preprocessed)
             : RunOnnxInference(preprocessed);
 
         return ExtractSegmentationMask(output);
@@ -507,7 +507,7 @@ public partial class DocBank<T> : DocumentNeuralNetworkBase<T>, IPageSegmenter<T
     {
         ValidateImageShape(documentImage);
         var preprocessed = PreprocessDocument(documentImage);
-        return _useNativeMode ? Forward(preprocessed) : RunOnnxInference(preprocessed);
+        return _useNativeMode ? RunBackbone(preprocessed) : RunOnnxInference(preprocessed);
     }
 
     /// <inheritdoc/>

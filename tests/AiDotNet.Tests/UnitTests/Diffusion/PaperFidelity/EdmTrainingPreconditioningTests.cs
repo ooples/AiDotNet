@@ -74,6 +74,37 @@ public class EdmTrainingPreconditioningTests
         }
     }
 
+    /// <summary>
+    /// The shared training check compares the averaged error before and after training with a ceiling of three times the
+    /// error before, which starts near that of a zero output. Against the added noise n, the error of a denoiser that has
+    /// learned its target exactly is above that ceiling, because the target holds -n and x_0; against the target it is
+    /// zero, and a denoiser trained towards the opposite sign is four times the start.
+    /// </summary>
+    [Fact]
+    public void ErrorAgainstTheAddedNoise_RejectsAPerfectDenoiser_AndTheDenoisingLossRejectsANegatedOne()
+    {
+        const double ceiling = 3.0;
+        const int length = 4096;
+        using var model = new Probe();
+        var random = AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(5);
+        var clean = Enumerable.Range(0, length).Select(_ => random.NextDouble()).ToArray();
+        double noiseUntrained = 0, noisePerfect = 0, lossUntrained = 0, lossNegated = 0;
+        int trainTimesteps = model.Scheduler.TrainTimesteps;
+        foreach (int timestep in new[] { trainTimesteps / 6, trainTimesteps / 3, trainTimesteps / 2, 2 * trainTimesteps / 3, 5 * trainTimesteps / 6 })
+        {
+            var noise = Enumerable.Range(0, length).Select(_ => random.NextDouble() * 2.0 - 1.0).ToArray();
+            var pair = model.Pair(clean, noise, timestep) ?? throw new InvalidOperationException("The scheduler is EDM-preconditioned.");
+            double[] target = pair.Target.ToArray();
+            noiseUntrained += noise.Sum(n => n * n);
+            noisePerfect += target.Zip(noise, (f, n) => (f - n) * (f - n)).Sum();
+            lossUntrained += target.Sum(f => f * f);
+            lossNegated += target.Sum(f => (-f - f) * (-f - f));
+        }
+
+        Assert.True(noisePerfect > ceiling * noiseUntrained, $"{noisePerfect / noiseUntrained:F2} times the start");
+        Assert.True(lossNegated > ceiling * lossUntrained, $"{lossNegated / lossUntrained:F2} times the start");
+    }
+
     [Fact]
     public void VariancePreservingScheduler_KeepsTheEpsilonPair()
     {

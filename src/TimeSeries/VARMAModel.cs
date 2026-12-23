@@ -78,14 +78,18 @@ public partial class VARMAModel<T> : VectorAutoRegressionModel<T>
     /// <summary>
     /// Matrix of residuals (errors) from the model fit.
     /// </summary>
-    [Buffer(Availability = ParameterAvailability.Fit)]
+    // Fitted from the training rows: saved with the model, but no part of the parameter vector, so nothing that sets
+    // parameters can overwrite it.
+    [FittedParameter(InputSized = true)]
     private Matrix<T> _residuals;
 
     /// <summary>
     /// The covariance of the innovations, estimated with the coefficients by exact maximum likelihood; empty when the
     /// model was fitted without a moving-average part or the likelihood fit failed.
     /// </summary>
-    [FittedParameter]
+    // A statistic of the residuals (statsmodels' sigma_u), kept out of the parameter vector like them: predictions
+    // filter with it, so overwriting it would change the forecasts of unchanged coefficients.
+    [FittedParameter(InputSized = true)]
     private Matrix<T> _innovationCovariance = Matrix<T>.Empty();
 
     /// <summary>

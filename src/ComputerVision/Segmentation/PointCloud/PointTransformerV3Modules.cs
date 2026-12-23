@@ -114,6 +114,9 @@ internal sealed class PtLinear<T>
 internal abstract class PtNorm<T>
 {
     internal abstract Tensor<T> Forward(Tensor<T> x, bool training);
+
+    /// <summary>The training forward over a padded level: only its real rows count.</summary>
+    internal abstract Tensor<T> ForwardPadded(Tensor<T> x, PaddedPointCloudLevel<T> level);
 }
 
 /// <summary><c>nn.LayerNorm(channels)</c>, eps 1e-5.</summary>
@@ -134,6 +137,9 @@ internal sealed class PtLayerNorm<T> : PtNorm<T>
 
     internal override Tensor<T> Forward(Tensor<T> x, bool training)
         => _ctx.Engine.TensorLayerNorm(x, _ctx[_gamma], _ctx[_beta], 1e-5);
+
+    /// <remarks>Each row is normalised by itself, so padding cannot reach a real one.</remarks>
+    internal override Tensor<T> ForwardPadded(Tensor<T> x, PaddedPointCloudLevel<T> level) => Forward(x, true);
 }
 
 /// <summary>
@@ -208,7 +214,54 @@ internal sealed class PtBatchNorm<T> : PtNorm<T>
             return output;
         }
 
-        // Inference (and a single-point training batch, whose variance is undefined): running statistics.
+        return ForwardWithRunningStatistics(x);
+    }
+
+    /// <summary>
+    /// The training forward with the mean and variance taken over the level's real rows, as weighted sums, and the
+    /// running statistics advanced by them. The weights and the unbiasing factor are tensors of the step, so a plan
+    /// compiled for one row count serves the others.
+    /// </summary>
+    internal override Tensor<T> ForwardPadded(Tensor<T> x, PaddedPointCloudLevel<T> level)
+    {
+        // As in Forward: a single point has no variance. This is another graph, and so another plan.
+        if (level.Count <= 1) return ForwardWithRunningStatistics(x);
+        var engine = _ctx.Engine;
+        var ops = _ctx.NumOps;
+        var shape = x.Shape.ToArray();
+        var row = new[] { 1, shape[1] };
+        var channels = new[] { shape[1] };
+        var weights = engine.TensorBroadcastTo(level.RowWeights, shape);
+        var mean = engine.ReduceSum(engine.TensorMultiply(x, weights), new[] { 0 }, true);
+        var centered = engine.TensorSubtract(x, engine.TensorBroadcastTo(mean, shape));
+        var variance = engine.ReduceSum(
+            engine.TensorMultiply(engine.TensorMultiply(centered, centered), weights), new[] { 0 }, true);
+        var inverseStd = engine.TensorReciprocal(engine.TensorSqrt(engine.TensorAddScalar(variance, ops.FromDouble(Epsilon))));
+        var normalized = engine.TensorMultiply(centered, engine.TensorBroadcastTo(inverseStd, shape));
+        var output = engine.TensorAdd(
+            engine.TensorMultiply(normalized, engine.TensorBroadcastTo(engine.Reshape(_ctx[_gamma], row), shape)),
+            engine.TensorBroadcastTo(engine.Reshape(_ctx[_beta], row), shape));
+        if (AiDotNet.Training.CompiledStepRandom<T>.InNonStepForward) return output;
+
+        using (new NoGradScope<T>())
+        {
+            engine.TensorMultiplyScalarInPlace(_runningMean, ops.FromDouble(1.0 - Momentum));
+            engine.TensorAddInPlace(_runningMean,
+                engine.TensorMultiplyScalar(engine.Reshape(mean, channels), ops.FromDouble(Momentum)));
+            engine.TensorMultiplyScalarInPlace(_runningVariance, ops.FromDouble(1.0 - Momentum));
+            var unbiased = engine.TensorMultiply(engine.Reshape(variance, channels),
+                engine.TensorBroadcastTo(level.Unbiasing, channels));
+            engine.TensorAddInPlace(_runningVariance, engine.TensorMultiplyScalar(unbiased, ops.FromDouble(Momentum)));
+        }
+
+        return output;
+    }
+
+    // Inference (and a single-point training batch, whose variance is undefined): running statistics.
+    private Tensor<T> ForwardWithRunningStatistics(Tensor<T> x)
+    {
+        var engine = _ctx.Engine;
+        var ops = _ctx.NumOps;
         var shape = x.Shape.ToArray();
         var std = engine.TensorSqrt(engine.TensorAddScalar(_runningVariance, ops.FromDouble(Epsilon)));
         var scale = engine.TensorDivide(_ctx[_gamma], std);
@@ -252,6 +305,16 @@ internal sealed class PtSubmanifoldConv<T>
         var patches = engine.Reshape(gathered, new[] { count, volume * InputChannels });
         return _kernel.Forward(patches);
     }
+
+    /// <summary>The same convolution over a padded level, whose padded rows and empty voxels gather the zero row.</summary>
+    internal Tensor<T> ForwardPadded(PaddedPointCloudLevel<T> level, Tensor<T> x)
+    {
+        var engine = _ctx.Engine;
+        var padded = engine.TensorConcatenate(new[] { x, level.ZeroRow(InputChannels) }, 0);
+        var gathered = engine.TensorIndexSelect(padded, level.Neighbours(KernelSize), 0);
+        return _kernel.Forward(engine.Reshape(gathered,
+            new[] { level.Rows, KernelSize * KernelSize * KernelSize * InputChannels }));
+    }
 }
 
 /// <summary>Shared tensor helpers for the PTv3 modules.</summary>
@@ -275,6 +338,25 @@ internal static class PtOps
         var scaled = engine.TensorMultiplyScalar(mask, ctx.NumOps.FromDouble(1.0 / keep));
         return engine.TensorMultiply(x, engine.TensorBroadcastTo(scaled, shape));
     }
+
+    /// <summary>
+    /// The factors <see cref="DropPath{T}"/> would multiply <paramref name="rows"/> rows by, from the same draw; null
+    /// when it would draw nothing.
+    /// </summary>
+    internal static double[]? DropPathFactors<T>(PtContext<T> ctx, int rows, double rate)
+    {
+        if (rate <= 0.0) return null;
+        double keep = 1.0 - rate;
+        var mask = new Tensor<T>(new[] { rows, 1 });
+        ctx.Engine.TensorBernoulliInPlace(mask, keep, ctx.NextSeed());
+        var factors = PointCloudLeaves.ReadDoubles(mask);
+        for (int i = 0; i < factors.Length; i++) factors[i] *= 1.0 / keep;
+        return factors;
+    }
+
+    /// <summary>Drop path with factors drawn before the step.</summary>
+    internal static Tensor<T> Scale<T>(IEngine engine, Tensor<T> x, Tensor<T>? factors)
+        => factors is null ? x : engine.TensorMultiply(x, engine.TensorBroadcastTo(factors, x.Shape.ToArray()));
 
     /// <summary>Row-wise broadcast of a <c>[1, C]</c> or <c>[N, 1]</c> tensor to <paramref name="shape"/>.</summary>
     internal static Tensor<T> Broadcast<T>(IEngine engine, Tensor<T> x, int[] shape) => engine.TensorBroadcastTo(x, shape);

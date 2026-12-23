@@ -528,7 +528,7 @@ internal class LayerSensitivityProfiler<T>
         return TransformQuantizationHelper.FromPadded<T>(values, totalParams);
     }
 
-    private List<LayerSlice> ExtractLayerSlices<TInput, TOutput>(IFullModel<T, TInput, TOutput> model, int totalParams)
+    internal List<LayerSlice> ExtractLayerSlices<TInput, TOutput>(IFullModel<T, TInput, TOutput> model, int totalParams)
     {
         var slices = new List<LayerSlice>();
 
@@ -547,7 +547,7 @@ internal class LayerSensitivityProfiler<T>
                     : info.Name;
                 bool isFixed = _config.SkipLayers.Contains(info.Name)
                     || (_config.CustomLayerParams.TryGetValue(info.Name, out var custom) && (custom.Skip || custom.BitWidth.HasValue));
-                slices.Add(new LayerSlice(name, info.Index, offset, count, isFixed));
+                slices.Add(new LayerSlice(name, info.Index, offset, count, isFixed, info.Category, info.Layer));
             }
         }
 
@@ -556,7 +556,7 @@ internal class LayerSensitivityProfiler<T>
             int blockSize = Math.Max(1, _config.GroupSize);
             if (totalParams <= blockSize)
             {
-                slices.Add(new LayerSlice("model_weights", 0, 0, totalParams, isFixed: false));
+                slices.Add(new LayerSlice("model_weights", 0, 0, totalParams, isFixed: false, LayerCategory.Other, null));
             }
             else
             {
@@ -564,7 +564,7 @@ internal class LayerSensitivityProfiler<T>
                 for (int offset = 0; offset < totalParams; offset += blockSize)
                 {
                     int count = Math.Min(blockSize, totalParams - offset);
-                    slices.Add(new LayerSlice($"block_{idx}", idx, offset, count, isFixed: false));
+                    slices.Add(new LayerSlice($"block_{idx}", idx, offset, count, isFixed: false, LayerCategory.Other, null));
                     idx++;
                 }
             }
@@ -749,15 +749,17 @@ internal class LayerSensitivityProfiler<T>
         }
     }
 
-    private readonly struct LayerSlice
+    internal readonly struct LayerSlice
     {
-        internal LayerSlice(string name, int index, int offset, int count, bool isFixed)
+        internal LayerSlice(string name, int index, int offset, int count, bool isFixed, LayerCategory category = LayerCategory.Other, ILayer<T>? layer = null)
         {
             Name = name;
             Index = index;
             Offset = offset;
             Count = count;
             IsFixed = isFixed;
+            Category = category;
+            Layer = layer;
         }
 
         internal string Name { get; }
@@ -765,5 +767,7 @@ internal class LayerSensitivityProfiler<T>
         internal int Offset { get; }
         internal int Count { get; }
         internal bool IsFixed { get; }
+        internal LayerCategory Category { get; }
+        internal ILayer<T>? Layer { get; }
     }
 }

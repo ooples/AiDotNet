@@ -67,7 +67,7 @@ public sealed class TorchLstmCellReferenceTests
                 InitialLearningRate = .003, Beta1 = .8, Beta2 = .99, Epsilon = 1e-9, WeightDecay = .01,
                 EnableGradientClipping = false
             });
-        var updated = optimizer.UpdateParameters(new Vector<double>(parameters.SelectMany(x => x.ToArray())),
+        var updated = optimizer.StepJoined(new Vector<double>(parameters.SelectMany(x => x.ToArray())),
             new Vector<double>(parameters.SelectMany(x => gradients[x].ToArray())));
         Close(updated.ToArray(), names.SelectMany(name => Convert(name, "updated")).ToArray(), "real AdamW update");
     }

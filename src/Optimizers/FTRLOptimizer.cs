@@ -106,36 +106,6 @@ public partial class FTRLOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
     private FTRLOptimizerOptions<T, TInput, TOutput> _options => (FTRLOptimizerOptions<T, TInput, TOutput>)Options;
 
     /// <summary>
-    /// Auxiliary vector used in the FTRL update rule.
-    /// </summary>
-    private Vector<T>? _z;
-
-    /// <summary>
-    /// Vector of accumulated squared gradients.
-    /// </summary>
-    private Vector<T>? _n;
-
-    /// <summary>
-    /// The current time step or iteration count.
-    /// </summary>
-    private int _t;
-
-    /// <summary>
-    /// Stores the pre-update parameters for approximate reverse updates.
-    /// </summary>
-    private Vector<T>? _previousParameters;
-
-    /// <summary>
-    /// GPU buffer for z state (accumulated sum state).
-    /// </summary>
-    private IGpuBuffer? _gpuZ;
-
-    /// <summary>
-    /// GPU buffer for n state (accumulated squared gradient state).
-    /// </summary>
-    private IGpuBuffer? _gpuN;
-
-    /// <summary>
     /// Initializes a new instance of the FTRLOptimizer class.
     /// </summary>
     /// <remarks>
@@ -199,71 +169,6 @@ public partial class FTRLOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
         base.InitializeAdaptiveParameters();
 
         CurrentLearningRate = NumOps.FromDouble(_options.Alpha);
-        _t = 0;
-        _z = null;
-        _n = null;
-    }
-
-    /// <summary>
-    /// Updates parameters using the FTRL (Follow The Regularized Leader) algorithm with L1/L2 regularization.
-    /// </summary>
-    /// <param name="parameters">The current parameters.</param>
-    /// <param name="gradient">The gradient at the current parameters.</param>
-    /// <returns>The updated parameters with L1 sparsity promotion.</returns>
-    /// <remarks>
-    /// FTRL uses a proximal gradient approach with soft-thresholding for L1 regularization,
-    /// which drives small coefficients to exactly zero, promoting sparsity.
-    /// </remarks>
-    public override Vector<T> UpdateParameters(Vector<T> parameters, Vector<T> gradient)
-    {
-        // Validate parameters and gradient lengths match
-        if (parameters.Length != gradient.Length)
-        {
-            throw new ArgumentException(
-                $"Parameters size ({parameters.Length}) must match gradient size ({gradient.Length})",
-                nameof(gradient));
-        }
-
-        // Initialize state vectors if needed
-        if (_z is null || _n is null || _z.Length != parameters.Length || _n.Length != parameters.Length)
-        {
-            _z = new Vector<T>(parameters.Length);
-            _n = new Vector<T>(parameters.Length);
-            _previousParameters = null;
-            _t = 0;
-        }
-
-        _t++;
-
-        var alpha = NumOps.FromDouble(_options.Alpha);
-        var beta = NumOps.FromDouble(_options.Beta);
-        var lambda1 = NumOps.FromDouble(_options.Lambda1);
-        var lambda2 = NumOps.FromDouble(_options.Lambda2);
-        var engine = Engine;
-        var p = parameters.AsTensor();
-        var g = gradient.AsTensor();
-        var zState = _z.AsTensor();
-        var nState = _n.AsTensor();
-
-        // n' = n + g^2 ; sigma = (sqrt(n') - sqrt(n)) / alpha ; z' = z + (g - sigma * w)
-        var newN = engine.TensorAdd(nState, engine.TensorMultiply(g, g));
-        var sigma = engine.TensorDivideScalar(
-            engine.TensorSubtract(engine.TensorSqrt(newN), engine.TensorSqrt(nState)), alpha);
-        var newZ = engine.TensorAdd(zState, engine.TensorSubtract(g, engine.TensorMultiply(sigma, p)));
-        engine.TensorCopy(newN, nState);
-        engine.TensorCopy(newZ, zState);
-
-        var newParameters = FtrlProximalWeights(newZ, newN, alpha, beta, lambda1, lambda2).AsVector();
-        var parameterSpan = parameters.AsSpan();
-
-        // Save for reverse updates
-        if (_previousParameters is null || _previousParameters.Length != parameters.Length)
-        {
-            _previousParameters = new Vector<T>(parameters.Length, skipZeroInit: true);
-        }
-        parameterSpan.CopyTo(_previousParameters.AsWritableSpan());
-
-        return newParameters;
     }
 
     // Per-parameter FTRL state for tape-based training
@@ -394,15 +299,10 @@ public partial class FTRLOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
         ValidationHelper<T>.ValidateInputData(inputData);
 
         var currentSolution = InitializeWorkingSolution(inputData.XTrain);
-        var parameters = InterfaceGuard.Parameterizable(currentSolution).GetParameters();
         var bestStepData = new OptimizationStepData<T, TInput, TOutput>();
         var previousStepData = new OptimizationStepData<T, TInput, TOutput>();
 
-        // Initialize adaptive parameters first (this resets _z and _n to null)
-        // Then create the state vectors so they're properly initialized
         InitializeAdaptiveParameters();
-        _z = new Vector<T>(parameters.Length);
-        _n = new Vector<T>(parameters.Length);
 
         for (int epoch = 0; epoch < _options.MaxIterations; epoch++)
         {
@@ -411,7 +311,6 @@ public partial class FTRLOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
 
             foreach (var (xBatch, yBatch, batchIndices) in batcher.GetBatches())
             {
-                _t++;
                 if (TryModelOwnStep(currentSolution, xBatch, yBatch)) continue;   // the network's own step; see GradientBasedOptimizerBase
                 var gradient = CalculateGradient(currentSolution, xBatch, yBatch);
                 currentSolution = UpdateSolution(currentSolution, gradient);
@@ -460,113 +359,14 @@ public partial class FTRLOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
     {
         // #1413 CONSOLIDATION: NN solutions go through base.UpdateSolution
         // which synthesizes a TapeStepContext and delegates to Step
-        // (one source of truth, matches PyTorch/TF/JAX). Non-NN solutions
-        // (regression, clustering, classical models) keep the legacy
-        // flat-vector path below for backward compatibility.
+        // (one source of truth, matches PyTorch/TF/JAX). Other solutions
+        // (regression, clustering, classical models) step on their joined parameters.
         if (currentSolution is AiDotNet.Interfaces.INeuralNetwork<T>)
         {
             return base.UpdateSolution(currentSolution, gradient);
         }
-        // === Partially Vectorized FTRL Update using IEngine (Phase B: US-GPU-015) ===
-        // FTRL uses L1 thresholding which requires conditional logic per-element
-        // Vectorized: gradient operations, sigma calculation, state updates
-        // Element-wise: L1 thresholding conditional
 
-        var parameters = InterfaceGuard.Parameterizable(currentSolution).GetParameters();
-
-        // Save pre-update parameters for reverse updates (vectorized copy)
-        _previousParameters = new Vector<T>(parameters);
-
-        var alpha = NumOps.FromDouble(_options.Alpha);
-        var beta = NumOps.FromDouble(_options.Beta);
-        var lambda1 = NumOps.FromDouble(_options.Lambda1);
-        var lambda2 = NumOps.FromDouble(_options.Lambda2);
-
-        // Vectorized gradient squared calculation
-        var gradSquared = (Vector<T>)Engine.Multiply(gradient, gradient);
-
-        // Vectorized n update: n = n + g^2
-        var nPlusGradSq = (Vector<T>)Engine.Add((_n ?? throw new InvalidOperationException("_n is null where it is required.")), gradSquared);
-
-        // Vectorized sqrt operations for sigma calculation
-        var sqrtNPlusGradSq = (Vector<T>)Engine.Sqrt(nPlusGradSq);
-        var sqrtN = (Vector<T>)Engine.Sqrt(_n);
-        var numerator = (Vector<T>)Engine.Subtract(sqrtNPlusGradSq, sqrtN);
-        var sigma = (Vector<T>)Engine.Divide(numerator, alpha);
-
-        // Vectorized z update: z = z + g - sigma * params
-        var sigmaTimesParams = (Vector<T>)Engine.Multiply(sigma, parameters);
-        var gradMinusSigmaParams = (Vector<T>)Engine.Subtract(gradient, sigmaTimesParams);
-        _z = (Vector<T>)Engine.Add((_z ?? throw new InvalidOperationException("_z is null where it is required.")), gradMinusSigmaParams);
-
-        // Update n state
-        _n = nPlusGradSq;
-
-        // L1 thresholding as an engine select: zero where |z| <= lambda1.
-        var newCoefficients = FtrlProximalWeights(_z.AsTensor(), nPlusGradSq.AsTensor(), alpha, beta, lambda1, lambda2)
-            .AsVector();
-
-        return InterfaceGuard.Parameterizable(currentSolution).WithParameters(newCoefficients);
-    }
-
-    /// <summary>
-    /// The FTRL-Proximal closed-form weights from the accumulators:
-    /// w = -sign(z) * (|z| - lambda1) / (lambda2 + (sqrt(n) + beta) / alpha) where |z| > lambda1, and 0 (the L1
-    /// sparsity threshold) elsewhere.
-    /// </summary>
-    private Tensor<T> FtrlProximalWeights(Tensor<T> z, Tensor<T> n, T alpha, T beta, T lambda1, T lambda2)
-    {
-        var engine = Engine;
-        var absZ = engine.TensorAbs(z);
-        var numerator = engine.TensorMultiply(engine.TensorNegate(engine.TensorSign(z)), engine.TensorSubtractScalar(absZ, lambda1));
-        var denominator = engine.TensorAddScalar(
-            engine.TensorDivideScalar(engine.TensorAddScalar(engine.TensorSqrt(n), beta), alpha), lambda2);
-        var weights = engine.TensorDivide(numerator, denominator);
-        return engine.TensorWhere(engine.TensorGreaterThan(absZ, lambda1), weights, new Tensor<T>(z._shape));
-    }
-
-    /// <summary>
-    /// Reverses an FTRL gradient update to recover original parameters.
-    /// </summary>
-    /// <param name="updatedParameters">Parameters after FTRL update</param>
-    /// <param name="appliedGradients">The gradients that were applied</param>
-    /// <returns>Original parameters before the update</returns>
-    /// <remarks>
-    /// <para>
-    /// FTRL's reverse update is complex due to its sparse regularization with thresholding.
-    /// This method must be called immediately after UpdateParameters while the internal state (_z, _n) is fresh.
-    /// Note: FTRL uses L1 regularization which causes sparsity through thresholding, making perfect reversal impossible.
-    /// This implementation provides an approximate reverse based on the FTRL update formula.
-    /// </para>
-    /// <para><b>For Beginners:</b> This calculates where parameters were before an FTRL update.
-    /// FTRL is designed for sparse data and uses thresholding (setting small values to zero), which is
-    /// irreversible. This reverse method approximates the original parameters using FTRL's internal state.
-    /// </para>
-    /// </remarks>
-    public override Vector<T> ReverseUpdate(Vector<T> updatedParameters, Vector<T> appliedGradients)
-    {
-        if (updatedParameters == null)
-            throw new ArgumentNullException(nameof(updatedParameters));
-        if (appliedGradients == null)
-            throw new ArgumentNullException(nameof(appliedGradients));
-
-        if (updatedParameters.Length != appliedGradients.Length)
-        {
-            throw new ArgumentException(
-                $"Updated parameters size ({updatedParameters.Length}) must match applied gradients size ({appliedGradients.Length})",
-                nameof(appliedGradients));
-        }
-
-        if (_previousParameters == null || _previousParameters.Length != updatedParameters.Length)
-        {
-            throw new InvalidOperationException(
-                "FTRL optimizer state is not initialized. ReverseUpdate must be called after UpdateSolution.");
-        }
-
-        // FTRL's complex proximal gradient descent with L1 thresholding makes exact reversal impossible.
-        // Return the pre-update parameters that were saved in UpdateSolution (vectorized copy).
-        // This is the best we can do for FTRL due to the irreversible L1 thresholding.
-        return new Vector<T>(_previousParameters);
+        return StepJoinedSolution(currentSolution, gradient);
     }
 
     /// <summary>
@@ -617,63 +417,6 @@ public partial class FTRLOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
     }
 
     /// <summary>
-    /// Initializes FTRL optimizer state on the GPU.
-    /// </summary>
-    /// <param name="parameterCount">Number of parameters.</param>
-    /// <param name="backend">GPU backend for memory allocation.</param>
-    public override void InitializeGpuState(int parameterCount, IDirectGpuBackend backend)
-    {
-        if (_gpuStateInitialized && _gpuZ != null && _gpuN != null)
-            return;
-
-        // Allocate GPU buffers for z and n state (initialized to zero)
-        var zeros = new float[parameterCount];
-        _gpuZ = backend.AllocateBuffer(zeros);
-        _gpuN = backend.AllocateBuffer(zeros);
-
-        _t = 0;
-        _gpuStateInitialized = true;
-    }
-
-    /// <summary>
-    /// Updates parameters on GPU using FTRL optimization.
-    /// </summary>
-    public override void UpdateParametersGpu(IGpuBuffer parameters, IGpuBuffer gradients, int parameterCount, IDirectGpuBackend backend)
-    {
-        if (!_gpuStateInitialized || _gpuZ == null || _gpuN == null)
-        {
-            InitializeGpuState(parameterCount, backend);
-        }
-
-        _t++;
-
-        // Call the FTRL GPU kernel
-        backend.FtrlUpdate(
-            parameters,
-            gradients,
-            (_gpuZ ?? throw new InvalidOperationException("_gpuZ is null where it is required.")),
-            (_gpuN ?? throw new InvalidOperationException("_gpuN is null where it is required.")),
-            (float)_options.Alpha,
-            (float)_options.Lambda1,
-            (float)_options.Lambda2,
-            (float)_options.Beta,
-            parameterCount
-        );
-    }
-
-    /// <summary>
-    /// Disposes GPU-allocated optimizer state.
-    /// </summary>
-    public override void DisposeGpuState()
-    {
-        _gpuZ?.Dispose();
-        _gpuZ = null;
-        _gpuN?.Dispose();
-        _gpuN = null;
-        _gpuStateInitialized = false;
-    }
-
-    /// <summary>
     /// Generates a unique key for caching gradients.
     /// </summary>
     /// <remarks>
@@ -689,6 +432,6 @@ public partial class FTRLOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
     protected override string GenerateGradientCacheKey(IFullModel<T, TInput, TOutput> model, TInput X, TOutput y)
     {
         var baseKey = base.GenerateGradientCacheKey(model, X, y);
-        return $"{baseKey}_FTRL_{_options.Alpha}_{_options.Beta}_{_options.Lambda1}_{_options.Lambda2}_{_t}";
+        return $"{baseKey}_FTRL_{_options.Alpha}_{_options.Beta}_{_options.Lambda1}_{_options.Lambda2}";
     }
 }

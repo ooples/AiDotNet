@@ -322,20 +322,10 @@ public abstract partial class DomainAdaptationClassifierBase<T> : ProbabilisticC
         if (!(options.AdaptationWeight >= 0) || double.IsInfinity(options.AdaptationWeight))
             throw new InvalidOperationException("AdaptationWeight must be a non-negative, finite number.");
 
-        NumFeatures = x.Columns;
-        ClassLabels = ExtractClassLabels(y);
-        NumClasses = ClassLabels.Length;
-        TaskType = InferTaskType(y);
-
-        var random = options.Seed.HasValue
-            ? RandomHelper.CreateSeededRandom(options.Seed.Value)
-            : RandomHelper.CreateSecureRandom();
-
-        int hiddenUnits = options.HiddenUnits;
-        _hiddenWeights = GlorotUniform(NumFeatures, hiddenUnits, random);
-        _hiddenBias = new Tensor<T>(new[] { hiddenUnits });
-        _outputWeights = GlorotUniform(hiddenUnits, NumClasses, random);
-        _outputBias = new Tensor<T>(new[] { NumClasses });
+        // Fitting is not a step of the caller's training loop: the fitted classifier outlives the call, and an engine
+        // result rented from the caller's TensorArena would be reissued after Reset/Dispose (as AnomalyDetectorBase
+        // and CausalDiscoveryBase do).
+        using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
 
         bool adapt = target is not null && target.Rows > 0 && options.AdaptationWeight > 0;
         if (adapt && target is not null)
@@ -351,21 +341,31 @@ public abstract partial class DomainAdaptationClassifierBase<T> : ProbabilisticC
                     target.Rows < minimum ? nameof(target) : nameof(x));
         }
 
-        if (options.ClassWeights is not null && options.ClassWeights.Length != NumClasses)
-            throw new ArgumentException(
-                $"ClassWeights has {options.ClassWeights.Length} entries but the labels hold {NumClasses} classes; " +
-                "give one weight per class, in the order of the sorted class labels.", nameof(y));
+        // A fitted model stays as it is when anything here is refused, so nothing is stored before this point.
+        var classLabels = ExtractClassLabels(y);
 
-        // Per-row source weights from ClassWeights / UseClassWeights. Null when every weight is 1, so an
-        // unweighted run performs exactly the update it always did.
-        var classWeights = ComputeClassWeights(y);
-        double[]? rowWeights = null;
-        if (classWeights.Any(w => w != 1.0))
-        {
-            var classIndex = GetClassIndexTensor(y).ToArray();
-            rowWeights = new double[classIndex.Length];
-            for (int i = 0; i < classIndex.Length; i++) rowWeights[i] = classIndex[i] >= 0 ? classWeights[classIndex[i]] : 0.0;
-        }
+        // Per-row source weights from the class weights. Null when every weight is 1, so an unweighted run performs
+        // exactly the update it always did.
+        var classIndex = GetClassIndexTensor(y, classLabels).ToArray();
+        var classWeights = TrainingWeights.ForClasses(
+            options, classLabels.Select(NumOps.ToDouble).ToArray(), classIndex, countingWeights: null);
+        double[]? rowWeights = TrainingWeights.ForRows(null, classWeights, classIndex, allowNegative: false);
+
+        NumFeatures = x.Columns;
+        ClassLabels = classLabels;
+        NumClasses = ClassLabels.Length;
+        TaskType = InferTaskType(y);
+
+        var random = options.Seed.HasValue
+            ? RandomHelper.CreateSeededRandom(options.Seed.Value)
+            : RandomHelper.CreateSecureRandom();
+
+        int hiddenUnits = options.HiddenUnits;
+        _hiddenWeights = GlorotUniform(NumFeatures, hiddenUnits, random);
+        _hiddenBias = new Tensor<T>(new[] { hiddenUnits });
+        _outputWeights = GlorotUniform(hiddenUnits, NumClasses, random);
+        _outputBias = new Tensor<T>(new[] { NumClasses });
+
         InitializeAuxiliaryParameters(hiddenUnits, NumClasses, random);
         if (adapt) InitializeAlignment(hiddenUnits, NumClasses, random);
 

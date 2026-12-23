@@ -104,11 +104,14 @@ public class OptimizerFactoryTests
         var rebuilt = OptimizerFactory<double, Matrix<double>, Vector<double>>.CreateOptimizer(factoryType);
         Assert.Equal(optimizer.GetType(), rebuilt.GetType());
 
-        if (optimizer is IGradientBasedOptimizer<double, Matrix<double>, Vector<double>> gradientBased)
+        // Newton's method and Levenberg-Marquardt need the training data as well as the gradient, so they step in Optimize.
+        if (optimizer is IGradientBasedOptimizer<double, Matrix<double>, Vector<double>> gradientBased
+            and not NewtonMethodOptimizer<double, Matrix<double>, Vector<double>>
+            and not LevenbergMarquardtOptimizer<double, Matrix<double>, Vector<double>>)
         {
             var parameters = new Vector<double>(new[] { 0.5, -0.25, 0.125 });
             var gradient = new Vector<double>(new[] { 0.1, -0.2, 0.3 });
-            var updated = gradientBased.UpdateParameters(parameters, gradient);
+            var updated = gradientBased.StepJoined(parameters, gradient);
 
             Assert.Equal(parameters.Length, updated.Length);
             for (int i = 0; i < updated.Length; i++)

@@ -29,6 +29,11 @@ namespace AiDotNet.Finance.Forecasting.Foundation;
 /// language model knowledge. It translates seasonal/trend patterns into text descriptions
 /// and aligns time series embeddings to these text prototypes via contrastive learning.
 /// </para>
+/// <para>
+/// Training adds the paper's text-prototype-aligned contrast (Eq. 3) to the forecast loss: each patch embedding is drawn
+/// toward the prototypes, and its coordinates on the prototype axes are contrasted with those of an augmented view and of
+/// other patches (see <see cref="TESTOptions{T}.AlignmentWeight"/>).
+/// </para>
 /// <para><b>For Beginners:</b> TEST bridges the gap between language models and time series
 /// by creating text descriptions of temporal patterns (like "rising trend with weekly
 /// seasonality") and teaching the model to align numerical patterns with these descriptions.
@@ -86,9 +91,11 @@ public partial class TEST<T> : TimeSeriesFoundationModelBase<T>
     private int _numLayers;
     private int _numHeads;
     private double _dropout;
-    private FoundationModelSize _modelSize;
     private int _numPrototypes;
     private double _alignmentWeight;
+
+    // Draws the augmented view of every training step; seeded from Options.Seed when it is set.
+    private readonly Random _trainingRandom = RandomHelper.CreateSecureRandom();
 
     #endregion
 
@@ -109,7 +116,7 @@ public partial class TEST<T> : TimeSeriesFoundationModelBase<T>
     /// <inheritdoc/>
     public override bool UseNativeMode => _useNativeMode;
     /// <inheritdoc/>
-    public override FoundationModelSize ModelSize => _modelSize;
+    public override FoundationModelSize ModelSize => FoundationModelSize.Base;
     /// <inheritdoc/>
     public override int MaxContextLength => _contextLength;
     /// <inheritdoc/>
@@ -138,6 +145,7 @@ public partial class TEST<T> : TimeSeriesFoundationModelBase<T>
         options ??= new TESTOptions<T>();
         _options = options;
         Options = _options;
+        CopyOptionsToFields(options); // Before the session is opened: invalid options must not leave one behind.
 
         _useNativeMode = false;
         OnnxModelPath = onnxModelPath;
@@ -146,8 +154,6 @@ public partial class TEST<T> : TimeSeriesFoundationModelBase<T>
         _optimizer = optimizer
     ?? CreateRecipeOptimizer();
         _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
-
-        CopyOptionsToFields(options);
     }
 
     /// <summary>
@@ -163,6 +169,9 @@ public partial class TEST<T> : TimeSeriesFoundationModelBase<T>
         options ??= new TESTOptions<T>();
         _options = options;
         Options = _options;
+        // The precedence of the layers' own seeds: an explicit architecture seed, then the options'.
+        int? seed = architecture.HasExplicitRandomSeed ? architecture.RandomSeed : options.Seed ?? architecture.RandomSeed;
+        if (seed.HasValue) _trainingRandom = RandomHelper.CreateSeededRandom(seed.Value);
 
         _useNativeMode = true;
         OnnxSession = null;
@@ -178,14 +187,7 @@ public partial class TEST<T> : TimeSeriesFoundationModelBase<T>
 
     private void CopyOptionsToFields(TESTOptions<T> options)
     {
-        Guard.Positive(options.ContextLength, nameof(options.ContextLength));
-        Guard.Positive(options.ForecastHorizon, nameof(options.ForecastHorizon));
-        Guard.Positive(options.PatchLength, nameof(options.PatchLength));
-        Guard.Positive(options.HiddenDimension, nameof(options.HiddenDimension));
-        Guard.Positive(options.TextEmbeddingDimension, nameof(options.TextEmbeddingDimension));
-        Guard.Positive(options.NumLayers, nameof(options.NumLayers));
-        Guard.Positive(options.NumHeads, nameof(options.NumHeads));
-        Guard.Positive(options.NumPrototypes, nameof(options.NumPrototypes));
+        options.Validate();
 
         _contextLength = options.ContextLength;
         _forecastHorizon = options.ForecastHorizon;
@@ -195,7 +197,6 @@ public partial class TEST<T> : TimeSeriesFoundationModelBase<T>
         _numLayers = options.NumLayers;
         _numHeads = options.NumHeads;
         _dropout = options.DropoutRate;
-        _modelSize = options.ModelSize;
         _numPrototypes = options.NumPrototypes;
         _alignmentWeight = options.AlignmentWeight;
     }
@@ -251,7 +252,7 @@ public partial class TEST<T> : TimeSeriesFoundationModelBase<T>
                 { "NumLayers", _numLayers },
                 { "NumPrototypes", _numPrototypes },
                 { "AlignmentWeight", _alignmentWeight },
-                { "ModelSize", _modelSize.ToString() },
+                { "ModelSize", ModelSize.ToString() },
                 { "UseNativeMode", _useNativeMode },
                 { "ParameterCount", GetParameterCount() }
             },
@@ -333,6 +334,141 @@ public partial class TEST<T> : TimeSeriesFoundationModelBase<T>
             ["NumPrototypes"] = NumOps.FromDouble(_numPrototypes),
             ["LastLoss"] = lastLoss
         };
+    }
+
+    #endregion
+
+    #region Text-Prototype Alignment
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// The forecast loss plus <see cref="TESTOptions{T}.AlignmentWeight"/> times the text-prototype-aligned contrast of
+    /// Sun et al. 2023 (Sec. 3.3, Eq. 3). The window's normalization and its augmented view are computed before the step
+    /// and travel in its data, so a compiled plan replays each step on its own window and draws. With a zero weight, or
+    /// with custom layers that hold no prototype bank, only the forecast loss is trained.
+    /// </remarks>
+    protected override IReadOnlyList<Training.TrainingObjective<T>>? DefineTrainingObjectives(Tensor<T> input, Tensor<T> expectedOutput)
+    {
+        int bank = Layers.FindIndex(layer => layer is PrototypeAlignmentLayer<T>);
+        if (!_useNativeMode || _alignmentWeight <= 0 || bank < 0 || Layers[bank] is not PrototypeAlignmentLayer<T> prototypes) return null;
+
+        Tensor<T> window;
+        Vector<T> mean, std;
+        using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
+            window = NormalizeInstanceReversibly(input, out mean, out std).Contiguous();
+        int batch = mean.Length;
+        window = Engine.Reshape(window, new[] { batch, window.Length / batch });
+        var loss = LossFunction;
+        return new[]
+        {
+            new Training.TrainingObjective<T>(
+                new[]
+                {
+                    window, expectedOutput, AugmentedView(window), new Tensor<T>(new[] { batch, 1 }, mean), new Tensor<T>(new[] { batch, 1 }, std),
+                },
+                data =>
+                {
+                    var embedding = RunLayers(data[0], 0, bank);
+                    var forecast = RunLayers(embedding, bank, Layers.Count);
+                    forecast = Engine.Reshape(forecast, new[] { batch, forecast.Length / batch });
+                    forecast = Engine.TensorAdd(
+                        Engine.TensorMultiply(forecast, Engine.TensorBroadcastTo(data[4], forecast.Shape.ToArray())),
+                        Engine.TensorBroadcastTo(data[3], forecast.Shape.ToArray()));
+                    if (forecast.Length == data[1].Length) forecast = Engine.Reshape(forecast, data[1].Shape.ToArray());
+                    var supervised = Engine.Reshape(loss.ComputeTapeLoss(forecast, data[1]), new[] { 1 });
+                    var alignment = TextPrototypeLoss(Engine, Tokens(embedding), Tokens(RunLayers(data[2], 0, bank)),
+                        prototypes.GetTrainableParameters()[0]);
+                    return Engine.TensorAdd(supervised, Engine.TensorMultiplyScalar(alignment, NumOps.FromDouble(_alignmentWeight)));
+                }),
+        };
+    }
+
+    /// <inheritdoc/>
+    private protected override bool AccumulatesDeclaredObjective
+        => _useNativeMode && _alignmentWeight > 0 && Layers.Any(layer => layer is PrototypeAlignmentLayer<T>);
+
+    private Tensor<T> RunLayers(Tensor<T> x, int from, int to)
+    {
+        for (int i = from; i < to; i++) x = Layers[i].Forward(x);
+        return x;
+    }
+
+    // Every patch embedding of the batch as a row: the paper's minibatch of instances.
+    private Tensor<T> Tokens(Tensor<T> embedding)
+    {
+        int width = embedding.Shape[embedding.Rank - 1];
+        return Engine.Reshape(embedding, new[] { embedding.Length / width, width });
+    }
+
+    /// <summary>
+    /// Eq. 3 for patch embeddings <c>[N, M]</c>, those of their augmented view and the text prototypes <c>[P, M]</c>, as
+    /// means over the prototypes: minus the cosine similarity of embeddings and prototypes, plus the feature-wise contrast
+    /// (Eq. 2) of the feature matrix <c>m = e · tpᵀ</c>, whose P columns are the embeddings' coordinates on the
+    /// prototype axes. A column is drawn to its own column in the augmented view and away from its column over other
+    /// patches (each row's negative is the next patch, which does not overlap it) and from every other column.
+    /// </summary>
+    /// <remarks>The prototypes are the pivots the encoder is moved toward, fixed embeddings in the paper, so this loss
+    /// gives them no gradient. The paper names a temperature but states no value; the similarities are used as they are
+    /// (temperature 1).</remarks>
+    internal static Tensor<T> TextPrototypeLoss(IEngine engine, Tensor<T> embeddings, Tensor<T> augmented, Tensor<T> prototypes)
+    {
+        var ops = MathHelper.GetNumericOperations<T>();
+        var pivots = engine.TensorTranspose(engine.StopGradient(prototypes));                                   // [M, P]
+        int rows = embeddings.Shape[0], features = pivots.Shape[1];
+        Tensor<T> Unit(Tensor<T> x, int axis) => engine.TensorDivide(x, engine.TensorBroadcastTo(
+            engine.TensorSqrt(engine.TensorAddScalar(engine.ReduceSum(engine.TensorSquare(x), new[] { axis }, true), ops.FromDouble(1e-12))),
+            x.Shape.ToArray()));
+        var similarity = engine.TensorMatMul(Unit(embeddings, 1), Unit(pivots, 0));                             // [N, P]
+        var coordinates = engine.TensorMatMul(embeddings, pivots);                                              // [N, P]
+        var others = rows == 1 ? coordinates : engine.TensorConcatenate(new[]
+        {
+            engine.TensorNarrow(coordinates, 0, 1, rows - 1), engine.TensorNarrow(coordinates, 0, 0, 1),
+        }, 0);
+        var anchor = Unit(coordinates, 0);
+        var positive = Unit(engine.TensorMatMul(augmented, pivots), 0);
+        var negative = Unit(others, 0);
+        var toPositive = engine.ReduceSum(engine.TensorMultiply(anchor, positive), new[] { 0 }, false);          // [P]
+        // Cosines are at most 1, so the exponentials need no shift. One pair of [P, P] matrices for the uniformity term.
+        var columns = engine.TensorTranspose(anchor);
+        var spread = engine.TensorLog(engine.ReduceSum(engine.TensorExp(engine.TensorConcatenate(new[]
+        {
+            engine.TensorMatMul(columns, positive), engine.TensorMatMul(columns, negative),
+        }, 1)), new[] { 1 }, false));                                                                            // [P]
+        // Eq. 2 after its arrow: this term takes the place of the alignment and difference terms before it.
+        var uniformity = engine.TensorSubtract(spread, toPositive);
+        var contrast = engine.TensorDivideScalar(engine.ReduceSum(uniformity, new[] { 0 }, false), ops.FromDouble(features));
+        return engine.TensorSubtract(engine.Reshape(contrast, new[] { 1 }),
+            engine.Reshape(engine.ReduceMean(similarity, new[] { 0, 1 }, false), new[] { 1 }));
+    }
+
+    /// <summary>
+    /// The positive instances of Sec. 3.1: each patch of the normalized window <c>[B, steps]</c> is replaced, with equal
+    /// probability, by its weak augmentation (scaled and jittered) or its strong one (cut into segments that are shuffled,
+    /// and jittered).
+    /// </summary>
+    /// <remarks>The paper gives no magnitudes; these are the defaults of Um et al. 2017 ("Data Augmentation of Wearable
+    /// Sensor Data"), which introduced the transforms: jitter 0.05, scale 1 ± 0.1 and up to 4 segments.</remarks>
+    private Tensor<T> AugmentedView(Tensor<T> window)
+    {
+        var source = window.Cast<double>().ToArray();
+        var view = new double[source.Length];
+        double Gaussian() => Math.Sqrt(-2.0 * Math.Log(1.0 - _trainingRandom.NextDouble())) * Math.Cos(2.0 * Math.PI * _trainingRandom.NextDouble());
+        for (int start = 0; start < source.Length; start += _patchLength)
+        {
+            int length = Math.Min(_patchLength, source.Length - start);
+            var order = Enumerable.Range(0, length).ToArray();
+            double scale = 1.0;
+            if (_trainingRandom.NextDouble() < 0.5) scale += 0.1 * Gaussian();
+            else if (length > 1)
+            {
+                int segments = 2 + _trainingRandom.Next(Math.Min(4, length) - 1);
+                order = Enumerable.Range(0, segments)
+                    .Select(s => (Key: _trainingRandom.NextDouble(), From: s * length / segments, To: (s + 1) * length / segments))
+                    .OrderBy(s => s.Key).SelectMany(s => Enumerable.Range(s.From, s.To - s.From)).ToArray();
+            }
+            for (int i = 0; i < length; i++) view[start + i] = scale * source[start + order[i]] + 0.05 * Gaussian();
+        }
+        return new Tensor<double>(view, window.Shape.ToArray()).Cast<T>();
     }
 
     #endregion

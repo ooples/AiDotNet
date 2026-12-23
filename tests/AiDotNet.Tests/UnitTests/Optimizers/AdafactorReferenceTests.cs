@@ -83,7 +83,7 @@ public class AdafactorReferenceTests
         var gradients = f["gradients"]!.Select(g => Doubles(g)).ToArray();
         for (int k = 0; k < gradients.Length; k++)
         {
-            parameters = optimizer.UpdateParameters(parameters, new Vector<double>(gradients[k]));
+            parameters = optimizer.StepJoined(parameters, new Vector<double>(gradients[k]));
             Close(Doubles(f["unfactored"]![k]!), parameters.ToArray(), $"unfactored step {k + 1}");
         }
     }

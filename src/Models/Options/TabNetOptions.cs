@@ -71,7 +71,7 @@ public class TabNetOptions<T> : RiskModelOptions<T>
     public int NumDecisionSteps { get; set; } = 5;
 
     /// <summary>
-    /// Gets or sets the dimension of the feature transformation (also known as HiddenDimension).
+    /// Gets or sets the dimension of the feature transformation.
     /// </summary>
     /// <value>The feature dimension, defaulting to 64.</value>
     /// <remarks>
@@ -90,15 +90,6 @@ public class TabNetOptions<T> : RiskModelOptions<T>
     /// </para>
     /// </remarks>
     public int FeatureDimension { get; set; } = 64;
-
-    /// <summary>
-    /// Alias for FeatureDimension for backward compatibility.
-    /// </summary>
-    public int HiddenDimension
-    {
-        get => FeatureDimension;
-        set => FeatureDimension = value;
-    }
 
     /// <summary>
     /// Gets or sets the dimension of the output at each decision step.

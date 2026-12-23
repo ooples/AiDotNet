@@ -75,7 +75,8 @@ internal sealed class BestRqNetwork<T>
         if (d % _o.NumAttentionHeads != 0)
             throw new ArgumentException($"EncoderDim {d} must divide into {_o.NumAttentionHeads} heads.", nameof(options));
         _mel = new MelSpectrogram<T>(sampleRate: _o.SampleRate, nMels: _o.NumMels, nFft: _o.WindowLength,
-            hopLength: _o.HopLength, logMel: true, logOffset: _o.LogMelFloor);
+            hopLength: _o.HopLength, logMel: true, logOffset: _o.LogMelFloor,
+            normalization: MelFilterNormalization.UnitSum);
         // The paper gives the strides; the 3×3 kernels with ReLU are ESPnet's Conv2dSubsampling, as W2vBertNetwork uses.
         FirstConv = Own(new Conv2DLayer<T>(1, d, 3, 3, 2, 2, 0, 0));
         SecondConv = Own(new Conv2DLayer<T>(d, d, 3, 3, 2, 2, 0, 0));
@@ -136,8 +137,14 @@ internal sealed class BestRqNetwork<T>
     /// deviation of 1").</summary>
     public double[,] Features(IReadOnlyList<double> waveform)
     {
+        double sumSq = 0;
+        for (int i = 0; i < waveform.Count; i++)
+            sumSq += waveform[i] * waveform[i];
+        double rms = waveform.Count > 0 ? Math.Sqrt(sumSq / waveform.Count) : 0;
+        double invScale = rms > 1e-12 ? 1.0 / rms : 1.0;
+
         var samples = new Tensor<T>(new[] { waveform.Count });
-        for (int i = 0; i < waveform.Count; i++) samples[i] = NumOps.FromDouble(waveform[i]);
+        for (int i = 0; i < waveform.Count; i++) samples[i] = NumOps.FromDouble(waveform[i] * invScale);
         Tensor<T> mel;
         using (AiDotNet.Tensors.Engines.Compilation.GraphMode.SuspendRecording())
         {
@@ -293,9 +300,15 @@ internal sealed class BestRqNetwork<T>
         return count == 0 ? sum : _engine.TensorMultiplyScalar(sum, NumOps.FromDouble(1.0 / (count * (double)_o.NumCodebooks)));
     }
 
+    /// <summary><see cref="Features"/> of a waveform as engine operations.</summary>
     public Tensor<T> FeatureTensor(Tensor<T> waveform)
     {
-        var mel = _mel.Forward(waveform);
+        // The unit-RMS scaling Features applies: the mel's log offset keeps the later normalization from undoing a gain.
+        var allAxes = Enumerable.Range(0, waveform.Rank).ToArray();
+        var rms = _engine.TensorSqrt(_engine.ReduceMean(_engine.TensorMultiply(waveform, waveform), allAxes, keepDims: true));
+        var scale = _engine.TensorWhere(_engine.TensorGreaterThan(rms, NumOps.FromDouble(1e-12)), rms,
+            _engine.TensorAddScalar(new Tensor<T>(rms.Shape.ToArray()), NumOps.One));
+        var mel = _mel.Forward(_engine.TensorDivide(waveform, _engine.TensorBroadcastTo(scale, waveform.Shape.ToArray())));
         int frames = mel.Shape[0], bins = mel.Shape[1];
         var mean = _engine.TensorBroadcastTo(_engine.ReduceMean(mel, new[] { 0 }, keepDims: true), new[] { frames, bins });
         var centered = _engine.TensorSubtract(mel, mean);

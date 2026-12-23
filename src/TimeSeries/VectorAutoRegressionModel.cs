@@ -95,7 +95,9 @@ public partial class VectorAutoRegressionModel<T> : TimeSeriesModelBase<T>, IMul
     /// <summary>
     /// Matrix of residuals (errors) from the model fit.
     /// </summary>
-    [Buffer(Availability = ParameterAvailability.Fit)]
+    // Fitted from the training rows: saved with the model, but no part of the parameter vector, so nothing that sets
+    // parameters can overwrite it.
+    [FittedParameter(InputSized = true)]
     private Matrix<T> _residuals;
 
     /// <summary>
@@ -232,7 +234,9 @@ public partial class VectorAutoRegressionModel<T> : TimeSeriesModelBase<T>, IMul
     // The observations the model was trained on, one row per time, and whether they are one series given as the
     // training target (the input rows then label its times). A fitted buffer like the residuals, and like the
     // training series this replaced: it has a slot in the parameter layout.
-    [Buffer(Availability = ParameterAvailability.Fit)]
+    // Fitted from the training rows: saved with the model, but no part of the parameter vector, so nothing that sets
+    // parameters can overwrite it.
+    [FittedParameter(InputSized = true)]
     private Matrix<T> _observations = new Matrix<T>(0, 0);
     private bool _univariate;
 

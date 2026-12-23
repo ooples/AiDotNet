@@ -79,4 +79,32 @@ internal sealed class SerializedPatchAttention<T>
         var perPoint = engine.TensorIndexSelect(all, PtOps.Indices(plan.Inverse), 0);
         return Projection.Forward(perPoint);
     }
+
+    /// <summary>
+    /// The same attention over a padded level: every patch has one length, padded keys take no weight (see
+    /// <see cref="PaddedPatches{T}"/>) and every real row reads its own patch's output.
+    /// </summary>
+    internal Tensor<T> ForwardPadded(PaddedPointCloudLevel<T> level, Tensor<T> x, int orderIndex)
+    {
+        var engine = _ctx.Engine;
+        int c = Channels, h = NumHeads, d = c / h;
+        double scale = 1.0 / Math.Sqrt(d);
+        var patches = level.Patches(orderIndex, PatchSize, h, scale);
+        int p = patches.Count, l = patches.Length;
+        var qkv = engine.TensorConcatenate(new[] { Qkv.Forward(x), level.ZeroRow(3 * c) }, 0);
+        var rows = engine.Reshape(engine.TensorIndexSelect(qkv, patches.Gather, 0), new[] { p, l, 3 * c });
+
+        Tensor<T> Heads(int part, Tensor<T> channel)
+        {
+            var slice = engine.TensorSlice(rows, new[] { 0, 0, part * c }, new[] { p, l, c });
+            var heads = engine.TensorPermute(engine.Reshape(slice, new[] { p, l, h, d }), new[] { 0, 2, 1, 3 });
+            return engine.TensorConcatenate(new[] { heads, channel }, 3);
+        }
+
+        var mixed = PaddedPointCloudOps.Attention(engine, Heads(0, patches.QueryChannel), Heads(1, patches.KeyChannel),
+            Heads(2, patches.ValueChannel), scale);
+        var values = engine.TensorSlice(mixed, new[] { 0, 0, 0, 0 }, new[] { p, h, l, d });
+        var merged = engine.Reshape(engine.TensorPermute(values, new[] { 0, 2, 1, 3 }), new[] { p * l, c });
+        return Projection.Forward(engine.TensorIndexSelect(merged, patches.Inverse, 0));
+    }
 }

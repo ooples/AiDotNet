@@ -41,17 +41,25 @@ internal sealed class SamTraining<T>
         _alpha = alpha;
     }
 
+    private const int Rounds = 11;
+
+    // An episode's draws, one row per image: the first point (x, y), the box (x0, y0, x1, y1), whether the episode is a
+    // box one, then each round's flag for adding a correction and its uniform draw.
+    private const int BoxAt = 2, IsBoxAt = 6, CorrectsAt = 7, DrawAt = CorrectsAt + Rounds, EpisodeLength = DrawAt + Rounds;
+
     /// <summary>
     /// The training objective of one training call of a SAM-family model: <paramref name="input"/> is one image
     /// <c>[C, H, W]</c> (or <c>[1, C, H, W]</c>) or a batch <c>[B, C, H, W]</c>, and <paramref name="expectedOutput"/>
-    /// holds each image's ground-truth mask (<c>B·H·W</c> values, image-major). Each image gets its own per-image
-    /// objective (<paramref name="perImage"/>, which draws that image's prompts when called), and the step minimizes their
-    /// mean, so a batch takes one optimizer step.
+    /// holds each image's ground-truth mask (<c>B·H·W</c> values, image-major). Each image gets its own prompts
+    /// (<paramref name="draw"/>, from its binary mask, called in batch order), and the step minimizes the mean of
+    /// <paramref name="loss"/> (image, mask <c>[1, 1, H, W]</c>, prompts <c>[1, n]</c>) over the images, so a batch takes
+    /// one optimizer step.
     /// </summary>
     /// <remarks>Declared through <c>DefineTrainingObjectives</c>, the objective runs on both training entry points: a
-    /// direct <c>Train</c> call and an optimizer-driven step with the caller's optimizer.</remarks>
+    /// direct <c>Train</c> call and an optimizer-driven step with the caller's optimizer. The images, masks and prompts
+    /// are the step's data, so a compiled plan replays each step on its own.</remarks>
     internal static Training.TrainingObjective<T> Declare(IEngine engine, Tensor<T> input, Tensor<T> expectedOutput,
-        Func<Tensor<T>, Tensor<T>, Func<Tensor<T>>> perImage)
+        Func<double[], int, int, double[]> draw, Func<Tensor<T>, Tensor<T>, Tensor<T>, Tensor<T>> loss)
     {
         if (input is null) throw new ArgumentNullException(nameof(input));
         if (expectedOutput is null) throw new ArgumentNullException(nameof(expectedOutput));
@@ -62,20 +70,38 @@ internal sealed class SamTraining<T>
         if (expectedOutput.Length != batch * h * w)
             throw new ArgumentException($"The ground truth is one {h}x{w} mask per image ({batch} x {h} x {w} values); "
                 + $"got {expectedOutput.Length} values.", nameof(expectedOutput));
-        var masks = engine.Reshape(expectedOutput.Contiguous(), new[] { batch, h * w });
-        var objectives = new Func<Tensor<T>>[batch];
-        for (int b = 0; b < batch; b++)
+        var truth = Binary(expectedOutput);
+        var drawn = new List<double>();
+        for (int b = 0; b < batch; b++) drawn.AddRange(draw(truth.Skip(b * h * w).Take(h * w).ToArray(), h, w));
+        int length = drawn.Count / batch;
+        var masks = new Tensor<double>(truth, new[] { batch, 1, h, w }).Cast<T>();
+        var prompts = new Tensor<double>(drawn.ToArray(), new[] { batch, length }).Cast<T>();
+        return new Training.TrainingObjective<T>(new[] { images, masks, prompts }, views =>
         {
-            var image = batch == 1 ? images : engine.TensorSlice(images, new[] { b, 0, 0, 0 }, new[] { 1, channels, h, w });
-            var mask = engine.TensorSlice(masks, new[] { b, 0 }, new[] { 1, h * w });
-            objectives[b] = perImage(image, mask);
-        }
-        return new Training.TrainingObjective<T>(new[] { images }, _ =>
-        {
-            Tensor<T> total = objectives[0]();
-            for (int b = 1; b < batch; b++) total = engine.TensorAdd(total, objectives[b]());
+            Tensor<T>? total = null;
+            for (int b = 0; b < batch; b++)
+            {
+                var one = batch == 1
+                    ? loss(views[0], views[1], views[2])
+                    : loss(engine.TensorSlice(views[0], new[] { b, 0, 0, 0 }, new[] { 1, channels, h, w }),
+                        engine.TensorSlice(views[1], new[] { b, 0, 0, 0 }, new[] { 1, 1, h, w }),
+                        engine.TensorSlice(views[2], new[] { b, 0 }, new[] { 1, length }));
+                total = total is null ? one : engine.TensorAdd(total, one);
+            }
+            if (total is null) throw new ArgumentException("A training batch has at least one image.");
             return batch == 1 ? total : engine.TensorMultiplyScalar(total, NumOps.FromDouble(1.0 / batch));
         });
+    }
+
+    /// <summary>The interactive objective of one training call, its prompts drawn from <paramref name="random"/>.</summary>
+    internal Training.TrainingObjective<T> Declare(Tensor<T> input, Tensor<T> expectedOutput, Random random)
+        => Declare(_engine, input, expectedOutput, (truth, h, w) => DrawEpisode(truth, h, w, random), Loss);
+
+    private static double[] Binary(Tensor<T> mask)
+    {
+        var values = mask.Contiguous().Cast<double>().ToArray();
+        for (int i = 0; i < values.Length; i++) values[i] = values[i] > 0.5 ? 1.0 : 0.0;
+        return values;
     }
 
     /// <summary>
@@ -87,30 +113,40 @@ internal sealed class SamTraining<T>
         int h = image.Shape[2], w = image.Shape[3];
         if (groundTruth.Length != h * w)
             throw new ArgumentException($"The ground truth is one {h}x{w} mask.", nameof(groundTruth));
-        var values = groundTruth.Contiguous().Cast<double>().ToArray();
-        var gt = new double[h * w];
-        for (int i = 0; i < gt.Length; i++) gt[i] = values[i] > 0.5 ? 1.0 : 0.0;
-        var truth = new Tensor<double>(new[] { 1, 1, h, w }, new Vector<double>(gt)).Cast<T>();
-        int noPromptRound = 1 + random.Next(9);
-        Tensor<T>? points = null, labels = null, box = null;
-        if (random.NextDouble() < 0.5)
-            box = Box();
-        else if (Sample(gt, w, random, v => v > 0.5) is { } first)
-        {
-            points = new Tensor<double>(new[] { first.X, first.Y }, new[] { 1, 1, 2 }).Cast<T>();
-            labels = Tensor<T>.CreateDefault(new[] { 1, 1 }, NumOps.One);
-        }
-        else box = Box();
-        Tensor<T> Box() => new Tensor<double>(new[] { 1, 4 }, new Vector<double>(NoisyBox(gt, h, w, random))).Cast<T>();
-
-        var draws = new Tensor<T>[11];
-        for (int round = 0; round < draws.Length; round++)
-        {
-            double drawVal = round > 0 && round != noPromptRound && round != 10 ? random.NextDouble() : 0.0;
-            draws[round] = new Tensor<double>(new[] { drawVal }, new[] { 1 }).Cast<T>();
-        }
-        return () => Loss(image, truth, points, labels, box, noPromptRound, draws, h, w);
+        var gt = Binary(groundTruth);
+        var truth = new Tensor<double>(gt, new[] { 1, 1, h, w }).Cast<T>();
+        var episode = new Tensor<double>(DrawEpisode(gt, h, w, random), new[] { 1, EpisodeLength }).Cast<T>();
+        return () => Loss(image, truth, episode);
     }
+
+    /// <summary>One image's prompts and sampling draws, laid out as the constants above say.</summary>
+    private double[] DrawEpisode(double[] gt, int h, int w, Random random)
+    {
+        var episode = new double[EpisodeLength];
+        int noPromptRound = 1 + random.Next(9);
+        if (random.NextDouble() >= 0.5 && Sample(gt, w, random, v => v > 0.5) is { } first)
+        {
+            episode[0] = first.X;
+            episode[1] = first.Y;
+        }
+        else
+        {
+            NoisyBox(gt, h, w, random).CopyTo(episode, BoxAt);
+            episode[IsBoxAt] = 1.0;
+        }
+        // EfficientSAM's decoder keeps the first MaxPromptPoints tokens, the points before the box's corners: a box
+        // episode adds a correction only while both corners still fit, so the decoder never sees a cut box.
+        int room = episode[IsBoxAt] > 0.5 && Efficient ? _network.Configuration.MaxPromptPoints - 2 : int.MaxValue;
+        for (int round = 1; round < Rounds - 1; round++)
+        {
+            if (round == noPromptRound) continue;
+            episode[DrawAt + round] = random.NextDouble();
+            if (room-- > 0) episode[CorrectsAt + round] = 1.0;
+        }
+        return episode;
+    }
+
+    private bool Efficient => _network.Configuration.DecoderStyle == SamDecoderStyle.EfficientSam;
 
     /// <summary>
     /// The objective for a batch of images <c>[B, C, H, W]</c> and their ground-truth masks (<c>B·H·W</c> values, one
@@ -145,39 +181,44 @@ internal sealed class SamTraining<T>
         };
     }
 
-    private Tensor<T> Loss(Tensor<T> image, Tensor<T> truth, Tensor<T>? points, Tensor<T>? labels,
-        Tensor<T>? box, int noPromptRound, Tensor<T>[] draws, int h, int w)
+    /// <summary>
+    /// The loss of one image <c>[1, C, H, W]</c> with its mask <c>[1, 1, H, W]</c> and its episode's draws.
+    /// </summary>
+    /// <remarks>Every episode runs the same operations whatever was drawn, so one compiled plan serves them all: a prompt
+    /// the episode does not have keeps its token, which no other token attends to (label −2, or a zero validity), and the
+    /// first round decodes every mask and scores the ones its kind of prompt allows.</remarks>
+    private Tensor<T> Loss(Tensor<T> image, Tensor<T> truth, Tensor<T> episode)
     {
         var net = _network;
+        int h = image.Shape[2], w = image.Shape[3];
         var embedding = net.EncodeImage(_predictor is null ? net.Preprocess(image) : _predictor.PrepareTraining(image));
         var positional = net.DensePositional();
-        // EfficientSAM's decoder keeps the first MaxPromptPoints tokens, the points before the box's corners: a box
-        // episode adds a correction only while both corners still fit, so the decoder never sees a cut box.
-        int? correctionRoom = box is not null && net.Configuration.DecoderStyle == SamDecoderStyle.EfficientSam
-            ? net.Configuration.MaxPromptPoints - 2 : null;
         // The prompts are in the image's pixels; a square transform resizes the image to the encoder square, so the
         // prompts move with it (the predictor's apply_coords). Padding alone leaves them where they are.
-        var promptScale = PromptScale(h, w);
+        Tensor<T> Drawn(int at, int count) => _engine.TensorSlice(episode, new[] { 0, at }, new[] { 1, count });
+        var isBox = Drawn(IsBoxAt, 1);
+        var isPoint = _engine.ScalarMinusTensor(NumOps.One, isBox);
+        var box = EncoderFramePrompt(Drawn(BoxAt, 4), h, w);
+        // One row (x, y, label) per prompt point: the first point, then the corrections.
+        var prompts = Row(EncoderFramePrompt(Drawn(0, 2), h, w), LabelWhere(isPoint, isPoint));
         Tensor<T>? previous = null;
         Tensor<T>? total = null;
-        for (int round = 0; round < 11; round++)
+        for (int round = 0; round < Rounds; round++)
         {
-            if (round > 0 && round != noPromptRound && round != 10
-                && (correctionRoom is not int room || (points?.Shape[1] ?? 0) < room))
+            if (round > 0 && round < Rounds - 1)
             {
                 var predicted = _engine.TensorGreaterThan(Postprocess(previous ?? throw new InvalidOperationException("The previous round has no prediction."), h, w), NumOps.Zero);
                 var error = _engine.Reshape(_engine.TensorSubtract(truth, predicted), new[] { h * w });
-                var sampled = SampleErrorPoint(_engine, error, draws[round], w);
-                var point = _engine.TensorSlice(sampled, new[] { 0, 0, 0 }, new[] { 1, 1, 2 });
-                var label = _engine.Reshape(_engine.TensorSlice(sampled, new[] { 0, 0, 2 }, new[] { 1, 1, 1 }), new[] { 1, 1 });
-                points = points is null ? point : _engine.TensorConcatenate(new[] { points, point }, 1);
-                labels = labels is null ? label : _engine.TensorConcatenate(new[] { labels, label }, 1);
+                var sampled = _engine.Reshape(SampleErrorPoint(_engine, error, _engine.Reshape(Drawn(DrawAt + round, 1), new[] { 1 }), w), new[] { 1, 3 });
+                var label = LabelWhere(Drawn(CorrectsAt + round, 1), _engine.TensorSlice(sampled, new[] { 0, 2 }, new[] { 1, 1 }));
+                prompts = _engine.TensorConcatenate(new[]
+                {
+                    prompts, Row(EncoderFramePrompt(_engine.TensorSlice(sampled, new[] { 0, 0 }, new[] { 1, 2 }), h, w), label),
+                }, 1);
             }
-            var (sparse, dense) = net.EncodePrompts(ScalePrompt(points, promptScale), labels, ScalePrompt(box, promptScale),
-                net.AcceptsMaskPrompts ? previous : null);
-            bool ambiguous = round == 0 && box is null;
-            var (low, iou) = net.DecodeMasks(embedding, positional, sparse, dense, multimask: ambiguous,
-                sparseValidity: net.SparsePromptValidity(labels, box is not null));
+            var (sparse, dense, validity) = Encode(prompts, box, isBox, episode, round, net.AcceptsMaskPrompts ? previous : null);
+            var (low, iou) = net.DecodeMasks(embedding, positional, sparse, dense, multimask: false,
+                sparseValidity: validity, allMasks: round == 0);
             var full = Postprocess(low, h, w);
             Tensor<T>? best = null, chosen = null;
             for (int m = 0; m < low.Shape[1]; m++)
@@ -187,22 +228,89 @@ internal sealed class SamTraining<T>
                 var difference = _engine.TensorSubtract(predictedIou, _engine.StopGradient(ActualIou(_engine, logits, truth)));
                 var loss = _engine.TensorAdd(MaskLoss(logits, truth), _engine.TensorMultiply(difference, difference));
                 var candidate = _engine.TensorSlice(low, new[] { 0, m, 0, 0 }, new[] { 1, 1, low.Shape[2], low.Shape[3] });
-                if (best is null) { best = loss; chosen = candidate; }
-                else
-                {
-                    // Strict comparison keeps the first minimum, including exact ties, just as argmin.
-                    var better = _engine.TensorLessThan(loss, best);
-                    best = _engine.TensorWhere(better, loss, best);
-                    chosen = _engine.TensorWhere(_engine.TensorBroadcastTo(
-                        _engine.Reshape(better, new[] { 1, 1, 1, 1 }), candidate.Shape.ToArray()), candidate, chosen!);
-                }
+                if (best is null || chosen is null) { best = loss; chosen = candidate; continue; }
+                // The first round's masks are the single one, a box's, then the ambiguity-aware ones, of which a point
+                // takes the lowest loss. The strict comparison keeps the first minimum, including exact ties, just as argmin.
+                var point = _engine.Reshape(isPoint, new[] { 1 });
+                var better = m == 1 ? point : _engine.TensorMultiply(_engine.TensorLessThan(loss, best), point);
+                best = _engine.TensorWhere(better, loss, best);
+                chosen = _engine.TensorWhere(_engine.TensorBroadcastTo(
+                    _engine.Reshape(better, new[] { 1, 1, 1, 1 }), candidate.Shape.ToArray()), candidate, chosen);
             }
-            total = total is null ? best! : _engine.TensorAdd(total, best!);
-            previous = _engine.StopGradient(chosen!);
+            if (best is null || chosen is null) throw new InvalidOperationException("The mask decoder returned no mask.");
+            total = total is null ? best : _engine.TensorAdd(total, best);
+            previous = _engine.StopGradient(chosen);
         }
-        return _engine.TensorMultiplyScalar(total!, NumOps.FromDouble(1.0 / 11));
+        return _engine.TensorMultiplyScalar(total ?? throw new InvalidOperationException("An episode has at least one round."),
+            NumOps.FromDouble(1.0 / Rounds));
     }
 
+    // A point's label where the flag is 1, and the absent label -2 where it is 0.
+    private Tensor<T> LabelWhere(Tensor<T> flag, Tensor<T> label)
+        => _engine.TensorSubtract(_engine.TensorMultiply(flag, label),
+            _engine.TensorMultiplyScalar(_engine.ScalarMinusTensor(NumOps.One, flag), NumOps.FromDouble(2)));
+
+    private Tensor<T> Row(Tensor<T>? xy, Tensor<T> label)
+        => _engine.Reshape(_engine.TensorConcatenate(new[] { xy ?? throw new ArgumentNullException(nameof(xy)), label }, 1), new[] { 1, 1, 3 });
+
+    // The sparse and dense embeddings of the prompts so far, and which sparse tokens the episode really has.
+    private (Tensor<T> Sparse, Tensor<T> Dense, Tensor<T>? Validity) Encode(Tensor<T> prompts, Tensor<T>? box, Tensor<T> isBox,
+        Tensor<T> episode, int round, Tensor<T>? masks)
+    {
+        var net = _network;
+        if (box is null) throw new ArgumentNullException(nameof(box));
+        if (Efficient)
+        {
+            // EfficientSAM takes exactly MaxPromptPoints points, a box's corners being two of them.
+            int max = net.Configuration.MaxPromptPoints;
+            var packed = Training.CompiledStepHostValue<T>.Compute("SamEfficientPromptPoints", new[] { prompts, box, episode },
+                new[] { 1, max, 3 }, (inputs, output) => PackEfficientPrompts(inputs[0], inputs[1], inputs[2], round, output));
+            var packedLabels = _engine.Reshape(_engine.TensorSlice(packed, new[] { 0, 0, 2 }, new[] { 1, max, 1 }), new[] { 1, max });
+            var (points, none) = net.EncodePrompts(_engine.TensorSlice(packed, new[] { 0, 0, 0 }, new[] { 1, max, 2 }), packedLabels, null, masks);
+            return (points, none, net.SparsePromptValidity(packedLabels, hasBox: false));
+        }
+        // Without a box the points are followed by SAM's learned not-a-point token (label -1).
+        int count = prompts.Shape[1] + 1;
+        var isPoint = _engine.ScalarMinusTensor(NumOps.One, isBox);
+        var padding = Row(new Tensor<T>(new[] { 1, 2 }), LabelWhere(isPoint, _engine.TensorMultiplyScalar(isPoint, NumOps.FromDouble(-1))));
+        var all = _engine.TensorConcatenate(new[] { prompts, padding }, 1);
+        var labels = _engine.Reshape(_engine.TensorSlice(all, new[] { 0, 0, 2 }, new[] { 1, count, 1 }), new[] { 1, count });
+        var (sparse, dense) = net.EncodePrompts(_engine.TensorSlice(all, new[] { 0, 0, 0 }, new[] { 1, count, 2 }), labels, box, masks);
+        var valid = _engine.ScalarMinusTensor(NumOps.One, _engine.TensorEquals(_engine.TensorRound(labels), NumOps.FromDouble(-2)));
+        return (sparse, dense, _engine.TensorConcatenate(new[] { valid, isBox, isBox }, 1));
+    }
+
+    /// <summary>
+    /// EfficientSAM's prompt points: the points the episode has added by <paramref name="round"/> and a box's corners
+    /// (labels 2 and 3), then the corrections that found no error (label −2), then invalid points (coordinates and label
+    /// −1) up to the prompt length, and cut to it.
+    /// </summary>
+    private static void PackEfficientPrompts(Tensor<T> prompts, Tensor<T> box, Tensor<T> episode, int round, Tensor<T> output)
+    {
+        var rows = prompts.Contiguous().Cast<double>().ToArray();
+        var corners = box.Contiguous().Cast<double>().ToArray();
+        var drawn = episode.Contiguous().Cast<double>().ToArray();
+        bool hasBox = drawn[IsBoxAt] > 0.5;
+        var present = new List<double[]>();
+        var absent = new List<double[]>();
+        for (int i = 0; i < rows.Length / 3; i++)
+        {
+            // Row 0 is the first point and row i the correction of round i.
+            if (i == 0 ? hasBox : i > round || drawn[CorrectsAt + i] < 0.5) continue;
+            bool missing = Math.Round(rows[3 * i + 2]) == -2.0;
+            (missing ? absent : present).Add(new[] { rows[3 * i], rows[3 * i + 1], rows[3 * i + 2] });
+        }
+        if (hasBox)
+        {
+            present.Add(new[] { corners[0], corners[1], 2.0 });
+            present.Add(new[] { corners[2], corners[3], 3.0 });
+        }
+        present.AddRange(absent);
+        int max = output.Shape[1];
+        while (present.Count < max) present.Add(new[] { -1.0, -1.0, -1.0 });
+        new Tensor<double>(present.Take(max).SelectMany(p => p).ToArray(), new[] { 3 * max }).Cast<T>()
+            .AsSpan().CopyTo(output.AsWritableSpan());
+    }
 
     /// <summary>The (x, y) factors from an <paramref name="h"/>×<paramref name="w"/> image's pixels to the encoder
     /// frame, or null where that frame is the image's own (SAM's padding, or an image already at the square).</summary>

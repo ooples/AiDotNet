@@ -44,6 +44,12 @@ public sealed class TokenizerRegistry : ITokenizerRegistry
 {
     private readonly ConcurrentDictionary<string, ITokenizer> _map = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, IReadOnlyList<int>> _stopTokenIds = new(StringComparer.OrdinalIgnoreCase);
+    private readonly IChatTemplateRegistry? _chatTemplates;
+
+    public TokenizerRegistry(IChatTemplateRegistry? chatTemplates = null)
+    {
+        _chatTemplates = chatTemplates;
+    }
 
     /// <inheritdoc/>
     public bool TryGet(string modelName, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out ITokenizer? tokenizer)
@@ -66,6 +72,7 @@ public sealed class TokenizerRegistry : ITokenizerRegistry
     public bool Remove(string modelName)
     {
         _stopTokenIds.TryRemove(modelName, out _);
+        _chatTemplates?.Remove(modelName);
         return _map.TryRemove(modelName, out _);
     }
 
@@ -84,6 +91,12 @@ public sealed class TokenizerRegistry : ITokenizerRegistry
 
         var tokenizer = AutoTokenizer.FromPretrained(target);
         Register(modelName, tokenizer, ReadConfigEosTokenIds(target));
+
+        if (_chatTemplates is not null && _chatTemplates.DetectFromTokenizerDirectory(target) is { } detectedTemplate)
+        {
+            _chatTemplates.Register(modelName, detectedTemplate);
+        }
+
         return tokenizer;
     }
 

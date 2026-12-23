@@ -2003,7 +2003,7 @@ public static partial class CompiledTapeTrainingStep<T>
     /// Traces <paramref name="objective"/> once and compiles it, recording the trace's signature for replay
     /// (<paramref name="guard"/> is null, with <paramref name="reason"/>, when the trace cannot be signed).
     /// </summary>
-    private static ICompiledTrainingPlan<T> CompileClosurePlan(
+    internal static ICompiledTrainingPlan<T> CompileClosurePlan(
         Func<Tensor<T>> objective,
         Tensor<T>[] parameters,
         out ClosureObjectiveGuard<T>? guard,

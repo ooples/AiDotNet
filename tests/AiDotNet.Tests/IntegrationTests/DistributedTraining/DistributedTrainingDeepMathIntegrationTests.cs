@@ -2,10 +2,13 @@ using AiDotNet.DistributedTraining;
 using AiDotNet.Interfaces;
 using AiDotNet.LinearAlgebra;
 using AiDotNet.Models.Inputs;
+using AiDotNet.Models.Options;
+using AiDotNet.Models.Results;
 using AiDotNet.Optimizers;
 using Xunit;
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading.Tasks;
 
 namespace AiDotNet.Tests.IntegrationTests.DistributedTraining;
@@ -456,7 +459,7 @@ public class DistributedTrainingDeepMathIntegrationTests
         var refModel = NewZeroModel();
         var p0 = refModel.GetParameters();
         var g = refModel.ComputeGradients(new Vector<double>(new double[ZeroN]), new Vector<double>(new double[ZeroN]));
-        var expected = NewAdam().UpdateParameters(p0.Clone(), g.Clone());
+        var expected = NewAdam().StepJoined(p0.Clone(), g.Clone());
 
         // ZeRO-1 sharded step.
         var model = NewZeroModel();
@@ -502,7 +505,7 @@ public class DistributedTrainingDeepMathIntegrationTests
     /// INVARIANT (the crux of ZeRO correctness): a TWO-rank ZeRO-1 run — where each rank holds and
     /// updates only its optimizer-state shard, then AllGathers — reconstructs the EXACT SAME full
     /// parameter vector on both ranks, and that vector equals the single-rank result. This proves the
-    /// state partitioning is transparent (per-parameter Adam independence) and the shards tile and
+    /// state partitioning is transparent (each parameter updates independently) and the shards tile and
     /// reassemble correctly.
     /// </summary>
     [Fact(Timeout = 120000)]
@@ -517,8 +520,9 @@ public class DistributedTrainingDeepMathIntegrationTests
         refBackend.Initialize();
         var refConfig = new ShardingConfiguration<double>(refBackend) { AutoSyncGradients = true };
         var refModel = NewZeroModel(1.5);
-        new ZeRO1Optimizer<double, Vector<double>, Vector<double>>(NewAdam(), refConfig).Optimize(ZeroInput(refModel));
+        new ZeRO1Optimizer<double, Vector<double>, Vector<double>>(NewMomentum(), refConfig).Optimize(ZeroInput(refModel));
         var single = refModel.GetParameters();
+        Assert.NotEqual(NewZeroModel().GetParameters().ToArray(), single.ToArray());
         refBackend.Shutdown();
 
         // Two-rank run over a shared InMemory environment.
@@ -534,7 +538,7 @@ public class DistributedTrainingDeepMathIntegrationTests
                 backend.Initialize();
                 var config = new ShardingConfiguration<double>(backend) { AutoSyncGradients = true };
                 var model = NewZeroModel(rank + 1);   // rank 0 -> scale 1, rank 1 -> scale 2
-                new ZeRO1Optimizer<double, Vector<double>, Vector<double>>(NewAdam(), config).Optimize(ZeroInput(model));
+                new ZeRO1Optimizer<double, Vector<double>, Vector<double>>(NewMomentum(), config).Optimize(ZeroInput(model));
                 results[rank] = model.GetParameters();
                 backend.Shutdown();
             }));
@@ -565,8 +569,9 @@ public class DistributedTrainingDeepMathIntegrationTests
         refBackend.Initialize();
         var refConfig = new ShardingConfiguration<double>(refBackend) { AutoSyncGradients = true };
         var refModel = NewZeroModel(1.5);
-        new ZeRO2Optimizer<double, Vector<double>, Vector<double>>(NewAdam(), refConfig).Optimize(ZeroInput(refModel));
+        new ZeRO2Optimizer<double, Vector<double>, Vector<double>>(NewMomentum(), refConfig).Optimize(ZeroInput(refModel));
         var single = refModel.GetParameters();
+        Assert.NotEqual(NewZeroModel().GetParameters().ToArray(), single.ToArray());
         refBackend.Shutdown();
 
         var envId = Guid.NewGuid().ToString();
@@ -581,7 +586,7 @@ public class DistributedTrainingDeepMathIntegrationTests
                 backend.Initialize();
                 var config = new ShardingConfiguration<double>(backend) { AutoSyncGradients = true };
                 var model = NewZeroModel(rank + 1);   // rank 0 -> scale 1, rank 1 -> scale 2
-                new ZeRO2Optimizer<double, Vector<double>, Vector<double>>(NewAdam(), config).Optimize(ZeroInput(model));
+                new ZeRO2Optimizer<double, Vector<double>, Vector<double>>(NewMomentum(), config).Optimize(ZeroInput(model));
                 results[rank] = model.GetParameters();
                 backend.Shutdown();
             }));
@@ -664,8 +669,19 @@ public class DistributedTrainingDeepMathIntegrationTests
         // The data-parallel subgroup reduction must run to completion on both ranks (previously threw).
         Assert.True(errors[0] is null, "rank 0: " + errors[0]);
         Assert.True(errors[1] is null, "rank 1: " + errors[1]);
-        // (assertions continue below)
         AssertHybridConsistent(results);
+
+        // One rank at the mean gradient (scale 1.5) must land on the same parameters, having moved.
+        var refBackend = new InMemoryCommunicationBackend<double>(0, 1, Guid.NewGuid().ToString());
+        refBackend.Initialize();
+        var refModel = NewZeroModel(1.5);
+        new HybridShardedModel<double, Vector<double>, Vector<double>>(
+                refModel, new ShardingConfiguration<double>(refBackend) { AutoSyncGradients = true }, 1, 1, 1)
+            .Train(new Vector<double>(new double[ZeroN]), new Vector<double>(new double[ZeroN]));
+        refBackend.Shutdown();
+        Assert.NotEqual(NewZeroModel().GetParameters().ToArray(), refModel.GetParameters().ToArray());
+        for (int i = 0; i < ZeroN; i++)
+            Assert.Equal(refModel.GetParameters()[i], results[0][i], ZeroTol);
     }
 
     private static void AssertHybridConsistent(Vector<double>[] results)
@@ -936,8 +952,9 @@ public class DistributedTrainingDeepMathIntegrationTests
         refBackend.Initialize();
         var refConfig = new ShardingConfiguration<double>(refBackend) { AutoSyncGradients = true };
         var refModel = NewZeroModel(1.5);
-        new FSDPOptimizer<double, Vector<double>, Vector<double>>(NewAdam(), refConfig).Optimize(ZeroInput(refModel));
+        new FSDPOptimizer<double, Vector<double>, Vector<double>>(NewMomentum(), refConfig).Optimize(ZeroInput(refModel));
         var single = refModel.GetParameters();
+        Assert.NotEqual(NewZeroModel().GetParameters().ToArray(), single.ToArray());
         refBackend.Shutdown();
 
         var envId = Guid.NewGuid().ToString();
@@ -952,7 +969,7 @@ public class DistributedTrainingDeepMathIntegrationTests
                 backend.Initialize();
                 var config = new ShardingConfiguration<double>(backend) { AutoSyncGradients = true };
                 var model = NewZeroModel(rank + 1);   // rank 0 -> scale 1, rank 1 -> scale 2
-                new FSDPOptimizer<double, Vector<double>, Vector<double>>(NewAdam(), config).Optimize(ZeroInput(model));
+                new FSDPOptimizer<double, Vector<double>, Vector<double>>(NewMomentum(), config).Optimize(ZeroInput(model));
                 results[rank] = model.GetParameters();
                 backend.Shutdown();
             }));
@@ -1117,8 +1134,9 @@ public class DistributedTrainingDeepMathIntegrationTests
         refBackend.Initialize();
         var refConfig = new ShardingConfiguration<double>(refBackend) { AutoSyncGradients = true };
         var refModel = NewZeroModel(1.5);
-        makeOptimizer(refConfig).Optimize(ZeroInput(refModel));
-        var single = refModel.GetParameters();
+        var start = refModel.GetParameters();
+        var single = ParametersOf(makeOptimizer(refConfig).Optimize(ZeroInput(refModel)));
+        Assert.NotEqual(start.ToArray(), single.ToArray());
         refBackend.Shutdown();
 
         var envId = Guid.NewGuid().ToString();
@@ -1133,14 +1151,234 @@ public class DistributedTrainingDeepMathIntegrationTests
                 backend.Initialize();
                 var config = new ShardingConfiguration<double>(backend) { AutoSyncGradients = true };
                 var model = NewZeroModel(rank + 1);   // rank 0 -> scale 1, rank 1 -> scale 2
-                makeOptimizer(config).Optimize(ZeroInput(model));
-                results[rank] = model.GetParameters();
+                results[rank] = ParametersOf(makeOptimizer(config).Optimize(ZeroInput(model)));
                 backend.Shutdown();
             }));
         }
         await Task.WhenAll(tasks);
         return (single, results);
     }
+
+    // The step returns a new model; the one passed in keeps its parameters.
+    private static Vector<double> ParametersOf(OptimizationResult<double, Vector<double>, Vector<double>> result)
+        => ((IParameterizable<double, Vector<double>, Vector<double>>)(result.BestSolution
+            ?? throw new InvalidOperationException("The step returned no model."))).GetParameters();
+
+    // Adam's first step is the learning rate times the sign of the gradient, so it would hide a missing reduction.
+    private static IGradientBasedOptimizer<double, Vector<double>, Vector<double>> NewSgd()
+        => new StochasticGradientDescentOptimizer<double, Vector<double>, Vector<double>>(null,
+            new StochasticGradientDescentOptimizerOptions<double, Vector<double>, Vector<double>> { InitialLearningRate = 0.1 });
+
+    /// <summary>
+    /// The hybrid optimizer takes one step on the reduced gradient of the step's own parameters, as DDP does: it used to
+    /// run the wrapped optimizer's local loop first and then step again with that loop's last gradient.
+    /// </summary>
+    [Fact(Timeout = 120000)]
+    public async Task Hybrid_TwoDataParallelRanks_TakeTheSameSingleStepAsDDP()
+    {
+        await Task.Yield();
+        var (single, ranks) = await RunTwoRankVsSingleAtMeanGradient(
+            cfg => new HybridShardedOptimizer<double, Vector<double>, Vector<double>>(NewSgd(), cfg));
+        AssertTwoRankReconstructsSingle(single, ranks);
+        var (ddp, _) = await RunTwoRankVsSingleAtMeanGradient(
+            cfg => new DDPOptimizer<double, Vector<double>, Vector<double>>(NewSgd(), cfg));
+        for (int i = 0; i < ZeroN; i++) Assert.Equal(ddp[i], single[i], ZeroTol);
+    }
+
+    /// <summary>Tensor-parallel ranks hold partial gradients, which add up: scales 1 and 2 step as one rank at scale 3.</summary>
+    [Fact(Timeout = 120000)]
+    public async Task Hybrid_TwoTensorParallelRanks_StepOnTheSumOfTheirGradients()
+    {
+        await Task.Yield();
+        var (atMean, ranks) = await RunTwoRankVsSingleAtMeanGradient(
+            cfg => new HybridShardedOptimizer<double, Vector<double>, Vector<double>>(NewSgd(), cfg,
+                pipelineParallelSize: 1, tensorParallelSize: cfg.CommunicationBackend.WorldSize, dataParallelSize: 1));
+        var start = NewZeroModel().GetParameters();
+        for (int i = 0; i < ZeroN; i++)
+        {
+            Assert.Equal(ranks[0][i], ranks[1][i], ZeroTol);
+            Assert.Equal(2 * (atMean[i] - start[i]), ranks[0][i] - start[i], ZeroTol);
+        }
+    }
+
+    /// <summary>
+    /// A backend without Send/Receive reduces each group on its own, as the point-to-point path does. One world
+    /// all-reduce used to stand in for every group at once, so each rank stepped on the sum of all groups' gradients.
+    /// </summary>
+    [Theory(Timeout = 120000)]
+    [InlineData(2, 1, 2, new[] { 1.5, 1.5, 6.0, 6.0 })]    // data groups {0,1} and {2,3}: means
+    [InlineData(2, 2, 1, new[] { 3.0, 3.0, 12.0, 12.0 })]  // tensor groups {0,1} and {2,3}: sums
+    [InlineData(1, 2, 2, new[] { 7.5, 7.5, 7.5, 7.5 })]    // tensor groups {0,2} and {1,3}, then data groups {0,1} and {2,3}
+    public async Task Hybrid_WithoutPointToPoint_ReducesEachGroupAsSendReceiveDoes(
+        int pipeline, int tensor, int data, double[] expectedScales)
+    {
+        var pointToPoint = await RunHybridRanks(pipeline, tensor, data, SubgroupPath.PointToPoint);
+        var slots = await RunHybridRanks(pipeline, tensor, data, SubgroupPath.AllReduce);
+        var gathered = await RunHybridRanks(pipeline, tensor, data, SubgroupPath.AllGather);
+
+        for (int rank = 0; rank < 4; rank++)
+        {
+            int count = pointToPoint[rank].Length;
+            var start = NewHybridRankModel(rank, pipeline).GetParameters();
+            Assert.Equal(start.Length, count);
+            for (int i = 0; i < count; i++)
+            {
+                // SGD at rate 0.1 on the mock gradient 0.01 (i + 1) times the group's reduced scale.
+                Assert.Equal(start[i] - 0.1 * 0.01 * (i + 1) * expectedScales[rank], pointToPoint[rank][i], ZeroTol);
+                Assert.Equal(pointToPoint[rank][i], slots[rank][i], ZeroTol);
+                Assert.Equal(pointToPoint[rank][i], gathered[rank][i], ZeroTol);
+            }
+        }
+    }
+
+    /// <summary>Every reduction keeps two groups of different lengths apart on every path.</summary>
+    [Theory(Timeout = 120000)]
+    [InlineData(ReductionOperation.Sum, 3.0, -12.0)]
+    [InlineData(ReductionOperation.Average, 1.5, -6.0)]
+    [InlineData(ReductionOperation.Max, 2.0, -4.0)]
+    [InlineData(ReductionOperation.Min, 1.0, -8.0)]
+    [InlineData(ReductionOperation.Product, 2.0, 32.0)]
+    public async Task SubgroupReduction_TwoGroupsOfDifferentLengths_StayApartOnEveryPath(
+        ReductionOperation operation, double first, double second)
+    {
+        double[] values = { 1.0, 2.0, -4.0, -8.0 };
+        foreach (SubgroupPath path in new[] { SubgroupPath.PointToPoint, SubgroupPath.AllReduce, SubgroupPath.AllGather })
+        {
+            var results = await OnFourRanks(path, backend =>
+            {
+                int group = backend.Rank / 2;
+                // 1500 needs a second base-1024 digit when the lengths are exchanged.
+                var reduced = new Vector<double>(Enumerable.Repeat(values[backend.Rank], group == 0 ? 3 : 1500).ToArray());
+                SubgroupCollectives.AllReduce(backend, reduced, new[] { 2 * group, 2 * group + 1 }, group, 2, operation);
+                return reduced;
+            });
+            for (int rank = 0; rank < 4; rank++)
+            {
+                Assert.Equal(rank < 2 ? 3 : 1500, results[rank].Length);
+                Assert.All(results[rank].ToArray(), v => Assert.Equal(rank < 2 ? first : second, v, ZeroTol));
+            }
+        }
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task SubgroupReduction_WithNoUsableOperation_NamesWhatIsMissing()
+    {
+        var messages = new string[4];
+        await OnFourRanks(SubgroupPath.None, backend =>
+        {
+            int group = backend.Rank / 2;
+            var error = Assert.Throws<NotSupportedException>(() => SubgroupCollectives.AllReduce(
+                backend, new Vector<double>(new double[3]), new[] { 2 * group, 2 * group + 1 }, group, 2, ReductionOperation.Sum));
+            messages[backend.Rank] = error.Message;
+            return new Vector<double>(new double[1]);
+        });
+        foreach (string message in messages)
+        {
+            Assert.Contains("Send and Receive", message, StringComparison.Ordinal);
+            Assert.Contains("AllReduce", message, StringComparison.Ordinal);
+            Assert.Contains("AllGather", message, StringComparison.Ordinal);
+            Assert.Contains(nameof(RestrictedBackend), message, StringComparison.Ordinal);
+        }
+    }
+
+    // Gradient scales 1, 2, 4 and 8 make every group's sum and mean distinct; with two pipeline stages the second stage
+    // holds fewer parameters.
+    private static DistributedTrainingIntegrationTests.MockDistributedModel NewHybridRankModel(int rank, int pipeline)
+        => new(pipeline == 2 && rank >= 2 ? 5 : ZeroN, gradientScale: 1 << rank);
+
+    private static Task<Vector<double>[]> RunHybridRanks(int pipeline, int tensor, int data, SubgroupPath path)
+        => OnFourRanks(path, backend =>
+        {
+            var config = new ShardingConfiguration<double>(backend) { AutoSyncGradients = true };
+            var optimizer = new HybridShardedOptimizer<double, Vector<double>, Vector<double>>(
+                NewSgd(), config, pipeline, tensor, data);
+            return ParametersOf(optimizer.Optimize(ZeroInput(NewHybridRankModel(backend.Rank, pipeline))));
+        });
+
+    private static async Task<Vector<double>[]> OnFourRanks(
+        SubgroupPath path, Func<ICommunicationBackend<double>, Vector<double>> body)
+    {
+        string envId = Guid.NewGuid().ToString();
+        try
+        {
+            return await Task.WhenAll(Enumerable.Range(0, 4).Select(rank => Task.Run(() =>
+            {
+                var backend = new RestrictedBackend(new InMemoryCommunicationBackend<double>(rank, 4, envId), path);
+                backend.Initialize();
+                var result = body(backend);
+                backend.Shutdown();
+                return result;
+            })));
+        }
+        finally
+        {
+            InMemoryCommunicationBackend<double>.ClearEnvironment(envId);
+        }
+    }
+
+    private enum SubgroupPath { PointToPoint, AllReduce, AllGather, None }
+
+    /// <summary>An in-memory backend that lacks the operations tried before <c>path</c>, as NCCL lacks Send and Receive.</summary>
+    private sealed class RestrictedBackend : ICommunicationBackend<double>
+    {
+        private readonly InMemoryCommunicationBackend<double> _inner;
+        private readonly SubgroupPath _path;
+
+        public RestrictedBackend(InMemoryCommunicationBackend<double> inner, SubgroupPath path)
+        {
+            _inner = inner;
+            _path = path;
+        }
+
+        private void Require(SubgroupPath last, string operation)
+        {
+            if (_path > last) throw new NotSupportedException(operation);
+        }
+
+        public int Rank => _inner.Rank;
+        public int WorldSize => _inner.WorldSize;
+        public bool IsInitialized => _inner.IsInitialized;
+        public void Initialize() => _inner.Initialize();
+        public void Shutdown() => _inner.Shutdown();
+        public void Barrier() => _inner.Barrier();
+
+        public void AllReduce(Vector<double> data, ReductionOperation operation)
+        {
+            Require(SubgroupPath.AllReduce, nameof(AllReduce));
+            _inner.AllReduce(data, operation);
+        }
+
+        public Vector<double> AllGather(Vector<double> sendData)
+        {
+            Require(SubgroupPath.AllGather, nameof(AllGather));
+            return _inner.AllGather(sendData);
+        }
+
+        public Vector<double> Broadcast(Vector<double> data, int root = 0) => _inner.Broadcast(data, root);
+        public Vector<double> Scatter(Vector<double> sendData, int root = 0) => _inner.Scatter(sendData, root);
+        public Vector<double> ReduceScatter(Vector<double> data, ReductionOperation operation)
+            => _inner.ReduceScatter(data, operation);
+
+        public void Send(Vector<double> data, int destinationRank, int tag = 0)
+        {
+            Require(SubgroupPath.PointToPoint, nameof(Send));
+            _inner.Send(data, destinationRank, tag);
+        }
+
+        public Vector<double> Receive(int sourceRank, int count, int tag = 0)
+        {
+            Require(SubgroupPath.PointToPoint, nameof(Receive));
+            return _inner.Receive(sourceRank, count, tag);
+        }
+    }
+
+    // Keeps state like Adam, and its first step still scales with the gradient.
+    private static IGradientBasedOptimizer<double, Vector<double>, Vector<double>> NewMomentum()
+        => new MomentumOptimizer<double, Vector<double>, Vector<double>>(null,
+            new MomentumOptimizerOptions<double, Vector<double>, Vector<double>>
+            {
+                InitialLearningRate = 0.1, InitialMomentum = 0.9, UseAdaptiveLearningRate = false,
+            });
 
     private static void AssertTwoRankReconstructsSingle(Vector<double> single, Vector<double>[] ranks)
     {
@@ -1160,7 +1398,7 @@ public class DistributedTrainingDeepMathIntegrationTests
     {
         await Task.Yield();
         var (single, ranks) = await RunTwoRankVsSingleAtMeanGradient(
-            cfg => new DDPOptimizer<double, Vector<double>, Vector<double>>(NewAdam(), cfg));
+            cfg => new DDPOptimizer<double, Vector<double>, Vector<double>>(NewSgd(), cfg));
         AssertTwoRankReconstructsSingle(single, ranks);
     }
 
@@ -1175,7 +1413,7 @@ public class DistributedTrainingDeepMathIntegrationTests
     {
         await Task.Yield();
         var (single, ranks) = await RunTwoRankVsSingleAtMeanGradient(
-            cfg => new AsyncSGDOptimizer<double, Vector<double>, Vector<double>>(NewAdam(), cfg, allowStaleness: 0));
+            cfg => new AsyncSGDOptimizer<double, Vector<double>, Vector<double>>(NewSgd(), cfg, allowStaleness: 0));
         AssertTwoRankReconstructsSingle(single, ranks);
     }
 
@@ -1188,7 +1426,7 @@ public class DistributedTrainingDeepMathIntegrationTests
     {
         await Task.Yield();
         var (single, ranks) = await RunTwoRankVsSingleAtMeanGradient(
-            cfg => new ElasticOptimizer<double, Vector<double>, Vector<double>>(NewAdam(), cfg, minWorkers: 1, maxWorkers: 8));
+            cfg => new ElasticOptimizer<double, Vector<double>, Vector<double>>(NewSgd(), cfg, minWorkers: 1, maxWorkers: 8));
         AssertTwoRankReconstructsSingle(single, ranks);
     }
 
@@ -1204,7 +1442,7 @@ public class DistributedTrainingDeepMathIntegrationTests
         await Task.Yield();
         var (single, ranks) = await RunTwoRankVsSingleAtMeanGradient(
             cfg => new GradientCompressionOptimizer<double, Vector<double>, Vector<double>>(
-                NewAdam(), cfg, compressionRatio: 1.0, useQuantization: false, useSparsification: false));
+                NewSgd(), cfg, compressionRatio: 1.0, useQuantization: false, useSparsification: false));
         AssertTwoRankReconstructsSingle(single, ranks);
     }
 
@@ -1287,36 +1525,6 @@ public class DistributedTrainingDeepMathIntegrationTests
         {
             backend.Shutdown();
         }
-    }
-
-    // Exposes the protected restart helper the hybrid optimizer applies before re-applying synchronized gradients.
-    private sealed class RestartProbe : HybridShardedOptimizer<double, Vector<double>, Vector<double>>
-    {
-        private RestartProbe(IOptimizer<double, Vector<double>, Vector<double>> wrapped, IShardingConfiguration<double> config)
-            : base(wrapped, config) { }
-
-        internal static Vector<double> Restart(Vector<double> saved, IFullModel<double, Vector<double>, Vector<double>> stepped)
-            => CarryForwardNonTrainableState(saved, stepped);
-    }
-
-    /// <summary>
-    /// INVARIANT: the hybrid optimizer's restart point is the pre-step snapshot for trainable weights (so the local
-    /// update is discarded) but the stepped model's value for buffers its training forward advanced.
-    /// </summary>
-    [Fact]
-    public void HybridRestart_KeepsSteppedBuffers_AndSnapshotWeights()
-    {
-        var model = new BufferAdvancingModel(ZeroN);
-        var saved = model.GetParameters();
-        _ = model.ComputeGradients(new Vector<double>(new double[ZeroN]), new Vector<double>(new double[ZeroN]));
-        var stepped = model.GetParameters();
-        for (int i = 0; i < ZeroN - 1; i++) stepped[i] += 1.0; // a local weight update to be discarded
-        model.SetParameters(stepped);
-
-        var restart = RestartProbe.Restart(saved, model);
-
-        for (int i = 0; i < ZeroN - 1; i++) Assert.Equal(saved[i], restart[i]);
-        Assert.Equal(saved[ZeroN - 1] + BufferAdvancingModel.Advance, restart[ZeroN - 1], 12);
     }
 
     /// <summary>

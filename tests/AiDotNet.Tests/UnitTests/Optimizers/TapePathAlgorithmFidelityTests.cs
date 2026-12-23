@@ -51,8 +51,8 @@ public class TapePathAlgorithmFidelityTests
         var p0 = new Vector<double>(new[] { 0.0 });
         var g = new Vector<double>(new[] { 1.0 });
 
-        var p1 = optimizer.UpdateParameters(p0, g);
-        var p2 = optimizer.UpdateParameters(p1, g);
+        var p1 = optimizer.StepJoined(p0, g);
+        var p2 = optimizer.StepJoined(p1, g);
 
         double step1 = Math.Abs(p1[0] - p0[0]);
         double step2 = Math.Abs(p2[0] - p1[0]);
@@ -83,8 +83,8 @@ public class TapePathAlgorithmFidelityTests
         var g1 = new Vector<double>(new[] { 0.4, -0.8 });
         var g2 = new Vector<double>(new[] { 0.2, 0.6 });
 
-        var after1 = optimizer.UpdateParameters(p, g1);
-        var after2 = optimizer.UpdateParameters(after1, g2);
+        var after1 = optimizer.StepJoined(p, g1);
+        var after2 = optimizer.StepJoined(after1, g2);
 
         // CalculateUpdate STORES the un-negated accumulator and returns its negation:
         //   stored_t  = lr*g_t + m*stored_{t-1}
@@ -121,8 +121,8 @@ public class TapePathAlgorithmFidelityTests
         var zeroGradient = new Vector<double>(new[] { 0.0, 0.0 });
 
         // First step seeds z and u from x; the second must then feel the coupling.
-        var after1 = optimizer.UpdateParameters(p, zeroGradient);
-        var after2 = optimizer.UpdateParameters(after1, zeroGradient);
+        var after1 = optimizer.StepJoined(p, zeroGradient);
+        var after2 = optimizer.StepJoined(after1, zeroGradient);
 
         double moved = 0;
         for (int i = 0; i < p.Length; i++) moved = Math.Max(moved, Math.Abs(after2[i] - after1[i]));
@@ -169,7 +169,7 @@ public class TapePathAlgorithmFidelityTests
         var p = new Vector<double>(new[] { 1.0, -1.0, 0.15 });
         var zeroGradient = new Vector<double>(new[] { 0.0, 0.0, 0.0 });
 
-        optimizer.UpdateParameters(p, zeroGradient);
+        optimizer.StepJoined(p, zeroGradient);
 
         // u starts at zero, so after the first step z = soft_threshold(x, strength/rho) with
         // strength/rho = 0.2, and u = x - z.
@@ -238,7 +238,7 @@ public class TapePathAlgorithmFidelityTests
         var prev = p;
         for (int s = 0; s < 4; s++)
         {
-            var next = optimizer.UpdateParameters(prev, g);
+            var next = optimizer.StepJoined(prev, g);
             Assert.Equal(expected[s], next[0], 10);
             prev = next;
         }

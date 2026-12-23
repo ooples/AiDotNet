@@ -4,18 +4,17 @@ using AiDotNet.Helpers;
 using AiDotNet.Models.Options;
 using AiDotNet.Optimizers;
 using AiDotNet.Tensors;
+using AiDotNet.Tensors.Engines;
 using AiDotNet.Tensors.Engines.Autodiff;
 using AiDotNet.Tensors.LinearAlgebra;
 using Xunit;
-#if !NET462
-using AiDotNet.Tensors.Engines.DirectGpu;
-#endif
 
 namespace AiDotNet.Tests.UnitTests.Optimizers;
 
 /// <summary>
 /// Verifies that restarting a momentum optimizer starts from a genuinely fresh state.
 /// </summary>
+[Collection("EngineCurrentGlobalState")]
 public class MomentumOptimizerResetTests
 {
     /// <summary>
@@ -28,12 +27,12 @@ public class MomentumOptimizerResetTests
         var parameter = new Vector<double>(new[] { 1.0 });
         var gradient = new Vector<double>(new[] { 1.0 });
 
-        Assert.Equal(0.9, optimizer.UpdateParameters(parameter, gradient)[0], 12);
-        Assert.Equal(0.81, optimizer.UpdateParameters(parameter, gradient)[0], 12);
+        Assert.Equal(0.9, optimizer.StepJoined(parameter, gradient)[0], 12);
+        Assert.Equal(0.81, optimizer.StepJoined(parameter, gradient)[0], 12);
 
         optimizer.Reset();
 
-        Assert.Equal(0.9, optimizer.UpdateParameters(parameter, gradient)[0], 12);
+        Assert.Equal(0.9, optimizer.StepJoined(parameter, gradient)[0], 12);
     }
 
     /// <summary>
@@ -58,43 +57,48 @@ public class MomentumOptimizerResetTests
         Assert.Equal(0.9, parameter[0], 12);
     }
 
-#if !NET462
     /// <summary>
-    /// Reset must dispose device velocity so the first GPU update after a restart cannot inherit
-    /// momentum from the previous run, even when the caller reuses the same parameter buffer.
+    /// Reset must drop the velocity of device-resident steps too, so the first step after a restart cannot inherit
+    /// momentum from the previous run, even when the caller reuses the same parameter tensor.
     /// </summary>
     [SkippableFact(Timeout = 60000)]
     [Trait("Category", "GPU")]
-    public async Task Reset_ClearsGpuVelocityForReusedParameterBuffer()
+    public async Task Reset_ClearsVelocityOfDeviceResidentSteps()
     {
         await Task.Yield();
-        using var engine = new DirectGpuEngine();
-        var backend = engine.Backend;
-        if (!engine.IsAvailable || backend is null)
+        using var gpu = new DirectGpuTensorEngine();
+        Skip.If(!gpu.IsGpuAvailable, "GPU engine unavailable.");
+        var saved = AiDotNetEngine.Current;
+        try
         {
-            Skip.If(true, "DirectGpu backend is unavailable on this runner.");
-            return;
+            AiDotNetEngine.Current = gpu;
+            var optimizer = new MomentumOptimizer<float, Tensor<float>, Tensor<float>>(
+                null,
+                new MomentumOptimizerOptions<float, Tensor<float>, Tensor<float>>
+                {
+                    InitialLearningRate = 0.1,
+                    InitialMomentum = 0.9,
+                    UseAdaptiveLearningRate = false,
+                });
+            Tensor<float> One() => gpu.TensorMultiplyScalar(new Tensor<float>(new[] { 1.0f }, new[] { 1 }), 1f);
+            var parameter = One();
+            void Step() => optimizer.Step(new TapeStepContext<float>(
+                new[] { parameter }, new Dictionary<Tensor<float>, Tensor<float>> { [parameter] = One() }, 0f));
+
+            Step();
+            Step();
+            Assert.InRange(parameter.ToArray()[0], 0.7099f, 0.7101f);
+
+            gpu.TensorCopy(One(), parameter);
+            optimizer.Reset();
+            Step();
+            Assert.InRange(parameter.ToArray()[0], 0.8999f, 0.9001f);
         }
-
-        var optimizer = CreateOptimizer();
-        using var parameter = backend.AllocateBuffer(new[] { 1.0f });
-        using var gradient = backend.AllocateBuffer(new[] { 1.0f });
-        using var initialParameter = backend.AllocateBuffer(new[] { 1.0f });
-
-        optimizer.UpdateParametersGpu(parameter, gradient, 1, backend);
-        optimizer.UpdateParametersGpu(parameter, gradient, 1, backend);
-        backend.Synchronize();
-        Assert.InRange(backend.DownloadBuffer(parameter)[0], 0.7099f, 0.7101f);
-
-        backend.Copy(initialParameter, parameter, 1);
-        optimizer.Reset();
-        optimizer.UpdateParametersGpu(parameter, gradient, 1, backend);
-        backend.Synchronize();
-
-        Assert.InRange(backend.DownloadBuffer(parameter)[0], 0.8999f, 0.9001f);
-        optimizer.DisposeGpuState();
+        finally
+        {
+            AiDotNetEngine.Current = saved;
+        }
     }
-#endif
 
     private static MomentumOptimizer<double, Tensor<double>, Tensor<double>> CreateOptimizer()
     {

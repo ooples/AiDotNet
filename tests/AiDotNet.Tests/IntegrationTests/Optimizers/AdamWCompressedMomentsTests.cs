@@ -28,12 +28,10 @@ public class AdamWCompressedMomentsTests
     [Theory]
     [InlineData(OptimizerMomentStorage.BFloat16)]
     [InlineData(OptimizerMomentStorage.Int8Blockwise)]
-    public void ScalarGpuPath_RejectsCompressedMomentsBeforeBackendAccess(OptimizerMomentStorage storage)
+    public void CompressedMoments_DoNotClaimTheScalarGpuUpdate(OptimizerMomentStorage storage)
     {
         var optimizer = Optimizer(storage);
         Assert.False(optimizer.SupportsGpuUpdate);
-        Assert.Throws<NotSupportedException>(() => optimizer.InitializeGpuState(Length, null!));
-        Assert.Throws<NotSupportedException>(() => optimizer.UpdateParametersGpu(null!, null!, Length, null!));
     }
 
     [Fact]

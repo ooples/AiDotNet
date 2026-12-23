@@ -90,7 +90,7 @@ namespace AiDotNet.Finance.Forecasting.Neural;
                 Source = "Wang et al. 2019, Sec. 5: a two-layer LSTM with 40 units each, a learning "
                         + "rate of 5e-3, 2000 epochs and an early stopping criterion of 200 epochs. The "
                         + "optimizer is left unspecified because the paper names none.")]
-public partial class DeepFactor<T> : ForecastingModelBase<T>
+public partial class DeepFactor<T> : ForecastingModelBase<T>, ITrainingObjectiveProvider<T>
 {
     #region Execution Mode
 
@@ -843,6 +843,19 @@ public partial class DeepFactor<T> : ForecastingModelBase<T>
             })
             { Optimizer = _optimizer }
         };
+    }
+
+    TrainingObjectiveKind ITrainingObjectiveProvider<T>.TrainingObjectiveKind => TrainingObjectiveKind.Supervised;
+
+    Tensor<T> ITrainingObjectiveProvider<T>.ResolveTrainingTarget(Tensor<T> input, Tensor<T> proposedTarget) => proposedTarget;
+
+    /// <inheritdoc />
+    /// <remarks>The Gaussian negative log-likelihood that <see cref="DefineTrainingObjectives"/> minimizes.</remarks>
+    T ITrainingObjectiveProvider<T>.EvaluateTrainingObjective(Tensor<T> input, Tensor<T> target)
+    {
+        using var _ = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        var (mean, scale) = Forward(input);
+        return GaussianNegativeLogLikelihood(mean, scale, target).GetFlat(0);
     }
 
     #endregion

@@ -224,12 +224,6 @@ public partial class YOLO26Seg<T> : Common.InstanceSegmentationBase<T>
         => YoloSegmentationLoss<T>.OneToManyWeightAt((int)Math.Min(_trainingSteps / _options.StepsPerEpoch, int.MaxValue),
             _options.TrainingEpochs);
 
-    /// <summary>
-    /// The loss assigns targets on the host from each step's predictions, which a compiled training plan would replay
-    /// as constants, so this model trains eagerly.
-    /// </summary>
-    protected override bool SupportsFusedCompiledTraining => false;
-
     /// <inheritdoc/>
     public override InstanceSegmentationResult<T> DetectInstances(Tensor<T> image)
     {

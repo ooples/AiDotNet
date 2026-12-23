@@ -425,23 +425,6 @@ public partial class NewtonMethodOptimizer<T, TInput, TOutput> : GradientBasedOp
         return _options;
     }
 
-    /// <summary>
-    /// Updates parameters using GPU-accelerated Newton's Method.
-    /// </summary>
-    /// <remarks>
-    /// Newton's method requires computing the full Hessian matrix (second derivatives).
-    /// GPU implementation is not yet available due to the O(n^2) memory requirements
-    /// and matrix inversion needed for the Hessian.
-    /// </remarks>
-    public override void UpdateParametersGpu(IGpuBuffer parameters, IGpuBuffer gradients, int parameterCount, IDirectGpuBackend backend)
-    {
-        throw new NotSupportedException(
-            "GPU-accelerated Newton's method is not yet implemented. " +
-            "Newton's method requires computing and inverting the Hessian matrix which is " +
-            "memory-intensive (O(n^2)) and complex on GPU. " +
-            "Use CPU-based UpdateParameters or consider using Adam/AdamW for GPU-resident training.");
-    }
-
     /// <inheritdoc />
     protected override void StepCore(TapeStepContext<T> context)
     {
@@ -463,13 +446,8 @@ public partial class NewtonMethodOptimizer<T, TInput, TOutput> : GradientBasedOp
         else
         {
             // No re-evaluation means no Hessian-vector products, and without those there is no Newton step
-            // to take. This used to fall through to UpdateParameters, which — with no override on this class
-            // — resolved to GradientBasedOptimizerBase's plain `theta -= lr * g`. So a caller who selected
-            // Newton's method on a context that cannot re-evaluate silently received gradient descent: a
-            // first-order method wearing a second-order name, converging plausibly and never saying so.
-            //
-            // Refuse instead. Newton needs curvature; if the context cannot supply it, that is a fact the
-            // caller has to know, not one to paper over with a different algorithm.
+            // to take. Newton needs curvature; if the context cannot supply it, that is a fact the caller has to
+            // know, not one to paper over with a first-order step.
             throw new NotSupportedException(
                 "NewtonMethodOptimizer requires a training context that supports loss re-evaluation, so it " +
                 "can form Hessian-vector products for the Newton-CG step. This context does not " +

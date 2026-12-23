@@ -57,26 +57,6 @@ public partial class AdamWOptimizer<T, TInput, TOutput> : GradientBasedOptimizer
     private AdamWOptimizerOptions<T, TInput, TOutput> _options => (AdamWOptimizerOptions<T, TInput, TOutput>)Options;
 
     /// <summary>
-    /// The first moment vector (moving average of gradients).
-    /// </summary>
-    private Vector<T> _m;
-
-    /// <summary>
-    /// The second moment vector (moving average of squared gradients).
-    /// </summary>
-    private Vector<T> _v;
-
-    /// <summary>
-    /// Maximum of past squared gradients (used when AMSGrad is enabled).
-    /// </summary>
-    private Vector<T>? _vMax;
-
-    /// <summary>
-    /// The current time step (iteration count).
-    /// </summary>
-    private int _t;
-
-    /// <summary>
     /// The current value of beta1 (exponential decay rate for first moment estimates).
     /// </summary>
     private T _currentBeta1;
@@ -85,21 +65,6 @@ public partial class AdamWOptimizer<T, TInput, TOutput> : GradientBasedOptimizer
     /// The current value of beta2 (exponential decay rate for second moment estimates).
     /// </summary>
     private T _currentBeta2;
-
-    /// <summary>
-    /// Stores the pre-update snapshot of first moment vector for accurate reverse updates.
-    /// </summary>
-    private Vector<T>? _previousM;
-
-    /// <summary>
-    /// Stores the pre-update snapshot of second moment vector for accurate reverse updates.
-    /// </summary>
-    private Vector<T>? _previousV;
-
-    /// <summary>
-    /// Stores the pre-update timestep for accurate reverse updates.
-    /// </summary>
-    private int _previousT;
 
     /// <inheritdoc />
     internal override bool SupportsShardedTapeStateConsolidation =>
@@ -120,9 +85,6 @@ public partial class AdamWOptimizer<T, TInput, TOutput> : GradientBasedOptimizer
         AdamWOptimizerOptions<T, TInput, TOutput>? options = null)
         : base(model, options ?? new())
     {
-        _m = Vector<T>.Empty();
-        _v = Vector<T>.Empty();
-        _t = 0;
         _currentBeta1 = NumOps.Zero;
         _currentBeta2 = NumOps.Zero;
 
@@ -247,21 +209,8 @@ public partial class AdamWOptimizer<T, TInput, TOutput> : GradientBasedOptimizer
         // Initialize with random solution
         var currentSolution = InitializeWorkingSolution(inputData.XTrain);
         var bestStepData = new OptimizationStepData<T, TInput, TOutput>();
-        // Issue #1221 + #1296: defer _m/_v allocation. Lazy-shape models
-        // (Transformers, etc.) report a truncated parameter count BEFORE the
-        // first forward pass materialises weights. Sizing _m/_v eagerly here
-        // bakes in the wrong length and the next UpdateSolution call throws
-        // "Vector lengths must match" when gradient arrives at the post-
-        // materialisation length. UpdateSolution now lazy-resizes on first
-        // call instead.
-        _m = Vector<T>.Empty();
-        _v = Vector<T>.Empty();
-        if (_options.UseAMSGrad)
-        {
-            _vMax = Vector<T>.Empty();
-        }
+
         DisposeCachedGpuGradBuffers();
-        _t = 0;
 
         // Initialize parameters
         InitializeAdaptiveParameters();
@@ -278,7 +227,6 @@ public partial class AdamWOptimizer<T, TInput, TOutput> : GradientBasedOptimizer
 
             foreach (var (xBatch, yBatch, batchIndices) in batcher.GetBatches())
             {
-                _t++;
                 // Calculate gradient on the batch
                 if (TryModelOwnStep(currentSolution, xBatch, yBatch)) continue;   // the network's own step; see GradientBasedOptimizerBase
                 var gradient = CalculateGradient(currentSolution, xBatch, yBatch);
@@ -344,331 +292,14 @@ public partial class AdamWOptimizer<T, TInput, TOutput> : GradientBasedOptimizer
     {
         // #1413 CONSOLIDATION: NN solutions go through base.UpdateSolution
         // which synthesizes a TapeStepContext and delegates to Step
-        // (one source of truth, matches PyTorch/TF/JAX). Non-NN solutions
-        // (regression, clustering, classical models) keep the legacy
-        // flat-vector path below for backward compatibility.
+        // (one source of truth, matches PyTorch/TF/JAX). Other solutions
+        // (regression, clustering, classical models) step on their joined parameters.
         if (currentSolution is AiDotNet.Interfaces.INeuralNetwork<T>)
         {
             return base.UpdateSolution(currentSolution, gradient);
         }
-        var parameters = InterfaceGuard.Parameterizable(currentSolution).GetParameters();
-        var configuredMask = GetValidatedWeightDecayMask(parameters.Length);
-        var rateMask = GetValidatedLearningRateMask(parameters.Length);
 
-        // Right-size _m/_v/_vMax to gradient on first call or after lazy-layer
-        // expansion. Mirrors the AdamOptimizer #1221 fix: lazy-shape models
-        // (e.g. Transformers) report a truncated parameter count before the
-        // first forward pass materialises layer weights, then expand mid-Train.
-        // Without this guard, the next Engine.Add(mScaled, gradScaled) throws
-        // "Vector lengths must match" because _m is sized to the pre-expansion
-        // parameter count while gradient is sized to the post-expansion count.
-        if (_m.Length != gradient.Length)
-        {
-            var newM = new Vector<T>(gradient.Length);
-            var newV = new Vector<T>(gradient.Length);
-            int copyLen = Math.Min(_m.Length, gradient.Length);
-            _m.AsSpan().Slice(0, copyLen).CopyTo(newM.AsWritableSpan());
-            _v.AsSpan().Slice(0, copyLen).CopyTo(newV.AsWritableSpan());
-            _m = newM;
-            _v = newV;
-            if (_options.UseAMSGrad)
-            {
-                var newVMax = new Vector<T>(gradient.Length);
-                if (_vMax != null)
-                {
-                    int copyVMax = Math.Min(_vMax.Length, gradient.Length);
-                    _vMax.AsSpan().Slice(0, copyVMax).CopyTo(newVMax.AsWritableSpan());
-                }
-                _vMax = newVMax;
-            }
-        }
-
-        T oneMinusBeta1 = NumOps.Subtract(NumOps.One, _currentBeta1);
-        T oneMinusBeta2 = NumOps.Subtract(NumOps.One, _currentBeta2);
-        T biasCorrection1 = NumOps.Subtract(NumOps.One, NumOps.Power(_currentBeta1, NumOps.FromDouble(_t)));
-        T biasCorrection2 = NumOps.Subtract(NumOps.One, NumOps.Power(_currentBeta2, NumOps.FromDouble(_t)));
-        T epsilon = NumOps.FromDouble(_options.Epsilon);
-        T weightDecay = NumOps.FromDouble(_options.WeightDecay);
-
-        // Update biased first moment: m = beta1 * m + (1 - beta1) * gradient
-        var mScaled = (Vector<T>)Engine.Multiply(_m, _currentBeta1);
-        var gradScaled = (Vector<T>)Engine.Multiply(gradient, oneMinusBeta1);
-        _m = (Vector<T>)Engine.Add(mScaled, gradScaled);
-
-        // Update biased second moment: v = beta2 * v + (1 - beta2) * gradient^2
-        var gradSquared = (Vector<T>)Engine.Multiply(gradient, gradient);
-        var vScaled = (Vector<T>)Engine.Multiply(_v, _currentBeta2);
-        var gradSquaredScaled = (Vector<T>)Engine.Multiply(gradSquared, oneMinusBeta2);
-        _v = (Vector<T>)Engine.Add(vScaled, gradSquaredScaled);
-
-        // Compute bias-corrected first moment: mHat = m / (1 - beta1^t)
-        var mHat = (Vector<T>)Engine.Divide(_m, biasCorrection1);
-
-        // Compute bias-corrected second moment: vHat = v / (1 - beta2^t)
-        var vHat = (Vector<T>)Engine.Divide(_v, biasCorrection2);
-
-        // Handle AMSGrad variant using vectorized max operation
-        Vector<T> vHatEffective;
-        if (_options.UseAMSGrad && _vMax != null)
-        {
-            // vMax = max(vMax, v) over the RAW second moment, bias-corrected at use - PyTorch
-            // AdamW(amsgrad=True) and the fused AMSGrad kernel this optimizer dispatches to.
-            _vMax = (Vector<T>)Engine.Max(_vMax, _v);
-            vHatEffective = (Vector<T>)Engine.Divide(_vMax, biasCorrection2);
-        }
-        else
-        {
-            vHatEffective = vHat;
-        }
-
-        // Compute Adam update: update = mHat / (sqrt(vHat) + epsilon)
-        var vHatSqrt = (Vector<T>)Engine.Sqrt(vHatEffective);
-        var epsilonVec = Vector<T>.CreateDefault(vHatSqrt.Length, epsilon);
-        var denominator = (Vector<T>)Engine.Add(vHatSqrt, epsilonVec);
-        var adamUpdate = (Vector<T>)Engine.Divide(mHat, denominator);
-
-        // Scale Adam update by learning rate
-        var scaledAdamUpdate = (Vector<T>)Engine.Multiply(adamUpdate, CurrentLearningRate);
-
-        // DECOUPLED WEIGHT DECAY: Apply weight decay directly to parameters
-        // AdamW: parameters = parameters - lr * adam_update - lr * weight_decay * parameters
-        var weightDecayTerm = (Vector<T>)Engine.Multiply(parameters, weightDecay);
-        // Per-parameter exemption (see AdamWOptimizerOptions.WeightDecayMask). Null means decay
-        // everything, which is the behaviour every caller had before the mask existed.
-        if (configuredMask is { } decayMask)
-            weightDecayTerm = Engine.Multiply(weightDecayTerm, decayMask);
-        var scaledWeightDecay = (Vector<T>)Engine.Multiply(weightDecayTerm, CurrentLearningRate);
-        if (rateMask is { } rates)
-        {
-            scaledAdamUpdate = Engine.Multiply(scaledAdamUpdate, rates);
-            scaledWeightDecay = Engine.Multiply(scaledWeightDecay, rates);
-        }
-
-        // Combine: parameters = parameters - scaledAdamUpdate - scaledWeightDecay
-        var afterAdamUpdate = (Vector<T>)Engine.Subtract(parameters, scaledAdamUpdate);
-        var updatedParams = (Vector<T>)Engine.Subtract(afterAdamUpdate, scaledWeightDecay);
-
-        return InterfaceGuard.Parameterizable(currentSolution).WithParameters(updatedParams);
-    }
-
-    /// <summary>
-    /// Updates a vector of parameters using the AdamW optimization algorithm with decoupled weight decay.
-    /// </summary>
-    /// <param name="parameters">The current parameter vector to be updated.</param>
-    /// <param name="gradient">The gradient vector corresponding to the parameters.</param>
-    /// <returns>The updated parameter vector.</returns>
-    public override Vector<T> UpdateParameters(Vector<T> parameters, Vector<T> gradient)
-    {
-        if (parameters.Length != gradient.Length)
-        {
-            throw new ArgumentException(
-                $"Parameter vector length ({parameters.Length}) must match gradient vector length ({gradient.Length}).",
-                nameof(gradient));
-        }
-
-        var configuredMask = GetValidatedWeightDecayMask(parameters.Length);
-        var rateMask = GetValidatedLearningRateMask(parameters.Length);
-
-        if (_m == null || _v == null || _m.Length != parameters.Length || _v.Length != parameters.Length)
-        {
-            _m = new Vector<T>(parameters.Length);
-            _v = new Vector<T>(parameters.Length);
-            if (_options.UseAMSGrad)
-            {
-                _vMax = new Vector<T>(parameters.Length);
-            }
-            _previousM = new Vector<T>(parameters.Length);
-            _previousV = new Vector<T>(parameters.Length);
-            _t = 0;
-        }
-        if (_options.UseAMSGrad && (_vMax is null || _vMax.Length != parameters.Length))
-        {
-            _vMax = new Vector<T>(parameters.Length);
-        }
-
-        // Save pre-update state for accurate reverse updates. Allocated once, then copied into IN
-        // PLACE -- same fix as AdamOptimizer. `new Vector<T>(_m)` ran per step and allocated two
-        // FULL-LENGTH vectors each time (measured: 32 MB/step of the 48.98 MB AdamW was spending at
-        // 2,000,000 parameters), and it binds to Vector(IEnumerable<T>), so the copy went through an
-        // enumerator one element at a time instead of a memmove. The allocations in the guard were
-        // dead too: overwritten by the next two lines before anything could read them.
-        if (_previousM == null || _previousM.Length != _m.Length)
-        {
-            _previousM = new Vector<T>(_m.Length, skipZeroInit: true);
-        }
-        if (_previousV == null || _previousV.Length != _v.Length)
-        {
-            _previousV = new Vector<T>(_v.Length, skipZeroInit: true);
-        }
-
-        _m.AsSpan().CopyTo(_previousM.AsWritableSpan());
-        _v.AsSpan().CopyTo(_previousV.AsWritableSpan());
-        _previousT = _t;
-
-        _t++;
-
-        T beta1 = NumOps.FromDouble(_options.Beta1);
-        T beta2 = NumOps.FromDouble(_options.Beta2);
-        T oneMinusBeta1 = NumOps.FromDouble(1 - _options.Beta1);
-        T oneMinusBeta2 = NumOps.FromDouble(1 - _options.Beta2);
-        T epsilon = NumOps.FromDouble(_options.Epsilon);
-        T biasCorrection1 = NumOps.FromDouble(1 - Math.Pow(_options.Beta1, _t));
-        T biasCorrection2 = NumOps.FromDouble(1 - Math.Pow(_options.Beta2, _t));
-        T weightDecay = NumOps.FromDouble(_options.WeightDecay);
-
-        // Update biased first moment: m = beta1 * m + (1 - beta1) * gradient
-        // Whole-vector engine ops in T: _m, _v (and the AMSGrad running max) are updated in place and
-        // every constant stays a scalar operand.
-        //
-        // Per-element operand and association order is preserved, including AdamW's DECOUPLED weight
-        // decay -- applied to the parameters rather than folded into the gradient
-        // (Loshchilov & Hutter 2019) -- and its order relative to the Adam step:
-        //   out = (p - (mHat / (sqrt(vHat) + eps)) * lr) - ((p * wd) * lr)
-        // The decay term uses the ORIGINAL p, not the post-Adam value.
-        var engine = Engine;
-        var p = parameters.AsTensor();
-        var g = gradient.AsTensor();
-        var mState = _m.AsTensor();
-        var vState = _v.AsTensor();
-
-        var m = engine.TensorAddScaled(mState, g, beta1, oneMinusBeta1);
-        var v = engine.TensorAdd(
-            engine.TensorMultiplyScalar(vState, beta2),
-            engine.TensorMultiplyScalar(engine.TensorMultiply(g, g), oneMinusBeta2));
-        engine.TensorCopy(m, mState);
-        engine.TensorCopy(v, vState);
-
-        Tensor<T> vHat;
-        if (_options.UseAMSGrad && _vMax is { } vMaxVector)
-        {
-            // Running max of the RAW v, bias-corrected at use (PyTorch AdamW(amsgrad=True)).
-            var vMaxState = vMaxVector.AsTensor();
-            var vMax = engine.TensorMax(vMaxState, v);
-            engine.TensorCopy(vMax, vMaxState);
-            vHat = engine.TensorDivideScalar(vMax, biasCorrection2);
-        }
-        else
-        {
-            vHat = engine.TensorDivideScalar(v, biasCorrection2);
-        }
-
-        var mHat = engine.TensorDivideScalar(m, biasCorrection1);
-        var adamUpdate = engine.TensorDivide(mHat, engine.TensorAddScalar(engine.TensorSqrt(vHat), epsilon));
-        Tensor<T>? perElementLr = rateMask is { } lrMask
-            ? engine.TensorMultiplyScalar(lrMask.AsTensor(), CurrentLearningRate)
-            : null;
-        var afterAdam = perElementLr is not null
-            ? engine.TensorSubtract(p, engine.TensorMultiply(adamUpdate, perElementLr))
-            : engine.TensorSubtract(p, engine.TensorMultiplyScalar(adamUpdate, CurrentLearningRate));
-
-        // Per-parameter exemption (see AdamWOptimizerOptions.WeightDecayMask). Null means decay
-        // everything, which is the behaviour every caller had before the mask existed.
-        var decayed = configuredMask is { } wdMask
-            ? engine.TensorMultiply(p, engine.TensorMultiplyScalar(wdMask.AsTensor(), weightDecay))
-            : engine.TensorMultiplyScalar(p, weightDecay);
-        var scaledDecay = perElementLr is not null
-            ? engine.TensorMultiply(decayed, perElementLr)
-            : engine.TensorMultiplyScalar(decayed, CurrentLearningRate);
-        return engine.TensorSubtract(afterAdam, scaledDecay).AsVector();
-    }
-
-    /// <summary>
-    /// Updates a matrix of parameters using the AdamW optimization algorithm.
-    /// </summary>
-    public override Matrix<T> UpdateParameters(Matrix<T> parameters, Matrix<T> gradient)
-    {
-        int totalSize = parameters.Rows * parameters.Columns;
-        GetValidatedWeightDecayMask(totalSize);
-        GetValidatedLearningRateMask(totalSize);
-
-        if (_m == null || _v == null || _m.Length != totalSize)
-        {
-            _m = new Vector<T>(totalSize);
-            _v = new Vector<T>(totalSize);
-            if (_options.UseAMSGrad)
-            {
-                _vMax = new Vector<T>(totalSize);
-            }
-            _t = 0;
-        }
-
-        _t++;
-
-        // Flatten matrix to vector
-        var paramVec = parameters.ToRowVector();
-        var gradVec = gradient.ToRowVector();
-
-        // Apply AdamW update
-        var updatedVec = UpdateParametersInternal(paramVec, gradVec);
-
-        // Unflatten vector back to matrix
-        var updatedMatrix = new Matrix<T>(parameters.Rows, parameters.Columns);
-        updatedVec.AsSpan().CopyTo(updatedMatrix.AsWritableSpan());
-
-        return updatedMatrix;
-    }
-
-    /// <summary>
-    /// Internal method to update parameters without reinitializing moment vectors.
-    /// </summary>
-    private Vector<T> UpdateParametersInternal(Vector<T> parameters, Vector<T> gradient)
-    {
-        var configuredMask = GetValidatedWeightDecayMask(parameters.Length);
-        var rateMask = GetValidatedLearningRateMask(parameters.Length);
-        T beta1 = NumOps.FromDouble(_options.Beta1);
-        T beta2 = NumOps.FromDouble(_options.Beta2);
-        T oneMinusBeta1 = NumOps.FromDouble(1 - _options.Beta1);
-        T oneMinusBeta2 = NumOps.FromDouble(1 - _options.Beta2);
-        T epsilon = NumOps.FromDouble(_options.Epsilon);
-        T biasCorrection1 = NumOps.FromDouble(1 - Math.Pow(_options.Beta1, _t));
-        T biasCorrection2 = NumOps.FromDouble(1 - Math.Pow(_options.Beta2, _t));
-        T weightDecay = NumOps.FromDouble(_options.WeightDecay);
-
-        // Update moments
-        var mScaled = (Vector<T>)Engine.Multiply(_m, beta1);
-        var gradScaled = (Vector<T>)Engine.Multiply(gradient, oneMinusBeta1);
-        _m = (Vector<T>)Engine.Add(mScaled, gradScaled);
-
-        var gradSquared = (Vector<T>)Engine.Multiply(gradient, gradient);
-        var vScaled = (Vector<T>)Engine.Multiply(_v, beta2);
-        var gradSquaredScaled = (Vector<T>)Engine.Multiply(gradSquared, oneMinusBeta2);
-        _v = (Vector<T>)Engine.Add(vScaled, gradSquaredScaled);
-
-        // Bias correction
-        var mHat = (Vector<T>)Engine.Divide(_m, biasCorrection1);
-        var vHat = (Vector<T>)Engine.Divide(_v, biasCorrection2);
-
-        // AMSGrad: this path allocated _vMax under UseAMSGrad but never applied it, so a Matrix-parameter
-        // AdamW silently ran without AMSGrad. Running max of the RAW v, bias-corrected at use.
-        if (_options.UseAMSGrad)
-        {
-            if (_vMax is null || _vMax.Length != _v.Length) _vMax = new Vector<T>(_v.Length);
-            _vMax = (Vector<T>)Engine.Max(_vMax, _v);
-            vHat = (Vector<T>)Engine.Divide(_vMax, biasCorrection2);
-        }
-
-        // Compute update
-        var vHatSqrt = (Vector<T>)Engine.Sqrt(vHat);
-        var epsilonVec = Vector<T>.CreateDefault(vHatSqrt.Length, epsilon);
-        var denominator = (Vector<T>)Engine.Add(vHatSqrt, epsilonVec);
-        var adamUpdate = (Vector<T>)Engine.Divide(mHat, denominator);
-        var scaledAdamUpdate = (Vector<T>)Engine.Multiply(adamUpdate, CurrentLearningRate);
-
-        // Decoupled weight decay
-        var weightDecayTerm = (Vector<T>)Engine.Multiply(parameters, weightDecay);
-        // Per-parameter exemption (see AdamWOptimizerOptions.WeightDecayMask). Null means decay
-        // everything, which is the behaviour every caller had before the mask existed.
-        if (configuredMask is { } decayMask)
-            weightDecayTerm = Engine.Multiply(weightDecayTerm, decayMask);
-        var scaledWeightDecay = (Vector<T>)Engine.Multiply(weightDecayTerm, CurrentLearningRate);
-        if (rateMask is { } rates)
-        {
-            scaledAdamUpdate = Engine.Multiply(scaledAdamUpdate, rates);
-            scaledWeightDecay = Engine.Multiply(scaledWeightDecay, rates);
-        }
-
-        var afterAdamUpdate = (Vector<T>)Engine.Subtract(parameters, scaledAdamUpdate);
-        return (Vector<T>)Engine.Subtract(afterAdamUpdate, scaledWeightDecay);
+        return StepJoinedSolution(currentSolution, gradient);
     }
 
     // Per-parameter AdamW state for tape-based training
@@ -687,10 +318,16 @@ public partial class AdamWOptimizer<T, TInput, TOutput> : GradientBasedOptimizer
         PrepareTapeState(context);
 
         int flattenedParameterCount = 0;
-        foreach (var parameter in context.Parameters)
+        var stepParameters = AllStepParameters(context);
+        foreach (var parameter in stepParameters)
             flattenedParameterCount = checked(flattenedParameterCount + parameter.Length);
-        // With MaskParameters the masks describe that list, and a step may reach only part of it.
-        var maskOffsets = MaskOffsets();
+        // With MaskParameters the masks describe that list, and a step may reach only part of it. Positional masks
+        // describe the whole step, of which this call may get the parameters of one step count. A joined step holds all of
+        // the caller's parameters in tensors of its own, which MaskParameters cannot name: its masks are positional.
+        var maskOffsets = StepsJoinedParameters ? null : MaskOffsets();
+        if (maskOffsets is null && !ReferenceEquals(stepParameters, context.Parameters)
+            && (_options.WeightDecayMask is not null || _options.LearningRateMask is not null))
+            maskOffsets = OffsetsOf(stepParameters);
         int maskLength = maskOffsets?.Length ?? flattenedParameterCount;
         var configuredMask = GetValidatedWeightDecayMask(maskLength);
         var rateMask = GetValidatedLearningRateMask(maskLength);
@@ -1162,6 +799,13 @@ public partial class AdamWOptimizer<T, TInput, TOutput> : GradientBasedOptimizer
         var parameters = _options.MaskParameters;
         if (parameters is null) return null;
         if (ReferenceEquals(parameters, _maskOffsetsFor) && _maskOffsets is not null) return _maskOffsets;
+        _maskOffsetsFor = parameters;
+        _maskOffsets = OffsetsOf(parameters);
+        return _maskOffsets;
+    }
+
+    private static (Dictionary<Tensor<T>, int> Offsets, int Length) OffsetsOf(IReadOnlyList<Tensor<T>> parameters)
+    {
         var offsets = new Dictionary<Tensor<T>, int>(TensorReferenceComparer<Tensor<T>>.Instance);
         int length = 0;
         foreach (var p in parameters)
@@ -1169,9 +813,7 @@ public partial class AdamWOptimizer<T, TInput, TOutput> : GradientBasedOptimizer
             if (!offsets.ContainsKey(p)) offsets[p] = length;
             length = checked(length + p.Length);
         }
-        _maskOffsetsFor = parameters;
-        _maskOffsets = (offsets, length);
-        return _maskOffsets;
+        return (offsets, length);
     }
 
     /// <summary>
@@ -1201,91 +843,11 @@ public partial class AdamWOptimizer<T, TInput, TOutput> : GradientBasedOptimizer
     }
 
     /// <summary>
-    /// Reverses an AdamW gradient update to recover original parameters.
-    /// </summary>
-    public override Vector<T> ReverseUpdate(Vector<T> updatedParameters, Vector<T> appliedGradients)
-    {
-        if (updatedParameters == null)
-            throw new ArgumentNullException(nameof(updatedParameters));
-        if (appliedGradients == null)
-            throw new ArgumentNullException(nameof(appliedGradients));
-
-        if (updatedParameters.Length != appliedGradients.Length)
-        {
-            throw new ArgumentException(
-                $"Updated parameters size ({updatedParameters.Length}) must match applied gradients size ({appliedGradients.Length})",
-                nameof(appliedGradients));
-        }
-
-        var configuredMask = GetValidatedWeightDecayMask(updatedParameters.Length);
-
-        if (_previousM == null || _previousV == null || _previousM.Length != updatedParameters.Length || _previousT == 0)
-        {
-            return base.ReverseUpdate(updatedParameters, appliedGradients);
-        }
-
-        // Recompute the moments that were used during the update
-        var beta1Vec = Vector<T>.CreateDefault(_previousM.Length, NumOps.FromDouble(_options.Beta1));
-        var oneMinusBeta1Vec = Vector<T>.CreateDefault(_previousM.Length, NumOps.FromDouble(1 - _options.Beta1));
-        var beta2Vec = Vector<T>.CreateDefault(_previousV.Length, NumOps.FromDouble(_options.Beta2));
-        var oneMinusBeta2Vec = Vector<T>.CreateDefault(_previousV.Length, NumOps.FromDouble(1 - _options.Beta2));
-
-        var mAtUpdateTime = (Vector<T>)Engine.Add(
-            (Vector<T>)Engine.Multiply(_previousM, beta1Vec),
-            (Vector<T>)Engine.Multiply(appliedGradients, oneMinusBeta1Vec)
-        );
-
-        var gradSquared = (Vector<T>)Engine.Multiply(appliedGradients, appliedGradients);
-        var vAtUpdateTime = (Vector<T>)Engine.Add(
-            (Vector<T>)Engine.Multiply(_previousV, beta2Vec),
-            (Vector<T>)Engine.Multiply(gradSquared, oneMinusBeta2Vec)
-        );
-
-        // Compute bias-corrected moments
-        T biasCorrection1 = NumOps.FromDouble(1 - Math.Pow(_options.Beta1, _previousT + 1));
-        T biasCorrection2 = NumOps.FromDouble(1 - Math.Pow(_options.Beta2, _previousT + 1));
-        var biasCorrection1Vec = Vector<T>.CreateDefault(mAtUpdateTime.Length, biasCorrection1);
-        var biasCorrection2Vec = Vector<T>.CreateDefault(vAtUpdateTime.Length, biasCorrection2);
-
-        var mHat = (Vector<T>)Engine.Divide(mAtUpdateTime, biasCorrection1Vec);
-        var vHat = (Vector<T>)Engine.Divide(vAtUpdateTime, biasCorrection2Vec);
-
-        // Compute the Adam update that was applied
-        var vHatSqrt = (Vector<T>)Engine.Sqrt(vHat);
-        var epsilonVec = Vector<T>.CreateDefault(vHatSqrt.Length, NumOps.FromDouble(_options.Epsilon));
-        var denominator = (Vector<T>)Engine.Add(vHatSqrt, epsilonVec);
-        var adamUpdate = (Vector<T>)Engine.Divide(mHat, denominator);
-        var currentLrVec = Vector<T>.CreateDefault(adamUpdate.Length, CurrentLearningRate);
-        var scaledAdamUpdate = (Vector<T>)Engine.Multiply(adamUpdate, currentLrVec);
-
-        // Reverse: params_old = params_new + scaledAdamUpdate + scaledWeightDecay
-        // But we need the original params for weight decay, which is what we're trying to find
-        // This is an approximation using the updated params
-        var weightDecayVec = Vector<T>.CreateDefault(updatedParameters.Length, NumOps.FromDouble(_options.WeightDecay));
-        var weightDecayTerm = (Vector<T>)Engine.Multiply(updatedParameters, weightDecayVec);
-        if (configuredMask is { } reverseMask)
-            weightDecayTerm = Engine.Multiply(weightDecayTerm, reverseMask);
-        var scaledWeightDecay = (Vector<T>)Engine.Multiply(weightDecayTerm, currentLrVec);
-        if (GetValidatedLearningRateMask(updatedParameters.Length) is { } reverseRates)
-        {
-            scaledAdamUpdate = Engine.Multiply(scaledAdamUpdate, reverseRates);
-            scaledWeightDecay = Engine.Multiply(scaledWeightDecay, reverseRates);
-        }
-
-        var afterAdamReverse = (Vector<T>)Engine.Add(updatedParameters, scaledAdamUpdate);
-        return (Vector<T>)Engine.Add(afterAdamReverse, scaledWeightDecay);
-    }
-
-    /// <summary>
     /// Resets the optimizer's internal state.
     /// </summary>
     public override void Reset()
     {
         base.Reset();
-        _m = Vector<T>.Empty();
-        _v = Vector<T>.Empty();
-        _vMax = null;
-        _t = 0;
         // Clear the tape-side fast-path state so a reused optimizer instance does
         // not carry stale moments / bias-correction step into the next run.
         _tapeM.Clear();
@@ -1316,76 +878,10 @@ public partial class AdamWOptimizer<T, TInput, TOutput> : GradientBasedOptimizer
     #region GPU Optimizer Support
 
     /// <summary>
-    /// GPU buffer for first moment estimates (m).
-    /// </summary>
-    private IGpuBuffer? _gpuM;
-
-    /// <summary>
-    /// GPU buffer for second moment estimates (v).
-    /// </summary>
-    private IGpuBuffer? _gpuV;
-
-    /// <summary>
     /// Gets whether this optimizer supports GPU-accelerated parameter updates.
     /// </summary>
     public override bool SupportsGpuUpdate =>
         _options.WeightDecayMask is null && _options.MomentStorage == OptimizerMomentStorage.Float32;
-
-    /// <summary>
-    /// Initializes AdamW optimizer state on the GPU.
-    /// </summary>
-    public override void InitializeGpuState(int parameterCount, IDirectGpuBackend backend)
-    {
-        if (_options.MomentStorage != OptimizerMomentStorage.Float32)
-            throw new NotSupportedException("The scalar GPU AdamW kernel supports only Float32 moments. Use the eager optimizer path for compressed moments.");
-
-        if (_gpuStateInitialized && _gpuM != null && _gpuV != null)
-            return;
-
-        var zeros = new float[parameterCount];
-        _gpuM = backend.AllocateBuffer(zeros);
-        _gpuV = backend.AllocateBuffer(zeros);
-
-        _t = 0;
-        _gpuStateInitialized = true;
-    }
-
-    /// <summary>
-    /// Updates parameters on the GPU using the AdamW kernel.
-    /// </summary>
-    public override void UpdateParametersGpu(IGpuBuffer parameters, IGpuBuffer gradients, int parameterCount, IDirectGpuBackend backend)
-    {
-        if (_options.MomentStorage != OptimizerMomentStorage.Float32)
-            throw new NotSupportedException("The scalar GPU AdamW kernel supports only Float32 moments. Use the eager optimizer path for compressed moments.");
-
-        if (GetValidatedWeightDecayMask(parameterCount) is not null)
-        {
-            throw new NotSupportedException(
-                "The scalar GPU AdamW kernel cannot apply an elementwise weight-decay mask. " +
-                "Use the eager optimizer update path for masked decay.");
-        }
-
-        if (!_gpuStateInitialized || _gpuM == null || _gpuV == null)
-        {
-            InitializeGpuState(parameterCount, backend);
-        }
-
-        _t++;
-
-        backend.AdamWUpdate(
-            parameters,
-            gradients,
-            (_gpuM ?? throw new InvalidOperationException("_gpuM is null where it is required.")),
-            (_gpuV ?? throw new InvalidOperationException("_gpuV is null where it is required.")),
-            (float)_options.InitialLearningRate,
-            (float)_options.Beta1,
-            (float)_options.Beta2,
-            (float)_options.Epsilon,
-            (float)_options.WeightDecay,
-            _t,
-            parameterCount
-        );
-    }
 
     /// <summary>
     /// Disposes GPU-allocated optimizer state.
@@ -1416,11 +912,6 @@ public partial class AdamWOptimizer<T, TInput, TOutput> : GradientBasedOptimizer
         }
         finally
         {
-            _gpuM?.Dispose();
-            _gpuM = null;
-            _gpuV?.Dispose();
-            _gpuV = null;
-            _gpuStateInitialized = false;
             base.DisposeGpuState();
         }
         if (failures is { Count: 1 })

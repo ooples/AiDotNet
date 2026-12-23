@@ -162,13 +162,14 @@ public class BuilderCompilationScopeTests
     /// <summary>
     /// A network applies its own settings in the shared predict funnel (<c>NeuralNetworkBase.Predict</c>), so a model
     /// family that overrides <c>Predict(Tensor)</c> must still reach it. These are the library's overrides:
-    /// FinancialModelBase and VocoderBase call <c>base.Predict</c>; ClipNeuralNetwork (an ONNX encoder that bypasses the
-    /// funnel) pushes the model's settings itself. A new override must do one or the other before it joins the list.
+    /// FinancialModelBase, SegmentationModelBase and VocoderBase call <c>base.Predict</c>; ClipNeuralNetwork (an ONNX
+    /// encoder that bypasses the funnel) pushes the model's settings itself. A new override must do one or the other
+    /// before it joins the list.
     /// </summary>
     [Fact]
     public void NetworkPredictOverrides_AreTheKnownOnesThatCallTheBase()
     {
-        var expected = new[] { "ClipNeuralNetwork`1", "FinancialModelBase`1", "VocoderBase`1" };
+        var expected = new[] { "ClipNeuralNetwork`1", "FinancialModelBase`1", "SegmentationModelBase`1", "VocoderBase`1" };
         var networkBase = typeof(NeuralNetworkBase<>);
         static bool DerivesFrom(Type t, Type genericBase)
         {

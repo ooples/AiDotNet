@@ -1266,6 +1266,39 @@ public abstract class LayerTestBase<T>
             jitterGpu.InvalidateAllWeightCaches();
     }
 
+    /// <summary>
+    /// Pins the random streams of <paramref name="layer"/> and its sub-layers and returns an action that rewinds them,
+    /// so every evaluation of a gradient check sees the same draws.
+    /// </summary>
+    /// <remarks>
+    /// A layer may draw inside an eval-mode forward by design: StyleGAN2's synthesis layer adds fresh noise on every
+    /// call unless it is given one (Karras et al. 2020; <c>noise_mode='random'</c> is the reference default). A finite
+    /// difference is then taken between two different functions, and the change of noise divided by the step swamps the
+    /// derivative. An unseeded layer draws from the process-shared stream, which cannot be rewound, so it is given a
+    /// seed of its own first. Layers that draw nothing are unaffected.
+    /// </remarks>
+    private static Action PinRandomStreams(ILayer<T> layer)
+    {
+        var states = new List<(LayerBase<T> Layer, (Random? SeededRandom, long? DrawCounter) State)>();
+        var visited = new HashSet<LayerBase<T>>();
+        var pending = new Stack<ILayer<T>>();
+        pending.Push(layer);
+        int seed = 9001;
+        while (pending.Count > 0)
+        {
+            if (pending.Pop() is not LayerBase<T> current || !visited.Add(current)) continue;
+            current.RandomSeed ??= seed++;
+            foreach (var child in current.GetSubLayers()) pending.Push(child);
+        }
+
+        // Captured after every seed is in place: seeding a parent can still seed its children.
+        foreach (var current in visited) states.Add((current, current.CaptureRandomState()));
+        return () =>
+        {
+            foreach (var (current, state) in states) current.RestoreRandomState(state);
+        };
+    }
+
     [ScaledFact(120000)]
     public async Task TapeGradient_ShouldMatchNumericalGradient()
     {
@@ -1285,6 +1318,9 @@ public abstract class LayerTestBase<T>
         // criterion is sound there.
         JitterParametersOffNonDifferentiablePoints(layer);
 
+        // Common random numbers: the analytic pass and every perturbed pass must evaluate the same function.
+        var rewindRandomStreams = PinRandomStreams(layer);
+
         // --- Analytical gradient via tape ---
         using var tape = new GradientTape<T>();
         var output = Run(layer, input);
@@ -1296,6 +1332,12 @@ public abstract class LayerTestBase<T>
         // Fix the projection BEFORE both gradient computations so the
         // analytical and numerical paths see the same loss surface.
         var projection = CreateRandomTensor(output.Shape.ToArray(), seed: 12345);
+        double ProjectedLoss()
+        {
+            rewindRandomStreams();
+            return ComputeProjectionLossScalar(Run(layer, input), projection);
+        }
+
         var elementwise = AiDotNetEngine.Current.TensorMultiply(output, projection);
         // ReduceSum over all axes returns a tape-tracked scalar-rank-0 tensor;
         // Engine.TensorSum unwraps to a raw double which the tape can't consume.
@@ -1437,11 +1479,11 @@ public abstract class LayerTestBase<T>
                 if (plusValue == minusValue) continue;
 
                 WriteScalar(param, idx, plusValue);
-                var lossPlus = ComputeProjectionLossScalar(Run(layer, input), projection);
+                var lossPlus = ProjectedLoss();
                 WriteScalar(param, idx, minusValue);
-                var lossMinus = ComputeProjectionLossScalar(Run(layer, input), projection);
+                var lossMinus = ProjectedLoss();
                 WriteScalar(param, idx, original);
-                var lossBase = ComputeProjectionLossScalar(Run(layer, input), projection);
+                var lossBase = ProjectedLoss();
 
                 // Divide by the ACTUAL representable perturbation. For float, original ± eps
                 // can round asymmetrically (or together); pretending the denominator is exactly
@@ -1505,11 +1547,11 @@ public abstract class LayerTestBase<T>
                 if (plusValue == minusValue) continue;
 
                 input[index] = ToT(plusValue);
-                double lossPlus = ComputeProjectionLossScalar(Run(layer, input), projection);
+                double lossPlus = ProjectedLoss();
                 input[index] = ToT(minusValue);
-                double lossMinus = ComputeProjectionLossScalar(Run(layer, input), projection);
+                double lossMinus = ProjectedLoss();
                 input[index] = ToT(original);
-                double lossBase = ComputeProjectionLossScalar(Run(layer, input), projection);
+                double lossBase = ProjectedLoss();
 
                 double numerical = (lossPlus - lossMinus) / (plusValue - minusValue);
                 double analytical = ToD(inputGradient[index]);
@@ -1617,7 +1659,7 @@ public abstract class LayerTestBase<T>
                         coordinate.Index,
                         original + (sign * step * directionScale * coordinate.Sign));
                 }
-                return ComputeProjectionLossScalar(Run(layer, input), projection);
+                return ProjectedLoss();
             }
             finally
             {
@@ -1679,7 +1721,7 @@ public abstract class LayerTestBase<T>
         {
             double offset = (o - 2) * directionalStep;   // -2, -1, 0, +1, +2, +3 steps
             offsetLosses[o] = offset == 0.0
-                ? ComputeProjectionLossScalar(Run(layer, input), projection)
+                ? ProjectedLoss()
                 : EvaluateDirection(Math.Abs(offset), Math.Sign(offset));
         }
 

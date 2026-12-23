@@ -202,118 +202,6 @@ public partial class TensorParallelModel<T, TInput, TOutput> : ShardedModelBase<
     }
 
     /// <summary>
-    /// Performs AllReduce within the tensor-parallel subgroup.
-    /// </summary>
-    private void SubgroupAllReduce(Vector<T> data, ReductionOperation operation)
-    {
-        if (_tensorParallelGroup.Count == 1)
-        {
-            // Single rank in group - no communication needed
-            return;
-        }
-
-        // Check if this rank is in the subgroup
-        bool inGroup = _tensorParallelGroup.Contains(Rank);
-
-        // Try point-to-point approach first (efficient)
-        try
-        {
-            SubgroupAllReduceP2P(data, operation, inGroup);
-        }
-        catch (NotSupportedException)
-        {
-            // Fallback to global collective approach (works with any backend)
-            SubgroupAllReduceGlobal(data, operation, inGroup);
-        }
-    }
-
-    /// <summary>
-    /// Implements subgroup AllReduce using point-to-point Send/Receive (efficient).
-    /// </summary>
-    private void SubgroupAllReduceP2P(Vector<T> data, ReductionOperation operation, bool inGroup)
-    {
-        if (!inGroup)
-        {
-            // This rank is not in the subgroup - no participation needed
-            return;
-        }
-
-        int groupRoot = _tensorParallelGroup[0];
-        bool isGroupRoot = (Rank == groupRoot);
-
-        if (isGroupRoot)
-        {
-            // Root collects from all other ranks in group
-            var allData = new List<Vector<T>> { data.Clone() };
-
-            for (int i = 1; i < _tensorParallelGroup.Count; i++)
-            {
-                int sourceRank = _tensorParallelGroup[i];
-                var receivedData = Config.CommunicationBackend.Receive(sourceRank, data.Length, tag: 0);
-                allData.Add(receivedData);
-            }
-
-            // Perform reduction on collected data
-            var result = PerformReduction(allData, operation);
-
-            // Copy result back to data
-            DistributedVectorMath.CopyInto(data, result);
-
-            // Send result back to all other ranks in group
-            for (int i = 1; i < _tensorParallelGroup.Count; i++)
-            {
-                int destRank = _tensorParallelGroup[i];
-                Config.CommunicationBackend.Send(data, destRank, tag: 0);
-            }
-        }
-        else
-        {
-            // Non-root sends data to root
-            Config.CommunicationBackend.Send(data, groupRoot, tag: 0);
-
-            // Receive result from root
-            var result = Config.CommunicationBackend.Receive(groupRoot, data.Length, tag: 0);
-
-            // Copy result back to data
-            DistributedVectorMath.CopyInto(data, result);
-        }
-    }
-
-    /// <summary>
-    /// Implements subgroup AllReduce using global collective operations (fallback for NCCL, Gloo).
-    /// </summary>
-    private void SubgroupAllReduceGlobal(Vector<T> data, ReductionOperation operation, bool inGroup)
-    {
-        var workingData = data.Clone();
-
-        // Ranks outside the subgroup contribute zeros
-        if (!inGroup)
-        {
-            workingData.AsWritableSpan().Fill(NumOps.FromDouble(0));
-        }
-
-        // Perform global AllReduce with Sum operation
-        var globalOp = (operation == ReductionOperation.Average) ? ReductionOperation.Sum : operation;
-        Config.CommunicationBackend.AllReduce(workingData, globalOp);
-
-        // For Average, divide by subgroup size (not world size)
-        if (operation == ReductionOperation.Average)
-        {
-            var groupSize = NumOps.FromDouble(_tensorParallelGroup.Count);
-            workingData = AiDotNetEngine.Current.Divide(workingData, groupSize);
-        }
-
-        // Copy result back to data
-        DistributedVectorMath.CopyInto(data, workingData);
-    }
-
-    /// <summary>
-    /// Performs the actual reduction operation on a list of vectors.
-    /// </summary>
-    private Vector<T> PerformReduction(List<Vector<T>> vectors, ReductionOperation operation)
-        => DistributedVectorMath.Reduce(vectors, operation);
-
-    /// <summary>
     /// Synchronizes tensor-parallel computation results.
     /// </summary>
     /// <remarks>
@@ -354,7 +242,7 @@ public partial class TensorParallelModel<T, TInput, TOutput> : ShardedModelBase<
         // FALLBACK (black-box wrapped model that cannot be layer-partitioned): parameter replication with
         // data-parallel gradient averaging over the tensor-parallel group. Every rank holds the full
         // parameters, computes full-model gradients on its own data, and the gradients are averaged within
-        // the group (SubgroupAllReduce below). This is correct distributed training but NOT compute
+        // the group (below). This is correct distributed training but NOT compute
         // partitioning; genuine Megatron TP is taken above when the model exposes its layers.
 
         // Gather full parameters before training
@@ -374,7 +262,8 @@ public partial class TensorParallelModel<T, TInput, TOutput> : ShardedModelBase<
         if (Config.AutoSyncGradients)
         {
             // Average gradients across ranks in tensor-parallel group
-            SubgroupAllReduce(gradVec, ReductionOperation.Average);
+            SubgroupCollectives.AllReduce(Config.CommunicationBackend, gradVec, _tensorParallelGroup,
+                groupIndex: 0, groupCount: 1, ReductionOperation.Average);
         }
 
         // Apply averaged gradients to parameters using the configured learning rate

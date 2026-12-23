@@ -90,16 +90,6 @@ public partial class LAMBOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
     private LAMBOptimizerOptions<T, TInput, TOutput> _options => (LAMBOptimizerOptions<T, TInput, TOutput>)Options;
 
     /// <summary>
-    /// The first moment vector (moving average of gradients).
-    /// </summary>
-    private Vector<T> _m;
-
-    /// <summary>
-    /// The second moment vector (moving average of squared gradients).
-    /// </summary>
-    private Vector<T> _v;
-
-    /// <summary>
     /// The current time step (iteration count).
     /// </summary>
     private int _t;
@@ -108,21 +98,6 @@ public partial class LAMBOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
     /// The total number of warmup steps.
     /// </summary>
     private int _warmupSteps;
-
-    /// <summary>
-    /// Previous first moment for reverse updates.
-    /// </summary>
-    private Vector<T>? _previousM;
-
-    /// <summary>
-    /// Previous second moment for reverse updates.
-    /// </summary>
-    private Vector<T>? _previousV;
-
-    /// <summary>
-    /// Previous step count for reverse updates.
-    /// </summary>
-    private int _previousT;
 
     /// <summary>
     /// Initializes a new instance of the LAMBOptimizer class.
@@ -143,8 +118,6 @@ public partial class LAMBOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
         LAMBOptimizerOptions<T, TInput, TOutput>? options = null)
         : base(model, options ?? new())
     {
-        _m = Vector<T>.Empty();
-        _v = Vector<T>.Empty();
         _t = 0;
         _warmupSteps = 0;
 
@@ -207,9 +180,6 @@ public partial class LAMBOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
         // Initialize with random solution
         var currentSolution = InitializeWorkingSolution(inputData.XTrain);
         var bestStepData = new OptimizationStepData<T, TInput, TOutput>();
-        var parameters = InterfaceGuard.Parameterizable(currentSolution).GetParameters();
-        _m = new Vector<T>(parameters.Length);
-        _v = new Vector<T>(parameters.Length);
         _t = 0;
 
         // Calculate warmup steps based on data size and batch size
@@ -237,13 +207,6 @@ public partial class LAMBOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
                 if (TryModelOwnStep(currentSolution, xBatch, yBatch)) continue;   // the network's own step; see GradientBasedOptimizerBase
                 var gradient = CalculateGradient(currentSolution, xBatch, yBatch);
 
-                // Route through UpdateSolution (NOT UpdateSolutionWithLAMB
-                // directly) so the #1413 NN-branch at line 394 actually
-                // engages — calling UpdateSolutionWithLAMB here would skip
-                // the INeuralNetwork<T> dispatch and force every NN model
-                // through the legacy flat-vector path. UpdateSolution
-                // applies GetWarmupLearningRate() internally on the non-NN
-                // path so behaviour for non-NN solvers is unchanged.
                 var newSolution = UpdateSolution(currentSolution, gradient);
 
                 currentSolution = newSolution;
@@ -299,106 +262,6 @@ public partial class LAMBOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
     }
 
     /// <summary>
-    /// Updates the solution using the LAMB algorithm.
-    /// </summary>
-    private IFullModel<T, TInput, TOutput> UpdateSolutionWithLAMB(
-        IFullModel<T, TInput, TOutput> currentSolution,
-        Vector<T> gradient,
-        double effectiveLr)
-    {
-        var parameters = InterfaceGuard.Parameterizable(currentSolution).GetParameters();
-
-        // Get layer boundaries or treat as single layer
-        var layerBoundaries = _options.LayerBoundaries ?? [parameters.Length];
-        var skipLayers = new HashSet<int>(_options.SkipTrustRatioLayers ?? []);
-
-        int layerStart = 0;
-        var layerIndex = 0;
-
-        // Pre-compute constants
-        T beta1 = NumOps.FromDouble(_options.Beta1);
-        T beta2 = NumOps.FromDouble(_options.Beta2);
-        T oneMinusBeta1 = NumOps.FromDouble(1.0 - _options.Beta1);
-        T oneMinusBeta2 = NumOps.FromDouble(1.0 - _options.Beta2);
-        T epsilon = NumOps.FromDouble(_options.Epsilon);
-        T weightDecay = NumOps.FromDouble(_options.WeightDecay);
-        T baseLr = NumOps.FromDouble(effectiveLr);
-        T maxTrustRatio = NumOps.FromDouble(_options.MaxTrustRatio);
-
-        // Bias correction factors
-        T biasCorrection1 = _options.UseBiasCorrection
-            ? NumOps.FromDouble(1.0 - Math.Pow(_options.Beta1, _t))
-            : NumOps.One;
-        T biasCorrection2 = _options.UseBiasCorrection
-            ? NumOps.FromDouble(1.0 - Math.Pow(_options.Beta2, _t))
-            : NumOps.One;
-
-        // Process each layer
-        foreach (var layerEnd in layerBoundaries)
-        {
-            int layerSize = layerEnd - layerStart;
-            if (layerSize <= 0)
-            {
-                layerIndex++;
-                continue;
-            }
-
-            // Extract layer parameters, gradients, and moment vectors
-            var layerParams = ExtractLayerVector(parameters, layerStart, layerSize);
-            var layerGrad = ExtractLayerVector(gradient, layerStart, layerSize);
-            var layerM = ExtractLayerVector(_m, layerStart, layerSize);
-            var layerV = ExtractLayerVector(_v, layerStart, layerSize);
-
-            // Update first moment: m = beta1 * m + (1 - beta1) * g
-            var mScaled = (Vector<T>)Engine.Multiply(layerM, beta1);
-            var gradScaled = (Vector<T>)Engine.Multiply(layerGrad, oneMinusBeta1);
-            var newM = (Vector<T>)Engine.Add(mScaled, gradScaled);
-
-            // Update second moment: v = beta2 * v + (1 - beta2) * g^2
-            var gradSquared = (Vector<T>)Engine.Multiply(layerGrad, layerGrad);
-            var vScaled = (Vector<T>)Engine.Multiply(layerV, beta2);
-            var gradSquaredScaled = (Vector<T>)Engine.Multiply(gradSquared, oneMinusBeta2);
-            var newV = (Vector<T>)Engine.Add(vScaled, gradSquaredScaled);
-
-            // Store updated moments
-            UpdateLayerVector(_m, newM, layerStart, layerSize);
-            UpdateLayerVector(_v, newV, layerStart, layerSize);
-
-            // Bias correction
-            var mHat = (Vector<T>)Engine.Divide(newM, biasCorrection1);
-            var vHat = (Vector<T>)Engine.Divide(newV, biasCorrection2);
-
-            // Compute Adam update: r = m_hat / (sqrt(v_hat) + epsilon)
-            var vHatSqrt = (Vector<T>)Engine.Sqrt(vHat);
-            var epsilonVec = Vector<T>.CreateDefault(vHatSqrt.Length, epsilon);
-            var denominator = (Vector<T>)Engine.Add(vHatSqrt, epsilonVec);
-            var adamUpdate = (Vector<T>)Engine.Divide(mHat, denominator);
-
-            // Add weight decay: r = r + weight_decay * w
-            var weightDecayTerm = (Vector<T>)Engine.Multiply(layerParams, weightDecay);
-            var fullUpdate = (Vector<T>)Engine.Add(adamUpdate, weightDecayTerm);
-
-            // Trust ratio ||w|| / ||r|| for LAMB (1.0 for skipped layers, so the step is the base rate).
-            T stepScale = skipLayers.Contains(layerIndex)
-                ? baseLr
-                : LambStepScale(baseLr, VectorHelper.L2Norm(layerParams), VectorHelper.L2Norm(fullUpdate),
-                    maxTrustRatio);
-
-            // Final update: w = w - lr * trust_ratio * r
-            var scaledUpdate = (Vector<T>)Engine.Multiply(fullUpdate, stepScale);
-            var newLayerParams = (Vector<T>)Engine.Subtract(layerParams, scaledUpdate);
-
-            // Write back to parameters
-            UpdateLayerVector(parameters, newLayerParams, layerStart, layerSize);
-
-            layerStart = layerEnd;
-            layerIndex++;
-        }
-
-        return InterfaceGuard.Parameterizable(currentSolution).WithParameters(parameters);
-    }
-
-    /// <summary>
     /// Updates the current solution using the LAMB update rule.
     /// </summary>
     protected override IFullModel<T, TInput, TOutput> UpdateSolution(
@@ -407,102 +270,14 @@ public partial class LAMBOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
     {
         // #1413 CONSOLIDATION: NN solutions go through base.UpdateSolution
         // which synthesizes a TapeStepContext and delegates to Step
-        // (one source of truth, matches PyTorch/TF/JAX). Non-NN solutions
-        // (regression, clustering, classical models) keep the legacy
-        // flat-vector path below for backward compatibility.
+        // (one source of truth, matches PyTorch/TF/JAX). Other solutions
+        // (regression, clustering, classical models) step on their joined parameters.
         if (currentSolution is AiDotNet.Interfaces.INeuralNetwork<T>)
         {
             return base.UpdateSolution(currentSolution, gradient);
         }
-        return UpdateSolutionWithLAMB(currentSolution, gradient, GetWarmupLearningRate());
-    }
 
-    /// <summary>
-    /// Updates a vector of parameters using the LAMB optimization algorithm.
-    /// </summary>
-    public override Vector<T> UpdateParameters(Vector<T> parameters, Vector<T> gradient)
-    {
-        if (parameters.Length != gradient.Length)
-        {
-            throw new ArgumentException(
-                $"Parameter vector length ({parameters.Length}) must match gradient vector length ({gradient.Length}).",
-                nameof(gradient));
-        }
-
-        if (_m == null || _v == null || _m.Length != parameters.Length || _v.Length != parameters.Length)
-        {
-            _m = new Vector<T>(parameters.Length);
-            _v = new Vector<T>(parameters.Length);
-            _previousM = new Vector<T>(parameters.Length);
-            _previousV = new Vector<T>(parameters.Length);
-            _t = 0;
-        }
-
-        // Save pre-update state
-        if (_previousM == null || _previousM.Length != parameters.Length)
-        {
-            _previousM = new Vector<T>(parameters.Length);
-        }
-        if (_previousV == null || _previousV.Length != parameters.Length)
-        {
-            _previousV = new Vector<T>(parameters.Length);
-        }
-        _m.AsSpan().CopyTo(_previousM.AsWritableSpan());
-        _v.AsSpan().CopyTo(_previousV.AsWritableSpan());
-        _previousT = _t;
-
-        _t++;
-
-        var effectiveLr = GetWarmupLearningRate();
-        return UpdateParametersLAMB(parameters, gradient, effectiveLr);
-    }
-
-    /// <summary>
-    /// Internal LAMB parameter update.
-    /// </summary>
-    private Vector<T> UpdateParametersLAMB(Vector<T> parameters, Vector<T> gradient, double effectiveLr)
-    {
-        T beta1 = NumOps.FromDouble(_options.Beta1);
-        T beta2 = NumOps.FromDouble(_options.Beta2);
-        T oneMinusBeta1 = NumOps.FromDouble(1.0 - _options.Beta1);
-        T oneMinusBeta2 = NumOps.FromDouble(1.0 - _options.Beta2);
-        T epsilon = NumOps.FromDouble(_options.Epsilon);
-        T weightDecay = NumOps.FromDouble(_options.WeightDecay);
-        T baseLr = NumOps.FromDouble(effectiveLr);
-        T maxTrustRatio = NumOps.FromDouble(_options.MaxTrustRatio);
-
-        // Bias correction
-        T biasCorrection1 = _options.UseBiasCorrection
-            ? NumOps.FromDouble(1.0 - Math.Pow(_options.Beta1, _t))
-            : NumOps.One;
-        T biasCorrection2 = _options.UseBiasCorrection
-            ? NumOps.FromDouble(1.0 - Math.Pow(_options.Beta2, _t))
-            : NumOps.One;
-
-        // First pass: update moments in place and use the returned vector as temporary storage for
-        // the full Adam-plus-decay update. LAMB needs its norm before it can apply the trust ratio.
-        var engine = Engine;
-        var p = parameters.AsTensor();
-        var g = gradient.AsTensor();
-        var mState = _m.AsTensor();
-        var vState = _v.AsTensor();
-
-        var m = engine.TensorAddScaled(mState, g, beta1, oneMinusBeta1);
-        var v = engine.TensorAdd(
-            engine.TensorMultiplyScalar(vState, beta2),
-            engine.TensorMultiplyScalar(engine.TensorMultiply(g, g), oneMinusBeta2));
-        engine.TensorCopy(m, mState);
-        engine.TensorCopy(v, vState);
-
-        var mHat = engine.TensorDivideScalar(m, biasCorrection1);
-        var vHat = engine.TensorDivideScalar(v, biasCorrection2);
-        var adamUpdate = engine.TensorDivide(mHat, engine.TensorAddScalar(engine.TensorSqrt(vHat), epsilon));
-        var fullUpdate = engine.TensorAdd(adamUpdate, engine.TensorMultiplyScalar(p, weightDecay));
-
-        // Trust ratio ||w|| / ||r||, then w - (lr * trust_ratio) * r.
-        T stepScale = LambStepScale(baseLr, VectorHelper.L2Norm(parameters), VectorHelper.L2Norm(fullUpdate.AsVector()),
-            maxTrustRatio);
-        return engine.TensorSubtract(p, engine.TensorMultiplyScalar(fullUpdate, stepScale)).AsVector();
+        return StepJoinedSolution(currentSolution, gradient, _options.LayerBoundaries, _options.SkipTrustRatioLayers);
     }
 
     /// <summary>
@@ -531,6 +306,16 @@ public partial class LAMBOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
     private readonly ConcurrentDictionary<Tensor<T>, Tensor<T>> _tapeM = new(TensorReferenceComparer<Tensor<T>>.Instance);
     private readonly ConcurrentDictionary<Tensor<T>, Tensor<T>> _tapeV = new(TensorReferenceComparer<Tensor<T>>.Instance);
     private int _tapeStep;
+
+    /// <inheritdoc />
+    /// <remarks>
+    /// The reference this class follows (timm's Lamb) keeps one step count per parameter group: a parameter without a
+    /// gradient is skipped, and the bias correction of every parameter uses the group's count.
+    /// </remarks>
+    private protected override bool CountsStepsPerParameter => false;
+
+    /// <inheritdoc />
+    internal override bool ScalesByParameterNorms => true;
 
     /// <inheritdoc />
     protected override void StepCore(TapeStepContext<T> context)
@@ -569,8 +354,12 @@ public partial class LAMBOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
         double baseLrValue = NumOps.ToDouble(baseLr);
         double biasCorrection1Value = NumOps.ToDouble(biasCorrection1);
         double biasCorrection2Value = NumOps.ToDouble(biasCorrection2);
+        var shardNorms = ShardNorms;
+        List<(Tensor<T> Parameter, Tensor<T> M, Tensor<T> V, T Decay)>? splitParameters = null;
+        int layerIndex = -1;
         foreach (var param in context.Parameters)
         {
+            layerIndex++;
             if (param.Length == 0)
                 continue;
 
@@ -614,16 +403,23 @@ public partial class LAMBOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
             Engine.TensorCopy(Engine.TensorAdd(Engine.TensorMultiplyScalar(m, beta1), Engine.TensorMultiplyScalar(grad, oneMinusBeta1)), m);
             Engine.TensorCopy(Engine.TensorAdd(Engine.TensorMultiplyScalar(v, beta2), Engine.TensorMultiplyScalar(Engine.TensorMultiply(grad, grad), oneMinusBeta2)), v);
 
-            // Bias correction
-            var mHat = Engine.TensorDivideScalar(m, biasCorrection1);
-            var vHat = Engine.TensorDivideScalar(v, biasCorrection2);
-
-            // Adam update + weight decay
-            var adamUpdate = Engine.TensorDivide(mHat, Engine.TensorAddScalar(Engine.TensorSqrt(vHat), epsilon));
             // ExcludeBiasFromWeightDecay: biases and normalization scales/shifts are the rank <= 1 parameters (the same
-            // rule timm uses to build its no-decay group), and they take no decay.
-            T parameterDecay = _options.ExcludeBiasFromWeightDecay && param.Rank <= 1 ? NumOps.Zero : weightDecay;
-            var fullUpdate = Engine.TensorAdd(adamUpdate, Engine.TensorMultiplyScalar(param, parameterDecay));
+            // rule timm uses to build its no-decay group), and they take no decay. A segment of a sharded parameter is
+            // flat, so its parameter's rank decides.
+            int parameterRank = shardNorms?.ParameterRank(param) ?? param.Rank;
+            T parameterDecay = _options.ExcludeBiasFromWeightDecay && parameterRank <= 1 && !StepsJoinedParameters ? NumOps.Zero : weightDecay;
+            var fullUpdate = LambUpdate(param, m, v, biasCorrection1, biasCorrection2, epsilon, parameterDecay);
+
+            if (shardNorms is not null && shardNorms.IsSplit(param))
+            {
+                // Other ranks hold the rest of this parameter: the trust ratio needs the norms of all of it.
+                shardNorms.SetSquares(
+                    param,
+                    SparseEmbeddingOptimizerHelpers.SumOfSquares(param),
+                    SparseEmbeddingOptimizerHelpers.SumOfSquares(fullUpdate));
+                (splitParameters ??= new List<(Tensor<T>, Tensor<T>, Tensor<T>, T)>()).Add((param, m, v, parameterDecay));
+                continue;
+            }
 
             // LAMB trust ratio: ||param|| / ||fullUpdate||, falling back to 1 when either norm is zero,
             // computed 100% on-device with zero D2H host sync.
@@ -640,58 +436,34 @@ public partial class LAMBOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
             }
 
             var trustRatio = Engine.TensorWhere(wPos, Engine.TensorWhere(rPos, rawRatio, ones), ones);
-            var stepScale = Engine.TensorMultiplyScalar(trustRatio, baseLr);
+            var stepScale = Engine.TensorMultiplyScalar(IsExemptJoinedLayer(layerIndex) ? ones : trustRatio, baseLr);
 
             // param -= baseLr * trustRatio * fullUpdate
             var scaledUpdate = Engine.TensorMultiply(fullUpdate, stepScale);
             Engine.TensorSubtractInPlace(param, scaledUpdate);
         }
-    }
 
-    /// <summary>
-    /// Updates a matrix of parameters using the LAMB optimization algorithm.
-    /// </summary>
-    public override Matrix<T> UpdateParameters(Matrix<T> parameters, Matrix<T> gradient)
-    {
-        int totalSize = parameters.Rows * parameters.Columns;
-
-        if (_m == null || _v == null || _m.Length != totalSize)
+        if (shardNorms is null) return;
+        shardNorms.Reduce();
+        if (splitParameters is null) return;
+        foreach (var (param, m, v, decay) in splitParameters)
         {
-            _m = new Vector<T>(totalSize);
-            _v = new Vector<T>(totalSize);
-            _t = 0;
+            using var scope = TensorScope.Begin();
+            var (paramNorm, updateNorm) = shardNorms.Norms(param);
+            T stepScale = LambStepScale(baseLr, paramNorm, updateNorm, maxTrustRatio);
+            var fullUpdate = LambUpdate(param, m, v, biasCorrection1, biasCorrection2, epsilon, decay);
+            Engine.TensorSubtractInPlace(param, Engine.TensorMultiplyScalar(fullUpdate, stepScale));
         }
-
-        _t++;
-
-        // Flatten matrix to vector
-        var paramVec = parameters.ToRowVector();
-        var gradVec = gradient.ToRowVector();
-
-        // Apply LAMB update
-        var updatedVec = UpdateParametersLAMB(paramVec, gradVec, GetWarmupLearningRate());
-
-        // Unflatten vector back to matrix
-        var updatedMatrix = new Matrix<T>(parameters.Rows, parameters.Columns);
-        updatedVec.AsSpan().CopyTo(updatedMatrix.AsWritableSpan());
-
-        return updatedMatrix;
     }
 
-    /// <summary>
-    /// Extracts a layer's parameters from the full parameter vector.
-    /// </summary>
-    private Vector<T> ExtractLayerVector(Vector<T> fullVector, int start, int length)
+    // LAMB's update before the trust ratio: the bias-corrected Adam direction plus weight decay.
+    private Tensor<T> LambUpdate(
+        Tensor<T> param, Tensor<T> m, Tensor<T> v, T biasCorrection1, T biasCorrection2, T epsilon, T weightDecay)
     {
-        return Vector<T>.FromSpan(fullVector.AsSpan().Slice(start, length));
-    }
-
-    /// <summary>
-    /// Updates a layer's values in the full parameter vector.
-    /// </summary>
-    private void UpdateLayerVector(Vector<T> fullVector, Vector<T> layerVector, int start, int length)
-    {
-        layerVector.AsSpan().Slice(0, length).CopyTo(fullVector.AsWritableSpan().Slice(start, length));
+        var mHat = Engine.TensorDivideScalar(m, biasCorrection1);
+        var vHat = Engine.TensorDivideScalar(v, biasCorrection2);
+        var adamUpdate = Engine.TensorDivide(mHat, Engine.TensorAddScalar(Engine.TensorSqrt(vHat), epsilon));
+        return Engine.TensorAdd(adamUpdate, Engine.TensorMultiplyScalar(param, weightDecay));
     }
 
     /// <summary>
@@ -711,73 +483,11 @@ public partial class LAMBOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
     }
 
     /// <summary>
-    /// Reverses a LAMB gradient update to recover original parameters.
-    /// </summary>
-    public override Vector<T> ReverseUpdate(Vector<T> updatedParameters, Vector<T> appliedGradients)
-    {
-        if (updatedParameters == null)
-            throw new ArgumentNullException(nameof(updatedParameters));
-        if (appliedGradients == null)
-            throw new ArgumentNullException(nameof(appliedGradients));
-
-        if (_previousM == null || _previousV == null || _previousT == 0)
-        {
-            return base.ReverseUpdate(updatedParameters, appliedGradients);
-        }
-
-        // LAMB reverse is approximate due to trust ratio complexity
-        // Recompute the update direction and reverse it
-        T beta1 = NumOps.FromDouble(_options.Beta1);
-        T beta2 = NumOps.FromDouble(_options.Beta2);
-        T oneMinusBeta1 = NumOps.FromDouble(1.0 - _options.Beta1);
-        T oneMinusBeta2 = NumOps.FromDouble(1.0 - _options.Beta2);
-        T epsilon = NumOps.FromDouble(_options.Epsilon);
-
-        // Recompute moments at update time
-        var mAtUpdate = (Vector<T>)Engine.Add(
-            (Vector<T>)Engine.Multiply(_previousM, beta1),
-            (Vector<T>)Engine.Multiply(appliedGradients, oneMinusBeta1));
-
-        var gradSquared = (Vector<T>)Engine.Multiply(appliedGradients, appliedGradients);
-        var vAtUpdate = (Vector<T>)Engine.Add(
-            (Vector<T>)Engine.Multiply(_previousV, beta2),
-            (Vector<T>)Engine.Multiply(gradSquared, oneMinusBeta2));
-
-        // Bias correction
-        T biasCorrection1 = NumOps.FromDouble(1.0 - Math.Pow(_options.Beta1, _previousT + 1));
-        T biasCorrection2 = NumOps.FromDouble(1.0 - Math.Pow(_options.Beta2, _previousT + 1));
-
-        var mHat = (Vector<T>)Engine.Divide(mAtUpdate, biasCorrection1);
-        var vHat = (Vector<T>)Engine.Divide(vAtUpdate, biasCorrection2);
-
-        // Compute the update that was applied
-        var vHatSqrt = (Vector<T>)Engine.Sqrt(vHat);
-        var epsilonVec = Vector<T>.CreateDefault(vHatSqrt.Length, epsilon);
-        var denominator = (Vector<T>)Engine.Add(vHatSqrt, epsilonVec);
-        var adamUpdate = (Vector<T>)Engine.Divide(mHat, denominator);
-
-        // Weight decay term (using updated params as approximation)
-        var weightDecay = NumOps.FromDouble(_options.WeightDecay);
-        var weightDecayTerm = (Vector<T>)Engine.Multiply(updatedParameters, weightDecay);
-        var fullUpdate = (Vector<T>)Engine.Add(adamUpdate, weightDecayTerm);
-
-        // Approximate reversal
-        var baseLr = NumOps.FromDouble(_options.InitialLearningRate);
-        var scaledUpdate = (Vector<T>)Engine.Multiply(fullUpdate, baseLr);
-
-        return (Vector<T>)Engine.Add(updatedParameters, scaledUpdate);
-    }
-
-    /// <summary>
     /// Resets the optimizer's internal state.
     /// </summary>
     public override void Reset()
     {
         base.Reset();
-        _m = Vector<T>.Empty();
-        _v = Vector<T>.Empty();
-        _previousM = null;
-        _previousV = null;
         _t = 0;
     }
 
@@ -802,74 +512,9 @@ public partial class LAMBOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
     #region GPU Optimizer Support
 
     /// <summary>
-    /// GPU buffer for first moment estimates (m).
-    /// </summary>
-    private IGpuBuffer? _gpuM;
-
-    /// <summary>
-    /// GPU buffer for second moment estimates (v).
-    /// </summary>
-    private IGpuBuffer? _gpuV;
-
-    /// <summary>
     /// Gets whether this optimizer supports GPU-accelerated parameter updates.
     /// </summary>
     public override bool SupportsGpuUpdate => true;
-
-    /// <summary>
-    /// Initializes LAMB optimizer state on the GPU.
-    /// </summary>
-    public override void InitializeGpuState(int parameterCount, IDirectGpuBackend backend)
-    {
-        if (_gpuStateInitialized && _gpuM != null && _gpuV != null)
-            return;
-
-        var zeros = new float[parameterCount];
-        _gpuM = backend.AllocateBuffer(zeros);
-        _gpuV = backend.AllocateBuffer(zeros);
-
-        _t = 0;
-        _gpuStateInitialized = true;
-    }
-
-    /// <summary>
-    /// Updates parameters on the GPU using the LAMB kernel.
-    /// </summary>
-    public override void UpdateParametersGpu(IGpuBuffer parameters, IGpuBuffer gradients, int parameterCount, IDirectGpuBackend backend)
-    {
-        if (!_gpuStateInitialized || _gpuM == null || _gpuV == null)
-        {
-            InitializeGpuState(parameterCount, backend);
-        }
-
-        _t++;
-
-        backend.LambUpdate(
-            parameters,
-            gradients,
-            (_gpuM ?? throw new InvalidOperationException("_gpuM is null where it is required.")),
-            (_gpuV ?? throw new InvalidOperationException("_gpuV is null where it is required.")),
-            (float)NumOps.ToDouble(CurrentLearningRate),
-            (float)_options.Beta1,
-            (float)_options.Beta2,
-            (float)_options.Epsilon,
-            (float)_options.WeightDecay,
-            _t,
-            parameterCount
-        );
-    }
-
-    /// <summary>
-    /// Disposes GPU-allocated optimizer state.
-    /// </summary>
-    public override void DisposeGpuState()
-    {
-        _gpuM?.Dispose();
-        _gpuM = null;
-        _gpuV?.Dispose();
-        _gpuV = null;
-        _gpuStateInitialized = false;
-    }
 
     #endregion
 }

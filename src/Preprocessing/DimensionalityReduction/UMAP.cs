@@ -2,6 +2,7 @@ using AiDotNet.Helpers;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Enums;
 using AiDotNet.Attributes;
+using Newtonsoft.Json;
 
 namespace AiDotNet.Preprocessing.DimensionalityReduction;
 
@@ -55,7 +56,9 @@ public class UMAP<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
     // Fitted parameters
     private double[,]? _embedding;
     private double[,]? _trainingData;
+    [JsonIgnore] // Rebuilt by every fit and not read afterwards
     private int[,]? _knnIndices;
+    [JsonIgnore]
     private double[,]? _knnDistances;
     private int _nSamples;
     private int _nFeatures;

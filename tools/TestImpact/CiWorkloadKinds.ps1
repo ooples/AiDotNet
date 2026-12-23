@@ -195,6 +195,9 @@ function Get-DeferredNightlyShards {
 # "Heavy" is what Invoke-Shard.ps1 runs as heavy: `heavy: true` in the manifest OR a name on the canonical list in
 # .github/scripts/Get-ShardCoveragePolicy.ps1 ($HeavyNames; Get-CanonicalHeavyShardNames reads it). Most heavy
 # shards are heavy by name only (ModelFamily - Generated Layers A sets neither heavy nor timeout).
+# The self-hosted shards come first. GitHub starts matrix jobs in order and counts a job that is still queued against
+# max-parallel, so twenty shards waiting for the hosted pool kept the self-hosted ones behind them from being queued
+# at all: in run 51055902410 aidotnet-cpu-2 and -3 stood idle from 14:24 to 17:45 while seven shards for them waited.
 # Returns copies (wrap the call in @()): the input objects are shared with the ledger matrix and must not change.
 function Set-CiShardRunners {
     param(
@@ -222,7 +225,8 @@ function Set-CiShardRunners {
         $copy | Add-Member -NotePropertyName runner -NotePropertyValue $runner -Force
         $copy
     }
-    return $routed
+    $selfHosted, $rest = @($routed).Where({ $_.PSObject.Properties['runner'] }, 'Split')
+    return @($selfHosted) + @($rest)
 }
 
 # The canonical heavy-by-name list: the $heavyShards array of .github/scripts/Get-ShardCoveragePolicy.ps1, read

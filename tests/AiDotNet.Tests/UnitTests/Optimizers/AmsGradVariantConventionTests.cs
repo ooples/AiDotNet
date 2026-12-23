@@ -61,7 +61,7 @@ public class AmsGradVariantConventionTests
         var p = new Vector<double>(Init);
         for (int t = 0; t < Grads.Length; t++)
         {
-            p = optimizer.UpdateParameters(p, new Vector<double>(Grads[t]));
+            p = optimizer.StepJoined(p, new Vector<double>(Grads[t]));
             for (int i = 0; i < 3; i++) Assert.Equal(expected[t][i], p[i], Tol);
         }
     }
@@ -76,7 +76,7 @@ public class AmsGradVariantConventionTests
         var p = new Vector<double>(Init);
         for (int t = 0; t < Grads.Length; t++)
         {
-            p = optimizer.UpdateParameters(p, new Vector<double>(Grads[t]));
+            p = optimizer.StepJoined(p, new Vector<double>(Grads[t]));
             for (int i = 0; i < 3; i++) Assert.Equal(expected[t][i], p[i], Tol);
         }
     }
@@ -94,7 +94,7 @@ public class AmsGradVariantConventionTests
         {
             var g = new Matrix<double>(1, 3);
             for (int i = 0; i < 3; i++) g[0, i] = Grads[t][i];
-            p = optimizer.UpdateParameters(p, g);
+            p = optimizer.StepJoined(p, g);
             for (int i = 0; i < 3; i++) Assert.Equal(expected[t][i], p[0, i], Tol);
         }
     }

@@ -82,6 +82,12 @@ public abstract class VisionTaskModelBase<T> : ModelBase<T, Tensor<T>, Tensor<T>
 
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? TrainingOptimizer => _trainingOptimizer ??= CreateTrainingOptimizer();
 
+    /// <summary>
+    /// Trains with Adam at <paramref name="learningRate"/> instead of the model's own optimizer, for a run from random
+    /// weights of a model whose published rate fine-tunes pretrained ones.
+    /// </summary>
+    internal void UseAdamForTraining(double learningRate) => _trainingOptimizer = PaperAdam(learningRate);
+
     /// <summary>Adam (Kingma and Ba 2015) with betas (0.9, 0.999) and epsilon 1e-8.</summary>
     protected IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> PaperAdam(double learningRate)
         => PaperAdam(learningRate, null);
@@ -125,6 +131,22 @@ public abstract class VisionTaskModelBase<T> : ModelBase<T, Tensor<T>, Tensor<T>
                 UseAdaptiveMomentum = false,
                 UseAdaptiveLearningRate = false,
                 EnableGradientClipping = false,
+            });
+
+    /// <summary>
+    /// SGD with heavy-ball momentum whose global gradient norm is clipped at 10, as the Ultralytics-derived YOLO
+    /// trainers step it (<c>clip_grad_norm_(self.model.parameters(), max_norm=10.0)</c> in <c>optimizer_step</c>).
+    /// </summary>
+    private protected IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> YoloSgdMomentum(double learningRate, double momentum)
+        => new AiDotNet.Optimizers.MomentumOptimizer<T, Tensor<T>, Tensor<T>>(this,
+            new AiDotNet.Models.Options.MomentumOptimizerOptions<T, Tensor<T>, Tensor<T>>
+            {
+                InitialLearningRate = learningRate,
+                InitialMomentum = momentum,
+                UseAdaptiveMomentum = false,
+                UseAdaptiveLearningRate = false,
+                EnableGradientClipping = true,
+                MaxGradientNorm = 10.0,
             });
 
     /// <summary>ADADELTA (Zeiler 2012) at a fixed decay <paramref name="rho"/>. It has no learning rate (1.0).</summary>

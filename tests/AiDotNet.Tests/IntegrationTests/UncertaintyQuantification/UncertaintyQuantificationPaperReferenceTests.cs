@@ -104,7 +104,11 @@ public class UncertaintyQuantificationPaperReferenceTests
         Assert.Equal("testTargets", ex.ParamName);
     }
 
-    /// <summary>One gradient step from T = 1 on logits [5, 0, 0], label 1: dNLL/dT = z_y - sum p z.</summary>
+    /// <summary>
+    /// One damped Newton step on beta = 1/T from T = 1 on logits [5, 0, 0], label 1:
+    /// dNLL/dbeta = E_p[z] - z_y > 0 and d2NLL/dbeta2 = Var_p[z], so the full Newton step overshoots beta = 0
+    /// and is damped to half the distance to zero (beta = 0.5, T = 2.0).
+    /// </summary>
     [Fact]
     public void TemperatureScaling_OneStep_MatchesAnalyticGradient()
     {
@@ -115,10 +119,14 @@ public class UncertaintyQuantificationPaperReferenceTests
 
         double e5 = System.Math.Exp(5.0);
         double p0 = e5 / (e5 + 2.0);
-        double gradient = 0.0 - p0 * 5.0;
+        double meanZ = p0 * 5.0;
+        double gradient = meanZ - 0.0;
+        double curvature = p0 * (5.0 - meanZ) * (5.0 - meanZ) + (1.0 - p0) * meanZ * meanZ;
+        double direction = -gradient / curvature;
+        double expectedBeta = 1.0 + direction > 0.0 ? 1.0 + direction : 0.5;
 
         ts.Calibrate(logits, labels, maxIterations: 1);
-        Assert.Equal(1.0 - 0.01 * gradient, ts.Temperature, 10);
+        Assert.Equal(1.0 / expectedBeta, ts.Temperature, 10);
     }
 
     /// <summary>

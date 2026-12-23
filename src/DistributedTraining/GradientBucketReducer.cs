@@ -71,6 +71,10 @@ internal sealed class GradientBucketReducer<T> : IDisposable
     private Dictionary<Tensor<T>, Tensor<T>>? _ownedUnpackGradients;
     private float[]? _gpuDownloadScratch;
     private double _rankWeight = 1.0;
+
+    // By canonical parameter index: whether this rank contributed a gradient this step and, once the step is
+    // synchronized, whether any rank did.
+    private readonly bool[] _receivedGradient;
     private int _nextBucketToDispatch;
     private bool _disposed;
 
@@ -78,14 +82,18 @@ internal sealed class GradientBucketReducer<T> : IDisposable
 
     private readonly struct BucketEntry
     {
-        public BucketEntry(Tensor<T> parameter, int offset, int length)
+        public BucketEntry(Tensor<T> parameter, int index, int offset, int length)
         {
             Parameter = parameter;
+            Index = index;
             Offset = offset;
             Length = length;
         }
 
         public Tensor<T> Parameter { get; }
+
+        /// <summary>The parameter's position in the canonical parameter order.</summary>
+        public int Index { get; }
         public int Offset { get; }
         public int Length { get; }
     }
@@ -108,20 +116,31 @@ internal sealed class GradientBucketReducer<T> : IDisposable
 
     private sealed class Bucket
     {
-        public Bucket(BucketEntry[] entries, int bufferLength)
+        public Bucket(BucketEntry[] entries, int bufferLength, int flagOffset)
         {
             Entries = entries;
             Buffer = new Vector<T>(bufferLength);
+            FlagOffset = flagOffset;
             SlotReady = new bool[entries.Length];
         }
 
         public BucketEntry[] Entries { get; }
         public Vector<T> Buffer { get; }
+
+        /// <summary>
+        /// Where an <c>AllReduce</c> bucket holds one received-gradient flag per entry, after its gradients; -1 for a
+        /// bucket without flags (one rank, or <c>ReduceScatter</c>).
+        /// </summary>
+        public int FlagOffset { get; }
         public bool[] SlotReady { get; }
         public int ReadyCount { get; set; }
         public bool Dispatched { get; set; }
         public IAsyncCollectiveHandle? Handle { get; set; }
         public IAsyncCollectiveResultHandle<T>? ResultHandle { get; set; }
+
+        /// <summary>The received-gradient flags of a <c>ReduceScatter</c> bucket, reduced beside it.</summary>
+        public Vector<T>? ScatterFlags { get; set; }
+        public IAsyncCollectiveHandle? ScatterFlagsHandle { get; set; }
     }
 
     /// <summary>
@@ -185,6 +204,7 @@ internal sealed class GradientBucketReducer<T> : IDisposable
 
         _uniqueParameters = unique.ToArray();
         _uniqueParameterLengths = new int[_uniqueParameters.Length];
+        _receivedGradient = new bool[_uniqueParameters.Length];
         for (int i = 0; i < _uniqueParameters.Length; i++)
         {
             _uniqueParameterLengths[i] = _uniqueParameters[i].Length;
@@ -219,12 +239,12 @@ internal sealed class GradientBucketReducer<T> : IDisposable
             {
                 var param = _uniqueParameters[i];
                 int len = param.Length;
-                entries[i] = new BucketEntry(param, offset, len);
+                entries[i] = new BucketEntry(param, i, offset, len);
                 _paramLocations[param] = new ParamSlot(0, i, offset, len);
                 offset += len;
             }
 
-            _buckets = new[] { new Bucket(entries, (int)paddedLong) };
+            _buckets = new[] { new Bucket(entries, (int)paddedLong, flagOffset: -1) };
         }
         else
         {
@@ -247,7 +267,7 @@ internal sealed class GradientBucketReducer<T> : IDisposable
                     currentOffset = 0;
                 }
 
-                currentEntries.Add(new BucketEntry(param, currentOffset, len));
+                currentEntries.Add(new BucketEntry(param, i, currentOffset, len));
                 currentOffset = checked(currentOffset + len);
             }
 
@@ -270,7 +290,13 @@ internal sealed class GradientBucketReducer<T> : IDisposable
             _paramLocations[e.Parameter] = new ParamSlot(bucketIndex, s, e.Offset, e.Length);
         }
 
-        bucketList.Add(new Bucket(entryArray, bufferLength));
+        // The buckets carry zeros for a parameter without a gradient, which cannot be told from a zero gradient, and an
+        // optimizer leaves a parameter without a gradient alone. So the ranks agree on which parameters those are, as
+        // PyTorch's DDP does with its bitmap of locally used parameters: each bucket ends with one flag per parameter,
+        // summed by the bucket's own AllReduce at the cost of one element per parameter and no further collective.
+        bucketList.Add(_worldSize > 1
+            ? new Bucket(entryArray, checked(bufferLength + entryArray.Length), bufferLength)
+            : new Bucket(entryArray, bufferLength, flagOffset: -1));
     }
 
     /// <summary>
@@ -377,6 +403,7 @@ internal sealed class GradientBucketReducer<T> : IDisposable
         lock (_syncLock)
         {
             _rankWeight = rankWeight;
+            Array.Clear(_receivedGradient, 0, _receivedGradient.Length);
             _nextBucketToDispatch = 0;
             LastExposedWaitMilliseconds = 0.0;
             LastTotalCollectiveMilliseconds = 0.0;
@@ -436,6 +463,7 @@ internal sealed class GradientBucketReducer<T> : IDisposable
                     "Disable OverlapCommunication when a model contains shared/tied parameter references or recomputed subgraphs that invoke backward hooks multiple times for the same parameter.");
             }
 
+            _receivedGradient[bucket.Entries[slot.EntryIndex].Index] |= !IsZeroScale(_rankWeight);
             if (!bucket.SlotReady[slot.EntryIndex])
             {
                 WriteScaledToVectorSlice(parameter, gradient, bucket.Buffer, slot.Offset, slot.Length, _rankWeight);
@@ -475,7 +503,7 @@ internal sealed class GradientBucketReducer<T> : IDisposable
     /// hanging), dispatches remaining collectives, waits for completion in strict bucket order, and unpacks the
     /// reduced gradients.
     /// </summary>
-    /// <param name="gradients">Dictionary of parameter gradients; populated in-place with reduced gradients when <c>useReduceScatter == false</c>.</param>
+    /// <param name="gradients">Dictionary of parameter gradients; populated in-place with reduced gradients when <c>useReduceScatter == false</c>. A parameter without a gradient on any rank stays absent.</param>
     /// <param name="reducedLocalShard">When <c>useReduceScatter == true</c>, receives this rank's contiguous reduced gradient shard of length <c>myValidLen</c>; otherwise <c>null</c>.</param>
     /// <exception cref="ObjectDisposedException">Thrown if this reducer has been disposed.</exception>
     /// <exception cref="ArgumentNullException">Thrown if <paramref name="gradients"/> is null.</exception>
@@ -525,6 +553,7 @@ internal sealed class GradientBucketReducer<T> : IDisposable
                         }
 
                         WriteScaledToVectorSlice(entry.Parameter, grad, bucket.Buffer, entry.Offset, entry.Length, _rankWeight);
+                        _receivedGradient[entry.Index] = true;
                     }
                     else
                     {
@@ -605,6 +634,16 @@ internal sealed class GradientBucketReducer<T> : IDisposable
                     handle.Wait();
                     totalCollectiveMs += handle.Elapsed.TotalMilliseconds;
                 }
+
+                if (bucket.ScatterFlagsHandle is { } flagsHandle)
+                {
+                    bucket.ScatterFlagsHandle = null;
+                    using (flagsHandle)
+                    {
+                        flagsHandle.Wait();
+                        totalCollectiveMs += flagsHandle.Elapsed.TotalMilliseconds;
+                    }
+                }
             }
 
             long exposedEnd = Stopwatch.GetTimestamp();
@@ -618,11 +657,13 @@ internal sealed class GradientBucketReducer<T> : IDisposable
             {
                 var bucket = _buckets[b];
                 bucket.Dispatched = true;
+                var scatterFlags = WriteReceivedFlags(bucket);
 
                 long t0 = Stopwatch.GetTimestamp();
                 if (_useReduceScatter)
                 {
                     scatterShard = _backend.ReduceScatter(bucket.Buffer, ReductionOperation.Sum);
+                    if (scatterFlags is not null) _backend.AllReduce(scatterFlags, ReductionOperation.Sum);
                 }
                 else
                 {
@@ -637,6 +678,8 @@ internal sealed class GradientBucketReducer<T> : IDisposable
             LastExposedWaitMilliseconds = (exposedEnd - exposedStart) * 1000.0 / Stopwatch.Frequency;
             LastTotalCollectiveMilliseconds = syncCollectiveTicks * 1000.0 / Stopwatch.Frequency;
         }
+
+        for (int b = 0; b < _buckets.Length; b++) ReadReceivedFlags(_buckets[b]);
 
         if (_useReduceScatter)
         {
@@ -662,6 +705,41 @@ internal sealed class GradientBucketReducer<T> : IDisposable
         }
     }
 
+    /// <summary>
+    /// Whether any rank contributed a gradient for the parameter at <paramref name="parameterIndex"/> of the canonical
+    /// order in the step <see cref="FlushAndSynchronize"/> just synchronized.
+    /// </summary>
+    internal bool ReceivedGradient(int parameterIndex) => _receivedGradient[parameterIndex];
+
+    // Writes this rank's flags for the bucket's parameters: into the bucket's own buffer for AllReduce, which returns
+    // null, or into the vector returned for ReduceScatter. A ReduceScatter hands each rank only its own part of the
+    // buffer, so its flags need a reduction of their own (one element per parameter), started right behind it.
+    private Vector<T>? WriteReceivedFlags(Bucket bucket)
+    {
+        if (_worldSize <= 1) return null;
+        var scatterFlags = bucket.FlagOffset < 0
+            ? (bucket.ScatterFlags ??= new Vector<T>(bucket.Entries.Length))
+            : null;
+        Span<T> flags = scatterFlags is not null
+            ? scatterFlags.AsWritableSpan()
+            : bucket.Buffer.AsWritableSpan().Slice(bucket.FlagOffset, bucket.Entries.Length);
+        T one = NumOps.One, zero = NumOps.Zero;
+        for (int s = 0; s < flags.Length; s++) flags[s] = _receivedGradient[bucket.Entries[s].Index] ? one : zero;
+        return scatterFlags;
+    }
+
+    // The summed flags: the number of ranks that contributed a gradient for each parameter.
+    private void ReadReceivedFlags(Bucket bucket)
+    {
+        ReadOnlySpan<T> flags = bucket.ScatterFlags is { } scatterFlags
+            ? scatterFlags.AsSpan()
+            : bucket.Buffer.AsSpan().Slice(bucket.FlagOffset, bucket.Entries.Length);
+        T zero = NumOps.Zero;
+        var comparer = EqualityComparer<T>.Default;
+        for (int s = 0; s < flags.Length; s++)
+            _receivedGradient[bucket.Entries[s].Index] = !comparer.Equals(flags[s], zero);
+    }
+
     private void DispatchBucketAsync(IAsyncCommunicationBackend<T> asyncBackend, Bucket bucket)
     {
         if (bucket.Dispatched)
@@ -670,9 +748,12 @@ internal sealed class GradientBucketReducer<T> : IDisposable
         }
 
         bucket.Dispatched = true;
+        var scatterFlags = WriteReceivedFlags(bucket);
         if (_useReduceScatter)
         {
             bucket.ResultHandle = asyncBackend.ReduceScatterAsync(bucket.Buffer, ReductionOperation.Sum);
+            if (scatterFlags is not null)
+                bucket.ScatterFlagsHandle = asyncBackend.AllReduceAsync(scatterFlags, ReductionOperation.Sum);
         }
         else
         {
@@ -730,6 +811,12 @@ internal sealed class GradientBucketReducer<T> : IDisposable
             for (int s = 0; s < entries.Length; s++)
             {
                 var entry = entries[s];
+                if (!_receivedGradient[entry.Index])
+                {
+                    gradients.Remove(entry.Parameter);
+                    continue;
+                }
+
                 if (!gradients.TryGetValue(entry.Parameter, out var destTensor) ||
                     destTensor is null ||
                     destTensor.Length != entry.Length ||
@@ -1178,9 +1265,14 @@ internal sealed class GradientBucketReducer<T> : IDisposable
 
     private static void WaitAndDisposeBucketHandles(Bucket bucket)
     {
-        if (bucket.Handle is { } handle)
+        WaitAndDispose(bucket.Handle);
+        bucket.Handle = null;
+        WaitAndDispose(bucket.ScatterFlagsHandle);
+        bucket.ScatterFlagsHandle = null;
+
+        static void WaitAndDispose(IAsyncCollectiveHandle? handle)
         {
-            bucket.Handle = null;
+            if (handle is null) return;
             try
             {
                 handle.Wait();

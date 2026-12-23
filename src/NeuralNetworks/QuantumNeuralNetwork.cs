@@ -373,32 +373,6 @@ public partial class QuantumNeuralNetwork<T> : VectorModelLayoutBase<T>
         return Engine.TensorComplex(amplitudes, new Tensor<T>(new[] { length }));
     }
 
-    /// <summary>
-    /// Updates the parameters of the quantum neural network layers based on calculated gradients.
-    /// </summary>
-    /// <param name="gradients">A list of gradient tensors for each layer.</param>
-    /// <remarks>
-    /// <para>
-    /// This method applies the calculated gradients to update the parameters of each layer in the network.
-    /// It ensures that the number of gradient tensors matches the number of layers before updating.
-    /// </para>
-    /// <para>
-    /// <b>For Beginners:</b> This is how the network "learns". It takes the lessons from the training
-    /// (in the form of gradients) and uses them to adjust how each part of the network behaves.
-    /// </para>
-    /// </remarks>
-    private void UpdateQuantumParameters(List<Tensor<T>> gradients)
-    {
-        // Per-layer SGD update using the optimizer's configured learning rate.
-        // Note: This uses the base GradientBasedOptimizerBase.UpdateParameters(Layers)
-        // which applies plain SGD via layer.UpdateParameters(lr). Adam moment estimates
-        // are not used here because per-layer updates don't expose gradient vectors
-        // to the optimizer. This is intentional for quantum parameter updates where
-        // layers manage their own gradient application internally.
-        _trainOptimizer ??= new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this);
-        _trainOptimizer.UpdateParameters(Layers);
-    }
-
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _trainOptimizer;
 
     /// <summary>

@@ -74,7 +74,7 @@ public class RmsPropInitialMeanSquareTests
         const int steps = 3;
         var optimizer = Create(initial);
         var p = new Vector<double>((double[])Start.Clone());
-        for (int step = 0; step < steps; step++) p = optimizer.UpdateParameters(p, new Vector<double>((double[])Gradient.Clone()));
+        for (int step = 0; step < steps; step++) p = optimizer.StepJoined(p, new Vector<double>((double[])Gradient.Clone()));
         var expected = Expected(initial, steps);
         for (int i = 0; i < expected.Length; i++)
             Assert.True(Math.Abs(p[i] - expected[i]) <= 1e-12, $"element {i}: {p[i]:R}, expected {expected[i]:R}");

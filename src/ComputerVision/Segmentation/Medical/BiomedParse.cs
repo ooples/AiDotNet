@@ -312,9 +312,6 @@ public partial class BiomedParse<T> : Common.MedicalSegmentationBase<T>
     public override Dictionary<string, Tensor<T>> GetNamedLayerActivations(Tensor<T> input)
         => _useNativeMode ? ObservedLayerActivations(input) : new Dictionary<string, Tensor<T>>();
 
-    /// <inheritdoc />
-    protected override bool SupportsFusedCompiledTraining => false;
-
     // UpdateParameters folded one enumeration the base already folds. Removed under AIDN082.
     /// <summary>
     /// Collects metadata describing this model's configuration.

@@ -61,6 +61,63 @@ public class NeuralNetworkPaperReferenceIssue3025Tests
         Assert.Equal(4, Active(sdr).Length);
     }
 
+    /// <summary>
+    /// A network of only a spatial pooler has nothing for the tape to train; each step is the pooler's Hebbian rule on
+    /// that step's input. Train used to skip the forward, so it learned from whichever input was predicted last, or from
+    /// none.
+    /// </summary>
+    [Fact]
+    public void SpatialPoolerOnlyNetwork_LearnsFromEachTrainingInput()
+    {
+        const int inputs = 16, columns = 8;
+        var layer = new SpatialPoolerLayer<double>(columns, sparsityThreshold: 0.25);
+        var net = new NeuralNetwork<double>(new NeuralNetworkArchitecture<double>(
+            InputType.OneDimensional, NeuralNetworkTaskType.Regression, NetworkComplexity.Simple,
+            inputSize: inputs, outputSize: columns, layers: new List<AiDotNet.Interfaces.ILayer<double>> { layer }));
+        var connectionsField = typeof(SpatialPoolerLayer<double>).GetField("Connections", Private)
+            ?? throw new InvalidOperationException("Connections not found");
+        double[] Connections() => ((Tensor<double>)(connectionsField.GetValue(layer)
+            ?? throw new InvalidOperationException("Connections is null"))).ToArray();
+        var target = new Tensor<double>(new[] { columns });
+
+        Tensor<double> Input(int phase)
+        {
+            var x = new Tensor<double>(new[] { inputs });
+            for (int i = 0; i < inputs; i++) x[i] = Math.Sin(phase + G * i) > 0 ? 1.0 : 0.0;
+            return x;
+        }
+
+        // The first step also has to size the pooler from its input.
+        net.Train(Input(0), target);
+        Assert.Equal(inputs * columns, Connections().Length);
+
+        for (int step = 1; step <= 2; step++)
+        {
+            var x = Input(step);
+            var active = net.Predict(x).ToArray();
+            Assert.Equal(2, active.Count(a => a == 1.0));
+            var before = Connections();
+            // Leaves another input's activations in the layer: the step must learn from its own.
+            net.Predict(Input(step + 5));
+
+            net.Train(x, target);
+
+            // Cui, Ahmad and Hawkins 2017: active columns move toward the input, inactive ones are boosted, then clamped.
+            var after = Connections();
+            Assert.NotEqual(before, after);
+            for (int i = 0; i < inputs; i++)
+            {
+                for (int c = 0; c < columns; c++)
+                {
+                    double old = before[i * columns + c];
+                    double moved = active[c] == 1.0 ? old + 0.01 * (x[i] - old) : old + 0.005 * x[i];
+                    Assert.Equal(Math.Min(1.0, Math.Max(0.0, moved)), after[i * columns + c], 12);
+                }
+            }
+            Assert.Equal(layer.Forward(x).ToArray(), net.Predict(x).ToArray());
+        }
+    }
+
     public static IEnumerable<object[]> HyperbolicCases()
     {
         // geoopt: y = proj(mobius_add(mobius_matvec(W, expmap0(x / sqrt(6), k = -c), k = -c), b, k = -c)), [2, 3].

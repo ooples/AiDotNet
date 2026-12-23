@@ -76,7 +76,7 @@ public class ASGDOptimizerTests
     public void SingleStepAppliesTheDecayedScheduleNotTheRawLearningRate()
     {
         var optimizer = CreateOptimizer();
-        var updated = optimizer.UpdateParameters(
+        var updated = optimizer.StepJoined(
             new Vector<double>(new[] { 2.0 }), new Vector<double>(new[] { 0.5 }));
 
         double expected = 2.0 * (1.0 - Eta(1) * Lambda) - Eta(1) * 0.5;
@@ -100,7 +100,7 @@ public class ASGDOptimizerTests
         double previousStep = double.MaxValue;
         for (int t = 1; t <= 20; t++)
         {
-            var next = optimizer.UpdateParameters(parameters, gradient);
+            var next = optimizer.StepJoined(parameters, gradient);
             // theta starts at 0 and lambda*theta is negligible next to eta*g here, so the step tracks eta_t.
             double step = Math.Abs(next[0] - parameters[0]);
             Assert.True(step < previousStep, $"step at t={t} ({step}) did not shrink below t={t - 1} ({previousStep})");
@@ -129,7 +129,7 @@ public class ASGDOptimizerTests
         const int steps = 25;
         for (int t = 1; t <= steps; t++)
         {
-            parameters = optimizer.UpdateParameters(parameters, gradient);
+            parameters = optimizer.StepJoined(parameters, gradient);
             sum0 += parameters[0];
             sum1 += parameters[1];
         }
@@ -157,7 +157,7 @@ public class ASGDOptimizerTests
 
         for (int t = 1; t <= 10; t++)
         {
-            parameters = optimizer.UpdateParameters(parameters, gradient);
+            parameters = optimizer.StepJoined(parameters, gradient);
             var averaged = optimizer.GetAveragedParameters();
             Assert.NotNull(averaged);
             Assert.Equal(parameters[0], averaged[0], 12);
@@ -173,30 +173,11 @@ public class ASGDOptimizerTests
     {
         const double wd = 0.02;
         var optimizer = CreateOptimizer(weightDecay: wd);
-        var updated = optimizer.UpdateParameters(
+        var updated = optimizer.StepJoined(
             new Vector<double>(new[] { 3.0 }), new Vector<double>(new[] { 0.5 }));
 
         double expected = 3.0 * (1.0 - Eta(1) * Lambda) - Eta(1) * (0.5 + wd * 3.0);
         Assert.Equal(expected, updated[0], 12);
-    }
-
-    /// <summary>
-    /// The ASGD step is affine in theta, so <c>ReverseUpdate</c> inverts it exactly rather than approximately.
-    /// </summary>
-    [Fact]
-    public void ReverseUpdateExactlyInvertsTheStep()
-    {
-        var optimizer = CreateOptimizer(weightDecay: 0.02);
-        var original = new Vector<double>(new[] { 1.5, -0.75, 4.0 });
-        var gradient = new Vector<double>(new[] { 0.3, -1.2, 0.05 });
-
-        var updated = optimizer.UpdateParameters(original, gradient);
-        var restored = optimizer.ReverseUpdate(updated, gradient);
-
-        for (int i = 0; i < original.Length; i++)
-        {
-            Assert.Equal(original[i], restored[i], 10);
-        }
     }
 
     /// <summary>
@@ -246,7 +227,7 @@ public class ASGDOptimizerTests
 
         for (int t = 1; t <= 8; t++)
         {
-            parameters = original.UpdateParameters(parameters, gradient);
+            parameters = original.StepJoined(parameters, gradient);
         }
 
         var restored = CreateOptimizer(t0: 3.0);
@@ -260,8 +241,8 @@ public class ASGDOptimizerTests
 
         // Step 9 must use eta_9 and mu_9 on both, which only holds if _t survived the round trip.
         Assert.Equal(
-            original.UpdateParameters(parameters, gradient)[0],
-            restored.UpdateParameters(parameters, gradient)[0],
+            original.StepJoined(parameters, gradient)[0],
+            restored.StepJoined(parameters, gradient)[0],
             12);
     }
 }

@@ -229,7 +229,7 @@ public abstract partial class ShardedOptimizerBase<T, TInput, TOutput> : ISharde
     /// <item><b>AllGather</b> the updated shards to reconstruct the full parameter vector, write it back
     /// to the model, then drop any GPU-cached parameters for the next forward.</item>
     /// </list>
-    /// The wrapped optimizer's <c>UpdateParameters(shard, gradShard)</c> is the SINGLE optimizer step —
+    /// The wrapped optimizer's tape step on the shard is the SINGLE optimizer step —
     /// no full-vector update precedes it — so there is no double-stepping and the m/v state stays sized
     /// to the shard across steps.
     /// </summary>
@@ -279,6 +279,7 @@ public abstract partial class ShardedOptimizerBase<T, TInput, TOutput> : ISharde
         if (gradients.Length != totalParams)
             throw new InvalidOperationException(
                 $"ZeRO: gradient length {gradients.Length} does not match parameter count {totalParams}.");
+        var gradientRuns = AgreeOnGradientPresence(model);
 
         // 2. Reduce across ranks; select this rank's gradient shard. CpuOffloadGradients must make the
         //    buffer that is actually COMMUNICATED CPU-resident, so offload BEFORE the collective.
@@ -307,13 +308,14 @@ public abstract partial class ShardedOptimizerBase<T, TInput, TOutput> : ISharde
         Vector<T> updatedShard;
         using (BeginCpuOffloadScope())
         {
-            updatedShard = gradOpt.UpdateParameters(myParamShard, myGradShard);
+            updatedShard = JoinedParameterStep<T>.Run(gradOpt, myParamShard, myGradShard);
         }
         // Reject a malformed shard rather than silently zero-filling parameters downstream: the wrapped
         // optimizer MUST return exactly this rank's shard length.
         if (updatedShard.Length != shardSize)
             throw new InvalidOperationException(
                 $"ZeRO: wrapped optimizer returned an updated shard of length {updatedShard.Length}, expected {shardSize}.");
+        KeepParametersWithoutGradient(gradientRuns, myParamShard, updatedShard, myStart);
 
         // 4. AllGather the shards -> full (padded) params -> trim padding -> write back.
         var gathered = worldSize > 1
@@ -348,8 +350,7 @@ public abstract partial class ShardedOptimizerBase<T, TInput, TOutput> : ISharde
     /// <item><b>Reduce</b> the full gradient across ranks with <paramref name="reduction"/> (Average = the
     /// mean gradient of synchronous DDP). Identity at world size 1. CpuOffloadGradients makes the
     /// communicated buffer CPU-resident before the collective.</item>
-    /// <item><b>Single update</b> — one
-    /// <see cref="IGradientBasedOptimizer{T,TInput,TOutput}.ApplyGradients"/> from the ORIGINAL (pre-step)
+    /// <item><b>Single update</b> — one <see cref="JoinedParameterStep{T}"/> from the ORIGINAL (pre-step)
     /// parameters, which is double-step-safe and optimizer-agnostic; the CPU-offload engine swap is scoped
     /// to this update alone.</item>
     /// </list>
@@ -367,6 +368,25 @@ public abstract partial class ShardedOptimizerBase<T, TInput, TOutput> : ISharde
     protected OptimizationResult<T, TInput, TOutput> RunDataParallelStep(
         OptimizationInputData<T, TInput, TOutput> inputData,
         ReductionOperation reduction,
+        Func<Vector<T>, Vector<T>>? transformGradientBeforeReduce = null)
+        => RunGradientStep(
+            inputData,
+            gradients =>
+            {
+                if (WorldSize > 1) Config.CommunicationBackend.AllReduce(gradients, reduction);
+            },
+            agreeOnPresence: null,
+            transformGradientBeforeReduce);
+
+    /// <summary>
+    /// The step of <see cref="RunDataParallelStep"/> with the reductions given: <paramref name="reduceGradient"/> for
+    /// the gradient, and <paramref name="agreeOnPresence"/> (the maximum over all ranks when null) for the flags of the
+    /// parameters that have one.
+    /// </summary>
+    private protected OptimizationResult<T, TInput, TOutput> RunGradientStep(
+        OptimizationInputData<T, TInput, TOutput> inputData,
+        Action<Vector<T>> reduceGradient,
+        Action<Vector<T>>? agreeOnPresence,
         Func<Vector<T>, Vector<T>>? transformGradientBeforeReduce = null)
     {
         if (inputData is null) throw new ArgumentNullException(nameof(inputData));
@@ -396,6 +416,7 @@ public abstract partial class ShardedOptimizerBase<T, TInput, TOutput> : ISharde
         if (gradients.Length != originalParams.Length)
             throw new InvalidOperationException(
                 $"Data-parallel: gradient length {gradients.Length} does not match parameter count {originalParams.Length}.");
+        var gradientRuns = AgreeOnGradientPresence(model, agreeOnPresence);
 
         // Optional per-rank transform on the communicated buffer (e.g. gradient compression).
         if (transformGradientBeforeReduce is not null)
@@ -409,15 +430,16 @@ public abstract partial class ShardedOptimizerBase<T, TInput, TOutput> : ISharde
         // 2. Reduce the full gradient across ranks (identity at world size 1). Offload BEFORE the
         //    collective so CpuOffloadGradients makes the COMMUNICATED buffer CPU-resident.
         OffloadGradientsToCpu(gradients);
-        if (WorldSize > 1)
-            Config.CommunicationBackend.AllReduce(gradients, reduction);
+        reduceGradient(gradients);
 
         // 3. SINGLE update from the ORIGINAL params (no double-step); optimizer engine-swap scoped here.
         IFullModel<T, TInput, TOutput> updated;
         using (BeginCpuOffloadScope())
         {
-            updated = gradOpt.ApplyGradients(originalParams, gradients, model);
+            updated = paramModel.WithParameters(JoinedParameterStep<T>.Run(gradOpt, originalParams, gradients));
         }
+
+        KeepParametersWithoutGradient(gradientRuns, originalParams, updated);
 
         OffloadParamsToCpu(updated);
         return new OptimizationResult<T, TInput, TOutput> { BestSolution = updated };
@@ -636,71 +658,12 @@ public abstract partial class ShardedOptimizerBase<T, TInput, TOutput> : ISharde
         }
     }
 
-    /// <summary>
-    /// Applies pre-computed gradients to a model's parameters.
-    /// </summary>
-    /// <param name="gradients">The gradients to apply</param>
-    /// <param name="model">The model to update</param>
-    /// <returns>The updated model</returns>
-    /// <remarks>
-    /// <para>
-    /// Sharded optimizers delegate gradient application to the wrapped optimizer.
-    /// If the wrapped optimizer is gradient-based, this will apply the gradients.
-    /// Otherwise, throws NotSupportedException.
-    /// </para>
-    /// </remarks>
-    /// <exception cref="NotSupportedException">If the wrapped optimizer is not gradient-based</exception>
-    /// <summary>
-    /// Returns <paramref name="savedParameters"/> (the pre-step snapshot) with every non-trainable slot (persistent
-    /// buffers and learned state, such as an MoE auxiliary-loss-free routing bias or batch-norm running statistics)
-    /// replaced by its current value in <paramref name="stepped"/>. A wrapper that discards a local optimizer step and
-    /// re-applies synchronized gradients from the snapshot must keep the state the step's training forward advanced:
-    /// that state is not gradient-driven, so re-applying gradients would never restore it. Models that do not describe
-    /// their parameter roles are returned unchanged.
-    /// </summary>
-    protected static Vector<T> CarryForwardNonTrainableState(Vector<T> savedParameters, IFullModel<T, TInput, TOutput> stepped)
-    {
-        if (stepped is not AiDotNet.Models.Parameters.IParameterChunkSource<T> source) return savedParameters;
-        var chunks = source.GetParameterStateChunks();
-
-        Vector<T>? current = null;
-        Vector<T>? merged = null;
-        int offset = 0;
-        foreach (var chunk in chunks)
-        {
-            int length = chunk.Tensor.Length;
-            if (length == 0) continue;
-            if (offset + length > savedParameters.Length) return savedParameters;
-            if (chunk.Role != AiDotNet.Models.Parameters.ParameterSlotRole.Trainable)
-            {
-                current ??= InterfaceGuard.Parameterizable(stepped).GetParameters();
-                if (current.Length != savedParameters.Length) return savedParameters;
-                merged ??= savedParameters.Clone();
-                current.AsSpan().Slice(offset, length).CopyTo(merged.AsWritableSpan().Slice(offset, length));
-            }
-            offset += length;
-        }
-
-        return offset == savedParameters.Length && merged is not null ? merged : savedParameters;
-    }
-
-    public virtual IFullModel<T, TInput, TOutput> ApplyGradients(Vector<T> gradients, IFullModel<T, TInput, TOutput> model)
-    {
-        var gradientOptimizer = WrappedOptimizer as IGradientBasedOptimizer<T, TInput, TOutput>;
-        if (gradientOptimizer == null)
-        {
-            throw new NotSupportedException(
-                $"ApplyGradients requires a gradient-based optimizer, but wrapped optimizer {WrappedOptimizer.GetType().Name} does not implement IGradientBasedOptimizer.");
-        }
-
-        return gradientOptimizer.ApplyGradients(gradients, model);
-    }
-
     /// <inheritdoc/>
     public virtual void Reset()
     {
         // Delegate reset to wrapped optimizer
         WrappedOptimizer.Reset();
+        _flatGradientPresence = null;
     }
 
     /// <inheritdoc/>

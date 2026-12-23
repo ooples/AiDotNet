@@ -36,8 +36,10 @@ public class PredefinedSplitter<T> : DataSplitterBase<T>
     /// <param name="testIndices">Indices for test set.</param>
     /// <param name="validationIndices">Optional indices for validation set.</param>
     public PredefinedSplitter(int[] trainIndices, int[] testIndices, int[]? validationIndices = null)
-        : base(shuffle: false, randomSeed: 42)
+        : base(shuffle: false)
     {
+        // This split draws nothing, so there is no seed to report.
+        UsedSeed = null;
         if (trainIndices is null || trainIndices.Length == 0)
         {
             throw new ArgumentNullException(nameof(trainIndices), "Train indices cannot be null or empty.");

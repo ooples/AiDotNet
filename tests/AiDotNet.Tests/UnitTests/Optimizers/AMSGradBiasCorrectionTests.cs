@@ -1,6 +1,7 @@
 using AiDotNet.Enums;
 using AiDotNet.Models.Options;
 using AiDotNet.Optimizers;
+using AiDotNet.Tensors.Engines.Autodiff;
 using Xunit;
 
 namespace AiDotNet.Tests.UnitTests.Optimizers;
@@ -11,6 +12,7 @@ namespace AiDotNet.Tests.UnitTests.Optimizers;
 /// (1 - beta1^t) and the running max of the RAW second moment over (1 - beta2^t). The expected values are computed
 /// here, independently, step by step.
 /// </summary>
+[Collection("EngineCurrentGlobalState")]
 public sealed class AMSGradBiasCorrectionTests
 {
     private const double Lr = 0.1, B1 = 0.9, B2 = 0.999, Eps = 1e-8;
@@ -53,7 +55,7 @@ public sealed class AMSGradBiasCorrectionTests
         var optimizer = Create(mode);
 
         var p = new Vector<double>(p0);
-        foreach (var g in grads) p = optimizer.UpdateParameters(p, new Vector<double>(g));
+        foreach (var g in grads) p = optimizer.StepJoined(p, new Vector<double>(g));
 
         var expected = Reference(mode, p0, grads);
         for (int i = 0; i < expected.Length; i++)
@@ -84,8 +86,7 @@ public sealed class AMSGradBiasCorrectionTests
     }
 
     /// <summary>
-    /// The GPU path runs the PyTorch (bias-corrected) kernel for both variants, fed a rescaled learning rate and
-    /// epsilon for the paper; both must still land on their own formula.
+    /// Steps with device-resident parameters and gradients must land on each variant's own formula.
     /// </summary>
     [SkippableTheory]
     [Trait("Category", "GPU")]
@@ -93,27 +94,33 @@ public sealed class AMSGradBiasCorrectionTests
     [InlineData(AMSGradBiasCorrection.PyTorch)]
     public void GpuUpdates_MatchTheVariantsFormula(AMSGradBiasCorrection mode)
     {
-        using var gpu = new AiDotNet.Tensors.Engines.DirectGpu.DirectGpuEngine();
-        Skip.IfNot(gpu.IsAvailable && gpu.Backend is not null, "no GPU backend resolved");
-        if (gpu.Backend is not { } backend) return;
+        using var gpu = new DirectGpuTensorEngine();
+        Skip.If(!gpu.IsGpuAvailable, "no GPU backend resolved");
 
         var p0 = new[] { 0.5, -1.0, 2.0 };
         var grads = new[] { new[] { 0.3, -0.2, 0.1 }, new[] { 0.01, -0.4, 0.05 } };
-        var optimizer = new AMSGradOptimizer<float, Vector<float>, Vector<float>>(null, new AMSGradOptimizerOptions<float, Vector<float>, Vector<float>>
+        var optimizer = new AMSGradOptimizer<float, Tensor<float>, Tensor<float>>(null, new AMSGradOptimizerOptions<float, Tensor<float>, Tensor<float>>
         {
             InitialLearningRate = Lr, Beta1 = B1, Beta2 = B2, Epsilon = Eps, BiasCorrection = mode,
             UseAdaptiveLearningRate = false,
         });
 
-        using var parameters = backend.AllocateBuffer(p0.Select(x => (float)x).ToArray());
-        foreach (var g in grads)
+        float[] actual;
+        var saved = AiDotNetEngine.Current;
+        try
         {
-            using var gradient = backend.AllocateBuffer(g.Select(x => (float)x).ToArray());
-            optimizer.UpdateParametersGpu(parameters, gradient, p0.Length, backend);
-        }
+            AiDotNetEngine.Current = gpu;
+            Tensor<float> OnDevice(double[] values) => gpu.TensorMultiplyScalar(
+                new Tensor<float>(values.Select(x => (float)x).ToArray(), new[] { values.Length }), 1f);
 
-        var actual = backend.DownloadBuffer(parameters);
-        optimizer.DisposeGpuState();
+            var parameter = OnDevice(p0);
+            foreach (var g in grads)
+                optimizer.Step(new TapeStepContext<float>(new[] { parameter },
+                    new Dictionary<Tensor<float>, Tensor<float>> { [parameter] = OnDevice(g) }, 0f));
+            actual = parameter.ToArray();
+        }
+        finally { AiDotNetEngine.Current = saved; }
+
         var expected = Reference(mode, p0, grads);
         for (int i = 0; i < expected.Length; i++)
             Assert.True(Math.Abs(expected[i] - actual[i]) <= 1e-5 * Math.Max(1, Math.Abs(expected[i])),

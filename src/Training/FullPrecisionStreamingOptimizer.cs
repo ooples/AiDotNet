@@ -11,16 +11,16 @@ namespace AiDotNet.Training;
 /// <summary>
 /// #1662 lever #1: shared per-parameter FULL-PRECISION state machinery for the streaming
 /// optimizer-in-backward path. Mirrors <see cref="BlockQuantizedStreamingOptimizer{T}"/>'s
-/// contract (per-tensor state keyed by reference, one global step counter, per-element update)
+/// contract (per-tensor state and update count keyed by reference, per-element update)
 /// but stores moments as plain <c>double[]</c> with NO 8-bit block quantization and NO update
 /// clamping — so the per-parameter fused update is bit-identical to the classic whole-vector
 /// optimizer step. This is what lets single-pass fused optimizer-in-backward be the DEFAULT for
 /// models that fit in memory (a pure memory + cache-locality win over collect-then-step) without
 /// any accuracy drift, rather than only the OOM-survival path the 8-bit variants serve.
 ///
-/// <para>Adam-family updates are element-wise independent given a shared step <c>t</c>, so
+/// <para>Adam-family updates are element-wise independent given the parameter's step <c>t</c>, so
 /// applying the update per parameter tensor (in topological backward order) with per-element
-/// full-precision moments and a once-per-step <c>t</c> produces exactly the same result as the
+/// full-precision moments and one <c>t</c> per logical step produces exactly the same result as the
 /// classic optimizer applying it over the concatenated parameter vector.</para>
 /// </summary>
 internal abstract class FullPrecisionStreamingOptimizer<T>
@@ -34,8 +34,12 @@ internal abstract class FullPrecisionStreamingOptimizer<T>
     private StreamingStagedGradientBuffer<T>? _stagedBuffer;
     private bool _flushingStagedEndStep;
 
-    /// <summary>Global optimizer step counter, advanced once per <see cref="BeginStep"/> —
-    /// identical timing to the classic optimizer's <c>_t++</c>, so bias-correction matches.</summary>
+    private readonly StreamingParameterSteps<T> _parameterSteps = new();
+
+    /// <summary>
+    /// The number of updates the parameter being updated has taken, this one included. Bias correction uses it, as
+    /// torch.optim does: a step that brought a parameter no gradient does not count for that parameter.
+    /// </summary>
     protected int Step { get; private set; }
 
     protected double LearningRate { get; private set; }
@@ -75,6 +79,8 @@ internal abstract class FullPrecisionStreamingOptimizer<T>
         }
     }
 
+    /// <summary>Stages the gradient for <see cref="EndStep"/> when staging is active; otherwise the update runs now, and
+    /// <see cref="Step"/> becomes this parameter's update number.</summary>
     protected bool TryStageIfActive(Tensor<T> param, Tensor<T> grad)
     {
         if (!_flushingStagedEndStep && _stagedBuffer is { IsStagedActive: true } staged)
@@ -82,6 +88,7 @@ internal abstract class FullPrecisionStreamingOptimizer<T>
             staged.Stage(param, grad);
             return true;
         }
+        Step = _parameterSteps.UpdateNumber(param);
         return false;
     }
 
@@ -89,7 +96,7 @@ internal abstract class FullPrecisionStreamingOptimizer<T>
 
     public void BeginStep()
     {
-        Step++;
+        _parameterSteps.BeginStep();
         _stagedBuffer?.ResetStep();
         if (_stepParameters is not null)
         {
@@ -162,13 +169,13 @@ internal abstract class FullPrecisionStreamingOptimizer<T>
             return;
         }
 
-        if (TryApplyBatchOnGpu(parameters, gradients))
-            return;
-
-        for (int i = 0; i < count; i++)
+        // Each call takes one Step, so a batch whose parameters were updated different numbers of times is split.
+        _parameterSteps.ForEachUpdateNumber(parameters, gradients, (step, groupParameters, groupGradients) =>
         {
-            Apply(parameters[i], gradients[i]);
-        }
+            Step = step;
+            if (TryApplyBatchOnGpu(groupParameters, groupGradients)) return;
+            for (int i = 0; i < groupParameters.Count; i++) Apply(groupParameters[i], groupGradients[i]);
+        });
     }
 
     /// <summary>
@@ -194,11 +201,7 @@ internal abstract class FullPrecisionStreamingOptimizer<T>
                 $"{_optimizerName}.Apply: gradient length {grad.Length} does not match param length {length}.",
                 nameof(grad));
 
-        if (!_flushingStagedEndStep && _stagedBuffer is { IsStagedActive: true } staged)
-        {
-            staged.Stage(param, grad);
-            return;
-        }
+        if (TryStageIfActive(param, grad)) return;
 
         if (!_moments.TryGetValue(param, out var moments) || moments[0].Length != length)
         {

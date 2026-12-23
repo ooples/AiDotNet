@@ -180,6 +180,22 @@ public class ConcertoPretrainingTests
     }
 
     [Fact(Timeout = 300000)]
+    public async Task Pretrain_IgnoresTheFeaturesOfAPatchNoPointFallsIn()
+    {
+        await Task.Yield();
+
+        var model = Model(epochs: 1, numClasses: 8);
+        var sample = Sample(model, seed: 7, featureWidth: UpcastWidth);
+        // The camera sees something else at the first point's pixel, so the first patch has no point.
+        sample.Views[0].DepthMap[0, 0] = 100.0;
+        for (int c = 0; c < UpcastWidth; c++) sample.Views[0].ImagePatchFeatures[0, c] = double.NaN;
+
+        double loss = model.Pretrain(new[] { sample });
+
+        Assert.False(double.IsNaN(loss) || double.IsInfinity(loss), $"The loss is {loss}.");
+    }
+
+    [Fact(Timeout = 300000)]
     public async Task Pretrain_RejectsMismatchedPatchWidth()
     {
         await Task.Yield();

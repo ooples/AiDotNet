@@ -271,28 +271,6 @@ public partial class TabTransformerNetwork<T> : TabularNeuralNetworkBase<T>
         });
     }
 
-    /// <summary>
-    /// Updates the parameters of all layers in the network based on computed gradients.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// This method applies the computed gradients to update the parameters of each layer in the network.
-    /// It uses the optimizer to control the parameter updates.
-    /// </para>
-    /// <para>
-    /// <b>For Beginners:</b> This is how the network improves its performance over time.
-    ///
-    /// The parameter update process:
-    /// 1. Goes through each layer in the network
-    /// 2. Uses the optimizer to calculate how much to change each parameter
-    /// 3. Applies these changes to improve predictions
-    /// </para>
-    /// </remarks>
-    private void UpdateNetworkParameters()
-    {
-        _optimizer.UpdateParameters(Layers);
-    }
-
     // UpdateParameters re-sliced the flat vector across Layers by hand -- the base walks
     // exactly the same enumeration, so this said nothing the base does not already say.
     /// <summary>

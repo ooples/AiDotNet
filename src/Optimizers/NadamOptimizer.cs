@@ -55,46 +55,6 @@ public partial class NadamOptimizer<T, TInput, TOutput> : GradientBasedOptimizer
     private NadamOptimizerOptions<T, TInput, TOutput> _options => (NadamOptimizerOptions<T, TInput, TOutput>)Options;
 
     /// <summary>
-    /// The first moment vector (momentum).
-    /// </summary>
-    private Vector<T>? _m;
-
-    /// <summary>
-    /// The second moment vector (adaptive learning rates).
-    /// </summary>
-    private Vector<T>? _v;
-
-    /// <summary>
-    /// The current time step.
-    /// </summary>
-    private int _t;
-
-    /// <summary>
-    /// Stores the pre-update snapshot of first moment vector for accurate reverse updates.
-    /// </summary>
-    private Vector<T>? _previousM;
-
-    /// <summary>
-    /// Stores the pre-update snapshot of second moment vector for accurate reverse updates.
-    /// </summary>
-    private Vector<T>? _previousV;
-
-    /// <summary>
-    /// Stores the pre-update snapshot of the time step for accurate reverse updates.
-    /// </summary>
-    private int _previousT;
-
-    /// <summary>
-    /// GPU buffer for first moment estimates (m).
-    /// </summary>
-    private IGpuBuffer? _gpuM;
-
-    /// <summary>
-    /// GPU buffer for second moment estimates (v).
-    /// </summary>
-    private IGpuBuffer? _gpuV;
-
-    /// <summary>
     /// Initializes a new instance of the NadamOptimizer class.
     /// </summary>
     /// <remarks>
@@ -163,7 +123,6 @@ public partial class NadamOptimizer<T, TInput, TOutput> : GradientBasedOptimizer
     {
         base.InitializeAdaptiveParameters();
         // Learning rate is now set by base class from options.InitialLearningRate
-        _t = 0;
     }
 
     /// <inheritdoc/>
@@ -197,9 +156,6 @@ public partial class NadamOptimizer<T, TInput, TOutput> : GradientBasedOptimizer
         var currentSolution = InitializeWorkingSolution(inputData.XTrain);
         var bestStepData = new OptimizationStepData<T, TInput, TOutput>();
         var previousStepData = new OptimizationStepData<T, TInput, TOutput>();
-        var parameters = InterfaceGuard.Parameterizable(currentSolution).GetParameters();
-        _m = new Vector<T>(parameters.Length);
-        _v = new Vector<T>(parameters.Length);
         // Clear the tape-side moments / step so a reused optimizer instance starts a
         // new run with fresh Nadam state instead of resuming the previous run's.
         _tapeM.Clear();
@@ -215,7 +171,6 @@ public partial class NadamOptimizer<T, TInput, TOutput> : GradientBasedOptimizer
 
             foreach (var (xBatch, yBatch, batchIndices) in batcher.GetBatches())
             {
-                _t++;
                 if (TryModelOwnStep(currentSolution, xBatch, yBatch)) continue;   // the network's own step; see GradientBasedOptimizerBase
                 var gradient = CalculateGradient(currentSolution, xBatch, yBatch);
                 var newSolution = UpdateSolution(currentSolution, gradient);
@@ -269,159 +224,14 @@ public partial class NadamOptimizer<T, TInput, TOutput> : GradientBasedOptimizer
     {
         // #1413 CONSOLIDATION: NN solutions go through base.UpdateSolution
         // which synthesizes a TapeStepContext and delegates to Step
-        // (one source of truth, matches PyTorch/TF/JAX). Non-NN solutions
-        // (regression, clustering, classical models) keep the legacy
-        // flat-vector path below for backward compatibility.
+        // (one source of truth, matches PyTorch/TF/JAX). Other solutions
+        // (regression, clustering, classical models) step on their joined parameters.
         if (currentSolution is AiDotNet.Interfaces.INeuralNetwork<T>)
         {
             return base.UpdateSolution(currentSolution, gradient);
         }
-        var parameters = InterfaceGuard.Parameterizable(currentSolution).GetParameters();
 
-        // === Vectorized Nadam Update using IEngine (Phase B: US-GPU-015) ===
-        T beta1 = NumOps.FromDouble(_options.Beta1);
-        T beta2 = NumOps.FromDouble(_options.Beta2);
-        T oneMinusBeta1 = NumOps.FromDouble(1 - _options.Beta1);
-        T oneMinusBeta2 = NumOps.FromDouble(1 - _options.Beta2);
-        T epsilon = NumOps.FromDouble(_options.Epsilon);
-        // Dozat (2016), Alg. 8 with constant momentum: the momentum term is bias-corrected with 1 - beta1^(t+1) (it
-        // stands for the NEXT step's momentum), the gradient term with 1 - beta1^t. Using 1 - beta1^t for both made
-        // the first steps up to ~2x off the fused kernel and the paper.
-        T biasCorrectionM = NumOps.FromDouble(1 - Math.Pow(_options.Beta1, _t));
-        T biasCorrectionMNext = NumOps.FromDouble(1 - Math.Pow(_options.Beta1, _t + 1));
-        T biasCorrectionV = NumOps.FromDouble(1 - Math.Pow(_options.Beta2, _t));
-        T nesterovFactor = NumOps.Divide(oneMinusBeta1, biasCorrectionM);
-        // Dozat (2016) Alg. 2 with constant mu = beta1: the look-ahead momentum is bias-corrected by the NEXT
-        // step's (1 - beta1^(t+1)); the current gradient (nesterovFactor) by this step's (1 - beta1^t). This is
-        // PyTorch NAdam at constant momentum and what the fused and GPU Nadam kernels compute.
-
-        // Update biased first moment estimate: m = beta1 * m + (1 - beta1) * gradient
-        var beta1TimesM = (Vector<T>)Engine.Multiply((_m ?? throw new InvalidOperationException("_m is null where it is required.")), beta1);
-        var oneMinusBeta1TimesGrad = (Vector<T>)Engine.Multiply(gradient, oneMinusBeta1);
-        _m = (Vector<T>)Engine.Add(beta1TimesM, oneMinusBeta1TimesGrad);
-
-        // Update biased second raw moment estimate: v = beta2 * v + (1 - beta2) * gradient^2
-        var gradSquared = (Vector<T>)Engine.Multiply(gradient, gradient);
-        var beta2TimesV = (Vector<T>)Engine.Multiply((_v ?? throw new InvalidOperationException("_v is null where it is required.")), beta2);
-        var oneMinusBeta2TimesGradSq = (Vector<T>)Engine.Multiply(gradSquared, oneMinusBeta2);
-        _v = (Vector<T>)Engine.Add(beta2TimesV, oneMinusBeta2TimesGradSq);
-
-        // Look-ahead first moment: mHat = m / (1 - beta1^(t+1))
-        var mHat = (Vector<T>)Engine.Divide(_m, biasCorrectionMNext);
-
-        // Compute bias-corrected second raw moment estimate: vHat = v / (1 - beta2^t)
-        var vHat = (Vector<T>)Engine.Divide(_v, biasCorrectionV);
-
-        // Compute the Nesterov momentum term: mHatNesterov = beta1 * mHat + nesterovFactor * gradient
-        var beta1TimesMHat = (Vector<T>)Engine.Multiply(mHat, beta1);
-        var nesterovGrad = (Vector<T>)Engine.Multiply(gradient, nesterovFactor);
-        var mHatNesterov = (Vector<T>)Engine.Add(beta1TimesMHat, nesterovGrad);
-
-        // Update parameters: update = (lr * mHatNesterov) / (sqrt(vHat) + epsilon)
-        var sqrtVHat = (Vector<T>)Engine.Sqrt(vHat);
-        var epsilonVec = new Vector<T>(Enumerable.Repeat(epsilon, sqrtVHat.Length));
-        var denominator = (Vector<T>)Engine.Add(sqrtVHat, epsilonVec);
-        var lrTimesMHatNesterov = (Vector<T>)Engine.Multiply(mHatNesterov, CurrentLearningRate);
-        var update = (Vector<T>)Engine.Divide(lrTimesMHatNesterov, denominator);
-
-        // params = params - update
-        var newCoefficients = (Vector<T>)Engine.Subtract(parameters, update);
-
-        return InterfaceGuard.Parameterizable(currentSolution).WithParameters(newCoefficients);
-    }
-
-    /// <summary>
-    /// Updates a vector of parameters using the Nadam optimization algorithm.
-    /// </summary>
-    /// <param name="parameters">The current parameter vector to be updated.</param>
-    /// <param name="gradient">The gradient vector corresponding to the parameters.</param>
-    /// <returns>The updated parameter vector.</returns>
-    /// <remarks>
-    /// <para>
-    /// Nadam combines Adam's adaptive learning rates with Nesterov's accelerated gradient, providing
-    /// the benefits of both techniques: adaptive per-parameter learning rates and lookahead momentum.
-    /// </para>
-    /// <para><b>For Beginners:</b> Nadam is like a smart ball that not only adapts its speed for
-    /// different parts of the hill (Adam) but also looks ahead to anticipate slopes (Nesterov).
-    /// </para>
-    /// </remarks>
-    public override Vector<T> UpdateParameters(Vector<T> parameters, Vector<T> gradient)
-    {
-        if (parameters.Length != gradient.Length)
-        {
-            throw new ArgumentException(
-                $"Parameter vector length ({parameters.Length}) must match gradient vector length ({gradient.Length}).",
-                nameof(gradient));
-        }
-
-        if (_m == null || _v == null || _m.Length != parameters.Length || _v.Length != parameters.Length)
-        {
-            _m = new Vector<T>(parameters.Length);
-            _v = new Vector<T>(parameters.Length);
-            _t = 0;
-        }
-
-        // Save previous state BEFORE updating for ReverseUpdate. Buffers are allocated once and
-        // copied into IN PLACE: Clone() allocated two FULL-LENGTH vectors every step (measured as
-        // 32 MB/step of AdamW's cost at 2,000,000 parameters before the same fix there).
-        if (_previousM == null || _previousM.Length != _m.Length)
-        {
-            _previousM = new Vector<T>(_m.Length, skipZeroInit: true);
-        }
-        if (_previousV == null || _previousV.Length != _v.Length)
-        {
-            _previousV = new Vector<T>(_v.Length, skipZeroInit: true);
-        }
-        _m.AsSpan().CopyTo(_previousM.AsWritableSpan());
-        _v.AsSpan().CopyTo(_previousV.AsWritableSpan());
-        _previousT = _t;
-
-        _t++;
-
-        // === Vectorized Nadam Update using IEngine (Phase B: US-GPU-015) ===
-        T beta1 = NumOps.FromDouble(_options.Beta1);
-        T beta2 = NumOps.FromDouble(_options.Beta2);
-        T oneMinusBeta1 = NumOps.FromDouble(1 - _options.Beta1);
-        T oneMinusBeta2 = NumOps.FromDouble(1 - _options.Beta2);
-        T epsilon = NumOps.FromDouble(_options.Epsilon);
-        // Dozat (2016), Alg. 8 with constant momentum: the momentum term is bias-corrected with 1 - beta1^(t+1) (it
-        // stands for the NEXT step's momentum), the gradient term with 1 - beta1^t. Using 1 - beta1^t for both made
-        // the first steps up to ~2x off the fused kernel and the paper.
-        T biasCorrectionM = NumOps.FromDouble(1 - Math.Pow(_options.Beta1, _t));
-        T biasCorrectionMNext = NumOps.FromDouble(1 - Math.Pow(_options.Beta1, _t + 1));
-        T biasCorrectionV = NumOps.FromDouble(1 - Math.Pow(_options.Beta2, _t));
-        T nesterovFactor = NumOps.Divide(oneMinusBeta1, biasCorrectionM);
-        // Dozat (2016) Alg. 2 with constant mu = beta1: the look-ahead momentum is bias-corrected by the NEXT
-        // step's (1 - beta1^(t+1)); the current gradient (nesterovFactor) by this step's (1 - beta1^t). This is
-        // PyTorch NAdam at constant momentum and what the fused and GPU Nadam kernels compute.
-
-        // Update biased first moment estimate: m = beta1 * m + (1 - beta1) * gradient
-        // Whole-vector engine ops with scalar operands (no broadcast constant vectors).
-        //
-        // Per-element operand and association order preserved exactly (Dozat 2016), including the
-        // Nesterov term built from the bias-corrected mHat and the raw gradient:
-        //   m = b1*m + (1-b1)*g ;  v = b2*v + ((g*g)*(1-b2))
-        //   mHatNesterov = b1*(m/bcMNext) + nesterovFactor*g   (bcMNext = 1 - b1^(t+1), nesterovFactor = (1-b1)/(1 - b1^t))
-        //   out = p - (mHatNesterov*lr) / (sqrt(v/bcV) + eps)
-        var engine = Engine;
-        var g = gradient.AsTensor();
-        var mState = _m.AsTensor();
-        var vState = _v.AsTensor();
-
-        var m = engine.TensorAddScaled(mState, g, beta1, oneMinusBeta1);
-        var v = engine.TensorAdd(
-            engine.TensorMultiplyScalar(vState, beta2),
-            engine.TensorMultiplyScalar(engine.TensorMultiply(g, g), oneMinusBeta2));
-        engine.TensorCopy(m, mState);
-        engine.TensorCopy(v, vState);
-
-        var mHat = engine.TensorDivideScalar(m, biasCorrectionMNext);
-        var vHat = engine.TensorDivideScalar(v, biasCorrectionV);
-        var mHatNesterov = engine.TensorAddScaled(mHat, g, beta1, nesterovFactor);
-
-        var denominator = engine.TensorAddScalar(engine.TensorSqrt(vHat), epsilon);
-        var update = engine.TensorDivide(engine.TensorMultiplyScalar(mHatNesterov, CurrentLearningRate), denominator);
-        return engine.TensorSubtract(parameters.AsTensor(), update).AsVector();
+        return StepJoinedSolution(currentSolution, gradient);
     }
 
     // Per-parameter Nadam state for tape-based training
@@ -519,93 +329,6 @@ public partial class NadamOptimizer<T, TInput, TOutput> : GradientBasedOptimizer
     }
 
     /// <summary>
-    /// Reverses a Nadam gradient update to recover original parameters.
-    /// </summary>
-    /// <param name="updatedParameters">Parameters after Nadam update</param>
-    /// <param name="appliedGradients">The gradients that were applied</param>
-    /// <returns>Original parameters before the update</returns>
-    /// <remarks>
-    /// <para>
-    /// Nadam's reverse update requires the optimizer's internal state (_m, _v, _t) from the forward pass.
-    /// This method must be called immediately after UpdateParameters while the state is fresh.
-    /// It recalculates the Nesterov-accelerated adaptive update that was applied.
-    /// </para>
-    /// <para><b>For Beginners:</b> This calculates where parameters were before a Nadam update.
-    /// Nadam combines lookahead (Nesterov) with adaptive learning (Adam), so reversing requires
-    /// both the momentum history (_m) and variance history (_v) to reconstruct the lookahead step.
-    /// </para>
-    /// </remarks>
-    public override Vector<T> ReverseUpdate(Vector<T> updatedParameters, Vector<T> appliedGradients)
-    {
-        if (updatedParameters == null)
-            throw new ArgumentNullException(nameof(updatedParameters));
-        if (appliedGradients == null)
-            throw new ArgumentNullException(nameof(appliedGradients));
-
-        if (updatedParameters.Length != appliedGradients.Length)
-        {
-            throw new ArgumentException(
-                $"Updated parameters size ({updatedParameters.Length}) must match applied gradients size ({appliedGradients.Length})",
-                nameof(appliedGradients));
-        }
-
-        if (_m == null || _v == null || _m.Length != updatedParameters.Length || _v.Length != updatedParameters.Length || _t == 0)
-        {
-            throw new InvalidOperationException(
-                "Nadam optimizer state is not initialized or timestep is zero. ReverseUpdate must be called after UpdateParameters.");
-        }
-
-        if (_previousM == null || _previousV == null || _previousM.Length != updatedParameters.Length || _previousV.Length != updatedParameters.Length)
-        {
-            throw new InvalidOperationException(
-                "Nadam optimizer previous state is not available. ReverseUpdate must be called after UpdateParameters.");
-        }
-
-        // === Vectorized Reverse Nadam Update (Phase B: US-GPU-015) ===
-        T beta1 = NumOps.FromDouble(_options.Beta1);
-        T beta2 = NumOps.FromDouble(_options.Beta2);
-        T oneMinusBeta1 = NumOps.FromDouble(1 - _options.Beta1);
-        T biasCorrection1 = NumOps.FromDouble(1 - Math.Pow(_options.Beta1, _t));
-        T biasCorrection1Next = NumOps.FromDouble(1 - Math.Pow(_options.Beta1, _t + 1));
-        T biasCorrection2 = NumOps.FromDouble(1 - Math.Pow(_options.Beta2, _t));
-
-        // CRITICAL: Use UPDATED moments (current _m and _v), not previous moments
-        // Bias-corrected moments
-        var biasCorr1NextVec = Vector<T>.CreateDefault(_m.Length, biasCorrection1Next);
-        var biasCorr2Vec = Vector<T>.CreateDefault(_v.Length, biasCorrection2);
-        var mHat = (Vector<T>)Engine.Divide(_m, biasCorr1NextVec);
-        var vHat = (Vector<T>)Engine.Divide(_v, biasCorr2Vec);
-
-        // Recalculate the Nesterov momentum term
-        var beta1Vec = Vector<T>.CreateDefault(_m.Length, beta1);
-        var beta1_mHat = (Vector<T>)Engine.Multiply(beta1Vec, mHat);
-        var gradCoeff = NumOps.Divide(oneMinusBeta1, biasCorrection1);
-        var gradCoeffVec = Vector<T>.CreateDefault(appliedGradients.Length, gradCoeff);
-        var gradTerm = (Vector<T>)Engine.Multiply(gradCoeffVec, appliedGradients);
-        var mHatNesterov = (Vector<T>)Engine.Add(beta1_mHat, gradTerm);
-
-        // Recalculate the update that was applied
-        var vHatSqrt = (Vector<T>)Engine.Sqrt(vHat);
-        var epsilonVec = Vector<T>.CreateDefault(vHatSqrt.Length, NumOps.FromDouble(_options.Epsilon));
-        var denominator = (Vector<T>)Engine.Add(vHatSqrt, epsilonVec);
-        var currentLrVec = Vector<T>.CreateDefault(mHatNesterov.Length, CurrentLearningRate);
-        var numerator = (Vector<T>)Engine.Multiply(currentLrVec, mHatNesterov);
-        var update = (Vector<T>)Engine.Divide(numerator, denominator);
-
-        // Reverse: original = updated + update
-        var original = (Vector<T>)Engine.Add(updatedParameters, update);
-
-        // Restore state so the rollback fully reverts the step
-        _m = new Vector<T>(_previousM);
-        _v = new Vector<T>(_previousV);
-
-        // Restore time step to complete the rollback
-        _t = _previousT;
-
-        return original;
-    }
-
-    /// <summary>
     /// Updates the adaptive parameters of the optimizer based on the current and previous optimization steps.
     /// </summary>
     /// <remarks>
@@ -660,96 +383,6 @@ public partial class NadamOptimizer<T, TInput, TOutput> : GradientBasedOptimizer
         return _options;
     }
 
-    private void SerializeVector(BinaryWriter writer, Vector<T>? vector)
-    {
-        bool hasVector = vector is not null;
-        writer.Write(hasVector);
-        if (hasVector)
-        {
-            writer.Write((vector ?? throw new InvalidOperationException("vector has not been initialized.")).Length);
-            for (int i = 0; i < vector.Length; i++)
-            {
-                writer.Write(NumOps.ToDouble(vector[i]));
-            }
-        }
-    }
-
-    private Vector<T>? DeserializeVector(BinaryReader reader)
-    {
-        bool hasVector = reader.ReadBoolean();
-        if (hasVector)
-        {
-            int length = reader.ReadInt32();
-            T[] data = new T[length];
-            for (int i = 0; i < length; i++)
-            {
-                data[i] = NumOps.FromDouble(reader.ReadDouble());
-            }
-            return new Vector<T>(data);
-        }
-        return null;
-    }
-
-    /// <summary>
-    /// Initializes Nadam optimizer state on the GPU.
-    /// </summary>
-    /// <param name="parameterCount">Number of parameters.</param>
-    /// <param name="backend">GPU backend for memory allocation.</param>
-    public override void InitializeGpuState(int parameterCount, IDirectGpuBackend backend)
-    {
-        if (_gpuStateInitialized && _gpuM != null && _gpuV != null)
-            return;
-
-        // Allocate GPU buffers for first and second moment estimates (initialized to zero)
-        var zeros = new float[parameterCount];
-        _gpuM = backend.AllocateBuffer(zeros);
-        _gpuV = backend.AllocateBuffer(zeros);
-
-        _t = 0;
-        _gpuStateInitialized = true;
-    }
-
-    /// <summary>
-    /// Updates parameters on GPU using Nadam optimization.
-    /// </summary>
-    public override void UpdateParametersGpu(IGpuBuffer parameters, IGpuBuffer gradients, int parameterCount, IDirectGpuBackend backend)
-    {
-        if (!_gpuStateInitialized || _gpuM == null || _gpuV == null)
-        {
-            InitializeGpuState(parameterCount, backend);
-        }
-
-        _t++;
-
-        // Call the Nadam GPU kernel
-        // Note: Nadam doesn't have weight decay option, passing 0.0f
-        backend.NadamUpdate(
-            parameters,
-            gradients,
-            (_gpuM ?? throw new InvalidOperationException("_gpuM is null where it is required.")),
-            (_gpuV ?? throw new InvalidOperationException("_gpuV is null where it is required.")),
-            (float)_options.InitialLearningRate,
-            (float)_options.Beta1,
-            (float)_options.Beta2,
-            (float)_options.Epsilon,
-            0.0f, // Nadam doesn't use weight decay
-            _t,
-            parameterCount
-        );
-    }
-
-    /// <summary>
-    /// Disposes GPU-allocated optimizer state.
-    /// </summary>
-    public override void DisposeGpuState()
-    {
-        _gpuM?.Dispose();
-        _gpuM = null;
-        _gpuV?.Dispose();
-        _gpuV = null;
-        _gpuStateInitialized = false;
-    }
-
     /// <summary>
     /// Generates a unique key for caching gradients.
     /// </summary>
@@ -770,6 +403,6 @@ public partial class NadamOptimizer<T, TInput, TOutput> : GradientBasedOptimizer
     protected override string GenerateGradientCacheKey(IFullModel<T, TInput, TOutput> model, TInput X, TOutput y)
     {
         var baseKey = base.GenerateGradientCacheKey(model, X, y);
-        return $"{baseKey}_Nadam_{_options.Beta1}_{_options.Beta2}_{_t}";
+        return $"{baseKey}_Nadam_{_options.Beta1}_{_options.Beta2}";
     }
 }

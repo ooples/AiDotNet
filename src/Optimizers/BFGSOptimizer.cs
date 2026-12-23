@@ -331,6 +331,14 @@ public partial class BFGSOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
     }
 
 
+    /// <inheritdoc />
+    private protected override void ResetSolverState()
+    {
+        _inverseHessian = null;
+        _previousGradient = null;
+        _previousParameters = null;
+    }
+
     /// <summary>
     /// Updates parameters using the BFGS algorithm with inverse Hessian approximation.
     /// </summary>
@@ -343,7 +351,7 @@ public partial class BFGSOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
     /// typically converges faster than standard gradient descent.
     /// </para>
     /// </remarks>
-    public override Vector<T> UpdateParameters(Vector<T> parameters, Vector<T> gradient)
+    private Vector<T> SolverStep(Vector<T> parameters, Vector<T> gradient)
     {
         if (parameters.Length != gradient.Length)
         {
@@ -439,22 +447,6 @@ public partial class BFGSOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
     }
 
     /// <summary>
-    /// Updates parameters using GPU-accelerated BFGS.
-    /// </summary>
-    /// <remarks>
-    /// BFGS is a second-order quasi-Newton method that requires Hessian approximation.
-    /// GPU implementation is not yet available due to the complexity of maintaining
-    /// the inverse Hessian approximation across GPU memory.
-    /// </remarks>
-    public override void UpdateParametersGpu(IGpuBuffer parameters, IGpuBuffer gradients, int parameterCount, IDirectGpuBackend backend)
-    {
-        throw new NotSupportedException(
-            "GPU-accelerated BFGS is not yet implemented. BFGS requires maintaining an inverse Hessian " +
-            "approximation which is complex to implement efficiently on GPU. Use CPU-based UpdateParameters " +
-            "or consider using Adam/AdamW for GPU-resident training.");
-    }
-
-    /// <summary>
     /// Gets the current options for the BFGS optimizer.
     /// </summary>
     /// <returns>The current optimization options.</returns>
@@ -498,7 +490,7 @@ public partial class BFGSOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
 
         var pv = context.GetFlatParameters();
         var gv = context.GetFlatGradients();
-        var updated = UpdateParameters(pv, gv);
+        var updated = SolverStep(pv, gv);
         context.SetFlatParameters(updated);
 
         // BFGS gives a direction; the step length along it is the line search's job (Nocedal & Wright,

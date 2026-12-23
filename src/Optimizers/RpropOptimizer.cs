@@ -64,22 +64,6 @@ public partial class RpropOptimizer<T, TInput, TOutput> : GradientBasedOptimizer
     private RpropOptimizerOptions<T, TInput, TOutput> _options;
 
     /// <summary>
-    /// The gradient carried over from the previous step, zeroed on each weight whose sign reversed.
-    /// </summary>
-    private Vector<T>? _prevGradient;
-
-    /// <summary>
-    /// The per-weight step size Delta.
-    /// </summary>
-    private Vector<T>? _stepSize;
-
-    /// <summary>
-    /// The current time step. Not used by the update itself -- Rprop's state is entirely in the step sizes -- but
-    /// tracked for serialization and cache keys.
-    /// </summary>
-    private int _t;
-
-    /// <summary>
     /// Initializes a new instance of the RpropOptimizer class.
     /// </summary>
     /// <param name="model">The model whose parameters this optimizer updates.</param>
@@ -183,7 +167,6 @@ public partial class RpropOptimizer<T, TInput, TOutput> : GradientBasedOptimizer
     protected override void InitializeAdaptiveParameters()
     {
         base.InitializeAdaptiveParameters();
-        _t = 0;
     }
 
     /// <inheritdoc />
@@ -209,9 +192,6 @@ public partial class RpropOptimizer<T, TInput, TOutput> : GradientBasedOptimizer
         var currentSolution = InitializeWorkingSolution(inputData.XTrain);
         var bestStepData = new OptimizationStepData<T, TInput, TOutput>();
         var previousStepData = new OptimizationStepData<T, TInput, TOutput>();
-        var parameters = InterfaceGuard.Parameterizable(currentSolution).GetParameters();
-        _prevGradient = new Vector<T>(parameters.Length);
-        _stepSize = Vector<T>.CreateDefault(parameters.Length, NumOps.FromDouble(_options.InitialStepSize));
         // Reset the tape-side state, which persists across Optimize calls on the same instance. Carrying over
         // grown or collapsed step sizes from a previous run would start the next one mid-adaptation.
         _tapePrevGradient.Clear();
@@ -266,81 +246,17 @@ public partial class RpropOptimizer<T, TInput, TOutput> : GradientBasedOptimizer
             return base.UpdateSolution(currentSolution, gradient);
         }
 
-        var parameters = InterfaceGuard.Parameterizable(currentSolution).GetParameters();
-        var newParameters = UpdateParameters(parameters, gradient);
-
-        return InterfaceGuard.Parameterizable(currentSolution).WithParameters(newParameters);
-    }
-
-    /// <summary>
-    /// Updates a vector of parameters using the Rprop algorithm.
-    /// </summary>
-    /// <param name="parameters">The current parameter vector to be updated.</param>
-    /// <param name="gradient">The gradient vector corresponding to the parameters.</param>
-    /// <returns>The updated parameter vector.</returns>
-    /// <remarks>
-    /// <para>
-    /// The three cases of the paper's rule are selected branchlessly. With s = sign(g_prev * g), the indicators
-    /// <c>grew = max(s, 0)</c>, <c>shrank = max(-s, 0)</c> and <c>held = 1 - grew - shrank</c> are one-hot across
-    /// the three cases, so multiplying by them and summing reproduces the if/else exactly while keeping the whole
-    /// update on the vectorized engine.
-    /// </para>
-    /// </remarks>
-    public override Vector<T> UpdateParameters(Vector<T> parameters, Vector<T> gradient)
-    {
-        if (parameters.Length != gradient.Length)
-        {
-            throw new ArgumentException(
-                $"Parameter vector length ({parameters.Length}) must match gradient vector length ({gradient.Length}).",
-                nameof(gradient));
-        }
-
-        if (_prevGradient == null || _stepSize == null || _prevGradient.Length != parameters.Length)
-        {
-            _prevGradient = new Vector<T>(parameters.Length);
-            _stepSize = Vector<T>.CreateDefault(parameters.Length, NumOps.FromDouble(_options.InitialStepSize));
-            _t = 0;
-        }
-
-        _t++;
-
-        int n = parameters.Length;
-        var zeros = new Vector<T>(n);
-        var ones = Vector<T>.CreateDefault(n, NumOps.One);
-
-        // s = sign(g_prev * g): +1 same direction, -1 reversed, 0 if either gradient was exactly zero.
-        var signOfProduct = (Vector<T>)Engine.Sign((Vector<T>)Engine.Multiply(_prevGradient, gradient));
-
-        // One-hot indicators for the paper's three cases.
-        var grew = (Vector<T>)Engine.Max(signOfProduct, zeros);
-        var shrank = (Vector<T>)Engine.Max((Vector<T>)Engine.Multiply(signOfProduct, NumOps.FromDouble(-1.0)), zeros);
-        var held = (Vector<T>)Engine.Subtract(Engine.Subtract(ones, grew), shrank);
-
-        // Delta *= eta_plus | eta_minus | 1, then clamp into [Delta_min, Delta_max].
-        var factor = (Vector<T>)Engine.Add(
-            Engine.Add(
-                Engine.Multiply(grew, NumOps.FromDouble(_options.EtaPlus)),
-                Engine.Multiply(shrank, NumOps.FromDouble(_options.EtaMinus))),
-            held);
-        _stepSize = (Vector<T>)Engine.Clamp(
-            (Vector<T>)Engine.Multiply(_stepSize, factor),
-            NumOps.FromDouble(_options.MinStepSize),
-            NumOps.FromDouble(_options.MaxStepSize));
-
-        // On a reversal the paper takes no step and forgets the gradient. Zeroing the gradient there delivers
-        // both at once: sign(0) is 0, so the move below is a no-op, and the stored gradient becomes 0.
-        var effectiveGradient = (Vector<T>)Engine.Multiply(gradient, (Vector<T>)Engine.Subtract(ones, shrank));
-
-        var move = (Vector<T>)Engine.Multiply((Vector<T>)Engine.Sign(effectiveGradient), _stepSize);
-        _prevGradient = effectiveGradient;
-
-        return (Vector<T>)Engine.Subtract(parameters, move);
+        return StepJoinedSolution(currentSolution, gradient);
     }
 
     // Per-parameter Rprop state for tape-based (neural-network) training.
     private readonly ConcurrentDictionary<Tensor<T>, Tensor<T>> _tapePrevGradient = new(TensorReferenceComparer<Tensor<T>>.Instance);
     private readonly ConcurrentDictionary<Tensor<T>, Tensor<T>> _tapeStepSize = new(TensorReferenceComparer<Tensor<T>>.Instance);
     private int _tapeStep;
+
+    /// <inheritdoc />
+    /// <remarks>Rprop has no formula of the step count.</remarks>
+    private protected override bool CountsStepsPerParameter => false;
 
     /// <inheritdoc />
     protected override void StepCore(TapeStepContext<T> context)
@@ -404,46 +320,6 @@ public partial class RpropOptimizer<T, TInput, TOutput> : GradientBasedOptimizer
     }
 
     /// <summary>
-    /// Reverses an Rprop update to recover the parameters from before the step.
-    /// </summary>
-    /// <param name="updatedParameters">Parameters after the Rprop update.</param>
-    /// <param name="appliedGradients">The gradients that were applied. Validated but not read -- see remarks.</param>
-    /// <returns>The parameters as they were before the update.</returns>
-    /// <remarks>
-    /// <para>
-    /// The move was <c>-sign(g_effective) * Delta</c>, and after the update the optimizer holds exactly those two
-    /// quantities: <c>_prevGradient</c> IS g_effective (already zeroed on the weights that reversed) and
-    /// <c>_stepSize</c> IS the Delta that was applied. So the inverse is exact and needs no gradient argument --
-    /// the parameter is accepted for signature compatibility and validated, but the stored state is more
-    /// authoritative than a caller-supplied gradient would be, because it already encodes the reversal masking.
-    /// </para>
-    /// </remarks>
-    public override Vector<T> ReverseUpdate(Vector<T> updatedParameters, Vector<T> appliedGradients)
-    {
-        if (updatedParameters == null)
-            throw new ArgumentNullException(nameof(updatedParameters));
-        if (appliedGradients == null)
-            throw new ArgumentNullException(nameof(appliedGradients));
-
-        if (updatedParameters.Length != appliedGradients.Length)
-        {
-            throw new ArgumentException(
-                $"Updated parameters size ({updatedParameters.Length}) must match applied gradients size ({appliedGradients.Length})",
-                nameof(appliedGradients));
-        }
-
-        if (_prevGradient == null || _stepSize == null || _prevGradient.Length != updatedParameters.Length)
-        {
-            throw new InvalidOperationException(
-                "Rprop optimizer state is not initialized. ReverseUpdate must be called after UpdateParameters.");
-        }
-
-        var move = (Vector<T>)Engine.Multiply((Vector<T>)Engine.Sign(_prevGradient), _stepSize);
-
-        return (Vector<T>)Engine.Add(updatedParameters, move);
-    }
-
-    /// <summary>
     /// Gets the current per-weight step sizes, or null before the first update.
     /// </summary>
     /// <returns>The step-size vector Delta.</returns>
@@ -457,7 +333,13 @@ public partial class RpropOptimizer<T, TInput, TOutput> : GradientBasedOptimizer
     /// <para><b>For Beginners:</b> Returns each weight's current step size. If they have all collapsed to the
     /// minimum, Rprop is being fed noisy gradients and is not the right optimizer for that setup.</para>
     /// </remarks>
-    public Vector<T>? GetStepSizes() => _stepSize;
+    public Vector<T>? GetStepSizes()
+    {
+        var stepSizes = JoinedParameterStep<T>.Current(this) is { Count: 1 } joined && _tapeStepSize.TryGetValue(joined[0], out var live)
+            ? live
+            : RestoredStateOfSingleParameter(nameof(_tapeStepSize));
+        return stepSizes is null ? null : new Vector<T>(stepSizes.ToArray());
+    }
 
     /// <summary>
     /// Updates the adaptive parameters of the optimizer.
@@ -512,44 +394,6 @@ public partial class RpropOptimizer<T, TInput, TOutput> : GradientBasedOptimizer
     }
 
     /// <summary>
-    /// Converts the current state of the optimizer into a byte array for storage or transmission.
-    /// </summary>
-    /// <returns>A byte array representing the serialized state of the optimizer.</returns>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> This saves the per-weight step sizes and remembered gradients, which are all
-    /// of Rprop's learned state -- resuming without them would throw away everything the optimizer had worked out
-    /// about the loss surface.</para>
-    /// </remarks>
-    private void SerializeVector(BinaryWriter writer, Vector<T>? vector)
-    {
-        writer.Write(vector is not null);
-        if (vector is not null)
-        {
-            writer.Write(vector.Length);
-            for (int i = 0; i < vector.Length; i++)
-            {
-                writer.Write(NumOps.ToDouble(vector[i]));
-            }
-        }
-    }
-
-    private Vector<T>? DeserializeVector(BinaryReader reader)
-    {
-        bool hasVector = reader.ReadBoolean();
-        if (hasVector)
-        {
-            int length = reader.ReadInt32();
-            T[] data = new T[length];
-            for (int i = 0; i < length; i++)
-            {
-                data[i] = NumOps.FromDouble(reader.ReadDouble());
-            }
-            return new Vector<T>(data);
-        }
-        return null;
-    }
-
-    /// <summary>
     /// Restores the optimizer's state from a byte array previously created by <see cref="Serialize"/>.
     /// </summary>
     /// <param name="data">The byte array containing the serialized optimizer state.</param>
@@ -563,6 +407,6 @@ public partial class RpropOptimizer<T, TInput, TOutput> : GradientBasedOptimizer
     protected override string GenerateGradientCacheKey(IFullModel<T, TInput, TOutput> model, TInput X, TOutput y)
     {
         var baseKey = base.GenerateGradientCacheKey(model, X, y);
-        return $"{baseKey}_Rprop_{_options.EtaPlus}_{_options.EtaMinus}_{_t}";
+        return $"{baseKey}_Rprop_{_options.EtaPlus}_{_options.EtaMinus}";
     }
 }

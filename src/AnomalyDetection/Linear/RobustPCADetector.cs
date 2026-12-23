@@ -123,9 +123,11 @@ public partial class RobustPCADetector<T> : AnomalyDetectorBase<T>
         _nSamples = X.Rows;
         _nFeatures = X.Columns;
 
-        // Compute mean and center data
+        // Center on the mean of the rows without a gross outlier in any column. The plain mean moves toward a
+        // large outlier, which shifts every inlier by the same vector along the outlier's direction; that shift is
+        // itself a rank-1 component, so L absorbed the outlier's direction and its residual vanished.
         var values = AnomalyTensorOps.ToTensor(X);
-        var mean = Engine.ReduceMean(values, new[] { 0 }, false);
+        var mean = OutlierSkippedMean(values);
         _mean = mean.ToVector();
         var data = AnomalyTensorOps.SubtractRow(values, mean);
 
@@ -143,6 +145,34 @@ public partial class RobustPCADetector<T> : AnomalyDetectorBase<T>
         SetThresholdFromContamination(trainingScores);
 
         _isFitted = true;
+    }
+
+    // Hampel's skipped mean: the mean over the rows whose every value is within 3.5 robust standard deviations (1.4826 MAD)
+    // of its column's median; a column with zero MAD excludes nothing. Whole rows are skipped: a mean of rows stays in
+    // any plane those rows span, while columns averaged over different rows can leave it. Equal to the plain mean when no
+    // value is that far out, and used as that when every row has one.
+    private Tensor<T> OutlierSkippedMean(Tensor<T> values)
+    {
+        const double cutoff = 3.5 * 1.4826;
+        var engine = Engine;
+        var zeros = Tensor<T>.CreateZeros(new[] { _nSamples, _nFeatures });
+        var ones = engine.TensorAddScalar(zeros, NumOps.One);
+        var deviations = engine.TensorAbs(AnomalyTensorOps.SubtractRow(values, AnomalyTensorOps.ColumnMedians(values)));
+        var mad = AnomalyTensorOps.ColumnMedians(deviations);
+        var beyond = engine.TensorGreaterThan(
+            AnomalyTensorOps.SubtractRow(deviations, engine.TensorMultiplyScalar(mad, NumOps.FromDouble(cutoff))), NumOps.Zero);
+        var hasSpread = engine.TensorGreaterThan(AnomalyTensorOps.BroadcastRow(mad, _nSamples), NumOps.Zero);
+        var outlying = engine.ReduceSum(
+            engine.TensorMultiply(engine.TensorWhere(beyond, ones, zeros), engine.TensorWhere(hasSpread, ones, zeros)),
+            new[] { 1 }, true);
+        var none = Tensor<T>.CreateZeros(new[] { _nSamples, 1 });
+        var kept = engine.TensorWhere(engine.TensorGreaterThan(outlying, NumOps.Zero), none, engine.TensorAddScalar(none, NumOps.One));
+        T rows = engine.TensorSum(kept);
+        if (!NumOps.GreaterThan(rows, NumOps.Zero))
+            return engine.TensorDivideScalar(engine.ReduceSum(values, new[] { 0 }, false), NumOps.FromDouble(_nSamples));
+        return engine.TensorDivideScalar(
+            engine.ReduceSum(engine.TensorMultiply(values, engine.TensorBroadcastTo(kept, new[] { _nSamples, _nFeatures })), new[] { 0 }, false),
+            rows);
     }
 
     private void SolveADMM(Tensor<T> M, T lambda)

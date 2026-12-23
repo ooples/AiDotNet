@@ -44,7 +44,10 @@ namespace AiDotNet.CausalDiscovery;
 [ResearchPaper("Review of Causal Discovery Methods Based on Graphical Models", "https://doi.org/10.3389/fgene.2019.00524")]
 public class CausalDiscoverySelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
 {
-    private readonly ICausalDiscoveryAlgorithm<T> _algorithm;
+    // The settings are kept rather than the algorithm made from them, so that they can be saved.
+    private readonly CausalDiscoveryAlgorithmType _algorithmType;
+    private readonly CausalDiscoveryOptions? _options;
+    private readonly ICausalDiscoveryAlgorithm<T>? _customAlgorithm;
     private readonly int _maxFeatures;
     private readonly double _edgeThreshold;
 
@@ -53,7 +56,6 @@ public class CausalDiscoverySelector<T> : TransformerBase<T, Matrix<T>, Matrix<T
     private CausalGraph<T>? _causalGraph;
     private int _nInputFeatures;
 
-    private readonly INumericOperations<T> _numOps = MathHelper.GetNumericOperations<T>();
 
     /// <summary>
     /// Gets the discovered causal graph from the most recent Fit() call.
@@ -89,7 +91,9 @@ public class CausalDiscoverySelector<T> : TransformerBase<T, Matrix<T>, Matrix<T
         int[]? columnIndices = null)
         : base(columnIndices)
     {
-        _algorithm = CausalDiscoveryAlgorithmFactory<T>.Create(algorithmType, options);
+        _ = CausalDiscoveryAlgorithmFactory<T>.Create(algorithmType, options); // refuses bad settings here, not in Fit
+        _algorithmType = algorithmType;
+        _options = options is null ? null : new CausalDiscoveryOptions(options);
         _maxFeatures = maxFeatures;
         _edgeThreshold = edgeThreshold;
     }
@@ -111,7 +115,7 @@ public class CausalDiscoverySelector<T> : TransformerBase<T, Matrix<T>, Matrix<T
         Guard.NotNull(algorithm);
         Guard.Positive(maxFeatures);
         Guard.NonNegative(edgeThreshold);
-        _algorithm = algorithm;
+        _customAlgorithm = algorithm;
         _maxFeatures = maxFeatures;
         _edgeThreshold = edgeThreshold;
     }
@@ -154,7 +158,8 @@ public class CausalDiscoverySelector<T> : TransformerBase<T, Matrix<T>, Matrix<T
         featureNames[p] = "Target";
 
         // Discover causal structure
-        _causalGraph = _algorithm.DiscoverStructure(augmented, featureNames);
+        _causalGraph = (_customAlgorithm ?? CausalDiscoveryAlgorithmFactory<T>.Create(_algorithmType, _options))
+            .DiscoverStructure(augmented, featureNames);
 
         // Compute connection strengths to target (index p)
         // Consider both directions: feature→target and target→feature

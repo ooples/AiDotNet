@@ -2254,22 +2254,22 @@ public class ExplainerIntegrationTests
     [Fact]
     public void LIME_SampleWeights_UseLimeKernel()
     {
-        // lime_base / lime_tabular weigh a perturbed sample by sqrt(exp(-d^2 / w^2)) = exp(-d^2 / (2 w^2)), d the
-        // distance to the original (all-ones) sample in the binary representation. Rows switch off 0, 1 and 2 features.
+        // lime_base / lime_tabular weigh a perturbed sample by sqrt(exp(-d^2 / width^2)) = exp(-d^2 / (2 width^2)),
+        // where d is the Euclidean norm of the standardized offset row and width = kernelWidth * sqrt(M).
         Func<Matrix<double>, Vector<double>> predict = m => m.GetColumn(0);
         var explainer = new LIMEExplainer<double>(predict, numFeatures: 3, kernelWidth: 0.75, randomState: 1);
-        var binary = new Matrix<double>(new double[,] { { 1, 1, 1 }, { 1, 0, 1 }, { 0, 0, 1 } });
+        var offsets = new double[,] { { 0, 0, 0 }, { 0, -1, 0 }, { -1, -1, 0 } };
         var method = typeof(LIMEExplainer<double>).GetMethod(
             "ComputeWeights", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
         Assert.NotNull(method);
-        var weights = method?.Invoke(explainer, new object[] { binary, new Vector<double>(new[] { 1.0, 2.0, 3.0 }) }) as Vector<double>;
+        var weights = method?.Invoke(explainer, new object[] { offsets }) as double[];
         Assert.NotNull(weights);
         if (weights is null)
         {
             return;
         }
 
-        double twoWidthSquared = 2 * 0.75 * 0.75;
+        double twoWidthSquared = 2.0 * 0.75 * 0.75 * 3.0;
         Assert.Equal(1.0, weights[0], 1e-12);
         Assert.Equal(Math.Exp(-1.0 / twoWidthSquared), weights[1], 1e-12);
         Assert.Equal(Math.Exp(-2.0 / twoWidthSquared), weights[2], 1e-12);

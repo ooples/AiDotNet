@@ -450,32 +450,17 @@ public class ClassificationMetricsDeepMathIntegrationTests
         // Standard multi-class Brier = 1/n * sum_i sum_c (p_ic - y_ic)^2
         //   sample 0: (0.7-1)^2 + (0.2-0)^2 + (0.1-0)^2 = 0.09 + 0.04 + 0.01 = 0.14
         //   sample 1: (0.1-0)^2 + (0.2-0)^2 + (0.7-1)^2 = 0.01 + 0.04 + 0.09 = 0.14
-        // Standard: (0.14 + 0.14) / 2 = 0.14
+        // Mean over the samples: (0.14 + 0.14) / 2 = 0.14
         //
-        // But the implementation divides by (n * numClasses) = 6 instead of n = 2
-        // So implementation gives: (0.14 + 0.14) / 6 = 0.28/6 = 0.046667
-        // This is NOT the standard multi-class Brier score (which divides by n only)
+        // scikit-learn agrees: brier_score_loss([0, 2], probs, labels=[0, 1, 2]) = 0.14. Its scale_by_half="auto"
+        // (added in 1.7, with multiclass support) halves the score for binary problems only.
         var metric = new BrierScoreMetric<double>();
         double[] probs = { 0.7, 0.2, 0.1,   0.1, 0.2, 0.7 };
         double[] actuals = { 0, 2 };
 
         double result = metric.Compute(probs, actuals, numClasses: 3);
 
-        // The implementation divides by n*numClasses (line 85 of BrierScoreMetric.cs)
-        // Standard sklearn divides by n only: https://scikit-learn.org/stable/modules/model_evaluation.html#brier-score-loss
-        // Standard formula: BS = 1/N * sum_i sum_c (p_ic - y_ic)^2
-        double standardBrier = 0.14; // This is what sklearn would give
-        double implementedBrier = 0.14 / 3.0; // What the code actually computes (extra /numClasses)
-
-        // Test what the implementation ACTUALLY returns
-        // If it matches implementedBrier, the code has a bug (dividing by numClasses extra)
-        // If it matches standardBrier, the code is correct
-        Assert.Equal(implementedBrier, result, Tol);
-        // NOTE: The implementation divides by (n * numClasses) instead of just n.
-        // This is inconsistent with the standard multi-class Brier score (sklearn).
-        // The standard formula is BS = (1/N) * sum(sum((p_ij - y_ij)^2))
-        // where the outer sum is over samples and inner over classes.
-        // The code divides by (N * C) instead of N, producing 1/C of the standard result.
+        Assert.Equal(0.14, result, Tol);
     }
 
     #endregion

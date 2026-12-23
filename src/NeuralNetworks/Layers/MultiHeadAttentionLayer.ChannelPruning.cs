@@ -91,6 +91,41 @@ public partial class MultiHeadAttentionLayer<T> : IChannelPrunableLayer<T>
         if (pairs is not null) _ropeLayer?.KeepPairs(pairs);
         if (_useQueryBias && _queryBias is { Length: > 0 } queryBias) _queryBias = Slim(queryBias, 0, PersistentTensorRole.Biases);
         if (_useValueBias && _valueBias is { Length: > 0 } valueBias) _valueBias = Slim(valueBias, 0, PersistentTensorRole.Biases);
+        ForgetTrainingState();
+    }
+
+    void IChannelPrunableLayer<T>.RestoreChannels(IChannelPrunableLayer<T> original)
+    {
+        var full = (MultiHeadAttentionLayer<T>)original;
+        // Attention that was never run holds no projections, so none were narrowed.
+        if (!full.PrunableProjections) return;
+        Tensor<T> Restore(Tensor<T> pruned, Tensor<T> source, PersistentTensorRole role)
+        {
+            var restored = source.Clone();
+            ReplaceTrainableParameter(pruned, restored, role);
+            return restored;
+        }
+        _queryWeights = Restore(_queryWeights, full._queryWeights, PersistentTensorRole.Weights);
+        _keyWeights = Restore(_keyWeights, full._keyWeights, PersistentTensorRole.Weights);
+        _valueWeights = Restore(_valueWeights, full._valueWeights, PersistentTensorRole.Weights);
+        _outputWeights = Restore(_outputWeights, full._outputWeights, PersistentTensorRole.Weights);
+        if (_useQueryBias && _queryBias is { Length: > 0 } queryBias && full._queryBias is { Length: > 0 } fullQueryBias)
+            _queryBias = Restore(queryBias, fullQueryBias, PersistentTensorRole.Biases);
+        if (_useValueBias && _valueBias is { Length: > 0 } valueBias && full._valueBias is { Length: > 0 } fullValueBias)
+            _valueBias = Restore(valueBias, fullValueBias, PersistentTensorRole.Biases);
+        if (_ropeLayer?.KeptPairs is not null)
+        {
+            // A new rotary table turns every pair; the original may itself have been pruned before.
+            ConfigurePositionalEncoding(PositionalEncoding, _ropeTheta, _positionalMaxSequenceLength);
+            if (full._ropeLayer?.KeptPairs is { } kept) RestoreRotaryKeptPairs(kept);
+        }
+        ForgetTrainingState();
+        RestoreDeclaredShapes(full);
+    }
+
+    /// <summary>Drops gradients, momentum and cached projections sized for the width before.</summary>
+    private void ForgetTrainingState()
+    {
         _queryWeightsGradient = null;
         _keyWeightsGradient = null;
         _valueWeightsGradient = null;

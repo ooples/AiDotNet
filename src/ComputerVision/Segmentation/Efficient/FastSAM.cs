@@ -248,12 +248,6 @@ public partial class FastSAM<T> : Common.PromptableSegmentationBase<T>
         TrainWithCustomObjective(input, input, (images, _) => runtime.TrainingObjective(images, batch));
     }
 
-    /// <summary>
-    /// The loss assigns targets on the host from each step's predictions, which a compiled training plan would replay
-    /// as constants, so this model trains eagerly.
-    /// </summary>
-    protected override bool SupportsFusedCompiledTraining => false;
-
     /// <inheritdoc />
     /// <remarks>The network is a graph (backbone, neck and head with skips), not a chain of its layers, so a training
     /// forward runs it as <see cref="Forward"/> does.</remarks>

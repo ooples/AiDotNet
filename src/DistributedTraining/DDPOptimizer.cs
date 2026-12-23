@@ -51,7 +51,7 @@ namespace AiDotNet.DistributedTraining;
 /// - Best for: Fast networks, standard distributed training scenarios
 /// </para>
 /// <para><b>Production Implementation:</b>
-/// This implementation uses the gradient access infrastructure (LastComputedGradients, ApplyGradients)
+/// This implementation uses the gradient access infrastructure (ComputeGradients, then one optimizer step)
 /// to properly average gradients before parameter updates. It reverses local gradient applications
 /// to recover original parameters, applies averaged gradients, ensuring true DDP semantics.
 /// </para>

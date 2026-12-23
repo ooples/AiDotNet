@@ -92,37 +92,6 @@ public class RmsPropTapeUpdateTests
         Assert.False(options.Centered);
     }
 
-    [Fact]
-    public async Task UpdateParametersAndReverseUpdate_RoundTripBothVariants()
-    {
-        await Task.Yield();
-
-        foreach (bool centered in new[] { false, true })
-        {
-            var options = new RootMeanSquarePropagationOptimizerOptions<double, Tensor<double>, Tensor<double>>
-            {
-                // The expected values are the update rule on the raw gradient; the default norm clip is not part of it.
-                EnableGradientClipping = false,
-                InitialLearningRate = 0.1,
-                Decay = 0.5,
-                InitialMomentum = 0.9,
-                UseAdaptiveMomentum = false,
-                UseAdaptiveLearningRate = false,
-                Epsilon = 0.01,
-                Centered = centered
-            };
-            var optimizer = new RootMeanSquarePropagationOptimizer<double, Tensor<double>, Tensor<double>>(null, options);
-            var original = new Vector<double>(new[] { 1.0, -2.0 });
-            var gradient = new Vector<double>(new[] { 2.0, -4.0 });
-
-            var updated = optimizer.UpdateParameters(original, gradient);
-            var restored = optimizer.ReverseUpdate(updated, gradient);
-
-            Assert.Equal(original[0], restored[0], 12);
-            Assert.Equal(original[1], restored[1], 12);
-        }
-    }
-
     private static void Step(
         RootMeanSquarePropagationOptimizer<double, Tensor<double>, Tensor<double>> optimizer,
         Tensor<double> parameter,

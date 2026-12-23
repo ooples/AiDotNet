@@ -59,22 +59,8 @@ public class GESAlgorithm<T> : ScoreBasedBase<T>
         int d = data.Columns;
         var incoming = GreedyEquivalenceSearch(d, (node, parents) => ComputeBIC(data, node, parents));
 
-        // Build weighted adjacency using Matrix<T>
-        var W = new Matrix<T>(d, d);
-        for (int to = 0; to < d; to++)
-        {
-            foreach (int from in incoming[to])
-            {
-                double weight = Math.Abs(ComputeRegCoef(data, from, to));
-                W[from, to] = NumOps.FromDouble(Math.Max(weight, 0.01));
-            }
-        }
-
-        return W;
-    }
-
-    private double ComputeRegCoef(Matrix<T> data, int from, int to)
-    {
-        return NumOps.ToDouble(CausalTensorHelpers.RegressionSlope(data, from, to));
+        // Use symmetric correlation weights (matching FGESAlgorithm) so undirected CPDAG edges
+        // (i — j, where both i -> j and j -> i are present) carry equal weight in both directions.
+        return CorrelationWeightedAdjacency(data, incoming, 1e-10);
     }
 }

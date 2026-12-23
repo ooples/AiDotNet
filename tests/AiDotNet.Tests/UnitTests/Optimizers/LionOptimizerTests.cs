@@ -75,7 +75,7 @@ namespace AiDotNetTests.UnitTests.Optimizers
             var gradient = new Vector<double>(new double[] { 1.0, 1.0, 1.0 });
 
             // Act
-            var updatedParams = optimizer.UpdateParameters(parameters, gradient);
+            var updatedParams = optimizer.StepJoined(parameters, gradient);
 
             // Assert
             // With positive gradient, sign is +1, so params should decrease by learning_rate
@@ -100,7 +100,7 @@ namespace AiDotNetTests.UnitTests.Optimizers
             var gradient = new Vector<double>(new double[] { -1.0, -1.0, -1.0 });
 
             // Act
-            var updatedParams = optimizer.UpdateParameters(parameters, gradient);
+            var updatedParams = optimizer.StepJoined(parameters, gradient);
 
             // Assert
             // With negative gradient, sign is -1, so params should increase by learning_rate
@@ -125,7 +125,7 @@ namespace AiDotNetTests.UnitTests.Optimizers
             var gradient = new Vector<double>(new double[] { 1.0, -1.0, 0.5 });
 
             // Act
-            var updatedParams = optimizer.UpdateParameters(parameters, gradient);
+            var updatedParams = optimizer.StepJoined(parameters, gradient);
 
             // Assert
             Assert.True(updatedParams[0] < parameters[0]); // Positive gradient -> decrease
@@ -149,7 +149,7 @@ namespace AiDotNetTests.UnitTests.Optimizers
             var gradient = new Vector<double>(new double[] { 0.0, 0.0, 0.0 }); // Zero gradient
 
             // Act
-            var updatedParams = optimizer.UpdateParameters(parameters, gradient);
+            var updatedParams = optimizer.StepJoined(parameters, gradient);
 
             // Assert
             // With zero gradient and weight decay, parameters should decrease proportionally
@@ -183,7 +183,7 @@ namespace AiDotNetTests.UnitTests.Optimizers
             gradient[1, 1] = -0.5;
 
             // Act
-            var updatedParams = optimizer.UpdateParameters(parameters, gradient);
+            var updatedParams = optimizer.StepJoined(parameters, gradient);
 
             // Assert
             Assert.True(updatedParams[0, 0] < parameters[0, 0]); // Positive gradient
@@ -208,10 +208,10 @@ namespace AiDotNetTests.UnitTests.Optimizers
             var gradient = new Vector<double>(new double[] { 1.0, 1.0, 1.0 });
 
             // Act - First update
-            var updated1 = optimizer.UpdateParameters(parameters, gradient);
+            var updated1 = optimizer.StepJoined(parameters, gradient);
 
             // Act - Second update with same gradient
-            var updated2 = optimizer.UpdateParameters(updated1, gradient);
+            var updated2 = optimizer.StepJoined(updated1, gradient);
 
             // Assert
             // Momentum should cause updates to be consistent across iterations
@@ -238,8 +238,8 @@ namespace AiDotNetTests.UnitTests.Optimizers
             var largeGradient = new Vector<double>(new double[] { 10.0, 10.0, 10.0 });
 
             // Act
-            var updated1 = optimizer1.UpdateParameters(parameters, smallGradient);
-            var updated2 = optimizer2.UpdateParameters(parameters, largeGradient);
+            var updated1 = optimizer1.StepJoined(parameters, smallGradient);
+            var updated2 = optimizer2.StepJoined(parameters, largeGradient);
 
             // Assert
             // With beta1=0, both should produce same result (sign-based)
@@ -264,14 +264,14 @@ namespace AiDotNetTests.UnitTests.Optimizers
             var gradient = new Vector<double>(new double[] { 1.0, 1.0, 1.0 });
 
             // Act - Build momentum
-            optimizer.UpdateParameters(parameters, gradient);
-            optimizer.UpdateParameters(parameters, gradient);
+            optimizer.StepJoined(parameters, gradient);
+            optimizer.StepJoined(parameters, gradient);
 
             // Reset
             optimizer.Reset();
 
             // Update after reset
-            var updatedAfterReset = optimizer.UpdateParameters(parameters, gradient);
+            var updatedAfterReset = optimizer.StepJoined(parameters, gradient);
 
             // Assert - Should behave like first update again
             Assert.NotNull(updatedAfterReset);
@@ -293,8 +293,8 @@ namespace AiDotNetTests.UnitTests.Optimizers
             var gradient = new Vector<double>(new double[] { 0.5, -0.5, 1.0 });
 
             // Build some state
-            optimizer1.UpdateParameters(parameters, gradient);
-            optimizer1.UpdateParameters(parameters, gradient);
+            optimizer1.StepJoined(parameters, gradient);
+            optimizer1.StepJoined(parameters, gradient);
 
             // Act - Serialize
             var serialized = optimizer1.Serialize();
@@ -367,7 +367,7 @@ namespace AiDotNetTests.UnitTests.Optimizers
             var gradient = new Vector<float>(new float[] { 1.0f, -1.0f, 0.5f });
 
             // Act
-            var updatedParams = optimizer.UpdateParameters(parameters, gradient);
+            var updatedParams = optimizer.StepJoined(parameters, gradient);
 
             // Assert
             Assert.True(updatedParams[0] < parameters[0]);
@@ -400,7 +400,7 @@ namespace AiDotNetTests.UnitTests.Optimizers
             gradient[1, 1] = -0.5f;
 
             // Act
-            var updatedParams = optimizer.UpdateParameters(parameters, gradient);
+            var updatedParams = optimizer.StepJoined(parameters, gradient);
 
             // Assert
             Assert.True(updatedParams[0, 0] < parameters[0, 0]);
@@ -436,8 +436,8 @@ namespace AiDotNetTests.UnitTests.Optimizers
             var gradientNeg = new Vector<double>(new double[] { -0.02, -0.02, -0.02 });
 
             // Act
-            var updatedLow = optimizerLowBeta1.UpdateParameters(optimizerLowBeta1.UpdateParameters(parameters, gradientPos), gradientNeg);
-            var updatedHigh = optimizerHighBeta1.UpdateParameters(optimizerHighBeta1.UpdateParameters(parameters, gradientPos), gradientNeg);
+            var updatedLow = optimizerLowBeta1.StepJoined(optimizerLowBeta1.StepJoined(parameters, gradientPos), gradientNeg);
+            var updatedHigh = optimizerHighBeta1.StepJoined(optimizerHighBeta1.StepJoined(parameters, gradientPos), gradientNeg);
 
             // Assert
             Assert.NotEqual(updatedLow, updatedHigh);
@@ -471,8 +471,8 @@ namespace AiDotNetTests.UnitTests.Optimizers
             var gradientNeg = new Vector<double>(new double[] { -1.0, -1.0, -1.0 });
 
             // Act
-            var updatedLow = optimizerLowBeta2.UpdateParameters(optimizerLowBeta2.UpdateParameters(parameters, gradientPos), gradientNeg);
-            var updatedHigh = optimizerHighBeta2.UpdateParameters(optimizerHighBeta2.UpdateParameters(parameters, gradientPos), gradientNeg);
+            var updatedLow = optimizerLowBeta2.StepJoined(optimizerLowBeta2.StepJoined(parameters, gradientPos), gradientNeg);
+            var updatedHigh = optimizerHighBeta2.StepJoined(optimizerHighBeta2.StepJoined(parameters, gradientPos), gradientNeg);
 
             // Assert
             Assert.NotEqual(updatedLow, updatedHigh);

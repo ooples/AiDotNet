@@ -209,7 +209,7 @@ public partial class NLinearModel<T> : TimeSeriesModelBase<T>
         var weights = theta.GetSubVector(0, _l).AsTensor().Cast<double>().ToVector();
         double bias = NumOps.ToDouble(theta.AsSpan()[_l]);
         var gradD = ComputeBatchGradient(windows, targetsNorm, batch, weights, bias);
-        var updated = optimizer.UpdateParameters(theta, gradD.AsTensor().Cast<T>().AsVector());
+        var updated = JoinedParameterStep<T>.Run(optimizer, theta, gradD.AsTensor().Cast<T>().AsVector());
         updated.GetSubVector(0, _l).CopyTo(_w.AsWritableSpan());
         _b = updated.AsSpan()[_l];
         return updated;
@@ -224,7 +224,7 @@ public partial class NLinearModel<T> : TimeSeriesModelBase<T>
     {
         var gradDouble = ComputeBatchGradient(
             windows, targetsNorm, batch, thetaDouble.GetSubVector(0, _l), thetaDouble.AsSpan()[_l]);
-        return optimizer.UpdateParameters(thetaDouble, gradDouble);
+        return JoinedParameterStep<double>.Run(optimizer, thetaDouble, gradDouble);
     }
 
     private void StoreDoubleTheta(Vector<double> thetaDouble)

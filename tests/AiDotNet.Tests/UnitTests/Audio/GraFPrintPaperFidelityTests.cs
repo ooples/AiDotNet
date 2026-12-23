@@ -317,6 +317,8 @@ public class GraFPrintPaperFidelityTests
             LearningRate = 1e-3,
             MinimumLearningRate = 1e-5,
             LRSchedulerTMax = 20,
+            // At the published 0.05 these three pairs are told apart from the start and leave nothing to improve.
+            Temperature = 1.0,
         });
         var first = BuildContrastiveBatch(phase: 0.0);
         var second = BuildContrastiveBatch(phase: 0.03);

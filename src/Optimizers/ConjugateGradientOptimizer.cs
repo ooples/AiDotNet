@@ -288,22 +288,6 @@ public partial class ConjugateGradientOptimizer<T, TInput, TOutput> : GradientBa
 
 
     /// <summary>
-    /// Updates parameters using GPU-accelerated conjugate gradient.
-    /// </summary>
-    /// <remarks>
-    /// Conjugate gradient requires maintaining conjugate direction vectors.
-    /// GPU implementation is not yet available due to the complexity of line search
-    /// and conjugate direction updates that span multiple kernel invocations.
-    /// </remarks>
-    public override void UpdateParametersGpu(IGpuBuffer parameters, IGpuBuffer gradients, int parameterCount, IDirectGpuBackend backend)
-    {
-        throw new NotSupportedException(
-            "GPU-accelerated conjugate gradient is not yet implemented. " +
-            "Conjugate gradient requires line search and direction updates that span multiple operations. " +
-            "Use CPU-based UpdateParameters or consider using Adam/AdamW for GPU-resident training.");
-    }
-
-    /// <summary>
     /// Gets the current options of the Conjugate Gradient optimizer.
     /// </summary>
     /// <returns>The current optimization algorithm options.</returns>
@@ -347,7 +331,7 @@ public partial class ConjugateGradientOptimizer<T, TInput, TOutput> : GradientBa
 
         var pv = context.GetFlatParameters();
         var gv = context.GetFlatGradients();
-        var updated = UpdateParameters(pv, gv);
+        var updated = SolverStep(pv, gv);
         context.SetFlatParameters(updated);
 
         // Nocedal and Wright, section 5.2. The method gives a direction; the step length along it is the line search's job, and a
@@ -462,6 +446,13 @@ public partial class ConjugateGradientOptimizer<T, TInput, TOutput> : GradientBa
     }
 
 
+    /// <inheritdoc />
+    private protected override void ResetSolverState()
+    {
+        _previousDirection = null;
+        _previousGradient = Vector<T>.Empty();
+    }
+
     /// <summary>
     /// Applies one Fletcher-Reeves conjugate-gradient step to a flat parameter vector.
     /// </summary>
@@ -469,13 +460,6 @@ public partial class ConjugateGradientOptimizer<T, TInput, TOutput> : GradientBa
     /// <param name="gradient">The gradient at those parameters.</param>
     /// <returns>The updated parameters.</returns>
     /// <remarks>
-    /// <para>
-    /// This override exists because without it this optimizer was not conjugate gradient at all on the
-    /// tape path. <see cref="Step"/> calls <c>UpdateParameters</c>, and with no override that resolved to
-    /// <see cref="GradientBasedOptimizerBase{T, TInput, TOutput}"/>'s default, which is plain
-    /// <c>theta -= lr * g</c>. The conjugate direction was only ever computed in <see cref="Optimize"/>'s
-    /// flat-vector loop, so anyone selecting this optimizer to train a neural network silently got SGD.
-    /// </para>
     /// <para>
     /// The step is the standard Fletcher-Reeves recurrence:
     /// </para>
@@ -504,7 +488,7 @@ public partial class ConjugateGradientOptimizer<T, TInput, TOutput> : GradientBa
     /// for. The configured learning rate is used as the step length instead.
     /// </para>
     /// </remarks>
-    public override Vector<T> UpdateParameters(Vector<T> parameters, Vector<T> gradient)
+    private Vector<T> SolverStep(Vector<T> parameters, Vector<T> gradient)
     {
         if (parameters.Length != gradient.Length)
         {

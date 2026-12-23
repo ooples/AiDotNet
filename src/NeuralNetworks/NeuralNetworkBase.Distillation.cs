@@ -287,6 +287,172 @@ public abstract partial class NeuralNetworkBase<T>
     }
 
     /// <summary>
+    /// Draws this network's weights again, as a new instance of it with another seed would: the start of a born-again
+    /// generation (Furlanello et al. 2018). The layers and their tensors stay; layer state is reset.
+    /// </summary>
+    /// <param name="sampleInput">A batch of the training input, which sizes the new instance's lazily shaped layers.</param>
+    /// <param name="generation">
+    /// The generation about to train. A seeded network derives the new seed from its own and this number; an unseeded one
+    /// draws fresh randomness.
+    /// </param>
+    internal void ReinitializeParameters(Tensor<T> sampleInput, int generation)
+    {
+        if (sampleInput is null) throw new ArgumentNullException(nameof(sampleInput));
+        var architecture = Architecture;
+        bool ownSeed = architecture.HasExplicitRandomSeed;
+        int? seed = architecture.RandomSeed;
+        int? drawSeed = EffectiveRandomSeed is int current ? unchecked(current + generation * 1_000_003) : null;
+        IFullModel<T, Tensor<T>, Tensor<T>> fresh;
+        // The new instance rebuilds its layers before its own constructor arms its seed, and a layer whose shape is known
+        // draws its weights right then. It drew from whatever sequence the last model built on this thread had left, so
+        // the student ignored the generation's seed and started from different weights depending on what had run there.
+        // Those layers draw from a sequence of this seed. The student is sized first, so that a student restored from a
+        // checkpoint and one that has just trained rebuild the same layers with known shapes.
+        if (HasUninitializedParameters)
+        {
+            using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
+                _ = Predict(sampleInput);
+        }
+
+        var enclosing = LayerInitializationSeedScope.CaptureScope();
+        try
+        {
+            LayerInitializationSeedScope.ResumeSequence(
+                LayerInitializationSeedScope.ComponentSequence(drawSeed, "reinitialized-layers"));
+            // The new instance copies the architecture, seed included.
+            if (drawSeed is int next) architecture.RandomSeed = next;
+            fresh = CreateNewInstance();
+        }
+        finally
+        {
+            architecture.RandomSeed = ownSeed ? seed : null;
+            LayerInitializationSeedScope.RestoreScope(enclosing);
+        }
+
+        try
+        {
+            if (fresh is NeuralNetworkBase<T> network)
+            {
+                network.DisableAutoStreaming();
+                network.SetTrainingMode(false);
+            }
+
+            using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
+                _ = fresh.Predict(sampleInput);
+            if (fresh is NeuralNetworkBase<T> drawn)
+                RestoreWeights(drawn.CaptureWeights());
+            else
+                SetParameters(AiDotNet.Helpers.InterfaceGuard.Parameterizable(fresh).GetParameters());
+            ResetState();
+        }
+        finally
+        {
+            (fresh as IDisposable)?.Dispose();
+        }
+    }
+
+    /// <summary>
+    /// A network's parameters and what its layers keep beside them: batch-normalization statistics, and the frozen
+    /// layers under LoRA adapters.
+    /// </summary>
+    internal sealed class WeightSnapshot
+    {
+        internal WeightSnapshot(Vector<T> parameters, Vector<T>[] layerExtras)
+        {
+            Parameters = parameters;
+            LayerExtras = layerExtras;
+        }
+
+        internal Vector<T> Parameters { get; }
+
+        /// <summary>One entry per layer of <see cref="Layers"/>; empty for a layer that keeps nothing.</summary>
+        internal Vector<T>[] LayerExtras { get; }
+    }
+
+    /// <summary>Copies the weights; <see cref="RestoreWeights"/> puts them back.</summary>
+    internal WeightSnapshot CaptureWeights()
+    {
+        var extras = new Vector<T>[Layers.Count];
+        for (int i = 0; i < extras.Length; i++)
+        {
+            extras[i] = Layers[i] is ILayerSerializationExtras<T> { ExtraParameterCount: > 0 } layer
+                ? new Vector<T>(layer.GetExtraParameters().ToArray())
+                : Vector<T>.Empty();
+        }
+
+        return new WeightSnapshot(new Vector<T>(GetParameters().ToArray()), extras);
+    }
+
+    /// <summary>Writes weights that <see cref="CaptureWeights"/> copied from this network or from a copy of it.</summary>
+    internal void RestoreWeights(WeightSnapshot weights)
+    {
+        if (weights is null) throw new ArgumentNullException(nameof(weights));
+        if (weights.LayerExtras.Length != Layers.Count)
+        {
+            throw new ArgumentException(
+                $"The weights are those of a network of {weights.LayerExtras.Length} layers; this one has {Layers.Count}.", nameof(weights));
+        }
+
+        for (int i = 0; i < weights.LayerExtras.Length; i++)
+        {
+            if (weights.LayerExtras[i].Length > 0 && Layers[i] is ILayerSerializationExtras<T> layer)
+                layer.SetExtraParameters(weights.LayerExtras[i]);
+        }
+
+        // Last: it also drops everything the network derived from its earlier weights.
+        SetParameters(weights.Parameters);
+    }
+
+    /// <summary>
+    /// Wraps layers in LoRA adapters. Each adapter draws from a sequence derived from this network's seed and the
+    /// generation, so a seeded network gets the same adapters in every run and other ones in every generation.
+    /// </summary>
+    internal void WithAdapterSeeds(int generation, Action wrapLayers)
+    {
+        if (wrapLayers is null) throw new ArgumentNullException(nameof(wrapLayers));
+        var sequence = LayerInitializationSeedScope.ComponentSequence(EffectiveRandomSeed, $"lora-adapters-{generation}");
+        if (sequence is null)
+        {
+            wrapLayers();
+            return;
+        }
+
+        var scope = LayerInitializationSeedScope.CaptureScope();
+        try
+        {
+            LayerInitializationSeedScope.ResumeSequence(sequence);
+            wrapLayers();
+        }
+        finally
+        {
+            LayerInitializationSeedScope.RestoreScope(scope);
+        }
+    }
+
+    /// <summary>
+    /// Starts a LoRA student over for a born-again generation: the pretrained weights return to
+    /// <paramref name="start"/> and every adapter is replaced by a newly drawn one.
+    /// </summary>
+    internal void ReinitializeAdapters(ILoRAConfiguration<T> configuration, WeightSnapshot start, int generation)
+    {
+        if (configuration is null) throw new ArgumentNullException(nameof(configuration));
+        // Before the adapters are replaced: some are initialized from the layer they wrap.
+        RestoreWeights(start);
+        WithAdapterSeeds(generation, () =>
+        {
+            for (int i = 0; i < Layers.Count; i++)
+            {
+                // A new adapter, not only new weights: adapters also keep state such as ranks, masks and step counts.
+                if (Layers[i] is ILoRAAdapter<T> adapter && configuration.ApplyLoRA(adapter.BaseLayer) is ILoRAAdapter<T> redrawn)
+                    Layers[i] = redrawn;
+            }
+        });
+        InvalidateParameterCountCache();
+        InvalidateCachesAfterParameterWrite();
+        ResetState();
+    }
+
+    /// <summary>
     /// Releases any compiled training plan bound to a temporary <see cref="DistillationLossAdapter{T}"/> once a distillation
     /// training run finishes, ensuring subsequent standard <see cref="Train"/> calls trace against the model's primary loss function.
     /// </summary>

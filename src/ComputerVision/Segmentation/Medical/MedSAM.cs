@@ -224,25 +224,11 @@ public partial class MedSAM<T> : Common.MedicalSegmentationBase<T>, Foundation.I
         if (!_useNativeMode) throw new InvalidOperationException("Training is not supported in ONNX mode. Use the native mode constructor for training.");
         return new[]
         {
-            SamTraining<T>.Declare(Engine, input, expectedOutput, (image, mask) =>
-            {
-                int h = image.Shape[2], w = image.Shape[3];
-                var values = mask.Contiguous().Cast<double>().ToArray();
-                var truth = new double[h * w];
-                for (int i = 0; i < truth.Length; i++) truth[i] = values[i] > 0.5 ? 1.0 : 0.0;
-                var box = MedSAMTraining.ShiftedBox(truth, h, w, _options.BoxShift, _trainingRandom);
-                var boxTensor = new Tensor<double>(new[] { 1, 4 }, new Vector<double>(box)).Cast<T>();
-                var target = new Tensor<double>(new[] { 1, 1, h, w }, new Vector<double>(truth)).Cast<T>();
-                return () => MedSAMTraining.Loss(Engine, Network, Predictor, image, boxTensor, target);
-            }),
+            SamTraining<T>.Declare(Engine, input, expectedOutput,
+                (truth, h, w) => MedSAMTraining.ShiftedBox(truth, h, w, _options.BoxShift, _trainingRandom),
+                (image, mask, box) => MedSAMTraining.Loss(Engine, Network, Predictor, image, box, mask)),
         };
     }
-
-    /// <summary>
-    /// Each step draws its box shift on the host, which a compiled training plan would replay as a constant, so this
-    /// model trains on the eager tape.
-    /// </summary>
-    protected override bool SupportsFusedCompiledTraining => false;
 
     /// <inheritdoc />
     /// <remarks>Adds the prompt encoder's Fourier matrix, which is not a layer parameter.</remarks>
@@ -409,9 +395,8 @@ internal static class MedSAMTraining
         var ops = MathHelper.GetNumericOperations<T>();
         int h = image.Shape[2], w = image.Shape[3];
         var (rh, rw) = predictor.ResizedSize(h, w);
-        var corners = box.Contiguous().Cast<double>().ToArray();
-        for (int k = 0; k < 4; k++) corners[k] *= k % 2 == 0 ? (double)rw / w : (double)rh / h;
-        var scaled = new Tensor<double>(corners, new[] { 1, 4 }).Cast<T>();
+        var factors = new[] { (double)rw / w, (double)rh / h, (double)rw / w, (double)rh / h };
+        var scaled = engine.TensorMultiply(box, new Tensor<double>(factors, new[] { 1, 4 }).Cast<T>());
         var embedding = network.EncodeImage(predictor.PrepareTraining(image));
         var (sparse, dense) = network.EncodePrompts(null, null, scaled, null);
         var (low, _) = network.DecodeMasks(embedding, engine.StopGradient(network.DensePositional()),
