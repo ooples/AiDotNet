@@ -31749,3 +31749,20 @@ AiDotNet.VisionLanguage.Document.GOTOCR2Options.Tokenizer.set -> void
 *REMOVED*override AiDotNet.VisionLanguage.Document.GOTOCR2<T>.RebindLayerAliases(System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! previousLayers, System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! replacementLayers) -> void
 *REMOVED*virtual AiDotNet.NeuralNetworks.Layers.QwenDecoderLayer<T>.GetParameterRoles() -> System.Collections.Generic.Dictionary<string!, string!>!
 override AiDotNet.NeuralNetworks.Transformer<T>.DefineTrainingObjectives(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! target) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Training.TrainingObjective<T>!>?
+override AiDotNet.ComputerVision.Segmentation.Referring.LISA<T>.OnTrainingStepStarting(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! target) -> void
+override AiDotNet.ComputerVision.Segmentation.Referring.LISA<T>.SupportsFusedCompiledTraining.get -> bool
+override AiDotNet.ComputerVision.Segmentation.Referring.VideoLISA<T>.OnTrainingStepStarting(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! target) -> void
+override AiDotNet.ComputerVision.Segmentation.Referring.VideoLISA<T>.SupportsFusedCompiledTraining.get -> bool
+AiDotNet.VisionLanguage.Document.GOTOCR2<T>.GOTOCR2(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.VisionLanguage.Document.GOTOCR2Options? options = null, AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>? optimizer = null) -> void
+AiDotNet.VisionLanguage.Document.GOTOCR2<T>.GOTOCR2(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, string! modelPath, AiDotNet.VisionLanguage.Document.GOTOCR2Options? options = null) -> void
+override AiDotNet.VisionLanguage.InstructionTuned.LLaVANeXT<T>.RebindLayerAliases(System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! previousLayers, System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! replacementLayers) -> void
+override AiDotNet.VisionLanguage.VisualChatModelBase<T>.CopyGeneratedLayerAliasesTo(AiDotNet.NeuralNetworks.NeuralNetworkBase<T>! destination) -> void
+override AiDotNet.VisionLanguage.VisualChatModelBase<T>.GetExtraTrainableLayers() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.Layers.LayerBase<T>?>!
+override AiDotNet.VisionLanguage.VisualChatModelBase<T>.RebindLayerAliases(System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! previousLayers, System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! replacementLayers) -> void
+override AiDotNet.VisionLanguage.VisualChatModelBase<T>.RegisterGeneratedState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.VisionLanguage.VisualChatModelBase<T>.ThrowIfCannotTrain() -> void
+*REMOVED*AiDotNet.VisionLanguage.Document.GOTOCR2<T>.GOTOCR2(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.VisionLanguage.Document.GOTOCR2Options? options = null, AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>? optimizer = null, AiDotNet.Tokenization.Interfaces.ITokenizer? tokenizer = null) -> void
+*REMOVED*AiDotNet.VisionLanguage.Document.GOTOCR2<T>.GOTOCR2(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, string! modelPath, AiDotNet.VisionLanguage.Document.GOTOCR2Options? options = null, AiDotNet.Tokenization.Interfaces.ITokenizer? tokenizer = null) -> void
+*REMOVED*override AiDotNet.VisionLanguage.Document.GOTOCR2<T>.ThrowIfCannotTrain() -> void
+*REMOVED*override AiDotNet.VisionLanguage.InstructionTuned.LLaVANeXT<T>.ThrowIfCannotTrain() -> void
+*REMOVED*override AiDotNet.VisionLanguage.InstructionTuned.Qwen2VL<T>.ThrowIfCannotTrain() -> void

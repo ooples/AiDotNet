@@ -395,7 +395,7 @@ public abstract partial class VisualChatModelBase<T> : VisionLanguageModelBase<T
         var rows = ImagePrompts(input).Select(prompt =>
         {
             var logits = Decoder.Forward(prompt.Embed(Decoder, Engine), attentionMask: null, positionIds: null, cache: null, lastLogitsOnly: true,
-                    prompt.Positions().Axes).Logits
+                    axisPositions: prompt.Positions().Axes).Logits
                 ?? throw new InvalidOperationException("The decoder has no language-model head.");
             return Engine.Reshape(logits, new[] { 1, logits.Shape[2] });
         }).ToArray();
@@ -459,7 +459,7 @@ public abstract partial class VisualChatModelBase<T> : VisionLanguageModelBase<T
             var sequence = count == 1 ? prompt
                 : Engine.TensorConcatenate(new[] { prompt, Decoder.Embed(VisualPrompt<T>.Row(answer.Take(count - 1).ToArray())) }, 1);
             var logits = Decoder.Forward(sequence, attentionMask: null, positionIds: null, cache: null, lastLogitsOnly: false,
-                prompts[i].Positions(count - 1).Axes).Logits ?? throw new InvalidOperationException("The decoder has no language-model head.");
+                axisPositions: prompts[i].Positions(count - 1).Axes).Logits ?? throw new InvalidOperationException("The decoder has no language-model head.");
             var rows = Engine.Reshape(Engine.TensorNarrow(logits, 1, start - 1, count), new[] { count, vocabulary });
             // Each mean weighted by its share of the tokens gives the mean over all of them.
             var loss = Engine.TensorMultiplyScalar(TokenCrossEntropy(rows, answer.Take(count).ToArray()), NumOps.FromDouble((double)count / scored));

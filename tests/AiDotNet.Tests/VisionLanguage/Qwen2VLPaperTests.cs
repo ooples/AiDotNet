@@ -11,6 +11,7 @@ using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Generation;
 using AiDotNet.Optimizers;
 using AiDotNet.Tensors.LinearAlgebra;
+using AiDotNet.Tokenization.Algorithms;
 using AiDotNet.Tokenization.Interfaces;
 using AiDotNet.VisionLanguage.InstructionTuned;
 using Newtonsoft.Json.Linq;
@@ -20,41 +21,43 @@ using ChatMessage = AiDotNet.Agentic.Models.ChatMessage;
 namespace AiDotNet.Tests.VisionLanguage;
 
 /// <summary>
-/// LLaVA-NeXT against Hugging Face's network and image processor (tools/reference-data/llava_next_reference.py): tiles,
+/// Qwen2-VL against Hugging Face's network and image processor (tools/reference-data/qwen2_vl_reference.py): patches,
 /// visual tokens, scores, a training step, and the answer to a conversation with two images.
 /// </summary>
-public sealed class LLaVANeXTReferenceTests : IDisposable
+public sealed class Qwen2VLPaperTests : IDisposable
 {
-    private static readonly string[] Pieces = { "<unk>", "<s>", "</s>", "<image>", "\n" };
-    private readonly VisualChatReference _reference = new("llava_next_reference.json");
+    private static readonly string[] Pieces = 
+    {
+        "<unk>", "<|im_start|>", "<|im_end|>", "<|endoftext|>", "<|vision_start|>", "<|vision_end|>", "<|image_pad|>", "<|video_pad|>", "\n",
+    };
+    private readonly VisualChatReference _reference = new("qwen2_vl_reference.json");
 
     public void Dispose() => _reference.Dispose();
 
-    private static VisualChatReference.CharacterPieces Characters() => new(Pieces, "</s>");
+    private static VisualChatReference.CharacterPieces Characters() => new(Pieces, "<|im_end|>");
 
-    private static LLaVANeXTOptions Small(PretrainedSource? source = null, ITokenizer? tokenizer = null) => new()
+    private static Qwen2VLOptions Small(PretrainedSource? source = null, ITokenizer? tokenizer = null) => new()
     {
-        ImageSize = 28, PatchSize = 7, VisionDim = 8, VisionNumHeads = 2, VisionFfnDim = 16, NumVisionLayers = 3,
-        ProjectionDim = 12, DecoderDim = 12, DecoderNumHeads = 6, DecoderNumKeyValueHeads = 2, DecoderFfnDim = 20, NumDecoderLayers = 2,
-        RoPETheta = 500, VocabSize = 100, MaxSequenceLength = 1024, MaxGenerationLength = 8,
-        ImageGridPinpoints = new[] { new[] { 28, 56 }, new[] { 56, 28 }, new[] { 56, 56 }, new[] { 84, 28 }, new[] { 28, 84 } },
+        VisionDim = 16, VisionNumHeads = 2, VisionFfnDim = 32, NumVisionLayers = 2, PatchSize = 4, MinPixels = 256, MaxPixels = 1600,
+        DecoderDim = 24, DecoderNumHeads = 2, DecoderNumKeyValueHeads = 1, DecoderFfnDim = 20, NumDecoderLayers = 2,
+        RoPETheta = 500, RotarySections = new[] { 2, 2, 2 }, VocabSize = 104, MaxSequenceLength = 1024, MaxGenerationLength = 8,
         Pretrained = source, Tokenizer = tokenizer,
     };
 
     private static StochasticGradientDescentOptimizer<double, Tensor<double>, Tensor<double>> Sgd() => new(null,
         new StochasticGradientDescentOptimizerOptions<double, Tensor<double>, Tensor<double>> { InitialLearningRate = 0.1, MaxIterations = 1, BatchSize = 2 });
 
-    private static LLaVANeXT<double> Create(LLaVANeXTOptions options) => new(
+    private static Qwen2VL<double> Create(Qwen2VLOptions options) => new(
         new NeuralNetworkArchitecture<double>(InputType.ThreeDimensional, NeuralNetworkTaskType.TextGeneration,
-            inputHeight: 28, inputWidth: 28, inputDepth: 3, outputSize: 100), options, Sgd());
+            inputHeight: 30, inputWidth: 41, inputDepth: 3, outputSize: 104), options, Sgd());
 
-    private Tensor<double> Batch() => new(_reference.Image(0).ToArray().Concat(_reference.Image(1).ToArray()).ToArray(), new[] { 2, 3, 30, 44 });
+    private Tensor<double> Batch() => new(_reference.Image(0).ToArray().Concat(_reference.Image(1).ToArray()).ToArray(), new[] { 2, 3, 30, 41 });
 
     private Tensor<double> Answers() => new(
         VisualChatReference.Get<JArray>(_reference.Fixture, "answers").SelectMany(row => row).Select(v => (double)v).ToArray(), new[] { 2, 4 });
 
     [Fact(Timeout = 600000)]
-    public async Task TilesAndVisualTokens_MatchHuggingFace()
+    public async Task PatchesAndVisualTokens_MatchHuggingFace()
     {
         await Task.Yield();
         using var model = Create(Small(_reference.Checkpoint()));
@@ -62,10 +65,16 @@ public sealed class LLaVANeXTReferenceTests : IDisposable
         for (int i = 0; i < VisualChatReference.Get<JArray>(_reference.Fixture, "images").Count; i++)
         {
             var image = _reference.Image(i);
-            var (height, width) = model.Network.Resolution(image.Shape[1], image.Shape[2]);
-            var expected = VisualChatReference.Values(_reference.Case(i), "tiles")
-                .Select((v, at) => (v / 255 - options.ImageMean[at / 784 % 3]) / options.ImageStd[at / 784 % 3]).ToArray();
-            VisualChatReference.Same(expected, model.Network.Tiles(image, height, width), $"tiles of image {i}");
+            var (patches, rows, columns) = model.Network.Patches(image);
+            Assert.Equal(new[] { 1.0, rows, columns }, VisualChatReference.Values(_reference.Case(i), "grid"));
+            // The fixture has one of a patch's two equal frames: [patches, 3, 16].
+            var bytes = VisualChatReference.Values(_reference.Case(i), "patches");
+            var expected = Enumerable.Range(0, rows * columns * 96).Select(at =>
+            {
+                int channel = at / 32 % 3;
+                return (bytes[at / 96 * 48 + channel * 16 + at % 16] / 255 - options.ImageMean[channel]) / options.ImageStd[channel];
+            }).ToArray();
+            VisualChatReference.Same(expected, patches, $"patches of image {i}");
             VisualChatReference.Same(VisualChatReference.Values(_reference.Case(i), "features"), model.EncodeImage(image), $"visual tokens of image {i}");
         }
     }
@@ -113,7 +122,7 @@ public sealed class LLaVANeXTReferenceTests : IDisposable
         Assert.Contains((string?)_reference.Fixture["prompt"], tokenizer.Texts);
 
         // Text that spells the placeholder would shift the images.
-        Assert.Throws<ArgumentException>(() => model.Answer(new[] { _reference.Image(0) }, "What does <image> mean?"));
+        Assert.Throws<ArgumentException>(() => model.Answer(new[] { _reference.Image(0) }, "What does <|image_pad|> mean?"));
     }
 
     [Fact(Timeout = 600000)]
@@ -130,12 +139,39 @@ public sealed class LLaVANeXTReferenceTests : IDisposable
     }
 
     [Fact(Timeout = 600000)]
+    public async Task SavedModel_BringsItsTokenizer()
+    {
+        await Task.Yield();
+        var pieces = Characters().Vocabulary;
+        var own = new BpeTokenizer(pieces, new(), Characters().SpecialTokens, "(?s).", specialTokenStrings: Pieces);
+        using var model = Create(Small(_reference.Checkpoint(), own));
+        string expected = model.Answer(new[] { _reference.Image(0) }, "What is this?");
+        Assert.NotEmpty(expected);
+        // Neither the options nor the published files are needed to answer.
+        using var loaded = Create(Small());
+        loaded.Deserialize(model.Serialize());
+        Assert.Equal(expected, loaded.Answer(new[] { _reference.Image(0) }, "What is this?"));
+        using var again = Create(Small());
+        again.Deserialize(loaded.Serialize());
+        Assert.Equal(expected, again.Answer(new[] { _reference.Image(0) }, "What is this?"));
+
+        // A tokenizer of the user's own type is not in the file: loading names the option that supplies it.
+        using var custom = Create(Small(_reference.Checkpoint(), Characters()));
+        var bytes = custom.Serialize();
+        using var without = Create(Small());
+        Assert.Contains("Tokenizer in its options", Assert.Throws<InvalidOperationException>(() => without.Deserialize(bytes)).Message);
+        using var with = Create(Small(tokenizer: Characters()));
+        with.Deserialize(bytes);
+        Assert.Equal(custom.Answer(new[] { _reference.Image(0) }, "What is this?"), with.Answer(new[] { _reference.Image(0) }, "What is this?"));
+    }
+
+    [Fact(Timeout = 600000)]
     public async Task FileOfAnEarlierRelease_IsRefusedWithTheReason()
     {
         await Task.Yield();
         using var model = Create(Small(tokenizer: Characters()));
         var before = model.GetParameters().ToArray();
-        var error = Assert.Throws<NotSupportedException>(() => model.Deserialize(VisualChatReference.SavedByRelease0236("llava_next")));
+        var error = Assert.Throws<NotSupportedException>(() => model.Deserialize(VisualChatReference.SavedByRelease0236("qwen2_vl")));
         Assert.Contains("0.236.1", error.Message);
         Assert.Equal(before, model.GetParameters().ToArray());
     }
@@ -169,37 +205,56 @@ public sealed class LLaVANeXTReferenceTests : IDisposable
         using var model = Create(Small(_reference.Checkpoint()));
         // The names of the current Hugging Face classes.
         using var current = Create(Small(_reference.Checkpoint(rename: name =>
-            name == "language_model.lm_head.weight" ? "lm_head.weight"
-            : name.StartsWith("language_model.model.", StringComparison.Ordinal) ? "model.language_model." + name.Substring(21)
+            name == "lm_head.weight" ? name
+            : name.StartsWith("model.", StringComparison.Ordinal) ? "model.language_model." + name.Substring(6)
             : "model." + name)));
         Assert.Equal(model.GetParameters().ToArray(), current.GetParameters().ToArray());
 
         Assert.Contains("rope_theta", Assert.Throws<ArgumentException>(
-            () => Create(Small(_reference.Checkpoint(config: c => VisualChatReference.Get<JObject>(c, "text_config")["rope_theta"] = 1e4)))).Message);
-        Assert.Contains("qwen2", Assert.Throws<NotSupportedException>(
-            () => Create(Small(_reference.Checkpoint(config: c => VisualChatReference.Get<JObject>(c, "text_config")["model_type"] = "qwen2")))).Message);
-        Assert.Throws<InvalidDataException>(() => Create(Small(_reference.Checkpoint(rename: name => name == "image_newline" ? null : name))));
+            () => Create(Small(_reference.Checkpoint(config: c => c["rope_theta"] = 1e4)))).Message);
+        Assert.Contains("rotary sections", Assert.Throws<ArgumentException>(
+            () => Create(Small(_reference.Checkpoint(config: c => c["rope_scaling"] = JObject.Parse("{\"mrope_section\": [1, 2, 3]}"))))).Message);
+        Assert.Contains("tie_word_embeddings", Assert.Throws<ArgumentException>(
+            () => Create(Small(_reference.Checkpoint(config: c => c["tie_word_embeddings"] = true)))).Message);
+        Assert.Contains("qwen2_5_vl", Assert.Throws<NotSupportedException>(
+            () => Create(Small(_reference.Checkpoint(config: c => c["model_type"] = "qwen2_5_vl")))).Message);
+        Assert.Throws<InvalidDataException>(() => Create(Small(_reference.Checkpoint(rename: name => name == "visual.merger.ln_q.bias" ? null : name))));
     }
 
     [Fact]
     public void Options_AreUsedOrRefused()
     {
-        // 16 patches a tile: with the overview, only the two-tile resolutions fit in 48.
         var few = Small(_reference.Checkpoint());
-        few.MaxVisualTokens = 48;
+        few.MaxVisualTokens = 8;
         using var model = Create(few);
-        Assert.Equal((28, 56), model.Network.Resolution(56, 56));
+        Assert.Equal((16, 32), model.Network.Resolution(20, 40));
+        Assert.Throws<ArgumentException>(() => model.Network.Resolution(1, 201));
+        Assert.Throws<FileNotFoundException>(() => model.Answer(new[] { _reference.Image(0) }, "What is this?"));
 
-        void Refused(Action<LLaVANeXTOptions> change)
+        // The 2B model's layout: the token table scores the tokens, and there is no output layer to load.
+        var tied = Small(_reference.Checkpoint(rename: name => name == "lm_head.weight" ? null : name, config: c => c["tie_word_embeddings"] = true), Characters());
+        tied.TieWordEmbeddings = true;
+        using var small = Create(tied);
+        Assert.Equal(new[] { 1, 104 }, small.Predict(_reference.Image(0)).Shape.ToArray());
+        // A checkpoint that disagrees with the option is refused, and never loads with an untrained output layer.
+        var untied = Small(_reference.Checkpoint(rename: name => name == "lm_head.weight" ? null : name, config: c => c["tie_word_embeddings"] = true));
+        Assert.Contains(nameof(Qwen2VLOptions.TieWordEmbeddings), Assert.Throws<ArgumentException>(() => Create(untied)).Message);
+        tied.Pretrained = _reference.Checkpoint(config: c => c["tie_word_embeddings"] = false);
+        Assert.Contains(nameof(Qwen2VLOptions.TieWordEmbeddings), Assert.Throws<ArgumentException>(() => Create(tied)).Message);
+        Assert.Throws<InvalidDataException>(() => Create(Small(_reference.Checkpoint(
+            rename: name => name == "lm_head.weight" ? null : name, config: c => c.Remove("tie_word_embeddings")))));
+
+        void Refused(Action<Qwen2VLOptions> change)
         {
             var options = Small();
             change(options);
             Assert.ThrowsAny<ArgumentException>(() => Create(options));
         }
         Refused(o => o.NumHeads = 4);
-        Refused(o => o.PatchSize = 5);
-        Refused(o => o.ImageGridPinpoints = new[] { new[] { 30, 56 } });
+        Refused(o => o.ImageSize = 448);
+        Refused(o => o.MaxPixels = 100);
+        Refused(o => o.VisionNumHeads = 3);
+        Refused(o => o.RotarySections = new[] { 2, 2, 3 });
         Refused(o => o.DropoutRate = 1);
-        Assert.Throws<FileNotFoundException>(() => model.Answer(new[] { _reference.Image(0) }, "What is this?"));
     }
 }

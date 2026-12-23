@@ -81,7 +81,9 @@ public partial class GOTOCR2<T> : VisualChatModelBase<T>, IVisualEncoder<T>
     /// <param name="architecture">The architecture.</param>
     /// <param name="modelPath">The path of the ONNX file.</param>
     /// <param name="options">The options; null for the defaults.</param>
+#pragma warning disable RS0026 // The required model path tells the two constructors apart.
     public GOTOCR2(NeuralNetworkArchitecture<T> architecture, string modelPath, GOTOCR2Options? options = null)
+#pragma warning restore RS0026
         : base(architecture)
     {
         if (string.IsNullOrWhiteSpace(modelPath)) throw new ArgumentException("Model path cannot be null or empty.", nameof(modelPath));
@@ -99,8 +101,10 @@ public partial class GOTOCR2<T> : VisualChatModelBase<T>, IVisualEncoder<T>
     /// <param name="architecture">The architecture.</param>
     /// <param name="options">The options; null for the published model's sizes.</param>
     /// <param name="optimizer">The optimizer; null for the paper's AdamW with a cosine schedule.</param>
+#pragma warning disable RS0026 // The required model path tells the two constructors apart.
     public GOTOCR2(NeuralNetworkArchitecture<T> architecture, GOTOCR2Options? options = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null)
+#pragma warning restore RS0026
         : base(architecture)
     {
         _options = options ?? new GOTOCR2Options();
