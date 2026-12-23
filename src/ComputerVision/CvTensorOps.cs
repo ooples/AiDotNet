@@ -195,8 +195,192 @@ internal static class CvTensorOps<T>
             return result;
         }
 
-        var (x0, x1, wx0, wx1) = BilinearTaps(srcW, targetW);
-        var (y0, y1, wy0, wy1) = BilinearTaps(srcH, targetH);
+        return Interpolate(x, BilinearTaps(srcW, targetW), BilinearTaps(srcH, targetH));
+    }
+
+    /// <summary>
+    /// Bilinear resize of an NCHW tensor with half-pixel centres, <c>src = (dst + 0.5) * in / out - 0.5</c>, clamped to
+    /// the image and without antialiasing: OpenCV's <c>INTER_LINEAR</c> and PyTorch's
+    /// <c>interpolate(mode="bilinear", align_corners=False)</c>.
+    /// </summary>
+    public static Tensor<T> ResizeBilinearHalfPixel(Tensor<T> x, int targetH, int targetW)
+        => x.Shape[2] == targetH && x.Shape[3] == targetW
+            ? x
+            : Interpolate(x, HalfPixelTaps(x.Shape[3], targetW), HalfPixelTaps(x.Shape[2], targetH));
+
+    /// <summary>
+    /// Resizes images as OpenCV's <c>cv2.resize(INTER_LINEAR)</c> resizes the 8-bit images detectors are published with:
+    /// in 11-bit fixed point, so every result is a whole pixel value. An image that holds anything else than whole values
+    /// from 0 to 255 has no 8-bit form and is interpolated exactly by <see cref="ResizeBilinearHalfPixel"/>.
+    /// </summary>
+    public static Tensor<T> ResizePixels(Tensor<T> image, int targetH, int targetW)
+    {
+        int srcH = image.Shape[2], srcW = image.Shape[3];
+        if (srcH == targetH && srcW == targetW) return image;
+
+        var values = image.Contiguous().Cast<double>().ToArray();
+        var pixels = new int[values.Length];
+        for (int i = 0; i < values.Length; i++)
+        {
+            double value = values[i];
+            if (!(value >= 0 && value <= 255) || value != Math.Floor(value)) return ResizeBilinearHalfPixel(image, targetH, targetW);
+            pixels[i] = (int)value;
+        }
+
+        int planes = image.Shape[0] * image.Shape[1];
+        var result = new double[planes * targetH * targetW];
+        // OpenCV averages whole 2x2 blocks when both sides halve exactly.
+        bool halves = srcH == 2 * targetH && srcW == 2 * targetW;
+        var (left, right, leftWeight, rightWeight) = FixedPointTaps(srcW, targetW, zeroAtEdges: true);
+        var (upper, lower, upperWeight, lowerWeight) = FixedPointTaps(srcH, targetH, zeroAtEdges: false);
+        System.Threading.Tasks.Parallel.For(0, planes, plane =>
+        {
+            int source = plane * srcH * srcW, destination = plane * targetH * targetW;
+            for (int y = 0; y < targetH; y++)
+            {
+                int row0 = source + ((halves ? 2 * y : upper[y]) * srcW), row1 = source + ((halves ? (2 * y) + 1 : lower[y]) * srcW);
+                for (int x = 0; x < targetW; x++)
+                {
+                    int value;
+                    if (halves)
+                    {
+                        int column = 2 * x;
+                        value = (pixels[row0 + column] + pixels[row0 + column + 1] + pixels[row1 + column] + pixels[row1 + column + 1] + 2) >> 2;
+                    }
+                    else
+                    {
+                        int top = (pixels[row0 + left[x]] * leftWeight[x]) + (pixels[row0 + right[x]] * rightWeight[x]);
+                        int bottom = (pixels[row1 + left[x]] * leftWeight[x]) + (pixels[row1 + right[x]] * rightWeight[x]);
+                        value = (((upperWeight[y] * (top >> 4)) >> 16) + ((lowerWeight[y] * (bottom >> 4)) >> 16) + 2) >> 2;
+                    }
+                    result[destination + (y * targetW) + x] = value;
+                }
+            }
+        });
+        return new Tensor<double>(result, new[] { image.Shape[0], image.Shape[1], targetH, targetW }).Cast<T>();
+    }
+
+    /// <summary>Subtracts each channel's mean from an NCHW image and divides by its standard deviation.</summary>
+    public static Tensor<T> NormalizeChannels(Tensor<T> image, double[] mean, double[] std)
+    {
+        Tensor<T> PerChannel(double[] values)
+            => Engine.TensorBroadcastTo(new Tensor<double>(values, new[] { 1, values.Length, 1, 1 }).Cast<T>(), image.Shape.ToArray());
+        return Engine.TensorDivide(Engine.TensorSubtract(image, PerChannel(mean)), PerChannel(std));
+    }
+
+    /// <summary>
+    /// Resizes images as Pillow's <c>resize(BILINEAR)</c> resizes 8-bit ones: across the rows and then down the columns, in 22-bit
+    /// fixed point, averaging over the source pixels when it shrinks. An image that holds anything else than whole values from 0
+    /// to 255 has no 8-bit form and is resized with the same weights in <typeparamref name="T"/>.
+    /// </summary>
+    public static Tensor<T> ResizePillow(Tensor<T> image, int targetH, int targetW)
+    {
+        int srcH = image.Shape[2], srcW = image.Shape[3];
+        if (srcH == targetH && srcW == targetW) return image;
+        var values = image.Contiguous().Cast<double>().ToArray();
+        var pixels = new int[values.Length];
+        for (int i = 0; i < values.Length; i++)
+        {
+            double value = values[i];
+            if (!(value >= 0 && value <= 255) || value != Math.Floor(value))
+                return Segmentation.SpatialResampling.ResizeAntialias(Engine, image, targetH, targetW);
+            pixels[i] = (int)value;
+        }
+
+        int planes = image.Shape[0] * image.Shape[1];
+        var columns = PillowTaps(srcW, targetW);
+        var rows = PillowTaps(srcH, targetH);
+        var result = new double[planes * targetH * targetW];
+        System.Threading.Tasks.Parallel.For(0, planes, plane =>
+        {
+            var wide = new int[srcH * targetW];
+            for (int y = 0; y < srcH; y++)
+                for (int x = 0; x < targetW; x++)
+                    wide[(y * targetW) + x] = PillowSum(pixels, (plane * srcH * srcW) + (y * srcW), 1, columns[x]);
+            for (int y = 0; y < targetH; y++)
+                for (int x = 0; x < targetW; x++)
+                    result[(((plane * targetH) + y) * targetW) + x] = PillowSum(wide, x, targetW, rows[y]);
+        });
+        return new Tensor<double>(result, new[] { image.Shape[0], image.Shape[1], targetH, targetW }).Cast<T>();
+    }
+
+    private const int PillowBits = 22;
+
+    private static int PillowSum(int[] source, int start, int step, (int First, int[] Weights) taps)
+    {
+        long sum = 1L << (PillowBits - 1);
+        for (int k = 0; k < taps.Weights.Length; k++) sum += (long)source[start + ((taps.First + k) * step)] * taps.Weights[k];
+        return (int)Math.Min(Math.Max(sum >> PillowBits, 0), 255);
+    }
+
+    private static (int First, int[] Weights)[] PillowTaps(int src, int dst)
+    {
+        // An axis that keeps its size is copied: its one weight is exactly 1.
+        var weights = Segmentation.SpatialResampling.BilinearAntialias(src, dst);
+        return Enumerable.Range(0, dst).Select(o =>
+        {
+            int first = 0, last = src - 1;
+            while (first < last && weights[o, first] == 0) first++;
+            while (last > first && weights[o, last] == 0) last--;
+            return (first, Enumerable.Range(first, last - first + 1).Select(i => (int)(0.5 + (weights[o, i] * (1 << PillowBits)))).ToArray());
+        }).ToArray();
+    }
+
+    /// <summary>
+    /// OpenCV's bilinear source pixels and their weights in 1/2048, computed in single precision as it does. Across a row
+    /// it moves all the weight to the edge pixel; down a column it repeats the edge row instead.
+    /// </summary>
+    private static (int[] Lo, int[] Hi, int[] WeightLo, int[] WeightHi) FixedPointTaps(int src, int dst, bool zeroAtEdges)
+    {
+        const float One = 2048f;
+        var lo = new int[dst];
+        var hi = new int[dst];
+        var weightLo = new int[dst];
+        var weightHi = new int[dst];
+        double scale = 1.0 / ((double)dst / src);
+        for (int i = 0; i < dst; i++)
+        {
+            float position = (float)(((i + 0.5) * scale) - 0.5);
+            int first = (int)Math.Floor(position);
+            float fraction = (float)(position - first);
+            if (zeroAtEdges && (first < 0 || first >= src - 1)) fraction = 0f;
+            lo[i] = Math.Min(Math.Max(first, 0), src - 1);
+            hi[i] = Math.Min(Math.Max(first + 1, 0), src - 1);
+            weightLo[i] = (int)Math.Round((float)((float)(1f - fraction) * One));
+            weightHi[i] = (int)Math.Round((float)(fraction * One));
+        }
+        return (lo, hi, weightLo, weightHi);
+    }
+
+    /// <summary>Surrounds an NCHW tensor with a constant border.</summary>
+    public static Tensor<T> PadConstant(Tensor<T> x, int top, int bottom, int left, int right, double value)
+    {
+        int n = x.Shape[0], c = x.Shape[1];
+        if (left > 0 || right > 0)
+        {
+            var parts = new List<Tensor<T>>(3);
+            if (left > 0) parts.Add(Fill(new[] { n, c, x.Shape[2], left }, value));
+            parts.Add(x);
+            if (right > 0) parts.Add(Fill(new[] { n, c, x.Shape[2], right }, value));
+            x = Engine.TensorConcatenate(parts.ToArray(), axis: 3);
+        }
+        if (top > 0 || bottom > 0)
+        {
+            var parts = new List<Tensor<T>>(3);
+            if (top > 0) parts.Add(Fill(new[] { n, c, top, x.Shape[3] }, value));
+            parts.Add(x);
+            if (bottom > 0) parts.Add(Fill(new[] { n, c, bottom, x.Shape[3] }, value));
+            x = Engine.TensorConcatenate(parts.ToArray(), axis: 2);
+        }
+        return x;
+    }
+
+    private static Tensor<T> Interpolate(Tensor<T> x,
+        (int[] Lo, int[] Hi, Tensor<T> WeightLo, Tensor<T> WeightHi) alongWidth,
+        (int[] Lo, int[] Hi, Tensor<T> WeightLo, Tensor<T> WeightHi) alongHeight)
+    {
+        var (x0, x1, wx0, wx1) = alongWidth;
+        var (y0, y1, wy0, wy1) = alongHeight;
 
         // Along width: [N, C, srcH, targetW].
         var left = Select(x, x0, 3);
@@ -528,6 +712,14 @@ internal static class CvTensorOps<T>
     public static Tensor<T> ConcatChannels(Tensor<T> first, Tensor<T> second)
         => Engine.TensorConcatenate(new[] { first, second }, 1);
 
+    /// <summary>Fills a parameter tensor with draws from U(-<paramref name="bound"/>, <paramref name="bound"/>), in storage order.</summary>
+    internal static void FillUniform(Tensor<T> tensor, Random random, double bound)
+    {
+        var values = new double[tensor.Length];
+        for (int i = 0; i < values.Length; i++) values[i] = ((random.NextDouble() * 2) - 1) * bound;
+        AiDotNet.Helpers.ConversionsHelper.FromDoubles<T>(values, tensor.AsWritableSpan());
+    }
+
     /// <summary>
     /// Flattens the spatial axes of an NCHW tensor into a token sequence <c>[N, H*W, C]</c>, in
     /// row-major spatial order.
@@ -567,10 +759,11 @@ internal static class CvTensorOps<T>
     /// <param name="causal">When true, query <c>i</c> attends only to keys <c>j &lt;= i</c>.</param>
     /// <param name="scoreBias">Optional additive bias on the scaled scores, broadcastable to
     /// <c>[N, H, Lq, Lk]</c> - for example <see cref="RelativePositionBias"/>.</param>
+    /// <param name="weightTransform">Applied to the attention weights after the softmax, such as dropout.</param>
     /// <returns>The attended values <c>[N, Lq, D]</c>.</returns>
     public static Tensor<T> MultiHeadAttention(
         Tensor<T> query, Tensor<T> key, Tensor<T> value, int numHeads, double scale, bool causal = false,
-        Tensor<T>? scoreBias = null)
+        Tensor<T>? scoreBias = null, Func<Tensor<T>, Tensor<T>>? weightTransform = null)
     {
         int n = query.Shape[0], lq = query.Shape[1], d = query.Shape[2], lk = key.Shape[1];
         int headDim = d / numHeads;
@@ -593,6 +786,7 @@ internal static class CvTensorOps<T>
         }
 
         var weights = Engine.Softmax(scores, -1);
+        if (weightTransform is not null) weights = weightTransform(weights);
         var attended = Engine.TensorMatMul(weights, v); // [N, H, Lq, hd]
         return Engine.Reshape(Engine.TensorPermute(attended, new[] { 0, 2, 1, 3 }), new[] { n, lq, d });
     }
@@ -1121,9 +1315,11 @@ internal static class CvTensorOps<T>
     /// <param name="spatialScale">Image-to-feature-map scale.</param>
     /// <param name="outputSize">Pooled grid side.</param>
     /// <param name="samplingRatio">Samples per bin side; 0 or less picks <c>ceil(roi size / outputSize)</c> per RoI.</param>
+    /// <param name="aligned">Whether the samples move by half a cell onto the cells' centres (<c>aligned=True</c>).</param>
     /// <returns>Pooled features <c>[R, C, outputSize, outputSize]</c>.</returns>
     public static Tensor<T> RoIAlign(
-        Tensor<T> features, double[] boxes, int[] batchIndices, double spatialScale, int outputSize, int samplingRatio)
+        Tensor<T> features, double[] boxes, int[] batchIndices, double spatialScale, int outputSize, int samplingRatio,
+        bool aligned = false)
     {
         int rois = batchIndices.Length;
         if (rois == 0)
@@ -1132,7 +1328,7 @@ internal static class CvTensorOps<T>
         }
 
         return Engine.RoIAlign(features, RoIRows(boxes, batchIndices), outputSize, outputSize, (float)spatialScale,
-            samplingRatio, aligned: false);
+            samplingRatio, aligned);
     }
 
     /// <summary>
@@ -1339,9 +1535,11 @@ internal static class CvTensorOps<T>
     /// <param name="spatialScale">Image-to-feature-map scale.</param>
     /// <param name="outputSize">Pooled grid side.</param>
     /// <param name="samplingRatio">Samples per bin side; 0 or less picks <c>ceil(roi size / outputSize)</c> per RoI.</param>
+    /// <param name="aligned">Whether the samples move by half a cell onto the cells' centres (<c>aligned=True</c>).</param>
     /// <returns>Pooled features <c>[R, C, outputSize, outputSize]</c>.</returns>
     public static Tensor<T> RoIAlign(
-        Tensor<T> features, Tensor<T> boxes, int[] batchIndices, double spatialScale, int outputSize, int samplingRatio)
+        Tensor<T> features, Tensor<T> boxes, int[] batchIndices, double spatialScale, int outputSize, int samplingRatio,
+        bool aligned = false)
     {
         int rois = batchIndices.Length;
         if (rois == 0)
@@ -1360,7 +1558,7 @@ internal static class CvTensorOps<T>
 
         var indexColumn = Engine.Reshape(IndicesAsValues(batchIndices, maxIndex + 1), new[] { rois, 1 });
         var boxTensor = Engine.Concat(new[] { indexColumn, boxRows }, 1);
-        return Engine.RoIAlign(features, boxTensor, outputSize, outputSize, (float)spatialScale, samplingRatio, aligned: false);
+        return Engine.RoIAlign(features, boxTensor, outputSize, outputSize, (float)spatialScale, samplingRatio, aligned);
     }
 
     /// <summary>
@@ -1399,6 +1597,33 @@ internal static class CvTensorOps<T>
         }
 
         var wHi = Engine.TensorDivideScalar(IndicesAsValues(remainder, dst), NumOps.FromDouble(dst));
+        var wLo = Engine.ScalarMinusTensor(NumOps.One, wHi);
+        return (lo, hi, wLo, wHi);
+    }
+
+    private static (int[] Lo, int[] Hi, Tensor<T> WeightLo, Tensor<T> WeightHi) HalfPixelTaps(int src, int dst)
+    {
+        // (i + 0.5) * src / dst - 0.5 = ((2i + 1) * src - dst) / (2 * dst), split exactly in integers as above.
+        var lo = new int[dst];
+        var hi = new int[dst];
+        var remainder = new int[dst];
+        long denominator = 2L * dst;
+        for (int i = 0; i < dst; i++)
+        {
+            long numerator = ((2L * i + 1) * src) - dst;
+            if (numerator <= 0) continue; // before the first centre: the first pixel
+            long i0 = numerator / denominator;
+            if (i0 >= src - 1)
+            {
+                lo[i] = hi[i] = src - 1; // past the last centre: the last pixel
+                continue;
+            }
+            lo[i] = (int)i0;
+            hi[i] = (int)i0 + 1;
+            remainder[i] = (int)(numerator - (i0 * denominator));
+        }
+
+        var wHi = Engine.TensorDivideScalar(IndicesAsValues(remainder, 2 * dst), NumOps.FromDouble(denominator));
         var wLo = Engine.ScalarMinusTensor(NumOps.One, wHi);
         return (lo, hi, wLo, wHi);
     }

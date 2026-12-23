@@ -314,6 +314,16 @@ public sealed partial class PointTransformerV3Encoder<T> : LayerBase<T>, IShapeC
     }
 
     /// <summary>
+    /// The encoder of a network whose steps can be staged: it comes first and only dense layers follow. The staged rows
+    /// include padded points, which a dense layer scores one by one; a layer that reads several points at once (batch
+    /// normalization, attention) would take the padding into the real points' output.
+    /// </summary>
+    internal static PointTransformerV3Encoder<T>? StageableIn(IReadOnlyList<ILayer<T>> layers)
+        => layers.Count > 0 && layers[0] is PointTransformerV3Encoder<T> encoder && layers.Skip(1).All(layer => layer is DenseLayer<T>)
+            ? encoder
+            : null;
+
+    /// <summary>
     /// <see cref="StageTrainingStep"/> without a target, for an objective that is given the real points only: the point count
     /// is always padded, whatever that objective reads.
     /// </summary>

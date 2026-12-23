@@ -29187,7 +29187,6 @@ AiDotNet.NeuralNetworks.Layers.LearnedConstantInputLayer<T>.Width.get -> int
 AiDotNet.NeuralNetworks.Layers.LearnedConstantInputLayer<T>.OutputAxesFor(int inputRank) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.OutputAxisContract>?
 override AiDotNet.ProgramSynthesis.Engines.CodeModelBase<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 override AiDotNet.Diffusion.TextToImage.StableCascadeModel<T>.DecodeFromLatent(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! latent) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
-
 override AiDotNet.Audio.Features.ConstantQTransform<T>.RegisterGeneratedState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 override AiDotNet.Audio.Speaker.SpeakerEmbeddingExtractor<T>.RebindLayerAliases(System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! previousLayers, System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! replacementLayers) -> void
 override AiDotNet.NeuralNetworks.Layers.LearnedConstantInputLayer<T>.ZeroGrad() -> void
@@ -30263,3 +30262,126 @@ AiDotNet.Models.Options.TimeSeriesFoundationModelOptions.TimeSeriesFoundationMod
 AiDotNet.Models.Options.TimeSeriesFoundationModelOptions.TimeSeriesFoundationModelOptions(AiDotNet.Models.Options.TimeSeriesFoundationModelOptions! other) -> void
 override AiDotNet.Models.Options.TESTOptions<T>.Validate() -> void
 virtual AiDotNet.Models.Options.TimeSeriesFoundationModelOptions.Validate() -> void
+*REMOVED*AiDotNet.Models.Options.ObjectDetectionOptions<T>.Backbone.get -> AiDotNet.Models.Options.BackboneType
+*REMOVED*AiDotNet.Models.Options.ObjectDetectionOptions<T>.ConfidenceThreshold.get -> double
+*REMOVED*AiDotNet.Models.Options.ObjectDetectionOptions<T>.InputSize.get -> int[]!
+*REMOVED*AiDotNet.Models.Options.ObjectDetectionOptions<T>.MaxDetections.get -> int
+*REMOVED*AiDotNet.Models.Options.ObjectDetectionOptions<T>.Neck.get -> AiDotNet.Models.Options.NeckType
+*REMOVED*AiDotNet.Models.Options.ObjectDetectionOptions<T>.Neck.set -> void
+*REMOVED*AiDotNet.Models.Options.ObjectDetectionOptions<T>.NmsThreshold.get -> double
+*REMOVED*AiDotNet.Models.Options.ObjectDetectionOptions<T>.UsePretrained.get -> bool
+*REMOVED*AiDotNet.Models.Options.ObjectDetectionOptions<T>.UsePretrained.set -> void
+AiDotNet.Models.Options.ObjectDetectionOptions<T>.Backbone.get -> AiDotNet.Models.Options.BackboneType?
+AiDotNet.Models.Options.ObjectDetectionOptions<T>.ConfidenceThreshold.get -> double?
+AiDotNet.Models.Options.ObjectDetectionOptions<T>.NmsThreshold.get -> double?
+AiDotNet.Models.Options.ObjectDetectionOptions<T>.MaxDetections.get -> int?
+AiDotNet.Models.Options.ObjectDetectionOptions<T>.InputSize.get -> int[]?
+AiDotNet.Models.Options.ObjectDetectionOptions<T>.ResizeMode.get -> AiDotNet.Models.Options.ImageResizeMode?
+AiDotNet.Models.Options.ObjectDetectionOptions<T>.ResizeMode.set -> void
+AiDotNet.Models.Options.ObjectDetectionOptions<T>.PaddingValue.get -> double
+AiDotNet.Models.Options.ObjectDetectionOptions<T>.PaddingValue.set -> void
+AiDotNet.Models.Options.ObjectDetectionOptions<T>.ImageMean.get -> double[]?
+AiDotNet.Models.Options.ObjectDetectionOptions<T>.ImageMean.set -> void
+AiDotNet.Models.Options.ObjectDetectionOptions<T>.ImageStd.get -> double[]?
+AiDotNet.Models.Options.ObjectDetectionOptions<T>.ImageStd.set -> void
+AiDotNet.Models.Options.ImageResizeMode
+AiDotNet.Models.Options.ImageResizeMode.Stretch = 0 -> AiDotNet.Models.Options.ImageResizeMode
+AiDotNet.Models.Options.ImageResizeMode.Letterbox = 1 -> AiDotNet.Models.Options.ImageResizeMode
+AiDotNet.Models.Options.ImageResizeMode.LetterboxMinimumRectangle = 2 -> AiDotNet.Models.Options.ImageResizeMode
+AiDotNet.Models.Options.ImageResizeMode.ShortestEdge = 3 -> AiDotNet.Models.Options.ImageResizeMode
+AiDotNet.Models.Options.ModelSize.Balanced = 5 -> AiDotNet.Models.Options.ModelSize
+*REMOVED*AiDotNet.Models.Options.NeckType
+*REMOVED*AiDotNet.Models.Options.NeckType.BiFPN = 2 -> AiDotNet.Models.Options.NeckType
+*REMOVED*AiDotNet.Models.Options.NeckType.FPN = 0 -> AiDotNet.Models.Options.NeckType
+*REMOVED*AiDotNet.Models.Options.NeckType.PANet = 1 -> AiDotNet.Models.Options.NeckType
+*REMOVED*AiDotNet.ComputerVision.Detection.ObjectDetection.RCNN.FasterRCNN<T>.FasterRCNN(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.Models.Options.ModelSize size = AiDotNet.Models.Options.ModelSize.Small, int numClasses = 80) -> void
+AiDotNet.ComputerVision.Detection.ObjectDetection.RCNN.FasterRCNN<T>.FasterRCNN(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.Models.Options.ModelSize size = AiDotNet.Models.Options.ModelSize.Medium, int numClasses = 80) -> void
+AiDotNet.Models.Options.DetrOptions
+AiDotNet.Models.Options.DetrOptions.DetrOptions() -> void
+AiDotNet.Models.Options.DetrOptions.Validate() -> void
+AiDotNet.Models.Options.DetrOptions.AttentionHeads.get -> int?
+AiDotNet.Models.Options.DetrOptions.AttentionHeads.set -> void
+AiDotNet.Models.Options.DetrOptions.AuxiliaryLosses.get -> bool?
+AiDotNet.Models.Options.DetrOptions.AuxiliaryLosses.set -> void
+AiDotNet.Models.Options.DetrOptions.BackboneLearningRate.get -> double?
+AiDotNet.Models.Options.DetrOptions.BackboneLearningRate.set -> void
+AiDotNet.Models.Options.DetrOptions.DecoderLayers.get -> int?
+AiDotNet.Models.Options.DetrOptions.DecoderLayers.set -> void
+AiDotNet.Models.Options.DetrOptions.Dropout.get -> double?
+AiDotNet.Models.Options.DetrOptions.Dropout.set -> void
+AiDotNet.Models.Options.DetrOptions.EncoderLayers.get -> int?
+AiDotNet.Models.Options.DetrOptions.EncoderLayers.set -> void
+AiDotNet.Models.Options.DetrOptions.FeedForwardDimension.get -> int?
+AiDotNet.Models.Options.DetrOptions.FeedForwardDimension.set -> void
+AiDotNet.Models.Options.DetrOptions.HiddenDimension.get -> int?
+AiDotNet.Models.Options.DetrOptions.HiddenDimension.set -> void
+AiDotNet.Models.Options.DetrOptions.LearnedPositionEmbedding.get -> bool?
+AiDotNet.Models.Options.DetrOptions.LearnedPositionEmbedding.set -> void
+AiDotNet.Models.Options.DetrOptions.MaxGradientNorm.get -> double?
+AiDotNet.Models.Options.DetrOptions.MaxGradientNorm.set -> void
+AiDotNet.Models.Options.DetrOptions.PreNorm.get -> bool?
+AiDotNet.Models.Options.DetrOptions.PreNorm.set -> void
+AiDotNet.Models.Options.DetrOptions.Queries.get -> int?
+AiDotNet.Models.Options.DetrOptions.Queries.set -> void
+AiDotNet.Models.Options.ObjectDetectionOptions<T>.Detr.get -> AiDotNet.Models.Options.DetrOptions?
+AiDotNet.Models.Options.ObjectDetectionOptions<T>.Detr.set -> void
+AiDotNet.Models.Options.ObjectDetectionOptions<T>.Rcnn.get -> AiDotNet.Models.Options.RcnnOptions?
+AiDotNet.Models.Options.ObjectDetectionOptions<T>.Rcnn.set -> void
+AiDotNet.Models.Options.ObjectDetectionOptions<T>.TrainableBackboneLayers.get -> int?
+AiDotNet.Models.Options.ObjectDetectionOptions<T>.TrainableBackboneLayers.set -> void
+AiDotNet.Models.Options.RcnnOptions
+AiDotNet.Models.Options.RcnnOptions.RcnnOptions() -> void
+AiDotNet.Models.Options.RcnnOptions.AnchorAspectRatios.get -> double[]?
+AiDotNet.Models.Options.RcnnOptions.AnchorAspectRatios.set -> void
+AiDotNet.Models.Options.RcnnOptions.AnchorSizes.get -> double[]?
+AiDotNet.Models.Options.RcnnOptions.AnchorSizes.set -> void
+AiDotNet.Models.Options.RcnnOptions.InferenceProposals.get -> int?
+AiDotNet.Models.Options.RcnnOptions.InferenceProposals.set -> void
+AiDotNet.Models.Options.RcnnOptions.ProposalNmsThreshold.get -> double?
+AiDotNet.Models.Options.RcnnOptions.ProposalNmsThreshold.set -> void
+AiDotNet.Models.Options.RcnnOptions.SmoothL1Beta.get -> double?
+AiDotNet.Models.Options.RcnnOptions.SmoothL1Beta.set -> void
+AiDotNet.Models.Options.RcnnOptions.TrainingProposals.get -> int?
+AiDotNet.Models.Options.RcnnOptions.TrainingProposals.set -> void
+AiDotNet.ComputerVision.Segmentation.InstanceSegmentation.InstanceSegmentationOptions<T>.Rcnn.get -> AiDotNet.Models.Options.RcnnOptions?
+AiDotNet.ComputerVision.Segmentation.InstanceSegmentation.InstanceSegmentationOptions<T>.Rcnn.set -> void
+AiDotNet.Models.Options.RcnnPreset
+AiDotNet.Models.Options.RcnnPreset.Detectron2 = 2 -> AiDotNet.Models.Options.RcnnPreset
+AiDotNet.Models.Options.RcnnPreset.MMDetection = 1 -> AiDotNet.Models.Options.RcnnPreset
+AiDotNet.Models.Options.RcnnPreset.Torchvision = 0 -> AiDotNet.Models.Options.RcnnPreset
+AiDotNet.Models.Options.RcnnOptions.AlignedRoiPooling.get -> bool?
+AiDotNet.Models.Options.RcnnOptions.AlignedRoiPooling.set -> void
+AiDotNet.Models.Options.RcnnOptions.BgrInput.get -> bool?
+AiDotNet.Models.Options.RcnnOptions.BgrInput.set -> void
+AiDotNet.Models.Options.RcnnOptions.DownsampleInFirstConvolution.get -> bool?
+AiDotNet.Models.Options.RcnnOptions.DownsampleInFirstConvolution.set -> void
+AiDotNet.Models.Options.RcnnOptions.IgnoreAnchorsOutsideImage.get -> bool?
+AiDotNet.Models.Options.RcnnOptions.IgnoreAnchorsOutsideImage.set -> void
+AiDotNet.Models.Options.RcnnOptions.Preset.get -> AiDotNet.Models.Options.RcnnPreset?
+AiDotNet.Models.Options.RcnnOptions.Preset.set -> void
+AiDotNet.Models.Options.RcnnOptions.ProposalSmoothL1Beta.get -> double?
+AiDotNet.Models.Options.RcnnOptions.ProposalSmoothL1Beta.set -> void
+AiDotNet.Models.Options.RcnnOptions.RoiSamplingRatio.get -> int?
+AiDotNet.Models.Options.RcnnOptions.RoiSamplingRatio.set -> void
+AiDotNet.Models.Options.RcnnOptions.ScaleStageGradients.get -> bool?
+AiDotNet.Models.Options.RcnnOptions.ScaleStageGradients.set -> void
+AiDotNet.Models.Options.RcnnOptions.TrainBackboneNormWeights.get -> bool?
+AiDotNet.Models.Options.RcnnOptions.TrainBackboneNormWeights.set -> void
+AiDotNet.Models.Options.KnowledgeDistillationOptions<T, TInput, TOutput>.AttentionWeightSchedule.get -> AiDotNet.LearningRateSchedulers.ILearningRateScheduler?
+AiDotNet.Models.Options.KnowledgeDistillationOptions<T, TInput, TOutput>.AttentionWeightSchedule.set -> void
+AiDotNet.Models.Options.OptimizationAlgorithmOptions<T, TInput, TOutput>.EarlyStoppingMinDelta.get -> double
+AiDotNet.Models.Options.OptimizationAlgorithmOptions<T, TInput, TOutput>.EarlyStoppingMinDelta.set -> void
+*REMOVED*AiDotNet.Models.Options.KnowledgeDistillationOptions<T, TInput, TOutput>.CheckpointDirectory.get -> string?
+*REMOVED*AiDotNet.Models.Options.KnowledgeDistillationOptions<T, TInput, TOutput>.CheckpointDirectory.set -> void
+*REMOVED*AiDotNet.Models.Options.KnowledgeDistillationOptions<T, TInput, TOutput>.CheckpointFrequency.get -> int
+*REMOVED*AiDotNet.Models.Options.KnowledgeDistillationOptions<T, TInput, TOutput>.CheckpointFrequency.set -> void
+*REMOVED*AiDotNet.Models.Options.KnowledgeDistillationOptions<T, TInput, TOutput>.OutputDimension.get -> int?
+*REMOVED*AiDotNet.Models.Options.KnowledgeDistillationOptions<T, TInput, TOutput>.OutputDimension.set -> void
+*REMOVED*AiDotNet.Models.Options.KnowledgeDistillationOptions<T, TInput, TOutput>.SaveCheckpoints.get -> bool
+*REMOVED*AiDotNet.Models.Options.KnowledgeDistillationOptions<T, TInput, TOutput>.SaveCheckpoints.set -> void
+*REMOVED*AiDotNet.Models.Options.KnowledgeDistillationOptions<T, TInput, TOutput>.SaveOnlyBestCheckpoint.get -> bool
+*REMOVED*AiDotNet.Models.Options.KnowledgeDistillationOptions<T, TInput, TOutput>.SaveOnlyBestCheckpoint.set -> void
+*REMOVED*AiDotNet.Models.Options.KnowledgeDistillationOptions<T, TInput, TOutput>.TeacherModelType.get -> AiDotNet.Enums.TeacherModelType
+*REMOVED*AiDotNet.Models.Options.KnowledgeDistillationOptions<T, TInput, TOutput>.TeacherModelType.set -> void
+*REMOVED*AiDotNet.Models.Options.OptimizationAlgorithmOptions<T, TInput, TOutput>.BadFitPatience.get -> int
+*REMOVED*AiDotNet.Models.Options.OptimizationAlgorithmOptions<T, TInput, TOutput>.BadFitPatience.set -> void

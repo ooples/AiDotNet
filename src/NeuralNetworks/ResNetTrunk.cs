@@ -12,8 +12,10 @@ namespace AiDotNet.NeuralNetworks;
 /// <param name="Widths">The stem width and each stage's block width (the paper's 64, then 64, 128, 256 and 512).</param>
 /// <param name="ZeroInitResidual">Zero-initializes each block's last BatchNorm scale (Goyal et al. 2017; off in the
 /// paper and in torchvision's default).</param>
+/// <param name="StrideInFirstConvolution">A bottleneck block strides in its first 1×1 convolution (the paper's Caffe models,
+/// Detectron2's <c>STRIDE_IN_1X1</c>) instead of its 3×3. The weights keep their shapes.</param>
 internal sealed record ResNetTrunkConfiguration(int[] BlockCounts, bool Bottleneck, int InputChannels = 3,
-    int[]? Widths = null, bool ZeroInitResidual = false)
+    int[]? Widths = null, bool ZeroInitResidual = false, bool StrideInFirstConvolution = false)
 {
     public int[] StageWidths { get; } = Widths ?? new[] { 64, 64, 128, 256, 512 };
 
@@ -43,7 +45,8 @@ internal sealed record ResNetTrunkConfiguration(int[] BlockCounts, bool Bottlene
 /// </summary>
 /// <remarks>
 /// <para>Every convolution is bias-free and followed by BatchNorm (ε = 1e-5, momentum 0.1). A bottleneck block strides
-/// in its 3×3 convolution (torchvision's "ResNet v1.5"; the paper's Caffe models stride in the first 1×1). The image
+/// in its 3×3 convolution (torchvision's "ResNet v1.5"), or as the paper's Caffe models do in the first 1×1 with
+/// <see cref="ResNetTrunkConfiguration.StrideInFirstConvolution"/>. The image
 /// classifier and the detection backbone both run this trunk: one reads the C5 map, the other the C2–C5 pyramid.</para>
 /// </remarks>
 internal sealed class ResNetTrunk<T>
@@ -78,7 +81,8 @@ internal sealed class ResNetTrunk<T>
             {
                 int stride = b == 0 && s > 0 ? 2 : 1;
                 Block block = c.Bottleneck
-                    ? new Block(Conv(inputs, width, 1, 1), Norm(width), Conv(width, width, 3, stride), Norm(width),
+                    ? new Block(Conv(inputs, width, 1, c.StrideInFirstConvolution ? stride : 1), Norm(width),
+                        Conv(width, width, 3, c.StrideInFirstConvolution ? 1 : stride), Norm(width),
                         Conv(width, outputs, 1, 1), Norm(outputs), null, null)
                     : new Block(Conv(inputs, width, 3, stride), Norm(width), Conv(width, outputs, 3, 1), Norm(outputs),
                         null, null, null, null);

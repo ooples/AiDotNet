@@ -216,22 +216,22 @@ function Get-Routes($Routed) { (@($Routed | ForEach-Object {
     $r = if ($_.PSObject.Properties['runner']) { (@($_.runner) -join ',') } else { 'hosted' }; "$($_.name)=$r" }) -join '|') }
 $routed = @(Set-CiShardRunners -Shards $shards -Count 3)
 Assert-True ($routed.Count -eq 8) 'Routing changed the number of shards.'
-Assert-True ((Get-Routes $routed) -ceq 'Heavy=hosted|Slow=hosted|Plain 1=aidotnet-cpu|Plain 2=aidotnet-cpu|Plain 3=aidotnet-cpu|Plain 4=hosted|Plain 5=hosted|Plain 6=hosted') `
-    'Overflow past the capacity did not stay hosted, or heavy shards went to an ordinary runner.'
+Assert-True ((Get-Routes $routed) -ceq 'Plain 1=aidotnet-cpu|Plain 2=aidotnet-cpu|Plain 3=aidotnet-cpu|Heavy=hosted|Slow=hosted|Plain 4=hosted|Plain 5=hosted|Plain 6=hosted') `
+    'Self-hosted shards did not come first, overflow past the capacity did not stay hosted, or heavy shards went to an ordinary runner.'
 Assert-True (@($shards | Where-Object { $_.PSObject.Properties['runner'] }).Count -eq 0) 'Routing modified the input shards.'
 # Capacity fill: no half-of-matrix cap any more; every ordinary shard goes self-hosted when there is room.
 Assert-True ((Get-Routes (Set-CiShardRunners -Shards $shards -Count 99)) -ceq
-    'Heavy=hosted|Slow=hosted|Plain 1=aidotnet-cpu|Plain 2=aidotnet-cpu|Plain 3=aidotnet-cpu|Plain 4=aidotnet-cpu|Plain 5=aidotnet-cpu|Plain 6=aidotnet-cpu') `
+    'Plain 1=aidotnet-cpu|Plain 2=aidotnet-cpu|Plain 3=aidotnet-cpu|Plain 4=aidotnet-cpu|Plain 5=aidotnet-cpu|Plain 6=aidotnet-cpu|Heavy=hosted|Slow=hosted') `
     'Ample capacity did not take every ordinary shard (the half-of-matrix cap is back?), or took a heavy one without a heavy label.'
 # Heavy to super-server: heavy and custom-timeout shards first, on the label array, then ordinary ones in the rest.
 $both = Get-Routes (Set-CiShardRunners -Shards $shards -Count 5 -HeavyCount 2 -HeavyLabel 'super-server')
 Assert-True ($both -ceq 'Heavy=self-hosted,aidotnet-cpu,super-server|Slow=self-hosted,aidotnet-cpu,super-server|Plain 1=aidotnet-cpu|Plain 2=aidotnet-cpu|Plain 3=aidotnet-cpu|Plain 4=hosted|Plain 5=hosted|Plain 6=hosted') `
     "Heavy shards did not go to the super-server label array, or ordinary shards did not take what was left ($both)."
 $oneHeavy = Get-Routes (Set-CiShardRunners -Shards $shards -Count 99 -HeavyCount 1 -HeavyLabel 'super-server')
-Assert-True ($oneHeavy -ceq 'Heavy=self-hosted,aidotnet-cpu,super-server|Slow=hosted|Plain 1=aidotnet-cpu|Plain 2=aidotnet-cpu|Plain 3=aidotnet-cpu|Plain 4=aidotnet-cpu|Plain 5=aidotnet-cpu|Plain 6=aidotnet-cpu') `
+Assert-True ($oneHeavy -ceq 'Heavy=self-hosted,aidotnet-cpu,super-server|Plain 1=aidotnet-cpu|Plain 2=aidotnet-cpu|Plain 3=aidotnet-cpu|Plain 4=aidotnet-cpu|Plain 5=aidotnet-cpu|Plain 6=aidotnet-cpu|Slow=hosted') `
     "Heavy shards past the super-server capacity did not stay hosted ($oneHeavy)."
 # No super-server online (HeavyCount 0): heavy and custom-timeout shards stay hosted.
-Assert-True ((Get-Routes (Set-CiShardRunners -Shards $shards -Count 99 -HeavyCount 0 -HeavyLabel 'super-server')) -clike 'Heavy=hosted|Slow=hosted|*') `
+Assert-True ((Get-Routes (Set-CiShardRunners -Shards $shards -Count 99 -HeavyCount 0 -HeavyLabel 'super-server')) -clike '*|Heavy=hosted|Slow=hosted') `
     'Heavy shards left the hosted pool with no super-server capacity.'
 # The heavy count is bounded by the shared capacity.
 Assert-True ((Get-Routes (Set-CiShardRunners -Shards $shards -Count 1 -HeavyCount 5 -HeavyLabel 'super-server')) -clike 'Heavy=self-hosted,aidotnet-cpu,super-server|Slow=hosted|Plain 1=hosted|*') `
@@ -247,7 +247,7 @@ Assert-True ($canonical -ccontains 'ModelFamily - Generated Layers A' -and $cano
     "The canonical heavy list was not read from Get-ShardCoveragePolicy.ps1 ($($canonical.Count) names)."
 $byNameShard = [pscustomobject]@{ name = 'ModelFamily - Generated Layers A' }
 $nameMix = @($byNameShard) + $plain
-Assert-True ((Get-Routes (Set-CiShardRunners -Shards $nameMix -Count 99 -HeavyNames $canonical)) -clike 'ModelFamily - Generated Layers A=hosted|Plain 1=aidotnet-cpu|*') `
+Assert-True ((Get-Routes (Set-CiShardRunners -Shards $nameMix -Count 99 -HeavyNames $canonical)) -clike 'Plain 1=aidotnet-cpu|*|ModelFamily - Generated Layers A=hosted') `
     'A heavy-by-name shard went to an ordinary runner with no heavy capacity.'
 Assert-True ((Get-Routes (Set-CiShardRunners -Shards $nameMix -Count 99 -HeavyCount 1 -HeavyLabel 'super-server' -HeavyNames $canonical)) -clike
     'ModelFamily - Generated Layers A=self-hosted,aidotnet-cpu,super-server|Plain 1=aidotnet-cpu|*') 'A heavy-by-name shard did not go to the super-server.'

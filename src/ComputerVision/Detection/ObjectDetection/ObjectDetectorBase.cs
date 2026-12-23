@@ -1,4 +1,5 @@
 ﻿using AiDotNet.ComputerVision.Detection.Necks;
+using AiDotNet.Augmentation.Image;
 using AiDotNet.Interfaces;
 using AiDotNet.ComputerVision.Detection.PostProcessing;
 using AiDotNet.ComputerVision.Weights;
@@ -109,17 +110,17 @@ public abstract partial class ObjectDetectorBase<T> : VisionTaskModelBase<T>
     /// <summary>
     /// Gets the maximum number of detections kept for a single image after non-maximum suppression.
     /// </summary>
-    public int MaxDetections => Options.MaxDetections;
+    public int MaxDetections => Options.MaxDetections ?? Published.MaxDetections;
 
     /// <summary>
     /// Gets the default minimum confidence a detection needs to be reported.
     /// </summary>
-    public double ConfidenceThreshold => Options.ConfidenceThreshold;
+    public double ConfidenceThreshold => Options.ConfidenceThreshold ?? Published.Confidence;
 
     /// <summary>
     /// Gets the default IoU threshold used by non-maximum suppression.
     /// </summary>
-    public double NmsThreshold => Options.NmsThreshold;
+    public double NmsThreshold => Options.NmsThreshold ?? Published.Nms;
 
     /// <summary>
     /// Name of this detector architecture.
@@ -133,6 +134,8 @@ public abstract partial class ObjectDetectorBase<T> : VisionTaskModelBase<T>
     protected ObjectDetectorBase(ObjectDetectionOptions<T> options)
     {
         Options = options;
+        if (options.Size == ModelSize.Balanced && this is not YOLO.YOLOv10<T>)
+            throw new ArgumentException("ModelSize.Balanced is published for YOLOv10 only.", nameof(options));
         // Arm the per-layer initialization seed scope before the derived constructor builds any layer
         // (the same root-model contract DiffusionModelBase follows). Every layer, the BackboneLayerShims
         // adapters' inner layers, and the necks and query tables that draw from the scope then take a
@@ -146,7 +149,35 @@ public abstract partial class ObjectDetectorBase<T> : VisionTaskModelBase<T>
 
         // Initialize class names (default to COCO classes)
         ClassNames = options.ClassNames ?? GetCocoClassNames();
+
+        if (options.Rcnn is not null && !SupportsRcnnOptions)
+            throw new NotSupportedException($"{GetType().Name} does not read ObjectDetectionOptions.Rcnn; leave it null.");
+        if (options.Detr is not null && !SupportsDetrOptions)
+            throw new NotSupportedException($"{GetType().Name} does not read ObjectDetectionOptions.Detr; leave it null.");
+        if (options.TrainableBackboneLayers is not null && !SupportsTrainableBackboneLayers)
+            throw new NotSupportedException($"{GetType().Name} does not read ObjectDetectionOptions.TrainableBackboneLayers; leave it null.");
+        _ = TrainableBackboneLayers;
     }
+
+    /// <summary>Whether the detector reads <see cref="ObjectDetectionOptions{T}.Rcnn"/>.</summary>
+    private protected virtual bool SupportsRcnnOptions => false;
+
+    /// <summary>Whether the detector reads <see cref="ObjectDetectionOptions{T}.Detr"/>.</summary>
+    private protected virtual bool SupportsDetrOptions => false;
+
+    /// <summary>Whether the detector reads <see cref="ObjectDetectionOptions{T}.TrainableBackboneLayers"/>.</summary>
+    private protected virtual bool SupportsTrainableBackboneLayers => false;
+
+    /// <summary>The checked <see cref="ObjectDetectionOptions{T}.TrainableBackboneLayers"/>.</summary>
+    private protected int? TrainableBackboneLayers => Options.TrainableBackboneLayers switch
+    {
+        null => null,
+        < 0 or > 5 => throw new ArgumentOutOfRangeException(nameof(Options.TrainableBackboneLayers), Options.TrainableBackboneLayers,
+            "TrainableBackboneLayers must be between 0 and 5."),
+        > 0 when Options.FreezeBackbone => throw new ArgumentException(
+            "FreezeBackbone freezes every backbone layer; leave TrainableBackboneLayers null or 0 with it.", nameof(Options.TrainableBackboneLayers)),
+        var layers => layers,
+    };
 
     /// <summary>
     /// Detects objects in an image.
@@ -160,7 +191,7 @@ public abstract partial class ObjectDetectorBase<T> : VisionTaskModelBase<T>
     /// </remarks>
     public virtual DetectionResult<T> Detect(Tensor<T> image)
     {
-        return Detect(image, Options.ConfidenceThreshold, Options.NmsThreshold);
+        return Detect(image, ConfidenceThreshold, NmsThreshold);
     }
 
     /// <summary>
@@ -182,7 +213,7 @@ public abstract partial class ObjectDetectorBase<T> : VisionTaskModelBase<T>
     /// <returns>Detection results for each image.</returns>
     public virtual BatchDetectionResult<T> DetectBatch(Tensor<T> images)
     {
-        return DetectBatch(images, Options.ConfidenceThreshold, Options.NmsThreshold);
+        return DetectBatch(images, ConfidenceThreshold, NmsThreshold);
     }
 
     /// <summary>
@@ -197,6 +228,9 @@ public abstract partial class ObjectDetectorBase<T> : VisionTaskModelBase<T>
         double confidenceThreshold,
         double nmsThreshold)
     {
+        // Each augmented pass has its own size and coordinates, so the images go through Detect one by one.
+        if (Options.UseMultiScale) return DetectEachImage(images, confidenceThreshold, nmsThreshold);
+
         var startTime = DateTime.UtcNow;
         var results = new List<DetectionResult<T>>();
 
@@ -341,10 +375,20 @@ public abstract partial class ObjectDetectorBase<T> : VisionTaskModelBase<T>
     public override void SetTrainingMode(bool training)
     {
         base.SetTrainingMode(training);
-        Backbone?.SetTrainingMode(training);
+        // A frozen backbone keeps its batch-norm statistics as well as its weights.
+        Backbone?.SetTrainingMode(training && !Options.FreezeBackbone && !KeepsBackboneStatistics);
         Neck?.SetTrainingMode(training);
         SetHeadTrainingMode(training);
     }
+
+    /// <summary>Whether the backbone's batch norms use their stored statistics while the detector trains.</summary>
+    private protected virtual bool KeepsBackboneStatistics => false;
+
+    /// <inheritdoc/>
+    internal override IEnumerable<Tensor<T>> FrozenTensors()
+        => Options.FreezeBackbone && Backbone is AiDotNet.Models.Parameters.IParameterChunkSource<T> backbone
+            ? TensorModelTrainer<T>.TrainableTensors(backbone)
+            : base.FrozenTensors();
 
     /// <summary>
     /// Switches the detection head(s) between training and inference behaviour (batch-norm statistics). Heads built
@@ -379,6 +423,10 @@ public abstract partial class ObjectDetectorBase<T> : VisionTaskModelBase<T>
         string pathOrUrl,
         CancellationToken cancellationToken = default);
 
+    /// <summary>The local file for a weights path, downloading an http(s) address into the weight cache first.</summary>
+    private protected Task<string> ResolveWeightsFileAsync(string pathOrUrl, CancellationToken cancellationToken)
+        => DetectorCheckpoint.ResolveFileAsync(WeightDownloader, pathOrUrl, cancellationToken);
+
     /// <summary>
     /// Loads default pre-trained weights for this architecture and size.
     /// </summary>
@@ -389,18 +437,18 @@ public abstract partial class ObjectDetectorBase<T> : VisionTaskModelBase<T>
         string? url = Options.WeightsUrl;
         if (string.IsNullOrEmpty(url))
         {
-            var modelKey = PretrainedRegistry.GetDetectionModelKey(Options.Architecture, Options.Size);
+            var modelKey = PretrainedRegistry.GetDetectionModelKey(PublishedArchitecture, Options.Size);
             url = PretrainedRegistry.GetUrl(modelKey);
         }
 
         if (url is null || url.Length == 0)
         {
             throw new InvalidOperationException(
-                $"No pre-trained weights URL found for {Options.Architecture} {Options.Size}. " +
+                $"No pre-trained weights URL found for {PublishedArchitecture} {Options.Size}. " +
                 "Please provide a WeightsUrl in the options.");
         }
 
-        var fileName = $"{Options.Architecture}_{Options.Size}.weights";
+        var fileName = $"{PublishedArchitecture}_{Options.Size}.weights";
         var localPath = await WeightDownloader.DownloadIfNeededAsync(url, fileName, cancellationToken: cancellationToken).ConfigureAwait(false);
         await LoadWeightsAsync(localPath, cancellationToken).ConfigureAwait(false);
     }
@@ -444,16 +492,72 @@ public abstract partial class ObjectDetectorBase<T> : VisionTaskModelBase<T>
 
     private Tensor<T> PreprocessCore(Tensor<T> image)
     {
-        // Default preprocessing: resize to input size and normalize
         var (targetHeight, targetWidth) = GetValidatedInputSize();
+        if (Options.UseMultiScale && !SupportsMultiScale)
+            throw new NotSupportedException($"{Name} has no published multi-scale inference; UseMultiScale is supported by YOLOv8, YOLOv9 and YOLOv11.");
+        if (MapsBoxesThroughTransform)
+        {
+            var transform = TransformFor(image.Shape[2], image.Shape[3]);
+            return Published.PadsNormalizedImage && Options.ConfiguredPaddingValue is null
+                ? transform.Pad(Normalize(transform.Resize(image)), 0.0)
+                : Normalize(transform.Apply(image, PaddingValue));
+        }
+        if (Options.ResizeMode is { } mode && mode != ImageResizeMode.Stretch)
+            throw new NotSupportedException($"{Name} supports ResizeMode {ImageResizeMode.Stretch} only, not {mode}.");
+        return Normalize(ResizeImage(image, targetHeight, targetWidth));
+    }
 
-        // Resize if needed
-        var resized = ResizeImage(image, targetHeight, targetWidth);
+    /// <summary>The architecture whose published weights <see cref="LoadPretrainedWeightsAsync"/> looks up.</summary>
+    private protected virtual DetectionArchitecture PublishedArchitecture => Options.Architecture;
 
-        // Normalize to [0, 1] range (assuming input is [0, 255])
-        var normalized = Normalize(resized);
+    /// <summary>The settings this detector was published with; the options override them one by one.</summary>
+    private protected virtual DetectorDefaults Published => Unspecified;
 
-        return normalized;
+    /// <summary>A smaller size to resolve deferred shapes on, for a detector whose weights do not depend on the input size.</summary>
+    private protected virtual (int Height, int Width)? ProbeSize => null;
+
+    // The values every detector had before each got its own.
+    private static readonly DetectorDefaults Unspecified = new(0.25, 0.45, 300, 640, 640, ImageResizeMode.Stretch);
+
+    /// <summary>Whether <see cref="Detect(Tensor{T}, double, double)"/> implements <see cref="ObjectDetectionOptions{T}.UseMultiScale"/>.</summary>
+    private protected virtual bool SupportsMultiScale => false;
+
+    /// <summary>
+    /// Whether the detector decodes boxes in network-input pixels and maps them back with
+    /// <see cref="SuppressAndMap"/>, which every <see cref="ImageResizeMode"/> needs.
+    /// </summary>
+    private protected virtual bool MapsBoxesThroughTransform => false;
+
+    /// <summary>The resize and padding this detector applies to an image of the given size.</summary>
+    private protected DetectionImageTransform TransformFor(int imageHeight, int imageWidth)
+    {
+        var (inputHeight, inputWidth) = GetValidatedInputSize();
+        return DetectionImageTransform.Create(Options.ResizeMode ?? Published.Resize, imageHeight, imageWidth, inputHeight, inputWidth,
+            Published.Interpolation);
+    }
+
+    private double PaddingValue => Options.PaddingValue is var value && !double.IsNaN(value) && !double.IsInfinity(value)
+        ? value
+        : throw new ArgumentException("PaddingValue must be finite.", nameof(Options.PaddingValue));
+
+    /// <summary>
+    /// Suppresses duplicates among unclipped candidates in network-input pixels, as the reference implementations do,
+    /// then maps the best <see cref="MaxDetections"/> to the image and clips them.
+    /// </summary>
+    private protected List<Detection<T>> SuppressAndMap(List<Detection<T>> candidates, int imageWidth, int imageHeight, double nmsThreshold)
+        => MapToImage(ApplyNms(candidates, nmsThreshold), imageWidth, imageHeight);
+
+    /// <summary>Maps the first <see cref="MaxDetections"/> detections from network-input pixels to the image and clips them.</summary>
+    private protected List<Detection<T>> MapToImage(List<Detection<T>> detections, int imageWidth, int imageHeight)
+    {
+        var transform = TransformFor(imageHeight, imageWidth);
+        return detections.Take(MaxDetections).Select(d =>
+        {
+            var (left, top, right, bottom) = d.Box.ToXYXY();
+            var (x1, y1, x2, y2) = transform.ToImage(left, top, right, bottom);
+            return new Detection<T>(DetectionImageTransform.CreateBox<T>(x1, y1, x2, y2),
+                d.ClassId, d.Confidence, d.ClassName);
+        }).ToList();
     }
 
     private (int Height, int Width) GetValidatedInputSize()
@@ -461,7 +565,8 @@ public abstract partial class ObjectDetectorBase<T> : VisionTaskModelBase<T>
         // InputSize is publicly mutable, so validate at each consuming boundary rather than
         // only at construction. Return the dimensions, not the caller-owned array.
         var inputSize = Options.InputSize;
-        if (inputSize is null || inputSize.Length != 2)
+        if (inputSize is null) return (Published.InputHeight, Published.InputWidth);
+        if (inputSize.Length != 2)
         {
             throw new ArgumentException(
                 "InputSize must contain exactly two positive dimensions [height, width].",
@@ -503,14 +608,31 @@ public abstract partial class ObjectDetectorBase<T> : VisionTaskModelBase<T>
 
 
     /// <summary>
-    /// Normalizes image values to [0, 1] range.
+    /// Scales image values to [0, 1], then applies <see cref="ObjectDetectionOptions{T}.ImageMean"/> and
+    /// <see cref="ObjectDetectionOptions{T}.ImageStd"/> when they are set.
     /// </summary>
     /// <param name="image">Input image with values [0, 255].</param>
     /// <returns>Normalized image.</returns>
     protected virtual Tensor<T> Normalize(Tensor<T> image)
     {
-        T scale = NumOps.FromDouble(1.0 / 255.0);
-        return Engine.TensorMultiplyScalar(image, scale);
+        var scaled = Engine.TensorMultiplyScalar(image, NumOps.FromDouble(1.0 / 255.0));
+        var publishedMean = Options.ImageMean ?? Published.Mean;
+        var publishedStd = Options.ImageStd ?? Published.Std;
+        if (publishedMean is null && publishedStd is null) return scaled;
+
+        int channels = image.Shape[1];
+        var mean = ChannelValues(publishedMean, 0.0, channels, nameof(Options.ImageMean));
+        var std = ChannelValues(publishedStd, 1.0, channels, nameof(Options.ImageStd));
+        if (std.Any(v => v <= 0)) throw new ArgumentException("ImageStd must be positive.", nameof(Options.ImageStd));
+        return CvTensorOps<T>.NormalizeChannels(scaled, mean, std);
+    }
+
+    private static double[] ChannelValues(double[]? values, double unset, int channels, string name)
+    {
+        if (values is null) return Enumerable.Repeat(unset, channels).ToArray();
+        if (values.Length != channels || values.Any(v => double.IsNaN(v) || double.IsInfinity(v)))
+            throw new ArgumentException($"{name} needs one finite value per image channel ({channels}).", name);
+        return values;
     }
 
     /// <summary>
@@ -595,7 +717,7 @@ public abstract partial class ObjectDetectorBase<T> : VisionTaskModelBase<T>
     {
         get
         {
-            var (height, width) = GetValidatedInputSize();
+            var (height, width) = ProbeSize ?? GetValidatedInputSize();
             return new[] { 1, InputChannels, height, width };
         }
     }
@@ -611,7 +733,10 @@ public abstract partial class ObjectDetectorBase<T> : VisionTaskModelBase<T>
     /// then rejected.
     /// </remarks>
     protected (double ScaleX, double ScaleY) InputToImageScale(int imageWidth, int imageHeight)
-        => (imageWidth / (double)Options.InputSize[1], imageHeight / (double)Options.InputSize[0]);
+    {
+        var (inputHeight, inputWidth) = GetValidatedInputSize();
+        return (imageWidth / (double)inputWidth, imageHeight / (double)inputHeight);
+    }
 
     /// <summary>
     /// Gets the IoU threshold non-maximum suppression actually applies for a requested threshold.

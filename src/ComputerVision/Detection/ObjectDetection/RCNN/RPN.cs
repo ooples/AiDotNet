@@ -500,14 +500,17 @@ internal class RoIAlign<T>
     private readonly INumericOperations<T> _numOps;
     private readonly int _outputSize;
     private readonly int _samplingRatio;
+    private readonly bool _aligned;
 
     /// <summary>
     /// Creates a new RoI Align layer.
     /// </summary>
     /// <param name="outputSize">Size of output feature map (outputSize x outputSize).</param>
-    /// <param name="samplingRatio">Number of sampling points per bin.</param>
-    public RoIAlign(int outputSize = 7, int samplingRatio = 2)
+    /// <param name="samplingRatio">Number of sampling points per bin; 0 takes one per feature cell.</param>
+    /// <param name="aligned">Whether the samples move by half a cell onto the cells' centres.</param>
+    public RoIAlign(int outputSize = 7, int samplingRatio = 2, bool aligned = false)
     {
+        _aligned = aligned;
         _numOps = Tensors.Helpers.MathHelper.GetNumericOperations<T>();
         _outputSize = outputSize;
         _samplingRatio = samplingRatio;
@@ -540,7 +543,7 @@ internal class RoIAlign<T>
                 : 0;
         }
 
-        return CvTensorOps<T>.RoIAlign(features, boxes, indices, spatialScale, _outputSize, _samplingRatio);
+        return CvTensorOps<T>.RoIAlign(features, boxes, indices, spatialScale, _outputSize, _samplingRatio, _aligned);
     }
 
 

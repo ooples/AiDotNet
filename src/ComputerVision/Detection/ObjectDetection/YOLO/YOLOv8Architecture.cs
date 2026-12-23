@@ -31,6 +31,18 @@ internal readonly record struct YoloScale(double Depth, double Width, int MaxCha
         _ => throw new ArgumentOutOfRangeException(nameof(size), size, "YOLOv8 publishes no scale for this model size."),
     };
 
+    // yolov10n/s/m/b/l/x.yaml scales.
+    internal static YoloScale ForV10(ModelSize size) => size switch
+    {
+        ModelSize.Nano => new(0.33, 0.25, 1024),
+        ModelSize.Small => new(0.33, 0.50, 1024),
+        ModelSize.Medium => new(0.67, 0.75, 768),
+        ModelSize.Balanced => new(0.67, 1.00, 512),
+        ModelSize.Large => new(1.00, 1.00, 512),
+        ModelSize.XLarge => new(1.00, 1.25, 512),
+        _ => throw new ArgumentOutOfRangeException(nameof(size), size, "YOLOv10 publishes no scale for this model size."),
+    };
+
     // yolo11.yaml scales; m, l and x use C3k inner blocks in every C3k2 (ultralytics parse_model).
     internal static YoloScale ForV11(ModelSize size) => size switch
     {

@@ -399,11 +399,21 @@ public partial class C2PSABlock<T> : LayerBase<T>, IShapeContract
 
     /// <summary>Loads an ultralytics <c>C2PSA</c>: one <c>cv1</c> split into two halves, <c>m.i</c>, <c>cv2</c>.</summary>
     internal void LoadTorchWeights(AiDotNet.ModelLoading.TorchTensorSource source, string prefix)
+        => LoadTorchWeights(source, prefix, i => $"{prefix}.m.{i}");
+
+    /// <summary>
+    /// Loads YOLOv10's <c>PSA</c>, which is this block at depth one with its attention and feed-forward named directly
+    /// under <paramref name="prefix"/> (<c>attn</c>, <c>ffn</c>) instead of under <c>m.0</c>.
+    /// </summary>
+    internal void LoadTorchPsaWeights(AiDotNet.ModelLoading.TorchTensorSource source, string prefix)
+        => LoadTorchWeights(source, prefix, _ => prefix);
+
+    private void LoadTorchWeights(AiDotNet.ModelLoading.TorchTensorSource source, string prefix, Func<int, string> blockName)
     {
         int hidden = _cv1a.OutChannels;
         _cv1a.LoadTorchWeightRows(source, prefix + ".cv1", 2 * hidden, YoloTorchWeights.Range(0, hidden));
         _cv1b.LoadTorchWeightRows(source, prefix + ".cv1", 2 * hidden, YoloTorchWeights.Range(hidden, hidden));
-        for (int i = 0; i < _blocks.Count; i++) _blocks[i].LoadTorchWeights(source, $"{prefix}.m.{i}");
+        for (int i = 0; i < _blocks.Count; i++) _blocks[i].LoadTorchWeights(source, blockName(i));
         _cv2.LoadTorchWeights(source, prefix + ".cv2");
     }
 }

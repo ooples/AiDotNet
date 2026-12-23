@@ -109,7 +109,7 @@ var options = new ObjectDetectionOptions<float>
     Architecture = DetectionArchitecture.YOLOv8,
     Size = ModelSize.Medium,
     ConfidenceThreshold = 0.25,
-    NmsThreshold = 0.45,
+    NmsThreshold = 0.5,
     InputSize = new[] { 640, 640 }
 };
 
@@ -187,8 +187,7 @@ For custom object detection, you can fine-tune or train on your own dataset:
 var options = new ObjectDetectionOptions<float>
 {
     NumClasses = 10,  // Your custom class count
-    ClassNames = new[] { "class1", "class2", ... },
-    UsePretrained = false  // Train from scratch
+    ClassNames = new[] { "class1", "class2", ... }
 };
 ```
 

@@ -76,6 +76,13 @@ public class FPN<T> : NeckBase<T>
     /// <param name="inputChannels">Channel counts from backbone at each level.</param>
     /// <param name="outputChannels">Output channel count for all levels (default 256).</param>
     public FPN(int[] inputChannels, int outputChannels = 256)
+        : this(inputChannels, outputChannels, weightGain: 2.0)
+    {
+    }
+
+    /// <summary>Creates a pyramid whose weights start uniform within sqrt(<paramref name="weightGain"/> / fan-in); torchvision's
+    /// <c>kaiming_uniform_(a=1)</c> is a gain of 3.</summary>
+    internal FPN(int[] inputChannels, int outputChannels, double weightGain)
     {
         _inputChannels = inputChannels;
         _outputChannels = outputChannels;
@@ -91,7 +98,7 @@ public class FPN<T> : NeckBase<T>
         {
             var lateralWeight = new Tensor<T>(new[] { outputChannels, inputChannels[i] });
             var lateralBias = new Tensor<T>(new[] { outputChannels });
-            InitializeWeights(lateralWeight);
+            InitializeWeights(lateralWeight, weightGain);
             _lateralWeights.Add(lateralWeight);
             _lateralBiases.Add(lateralBias);
 
@@ -99,7 +106,7 @@ public class FPN<T> : NeckBase<T>
             // They were 1x1, a quarter of a 3x3's context and 2.1M parameters short on a ResNet-50 pyramid.
             var outputWeight = new Tensor<T>(new[] { outputChannels, outputChannels, 3, 3 });
             var outputBias = new Tensor<T>(new[] { outputChannels });
-            InitializeWeights(outputWeight);
+            InitializeWeights(outputWeight, weightGain);
             _outputWeights.Add(outputWeight);
             _outputBiases.Add(outputBias);
         }
@@ -114,19 +121,14 @@ public class FPN<T> : NeckBase<T>
     {
     }
 
-    private void InitializeWeights(Tensor<T> weights)
+    private void InitializeWeights(Tensor<T> weights, double weightGain)
     {
-        // He initialization over the fan-in: input channels times the kernel area.
+        // Over the fan-in: input channels times the kernel area.
         int fanIn = weights.Length / weights.Shape[0];
-        double scale = Math.Sqrt(2.0 / fanIn);
+        double scale = Math.Sqrt(weightGain / fanIn);
         // Drawn from the model's initialization scope (#2201). A fixed seed of 42 here ignored the configured seed and gave every same-shape tensor identical values.
         var random = AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.NextRandom();
-
-        for (int i = 0; i < weights.Length; i++)
-        {
-            double val = random.NextDouble() * 2 * scale - scale;
-            weights[i] = NumOps.FromDouble(val);
-        }
+        CvTensorOps<T>.FillUniform(weights, random, scale);
     }
 
     /// <inheritdoc/>
@@ -182,6 +184,27 @@ public class FPN<T> : NeckBase<T>
     }
 
     /// <summary>A 3x3 convolution with padding 1, through the engine so the tape records it.</summary>
+    /// <summary>
+    /// Loads torchvision's <c>FeaturePyramidNetwork</c>: <c>inner_blocks.i</c> and <c>layer_blocks.i</c>, finest first, whose
+    /// convolutions checkpoints written before torchvision 0.13 hold directly instead of as submodule 0.
+    /// </summary>
+    internal void LoadTorchWeights(AiDotNet.ModelLoading.TorchTensorSource source)
+    {
+        for (int i = 0; i < _numLevels; i++)
+            foreach (var (block, weight, bias, inputs, kernel) in new[]
+                     {
+                         ("inner_blocks", _lateralWeights[i], _lateralBiases[i], _inputChannels[i], 1),
+                         ("layer_blocks", _outputWeights[i], _outputBiases[i], _outputChannels, 3),
+                     })
+            {
+                string name = source.Contains($"{block}.{i}.0.weight") ? $"{block}.{i}.0" : $"{block}.{i}";
+                source.CopyTo(name + ".weight", new[] { _outputChannels, inputs, kernel, kernel }, weight);
+                source.CopyTo(name + ".bias", new[] { _outputChannels }, bias);
+                Engine.InvalidatePersistentTensor(weight);
+                Engine.InvalidatePersistentTensor(bias);
+            }
+    }
+
     private Tensor<T> Conv3x3(Tensor<T> input, Tensor<T> weights, Tensor<T> bias)
     {
         var output = Engine.Conv2D(input, weights, new[] { 1, 1 }, new[] { 1, 1 }, new[] { 1, 1 });

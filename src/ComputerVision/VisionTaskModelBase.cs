@@ -61,6 +61,9 @@ public abstract class VisionTaskModelBase<T> : ModelBase<T, Tensor<T>, Tensor<T>
         IsTrainingMode = training;
     }
 
+    /// <summary>The trainable tensors a training step leaves as they are. None by default.</summary>
+    internal virtual IEnumerable<Tensor<T>> FrozenTensors() => Array.Empty<Tensor<T>>();
+
     /// <summary>The step size of the plain-SGD update used when <see cref="CreateTrainingOptimizer"/> returns null. Defaults to 0.001.</summary>
     protected virtual double TrainingLearningRate => 0.001;
 

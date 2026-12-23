@@ -134,11 +134,26 @@ public class SvdRankDeficientSolveTests
     /// gets the enormous answer that follows. Keeping that reachable matters: the cutoff is a
     /// numerical judgement, and judgements should be overridable.
     /// </summary>
+    /// <remarks>
+    /// The matrix has a third singular value of 1e-20, far below the default cutoff but not zero. The rank-deficient
+    /// design above cannot stand in for it: its third singular value is mathematically zero, and whether rounding
+    /// leaves 1e-16 or exactly 0 there depends on the processor. An exact zero is never inverted, at any tolerance
+    /// (numpy.linalg.pinv keeps only <c>s &gt; rcond * max(s)</c>).
+    /// </remarks>
     [Fact]
     public void RelativeTolerance_OfZero_RestoresTheExactArithmeticPseudoinverse()
     {
+        var design = M(new[,]
+        {
+            { 1.0, 0.0, 0.0 },
+            { 0.0, 1.0, 0.0 },
+            { 0.0, 0.0, 1e-20 },
+            { 0.0, 0.0, 0.0 },
+        });
+        Assert.Equal(2, new SvdDecomposition<double>(design).Rank);
+
         var svd = new SvdDecomposition<double>(
-            RankDeficient(), SvdAlgorithmType.GolubReinsch, relativeTolerance: 0.0);
+            design, SvdAlgorithmType.GolubReinsch, relativeTolerance: 0.0);
 
         Assert.Equal(3, svd.Rank);
 

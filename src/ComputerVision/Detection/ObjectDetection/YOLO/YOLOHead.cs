@@ -372,7 +372,6 @@ internal class YOLOHead<T> : CvParameterModule<T>
 /// </remarks>
 internal class YOLOv8Head<T> : CvParameterModule<T>
 {
-    private readonly INumericOperations<T> _numOps;
     private readonly int _numClasses;
     private readonly int _regMax;
     private readonly bool _depthwiseClassBranch;
@@ -434,7 +433,6 @@ internal class YOLOv8Head<T> : CvParameterModule<T>
             throw new ArgumentException(
                 $"One stride per feature level is required: {inputChannels.Length} levels, {strides.Length} strides.",
                 nameof(strides));
-        _numOps = Tensors.Helpers.MathHelper.GetNumericOperations<T>();
         _numClasses = numClasses;
         _regMax = regMax;
         _inputChannels = inputChannels;
@@ -475,12 +473,12 @@ internal class YOLOv8Head<T> : CvParameterModule<T>
             });
             _regHeads.Add(new Conv2D<T>(_boxChannels, 4 * regMax, kernelSize: 1));
 
-            // Detect.bias_init (ultralytics/nn/modules/head.py; YOLOv9's DDetect is the same): box bias 1.0, class
+            // Detect.bias_init (ultralytics 8.4.253, nn/modules/head.py): box bias 2.0, class
             // bias log(5 / nc / (640 / s)^2), the prior of ~5 objects per 640-pixel image spread over the level's
             // cells. Without it every class score starts near 0.5, the background BCE over every anchor swamps the
             // few positives, and training drives all scores to zero before the boxes have learned to overlap their
             // objects: on one 64x64 image of two objects, YOLOv8/9/10/11 trained to a near-zero loss at mAP 0 (#2170).
-            _regHeads[i].InitializeBias(1.0);
+            _regHeads[i].InitializeBias(2.0);
             _clsHeads[i].InitializeBias(Math.Log(5.0 / numClasses / Math.Pow(640.0 / strides[i], 2)));
         }
 
@@ -539,169 +537,20 @@ internal class YOLOv8Head<T> : CvParameterModule<T>
     }
 
     /// <summary>
-    /// Decodes outputs into detection boxes and scores.
+    /// Loads the head from an ultralytics <c>Detect</c> under <paramref name="prefix"/> (for example <c>model.22</c>);
+    /// <paramref name="tag"/> is <c>one2one_</c> for the one-to-one branches of <c>v10Detect</c>.
     /// </summary>
-    public List<(float[] boxes, float[] scores, int[] classIds)> DecodeOutputs(
-        List<Tensor<T>> clsOutputs,
-        List<Tensor<T>> regOutputs,
-        int[] strides,
-        int imageHeight,
-        int imageWidth)
+    internal void LoadTorchWeights(AiDotNet.ModelLoading.TorchTensorSource source, string prefix, string tag = "")
     {
-        if (clsOutputs is null)
+        string[] classNames = _depthwiseClassBranch ? new[] { ".0.0", ".0.1", ".1.0", ".1.1" } : new[] { ".0", ".1" };
+        for (int level = 0; level < _clsConvs.Count; level++)
         {
-            throw new ArgumentNullException(nameof(clsOutputs));
+            string box = $"{prefix}.{tag}cv2.{level}", cls = $"{prefix}.{tag}cv3.{level}";
+            for (int i = 0; i < _regConvs[level].Count; i++) _regConvs[level][i].LoadTorchWeights(source, $"{box}.{i}");
+            YoloTorchWeights.Conv2d(source, _regHeads[level].Layer, box + ".2");
+            for (int i = 0; i < _clsConvs[level].Count; i++) _clsConvs[level][i].LoadTorchWeights(source, cls + classNames[i]);
+            YoloTorchWeights.Conv2d(source, _clsHeads[level].Layer, cls + ".2");
         }
-
-        if (regOutputs is null)
-        {
-            throw new ArgumentNullException(nameof(regOutputs));
-        }
-
-        if (strides is null)
-        {
-            throw new ArgumentNullException(nameof(strides));
-        }
-
-        if (clsOutputs.Count == 0)
-        {
-            return new List<(float[] boxes, float[] scores, int[] classIds)>();
-        }
-
-        // Validate that classification and regression outputs have matching count
-        if (clsOutputs.Count != regOutputs.Count)
-        {
-            throw new ArgumentException(
-                $"Classification outputs count ({clsOutputs.Count}) must match " +
-                $"regression outputs count ({regOutputs.Count}).",
-                nameof(regOutputs));
-        }
-
-        // Validate strides array length matches output count
-        if (strides.Length < clsOutputs.Count)
-        {
-            throw new ArgumentException(
-                $"Strides array length ({strides.Length}) is less than outputs count ({clsOutputs.Count}). " +
-                $"Each feature level requires a corresponding stride value.",
-                nameof(strides));
-        }
-
-        // Determine batch size from first output tensor
-        int batchSize = clsOutputs[0].Shape[0];
-
-        // Initialize per-batch collections
-        var batchBoxes = new List<float>[batchSize];
-        var batchScores = new List<float>[batchSize];
-        var batchClassIds = new List<int>[batchSize];
-        for (int bi = 0; bi < batchSize; bi++)
-        {
-            batchBoxes[bi] = new List<float>();
-            batchScores[bi] = new List<float>();
-            batchClassIds[bi] = new List<int>();
-        }
-
-
-        for (int levelIdx = 0; levelIdx < clsOutputs.Count; levelIdx++)
-        {
-            var clsOutput = clsOutputs[levelIdx];
-            var regOutput = regOutputs[levelIdx];
-            int stride = strides[levelIdx];
-
-            int batch = clsOutput.Shape[0];
-            int featH = clsOutput.Shape[2];
-            int featW = clsOutput.Shape[3];
-            double scaleX = imageWidth / ((double)featW * stride);
-            double scaleY = imageHeight / ((double)featH * stride);
-
-            for (int b = 0; b < batch; b++)
-            {
-                for (int h = 0; h < featH; h++)
-                {
-                    for (int w = 0; w < featW; w++)
-                    {
-                        // Get max class score
-                        double maxScore = 0;
-                        int maxClassId = 0;
-                        for (int c = 0; c < _numClasses; c++)
-                        {
-                            double score = Sigmoid(_numOps.ToDouble(clsOutput[b, c, h, w]));
-                            if (score > maxScore)
-                            {
-                                maxScore = score;
-                                maxClassId = c;
-                            }
-                        }
-
-                        // Decode box using DFL (Distribution Focal Loss) approach
-                        // Each side of the box has regMax distribution values
-                        double left = DecodeDistribution(regOutput, b, 0, h, w);
-                        double top = DecodeDistribution(regOutput, b, 1, h, w);
-                        double right = DecodeDistribution(regOutput, b, 2, h, w);
-                        double bottom = DecodeDistribution(regOutput, b, 3, h, w);
-
-                        // Convert to xyxy format
-                        double cx = (w + 0.5) * stride;
-                        double cy = (h + 0.5) * stride;
-
-                        // Decoded in network-input coordinates (the feature grid times its stride);
-                        // map to the source image before clipping, or a source image smaller than the
-                        // input size yields inverted boxes.
-                        float x1 = (float)Math.Max(0, (cx - left * stride) * scaleX);
-                        float y1 = (float)Math.Max(0, (cy - top * stride) * scaleY);
-                        float x2 = (float)Math.Min(imageWidth, (cx + right * stride) * scaleX);
-                        float y2 = (float)Math.Min(imageHeight, (cy + bottom * stride) * scaleY);
-                        if (x2 <= x1 || y2 <= y1)
-                        {
-                            continue; // Entirely outside the image once mapped.
-                        }
-
-                        // Add to this batch's collections
-                        batchBoxes[b].AddRange(new[] { x1, y1, x2, y2 });
-                        batchScores[b].Add((float)maxScore);
-                        batchClassIds[b].Add(maxClassId);
-                    }
-                }
-            }
-        }
-
-        // Return one result per batch item
-        var results = new List<(float[] boxes, float[] scores, int[] classIds)>();
-        for (int b = 0; b < batchSize; b++)
-        {
-            results.Add((batchBoxes[b].ToArray(), batchScores[b].ToArray(), batchClassIds[b].ToArray()));
-        }
-        return results;
-    }
-
-    private double DecodeDistribution(Tensor<T> regOutput, int b, int side, int h, int w)
-    {
-        // Apply softmax over regMax values and compute weighted sum
-        double[] probs = new double[_regMax];
-        double maxVal = double.NegativeInfinity;
-
-        for (int i = 0; i < _regMax; i++)
-        {
-            double val = _numOps.ToDouble(regOutput[b, side * _regMax + i, h, w]);
-            maxVal = Math.Max(maxVal, val);
-        }
-
-        double sumExp = 0;
-        for (int i = 0; i < _regMax; i++)
-        {
-            double val = _numOps.ToDouble(regOutput[b, side * _regMax + i, h, w]);
-            probs[i] = Math.Exp(val - maxVal);
-            sumExp += probs[i];
-        }
-
-        // Weighted sum (expectation)
-        double result = 0;
-        for (int i = 0; i < _regMax; i++)
-        {
-            probs[i] /= sumExp;
-            result += probs[i] * i;
-        }
-
-        return result;
     }
 
     /// <summary>
@@ -842,11 +691,6 @@ internal class YOLOv8Head<T> : CvParameterModule<T>
             foreach (var conv in _regConvs[i]) BackboneSerialization.ReadLayerParameters(reader, conv);
             _regHeads[i].ReadParameters(reader);
         }
-    }
-
-    private static double Sigmoid(double x)
-    {
-        return 1.0 / (1.0 + Math.Exp(-x));
     }
 
     /// <inheritdoc />

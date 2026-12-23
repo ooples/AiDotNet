@@ -40,16 +40,17 @@ namespace AiDotNet.ComputerVision.Detection.ObjectDetection.YOLO;
     Authors = "Ao Wang, Hui Chen, Lihao Liu, Kai Chen, Zijia Lin, Jungong Han, Guiguang Ding")]
 public partial class YOLOv10<T> : ObjectDetectorBase<T>, IDetectionTrainingModel<T>
 {
-    private readonly YOLOv8Head<T> _head; // One-to-one head: the only head used at inference.
-    private readonly YOLOv8Head<T> _auxHead; // One-to-many head: trained jointly, dropped at inference.
+    private readonly YOLOv8Head<T> _head; // One-to-one head: read by the NMS-free inference.
+    private readonly YOLOv8Head<T> _auxHead; // One-to-many head: trains the backbone; read when suppression is used.
     private readonly AiDotNet.ComputerVision.Detection.Losses.TaskAlignedDetectionLoss<T> _detectionLoss;
 
     /// <summary>
-    /// The paper's optimizer (Wang et al. 2024, training hyper-parameters in the appendix): SGD with momentum 0.937 at initial learning rate 0.01.
-    /// Its weight decay (0.0005) is not applied.
+    /// The published recipe (ultralytics default.yaml, YOLOv9's hyp.scratch-high.yaml, YOLOv10's appendix): Nesterov SGD at
+    /// learning rate 0.01 with momentum 0.937, weight decay 0.0005 on the convolution kernels only and the gradient norm
+    /// clipped at 10. The warm-up and the decay over epochs belong to a training schedule and are not applied to single steps.
     /// </summary>
     protected override AiDotNet.Interfaces.IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? CreateTrainingOptimizer()
-        => PaperSgdMomentum(0.01, 0.937);
+        => new ReferenceSgdOptimizer<T>(this, 0.01, 0.937, 0.0005, nesterov: true, decayKernelsOnly: true, maxGradientNorm: 10.0);
 
     [AiDotNet.Attributes.Scratch]
     private bool _auxHeadShapesResolved;
@@ -66,11 +67,14 @@ public partial class YOLOv10<T> : ObjectDetectorBase<T>, IDetectionTrainingModel
     /// <param name="useNmsFree">Whether to use NMS-free inference (default true).</param>
     public YOLOv10(ObjectDetectionOptions<T> options, bool useNmsFree = true) : base(options)
     {
+        if (options.Backbone is { } backboneType && backboneType != BackboneType.CSPDarknet)
+            throw new ArgumentException($"YOLOv10 is defined with its own CSP backbone and cannot be built on {backboneType}.", nameof(options));
+
         _useNmsFree = useNmsFree;
-        // YOLOv10 builds on YOLOv8's architecture (Wang et al. 2024, section 3); its own contributions are
-        // the NMS-free dual assignment below. It ran a YOLOv4/v5 CSPDarknet with a generic PANet.
-        Backbone = new YOLOv8Backbone<T>(new YoloBackboneOptions { Size = options.Size });
-        Neck = new YOLOv8Neck<T>(options.Size);
+        // Wang et al. 2024, section 3.2 and the released YAMLs: decoupled downsampling, compact inverted blocks and
+        // partial self-attention in YOLOv8's layout.
+        Backbone = new YOLOv10Backbone<T>(new YoloBackboneOptions { Size = options.Size });
+        Neck = new YOLOv10Neck<T>(options.Size);
 
         // Main detection head (one-to-one assignment), reading each level at its own width.
         var neckChannels = Neck.LevelChannels.ToArray();
@@ -135,7 +139,9 @@ public partial class YOLOv10<T> : ObjectDetectorBase<T>, IDetectionTrainingModel
     internal List<Tensor<T>> ForwardTrainingHeads(Tensor<T> input)
     {
         var neckFeatures = EnsureNeck.Forward(EnsureBackbone.ExtractFeatures(input));
-        var (oneToOneClasses, oneToOneDistributions) = _head.Forward(neckFeatures);
+        // v10Detect.forward: the one-to-one head reads detached features, so only the one-to-many head trains the
+        // backbone and neck.
+        var (oneToOneClasses, oneToOneDistributions) = _head.Forward(neckFeatures.Select(f => Engine.StopGradient(f)).ToList());
         EnsureAuxHeadInitializedFromMainHead(neckFeatures);
         var (oneToManyClasses, oneToManyDistributions) = _auxHead.Forward(neckFeatures);
         var outputs = new List<Tensor<T>>();
@@ -153,6 +159,7 @@ public partial class YOLOv10<T> : ObjectDetectorBase<T>, IDetectionTrainingModel
         using (AiDotNet.Tensors.Engines.Compilation.GraphMode.SuspendRecording())
         using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
         {
+            if (!_head.HasAnyResolvedLayers) _ = _head.Forward(neckFeatures);
             _ = _auxHead.Forward(neckFeatures);
             if (wasUnresolved)
             {
@@ -194,12 +201,13 @@ public partial class YOLOv10<T> : ObjectDetectorBase<T>, IDetectionTrainingModel
         // Neck feature fusion
         var neckFeatures = EnsureNeck.Forward(backboneFeatures);
 
-        // Main detection head
-        var (clsOutputs, regOutputs) = _head.Forward(neckFeatures);
-
-        // The one-to-many head runs only in training, but its lazily sized convolutions must exist
-        // whenever the parameters are enumerated, saved or cloned. Size and harmonize them on the first forward.
+        // Only one head runs here, but the lazily sized convolutions of both must exist whenever the parameters are
+        // enumerated, saved or cloned. Size and harmonize them on the first forward.
         EnsureAuxHeadInitializedFromMainHead(neckFeatures);
+
+        // The one-to-one head needs no suppression; with suppression the one-to-many head is read, as ultralytics does
+        // for end2end=False.
+        var (clsOutputs, regOutputs) = (_useNmsFree ? _head : _auxHead).Forward(neckFeatures);
 
         var outputs = new List<Tensor<T>>();
         outputs.AddRange(clsOutputs);
@@ -209,6 +217,12 @@ public partial class YOLOv10<T> : ObjectDetectorBase<T>, IDetectionTrainingModel
     }
 
     /// <inheritdoc/>
+    private protected override DetectorDefaults Published => DetectorDefaults.Yolo;
+
+    /// <inheritdoc/>
+    private protected override bool MapsBoxesThroughTransform => true;
+
+    /// <inheritdoc/>
     protected override List<Detection<T>> PostProcess(
         List<Tensor<T>> outputs,
         int imageWidth,
@@ -216,77 +230,12 @@ public partial class YOLOv10<T> : ObjectDetectorBase<T>, IDetectionTrainingModel
         double confidenceThreshold,
         double nmsThreshold)
     {
-        int numLevels = outputs.Count / 2;
-        var clsOutputs = outputs.Take(numLevels).ToList();
-        var regOutputs = outputs.Skip(numLevels).ToList();
-
-        var decoded = _head.DecodeOutputs(clsOutputs, regOutputs, _strides, imageHeight, imageWidth);
-
-        float[] boxes = decoded[0].boxes;
-        float[] scores = decoded[0].scores;
-        int[] classIds = decoded[0].classIds;
-
-        // Build detection list with confidence filtering
-        var candidateDetections = new List<Detection<T>>();
-
-        for (int i = 0; i < scores.Length; i++)
-        {
-            if (scores[i] >= confidenceThreshold)
-            {
-                var box = new BoundingBox<T>(
-                    NumOps.FromDouble(boxes[i * 4]),
-                    NumOps.FromDouble(boxes[i * 4 + 1]),
-                    NumOps.FromDouble(boxes[i * 4 + 2]),
-                    NumOps.FromDouble(boxes[i * 4 + 3]));
-
-                int classId = classIds[i];
-                candidateDetections.Add(new Detection<T>(
-                    box,
-                    classId,
-                    NumOps.FromDouble(scores[i]),
-                    classId < ClassNames.Length ? ClassNames[classId] : null));
-            }
-        }
-
-        List<Detection<T>> results;
-
         if (_useNmsFree)
-        {
-            // NMS-free: select top-K detections per class directly
-            results = SelectGlobalTopK(candidateDetections, Options.MaxDetections);
-        }
-        else
-        {
-            // Fall back to standard NMS
-            results = ApplyNms(candidateDetections, nmsThreshold);
-        }
+            return MapToImage(YoloDetections.TopPairs(outputs, _strides, confidenceThreshold, MaxDetections, Options.AgnosticNms, ClassNames),
+                imageWidth, imageHeight);
 
-        // Limit to max detections
-        if (results.Count > Options.MaxDetections)
-        {
-            return results.Take(Options.MaxDetections).ToList();
-        }
-
-        return results;
-    }
-
-    /// <summary>
-    /// NMS-free selection: the global top-<paramref name="maxTotal"/> candidates by score over every anchor and class,
-    /// as YOLOv10's <c>v10postprocess</c> does. No per-class quota is applied, so a crowd of one class is not cut
-    /// short by a few stray detections of other classes.
-    /// </summary>
-    internal List<Detection<T>> SelectGlobalTopK(List<Detection<T>> detections, int maxTotal)
-    {
-        if (detections.Count == 0 || maxTotal <= 0) return new List<Detection<T>>();
-
-        // One conversion pass for every score, then a stable descending sort (ties keep anchor order).
-        var scores = new Tensor<T>(detections.Select(d => d.Confidence).ToArray(), [detections.Count])
-            .Cast<double>().ToArray();
-        return Enumerable.Range(0, detections.Count)
-            .OrderByDescending(i => scores[i])
-            .Take(maxTotal)
-            .Select(i => detections[i])
-            .ToList();
+        var candidates = YoloDetections.BestClassPerAnchor(outputs, _strides, confidenceThreshold, ClassNames);
+        return SuppressAndMap(candidates, imageWidth, imageHeight, nmsThreshold);
     }
 
     /// <inheritdoc/>
@@ -303,14 +252,19 @@ public partial class YOLOv10<T> : ObjectDetectorBase<T>, IDetectionTrainingModel
     }
 
     /// <inheritdoc/>
-    public override Task LoadWeightsAsync(string pathOrUrl, CancellationToken cancellationToken = default)
+    public override async Task LoadWeightsAsync(string pathOrUrl, CancellationToken cancellationToken = default)
     {
-        cancellationToken.ThrowIfCancellationRequested();
+        string path = await ResolveWeightsFileAsync(pathOrUrl, cancellationToken).ConfigureAwait(false);
         // A fresh instance sizes its shape-deferred head/neck weights on the probe first, as Deserialize does,
         // so the values read below land in the layers the first prediction uses.
         EnsureDeferredShapesResolved();
+        if (DetectorCheckpoint.IsTorch(path))
+        {
+            YoloDetections.LoadCheckpoint(path, Name, LoadTorchWeights);
+            return;
+        }
 
-        using var stream = File.OpenRead(pathOrUrl);
+        using var stream = File.OpenRead(path);
         using var reader = new BinaryReader(stream);
 
         // Read and verify magic number and version
@@ -321,9 +275,9 @@ public partial class YOLOv10<T> : ObjectDetectorBase<T>, IDetectionTrainingModel
         }
 
         int version = reader.ReadInt32();
-        if (version != 3)
+        if (version != 4)
         {
-            throw new InvalidDataException($"Unsupported weight file version: {version}. Version 1 files use the pre-YOLOv8Backbone (CSPDarknet/PANet) layout, which cannot be read as the current one; re-save or re-export the weights with this version.");
+            throw new InvalidDataException($"Unsupported YOLOv10 weight file version: {version}. Files before version 4 hold a YOLOv8 backbone and neck, not YOLOv10's own blocks, so the model must be retrained or loaded from a published yolov10 checkpoint.");
         }
 
         // Read model configuration
@@ -349,8 +303,16 @@ public partial class YOLOv10<T> : ObjectDetectorBase<T>, IDetectionTrainingModel
             _auxHead.ReadParameters(reader);
             _auxHeadShapesResolved = true;
         }
+    }
 
-        return Task.CompletedTask;
+    /// <summary>Loads an ultralytics state dict (yolov10n/s/m/b/l/x), both heads.</summary>
+    internal void LoadTorchWeights(AiDotNet.ModelLoading.TorchTensorSource source)
+    {
+        EnsureDeferredShapesResolved();
+        int last = ((YoloStagedBackboneBase<T>)EnsureBackbone).LoadTorchWeights(source);
+        int head = ((YoloPanNeckBase<T>)EnsureNeck).LoadTorchWeights(source, last);
+        _head.LoadTorchWeights(source, $"model.{head}", "one2one_");
+        _auxHead.LoadTorchWeights(source, $"model.{head}");
     }
 
     /// <inheritdoc/>
@@ -361,7 +323,7 @@ public partial class YOLOv10<T> : ObjectDetectorBase<T>, IDetectionTrainingModel
 
         // Write magic number and version for identification
         writer.Write(0x594F4C4F); // "YOLO" in ASCII
-        writer.Write(3); // Version 3: the ultralytics Detect head (Conv+BN+SiLU branches); version 2 stored a bias-only 256-wide head
+        writer.Write(4); // Version 4: YOLOv10's own SCDown, C2fCIB and PSA blocks; version 3 stored YOLOv8's backbone and neck
 
         // Write model configuration
         writer.Write(Name);

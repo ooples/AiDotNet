@@ -13742,12 +13742,13 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                 // paper configurations and exercises the same trunk code. DINO additionally carries the paper's
                 // full transformer (900 queries, 6+6 layers, d=256), bounded here like every other generated
                 // fixture's widths; production defaults are untouched.
-                // DETR also takes the library's Nano size (d=128, 3+3 layers, 50 queries) through its existing
-                // ModelSize knob: 9.3 GB -> 4.3 GB. Not DBNet: at Nano two random images decode to identical
+                // DETR also takes d=128, 3+3 layers and 50 queries through DetrOptions, for the same reason. Not DBNet:
+                // at Nano two random images decode to identical
                 // regions, so DetectBatch_EqualsDetectingEachImageAlone cannot tell batch items apart, and Nano saved
                 // DBNet only 0.6 GB. DINO's transformer is bounded through DINOOptions below.
                 string backbone = model.ClassName == "DETR"
-                    ? ", Backbone = AiDotNet.Models.Options.BackboneType.ResNet18, Size = AiDotNet.Models.Options.ModelSize.Nano"
+                    ? ", Backbone = AiDotNet.Models.Options.BackboneType.ResNet18, Detr = new AiDotNet.Models.Options.DetrOptions "
+                      + "{ HiddenDimension = 128, AttentionHeads = 4, EncoderLayers = 3, DecoderLayers = 3, FeedForwardDimension = 512, Queries = 50 }"
                     : model.ClassName is "DINO" or "DBNet"
                         ? ", Backbone = AiDotNet.Models.Options.BackboneType.ResNet18"
                         : string.Empty;
@@ -19728,6 +19729,11 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             sb.AppendLine("    protected override AiDotNet.ComputerVision.Detection.ObjectDetection.ObjectDetectorBase<double> CreatePositiveObjectDetector(");
             sb.AppendLine("        AiDotNet.Models.Options.ObjectDetectionOptions<double> options)");
             sb.AppendLine($"        => new {typeName}<double>(options);");
+            if (model.ClassName == "DETR")
+            {
+                sb.AppendLine();
+                sb.AppendLine("    protected override bool ReadsDetrOptions => true;");
+            }
         }
         if (family == TestFamily.ObjectDetection && model.ImplementsDetectionTraining)
         {

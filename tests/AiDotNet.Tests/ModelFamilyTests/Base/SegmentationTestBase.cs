@@ -45,7 +45,7 @@ public abstract class SegmentationTestBase<T> : NeuralNetworkModelTestBase<T>
             int e = p % extra, w = p / extra % width, h = p / extra / width;
             int dominant = dominantClasses[(h / tile * tilesPerRow) + (w / tile)];
             int cls = (h & 1) == 0 && (w & 1) == 0
-                ? (dominant + 1 + ((h + w + e) % (classes - 1))) % classes
+                ? (dominant + 1 + (((h / 2) + (w / 2) + e) % (classes - 1))) % classes
                 : dominant;
             target[(cls * spatial) + p] = NumOps.One;
         }

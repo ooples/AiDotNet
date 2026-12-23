@@ -179,7 +179,7 @@ public sealed class DetrFamilySetLossTests
     {
         var sigmoid = new ObjectDetectionOptions<double>
         {
-            InputSize = new[] { 64, 64 }, Size = ModelSize.Nano, NumClasses = 2, SetPredictionLoss = DetrSetLossOptions.ForDino()
+            InputSize = new[] { 64, 64 }, Size = ModelSize.Medium, NumClasses = 2, SetPredictionLoss = DetrSetLossOptions.ForDino()
         };
         var softmax = new ObjectDetectionOptions<double>
         {

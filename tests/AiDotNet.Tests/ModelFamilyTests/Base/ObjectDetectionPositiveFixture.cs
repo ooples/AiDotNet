@@ -33,10 +33,25 @@ internal static class ObjectDetectionPositiveFixture<T> where T : struct
         InputSize = new[] { 64, 64 }, Size = ModelSize.Nano, NumClasses = 2
     };
 
+    /// <summary>The same for DETR, which has no published Nano model: a ResNet-18, three layers of width 128 and 50 queries.</summary>
+    internal static ObjectDetectionOptions<T> CreateDetrOptions()
+    {
+        var options = CreateOptions();
+        options.Backbone = BackboneType.ResNet18;
+        options.Detr = new DetrOptions
+        {
+            HiddenDimension = DetrWidth, AttentionHeads = 4, EncoderLayers = DetrLayers, DecoderLayers = DetrLayers,
+            FeedForwardDimension = 512, Queries = DetrQueries
+        };
+        return options;
+    }
+
+    internal const int DetrWidth = 128, DetrLayers = 3, DetrQueries = 50;
+
     internal static void Verify(ObjectDetectorBase<T> detector)
     {
         var profile = ProfileOf(detector);
-        VerifyOne(detector, profile, suppressionDisabled: detector is YOLOv10<T> or DINO<T> or RTDETR<T>);
+        VerifyOne(detector, profile, suppressionDisabled: detector is YOLOv10<T> or DINO<T> or RTDETR<T> or DETR<T>);
         if (detector is YOLOv10<T>)
         {
             // YOLOv10 intentionally defaults to NMS-free. Test that public default separately
@@ -63,7 +78,8 @@ internal static class ObjectDetectionPositiveFixture<T> where T : struct
     {
         detector.SetTrainingMode(false);
         Assert.Equal(2, detector.NumClasses);
-        Assert.Equal(300, detector.MaxDetections); // No candidate is hidden by the cap in these profiles.
+        // Only Faster R-CNN's published cap, 100, hides candidates in these profiles.
+        Assert.True(detector.MaxDetections >= (profile == HeadProfile.FasterRcnn ? 100 : 300));
         var image = new Tensor<T>(new[] { 1, 3, 64, 64 });
         var normalized = new Tensor<T>(new[] { 1, 3, 64, 64 });
         for (int channel = 0; channel < 3; channel++)
@@ -73,6 +89,15 @@ internal static class ObjectDetectionPositiveFixture<T> where T : struct
                     image[0, channel, y, x] = ToT(255);
                     normalized[0, channel, y, x] = ToT(1);
                 }
+        if (profile is HeadProfile.FasterRcnn or HeadProfile.Detr)
+        {
+            // torchvision's detectors and DETR subtract ImageNet's mean and divide by its standard deviation.
+            double[] mean = { 0.485, 0.456, 0.406 }, std = { 0.229, 0.224, 0.225 };
+            for (int channel = 0; channel < 3; channel++)
+                for (int y = 0; y < 64; y++)
+                    for (int x = 0; x < 64; x++)
+                        normalized[0, channel, y, x] = ToT((ToD(normalized[0, channel, y, x]) - mean[channel]) / std[channel]);
+        }
         // Predict expects network input, whereas Detect normalizes [0,255] pixels. The two
         // tensors above represent exactly the same image at those respective public boundaries.
         detector.Predict(normalized);
@@ -80,24 +105,29 @@ internal static class ObjectDetectionPositiveFixture<T> where T : struct
             .Where(chunk => chunk.Role == ParameterSlotRole.Trainable).ToArray();
         Assert.NotEmpty(trainable);
         Assert.All(trainable, chunk => Assert.True(chunk.IsWritableInPlace, chunk.StableId));
-        foreach (var chunk in trainable) chunk.Tensor.Fill(ToT(0));
+        // DETR's queries reach its outputs only through live attention, so its transformer keeps its random weights.
+        if (profile != HeadProfile.Detr)
+            foreach (var chunk in trainable) chunk.Tensor.Fill(ToT(0));
         ConfigureHead(detector, trainable, profile);
 
         var raw = detector.Predict(normalized);
         var expected = ExpectedCandidates(raw, profile);
         AssertCandidatePreconditions(expected);
-        AssertMatches(detector.Detect(image, 0.05, 1.0), expected);
+        AssertMatches(detector.Detect(image, 0.05, 1.0), Capped(expected, detector));
 
         var suppressed = SuppressIndependently(expected, 0.45);
-        Assert.Equal(profile is HeadProfile.FasterRcnn or HeadProfile.CascadeRcnn ? 39 : 1, suppressed.Count);
+        Assert.Equal(profile switch { HeadProfile.FasterRcnn => 36, HeadProfile.CascadeRcnn => 39, _ => 1 }, suppressed.Count);
         Assert.True(suppressed.Count < expected.Count, "The controlled candidates must actually exercise NMS.");
-        AssertMatches(detector.Detect(image, 0.05, 0.45), suppressionDisabled ? expected : suppressed);
+        AssertMatches(detector.Detect(image, 0.05, 0.45), suppressionDisabled ? Capped(expected, detector) : suppressed);
 
         // Same live model and image: the threshold must reject these known scores, not merely
         // happen to produce fewer detections on another random initialization.
         Assert.All(expected, candidate => Assert.True(candidate.Score < 0.99));
         Assert.Empty(detector.Detect(image, 0.99, 0.45).Detections);
     }
+
+    private static List<ExpectedDetection> Capped(List<ExpectedDetection> ordered, ObjectDetectorBase<T> detector)
+        => ordered.Take(detector.MaxDetections).ToList();
 
     private static void ConfigureHead(ObjectDetectorBase<T> detector, ParameterChunk<T>[] trainable, HeadProfile profile)
     {
@@ -128,7 +158,7 @@ internal static class ObjectDetectionPositiveFixture<T> where T : struct
             var content = transformer.ContentQueries;
             foreach (var (row, column, value) in DinoContent) content[row, column] = ToT(value);
             transformer.ClassHead.Weight[0, 0] = ToT(1); // [input, output] storage.
-            transformer.ClassHead.Bias[0] = ToT(ForegroundBias(profile));
+            transformer.ClassHead.Bias[0] = ToT(DinoForegroundBias);
             transformer.ClassHead.Bias[1] = ToT(-20);
             var boxBias = transformer.BoxHead.Layers[transformer.BoxHead.Layers.Count - 1].Bias;
             for (int c = 0; c < 4; c++) boxBias[c] = ToT(DinoBoxDelta[c]);
@@ -172,30 +202,14 @@ internal static class ObjectDetectionPositiveFixture<T> where T : struct
         }
         if (profile is HeadProfile.Detr)
         {
-            const int hidden = 128;
-            int queries = profile == HeadProfile.Detr ? 50 : 100;
-            foreach (var chunk in trainable.Where(chunk => chunk.Tensor.Rank == 1 && chunk.Tensor.Length == hidden))
-                chunk.Tensor.Fill(ToT(1));
-            var embeddings = trainable.Where(chunk => HasMatrixShape(chunk.Tensor, queries, hidden)).ToArray();
-            Assert.Single(embeddings);
-            foreach (var embedding in embeddings)
-            {
-                // Two different zero-mean query directions survive the actual normalization
-                // layers. Class logits differ; all-zero tied queries cannot prove ordering.
-                embedding.Tensor[0, 0] = ToT(1);
-                embedding.Tensor[0, 1] = ToT(1);
-                embedding.Tensor[0, 2] = ToT(-1);
-                embedding.Tensor[0, 3] = ToT(-1);
-                embedding.Tensor[1, 0] = ToT(1);
-                embedding.Tensor[1, 1] = ToT(-1);
-            }
-            int classes = ClassColumns(profile);
-            var weights = Assert.Single(trainable, chunk => HasMatrixShape(chunk.Tensor, hidden, classes)).Tensor;
-            weights[0, 0] = ToT(1); // Actual Dense storage is [input,output], not [output,input].
-            var bias = Assert.Single(trainable, chunk => chunk.Tensor.Rank == 1 && chunk.Tensor.Length == classes).Tensor;
-            bias[0] = ToT(ForegroundBias(profile));
+            // Every query predicts the box (16, 16, 48, 48); its score follows the first coordinate of its decoder state.
+            foreach (var chunk in trainable.Where(chunk => chunk.Tensor.Shape[chunk.Tensor.Rank - 1] is 3 or 4 && chunk.Tensor.Rank <= 2))
+                chunk.Tensor.Fill(ToT(0));
+            Assert.Single(trainable, chunk => HasMatrixShape(chunk.Tensor, DetrWidth, 4));
+            Assert.Single(trainable, chunk => HasMatrixShape(chunk.Tensor, DetrWidth, 3)).Tensor[0, 0] = ToT(0.1);
+            var bias = Assert.Single(trainable, chunk => chunk.Tensor.Rank == 1 && chunk.Tensor.Length == 3).Tensor;
             bias[1] = ToT(-20);
-            if (classes == 3) bias[2] = ToT(2); // DETR background is the last class.
+            bias[2] = ToT(1); // no-object, the last class
             return;
         }
 
@@ -204,7 +218,10 @@ internal static class ObjectDetectionPositiveFixture<T> where T : struct
         // every Cascade R-CNN stage); both fc matrices take the [0, 0] route and the unit biases below.
         int headInput = FasterRCNN<T>.BoxHeadWidth;
         Assert.Equal(stageCount, trainable.Count(chunk => HasMatrixShape(chunk.Tensor, headInput, 3)));
-        Assert.Equal(stageCount, trainable.Count(chunk => chunk.Tensor.Rank == 1 && chunk.Tensor.Length == 3));
+        // Faster R-CNN's proposal head has three biases of its own, one logit per anchor; they stay zero.
+        bool IsClassBias(ParameterChunk<T> chunk)
+            => chunk.Tensor.Rank == 1 && chunk.Tensor.Length == 3 && !chunk.StableId.Contains("::_rpn");
+        Assert.Equal(stageCount, trainable.Count(IsClassBias));
         foreach (var chunk in trainable)
         {
             var tensor = chunk.Tensor;
@@ -226,7 +243,7 @@ internal static class ObjectDetectionPositiveFixture<T> where T : struct
                 tensor[1, 1] = ToT(3.5);
                 tensor[0, 1] = ToT(2e-6);
             }
-            else if (tensor.Rank == 1 && tensor.Length == 3)
+            else if (IsClassBias(chunk))
                 tensor[2] = ToT(-20); // R-CNN background is the first class, unlike DETR.
         }
     }
@@ -237,7 +254,7 @@ internal static class ObjectDetectionPositiveFixture<T> where T : struct
             HeadProfile.Yolo => ExpectedYolo(raw),
             HeadProfile.Dino => ExpectedDino(raw),
             HeadProfile.RtDetr => ExpectedRtdetr(raw),
-            HeadProfile.Detr => ExpectedDetr(raw, profile),
+            HeadProfile.Detr => ExpectedDetr(raw),
             HeadProfile.FasterRcnn or HeadProfile.CascadeRcnn => ExpectedRcnn(raw, profile),
             _ => throw new ArgumentOutOfRangeException(nameof(profile))
         };
@@ -297,7 +314,7 @@ internal static class ObjectDetectionPositiveFixture<T> where T : struct
         var expected = new List<ExpectedDetection>();
         for (int query = 0; query < queries; query++)
         {
-            double classLogit = DinoHiddenFirstCoordinate(query) + ForegroundBias(HeadProfile.Dino);
+            double classLogit = DinoHiddenFirstCoordinate(query) + DinoForegroundBias;
             AssertClose(classLogit, ToD(raw[0, query * classes]));
             AssertClose(-20, ToD(raw[0, query * classes + 1]));
             var box = new double[4];
@@ -410,62 +427,23 @@ internal static class ObjectDetectionPositiveFixture<T> where T : struct
         Assert.Equal(2, expected.Count); // the two right-hand level-2 tokens
         return expected.OrderByDescending(candidate => candidate.Score).ToList();
     }
-    private static List<ExpectedDetection> ExpectedDetr(Tensor<T> raw, HeadProfile profile)
+    private static List<ExpectedDetection> ExpectedDetr(Tensor<T> raw)
     {
-        int queries = profile == HeadProfile.Detr ? 50 : 100;
-        int classes = ClassColumns(profile);
-        Assert.Equal(new[] { 1, queries * (classes + 4) }, raw.Shape.ToArray());
+        Assert.Equal(new[] { 1, DetrQueries * 7 }, raw.Shape.ToArray());
         var expected = new List<ExpectedDetection>();
-        for (int query = 0; query < queries; query++)
+        for (int query = 0; query < DetrQueries; query++)
         {
-            double classLogit = NormalizedQueryFirstCoordinate(query, 1) + ForegroundBias(profile);
-            AssertClose(classLogit, ToD(raw[0, query * classes]));
-            AssertClose(-20, ToD(raw[0, query * classes + 1]));
-            if (classes == 3) AssertClose(2, ToD(raw[0, query * classes + 2]));
-            // The decoder's public score storage is float. DETR's softmax includes the actual
-            // background probability; DINO and RT-DETR score each class with its own sigmoid.
-            double score = classes == 3
-                ? (float)(1 / (1 + Math.Exp(-20 - classLogit) + Math.Exp(2 - classLogit)))
-                : (float)(1 / (1 + Math.Exp(-classLogit)));
-            if (query < 2)
-            {
-                Assert.True(score > 0.05);
-                expected.Add(new ExpectedDetection(score, 16, 16, 48, 48));
-            }
-            else Assert.True(score < 0.05);
+            double classLogit = ToD(raw[0, query * 3]);
+            AssertClose(-20, ToD(raw[0, query * 3 + 1]));
+            AssertClose(1, ToD(raw[0, query * 3 + 2]));
+            expected.Add(new ExpectedDetection(1 / (1 + Math.Exp(-20 - classLogit) + Math.Exp(1 - classLogit)), 16, 16, 48, 48));
         }
-        for (int index = queries * classes; index < raw.Length; index++) AssertClose(0, ToD(raw[0, index]));
+        for (int index = DetrQueries * 3; index < raw.Length; index++) AssertClose(0, ToD(raw[0, index]));
         return expected.OrderByDescending(candidate => candidate.Score).ToList();
     }
 
-    /// <summary>DETR's softmax head has a trailing no-object column; DINO and RT-DETR use per-class sigmoids.</summary>
-    private static int ClassColumns(HeadProfile profile) => profile == HeadProfile.Detr ? 3 : 2;
-
-    /// <summary>
-    /// Class-0 bias. A sigmoid score is not diluted by a background column, so the sigmoid profiles use
-    /// a lower bias to keep the two controlled queries strictly between the 0.05 and 0.99 thresholds.
-    /// </summary>
-    private static double ForegroundBias(HeadProfile profile) => profile == HeadProfile.Detr ? -4 : -6;
-
-    private static double NormalizedQueryFirstCoordinate(int query, int embeddingCount)
-    {
-        var values = new double[128];
-        if (query == 0)
-            (values[0], values[1], values[2], values[3]) = (embeddingCount, embeddingCount, -embeddingCount, -embeddingCount);
-        else if (query == 1)
-            (values[0], values[1]) = (embeddingCount, -embeddingCount);
-        // Nano has three decoder layers, each with three real residual + affine layer norms.
-        // Projection weights are zero and projection bias, gamma, beta are one.
-        for (int normalization = 0; normalization < 9; normalization++)
-        {
-            for (int index = 0; index < values.Length; index++) values[index] += 1;
-            double mean = values.Average();
-            double variance = values.Sum(value => (value - mean) * (value - mean)) / values.Length;
-            double scale = Math.Sqrt(variance + 1e-6);
-            for (int index = 0; index < values.Length; index++) values[index] = (values[index] - mean) / scale + 1;
-        }
-        return values[0];
-    }
+    /// <summary>DINO's class-0 bias: it keeps the two controlled queries strictly between the 0.05 and 0.99 thresholds.</summary>
+    private const double DinoForegroundBias = -6;
 
     private static List<ExpectedDetection> ExpectedRcnn(Tensor<T> raw, HeadProfile profile)
     {
@@ -475,12 +453,16 @@ internal static class ObjectDetectionPositiveFixture<T> where T : struct
         // [N,4] for Cascade R-CNN's stages), [N,4] proposals, optional earlier cascade heads, then
         // 1023*2 objectness and 1023*4 RPN regression values. N is the fixed proposal cap: the 275 real
         // rows come first and the rest are all-zero padding, so the layout never depends on the scores.
-        const int proposals = 275;
+        // Faster R-CNN follows torchvision: one objectness logit per anchor, and anchors rounded to whole pixels around
+        // the cells' corners, of which 252 stay (counted with torchvision's own anchors, clipping and IoU).
+        bool torchvision = profile == HeadProfile.FasterRcnn;
+        int proposals = torchvision ? 252 : 275;
+        int rpnValues = 1023 * (torchvision ? 5 : 6);
         int rows = FasterRCNN<T>.PostNmsTopK;
         int stageCount = profile == HeadProfile.CascadeRcnn ? 3 : 1;
         int deltaWidth = profile == HeadProfile.CascadeRcnn ? 4 : 12;
         int stageWidth = 3 + deltaWidth;
-        Assert.Equal(new[] { 1, rows * (4 + stageCount * stageWidth) + 1023 * 6 }, raw.Shape.ToArray());
+        Assert.Equal(new[] { 1, rows * (4 + stageCount * stageWidth) + rpnValues }, raw.Shape.ToArray());
         var expected = new List<ExpectedDetection>();
         var foregroundLogits = Enumerable.Range(0, proposals).Select(proposal => ToD(raw[0, proposal * 3 + 1])).ToArray();
         Assert.True(foregroundLogits.Min() >= 3 && foregroundLogits.Max() <= 5,
@@ -511,8 +493,17 @@ internal static class ObjectDetectionPositiveFixture<T> where T : struct
             for (int index = offset + proposals * 3; index < offset + rows * stageWidth; index++)
                 AssertClose(0, ToD(raw[0, index]));
         }
-        for (int index = raw.Length - 1023 * 6; index < raw.Length; index++) AssertClose(0, ToD(raw[0, index]));
+        for (int index = raw.Length - rpnValues; index < raw.Length; index++) AssertClose(0, ToD(raw[0, index]));
         var sorted = expected.OrderByDescending(candidate => candidate.Score).ToList();
+        if (torchvision)
+        {
+            // The first of the best-scored anchors: the stride-4, ratio-1/2 one at (56, 44), 46 by 22 pixels, clipped.
+            AssertClose(33, sorted[0].Left);
+            AssertClose(33, sorted[0].Top);
+            AssertClose(64, sorted[0].Right);
+            AssertClose(55, sorted[0].Bottom);
+            return sorted;
+        }
         // Highest-score actual proposal is the stride-4, ratio-1/2 anchor centered at (62,46),
         // with width 32*sqrt(2), height 32/sqrt(2), and right edge clipped to the image.
         AssertClose(62 - 16 * Math.Sqrt(2), sorted[0].Left);
