@@ -223,6 +223,94 @@ public abstract partial class VisionLanguageModelBase<T> : NeuralNetworkBase<T>,
     }
 
     /// <summary>
+    /// The error of a native text method whose network cannot write text: it has no vocabulary output layer, so its result
+    /// would be hidden states, not words.
+    /// </summary>
+    private protected NotSupportedException TextUnavailable() => new(
+        $"{GetType().Name} cannot generate text in native mode: its network has no vocabulary output layer. "
+        + "Predict returns the network's hidden states; the ONNX constructor runs an exported model.");
+
+    /// <summary>
+    /// The error of a native text-to-image method whose model has no trained image decoder, so any image would be made up.
+    /// </summary>
+    private protected NotSupportedException ImageUnavailable() => new(
+        $"{GetType().Name} cannot generate images in native mode: its published image decoder is not implemented. "
+        + "The ONNX constructor runs an exported model.");
+
+    /// <summary>
+    /// The options of a model with a two-layer MLP connector, whose <c>ProjectionDim</c> sets that connector's hidden width;
+    /// null for every other model.
+    /// </summary>
+    private protected virtual InstructionTuned.InstructionTunedVLMOptions? ConnectorOptions => null;
+
+    // The connector's first layer: after the patch embedding, its normalization and the vision blocks. Null when the caller
+    // supplied the layers, also when the model was loaded from a file that holds such layers.
+    private int? ConnectorLayer
+    {
+        get
+        {
+            if (Architecture.Layers is { Count: > 0 } || ConnectorOptions is not { } options) return null;
+            int perBlock = options.DropoutRate > 0 ? 6 : 5, first = 2 + options.NumVisionLayers * perBlock;
+            return Layers.Count == first + 3 + options.NumDecoderLayers * perBlock
+                && Layers[first] is DenseLayer<T> && Layers[first + 1] is DenseLayer<T> ? first : null;
+        }
+    }
+
+    /// <summary>
+    /// The number of layers up to and including the MLP connector, or half of the layers the caller supplied. Computed, not
+    /// saved: files up to version 0.236.1 hold a value that is one layer too small.
+    /// </summary>
+    private protected int EncoderLayerEnd => ConnectorLayer + 3 ?? Layers.Count / 2;
+
+    // The ProjectionDim the caller created this model with, while a file is loaded: the file's options replace the model's
+    // before the layers are read. Null for a model the loader created itself, whose options are only the type's defaults.
+    private int? _callerConnectorWidth;
+
+    /// <inheritdoc/>
+    /// <exception cref="InvalidDataException">The saved connector's hidden width is not the <c>ProjectionDim</c> this model was
+    /// created with, or the saved connector's own layers disagree on it.</exception>
+    public override void Deserialize(Stream source)
+    {
+        _callerConnectorWidth = IsOnnxMode || SerializedArchitectureAdoption.IsActive || ConnectorLayer is null
+            ? null : ConnectorOptions?.ProjectionDim;
+        try
+        {
+            base.Deserialize(source);
+        }
+        finally
+        {
+            _callerConnectorWidth = null;
+        }
+    }
+
+    /// <inheritdoc/>
+    protected override void DeserializeNetworkSpecificData(BinaryReader reader)
+    {
+        base.DeserializeNetworkSpecificData(reader);
+        if (IsOnnxMode || ConnectorLayer is not { } first || ConnectorOptions is not { } options) return;
+
+        // The width sizes these two layers and no other. An input below 1 means the layer has no weights yet.
+        int saved = Layers[first].GetOutputShape()[^1], read = Layers[first + 1].GetInputShape()[^1];
+        if (read > 0 && read != saved)
+            throw new InvalidDataException(
+                $"The saved {GetType().Name} has a damaged connector: layer {first} ({Layers[first].GetType().Name}) writes {saved} "
+                + $"values, but layer {first + 1} ({Layers[first + 1].GetType().Name}) reads {read}.");
+
+        if (_callerConnectorWidth is { } wanted && saved != wanted)
+            throw new InvalidDataException(
+                $"The saved {GetType().Name} has a connector {saved} wide, but ProjectionDim is {wanted}. Create the model with "
+                + $"ProjectionDim = {saved} and load the file into it. Models saved before that option set the width have 4 x VisionDim.");
+
+        int stated = options.ProjectionDim;
+        if (saved == stated) return;
+        // A file from before the option was honored states another width than its connector has; the weights decide.
+        options.ProjectionDim = saved;
+        System.Diagnostics.Trace.TraceWarning(
+            $"[AiDotNet] The saved {GetType().Name} states ProjectionDim = {stated}, but its connector is {saved} wide. "
+            + $"ProjectionDim is now {saved}.");
+    }
+
+    /// <summary>
     /// The output of a loaded ONNX graph for an image, for models whose published language model is not implemented: they
     /// cannot answer in native mode, and a single-input graph never sees a prompt.
     /// </summary>
@@ -435,77 +523,6 @@ public abstract partial class VisionLanguageModelBase<T> : NeuralNetworkBase<T>,
     }
 
     /// <summary>
-    /// Paints a grid of per-cell colours into a square HWC image, one <c>patch x patch</c> block per cell:
-    /// pixel (gy * patch + py, gx * patch + px) = colors[gy, gx, :] * patchWeights[py, px]. Blocks that run
-    /// past the image edge are cropped and pixels no block reaches stay zero.
-    /// </summary>
-    /// <param name="colors">Cell colours, shape [gridHeight, gridWidth, channels].</param>
-    /// <param name="patchWeights">Per-position weights inside a block, shape [patch, patch].</param>
-    /// <param name="outSize">Output image side length.</param>
-    /// <returns>The image flattened as [outSize * outSize * channels] in row-major HWC order.</returns>
-    private protected Tensor<T> PaintPatchGrid(Tensor<T> colors, Tensor<T> patchWeights, int outSize)
-    {
-        int gridH = colors.Shape[0], gridW = colors.Shape[1], channels = colors.Shape[2];
-        int patch = patchWeights.Shape[0];
-        var blocks = Engine.TensorMultiply(
-            Engine.TensorBroadcastTo(colors.Reshape([gridH, 1, gridW, 1, channels]), [gridH, patch, gridW, patch, channels]),
-            Engine.TensorBroadcastTo(patchWeights.Reshape([1, patch, 1, patch, 1]), [gridH, patch, gridW, patch, channels]));
-        int coveredH = gridH * patch, coveredW = gridW * patch;
-        var image = blocks.Reshape([coveredH, coveredW, channels]);
-
-        int keptH = Math.Min(coveredH, outSize), keptW = Math.Min(coveredW, outSize);
-        if (keptH < coveredH || keptW < coveredW)
-            image = Engine.TensorSlice(image, [0, 0, 0], [keptH, keptW, channels]);
-        if (keptW < outSize)
-            image = Engine.TensorConcatenate([image, new Tensor<T>([keptH, outSize - keptW, channels])], 1);
-        if (keptH < outSize)
-            image = Engine.TensorConcatenate([image, new Tensor<T>([outSize - keptH, outSize, channels])], 0);
-
-        return image.Reshape([outSize * outSize * channels]);
-    }
-
-    /// <summary>
-    /// Placeholder VQ palette: maps each token id to RGB ((id * 7 + 13) % 256, (id * 11 + 37) % 256,
-    /// (id * 17 + 61) % 256) / 255.
-    /// </summary>
-    /// <param name="tokenIds">Token ids (non-negative).</param>
-    /// <returns>Colours of shape [tokenIds.Length, 3].</returns>
-    private protected Tensor<T> HashTokenColors(int[] tokenIds) =>
-        HashTokenColors(new Tensor<int>(new[] { tokenIds.Length }, Vector<int>.FromArray(tokenIds)).Cast<T>());
-
-    /// <summary>
-    /// Placeholder VQ palette for integer-valued token ids held as <typeparamref name="T"/>.
-    /// </summary>
-    /// <param name="tokenIds">Integer-valued, non-negative token ids.</param>
-    /// <returns>Colours of shape [tokenIds.Length, 3].</returns>
-    private protected Tensor<T> HashTokenColors(Tensor<T> tokenIds)
-    {
-        int count = tokenIds.Length;
-        var ids = tokenIds.Reshape([count]);
-        var modulus = Tensor<T>.CreateDefault([count], NumOps.FromDouble(256));
-        T inv255 = NumOps.FromDouble(1.0 / 255.0);
-        Tensor<T> Channel(double multiplier, double offset) => Engine.TensorMultiplyScalar(
-            Engine.TensorRemainder(
-                Engine.TensorAddScalar(Engine.TensorMultiplyScalar(ids, NumOps.FromDouble(multiplier)), NumOps.FromDouble(offset)),
-                modulus),
-            inv255).Reshape([count, 1]);
-        return Engine.TensorConcatenate([Channel(7, 13), Channel(11, 37), Channel(17, 61)], 1);
-    }
-
-    /// <summary>
-    /// Patch weights 0.9 + 0.1 * sin(pi * px / patch) * sin(pi * py / patch) for a <c>patch x patch</c> block.
-    /// </summary>
-    /// <param name="patchSize">Block side length.</param>
-    /// <returns>Weights of shape [patchSize, patchSize] indexed [py, px].</returns>
-    private protected Tensor<T> SinePatchWeights(int patchSize)
-    {
-        var wave = Engine.TensorSin(Engine.TensorMultiplyScalar(
-            Engine.TensorArange<T>(0, patchSize, 1), NumOps.FromDouble(Math.PI / patchSize)));
-        return Engine.TensorAddScalar(
-            Engine.TensorMultiplyScalar(Engine.TensorOuter(wave, wave), NumOps.FromDouble(0.1)), NumOps.FromDouble(0.9));
-    }
-
-    /// <summary>
     /// Reads a source cyclically: result[d] = source[d % source.Length] for d &lt; <paramref name="count"/>.
     /// </summary>
     /// <param name="source">Values to read (flattened).</param>
@@ -607,29 +624,6 @@ public abstract partial class VisionLanguageModelBase<T> : NeuralNetworkBase<T>,
             Engine.TensorZerosLike(scaled));
         var truncated = Engine.TensorTrunc(sanitized);
         return Engine.TensorClamp<T>(truncated, NumOps.Zero, NumOps.FromDouble(vocabularySize - 1));
-    }
-
-    /// <summary>
-    /// Projects the leading <paramref name="taps"/> hidden values onto a bank of sinusoids:
-    /// result[g] = sum_h hidden[h] * wave((g + 1) * (h + 1) * frequency) / divisor, h &lt; taps.
-    /// </summary>
-    /// <param name="hidden">Hidden state (read flattened); must hold at least <paramref name="taps"/> values.</param>
-    /// <param name="outputs">Number of outputs.</param>
-    /// <param name="taps">Number of leading hidden values used.</param>
-    /// <param name="frequency">Angular step of the sinusoid bank.</param>
-    /// <param name="useCosine">True for cosine waves, false for sine waves.</param>
-    /// <param name="divisor">Normaliser applied to every output.</param>
-    /// <returns>Projection of shape [outputs] (zeros when <paramref name="taps"/> is 0).</returns>
-    private protected Tensor<T> WaveProjection(Tensor<T> hidden, int outputs, int taps, double frequency, bool useCosine, double divisor)
-    {
-        if (taps <= 0 || outputs <= 0)
-            return new Tensor<T>([Math.Max(0, outputs)]);
-        var phase = Engine.TensorMultiplyScalar(
-            Engine.TensorOuter(Engine.TensorArange<T>(1, outputs + 1, 1), Engine.TensorArange<T>(1, taps + 1, 1)),
-            NumOps.FromDouble(frequency));
-        var basis = useCosine ? Engine.TensorCos(phase) : Engine.TensorSin(phase);
-        var leading = Engine.TensorSlice(hidden.Reshape([hidden.Length]), [0], [taps]).Reshape([taps, 1]);
-        return Engine.TensorDivideScalar(Engine.TensorMatMul(basis, leading).Reshape([outputs]), NumOps.FromDouble(divisor));
     }
 
     /// <summary>

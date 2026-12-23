@@ -31735,3 +31735,17 @@ override AiDotNet.VisionLanguage.VisualChatModelBase<T>.ThrowIfCannotTrain() -> 
 *REMOVED*override AiDotNet.VisionLanguage.Document.GOTOCR2<T>.ThrowIfCannotTrain() -> void
 *REMOVED*override AiDotNet.VisionLanguage.InstructionTuned.LLaVANeXT<T>.ThrowIfCannotTrain() -> void
 *REMOVED*override AiDotNet.VisionLanguage.InstructionTuned.Qwen2VL<T>.ThrowIfCannotTrain() -> void
+*REMOVED*AiDotNet.VisionLanguage.InstructionTuned.InternVL25Options.PixelShuffleFactor.get -> int
+*REMOVED*AiDotNet.VisionLanguage.InstructionTuned.InternVL25Options.PixelShuffleFactor.set -> void
+*REMOVED*AiDotNet.VisionLanguage.InstructionTuned.InternVL2Options.PixelShuffleFactor.get -> int
+*REMOVED*AiDotNet.VisionLanguage.InstructionTuned.InternVL2Options.PixelShuffleFactor.set -> void
+*REMOVED*AiDotNet.VisionLanguage.InstructionTuned.InternVL3Options.PixelShuffleFactor.get -> int
+*REMOVED*AiDotNet.VisionLanguage.InstructionTuned.InternVL3Options.PixelShuffleFactor.set -> void
+*REMOVED*AiDotNet.VisionLanguage.InstructionTuned.NVLMOptions.CrossAttentionDim.get -> int
+*REMOVED*AiDotNet.VisionLanguage.InstructionTuned.NVLMOptions.CrossAttentionDim.set -> void
+*REMOVED*AiDotNet.VisionLanguage.Unified.ShowOOptions.DiffusionSteps.get -> int
+*REMOVED*AiDotNet.VisionLanguage.Unified.ShowOOptions.DiffusionSteps.set -> void
+*REMOVED*AiDotNet.VisionLanguage.Unified.ShowOOptions.ImageTokenCount.get -> int
+*REMOVED*AiDotNet.VisionLanguage.Unified.ShowOOptions.ImageTokenCount.set -> void
+override AiDotNet.VisionLanguage.VisionLanguageModelBase<T>.DeserializeNetworkSpecificData(System.IO.BinaryReader! reader) -> void
+override AiDotNet.VisionLanguage.VisionLanguageModelBase<T>.Deserialize(System.IO.Stream! source) -> void

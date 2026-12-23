@@ -9,8 +9,6 @@ using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Onnx;
 using AiDotNet.Optimizers;
-using AiDotNet.Tokenization;
-using AiDotNet.Tokenization.Interfaces;
 using AiDotNet.VisionLanguage.Interfaces;
 
 namespace AiDotNet.VisionLanguage.InstructionTuned;
@@ -67,7 +65,6 @@ public partial class MPLUGOwl2<T> : VisionLanguageModelBase<T>, IInstructionTune
     private readonly MPLUGOwl2Options _options;
 
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
-    private readonly ITokenizer? _tokenizer;
     private bool _useNativeMode;
     private bool _disposed;
 
@@ -96,7 +93,6 @@ public partial class MPLUGOwl2<T> : VisionLanguageModelBase<T>, IInstructionTune
             throw new FileNotFoundException($"ONNX model not found: {modelPath}", modelPath);
         _options.ModelPath = modelPath;
         OnnxModel = new OnnxModel<T>(modelPath, _options.OnnxOptions);
-        _tokenizer = ClipTokenizerFactory.CreateSimple(vocabSize: _options.VocabSize);
         InitializeLayers();
     }
 
@@ -119,7 +115,6 @@ public partial class MPLUGOwl2<T> : VisionLanguageModelBase<T>, IInstructionTune
         base.ImageChannels = 3;
         base.EmbeddingDim = _options.DecoderDim;
         PromptVocabularySize = _options.VocabSize;
-        _tokenizer = ClipTokenizerFactory.CreateSimple(vocabSize: _options.VocabSize);
         InitializeLayers();
     }
 
@@ -163,6 +158,7 @@ public partial class MPLUGOwl2<T> : VisionLanguageModelBase<T>, IInstructionTune
     /// (3) LLaMA-2 backbone (replaces LLaMA) for stronger language modeling,
     /// (4) Multi-image understanding for spatial / interaction reasoning.
     /// </summary>
+    /// <exception cref="NotSupportedException">Always in native mode, until the model is rebuilt after its paper.</exception>
     public Tensor<T> GenerateFromImage(Tensor<T> image, string? prompt = null)
     {
         ThrowIfDisposed();
@@ -170,27 +166,7 @@ public partial class MPLUGOwl2<T> : VisionLanguageModelBase<T>, IInstructionTune
         if (IsOnnxMode && OnnxModel is not null)
             return OnnxModel.Run(p);
 
-        var visionOut = p;
-        foreach (var l in Layers)
-            visionOut = l.Forward(visionOut);
-
-        var abstractorOut = visionOut;
-        foreach (var l in _abstractorLayers)
-            abstractorOut = l.Forward(abstractorOut);
-
-        Tensor<T>? promptTokens = null;
-        if (prompt is not null)
-            promptTokens = TokenizeText(prompt);
-
-        var decoderInput = abstractorOut;
-        if (promptTokens is not null)
-            decoderInput = FusePromptTokens(abstractorOut, promptTokens);
-
-        var output = decoderInput;
-        foreach (var l in _decoderLayers)
-            output = l.Forward(output);
-
-        return output;
+        throw TextUnavailable();
     }
 
     /// <inheritdoc />
@@ -270,16 +246,6 @@ public partial class MPLUGOwl2<T> : VisionLanguageModelBase<T>, IInstructionTune
         RegisterAuxiliaryEncoderStream(_decoderLayers);
     }
 
-    private Tensor<T> TokenizeText(string text)
-    {
-        if (_tokenizer is null)
-            throw new InvalidOperationException("Tokenizer not initialized.");
-        var encoding = _tokenizer.Encode(text);
-        int seqLen = Math.Min(encoding.TokenIds.Count, _options.MaxSequenceLength);
-        var tokens = TokenIdsToTensor(encoding.TokenIds, seqLen);
-        return tokens;
-    }
-
     /// <inheritdoc />
     protected override Tensor<T> PredictCore(Tensor<T> input)
     {
@@ -322,10 +288,6 @@ public partial class MPLUGOwl2<T> : VisionLanguageModelBase<T>, IInstructionTune
         m.AdditionalInfo["LanguageModel"] = _options.LanguageModelName;
         return m;
     }
-
-
-
-
 
     private void ThrowIfDisposed()
     {

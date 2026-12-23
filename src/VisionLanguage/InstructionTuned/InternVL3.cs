@@ -6,8 +6,6 @@ using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.Onnx;
 using AiDotNet.Optimizers;
-using AiDotNet.Tokenization;
-using AiDotNet.Tokenization.Interfaces;
 using AiDotNet.VisionLanguage.Interfaces;
 
 namespace AiDotNet.VisionLanguage.InstructionTuned;
@@ -65,7 +63,6 @@ public partial class InternVL3<T> : VisionLanguageModelBase<T>, IInstructionTune
     private readonly InternVL3Options _options;
 
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
-    private readonly ITokenizer? _tokenizer;
     private bool _useNativeMode;
     private bool _disposed;
     private int _encoderLayerEnd;
@@ -90,7 +87,6 @@ public partial class InternVL3<T> : VisionLanguageModelBase<T>, IInstructionTune
             throw new FileNotFoundException($"ONNX model not found: {modelPath}", modelPath);
         _options.ModelPath = modelPath;
         OnnxModel = new OnnxModel<T>(modelPath, _options.OnnxOptions);
-        _tokenizer = ClipTokenizerFactory.CreateSimple(vocabSize: _options.VocabSize);
         InitializeLayers();
     }
 
@@ -120,7 +116,6 @@ public partial class InternVL3<T> : VisionLanguageModelBase<T>, IInstructionTune
         base.ImageChannels = 3;
         base.EmbeddingDim = _options.DecoderDim;
         PromptVocabularySize = _options.VocabSize;
-        _tokenizer = ClipTokenizerFactory.CreateSimple(vocabSize: _options.VocabSize);
         InitializeLayers();
     }
 
@@ -158,6 +153,7 @@ public partial class InternVL3<T> : VisionLanguageModelBase<T>, IInstructionTune
     ///     temperatures with majority voting for improved accuracy,
     /// (4) InternLM3 decoder backbone (80 layers, 8192 dim).
     /// </summary>
+    /// <exception cref="NotSupportedException">Always in native mode, until the model is rebuilt after its paper.</exception>
     public Tensor<T> GenerateFromImage(Tensor<T> image, string? prompt = null)
     {
         ThrowIfDisposed();
@@ -165,30 +161,7 @@ public partial class InternVL3<T> : VisionLanguageModelBase<T>, IInstructionTune
         if (IsOnnxMode && OnnxModel is not null)
             return OnnxModel.Run(p);
 
-        int psFactor = _options.PixelShuffleFactor;
-
-        // Step 1: InternViT-6B vision encoder
-        var visualFeatures = p;
-        for (int i = 0; i < _encoderLayerEnd; i++)
-            visualFeatures = Layers[i].Forward(visualFeatures);
-
-        // Embed the prompt tokens and append them to the visual token sequence
-        Tensor<T> fusedInput;
-        if (prompt is not null)
-        {
-            var promptTokens = TokenizeText(prompt);
-            fusedInput = FusePromptTokens(visualFeatures, promptTokens);
-        }
-        else
-        {
-            fusedInput = visualFeatures;
-        }
-
-        var output = fusedInput;
-        for (int i = _encoderLayerEnd; i < Layers.Count; i++)
-            output = Layers[i].Forward(output);
-
-        return output;
+        throw TextUnavailable();
     }
 
     /// <inheritdoc />
@@ -255,16 +228,6 @@ public partial class InternVL3<T> : VisionLanguageModelBase<T>, IInstructionTune
         );
     }
 
-    private Tensor<T> TokenizeText(string text)
-    {
-        if (_tokenizer is null)
-            throw new InvalidOperationException("Tokenizer not initialized.");
-        var encoding = _tokenizer.Encode(text);
-        int seqLen = Math.Min(encoding.TokenIds.Count, _options.MaxSequenceLength);
-        var tokens = TokenIdsToTensor(encoding.TokenIds, seqLen);
-        return tokens;
-    }
-
     /// <inheritdoc />
     protected override Tensor<T> PredictCore(Tensor<T> input)
     {
@@ -306,10 +269,6 @@ public partial class InternVL3<T> : VisionLanguageModelBase<T>, IInstructionTune
         m.AdditionalInfo["DynamicResolution"] = _options.EnableDynamicResolution.ToString();
         return m;
     }
-
-
-
-
 
     private void ThrowIfDisposed()
     {
