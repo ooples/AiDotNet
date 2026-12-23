@@ -1574,8 +1574,6 @@ internal static class DefectBaselines
             "global::AiDotNet.VisionLanguage.Grounding.GroundedSAM2<T>",
             "global::AiDotNet.VisionLanguage.Grounding.GroundingDINO15<T>",
             "global::AiDotNet.VisionLanguage.Grounding.GroundingDINO<T>",
-            "global::AiDotNet.VisionLanguage.Grounding.OWLViT<T>",
-            "global::AiDotNet.VisionLanguage.Grounding.OWLv2<T>",
             "global::AiDotNet.VisionLanguage.Grounding.Shikra<T>",
             "global::AiDotNet.VisionLanguage.InstructionTuned.AquilaVL<T>",
             "global::AiDotNet.VisionLanguage.InstructionTuned.Aria<T>",

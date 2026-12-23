@@ -19,7 +19,7 @@ namespace AiDotNet.Tests.UnitTests.VisionLanguage;
 
 /// <summary>
 /// Reference checks for the grounding heads and SigLIP 2 heads rebuilt to their papers: Grounding DINO's query decoder
-/// (Liu et al. 2023), OWL-ViT / OWLv2's per-token heads (Minderer et al. 2022, 2023), coordinate-token grounding (Shikra,
+/// (Liu et al. 2023), coordinate-token grounding (Shikra,
 /// Ferret), Groma's region tokens (Ma et al. 2024), and SigLIP 2's LocCa decoder and masked prediction (Tschannen et al.
 /// 2025).
 /// </summary>
@@ -102,46 +102,6 @@ public class GroundingHeadPaperTests
         // multi-scale tokens, enough for the ten queries.
         Assert.Equal(new[] { 10, 4 }, prediction.Boxes.Shape.ToArray());
         Assert.Equal(new[] { 10, 1 }, prediction.Logits.Shape.ToArray());
-    }
-
-    [Fact]
-    public void OwlHead_BoxBias_IsTheReferenceComputeBoxBias()
-    {
-        var head = new OwlDetectionHead<double>(Engine, new List<ILayer<double>>(), 8,
-            new OwlDetectionHeadConfiguration(8, 8, 1, 2, 32, 4, Objectness: false));
-
-        var bias = head.BoxBias(2, 3);
-
-        static double Logit(double x) => Math.Log(x + 1e-4) - Math.Log(1 - x + 1e-4);
-        Assert.Equal(new[] { 6, 4 }, bias.Shape.ToArray());
-        for (int row = 0; row < 2; row++)
-            for (int column = 0; column < 3; column++)
-            {
-                int token = row * 3 + column;
-                Assert.Equal(Logit((column + 1) / 3.0), bias[token, 0], Tolerance);
-                Assert.Equal(Logit((row + 1) / 2.0), bias[token, 1], Tolerance);
-                Assert.Equal(Logit(1 / 3.0), bias[token, 2], Tolerance);
-                Assert.Equal(Logit(1 / 2.0), bias[token, 3], Tolerance);
-            }
-    }
-
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void OwlHead_PredictsOneBoxAndLogitPerToken_AndOwlv2Objectness(bool objectness)
-    {
-        var head = new OwlDetectionHead<double>(Engine, new List<ILayer<double>>(), 8,
-            new OwlDetectionHeadConfiguration(6, 8, 1, 2, 32, 4, objectness));
-
-        var query = head.EmbedQuery(new[] { 4, 9, 2 });
-        // The class token and nine patch tokens.
-        var prediction = head.Forward(Random(3, 10, 8), query);
-
-        Assert.Equal(new[] { 1, 6 }, query.Shape.ToArray());
-        Assert.Equal(new[] { 9, 4 }, prediction.Boxes.Shape.ToArray());
-        Assert.Equal(new[] { 9, 1 }, prediction.Logits.Shape.ToArray());
-        Assert.Equal(objectness, prediction.Objectness is not null);
-        if (prediction.Objectness is not null) Assert.Equal(new[] { 9 }, prediction.Objectness.Shape.ToArray());
     }
 
     // The decoder's characters: digits 0-9, then '.', ',', '[', ']', ';' and the end of the answer.
@@ -365,40 +325,6 @@ public class GroundingHeadPaperTests
         });
         // The vision tower's attention stays bidirectional.
         Assert.All(attention.Take(attention.Count - 2), layer => Assert.False(layer.UseCausalMask));
-    }
-
-    [Fact]
-    public void Owlv2_GroundText_PredictsOneBoxPerPatchOfTheSquareGrid()
-    {
-        // A 28 x 28 image in 14-pixel patches is a 2 x 2 grid: four patch tokens, so four detections when nothing is
-        // thresholded or suppressed. The front layer used to project the raw image per channel scanline, 3 x 28 rows.
-        var architecture = new NeuralNetworkArchitecture<double>(inputType: InputType.OneDimensional,
-            taskType: NeuralNetworkTaskType.ObjectDetection, inputSize: 32, outputSize: 4);
-        using var model = new OWLv2<double>(architecture, new OWLv2Options
-        {
-            ImageSize = 28, PatchSize = 14, VisionDim = 32, TextEmbeddingDim = 32, DecoderDim = 32, DetectionDim = 32,
-            NumVisionLayers = 1, NumFusionLayers = 1, NumDecoderLayers = 1, NumHeads = 4, NumTextLayers = 1,
-            VocabSize = 64, MaxSequenceLength = 8, MaxDetections = 100, NumClassEmbeddings = 32, DropoutRate = 0.0,
-            ConfidenceThreshold = 0.0, NmsThreshold = 1.0,
-        });
-
-        var detections = model.GroundText(Random(9, 1, 3, 28, 28), "cat");
-
-        Assert.Equal(4 * 5, detections.Length);
-    }
-
-    [Fact]
-    public void OwlHead_MergesTheClassTokenIntoThePatches_ThenNormalizes()
-    {
-        var head = new OwlDetectionHead<double>(Engine, new List<ILayer<double>>(), 2,
-            new OwlDetectionHeadConfiguration(6, 8, 1, 2, 32, 4, false));
-        // Class token (2, 2) first, then the patches (1, 3) and (3, 1): products (2, 6) and (6, 2), each normalized
-        // to mean 0 and variance 1 (variance 4, epsilon 1e-5).
-        var merged = head.MergeClassToken(Matrix(3, 2, 2, 2, 1, 3, 3, 1));
-
-        double unit = 2 / Math.Sqrt(4 + 1e-5);
-        Assert.Equal(new[] { 2, 2 }, merged.Shape.ToArray());
-        Assert.Equal(new[] { -unit, unit, unit, -unit }, merged.ToArray(), new ToleranceComparer(1e-9));
     }
 
     private sealed class ToleranceComparer : IEqualityComparer<double>

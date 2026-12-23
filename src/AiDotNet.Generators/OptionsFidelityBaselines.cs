@@ -1855,8 +1855,6 @@ internal static class OptionsFidelityBaselines
             "AiDotNet.VisionLanguage.Grounding.GroundedSAM2Options",
             "AiDotNet.VisionLanguage.Grounding.GroundingDINO15Options",
             "AiDotNet.VisionLanguage.Grounding.GroundingDINOOptions",
-            "AiDotNet.VisionLanguage.Grounding.OWLViTOptions",
-            "AiDotNet.VisionLanguage.Grounding.OWLv2Options",
             "AiDotNet.VisionLanguage.Grounding.ShikraOptions",
             "AiDotNet.VisionLanguage.InstructionTuned.AquilaVLOptions",
             "AiDotNet.VisionLanguage.InstructionTuned.AriaOptions",

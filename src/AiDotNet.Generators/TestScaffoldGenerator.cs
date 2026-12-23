@@ -106,7 +106,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
     /// routed by VisionLanguageTestBase), so they take neither the grounding token input nor its iteration settings.
     /// </summary>
     private static readonly System.Collections.Generic.HashSet<string> GroundingNetworkModels =
-        new System.Collections.Generic.HashSet<string>(System.StringComparer.Ordinal) { "GroundingDINO", "GroundingDINO15", "GroundedSAM2", "GLaMM" };
+        new System.Collections.Generic.HashSet<string>(System.StringComparer.Ordinal) { "GroundingDINO", "GroundingDINO15", "GroundedSAM2", "GLaMM", "OWLViT", "OWLv2" };
 
     private static readonly System.Collections.Generic.HashSet<string> FoundationScaleVisionLanguageModels =
         new System.Collections.Generic.HashSet<string>(System.StringComparer.Ordinal)
@@ -2057,12 +2057,10 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
         // the same measured-insufficient codec stack as Kani; their generated factories therefore use
         // public-options smoke scale below. Production paper defaults and customization remain unchanged.
         "BiomedParse", "DKM", "EVACLIP", "SeedTTSClone", "VoxtLM",
-        // The completed N-P shard added two resource-heavy failures. OWLv2's paper-scale ViT-L
-        // memorization probe showed a first-step warm-up rise while repeatedly driving available
-        // memory below 1 GB. NemotronSpeech's former 24-layer encoder + 32-layer LLM forward consumed
+        // The completed N-P shard added a resource-heavy failure. NemotronSpeech's former 24-layer encoder + 32-layer LLM forward consumed
         // essentially the entire 16 GB runner and triggered shutdown. Apply the required precision
         // mitigation first; production defaults/options remain unchanged.
-        "OWLv2", "NemotronSpeech",
+        "NemotronSpeech",
         // Generated A-F on PR #1789: these fixtures exercise real training paths and either failed
         // numerically or materially increased the shard's training-memory pressure in double precision.
         // Apply the required precision mitigation first. This changes generated tests only; every
@@ -4884,7 +4882,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
          : className == "Florence2" ? 64
          // Grounding DINO's fixture: a 64 px image gives the Swin levels 8x8, 4x4 and 2x2 and the extra level 1x1.
          // Grounding DINO 1.5's: EfficientViT's 8x8, 4x4 and 2x2.
-         : className is "GroundingDINO" or "GroundingDINO15" or "GroundedSAM2" ? 64
+         : className is "GroundingDINO" or "GroundingDINO15" or "GroundedSAM2" or "OWLViT" or "OWLv2" ? 64
          // GLaMM's fixture: CLIP reads 28 px (a 4x4 grid of 7 px patches).
          : className == "GLaMM" ? 28
          // SAM, SAM21, SlimSAM, MaskAdapter and Mask2Former are deliberately NOT in this list.
@@ -5884,9 +5882,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
         {
             // Liu 2023 — DETR-style transformer decoder dim.
             "DINOX" => 256,
-            "OWLViT" => 32, // Generated public-options fixture; production default remains 768.
-            "OWLv2" => 32, // Generated public-options fixture; production default remains 1024.
-            // OWLv2 / Ferret / FerretV2 / GLaMM / Groma / Shikra — ViT-L/14 hidden dim.
+            // Ferret / FerretV2 / GLaMM / Groma / Shikra — ViT-L/14 hidden dim.
             _ => 1024,
         };
 
@@ -10129,34 +10125,18 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "VocabSize = 64, MaxSequenceLength = 16, MaxGenerationLength = 8, " +
                     "MaxVisualTokens = 4, DropoutRate = 0.0, EnableAudio = true })";
             }
-            else if (model.ClassName == "OWLv2" && model.TypeParameterCount == 1)
+            else if ((model.ClassName is "OWLViT" or "OWLv2") && model.TypeParameterCount == 1)
             {
-                // OWLv2 retains its 1024-wide, 24-layer production defaults. The generated
-                // fixture uses every public encoder/fusion/detection sizing control while
-                // preserving the full grounding topology within the 16 GB runner budget.
+                // CLIP's two encoders and the detection heads at width 32 through the public options; production keeps the
+                // papers' ViT-B/32 and ViT-L/14.
                 constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
-                    "inputType: AiDotNet.Enums.InputType.OneDimensional, " +
+                    "inputType: AiDotNet.Enums.InputType.ThreeDimensional, " +
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.ObjectDetection, " +
-                    "inputSize: 32, outputSize: 4), " +
-                    "new AiDotNet.VisionLanguage.Grounding.OWLv2Options { ImageSize = 32, " +
-                    "VisionDim = 32, TextEmbeddingDim = 32, DecoderDim = 32, DetectionDim = 32, " +
-                    "NumVisionLayers = 2, NumFusionLayers = 1, NumDecoderLayers = 1, NumHeads = 4, " +
-                    "VocabSize = 64, MaxSequenceLength = 8, MaxGenerationLength = 4, " +
-                    "MaxDetections = 4, NumClassEmbeddings = 32, DropoutRate = 0.0 })";
-            }
-            else if (model.ClassName == "OWLViT" && model.TypeParameterCount == 1)
-            {
-                // OWL-ViT retains its ViT-B/16 production defaults. Exercise its full
-                // encoder/fusion/detection path through public sizing controls at CI scale.
-                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
-                    "inputType: AiDotNet.Enums.InputType.OneDimensional, " +
-                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.ObjectDetection, " +
-                    "inputSize: 32, outputSize: 4), " +
-                    "new AiDotNet.VisionLanguage.Grounding.OWLViTOptions { ImageSize = 32, " +
-                    "VisionDim = 32, TextEmbeddingDim = 32, DecoderDim = 32, DetectionDim = 32, " +
-                    "NumVisionLayers = 2, NumFusionLayers = 1, NumDecoderLayers = 1, NumHeads = 4, " +
-                    "VocabSize = 64, MaxSequenceLength = 8, MaxGenerationLength = 4, " +
-                    "MaxDetections = 4, NumClassEmbeddings = 32, DropoutRate = 0.0 })";
+                    "inputHeight: 64, inputWidth: 64, inputDepth: 3, outputSize: 32), " +
+                    $"new {typeName}Options {{ ImageSize = 64, " +
+                    "PatchSize = 16, VisionDim = 32, VisionLayers = 2, VisionHeads = 4, VisionIntermediateSize = 64, " +
+                    "TextDim = 32, TextLayers = 1, TextHeads = 4, TextIntermediateSize = 64, ProjectionDim = 16, " +
+                    "VocabSize = 64, MaxQueryLength = 8, MaxDetections = 4 })";
             }
             else if (model.ClassName == "MegaTTS" && model.TypeParameterCount == 1
                      && typeName.StartsWith("AiDotNet.TextToSpeech.Latest.", System.StringComparison.Ordinal))
@@ -14383,7 +14363,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                 // lazy fusion LayerNorm resolves gamma to 128 during the architecture-driven
                 // warm-up, so the real vision_dim forward throws a gamma/weight shape mismatch.
                 bool isTokenConsumingVlm = IsTokenConsumingVisionLanguageModel(model.ClassName);
-                // Grounding VLMs (VisionLanguage.Grounding.*: GLaMM, OWLv2/OWLViT, GroundingDINO,
+                // Grounding VLMs (VisionLanguage.Grounding.*: GLaMM, GroundingDINO,
                 // DINOX, GroundedSAM2, Ferret, Groma, Shikra) are token-consuming too — their layer
                 // chain begins with LayerNormalization + vision MultiHeadAttention(VisionDim) and their
                 // InputShape override feeds [1, 4, VisionDim] (see the grounding InputShape branch).
@@ -15457,6 +15437,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                 "GLaMM" => "    protected override int[] OutputShape => new[] { 1, 16, 32 };",
                 // Grounding DINO 1.5 Edge has no extra level: 64 + 16 + 4 tokens.
                 "GroundingDINO15" => "    protected override int[] OutputShape => new[] { 1, 84, 32 };",
+                "OWLViT" or "OWLv2" => "    protected override int[] OutputShape => new[] { 1, 16, 32 };",
                 _ => "    protected override int[] OutputShape => new[] { 1, 85, 32 };",
             });
             sb.AppendLine("    protected override int TrainingIterations => 3;");
@@ -15470,8 +15451,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                  // the generic image input below, in lockstep with the image architecture built for them.
                  && !FoundationScaleVisionLanguageModels.Contains(model.ClassName))
         {
-            // Vision-Language grounding models (OWLViT — Minderer et al. 2022,
-            // OWLv2, GroundingDINO — Liu et al. 2023, GroundingDINO15, GLaMM,
+            // Vision-Language grounding models (GroundingDINO — Liu et al. 2023, GroundingDINO15, GLaMM,
             // Ferret, FerretV2, Groma, GroundedSAM2, DINOX, Shikra) all
             // extend VisionLanguageModelBase and start their layer chain with
             // `LayerNormalizationLayer + Vision MultiHeadAttention(visionDim)`
@@ -15484,8 +15464,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             // VisionDim defaults vary per paper (see each model's *Options.cs):
             //   - GroundingDINO / GroundingDINO15 / GroundedSAM2 / DINOX → 256
             //     (Liu 2023 — DETR-style transformer decoder dim)
-            //   - OWLViT → 768 (Minderer 2022 — ViT-B/16 hidden dim)
-            //   - OWLv2 / Ferret / FerretV2 / GLaMM / Groma / Shikra → 1024
+            //   - Ferret / FerretV2 / GLaMM / Groma / Shikra → 1024
             //     (ViT-L/14 hidden dim used by LLaVA-class adapters)
             //
             // num_tokens kept small (4) so attention intermediate tensors

@@ -88,7 +88,7 @@ public class AdafactorOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBase
     /// </remarks>
     private double SecondMomentDecay(int step)
         => double.IsNaN(_options.Beta2)
-            ? 1.0 - Math.Pow(step, -0.8)
+            ? Math.Min(1.0 - Math.Pow(step, -0.8), double.IsNaN(_options.MaxBeta2) ? 1.0 : _options.MaxBeta2)
             : _options.Beta2;
 
     /// <summary>Whether a parameter has enough structure for the factored estimate to save anything.</summary>

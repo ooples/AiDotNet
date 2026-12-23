@@ -139,8 +139,6 @@ public partial class ModelContractConformanceTests
         ["AiDotNet.VisionLanguage.InstructionTuned.Monkey`1"] = 19,
         ["AiDotNet.VisionLanguage.InstructionTuned.Moondream`1"] = 20,
         ["AiDotNet.VisionLanguage.InstructionTuned.NVLM`1"] = 20,
-        ["AiDotNet.VisionLanguage.Grounding.OWLViT`1"] = 20,
-        ["AiDotNet.VisionLanguage.Grounding.OWLv2`1"] = 20,
         ["AiDotNet.VisionLanguage.Robotics.Octo`1"] = 21,
         ["AiDotNet.VisionLanguage.Unified.OmniGen2`1"] = 21,
         ["AiDotNet.VisionLanguage.Encoders.OpenCLIP`1"] = 21,

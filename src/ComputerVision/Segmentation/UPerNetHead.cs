@@ -127,13 +127,7 @@ internal static class SpatialResampling
     public static double[,] SkimageCubic(int input, int output)
     {
         if (input < 1 || output < 1) throw new ArgumentOutOfRangeException(nameof(input), "Sizes must be positive.");
-        int Mirror(int i)
-        {
-            if (input == 1) return 0;
-            int period = 2 * input - 2;
-            i = Math.Abs(i) % period;
-            return i >= input ? period - i : i;
-        }
+        int Mirror(int i) => MirrorIndex(i, input);
         double factor = (double)input / output;
 
         // The B-spline sampled at the outputs, W [output, input].
@@ -188,6 +182,21 @@ internal static class SpatialResampling
                 for (int i = input - 2; i >= 0; i--) r[o, i] = d[i] - c[i] * r[o, i + 1];
             }
         }
+        return WithAntialiasing(r, input, output);
+    }
+
+    private static int MirrorIndex(int i, int count)
+    {
+        if (count == 1) return 0;
+        int period = 2 * count - 2;
+        i = Math.Abs(i) % period;
+        return i >= count ? period - i : i;
+    }
+
+    // Interpolation weights r [output, input] after skimage's anti-aliasing filter, which blurs only when shrinking.
+    private static double[,] WithAntialiasing(double[,] r, int input, int output)
+    {
+        double factor = (double)input / output;
         if (factor <= 1) return r;
 
         // R · G, where G is the mirror-boundary Gaussian (rows are outputs of the filter, columns its inputs).
@@ -203,10 +212,34 @@ internal static class SpatialResampling
             {
                 double v = r[o, i];
                 if (v == 0) continue;
-                for (int t = -radius; t <= radius; t++) result[o, Mirror(i + t)] += v * kernel[t + radius];
+                for (int t = -radius; t <= radius; t++) result[o, MirrorIndex(i + t, input)] += v * kernel[t + radius];
             }
         return result;
     }
+
+    /// <summary>
+    /// The <c>[output, input]</c> weights along one axis of <c>skimage.transform.resize(image, size, anti_aliasing=True)</c>,
+    /// skimage's default for real images: a Gaussian of deviation (factor − 1) / 2 when shrinking, then linear interpolation,
+    /// both mirroring the image at its edges.
+    /// </summary>
+    public static double[,] SkimageLinear(int input, int output)
+    {
+        if (input < 1 || output < 1) throw new ArgumentOutOfRangeException(nameof(input), "Sizes must be positive.");
+        double factor = (double)input / output;
+        var w = new double[output, input];
+        for (int o = 0; o < output; o++)
+        {
+            double x = (o + 0.5) * factor - 0.5;
+            int floor = (int)Math.Floor(x);
+            w[o, MirrorIndex(floor, input)] += 1.0 - (x - floor);
+            w[o, MirrorIndex(floor + 1, input)] += x - floor;
+        }
+        return WithAntialiasing(w, input, output);
+    }
+
+    /// <summary>Resizes an NCHW batch with <see cref="SkimageLinear"/>.</summary>
+    public static Tensor<T> ResizeSkimageLinear<T>(IEngine engine, Tensor<T> x, int height, int width) =>
+        Apply(engine, x, SkimageLinear(x.Shape[2], height), SkimageLinear(x.Shape[3], width));
 
     /// <summary>
     /// <c>skimage.transform.resize(image, size, order=3, preserve_range=True, anti_aliasing=True)</c> of each image of an

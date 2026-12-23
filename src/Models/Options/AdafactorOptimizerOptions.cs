@@ -75,6 +75,11 @@ public class AdafactorOptimizerOptions<T, TInput, TOutput> : GradientBasedOptimi
     /// </summary>
     public double Beta2 { get; set; } = double.NaN;
 
+    /// <summary>The largest value the scheduled second-moment decay reaches; NaN lets it approach 1.</summary>
+    /// <remarks>Large vision models are trained with 0.999 (Zhai et al. 2022, "Scaling Vision Transformers"). A fixed
+    /// <see cref="Beta2"/> is used as it is.</remarks>
+    public double MaxBeta2 { get; set; } = double.NaN;
+
     /// <summary>
     /// First-moment decay. NaN keeps no first moment at all, which is the paper's default and the
     /// reason its state is so small.

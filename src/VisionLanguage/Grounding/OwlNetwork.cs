@@ -164,8 +164,9 @@ internal sealed class OwlNetwork<T>
         return (Rows(_mergedNorm, _engine.Reshape(merged, new[] { b * kept, width })), bias);
     }
 
-    /// <summary>The embedding <c>[Q, ProjectionDim]</c> of each query's token ids <c>[Q, S]</c>: the end token's projected state.</summary>
-    public Tensor<T> EncodeQueries(Tensor<T> ids, bool training)
+    /// <summary>The embedding <c>[Q, ProjectionDim]</c> of each query's token ids <c>[Q, S]</c>: the projected state of its end token,
+    /// which is row <paramref name="ends"/> <c>[Q]</c> (query · S + position). What follows the end token is not read.</summary>
+    public Tensor<T> EncodeQueries(Tensor<T> ids, Tensor<T> ends, bool training)
     {
         var c = Configuration;
         int queries = ids.Shape[0], length = ids.Shape[1];
@@ -173,7 +174,7 @@ internal sealed class OwlNetwork<T>
         if (training && c.TextLayerDrop > 0)
             drop = (i, y) => LayerDrop(y, queries, length, c.TextHidden, Rate(i, c.TextLayers, c.TextLayerDrop));
         var states = _engine.Reshape(_text.Encode(ids, null, null, drop), new[] { queries * length, c.TextHidden });
-        return Rows(_textProjection, _engine.TensorEmbeddingLookupFromFloatIndices(states, EndTokens(ids, queries, length)));
+        return Rows(_textProjection, _engine.TensorEmbeddingLookupFromFloatIndices(states, ends));
     }
 
     /// <summary>Boxes and scores of images in 0..1 <c>[B, 3, S, S]</c> for query embeddings <c>[Q, ProjectionDim]</c>.</summary>
@@ -318,22 +319,6 @@ internal sealed class OwlNetwork<T>
             Write(rows, destination);
         });
 
-    /// <summary>The row of each query's end token, CLIP's highest id.</summary>
-    private static Tensor<T> EndTokens(Tensor<T> ids, int queries, int length)
-        => CompiledStepHostValue<T>.Compute("OwlEndToken", new[] { ids }, new[] { queries }, (inputs, destination) =>
-        {
-            var values = inputs[0].Contiguous().Cast<double>().ToArray();
-            var rows = new double[queries];
-            for (int q = 0; q < queries; q++)
-            {
-                int best = q * length;
-                for (int j = best + 1; j < (q + 1) * length; j++)
-                    if (values[j] > values[best]) best = j;
-                rows[q] = best;
-            }
-            Write(rows, destination);
-        });
-
     private static void Write(double[] values, Tensor<T> destination)
         => new Tensor<double>(values, destination.Shape.ToArray()).Cast<T>().AsSpan().CopyTo(destination.AsWritableSpan());
 
@@ -341,7 +326,6 @@ internal sealed class OwlNetwork<T>
     public void LoadTorchWeights(TorchTensorSource source)
     {
         var c = Configuration;
-        int width = c.Vision.Hidden;
         string backbone = c.Objectness ? "owlv2." : "owlvit.";
         Vision.LoadTorchWeights(source, backbone + "vision_model.");
         _text.LoadTorchWeights(source.WithPrefix(backbone + "text_model."));
