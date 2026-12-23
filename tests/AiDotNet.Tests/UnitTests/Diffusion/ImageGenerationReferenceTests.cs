@@ -144,10 +144,10 @@ public class ImageGenerationReferenceTests
     // A 64x64 image: Stage C on the ceil(64 / 42.67) = 2x2 grid, Stage B on the 64 / 2 = 32x32 grid of the 2x VAE.
     private static StableCascadeModel<float> SmallCascade(IConditioningModule<float>? conditioner = null) =>
         new StableCascadeModel<float>(
-            priorUnet: new UNetNoisePredictor<float>(inputChannels: 24, outputChannels: 24, baseChannels: 32,
+            priorUnet: new UNetNoisePredictor<float>(inputChannels: 16, outputChannels: 16, baseChannels: 32,
                 channelMultipliers: new[] { 1, 2 }, numResBlocks: 1, attentionResolutions: new[] { 1 }, contextDim: 1280,
                 seed: 42, numHeads: 2, inputHeight: 2),
-            decoderUnet: new UNetNoisePredictor<float>(inputChannels: 28, outputChannels: 4, baseChannels: 32,
+            decoderUnet: new UNetNoisePredictor<float>(inputChannels: 20, outputChannels: 4, baseChannels: 32,
                 channelMultipliers: new[] { 1, 2 }, numResBlocks: 1, attentionResolutions: new[] { 2 }, contextDim: 1280,
                 seed: 42, numHeads: 2, inputHeight: 32),
             vae: new StandardVAE<float>(inputChannels: 3, latentChannels: 4, baseChannels: 16,
@@ -182,8 +182,8 @@ public class ImageGenerationReferenceTests
 
         // Without a requested size, a Stage C grid stands for grid * 42.67 pixels: 2 * 42.67 = 85 -> 84 (a multiple
         // of the 2x VAE), so the Stage B grid is 42x42 rather than the Stage C grid's 2x2.
-        var prior = new Tensor<float>(Enumerable.Range(0, 24 * 2 * 2).Select(i => (i % 7 - 3) * 0.1f).ToArray(),
-            new[] { 1, 24, 2, 2 });
+        var prior = new Tensor<float>(Enumerable.Range(0, 16 * 2 * 2).Select(i => (i % 7 - 3) * 0.1f).ToArray(),
+            new[] { 1, 16, 2, 2 });
         Assert.Equal(new[] { 1, 3, 84, 84 }, model.DecodeFromLatent(prior).Shape.ToArray());
     }
 

@@ -44,8 +44,6 @@ namespace AiDotNet.Clustering.Evaluation;
 public class NormalizedMutualInformation<T> : IExternalClusterMetric<T>
 {
     private readonly NMINormalization _normalization;
-    private readonly INumericOperations<T> _numOps;
-
     /// <summary>
     /// Initializes a new NormalizedMutualInformation instance.
     /// </summary>
@@ -53,118 +51,24 @@ public class NormalizedMutualInformation<T> : IExternalClusterMetric<T>
     public NormalizedMutualInformation(NMINormalization normalization = NMINormalization.Arithmetic)
     {
         _normalization = normalization;
-        _numOps = MathHelper.GetNumericOperations<T>();
     }
 
     /// <inheritdoc />
     public double Compute(Vector<T> trueLabels, Vector<T> predictedLabels)
     {
-        int n = trueLabels.Length;
-
-        if (n != predictedLabels.Length)
-        {
-            throw new ArgumentException("Label vectors must have the same length.");
-        }
-
-        if (n == 0)
-        {
-            return 0;
-        }
-
-        // Get unique labels
-        var trueUnique = new HashSet<int>();
-        var predUnique = new HashSet<int>();
-
-        var trueLabelsIds = ClusteringTensorOps.ToIntArray(trueLabels);
-        var predictedLabelsIds = ClusteringTensorOps.ToIntArray(predictedLabels);
-        for (int i = 0; i < n; i++)
-        {
-            trueUnique.Add(trueLabelsIds[i]);
-            predUnique.Add(predictedLabelsIds[i]);
-        }
-
-        var trueList = trueUnique.ToList();
-        var predList = predUnique.ToList();
-
-        // Build contingency table
-        var contingency = new int[trueList.Count, predList.Count];
-        var trueMap = trueList.Select((v, i) => (v, i)).ToDictionary(x => x.v, x => x.i);
-        var predMap = predList.Select((v, i) => (v, i)).ToDictionary(x => x.v, x => x.i);
-
-        for (int i = 0; i < n; i++)
-        {
-            int trueIdx = trueMap[trueLabelsIds[i]];
-            int predIdx = predMap[predictedLabelsIds[i]];
-            contingency[trueIdx, predIdx]++;
-        }
-
-        // Compute marginal probabilities
-        var rowSums = new int[trueList.Count];
-        var colSums = new int[predList.Count];
-
-        for (int i = 0; i < trueList.Count; i++)
-        {
-            for (int j = 0; j < predList.Count; j++)
-            {
-                rowSums[i] += contingency[i, j];
-                colSums[j] += contingency[i, j];
-            }
-        }
-
-        // Compute entropy of true labels H(U)
-        double hU = 0;
-        foreach (int sum in rowSums)
-        {
-            if (sum > 0)
-            {
-                double p = (double)sum / n;
-                hU -= p * Math.Log(p);
-            }
-        }
-
-        // Compute entropy of predicted labels H(V)
-        double hV = 0;
-        foreach (int sum in colSums)
-        {
-            if (sum > 0)
-            {
-                double p = (double)sum / n;
-                hV -= p * Math.Log(p);
-            }
-        }
-
-        // Compute mutual information I(U, V)
-        double mi = 0;
-        for (int i = 0; i < trueList.Count; i++)
-        {
-            for (int j = 0; j < predList.Count; j++)
-            {
-                if (contingency[i, j] > 0 && rowSums[i] > 0 && colSums[j] > 0)
-                {
-                    double pij = (double)contingency[i, j] / n;
-                    double pi = (double)rowSums[i] / n;
-                    double pj = (double)colSums[j] / n;
-                    mi += pij * Math.Log(pij / (pi * pj));
-                }
-            }
-        }
-
-        // Normalize
+        var agreement = LabelAgreement.Of(trueLabels, predictedLabels);
+        if (agreement.IsTrivial) return 1;
+        double hU = agreement.TrueEntropy, hV = agreement.PredictedEntropy;
         double normalizer = _normalization switch
         {
-            NMINormalization.Arithmetic => (hU + hV) / 2,
             NMINormalization.Geometric => Math.Sqrt(hU * hV),
             NMINormalization.Min => Math.Min(hU, hV),
             NMINormalization.Max => Math.Max(hU, hV),
             _ => (hU + hV) / 2
         };
 
-        if (normalizer < 1e-10)
-        {
-            return 0;
-        }
-
-        return mi / normalizer;
+        // One cluster tells nothing about several classes.
+        return normalizer > 0 ? agreement.MutualInformation / normalizer : 0;
     }
 }
 

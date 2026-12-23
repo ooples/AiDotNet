@@ -37,7 +37,8 @@ public abstract class CloudTtsOptions
         TimeoutSeconds = other.TimeoutSeconds;
     }
 
-    /// <summary>Gets or sets the service's API key.</summary>
+    /// <summary>Gets or sets the service's API key. It is read from JSON but never written to it.</summary>
+    [Newtonsoft.Json.JsonConverter(typeof(CloudTtsSecretConverter))]
     public string ApiKey { get; set; } = string.Empty;
 
     /// <summary>Gets or sets the service's base URL; empty uses the service's public endpoint.</summary>
@@ -49,10 +50,13 @@ public abstract class CloudTtsOptions
     /// <summary>Gets or sets the sample rate to request, in Hz.</summary>
     public int SampleRate { get; set; } = 24000;
 
-    /// <summary>Gets or sets the longest text the service accepts in one request.</summary>
+    /// <summary>Gets or sets the longest text accepted in one request, in characters. The default is the service's documented
+    /// limit where it has one; a longer text is refused before anything is sent.</summary>
     public int MaxTextLength { get; set; } = 5000;
 
-    /// <summary>Gets or sets the retries after a rate limit (429) or a server error (5xx).</summary>
+    /// <summary>Gets or sets the retries of a request the service has not processed: a rate limit (429), an unavailable
+    /// service (503) or a failed connection. Other failures are not repeated, because the service may already have
+    /// synthesized, and billed, the text.</summary>
     public int MaxRetries { get; set; } = 3;
 
     /// <summary>Gets or sets the first retry delay in milliseconds (doubled per retry unless the service sends
@@ -86,6 +90,13 @@ public sealed class CloudTtsException : Exception
     /// <summary>The response body.</summary>
     public string ResponseBody { get; }
 
+    internal static string Redact(string body, IEnumerable<string?> secrets)
+    {
+        foreach (var secret in secrets.Where(s => !string.IsNullOrWhiteSpace(s)).OrderByDescending(s => s?.Length))
+            body = body.Replace(secret ?? string.Empty, "[redacted]");
+        return body;
+    }
+
     private static string Truncate(string body) => body.Length <= 500 ? body : body.Substring(0, 500) + "…";
 }
 
@@ -97,8 +108,9 @@ public sealed class CloudTtsException : Exception
 /// <remarks>
 /// <para>
 /// These services are proprietary systems with no published architecture to reproduce, so the faithful implementation is
-/// a client of the service itself. A request is retried after a rate limit (429) or a server error (5xx), honouring the
-/// service's Retry-After header, otherwise after an exponentially growing delay. The waveform is mono, in [−1, 1], at
+/// a client of the service itself. A request is repeated only when the service cannot have processed it: after a rate
+/// limit (429), an unavailable service (503) or a failed connection. The wait is the service's Retry-After header,
+/// otherwise an exponentially growing delay. The waveform is mono, in [−1, 1], at
 /// the sample rate the service was asked for.
 /// </para>
 /// <para><b>For Beginners:</b> Call <see cref="Synthesize"/> with your text; the class sends it to the vendor over the
@@ -117,7 +129,11 @@ public abstract class CloudTtsClientBase<T> : ITtsModel<T>, IDisposable
     {
         Settings = options ?? throw new ArgumentNullException(nameof(options));
         _ownsClient = httpClient is null;
-        HttpClient = httpClient ?? new HttpClient { Timeout = System.Threading.Timeout.InfiniteTimeSpan };
+        // No redirects: the handler would send vendor-specific key headers on to the redirect's host.
+        HttpClient = httpClient ?? new HttpClient(new HttpClientHandler { AllowAutoRedirect = false })
+        {
+            Timeout = System.Threading.Timeout.InfiniteTimeSpan,
+        };
     }
 
     /// <summary>The HTTP client requests go through.</summary>
@@ -138,6 +154,16 @@ public abstract class CloudTtsClientBase<T> : ITtsModel<T>, IDisposable
     /// <summary>Throws when the options cannot make a request (missing credentials, an unsupported sample rate).</summary>
     protected abstract void ValidateConfiguration();
 
+    /// <summary>The credentials in the options; they are removed from the error messages of the service.</summary>
+    private protected virtual IEnumerable<string?> Secrets => [Settings.ApiKey];
+
+    /// <summary>Throws when the service does not accept a text of this length.</summary>
+    private protected virtual void ValidateText(string text)
+    {
+        if (text.Length > Settings.MaxTextLength)
+            throw new ArgumentException($"{ProviderName} accepts at most {Settings.MaxTextLength} characters per request; got {text.Length}.", nameof(text));
+    }
+
     /// <summary>The request that synthesizes <paramref name="text"/>.</summary>
     protected abstract HttpRequestMessage CreateRequest(string text);
 
@@ -156,8 +182,7 @@ public abstract class CloudTtsClientBase<T> : ITtsModel<T>, IDisposable
     {
         if (_disposed) throw new ObjectDisposedException(GetType().Name);
         if (string.IsNullOrWhiteSpace(text)) throw new ArgumentException("Text is required.", nameof(text));
-        if (text.Length > Settings.MaxTextLength)
-            throw new ArgumentException($"{ProviderName} accepts at most {Settings.MaxTextLength} characters per request; got {text.Length}.", nameof(text));
+        ValidateText(text);
         ValidateConfiguration();
 
         int delay = Math.Max(0, Settings.InitialRetryDelayMs);
@@ -171,7 +196,12 @@ public abstract class CloudTtsClientBase<T> : ITtsModel<T>, IDisposable
             {
                 response = await HttpClient.SendAsync(request, timeout.Token).ConfigureAwait(false);
             }
-            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && attempt < Settings.MaxRetries)
+            catch (OperationCanceledException e) when (!cancellationToken.IsCancellationRequested)
+            {
+                throw new TimeoutException($"{ProviderName} did not answer within {Settings.TimeoutSeconds} seconds. The request was not "
+                    + "repeated, because the service may have processed it.", e);
+            }
+            catch (HttpRequestException e) when (attempt < Settings.MaxRetries && NeverConnected(e))
             {
                 await Task.Delay(delay, cancellationToken).ConfigureAwait(false);
                 delay *= 2;
@@ -180,7 +210,7 @@ public abstract class CloudTtsClientBase<T> : ITtsModel<T>, IDisposable
             using (response)
             {
                 int status = (int)response.StatusCode;
-                if ((status == 429 || status >= 500) && attempt < Settings.MaxRetries)
+                if ((status == 429 || status == 503) && attempt < Settings.MaxRetries)
                 {
                     var retryAfter = response.Headers.RetryAfter;
                     double requested = retryAfter?.Delta is TimeSpan d ? d.TotalMilliseconds
@@ -195,10 +225,26 @@ public abstract class CloudTtsClientBase<T> : ITtsModel<T>, IDisposable
                 }
                 var body = await response.Content.ReadAsByteArrayAsync().ConfigureAwait(false);
                 if (!response.IsSuccessStatusCode)
-                    throw new CloudTtsException(ProviderName, response.StatusCode, System.Text.Encoding.UTF8.GetString(body));
+                    throw new CloudTtsException(ProviderName, response.StatusCode,
+                        CloudTtsException.Redact(System.Text.Encoding.UTF8.GetString(body), Secrets));
                 return DecodeAudio(body, response.Content.Headers.ContentType?.MediaType);
             }
         }
+    }
+
+    // The connection was never made, so the service cannot have seen the request.
+    private static bool NeverConnected(HttpRequestException error)
+    {
+        for (Exception? e = error; e is not null; e = e.InnerException)
+        {
+            if (e is System.Net.Sockets.SocketException socket)
+                return socket.SocketErrorCode is System.Net.Sockets.SocketError.ConnectionRefused
+                    or System.Net.Sockets.SocketError.HostNotFound or System.Net.Sockets.SocketError.TryAgain
+                    or System.Net.Sockets.SocketError.HostUnreachable or System.Net.Sockets.SocketError.NetworkUnreachable;
+            if (e is WebException web)
+                return web.Status is WebExceptionStatus.ConnectFailure or WebExceptionStatus.NameResolutionFailure;
+        }
+        return false;
     }
 
     /// <summary>The service's base URL: the configured endpoint, or <paramref name="defaultEndpoint"/>.</summary>

@@ -405,7 +405,7 @@ public partial class Upscale4KAgent<T> : VideoSuperResolutionBase<T>, ITrainingO
         if (_customOptimizer is not null) return _customOptimizer;
         if (_optimizers.TryGetValue(expert.Name, out var existing)) return existing;
         // The rate mask is keyed by parameter tensor, so the lazily shaped convolutions must exist first.
-        ResolveLazyLayerShapes();
+        ProbeLazyLayerShapes();
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> optimizer;
         if (expert.Cosine is { } cosine)
         {

@@ -36,8 +36,16 @@ namespace AiDotNet.Optimizers;
 /// <typeparam name="T">The numeric type used for calculations, typically float or double.</typeparam>
 /// <typeparam name="TInput">The type of input data for the model.</typeparam>
 /// <typeparam name="TOutput">The type of output data for the model.</typeparam>
-public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, TOutput>, IModelShape
+public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOptimizer<T, TInput, TOutput>, IModelShape
 {
+    /// <summary>
+    /// Gets the seed the last random draws came from, or null when nothing was drawn or no seed was recorded.
+    /// </summary>
+    /// <remarks>
+    /// With no seed set, a random one is drawn and kept here. Setting the seed to this value repeats the run. It is saved and loaded with the rest of the state.
+    /// </remarks>
+    public int? UsedSeed { get; private protected set; }
+
     // --- declared state (ModelStateRegistry) ---
     // Optimizers are not model parameters, but their algorithmic history is state: moment vectors,
     // per-parameter step sizes, and iteration counters must survive a checkpoint exactly.
@@ -52,6 +60,7 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
     /// <param name="state">The state registry to populate.</param>
     protected virtual void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
     {
+        AiDotNet.Helpers.FitSeed.Declare(state, nameof(UsedSeed), () => UsedSeed, seed => UsedSeed = seed);
     }
 
     /// <summary>Generated declarations for optimizer state across the inheritance hierarchy.</summary>
@@ -329,9 +338,7 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
     private void ApplyOptions(OptimizationAlgorithmOptions<T, TInput, TOutput> options)
     {
         Options = options;
-        Random = options.Seed.HasValue
-            ? AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(options.Seed.Value)
-            : AiDotNet.Tensors.Helpers.RandomHelper.CreateSecureRandom();
+        Random = StartRunSeed();
         PredictionOptions = options.PredictionOptions;
         ModelStatsOptions = options.ModelStatsOptions;
         FitDetector = options.FitDetector;
@@ -862,9 +869,27 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
             input.Model?.Train(input.InputData.XTrain, input.InputData.YTrain);
         }
 
+        if (TrainsOnNonPredictInputs(input.Model))
+        {
+            // The training samples are not Predict inputs (a stage trained on frame pairs), so prediction statistics
+            // are undefined: the model is scored by its own training objective alone.
+            if (!TryTrainingObjectiveFitness(input, out var objectiveOnlyFitness))
+                throw new InvalidOperationException(
+                    "The model trains on inputs Predict does not take, but its training objective cannot be evaluated on tensor data.");
+            var objectiveOnlyFit = new FitDetectorResult<T>();
+            objectiveOnlyFit.Recommendations.Add(
+                "The training inputs are not prediction inputs, so the fit was judged by the model's training objective "
+                + "rather than by prediction statistics.");
+            if (ScoresHeldOutSplitOnTrainingData(input.InputData) is { } objectiveOnlyNotice)
+                objectiveOnlyFit.Recommendations.Add(objectiveOnlyNotice);
+            return (objectiveOnlyFitness, objectiveOnlyFit, new ModelEvaluationData<T, TInput, TOutput>());
+        }
+
         // Evaluate the model using inline evaluation
         var evaluationData = EvaluateModelDirectly(input);
         var fitDetectionResult = FitDetector.DetectFit(evaluationData);
+        if (ScoresHeldOutSplitOnTrainingData(input.InputData) is { } notice)
+            fitDetectionResult.Recommendations.Add(notice);
         var currentFitnessScore = FitnessCalculator.CalculateFitnessScore(evaluationData);
         if (TryTrainingObjectiveFitness(input, out var objectiveFitness)) currentFitnessScore = objectiveFitness;
 
@@ -887,7 +912,7 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
     {
         fitness = NumOps.Zero;
         if (input.Model is not ITrainingObjectiveProvider<T> provider
-            || provider.TrainingObjectiveKind == TrainingObjectiveKind.Supervised)
+            || (provider.TrainingObjectiveKind == TrainingObjectiveKind.Supervised && !TrainsOnNonPredictInputs(input.Model)))
             return false;
 
         // Score the same split the fitness calculator would: held-out model selection must not silently follow the
@@ -899,13 +924,13 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
         TInput xSelected = data.XTrain;
         TOutput ySelected = data.YTrain;
         if (preferred == Enums.DataSetType.Validation
-            && data.XValidation != null && InputHelper<T, TInput>.GetInputSize(data.XValidation) > 0)
+            && HasSamples(data.XValidation))
         {
             xSelected = data.XValidation;
             ySelected = data.YValidation;
         }
         else if (preferred == Enums.DataSetType.Testing
-            && data.XTest != null && InputHelper<T, TInput>.GetInputSize(data.XTest) > 0)
+            && HasSamples(data.XTest))
         {
             xSelected = data.XTest;
             ySelected = data.YTest;
@@ -936,10 +961,59 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
         }
     }
 
+    /// <summary>
+    /// Whether the model declares (<see cref="ITrainingInputContract"/>) that its training samples are not inputs to
+    /// <c>Predict</c> and can score itself through <see cref="ITrainingObjectiveProvider{T}"/> instead.
+    /// </summary>
+    private static bool TrainsOnNonPredictInputs(IFullModel<T, TInput, TOutput>? model)
+        => model is ITrainingInputContract contract && !contract.TrainsOnPredictInputs
+            && model is ITrainingObjectiveProvider<T>;
+
     // The training targets do not change between epochs, so their prediction type is inferred once per target object
     // rather than re-scanning every label each epoch.
     private object? _predictionTypeTargets;
     private PredictionType _predictionTypeForTargets;
+
+    /// <summary>
+    /// Whether a validation or test partition holds any sample to score.
+    /// </summary>
+    /// <remarks>
+    /// The sample count is the batch axis. The input size counts features, so an empty partition of a dataset too small
+    /// for every split (the splitter gives training priority) still reported a positive size and was scored as if it
+    /// held rows; the fallbacks below exist to score on the training data instead.
+    /// </remarks>
+    private static bool HasSamples(TInput partition)
+        => partition is not null
+            && InputHelper<T, TInput>.GetBatchSize(partition) > 0
+            && InputHelper<T, TInput>.GetInputSize(partition) > 0;
+
+    /// <summary>
+    /// The notice the fit detection result carries when the split the fitness calculator scores (validation by default)
+    /// has no samples, so the fitness, the best-solution choice and early stopping were judged on the training data; null
+    /// when the scored split holds samples.
+    /// </summary>
+    /// <remarks>
+    /// The fallback keeps a dataset too small for every partition trainable, but a score on the training data cannot
+    /// detect overfitting, so the user is told through the result's recommendations rather than left to read a training
+    /// score as a held-out one.
+    /// </remarks>
+    private string? ScoresHeldOutSplitOnTrainingData(OptimizationInputData<T, TInput, TOutput> data)
+    {
+        var preferred = FitnessCalculator is IPreferredDataSetFitnessCalculator<T, TInput, TOutput> pds
+            ? pds.PreferredDataSetType
+            : Enums.DataSetType.Validation;
+        string? split = preferred switch
+        {
+            Enums.DataSetType.Validation when !HasSamples(data.XValidation) => "validation",
+            Enums.DataSetType.Testing when !HasSamples(data.XTest) => "test",
+            _ => null,
+        };
+        return split is null
+            ? null
+            : $"The {split} set has no samples, so fitness, best-model selection and early stopping were judged on the "
+              + "training data, which cannot detect overfitting. Provide more data or a larger "
+              + $"{split} split for a held-out score.";
+    }
 
     private PredictionType InferPredictionTypeOnce(TOutput targets)
     {
@@ -988,7 +1062,7 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
                 trainingSet = CalculateDataSetStatsForOptimizer(model, inputData.XTrain, inputData.YTrain, predictionType);
                 break;
             case Enums.DataSetType.Validation:
-                if (inputData.XValidation != null && InputHelper<T, TInput>.GetInputSize(inputData.XValidation) > 0)
+                if (HasSamples(inputData.XValidation))
                 {
                     validationSet = CalculateDataSetStatsForOptimizer(model, inputData.XValidation, inputData.YValidation, predictionType);
                 }
@@ -1003,7 +1077,7 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
                 }
                 break;
             case Enums.DataSetType.Testing:
-                if (inputData.XTest != null && InputHelper<T, TInput>.GetInputSize(inputData.XTest) > 0)
+                if (HasSamples(inputData.XTest))
                 {
                     testSet = CalculateDataSetStatsForOptimizer(model, inputData.XTest, inputData.YTest, predictionType);
                 }
@@ -1028,9 +1102,9 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
         // fully-computed preferred dataset.
         if (trainingSet is null)
             trainingSet = CalculateR2OnlyStatsForOptimizer(model, inputData.XTrain, inputData.YTrain, predictionType);
-        if (validationSet is null && inputData.XValidation != null && InputHelper<T, TInput>.GetInputSize(inputData.XValidation) > 0)
+        if (validationSet is null && HasSamples(inputData.XValidation))
             validationSet = CalculateR2OnlyStatsForOptimizer(model, inputData.XValidation, inputData.YValidation, predictionType);
-        if (testSet is null && inputData.XTest != null && InputHelper<T, TInput>.GetInputSize(inputData.XTest) > 0)
+        if (testSet is null && HasSamples(inputData.XTest))
             testSet = CalculateR2OnlyStatsForOptimizer(model, inputData.XTest, inputData.YTest, predictionType);
 
         // For model stats calculation, prefer whichever full set was computed
@@ -1417,6 +1491,8 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
         OptimizationInputData<T, TInput, TOutput> inputData)
     {
         var stepData = EvaluateSolution(solution, inputData);
+        // A model scored by its training objective has no prediction statistics to recompute a score from.
+        if (TrainsOnNonPredictInputs(solution)) return stepData.FitnessScore;
         return FitnessCalculator.CalculateFitnessScore(stepData.EvaluationData);
     }
 
@@ -1719,6 +1795,7 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
     {
         if (FitnessCalculator.IsBetterFitness(currentResult.Fitness, bestResult.Fitness))
         {
+            _bestChanged = true;
             bestResult.Solution = currentResult.Solution;
             bestResult.Fitness = currentResult.Fitness;
             bestResult.FitDetectionResult = currentResult.FitDetectionResult;
@@ -1768,6 +1845,17 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
     /// </remarks>
     /// <summary>Set by <see cref="RestartBestSolutionTracking"/>: the next evaluated step becomes the best outright.</summary>
     private bool _restartBestSolution;
+
+    // Whether the best solution changed since the last recorded iteration.
+    private bool _bestChanged;
+
+    /// <summary>
+    /// For a loop whose best solution is always the model as it is now: the current epoch is the one returned.
+    /// </summary>
+    private protected void ReturnCurrentEpoch() => _bestChanged = true;
+
+    /// <summary>The epoch, counted from 1, of the solution the last run returns; null when none was recorded.</summary>
+    internal int? ReturnedEpoch { get; private set; }
 
     /// <summary>
     /// Makes the next evaluated step the best solution regardless of earlier ones, so best-epoch tracking starts over.
@@ -1849,9 +1937,12 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
         var bestSolution = bestStepData.Solution;
         // A restart takes the next FINITE step: a diverged step never replaces a recorded best, so the restart stays
         // pending and the comparison below keeps the current best (a non-finite score never wins it).
+        // With RestoreBestModel off, a gradient optimizer returns its last finite epoch instead.
         if (bestSolution is null || bestStepData.IsUninitializedPlaceholder
-            || _restartBestSolution && IsFiniteFitness(currentStepData.FitnessScore))
+            || (_restartBestSolution || !Options.RestoreBestModel && this is IGradientBasedOptimizer<T, TInput, TOutput>)
+                && IsFiniteFitness(currentStepData.FitnessScore))
         {
+            _bestChanged = true;
             _restartBestSolution = false;
             RestartRefusedNonFiniteCandidate = false;
             bestStepData.Solution = currentStepData.Solution;
@@ -2129,6 +2220,8 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
         }
 
         _historyHoldsLosses = isLoss;
+        if (_bestChanged) ReturnedEpoch = iteration + 1;
+        _bestChanged = false;
 
         IterationHistoryList.Add(new OptimizationIterationInfo<T>
         {
@@ -2377,6 +2470,10 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
             settings is { } own ? (own.Patience, own.MinDelta) : null);
     }
 
+    // The best fitness RecordEpochAndCheckEarlyStopping scored in the current run.
+    private T? _directBest;
+    private bool _hasDirectBest;
+
     /// <summary>
     /// Scores a model trained outside <see cref="Optimize"/> after one epoch, records the score and applies the same
     /// stopping rules as the optimizer's own loop.
@@ -2384,19 +2481,24 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
     /// <param name="epoch">The zero-based epoch that has just finished.</param>
     /// <param name="model">The model being trained. It is evaluated in inference mode and not changed.</param>
     /// <param name="inputData">The data splits the fitness calculator scores.</param>
+    /// <param name="onBest">Called when this epoch scores best so far, or null when nobody keeps the best epoch.</param>
     /// <returns>True if training should stop.</returns>
     /// <remarks>
-    /// Does nothing when early stopping is off, so such a run does not pay for the evaluation.
+    /// Does nothing when early stopping is off and <paramref name="onBest"/> is null, so such a run does not pay for the
+    /// evaluation.
     /// </remarks>
     internal bool RecordEpochAndCheckEarlyStopping(
         int epoch,
         IFullModel<T, TInput, TOutput> model,
-        OptimizationInputData<T, TInput, TOutput> inputData)
+        OptimizationInputData<T, TInput, TOutput> inputData,
+        Action? onBest = null)
     {
-        if (!Options.UseEarlyStopping)
+        if (!Options.UseEarlyStopping && onBest is null)
         {
             return false;
         }
+
+        if (epoch == 0) _hasDirectBest = false;
 
         var network = model as AiDotNet.NeuralNetworks.NeuralNetworkBase<T>;
         bool wasTraining = network?.IsTrainingMode ?? false;
@@ -2413,6 +2515,16 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
         {
             network?.SetTrainingMode(wasTraining);
         }
+
+        if (IsFiniteFitness(fitness)
+            && (!_hasDirectBest || _directBest is not { } best || FitnessCalculator.IsBetterFitness(fitness, best)))
+        {
+            _hasDirectBest = true;
+            _directBest = fitness;
+            onBest?.Invoke();
+        }
+
+        if (!Options.UseEarlyStopping) return false;
 
         // A fitness left over from an earlier Optimize call must not stand in for this epoch's.
         _hasObservedFitness = false;
@@ -2659,8 +2771,11 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
         // The base adopts them first so its own state - the shared generator above all - matches what was restored,
         // then the derived class reacts.
         if (options == null) return;
+        int? restoredSeed = UsedSeed;
         ApplyOptions(options);
         UpdateOptions(options);
+        UsedSeed = restoredSeed;
+        if (restoredSeed.HasValue) Random = RandomHelper.CreateSeededRandom(restoredSeed.Value);
     }
 
     private bool OverridesDeserializeAdditionalData()
@@ -3007,6 +3122,9 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
     protected virtual IFullModel<T, TInput, TOutput> InitializeWorkingSolution(TInput trainingData)
     {
         if (trainingData == null) throw new ArgumentNullException(nameof(trainingData));
+
+        // A run without a configured seed gets one of its own, which all its batches are shuffled from.
+        if (!Options.Seed.HasValue) Random = StartRunSeed();
 
         var model = RequireModel();
         OnWorkingSolutionInitializing(model);
@@ -3481,8 +3599,19 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
     /// cannot be debugged, and a benchmark from a single unrepeatable run says more about its seed
     /// than about the method.
     /// </remarks>
-    protected Random CreateSearchRandom()
-        => Options.Seed.HasValue ? AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(Options.Seed.Value) : AiDotNet.Tensors.Helpers.RandomHelper.CreateSecureRandom();
+    protected Random CreateSearchRandom() => Random = StartRunSeed();
+
+    /// <summary>
+    /// Chooses the seed of a new run, the configured one or else a random one, records it in <see cref="UsedSeed"/> and
+    /// returns a stream started from it.
+    /// </summary>
+    private protected Random StartRunSeed()
+    {
+        int? configured = Options.Seed ?? (AiDotNet.Tensors.Engines.AiDotNetEngine.DeterministicMode ? 0 : (int?)null);
+        var random = AiDotNet.Helpers.FitSeed.Start(configured, out int usedSeed);
+        UsedSeed = usedSeed;
+        return random;
+    }
 
     /// <summary>
     /// A standard normal sample, by the Box-Muller transform.
