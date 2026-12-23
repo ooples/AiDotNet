@@ -1,19 +1,15 @@
-using AiDotNet.LearningRateSchedulers;
 using AiDotNet.ActivationFunctions;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
-using AiDotNet.Helpers;
+using AiDotNet.Initialization;
 using AiDotNet.Interfaces;
-using AiDotNet.LinearAlgebra;
 using AiDotNet.LossFunctions;
-using AiDotNet.Models;
 using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Optimizers;
 using AiDotNet.ReinforcementLearning.ReplayBuffers;
 using AiDotNet.Tensors.Engines.Autodiff;
-using AiDotNet.Validation;
 
 namespace AiDotNet.ReinforcementLearning.Agents.Dreamer;
 
@@ -62,7 +58,7 @@ namespace AiDotNet.ReinforcementLearning.Agents.Dreamer;
 /// <example>
 /// <code>
 /// // Create a Dreamer agent for an 8-dimensional observation and 2 continuous actions
-/// var options = new DreamerOptions&lt;double&gt; { ObservationSize = 8, ActionSize = 2 };
+/// var options = new DreamerOptions&lt;double&gt; { StateSize = 8, ActionSize = 2 };
 /// var agent = new DreamerAgent&lt;double&gt;(options);
 ///
 /// // Act: the agent filters its latent belief over the episode and returns an action in [-1, 1]
@@ -87,18 +83,8 @@ namespace AiDotNet.ReinforcementLearning.Agents.Dreamer;
                         + "respectively, and one optimizer over all of them could not honour any single "
                         + "value. No reference batch size is declared either, since the batch is given "
                         + "as sequences rather than examples.")]
-public partial class DreamerAgent<T> : DeepReinforcementLearningAgentBase<T>
+public partial class DreamerAgent<T> : OffPolicyAgentBase<T>
 {
-
-    /// <inheritdoc />
-    /// <remarks>Every network this agent owns, in the order Networks yields them: encoder, the RSSM's
-    /// transition input, GRU gate and GRU candidate layers, prior, posterior, then the observation, reward,
-    /// discount, action and value models.</remarks>
-    protected override void RegisterComponents()
-    {
-        foreach (var network in Networks) RegisterParameterComponent(network);
-    }
-
     /// <summary>Lower bound added to the RSSM's softplus standard deviations (PlaNet / Dreamer RSSM, min_stddev 0.1).</summary>
     private const double MinimumStateStd = 0.1;
 
@@ -111,248 +97,170 @@ public partial class DreamerAgent<T> : DeepReinforcementLearningAgentBase<T>
     /// <summary>Lower bound of the action model's standard deviation (authors' implementation, min_std 1e-4).</summary>
     private const double MinimumActionStd = 1e-4;
 
-    /// <summary>"executing the predicted mode action with Normal(0, 0.3) exploration noise" (Appendix A).</summary>
-    private const double ExplorationStd = 0.3;
-
-    /// <summary>
-    /// "scale down gradient norms that exceed 100" (Appendix A), per model group: the authors' implementation clips
-    /// the global norm of each optimizer's variable set, and it has three optimizers, so the world model's networks
-    /// are clipped together as one group, and the action and value models each on their own.
-    /// </summary>
-    private const double MaxGradientNorm = 100.0;
-
-    // Deterministic base seed for each network's lazy weight initialisation when the options carry no Seed, so a
-    // Clone()'d agent (rebuilt from configuration, then given the serialized parameters) resolves exactly the
-    // same weights for any network that had not materialized yet (Clone_ShouldProduceSamePolicy).
-    private const int UnseededInitializationBase = 9001;
-
     private readonly DreamerOptions<T> _options;
 
-    // ----- World model (RSSM + heads) -----
+    // The world model: the RSSM and the models that read its state s_t = [h_t, z_t].
     private readonly NeuralNetwork<T> _encoderNetwork;           // o_t -> e_t (three dense ELU layers)
     private readonly NeuralNetwork<T> _transitionInputNetwork;   // [z_{t-1}, a_{t-1}] -> x_t (dense ELU)
-    private readonly NeuralNetwork<T> _gruGateNetwork;           // [x_t, h_{t-1}] -> reset and update gate pre-activations
-    private readonly NeuralNetwork<T> _gruCandidateNetwork;      // [x_t, r_t * h_{t-1}] -> candidate pre-activation
+    private readonly NeuralNetwork<T> _gruInputNetwork;          // x_t -> its part of the GRU's update gate, reset gate and candidate
+    private readonly NeuralNetwork<T> _gruRecurrentNetwork;      // h_{t-1} -> its part of the same three
     private readonly NeuralNetwork<T> _priorNetwork;             // h_t -> (mean, std) of p(z_t | h_t)
     private readonly NeuralNetwork<T> _posteriorNetwork;         // [h_t, e_t] -> (mean, std) of q(z_t | h_t, e_t)
     private readonly NeuralNetwork<T> _observationNetwork;       // s_t -> mean of q(o_t | s_t)
     private readonly NeuralNetwork<T> _rewardNetwork;            // s_t -> mean of q(r_t | s_t)
     private readonly NeuralNetwork<T> _continueNetwork;          // s_t -> logit of the discount predictor
 
-    // ----- Behaviour -----
     private readonly NeuralNetwork<T> _actorNetwork;             // s_t -> (mean, std) before the tanh of q(a_t | s_t)
     private readonly NeuralNetwork<T> _valueNetwork;             // s_t -> v(s_t)
 
-    private readonly SequenceReplay _replay;
-    private int _updateCount;
-
-    // The agent's filtered belief for acting (Figure 3c: "encodes the history of the episode to compute the current
-    // model state"). Episode-local and rebuilt from the observations, so it is not model state.
-    [Scratch]
+    // Figure 3c: "encodes the history of the episode to compute the current model state".
+    [Buffer]
     private Vector<T> _beliefDeterministic;
-    [Scratch]
+    [Buffer]
     private Vector<T> _beliefStochastic;
-    [Scratch]
+    [Buffer]
     private Vector<T> _previousAction;
     private bool _beliefActive;
 
-    /// <summary>The world-model terms of the most recent training step, for diagnostics and tests.</summary>
+    [Scratch]
+    private readonly EpisodeRuns _runs = new();
     [Scratch]
     private WorldModelTerms _lastWorldModelTerms;
-
-    /// <summary>The sequence length the most recent training step unrolled the world model over.</summary>
     [Scratch]
     private int _lastSequenceLength;
 
-    /// <summary>
-    /// Initializes a new instance with default settings.
-    /// </summary>
-    /// <remarks>
-    /// The zero-argument default builds a small, self-consistent continuous-control toy
-    /// agent: a 4-dimensional observation and a 4-dimensional continuous action. Four is the
-    /// canonical low-dimensional control state (e.g. CartPole's [cart position, cart velocity,
-    /// pole angle, pole angular velocity]) and keeps <see cref="DreamerOptions{T}.ObservationSize"/> and
-    /// <see cref="DreamerOptions{T}.ActionSize"/> aligned so that a plain
-    /// <c>(state, target)</c> transition of that width is accepted by
-    /// <see cref="StoreExperience"/> without any environment-specific configuration.
-    /// Real tasks should pass a fully-specified <see cref="DreamerOptions{T}"/>.
-    /// </remarks>
-    public DreamerAgent()
-        : this(new DreamerOptions<T> { ObservationSize = 4, ActionSize = 4 })
+    /// <summary>Creates an agent for four observed values and one action, with the paper's settings.</summary>
+    public DreamerAgent() : this(new DreamerOptions<T>())
     {
     }
 
-    /// <summary>
-    /// Initializes a Dreamer agent from <paramref name="options"/>.
-    /// </summary>
-    /// <param name="options">The agent's configuration.</param>
-    /// <exception cref="ArgumentOutOfRangeException">A size, scale or horizon option is outside its valid range.</exception>
-    public DreamerAgent(DreamerOptions<T> options)
-        : base(options)
+    /// <summary>Creates an agent.</summary>
+    /// <param name="options">The agent's settings.</param>
+    public DreamerAgent(DreamerOptions<T> options) : base(options, Checked(options).LearningRate, new MeanSquaredErrorLoss<T>())
     {
-        Guard.NotNull(options);
         _options = options;
-        Options = _options;
-        ValidateOptions(options);
+        int observation = options.StateSize, action = options.ActionSize, hidden = options.HiddenSize;
+        int deterministic = options.DeterministicSize, stochastic = options.StochasticSize, state = deterministic + stochastic;
 
-        _updateCount = 0;
+        // Appendix A: "implement all other functions as three dense layers of size 300 with ELU activations"; the RSSM's own
+        // layers have the width of the deterministic state, as in PlaNet.
+        IActivationFunction<T> elu = new ELUActivation<T>(), linear = new IdentityActivation<T>();
+        // Keras starts dense layers and a GRU's input weights from Glorot's uniform distribution, a GRU's recurrent weights from
+        // orthogonal ones, and biases at 0.
+        IInitializationStrategy<T> glorot = new GlorotUniformInitializationStrategy<T>(Random);
+        IInitializationStrategy<T> orthogonal = new OrthogonalInitializationStrategy<T>(1.0, Random);
+        ILayer<T> Dense(int width, IActivationFunction<T> activation, bool recurrent = false)
+            => new DenseLayer<T>(width, activation, recurrent ? orthogonal : glorot);
+        NeuralNetwork<T> Network(T rate, int inputs, params ILayer<T>[] layers)
+            => CreateNetwork(inputs, ((LayerBase<T>)layers[layers.Length - 1]).GetOutputShape()[0], [.. layers], Optimizer(rate));
+        NeuralNetwork<T> Head(T rate, int outputs)
+            => Network(rate, state, Dense(hidden, elu), Dense(hidden, elu), Dense(hidden, elu), Dense(outputs, linear));
 
-        int observation = options.ObservationSize;
-        int action = options.ActionSize;
-        int deterministic = options.DeterministicSize;
-        int stochastic = options.StochasticSize;
-        int hidden = options.HiddenSize;
-        int feature = deterministic + stochastic;
-
-        // Appendix A: "implement all other functions as three dense layers of size 300 with ELU activations";
-        // the RSSM's internal layers use the deterministic width, as PlaNet's RSSM (hidden = deter = 200) does.
-        // Appendix A also gives "learning rates of 6 x 10^-4 for the world model, 8 x 10^-5 for the value model, and
-        // 8 x 10^-5 for the action model": every world-model network at LearningRate, the action and value models at
-        // their own.
-        _encoderNetwork = BuildNetwork(0, LearningRate, observation, hidden, hiddenLayers: 2, hiddenWidth: hidden, outputIsElu: true);
-        _transitionInputNetwork = BuildNetwork(1, LearningRate, stochastic + action, deterministic, hiddenLayers: 0, hiddenWidth: 0, outputIsElu: true);
-        _gruGateNetwork = BuildNetwork(2, LearningRate, 2 * deterministic, 2 * deterministic, hiddenLayers: 0, hiddenWidth: 0, outputIsElu: false);
-        _gruCandidateNetwork = BuildNetwork(3, LearningRate, 2 * deterministic, deterministic, hiddenLayers: 0, hiddenWidth: 0, outputIsElu: false);
-        _priorNetwork = BuildNetwork(4, LearningRate, deterministic, 2 * stochastic, hiddenLayers: 1, hiddenWidth: deterministic, outputIsElu: false);
-        _posteriorNetwork = BuildNetwork(5, LearningRate, deterministic + hidden, 2 * stochastic, hiddenLayers: 1, hiddenWidth: deterministic, outputIsElu: false);
-        _observationNetwork = BuildNetwork(6, LearningRate, feature, observation, hiddenLayers: 3, hiddenWidth: hidden, outputIsElu: false);
-        _rewardNetwork = BuildNetwork(7, LearningRate, feature, 1, hiddenLayers: 3, hiddenWidth: hidden, outputIsElu: false);
-        _continueNetwork = BuildNetwork(8, LearningRate, feature, 1, hiddenLayers: 3, hiddenWidth: hidden, outputIsElu: false);
-        _actorNetwork = BuildNetwork(9, _options.ActorLearningRate, feature, 2 * action, hiddenLayers: 3, hiddenWidth: hidden, outputIsElu: false);
-        _valueNetwork = BuildNetwork(10, _options.ValueLearningRate, feature, 1, hiddenLayers: 3, hiddenWidth: hidden, outputIsElu: false);
-
-        Networks.Add(_encoderNetwork);
-        Networks.Add(_transitionInputNetwork);
-        Networks.Add(_gruGateNetwork);
-        Networks.Add(_gruCandidateNetwork);
-        Networks.Add(_priorNetwork);
-        Networks.Add(_posteriorNetwork);
-        Networks.Add(_observationNetwork);
-        Networks.Add(_rewardNetwork);
-        Networks.Add(_continueNetwork);
-        Networks.Add(_actorNetwork);
-        Networks.Add(_valueNetwork);
-
-        _replay = new SequenceReplay(options.ReplayBufferSize);
+        T model = options.LearningRate;
+        _encoderNetwork = Network(model, observation, Dense(hidden, elu), Dense(hidden, elu), Dense(hidden, elu));
+        _transitionInputNetwork = Network(model, stochastic + action, Dense(deterministic, elu));
+        _gruInputNetwork = Network(model, deterministic, Dense(3 * deterministic, linear));
+        _gruRecurrentNetwork = Network(model, deterministic, Dense(3 * deterministic, linear, recurrent: true));
+        _priorNetwork = Network(model, deterministic, Dense(deterministic, elu), Dense(2 * stochastic, linear));
+        _posteriorNetwork = Network(model, deterministic + hidden, Dense(deterministic, elu), Dense(2 * stochastic, linear));
+        _observationNetwork = Head(model, observation);
+        _rewardNetwork = Head(model, 1);
+        _continueNetwork = Head(model, 1);
+        _actorNetwork = Head(options.ActorLearningRate, 2 * action);
+        _valueNetwork = Head(options.ValueLearningRate, 1);
+        Networks.AddRange(
+        [
+            _encoderNetwork, _transitionInputNetwork, _gruInputNetwork, _gruRecurrentNetwork, _priorNetwork, _posteriorNetwork,
+            _observationNetwork, _rewardNetwork, _continueNetwork, _actorNetwork, _valueNetwork,
+        ]);
+        foreach (var network in Networks) SaveOptimizerOf(network);
 
         _beliefDeterministic = new Vector<T>(deterministic);
         _beliefStochastic = new Vector<T>(stochastic);
         _previousAction = new Vector<T>(action);
-        _beliefActive = false;
         _lastWorldModelTerms = new WorldModelTerms(NumOps.Zero, NumOps.Zero, NumOps.Zero, NumOps.Zero, NumOps.Zero);
-        _lastSequenceLength = 0;
     }
 
-    private static void ValidateOptions(DreamerOptions<T> options)
+    private static DreamerOptions<T> Checked(DreamerOptions<T> options)
     {
-        RequirePositive(options.DeterministicSize, nameof(options.DeterministicSize));
-        RequirePositive(options.StochasticSize, nameof(options.StochasticSize));
-        RequirePositive(options.HiddenSize, nameof(options.HiddenSize));
-        RequirePositive(options.BatchLength, nameof(options.BatchLength));
-        RequirePositive(options.ImaginationHorizon, nameof(options.ImaginationHorizon));
-        RequirePositive(options.BatchSize, nameof(options.BatchSize));
-        RequirePositive(options.ReplayBufferSize, nameof(options.ReplayBufferSize));
-        RequireNonNegative(options.KLScale, nameof(options.KLScale));
-        RequireNonNegative(options.FreeNats, nameof(options.FreeNats));
-        RequireNonNegative(options.RewardScale, nameof(options.RewardScale));
-        RequireNonNegative(options.ContinueScale, nameof(options.ContinueScale));
-        RequirePositiveRate(options.ActorLearningRate, nameof(options.ActorLearningRate));
-        RequirePositiveRate(options.ValueLearningRate, nameof(options.ValueLearningRate));
-        if (double.IsNaN(options.Lambda) || options.Lambda < 0.0 || options.Lambda > 1.0)
+        if (options is null) throw new ArgumentNullException(nameof(options));
+        Positive(options.DeterministicSize, nameof(options.DeterministicSize));
+        Positive(options.StochasticSize, nameof(options.StochasticSize));
+        Positive(options.HiddenSize, nameof(options.HiddenSize));
+        Positive(options.BatchLength, nameof(options.BatchLength));
+        Positive(options.ImaginationHorizon, nameof(options.ImaginationHorizon));
+        var ops = MathHelper.GetNumericOperations<T>();
+        foreach (var (name, value) in new[]
         {
-            throw new ArgumentOutOfRangeException(nameof(options.Lambda), options.Lambda,
-                "Lambda must lie in [0, 1].");
-        }
-    }
-
-    private static void RequirePositive(int value, string name)
-    {
-        if (value <= 0)
-            throw new ArgumentOutOfRangeException(name, value, $"{name} must be positive.");
-    }
-
-    private static void RequirePositiveRate(T value, string name)
-    {
-        double rate = MathHelper.GetNumericOperations<T>().ToDouble(value);
-        if (double.IsNaN(rate) || double.IsInfinity(rate) || rate <= 0.0)
-            throw new ArgumentOutOfRangeException(name, rate, $"{name} must be positive and finite.");
-    }
-
-    private static void RequireNonNegative(double value, string name)
-    {
-        if (double.IsNaN(value) || double.IsInfinity(value) || value < 0.0)
-            throw new ArgumentOutOfRangeException(name, value, $"{name} must be finite and non-negative.");
-    }
-
-    /// <summary>The index of the action model in <c>Networks</c>; every world-model network precedes it.</summary>
-    private const int ActorNetworkIndex = 9;
-
-    /// <summary>
-    /// The clip a network's default optimizer applies to its own gradient. The action and value models are each a
-    /// group of one network, so that clip is their group clip. The world model's networks get none: they are
-    /// clipped jointly in <see cref="TrainWorldModel"/>, and clipping them again one by one would be a second,
-    /// per-network bound the authors' implementation does not have.
-    /// </summary>
-    private static double? OwnGradientClip(int networkIndex) => networkIndex >= ActorNetworkIndex ? MaxGradientNorm : null;
-
-    /// <summary>
-    /// Builds one dense network: <paramref name="hiddenLayers"/> ELU layers of <paramref name="hiddenWidth"/> units, then
-    /// an output layer of <paramref name="outputSize"/> units that is ELU (an embedding) or linear (a distribution head).
-    /// </summary>
-    private NeuralNetwork<T> BuildNetwork(int networkIndex, T learningRate, int inputSize, int outputSize, int hiddenLayers, int hiddenWidth, bool outputIsElu)
-    {
-        // Explicit layers handed to the architecture, so NeuralNetwork does not prepend its own default stack.
-        var layers = new List<ILayer<T>>();
-        for (int i = 0; i < hiddenLayers; i++)
+            (nameof(options.LearningRate), ops.ToDouble(options.LearningRate)),
+            (nameof(options.ActorLearningRate), ops.ToDouble(options.ActorLearningRate)),
+            (nameof(options.ValueLearningRate), ops.ToDouble(options.ValueLearningRate)),
+        })
+            if (!(value > 0.0) || double.IsInfinity(value)) throw new ArgumentOutOfRangeException(nameof(options), value, $"{name} must be positive and finite.");
+        foreach (var (name, value) in new[]
         {
-            layers.Add(new DenseLayer<T>(hiddenWidth, (IActivationFunction<T>)new ELUActivation<T>()));
-        }
-        layers.Add(outputIsElu
-            ? new DenseLayer<T>(outputSize, (IActivationFunction<T>)new ELUActivation<T>())
-            : new DenseLayer<T>(outputSize, (IActivationFunction<T>)new IdentityActivation<T>()));
-
-        // Dense layers resolve their weights lazily on the first forward. Pin a per-layer seed (distinct per network)
-        // so two agents built from the same options start from the same weights; explicitly supplied layers are not
-        // wired by NeuralNetwork.InitializeLayers and would otherwise draw from the shared generator.
-        int baseSeed = _options.Seed ?? UnseededInitializationBase;
-        for (int i = 0; i < layers.Count; i++)
-        {
-            if (layers[i] is LayerBase<T> layer)
-                layer.RandomSeed = unchecked(baseSeed * 31 + networkIndex * 1009 + i);
-        }
-
-        var architecture = new NeuralNetworkArchitecture<T>(
-            inputType: InputType.OneDimensional,
-            taskType: NeuralNetworkTaskType.Regression,
-            complexity: NetworkComplexity.Medium,
-            inputSize: inputSize,
-            outputSize: outputSize,
-            layers: layers);
-        return new NeuralNetwork<T>(
-            architecture,
-            _options.OptimizerFactory?.Invoke() ?? CreateNetworkOptimizer(learningRate, OwnGradientClip(networkIndex)),
-            new MeanSquaredErrorLoss<T>());
+            (nameof(options.KLScale), options.KLScale), (nameof(options.FreeNats), options.FreeNats),
+            (nameof(options.RewardScale), options.RewardScale), (nameof(options.ContinueScale), options.ContinueScale),
+            (nameof(options.ExplorationNoise), options.ExplorationNoise), (nameof(options.MaxGradientNorm), options.MaxGradientNorm),
+        })
+            if (!(value >= 0.0) || double.IsInfinity(value)) throw new ArgumentOutOfRangeException(nameof(options), value, $"{name} must be finite and at least 0.");
+        if (!(options.Lambda >= 0.0 && options.Lambda <= 1.0))
+            throw new ArgumentOutOfRangeException(nameof(options), options.Lambda, "Lambda must be from 0 to 1.");
+        double tau = ops.ToDouble(options.TargetUpdateTau);
+        if (tau != 1.0) throw new ArgumentOutOfRangeException(nameof(options), tau, "Dreamer has no target network, so TargetUpdateTau must stay 1.");
+        if (options.UsePrioritizedReplay) throw new ArgumentException("Dreamer draws whole sequences, so UsePrioritizedReplay must stay false.", nameof(options));
+        return options;
     }
 
-    // =====================================================================================================
-    // Acting
-    // =====================================================================================================
+    // The authors train with TensorFlow's Adam, whose epsilon is 1e-7.
+    private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> Optimizer(T rate) => _options.OptimizerFactory?.Invoke()
+        ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(null, new AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
+        {
+            InitialLearningRate = NumOps.ToDouble(rate),
+            Beta1 = 0.9,
+            Beta2 = 0.999,
+            Epsilon = 1e-7,
+            UseAdaptiveLearningRate = false,
+            UseAMSGrad = false,
+            EnableGradientClipping = false,
+        });
 
-    /// <summary>
-    /// Advances the agent's latent belief with <paramref name="observation"/> and returns an action.
-    /// </summary>
-    /// <remarks>
-    /// Algorithm 1, environment interaction: s_t ~ p(s_t | s_{t-1}, a_{t-1}, o_t) is computed from the history of the
-    /// episode, then a_t from the action model. In training the posterior is sampled and the mode action receives
-    /// Normal(0, 0.3) exploration noise (Appendix A); otherwise the posterior mean and the mode action are used. The
-    /// belief is reset by <see cref="ResetEpisode"/> and when a terminal transition is stored.
-    /// </remarks>
-    public override Vector<T> SelectAction(Vector<T> observation, bool training = true)
+    /// <inheritdoc/>
+    /// <remarks>In the order of <see cref="DeepReinforcementLearningAgentBase{T}.Networks"/>.</remarks>
+    protected override void RegisterComponents()
     {
-        Guard.NotNull(observation);
-        if (observation.Length != _options.ObservationSize)
-            throw new ArgumentException($"Observation length must be {_options.ObservationSize}, got {observation.Length}.", nameof(observation));
+        foreach (var network in Networks) RegisterParameterComponent(network);
+    }
 
+    /// <inheritdoc/>
+    protected override void OnParametersRestored()
+    {
+        base.OnParametersRestored();
+        if (RestoringSavedState) _runs.Forget();
+    }
+
+    /// <inheritdoc/>
+    internal override void ApplyTrainingOptions(Configuration.RLTrainingOptions<T> options)
+    {
+        RejectTrainingOption(options.UsePrioritizedReplay, nameof(options.UsePrioritizedReplay));
+        base.ApplyTrainingOptions(options);
+    }
+
+    /// <inheritdoc/>
+    private protected override void ApplyTargetUpdateFrequency(int frequency)
+        => RejectTrainingOption(true, nameof(Configuration.RLTrainingOptions<T>.TargetNetworkConfig));
+
+    #region Acting
+
+    /// <summary>Updates the model state with an observation and chooses the next action of the episode.</summary>
+    /// <param name="state">The observation.</param>
+    /// <param name="training">
+    /// Whether to explore: actions are random for the first <see cref="OffPolicyAgentOptions{T}.WarmupSteps"/> steps and have
+    /// <see cref="DreamerOptions{T}.ExplorationNoise"/> added after them.
+    /// </param>
+    /// <returns>The action, each value from -1 to 1.</returns>
+    public override Vector<T> SelectAction(Vector<T> state, bool training = true)
+    {
         if (!_beliefActive)
         {
             _beliefDeterministic = new Vector<T>(_options.DeterministicSize);
@@ -360,9 +268,11 @@ public partial class DreamerAgent<T> : DeepReinforcementLearningAgentBase<T>
             _previousAction = new Vector<T>(_options.ActionSize);
         }
 
-        var (action, deterministic, stochastic) = Act(
-            _beliefDeterministic, _beliefStochastic, _previousAction, observation, training);
-
+        bool random = DrawsWarmupAction(training);
+        var (action, deterministic, stochastic) = Act(_beliefDeterministic, _beliefStochastic, _previousAction, state, training);
+        if (random)
+            action = new Vector<double>(Enumerable.Range(0, _options.ActionSize).Select(_ => 2.0 * Random.NextDouble() - 1.0))
+                .AsTensor().Cast<T>().ToVector();
         _beliefDeterministic = deterministic;
         _beliefStochastic = stochastic;
         _previousAction = action;
@@ -370,392 +280,292 @@ public partial class DreamerAgent<T> : DeepReinforcementLearningAgentBase<T>
         return action;
     }
 
+    /// <summary>The action for an observation on its own, as the first step of an episode; the running episode does not change.</summary>
+    /// <param name="input">The observation.</param>
+    /// <returns>The most likely action.</returns>
+    public override Vector<T> Predict(Vector<T> input) => Act(
+        new Vector<T>(_options.DeterministicSize), new Vector<T>(_options.StochasticSize), new Vector<T>(_options.ActionSize), input,
+        explore: false).Action;
+
     /// <summary>
-    /// The deterministic action for <paramref name="input"/> taken as the first observation of an episode.
+    /// One step of the filter and the policy. While exploring, z_t is a draw from the posterior and the action has noise added;
+    /// otherwise both are their distribution's centre.
     /// </summary>
-    /// <remarks>
-    /// Stateless, so repeated calls agree: the belief starts from the zero state, the posterior mean is used and the
-    /// mode action is returned. <see cref="SelectAction"/> is the stateful, history-filtering policy.
-    /// </remarks>
-    public override Vector<T> Predict(Vector<T> input)
-    {
-        Guard.NotNull(input);
-        if (input.Length != _options.ObservationSize)
-            throw new ArgumentException($"Observation length must be {_options.ObservationSize}, got {input.Length}.", nameof(input));
-
-        var (action, _, _) = Act(
-            new Vector<T>(_options.DeterministicSize),
-            new Vector<T>(_options.StochasticSize),
-            new Vector<T>(_options.ActionSize),
-            input,
-            explore: false);
-        return action;
-    }
-
     private (Vector<T> Action, Vector<T> Deterministic, Vector<T> Stochastic) Act(
         Vector<T> deterministic, Vector<T> stochastic, Vector<T> previousAction, Vector<T> observation, bool explore)
     {
-        Func<NeuralNetwork<T>, Tensor<T>, Tensor<T>> infer = (network, x) => network.Predict(x);
+        if (observation is null) throw new ArgumentNullException(nameof(observation));
+        if (observation.Length != _options.StateSize)
+            throw new ArgumentException($"An observation has {_options.StateSize} values, not {observation.Length}.", nameof(observation));
 
-        var (h, _, _) = ImagineStep(Row(stochastic), Row(previousAction), Row(deterministic), infer);
-        var embedding = infer(_encoderNetwork, Row(observation));
-        var (posteriorMean, posteriorStd) = Posterior(h, embedding, infer);
+        static Tensor<T> Infer(NeuralNetwork<T> network, Tensor<T> x) => network.Predict(x);
+        var (h, _, _) = ImagineStep(Row(stochastic), Row(previousAction), Row(deterministic), Infer);
+        var (posteriorMean, posteriorStd) = Posterior(h, Infer(_encoderNetwork, Row(observation)), Infer);
         var z = explore
             ? Engine.TensorAdd(posteriorMean, Engine.TensorMultiply(posteriorStd, StandardNormalTensor(1, _options.StochasticSize)))
             : posteriorMean;
 
-        var actorRaw = infer(_actorNetwork, Engine.TensorConcatenate([h, z], axis: 1));
-        var (actionMean, _) = ActionDistribution(actorRaw);
-        // The mode action: tanh of the Gaussian's mean (Equation 3 with epsilon = 0).
-        var mode = Engine.TensorTanh(actionMean).ToVector();
-
-        var action = RLTensorOps.Head(mode, _options.ActionSize);
+        // Equation 3 with epsilon = 0.
+        var action = Engine.TensorTanh(ActionDistribution(Infer(_actorNetwork, Engine.TensorConcatenate([h, z], axis: 1))).Mean).ToVector();
         if (explore)
         {
-            // clip(mode + sigma * N(0, 1), -1, 1), one draw per dimension in order
-            var noise = StandardNormalTensor(1, _options.ActionSize).ToVector();
-            action = Engine.Clamp(
-                Engine.Add(action, Engine.Multiply(noise, NumOps.FromDouble(ExplorationStd))), NumOps.FromDouble(-1.0), NumOps.One);
+            // Appendix A: "executing the predicted mode action with Normal(0, 0.3) exploration noise".
+            var noise = Engine.Multiply(StandardNormalTensor(1, _options.ActionSize).ToVector(), NumOps.FromDouble(_options.ExplorationNoise));
+            action = Engine.Clamp(Engine.Add(action, noise), NumOps.FromDouble(-1.0), NumOps.One);
         }
 
         return (action, h.ToVector(), z.ToVector());
     }
 
-    /// <inheritdoc />
-    public override void StoreExperience(Vector<T> observation, Vector<T> action, T reward, Vector<T> nextObservation, bool done)
+    /// <inheritdoc/>
+    /// <remarks>Only a real ending teaches the discount model that the episode stops; an episode that a time limit cut just ends its sequence.</remarks>
+    public override void StoreExperience(
+        Vector<T> state, Vector<T> action, T reward, Vector<T> nextState, bool terminated, bool truncated)
     {
-        // Validate transition shapes at this public ingestion boundary so a malformed experience
-        // can't enter the replay data and later cause shape failures deep in Train().
-        Guard.NotNull(observation);
-        Guard.NotNull(action);
-        Guard.NotNull(nextObservation);
-        if (observation.Length != _options.ObservationSize)
-            throw new ArgumentException($"Observation length must be {_options.ObservationSize}, got {observation.Length}.", nameof(observation));
-        if (nextObservation.Length != _options.ObservationSize)
-            throw new ArgumentException($"Next observation length must be {_options.ObservationSize}, got {nextObservation.Length}.", nameof(nextObservation));
-        if (action.Length != _options.ActionSize)
-            throw new ArgumentException($"Action length must be {_options.ActionSize}, got {action.Length}.", nameof(action));
-
-        _replay.Add(new Experience<T, Vector<T>, Vector<T>>(observation, action, reward, nextObservation, done));
-        if (done) _beliefActive = false;
-    }
-
-    // =====================================================================================================
-    // Training (Algorithm 1: dynamics learning, then behaviour learning)
-    // =====================================================================================================
-
-    /// <inheritdoc />
-    public override T Train()
-    {
-        if (_replay.Count < _options.BatchSize)
+        static void Expect(Vector<T> vector, int length, string name)
         {
-            return NumOps.Zero;
+            if (vector is null) throw new ArgumentNullException(name);
+            if (vector.Length != length) throw new ArgumentException($"{length} values are needed, not {vector.Length}.", name);
         }
 
-        // Use the rate the BASE class already resolved, exactly as this type's constructor does for
-        // LearningRate and for exactly the same reason: `DiscountFactor` is declared `T?`, but for a
-        // value-type T -- float and double, i.e. every real use -- that is NOT Nullable<T>, so an
-        // unconfigured option reads as default(T) == 0 while `is not null` is still TRUE. Re-deriving gamma
-        // from the raw option therefore evaluated to gamma = 0 for every default-constructed DreamerAgent,
-        // and the 0.99 fallback never ran.
-        //
-        // Zero gamma made the entire behaviour-learning objective identically zero: every imagined return
-        // collapsed to its first reward and the action model received no gradient through the dynamics --
-        // measured as 0 of 12 reachable tensors in each of the actor, dynamics and value heads, and 203408
-        // published gradients with max |g| = 0.
-        //
-        // The base resolves this properly, treating default(T) as "not configured": see
-        // ReinforcementLearningAgentBase, which checks `is null || == zero` before falling back.
-        T gamma = DiscountFactor;
+        Expect(state, _options.StateSize, nameof(state));
+        Expect(nextState, _options.StateSize, nameof(nextState));
+        Expect(action, _options.ActionSize, nameof(action));
+        base.StoreExperience(state, action, reward, nextState, terminated, truncated);
+        // The filter reads the action that was taken, which an exploration strategy may have changed.
+        _previousAction = action;
+        if (terminated || truncated) _beliefActive = false;
+    }
 
-        int batch = _options.BatchSize;
-        int length = _replay.LongestSequence(_options.BatchLength);
-        var starts = _replay.SampleStarts(length, batch, Random);
-        _lastSequenceLength = length;
+    /// <inheritdoc/>
+    public override void ResetEpisode()
+    {
+        base.ResetEpisode();
+        _beliefActive = false;
+    }
 
-        var data = BuildSequenceBatch(starts, length, gamma);
-        var (worldModelLoss, start) = TrainWorldModel(data);
-        var (actorLoss, valueLoss) = TrainBehaviour(start, gamma);
+    #endregion
 
-        _updateCount++;
-        return NumOps.Add(worldModelLoss, NumOps.Add(actorLoss, valueLoss));
+    #region Training
+
+    /// <inheritdoc/>
+    private protected override void AddToReplay(Experience<T, Vector<T>, Vector<T>> experience)
+    {
+        base.AddToReplay(experience);
+        _runs.Add(experience.Done || experience.Truncated, Replay.Count);
     }
 
     /// <summary>
-    /// The B sequences of one step, time-major: observation row t*B + b is o_t of sequence b (t = 0..L), and the
-    /// reward / discount rows (t-1)*B + b belong to o_t for t = 1..L.
+    /// One update of all models on a batch of sequences. They have <see cref="DreamerOptions{T}.BatchLength"/> transitions, or as
+    /// many as the longest stored episode while none is that long, and every start that leaves enough of them is equally likely.
     /// </summary>
-    private SequenceBatch BuildSequenceBatch(int[] starts, int length, T gamma)
+    private protected override T Update(ReplaySample<T> sample)
     {
-        int batch = starts.Length;
-        int obsSize = _options.ObservationSize;
-        int actionSize = _options.ActionSize;
+        var buffer = SequentialReplay;
+        _runs.Follow(buffer);
+        int length = Math.Min(_options.BatchLength, _runs.Longest);
+        var starts = _runs.Draw(length, sample.Count, Random);
+        return UpdateOn(starts.Select(start => ReplayBufferSequences.From(buffer, (buffer.Cursor + start) % buffer.Entries.Count, length)).ToList());
+    }
 
-        // Row t * batch + b holds sequence b at step t; observation row 0 * batch + b is the first state and
-        // row (t + 1) * batch + b the state after transition t.
+    /// <summary>
+    /// One update on sequences of equal length. As in the authors' code, all three losses are those of the weights before the
+    /// update.
+    /// </summary>
+    internal T UpdateOn(IReadOnlyList<List<Experience<T, Vector<T>, Vector<T>>>> sequences)
+    {
+        T gamma = DiscountFactor;
+        var data = Lay(sequences, gamma);
+        _lastSequenceLength = data.Length;
+
+        using var tape = new GradientTape<T>();
+        var (loss, start) = WorldModelLoss(data);
+        // The behaviour's tapes are nested and step only the actor and the value model, so the world model's gradient is still
+        // that of the weights it ran with.
+        var (actorLoss, valueLoss) = TrainBehaviour(start, gamma);
+
+        var members = new List<NeuralNetworkBase<T>>
+        {
+            _encoderNetwork, _transitionInputNetwork, _gruInputNetwork, _gruRecurrentNetwork, _priorNetwork, _posteriorNetwork,
+            _observationNetwork, _rewardNetwork,
+        };
+        if (PredictsDiscount) members.Add(_continueNetwork);
+        T modelLoss = Step(tape, loss, members);
+        return NumOps.Add(modelLoss, NumOps.Add(actorLoss, valueLoss));
+    }
+
+    private bool PredictsDiscount => _options.ContinueScale > 0.0;
+
+    // "scale down gradient norms that exceed 100" (Appendix A): the authors clip each optimizer's variables as one group.
+    private T Step(GradientTape<T> tape, Tensor<T> loss, IEnumerable<NeuralNetworkBase<T>> members) => NeuralNetworkBase<T>.StepOnTape(
+        tape, loss, members.Select(network => (network, (IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>?)null)).ToList(), _options.MaxGradientNorm);
+
+    /// <summary>
+    /// Row t * batch + b of every tensor belongs to sequence b at step t. The observations have one step more: the first is
+    /// the state before the sequence's first transition.
+    /// </summary>
+    private SequenceBatch Lay(IReadOnlyList<List<Experience<T, Vector<T>, Vector<T>>>> sequences, T gamma)
+    {
+        int batch = sequences.Count, length = sequences[0].Count;
+        var transitions = Enumerable.Range(0, length).SelectMany(t => sequences.Select(sequence => sequence[t])).ToList();
         var observations = RLTensorOps.Batch(
-            Enumerable.Range(0, (length + 1) * batch).Select(row => row < batch
-                ? _replay.At(starts[row]).State
-                : _replay.At(starts[row % batch] + row / batch - 1).NextState),
-            obsSize);
-        var actions = Enumerable.Range(0, length)
-            .Select(t => RLTensorOps.Batch(starts.Select(start => _replay.At(start + t).Action), actionSize))
-            .ToArray();
-        var transitions = Enumerable.Range(0, length * batch)
-            .Select(row => _replay.At(starts[row % batch] + row / batch)).ToList();
+            sequences.Select(sequence => sequence[0].State).Concat(transitions.Select(transition => transition.NextState)), _options.StateSize);
+        var actions = SplitRows(RLTensorOps.Batch(transitions.Select(transition => transition.Action), _options.ActionSize), length, batch);
         var rewards = new Tensor<T>([length * batch, 1], Vector<T>.FromEnumerable(transitions.Select(transition => transition.Reward)));
         // "a binary classifier that is trained towards the soft labels of 0 and gamma" (Appendix A).
         var discounts = new Tensor<T>([length * batch, 1], Vector<T>.FromEnumerable(
             transitions.Select(transition => transition.Done ? NumOps.Zero : gamma)));
-
         return new SequenceBatch(observations, actions, rewards, discounts, batch, length);
     }
 
     /// <summary>
-    /// One world-model update on Equation 10, every RSSM and head network stepped from one tape.
+    /// The negative of Equation 10 on the open tape, and the posterior states imagination starts from.
     /// </summary>
-    /// <returns>The world-model loss and the detached posterior states the behaviour step imagines from.</returns>
-    private (T Loss, ImaginationStart Start) TrainWorldModel(SequenceBatch data)
+    private (Tensor<T> Loss, ImaginationStart Start) WorldModelLoss(SequenceBatch data)
     {
-        int batch = data.Batch;
-        int length = data.Length;
-        int deterministicSize = _options.DeterministicSize;
-        int stochasticSize = _options.StochasticSize;
-        bool predictDiscount = _options.ContinueScale > 0.0;
-
-        Func<NeuralNetwork<T>, Tensor<T>, Tensor<T>> train = (network, x) => network.ForwardForTraining(x);
-
-        using var tape = new GradientTape<T>();
-
-        var embeddings = train(_encoderNetwork, data.Observations);
-        var h = new Tensor<T>([batch, deterministicSize]);
+        int batch = data.Batch, length = data.Length, stochasticSize = _options.StochasticSize;
+        var embeddings = SplitRows(_encoderNetwork.ForwardForTraining(data.Observations), length + 1, batch);
+        var h = new Tensor<T>([batch, _options.DeterministicSize]);
         var z = new Tensor<T>([batch, stochasticSize]);
-        var features = new Tensor<T>[length + 1];
+        // Every sequence starts from the zero state and a zero previous action.
+        var previousAction = new Tensor<T>([batch, _options.ActionSize]);
         var deterministicStates = new Tensor<T>[length + 1];
         var stochasticStates = new Tensor<T>[length + 1];
         var divergences = new Tensor<T>[length + 1];
-
         for (int t = 0; t <= length; t++)
         {
-            // The first step of every sequence starts from the zero state and a zero previous action.
-            var previousAction = t == 0 ? new Tensor<T>([batch, _options.ActionSize]) : data.Actions[t - 1];
-            var (hNext, priorMean, priorStd) = ImagineStep(z, previousAction, h, train);
-            var embedding = Engine.TensorNarrow(embeddings, 0, t * batch, batch);
-            var (posteriorMean, posteriorStd) = Posterior(hNext, embedding, train);
-
-            // Reparameterised posterior sample, so reconstruction gradients reach the representation model.
+            var (next, priorMean, priorStd) = ImagineStep(z, t == 0 ? previousAction : data.Actions[t - 1], h, Forward);
+            var (posteriorMean, posteriorStd) = Posterior(next, embeddings[t], Forward);
+            // Reparameterised, so the reconstruction's gradient reaches the representation model.
             z = Engine.TensorAdd(posteriorMean, Engine.TensorMultiply(posteriorStd, StandardNormalTensor(batch, stochasticSize)));
-            h = hNext;
-
-            features[t] = Engine.TensorConcatenate([h, z], axis: 1);
+            h = next;
             deterministicStates[t] = h;
             stochasticStates[t] = z;
             divergences[t] = GaussianKl(posteriorMean, posteriorStd, priorMean, priorStd);
         }
 
-        var allFeatures = Engine.TensorConcatenate(features, axis: 0);           // [(L+1)B, D+S]
-        var nextFeatures = Engine.TensorNarrow(allFeatures, 0, batch, length * batch); // states of o_1..o_L
-
+        var allDeterministic = Engine.TensorConcatenate(deterministicStates, axis: 0);
+        var allStochastic = Engine.TensorConcatenate(stochasticStates, axis: 0);
+        var features = Engine.TensorConcatenate([allDeterministic, allStochastic], axis: 1);
+        var nextFeatures = Engine.TensorNarrow(features, 0, batch, length * batch);
         T half = NumOps.FromDouble(0.5);
 
-        // J_O: Gaussian observation log-likelihood with unit variance, summed over dimensions.
-        var reconstructionError = Engine.TensorSubtract(train(_observationNetwork, allFeatures), data.Observations);
+        // J_O and J_R: Gaussian log-likelihoods with unit variance, the observation's summed over its values.
+        var reconstructionError = Engine.TensorSubtract(Forward(_observationNetwork, features), data.Observations);
         var reconstruction = Engine.TensorMultiplyScalar(
             MeanAll(Engine.ReduceSum(Engine.TensorSquare(reconstructionError), [1], keepDims: false)), half);
+        var rewardError = Engine.TensorSubtract(Forward(_rewardNetwork, nextFeatures), data.Rewards);
+        var reward = Engine.TensorMultiplyScalar(MeanAll(Engine.TensorSquare(rewardError)), half);
 
-        // J_R: Gaussian reward log-likelihood with unit variance.
-        var rewardError = Engine.TensorSubtract(train(_rewardNetwork, nextFeatures), data.Rewards);
-        var rewardLoss = Engine.TensorMultiplyScalar(MeanAll(Engine.TensorSquare(rewardError)), half);
-
-        // J_D: KL(posterior || prior) averaged over the batch and the sequence, clipped below the free nats.
+        // J_D: the mean KL divergence, which has no gradient below the free nats.
         var divergence = MeanAll(Engine.TensorConcatenate(divergences, axis: 0));
         var clippedDivergence = Engine.TensorMax(divergence, NumOps.FromDouble(_options.FreeNats));
+        var total = Engine.TensorAdd(reconstruction, Engine.TensorAdd(
+            Engine.TensorMultiplyScalar(reward, NumOps.FromDouble(_options.RewardScale)),
+            Engine.TensorMultiplyScalar(clippedDivergence, NumOps.FromDouble(_options.KLScale))));
 
-        var total = Engine.TensorAdd(
-            reconstruction,
-            Engine.TensorAdd(
-                Engine.TensorMultiplyScalar(rewardLoss, NumOps.FromDouble(_options.RewardScale)),
-                Engine.TensorMultiplyScalar(clippedDivergence, NumOps.FromDouble(_options.KLScale))));
-
-        T continueValue = NumOps.Zero;
-        if (predictDiscount)
+        T discountTerm = NumOps.Zero;
+        if (PredictsDiscount)
         {
-            // Bernoulli log-likelihood of the soft label y in {0, gamma} under logit l:
-            // -[y log sigmoid(l) + (1 - y) log(1 - sigmoid(l))] = softplus(l) - y * l.
-            var logits = train(_continueNetwork, nextFeatures);
-            var continueLoss = MeanAll(Engine.TensorSubtract(Engine.Softplus(logits), Engine.TensorMultiply(data.Discounts, logits)));
-            total = Engine.TensorAdd(total, Engine.TensorMultiplyScalar(continueLoss, NumOps.FromDouble(_options.ContinueScale)));
-            continueValue = continueLoss[0];
+            // The Bernoulli log-likelihood of a soft label y under logit l is y l - softplus(l).
+            var logits = Forward(_continueNetwork, nextFeatures);
+            var discount = MeanAll(Engine.TensorSubtract(Engine.Softplus(logits), Engine.TensorMultiply(data.Discounts, logits)));
+            total = Engine.TensorAdd(total, Engine.TensorMultiplyScalar(discount, NumOps.FromDouble(_options.ContinueScale)));
+            discountTerm = RLTensorOps.FirstValue(discount);
         }
 
-        var members = new List<(NeuralNetworkBase<T> Network, IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? Optimizer)>
-        {
-            (_encoderNetwork, null),
-            (_transitionInputNetwork, null),
-            (_gruGateNetwork, null),
-            (_gruCandidateNetwork, null),
-            (_priorNetwork, null),
-            (_posteriorNetwork, null),
-            (_observationNetwork, null),
-            (_rewardNetwork, null),
-        };
-        if (predictDiscount) members.Add((_continueNetwork, null));
+        _lastWorldModelTerms = new WorldModelTerms(
+            RLTensorOps.FirstValue(reconstruction), RLTensorOps.FirstValue(reward), RLTensorOps.FirstValue(divergence), discountTerm,
+            RLTensorOps.FirstValue(total));
 
-        _lastWorldModelTerms = new WorldModelTerms(reconstruction[0], rewardLoss[0], divergence[0], continueValue, total[0]);
-        // The world model is one group under one global-norm clip (Appendix A), whatever optimizer each network has.
-        T loss = NeuralNetworkBase<T>.StepOnTape(tape, total, members, MaxGradientNorm);
-
-        // Imagination starts from every posterior state, with gradients stopped (Section 3: "Imagined trajectories
-        // start at the true model states s_t of observation sequences drawn from the agent's past experience").
-        var start = new ImaginationStart(
-            Detach(Engine.TensorConcatenate(deterministicStates, axis: 0)),
-            Detach(Engine.TensorConcatenate(stochasticStates, axis: 0)));
-        return (loss, start);
+        // Section 3: imagined trajectories start at the model states of the sequences, without a gradient. The last states may
+        // be where an episode ended; as in the authors' code none of them is a start when endings are predicted.
+        int starts = (PredictsDiscount ? length : length + 1) * batch;
+        return (total, new ImaginationStart(
+            Detach(Engine.TensorNarrow(allDeterministic, 0, 0, starts)), Detach(Engine.TensorNarrow(allStochastic, 0, 0, starts))));
     }
 
     /// <summary>
-    /// One action-model update (Equation 7) and one value-model update (Equation 8) on trajectories imagined
-    /// from <paramref name="start"/>; the world model is not updated here.
+    /// Equations 7 and 8 on one imagined rollout: the actor climbs its lambda-returns through the model, and the value model
+    /// follows the same returns without their gradient. Neither step changes the world model.
     /// </summary>
     private (T ActorLoss, T ValueLoss) TrainBehaviour(ImaginationStart start, T gamma)
     {
-        int rows = start.Deterministic.Shape[0];
-        int horizon = _options.ImaginationHorizon;
-        int stochasticSize = _options.StochasticSize;
-        bool predictDiscount = _options.ContinueScale > 0.0;
-        T lambda = NumOps.FromDouble(_options.Lambda);
-        var startFeatures = Engine.TensorConcatenate([start.Deterministic, start.Stochastic], axis: 1);
-
-        // Pre-draw the step's imagination reparameterisation noise once as external leaves so:
-        // (1) Random advances identically once per step in (action, state) order without Probe double-draws,
-        // (2) ClosureObjectiveGuard refreshes each step's noise on compiled replay, and
-        // (3) Equation 8's detached value targets can be materialized outside the actor's traced closure
-        //     from the exact same pre-step imagined rollout without reading traced Narrow tensors on the host.
-        var actionNoises = new Tensor<T>[horizon];
-        var stateNoises = new Tensor<T>[horizon];
-        for (int k = 0; k < horizon; k++)
+        int rows = start.Deterministic.Shape[0], horizon = _options.ImaginationHorizon;
+        T actorLoss;
+        Tensor<T> valueStates, targets, targetWeights;
+        using (var tape = new GradientTape<T>())
         {
-            actionNoises[k] = StandardNormalTensor(rows, _options.ActionSize);
-            stateNoises[k] = StandardNormalTensor(rows, stochasticSize);
-        }
-
-        Func<NeuralNetwork<T>, Tensor<T>, Tensor<T>> train = (network, x) => network.ForwardForTraining(x);
-
-        (Tensor<T> States, Tensor<T>[] Returns, Tensor<T>[] Weights) RolloutImagination(Tensor<T>? firstActorRaw)
-        {
-            var h = start.Deterministic;
-            var z = start.Stochastic;
-            var feature = startFeatures;
+            Tensor<T> h = start.Deterministic, z = start.Stochastic;
             var trajectory = new Tensor<T>[horizon + 1];
-            trajectory[0] = feature;
-
+            trajectory[0] = Engine.TensorConcatenate([h, z], axis: 1);
             for (int k = 0; k < horizon; k++)
             {
-                // The action model reads the state with its gradient stopped, as the authors' implementation does;
-                // the action's own gradient still flows into the transition model and on to every later state.
-                var actorRaw = k == 0 && firstActorRaw is not null
-                    ? firstActorRaw
-                    : _actorNetwork.ForwardForTraining(Engine.StopGradient(feature));
-                var (mean, std) = ActionDistribution(actorRaw);
-                // Equation 3: a = tanh(mu + sigma * epsilon), epsilon ~ Normal(0, I).
-                var action = Engine.TensorTanh(Engine.TensorAdd(mean, Engine.TensorMultiply(std, actionNoises[k])));
-
-                var (hNext, priorMean, priorStd) = ImagineStep(z, action, h, train);
-                z = Engine.TensorAdd(priorMean, Engine.TensorMultiply(priorStd, stateNoises[k]));
-                h = hNext;
-                feature = Engine.TensorConcatenate([h, z], axis: 1);
-                trajectory[k + 1] = feature;
+                // As in the authors' code the actor reads the state without its gradient; the action's own gradient still flows
+                // into the transition model and on to every later state.
+                var (mean, std) = ActionDistribution(Forward(_actorNetwork, Engine.StopGradient(trajectory[k])));
+                // Equation 3: a = tanh(mean + std * noise).
+                var action = Engine.TensorTanh(Engine.TensorAdd(mean, Engine.TensorMultiply(std, StandardNormalTensor(rows, _options.ActionSize))));
+                var (next, priorMean, priorStd) = ImagineStep(z, action, h, Forward);
+                z = Engine.TensorAdd(priorMean, Engine.TensorMultiply(priorStd, StandardNormalTensor(rows, _options.StochasticSize)));
+                h = next;
+                trajectory[k + 1] = Engine.TensorConcatenate([h, z], axis: 1);
             }
 
-            var states = Engine.TensorConcatenate(trajectory, axis: 0);   // [(H+1)N, D+S], time-major
-            var rewards = SplitRows(train(_rewardNetwork, states), horizon + 1, rows);
-            var values = SplitRows(train(_valueNetwork, states), horizon + 1, rows);
-            Tensor<T>[] discounts;
-            if (predictDiscount)
-            {
-                // The discount model predicts gamma * P(continue): its labels are 0 and gamma.
-                discounts = SplitRows(Engine.TensorSigmoid(train(_continueNetwork, states)), horizon + 1, rows);
-            }
-            else
-            {
-                discounts = new Tensor<T>[horizon + 1];
-                for (int k = 0; k <= horizon; k++) discounts[k] = Filled(rows, 1, gamma);
-            }
+            var states = Engine.TensorConcatenate(trajectory, axis: 0);
+            var rewards = SplitRows(Forward(_rewardNetwork, states), horizon + 1, rows);
+            var values = SplitRows(Forward(_valueNetwork, states), horizon + 1, rows);
+            // The discount model predicts gamma * P(the episode goes on): its labels are 0 and gamma.
+            var discounts = SplitRows(PredictsDiscount
+                ? Engine.TensorSigmoid(Forward(_continueNetwork, states))
+                : new Tensor<T>([(horizon + 1) * rows, 1], Vector<T>.CreateDefault((horizon + 1) * rows, gamma)), horizon + 1, rows);
+            var returns = Engine.TensorConcatenate(ComputeLambdaReturns(rewards, values, discounts, NumOps.FromDouble(_options.Lambda)), axis: 0);
+            var weights = Engine.TensorConcatenate(CumulativeDiscountWeights(discounts), axis: 0);
 
-            var returns = ComputeLambdaReturns(rewards, values, discounts, lambda);
-            var weights = CumulativeDiscountWeights(discounts);
-            return (states, returns, weights);
+            int targeted = horizon * rows;
+            valueStates = Detach(Engine.TensorNarrow(states, 0, 0, targeted));
+            targets = Detach(Engine.TensorNarrow(returns, 0, 0, targeted));
+            targetWeights = Detach(Engine.TensorNarrow(weights, 0, 0, targeted));
+            // Only the actor's weights are differentiated: the models pass the gradient on and stay as they are.
+            actorLoss = Step(tape, Engine.TensorNegate(MeanAll(Engine.TensorMultiply(weights, returns))), [_actorNetwork]);
         }
 
-        // Equation 8 regresses v(s_tau) onto detached V_lambda(s_tau) for tau = t..t+H-1 under the pre-update actor
-        // and world/value models (Hafner et al. 2020, Algorithm 1). Compute detached targets outside the actor's
-        // traced closure so no traced TensorNarrow is read on the host during compilation or replay probing.
-        Tensor<T> valueStates;
-        Tensor<T> targets;
-        Tensor<T> targetWeights;
-        using (new NoGradScope<T>())
+        using (var tape = new GradientTape<T>())
         {
-            var (eagerStates, eagerReturns, eagerWeights) = RolloutImagination(firstActorRaw: null);
-            valueStates = Detach(Engine.TensorNarrow(eagerStates, 0, 0, horizon * rows));
-            targets = Detach(Engine.TensorConcatenate(eagerReturns.Take(horizon).ToArray(), axis: 0));
-            targetWeights = Detach(Engine.TensorConcatenate(eagerWeights.Take(horizon).ToArray(), axis: 0));
+            var error = Engine.TensorSubtract(Forward(_valueNetwork, valueStates), targets);
+            var loss = Engine.TensorMultiplyScalar(
+                MeanAll(Engine.TensorMultiply(targetWeights, Engine.TensorSquare(error))), NumOps.FromDouble(0.5));
+            return (actorLoss, Step(tape, loss, [_valueNetwork]));
         }
-
-        // TrainWithCustomLoss differentiates only the action model's tensors, so the transition, reward, discount
-        // and value models supply analytic gradients through the imagined trajectory without being updated by it.
-        // They are forwarded with ForwardForTraining: Predict runs in a NoGradScope and would detach them.
-        T actorLoss = _actorNetwork.TrainWithCustomLoss(startFeatures, startActorOutput =>
-        {
-            var (_, returns, weights) = RolloutImagination(startActorOutput);
-            // Equation 7 over tau = t..t+H, each step weighted by the cumulative predicted discount (Section 3).
-            var weighted = new Tensor<T>[horizon + 1];
-            for (int k = 0; k <= horizon; k++) weighted[k] = Engine.TensorMultiply(weights[k], returns[k]);
-            var objective = MeanAll(Engine.TensorConcatenate(weighted, axis: 0));
-            // Ascending the objective is minimising its negation.
-            return Engine.TensorNegate(objective);
-        });
-
-        T half = NumOps.FromDouble(0.5);
-        T valueLoss = _valueNetwork.TrainWithCustomLoss(valueStates, predicted =>
-        {
-            // Equation 8: 1/2 || v(s_tau) - V_lambda(s_tau) ||^2, weighted by the cumulative predicted discount.
-            var error = Engine.TensorSubtract(predicted, targets);
-            var weightedSquare = Engine.TensorMultiply(targetWeights, Engine.TensorSquare(error));
-            return Engine.TensorMultiplyScalar(MeanAll(weightedSquare), half);
-        });
-
-        return (actorLoss, valueLoss);
     }
 
-    // =====================================================================================================
-    // RSSM and distribution helpers
-    // =====================================================================================================
+    #endregion
+
+    #region RSSM and distributions
+
+    private static Tensor<T> Forward(NeuralNetwork<T> network, Tensor<T> input) => network.ForwardForTraining(input);
 
     /// <summary>
-    /// The RSSM transition: h_t = GRU(h_{t-1}, x_t) with x_t = dense([z_{t-1}, a_{t-1}]), and the prior
-    /// p(z_t | h_t) as a diagonal Gaussian.
+    /// The transition model: h_t = GRU(h_{t-1}, x_t) and the prior of z_t. The GRU is TensorFlow's: the reset gate acts after
+    /// the recurrent weights.
     /// </summary>
-    /// <remarks>
-    /// The GRU is Cho et al. (2014): r = sigmoid(W_r [x, h]), u = sigmoid(W_u [x, h]),
-    /// c = tanh(W_c [x, r * h]), h' = (1 - u) * h + u * c.
-    /// </remarks>
     private (Tensor<T> Deterministic, Tensor<T> PriorMean, Tensor<T> PriorStd) ImagineStep(
         Tensor<T> stochastic, Tensor<T> action, Tensor<T> deterministic, Func<NeuralNetwork<T>, Tensor<T>, Tensor<T>> run)
     {
         int size = _options.DeterministicSize;
-        var x = run(_transitionInputNetwork, Engine.TensorConcatenate([stochastic, action], axis: 1));
-        var gates = run(_gruGateNetwork, Engine.TensorConcatenate([x, deterministic], axis: 1));
-        var reset = Engine.TensorSigmoid(Engine.TensorNarrow(gates, 1, 0, size));
-        var update = Engine.TensorSigmoid(Engine.TensorNarrow(gates, 1, size, size));
-        var candidate = Engine.TensorTanh(run(_gruCandidateNetwork,
-            Engine.TensorConcatenate([x, Engine.TensorMultiply(reset, deterministic)], axis: 1)));
-        var next = Engine.TensorAdd(deterministic, Engine.TensorMultiply(update, Engine.TensorSubtract(candidate, deterministic)));
-
+        var fromInput = run(_gruInputNetwork, run(_transitionInputNetwork, Engine.TensorConcatenate([stochastic, action], axis: 1)));
+        var fromState = run(_gruRecurrentNetwork, deterministic);
+        Tensor<T> Part(Tensor<T> of, int part) => Engine.TensorNarrow(of, 1, part * size, size);
+        var update = Engine.TensorSigmoid(Engine.TensorAdd(Part(fromInput, 0), Part(fromState, 0)));
+        var reset = Engine.TensorSigmoid(Engine.TensorAdd(Part(fromInput, 1), Part(fromState, 1)));
+        var candidate = Engine.TensorTanh(Engine.TensorAdd(Part(fromInput, 2), Engine.TensorMultiply(reset, Part(fromState, 2))));
+        // update * h + (1 - update) * candidate
+        var next = Engine.TensorAdd(candidate, Engine.TensorMultiply(update, Engine.TensorSubtract(deterministic, candidate)));
         var (mean, std) = StateDistribution(run(_priorNetwork, next));
         return (next, mean, std);
     }
 
-    /// <summary>The representation model q(z_t | h_t, e_t) as a diagonal Gaussian.</summary>
+    /// <summary>The representation model: the posterior of z_t given h_t and the encoded observation.</summary>
     private (Tensor<T> Mean, Tensor<T> Std) Posterior(
         Tensor<T> deterministic, Tensor<T> embedding, Func<NeuralNetwork<T>, Tensor<T>, Tensor<T>> run)
         => StateDistribution(run(_posteriorNetwork, Engine.TensorConcatenate([deterministic, embedding], axis: 1)));
@@ -865,113 +675,52 @@ public partial class DreamerAgent<T> : DeepReinforcementLearningAgentBase<T>
         return Engine.ReduceMean(tensor, axes, keepDims: false);
     }
 
-    /// <summary>A value copy with no tape history, so later steps cannot reach back through it.</summary>
-    private static Tensor<T> Detach(Tensor<T> tensor)
-        => new Tensor<T>(tensor.ToVector().ToArray(), tensor.Shape.ToArray());
+    private static Tensor<T> Detach(Tensor<T> tensor) => new(tensor.ToVector().ToArray(), tensor.Shape.ToArray());
 
-    private static Tensor<T> Row(Vector<T> vector)
-        => new Tensor<T>(vector.ToArray(), [1, vector.Length]);
+    private static Tensor<T> Row(Vector<T> vector) => new(vector.ToArray(), [1, vector.Length]);
 
-    private static Tensor<T> Filled(int rows, int columns, T value)
-    {
-        var data = new T[rows * columns];
-        for (int i = 0; i < data.Length; i++) data[i] = value;
-        return new Tensor<T>(data, [rows, columns]);
-    }
+    private Tensor<T> StandardNormalTensor(int rows, int columns) => new([rows, columns], RLTensorOps.StandardNormal<T>(Random, rows * columns));
 
-    private Tensor<T> StandardNormalTensor(int rows, int columns)
-    {
-        var data = new T[rows * columns];
-        for (int i = 0; i < data.Length; i++) data[i] = StandardNormal();
-        return new Tensor<T>(data, [rows, columns]);
-    }
+    #endregion
 
-    /// <summary>A standard normal draw from the agent's (seedable) generator, by the Box-Muller transform.</summary>
-    private T StandardNormal()
-    {
-        return NumOps.FromDouble(SeededNoiseTensors.NextStandardNormal(Random));
-    }
-
-    // =====================================================================================================
-    // Diagnostics
-    // =====================================================================================================
-
-    /// <summary>The world-model terms of the most recent training step (Equation 10, before weighting).</summary>
     internal WorldModelTerms LastWorldModelTerms => _lastWorldModelTerms;
 
-    /// <summary>The sequence length L the most recent training step unrolled the world model over.</summary>
+    /// <summary>The number of transitions in each sequence of the last update.</summary>
     internal int LastSequenceLength => _lastSequenceLength;
 
-    /// <summary>The replay data, in insertion order.</summary>
-    internal SequenceReplay Replay => _replay;
-
-    /// <inheritdoc />
+    /// <inheritdoc/>
     public override Dictionary<string, T> GetMetrics()
     {
-        return new Dictionary<string, T>
-        {
-            ["updates"] = NumOps.FromDouble(_updateCount),
-            ["buffer_size"] = NumOps.FromDouble(_replay.Count),
-            ["reconstruction_loss"] = _lastWorldModelTerms.Reconstruction,
-            ["reward_loss"] = _lastWorldModelTerms.Reward,
-            ["kl_divergence"] = _lastWorldModelTerms.Divergence,
-            ["continue_loss"] = _lastWorldModelTerms.Continue,
-        };
+        var metrics = base.GetMetrics();
+        metrics["ReconstructionLoss"] = _lastWorldModelTerms.Reconstruction;
+        metrics["RewardLoss"] = _lastWorldModelTerms.Reward;
+        metrics["KLDivergence"] = _lastWorldModelTerms.Divergence;
+        metrics["ContinueLoss"] = _lastWorldModelTerms.Continue;
+        return metrics;
     }
 
-    /// <inheritdoc />
-    public override void ResetEpisode()
-    {
-        // A new episode starts from the zero model state and a zero previous action.
-        _beliefActive = false;
-    }
-
-    public Task<Vector<T>> PredictAsync(Vector<T> input)
-    {
-        return Task.FromResult(Predict(input));
-    }
-
-    public Task TrainAsync()
-    {
-        Train();
-        return Task.CompletedTask;
-    }
-
-    /// <inheritdoc />
+    /// <inheritdoc/>
     public override ModelMetadata<T> GetModelMetadata()
     {
-        var metadata = new ModelMetadata<T>
+        return new ModelMetadata<T>
         {
             Name = "Dreamer",
-            Description = "Dreamer model-based RL agent: learns a recurrent state-space world model (GRU " +
-                "deterministic state, Gaussian stochastic state, observation, reward and discount models) and " +
-                "an actor and value model trained on lambda-returns in latent imagination " +
-                "(Hafner et al. 2020, 'Dream to Control').",
-            FeatureCount = _options.ObservationSize,
+            FeatureCount = _options.StateSize,
             Complexity = ParameterCount,
+            AdditionalInfo = new Dictionary<string, object>
+            {
+                ["StateSize"] = _options.StateSize,
+                ["ActionSize"] = _options.ActionSize,
+                ["DeterministicSize"] = _options.DeterministicSize,
+                ["StochasticSize"] = _options.StochasticSize,
+                ["HiddenSize"] = _options.HiddenSize,
+                ["BatchLength"] = _options.BatchLength,
+                ["ImaginationHorizon"] = _options.ImaginationHorizon,
+            },
         };
-
-        metadata.SetProperty("ObservationSize", _options.ObservationSize);
-        metadata.SetProperty("ActionSize", _options.ActionSize);
-        metadata.SetProperty("DeterministicSize", _options.DeterministicSize);
-        metadata.SetProperty("StochasticSize", _options.StochasticSize);
-        metadata.SetProperty("HiddenSize", _options.HiddenSize);
-        metadata.SetProperty("BatchLength", _options.BatchLength);
-        metadata.SetProperty("ImaginationHorizon", _options.ImaginationHorizon);
-        metadata.SetProperty("UpdateCount", _updateCount);
-
-        return metadata;
     }
 
-    /// <inheritdoc />
-    public override int FeatureCount => _options.ObservationSize;
-
-    /// <summary>The world-model terms of one training step.</summary>
-    /// <param name="Reconstruction">-J_O: the observation negative log-likelihood (up to a constant).</param>
-    /// <param name="Reward">-J_R: the reward negative log-likelihood (up to a constant), before RewardScale.</param>
-    /// <param name="Divergence">The mean KL(posterior || prior) before free nats and KLScale.</param>
-    /// <param name="Continue">The discount-predictor negative log-likelihood before ContinueScale (0 when disabled).</param>
-    /// <param name="Total">The weighted objective the step differentiated.</param>
+    /// <summary>The unweighted terms of the world model's loss, and their weighted sum with the KL divergence clipped.</summary>
     internal readonly record struct WorldModelTerms(T Reconstruction, T Reward, T Divergence, T Continue, T Total);
 
     private readonly record struct ImaginationStart(Tensor<T> Deterministic, Tensor<T> Stochastic);
@@ -980,87 +729,94 @@ public partial class DreamerAgent<T> : DeepReinforcementLearningAgentBase<T>
         Tensor<T> Observations, Tensor<T>[] Actions, Tensor<T> Rewards, Tensor<T> Discounts, int Batch, int Length);
 
     /// <summary>
-    /// The agent's replay data: transitions in insertion order, from which training draws runs of consecutive
-    /// transitions that stay inside one episode (Algorithm 1: "Draw B data sequences {(a_t, o_t, r_t)}_{t=k}^{k+L}").
+    /// How many stored transitions each episode has, oldest first, kept up to date as they come and go so that drawing sequences
+    /// does not read the whole buffer.
     /// </summary>
-    internal sealed class SequenceReplay
+    internal sealed class EpisodeRuns
     {
-        private readonly Experience<T, Vector<T>, Vector<T>>[] _items;
-        private int _first;
+        private readonly Queue<int> _finished = new();
+        // What the buffer has already overwritten of the oldest run.
+        private int _overwritten;
+        private int _running;
         private int _count;
 
-        internal SequenceReplay(int capacity)
-        {
-            if (capacity <= 0) throw new ArgumentOutOfRangeException(nameof(capacity), capacity, "Capacity must be positive.");
-            _items = new Experience<T, Vector<T>, Vector<T>>[capacity];
-        }
+        /// <summary>The transitions of the episode with the most.</summary>
+        internal int Longest => Runs().DefaultIfEmpty(0).Max();
 
-        /// <summary>The number of stored transitions.</summary>
-        internal int Count => _count;
+        private IEnumerable<int> Runs() => _finished.Select((length, i) => i == 0 ? length - _overwritten : length).Append(_running);
 
-        /// <summary>Appends a transition, overwriting the oldest once full.</summary>
-        internal void Add(Experience<T, Vector<T>, Vector<T>> transition)
+        /// <summary>Counts a new transition; <paramref name="stored"/> is how many the buffer holds with it.</summary>
+        internal void Add(bool ends, int stored)
         {
-            if (_count < _items.Length)
+            _running++;
+            _count++;
+            if (ends) Finish();
+            for (; _count > stored; _count--)
             {
-                _items[(_first + _count) % _items.Length] = transition;
-                _count++;
-            }
-            else
-            {
-                _items[_first] = transition;
-                _first = (_first + 1) % _items.Length;
+                if (_finished.Count == 0) _running--;
+                else if (++_overwritten == _finished.Peek())
+                {
+                    _finished.Dequeue();
+                    _overwritten = 0;
+                }
             }
         }
 
-        /// <summary>The transition at <paramref name="index"/> in insertion order (0 is the oldest kept).</summary>
-        internal Experience<T, Vector<T>, Vector<T>> At(int index) => _items[(_first + index) % _items.Length];
+        private void Finish()
+        {
+            _finished.Enqueue(_running);
+            _running = 0;
+        }
+
+        internal void Forget()
+        {
+            _finished.Clear();
+            _overwritten = _running = _count = 0;
+        }
+
+        /// <summary>Counts anew when the buffer is not the one counted so far, as after loading or replacing it.</summary>
+        internal void Follow(IReplayBufferState<T, Vector<T>, Vector<T>> buffer)
+        {
+            int stored = buffer.Entries.Count;
+            if (_count == stored) return;
+            Forget();
+            _count = stored;
+            for (int i = 0; i < stored; i++)
+            {
+                var entry = buffer.Entries[(buffer.Cursor + i) % stored];
+                _running++;
+                if (entry.Done || entry.Truncated) Finish();
+            }
+        }
 
         /// <summary>
-        /// For each index, how many transitions from it stay in one episode: up to and including the next terminal
-        /// transition, or to the newest one.
+        /// Draws <paramref name="count"/> starts of <paramref name="length"/> transitions within one episode, as positions
+        /// counted from the oldest transition.
         /// </summary>
-        private int[] RunLengths()
+        internal int[] Draw(int length, int count, Random random)
         {
-            var runs = new int[_count];
-            for (int i = _count - 1; i >= 0; i--)
+            var ends = new List<int>();
+            var offsets = new List<int>();
+            int position = 0, total = 0;
+            foreach (int run in Runs())
             {
-                runs[i] = At(i).Done || i == _count - 1 ? 1 : 1 + runs[i + 1];
-            }
-            return runs;
-        }
+                if (run >= length)
+                {
+                    // Choice c of this run is transition c + offset.
+                    offsets.Add(position - total);
+                    total += run - length + 1;
+                    ends.Add(total);
+                }
 
-        /// <summary>min(<paramref name="maximum"/>, the longest within-episode run stored).</summary>
-        internal int LongestSequence(int maximum)
-        {
-            int longest = 0;
-            foreach (int run in RunLengths()) longest = Math.Max(longest, run);
-            return Math.Min(maximum, longest);
-        }
-
-        /// <summary>
-        /// Draws <paramref name="count"/> start indices, uniformly with replacement, of runs of
-        /// <paramref name="length"/> consecutive transitions that do not cross an episode boundary (only the last
-        /// transition of a run may be terminal).
-        /// </summary>
-        internal int[] SampleStarts(int length, int count, Random random)
-        {
-            var runs = RunLengths();
-            var valid = new List<int>();
-            for (int i = 0; i < runs.Length; i++)
-            {
-                if (runs[i] >= length) valid.Add(i);
+                position += run;
             }
 
-            if (valid.Count == 0)
+            if (total == 0 || length < 1) throw new InvalidOperationException($"No stored episode has {length} transitions.");
+            return Enumerable.Range(0, count).Select(_ =>
             {
-                throw new InvalidOperationException(
-                    $"No stored run of {length} consecutive transitions stays inside one episode.");
-            }
-
-            var starts = new int[count];
-            for (int i = 0; i < count; i++) starts[i] = valid[random.Next(valid.Count)];
-            return starts;
+                int choice = random.Next(total), found = ends.BinarySearch(choice);
+                return choice + offsets[found < 0 ? ~found : found + 1];
+            }).ToArray();
         }
     }
 }

@@ -163,6 +163,7 @@ class-embedding table.
 | `muzero_reference.py` | `ReinforcementLearning/ReferenceData/muzero_reference.json` | MuZero's searches and four prioritized updates, with categorical and with plain value and reward heads, written from the paper and its pseudocode in PyTorch |
 | `maddpg_reference.py` | `ReinforcementLearning/ReferenceData/maddpg_reference.json` | four MADDPG updates of three agents, with continuous and with Gumbel-softmax actions, written from the paper and the authors' settings in PyTorch |
 | `decision_transformer_reference.py` | `ReinforcementLearning/ReferenceData/decision_transformer_reference.json` | four updates and an evaluation episode of transformers 4.52.1's `DecisionTransformerModel`, with continuous and with discrete actions |
+| `dreamer_reference.py` | `ReinforcementLearning/ReferenceData/dreamer_reference.json` | three Dreamer updates and two acted episodes, with and without the discount model, written from the paper in PyTorch |
 
 ```
 python -I tools/reference-data/pidnet_vmamba_reference.py          # verify; add --write to regenerate

@@ -11,6 +11,7 @@ Random draws come from .NET's seeded System.Random (ported in sac_reference.py):
 Writes tests/AiDotNet.Tests/ReinforcementLearning/ReferenceData/decision_transformer_reference.json.
 """
 import json
+import math
 import os
 
 import torch
@@ -103,7 +104,10 @@ def run(continuous):
         for name, value in used.items():
             if name.endswith("c_attn.bias"):
                 assert value.grad[HIDDEN:2 * HIDDEN].abs().max() < 1e-12
-        norms.append(torch.nn.utils.clip_grad_norm_(used.values(), CLIP).item())
+        # PyTorch's clip_grad_norm_ divides by the norm + 1e-6; this one makes the norm exactly CLIP, as AiDotNet does.
+        norms.append(math.sqrt(sum((value.grad ** 2).sum().item() for value in used.values())))
+        for value in used.values():
+            value.grad *= min(1.0, CLIP / norms[-1])
         optimizer.step()
         schedule.step()
         losses.append(loss.item())

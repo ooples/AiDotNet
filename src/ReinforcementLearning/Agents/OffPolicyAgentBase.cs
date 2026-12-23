@@ -224,7 +224,7 @@ public abstract partial class OffPolicyAgentBase<T> : DeepReinforcementLearningA
            "Use UniformReplayBuffer or PrioritizedReplayBuffer.";
 
     /// <summary>The buffer, which has to keep the order its experiences came in.</summary>
-    private IReplayBufferState<T, Vector<T>, Vector<T>> SequentialReplay
+    private protected IReplayBufferState<T, Vector<T>, Vector<T>> SequentialReplay
         => _replay as IReplayBufferState<T, Vector<T>, Vector<T>> ?? throw new NotSupportedException(SequenceNeeded);
 
     /// <summary>Makes one update on <paramref name="sample"/> and returns its loss.</summary>

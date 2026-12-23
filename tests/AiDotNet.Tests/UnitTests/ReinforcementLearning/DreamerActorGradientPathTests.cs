@@ -86,9 +86,9 @@ public class DreamerActorGradientPathTests
         // Exercise the same RSSM/imagined-value tape with small dimensions; the paper defaults exhaust CI memory.
         using var agent = new DreamerAgent<double>(new DreamerOptions<double>
         {
-            ObservationSize = 4, ActionSize = 2, DeterministicSize = 12, StochasticSize = 4,
+            StateSize = 4, ActionSize = 2, DeterministicSize = 12, StochasticSize = 4,
             HiddenSize = 16, BatchSize = 6, BatchLength = 10, ImaginationHorizon = 4,
-            ReplayBufferSize = 512, Seed = 29,
+            ReplayBufferSize = 512, WarmupSteps = 0, TrainFrequency = 1, GradientSteps = 1, Seed = 29,
         });
 
         var actor = PrivateNetwork(agent, "_actorNetwork");

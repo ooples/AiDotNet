@@ -1,4 +1,4 @@
-﻿using AiDotNet.Interfaces;
+using AiDotNet.Interfaces;
 using System;
 using System.Reflection;
 using AiDotNet.Tensors.LinearAlgebra;
@@ -517,6 +517,8 @@ public abstract class ReinforcementLearningTestBase<T>
         bool loweredWarmup = TryLowerInt(options, "WarmupSteps", 2);
         bool loweredBatch = TryLowerInt(options, "BatchSize", 8);
         bool loweredFrequency = TryLowerInt(options, "TrainFrequency", 4);
+        // One update at a time: Dreamer makes 100 after every episode.
+        TryLowerInt(options, "GradientSteps", 1);
         // On-policy rollout agents (PPO, A2C) update only once StepsPerUpdate transitions are stored (Schulman et al.
         // 2017, Algorithm 1). PPO's paper default of 2048 exceeds the whole step budget, so its parameters never moved;
         // a 16-step rollout gives dozens of full updates, as the option-sensitivity probe already uses.

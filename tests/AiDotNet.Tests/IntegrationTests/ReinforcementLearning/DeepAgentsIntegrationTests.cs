@@ -456,7 +456,7 @@ public class DeepAgentsIntegrationTests
 
         var dreamerOptions = new DreamerOptions<double>
         {
-            ObservationSize = ContinuousStateSize,
+            StateSize = ContinuousStateSize,
             ActionSize = ContinuousActionSize,
             DeterministicSize = 4,
             StochasticSize = 2,
@@ -466,7 +466,9 @@ public class DeepAgentsIntegrationTests
             ImaginationHorizon = 1,
             LearningRate = LearningRate,
             DiscountFactor = DiscountFactor,
-            LossFunction = CreateLoss(),
+            WarmupSteps = 0,
+            TrainFrequency = 1,
+            GradientSteps = 1,
             Seed = 121
         };
         var dreamer = new DreamerAgent<double>(dreamerOptions);

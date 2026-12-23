@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using AiDotNet.Enums;
 using AiDotNet.Interfaces;
 using AiDotNet.LinearAlgebra;
@@ -38,7 +39,10 @@ public class DreamerPaperTests
         Func<IGradientBasedOptimizer<double, Tensor<double>, Tensor<double>>>? optimizerFactory = null)
         => new DreamerOptions<double>
         {
-            ObservationSize = ObservationSize,
+            StateSize = ObservationSize,
+            WarmupSteps = 0,
+            TrainFrequency = 1,
+            GradientSteps = 1,
             ActionSize = ActionSize,
             DeterministicSize = deterministicSize,
             StochasticSize = stochasticSize,
@@ -108,10 +112,10 @@ public class DreamerPaperTests
 
     private static Tensor<double> Matrix1(params double[] values) => new Tensor<double>(values, [1, values.Length]);
 
-    // Network order (DreamerAgent.RegisterComponents): encoder 0, transition input 1, GRU gates 2, GRU candidate 3,
+    // Network order (DreamerAgent.RegisterComponents): encoder 0, transition input 1, GRU input weights 2, GRU recurrent weights 3,
     // prior 4, posterior 5, observation 6, reward 7, discount 8, action 9, value 10.
-    private const int GateNetwork = 2;
-    private const int CandidateNetwork = 3;
+    private const int GruInputNetwork = 2;
+    private const int GruRecurrentNetwork = 3;
     private const int PriorNetwork = 4;
     private const int PosteriorNetwork = 5;
     private const int TransitionInputNetwork = 1;
@@ -242,10 +246,10 @@ public class DreamerPaperTests
         var agent = Trained(SmallOptions(deterministicSize: d, stochasticSize: s), steps: 1);
         var networks = agent.GetNetworks();
 
-        // Transition input [z, a] -> D; GRU gates [x, h] -> 2D; candidate [x, r*h] -> D.
+        // Transition input [z, a] -> D; the GRU's update gate, reset gate and candidate from x and from h.
         Assert.Equal((s + ActionSize) * d + d, (int)networks[TransitionInputNetwork].ParameterCount);
-        Assert.Equal(2 * d * 2 * d + 2 * d, (int)networks[GateNetwork].ParameterCount);
-        Assert.Equal(2 * d * d + d, (int)networks[CandidateNetwork].ParameterCount);
+        Assert.Equal(d * 3 * d + 3 * d, (int)networks[GruInputNetwork].ParameterCount);
+        Assert.Equal(d * 3 * d + 3 * d, (int)networks[GruRecurrentNetwork].ParameterCount);
         // Prior h -> D -> (mean, std) of S; posterior [h, e] -> D -> (mean, std) of S.
         Assert.Equal(d * d + d + d * 2 * s + 2 * s, (int)networks[PriorNetwork].ParameterCount);
         Assert.Equal((d + hidden) * d + d + d * 2 * s + 2 * s, (int)networks[PosteriorNetwork].ParameterCount);
@@ -271,34 +275,39 @@ public class DreamerPaperTests
         Assert.Equal(8, longSequences.LastSequenceLength);
     }
 
+    /// <summary>
+    /// Sequences stay within one episode, every start that leaves enough transitions is drawn, and the runs stay right while the
+    /// buffer overwrites its oldest transitions.
+    /// </summary>
     [Fact]
     public void SampledSequences_NeverCrossAnEpisodeBoundary()
     {
-        var replay = new DreamerAgent<double>.SequenceReplay(64);
-        for (int t = 0; t < 24; t++)
-        {
-            replay.Add(new Experience<double, Vector<double>, Vector<double>>(
-                new Vector<double>(1), new Vector<double>(1), 0.0, new Vector<double>(1), (t + 1) % 8 == 0));
-        }
-
+        const int capacity = 40;
+        var runs = new DreamerAgent<double>.EpisodeRuns();
+        var buffer = new UniformReplayBuffer<double, Vector<double>, Vector<double>>(capacity, seed: 1);
         var rng = RandomHelper.CreateSeededRandom(5);
-        foreach (int start in replay.SampleStarts(8, 300, rng)) Assert.Equal(0, start % 8);
-        foreach (int start in replay.SampleStarts(3, 300, rng)) Assert.True(start % 8 <= 5, $"Start {start} runs past its episode's end.");
-        Assert.Equal(8, replay.LongestSequence(50));
-    }
-
-    [Fact]
-    public void SequenceReplay_OverwritesTheOldestTransitionWhenFull()
-    {
-        var replay = new DreamerAgent<double>.SequenceReplay(4);
-        for (int t = 0; t < 6; t++)
+        int episode = 0;
+        for (int t = 0; t < 137; t++)
         {
-            replay.Add(new Experience<double, Vector<double>, Vector<double>>(
-                new Vector<double>(new[] { (double)t }), new Vector<double>(1), t, new Vector<double>(1), false));
-        }
+            bool done = t % 9 == 8, truncated = t % 9 == 4;
+            buffer.Add(new Experience<double, Vector<double>, Vector<double>>(
+                new Vector<double>(1), new Vector<double>(1), episode, new Vector<double>(1), done) { Truncated = truncated });
+            if (done || truncated) episode++;
+            runs.Add(done || truncated, buffer.Count);
 
-        Assert.Equal(4, replay.Count);
-        for (int i = 0; i < 4; i++) Assert.Equal(i + 2.0, replay.At(i).Reward);
+            var state = (IReplayBufferState<double, Vector<double>, Vector<double>>)buffer;
+            var stored = Enumerable.Range(0, buffer.Count).Select(i => state.Entries[(state.Cursor + i) % buffer.Count].Reward).ToList();
+            var lengths = stored.GroupBy(e => e).Select(g => g.Count()).ToList();
+            Assert.Equal(lengths.Max(), runs.Longest);
+            int length = Math.Min(3, runs.Longest);
+            if (t % 10 != 0) continue;
+            var possible = Enumerable.Range(0, stored.Count - length + 1).Where(i => stored[i] == stored[i + length - 1]).ToList();
+            Assert.Equal(possible, runs.Draw(length, 2000, rng).Distinct().OrderBy(i => i).ToList());
+
+            var counted = new DreamerAgent<double>.EpisodeRuns();
+            counted.Follow(state);
+            Assert.Equal(runs.Longest, counted.Longest);
+        }
     }
 
     [Fact]
@@ -394,7 +403,7 @@ public class DreamerPaperTests
         var fullHorizon = Trained(SmallOptions(lambda: 1.0), steps: 2);
         Assert.True(MaxAbsDifference(NetworkParameters(oneStep, ValueNetwork), NetworkParameters(fullHorizon, ValueNetwork)) > 0.0,
             "Two agents that differ only in lambda trained identical value models, so lambda never reached the targets.");
-        // Lambda does not touch the world model, which is trained first on the same data and seed.
+        // Lambda does not touch the world model.
         Assert.Equal(0.0, MaxAbsDifference(NetworkParameters(oneStep, PriorNetwork), NetworkParameters(fullHorizon, PriorNetwork)));
     }
 
@@ -440,6 +449,11 @@ public class DreamerPaperTests
         Assert.Equal(6e-4, options.LearningRate);
         Assert.Equal(8e-5, options.ActorLearningRate);
         Assert.Equal(8e-5, options.ValueLearningRate);
+        // 5 seed episodes and 100 updates per episode, an episode being 500 actions.
+        Assert.Equal((2500, 500, 100), (options.WarmupSteps, options.TrainFrequency, options.GradientSteps));
+        Assert.True(options.RandomWarmupActions);
+        Assert.Equal(0.3, options.ExplorationNoise);
+        Assert.Equal(100.0, options.MaxGradientNorm);
     }
 
     /// <summary>
@@ -482,8 +496,8 @@ public class DreamerPaperTests
         Assert.True(fast.Displacement[model] > 1e3 * slow.Displacement[model],
             $"Network {model} moved {fast.Displacement[model]} at rate 1e-3 and {slow.Displacement[model]} at 1e-9.");
 
-        // The rate is that model's alone: after the first update every other network is bit-identical. (The world
-        // model trains before behaviour, and the value targets are formed before the action model steps.)
+        // The rate is that model's alone: after the first update every other network is bit-identical, since all losses
+        // are those of the weights before the update.
         for (int i = 0; i < 11; i++)
         {
             if (i == model) continue;
@@ -541,19 +555,19 @@ public class DreamerPaperTests
 
     public static IEnumerable<object[]> InvalidOptions()
     {
-        yield return new object[] { new DreamerOptions<double> { ObservationSize = 4, ActionSize = 2, DeterministicSize = 0 } };
-        yield return new object[] { new DreamerOptions<double> { ObservationSize = 4, ActionSize = 2, StochasticSize = 0 } };
-        yield return new object[] { new DreamerOptions<double> { ObservationSize = 4, ActionSize = 2, HiddenSize = 0 } };
-        yield return new object[] { new DreamerOptions<double> { ObservationSize = 4, ActionSize = 2, BatchLength = 0 } };
-        yield return new object[] { new DreamerOptions<double> { ObservationSize = 4, ActionSize = 2, ImaginationHorizon = 0 } };
-        yield return new object[] { new DreamerOptions<double> { ObservationSize = 4, ActionSize = 2, KLScale = -1.0 } };
-        yield return new object[] { new DreamerOptions<double> { ObservationSize = 4, ActionSize = 2, FreeNats = -0.5 } };
-        yield return new object[] { new DreamerOptions<double> { ObservationSize = 4, ActionSize = 2, RewardScale = double.NaN } };
-        yield return new object[] { new DreamerOptions<double> { ObservationSize = 4, ActionSize = 2, ContinueScale = double.PositiveInfinity } };
-        yield return new object[] { new DreamerOptions<double> { ObservationSize = 4, ActionSize = 2, Lambda = 1.5 } };
-        yield return new object[] { new DreamerOptions<double> { ObservationSize = 4, ActionSize = 2, ActorLearningRate = 0.0 } };
-        yield return new object[] { new DreamerOptions<double> { ObservationSize = 4, ActionSize = 2, ValueLearningRate = -1e-4 } };
-        yield return new object[] { new DreamerOptions<double> { ObservationSize = 4, ActionSize = 2, ActorLearningRate = double.NaN } };
+        yield return new object[] { new DreamerOptions<double> { StateSize = 4, ActionSize = 2, DeterministicSize = 0 } };
+        yield return new object[] { new DreamerOptions<double> { StateSize = 4, ActionSize = 2, StochasticSize = 0 } };
+        yield return new object[] { new DreamerOptions<double> { StateSize = 4, ActionSize = 2, HiddenSize = 0 } };
+        yield return new object[] { new DreamerOptions<double> { StateSize = 4, ActionSize = 2, BatchLength = 0 } };
+        yield return new object[] { new DreamerOptions<double> { StateSize = 4, ActionSize = 2, ImaginationHorizon = 0 } };
+        yield return new object[] { new DreamerOptions<double> { StateSize = 4, ActionSize = 2, KLScale = -1.0 } };
+        yield return new object[] { new DreamerOptions<double> { StateSize = 4, ActionSize = 2, FreeNats = -0.5 } };
+        yield return new object[] { new DreamerOptions<double> { StateSize = 4, ActionSize = 2, RewardScale = double.NaN } };
+        yield return new object[] { new DreamerOptions<double> { StateSize = 4, ActionSize = 2, ContinueScale = double.PositiveInfinity } };
+        yield return new object[] { new DreamerOptions<double> { StateSize = 4, ActionSize = 2, Lambda = 1.5 } };
+        yield return new object[] { new DreamerOptions<double> { StateSize = 4, ActionSize = 2, ActorLearningRate = 0.0 } };
+        yield return new object[] { new DreamerOptions<double> { StateSize = 4, ActionSize = 2, ValueLearningRate = -1e-4 } };
+        yield return new object[] { new DreamerOptions<double> { StateSize = 4, ActionSize = 2, ActorLearningRate = double.NaN } };
     }
 
     [Theory]

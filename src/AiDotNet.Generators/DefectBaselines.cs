@@ -1144,7 +1144,6 @@ internal static class DefectBaselines
             "global::AiDotNet.ReinforcementLearning.Agents.DDPG.DDPGAgent<T>",
             "global::AiDotNet.ReinforcementLearning.Agents.DQN.DQNAgent<T>",
             "global::AiDotNet.ReinforcementLearning.Agents.DoubleDQN.DoubleDQNAgent<T>",
-            "global::AiDotNet.ReinforcementLearning.Agents.Dreamer.DreamerAgent<T>",
             "global::AiDotNet.ReinforcementLearning.Agents.DuelingDQN.DuelingDQNAgent<T>",
             "global::AiDotNet.ReinforcementLearning.Agents.IQL.IQLAgent<T>",
             "global::AiDotNet.ReinforcementLearning.Agents.PPO.PPOAgent<T>",

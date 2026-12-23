@@ -1017,7 +1017,6 @@ internal static class OptionsFidelityBaselines
             "AiDotNet.Models.Options.DeepStateOptions<T>",
             "AiDotNet.Models.Options.DiffusionModelOptions<T>",
             "AiDotNet.Models.Options.DiffusionTSOptions<T>",
-            "AiDotNet.Models.Options.DreamerOptions<T>",
             "AiDotNet.Models.Options.DynamicRegressionWithARIMAErrorsOptions<T>",
             "AiDotNet.Models.Options.ETSformerOptions<T>",
             "AiDotNet.Models.Options.ElasticNetRegressionOptions<T>",
