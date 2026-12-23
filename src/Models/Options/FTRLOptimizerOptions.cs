@@ -26,7 +26,7 @@ public class FTRLOptimizerOptions<T, TInput, TOutput> : GradientBasedOptimizerOp
     /// </summary>
     public FTRLOptimizerOptions()
     {
-        MaxIterations = 1000;
+        DefaultMaxIterations = 1000;
     }
 
     /// <summary>
