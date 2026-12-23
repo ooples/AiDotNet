@@ -144,6 +144,9 @@ public class Wav2Vec2ModelPaperTests
         var result = model.Transcribe(Recording(1, 56000));
         Assert.Equal(model.Decode(logits).Text, result.Text);
         Assert.Equal(3.5, result.DurationSeconds, 9);
+        Assert.Empty(result.Segments);
+        using var timed = Create(expected.GetProperty("large").GetBoolean(), o => { o.MaxAudioLengthSeconds = 1; o.ReturnTimestamps = true; });
+        Assert.Equal(model.Decode(logits).Words.Select(w => w.Text), timed.Transcribe(Recording(1, 56000)).Segments.Select(w => w.Text));
     }
 
     [Fact(Timeout = 120000)]
@@ -222,6 +225,30 @@ public class Wav2Vec2ModelPaperTests
         // The mask embedding is a parameter of wav2vec2-base-960h too.
         Assert.Equal(Reference.GetProperty("parameters").GetInt64(),
             AiDotNet.Training.TapeTrainingStep<float>.CollectParameters(model.Layers).Sum(p => (long)p.Length));
+    }
+
+    /// <summary>transformers' Wav2Vec2PreTrainedModel._init_weights and fairseq's encoder: the untrained weights' spread.</summary>
+    [Fact(Timeout = 120000)]
+    public async Task UntrainedWeights_AreDrawnLikeTheOfficialCode()
+    {
+        await Task.Yield();
+        var layers = new System.Collections.Generic.List<AiDotNet.NeuralNetworks.Layers.LayerBase<double>>();
+        var network = new Wav2Vec2Network<double>(AiDotNetEngine.Current, layers, new Wav2Vec2ModelOptions
+        { HiddenDim = 128, NumTransformerLayers = 1, NumHeads = 4, FfDim = 256, FeatureEncoderDim = 64 }.ToConfiguration());
+        network.InitializeLikeReference(new Random(3));
+        static double Deviation(Tensor<double> w) => Math.Sqrt(w.ToArray().Average(v => v * v));
+        Tensor<double> Weight(AiDotNet.NeuralNetworks.Layers.LayerBase<double> layer) =>
+            AiDotNet.Training.TapeTrainingStep<double>.CollectParameters(new[] { layer }).OrderByDescending(p => p.Length).First();
+        void Near(double expected, double actual) => Assert.InRange(actual / expected, 0.93, 1.07);
+
+        // The second convolution: Kaiming normal over 64 channels times 3 taps.
+        Near(Math.Sqrt(2.0 / (64 * 3)), Deviation(Weight(network.ConvLayers[1].Conv)));
+        // The projection into the encoder: uniform within the root of 1/64.
+        Near(Math.Sqrt(1.0 / 64 / 3), Deviation(Weight(network.Projection)));
+        Near(0.02, Deviation(Weight(network.EncoderLayers[0].Query)));
+        Near(0.02, Deviation(Weight(network.EncoderLayers[0].Intermediate)));
+        // The mask embedding: uniform between 0 and 1.
+        Assert.InRange(Weight(network.MaskEmbedding).ToArray().Average(), 0.4, 0.6);
     }
 
     [Fact(Timeout = 120000)]

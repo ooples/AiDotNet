@@ -49,5 +49,6 @@ public class AudioNeuralNetworkOptions : ModelHyperparameterOptions
     /// declared its own copy that nothing read.
     /// </para>
     /// </remarks>
+    [AiDotNet.Attributes.OptionBehaviourExempt("ReturnTimestamps chooses whether Transcribe returns segments; Predict returns the CTC logits. Covered by Wav2Vec2ModelPaperTests.Transcribe_ReadsLongRecordingsInWindows.", ModelType = typeof(AiDotNet.Audio.SpeechRecognition.Wav2Vec2Model<>))]
     public bool ReturnTimestamps { get; set; } = false;
 }

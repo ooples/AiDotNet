@@ -5,6 +5,8 @@ using System.Linq;
 using System.Text.Json;
 using System.Threading.Tasks;
 using AiDotNet.Audio.Foundations;
+using AiDotNet.Audio.SpeechRecognition;
+using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Tensors.Engines;
 using AiDotNet.Tensors.Engines.Autodiff;
@@ -20,16 +22,142 @@ namespace AiDotNet.Tests.Audio;
 /// </summary>
 public class Wav2Vec2PretrainingReferenceTests
 {
+    private static Wav2Vec2Model<double> Create(Wav2Vec2PretrainingOptions? pretraining) => new(
+        new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(inputFeatures: 1, outputSize: 16), new Wav2Vec2ModelOptions
+        {
+            HiddenDim = 16, NumTransformerLayers = 2, NumHeads = 2, FfDim = 32, PositionalConvGroups = 4, FeatureEncoderDim = 8,
+            ActivationDropout = 0, LayerDrop = 0, MaskTimeProbability = 0, MaskFeatureProbability = 0, Pretraining = pretraining,
+        });
+
+    private static Wav2Vec2PretrainingOptions Small() => new()
+    {
+        QuantizationCodebookSize = 8, CodevectorDim = 8, ProjectedCodevectorDim = 8, NumNegatives = 4, Dropout = 0, LayerDrop = 0,
+    };
+
+    private static Tensor<double> Waveform(int length)
+    {
+        var waveform = new Tensor<double>(new[] { length });
+        for (int i = 0; i < length; i++) waveform[i] = Math.Sin(i * 0.13) + (0.4 * Math.Sin(i * i * 1e-4));
+        return waveform;
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task Pretraining_ReadsNoTargetAndMovesEveryPart()
+    {
+        await Task.Yield();
+        using var model = Create(Small());
+        using var again = Create(Small());
+        var waveform = Waveform(16000);
+        var before = model.Layers.Select(layer => layer.GetParameters().ToArray()).ToArray();
+        for (int i = 0; i < 2; i++)
+        {
+            model.Train(waveform, waveform);
+            again.Train(waveform, Waveform(3));
+        }
+
+        Assert.Equal(model.GetParameters().ToArray(), again.GetParameters().ToArray());
+        Assert.True(model.LastPretrainingLosses.Contrastive > 0);
+        Assert.True(model.LastPretrainingLosses.Diversity > 0);
+        for (int i = 0; i < before.Length; i++)
+            if (before[i].Length > 0) Assert.NotEqual(before[i], model.Layers[i].GetParameters().ToArray());
+        Assert.Equal(new[] { 49, 16 }, model.Predict(waveform).Shape.ToArray());
+        Assert.Throws<NotSupportedException>(() => model.Transcribe(waveform));
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task Pretraining_SurvivesSaveLoadAndCopy()
+    {
+        await Task.Yield();
+        using var model = Create(Small());
+        var waveform = Waveform(3200);
+        model.Train(waveform, waveform);
+        var expected = model.Predict(waveform).ToArray();
+
+        using var restored = Create(Small());
+        restored.Deserialize(model.Serialize());
+        using var copy = Assert.IsType<Wav2Vec2Model<double>>(model.DeepCopy());
+
+        Assert.Equal(expected, restored.Predict(waveform).ToArray());
+        Assert.Equal(expected, copy.Predict(waveform).ToArray());
+        var objective = (AiDotNet.Interfaces.ITrainingObjectiveProvider<double>)model;
+        Assert.Equal(objective.EvaluateTrainingObjective(waveform, waveform),
+            ((AiDotNet.Interfaces.ITrainingObjectiveProvider<double>)copy).EvaluateTrainingObjective(waveform, waveform));
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task Features_AreTheEncodersLayers()
+    {
+        await Task.Yield();
+        using var model = Create(null);
+        var waveform = Waveform(3200);
+        var first = model.ExtractLayerFeatures(waveform, 0).ToArray();
+        var last = model.ExtractLayerFeatures(waveform).ToArray();
+
+        Assert.Equal(16, model.EmbeddingDimension);
+        Assert.Equal(2, model.NumLayers);
+        Assert.Equal(new[] { 9, 16 }, model.ExtractEmbeddings(waveform).Shape.ToArray());
+        Assert.Equal(last, model.ExtractEmbeddings(waveform).ToArray());
+        Assert.NotEqual(first, last);
+        Assert.Equal(new[] { 9, 32 }, model.Predict(waveform).Shape.ToArray());
+        var mean = model.ExtractWeightedFeatures(waveform).ToArray();
+        var weighted = model.ExtractWeightedFeatures(waveform, new[] { 0.25, 0.75 }).ToArray();
+        for (int i = 0; i < mean.Length; i++)
+        {
+            Assert.Equal((first[i] + last[i]) / 2, mean[i], 12);
+            Assert.Equal((0.25 * first[i]) + (0.75 * last[i]), weighted[i], 12);
+        }
+        Assert.Throws<ArgumentOutOfRangeException>(() => model.ExtractLayerFeatures(waveform, 2));
+        Assert.Throws<ArgumentException>(() => model.ExtractWeightedFeatures(waveform, new[] { 1.0 }));
+    }
+
+    /// <summary>Every setting changes what a pre-training step does (or the weights it starts from).</summary>
+    [Theory(Timeout = 240000)]
+    [InlineData(nameof(Wav2Vec2PretrainingOptions.NumQuantizationGroups), 4)]
+    [InlineData(nameof(Wav2Vec2PretrainingOptions.QuantizationCodebookSize), 12)]
+    [InlineData(nameof(Wav2Vec2PretrainingOptions.CodevectorDim), 12)]
+    [InlineData(nameof(Wav2Vec2PretrainingOptions.ProjectedCodevectorDim), 6)]
+    [InlineData(nameof(Wav2Vec2PretrainingOptions.NumNegatives), 7)]
+    [InlineData(nameof(Wav2Vec2PretrainingOptions.ContrastiveTemperature), 0.5)]
+    [InlineData(nameof(Wav2Vec2PretrainingOptions.DiversityWeight), 2.0)]
+    [InlineData(nameof(Wav2Vec2PretrainingOptions.FeaturePenaltyWeight), 40.0)]
+    [InlineData(nameof(Wav2Vec2PretrainingOptions.FeatureGradientScale), 0.9)]
+    [InlineData(nameof(Wav2Vec2PretrainingOptions.MaskProbability), 0.03)]
+    [InlineData(nameof(Wav2Vec2PretrainingOptions.MaskLength), 4)]
+    [InlineData(nameof(Wav2Vec2PretrainingOptions.LearningRate), 3e-3)]
+    [InlineData(nameof(Wav2Vec2PretrainingOptions.Dropout), 0.3)]
+    [InlineData(nameof(Wav2Vec2PretrainingOptions.LayerDrop), 0.9)]
+    public async Task Pretraining_SettingsChangeTheObjective(string setting, object value)
+    {
+        await Task.Yield();
+        var changed = Small();
+        typeof(Wav2Vec2PretrainingOptions).GetProperty(setting)!.SetValue(changed, value);
+        using var usual = Create(Small());
+        using var other = Create(changed);
+        var waveform = Waveform(16000);
+        for (int i = 0; i < 2; i++)
+        {
+            usual.Train(waveform, waveform);
+            other.Train(waveform, waveform);
+        }
+
+        Assert.NotEqual(usual.Predict(waveform).ToArray(), other.Predict(waveform).ToArray());
+    }
+
+    [Fact]
+    public void Pretraining_RefusesSettingsThatCannotWork()
+    {
+        Assert.Throws<ArgumentException>(() => Create(new Wav2Vec2PretrainingOptions { CodevectorDim = 7 }));
+        Assert.Throws<ArgumentException>(() => Create(new Wav2Vec2PretrainingOptions { MaskLength = 0 }));
+        Assert.Throws<ArgumentException>(() => Create(new Wav2Vec2PretrainingOptions { LayerDrop = 1 }));
+    }
+
     [Fact]
     public void ZeroMaskProbability_HasNoMaskedTargetsInTrainingOrEvaluation()
     {
-        using var model = new Wav2Vec2<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(
-            inputFeatures: 1, outputSize: 16), new Wav2Vec2Options
+        using var model = Create(new Wav2Vec2PretrainingOptions
         {
-            HiddenDim = 16, NumLayers = 1, NumAttentionHeads = 2, FeedForwardDim = 32,
-            FeatureEncoderDim = 8, NumQuantizationGroups = 2, QuantizationCodebookSize = 8,
-            CodevectorDim = 8, ProjectedCodevectorDim = 8, NumNegatives = 2,
-            MaskProbability = 0, DropoutRate = 0, LayerDrop = 0,
+            QuantizationCodebookSize = 8, CodevectorDim = 8, ProjectedCodevectorDim = 8, NumNegatives = 2,
+            MaskProbability = 0, Dropout = 0, LayerDrop = 0,
         });
         var waveform = new Tensor<double>(new[] { 1600 });
         for (int i = 0; i < waveform.Length; i++) waveform[i] = Math.Sin(i * 0.13);
