@@ -1494,8 +1494,20 @@ public class Adam8BitOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBase<
     public override void Reset()
     {
         base.Reset();
+        ClearQuantizedTapeState();
+    }
+
+    /// <inheritdoc />
+    internal override void RestartJoinedState()
+    {
+        base.RestartJoinedState();
+        ClearQuantizedTapeState();
+    }
+
+    private void ClearQuantizedTapeState()
+    {
         // Tape-state path (Step(TapeStepContext)). Without these clears,
-        // a fresh Reset() leaves stale per-parameter moments + bias-
+        // a fresh start leaves stale per-parameter moments + bias-
         // correction step counter in place — the next training run
         // would resume from old state instead of cold-starting.
         // Clear BOTH maps under _pendingTapeStatesLock so this reset is atomic

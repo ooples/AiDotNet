@@ -202,13 +202,16 @@ internal static class MaskSetPredictionLoss
         {
             var cls = engine.Reshape(engine.TensorSlice(classLogits, new[] { i, 0, 0 }, new[] { 1, n, c }), new[] { n, c });
             var masks = engine.Reshape(engine.TensorSlice(maskLogits, new[] { i, 0, 0 }, new[] { 1, n, hw }), new[] { n, hw });
-            // The matcher draws its shared uniform points for every image (torch.rand(1, num_points, 2)).
+            // The matcher draws its shared uniform points for every image (torch.rand(1, num_points, 2)), also for one
+            // without segments, so the draws of the images after it stay the same.
             var shared = points is null || draw is null ? null : MaskPointSampling.UniformCoordinates(points.Points, draw);
             var image = segments[i];
-            var (segment, prediction) = MatchWithoutGradient(() => shared is null || points is null
-                ? Mask2FormerCost(cls, masks, image)
-                : Mask2FormerCost(cls, SampledAt(masks, height, width, shared, points.Points),
-                    new Segments<T>(SampledAt(image.Masks, segmentHeight, segmentWidth, shared, points.Points), image.Classes)));
+            var (segment, prediction) = image.Classes.Length == 0
+                ? (Array.Empty<int>(), Array.Empty<int>())
+                : MatchWithoutGradient(() => shared is null || points is null
+                    ? Mask2FormerCost(cls, masks, image)
+                    : Mask2FormerCost(cls, SampledAt(masks, height, width, shared, points.Points),
+                        new Segments<T>(SampledAt(image.Masks, segmentHeight, segmentWidth, shared, points.Points), image.Classes)));
 
             var targetClass = new int[n];
             var matched = new int[n];
@@ -276,6 +279,12 @@ internal static class MaskSetPredictionLoss
             total = engine.TensorAdd(total, engine.TensorAdd(
                 engine.TensorMultiplyScalar(maskCrossEntropy, ops.FromDouble(Mask2FormerMaskWeight / masks)),
                 engine.TensorMultiplyScalar(maskDice, ops.FromDouble(Mask2FormerDiceWeight / masks))));
+        }
+        else
+        {
+            // Without a matched pair the reference sums its mask losses over an empty selection of the masks: they are
+            // zero but stay in the graph, so the mask parameters get zero gradients, not none.
+            total = engine.TensorAdd(total, engine.ReduceSum(engine.TensorMultiplyScalar(maskLogits, ops.Zero), null));
         }
 
         return total;
