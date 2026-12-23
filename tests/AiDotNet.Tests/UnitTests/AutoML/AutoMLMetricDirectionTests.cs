@@ -1,4 +1,6 @@
 using AiDotNet.Enums;
+using AiDotNet.Finance.AutoML;
+using AiDotNet.Models.Options;
 using AiDotNet.Tensors.LinearAlgebra;
 using Xunit;
 
@@ -22,4 +24,14 @@ public class AutoMLMetricDirectionTests
     [InlineData(MetricType.SilhouetteScore, true)]
     public void EveryMetric_IsRankedTheRightWay(MetricType metric, bool higherIsBetter)
         => Assert.Equal(higherIsBetter, AiModelBuilder<double, Matrix<double>, Vector<double>>.IsHigherBetter(metric));
+
+    [Theory]
+    [InlineData(MetricType.RMSE, false)]
+    [InlineData(MetricType.MedianAbsoluteError, false)]
+    [InlineData(MetricType.TheilUStatistic, false)]
+    [InlineData(MetricType.CRPS, false)]
+    [InlineData(MetricType.R2, true)]
+    public void AFinancialSearch_RanksTheMetricTheSameWay(MetricType metric, bool higherIsBetter)
+        => Assert.Equal(higherIsBetter, new FinancialAutoML<double>(
+            new FinancialAutoMLOptions<double> { OptimizationMetricOverride = metric }).MaximizeOptimizationMetric);
 }

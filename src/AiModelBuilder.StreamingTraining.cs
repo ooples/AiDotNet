@@ -239,9 +239,11 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     internal const string StreamingMpSkippedUpdatesKey = "mp.skipped_updates";
 
     private DistributedTraining.ICommunicationBackend<T>? ResolveStreamingDistributedBackend()
-    {
-        return _distributedBackend ?? _distributedConfiguration?.CommunicationBackend;
-    }
+        => _streamingProcesses ?? ResolveConfiguredBackend();
+
+    /// <summary>The backend the caller configured, without the failure exchange of a running build.</summary>
+    private DistributedTraining.ICommunicationBackend<T>? ResolveConfiguredBackend()
+        => _distributedBackend ?? _distributedConfiguration?.CommunicationBackend;
 
     /// <summary>
     /// The configuration the build enables: the one passed to ConfigureMixedPrecision, or, when it was called without

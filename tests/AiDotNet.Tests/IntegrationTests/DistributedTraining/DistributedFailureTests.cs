@@ -21,7 +21,7 @@ using Xunit;
 namespace AiDotNet.Tests.IntegrationTests.DistributedTraining;
 
 /// <summary>
-/// When one process of an in-memory build fails, the others stop with an error that names it and its cause. A process that
+/// When one process of a build fails, the others stop with an error that names it and its cause. A process that
 /// was left waiting would report a timeout.
 /// </summary>
 [Collection("EngineCurrentGlobalState")]
@@ -54,7 +54,7 @@ public class DistributedFailureTests : IDisposable
         }
     }
 
-    private static async Task<Recording> BuildAsync(int rank, string group, Plan plan, bool searches)
+    private static async Task<Recording> BuildAsync(int rank, string group, Plan plan, bool searches, bool streams = false)
     {
         var x = new Matrix<double>(48, 2);
         var y = new Vector<double>(48);
@@ -77,9 +77,21 @@ public class DistributedFailureTests : IDisposable
                     {
                         InitialLearningRate = 0.01, MaxIterations = 3, BatchSize = 8, UseEarlyStopping = false, Seed = 5,
                     }))
-                .ConfigureDataLoader(new FailingLoader(x, y, plan))
                 .ConfigurePreprocessing(new FailingTransformer(plan))
                 .ConfigureDistributedTraining(backend, DistributedStrategy.DDP);
+            builder = streams
+                ? builder.ConfigureDataLoader(
+                    new StreamingDataLoader<double, Matrix<double>, Vector<double>>(
+                        sampleCount: y.Length,
+                        sampleReader: (row, _) =>
+                        {
+                            plan.Reach("reading");
+                            return Task.FromResult((
+                                new Matrix<double>(new[,] { { x[row, 0], x[row, 1] } }), new Vector<double>(new[] { y[row] })));
+                        },
+                        batchSize: 8, prefetchCount: 1, numWorkers: 1),
+                    new StreamingTrainingOptions<double, Matrix<double>, Vector<double>> { Seed = 5, MaxSteps = 4 })
+                : builder.ConfigureDataLoader(new FailingLoader(x, y, plan));
             if (searches)
             {
                 var space = new HyperparameterSearchSpace();
@@ -116,6 +128,31 @@ public class DistributedFailureTests : IDisposable
                 () => BuildAsync(rank, group, new Plan(rank == failing ? phase : null), searches)))));
         Assert.All(errors, error => Assert.Contains(Cause, error.Message));
         Assert.Contains($"Process {failing} failed", errors[1 - failing].Message);
+    }
+
+    [Theory(Timeout = 120000)]
+    [InlineData("reading", 0)]
+    [InlineData("reading", 1)]
+    [InlineData("preparation", 0)]
+    [InlineData("preparation", 1)]
+    [InlineData("training", 0)]
+    [InlineData("training", 1)]
+    public async Task EveryStreamingProcess_LearnsWhichOneFailedAndWhy(string phase, int failing)
+    {
+        string group = Guid.NewGuid().ToString("N");
+        var errors = await Task.WhenAll(Enumerable.Range(0, 2).Select(rank => Task.Run(
+            () => Assert.ThrowsAnyAsync<Exception>(() => BuildAsync(
+                rank, group, new Plan(rank == failing ? phase : null), searches: false, streams: true)))));
+        Assert.All(errors, error => Assert.Contains(Cause, error.Message));
+        Assert.Contains($"Process {failing} failed", errors[1 - failing].Message);
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task StreamingProcessesWithoutAFailure_Finish()
+    {
+        string group = Guid.NewGuid().ToString("N");
+        await Task.WhenAll(Enumerable.Range(0, 2).Select(rank => Task.Run(
+            () => BuildAsync(rank, group, new Plan(null), searches: false, streams: true))));
     }
 
     [Theory(Timeout = 120000)]

@@ -98,7 +98,7 @@ Pass the plain model and optimizer: the builder does the wrapping itself and ref
   error. Use a streaming loader for data that must stay apart.
 - Several processes can train in-memory data only on models with the standard training step. A network with its own learning
   rule, objective or `Train` is refused with an error; train it in one process.
-- If one process fails while training in-memory data, the others stop with an error that names it and its cause.
+- If one process fails while training, the others stop with an error that names it and its cause.
 - `PipelineParallel`, `TensorParallel`, `AutoSyncGradients = false`, `EnableGradientCompression`,
   `MinimumParameterGroupSize`, the CPU offload settings and `ShardingConfiguration.LearningRate` are refused by the builder
   in this version, because they would train a different model or have no effect.

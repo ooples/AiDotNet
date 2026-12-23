@@ -20,18 +20,22 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     /// <summary>The processes of the running in-memory build, or <c>null</c> when it trains in one.</summary>
     private FailureSharingBackend<T>? _inMemoryProcesses;
 
+    /// <summary>The processes of the running streaming build, or <c>null</c> when it trains in one.</summary>
+    private FailureSharingBackend<T>? _streamingProcesses;
+
     /// <summary>
-    /// Runs an in-memory build. With several processes, an error in one ends the build in all of them.
+    /// Runs an in-memory or streaming build. With several processes, an error in one ends the build in all of them.
     /// </summary>
     private async Task<AiModelResult<T, TInput, TOutput>> BuildOnAllProcessesAsync(
-        Func<Task<AiModelResult<T, TInput, TOutput>>> build)
+        Func<Task<AiModelResult<T, TInput, TOutput>>> build, bool streaming = false)
     {
-        var backend = _federatedLearningOptions is null ? ResolveStreamingDistributedBackend() : null;
+        var backend = _federatedLearningOptions is null ? ResolveConfiguredBackend() : null;
         if (backend is { IsInitialized: false }) backend.Initialize();
         if (backend is null || backend.WorldSize <= 1) return await build().ConfigureAwait(false);
 
         var processes = new FailureSharingBackend<T>(backend);
-        _inMemoryProcesses = processes;
+        if (streaming) _streamingProcesses = processes;
+        else _inMemoryProcesses = processes;
         try
         {
             var result = await build().ConfigureAwait(false);
@@ -46,6 +50,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         finally
         {
             _inMemoryProcesses = null;
+            _streamingProcesses = null;
             processes.Shutdown();
         }
     }
@@ -354,7 +359,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         => model is null || InterfaceGuard.TryParameterizable(model) is null
             || (_distributedBackend is null && _distributedConfiguration is null)
             ? model
-            : WrapStreamingModelForDistributed(model, ResolveStreamingDistributedBackend());
+            : WrapStreamingModelForDistributed(model, ResolveConfiguredBackend());
 
     /// <summary>The rows of a matrix, vector or tensor as one block of values.</summary>
     private sealed class ShareableRows

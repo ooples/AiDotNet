@@ -4731,7 +4731,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 postTrainingStageRanAfterQat = true;
             }
 
-            resultModel = WrapStreamingModelForDistributed(_model, distBackend);
+            // The finished model outlives the build, so it gets the caller's backend.
+            resultModel = WrapStreamingModelForDistributed(_model, ResolveConfiguredBackend());
         }
         finally
         {

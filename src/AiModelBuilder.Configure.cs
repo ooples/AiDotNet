@@ -1626,16 +1626,19 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // STREAMING DATA LOADER PATH - check if data loader is a streaming loader
         if (_dataLoader is IStreamingDataLoader<T, TInput, TOutput> streamingLoader)
         {
-            // Load/prepare the streaming loader if not already loaded
-            if (!_dataLoader.IsLoaded)
+            result = await BuildOnAllProcessesAsync(async () =>
             {
-                await _dataLoader.LoadAsync(cancellationToken).ConfigureAwait(false);
-            }
+                // Load/prepare the streaming loader if not already loaded
+                if (!_dataLoader.IsLoaded)
+                {
+                    await _dataLoader.LoadAsync(cancellationToken).ConfigureAwait(false);
+                }
 
-            cancellationToken.ThrowIfCancellationRequested();
+                cancellationToken.ThrowIfCancellationRequested();
 
-            // True streaming training - train on batches without materializing all data
-            result = await BuildStreamingSupervisedAsync(streamingLoader, cancellationToken).ConfigureAwait(false);
+                // True streaming training - train on batches without materializing all data
+                return await BuildStreamingSupervisedAsync(streamingLoader, cancellationToken).ConfigureAwait(false);
+            }, streaming: true).ConfigureAwait(false);
             await RunBenchmarksIfConfiguredAsync(result).ConfigureAwait(false);
             return result;
         }
