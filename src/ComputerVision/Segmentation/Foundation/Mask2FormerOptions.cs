@@ -1,4 +1,4 @@
-using AiDotNet.Enums;
+﻿using AiDotNet.Enums;
 using AiDotNet.Models.Options;
 
 namespace AiDotNet.ComputerVision.Segmentation.Foundation;
@@ -14,16 +14,28 @@ namespace AiDotNet.ComputerVision.Segmentation.Foundation;
 /// masked cross-attention in its transformer decoder.
 /// </para>
 /// </remarks>
-public class Mask2FormerOptions : PanopticSegmentationOptions
+public class Mask2FormerOptions : CustomBackboneSegmentationOptions
 {
     /// <summary>Initializes a new instance with default values.</summary>
     public Mask2FormerOptions()
     {
         NumClasses = 150;   // ADE20K
         NumQueries = 100;
-        DropRate = 0.1;
+        DropRate = 0.3;     // Swin drop_path_rate of the official configs
         ModelSize = Mask2FormerModelSize.SwinTiny;
     }
+
+    /// <summary>
+    /// A network configuration that replaces the one <see cref="ModelSize"/> selects (reduced widths for tests).
+    /// </summary>
+    internal AiDotNet.ComputerVision.Segmentation.Common.Mask2FormerNetworkConfiguration? ArchitectureOverride { get; set; }
+
+    /// <summary>
+    /// A proportional reduction of the <see cref="ModelSize"/> configuration (tests): the selected size's paper
+    /// configuration is built narrower and shallower, so every size still builds a distinct network. Null builds the
+    /// paper size.
+    /// </summary>
+    internal AiDotNet.ComputerVision.Segmentation.Common.ArchitectureScale? ArchitectureScale { get; set; }
 
     /// <summary>Initializes a new instance by copying from another instance.</summary>
     /// <param name="other">The options instance to copy from.</param>
@@ -38,11 +50,14 @@ public class Mask2FormerOptions : PanopticSegmentationOptions
         NumClasses = other.NumClasses;
         NumQueries = other.NumQueries;
         DropRate = other.DropRate;
+        CustomLayerRole = other.CustomLayerRole;
         IgnoreIndex = other.IgnoreIndex;
         ModelSize = other.ModelSize;
         LearningRate = other.LearningRate;
         WeightDecay = other.WeightDecay;
         MaxGradientNorm = other.MaxGradientNorm;
+        ArchitectureOverride = other.ArchitectureOverride;
+        ArchitectureScale = other.ArchitectureScale;
     }
 
     /// <summary>
@@ -99,5 +114,9 @@ public class Mask2FormerOptions : PanopticSegmentationOptions
     /// <exception cref="ArgumentException">
     /// Thrown when a required dimension is zero or negative.
     /// </exception>
-    public void Validate() => ValidateCore();
+    public void Validate()
+    {
+        ValidateCore();
+        ArchitectureScale?.Validate();
+    }
 }

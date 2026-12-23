@@ -14,14 +14,14 @@ namespace AiDotNet.ComputerVision.Segmentation.Foundation;
 /// simplifies deployment.
 /// </para>
 /// </remarks>
-public class OneFormerOptions : PanopticSegmentationOptions
+public class OneFormerOptions : CustomBackboneSegmentationOptions
 {
     /// <summary>Initializes a new instance with default values.</summary>
     public OneFormerOptions()
     {
         NumClasses = 150;   // ADE20K
-        NumQueries = 150;
-        DropRate = 0.1;
+        NumQueries = 250;   // oneformer_swin_large_bs16_160k.yaml (ADE20K, Swin-L)
+        DropRate = 0.3;     // Swin-L drop_path_rate
         ModelSize = OneFormerModelSize.SwinLarge;
     }
 
@@ -38,6 +38,7 @@ public class OneFormerOptions : PanopticSegmentationOptions
         NumClasses = other.NumClasses;
         NumQueries = other.NumQueries;
         DropRate = other.DropRate;
+        CustomLayerRole = other.CustomLayerRole;
         IgnoreIndex = other.IgnoreIndex;
         ModelSize = other.ModelSize;
         ChannelDimensions = other.ChannelDimensions?.ToArray();
@@ -53,31 +54,35 @@ public class OneFormerOptions : PanopticSegmentationOptions
     }
 
     /// <summary>
-    /// Gets or sets the four Swin stage dimensions. A null value uses the paper's
-    /// Swin-L dimensions [192, 384, 768, 1536]. Each stage must be twice the preceding stage.
+    /// Gets or sets the four backbone stage dimensions. A null value uses the paper's
+    /// Swin-L and DiNAT-L dimensions [192, 384, 768, 1536]. Each stage must be twice the preceding stage.
     /// </summary>
     public int[]? ChannelDimensions { get; set; }
 
     /// <summary>
-    /// Gets or sets the four Swin stage depths. A null value uses the paper's [2, 2, 18, 2].
+    /// Gets or sets the four backbone stage depths. A null value uses the paper's Swin-L [2, 2, 18, 2] or DiNAT-L
+    /// [3, 4, 18, 5] (a DiNAT stage deeper than its paper dilation list repeats that list).
     /// </summary>
     public int[]? StageDepths { get; set; }
 
     /// <summary>
-    /// Gets or sets the four Swin attention-head counts. A null value uses [6, 12, 24, 48].
+    /// Gets or sets the four backbone attention-head counts. A null value uses [6, 12, 24, 48].
     /// </summary>
     public int[]? AttentionHeads { get; set; }
 
     /// <summary>Gets or sets the decoder width. A null value uses the paper default of 256.</summary>
     public int? DecoderDimension { get; set; }
 
-    /// <summary>Gets or sets the Swin attention window size. The paper default is 7.</summary>
-    public int WindowSize { get; set; } = 7;
+    /// <summary>Gets or sets the Swin attention window size. The paper default is 12 (Swin-L, 384 pretraining). DiNAT-L
+    /// always uses its paper 11x11 neighborhood.</summary>
+    public int WindowSize { get; set; } = 12;
 
-    /// <summary>Gets or sets the Swin patch size. The paper default is 4.</summary>
+    /// <summary>Gets or sets the Swin patch size. The paper default is 4. DiNAT-L always uses NAT's stride-4
+    /// convolutional tokenizer.</summary>
     public int PatchSize { get; set; } = 4;
 
-    /// <summary>Gets or sets the Swin MLP expansion ratio. The paper default is 4.</summary>
+    /// <summary>Gets or sets the Swin MLP expansion ratio. The paper default is 4. DiNAT-L always uses its paper ratio
+    /// of 2.</summary>
     public int MlpRatio { get; set; } = 4;
 
     /// <summary>Gets or sets the AdamW learning rate. The paper default is 1e-4 for OneFormer.</summary>
