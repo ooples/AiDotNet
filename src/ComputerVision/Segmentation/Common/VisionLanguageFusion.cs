@@ -269,7 +269,13 @@ internal sealed class PromptRetrievalHead<T>
         AiDotNet.TextToSpeech.CodecBased.TorchParameters.Linear(_engine, TextProjection, TextDim, Dim, Draw, Draw);
         double prior = -Math.Log((1 - 0.01) / 0.01);
         AiDotNet.TextToSpeech.CodecBased.TorchParameters.Linear(_engine, PromptBias, TextDim, 1, () => 0.0, () => prior);
-        AiDotNet.TextToSpeech.CodecBased.TorchParameters.Linear(_engine, LogScale, 1, 1, () => 0.0, () => 0.0);
+        // The reference has one scalar and no bias. TorchParameters.Linear also initializes a bias.
+        using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
+            LogScale.Forward(new Tensor<T>(new[] { 1, 1 }));
+        var scale = LogScale.GetWeights();
+        scale.AsWritableSpan().Fill(MathHelper.GetNumericOperations<T>().Zero);
+        scale.IncrementVersion();
+        _engine.InvalidatePersistentTensor(scale);
     }
 
     /// <summary>The retrieval logits <c>[B, N, L]</c> of queries <c>[B, N, D]</c> against prompts <c>[B, L, Dl]</c>.</summary>

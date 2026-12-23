@@ -966,6 +966,7 @@ public class Mask2FormerFamilyReferenceTests
         {
             XTrain = FloatImage(3), YTrain = target,
             XValidation = FloatImage(4), YValidation = target,
+            XTest = FloatImage(5), YTest = target,
         });
         try
         {
@@ -974,7 +975,7 @@ public class Mask2FormerFamilyReferenceTests
             double mean = semantic.Average();
             double total = semantic.Sum(y => (y - mean) * (y - mean));
             Assert.Equal(mean, result.ValidationResult.ActualBasicStats.Mean, 1e-5);
-            foreach (var split in new[] { result.ValidationResult, result.TrainingResult })
+            foreach (var split in new[] { result.ValidationResult, result.TrainingResult, result.TestResult })
             {
                 var scores = split.Predictions.ToArray();
                 Assert.Equal(semantic.Length, scores.Length);
