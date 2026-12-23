@@ -9,7 +9,7 @@ using AiDotNet.Preprocessing.DataPreparation.Splitting.CrossValidation;
 using AiDotNet.Tensors.LinearAlgebra;
 using Xunit;
 
-namespace AiDotNet.Tests.UnitTests.NeuralNetworks;
+namespace AiDotNet.Tests.UnitTests.Helpers;
 
 /// <summary>
 /// Anything that draws its own random seed must report it, and giving that seed back must repeat the draws.
