@@ -32,7 +32,7 @@ public class NaiveBayesOptions<T> : ClassifierOptions<T>
     /// Gets or sets the smoothing parameter (alpha) for Laplace/additive smoothing.
     /// </summary>
     /// <value>
-    /// A positive smoothing value, defaulting to 1.0 (Laplace smoothing).
+    /// A smoothing value of zero or more, defaulting to 1.0 (Laplace smoothing). GaussianNaiveBayes has no use for it.
     /// Set to 0.0 for no smoothing (not recommended).
     /// </value>
     /// <remarks>
@@ -96,8 +96,8 @@ public class NaiveBayesOptions<T> : ClassifierOptions<T>
     /// Gets or sets custom class prior probabilities.
     /// </summary>
     /// <value>
-    /// An array of prior probabilities for each class, or null to estimate from data.
-    /// Values should sum to 1.0.
+    /// An array of prior probabilities for each class, in the order of the sorted labels, or null to estimate from data.
+    /// GaussianNaiveBayes requires that they sum to 1, as scikit-learn does; for the others only their ratios matter.
     /// </value>
     /// <remarks>
     /// <para>
@@ -122,26 +122,56 @@ public class NaiveBayesOptions<T> : ClassifierOptions<T>
     public double[]? ClassPriors { get; set; }
 
     /// <summary>
-    /// Gets or sets the minimum variance for Gaussian Naive Bayes.
+    /// Gets or sets a smoothing value for each feature, in place of <see cref="Alpha"/>.
     /// </summary>
     /// <value>
-    /// A small positive value, defaulting to 1e-9.
+    /// Null (the default) smooths every feature by Alpha, else one value of zero or more per feature. It is scikit-learn's
+    /// alpha given as an array. GaussianNaiveBayes has no use for it.
+    /// </value>
+    public double[]? FeatureAlphas { get; set; }
+
+    /// <summary>
+    /// Gets or sets how much of the largest variance of any feature is added to every variance, for GaussianNaiveBayes.
+    /// </summary>
+    /// <value>Default is 1e-9, as scikit-learn's var_smoothing.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> A feature that never changes within a class has a variance of zero, which nothing can be
+    /// divided by. Adding a tiny amount to every variance prevents that. A larger value, such as 0.01, makes the model less
+    /// sure of itself, which can help with little data.</para>
+    /// </remarks>
+    public double VarianceSmoothing { get; set; } = 1e-9;
+
+    /// <summary>
+    /// Gets or sets the least number of categories of the features, for CategoricalNaiveBayes.
+    /// </summary>
+    /// <value>
+    /// Null (the default) takes the categories the training rows contain. Otherwise one number for all features, or one per
+    /// feature.
     /// </value>
     /// <remarks>
-    /// <para>
-    /// For Gaussian Naive Bayes, this sets a floor on the variance of each feature
-    /// to prevent division by zero and numerical instability when a feature has
-    /// very low variance (nearly constant values).
-    /// </para>
-    /// <para><b>For Beginners:</b> This prevents math problems when features barely change.
-    ///
-    /// If a feature is almost constant (like height in cm for adult males might be 175 ± 0.001),
-    /// dividing by such a tiny variance can cause calculation problems.
-    ///
-    /// The minimum variance sets a floor to prevent these issues.
-    /// The default of 1e-9 is usually fine; you shouldn't need to change this unless
-    /// you're seeing numerical errors or warnings.
-    /// </para>
+    /// <para><b>For Beginners:</b> A category that training never saw is an error at prediction. If you know that a feature
+    /// can take the values 0 to 6, set 7 here, and a missing one gets a small probability instead.</para>
     /// </remarks>
-    public double MinVariance { get; set; } = 1e-9;
+    public int[]? MinCategories { get; set; }
+
+    /// <summary>
+    /// Checks that the options are usable.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">An option is out of range.</exception>
+    public void Validate()
+    {
+        if (!Usable(Alpha)) throw new InvalidOperationException($"Alpha must be finite and zero or more, but is {Alpha}.");
+        if (FeatureAlphas is { } alphas && !alphas.All(Usable))
+            throw new InvalidOperationException("FeatureAlphas must be finite and zero or more.");
+        if (ClassPriors is { } priors && (!priors.All(Usable) || !priors.Any(p => p > 0.0)))
+            throw new InvalidOperationException("ClassPriors must be finite and zero or more, with at least one above zero.");
+        if (!Usable(VarianceSmoothing))
+            throw new InvalidOperationException($"VarianceSmoothing must be finite and zero or more, but is {VarianceSmoothing}.");
+        if (MinCategories is { } categories && (categories.Length == 0 || categories.Any(n => n < 1)))
+            throw new InvalidOperationException("MinCategories must hold numbers of at least 1.");
+    }
+
+    internal double AlphaOf(int feature) => FeatureAlphas is { } alphas ? alphas[feature] : Alpha;
+
+    private static bool Usable(double value) => value >= 0.0 && !double.IsInfinity(value);
 }

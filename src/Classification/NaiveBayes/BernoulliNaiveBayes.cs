@@ -1,9 +1,5 @@
-using System.Text;
 using AiDotNet.Attributes;
-using AiDotNet.Enums;
 using AiDotNet.Models.Options;
-using Newtonsoft.Json;
-using Newtonsoft.Json.Linq;
 
 namespace AiDotNet.Classification.NaiveBayes;
 
@@ -74,153 +70,99 @@ namespace AiDotNet.Classification.NaiveBayes;
 public partial class BernoulliNaiveBayes<T> : NaiveBayesBase<T>
 {
     /// <summary>
-    /// Log of feature probabilities for presence (P(f=1|c)) for each class.
-    /// Shape: [NumClasses, NumFeatures]
+    /// The log probability that each feature (column) is present in each class (row).
     /// </summary>
     [AiDotNet.Attributes.FittedParameter]
     private Matrix<T>? _logFeatureProbsPresent;
 
     /// <summary>
-    /// Log of feature probabilities for absence (P(f=0|c) = 1 - P(f=1|c)) for each class.
-    /// Shape: [NumClasses, NumFeatures]
+    /// The log probability that each feature (column) is absent in each class (row).
     /// </summary>
     [AiDotNet.Attributes.FittedParameter]
     private Matrix<T>? _logFeatureProbsAbsent;
 
-    /// <summary>
-    /// Binarization threshold for converting continuous features to binary.
-    /// </summary>
     private T _binarizeThreshold;
 
     /// <summary>
     /// Initializes a new instance of the BernoulliNaiveBayes class.
     /// </summary>
-    /// <param name="options">Configuration options for the Naive Bayes classifier.</param>
-    /// <param name="regularization">Optional regularization strategy.</param>
-    /// <param name="binarizeThreshold">Threshold for binarizing features. Default is 0.0.</param>
-    public BernoulliNaiveBayes(NaiveBayesOptions<T>? options = null,
-        IRegularization<T, Matrix<T>, Vector<T>>? regularization = null,
-        double binarizeThreshold = 0.0)
-        : base(options, regularization)
+    /// <param name="options">The options, or null for scikit-learn's defaults.</param>
+    /// <param name="binarizeThreshold">A feature is present when its value is above this. The default is 0.</param>
+    public BernoulliNaiveBayes(NaiveBayesOptions<T>? options = null, double binarizeThreshold = 0.0)
+        : base(options)
     {
+        if (double.IsNaN(binarizeThreshold)) throw new ArgumentException("The threshold must be a number.", nameof(binarizeThreshold));
         _binarizeThreshold = NumOps.FromDouble(binarizeThreshold);
     }
 
-    /// <summary>
-    /// Returns the model type identifier for this classifier.
-    /// </summary>
-    /// <returns>ModelType.BernoulliNaiveBayes</returns>
+    private protected override bool LearnsFromRowWeights => true;
 
     /// <summary>
-    /// Computes the log feature probabilities for presence and absence for each class.
+    /// Computes how likely each feature is present in every class: (rows that have it + alpha) / (rows + 2 alpha).
     /// </summary>
-    /// <param name="x">The input features matrix (will be binarized internally).</param>
-    /// <param name="y">The target class labels vector.</param>
-    /// <remarks>
-    /// <para>
-    /// For Bernoulli Naive Bayes, the probability of feature f being present given class c is:
-    /// P(f=1|c) = (count of samples with f=1 in class c + alpha) / (count of samples in class c + 2*alpha)
-    ///
-    /// where alpha is the smoothing parameter.
-    /// </para>
-    /// </remarks>
+    /// <param name="x">The training features matrix.</param>
+    /// <param name="y">The training labels vector.</param>
     protected override void ComputeClassParameters(Matrix<T> x, Vector<T> y)
     {
-        var engine = Engine;
-        T alpha = NumOps.FromDouble(Options.Alpha);
-        T twoAlpha = NumOps.FromDouble(2.0 * Options.Alpha);
-        if (ClassCounts is null)
+        RefuseUnused(nameof(Options.MinCategories), Options.MinCategories is not null);
+        double[] present = FeatureSums(Binarized(RowValues)), absent = new double[present.Length];
+        for (int k = 0; k < present.Length; k++)
         {
-            throw new InvalidOperationException("ClassCounts has not been initialized.");
+            double alpha = Options.AlphaOf(k % NumFeatures), rows = ClassWeights[k / NumFeatures], have = present[k];
+            present[k] = LogRatio(have + alpha, rows + 2.0 * alpha);
+            absent[k] = LogRatio(Math.Max(rows - have, 0.0) + alpha, rows + 2.0 * alpha);
         }
 
-        // Count features present (value > threshold) for each class with one bin count over
-        // class * NumFeatures + feature (in int: a sum of ones in T stops at 2048 for Half); absent entries and
-        // unknown labels go to a dropped last bin
-        var presenceCounts = new Tensor<T>(new[] { NumClasses, NumFeatures });
-        if (y.Length > 0 && NumClasses > 0 && NumFeatures > 0)
-        {
-            int n = x.Rows;
-            int bins = NumClasses * NumFeatures;
-            var features = Tensor<T>.FromMatrix(x);
-            if (x.Columns != NumFeatures)
-            {
-                features = features.Slice(1, 0, NumFeatures);
-            }
-
-            var present = ZeroOneToInt(engine.TensorGreaterThan(features, _binarizeThreshold));
-            var classIndex = GetClassIndexTensor(y).Reshape(n, 1);
-            var known = engine.TensorGreaterEqual(classIndex, new Tensor<int>(new[] { n, 1 }));
-            var codes = engine.TensorAdd(engine.TensorMultiplyScalar(classIndex, NumFeatures),
-                engine.TensorArange<int>(0, NumFeatures).Reshape(1, NumFeatures));
-            var dropped = new Tensor<int>(new[] { n, NumFeatures });
-            engine.TensorFill(dropped, bins);
-            var counted = engine.TensorMultiply(present, engine.TensorBroadcastTo(known, new[] { n, NumFeatures }));
-            var binned = engine.TensorWhere(counted, codes, dropped).Reshape(n * NumFeatures);
-            presenceCounts = CountsToValues(engine.TensorBinCount(binned, bins + 1).Slice(0, 0, bins))
-                .Reshape(NumClasses, NumFeatures);
-        }
-
-        // Compute log probabilities with Laplace smoothing
-        // P(f=1|c) = (count + alpha) / (class_count + 2*alpha)
-        var classCounts = CountsToValues(new Tensor<int>(ClassCounts, new[] { ClassCounts.Length })).ToVector();
-        var denominators = classCounts.Length == 0
-            ? new Tensor<T>(new[] { 0, 1 })
-            : engine.TensorAddScalar(classCounts.AsTensor(), twoAlpha).Reshape(NumClasses, 1);
-        var probPresent = engine.TensorDivide(engine.TensorAddScalar(presenceCounts, alpha), denominators);
-        var probAbsent = engine.ScalarMinusTensor(NumOps.One, probPresent);
-
-        _logFeatureProbsPresent = engine.TensorLog(probPresent).ToMatrix();
-        _logFeatureProbsAbsent = engine.TensorLog(probAbsent).ToMatrix();
+        _logFeatureProbsPresent = DoubleArrays.ToMatrix<T>(present, NumClasses, NumFeatures);
+        _logFeatureProbsAbsent = DoubleArrays.ToMatrix<T>(absent, NumClasses, NumFeatures);
     }
 
-    /// <summary>
-    /// Computes the log-likelihood of a sample given a class using Bernoulli distribution.
-    /// </summary>
-    /// <param name="sample">The feature vector for a single sample.</param>
-    /// <param name="classIndex">The class index.</param>
-    /// <returns>The log-likelihood log P(sample|class).</returns>
-    /// <remarks>
-    /// <para>
-    /// For Bernoulli Naive Bayes, the log-likelihood accounts for both presence and absence:
-    /// log P(x|c) = sum over all features of:
-    ///   if feature is present: log P(f=1|c)
-    ///   if feature is absent: log P(f=0|c)
-    /// </para>
-    /// </remarks>
-    protected override T ComputeLogLikelihood(Vector<T> sample, int classIndex)
+    // Turns every value into 1 for present or 0 for absent, in place.
+    private double[] Binarized(double[] values)
     {
-        return SingleSampleLogLikelihood(sample, classIndex);
+        double threshold = NumOps.ToDouble(_binarizeThreshold);
+        for (int k = 0; k < values.Length; k++) values[k] = values[k] > threshold ? 1.0 : 0.0;
+        return values;
     }
 
     /// <inheritdoc/>
-    private protected override Tensor<T> ComputeLogLikelihoods(Matrix<T> input)
+    protected override T ComputeLogLikelihood(Vector<T> sample, int classIndex) => SingleSampleLogLikelihood(sample, classIndex);
+
+    private protected override double[] ComputeLogLikelihoods(double[] values, int rows)
     {
-        if (_logFeatureProbsPresent == null || _logFeatureProbsAbsent == null)
+        if (_logFeatureProbsPresent is null || _logFeatureProbsAbsent is null)
         {
-            throw new InvalidOperationException("Model must be trained before computing log-likelihood.");
+            throw new InvalidOperationException("Model must be trained before prediction.");
         }
 
-        if (input.Rows == 0 || NumClasses == 0 || NumFeatures == 0)
+        double[] present = DoubleArrays.From(_logFeatureProbsPresent), absent = DoubleArrays.From(_logFeatureProbsAbsent);
+        // The sum over all features when absent, plus the difference for every present one.
+        var none = new double[NumClasses];
+        bool finite = true;
+        for (int k = 0; k < present.Length; k++)
         {
-            return new Tensor<T>(new[] { input.Rows, NumClasses });
+            finite &= !double.IsInfinity(present[k]) && !double.IsInfinity(absent[k]);
+            none[k / NumFeatures] += absent[k];
         }
 
-        // Add log P(f=1|c) where the feature is present (value > threshold), log P(f=0|c) otherwise
-        var engine = Engine;
-        var features = Tensor<T>.FromMatrix(input);
-        if (input.Columns != NumFeatures)
+        values = Binarized(values);
+        if (finite)
         {
-            features = features.Slice(1, 0, NumFeatures);
+            double[] sums = Products(values, rows, Array.ConvertAll(Enumerable.Range(0, present.Length).ToArray(), k => present[k] - absent[k]));
+            for (int k = 0; k < sums.Length; k++) sums[k] += none[k % NumClasses];
+            return sums;
         }
 
-        var presence = ZeroOneToInt(engine.TensorGreaterThan(features, _binarizeThreshold));
-        var table = engine.TensorStack(new[]
+        return PerRowAndClass(rows, (row, c) =>
         {
-            Tensor<T>.FromMatrix(_logFeatureProbsAbsent),
-            Tensor<T>.FromMatrix(_logFeatureProbsPresent)
-        }, 2);
-        return SumSelectedLogProbabilities(presence, table, 2);
+            double sum = 0.0;
+            for (int j = 0, a = row * NumFeatures, b = c * NumFeatures; j < NumFeatures; j++, a++, b++)
+            {
+                sum += values[a] == 0.0 ? absent[b] : present[b];
+            }
+
+            return sum;
+        });
     }
 
     /// <inheritdoc/>
@@ -230,15 +172,5 @@ public partial class BernoulliNaiveBayes<T> : NaiveBayesBase<T>
         metadata.AdditionalInfo["DistributionType"] = "Bernoulli";
         metadata.AdditionalInfo["BinarizeThreshold"] = NumOps.ToDouble(_binarizeThreshold);
         return metadata;
-    }
-
-    private void SerializeMatrix(Dictionary<string, object> data, string name, Matrix<T>? matrix)
-    {
-        SerializeMatrixValues(data, name, matrix);
-    }
-
-    private Matrix<T>? DeserializeMatrix(JObject obj, string name)
-    {
-        return DeserializeMatrixValues(obj, name);
     }
 }

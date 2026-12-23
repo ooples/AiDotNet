@@ -39,10 +39,10 @@ namespace AiDotNet.Classification.Neighbors;
 /// var newSample = new Matrix&lt;double&gt;(new double[,] { { 1.0, 2.0 }, { 3.0, 4.0 }, { 5.0, 6.0 }, { 7.0, 8.0 } });
 /// var labels = new Vector&lt;double&gt;(new double[] { 0.0, 1.0, 0.0, 1.0 });
 /// var features = new Matrix&lt;double&gt;(new double[,] { { 1.0, 2.0 }, { 3.0, 4.0 }, { 5.0, 6.0 }, { 7.0, 8.0 } });
-/// // Create a KNN classifier with k=5 neighbors
+/// // Create a KNN classifier with k=1, as there are only four rows
 /// // Use AiModelBuilder facade for K-nearest-neighbors classification
 /// var builder = new AiModelBuilder&lt;double, Matrix&lt;double&gt;, Vector&lt;double&gt;&gt;()
-///     .ConfigureModel(new KNeighborsClassifier&lt;double&gt;(new KNeighborsOptions&lt;double&gt; { NNeighbors = 5 }));
+///     .ConfigureModel(new KNeighborsClassifier&lt;double&gt;(new KNeighborsOptions&lt;double&gt; { NNeighbors = 1 }));
 ///
 /// var result = builder.Build(features, labels);
 /// var prediction = result.Predict(newSample);
@@ -57,7 +57,6 @@ namespace AiDotNet.Classification.Neighbors;
 public partial class KNeighborsClassifier<T> : ProbabilisticClassifierBase<T>
 {
 
-    // A lazy learner: it stores training data, not parameters, as its own comment says.
     /// <summary>
     /// Gets the KNN specific options.
     /// </summary>
@@ -75,376 +74,117 @@ public partial class KNeighborsClassifier<T> : ProbabilisticClassifierBase<T>
     [Buffer]
     private Vector<T>? _yTrain;
 
-    /// <summary>
-    /// Initializes a new instance of the KNeighborsClassifier class.
-    /// </summary>
-    /// <param name="options">Configuration options for the KNN classifier.</param>
-    /// <param name="regularization">Optional regularization strategy.</param>
-    public KNeighborsClassifier(KNeighborsOptions<T>? options = null,
-        IRegularization<T, Matrix<T>, Vector<T>>? regularization = null)
-        : base(options ?? new KNeighborsOptions<T>(), regularization, new CrossEntropyWithLogitsLoss<T>())
+    // Built from the training data at the first prediction, so it is not saved.
+    [Scratch]
+    private Prepared? _prepared;
+
+    private sealed class Prepared
     {
+        internal Prepared(Matrix<T> source, NeighborIndex index, int[] classOfRow)
+        {
+            Source = source;
+            Index = index;
+            ClassOfRow = classOfRow;
+        }
+
+        internal Matrix<T> Source { get; }
+
+        internal NeighborIndex Index { get; }
+
+        internal int[] ClassOfRow { get; }
     }
 
     /// <summary>
-    /// Returns the model type identifier for this classifier.
+    /// Initializes a new instance of the KNeighborsClassifier class.
     /// </summary>
+    /// <param name="options">The options, or null for scikit-learn's defaults: the five nearest rows by Euclidean distance.</param>
+    public KNeighborsClassifier(KNeighborsOptions<T>? options = null)
+        : base(options ?? new KNeighborsOptions<T>(), null, new CrossEntropyWithLogitsLoss<T>())
+    {
+    }
+
+    /// <inheritdoc/>
+    protected override void RegisterState(ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+
+        // Options that are arrays are not saved with the other options.
+        state.DeclareExact("KNeighborsClassifier.FeatureWeights", () => Options.FeatureWeights, value => Options.FeatureWeights = value);
+        state.ResetWhenAbsent("KNeighborsClassifier.FeatureWeights", () => Options.FeatureWeights = null);
+    }
 
     /// <summary>
-    /// Trains the KNN classifier by storing the training data.
+    /// Stores the training data.
     /// </summary>
-    /// <remarks>
-    /// KNN is a lazy learner - it doesn't actually build a model during training.
-    /// It simply stores the training data for use during prediction.
-    /// </remarks>
+    /// <param name="x">The feature matrix.</param>
+    /// <param name="y">The class labels.</param>
+    /// <exception cref="ArgumentException">A value is not finite, or there are fewer rows than neighbors.</exception>
+    /// <exception cref="InvalidOperationException">An option is out of range.</exception>
     public override void Train(Matrix<T> x, Vector<T> y)
     {
-        if (x.Rows != y.Length)
-        {
-            throw new ArgumentException("Number of samples in X must match length of y.");
-        }
-
-        if (Options.NNeighbors <= 0)
-        {
-            throw new ArgumentException($"n_neighbors ({Options.NNeighbors}) must be greater than 0.");
-        }
-
-        if (Options.NNeighbors > x.Rows)
-        {
-            throw new ArgumentException($"n_neighbors ({Options.NNeighbors}) cannot be greater than number of training samples ({x.Rows}).");
-        }
-
+        ValidationHelper<T>.ValidateInputData(x, y);
+        if (Options.NNeighbors > x.Rows) throw new ArgumentException($"NNeighbors is {Options.NNeighbors}, but there are only {x.Rows} training rows.", nameof(x));
+        Options.Settings().Validate(nameof(Options.NNeighbors), x.Rows, x.Columns);
+        _ = Finite(x, nameof(x));
+        _ = Finite(y.AsTensor().Reshape(y.Length, 1).ToMatrix(), nameof(y));
         NumFeatures = x.Columns;
         ClassLabels = ExtractClassLabels(y);
         NumClasses = ClassLabels.Length;
         TaskType = InferTaskType(y);
-
-        // Store training data
         _xTrain = x.Clone();
         _yTrain = y.Clone();
+        _prepared = null;
     }
 
-    /// <inheritdoc/>
+    private static double[] Finite(Matrix<T> matrix, string name) => SVM.SvmTrainingRows.Finite(matrix, name);
+
+    private Prepared Prepare(Matrix<T> xTrain, NeighborSettings settings)
+    {
+        if (_prepared is { } ready && ReferenceEquals(ready.Source, xTrain) && ready.Index.Fits(settings)) return ready;
+        double[] labels = DoubleArrays.From(ClassLabels ?? new Vector<T>(0)), targets = DoubleArrays.From(_yTrain ?? new Vector<T>(0));
+        var place = new Dictionary<double, int>();
+        for (int c = 0; c < labels.Length; c++) place[labels[c]] = c;
+        var prepared = new Prepared(
+            xTrain,
+            new NeighborIndex(DoubleArrays.From(xTrain), xTrain.Rows, xTrain.Columns, settings),
+            Array.ConvertAll(targets, label => place[label]));
+        _prepared = prepared;
+        return prepared;
+    }
+
+    /// <summary>
+    /// Predicts the probability of every class: the share of the neighbors' weights that belongs to it.
+    /// </summary>
+    /// <param name="input">The rows to classify.</param>
+    /// <returns>One row per input row and one column per class, in the order of <c>ClassLabels</c>.</returns>
     public override Matrix<T> PredictProbabilities(Matrix<T> input)
     {
-        if (_xTrain == null || _yTrain == null)
+        if (_xTrain is not { } xTrain || _yTrain is null) throw new InvalidOperationException("Model must be trained before prediction.");
+        if (input.Columns != NumFeatures)
         {
-            throw new InvalidOperationException("Model must be trained before prediction.");
+            throw new ArgumentException($"The input has {input.Columns} columns but the model was trained on {NumFeatures}.", nameof(input));
         }
 
-        if (input.Rows == 0 || NumClasses == 0)
+        double[] queries = Finite(input, nameof(input));
+        var settings = Options.Settings();
+        settings.Validate(nameof(Options.NNeighbors), xTrain.Rows, xTrain.Columns);
+        var prepared = Prepare(xTrain, settings);
+        var (indices, weights) = prepared.Index.Find(queries, input.Rows, settings);
+        int neighbors = settings.Count, classes = NumClasses;
+        var shares = new double[input.Rows * classes];
+        for (int i = 0; i < input.Rows; i++)
         {
-            return new Matrix<T>(input.Rows, NumClasses);
-        }
-
-        if (NeighborSearch.Supports<T>(Options.Metric))
-        {
-            return PredictProbabilitiesDirect(input, _xTrain);
-        }
-
-        // Process query rows in blocks so the [rows, train, features] distance tensor stays bounded
-        int perRow = Math.Max(1, _xTrain.Rows * Math.Max(1, _xTrain.Columns));
-        int batch = Math.Max(1, (1 << 22) / perRow);
-        var queries = Tensor<T>.FromMatrix(input);
-        var blocks = new List<Tensor<T>>();
-        for (int start = 0; start < input.Rows; start += batch)
-        {
-            int rows = Math.Min(batch, input.Rows - start);
-            blocks.Add(PredictBlockProbabilities(queries.Slice(0, start, start + rows)));
-        }
-
-        var probabilities = blocks.Count == 1 ? blocks[0] : Engine.TensorConcatenate(blocks.ToArray(), 0);
-        return probabilities.ToMatrix();
-    }
-
-    /// <summary>
-    /// Class probabilities for <c>double</c> and <c>float</c> features under every metric but cosine: an exact k-d or
-    /// ball tree search when <see cref="KNeighborsOptions{T}.Algorithm"/> asks for one (Auto: at most 15 features and
-    /// k below half the training set, scikit-learn's rule), otherwise an exact brute-force search that keeps only a
-    /// block's <c>[queries, train]</c> distances; then the same weighted vote as the general path. Every route picks
-    /// the same neighbors in the same order.
-    /// </summary>
-    /// <remarks>
-    /// The general path subtracted every training row from every query in one <c>[queries, train, features]</c>
-    /// tensor and then ran k full passes over the distances to pick the neighbors: 100x to 370x scikit-learn's
-    /// predict time (#2952). Here each distance is accumulated without being stored per feature, and the neighbors
-    /// are chosen with a size-k heap; the chosen neighbors, their order and therefore the votes are the ones the
-    /// general path picks.
-    /// </remarks>
-    private Matrix<T> PredictProbabilitiesDirect(Matrix<T> input, Matrix<T> xTrain)
-    {
-        int n = xTrain.Rows;
-        int features = xTrain.Columns;
-        if (input.Columns != features)
-        {
-            throw new ArgumentException(
-                $"The input has {input.Columns} features but the model was trained on {features}.", nameof(input));
-        }
-
-        int k = Math.Min(Options.NNeighbors, n);
-        double[] train = NeighborSearch.RowMajor(xTrain);
-        double[] queries = NeighborSearch.RowMajor(input);
-        bool single = typeof(T) == typeof(float);
-
-        if (NeighborSearch.UseTree(Options.Algorithm, Options.Metric, n, features, k)
-            && SearchTree(xTrain, train) is { Usable: true } tree)
-        {
-            var treeIndices = new int[input.Rows * k];
-            var treeDistances = new double[input.Rows * k];
-            tree.Nearest(queries, 0, input.Rows, k, single, treeIndices, treeDistances);
-            return Vote(
-                input.Rows, k, new Tensor<int>(treeIndices, new[] { input.Rows, k }),
-                new Tensor<double>(treeDistances, new[] { input.Rows, k }).Cast<T>()).ToMatrix();
-        }
-
-        // Blocks of queries whose [rows, train] distances stay within 2^21 doubles (16 MB).
-        int batch = Math.Max(1, Math.Min(input.Rows, (1 << 21) / Math.Max(1, n)));
-        var buffer = new double[batch * n];
-        var blocks = new List<Tensor<T>>();
-        for (int start = 0; start < input.Rows; start += batch)
-        {
-            int rows = Math.Min(batch, input.Rows - start);
-            var indices = new int[rows * k];
-            var distances = new double[rows * k];
-            NeighborSearch.Nearest(
-                queries, start, rows, train, n, features, k, Options.Metric, Options.P, single, buffer, indices, distances);
-            blocks.Add(Vote(
-                rows, k, new Tensor<int>(indices, new[] { rows, k }),
-                new Tensor<double>(distances, new[] { rows, k }).Cast<T>()));
-        }
-
-        var probabilities = blocks.Count == 1 ? blocks[0] : Engine.TensorConcatenate(blocks.ToArray(), 0);
-        return probabilities.ToMatrix();
-    }
-
-    /// <summary>
-    /// The k-d or ball tree over the training rows (<see cref="KNeighborsOptions{T}.Algorithm"/>,
-    /// <see cref="KNeighborsOptions{T}.LeafSize"/>), built on first use and kept while the training data, the metric
-    /// and the tree settings are unchanged.
-    /// </summary>
-    [Scratch]
-    private TreeCache? _tree;
-
-    /// <summary>A tree and what it was built from.</summary>
-    private sealed class TreeCache
-    {
-        internal TreeCache(Matrix<T> train, KNNAlgorithm algorithm, int leafSize, DistanceMetric metric, double p, NeighborSearch.Tree tree)
-        {
-            Train = train;
-            Algorithm = algorithm;
-            LeafSize = leafSize;
-            Metric = metric;
-            P = p;
-            Tree = tree;
-        }
-
-        internal Matrix<T> Train { get; }
-
-        internal KNNAlgorithm Algorithm { get; }
-
-        internal int LeafSize { get; }
-
-        internal DistanceMetric Metric { get; }
-
-        internal double P { get; }
-
-        internal NeighborSearch.Tree Tree { get; }
-    }
-
-    private NeighborSearch.Tree SearchTree(Matrix<T> xTrain, double[] train)
-    {
-        if (Options.LeafSize < 1)
-        {
-            throw new ArgumentOutOfRangeException(
-                nameof(KNeighborsOptions<T>.LeafSize), Options.LeafSize, "LeafSize must be at least 1.");
-        }
-
-        var cache = _tree;
-        if (cache is not null && ReferenceEquals(cache.Train, xTrain) && cache.Algorithm == Options.Algorithm
-            && cache.LeafSize == Options.LeafSize && cache.Metric == Options.Metric && cache.P.Equals(Options.P))
-        {
-            return cache.Tree;
-        }
-
-        // Auto picks the k-d tree, as scikit-learn does for these metrics.
-        var tree = new NeighborSearch.Tree(
-            train, xTrain.Rows, xTrain.Columns, Options.LeafSize, Options.Algorithm == KNNAlgorithm.BallTree,
-            Options.Metric, Options.P);
-        _tree = new TreeCache(xTrain, Options.Algorithm, Options.LeafSize, Options.Metric, Options.P, tree);
-        return tree;
-    }
-
-    /// <summary>
-    /// Predicts class probabilities for a block of query rows.
-    /// </summary>
-    private Tensor<T> PredictBlockProbabilities(Tensor<T> queries)
-    {
-        var xTrain = _xTrain ?? throw new InvalidOperationException("_xTrain has not been initialized.");
-        var engine = Engine;
-
-        int rows = queries.Shape[0];
-        int n = xTrain.Rows;
-
-        // Distances to all training samples, then the k nearest
-        var distances = ComputeDistances(queries, Tensor<T>.FromMatrix(xTrain));
-        int k = Math.Min(Options.NNeighbors, n);
-        var nearestIndices = SelectNearest(distances, k);
-        var nearestDistances = engine.TensorTakeAlongDim(distances, nearestIndices, 1);
-        return Vote(rows, k, nearestIndices, nearestDistances);
-    }
-
-    /// <summary>
-    /// The class probabilities of <paramref name="rows"/> queries from their k nearest training samples
-    /// (<c>[rows, k]</c> indices and distances): each neighbor votes for its class with its weight.
-    /// </summary>
-    private Tensor<T> Vote(int rows, int k, Tensor<int> nearestIndices, Tensor<T> nearestDistances)
-    {
-        var yTrain = _yTrain ?? throw new InvalidOperationException("_yTrain has not been initialized.");
-        var engine = Engine;
-        var nearest = nearestIndices.Reshape(rows * k);
-
-        // Compute weighted votes: sum of weights of the neighbors of each class
-        var neighborClasses = engine.TensorGather(GetClassIndexTensor(yTrain), nearest, 0);
-        var oneHot = engine.TensorOneHot<T>(neighborClasses, NumClasses).Reshape(rows, k, NumClasses);
-        var weights = GetWeights(nearestDistances).Reshape(rows, k, 1);
-        var classVotes = engine.ReduceSum(engine.TensorMultiply(oneHot, weights), new[] { 1 }, false);
-
-        // Normalize to probabilities (uniform when the total weight is not positive)
-        var totalWeight = engine.ReduceSum(classVotes, new[] { 1 }, true);
-        var hasWeight = engine.TensorGreaterThan(totalWeight, NumOps.Zero);
-        var uniform = new Tensor<T>(new[] { rows, NumClasses });
-        engine.TensorFill(uniform, NumOps.FromDouble(1.0 / NumClasses));
-        var normalized = engine.TensorDivide(classVotes, totalWeight);
-        var condition = engine.TensorAdd(new Tensor<T>(new[] { rows, NumClasses }), hasWeight);
-        return engine.TensorWhere(condition, normalized, uniform);
-    }
-
-    /// <summary>
-    /// The [rows, k] indices of the k nearest training samples per row, in the order of a partial selection
-    /// sort: at step i the first strictly smallest remaining distance (in the current arrangement) is swapped
-    /// into position i. Ties are therefore resolved exactly as the per-sample selection loop resolved them.
-    /// </summary>
-    private Tensor<int> SelectNearest(Tensor<T> distances, int k)
-    {
-        var engine = Engine;
-        int rows = distances.Shape[0];
-        int n = distances.Shape[1];
-        var arrangement = new int[rows * n];
-        for (int r = 0; r < rows; r++)
-        {
-            for (int j = 0; j < n; j++)
+            double total = 0.0;
+            for (int k = i * neighbors; k < (i + 1) * neighbors; k++)
             {
-                arrangement[r * n + j] = j;
+                shares[i * classes + prepared.ClassOfRow[indices[k]]] += weights[k];
+                total += weights[k];
             }
+
+            for (int c = i * classes; c < (i + 1) * classes; c++) shares[c] /= total;
         }
 
-        for (int i = 0; i < k; i++)
-        {
-            // Distances in the current arrangement from position i on; argmin returns the first minimum
-            var order = new Tensor<int>(arrangement, new[] { rows, n }).Slice(1, i, n);
-            var remaining = engine.TensorTakeAlongDim(distances, order, 1);
-            var minPositions = engine.TensorArgMin(remaining, 1).ToArray();
-            for (int r = 0; r < rows; r++)
-            {
-                int minIdx = i + minPositions[r];
-                if (minIdx != i)
-                {
-                    (arrangement[r * n + i], arrangement[r * n + minIdx]) = (arrangement[r * n + minIdx], arrangement[r * n + i]);
-                }
-            }
-        }
-
-        return new Tensor<int>(arrangement, new[] { rows, n }).Slice(1, 0, k);
-    }
-
-    /// <summary>
-    /// Computes the [queries, train] distances between every query and training sample for the configured metric.
-    /// </summary>
-    private Tensor<T> ComputeDistances(Tensor<T> queries, Tensor<T> train)
-    {
-        var engine = Engine;
-        int rows = queries.Shape[0];
-        int n = train.Shape[0];
-        int d = train.Shape[1];
-
-        if (Options.Metric == DistanceMetric.Cosine)
-        {
-            return ComputeCosineDistances(queries, train);
-        }
-
-        var diff = engine.TensorSubtract(queries.Reshape(rows, 1, d), train.Reshape(1, n, d));
-        int[] featureAxis = { 2 };
-
-        // Minkowski and Euclidean norms are scaled by the largest |difference| so that the powers
-        // cannot overflow (a Half square overflows once a difference exceeds 255)
-        return Options.Metric switch
-        {
-            DistanceMetric.Manhattan => engine.ReduceSum(engine.TensorAbs(diff), featureAxis, false),
-            DistanceMetric.Minkowski => ScaledNorms(diff, 2, Options.P),
-            DistanceMetric.Chebyshev => engine.TensorClampMin(engine.ReduceMax(engine.TensorAbs(diff), featureAxis, false), NumOps.Zero),
-            _ => ScaledNorms(diff, 2, 2.0)
-        };
-    }
-
-    /// <summary>
-    /// 1 - cosine similarity; the similarity is clamped to [-1, 1] and is 0 when either norm is ~0.
-    /// </summary>
-    private Tensor<T> ComputeCosineDistances(Tensor<T> queries, Tensor<T> train)
-    {
-        var engine = Engine;
-        int rows = queries.Shape[0];
-        int n = train.Shape[0];
-
-        // Similarity as the dot product of unit rows: a.b and |a|^2 |b|^2 overflow in Half. The norm
-        // product may still overflow to infinity, which only matters for the near-zero test below.
-        var queryNorms = ScaledNorms(queries, 1, 2.0).Reshape(rows, 1);
-        var trainNorms = ScaledNorms(train, 1, 2.0).Reshape(1, n);
-        var unitQueries = engine.TensorDivide(queries, engine.TensorBroadcastTo(NonZero(queryNorms), queries.Shape.ToArray()));
-        var unitTrain = engine.TensorDivide(train, engine.TensorBroadcastTo(NonZero(trainNorms.Reshape(n, 1)), train.Shape.ToArray()));
-        var dot = engine.TensorMatMul(unitQueries, engine.TensorTranspose(unitTrain));
-        var denominator = engine.TensorMultiply(
-            engine.TensorBroadcastTo(queryNorms, new[] { rows, n }), engine.TensorBroadcastTo(trainNorms, new[] { rows, n }));
-        var similarity = engine.TensorClamp(dot, NumOps.FromDouble(-1.0), NumOps.One);
-        var valid = engine.TensorGreaterThan(denominator, Tolerance(1e-10));
-        var zeros = new Tensor<T>(new[] { rows, n });
-        return engine.ScalarMinusTensor(NumOps.One, engine.TensorWhere(valid, similarity, zeros));
-    }
-
-    /// <summary>
-    /// Gets the weight of every neighbor based on the weighting scheme.
-    /// </summary>
-    private Tensor<T> GetWeights(Tensor<T> distances)
-    {
-        var engine = Engine;
-        var ones = new Tensor<T>(distances.Shape.ToArray());
-        engine.TensorFill(ones, NumOps.One);
-        if (Options.Weights != WeightingScheme.Distance)
-        {
-            return ones;
-        }
-
-        // As scikit-learn's weights='distance': in a row with neighbors at (near) zero distance those
-        // neighbors get weight 1 and the others 0. Other rows get 1 / distance, multiplied by the row's
-        // smallest distance (the probabilities are ratios, so this cancels): the weights stay in (0, 1]
-        // instead of overflowing Half (a fixed 1e10 weight was infinity there).
-        var shape = distances.Shape.ToArray();
-        var close = engine.TensorLessThan(distances, Tolerance(1e-10));
-        var rowHasClose = engine.TensorGreaterThan(engine.ReduceMax(close, new[] { 1 }, true), NumOps.Zero);
-        var nearest = engine.TensorBroadcastTo(engine.TensorAmin(distances, new[] { 1 }, keepDims: true), shape);
-        // Divide by 1 where the distance is (near) zero: those entries are replaced below, and a zero divisor
-        // throws DivideByZeroException for decimal (the scalar loop never divided by a near-zero distance)
-        var inverse = engine.TensorDivide(nearest, engine.TensorWhere(close, ones, distances));
-        return engine.TensorWhere(engine.TensorBroadcastTo(rowHasClose, shape), close, inverse);
-    }
-
-    /// <summary>
-    /// <paramref name="values"/> with every entry that is not positive replaced by 1.
-    /// </summary>
-    private Tensor<T> NonZero(Tensor<T> values)
-    {
-        var ones = new Tensor<T>(values.Shape.ToArray());
-        Engine.TensorFill(ones, NumOps.One);
-        return Engine.TensorWhere(Engine.TensorGreaterThan(values, NumOps.Zero), values, ones);
+        return DoubleArrays.ToMatrix<T>(shares, input.Rows, classes);
     }
 
     /// <inheritdoc/>

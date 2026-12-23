@@ -1,9 +1,5 @@
-using System.Text;
 using AiDotNet.Attributes;
-using AiDotNet.Enums;
 using AiDotNet.Models.Options;
-using Newtonsoft.Json;
-using Newtonsoft.Json.Linq;
 
 namespace AiDotNet.Classification.NaiveBayes;
 
@@ -71,129 +67,54 @@ namespace AiDotNet.Classification.NaiveBayes;
 public partial class MultinomialNaiveBayes<T> : NaiveBayesBase<T>
 {
     /// <summary>
-    /// Log of feature probabilities for each class.
-    /// Shape: [NumClasses, NumFeatures]
-    /// Contains log P(feature | class) with Laplace smoothing.
+    /// The log probability of each feature (column) given each class (row).
     /// </summary>
     [Buffer]
     private Matrix<T>? _logFeatureProbs;
+
+    // Files of older versions can hold a shift that made negative features positive. It is zero in new models.
     [AiDotNet.Attributes.FittedParameter]
     private Vector<T>? _featureMinShift;
 
     /// <summary>
     /// Initializes a new instance of the MultinomialNaiveBayes class.
     /// </summary>
-    /// <param name="options">Configuration options for the Naive Bayes classifier.</param>
-    /// <param name="regularization">Optional regularization strategy.</param>
-    public MultinomialNaiveBayes(NaiveBayesOptions<T>? options = null,
-        IRegularization<T, Matrix<T>, Vector<T>>? regularization = null)
-        : base(options, regularization)
+    /// <param name="options">The options, or null for scikit-learn's defaults.</param>
+    public MultinomialNaiveBayes(NaiveBayesOptions<T>? options = null)
+        : base(options)
     {
     }
 
-    /// <summary>
-    /// Returns the model type identifier for this classifier.
-    /// </summary>
-    /// <returns>ModelType.MultinomialNaiveBayes</returns>
+    private protected override bool LearnsFromRowWeights => true;
 
     /// <summary>
-    /// Computes the log feature probabilities for each class using Laplace smoothing.
+    /// Computes how likely each feature is in every class: (sum of its values + alpha) / (sum over all features).
     /// </summary>
-    /// <param name="x">The input features matrix (should contain non-negative counts).</param>
-    /// <param name="y">The target class labels vector.</param>
-    /// <remarks>
-    /// <para>
-    /// For multinomial Naive Bayes, the probability of feature f given class c is:
-    /// P(f|c) = (count(f,c) + alpha) / (sum of all feature counts for c + alpha * n_features)
-    ///
-    /// where alpha is the smoothing parameter (Laplace smoothing when alpha=1).
-    /// </para>
-    /// </remarks>
+    /// <param name="x">The training features matrix, with values of zero or more.</param>
+    /// <param name="y">The training labels vector.</param>
+    /// <exception cref="ArgumentException">A value is negative.</exception>
     protected override void ComputeClassParameters(Matrix<T> x, Vector<T> y)
     {
-        // Multinomial Naive Bayes requires non-negative feature values (counts/frequencies).
-        // Negative values cause Log(negative) = NaN, silently corrupting the model.
-        // Shift features to non-negative if any negatives are present.
-        // Per scikit-learn: MultinomialNB handles this by shifting each feature by its minimum.
-        var engine = Engine;
-        if (x.Rows == 0)
+        RefuseUnused(nameof(Options.MinCategories), Options.MinCategories is not null);
+        double[] sums = FeatureSums(NonNegative(RowValues, nameof(x)));
+        for (int c = 0; c < NumClasses; c++)
         {
-            throw new ArgumentException("Training data must contain at least one sample.", nameof(x));
+            double total = 0.0;
+            for (int j = 0; j < NumFeatures; j++) total += sums[c * NumFeatures + j] += Options.AlphaOf(j);
+            for (int j = 0; j < NumFeatures; j++) sums[c * NumFeatures + j] = LogRatio(sums[c * NumFeatures + j], total);
         }
 
-        // shift_f = max(0, -min_i x[i, f]); adding a zero shift leaves the features unchanged
-        var features = Tensor<T>.FromMatrix(x);
-        var shift = engine.TensorClampMin(engine.ReduceMax(engine.TensorNegate(features), new[] { 0 }, false), NumOps.Zero);
-        _featureMinShift = shift.ToVector();
-        features = engine.TensorAdd(features, shift.Reshape(1, x.Columns));
-
-        T alpha = NumOps.FromDouble(Options.Alpha);
-        T alphaTimesNumFeatures = NumOps.FromDouble(Options.Alpha * NumFeatures);
-
-        // Sum of all feature values per class via the one-hot membership matrix
-        var featureSums = new Tensor<T>(new[] { NumClasses, NumFeatures });
-        if (y.Length > 0 && NumClasses > 0)
-        {
-            featureSums = engine.TensorMatMul(engine.TensorTranspose(ClassMembership(y)), features);
-        }
-
-        var totalSums = engine.ReduceSum(featureSums, new[] { 1 }, true);
-
-        // Compute log probabilities with Laplace smoothing
-        // P(f|c) = (count(f,c) + alpha) / (total_count(c) + alpha * n_features)
-        var probs = engine.TensorDivide(engine.TensorAddScalar(featureSums, alpha),
-            engine.TensorAddScalar(totalSums, alphaTimesNumFeatures));
-        _logFeatureProbs = engine.TensorLog(probs).ToMatrix();
-    }
-
-    /// <summary>
-    /// Computes the log-likelihood of a sample given a class using multinomial distribution.
-    /// </summary>
-    /// <param name="sample">The feature vector for a single sample (should be non-negative counts).</param>
-    /// <param name="classIndex">The class index.</param>
-    /// <returns>The log-likelihood log P(sample|class).</returns>
-    /// <remarks>
-    /// <para>
-    /// For multinomial Naive Bayes, the log-likelihood is:
-    /// log P(x|c) = sum over all features of: x_f * log P(f|c)
-    ///
-    /// where x_f is the count for feature f in the sample.
-    /// </para>
-    /// </remarks>
-    protected override T ComputeLogLikelihood(Vector<T> sample, int classIndex)
-    {
-        return SingleSampleLogLikelihood(sample, classIndex);
+        _logFeatureProbs = DoubleArrays.ToMatrix<T>(sums, NumClasses, NumFeatures);
+        _featureMinShift = new Vector<T>(NumFeatures);
     }
 
     /// <inheritdoc/>
-    private protected override Tensor<T> ComputeLogLikelihoods(Matrix<T> input)
+    protected override T ComputeLogLikelihood(Vector<T> sample, int classIndex) => SingleSampleLogLikelihood(sample, classIndex);
+
+    private protected override double[] ComputeLogLikelihoods(double[] values, int rows)
     {
-        if (_logFeatureProbs == null)
-        {
-            throw new InvalidOperationException("Model must be trained before computing log-likelihood.");
-        }
-
-        if (input.Rows == 0 || NumClasses == 0)
-        {
-            return new Tensor<T>(new[] { input.Rows, NumClasses });
-        }
-
-        // Apply the same shift used during training (clamped at zero), then sum x_f * log P(f|c)
-        var engine = Engine;
-        var features = Tensor<T>.FromMatrix(input);
-        if (input.Columns != NumFeatures)
-        {
-            features = features.Slice(1, 0, NumFeatures);
-        }
-
-        if (_featureMinShift is not null)
-        {
-            var shift = FitToLength(_featureMinShift, NumFeatures).AsTensor().Reshape(1, NumFeatures);
-            features = engine.TensorAdd(features, shift);
-        }
-
-        features = engine.TensorClampMin(features, NumOps.Zero);
-        return engine.TensorMatMul(features, engine.TensorTranspose(Tensor<T>.FromMatrix(_logFeatureProbs)));
+        if (_logFeatureProbs is null) throw new InvalidOperationException("Model must be trained before prediction.");
+        return Products(Shifted(values, _featureMinShift), rows, DoubleArrays.From(_logFeatureProbs));
     }
 
     /// <inheritdoc/>

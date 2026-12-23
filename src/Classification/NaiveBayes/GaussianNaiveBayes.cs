@@ -1,5 +1,4 @@
 using AiDotNet.Attributes;
-using AiDotNet.Enums;
 using AiDotNet.Models.Options;
 
 namespace AiDotNet.Classification.NaiveBayes;
@@ -70,157 +69,144 @@ namespace AiDotNet.Classification.NaiveBayes;
 public partial class GaussianNaiveBayes<T> : NaiveBayesBase<T>
 {
     /// <summary>
-    /// Mean values for each feature in each class.
-    /// Shape: [NumClasses, NumFeatures]
+    /// The mean per class (row) and feature (column).
     /// </summary>
     [Buffer]
     private Matrix<T>? _means;
 
     /// <summary>
-    /// Variance values for each feature in each class.
-    /// Shape: [NumClasses, NumFeatures]
+    /// The variance per class (row) and feature (column), smoothing included.
     /// </summary>
     [Buffer]
     private Matrix<T>? _variances;
 
     /// <summary>
-    /// Precomputed log(2 * pi) for efficiency in log-likelihood calculation.
-    /// </summary>
-    private readonly T _log2Pi;
-
-    /// <summary>
     /// Initializes a new instance of the GaussianNaiveBayes class.
     /// </summary>
-    /// <param name="options">Configuration options for the Naive Bayes classifier.</param>
-    /// <param name="regularization">Optional regularization strategy.</param>
-    public GaussianNaiveBayes(NaiveBayesOptions<T>? options = null,
-        IRegularization<T, Matrix<T>, Vector<T>>? regularization = null)
-        : base(options, regularization)
+    /// <param name="options">The options, or null for scikit-learn's defaults. Alpha has no effect here.</param>
+    public GaussianNaiveBayes(NaiveBayesOptions<T>? options = null)
+        : base(options)
     {
-        _log2Pi = NumOps.FromDouble(Math.Log(2.0 * Math.PI));
     }
 
-    /// <summary>
-    /// Returns the model type identifier for this classifier.
-    /// </summary>
-    /// <returns>ModelType.GaussianNaiveBayes</returns>
+    private protected override bool LearnsFromRowWeights => true;
 
     /// <summary>
-    /// Computes the mean and variance of each feature for each class.
+    /// Computes the mean and variance of every feature in every class.
     /// </summary>
-    /// <param name="x">The input features matrix.</param>
-    /// <param name="y">The target class labels vector.</param>
+    /// <param name="x">The training features matrix.</param>
+    /// <param name="y">The training labels vector.</param>
     protected override void ComputeClassParameters(Matrix<T> x, Vector<T> y)
     {
-        var engine = Engine;
-        T minVar = NumOps.FromDouble(Options.MinVariance);
-        if (NumClasses == 0 || NumFeatures == 0 || y.Length == 0)
+        RefuseUnused(nameof(Options.FeatureAlphas), Options.FeatureAlphas is not null);
+        RefuseUnused(nameof(Options.MinCategories), Options.MinCategories is not null);
+        if (Options.ClassPriors is { } priors && Math.Abs(priors.Sum() - 1.0) > 1e-8)
         {
-            // Zero mean and minimum variance for classes with no samples
-            _means = new Matrix<T>(NumClasses, NumFeatures);
-            var empty = new Tensor<T>(new[] { NumClasses, NumFeatures });
-            engine.TensorFill(empty, minVar);
-            _variances = empty.ToMatrix();
-            return;
+            throw new InvalidOperationException($"ClassPriors must sum to 1, but sum to {priors.Sum()}.");
         }
 
-        // Per-class sample counts (in int: a sum of one-hot rows in T stops at 2048 for Half) and feature sums
-        // via the one-hot membership matrix
-        // Each membership entry is divided by its class count (in double) before the sums, which then
-        // cannot overflow Half
-        var features = Tensor<T>.FromMatrix(x);
-        var weightsT = engine.TensorTranspose(ClassMeanWeights(y));
+        double[] values = RowValues;
+        double largest = LargestVariance(values, x.Rows), smoothing = Options.VarianceSmoothing * largest;
+        // Every feature is constant, so any width will do: the classes differ only in their priors.
+        if (largest == 0.0) smoothing = Options.VarianceSmoothing;
+        var means = new double[NumClasses * NumFeatures];
+        var variances = new double[means.Length];
+        for (int i = 0; i < x.Rows; i++)
+        {
+            double weight = RowWeights[i];
+            if (weight == 0.0) continue;
+            int at = RowClasses[i] * NumFeatures;
+            weight /= ClassWeights[RowClasses[i]];
+            for (int j = 0; j < NumFeatures; j++) means[at + j] += weight * values[i * NumFeatures + j];
+        }
 
-        // Mean of each feature (zero for classes with no samples)
-        var means = engine.TensorMatMul(weightsT, features);
+        for (int i = 0; i < x.Rows; i++)
+        {
+            double weight = RowWeights[i];
+            if (weight == 0.0) continue;
+            int at = RowClasses[i] * NumFeatures;
+            weight /= ClassWeights[RowClasses[i]];
+            for (int j = 0; j < NumFeatures; j++)
+            {
+                double deviation = values[i * NumFeatures + j] - means[at + j];
+                variances[at + j] += weight * deviation * deviation;
+            }
+        }
 
-        // Variance of each feature around its class mean (using n, not n-1, for sklearn compatibility).
-        // The deviations are divided by their largest magnitude per feature before squaring (a Half
-        // square overflows past 255) and the scale is multiplied back twice afterwards.
-        var sampleMeans = engine.TensorGather(means, GetClassIndexTensor(y), 0);
-        var centered = engine.TensorSubtract(features, sampleMeans);
-        var scale = engine.ReduceMax(engine.TensorAbs(centered), new[] { 0 }, true);
-        var ones = new Tensor<T>(scale.Shape.ToArray());
-        engine.TensorFill(ones, NumOps.One);
-        var safeScale = engine.TensorWhere(engine.TensorGreaterThan(scale, NumOps.Zero), scale, ones);
-        var unit = engine.TensorDivide(centered, engine.TensorBroadcastTo(safeScale, centered.Shape.ToArray()));
-        var wideScale = engine.TensorBroadcastTo(safeScale, new[] { NumClasses, safeScale.Shape[1] });
-        var variances = engine.TensorMultiply(engine.TensorMultiply(
-            engine.TensorMatMul(weightsT, engine.TensorMultiply(unit, unit)), wideScale), wideScale);
+        _means = DoubleArrays.ToMatrix<T>(means, NumClasses, NumFeatures);
+        double[] logPriors = DoubleArrays.From(LogPriors ?? new Vector<T>(NumClasses));
+        for (int k = 0; k < variances.Length; k++)
+        {
+            int c = k / NumFeatures;
+            if (ClassWeights[c] == 0.0)
+            {
+                if (!double.IsNegativeInfinity(logPriors[c]))
+                    throw new ArgumentException("Every row of a class weighs 0, so its mean and variance are unknown.", nameof(y));
+                variances[k] = 1.0;
+                continue;
+            }
 
-        // Apply minimum variance to prevent division by zero (classes with no samples get exactly the minimum)
-        _means = means.ToMatrix();
-        _variances = engine.TensorClampMin(variances, minVar).ToMatrix();
+            variances[k] += smoothing;
+            if (variances[k] > 0.0) continue;
+            throw new InvalidOperationException(
+                $"Feature {k % NumFeatures} is constant within a class, which needs a VarianceSmoothing above 0.");
+        }
+
+        // A narrow type can round a tiny variance to zero; keep the smallest it can hold.
+        _variances = DoubleArrays.ToMatrix<T>(variances, NumClasses, NumFeatures);
+        for (double[] kept = DoubleArrays.From(_variances); kept.Any(v => v <= 0.0); kept = DoubleArrays.From(_variances))
+        {
+            for (int k = 0; k < kept.Length; k++) variances[k] *= kept[k] <= 0.0 ? 2.0 : 1.0;
+            _variances = DoubleArrays.ToMatrix<T>(variances, NumClasses, NumFeatures);
+        }
     }
 
-    /// <summary>
-    /// Computes the log-likelihood of a sample given a class using Gaussian distribution.
-    /// </summary>
-    /// <param name="sample">The feature vector for a single sample.</param>
-    /// <param name="classIndex">The class index.</param>
-    /// <returns>The log-likelihood log P(sample|class).</returns>
-    /// <remarks>
-    /// <para>
-    /// The Gaussian log-likelihood for a feature x given class c is:
-    /// log P(x|c) = -0.5 * [log(2*pi) + log(variance) + (x - mean)^2 / variance]
-    /// </para>
-    /// <para>
-    /// The total log-likelihood is the sum over all features (assuming independence).
-    /// </para>
-    /// </remarks>
-    protected override T ComputeLogLikelihood(Vector<T> sample, int classIndex)
+    // The largest variance of a feature over all rows, unweighted as in scikit-learn.
+    private double LargestVariance(double[] values, int rows)
     {
-        return SingleSampleLogLikelihood(sample, classIndex);
+        var means = new double[NumFeatures];
+        var sums = new double[NumFeatures];
+        for (int i = 0; i < rows; i++)
+        {
+            // The running mean and squared deviations of Welford, exact for a constant feature.
+            for (int j = 0; j < NumFeatures; j++)
+            {
+                double value = values[i * NumFeatures + j], deviation = value - means[j];
+                means[j] += deviation / (i + 1);
+                sums[j] += deviation * (value - means[j]);
+            }
+        }
+
+        return sums.Max() / rows;
     }
 
     /// <inheritdoc/>
-    private protected override Tensor<T> ComputeLogLikelihoods(Matrix<T> input)
+    protected override T ComputeLogLikelihood(Vector<T> sample, int classIndex) => SingleSampleLogLikelihood(sample, classIndex);
+
+    private protected override double[] ComputeLogLikelihoods(double[] values, int rows)
     {
-        if (_means == null || _variances == null)
+        if (_means is null || _variances is null) throw new InvalidOperationException("Model must be trained before prediction.");
+        double[] means = DoubleArrays.From(_means), variances = DoubleArrays.From(_variances);
+        var constants = new double[NumClasses];
+        for (int k = 0; k < variances.Length; k++) constants[k / NumFeatures] -= 0.5 * Math.Log(2.0 * Math.PI * variances[k]);
+        return PerRowAndClass(rows, (row, c) =>
         {
-            throw new InvalidOperationException("Model must be trained before computing log-likelihood.");
-        }
+            double sum = 0.0;
+            for (int j = 0, a = row * NumFeatures, b = c * NumFeatures; j < NumFeatures; j++, a++, b++)
+            {
+                double deviation = values[a] - means[b];
+                sum += deviation * deviation / variances[b];
+            }
 
-        var engine = Engine;
-        int n = input.Rows;
-        if (n == 0 || NumClasses == 0)
-        {
-            return new Tensor<T>(new[] { n, NumClasses });
-        }
-
-        // log P(x|c) per feature: -0.5 * (log(2*pi) + log(variance) + (x-mean)^2/variance), summed over features
-        var means = Tensor<T>.FromMatrix(_means).Reshape(1, NumClasses, NumFeatures);
-        var variances = Tensor<T>.FromMatrix(_variances).Reshape(1, NumClasses, NumFeatures);
-        var logNormalizer = engine.TensorAddScalar(engine.TensorLog(variances), _log2Pi);
-        var standardDeviations = engine.TensorSqrt(variances);
-        var features = Tensor<T>.FromMatrix(input);
-        if (input.Columns != NumFeatures)
-        {
-            features = features.Slice(1, 0, NumFeatures);
-        }
-
-        T negHalf = NumOps.Negate(NumOps.FromDouble(0.5));
-        int batch = Math.Max(1, (1 << 22) / Math.Max(1, NumClasses * NumFeatures));
-        var blocks = new List<Tensor<T>>();
-        for (int start = 0; start < n; start += batch)
-        {
-            int rows = Math.Min(batch, n - start);
-            var block = features.Slice(0, start, start + rows).Reshape(rows, 1, NumFeatures);
-            var diff = engine.TensorSubtract(block, means);
-            // ((x - mean) / sd)^2: dividing before squaring keeps (x - mean)^2 from overflowing Half
-            var z = engine.TensorDivide(diff, standardDeviations);
-            var terms = engine.TensorAdd(engine.TensorMultiply(z, z), logNormalizer);
-            blocks.Add(engine.TensorMultiplyScalar(engine.ReduceSum(terms, new[] { 2 }, false), negHalf));
-        }
-
-        return blocks.Count == 1 ? blocks[0] : engine.TensorConcatenate(blocks.ToArray(), 0);
+            return constants[c] - 0.5 * sum;
+        });
     }
 
     /// <inheritdoc/>
     public override ModelMetadata<T> GetModelMetadata()
     {
         var metadata = base.GetModelMetadata();
-        metadata.AdditionalInfo["MinVariance"] = Options.MinVariance;
+        metadata.AdditionalInfo["VarianceSmoothing"] = Options.VarianceSmoothing;
         return metadata;
     }
 }

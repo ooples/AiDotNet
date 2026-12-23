@@ -1,4 +1,6 @@
 ﻿using AiDotNet.Attributes;
+using AiDotNet.Classification.Neighbors;
+using AiDotNet.Classification.SVM;
 using AiDotNet.Enums;
 
 namespace AiDotNet.Regression;
@@ -34,7 +36,7 @@ namespace AiDotNet.Regression;
 /// <example>
 /// <code>
 /// // Create a KNN regression model with K=3 nearest neighbors
-/// var options = new KNearestNeighborsOptions();
+/// var options = new KNearestNeighborsOptions { K = 3 };
 ///
 /// // Prepare training data: 6 samples with 2 features each
 /// var features = new Matrix&lt;double&gt;(new double[,] { { 1, 2 }, { 3, 4 }, { 5, 6 }, { 7, 8 }, { 9, 10 }, { 11, 12 } });
@@ -59,314 +61,150 @@ namespace AiDotNet.Regression;
     [ResearchPaper("Nearest Neighbor Pattern Classification", "https://doi.org/10.1109/TIT.1967.1053964")]
 public partial class KNearestNeighborsRegression<T> : NonLinearRegressionBase<T>
 {
-    /// <summary>
-    /// Configuration options for the K-Nearest Neighbors algorithm.
-    /// </summary>
     private readonly KNearestNeighborsOptions _options;
 
     /// <inheritdoc/>
     public override ModelOptions GetOptions() => _options;
 
-    /// <summary>
-    /// Matrix containing the feature vectors of the training samples.
-    /// </summary>
     [Buffer]
     private Matrix<T> _xTrain;
 
-    /// <summary>
-    /// Vector containing the target values of the training samples.
-    /// </summary>
     [Buffer]
     private Vector<T> _yTrain;
 
-    /// <summary>
-    /// Initializes a new instance of the <see cref="KNearestNeighborsRegression{T}"/> class.
-    /// </summary>
-    /// <param name="options">Optional configuration options for the KNN algorithm.</param>
-    /// <param name="regularization">Optional regularization strategy to prevent overfitting.</param>
-    /// <remarks>
-    /// <para>
-    /// This constructor creates a new K-Nearest Neighbors regression model with the specified options and
-    /// regularization strategy. If no options are provided, default values are used. If no regularization
-    /// is specified, no regularization is applied.
-    /// </para>
-    /// <para><b>For Beginners:</b> This is how you create a new K-Nearest Neighbors model.
-    /// 
-    /// The key setting is K - the number of neighbors to consider when making predictions:
-    /// - Smaller K values (like 1 or 2): More sensitive to noise in the data
-    /// - Larger K values (like 10 or 20): Smoother predictions but might miss important patterns
-    /// 
-    /// If you don't specify any options, the model will use reasonable default settings.
-    /// 
-    /// Example:
-    /// ```csharp
-    /// // Create a KNN model with default settings
-    /// var knn = new KNearestNeighborsRegression&lt;double&gt;();
-    /// 
-    /// // Create a KNN model with custom options
-    /// var options = new KNearestNeighborsOptions { K = 5 };
-    /// var customKnn = new KNearestNeighborsRegression&lt;double&gt;(options);
-    /// ```
-    /// </para>
-    /// </remarks>
-    public KNearestNeighborsRegression(KNearestNeighborsOptions? options = null, IRegularization<T, Matrix<T>, Vector<T>>? regularization = null)
-        : base(options, regularization)
+    // Built from the training data at the first prediction, so it is not saved.
+    [Scratch]
+    private Prepared? _prepared;
+
+    private sealed class Prepared
     {
-        _options = options ?? new KNearestNeighborsOptions();
+        internal Prepared(Matrix<T> source, NeighborIndex index, double[] targets)
+        {
+            Source = source;
+            Index = index;
+            Targets = targets;
+        }
+
+        internal Matrix<T> Source { get; }
+
+        internal NeighborIndex Index { get; }
+
+        internal double[] Targets { get; }
+    }
+
+    /// <summary>
+    /// Creates a nearest-neighbor regression.
+    /// </summary>
+    /// <param name="options">The options, or null for scikit-learn's defaults: the plain mean of the five nearest rows by Euclidean distance.</param>
+    public KNearestNeighborsRegression(KNearestNeighborsOptions? options = null)
+        : base(options ??= new KNearestNeighborsOptions())
+    {
+        _options = options;
         _xTrain = new Matrix<T>(0, 0);
         _yTrain = new Vector<T>(0);
-        SoftKNNTemperature = NumOps.One; // Default temperature = 1.0
     }
 
-    /// <summary>
-    /// KNN is a lazy learner — no optimizer parameter injection.
-    /// </summary>
-        /// <remarks>
-    /// Expressed as a capability, not as a count. A zero ParameterCount also suppresses
-    /// injection -- that is why this was written that way -- but it overloads a COUNT to carry
-    /// a CAPABILITY: the model does have parameters (the base getter returns its coefficients
-    /// and intercept), so the count contradicted the vector and anything pairing the two by
-    /// length saw parameters the model claimed not to have.
-    /// </remarks>
+    /// <inheritdoc/>
+    protected override void RegisterState(ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+
+        // Options that are arrays are not saved with the other options.
+        state.DeclareExact("KNearestNeighborsRegression.FeatureWeights", () => _options.FeatureWeights, value => _options.FeatureWeights = value);
+        state.ResetWhenAbsent("KNearestNeighborsRegression.FeatureWeights", () => _options.FeatureWeights = null);
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>False: the model keeps its training rows and has no parameters to start from.</remarks>
     public override bool SupportsParameterInitialization => false;
 
-    /// <summary>
-    /// KNN uses all features (distance-based, no coefficient pruning).
-    /// </summary>
+    /// <inheritdoc/>
     public override IEnumerable<int> GetActiveFeatureIndices()
+        => Enumerable.Range(0, _xTrain.Columns).Where(j => _options.FeatureWeights is not { } weights || j >= weights.Length || weights[j] > 0.0);
+
+    /// <inheritdoc/>
+    public override bool IsFeatureUsed(int featureIndex)
     {
-        return Enumerable.Range(0, _xTrain.Columns > 0 ? _xTrain.Columns : 0);
+        if (featureIndex < 0 || featureIndex >= _xTrain.Columns)
+        {
+            throw new ArgumentOutOfRangeException(nameof(featureIndex), $"Feature index must be between 0 and {_xTrain.Columns - 1}.");
+        }
+
+        return GetActiveFeatureIndices().Contains(featureIndex);
     }
 
+    /// <inheritdoc/>
+    public override int[] GetInputShape() => new[] { _xTrain.Columns };
+
+    /// <inheritdoc/>
+    public override void Train(Matrix<T> x, Vector<T> y) => OptimizeModel(x, y);
+
     /// <summary>
-    /// Optimizes the KNN model by storing the training data for later use in predictions.
+    /// Stores a copy of the training data.
     /// </summary>
-    /// <param name="x">A matrix where each row represents a sample and each column represents a feature.</param>
-    /// <param name="y">A vector of target values corresponding to each sample in x.</param>
-    /// <remarks>
-    /// <para>
-    /// This method "trains" the KNN model by storing the training data for later use during prediction.
-    /// Unlike many other machine learning algorithms, KNN doesn't build a parametric model during training.
-    /// Instead, it simply stores the training data and uses it to compute predictions at runtime by
-    /// finding the K nearest neighbors to each query point.
-    /// </para>
-    /// <para><b>For Beginners:</b> KNN doesn't really "learn" during training - it just memorizes the examples.
-    /// 
-    /// While most machine learning models try to extract patterns during training, KNN takes a different approach:
-    /// 1. It simply stores all the training examples (both features and target values)
-    /// 2. When asked to make a prediction, it does the actual work of finding similar examples
-    /// 
-    /// Think of it like studying for an exam by memorizing all the examples in a textbook, 
-    /// rather than trying to understand the underlying rules. When given a new problem,
-    /// you solve it by finding the most similar examples from the ones you memorized.
-    /// 
-    /// This is why KNN is sometimes called a "lazy learner" - it doesn't do much work during training,
-    /// but has to work harder at prediction time.
-    /// </para>
-    /// </remarks>
+    /// <param name="x">The feature matrix.</param>
+    /// <param name="y">The targets.</param>
+    /// <exception cref="ArgumentException">A value is not finite, or there are fewer rows than neighbors.</exception>
+    /// <exception cref="InvalidOperationException">An option is out of range.</exception>
     protected override void OptimizeModel(Matrix<T> x, Vector<T> y)
     {
-        // Note: KNN is a distance-based method that doesn't use regularization in the traditional sense.
-        // The training data is stored as-is for neighbor finding.
-        _xTrain = x;
-        _yTrain = y;
+        ValidationHelper<T>.ValidateInputData(x, y);
+        if (_options.K > x.Rows) throw new ArgumentException($"K is {_options.K}, but there are only {x.Rows} training rows.", nameof(x));
+        _options.Settings().Validate(nameof(_options.K), x.Rows, x.Columns);
+        _ = SvmTrainingRows.Finite(x, nameof(x));
+        _ = SvmTrainingRows.Finite(y.AsTensor().Reshape(y.Length, 1).ToMatrix(), nameof(y));
+        _xTrain = x.Clone();
+        _yTrain = y.Clone();
+        _prepared = null;
     }
 
     /// <summary>
-    /// Predicts target values for the provided input features using the trained KNN model.
+    /// Predicts every row as the weighted mean of its neighbors' targets.
     /// </summary>
-    /// <param name="input">A matrix where each row represents a sample to predict and each column represents a feature.</param>
-    /// <returns>A vector of predicted values corresponding to each input sample.</returns>
-    /// <remarks>
-    /// <para>
-    /// This method predicts target values for new input data by finding the K nearest neighbors from the
-    /// training data for each input sample and computing the average of their target values. Unlike
-    /// parametric models, KNN is a distance-based method that does not apply data regularization
-    /// transformations. The prediction relies entirely on the stored training data and distance calculations.
-    /// </para>
-    /// <para><b>For Beginners:</b> This method uses your trained model to make predictions on new data.
-    /// 
-    /// For each input example, it:
-    /// 1. Calculates how similar the new example is to each training example (using distance)
-    /// 2. Finds the K most similar training examples
-    /// 3. Takes the average of their target values as the prediction
-    /// 
-    /// This method handles multiple inputs at once, making a separate prediction for each one.
-    /// 
-    /// Example:
-    /// ```csharp
-    /// // Make predictions
-    /// var predictions = knn.Predict(newFeatures);
-    /// ```
-    /// </para>
-    /// </remarks>
+    /// <param name="input">The rows.</param>
+    /// <returns>One prediction per row.</returns>
     public override Vector<T> Predict(Matrix<T> input)
     {
-        if (_xTrain.Rows == 0 || _yTrain.Length == 0)
-        {
-            throw new InvalidOperationException("The model must be trained before making predictions. Call Train() first.");
-        }
-
-        // Note: KNN is a distance-based method - no data transformation is applied
-        return new Vector<T>(input.GetRows().Select(PredictSingle));
-    }
-
-    /// <summary>
-    /// Predicts the target value for a single input feature vector.
-    /// </summary>
-    /// <param name="input">The feature vector of the sample to predict.</param>
-    /// <returns>The predicted value for the input sample.</returns>
-    /// <remarks>
-    /// <para>
-    /// This method predicts the target value for a single input feature vector by finding the K nearest
-    /// neighbors from the training data and computing the average of their target values. The distance
-    /// between the input and each training sample is computed using Euclidean distance.
-    /// </para>
-    /// <para><b>For Beginners:</b> This method makes a prediction for a single new data point.
-    /// 
-    /// The prediction process works like this:
-    /// 1. Calculate the distance between the new point and every training example
-    /// 2. Find the K training examples with the smallest distances (the nearest neighbors)
-    /// 3. Calculate the average of their target values
-    /// 4. Return this average as the prediction
-    /// 
-    /// For example, if you want to predict a house price and K=3, this method would:
-    /// - Find the 3 most similar houses from the training data
-    /// - Calculate the average of their prices
-    /// - Return that average as the predicted price
-    /// </para>
-    /// </remarks>
-    protected override T PredictSingle(Vector<T> input)
-    {
-        var engine = AiDotNetEngine.Current;
-        var distanceVector = CalculateDistances(input);
-
-        // Stable ordering: equal distances keep the lower training index first
-        var nearestNeighbors = distanceVector
-            .Select((distance, index) => (index, distance))
-            .OrderBy(x => x.distance, Comparer<T>.Default)
-            .Take(_options.K)
-            .ToList();
-        var neighborIndices = nearestNeighbors.Select(nb => nb.index).ToArray();
-        int k = nearestNeighbors.Count;
-        if (k == 0)
-        {
-            return NumOps.Divide(NumOps.Zero, NumOps.Zero);
-        }
-
-        var neighborTargets = RegressionEngineOps.Gather(_yTrain, neighborIndices);
-        if (_options.Weights != WeightingScheme.Distance)
-        {
-            // Plain average of the K neighbors' targets (scikit-learn's weights="uniform")
-            return NumOps.Divide(engine.Sum(neighborTargets), NumOps.FromDouble(k));
-        }
-
-        // As scikit-learn's weights="distance": w = 1/d. If any neighbor is at exactly zero distance, those
-        // neighbors get weight 1 and the others 0. Otherwise the weights are scaled by the smallest distance
-        // (the prediction is a ratio, so this cancels) to stay in (0, 1] instead of overflowing small types;
-        // nearest / distance never exceeds 1, so no near-zero threshold is needed.
-        var neighborDistances = Tensor<T>.FromVector(RegressionEngineOps.Gather(distanceVector, neighborIndices));
-        bool anyExact = NumOps.Equals(nearestNeighbors[0].distance, NumOps.Zero); // sorted: [0] is nearest
-        var weights = anyExact
-            ? engine.TensorEquals(neighborDistances, NumOps.Zero)
-            : engine.TensorDivide(
-                Tensor<T>.FromVector(engine.Fill(k, nearestNeighbors[0].distance)), neighborDistances);
-        var weightVector = weights.ToVector();
-        T weightedSum = engine.DotProduct(weightVector, neighborTargets);
-        T totalWeight = engine.Sum(weightVector);
-
-        return NumOps.Divide(weightedSum, totalWeight);
-    }
-
-    /// <summary>
-    /// Calculates the Euclidean distance from a feature vector to every training sample.
-    /// </summary>
-    /// <param name="input">The query feature vector.</param>
-    /// <returns>The Euclidean distance to each training row, in training order.</returns>
-    /// <exception cref="ArgumentException">Thrown when the vector dimension differs from the training data.</exception>
-    private Vector<T> CalculateDistances(Vector<T> input)
-    {
-        if (_xTrain.Rows == 0)
-        {
-            return new Vector<T>(0);
-        }
-
-        if (input.Length != _xTrain.Columns)
+        if (_xTrain.Rows == 0) throw new InvalidOperationException("The model must be trained before making predictions. Call Train() first.");
+        if (input.Columns != _xTrain.Columns)
         {
             throw new ArgumentException(
-                $"Feature vectors must have the same dimension. Expected {input.Length} features but got {_xTrain.Columns}. " +
-                "Ensure the input features match the training data dimensions.");
+                $"The input has {input.Columns} columns but the model was trained on {_xTrain.Columns}.", nameof(input));
         }
 
-        return AiDotNetEngine.Current.Sqrt(RegressionEngineOps.RowSquaredDistances(_xTrain, input));
+        double[] queries = SvmTrainingRows.Finite(input, nameof(input));
+        var settings = _options.Settings();
+        settings.Validate(nameof(_options.K), _xTrain.Rows, _xTrain.Columns);
+        if (_prepared is not { } prepared || !ReferenceEquals(prepared.Source, _xTrain) || !prepared.Index.Fits(settings))
+        {
+            prepared = new Prepared(
+                _xTrain,
+                new NeighborIndex(DoubleArrays.From(_xTrain), _xTrain.Rows, _xTrain.Columns, settings),
+                DoubleArrays.From(_yTrain));
+            _prepared = prepared;
+        }
+
+        var (indices, weights) = prepared.Index.Find(queries, input.Rows, settings);
+        int neighbors = settings.Count;
+        var predictions = new double[input.Rows];
+        for (int i = 0; i < predictions.Length; i++)
+        {
+            double sum = 0.0, total = 0.0;
+            for (int k = i * neighbors; k < (i + 1) * neighbors; k++)
+            {
+                sum += weights[k] * prepared.Targets[indices[k]];
+                total += weights[k];
+            }
+
+            predictions[i] = sum / total;
+        }
+
+        return DoubleArrays.ToVector<T>(predictions);
     }
 
-    /// <summary>
-    /// Gets the model type of the K-Nearest Neighbors Regression model.
-    /// </summary>
-    /// <returns>The model type enumeration value.</returns>
+    /// <inheritdoc/>
+    protected override T PredictSingle(Vector<T> input) => Predict(RegressionEngineOps2.AsRowMatrix(input))[0];
 
-    /// <summary>
-    /// Creates a new instance of the KNearestNeighborsRegression with the same configuration as the current instance.
-    /// </summary>
-    /// <returns>A new KNearestNeighborsRegression instance with the same options and regularization as the current instance.</returns>
-    /// <remarks>
-    /// <para>
-    /// This method creates a new instance of the KNearestNeighborsRegression model with the same configuration options
-    /// and regularization settings as the current instance. This is useful for model cloning, ensemble methods, or
-    /// cross-validation scenarios where multiple instances of the same model with identical configurations are needed.
-    /// </para>
-    /// <para><b>For Beginners:</b> This method creates a fresh copy of the model's blueprint.
-    /// 
-    /// When you need multiple versions of the same type of model with identical settings:
-    /// - This method creates a new, empty model with the same configuration
-    /// - It's like making a copy of a recipe before you start cooking
-    /// - The new model has the same settings but no trained data
-    /// - This is useful for techniques that need multiple models, like cross-validation
-    /// 
-    /// For example, when testing your model on different subsets of data,
-    /// you'd want each test to use a model with identical settings.
-    /// </para>
-    /// </remarks>
-    protected override IFullModel<T, Matrix<T>, Vector<T>> CreateInstance()
-    {
-        return new KNearestNeighborsRegression<T>(_options, Regularization);
-    }
-
-    // ===== Soft KNN Support for JIT Compilation =====
-
-    /// <summary>
-    /// Gets or sets whether to use soft (differentiable) KNN mode for JIT compilation.
-    /// </summary>
-    /// <value>
-    /// <c>true</c> to enable soft KNN mode with attention-weighted outputs for JIT support;
-    /// <c>false</c> (default) for traditional hard K-nearest neighbors.
-    /// </value>
-    /// <remarks>
-    /// <para><b>Soft KNN:</b> Instead of selecting exactly K nearest neighbors and averaging their
-    /// labels, soft KNN computes attention weights over ALL training samples based on distances.
-    /// This makes the algorithm differentiable and JIT-compilable.</para>
-    /// <para><b>Formula:</b> weights = softmax(-distances / temperature)</para>
-    /// <para><b>Output:</b> weighted_output = sum(weights * labels)</para>
-    /// <para><b>Trade-offs:</b></para>
-    /// <list type="bullet">
-    /// <item><description>Soft KNN is differentiable and JIT-compilable</description></item>
-    /// <item><description>Results are smooth approximations of hard K selection</description></item>
-    /// <item><description>Lower temperature = sharper attention (closer to hard K selection)</description></item>
-    /// <item><description>Higher temperature = softer attention (considers more neighbors)</description></item>
-    /// </list>
-    /// <para><b>Computational Note:</b> Soft KNN computes attention over ALL training samples,
-    /// which can be expensive for large training sets. The JIT-compiled version embeds all
-    /// support vectors as constants, so the computation graph size scales with training set size.</para>
-    /// </remarks>
-    public bool UseSoftKNN { get; set; } = false;
-
-    /// <summary>
-    /// Gets or sets the temperature parameter for soft KNN mode.
-    /// </summary>
-    /// <value>
-    /// The temperature for softmax attention. Lower values produce sharper attention.
-    /// Default is 1.0.
-    /// </value>
-    public T SoftKNNTemperature { get; set; }
+    /// <inheritdoc/>
+    protected override IFullModel<T, Matrix<T>, Vector<T>> CreateInstance() => new KNearestNeighborsRegression<T>(_options);
 }

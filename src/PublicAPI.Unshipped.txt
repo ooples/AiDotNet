@@ -31036,3 +31036,80 @@ AiDotNet.Regression.SupportVectorRegression<T>.TrainingEpochCallback.set -> void
 AiDotNet.Regression.SupportVectorRegression<T>.SupportVectorRegression(AiDotNet.Models.Options.SupportVectorRegressionOptions? options = null) -> void
 override AiDotNet.Regression.SupportVectorRegression<T>.Train(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> void
 override AiDotNet.Regression.SupportVectorRegression<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+AiDotNet.Models.Options.KNearestNeighborsOptions.Metric.get -> AiDotNet.Models.Options.DistanceMetric
+AiDotNet.Models.Options.KNearestNeighborsOptions.Metric.set -> void
+AiDotNet.Models.Options.KNearestNeighborsOptions.P.get -> double
+AiDotNet.Models.Options.KNearestNeighborsOptions.P.set -> void
+AiDotNet.Models.Options.KNearestNeighborsOptions.Algorithm.get -> AiDotNet.Models.Options.KNNAlgorithm
+AiDotNet.Models.Options.KNearestNeighborsOptions.Algorithm.set -> void
+AiDotNet.Models.Options.KNearestNeighborsOptions.LeafSize.get -> int
+AiDotNet.Models.Options.KNearestNeighborsOptions.LeafSize.set -> void
+AiDotNet.Models.Options.KNearestNeighborsOptions.Validate() -> void
+AiDotNet.Models.Options.KNeighborsOptions<T>.Validate() -> void
+*REMOVED*AiDotNet.Regression.KNearestNeighborsRegression<T>.UseSoftKNN.get -> bool
+*REMOVED*AiDotNet.Regression.KNearestNeighborsRegression<T>.UseSoftKNN.set -> void
+*REMOVED*AiDotNet.Regression.KNearestNeighborsRegression<T>.SoftKNNTemperature.get -> T
+*REMOVED*AiDotNet.Regression.KNearestNeighborsRegression<T>.SoftKNNTemperature.set -> void
+*REMOVED*AiDotNet.Models.Options.NaiveBayesOptions<T>.MinVariance.get -> double
+*REMOVED*AiDotNet.Models.Options.NaiveBayesOptions<T>.MinVariance.set -> void
+AiDotNet.Models.Options.NaiveBayesOptions<T>.VarianceSmoothing.get -> double
+AiDotNet.Models.Options.NaiveBayesOptions<T>.VarianceSmoothing.set -> void
+AiDotNet.Models.Options.NaiveBayesOptions<T>.MinCategories.get -> int[]?
+AiDotNet.Models.Options.NaiveBayesOptions<T>.MinCategories.set -> void
+AiDotNet.Models.Options.NaiveBayesOptions<T>.Validate() -> void
+*REMOVED*AiDotNet.Classification.NaiveBayes.ComplementNaiveBayes<T>.ComplementNaiveBayes(AiDotNet.Models.Options.NaiveBayesOptions<T>? options = null, AiDotNet.Interfaces.IRegularization<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>? regularization = null, bool normalize = true) -> void
+override AiDotNet.Classification.NaiveBayes.NaiveBayesBase<T>.SupportsSampleWeights.get -> bool
+override AiDotNet.Classification.NaiveBayes.NaiveBayesBase<T>.TrainWeighted(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y, AiDotNet.Tensors.LinearAlgebra.Vector<T>? sampleWeights) -> void
+AiDotNet.Models.Options.WeightingScheme.Softmax = 2 -> AiDotNet.Models.Options.WeightingScheme
+AiDotNet.Models.Options.WeightingScheme.Gaussian = 3 -> AiDotNet.Models.Options.WeightingScheme
+AiDotNet.Models.Options.WeightingScheme.Triangular = 4 -> AiDotNet.Models.Options.WeightingScheme
+AiDotNet.Models.Options.WeightingScheme.Epanechnikov = 5 -> AiDotNet.Models.Options.WeightingScheme
+AiDotNet.Models.Options.WeightingScheme.Biweight = 6 -> AiDotNet.Models.Options.WeightingScheme
+AiDotNet.Models.Options.WeightingScheme.Triweight = 7 -> AiDotNet.Models.Options.WeightingScheme
+AiDotNet.Models.Options.WeightingScheme.Tricube = 8 -> AiDotNet.Models.Options.WeightingScheme
+AiDotNet.Models.Options.WeightingScheme.Cosine = 9 -> AiDotNet.Models.Options.WeightingScheme
+AiDotNet.Models.Options.WeightingScheme.Rank = 10 -> AiDotNet.Models.Options.WeightingScheme
+AiDotNet.Models.Options.WeightingScheme.Custom = 11 -> AiDotNet.Models.Options.WeightingScheme
+AiDotNet.Interfaces.INeighborWeighting
+AiDotNet.Interfaces.INeighborWeighting.GetWeights(double[]! distances) -> double[]!
+AiDotNet.Models.Options.KNeighborsOptions<T>.Temperature.get -> double
+AiDotNet.Models.Options.KNeighborsOptions<T>.Temperature.set -> void
+AiDotNet.Models.Options.KNeighborsOptions<T>.Bandwidth.get -> double?
+AiDotNet.Models.Options.KNeighborsOptions<T>.Bandwidth.set -> void
+AiDotNet.Models.Options.KNeighborsOptions<T>.CustomWeighting.get -> AiDotNet.Interfaces.INeighborWeighting?
+AiDotNet.Models.Options.KNeighborsOptions<T>.CustomWeighting.set -> void
+AiDotNet.Models.Options.KNearestNeighborsOptions.Temperature.get -> double
+AiDotNet.Models.Options.KNearestNeighborsOptions.Temperature.set -> void
+AiDotNet.Models.Options.KNearestNeighborsOptions.Bandwidth.get -> double?
+AiDotNet.Models.Options.KNearestNeighborsOptions.Bandwidth.set -> void
+AiDotNet.Models.Options.KNearestNeighborsOptions.CustomWeighting.get -> AiDotNet.Interfaces.INeighborWeighting?
+AiDotNet.Models.Options.KNearestNeighborsOptions.CustomWeighting.set -> void
+AiDotNet.Models.Options.KNeighborsOptions<T>.FeatureWeights.get -> double[]?
+AiDotNet.Models.Options.KNeighborsOptions<T>.FeatureWeights.set -> void
+AiDotNet.Models.Options.KNearestNeighborsOptions.FeatureWeights.get -> double[]?
+AiDotNet.Models.Options.KNearestNeighborsOptions.FeatureWeights.set -> void
+AiDotNet.Models.Options.NaiveBayesOptions<T>.FeatureAlphas.get -> double[]?
+AiDotNet.Models.Options.NaiveBayesOptions<T>.FeatureAlphas.set -> void
+*REMOVED*AiDotNet.Classification.NaiveBayes.BernoulliNaiveBayes<T>.BernoulliNaiveBayes(AiDotNet.Models.Options.NaiveBayesOptions<T>? options = null, AiDotNet.Interfaces.IRegularization<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>? regularization = null, double binarizeThreshold = 0) -> void
+AiDotNet.Classification.NaiveBayes.BernoulliNaiveBayes<T>.BernoulliNaiveBayes(AiDotNet.Models.Options.NaiveBayesOptions<T>? options = null, double binarizeThreshold = 0) -> void
+*REMOVED*AiDotNet.Classification.NaiveBayes.CategoricalNaiveBayes<T>.CategoricalNaiveBayes(AiDotNet.Models.Options.NaiveBayesOptions<T>? options = null, AiDotNet.Interfaces.IRegularization<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>? regularization = null) -> void
+AiDotNet.Classification.NaiveBayes.CategoricalNaiveBayes<T>.CategoricalNaiveBayes(AiDotNet.Models.Options.NaiveBayesOptions<T>? options = null) -> void
+AiDotNet.Classification.NaiveBayes.ComplementNaiveBayes<T>.ComplementNaiveBayes(AiDotNet.Models.Options.NaiveBayesOptions<T>? options = null, bool normalize = false) -> void
+*REMOVED*AiDotNet.Classification.NaiveBayes.GaussianNaiveBayes<T>.GaussianNaiveBayes(AiDotNet.Models.Options.NaiveBayesOptions<T>? options = null, AiDotNet.Interfaces.IRegularization<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>? regularization = null) -> void
+AiDotNet.Classification.NaiveBayes.GaussianNaiveBayes<T>.GaussianNaiveBayes(AiDotNet.Models.Options.NaiveBayesOptions<T>? options = null) -> void
+*REMOVED*AiDotNet.Classification.NaiveBayes.MultinomialNaiveBayes<T>.MultinomialNaiveBayes(AiDotNet.Models.Options.NaiveBayesOptions<T>? options = null, AiDotNet.Interfaces.IRegularization<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>? regularization = null) -> void
+AiDotNet.Classification.NaiveBayes.MultinomialNaiveBayes<T>.MultinomialNaiveBayes(AiDotNet.Models.Options.NaiveBayesOptions<T>? options = null) -> void
+*REMOVED*AiDotNet.Classification.NaiveBayes.NaiveBayesBase<T>.NaiveBayesBase(AiDotNet.Models.Options.NaiveBayesOptions<T>? options = null, AiDotNet.Interfaces.IRegularization<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>? regularization = null) -> void
+AiDotNet.Classification.NaiveBayes.NaiveBayesBase<T>.NaiveBayesBase(AiDotNet.Models.Options.NaiveBayesOptions<T>? options = null) -> void
+*REMOVED*AiDotNet.Classification.Neighbors.KNeighborsClassifier<T>.KNeighborsClassifier(AiDotNet.Models.Options.KNeighborsOptions<T>? options = null, AiDotNet.Interfaces.IRegularization<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>? regularization = null) -> void
+AiDotNet.Classification.Neighbors.KNeighborsClassifier<T>.KNeighborsClassifier(AiDotNet.Models.Options.KNeighborsOptions<T>? options = null) -> void
+*REMOVED*AiDotNet.Regression.KNearestNeighborsRegression<T>.KNearestNeighborsRegression(AiDotNet.Models.Options.KNearestNeighborsOptions? options = null, AiDotNet.Interfaces.IRegularization<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>? regularization = null) -> void
+AiDotNet.Regression.KNearestNeighborsRegression<T>.KNearestNeighborsRegression(AiDotNet.Models.Options.KNearestNeighborsOptions? options = null) -> void
+override AiDotNet.Regression.KNearestNeighborsRegression<T>.Train(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> void
+override AiDotNet.Regression.KNearestNeighborsRegression<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.Regression.KNearestNeighborsRegression<T>.IsFeatureUsed(int featureIndex) -> bool
+override AiDotNet.Regression.KNearestNeighborsRegression<T>.GetInputShape() -> int[]!
+override AiDotNet.Classification.Neighbors.KNeighborsClassifier<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.Classification.NaiveBayes.NaiveBayesBase<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+AiDotNet.Classification.SemiSupervised.SelfTrainingClassifier<T>.PredictProbabilities(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>!
+AiDotNet.Classification.SemiSupervised.SelfTrainingClassifier<T>.PredictLogProbabilities(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>!

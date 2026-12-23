@@ -50,9 +50,12 @@ internal sealed class SvmTrainingRows
     }
 
     /// <summary>The entries of a matrix, row by row; throws when one is not a finite number.</summary>
-    internal static double[] Finite<T>(Matrix<T> matrix, string name)
+    internal static double[] Finite<T>(Matrix<T> matrix, string name) => Finite(matrix, name, 0, matrix.Rows);
+
+    /// <summary>The entries of some rows of a matrix, row by row; throws when one is not a finite number.</summary>
+    internal static double[] Finite<T>(Matrix<T> matrix, string name, int start, int rows)
     {
-        double[] values = DoubleArrays.From(matrix);
+        double[] values = DoubleArrays.From(matrix, start, rows);
         foreach (double value in values)
         {
             if (!IsFinite(value)) throw new ArgumentException("The input must not contain NaN or infinite values.", name);

@@ -66,80 +66,132 @@ public abstract partial class NaiveBayesBase<T> : ProbabilisticClassifierBase<T>
     [Buffer]
     protected int[]? ClassCounts { get; set; }
 
+    // What the training in progress works on; empty at any other time.
+    [Scratch]
+    private double[] _rowValues = Array.Empty<double>();
+
+    [Scratch]
+    private double[] _rowWeights = Array.Empty<double>();
+
+    [Scratch]
+    private double[] _classWeights = Array.Empty<double>();
+
+    [Scratch]
+    private int[] _rowClasses = Array.Empty<int>();
+
+    /// <summary>The training rows, row-major, during training. A model may overwrite them.</summary>
+    private protected double[] RowValues => _rowValues;
+
+    /// <summary>The weight of every training row, during training.</summary>
+    private protected double[] RowWeights => _rowWeights;
+
+    /// <summary>The summed weight of every class, during training.</summary>
+    private protected double[] ClassWeights => _classWeights;
+
+    /// <summary>The class index of every training row, during training.</summary>
+    private protected int[] RowClasses => _rowClasses;
+
+    /// <summary>Whether <see cref="ComputeClassParameters"/> uses <see cref="RowWeights"/>.</summary>
+    private protected virtual bool LearnsFromRowWeights => false;
+
     /// <summary>
     /// Initializes a new instance of the NaiveBayesBase class.
     /// </summary>
     /// <param name="options">Configuration options for the Naive Bayes classifier.</param>
-    /// <param name="regularization">Optional regularization strategy.</param>
-    protected NaiveBayesBase(NaiveBayesOptions<T>? options = null,
-        IRegularization<T, Matrix<T>, Vector<T>>? regularization = null)
-        : base(options ?? new NaiveBayesOptions<T>(), regularization, new CrossEntropyWithLogitsLoss<T>())
+    protected NaiveBayesBase(NaiveBayesOptions<T>? options = null)
+        : base(options ?? new NaiveBayesOptions<T>(), null, new CrossEntropyWithLogitsLoss<T>())
     {
     }
+
+    /// <inheritdoc/>
+    protected override void RegisterState(ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+
+        // Options that are arrays are not saved with the other options.
+        state.DeclareExact("NaiveBayesBase.ClassPriors", () => Options.ClassPriors, value => Options.ClassPriors = value);
+        state.DeclareExact("NaiveBayesBase.FeatureAlphas", () => Options.FeatureAlphas, value => Options.FeatureAlphas = value);
+        state.Declare("NaiveBayesBase.MinCategories", () => Options.MinCategories, value => Options.MinCategories = value);
+    }
+
+    /// <inheritdoc/>
+    public override bool SupportsSampleWeights => LearnsFromRowWeights;
 
     /// <summary>
     /// Trains the Naive Bayes classifier on the provided data.
     /// </summary>
     /// <param name="x">The input features matrix.</param>
     /// <param name="y">The target class labels vector.</param>
-    public override void Train(Matrix<T> x, Vector<T> y)
+    public override void Train(Matrix<T> x, Vector<T> y) => TrainWeighted(x, y, null);
+
+    /// <summary>
+    /// Trains the classifier with optional sample weights. A row of weight 2 counts as two rows.
+    /// </summary>
+    /// <param name="x">The input features matrix.</param>
+    /// <param name="y">The target class labels vector.</param>
+    /// <param name="sampleWeights">One weight per row, or null when every row weighs 1.</param>
+    protected override void TrainWeighted(Matrix<T> x, Vector<T> y, Vector<T>? sampleWeights)
     {
-        if (x.Rows != y.Length)
+        if (sampleWeights is not null && !SupportsSampleWeights) throw TrainingWeights.NotSupported(this);
+        ValidationHelper<T>.ValidateInputData(x, y);
+        if (x.Rows == 0 || x.Columns == 0) throw new ArgumentException("Training data must have at least one row and one feature.", nameof(x));
+        double[] values = SVM.SvmTrainingRows.Finite(x, nameof(x));
+        _ = SVM.SvmTrainingRows.Finite(y.AsTensor().Reshape(y.Length, 1).ToMatrix(), nameof(y));
+        Options.Validate();
+        if (Options.FeatureAlphas is { } alphas && alphas.Length != x.Columns)
         {
-            throw new ArgumentException("Number of samples in X must match length of y.");
+            throw new InvalidOperationException($"FeatureAlphas has {alphas.Length} entries for {x.Columns} features.");
+        }
+
+        var labels = ExtractClassLabels(y);
+        if (Options.ClassPriors is { } priors && priors.Length != labels.Length)
+        {
+            throw new InvalidOperationException($"ClassPriors has {priors.Length} entries for {labels.Length} classes.");
         }
 
         NumFeatures = x.Columns;
-
-        // Extract unique class labels and determine task type
-        ClassLabels = ExtractClassLabels(y);
-        NumClasses = ClassLabels.Length;
+        ClassLabels = labels;
+        NumClasses = labels.Length;
         TaskType = InferTaskType(y);
+        try
+        {
+            _rowValues = values;
+            _rowClasses = GetClassIndexTensor(y).ToArray();
+            _rowWeights = sampleWeights is null ? Enumerable.Repeat(1.0, x.Rows).ToArray() : DoubleArrays.From(sampleWeights);
+            _classWeights = new double[NumClasses];
+            var counts = new int[NumClasses];
+            for (int i = 0; i < x.Rows; i++)
+            {
+                counts[_rowClasses[i]]++;
+                _classWeights[_rowClasses[i]] += _rowWeights[i];
+            }
 
-        // Compute class counts and priors
-        var classIndices = GetClassIndexTensor(y);
-        ClassCounts = y.Length == 0
-            ? new int[NumClasses]
-            : Engine.TensorBinCount(classIndices, NumClasses).ToArray();
-
-        // Compute log priors
-        ComputeLogPriors(y.Length);
-
-        // Let derived classes compute their specific parameters
-        ComputeClassParameters(x, y);
+            ClassCounts = counts;
+            ComputeLogPriors(y.Length);
+            ComputeClassParameters(x, y);
+        }
+        finally
+        {
+            _rowValues = _rowWeights = _classWeights = Array.Empty<double>();
+            _rowClasses = Array.Empty<int>();
+        }
     }
 
     /// <summary>
     /// Computes the log prior probabilities for each class.
     /// </summary>
-    /// <param name="totalSamples">Total number of training samples.</param>
+    /// <param name="totalSamples">The number of training rows.</param>
+    /// <remarks>
+    /// The priors are those of the options, or the share of each class in the weights of the training rows, or equal when
+    /// the options turn that off.
+    /// </remarks>
     protected virtual void ComputeLogPriors(int totalSamples)
     {
-        var engine = Engine;
-        if (Options.ClassPriors != null && Options.ClassPriors.Length == NumClasses)
-        {
-            // Use custom priors
-            var priors = new Vector<T>(NumClasses);
-            for (int c = 0; c < NumClasses; c++)
-            {
-                priors[c] = NumOps.FromDouble(Options.ClassPriors[c]);
-            }
-
-            LogPriors = NumClasses == 0 ? priors : engine.TensorLog(priors.AsTensor()).ToVector();
-        }
-        else if (Options.FitPriors && ClassCounts != null)
-        {
-            // Learn priors from data: log(count / total)
-            // (the ratio is taken in double so large counts keep their precision)
-            LogPriors = ClassCounts.Length == 0
-                ? new Vector<T>(0)
-                : engine.TensorLog(CountFractions(new Tensor<int>(ClassCounts, new[] { ClassCounts.Length }), totalSamples)).ToVector();
-        }
-        else
-        {
-            // Use uniform priors
-            LogPriors = FilledVector(NumClasses, NumOps.Log(NumOps.FromDouble(1.0 / NumClasses)));
-        }
+        double total = _classWeights.Sum();
+        LogPriors = DoubleArrays.ToVector<T>(
+            Options.ClassPriors is { } priors ? Array.ConvertAll(priors, Math.Log)
+            : Options.FitPriors ? Array.ConvertAll(_classWeights, weight => Math.Log(weight / total))
+            : Enumerable.Repeat(-Math.Log(NumClasses), NumClasses).ToArray());
     }
 
     /// <summary>
@@ -154,125 +206,191 @@ public abstract partial class NaiveBayesBase<T> : ProbabilisticClassifierBase<T>
     protected abstract void ComputeClassParameters(Matrix<T> x, Vector<T> y);
 
     /// <summary>
-    /// Predicts log-probabilities for each class (more numerically stable than probabilities).
+    /// Predicts the logarithm of every class probability.
     /// </summary>
     /// <param name="input">The input features matrix.</param>
-    /// <returns>A matrix of log-probabilities.</returns>
-    public override Matrix<T> PredictLogProbabilities(Matrix<T> input)
-    {
-        if (LogPriors is null)
-        {
-            throw new InvalidOperationException("LogPriors has not been initialized.");
-        }
-
-        if (input.Rows == 0 || NumClasses == 0)
-        {
-            return new Matrix<T>(input.Rows, NumClasses);
-        }
-
-        // log P(class) + log P(features|class), normalized with log-sum-exp
-        var unnormalized = Engine.TensorAdd(ComputeLogLikelihoods(input), LogPriors.AsTensor().Reshape(1, NumClasses));
-        return Engine.TensorLogSoftmax(unnormalized, 1).ToMatrix();
-    }
-
-    /// <summary>
-    /// Predicts class probabilities for each sample.
-    /// </summary>
-    /// <param name="input">The input features matrix.</param>
-    /// <returns>A matrix of probabilities.</returns>
-    public override Matrix<T> PredictProbabilities(Matrix<T> input)
-    {
-        var logProbs = PredictLogProbabilities(input);
-        if (logProbs.Rows == 0 || logProbs.Columns == 0)
-        {
-            return new Matrix<T>(input.Rows, NumClasses);
-        }
-
-        return Engine.TensorExp(Tensor<T>.FromMatrix(logProbs)).ToMatrix();
-    }
-
-    /// <summary>
-    /// Computes log P(features | class) for every sample and class as an [input.Rows, NumClasses] tensor.
-    /// </summary>
-    /// <param name="input">The samples.</param>
-    /// <returns>The per-sample, per-class log-likelihoods.</returns>
+    /// <returns>One row per input row and one column per class, in the order of <c>ClassLabels</c>.</returns>
     /// <remarks>
-    /// The default evaluates <see cref="ComputeLogLikelihood"/> sample by sample; derived classes override
-    /// this with a whole-batch computation.
+    /// Without smoothing a row can be impossible in every class. It then gets the class priors.
     /// </remarks>
-    private protected virtual Tensor<T> ComputeLogLikelihoods(Matrix<T> input)
-    {
-        return PerSampleLogLikelihoods(input);
-    }
+    public override Matrix<T> PredictLogProbabilities(Matrix<T> input)
+        => DoubleArrays.ToMatrix<T>(LogProbabilities(input), input.Rows, NumClasses);
 
     /// <summary>
-    /// For every sample and class, sums table[class, feature, choices[sample, feature]] over the features.
+    /// Predicts class probabilities for each sample in the input.
     /// </summary>
-    /// <param name="choices">The [samples, features] chosen entries, each in [0, choicesPerFeature).</param>
-    /// <param name="table">The [classes, features, choicesPerFeature] log-probability table.</param>
-    /// <param name="choicesPerFeature">The number of entries per feature in <paramref name="table"/>.</param>
-    /// <returns>The [samples, classes] sums.</returns>
-    private protected Tensor<T> SumSelectedLogProbabilities(Tensor<int> choices, Tensor<T> table, int choicesPerFeature)
+    /// <param name="input">The input features matrix.</param>
+    /// <returns>One row per input row and one column per class, in the order of <c>ClassLabels</c>.</returns>
+    public override Matrix<T> PredictProbabilities(Matrix<T> input)
+        => DoubleArrays.ToMatrix<T>(Array.ConvertAll(LogProbabilities(input), Math.Exp), input.Rows, NumClasses);
+
+    private double[] LogProbabilities(Matrix<T> input)
     {
-        var engine = Engine;
-        int n = choices.Shape[0];
-        int features = choices.Shape[1];
-        if (n == 0 || NumClasses == 0 || features == 0)
+        if (LogPriors is null || NumFeatures == 0) throw new InvalidOperationException("Model must be trained before prediction.");
+        if (input.Columns != NumFeatures)
         {
-            return new Tensor<T>(new[] { n, NumClasses });
+            throw new ArgumentException($"The input has {input.Columns} columns but the model was trained on {NumFeatures}.", nameof(input));
         }
 
-        // Flat table index: (class * features + feature) * choicesPerFeature + choice
-        var flatTable = table.Reshape(NumClasses * features * choicesPerFeature);
-        var featureOffsets = engine.TensorMultiplyScalar(engine.TensorArange<int>(0, features), choicesPerFeature)
-            .Reshape(1, 1, features);
-        var classOffsets = engine.TensorMultiplyScalar(engine.TensorArange<int>(0, NumClasses), features * choicesPerFeature)
-            .Reshape(1, NumClasses, 1);
-        var offsets = engine.TensorAdd(classOffsets, featureOffsets);
-
-        int batch = Math.Max(1, (1 << 22) / Math.Max(1, NumClasses * features));
-        var blocks = new List<Tensor<T>>();
-        for (int start = 0; start < n; start += batch)
+        double[] priors = DoubleArrays.From(LogPriors);
+        double[] scores = LogLikelihoodsInBlocks(input);
+        for (int row = 0; row < scores.Length; row += NumClasses)
         {
-            int rows = Math.Min(batch, n - start);
-            var index = engine.TensorAdd(choices.Slice(0, start, start + rows).Reshape(rows, 1, features), offsets);
-            var selected = engine.TensorGather(flatTable, index.Reshape(rows * NumClasses * features), 0)
-                .Reshape(rows, NumClasses, features);
-            blocks.Add(engine.ReduceSum(selected, new[] { 2 }, false));
-        }
-
-        return blocks.Count == 1 ? blocks[0] : engine.TensorConcatenate(blocks.ToArray(), 0);
-    }
-
-    /// <summary>
-    /// log P(sample | class) through the batched <see cref="ComputeLogLikelihoods"/> on a single row.
-    /// </summary>
-    /// <param name="sample">The sample's features.</param>
-    /// <param name="classIndex">The class index.</param>
-    /// <returns>The log-likelihood.</returns>
-    private protected T SingleSampleLogLikelihood(Vector<T> sample, int classIndex)
-    {
-        var row = sample.AsTensor().Reshape(1, sample.Length).ToMatrix();
-        return ComputeLogLikelihoods(row)[0, classIndex];
-    }
-
-    /// <summary>
-    /// Evaluates <see cref="ComputeLogLikelihood"/> sample by sample (for derived classes without a batch form).
-    /// </summary>
-    private Tensor<T> PerSampleLogLikelihoods(Matrix<T> input)
-    {
-        var values = new T[input.Rows * NumClasses];
-        for (int i = 0; i < input.Rows; i++)
-        {
-            var sample = input.GetRow(i);
-            for (int c = 0; c < NumClasses; c++)
+            double largest = double.NegativeInfinity;
+            for (int c = 0; c < NumClasses; c++) largest = Math.Max(largest, scores[row + c] += priors[c]);
+            if (double.IsNegativeInfinity(largest))
             {
-                values[i * NumClasses + c] = ComputeLogLikelihood(sample, c);
+                priors.CopyTo(scores, row);
+                largest = priors.Max();
             }
+
+            double sum = 0.0;
+            for (int c = 0; c < NumClasses; c++) sum += Math.Exp(scores[row + c] - largest);
+            double norm = largest + Math.Log(sum);
+            for (int c = 0; c < NumClasses; c++) scores[row + c] -= norm;
         }
 
-        return new Tensor<T>(values, new[] { input.Rows, NumClasses });
+        return scores;
     }
+
+    // Blocks of rows that fit in the processor's cache, in parallel: copying the whole input first takes longer than scoring it.
+    private double[] LogLikelihoodsInBlocks(Matrix<T> input)
+    {
+        int size = Math.Max(1, (1 << 16) / NumFeatures), blocks = (input.Rows + size - 1) / size;
+        if (blocks <= 1) return ComputeLogLikelihoods(SVM.SvmTrainingRows.Finite(input, nameof(input)), input.Rows);
+        var scores = new double[input.Rows * NumClasses];
+        try
+        {
+            Parallel.For(0, blocks, block =>
+            {
+                int start = block * size, rows = Math.Min(size, input.Rows - start);
+                double[] values = SVM.SvmTrainingRows.Finite(input, nameof(input), start, rows);
+                ComputeLogLikelihoods(values, rows).CopyTo(scores, start * NumClasses);
+            });
+        }
+        catch (AggregateException error)
+        {
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(error.InnerExceptions[0]).Throw();
+        }
+
+        return scores;
+    }
+
+    /// <summary>
+    /// Computes log P(features | class) for every row and class, <c>[rows, classes]</c> row-major.
+    /// </summary>
+    /// <param name="values">The rows, row-major.</param>
+    /// <param name="rows">Their number.</param>
+    private protected virtual double[] ComputeLogLikelihoods(double[] values, int rows)
+    {
+        var result = new T[rows * NumClasses];
+        for (int i = 0; i < rows; i++)
+        {
+            var own = new double[NumFeatures];
+            Array.Copy(values, i * NumFeatures, own, 0, NumFeatures);
+            var sample = DoubleArrays.ToVector<T>(own);
+            for (int c = 0; c < NumClasses; c++) result[i * NumClasses + c] = ComputeLogLikelihood(sample, c);
+        }
+
+        return DoubleArrays.From(new Vector<T>(result));
+    }
+
+    /// <summary>Evaluates a score for every row and class.</summary>
+    private protected double[] PerRowAndClass(int rows, Func<int, int, double> score)
+    {
+        var result = new double[rows * NumClasses];
+        for (int row = 0; row < rows; row++)
+        {
+            for (int c = 0; c < NumClasses; c++) result[row * NumClasses + c] = score(row, c);
+        }
+
+        return result;
+    }
+
+    /// <summary>The sum of value times weight over the features, for every row and class. A value of zero adds nothing.</summary>
+    private protected double[] Products(double[] values, int rows, double[] weights)
+    {
+        bool finite = !weights.Any(double.IsInfinity);
+        return PerRowAndClass(rows, (row, c) =>
+        {
+            int a = row * NumFeatures, b = c * NumFeatures, end = a + NumFeatures, width = System.Numerics.Vector<double>.Count;
+            double sum = 0.0;
+            if (finite)
+            {
+                var sums = System.Numerics.Vector<double>.Zero;
+                for (; a <= end - width; a += width, b += width)
+                {
+                    sums += new System.Numerics.Vector<double>(values, a) * new System.Numerics.Vector<double>(weights, b);
+                }
+
+                sum = System.Numerics.Vector.Dot(sums, System.Numerics.Vector<double>.One);
+            }
+
+            for (; a < end; a++, b++)
+            {
+                if (values[a] != 0.0) sum += values[a] * weights[b];
+            }
+
+            return sum;
+        });
+    }
+
+    /// <summary>The weighted sum of every feature in every class, <c>[classes, features]</c> row-major.</summary>
+    private protected double[] FeatureSums(double[] values)
+    {
+        var sums = new double[NumClasses * NumFeatures];
+        int width = System.Numerics.Vector<double>.Count;
+        for (int row = 0; row < _rowClasses.Length; row++)
+        {
+            int a = row * NumFeatures, b = _rowClasses[row] * NumFeatures, end = a + NumFeatures;
+            double weight = _rowWeights[row];
+            var weights = new System.Numerics.Vector<double>(weight);
+            for (; a <= end - width; a += width, b += width)
+            {
+                (new System.Numerics.Vector<double>(sums, b) + weights * new System.Numerics.Vector<double>(values, a)).CopyTo(sums, b);
+            }
+
+            for (; a < end; a++, b++) sums[b] += weight * values[a];
+        }
+
+        return sums;
+    }
+
+    /// <summary>log(part / whole), and minus infinity when there is no part.</summary>
+    private protected static double LogRatio(double part, double whole) => part > 0.0 ? Math.Log(part / whole) : double.NegativeInfinity;
+
+    /// <summary>Returns the values when none is negative.</summary>
+    private protected double[] NonNegative(double[] values, string name)
+    {
+        int at = 0;
+        while (at < values.Length && values[at] >= 0.0) at++;
+        if (at == values.Length) return values;
+        throw new ArgumentException(
+            $"{TrainingWeights.NameOf(this)} needs values of zero or more, but row {at / NumFeatures}, feature {at % NumFeatures} is {values[at]}.",
+            name);
+    }
+
+    /// <summary>
+    /// Returns the values for a prediction on counts: checked, or shifted as older versions did for a model they trained on
+    /// negative values.
+    /// </summary>
+    private protected double[] Shifted(double[] values, Vector<T>? savedShift)
+    {
+        double[] shift = savedShift is null ? Array.Empty<double>() : DoubleArrays.From(savedShift);
+        if (shift.All(v => v == 0.0)) return NonNegative(values, "input");
+        var result = new double[values.Length];
+        for (int k = 0; k < values.Length; k++) result[k] = Math.Max(0.0, values[k] + shift[k % NumFeatures]);
+        return result;
+    }
+
+    /// <summary>Refuses an option that is set but means nothing to this model.</summary>
+    private protected void RefuseUnused(string option, bool isSet)
+    {
+        if (isSet) throw new InvalidOperationException($"{TrainingWeights.NameOf(this)} has no use for {option}; leave it null.");
+    }
+
+    private protected T SingleSampleLogLikelihood(Vector<T> sample, int classIndex)
+        => NumOps.FromDouble(ComputeLogLikelihoods(DoubleArrays.From(sample), 1)[classIndex]);
 
     /// <summary>
     /// Computes the log-likelihood of a sample given a class.

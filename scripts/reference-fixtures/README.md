@@ -70,6 +70,14 @@ package and what that version predicted, for the tests that load older files.
 weights, solved to double precision. `SupportVectorRegressionPaperTests` reads it, and `svr-0.236.1.json`, which holds files
 written by the published AiDotNet 0.236.1 package and what that version predicted.
 
+## Nearest neighbors and naive Bayes
+
+`knn.py` writes `ModelFamilyTests/Classification/ReferenceData/knn.json`: scikit-learn 1.10.0's `KNeighborsClassifier` and
+`KNeighborsRegressor` with every metric and weighting. `KNeighborsClassifierPaperTests` and
+`KNearestNeighborsRegressionPaperTests` read it. `naive_bayes.py` writes `naive_bayes.json` there: the five naive Bayes
+classifiers with and without row weights, read by the tests in `NaiveBayesPaperTests.cs`. The files ending in `-0.236.1.json`
+were written by the published AiDotNet 0.236.1 package.
+
 ## Linear support vector classifier
 
 `linear_svm.py` writes `ModelFamilyTests/Classification/ReferenceData/linear-svm.json`: scikit-learn 1.10.0's `LinearSVC` with

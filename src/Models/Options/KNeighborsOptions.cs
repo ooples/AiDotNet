@@ -1,4 +1,5 @@
 using AiDotNet.Attributes;
+using AiDotNet.Classification.Neighbors;
 
 namespace AiDotNet.Models.Options;
 
@@ -120,7 +121,7 @@ public class KNeighborsOptions<T> : ClassifierOptions<T>
     /// </value>
     /// <remarks>
     /// <para>
-    /// Auto chooses the best algorithm based on data characteristics.
+    /// Auto uses a k-d tree up to 15 features when fewer than half of the rows are neighbors, else brute force.
     /// BruteForce computes all pairwise distances (O(n*d) per query).
     /// KDTree uses a tree structure for faster queries in low dimensions.
     /// BallTree is better for high-dimensional data.
@@ -150,6 +151,51 @@ public class KNeighborsOptions<T> : ClassifierOptions<T>
     /// </remarks>
     [OptionBehaviourExempt("Sets the leaf size of the k-d or ball tree; every leaf size returns the same neighbors, so predictions cannot show it.")]
     public int LeafSize { get; set; } = 30;
+
+    /// <summary>
+    /// Gets or sets how fast the weight falls with the distance, for <see cref="WeightingScheme.Softmax"/>.
+    /// </summary>
+    /// <value>Default is 1. A small value lets the nearest neighbor decide, a large one makes the neighbors count alike.</value>
+    public double Temperature { get; set; } = 1.0;
+
+    /// <summary>
+    /// Gets or sets the width of the kernel weights, from <see cref="WeightingScheme.Gaussian"/> to <see cref="WeightingScheme.Cosine"/>.
+    /// </summary>
+    /// <value>
+    /// Null (the default) uses the distance to the first row that is not a neighbor, so the width adapts to the data, as in
+    /// the R package kknn. A positive value is the distance at which the weight reaches zero, or the standard deviation of
+    /// the Gaussian.
+    /// </value>
+    public double? Bandwidth { get; set; }
+
+    /// <summary>
+    /// Gets or sets your own weighting, for <see cref="WeightingScheme.Custom"/>.
+    /// </summary>
+    /// <value>Null (the default) for none. It is not saved with a model; set it again after loading.</value>
+    [Newtonsoft.Json.JsonIgnore]
+    public INeighborWeighting? CustomWeighting { get; set; }
+
+    /// <summary>
+    /// Gets or sets how much each feature counts in the distance.
+    /// </summary>
+    /// <value>
+    /// Null (the default) when all count alike, else one weight of zero or more per feature. As in SciPy, a weight multiplies
+    /// the squared difference of the Euclidean distance, the absolute one of Manhattan, its power P of Minkowski, and the
+    /// products of Cosine. For Chebyshev it multiplies the absolute difference, where SciPy only tells zero from the rest.
+    /// </value>
+    public double[]? FeatureWeights { get; set; }
+
+    /// <summary>
+    /// Checks that the options are usable.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">An option is out of range.</exception>
+    public void Validate() => Settings().Validate(nameof(NNeighbors));
+
+    internal NeighborSettings Settings() => new()
+    {
+        Count = NNeighbors, Metric = Metric, P = P, Algorithm = Algorithm, LeafSize = LeafSize, Weights = Weights,
+        Temperature = Temperature, Bandwidth = Bandwidth, Custom = CustomWeighting, FeatureWeights = FeatureWeights,
+    };
 }
 
 /// <summary>
@@ -184,8 +230,15 @@ public enum DistanceMetric
 }
 
 /// <summary>
-/// Weighting schemes for neighbor voting.
+/// How much each neighbor counts, by its distance.
 /// </summary>
+/// <remarks>
+/// <para>Uniform and Distance are those of scikit-learn. The others follow Hechenbichler and Schliep, "Weighted
+/// k-Nearest-Neighbor Techniques and Ordinal Classification" (2004), except Softmax and Tricube. With a kernel and a bandwidth
+/// that no neighbor is within, the nearest neighbor decides.</para>
+/// <para><b>For Beginners:</b> Uniform is the usual choice. Distance and the others let closer neighbors count more, which
+/// often helps when some of the neighbors are far away.</para>
+/// </remarks>
 public enum WeightingScheme
 {
     /// <summary>
@@ -196,7 +249,44 @@ public enum WeightingScheme
     /// <summary>
     /// Closer neighbors contribute more (weight = 1/distance).
     /// </summary>
-    Distance = 1
+    Distance = 1,
+
+    /// <summary>
+    /// Weight exp(-distance / Temperature): it falls smoothly, and a neighbor at distance zero does not decide alone.
+    /// </summary>
+    Softmax = 2,
+
+    /// <summary>
+    /// The bell curve exp(-u^2 / 2). With a bandwidth u = distance / bandwidth. Without one u is the relative distance times
+    /// the normal quantile at 1 - 1 / (2 (k + 1)), as in the R package kknn.
+    /// </summary>
+    Gaussian = 3,
+
+    /// <summary>Weight 1 - u, where u is the distance divided by the bandwidth.</summary>
+    Triangular = 4,
+
+    /// <summary>Weight 1 - u^2.</summary>
+    Epanechnikov = 5,
+
+    /// <summary>Weight (1 - u^2)^2.</summary>
+    Biweight = 6,
+
+    /// <summary>Weight (1 - u^2)^3.</summary>
+    Triweight = 7,
+
+    /// <summary>Weight (1 - u^3)^3.</summary>
+    Tricube = 8,
+
+    /// <summary>Weight cos(u * pi / 2).</summary>
+    Cosine = 9,
+
+    /// <summary>
+    /// The nearest of k neighbors counts k, the next k - 1, and so on. Equal distances share the mean of their ranks.
+    /// </summary>
+    Rank = 10,
+
+    /// <summary>The weights come from <c>CustomWeighting</c>.</summary>
+    Custom = 11
 }
 
 /// <summary>

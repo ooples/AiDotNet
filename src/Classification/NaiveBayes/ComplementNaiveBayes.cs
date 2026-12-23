@@ -1,10 +1,5 @@
-using System.Text;
 using AiDotNet.Attributes;
-using AiDotNet.Classification;
-using AiDotNet.Enums;
 using AiDotNet.Models.Options;
-using Newtonsoft.Json;
-using Newtonsoft.Json.Linq;
 
 namespace AiDotNet.Classification.NaiveBayes;
 
@@ -72,163 +67,96 @@ namespace AiDotNet.Classification.NaiveBayes;
 public partial class ComplementNaiveBayes<T> : NaiveBayesBase<T>
 {
     /// <summary>
-    /// Complement feature log-probabilities: log P(feature|NOT class).
+    /// The log probability of each feature (column) in the rows outside each class (row).
     /// </summary>
     [AiDotNet.Attributes.FittedParameter]
     private Matrix<T>? _complementLogProbs;
+
+    // Files of older versions can hold a shift that made negative features positive. It is zero in new models.
     [AiDotNet.Attributes.FittedParameter]
     private Vector<T>? _featureMinShift;
 
-    /// <summary>
-    /// Whether to normalize feature weights.
-    /// </summary>
     private bool _normalize;
 
     /// <summary>
     /// Initializes a new instance of the ComplementNaiveBayes class.
     /// </summary>
-    /// <param name="options">Configuration options for the classifier.</param>
-    /// <param name="regularization">Optional regularization strategy.</param>
-    /// <param name="normalize">Whether to normalize feature weights (default true).</param>
-    public ComplementNaiveBayes(NaiveBayesOptions<T>? options = null,
-        IRegularization<T, Matrix<T>, Vector<T>>? regularization = null,
-        bool normalize = true)
-        : base(options, regularization)
+    /// <param name="options">The options, or null for scikit-learn's defaults.</param>
+    /// <param name="normalize">
+    /// Whether to divide the weights of each class by their sum, the second normalization of Rennie et al. (2003). The
+    /// default is false, as in scikit-learn.
+    /// </param>
+    public ComplementNaiveBayes(NaiveBayesOptions<T>? options = null, bool normalize = false)
+        : base(options)
     {
         _normalize = normalize;
     }
 
-    /// <summary>
-    /// Returns the model type identifier for this classifier.
-    /// </summary>
+    private protected override bool LearnsFromRowWeights => true;
 
     /// <summary>
-    /// Computes class-specific parameters for Complement Naive Bayes.
+    /// Computes how likely each feature is outside every class.
     /// </summary>
+    /// <param name="x">The training features matrix, with values of zero or more.</param>
+    /// <param name="y">The training labels vector.</param>
+    /// <exception cref="ArgumentException">A value is negative.</exception>
     protected override void ComputeClassParameters(Matrix<T> x, Vector<T> y)
     {
-        if (ClassLabels is null)
+        RefuseUnused(nameof(Options.MinCategories), Options.MinCategories is not null);
+        double[] sums = FeatureSums(NonNegative(RowValues, nameof(x)));
+        var logs = new double[sums.Length];
+        // With one class there is nothing outside it, and nothing to compare.
+        for (int c = 0; c < NumClasses && NumClasses > 1; c++)
         {
-            throw new InvalidOperationException("ClassLabels must be set before computing class parameters.");
+            // Added up over the other classes: the total minus this class would cancel when it holds nearly all of it.
+            double total = 0.0;
+            for (int j = 0; j < NumFeatures; j++)
+            {
+                double sum = Options.AlphaOf(j);
+                for (int other = 0; other < NumClasses; other++) sum += other == c ? 0.0 : sums[other * NumFeatures + j];
+                if (!(sum > 0.0))
+                {
+                    throw new InvalidOperationException($"Feature {j} occurs in one class only, which needs an Alpha above 0.");
+                }
+
+                total += logs[c * NumFeatures + j] = sum;
+            }
+
+            double size = 0.0;
+            for (int j = 0; j < NumFeatures; j++) size -= logs[c * NumFeatures + j] = Math.Log(logs[c * NumFeatures + j] / total);
+            if (!_normalize || size == 0.0) continue;
+            for (int j = 0; j < NumFeatures; j++) logs[c * NumFeatures + j] /= size;
         }
 
-        if (x.Rows == 0)
-        {
-            throw new ArgumentException("Training data must contain at least one sample.", nameof(x));
-        }
-
-        // Shift features to non-negative if any negatives are present: shift_f = max(0, -min_i x[i, f])
-        var engine = Engine;
-        var features = Tensor<T>.FromMatrix(x);
-        var shift = engine.TensorClampMin(engine.ReduceMax(engine.TensorNegate(features), new[] { 0 }, false), NumOps.Zero);
-        _featureMinShift = shift.ToVector();
-
-        // CNB expects non-negative counts per Rennie et al. (2003)
-        features = engine.TensorClampMin(engine.TensorAdd(features, shift.Reshape(1, x.Columns)), NumOps.Zero);
-        if (x.Columns != NumFeatures)
-        {
-            features = features.Slice(1, 0, NumFeatures);
-        }
-
-        T alpha = NumOps.FromDouble(Options.Alpha);
-
-        // For CNB, feature counts over all OTHER classes = all counts - this class's counts
-        // Summed directly over the samples outside the class, as the scalar loop did. total - class cancels when
-        // one class holds most of a feature's mass (float: 16777216 + 1 - 16777216 = 0 instead of 1) and can even
-        // go negative, which turns the log below into NaN for a small alpha.
-        var membership = ClassMembership(y);
-        var complementCounts = engine.TensorMatMul(
-            engine.TensorTranspose(engine.ScalarMinusTensor(NumOps.One, membership)), features);
-        var complementTotals = engine.ReduceSum(complementCounts, new[] { 1 }, true);
-
-        // Compute log probabilities with smoothing
-        // log P(feature|NOT class) = log((count + alpha) / (total + alpha * n_features))
-        var denominators = engine.TensorAddScalar(complementTotals, NumOps.Multiply(alpha, NumOps.FromDouble(NumFeatures)));
-        var logProbs = engine.TensorLog(engine.TensorDivide(engine.TensorAddScalar(complementCounts, alpha), denominators));
-
-        // If normalizing, divide by sum of absolute values (rows whose sum is zero are left as is)
-        if (_normalize)
-        {
-            var sumAbs = engine.ReduceSum(engine.TensorAbs(logProbs), new[] { 1 }, true);
-            var positive = engine.TensorGreaterThan(sumAbs, NumOps.Zero);
-            var ones = engine.TensorAddScalar(engine.TensorMultiplyScalar(sumAbs, NumOps.Zero), NumOps.One);
-            logProbs = engine.TensorDivide(logProbs, engine.TensorWhere(positive, sumAbs, ones));
-        }
-
-        _complementLogProbs = logProbs.ToMatrix();
+        _complementLogProbs = DoubleArrays.ToMatrix<T>(logs, NumClasses, NumFeatures);
+        _featureMinShift = new Vector<T>(NumFeatures);
     }
 
     /// <summary>
-    /// Computes the log-likelihood for a sample given a class.
+    /// Sets equal priors unless the options name some. scikit-learn ignores priors here; the paper's decision rule has them.
     /// </summary>
-    protected override T ComputeLogLikelihood(Vector<T> sample, int classIndex)
-    {
-        return SingleSampleLogLikelihood(sample, classIndex);
-    }
-
-    /// <inheritdoc/>
-    private protected override Tensor<T> ComputeLogLikelihoods(Matrix<T> input)
-    {
-        if (_complementLogProbs is null)
-        {
-            throw new InvalidOperationException("Model has not been trained.");
-        }
-
-        if (input.Rows == 0 || NumClasses == 0)
-        {
-            return new Tensor<T>(new[] { input.Rows, NumClasses });
-        }
-
-        // For CNB, we compute NEGATIVE sum of (feature * complement_weight)
-        // because we want to minimize the complement probability.
-        var engine = Engine;
-        var features = Tensor<T>.FromMatrix(input);
-        if (input.Columns != NumFeatures)
-        {
-            features = features.Slice(1, 0, NumFeatures);
-        }
-
-        // Apply the same shift used during training, clamped at zero
-        if (_featureMinShift is not null)
-        {
-            features = engine.TensorAdd(features, FitToLength(_featureMinShift, NumFeatures).AsTensor().Reshape(1, NumFeatures));
-        }
-
-        features = engine.TensorClampMin(features, NumOps.Zero);
-        var weighted = engine.TensorMatMul(features, engine.TensorTranspose(Tensor<T>.FromMatrix(_complementLogProbs)));
-        return engine.TensorNegate(weighted);
-    }
-
-    /// <inheritdoc/>
-    /// <summary>
-    /// Complement naive Bayes decides by the complement weights alone (Rennie et al. 2003, Table 4): the class
-    /// priors are left out unless the options give them explicitly, as scikit-learn's ComplementNB does. Uniform
-    /// log priors shift every class by the same amount, so they change neither the decision nor the probabilities.
-    /// </summary>
+    /// <param name="totalSamples">The number of training rows.</param>
     protected override void ComputeLogPriors(int totalSamples)
     {
-        base.ComputeLogPriors(totalSamples);
-        bool explicitPriors = Options.ClassPriors != null && Options.ClassPriors.Length == NumClasses;
-        if (NumClasses > 1 && !explicitPriors)
-        {
-            LogPriors = FilledVector(NumClasses, NumOps.Log(NumOps.FromDouble(1.0 / NumClasses)));
-        }
+        if (Options.ClassPriors is null) LogPriors = FilledVector(NumClasses, NumOps.FromDouble(-Math.Log(NumClasses)));
+        else base.ComputeLogPriors(totalSamples);
     }
 
+    /// <inheritdoc/>
+    protected override T ComputeLogLikelihood(Vector<T> sample, int classIndex) => SingleSampleLogLikelihood(sample, classIndex);
+
+    private protected override double[] ComputeLogLikelihoods(double[] values, int rows)
+    {
+        if (_complementLogProbs is null) throw new InvalidOperationException("Model must be trained before prediction.");
+        // A row fits a class well when it fits the rest badly, hence the minus sign.
+        return Products(Shifted(values, _featureMinShift), rows, Array.ConvertAll(DoubleArrays.From(_complementLogProbs), v => -v));
+    }
+
+    /// <inheritdoc/>
     public override ModelMetadata<T> GetModelMetadata()
     {
         var metadata = base.GetModelMetadata();
         metadata.AdditionalInfo["Normalize"] = _normalize;
         return metadata;
-    }
-
-    private void SerializeMatrix(Dictionary<string, object> data, string name, Matrix<T>? matrix)
-    {
-        SerializeMatrixValues(data, name, matrix);
-    }
-
-    private Matrix<T>? DeserializeMatrix(JObject obj, string name)
-    {
-        return DeserializeMatrixValues(obj, name);
     }
 }

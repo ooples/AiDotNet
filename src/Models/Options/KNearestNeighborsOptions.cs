@@ -1,3 +1,6 @@
+using AiDotNet.Attributes;
+using AiDotNet.Classification.Neighbors;
+
 namespace AiDotNet.Models.Options;
 
 /// <summary>
@@ -28,9 +31,7 @@ namespace AiDotNet.Models.Options;
 /// Instead, it simply remembers all the training examples and uses them directly when making predictions.
 /// This makes it easy to understand but can make it slower for predictions on large datasets.
 /// 
-/// This class inherits from NonLinearRegressionOptions, so all the general non-linear regression settings
-/// are also available. The additional setting specific to KNN lets you configure how many neighbors to
-/// consider when making predictions.</para>
+/// The settings this class inherits from NonLinearRegressionOptions belong to kernel models and have no effect here.</para>
 /// </remarks>
 public class KNearestNeighborsOptions : NonLinearRegressionOptions
 {
@@ -82,4 +83,78 @@ public class KNearestNeighborsOptions : NonLinearRegressionOptions
     /// neighbors that are closer to the new point count more than ones further away.</para>
     /// </remarks>
     public WeightingScheme Weights { get; set; } = WeightingScheme.Uniform;
+
+    /// <summary>
+    /// Gets or sets how the distance between two rows is measured.
+    /// </summary>
+    /// <value>Default is <see cref="DistanceMetric.Euclidean"/>.</value>
+    public DistanceMetric Metric { get; set; } = DistanceMetric.Euclidean;
+
+    /// <summary>
+    /// Gets or sets the power of the <see cref="DistanceMetric.Minkowski"/> distance.
+    /// </summary>
+    /// <value>Default is 2, which equals the Euclidean distance; 1 equals Manhattan.</value>
+    public double P { get; set; } = 2.0;
+
+    /// <summary>
+    /// Gets or sets how the neighbors are searched for.
+    /// </summary>
+    /// <value>
+    /// <see cref="KNNAlgorithm.Auto"/> (default) uses a k-d tree up to 15 features when fewer than half of the rows are
+    /// neighbors, else brute force. The choice changes only the speed.
+    /// </value>
+    [OptionBehaviourExempt("Chooses how the neighbors are searched for; every algorithm returns the same neighbors, so predictions cannot show it.")]
+    public KNNAlgorithm Algorithm { get; set; } = KNNAlgorithm.Auto;
+
+    /// <summary>
+    /// Gets or sets the most rows in a leaf of the search tree.
+    /// </summary>
+    /// <value>Default is 30. It changes only the speed.</value>
+    [OptionBehaviourExempt("Sets the leaf size of the k-d or ball tree; every leaf size returns the same neighbors, so predictions cannot show it.")]
+    public int LeafSize { get; set; } = 30;
+
+    /// <summary>
+    /// Gets or sets how fast the weight falls with the distance, for <see cref="WeightingScheme.Softmax"/>.
+    /// </summary>
+    /// <value>Default is 1. A small value lets the nearest neighbor decide, a large one makes the neighbors count alike.</value>
+    public double Temperature { get; set; } = 1.0;
+
+    /// <summary>
+    /// Gets or sets the width of the kernel weights, from <see cref="WeightingScheme.Gaussian"/> to <see cref="WeightingScheme.Cosine"/>.
+    /// </summary>
+    /// <value>
+    /// Null (the default) uses the distance to the first row that is not a neighbor, so the width adapts to the data, as in
+    /// the R package kknn. A positive value is the distance at which the weight reaches zero, or the standard deviation of
+    /// the Gaussian.
+    /// </value>
+    public double? Bandwidth { get; set; }
+
+    /// <summary>
+    /// Gets or sets your own weighting, for <see cref="WeightingScheme.Custom"/>.
+    /// </summary>
+    /// <value>Null (the default) for none. It is not saved with a model; set it again after loading.</value>
+    [Newtonsoft.Json.JsonIgnore]
+    public INeighborWeighting? CustomWeighting { get; set; }
+
+    /// <summary>
+    /// Gets or sets how much each feature counts in the distance.
+    /// </summary>
+    /// <value>
+    /// Null (the default) when all count alike, else one weight of zero or more per feature. As in SciPy, a weight multiplies
+    /// the squared difference of the Euclidean distance, the absolute one of Manhattan, its power P of Minkowski, and the
+    /// products of Cosine. For Chebyshev it multiplies the absolute difference, where SciPy only tells zero from the rest.
+    /// </value>
+    public double[]? FeatureWeights { get; set; }
+
+    /// <summary>
+    /// Checks that the options are usable.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">An option is out of range.</exception>
+    public void Validate() => Settings().Validate(nameof(K));
+
+    internal NeighborSettings Settings() => new()
+    {
+        Count = K, Metric = Metric, P = P, Algorithm = Algorithm, LeafSize = LeafSize, Weights = Weights,
+        Temperature = Temperature, Bandwidth = Bandwidth, Custom = CustomWeighting, FeatureWeights = FeatureWeights,
+    };
 }

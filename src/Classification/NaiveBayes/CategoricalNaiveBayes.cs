@@ -1,10 +1,5 @@
-using System.Text;
 using AiDotNet.Attributes;
-using AiDotNet.Classification;
-using AiDotNet.Enums;
 using AiDotNet.Models.Options;
-using Newtonsoft.Json;
-using Newtonsoft.Json.Linq;
 
 namespace AiDotNet.Classification.NaiveBayes;
 
@@ -47,7 +42,7 @@ namespace AiDotNet.Classification.NaiveBayes;
 /// // Use AiModelBuilder facade for categoricalnaivebayes classification
 /// var builder = new AiModelBuilder&lt;double, Matrix&lt;double&gt;, Vector&lt;double&gt;&gt;()
 ///     .ConfigureModel(new CategoricalNaiveBayes&lt;double&gt;(
-///         new NaiveBayesOptions&lt;double&gt;()));
+///         new NaiveBayesOptions&lt;double&gt; { MinCategories = new[] { 9 } }));
 ///
 /// var result = builder.Build(features, labels);
 /// var prediction = result.Predict(newSample);
@@ -63,186 +58,106 @@ namespace AiDotNet.Classification.NaiveBayes;
 public partial class CategoricalNaiveBayes<T> : NaiveBayesBase<T>
 {
     /// <summary>
-    /// Number of categories per feature.
+    /// The number of categories of each feature.
     /// </summary>
     private int[]? _numCategories;
 
     /// <summary>
-    /// Category log-probabilities: log P(category|class).
-    /// Structure: [class_index][feature_index][category_index]
+    /// The log probability of each category (column) of each feature (row), per class.
     /// </summary>
     private Matrix<T>[]? _categoryLogProbs;
 
     /// <summary>
     /// Initializes a new instance of the CategoricalNaiveBayes class.
     /// </summary>
-    /// <param name="options">Configuration options for the classifier.</param>
-    /// <param name="regularization">Optional regularization strategy.</param>
-    public CategoricalNaiveBayes(NaiveBayesOptions<T>? options = null,
-        IRegularization<T, Matrix<T>, Vector<T>>? regularization = null)
-        : base(options, regularization)
+    /// <param name="options">The options, or null for scikit-learn's defaults.</param>
+    public CategoricalNaiveBayes(NaiveBayesOptions<T>? options = null)
+        : base(options)
     {
     }
 
-    /// <summary>
-    /// Returns the model type identifier for this classifier.
-    /// </summary>
+    private protected override bool LearnsFromRowWeights => true;
 
     /// <summary>
-    /// Computes category probabilities for all classes.
+    /// Computes how likely each category is in every class: (rows that have it + alpha) / (rows + alpha * categories).
     /// </summary>
+    /// <param name="x">The training features matrix: category numbers 0, 1, 2 and so on.</param>
+    /// <param name="y">The training labels vector.</param>
+    /// <exception cref="ArgumentException">A category number is negative.</exception>
     protected override void ComputeClassParameters(Matrix<T> x, Vector<T> y)
     {
-        if (ClassLabels is null)
+        double[] values = NonNegative(RowValues, nameof(x));
+        int[] atLeast = Options.MinCategories ?? new[] { 1 };
+        if (atLeast.Length != 1 && atLeast.Length != NumFeatures)
         {
-            throw new InvalidOperationException("ClassLabels must be set before computing class parameters.");
+            throw new InvalidOperationException($"MinCategories has {atLeast.Length} entries for {NumFeatures} features.");
         }
 
-        var engine = Engine;
-        var features = Tensor<T>.FromMatrix(x);
-        if (x.Columns != NumFeatures)
-        {
-            features = features.Slice(1, 0, NumFeatures);
-        }
-
-        // Determine number of categories per feature: floor(max value) + 1 (categories are 0-indexed, at least one)
-        int largestCategory = 0;
-        if (x.Rows > 0 && NumFeatures > 0)
-        {
-            largestCategory = Math.Max(0, (int)NumOps.ToDouble(engine.TensorMaxValue(features)));
-            var columnMax = engine.ReduceMax(features, new[] { 0 }, false);
-            _numCategories = engine.TensorAddScalar(
-                engine.TensorClampMin(CategoryIndices(columnMax, largestCategory), 0), 1).ToArray();
-        }
-        else
-        {
-            _numCategories = Enumerable.Repeat(1, NumFeatures).ToArray();
-        }
-
-        int maxCats = NumFeatures == 0 ? 0 : _numCategories.Max();
-        int width = maxCats + 1; // extra slot collects invalid (negative) categories
-
-        // Count category occurrences per class and feature with one bin count (in int: a running count in T
-        // stops at 2048 for Half)
-        T alpha = NumOps.FromDouble(Options.Alpha);
-        var counts = new Tensor<T>(new[] { NumClasses * NumFeatures * width });
-        if (x.Rows > 0 && NumFeatures > 0 && NumClasses > 0)
-        {
-            var choices = CategoryChoices(features, largestCategory, maxCats);
-            var classOffsets = engine.TensorMultiplyScalar(GetClassIndexTensor(y), NumFeatures * width).Reshape(x.Rows, 1);
-            var featureOffsets = engine.TensorMultiplyScalar(engine.TensorArange<int>(0, NumFeatures), width).Reshape(1, NumFeatures);
-            var codes = engine.TensorAdd(engine.TensorAdd(choices, classOffsets), featureOffsets).Reshape(x.Rows * NumFeatures);
-            int bins = NumClasses * NumFeatures * width;
-            counts = CountsToValues(engine.TensorBinCount(codes, bins).Slice(0, 0, bins));
-        }
-
-        // P(category | class) = (count + alpha) / (class_count + alpha * num_categories); unused slots stay 0
-        var categoryCounts = counts.Reshape(NumClasses, NumFeatures, width).Slice(2, 0, maxCats);
-        var classCounts = CountsToValues(new Tensor<int>(ClassCounts ?? new int[NumClasses], new[] { NumClasses })).ToVector();
-        var numCats = CountsToValues(new Tensor<int>(_numCategories, new[] { NumFeatures })).ToVector();
-        var denominators = engine.TensorAdd(
-            classCounts.Length == 0 ? new Tensor<T>(new[] { 0, 1, 1 }) : classCounts.AsTensor().Reshape(NumClasses, 1, 1),
-            numCats.Length == 0
-                ? new Tensor<T>(new[] { 1, 0, 1 })
-                : engine.TensorMultiplyScalar(numCats.AsTensor(), alpha).Reshape(1, NumFeatures, 1));
-        var logProbs = engine.TensorLog(engine.TensorDivide(engine.TensorAddScalar(categoryCounts, alpha), denominators));
-        var zeros = new Tensor<T>(new[] { NumClasses, NumFeatures, maxCats });
-        var used = engine.TensorAdd(zeros, UsedCategorySlots(maxCats).Reshape(1, NumFeatures, maxCats));
-        var table = engine.TensorWhere(used, logProbs, zeros);
-
-        // Category log probabilities per class: [NumFeatures, maxCats]
-        _categoryLogProbs = new Matrix<T>[NumClasses];
-        for (int c = 0; c < NumClasses; c++)
-        {
-            _categoryLogProbs[c] = table.Slice(0, c, c + 1).Reshape(NumFeatures, maxCats).ToMatrix();
-        }
-    }
-
-    /// <summary>
-    /// floor(value) for values in [0, limit), -1 below zero and limit at or above limit.
-    /// </summary>
-    private Tensor<int> CategoryIndices(Tensor<T> values, int limit)
-    {
-        var boundaries = Engine.TensorArange<T>(0, limit + 1);
-        return Engine.TensorSubtractScalar(Engine.TensorSearchSorted(boundaries, values, true), 1);
-    }
-
-    /// <summary>
-    /// The table slot of every value: its category, or <paramref name="invalidSlot"/> for categories that are
-    /// negative or not below <paramref name="invalidSlot"/>.
-    /// </summary>
-    private Tensor<int> CategoryChoices(Tensor<T> values, int limit, int invalidSlot)
-    {
-        var engine = Engine;
-        var categories = engine.TensorClampMax(CategoryIndices(values, Math.Max(limit, invalidSlot)), invalidSlot);
-        var negative = engine.TensorLessThan(categories, 0);
-        return engine.TensorAdd(categories, engine.TensorMultiplyScalar(negative, invalidSlot + 1));
-    }
-
-    /// <summary>
-    /// [NumFeatures, maxCats] 1 where category k exists for feature j (k &lt; num_categories[j]), otherwise 0.
-    /// </summary>
-    private Tensor<T> UsedCategorySlots(int maxCats)
-    {
-        var flags = new int[NumFeatures * maxCats];
-        if (_numCategories is not null)
+        var categories = new int[NumFeatures];
+        for (int j = 0; j < NumFeatures; j++) categories[j] = atLeast[atLeast.Length == 1 ? 0 : j];
+        for (int at = 0; at < values.Length; at += NumFeatures)
         {
             for (int j = 0; j < NumFeatures; j++)
             {
-                for (int k = 0; k < _numCategories[j] && k < maxCats; k++)
+                double category = values[at + j];
+                if (category < categories[j]) continue;
+                if (category >= int.MaxValue) throw new ArgumentException($"The category number {category} is too large.", nameof(x));
+                categories[j] = (int)category + 1;
+            }
+        }
+
+        int widest = categories.Max();
+        var tables = new double[NumClasses][];
+        for (int c = 0; c < NumClasses; c++) tables[c] = new double[NumFeatures * widest];
+        for (int row = 0; row < x.Rows; row++)
+        {
+            double[] table = tables[RowClasses[row]];
+            for (int j = 0; j < NumFeatures; j++) table[j * widest + (int)values[row * NumFeatures + j]] += RowWeights[row];
+        }
+
+        for (int c = 0; c < NumClasses; c++)
+        {
+            for (int j = 0; j < NumFeatures; j++)
+            {
+                double alpha = Options.AlphaOf(j), total = ClassWeights[c] + alpha * categories[j];
+                for (int k = 0; k < categories[j]; k++)
                 {
-                    flags[j * maxCats + k] = 1;
+                    tables[c][j * widest + k] = LogRatio(tables[c][j * widest + k] + alpha, total);
                 }
             }
         }
 
-        return Engine.TensorGather(Engine.TensorArange<T>(0, 2), new Tensor<int>(flags, new[] { flags.Length }), 0)
-            .Reshape(NumFeatures, maxCats);
-    }
-
-    /// <summary>
-    /// Computes the log-likelihood for a sample given a class.
-    /// </summary>
-    protected override T ComputeLogLikelihood(Vector<T> sample, int classIndex)
-    {
-        return SingleSampleLogLikelihood(sample, classIndex);
+        _numCategories = categories;
+        _categoryLogProbs = Array.ConvertAll(tables, table => DoubleArrays.ToMatrix<T>(table, NumFeatures, widest));
     }
 
     /// <inheritdoc/>
-    private protected override Tensor<T> ComputeLogLikelihoods(Matrix<T> input)
+    protected override T ComputeLogLikelihood(Vector<T> sample, int classIndex) => SingleSampleLogLikelihood(sample, classIndex);
+
+    private protected override double[] ComputeLogLikelihoods(double[] values, int rows)
     {
-        if (_numCategories is null || _categoryLogProbs is null)
+        if (_numCategories is not { } categories || _categoryLogProbs is null)
         {
-            throw new InvalidOperationException("Model has not been trained.");
+            throw new InvalidOperationException("Model must be trained before prediction.");
         }
 
-        if (input.Rows == 0 || NumClasses == 0 || NumFeatures == 0)
+        NonNegative(values, "input");
+        for (int k = 0, feature = 0; k < values.Length; k++, feature = feature + 1 == NumFeatures ? 0 : feature + 1)
         {
-            return new Tensor<T>(new[] { input.Rows, NumClasses });
+            if (values[k] < categories[feature]) continue;
+            throw new ArgumentException(
+                $"Feature {feature} has category {values[k]}, but training saw only 0 to {categories[feature] - 1}. " +
+                "Set MinCategories to reserve room for categories that training may not contain.");
         }
 
-        // Sum the log probability of each feature's category; unknown categories contribute 0 (log(1) = 0)
-        var engine = Engine;
-        var features = Tensor<T>.FromMatrix(input);
-        if (input.Columns != NumFeatures)
+        double[][] tables = Array.ConvertAll(_categoryLogProbs, DoubleArrays.From);
+        int widest = _categoryLogProbs[0].Columns;
+        return PerRowAndClass(rows, (row, c) =>
         {
-            features = features.Slice(1, 0, NumFeatures);
-        }
-
-        int maxCats = _categoryLogProbs[0].Columns;
-        var perClass = new Tensor<T>[NumClasses];
-        for (int c = 0; c < NumClasses; c++)
-        {
-            perClass[c] = Tensor<T>.FromMatrix(_categoryLogProbs[c]);
-        }
-
-        // Slot maxCats is zero and absorbs negative or too-large categories
-        var table = engine.TensorConcatenate(new[]
-        {
-            engine.TensorStack(perClass, 0),
-            new Tensor<T>(new[] { NumClasses, NumFeatures, 1 })
-        }, 2);
-        return SumSelectedLogProbabilities(CategoryChoices(features, maxCats, maxCats), table, maxCats + 1);
+            double sum = 0.0;
+            for (int j = 0; j < NumFeatures; j++) sum += tables[c][j * widest + (int)values[row * NumFeatures + j]];
+            return sum;
+        });
     }
 
     /// <inheritdoc/>
@@ -254,16 +169,7 @@ public partial class CategoricalNaiveBayes<T> : NaiveBayesBase<T>
             metadata.AdditionalInfo["TotalCategories"] = _numCategories.Sum();
             metadata.AdditionalInfo["MaxCategoriesPerFeature"] = _numCategories.Max();
         }
+
         return metadata;
-    }
-
-    private void SerializeMatrix(Dictionary<string, object> data, string name, Matrix<T>? matrix)
-    {
-        SerializeMatrixValues(data, name, matrix);
-    }
-
-    private Matrix<T>? DeserializeMatrix(JObject obj, string name)
-    {
-        return DeserializeMatrixValues(obj, name);
     }
 }

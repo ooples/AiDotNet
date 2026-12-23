@@ -80,7 +80,7 @@ public class ClassificationLabelInvarianceTests
         [Name(typeof(BernoulliNaiveBayes<>))] = new(() => new BernoulliNaiveBayes<double>(),
             shiftExclusion: "reads each feature as present or absent at a fixed threshold, so an offset changes what it sees"),
         [Name(typeof(CalibratedClassifier<>))] = new(() => new CalibratedClassifier<double>(new GaussianNaiveBayes<double>(), new CalibratedClassifierOptions<double> { Seed = 7 })),
-        [Name(typeof(CategoricalNaiveBayes<>))] = new(() => new CategoricalNaiveBayes<double>(),
+        [Name(typeof(CategoricalNaiveBayes<>))] = new(() => new CategoricalNaiveBayes<double>(new NaiveBayesOptions<double> { MinCategories = new[] { 10 } }),
             shiftExclusion: "reads values as integer category codes (scikit-learn's CategoricalNB), so they are not continuous"),
         [Name(typeof(ClassifierChain<>))] = new(() => new ClassifierChain<double>()),
         [Name(typeof(ComplementNaiveBayes<>))] = new(() => new ComplementNaiveBayes<double>(),

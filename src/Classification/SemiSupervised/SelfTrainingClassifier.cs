@@ -1,6 +1,7 @@
 using System.Text;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
+using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
 using AiDotNet.Tensors.Helpers;
 using AiDotNet.Validation;
@@ -459,6 +460,30 @@ public partial class SelfTrainingClassifier<T> : SemiSupervisedClassifierBase<T>
     public override Vector<T> Predict(Matrix<T> input)
     {
         return _baseClassifier.Predict(input);
+    }
+
+    /// <summary>
+    /// Predicts class probabilities: those of the base classifier after its last training round.
+    /// </summary>
+    /// <param name="input">The feature matrix.</param>
+    /// <returns>One row per sample and one column per class, in the order of <c>ClassLabels</c>.</returns>
+    /// <exception cref="InvalidOperationException">The model is not trained, or its base classifier has no probabilities.</exception>
+    public Matrix<T> PredictProbabilities(Matrix<T> input) => ProbabilisticBase().PredictProbabilities(input);
+
+    /// <summary>
+    /// Predicts the log of each class probability, as the base classifier computes it.
+    /// </summary>
+    /// <param name="input">The feature matrix.</param>
+    /// <returns>One row per sample and one column per class, in the order of <c>ClassLabels</c>.</returns>
+    /// <exception cref="InvalidOperationException">The model is not trained, or its base classifier has no probabilities.</exception>
+    public Matrix<T> PredictLogProbabilities(Matrix<T> input) => ProbabilisticBase().PredictLogProbabilities(input);
+
+    private IProbabilisticClassifier<T> ProbabilisticBase()
+    {
+        if (NumClasses == 0) throw new InvalidOperationException("Model must be trained before making predictions.");
+        return ClassifierProbabilities.Of<T>(_baseClassifier) ?? throw new InvalidOperationException(
+            $"The base classifier {TrainingWeights.NameOf(_baseClassifier)} gives no probabilities. " +
+            "A support vector classifier gives them when its Probability option is set.");
     }
 
     /// <summary>
