@@ -26,6 +26,10 @@ public static class FitnessCalculatorFactory
             FitnessCalculatorType.HuberLoss => new HuberLossFitnessCalculator<T, TInput, TOutput>(),
             FitnessCalculatorType.RootMeanSquaredError => new RootMeanSquaredErrorFitnessCalculator<T, TInput, TOutput>(),
             FitnessCalculatorType.ExponentialLoss => new ExponentialLossFitnessCalculator<T, TInput, TOutput>(),
+            FitnessCalculatorType.ConcordanceIndex => new ConcordanceIndexFitnessCalculator<T, TInput, TOutput>(),
+            FitnessCalculatorType.IntegratedBrierScore => new IntegratedBrierScoreFitnessCalculator<T, TInput, TOutput>(),
+            FitnessCalculatorType.UnoConcordanceIndex => new UnoConcordanceIndexFitnessCalculator<T, TInput, TOutput>(),
+            FitnessCalculatorType.TimeDependentAUC => new TimeDependentAUCFitnessCalculator<T, TInput, TOutput>(),
             FitnessCalculatorType.Custom => throw new ArgumentException("Custom fitness calculators must be created directly, not through the factory."),
             _ => throw new ArgumentException($"Unsupported fitness calculator type: {type}"),
         };

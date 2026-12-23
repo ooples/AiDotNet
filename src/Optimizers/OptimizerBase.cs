@@ -1088,6 +1088,11 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
         }
 
         var predictions = PredictForEvaluation(model, X);
+        if (SurvivalStats.TryScore(model, X, y, predictions) is { } survivalSet)
+        {
+            return survivalSet;
+        }
+
 
         // First-class multi-output (n×H) regression: score by uniform-average R² instead of collapsing to a
         // single vector (which is meaningless for an n×H target and which ConvertToVector cannot even flatten).
@@ -1189,6 +1194,11 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
         }
 
         var predictions = PredictForEvaluation(model, X);
+        if (SurvivalStats.TryScore(model, X, y, predictions) is { } survivalSet)
+        {
+            return survivalSet;
+        }
+
         var inputSize = InputHelper<T, TInput>.GetInputSize(X);
 
         // First-class multi-output (n×H) regression: uniform-average R² + pooled error stats (see helper).
@@ -1522,7 +1532,8 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
                 ErrorStats = bestStepData.EvaluationData.TrainingSet.ErrorStats,
                 ActualBasicStats = bestStepData.EvaluationData.TrainingSet.ActualBasicStats,
                 PredictedBasicStats = bestStepData.EvaluationData.TrainingSet.PredictedBasicStats,
-                PredictionStats = bestStepData.EvaluationData.TrainingSet.PredictionStats
+                PredictionStats = bestStepData.EvaluationData.TrainingSet.PredictionStats,
+                SurvivalStats = bestStepData.EvaluationData.TrainingSet.SurvivalStats
             },
             new OptimizationResult<T, TInput, TOutput>.DatasetResult
             {
@@ -1532,7 +1543,8 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
                 ErrorStats = bestStepData.EvaluationData.ValidationSet.ErrorStats,
                 ActualBasicStats = bestStepData.EvaluationData.ValidationSet.ActualBasicStats,
                 PredictedBasicStats = bestStepData.EvaluationData.ValidationSet.PredictedBasicStats,
-                PredictionStats = bestStepData.EvaluationData.ValidationSet.PredictionStats
+                PredictionStats = bestStepData.EvaluationData.ValidationSet.PredictionStats,
+                SurvivalStats = bestStepData.EvaluationData.ValidationSet.SurvivalStats
             },
             new OptimizationResult<T, TInput, TOutput>.DatasetResult
             {
@@ -1542,7 +1554,8 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
                 ErrorStats = bestStepData.EvaluationData.TestSet.ErrorStats,
                 ActualBasicStats = bestStepData.EvaluationData.TestSet.ActualBasicStats,
                 PredictedBasicStats = bestStepData.EvaluationData.TestSet.PredictedBasicStats,
-                PredictionStats = bestStepData.EvaluationData.TestSet.PredictionStats
+                PredictionStats = bestStepData.EvaluationData.TestSet.PredictionStats,
+                SurvivalStats = bestStepData.EvaluationData.TestSet.SurvivalStats
             },
             bestStepData.FitDetectionResult,
             IterationHistoryList.Count,

@@ -245,6 +245,7 @@ public abstract class CrossValidatorBase<T, TInput, TOutput> : ICrossValidator<T
                 validationIndices  // Pass the validation indices for this fold
             );
 
+            foldResult.SurvivalStats = SurvivalStats.TryScore(foldModel, XValidation, yValidation, validationPredictions)?.SurvivalStats;
             foldResults.Add(foldResult);
             foldIndex++;
         }

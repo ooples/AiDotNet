@@ -508,6 +508,11 @@ public abstract partial class GeneticBase<T, TInput, TOutput> :
         }
 
         var predictions = model.Predict(X);
+        if (SurvivalStats.TryScore(model, X, y, predictions) is { } survivalSet)
+        {
+            return survivalSet;
+        }
+
         var inputSize = InputHelper<T, TInput>.GetInputSize(X);
 
         if (!TryGetAlignedVectorsForGenetics(y, predictions, out var actual, out var predicted))

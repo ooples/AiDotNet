@@ -21,10 +21,10 @@ namespace AiDotNet.Generators;
 /// never reading it; Dreamer, World Models and Decision Transformer all passed every generated test
 /// because those tests only proved the models RUN.</item>
 /// <item>ADNOPT002: an options class configuring a model that cites a <c>[ResearchPaper]</c>, with no
-/// <c>[PaperDefault]</c> on any of its properties.</item>
+/// <c>[PaperDefault]</c> on any of its properties and no <c>[NoPaperDefaults]</c>.</item>
 /// <item>ADNOPT003: a <c>[PaperDefault]</c> with no source, or whose value cannot be assigned to the
-/// property it annotates.</item>
-/// <item>ADNOPT004: an <c>[OptionBehaviourExempt]</c> with a blank reason.</item>
+/// property it annotates; or a class with both <c>[NoPaperDefaults]</c> and a <c>[PaperDefault]</c>.</item>
+/// <item>ADNOPT004: an <c>[OptionBehaviourExempt]</c> or a <c>[NoPaperDefaults]</c> with a blank reason.</item>
 /// <item>ADNOPT005: a baseline entry in <see cref="OptionsFidelityBaselines"/> that no longer violates,
 /// so a fix cannot land without removing its line.</item>
 /// </list>
@@ -43,6 +43,7 @@ public sealed class OptionsFidelityAnalyzer : DiagnosticAnalyzer
 {
     internal const string ModelOptionsMetadataName = "AiDotNet.Models.Options.ModelOptions";
     internal const string PaperDefaultAttributeName = "AiDotNet.Attributes.PaperDefaultAttribute";
+    internal const string NoPaperDefaultsAttributeName = "AiDotNet.Attributes.NoPaperDefaultsAttribute";
     internal const string OptionBehaviourExemptAttributeName = "AiDotNet.Attributes.OptionBehaviourExemptAttribute";
 
     internal static readonly DiagnosticDescriptor UnreadOption = new(
@@ -54,7 +55,7 @@ public sealed class OptionsFidelityAnalyzer : DiagnosticAnalyzer
 
     internal static readonly DiagnosticDescriptor MissingPaperDefaults = new(
         "ADNOPT002", "Options class of a paper model declares no paper defaults",
-        "'{0}' configures {1}, which cites a research paper, but declares no [PaperDefault]; annotate the properties whose values the paper states, with the section or table each comes from",
+        "'{0}' configures {1}, which cites a research paper, but declares no [PaperDefault]; annotate the properties whose values the paper states, with the section or table each comes from, or declare [NoPaperDefaults] with what you checked if the paper states none",
         "AiDotNet.OptionsFidelity", DiagnosticSeverity.Error, isEnabledByDefault: true,
         description: "Without declared paper values nothing checks that the shipped defaults are the paper's. Existing violations are listed in OptionsFidelityBaselines.OptionsWithoutPaperDefaults, which may only shrink.",
         customTags: WellKnownDiagnosticTags.CompilationEnd);
@@ -66,8 +67,8 @@ public sealed class OptionsFidelityAnalyzer : DiagnosticAnalyzer
         description: "A paper value must cite where it is stated and must be assignable to the property it declares.");
 
     internal static readonly DiagnosticDescriptor BlankExemptionReason = new(
-        "ADNOPT004", "Option-sensitivity exemption has no reason",
-        "[OptionBehaviourExempt] on '{0}' has a blank reason; state why perturbing this option cannot change observable behaviour at test scale",
+        "ADNOPT004", "Exemption has no reason",
+        "[{1}] on '{0}' has a blank reason; state {2}",
         "AiDotNet.OptionsFidelity", DiagnosticSeverity.Error, isEnabledByDefault: true,
         description: "An exemption nobody had to explain is indistinguishable from a hidden defect.");
 
@@ -224,7 +225,7 @@ public sealed class OptionsFidelityAnalyzer : DiagnosticAnalyzer
                                  m => m.Options.OriginalDefinition, SymbolEqualityComparer.Default))
                 {
                     var options = group.Key;
-                    if (DeclaresAnyPaperDefault(options)) continue;
+                    if (DeclaresAnyPaperDefault(options) || NoPaperDefaults(options) is not null) continue;
                     string key = options.ToDisplayString();
                     undeclared.Add(key);
                     if (OptionsFidelityBaselines.OptionsWithoutPaperDefaults.Contains(key)) continue;
@@ -407,7 +408,8 @@ public sealed class OptionsFidelityAnalyzer : DiagnosticAnalyzer
             {
                 string? reason = attribute.ConstructorArguments.Length == 1 ? attribute.ConstructorArguments[0].Value as string : null;
                 if (string.IsNullOrWhiteSpace(reason))
-                    context.ReportDiagnostic(Diagnostic.Create(BlankExemptionReason, location, display));
+                    context.ReportDiagnostic(Diagnostic.Create(BlankExemptionReason, location, display,
+                        "OptionBehaviourExempt", "why perturbing this option cannot change observable behaviour at test scale"));
                 continue;
             }
 
@@ -444,6 +446,8 @@ public sealed class OptionsFidelityAnalyzer : DiagnosticAnalyzer
     /// </summary>
     private static void ValidateClassPaperDefaults(SymbolAnalysisContext context, INamedTypeSymbol type)
     {
+        ValidateNoPaperDefaults(context, type);
+
         var classLevel = type.GetAttributes()
             .Where(a => a.AttributeClass?.ToDisplayString() == PaperDefaultAttributeName).ToList();
         if (classLevel.Count == 0) return;
@@ -573,6 +577,31 @@ public sealed class OptionsFidelityAnalyzer : DiagnosticAnalyzer
         }
 
         return null;
+    }
+
+    private static AttributeData? NoPaperDefaults(INamedTypeSymbol type)
+        => type.GetAttributes().FirstOrDefault(a => a.AttributeClass?.ToDisplayString() == NoPaperDefaultsAttributeName);
+
+    /// <summary>ADNOPT004 for a blank reason, ADNOPT003 for a class that also declares or inherits a paper value.</summary>
+    private static void ValidateNoPaperDefaults(SymbolAnalysisContext context, INamedTypeSymbol type)
+    {
+        if (NoPaperDefaults(type) is not { } attribute) return;
+        Location location = attribute.ApplicationSyntaxReference is { } reference
+            ? Location.Create(reference.SyntaxTree, reference.Span)
+            : type.Locations.FirstOrDefault() ?? Location.None;
+
+        string? reason = attribute.ConstructorArguments.Length == 1 ? attribute.ConstructorArguments[0].Value as string : null;
+        if (string.IsNullOrWhiteSpace(reason))
+        {
+            context.ReportDiagnostic(Diagnostic.Create(BlankExemptionReason, location, type.ToDisplayString(),
+                "NoPaperDefaults", "which text of the paper was checked, or that it was not accessible"));
+        }
+
+        if (DeclaresAnyPaperDefault(type))
+        {
+            context.ReportDiagnostic(Diagnostic.Create(InvalidPaperDefault, location, type.ToDisplayString(),
+                "contradicts [NoPaperDefaults] on the same class; keep the one that is true"));
+        }
     }
 
     private static bool DeclaresAnyPaperDefault(INamedTypeSymbol options)

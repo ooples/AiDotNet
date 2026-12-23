@@ -23326,7 +23326,6 @@ AiDotNet.Kernels.GridInterpolationKernel<T>.ComputeInterpolationMatrix(AiDotNet.
 AiDotNet.Kernels.GridInterpolationKernel<T>.KissGpMultiply(AiDotNet.Tensors.LinearAlgebra.Vector<T>! v, AiDotNet.Tensors.LinearAlgebra.Tensor<int>! interpolationIndices, AiDotNet.Tensors.LinearAlgebra.Matrix<T>! interpolationWeights) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
 static AiDotNet.Kernels.GridInterpolationKernel<T>.WithUniformGrid(AiDotNet.Interfaces.IKernelFunction<T>! baseKernel, (T Min, T Max)[]! bounds, int gridPointsPerDim) -> AiDotNet.Kernels.GridInterpolationKernel<T>!
 *REMOVED*AiDotNet.SurvivalAnalysis.RandomSurvivalForest<T>.RandomSurvivalForest(int numTrees = 100, int maxDepth = 10, int minSamplesLeaf = 6, int maxFeatures = 0, int? seed = null) -> void
-AiDotNet.SurvivalAnalysis.RandomSurvivalForest<T>.RandomSurvivalForest(int numTrees = 100, int maxDepth = 10, int minSamplesLeaf = 6, int maxFeatures = 0, int? seed = null, bool bootstrap = true) -> void
 AiDotNet.SurvivalAnalysis.RandomSurvivalForest<T>.Bootstrap.get -> bool
 override AiDotNet.SurvivalAnalysis.RandomSurvivalForest<T>.PredictCumulativeHazard(AiDotNet.Tensors.LinearAlgebra.Vector<T>! times, AiDotNet.Tensors.LinearAlgebra.Matrix<T>? features = null) -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>!
 *REMOVED*AiDotNet.Metrics.PerceptualSpeechQuality<T>
@@ -28895,7 +28894,6 @@ AiDotNet.PhysicsInformed.NeuralOperators.GraphNeuralOperator<T>.SetAdjacencyMatr
 *REMOVED*AiDotNet.Clustering.Options.OnlineKMeansOptions<T>.LearningRate.get -> double
 AiDotNet.Clustering.Options.OnlineKMeansOptions<T>.LearningRate.get -> double?
 *REMOVED*AiDotNet.SurvivalAnalysis.CoxProportionalHazards<T>.CoxProportionalHazards(double learningRate = 0.01, int maxIterations = 1000, double tolerance = 1E-06, double l2Penalty = 0, int? seed = null) -> void
-AiDotNet.SurvivalAnalysis.CoxProportionalHazards<T>.CoxProportionalHazards(int maxIterations = 100, double tolerance = 1E-06, double l2Penalty = 0, int? seed = null, AiDotNet.Enums.CoxTieMethod ties = AiDotNet.Enums.CoxTieMethod.Efron) -> void
 AiDotNet.Enums.CoxTieMethod
 AiDotNet.Enums.CoxTieMethod.Breslow = 1 -> AiDotNet.Enums.CoxTieMethod
 AiDotNet.Enums.CoxTieMethod.Efron = 0 -> AiDotNet.Enums.CoxTieMethod
@@ -30280,3 +30278,132 @@ AiDotNet.Models.Options.OptimizationAlgorithmOptions<T, TInput, TOutput>.EarlySt
 *REMOVED*AiDotNet.Models.Options.KnowledgeDistillationOptions<T, TInput, TOutput>.TeacherModelType.set -> void
 *REMOVED*AiDotNet.Models.Options.OptimizationAlgorithmOptions<T, TInput, TOutput>.BadFitPatience.get -> int
 *REMOVED*AiDotNet.Models.Options.OptimizationAlgorithmOptions<T, TInput, TOutput>.BadFitPatience.set -> void
+AiDotNet.Attributes.NoPaperDefaultsAttribute
+AiDotNet.Attributes.NoPaperDefaultsAttribute.NoPaperDefaultsAttribute(string! reason) -> void
+AiDotNet.Attributes.NoPaperDefaultsAttribute.Reason.get -> string!
+AiDotNet.SurvivalAnalysis.SurvivalModelBase<T>.EventColumn.get -> int?
+AiDotNet.SurvivalAnalysis.SurvivalModelBase<T>.EventColumn.set -> void
+AiDotNet.SurvivalAnalysis.SurvivalModelBase<T>.EventColumnName.get -> string?
+AiDotNet.SurvivalAnalysis.SurvivalModelBase<T>.EventColumnName.set -> void
+AiDotNet.Models.Options.SurvivalModelOptions
+AiDotNet.Enums.SurvivalPredictionType
+AiDotNet.Enums.SurvivalPredictionType.Risk = 1 -> AiDotNet.Enums.SurvivalPredictionType
+AiDotNet.Enums.SurvivalPredictionType.SurvivalProbability = 2 -> AiDotNet.Enums.SurvivalPredictionType
+AiDotNet.Enums.SurvivalPredictionType.SurvivalTime = 0 -> AiDotNet.Enums.SurvivalPredictionType
+AiDotNet.Models.Options.SurvivalModelOptions.PredictionSurvivalShare.get -> double
+AiDotNet.Models.Options.SurvivalModelOptions.PredictionSurvivalShare.set -> void
+AiDotNet.Models.Options.SurvivalModelOptions.ScoringTimes.get -> double[]?
+AiDotNet.Models.Options.SurvivalModelOptions.ScoringTimes.set -> void
+AiDotNet.Models.Options.SurvivalModelOptions.ScoringTruncationTime.get -> double?
+AiDotNet.Models.Options.SurvivalModelOptions.ScoringTruncationTime.set -> void
+AiDotNet.SurvivalAnalysis.SurvivalModelBase<T>.CalculateTimeDependentAUC(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! times, AiDotNet.Tensors.LinearAlgebra.Vector<int>! events, AiDotNet.Tensors.LinearAlgebra.Vector<T>? evaluationTimes = null) -> T
+AiDotNet.SurvivalAnalysis.SurvivalModelBase<T>.CalculateUnoConcordanceIndex(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! times, AiDotNet.Tensors.LinearAlgebra.Vector<int>! events, double? truncationTime = null) -> T
+AiDotNet.Models.Options.SurvivalModelOptions.PredictionTime.get -> double?
+AiDotNet.Models.Options.SurvivalModelOptions.PredictionTime.set -> void
+AiDotNet.Models.Options.SurvivalModelOptions.PredictionType.get -> AiDotNet.Enums.SurvivalPredictionType
+AiDotNet.Models.Options.SurvivalModelOptions.PredictionType.set -> void
+AiDotNet.SurvivalAnalysis.SurvivalModelBase<T>.CalculateIntegratedBrierScore(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! times, AiDotNet.Tensors.LinearAlgebra.Vector<int>! events, AiDotNet.Tensors.LinearAlgebra.Vector<T>? evaluationTimes = null) -> T
+AiDotNet.Models.Options.SurvivalModelOptions.EventColumn.get -> int?
+AiDotNet.Models.Options.SurvivalModelOptions.EventColumn.set -> void
+AiDotNet.Models.Options.SurvivalModelOptions.EventColumnName.get -> string?
+AiDotNet.Models.Options.SurvivalModelOptions.EventColumnName.set -> void
+AiDotNet.Models.Options.SurvivalModelOptions.SurvivalModelOptions() -> void
+AiDotNet.Models.Options.SurvivalModelOptions.SurvivalModelOptions(AiDotNet.Models.Options.SurvivalModelOptions! other) -> void
+*REMOVED*AiDotNet.SurvivalAnalysis.SurvivalModelBase<T>.SurvivalModelBase() -> void
+AiDotNet.SurvivalAnalysis.SurvivalModelBase<T>.SurvivalModelBase(AiDotNet.Models.Options.SurvivalModelOptions? options = null) -> void
+AiDotNet.SurvivalAnalysis.SurvivalModelBase<T>.PredictHazardRatioAtTime(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, T time, AiDotNet.Tensors.LinearAlgebra.Vector<T>? reference = null) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+AiDotNet.SurvivalAnalysis.LogNormalAFT<T>.PredictAccelerationFactor(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+AiDotNet.SurvivalAnalysis.WeibullAFT<T>.PredictAccelerationFactor(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+virtual AiDotNet.SurvivalAnalysis.SurvivalModelBase<T>.GetOptions() -> AiDotNet.Models.Options.ModelOptions!
+virtual AiDotNet.Models.Options.SurvivalModelOptions.Validate() -> void
+AiDotNet.Models.Options.CoxProportionalHazardsOptions
+AiDotNet.Models.Options.CoxProportionalHazardsOptions.CoxProportionalHazardsOptions() -> void
+AiDotNet.Models.Options.CoxProportionalHazardsOptions.CoxProportionalHazardsOptions(AiDotNet.Models.Options.CoxProportionalHazardsOptions! other) -> void
+AiDotNet.Models.Options.CoxProportionalHazardsOptions.L2Penalty.get -> double
+AiDotNet.Models.Options.CoxProportionalHazardsOptions.L2Penalty.set -> void
+AiDotNet.Models.Options.CoxProportionalHazardsOptions.MaxIterations.get -> int
+AiDotNet.Models.Options.CoxProportionalHazardsOptions.MaxIterations.set -> void
+AiDotNet.Models.Options.CoxProportionalHazardsOptions.Ties.get -> AiDotNet.Enums.CoxTieMethod
+AiDotNet.Models.Options.CoxProportionalHazardsOptions.Ties.set -> void
+AiDotNet.Models.Options.CoxProportionalHazardsOptions.Tolerance.get -> double
+AiDotNet.Models.Options.CoxProportionalHazardsOptions.Tolerance.set -> void
+override AiDotNet.Models.Options.CoxProportionalHazardsOptions.Validate() -> void
+AiDotNet.Models.Options.KaplanMeierEstimatorOptions
+AiDotNet.Models.Options.KaplanMeierEstimatorOptions.KaplanMeierEstimatorOptions() -> void
+AiDotNet.Models.Options.KaplanMeierEstimatorOptions.KaplanMeierEstimatorOptions(AiDotNet.Models.Options.KaplanMeierEstimatorOptions! other) -> void
+AiDotNet.Models.Options.LogNormalAFTOptions
+AiDotNet.Models.Options.LogNormalAFTOptions.LogNormalAFTOptions() -> void
+AiDotNet.Models.Options.LogNormalAFTOptions.LogNormalAFTOptions(AiDotNet.Models.Options.LogNormalAFTOptions! other) -> void
+AiDotNet.Models.Options.LogNormalAFTOptions.MaxIterations.get -> int
+AiDotNet.Models.Options.LogNormalAFTOptions.MaxIterations.set -> void
+AiDotNet.Models.Options.LogNormalAFTOptions.Tolerance.get -> double
+AiDotNet.Models.Options.LogNormalAFTOptions.Tolerance.set -> void
+override AiDotNet.Models.Options.LogNormalAFTOptions.Validate() -> void
+AiDotNet.Models.Options.NelsonAalenEstimatorOptions
+AiDotNet.Models.Options.NelsonAalenEstimatorOptions.NelsonAalenEstimatorOptions() -> void
+AiDotNet.Models.Options.NelsonAalenEstimatorOptions.NelsonAalenEstimatorOptions(AiDotNet.Models.Options.NelsonAalenEstimatorOptions! other) -> void
+AiDotNet.Models.Options.RandomSurvivalForestOptions
+AiDotNet.Models.Options.RandomSurvivalForestOptions.RandomSurvivalForestOptions() -> void
+AiDotNet.Models.Options.RandomSurvivalForestOptions.RandomSurvivalForestOptions(AiDotNet.Models.Options.RandomSurvivalForestOptions! other) -> void
+AiDotNet.Models.Options.RandomSurvivalForestOptions.Bootstrap.get -> bool
+AiDotNet.Models.Options.RandomSurvivalForestOptions.Bootstrap.set -> void
+AiDotNet.Models.Options.RandomSurvivalForestOptions.MaxDepth.get -> int
+AiDotNet.Models.Options.RandomSurvivalForestOptions.MaxDepth.set -> void
+AiDotNet.Models.Options.RandomSurvivalForestOptions.MaxFeatures.get -> int
+AiDotNet.Models.Options.RandomSurvivalForestOptions.MaxFeatures.set -> void
+AiDotNet.Models.Options.RandomSurvivalForestOptions.MinSamplesLeaf.get -> int
+AiDotNet.Models.Options.RandomSurvivalForestOptions.MinSamplesLeaf.set -> void
+AiDotNet.Models.Options.RandomSurvivalForestOptions.NumTrees.get -> int
+AiDotNet.Models.Options.RandomSurvivalForestOptions.NumTrees.set -> void
+override AiDotNet.Models.Options.RandomSurvivalForestOptions.Validate() -> void
+AiDotNet.Models.Options.WeibullAFTOptions
+AiDotNet.Models.Options.WeibullAFTOptions.WeibullAFTOptions() -> void
+AiDotNet.Models.Options.WeibullAFTOptions.WeibullAFTOptions(AiDotNet.Models.Options.WeibullAFTOptions! other) -> void
+AiDotNet.Models.Options.WeibullAFTOptions.MaxIterations.get -> int
+AiDotNet.Models.Options.WeibullAFTOptions.MaxIterations.set -> void
+AiDotNet.Models.Options.WeibullAFTOptions.Tolerance.get -> double
+AiDotNet.Models.Options.WeibullAFTOptions.Tolerance.set -> void
+override AiDotNet.Models.Options.WeibullAFTOptions.Validate() -> void
+*REMOVED*AiDotNet.SurvivalAnalysis.KaplanMeierEstimator<T>.KaplanMeierEstimator() -> void
+*REMOVED*AiDotNet.SurvivalAnalysis.LogNormalAFT<T>.LogNormalAFT(int maxIterations = 100, double tolerance = 1E-06) -> void
+*REMOVED*AiDotNet.SurvivalAnalysis.NelsonAalenEstimator<T>.NelsonAalenEstimator() -> void
+*REMOVED*AiDotNet.SurvivalAnalysis.WeibullAFT<T>.WeibullAFT(int maxIterations = 100, double tolerance = 1E-06) -> void
+AiDotNet.SurvivalAnalysis.CoxProportionalHazards<T>.CoxProportionalHazards(AiDotNet.Models.Options.CoxProportionalHazardsOptions? options = null) -> void
+AiDotNet.SurvivalAnalysis.KaplanMeierEstimator<T>.KaplanMeierEstimator(AiDotNet.Models.Options.KaplanMeierEstimatorOptions? options = null) -> void
+AiDotNet.SurvivalAnalysis.LogNormalAFT<T>.LogNormalAFT(AiDotNet.Models.Options.LogNormalAFTOptions? options = null) -> void
+AiDotNet.SurvivalAnalysis.NelsonAalenEstimator<T>.NelsonAalenEstimator(AiDotNet.Models.Options.NelsonAalenEstimatorOptions? options = null) -> void
+AiDotNet.SurvivalAnalysis.RandomSurvivalForest<T>.RandomSurvivalForest(AiDotNet.Models.Options.RandomSurvivalForestOptions? options = null) -> void
+AiDotNet.SurvivalAnalysis.WeibullAFT<T>.WeibullAFT(AiDotNet.Models.Options.WeibullAFTOptions? options = null) -> void
+AiDotNet.Enums.MetricType.ConcordanceIndex = 99 -> AiDotNet.Enums.MetricType
+AiDotNet.Enums.MetricType.IntegratedBrierScore = 100 -> AiDotNet.Enums.MetricType
+AiDotNet.Enums.FitnessCalculatorType.ConcordanceIndex = 16 -> AiDotNet.Enums.FitnessCalculatorType
+AiDotNet.Enums.FitnessCalculatorType.IntegratedBrierScore = 17 -> AiDotNet.Enums.FitnessCalculatorType
+AiDotNet.FitnessCalculators.ConcordanceIndexFitnessCalculator<T, TInput, TOutput>
+AiDotNet.FitnessCalculators.ConcordanceIndexFitnessCalculator<T, TInput, TOutput>.ConcordanceIndexFitnessCalculator(AiDotNet.Enums.DataSetType dataSetType = AiDotNet.Enums.DataSetType.Validation) -> void
+override AiDotNet.FitnessCalculators.ConcordanceIndexFitnessCalculator<T, TInput, TOutput>.GetFitnessScore(AiDotNet.Models.DataSetStats<T, TInput, TOutput>! dataSet) -> T
+AiDotNet.FitnessCalculators.IntegratedBrierScoreFitnessCalculator<T, TInput, TOutput>
+AiDotNet.FitnessCalculators.IntegratedBrierScoreFitnessCalculator<T, TInput, TOutput>.IntegratedBrierScoreFitnessCalculator(AiDotNet.Enums.DataSetType dataSetType = AiDotNet.Enums.DataSetType.Validation) -> void
+override AiDotNet.FitnessCalculators.IntegratedBrierScoreFitnessCalculator<T, TInput, TOutput>.GetFitnessScore(AiDotNet.Models.DataSetStats<T, TInput, TOutput>! dataSet) -> T
+AiDotNet.Statistics.SurvivalStats
+AiDotNet.Statistics.SurvivalStats.ConcordanceIndex.get -> double?
+AiDotNet.Statistics.SurvivalStats.IntegratedBrierScore.get -> double?
+AiDotNet.Models.DataSetStats<T, TInput, TOutput>.SurvivalStats.get -> AiDotNet.Statistics.SurvivalStats?
+AiDotNet.Models.Results.FoldResult<T, TInput, TOutput>.SurvivalStats.get -> AiDotNet.Statistics.SurvivalStats?
+AiDotNet.Models.Results.CrossValidationResult<T, TInput, TOutput>.ConcordanceIndexStats.get -> AiDotNet.Statistics.BasicStats<T>?
+AiDotNet.Models.Results.CrossValidationResult<T, TInput, TOutput>.IntegratedBrierScoreStats.get -> AiDotNet.Statistics.BasicStats<T>?
+AiDotNet.Statistics.ErrorStats<T>.IsApplicable.get -> bool
+AiDotNet.Statistics.PredictionStats<T>.IsApplicable.get -> bool
+AiDotNet.Enums.MetricType.UnoConcordanceIndex = 101 -> AiDotNet.Enums.MetricType
+AiDotNet.Enums.MetricType.TimeDependentAUC = 102 -> AiDotNet.Enums.MetricType
+AiDotNet.Enums.FitnessCalculatorType.UnoConcordanceIndex = 18 -> AiDotNet.Enums.FitnessCalculatorType
+AiDotNet.Enums.FitnessCalculatorType.TimeDependentAUC = 19 -> AiDotNet.Enums.FitnessCalculatorType
+AiDotNet.FitnessCalculators.UnoConcordanceIndexFitnessCalculator<T, TInput, TOutput>
+AiDotNet.FitnessCalculators.UnoConcordanceIndexFitnessCalculator<T, TInput, TOutput>.UnoConcordanceIndexFitnessCalculator(AiDotNet.Enums.DataSetType dataSetType = AiDotNet.Enums.DataSetType.Validation) -> void
+override AiDotNet.FitnessCalculators.UnoConcordanceIndexFitnessCalculator<T, TInput, TOutput>.GetFitnessScore(AiDotNet.Models.DataSetStats<T, TInput, TOutput>! dataSet) -> T
+AiDotNet.FitnessCalculators.TimeDependentAUCFitnessCalculator<T, TInput, TOutput>
+AiDotNet.FitnessCalculators.TimeDependentAUCFitnessCalculator<T, TInput, TOutput>.TimeDependentAUCFitnessCalculator(AiDotNet.Enums.DataSetType dataSetType = AiDotNet.Enums.DataSetType.Validation) -> void
+override AiDotNet.FitnessCalculators.TimeDependentAUCFitnessCalculator<T, TInput, TOutput>.GetFitnessScore(AiDotNet.Models.DataSetStats<T, TInput, TOutput>! dataSet) -> T
+AiDotNet.Statistics.SurvivalStats.UnoConcordanceIndex.get -> double?
+AiDotNet.Statistics.SurvivalStats.TimeDependentAUC.get -> double?
+AiDotNet.Models.Results.CrossValidationResult<T, TInput, TOutput>.UnoConcordanceIndexStats.get -> AiDotNet.Statistics.BasicStats<T>?
+AiDotNet.Models.Results.CrossValidationResult<T, TInput, TOutput>.TimeDependentAUCStats.get -> AiDotNet.Statistics.BasicStats<T>?

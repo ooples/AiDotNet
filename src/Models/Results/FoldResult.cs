@@ -1,3 +1,5 @@
+using AiDotNet.SurvivalAnalysis;
+
 namespace AiDotNet.Models.Results;
 
 /// <summary>
@@ -34,6 +36,12 @@ public class FoldResult<T, TInput, TOutput>
     /// Gets the prediction statistics for the validation data.
     /// </summary>
     public PredictionStats<T> ValidationPredictionStats { get; }
+
+    /// <summary>
+    /// Gets the scores of a survival model on the validation rows.
+    /// </summary>
+    /// <value>Null for other models.</value>
+    public SurvivalStats? SurvivalStats { get; internal set; }
 
     /// <summary>
     /// Gets the actual values from the validation dataset.
@@ -198,6 +206,13 @@ public class FoldResult<T, TInput, TOutput>
             ConfidenceLevel = 0.95,
             LearningCurveSteps = 5
         });
+
+        if (model is SurvivalModelBase<T>)
+        {
+            TrainingErrors = ErrorStats<T>.NotApplicable();
+            ValidationErrors = ErrorStats<T>.NotApplicable();
+            ValidationPredictionStats = PredictionStats<T>.NotApplicable();
+        }
 
         FeatureImportance = featureImportance ?? [];
         TrainingTime = trainingTime ?? TimeSpan.Zero;

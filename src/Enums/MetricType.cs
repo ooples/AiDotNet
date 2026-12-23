@@ -1342,6 +1342,30 @@ public enum MetricType
     /// - Any scenario where uncertainty quantification matters
     /// </para>
     /// </remarks>
-    CRPS
+    CRPS,
+
+    /// <summary>
+    /// For survival models: how often the model gives the higher risk to the one of two rows that had the event first.
+    /// </summary>
+    /// <remarks>Higher is better. The default score of survival models.</remarks>
+    ConcordanceIndex,
+
+    /// <summary>
+    /// For survival models: the squared error of the predicted survival probabilities, averaged over time.
+    /// </summary>
+    /// <remarks>Lower is better.</remarks>
+    IntegratedBrierScore,
+
+    /// <summary>
+    /// For survival models: the concordance index of Uno et al. (2011), which does not depend on the censoring.
+    /// </summary>
+    /// <remarks>Higher is better.</remarks>
+    UnoConcordanceIndex,
+
+    /// <summary>
+    /// For survival models: how well the risk tells apart who had the event by a time and who did not, averaged over times.
+    /// </summary>
+    /// <remarks>Higher is better.</remarks>
+    TimeDependentAUC
 }
 

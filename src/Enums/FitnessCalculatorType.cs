@@ -103,5 +103,25 @@ public enum FitnessCalculatorType
     /// <summary>
     /// A custom loss function or fitness calculator defined by the user.
     /// </summary>
-    Custom
+    Custom,
+
+    /// <summary>
+    /// For survival models: ranks the rows by risk. Higher is better, and the default for these models.
+    /// </summary>
+    ConcordanceIndex,
+
+    /// <summary>
+    /// For survival models: the squared error of the survival probabilities, averaged over time. Lower is better.
+    /// </summary>
+    IntegratedBrierScore,
+
+    /// <summary>
+    /// For survival models: the concordance index of Uno et al. (2011), which does not depend on the censoring.
+    /// </summary>
+    UnoConcordanceIndex,
+
+    /// <summary>
+    /// For survival models: tells apart who had the event by a time and who did not, averaged over times.
+    /// </summary>
+    TimeDependentAUC
 }

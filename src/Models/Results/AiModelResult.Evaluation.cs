@@ -84,6 +84,7 @@ public partial class AiModelResult<T, TInput, TOutput>
             PredictionStats = datasetResult.PredictionStats ?? PredictionStats<T>.Empty(),
             ActualBasicStats = datasetResult.ActualBasicStats ?? BasicStats<T>.Empty(),
             PredictedBasicStats = datasetResult.PredictedBasicStats ?? BasicStats<T>.Empty(),
+            SurvivalStats = datasetResult.SurvivalStats,
             Predicted = datasetResult.Predictions,
             Features = datasetResult.X,
             Actual = datasetResult.Y,
@@ -246,6 +247,12 @@ public partial class AiModelResult<T, TInput, TOutput>
         }
 
         var predictions = Model.Predict(X);
+        if (SurvivalStats.TryScore(Model, X, y, predictions) is { } survivalSet)
+        {
+            TryPopulateUncertaintyStatsInternal(survivalSet, X);
+            return survivalSet;
+        }
+
         var inputSize = InputHelper<T, TInput>.GetInputSize(X);
 
         if (!TryGetAlignedVectorsInternal(y, predictions, predictionType, out var actual, out var predicted))

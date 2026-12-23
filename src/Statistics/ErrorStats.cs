@@ -495,6 +495,58 @@ public class ErrorStats<T>
     }
 
     /// <summary>
+    /// Gets whether these scores mean anything for the model. They do not for survival models.
+    /// </summary>
+    /// <value>When false, every score is NaN and HasMetric returns false; see <see cref="SurvivalStats"/> instead.</value>
+    public bool IsApplicable { get; private set; } = true;
+
+    /// <summary>
+    /// The scores of a model they do not apply to: every one is NaN, so that none reads as a real value.
+    /// </summary>
+    internal static ErrorStats<T> NotApplicable()
+    {
+        var numOps = MathHelper.GetNumericOperations<T>();
+        T none;
+        try
+        {
+            none = numOps.FromDouble(double.NaN);
+        }
+        catch (OverflowException)
+        {
+            // Types such as decimal have no NaN.
+            none = numOps.Zero;
+        }
+
+        var stats = Empty();
+        stats.IsApplicable = false;
+        stats.MAE = none;
+        stats.MSE = none;
+        stats.RMSE = none;
+        stats.MAPE = none;
+        stats.MeanBiasError = none;
+        stats.MedianAbsoluteError = none;
+        stats.MaxError = none;
+        stats.TheilUStatistic = none;
+        stats.DurbinWatsonStatistic = none;
+        stats.SampleStandardError = none;
+        stats.PopulationStandardError = none;
+        stats.AIC = none;
+        stats.BIC = none;
+        stats.AICAlt = none;
+        stats.RSS = none;
+        stats.AUCPR = none;
+        stats.AUCROC = none;
+        stats.SMAPE = none;
+        stats.MeanSquaredLogError = none;
+        stats.CRPS = none;
+        stats.Accuracy = none;
+        stats.Precision = none;
+        stats.Recall = none;
+        stats.F1Score = none;
+        return stats;
+    }
+
+    /// <summary>
     /// Calculates all error metrics based on actual and predicted values.
     /// </summary>
     /// <param name="actual">Vector of actual values (ground truth).</param>
@@ -619,6 +671,11 @@ public class ErrorStats<T>
     /// <exception cref="ArgumentException">Thrown when an unsupported MetricType is provided.</exception>
     public T GetMetric(MetricType metricType)
     {
+        if (!IsApplicable)
+        {
+            throw new ArgumentException($"Metric {metricType} does not apply to this model. See SurvivalStats.", nameof(metricType));
+        }
+
         return metricType switch
         {
             MetricType.MAE => MAE,
@@ -672,7 +729,7 @@ public class ErrorStats<T>
     /// </remarks>
     public bool HasMetric(MetricType metricType)
     {
-        return metricType switch
+        return IsApplicable && metricType switch
         {
             MetricType.MAE => true,
             MetricType.MSE => true,

@@ -5,6 +5,7 @@ using AiDotNet.Interfaces;
 using Newtonsoft.Json;
 
 using AiDotNet.Models.Parameters;
+using AiDotNet.Models.Options;
 namespace AiDotNet.SurvivalAnalysis;
 
 /// <summary>
@@ -50,7 +51,7 @@ namespace AiDotNet.SurvivalAnalysis;
 /// var events = new Vector&lt;int&gt;(new int[] { 1, 0, 1, 0, 1, 1 });
 ///
 /// var result = new AiModelBuilder&lt;double, Matrix&lt;double&gt;, Vector&lt;double&gt;&gt;()
-///     .ConfigureModel(new WeibullAFT&lt;double&gt;(maxIterations: 100, tolerance: 1e-6))
+///     .ConfigureModel(new WeibullAFT&lt;double&gt;(new WeibullAFTOptions { MaxIterations = 100, Tolerance = 1e-6 }))
 ///     .Build(features, times, events);
 ///
 /// var risk = result.Predict(features);
@@ -63,7 +64,7 @@ namespace AiDotNet.SurvivalAnalysis;
 [ModelTask(ModelTask.Regression)]
 [ModelComplexity(ModelComplexity.Medium)]
 [ModelInput(typeof(Matrix<>), typeof(Vector<>))]
-[ResearchPaper("Survival Analysis: Techniques for Censored and Truncated Data", "https://doi.org/10.1007/978-1-4757-3294-8")]
+[ResearchPaper("Survival Analysis: Techniques for Censored and Truncated Data", "https://doi.org/10.1007/b97377", Year = 2003, Authors = "John P. Klein, Melvin L. Moeschberger")]
 public partial class WeibullAFT<T> : SurvivalModelBase<T>
 {
 
@@ -109,25 +110,27 @@ public partial class WeibullAFT<T> : SurvivalModelBase<T>
     /// </summary>
     public T Shape => NumOps.Divide(NumOps.One, Scale);
 
+    private readonly WeibullAFTOptions _options;
+
     /// <summary>
     /// Gets the maximum iterations for optimization.
     /// </summary>
-    public int MaxIterations { get; }
+    public int MaxIterations => _options.MaxIterations;
 
     /// <summary>
     /// Gets the tolerance for convergence.
     /// </summary>
-    public double Tolerance { get; }
+    public double Tolerance => _options.Tolerance;
 
     /// <summary>
     /// Creates a new Weibull AFT model.
     /// </summary>
-    /// <param name="maxIterations">Maximum iterations for optimization (default: 100).</param>
-    /// <param name="tolerance">Convergence tolerance (default: 1e-6).</param>
-    public WeibullAFT(int maxIterations = 100, double tolerance = 1e-6) : base()
+    /// <param name="options">The model's settings. The model keeps this object; null means the defaults.</param>
+    /// <exception cref="ArgumentException">A setting is out of range.</exception>
+    public WeibullAFT(WeibullAFTOptions? options = null)
+        : base(options ?? new WeibullAFTOptions())
     {
-        MaxIterations = maxIterations;
-        Tolerance = tolerance;
+        _options = (WeibullAFTOptions)SurvivalOptions;
         Intercept = NumOps.Zero;
         Scale = NumOps.One;
     }
@@ -247,29 +250,66 @@ public partial class WeibullAFT<T> : SurvivalModelBase<T>
     }
 
     /// <summary>
-    /// Predicts median survival time.
+    /// Gets each subject's acceleration factor: how many times faster time runs than for a subject whose covariates are all 0.
     /// </summary>
-    public override Vector<T> Predict(Matrix<T> input)
+    /// <param name="x">The subjects, in either layout that a prediction accepts.</param>
+    /// <returns>exp(-x * coefficients) for each subject. Above 1, the event comes sooner.</returns>
+    /// <remarks>
+    /// <para>
+    /// <b>lifelines uses the inverse:</b> its exp(coef) is exp(x * coefficients), the factor by which survival times get
+    /// longer. Take 1 divided by this result to compare.
+    /// </para>
+    /// <para>
+    /// <b>For Beginners:</b> With a factor of 2, a subject reaches every point of the survival curve, such as the median, in
+    /// half the time.
+    /// </para>
+    /// </remarks>
+    public Vector<T> PredictAccelerationFactor(Matrix<T> x)
     {
         EnsureFitted();
 
         // Accepts either the covariates alone or the [event | covariates] design matrix Train takes.
-        input = ExtractCovariates(input);
+        x = ExtractCovariates(x);
+
+        var coefficients = Coefficients ?? throw new InvalidOperationException("Model has not been fitted: Coefficients is null.");
+        var eta = LinearPredictor(Tensor<T>.FromMatrix(x), coefficients, NumOps.Zero);
+        return AiDotNetEngine.Current.TensorExp(AiDotNetEngine.Current.TensorNegate(eta)).ToVector();
+    }
+
+    /// <inheritdoc/>
+    private protected override Vector<T> HazardRatioAtTime(Matrix<T> differences, Vector<T>? reference, double time)
+        => PredictHazardRatio(differences);
+
+    /// <inheritdoc/>
+    private protected override Vector<T>? LinearCoefficients => Coefficients;
+
+    /// <summary>
+    /// Predicts what <see cref="SurvivalModelOptions.PredictionType"/> asks for: the median survival time by default.
+    /// </summary>
+    public override Vector<T> Predict(Matrix<T> input) => PredictAsConfigured(input);
+
+    /// <inheritdoc/>
+    private protected override Vector<T> TimeFromFormula(Matrix<T> features, double share)
+    {
+        EnsureFitted();
+
+        // Accepts either the covariates alone or the [event | covariates] design matrix Train takes.
+        features = ExtractCovariates(features);
 
         var coefficients = Coefficients ?? throw new InvalidOperationException("Model has not been fitted: Coefficients is null.");
         var engine = AiDotNetEngine.Current;
         T shape = NumOps.Divide(NumOps.One, Scale);
 
-        // Median survival time: t_median = scale * (ln(2))^(1/shape)
-        T medianFactor = NumOps.Power(NumOps.FromDouble(Math.Log(2)), NumOps.Divide(NumOps.One, shape));
-        var scale = engine.TensorExp(LinearPredictor(Tensor<T>.FromMatrix(input), coefficients, Intercept));
-        return engine.TensorMultiplyScalar(scale, medianFactor).ToVector();
+        // S(t) = share at t = scale * (-ln(share))^(1/shape)
+        T factor = NumOps.Power(NumOps.FromDouble(-Math.Log(share)), NumOps.Divide(NumOps.One, shape));
+        var scale = engine.TensorExp(LinearPredictor(Tensor<T>.FromMatrix(features), coefficients, Intercept));
+        return engine.TensorMultiplyScalar(scale, factor).ToVector();
     }
 
     /// <inheritdoc />
     public override IFullModel<T, Matrix<T>, Vector<T>> WithParameters(Vector<T> parameters)
     {
-        var copy = new WeibullAFT<T>(MaxIterations, Tolerance);
+        var copy = new WeibullAFT<T>(new WeibullAFTOptions(_options));
         copy.SetParameters(parameters);
         return copy;
     }

@@ -1,3 +1,4 @@
+using AiDotNet.Models.Options;
 using AiDotNet.LinearAlgebra;
 using AiDotNet.SurvivalAnalysis;
 using Xunit;
@@ -191,7 +192,7 @@ public class SurvivalAnalysisIntegrationTests
     [Fact(Timeout = 120000)]
     public async Task Cox_FitSurvival_SetsTrainedState()
     {
-        var cox = new CoxProportionalHazards<double>(maxIterations: 50);
+        var cox = new CoxProportionalHazards<double>(new CoxProportionalHazardsOptions { MaxIterations = 50 });
         var (features, times, events) = CreateSyntheticSurvivalData();
         cox.FitSurvival(features, times, events);
         Assert.True(cox.IsTrained);
@@ -200,7 +201,7 @@ public class SurvivalAnalysisIntegrationTests
     [Fact(Timeout = 120000)]
     public async Task Cox_PredictHazardRatio_ReturnsPositiveValues()
     {
-        var cox = new CoxProportionalHazards<double>(maxIterations: 50);
+        var cox = new CoxProportionalHazards<double>(new CoxProportionalHazardsOptions { MaxIterations = 50 });
         var (features, times, events) = CreateSyntheticSurvivalData();
         cox.FitSurvival(features, times, events);
 
@@ -215,7 +216,7 @@ public class SurvivalAnalysisIntegrationTests
     [Fact(Timeout = 120000)]
     public async Task Cox_GetCoefficients_ReturnsCorrectCount()
     {
-        var cox = new CoxProportionalHazards<double>(maxIterations: 50);
+        var cox = new CoxProportionalHazards<double>(new CoxProportionalHazardsOptions { MaxIterations = 50 });
         var (features, times, events) = CreateSyntheticSurvivalData();
         cox.FitSurvival(features, times, events);
 
@@ -227,7 +228,7 @@ public class SurvivalAnalysisIntegrationTests
     [Fact(Timeout = 120000)]
     public async Task Cox_GetFeatureHazardRatios_MatchesExpCoefficients()
     {
-        var cox = new CoxProportionalHazards<double>(maxIterations: 50);
+        var cox = new CoxProportionalHazards<double>(new CoxProportionalHazardsOptions { MaxIterations = 50 });
         var (features, times, events) = CreateSyntheticSurvivalData();
         cox.FitSurvival(features, times, events);
 
@@ -257,7 +258,7 @@ public class SurvivalAnalysisIntegrationTests
     [Fact(Timeout = 120000)]
     public async Task WeibullAFT_FitSurvival_SetsTrainedState()
     {
-        var weibull = new WeibullAFT<double>(maxIterations: 50);
+        var weibull = new WeibullAFT<double>(new WeibullAFTOptions { MaxIterations = 50 });
         var (features, times, events) = CreateSyntheticSurvivalData();
         weibull.FitSurvival(features, times, events);
         Assert.True(weibull.IsTrained);
@@ -266,7 +267,7 @@ public class SurvivalAnalysisIntegrationTests
     [Fact(Timeout = 120000)]
     public async Task WeibullAFT_Predict_ReturnsPositiveSurvivalTimes()
     {
-        var weibull = new WeibullAFT<double>(maxIterations: 50);
+        var weibull = new WeibullAFT<double>(new WeibullAFTOptions { MaxIterations = 50 });
         var (features, times, events) = CreateSyntheticSurvivalData();
         weibull.FitSurvival(features, times, events);
 
@@ -293,7 +294,7 @@ public class SurvivalAnalysisIntegrationTests
     [Fact(Timeout = 120000)]
     public async Task LogNormalAFT_FitSurvival_SetsTrainedState()
     {
-        var lognormal = new LogNormalAFT<double>(maxIterations: 50);
+        var lognormal = new LogNormalAFT<double>(new LogNormalAFTOptions { MaxIterations = 50 });
         var (features, times, events) = CreateSyntheticSurvivalData();
         lognormal.FitSurvival(features, times, events);
         Assert.True(lognormal.IsTrained);
@@ -302,7 +303,7 @@ public class SurvivalAnalysisIntegrationTests
     [Fact(Timeout = 120000)]
     public async Task LogNormalAFT_Predict_ReturnsPositiveSurvivalTimes()
     {
-        var lognormal = new LogNormalAFT<double>(maxIterations: 50);
+        var lognormal = new LogNormalAFT<double>(new LogNormalAFTOptions { MaxIterations = 50 });
         var (features, times, events) = CreateSyntheticSurvivalData();
         lognormal.FitSurvival(features, times, events);
 
@@ -321,7 +322,7 @@ public class SurvivalAnalysisIntegrationTests
     [Fact(Timeout = 120000)]
     public async Task RandomSurvivalForest_Construction()
     {
-        var rsf = new RandomSurvivalForest<double>(numTrees: 5, maxDepth: 3);
+        var rsf = new RandomSurvivalForest<double>(new RandomSurvivalForestOptions { NumTrees = 5, MaxDepth = 3 });
         Assert.NotNull(rsf);
         Assert.False(rsf.IsTrained);
     }
@@ -329,7 +330,8 @@ public class SurvivalAnalysisIntegrationTests
     [Fact(Timeout = 120000)]
     public async Task RandomSurvivalForest_FitSurvival_SetsTrainedState()
     {
-        var rsf = new RandomSurvivalForest<double>(numTrees: 5, maxDepth: 3, seed: 42);
+        var rsf = new RandomSurvivalForest<double>(
+            new RandomSurvivalForestOptions { NumTrees = 5, MaxDepth = 3, Seed = 42 });
         var (features, times, events) = CreateSyntheticSurvivalData();
         rsf.FitSurvival(features, times, events);
         Assert.True(rsf.IsTrained);
@@ -338,7 +340,8 @@ public class SurvivalAnalysisIntegrationTests
     [Fact(Timeout = 120000)]
     public async Task RandomSurvivalForest_Predict_ReturnsPositiveSurvivalTimes()
     {
-        var rsf = new RandomSurvivalForest<double>(numTrees: 5, maxDepth: 3, seed: 42);
+        var rsf = new RandomSurvivalForest<double>(
+            new RandomSurvivalForestOptions { NumTrees = 5, MaxDepth = 3, Seed = 42 });
         var (features, times, events) = CreateSyntheticSurvivalData();
         rsf.FitSurvival(features, times, events);
 
@@ -364,7 +367,7 @@ public class SurvivalAnalysisIntegrationTests
             new CoxProportionalHazards<double>(),
             new WeibullAFT<double>(),
             new LogNormalAFT<double>(),
-            new RandomSurvivalForest<double>(numTrees: 5, maxDepth: 3),
+            new RandomSurvivalForest<double>(new RandomSurvivalForestOptions { NumTrees = 5, MaxDepth = 3 }),
         };
 
         var features = new Matrix<double>(1, 2);
