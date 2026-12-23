@@ -260,6 +260,71 @@ public sealed class BestEpochScoreTests
         Assert.NotEqual(0.0, heldOut);
     }
 
+    /// <summary>A classifier with dropout and batch norm, whose training a stray forward would change.</summary>
+    private sealed class WatchedNetwork(Adam own) : NeuralNetwork<float>(
+        new NeuralNetworkArchitecture<float>(InputType.OneDimensional, NeuralNetworkTaskType.MultiClassClassification,
+            inputSize: Classes, outputSize: Classes, layers: new List<ILayer<float>>
+            {
+                new DenseLayer<float>(8, activationFunction: new TanhActivation<float>()),
+                new BatchNormalizationLayer<float>(8),
+                new DropoutLayer<float>(0.3),
+                new DenseLayer<float>(Classes, activationFunction: new IdentityActivation<float>()),
+            }) { RandomSeed = 11 },
+        optimizer: own, lossFunction: new CrossEntropyWithLogitsLoss<float>())
+    {
+        public int Predictions { get; private set; }
+
+        public override Tensor<float> Predict(Tensor<float> input)
+        {
+            Predictions++;
+            return base.Predict(input);
+        }
+    }
+
+    /// <summary>
+    /// Scoring the epochs and reporting them leave training as it is without either: same weights, same running
+    /// statistics, same dropout. They call Predict for no epoch, so the training data are not run through again.
+    /// </summary>
+    [Fact(Timeout = 120000)]
+    public async Task ScoringAndCallbacks_DoNotChangeTraining_NorPredictTheTrainingData()
+    {
+        var (x, y) = Labelled(indices: true, noise: 0.5);
+        var (probe, _) = Labelled(indices: true, noise: 1.0);
+
+        async Task<(float[] Last, int[] Predictions)> Train(bool scores)
+        {
+            var network = new WatchedNetwork(new Adam(null, new AdamOptions
+            {
+                InitialLearningRate = 0.02, MaxIterations = 4, BatchSize = 7, UseAdaptiveLearningRate = false,
+                UseEarlyStopping = scores, RestoreBestModel = scores,
+            }));
+            var last = Array.Empty<float>();
+            var predictions = new List<int>();
+            IAiModelBuilder<float, Tensor<float>, Tensor<float>> builder = new Builder().ConfigureModel(network);
+            if (scores)
+            {
+                builder = ((Builder)builder).ConfigureTrainingCallback(_ =>
+                {
+                    predictions.Add(network.Predictions);
+                    if (predictions.Count < 4) return true;
+                    network.SetTrainingMode(false);
+                    last = network.Predict(probe).ToArray();
+                    return true;
+                });
+            }
+
+            await builder.ConfigureDataLoader(DataLoaders.FromTensors(x, y)).BuildAsync();
+            return (scores ? last : network.Predict(probe).ToArray(), predictions.ToArray());
+        }
+
+        var scored = await Train(scores: true);
+        var plain = await Train(scores: false);
+
+        Assert.Equal(plain.Last, scored.Last);
+        Assert.Equal(4, scored.Predictions.Length);
+        Assert.Single(scored.Predictions.Distinct());
+    }
+
     private sealed class CountingCalculator()
         : FitnessCalculatorBase<float, Tensor<float>, Tensor<float>>(isHigherScoreBetter: true)
     {

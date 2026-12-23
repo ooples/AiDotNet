@@ -5194,12 +5194,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             }
 
             T meanLoss = numOps.Divide(lossSum, numOps.FromDouble(Math.Max(1, batches)));
-            if (!run.EndEpoch(epoch, meanLoss, () => neuralNetwork.HasValidationScore
-                    ? ComputeMeanSquaredError(neuralNetwork.Predict(xTrain), yTrain, numOps)
-                    : meanLoss))
-            {
-                break;
-            }
+            if (!run.EndEpoch(epoch, meanLoss)) break;
         }
 
         run.Finish();
@@ -5209,31 +5204,6 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             BestSolution = model,
             Iterations = iterations,
         };
-    }
-
-    /// <summary>
-    /// Computes the mean squared error between a prediction tensor and a target tensor over their
-    /// overlapping flattened elements. Used to surface a real per-epoch loss to the training
-    /// callback/monitor seam on the direct supervised neural training path.
-    /// </summary>
-    private static T ComputeMeanSquaredError(Tensor<T> predictions, Tensor<T> targets, INumericOperations<T> numOps)
-    {
-        var predSpan = predictions.Data.Span;
-        var targetSpan = targets.Data.Span;
-        int count = Math.Min(predSpan.Length, targetSpan.Length);
-        if (count == 0)
-        {
-            return numOps.Zero;
-        }
-
-        T sum = numOps.Zero;
-        for (int i = 0; i < count; i++)
-        {
-            T diff = numOps.Subtract(predSpan[i], targetSpan[i]);
-            sum = numOps.Add(sum, numOps.Multiply(diff, diff));
-        }
-
-        return numOps.Divide(sum, numOps.FromDouble(count));
     }
 
     /// <summary>Gathers the given leading-batch rows into a new tensor.</summary>
@@ -5569,7 +5539,13 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             return null;
         }
 
-        var predictions = model.Predict(dataX);
+        if (model is ITrainingInputContract { TrainsOnPredictInputs: false })
+        {
+            ReportMissing("The error statistics of the trained model", "its training samples are not inputs it predicts from");
+            return null;
+        }
+
+        var predictions = NeuralNetworks.NeuralBatchHelper.PredictMaybeBatched(model, dataX);
         Vector<T> predictedVec;
         Vector<T> actualVec;
         try

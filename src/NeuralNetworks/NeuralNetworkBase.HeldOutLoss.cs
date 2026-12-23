@@ -28,6 +28,7 @@ public abstract partial class NeuralNetworkBase<T>
     {
         bool wasTraining = IsTrainingMode;
         bool readOutside = _parametersReadOutsideOwnStep;
+        int checkpointSegment = _automaticCheckpointSegmentSize;
         if (wasTraining) SetTrainingMode(false);
         try
         {
@@ -43,6 +44,7 @@ public abstract partial class NeuralNetworkBase<T>
         {
             // Nothing holds on to the parameters this forward read.
             _parametersReadOutsideOwnStep = readOutside;
+            _automaticCheckpointSegmentSize = checkpointSegment;
             if (wasTraining) SetTrainingMode(true);
         }
     }

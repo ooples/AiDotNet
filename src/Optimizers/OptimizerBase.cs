@@ -859,7 +859,7 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
     /// <returns>A tuple containing the fitness score, fit detection result, and evaluation data.</returns>
     private (T CurrentFitnessScore, FitDetectorResult<T> FitDetectionResult, ModelEvaluationData<T, TInput, TOutput> EvaluationData)
         TrainAndEvaluateSolution(
-            ModelEvaluationInput<T, TInput, TOutput> input, bool skipTraining = false, bool trainsItself = false)
+            ModelEvaluationInput<T, TInput, TOutput> input, bool skipTraining = false, bool scoreOnly = false)
     {
         // Skip training when the optimizer has already updated parameters externally
         // (e.g., gradient-based optimizers use UpdateSolution to set parameters directly).
@@ -888,27 +888,47 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
             return (objectiveOnlyFitness, objectiveOnlyFit, new ModelEvaluationData<T, TInput, TOutput>());
         }
 
+        if (scoreOnly)
+        {
+            // The score of an epoch needs the scored set alone: no predictions of the training and test sets.
+            var scoredFit = new FitDetectorResult<T>();
+            if (ScoresHeldOutSplitOnTrainingData(input.InputData) is { } scoredNotice)
+                scoredFit.Recommendations.Add(scoredNotice);
+            if (TryLossScore(input, trainsItself: true, scoredFit, out var epochScore))
+                return (epochScore, scoredFit, new ModelEvaluationData<T, TInput, TOutput>());
+            // A calculator that names no set may read any of them.
+            bool readsOneSet = FitnessCalculator is IPreferredDataSetFitnessCalculator<T, TInput, TOutput>;
+            return (FitnessCalculator.CalculateFitnessScore(EvaluateModelDirectly(input, scoredSetOnly: readsOneSet)),
+                scoredFit, new ModelEvaluationData<T, TInput, TOutput>());
+        }
+
         // Evaluate the model using inline evaluation
         var evaluationData = EvaluateModelDirectly(input);
         var fitDetectionResult = FitDetector.DetectFit(evaluationData);
         if (ScoresHeldOutSplitOnTrainingData(input.InputData) is { } notice)
             fitDetectionResult.Recommendations.Add(notice);
         var currentFitnessScore = FitnessCalculator.CalculateFitnessScore(evaluationData);
-        _scoresLoss = false;
-        _scoreIsNegated = false;
-        if (TryTrainingObjectiveFitness(input, out var objectiveFitness))
-        {
-            currentFitnessScore = objectiveFitness;
-            _scoreIsNegated = FitnessCalculator.IsHigherScoreBetter;
-        }
-        else if (TryLossFitness(input.Model, evaluationData.ValidationSet, trainsItself, fitDetectionResult, out var lossFitness))
-        {
-            currentFitnessScore = lossFitness;
-            _scoresLoss = true;
-            _scoreIsNegated = true;
-        }
+        if (TryLossScore(input, trainsItself: false, fitDetectionResult, out var lossScore)) currentFitnessScore = lossScore;
 
         return (currentFitnessScore, fitDetectionResult, evaluationData);
+    }
+
+    /// <summary>Scores the model by its own objective or its loss where one of them decides.</summary>
+    private bool TryLossScore(
+        ModelEvaluationInput<T, TInput, TOutput> input, bool trainsItself, FitDetectorResult<T> fit, out T score)
+    {
+        _scoresLoss = false;
+        _scoreIsNegated = false;
+        if (TryTrainingObjectiveFitness(input, out score))
+        {
+            _scoreIsNegated = FitnessCalculator.IsHigherScoreBetter;
+            return true;
+        }
+
+        if (!TryLossFitness(input.Model, input.InputData, trainsItself, fit, out score)) return false;
+        _scoresLoss = true;
+        _scoreIsNegated = true;
+        return true;
     }
 
     // Whether the current scores are a network's loss, and whether they are a loss with its sign turned because the
@@ -931,20 +951,22 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
     /// R-squared compares class scores with labels as if both were measurements, so it could prefer an epoch before the
     /// network had learned anything, and it is 0 for every epoch when the targets are class indices.
     /// </remarks>
-    /// <param name="model">The model that made the predictions.</param>
-    /// <param name="scored">The inputs and targets of the scored set.</param>
+    /// <param name="model">The model to score.</param>
+    /// <param name="data">The data splits.</param>
     /// <param name="trainsItself">Whether the model's own <c>Train</c> takes the steps, on the model's own loss.</param>
     /// <param name="fit">Told when the loss cannot be computed, which leaves the calculator's score.</param>
     /// <param name="fitness">The negated loss.</param>
     private bool TryLossFitness(
-        IFullModel<T, TInput, TOutput>? model, DataSetStats<T, TInput, TOutput> scored, bool trainsItself,
+        IFullModel<T, TInput, TOutput>? model, OptimizationInputData<T, TInput, TOutput> data, bool trainsItself,
         FitDetectorResult<T> fit, out T fitness)
     {
         fitness = NumOps.Zero;
         if (!UsesDefaultFitness) return false;
         while (model is DistributedTraining.IShardedModel<T, TInput, TOutput> sharded) model = sharded.WrappedModel;
+        bool validates = HasSamples(data.XValidation);
         if (model is not NeuralNetworks.NeuralNetworkBase<T> network
-            || scored.Features is not Tensor<T> { Length: > 0 } input || scored.Actual is not Tensor<T> target)
+            || (validates ? data.XValidation : data.XTrain) is not Tensor<T> { Length: > 0 } input
+            || (validates ? data.YValidation : data.YTrain) is not Tensor<T> target)
         {
             return false;
         }
@@ -969,10 +991,29 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
         NeuralNetworks.NeuralNetworkBase<T> network, ILossFunction<T> loss, Tensor<T> input, Tensor<T> target)
     {
         int rows = input.Rank > 1 ? input.Shape[0] : 1;
-        int chunk = Math.Max(1, EvaluationBatchSize);
-        if (rows <= chunk || target.Rank == 0 || target.Shape[0] != rows)
-            return network.EvaluateHeldOutLoss(input, target, loss);
+        bool splits = rows > 1 && target.Rank > 0 && target.Shape[0] == rows;
+        while (true)
+        {
+            int chunk = Math.Max(1, Math.Min(EvaluationBatchSize, _heldOutRows));
+            try
+            {
+                return splits && rows > chunk
+                    ? MeanHeldOutLoss(network, loss, input, target, rows, chunk)
+                    : network.EvaluateHeldOutLoss(input, target, loss);
+            }
+            catch (OutOfMemoryException) when (splits && Math.Min(rows, chunk) > 1)
+            {
+                _heldOutRows = Math.Min(rows, chunk) / 2;
+            }
+        }
+    }
 
+    // The most rows of held-out data that fitted in memory at once.
+    private int _heldOutRows = int.MaxValue;
+
+    private T MeanHeldOutLoss(
+        NeuralNetworks.NeuralNetworkBase<T> network, ILossFunction<T> loss, Tensor<T> input, Tensor<T> target, int rows, int chunk)
+    {
         double sum = 0.0;
         for (int start = 0; start < rows; start += chunk)
         {
@@ -1160,7 +1201,8 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
     /// <summary>
     /// Directly evaluates a model without external evaluator dependency.
     /// </summary>
-    private ModelEvaluationData<T, TInput, TOutput> EvaluateModelDirectly(ModelEvaluationInput<T, TInput, TOutput> input)
+    private ModelEvaluationData<T, TInput, TOutput> EvaluateModelDirectly(
+        ModelEvaluationInput<T, TInput, TOutput> input, bool scoredSetOnly = false)
     {
         var model = input.Model;
         var inputData = input.InputData;
@@ -1233,11 +1275,11 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
         // construction (learning curves, confidence intervals, etc.) for every dataset
         // on every epoch. The FitnessCalculator still scores only against the
         // fully-computed preferred dataset.
-        if (trainingSet is null)
+        if (trainingSet is null && !scoredSetOnly)
             trainingSet = CalculateR2OnlyStatsForOptimizer(model, inputData.XTrain, inputData.YTrain, predictionType);
-        if (validationSet is null && HasSamples(inputData.XValidation))
+        if (validationSet is null && !scoredSetOnly && HasSamples(inputData.XValidation))
             validationSet = CalculateR2OnlyStatsForOptimizer(model, inputData.XValidation, inputData.YValidation, predictionType);
-        if (testSet is null && HasSamples(inputData.XTest))
+        if (testSet is null && !scoredSetOnly && HasSamples(inputData.XTest))
             testSet = CalculateR2OnlyStatsForOptimizer(model, inputData.XTest, inputData.YTest, predictionType);
 
         // For model stats calculation, prefer whichever full set was computed
@@ -2648,7 +2690,7 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
             (fitness, fitDetectionResult, _) = TrainAndEvaluateSolution(
                 new ModelEvaluationInput<T, TInput, TOutput> { Model = model, InputData = inputData },
                 skipTraining: true,
-                trainsItself: true);
+                scoreOnly: true);
         }
         finally
         {

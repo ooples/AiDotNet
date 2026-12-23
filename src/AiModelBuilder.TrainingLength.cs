@@ -209,10 +209,12 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
         /// <summary>Ends an epoch.</summary>
         /// <param name="epoch">The epoch, counted from 0.</param>
-        /// <param name="meanLoss">The mean of the epoch's batch losses.</param>
-        /// <param name="reportedLoss">The loss for callbacks and the monitor, read only when there are any.</param>
+        /// <param name="meanLoss">
+        /// The mean of the epoch's batch losses, also what callbacks and the monitor get: a pass over the training data only
+        /// to report a number would cost a good part of another epoch.
+        /// </param>
         /// <returns>Whether training goes on.</returns>
-        public bool EndEpoch(int epoch, T meanLoss, Func<T> reportedLoss)
+        public bool EndEpoch(int epoch, T meanLoss)
         {
             _lastEpoch = epoch + 1;
             _trainee.EndTrainingEpoch(meanLoss);
@@ -220,7 +222,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             // The optimizer's own loop does not run here, so its scoring and early stopping are applied before a
             // callback can end the run on an epoch that was never compared.
             bool stop = _optimizer is not null && _trainee.HasValidationScore && Score(_optimizer, epoch);
-            return (_epochBridge is null || _epochBridge.OnEpoch(epoch, reportedLoss())) && !stop;
+            return (_epochBridge is null || _epochBridge.OnEpoch(epoch, meanLoss)) && !stop;
         }
 
         private bool Score(OptimizerBase<T, TInput, TOutput> optimizer, int epoch)
