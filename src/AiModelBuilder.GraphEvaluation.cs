@@ -46,24 +46,24 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         var (features, graph) = training.Data.SampleInput;
         training.Predict(features, graph);
         byte[] firstWeights = SnapshotModelState(training.Model);
-        byte[] firstRandomState;
-        using (var state = new MemoryStream())
-        {
-            using var writer = new BinaryWriter(state);
-            TrainingState<T>.Save(writer, training.Model, training.Optimizer);
-            writer.Flush();
-            firstRandomState = state.ToArray();
-        }
+        long[] firstDraws = StochasticLayers().Select(layer => layer.StochasticDrawCounter ?? 0).ToArray();
 
         return () =>
         {
             RestoreModelState(training.Model, firstWeights);
-            using (var reader = new BinaryReader(new MemoryStream(firstRandomState))) TrainingState<T>.Load(reader, training.Model);
+
+            // Loading may build the layers anew, without the seeds the run gave them.
+            ConfigureStochasticStreams(distBackend: null, training.Data.Seed);
+            var layers = StochasticLayers();
+            for (int i = 0; i < layers.Count; i++) layers[i].StochasticDrawCounter = firstDraws[i];
             training.Optimizer.Reset();
             if (training.Network is not NeuralNetworkBase<T> network) return;
             network.InvalidateLayerWeightCaches();
             InstallTrainingOptimizer(network, training.GradientOptimizer);
         };
+
+        IReadOnlyList<NeuralNetworks.Layers.LayerBase<T>> StochasticLayers()
+            => training.Model is NeuralNetworkBase<T> model ? model.CollectStochasticLayers() : [];
     }
 
     /// <summary>
@@ -195,25 +195,37 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     private string? TrackGraphDataVersion(IReadOnlyList<GraphData<T>> graphs, Tensor<T>? graphLabels, string? runId)
     {
         if (_dataVersionControl is not { } versions || _model is null) return null;
-        var content = new SettingsDescription<T>();
-        content.Add("graph labels", graphLabels);
-        for (int i = 0; i < graphs.Count; i++)
+        using var hash = SHA256.Create();
+        using (var sink = new CryptoStream(Stream.Null, hash, CryptoStreamMode.Write))
+        using (var writer = new BinaryWriter(sink))
         {
-            var graph = graphs[i];
-            foreach (var (name, values) in new (string, object?)[]
+            Add("graph labels", graphLabels);
+            for (int i = 0; i < graphs.Count; i++)
             {
-                ("features", graph.NodeFeatures), ("adjacency", graph.AdjacencyMatrix), ("edges", graph.EdgeIndex),
-                ("node labels", graph.NodeLabels), ("graph label", graph.GraphLabel), ("training mask", graph.TrainMask),
-                ("validation mask", graph.ValMask), ("test mask", graph.TestMask),
-            })
+                var graph = graphs[i];
+                Add("features", graph.NodeFeatures);
+                Add("adjacency", graph.AdjacencyMatrix);
+                Add("edges", graph.EdgeIndex);
+                Add("node labels", graph.NodeLabels);
+                Add("graph label", graph.GraphLabel);
+                Add("training mask", graph.TrainMask);
+                Add("validation mask", graph.ValMask);
+                Add("test mask", graph.TestMask);
+            }
+
+            // The name and the shape go in too, so that no value can move from one tensor to the next unnoticed.
+            void Add(string name, Tensor<T>? values)
             {
-                content.Add($"graph {i} {name}", values);
+                writer.Write(name);
+                writer.Write(values is not null);
+                if (values is null) return;
+                writer.Write(values.Rank);
+                foreach (int length in values.Shape.ToArray()) writer.Write(length);
+                foreach (T value in values.ToArray()) SerializationHelper<T>.WriteValue(writer, value);
             }
         }
 
-        using var hash = SHA256.Create();
-        byte[] text = Encoding.UTF8.GetBytes(string.Join("\n", content.Values.Select(value => $"{value.Key}={value.Value}")));
-        string version = BitConverter.ToString(hash.ComputeHash(text)).Replace("-", string.Empty).ToLowerInvariant();
+        string version = BitConverter.ToString(hash.Hash ?? []).Replace("-", string.Empty).ToLowerInvariant();
         if (runId is null) return version;
         try
         {

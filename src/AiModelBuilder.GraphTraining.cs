@@ -104,10 +104,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         var (mixedPrecisionEngaged, mixedPrecisionStatus) = EnableConfiguredMixedPrecision(optimizer);
 
         var options = _graphTrainingOptions ?? new GraphTrainingOptions();
-        var saved = FindSavedGraphRun(options);
         var preparation = CreateGraphPreparation();
         GraphTrainingSet<T> CreateData(GraphDataPreparation<T>? prepared, GraphSplitRows? split) => new(
-            graphs, options, saved?.DataSeed ?? network.ModelSeed, options.HideHeldOutNodes ?? network.HidesHeldOutNodes,
+            graphs, options, network.ModelSeed, options.HideHeldOutNodes ?? network.HidesHeldOutNodes,
             network.PredictsWholeGraphs, graphLabels, network.GetNetworkLayers(), prepared, split);
         var data = CreateData(preparation, null);
         await ApplyConfiguredLoRAAdaptersAsync(
@@ -136,8 +135,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             if (dataVersion is not null) record.LogDataVersion(dataVersion);
             search = SearchGraphHyperparameters(training, record);
             crossValidation = CrossValidateOnGraphs(training, split => CreateData(preparation?.ForFold(), split));
-            if (_checkpointManager is CheckpointManagement.CheckpointManager<T, TInput, TOutput>) training.Settings = DescribeGraphRun(training, options);
-            optimizationResult = TrainOnGraphs(training, record, saved);
+            optimizationResult = TrainOnGraphs(training, record);
             record.Complete(optimizationResult);
         }
         catch (Exception ex)
@@ -221,7 +219,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     // Graphs per step when there are several. Read again for every run, because a search can change it.
     private int GraphBatchSize => ResolveConfiguredDirectBatchSize(defaultBatchSize: 32);
 
-    private OptimizationResult<T, TInput, TOutput> TrainOnGraphs(GraphTraining training, GraphTrainingRecord record, SavedGraphRun? saved)
+    private OptimizationResult<T, TInput, TOutput> TrainOnGraphs(GraphTraining training, GraphTrainingRecord record)
     {
         var data = training.Data;
         int epochs = training.Epochs(GraphBatchSize);
@@ -239,7 +237,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             }
 
             record.LogOptimizer(training.Optimizer.GetOptions(), epochs);
-            steps = RunGraphEpochs(training, epochs, bridge, record, saved);
+            steps = RunGraphEpochs(training, epochs, bridge, record);
         }
         finally
         {
@@ -271,9 +269,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     /// <param name="epochs">The most epochs to train for.</param>
     /// <param name="bridge">Reports epochs to the callbacks and the monitor, or null without any.</param>
     /// <param name="record">Tracks the run and its checkpoints, or null for a trial of a search.</param>
-    /// <param name="saved">The interrupted run to continue, or null to start anew.</param>
     /// <returns>The number of optimizer steps.</returns>
-    private int RunGraphEpochs(GraphTraining training, int epochs, EpochProgressBridge? bridge, GraphTrainingRecord? record, SavedGraphRun? saved = null)
+    private int RunGraphEpochs(GraphTraining training, int epochs, EpochProgressBridge? bridge, GraphTrainingRecord? record)
     {
         var numOps = MathHelper.GetNumericOperations<T>();
         var network = training.Network;
@@ -296,12 +293,6 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             training.Data.HasValidation ? ValidationLoss : null);
         bool records = record is not null && (record.IsTracked || _checkpointManager is not null);
         int epoch = 0;
-        if (saved is not null && record is not null)
-        {
-            ContinueGraphRun(saved, training, record, run);
-            epoch = saved.EpochsDone;
-            steps = savedAtStep = saved.StepsDone;
-        }
 
         // The manager counts steps since its last save, which may have been in an earlier build.
         if (record is not null) _checkpointManager?.UpdateAutoSaveState(steps);
@@ -327,7 +318,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             metrics = StreamingCheckpointMetrics(
                 meanLoss, training.Data.HasValidation, training.Data.HasValidation ? ValidationLoss() : default);
             record.LogEpoch(epoch, metrics);
-            if (SaveGraphCheckpoint(training, record, run, epoch + 1, steps, metrics, always: false) is { } checkpoint)
+            if (SaveGraphCheckpoint(training, epoch + 1, steps, metrics, always: false) is { } checkpoint)
             {
                 record.CheckpointId = checkpoint;
                 savedAtStep = steps;
@@ -336,7 +327,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
         // The last state, before the best epoch's weights come back, so that the weights and the optimizer's state match.
         if (record is not null && savedAtStep != steps)
-            record.CheckpointId = SaveGraphCheckpoint(training, record, run, epoch, steps, metrics, always: true) ?? record.CheckpointId;
+            record.CheckpointId = SaveGraphCheckpoint(training, epoch, steps, metrics, always: true) ?? record.CheckpointId;
         run.Finish();
         return steps;
     }
@@ -346,8 +337,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     /// </summary>
     /// <returns>The checkpoint's id, or null when nothing was saved.</returns>
     private string? SaveGraphCheckpoint(
-        GraphTraining training, GraphTrainingRecord record, DirectTrainingRun run, int epochsDone, int steps,
-        Dictionary<string, T> metrics, bool always)
+        GraphTraining training, int epochsDone, int steps, Dictionary<string, T> metrics, bool always)
     {
         if (_checkpointManager is not { } manager) return null;
         var (metricValue, minimizeMetric) = ResolveAutoCheckpointMetric(metrics);
@@ -360,18 +350,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             ["graph_data_seed"] = training.Data.Seed,
         };
         AddStochasticCheckpointState(metadata, distBackend: null);
-        var stateManager = manager as CheckpointManagement.CheckpointManager<T, TInput, TOutput>;
-        string id;
-        try
-        {
-            if (stateManager is not null) stateManager.TrainingStateWriter = file => WriteGraphRun(file, training, record, run, epochsDone, steps);
-            id = manager.SaveCheckpoint(training.Model, training.Optimizer, epochsDone, steps, metrics, metadata);
-        }
-        finally
-        {
-            if (stateManager is not null) stateManager.TrainingStateWriter = null;
-        }
-
+        string id = manager.SaveCheckpoint(training.Model, training.Optimizer, epochsDone, steps, metrics, metadata);
         manager.UpdateAutoSaveState(steps, metricValue, minimizeMetric);
         return id;
     }
@@ -400,9 +379,6 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         internal IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> GradientOptimizer { get; } = gradientOptimizer;
 
         internal int[] NeighborsPerHop { get; } = neighborsPerHop;
-
-        /// <summary>What decides how the run goes, written into its checkpoints; empty when nothing saves them.</summary>
-        internal SortedDictionary<string, string> Settings { get; set; } = new(StringComparer.Ordinal);
 
         /// <summary>The same training on other data, such as those of a fold.</summary>
         internal GraphTraining On(GraphTrainingSet<T> other) => new(Model, Network, other, Optimizer, GradientOptimizer, NeighborsPerHop, MaxSteps, CancellationToken);
@@ -518,31 +494,6 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             History ??= metrics.Keys.ToDictionary(name => name, _ => new List<double>());
             var numOps = MathHelper.GetNumericOperations<T>();
             foreach (var metric in metrics) History[metric.Key].Add(numOps.ToDouble(metric.Value));
-        }
-
-        internal void SaveHistory(BinaryWriter writer)
-        {
-            writer.Write(History?.Count ?? -1);
-            if (History is null) return;
-            foreach (var metric in History)
-            {
-                writer.Write(metric.Key);
-                writer.Write(metric.Value.Count);
-                foreach (double value in metric.Value) writer.Write(value);
-            }
-        }
-
-        internal void LoadHistory(BinaryReader reader)
-        {
-            int metrics = reader.ReadInt32();
-            if (metrics < 0) return;
-            History = new Dictionary<string, List<double>>();
-            for (; metrics > 0; metrics--)
-            {
-                var values = new List<double>();
-                History[reader.ReadString()] = values;
-                for (int count = reader.ReadInt32(); count > 0; count--) values.Add(reader.ReadDouble());
-            }
         }
 
         internal void LogDataVersion(string version) => _run?.LogParameter("data_version_hash", version);
