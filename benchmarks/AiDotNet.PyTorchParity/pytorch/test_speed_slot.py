@@ -1,4 +1,5 @@
 """Tests for the reserved speed slot: the guard that keeps it out of the way, and what may become a receipt."""
+import hashlib
 import json
 import os
 import sys
@@ -164,6 +165,11 @@ class ReceiptTests(unittest.TestCase):
         with mock.patch.object(rm, "collect", return_value=(self.rows, [])):
             return speed_slot.receipt(GAT, self.directory)
 
+    def test_source_hash_matches_the_record_checker_for_mixed_line_endings(self):
+        source = self.directory / "helper.cs"
+        source.write_bytes(b"\xef\xbb\xbfA\r\nB\r\r\nC\rD")
+        self.assertEqual(speed_slot.text_hash(source), hashlib.sha256(b"A\nB\r\nC\rD").hexdigest())
+
     def test_a_clean_run_gives_a_receipt_with_medians_and_sources(self):
         receipt = self.receipt()
         self.assertEqual([(m["operation"], m["aiDotNetMs"], m["pytorchMs"]) for m in receipt["measurements"]],
@@ -186,7 +192,15 @@ class ReceiptTests(unittest.TestCase):
     def test_every_listed_row_exists_and_every_class_is_found(self):
         for model, rows in speed_slot.ROWS.items():
             self.assertLessEqual(set(rows), set(rm.MODELS))
-            self.assertTrue(speed_slot.sources(model), model)
+            sources = speed_slot.sources(model)
+            for path in ("Directory.Packages.props", "benchmarks/AiDotNet.PyTorchParity/New-SpeedEnvironment.ps1",
+                         "benchmarks/AiDotNet.PyTorchParity/pytorch/requirements.txt"):
+                self.assertIn(path, sources, model)
+            if "hifigan-v1" in rows:
+                self.assertIn("src/TextToSpeech/Vocoders/HiFiGanModules.cs", sources)
+                self.assertIn("src/TextToSpeech/Vocoders/HiFiGANOptions.cs", sources)
+            if "resnet50" in rows:
+                self.assertIn("src/NeuralNetworks/ResNetTrunk.cs", sources)
 
 
 class WindowTests(unittest.TestCase):

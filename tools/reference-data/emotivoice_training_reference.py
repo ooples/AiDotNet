@@ -222,7 +222,7 @@ def compare(check, stored, again):
     pairs += [(f"update {i + 1}", a, b) for i, (a, b) in enumerate(zip(stored["updates"], again["updates"]))]
     for what, a, b in pairs:
         check.exact(what + " tensors", sorted(a), sorted(b))
-        for name in a:
+        for name in sorted(a.keys() & b.keys()):
             check.floats(f"{what} {name}", a[name], b[name], 1e-8, float)
 
 

@@ -2,6 +2,15 @@
   "shared": [
     "tools/ModelDone/speed-sources.json",
     "Directory.Packages.props",
+    "global.json",
+    "src/AiDotNet.csproj",
+    "benchmarks/AiDotNet.PyTorchParity/AiDotNet.PyTorchParity.csproj",
+    "benchmarks/AiDotNet.PyTorchParity/New-SpeedEnvironment.ps1",
+    "benchmarks/AiDotNet.PyTorchParity/pytorch/requirements.txt",
+    "src/Helpers/LayerHelper.cs",
+    "src/LossFunctions/CrossEntropyWithLogitsLoss.cs",
+    "src/LossFunctions/CategoricalCrossEntropyLoss.cs",
+    "src/NeuralNetworks/NeuralNetworkArchitecture.cs",
     "src/NeuralNetworks/NeuralNetworkBase*.cs",
     "src/NeuralNetworks/Layers/*.cs",
     "src/Training/*.cs",
@@ -10,9 +19,16 @@
     "benchmarks/AiDotNet.PyTorchParity/*.py"
   ],
   "models": {
-    "HiFiGAN": ["src/TextToSpeech/Vocoders/HiFiGan*.cs"],
+    "GraphAttentionNetwork": ["src/LossFunctions/MaskedRowLoss.cs"],
+    "ResNetNetwork": ["src/NeuralNetworks/ResNetTrunk.cs"],
+    "HiFiGAN": ["src/TextToSpeech/Vocoders/HiFiGan*.cs", "src/TextToSpeech/Vocoders/HiFiGANOptions.cs"],
     "WhisperModel": ["src/Audio/Whisper/*.cs"],
-    "Wav2Vec2Model": ["src/Audio/SpeechRecognition/*.cs", "src/Audio/Foundations/*.cs"],
+    "Wav2Vec2Model": [
+      "src/Audio/SpeechRecognition/*.cs",
+      "src/Audio/Foundations/*.cs",
+      "src/LossFunctions/CTCLoss.cs",
+      "src/Models/Options/Wav2Vec2ModelOptions.cs"
+    ],
     "DDPMModel": ["src/Diffusion/*.cs"],
     "FasterRCNN": ["src/ComputerVision/Detection/*.cs"]
   }

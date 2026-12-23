@@ -44,7 +44,10 @@ MODEL_MINUTES = 30
 
 def text_hash(path):
     """SHA-256 of the text with LF line endings, so every checkout gives the same value."""
-    return hashlib.sha256(path.read_text(encoding="utf-8-sig").replace("\r\n", "\n").encode("utf-8")).hexdigest()
+    # Match Get-TextHash exactly: remove the UTF-8 BOM and replace CRLF once.
+    # read_text() would also translate standalone CR characters in the source.
+    text = path.read_bytes().decode("utf-8-sig").replace("\r\n", "\n")
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
 def sources(model):
@@ -55,7 +58,8 @@ def sources(model):
     manifest = REPOSITORY / "tools/ModelDone/speed-sources.json"
     rules = json.loads(manifest.read_text(encoding="utf-8-sig"))
     patterns = rules["shared"] + rules["models"].get(name, [])
-    helpers = subprocess.check_output(git + ["ls-files", "--", *patterns], text=True)
+    # A stale or misspelled dependency pattern must not silently shrink the evidence.
+    helpers = subprocess.check_output(git + ["ls-files", "--error-unmatch", "--", *patterns], text=True)
     paths = set(found.splitlines()) | set(helpers.splitlines())
     return {path: text_hash(REPOSITORY / path) for path in sorted(paths)}
 

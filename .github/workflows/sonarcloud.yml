@@ -1186,7 +1186,7 @@ jobs:
           set -euo pipefail
           if [ "$GITHUB_EVENT_NAME" != 'pull_request' ]; then
             echo 'changed=true' >> "$GITHUB_OUTPUT"
-          elif git diff --quiet HEAD^1 HEAD -- .github tools/TestImpact tools/ModelPerfProbe; then
+          elif git diff --quiet HEAD^1 HEAD -- .github tools/TestImpact tools/ModelPerfProbe tools/ModelDone; then
             echo 'CI tooling unchanged against the validated base - reusing its proof'
             echo 'changed=false' >> "$GITHUB_OUTPUT"
           else

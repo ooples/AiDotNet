@@ -63,7 +63,7 @@ jobs:
           MODELS: ${{ inputs.models }}
           MINUTES: ${{ inputs.minutes }}
         run: |
-          $selection = $env:MODELS.Split(' ', [StringSplitOptions]::RemoveEmptyEntries)
+          $selection = @($env:MODELS -split '\s+' | Where-Object { $_ })
           if (-not $selection.Count) { throw 'Select at least one model.' }
           ./benchmarks/AiDotNet.PyTorchParity/run_speed_slot.ps1 -Models $selection `
             -Minutes ([Math]::Min(240, [int] $env:MINUTES)) -ClockMhz $env:SM_CLOCK_MHZ -HoldFile $env:HOLD_FILE `
