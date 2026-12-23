@@ -30280,3 +30280,10 @@ AiDotNet.Models.Options.OptimizationAlgorithmOptions<T, TInput, TOutput>.EarlySt
 *REMOVED*AiDotNet.Models.Options.KnowledgeDistillationOptions<T, TInput, TOutput>.TeacherModelType.set -> void
 *REMOVED*AiDotNet.Models.Options.OptimizationAlgorithmOptions<T, TInput, TOutput>.BadFitPatience.get -> int
 *REMOVED*AiDotNet.Models.Options.OptimizationAlgorithmOptions<T, TInput, TOutput>.BadFitPatience.set -> void
+AiDotNet.Enums.ModelVerificationStatus
+AiDotNet.Enums.ModelVerificationStatus.Approximation = 4 -> AiDotNet.Enums.ModelVerificationStatus
+AiDotNet.Enums.ModelVerificationStatus.NotYetVerified = 0 -> AiDotNet.Enums.ModelVerificationStatus
+AiDotNet.Enums.ModelVerificationStatus.VerifiedAgainstIndependentCode = 2 -> AiDotNet.Enums.ModelVerificationStatus
+AiDotNet.Enums.ModelVerificationStatus.VerifiedAgainstOfficialCode = 1 -> AiDotNet.Enums.ModelVerificationStatus
+AiDotNet.Enums.ModelVerificationStatus.VerifiedAgainstPaperOnly = 3 -> AiDotNet.Enums.ModelVerificationStatus
+AiDotNet.Models.ModelMetadata<T>.VerificationStatus.get -> AiDotNet.Enums.ModelVerificationStatus
