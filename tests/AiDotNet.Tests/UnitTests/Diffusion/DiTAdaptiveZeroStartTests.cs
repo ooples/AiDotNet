@@ -47,7 +47,7 @@ public class DiTAdaptiveZeroStartTests
     /// <summary>The dense layers with the given input and output widths; a dense layer's first parameter is its weight.</summary>
     private static List<DenseLayer<double>> DenseLayers(DiTNoisePredictor<double> predictor, int inputs, int outputs) =>
         CopyOnWriteCloneHelper.CollectTrainableLayers<double>(predictor).OfType<DenseLayer<double>>()
-            .Where(layer => layer.GetTrainableParameters()[0].Shape.SequenceEqual(new[] { inputs, outputs }))
+            .Where(layer => layer.GetTrainableParameters()[0].Shape.ToArray().SequenceEqual(new[] { inputs, outputs }))
             .ToList();
 
     private static bool IsZero(DenseLayer<double> layer) => layer.GetTrainableParameters().All(p => MaxAbs(p) == 0.0);
