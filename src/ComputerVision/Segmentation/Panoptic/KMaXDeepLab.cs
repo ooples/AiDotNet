@@ -104,9 +104,9 @@ public partial class KMaXDeepLab<T> : Common.PanopticSegmentationBase<T>
     private readonly Random _lossRandom;
     // Retained verbatim (including null) so ClonePlanGenerator passes null on default-objective clones rather than
     // NeuralNetworkBase.LossFunction's non-null fallback, keeping _usesSetPredictionLoss true across clones.
-    private readonly ILossFunction<T>? _lossFunction;
+    private ILossFunction<T>? _lossFunction;
     // True when no loss function was supplied: training then uses the paper's set-prediction loss.
-    private readonly bool _usesSetPredictionLoss;
+    private bool _usesSetPredictionLoss => _lossFunction is null;
     #endregion
 
     #region Properties
@@ -154,7 +154,6 @@ public partial class KMaXDeepLab<T> : Common.PanopticSegmentationBase<T>
         (_decoderShape, _semanticShape, _lossSettings, _lossRandom) = DecoderSettings(_options, _pixelDim);
         (_backboneConfiguration, _channelDims, _pixelDecoderShape) = ArchitectureSettings(_options, _channels);
         _lossFunction = lossFunction;
-        _usesSetPredictionLoss = lossFunction is null;
         InitializeLayers();
     }
 
@@ -215,6 +214,10 @@ public partial class KMaXDeepLab<T> : Common.PanopticSegmentationBase<T>
     /// </para>
     /// </remarks>
     protected override Tensor<T> PredictCore(Tensor<T> input) => Forward(input);
+
+    /// <inheritdoc />
+    /// <remarks>A loss configured after construction replaces the set-prediction objective, as the constructor's does.</remarks>
+    private protected override void OnLossFunctionConfigured(ILossFunction<T> lossFunction) => _lossFunction = lossFunction;
 
     /// <summary>
     /// Trains with kMaX-DeepLab's loss (Hungarian matching, PQ-style loss, mask-ID cross-entropy, pixel-wise instance
@@ -983,7 +986,7 @@ internal sealed class KMaXPixelDecoder<T>
         {
             var conv = Add(ConvolutionalLayer<T>.WithInputDepth(input, output, kernel, 1, kernel / 2,
                 new IdentityActivation<T>(), biasMode: BiasMode.Never));
-            var norm = Add(new BatchNormalizationLayer<T>(output));
+            var norm = Add(Common.KMaXTransformerDecoder.SyncBatchNorm<T>(output));
             if (zeroScale) norm.ZeroInitGamma();
             return (conv, norm);
         }
@@ -992,10 +995,10 @@ internal sealed class KMaXPixelDecoder<T>
         {
             const int h = KMaXPixelDecoderShape.Heads;
             return new AxialAttention(
-                Add(new DenseLayer<T>(2 * key + value, biasMode: BiasMode.Never)), Add(new BatchNormalizationLayer<T>(2 * key + value)),
+                Add(new DenseLayer<T>(2 * key + value, biasMode: BiasMode.Never)), Add(Common.KMaXTransformerDecoder.SyncBatchNorm<T>(2 * key + value)),
                 Add(new DenseLayer<T>(key / h, biasMode: BiasMode.Never)), Add(new DenseLayer<T>(key / h, biasMode: BiasMode.Never)),
                 Add(new DenseLayer<T>(value / h, biasMode: BiasMode.Never)),
-                Add(new BatchNormalizationLayer<T>(3 * h)), Add(new BatchNormalizationLayer<T>(2 * value)), key, value);
+                Add(Common.KMaXTransformerDecoder.SyncBatchNorm<T>(3 * h)), Add(Common.KMaXTransformerDecoder.SyncBatchNorm<T>(2 * value)), key, value);
         }
 
         for (int k = 0; k < n; k++)
@@ -1057,9 +1060,9 @@ internal sealed class KMaXPixelDecoder<T>
             {
                 // ResizedFuse.
                 bool alignCorners = x.Shape[3] % 2 == 1;
-                var low = stage.Low is { } lowConv ? Apply(lowConv, engine.TensorGELU(x)) : x;
+                var low = stage.Low is { } lowConv ? Apply(lowConv, AiDotNet.Helpers.ActivationHelper.ExactGelu(x, engine)) : x;
                 low = engine.Interpolate(low, new[] { high.Shape[2], high.Shape[3] }, InterpolateMode.Bilinear, alignCorners);
-                if (stage.High is { } highConv) high = Apply(highConv, engine.TensorGELU(high));
+                if (stage.High is { } highConv) high = Apply(highConv, AiDotNet.Helpers.ActivationHelper.ExactGelu(high, engine));
                 x = engine.TensorAdd(low, high);
             }
 
@@ -1084,13 +1087,13 @@ internal sealed class KMaXPixelDecoder<T>
     private static Tensor<T> RunBlock(Block block, Tensor<T> x)
     {
         var engine = AiDotNetEngine.Current;
-        x = engine.TensorGELU(x);
+        x = AiDotNet.Helpers.ActivationHelper.ExactGelu(x, engine);
         var shortcut = block.Shortcut is { } projection ? Apply(projection, x) : x;
-        var y = engine.TensorGELU(Apply(block.Conv1, x));
+        var y = AiDotNet.Helpers.ActivationHelper.ExactGelu(Apply(block.Conv1, x), engine);
         if (block.Height is not null && block.Width is not null)
-            y = engine.TensorGELU(Axial2D(block.Height, block.Width, y));
+            y = AiDotNet.Helpers.ActivationHelper.ExactGelu(Axial2D(block.Height, block.Width, y), engine);
         else if (block.Conv2 is { } conv2)
-            y = engine.TensorGELU(Apply(conv2, y));
+            y = AiDotNet.Helpers.ActivationHelper.ExactGelu(Apply(conv2, y), engine);
         y = Apply(block.Conv3, y);
         return engine.TensorAdd(y, shortcut);
     }

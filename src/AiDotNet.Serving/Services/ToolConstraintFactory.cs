@@ -1,3 +1,11 @@
+using System;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.Linq;
+using System.Runtime.CompilerServices;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.RegularExpressions;
 using AiDotNet.Serving.Models.OpenAi;
 using AiDotNet.Serving.StructuredOutput;
 using AiDotNet.Tokenization.Interfaces;
@@ -7,19 +15,31 @@ using Newtonsoft.Json.Linq;
 namespace AiDotNet.Serving.Services;
 
 /// <summary>
-/// Builds a guided-decoding constraint that forces the model to emit a valid OpenAI tool call, reusing the
-/// structured-output engine: each tool's JSON-schema <c>parameters</c> is compiled to a regex and the model
-/// is constrained to produce <c>{"name":"&lt;fn&gt;","arguments":&lt;args-matching-that-tool's-schema&gt;}</c>.
-/// Also parses the generated JSON back into <see cref="ToolCall"/>s for the response.
+/// Builds and caches guided-decoding constraints for OpenAI tool calling and parses single or parallel
+/// model-emitted tool calls (both <c>&lt;tool_call&gt;...&lt;/tool_call&gt;</c> tags and raw JSON).
 /// </summary>
 internal static class ToolConstraintFactory
 {
+    private const int MaxCachedPrototypes = 128;
+
+    private static readonly ConcurrentDictionary<string, RegexTokenConstraint> ConstraintCache = new(StringComparer.Ordinal);
+    private static readonly ConditionalWeakTable<ITokenizer, string> VocabHashCache = new();
+    private static readonly Regex ToolCallTagPattern = new(
+        @"<tool_call>\s*(\{[\s\S]*?\}|\[[\s\S]*?\])\s*</tool_call>",
+        RegexOptions.Compiled,
+        TimeSpan.FromMilliseconds(500));
+
+    internal static int CachedPrototypeCount => ConstraintCache.Count;
+
+    internal static void ClearCache()
+    {
+        ConstraintCache.Clear();
+        VocabHashCache.Clear();
+    }
+
     /// <summary>
-    /// Builds a tool-call constraint from the request's <c>tools</c> and <c>tool_choice</c>.
+    /// Builds (or forks from the thread-safe DFA cache) a tool-call constraint from <c>tools</c> and <c>tool_choice</c>.
     /// </summary>
-    /// <returns>The constraint plus a flag indicating the output must be parsed as a tool call. Returns
-    /// <c>(null, false)</c> when tools are absent or <c>tool_choice</c> is <c>"none"</c>.</returns>
-    /// <exception cref="ArgumentException">Thrown when a specific tool_choice names an unknown function.</exception>
     public static (ITokenConstraint? Constraint, bool ToolMode) Build(
         List<ToolDefinition>? tools, JToken? toolChoice, ITokenizer tokenizer, int eosTokenId)
     {
@@ -29,14 +49,6 @@ internal static class ToolConstraintFactory
             return (null, false);
         }
 
-        // tool_choice controls whether / which tool is forced:
-        //   "none"            -> no tool call (free text)
-        //   "auto" (default)  -> the model MAY call a tool; we do NOT force one. A hard grammar constraint
-        //                        cannot express "either a valid tool call or free text", so auto preserves
-        //                        normal text generation rather than forcing every request into a tool call.
-        //   "required"        -> force a call to ANY provided tool
-        //   {type:function,function:{name}} -> force a call to that named tool
-        // Unknown strings and malformed objects are rejected (400) instead of silently forcing a call.
         string? forcedName = null;
         if (toolChoice is { Type: JTokenType.String })
         {
@@ -46,7 +58,7 @@ internal static class ToolConstraintFactory
                 case "auto":
                     return (null, false);
                 case "required":
-                    break; // force a call to any tool, handled below
+                    break;
                 default:
                     throw new ArgumentException(
                         $"Invalid 'tool_choice' value '{toolChoice}'. Expected 'none', 'auto', 'required', or a function-selection object.");
@@ -54,7 +66,6 @@ internal static class ToolConstraintFactory
         }
         else if (toolChoice is null || toolChoice.Type == JTokenType.Null)
         {
-            // tools supplied without an explicit tool_choice defaults to "auto".
             return (null, false);
         }
         else if (toolChoice is JObject tc)
@@ -82,7 +93,6 @@ internal static class ToolConstraintFactory
                 : "tool_choice 'required' was set but no tool with a valid function name was provided.");
         }
 
-        // Build an alternation of one compact JSON object per eligible tool.
         var alternatives = new List<string>(eligible.Count);
         foreach (var t in eligible)
         {
@@ -92,11 +102,9 @@ internal static class ToolConstraintFactory
                 ["type"] = "object",
                 ["properties"] = new JObject
                 {
-                    ["name"] = new JObject { ["enum"] = new JArray((fnDef ?? throw new System.InvalidOperationException("fnDef is null where it is required.")).Name) },
+                    ["name"] = new JObject { ["enum"] = new JArray((fnDef ?? throw new InvalidOperationException("fnDef is null where it is required.")).Name) },
                     ["arguments"] = fnDef.Parameters ?? new JObject { ["type"] = "object" }
                 },
-                // Both members are mandatory: the schema compiler enforces "required", so the constraint
-                // cannot accept {} or an object missing "arguments" (an incomplete tool-call envelope).
                 ["required"] = new JArray("name", "arguments")
             };
             alternatives.Add("(?:" + JsonSchemaConstraint.CompileToRegex(wrapper) + ")");
@@ -104,50 +112,185 @@ internal static class ToolConstraintFactory
 
         string regex = "(?:" + string.Join("|", alternatives) + ")";
         var vocab = StructuredOutputFactory.GetVocabStrings(tokenizer);
-        return (new RegexTokenConstraint(regex, vocab, eosTokenId), true);
+        string cacheKey = ComputeCacheKey(regex, tokenizer, vocab, eosTokenId);
+
+        if (ConstraintCache.Count >= MaxCachedPrototypes && !ConstraintCache.ContainsKey(cacheKey))
+        {
+            ConstraintCache.Clear();
+        }
+
+        var prototype = ConstraintCache.GetOrAdd(cacheKey, _ => new RegexTokenConstraint(regex, vocab, eosTokenId));
+        return (prototype.Fork(), true);
     }
 
     /// <summary>
-    /// Parses a completed tool-call JSON string (<c>{"name":...,"arguments":...}</c>) into a single
-    /// <see cref="ToolCall"/>. Returns null if the text is not the expected shape.
+    /// Determines whether <c>tools</c> + <c>tool_choice</c> is in <c>"auto"</c> mode (tools provided and
+    /// <c>tool_choice</c> is omitted or <c>"auto"</c>).
+    /// </summary>
+    public static bool IsAutoToolMode(List<ToolDefinition>? tools, JToken? toolChoice)
+    {
+        if (tools is null || tools.Count == 0)
+        {
+            return false;
+        }
+
+        if (toolChoice is null || toolChoice.Type == JTokenType.Null)
+        {
+            return true;
+        }
+
+        return toolChoice.Type == JTokenType.String &&
+               string.Equals(toolChoice.ToString(), "auto", StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// Parses a completed tool-call JSON string (<c>{"name":...,"arguments":...}</c>) or
+    /// <c>&lt;tool_call&gt;...&lt;/tool_call&gt;</c> block(s) into OpenAI <see cref="ToolCall"/>s.
     /// </summary>
     public static List<ToolCall>? Parse(string json, string callId)
     {
-        if (string.IsNullOrWhiteSpace(json))
+        var parsed = TryParseToolCalls(json, allowedTools: null, firstCallIdOverride: callId);
+        return parsed is { Count: > 0 } ? parsed : null;
+    }
+
+    /// <summary>
+    /// Parses single or parallel tool calls emitted as <c>&lt;tool_call&gt;{...}&lt;/tool_call&gt;</c> XML blocks
+    /// or as raw JSON object/array envelopes. When <paramref name="allowedTools"/> is supplied, only calls
+    /// referencing declared tool names are accepted.
+    /// </summary>
+    public static List<ToolCall>? TryParseToolCalls(
+        string? text,
+        IReadOnlyList<ToolDefinition>? allowedTools = null,
+        string? firstCallIdOverride = null)
+    {
+        if (string.IsNullOrWhiteSpace(text))
         {
             return null;
         }
-        JObject obj;
+
+        HashSet<string>? allowedNames = allowedTools is { Count: > 0 }
+            ? new HashSet<string>(
+                allowedTools.Where(t => t.Function is not null && !string.IsNullOrEmpty(t.Function.Name))
+                    .Select(t => t.Function is { } f ? f.Name : string.Empty),
+                StringComparer.Ordinal)
+            : null;
+
+        var results = new List<ToolCall>();
+
+        // 1. Check for one or more <tool_call>...</tool_call> blocks (supports parallel tool calls)
+        var matches = ToolCallTagPattern.Matches(text);
+        if (matches.Count > 0)
+        {
+            foreach (Match match in matches)
+            {
+                if (match.Groups.Count > 1)
+                {
+                    TryExtractFromJson(match.Groups[1].Value, allowedNames, firstCallIdOverride, results);
+                }
+            }
+
+            return results.Count > 0 ? results : null;
+        }
+
+        // 2. Fallback: raw JSON object or array envelope
+        string trimmed = text.Trim();
+        if ((trimmed.StartsWith('{') && trimmed.EndsWith('}')) ||
+            (trimmed.StartsWith('[') && trimmed.EndsWith(']')))
+        {
+            TryExtractFromJson(trimmed, allowedNames, firstCallIdOverride, results);
+            return results.Count > 0 ? results : null;
+        }
+
+        return null;
+    }
+
+    private static void TryExtractFromJson(
+        string rawJson,
+        HashSet<string>? allowedNames,
+        string? firstCallIdOverride,
+        List<ToolCall> output)
+    {
+        JToken token;
         try
         {
-            obj = JObject.Parse(json);
+            token = JToken.Parse(rawJson);
         }
         catch (JsonException)
         {
-            return null;
+            return;
         }
 
+        if (token is JArray arr)
+        {
+            foreach (var item in arr)
+            {
+                if (item is JObject obj)
+                {
+                    TryAppendToolCall(obj, allowedNames, firstCallIdOverride, output);
+                }
+            }
+        }
+        else if (token is JObject obj)
+        {
+            TryAppendToolCall(obj, allowedNames, firstCallIdOverride, output);
+        }
+    }
+
+    private static void TryAppendToolCall(
+        JObject obj,
+        HashSet<string>? allowedNames,
+        string? firstCallIdOverride,
+        List<ToolCall> output)
+    {
         string? name = obj["name"]?.ToString();
         if (string.IsNullOrEmpty(name))
         {
-            return null;
+            return;
         }
-        // The envelope must carry an arguments object; a tool call missing it is not valid, so do not
-        // silently substitute "{}" (which would report a call the model never actually specified).
+
+        if (allowedNames is not null && !allowedNames.Contains(name))
+        {
+            return;
+        }
+
         if (obj["arguments"] is not { } args)
         {
-            return null;
+            return;
         }
-        string arguments = args.ToString(Formatting.None);
 
-        return new List<ToolCall>
+        string arguments = args.Type == JTokenType.String
+            ? args.Value<string>() ?? "{}"
+            : args.ToString(Formatting.None);
+
+        int idx = output.Count;
+        string id = idx == 0 && !string.IsNullOrWhiteSpace(firstCallIdOverride)
+            ? firstCallIdOverride
+            : "call_" + Guid.NewGuid().ToString("N");
+
+        output.Add(new ToolCall
         {
-            new ToolCall
+            Index = idx,
+            Id = id,
+            Type = "function",
+            Function = new FunctionCallOut { Name = name, Arguments = arguments }
+        });
+    }
+
+    private static string ComputeCacheKey(string regex, ITokenizer tokenizer, IReadOnlyList<string> vocab, int eosTokenId)
+    {
+        string vocabHash = VocabHashCache.GetValue(tokenizer, _ =>
+        {
+            using var sha = SHA256.Create();
+            var sb = new StringBuilder(vocab.Count * 8);
+            sb.Append(vocab.Count).Append(':');
+            for (int i = 0; i < vocab.Count; i++)
             {
-                Id = callId,
-                Type = "function",
-                Function = new FunctionCallOut { Name = name, Arguments = arguments }
+                sb.Append(vocab[i]).Append('\0');
             }
-        };
+            return Convert.ToHexString(sha.ComputeHash(Encoding.UTF8.GetBytes(sb.ToString())));
+        });
+
+        string rawKey = $"{eosTokenId}:{vocabHash}:{regex}";
+        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(rawKey)));
     }
 }

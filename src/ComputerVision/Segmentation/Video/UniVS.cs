@@ -93,7 +93,7 @@ public partial class UniVS<T> : Common.VideoSegmentationBase<T>, AiDotNet.Interf
     // True when no loss function was supplied: training then uses Mask2Former's set-prediction loss, as UniVS does.
     // The caller's loss function, null when none was given (then the set-prediction loss trains). A clone replays the
     // constructor with this, not with the base's resolved LossFunction, so it trains the same objective.
-    private readonly ILossFunction<T>? _lossFunction;
+    private ILossFunction<T>? _lossFunction;
     private bool _usesSetPredictionLoss => _lossFunction is null;
     private bool _lazyShapesWarmed;
     #endregion
@@ -137,7 +137,7 @@ public partial class UniVS<T> : Common.VideoSegmentationBase<T>, AiDotNet.Interf
         // SetParameters — which silently skips any layer still in its lazy, shape-unresolved state,
         // dropping those weights (Clone_AfterTraining, #1221 class). Resolving here guarantees the
         // freshly-constructed clone target already has concrete-shaped layers to receive them.
-        ResolveLazyLayerShapes();
+        ProbeLazyLayerShapes();
     }
 
     /// <summary>
@@ -271,6 +271,10 @@ public partial class UniVS<T> : Common.VideoSegmentationBase<T>, AiDotNet.Interf
         return Forward(input);
     }
 
+    /// <inheritdoc />
+    /// <remarks>A loss configured after construction replaces the set-prediction objective, as the constructor's does.</remarks>
+    private protected override void OnLossFunctionConfigured(ILossFunction<T> lossFunction) => _lossFunction = lossFunction;
+
     /// <summary>Trains with Mask2Former's set-prediction loss (UniVS's segmentation loss) when no loss function was given.</summary>
     protected override bool TryApplyLearningRule(Tensor<T> input, Tensor<T> expected)
     {
@@ -288,14 +292,14 @@ public partial class UniVS<T> : Common.VideoSegmentationBase<T>, AiDotNet.Interf
 
     /// <summary>
     /// The objective a training step minimizes: the set-prediction loss (Hungarian-matched class cross-entropy, mask
-    /// BCE and Dice over every decoder layer), or the configured loss when one was given.
+    /// BCE and Dice over every decoder layer), or the configured loss when one was given. It goes through the family's
+    /// evaluation, so it is not a step and reads a fixed point sample: evaluating it no longer advanced the generator the
+    /// next step draws from, nor compared a different sample before and after a step.
     /// </summary>
     T AiDotNet.Interfaces.ITrainingObjectiveProvider<T>.EvaluateTrainingObjective(Tensor<T> input, Tensor<T> target)
-    {
-        if (!_usesSetPredictionLoss || _network is null || !_useNativeMode) return EvaluateTrainingObjective(input, target);
-        using var noGrad = new NoGradScope<T>();
-        return SetPredictionLoss(input, target).ToArray()[0];
-    }
+        => Common.Mask2FormerNetwork<T>.EvaluateTrainingObjective(this,
+            _usesSetPredictionLoss && _network is not null && _useNativeMode ? SetPredictionLoss : null, input, target,
+            _network?.TrainingRandom);
 
     /// <summary>The set-prediction loss of one training batch, recomputed from the input.</summary>
     internal Tensor<T> SetPredictionLoss(Tensor<T> input, Tensor<T> expected)

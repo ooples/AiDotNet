@@ -185,7 +185,7 @@ public partial class ODISE<T> : ODISESegmentation<T>
         int classes = options.NumClasses, textDim = textEncoder.TextEmbeddingDimension;
         if (options.ArchitectureOverride is { } custom)
             return custom with { TextDim = textDim, Decoder = custom.Decoder with { Classes = classes } };
-        var paper = Configuration(SegmentationOptions(options), classes, architecture.InputDepth, textDim);
+        var paper = Configuration(SegmentationOptions(options), classes, textDim);
         return paper with
         {
             Temperature = options.Temperature,
@@ -417,6 +417,11 @@ public partial class ODISE<T> : ODISESegmentation<T>
             Engine.TensorMultiplyScalar(inVocabulary, alpha),
             Engine.TensorMultiplyScalar(Engine.ScalarMinusTensor(NumOps.One, inVocabulary), beta));
     }
+
+    /// <summary>The optimizer Train steps: the one given to the constructor, else the paper recipe the
+    /// [PaperOptimizer] attribute declares (AdamW, learning rate 1e-4, weight decay 0.05).</summary>
+    /// <remarks>Kept only because the override shipped in the public API; it adds nothing to the base.</remarks>
+    protected override IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> GetOrCreateBaseOptimizer() => base.GetOrCreateBaseOptimizer();
 
     /// <summary>
     /// Runs a forward pass to produce per-pixel class probabilities.

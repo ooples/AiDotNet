@@ -85,7 +85,7 @@ namespace AiDotNet.ComputerVision.Segmentation.Video;
                 Phase = TrainingPhase.FineTuning,
                 Source = "Cheng et al. 2023, Sec. 4: main training uses a learning rate of 1e-5 for "
                         + "150,000 iterations.")]
-public partial class DEVA<T> : Common.VideoSegmentationBase<T>, ITrainingObjectiveProvider<T>
+public partial class DEVA<T> : Common.VideoSegmentationBase<T>, ITrainingObjectiveProvider<T>, ITrainingInputContract
 {
     private readonly DEVAOptions _options;
 
@@ -94,7 +94,7 @@ public partial class DEVA<T> : Common.VideoSegmentationBase<T>, ITrainingObjecti
     // come from VideoSegmentationBase -> SegmentationModelBase.
     // The caller's loss argument, kept verbatim (including null) so the clone plan replays null rather than
     // NeuralNetworkBase.LossFunction's resolved default: a clone then still trains the set-prediction loss.
-    private readonly ILossFunction<T>? _lossFunction;
+    private ILossFunction<T>? _lossFunction;
     private Common.Mask2FormerNetwork<T>? _image;
 
     // Draws the set-prediction loss's sampled points. The network shares this instance; as the model's own field it is part
@@ -241,6 +241,10 @@ public partial class DEVA<T> : Common.VideoSegmentationBase<T>, ITrainingObjecti
     /// <inheritdoc />
     public override Tensor<T> ForwardForTraining(Tensor<T> input) => Forward(input);
 
+    /// <inheritdoc />
+    /// <remarks>A loss configured after construction replaces the set-prediction objective, as the constructor's does.</remarks>
+    private protected override void OnLossFunctionConfigured(ILossFunction<T> lossFunction) => _lossFunction = lossFunction;
+
     /// <summary>Trains the stage <see cref="DEVAOptions.TrainingStage"/> selects: the temporal propagation model on a
     /// frame pair, or the image-level model with the Mask2Former set-prediction loss when no loss function was given.</summary>
     protected override bool TryApplyLearningRule(Tensor<T> input, Tensor<T> expected)
@@ -274,6 +278,10 @@ public partial class DEVA<T> : Common.VideoSegmentationBase<T>, ITrainingObjecti
 
     /// <summary>The model trains a supervised objective: the set-prediction loss against the semantic target.</summary>
     TrainingObjectiveKind ITrainingObjectiveProvider<T>.TrainingObjectiveKind => TrainingObjectiveKind.Supervised;
+
+    /// <summary>The temporal propagation stage trains on frame pairs <c>[N, 2, C, H, W]</c>, which Predict (single
+    /// frames) does not take; the optimizer then scores it by the propagation objective.</summary>
+    bool ITrainingInputContract.TrainsOnPredictInputs => !TrainsPropagation;
 
     /// <inheritdoc/>
     Tensor<T> ITrainingObjectiveProvider<T>.ResolveTrainingTarget(Tensor<T> input, Tensor<T> proposedTarget) => proposedTarget;
@@ -374,10 +382,10 @@ public partial class DEVA<T> : Common.VideoSegmentationBase<T>, ITrainingObjecti
 
         var configuration = Configuration();
         var layers = new List<LayerBase<T>>();
-        _image = new Common.Mask2FormerNetwork<T>(Engine, layers, configuration.Image,
-            _trainingRandom = Tensors.Helpers.RandomHelper.CreateSeededRandom(_options.Seed ?? 42), supplied);
+        var trainingRandom = _trainingRandom = Tensors.Helpers.RandomHelper.CreateSeededRandom(_options.Seed ?? 42);
+        _image = new Common.Mask2FormerNetwork<T>(Engine, layers, configuration.Image, trainingRandom, supplied);
         _encoderLayerEnd = Layers.Count + layers.Count;
-        _propagation = new DEVAPropagationNetwork<T>(Engine, layers, configuration.Propagation);
+        _propagation = new DEVAPropagationNetwork<T>(Engine, layers, configuration.Propagation, trainingRandom);
         Layers.AddRange(layers);
     }
 
@@ -1072,7 +1080,8 @@ internal sealed class DEVAPropagationNetwork<T>
     private readonly ResBlock _up4;
     private readonly ConvolutionalLayer<T> _prediction;
 
-    public DEVAPropagationNetwork(IEngine engine, List<LayerBase<T>> layers, DEVAPropagationConfiguration c)
+    /// <param name="random">The owner's seeded stream, which seeds the key and value encoders' initialization.</param>
+    public DEVAPropagationNetwork(IEngine engine, List<LayerBase<T>> layers, DEVAPropagationConfiguration c, Random random)
     {
         _engine = engine;
         Configuration = c;
@@ -1099,11 +1108,14 @@ internal sealed class DEVAPropagationNetwork<T>
             return new FusionBlock(block1, gate1, gate2, spatial, spatialNorm, Res(mid, output));
         }
 
+        // The encoders are nested models: left unseeded, their construction initialized the trunks (and reset the
+        // layer seed scope the convolutions after them draw from) from an unseeded generator, so two builds of a
+        // seeded DEVA differed. They draw their seeds from the owner's seeded stream, as the image model's backbone does.
         _keyEncoder = new AiDotNet.ComputerVision.Detection.Backbones.ResNet<T>(
-            new AiDotNet.ComputerVision.Detection.Backbones.ResNetBackboneOptions { Variant = c.KeyEncoder, InChannels = c.ImageChannels });
+            new AiDotNet.ComputerVision.Detection.Backbones.ResNetBackboneOptions { Variant = c.KeyEncoder, InChannels = c.ImageChannels, Seed = random.Next() });
         layers.AddRange(_keyEncoder.Trunk.LayersThrough(3));
         _valueEncoder = new AiDotNet.ComputerVision.Detection.Backbones.ResNet<T>(
-            new AiDotNet.ComputerVision.Detection.Backbones.ResNetBackboneOptions { Variant = c.ValueEncoder, InChannels = c.ImageChannels + 2 });
+            new AiDotNet.ComputerVision.Detection.Backbones.ResNetBackboneOptions { Variant = c.ValueEncoder, InChannels = c.ImageChannels + 2, Seed = random.Next() });
         layers.AddRange(_valueEncoder.Trunk.LayersThrough(3));
 
         int[] f = c.KeyChannels;

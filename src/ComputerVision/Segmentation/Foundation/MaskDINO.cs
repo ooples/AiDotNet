@@ -40,16 +40,15 @@ namespace AiDotNet.ComputerVision.Segmentation.Foundation;
 /// for Object Detection and Segmentation", CVPR 2023.
 /// </para>
 /// <para>
-/// <b>Implementation status:</b> the native layers are Mask DINO's architecture (IDEA-Research/MaskDINO, R50 panoptic
-/// config): a ResNet-50 (or Swin-L) backbone; the MaskDINOEncoder, a 6-layer multi-scale deformable encoder (2048-wide
-/// FFNs) over res3-res5 and one extra stride-64 level, with a one-level FPN to the stride-4 mask features; and the
-/// MaskDINODecoder, which selects 300 queries from the encoder's top proposals and refines them and their boxes through
-/// 9 deformable decoder layers (their reference boxes initialized from the selected encoder masks, mask2box), predicting
-/// sigmoid class scores, dot-product masks and (look-forward-twice) boxes after
-/// each. Training without a custom loss runs the paper's criterion: Hungarian matching and focal class, mask BCE and
-/// Dice, box L1 and GIoU losses on the encoder proposals, the initial queries and every layer, plus the mask denoising
-/// branch (100 noised label/box queries per step from the label embedding, supervised without matching). The mask
-/// terms read 12544 points (uniform for the matcher, importance-sampled for the loss), drawn from the seeded generator.
+/// <b>Implementation status:</b> this class does not build the architecture described above. This note describes its
+/// default native layers; layers supplied through <c>Architecture.Layers</c>, or an ONNX model, run in their place
+/// and are whatever the caller provides. The default layers are the library's shared convolutional segmentation
+/// baseline: strided convolution stages with normalization and
+/// ReLU, followed by a small convolutional head that predicts per-pixel class logits. Several segmentation
+/// classes use this same network, so it trains and predicts as a dense segmentation CNN but has none of this
+/// paper's specific components (such as transformer attention, mask queries, state-space blocks or prompt
+/// encoders), its receptive field is bounded by its convolutions, and the paper's published checkpoints do not
+/// load into it.
 /// </para>
 /// </remarks>
 /// <example>
@@ -71,11 +70,7 @@ namespace AiDotNet.ComputerVision.Segmentation.Foundation;
 [ModelComplexity(ModelComplexity.High)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
 [ResearchPaper("Mask DINO: Towards A Unified Transformer-based Framework for Object Detection and Segmentation", "https://arxiv.org/abs/2206.02777", Year = 2023, Authors = "Feng Li, Hao Zhang, Huaizhe Xu, Shilong Liu, Lei Zhang, Lionel M. Ni, Heung-Yeung Shum")]
-[PaperOptimizer(OptimizerKind.AdamW, LearningRate = 0.0001, WeightDecay = 0.05, MaxGradientNorm = 0.01,
-                Schedule = AiDotNet.LearningRateSchedulers.LearningRateSchedulerType.MultiStep, DecayRate = 0.1,
-                MilestoneFractions = [0.8889, 0.9630],
-                Source = "Li et al. 2023, Sec. 4 (configs/coco/instance-segmentation/Base-COCO-InstanceSegmentation.yaml SOLVER): AdamW with an initial learning rate of 0.0001 and weight decay 0.05, BACKBONE_MULTIPLIER 0.1, full-model gradient clipping at 0.01, and the rate decayed by detectron2's default GAMMA 0.1 at STEPS (327778, 355092) of MAX_ITER 368750.")]
-public partial class MaskDINO<T> : Common.PanopticSegmentationBase<T>, AiDotNet.Interfaces.ITrainingObjectiveProvider<T>
+public partial class MaskDINO<T> : Common.PanopticSegmentationBase<T>
 {
     private readonly MaskDINOOptions _options;
 
@@ -86,18 +81,10 @@ public partial class MaskDINO<T> : Common.PanopticSegmentationBase<T>, AiDotNet.
     // come from PanopticSegmentationBase -> SegmentationModelBase.
     private readonly int _numQueries;
     private readonly MaskDINOModelSize _modelSize;
-    // The paper's backbone, deformable pixel decoder and query decoder, held in Layers in that order.
-    private readonly Common.MaskDinoNetworkConfiguration _configuration;
-    private Common.MaskDinoNetwork<T>? _network;
-
-    // Draws the set-prediction loss's sampled points. The network shares this instance; as the model's own field it is part
-    // of the model's state, so a clone or a restored checkpoint continues the stream.
-    private Random? _trainingRandom;
-    private bool _lazyShapesResolved;
-    // The caller's loss function, null when none was given (then the set-prediction loss trains). A clone replays the
-    // constructor with this, not with the base's resolved LossFunction, so it trains the same objective.
-    private readonly ILossFunction<T>? _lossFunction;
-    private bool _usesSetPredictionLoss => _lossFunction is null;
+    private readonly int[] _channelDims;
+    private readonly int _decoderDim;
+    private readonly int[] _depths;
+    private readonly double _dropRate;
 
     #endregion
 
@@ -159,9 +146,9 @@ public partial class MaskDINO<T> : Common.PanopticSegmentationBase<T>, AiDotNet.
         _width = architecture.InputWidth > 0 ? architecture.InputWidth : 1333;
         _numQueries = options.NumQueries;
         _modelSize = options.ModelSize;
+        _dropRate = options.DropRate;
 
-        _lossFunction = lossFunction;
-        _configuration = CreateConfiguration(options, _height, _width, _channels);
+        (_channelDims, _depths, _decoderDim) = GetModelConfig(options.ModelSize);
         InitializeLayers();
     }
 
@@ -207,8 +194,9 @@ public partial class MaskDINO<T> : Common.PanopticSegmentationBase<T>, AiDotNet.
         _width = architecture.InputWidth > 0 ? architecture.InputWidth : 1333;
         _numQueries = options.NumQueries;
         _modelSize = options.ModelSize;
+        _dropRate = options.DropRate;
 
-        _configuration = CreateConfiguration(options, _height, _width, _channels);
+        (_channelDims, _depths, _decoderDim) = GetModelConfig(options.ModelSize);
 
         InitializeLayers();
     }
@@ -236,139 +224,31 @@ public partial class MaskDINO<T> : Common.PanopticSegmentationBase<T>, AiDotNet.
 
     #region Private Methods
 
-    /// <summary>
-    /// Mask DINO's network for <paramref name="options"/> (maskdino_R50_bs16_50ep_3s_dowsample1_2048.yaml): the R50 or
-    /// Swin-L backbone, the MaskDINOEncoder (6 deformable layers with 2048-wide FFNs over res3-res5 and one extra
-    /// stride-64 level, then the res2 FPN) and the MaskDINODecoder (300 queries selected from the encoder's proposals,
-    /// 9 deformable decoder layers with a shared box head, sigmoid classes).
-    /// </summary>
-    internal static Common.MaskDinoNetworkConfiguration CreateConfiguration(MaskDINOOptions options, int height, int width, int channels = 3)
+    private static (int[] ChannelDims, int[] Depths, int DecoderDim) GetModelConfig(MaskDINOModelSize modelSize)
     {
-        var backbone = options.ModelSize == MaskDINOModelSize.SwinLarge
-            ? Common.MultiScaleBackboneConfiguration.Swin(192, new[] { 2, 2, 18, 2 }, new[] { 6, 12, 24, 48 }, 12, height, width, 0.3, channels)
-            : Common.MultiScaleBackboneConfiguration.ResNet(new[] { 3, 4, 6, 3 }, channels);
-        var configuration = options.ArchitectureOverride
-            ?? Common.MaskDinoNetworkConfiguration.MaskDino(backbone, options.NumClasses, options.NumQueries);
-        return configuration with { Classes = options.NumClasses };
+        return modelSize switch
+        {
+            MaskDINOModelSize.R50 => ([256, 512, 1024, 2048], [3, 4, 6, 3], 256),
+            MaskDINOModelSize.SwinLarge => ([192, 384, 768, 1536], [2, 2, 18, 2], 256),
+            _ => ([256, 512, 1024, 2048], [3, 4, 6, 3], 256)
+        };
     }
 
     /// <inheritdoc />
-    /// <remarks>
-    /// Backbone, pixel decoder and query decoder, then MaskFormer semantic inference on the last decoder layer's
-    /// prediction: per-class log scores <c>[B, K, H, W]</c> at the input size. Layers supplied through
-    /// <c>Architecture.Layers</c> run as a sequential chain instead.
-    /// </remarks>
     protected override Tensor<T> Forward(Tensor<T> input)
     {
         bool hasBatch = input.Rank == 4;
         if (!hasBatch) input = AddBatchDimension(input);
-        Tensor<T> output;
-        if (_network is null)
-        {
-            output = input;
-            foreach (var layer in Layers) output = layer.Forward(output);
-        }
-        else
-        {
-            var predictions = _network.Forward(input);
-            output = Common.MaskDinoNetwork<T>.SemanticInference(Engine, predictions[predictions.Count - 1], input.Shape[2], input.Shape[3]);
-        }
 
-        if (!hasBatch) output = RemoveBatchDimension(output);
-        return output;
+        var features = input;
+        for (int i = 0; i < _encoderLayerEnd; i++)
+            features = Layers[i].Forward(features);
+        for (int i = _encoderLayerEnd; i < Layers.Count; i++)
+            features = Layers[i].Forward(features);
+
+        if (!hasBatch) features = RemoveBatchDimension(features);
+        return features;
     }
-
-    /// <summary>
-    /// The training forward: the same semantic scores <see cref="Forward"/> returns (the network is not a sequential
-    /// chain, so the base layer walk would train a different tensor). The layer seeds are wired first, as the base does.
-    /// </summary>
-    public override Tensor<T> ForwardForTraining(Tensor<T> input)
-    {
-        if (input is null) throw new ArgumentNullException(nameof(input));
-        EnsureLayerRandomSeedsWired();
-        return Forward(input);
-    }
-
-    /// <summary>
-    /// Mask DINO's detectron2 solver (configs/coco/instance-segmentation/Base-COCO-InstanceSegmentation.yaml and
-    /// maskdino/config.py): AdamW at 1e-4 with weight decay 0.05, the backbone at 0.1x, no decay on normalization and embedding
-    /// parameters, and full-model gradient clipping at 0.01.
-    /// </summary>
-    protected override IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> CreateDefaultOptimizer()
-    {
-        if (_network is null) return base.CreateDefaultOptimizer();
-        var solver = new Common.DetectronSolver(1e-4, 0.05, BackboneMultiplier: 0.1, ClipValue: 0.01, NoNormDecay: true, NoEmbeddingDecay: true);
-        return PaperOptimizerFactory.VerifyHandBuilt(this, solver.Create(CollectTrainableParameters(), _network.BackboneLayers,
-            _network.EmbeddingLayers(), LayersIncludingComponents().Cast<object?>().Concat(_network.ParameterModules())));
-    }
-
-    /// <summary>
-    /// Trains with Mask DINO's Hungarian set-prediction loss (focal class, mask and Dice, box L1 and GIoU over the encoder
-    /// output, the initial queries and every decoder layer) when no loss function was given.
-    /// </summary>
-    protected override bool TryApplyLearningRule(Tensor<T> input, Tensor<T> expected)
-    {
-        if (!_usesSetPredictionLoss || _network is null) return false;
-        if (!_useNativeMode) throw new NotSupportedException("Training is not supported in ONNX inference mode.");
-        TrainWithCustomObjective(input, expected, SetPredictionLoss, Optimizer);
-        return true;
-    }
-
-    /// <summary>The set-prediction loss of one training batch, recomputed from the input.</summary>
-    internal Tensor<T> SetPredictionLoss(Tensor<T> input, Tensor<T> expected)
-    {
-        var network = _network ?? throw new InvalidOperationException("The native network is not initialized.");
-        bool hasBatch = input.Rank == 4;
-        var batched = hasBatch ? input : AddBatchDimension(input);
-        var target = hasBatch ? expected : Engine.Reshape(expected, new[] { 1 }.Concat(expected.Shape.ToArray()).ToArray());
-        return Common.MaskDinoSetLoss.Loss(network, batched, target, _options.NumClasses, _options.IgnoreIndex,
-            Common.MaskDinoLossWeights.MaskDino);
-    }
-
-    /// <inheritdoc/>
-    TrainingObjectiveKind AiDotNet.Interfaces.ITrainingObjectiveProvider<T>.TrainingObjectiveKind => TrainingObjectiveKind.Supervised;
-
-    /// <inheritdoc/>
-    Tensor<T> AiDotNet.Interfaces.ITrainingObjectiveProvider<T>.ResolveTrainingTarget(Tensor<T> input, Tensor<T> proposedTarget) => proposedTarget;
-
-    /// <summary>The objective a training step minimizes: the set-prediction loss, or the configured loss when one was given.</summary>
-    T AiDotNet.Interfaces.ITrainingObjectiveProvider<T>.EvaluateTrainingObjective(Tensor<T> input, Tensor<T> target)
-    {
-        if (!_usesSetPredictionLoss || _network is null || !_useNativeMode) return EvaluateTrainingObjective(input, target);
-        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
-        return SetPredictionLoss(input, target).ToArray()[0];
-    }
-
-    /// <summary>
-    /// Resolves the lazy layers through one real forward: the network is not a sequential layer chain. A ResNet backbone
-    /// sizes every weight by channel count, so it is probed at 64x64; a Swin backbone's token grid is fixed at construction.
-    /// </summary>
-    protected override void ResolveLazyLayerShapes()
-    {
-        if (_lazyShapesResolved) return;
-        if (_network is null) { base.ResolveLazyLayerShapes(); return; }
-        using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
-        // Supplied layers were measured at the model's size, which decides the map each stride reads.
-        bool resnet = _configuration.Pixel.Backbone.Kind == Common.MultiScaleBackboneKind.ResNet
-            && Architecture.Layers is not { Count: > 0 };
-        int probeHeight = resnet ? Math.Min(_height, 64) : _height, probeWidth = resnet ? Math.Min(_width, 64) : _width;
-        using (InferenceMode.Enter())
-        {
-            _network.Forward(new Tensor<T>(new[] { 1, _channels, probeHeight, probeWidth }));
-        }
-
-        _lazyShapesResolved = true;
-    }
-
-    /// <summary>Registers the deformable encoder and decoder layers, which are parameter modules rather than layers.</summary>
-    protected override void RegisterComponents()
-    {
-        base.RegisterComponents();
-        RegisterParameterComponent("maskdino-deformable-layers", new DelegatingCvParameterModule<T>(DeformableModules));
-    }
-
-    private IEnumerable<AiDotNet.Interfaces.IParameterSource<T>?> DeformableModules()
-        => _network is null ? Enumerable.Empty<AiDotNet.Interfaces.IParameterSource<T>?>() : _network.ParameterModules();
 
     /// <inheritdoc />
     protected override Tensor<T> PredictOnnx(Tensor<T> input)
@@ -407,26 +287,27 @@ public partial class MaskDINO<T> : Common.PanopticSegmentationBase<T>, AiDotNet.
     /// </remarks>
     protected override void InitializeLayers()
     {
-        if (_configuration is null || _network is not null) return;
         if (!_useNativeMode) { ClearLayers(); return; }
-        Common.IMultiScaleBackbone<T>? supplied = null;
-        if (Architecture.Layers is { Count: > 0 })
+
+        if (Architecture.Layers != null && Architecture.Layers.Count > 0)
         {
-            if (Layers.Count == 0) Layers.AddRange(Architecture.Layers);
-            if (!SuppliesBackbone(_options.CustomLayerRole))
-            {
-                _encoderLayerEnd = Architecture.Layers.Count;
-                return;
-            }
-
-            supplied = SuppliedBackbone();
+            Layers.AddRange(Architecture.Layers);
+            _encoderLayerEnd = Architecture.Layers.Count / 2;
         }
+        else
+        {
+            var encoderLayers = LayerHelper<T>.CreateMaskDINOEncoderLayers(
+                _channels, _height, _width, _channelDims, _depths, _dropRate).ToList();
+            _encoderLayerEnd = encoderLayers.Count;
+            Layers.AddRange(encoderLayers);
 
-        var layers = new List<LayerBase<T>>();
-        _network = new Common.MaskDinoNetwork<T>(Engine, layers, _configuration,
-            _trainingRandom = AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(_options.Seed ?? 42), suppliedBackbone: supplied);
-        Layers.AddRange(layers);
-        _encoderLayerEnd = Layers.Count;
+            int featureH = _height / 32;
+            int featureW = _width / 32;
+            int encoderOutputChannels = _channelDims[^1];
+            var decoderLayers = LayerHelper<T>.CreateMaskDINODecoderLayers(
+                encoderOutputChannels, _decoderDim, _numClasses, featureH, featureW);
+            Layers.AddRange(decoderLayers);
+        }
     }
 
     // UpdateParameters re-sliced the flat vector across Layers by hand -- the base walks
@@ -449,7 +330,7 @@ public partial class MaskDINO<T> : Common.PanopticSegmentationBase<T>, AiDotNet.
                 { "ModelName", "MaskDINO" }, { "InputHeight", _height }, { "InputWidth", _width },
                 { "InputChannels", _channels }, { "NumClasses", _numClasses },
                 { "NumQueries", _numQueries }, { "ModelSize", _modelSize.ToString() },
-                { "DecoderDim", _configuration.Dim }, { "UseNativeMode", _useNativeMode },
+                { "DecoderDim", _decoderDim }, { "UseNativeMode", _useNativeMode },
                 { "NumLayers", Layers.Count }
             },
             ModelDataProvider = () => SerializeForMetadata()

@@ -20,8 +20,7 @@ internal enum SamEncoderKind
     /// <summary>MobileSAM's TinyViT (ChaoningZhang/MobileSAM <c>tiny_vit_sam.TinyViT</c>).</summary>
     TinyViT,
 
-    /// <summary>EdgeSAM's RepViT (chongzhou96/EdgeSAM <c>rep_vit.RepViT</c> with <c>fuse=True</c>), or RepViT-SAM's
-    /// (THU-MIG/RepViT <c>sam/repvit_sam/modeling/repvit.py</c>), as <see cref="RepViTConfiguration"/> selects.</summary>
+    /// <summary>EdgeSAM's RepViT (chongzhou96/EdgeSAM <c>rep_vit.RepViT</c> with <c>fuse=True</c>).</summary>
     RepViT,
 
     /// <summary>Open-Vocabulary SAM's frozen CLIP ResNet and SAM2CLIP transformer neck (HarborYuan/ovsam
@@ -45,52 +44,9 @@ internal sealed record TinyViTConfiguration
 /// the activation flag (GELU either way in the official code) and stride, as the official <c>cfgs</c> rows.</summary>
 internal readonly record struct RepViTStage(int Kernel, int Expansion, int Channels, bool SqueezeExcite, bool HardSwish, int Stride);
 
-/// <summary>
-/// A RepViT image encoder's table and form: EdgeSAM's by default (the official <c>m1_cfgs</c>, branch-normalized token
-/// mixers, and the fusion of the stride-16 and stride-32 stages), or RepViT-SAM's (<see cref="RepViTSam"/>).
-/// </summary>
+/// <summary>EdgeSAM's RepViT (the official <c>m1_cfgs</c> table and its fuse neck width).</summary>
 internal sealed record RepViTConfiguration
 {
-    /// <summary>
-    /// RepViT-SAM's encoder (THU-MIG/RepViT <c>sam/repvit_sam/modeling/repvit.py</c>, <c>build_sam_repvit</c>): the
-    /// <c>repvit</c> table (RepViT-M2.3's widths 80, 160, 320, 640 over 7, 8, 36 and 3 blocks), RepViT's token mixer
-    /// (outer BatchNorm), the last downsampling block's depthwise convolution at stride 1 so the encoder ends at stride
-    /// 16, and SAM's neck straight on the last stage (no fusion).
-    /// </summary>
-    public static RepViTConfiguration RepViTSam(RepViTStage[] stages) => new()
-    {
-        Stages = stages,
-        Form = RepViTTokenMixerForm.OuterNormBiasFree,
-        Fuse = false,
-        KeepLastDownsampleResolution = true,
-    };
-
-    /// <summary>The official RepViT-SAM table (the <c>repvit</c> model's <c>cfgs</c>, RepViT-M2.3's widths and depths).</summary>
-    public static readonly RepViTStage[] M2_3 = Stages4(new[] { 80, 160, 320, 640 }, new[] { 7, 8, 36, 3 });
-
-    /// <summary>
-    /// A four-stage table in the official tables' pattern: each stage after the first opens with a stride-2 block without
-    /// squeeze-and-excitation, its other blocks alternate squeeze-and-excitation on and off starting with on, and its last
-    /// block has none; the last two stages carry the (GELU either way) hard-swish flag. With widths 80, 160, 320, 640 and
-    /// depths 7, 8, 36, 3 it is the official <c>repvit</c> (M2.3) table row for row.
-    /// </summary>
-    public static RepViTStage[] Stages4(int[] widths, int[] depths)
-    {
-        if (widths.Length != 4 || depths.Length != 4) throw new ArgumentException("RepViT has four stages.");
-        var rows = new List<RepViTStage>();
-        for (int s = 0; s < 4; s++)
-        {
-            for (int i = 0; i < depths[s]; i++)
-            {
-                bool opens = s > 0 && i == 0;
-                int position = s > 0 ? i : i + 1;
-                bool se = !opens && i < depths[s] - 1 && position % 2 == 1;
-                rows.Add(new RepViTStage(3, 2, widths[s], se, s >= 2, opens ? 2 : 1));
-            }
-        }
-        return rows.ToArray();
-    }
-
     /// <summary>The official <c>m1_cfgs</c>.</summary>
     public static readonly RepViTStage[] M1 = Table(new[]
     {
@@ -107,16 +63,6 @@ internal sealed record RepViTConfiguration
 
     /// <summary>The width of the two lateral convolutions that fuse the stride-16 and stride-32 stages.</summary>
     public int FuseChannels { get; init; } = 256;
-
-    /// <summary>The blocks' token-mixer form (EdgeSAM: branch-normalized).</summary>
-    public RepViTTokenMixerForm Form { get; init; } = RepViTTokenMixerForm.BranchNorm;
-
-    /// <summary>Whether the stride-16 and upsampled stride-32 stages are fused before the neck (EdgeSAM); otherwise the neck
-    /// reads the last stage.</summary>
-    public bool Fuse { get; init; } = true;
-
-    /// <summary>Whether the last downsampling block keeps its input resolution (RepViT-SAM).</summary>
-    public bool KeepLastDownsampleResolution { get; init; }
 
     internal static RepViTStage[] Table((int K, int T, int C, int Se, int Hs, int S)[] rows)
         => rows.Select(r => new RepViTStage(r.K, r.T, r.C, r.Se != 0, r.Hs != 0, r.S)).ToArray();
@@ -406,25 +352,15 @@ internal sealed partial class SamViTImageEncoder<T> : SamImageEncoder<T>
 
     private int PretrainGrid => Configuration.PositionPretrainSize / Configuration.PatchSize;
 
-    public override Tensor<T> Encode(Tensor<T> preprocessed) => EncodeWithEarlyFeatures(preprocessed, early: false).Embedding;
-
-    /// <summary>The embedding and, with <paramref name="early"/>, HQ-SAM's early-layer features <c>[B, D, g, g]</c>: the
-    /// output of the first global-attention block (sam-hq's <c>interm_embeddings[0]</c>).</summary>
-    internal (Tensor<T> Embedding, Tensor<T>? Early) EncodeWithEarlyFeatures(Tensor<T> preprocessed, bool early = true)
+    public override Tensor<T> Encode(Tensor<T> preprocessed)
     {
         var c = Configuration;
         int b = preprocessed.Shape[0], g = c.Grid;
         var x = ChannelsLast(PatchProjection.Forward(preprocessed));                                       // [B, g, g, D]
         int d = x.Shape[3];
         x = Engine.TensorAdd(x, Engine.TensorBroadcastTo(Positions(), new[] { b, g, g, d }));
-        Tensor<T>? first = null;
-        foreach (var block in Blocks)
-        {
-            x = RunViTBlock(block, x);
-            if (early && first is null && block.Window == 0) first = ChannelsFirst(x);
-        }
-        if (early && first is null) throw new InvalidOperationException("HQ-SAM reads the first global-attention block; the encoder has none.");
-        return (Neck(ChannelsFirst(x)), first);
+        foreach (var block in Blocks) x = RunViTBlock(block, x);
+        return Neck(ChannelsFirst(x));
     }
 
     /// <summary>The absolute positions <c>[1, g, g, D]</c>.</summary>
@@ -651,15 +587,13 @@ internal sealed class TinyViTImageEncoder<T> : SamImageEncoder<T>
 /// <c>fuse=True</c>): a stem of two stride-2 <c>Conv2d_BN</c>s, the RepViT blocks of the configuration table
 /// (<see cref="RepViTBlockLayer{T}"/> in EdgeSAM's form, whose 1×1 depthwise branch has its own BatchNorm), and a fusion of
 /// the stride-16 stage with the bicubically upsampled stride-32 stage through two 1×1 convolutions, before SAM's neck.
-/// With <see cref="RepViTConfiguration.RepViTSam"/> it is RepViT-SAM's encoder instead: RepViT's blocks, the last
-/// downsampling block at stride 1, and SAM's neck on the last stage.
 /// </summary>
 internal sealed class RepViTImageEncoder<T> : SamImageEncoder<T>
 {
     private readonly ConvBatchNorm _stem1, _stem2;
     private readonly List<RepViTBlockLayer<T>> _blocks = new();
     private readonly int[] _stageEnds;
-    private readonly ConvolutionalLayer<T>? _fuse2, _fuse3;
+    private readonly ConvolutionalLayer<T> _fuse2, _fuse3;
     private readonly int _channels2, _channels3;
 
     public RepViTImageEncoder(IEngine engine, Func<LayerBase<T>, LayerBase<T>> own, SamConfiguration c)
@@ -671,7 +605,6 @@ internal sealed class RepViTImageEncoder<T> : SamImageEncoder<T>
         _stem2 = ConvBn(input / 2, input, 3, 2, 1);
         var ends = new List<int>();
         int previous = stages[0].Channels;
-        int lastDownsample = Array.FindLastIndex(stages, row => row.Stride == 2);
         for (int i = 0; i < stages.Length; i++)
         {
             var row = stages[i];
@@ -684,8 +617,7 @@ internal sealed class RepViTImageEncoder<T> : SamImageEncoder<T>
                 ends.Add(i - 1);
                 previous = row.Channels;
             }
-            bool keep = c.RepViT.KeepLastDownsampleResolution && i == lastDownsample;
-            var block = Own(new RepViTBlockLayer<T>(input, output, row.Stride, row.SqueezeExcite, c.RepViT.Form, keep));
+            var block = Own(new RepViTBlockLayer<T>(input, output, row.Stride, row.SqueezeExcite, RepViTTokenMixerForm.BranchNorm));
             // Size every sublayer now (each convolution infers its input width), so loading has storage to fill.
             using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
                 block.Forward(new Tensor<T>(new[] { 1, input, 4, 4 }));
@@ -693,14 +625,8 @@ internal sealed class RepViTImageEncoder<T> : SamImageEncoder<T>
             input = output;
         }
         ends.Add(stages.Length - 1);
-        _stageEnds = ends.ToArray();
-        if (!c.RepViT.Fuse)
-        {
-            // RepViT-SAM: the neck reads the last block.
-            BuildNeck(input);
-            return;
-        }
         if (ends.Count < 4) throw new ArgumentException("EdgeSAM's RepViT fuses its third and fourth stages; the table has fewer stages.");
+        _stageEnds = ends.ToArray();
         _channels2 = RepViTConfiguration.MakeDivisible(stages[_stageEnds[2]].Channels);
         _channels3 = RepViTConfiguration.MakeDivisible(stages[_stageEnds[3]].Channels);
         int fuse = c.RepViT.FuseChannels;
@@ -712,11 +638,6 @@ internal sealed class RepViTImageEncoder<T> : SamImageEncoder<T>
     public override Tensor<T> Encode(Tensor<T> preprocessed)
     {
         var x = _stem2.Forward(Gelu(_stem1.Forward(preprocessed)));
-        if (_fuse2 is null || _fuse3 is null)
-        {
-            foreach (var block in _blocks) x = block.Forward(x);
-            return Neck(x);
-        }
         Tensor<T>? stage2 = null, stage3 = null;
         for (int i = 0; i < _blocks.Count; i++)
         {
@@ -737,11 +658,6 @@ internal sealed class RepViTImageEncoder<T> : SamImageEncoder<T>
         _stem1.Load(source, "features.0.0");
         _stem2.Load(source, "features.0.2");
         for (int i = 0; i < _blocks.Count; i++) _blocks[i].LoadTorchWeights(source, $"features.{i + 1}");
-        if (_fuse2 is null || _fuse3 is null)
-        {
-            LoadNeck(source);
-            return;
-        }
         int fuse = Configuration.RepViT.FuseChannels;
         TorchParameters.Conv2d(_fuse2, source, "fuse_stage2.weight", new[] { fuse, _channels2, 1, 1 }, null);
         TorchParameters.Conv2d(_fuse3, source, "fuse_stage3.op_list.0.weight", new[] { fuse, _channels3, 1, 1 }, null);

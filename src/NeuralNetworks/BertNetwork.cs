@@ -82,10 +82,6 @@ internal sealed class BertNetwork<T>
 
     public BertConfiguration Configuration { get; }
 
-    /// <summary>The layers this network built (the ones it added to its owner's list), for an owner that trains them at
-    /// their own learning rate.</summary>
-    internal IReadOnlyList<LayerBase<T>> OwnedLayers => _owned;
-
     /// <summary>Whether dropout is active. A new network starts in inference mode.</summary>
     public bool Training
     {

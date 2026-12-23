@@ -93,7 +93,7 @@ internal sealed class ODISEHeads<T>
         // MaskPooling (hard, threshold 0.5 on the detached sigmoid) of the mask features.
         var detached = _engine.StopGradient(prediction.MaskLogits);
         var binary = _engine.TensorGreaterThan(detached, Tensor<T>.CreateDefault(detached.Shape.ToArray(), NumOps.Zero));
-        var area = _engine.TensorAddScalar(_engine.ReduceSum(binary, new[] { 2 }, true), NumOps.FromDouble(1e-8));
+        var area = _engine.TensorAddScalar(_engine.ReduceSum(binary, new[] { 2 }, true), MaskClassificationOps.PositiveTolerance<T>(1e-8));
         var pooled = _engine.TensorMatMul(_engine.TensorDivide(binary, _engine.TensorBroadcastTo(area, binary.Shape.ToArray())), pixels);
         var x = _engine.TensorAdd(Rows(PoolProjection, Rows(PoolNorm, pooled)), prediction.Queries);
         var embedding = Rows(Embed3, Rows(Embed2, Rows(Embed1, Rows(EmbedNorm, x))));

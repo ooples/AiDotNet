@@ -100,7 +100,7 @@ public partial class OneFormer<T> : Common.PanopticSegmentationBase<T>, ITrainin
     private readonly int _mlpRatio;
     // The caller's loss argument, kept verbatim (including null) so the clone plan replays null rather than
     // NeuralNetworkBase.LossFunction's resolved default: a clone then still trains the set-prediction loss.
-    private readonly ILossFunction<T>? _lossFunction;
+    private ILossFunction<T>? _lossFunction;
     private OneFormerNetwork<T>? _network;
 
     // Draws the set-prediction loss's sampled points. The network shares this instance; as the model's own field it is part
@@ -399,6 +399,10 @@ public partial class OneFormer<T> : Common.PanopticSegmentationBase<T>, ITrainin
         return Forward(input);
     }
 
+    /// <inheritdoc />
+    /// <remarks>A loss configured after construction replaces the set-prediction objective, as the constructor's does.</remarks>
+    private protected override void OnLossFunctionConfigured(ILossFunction<T> lossFunction) => _lossFunction = lossFunction;
+
     /// <summary>
     /// Trains the semantic task with the Mask2Former set-prediction loss (OneFormer's mask and class losses) when no
     /// loss function was given to the constructor.
@@ -562,7 +566,7 @@ internal enum OneFormerTask
 /// <summary>
 /// OneFormer's network (SHI-Labs/OneFormer): the Mask2Former backbone and MSDeformAttn pixel decoder, the task token
 /// (<c>task_mlp</c>, a 2-layer MLP over the 77 CLIP-BPE ids of "the task is {task}"), the class transformer (2 DETR
-/// decoder layers whose targets are the normalized task token, attending to the projected 1/4 mask features) whose
+/// decoder layers whose targets are the normalized task token, attending to the sine encoding of the 1/4 grid keyed by the projected mask features) whose
 /// <c>N - 1</c> outputs plus the task token are the initial queries, and the 9-layer masked-attention decoder.
 /// </summary>
 internal sealed class OneFormerNetwork<T>
@@ -581,6 +585,14 @@ internal sealed class OneFormerNetwork<T>
     private readonly ConvolutionalLayer<T> _classInputProjection;
     private readonly List<LayerBase<T>> _classLayers = new();
     private readonly LayerNormalizationLayer<T> _classNorm;
+
+    /// <summary>Builds the network on a given backbone (reference tests feed fixed features);
+    /// <see cref="Common.Mask2FormerNetworkConfiguration.Backbone"/> is not read.</summary>
+    public OneFormerNetwork(IEngine engine, List<LayerBase<T>> layers, Common.Mask2FormerNetworkConfiguration configuration,
+        Common.IMultiScaleBackbone<T> backbone)
+        : this(engine, layers, configuration, Tensors.Helpers.RandomHelper.CreateSeededRandom(0), backbone)
+    {
+    }
 
     public OneFormerNetwork(IEngine engine, List<LayerBase<T>> layers, Common.Mask2FormerNetworkConfiguration configuration, Random random,
         Common.IMultiScaleBackbone<T>? suppliedBackbone = null)
@@ -655,9 +667,13 @@ internal sealed class OneFormerNetwork<T>
         var queryPosition = _engine.TensorBroadcastTo(_engine.Reshape(
             _engine.TensorSlice(queryEmbed, new[] { 0, 0 }, new[] { n - 1, d }), new[] { 1, n - 1, d }), new[] { b, n - 1, d });
 
-        var memory = _engine.TensorPermute(_engine.Reshape(_classInputProjection.Forward(maskFeatures), new[] { b, d, hw }), new[] { 0, 2, 1 });
-        var memoryKey = _engine.TensorAdd(memory, _engine.TensorBroadcastTo(_engine.Reshape(
-            Common.Mask2FormerTransformerDecoder.SinePositionEmbedding<T>(d, h, w), new[] { 1, hw, d }), new[] { b, hw, d }));
+        // The class transformer's memory is the sine encoding of the 1/4 grid and its keys add the projected mask features:
+        // the reference calls class_transformer(src = pe_layer(mask_features), pos_embed = class_input_proj(mask_features)),
+        // and the DETR decoder layer attends with key = src + pos, value = src.
+        var memory = _engine.TensorBroadcastTo(_engine.Reshape(
+            Common.Mask2FormerTransformerDecoder.SinePositionEmbedding<T>(d, h, w), new[] { 1, hw, d }), new[] { b, hw, d });
+        var memoryKey = _engine.TensorAdd(memory,
+            _engine.TensorPermute(_engine.Reshape(_classInputProjection.Forward(maskFeatures), new[] { b, d, hw }), new[] { 0, 2, 1 }));
         var target = _engine.TensorBroadcastTo(taskToken, new[] { b, n - 1, d });
         for (int l = 0; l < ClassDecoderLayers; l++)
         {

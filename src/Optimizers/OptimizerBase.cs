@@ -170,10 +170,14 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
     // ReduceLROnPlateau-coordinated-with-stopping state (opt-in via Options.MaxLearningRateReductionsOnPlateau).
     // _plateauReductionsUsed counts how many times the LR has been halved on a plateau this run;
     // _earlyStopHistoryFloor is the iteration-history index from which ShouldEarlyStop measures its window, so a
-    // reduction clears the plateau window and grants the lowered LR a fresh patience budget. Floor 0 (the
-    // default when the feature is off) makes ShouldEarlyStop byte-for-byte the historical behavior.
+    // reduction clears the plateau window and grants the lowered LR a fresh patience budget. A new run on the same
+    // optimizer moves it too, because the history list keeps earlier runs' entries.
     private int _plateauReductionsUsed;
     private int _earlyStopHistoryFloor;
+
+    // Whether the current window holds losses (lower is better) recorded by a loop outside Optimize, rather than
+    // scores from FitnessCalculator, whose direction may differ.
+    private bool _historyHoldsLosses;
 
     /// <summary>
     /// The current momentum used in the optimization process.
@@ -858,9 +862,27 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
             input.Model?.Train(input.InputData.XTrain, input.InputData.YTrain);
         }
 
+        if (TrainsOnNonPredictInputs(input.Model))
+        {
+            // The training samples are not Predict inputs (a stage trained on frame pairs), so prediction statistics
+            // are undefined: the model is scored by its own training objective alone.
+            if (!TryTrainingObjectiveFitness(input, out var objectiveOnlyFitness))
+                throw new InvalidOperationException(
+                    "The model trains on inputs Predict does not take, but its training objective cannot be evaluated on tensor data.");
+            var objectiveOnlyFit = new FitDetectorResult<T>();
+            objectiveOnlyFit.Recommendations.Add(
+                "The training inputs are not prediction inputs, so the fit was judged by the model's training objective "
+                + "rather than by prediction statistics.");
+            if (ScoresHeldOutSplitOnTrainingData(input.InputData) is { } objectiveOnlyNotice)
+                objectiveOnlyFit.Recommendations.Add(objectiveOnlyNotice);
+            return (objectiveOnlyFitness, objectiveOnlyFit, new ModelEvaluationData<T, TInput, TOutput>());
+        }
+
         // Evaluate the model using inline evaluation
         var evaluationData = EvaluateModelDirectly(input);
         var fitDetectionResult = FitDetector.DetectFit(evaluationData);
+        if (ScoresHeldOutSplitOnTrainingData(input.InputData) is { } notice)
+            fitDetectionResult.Recommendations.Add(notice);
         var currentFitnessScore = FitnessCalculator.CalculateFitnessScore(evaluationData);
         if (TryTrainingObjectiveFitness(input, out var objectiveFitness)) currentFitnessScore = objectiveFitness;
 
@@ -883,7 +905,7 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
     {
         fitness = NumOps.Zero;
         if (input.Model is not ITrainingObjectiveProvider<T> provider
-            || provider.TrainingObjectiveKind == TrainingObjectiveKind.Supervised)
+            || (provider.TrainingObjectiveKind == TrainingObjectiveKind.Supervised && !TrainsOnNonPredictInputs(input.Model)))
             return false;
 
         // Score the same split the fitness calculator would: held-out model selection must not silently follow the
@@ -895,13 +917,13 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
         TInput xSelected = data.XTrain;
         TOutput ySelected = data.YTrain;
         if (preferred == Enums.DataSetType.Validation
-            && data.XValidation != null && InputHelper<T, TInput>.GetInputSize(data.XValidation) > 0)
+            && HasSamples(data.XValidation))
         {
             xSelected = data.XValidation;
             ySelected = data.YValidation;
         }
         else if (preferred == Enums.DataSetType.Testing
-            && data.XTest != null && InputHelper<T, TInput>.GetInputSize(data.XTest) > 0)
+            && HasSamples(data.XTest))
         {
             xSelected = data.XTest;
             ySelected = data.YTest;
@@ -932,10 +954,59 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
         }
     }
 
+    /// <summary>
+    /// Whether the model declares (<see cref="ITrainingInputContract"/>) that its training samples are not inputs to
+    /// <c>Predict</c> and can score itself through <see cref="ITrainingObjectiveProvider{T}"/> instead.
+    /// </summary>
+    private static bool TrainsOnNonPredictInputs(IFullModel<T, TInput, TOutput>? model)
+        => model is ITrainingInputContract contract && !contract.TrainsOnPredictInputs
+            && model is ITrainingObjectiveProvider<T>;
+
     // The training targets do not change between epochs, so their prediction type is inferred once per target object
     // rather than re-scanning every label each epoch.
     private object? _predictionTypeTargets;
     private PredictionType _predictionTypeForTargets;
+
+    /// <summary>
+    /// Whether a validation or test partition holds any sample to score.
+    /// </summary>
+    /// <remarks>
+    /// The sample count is the batch axis. The input size counts features, so an empty partition of a dataset too small
+    /// for every split (the splitter gives training priority) still reported a positive size and was scored as if it
+    /// held rows; the fallbacks below exist to score on the training data instead.
+    /// </remarks>
+    private static bool HasSamples(TInput partition)
+        => partition is not null
+            && InputHelper<T, TInput>.GetBatchSize(partition) > 0
+            && InputHelper<T, TInput>.GetInputSize(partition) > 0;
+
+    /// <summary>
+    /// The notice the fit detection result carries when the split the fitness calculator scores (validation by default)
+    /// has no samples, so the fitness, the best-solution choice and early stopping were judged on the training data; null
+    /// when the scored split holds samples.
+    /// </summary>
+    /// <remarks>
+    /// The fallback keeps a dataset too small for every partition trainable, but a score on the training data cannot
+    /// detect overfitting, so the user is told through the result's recommendations rather than left to read a training
+    /// score as a held-out one.
+    /// </remarks>
+    private string? ScoresHeldOutSplitOnTrainingData(OptimizationInputData<T, TInput, TOutput> data)
+    {
+        var preferred = FitnessCalculator is IPreferredDataSetFitnessCalculator<T, TInput, TOutput> pds
+            ? pds.PreferredDataSetType
+            : Enums.DataSetType.Validation;
+        string? split = preferred switch
+        {
+            Enums.DataSetType.Validation when !HasSamples(data.XValidation) => "validation",
+            Enums.DataSetType.Testing when !HasSamples(data.XTest) => "test",
+            _ => null,
+        };
+        return split is null
+            ? null
+            : $"The {split} set has no samples, so fitness, best-model selection and early stopping were judged on the "
+              + "training data, which cannot detect overfitting. Provide more data or a larger "
+              + $"{split} split for a held-out score.";
+    }
 
     private PredictionType InferPredictionTypeOnce(TOutput targets)
     {
@@ -984,7 +1055,7 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
                 trainingSet = CalculateDataSetStatsForOptimizer(model, inputData.XTrain, inputData.YTrain, predictionType);
                 break;
             case Enums.DataSetType.Validation:
-                if (inputData.XValidation != null && InputHelper<T, TInput>.GetInputSize(inputData.XValidation) > 0)
+                if (HasSamples(inputData.XValidation))
                 {
                     validationSet = CalculateDataSetStatsForOptimizer(model, inputData.XValidation, inputData.YValidation, predictionType);
                 }
@@ -999,7 +1070,7 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
                 }
                 break;
             case Enums.DataSetType.Testing:
-                if (inputData.XTest != null && InputHelper<T, TInput>.GetInputSize(inputData.XTest) > 0)
+                if (HasSamples(inputData.XTest))
                 {
                     testSet = CalculateDataSetStatsForOptimizer(model, inputData.XTest, inputData.YTest, predictionType);
                 }
@@ -1024,9 +1095,9 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
         // fully-computed preferred dataset.
         if (trainingSet is null)
             trainingSet = CalculateR2OnlyStatsForOptimizer(model, inputData.XTrain, inputData.YTrain, predictionType);
-        if (validationSet is null && inputData.XValidation != null && InputHelper<T, TInput>.GetInputSize(inputData.XValidation) > 0)
+        if (validationSet is null && HasSamples(inputData.XValidation))
             validationSet = CalculateR2OnlyStatsForOptimizer(model, inputData.XValidation, inputData.YValidation, predictionType);
-        if (testSet is null && inputData.XTest != null && InputHelper<T, TInput>.GetInputSize(inputData.XTest) > 0)
+        if (testSet is null && HasSamples(inputData.XTest))
             testSet = CalculateR2OnlyStatsForOptimizer(model, inputData.XTest, inputData.YTest, predictionType);
 
         // For model stats calculation, prefer whichever full set was computed
@@ -1413,6 +1484,8 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
         OptimizationInputData<T, TInput, TOutput> inputData)
     {
         var stepData = EvaluateSolution(solution, inputData);
+        // A model scored by its training objective has no prediction statistics to recompute a score from.
+        if (TrainsOnNonPredictInputs(solution)) return stepData.FitnessScore;
         return FitnessCalculator.CalculateFitnessScore(stepData.EvaluationData);
     }
 
@@ -2107,7 +2180,25 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
     /// </para>
     /// </remarks>
     protected bool UpdateIterationHistoryAndCheckEarlyStopping(int iteration, OptimizationStepData<T, TInput, TOutput> stepData)
+        => RecordIterationAndCheckEarlyStopping(iteration, stepData, isLoss: false);
+
+    private bool RecordIterationAndCheckEarlyStopping(
+        int iteration,
+        OptimizationStepData<T, TInput, TOutput> stepData,
+        bool isLoss,
+        (int Patience, double MinDelta)? threshold = null)
     {
+        // Iterations count up within a run, so one that does not follow the last entry starts a new run. Its patience
+        // must not be spent against the best of the run before it.
+        int recorded = IterationHistoryList.Count;
+        if (recorded > 0
+            && (isLoss != _historyHoldsLosses || iteration <= IterationHistoryList[recorded - 1].Iteration))
+        {
+            _earlyStopHistoryFloor = recorded;
+        }
+
+        _historyHoldsLosses = isLoss;
+
         IterationHistoryList.Add(new OptimizationIterationInfo<T>
         {
             Iteration = iteration,
@@ -2148,7 +2239,10 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
         }
 
         // Check for early stopping — coordinated with ReduceLROnPlateau when enabled.
-        if (Options.UseEarlyStopping && ShouldEarlyStop())
+        if (Options.UseEarlyStopping
+            && (threshold is { } own
+                ? HasStoppedImproving(_earlyStopHistoryFloor, own.Patience, own.MinDelta)
+                : ShouldEarlyStop()))
         {
             // Reduce-first, stop-only-once-reduction-stops-helping: on a plateau, HALVE the learning rate up to
             // MaxLearningRateReductionsOnPlateau times before actually stopping, each reduction clearing the
@@ -2208,8 +2302,8 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
     /// <returns>True if early stopping criteria are met, false otherwise.</returns>
     /// <remarks>
     /// <para>
-    /// This method checks if the fitness score has not improved significantly over a specified number of iterations.
-    /// If the improvement is below a threshold for a consecutive number of iterations, it suggests stopping early.
+    /// Stops once <c>EarlyStoppingPatience</c> iterations in a row have failed to beat the best fitness by more than
+    /// <c>EarlyStoppingMinDelta</c>. Always false when <c>UseEarlyStopping</c> is off.
     /// </para>
     /// <para><b>For Beginners:</b> This method decides if it's time to stop trying to improve the solution.
     /// 
@@ -2226,56 +2320,177 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
     /// </remarks>
     public virtual bool ShouldEarlyStop()
     {
-        // Measure the plateau over the CURRENT window only. Without ReduceLROnPlateau the floor is 0, so this is
-        // the whole history (byte-for-byte the historical behavior); after a plateau LR reduction the floor
-        // advances so the lowered LR is judged on its own fresh window, not against the pre-reduction best.
-        int totalCount = IterationHistoryList.Count;
-        int floor = Math.Min(_earlyStopHistoryFloor, totalCount);
-        int windowCount = totalCount - floor;
-        if (windowCount < Options.EarlyStoppingPatience)
+        // Checked here rather than at each call site, so the streaming loop, TrainerBase and the distributed wrappers
+        // cannot stop a run whose options turn early stopping off.
+        if (!Options.UseEarlyStopping)
         {
             return false;
         }
 
-        int recentStart = floor + Math.Max(0, windowCount - Options.EarlyStoppingPatience);
+        // Only the current window counts: the floor moves past a previous run's entries, and past a plateau
+        // learning-rate reduction so the lowered rate is not judged against the best from before it.
+        return HasStoppedImproving(_earlyStopHistoryFloor, Options.EarlyStoppingPatience, Options.EarlyStoppingMinDelta);
+    }
 
-        // Find the best fitness score (within the current window)
+    /// <summary>
+    /// Whether the last <paramref name="patience"/> iterations all failed to beat the best fitness by more than
+    /// <paramref name="minDelta"/>.
+    /// </summary>
+    /// <param name="floor">The first history index of the current window.</param>
+    /// <param name="patience">How many iterations in a row may pass without an improvement.</param>
+    /// <param name="minDelta">The gain an improvement must exceed.</param>
+    /// <remarks>
+    /// The rule of Keras' <c>EarlyStopping</c> and PyTorch Lightning's: the reference moves only on a qualifying
+    /// improvement, which also resets the wait, so small gains below the threshold add up against a fixed reference
+    /// instead of being forgotten. Patience 0 and 1 both stop at the first iteration without one.
+    /// </remarks>
+    private bool HasStoppedImproving(int floor, int patience, double minDelta)
+    {
+        int totalCount = IterationHistoryList.Count;
+        if (floor >= totalCount)
+        {
+            return false;
+        }
+
         T bestFitness = IterationHistoryList[floor].Fitness;
+        int wait = 0;
         for (int i = floor + 1; i < totalCount; i++)
         {
             T candidate = IterationHistoryList[i].Fitness;
-            if (FitnessCalculator.IsBetterFitness(candidate, bestFitness))
+            if (ImprovesOn(candidate, bestFitness, minDelta))
             {
                 bestFitness = candidate;
-            }
-        }
-
-        // Check for improvement in recent iterations
-        bool noImprovement = true;
-        for (int i = recentStart; i < totalCount; i++)
-        {
-            if (FitnessCalculator.IsBetterFitness(IterationHistoryList[i].Fitness, bestFitness))
-            {
-                noImprovement = false;
-                break;
-            }
-        }
-
-        // Check for consecutive bad fits (reverse order over recent window)
-        int consecutiveBadFits = 0;
-        for (int i = totalCount - 1; i >= recentStart; i--)
-        {
-            if (IterationHistoryList[i].FitDetectionResult.FitType != FitType.GoodFit)
-            {
-                consecutiveBadFits++;
+                wait = 0;
             }
             else
             {
-                break;
+                wait++;
             }
         }
 
-        return noImprovement || consecutiveBadFits >= Options.BadFitPatience;
+        return wait >= Math.Max(1, patience);
+    }
+
+    /// <summary>Whether a fitness beats the reference by more than <paramref name="threshold"/>.</summary>
+    private bool ImprovesOn(T candidate, T reference, double threshold)
+    {
+        // Nothing compares as better than NaN, so a NaN reference would never be replaced.
+        if (double.IsNaN(Convert.ToDouble(reference)))
+        {
+            return !double.IsNaN(Convert.ToDouble(candidate));
+        }
+
+        T minDelta = NumOps.FromDouble(threshold);
+        if (_historyHoldsLosses)
+        {
+            return NumOps.LessThan(NumOps.Add(candidate, minDelta), reference);
+        }
+
+        T discounted = FitnessCalculator.IsHigherScoreBetter
+            ? NumOps.Subtract(candidate, minDelta)
+            : NumOps.Add(candidate, minDelta);
+        return FitnessCalculator.IsBetterFitness(discounted, reference);
+    }
+
+    /// <summary>
+    /// Applies an optimizer's early-stopping options to a training loop that does not run inside
+    /// <see cref="Optimize"/>, from the loss that loop has already computed.
+    /// </summary>
+    /// <param name="optimizer">The configured optimizer; a sharded one is unwrapped. Null never stops.</param>
+    /// <param name="epoch">The epoch that has just finished. It must count up within a run.</param>
+    /// <param name="loss">
+    /// Reads the epoch's loss (lower is better). Called only when early stopping is on, so a run without it pays
+    /// nothing.
+    /// </param>
+    /// <param name="settings">
+    /// The loop's own early-stopping options, when it has them (knowledge distillation). Their patience and minimum
+    /// delta replace the optimizer's. Both switches default to on, so turning either one off turns stopping off.
+    /// </param>
+    /// <returns>True if training should stop.</returns>
+    /// <remarks>
+    /// The decision is this process's own: a distributed loop must pass a loss every rank agrees on, or combine the
+    /// ranks' answers.
+    /// </remarks>
+    internal static bool RecordLossAndCheckEarlyStopping(
+        IOptimizer<T, TInput, TOutput>? optimizer,
+        int epoch,
+        Func<T> loss,
+        (bool Enabled, int Patience, double MinDelta)? settings = null)
+    {
+        if (settings is { Enabled: false })
+        {
+            return false;
+        }
+
+        while (optimizer is AiDotNet.DistributedTraining.IShardedOptimizer<T, TInput, TOutput> sharded)
+        {
+            optimizer = sharded.WrappedOptimizer;
+        }
+
+        if (optimizer is not OptimizerBase<T, TInput, TOutput> stopping)
+        {
+            return optimizer is not null && optimizer.ShouldEarlyStop();
+        }
+
+        if (!stopping.Options.UseEarlyStopping)
+        {
+            return false;
+        }
+
+        // A fitness left over from an earlier Optimize call must not stand in for this epoch's loss.
+        stopping._hasObservedFitness = false;
+        return stopping.RecordIterationAndCheckEarlyStopping(
+            epoch,
+            new OptimizationStepData<T, TInput, TOutput> { FitnessScore = loss() },
+            isLoss: true,
+            settings is { } own ? (own.Patience, own.MinDelta) : null);
+    }
+
+    /// <summary>
+    /// Scores a model trained outside <see cref="Optimize"/> after one epoch, records the score and applies the same
+    /// stopping rules as the optimizer's own loop.
+    /// </summary>
+    /// <param name="epoch">The zero-based epoch that has just finished.</param>
+    /// <param name="model">The model being trained. It is evaluated in inference mode and not changed.</param>
+    /// <param name="inputData">The data splits the fitness calculator scores.</param>
+    /// <returns>True if training should stop.</returns>
+    /// <remarks>
+    /// Does nothing when early stopping is off, so such a run does not pay for the evaluation.
+    /// </remarks>
+    internal bool RecordEpochAndCheckEarlyStopping(
+        int epoch,
+        IFullModel<T, TInput, TOutput> model,
+        OptimizationInputData<T, TInput, TOutput> inputData)
+    {
+        if (!Options.UseEarlyStopping)
+        {
+            return false;
+        }
+
+        var network = model as AiDotNet.NeuralNetworks.NeuralNetworkBase<T>;
+        bool wasTraining = network?.IsTrainingMode ?? false;
+        network?.SetTrainingMode(false);
+        T fitness;
+        FitDetectorResult<T> fitDetectionResult;
+        try
+        {
+            (fitness, fitDetectionResult, _) = TrainAndEvaluateSolution(
+                new ModelEvaluationInput<T, TInput, TOutput> { Model = model, InputData = inputData },
+                skipTraining: true);
+        }
+        finally
+        {
+            network?.SetTrainingMode(wasTraining);
+        }
+
+        // A fitness left over from an earlier Optimize call must not stand in for this epoch's.
+        _hasObservedFitness = false;
+        return UpdateIterationHistoryAndCheckEarlyStopping(epoch, new OptimizationStepData<T, TInput, TOutput>
+        {
+            Solution = model,
+            FitnessScore = fitness,
+            FitDetectionResult = fitDetectionResult
+        });
     }
 
     /// <summary>
@@ -2505,7 +2720,7 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
             commitState();
             AdoptRestoredOptions(options);
             commitExtension();
-        }, declaredFallible || extensionFallible);
+        }, !declaredComplete || declaredFallible || extensionFallible); // The reset above steps a scheduler, which may throw.
     }
 
     private void AdoptRestoredOptions(OptimizationAlgorithmOptions<T, TInput, TOutput>? options)

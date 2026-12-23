@@ -83,9 +83,10 @@ public partial class ODISESegmentation<T> : Common.PanopticSegmentationBase<T>, 
     // _useNativeMode, _onnxModelPath, _onnxSession, _optimizer, _disposed and _encoderLayerEnd all
     // come from PanopticSegmentationBase -> SegmentationModelBase.
     // Retained verbatim (including null) so ClonePlanGenerator passes null on default-objective clones rather than
-    // NeuralNetworkBase.LossFunction's non-null fallback, keeping _usesSetPredictionLoss true across clones.
-    private readonly ILossFunction<T>? _lossFunction;
-    private readonly bool _usesSetPredictionLoss;
+    // NeuralNetworkBase.LossFunction's non-null fallback, keeping UsesSetPredictionLoss true across clones.
+    private ILossFunction<T>? _lossFunction;
+    /// <summary>Whether Train descends the Mask2Former set-prediction loss (no loss function was given).</summary>
+    internal bool UsesSetPredictionLoss => _lossFunction is null;
     // The frozen CLIP text tower that embeds the class names (ODISE's CategoryEmbed); null uses the fixed table.
     private readonly ITextEncoder<T>? _textEncoder;
     private ODISENetwork<T>? _network;
@@ -141,7 +142,6 @@ public partial class ODISESegmentation<T> : Common.PanopticSegmentationBase<T>, 
         options.Validate();
         _options = options; Options = _options;
         _lossFunction = lossFunction;
-        _usesSetPredictionLoss = lossFunction is null;
         InitializeLayers();
     }
 #pragma warning restore RS0027
@@ -168,7 +168,6 @@ public partial class ODISESegmentation<T> : Common.PanopticSegmentationBase<T>, 
         options.Validate();
         _options = options; Options = _options;
         _lossFunction = lossFunction;
-        _usesSetPredictionLoss = lossFunction is null;
         InitializeLayers();
     }
 
@@ -193,7 +192,6 @@ public partial class ODISESegmentation<T> : Common.PanopticSegmentationBase<T>, 
         options.Validate();
         _options = options; Options = _options;
         _lossFunction = lossFunction;
-        _usesSetPredictionLoss = lossFunction is null;
         InitializeLayers();
     }
 
@@ -222,11 +220,9 @@ public partial class ODISESegmentation<T> : Common.PanopticSegmentationBase<T>, 
     /// <summary>The network configuration the options describe; the paper's with the default options.</summary>
     /// <param name="o">The options.</param>
     /// <param name="classes">The class count.</param>
-    /// <param name="channels">The input channels (RGB only).</param>
     /// <param name="textDim">The class-name embedding width: the text encoder's, or CLIP's joint width without one.</param>
-    internal static ODISEConfiguration Configuration(ODISESegmentationOptions o, int classes, int channels = 3, int? textDim = null)
+    internal static ODISEConfiguration Configuration(ODISESegmentationOptions o, int classes, int? textDim = null)
     {
-        if (channels != 3) throw new ArgumentException("ODISE reads RGB images.", nameof(channels));
         return new ODISEConfiguration
         {
             ImageSize = o.ImageSize,
@@ -291,10 +287,14 @@ public partial class ODISESegmentation<T> : Common.PanopticSegmentationBase<T>, 
     /// <inheritdoc />
     public override Tensor<T> ForwardForTraining(Tensor<T> input) => Forward(input);
 
+    /// <inheritdoc />
+    /// <remarks>A loss configured after construction replaces the set-prediction objective, as the constructor's does.</remarks>
+    private protected override void OnLossFunctionConfigured(ILossFunction<T> lossFunction) => _lossFunction = lossFunction;
+
     /// <summary>Trains with the Mask2Former set-prediction loss when no loss function was given to the constructor.</summary>
     protected override bool TryApplyLearningRule(Tensor<T> input, Tensor<T> expected)
     {
-        if (!_usesSetPredictionLoss || _heads is null) return false;
+        if (!UsesSetPredictionLoss || _heads is null) return false;
         if (!_useNativeMode) throw new NotSupportedException("Training is not supported in ONNX inference mode.");
         TrainWithCustomObjective(input, expected, SetPredictionLoss, Optimizer);
         return true;
@@ -333,7 +333,7 @@ public partial class ODISESegmentation<T> : Common.PanopticSegmentationBase<T>, 
     /// </summary>
     T AiDotNet.Interfaces.ITrainingObjectiveProvider<T>.EvaluateTrainingObjective(Tensor<T> input, Tensor<T> target)
         => Common.Mask2FormerNetwork<T>.EvaluateTrainingObjective(this,
-            _usesSetPredictionLoss && _heads is not null && _useNativeMode
+            UsesSetPredictionLoss && _heads is not null && _useNativeMode
                 ? DenseSetPredictionLoss
                 : null,
             input, target);
@@ -391,8 +391,13 @@ public partial class ODISESegmentation<T> : Common.PanopticSegmentationBase<T>, 
 
             _encoderLayerEnd = Architecture.Layers.Count;
         }
+        else if (_channels != 3)
+        {
+            // Stable Diffusion's VAE and CLIP read RGB; supplied layers read whatever they were built for.
+            throw new ArgumentException($"ODISE's diffusion backbone reads RGB images, but the architecture has {_channels} input channels.");
+        }
 
-        var configuration = _configuration ?? Configuration(_options, _numClasses, _channels, _textEncoder?.TextEmbeddingDimension);
+        var configuration = _configuration ?? Configuration(_options, _numClasses, _textEncoder?.TextEmbeddingDimension);
         var random = _trainingRandom = Tensors.Helpers.RandomHelper.CreateSeededRandom(_options.Seed ?? 42);
         Tensor<T> classes;
         if (_textEncoder is not null)

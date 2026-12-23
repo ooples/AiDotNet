@@ -169,8 +169,13 @@ internal static class MaskSetPredictionLoss
     /// <param name="height">The mask grid's height (with <paramref name="points"/>).</param>
     /// <param name="width">The mask grid's width (with <paramref name="points"/>).</param>
     /// <param name="uniform">The source of the point draws in [0, 1) (with <paramref name="points"/>).</param>
+    /// <param name="segmentHeight">The segments' own height when they are finer than the mask grid (with
+    /// <paramref name="points"/>, whose coordinates are relative: the reference samples the ground truth at the image's
+    /// resolution), or 0 for the mask grid's.</param>
+    /// <param name="segmentWidth">The segments' own width, or 0 for the mask grid's.</param>
     internal static Tensor<T> Mask2Former<T>(Tensor<T> classLogits, Tensor<T> maskLogits, IReadOnlyList<Segments<T>> segments,
-        MaskPointSamplingSettings? points = null, int height = 0, int width = 0, Func<double>? uniform = null)
+        MaskPointSamplingSettings? points = null, int height = 0, int width = 0, Func<double>? uniform = null,
+        int segmentHeight = 0, int segmentWidth = 0)
     {
         var engine = AiDotNetEngine.Current;
         var ops = MathHelper.GetNumericOperations<T>();
@@ -182,6 +187,8 @@ internal static class MaskSetPredictionLoss
             if (height < 1 || width < 1 || height * width != hw)
                 throw new ArgumentException("Point sampling needs the mask grid's height and width.", nameof(height));
             draw = uniform ?? throw new ArgumentNullException(nameof(uniform), "Point sampling needs a generator.");
+            if (segmentHeight == 0) segmentHeight = height;
+            if (segmentWidth == 0) segmentWidth = width;
         }
 
         var sampledRows = new List<Tensor<T>>();
@@ -195,13 +202,16 @@ internal static class MaskSetPredictionLoss
         {
             var cls = engine.Reshape(engine.TensorSlice(classLogits, new[] { i, 0, 0 }, new[] { 1, n, c }), new[] { n, c });
             var masks = engine.Reshape(engine.TensorSlice(maskLogits, new[] { i, 0, 0 }, new[] { 1, n, hw }), new[] { n, hw });
-            // The matcher draws its shared uniform points for every image (torch.rand(1, num_points, 2)).
+            // The matcher draws its shared uniform points for every image (torch.rand(1, num_points, 2)), also for one
+            // without segments, so the draws of the images after it stay the same.
             var shared = points is null || draw is null ? null : MaskPointSampling.UniformCoordinates(points.Points, draw);
             var image = segments[i];
-            var (segment, prediction) = MatchWithoutGradient(() => shared is null || points is null
-                ? Mask2FormerCost(cls, masks, image)
-                : Mask2FormerCost(cls, SampledAt(masks, height, width, shared, points.Points),
-                    new Segments<T>(SampledAt(image.Masks, height, width, shared, points.Points), image.Classes)));
+            var (segment, prediction) = image.Classes.Length == 0
+                ? (Array.Empty<int>(), Array.Empty<int>())
+                : MatchWithoutGradient(() => shared is null || points is null
+                    ? Mask2FormerCost(cls, masks, image)
+                    : Mask2FormerCost(cls, SampledAt(masks, height, width, shared, points.Points),
+                        new Segments<T>(SampledAt(image.Masks, segmentHeight, segmentWidth, shared, points.Points), image.Classes)));
 
             var targetClass = new int[n];
             var matched = new int[n];
@@ -251,7 +261,7 @@ internal static class MaskSetPredictionLoss
             int r = rows.Shape[0];
             var coords = MaskPointSampling.UncertainCoordinates(rows.Cast<double>().ToArray(), r, height, width, points, draw);
             var x = MaskPointSampling.Sample(rows, height, width, coords, points.Points, false);
-            var y = new Tensor<double>(MaskPointSampling.Sample(sampledTruth.ToArray(), r, height, width, coords, points.Points, false),
+            var y = new Tensor<double>(MaskPointSampling.Sample(sampledTruth.ToArray(), r, segmentHeight, segmentWidth, coords, points.Points, false),
                 new[] { r, points.Points }).Cast<T>();
             maskCrossEntropy = WideMean(engine.TensorSubtract(engine.Softplus(x), engine.TensorMultiply(x, y)), points.Points);
             maskDice = engine.ReduceSum(engine.ScalarMinusTensor(ops.One, Dice(engine.TensorSigmoid(x), y, 1.0, 0.0)), null);
@@ -269,6 +279,12 @@ internal static class MaskSetPredictionLoss
             total = engine.TensorAdd(total, engine.TensorAdd(
                 engine.TensorMultiplyScalar(maskCrossEntropy, ops.FromDouble(Mask2FormerMaskWeight / masks)),
                 engine.TensorMultiplyScalar(maskDice, ops.FromDouble(Mask2FormerDiceWeight / masks))));
+        }
+        else
+        {
+            // Without a matched pair the reference sums its mask losses over an empty selection of the masks: they are
+            // zero but stay in the graph, so the mask parameters get zero gradients, not none.
+            total = engine.TensorAdd(total, engine.ReduceSum(engine.TensorMultiplyScalar(maskLogits, ops.Zero), null));
         }
 
         return total;

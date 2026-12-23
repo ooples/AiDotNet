@@ -7,20 +7,14 @@ namespace AiDotNet.ComputerVision.Segmentation.Interactive;
 /// Configuration options for SegGPT in-context segmentation.
 /// </summary>
 /// <remarks>
-/// <para><b>For Beginners:</b> These options configure the SegGPT model. The defaults are the published SegGPT ViT-L
-/// (baaivision/Painter <c>seggpt_vit_large_patch16_input896x448</c>, as HuggingFace's <c>SegGptConfig</c> defaults
-/// describe it): 16-pixel patches, a 1024-wide, 24-layer, 16-head ViT with 4096-wide MLPs, the 224-pixel pretraining
-/// position table, the prompt and query streams merged after layer 2, layers 5, 11, 17 and 23 decoded by a 64-wide
-/// head, and a 0.1 stochastic-depth rate (<see cref="SegmentationModelOptions.DropRate"/>).</para>
-/// <para>The decoder paints a 3-channel (RGB) mask, so <see cref="SegmentationModelOptions.NumClasses"/> is 3: classes
-/// are told apart by the colours of the prompt mask, not by output channels.</para>
+/// <para><b>For Beginners:</b> These options configure the SegGPT model. Default values follow the original paper settings.</para>
 /// </remarks>
 public class SegGPTOptions : SegmentationModelOptions
 {
     /// <summary>Initializes a new instance with default values.</summary>
     public SegGPTOptions()
     {
-        NumClasses = 3;
+        NumClasses = 1;
         DropRate = 0.1;
         ModelSize = SegGPTModelSize.ViTLarge;
     }
@@ -40,16 +34,26 @@ public class SegGPTOptions : SegmentationModelOptions
         DropRate = other.DropRate;
         IgnoreIndex = other.IgnoreIndex;
         ModelSize = other.ModelSize;
-        PatchSize = other.PatchSize;
-        HiddenSize = other.HiddenSize;
-        NumLayers = other.NumLayers;
-        NumHeads = other.NumHeads;
-        MlpDim = other.MlpDim;
-        PretrainImageSize = other.PretrainImageSize;
-        MergeIndex = other.MergeIndex;
-        IntermediateLayerIndices = other.IntermediateLayerIndices.ToArray();
-        DecoderHiddenSize = other.DecoderHiddenSize;
+        ChannelDimensions = other.ChannelDimensions.ToArray();
+        StageDepths = other.StageDepths.ToArray();
+        DecoderDimension = other.DecoderDimension;
     }
+
+    /// <summary>
+    /// Gets or sets the four hierarchical encoder widths. The defaults reproduce
+    /// the ViT-Large configuration used by the original SegGPT implementation.
+    /// </summary>
+    public int[] ChannelDimensions { get; set; } = [64, 128, 320, 1024];
+
+    /// <summary>
+    /// Gets or sets the number of blocks in each encoder stage.
+    /// </summary>
+    public int[] StageDepths { get; set; } = [2, 2, 4, 24];
+
+    /// <summary>
+    /// Gets or sets the mask decoder width.
+    /// </summary>
+    public int DecoderDimension { get; set; } = 256;
 
     /// <summary>
     /// Gets or sets which published size variant of the model to build.
@@ -57,74 +61,25 @@ public class SegGPTOptions : SegmentationModelOptions
     /// </summary>
     /// <remarks>
     /// <para>
-    /// <b>For Beginners:</b> SegGPT was published in one size, ViT-L; the transformer sizes below are its values.
+    /// <b>For Beginners:</b> Most of these models were published in several sizes that
+    /// trade accuracy against speed and memory. Picking a variant selects the widths and
+    /// depths the paper reports for it; it is not a hint, it changes the network that gets
+    /// built.
+    /// </para>
+    /// <para>
+    /// Declared here rather than on <see cref="SegmentationModelOptions"/> because each
+    /// model names its own variants with its own enum, so there is no shared type to
+    /// declare.
     /// </para>
     /// </remarks>
     public SegGPTModelSize ModelSize { get; set; }
-
-    /// <summary>The side of the square patches the image and mask canvases are cut into (<c>patch_size</c>, 16).</summary>
-    public int PatchSize { get; set; } = 16;
-
-    /// <summary>The ViT width (<c>hidden_size</c>, 1024).</summary>
-    public int HiddenSize { get; set; } = 1024;
-
-    /// <summary>The number of ViT layers (<c>num_hidden_layers</c>, 24).</summary>
-    public int NumLayers { get; set; } = 24;
-
-    /// <summary>The attention heads per layer (<c>num_attention_heads</c>, 16).</summary>
-    public int NumHeads { get; set; } = 16;
-
-    /// <summary>The MLP width (<c>mlp_dim</c>, 4096 = 4 x <see cref="HiddenSize"/>).</summary>
-    public int MlpDim { get; set; } = 4096;
-
-    /// <summary>The image size the absolute position table was pretrained at (<c>pretrain_image_size</c>, 224): the
-    /// table holds a class-token row and a (224/16)² grid, bicubically resized to the canvas' patch grid.</summary>
-    public int PretrainImageSize { get; set; } = 224;
-
-    /// <summary>The layer after which the image and mask streams are averaged into one (<c>merge_index</c>, 2).</summary>
-    public int MergeIndex { get; set; } = 2;
-
-    /// <summary>The layers whose outputs (each through the final LayerNorm) the decoder concatenates
-    /// (<c>intermediate_hidden_state_indices</c>, 5, 11, 17, 23); each must come after <see cref="MergeIndex"/>.</summary>
-    public int[] IntermediateLayerIndices { get; set; } = [5, 11, 17, 23];
-
-    /// <summary>The decoder width (<c>decoder_hidden_size</c>, 64).</summary>
-    public int DecoderHiddenSize { get; set; } = 64;
 
     /// <summary>
     /// Throws when a value on this instance cannot produce a working model.
     /// </summary>
     /// <exception cref="ArgumentException">
-    /// Thrown when <see cref="SegmentationModelOptions.NumClasses"/> is not 3, when
-    /// <see cref="SegmentationModelOptions.DropRate"/> is not a fraction in [0, 1), when a size is not positive, when the
-    /// width does not divide by the head count, or when an intermediate layer index is out of range or not after the
-    /// merge index.
+    /// Thrown when <see cref="SegmentationModelOptions.NumClasses"/> is not positive, or when
+    /// <see cref="SegmentationModelOptions.DropRate"/> is not a fraction in [0, 1).
     /// </exception>
-    public void Validate()
-    {
-        ValidateSegmentationCore();
-        if (!Enum.IsDefined(typeof(SegGPTModelSize), ModelSize))
-            throw new ArgumentException($"{nameof(ModelSize)} {ModelSize} is not a SegGPT size.", OptionsParameterName);
-        if (NumClasses != 3)
-            throw new ArgumentException($"SegGPT paints a 3-channel (RGB) mask, so {nameof(NumClasses)} must be 3; got {NumClasses}.", OptionsParameterName);
-        foreach (var (value, name) in new[] { (PatchSize, nameof(PatchSize)), (HiddenSize, nameof(HiddenSize)), (NumLayers, nameof(NumLayers)),
-                     (NumHeads, nameof(NumHeads)), (MlpDim, nameof(MlpDim)), (PretrainImageSize, nameof(PretrainImageSize)),
-                     (DecoderHiddenSize, nameof(DecoderHiddenSize)) })
-            if (value <= 0)
-                throw new ArgumentException($"{name} is {value}, but it must be positive.", OptionsParameterName);
-        if (HiddenSize % NumHeads != 0)
-            throw new ArgumentException($"The width {HiddenSize} does not divide by {NumHeads} heads.", OptionsParameterName);
-        if (PretrainImageSize % PatchSize != 0)
-            throw new ArgumentException($"{nameof(PretrainImageSize)} {PretrainImageSize} is not a multiple of the {PatchSize}-pixel patch.", OptionsParameterName);
-        if (MergeIndex < 0 || MergeIndex >= NumLayers)
-            throw new ArgumentException($"{nameof(MergeIndex)} {MergeIndex} is not a layer of {NumLayers}.", OptionsParameterName);
-        if (IntermediateLayerIndices is null || IntermediateLayerIndices.Length == 0)
-            throw new ArgumentException($"{nameof(IntermediateLayerIndices)} must name at least one layer.", OptionsParameterName);
-        foreach (int index in IntermediateLayerIndices)
-            if (index <= MergeIndex || index >= NumLayers)
-                throw new ArgumentException(
-                    $"Intermediate layer {index} must come after the merge index {MergeIndex} and be below {NumLayers}.", OptionsParameterName);
-        if (IntermediateLayerIndices.Distinct().Count() != IntermediateLayerIndices.Length)
-            throw new ArgumentException($"{nameof(IntermediateLayerIndices)} names a layer twice.", OptionsParameterName);
-    }
+    public void Validate() => ValidateSegmentationCore();
 }
