@@ -136,7 +136,7 @@ public abstract class CrossValidatorBase<T, TInput, TOutput> : ICrossValidator<T
         IEnumerable<(int[] trainIndices, int[] validationIndices)> folds,
         IOptimizer<T, TInput, TOutput> optimizer, TrainingRowData<T, TInput, TOutput>? rowData = null)
     {
-        bool fitsItself = FitsItself(model, optimizer);
+        bool fitsItself = FitsItself(model, optimizer, X);
         RequireUsableRowData(model, y, rowData, fitsItself);
 
         var foldResults = new List<FoldResult<T, TInput, TOutput>>();
@@ -276,12 +276,15 @@ public abstract class CrossValidatorBase<T, TInput, TOutput> : ICrossValidator<T
 
     /// <summary>
     /// Whether a fold is trained with the model's own <c>Train</c>, by the rule the main build uses: a model that fits
-    /// completely in <c>Train</c> does, unless a search optimizer (one that takes no gradient steps) was configured.
+    /// completely in <c>Train</c> does, unless a search optimizer (one that takes no gradient steps) was configured or
+    /// the optimizer is to search for the features to use.
     /// </summary>
     private protected static bool FitsItself(
-        IFullModel<T, TInput, TOutput> model, IOptimizer<T, TInput, TOutput> optimizer)
+        IFullModel<T, TInput, TOutput> model, IOptimizer<T, TInput, TOutput> optimizer, TInput x)
         => model is IDirectFitModel { FitsInTrain: true }
-            && optimizer is NormalOptimizer<T, TInput, TOutput> or IGradientBasedOptimizer<T, TInput, TOutput>;
+            && (optimizer is IGradientBasedOptimizer<T, TInput, TOutput>
+                || (optimizer is NormalOptimizer<T, TInput, TOutput> normal
+                    && !normal.SearchesFeatures(InputHelper<T, TInput>.GetInputSize(x))));
 
     /// <summary>Rejects row data that would not reach the training of every fold, before any fold is trained.</summary>
     private protected static void RequireUsableRowData(

@@ -34,9 +34,13 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     /// </para>
     /// <para>The row data is not saved with the model.</para>
     /// </remarks>
+    // The other overload's only parameter is the optional token, so the three required arguments keep every call
+    // unambiguous.
+#pragma warning disable RS0026
     public Task<AiModelResult<T, TInput, TOutput>> BuildAsync(
         TInput features, TOutput labels, TrainingRowData<T, TInput, TOutput> rowData,
         CancellationToken cancellationToken = default)
+#pragma warning restore RS0026
     {
         if (features is null) throw new ArgumentNullException(nameof(features));
         if (labels is null) throw new ArgumentNullException(nameof(labels));
@@ -90,7 +94,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     }
 
     /// <summary>Rejects row data that some configured option or the model would lose, before anything is trained.</summary>
-    private void ValidateRowData(TrainingRowData<T, TInput, TOutput> rowData, int rows)
+    private void ValidateRowData(TrainingRowData<T, TInput, TOutput> rowData, int rows, int features)
     {
         TrainingRows.Validate(rowData, rows);
 
@@ -133,8 +137,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         TrainingRows.RequireSupport(model, rowData);
         bool fitsItself = UseDirectTrainingPath(model)
             || (model is IDirectFitModel { FitsInTrain: true }
-                && _optimizer is null or IGradientBasedOptimizer<T, TInput, TOutput>
-                    or NormalOptimizer<T, TInput, TOutput>);
+                && (_optimizer is null or IGradientBasedOptimizer<T, TInput, TOutput>
+                    || (_optimizer is NormalOptimizer<T, TInput, TOutput> normal && !normal.SearchesFeatures(features))));
         if (!fitsItself)
         {
             throw new NotSupportedException(
@@ -249,12 +253,16 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     /// <summary>Trains a model that fits in its own Train with the row data, and scores it on every split.</summary>
     private OptimizationResult<T, TInput, TOutput> TrainWithRowData(
         IFullModel<T, TInput, TOutput> model, TrainingRowData<T, TInput, TOutput> rowData,
-        TInput xTrain, TOutput yTrain, TInput? xValidation, TOutput? yValidation, TInput? xTest, TOutput? yTest)
+        TInput xTrain, TOutput yTrain, TInput? xValidation, TOutput? yValidation, TInput? xTest, TOutput? yTest,
+        EpochProgressBridge? epochBridge)
     {
         TrainingRows.Train(model, xTrain, yTrain, rowData);
         int features = InputHelper<T, TInput>.GetInputSize(xTrain);
         var training = BuildDirectBranchDatasetResult(model, xTrain, yTrain, features)
             ?? new OptimizationResult<T, TInput, TOutput>.DatasetResult { X = xTrain, Y = yTrain, Predictions = model.Predict(xTrain) };
+
+        // The model runs its own training, so the monitor and the callbacks see it as a single epoch.
+        epochBridge?.OnEpoch(0, 1, training.ErrorStats.MSE);
         return new OptimizationResult<T, TInput, TOutput>
         {
             BestSolution = model,
@@ -275,7 +283,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     /// </summary>
     private static void TrainInGroups(
         NeuralNetworkBase<T> network, Tensor<T> x, Tensor<T> y, int[] queryGroups,
-        IOptimizer<T, TInput, TOutput> optimizer)
+        IOptimizer<T, TInput, TOutput> optimizer, EpochProgressBridge? epochBridge)
     {
         int epochs = optimizer.GetOptions()?.MaxIterations ?? 100;
         bool stopsEarly = optimizer.GetOptions()?.UseEarlyStopping == true;
@@ -292,7 +300,13 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 // The network predicts [rows, outputs], so rank-1 targets become one column.
                 if (groupY.Rank == 1) groupY = groupY.Reshape(new[] { groupY.Shape[0], 1 });
                 network.Train(groupX, groupY);
-                if (stopsEarly) lossSum = AddLossScalars(lossSum, network.GetLastLoss());
+                if (stopsEarly || epochBridge is not null) lossSum = AddLossScalars(lossSum, network.GetLastLoss());
+            }
+
+            if (epochBridge is not null
+                && !epochBridge.OnEpoch(epoch, epochs, ops.Divide(lossSum, ops.FromDouble(groups.Length))))
+            {
+                break;
             }
 
             // The training loss, not the validation rows: this path does not score the held-out groups.

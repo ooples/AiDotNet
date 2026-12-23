@@ -1988,9 +1988,13 @@ public interface IAiModelBuilder<T, TInput, TOutput>
     /// The settings follow their rows through the split. A given validation set takes the place of the rows the build
     /// would otherwise hold out for validation. A setting the model cannot use is an error.
     /// </remarks>
+    // The other overload's only parameter is the optional token, so the three required arguments keep every call
+    // unambiguous.
+#pragma warning disable RS0026
     Task<AiModelResult<T, TInput, TOutput>> BuildAsync(
         TInput features, TOutput labels, AiDotNet.Models.Inputs.TrainingRowData<T, TInput, TOutput> rowData,
         CancellationToken cancellationToken = default);
+#pragma warning restore RS0026
 
     /// <summary>
     /// Builds the model against data supplied directly, with sample weights or other per-row data, blocking until the

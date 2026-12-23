@@ -127,7 +127,7 @@ public class NestedCrossValidator<T, TInput, TOutput> : CrossValidatorBase<T, TI
     public override CrossValidationResult<T, TInput, TOutput> Validate(IFullModel<T, TInput, TOutput> model, TInput X, TOutput y,
         IOptimizer<T, TInput, TOutput> optimizer, TrainingRowData<T, TInput, TOutput>? rowData = null)
     {
-        bool fitsItself = FitsItself(model, optimizer);
+        bool fitsItself = FitsItself(model, optimizer, X);
         RequireUsableRowData(model, y, rowData, fitsItself);
 
         var nestedResults = new List<FoldResult<T, TInput, TOutput>>();

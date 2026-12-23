@@ -5400,7 +5400,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             throw new ArgumentException("Number of rows in features must match length of actual values", nameof(x));
 
         var rowData = ConfiguredRowData();
-        if (rowData is not null) ValidateRowData(rowData, xSamples);
+        if (rowData is not null) ValidateRowData(rowData, xSamples, InputHelper<T, TInput>.GetInputSize(x));
 
         // Convert inputs to Matrix/Vector for internal processing
         var convertedX = ConversionsHelper.ConvertToMatrix<T, TInput>(x);
@@ -6949,7 +6949,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     && model is NeuralNetworks.NeuralNetworkBase<T> groupedNet
                     && XTrain is Tensor<T> groupedX && yTrain is Tensor<T> groupedY)
                 {
-                    TrainInGroups(groupedNet, groupedX, groupedY, queryGroups, finalOptimizer);
+                    TrainInGroups(groupedNet, groupedX, groupedY, queryGroups, finalOptimizer, epochBridge);
                     optimizationResult = new OptimizationResult<T, TInput, TOutput>
                     {
                         BestSolution = model,
@@ -6958,7 +6958,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 else if (trainRowData is not null)
                 {
                     optimizationResult = TrainWithRowData(
-                        model, trainRowData, XTrain, yTrain, XVal, yVal, XTest, yTest);
+                        model, trainRowData, XTrain, yTrain, XVal, yVal, XTest, yTest, epochBridge);
                 }
                 else if (ShouldUseDirectSupervisedNeuralTraining(model)
                     && model is INeuralNetwork<T> neuralNetwork

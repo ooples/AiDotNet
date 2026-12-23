@@ -166,18 +166,26 @@ public class InMemoryDataLoader<T, TInput, TOutput> : InputOutputDataLoaderBase<
 
         var (trainSize, valSize, testSize) = ComputeSplitSizes(_sampleCount, trainRatio, validationRatio);
 
-        // Create shuffled indices
         var random = seed.HasValue
             ? RandomHelper.CreateSeededRandom(seed.Value)
             : RandomHelper.CreateSecureRandom();
-        var shuffledIndices = Enumerable.Range(0, _sampleCount).OrderBy(_ => random.Next()).ToArray();
 
-        var trainIndices = shuffledIndices.Take(trainSize).ToArray();
-        var valIndices = shuffledIndices.Skip(trainSize).Take(valSize).ToArray();
-        var testIndices = shuffledIndices.Skip(trainSize + valSize).ToArray();
-
-        AiDotNet.Helpers.TrainingRows.RequireWholeGroups(RowData?.QueryGroups, trainIndices, valIndices);
-        AiDotNet.Helpers.TrainingRows.RequireWholeGroups(RowData?.QueryGroups, trainIndices, testIndices);
+        int[] trainIndices;
+        int[] valIndices;
+        int[] testIndices;
+        if (RowData?.QueryGroups is { } queryGroups)
+        {
+            // Whole groups are shuffled: a ranking group has no meaning when its rows are in different parts.
+            (trainIndices, valIndices, testIndices) = AiDotNet.Helpers.TrainingRows.ShuffleGroups(
+                queryGroups, trainSize, valSize, testSize, random);
+        }
+        else
+        {
+            var shuffledIndices = Enumerable.Range(0, _sampleCount).OrderBy(_ => random.Next()).ToArray();
+            trainIndices = shuffledIndices.Take(trainSize).ToArray();
+            valIndices = shuffledIndices.Skip(trainSize).Take(valSize).ToArray();
+            testIndices = shuffledIndices.Skip(trainSize + valSize).ToArray();
+        }
 
         // Create split loaders
         var trainLoader = CreateSubsetLoader(trainIndices);
