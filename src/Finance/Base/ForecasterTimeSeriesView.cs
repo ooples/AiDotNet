@@ -17,7 +17,8 @@ namespace AiDotNet.Finance.Base;
 /// training series, and cut into every window of the network's input length plus its horizon. The network trains on them
 /// with its own optimizer, schedule, epochs and batch size, and forecasts are mapped back.
 /// </remarks>
-internal sealed partial class ForecasterTimeSeriesView<T> : TimeSeriesModelBase<T>, IQuantileTimeSeriesModel<T>, IDirectFitModel
+internal sealed partial class ForecasterTimeSeriesView<T> : TimeSeriesModelBase<T>, IQuantileTimeSeriesModel<T>, IDirectFitModel,
+    ISupportsLossFunction<T>
 {
     private const int WindowsPerBatch = 256;
 
@@ -72,6 +73,9 @@ internal sealed partial class ForecasterTimeSeriesView<T> : TimeSeriesModelBase<
         get => _sampling;
         set => _sampling = value ?? throw new ArgumentNullException(nameof(value));
     }
+
+    /// <inheritdoc/>
+    public void SetLossFunction(ILossFunction<T> lossFunction) => Network.SetLossFunction(lossFunction);
 
     /// <summary>
     /// Always: <c>Train</c> runs all of the network's epochs with its own optimizer, so an outer one must not replace it.

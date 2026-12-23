@@ -7,6 +7,7 @@ using AiDotNet.Enums;
 using AiDotNet.Finance.Forecasting.Neural;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
+using AiDotNet.LossFunctions;
 using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.Optimizers;
@@ -247,6 +248,23 @@ public class ForecasterTimeSeriesViewTests
         view.TrainingEpochCallback = _ => { epochs++; return true; };
         view.Train(times, series);
         Assert.Equal(2, epochs);
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task AConfiguredLoss_TrainsTheNetwork()
+    {
+        var (times, series) = Data();
+        async Task<double[]> Forecast(ILossFunction<double>? viaBuilder, ILossFunction<double>? viaNetwork)
+        {
+            var network = new TCN<double>(Architecture(), Settings(), Optimizer(3), viaNetwork);
+            var builder = new AiModelBuilder<double, Matrix<double>, Vector<double>>().ConfigureModel(network.AsTimeSeriesModel());
+            if (viaBuilder is not null) builder.ConfigureLossFunction(viaBuilder);
+            return (await builder.BuildAsync(times, series)).Predict(times).ToArray();
+        }
+
+        double[] configured = await Forecast(new MeanAbsoluteErrorLoss<double>(), null);
+        Assert.Equal(await Forecast(null, new MeanAbsoluteErrorLoss<double>()), configured);
+        Assert.NotEqual(await Forecast(null, new MeanSquaredErrorLoss<double>()), configured);
     }
 
     [Fact]
