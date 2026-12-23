@@ -454,10 +454,12 @@ public partial class CSDI<T> : TimeSeriesFoundationModelBase<T>, ITrainingObject
         var sinTT = new Tensor<T>(new[] { 1 });
         sinTT[0] = sinT;
 
-        var conditioned = ApplyInstanceNormalization(input);
+        // The window is scaled to zero mean and unit variance and the target with the window's statistics, so the
+        // denoiser learns the normalized values the sampler produces (and ForwardNative maps back).
+        var conditioned = NormalizeSeriesReversibly(input, out var seriesMean, out var seriesStd);
         if (conditioned.Rank == 1)
             conditioned = Engine.Reshape(conditioned, new[] { 1, conditioned.Length });
-        return new[] { target, epsilonTrue, sqrtAlphaBarT, sqrtOneMinusT, sinTT, conditioned };
+        return new[] { NormalizeLikeSeries(target, seriesMean, seriesStd), epsilonTrue, sqrtAlphaBarT, sqrtOneMinusT, sinTT, conditioned };
     }
 
     /// <summary>
@@ -486,15 +488,16 @@ public partial class CSDI<T> : TimeSeriesFoundationModelBase<T>, ITrainingObject
         var xt = Engine.TensorAdd(scaledTarget, scaledNoise);
         var xt1d = xt.Rank == 1 ? xt : Engine.Reshape(xt, new[] { targetLen });
 
-        // Conditioning slice: first Min(condLen, hiddenDimension) elements,
-        // flattened to 1-D so we can concat with xt1d + sinT.
+        // Conditioning slice: the LATEST Min(condLen, hiddenDimension) elements, the ones next to the forecast,
+        // flattened to 1-D so we can concat with xt1d + sinT. It took the first ones, so with a window longer than
+        // HiddenDimension the most recent observations never reached the denoiser (#3099).
         var condFlat = conditioned.Rank == 1
             ? conditioned
             : Engine.Reshape(conditioned, new[] { conditioned.Length });
         int condLen = Math.Min(condFlat.Length, _hiddenDimension);
         var condSlice = condLen == condFlat.Length
             ? condFlat
-            : Engine.TensorSlice(condFlat, new[] { 0 }, new[] { condLen });
+            : Engine.TensorSlice(condFlat, new[] { condFlat.Length - condLen }, new[] { condLen });
 
         // Pack [xt | conditioning | sin(t)] via TensorConcatenate — replaces
         // the .Data.Span[i] fill that froze at trace time.
@@ -639,7 +642,10 @@ public partial class CSDI<T> : TimeSeriesFoundationModelBase<T>, ITrainingObject
     /// </remarks>
     private Tensor<T> ForwardNative(Tensor<T> input)
     {
-        var conditioned = ApplyInstanceNormalization(input);
+        // The sampler draws normalized values for the normalized window; the median is mapped back with the window's
+        // mean and standard deviation, so Predict(a x + b) = a Predict(x) + b. It used to be returned in normalized
+        // units (#3099).
+        var conditioned = NormalizeSeriesReversibly(input, out var seriesMean, out var seriesStd);
         bool addedBatchDim = false;
         if (conditioned.Rank == 1) { conditioned = conditioned.Reshape(new[] { 1, conditioned.Length }); addedBatchDim = true; }
 
@@ -683,11 +689,11 @@ public partial class CSDI<T> : TimeSeriesFoundationModelBase<T>, ITrainingObject
             Tensor<T> denoisingInput;
             using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
             {
-                // Row s = [x_t row s | leading condLen conditioning values | sin timestep] (detached).
+                // Row s = [x_t row s | latest condLen conditioning values | sin timestep] (detached).
                 var parts = new List<Tensor<T>>(3) { xt };
                 if (condLen > 0)
                 {
-                    var cond = Engine.TensorNarrow(Engine.Reshape(condFlat.Contiguous(), new[] { condFlat.Length }), 0, 0, condLen);
+                    var cond = Engine.TensorNarrow(Engine.Reshape(condFlat.Contiguous(), new[] { condFlat.Length }), 0, condFlat.Length - condLen, condLen);
                     parts.Add(Engine.TensorBroadcastTo(Engine.Reshape(cond, new[] { 1, condLen }), new[] { samples, condLen }).Contiguous());
                 }
 
@@ -743,7 +749,7 @@ public partial class CSDI<T> : TimeSeriesFoundationModelBase<T>, ITrainingObject
             }
         }
 
-        var median = MedianAcrossSamples(xt, samples, outputLen);
+        var median = DenormalizeInstance(MedianAcrossSamples(xt, samples, outputLen), seriesMean, seriesStd);
         if (!addedBatchDim) return Engine.Reshape(median, new[] { 1, outputLen });
         return median;
     }

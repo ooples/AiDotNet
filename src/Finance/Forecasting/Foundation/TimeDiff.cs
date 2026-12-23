@@ -361,7 +361,10 @@ public partial class TimeDiff<T> : TimeSeriesFoundationModelBase<T>, ITrainingOb
     {
         if (expectedOutput.Length <= 0) return Array.Empty<Training.TrainingObjective<T>>();
 
-        var conditioned = ApplyInstanceNormalization(input);
+        // The window is scaled to zero mean and unit variance and the target future with the window's statistics, so
+        // the denoiser learns the normalized future the sampler produces (and ForwardNative maps back).
+        var conditioned = NormalizeSeriesReversibly(input, out var seriesMean, out var seriesStd);
+        var target = NormalizeLikeSeries(expectedOutput, seriesMean, seriesStd);
         if (conditioned.Rank == 1)
             conditioned = Engine.Reshape(conditioned, new[] { 1, conditioned.Length });
 
@@ -383,7 +386,7 @@ public partial class TimeDiff<T> : TimeSeriesFoundationModelBase<T>, ITrainingOb
             for (int i = 0; i < outputLen; i++)
             {
                 T epsilon = SampleStandardNormal(rand);
-                T y = i < expectedOutput.Length ? expectedOutput[i] : NumOps.Zero;
+                T y = i < target.Length ? target[i] : NumOps.Zero;
                 T past = MappedPastValue(conditioned, outputLen, i);
                 int flat = r * outputLen + i;
 
@@ -436,7 +439,7 @@ public partial class TimeDiff<T> : TimeSeriesFoundationModelBase<T>, ITrainingOb
         if (!_useNativeMode)
             throw new InvalidOperationException("Training is only supported in native mode.");
 
-        var conditioned = ApplyInstanceNormalization(input);
+        var conditioned = NormalizeSeriesReversibly(input, out _, out _);
         if (conditioned.Rank == 1)
             conditioned = Engine.Reshape(conditioned, new[] { 1, conditioned.Length });
 
@@ -529,7 +532,10 @@ public partial class TimeDiff<T> : TimeSeriesFoundationModelBase<T>, ITrainingOb
     /// </remarks>
     private Tensor<T> ForwardNative(Tensor<T> input)
     {
-        var conditioned = ApplyInstanceNormalization(input);
+        // The chain denoises the normalized future of the normalized window; the result is mapped back with the
+        // window's mean and standard deviation, so Predict(a x + b) = a Predict(x) + b. It used to be returned in
+        // normalized units (#3099).
+        var conditioned = NormalizeSeriesReversibly(input, out var seriesMean, out var seriesStd);
         bool addedBatchDim = false;
         if (conditioned.Rank == 1) { conditioned = conditioned.Reshape(new[] { 1, conditioned.Length }); addedBatchDim = true; }
 
@@ -606,6 +612,7 @@ public partial class TimeDiff<T> : TimeSeriesFoundationModelBase<T>, ITrainingOb
             }
         }
 
+        xk = DenormalizeInstance(xk, seriesMean, seriesStd);
         if (addedBatchDim && xk.Rank == 2 && xk.Shape[0] == 1) xk = xk.Reshape(new[] { xk.Shape[1] });
         return xk;
     }
@@ -771,10 +778,11 @@ public partial class TimeDiff<T> : TimeSeriesFoundationModelBase<T>, ITrainingOb
         if (!_useNativeMode)
             throw new InvalidOperationException("The training objective is only defined in native mode.");
 
-        var conditioned = ApplyInstanceNormalization(input);
+        var conditioned = NormalizeSeriesReversibly(input, out var seriesMean, out var seriesStd);
         if (conditioned.Rank == 1)
             conditioned = Engine.Reshape(conditioned, new[] { 1, conditioned.Length });
 
+        target = NormalizeLikeSeries(target, seriesMean, seriesStd);
         int outputLen = _forecastHorizon;
         var (noised, _, timesteps) = BuildDeterministicDenoisingBatch(
             target, outputLen, _diffusionSteps, _sqrtAlphasCumprod, _sqrtOneMinusAlphasCumprod);

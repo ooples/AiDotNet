@@ -378,8 +378,7 @@ public partial class MGTSD<T> : TimeSeriesFoundationModelBase<T>
         if (!_useNativeMode) return base.GetNamedLayerActivations(input);
 
         var activations = new Dictionary<string, Tensor<T>>();
-        var conditioned = ApplyInstanceNormalization(input);
-        if (conditioned.Rank == 1) conditioned = conditioned.Reshape(new[] { 1, conditioned.Length });
+        var conditioned = WindowRows(ApplyInstanceNormalization(input));
 
         // Stage 1: input projection — context-length input → hidden representation.
         Tensor<T> condHidden = _inputProjection is not null
@@ -643,6 +642,21 @@ public partial class MGTSD<T> : TimeSeriesFoundationModelBase<T>
     #region Forward/Backward Pass
 
     /// <summary>
+    /// A univariate window [B, L, 1] as the [B, L] rows the input projection reads, as the training forward reshapes
+    /// it. Left rank 3, the projection acted on each time step's single value, and the conditioning slots took the
+    /// first HiddenDimension values of that per-step output: the oldest step's projection, so the latest
+    /// observations never reached the denoiser (#3099).
+    /// </summary>
+    private static Tensor<T> WindowRows(Tensor<T> conditioned)
+    {
+        if (conditioned.Rank == 3 && conditioned.Shape[2] == 1)
+            return conditioned.Reshape(new[] { conditioned.Shape[0], conditioned.Shape[1] });
+        if (conditioned.Rank == 1)
+            return conditioned.Reshape(new[] { 1, conditioned.Length });
+        return conditioned;
+    }
+
+    /// <summary>
     /// Multi-granularity DDPM reverse process with coarse-to-fine guided denoising.
     /// MG-TSD generates predictions at multiple temporal granularities (coarse → fine) and
     /// uses coarser predictions to guide finer-grained diffusion via the guidance weight.
@@ -652,6 +666,7 @@ public partial class MGTSD<T> : TimeSeriesFoundationModelBase<T>
         var conditioned = ApplyInstanceNormalization(input);
         bool addedBatchDim = false;
         if (conditioned.Rank == 1) { conditioned = conditioned.Reshape(new[] { 1, conditioned.Length }); addedBatchDim = true; }
+        conditioned = WindowRows(conditioned);
 
         Tensor<T> condHidden;
         if (_inputProjection is not null)

@@ -623,7 +623,11 @@ public partial class LagLlama<T> : ForecastingModelBase<T>
         if (_useNativeMode && historicalData.Rank == 3 && historicalData.Shape[0] > 1)
             return PredictEachRow(historicalData, row => ForecastCore(row, quantiles));
 
-        var output = _useNativeMode ? ForecastNative(historicalData) : ForecastOnnx(historicalData);
+        // The native head forecasts the RevIN-normalized window, so its distribution is mapped back to the series'
+        // units before the mean or a quantile is read, as Predict does for the mean (#3004).
+        var output = _useNativeMode
+            ? DenormalizeDistribution(InInferenceMode(() => ForecastNative(historicalData)))
+            : ForecastOnnx(historicalData);
 
         // If quantiles requested, sample from distribution
         if (quantiles is not null && quantiles.Length > 0)
@@ -842,7 +846,52 @@ public partial class LagLlama<T> : ForecastingModelBase<T>
         if (current.Rank == 2 && current.Shape[1] == _forecastHorizon * 3)
             current = Engine.Reshape(current, new[] { current.Shape[0], _forecastHorizon, 3 });
 
-        return current;
+        return ConstrainDistributionParameters(current);
+    }
+
+    /// <summary>
+    /// Maps the head's raw [mu, sigma, nu] triples onto the Student-t's domain, as GluonTS's <c>StudentTOutput</c>
+    /// that Lag-Llama uses does: sigma = softplus(raw) and nu = 2 + softplus(raw); mu stays unconstrained.
+    /// </summary>
+    /// <remarks>
+    /// Read straight out of the linear head, sigma was negative at some steps, which flipped the quantiles at those
+    /// steps (the 0.9 quantile below the 0.1), and nu could fall to 2 or below. The map is on the tape, so the
+    /// training forward sees the same parameters the forecast does.
+    /// </remarks>
+    private Tensor<T> ConstrainDistributionParameters(Tensor<T> parameters)
+    {
+        if (parameters.Rank != 3 || parameters.Shape[2] != 3)
+            return parameters;
+
+        var mu = Engine.TensorSliceAxis(parameters, 2, 0);
+        var sigma = Engine.Softplus(Engine.TensorSliceAxis(parameters, 2, 1));
+        var nu = Engine.TensorAddScalar(Engine.Softplus(Engine.TensorSliceAxis(parameters, 2, 2)), NumOps.FromDouble(2.0));
+        return Engine.TensorStack(new[] { mu, sigma, nu }, 2);
+    }
+
+    /// <summary>
+    /// The RevIN reverse for the whole distribution: the location mu * std + mean and the scale sigma * std, with the
+    /// statistics of the window just normalized; nu is scale-free. An affine map of a Student-t is a Student-t with the
+    /// same nu, so every quantile and the mean come back in the series' units.
+    /// </summary>
+    private Tensor<T> DenormalizeDistribution(Tensor<T> parameters)
+    {
+        if (parameters.Rank != 3 || parameters.Shape[2] != 3)
+            return parameters;
+
+        int batch = parameters.Shape[0];
+        if (_revinMean.Length != batch || _revinStd.Length != batch)
+            return parameters;
+
+        var meanT = new Tensor<T>(new[] { batch, 1 });
+        var stdT = new Tensor<T>(new[] { batch, 1 });
+        _revinMean.AsSpan().Slice(0, batch).CopyTo(meanT.Data.Span);
+        _revinStd.AsSpan().Slice(0, batch).CopyTo(stdT.Data.Span);
+
+        var mu = Engine.TensorAdd(Engine.TensorMultiply(Engine.TensorSliceAxis(parameters, 2, 0), stdT), meanT);
+        var sigma = Engine.TensorMultiply(Engine.TensorSliceAxis(parameters, 2, 1), stdT);
+        var nu = Engine.TensorSliceAxis(parameters, 2, 2);
+        return Engine.TensorStack(new[] { mu, sigma, nu }, 2);
     }
 
     /// <inheritdoc/>
@@ -1061,26 +1110,14 @@ public partial class LagLlama<T> : ForecastingModelBase<T>
                         ? NumOps.ToDouble(distributionParams.Data.Span[nuIdx])
                         : 3.0; // Default nu = 3 for heavy tails
 
-                    // Student-t quantile: use approximation based on normal with tail adjustment
-                    // For large nu, Student-t approaches Normal; for small nu, tails are heavier
-                    if (nu <= 2.0)
-                    {
-                        // Very heavy tails - variance is undefined, use normal approximation
-                        adjustmentFactor = ApproximateInverseNormal(quantile);
-                    }
-                    else
-                    {
-                        // Approximate Student-t quantile using scaled normal
-                        // t_q ≈ z_q * sqrt(nu / (nu - 2)) for moderate nu
-                        double zScore = ApproximateInverseNormal(quantile);
-                        double tailScale = Math.Sqrt(nu / (nu - 2));
-                        adjustmentFactor = zScore * tailScale;
-                    }
+                    // The q-quantile of mu + sigma T_nu is mu + sigma t_nu^-1(q) (SciPy t.ppf), for every nu > 0. The
+                    // normal quantile times sqrt(nu / (nu - 2)), as this was, is the t's standard deviation in place
+                    // of its quantile: 1.96 instead of 12.71 at nu = 1, q = 0.975.
+                    adjustmentFactor = StatisticalSpecialFunctions.InverseStudentT(quantile, nu);
                 }
                 else if (isNormal)
                 {
-                    // Normal distribution: use standard inverse normal (z-score)
-                    adjustmentFactor = ApproximateInverseNormal(quantile);
+                    adjustmentFactor = StatisticalSpecialFunctions.InverseNormal(quantile);
                 }
                 else
                 {
@@ -1105,31 +1142,6 @@ public partial class LagLlama<T> : ForecastingModelBase<T>
         }
 
         return result;
-    }
-
-    /// <summary>
-    /// Approximates the inverse standard normal CDF.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> Converts a probability (like 0.95) to a z-score (like 1.645).
-    /// This is a simplified approximation; full implementation would use proper quantile function.
-    /// </para>
-    /// </remarks>
-    private static double ApproximateInverseNormal(double p)
-    {
-        // Rational approximation for inverse normal (Abramowitz and Stegun)
-        if (p <= 0) return double.NegativeInfinity;
-        if (p >= 1) return double.PositiveInfinity;
-        if (p == 0.5) return 0;
-
-        double t = p < 0.5 ? Math.Sqrt(-2 * Math.Log(p)) : Math.Sqrt(-2 * Math.Log(1 - p));
-        double c0 = 2.515517, c1 = 0.802853, c2 = 0.010328;
-        double d1 = 1.432788, d2 = 0.189269, d3 = 0.001308;
-
-        double z = t - (c0 + c1 * t + c2 * t * t) / (1 + d1 * t + d2 * t * t + d3 * t * t * t);
-
-        return p < 0.5 ? -z : z;
     }
 
     #endregion
