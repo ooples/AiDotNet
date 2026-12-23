@@ -120,6 +120,7 @@ public partial class CSM<T>
         if (text is null) throw new ArgumentNullException(nameof(text));
         if (context is null) throw new ArgumentNullException(nameof(context));
         if (!HasPaperLayers) throw NotNative();
+        RequireOwnWatermarkKey();
         var frames = new List<CsmFrame>();
         foreach (var segment in context)
         {
