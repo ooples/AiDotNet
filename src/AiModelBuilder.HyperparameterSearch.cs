@@ -431,7 +431,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         }
 
         if (ShouldUseDirectSupervisedNeuralTraining(model)
-            && model is INeuralNetwork<T> network && split.XTrain is Tensor<T> x && split.YTrain is Tensor<T> y)
+            && model is IOwnTrainingSetup<T> network && split.XTrain is Tensor<T> x && split.YTrain is Tensor<T> y)
         {
             TrainTensorNeuralNetworkRows(
                 model, network, x, y, optimizer.GetOptions()?.MaxIterations ?? 100, epochBridge: null, optimizer, split);
