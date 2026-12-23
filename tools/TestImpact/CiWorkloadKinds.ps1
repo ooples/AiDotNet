@@ -305,7 +305,7 @@ function Get-SelfHostedShardPlan {
 # Where sonarcloud.yml's light control jobs and its two build jobs run, as the JSON they pass to fromJSON in runs-on.
 # It is decided at run time, by the last step of a job of the same run that the routed jobs need, from the live
 # runner list (Get-SelfHostedRunners), and handed to them as a job output:
-#   validation-source (hosted)  -> select-shards              (Get-ControlRunsOn)
+#   validation-source           -> select-shards              (Get-ControlRunsOn)
 #   select-shards               -> build, build-compat        (Get-BuildRunsOn)
 #   runner-failover-plan (hosted) -> reconcile-shard-attempts (Get-ControlRunsOn)
 # A queued job keeps the runner labels it was queued with, so a self-hosted value is only chosen for a runner that is
