@@ -2908,40 +2908,6 @@ internal static class OptionSensitivityFixtureSetup
             neural.Architecture.RandomSeed = null;
     }
 
-
-    internal static void UseConfiguredOptimizer<T>(INeuralNetworkModel<T> network, string option)
-    {
-        if (network is not AiDotNet.TextToSpeech.TtsModelBase<T>
-            and not AiDotNet.Audio.Codecs.NeuralAudioCodecBase<T>
-            and not AiDotNet.SpeechRecognition.NeMo.CanaryQwen<T>
-            and not AiDotNet.SpeechRecognition.NeMo.NemotronSpeech<T>
-            and not AiDotNet.SpeechRecognition.AlibabaASR.Paraformer<T>
-            and not AiDotNet.SpeechRecognition.AlibabaASR.ParaformerLarge<T>
-            and not AiDotNet.SpeechRecognition.AlibabaASR.SeACo<T>
-            and not AiDotNet.SpeechRecognition.AlibabaASR.Qwen3ASR<T>
-            and not AiDotNet.SpeechRecognition.AlibabaASR.Qwen3ASRSmall<T>
-            and not AiDotNet.SpeechRecognition.AlibabaASR.FunASRNano<T>
-            and not AiDotNet.SpeechRecognition.LLMIntegrated.GraniteSpeech<T>
-            and not AiDotNet.SpeechRecognition.LLMIntegrated.SALM<T>
-            and not AiDotNet.SpeechRecognition.Specialized.VoxtLM<T>
-            and not AiDotNet.Finance.Forecasting.Foundation.Chronos<T>
-            and not AiDotNet.Video.Denoising.ShiftNet<T>
-            and not AiDotNet.Audio.Foundations.HuBERT<T>
-            && !(network is AiDotNet.Finance.Forecasting.Foundation.ChronosBolt<T> && option == "EndLearningRate")) return;
-        // The generated fixtures inject constant-rate optimizers for convergence invariants, and a rebuilt probe
-        // inherits the shell's optimizer, whose schedule was built from the shell's options (an ASR model's
-        // WarmupSteps). Reconstruct option probes without that override so the paper optimizer reads its settings.
-        const System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.Instance
-            | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.DeclaredOnly;
-        for (var type = network.GetType(); type is not null; type = type.BaseType)
-        {
-            foreach (var field in type.GetFields(flags))
-                if (field.Name is "_suppliedOptimizer" or "_optimizer" or "_vocoderBaseOptimizer"
-                    && field.FieldType.IsInterface && field.FieldType.Name.StartsWith("IGradientBasedOptimizer", StringComparison.Ordinal))
-                    field.SetValue(network, null);
-        }
-    }
-
     internal static void Prepare<T>(INeuralNetworkModel<T> network)
     {
         if (network is AiDotNet.TextToSpeech.EndToEnd.VITS<T> or AiDotNet.TextToSpeech.EndToEnd.Piper<T>

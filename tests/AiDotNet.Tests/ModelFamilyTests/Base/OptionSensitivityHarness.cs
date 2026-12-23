@@ -168,7 +168,8 @@ public sealed class OptionSensitivityReport
 /// <see cref="CloneEngine.CopyConfiguration"/> - the library's single reconstruction path, which calls
 /// the model's constructor with the values its compile-time clone plan binds, including the options.
 /// The control goes through exactly the same path with the property left alone, so the two builds
-/// differ in that one property and nothing else. Both are built under the same fixed layer
+/// differ in that one property and nothing else. The shell's optimizer is withheld from both, so each
+/// constructor builds the model's own optimizer from its own options. Both are built under the same fixed layer
 /// initialisation seed, and a null <c>Seed</c> option is pinned on both copies.
 /// </para>
 /// <para>
@@ -802,7 +803,16 @@ public static class OptionSensitivityHarness
             PinSeed(copy);
             mutate?.Invoke(copy);
             ReplaceReferences(shell, held, copy);
-            var rebuilt = Seeded(() => (TModel)CloneEngine.CopyConfiguration(shell));
+            TModel rebuilt;
+            var withheld = WithholdOptimizers(shell);
+            try
+            {
+                rebuilt = Seeded(() => (TModel)CloneEngine.CopyConfiguration(shell));
+            }
+            finally
+            {
+                foreach (var (field, optimizer) in withheld) field.SetValue(shell, optimizer);
+            }
             try
             {
                 if (probe.ParameterCount is not null)
@@ -832,6 +842,32 @@ public static class OptionSensitivityHarness
         {
             (shell as IDisposable)?.Dispose();
         }
+    }
+
+    /// <summary>
+    /// Clears the shell's optimizers, so the rebuilt model's constructor builds its own from the options it is given.
+    /// Returns what was cleared, for the caller to put back.
+    /// </summary>
+    /// <remarks>
+    /// The shell's optimizer was built from the shell's options, or passed in by the fixture at a fixed rate. The clone
+    /// plan hands it to the rebuilt model, as a clone should, and a changed learning rate, weight decay or warmup then
+    /// never reached training. An optimizer that some constructor requires is left in place: no default replaces it.
+    /// </remarks>
+    private static List<(FieldInfo Field, object Optimizer)> WithholdOptimizers(object shell)
+    {
+        var parameters = shell.GetType().GetConstructors().SelectMany(constructor => constructor.GetParameters()).ToArray();
+        var withheld = new List<(FieldInfo Field, object Optimizer)>();
+        foreach (var field in InstanceFields(shell.GetType()))
+        {
+            if (field.FieldType.IsValueType || field.GetValue(shell) is not { } value) continue;
+            if (!value.GetType().GetInterfaces().Any(i => i.Name.StartsWith("IGradientBasedOptimizer`", StringComparison.Ordinal))) continue;
+            var accepting = parameters.Where(p => p.ParameterType != typeof(object) && p.ParameterType.IsInstanceOfType(value)).ToArray();
+            if (accepting.Length == 0 || accepting.Any(p => !p.HasDefaultValue)) continue;
+            field.SetValue(shell, null);
+            withheld.Add((field, value));
+        }
+
+        return withheld;
     }
 
     /// <summary>Pins a null <c>Seed</c> so both builds draw any option-seeded randomness identically.</summary>
