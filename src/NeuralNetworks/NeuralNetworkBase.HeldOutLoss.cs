@@ -1,0 +1,64 @@
+using AiDotNet.Interfaces;
+using AiDotNet.LossFunctions;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.LinearAlgebra;
+
+namespace AiDotNet.NeuralNetworks;
+
+public abstract partial class NeuralNetworkBase<T>
+{
+    /// <summary>
+    /// Whether <see cref="Predict(Tensor{T})"/> returns decoded labels instead of the scores the loss is defined on.
+    /// </summary>
+    internal virtual bool PredictsDecodedLabels => false;
+
+    /// <summary>
+    /// The training loss on data the network does not train on: the output of the training forward, in evaluation mode
+    /// and without a gradient, against the targets prepared as a training step prepares them.
+    /// </summary>
+    /// <remarks>
+    /// It does not use <see cref="Predict(Tensor{T})"/>, which may turn scores into probabilities or labels. The network is left as
+    /// it was found: mode, random progress and the way later steps store its parameters.
+    /// </remarks>
+    /// <param name="input">The input of one batch.</param>
+    /// <param name="target">Its targets.</param>
+    /// <param name="loss">The loss training minimizes.</param>
+    internal T EvaluateHeldOutLoss(Tensor<T> input, Tensor<T> target, ILossFunction<T> loss)
+    {
+        bool wasTraining = IsTrainingMode;
+        bool readOutside = _parametersReadOutsideOwnStep;
+        if (wasTraining) SetTrainingMode(false);
+        try
+        {
+            using var noGradient = new NoGradScope<T>();
+
+            // Only a number leaves this method. Device results are freed here unless a layer or the loss keeps one.
+            using var results = ReleasesPredictResults && loss is LossFunctionBase<T> { KeepsResultsBetweenCalls: false }
+                ? TensorScope.Begin()
+                : null;
+            return HeldOutObjective(input, target, loss);
+        }
+        finally
+        {
+            // Nothing holds on to the parameters this forward read.
+            _parametersReadOutsideOwnStep = readOutside;
+            if (wasTraining) SetTrainingMode(true);
+        }
+    }
+
+    /// <summary>
+    /// Computes <see cref="EvaluateHeldOutLoss"/>. A model whose <see cref="Train(Tensor{T}, Tensor{T})"/> prepares its
+    /// data or computes its loss in its own way does the same here.
+    /// </summary>
+    private protected virtual T HeldOutObjective(Tensor<T> input, Tensor<T> target, ILossFunction<T> loss)
+        => EvaluateTrainingObjective(input, target, loss);
+
+    /// <summary>Evaluates a loss of the training forward's output, as a custom training step computes it.</summary>
+    private protected T EvaluateOnTrainingForward(Tensor<T> input, Func<Tensor<T>, Tensor<T>> objective)
+    {
+        using var notAStep = BeginObjectiveEvaluation();
+        var value = objective(AdaptedTrainingForward(input));
+        return value.Length > 0 ? value[0] : NumOps.Zero;
+    }
+}

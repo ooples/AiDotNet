@@ -932,7 +932,7 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
     /// network had learned anything, and it is 0 for every epoch when the targets are class indices.
     /// </remarks>
     /// <param name="model">The model that made the predictions.</param>
-    /// <param name="scored">The predictions and targets of the scored set.</param>
+    /// <param name="scored">The inputs and targets of the scored set.</param>
     /// <param name="trainsItself">Whether the model's own <c>Train</c> takes the steps, on the model's own loss.</param>
     /// <param name="fit">Told when the loss cannot be computed, which leaves the calculator's score.</param>
     /// <param name="fitness">The negated loss.</param>
@@ -944,8 +944,7 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
         if (!UsesDefaultFitness) return false;
         while (model is DistributedTraining.IShardedModel<T, TInput, TOutput> sharded) model = sharded.WrappedModel;
         if (model is not NeuralNetworks.NeuralNetworkBase<T> network
-            || scored.Predicted is not Tensor<T> predicted || scored.Actual is not Tensor<T> target
-            || predicted.Length == 0)
+            || scored.Features is not Tensor<T> { Length: > 0 } input || scored.Actual is not Tensor<T> target)
         {
             return false;
         }
@@ -953,16 +952,37 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
         try
         {
             var loss = trainsItself ? network.DefaultLossFunction : TrainingLossOf(network);
-            fitness = NumOps.Negate(AiDotNet.Training.HeldOutLoss<T>.Of(loss, network, predicted, target));
+            fitness = NumOps.Negate(MeanHeldOutLoss(network, loss, input, target));
             return true;
         }
         catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or NotSupportedException)
         {
             fit.Recommendations.Add(
-                "The loss of the model's predictions could not be computed, so the epochs were compared by R-squared: "
+                "The model's loss on this data could not be computed, so the epochs were compared by R-squared: "
                 + ex.Message);
             return false;
         }
+    }
+
+    // The loss in chunks of EvaluationBatchSize rows, as predictions are made, so its memory is that of one chunk.
+    private T MeanHeldOutLoss(
+        NeuralNetworks.NeuralNetworkBase<T> network, ILossFunction<T> loss, Tensor<T> input, Tensor<T> target)
+    {
+        int rows = input.Rank > 1 ? input.Shape[0] : 1;
+        int chunk = Math.Max(1, EvaluationBatchSize);
+        if (rows <= chunk || target.Rank == 0 || target.Shape[0] != rows)
+            return network.EvaluateHeldOutLoss(input, target, loss);
+
+        double sum = 0.0;
+        for (int start = 0; start < rows; start += chunk)
+        {
+            int[] indices = Enumerable.Range(start, Math.Min(chunk, rows - start)).ToArray();
+            T part = network.EvaluateHeldOutLoss(
+                InputHelper<T, Tensor<T>>.GetBatch(input, indices), InputHelper<T, Tensor<T>>.GetBatch(target, indices), loss);
+            sum += NumOps.ToDouble(part) * indices.Length;
+        }
+
+        return NumOps.FromDouble(sum / rows);
     }
 
     /// <summary>Turns a loss into a score in the direction of the fitness calculator.</summary>

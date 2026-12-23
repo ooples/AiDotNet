@@ -1909,6 +1909,11 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     /// </summary>
     internal static T SampleLoss(IFullModel<T, TInput, TOutput> model, ILossFunction<T> lossFunction, TInput x, TOutput y)
     {
+        // Decoded labels are not what the loss is defined on.
+        if (model is NeuralNetworks.NeuralNetworkBase<T> { PredictsDecodedLabels: true } decoding
+            && x is Tensor<T> labelledInput && y is Tensor<T> labels)
+            return decoding.EvaluateHeldOutLoss(labelledInput, labels, lossFunction);
+
         // Only the host scalar leaves this method. On a GPU engine Predict keeps its output on the device and the loss
         // adds more device results ([rows, vocabulary] for an LM head: 805 MB at 4096 x 49152). Without a scope they
         // were freed only when a garbage collection finalized them, and small managed wrappers rarely trigger one:
@@ -1944,7 +1949,16 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             ? (TOutput)(object)releasing!.PredictIntoCallerArena((Tensor<T>)(object)x!, arena)
             : model.Predict(x);
         if (prediction is Tensor<T> predicted && y is Tensor<T> target)
-            return AiDotNet.Training.HeldOutLoss<T>.Of(lossFunction, model as NeuralNetworks.NeuralNetworkBase<T>, predicted, target);
+        {
+            if (lossKeepsNothing)
+            {
+                using var lossScope = Tensors.Engines.TensorScope.Begin();
+                return lossFunction.ComputeTapeLoss(predicted, target).Data.Span[0];
+            }
+
+            using (Tensors.Engines.TensorScope.Suspend())
+                return lossFunction.ComputeTapeLoss(predicted, target).Data.Span[0];
+        }
 
         return lossFunction.CalculateLoss(
             ConversionsHelper.ConvertToVector<T, TOutput>(prediction),

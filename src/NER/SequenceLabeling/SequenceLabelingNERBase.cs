@@ -529,6 +529,36 @@ public abstract partial class SequenceLabelingNERBase<T> : NERNeuralNetworkBase<
     /// <inheritdoc />
     // The CRF-aware step on tokens and labels aligned to the network.
     private protected override bool TrainTakesOwnStep(Tensor<T> input, Tensor<T> expectedOutput) => CrfTraining is not null;
+
+    /// <inheritdoc/>
+    internal override bool PredictsDecodedLabels => true;
+
+    /// <summary>The training targets of <paramref name="labels"/> for <paramref name="tokens"/> tokens.</summary>
+    private protected virtual Tensor<T> HeldOutTargets(Tensor<T> labels, int tokens) => PreprocessLabels(labels, tokens);
+
+    /// <inheritdoc/>
+    private protected override T HeldOutObjective(Tensor<T> input, Tensor<T> target, ILossFunction<T> loss)
+    {
+        if (!TrainTakesOwnStep(input, target)) return base.HeldOutObjective(input, target, loss);
+
+        var tokens = PreprocessTokens(input);
+        var labels = HeldOutTargets(target, tokens.Rank == 3 ? tokens.Shape[1] : tokens.Shape[0]);
+
+        // In evaluation mode the CRF layer decodes; the loss needs the scores it passes on in training mode.
+        var crf = FindCrfLayer();
+        crf?.SetTrainingMode(true);
+        try
+        {
+            return CrfTraining == true && crf is not null
+                ? EvaluateOnTrainingForward(tokens, scores => crf.ComputeNegativeLogLikelihood(scores, labels))
+                : base.HeldOutObjective(tokens, labels, loss);
+        }
+        finally
+        {
+            crf?.SetTrainingMode(false);
+        }
+    }
+
     protected double RunCrfAwareTrainStep(
         Tensor<T> input,
         Tensor<T> expected,

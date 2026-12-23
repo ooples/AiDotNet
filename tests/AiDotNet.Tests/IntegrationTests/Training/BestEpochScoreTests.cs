@@ -12,6 +12,10 @@ using AiDotNet.LossFunctions;
 using AiDotNet.Models;
 using AiDotNet.Models.Inputs;
 using AiDotNet.Models.Options;
+using AiDotNet.NER.Options;
+using AiDotNet.NER.SequenceLabeling;
+using AiDotNet.NER.SpanBased;
+using AiDotNet.NER.TransformerBased;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Tensors.LinearAlgebra;
@@ -199,6 +203,61 @@ public sealed class BestEpochScoreTests
             int highest = Enumerable.Range(0, Classes).OrderByDescending(c => scores[r, c]).First();
             Assert.Equal(r % Classes, highest);
         }
+    }
+
+    private static NeuralNetworkBase<double> Tagger(string name)
+    {
+        var architecture = new NeuralNetworkArchitecture<double>(
+            InputType.OneDimensional, NeuralNetworkTaskType.MultiClassClassification, inputSize: 8, outputSize: 4);
+        return name switch
+        {
+            "BiLSTMCRF" => new BiLSTMCRF<double>(architecture, new BiLSTMCRFOptions
+            {
+                EmbeddingDimension = 8, HiddenDimension = 8, NumLSTMLayers = 1, NumLabels = 4, MaxSequenceLength = 6,
+                LabelNames = new[] { "O", "B-PER", "I-PER", "B-LOC" }, DropoutRate = 0.0, UseCRF = true,
+            }),
+            "BERT" => new BERTNER<double>(architecture, new TransformerNEROptions
+            {
+                HiddenDimension = 8, NumAttentionHeads = 2, NumTransformerLayers = 1, IntermediateDimension = 16,
+                NumLabels = 4, MaxSequenceLength = 6, DropoutRate = 0.0,
+            }),
+            _ => new SpERTNER<double>(architecture, new SpanBasedNEROptions
+            {
+                HiddenDimension = 8, NumAttentionHeads = 2, NumTransformerLayers = 1, IntermediateDimension = 16, NumLabels = 4,
+                MaxSequenceLength = 6, MaxSpanLength = 3, SpanEmbeddingDimension = 8, DropoutRate = 0.0,
+            }),
+        };
+    }
+
+    /// <summary>
+    /// A tagger predicts label ids, on which its loss is not defined. Its score is the loss a training step reports for
+    /// the same weights, and scoring changes neither the mode nor the predictions.
+    /// </summary>
+    [Theory(Timeout = 120000)]
+    [InlineData("BiLSTMCRF")]
+    [InlineData("BERT")]
+    [InlineData("SpERT")]
+    public async Task ATagger_IsScoredByTheLossOfItsTrainingStep(string name)
+    {
+        await Task.Yield();
+        using var network = Tagger(name);
+        var x = new Tensor<double>(new[] { 6, 8 });
+        for (int i = 0; i < x.Length; i++) x.SetFlat(i, Math.Sin(i + 1));
+        var y = new Tensor<double>(new[] { 6 });
+        for (int i = 0; i < 6; i++) y[i] = i % 4;
+        var before = network.Predict(x).ToArray();
+        network.SetTrainingMode(true);
+
+        double heldOut = network.EvaluateHeldOutLoss(x, y, network.DefaultLossFunction);
+        double streamed = AiModelBuilder<double, Tensor<double>, Tensor<double>>.SampleLoss(network, network.DefaultLossFunction, x, y);
+
+        Assert.True(network.IsTrainingMode);
+        network.SetTrainingMode(false);
+        Assert.Equal(before, network.Predict(x).ToArray());
+        network.Train(x, y);
+        Assert.Equal(network.GetLastLoss(), heldOut, 6);
+        Assert.Equal(heldOut, streamed, 12);
+        Assert.NotEqual(0.0, heldOut);
     }
 
     private sealed class CountingCalculator()
