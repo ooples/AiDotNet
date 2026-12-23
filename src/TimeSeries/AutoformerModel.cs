@@ -100,7 +100,7 @@ public partial class AutoformerModel<T> : TimeSeriesModelBase<T>, ISupportsLossF
     private readonly List<LayerBase<T>> _layers = new();
     private readonly AutoformerNetwork<T> _network;
     private readonly Random _random;
-    [Buffer]
+    [AiDotNet.Attributes.FittedParameter(InputSized = true)]
     private Vector<T> _trainingSeries = Vector<T>.Empty();
 
     // The reference's StandardScaler, fitted on the training series (mean and population standard deviation).
@@ -127,7 +127,7 @@ public partial class AutoformerModel<T> : TimeSeriesModelBase<T>, ISupportsLossF
         if (o.Epochs <= 0 || o.BatchSize <= 0 || o.LearningRate <= 0)
             throw new ArgumentException("Epochs, BatchSize and LearningRate must be positive.", nameof(options));
 
-        int seed = o.Seed ?? 42;
+        int seed = RunSeed;
         _random = RandomHelper.CreateSeededRandom(seed + 1);
         // Univariate forecasting (the reference's features='S'): one input channel, one output.
         _network = new AutoformerNetwork<T>(Engine, _layers, new AutoformerConfiguration(

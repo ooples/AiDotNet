@@ -38,8 +38,8 @@ public class ClusterBasedSplitter<T> : DataSplitterBase<T>
     /// <param name="clusterLabels">Cluster assignment for each sample.</param>
     /// <param name="testSize">Proportion of clusters to assign to test. Default is 0.2 (20%).</param>
     /// <param name="shuffle">Whether to shuffle clusters before assignment. Default is true.</param>
-    /// <param name="randomSeed">Random seed for reproducibility. Default is 42.</param>
-    public ClusterBasedSplitter(int[] clusterLabels, double testSize = 0.2, bool shuffle = true, int randomSeed = 42)
+    /// <param name="randomSeed">Seed for repeatable splits, or null (the default) to draw a random one, which <see cref="DataSplitterBase{T}.UsedSeed"/> reports.</param>
+    public ClusterBasedSplitter(int[] clusterLabels, double testSize = 0.2, bool shuffle = true, int? randomSeed = null)
         : base(shuffle, randomSeed)
     {
         if (clusterLabels is null || clusterLabels.Length == 0)

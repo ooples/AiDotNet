@@ -1,4 +1,4 @@
-using AiDotNet.Enums;
+﻿using AiDotNet.Enums;
 using AiDotNet.Models.Options;
 
 namespace AiDotNet.ComputerVision.Segmentation.Foundation;
@@ -13,14 +13,14 @@ namespace AiDotNet.ComputerVision.Segmentation.Foundation;
 /// Options inherit from NeuralNetworkOptions.
 /// </para>
 /// </remarks>
-public class XDecoderOptions : PanopticSegmentationOptions
+public class XDecoderOptions : CustomBackboneSegmentationOptions
 {
     /// <summary>Initializes a new instance with default values.</summary>
     public XDecoderOptions()
     {
         NumClasses = 150;   // ADE20K
-        NumQueries = 100;
-        DropRate = 0.1;
+        NumQueries = 101;   // 100 object queries + the grounding/caption query
+        DropRate = 0.3;     // backbone drop-path rate of the official configs
         ModelSize = XDecoderModelSize.Tiny;
     }
 
@@ -38,9 +38,33 @@ public class XDecoderOptions : PanopticSegmentationOptions
         NumClasses = other.NumClasses;
         NumQueries = other.NumQueries;
         DropRate = other.DropRate;
+        CustomLayerRole = other.CustomLayerRole;
         IgnoreIndex = other.IgnoreIndex;
         ModelSize = other.ModelSize;
+        ArchitectureOverride = other.ArchitectureOverride;
+        ClassNames = other.ClassNames?.ToArray();
+        ArchitectureScale = other.ArchitectureScale;
     }
+
+    /// <summary>
+    /// Gets or sets the class names a supplied text encoder embeds (one per class, in class order), or null for
+    /// "class 0" to "class N-1". Unused without a text encoder.
+    /// </summary>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> X-Decoder recognizes classes by comparing each object with the text embedding of
+    /// its class name, so naming the classes ("person", "car", ...) is what makes the model open-vocabulary.</para>
+    /// </remarks>
+    public string[]? ClassNames { get; set; }
+
+    /// <summary>A network configuration that replaces the one <see cref="ModelSize"/> selects (reduced widths for tests).</summary>
+    internal XDecoderConfiguration? ArchitectureOverride { get; set; }
+
+    /// <summary>
+    /// A proportional reduction of the <see cref="ModelSize"/> configuration (tests): the selected size's paper
+    /// configuration is built narrower and shallower, so every size still builds a distinct network. Null builds the
+    /// paper size.
+    /// </summary>
+    internal AiDotNet.ComputerVision.Segmentation.Common.ArchitectureScale? ArchitectureScale { get; set; }
 
     /// <summary>
     /// Number of stuff (non-countable background) classes for panoptic segmentation.
@@ -73,11 +97,15 @@ public class XDecoderOptions : PanopticSegmentationOptions
     public void Validate()
     {
         ValidateCore();
+        ArchitectureScale?.Validate();
 
         if (NumStuffClasses is int stuff && (stuff <= 0 || stuff >= NumClasses))
         {
             throw new ArgumentOutOfRangeException(
                 nameof(NumStuffClasses), "NumStuffClasses must be between 1 and NumClasses-1.");
         }
+
+        if (ClassNames is not null && ClassNames.Length != NumClasses)
+            throw new ArgumentException($"ClassNames has {ClassNames.Length} names but NumClasses is {NumClasses}.", nameof(ClassNames));
     }
 }
