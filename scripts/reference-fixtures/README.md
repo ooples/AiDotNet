@@ -156,6 +156,7 @@ generated series and their components by statsmodels `seasonal_decompose` and `S
 ```
 
 `ssa.py` writes `ssa.json` beside it for `SSADecompositionTests`, with numpy 2.5.5 and pyts 0.14.2.
+`wavelets.py` writes `wavelets.json` for `WaveletDecompositionTests`, with numpy 2.5.5 and PyWavelets 1.10.0.
 
 ## Scalers saved by a published release
 

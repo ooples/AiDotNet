@@ -94,7 +94,7 @@ public class SSADecomposition<T> : TimeSeriesDecompositionBase<T>
     /// <inheritdoc/>
     protected override void Decompose()
     {
-        double[] series = CompleteSeries(1);
+        double[] series = CompleteSeries(0);
         int n = series.Length;
         if (n < 3)
         {

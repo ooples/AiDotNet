@@ -30496,3 +30496,20 @@ AiDotNet.Models.Options.SSADecompositionOptions<T>.TrendComponents.get -> int[]?
 AiDotNet.Models.Options.SSADecompositionOptions<T>.TrendComponents.set -> void
 AiDotNet.Models.Options.SSADecompositionOptions<T>.SeasonalComponents.get -> int[]?
 AiDotNet.Models.Options.SSADecompositionOptions<T>.SeasonalComponents.set -> void
+*REMOVED*AiDotNet.DecompositionMethods.TimeSeriesDecomposition.WaveletDecomposition<T>.WaveletDecomposition(AiDotNet.Tensors.LinearAlgebra.Vector<T>! timeSeries, AiDotNet.Interfaces.IWaveletFunction<T>? wavelet = null, int levels = 3, AiDotNet.Enums.AlgorithmTypes.WaveletAlgorithmType algorithm = AiDotNet.Enums.AlgorithmTypes.WaveletAlgorithmType.DWT, int minimumDecompositionLength = 2) -> void
+AiDotNet.DecompositionMethods.TimeSeriesDecomposition.WaveletDecomposition<T>.WaveletDecomposition(AiDotNet.Tensors.LinearAlgebra.Vector<T>! timeSeries, AiDotNet.Models.Options.WaveletDecompositionOptions<T>? options = null) -> void
+AiDotNet.DecompositionMethods.TimeSeriesDecomposition.WaveletDecomposition<T>.ApproximationCoefficients.get -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+AiDotNet.DecompositionMethods.TimeSeriesDecomposition.WaveletDecomposition<T>.DetailCoefficients.get -> System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Vector<T>!>!
+AiDotNet.DecompositionMethods.TimeSeriesDecomposition.WaveletDecomposition<T>.Reconstruct() -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+AiDotNet.Models.Options.WaveletDecompositionOptions<T>
+AiDotNet.Models.Options.WaveletDecompositionOptions<T>.WaveletDecompositionOptions() -> void
+AiDotNet.Models.Options.WaveletDecompositionOptions<T>.WaveletDecompositionOptions(AiDotNet.Models.Options.WaveletDecompositionOptions<T>! other) -> void
+virtual AiDotNet.Models.Options.WaveletDecompositionOptions<T>.Validate() -> void
+AiDotNet.Models.Options.WaveletDecompositionOptions<T>.Wavelet.get -> AiDotNet.Interfaces.IWaveletFunction<T>?
+AiDotNet.Models.Options.WaveletDecompositionOptions<T>.Wavelet.set -> void
+AiDotNet.Models.Options.WaveletDecompositionOptions<T>.Levels.get -> int
+AiDotNet.Models.Options.WaveletDecompositionOptions<T>.Levels.set -> void
+AiDotNet.Models.Options.WaveletDecompositionOptions<T>.Algorithm.get -> AiDotNet.Enums.AlgorithmTypes.WaveletAlgorithmType
+AiDotNet.Models.Options.WaveletDecompositionOptions<T>.Algorithm.set -> void
+AiDotNet.Models.Options.WaveletDecompositionOptions<T>.MinimumDecompositionLength.get -> int
+AiDotNet.Models.Options.WaveletDecompositionOptions<T>.MinimumDecompositionLength.set -> void

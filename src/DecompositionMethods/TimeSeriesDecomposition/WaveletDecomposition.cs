@@ -1,19 +1,23 @@
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
+using AiDotNet.TimeSeries;
 
 namespace AiDotNet.DecompositionMethods.TimeSeriesDecomposition;
 
 /// <summary>
-/// Implements wavelet-based decomposition methods for time series data.
+/// Splits a time series into parts of different time scales with a wavelet transform.
 /// </summary>
+/// <typeparam name="T">The numeric type used for calculations.</typeparam>
 /// <remarks>
 /// <para>
-/// <b>For Beginners:</b> Wavelet decomposition is like breaking down a complex signal (like music)
-/// into different frequency bands. Think of it as separating bass, mid-range, and treble in music.
-/// This helps identify patterns at different time scales - from long-term trends to short-term fluctuations.
+/// The trend is the approximation, turned back into a series. Of the details, the coarser half (rounded down) makes up the
+/// seasonal part and the finer ones the residual. The three parts always add up to the series.
+/// </para>
+/// <para>
+/// <b>For Beginners:</b> A wavelet transform looks at the series through glasses of different sharpness. What is still visible
+/// through the most blurred ones is the trend; what only the sharpest ones show is mostly noise.
 /// </para>
 /// </remarks>
-/// <typeparam name="T">The numeric type used for calculations (e.g., double, float).</typeparam>
 [ModelDomain(ModelDomain.MachineLearning)]
 [ModelDomain(ModelDomain.TimeSeries)]
 [ModelCategory(ModelCategory.TimeSeriesModel)]
@@ -24,397 +28,241 @@ namespace AiDotNet.DecompositionMethods.TimeSeriesDecomposition;
 [ResearchPaper("A Wavelet Tour of Signal Processing", "https://doi.org/10.1016/B978-0-12-374370-1.X0001-8")]
 public class WaveletDecomposition<T> : TimeSeriesDecompositionBase<T>
 {
-    /// <summary>
-    /// The number of decomposition levels to perform.
-    /// </summary>
-    private readonly int _levels;
+    private readonly WaveletDecompositionOptions<T> _options;
+    private readonly Filters _filters;
+    private Vector<T>[] _details = Array.Empty<Vector<T>>();
 
     /// <summary>
-    /// The wavelet function used for decomposition.
+    /// Decomposes a series.
     /// </summary>
-    private readonly IWaveletFunction<T> _wavelet;
-
-    /// <summary>
-    /// The type of wavelet algorithm to use.
-    /// </summary>
-    private readonly WaveletAlgorithmType _algorithm;
-
-    /// <summary>
-    /// The minimum length of data required to continue decomposition.
-    /// </summary>
-    private readonly int _minimumDecompositionLength;
-
-    /// <summary>
-    /// Initializes a new instance of the WaveletDecomposition class.
-    /// </summary>
+    /// <param name="timeSeries">The series, at least 2 observations without a missing value.</param>
+    /// <param name="options">The settings. Null uses the defaults.</param>
+    /// <exception cref="ArgumentException">A setting does not fit the series, a value is missing or infinite, or the wavelet has
+    /// no transform that can be inverted.</exception>
     /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> This constructor sets up the wavelet decomposition with your time series data.
-    /// Think of it as preparing your toolbox before analyzing the data. You can choose:
-    /// - How many levels to break down the data (like zooming in multiple times)
-    /// - Which wavelet function to use (different shapes for different analysis needs)
-    /// - Which algorithm to use (different methods with different strengths)
-    /// </para>
+    /// <para><b>For Beginners:</b> The decomposition is ready when the object is created. Read the parts with
+    /// <see cref="TimeSeriesDecompositionBase{T}.GetComponentAsVector"/>.</para>
     /// </remarks>
-    /// <param name="timeSeries">The time series data to decompose.</param>
-    /// <param name="wavelet">The wavelet function to use (defaults to Haar wavelet if not specified).</param>
-    /// <param name="levels">The number of decomposition levels (default is 3).</param>
-    /// <param name="algorithm">The wavelet algorithm type to use (default is DWT).</param>
-    /// <param name="minimumDecompositionLength">The minimum length required to continue decomposition (default is 2).</param>
-    public WaveletDecomposition(Vector<T> timeSeries, IWaveletFunction<T>? wavelet = null, int levels = 3,
-        WaveletAlgorithmType algorithm = WaveletAlgorithmType.DWT, int minimumDecompositionLength = 2)
+    public WaveletDecomposition(Vector<T> timeSeries, WaveletDecompositionOptions<T>? options = null)
         : base(timeSeries)
     {
-        _levels = levels;
-        _wavelet = wavelet ?? new HaarWavelet<T>();
-        _algorithm = algorithm;
-        _minimumDecompositionLength = minimumDecompositionLength;
+        _options = options is null ? new WaveletDecompositionOptions<T>() : new WaveletDecompositionOptions<T>(options);
+        _options.Validate();
+        _filters = Filters.Of(_options.Wavelet ?? new HaarWavelet<T>());
         Decompose();
     }
 
+    internal override ITimeSeriesDecomposition<T> OnSeries(Vector<T> series) => new WaveletDecomposition<T>(series, _options);
+
     /// <summary>
-    /// Performs the wavelet decomposition using the selected algorithm.
+    /// Gets the coefficients of the details, the finest level first.
     /// </summary>
+    /// <value>One vector for each level. With the DWT each is about half as long as the one before; with the other transforms all
+    /// are as long as the series.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> To remove noise, set small coefficients to zero and call <see cref="Reconstruct"/>.</para>
+    /// </remarks>
+    public IReadOnlyList<Vector<T>> DetailCoefficients => _details;
+
+    /// <summary>
+    /// Gets the coefficients of the approximation at the last level.
+    /// </summary>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> These numbers describe the trend.</para>
+    /// </remarks>
+    public Vector<T> ApproximationCoefficients { get; private set; } = Vector<T>.Empty();
+
+    /// <summary>
+    /// Turns the coefficients, with any change made to them, back into a series.
+    /// </summary>
+    /// <returns>A series as long as the original one, and equal to it if no coefficient was changed.</returns>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> This is how a series is cleaned: change <see cref="DetailCoefficients"/>, then call this.</para>
+    /// </remarks>
+    public Vector<T> Reconstruct()
+        => ArimaEstimation.ToVector<T>(Inverse(ArimaEstimation.ToDoubles(ApproximationCoefficients), _details.Select(ArimaEstimation.ToDoubles).ToArray()));
+
+    /// <inheritdoc/>
     protected override void Decompose()
     {
-        switch (_algorithm)
+        double[] series = CompleteSeries(0), approximation = series;
+        int n = series.Length;
+        CheckLevels(n);
+        var details = new List<double[]>();
+        for (int level = 1; level <= _options.Levels; level++)
         {
-            case WaveletAlgorithmType.DWT:
-                DecomposeDWT();
-                break;
-            case WaveletAlgorithmType.MODWT:
-                DecomposeMODWT();
-                break;
-            case WaveletAlgorithmType.SWT:
-                DecomposeSWT();
-                break;
-            default:
-                throw new ArgumentOutOfRangeException(nameof(_algorithm), _algorithm, "Unsupported wavelet decomposition algorithm.");
+            double[] detail;
+            (approximation, detail) = Forward(approximation, level);
+            details.Add(detail);
+            if (_options.Algorithm == WaveletAlgorithmType.DWT && approximation.Length <= _options.MinimumDecompositionLength) break;
+        }
+
+        // One part at a time through the inverse: the parts have the length of the series and add up to it.
+        double[][] zeros = details.Select(d => new double[d.Length]).ToArray();
+        double[] trend = Inverse(approximation, zeros);
+        int fine = details.Count - details.Count / 2;
+        double[] seasonal = Inverse(new double[approximation.Length], details.Select((d, i) => i < fine ? zeros[i] : d).ToArray());
+        AddComponents(trend, seasonal, series.Select((y, t) => y - trend[t] - seasonal[t]).ToArray());
+        ApproximationCoefficients = ArimaEstimation.ToVector<T>(approximation);
+        _details = details.Select(ArimaEstimation.ToVector<T>).ToArray();
+    }
+
+    private void CheckLevels(int n)
+    {
+        if (n < 2)
+        {
+            throw new ArgumentException($"A wavelet decomposition needs at least 2 observations, but the series has {n}.");
+        }
+
+        int levels = _options.Levels, most = 0;
+        while (n >> (most + 1) > 0) most++;
+        if (_options.Algorithm == WaveletAlgorithmType.MODWT && levels > most)
+        {
+            throw new ArgumentException($"A series of {n} observations allows at most {most} levels, not {levels}.");
+        }
+
+        if (_options.Algorithm == WaveletAlgorithmType.SWT && (levels > most || n % (1 << levels) != 0))
+        {
+            throw new ArgumentException(
+                $"The SWT with {levels} levels needs a series whose length is a multiple of 2^{levels}, not {n}. The MODWT takes any length.");
         }
     }
 
-    /// <summary>
-    /// Performs Discrete Wavelet Transform (DWT) decomposition.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> DWT is like repeatedly splitting your data into two parts:
-    /// - A smoothed version (approximation) that captures the overall shape
-    /// - The details that were removed during smoothing
-    /// 
-    /// This process is repeated on the smoothed version multiple times, creating a
-    /// multi-level breakdown of your data.
-    /// </para>
-    /// </remarks>
-    private void DecomposeDWT()
+    /// <summary>One level: the approximation and the detail.</summary>
+    private (double[] Approximation, double[] Detail) Forward(double[] x, int level)
     {
-        var approximation = new Vector<T>(TimeSeries);
-        var details = new List<Vector<T>>();
-
-        for (int level = 0; level < _levels; level++)
+        int taps = _filters.AnalysisLow.Length;
+        if (_options.Algorithm == WaveletAlgorithmType.DWT)
         {
-            var (newApproximation, detail) = _wavelet.Decompose(approximation);
-            details.Add(new Vector<T>(detail));
-            approximation = new Vector<T>(newApproximation);
+            return (Halve(x, _filters.AnalysisLow), Halve(x, _filters.AnalysisHigh));
+        }
 
-            if (approximation.Length <= _minimumDecompositionLength)
+        int step = 1 << (level - 1);
+        if (_options.Algorithm == WaveletAlgorithmType.SWT)
+        {
+            return (Circular(x, _filters.AnalysisLow, step, step * (taps / 2), 1.0), Circular(x, _filters.AnalysisHigh, step, step * (taps / 2), 1.0));
+        }
+
+        // Percival and Walden (2000): the time-reversed analysis filters, divided by the root of 2, over the past values.
+        double scale = Math.Sqrt(0.5);
+        return (Circular(x, Reversed(_filters.AnalysisLow), step, 0, scale), Circular(x, Reversed(_filters.AnalysisHigh), step, 0, scale));
+    }
+
+    private double[] Inverse(double[] approximation, double[][] details)
+    {
+        int taps = _filters.SynthesisLow.Length;
+        for (int level = details.Length; level >= 1; level--)
+        {
+            double[] detail = details[level - 1];
+            if (_options.Algorithm == WaveletAlgorithmType.DWT)
             {
-                break; // Stop if the signal becomes too short
+                // An odd length grows by one on the way back.
+                double[] low = Double(approximation, _filters.SynthesisLow, detail.Length), high = Double(detail, _filters.SynthesisHigh, detail.Length);
+                approximation = low.Zip(high, (a, d) => a + d).ToArray();
+                continue;
+            }
+
+            int step = 1 << (level - 1);
+            bool stationary = _options.Algorithm == WaveletAlgorithmType.SWT;
+            double[] Back(double[] x, double[] filter) => stationary
+                ? Circular(x, filter, step, step * (taps / 2 - 1), 0.5)
+                : Circular(x, Reversed(filter), step, step * (taps - 1), Math.Sqrt(0.5));
+            approximation = Back(approximation, _filters.SynthesisLow).Zip(Back(detail, _filters.SynthesisHigh), (a, d) => a + d).ToArray();
+        }
+
+        return approximation.Take(TimeSeries.Length).ToArray();
+    }
+
+    private static double[] Reversed(double[] filter)
+    {
+        var reversed = (double[])filter.Clone();
+        Array.Reverse(reversed);
+        return reversed;
+    }
+
+    /// <summary>Filters and keeps every second value, with the series mirrored at both ends (including the end values).</summary>
+    private static double[] Halve(double[] x, double[] filter)
+    {
+        int n = x.Length, period = 2 * n;
+        var result = new double[(n + filter.Length - 1) / 2];
+        for (int i = 0; i < result.Length; i++)
+        {
+            double sum = 0.0;
+            for (int k = 0; k < filter.Length; k++)
+            {
+                int at = ((2 * i + 1 - k) % period + period) % period;
+                sum += filter[k] * x[at < n ? at : period - 1 - at];
+            }
+
+            result[i] = sum;
+        }
+
+        return result;
+    }
+
+    /// <summary>The inverse of <see cref="Halve"/> for one of the two filters.</summary>
+    private static double[] Double(double[] x, double[] filter, int count)
+    {
+        int taps = filter.Length;
+        var result = new double[2 * count - taps + 2];
+        for (int t = 0; t < result.Length; t++)
+        {
+            int position = t + taps - 2;
+            double sum = 0.0;
+            for (int i = Math.Max(0, (position - taps + 2) / 2); i < count && 2 * i <= position; i++) sum += filter[position - 2 * i] * x[i];
+            result[t] = sum;
+        }
+
+        return result;
+    }
+
+    /// <summary>scale * sum over k of filter[k] * x[t + shift - step * k], with x repeated in a circle.</summary>
+    private static double[] Circular(double[] x, double[] filter, int step, int shift, double scale)
+    {
+        int n = x.Length;
+        var result = new double[n];
+        for (int k = 0; k < filter.Length; k++)
+        {
+            double weight = scale * filter[k];
+            int at = (int)((((long)shift - (long)step * k) % n + n) % n);
+            for (int t = 0; t < n; t++)
+            {
+                result[t] += weight * x[at];
+                if (++at == n) at = 0;
             }
         }
 
-        details.Reverse(); // Reverse to have details from coarse to fine
+        return result;
+    }
 
-        Vector<T> trend = new Vector<T>(approximation);
-        Vector<T> seasonal = new Vector<T>(TimeSeries.Length);
-        Vector<T> residual = new Vector<T>(TimeSeries.Length);
-
-        for (int i = 0; i < details.Count; i++)
+    /// <summary>The two filters that split a series and the two that put it together again.</summary>
+    private sealed record Filters(double[] AnalysisLow, double[] AnalysisHigh, double[] SynthesisLow, double[] SynthesisHigh)
+    {
+        public static Filters Of(IWaveletFunction<T> wavelet)
         {
-            var paddedDetail = PadToLength(details[i], TimeSeries.Length);
-            if (i < details.Count / 2)
+            double[] low = ArimaEstimation.ToDoubles(wavelet.GetScalingCoefficients());
+            double[] high = ArimaEstimation.ToDoubles(wavelet.GetWaveletCoefficients());
+            int taps = low.Length;
+            bool usable = taps >= 2 && taps % 2 == 0 && high.Length == taps;
+            if (usable)
             {
-                seasonal = seasonal.Add(paddedDetail);
+                // Each analysis filter is the other synthesis filter with every second sign changed. The two low-pass filters
+                // together must leave a single value at the odd distances; only then does the transform have an inverse.
+                double[] analysisLow = high.Select((v, k) => k % 2 == 0 ? v : -v).ToArray();
+                double[] analysisHigh = low.Select((v, k) => k % 2 == 0 ? -v : v).ToArray();
+                for (int m = 1; m < 2 * taps - 1 && usable; m += 2)
+                {
+                    double sum = 0.0;
+                    for (int k = Math.Max(0, m - taps + 1); k <= Math.Min(m, taps - 1); k++) sum += low[k] * analysisLow[m - k];
+                    usable = Math.Abs(sum - (m == taps - 1 ? 1.0 : 0.0)) < 1e-6;
+                }
+
+                if (usable) return new Filters(analysisLow, analysisHigh, low, high);
             }
-            else
-            {
-                residual = residual.Add(paddedDetail);
-            }
+
+            throw new ArgumentException(
+                $"{wavelet.GetType().Name.Split('`')[0]} has no discrete transform that can be inverted. Use for example a Haar, Daubechies, "
+                + "Symlet, Coiflet, Fejer-Korovkin or biorthogonal wavelet.");
         }
-
-        AddComponent(DecompositionComponentType.Trend, trend);
-        AddComponent(DecompositionComponentType.Seasonal, seasonal);
-        AddComponent(DecompositionComponentType.Residual, residual);
-    }
-
-    /// <summary>
-    /// Extends a vector to the specified length by padding with zeros.
-    /// </summary>
-    /// <param name="vector">The vector to pad.</param>
-    /// <param name="length">The desired length.</param>
-    /// <returns>A new vector of the specified length.</returns>
-    private Vector<T> PadToLength(Vector<T> vector, int length)
-    {
-        if (vector.Length == length)
-        {
-            return vector;
-        }
-
-        int kept = Math.Min(vector.Length, length);
-        var prefix = kept > 0
-            ? Engine.TensorSlice(Tensor<T>.FromVector(vector), new[] { 0 }, new[] { kept })
-            : new Tensor<T>(new[] { 0 });
-        if (kept == length)
-        {
-            return prefix.ToVector();
-        }
-
-        return Engine.TensorConstantPad(prefix, new[] { 0, length - kept }, NumOps.Zero).ToVector();
-    }
-
-    /// <summary>
-    /// Performs Maximal Overlap Discrete Wavelet Transform (MODWT) decomposition.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> MODWT is an enhanced version of the basic wavelet transform.
-    /// Unlike the standard DWT, it:
-    /// - Preserves the original data length at each level
-    /// - Handles any data length (not just powers of 2)
-    /// - Is less sensitive to the starting point of your data
-    /// 
-    /// This makes it more suitable for many time series analysis tasks.
-    /// </para>
-    /// </remarks>
-    private void DecomposeMODWT()
-    {
-        var N = TimeSeries.Length;
-        var J = Math.Min(_levels, (int)MathHelper.Log2(N));
-        var W = new List<Vector<T>>();
-        var V = new List<Vector<T>>();
-
-        var w = new Vector<T>(TimeSeries);
-
-        for (int j = 1; j <= J; j++)
-        {
-            var (wj, vj) = MODWTStep(w, j);
-            W.Add(wj);
-            V.Add(vj);
-            w = vj;
-        }
-
-        // Combine components
-        var trend = V[J - 1];
-        var seasonal = new Vector<T>(N);
-        var residual = new Vector<T>(N);
-
-        for (int j = 0; j < J; j++)
-        {
-            if (j < J / 2)
-            {
-                seasonal = seasonal.Add(W[j]);
-            }
-            else
-            {
-                residual = residual.Add(W[j]);
-            }
-        }
-
-        AddComponent(DecompositionComponentType.Trend, trend);
-        AddComponent(DecompositionComponentType.Seasonal, seasonal);
-        AddComponent(DecompositionComponentType.Residual, residual);
-    }
-
-    /// <summary>
-    /// Performs a single step of the MODWT decomposition.
-    /// </summary>
-    /// <param name="v">The input vector to decompose.</param>
-    /// <param name="j">The current decomposition level.</param>
-    /// <returns>A tuple containing the detail coefficients and approximation coefficients.</returns>
-    private (Vector<T>, Vector<T>) MODWTStep(Vector<T> v, int j)
-    {
-        var h = _wavelet.GetScalingCoefficients();
-        var g = PadToLength(_wavelet.GetWaveletCoefficients(), h.Length);
-
-        return CircularFilterPair(v, g, h, (int)Math.Pow(2, j - 1));
-    }
-
-    /// <summary>
-    /// Circular filtering of <paramref name="v"/> by two filters at once:
-    /// first[t] = sum_l a[l] v[(t - l * dilation) mod N] and second[t] likewise with b.
-    /// </summary>
-    /// <remarks>
-    /// Indices are taken mod N, so the dilation is reduced mod N first. The taps are then processed
-    /// in groups whose span (groupTaps - 1) * step is at most N: each group filters the signal
-    /// rotated by its first tap's shift, so the periodic extension never exceeds 2N samples however
-    /// large the dilation is at the deepest levels. Total work stays O(N * taps).
-    /// </remarks>
-    private (Vector<T>, Vector<T>) CircularFilterPair(Vector<T> v, Vector<T> a, Vector<T> b, int dilation)
-    {
-        int n = v.Length;
-        int taps = a.Length;
-        if (n == 0 || taps == 0)
-        {
-            return (new Vector<T>(n), new Vector<T>(n));
-        }
-
-        var signal = Tensor<T>.FromVector(v);
-        var filters = Engine.TensorStack(new[] { Tensor<T>.FromVector(a), Tensor<T>.FromVector(b) }, 0);
-        int step = dilation % n;
-        if (step == 0)
-        {
-            // Every tap reads v[t]: the filters reduce to their coefficient sums.
-            var sums = Engine.ReduceSum(filters, new[] { 1 }, false);
-            var scaled = Engine.TensorMultiply(
-                Engine.TensorBroadcastTo(sums.Reshape(new[] { 2, 1 }), new[] { 2, n }),
-                Engine.TensorBroadcastTo(signal.Reshape(new[] { 1, n }), new[] { 2, n }));
-            return SplitFilterPair(scaled, n);
-        }
-
-        int groupTaps = Math.Max(1, Math.Min(taps, n / step + 1));
-        Tensor<T>? total = null;
-        for (int start = 0; start < taps; start += groupTaps)
-        {
-            int count = Math.Min(groupTaps, taps - start);
-            int offset = (int)((long)start * step % n);
-
-            // Periodic extension on the left by (count - 1) * step samples of the signal rotated by
-            // offset: extended[s] = v[(s - pad - offset) mod N]. The source indices are shifted by a
-            // multiple of N so they are non-negative before the remainder.
-            int pad = (count - 1) * step;
-            int baseIndex = (pad + offset + n - 1) / n * n;
-            var source = Engine.TensorArange<int>(baseIndex - pad - offset, baseIndex + n - offset, 1);
-            var wrapped = Engine.TensorRemainder(source, Engine.TensorFullLike(source, n));
-            var extended = Engine.TensorIndexSelect(signal, wrapped, 0).Reshape(new[] { 1, 1, n + pad });
-
-            // Conv1D cross-correlates, so the reversed filters give sum_k f[start + k] v[t - offset - k * step].
-            var kernel = Engine.TensorFlip(
-                Engine.TensorSlice(filters, new[] { 0, start }, new[] { 2, count }), new[] { 1 })
-                .Reshape(new[] { 2, 1, count });
-            var filtered = Engine.Conv1D(extended, kernel, 1, 0, step).Reshape(new[] { 2, n });
-            total = total is null ? filtered : Engine.TensorAdd(total, filtered);
-        }
-
-        return SplitFilterPair(total ?? new Tensor<T>(new[] { 2, n }), n);
-    }
-
-    /// <summary>Splits a [2, N] result into its two rows.</summary>
-    private (Vector<T>, Vector<T>) SplitFilterPair(Tensor<T> pair, int n)
-    {
-        var first = Engine.TensorSlice(pair, new[] { 0, 0 }, new[] { 1, n }).Reshape(new[] { n }).ToVector();
-        var second = Engine.TensorSlice(pair, new[] { 1, 0 }, new[] { 1, n }).Reshape(new[] { n }).ToVector();
-        return (first, second);
-    }
-
-    /// <summary>
-    /// Performs Stationary Wavelet Transform (SWT) decomposition.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> SWT is a variation of wavelet transform that's particularly useful
-    /// for pattern recognition and noise reduction. Unlike standard DWT:
-    /// - It keeps the same data length at each level
-    /// - It's shift-invariant (the results don't change if you shift your data)
-    /// - It achieves this by modifying the wavelet filters at each level instead of downsampling the data
-    /// 
-    /// This makes it better for detecting patterns regardless of where they appear in your data.
-    /// </para>
-    /// </remarks>
-    private void DecomposeSWT()
-    {
-        var N = TimeSeries.Length;
-        var J = Math.Min(_levels, (int)MathHelper.Log2(N));
-        var W = new List<Vector<T>>();
-        var V = new List<Vector<T>>();
-
-        var v = new Vector<T>(TimeSeries);
-
-        for (int j = 1; j <= J; j++)
-        {
-            var (wj, vj) = SWTStep(v, j);
-            W.Add(wj);
-            V.Add(vj);
-            v = vj;
-        }
-
-        // Combine components
-        var trend = V[J - 1];
-        var seasonal = new Vector<T>(N);
-        var residual = new Vector<T>(N);
-
-        for (int j = 0; j < J; j++)
-        {
-            if (j < J / 2)
-            {
-                seasonal = seasonal.Add(W[j]);
-            }
-            else
-            {
-                residual = residual.Add(W[j]);
-            }
-        }
-
-        AddComponent(DecompositionComponentType.Trend, trend);
-        AddComponent(DecompositionComponentType.Seasonal, seasonal);
-        AddComponent(DecompositionComponentType.Residual, residual);
-    }
-
-    /// <summary>
-    /// Performs a single step of the Stationary Wavelet Transform (SWT) decomposition.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> This method performs one level of the SWT decomposition. It takes your data
-    /// and creates two new sets of values:
-    /// - Detail coefficients (wj): These capture the high-frequency changes or "details" in your data
-    /// - Approximation coefficients (vj): These capture the low-frequency components or overall "shape"
-    /// 
-    /// The method uses special filter coefficients (h and g) that are like mathematical patterns
-    /// to extract different features from your data.
-    /// </para>
-    /// </remarks>
-    /// <param name="v">The input vector to decompose (your time series data).</param>
-    /// <param name="j">The current decomposition level (determines how "zoomed out" the analysis is).</param>
-    /// <returns>A tuple containing the detail coefficients and approximation coefficients.</returns>
-    private (Vector<T>, Vector<T>) SWTStep(Vector<T> v, int j)
-    {
-        var h = _wavelet.GetScalingCoefficients();
-        var g = _wavelet.GetWaveletCoefficients();
-
-        var h_upsampled = UpsampleFilter(h, j);
-        var g_upsampled = PadToLength(UpsampleFilter(g, j), h_upsampled.Length);
-
-        return CircularFilterPair(v, g_upsampled, h_upsampled, 1);
-    }
-
-    /// <summary>
-    /// Expands a filter by inserting zeros between its elements.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> This method "stretches" a filter by inserting zeros between its values.
-    /// For example, if your filter is [1, 2, 3] and j=2, the result would be [1, 0, 2, 0, 3].
-    /// 
-    /// This is a key part of the SWT algorithm that allows it to analyze data at different scales
-    /// without changing the data length. Think of it like zooming in on a map - you see more detail
-    /// but the map itself doesn't change size.
-    /// </para>
-    /// </remarks>
-    /// <param name="filter">The original filter coefficients.</param>
-    /// <param name="j">The decomposition level that determines how many zeros to insert.</param>
-    /// <returns>A new vector containing the upsampled filter.</returns>
-    private Vector<T> UpsampleFilter(Vector<T> filter, int j)
-    {
-        int factor = (int)Math.Pow(2, j - 1);
-        if (factor == 1 || filter.Length == 0)
-        {
-            return new Vector<T>(filter);
-        }
-
-        // upsampled[i * factor] = filter[i]: the filter as the first column of a [length, factor]
-        // block of zeros, read row-major.
-        var column = Tensor<T>.FromVector(filter, new[] { filter.Length, 1 });
-        var block = Engine.TensorConcatenate(new[] { column, new Tensor<T>(new[] { filter.Length, factor - 1 }) }, 1);
-        return block.Reshape(new[] { filter.Length * factor }).ToVector();
     }
 }

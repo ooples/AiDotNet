@@ -198,7 +198,7 @@ public class TimeSeriesDecompositionIntegrationTests
     public async Task Wavelet_Construction_DoesNotThrow()
     {
         var ts = CreateSeasonalTimeSeries();
-        var decomp = new WaveletDecomposition<double>(ts, levels: 3);
+        var decomp = new WaveletDecomposition<double>(ts, new WaveletDecompositionOptions<double> { Levels = 3 });
         Assert.NotNull(decomp);
     }
 
@@ -206,56 +206,13 @@ public class TimeSeriesDecompositionIntegrationTests
     public async Task Wavelet_GetComponents_ReturnsComponents()
     {
         var ts = CreateSeasonalTimeSeries();
-        var decomp = new WaveletDecomposition<double>(ts, levels: 3);
+        var decomp = new WaveletDecomposition<double>(ts, new WaveletDecompositionOptions<double> { Levels = 3 });
         var components = decomp.GetComponents();
         Assert.NotNull(components);
         Assert.True(components.Count > 0, "Wavelet should produce components");
     }
 
     #endregion
-
-    [Theory]
-    [InlineData(1)]
-    [InlineData(3)]
-    [InlineData(5)]
-    [InlineData(7)]
-    [InlineData(9)]
-    [InlineData(20)]
-    public void Wavelet_CircularFilterPair_MatchesDefinitionForAnyDilation(int dilation)
-    {
-        // first[t] = sum_l a[l] v[(t - l * dilation) mod N]; large dilations (span beyond N, or a
-        // multiple of N) are filtered in bounded tap groups and must still match the definition.
-        var decomp = new WaveletDecomposition<double>(CreateSeasonalTimeSeries(), levels: 3);
-        var method = typeof(WaveletDecomposition<double>).GetMethod(
-            "CircularFilterPair", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
-        Assert.NotNull(method);
-
-        var v = new[] { 1.0, -2.0, 3.5, 0.25, 4.0, -1.5, 2.0 };
-        var a = new[] { 1.0, 2.0, 3.0, 4.0 };
-        var b = new[] { 0.5, -1.0, 2.0, 0.25 };
-        int n = v.Length;
-
-        var result = method.Invoke(decomp, new object[]
-        {
-            new Vector<double>(v), new Vector<double>(a), new Vector<double>(b), dilation
-        });
-        var (first, second) = Assert.IsType<(Vector<double>, Vector<double>)>(result);
-
-        for (int t = 0; t < n; t++)
-        {
-            double expectedFirst = 0;
-            double expectedSecond = 0;
-            for (int l = 0; l < a.Length; l++)
-            {
-                int index = (int)(((t - (long)l * dilation) % n + n) % n);
-                expectedFirst += a[l] * v[index];
-                expectedSecond += b[l] * v[index];
-            }
-
-            Assert.Equal(expectedFirst, first[t], 1e-10);
-            Assert.Equal(expectedSecond, second[t], 1e-10);
-        }
-    }
 
     #region HodrickPrescottDecomposition Tests
 
@@ -460,7 +417,7 @@ public class TimeSeriesDecompositionIntegrationTests
             new AdditiveDecomposition<double>(ts),
             new MultiplicativeDecomposition<double>(posTs),
             new HodrickPrescottDecomposition<double>(ts),
-            new WaveletDecomposition<double>(ts, levels: 2),
+            new WaveletDecomposition<double>(ts, new WaveletDecompositionOptions<double> { Levels = 2 }),
             new EMDDecomposition<double>(ts, maxImf: 3),
             new X11Decomposition<double>(ts, seasonalPeriod: 12),
         };
