@@ -46,9 +46,17 @@ namespace AiDotNet.TimeSeries;
 /// - Website traffic prediction
 /// </para>
 /// </remarks>
-public abstract partial class TimeSeriesModelBase<T> : ITimeSeriesModel<T>, IConfigurableModel<T>, IModelShape,
+public abstract partial class TimeSeriesModelBase<T> : IRecordsUsedSeed, ITimeSeriesModel<T>, IConfigurableModel<T>, IModelShape,
     ITrainingEpochReporter<T>, AiDotNet.Models.Parameters.IParameterManifestProvider, AiDotNet.Models.Parameters.IParameterChunkSource<T>
 {
+    /// <summary>
+    /// Gets the seed the last random draws came from, or null when nothing was drawn or no seed was recorded.
+    /// </summary>
+    /// <remarks>
+    /// With no seed set, a random one is drawn and kept here. Setting the seed to this value repeats the run. It is saved and loaded with the rest of the state.
+    /// </remarks>
+    public int? UsedSeed { get; private protected set; }
+
     /// <summary>Exposes canonical registered state for device-side checkpoints.</summary>
     public virtual IEnumerable<AiDotNet.Models.Parameters.ParameterChunk<T>> GetParameterStateChunks()
     {
@@ -91,6 +99,7 @@ public abstract partial class TimeSeriesModelBase<T> : ITimeSeriesModel<T>, ICon
     /// <param name="state">The registry to declare into.</param>
     protected virtual void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
     {
+        AiDotNet.Helpers.FitSeed.Declare(state, nameof(UsedSeed), () => UsedSeed, seed => UsedSeed = seed);
     }
     /// <summary>Generated state declarations for fields declared across this model's hierarchy.</summary>
     /// <param name="state">The registry to declare into.</param>
@@ -229,8 +238,7 @@ public abstract partial class TimeSeriesModelBase<T> : ITimeSeriesModel<T>, ICon
     /// The seed for one of this model's random streams.
     /// </summary>
     /// <param name="fallback">The fixed seed the stream has always used.</param>
-    /// <returns><paramref name="fallback"/> when <see cref="ModelOptions.Seed"/> is unset, so results without a seed
-    /// reproduce exactly as before; otherwise a seed derived from <see cref="ModelOptions.Seed"/> and the stream.</returns>
+    /// <returns>A seed derived from the recorded root and this stream's identifier.</returns>
     /// <remarks>
     /// <para>Every deep time-series model used a hard-coded seed (42, 12345) and ignored <c>Options.Seed</c>, so two
     /// runs with different seeds were the same run. Seed-to-seed variance could not be measured, and an ensemble over
@@ -238,7 +246,12 @@ public abstract partial class TimeSeriesModelBase<T> : ITimeSeriesModel<T>, ICon
     /// <para>The derivation is a SplitMix64 finalizer over (seed, stream), so streams stay distinct from each other and
     /// from neighbouring seeds. It is deterministic across processes, unlike <see cref="HashCode"/>.</para>
     /// </remarks>
-    protected int SeedOr(int fallback) => Options?.Seed is int seed ? DeriveSeed(seed, fallback) : fallback;
+    protected int SeedOr(int fallback) => DeriveSeed(RunSeed, fallback);
+
+    // Every stochastic component shares the root, including models that use a reference's seed directly.
+    private protected int RunSeed => UsedSeed ??= _constructionSeed;
+
+    private readonly int _constructionSeed;
 
     /// <summary>A reproducible seed for stream <paramref name="stream"/> of a run seeded with <paramref name="seed"/>.</summary>
     internal static int DeriveSeed(int seed, int stream)
@@ -500,9 +513,10 @@ public abstract partial class TimeSeriesModelBase<T> : ITimeSeriesModel<T>, ICon
 
         // Arm the per-layer initialization seed scope before any layer is built: this model is not a NeuralNetworkBase,
         // so its layers otherwise drew their seeds from whatever sequence the last model constructed on this thread left
-        // armed, and equal seeds gave run-order-dependent weights. A null seed falls back to the ambient seed, else leaves
-        // initialization unseeded.
-        AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.ResetForModelConstruction(options.Seed);
+        // armed, and equal seeds gave run-order-dependent weights. Report the root only when a stream is used.
+        _constructionSeed = AiDotNet.Helpers.FitSeed.Choose(options.Seed
+            ?? AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.AmbientFallbackSeed);
+        AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.ResetForModelConstruction(_constructionSeed);
         Options = options;
         NumOps = MathHelper.GetNumericOperations<T>();
         ModelParameters = new Vector<T>(0); // Initialize with empty vector
@@ -2152,9 +2166,25 @@ public abstract partial class TimeSeriesModelBase<T> : ITimeSeriesModel<T>, ICon
             if (restoreParametersAfterCore && parameterSnapshot is not null)
             {
                 if (checkpointLayout is null)
+                {
+                    // The fitted state is restored by now, so the parameter count is the model's own. Without names, a
+                    // vector that also held the fitted statistics cannot be told apart, and an empty coefficient field
+                    // would take them in.
+                    long? expected = _parameterRegistry.ParameterLayout.ParameterCount;
+                    if (expected != parameterSnapshot.Length && KeepsFittedStateOutsideParameters())
+                    {
+                        throw new InvalidDataException(
+                            $"it holds {parameterSnapshot.Length} unnamed parameter values where this version expects " +
+                            $"{expected?.ToString() ?? "a different number"}. It was saved by an earlier version that kept fitted " +
+                            "statistics among the parameters. Retrain the model and save it again.");
+                    }
+
                     _parameterRegistry.SetParameters(parameterSnapshot);
+                }
                 else
+                {
                     _parameterRegistry.SetMatchingParameters(parameterSnapshot, checkpointLayout, RequiresEveryParameterSlotOnRestore);
+                }
             }
 
             // The generator marks only trainable CLR storage whose precision can exceed T for this
@@ -2166,7 +2196,9 @@ public abstract partial class TimeSeriesModelBase<T> : ITimeSeriesModel<T>, ICon
         }
         catch (Exception ex)
         {
-            throw new InvalidOperationException("Failed to deserialize model data. The data may be corrupted or incompatible with this model version.", ex);
+            // The restore stopped part-way, so whatever this instance now holds is not a fitted model.
+            IsTrained = false;
+            throw new InvalidOperationException($"This {GetType().Name} checkpoint cannot be loaded: {ex.Message}", ex);
         }
 
         // The stable-ID restore loads every slot the checkpoint names and leaves the rest at their construction
@@ -2179,6 +2211,23 @@ public abstract partial class TimeSeriesModelBase<T> : ITimeSeriesModel<T>, ICon
                 $"This {GetType().Name} checkpoint is marked trained but lacks {missing}, which the model needs to " +
                 "predict; it was probably saved by an earlier version. Retrain the model and save it again.");
         }
+    }
+
+    /// <summary>Whether this model saves fitted statistics by name only, outside its parameter vector.</summary>
+    private bool KeepsFittedStateOutsideParameters()
+    {
+        const System.Reflection.BindingFlags Declared = System.Reflection.BindingFlags.Instance
+            | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.DeclaredOnly;
+        for (Type? type = GetType(); type is not null; type = type.BaseType)
+        {
+            if (type.GetFields(Declared).Any(field => Attribute.GetCustomAttribute(
+                    field, typeof(AiDotNet.Attributes.FittedParameterAttribute)) is AiDotNet.Attributes.FittedParameterAttribute { InputSized: true }))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /// <summary>

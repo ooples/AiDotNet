@@ -188,7 +188,7 @@ public partial class GARCHModel<T> : TimeSeriesModelBase<T>
     /// but the actual price was $103, the residual would be $3.
     /// </para>
     /// </remarks>
-    [Buffer]
+    [AiDotNet.Attributes.FittedParameter(InputSized = true)]
     private Vector<T> _residuals;
 
     /// <summary>
@@ -210,11 +210,11 @@ public partial class GARCHModel<T> : TimeSeriesModelBase<T>
     /// differ from our prediction?" at each point in time.
     /// </para>
     /// </remarks>
-    [Buffer]
+    [AiDotNet.Attributes.FittedParameter(InputSized = true)]
     private Vector<T> _conditionalVariances;
 
     // The training series and the times its rows were labelled with, which the uncertainty of a forecast continues from.
-    [Buffer]
+    [AiDotNet.Attributes.FittedParameter(InputSized = true)]
     private Vector<T> _trainingSeries = new Vector<T>(0);
 
     private bool _timeIndexKnown;

@@ -61,29 +61,33 @@ public partial class TBATSModel<T> : TimeSeriesModelBase<T>
     /// <summary>
     /// The level component of the time series, representing the current base value.
     /// </summary>
-    [Buffer]
+    [AiDotNet.Attributes.FittedParameter(InputSized = true)]
     private Vector<T> _level;
 
     /// <summary>Stored training series for in-sample predictions.</summary>
-    [Buffer]
+    [AiDotNet.Attributes.FittedParameter(InputSized = true)]
     private Vector<T> _trainingSeries = Vector<T>.Empty();
 
     /// <summary>
     /// The trend component of the time series, representing the rate of change.
     /// </summary>
-    [Buffer]
+    [AiDotNet.Attributes.FittedParameter(InputSized = true)]
     private Vector<T> _trend;
+
+    // The share of a one-step error that corrects each component: [alpha, beta, then gamma1 and gamma2 per period].
+    [AiDotNet.Attributes.FittedParameter]
+    private Vector<T> _smoothingWeights = Vector<T>.Empty();
 
     /// <summary>
     /// The autoregressive (AR) coefficients for the ARMA error model.
     /// </summary>
-    [AiDotNet.Attributes.Buffer]
+    [AiDotNet.Attributes.FittedParameter]
     private Vector<T> _arCoefficients;
 
     /// <summary>
     /// The moving average (MA) coefficients for the ARMA error model.
     /// </summary>
-    [AiDotNet.Attributes.Buffer]
+    [AiDotNet.Attributes.FittedParameter]
     private Vector<T> _maCoefficients;
 
     /// <summary>
@@ -161,7 +165,7 @@ public partial class TBATSModel<T> : TimeSeriesModelBase<T>
         var state = (double[])_seedState.Clone();
         var fitted = new double[n];
         var errors = new double[n];
-        Filter(series, new Rotation(_activePeriods, _harmonics), Damping, _smoothing, state, fitted, errors);
+        Filter(series, new Rotation(_activePeriods, _harmonics), Damping, ArimaEstimation.ToDoubles(_smoothingWeights), state, fitted, errors);
         int beyond = Math.Max(positions.Max() - n + 1, 0);
         double[] ahead = beyond > 0 ? Ahead(state, errors, ArimaEstimation.EnsureHorizon(beyond)) : Array.Empty<double>();
         double[] correction = ExpectedErrors(errors, 0);
@@ -203,7 +207,7 @@ public partial class TBATSModel<T> : TimeSeriesModelBase<T>
         double[] series = Transformed(ArimaEstimation.ToDoubles(history));
         var state = (double[])_seedState.Clone();
         var errors = new double[series.Length];
-        Filter(series, new Rotation(_activePeriods, _harmonics), Damping, _smoothing, state, null, errors);
+        Filter(series, new Rotation(_activePeriods, _harmonics), Damping, ArimaEstimation.ToDoubles(_smoothingWeights), state, null, errors);
         double[] forecast = Ahead(state, errors, horizon);
         double lambda = Lambda;
         for (int h = 0; h < horizon; h++) forecast[h] = InverseBoxCox(forecast[h], lambda);
@@ -212,13 +216,10 @@ public partial class TBATSModel<T> : TimeSeriesModelBase<T>
 
     // ----- The fitted model -----
     // The seasonal periods the fit uses (those the training series completes twice), the harmonics each one
-    // has, the smoothing weights [alpha, beta, then gamma1 and gamma2 per period], and the state
-    // [level, trend, then s and s* per harmonic of each period] before the first training observation.
+    // has, and the state [level, trend, then s and s* per harmonic of each period] before the first training observation.
     private double[] _activePeriods = Array.Empty<double>();
     private int[] _harmonics = Array.Empty<int>();
-    private double[] _smoothing = Array.Empty<double>();
     private double[] _seedState = Array.Empty<double>();
-
 
     private double Lambda => _tbatsOptions.BoxCoxLambda;
 
@@ -597,10 +598,11 @@ public partial class TBATSModel<T> : TimeSeriesModelBase<T>
         var rotation = new Rotation(_activePeriods, _harmonics);
         var forecast = new double[steps];
         double phi = Damping;
+        double[] smoothing = ArimaEstimation.ToDoubles(_smoothingWeights);
         for (int h = 0; h < steps; h++)
         {
             forecast[h] = Observe(working, phi) + expected[h];
-            Advance(working, rotation, phi, _smoothing, expected[h]);
+            Advance(working, rotation, phi, smoothing, expected[h]);
         }
 
         return forecast;
@@ -713,7 +715,7 @@ public partial class TBATSModel<T> : TimeSeriesModelBase<T>
         _trainingSeries = Vector<T>.Empty();
         _activePeriods = Array.Empty<double>();
         _harmonics = Array.Empty<int>();
-        _smoothing = Array.Empty<double>();
+        _smoothingWeights = Vector<T>.Empty();
         _seedState = Array.Empty<double>();
         _level = new Vector<T>(1);
         _trend = new Vector<T>(1);
@@ -895,18 +897,18 @@ public partial class TBATSModel<T> : TimeSeriesModelBase<T>
             }
         }
 
-        _smoothing = HoltWintersEstimation.MinimizeFromStarts(
+        double[] smoothing = HoltWintersEstimation.MinimizeFromStarts(
             OneStepError, starts, steps, Math.Max(1, _tbatsOptions.MaxIterations), Math.Max(_tbatsOptions.Tolerance, 0.0));
 
         var errors = new double[n];
-        Filter(series, rotation, phi, _smoothing, (double[])seed.Clone(), null, errors);
+        Filter(series, rotation, phi, smoothing, (double[])seed.Clone(), null, errors);
 
         // What the state recursion leaves is described by an ARMA model of the configured order. Without one the paper's two
         // steps choose it (De Livera, Hyndman and Snyder 2011, "Selecting the ARMA orders p and q for the models"): a search on
         // the errors of the model fitted without ARMA errors, and the model fitted with the orders it finds is kept only if its
         // AIC is lower.
         double[] none = Array.Empty<double>();
-        var fitted = FitTogether(series, rotation, phi, steps, new[] { _smoothing, starts[0] }, none, none, _seedState);
+        var fitted = FitTogether(series, rotation, phi, steps, new[] { smoothing, starts[0] }, none, none, _seedState);
         if (_tbatsOptions.ARMAOrder != 0)
         {
             bool choose = _tbatsOptions.ARMAOrder < 0;
@@ -934,34 +936,52 @@ public partial class TBATSModel<T> : TimeSeriesModelBase<T>
                     {
                         fitted.Smoothing.Concat(ar).Concat(ma).ToArray(),
                         fitted.Smoothing.Concat(new double[ar.Length + ma.Length]).ToArray(),
-                        _smoothing.Concat(firstAr).Concat(firstMa).ToArray(),
+                        smoothing.Concat(firstAr).Concat(firstMa).ToArray(),
                     },
                     ar, ma, fitted.Seed);
                 if (!choose || (n * Math.Log(with.Squares)) + (2.0 * (ar.Length + ma.Length)) < n * Math.Log(squares)) fitted = with;
             }
         }
 
-        _smoothing = fitted.Smoothing;
+        _smoothingWeights = ArimaEstimation.ToVector<T>(fitted.Smoothing);
         _seedState = fitted.Seed;
         _arCoefficients = ArimaEstimation.ToVector<T>(fitted.Ar);
         _maCoefficients = ArimaEstimation.ToVector<T>(fitted.Ma);
+        RunComponents(series);
+        ModelParameters = Vector<T>.Concatenate(_smoothingWeights, _arCoefficients, _maCoefficients);
+    }
 
+    // The level and trend after every observation, under the current smoothing weights.
+    private void RunComponents(double[] series)
+    {
+        var rotation = new Rotation(_activePeriods, _harmonics);
+        double phi = Damping;
+        double[] smoothing = ArimaEstimation.ToDoubles(_smoothingWeights);
         var state = (double[])_seedState.Clone();
-        var levels = new double[n];
-        var trends = new double[n];
-        for (int t = 0; t < n; t++)
+        var levels = new double[series.Length];
+        var trends = new double[series.Length];
+        for (int t = 0; t < series.Length; t++)
         {
-            Advance(state, rotation, phi, _smoothing, series[t] - Observe(state, phi));
+            Advance(state, rotation, phi, smoothing, series[t] - Observe(state, phi));
             levels[t] = state[0];
             trends[t] = state[1];
         }
 
         _level = ArimaEstimation.ToVector<T>(levels);
         _trend = ArimaEstimation.ToVector<T>(trends);
+    }
 
-        // Store learned state as ModelParameters for GetParameters(): [level, trend, AR..., MA...]
-        ModelParameters = Vector<T>.Concatenate(
-            new Vector<T>(new[] { _level[n - 1], _trend[n - 1] }), _arCoefficients, _maCoefficients);
+    /// <summary>
+    /// Runs the level and trend through the training series again with the restored smoothing weights, so they belong to
+    /// the same parameters as the forecast.
+    /// </summary>
+    protected override void OnParametersRestored()
+    {
+        base.OnParametersRestored();
+        if (_trainingSeries.Length > 0 && _seedState.Length >= 2 && _smoothingWeights.Length == 2 + (2 * _activePeriods.Length))
+        {
+            RunComponents(Transformed(ArimaEstimation.ToDoubles(_trainingSeries)));
+        }
     }
 
     private static double SumOfSquares(double[] values)

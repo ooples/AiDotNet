@@ -58,7 +58,7 @@ public partial class SpectralAnalysisModel<T> : TimeSeriesModelBase<T>
     /// <summary>
     /// The frequency values corresponding to each point in the periodogram.
     /// </summary>
-    [Buffer]
+    [AiDotNet.Attributes.FittedParameter(InputSized = true)]
     private Vector<T> _frequencies;
 
     /// <summary>
@@ -76,7 +76,7 @@ public partial class SpectralAnalysisModel<T> : TimeSeriesModelBase<T>
     private double[]? _harmonic;
 
     /// <summary>The training series, which the harmonic is fitted to; empty before training.</summary>
-    [Buffer]
+    [AiDotNet.Attributes.FittedParameter(InputSized = true)]
     private Vector<T> _series = new Vector<T>(0);
 
     /// <summary>

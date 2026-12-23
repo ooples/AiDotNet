@@ -70,15 +70,16 @@ def nstep_sarsa(tr):
 
 def watkins(tr):
     Q = np.zeros((6, NA)); e = np.zeros((6, NA))
-    for s, a, r, s2, d in tr:
-        if Q[s, a] < Q[s].max():  # exploratory incoming action: cut every earlier trace
-            e[:] = 0
+    for i, (s, a, r, s2, d) in enumerate(tr):
+        # Fig. 7.14: a' is the next action taken; a* = argmax_b Q(s', b) BEFORE this update (a' wins ties).
+        # The traces are cut after the update iff a' is not greedy by that measure.
+        cut = (not d) and i + 1 < len(tr) and Q[s2, tr[i + 1][1]] < Q[s2].max()
         target = r if d else r + GAMMA * Q[s2].max()
         delta = target - Q[s, a]
         e[s, a] += 1
         Q += ALPHA * delta * e
         e *= GAMMA * LAMBDA
-        if d:
+        if d or cut:
             e[:] = 0
     return Q[:NS].tolist()
 

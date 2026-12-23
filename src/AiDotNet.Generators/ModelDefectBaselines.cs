@@ -39,7 +39,6 @@ internal static class ModelDefectBaselines
             "CreateDefaultDannaSepLayers",
             "CreateDefaultData2Vec2Layers",
             "CreateDefaultDecoderOnlyVisionLayers",
-            "CreateDefaultDiTLayers(int, int, int, int, int, int)",
             "CreateDefaultDocumentOCRLayers",
             "CreateDefaultDualStreamFusionLayers",
             "CreateDefaultEATLayers",
