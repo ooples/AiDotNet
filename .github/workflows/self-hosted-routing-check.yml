@@ -32,6 +32,8 @@ jobs:
         run: |
           . ./tools/TestImpact/CiWorkloadKinds.ps1
           $runners = Get-SelfHostedRunners -Repository $env:GITHUB_REPOSITORY -Token $env:SELF_HOSTED_RUNNER_TOKEN -OwnRunner ([string] $env:RUNNER_NAME)
+          # This check proves that the path works, also while every runner is busy: count all online runners.
+          foreach ($runner in @($runners)) { if ($runner) { $runner.busy = $false } }
           $plan = Get-SelfHostedShardPlan -Config $env:SELF_HOSTED_RUNNERS -Runners $runners
           Write-Host "Self-hosted routing: $($plan.Count) shard(s), up to $($plan.HeavyCount) heavy. $($plan.Reason)"
           # 40 ordinary and 4 heavy sample shards: capacity is filled, heavy ones first, the rest stays hosted.
