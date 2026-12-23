@@ -474,7 +474,7 @@ public class PreprocessingSweepReviewTests
         for (int i = 1; i < 11; i++)
             values[i, 0] = i - 1;
 
-        var result = new CovariateShiftSplitter<double>(testSize: 0.8, shiftStrength: 0.5).Split(M(values));
+        var result = new CovariateShiftSplitter<double>(testSize: 0.8, shiftStrength: 0.5, randomSeed: 42).Split(M(values));
 
         Assert.Equal(new[] { 1, 2, 3 }, result.TrainIndices.OrderBy(i => i).ToArray());
         Assert.Contains(0, result.TestIndices);
@@ -489,7 +489,7 @@ public class PreprocessingSweepReviewTests
         await Task.Yield();
         double[] points = { 0, 300, -310 };
         var splitter = new PoolBasedSplitter<Half>(
-            initialLabeledRatio: 0.1, minLabeledSamples: 2, strategy: PoolBasedSplitter<Half>.SelectionStrategy.Diverse);
+            initialLabeledRatio: 0.1, minLabeledSamples: 2, strategy: PoolBasedSplitter<Half>.SelectionStrategy.Diverse, randomSeed: 42);
 
         var result = splitter.Split(HalfColumn(3, i => points[i]));
 
@@ -507,7 +507,7 @@ public class PreprocessingSweepReviewTests
     public async Task OutOfDistributionSplitter_Half_StandardizationDoesNotOverflow()
     {
         await Task.Yield();
-        var splitter = new OutOfDistributionSplitter<Half>(testSize: 0.1, oodPercentile: 0.5);
+        var splitter = new OutOfDistributionSplitter<Half>(testSize: 0.1, oodPercentile: 0.5, randomSeed: 42);
 
         var result = splitter.Split(HalfColumn(10, i => i == 8 ? 400.0 : i == 9 ? -350.0 : 0.0));
 
@@ -663,7 +663,7 @@ public class PreprocessingSweepReviewTests
         await Task.Yield();
         double[] points = { -60000, -60000, 60000, 60000 };
         var splitter = new PoolBasedSplitter<Half>(
-            initialLabeledRatio: 0.1, minLabeledSamples: 3, strategy: PoolBasedSplitter<Half>.SelectionStrategy.Diverse);
+            initialLabeledRatio: 0.1, minLabeledSamples: 3, strategy: PoolBasedSplitter<Half>.SelectionStrategy.Diverse, randomSeed: 42);
 
         var result = splitter.Split(HalfColumn(4, i => points[i]));
 
@@ -685,7 +685,7 @@ public class PreprocessingSweepReviewTests
         for (int i = 0; i < 5; i++)
             data[i, 0] = (Half)times[i];
 
-        var result = new TemporalSpatialSplitter<Half>(testSize: 0.4, temporalWeight: 1.0, spatialWeight: 0.0)
+        var result = new TemporalSpatialSplitter<Half>(testSize: 0.4, temporalWeight: 1.0, spatialWeight: 0.0, randomSeed: 42)
             .Split(new Matrix<Half>(data));
 
         Assert.Equal(new[] { 0, 4 }, result.TestIndices.OrderBy(i => i).ToArray());
@@ -700,7 +700,7 @@ public class PreprocessingSweepReviewTests
         await Task.Yield();
         double[] values = { -60000, 60000, -30000, -60000, 0, 60000, -30000, -60000, 60000, -30000, -60000, 60000 };
 
-        var result = new CovariateShiftSplitter<Half>(testSize: 0.34, shiftStrength: 0.5)
+        var result = new CovariateShiftSplitter<Half>(testSize: 0.34, shiftStrength: 0.5, randomSeed: 42)
             .Split(HalfColumn(values.Length, i => values[i]));
 
         Assert.Equal(new[] { 1, 5, 8, 11 }, result.TestIndices.OrderBy(i => i).ToArray());

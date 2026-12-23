@@ -1,4 +1,10 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.Helpers;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Enums;
@@ -87,6 +93,13 @@ public class DifferentialEvolutionFS<T> : TransformerBase<T, Matrix<T>, Matrix<T
         _nInputFeatures = data.Columns;
         int p = data.Columns;
 
+        if (Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)) && _scorer is null && data.Rows > 0 && p > 0)
+        {
+            FitCpuFast(data, target, data.Rows, p);
+            return;
+        }
+
         var random = _randomState.HasValue
             ? RandomHelper.CreateSeededRandom(_randomState.Value)
             : RandomHelper.CreateSecureRandom();
@@ -168,6 +181,256 @@ public class DifferentialEvolutionFS<T> : TransformerBase<T, Matrix<T>, Matrix<T
         IsFitted = true;
     }
 
+    private void FitCpuFast(Matrix<T> data, Vector<T> target, int n, int p)
+    {
+        bool isDouble = typeof(T) == typeof(double);
+        var random = _randomState.HasValue
+            ? RandomHelper.CreateSeededRandom(_randomState.Value)
+            : RandomHelper.CreateSecureRandom();
+
+        int popSize = _populationSize;
+        int numToSelect = Math.Min(_nFeaturesToSelect, p);
+
+        var absCorr = ArrayPool<double>.Shared.Rent(p);
+        var pop = ArrayPool<double>.Shared.Rent(popSize * p);
+        var fitness = ArrayPool<double>.Shared.Rent(popSize);
+        var trial = ArrayPool<double>.Shared.Rent(p);
+        var candIdx = ArrayPool<int>.Shared.Rent(Math.Max(popSize - 1, 1));
+        var candKeys = ArrayPool<int>.Shared.Rent(Math.Max(popSize - 1, 1));
+        var idxBuf = ArrayPool<int>.Shared.Rent(p);
+        try
+        {
+            var dataSpan = data.AsSpan();
+            var targetSpan = target.AsSpan();
+            double invN = 1.0 / n;
+
+            if (isDouble)
+            {
+                ref double ySpan = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(targetSpan));
+                double yMean = 0.0;
+                for (int i = 0; i < n; i++) yMean += Unsafe.Add(ref ySpan, i);
+                yMean *= invN;
+                double syy = 0.0;
+                for (int i = 0; i < n; i++) { double dy = Unsafe.Add(ref ySpan, i) - yMean; syy += dy * dy; }
+                ref double dSpan = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dataSpan));
+                for (int j = 0; j < p; j++)
+                {
+                    double xMean = 0.0;
+                    for (int i = 0; i < n; i++) xMean += Unsafe.Add(ref dSpan, i * p + j);
+                    xMean *= invN;
+                    double sxx = 0.0, sxy = 0.0;
+                    for (int i = 0; i < n; i++)
+                    {
+                        double dx = Unsafe.Add(ref dSpan, i * p + j) - xMean;
+                        double dy = Unsafe.Add(ref ySpan, i) - yMean;
+                        sxx += dx * dx;
+                        sxy += dx * dy;
+                    }
+                    absCorr[j] = (sxx > 1e-10 && syy > 1e-10) ? Math.Abs(sxy / Math.Sqrt(sxx * syy)) : 0.0;
+                }
+            }
+            else
+            {
+                ref float ySpan = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(targetSpan));
+                double yMean = 0.0;
+                for (int i = 0; i < n; i++) yMean += Unsafe.Add(ref ySpan, i);
+                yMean *= invN;
+                double syy = 0.0;
+                for (int i = 0; i < n; i++) { double dy = Unsafe.Add(ref ySpan, i) - yMean; syy += dy * dy; }
+                ref float dSpan = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dataSpan));
+                for (int j = 0; j < p; j++)
+                {
+                    double xMean = 0.0;
+                    for (int i = 0; i < n; i++) xMean += Unsafe.Add(ref dSpan, i * p + j);
+                    xMean *= invN;
+                    double sxx = 0.0, sxy = 0.0;
+                    for (int i = 0; i < n; i++)
+                    {
+                        double dx = Unsafe.Add(ref dSpan, i * p + j) - xMean;
+                        double dy = Unsafe.Add(ref ySpan, i) - yMean;
+                        sxx += dx * dx;
+                        sxy += dx * dy;
+                    }
+                    absCorr[j] = (sxx > 1e-10 && syy > 1e-10) ? Math.Abs(sxy / Math.Sqrt(sxx * syy)) : 0.0;
+                }
+            }
+
+            // Initialize population in exact RNG order
+            for (int i = 0; i < popSize; i++)
+            {
+                int off = i * p;
+                if (isDouble)
+                {
+                    for (int j = 0; j < p; j++) pop[off + j] = random.NextDouble();
+                }
+                else
+                {
+                    for (int j = 0; j < p; j++) pop[off + j] = (float)random.NextDouble();
+                }
+                fitness[i] = EvaluateVectorCpu(pop, off, p, numToSelect, absCorr, idxBuf);
+            }
+
+            int bestIdx = 0;
+            double bestFitness = fitness[0];
+            for (int i = 1; i < popSize; i++)
+            {
+                if (fitness[i] > bestFitness)
+                {
+                    bestFitness = fitness[i];
+                    bestIdx = i;
+                }
+            }
+
+            double fFactor = isDouble ? _mutationFactor : (float)_mutationFactor;
+            double cr = _crossoverRate;
+            int candCount = popSize - 1;
+
+            for (int gen = 0; gen < _nGenerations; gen++)
+            {
+                for (int i = 0; i < popSize; i++)
+                {
+                    // Exact match to Enumerable.Range(0, popSize).Where(x => x != i).OrderBy(_ => random.Next()).Take(3)
+                    int pos = 0;
+                    for (int x = 0; x < popSize; x++)
+                    {
+                        if (x == i) continue;
+                        candIdx[pos] = x;
+                        candKeys[pos] = random.Next();
+                        pos++;
+                    }
+                    // Find 3 smallest (candKeys, original order)
+                    for (int s = 0; s < 3; s++)
+                    {
+                        int minP = s;
+                        for (int c = s + 1; c < candCount; c++)
+                        {
+                            if (candKeys[c] < candKeys[minP] || (candKeys[c] == candKeys[minP] && candIdx[c] < candIdx[minP]))
+                                minP = c;
+                        }
+                        if (minP != s)
+                        {
+                            int tk = candKeys[s]; candKeys[s] = candKeys[minP]; candKeys[minP] = tk;
+                            int ti = candIdx[s]; candIdx[s] = candIdx[minP]; candIdx[minP] = ti;
+                        }
+                    }
+
+                    int off1 = candIdx[0] * p;
+                    int off2 = candIdx[1] * p;
+                    int off3 = candIdx[2] * p;
+                    int offI = i * p;
+
+                    int jRand = random.Next(p);
+                    for (int j = 0; j < p; j++)
+                    {
+                        bool useMutant = random.NextDouble() < cr || j == jRand;
+                        if (useMutant)
+                        {
+                            double val = pop[off1 + j] + fFactor * (pop[off2 + j] - pop[off3 + j]);
+                            if (val < 0.0) val = 0.0;
+                            else if (val > 1.0) val = 1.0;
+                            trial[j] = isDouble ? val : (float)val;
+                        }
+                        else
+                        {
+                            trial[j] = pop[offI + j];
+                        }
+                    }
+
+                    double trialFit = EvaluateVectorCpu(trial, 0, p, numToSelect, absCorr, idxBuf);
+                    if (trialFit >= fitness[i])
+                    {
+                        Array.Copy(trial, 0, pop, offI, p);
+                        fitness[i] = trialFit;
+                        if (trialFit > bestFitness)
+                        {
+                            bestFitness = trialFit;
+                            bestIdx = i;
+                        }
+                    }
+                }
+            }
+
+            int bestOff = bestIdx * p;
+            var scoreVec = new Vector<T>(p);
+            var svSpan = scoreVec.AsWritableSpan();
+            if (isDouble)
+            {
+                ref double svD = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(svSpan));
+                for (int j = 0; j < p; j++) Unsafe.Add(ref svD, j) = pop[bestOff + j];
+            }
+            else
+            {
+                ref float svF = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(svSpan));
+                for (int j = 0; j < p; j++) Unsafe.Add(ref svF, j) = (float)pop[bestOff + j];
+            }
+            _featureScores = scoreVec;
+
+            for (int j = 0; j < p; j++) idxBuf[j] = j;
+            Array.Sort(idxBuf, 0, p, Comparer<int>.Create((a, b) =>
+            {
+                int cmp = pop[bestOff + b].CompareTo(pop[bestOff + a]);
+                return cmp != 0 ? cmp : a.CompareTo(b);
+            }));
+            var selected = new int[numToSelect];
+            Array.Copy(idxBuf, 0, selected, 0, numToSelect);
+            Array.Sort(selected);
+            _selectedIndices = selected;
+            IsFitted = true;
+        }
+        finally
+        {
+            ArrayPool<double>.Shared.Return(absCorr);
+            ArrayPool<double>.Shared.Return(pop);
+            ArrayPool<double>.Shared.Return(fitness);
+            ArrayPool<double>.Shared.Return(trial);
+            ArrayPool<int>.Shared.Return(candIdx);
+            ArrayPool<int>.Shared.Return(candKeys);
+            ArrayPool<int>.Shared.Return(idxBuf);
+        }
+    }
+
+    private static double EvaluateVectorCpu(double[] vec, int offset, int p, int numToSelect, double[] absCorr, int[] idxBuf)
+    {
+        double sum = 0.0;
+        int count = 0;
+        for (int j = 0; j < p; j++)
+        {
+            if (vec[offset + j] > 0.5)
+            {
+                sum += absCorr[j];
+                count++;
+            }
+        }
+        if (count > 0)
+            return sum / count;
+
+        for (int j = 0; j < p; j++) idxBuf[j] = j;
+        for (int s = 0; s < numToSelect; s++)
+        {
+            int bestP = s;
+            int bestI = idxBuf[s];
+            double bestV = vec[offset + bestI];
+            for (int j = s + 1; j < p; j++)
+            {
+                int ci = idxBuf[j];
+                double cv = vec[offset + ci];
+                if (cv > bestV || (cv == bestV && ci < bestI))
+                {
+                    bestP = j;
+                    bestI = ci;
+                    bestV = cv;
+                }
+            }
+            if (bestP != s)
+            {
+                idxBuf[bestP] = idxBuf[s];
+                idxBuf[s] = bestI;
+            }
+            sum += absCorr[bestI];
+        }
+        return numToSelect > 0 ? sum / numToSelect : double.NegativeInfinity;
+    }
+
     private T EvaluateVector(Matrix<T> data, Vector<T> target, Tensor<T> vector,
         int p, Func<Matrix<T>, Vector<T>, int[], T> scorer)
     {
@@ -206,6 +469,31 @@ public class DifferentialEvolutionFS<T> : TransformerBase<T, Matrix<T>, Matrix<T
     {
         if (_selectedIndices is null)
             throw new InvalidOperationException("DifferentialEvolutionFS has not been fitted.");
+
+        if (Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            int n = data.Rows;
+            int p = data.Columns;
+            int k = _selectedIndices.Length;
+            foreach (int index in _selectedIndices)
+            {
+                if ((uint)index >= (uint)p)
+                    throw new ArgumentOutOfRangeException(
+                        nameof(data), "A selected column is outside the input matrix.");
+            }
+            var result = new Matrix<T>(n, k);
+            var src = data.AsSpan();
+            var dst = result.AsWritableSpan();
+            for (int i = 0; i < n; i++)
+            {
+                int sRow = i * p;
+                int dRow = i * k;
+                for (int j = 0; j < k; j++)
+                    dst[dRow + j] = src[sRow + _selectedIndices[j]];
+            }
+            return result;
+        }
 
         return PreprocessingTensorOps.SelectColumns(data, _selectedIndices);
     }
