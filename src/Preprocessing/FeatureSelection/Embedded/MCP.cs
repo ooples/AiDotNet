@@ -147,6 +147,7 @@ public class MCP<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervisedFeatu
 
         double[] xCols = ArrayPool<double>.Shared.Rent(p * n);
         double[] sqNorms = ArrayPool<double>.Shared.Rent(p);
+        double[] rawSqNorms = ArrayPool<double>.Shared.Rent(p);
         double[] residual = ArrayPool<double>.Shared.Rent(n);
         double[] yCentered = ArrayPool<double>.Shared.Rent(n);
         double[] beta = ArrayPool<double>.Shared.Rent(p);
@@ -200,6 +201,7 @@ public class MCP<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervisedFeatu
                     xCols[colOff + i] = c;
                     varSum += c * c;
                 }
+                rawSqNorms[j] = varSum;
                 double std = Math.Sqrt(varSum * invN);
                 if (std < 1e-10)
                 {
@@ -310,14 +312,21 @@ public class MCP<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervisedFeatu
                         for (int j = 0; j < p; j++)
                         {
                             order[j] = j;
-                            double denom = Math.Sqrt(sqNorms[j] * ySqNorm);
-                            if (denom > 1e-10)
+                            if (rawSqNorms[j] > 1e-10 && ySqNorm > 1e-10)
                             {
-                                int colOff = j * n;
-                                double dot = 0.0;
-                                for (int i = 0; i < n; i++)
-                                    dot += xCols[colOff + i] * yCentered[i];
-                                corrs[j] = Math.Abs(dot / denom);
+                                double denom = Math.Sqrt(sqNorms[j] * ySqNorm);
+                                if (denom > 1e-10)
+                                {
+                                    int colOff = j * n;
+                                    double dot = 0.0;
+                                    for (int i = 0; i < n; i++)
+                                        dot += xCols[colOff + i] * yCentered[i];
+                                    corrs[j] = Math.Abs(dot / denom);
+                                }
+                                else
+                                {
+                                    corrs[j] = 0.0;
+                                }
                             }
                             else
                             {
@@ -352,6 +361,7 @@ public class MCP<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervisedFeatu
         {
             ArrayPool<double>.Shared.Return(xCols);
             ArrayPool<double>.Shared.Return(sqNorms);
+            ArrayPool<double>.Shared.Return(rawSqNorms);
             ArrayPool<double>.Shared.Return(residual);
             ArrayPool<double>.Shared.Return(yCentered);
             ArrayPool<double>.Shared.Return(beta);
@@ -378,6 +388,11 @@ public class MCP<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervisedFeatu
             int n = data.Rows;
             int p = data.Columns;
             int k = _selectedIndices.Length;
+            foreach (int index in _selectedIndices)
+            {
+                if ((uint)index >= (uint)p)
+                    throw new ArgumentOutOfRangeException(nameof(data), "A selected column is outside the input matrix.");
+            }
             var result = new Matrix<T>(n, k);
             var srcSpan = data.AsSpan();
             var dstSpan = result.AsWritableSpan();

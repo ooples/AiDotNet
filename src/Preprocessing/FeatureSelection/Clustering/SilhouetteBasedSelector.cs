@@ -148,9 +148,11 @@ public class SilhouetteBasedSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T
                 for (int j = 0; j < p; j++)
                 {
                     Array.Clear(totalSum, 0, k);
+                    double origin = isDouble ? Unsafe.Add(ref dData, j) : Unsafe.Add(ref fData, j);
+                    if (double.IsNaN(origin) || double.IsInfinity(origin)) origin = 0.0;
                     for (int i = 0; i < n; i++)
                     {
-                        double x = isDouble ? Unsafe.Add(ref dData, i * p + j) : Unsafe.Add(ref fData, i * p + j);
+                        double x = (isDouble ? Unsafe.Add(ref dData, i * p + j) : Unsafe.Add(ref fData, i * p + j)) - origin;
                         int c = classIndex[i];
                         colVals[i] = x;
                         colCls[i] = c;
@@ -358,6 +360,12 @@ public class SilhouetteBasedSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T
             int n = data.Rows;
             int p = data.Columns;
             int k = _selectedIndices.Length;
+            foreach (int index in _selectedIndices)
+            {
+                if ((uint)index >= (uint)p)
+                    throw new ArgumentOutOfRangeException(
+                        nameof(data), "A selected column is outside the input matrix.");
+            }
             var result = new Matrix<T>(n, k);
             var srcSpan = data.AsSpan();
             var dstSpan = result.AsWritableSpan();

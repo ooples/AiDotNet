@@ -159,12 +159,28 @@ public class LocalDensitySelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>,
                 yMean += rv;
             }
             yMean *= invN;
-            double ySqNorm = 0.0;
+            double yMaxAbs = 0.0;
             for (int i = 0; i < n; i++)
             {
                 double yc = yCentered[i] - yMean;
                 yCentered[i] = yc;
-                ySqNorm += yc * yc;
+                double ay = Math.Abs(yc);
+                if (ay > yMaxAbs) yMaxAbs = ay;
+            }
+            double yScaledNorm = 0.0;
+            double yRawNorm = 0.0;
+            if (yMaxAbs > 0.0)
+            {
+                double invYMax = 1.0 / yMaxAbs;
+                double yScaledSq = 0.0;
+                for (int i = 0; i < n; i++)
+                {
+                    double ys = yCentered[i] * invYMax;
+                    yCentered[i] = ys;
+                    yScaledSq += ys * ys;
+                }
+                yScaledNorm = Math.Sqrt(yScaledSq);
+                yRawNorm = yMaxAbs * yScaledNorm;
             }
 
             // Exact O(n log n + n * k) 1-D k-NN density via sorted two-pointer scan
@@ -249,16 +265,33 @@ public class LocalDensitySelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>,
                 }
                 dMean *= invN;
 
-                double cov = 0.0;
-                double dSq = 0.0;
+                double dMaxAbs = 0.0;
                 for (int i = 0; i < n; i++)
                 {
                     double dc = density[i] - dMean;
-                    cov += dc * yCentered[i];
-                    dSq += dc * dc;
+                    density[i] = dc;
+                    double ad = Math.Abs(dc);
+                    if (ad > dMaxAbs) dMaxAbs = ad;
                 }
-                double denom = Math.Sqrt(dSq * ySqNorm);
-                scores[j] = denom > 1e-10 ? Math.Abs(cov / denom) : 0.0;
+                if (dMaxAbs > 0.0 && yMaxAbs > 0.0)
+                {
+                    double invDMax = 1.0 / dMaxAbs;
+                    double cov = 0.0;
+                    double dScaledSq = 0.0;
+                    for (int i = 0; i < n; i++)
+                    {
+                        double ds = density[i] * invDMax;
+                        cov += ds * yCentered[i];
+                        dScaledSq += ds * ds;
+                    }
+                    double dScaledNorm = Math.Sqrt(dScaledSq);
+                    double rawDenom = (dMaxAbs * dScaledNorm) * yRawNorm;
+                    scores[j] = rawDenom > 1e-10 ? Math.Abs(cov / (dScaledNorm * yScaledNorm)) : 0.0;
+                }
+                else
+                {
+                    scores[j] = 0.0;
+                }
             }
 
             var scoreVec = new Vector<T>(p);
@@ -329,6 +362,12 @@ public class LocalDensitySelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>,
             int n = data.Rows;
             int p = data.Columns;
             int k = _selectedIndices.Length;
+            foreach (int index in _selectedIndices)
+            {
+                if ((uint)index >= (uint)p)
+                    throw new ArgumentOutOfRangeException(
+                        nameof(data), "A selected column is outside the input matrix.");
+            }
             var result = new Matrix<T>(n, k);
             var srcSpan = data.AsSpan();
             var dstSpan = result.AsWritableSpan();

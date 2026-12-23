@@ -145,7 +145,9 @@ public class InformationGainRatioSelector<T> : TransformerBase<T, Matrix<T>, Mat
                 }
 
                 double tRange = tMax - tMin;
-                if (tRange < 1e-10)
+                if (double.IsInfinity(tRange))
+                    return false;
+                if (tRange <= 1e-10)
                 {
                     Array.Clear(targetBins, 0, n);
                     targetCounts[0] = n;
@@ -177,7 +179,9 @@ public class InformationGainRatioSelector<T> : TransformerBase<T, Matrix<T>, Mat
                 }
 
                 float tRange = tMax - tMin;
-                if (tRange < 1e-10f)
+                if (float.IsInfinity(tRange))
+                    return false;
+                if (tRange <= 1e-10f)
                 {
                     Array.Clear(targetBins, 0, n);
                     targetCounts[0] = n;
@@ -218,7 +222,9 @@ public class InformationGainRatioSelector<T> : TransformerBase<T, Matrix<T>, Mat
                     }
 
                     double fRange = fMax - fMin;
-                    if (fRange < 1e-10)
+                    if (double.IsInfinity(fRange))
+                        return false;
+                    if (fRange <= 1e-10)
                     {
                         Unsafe.Add(ref sRef, j) = 0.0;
                         continue;
@@ -294,7 +300,9 @@ public class InformationGainRatioSelector<T> : TransformerBase<T, Matrix<T>, Mat
                     }
 
                     float fRange = fMax - fMin;
-                    if (fRange < 1e-10f)
+                    if (float.IsInfinity(fRange))
+                        return false;
+                    if (fRange <= 1e-10f)
                     {
                         Unsafe.Add(ref sRef, j) = 0f;
                         continue;
@@ -435,6 +443,11 @@ public class InformationGainRatioSelector<T> : TransformerBase<T, Matrix<T>, Mat
             int rows = data.Rows;
             int srcCols = data.Columns;
             int dstCols = _selectedIndices.Length;
+            foreach (int index in _selectedIndices)
+            {
+                if ((uint)index >= (uint)srcCols)
+                    throw new ArgumentOutOfRangeException(nameof(data), "A selected column is outside the input matrix.");
+            }
             var result = new Matrix<T>(rows, dstCols);
             var srcSpan = data.AsSpan();
             var dstSpan = result.AsWritableSpan();

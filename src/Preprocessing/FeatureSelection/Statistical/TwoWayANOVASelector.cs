@@ -120,7 +120,7 @@ public class TwoWayANOVASelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, 
     private void FitCpuFast(Matrix<T> data, Vector<T> factor1, Vector<T> factor2, int n, int p)
     {
         bool isDouble = typeof(T) == typeof(double);
-        double eps = isDouble ? 1e-10 : 1e-6;
+        double eps = isDouble ? 1e-10 : (double)1e-10f;
         var f1Span = factor1.AsSpan();
         var f2Span = factor2.AsSpan();
 
@@ -343,7 +343,9 @@ public class TwoWayANOVASelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, 
             for (int j = 0; j < p; j++) idxBuf[j] = j;
             Array.Sort(idxBuf, 0, p, Comparer<int>.Create((a, b) =>
             {
-                int cmp = scores[b].CompareTo(scores[a]);
+                int cmp = isDouble
+                    ? scores[b].CompareTo(scores[a])
+                    : ((float)scores[b]).CompareTo((float)scores[a]);
                 return cmp != 0 ? cmp : a.CompareTo(b);
             }));
             var selected = new int[k];
@@ -363,14 +365,14 @@ public class TwoWayANOVASelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, 
 
     private static int MapFactorLevelsCpu(ReadOnlySpan<T> factorSpan, int n, bool isDouble, int[] outIndices)
     {
-        var map = new Dictionary<double, int>();
+        var map = new Dictionary<int, int>();
         int next = 0;
         if (isDouble)
         {
             ref double fRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(factorSpan));
             for (int i = 0; i < n; i++)
             {
-                double v = Unsafe.Add(ref fRef, i);
+                int v = (int)Math.Round(Unsafe.Add(ref fRef, i), MidpointRounding.ToEven);
                 if (!map.TryGetValue(v, out int id))
                 {
                     id = next++;
@@ -384,7 +386,7 @@ public class TwoWayANOVASelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, 
             ref float fRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(factorSpan));
             for (int i = 0; i < n; i++)
             {
-                double v = Unsafe.Add(ref fRef, i);
+                int v = (int)Math.Round((double)Unsafe.Add(ref fRef, i), MidpointRounding.ToEven);
                 if (!map.TryGetValue(v, out int id))
                 {
                     id = next++;
@@ -408,6 +410,12 @@ public class TwoWayANOVASelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, 
             int n = data.Rows;
             int p = data.Columns;
             int k = _selectedIndices.Length;
+            foreach (int index in _selectedIndices)
+            {
+                if ((uint)index >= (uint)p)
+                    throw new ArgumentOutOfRangeException(
+                        nameof(data), "A selected column is outside the input matrix.");
+            }
             var result = new Matrix<T>(n, k);
             var src = data.AsSpan();
             var dst = result.AsWritableSpan();

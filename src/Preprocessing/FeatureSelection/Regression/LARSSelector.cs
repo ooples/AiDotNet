@@ -501,6 +501,12 @@ public class LARSSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISuperv
             int n = data.Rows;
             int p = data.Columns;
             int k = _selectedIndices.Length;
+            foreach (int index in _selectedIndices)
+            {
+                if ((uint)index >= (uint)p)
+                    throw new ArgumentOutOfRangeException(
+                        nameof(data), "A selected column is outside the input matrix.");
+            }
             var result = new Matrix<T>(n, k);
             var src = data.AsSpan();
             var dst = result.AsWritableSpan();

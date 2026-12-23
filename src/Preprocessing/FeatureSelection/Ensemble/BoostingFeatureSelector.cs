@@ -163,7 +163,7 @@ public class BoostingFeatureSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T
     private void FitCpuFast(Matrix<T> data, Vector<T> target, int n, int p)
     {
         bool isDouble = typeof(T) == typeof(double);
-        double floor = isDouble ? 1e-10 : 1e-6;
+        const double floor = 1e-10;
 
         var xCols = ArrayPool<double>.Shared.Rent(p * n);
         var yVals = ArrayPool<double>.Shared.Rent(n);
@@ -233,7 +233,7 @@ public class BoostingFeatureSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T
                         wxSum += weights[i] * xCols[colOff + i];
                     double xMean = wxSum * invWSum;
 
-                    double sxx = 0.0, sxy = 0.0, syy = 0.0;
+                    double sxx = 0.0, sxy = 0.0;
                     for (int i = 0; i < n; i++)
                     {
                         double wi = weights[i];
@@ -242,12 +242,16 @@ public class BoostingFeatureSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T
                         double wxd = wi * xd;
                         sxx += wxd * xd;
                         sxy += wxd * yd;
-                        syy += wi * yd * yd;
                     }
 
                     double beta = sxx > floor ? sxy / sxx : 0.0;
-                    // Weighted SSE = sum w_i (yd_i - beta * xd_i)^2 = syy - 2*beta*sxy + beta^2*sxx
-                    double err = syy - 2.0 * beta * sxy + beta * beta * sxx;
+                    double err = 0.0;
+                    for (int i = 0; i < n; i++)
+                    {
+                        double prediction = beta * (xCols[colOff + i] - xMean) + yMean;
+                        double error = yVals[i] - prediction;
+                        err += weights[i] * error * error;
+                    }
                     if (err < bestError)
                     {
                         bestError = err;
@@ -345,6 +349,11 @@ public class BoostingFeatureSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T
             int n = data.Rows;
             int p = data.Columns;
             int k = _selectedIndices.Length;
+            foreach (int index in _selectedIndices)
+            {
+                if ((uint)index >= (uint)p)
+                    throw new ArgumentOutOfRangeException(nameof(data), "A selected column is outside the input matrix.");
+            }
             var result = new Matrix<T>(n, k);
             var src = data.AsSpan();
             var dst = result.AsWritableSpan();

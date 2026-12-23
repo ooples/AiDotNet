@@ -123,17 +123,20 @@ public class ImageFeatureSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>,
     private void FitCpuFast(Matrix<T> data, Vector<T> target, int n, int p)
     {
         bool isDouble = typeof(T) == typeof(double);
-        double eps = isDouble ? 1e-10 : 1e-6;
+        const double eps = 1e-10;
         double invN = 1.0 / n;
 
         var yCentered = ArrayPool<double>.Shared.Rent(n);
+        var xCentered = ArrayPool<double>.Shared.Rent(n);
         var scores = ArrayPool<double>.Shared.Rent(p);
         var idxBuf = ArrayPool<int>.Shared.Rent(p);
         try
         {
             var dataSpan = data.AsSpan();
             var targetSpan = target.AsSpan();
-            double syy = 0.0;
+            double yMaxAbs = 0.0;
+            double yScaledNorm = 0.0;
+            bool yHasVar = false;
 
             if (isDouble)
             {
@@ -145,7 +148,22 @@ public class ImageFeatureSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>,
                 {
                     double dy = Unsafe.Add(ref ySpan, i) - yMean;
                     yCentered[i] = dy;
-                    syy += dy * dy;
+                    double ay = Math.Abs(dy);
+                    if (ay > yMaxAbs) yMaxAbs = ay;
+                }
+                if (yMaxAbs > 0.0)
+                {
+                    double invYMax = 1.0 / yMaxAbs;
+                    double yScaledSq = 0.0;
+                    for (int i = 0; i < n; i++)
+                    {
+                        double ys = yCentered[i] * invYMax;
+                        yCentered[i] = ys;
+                        yScaledSq += ys * ys;
+                    }
+                    yScaledNorm = Math.Sqrt(yScaledSq);
+                    double yRawNorm = yMaxAbs * yScaledNorm;
+                    yHasVar = yRawNorm * yRawNorm > eps;
                 }
 
                 ref double dSpan = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dataSpan));
@@ -154,14 +172,35 @@ public class ImageFeatureSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>,
                     double xMean = 0.0;
                     for (int i = 0; i < n; i++) xMean += Unsafe.Add(ref dSpan, i * p + j);
                     xMean *= invN;
-                    double sxx = 0.0, sxy = 0.0;
+                    double xMaxAbs = 0.0;
+                    double sxx = 0.0;
                     for (int i = 0; i < n; i++)
                     {
                         double dx = Unsafe.Add(ref dSpan, i * p + j) - xMean;
+                        xCentered[i] = dx;
+                        double ax = Math.Abs(dx);
+                        if (ax > xMaxAbs) xMaxAbs = ax;
                         sxx += dx * dx;
-                        sxy += dx * yCentered[i];
                     }
-                    double corr = (sxx > eps && syy > eps) ? Math.Abs(sxy / Math.Sqrt(sxx * syy)) : 0.0;
+                    double corr = 0.0;
+                    if (xMaxAbs > 0.0 && yHasVar)
+                    {
+                        double invXMax = 1.0 / xMaxAbs;
+                        double xScaledSq = 0.0;
+                        double sxyScaled = 0.0;
+                        for (int i = 0; i < n; i++)
+                        {
+                            double xs = xCentered[i] * invXMax;
+                            xScaledSq += xs * xs;
+                            sxyScaled += xs * yCentered[i];
+                        }
+                        double xScaledNorm = Math.Sqrt(xScaledSq);
+                        double xRawNorm = xMaxAbs * xScaledNorm;
+                        if (xRawNorm * xRawNorm > eps)
+                        {
+                            corr = Math.Abs(sxyScaled / (xScaledNorm * yScaledNorm));
+                        }
+                    }
                     double std = Math.Sqrt(sxx * invN);
                     scores[j] = corr * 0.7 + std * 0.3;
                 }
@@ -176,7 +215,22 @@ public class ImageFeatureSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>,
                 {
                     double dy = Unsafe.Add(ref ySpan, i) - yMean;
                     yCentered[i] = dy;
-                    syy += dy * dy;
+                    double ay = Math.Abs(dy);
+                    if (ay > yMaxAbs) yMaxAbs = ay;
+                }
+                if (yMaxAbs > 0.0)
+                {
+                    double invYMax = 1.0 / yMaxAbs;
+                    double yScaledSq = 0.0;
+                    for (int i = 0; i < n; i++)
+                    {
+                        double ys = yCentered[i] * invYMax;
+                        yCentered[i] = ys;
+                        yScaledSq += ys * ys;
+                    }
+                    yScaledNorm = Math.Sqrt(yScaledSq);
+                    double yRawNorm = yMaxAbs * yScaledNorm;
+                    yHasVar = yRawNorm * yRawNorm > eps;
                 }
 
                 ref float dSpan = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dataSpan));
@@ -185,14 +239,35 @@ public class ImageFeatureSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>,
                     double xMean = 0.0;
                     for (int i = 0; i < n; i++) xMean += Unsafe.Add(ref dSpan, i * p + j);
                     xMean *= invN;
-                    double sxx = 0.0, sxy = 0.0;
+                    double xMaxAbs = 0.0;
+                    double sxx = 0.0;
                     for (int i = 0; i < n; i++)
                     {
                         double dx = Unsafe.Add(ref dSpan, i * p + j) - xMean;
+                        xCentered[i] = dx;
+                        double ax = Math.Abs(dx);
+                        if (ax > xMaxAbs) xMaxAbs = ax;
                         sxx += dx * dx;
-                        sxy += dx * yCentered[i];
                     }
-                    double corr = (sxx > eps && syy > eps) ? Math.Abs(sxy / Math.Sqrt(sxx * syy)) : 0.0;
+                    double corr = 0.0;
+                    if (xMaxAbs > 0.0 && yHasVar)
+                    {
+                        double invXMax = 1.0 / xMaxAbs;
+                        double xScaledSq = 0.0;
+                        double sxyScaled = 0.0;
+                        for (int i = 0; i < n; i++)
+                        {
+                            double xs = xCentered[i] * invXMax;
+                            xScaledSq += xs * xs;
+                            sxyScaled += xs * yCentered[i];
+                        }
+                        double xScaledNorm = Math.Sqrt(xScaledSq);
+                        double xRawNorm = xMaxAbs * xScaledNorm;
+                        if (xRawNorm * xRawNorm > eps)
+                        {
+                            corr = Math.Abs(sxyScaled / (xScaledNorm * yScaledNorm));
+                        }
+                    }
                     double std = Math.Sqrt(sxx * invN);
                     scores[j] = corr * 0.7 + std * 0.3;
                 }
@@ -237,7 +312,7 @@ public class ImageFeatureSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>,
                             if (selected[j]) continue;
                             int dx = xs[j] - x1;
                             int dy = ys[j] - y1;
-                            int distSq = dx * dx + dy * dy;
+                            double distSq = (double)dx * dx + (double)dy * dy;
                             if (distSq < 9)
                             {
                                 double dist = Math.Sqrt(distSq);
@@ -285,6 +360,7 @@ public class ImageFeatureSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>,
         finally
         {
             ArrayPool<double>.Shared.Return(yCentered);
+            ArrayPool<double>.Shared.Return(xCentered);
             ArrayPool<double>.Shared.Return(scores);
             ArrayPool<int>.Shared.Return(idxBuf);
         }
@@ -382,6 +458,12 @@ public class ImageFeatureSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>,
             int n = data.Rows;
             int p = data.Columns;
             int k = _selectedIndices.Length;
+            foreach (int index in _selectedIndices)
+            {
+                if ((uint)index >= (uint)p)
+                    throw new ArgumentOutOfRangeException(
+                        nameof(data), "A selected column is outside the input matrix.");
+            }
             var result = new Matrix<T>(n, k);
             var src = data.AsSpan();
             var dst = result.AsWritableSpan();

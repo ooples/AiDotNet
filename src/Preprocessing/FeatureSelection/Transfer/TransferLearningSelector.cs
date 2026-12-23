@@ -118,7 +118,7 @@ public class TransferLearningSelector<T> : TransformerBase<T, Matrix<T>, Matrix<
     private void FitCpuFast(Matrix<T> data, Vector<T> target, int n, int p)
     {
         bool isDouble = typeof(T) == typeof(double);
-        double eps = isDouble ? 1e-10 : 1e-6;
+        double eps = isDouble ? 1e-10 : (double)1e-10f;
         double invN = 1.0 / n;
 
         var yCentered = ArrayPool<double>.Shared.Rent(n);
@@ -300,6 +300,12 @@ public class TransferLearningSelector<T> : TransformerBase<T, Matrix<T>, Matrix<
             int n = data.Rows;
             int p = data.Columns;
             int k = _selectedIndices.Length;
+            foreach (int index in _selectedIndices)
+            {
+                if ((uint)index >= (uint)p)
+                    throw new ArgumentOutOfRangeException(
+                        nameof(data), "A selected column is outside the input matrix.");
+            }
             var result = new Matrix<T>(n, k);
             var src = data.AsSpan();
             var dst = result.AsWritableSpan();

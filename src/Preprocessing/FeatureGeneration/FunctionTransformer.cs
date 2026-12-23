@@ -238,6 +238,11 @@ public class FunctionTransformer<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
             int numRowsCpu = data.Rows;
             int numColsCpu = data.Columns;
             int kCols = columnsToProcess.Length;
+            foreach (int index in columnsToProcess)
+            {
+                if ((uint)index >= (uint)numColsCpu)
+                    throw new ArgumentOutOfRangeException(nameof(data), "A selected column is outside the input matrix.");
+            }
             var subset = new Matrix<T>(numRowsCpu, kCols);
             var src = data.AsSpan();
             var subDst = subset.AsWritableSpan();

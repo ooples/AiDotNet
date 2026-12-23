@@ -268,10 +268,21 @@ public class VarianceInflationSelector<T> : TransformerBase<T, Matrix<T>, Matrix
                     double ssRes = (1.0 / hjj) - ridge - ridge * betaNormSq;
                     int origCol = selected[col];
                     double tot = ssTot[origCol];
-                    double rSq = tot > 1e-10 ? 1.0 - ssRes / tot : 0.0;
-                    if (rSq < 0.0) rSq = 0.0;
-                    else if (rSq > 0.9999) rSq = 0.9999;
-                    double vif = 1.0 / (1.0 - rSq);
+                    double vif;
+                    if (isDouble)
+                    {
+                        double rSq = tot > 1e-10 ? 1.0 - ssRes / tot : 0.0;
+                        if (rSq < 0.0) rSq = 0.0;
+                        else if (rSq > 0.9999) rSq = 0.9999;
+                        vif = 1.0 / (1.0 - rSq);
+                    }
+                    else
+                    {
+                        float rSqF = (float)tot > 1e-10f ? 1.0f - (float)ssRes / (float)tot : 0.0f;
+                        if (rSqF < 0.0f) rSqF = 0.0f;
+                        else if (rSqF > 0.9999f) rSqF = 0.9999f;
+                        vif = 1.0f / (1.0f - rSqF);
+                    }
                     vifScores[origCol] = vif;
                     if (vif > maxVif)
                     {
@@ -280,7 +291,7 @@ public class VarianceInflationSelector<T> : TransformerBase<T, Matrix<T>, Matrix
                     }
                 }
 
-                if (maxVif > _vifThreshold)
+                if (isDouble ? maxVif > _vifThreshold : (float)maxVif > (float)_vifThreshold)
                 {
                     for (int idx = maxPos; idx < selCount - 1; idx++)
                         selected[idx] = selected[idx + 1];
@@ -369,6 +380,12 @@ public class VarianceInflationSelector<T> : TransformerBase<T, Matrix<T>, Matrix
             int n = data.Rows;
             int p = data.Columns;
             int k = _selectedIndices.Length;
+            foreach (int index in _selectedIndices)
+            {
+                if ((uint)index >= (uint)p)
+                    throw new ArgumentOutOfRangeException(
+                        nameof(data), "A selected column is outside the input matrix.");
+            }
             var result = new Matrix<T>(n, k);
             var src = data.AsSpan();
             var dst = result.AsWritableSpan();

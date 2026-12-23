@@ -261,6 +261,10 @@ public class GenericUnivariateSelect<T> : TransformerBase<T, Matrix<T>, Matrix<T
     private static int[] SelectTopKDirect(Vector<T> scores, int k)
     {
         int p = scores.Length;
+        if (k > p)
+        {
+            k = p;
+        }
         if (k <= 0 || p == 0)
         {
             return Array.Empty<int>();
@@ -416,13 +420,30 @@ public class GenericUnivariateSelect<T> : TransformerBase<T, Matrix<T>, Matrix<T
             }));
 
             int lastPass = -1;
-            double alphaOverP = _param / p;
-            for (int i = 0; i < count; i++)
+            if (typeof(T) == typeof(double))
             {
-                double v = vals[order[i]];
-                if (!double.IsNaN(v) && v <= (i + 1) * alphaOverP)
+                double alphaOverP = _param / p;
+                for (int i = 0; i < count; i++)
                 {
-                    lastPass = i;
+                    double v = vals[order[i]];
+                    if (!double.IsNaN(v) && v <= (i + 1) * alphaOverP)
+                    {
+                        lastPass = i;
+                    }
+                }
+            }
+            else
+            {
+                float paramF = (float)_param;
+                float pF = (float)p;
+                for (int i = 0; i < count; i++)
+                {
+                    float v = (float)vals[order[i]];
+                    float thresholdF = ((float)(i + 1) * paramF) / pF;
+                    if (!float.IsNaN(v) && v <= thresholdF)
+                    {
+                        lastPass = i;
+                    }
                 }
             }
 
@@ -497,43 +518,7 @@ public class GenericUnivariateSelect<T> : TransformerBase<T, Matrix<T>, Matrix<T
     {
         bool isDouble = typeof(T) == typeof(double);
         var dataSpan = data.AsSpan();
-        var targetSpan = target.AsSpan();
-        int[] classIdx = ArrayPool<int>.Shared.Rent(n);
-        var classMap = new Dictionary<double, int>();
-        int k = 0;
-
-        try
-        {
-            if (isDouble)
-            {
-                ref double tRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(targetSpan));
-                for (int i = 0; i < n; i++)
-                {
-                    double tv = Unsafe.Add(ref tRef, i);
-                    if (!classMap.TryGetValue(tv, out int c))
-                    {
-                        c = k++;
-                        classMap.Add(tv, c);
-                    }
-
-                    classIdx[i] = c;
-                }
-            }
-            else
-            {
-                ref float tRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(targetSpan));
-                for (int i = 0; i < n; i++)
-                {
-                    double tv = Unsafe.Add(ref tRef, i);
-                    if (!classMap.TryGetValue(tv, out int c))
-                    {
-                        c = k++;
-                        classMap.Add(tv, c);
-                    }
-
-                    classIdx[i] = c;
-                }
-            }
+        int[] classIdx = FilterStatisticTensorOps.ClassIndex(target, out int k);
 
             int[] classCounts = ArrayPool<int>.Shared.Rent(Math.Max(1, k));
             double[] classSums = ArrayPool<double>.Shared.Rent(Math.Max(1, k));
@@ -643,15 +628,10 @@ public class GenericUnivariateSelect<T> : TransformerBase<T, Matrix<T>, Matrix<T
                 ArrayPool<double>.Shared.Return(classSums);
             }
 
-            var pValues = k - 1 > 0 && n - k > 0
-                ? FilterStatisticTensorOps.FSurvival(Tensor<T>.FromVector(scoresVec), k - 1, n - k).ToVector()
-                : CreateFilledVector(p, NumOps.One);
-            return (scoresVec, pValues);
-        }
-        finally
-        {
-            ArrayPool<int>.Shared.Return(classIdx);
-        }
+        var pValues = k - 1 > 0 && n - k > 0
+            ? FilterStatisticTensorOps.FSurvival(Tensor<T>.FromVector(scoresVec), k - 1, n - k).ToVector()
+            : CreateFilledVector(p, NumOps.One);
+        return (scoresVec, pValues);
     }
 
     private (Vector<T> Scores, Vector<T>? PValues) ComputeFRegression(Matrix<T> data, Vector<T> target, int n)
@@ -836,6 +816,11 @@ public class GenericUnivariateSelect<T> : TransformerBase<T, Matrix<T>, Matrix<T
             int rows = data.Rows;
             int srcCols = data.Columns;
             int dstCols = _selectedIndices.Length;
+            foreach (int index in _selectedIndices)
+            {
+                if ((uint)index >= (uint)srcCols)
+                    throw new ArgumentOutOfRangeException(nameof(data), "A selected column is outside the input matrix.");
+            }
             var result = new Matrix<T>(rows, dstCols);
             var srcSpan = data.AsSpan();
             var dstSpan = result.AsWritableSpan();

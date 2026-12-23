@@ -177,14 +177,14 @@ public class BidirectionalSelection<T> : TransformerBase<T, Matrix<T>, Matrix<T>
     private void FitCpuFast(Matrix<T> data, Vector<T> target, int n, int p)
     {
         bool isDouble = typeof(T) == typeof(double);
-        double eps = isDouble ? 1e-10 : 1e-6;
+        double eps = isDouble ? 1e-10 : (double)1e-10f;
         double invN = 1.0 / n;
 
         var centeredCols = ArrayPool<double>.Shared.Rent(p * n);
         var colNorms = ArrayPool<double>.Shared.Rent(p);
         var targetCorr = ArrayPool<double>.Shared.Rent(p);
         var targetCorrSq = ArrayPool<double>.Shared.Rent(p);
-        var absPairCorr = ArrayPool<double>.Shared.Rent(p * p);
+        double[]?[] pairCorrRows = new double[p][];
         var isSelected = ArrayPool<bool>.Shared.Rent(p);
         var selList = ArrayPool<int>.Shared.Rent(p);
         var importances = ArrayPool<double>.Shared.Rent(p);
@@ -272,14 +272,19 @@ public class BidirectionalSelection<T> : TransformerBase<T, Matrix<T>, Matrix<T>
                 ArrayPool<double>.Shared.Return(yCentered);
             }
 
-            // Precompute pairwise |Pearson r|
-            for (int i = 0; i < p; i++)
+            double[] GetOrComputePairRow(int featureIdx)
             {
-                absPairCorr[i * p + i] = 0.0;
-                int offI = i * n;
-                double ni = colNorms[i];
-                for (int j = i + 1; j < p; j++)
+                double[]? existing = pairCorrRows[featureIdx];
+                if (existing is not null)
+                    return existing;
+
+                double[] row = ArrayPool<double>.Shared.Rent(p);
+                row[featureIdx] = 0.0;
+                int offI = featureIdx * n;
+                double ni = colNorms[featureIdx];
+                for (int j = 0; j < p; j++)
                 {
+                    if (j == featureIdx) continue;
                     double denom = ni * colNorms[j];
                     double r = 0.0;
                     if (denom > eps)
@@ -290,9 +295,10 @@ public class BidirectionalSelection<T> : TransformerBase<T, Matrix<T>, Matrix<T>
                             dot += centeredCols[offI + k] * centeredCols[offJ + k];
                         r = Math.Abs(dot / denom);
                     }
-                    absPairCorr[i * p + j] = r;
-                    absPairCorr[j * p + i] = r;
+                    row[j] = r;
                 }
+                pairCorrRows[featureIdx] = row;
+                return row;
             }
 
             int selCount = 0;
@@ -317,9 +323,8 @@ public class BidirectionalSelection<T> : TransformerBase<T, Matrix<T>, Matrix<T>
                     if (isSelected[j]) continue;
                     double newSumSq = curSumSq + targetCorrSq[j];
                     double pairDelta = 0.0;
-                    int rowJ = j * p;
                     for (int s = 0; s < selCount; s++)
-                        pairDelta += absPairCorr[rowJ + selList[s]];
+                        pairDelta += GetOrComputePairRow(selList[s])[j];
 
                     int newCount = selCount + 1;
                     double score = newSumSq;
@@ -362,10 +367,10 @@ public class BidirectionalSelection<T> : TransformerBase<T, Matrix<T>, Matrix<T>
                         int j = selList[s];
                         double newSumSq = curSumSq - targetCorrSq[j];
                         double pairDelta = 0.0;
-                        int rowJ = j * p;
+                        double[] rowJ = GetOrComputePairRow(j);
                         for (int t = 0; t < selCount; t++)
                         {
-                            if (t != s) pairDelta += absPairCorr[rowJ + selList[t]];
+                            if (t != s) pairDelta += rowJ[selList[t]];
                         }
 
                         int newCount = selCount - 1;
@@ -447,7 +452,12 @@ public class BidirectionalSelection<T> : TransformerBase<T, Matrix<T>, Matrix<T>
             ArrayPool<double>.Shared.Return(colNorms);
             ArrayPool<double>.Shared.Return(targetCorr);
             ArrayPool<double>.Shared.Return(targetCorrSq);
-            ArrayPool<double>.Shared.Return(absPairCorr);
+            for (int j = 0; j < p; j++)
+            {
+                double[]? row = pairCorrRows[j];
+                if (row is not null)
+                    ArrayPool<double>.Shared.Return(row);
+            }
             ArrayPool<bool>.Shared.Return(isSelected);
             ArrayPool<int>.Shared.Return(selList);
             ArrayPool<double>.Shared.Return(importances);
@@ -493,6 +503,12 @@ public class BidirectionalSelection<T> : TransformerBase<T, Matrix<T>, Matrix<T>
             int n = data.Rows;
             int p = data.Columns;
             int k = _selectedIndices.Length;
+            foreach (int index in _selectedIndices)
+            {
+                if ((uint)index >= (uint)p)
+                    throw new ArgumentOutOfRangeException(
+                        nameof(data), "A selected column is outside the input matrix.");
+            }
             var result = new Matrix<T>(n, k);
             var src = data.AsSpan();
             var dst = result.AsWritableSpan();

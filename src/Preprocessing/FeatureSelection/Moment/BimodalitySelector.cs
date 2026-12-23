@@ -159,25 +159,40 @@ public class BimodalitySelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, I
                 }
 
                 mean *= invN;
-                double sumSq = 0.0;
+                double maxAbs = 0.0;
                 for (int i = 0; i < n; i++)
                 {
                     double c = colBuf[i] - mean;
                     colBuf[i] = c;
-                    sumSq += c * c;
+                    double a = Math.Abs(c);
+                    if (a > maxAbs) maxAbs = a;
                 }
-                double std = Math.Sqrt(sumSq * invN);
+                if (maxAbs == 0.0)
+                {
+                    scores[j] = 0.0;
+                    continue;
+                }
+
+                double sumSqScaled = 0.0;
+                for (int i = 0; i < n; i++)
+                {
+                    double s = colBuf[i] / maxAbs;
+                    colBuf[i] = s;
+                    sumSqScaled += s * s;
+                }
+                double scaledStd = Math.Sqrt(sumSqScaled * invN);
+                double std = maxAbs * scaledStd;
                 if (std < 1e-10)
                 {
                     scores[j] = 0.0;
                     continue;
                 }
 
-                double invStd = 1.0 / std;
+                double invScaledStd = 1.0 / scaledStd;
                 double sumZ3 = 0.0, sumZ4 = 0.0;
                 for (int i = 0; i < n; i++)
                 {
-                    double z = colBuf[i] * invStd;
+                    double z = colBuf[i] * invScaledStd;
                     double z2 = z * z;
                     sumZ3 += z2 * z;
                     sumZ4 += z2 * z2;
@@ -256,6 +271,12 @@ public class BimodalitySelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, I
             int n = data.Rows;
             int p = data.Columns;
             int k = _selectedIndices.Length;
+            foreach (int index in _selectedIndices)
+            {
+                if ((uint)index >= (uint)p)
+                    throw new ArgumentOutOfRangeException(
+                        nameof(data), "A selected column is outside the input matrix.");
+            }
             var result = new Matrix<T>(n, k);
             var src = data.AsSpan();
             var dst = result.AsWritableSpan();

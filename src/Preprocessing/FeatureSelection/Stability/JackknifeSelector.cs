@@ -121,12 +121,14 @@ public class JackknifeSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, IS
     private void FitCpuFast(Matrix<T> data, Vector<T> target, int n, int p)
     {
         bool isDouble = typeof(T) == typeof(double);
-        double eps = isDouble ? 1e-10 : 1e-6;
-        double stabEps = isDouble ? 1e-6 : 1e-5;
+        double eps = isDouble ? 1e-10 : (double)1e-10f;
+        double stabEps = isDouble ? 1e-6 : (double)1e-6f;
         int nIter = Math.Min(n, _maxJackknifeIterations);
         double invN = 1.0 / n;
 
+        var yRaw = ArrayPool<double>.Shared.Rent(n);
         var yCentered = ArrayPool<double>.Shared.Rent(n);
+        var xColRaw = ArrayPool<double>.Shared.Rent(n);
         var xColCentered = ArrayPool<double>.Shared.Rent(n);
         var looCorrs = ArrayPool<double>.Shared.Rent(Math.Max(nIter, 1));
         var meanImp = ArrayPool<double>.Shared.Rent(p);
@@ -142,16 +144,26 @@ public class JackknifeSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, IS
             if (isDouble)
             {
                 ref double ySpan = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(targetSpan));
-                for (int i = 0; i < n; i++) yMean += Unsafe.Add(ref ySpan, i);
+                for (int i = 0; i < n; i++)
+                {
+                    double yv = Unsafe.Add(ref ySpan, i);
+                    yRaw[i] = yv;
+                    yMean += yv;
+                }
                 yMean *= invN;
-                for (int i = 0; i < n; i++) yCentered[i] = Unsafe.Add(ref ySpan, i) - yMean;
+                for (int i = 0; i < n; i++) yCentered[i] = yRaw[i] - yMean;
             }
             else
             {
                 ref float ySpan = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(targetSpan));
-                for (int i = 0; i < n; i++) yMean += Unsafe.Add(ref ySpan, i);
+                for (int i = 0; i < n; i++)
+                {
+                    double yv = Unsafe.Add(ref ySpan, i);
+                    yRaw[i] = yv;
+                    yMean += yv;
+                }
                 yMean *= invN;
-                for (int i = 0; i < n; i++) yCentered[i] = Unsafe.Add(ref ySpan, i) - yMean;
+                for (int i = 0; i < n; i++) yCentered[i] = yRaw[i] - yMean;
             }
 
             double syyFull = 0.0;
@@ -178,7 +190,7 @@ public class JackknifeSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, IS
                     for (int i = 0; i < n; i++)
                     {
                         double val = Unsafe.Add(ref dSpan, i * p + j);
-                        xColCentered[i] = val;
+                        xColRaw[i] = val;
                         xMean += val;
                     }
                 }
@@ -188,7 +200,7 @@ public class JackknifeSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, IS
                     for (int i = 0; i < n; i++)
                     {
                         double val = Unsafe.Add(ref dSpan, i * p + j);
-                        xColCentered[i] = val;
+                        xColRaw[i] = val;
                         xMean += val;
                     }
                 }
@@ -197,13 +209,14 @@ public class JackknifeSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, IS
                 double sxxFull = 0.0, sxyFull = 0.0;
                 for (int i = 0; i < n; i++)
                 {
-                    double xc = xColCentered[i] - xMean;
+                    double xc = xColRaw[i] - xMean;
                     xColCentered[i] = xc;
                     sxxFull += xc * xc;
                     sxyFull += xc * yCentered[i];
                 }
 
-                // O(1) exact shifted-by-mean leave-one-out Pearson |r| for each leave = 0..nIter-1
+                // O(1) exact shifted-by-mean leave-one-out Pearson |r| for each leave = 0..nIter-1,
+                // falling back to direct retained-row centering when an omitted outlier cancels variation
                 double sumR = 0.0;
                 for (int leave = 0; leave < nIter; leave++)
                 {
@@ -212,8 +225,16 @@ public class JackknifeSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, IS
                     double sxxLoo = sxxFull - looScale * xc * xc;
                     double syyLoo = syyFull - looScale * yc * yc;
                     double sxyLoo = sxyFull - looScale * xc * yc;
-                    double denom = Math.Sqrt((sxxLoo > 0.0 ? sxxLoo : 0.0) * (syyLoo > 0.0 ? syyLoo : 0.0));
-                    double r = denom > eps ? Math.Abs(sxyLoo / denom) : 0.0;
+                    double r;
+                    if ((sxxFull > 0.0 && sxxLoo <= sxxFull * 1e-6) || (syyFull > 0.0 && syyLoo <= syyFull * 1e-6))
+                    {
+                        r = ComputeLooAbsCorrDirect(xColRaw, yRaw, n, leave, eps);
+                    }
+                    else
+                    {
+                        double denom = Math.Sqrt((sxxLoo > 0.0 ? sxxLoo : 0.0) * (syyLoo > 0.0 ? syyLoo : 0.0));
+                        r = denom > eps ? Math.Abs(sxyLoo / denom) : 0.0;
+                    }
                     looCorrs[leave] = r;
                     sumR += r;
                 }
@@ -273,7 +294,9 @@ public class JackknifeSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, IS
         }
         finally
         {
+            ArrayPool<double>.Shared.Return(yRaw);
             ArrayPool<double>.Shared.Return(yCentered);
+            ArrayPool<double>.Shared.Return(xColRaw);
             ArrayPool<double>.Shared.Return(xColCentered);
             ArrayPool<double>.Shared.Return(looCorrs);
             ArrayPool<double>.Shared.Return(meanImp);
@@ -281,6 +304,35 @@ public class JackknifeSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, IS
             ArrayPool<double>.Shared.Return(stability);
             ArrayPool<int>.Shared.Return(idxBuf);
         }
+    }
+
+    private static double ComputeLooAbsCorrDirect(double[] xRaw, double[] yRaw, int n, int leave, double eps)
+    {
+        int m = n - 1;
+        if (m < 2) return 0.0;
+        double invM = 1.0 / m;
+        double xMean = 0.0, yMean = 0.0;
+        for (int i = 0; i < n; i++)
+        {
+            if (i == leave) continue;
+            xMean += xRaw[i];
+            yMean += yRaw[i];
+        }
+        xMean *= invM;
+        yMean *= invM;
+
+        double sxx = 0.0, syy = 0.0, sxy = 0.0;
+        for (int i = 0; i < n; i++)
+        {
+            if (i == leave) continue;
+            double dx = xRaw[i] - xMean;
+            double dy = yRaw[i] - yMean;
+            sxx += dx * dx;
+            syy += dy * dy;
+            sxy += dx * dy;
+        }
+        double denom = Math.Sqrt(sxx * syy);
+        return denom > eps ? Math.Abs(sxy / denom) : 0.0;
     }
 
     /// <inheritdoc />
@@ -302,6 +354,12 @@ public class JackknifeSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, IS
             int n = data.Rows;
             int p = data.Columns;
             int k = _selectedIndices.Length;
+            foreach (int index in _selectedIndices)
+            {
+                if ((uint)index >= (uint)p)
+                    throw new ArgumentOutOfRangeException(
+                        nameof(data), "A selected column is outside the input matrix.");
+            }
             var result = new Matrix<T>(n, k);
             var src = data.AsSpan();
             var dst = result.AsWritableSpan();

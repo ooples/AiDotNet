@@ -207,7 +207,11 @@ public class UniformitySelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, I
             {
                 ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(scoreSpan));
                 for (int j = 0; j < p; j++)
-                    Unsafe.Add(ref dst, j) = (float)scores[j];
+                {
+                    float f = (float)scores[j];
+                    scores[j] = f;
+                    Unsafe.Add(ref dst, j) = f;
+                }
             }
             _uniformityScores = scoreVec;
 
@@ -282,6 +286,12 @@ public class UniformitySelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, I
             int n = data.Rows;
             int p = data.Columns;
             int k = _selectedIndices.Length;
+            foreach (int index in _selectedIndices)
+            {
+                if ((uint)index >= (uint)p)
+                    throw new ArgumentOutOfRangeException(
+                        nameof(data), "A selected column is outside the input matrix.");
+            }
             var result = new Matrix<T>(n, k);
             var srcSpan = data.AsSpan();
             var dstSpan = result.AsWritableSpan();

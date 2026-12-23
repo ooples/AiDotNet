@@ -155,7 +155,7 @@ public class ConditionalEntropySelector<T> : TransformerBase<T, Matrix<T>, Matri
                 if (v > tMax) tMax = v;
             }
             double tRange = tMax - tMin;
-            if (tRange < 1e-10)
+            if (!(isDouble ? tRange > 1e-10 : (float)tRange > 1e-10f))
             {
                 Array.Clear(yBin, 0, n);
                 yCounts[0] = n;
@@ -211,7 +211,7 @@ public class ConditionalEntropySelector<T> : TransformerBase<T, Matrix<T>, Matri
                 }
 
                 double cRange = cMax - cMin;
-                if (cRange < 1e-10)
+                if (!(isDouble ? cRange > 1e-10 : (float)cRange > 1e-10f))
                 {
                     // Constant column: H(Y|X) == H(Y) => reduction == 0
                     scores[j] = 0.0;
@@ -291,7 +291,9 @@ public class ConditionalEntropySelector<T> : TransformerBase<T, Matrix<T>, Matri
                 for (int j = 0; j < p; j++) order[j] = j;
                 Array.Sort(order, 0, p, Comparer<int>.Create((aIdx, bIdx) =>
                 {
-                    int cmp = scores[bIdx].CompareTo(scores[aIdx]);
+                    int cmp = isDouble
+                        ? scores[bIdx].CompareTo(scores[aIdx])
+                        : ((float)scores[bIdx]).CompareTo((float)scores[aIdx]);
                     return cmp != 0 ? cmp : aIdx.CompareTo(bIdx);
                 }));
                 var selected = new int[numToSelect];
@@ -337,6 +339,11 @@ public class ConditionalEntropySelector<T> : TransformerBase<T, Matrix<T>, Matri
             int n = data.Rows;
             int p = data.Columns;
             int k = _selectedIndices.Length;
+            foreach (int index in _selectedIndices)
+            {
+                if ((uint)index >= (uint)p)
+                    throw new ArgumentOutOfRangeException(nameof(data), "A selected column is outside the input matrix.");
+            }
             var result = new Matrix<T>(n, k);
             var srcSpan = data.AsSpan();
             var dstSpan = result.AsWritableSpan();

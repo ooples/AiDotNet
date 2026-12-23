@@ -125,21 +125,33 @@ public class FourierMagnitudeSelector<T> : TransformerBase<T, Matrix<T>, Matrix<
                 for (int i = 0; i < n; i++)
                 {
                     int rowOff = i * p;
+                    double sign = (i & 1) == 0 ? 1.0 : -1.0;
                     if (isDouble)
                     {
                         for (int j = 0; j < p; j++)
-                            means[j] += Unsafe.Add(ref dData, rowOff + j);
+                        {
+                            double v = Unsafe.Add(ref dData, rowOff + j);
+                            means[j] += v;
+                            if (isEven) nyquist[j] += sign * v;
+                        }
                     }
                     else
                     {
                         for (int j = 0; j < p; j++)
-                            means[j] += Unsafe.Add(ref fData, rowOff + j);
+                        {
+                            double v = Unsafe.Add(ref fData, rowOff + j);
+                            means[j] += v;
+                            if (isEven) nyquist[j] += sign * v;
+                        }
                     }
                 }
 
                 double invN = 1.0 / n;
                 for (int j = 0; j < p; j++)
+                {
                     means[j] *= invN;
+                    if (isEven) nyquist[j] *= invN;
+                }
 
                 for (int i = 0; i < n; i++)
                 {
@@ -150,8 +162,8 @@ public class FourierMagnitudeSelector<T> : TransformerBase<T, Matrix<T>, Matrix<
                         for (int j = 0; j < p; j++)
                         {
                             double c = Unsafe.Add(ref dData, rowOff + j) - means[j];
-                            sumSq[j] += c * c;
-                            if (isEven) nyquist[j] += sign * c;
+                            double r = isEven ? c - sign * nyquist[j] : c;
+                            sumSq[j] += r * r;
                         }
                     }
                     else
@@ -159,16 +171,15 @@ public class FourierMagnitudeSelector<T> : TransformerBase<T, Matrix<T>, Matrix<
                         for (int j = 0; j < p; j++)
                         {
                             double c = Unsafe.Add(ref fData, rowOff + j) - means[j];
-                            sumSq[j] += c * c;
-                            if (isEven) nyquist[j] += sign * c;
+                            double r = isEven ? c - sign * nyquist[j] : c;
+                            sumSq[j] += r * r;
                         }
                     }
                 }
 
                 for (int j = 0; j < p; j++)
                 {
-                    double e = isEven ? 0.5 * (sumSq[j] - (nyquist[j] * nyquist[j]) * invN) : 0.5 * sumSq[j];
-                    energies[j] = e > 0.0 ? e : 0.0;
+                    energies[j] = 0.5 * sumSq[j];
                 }
             }
 
@@ -195,7 +206,7 @@ public class FourierMagnitudeSelector<T> : TransformerBase<T, Matrix<T>, Matrix<
                 for (int j = 0; j < p; j++) order[j] = j;
                 Array.Sort(order, 0, p, Comparer<int>.Create((aIdx, bIdx) =>
                 {
-                    int cmp = energies[bIdx].CompareTo(energies[aIdx]);
+                    int cmp = Comparer<T>.Default.Compare(energyVec[bIdx], energyVec[aIdx]);
                     return cmp != 0 ? cmp : aIdx.CompareTo(bIdx);
                 }));
                 var selected = new int[numToSelect];
@@ -239,6 +250,11 @@ public class FourierMagnitudeSelector<T> : TransformerBase<T, Matrix<T>, Matrix<
             int n = data.Rows;
             int p = data.Columns;
             int k = _selectedIndices.Length;
+            foreach (int index in _selectedIndices)
+            {
+                if ((uint)index >= (uint)p)
+                    throw new ArgumentOutOfRangeException(nameof(data), "A selected column is outside the input matrix.");
+            }
             var result = new Matrix<T>(n, k);
             var srcSpan = data.AsSpan();
             var dstSpan = result.AsWritableSpan();

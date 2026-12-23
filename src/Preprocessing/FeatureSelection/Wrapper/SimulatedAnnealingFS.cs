@@ -309,9 +309,13 @@ public class SimulatedAnnealingFS<T> : TransformerBase<T, Matrix<T>, Matrix<T>>,
                 int nCount = curCount;
 
                 int numFlips = random.NextDouble() < 0.7 ? 1 : 2;
+                int firstFlipIdx = -1;
+                bool sameIndexTwice = false;
                 for (int f = 0; f < numFlips; f++)
                 {
                     int flipIdx = random.Next(p);
+                    if (f == 0) firstFlipIdx = flipIdx;
+                    else sameIndexTwice = flipIdx == firstFlipIdx;
                     if (neighbor[flipIdx])
                     {
                         neighbor[flipIdx] = false;
@@ -324,6 +328,12 @@ public class SimulatedAnnealingFS<T> : TransformerBase<T, Matrix<T>, Matrix<T>>,
                         nSum += absCorr[flipIdx];
                         nCount++;
                     }
+                }
+
+                if (sameIndexTwice)
+                {
+                    nSum = curSum;
+                    nCount = curCount;
                 }
 
                 if (nCount == 0)
@@ -468,6 +478,12 @@ public class SimulatedAnnealingFS<T> : TransformerBase<T, Matrix<T>, Matrix<T>>,
             int n = data.Rows;
             int p = data.Columns;
             int k = _selectedIndices.Length;
+            foreach (int index in _selectedIndices)
+            {
+                if ((uint)index >= (uint)p)
+                    throw new ArgumentOutOfRangeException(
+                        nameof(data), "A selected column is outside the input matrix.");
+            }
             var result = new Matrix<T>(n, k);
             var src = data.AsSpan();
             var dst = result.AsWritableSpan();

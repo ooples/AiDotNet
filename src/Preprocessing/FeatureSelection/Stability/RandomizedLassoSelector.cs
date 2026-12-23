@@ -142,10 +142,10 @@ public class RandomizedLassoSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T
     private void FitCpuFast(Matrix<T> data, Vector<T> target, int n, int p)
     {
         bool isDouble = typeof(T) == typeof(double);
-        double eps = isDouble ? 1e-10 : 1e-6;
+        double eps = isDouble ? 1e-10 : (double)1e-10f;
         double invN = 1.0 / n;
         double invNm1 = 1.0 / (n - 1);
-        int sampleSize = (int)(n * _sampleFraction);
+        int sampleSize = Math.Min(n, (int)(n * _sampleFraction));
 
         var rand = _randomState.HasValue
             ? RandomHelper.CreateSeededRandom(_randomState.Value)
@@ -155,14 +155,13 @@ public class RandomizedLassoSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T
         var yCentered = ArrayPool<double>.Shared.Rent(n);
         var randKeys = ArrayPool<int>.Shared.Rent(n);
         var rowOrder = ArrayPool<int>.Shared.Rent(n);
-        var xSub = ArrayPool<double>.Shared.Rent(p * Math.Max(sampleSize, 1));
-        var ySub = ArrayPool<double>.Shared.Rent(Math.Max(sampleSize, 1));
-        var residual = ArrayPool<double>.Shared.Rent(Math.Max(sampleSize, 1));
-        var colNormSq = ArrayPool<double>.Shared.Rent(p);
-        var beta = ArrayPool<double>.Shared.Rent(p);
         var selCounts = ArrayPool<int>.Shared.Rent(p);
         var probs = ArrayPool<double>.Shared.Rent(p);
         var idxBuf = ArrayPool<int>.Shared.Rent(p);
+        var singletons = new int[p];
+        for (int j = 0; j < p; j++) singletons[j] = j;
+        var xSubArr = sampleSize > 0 ? new T[sampleSize * p] : Array.Empty<T>();
+        var ySubArr = sampleSize > 0 ? new T[sampleSize] : Array.Empty<T>();
         try
         {
             Array.Clear(selCounts, 0, p);
@@ -233,9 +232,9 @@ public class RandomizedLassoSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T
                 }
             }
 
-            double invM = sampleSize > 0 ? 1.0 / sampleSize : 0.0;
-            double alpha = _alpha;
             int[] weightShape = new[] { 1, p };
+            int[] xSubShape = new[] { sampleSize, p };
+            int[] ySubShape = new[] { sampleSize };
 
             for (int iter = 0; iter < _nIterations; iter++)
             {
@@ -253,73 +252,65 @@ public class RandomizedLassoSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T
                 // Use Engine.TensorUniform on [1, p] to preserve exact RNG parity with fallback
                 var weightsTensor = Engine.TensorUniform<T>(weightShape, 1.0 - _weaknessRange, 1.0, rand.Next());
                 var wSpan = weightsTensor.Data.Span;
-
                 if (sampleSize <= 0)
                     continue;
 
-                for (int i = 0; i < sampleSize; i++)
+                if (isDouble)
                 {
-                    double yv = yCentered[rowOrder[i]];
-                    ySub[i] = yv;
-                    residual[i] = yv;
-                }
-
-                for (int j = 0; j < p; j++)
-                {
-                    double wj = isDouble
-                        ? Unsafe.Add(ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(wSpan)), j)
-                        : Unsafe.Add(ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(wSpan)), j);
-                    int srcOff = j * n;
-                    int dstOff = j * sampleSize;
-                    double normSq = 0.0;
+                    ref double wRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(wSpan));
+                    ref double xSubRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(xSubArr.AsSpan()));
+                    ref double ySubRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(ySubArr.AsSpan()));
                     for (int i = 0; i < sampleSize; i++)
                     {
-                        double xv = xNorm[srcOff + rowOrder[i]] * wj;
-                        xSub[dstOff + i] = xv;
-                        normSq += xv * xv;
-                    }
-                    colNormSq[j] = normSq * invM;
-                }
-
-                // Coordinate descent for Lasso: (1/2m)||y - X b||^2 + alpha ||b||_1
-                Array.Clear(beta, 0, p);
-                for (int cd = 0; cd < 1000; cd++)
-                {
-                    double maxChange = 0.0;
-                    for (int j = 0; j < p; j++)
-                    {
-                        double denom = colNormSq[j];
-                        if (denom <= 1e-12)
-                            continue;
-                        double oldB = beta[j];
-                        int colOff = j * sampleSize;
-                        double dot = 0.0;
-                        for (int i = 0; i < sampleSize; i++)
-                            dot += xSub[colOff + i] * residual[i];
-                        double rho = dot * invM + denom * oldB;
-                        double newB;
-                        if (rho > alpha) newB = (rho - alpha) / denom;
-                        else if (rho < -alpha) newB = (rho + alpha) / denom;
-                        else newB = 0.0;
-
-                        double delta = newB - oldB;
-                        if (delta != 0.0)
+                        int ri = rowOrder[i];
+                        Unsafe.Add(ref ySubRef, i) = yCentered[ri];
+                        int rowOff = i * p;
+                        for (int j = 0; j < p; j++)
                         {
-                            beta[j] = newB;
-                            for (int i = 0; i < sampleSize; i++)
-                                residual[i] -= delta * xSub[colOff + i];
-                            double ad = Math.Abs(delta);
-                            if (ad > maxChange) maxChange = ad;
+                            Unsafe.Add(ref xSubRef, rowOff + j) = xNorm[j * n + ri] * Unsafe.Add(ref wRef, j);
                         }
                     }
-                    if (maxChange < 1e-6)
-                        break;
+                }
+                else
+                {
+                    ref float wRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(wSpan));
+                    ref float xSubRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(xSubArr.AsSpan()));
+                    ref float ySubRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(ySubArr.AsSpan()));
+                    for (int i = 0; i < sampleSize; i++)
+                    {
+                        int ri = rowOrder[i];
+                        Unsafe.Add(ref ySubRef, i) = (float)yCentered[ri];
+                        int rowOff = i * p;
+                        for (int j = 0; j < p; j++)
+                        {
+                            Unsafe.Add(ref xSubRef, rowOff + j) = (float)(xNorm[j * n + ri] * Unsafe.Add(ref wRef, j));
+                        }
+                    }
                 }
 
-                for (int j = 0; j < p; j++)
+                // Use FISTA via SparseGroupElasticNet to preserve exact support behavior on correlated/duplicate columns
+                var betaTensor = SparseRegressionOps.SparseGroupElasticNet(
+                    new Tensor<T>(xSubArr, xSubShape), new Tensor<T>(ySubArr, ySubShape),
+                    singletons, _alpha, 0, 0, 1000, 1e-6);
+                var betaSpan = betaTensor.Data.Span;
+                if (isDouble)
                 {
-                    if (Math.Abs(beta[j]) > eps)
-                        selCounts[j]++;
+                    ref double bRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(betaSpan));
+                    for (int j = 0; j < p; j++)
+                    {
+                        if (Math.Abs(Unsafe.Add(ref bRef, j)) > eps)
+                            selCounts[j]++;
+                    }
+                }
+                else
+                {
+                    ref float bRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(betaSpan));
+                    float epsF = (float)eps;
+                    for (int j = 0; j < p; j++)
+                    {
+                        if (Math.Abs(Unsafe.Add(ref bRef, j)) > epsF)
+                            selCounts[j]++;
+                    }
                 }
             }
 
@@ -360,11 +351,6 @@ public class RandomizedLassoSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T
             ArrayPool<double>.Shared.Return(yCentered);
             ArrayPool<int>.Shared.Return(randKeys);
             ArrayPool<int>.Shared.Return(rowOrder);
-            ArrayPool<double>.Shared.Return(xSub);
-            ArrayPool<double>.Shared.Return(ySub);
-            ArrayPool<double>.Shared.Return(residual);
-            ArrayPool<double>.Shared.Return(colNormSq);
-            ArrayPool<double>.Shared.Return(beta);
             ArrayPool<int>.Shared.Return(selCounts);
             ArrayPool<double>.Shared.Return(probs);
             ArrayPool<int>.Shared.Return(idxBuf);
@@ -397,6 +383,12 @@ public class RandomizedLassoSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T
             int n = data.Rows;
             int p = data.Columns;
             int k = _selectedIndices.Length;
+            foreach (int index in _selectedIndices)
+            {
+                if ((uint)index >= (uint)p)
+                    throw new ArgumentOutOfRangeException(
+                        nameof(data), "A selected column is outside the input matrix.");
+            }
             var result = new Matrix<T>(n, k);
             var src = data.AsSpan();
             var dst = result.AsWritableSpan();

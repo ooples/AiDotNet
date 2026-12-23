@@ -191,7 +191,33 @@ public class LOFBasedSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, IFi
                         for (int m = i + 1; m < n; m++)
                         {
                             double dj = ci - colBuf[m];
-                            double sq = fullSqDist[offI + m] - dj * dj;
+                            double dj2 = dj * dj;
+                            double full = fullSqDist[offI + m];
+                            double sq = full - dj2;
+                            if (dj2 > 0.5 * full || double.IsInfinity(full))
+                            {
+                                sq = 0.0;
+                                int rowI = i * p;
+                                int rowM = m * p;
+                                if (isDouble)
+                                {
+                                    for (int j = 0; j < p; j++)
+                                    {
+                                        if (j == excludeJ) continue;
+                                        double diff = Unsafe.Add(ref dData, rowI + j) - Unsafe.Add(ref dData, rowM + j);
+                                        sq += diff * diff;
+                                    }
+                                }
+                                else
+                                {
+                                    for (int j = 0; j < p; j++)
+                                    {
+                                        if (j == excludeJ) continue;
+                                        double diff = Unsafe.Add(ref fData, rowI + j) - Unsafe.Add(ref fData, rowM + j);
+                                        sq += diff * diff;
+                                    }
+                                }
+                            }
                             double d = sq > 0.0 ? Math.Sqrt(sq) : 0.0;
                             dist[offI + m] = d;
                             dist[m * n + i] = d;
@@ -392,6 +418,12 @@ public class LOFBasedSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, IFi
             int n = data.Rows;
             int p = data.Columns;
             int k = _selectedIndices.Length;
+            foreach (int index in _selectedIndices)
+            {
+                if ((uint)index >= (uint)p)
+                    throw new ArgumentOutOfRangeException(
+                        nameof(data), "A selected column is outside the input matrix.");
+            }
             var result = new Matrix<T>(n, k);
             var srcSpan = data.AsSpan();
             var dstSpan = result.AsWritableSpan();

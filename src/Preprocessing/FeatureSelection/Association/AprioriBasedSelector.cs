@@ -161,6 +161,7 @@ public class AprioriBasedSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>,
         byte[] posPool = ArrayPool<byte>.Shared.Rent(n);
         int[] featCounts = ArrayPool<int>.Shared.Rent(bins);
         int[] jointCounts = ArrayPool<int>.Shared.Rent(bins);
+        double[] doubleScores = ArrayPool<double>.Shared.Rent(p);
 
         try
         {
@@ -232,6 +233,7 @@ public class AprioriBasedSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>,
 
                     if (!hasAny)
                     {
+                        doubleScores[j] = 0.0;
                         Unsafe.Add(ref sRef, j) = 0.0;
                         continue;
                     }
@@ -276,6 +278,7 @@ public class AprioriBasedSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>,
                         }
                     }
 
+                    doubleScores[j] = bestScore;
                     Unsafe.Add(ref sRef, j) = bestScore;
                 }
             }
@@ -310,6 +313,7 @@ public class AprioriBasedSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>,
 
                     if (!hasAny)
                     {
+                        doubleScores[j] = 0.0;
                         Unsafe.Add(ref sRef, j) = 0f;
                         continue;
                     }
@@ -354,57 +358,43 @@ public class AprioriBasedSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>,
                         }
                     }
 
+                    doubleScores[j] = bestScore;
                     Unsafe.Add(ref sRef, j) = (float)bestScore;
                 }
             }
+
+            _associationScores = scoresVec;
+            _selectedIndices = SelectTopKDirect(doubleScores, p, Math.Min(_nFeaturesToSelect, p));
         }
         finally
         {
             ArrayPool<byte>.Shared.Return(posPool);
             ArrayPool<int>.Shared.Return(featCounts);
             ArrayPool<int>.Shared.Return(jointCounts);
+            ArrayPool<double>.Shared.Return(doubleScores);
         }
 
-        _associationScores = scoresVec;
-        _selectedIndices = SelectTopKDirect(scoresVec, Math.Min(_nFeaturesToSelect, p));
         return true;
     }
 
-    private static int[] SelectTopKDirect(Vector<T> scores, int k)
+    private static int[] SelectTopKDirect(double[] scores, int p, int k)
     {
-        int p = scores.Length;
         if (k <= 0 || p == 0)
         {
             return Array.Empty<int>();
         }
 
         var idx = ArrayPool<int>.Shared.Rent(p);
-        var vals = ArrayPool<double>.Shared.Rent(p);
         try
         {
-            var span = scores.AsSpan();
-            if (typeof(T) == typeof(double))
+            for (int i = 0; i < p; i++)
             {
-                ref double sRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(span));
-                for (int i = 0; i < p; i++)
-                {
-                    idx[i] = i;
-                    vals[i] = Unsafe.Add(ref sRef, i);
-                }
-            }
-            else
-            {
-                ref float sRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(span));
-                for (int i = 0; i < p; i++)
-                {
-                    idx[i] = i;
-                    vals[i] = Unsafe.Add(ref sRef, i);
-                }
+                idx[i] = i;
             }
 
             Array.Sort(idx, 0, p, Comparer<int>.Create((a, b) =>
             {
-                int cmp = vals[b].CompareTo(vals[a]);
+                int cmp = scores[b].CompareTo(scores[a]);
                 return cmp != 0 ? cmp : a.CompareTo(b);
             }));
 
@@ -416,7 +406,6 @@ public class AprioriBasedSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>,
         finally
         {
             ArrayPool<int>.Shared.Return(idx);
-            ArrayPool<double>.Shared.Return(vals);
         }
     }
 
@@ -471,6 +460,12 @@ public class AprioriBasedSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>,
             int rows = data.Rows;
             int srcCols = data.Columns;
             int dstCols = _selectedIndices.Length;
+            foreach (int index in _selectedIndices)
+            {
+                if ((uint)index >= (uint)srcCols)
+                    throw new ArgumentOutOfRangeException(
+                        nameof(data), "A selected column is outside the input matrix.");
+            }
             var result = new Matrix<T>(rows, dstCols);
             var srcSpan = data.AsSpan();
             var dstSpan = result.AsWritableSpan();

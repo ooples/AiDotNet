@@ -173,7 +173,7 @@ public class ApproximateEntropySelector<T> : TransformerBase<T, Matrix<T>, Matri
                     varSum += d * d;
                 }
                 double std = Math.Sqrt(varSum * invN);
-                double r = isDouble ? std * _tolerance : (float)(std * _tolerance);
+                double r = isDouble ? std * _tolerance : (float)std * (float)_tolerance;
 
                 if (r < 1e-10)
                 {
@@ -249,7 +249,9 @@ public class ApproximateEntropySelector<T> : TransformerBase<T, Matrix<T>, Matri
                 for (int j = 0; j < p; j++) order[j] = j;
                 Array.Sort(order, 0, p, Comparer<int>.Create((aIdx, bIdx) =>
                 {
-                    int cmp = scores[bIdx].CompareTo(scores[aIdx]);
+                    int cmp = isDouble
+                        ? scores[bIdx].CompareTo(scores[aIdx])
+                        : ((float)scores[bIdx]).CompareTo((float)scores[aIdx]);
                     return cmp != 0 ? cmp : aIdx.CompareTo(bIdx);
                 }));
                 var selected = new int[numToSelect];
@@ -309,6 +311,11 @@ public class ApproximateEntropySelector<T> : TransformerBase<T, Matrix<T>, Matri
             int n = data.Rows;
             int p = data.Columns;
             int k = _selectedIndices.Length;
+            foreach (int index in _selectedIndices)
+            {
+                if ((uint)index >= (uint)p)
+                    throw new ArgumentOutOfRangeException(nameof(data), "A selected column is outside the input matrix.");
+            }
             var result = new Matrix<T>(n, k);
             var srcSpan = data.AsSpan();
             var dstSpan = result.AsWritableSpan();

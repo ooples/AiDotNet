@@ -119,7 +119,7 @@ public class CorrelationMIHybrid<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, 
         int nBins = _nBins;
         int lastBin = nBins - 1;
 
-        var classIndex = ArrayPool<int>.Shared.Rent(n);
+        int[] classIndex = FilterStatisticTensorOps.ClassIndex(target, out int nClasses);
         var yVals = ArrayPool<double>.Shared.Rent(n);
         var corr = ArrayPool<double>.Shared.Rent(p);
         var mi = ArrayPool<double>.Shared.Rent(p);
@@ -129,8 +129,6 @@ public class CorrelationMIHybrid<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, 
         try
         {
             var targetSpan = target.AsSpan();
-            var classMap = new Dictionary<double, int>();
-            int nClasses = 0;
             double yMean = 0.0;
 
             if (isDouble)
@@ -141,12 +139,6 @@ public class CorrelationMIHybrid<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, 
                     double v = Unsafe.Add(ref ySpan, i);
                     yVals[i] = v;
                     yMean += v;
-                    if (!classMap.TryGetValue(v, out int cid))
-                    {
-                        cid = nClasses++;
-                        classMap[v] = cid;
-                    }
-                    classIndex[i] = cid;
                 }
             }
             else
@@ -157,22 +149,27 @@ public class CorrelationMIHybrid<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, 
                     double v = Unsafe.Add(ref ySpan, i);
                     yVals[i] = v;
                     yMean += v;
-                    if (!classMap.TryGetValue(v, out int cid))
-                    {
-                        cid = nClasses++;
-                        classMap[v] = cid;
-                    }
-                    classIndex[i] = cid;
                 }
             }
 
             yMean *= invN;
-            double syy = 0.0;
+            double yMaxAbs = 0.0;
             for (int i = 0; i < n; i++)
             {
                 double dy = yVals[i] - yMean;
                 yVals[i] = dy;
-                syy += dy * dy;
+                double a = Math.Abs(dy);
+                if (a > yMaxAbs) yMaxAbs = a;
+            }
+            double syy = 0.0;
+            if (yMaxAbs > 0.0)
+            {
+                for (int i = 0; i < n; i++)
+                {
+                    double sy = yVals[i] / yMaxAbs;
+                    yVals[i] = sy;
+                    syy += sy * sy;
+                }
             }
 
             var classCounts = ArrayPool<int>.Shared.Rent(nClasses);
@@ -214,6 +211,8 @@ public class CorrelationMIHybrid<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, 
                     xMean *= invN;
                     double range = max - min;
                     bool varying = range > 1e-10;
+                    double xMaxAbs = Math.Max(Math.Abs(max - xMean), Math.Abs(min - xMean));
+                    bool canCorr = xMaxAbs > 0.0 && yMaxAbs > 0.0;
                     double sxx = 0.0, sxy = 0.0;
                     Array.Clear(binCounts, 0, nBins);
                     Array.Clear(jointCounts, 0, nBins * nClasses);
@@ -224,9 +223,12 @@ public class CorrelationMIHybrid<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, 
                         for (int i = 0; i < n; i++)
                         {
                             double v = Unsafe.Add(ref dSpan, i * p + j);
-                            double dx = v - xMean;
-                            sxx += dx * dx;
-                            sxy += dx * yVals[i];
+                            if (canCorr)
+                            {
+                                double dx = (v - xMean) / xMaxAbs;
+                                sxx += dx * dx;
+                                sxy += dx * yVals[i];
+                            }
 
                             int bin = varying ? (int)((v - min) / range * lastBin) : 0;
                             if (bin < 0) bin = 0;
@@ -241,9 +243,12 @@ public class CorrelationMIHybrid<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, 
                         for (int i = 0; i < n; i++)
                         {
                             double v = Unsafe.Add(ref dSpan, i * p + j);
-                            double dx = v - xMean;
-                            sxx += dx * dx;
-                            sxy += dx * yVals[i];
+                            if (canCorr)
+                            {
+                                double dx = (v - xMean) / xMaxAbs;
+                                sxx += dx * dx;
+                                sxy += dx * yVals[i];
+                            }
 
                             int bin = varying ? (int)((v - min) / range * lastBin) : 0;
                             if (bin < 0) bin = 0;
@@ -253,7 +258,7 @@ public class CorrelationMIHybrid<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, 
                         }
                     }
 
-                    corr[j] = (sxx > 1e-10 && syy > 1e-10) ? Math.Abs(sxy / Math.Sqrt(sxx * syy)) : 0.0;
+                    corr[j] = (canCorr && sxx > 0.0 && syy > 0.0) ? Math.Abs(sxy / (Math.Sqrt(sxx) * Math.Sqrt(syy))) : 0.0;
 
                     double miVal = 0.0;
                     for (int b = 0; b < nBins; b++)
@@ -353,7 +358,6 @@ public class CorrelationMIHybrid<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, 
         }
         finally
         {
-            ArrayPool<int>.Shared.Return(classIndex);
             ArrayPool<double>.Shared.Return(yVals);
             ArrayPool<double>.Shared.Return(corr);
             ArrayPool<double>.Shared.Return(mi);
@@ -394,6 +398,12 @@ public class CorrelationMIHybrid<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, 
             int n = data.Rows;
             int p = data.Columns;
             int k = _selectedIndices.Length;
+            foreach (int index in _selectedIndices)
+            {
+                if ((uint)index >= (uint)p)
+                    throw new ArgumentOutOfRangeException(
+                        nameof(data), "A selected column is outside the input matrix.");
+            }
             var result = new Matrix<T>(n, k);
             var src = data.AsSpan();
             var dst = result.AsWritableSpan();

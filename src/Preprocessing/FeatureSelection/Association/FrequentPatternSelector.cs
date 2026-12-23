@@ -200,7 +200,6 @@ public class FrequentPatternSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T
             }
 
             int freq1Count = 0;
-            double invN = 1.0 / n;
             int medianIdx = n / 2;
 
             if (isDouble)
@@ -228,7 +227,7 @@ public class FrequentPatternSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T
                         }
                     }
 
-                    double support = count * invN;
+                    double support = (double)count / n;
                     if (support >= _minSupport)
                     {
                         score1Pool[j] = support;
@@ -265,7 +264,7 @@ public class FrequentPatternSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T
                         }
                     }
 
-                    double support = count * invN;
+                    double support = (double)count / n;
                     if (support >= _minSupport)
                     {
                         score1Pool[j] = support;
@@ -305,7 +304,7 @@ public class FrequentPatternSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T
                                     cnt += PopCount64(bitsPool[aBase + w] & bitsPool[bBase + w]);
                                 }
 
-                                if (cnt * invN >= _minSupport)
+                                if ((double)cnt / n >= _minSupport)
                                 {
                                     countSums[featA] += cnt;
                                     countSums[freq1Pool[b]] += cnt;
@@ -416,7 +415,6 @@ public class FrequentPatternSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T
         int curBase = depth * words;
         int nextSize = depth + 1;
         int sizeRowOffset = (nextSize - 2) * p;
-        double invN = 1.0 / n;
 
         for (int idx = startIdx; idx < freq1Count; idx++)
         {
@@ -429,7 +427,7 @@ public class FrequentPatternSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T
                 cnt += PopCount64(inter);
             }
 
-            if (cnt * invN < _minSupport)
+            if ((double)cnt / n < _minSupport)
             {
                 continue;
             }
@@ -551,6 +549,12 @@ public class FrequentPatternSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T
             int rows = data.Rows;
             int srcCols = data.Columns;
             int dstCols = _selectedIndices.Length;
+            foreach (int index in _selectedIndices)
+            {
+                if ((uint)index >= (uint)srcCols)
+                    throw new ArgumentOutOfRangeException(
+                        nameof(data), "A selected column is outside the input matrix.");
+            }
             var result = new Matrix<T>(rows, dstCols);
             var srcSpan = data.AsSpan();
             var dstSpan = result.AsWritableSpan();

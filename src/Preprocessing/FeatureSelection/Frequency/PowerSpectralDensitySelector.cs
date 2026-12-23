@@ -236,7 +236,9 @@ public class PowerSpectralDensitySelector<T> : TransformerBase<T, Matrix<T>, Mat
                         }
                     }
 
-                    double totalPower = 0.5 * (sumSq - (dc * dc + (isEven ? nyq * nyq : 0.0)) * invN);
+                    double totalPower = 0.5 * (
+                        sumSq - dc * (dc * invN)
+                        - (isEven ? nyq * (nyq * invN) : 0.0));
                     if (totalPower <= 1e-10)
                     {
                         Unsafe.Add(ref scoreRef, j) = 0.0;
@@ -295,7 +297,9 @@ public class PowerSpectralDensitySelector<T> : TransformerBase<T, Matrix<T>, Mat
                         }
                     }
 
-                    double totalPower = 0.5 * (sumSq - (dc * dc + (isEven ? nyq * nyq : 0.0)) * invN);
+                    double totalPower = 0.5 * (
+                        sumSq - dc * (dc * invN)
+                        - (isEven ? nyq * (nyq * invN) : 0.0));
                     if (totalPower <= 1e-10)
                     {
                         Unsafe.Add(ref scoreRef, j) = 0f;
@@ -415,6 +419,11 @@ public class PowerSpectralDensitySelector<T> : TransformerBase<T, Matrix<T>, Mat
             int rows = data.Rows;
             int srcCols = data.Columns;
             int dstCols = _selectedIndices.Length;
+            foreach (int index in _selectedIndices)
+            {
+                if ((uint)index >= (uint)srcCols)
+                    throw new ArgumentOutOfRangeException(nameof(data), "A selected column is outside the input matrix.");
+            }
             var result = new Matrix<T>(rows, dstCols);
             var srcSpan = data.AsSpan();
             var dstSpan = result.AsWritableSpan();

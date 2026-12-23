@@ -112,52 +112,16 @@ public class GiniImpuritySelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>,
         var scoresVec = new Vector<T>(p);
         var scoresArr = scoresVec.AsWritableSpan();
         var dataSpan = data.AsSpan();
-        var targetSpan = target.AsSpan();
 
-        int[] classIdxPool = ArrayPool<int>.Shared.Rent(n);
-        var classMap = new Dictionary<double, int>();
-        int classCount = 0;
+        int[] classIdxPool = FilterStatisticTensorOps.ClassIndex(target, out int classCount);
 
-        try
+        if (classCount <= 1)
         {
-            if (isDouble)
-            {
-                ref double tRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(targetSpan));
-                for (int i = 0; i < n; i++)
-                {
-                    double tv = Unsafe.Add(ref tRef, i);
-                    if (!classMap.TryGetValue(tv, out int c))
-                    {
-                        c = classCount++;
-                        classMap.Add(tv, c);
-                    }
-
-                    classIdxPool[i] = c;
-                }
-            }
-            else
-            {
-                ref float tRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(targetSpan));
-                for (int i = 0; i < n; i++)
-                {
-                    double tv = Unsafe.Add(ref tRef, i);
-                    if (!classMap.TryGetValue(tv, out int c))
-                    {
-                        c = classCount++;
-                        classMap.Add(tv, c);
-                    }
-
-                    classIdxPool[i] = c;
-                }
-            }
-
-            if (classCount <= 1)
-            {
-                scoresArr.Clear();
-                _giniReductions = scoresVec;
-                _selectedIndices = SelectTopKDirect(scoresVec, Math.Min(_nFeaturesToSelect, p));
-                return true;
-            }
+            scoresArr.Clear();
+            _giniReductions = scoresVec;
+            _selectedIndices = SelectTopKDirect(scoresVec, Math.Min(_nFeaturesToSelect, p));
+            return true;
+        }
 
             int bins = _nBins;
             int nThresholds = bins - 1;
@@ -300,7 +264,7 @@ public class GiniImpuritySelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>,
                         double invRangeTimesBins = bins / (double)rangeF;
                         for (int s = 0; s < nThresholds; s++)
                         {
-                            thresholds[s] = minVal + rangeF * ((float)(s + 1) / bins);
+                            thresholds[s] = minVal + (rangeF * (float)(s + 1)) / bins;
                         }
 
                         Array.Clear(bucketClassCounts, 0, bucketClassLen);
@@ -370,11 +334,6 @@ public class GiniImpuritySelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>,
                 ArrayPool<int>.Shared.Return(bucketClassCounts);
                 ArrayPool<int>.Shared.Return(bucketTotals);
                 ArrayPool<double>.Shared.Return(thresholds);
-            }
-        }
-        finally
-        {
-            ArrayPool<int>.Shared.Return(classIdxPool);
         }
 
         _giniReductions = scoresVec;
@@ -451,6 +410,11 @@ public class GiniImpuritySelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>,
             int rows = data.Rows;
             int srcCols = data.Columns;
             int dstCols = _selectedIndices.Length;
+            foreach (int index in _selectedIndices)
+            {
+                if ((uint)index >= (uint)srcCols)
+                    throw new ArgumentOutOfRangeException(nameof(data), "A selected column is outside the input matrix.");
+            }
             var result = new Matrix<T>(rows, dstCols);
             var srcSpan = data.AsSpan();
             var dstSpan = result.AsWritableSpan();

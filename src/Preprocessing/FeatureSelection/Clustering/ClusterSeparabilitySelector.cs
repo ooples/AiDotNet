@@ -87,6 +87,13 @@ public class ClusterSeparabilitySelector<T> : TransformerBase<T, Matrix<T>, Matr
             _separabilityScores = wideScores.Cast<T>().ToVector();
             _selectedIndices = PreprocessingTensorOps.TopKIndicesSorted(wideScores, numToSelect);
         }
+        else if (typeof(T) == typeof(float))
+        {
+            var wide = X.Cast<double>();
+            var wideScores = ComputeSeparability(wide, SimpleKMeans(wide, n, _nClusters), _nClusters);
+            _separabilityScores = wideScores.Cast<T>().ToVector();
+            _selectedIndices = PreprocessingTensorOps.TopKIndicesSorted(wideScores, numToSelect);
+        }
         else
         {
             var scores = ComputeSeparability(X, SimpleKMeans(X, n, _nClusters), _nClusters);
@@ -375,6 +382,12 @@ public class ClusterSeparabilitySelector<T> : TransformerBase<T, Matrix<T>, Matr
             int n = data.Rows;
             int p = data.Columns;
             int k = _selectedIndices.Length;
+            foreach (int index in _selectedIndices)
+            {
+                if ((uint)index >= (uint)p)
+                    throw new ArgumentOutOfRangeException(
+                        nameof(data), "A selected column is outside the input matrix.");
+            }
             var result = new Matrix<T>(n, k);
             var srcSpan = data.AsSpan();
             var dstSpan = result.AsWritableSpan();

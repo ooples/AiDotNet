@@ -107,7 +107,7 @@ public class PointBiserialSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
     private void FitCpuFast(Matrix<T> data, Vector<T> target, int n, int p)
     {
         bool isDouble = typeof(T) == typeof(double);
-        double eps = isDouble ? 1e-10 : 1e-6;
+        double eps = isDouble ? 1e-10 : (double)1e-10f;
         var targetSpan = target.AsSpan();
         var dataSpan = data.AsSpan();
 
@@ -229,7 +229,9 @@ public class PointBiserialSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
             for (int j = 0; j < p; j++) idxBuf[j] = j;
             Array.Sort(idxBuf, 0, p, Comparer<int>.Create((a, b) =>
             {
-                int cmp = scores[b].CompareTo(scores[a]);
+                int cmp = isDouble
+                    ? scores[b].CompareTo(scores[a])
+                    : ((float)scores[b]).CompareTo((float)scores[a]);
                 return cmp != 0 ? cmp : a.CompareTo(b);
             }));
             var selected = new int[k];
@@ -269,6 +271,12 @@ public class PointBiserialSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
             int n = data.Rows;
             int p = data.Columns;
             int k = _selectedIndices.Length;
+            foreach (int index in _selectedIndices)
+            {
+                if ((uint)index >= (uint)p)
+                    throw new ArgumentOutOfRangeException(
+                        nameof(data), "A selected column is outside the input matrix.");
+            }
             var result = new Matrix<T>(n, k);
             var src = data.AsSpan();
             var dst = result.AsWritableSpan();

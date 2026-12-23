@@ -184,56 +184,129 @@ public class FireflyFS<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervise
             var targetSpan = target.AsSpan();
             double invN = 1.0 / n;
 
-            // Precompute |Pearson r| of every feature with target ONCE
-            if (isDouble)
+            // Precompute |Pearson r| of every feature with target ONCE (overflow-safe via max-magnitude scaling)
+            var yScaled = ArrayPool<double>.Shared.Rent(n);
+            try
             {
-                ref double ySpan = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(targetSpan));
                 double yMean = 0.0;
-                for (int i = 0; i < n; i++) yMean += Unsafe.Add(ref ySpan, i);
-                yMean *= invN;
-                double syy = 0.0;
-                for (int i = 0; i < n; i++) { double dy = Unsafe.Add(ref ySpan, i) - yMean; syy += dy * dy; }
-                ref double dSpan = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dataSpan));
-                for (int j = 0; j < p; j++)
+                double yMaxAbs = 0.0;
+                if (isDouble)
                 {
-                    double xMean = 0.0;
-                    for (int i = 0; i < n; i++) xMean += Unsafe.Add(ref dSpan, i * p + j);
-                    xMean *= invN;
-                    double sxx = 0.0, sxy = 0.0;
+                    ref double ySpan = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(targetSpan));
+                    for (int i = 0; i < n; i++) yMean += Unsafe.Add(ref ySpan, i);
+                    yMean *= invN;
                     for (int i = 0; i < n; i++)
                     {
-                        double dx = Unsafe.Add(ref dSpan, i * p + j) - xMean;
                         double dy = Unsafe.Add(ref ySpan, i) - yMean;
-                        sxx += dx * dx;
-                        sxy += dx * dy;
+                        yScaled[i] = dy;
+                        double a = Math.Abs(dy);
+                        if (a > yMaxAbs) yMaxAbs = a;
                     }
-                    absCorr[j] = (sxx > 1e-10 && syy > 1e-10) ? Math.Abs(sxy / Math.Sqrt(sxx * syy)) : 0.0;
+                }
+                else
+                {
+                    ref float ySpan = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(targetSpan));
+                    for (int i = 0; i < n; i++) yMean += Unsafe.Add(ref ySpan, i);
+                    yMean *= invN;
+                    for (int i = 0; i < n; i++)
+                    {
+                        double dy = Unsafe.Add(ref ySpan, i) - yMean;
+                        yScaled[i] = dy;
+                        double a = Math.Abs(dy);
+                        if (a > yMaxAbs) yMaxAbs = a;
+                    }
+                }
+
+                double syyScaled = 0.0;
+                bool yValid = false;
+                if (yMaxAbs > 0.0)
+                {
+                    for (int i = 0; i < n; i++)
+                    {
+                        double sy = yScaled[i] / yMaxAbs;
+                        yScaled[i] = sy;
+                        syyScaled += sy * sy;
+                    }
+                    yValid = (yMaxAbs * yMaxAbs * syyScaled) > 1e-10;
+                }
+                double yNormScaled = Math.Sqrt(syyScaled);
+
+                if (!yValid)
+                {
+                    Array.Clear(absCorr, 0, p);
+                }
+                else if (isDouble)
+                {
+                    ref double dSpan = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dataSpan));
+                    for (int j = 0; j < p; j++)
+                    {
+                        double xMean = 0.0;
+                        double xMin = double.PositiveInfinity;
+                        double xMax = double.NegativeInfinity;
+                        for (int i = 0; i < n; i++)
+                        {
+                            double v = Unsafe.Add(ref dSpan, i * p + j);
+                            xMean += v;
+                            if (v < xMin) xMin = v;
+                            if (v > xMax) xMax = v;
+                        }
+                        xMean *= invN;
+                        double xMaxAbs = Math.Max(Math.Abs(xMax - xMean), Math.Abs(xMin - xMean));
+                        if (xMaxAbs == 0.0)
+                        {
+                            absCorr[j] = 0.0;
+                            continue;
+                        }
+                        double sxxScaled = 0.0, sxyScaled = 0.0;
+                        for (int i = 0; i < n; i++)
+                        {
+                            double dx = (Unsafe.Add(ref dSpan, i * p + j) - xMean) / xMaxAbs;
+                            sxxScaled += dx * dx;
+                            sxyScaled += dx * yScaled[i];
+                        }
+                        absCorr[j] = (xMaxAbs * xMaxAbs * sxxScaled) > 1e-10
+                            ? Math.Abs(sxyScaled / (Math.Sqrt(sxxScaled) * yNormScaled))
+                            : 0.0;
+                    }
+                }
+                else
+                {
+                    ref float dSpan = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dataSpan));
+                    for (int j = 0; j < p; j++)
+                    {
+                        double xMean = 0.0;
+                        double xMin = double.PositiveInfinity;
+                        double xMax = double.NegativeInfinity;
+                        for (int i = 0; i < n; i++)
+                        {
+                            double v = Unsafe.Add(ref dSpan, i * p + j);
+                            xMean += v;
+                            if (v < xMin) xMin = v;
+                            if (v > xMax) xMax = v;
+                        }
+                        xMean *= invN;
+                        double xMaxAbs = Math.Max(Math.Abs(xMax - xMean), Math.Abs(xMin - xMean));
+                        if (xMaxAbs == 0.0)
+                        {
+                            absCorr[j] = 0.0;
+                            continue;
+                        }
+                        double sxxScaled = 0.0, sxyScaled = 0.0;
+                        for (int i = 0; i < n; i++)
+                        {
+                            double dx = (Unsafe.Add(ref dSpan, i * p + j) - xMean) / xMaxAbs;
+                            sxxScaled += dx * dx;
+                            sxyScaled += dx * yScaled[i];
+                        }
+                        absCorr[j] = (xMaxAbs * xMaxAbs * sxxScaled) > 1e-10
+                            ? Math.Abs(sxyScaled / (Math.Sqrt(sxxScaled) * yNormScaled))
+                            : 0.0;
+                    }
                 }
             }
-            else
+            finally
             {
-                ref float ySpan = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(targetSpan));
-                double yMean = 0.0;
-                for (int i = 0; i < n; i++) yMean += Unsafe.Add(ref ySpan, i);
-                yMean *= invN;
-                double syy = 0.0;
-                for (int i = 0; i < n; i++) { double dy = Unsafe.Add(ref ySpan, i) - yMean; syy += dy * dy; }
-                ref float dSpan = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dataSpan));
-                for (int j = 0; j < p; j++)
-                {
-                    double xMean = 0.0;
-                    for (int i = 0; i < n; i++) xMean += Unsafe.Add(ref dSpan, i * p + j);
-                    xMean *= invN;
-                    double sxx = 0.0, sxy = 0.0;
-                    for (int i = 0; i < n; i++)
-                    {
-                        double dx = Unsafe.Add(ref dSpan, i * p + j) - xMean;
-                        double dy = Unsafe.Add(ref ySpan, i) - yMean;
-                        sxx += dx * dx;
-                        sxy += dx * dy;
-                    }
-                    absCorr[j] = (sxx > 1e-10 && syy > 1e-10) ? Math.Abs(sxy / Math.Sqrt(sxx * syy)) : 0.0;
-                }
+                ArrayPool<double>.Shared.Return(yScaled);
             }
 
             // Initialize fireflies in exact RNG order
@@ -399,6 +472,12 @@ public class FireflyFS<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervise
             int n = data.Rows;
             int p = data.Columns;
             int k = _selectedIndices.Length;
+            foreach (int index in _selectedIndices)
+            {
+                if ((uint)index >= (uint)p)
+                    throw new ArgumentOutOfRangeException(
+                        nameof(data), "A selected column is outside the input matrix.");
+            }
             var result = new Matrix<T>(n, k);
             var src = data.AsSpan();
             var dst = result.AsWritableSpan();

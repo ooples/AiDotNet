@@ -148,10 +148,7 @@ public class GaussianitySelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, 
                     for (int j = 0; j < p; j++)
                     {
                         double d = Unsafe.Add(ref dData, rowOff + j) - mean[j];
-                        double d2 = d * d;
-                        varSum[j] += d2;
-                        m3[j] += d2 * d;
-                        m4[j] += d2 * d2;
+                        varSum[j] += d * d;
                     }
                 }
                 else
@@ -159,10 +156,41 @@ public class GaussianitySelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, 
                     for (int j = 0; j < p; j++)
                     {
                         double d = Unsafe.Add(ref fData, rowOff + j) - mean[j];
-                        double d2 = d * d;
-                        varSum[j] += d2;
-                        m3[j] += d2 * d;
-                        m4[j] += d2 * d2;
+                        varSum[j] += d * d;
+                    }
+                }
+            }
+
+            for (int j = 0; j < p; j++)
+            {
+                double std = Math.Sqrt(varSum[j] * invN);
+                varSum[j] = std;
+                isConst[j] = std < 1e-10;
+            }
+
+            for (int i = 0; i < n; i++)
+            {
+                int rowOff = i * p;
+                if (isDouble)
+                {
+                    for (int j = 0; j < p; j++)
+                    {
+                        if (isConst[j]) continue;
+                        double z = (Unsafe.Add(ref dData, rowOff + j) - mean[j]) / varSum[j];
+                        double z2 = z * z;
+                        m3[j] += z2 * z;
+                        m4[j] += z2 * z2;
+                    }
+                }
+                else
+                {
+                    for (int j = 0; j < p; j++)
+                    {
+                        if (isConst[j]) continue;
+                        double z = (Unsafe.Add(ref fData, rowOff + j) - mean[j]) / varSum[j];
+                        double z2 = z * z;
+                        m3[j] += z2 * z;
+                        m4[j] += z2 * z2;
                     }
                 }
             }
@@ -171,20 +199,14 @@ public class GaussianitySelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, 
             double maxSentinel = isDouble ? double.MaxValue : float.MaxValue;
             for (int j = 0; j < p; j++)
             {
-                double variance = varSum[j] * invN;
-                double std = Math.Sqrt(variance);
-                if (std < 1e-10)
+                if (isConst[j])
                 {
-                    isConst[j] = true;
                     jb[j] = maxSentinel;
                 }
                 else
                 {
-                    isConst[j] = false;
-                    double invStd = 1.0 / std;
-                    double invStd2 = invStd * invStd;
-                    double skew = (m3[j] * invN) * invStd2 * invStd;
-                    double kurt = (m4[j] * invN) * invStd2 * invStd2 - 3.0;
+                    double skew = m3[j] * invN;
+                    double kurt = m4[j] * invN - 3.0;
                     jb[j] = nOver6 * (skew * skew + 0.25 * kurt * kurt);
                 }
             }
@@ -214,7 +236,11 @@ public class GaussianitySelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, 
                     for (int j = 0; j < p; j++) order[j] = j;
                     Array.Sort(order, 0, p, Comparer<int>.Create((aIdx, bIdx) =>
                     {
-                        int cmp = jb[aIdx].CompareTo(jb[bIdx]);
+                        bool aNaN = double.IsNaN(jb[aIdx]);
+                        bool bNaN = double.IsNaN(jb[bIdx]);
+                        int cmp = aNaN != bNaN
+                            ? (aNaN ? 1 : -1)
+                            : jb[aIdx].CompareTo(jb[bIdx]);
                         return cmp != 0 ? cmp : aIdx.CompareTo(bIdx);
                     }));
                     var selected = new int[numToSelect];
@@ -227,7 +253,7 @@ public class GaussianitySelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, 
                     int nonConstCount = 0;
                     for (int j = 0; j < p; j++)
                     {
-                        if (!isConst[j])
+                        if (jb[j] < maxSentinel)
                             order[nonConstCount++] = j;
                     }
                     Array.Sort(order, 0, nonConstCount, Comparer<int>.Create((aIdx, bIdx) =>
@@ -327,6 +353,12 @@ public class GaussianitySelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, 
             int n = data.Rows;
             int p = data.Columns;
             int k = _selectedIndices.Length;
+            foreach (int index in _selectedIndices)
+            {
+                if ((uint)index >= (uint)p)
+                    throw new ArgumentOutOfRangeException(
+                        nameof(data), "A selected column is outside the input matrix.");
+            }
             var result = new Matrix<T>(n, k);
             var srcSpan = data.AsSpan();
             var dstSpan = result.AsWritableSpan();

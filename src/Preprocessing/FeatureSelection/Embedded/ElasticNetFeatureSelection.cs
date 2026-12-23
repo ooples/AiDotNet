@@ -177,7 +177,7 @@ public class ElasticNetFeatureSelection<T> : TransformerBase<T, Matrix<T>, Matri
                         mean += v;
                     }
                 }
-                mean *= invN;
+                mean /= n;
 
                 double varSum = 0.0;
                 for (int i = 0; i < n; i++)
@@ -312,6 +312,11 @@ public class ElasticNetFeatureSelection<T> : TransformerBase<T, Matrix<T>, Matri
             int n = data.Rows;
             int p = data.Columns;
             int k = _selectedIndices.Length;
+            foreach (int index in _selectedIndices)
+            {
+                if ((uint)index >= (uint)p)
+                    throw new ArgumentOutOfRangeException(nameof(data), "A selected column is outside the input matrix.");
+            }
             var result = new Matrix<T>(n, k);
             var srcSpan = data.AsSpan();
             var dstSpan = result.AsWritableSpan();

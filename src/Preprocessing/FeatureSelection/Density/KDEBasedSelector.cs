@@ -118,21 +118,21 @@ public class KDEBasedSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISu
     private void FitCpuFast(Matrix<T> data, Vector<T> target, int n, int p)
     {
         bool isDouble = typeof(T) == typeof(double);
-        double eps = isDouble ? 1e-10 : 1e-6;
+        const double eps = 1e-10;
         var targetSpan = target.AsSpan();
         var dataSpan = data.AsSpan();
 
         var classIndex = ArrayPool<int>.Shared.Rent(n);
         try
         {
-            var uniqueList = new List<double>();
-            var classMap = new Dictionary<double, int>();
+            var uniqueList = new List<int>();
+            var classMap = new Dictionary<int, int>();
             if (isDouble)
             {
                 ref double ySpan = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(targetSpan));
                 for (int i = 0; i < n; i++)
                 {
-                    double v = Unsafe.Add(ref ySpan, i);
+                    int v = (int)Math.Round(Unsafe.Add(ref ySpan, i), MidpointRounding.ToEven);
                     if (!classMap.ContainsKey(v))
                     {
                         classMap[v] = uniqueList.Count;
@@ -145,7 +145,7 @@ public class KDEBasedSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISu
                 ref float ySpan = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(targetSpan));
                 for (int i = 0; i < n; i++)
                 {
-                    double v = Unsafe.Add(ref ySpan, i);
+                    int v = (int)Math.Round(Unsafe.Add(ref ySpan, i), MidpointRounding.ToEven);
                     if (!classMap.ContainsKey(v))
                     {
                         classMap[v] = uniqueList.Count;
@@ -178,7 +178,7 @@ public class KDEBasedSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISu
                     ref double ySpan = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(targetSpan));
                     for (int i = 0; i < n; i++)
                     {
-                        int c = classMap[Unsafe.Add(ref ySpan, i)];
+                        int c = classMap[(int)Math.Round(Unsafe.Add(ref ySpan, i), MidpointRounding.ToEven)];
                         classIndex[i] = c;
                         classCounts[c]++;
                     }
@@ -188,7 +188,7 @@ public class KDEBasedSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISu
                     ref float ySpan = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(targetSpan));
                     for (int i = 0; i < n; i++)
                     {
-                        int c = classMap[Unsafe.Add(ref ySpan, i)];
+                        int c = classMap[(int)Math.Round(Unsafe.Add(ref ySpan, i), MidpointRounding.ToEven)];
                         classIndex[i] = c;
                         classCounts[c]++;
                     }
@@ -395,6 +395,12 @@ public class KDEBasedSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISu
             int n = data.Rows;
             int p = data.Columns;
             int k = _selectedIndices.Length;
+            foreach (int index in _selectedIndices)
+            {
+                if ((uint)index >= (uint)p)
+                    throw new ArgumentOutOfRangeException(
+                        nameof(data), "A selected column is outside the input matrix.");
+            }
             var result = new Matrix<T>(n, k);
             var src = data.AsSpan();
             var dst = result.AsWritableSpan();
