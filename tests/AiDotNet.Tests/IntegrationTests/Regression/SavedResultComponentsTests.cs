@@ -102,7 +102,8 @@ public class SavedResultComponentsTests
     {
         await Task.Yield();
         var texts = new[] { "red blue", "blue", "red red" };
-        var vectorizer = new AiDotNet.Preprocessing.TextVectorizers.CountVectorizer<double>();
+        // With a tokenizer of the user's, which a file cannot contain.
+        var vectorizer = new AiDotNet.Preprocessing.TextVectorizers.CountVectorizer<double>(tokenizer: text => text.Split(' '));
         vectorizer.Fit(texts);
         var embedding = new AiDotNet.RetrievalAugmentedGeneration.Embeddings.StubEmbeddingModel<double>(embeddingDimension: 8);
         var saved = Builder().ConfigureTextVectorizer(vectorizer).ConfigureEmbeddingModel(embedding).Build(Rows());
@@ -130,6 +131,31 @@ public class SavedResultComponentsTests
         // Without a vectorizer in the first place the message stays the old one.
         Assert.Contains("not trained on text", Assert.Throws<InvalidOperationException>(
             () => Load(Builder().Build(Rows()).Serialize()).Result.PredictText(texts)).Message, StringComparison.Ordinal);
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task The_librarys_text_vectorizer_comes_back()
+    {
+        await Task.Yield();
+        var texts = new[] { "red blue", "blue", "red red" };
+        var vectorizer = new AiDotNet.Preprocessing.TextVectorizers.TfidfVectorizer<double>();
+        vectorizer.Fit(texts);
+        var saved = Builder().ConfigureTextVectorizer(vectorizer).Build(Rows());
+
+        var (loaded, _) = Load(saved.Serialize());
+        Assert.Empty(loaded.MissingComponents);
+        Assert.Equal(saved.PredictText(texts).ToArray(), loaded.PredictText(texts).ToArray());
+        // Saving the loaded result keeps it.
+        Assert.Equal(saved.PredictText(texts).ToArray(), Load(loaded.Serialize()).Result.PredictText(texts).ToArray());
+
+        // A damaged vectorizer is missing, and the rest of the result still loads.
+        var file = JObject.Parse(Encoding.UTF8.GetString(saved.Serialize()));
+        var name = file.Descendants().OfType<JProperty>().Single(p => p.Name == "Name" && p.Path.Contains("TextVectorizer"));
+        name.Value = "Unknown";
+        var (damaged, warning) = Load(Encoding.UTF8.GetBytes(file.ToString()));
+        Assert.Equal(new[] { ResultComponent.TextVectorizer }, damaged.MissingComponents);
+        Assert.Contains("vectorizer could not be read", warning, StringComparison.Ordinal);
+        Assert.Equal(saved.Predict(Rows()).ToArray(), damaged.Predict(Rows()).ToArray());
     }
 
     [Fact(Timeout = 120000)]

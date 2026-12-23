@@ -43,7 +43,10 @@ public enum ResultComponent
     /// </summary>
     LoRAConfiguration = 8,
 
-    /// <summary>The fitted vectorizer that turns text into the model's features.</summary>
+    /// <summary>
+    /// The fitted vectorizer that turns text into the model's features. The library's own ones are saved and restored; only
+    /// a custom vectorizer, or one with a custom tokenizer, is listed as missing.
+    /// </summary>
     TextVectorizer = 9,
 
     /// <summary>The model that turns text into vectors.</summary>

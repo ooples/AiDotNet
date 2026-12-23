@@ -443,4 +443,39 @@ public class LDAVectorizer<T> : TextVectorizerBase<T>
 
         return result;
     }
+
+    /// <summary>The options and fitted values as plain values, or null when not fitted or not possible.</summary>
+    internal LDAVectorizerState? ToState()
+    {
+        if (_topicWordDistribution is null || _countVectorizer?.ToState() is not { } counts || DescribeSettings(withVocabulary: false) is not { } settings) return null;
+        return new LDAVectorizerState
+        {
+            Settings = settings,
+            MaxIterations = _maxIterations,
+            Alpha = _alpha,
+            Beta = _beta,
+            Tolerance = _tolerance,
+            RandomState = _randomState,
+            Counts = counts,
+            TopicWords = StateCheck.ToRows(_topicWordDistribution)
+        };
+    }
+
+    /// <summary>A vectorizer that works like the one <paramref name="state"/> was taken from.</summary>
+    /// <exception cref="ArgumentException">The values do not fit together.</exception>
+    internal static LDAVectorizer<T> FromState(LDAVectorizerState state)
+    {
+        state.Check();
+        var settings = StateCheck.Present(state.Settings, nameof(state.Settings));
+        var vectorizer = new LDAVectorizer<T>(minDf: settings.MinDf, maxDf: settings.MaxDf, maxFeatures: settings.MaxFeatures,
+            nGramRange: settings.NGramRange, lowercase: settings.Lowercase, stopWords: settings.StopWordSet(),
+            nTopics: StateCheck.Present(state.TopicWords, nameof(state.TopicWords)).Length, maxIterations: state.MaxIterations,
+            alpha: state.Alpha, beta: state.Beta, tolerance: state.Tolerance, randomState: state.RandomState);
+        vectorizer.RestoreFitted(settings);
+        vectorizer._countVectorizer = CountVectorizer<T>.FromState(StateCheck.Present(state.Counts, nameof(state.Counts)));
+        vectorizer._vocabulary = vectorizer._countVectorizer.Vocabulary;
+        vectorizer._topicWordDistribution = StateCheck.ToGrid(StateCheck.Present(state.TopicWords, nameof(state.TopicWords)));
+        vectorizer._featureNames = Enumerable.Range(0, vectorizer._nTopics).Select(i => $"topic_{i}").ToArray();
+        return vectorizer;
+    }
 }

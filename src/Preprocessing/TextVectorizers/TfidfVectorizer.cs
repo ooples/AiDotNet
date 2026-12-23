@@ -259,4 +259,33 @@ public class TfidfVectorizer<T> : TextVectorizerBase<T>
 
         return new Matrix<T>(output);
     }
+
+    /// <summary>The options and fitted values as plain values, or null when not fitted or not possible.</summary>
+    internal TfidfVectorizerState? ToState()
+    {
+        if (_vocabulary is null || _idfWeights is null || DescribeSettings(withVocabulary: true) is not { } settings) return null;
+        return new TfidfVectorizerState
+        {
+            Settings = settings,
+            Norm = _norm,
+            UseIdf = _useIdf,
+            SmoothIdf = _smoothIdf,
+            SublinearTf = _sublinearTf,
+            IdfWeights = _idfWeights
+        };
+    }
+
+    /// <summary>A vectorizer that works like the one <paramref name="state"/> was taken from.</summary>
+    /// <exception cref="ArgumentException">The values do not fit together.</exception>
+    internal static TfidfVectorizer<T> FromState(TfidfVectorizerState state)
+    {
+        state.Check();
+        var settings = StateCheck.Present(state.Settings, nameof(state.Settings));
+        var vectorizer = new TfidfVectorizer<T>(minDf: settings.MinDf, maxDf: settings.MaxDf, maxFeatures: settings.MaxFeatures,
+            nGramRange: settings.NGramRange, lowercase: settings.Lowercase, stopWords: settings.StopWordSet(),
+            norm: state.Norm, useIdf: state.UseIdf, smoothIdf: state.SmoothIdf, sublinearTf: state.SublinearTf);
+        vectorizer.RestoreFitted(settings);
+        vectorizer._idfWeights = state.IdfWeights;
+        return vectorizer;
+    }
 }

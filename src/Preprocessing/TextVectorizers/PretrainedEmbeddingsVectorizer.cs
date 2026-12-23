@@ -352,4 +352,35 @@ public class PretrainedEmbeddingsVectorizer<T> : TextVectorizerBase<T>
         if (_wordVectors is null) return null;
         return _wordVectors.GetValueOrDefault(_lowercase ? word.ToLowerInvariant() : word);
     }
+
+    /// <summary>The options and fitted values as plain values, or null when not fitted or not possible.</summary>
+    internal PretrainedEmbeddingsVectorizerState? ToState()
+    {
+        if (_wordVectors is null || !StateCheck.IsOrdinal(_wordVectors.Comparer) || DescribeSettings(withVocabulary: false) is not { } settings) return null;
+        return new PretrainedEmbeddingsVectorizerState
+        {
+            Settings = settings,
+            Aggregation = _aggregation,
+            UnknownWordValue = _oovVector,
+            VectorSize = _vectorSize,
+            Words = _wordVectors.Keys.ToArray(),
+            Vectors = _wordVectors.Values.ToArray()
+        };
+    }
+
+    /// <summary>A vectorizer that works like the one <paramref name="state"/> was taken from.</summary>
+    /// <exception cref="ArgumentException">The values do not fit together.</exception>
+    internal static PretrainedEmbeddingsVectorizer<T> FromState(PretrainedEmbeddingsVectorizerState state)
+    {
+        state.Check();
+        var settings = StateCheck.Present(state.Settings, nameof(state.Settings));
+        var names = StateCheck.Present(state.Words, nameof(state.Words));
+        var vectors = StateCheck.Present(state.Vectors, nameof(state.Vectors));
+        var words = new Dictionary<string, double[]>();
+        for (int i = 0; i < names.Length; i++) words[names[i]] = vectors[i];
+        var vectorizer = new PretrainedEmbeddingsVectorizer<T>(words, state.Aggregation, state.UnknownWordValue,
+            settings.Lowercase, stopWords: settings.StopWordSet());
+        vectorizer.RestoreFitted(settings);
+        return vectorizer;
+    }
 }

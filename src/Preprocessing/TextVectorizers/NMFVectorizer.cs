@@ -475,4 +475,40 @@ public class NMFVectorizer<T> : TextVectorizerBase<T>
 
         return result;
     }
+
+    /// <summary>The options and fitted values as plain values, or null when not fitted or not possible.</summary>
+    internal NMFVectorizerState? ToState()
+    {
+        if (_components is null || _tfidfVectorizer?.ToState() is not { } tfidf || DescribeSettings(withVocabulary: false) is not { } settings) return null;
+        return new NMFVectorizerState
+        {
+            Settings = settings,
+            RequestedComponents = _nComponents,
+            MaxIterations = _maxIterations,
+            Tolerance = _tolerance,
+            Initialization = _init,
+            RandomState = _randomState,
+            Tfidf = tfidf,
+            Components = StateCheck.ToRows(_components)
+        };
+    }
+
+    /// <summary>A vectorizer that works like the one <paramref name="state"/> was taken from.</summary>
+    /// <exception cref="ArgumentException">The values do not fit together.</exception>
+    internal static NMFVectorizer<T> FromState(NMFVectorizerState state)
+    {
+        state.Check();
+        var settings = StateCheck.Present(state.Settings, nameof(state.Settings));
+        var vectorizer = new NMFVectorizer<T>(minDf: settings.MinDf, maxDf: settings.MaxDf, maxFeatures: settings.MaxFeatures,
+            nGramRange: settings.NGramRange, lowercase: settings.Lowercase, stopWords: settings.StopWordSet(),
+            nComponents: state.RequestedComponents, maxIterations: state.MaxIterations, tolerance: state.Tolerance, init: state.Initialization,
+            randomState: state.RandomState);
+        vectorizer.RestoreFitted(settings);
+        vectorizer._tfidfVectorizer = TfidfVectorizer<T>.FromState(StateCheck.Present(state.Tfidf, nameof(state.Tfidf)));
+        vectorizer._vocabulary = vectorizer._tfidfVectorizer.Vocabulary;
+        vectorizer._components = StateCheck.ToGrid(StateCheck.Present(state.Components, nameof(state.Components)));
+        vectorizer._effectiveComponents = vectorizer._components.GetLength(0);
+        vectorizer._featureNames = Enumerable.Range(0, vectorizer._effectiveComponents).Select(i => $"nmf_topic_{i}").ToArray();
+        return vectorizer;
+    }
 }

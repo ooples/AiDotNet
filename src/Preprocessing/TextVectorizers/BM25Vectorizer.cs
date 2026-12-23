@@ -252,4 +252,35 @@ public class BM25Vectorizer<T> : TextVectorizerBase<T>
 
         return new Matrix<T>(output);
     }
+
+    /// <summary>The options and fitted values as plain values, or null when not fitted or not possible.</summary>
+    internal BM25VectorizerState? ToState()
+    {
+        if (_vocabulary is null || _idfWeights is null || DescribeSettings(withVocabulary: true) is not { } settings) return null;
+        return new BM25VectorizerState
+        {
+            Settings = settings,
+            K1 = _k1,
+            B = _b,
+            Delta = _delta,
+            Norm = _norm,
+            AverageDocumentLength = _avgDocLength,
+            IdfWeights = _idfWeights
+        };
+    }
+
+    /// <summary>A vectorizer that works like the one <paramref name="state"/> was taken from.</summary>
+    /// <exception cref="ArgumentException">The values do not fit together.</exception>
+    internal static BM25Vectorizer<T> FromState(BM25VectorizerState state)
+    {
+        state.Check();
+        var settings = StateCheck.Present(state.Settings, nameof(state.Settings));
+        var vectorizer = new BM25Vectorizer<T>(minDf: settings.MinDf, maxDf: settings.MaxDf, maxFeatures: settings.MaxFeatures,
+            nGramRange: settings.NGramRange, lowercase: settings.Lowercase, stopWords: settings.StopWordSet(),
+            k1: state.K1, b: state.B, delta: state.Delta, norm: state.Norm);
+        vectorizer.RestoreFitted(settings);
+        vectorizer._idfWeights = state.IdfWeights;
+        vectorizer._avgDocLength = state.AverageDocumentLength;
+        return vectorizer;
+    }
 }

@@ -23,6 +23,10 @@ internal sealed class SavedResultComponents
     [JsonProperty]
     internal SavedLoRAConfiguration? LoRA { get; set; }
 
+    /// <summary>One of the library's own fitted text vectorizers, or null.</summary>
+    [JsonProperty]
+    internal SavedTextVectorizer? TextVectorizer { get; set; }
+
     /// <summary>The deployment settings as text (<see cref="DeploymentSettingsSerializer"/>).</summary>
     [JsonProperty]
     internal string? DeploymentSettings { get; set; }

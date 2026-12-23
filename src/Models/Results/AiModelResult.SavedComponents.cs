@@ -131,7 +131,10 @@ public partial class AiModelResult<T, TInput, TOutput>
         RemoveAttachedFromMissing();
     }
 
-    /// <summary>Attaches the fitted text vectorizer that <see cref="PredictText"/> uses, for example after loading.</summary>
+    /// <summary>
+    /// Attaches the fitted text vectorizer that <see cref="PredictText"/> uses. Needed after loading only for a vectorizer
+    /// of your own or one with a custom tokenizer; the library's other ones are restored from the file.
+    /// </summary>
     /// <param name="vectorizer">The vectorizer the model was trained with, already fitted.</param>
     /// <exception cref="ArgumentNullException"><paramref name="vectorizer"/> is null.</exception>
     /// <exception cref="ArgumentException"><paramref name="vectorizer"/> is not fitted.</exception>
@@ -184,17 +187,21 @@ public partial class AiModelResult<T, TInput, TOutput>
     private SavedResultComponents DescribeComponents()
     {
         var lora = DescribeLoRA();
+        var textVectorizer = TextVectorizerFormat<T>.Write(TextVectorizer);
         var leftOut = new SortedSet<string>(_settingsLeftOut, StringComparer.Ordinal);
         return new SavedResultComponents
         {
             Recorded = _componentsWereRecorded,
             // A part that is still missing stays recorded, or saving a loaded result would forget it.
             Components = AllComponents
-                .Where(c => _missingComponents.Contains(c) || HasComponent(c) && !(c == ResultComponent.LoRAConfiguration && lora is not null))
+                .Where(c => _missingComponents.Contains(c) || HasComponent(c)
+                    && !(c == ResultComponent.LoRAConfiguration && lora is not null)
+                    && !(c == ResultComponent.TextVectorizer && textVectorizer is not null))
                 .Select(c => c.ToString())
                 .Concat(_unknownComponents)
                 .ToList(),
             LoRA = lora,
+            TextVectorizer = textVectorizer,
             DeploymentSettings = DeploymentConfiguration is { } deployment
                 ? DeploymentSettingsSerializer.Write(deployment, leftOut)
                 : null,
@@ -266,6 +273,19 @@ public partial class AiModelResult<T, TInput, TOutput>
                 LoRAConfiguration = new DefaultLoRAConfiguration<T>(adapter, lora.Rank, lora.Alpha, lora.FreezeBaseLayer);
             else if (!missing.Contains(ResultComponent.LoRAConfiguration))
                 missing.Add(ResultComponent.LoRAConfiguration);
+        }
+
+        if (saved?.TextVectorizer is { } vectorizer)
+        {
+            try
+            {
+                TextVectorizer = TextVectorizerFormat<T>.Read(vectorizer);
+            }
+            catch (Exception ex) when (ex is ArgumentException or JsonException)
+            {
+                warnings.Add($"The text vectorizer could not be read ({ex.GetType().Name}).");
+                if (!missing.Contains(ResultComponent.TextVectorizer)) missing.Add(ResultComponent.TextVectorizer);
+            }
         }
 
         if (saved?.DeploymentSettings is { } settings)

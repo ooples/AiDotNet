@@ -372,4 +372,40 @@ public abstract class TextVectorizerBase<T> : ITextVectorizer<T>
         "ourselves", "me", "my", "mine", "myself", "him", "his", "himself",
         "she", "her", "hers", "herself", "them", "their", "theirs", "themselves"
     };
+
+    /// <summary>
+    /// The common options and, on request, the vocabulary as plain values. Null when they cannot be written down: with a
+    /// tokenizer of the user's, or stop words that are compared in a way of the user's.
+    /// </summary>
+    internal TextVectorizerSettings? DescribeSettings(bool withVocabulary)
+    {
+        if (_tokenizer is not null || _advancedTokenizer is not null) return null;
+
+        bool ignoreCase = _stopWords is not null && _stopWords.Comparer.Equals(StringComparer.OrdinalIgnoreCase);
+        if (_stopWords is not null && !ignoreCase && !StateCheck.IsOrdinal(_stopWords.Comparer)) return null;
+
+        return new TextVectorizerSettings
+        {
+            MinDf = _minDf,
+            MaxDf = _maxDf,
+            MaxFeatures = _maxFeatures,
+            NGramMin = _nGramRange.Min,
+            NGramMax = _nGramRange.Max,
+            Lowercase = _lowercase,
+            StopWords = _stopWords?.OrderBy(word => word, StringComparer.Ordinal).ToArray(),
+            StopWordsIgnoreCase = ignoreCase,
+            DocumentCount = _nDocs,
+            Vocabulary = withVocabulary ? _featureNames : null
+        };
+    }
+
+    /// <summary>Takes over the fitted values of <paramref name="settings"/>; the constructor has taken the options.</summary>
+    internal void RestoreFitted(TextVectorizerSettings settings)
+    {
+        _nDocs = settings.DocumentCount;
+        if (settings.Vocabulary is not { } words) return;
+        _featureNames = words;
+        _vocabulary = new Dictionary<string, int>();
+        for (int i = 0; i < words.Length; i++) _vocabulary[words[i]] = i;
+    }
 }

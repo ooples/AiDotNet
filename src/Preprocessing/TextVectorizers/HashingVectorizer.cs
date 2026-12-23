@@ -228,4 +228,31 @@ public class HashingVectorizer<T> : TextVectorizerBase<T>
             return hash;
         }
     }
+
+    /// <summary>The options and fitted values as plain values, or null when that is not possible.</summary>
+    internal HashingVectorizerState? ToState()
+    {
+        if (DescribeSettings(withVocabulary: false) is not { } settings) return null;
+        return new HashingVectorizerState
+        {
+            Settings = settings,
+            Features = _nFeatures,
+            Binary = _binary,
+            AlternateSign = _alternateSign,
+            Norm = _norm
+        };
+    }
+
+    /// <summary>A vectorizer that works like the one <paramref name="state"/> was taken from.</summary>
+    /// <exception cref="ArgumentException">The values do not fit together.</exception>
+    internal static HashingVectorizer<T> FromState(HashingVectorizerState state)
+    {
+        state.Check();
+        var settings = StateCheck.Present(state.Settings, nameof(state.Settings));
+        var vectorizer = new HashingVectorizer<T>(nFeatures: state.Features, nGramRange: settings.NGramRange,
+            lowercase: settings.Lowercase, stopWords: settings.StopWordSet(),
+            binary: state.Binary, alternateSign: state.AlternateSign, norm: state.Norm);
+        vectorizer.RestoreFitted(settings);
+        return vectorizer;
+    }
 }

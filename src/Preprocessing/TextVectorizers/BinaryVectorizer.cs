@@ -120,4 +120,26 @@ public class BinaryVectorizer<T> : TextVectorizerBase<T>
 
         return new Matrix<T>(result);
     }
+
+    /// <summary>The options and fitted values as plain values, or null when not fitted or not possible.</summary>
+    internal BinaryVectorizerState? ToState()
+    {
+        if (_vocabulary is null || DescribeSettings(withVocabulary: true) is not { } settings) return null;
+        return new BinaryVectorizerState
+        {
+            Settings = settings
+        };
+    }
+
+    /// <summary>A vectorizer that works like the one <paramref name="state"/> was taken from.</summary>
+    /// <exception cref="ArgumentException">The values do not fit together.</exception>
+    internal static BinaryVectorizer<T> FromState(BinaryVectorizerState state)
+    {
+        state.Check();
+        var settings = StateCheck.Present(state.Settings, nameof(state.Settings));
+        var vectorizer = new BinaryVectorizer<T>(minDf: settings.MinDf, maxDf: settings.MaxDf, maxFeatures: settings.MaxFeatures,
+            nGramRange: settings.NGramRange, lowercase: settings.Lowercase, stopWords: settings.StopWordSet());
+        vectorizer.RestoreFitted(settings);
+        return vectorizer;
+    }
 }
