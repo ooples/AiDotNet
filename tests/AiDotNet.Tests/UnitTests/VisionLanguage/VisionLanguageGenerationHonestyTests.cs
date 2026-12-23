@@ -5,6 +5,7 @@ using System.Linq;
 using System.Reflection;
 using AiDotNet.Enums;
 using AiDotNet.NeuralNetworks;
+using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.VisionLanguage.Generative;
 using AiDotNet.VisionLanguage.InstructionTuned;
@@ -162,5 +163,75 @@ public class VisionLanguageGenerationHonestyTests
             Assert.Equal(oldWidth, ((InstructionTunedVLMOptions)skeleton.GetOptions()).ProjectionDim);
             Assert.Equal(expected, skeleton.Predict(image).ToArray());
         }
+    }
+
+    /// <summary>
+    /// A model saved by the released 0.236.1 with ProjectionDim 40 and a connector 32 wide: a caller who asks for another
+    /// width gets the error and its way out; in a model the loader created itself, the weights decide.
+    /// </summary>
+    [Fact]
+    public void AFileOfVersion02361_LoadsWithItsConnectorWidth()
+    {
+        using var json = System.Text.Json.JsonDocument.Parse(File.ReadAllText(
+            Path.Combine(AppContext.BaseDirectory, "NeuralNetworks", "ReferenceData", "eagle_0_236_1.json")));
+        var root = json.RootElement;
+        double[] Values(string name) => root.GetProperty(name).EnumerateArray().Select(v => v.GetDouble()).ToArray();
+        byte[] model = root.GetProperty("model").GetBytesFromBase64();
+        int stated = root.GetProperty("projectionDim").GetInt32(), width = root.GetProperty("connectorWidth").GetInt32();
+        var image = new Tensor<double>(new[] { 1, 3, 28, 28 });
+        for (int i = 0; i < image.Length; i++) image[i] = (i % 13) / 13.0;
+        Eagle<double> New(int projectionDim) => new(
+            new NeuralNetworkArchitecture<double>(inputType: InputType.ThreeDimensional,
+                taskType: NeuralNetworkTaskType.Regression, inputHeight: 28, inputWidth: 28, inputDepth: 3, outputSize: 8),
+            new EagleOptions
+            {
+                ImageSize = 28, VisionDim = 8, DecoderDim = 8, ProjectionDim = projectionDim, NumVisionLayers = 1,
+                NumDecoderLayers = 1, NumHeads = 2, VocabSize = 16, MaxSequenceLength = 8, DropoutRate = 0,
+            });
+        static int Width(object? loaded) =>
+            ((InstructionTunedVLMOptions)Assert.IsType<Eagle<double>>(loaded).GetOptions()).ProjectionDim;
+        static void Close(double[] expected, Tensor<double> actual)
+        {
+            Assert.Equal(expected.Length, actual.Length);
+            for (int i = 0; i < expected.Length; i++) Assert.Equal(expected[i], actual[i], 1e-12);
+        }
+
+        using var refusing = New(stated);
+        var error = Assert.Throws<InvalidDataException>(() => refusing.Deserialize(model));
+        Assert.Contains($"ProjectionDim = {width}", error.Message);
+        Assert.Contains($"ProjectionDim is {stated}", error.Message);
+
+        using var matching = New(width);
+        matching.Deserialize(model);
+        Close(Values("prediction"), matching.Predict(image));
+        Assert.Equal(width, Width(matching));
+
+        // The file ends the encoder one layer early, before the connector's normalization. Normalizing the pixels here
+        // gives what EncodeImage feeds its ten layers: embedding, normalization, five of the vision block, three of the connector.
+        var options = (EagleOptions)matching.GetOptions();
+        var features = new Tensor<double>(new[] { 1, 3, 28, 28 });
+        for (int i = 0; i < image.Length; i++)
+            features[i] = (image[i] - options.ImageMean[i / 784]) / options.ImageStd[i / 784];
+        double Cosine(Tensor<double> a)
+        {
+            double[] left = a.ToArray(), right = matching.EncodeImage(image).ToArray();
+            return left.Zip(right, (l, r) => l * r).Sum() / Math.Sqrt(left.Sum(v => v * v) * right.Sum(v => v * v));
+        }
+        for (int i = 0; i < 9; i++) features = matching.Layers[i].Forward(features);
+        Assert.IsType<LayerNormalizationLayer<double>>(matching.Layers[9]);
+        Assert.True(Cosine(features) < 0.9999, "The last connector layer changes nothing here, so this test cannot see whether it ran.");
+        Assert.Equal(1, Cosine(matching.Layers[9].Forward(features)), 1e-9);
+
+        // The loader's way: it creates the model from the type's defaults and lets it adopt the file. The corrected width is
+        // saved from then on, so the file it writes loads into a model created with that width.
+        using var adopting = New(stated);
+        using (SerializedArchitectureAdoption.Begin())
+            adopting.Deserialize(model);
+        Close(Values("prediction"), adopting.Predict(image));
+        Assert.Equal(width, Width(adopting));
+        using var second = New(width);
+        second.Deserialize(adopting.Serialize());
+        Close(Values("prediction"), second.Predict(image));
+        Assert.Equal(width, Width(second));
     }
 }
