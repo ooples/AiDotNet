@@ -11044,6 +11044,11 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         return result;
     }
 
+    /// <summary>
+    /// The number of axes of one sample, when the model knows it better than its architecture and first layer tell.
+    /// </summary>
+    private protected virtual int? UnbatchedInputRank => null;
+
     private int GetExpectedUnbatchedInputRank()
     {
         if (Architecture is null) return 0;
@@ -11062,6 +11067,8 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             // and InputWidth too, which the vision rule below reads as [C, H, W] -- so a batched
             // [B, seq, F] training input looked unbatched and was promoted to [1, B, seq, F]. A first
             // layer that declares a [Time, Features] unbatched input layout settles it: rank 2.
+            if (UnbatchedInputRank is { } declared)
+                return declared;
             if (FirstLayerTakesUnbatchedSequence())
                 return 2;
             // Vision / spatial: InputHeight > 0 means [C, H, W] is the

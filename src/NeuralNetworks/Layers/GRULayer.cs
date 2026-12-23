@@ -178,6 +178,13 @@ public partial class GRULayer<T> : LayerBase<T>, IShapeContract
     private Tensor<T> _bz, _br, _bh;
 
     /// <summary>
+    /// Bias of the candidate's recurrent product, which the reset gate scales with it. Empty unless the layer was built
+    /// with <c>recurrentBias</c>.
+    /// </summary>
+    [TrainableParameter(Role = PersistentTensorRole.Biases, Shape = "_hiddenSize", Condition = nameof(_recurrentBias))]
+    private Tensor<T> _bu;
+
+    /// <summary>
     /// Gradients for the weight matrices during backpropagation.
     /// </summary>
     private Tensor<T>? _dWz, _dWr, _dWh, _dUz, _dUr, _dUh;
@@ -502,6 +509,11 @@ public partial class GRULayer<T> : LayerBase<T>, IShapeContract
     private readonly DerivedTensorCache<T> _stackedWeightsIhCache = new();
     private readonly DerivedTensorCache<T> _stackedWeightsHhCache = new();
     private readonly DerivedTensorCache<T> _stackedBiasCache = new();
+    private readonly DerivedTensorCache<T> _stackedRecurrentBiasCache = new();
+
+    // The reset and update gates have one bias each, so their part of the stacked recurrent bias is zero.
+    [Scratch]
+    private Tensor<T>? _zeroGateBias;
 
     #endregion
 
@@ -545,9 +557,15 @@ public partial class GRULayer<T> : LayerBase<T>, IShapeContract
     /// <param name="activation">Candidate-hidden-state activation (default tanh).</param>
     /// <param name="recurrentActivation">Gate activation (default sigmoid).</param>
     private readonly bool _resetAfter;
+    private readonly bool _recurrentBias;
 
     /// <summary>Whether the reset gate applies to the recurrent product (PyTorch / Keras reset_after=True).</summary>
     public bool ResetAfter => _resetAfter;
+
+    /// <summary>
+    /// Whether the candidate's recurrent product has a bias of its own, as in <c>torch.nn.GRU</c>.
+    /// </summary>
+    public bool RecurrentBias => _recurrentBias;
 
     public GRULayer(
         int hiddenSize,
@@ -574,6 +592,10 @@ public partial class GRULayer<T> : LayerBase<T>, IShapeContract
     /// state before the product, n = act(W_n x + U_n (r * h) + b_n) (Cho et al. 2014, Keras <c>reset_after=False</c>),
     /// the layout of layers saved before this option existed. Parameter shapes are the same either way.
     /// </param>
+    /// <param name="recurrentBias">
+    /// Adds a bias to the candidate's recurrent product, inside the reset gate: <c>tanh(W x + b + r * (U h + b_u))</c>, as in
+    /// <c>torch.nn.GRU</c> and Keras with <c>reset_after=True</c>. Without it that product has no bias, which is the default.
+    /// </param>
     // The activation and vector-activation overloads both carry optional parameters (as their shipped forms did); the
     // required IVectorActivationFunction second argument keeps every call unambiguous.
 #pragma warning disable RS0026
@@ -583,7 +605,8 @@ public partial class GRULayer<T> : LayerBase<T>, IShapeContract
         IActivationFunction<T>? activation = null,
         IActivationFunction<T>? recurrentActivation = null,
         bool stateful = false,
-        bool resetAfter = true)
+        bool resetAfter = true,
+        bool recurrentBias = false)
         : base(new[] { -1, -1, -1 }, new[] { -1, -1, hiddenSize }, activation ?? new TanhActivation<T>())
     {
         if (hiddenSize <= 0)
@@ -594,6 +617,7 @@ public partial class GRULayer<T> : LayerBase<T>, IShapeContract
         _returnSequences = returnSequences;
         _stateful = stateful;
         _resetAfter = resetAfter;
+        _recurrentBias = recurrentBias;
         _activation = activation ?? new TanhActivation<T>();
         _recurrentActivation = recurrentActivation ?? new SigmoidActivation<T>();
 
@@ -606,6 +630,7 @@ public partial class GRULayer<T> : LayerBase<T>, IShapeContract
         _bz = new Tensor<T>(new[] { 0 });
         _br = new Tensor<T>(new[] { 0 });
         _bh = new Tensor<T>(new[] { 0 });
+        _bu = new Tensor<T>(new[] { 0 });
 
         _isInitialized = false;
     }
@@ -637,12 +662,17 @@ public partial class GRULayer<T> : LayerBase<T>, IShapeContract
     /// state before the product, n = act(W_n x + U_n (r * h) + b_n) (Cho et al. 2014, Keras <c>reset_after=False</c>),
     /// the layout of layers saved before this option existed. Parameter shapes are the same either way.
     /// </param>
+    /// <param name="recurrentBias">
+    /// Adds a bias to the candidate's recurrent product, inside the reset gate: <c>tanh(W x + b + r * (U h + b_u))</c>, as in
+    /// <c>torch.nn.GRU</c> and Keras with <c>reset_after=True</c>. Without it that product has no bias, which is the default.
+    /// </param>
     public GRULayer(int hiddenSize,
                     IVectorActivationFunction<T> vectorActivation,
                     bool returnSequences = false,
                     IVectorActivationFunction<T>? vectorRecurrentActivation = null,
                     bool stateful = false,
-                    bool resetAfter = true)
+                    bool resetAfter = true,
+                    bool recurrentBias = false)
         : base(new[] { -1, -1, -1 }, new[] { -1, -1, hiddenSize }, vectorActivation)
 #pragma warning restore RS0026
     {
@@ -654,6 +684,7 @@ public partial class GRULayer<T> : LayerBase<T>, IShapeContract
         _returnSequences = returnSequences;
         _stateful = stateful;
         _resetAfter = resetAfter;
+        _recurrentBias = recurrentBias;
         _vectorActivation = vectorActivation;
         _vectorRecurrentActivation = vectorRecurrentActivation ?? new SigmoidActivation<T>();
 
@@ -666,6 +697,7 @@ public partial class GRULayer<T> : LayerBase<T>, IShapeContract
         _bz = new Tensor<T>(new[] { 0 });
         _br = new Tensor<T>(new[] { 0 });
         _bh = new Tensor<T>(new[] { 0 });
+        _bu = new Tensor<T>(new[] { 0 });
 
         _isInitialized = false;
     }
@@ -753,6 +785,7 @@ public partial class GRULayer<T> : LayerBase<T>, IShapeContract
             _bz = AllocateLazyWeight([_hiddenSize]);
             _br = AllocateLazyWeight([_hiddenSize]);
             _bh = AllocateLazyWeight([_hiddenSize]);
+            if (_recurrentBias) _bu = AllocateLazyWeight([_hiddenSize]);
 
             RegisterTrainableParameter(_Wz, PersistentTensorRole.Weights);
             RegisterTrainableParameter(_Wr, PersistentTensorRole.Weights);
@@ -763,6 +796,7 @@ public partial class GRULayer<T> : LayerBase<T>, IShapeContract
             RegisterTrainableParameter(_bz, PersistentTensorRole.Biases);
             RegisterTrainableParameter(_br, PersistentTensorRole.Biases);
             RegisterTrainableParameter(_bh, PersistentTensorRole.Biases);
+            if (_recurrentBias) RegisterTrainableParameter(_bu, PersistentTensorRole.Biases);
 
             _isInitialized = true;
         }
@@ -1084,6 +1118,8 @@ public partial class GRULayer<T> : LayerBase<T>, IShapeContract
         if (sequenceLength > 0 && UsesStandardGruActivations())
         {
             Tensor<T> stackedWih, stackedWhh, stackedBias;
+            Tensor<T>? stackedRecurrentBias = null;
+            if (_recurrentBias && _zeroGateBias?.Length != _hiddenSize) _zeroGateBias = TensorScope.Detach(new Tensor<T>([_hiddenSize]));
             var engine = Engine;
             if (IsTrainingMode || AiDotNet.Tensors.Engines.Autodiff.GradientTape<T>.Current is not null
                 || AiDotNet.Tensors.Engines.Compilation.GraphMode.IsActive)
@@ -1093,15 +1129,19 @@ public partial class GRULayer<T> : LayerBase<T>, IShapeContract
                 stackedWih = engine.TensorConcatenate(new[] { _Wr, _Wz, _Wh }, axis: 0);
                 stackedWhh = engine.TensorConcatenate(new[] { _Ur, _Uz, _Uh }, axis: 0);
                 stackedBias = engine.TensorConcatenate(new[] { _br, _bz, _bh }, axis: 0);
+                if (_recurrentBias && _zeroGateBias is { } none)
+                    stackedRecurrentBias = engine.TensorConcatenate(new[] { none, none, _bu }, axis: 0);
             }
             else
             {
                 stackedWih = _stackedWeightsIhCache.GetOrBuild(engine, ConcatGates, _Wr, _Wz, _Wh);
                 stackedWhh = _stackedWeightsHhCache.GetOrBuild(engine, ConcatGates, _Ur, _Uz, _Uh);
                 stackedBias = _stackedBiasCache.GetOrBuild(engine, ConcatGates, _br, _bz, _bh);
+                if (_recurrentBias && _zeroGateBias is { } none)
+                    stackedRecurrentBias = _stackedRecurrentBiasCache.GetOrBuild(engine, ConcatGates, none, none, _bu);
             }
 
-            var fused = Engine.GruSequenceForward(input3D, _lastHiddenState, stackedWih, stackedWhh, stackedBias, null,
+            var fused = Engine.GruSequenceForward(input3D, _lastHiddenState, stackedWih, stackedWhh, stackedBias, stackedRecurrentBias,
                 out var finalHidden, _returnSequences, resetAfter: _resetAfter);
             if (IsTrainingMode)
             {
@@ -1160,11 +1200,18 @@ public partial class GRULayer<T> : LayerBase<T>, IShapeContract
             var r = ActivateTape(rPre, _vectorRecurrentActivation, _recurrentActivation, gate: true);
 
             // Reset after (default): r scales the recurrent product; reset before: r scales h ahead of it.
+            // The recurrent bias belongs to the recurrent product, so the reset gate scales it with that product.
+            Tensor<T> Recurrent(Tensor<T> hidden)
+            {
+                var product = Engine.TensorMatMul(hidden, UhT);
+                return _recurrentBias ? Engine.TensorAdd(product, _bu) : product;
+            }
+
             var hPre = _resetAfter
                 ? Engine.TensorAdd(Engine.TensorAdd(Engine.TensorMatMul(xt, WhT), _bh),
-                    Engine.TensorMultiply(r, Engine.TensorMatMul(currentHiddenState, UhT)))
+                    Engine.TensorMultiply(r, Recurrent(currentHiddenState)))
                 : Engine.TensorAdd(Engine.TensorAdd(Engine.TensorMatMul(xt, WhT),
-                    Engine.TensorMatMul(Engine.TensorMultiply(r, currentHiddenState), UhT)), _bh);
+                    Recurrent(Engine.TensorMultiply(r, currentHiddenState))), _bh);
             var h_candidate = ActivateTape(hPre, _vectorActivation, _activation, gate: false);
 
             // Compute (1 - z) using cached ones tensor — avoids per-timestep allocation
@@ -1533,7 +1580,7 @@ public partial class GRULayer<T> : LayerBase<T>, IShapeContract
 
         bool allEmpty = _Wz.Length == 0 && _Wr.Length == 0 && _Wh.Length == 0
             && _Uz.Length == 0 && _Ur.Length == 0 && _Uh.Length == 0
-            && _bz.Length == 0 && _br.Length == 0 && _bh.Length == 0;
+            && _bz.Length == 0 && _br.Length == 0 && _bh.Length == 0 && _bu.Length == 0;
         if (parameters.Length == 0 && allEmpty)
         {
             return;
@@ -1542,7 +1589,7 @@ public partial class GRULayer<T> : LayerBase<T>, IShapeContract
         int inputWeightSize = _hiddenSize * _inputSize;
         int hiddenWeightSize = _hiddenSize * _hiddenSize;
         int biasSize = _hiddenSize;
-        int expectedLength = 3 * inputWeightSize + 3 * hiddenWeightSize + 3 * biasSize;
+        int expectedLength = 3 * inputWeightSize + 3 * hiddenWeightSize + BiasesPerUnit * biasSize;
         if (parameters.Length != expectedLength)
         {
             throw new ArgumentException(
@@ -1571,6 +1618,7 @@ public partial class GRULayer<T> : LayerBase<T>, IShapeContract
         CopyInto(src, ref idx, biasSize, _bz, Engine);
         CopyInto(src, ref idx, biasSize, _br, Engine);
         CopyInto(src, ref idx, biasSize, _bh, Engine);
+        if (_recurrentBias) CopyInto(src, ref idx, biasSize, _bu, Engine);
 
         InvalidateGpuStackedWeights();
         InvalidateDerivedParameterCaches();
@@ -1616,6 +1664,7 @@ public partial class GRULayer<T> : LayerBase<T>, IShapeContract
         metadata["HiddenSize"] = _hiddenSize.ToString();
         metadata["ReturnSequences"] = _returnSequences.ToString();
         metadata["ResetAfter"] = _resetAfter.ToString();
+        metadata["RecurrentBias"] = _recurrentBias.ToString();
         // Persist the gate (recurrent) activation so deserialization restores it exactly. The base
         // GetMetadata only records the candidate/scalar activation; without this, a non-default gate
         // activation would be lost on a serialize/clone round-trip.
@@ -1641,7 +1690,8 @@ public partial class GRULayer<T> : LayerBase<T>, IShapeContract
             _Uh.Length == _hiddenSize * _hiddenSize &&
             _bz.Length == _hiddenSize &&
             _br.Length == _hiddenSize &&
-            _bh.Length == _hiddenSize;
+            _bh.Length == _hiddenSize &&
+            _bu.Length == (_recurrentBias ? _hiddenSize : 0);
 
         if (storageMatches)
             return;
@@ -1659,16 +1709,17 @@ public partial class GRULayer<T> : LayerBase<T>, IShapeContract
                 nameof(parameterLength));
         }
 
-        int divisor = 3 * _hiddenSize;
-        if (parameterLength <= 0 || parameterLength % divisor != 0)
+        long perInput = 3L * _hiddenSize;
+        long forInputs = parameterLength - (3L * _hiddenSize * _hiddenSize) - ((long)BiasesPerUnit * _hiddenSize);
+        if (forInputs <= 0 || forInputs % perInput != 0)
         {
             throw new ArgumentException(
                 $"Parameter vector length {parameterLength} does not match a GRU layout for hiddenSize={_hiddenSize}. " +
-                $"Expected 3 * hiddenSize * (inputSize + hiddenSize + 1) parameters.",
+                $"Expected hiddenSize * (3 * inputSize + 3 * hiddenSize + {BiasesPerUnit}) parameters.",
                 nameof(parameterLength));
         }
 
-        int inputSize = parameterLength / divisor - _hiddenSize - 1;
+        int inputSize = (int)(forInputs / perInput);
         if (inputSize <= 0 || CheckedParameterCountFor(inputSize) != parameterLength)
         {
             throw new ArgumentException(
@@ -1679,6 +1730,8 @@ public partial class GRULayer<T> : LayerBase<T>, IShapeContract
         return inputSize;
     }
 
+    private int BiasesPerUnit => _recurrentBias ? 4 : 3;
+
     private int CheckedParameterCountFor(int inputSize)
     {
         if (inputSize <= 0 || _hiddenSize <= 0)
@@ -1686,7 +1739,7 @@ public partial class GRULayer<T> : LayerBase<T>, IShapeContract
 
         long count = (long)_hiddenSize * inputSize * 3 +
                      (long)_hiddenSize * _hiddenSize * 3 +
-                     (long)_hiddenSize * 3;
+                     (long)_hiddenSize * BiasesPerUnit;
         if (count > int.MaxValue)
         {
             throw new InvalidOperationException(
@@ -1710,6 +1763,7 @@ public partial class GRULayer<T> : LayerBase<T>, IShapeContract
         _bz = AllocateLazyWeight([_hiddenSize]);
         _br = AllocateLazyWeight([_hiddenSize]);
         _bh = AllocateLazyWeight([_hiddenSize]);
+        if (_recurrentBias) _bu = AllocateLazyWeight([_hiddenSize]);
 
         RegisterTrainableParameter(_Wz, PersistentTensorRole.Weights);
         RegisterTrainableParameter(_Wr, PersistentTensorRole.Weights);
@@ -1720,6 +1774,7 @@ public partial class GRULayer<T> : LayerBase<T>, IShapeContract
         RegisterTrainableParameter(_bz, PersistentTensorRole.Biases);
         RegisterTrainableParameter(_br, PersistentTensorRole.Biases);
         RegisterTrainableParameter(_bh, PersistentTensorRole.Biases);
+        if (_recurrentBias) RegisterTrainableParameter(_bu, PersistentTensorRole.Biases);
 
         _isInitialized = true;
         InvalidateGpuStackedWeights();
@@ -1856,6 +1911,7 @@ public partial class GRULayer<T> : LayerBase<T>, IShapeContract
         _stackedWeightsIhCache.Invalidate();
         _stackedWeightsHhCache.Invalidate();
         _stackedBiasCache.Invalidate();
+        _stackedRecurrentBiasCache.Invalidate();
     }
 
     // Stacks per-gate tensors in r, z, n order along the gate axis.

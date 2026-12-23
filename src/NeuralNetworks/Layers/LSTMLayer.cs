@@ -524,7 +524,7 @@ public partial class LSTMLayer<T> : LayerBase<T>, IShapeContract
     /// most but not all information to flow through.
     /// </para>
     /// </remarks>
-    private readonly IActivationFunction<T>? _sigmoidActivation;
+    private readonly IActivationFunction<T>? _recurrentActivation;
 
     /// <summary>
     /// The tanh activation function for element-wise operations.
@@ -612,6 +612,12 @@ public partial class LSTMLayer<T> : LayerBase<T>, IShapeContract
     /// </para>
     /// </remarks>
     private readonly bool _useVectorActivation;
+
+    // One gate's own activation; null means the shared one above.
+    private readonly IActivationFunction<T>? _inputGateActivation;
+    private readonly IActivationFunction<T>? _forgetGateActivation;
+    private readonly IActivationFunction<T>? _outputGateActivation;
+    private readonly IActivationFunction<T>? _candidateActivation;
 
     #region GPU Training Fields
 
@@ -881,12 +887,23 @@ public partial class LSTMLayer<T> : LayerBase<T>, IShapeContract
     /// resolved at first forward.
     /// </summary>
     /// <param name="hiddenSize">The size of the hidden state (number of LSTM units).</param>
-    /// <param name="activation">Cell-state activation (default tanh).</param>
-    /// <param name="recurrentActivation">Gate activation (default sigmoid).</param>
+    /// <param name="activation">Activation of the cell state on its way to the output, and of the candidate values unless
+    /// <paramref name="candidateActivation"/> is given (default tanh).</param>
+    /// <param name="recurrentActivation">Activation of every gate that has none of its own (default sigmoid).</param>
+    /// <param name="inputGateActivation">The input gate's activation.</param>
+    /// <param name="forgetGateActivation">The forget gate's activation.</param>
+    /// <param name="outputGateActivation">The output gate's activation.</param>
+    /// <param name="candidateActivation">The activation of the values written into the cell.</param>
+#pragma warning disable RS0026 // The vector overload's second argument is required, so every call stays unambiguous.
     public LSTMLayer(
         [LayerState] int hiddenSize,
         IActivationFunction<T>? activation = null,
-        IActivationFunction<T>? recurrentActivation = null)
+        IActivationFunction<T>? recurrentActivation = null,
+        IActivationFunction<T>? inputGateActivation = null,
+        IActivationFunction<T>? forgetGateActivation = null,
+        IActivationFunction<T>? outputGateActivation = null,
+        IActivationFunction<T>? candidateActivation = null)
+#pragma warning restore RS0026
         : base(new[] { -1, -1, -1 }, new[] { -1, -1, hiddenSize }, activation ?? new TanhActivation<T>())
     {
         if (hiddenSize <= 0)
@@ -896,8 +913,12 @@ public partial class LSTMLayer<T> : LayerBase<T>, IShapeContract
         _inputSize = -1;
         _useVectorActivation = false;
 
-        _sigmoidActivation = recurrentActivation ?? new SigmoidActivation<T>();
+        _recurrentActivation = recurrentActivation ?? new SigmoidActivation<T>();
         _tanhActivation = activation ?? new TanhActivation<T>();
+        _inputGateActivation = inputGateActivation;
+        _forgetGateActivation = forgetGateActivation;
+        _outputGateActivation = outputGateActivation;
+        _candidateActivation = candidateActivation;
 
         Gradients = new Dictionary<string, Tensor<T>>();
 
@@ -916,6 +937,20 @@ public partial class LSTMLayer<T> : LayerBase<T>, IShapeContract
         _biasO = new Tensor<T>(new int[] { 0 });
 
         _isInitialized = false;
+    }
+
+    /// <summary>
+    /// Initializes a new lazy <see cref="LSTMLayer{T}"/> with one activation for the cell and one for its gates.
+    /// </summary>
+    /// <param name="hiddenSize">The size of the hidden state (number of LSTM units).</param>
+    /// <param name="activation">Cell-state activation (null for tanh).</param>
+    /// <param name="recurrentActivation">Gate activation (null for sigmoid).</param>
+    public LSTMLayer(
+        int hiddenSize,
+        IActivationFunction<T>? activation,
+        IActivationFunction<T>? recurrentActivation)
+        : this(hiddenSize, activation, recurrentActivation, inputGateActivation: null)
+    {
     }
 
     /// <summary>
@@ -1316,16 +1351,22 @@ public partial class LSTMLayer<T> : LayerBase<T>, IShapeContract
         Tensor<T> Activate(Tensor<T> x) => _useVectorActivation
             ? ActivationHelper.ApplyActivation(_tanhVectorActivation, x, Engine)
             : ActivationHelper.ApplyActivation(_tanhActivation, x, Engine);
-        Tensor<T> Recurrent(Tensor<T> x) => _useVectorActivation
+        Tensor<T> Gate(IActivationFunction<T>? own, Tensor<T> x) => _useVectorActivation
             ? ActivationHelper.ApplyActivation(_sigmoidVectorActivation, x, Engine)
-            : ActivationHelper.ApplyActivation(_sigmoidActivation, x, Engine);
+            : ActivationHelper.ApplyActivation(own ?? _recurrentActivation, x, Engine);
 
         for (int t = 0; t < timeSteps; t++)
         {
             var gates = Engine.TensorAdd(Engine.TensorSqueeze(Engine.TensorNarrow(projected, 1, t, 1), 1), Engine.TensorMatMul(currentH, wh));
             var candidateH = standardActivations && _stateCellClip == 0
                 ? LstmGateDispatch<T>.Forward(Engine, gates, currentC, out var candidateC)
-                : LstmGateDispatch<T>.Forward(Engine, gates, currentC, Activate, Recurrent, out candidateC, _stateCellClip);
+                : LstmGateDispatch<T>.Forward(Engine, gates, currentC,
+                    inputGate: x => Gate(_inputGateActivation, x),
+                    forgetGate: x => Gate(_forgetGateActivation, x),
+                    candidate: x => _candidateActivation is null ? Activate(x) : ActivationHelper.ApplyActivation(_candidateActivation, x, Engine),
+                    outputGate: x => Gate(_outputGateActivation, x),
+                    output: Activate,
+                    out candidateC, _stateCellClip);
             currentH = _stateZoneout is null ? candidateH : _stateZoneout(currentH, candidateH);
             currentC = _stateZoneout is null ? candidateC : _stateZoneout(currentC, candidateC);
             // Collect the hidden state for the tape-connected output concat below.
@@ -1363,7 +1404,12 @@ public partial class LSTMLayer<T> : LayerBase<T>, IShapeContract
 
     private bool UsesStandardSequenceActivations =>
         (_useVectorActivation ? _tanhVectorActivation?.GetType() : _tanhActivation?.GetType()) == typeof(TanhActivation<T>) &&
-        (_useVectorActivation ? _sigmoidVectorActivation?.GetType() : _sigmoidActivation?.GetType()) == typeof(SigmoidActivation<T>);
+        (_useVectorActivation ? _sigmoidVectorActivation?.GetType() : _recurrentActivation?.GetType()) == typeof(SigmoidActivation<T>) &&
+        IsUnsetOr<SigmoidActivation<T>>(_inputGateActivation) && IsUnsetOr<SigmoidActivation<T>>(_forgetGateActivation) &&
+        IsUnsetOr<SigmoidActivation<T>>(_outputGateActivation) && IsUnsetOr<TanhActivation<T>>(_candidateActivation);
+
+    private static bool IsUnsetOr<TActivation>(IActivationFunction<T>? activation)
+        => activation is null || activation.GetType() == typeof(TActivation);
 
     // A following last-token slice needs this output only. Shape discovery and graph
     // observers must still see the full sequence and the slice as individual layers.

@@ -37,13 +37,16 @@ namespace AiDotNet.NeuralNetworks;
 /// </remarks>
 /// <example>
 /// <code>
-/// var input = Tensor&lt;float&gt;.CreateRandom(new[] { 1, 20, 10 });
-/// var trainX = Tensor&lt;float&gt;.CreateRandom(4, 8);
-/// var trainY = Tensor&lt;float&gt;.CreateRandom(4, 2);
+/// // 64 sequences of 20 steps with 8 values each, and two values to predict per sequence.
+/// var x = Tensor&lt;float&gt;.CreateRandom(new[] { 64, 20, 8 });
+/// var y = Tensor&lt;float&gt;.CreateRandom(new[] { 64, 2 });
+/// var architecture = new NeuralNetworkArchitecture&lt;float&gt;(InputType.TwoDimensional, NeuralNetworkTaskType.Regression,
+///     inputHeight: 20, inputWidth: 8, outputSize: 2);
+/// var options = new GRUOptions { HiddenSizes = new[] { 64 }, Bidirectional = true };
 /// var result = new AiModelBuilder&lt;float, Tensor&lt;float&gt;, Tensor&lt;float&gt;&gt;()
-///     .ConfigureModel(new GRUNeuralNetwork&lt;float&gt;())
-///     .Build(trainX, trainY);
-/// var output = result.Predict(input);
+///     .ConfigureModel(new GRUNeuralNetwork&lt;float&gt;(architecture, options: options))
+///     .Build(x, y);
+/// var output = result.Predict(x);
 /// </code>
 /// </example>
 /// <typeparam name="T">The numeric type used for calculations, typically float or double.</typeparam>
@@ -59,38 +62,15 @@ namespace AiDotNet.NeuralNetworks;
 [PaperOptimizer(OptimizerKind.Adadelta, Epsilon = 1e-6, Rho = 0.95,
                 Source = "Cho et al. 2014, Sec. 4: Adadelta and stochastic gradient descent train the "
                         + "RNN Encoder-Decoder, with epsilon 1e-6 and rho 0.95 following Zeiler 2012.")]
-public partial class GRUNeuralNetwork<T> : SequenceModelLayoutBase<T>
+public partial class GRUNeuralNetwork<T> : GatedRecurrentNetworkBase<T>
 {
     private readonly GRUOptions _options;
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> _optimizer;
-    private T _learningRate;
-
-    /// <inheritdoc/>
-    public override bool SupportsTraining => true;
+    private readonly IActivationFunction<T>? _activation;
+    private readonly IActivationFunction<T>? _recurrentActivation;
 
     /// <summary>
-    /// Initializes a new instance of the <see cref="GRUNeuralNetwork{T}"/> class with the specified architecture.
-    /// </summary>
-    /// <param name="architecture">The neural network architecture defining the structure of the network.</param>
-    /// <remarks>
-    /// <para>
-    /// This constructor creates a GRU neural network with the specified architecture. The architecture defines
-    /// important properties like input size, hidden layer sizes, and output size of the network.
-    /// </para>
-    /// <para><b>For Beginners:</b> This creates a new GRU neural network with your chosen design.
-    /// 
-    /// When you create a GRU network, you specify its architecture, which is like a blueprint that defines:
-    /// - How many inputs the network accepts
-    /// - How many hidden units to use (the network's "memory capacity")
-    /// - How many outputs the network produces
-    /// - Other structural aspects of the network
-    /// 
-    /// Think of it like defining the floor plan before building a house - you're setting up the basic structure
-    /// that will determine how information flows through your network.
-    /// </para>
-    /// </remarks>
-    /// <summary>
-    /// Initializes a new instance with default architecture settings.
+    /// Creates a network with default settings: samples of 128 values and one predicted value.
     /// </summary>
     public GRUNeuralNetwork()
         : this(new NeuralNetworkArchitecture<T>(
@@ -101,244 +81,56 @@ public partial class GRUNeuralNetwork<T> : SequenceModelLayoutBase<T>
     {
     }
 
-    public GRUNeuralNetwork(NeuralNetworkArchitecture<T> architecture,
+    /// <summary>
+    /// Creates a GRU network.
+    /// </summary>
+    /// <param name="architecture">The sizes, the task and, if you want your own, the layers.</param>
+    /// <param name="optimizer">The optimizer for training. Default: Adadelta with the values of Cho et al. 2014.</param>
+    /// <param name="lossFunction">The loss for training. Default: the usual loss for the architecture's task.</param>
+    /// <param name="options">The number and sizes of the layers and other settings.</param>
+    /// <param name="activation">Applied to the new state each step proposes. Default: tanh.</param>
+    /// <param name="recurrentActivation">Activation of the reset and update gates. Default: sigmoid.</param>
+    /// <remarks>
+    /// <para>
+    /// With the default activations each layer computes what <c>torch.nn.GRU</c> computes: the reset gate scales the
+    /// recurrent product and its bias. PyTorch gives the two gates two biases each that are only ever added together; this
+    /// network has their sum as one bias.
+    /// </para>
+    /// <para><b>For Beginners:</b> Only the architecture is required.</para>
+    /// </remarks>
+    public GRUNeuralNetwork(
+        NeuralNetworkArchitecture<T> architecture,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null,
-        GRUOptions? options = null) :
-        base(architecture, lossFunction ?? NeuralNetworkHelper<T>.GetDefaultLossFunction(architecture.TaskType),
-             // Tighter grad-norm clip than the base default of 1.0 because GRU
-             // gates compound gradients across the unrolled sequence. 0.5
-             // mirrors Cho et al. 2014 §3. AMSGrad on the default optimiser
-             // (below) handles the post-convergence drift; this clip is just
-             // recurrent-gradient-explosion insurance during the early
-             // high-loss phase.
-             maxGradNorm: 0.5)
+        GRUOptions? options = null,
+        IActivationFunction<T>? activation = null,
+        IActivationFunction<T>? recurrentActivation = null)
+        : base(architecture, lossFunction, (options ??= new GRUOptions()).MaxGradNorm)
     {
-        options ??= new GRUOptions();
-        // Default to AMSGrad-mode Adam (Reddi, Kale, Kumar 2018). GRU's
-        // recurrent through-gate Jacobian doesn't decay as quickly as
-        // feed-forward Adam expects, so the bias-corrected m̂ / √v̂ ratio
-        // keeps a fixed direction after the gradient has shrunk and walks
-        // the model away from a tightly-converged loss over 200 iterations
-        // on the MoreData_ShouldNotDegrade invariant. AMSGrad's
-        // max-of-second-moment update prevents that drift mathematically
-        // (v̂_max is non-decreasing, so the denominator can only grow).
-        // Issue #1332 cluster 6. Callers who pass an explicit `optimizer`
-        // keep their own choice unchanged.
-        // Thread the constructor's `options.LearningRate` argument through to the
-        // default optimizer's InitialLearningRate. Prior to PR #1350 review
-        // the parameter was stored in _learningRate but the default
-        // AdamOptimizer was built with a hardcoded LR, so a caller passing
-        // options.LearningRate=0.002 silently trained at 1e-3. Callers who supply
-        // their own `optimizer` retain full control of LR scheduling.
-        _optimizer = optimizer ?? PaperOptimizerFactory.VerifyHandBuilt(this,
-            new AdamOptimizer<T, Tensor<T>, Tensor<T>>(
-                this,
-                new AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
-                {
-                    UseAMSGrad = true,
-                    InitialLearningRate = options.LearningRate
-                }));
+        options.Validate();
         _options = options;
         Options = _options;
-        _learningRate = NumOps.FromDouble(options.LearningRate);
-        InitializeGRULayers();
+        _activation = activation;
+        _recurrentActivation = recurrentActivation;
+        _optimizer = optimizer ?? PaperOptimizerFactory.VerifyHandBuilt(this,
+            new AdaDeltaOptimizer<T, Tensor<T>, Tensor<T>>(this,
+                new AdaDeltaOptimizerOptions<T, Tensor<T>, Tensor<T>>
+                {
+                    InitialLearningRate = _options.LearningRate ?? 1.0,
+                    Rho = _options.Rho,
+                    Epsilon = _options.Epsilon,
+                    // Zeiler's rule has a fixed decay rate.
+                    UseAdaptiveRho = false,
+                    // The network clips at the options' norm.
+                    EnableGradientClipping = false,
+                }));
+        InitializeLayers();
     }
 
-    /// <summary>
-    /// Initializes the layers of the neural network based on the provided architecture.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// This method sets up the layers of the GRU neural network. If the architecture provides specific layers,
-    /// those are used directly. Otherwise, default layers appropriate for a GRU neural network are created.
-    /// </para>
-    /// <para><b>For Beginners:</b> This method sets up the building blocks of your neural network.
-    /// 
-    /// When initializing layers:
-    /// - If you provided specific layers in the architecture, those are used
-    /// - If not, the network creates a standard set of GRU layers automatically
-    /// 
-    /// This is like assembling all the components of your network before training begins.
-    /// The standard GRU layers typically include:
-    /// - Input layers to receive your data
-    /// - GRU layers that process sequential information
-    /// - Output layers that produce the final prediction
-    /// </para>
-    /// </remarks>
-    protected override void InitializeLayers()
-    {
-        InitializeGRULayers();
-    }
+    private protected override RecurrentNetworkOptions Settings => _options;
 
-    private void InitializeGRULayers()
-    {
-        if (Architecture.Layers != null && Architecture.Layers.Count > 0)
-        {
-            // Use the layers provided by the user
-            Layers.AddRange(Architecture.Layers);
-            ValidateCustomLayersInternal(Layers);
-        }
-        else
-        {
-            // Use default layer configuration if no layers are provided
-            Layers.AddRange(LayerHelper<T>.CreateDefaultGRULayers(Architecture));
-        }
-    }
-
-    // UpdateParameters re-sliced the flat vector across Layers by hand -- the base walks
-    // exactly the same enumeration, so this said nothing the base does not already say.
-    /// <summary>
-    /// Performs a forward pass through the network and generates predictions.
-    /// </summary>
-    /// <param name="input">The input tensor to the network, typically a sequence.</param>
-    /// <returns>The output tensor produced by the network.</returns>
-    /// <remarks>
-    /// <para>
-    /// This method processes the input tensor through all layers of the GRU network in sequence,
-    /// applying the appropriate transformations at each step. For sequential data, the input is typically
-    /// a 3D tensor with dimensions [batch_size, sequence_length, feature_size].
-    /// </para>
-    /// <para><b>For Beginners:</b> This method takes your input data and runs it through the neural network to get a prediction.
-    /// 
-    /// For example, if your input is a sequence of words:
-    /// 1. Each word is passed through the network one at a time
-    /// 2. The GRU remembers information from previous words
-    /// 3. After processing the entire sequence, the network produces its prediction
-    /// 
-    /// This is similar to how you might read a sentence and understand its meaning
-    /// by considering each word in context with the ones before it.
-    /// </para>
-    /// </remarks>
-    protected override Tensor<T> PredictCore(Tensor<T> input)
-    {
-
-        // Reset recurrent layer state for deterministic inference.
-        // GRU layers carry hidden state across calls — must reset for reproducibility.
-        foreach (var layer in Layers)
-        {
-            layer.ResetState();
-            layer.SetTrainingMode(false);
-        }
-
-        // Wrapped in the #1622 verify-then-trust compiled gate; no-op unless acceleration is engaged.
-        return Accelerate(input, () =>
-        {
-            var current = input;
-            foreach (var layer in Layers)
-            {
-                current = layer.Forward(current);
-            }
-
-            return current;
-        });
-    }
-
-    /// <summary>
-    /// Trains the GRU network using the provided input and expected output.
-    /// </summary>
-    /// <param name="input">The input tensor for training.</param>
-    /// <param name="expectedOutput">The expected output tensor for calculating error.</param>
-    /// <remarks>
-    /// <para>
-    /// This method implements the training process for GRU networks using backpropagation through time (BPTT).
-    /// It forward propagates the input, calculates the error by comparing with the expected output,
-    /// and then backpropagates the error to update the network parameters.
-    /// </para>
-    /// <para><b>For Beginners:</b> This method is how the network learns from examples.
-    /// 
-    /// The training process works like this:
-    /// 1. The network makes a prediction based on the input sequence
-    /// 2. The prediction is compared to the expected output to calculate the error
-    /// 3. The error is used to adjust the network's internal values (parameters)
-    /// 4. Over time, these adjustments help the network make better predictions
-    /// 
-    /// In GRU networks, training is more complex because the error needs to flow backwards
-    /// through time (across the sequence), but this complexity is handled internally.
-    /// </para>
-    /// </remarks>
-    /// <summary>
-    /// Persistent Adam optimizer for stable convergence across Train() calls.
-    /// </summary>
-    #pragma warning disable CS0169
-    private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _trainOptimizer;
-#pragma warning restore CS0169
-
-    /// <inheritdoc/>
-    /// <remarks>
-    /// Each step starts from a fresh recurrent state. A dropout layer keeps counting: resetting it would drop the same
-    /// units at every step.
-    /// </remarks>
-    protected override void OnTrainingStepStarting(Tensor<T> input, Tensor<T> target)
-    {
-        foreach (var layer in Layers)
-            if (layer is not DropoutLayer<T>) layer.ResetState();
-    }
-    /// <summary>
-    /// Performs a forward pass while storing intermediate values for backpropagation.
-    /// </summary>
-    /// <param name="input">The input tensor.</param>
-    /// <returns>The output tensor from the forward pass.</returns>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> This method processes the input through the network while
-    /// remembering intermediate values needed for learning.
-    ///
-    /// Think of it like solving a math problem and showing your work - the network
-    /// needs to keep track of intermediate steps to understand how to improve.
-    /// </para>
-    /// </remarks>
-    public override Tensor<T> ForwardWithMemory(Tensor<T> input)
-    {
-        var current = input;
-
-        for (int i = 0; i < Layers.Count; i++)
-        {
-            // Store input to each layer for backpropagation
-            _layerInputs[i] = current;
-
-            // Forward pass through layer
-            current = Layers[i].Forward(current);
-
-            // Store output from each layer for backpropagation
-            _layerOutputs[i] = current;
-        }
-
-        return current;
-    }
-
-    /// <summary>
-    /// Gets metadata about this GRU Neural Network model.
-    /// </summary>
-    /// <returns>A ModelMetaData object containing information about the model.</returns>
-    /// <remarks>
-    /// <para>
-    /// This method returns metadata about the model, including its name, description, architecture,
-    /// and other relevant information that might be useful for model management and serialization.
-    /// </para>
-    /// <para><b>For Beginners:</b> This method provides information about this neural network model.
-    /// 
-    /// The metadata includes:
-    /// - The type of model (GRU Neural Network)
-    /// - The network architecture (how many layers, neurons, etc.)
-    /// - Configuration details specific to GRU networks
-    /// 
-    /// This information is useful for documentation, debugging, and when saving/loading models.
-    /// </para>
-    /// </remarks>
-    public override ModelMetadata<T> GetModelMetadata()
-    {
-        return new ModelMetadata<T>
-        {
-            AdditionalInfo = new Dictionary<string, object>
-            {
-                { "InputSize", Architecture.InputSize },
-                { "OutputSize", Architecture.OutputSize },
-            },
-            ModelDataProvider = () => SerializeForMetadata()
-        };
-    }
-
-
-
-
+    private protected override IEnumerable<ILayer<T>> CreateDefaultLayers()
+        => LayerHelper<T>.CreateRecurrentLayers(Architecture, _options, LayerHelper<T>.DefaultGruSizes(Architecture),
+            units => new GRULayer<T>(units, returnSequences: true, _activation, _recurrentActivation, recurrentBias: true),
+            writesLogits: TakesLogits(LossFunction));
 }

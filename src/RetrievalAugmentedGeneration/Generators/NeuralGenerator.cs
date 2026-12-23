@@ -436,7 +436,7 @@ public class NeuralGenerator<T> : IGenerator<T>
         var logits = outputVector.GetSubVector(lastStepStart, Math.Min(outputDim, _vocabularySize)).ToArray();
 
         // Apply temperature and convert to probabilities
-        var probabilities = ApplyTemperatureAndSoftmax(logits, _temperature);
+        var probabilities = ApplyTemperatureAndSoftmax(logits, _temperature, _network.WritesDistribution);
 
         // Sample from probability distribution
         return SampleFromDistribution(probabilities, random);
@@ -449,10 +449,13 @@ public class NeuralGenerator<T> : IGenerator<T>
     /// The logits are widened to double once, before scaling: in Half, 70 / 0.001 overflows 65504 to +inf,
     /// two such logits tie at +inf and the softmax of infinities is NaN.
     /// </remarks>
-    internal static double[] ApplyTemperatureAndSoftmax(T[] logits, double temperature)
+    internal static double[] ApplyTemperatureAndSoftmax(T[] logits, double temperature, bool areProbabilities = false)
     {
         var engine = AiDotNetEngine.Current;
-        var scaled = engine.TensorDivideScalar(new Tensor<T>(logits, [logits.Length]).Cast<double>(), temperature);
+        var scores = new Tensor<T>(logits, [logits.Length]).Cast<double>();
+        // The logarithm of a softmax is its logits up to a constant, which the softmax below removes.
+        if (areProbabilities) scores = engine.TensorLog(engine.TensorClamp(scores, 1e-300, 1.0));
+        var scaled = engine.TensorDivideScalar(scores, temperature);
         return engine.TensorSoftmax(scaled, 0).ToArray();
     }
 

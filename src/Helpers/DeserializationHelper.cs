@@ -4777,7 +4777,7 @@ public static class DeserializationHelper
         // A layer saved before ResetAfter existed applied the reset gate before the recurrent product.
         bool resetAfter = ReadBooleanOption(additionalParams, "ResetAfter", false);
         return new GRULayer<T>(hiddenSize, returnSequences, activation, recurrentActivation, stateful: false,
-            resetAfter: resetAfter);
+            resetAfter: resetAfter, recurrentBias: ReadBooleanOption(additionalParams, "RecurrentBias", false));
     }
 
     /// <summary>
@@ -4795,14 +4795,8 @@ public static class DeserializationHelper
         int hiddenSize = outputShape.Length >= 2 ? outputShape[^1] : outputShape[0];
 
         var activationFuncType = typeof(IActivationFunction<>).MakeGenericType(typeof(T));
-        var ctor = type.GetConstructor(new Type[] { typeof(int), activationFuncType, activationFuncType });
-        if (ctor is null)
-        {
-            throw new MissingLayerCtorException("Cannot find LSTMLayer constructor with (int, IActivationFunction<T>, IActivationFunction<T>).");
-        }
-
-        object? activation = TryCreateActivationInstance(additionalParams, "ScalarActivationType", activationFuncType);
-        return ctor.Invoke(new object?[] { hiddenSize, activation, null });
+        return new LSTMLayer<T>(hiddenSize,
+            TryCreateActivationInstance(additionalParams, "ScalarActivationType", activationFuncType) as IActivationFunction<T>);
     }
 
     private static bool TryParseLayerTypeIdentifier(

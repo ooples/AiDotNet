@@ -99,6 +99,14 @@ public partial class BidirectionalLayer<T> : LayerBase<T>, IShapeContract
         var inner = (_forwardLayer as IShapeContract)?.OutputAxesFor(inputRank);
         if (inner is null || inner.Count == 0) return null;
 
+        if (_concatenate)
+        {
+            // The two directions sit side by side on the feature axis.
+            return inner.Select(axis => axis.Axis == TensorAxis.Features
+                ? new OutputAxisContract(TensorAxis.Features, AxisRelation.ScaledBy(axis.Relation, 2))
+                : axis).ToArray();
+        }
+
         // mergeMode = true: an element-wise add cannot move an axis, so this IS the inner relation.
         if (_mergeMode) return inner;
 
@@ -123,6 +131,7 @@ public partial class BidirectionalLayer<T> : LayerBase<T>, IShapeContract
     private readonly LayerBase<T> _forwardLayer;
     private readonly LayerBase<T> _backwardLayer;
     private readonly bool _mergeMode;
+    private readonly bool _concatenate;
 
     /// <summary>
     /// The computation engine (CPU or GPU) for vectorized operations.
@@ -160,6 +169,8 @@ public partial class BidirectionalLayer<T> : LayerBase<T>, IShapeContract
     /// <param name="innerLayer">The layer to be used for both forward and backward processing.</param>
     /// <param name="mergeMode">If <c>true</c>, outputs from both directions are added; otherwise, they are kept separate.</param>
     /// <param name="activationFunction">The activation function to apply after processing. Defaults to ReLU if not specified.</param>
+    /// <param name="concatenate">Puts the two directions side by side on the feature axis, forward first, as
+    /// <c>torch.nn.LSTM(bidirectional=True)</c> and Keras do; <paramref name="mergeMode"/> is then not used.</param>
     /// <remarks>
     /// <para>
     /// This constructor creates a bidirectional layer using the specified inner layer for both forward and backward
@@ -181,13 +192,15 @@ public partial class BidirectionalLayer<T> : LayerBase<T>, IShapeContract
         LayerBase<T> innerLayer,
         bool mergeMode = true,
         IActivationFunction<T>? activationFunction = null,
-        IEngine? engine = null)
-        : base(innerLayer.GetInputShape(), CalculateOutputShape(innerLayer.GetOutputShape(), mergeMode), activationFunction ?? new ReLUActivation<T>())
+        IEngine? engine = null,
+        bool concatenate = false)
+        : base(innerLayer.GetInputShape(), CalculateOutputShape(innerLayer.GetOutputShape(), mergeMode, concatenate), activationFunction ?? new ReLUActivation<T>())
     {
         _innerLayer = innerLayer;
         _forwardLayer = innerLayer;
         _backwardLayer = innerLayer.Clone();
         _mergeMode = mergeMode;
+        _concatenate = concatenate;
 
         // LayerBase.Clone uses the full independent-storage clone contract.
 
@@ -209,6 +222,8 @@ public partial class BidirectionalLayer<T> : LayerBase<T>, IShapeContract
     /// <param name="innerLayer">The layer to be used for both forward and backward processing.</param>
     /// <param name="mergeMode">If <c>true</c>, outputs from both directions are added; otherwise, they are kept separate.</param>
     /// <param name="vectorActivationFunction">The vector activation function to apply after processing. Defaults to Identity if not specified.</param>
+    /// <param name="concatenate">Puts the two directions side by side on the feature axis, forward first, as
+    /// <c>torch.nn.LSTM(bidirectional=True)</c> and Keras do; <paramref name="mergeMode"/> is then not used.</param>
     /// <remarks>
     /// <para>
     /// This constructor creates a bidirectional layer using the specified inner layer for both forward and backward
@@ -230,13 +245,15 @@ public partial class BidirectionalLayer<T> : LayerBase<T>, IShapeContract
         LayerBase<T> innerLayer,
         bool mergeMode = true,
         IVectorActivationFunction<T>? vectorActivationFunction = null,
-        IEngine? engine = null)
-        : base(innerLayer.GetInputShape(), CalculateOutputShape(innerLayer.GetOutputShape(), mergeMode), vectorActivationFunction ?? new IdentityActivation<T>())
+        IEngine? engine = null,
+        bool concatenate = false)
+        : base(innerLayer.GetInputShape(), CalculateOutputShape(innerLayer.GetOutputShape(), mergeMode, concatenate), vectorActivationFunction ?? new IdentityActivation<T>())
     {
         _innerLayer = innerLayer;
         _forwardLayer = innerLayer;
         _backwardLayer = innerLayer.Clone();
         _mergeMode = mergeMode;
+        _concatenate = concatenate;
 
         // LayerBase.Clone uses the full independent-storage clone contract.
 
@@ -256,6 +273,8 @@ public partial class BidirectionalLayer<T> : LayerBase<T>, IShapeContract
     /// </summary>
     /// <param name="innerOutputShape">The output shape of the inner layer.</param>
     /// <param name="mergeMode">If <c>true</c>, outputs are merged; otherwise, they are kept separate.</param>
+    /// <param name="concatenate">Puts the two directions side by side on the feature axis, forward first, as
+    /// <c>torch.nn.LSTM(bidirectional=True)</c> and Keras do; <paramref name="mergeMode"/> is then not used.</param>
     /// <returns>The calculated output shape for the bidirectional layer.</returns>
     /// <remarks>
     /// <para>
@@ -276,8 +295,15 @@ public partial class BidirectionalLayer<T> : LayerBase<T>, IShapeContract
     ///   represents the two directions (forward and backward)
     /// </para>
     /// </remarks>
-    private static int[] CalculateOutputShape(int[] innerOutputShape, bool mergeMode)
+    private static int[] CalculateOutputShape(int[] innerOutputShape, bool mergeMode, bool concatenate)
     {
+        if (concatenate)
+        {
+            var wide = (int[])innerOutputShape.Clone();
+            if (wide.Length > 0 && wide[wide.Length - 1] > 0) wide[wide.Length - 1] *= 2;
+            return wide;
+        }
+
         if (mergeMode)
         {
             return innerOutputShape;
@@ -325,7 +351,10 @@ public partial class BidirectionalLayer<T> : LayerBase<T>, IShapeContract
         // position t pairs the forward state at t with the backward state at t (Schuster & Paliwal 1997; PyTorch's and
         // Keras's bidirectional RNNs, and this layer's own GPU path). Both reversals are tape-tracked flips: the old
         // SetSlice copy was not an autodiff node, so no gradient reached the input through the backward direction.
-        var backwardOutput = ReverseTime(_backwardLayer.Forward(ReverseTime(input)));
+        // A wrapped layer that returns only its final state has no time axis to reverse back: flipping its [Batch, Features]
+        // output would pair one sample's forward state with another sample's backward state.
+        var backwardOutput = _backwardLayer.Forward(ReverseTime(input));
+        if (backwardOutput.Rank == input.Rank) backwardOutput = ReverseTime(backwardOutput);
 
         // Merge outputs
         return MergeOutputs(forwardOutput, backwardOutput);
@@ -419,6 +448,9 @@ public partial class BidirectionalLayer<T> : LayerBase<T>, IShapeContract
     /// </remarks>
     private Tensor<T> MergeOutputs(Tensor<T> forward, Tensor<T> backward)
     {
+        if (_concatenate)
+            return Engine.TensorConcatenate(new[] { forward, backward }, forward.Rank - 1);
+
         if (_mergeMode)
         {
             // Use the tape-tracked engine add (not Tensor.Add) so the gradient flows from the
@@ -503,6 +535,7 @@ public partial class BidirectionalLayer<T> : LayerBase<T>, IShapeContract
         metadata["InnerLayerInputShape"] = string.Join(",", _forwardLayer.GetInputShape());
         metadata["InnerLayerOutputShape"] = string.Join(",", _forwardLayer.GetOutputShape());
         metadata["MergeMode"] = _mergeMode.ToString();
+        metadata["Concatenate"] = _concatenate.ToString();
         return metadata;
     }
 }

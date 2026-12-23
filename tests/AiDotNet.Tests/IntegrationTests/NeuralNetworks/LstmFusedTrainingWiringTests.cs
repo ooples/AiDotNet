@@ -118,7 +118,8 @@ public class LstmFusedTrainingWiringTests
             complexity: NetworkComplexity.Simple,
             inputHeight: seq,
             inputWidth: features,
-            outputSize: outputs);
+            outputSize: outputs,
+            shouldReturnFullSequence: true);
 
         var network = new LSTMNeuralNetwork<float>(architecture, lossFunction: null, outputActivation: null);
 
@@ -158,7 +159,8 @@ public class LstmFusedTrainingWiringTests
                 complexity: NetworkComplexity.Simple,
                 inputHeight: seq,
                 inputWidth: features,
-                outputSize: outputs),
+                outputSize: outputs,
+                shouldReturnFullSequence: true),
             lossFunction: null, outputActivation: null);
 
         var input = Rand(new[] { seq, features }, 21, scale: 1f);

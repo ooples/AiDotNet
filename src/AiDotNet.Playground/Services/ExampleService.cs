@@ -2702,18 +2702,13 @@ Console.WriteLine();
 // Create LSTM architecture for sequence labeling
 var architecture = new NeuralNetworkArchitecture<double>(
     inputType: InputType.OneDimensional,
-    taskType: NeuralNetworkTaskType.MultiClassClassification,
+    taskType: NeuralNetworkTaskType.TokenClassification,
     complexity: NetworkComplexity.Medium,
     inputSize: vocabSize,
     outputSize: labelMap.Count);
 
-// Create LSTM neural network with explicit loss function
-// Cast to IActivationFunction to disambiguate constructor overload
-var lossFunction = new CrossEntropyLoss<double>();
-var network = new LSTMNeuralNetwork<double>(
-    architecture,
-    lossFunction: lossFunction,
-    outputActivation: (IActivationFunction<double>?)null);
+// Token classification: one softmax over the labels per step, trained with cross-entropy
+var network = new LSTMNeuralNetwork<double>(architecture);
 
 Console.WriteLine(""Model Architecture:"");
 Console.WriteLine($""  Input: One-hot encoded tokens ({vocabSize} dim)"");

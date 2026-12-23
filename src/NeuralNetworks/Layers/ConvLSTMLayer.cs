@@ -785,7 +785,9 @@ public partial class ConvLSTMLayer<T> : LayerBase<T>, IShapeContract
         var standard = (UsingVectorActivation ? VectorActivation?.GetType() : ScalarActivation?.GetType()) == typeof(TanhActivation<T>);
         var hidden = standard
             ? LstmGateDispatch<T>.Forward(Engine, gates, prevCellState, out cell)
-            : LstmGateDispatch<T>.Forward(Engine, gates, prevCellState, ApplyActivation, Engine.Sigmoid, out cell);
+            : LstmGateDispatch<T>.Forward(Engine, gates, prevCellState,
+                inputGate: Engine.Sigmoid, forgetGate: Engine.Sigmoid, candidate: ApplyActivation,
+                outputGate: Engine.Sigmoid, output: ApplyActivation, out cell);
         return (hidden, cell);
     }
 
