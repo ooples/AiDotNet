@@ -369,21 +369,27 @@ public abstract partial class ClassifierBase<T> : IClassifier<T>, ISampleWeighte
     /// </summary>
     /// <param name="labels">The label values to look up.</param>
     /// <returns>The class index of each label, or -1 where a label is not a known class.</returns>
-    private protected Tensor<int> GetClassIndexTensor(Vector<T> labels)
+    private protected Tensor<int> GetClassIndexTensor(Vector<T> labels) => GetClassIndexTensor(labels, ClassLabels);
+
+    /// <summary>
+    /// The index of each label in <paramref name="classLabels"/> as a rank-1 tensor, -1 for labels it does not hold.
+    /// Training uses it to check its inputs before it replaces <see cref="ClassLabels"/>.
+    /// </summary>
+    private protected Tensor<int> GetClassIndexTensor(Vector<T> labels, Vector<T>? classLabels)
     {
         int n = labels.Length;
         var result = new Tensor<int>(new[] { n });
         Engine.TensorFill(result, -1);
-        if (ClassLabels is null || ClassLabels.Length == 0 || n == 0)
+        if (classLabels is null || classLabels.Length == 0 || n == 0)
         {
             return result;
         }
 
         var engine = Engine;
-        var (sortedLabels, order) = engine.TensorSort(ClassLabels.AsTensor(), 0, false);
+        var (sortedLabels, order) = engine.TensorSort(classLabels.AsTensor(), 0, false);
         var query = labels.AsTensor();
         var position = engine.TensorClamp(
-            engine.TensorSearchSorted(sortedLabels, query, false), 0, ClassLabels.Length - 1);
+            engine.TensorSearchSorted(sortedLabels, query, false), 0, classLabels.Length - 1);
         var found = engine.TensorEq(engine.TensorGather(sortedLabels, position, 0), query);
         return engine.TensorWhere(found, engine.TensorGather(order, position, 0), result);
     }
