@@ -86,10 +86,14 @@ public partial class PATEGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
     private bool _usingCustomLayers;
 
     // Teachers T_1..T_k: hidden layers then a sigmoid output; the student S likewise.
+    // The teachers are trained on the private data itself, outside the privacy guarantee, so they are never part of the
+    // parameters or of a saved model.
+    [Scratch]
     private readonly List<List<FullyConnectedLayer<T>>> _teacherLayers = new();
     private readonly List<FullyConnectedLayer<T>> _studentLayers = new();
 
     // The moments accountant α(l), l = 1..L (Algorithm 1, line 2).
+    [Scratch]
     private double[] _moments = System.Array.Empty<double>();
 
     /// <summary>Gets the PATE-GAN-specific options.</summary>
@@ -106,9 +110,12 @@ public partial class PATEGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
     /// </summary>
     /// <remarks>
     /// <para>
-    /// The guarantee covers the student and the generator, so it holds for generated rows. It does not cover a saved
-    /// model, which contains the teachers trained directly on the private data. ε̂ is computed from the teachers' votes and
-    /// so depends on the private data itself: publish the budget <see cref="PATEGANOptions{T}.Epsilon"/>, not this value.
+    /// The guarantee covers the student and the generator, so it holds for generated rows and for a saved model, which
+    /// contains no teachers. Training further needs the original data: <see cref="Fit"/> starts again with new teachers.
+    /// </para>
+    /// <para>
+    /// ε̂ is computed from the teachers' votes and so depends on the private data itself. It is therefore not saved: a
+    /// loaded model reports its budget <see cref="PATEGANOptions{T}.Epsilon"/>, which bounds it. Publish the budget too.
     /// </para>
     /// <para>
     /// <b>For Beginners:</b> How much of the privacy budget training used. It never exceeds the budget.
@@ -121,11 +128,12 @@ public partial class PATEGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
         ? throw new InvalidOperationException(
             "PATE-GAN: the output is not differentially private, because a column's range or categories were read from the "
             + "private data (AllowNonPrivateTraining). No epsilon can be stated for it.")
-        : _privacySpent;
+        : _privacySpent ?? (IsFitted ? _options.Epsilon : 0.0);
 
     // Whether the last fit took a column's range or categories from the private data.
     private bool _domainFromData;
-    private double _privacySpent;
+    [Scratch]
+    private double? _privacySpent;
 
     /// <summary>The number of generator iterations the last <see cref="Fit"/> ran before ε was spent.</summary>
     public int IterationsTrained { get; private set; }
@@ -282,6 +290,10 @@ public partial class PATEGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
         var lower = _options.DomainLowerBounds;
         var upper = _options.DomainUpperBounds;
         PrivateDomain.Require("PATE-GAN", columns, lower, upper, _options.AllowNonPrivateTraining);
+        int batch = Math.Max(1, _options.BatchSize);
+        // Before the data is touched: not even unanimous teachers would leave enough budget for one step.
+        if (maxIterations > 0 && _options.StudentSteps > 0 && EpsilonFor(batch, unanimous: true) > _options.Epsilon)
+            throw new InvalidOperationException(BudgetError(maxIterations, batch));
         _domainFromData = !PrivateDomain.IsDeclared(columns, lower, upper);
         IsFitted = false;
         _columns = columns.ToList();
@@ -304,7 +316,7 @@ public partial class PATEGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
         var order = Enumerable.Range(0, data.Rows).OrderBy(_ => _random.Next()).ToArray();
         int partitionSize = data.Rows / k;
         var partitions = Enumerable.Range(0, k).Select(i => order.Skip(i * partitionSize).Take(partitionSize).ToArray()).ToArray();
-        int n = Math.Max(1, _options.BatchSize);
+        int n = batch;
 
         SetTrainingMode(true);
         try
@@ -332,10 +344,7 @@ public partial class PATEGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
 
             if (maxIterations > 0 && IterationsTrained == 0)
             {
-                throw new InvalidOperationException(
-                    $"PATE-GAN: the privacy budget Epsilon = {_options.Epsilon} does not pay for one student step of "
-                    + $"{n} noisy votes with {k} teachers and LaplaceScale = {_options.LaplaceScale}. Raise Epsilon, "
-                    + "LaplaceScale or NumTeachers, or lower BatchSize.");
+                throw new InvalidOperationException(BudgetError(maxIterations, n));
             }
         }
         finally
@@ -417,7 +426,7 @@ public partial class PATEGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
         {
             for (int l = 1; l <= moments.Length; l++) moments[l - 1] += MomentBound(gamma, Math.Abs(k - 2 * n1), l);
         }
-        double spent = Enumerable.Range(1, moments.Length).Min(l => (moments[l - 1] + Math.Log(1.0 / _options.Delta)) / l);
+        double spent = EpsilonOf(moments);
         if (!(spent <= _options.Epsilon)) return false;
         _moments = moments;
         _privacySpent = spent;
@@ -455,11 +464,51 @@ public partial class PATEGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
             modelGradientClip: _options.MaxGradNorm);
     }
 
+    // ε̂ = min_l (α(l) + log(1/δ)) / l (line 25).
+    private double EpsilonOf(double[] moments)
+        => Enumerable.Range(1, moments.Length).Min(l => (moments[l - 1] + Math.Log(1.0 / _options.Delta)) / l);
+
+    // The cost of one vote at every tracked moment, from the options alone: at the cheapest possible vote gap, or at an
+    // even split, which no vote exceeds.
+    private double[] VoteCost(bool unanimous)
+    {
+        double gamma = 1.0 / _options.LaplaceScale;
+        int k = _options.NumTeachers;
+        return Enumerable.Range(1, Math.Max(1, _options.MomentOrders))
+            .Select(l => unanimous
+                ? Enumerable.Range(0, k + 1).Min(n1 => MomentBound(gamma, Math.Abs(k - 2 * n1), l))
+                : 2.0 * gamma * gamma * l * (l + 1))
+            .ToArray();
+    }
+
+    /// <summary>The epsilon that <paramref name="votes"/> noisy votes cost at least (unanimous teachers) or at most.</summary>
+    internal double EpsilonFor(double votes, bool unanimous)
+        => EpsilonOf(VoteCost(unanimous).Select(cost => votes * cost).ToArray());
+
+    /// <summary>The largest number of student steps the budget pays for, at least (evenly split) or at most (unanimous).</summary>
+    internal double AffordableStudentSteps(int batch, bool unanimous)
+        => VoteCost(unanimous).Select((cost, i) => Math.Max(0.0,
+            Math.Floor((_options.Epsilon * (i + 1) - Math.Log(1.0 / _options.Delta)) / (batch * cost)))).Max();
+
+    private string BudgetError(int maxIterations, int batch)
+    {
+        double planned = (double)maxIterations * _options.StudentSteps;
+        // Rounded up, so that a named epsilon really pays for what the message says.
+        string Number(double value) => (Math.Ceiling(value * 1e4) / 1e4).ToString("0.####", System.Globalization.CultureInfo.InvariantCulture);
+        return $"PATE-GAN: the privacy budget Epsilon = {Number(_options.Epsilon)} does not pay for one student step. It pays for "
+            + $"{Number(AffordableStudentSteps(batch, unanimous: false))} steps if the teachers split evenly and for "
+            + $"{Number(AffordableStudentSteps(batch, unanimous: true))} if they always agree. The {Number(planned)} planned steps "
+            + $"({maxIterations} iterations of {_options.StudentSteps}, {batch} votes each) always fit in Epsilon = "
+            + $"{Number(EpsilonFor(planned * batch, unanimous: false))} and need at least "
+            + $"{Number(EpsilonFor(planned * batch, unanimous: true))}. A larger LaplaceScale, more teachers or a smaller "
+            + "BatchSize also makes a step cheaper.";
+    }
+
     /// <summary>
     /// The bound on the l-th moment of one noisy vote with gap |n0 − n1| at privacy parameter γ = 1/λ (lines 17-19):
     /// min{2γ²l(l+1), log((1−q)((1−q)/(1−e^{2γ}q))^l + q e^{2γl})}, q = (2 + γ|n0−n1|) / (4 exp(γ|n0−n1|)).
     /// The data-dependent term is only a bound for q below (e^{2γ} − 1)/(e^{4γ} − 1) = 1/(e^{2γ} + 1) (Papernot et al.
-    /// 2017, Theorem 3); outside that range it understates the privacy spent.
+    /// 2017, Theorem 3); outside that range it is not proven.
     /// </summary>
     internal static double MomentBound(double gamma, int gap, int l)
     {
@@ -723,6 +772,7 @@ public partial class PATEGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
                 ["NumTeachers"] = _options.NumTeachers,
                 ["LaplaceScale"] = _options.LaplaceScale,
                 ["DifferentiallyPrivate"] = IsFitted && !_domainFromData,
+                ["FurtherTrainingNeedsOriginalData"] = true,
                 ["IterationsTrained"] = IterationsTrained,
                 ["BatchSize"] = _options.BatchSize,
                 ["LearningRate"] = _options.LearningRate,

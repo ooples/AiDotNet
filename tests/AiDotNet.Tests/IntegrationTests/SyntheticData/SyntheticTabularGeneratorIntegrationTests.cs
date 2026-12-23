@@ -171,39 +171,6 @@ public class SyntheticTabularGeneratorIntegrationTests
     }
 
     /// <summary>
-    /// Asserts that nested auxiliary-layer ownership retains every partition and parameter value.
-    /// </summary>
-    private static void AssertNestedAuxLayerListsPreserved<TLayer>(
-        object original,
-        object restored,
-        string fieldName)
-        where TLayer : ILayer<double>
-    {
-        var originalPartitions =
-            GetPrivateField<System.Collections.Generic.List<System.Collections.Generic.List<TLayer>>>(
-                original, fieldName);
-        var restoredPartitions =
-            GetPrivateField<System.Collections.Generic.List<System.Collections.Generic.List<TLayer>>>(
-                restored, fieldName);
-        Assert.NotNull(originalPartitions);
-        Assert.NotNull(restoredPartitions);
-        Assert.Equal(originalPartitions.Count, restoredPartitions.Count);
-        Assert.True(originalPartitions.Count > 0, $"{fieldName} had no partitions");
-
-        for (int partition = 0; partition < originalPartitions.Count; partition++)
-        {
-            Assert.Equal(originalPartitions[partition].Count, restoredPartitions[partition].Count);
-            for (int layer = 0; layer < originalPartitions[partition].Count; layer++)
-            {
-                var expected = originalPartitions[partition][layer].GetParameters();
-                var actual = restoredPartitions[partition][layer].GetParameters();
-                Assert.Equal(expected.Length, actual.Length);
-                for (int i = 0; i < expected.Length; i++) Assert.Equal(expected[i], actual[i], 10);
-            }
-        }
-    }
-
-    /// <summary>
     /// Creates a NeuralNetworkArchitecture for GAN/NN-based generators.
     /// </summary>
     private static NeuralNetworkArchitecture<double> CreateArchitecture(int inputFeatures, int outputSize)
@@ -402,11 +369,11 @@ public class SyntheticTabularGeneratorIntegrationTests
         var restored = new PATEGANGenerator<double>(arch, options);
         restored.Deserialize(bytes);
 
-        // The student and the teacher ensemble live outside the base Layers collection; verify they
-        // survive, and that the fitted [0, 1] encoding (Jordon et al. 2019, section 4.2.2) does too.
+        // The student lives outside the base Layers collection; verify it survives, and that the fitted [0, 1] encoding
+        // (Jordon et al. 2019, section 4.2.2) does too. The teachers saw the private rows and must not be in the file.
         AssertAuxLayerListPreserved<FullyConnectedLayer<double>>(generator, restored, "_studentLayers");
-        AssertNestedAuxLayerListsPreserved<FullyConnectedLayer<double>>(
-            generator, restored, "_teacherLayers");
+        Assert.Equal(3, generator.TeacherCount);
+        Assert.Equal(0, restored.TeacherCount);
         // The fitted column bounds are held in T since #2465.
         Assert.Equal(GetPrivateField<AiDotNet.Tensors.LinearAlgebra.Vector<double>>(generator, "_columnMin").ToArray(),
             GetPrivateField<AiDotNet.Tensors.LinearAlgebra.Vector<double>>(restored, "_columnMin").ToArray());

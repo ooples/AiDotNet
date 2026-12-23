@@ -74,11 +74,10 @@ public class PATEGANPaperTests
         int d = generator.EncodedWidth, h = d / 2;
         Assert.Equal(4, d);
         Assert.Equal(3, generator.TeacherCount);
-        // z ∈ [0, 1]^d -> d -> d/2 -> d; logistic-regression teachers d -> 1; student d -> d -> d/2 -> 1.
+        // z ∈ [0, 1]^d -> d -> d/2 -> d; student d -> d -> d/2 -> 1. The teachers hold private data and are not parameters.
         int generatorCount = (d * d + d) + (d * h + h) + (h * d + d);
-        int teachers = 3 * (d + 1);
         int student = (d * d + d) + (d * h + h) + (h + 1);
-        Assert.Equal(generatorCount + teachers + student, generator.GetParameters().Length);
+        Assert.Equal(generatorCount + student, generator.GetParameters().Length);
         // Sigmoid outputs keep every generated encoding inside [0, 1]^d.
         var z = new Tensor<double>(new[] { d });
         for (int i = 0; i < d; i++) z[i] = 0.25 * i;
@@ -91,7 +90,7 @@ public class PATEGANPaperTests
     [InlineData(1.0, 10, 3, 0.05583749401078813)]
     [InlineData(1.0, 0, 2, 12.0)]
     [InlineData(0.5, 4, 2, 0.9623606688040371)]
-    // q = 0.276 is above 1/(e^{2γ} + 1) = 0.269, where the data-dependent term (10.9 here) is no bound at all.
+    // q = 0.276 is above 1/(e^{2γ} + 1) = 0.269, where the data-dependent term (10.9 here) is not proven.
     [InlineData(0.5, 2, 10, 55.0)]
     public async Task MomentsAccountant_IsAlgorithmOnesBound(double gamma, int gap, int order, double expected)
     {
