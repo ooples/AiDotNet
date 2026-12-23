@@ -175,7 +175,6 @@ internal static class ModelDefectBaselines
             "AiDotNet.VisionLanguage.Grounding.Ferret<T>",
             "AiDotNet.VisionLanguage.Grounding.FerretV2<T>",
             "AiDotNet.VisionLanguage.Grounding.Groma<T>",
-            "AiDotNet.VisionLanguage.Grounding.GroundingDINO15<T>",
             "AiDotNet.VisionLanguage.Grounding.OWLv2<T>",
             "AiDotNet.VisionLanguage.Grounding.OWLViT<T>",
             "AiDotNet.VisionLanguage.Grounding.Shikra<T>",

@@ -73,6 +73,8 @@ internal sealed class EfficientVitNetwork<T> : IImagePyramid<T>
         var c = configuration;
         if (c.Widths.Length != c.Depths.Length || c.Widths.Length < 2)
             throw new ArgumentException("One depth per width: the stem's, then each stage's.", nameof(configuration));
+        if (c.OutStages.Length == 0 || c.OutStages.Any(s => s < 1 || s >= c.Widths.Length))
+            throw new ArgumentException($"The returned stages must be between 1 and {c.Widths.Length - 1}.", nameof(configuration));
         if (c.HeadDim <= 0 || c.Widths[c.Widths.Length - 1] < c.HeadDim)
             throw new ArgumentException("The attention stage must be at least one head wide.", nameof(configuration));
 

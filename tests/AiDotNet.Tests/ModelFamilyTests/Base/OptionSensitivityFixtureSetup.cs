@@ -2077,6 +2077,8 @@ internal static class OptionSensitivityFixtureSetup
         // probe's training steps so the scheduled rate is the one a step actually uses.
         if (options is AiDotNet.VisionLanguage.Grounding.GroundingDINOOptions grounding && option == "TextThreshold")
             grounding.ConfidenceThreshold = 0.0;
+        if (options is AiDotNet.VisionLanguage.Grounding.GroundingDINO15Options grounding15 && option == "TextThreshold")
+            grounding15.ConfidenceThreshold = 0.0;
         if (options is AiDotNet.Video.Options.VFITOptions vfit && option == "LearningRateSteps")
             vfit.LearningRateMilestones = new[] { 1, 2, 3, 4, 5 };
         if (options is AiDotNet.Video.Options.XVFIOptions xvfi && option == "LearningRateDecay")

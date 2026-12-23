@@ -106,7 +106,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
     /// routed by VisionLanguageTestBase), so they take neither the grounding token input nor its iteration settings.
     /// </summary>
     private static readonly System.Collections.Generic.HashSet<string> GroundingNetworkModels =
-        new System.Collections.Generic.HashSet<string>(System.StringComparer.Ordinal) { "GroundingDINO", "GroundedSAM2", "GLaMM" };
+        new System.Collections.Generic.HashSet<string>(System.StringComparer.Ordinal) { "GroundingDINO", "GroundingDINO15", "GroundedSAM2", "GLaMM" };
 
     private static readonly System.Collections.Generic.HashSet<string> FoundationScaleVisionLanguageModels =
         new System.Collections.Generic.HashSet<string>(System.StringComparer.Ordinal)
@@ -4874,7 +4874,8 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
          // Florence-2: DaViT has a total stride of 32; 64 px is the smallest image with a 2x2 grid.
          : className == "Florence2" ? 64
          // Grounding DINO's fixture: a 64 px image gives the Swin levels 8x8, 4x4 and 2x2 and the extra level 1x1.
-         : className is "GroundingDINO" or "GroundedSAM2" ? 64
+         // Grounding DINO 1.5's: EfficientViT's 8x8, 4x4 and 2x2.
+         : className is "GroundingDINO" or "GroundingDINO15" or "GroundedSAM2" ? 64
          // GLaMM's fixture: CLIP reads 28 px (a 4x4 grid of 7 px patches).
          : className == "GLaMM" ? 28
          // SAM, SAM21, SlimSAM, MaskAdapter and Mask2Former are deliberately NOT in this list.
@@ -5873,7 +5874,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
         => className switch
         {
             // Liu 2023 — DETR-style transformer decoder dim.
-            "GroundingDINO15" or "DINOX" => 256,
+            "DINOX" => 256,
             "OWLViT" => 32, // Generated public-options fixture; production default remains 768.
             "OWLv2" => 32, // Generated public-options fixture; production default remains 1024.
             // OWLv2 / Ferret / FerretV2 / GLaMM / Groma / Shikra — ViT-L/14 hidden dim.
@@ -6665,6 +6666,22 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "inputHeight: 64, inputWidth: 64, inputDepth: 3, outputSize: 32), " +
                     "new AiDotNet.VisionLanguage.Grounding.GroundingDINOOptions { ImageSize = 64, VisionDim = 16, " +
                     "SwinDepths = new[] { 1, 1, 2, 1 }, SwinHeads = new[] { 1, 2, 2, 4 }, SwinWindowSize = 4, SwinDropPathRate = 0.0, " +
+                    "TextHiddenSize = 32, TextLayers = 2, TextHeads = 2, TextIntermediateSize = 64, DecoderDim = 32, " +
+                    "NumVisionLayers = 1, NumDecoderLayers = 1, NumHeads = 4, FeedForwardDim = 64, NumSamplingPoints = 2, " +
+                    "NumQueryPositions = 10, MaxSequenceLength = 16, MaxDetections = 10, FusionDropPathRate = 0.0 })";
+            }
+            else if (model.ClassName == "GroundingDINO15" && model.TypeParameterCount == 1
+                     && typeName.StartsWith("AiDotNet.VisionLanguage.Grounding.", System.StringComparison.Ordinal))
+            {
+                // Grounding DINO 1.5 Edge at fixture scale through its public options: EfficientViT of widths 2 to 32 with
+                // one block per stage, and Grounding DINO's fixture sizes for the rest. Production keeps EfficientViT-L1,
+                // BERT-base and Grounding DINO's widths.
+                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
+                    "inputType: AiDotNet.Enums.InputType.ThreeDimensional, " +
+                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.ObjectDetection, " +
+                    "inputHeight: 64, inputWidth: 64, inputDepth: 3, outputSize: 32), " +
+                    "new AiDotNet.VisionLanguage.Grounding.GroundingDINO15Options { ImageSize = 64, VisionDim = 2, " +
+                    "BackboneDepths = new[] { 1, 1, 1, 1, 1 }, BackboneHeadDim = 8, " +
                     "TextHiddenSize = 32, TextLayers = 2, TextHeads = 2, TextIntermediateSize = 64, DecoderDim = 32, " +
                     "NumVisionLayers = 1, NumDecoderLayers = 1, NumHeads = 4, FeedForwardDim = 64, NumSamplingPoints = 2, " +
                     "NumQueryPositions = 10, MaxSequenceLength = 16, MaxDetections = 10, FusionDropPathRate = 0.0 })";
@@ -15377,6 +15394,8 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             {
                 "GroundedSAM2" => "    protected override int[] OutputShape => new[] { 1, 32, 4, 4 };",
                 "GLaMM" => "    protected override int[] OutputShape => new[] { 1, 16, 32 };",
+                // Grounding DINO 1.5 Edge has no extra level: 64 + 16 + 4 tokens.
+                "GroundingDINO15" => "    protected override int[] OutputShape => new[] { 1, 84, 32 };",
                 _ => "    protected override int[] OutputShape => new[] { 1, 85, 32 };",
             });
             sb.AppendLine("    protected override int TrainingIterations => 3;");

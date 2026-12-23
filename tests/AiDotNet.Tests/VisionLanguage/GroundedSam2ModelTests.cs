@@ -100,7 +100,7 @@ public class GroundedSam2ModelTests
     {
         var probe = new System.Collections.Generic.List<AiDotNet.NeuralNetworks.Layers.LayerBase<double>>();
         _ = new GroundingDinoNetwork<double>(AiDotNet.Tensors.Engines.AiDotNetEngine.Current, probe,
-            GroundingDinoDetector<double>.Configuration(((GroundedSAM2Options)model.GetOptions()).Detector));
+            ((IGroundingDetectorOptions)((GroundedSAM2Options)model.GetOptions()).Detector).NetworkConfiguration);
         return model.Layers.Skip(probe.Count).OfType<AiDotNet.NeuralNetworks.Layers.LayerBase<double>>().ToList();
     }
 }

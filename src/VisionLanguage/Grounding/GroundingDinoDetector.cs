@@ -3,48 +3,49 @@ using AiDotNet.NeuralNetworks;
 
 namespace AiDotNet.VisionLanguage.Grounding;
 
+/// <summary>What the detector reads from a model's options.</summary>
+internal interface IGroundingDetectorOptions
+{
+    /// <summary>The network the options describe.</summary>
+    GroundingDinoConfiguration NetworkConfiguration { get; }
+
+    double[] ImageMean { get; }
+
+    double[] ImageStd { get; }
+
+    /// <summary>The token probability a query's best token must exceed.</summary>
+    double ConfidenceThreshold { get; }
+
+    /// <summary>The token probability above which a token joins the phrase.</summary>
+    double TextThreshold { get; }
+
+    int MaxDetections { get; }
+}
+
 /// <summary>
 /// Grounding DINO as a detector a model runs: the network its options describe, the official image normalization,
-/// detection (<c>predict</c>), and the paper's loss on grounded phrases. Grounding DINO and Grounded SAM 2 both run it.
+/// detection (<c>predict</c>), and the paper's loss on grounded phrases. Grounding DINO, Grounding DINO 1.5 and Grounded SAM 2 run it.
 /// </summary>
 internal sealed class GroundingDinoDetector<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
     private readonly IEngine _engine;
 
-    public GroundingDinoDetector(IEngine engine, List<LayerBase<T>> layers, GroundingDINOOptions options, int seed)
+    public GroundingDinoDetector(IEngine engine, List<LayerBase<T>> layers, IGroundingDetectorOptions options, int seed)
     {
-        if (options.VocabSize < 30522)
+        var configuration = options.NetworkConfiguration;
+        if (configuration.Text.VocabSize < 30522)
             throw new ArgumentException("Grounding DINO reads BERT-base-uncased token ids; VocabSize must be at least 30522.", nameof(options));
         _engine = engine;
         Options = options;
-        Network = new GroundingDinoNetwork<T>(engine, layers, Configuration(options));
+        Network = new GroundingDinoNetwork<T>(engine, layers, configuration);
         Network.InitializeLikeReference(Tensors.Helpers.RandomHelper.CreateSeededRandom(seed));
         Network.SeedRandom(Tensors.Helpers.RandomHelper.CreateSeededRandom(seed + 1));
     }
 
-    public GroundingDINOOptions Options { get; }
+    public IGroundingDetectorOptions Options { get; }
 
     public GroundingDinoNetwork<T> Network { get; }
-
-    /// <summary>The network configuration the options describe.</summary>
-    public static GroundingDinoConfiguration Configuration(GroundingDINOOptions o) => new()
-    {
-        Backbone = new SwinConfiguration
-        {
-            EmbedDim = o.VisionDim, Depths = (int[])o.SwinDepths.Clone(), Heads = (int[])o.SwinHeads.Clone(),
-            WindowSize = o.SwinWindowSize, DropPathRate = o.SwinDropPathRate,
-        },
-        Text = new BertConfiguration
-        {
-            VocabSize = o.VocabSize, Hidden = o.TextHiddenSize, Layers = o.TextLayers, Heads = o.TextHeads,
-            Intermediate = o.TextIntermediateSize,
-        },
-        Dim = o.DecoderDim, EncoderLayers = o.NumVisionLayers, DecoderLayers = o.NumDecoderLayers, EncoderHeads = o.NumHeads,
-        DecoderHeads = o.NumHeads, EncoderFfn = o.FeedForwardDim, DecoderFfn = o.FeedForwardDim, Levels = o.NumFeatureLevels,
-        EncoderPoints = o.NumSamplingPoints, DecoderPoints = o.NumSamplingPoints, Queries = o.NumQueryPositions,
-        MaxTextLength = o.MaxSequenceLength, Dropout = o.DropoutRate, FusionDropPath = o.FusionDropPathRate,
-    };
 
     /// <summary>An RGB image <c>[3, H, W]</c> as a batch of one, or a batch <c>[B, 3, H, W]</c> as given.</summary>
     public static Tensor<T> Batched(IEngine engine, Tensor<T> image)

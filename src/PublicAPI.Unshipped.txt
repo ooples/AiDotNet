@@ -5559,13 +5559,6 @@ AiDotNet.TimeSeries.AnomalyDetection.DeepANTOptions<T>.DropoutRate.set -> void
 AiDotNet.TimeSeries.AnomalyDetection.DeepANTOptions<T>.AnomalyThreshold.set -> void
 AiDotNet.TimeSeries.AnomalyDetection.DeepANTOptions<T>.AnomalyThreshold.get -> double
 override AiDotNet.TimeSeries.AnomalyDetection.DeepANT<T>.RegisterComponents() -> void
-override AiDotNet.VisionLanguage.Grounding.GroundingDINO<T>.SetTrainingMode(bool isTraining) -> void
-override AiDotNet.VisionLanguage.Grounding.GroundingDINO<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
-AiDotNet.VisionLanguage.Grounding.GroundingDINO<T>.TrainGrounding(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, string! caption, System.Collections.Generic.IReadOnlyList<AiDotNet.VisionLanguage.Grounding.GroundingBox!>! boxes) -> void
-AiDotNet.VisionLanguage.Grounding.GroundingDINO<T>.EvaluateGroundingLoss(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, string! caption, System.Collections.Generic.IReadOnlyList<AiDotNet.VisionLanguage.Grounding.GroundingBox!>! boxes) -> T
-override AiDotNet.VisionLanguage.Grounding.GroundingDINO<T>.TryApplyLearningRule(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! expected) -> bool
-override AiDotNet.VisionLanguage.Grounding.GroundingDINO<T>.ResolveLazyLayerShapes() -> void
-override AiDotNet.VisionLanguage.Grounding.GroundingDINO<T>.GetNamedLayerActivations(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> System.Collections.Generic.Dictionary<string!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
 AiDotNet.VisionLanguage.Grounding.GroundedSAM2Options.Detector.get -> AiDotNet.VisionLanguage.Grounding.GroundingDINOOptions!
 AiDotNet.VisionLanguage.Grounding.GroundedSAM2Options.Detector.set -> void
 AiDotNet.VisionLanguage.Grounding.GroundedSAM2Options.SamImageSize.get -> int
@@ -24855,7 +24848,6 @@ AiDotNet.VisionLanguage.Grounding.GroundedSegment<T>.Detection.get -> AiDotNet.V
 AiDotNet.VisionLanguage.Grounding.GroundedSegment<T>.MaskScore.get -> T
 AiDotNet.VisionLanguage.Grounding.GroundedSegment<T>.Deconstruct(out AiDotNet.VisionLanguage.Grounding.GroundingDetection<T>! Detection, out AiDotNet.Tensors.LinearAlgebra.Tensor<T>! Mask, out T MaskScore) -> void
 AiDotNet.VisionLanguage.Grounding.GroundingDetection<T>.GroundingDetection(T X1, T Y1, T X2, T Y2, T Score, string! Phrase) -> void
-AiDotNet.VisionLanguage.Grounding.GroundingDINO<T>.Ground(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, string! caption) -> System.Collections.Generic.IReadOnlyList<AiDotNet.VisionLanguage.Grounding.GroundingDetection<T>!>!
 AiDotNet.VisionLanguage.Grounding.GroundedSAM2<T>.Ground(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, string! caption) -> System.Collections.Generic.IReadOnlyList<AiDotNet.VisionLanguage.Grounding.GroundingDetection<T>!>!
 AiDotNet.VisionLanguage.Grounding.GroundedSegment<T>.GroundedSegment(AiDotNet.VisionLanguage.Grounding.GroundingDetection<T>! Detection, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! Mask, T MaskScore) -> void
 *REMOVED*AiDotNet.ComputerVision.Segmentation.OpenVocabulary.CATSeg<T>.CATSeg(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>? optimizer = null, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null, AiDotNet.ComputerVision.Segmentation.OpenVocabulary.CATSegOptions? options = null) -> void
@@ -25787,10 +25779,6 @@ override AiDotNet.VisionLanguage.Grounding.Groma<T>.CopyGeneratedLayerAliasesTo(
 override AiDotNet.VisionLanguage.Grounding.Groma<T>.GetExtraTrainableLayers() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.Layers.LayerBase<T>?>!
 override AiDotNet.VisionLanguage.Grounding.Groma<T>.GetGeneratedAdditionalLayerGroups() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.GeneratedAdditionalLayerGroup!>!
 override AiDotNet.VisionLanguage.Grounding.Groma<T>.RebindLayerAliases(System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! previousLayers, System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! replacementLayers) -> void
-override AiDotNet.VisionLanguage.Grounding.GroundingDINO15<T>.CopyGeneratedLayerAliasesTo(AiDotNet.NeuralNetworks.NeuralNetworkBase<T>! destination) -> void
-override AiDotNet.VisionLanguage.Grounding.GroundingDINO15<T>.GetExtraTrainableLayers() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.Layers.LayerBase<T>?>!
-override AiDotNet.VisionLanguage.Grounding.GroundingDINO15<T>.GetGeneratedAdditionalLayerGroups() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.GeneratedAdditionalLayerGroup!>!
-override AiDotNet.VisionLanguage.Grounding.GroundingDINO15<T>.RebindLayerAliases(System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! previousLayers, System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! replacementLayers) -> void
 override AiDotNet.VisionLanguage.Grounding.OWLViT<T>.CopyGeneratedLayerAliasesTo(AiDotNet.NeuralNetworks.NeuralNetworkBase<T>! destination) -> void
 override AiDotNet.VisionLanguage.Grounding.OWLViT<T>.GetExtraTrainableLayers() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.Layers.LayerBase<T>?>!
 override AiDotNet.VisionLanguage.Grounding.OWLViT<T>.GetGeneratedAdditionalLayerGroups() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.GeneratedAdditionalLayerGroup!>!
@@ -30372,3 +30360,70 @@ AiDotNet.Models.Options.OptimizationAlgorithmOptions<T, TInput, TOutput>.EarlySt
 *REMOVED*override AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.RegisterGeneratedState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 *REMOVED*override AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.TrainingUnavailableReason.get -> string?
 *REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateGpt4VisionLayers(int imageSize = 336, int patchSize = 14, int visionEmbeddingDim = 1024, int embeddingDimension = 4096, int hiddenDim = 4096, int numVisionLayers = 24, int numLanguageLayers = 32, int numHeads = 12, int vocabularySize = 100256) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+AiDotNet.VisionLanguage.Grounding.GroundingDetectorBase<T>.DetectObjects(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, System.Collections.Generic.IReadOnlyList<string!>! categories) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.VisionLanguage.Grounding.GroundingDetectorBase<T>.EmbeddingDimension.get -> int
+AiDotNet.VisionLanguage.Grounding.GroundingDetectorBase<T>.EncodeImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.VisionLanguage.Grounding.GroundingDetectorBase<T>.GroundText(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, string! textQuery) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.VisionLanguage.Grounding.GroundingDetectorBase<T>.MaxDetections.get -> int
+override AiDotNet.VisionLanguage.Grounding.GroundingDetectorBase<T>.SetTrainingMode(bool isTraining) -> void
+override AiDotNet.VisionLanguage.Grounding.GroundingDetectorBase<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.VisionLanguage.Grounding.GroundingDetectorBase<T>.TrainGrounding(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, string! caption, System.Collections.Generic.IReadOnlyList<AiDotNet.VisionLanguage.Grounding.GroundingBox!>! boxes) -> void
+AiDotNet.VisionLanguage.Grounding.GroundingDetectorBase<T>.EvaluateGroundingLoss(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, string! caption, System.Collections.Generic.IReadOnlyList<AiDotNet.VisionLanguage.Grounding.GroundingBox!>! boxes) -> T
+override AiDotNet.VisionLanguage.Grounding.GroundingDetectorBase<T>.GetNamedLayerActivations(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> System.Collections.Generic.Dictionary<string!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+AiDotNet.VisionLanguage.Grounding.GroundingDetectorBase<T>.Ground(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, string! caption) -> System.Collections.Generic.IReadOnlyList<AiDotNet.VisionLanguage.Grounding.GroundingDetection<T>!>!
+AiDotNet.VisionLanguage.Grounding.GroundingDetectorBase<T>
+AiDotNet.VisionLanguage.Grounding.GroundingDINO15Variant
+AiDotNet.VisionLanguage.Grounding.GroundingDINO15Variant.Edge = 0 -> AiDotNet.VisionLanguage.Grounding.GroundingDINO15Variant
+AiDotNet.VisionLanguage.Grounding.GroundingDINO15Variant.Pro = 1 -> AiDotNet.VisionLanguage.Grounding.GroundingDINO15Variant
+AiDotNet.VisionLanguage.Grounding.GroundingDINO15Options.Variant.get -> AiDotNet.VisionLanguage.Grounding.GroundingDINO15Variant
+AiDotNet.VisionLanguage.Grounding.GroundingDINO15Options.Variant.set -> void
+AiDotNet.VisionLanguage.Grounding.GroundingDINO15Options.TextThreshold.get -> double
+AiDotNet.VisionLanguage.Grounding.GroundingDINO15Options.TextThreshold.set -> void
+AiDotNet.VisionLanguage.Grounding.GroundingDINO15Options.BackboneDepths.get -> int[]!
+AiDotNet.VisionLanguage.Grounding.GroundingDINO15Options.BackboneDepths.set -> void
+AiDotNet.VisionLanguage.Grounding.GroundingDINO15Options.BackboneHeadDim.get -> int
+AiDotNet.VisionLanguage.Grounding.GroundingDINO15Options.BackboneHeadDim.set -> void
+AiDotNet.VisionLanguage.Grounding.GroundingDINO15Options.TextHiddenSize.get -> int
+AiDotNet.VisionLanguage.Grounding.GroundingDINO15Options.TextHiddenSize.set -> void
+AiDotNet.VisionLanguage.Grounding.GroundingDINO15Options.TextLayers.get -> int
+AiDotNet.VisionLanguage.Grounding.GroundingDINO15Options.TextLayers.set -> void
+AiDotNet.VisionLanguage.Grounding.GroundingDINO15Options.TextHeads.get -> int
+AiDotNet.VisionLanguage.Grounding.GroundingDINO15Options.TextHeads.set -> void
+AiDotNet.VisionLanguage.Grounding.GroundingDINO15Options.TextIntermediateSize.get -> int
+AiDotNet.VisionLanguage.Grounding.GroundingDINO15Options.TextIntermediateSize.set -> void
+AiDotNet.VisionLanguage.Grounding.GroundingDINO15Options.FeedForwardDim.get -> int
+AiDotNet.VisionLanguage.Grounding.GroundingDINO15Options.FeedForwardDim.set -> void
+AiDotNet.VisionLanguage.Grounding.GroundingDINO15Options.NumSamplingPoints.get -> int
+AiDotNet.VisionLanguage.Grounding.GroundingDINO15Options.NumSamplingPoints.set -> void
+AiDotNet.VisionLanguage.Grounding.GroundingDINO15Options.FusionDropPathRate.get -> double
+AiDotNet.VisionLanguage.Grounding.GroundingDINO15Options.FusionDropPathRate.set -> void
+*REMOVED*AiDotNet.VisionLanguage.Grounding.GroundingDINO<T>.DetectObjects(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, System.Collections.Generic.IReadOnlyList<string!>! categories) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.VisionLanguage.Grounding.GroundingDINO<T>.EmbeddingDimension.get -> int
+*REMOVED*AiDotNet.VisionLanguage.Grounding.GroundingDINO<T>.EncodeImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.VisionLanguage.Grounding.GroundingDINO<T>.GroundText(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, string! textQuery) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.VisionLanguage.Grounding.GroundingDINO<T>.MaxDetections.get -> int
+*REMOVED*override AiDotNet.VisionLanguage.Grounding.GroundingDINO<T>.Dispose(bool disposing) -> void
+*REMOVED*override AiDotNet.VisionLanguage.Grounding.GroundingDINO<T>.InitializeLayers() -> void
+*REMOVED*override AiDotNet.VisionLanguage.Grounding.GroundingDINO<T>.PostprocessOutput(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! output) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.VisionLanguage.Grounding.GroundingDINO<T>.PredictCore(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.VisionLanguage.Grounding.GroundingDINO<T>.PreprocessImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.VisionLanguage.Grounding.GroundingDINO<T>.SupportsParameterMutation.get -> bool
+*REMOVED*override AiDotNet.VisionLanguage.Grounding.GroundingDINO<T>.ThrowIfCannotTrain() -> void
+*REMOVED*override AiDotNet.VisionLanguage.Grounding.GroundingDINO<T>.TrainingOptimizer.get -> AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>?
+*REMOVED*AiDotNet.VisionLanguage.Grounding.GroundingDINO15<T>.DetectObjects(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, System.Collections.Generic.IReadOnlyList<string!>! categories) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.VisionLanguage.Grounding.GroundingDINO15<T>.EmbeddingDimension.get -> int
+*REMOVED*AiDotNet.VisionLanguage.Grounding.GroundingDINO15<T>.EncodeImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.VisionLanguage.Grounding.GroundingDINO15<T>.GroundText(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, string! textQuery) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.VisionLanguage.Grounding.GroundingDINO15<T>.MaxDetections.get -> int
+*REMOVED*override AiDotNet.VisionLanguage.Grounding.GroundingDINO15<T>.Dispose(bool disposing) -> void
+*REMOVED*override AiDotNet.VisionLanguage.Grounding.GroundingDINO15<T>.InitializeLayers() -> void
+*REMOVED*override AiDotNet.VisionLanguage.Grounding.GroundingDINO15<T>.PostprocessOutput(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! output) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.VisionLanguage.Grounding.GroundingDINO15<T>.PredictCore(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.VisionLanguage.Grounding.GroundingDINO15<T>.PreprocessImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.VisionLanguage.Grounding.GroundingDINO15<T>.SupportsParameterMutation.get -> bool
+*REMOVED*override AiDotNet.VisionLanguage.Grounding.GroundingDINO15<T>.ThrowIfCannotTrain() -> void
+*REMOVED*override AiDotNet.VisionLanguage.Grounding.GroundingDINO15<T>.TrainingOptimizer.get -> AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>?
+*REMOVED*override AiDotNet.VisionLanguage.Grounding.GroundingDINO15<T>.TrainingUnavailableReason.get -> string?
+*REMOVED*AiDotNet.VisionLanguage.Grounding.GroundingDINO15<T>.GroundingDINO15(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, string! modelPath, AiDotNet.VisionLanguage.Grounding.GroundingDINO15Options? options = null) -> void
+*REMOVED*AiDotNet.VisionLanguage.Grounding.GroundingDINO15Options.BackboneType.get -> string!
+*REMOVED*AiDotNet.VisionLanguage.Grounding.GroundingDINO15Options.BackboneType.set -> void
