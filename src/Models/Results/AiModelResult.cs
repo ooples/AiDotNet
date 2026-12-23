@@ -2481,8 +2481,8 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     /// <param name="quantiles">The levels to return, each one the model was trained on; null for all of them.</param>
     /// <param name="sampling">Settings for this call; null for the ones saved with the model.</param>
     /// <param name="exogenousVariables">
-    /// For a model trained with covariates, one column for each: a row per forecast step when the history is the training series,
-    /// and otherwise a row per value of the history followed by those.
+    /// For a model trained with covariates, one column for each: a row for every step after the training series
+    /// when the history is that series or goes on from it, and otherwise a row per value of the history followed by those.
     /// </param>
     /// <returns>One row per step and one column per level.</returns>
     /// <exception cref="NotSupportedException">The built model does not forecast these quantiles.</exception>

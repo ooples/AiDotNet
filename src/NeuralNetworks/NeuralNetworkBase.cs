@@ -15555,6 +15555,14 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             aliases.Add(partitionAliases);
         }
 
+        // Nothing was saved for this group and nothing here is its own: every entry is a view into Layers, which the
+        // alias rebinding (and the model, once its own configuration is back) keeps in step with the restored graph.
+        if (replacements.Count == 0
+            && collections.Select((partition, i) => partition.Count - aliases[i].Count).All(own => own == 0))
+        {
+            return;
+        }
+
         if (aliases.Any(partition => partition.Count > 0) && aliases.Count != partitionSizes.Count)
         {
             throw new InvalidDataException(

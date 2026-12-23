@@ -31766,3 +31766,4 @@ override AiDotNet.Finance.Forecasting.Neural.NLinear<T>.TrainingOptimizer.get ->
 override AiDotNet.Finance.Forecasting.Neural.NLinear<T>.TrainingUnavailableReason.get -> string?
 override AiDotNet.Finance.Forecasting.Neural.NLinear<T>.TryGetArchitectureInputShape() -> int[]?
 override AiDotNet.Finance.Forecasting.Neural.NLinear<T>.UseNativeMode.get -> bool
+*REMOVED*override AiDotNet.Finance.Forecasting.Neural.TCN<T>.GetOrCreateBaseOptimizer() -> AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!

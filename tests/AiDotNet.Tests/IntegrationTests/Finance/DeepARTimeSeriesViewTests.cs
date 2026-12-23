@@ -16,7 +16,8 @@ namespace AiDotNetTests.IntegrationTests.Finance;
 /// <summary>DeepAR on a table: covariates, the age feature and forecasts drawn from its own distribution.</summary>
 public class DeepARTimeSeriesViewTests
 {
-    private const int Lookback = 8, Horizon = 3, Length = 60;
+    // Of the 60 rows given to it, a build trains on the first 40 and holds out the rest.
+    private const int Lookback = 8, Horizon = 3, Length = 60, Fitted = 40;
 
     private static DeepAR<double> Network(int covariates, bool age = true, string likelihood = "Gaussian") => new(
         new NeuralNetworkArchitecture<double>(InputType.OneDimensional, NeuralNetworkTaskType.Regression, inputSize: 1, outputSize: 1),
@@ -54,16 +55,16 @@ public class DeepARTimeSeriesViewTests
         double[] untrained = network.GetParameters().ToArray();
         var result = Trained(network, Covariates(0, Length));
         Assert.NotEqual(untrained, network.GetParameters().ToArray());
-        var future = Covariates(Length, 5);
+        var future = Covariates(Fitted, 5);
 
         double[] expected = result.Predict(future).ToArray();
 
         Assert.Equal(5, expected.Length);
-        Assert.Equal(expected, result.Forecast(Series(), 5, future).ToArray());
+        Assert.Equal(expected, result.Forecast(Series(Fitted), 5, future).ToArray());
         var loaded = new AiModelBuilder<double, Matrix<double>, Vector<double>>().DeserializeModel(result.Serialize());
-        Assert.Equal(expected, loaded.Forecast(Series(), 5, future).ToArray());
+        Assert.Equal(expected, loaded.Forecast(Series(Fitted), 5, future).ToArray());
         var copy = Assert.IsType<AiDotNet.Models.Results.AiModelResult<double, Matrix<double>, Vector<double>>>(result.Clone());
-        Assert.Equal(expected, copy.Forecast(Series(), 5, future).ToArray());
+        Assert.Equal(expected, copy.Forecast(Series(Fitted), 5, future).ToArray());
     }
 
     [Fact(Timeout = 120000)]
@@ -71,10 +72,10 @@ public class DeepARTimeSeriesViewTests
     {
         await Task.Yield();
         var result = Trained(Network(2), Covariates(0, Length));
-        var changed = Covariates(Length, 5);
+        var changed = Covariates(Fitted, 5);
         changed[2, 0] = 500;
 
-        double[] before = result.Forecast(Series(), 5, Covariates(Length, 5)).ToArray(), after = result.Forecast(Series(), 5, changed).ToArray();
+        double[] before = result.Forecast(Series(Fitted), 5, Covariates(Fitted, 5)).ToArray(), after = result.Forecast(Series(Fitted), 5, changed).ToArray();
 
         Assert.Equal(before.Take(2), after.Take(2));
         Assert.NotEqual(before[2], after[2]);
@@ -93,7 +94,14 @@ public class DeepARTimeSeriesViewTests
 
         // For the training series both forms say the same.
         Assert.Equal(
-            result.Forecast(Series(), 4, Covariates(Length, 4)).ToArray(), result.Forecast(Series(), 4, Covariates(0, Length + 4)).ToArray());
+            result.Forecast(Series(Fitted), 4, Covariates(Fitted, 4)).ToArray(),
+            result.Forecast(Series(Fitted), 4, Covariates(0, Fitted + 4)).ToArray());
+
+        // The whole table goes on after it, so the rows held out need their covariates too.
+        double[] whole = result.Forecast(Series(), 4, Covariates(0, Length + 4)).ToArray();
+        Assert.Equal(whole, result.Forecast(Series(), 4, Covariates(Fitted, Length - Fitted + 4)).ToArray());
+        Assert.Contains($"goes on for {Length - Fitted} values after the {Fitted}",
+            Assert.Throws<ArgumentException>(() => result.Forecast(Series(), 4, Covariates(Length, 4))).Message);
     }
 
     [Fact(Timeout = 120000)]
@@ -116,17 +124,17 @@ public class DeepARTimeSeriesViewTests
         await Task.Yield();
         var result = Trained(Network(2), Covariates(0, Length));
         int steps = 2 * Horizon + 1;
-        var future = Covariates(Length, steps);
+        var future = Covariates(Fitted, steps);
 
-        var quantiles = result.ForecastQuantiles(Series(), steps, new[] { 0.03, 0.5, 0.97 }, exogenousVariables: future);
+        var quantiles = result.ForecastQuantiles(Series(Fitted), steps, new[] { 0.03, 0.5, 0.97 }, exogenousVariables: future);
 
         Assert.Equal((steps, 3), (quantiles.Rows, quantiles.Columns));
         for (int h = 0; h < steps; h++) Assert.True(quantiles[h, 0] < quantiles[h, 1] && quantiles[h, 1] < quantiles[h, 2]);
-        Assert.Equal(9, result.ForecastQuantiles(Series(), steps, exogenousVariables: future).Columns);
+        Assert.Equal(9, result.ForecastQuantiles(Series(Fitted), steps, exogenousVariables: future).Columns);
 
         // Drawing the futures in batches gives the same ones; more of them, or another seed, does not.
         double[] Medians(int samples, int perBatch, int seed) => result.ForecastQuantiles(
-            Series(), steps, new[] { 0.5 }, new ForecastSamplingOptions { Samples = samples, MaxPathsPerBatch = perBatch, Seed = seed }, future)
+            Series(Fitted), steps, new[] { 0.5 }, new ForecastSamplingOptions { Samples = samples, MaxPathsPerBatch = perBatch, Seed = seed }, future)
             .GetColumn(0).ToArray();
         Assert.Equal(Medians(40, 64, 1), Medians(40, 40, 1));
         Assert.NotEqual(Medians(40, 64, 1), Medians(40, 64, 2));
