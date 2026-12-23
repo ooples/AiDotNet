@@ -107,7 +107,9 @@ public partial class PointNet<T> : NeuralNetworkBase<T>, IPointCloudModel<T>, IP
     /// </summary>
     /// <param name="options">Configuration options for the PointNet model.</param>
     /// <param name="lossFunction">Optional loss function for training.</param>
+#pragma warning disable RS0026 // This overload existed already; its first argument keeps every call unambiguous.
     public PointNet(PointNetOptions options, ILossFunction<T>? lossFunction = null)
+#pragma warning restore RS0026
         : base(CreateArchitecture((options ?? throw new ArgumentNullException(nameof(options))).NumClasses, options.InputFeatureDim), lossFunction ?? new AiDotNet.LossFunctions.CrossEntropyWithLogitsLoss<T>())
         // The head ends in an identity Dense layer (raw logits), so the default must be the logits form of
         // cross-entropy (PyTorch F.cross_entropy), as for DGCNN. CategoricalCrossEntropyLoss expects
