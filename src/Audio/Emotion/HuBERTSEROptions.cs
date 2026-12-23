@@ -25,31 +25,12 @@ public class HuBERTSEROptions : ModelOptions
     /// <summary>
     /// Gets or sets the expected audio sample rate in Hz.
     /// </summary>
+    [AiDotNet.Attributes.OptionBehaviourExempt("Only the emotions over time read it; Predict and Train take samples. HuBERTSERPaperTests.RecognitionOptions_ChangeTheResult checks it.")]
     public int SampleRate { get; set; } = 16000;
-
-    /// <summary>
-    /// Gets or sets the number of mel filterbank channels.
-    /// </summary>
-    public int NumMels { get; set; } = 80;
-
-    /// <summary>
-    /// Gets or sets the FFT window size in samples.
-    /// </summary>
-    public int FftSize { get; set; } = 400;
-
-    /// <summary>
-    /// Gets or sets the hop length between frames in samples.
-    /// </summary>
-    public int HopLength { get; set; } = 160;
 
     #endregion
 
     #region HuBERT Architecture
-
-    /// <summary>
-    /// Gets or sets the model variant (base or large).
-    /// </summary>
-    public string Variant { get; set; } = "base";
 
     /// <summary>
     /// Gets or sets the Transformer encoder dimension.
@@ -93,6 +74,7 @@ public class HuBERTSEROptions : ModelOptions
     /// <summary>
     /// Gets or sets whether to include arousal/valence regression heads.
     /// </summary>
+    [AiDotNet.Attributes.OptionBehaviourExempt("Only the recognition result reads it. HuBERTSERPaperTests.RecognitionOptions_ChangeTheResult checks it.")]
     public bool IncludeArousalValence { get; set; } = true;
 
     #endregion
@@ -127,6 +109,23 @@ public class HuBERTSEROptions : ModelOptions
     /// Gets or sets the dropout rate.
     /// </summary>
     public double DropoutRate { get; set; } = 0.1;
+
+    /// <summary>
+    /// Gets or sets the channels of the seven convolutions that read the waveform.
+    /// </summary>
+    public int FeatureEncoderDim { get; set; } = 512;
+
+    /// <summary>
+    /// Gets or sets how often training skips a transformer layer.
+    /// </summary>
+    [AiDotNet.Attributes.OptionBehaviourExempt("A few steps of a small network rarely show it. HuBERTSERPaperTests.Training_UpdatesEveryTensor checks it.")]
+    public double LayerDropRate { get; set; } = 0.1;
+
+    /// <summary>
+    /// Gets or sets the share of frames at which training starts to hide ten frames (SpecAugment).
+    /// </summary>
+    [AiDotNet.Attributes.OptionBehaviourExempt("A few steps of a small network rarely show it. HuBERTSERPaperTests.Training_UpdatesEveryTensor checks it.")]
+    public double MaskTimeProbability { get; set; } = 0.05;
 
     #endregion
 }

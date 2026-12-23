@@ -22,6 +22,10 @@ public class AudioModelsThroughTheBuilderTests
         "GraFPrint" => GraFPrintPaperTests.Create(("Seed", seed)),
         "AudioSuperResolution" => AudioSuperResolutionPaperTests.Create(("Seed", seed)),
         "CRNNEventDetector" => CRNNEventDetectorPaperTests.Create(("Seed", seed)),
+        "Emotion2Vec" => Emotion2VecPaperTests.Create(("Seed", seed)),
+        "HuBERTSER" => HuBERTSERPaperTests.Create(("Seed", seed)),
+        "WavLMSER" => WavLMSERPaperTests.Create(("Seed", seed)),
+        "WavLMSpeaker" => WavLMSpeakerPaperTests.Create(("Seed", seed)),
         _ => throw new ArgumentException(model),
     };
 
@@ -41,6 +45,10 @@ public class AudioModelsThroughTheBuilderTests
     [InlineData("GraFPrint", new[] { 1, 16, 8 })]
     [InlineData("AudioSuperResolution", new[] { 32 })]
     [InlineData("CRNNEventDetector", new[] { 6, 20 })]
+    [InlineData("Emotion2Vec", new[] { 300 })]
+    [InlineData("HuBERTSER", new[] { 6000 })]
+    [InlineData("WavLMSER", new[] { 6000 })]
+    [InlineData("WavLMSpeaker", new[] { 6000 })]
     public async Task Model_TrainsPredictsAndCarriesItsStateOver(string name, int[] clip)
     {
         await Task.Yield();
