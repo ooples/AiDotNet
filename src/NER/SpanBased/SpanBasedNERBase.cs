@@ -408,6 +408,10 @@ public abstract partial class SpanBasedNERBase<T> : SequenceLabeling.SequenceLab
         finally { SetTrainingMode(false); }
     }
 
+    /// <inheritdoc />
+    // The step on labels turned into this head's training targets.
+    private protected override bool TrainTakesOwnStep(Tensor<T> input, Tensor<T> expected) => true;
+
     /// <summary>
     /// Trains on span-level supervision: a category per candidate span, which is the annotation
     /// form these architectures are actually defined over.
