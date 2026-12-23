@@ -2422,7 +2422,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             QueryProcessors = _queryProcessors,
             LoRAConfiguration = _loraConfiguration,
             DeploymentConfiguration = deploymentConfig,
-            InferenceOptimizationConfig = _inferenceOptimizationConfig,
+            InferenceOptimizationConfig = InferenceConfigFor(quantizationInfo),
             JitCompilationConfig = _jitCompilationConfig,
             CompilationOptions = new CompilationOptions(_compilationOptions),
             AllowNondeterminism = _allowNondeterminism,

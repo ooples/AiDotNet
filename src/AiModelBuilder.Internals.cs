@@ -2036,6 +2036,34 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     }
 
     /// <summary>
+    /// The inference settings of the result: after INT8 quantization its dense and attention layers also run on INT8
+    /// weights, unless the caller chose a weight format for inference.
+    /// </summary>
+    /// <remarks>
+    /// The quantizer leaves FP32 values that lie on its INT8 grid. Symmetric per-channel scales are the grid of the INT8
+    /// layers (one scale per output), so storing those values as INT8 rounds nothing a second time. Any other grid would be
+    /// rounded again, so such a model keeps its FP32 kernels.
+    /// </remarks>
+    private AiDotNet.Configuration.InferenceOptimizationConfig? InferenceConfigFor(QuantizationInfo? quantization)
+    {
+        var quantizer = _quantizer?.Configuration;
+        if (typeof(T) != typeof(float)
+            || quantization is not { IsQuantized: true, Mode: QuantizationMode.Int8, BitWidth: 8 }
+            || _quantizer is not Deployment.Optimization.Quantization.Int8Quantizer<T, TInput, TOutput>
+            || quantizer is not { UseSymmetricQuantization: true, Granularity: QuantizationGranularity.PerChannel, HasPerLayerBitWidths: false }
+            || quantizer.CategoryBitWidths is { Count: > 0 }
+            || quantizer.SkipLayers.Count > 0
+            || _inferenceOptimizationConfig is not { InferenceQuantization: AiDotNet.Configuration.InferenceQuantizationMode.None } configured)
+        {
+            return _inferenceOptimizationConfig;
+        }
+
+        var int8 = configured.Clone();
+        int8.InferenceQuantization = AiDotNet.Configuration.InferenceQuantizationMode.WeightOnlyInt8;
+        return int8;
+    }
+
+    /// <summary>
     /// Puts the process on the CPU engine, replacing <see cref="AiDotNetEngine.Current"/> only when it is not one already.
     /// </summary>
     /// <remarks>

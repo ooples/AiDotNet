@@ -131,8 +131,8 @@ public class Bucket2_AccelerationTests : ConfigureMethodTestBase
 
     /// <summary>
     /// ConfigureQuantization — a field test found a model built with Int8Quantizer at 0.36× the
-    /// baseline's inference speed (AiDotNet#1342). The quantizer rounds the weights to the INT8 grid and
-    /// keeps them as floats, so the same kernels run and the speed should not change.
+    /// baseline's inference speed (AiDotNet#1342). The result runs its dense and attention layers on
+    /// INT8 weights, on the grid the quantizer chose, so nothing is rounded a second time.
     /// </summary>
     [Fact(Timeout = 60_000)]
     [Trait("category", "integration-configure-method")]
@@ -165,7 +165,15 @@ public class Bucket2_AccelerationTests : ConfigureMethodTestBase
         // Bounds: documented claim is 2-4× faster; absolute floor is "not slower than 0.8×".
         // The 0.36× field-test number fails this assertion.
         AssertSpeedupBetween(speedup, lowerBound: 0.8, upperBound: 10.0, "ConfigureQuantization(INT8)");
-        AssertFacadePredictNonDegenerate(quantResult.Predict(probe), "ConfigureQuantization(INT8)");
+        var predicted = quantResult.Predict(probe);
+        AssertFacadePredictNonDegenerate(predicted, "ConfigureQuantization(INT8)");
+
+        Assert.Equal(AiDotNet.Configuration.InferenceQuantizationMode.WeightOnlyInt8,
+            quantResult.InferenceOptimizationConfig?.InferenceQuantization);
+        Assert.Equal(AiDotNet.Configuration.InferenceQuantizationMode.None,
+            baselineResult.InferenceOptimizationConfig?.InferenceQuantization);
+        var onQuantizerGrid = quantResult.Model?.Predict(probe) ?? throw new InvalidOperationException("The result has no model.");
+        for (int i = 0; i < predicted.Length; i++) Assert.Equal(onQuantizerGrid.GetFlat(i), predicted.GetFlat(i), 1e-5f);
     }
 
     /// <summary>
