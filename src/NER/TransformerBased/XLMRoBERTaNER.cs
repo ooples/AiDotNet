@@ -66,7 +66,7 @@ public class XLMRoBERTaNER<T> : TransformerNERBase<T>
         string modelPath,
         TransformerNEROptions? options = null)
         : base(architecture, modelPath, options ?? new TransformerNEROptions(),
-            "XLM-RoBERTa-NER", "Conneau et al., ACL 2020")
+            "XLM-RoBERTa-NER", "Conneau et al., ACL 2020", PublishedEncoder.XlmRoberta)
     {
     }
 
@@ -78,7 +78,7 @@ public class XLMRoBERTaNER<T> : TransformerNERBase<T>
         TransformerNEROptions? options = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null)
         : base(architecture, options ?? new TransformerNEROptions(),
-            "XLM-RoBERTa-NER", "Conneau et al., ACL 2020", optimizer)
+            "XLM-RoBERTa-NER", "Conneau et al., ACL 2020", PublishedEncoder.XlmRoberta, optimizer)
     {
     }
 }

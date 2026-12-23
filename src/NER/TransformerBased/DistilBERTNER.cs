@@ -79,8 +79,8 @@ public class DistilBERTNER<T> : TransformerNERBase<T>
         NeuralNetworkArchitecture<T> architecture,
         string modelPath,
         TransformerNEROptions? options = null)
-        : base(architecture, modelPath, options ?? CreateDistilBERTDefaults(),
-            "DistilBERT-NER", "Sanh et al., NeurIPS 2019 Workshop")
+        : base(architecture, modelPath, options ?? new TransformerNEROptions(),
+            "DistilBERT-NER", "Sanh et al., NeurIPS 2019 Workshop", PublishedEncoder.DistilBert)
     {
     }
 
@@ -91,21 +91,9 @@ public class DistilBERTNER<T> : TransformerNERBase<T>
         NeuralNetworkArchitecture<T> architecture,
         TransformerNEROptions? options = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null)
-        : base(architecture, options ?? CreateDistilBERTDefaults(),
-            "DistilBERT-NER", "Sanh et al., NeurIPS 2019 Workshop", optimizer)
+        : base(architecture, options ?? new TransformerNEROptions(),
+            "DistilBERT-NER", "Sanh et al., NeurIPS 2019 Workshop", PublishedEncoder.DistilBert, optimizer)
     {
     }
 
-    private static TransformerNEROptions CreateDistilBERTDefaults()
-    {
-        return new TransformerNEROptions
-        {
-            HiddenDimension = 768,
-            NumAttentionHeads = 12,
-            NumTransformerLayers = 6,   // Half of BERT-base (12 -> 6)
-            IntermediateDimension = 3072,
-            LearningRate = 5e-5,
-            DropoutRate = 0.1
-        };
-    }
 }

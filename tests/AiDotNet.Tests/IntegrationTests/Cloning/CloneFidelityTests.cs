@@ -84,6 +84,29 @@ public class CloneFidelityTests
                 + "mode that persisting a collection as a bare type name produces.");
     }
 
+    /// <summary>A composite built from a lazy sequence must read it once, or its clone gets new random layers.</summary>
+    [Fact]
+    public void Clone_OfACompositeBuiltFromAnIterator_KeepsTheSameLayers()
+    {
+        var created = new List<ILayer<double>>();
+        IEnumerable<ILayer<double>> Stream()
+        {
+            var dense = new DenseLayer<double>(4);
+            created.Add(dense);
+            yield return dense;
+        }
+
+        var layer = new ParallelStreamsLayer<double>(8, 4, 4, Stream(), Stream());
+        var input = new Tensor<double>(new[] { 0.5, -1.0, 2.0, 0.25, 1.5, -0.75, 1.0, 3.0 }, new[] { 1, 8 });
+        double[] expected = layer.Forward(input).ToArray();
+        double[] cloned = layer.Clone().Forward(input).ToArray();
+
+        // One layer per stream: whatever reads a stream again gets these objects, not new ones.
+        Assert.Equal(2, created.Count);
+        Assert.Contains(expected, value => value != 0.0);
+        Assert.Equal(expected, cloned);
+    }
+
     /// <summary>A layer must clone correctly while its forward activations are still resident.</summary>
     /// <remarks>
     /// The 339-layer sweep calls ResetState() between the forward probe and the clone, because

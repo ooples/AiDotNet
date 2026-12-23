@@ -30280,6 +30280,20 @@ AiDotNet.Models.Options.OptimizationAlgorithmOptions<T, TInput, TOutput>.EarlySt
 *REMOVED*AiDotNet.Models.Options.KnowledgeDistillationOptions<T, TInput, TOutput>.TeacherModelType.set -> void
 *REMOVED*AiDotNet.Models.Options.OptimizationAlgorithmOptions<T, TInput, TOutput>.BadFitPatience.get -> int
 *REMOVED*AiDotNet.Models.Options.OptimizationAlgorithmOptions<T, TInput, TOutput>.BadFitPatience.set -> void
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultTransformerNERLayers(int hiddenDimension = 768, int numAttentionHeads = 12, int numTransformerLayers = 12, int intermediateDimension = 3072, int numLabels = 9, int maxSequenceLength = 256, double dropoutRate = 0.1, bool useCRF = false) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+AiDotNet.NER.Options.TransformerNEROptions.VocabularySize.get -> int
+AiDotNet.NER.Options.TransformerNEROptions.VocabularySize.set -> void
+AiDotNet.NER.Options.TransformerNEROptions.MaxPositionEmbeddings.get -> int
+AiDotNet.NER.Options.TransformerNEROptions.MaxPositionEmbeddings.set -> void
+AiDotNet.NER.Options.TransformerNEROptions.EmbeddingDimension.get -> int
+AiDotNet.NER.Options.TransformerNEROptions.EmbeddingDimension.set -> void
+AiDotNet.NER.Options.TransformerNEROptions.PaddingTokenId.get -> int
+AiDotNet.NER.Options.TransformerNEROptions.PaddingTokenId.set -> void
+AiDotNet.NER.Options.TransformerNEROptions.AttentionDropoutRate.get -> double
+AiDotNet.NER.Options.TransformerNEROptions.AttentionDropoutRate.set -> void
+AiDotNet.NER.Options.TransformerNEROptions.PretrainedModelPath.get -> string?
+AiDotNet.NER.Options.TransformerNEROptions.PretrainedModelPath.set -> void
+override AiDotNet.NER.TransformerBased.TransformerNERBase<T>.OutputAxesFor(int inputRank) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.OutputAxisContract>?
 *REMOVED*override AiDotNet.Document.PixelToSequence.Dessurt<T>.CopyGeneratedLayerAliasesTo(AiDotNet.NeuralNetworks.NeuralNetworkBase<T>! destination) -> void
 *REMOVED*override AiDotNet.Document.PixelToSequence.Dessurt<T>.GetExtraTrainableLayers() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.Layers.LayerBase<T>?>!
 *REMOVED*override AiDotNet.Document.PixelToSequence.Dessurt<T>.GetGeneratedAdditionalLayerGroups() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.GeneratedAdditionalLayerGroup!>!

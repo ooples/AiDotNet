@@ -91,7 +91,7 @@ public class BERTNER<T> : TransformerNERBase<T>
         string modelPath,
         TransformerNEROptions? options = null)
         : base(architecture, modelPath, options ?? new TransformerNEROptions(),
-            "BERT-NER", "Devlin et al., NAACL 2019")
+            "BERT-NER", "Devlin et al., NAACL 2019", PublishedEncoder.Bert)
     {
     }
 
@@ -106,7 +106,7 @@ public class BERTNER<T> : TransformerNERBase<T>
         TransformerNEROptions? options = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null)
         : base(architecture, options ?? new TransformerNEROptions(),
-            "BERT-NER", "Devlin et al., NAACL 2019", optimizer)
+            "BERT-NER", "Devlin et al., NAACL 2019", PublishedEncoder.Bert, optimizer)
     {
     }
 }

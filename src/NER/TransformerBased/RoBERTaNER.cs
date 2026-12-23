@@ -59,7 +59,7 @@ public class RoBERTaNER<T> : TransformerNERBase<T>
         string modelPath,
         TransformerNEROptions? options = null)
         : base(architecture, modelPath, options ?? new TransformerNEROptions(),
-            "RoBERTa-NER", "Liu et al., 2019")
+            "RoBERTa-NER", "Liu et al., 2019", PublishedEncoder.Roberta)
     {
     }
 
@@ -71,7 +71,7 @@ public class RoBERTaNER<T> : TransformerNERBase<T>
         TransformerNEROptions? options = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null)
         : base(architecture, options ?? new TransformerNEROptions(),
-            "RoBERTa-NER", "Liu et al., 2019", optimizer)
+            "RoBERTa-NER", "Liu et al., 2019", PublishedEncoder.Roberta, optimizer)
     {
     }
 }

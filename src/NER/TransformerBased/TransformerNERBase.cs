@@ -1,8 +1,11 @@
+using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
+using AiDotNet.Initialization;
 using AiDotNet.LearningRateSchedulers;
 using AiDotNet.LinearAlgebra;
+using AiDotNet.ModelLoading;
 using AiDotNet.NER.Interfaces;
 using AiDotNet.NER.Options;
 using AiDotNet.NeuralNetworks;
@@ -13,39 +16,33 @@ using AiDotNet.Optimizers;
 namespace AiDotNet.NER.TransformerBased;
 
 /// <summary>
-/// Base class for transformer-based NER models (BERT-NER, RoBERTa-NER, DeBERTa-NER, etc.).
+/// Base class for NER models that put a label classifier on a published BERT-like encoder.
 /// </summary>
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
 /// <remarks>
 /// <para>
-/// All transformer-based NER models share the same fine-tuning architecture:
-///
+/// All of them compute the same thing (Devlin et al. 2019, Section 5.3):
 /// <code>
-///   [token embeddings] --&gt; [Transformer Encoder (N layers)] --&gt; [Dropout] --&gt; [Dense: hidden -&gt; labels] --&gt; [CRF?] --&gt; [labels]
+///   [token ids] --&gt; [encoder] --&gt; [Dropout] --&gt; [Dense: hidden -&gt; labels] --&gt; [CRF?] --&gt; [labels]
 /// </code>
-///
-/// The transformer encoder consists of N stacked layers, each containing:
-/// 1. Multi-head self-attention: Each token attends to all other tokens
-/// 2. Feed-forward network: Non-linear transformation of each token independently
-/// 3. Layer normalization and residual connections: Stabilize training
-///
-/// The key differences between BERT, RoBERTa, DeBERTa, etc. are in the pre-training
-/// (masked language model, replaced token detection, etc.) and attention mechanism
-/// (absolute vs relative position encoding, disentangled attention, etc.). The NER
-/// fine-tuning architecture is identical across all variants.
-///
-/// This base class provides the common implementation. Derived classes only need to:
-/// 1. Pass their model-specific name to the base constructor
-/// 2. Optionally override CreateDefaultLayers for architecture-specific layer configurations
+/// The input is token ids <c>[L]</c> or <c>[B, L]</c>, and the output is one label id per token. A batch's shorter
+/// sentences end in <see cref="TransformerNEROptions.PaddingTokenId"/>, which the encoder does not attend to and the
+/// loss does not count. A target outside the label range, such as -100, is not counted either; that is how the word
+/// pieces after a word's first are left out.
 /// </para>
 /// <para>
-/// <b>For Beginners:</b> Transformer models are the most accurate NER models available.
-/// They use "self-attention" to understand each word by looking at all other words in the
-/// sentence simultaneously. Different transformer variants (BERT, RoBERTa, etc.) are like
-/// different editions of the same textbook - they have the same structure but were trained
-/// slightly differently, leading to different strengths.
+/// A derived class is one published encoder: its vocabulary, sizes and position rules. Fresh weights start as the
+/// official code starts them; <see cref="TransformerNEROptions.PretrainedModelPath"/> loads a published checkpoint.
+/// </para>
+/// <para>
+/// <b>For Beginners:</b> These models read a whole sentence at once and decide for every word whether it is part of a
+/// name. The variants differ in the text they learned from, such as medical notes or legal documents.
 /// </para>
 /// </remarks>
+[TensorLayout(TensorAxis.Time, Direction = TensorLayoutDirection.Input)]
+[TensorLayout(TensorAxis.Time, Direction = TensorLayoutDirection.Output, Note = "One label id per token.")]
+[TensorLayout(TensorAxis.Batch, TensorAxis.Time, Direction = TensorLayoutDirection.Input)]
+[TensorLayout(TensorAxis.Batch, TensorAxis.Time, Direction = TensorLayoutDirection.Output)]
 public abstract partial class TransformerNERBase<T> : SequenceLabeling.SequenceLabelingNERBase<T>, INERModel<T>
 {
     #region Fields
@@ -56,13 +53,26 @@ public abstract partial class TransformerNERBase<T> : SequenceLabeling.SequenceL
     private bool _disposed;
     private readonly string _modelName;
     private readonly string _paperCitation;
+    private readonly PublishedEncoder _published;
 
     #endregion
+
+    /// <inheritdoc />
+    public override IReadOnlyList<OutputAxisContract>? OutputAxesFor(int inputRank) => inputRank switch
+    {
+        1 => [new OutputAxisContract(TensorAxis.Time, AxisRelation.Same(TensorAxis.Time))],
+        2 =>
+        [
+            new OutputAxisContract(TensorAxis.Batch, AxisRelation.Same(TensorAxis.Batch)),
+            new OutputAxisContract(TensorAxis.Time, AxisRelation.Same(TensorAxis.Time)),
+        ],
+        _ => null,
+    };
 
     #region INERModel Properties
 
     /// <inheritdoc />
-    public int[] ExpectedInputShape => [_options.MaxSequenceLength, _options.HiddenDimension];
+    public int[] ExpectedInputShape => [_options.MaxSequenceLength];
 
     #endregion
 
@@ -77,9 +87,23 @@ public abstract partial class TransformerNERBase<T> : SequenceLabeling.SequenceL
         TransformerNEROptions options,
         string modelName,
         string paperCitation)
+        : this(architecture, modelPath, options, modelName, paperCitation, PublishedEncoder.Bert)
+    {
+    }
+
+    /// <summary>Creates a published encoder's tagger in ONNX inference mode.</summary>
+    private protected TransformerNERBase(
+        NeuralNetworkArchitecture<T> architecture,
+        string modelPath,
+        TransformerNEROptions options,
+        string modelName,
+        string paperCitation,
+        PublishedEncoder published)
         : base(architecture)
     {
+        _published = published;
         _options = options;
+        _options.UsePublished(published);
         Options = _options;
         _options.ModelPath = modelPath;
         _useNativeMode = false;
@@ -99,9 +123,23 @@ public abstract partial class TransformerNERBase<T> : SequenceLabeling.SequenceL
         string modelName,
         string paperCitation,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null)
+        : this(architecture, options, modelName, paperCitation, PublishedEncoder.Bert, optimizer)
+    {
+    }
+
+    /// <summary>Creates a published encoder's tagger in native mode.</summary>
+    private protected TransformerNERBase(
+        NeuralNetworkArchitecture<T> architecture,
+        TransformerNEROptions options,
+        string modelName,
+        string paperCitation,
+        PublishedEncoder published,
+        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer)
         : base(architecture)
     {
+        _published = published;
         _options = options;
+        _options.UsePublished(published);
         Options = _options;
         _useNativeMode = true;
         _modelName = modelName;
@@ -112,6 +150,7 @@ public abstract partial class TransformerNERBase<T> : SequenceLabeling.SequenceL
         _optimizer = optimizer ?? CreateDefaultOptimizer();
 
         InitializeLayers();
+        if (_options.PretrainedModelPath is { Length: > 0 } directory) LoadPretrained(directory);
     }
 
     #endregion
@@ -147,10 +186,10 @@ public abstract partial class TransformerNERBase<T> : SequenceLabeling.SequenceL
         ThrowIfDisposed();
         if (IsOnnxMode)
         {
-            return RunOnnxInference(tokenEmbeddings);
+            return RunOnnxInference(PreprocessTokens(tokenEmbeddings));
         }
 
-        Tensor<T> output = tokenEmbeddings;
+        Tensor<T> output = PreprocessTokens(tokenEmbeddings);
         foreach (var layer in Layers)
         {
             if (layer is ConditionalRandomFieldLayer<T>)
@@ -214,19 +253,7 @@ public abstract partial class TransformerNERBase<T> : SequenceLabeling.SequenceL
     /// <inheritdoc />
     void INERModel<T>.ValidateInputShape(Tensor<T> input)
     {
-        if (input.Rank < 2 || input.Rank > 3)
-            throw new ArgumentException(
-                $"Expected rank-2 [seqLen, hiddenDim] or rank-3 [batch, seqLen, hiddenDim] tensor. Got rank {input.Rank}.");
-
-        int embDim = input.Rank == 2 ? input.Shape[1] : input.Shape[2];
-        if (embDim != _options.HiddenDimension)
-            throw new ArgumentException(
-                $"Hidden dimension mismatch. Expected {_options.HiddenDimension}, got {embDim}.");
-
-        int seqDim = input.Rank == 2 ? input.Shape[0] : input.Shape[1];
-        if (seqDim > _options.MaxSequenceLength)
-            throw new ArgumentException(
-                $"Sequence length {seqDim} exceeds maximum {_options.MaxSequenceLength}.");
+        RequireTokenIds(input);
     }
 
     /// <inheritdoc />
@@ -236,6 +263,8 @@ public abstract partial class TransformerNERBase<T> : SequenceLabeling.SequenceL
         sb.AppendLine($"=== {_modelName} Model Summary ===");
         sb.AppendLine($"Variant: {_options.Variant}");
         sb.AppendLine($"Mode: {(IsOnnxMode ? "ONNX Inference" : "Native Training")}");
+        sb.AppendLine($"Encoder: {_published.Checkpoint}");
+        sb.AppendLine($"Vocabulary: {_options.VocabularySize}");
         sb.AppendLine($"Hidden Dimension: {_options.HiddenDimension}");
         sb.AppendLine($"Attention Heads: {_options.NumAttentionHeads}");
         sb.AppendLine($"Transformer Layers: {_options.NumTransformerLayers}");
@@ -277,43 +306,27 @@ public abstract partial class TransformerNERBase<T> : SequenceLabeling.SequenceL
         }
     }
 
-    /// <summary>
-    /// Creates the default layer stack for this transformer NER model.
-    /// </summary>
-    /// <returns>Ordered sequence of layers.</returns>
-    /// <remarks>
-    /// <para>
-    /// Override this in derived classes to customize the layer architecture.
-    /// The default implementation uses TransformerEncoderLayer + Dense + optional CRF.
-    /// </para>
-    /// </remarks>
-    protected virtual IEnumerable<ILayer<T>> CreateDefaultLayers()
+    private IEnumerable<ILayer<T>> CreateDefaultLayers()
     {
-        return LayerHelper<T>.CreateDefaultTransformerNERLayers(
-            hiddenDimension: _options.HiddenDimension,
-            numAttentionHeads: _options.NumAttentionHeads,
-            numTransformerLayers: _options.NumTransformerLayers,
-            intermediateDimension: _options.IntermediateDimension,
-            numLabels: _options.NumLabels,
-            maxSequenceLength: _options.MaxSequenceLength,
-            dropoutRate: _options.DropoutRate,
-            useCRF: _options.UseCRF);
+        yield return new BertTextEncoderLayer<T>(_options.VocabularySize, _options.MaxPositionEmbeddings, _options.HiddenDimension,
+            _options.IntermediateDimension, _options.NumTransformerLayers, _options.NumAttentionHeads, _published.TypeVocabularySize,
+            _options.EmbeddingDimension, _options.PaddingTokenId, _published.PositionsFollowPadding, _published.Disentangled,
+            _published.LayerNormEpsilon, _options.DropoutRate, _options.AttentionDropoutRate);
+        if (_options.DropoutRate > 0) yield return new DropoutLayer<T>(_options.DropoutRate);
+        // The official code draws the classifier like the encoder: N(0, 0.02²) and zero biases.
+        var classifier = new DenseLayer<T>(_options.NumLabels, (IActivationFunction<T>)new ActivationFunctions.IdentityActivation<T>(),
+            new NormalInitializationStrategy<T>(0.0, 0.02));
+        classifier.ResolveShapesOnly(new[] { _options.HiddenDimension });
+        yield return classifier;
+        if (_options.UseCRF)
+            yield return new ConditionalRandomFieldLayer<T>(_options.NumLabels, _options.MaxSequenceLength,
+                (IActivationFunction<T>)new ActivationFunctions.IdentityActivation<T>());
     }
 
-    /// <inheritdoc />
-    /// <remarks>
-    /// BERT-family NER models pad input sequences to <c>MaxSequenceLength</c>
-    /// during both training and inference (Devlin et al. 2019 §3, Sanh et al.
-    /// 2019 DistilBERT §3, Jiao et al. 2020 TinyBERT §3). Apply the same
-    /// PreprocessTokens padding here that Predict / PredictLabels uses so the
-    /// model's first layer (positional embedding sized [maxLen, hiddenDim])
-    /// sees the shape it was constructed for, and the target tensor (sized
-    /// per the model's actual padded output shape) matches the prediction.
-    /// Without this, training input keeps its raw [8, hiddenDim] sequence
-    /// length but the target was created against EffectiveOutputShape inferred
-    /// from a padded Predict, causing a [256] vs [8, 9] mismatch in
-    /// CrossEntropyLoss.
-    /// </remarks>
+    /// <summary>
+    /// Takes one training step on token ids and one label id per token. Padding, and any label outside the label range,
+    /// is not counted.
+    /// </summary>
     public override void Train(Tensor<T> input, Tensor<T> expected)
     {
         // A model of this family that declares its own objective or learning rule takes its step through it.
@@ -323,17 +336,14 @@ public abstract partial class TransformerNERBase<T> : SequenceLabeling.SequenceL
         SetTrainingMode(true);
         try
         {
-            var preprocessedInput = PreprocessTokens(input);
-            int targetSeqLen = preprocessedInput.Rank == 3
-                ? preprocessedInput.Shape[1]
-                : preprocessedInput.Shape[0];
-            var alignedExpected = PreprocessLabels(expected, targetSeqLen);
-            // Pass the model's configured optimizer (AdamW at the transformer-appropriate 5e-5, built
-            // in the ctor) — the 2-arg TrainWithTape resolves optimizer: null and falls back to the
-            // base DEFAULT Adam (~1e-3), ~20x too high for a pre-trained-scale transformer, so a single
-            // step overshot and training diverged (loss 2.84 -> 9.40 in one iteration). The ctor already
-            // requires _optimizer non-null, so this always uses the intended AdamW/LearningRate.
-            TrainWithTape(preprocessedInput, alignedExpected, _optimizer);
+            var ids = PreprocessTokens(input);
+            var labels = LabelsOfTokens(ids, expected);
+            // The configured optimizer (AdamW at 5e-5); without it the base would take its default Adam, whose rate is
+            // 20 times too high for these encoders.
+            if (_options.UseCRF && FindCrfLayer() is { } crf)
+                TrainWithCustomLoss(ids, emissions => crf.ComputeNegativeLogLikelihood(emissions, labels), _optimizer);
+            else
+                TrainWithTape(ids, labels, _optimizer);
         }
         finally { SetTrainingMode(false); }
     }
@@ -346,27 +356,71 @@ public abstract partial class TransformerNERBase<T> : SequenceLabeling.SequenceL
     /// <inheritdoc />
     protected override Tensor<T> PreprocessTokens(Tensor<T> rawEmbeddings)
     {
-        int maxLen = _options.MaxSequenceLength;
-        int hidDim = _options.HiddenDimension;
-
-        if (rawEmbeddings.Rank < 2) return rawEmbeddings;
-
-        // Handle rank-3 [batch, seqLen, hidDim]
-        if (rawEmbeddings.Rank == 3)
-        {
-            int batch = rawEmbeddings.Shape[0];
-            int seqLen3 = rawEmbeddings.Shape[1];
-            if (seqLen3 == maxLen) return rawEmbeddings;
-
-            return NERTensorOps.FitSequence(rawEmbeddings, maxLen, hidDim);
-        }
-
-        // Rank-2 [seqLen, hidDim]
-        int seqLen = rawEmbeddings.Shape[0];
-        if (seqLen == maxLen) return rawEmbeddings;
-
-        return NERTensorOps.FitSequence(rawEmbeddings, maxLen, hidDim);
+        RequireTokenIds(rawEmbeddings);
+        return rawEmbeddings;
     }
+
+    private void RequireTokenIds(Tensor<T> ids)
+    {
+        if (ids is null) throw new ArgumentNullException(nameof(ids));
+        if (ids.Rank is not (1 or 2))
+            throw new ArgumentException(
+                $"{_modelName} reads token ids [length] or [batch, length]; got [{string.Join(", ", ids.Shape.ToArray())}].", nameof(ids));
+        int length = ids.Shape[ids.Rank - 1];
+        if (length == 0 || length > _options.MaxSequenceLength)
+            throw new ArgumentException(
+                $"The text has {length} tokens; {_modelName} takes 1 to {_options.MaxSequenceLength} (MaxSequenceLength).", nameof(ids));
+        double[] values = ids.Cast<double>().ToArray();
+        if (Array.FindIndex(values, id => !(id >= 0 && id < _options.VocabularySize)) is int bad and >= 0)
+            throw new ArgumentException(
+                $"Token {bad} has id {values[bad]}; {_modelName} knows the ids 0 to {_options.VocabularySize - 1}.", nameof(ids));
+    }
+
+    // One label per token, with -100 where the token is padding, so the loss skips it.
+    private Tensor<T> LabelsOfTokens(Tensor<T> ids, Tensor<T> labels)
+    {
+        if (labels is null) throw new ArgumentNullException(nameof(labels));
+        if (labels.Length != ids.Length)
+            throw new ArgumentException($"Expected one label for each of the {ids.Length} tokens; got {labels.Length}.", nameof(labels));
+        double[] tokens = ids.Cast<double>().ToArray(), classes = labels.Cast<double>().ToArray();
+        bool padded = false;
+        for (int i = 0; i < tokens.Length; i++)
+        {
+            if (Math.Round(tokens[i]) != _options.PaddingTokenId) continue;
+            classes[i] = -100.0;
+            padded = true;
+        }
+        if (_options.UseCRF && Array.Exists(classes, c => c < 0 || c >= _options.NumLabels))
+            throw new NotSupportedException(
+                "The CRF scores a whole label sequence, so every token needs a label: train with sentences of one length and without skipped tokens, or set UseCRF to false.");
+        return padded ? new Tensor<double>(classes, ids.Shape.ToArray()).Cast<T>() : Engine.Reshape(labels, ids.Shape.ToArray());
+    }
+
+    private void LoadPretrained(string directory)
+    {
+        if (Layers.Count == 0 || Layers[0] is not BertTextEncoderLayer<T> encoder)
+            throw new InvalidOperationException("PretrainedModelPath loads into this model's own encoder; it cannot load into custom layers.");
+        using var file = TorchCheckpointFile.OpenDirectory(directory);
+        // A token classifier keeps its encoder under the model's name; a bare encoder checkpoint may not.
+        string word = "embeddings.word_embeddings.weight";
+        string prefix = file.Contains(_published.Prefix + word) ? _published.Prefix : file.Contains(word)
+            ? "" : throw new InvalidDataException($"'{directory}' holds no {_modelName} encoder: it has neither '{_published.Prefix}{word}' nor '{word}'.");
+        int stored = 0;
+        string block = _published.Names == BertCheckpointNames.DistilBert ? "transformer.layer." : "encoder.layer.";
+        while (file.Names.Any(name => name.StartsWith($"{prefix}{block}{stored}.", StringComparison.Ordinal))) stored++;
+        if (stored != _options.NumTransformerLayers)
+            throw new InvalidDataException($"The checkpoint has {stored} encoder layers; set NumTransformerLayers to {stored}.");
+        // Checkpoints converted from TensorFlow name LayerNorm's weight and bias gamma and beta.
+        var source = file.WithNames(name => file.Contains(prefix + name) ? prefix + name : prefix + OldName(name));
+        encoder.LoadTorchWeights(source, _published.Names);
+        if (file.ShapeOf("classifier.weight") is { Length: 2 } head && head[0] == _options.NumLabels && head[1] == _options.HiddenDimension
+            && Layers.OfType<DenseLayer<T>>().LastOrDefault() is { } classifier)
+            TextToSpeech.CodecBased.TorchParameters.Linear(Engine, classifier, _options.HiddenDimension, _options.NumLabels, file,
+                "classifier.weight", "classifier.bias");
+    }
+
+    private static string OldName(string name) => name
+        .Replace("LayerNorm.weight", "LayerNorm.gamma").Replace("LayerNorm.bias", "LayerNorm.beta");
 
     /// <inheritdoc />
     protected override Tensor<T> PostprocessOutput(Tensor<T> modelOutput)
@@ -441,6 +495,10 @@ public abstract partial class TransformerNERBase<T> : SequenceLabeling.SequenceL
             throw new ArgumentException(
                 $"NumAttentionHeads must be positive. Got: {_options.NumAttentionHeads}.");
 
+        int positions = _published.PositionsFollowPadding ? _options.MaxPositionEmbeddings - _options.PaddingTokenId - 1 : _options.MaxPositionEmbeddings;
+        if (!_published.Disentangled && _options.MaxSequenceLength > positions)
+            throw new ArgumentException(
+                $"MaxSequenceLength ({_options.MaxSequenceLength}) exceeds the encoder's {positions} positions.");
         if (_options.HiddenDimension % _options.NumAttentionHeads != 0)
             throw new ArgumentException(
                 $"HiddenDimension ({_options.HiddenDimension}) must be divisible by NumAttentionHeads ({_options.NumAttentionHeads}).");

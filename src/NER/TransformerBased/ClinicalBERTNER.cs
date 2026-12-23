@@ -78,7 +78,7 @@ public class ClinicalBERTNER<T> : TransformerNERBase<T>
         string modelPath,
         TransformerNEROptions? options = null)
         : base(architecture, modelPath, options ?? new TransformerNEROptions(),
-            "ClinicalBERT-NER", "Alsentzer et al., NAACL 2019 Clinical NLP Workshop")
+            "ClinicalBERT-NER", "Alsentzer et al., NAACL 2019 Clinical NLP Workshop", PublishedEncoder.ClinicalBert)
     {
     }
 
@@ -90,7 +90,7 @@ public class ClinicalBERTNER<T> : TransformerNERBase<T>
         TransformerNEROptions? options = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null)
         : base(architecture, options ?? new TransformerNEROptions(),
-            "ClinicalBERT-NER", "Alsentzer et al., NAACL 2019 Clinical NLP Workshop", optimizer)
+            "ClinicalBERT-NER", "Alsentzer et al., NAACL 2019 Clinical NLP Workshop", PublishedEncoder.ClinicalBert, optimizer)
     {
     }
 }

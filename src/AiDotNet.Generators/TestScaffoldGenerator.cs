@@ -7507,7 +7507,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                 // the generated iteration contract below compares the established post-warmup points.
                 constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
                     "inputType: AiDotNet.Enums.InputType.OneDimensional, taskType: AiDotNet.Enums.NeuralNetworkTaskType.SequenceToSequence, " +
-                    "inputSize: 32, outputSize: 9) { RandomSeed = 1337 }, WithPositiveSmokeWarmup(new AiDotNet.NER.Options.TransformerNEROptions { " +
+                    "inputSize: 32, outputSize: 9) { RandomSeed = 1337 }, WithPositiveSmokeWarmup(new AiDotNet.NER.Options.TransformerNEROptions { VocabularySize = 64, " +
                     "HiddenDimension = 32, NumAttentionHeads = 4, NumTransformerLayers = 2, IntermediateDimension = 64, " +
                     "NumLabels = 9, MaxSequenceLength = 32, DropoutRate = 0.0, LearningRate = 0.000001 }))";
             }
@@ -7520,7 +7520,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                 // bounded transformer fixture; the production/paper-facing default stays unchanged.
                 constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
                     "inputType: AiDotNet.Enums.InputType.OneDimensional, taskType: AiDotNet.Enums.NeuralNetworkTaskType.SequenceToSequence, " +
-                    "inputSize: 32, outputSize: 9) { RandomSeed = 1337 }, WithPositiveSmokeWarmup(new AiDotNet.NER.Options.TransformerNEROptions { " +
+                    "inputSize: 32, outputSize: 9) { RandomSeed = 1337 }, WithPositiveSmokeWarmup(new AiDotNet.NER.Options.TransformerNEROptions { VocabularySize = 64, " +
                     "HiddenDimension = 32, NumAttentionHeads = 4, NumTransformerLayers = 2, IntermediateDimension = 64, " +
                     "NumLabels = 9, MaxSequenceLength = 32, DropoutRate = 0.0, LearningRate = 0.000001 }))";
             }
@@ -7820,7 +7820,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "inputType: AiDotNet.Enums.InputType.OneDimensional, " +
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.SequenceToSequence, " +
                     "inputSize: 32, outputSize: 9), " +
-                    "WithPositiveSmokeWarmup(new AiDotNet.NER.Options.TransformerNEROptions { HiddenDimension = 32, " +
+                    "WithPositiveSmokeWarmup(new AiDotNet.NER.Options.TransformerNEROptions { VocabularySize = 64, HiddenDimension = 32, " +
                     "NumAttentionHeads = 4, NumTransformerLayers = 2, IntermediateDimension = 64, " +
                     "NumLabels = 9, MaxSequenceLength = 8, LearningRate = 5e-5, DropoutRate = 0.0 }))";
             }
@@ -7848,7 +7848,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "inputType: AiDotNet.Enums.InputType.OneDimensional, " +
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.SequenceToSequence, " +
                     "inputSize: 32, outputSize: 9), " +
-                    "WithPositiveSmokeWarmup(new AiDotNet.NER.Options.TransformerNEROptions { HiddenDimension = 32, " +
+                    "WithPositiveSmokeWarmup(new AiDotNet.NER.Options.TransformerNEROptions { VocabularySize = 64, HiddenDimension = 32, " +
                     "NumAttentionHeads = 4, NumTransformerLayers = 2, IntermediateDimension = 64, " +
                     "NumLabels = 9, MaxSequenceLength = 8, LearningRate = 5e-5, DropoutRate = 0.0 }))";
             }
@@ -7945,7 +7945,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "inputType: AiDotNet.Enums.InputType.OneDimensional, " +
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
                     "inputSize: 32, outputSize: 9), " +
-                    "WithPositiveSmokeWarmup(new AiDotNet.NER.Options.TransformerNEROptions { HiddenDimension = 32, " +
+                    "WithPositiveSmokeWarmup(new AiDotNet.NER.Options.TransformerNEROptions { VocabularySize = 64, HiddenDimension = 32, " +
                     "NumAttentionHeads = 4, NumTransformerLayers = 2, IntermediateDimension = 64, " +
                     "NumLabels = 9, MaxSequenceLength = 16, LearningRate = 5e-6 }))";
             }
@@ -9107,7 +9107,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "inputType: AiDotNet.Enums.InputType.OneDimensional, " +
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.MultiClassClassification, " +
                     "inputSize: 32, outputSize: 9), " +
-                    "WithPositiveSmokeWarmup(new AiDotNet.NER.Options.TransformerNEROptions { HiddenDimension = 32, " +
+                    "WithPositiveSmokeWarmup(new AiDotNet.NER.Options.TransformerNEROptions { VocabularySize = 64, HiddenDimension = 32, " +
                     "NumAttentionHeads = 4, NumTransformerLayers = 2, IntermediateDimension = 64, " +
                     "NumLabels = 9, MaxSequenceLength = 16, DropoutRate = 0.0, LearningRate = 1e-5 }))";
             }
@@ -9126,7 +9126,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "inputType: AiDotNet.Enums.InputType.OneDimensional, " +
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.MultiClassClassification, " +
                     "inputSize: 32, outputSize: 9), " +
-                    "WithPositiveSmokeWarmup(new AiDotNet.NER.Options.TransformerNEROptions { HiddenDimension = 32, " +
+                    "WithPositiveSmokeWarmup(new AiDotNet.NER.Options.TransformerNEROptions { VocabularySize = 64, HiddenDimension = 32, " +
                     "NumAttentionHeads = 4, NumTransformerLayers = 2, IntermediateDimension = 64, " +
                     "NumLabels = 9, MaxSequenceLength = 16, DropoutRate = 0.0, LearningRate = 1e-5 }))";
             }
@@ -9195,7 +9195,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "inputType: AiDotNet.Enums.InputType.OneDimensional, " +
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.MultiClassClassification, " +
                     "inputSize: 32, outputSize: 9), " +
-                    "WithPositiveSmokeWarmup(new AiDotNet.NER.Options.TransformerNEROptions { HiddenDimension = 32, " +
+                    "WithPositiveSmokeWarmup(new AiDotNet.NER.Options.TransformerNEROptions { VocabularySize = 64, HiddenDimension = 32, " +
                     "NumAttentionHeads = 4, NumTransformerLayers = 2, IntermediateDimension = 64, " +
                     "NumLabels = 9, MaxSequenceLength = 16, DropoutRate = 0.0, LearningRate = 1e-5 }))";
             }
@@ -9226,7 +9226,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "inputType: AiDotNet.Enums.InputType.OneDimensional, " +
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.MultiClassClassification, " +
                     "inputSize: 32, outputSize: 9) { RandomSeed = 1337 }, " +
-                    "WithPositiveSmokeWarmup(new AiDotNet.NER.Options.TransformerNEROptions { HiddenDimension = 32, " +
+                    "WithPositiveSmokeWarmup(new AiDotNet.NER.Options.TransformerNEROptions { VocabularySize = 64, HiddenDimension = 32, " +
                     "NumAttentionHeads = 4, NumTransformerLayers = 2, IntermediateDimension = 64, " +
                     "NumLabels = 9, MaxSequenceLength = 16, DropoutRate = 0.0, LearningRate = 5e-5 }))";
             }
@@ -9555,7 +9555,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "inputType: AiDotNet.Enums.InputType.OneDimensional, " +
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.MultiClassClassification, " +
                     "inputSize: 32, outputSize: 9), " +
-                    "WithPositiveSmokeWarmup(new AiDotNet.NER.Options.TransformerNEROptions { HiddenDimension = 32, " +
+                    "WithPositiveSmokeWarmup(new AiDotNet.NER.Options.TransformerNEROptions { VocabularySize = 64, HiddenDimension = 32, " +
                     "NumAttentionHeads = 4, NumTransformerLayers = 2, IntermediateDimension = 64, " +
                     "NumLabels = 9, MaxSequenceLength = 16, DropoutRate = 0.0, LearningRate = 5e-5 }))";
             }
@@ -18387,21 +18387,13 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
         }
         else if (family == TestFamily.TransformerNER || family == TestFamily.SpanBasedNER)
         {
-            // TransformerNERBase and SpanBasedNERBase both default to
-            // HiddenDimension=768 (BERT-base). Inputs are validated as
-            // [seqLen, 768], so the base-class default [1, 4] causes a
-            // hard "embedding dim mismatch" failure inside MultiHeadAttention
-            // before any downstream logic runs. Use a short sequence to
-            // keep the test fast while matching the model's expected
-            // embedding size. Models with non-default hidden dimensions
-            // (TinyBERT=312, etc.) need a manual test override.
-            // Fixtures given a CI-smoke constructor above build a 32-wide encoder, so their input must
-            // be [seq, 32]; feeding the paper-width [8, 768] into a 32-wide model throws
-            // "embedding dimension (768) does not match weight dimension (32)" inside MultiHeadAttention.
-            // Keep this list in sync with the HiddenDimension = 32 constructorExpr branches.
-            sb.AppendLine(model.ClassName is "DistilBERTNER" or "BLINKNER" or "ClinicalBERTNER" or "InstructionNER" or "ONNXNER" or "PubMedBERTNER" or "PromptNER" or "PURENER" or "PyramidNER" or "FinBERTNER" or "LegalBERTNER" or "DeBERTaNER" or "ELECTRANER" or "BioBERTNER" or "SECBertNER" or "SpanBERTNER" or "RELNER" or "RoBERTaNER" or "SciBERTNER" or "BiaffineNER" or "TriaffineNER" or "TemplateNER" or "XLMRoBERTaNER"
-                ? "    protected override int[] InputShape => new[] { 8, 32 };"
-                : "    protected override int[] InputShape => new[] { 8, 768 };");
+            // The BERT-like taggers read token ids, one per token. The span models still read [seq, hidden] vectors of
+            // their own width: 32 for a fixture bounded above (keep this list in sync with those), 768 otherwise.
+            sb.AppendLine(family == TestFamily.TransformerNER
+                ? "    protected override int[] InputShape => new[] { 8 };"
+                : model.ClassName is "PURENER" or "PyramidNER" or "BiaffineNER" or "TriaffineNER"
+                    ? "    protected override int[] InputShape => new[] { 8, 32 };"
+                    : "    protected override int[] InputShape => new[] { 8, 768 };");
 
             // Preserve XLM-R's existing five-update fixture budget (15 for loss reduction).
             // Its old paper-scale fixture needed this cap; bounding the constructor above does

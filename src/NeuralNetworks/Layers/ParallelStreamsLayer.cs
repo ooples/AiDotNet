@@ -203,10 +203,13 @@ public partial class ParallelStreamsLayer<T> : LayerBase<T>, IShapeContract
     /// <summary>Construction state: kept so the generated clone factory can rebuild this layer.</summary>
     private readonly int _streamBOutputSize;
 
-    /// <summary>Construction state: kept so the generated clone factory can rebuild this layer.</summary>
+    /// <summary>
+    /// Construction state for the generated clone factory. This is <see cref="_streamA"/> itself, not the caller's sequence:
+    /// running a lazy sequence again would create new layers with other weights.
+    /// </summary>
     private readonly IEnumerable<ILayer<T>> _streamALayers;
 
-    /// <summary>Construction state: kept so the generated clone factory can rebuild this layer.</summary>
+    /// <summary>Construction state for the generated clone factory: <see cref="_streamB"/> itself.</summary>
     private readonly IEnumerable<ILayer<T>> _streamBLayers;
 
     public ParallelStreamsLayer(
@@ -217,8 +220,6 @@ public partial class ParallelStreamsLayer<T> : LayerBase<T>, IShapeContract
         IEnumerable<ILayer<T>> streamBLayers)
         : base([inputSize], [streamAOutputSize + streamBOutputSize])
     {
-        _streamBLayers = streamBLayers;
-        _streamALayers = streamALayers;
         _streamBOutputSize = streamBOutputSize;
         _streamAOutputSize = streamAOutputSize;
         // Fail fast at the boundary on bad inputs so misuse surfaces here, not deep in
@@ -239,6 +240,8 @@ public partial class ParallelStreamsLayer<T> : LayerBase<T>, IShapeContract
         _splitSize = inputSize / 2;
         _streamA = new List<ILayer<T>>(streamALayers);
         _streamB = new List<ILayer<T>>(streamBLayers);
+        _streamALayers = _streamA;
+        _streamBLayers = _streamB;
 
         if (_streamA.Any(l => l is null) || _streamB.Any(l => l is null))
             throw new ArgumentException("Stream layer collections must not contain null entries.");

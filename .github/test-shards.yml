@@ -1511,6 +1511,7 @@ shard:
     filter: >-
       Category!=GPU&Category!=Stress&Category!=Sweep&(
       FullyQualifiedName~AiDotNet.Tests.ModelLoading.MoELoadStagingTests.|
+      FullyQualifiedName~AiDotNet.Tests.UnitTests.NER.BertFamilyNERReferenceTests.|
       FullyQualifiedName~AiDotNet.Tests.ModelLoading.SafetensorsFloatDecodeTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.Layers.MoEPackedExpertsTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.HybridSequenceModelCorrectnessIssue3003Tests.|

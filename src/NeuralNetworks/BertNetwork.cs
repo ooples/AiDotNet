@@ -24,6 +24,37 @@ internal sealed record BertConfiguration
 
     /// <summary>Hidden-layer dropout (0.1 in BERT); applied only in training mode.</summary>
     public double Dropout { get; init; } = 0.1;
+
+    /// <summary>Dropout on the attention probabilities; null uses <see cref="Dropout"/>.</summary>
+    public double? AttentionDropout { get; init; }
+
+    /// <summary>Width of the embeddings when a projection maps them to <see cref="Hidden"/> (ELECTRA-small: 128);
+    /// null when they already have that width.</summary>
+    public int? EmbeddingSize { get; init; }
+
+    /// <summary>The padding id whose embedding starts at zero, as <c>nn.Embedding(padding_idx)</c> does; null draws every
+    /// row.</summary>
+    public int? PaddingId { get; init; }
+
+    /// <summary>Whether default positions are counted over the tokens that are not padding and start at
+    /// <see cref="PaddingId"/> + 1 (RoBERTa and XLM-R).</summary>
+    public bool PositionsFollowPadding { get; init; }
+
+    /// <summary>Whether a learned absolute position is added to each word embedding (DeBERTa has none).</summary>
+    public bool AbsolutePositions { get; init; } = true;
+
+    /// <summary>Whether attention also scores relative positions in both directions (DeBERTa, He et al. 2021, eq. 4).</summary>
+    public bool DisentangledAttention { get; init; }
+}
+
+/// <summary>Tensor naming of a BERT-like checkpoint.</summary>
+internal enum BertCheckpointNames
+{
+    /// <summary><c>encoder.layer.{i}.attention.self.query</c>: BERT, RoBERTa, XLM-R, ELECTRA and DeBERTa.</summary>
+    Bert,
+
+    /// <summary><c>transformer.layer.{i}.attention.q_lin</c>: DistilBERT.</summary>
+    DistilBert,
 }
 
 /// <summary>
@@ -34,6 +65,9 @@ internal sealed record BertConfiguration
 /// <remarks>
 /// <para>Grounding DINO's text backbone is this network. It passes its own position ids (restarting at each phrase) and
 /// a three-dimensional attention mask (each phrase attends only within itself), so both are inputs here.</para>
+/// <para><see cref="BertConfiguration"/> also describes the encoders that changed one part of BERT: RoBERTa and XLM-R
+/// (positions after the padding id), DistilBERT (no segments), ELECTRA (narrower embeddings) and DeBERTa (disentangled
+/// attention instead of absolute positions).</para>
 /// <para>Parameter names follow the Hugging Face checkpoints (<c>embeddings.*</c>, <c>encoder.layer.{i}.*</c>).</para>
 /// </remarks>
 internal sealed class BertNetwork<T>
@@ -45,9 +79,25 @@ internal sealed class BertNetwork<T>
 
     internal sealed record Layer(DenseLayer<T> Query, DenseLayer<T> Key, DenseLayer<T> Value, DenseLayer<T> AttentionOutput,
         LayerNormalizationLayer<T> AttentionNorm, DenseLayer<T> Intermediate, DenseLayer<T> Output, LayerNormalizationLayer<T> OutputNorm,
-        DropoutLayer<T>? AttentionDropout, DropoutLayer<T>? OutputDropout);
+        DropoutLayer<T>? AttentionDropout, DropoutLayer<T>? OutputDropout)
+    {
+        /// <summary>DeBERTa's <c>pos_proj</c>: relative positions as keys.</summary>
+        public BiasFreeLinearLayer<T>? PositionKey { get; init; }
 
-    public BertNetwork(IEngine engine, List<LayerBase<T>> layers, BertConfiguration configuration)
+        /// <summary>DeBERTa's <c>pos_q_proj</c>: relative positions as queries.</summary>
+        public DenseLayer<T>? PositionQuery { get; init; }
+
+        /// <summary>DeBERTa's dropout on the relative-position embeddings.</summary>
+        public DropoutLayer<T>? PositionDropout { get; init; }
+    }
+
+    /// <param name="engine">The engine every operation runs on.</param>
+    /// <param name="layers">Receives the layers that own the weights, in the order they are stored.</param>
+    /// <param name="configuration">The encoder's shape.</param>
+    /// <param name="initialization">How the projections start; their shapes are then known before the first forward and
+    /// their weights allocated at it. Null leaves both to the caller's loader.</param>
+    public BertNetwork(IEngine engine, List<LayerBase<T>> layers, BertConfiguration configuration,
+        IInitializationStrategy<T>? initialization = null)
     {
         _engine = engine;
         Configuration = configuration;
@@ -59,24 +109,41 @@ internal sealed class BertNetwork<T>
             _owned.Add(layer);
             return layer;
         }
-        DenseLayer<T> Linear(int outputs) => Add(new DenseLayer<T>(outputs, (IActivationFunction<T>)new IdentityActivation<T>()));
-        LayerNormalizationLayer<T> Norm() => Add(new LayerNormalizationLayer<T>(c.Hidden, c.LayerNormEpsilon));
-        DropoutLayer<T>? Dropout()
+        DenseLayer<T> Linear(int inputs, int outputs, BiasMode bias = BiasMode.Auto)
         {
-            if (c.Dropout <= 0) return null;
-            var dropout = Add(new DropoutLayer<T>(c.Dropout));
+            var layer = Add(new DenseLayer<T>(outputs, (IActivationFunction<T>)new IdentityActivation<T>(), initialization, bias));
+            if (initialization is not null) layer.ResolveShapesOnly(new[] { inputs });
+            return layer;
+        }
+        LayerNormalizationLayer<T> Norm() => Add(new LayerNormalizationLayer<T>(c.Hidden, c.LayerNormEpsilon));
+        DropoutLayer<T>? Dropout(double? rate = null)
+        {
+            if ((rate ?? c.Dropout) <= 0) return null;
+            var dropout = Add(new DropoutLayer<T>(rate ?? c.Dropout));
             _dropouts.Add(dropout);
             return dropout;
         }
 
-        WordEmbeddings = Add(new BiasFreeLinearLayer<T>(1, c.VocabSize * c.Hidden));
-        PositionEmbeddings = Add(new BiasFreeLinearLayer<T>(1, c.MaxPositions * c.Hidden));
-        TypeEmbeddings = Add(new BiasFreeLinearLayer<T>(1, c.TypeVocabSize * c.Hidden));
-        EmbeddingNorm = Norm();
+        if (c.PositionsFollowPadding && c.PaddingId is null)
+            throw new ArgumentException("Positions that follow the padding need its id.", nameof(configuration));
+        int width = EmbeddingWidth;
+        WordEmbeddings = Add(new BiasFreeLinearLayer<T>(1, c.VocabSize * width));
+        if (c.AbsolutePositions) PositionEmbeddings = Add(new BiasFreeLinearLayer<T>(1, c.MaxPositions * width));
+        if (c.TypeVocabSize > 0) TypeEmbeddings = Add(new BiasFreeLinearLayer<T>(1, c.TypeVocabSize * width));
+        EmbeddingNorm = Add(new LayerNormalizationLayer<T>(width, c.LayerNormEpsilon));
         EmbeddingDropout = Dropout();
+        if (width != c.Hidden) EmbeddingProjection = Linear(width, c.Hidden);
+        if (c.DisentangledAttention) RelativeEmbeddings = Add(new BiasFreeLinearLayer<T>(1, 2 * c.MaxPositions * c.Hidden));
         for (int i = 0; i < c.Layers; i++)
-            Layers.Add(new Layer(Linear(c.Hidden), Linear(c.Hidden), Linear(c.Hidden), Linear(c.Hidden), Norm(),
-                Linear(c.Intermediate), Linear(c.Hidden), Norm(), Dropout(), Dropout()));
+            // DeBERTa's keys have no bias.
+            Layers.Add(new Layer(Linear(c.Hidden, c.Hidden), Linear(c.Hidden, c.Hidden, c.DisentangledAttention ? BiasMode.Never : BiasMode.Auto),
+                Linear(c.Hidden, c.Hidden), Linear(c.Hidden, c.Hidden), Norm(),
+                Linear(c.Hidden, c.Intermediate), Linear(c.Intermediate, c.Hidden), Norm(), Dropout(c.AttentionDropout), Dropout())
+            {
+                PositionKey = c.DisentangledAttention ? Add(new BiasFreeLinearLayer<T>(c.Hidden, c.Hidden)) : null,
+                PositionQuery = c.DisentangledAttention ? Linear(c.Hidden, c.Hidden) : null,
+                PositionDropout = c.DisentangledAttention ? Dropout() : null,
+            });
         Training = false;
     }
 
@@ -97,9 +164,17 @@ internal sealed class BertNetwork<T>
 
     public BiasFreeLinearLayer<T> WordEmbeddings { get; }
 
-    public BiasFreeLinearLayer<T> PositionEmbeddings { get; }
+    /// <summary>Learned absolute positions, or null without them (DeBERTa).</summary>
+    public BiasFreeLinearLayer<T>? PositionEmbeddings { get; }
 
-    public BiasFreeLinearLayer<T> TypeEmbeddings { get; }
+    /// <summary>Segment embeddings, or null without segments (DistilBERT, DeBERTa).</summary>
+    public BiasFreeLinearLayer<T>? TypeEmbeddings { get; }
+
+    private DenseLayer<T>? EmbeddingProjection { get; }
+
+    private BiasFreeLinearLayer<T>? RelativeEmbeddings { get; }
+
+    private int EmbeddingWidth => Configuration.EmbeddingSize ?? Configuration.Hidden;
 
     public LayerNormalizationLayer<T> EmbeddingNorm { get; }
 
@@ -107,9 +182,36 @@ internal sealed class BertNetwork<T>
 
     public List<Layer> Layers { get; } = new();
 
-    private Tensor<T> Table(BiasFreeLinearLayer<T> holder, int rows)
+    /// <summary>The tables that are not projections, with the row that starts at zero (or null): what
+    /// <see cref="InitializeTables"/> draws.</summary>
+    private IEnumerable<(BiasFreeLinearLayer<T> Table, int? ZeroRow)> EmbeddingTables()
+    {
+        yield return (WordEmbeddings, Configuration.PaddingId);
+        if (PositionEmbeddings is not null) yield return (PositionEmbeddings, Configuration.PositionsFollowPadding ? Configuration.PaddingId : null);
+        if (TypeEmbeddings is not null) yield return (TypeEmbeddings, null);
+        if (RelativeEmbeddings is not null) yield return (RelativeEmbeddings, null);
+    }
+
+    /// <summary>The weights of the embedding tables, in stored order.</summary>
+    public Tensor<T>[] TableWeights() => EmbeddingTables().Select(t => t.Table.Weights).ToArray();
+
+    /// <summary>Draws every embedding table from N(0, 0.02²) and clears the padding rows.</summary>
+    public void InitializeTables(Random random)
+    {
+        foreach (var (table, zeroRow) in EmbeddingTables())
+        {
+            var span = table.Weights.AsWritableSpan();
+            SeededNoiseTensors.WriteStandardNormalPairs(span, random, 0.02);
+            int width = ReferenceEquals(table, RelativeEmbeddings) ? Configuration.Hidden : EmbeddingWidth;
+            if (zeroRow is int row) span.Slice(row * width, width).Clear();
+            table.Weights.IncrementVersion();
+            _engine.InvalidatePersistentTensor(table.Weights);
+        }
+    }
+
+    private Tensor<T> Table(BiasFreeLinearLayer<T> holder, int rows, int width)
         => _engine.Reshape(holder.Forward(new Tensor<T>(new[] { 1, 1 }, new Vector<T>(new[] { NumOps.One }))),
-            new[] { rows, Configuration.Hidden });
+            new[] { rows, width });
 
     private Tensor<T> Lookup(BiasFreeLinearLayer<T> holder, int rows, int[,] ids)
     {
@@ -122,7 +224,7 @@ internal sealed class BertNetwork<T>
                 if (id < 0 || id >= rows) throw new ArgumentOutOfRangeException(nameof(ids), $"Id {id} is outside [0, {rows}).");
                 index[i * l + j] = id;
             }
-        return _engine.Reshape(_engine.TensorIndexSelect(Table(holder, rows), index, 0), new[] { b, l, Configuration.Hidden });
+        return _engine.Reshape(_engine.TensorIndexSelect(Table(holder, rows, EmbeddingWidth), index, 0), new[] { b, l, EmbeddingWidth });
     }
 
     private Tensor<T> Rows(LayerBase<T> layer, Tensor<T> x)
@@ -157,16 +259,24 @@ internal sealed class BertNetwork<T>
         if (prefix is not null && prefix.Count != c.Layers)
             throw new ArgumentException($"Expected a key and value prefix for each of the {c.Layers} layers.", nameof(prefix));
         int prefixLength = prefix is null ? 0 : prefix[0].Key.Shape[0];
-        if (l + prefixLength > c.MaxPositions) throw new ArgumentException($"At most {c.MaxPositions} positions.", nameof(inputIds));
-        tokenTypeIds ??= new int[b, l];
-        if (positionIds is null)
-        {
-            positionIds = new int[b, l];
-            for (int i = 0; i < b; i++) for (int j = 0; j < l; j++) positionIds[i, j] = prefixLength + j;
-        }
-        var x = _engine.TensorAdd(_engine.TensorAdd(Lookup(WordEmbeddings, c.VocabSize, inputIds),
-            Lookup(TypeEmbeddings, c.TypeVocabSize, tokenTypeIds)), Lookup(PositionEmbeddings, c.MaxPositions, positionIds));
-        x = Drop(EmbeddingDropout, Rows(EmbeddingNorm, x));
+        if (prefix is not null && c.DisentangledAttention)
+            throw new NotSupportedException("DeBERTa has no published form of key and value prefixes.");
+        // RoBERTa's 514 rows hold 512 positions: the padding id and the ids below it are not used.
+        int positions = c.PositionsFollowPadding && c.PaddingId is int skipped ? c.MaxPositions - skipped - 1 : c.MaxPositions;
+        if (l + prefixLength > positions) throw new ArgumentException($"At most {positions} positions.", nameof(inputIds));
+        var x = Lookup(WordEmbeddings, c.VocabSize, inputIds);
+        if (TypeEmbeddings is not null)
+            x = _engine.TensorAdd(x, Lookup(TypeEmbeddings, c.TypeVocabSize, tokenTypeIds ?? new int[b, l]));
+        else if (tokenTypeIds is not null)
+            throw new ArgumentException("This encoder has no segment embeddings.", nameof(tokenTypeIds));
+        if (PositionEmbeddings is not null)
+            x = _engine.TensorAdd(x, Lookup(PositionEmbeddings, c.MaxPositions, positionIds ?? DefaultPositions(inputIds, prefixLength)));
+        else if (positionIds is not null)
+            throw new ArgumentException("This encoder has no absolute positions.", nameof(positionIds));
+        x = Rows(EmbeddingNorm, x);
+        if (c.DisentangledAttention && attentionMask is not null) x = _engine.TensorMultiply(x, Visible(attentionMask, c.Hidden));
+        x = Drop(EmbeddingDropout, x);
+        if (EmbeddingProjection is not null) x = Rows(EmbeddingProjection, x);
 
         // HF's extended mask: (1 - m) * finfo.min added to the scores.
         // The prefix positions are always attended to.
@@ -181,10 +291,159 @@ internal sealed class BertNetwork<T>
                         for (int k = 0; k < l; k++)
                             if (!attentionMask[i, q, k]) bias[(i * c.Heads) + h, q, prefixLength + k] = blocked;
         }
+        return RunLayers(x, bias, prefix, layerCount);
+    }
+
+    /// <summary>The last hidden states <c>[B, L, Hidden]</c> of token ids <c>[B, L]</c> held in a tensor of
+    /// <typeparamref name="T"/>; tokens with <see cref="BertConfiguration.PaddingId"/> are hidden. Positions and masks
+    /// are computed from the ids as recorded operations, so a compiled training step follows each batch's padding.</summary>
+    public Tensor<T> Encode(Tensor<T> ids)
+    {
+        var (x, hidden) = Embed(ids);
+        return RunLayers(x, hidden is null ? null : PaddingBias(hidden, x.Shape[1]), null, null);
+    }
+
+    /// <summary>The Transformer layers alone, for a caller that builds the sequence and the attention bias
+    /// <c>[B * Heads, S, S]</c> itself (LayoutLMv3 joins text and image patches).</summary>
+    internal Tensor<T> Attend(Tensor<T> x, Tensor<T>? bias) => RunLayers(x, bias, null, null);
+
+    /// <summary>The lowest score of <typeparamref name="T"/> where <paramref name="hidden"/> <c>[B, K]</c> is 1, for every
+    /// head and each of <paramref name="queries"/> queries: <c>[B * Heads, queries, K]</c>.</summary>
+    internal Tensor<T> PaddingBias(Tensor<T> hidden, int queries)
+    {
+        int b = hidden.Shape[0], keys = hidden.Shape[1], heads = Configuration.Heads;
+        using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
+        {
+            var blocked = NumOps.FromDouble(typeof(T) == typeof(float) ? float.MinValue : double.MinValue);
+            return _engine.Reshape(_engine.TensorTile(_engine.TensorMultiplyScalar(_engine.Reshape(hidden, new[] { b, 1, 1, keys }), blocked),
+                new[] { 1, heads, queries, 1 }), new[] { b * heads, queries, keys });
+        }
+    }
+
+    /// <summary>The embeddings <c>[B, L, Hidden]</c> of token ids <c>[B, L]</c>, and 1 where a token is padding
+    /// (null without a padding id).</summary>
+    /// <param name="ids">Token ids.</param>
+    /// <param name="layout">Embeddings <c>[B * L, width]</c> added to the others before the normalization, such as those of
+    /// each token's box; null adds none.</param>
+    internal (Tensor<T> Embeddings, Tensor<T>? Hidden) Embed(Tensor<T> ids, Tensor<T>? layout = null)
+    {
+        var c = Configuration;
+        if (ids.Rank != 2) throw new ArgumentException($"Expected token ids [B, L]; got rank {ids.Rank}.", nameof(ids));
+        int b = ids.Shape[0], l = ids.Shape[1], w = EmbeddingWidth;
+        int positions = c.PositionsFollowPadding && c.PaddingId is int skipped ? c.MaxPositions - skipped - 1 : c.MaxPositions;
+        if (!c.DisentangledAttention && l > positions)
+            throw new ArgumentException($"The sequence has {l} tokens; this encoder has {positions} positions.", nameof(ids));
+        Tensor<T> flat = _engine.Reshape(ids, new[] { b * l });
+        Tensor<T>? hidden = null, positionIds = null, visible = null;
+        using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
+        {
+            if (c.PaddingId is int pad)
+                hidden = _engine.TensorEquals(_engine.TensorRound(_engine.Reshape(ids, new[] { b, l })), NumOps.FromDouble(pad));
+            if (PositionEmbeddings is not null)
+            {
+                Tensor<T> each;
+                if (c.PositionsFollowPadding && hidden is not null && c.PaddingId is int padding)
+                {
+                    var ones = Tensor<T>.CreateDefault(new[] { b, l }, NumOps.One);
+                    var counted = _engine.TensorCumSum(_engine.TensorSubtract(ones, hidden), 1);
+                    each = _engine.TensorAddScalar(_engine.TensorMultiply(counted, _engine.TensorSubtract(ones, hidden)), NumOps.FromDouble(padding));
+                }
+                else each = _engine.TensorTile(_engine.Reshape(_engine.TensorArange<T>(0, l), new[] { 1, l }), new[] { b, 1 });
+                positionIds = _engine.Reshape(each, new[] { b * l });
+            }
+            if (hidden is not null && c.DisentangledAttention)
+                visible = _engine.TensorTile(_engine.Reshape(_engine.TensorSubtract(Tensor<T>.CreateDefault(new[] { b, l }, NumOps.One), hidden),
+                    new[] { b, l, 1 }), new[] { 1, 1, w });
+        }
+        var x = _engine.TensorEmbeddingLookupFromFloatIndices(Table(WordEmbeddings, c.VocabSize, w), flat);
+        if (TypeEmbeddings is not null)
+            x = _engine.TensorAdd(x, _engine.TensorIndexSelect(Table(TypeEmbeddings, c.TypeVocabSize, w), new Tensor<int>(new[] { b * l }), 0));
+        if (PositionEmbeddings is not null && positionIds is not null)
+            x = _engine.TensorAdd(x, _engine.TensorEmbeddingLookupFromFloatIndices(Table(PositionEmbeddings, c.MaxPositions, w), positionIds));
+        if (layout is not null) x = _engine.TensorAdd(x, layout);
+        x = _engine.Reshape(EmbeddingNorm.Forward(x), new[] { b, l, w });
+        if (visible is not null) x = _engine.TensorMultiply(x, visible);
+        x = Drop(EmbeddingDropout, x);
+        if (EmbeddingProjection is not null) x = Rows(EmbeddingProjection, x);
+        return (x, hidden);
+    }
+
+    private Tensor<T> RunLayers(Tensor<T> x, Tensor<T>? bias, IReadOnlyList<(Tensor<T> Key, Tensor<T> Value)>? prefix, int? layerCount)
+    {
+        int l = x.Shape[1];
         int run = layerCount ?? Layers.Count;
         if (run < 0 || run > Layers.Count) throw new ArgumentOutOfRangeException(nameof(layerCount));
-        for (int i = 0; i < run; i++) x = Run(Layers[i], x, bias, prefix?[i]);
+        var relative = RelativeEmbeddings is null || run == 0 ? null : RelativePositions(RelativeEmbeddings, l);
+        for (int i = 0; i < run; i++) x = Run(Layers[i], x, bias, prefix?[i], relative);
         return x;
+    }
+
+    // 0, 1, 2, ... after the prefix; RoBERTa counts only real tokens, from the padding id + 1, and gives padding its own id.
+    private int[,] DefaultPositions(int[,] ids, int first)
+    {
+        int b = ids.GetLength(0), l = ids.GetLength(1);
+        var positions = new int[b, l];
+        int? padding = Configuration.PositionsFollowPadding ? Configuration.PaddingId : null;
+        for (int i = 0; i < b; i++)
+        {
+            int next = first + (padding + 1 ?? 0);
+            for (int j = 0; j < l; j++) positions[i, j] = padding is int pad && ids[i, j] == pad ? pad : next++;
+        }
+        return positions;
+    }
+
+    // DeBERTa clears the embeddings of hidden tokens: 1 where a token may be attended to, [B, L, width].
+    private Tensor<T> Visible(bool[,,] mask, int width)
+    {
+        int b = mask.GetLength(0), l = mask.GetLength(2);
+        var visible = new double[b * l * width];
+        for (int i = 0; i < b; i++)
+            for (int k = 0; k < l; k++)
+                if (mask[i, k, k]) visible.AsSpan(((i * l) + k) * width, width).Fill(1.0);
+        return new Tensor<double>(new[] { b, l, width }, new Vector<double>(visible)).Cast<T>();
+    }
+
+    /// <summary>The relative-position embeddings a sentence of a given length reaches, and where each query-key pair
+    /// reads its score: <c>FromQuery</c> in a <c>[L, 2·span]</c> table of queries, <c>FromKey</c> in one of keys.</summary>
+    private sealed record Relative(Tensor<T> Embeddings, Tensor<int> FromQuery, Tensor<int> FromKey);
+
+    private Relative RelativePositions(BiasFreeLinearLayer<T> holder, int length)
+    {
+        int max = Configuration.MaxPositions, span = Math.Min(length, max);
+        var rows = new int[2 * span];
+        for (int i = 0; i < rows.Length; i++) rows[i] = max - span + i;
+        int[] fromQuery = new int[length * length], fromKey = new int[length * length];
+        for (int q = 0; q < length; q++)
+            for (int k = 0; k < length; k++)
+            {
+                int distance = Math.Max(0, Math.Min((2 * span) - 1, q - k + span));
+                fromQuery[(q * length) + k] = (q * 2 * span) + distance;
+                fromKey[(q * length) + k] = (k * 2 * span) + distance;
+            }
+        Tensor<int> Index(int[] values) => new(new[] { values.Length }, new Vector<int>(values));
+        return new Relative(_engine.TensorIndexSelect(Table(holder, 2 * max, Configuration.Hidden), Index(rows), 0), Index(fromQuery), Index(fromKey));
+    }
+
+    // Content-to-position plus position-to-content scores [B·H, L, L] (He et al. 2021, eq. 4): both share the content
+    // score's scale, which the caller applies to the sum.
+    private Tensor<T> PositionScores(Layer layer, Relative relative, Tensor<T> query, Tensor<T> key)
+    {
+        var c = Configuration;
+        if (layer.PositionKey is null || layer.PositionQuery is null)
+            throw new InvalidOperationException("This layer has no relative-position projections.");
+        int blocks = query.Shape[0], l = query.Shape[1], hd = query.Shape[2], distances = relative.Embeddings.Shape[0];
+        var embeddings = Drop(layer.PositionDropout, relative.Embeddings);
+        Tensor<T> Heads(LayerBase<T> projection)
+        {
+            // [H, hd, 2·span], repeated for every sentence of the batch.
+            var heads = _engine.TensorPermute(_engine.Reshape(Rows(projection, embeddings), new[] { distances, c.Heads, hd }), new[] { 1, 2, 0 });
+            return blocks == c.Heads ? heads : _engine.TensorTile(heads, new[] { blocks / c.Heads, 1, 1 });
+        }
+        Tensor<T> Pick(Tensor<T> scores, Tensor<int> index) => _engine.Reshape(
+            _engine.TensorIndexSelect(_engine.Reshape(scores, new[] { blocks, l * distances }), index, 1), new[] { blocks, l, l });
+        return _engine.TensorAdd(
+            Pick(_engine.BatchMatMul(query, Heads(layer.PositionKey)), relative.FromQuery),
+            Pick(_engine.BatchMatMul(key, Heads(layer.PositionQuery)), relative.FromKey));
     }
 
     /// <summary>A key-padding mask <c>[B, L]</c> expanded to the per-query form <see cref="Encode"/> takes.</summary>
@@ -198,7 +457,7 @@ internal sealed class BertNetwork<T>
         return mask;
     }
 
-    private Tensor<T> Run(Layer layer, Tensor<T> x, Tensor<T>? bias, (Tensor<T> Key, Tensor<T> Value)? prefix)
+    private Tensor<T> Run(Layer layer, Tensor<T> x, Tensor<T>? bias, (Tensor<T> Key, Tensor<T> Value)? prefix, Relative? relative)
     {
         var c = Configuration;
         int b = x.Shape[0], l = x.Shape[1], hd = c.Hidden / c.Heads;
@@ -221,7 +480,10 @@ internal sealed class BertNetwork<T>
             k = Prefixed(k, kv.Key);
             v = Prefixed(v, kv.Value);
         }
-        var scores = _engine.TensorMultiplyScalar(_engine.BatchMatMul(q, _engine.TensorPermute(k, new[] { 0, 2, 1 })), NumOps.FromDouble(1.0 / Math.Sqrt(hd)));
+        var scores = _engine.BatchMatMul(q, _engine.TensorPermute(k, new[] { 0, 2, 1 }));
+        if (relative is not null) scores = _engine.TensorAdd(scores, PositionScores(layer, relative, q, k));
+        // DeBERTa adds three scores and scales by sqrt(3d) instead of sqrt(d).
+        scores = _engine.TensorMultiplyScalar(scores, NumOps.FromDouble(1.0 / Math.Sqrt(relative is null ? hd : 3 * hd)));
         if (bias is not null) scores = _engine.TensorAdd(scores, bias);
         var probabilities = Drop(layer.AttentionDropout, _engine.Softmax(scores, axis: 2));
         var context = _engine.Reshape(_engine.TensorPermute(_engine.Reshape(_engine.BatchMatMul(probabilities, v), new[] { b, c.Heads, l, hd }),
@@ -232,35 +494,68 @@ internal sealed class BertNetwork<T>
     }
 
     /// <summary>Loads a Hugging Face <c>BertModel</c> state dict (names after an optional <paramref name="prefix"/>).</summary>
-    public void LoadTorchWeights(Func<string, int[], double[]> read, string prefix = "") =>
-        LoadTorchWeights(AiDotNet.ModelLoading.TorchTensorSource.From(read), prefix);
+    public void LoadTorchWeights(Func<string, int[], double[]> read, string prefix = "", BertCheckpointNames names = BertCheckpointNames.Bert) =>
+        LoadTorchWeights(AiDotNet.ModelLoading.TorchTensorSource.From(read), prefix, names);
 
     /// <summary>Loads a Hugging Face <c>BertModel</c> state dict straight from <paramref name="source"/>.</summary>
-    internal void LoadTorchWeights(AiDotNet.ModelLoading.TorchTensorSource source, string prefix = "")
+    internal void LoadTorchWeights(AiDotNet.ModelLoading.TorchTensorSource source, string prefix = "",
+        BertCheckpointNames names = BertCheckpointNames.Bert)
     {
         var c = Configuration;
-        int h = c.Hidden;
+        int h = c.Hidden, w = EmbeddingWidth;
+        bool distil = names == BertCheckpointNames.DistilBert;
         void Linear(DenseLayer<T> layer, string name, int inputs, int outputs)
             => TorchParameters.Linear(_engine, layer, inputs, outputs, source, $"{prefix}{name}.weight", $"{prefix}{name}.bias");
         void Norm(LayerNormalizationLayer<T> norm, string name)
             => TorchParameters.LayerNorm(_engine, norm, source, $"{prefix}{name}.weight", $"{prefix}{name}.bias");
-        TorchParameters.Linear(WordEmbeddings, 1, c.VocabSize * h, source, $"{prefix}embeddings.word_embeddings.weight", new[] { c.VocabSize, h });
-        TorchParameters.Linear(PositionEmbeddings, 1, c.MaxPositions * h, source, $"{prefix}embeddings.position_embeddings.weight", new[] { c.MaxPositions, h });
-        TorchParameters.Linear(TypeEmbeddings, 1, c.TypeVocabSize * h, source, $"{prefix}embeddings.token_type_embeddings.weight", new[] { c.TypeVocabSize, h });
+        void Rows(BiasFreeLinearLayer<T>? holder, string name, int rows, int width)
+        {
+            if (holder is not null) TorchParameters.Linear(holder, 1, rows * width, source, $"{prefix}{name}.weight", new[] { rows, width });
+        }
+        Rows(WordEmbeddings, "embeddings.word_embeddings", c.VocabSize, w);
+        Rows(PositionEmbeddings, "embeddings.position_embeddings", c.MaxPositions, w);
+        Rows(TypeEmbeddings, "embeddings.token_type_embeddings", c.TypeVocabSize, w);
         Norm(EmbeddingNorm, "embeddings.LayerNorm");
+        if (EmbeddingProjection is not null) Linear(EmbeddingProjection, "embeddings_project", w, h);
+        Rows(RelativeEmbeddings, "encoder.rel_embeddings", 2 * c.MaxPositions, h);
         for (int i = 0; i < Layers.Count; i++)
         {
             var layer = Layers[i];
-            string n = $"encoder.layer.{i}";
-            Linear(layer.Query, $"{n}.attention.self.query", h, h);
-            Linear(layer.Key, $"{n}.attention.self.key", h, h);
-            Linear(layer.Value, $"{n}.attention.self.value", h, h);
-            Linear(layer.AttentionOutput, $"{n}.attention.output.dense", h, h);
-            Norm(layer.AttentionNorm, $"{n}.attention.output.LayerNorm");
-            Linear(layer.Intermediate, $"{n}.intermediate.dense", h, c.Intermediate);
-            Linear(layer.Output, $"{n}.output.dense", c.Intermediate, h);
-            Norm(layer.OutputNorm, $"{n}.output.LayerNorm");
+            string n = distil ? $"transformer.layer.{i}" : $"encoder.layer.{i}";
+            string self = distil ? $"{n}.attention" : $"{n}.attention.self";
+            if (c.DisentangledAttention) LoadJointProjection(layer, source, $"{prefix}{self}");
+            else
+            {
+                Linear(layer.Query, distil ? $"{self}.q_lin" : $"{self}.query", h, h);
+                Linear(layer.Key, distil ? $"{self}.k_lin" : $"{self}.key", h, h);
+                Linear(layer.Value, distil ? $"{self}.v_lin" : $"{self}.value", h, h);
+            }
+            if (layer.PositionKey is not null) TorchParameters.Linear(layer.PositionKey, h, h, source, $"{prefix}{self}.pos_proj.weight");
+            if (layer.PositionQuery is not null) Linear(layer.PositionQuery, $"{self}.pos_q_proj", h, h);
+            Linear(layer.AttentionOutput, distil ? $"{self}.out_lin" : $"{n}.attention.output.dense", h, h);
+            Norm(layer.AttentionNorm, distil ? $"{n}.sa_layer_norm" : $"{n}.attention.output.LayerNorm");
+            Linear(layer.Intermediate, distil ? $"{n}.ffn.lin1" : $"{n}.intermediate.dense", h, c.Intermediate);
+            Linear(layer.Output, distil ? $"{n}.ffn.lin2" : $"{n}.output.dense", c.Intermediate, h);
+            Norm(layer.OutputNorm, distil ? $"{n}.output_layer_norm" : $"{n}.output.LayerNorm");
         }
+    }
+
+    // DeBERTa stores one matrix [3h, h] whose rows run head by head, each head's query, key and value in turn; only the
+    // query and the value have a bias.
+    private void LoadJointProjection(Layer layer, AiDotNet.ModelLoading.TorchTensorSource source, string name)
+    {
+        int h = Configuration.Hidden, hd = h / Configuration.Heads;
+        var joint = source.Read($"{name}.in_proj.weight", new[] { 3 * h, h });
+        double[] Part(int part)
+        {
+            var weight = new double[h * h];
+            for (int head = 0; head < Configuration.Heads; head++)
+                Array.Copy(joint, ((head * 3) + part) * hd * h, weight, head * hd * h, hd * h);
+            return weight;
+        }
+        TorchParameters.Linear(_engine, layer.Query, h, h, Part(0), source.Read($"{name}.q_bias", new[] { h }));
+        TorchParameters.Linear(_engine, layer.Key, h, h, Part(1), null);
+        TorchParameters.Linear(_engine, layer.Value, h, h, Part(2), source.Read($"{name}.v_bias", new[] { h }));
     }
 
     /// <summary>BERT's initialization (Hugging Face <c>_init_weights</c>): N(0, 0.02²) weights and embeddings, zero biases,
@@ -272,13 +567,17 @@ internal sealed class BertNetwork<T>
         {
             int count = shape.Aggregate(1, (a, s) => a * s);
             var values = new double[count];
-            if (name.Contains("LayerNorm"))
+            if (name.Contains("LayerNorm") || name.Contains("layer_norm"))
             {
                 if (name.EndsWith(".weight", StringComparison.Ordinal)) for (int i = 0; i < count; i++) values[i] = 1.0;
                 return values;
             }
             if (name.EndsWith(".weight", StringComparison.Ordinal))
                 for (int i = 0; i < count; i++) values[i] = 0.02 * Normal();
+            // nn.Embedding(padding_idx) starts that row at zero; RoBERTa's position table has one too.
+            if (Configuration.PaddingId is int pad && (name.Contains("word_embeddings")
+                || (Configuration.PositionsFollowPadding && name.Contains("position_embeddings"))))
+                Array.Clear(values, pad * shape[1], shape[1]);
             return values;
         });
     }

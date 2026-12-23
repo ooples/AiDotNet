@@ -69,7 +69,7 @@ public class SpanBERTNER<T> : TransformerNERBase<T>
         string modelPath,
         TransformerNEROptions? options = null)
         : base(architecture, modelPath, options ?? new TransformerNEROptions(),
-            "SpanBERT-NER", "Joshi et al., TACL 2020")
+            "SpanBERT-NER", "Joshi et al., TACL 2020", PublishedEncoder.SpanBert)
     {
     }
 
@@ -81,7 +81,7 @@ public class SpanBERTNER<T> : TransformerNERBase<T>
         TransformerNEROptions? options = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null)
         : base(architecture, options ?? new TransformerNEROptions(),
-            "SpanBERT-NER", "Joshi et al., TACL 2020", optimizer)
+            "SpanBERT-NER", "Joshi et al., TACL 2020", PublishedEncoder.SpanBert, optimizer)
     {
     }
 }

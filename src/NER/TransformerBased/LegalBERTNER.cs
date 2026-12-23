@@ -75,7 +75,7 @@ public class LegalBERTNER<T> : TransformerNERBase<T>
         string modelPath,
         TransformerNEROptions? options = null)
         : base(architecture, modelPath, options ?? new TransformerNEROptions(),
-            "Legal-BERT-NER", "Chalkidis et al., EMNLP 2020 Findings")
+            "Legal-BERT-NER", "Chalkidis et al., EMNLP 2020 Findings", PublishedEncoder.LegalBert)
     {
     }
 
@@ -87,7 +87,7 @@ public class LegalBERTNER<T> : TransformerNERBase<T>
         TransformerNEROptions? options = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null)
         : base(architecture, options ?? new TransformerNEROptions(),
-            "Legal-BERT-NER", "Chalkidis et al., EMNLP 2020 Findings", optimizer)
+            "Legal-BERT-NER", "Chalkidis et al., EMNLP 2020 Findings", PublishedEncoder.LegalBert, optimizer)
     {
     }
 }

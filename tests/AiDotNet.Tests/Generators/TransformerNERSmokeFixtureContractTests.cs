@@ -246,7 +246,7 @@ public sealed class TransformerNERSmokeFixtureContractTests
 
     private static TransformerNEROptions CreateOptions() => new()
     {
-        HiddenDimension = 8, NumAttentionHeads = 2, NumTransformerLayers = 1,
+        VocabularySize = 16, HiddenDimension = 8, NumAttentionHeads = 2, NumTransformerLayers = 1,
         IntermediateDimension = 16, NumLabels = 9, MaxSequenceLength = 4,
         DropoutRate = 0, LearningRate = 0.01, WarmupSteps = 4, WarmupInitialLearningRate = 0.0
     };
@@ -257,8 +257,8 @@ public sealed class TransformerNERSmokeFixtureContractTests
 
     private static (Tensor<float> Input, Tensor<float> Target) CreateInputAndTarget()
     {
-        var input = new Tensor<float>(new[] { 4, 8 });
-        for (int i = 0; i < input.Length; i++) input[i] = (i % 7 - 3) * 0.1f;
+        var input = new Tensor<float>(new[] { 4 });
+        for (int i = 0; i < input.Length; i++) input[i] = 3 + (2 * i);
         var target = new Tensor<float>(new[] { 4 });
         for (int i = 0; i < target.Length; i++) target[i] = i;
         return (input, target);

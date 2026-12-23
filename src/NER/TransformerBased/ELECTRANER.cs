@@ -71,7 +71,7 @@ public class ELECTRANER<T> : TransformerNERBase<T>
         string modelPath,
         TransformerNEROptions? options = null)
         : base(architecture, modelPath, options ?? new TransformerNEROptions(),
-            "ELECTRA-NER", "Clark et al., ICLR 2020")
+            "ELECTRA-NER", "Clark et al., ICLR 2020", PublishedEncoder.Electra)
     {
     }
 
@@ -83,7 +83,7 @@ public class ELECTRANER<T> : TransformerNERBase<T>
         TransformerNEROptions? options = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null)
         : base(architecture, options ?? new TransformerNEROptions(),
-            "ELECTRA-NER", "Clark et al., ICLR 2020", optimizer)
+            "ELECTRA-NER", "Clark et al., ICLR 2020", PublishedEncoder.Electra, optimizer)
     {
     }
 }

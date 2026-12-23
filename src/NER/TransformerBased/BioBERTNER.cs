@@ -67,7 +67,7 @@ public class BioBERTNER<T> : TransformerNERBase<T>
         string modelPath,
         TransformerNEROptions? options = null)
         : base(architecture, modelPath, options ?? new TransformerNEROptions(),
-            "BioBERT-NER", "Lee et al., Bioinformatics 2020")
+            "BioBERT-NER", "Lee et al., Bioinformatics 2020", PublishedEncoder.BioBert)
     {
     }
 
@@ -79,7 +79,7 @@ public class BioBERTNER<T> : TransformerNERBase<T>
         TransformerNEROptions? options = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null)
         : base(architecture, options ?? new TransformerNEROptions(),
-            "BioBERT-NER", "Lee et al., Bioinformatics 2020", optimizer)
+            "BioBERT-NER", "Lee et al., Bioinformatics 2020", PublishedEncoder.BioBert, optimizer)
     {
     }
 }

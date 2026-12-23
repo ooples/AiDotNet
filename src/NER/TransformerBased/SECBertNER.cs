@@ -73,7 +73,7 @@ public class SECBertNER<T> : TransformerNERBase<T>
         string modelPath,
         TransformerNEROptions? options = null)
         : base(architecture, modelPath, options ?? new TransformerNEROptions(),
-            "SEC-BERT-NER", "Loukas et al., EMNLP 2022")
+            "SEC-BERT-NER", "Loukas et al., EMNLP 2022", PublishedEncoder.SecBert)
     {
     }
 
@@ -85,7 +85,7 @@ public class SECBertNER<T> : TransformerNERBase<T>
         TransformerNEROptions? options = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null)
         : base(architecture, options ?? new TransformerNEROptions(),
-            "SEC-BERT-NER", "Loukas et al., EMNLP 2022", optimizer)
+            "SEC-BERT-NER", "Loukas et al., EMNLP 2022", PublishedEncoder.SecBert, optimizer)
     {
     }
 }

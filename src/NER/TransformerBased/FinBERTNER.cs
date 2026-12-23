@@ -77,7 +77,7 @@ public class FinBERTNER<T> : TransformerNERBase<T>
         string modelPath,
         TransformerNEROptions? options = null)
         : base(architecture, modelPath, options ?? new TransformerNEROptions(),
-            "FinBERT-NER", "Yang et al., IJCAI 2020")
+            "FinBERT-NER", "Yang et al., IJCAI 2020", PublishedEncoder.FinBert)
     {
     }
 
@@ -89,7 +89,7 @@ public class FinBERTNER<T> : TransformerNERBase<T>
         TransformerNEROptions? options = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null)
         : base(architecture, options ?? new TransformerNEROptions(),
-            "FinBERT-NER", "Yang et al., IJCAI 2020", optimizer)
+            "FinBERT-NER", "Yang et al., IJCAI 2020", PublishedEncoder.FinBert, optimizer)
     {
     }
 }

@@ -83,39 +83,23 @@ public abstract class TransformerNERTestBase<T> : NERModelTestBase<T>
         }
     }
 
+    /// <summary>Token ids name words and have no scale, so another sentence takes the place of a scaled one.</summary>
+    [ScaledFact(120000)]
+    public override Task ScaledInput_ShouldChangeOutput() => DifferentInputs_DifferentLabels();
+
     [ScaledFact(120000)]
     public virtual async Task ContextualSensitivity_DifferentContext_DifferentLabels()
     {
         await Task.Yield();
         using var _arena = TensorArena.Create();
         var network = CreateNetwork();
-        // Two CONTENT-distinct contexts. The previous probe used two SPATIALLY
-        // CONSTANT inputs (0.3 vs 0.7) that differ only by a global scale, but a
-        // BERT-class NER encoder is LayerNorm-first and therefore invariant to a
-        // uniform scale/shift of its input — it correctly maps both constants to
-        // the same output, so the test was a false positive for "attention is
-        // broken". Use two inputs that differ in their PER-POSITION pattern (which
-        // survives LayerNorm) so the test exercises genuine contextual sensitivity
-        // and still fails loudly if the encoder truly ignores its input.
-        //
-        // The pattern is driven from BOTH the sequence axis (token position) and the
-        // feature axis. A feature-only pattern (i % lastDim) gives every token the
-        // SAME row vector, so a model that ignores cross-token attention — reacting
-        // only to a single repeated embedding — could still pass. Varying per token
-        // index makes each position distinct, so the probe genuinely requires the
-        // encoder to attend across the sequence.
-        int lastDim = InputShape[InputShape.Length - 1];
-        int seqDim = InputShape.Length > 1 ? InputShape[InputShape.Length - 2] : 1;
+        // Two different sentences: every position holds another token, and none is padding (ids 0 and 1).
         var input1 = new Tensor<T>(InputShape);
         var input2 = new Tensor<T>(InputShape);
         for (int i = 0; i < input1.Length; i++)
         {
-            int featureIndex = i % lastDim;
-            int tokenIndex = (i / lastDim) % seqDim;
-            double featurePhase = featureIndex / (double)lastDim;
-            double tokenPhase = tokenIndex / (double)System.Math.Max(1, seqDim - 1);
-            input1[i] = NumOps.FromDouble(0.2 + 0.3 * tokenPhase + 0.3 * featurePhase);
-            input2[i] = NumOps.FromDouble(0.8 - 0.3 * tokenPhase - 0.3 * featurePhase);
+            input1[i] = NumOps.FromDouble(2 + (i % 7));
+            input2[i] = NumOps.FromDouble(15 - (i % 7));
         }
 
         var labels1 = network.Predict(input1);

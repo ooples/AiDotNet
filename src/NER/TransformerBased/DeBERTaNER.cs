@@ -73,7 +73,7 @@ public class DeBERTaNER<T> : TransformerNERBase<T>
         string modelPath,
         TransformerNEROptions? options = null)
         : base(architecture, modelPath, options ?? new TransformerNEROptions(),
-            "DeBERTa-NER", "He et al., ICLR 2021")
+            "DeBERTa-NER", "He et al., ICLR 2021", PublishedEncoder.Deberta)
     {
     }
 
@@ -85,7 +85,7 @@ public class DeBERTaNER<T> : TransformerNERBase<T>
         TransformerNEROptions? options = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null)
         : base(architecture, options ?? new TransformerNEROptions(),
-            "DeBERTa-NER", "He et al., ICLR 2021", optimizer)
+            "DeBERTa-NER", "He et al., ICLR 2021", PublishedEncoder.Deberta, optimizer)
     {
     }
 }

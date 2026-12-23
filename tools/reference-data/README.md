@@ -29,6 +29,7 @@ that produce those values, so you can check them yourself or regenerate them.
 | `cosyvoice_frontend_reference.py` | `TextToSpeech/ReferenceData/cosyvoice_frontend_reference.json` | FunAudioLLM/CosyVoice's `text_normalize` without an external normalizer, with inflect 7.3.1 (pass a checkout with `--cosyvoice`) |
 | `world_harvest_reference.py` | `TextToSpeech/ReferenceData/world_harvest_reference.json` | pyworld 0.3.5's `harvest` and `stonemask` (WORLD's C++), and CosyVoice's `compute_f0` built on them |
 | `whisper_tiktoken_reference.py` | `TextToSpeech/ReferenceData/whisper_tiktoken_reference.json` | openai-whisper 20250625's multilingual tiktoken encoding at 99 and 100 languages, CosyVoice's text tokenizer |
+| `bert_ner_reference.py` | `UnitTests/NER/ReferenceData/bert_ner_reference.json` | Hugging Face `transformers` 4.57.1 `BertForTokenClassification` and its RoBERTa, DistilBERT, ELECTRA and DeBERTa counterparts |
 | `campplus_reference.py` | `TextToSpeech/ReferenceData/campplus_reference.json` | modelscope/3D-Speaker's `CAMPPlus` at 065629c, CosyVoice's x-vector extractor, and CosyVoice's front end for it (torchaudio's `kaldi.fbank`, mean-normalized) (pass a directory holding the `speakerlab` package with `--speakerlab`) |
 | `conformer_reference.py` | `TextToSpeech/ReferenceData/soundstorm_conformer_reference.json` | Pheme's `modules/conformer.py` (needs `--pheme`, a checkout of PolyAI-LDN/pheme) |
 | `pheme_s2a_reference.py` | `TextToSpeech/ReferenceData/pheme_s2a_reference.json` | Pheme's `modules/s2a_model.py` `TTSConformer` (needs `--pheme`) |

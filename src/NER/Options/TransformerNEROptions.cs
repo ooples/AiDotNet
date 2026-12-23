@@ -1,5 +1,6 @@
 using AiDotNet.Enums;
 using AiDotNet.Models.Options;
+using AiDotNet.NER.TransformerBased;
 using AiDotNet.Onnx;
 
 namespace AiDotNet.NER.Options;
@@ -57,10 +58,18 @@ public class TransformerNEROptions : NeuralNetworkOptions
             throw new ArgumentNullException(nameof(other));
 
         Variant = other.Variant;
-        HiddenDimension = other.HiddenDimension;
-        NumAttentionHeads = other.NumAttentionHeads;
-        NumTransformerLayers = other.NumTransformerLayers;
-        IntermediateDimension = other.IntermediateDimension;
+        // Unset sizes stay unset, so a copy used for another published encoder takes that one's.
+        _published = other._published;
+        _hiddenDimension = other._hiddenDimension;
+        _numAttentionHeads = other._numAttentionHeads;
+        _numTransformerLayers = other._numTransformerLayers;
+        _intermediateDimension = other._intermediateDimension;
+        _vocabularySize = other._vocabularySize;
+        _maxPositionEmbeddings = other._maxPositionEmbeddings;
+        _embeddingDimension = other._embeddingDimension;
+        _paddingTokenId = other._paddingTokenId;
+        _attentionDropoutRate = other._attentionDropoutRate;
+        PretrainedModelPath = other.PretrainedModelPath;
         NumLabels = other.NumLabels;
         MaxSequenceLength = other.MaxSequenceLength;
         UseCRF = other.UseCRF;
@@ -77,15 +86,102 @@ public class TransformerNEROptions : NeuralNetworkOptions
 
     #region Architecture
 
+    // The published encoder of the model these options belong to; it answers for every size that was not set.
+    private PublishedEncoder? _published;
+
+    private PublishedEncoder Published => _published ?? PublishedEncoder.Bert;
+
+    // The published sizes, or a standard BERT size (Turc et al. 2019 for the small ones) for any other variant.
+    private (int Layers, int Hidden, int Heads, int Intermediate) Sizes => Variant switch
+    {
+        NERModelVariant.Tiny => (2, 128, 2, 512),
+        NERModelVariant.Small => (4, 256, 4, 1024),
+        NERModelVariant.Large => (24, 1024, 16, 4096),
+        NERModelVariant.XLarge => (36, 1280, 20, 5120),
+        _ => (Published.Layers, Published.Hidden, Published.Heads, Published.Intermediate),
+    };
+
+    internal void UsePublished(PublishedEncoder published) => _published = published;
+
+    /// <summary>
+    /// Gets or sets the number of token ids the encoder knows. Unset, it is the published model's
+    /// (28,996 for BERT-base-cased, 50,265 for RoBERTa, 250,002 for XLM-R).
+    /// </summary>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> A tokenizer splits text into word pieces and gives each a number. This is how many
+    /// numbers there are, so it must match the tokenizer.</para>
+    /// </remarks>
+    /// <exception cref="ArgumentOutOfRangeException">Thrown when value is not positive.</exception>
+    public int VocabularySize
+    {
+        get => _vocabularySize ?? Published.VocabularySize;
+        set => _vocabularySize = Positive(value, nameof(VocabularySize));
+    }
+    private int? _vocabularySize;
+
+    /// <summary>
+    /// Gets or sets the rows of the position table, as the checkpoint counts them: 512, or 514 for RoBERTa and XLM-R,
+    /// whose first two rows hold no position. For DeBERTa it is the largest relative distance.
+    /// </summary>
+    /// <exception cref="ArgumentOutOfRangeException">Thrown when value is not positive.</exception>
+    public int MaxPositionEmbeddings
+    {
+        get => _maxPositionEmbeddings ?? Published.MaxPositions;
+        set => _maxPositionEmbeddings = Positive(value, nameof(MaxPositionEmbeddings));
+    }
+    private int? _maxPositionEmbeddings;
+
+    /// <summary>
+    /// Gets or sets the width of the token embeddings. Unset, it is <see cref="HiddenDimension"/>; any other width is
+    /// projected to it, as ELECTRA-small does with 128.
+    /// </summary>
+    /// <exception cref="ArgumentOutOfRangeException">Thrown when value is not positive.</exception>
+    public int EmbeddingDimension
+    {
+        get => _embeddingDimension ?? HiddenDimension;
+        set => _embeddingDimension = Positive(value, nameof(EmbeddingDimension));
+    }
+    private int? _embeddingDimension;
+
+    /// <summary>
+    /// Gets or sets the id that fills a batch's shorter sentences. The encoder never attends to it, and it gets no
+    /// label. Unset, it is the published model's (0, or 1 for RoBERTa and XLM-R).
+    /// </summary>
+    /// <exception cref="ArgumentOutOfRangeException">Thrown when value is negative.</exception>
+    public int PaddingTokenId
+    {
+        get => _paddingTokenId ?? Published.PaddingId;
+        set => _paddingTokenId = value >= 0 ? value : throw new ArgumentOutOfRangeException(nameof(PaddingTokenId),
+            $"The padding id cannot be negative. Got: {value}");
+    }
+    private int? _paddingTokenId;
+
+    /// <summary>
+    /// Gets or sets the dropout on the attention probabilities. Unset, it is <see cref="DropoutRate"/>, which the
+    /// published models use for both.
+    /// </summary>
+    /// <exception cref="ArgumentOutOfRangeException">Thrown when value is outside [0, 1).</exception>
+    public double AttentionDropoutRate
+    {
+        get => _attentionDropoutRate ?? DropoutRate;
+        set => _attentionDropoutRate = value >= 0 && value < 1 ? value : throw new ArgumentOutOfRangeException(
+            nameof(AttentionDropoutRate), $"Attention dropout must be in [0, 1). Got: {value}");
+    }
+    private double? _attentionDropoutRate;
+
+    private static int Positive(int value, string name) => value > 0
+        ? value
+        : throw new ArgumentOutOfRangeException(name, $"{name} must be positive. Got: {value}");
+
     /// <summary>
     /// Gets or sets the model size variant.
     /// </summary>
     /// <remarks>
     /// <para>
-    /// Transformer NER variants map to standard transformer sizes:
+    /// The variant fills in every size that is not set on its own:
     /// - <b>Tiny:</b> 2 layers, 128 hidden, 2 heads (~4M params)
     /// - <b>Small:</b> 4 layers, 256 hidden, 4 heads (~14M params)
-    /// - <b>Base:</b> 12 layers, 768 hidden, 12 heads (~110M params, BERT-base default)
+    /// - <b>Base:</b> the published model's own sizes (12 layers, 768 hidden, 12 heads for most)
     /// - <b>Large:</b> 24 layers, 1024 hidden, 16 heads (~340M params, BERT-large)
     /// - <b>XLarge:</b> 36 layers, 1280 hidden, 20 heads (~680M params)
     /// </para>
@@ -101,14 +197,13 @@ public class TransformerNEROptions : NeuralNetworkOptions
     /// </summary>
     /// <remarks>
     /// <para>
-    /// This is both the input embedding dimension and the hidden state dimension throughout
-    /// the transformer. Unlike BiLSTM-CRF where embedding and hidden dimensions can differ,
-    /// transformers use a single dimension for all internal representations.
+    /// This is the width of the hidden states throughout the transformer. Unset, it is the published
+    /// model's, and so are the head, layer and feed-forward sizes.
     ///
     /// Standard values:
-    /// - <b>768:</b> BERT-base, RoBERTa-base, DeBERTa-base, ELECTRA-base
+    /// - <b>768:</b> BERT-base, RoBERTa-base, DeBERTa-base, ELECTRA-base, DistilBERT
     /// - <b>1024:</b> BERT-large, RoBERTa-large, DeBERTa-large
-    /// - <b>256:</b> DistilBERT-base, TinyBERT
+    /// - <b>312:</b> TinyBERT (4 layers)
     /// </para>
     /// <para>
     /// <b>For Beginners:</b> This is the size of the internal representations. Larger values
@@ -118,7 +213,7 @@ public class TransformerNEROptions : NeuralNetworkOptions
     /// <exception cref="ArgumentOutOfRangeException">Thrown when value is not positive.</exception>
     public int HiddenDimension
     {
-        get => _hiddenDimension;
+        get => _hiddenDimension ?? Sizes.Hidden;
         set
         {
             if (value <= 0)
@@ -127,7 +222,7 @@ public class TransformerNEROptions : NeuralNetworkOptions
             _hiddenDimension = value;
         }
     }
-    private int _hiddenDimension = 768;
+    private int? _hiddenDimension;
 
     /// <summary>
     /// Gets or sets the number of self-attention heads in each transformer layer.
@@ -152,7 +247,7 @@ public class TransformerNEROptions : NeuralNetworkOptions
     /// <exception cref="ArgumentOutOfRangeException">Thrown when value is not positive.</exception>
     public int NumAttentionHeads
     {
-        get => _numAttentionHeads;
+        get => _numAttentionHeads ?? Sizes.Heads;
         set
         {
             if (value <= 0)
@@ -161,7 +256,7 @@ public class TransformerNEROptions : NeuralNetworkOptions
             _numAttentionHeads = value;
         }
     }
-    private int _numAttentionHeads = 12;
+    private int? _numAttentionHeads;
 
     /// <summary>
     /// Gets or sets the number of transformer encoder layers.
@@ -181,7 +276,7 @@ public class TransformerNEROptions : NeuralNetworkOptions
     /// <exception cref="ArgumentOutOfRangeException">Thrown when value is not positive.</exception>
     public int NumTransformerLayers
     {
-        get => _numTransformerLayers;
+        get => _numTransformerLayers ?? Sizes.Layers;
         set
         {
             if (value <= 0)
@@ -190,7 +285,7 @@ public class TransformerNEROptions : NeuralNetworkOptions
             _numTransformerLayers = value;
         }
     }
-    private int _numTransformerLayers = 12;
+    private int? _numTransformerLayers;
 
     /// <summary>
     /// Gets or sets the intermediate (feed-forward) dimension in each transformer layer.
@@ -213,7 +308,7 @@ public class TransformerNEROptions : NeuralNetworkOptions
     /// <exception cref="ArgumentOutOfRangeException">Thrown when value is not positive.</exception>
     public int IntermediateDimension
     {
-        get => _intermediateDimension;
+        get => _intermediateDimension ?? Sizes.Intermediate;
         set
         {
             if (value <= 0)
@@ -222,7 +317,7 @@ public class TransformerNEROptions : NeuralNetworkOptions
             _intermediateDimension = value;
         }
     }
-    private int _intermediateDimension = 3072;
+    private int? _intermediateDimension;
 
     /// <summary>
     /// Gets or sets the number of entity label classes in the BIO tagging scheme.
@@ -314,6 +409,17 @@ public class TransformerNEROptions : NeuralNetworkOptions
     /// Gets or sets the path to a pre-trained ONNX model file.
     /// </summary>
     public string? ModelPath { get; set; }
+
+    /// <summary>
+    /// Gets or sets a folder with a published checkpoint in Hugging Face's layout (<c>config.json</c> and
+    /// <c>model.safetensors</c> or <c>pytorch_model.bin</c>). A native model starts from it instead of fresh weights:
+    /// always the encoder, and the label head when the checkpoint has one of this model's size.
+    /// </summary>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> These models only reach their published accuracy when they start from weights that
+    /// were trained on a large amount of text. Download such a model and give its folder here.</para>
+    /// </remarks>
+    public string? PretrainedModelPath { get; set; }
 
     /// <summary>
     /// Gets or sets the ONNX Runtime configuration options.

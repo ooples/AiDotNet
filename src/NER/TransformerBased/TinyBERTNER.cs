@@ -73,8 +73,8 @@ public class TinyBERTNER<T> : TransformerNERBase<T>
         NeuralNetworkArchitecture<T> architecture,
         string modelPath,
         TransformerNEROptions? options = null)
-        : base(architecture, modelPath, options ?? CreateTinyBERTDefaults(),
-            "TinyBERT-NER", "Jiao et al., EMNLP 2020 Findings")
+        : base(architecture, modelPath, options ?? new TransformerNEROptions(),
+            "TinyBERT-NER", "Jiao et al., EMNLP 2020 Findings", PublishedEncoder.TinyBert)
     {
     }
 
@@ -85,21 +85,9 @@ public class TinyBERTNER<T> : TransformerNERBase<T>
         NeuralNetworkArchitecture<T> architecture,
         TransformerNEROptions? options = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null)
-        : base(architecture, options ?? CreateTinyBERTDefaults(),
-            "TinyBERT-NER", "Jiao et al., EMNLP 2020 Findings", optimizer)
+        : base(architecture, options ?? new TransformerNEROptions(),
+            "TinyBERT-NER", "Jiao et al., EMNLP 2020 Findings", PublishedEncoder.TinyBert, optimizer)
     {
     }
 
-    private static TransformerNEROptions CreateTinyBERTDefaults()
-    {
-        return new TransformerNEROptions
-        {
-            HiddenDimension = 312,      // Much smaller than BERT-base (768)
-            NumAttentionHeads = 12,
-            NumTransformerLayers = 4,    // Only 4 layers (vs 12 in BERT-base)
-            IntermediateDimension = 1200, // Proportionally smaller FF dimension
-            LearningRate = 5e-5,
-            DropoutRate = 0.1
-        };
-    }
 }

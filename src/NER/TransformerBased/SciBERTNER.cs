@@ -69,7 +69,7 @@ public class SciBERTNER<T> : TransformerNERBase<T>
         string modelPath,
         TransformerNEROptions? options = null)
         : base(architecture, modelPath, options ?? new TransformerNEROptions(),
-            "SciBERT-NER", "Beltagy et al., EMNLP 2019")
+            "SciBERT-NER", "Beltagy et al., EMNLP 2019", PublishedEncoder.SciBert)
     {
     }
 
@@ -81,7 +81,7 @@ public class SciBERTNER<T> : TransformerNERBase<T>
         TransformerNEROptions? options = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null)
         : base(architecture, options ?? new TransformerNEROptions(),
-            "SciBERT-NER", "Beltagy et al., EMNLP 2019", optimizer)
+            "SciBERT-NER", "Beltagy et al., EMNLP 2019", PublishedEncoder.SciBert, optimizer)
     {
     }
 }

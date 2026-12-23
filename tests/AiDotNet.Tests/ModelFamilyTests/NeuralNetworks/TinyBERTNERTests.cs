@@ -13,25 +13,15 @@ namespace AiDotNet.Tests.ModelFamilyTests.NeuralNetworks;
 
 public class TinyBERTNERTests : TransformerNERTestBase<float>
 {
-    // TinyBERT overrides TransformerNEROptions.HiddenDimension to 312
-    // (vs the 768 default used by BERT-base). The generator's default
-    // [8, 768] InputShape would fail MultiHeadAttention weight matching,
-    // so we pin it to 312 here and construct the model via its
-    // architecture-only constructor (which wires up CreateTinyBERTDefaults
-    // with the 312-dim attention weights).
-    protected override int[] InputShape => [8, 312];
+    // Token ids, one per token; the encoder is the published size (4 layers of 312).
+    protected override int[] InputShape => [8];
 
-    // inputSize must equal TinyBERT's HiddenDimension (312): the model consumes pre-embedded hidden
-    // states of shape [seq, 312] (ExpectedInputShape = [MaxSequenceLength, HiddenDimension]). The old
-    // inputSize:128 only surfaced via the serialize/deserialize Clone roundtrip — the first encoder
-    // layer's input shape is recorded from the architecture, so deserialize resolved embeddingSize=128
-    // (128 % 12 heads != 0) even though the live forward resolves 312 from the real input.
     protected override INeuralNetworkModel<float> CreateNetwork()
         => new TinyBERTNER<float>(
             new NeuralNetworkArchitecture<float>(
                 inputType: InputType.OneDimensional,
                 taskType: NeuralNetworkTaskType.Regression,
-                inputSize: 312,
+                inputSize: 8,
                 outputSize: 4));
 
     // MoreData_ShouldNotDegrade trains two CLONES on TWO DIFFERENT seeded random tasks
@@ -59,7 +49,7 @@ public class TinyBERTNERTests : TransformerNERTestBase<float>
     /// <summary>
     /// Override with varied random inputs instead of base-class
     /// <c>CreateConstantTensor(0.1)</c> vs <c>CreateConstantTensor(0.9)</c>.
-    /// LayerNorm + self-attention on a uniform [8, 312] input mathematically
+    /// LayerNorm + self-attention on a uniform input mathematically
     /// collapses to a uniform output (Q/K/V uniform → QK^T uniform →
     /// softmax uniform → output uniform). That's a pre-training architectural
     /// artifact, not a model bug. Mirrors the override the auto-scaffold
