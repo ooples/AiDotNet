@@ -175,6 +175,94 @@ public abstract class PolicyReferenceTestBase
 
         Assert.Equal(original.GetParameters().ToArray(), ((PolicyBase<double>)copy).GetParameters().ToArray());
     }
+
+    /// <summary>A saved policy, loaded into one that started from other weights, acts the same.</summary>
+    [Fact]
+    public void SavedPolicy_LoadsTheSame()
+    {
+        foreach (string kind in Kinds)
+        {
+            var fixture = Fixture(kind);
+            using var original = Create(kind, fixture);
+            using var loaded = Create(kind, fixture);
+            var actions = Values(fixture.GetProperty("actions"));
+            var state = Row(Values(fixture.GetProperty("states")), 0, StateSize);
+            loaded.Train(state, Row(actions, 0, actions.Length / 2));
+            Assert.NotEqual(original.GetParameters().ToArray(), loaded.GetParameters().ToArray());
+
+            loaded.Deserialize(original.Serialize());
+
+            Assert.Equal(original.GetParameters().ToArray(), loaded.GetParameters().ToArray());
+            Assert.Equal(original.Predict(state).ToArray(), loaded.Predict(state).ToArray());
+        }
+    }
+
+    /// <summary>
+    /// The actions drawn in training follow the density <c>ComputeLogProb</c> reports. The density is integrated on a
+    /// grid of midpoints: it has to add up to 1, and its first two moments have to be those of the samples, within five
+    /// standard errors.
+    /// </summary>
+    /// <param name="discrete">Size of the one-hot part at the start of the action.</param>
+    /// <param name="lower">Lower end of the continuous actions; null when they have none.</param>
+    /// <param name="upper">Upper end of the continuous actions.</param>
+    protected static void SamplesFollowTheDensity(string kind, int discrete, double? lower = null, double? upper = null)
+    {
+        const int Samples = 20000, Cells = 80;
+        var fixture = Fixture(kind);
+        using var policy = Create(kind, fixture);
+        var state = Row(Values(fixture.GetProperty("states")), 0, StateSize);
+        var samples = Enumerable.Range(0, Samples).Select(_ => policy.SelectAction(state, training: true).ToArray()).ToList();
+
+        double[] Centres(int dimension, out double width)
+        {
+            double low = samples.Min(a => a[discrete + dimension]), high = samples.Max(a => a[discrete + dimension]);
+            double margin = 0.5 * (high - low);
+            double from = lower ?? low - margin, to = upper ?? high + margin;
+            double cell = width = (to - from) / Cells;
+            return Enumerable.Range(0, Cells).Select(i => from + (i + 0.5) * cell).ToArray();
+        }
+
+        double[] first = Centres(0, out double firstWidth), second = Centres(1, out double secondWidth);
+        double total = 0;
+        var mean = new double[discrete + Continuous];
+        var square = new double[discrete + Continuous];
+        for (int choice = 0; choice < Math.Max(1, discrete); choice++)
+        {
+            foreach (double x in first)
+            {
+                foreach (double y in second)
+                {
+                    var action = new double[discrete + Continuous];
+                    if (discrete > 0) action[choice] = 1.0;
+                    action[discrete] = x;
+                    action[discrete + 1] = y;
+                    double mass = Math.Exp(policy.ComputeLogProb(state, new Vector<double>(action))) * firstWidth * secondWidth;
+                    total += mass;
+                    for (int d = 0; d < action.Length; d++)
+                    {
+                        mean[d] += mass * action[d];
+                        square[d] += mass * action[d] * action[d];
+                    }
+                }
+            }
+        }
+
+        Assert.True(Math.Abs(total - 1.0) < 0.005, $"{kind}: the density integrates to {total}");
+        for (int d = 0; d < mean.Length; d++)
+        {
+            CheckMoment(samples.Select(a => a[d]).ToArray(), mean[d], $"{kind} action {d} mean");
+            CheckMoment(samples.Select(a => a[d] * a[d]).ToArray(), square[d], $"{kind} action {d} second moment");
+        }
+    }
+
+    /// <summary>The mean of the draws is within five standard errors, plus the grid's error, of the expected one.</summary>
+    protected static void CheckMoment(double[] draws, double expected, string what)
+    {
+        double average = draws.Average();
+        double error = Math.Sqrt(draws.Sum(v => (v - average) * (v - average)) / (draws.Length - 1.0) / draws.Length);
+        Assert.True(Math.Abs(average - expected) <= 5.0 * error + 0.005 * Math.Abs(expected),
+            $"{what}: {average} drawn, {expected} expected, standard error {error}");
+    }
 }
 
 /// <summary>The softmax policy.</summary>
@@ -185,6 +273,26 @@ public class DiscretePolicyPaperTests : PolicyReferenceTestBase
 
     [Fact]
     public void LogProbabilityAndTwoSteps_MatchTheReference() => MatchTheReference();
+
+    /// <summary>Every action is drawn as often as its probability says.</summary>
+    [Fact]
+    public void Samples_FollowTheProbabilities()
+    {
+        var fixture = Fixture("discrete");
+        using var policy = Create("discrete", fixture);
+        var state = Row(Values(fixture.GetProperty("states")), 0, StateSize);
+        var samples = Enumerable.Range(0, 20000).Select(_ => policy.SelectAction(state, training: true).ToArray()).ToList();
+        double total = 0;
+        for (int choice = 0; choice < Discrete; choice++)
+        {
+            var action = new Vector<double>(Discrete) { [choice] = 1.0 };
+            double probability = Math.Exp(policy.ComputeLogProb(state, action));
+            total += probability;
+            CheckMoment(samples.Select(a => a[choice]).ToArray(), probability, $"action {choice}");
+        }
+
+        Assert.Equal(1.0, total, 9);
+    }
 }
 
 /// <summary>The Gaussian policy, with and without tanh squashing.</summary>
@@ -195,6 +303,13 @@ public class ContinuousPolicyPaperTests : PolicyReferenceTestBase
 
     [Fact]
     public void LogProbabilityAndTwoSteps_MatchTheReference() => MatchTheReference();
+
+    [Fact]
+    public void Samples_FollowTheDensity()
+    {
+        SamplesFollowTheDensity("continuous", 0);
+        SamplesFollowTheDensity("continuous_squashed", 0, -1.0, 1.0);
+    }
 }
 
 /// <summary>The Beta policy of Chou et al. (2017).</summary>
@@ -205,6 +320,9 @@ public class BetaPolicyPaperTests : PolicyReferenceTestBase
 
     [Fact]
     public void LogProbabilityAndTwoSteps_MatchTheReference() => MatchTheReference();
+
+    [Fact]
+    public void Samples_FollowTheDensity() => SamplesFollowTheDensity("beta", 0, -2.0, 1.0);
 }
 
 /// <summary>The mixture density network of Bishop (1994).</summary>
@@ -215,6 +333,9 @@ public class MultiModalPolicyPaperTests : PolicyReferenceTestBase
 
     [Fact]
     public void LogProbabilityAndTwoSteps_MatchTheReference() => MatchTheReference();
+
+    [Fact]
+    public void Samples_FollowTheDensity() => SamplesFollowTheDensity("multi_modal", 0);
 }
 
 /// <summary>The policy with a discrete and a continuous part.</summary>
@@ -225,6 +346,9 @@ public class MixedPolicyPaperTests : PolicyReferenceTestBase
 
     [Fact]
     public void LogProbabilityAndTwoSteps_MatchTheReference() => MatchTheReference();
+
+    [Fact]
+    public void Samples_FollowTheDensity() => SamplesFollowTheDensity("mixed", Discrete);
 
     /// <summary>One network that carries both heads is counted, and copied, once.</summary>
     [Fact]
