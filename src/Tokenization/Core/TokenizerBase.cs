@@ -26,6 +26,10 @@ namespace AiDotNet.Tokenization.Core
         /// </summary>
         public SpecialTokens SpecialTokens { get; protected set; }
 
+        /// <summary>The published files this tokenizer was read from, so that a model can store it; null when it was built
+        /// from a vocabulary.</summary>
+        internal TokenizerFiles? Files { get; set; }
+
         /// <summary>
         /// Gets the vocabulary size.
         /// </summary>

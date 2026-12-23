@@ -92,6 +92,11 @@ namespace AiDotNet.Tokenization.Algorithms
             _byteFallback = byteFallback;
         }
 
+        // What a saved model records to build the same tokenizer; one with a pipeline is recorded by its files instead.
+        internal IReadOnlyDictionary<string, double> TokenScores => _tokenScores;
+        internal int MaxTokenLength => _maxTokenLength;
+        internal bool HasPipeline => _postProcessorPrefix is not null;
+
         /// <summary>
         /// Tokenizes text using Viterbi algorithm for optimal segmentation.
         /// </summary>

@@ -11,6 +11,7 @@ using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Generation;
 using AiDotNet.Optimizers;
 using AiDotNet.Tensors.LinearAlgebra;
+using AiDotNet.Tokenization.Algorithms;
 using AiDotNet.Tokenization.Interfaces;
 using AiDotNet.VisionLanguage.InstructionTuned;
 using Newtonsoft.Json.Linq;
@@ -86,7 +87,7 @@ public sealed class Qwen2VLReferenceTests : IDisposable
         VisualChatReference.Same(VisualChatReference.Values(_reference.Fixture, "logits"), model.Predict(Batch()), "scores");
         // Without a tokenizer the answer follows the image alone.
         using var bare = Create(Small());
-        bare.Deserialize(model.Serialize());
+        bare.SetParameters(model.GetParameters());
         VisualChatReference.Same(VisualChatReference.Values(_reference.Fixture, "bare_logits"), bare.Predict(_reference.Image(0)), "scores without a prompt");
     }
 
@@ -135,6 +136,33 @@ public sealed class Qwen2VLReferenceTests : IDisposable
         loaded.Deserialize(model.Serialize());
         Assert.Equal(expected, loaded.Predict(_reference.Image(2)).ToArray());
         Assert.Equal(expected, model.Clone().Predict(_reference.Image(2)).ToArray());
+    }
+
+    [Fact(Timeout = 600000)]
+    public async Task SavedModel_BringsItsTokenizer()
+    {
+        await Task.Yield();
+        var pieces = Characters().Vocabulary;
+        var own = new BpeTokenizer(pieces, new(), Characters().SpecialTokens, "(?s).", specialTokenStrings: Pieces);
+        using var model = Create(Small(_reference.Checkpoint(), own));
+        string expected = model.Answer(new[] { _reference.Image(0) }, "What is this?");
+        Assert.NotEmpty(expected);
+        // Neither the options nor the published files are needed to answer.
+        using var loaded = Create(Small());
+        loaded.Deserialize(model.Serialize());
+        Assert.Equal(expected, loaded.Answer(new[] { _reference.Image(0) }, "What is this?"));
+        using var again = Create(Small());
+        again.Deserialize(loaded.Serialize());
+        Assert.Equal(expected, again.Answer(new[] { _reference.Image(0) }, "What is this?"));
+
+        // A tokenizer of the user's own type is not in the file: loading names the option that supplies it.
+        using var custom = Create(Small(_reference.Checkpoint(), Characters()));
+        var bytes = custom.Serialize();
+        using var without = Create(Small());
+        Assert.Contains("Tokenizer in its options", Assert.Throws<InvalidOperationException>(() => without.Deserialize(bytes)).Message);
+        using var with = Create(Small(tokenizer: Characters()));
+        with.Deserialize(bytes);
+        Assert.Equal(custom.Answer(new[] { _reference.Image(0) }, "What is this?"), with.Answer(new[] { _reference.Image(0) }, "What is this?"));
     }
 
     [Fact(Timeout = 600000)]

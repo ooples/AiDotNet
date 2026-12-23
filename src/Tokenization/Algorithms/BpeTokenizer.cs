@@ -116,6 +116,7 @@ namespace AiDotNet.Tokenization.Algorithms
 
             // Build the added-token splitter, longest-first so a longer token wins over a prefix of it.
             var specials = specialTokenStrings?.Where(s => !string.IsNullOrEmpty(s)).Distinct().ToList();
+            WholeTokens = specials ?? new List<string>();
             if (specials is { Count: > 0 })
             {
                 var alternation = string.Join(
@@ -136,6 +137,15 @@ namespace AiDotNet.Tokenization.Algorithms
             pattern ??= @"'s|'t|'re|'ve|'m|'ll|'d| ?\p{L}+| ?\p{N}+| ?[^\s\p{L}\p{N}]+|\s+(?!\S)|\s+";
             _patternRegex = new Regex(pattern, RegexOptions.Compiled, RegexTimeout);
         }
+
+        // What a saved model records to build the same tokenizer; one with a pipeline is recorded by its files instead.
+        internal IReadOnlyDictionary<(string, string), int> Merges => _bpeMerges;
+        internal IReadOnlyList<string> WholeTokens { get; }
+        internal string Pattern => _patternRegex.ToString();
+        internal bool ByteLevel => _byteLevel;
+        internal bool AddBosToken => _addBosToken;
+        internal string? BosToken => _bosToken;
+        internal bool HasPipeline => _pipeline is not null;
 
         /// <summary>
         /// Creates a BPE tokenizer that runs the stages of a Hugging Face tokenizer.json around BPE.

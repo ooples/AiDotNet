@@ -54,10 +54,14 @@ public sealed class SentencePieceModel
 
     private const int Normal = 1, Unknown = 2, Control = 3, UserDefined = 4, Unused = 5, ByteType = 6;
 
+    /// <summary>The <c>.model</c> file this was read from.</summary>
+    internal byte[] Data { get; }
+
     /// <summary>Reads a SentencePiece <c>.model</c> (a serialized <c>ModelProto</c>).</summary>
     public SentencePieceModel(byte[] model)
     {
         Guard.NotNull(model);
+        Data = model;
         var pieces = new List<(string Piece, float Score, int Type)>();
         byte[]? charsmap = null;
         bool addDummyPrefix = true, removeExtraWhitespaces = true, escapeWhitespaces = true;

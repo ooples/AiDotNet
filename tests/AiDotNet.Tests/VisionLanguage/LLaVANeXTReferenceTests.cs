@@ -78,7 +78,7 @@ public sealed class LLaVANeXTReferenceTests : IDisposable
         VisualChatReference.Same(VisualChatReference.Values(_reference.Fixture, "logits"), model.Predict(Batch()), "scores");
         // Without a tokenizer the answer follows the image alone.
         using var bare = Create(Small());
-        bare.Deserialize(model.Serialize());
+        bare.SetParameters(model.GetParameters());
         VisualChatReference.Same(VisualChatReference.Values(_reference.Fixture, "bare_logits"), bare.Predict(_reference.Image(0)), "scores without a prompt");
     }
 

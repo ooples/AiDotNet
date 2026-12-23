@@ -10,6 +10,7 @@ using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Serving.ContinuousBatching;
 using AiDotNet.Tensors.Engines.Autodiff;
 using AiDotNet.Tensors.LinearAlgebra;
+using AiDotNet.Tokenization;
 using AiDotNet.Tokenization.Interfaces;
 using ChatMessage = AiDotNet.Agentic.Models.ChatMessage;
 
@@ -29,6 +30,9 @@ public abstract partial class VisualChatModelBase<T> : VisionLanguageModelBase<T
     private const int Ignored = -100;
 
     private ITokenizer? _tokenizer;
+
+    // The tokenizer a loaded file holds. The model's options come first: their Tokenizer can be one a file cannot hold.
+    private TokenizerState? _savedTokenizer;
     private bool _disposed;
 
     /// <summary>Creates the base.</summary>
@@ -297,9 +301,56 @@ public abstract partial class VisualChatModelBase<T> : VisionLanguageModelBase<T
     /// <summary>The tokenizer: the one from the options, or the published checkpoint's.</summary>
     private protected ITokenizer Tokenizer => _tokenizer ??= OpenTokenizer();
 
+    private bool HasTokenizer => ConfiguredTokenizer is not null || _savedTokenizer is not null || PretrainedSource is not null;
+
+    /// <summary>Stores the tokenizer with the weights, so that the loaded model reads and writes text.</summary>
+    protected override void SerializeNetworkSpecificData(BinaryWriter writer)
+    {
+        base.SerializeNetworkSpecificData(writer);
+        var bytes = TokenizerToSave()?.ToBytes() ?? Array.Empty<byte>();
+        writer.Write(bytes.Length);
+        writer.Write(bytes);
+    }
+
+    private TokenizerState? TokenizerToSave()
+    {
+        if ((_tokenizer ?? ConfiguredTokenizer) is { } tokenizer) return TokenizerState.Record(tokenizer);
+        if (_savedTokenizer is not null || PretrainedSource is null) return _savedTokenizer;
+        try
+        {
+            return TokenizerState.Record(Tokenizer);
+        }
+        catch (FileNotFoundException)
+        {
+            return null;   // weights published without a tokenizer
+        }
+    }
+
+    /// <inheritdoc/>
+    /// <exception cref="InvalidOperationException">The saved model used a tokenizer of the user's own, which a file cannot
+    /// hold, and this model's options name none.</exception>
+    protected override void DeserializeNetworkSpecificData(BinaryReader reader)
+    {
+        base.DeserializeNetworkSpecificData(reader);
+        int length = reader.ReadInt32();
+        var bytes = length >= 0 ? reader.ReadBytes(length) : Array.Empty<byte>();
+        if (bytes.Length != length) throw new InvalidDataException("The saved model ends within its tokenizer.");
+        var saved = length > 0 ? TokenizerState.FromBytes(bytes) : null;
+        if (saved is { IsCustom: true })
+        {
+            if (ConfiguredTokenizer is null)
+                throw new InvalidOperationException($"The saved {ModelId} used a tokenizer of type {saved.CustomType}, which a file cannot hold: "
+                    + "create the model with that tokenizer as Tokenizer in its options, and load the file into it.");
+            saved = null;
+        }
+        _savedTokenizer = saved;
+        _tokenizer = null;
+    }
+
     private ITokenizer OpenTokenizer()
     {
         var tokenizer = ConfiguredTokenizer
+            ?? _savedTokenizer?.ToTokenizer()
             ?? (PretrainedSource is { } source ? PretrainedFiles.OpenTokenizer(source) : null)
             ?? throw new InvalidOperationException($"{ModelId} needs a tokenizer for text: set Pretrained or Tokenizer in its options.");
         if (tokenizer.VocabularySize > Decoder.Configuration.VocabSize)
@@ -331,7 +382,7 @@ public abstract partial class VisualChatModelBase<T> : VisionLanguageModelBase<T
             if (ImageQuestion.Length > 0) parts.Add(new VisualChatPart<T>(ImageQuestion, null));
             // Training on token ids needs no tokenizer: the answer then follows the image alone.
             var prompt = new VisualPrompt<T>(
-                ConfiguredTokenizer is null && PretrainedSource is null ? null : Tokenizer, Decoder.Configuration.Hidden);
+                HasTokenizer ? Tokenizer : null, Decoder.Configuration.Hidden);
             WritePrompt(prompt, new[] { new VisualChatTurn<T>(ChatRole.User, parts) });
             prompts.Add(prompt);
         }

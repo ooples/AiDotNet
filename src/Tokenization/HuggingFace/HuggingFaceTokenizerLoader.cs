@@ -42,44 +42,48 @@ namespace AiDotNet.Tokenization.HuggingFace
             if (!Directory.Exists(modelPath))
                 throw new DirectoryNotFoundException($"Tokenizer directory not found: {modelPath}");
 
+            return Load(new TokenizerFiles(modelPath));
+        }
+
+        /// <summary>Reads the tokenizer <paramref name="files"/> hold, and lets it keep them for a model that stores it.</summary>
+        internal static ITokenizer Load(TokenizerFiles files)
+        {
+            var tokenizer = LoadFiles(files);
+            files.FirstFreeId = tokenizer.Vocabulary.IdToToken.Count > 0 ? tokenizer.Vocabulary.IdToToken.Keys.Max() + 1 : 0;
+            tokenizer.Files = files;
+            return tokenizer;
+        }
+
+        private static TokenizerBase LoadFiles(TokenizerFiles files)
+        {
             // Check for tokenizer.json first (modern format)
-            var tokenizerJsonPath = GetSafePath(modelPath, "tokenizer.json");
-            if (File.Exists(tokenizerJsonPath))
+            if (files.Exists("tokenizer.json"))
             {
-                return LoadFromTokenizerJson(tokenizerJsonPath);
+                return LoadTokenizerJson(files);
             }
 
             // A SentencePiece model with no tokenizer.json is a "slow" tokenizer (T5, T5 v1.1, mT5): the .model file is
             // the vocabulary and the segmentation, so it is read as such rather than looking for a vocab file these
             // repositories do not have. Families that format the sequence otherwise (ALBERT, XLNet) are rejected there.
-            var sentencePiecePath = GetSafePath(modelPath, SentencePieceModelFile);
-            if (File.Exists(sentencePiecePath))
+            if (files.Exists(SentencePieceModelFile))
             {
-                return LoadSentencePieceModel(sentencePiecePath, GetSafePath(modelPath, "tokenizer_config.json"));
+                return LoadSentencePieceModel(files, SentencePieceModelFile);
             }
 
             // A tokenizer.model next to vocab.json / merges.txt is not the SentencePiece model the vocabulary is read from.
-            var llamaSentencePiecePath = GetSafePath(modelPath, LlamaSentencePieceModelFile);
-            if (File.Exists(llamaSentencePiecePath)
-                && !File.Exists(GetSafePath(modelPath, "vocab.json"))
-                && !File.Exists(GetSafePath(modelPath, "merges.txt")))
+            if (files.Exists(LlamaSentencePieceModelFile) && !files.Exists("vocab.json") && !files.Exists("merges.txt"))
             {
-                return LoadSentencePieceModel(llamaSentencePiecePath, GetSafePath(modelPath, "tokenizer_config.json"));
+                return LoadSentencePieceModel(files, LlamaSentencePieceModelFile);
             }
 
-            var configPath = GetSafePath(modelPath, "tokenizer_config.json");
-            var vocabJsonPath = GetSafePath(modelPath, "vocab.json");
-            var vocabTxtPath = GetSafePath(modelPath, "vocab.txt");
-            var mergesPath = GetSafePath(modelPath, "merges.txt");
-
             // Determine which vocab file exists (BERT uses vocab.txt, GPT uses vocab.json)
-            var vocabPath = File.Exists(vocabJsonPath) ? vocabJsonPath : vocabTxtPath;
+            var vocabFile = files.Exists("vocab.json") ? "vocab.json" : "vocab.txt";
 
-            if (!File.Exists(configPath))
+            if (!files.Exists("tokenizer_config.json"))
                 throw new FileNotFoundException("tokenizer_config.json not found");
 
             // Load configuration resiliently (handles AddedToken objects and oversized model_max_length values)
-            var configJson = File.ReadAllText(configPath);
+            var configJson = files.Text("tokenizer_config.json");
             var config = ParseTokenizerConfig(configJson, out var addBosToken, out var decoderAddedTokens);
 
             // Determine tokenizer type and load
@@ -87,7 +91,7 @@ namespace AiDotNet.Tokenization.HuggingFace
             if (tokenizerClass.Length == 0)
             {
                 // Some repositories (roberta-base) name no tokenizer class; the model type in config.json does.
-                tokenizerClass = ReadModelTypeFromModelConfig(modelPath);
+                tokenizerClass = ReadModelTypeFromModelConfig(files);
             }
 
             bool isBpe = tokenizerClass.Contains("gpt")
@@ -96,7 +100,7 @@ namespace AiDotNet.Tokenization.HuggingFace
                 || tokenizerClass.Contains("bart")
                 || tokenizerClass.Contains("qwen")
                 || tokenizerClass.Contains("llama")
-                || File.Exists(mergesPath);
+                || files.Exists("merges.txt");
 
             if (isBpe)
             {
@@ -117,8 +121,8 @@ namespace AiDotNet.Tokenization.HuggingFace
                 }
 
                 return LoadBpeTokenizer(
-                    vocabPath,
-                    mergesPath,
+                    files,
+                    vocabFile,
                     bpeSpecialTokens,
                     tokenizerClass,
                     addBosToken ?? false,
@@ -141,16 +145,16 @@ namespace AiDotNet.Tokenization.HuggingFace
 
             if (tokenizerClass.Contains("bert") || tokenizerClass.Contains("wordpiece"))
             {
-                return LoadWordPieceTokenizer(vocabPath, specialTokens);
+                return LoadWordPieceTokenizer(files, vocabFile, specialTokens);
             }
             else if (tokenizerClass.Contains("sentencepiece") || tokenizerClass.Contains("t5"))
             {
-                return LoadSentencePieceTokenizer(vocabPath, specialTokens);
+                return LoadSentencePieceTokenizer(files, vocabFile, specialTokens);
             }
             else
             {
                 // Default to WordPiece if type is unknown
-                return LoadWordPieceTokenizer(vocabPath, specialTokens);
+                return LoadWordPieceTokenizer(files, vocabFile, specialTokens);
             }
         }
 
@@ -158,21 +162,21 @@ namespace AiDotNet.Tokenization.HuggingFace
         /// Loads a BPE tokenizer from HuggingFace format.
         /// </summary>
         private static BpeTokenizer LoadBpeTokenizer(
-            string vocabPath,
-            string mergesPath,
+            TokenizerFiles files,
+            string vocabFile,
             SpecialTokens specialTokens,
             string tokenizerClass = "",
             bool addBosToken = false,
             List<(int Id, string Content, bool Special)>? addedTokens = null,
             BpePipelineOptions? pipeline = null)
         {
-            if (!File.Exists(vocabPath))
-                throw new FileNotFoundException($"Vocabulary file not found: {vocabPath}");
-            if (!File.Exists(mergesPath))
-                throw new FileNotFoundException($"Merges file not found: {mergesPath}");
+            if (!files.Exists(vocabFile))
+                throw new FileNotFoundException($"Vocabulary file not found: {files.Describe(vocabFile)}");
+            if (!files.Exists("merges.txt"))
+                throw new FileNotFoundException($"Merges file not found: {files.Describe("merges.txt")}");
 
             // Load vocabulary
-            var vocabJson = File.ReadAllText(vocabPath);
+            var vocabJson = files.Text(vocabFile);
             var vocabDict = JsonConvert.DeserializeObject<Dictionary<string, int>>(vocabJson);
 
             if (vocabDict == null)
@@ -205,7 +209,7 @@ namespace AiDotNet.Tokenization.HuggingFace
 
             // Load merges
             var merges = new Dictionary<(string, string), int>();
-            var mergeLines = File.ReadAllLines(mergesPath);
+            var mergeLines = files.Lines("merges.txt");
             int order = 0;
 
             foreach (var line in mergeLines)
@@ -260,15 +264,14 @@ namespace AiDotNet.Tokenization.HuggingFace
         }
 
         // The lower-cased model_type of the repository's config.json, or empty.
-        private static string ReadModelTypeFromModelConfig(string modelPath)
+        private static string ReadModelTypeFromModelConfig(TokenizerFiles files)
         {
-            var configJsonPath = GetSafePath(modelPath, "config.json");
-            if (!File.Exists(configJsonPath))
+            if (!files.Exists("config.json"))
                 return string.Empty;
 
             try
             {
-                var modelConfig = JObject.Parse(File.ReadAllText(configJsonPath));
+                var modelConfig = JObject.Parse(files.Text("config.json"));
                 return modelConfig["model_type"]?.Type == JTokenType.String
                     ? (modelConfig["model_type"]?.Value<string>() ?? string.Empty).ToLowerInvariant()
                     : string.Empty;
@@ -278,7 +281,7 @@ namespace AiDotNet.Tokenization.HuggingFace
                 // The model type only refines the family defaults, so an unreadable config.json keeps the empty-family
                 // fallback (as before this file was read), but the failure is reported rather than swallowed.
                 System.Diagnostics.Trace.TraceWarning(
-                    $"HuggingFaceTokenizerLoader: could not read model_type from '{configJsonPath}': {ex.Message}");
+                    $"HuggingFaceTokenizerLoader: could not read model_type from '{files.Describe("config.json")}': {ex.Message}");
                 return string.Empty;
             }
         }
@@ -286,13 +289,13 @@ namespace AiDotNet.Tokenization.HuggingFace
         /// <summary>
         /// Loads a WordPiece tokenizer from HuggingFace format.
         /// </summary>
-        private static WordPieceTokenizer LoadWordPieceTokenizer(string vocabPath, SpecialTokens specialTokens)
+        private static WordPieceTokenizer LoadWordPieceTokenizer(TokenizerFiles files, string vocabFile, SpecialTokens specialTokens)
         {
-            if (!File.Exists(vocabPath))
-                throw new FileNotFoundException($"Vocabulary file not found: {vocabPath}");
+            if (!files.Exists(vocabFile))
+                throw new FileNotFoundException($"Vocabulary file not found: {files.Describe(vocabFile)}");
 
             // Try loading as JSON first
-            var vocabJson = File.ReadAllText(vocabPath);
+            var vocabJson = files.Text(vocabFile);
             Dictionary<string, int>? vocabDict = null;
 
             try
@@ -303,7 +306,7 @@ namespace AiDotNet.Tokenization.HuggingFace
             {
                 // If JSON parsing fails, try as text file
                 vocabDict = new Dictionary<string, int>();
-                var lines = File.ReadAllLines(vocabPath);
+                var lines = files.Lines(vocabFile);
                 for (int i = 0; i < lines.Length; i++)
                 {
                     if (!string.IsNullOrWhiteSpace(lines[i]))
@@ -325,10 +328,10 @@ namespace AiDotNet.Tokenization.HuggingFace
         /// Loads a SentencePiece <c>.model</c> and the special tokens of its optional <c>tokenizer_config.json</c>, as
         /// the Hugging Face slow tokenizer built from them encodes.
         /// </summary>
-        private static SentencePieceModelTokenizer LoadSentencePieceModel(string modelPath, string configPath)
+        private static SentencePieceModelTokenizer LoadSentencePieceModel(TokenizerFiles files, string modelFile)
         {
-            var model = new SentencePieceModel(File.ReadAllBytes(modelPath));
-            var configJson = File.Exists(configPath) ? File.ReadAllText(configPath) : "{}";
+            var model = new SentencePieceModel(files.Bytes(modelFile));
+            var configJson = files.Exists("tokenizer_config.json") ? files.Text("tokenizer_config.json") : "{}";
             var root = JObject.Parse(configJson);
             var config = ParseTokenizerConfig(configJson, out var addBosToken, out var decoderAddedTokens);
 
@@ -342,7 +345,7 @@ namespace AiDotNet.Tokenization.HuggingFace
             // tokenizer.model is recognised by its file name when the config names no class.
             bool isLlama = tokenizerClass.Contains("llama")
                 || (tokenizerClass.Length == 0 && !isT5
-                    && string.Equals(Path.GetFileName(modelPath), LlamaSentencePieceModelFile, StringComparison.OrdinalIgnoreCase));
+                    && modelFile == LlamaSentencePieceModelFile);
             // Other SentencePiece families need their own formatting this tokenizer does not apply: ALBERT and XLNet
             // wrap the text in [CLS]/[SEP] and lowercase it, Pegasus offsets every piece id. Their ids would be wrong,
             // so they are rejected rather than encoded as plain pieces.
@@ -378,13 +381,13 @@ namespace AiDotNet.Tokenization.HuggingFace
         /// <summary>
         /// Loads a SentencePiece tokenizer from HuggingFace format.
         /// </summary>
-        private static SentencePieceTokenizer LoadSentencePieceTokenizer(string vocabPath, SpecialTokens specialTokens)
+        private static SentencePieceTokenizer LoadSentencePieceTokenizer(TokenizerFiles files, string vocabFile, SpecialTokens specialTokens)
         {
-            if (!File.Exists(vocabPath))
-                throw new FileNotFoundException($"Vocabulary file not found: {vocabPath}");
+            if (!files.Exists(vocabFile))
+                throw new FileNotFoundException($"Vocabulary file not found: {files.Describe(vocabFile)}");
 
             // Load vocabulary
-            var vocabJson = File.ReadAllText(vocabPath);
+            var vocabJson = files.Text(vocabFile);
             var vocabDict = JsonConvert.DeserializeObject<Dictionary<string, int>>(vocabJson);
 
             if (vocabDict == null)
@@ -550,8 +553,13 @@ namespace AiDotNet.Tokenization.HuggingFace
             if (!File.Exists(tokenizerJsonPath))
                 throw new FileNotFoundException($"tokenizer.json not found: {tokenizerJsonPath}");
 
-            var json = File.ReadAllText(tokenizerJsonPath);
-            var root = JObject.Parse(json);
+            string path = Path.GetFullPath(tokenizerJsonPath);
+            return Load(new TokenizerFiles(Path.GetDirectoryName(path) ?? path, path));
+        }
+
+        private static TokenizerBase LoadTokenizerJson(TokenizerFiles files)
+        {
+            var root = JObject.Parse(files.Text("tokenizer.json"));
 
             var model = root["model"] as JObject;
             if (model == null)
@@ -560,23 +568,15 @@ namespace AiDotNet.Tokenization.HuggingFace
             TokenizerConfig? siblingConfig = null;
             bool? configAddBos = null;
             List<(int Id, string Content, bool Special)>? decoderAddedTokens = null;
-            var parentDir = Path.GetDirectoryName(Path.GetFullPath(tokenizerJsonPath));
-            if (!string.IsNullOrEmpty(parentDir))
+            if (files.Exists("tokenizer_config.json"))
             {
-                var siblingConfigPath = GetSafePath(parentDir, "tokenizer_config.json");
-                if (File.Exists(siblingConfigPath))
+                try
                 {
-                    try
-                    {
-                        siblingConfig = ParseTokenizerConfig(
-                            File.ReadAllText(siblingConfigPath),
-                            out configAddBos,
-                            out decoderAddedTokens);
-                    }
-                    catch (JsonException)
-                    {
-                        // Ignore malformed optional sibling config; tokenizer.json remains authoritative.
-                    }
+                    siblingConfig = ParseTokenizerConfig(files.Text("tokenizer_config.json"), out configAddBos, out decoderAddedTokens);
+                }
+                catch (JsonException)
+                {
+                    // Ignore malformed optional sibling config; tokenizer.json remains authoritative.
                 }
             }
 
@@ -1450,38 +1450,6 @@ namespace AiDotNet.Tokenization.HuggingFace
                         suffix.Add(sep!);
                 }
             }
-        }
-
-        /// <summary>
-        /// Safely combines a base path with a filename, preventing path traversal attacks.
-        /// </summary>
-        /// <param name="basePath">The base directory path.</param>
-        /// <param name="fileName">The filename to combine.</param>
-        /// <returns>The combined path, guaranteed to be within basePath.</returns>
-        private static string GetSafePath(string basePath, string fileName)
-        {
-            // Validate filename doesn't contain path traversal characters
-            if (fileName.Contains("..") || fileName.Contains('/') || fileName.Contains('\\'))
-            {
-                throw new ArgumentException($"Invalid file path: {fileName} contains path traversal characters");
-            }
-
-            var normalizedBase = Path.GetFullPath(basePath);
-            // Ensure base path ends with directory separator for proper concatenation
-            if (!normalizedBase.EndsWith(Path.DirectorySeparatorChar.ToString()))
-            {
-                normalizedBase += Path.DirectorySeparatorChar;
-            }
-
-            var combined = Path.GetFullPath(normalizedBase + fileName);
-
-            // Double-check the resulting path is within the base directory
-            if (!combined.StartsWith(normalizedBase, StringComparison.OrdinalIgnoreCase))
-            {
-                throw new ArgumentException($"Invalid file path: {fileName} attempts path traversal");
-            }
-
-            return combined;
         }
     }
 }
