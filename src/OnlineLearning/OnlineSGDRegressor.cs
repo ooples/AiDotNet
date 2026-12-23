@@ -263,6 +263,12 @@ public partial class OnlineSGDRegressor<T> : OnlineLearningModelBase<T>
         double yMean = 0.0;
         for (int i = 0; i < targets.Length; i++) yMean += targets[i];
         yMean /= Math.Max(1, targets.Length);
+        if (double.IsInfinity(yMean) || double.IsNaN(yMean))
+        {
+            // The sum overflowed; the mean of finite targets does not.
+            yMean = 0.0;
+            for (int i = 0; i < targets.Length; i++) yMean += targets[i] / targets.Length;
+        }
 
         double targetVariance = 0.0;
         for (int i = 0; i < targets.Length; i++)
@@ -280,8 +286,12 @@ public partial class OnlineSGDRegressor<T> : OnlineLearningModelBase<T>
         }
 
         // Scale the early-stopping tolerance with target variance so multiplying targets by a scalar k
-        // (which scales MSE by k^2) stops at the exact same epoch (exact scaling equivariance).
-        double tol = targetVariance > 0.0 ? 1e-3 * targetVariance : 1e-3;
+        // (which scales MSE by k^2) stops at the exact same epoch (exact scaling equivariance). Only the squared error's
+        // steps grow with the targets: Huber and epsilon-insensitive steps are bounded, so far targets take many epochs
+        // whose improvement is small against the variance.
+        double tol = _lossType == SGDLossType.SquaredError && targetVariance > 0.0 && !double.IsInfinity(targetVariance)
+            ? 1e-3 * targetVariance
+            : 1e-3;
 
         for (int epoch = 0; epoch < maxIter; epoch++)
         {

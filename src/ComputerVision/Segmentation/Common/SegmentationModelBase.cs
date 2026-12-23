@@ -222,13 +222,33 @@ public abstract partial class SegmentationModelBase<T> : NeuralNetworkBase<T>, I
         if (recipe is not null && !double.IsNaN(recipe.LearningRate))
         {
             var built = PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this);
-            if (built is not null) return built;
+            if (built is not null) return WithDefaultGradientClip(built);
         }
 
         // Otherwise keep this model's own optimizer and let the declaration check it, so the
         // paper is still recorded and any disagreement is still reported.
         return PaperOptimizerFactory.VerifyHandBuilt(
-            this, CreateAdamWOptimizer(DefaultLearningRate, DefaultWeightDecay));
+            this, WithDefaultGradientClip(CreateAdamWOptimizer(DefaultLearningRate, DefaultWeightDecay)));
+    }
+
+    /// <summary>
+    /// The global gradient-norm bound the default optimizer clips at, or NaN to keep the optimizer's own setting. A
+    /// model that clips the network at its options' <c>MaxGradNorm</c> returns that value here, so the optimizer clips
+    /// at the same norm and one value governs the step (0 turns both off).
+    /// </summary>
+    private protected virtual double DefaultGradientClipNorm => double.NaN;
+
+    /// <summary>Sets <paramref name="optimizer"/>'s clip to <see cref="DefaultGradientClipNorm"/> unless that is NaN.</summary>
+    private protected IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> WithDefaultGradientClip(IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> optimizer)
+    {
+        double norm = DefaultGradientClipNorm;
+        if (double.IsNaN(norm)
+            || optimizer.GetOptions() is not GradientBasedOptimizerOptions<T, Tensor<T>, Tensor<T>> options)
+            return optimizer;
+        options.EnableGradientClipping = norm > 0.0;
+        options.GradientClippingMethod = GradientClippingMethod.ByNorm;
+        if (norm > 0.0) options.MaxGradientNorm = norm;
+        return optimizer;
     }
 
     /// <summary>
@@ -241,6 +261,20 @@ public abstract partial class SegmentationModelBase<T> : NeuralNetworkBase<T>, I
     /// Gets the decoupled weight decay for the model's default AdamW training recipe.
     /// </summary>
     protected virtual double DefaultWeightDecay => 0.01;
+
+    /// <summary>
+    /// The trainable parameters a parameter-grouped solver is built over, after the lazy layers have taken their shapes.
+    /// </summary>
+    /// <remarks>
+    /// A solver that assigns per-parameter rate and decay groups (detectron2's backbone multiplier, no decay on norms)
+    /// reads the parameter list once. A lazily shaped layer creates its weights on its first forward, so a solver built
+    /// before then would not hold them: resolving the shapes first gives it every parameter the model trains.
+    /// </remarks>
+    private protected IReadOnlyList<Tensor<T>> CollectShapedTrainableParameters()
+    {
+        ProbeLazyLayerShapes();
+        return CollectTrainableParameters();
+    }
 
     /// <summary>
     /// Creates a fixed-hyperparameter AdamW optimizer for a paper-defined training recipe.
@@ -598,26 +632,10 @@ public abstract partial class SegmentationModelBase<T> : NeuralNetworkBase<T>, I
     #region Parameter Updates
 
     /// <inheritdoc />
-    public override void UpdateParameters(Vector<T> parameters)
-    {
-        int offset = 0;
-        foreach (var layer in Layers)
-        {
-            var layerParams = layer.GetParameters();
-            int layerParamCount = layerParams.Length;
-
-            if (offset + layerParamCount > parameters.Length)
-            {
-                throw new ArgumentException(
-                    $"Parameter vector is too short: need {offset + layerParamCount} elements, but got {parameters.Length}.",
-                    nameof(parameters));
-            }
-
-            var newParams = new Vector<T>(parameters.AsSpan().Slice(offset, layerParamCount).ToArray());
-            layer.UpdateParameters(newParams);
-            offset += layerParamCount;
-        }
-    }
+    /// <remarks>The whole parameter vector, as <see cref="NeuralNetworkBase{T}.GetParameters"/> lays it out: the layers and
+    /// every registered non-layer component (an encoder or head held outside <c>Layers</c>), so no part of a model is
+    /// silently left at its old values.</remarks>
+    public override void UpdateParameters(Vector<T> parameters) => SetParameters(parameters);
     #endregion
 
     #region Serialization Helpers
@@ -649,6 +667,53 @@ public abstract partial class SegmentationModelBase<T> : NeuralNetworkBase<T>, I
         var onnxPath = reader.ReadString();
         _onnxModelPath = string.IsNullOrEmpty(onnxPath) ? null : onnxPath;
         _encoderLayerEnd = reader.ReadInt32();
+    }
+
+    #endregion
+
+    #region Inference
+
+    /// <summary>
+    /// Runs <paramref name="forward"/> as prediction does, for an entry point that calls the network directly instead of
+    /// through <c>Predict</c>: in evaluation mode (dropout off, BatchNorm on its running statistics) and without gradient
+    /// recording. The previous mode is restored afterwards.
+    /// </summary>
+    private protected TResult RunInEvaluationMode<TResult>(Func<TResult> forward)
+    {
+        bool wasTraining = IsTrainingMode;
+        if (wasTraining) SetTrainingMode(false);
+        try
+        {
+            using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+            using var inference = InferenceMode.Enter();
+            return forward();
+        }
+        finally
+        {
+            if (wasTraining) SetTrainingMode(true);
+        }
+    }
+
+    /// <summary>Whether the architecture's layers replace the backbone (true) or the whole network (false).</summary>
+    /// <exception cref="ArgumentException"><paramref name="role"/> is not a defined value.</exception>
+    private protected static bool SuppliesBackbone(AiDotNet.Enums.CustomLayerRole role) => role switch
+    {
+        AiDotNet.Enums.CustomLayerRole.Backbone => true,
+        AiDotNet.Enums.CustomLayerRole.WholeNetwork => false,
+        _ => throw new ArgumentException($"CustomLayerRole {(int)role} is not defined.", nameof(role)),
+    };
+
+    /// <summary>
+    /// The architecture's layers, already the first of <see cref="NeuralNetworkBase{T}.Layers"/>, as the backbone of a
+    /// network whose own layers follow them.
+    /// </summary>
+    /// <exception cref="ArgumentException">The layers' output cannot feed a decoder.</exception>
+    private protected IMultiScaleBackbone<T> SuppliedBackbone()
+    {
+        using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
+        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        using var inference = InferenceMode.Enter();
+        return new SuppliedLayersBackbone<T>(Layers, Architecture.Layers?.Count ?? 0, new Tensor<T>(new[] { 1, _channels, _height, _width }));
     }
 
     #endregion

@@ -18,9 +18,17 @@ namespace AiDotNet.Classification.MultiLabel;
 /// traditional classification which assigns exactly one label.</para>
 /// </remarks>
 /// <typeparam name="T">The numeric type for calculations.</typeparam>
-public abstract partial class MultiLabelClassifierBase<T> : IMultiLabelClassifier<T>, IConfigurableModel<T>, IModelShape,
+public abstract partial class MultiLabelClassifierBase<T> : IRecordsUsedSeed, IMultiLabelClassifier<T>, IConfigurableModel<T>, IModelShape,
     IParameterManifestProvider, AiDotNet.Models.Parameters.IParameterChunkSource<T>
 {
+    /// <summary>
+    /// Gets the seed the last random draws came from, or null when nothing was drawn or no seed was recorded.
+    /// </summary>
+    /// <remarks>
+    /// With no seed set, a random one is drawn and kept here. Setting the seed to this value repeats the run. It is saved and loaded with the rest of the state.
+    /// </remarks>
+    public int? UsedSeed { get; private protected set; }
+
     /// <summary>Enumerates canonical persistent state without flattening tensor-backed components.</summary>
     public virtual IEnumerable<AiDotNet.Models.Parameters.ParameterChunk<T>> GetParameterStateChunks()
         => AiDotNet.Models.Parameters.ParameterChunkRestore<T>.Read(this, typeof(MultiLabelClassifierBase<T>), Registry, GetParameters);
@@ -52,6 +60,7 @@ public abstract partial class MultiLabelClassifierBase<T> : IMultiLabelClassifie
     /// <param name="state">The registry to declare into.</param>
     protected virtual void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
     {
+        AiDotNet.Helpers.FitSeed.Declare(state, nameof(UsedSeed), () => UsedSeed, seed => UsedSeed = seed);
     }
     /// <summary>Generated state declarations for fields declared across this model's hierarchy.</summary>
     /// <param name="state">The registry to declare into.</param>

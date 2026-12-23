@@ -633,12 +633,13 @@ public partial class MTGNN<T> : ForecastingModelBase<T>
     /// </summary>
     protected override Tensor<T> ForwardNativeForTraining(Tensor<T> input)
     {
-        var current = ReshapeToNodes(input);
+        int batch = SampleCount(input);
+        var current = ReshapeToNodes(input, batch);
         foreach (var layer in Layers)
             current = layer.Forward(current);
         if (_useNativeMode && _nodeEmbedding1 is not null && _nodeEmbedding2 is not null)
-            current = ApplyMixHopPropagationTape(current, ComputeAdaptiveAdjacency(_nodeEmbedding1, _nodeEmbedding2));
-        return current;
+            current = PropagateEachSample(current, batch, ComputeAdaptiveAdjacency(_nodeEmbedding1, _nodeEmbedding2));
+        return ShapeBatchOutput(current, batch);
     }
 
     /// <summary>
@@ -646,13 +647,55 @@ public partial class MTGNN<T> : ForecastingModelBase<T>
     /// dimension) via the tape-aware Engine.Reshape so the per-node MLP layers apply
     /// SHARED weights across nodes and gradients flow back to the input.
     /// </summary>
-    private Tensor<T> ReshapeToNodes(Tensor<T> input)
+    /// <remarks>
+    /// A batch of B samples, each [numNodes, sequence, features], becomes B * numNodes node rows. Reading the whole
+    /// batch as one sample, as this did, gave each node all B windows as its features: one forecast for the batch, and
+    /// a first layer sized by the batch, which the next call with another batch size silently re-sized, so a forecast
+    /// depended on the previous call.
+    /// </remarks>
+    private Tensor<T> ReshapeToNodes(Tensor<T> input, int batch)
     {
         int totalSize = input.Length;
-        int featuresPerNode = totalSize / _numNodes;
-        return featuresPerNode * _numNodes == totalSize
-            ? Engine.Reshape(input, new[] { _numNodes, featuresPerNode })
+        int featuresPerNode = totalSize / (batch * _numNodes);
+        return featuresPerNode * batch * _numNodes == totalSize
+            ? Engine.Reshape(input, new[] { batch * _numNodes, featuresPerNode })
             : FlattenInput(input);
+    }
+
+    /// <summary>
+    /// The number of samples in <paramref name="input"/>: its leading axis when that axis holds whole samples of
+    /// numNodes x sequenceLength x numFeatures values and there is more than one, otherwise 1.
+    /// </summary>
+    private int SampleCount(Tensor<T> input)
+    {
+        long perSample = (long)_numNodes * _sequenceLength * Math.Max(1, _numFeatures);
+        if (input.Rank < 2 || input.Shape[0] <= 1 || perSample <= 0)
+            return 1;
+        return input.Length == input.Shape[0] * perSample ? input.Shape[0] : 1;
+    }
+
+    /// <summary>Mix-hop propagation over each sample's own nodes.</summary>
+    private Tensor<T> PropagateEachSample(Tensor<T> nodeRows, int batch, Tensor<T> adjacency)
+    {
+        if (batch == 1)
+            return ApplyMixHopPropagationTape(nodeRows, adjacency);
+
+        int width = nodeRows.Length / (batch * _numNodes);
+        var nodes = Engine.Reshape(nodeRows, new[] { batch * _numNodes, width });
+        var samples = new Tensor<T>[batch];
+        for (int b = 0; b < batch; b++)
+            samples[b] = ApplyMixHopPropagationTape(Engine.TensorNarrow(nodes, 0, b * _numNodes, _numNodes), adjacency);
+        return Engine.TensorConcatenate(samples, 0);
+    }
+
+    /// <summary>A batch's node rows as [batch, width] (one node) or [batch, numNodes, width].</summary>
+    private Tensor<T> ShapeBatchOutput(Tensor<T> nodeRows, int batch)
+    {
+        if (batch == 1)
+            return nodeRows;
+
+        int width = nodeRows.Length / (batch * _numNodes);
+        return Engine.Reshape(nodeRows, _numNodes == 1 ? new[] { batch, width } : new[] { batch, _numNodes, width });
     }
 
     /// <summary>
@@ -904,7 +947,8 @@ public partial class MTGNN<T> : ForecastingModelBase<T>
     /// </remarks>
     public Tensor<T> Forward(Tensor<T> input)
     {
-        var current = ReshapeToNodes(input);
+        int batch = SampleCount(input);
+        var current = ReshapeToNodes(input, batch);
 
         // Per-node temporal stack (shared weights across nodes).
         foreach (var layer in Layers)
@@ -912,15 +956,15 @@ public partial class MTGNN<T> : ForecastingModelBase<T>
             current = layer.Forward(current);
         }
 
-        // Mix-hop graph propagation (spatial aggregation). Use the tape-aware variant
+        // Mix-hop graph propagation (spatial aggregation) over each sample's own nodes. Use the tape-aware variant
         // so inference matches the training forward (determinism / Clone parity).
         var adaptiveAdjacency = _useNativeMode ? CurrentAdaptiveAdjacency() : null;
         if (adaptiveAdjacency is not null)
         {
-            current = ApplyMixHopPropagationTape(current, adaptiveAdjacency);
+            current = PropagateEachSample(current, batch, adaptiveAdjacency);
         }
 
-        return current;
+        return ShapeBatchOutput(current, batch);
     }
 
     /// <summary>

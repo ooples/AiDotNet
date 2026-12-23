@@ -346,8 +346,7 @@ public class BaseClassWave2HotpathTests
         var opts = new OptimizationAlgorithmOptions<double, Matrix<double>, Vector<double>>
         {
             UseEarlyStopping = true,
-            EarlyStoppingPatience = 5,
-            BadFitPatience = 3
+            EarlyStoppingPatience = 5
         };
         var opt = new TestEarlyStopOptimizer(opts);
 
@@ -480,8 +479,7 @@ public class BaseClassWave2HotpathTests
         var opt = new TestEarlyStopOptimizer(new OptimizationAlgorithmOptions<double, Matrix<double>, Vector<double>>
         {
             UseEarlyStopping = true,
-            EarlyStoppingPatience = 20,
-            BadFitPatience = 10
+            EarlyStoppingPatience = 20
         });
         for (int i = 0; i < 500; i++)
         {
@@ -568,8 +566,7 @@ public class BaseClassWave2HotpathTests
         var shortOpt = new TestEarlyStopOptimizer(new OptimizationAlgorithmOptions<double, Matrix<double>, Vector<double>>
         {
             UseEarlyStopping = true,
-            EarlyStoppingPatience = 20,
-            BadFitPatience = 10
+            EarlyStoppingPatience = 20
         });
         for (int i = 0; i < 19; i++)
         {

@@ -58,7 +58,7 @@ public class TextPrototypeAlignmentTests
             double Similarity(int j, bool positive) => Cosine(r => Coordinate(e, r, feature),
                 r => positive ? Coordinate(view, r, j) : Coordinate(e, (r + 1) % n, j), n);
             double spread = Enumerable.Range(0, p).Sum(j => Math.Exp(Similarity(j, true)) + Math.Exp(Similarity(j, false)));
-            expected += -(Similarity(i, true) - Similarity(i, false)) - (Similarity(i, true) - Math.Log(spread));
+            expected -= Similarity(i, true) - Math.Log(spread); // Eq. 2 after its arrow, which replaces the plain difference
             for (int r = 0; r < n; r++)
             {
                 int row = r;
@@ -104,6 +104,44 @@ public class TextPrototypeAlignmentTests
         Assert.True(Math.Abs(one - forecast) > 1e-6, "the alignment loss does not reach the training loss.");
         Assert.Equal(3 * (one - forecast), three - forecast, 8);
         Assert.Throws<ArgumentOutOfRangeException>(() => Model(-0.1));
+    }
+
+    [Fact]
+    public void GradientAccumulation_TrainsTheAlignmentToo()
+    {
+        Vector<double>? initial = null;
+        double Loss(double weight)
+        {
+            using var model = Model(weight);
+            StartFrom(model, ref initial);
+            model.TrainWithGradientAccumulation(Windows(4, 0.2), Wave(4, 2, 0.9), batchSize: 2);
+            return model.GetLastLoss();
+        }
+
+        double forecast = Loss(0), one = Loss(1), three = Loss(3);
+        Assert.True(Math.Abs(one - forecast) > 1e-6, "accumulation trains the forecast loss alone.");
+        Assert.Equal(3 * (one - forecast), three - forecast, 8);
+    }
+
+    [Fact]
+    public void ArchitectureSeed_FixesTheAugmentedViews()
+    {
+        Vector<double>? initial = null;
+        double Loss()
+        {
+            var architecture = new NeuralNetworkArchitecture<double>(InputType.OneDimensional, NeuralNetworkTaskType.Regression,
+                NetworkComplexity.Simple, inputSize: 16, outputSize: 2) { RandomSeed = 11 };
+            using var model = new TEST<double>(architecture, new TESTOptions<double>
+            {
+                ContextLength = 16, ForecastHorizon = 2, PatchLength = 4, HiddenDimension = 8, NumLayers = 1, NumHeads = 2,
+                DropoutRate = 0, AlignmentWeight = 1, NumPrototypes = 5, TextEmbeddingDimension = 6,
+            });
+            StartFrom(model, ref initial);
+            model.Train(Windows(2, 0.2), Wave(2, 2, 0.9));
+            return model.GetLastLoss();
+        }
+
+        Assert.Equal(Loss(), Loss(), 12);
     }
 
     [Fact]

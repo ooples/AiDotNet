@@ -326,14 +326,24 @@ public static class ConcertoCrossModalObjective<T>
             var share = new double[numPoints];
             for (int i = 0; i < numPoints; i++) share[i] = 1.0 / occupied[v][patchOf[v][i]];
             var weights = new double[patchCount];
-            for (int p = 0; p < patchCount; p++) weights[p] = occupied[v][p] > 0 ? 1.0 / matched : 0.0;
+            var seen = new double[patchCount * width];
+            for (int p = 0; p < patchCount; p++)
+            {
+                weights[p] = occupied[v][p] > 0 ? 1.0 / matched : 0.0;
+                if (occupied[v][p] > 0) for (int c = 0; c < width; c++) seen[p * width + c] = 1.0;
+            }
+
+            // A patch no point falls in has no part in the loss, whatever its features hold: a zero weight would still
+            // turn a NaN there into a NaN loss.
+            var features = Engine.TensorSlice(views[v].ImagePatchFeatures, new[] { 0, 0 }, new[] { patchCount, width });
+            features = Engine.TensorWhere(
+                Engine.TensorGreaterThan(PointCloudLeaves.Values<T>(seen, new[] { patchCount, width }), NumOps.Zero),
+                features, new Tensor<T>(new[] { patchCount, width }));
             staged.Add(new ConcertoStagedView<T>(patchCount,
                 PointCloudLeaves.Rows(PointCloudLeaves.PadPoints(patchOf[v], clouds, pointCapacity, 1, patchCount)),
                 PointCloudLeaves.Column<T>(PointCloudLeaves.PadPoints(share, clouds, pointCapacity, 1, 0.0), clouds * pointCapacity),
                 PointCloudLeaves.Values<T>(new double[(patchCount + 1) * width], new[] { patchCount + 1, width }),
-                PointCloudLeaves.Copy(NormalizeRows(
-                    Engine.TensorSlice(views[v].ImagePatchFeatures, new[] { 0, 0 }, new[] { patchCount, width }),
-                    RepresentableEpsilon(CosineEpsilon * CosineEpsilon))),
+                PointCloudLeaves.Copy(NormalizeRows(features, RepresentableEpsilon(CosineEpsilon * CosineEpsilon))),
                 PointCloudLeaves.Column<T>(weights, patchCount)));
         }
 

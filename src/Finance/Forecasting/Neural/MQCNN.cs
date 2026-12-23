@@ -362,6 +362,7 @@ public partial class MQCNN<T> : ForecastingModelBase<T>
         {
             Layers.AddRange(Architecture.Layers);
             ValidateCustomLayersWithOwnershipRollback(Layers);
+            ExtractLayerReferences();
         }
         else if (_useNativeMode)
         {

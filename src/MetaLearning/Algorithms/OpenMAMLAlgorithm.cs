@@ -96,7 +96,7 @@ public partial class OpenMAMLAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, 
     public OpenMAMLAlgorithm(OpenMAMLOptions<T, TInput, TOutput> options)
         : base(
             options.MetaModel,
-            options.LossFunction ?? NeuralNetworkHelper<T>.GetDefaultLossFunction(NeuralNetworkTaskType.MultiClassClassification),
+            options.LossFunction ?? ClassificationLossFor(options.MetaModel),
             options, options.DataLoader, options.MetaOptimizer, options.InnerOptimizer)
     {
         _openMAMLOptions = options;

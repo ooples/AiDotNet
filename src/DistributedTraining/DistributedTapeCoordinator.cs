@@ -1687,7 +1687,8 @@ internal sealed class DistributedTapeCoordinator<T> : IDisposable
         return unchecked((int)(c0 | (c1 << 7) | (c2 << 14) | (c3 << 21) | (c4 << 28)));
     }
 
-    private byte[] BroadcastBytePayload(byte[]? rank0Bytes, int root)
+    /// <summary>Gives every rank the root's bytes; empty when the root passed null or none.</summary>
+    internal byte[] BroadcastBytePayload(byte[]? rank0Bytes, int root)
     {
         if (WorldSize <= 1)
         {

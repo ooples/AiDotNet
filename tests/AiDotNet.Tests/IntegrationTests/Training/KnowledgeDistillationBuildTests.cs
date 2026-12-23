@@ -91,6 +91,9 @@ public class KnowledgeDistillationBuildTests
                 TeacherForward = Teacher,
                 Temperature = 2.0,
                 Alpha = 0.0, // pure distillation: match the teacher only, so the assertion is unambiguous
+                // The assertion reads the last epoch's loss, not the best one. At this learning rate Adam overshoots the
+                // teacher first, and stopping there can leave the loss above where it started.
+                UseEarlyStopping = false,
             })
             .ConfigureDataLoader(new InMemoryDataLoader<double, Tensor<double>, Tensor<double>>(x, y))
             .BuildAsync();

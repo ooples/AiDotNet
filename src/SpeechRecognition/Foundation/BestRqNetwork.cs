@@ -300,9 +300,15 @@ internal sealed class BestRqNetwork<T>
         return count == 0 ? sum : _engine.TensorMultiplyScalar(sum, NumOps.FromDouble(1.0 / (count * (double)_o.NumCodebooks)));
     }
 
+    /// <summary><see cref="Features"/> of a waveform as engine operations.</summary>
     public Tensor<T> FeatureTensor(Tensor<T> waveform)
     {
-        var mel = _mel.Forward(waveform);
+        // The unit-RMS scaling Features applies: the mel's log offset keeps the later normalization from undoing a gain.
+        var allAxes = Enumerable.Range(0, waveform.Rank).ToArray();
+        var rms = _engine.TensorSqrt(_engine.ReduceMean(_engine.TensorMultiply(waveform, waveform), allAxes, keepDims: true));
+        var scale = _engine.TensorWhere(_engine.TensorGreaterThan(rms, NumOps.FromDouble(1e-12)), rms,
+            _engine.TensorAddScalar(new Tensor<T>(rms.Shape.ToArray()), NumOps.One));
+        var mel = _mel.Forward(_engine.TensorDivide(waveform, _engine.TensorBroadcastTo(scale, waveform.Shape.ToArray())));
         int frames = mel.Shape[0], bins = mel.Shape[1];
         var mean = _engine.TensorBroadcastTo(_engine.ReduceMean(mel, new[] { 0 }, keepDims: true), new[] { frames, bins });
         var centered = _engine.TensorSubtract(mel, mean);

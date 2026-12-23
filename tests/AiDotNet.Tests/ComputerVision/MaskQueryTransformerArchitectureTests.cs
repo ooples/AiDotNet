@@ -1036,4 +1036,53 @@ public class MaskQueryTransformerArchitectureTests
         Assert.All(after, v => Assert.True(!double.IsNaN(v) && !double.IsInfinity(v)));
         Assert.True(before.Zip(after, (a, b) => Math.Abs(a - b)).Max() > 1e-9, "The training step left the prediction unchanged.");
     }
+
+    private static SegmentationModelBase<double> ClipModel(string name, double? userNorm, bool suppliedLayers)
+    {
+        var layers = suppliedLayers
+            ? new List<ILayer<double>> { new ConvolutionalLayer<double>(Classes, 3, 1, 1, (IActivationFunction<double>)new IdentityActivation<double>()) }
+            : null;
+        switch (name)
+        {
+            case "MaskDINO":
+                var maskDino = new MaskDINOOptions { NumClasses = Classes, ArchitectureOverride = TinyMaskDino(TinyResNet(), 4, 0, false), Seed = 7 };
+                if (userNorm is { } a) maskDino.MaxGradNorm = a;
+                return new MaskDINO<double>(Arch(layers: layers), options: maskDino);
+            case "MixedQueryTransformer":
+                var mq = new MixedQueryTransformerOptions
+                { NumClasses = Classes, ArchitectureOverride = TinyMaskDino(TinyResNet(), 4, 2, false) with { TextDim = 12 }, Seed = 7 };
+                if (userNorm is { } b) mq.MaxGradNorm = b;
+                return new MixedQueryTransformer<double>(Arch(layers: layers), options: mq);
+            case "UNINEXT":
+                var uninext = new UNINEXTOptions { NumClasses = Classes, ArchitectureOverride = TinyUninext(), Seed = 7 };
+                if (userNorm is { } c) uninext.MaxGradNorm = c;
+                return new UNINEXT<double>(Arch(layers: layers), options: uninext);
+            default:
+                throw new ArgumentOutOfRangeException(nameof(name));
+        }
+    }
+
+    /// <summary>
+    /// One clip norm per step: the network and the detectron2 solver (or, on supplied layers, the default optimizer)
+    /// both clip at <c>MaxGradNorm</c>, which defaults to the official full-model CLIP_VALUE (Mask DINO 0.01, UNINEXT 0.1;
+    /// MQ-Former has no official code and takes Mask DINO's), and a user's value (0 turns clipping off) reaches both.
+    /// </summary>
+    [Theory]
+    [InlineData("MaskDINO", null, 0.01, false)]
+    [InlineData("MaskDINO", 0.5, 0.5, true)]
+    [InlineData("MixedQueryTransformer", null, 0.01, false)]
+    [InlineData("MixedQueryTransformer", 0.5, 0.5, false)]
+    [InlineData("MixedQueryTransformer", 0.5, 0.5, true)]
+    [InlineData("MixedQueryTransformer", 0.0, 0.0, false)]
+    [InlineData("UNINEXT", null, 0.1, false)]
+    [InlineData("UNINEXT", 0.25, 0.25, true)]
+    public void GradientClip_IsOneNormOnTheNetworkAndTheSolver(string name, double? userNorm, double expected, bool suppliedLayers)
+    {
+        using var model = ClipModel(name, userNorm, suppliedLayers);
+        var optimizer = model.TrainingOptimizer as AiDotNet.Optimizers.GradientBasedOptimizerBase<double, Tensor<double>, Tensor<double>>
+            ?? throw new InvalidOperationException("The model built no gradient-based optimizer.");
+        Assert.Equal(expected, model.MaxGradNormValue, 12);
+        Assert.Equal(expected, optimizer.TapeStepGradientClipNorm, 12);
+        Assert.Equal(expected, NeuralNetworkBase<double>.EffectiveGlobalGradNormClip(optimizer, model.MaxGradNormValue), 12);
+    }
 }

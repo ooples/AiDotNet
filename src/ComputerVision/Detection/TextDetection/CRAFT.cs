@@ -108,8 +108,8 @@ public partial class CRAFT<T> : TextDetectorBase<T>
         // conv_cls: 3x3 (h/16), 3x3 (h/16), 3x3 (h/32), 1x1 (h/32), each with ReLU, then 1x1 to the two scores.
         // Floor the narrowest Nano head at 16/8 channels so four stacked ReLU convs do not collapse to dead
         // 2-channel bottlenecks; Medium/Large/XLarge keep the exact paper ratios (h/16, h/32).
-        int clsWide = Math.Max(16, h / 16);
-        int clsNarrow = Math.Max(8, h / 32);
+        int clsWide = Math.Max(MinimumWideClassifier, h / 16);
+        int clsNarrow = Math.Max(MinimumNarrowClassifier, h / 32);
         _cls0 = new Conv2D<T>(outs[3], clsWide, kernelSize: 3, padding: 1);
         _cls2 = new Conv2D<T>(clsWide, clsWide, kernelSize: 3, padding: 1);
         _cls4 = new Conv2D<T>(clsWide, clsNarrow, kernelSize: 3, padding: 1);
@@ -121,6 +121,9 @@ public partial class CRAFT<T> : TextDetectorBase<T>
         // must not read or update batch statistics. Training switches the mode and restores it.
         SetTrainingMode(false);
     }
+
+    private const int MinimumWideClassifier = 16;
+    private const int MinimumNarrowClassifier = 8;
 
     private static int GetHiddenDim(ModelSize size) => size switch
     {
@@ -235,8 +238,8 @@ public partial class CRAFT<T> : TextDetectorBase<T>
             Conv(merges[i].Fuse, prefix + "3", outs[i], mids[i], 3);
             Norm(merges[i].FuseNorm, prefix + "4", outs[i]);
         }
-        int clsWide = Math.Max(16, h / 16);
-        int clsNarrow = Math.Max(8, h / 32);
+        int clsWide = Math.Max(MinimumWideClassifier, h / 16);
+        int clsNarrow = Math.Max(MinimumNarrowClassifier, h / 32);
         Conv(_cls0, "conv_cls.0", clsWide, outs[3], 3);
         Conv(_cls2, "conv_cls.2", clsWide, clsWide, 3);
         Conv(_cls4, "conv_cls.4", clsNarrow, clsWide, 3);
@@ -486,7 +489,7 @@ public partial class CRAFT<T> : TextDetectorBase<T>
         }
 
         int version = reader.ReadInt32();
-        if (version != 3)
+        if (version is not (3 or 4))
         {
             throw new InvalidDataException($"Unsupported CRAFT model version: {version}. Version 1 files use the former ResNet backbone layout and version 2 files the former single-convolution decoder, neither of which can be read as the current CRAFT U-network; re-save or re-export the weights with this version.");
         }
@@ -506,6 +509,17 @@ public partial class CRAFT<T> : TextDetectorBase<T>
                 $"CRAFT configuration mismatch. Expected hiddenDim={_hiddenDim}, got hiddenDim={hiddenDim}");
         }
 
+        // Version 3 sized the classifier h/16 and h/32 without a minimum. Checked before any parameter is read, so a
+        // rejected file leaves the model as it was.
+        if (version == 3 && (hiddenDim / 16 < MinimumWideClassifier || hiddenDim / 32 < MinimumNarrowClassifier))
+        {
+            throw new InvalidDataException(
+                $"This version 3 CRAFT file cannot be loaded: the model must be retrained. Its classifier has {hiddenDim / 16} and "
+                + $"{hiddenDim / 32} channels, too few to train reliably, so CRAFT now uses "
+                + $"{Math.Max(MinimumWideClassifier, hiddenDim / 16)} and {Math.Max(MinimumNarrowClassifier, hiddenDim / 32)}, "
+                + "and the saved weights do not fit those layers.");
+        }
+
         // Read component weights
         EnsureBackbone.ReadParameters(reader);
         foreach (var (_, read) in HeadParts()) read(reader);
@@ -519,7 +533,9 @@ public partial class CRAFT<T> : TextDetectorBase<T>
 
         // Write header
         writer.Write(0x43524146); // "CRAF" in ASCII
-        writer.Write(3); // Version 3: VGG16-BN backbone cut as CRAFT's basenet, and the CRAFT U-network decoder
+        // Version 3: VGG16-BN backbone cut as CRAFT's basenet, and the CRAFT U-network decoder. Version 4: the classifier
+        // has at least 16 and 8 channels.
+        writer.Write(4);
         writer.Write(Name);
         writer.Write(_hiddenDim);
 

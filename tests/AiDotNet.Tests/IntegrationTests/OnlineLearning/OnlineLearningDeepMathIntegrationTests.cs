@@ -17,6 +17,26 @@ public class OnlineLearningDeepMathIntegrationTests
     private const double Tolerance = 1e-10;
     private const double MediumTolerance = 1e-4;
 
+    [Fact]
+    public void SGDRegressor_Train_AveragesTargetsWhoseSumOverflows()
+    {
+        var sgd = new OnlineSGDRegressor<double>();
+        sgd.Train(new Matrix<double>(new double[,] { { 0.0 }, { 0.0 } }), new Vector<double>(new[] { 1e308, 1e308 }));
+        Assert.Equal(1e308, sgd.GetBias());
+    }
+
+    [Theory]
+    [InlineData(SGDLossType.Huber)]
+    [InlineData(SGDLossType.EpsilonInsensitive)]
+    public void SGDRegressor_Train_BoundedStepsKeepGoingTowardFarTargets(SGDLossType loss)
+    {
+        // Every epoch adds two to the weight, for all 1000 epochs: the targets are still far away.
+        var sgd = new OnlineSGDRegressor<double>(learningRate: 1.0, learningRateSchedule: LearningRateSchedule.Constant,
+            l1Penalty: 0.0, l2Penalty: 0.0, fitIntercept: false, loss: loss, epsilon: 1.0);
+        sgd.Train(new Matrix<double>(new double[,] { { -1.0 }, { 1.0 } }), new Vector<double>(new[] { -10000.0, 10000.0 }));
+        Assert.Equal(2000.0, (sgd.GetWeights() ?? throw new InvalidOperationException("No weights."))[0], 9);
+    }
+
     #region SGD Regressor - Hand-Computed Update Tests
 
     [Fact(Timeout = 120000)]

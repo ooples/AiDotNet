@@ -11,6 +11,7 @@ using AiDotNet.KnowledgeDistillation;
 using AiDotNet.LossFunctions;
 using AiDotNet.MetaLearning.Algorithms;
 using AiDotNet.MetaLearning.Options;
+using AiDotNet.Models.Inputs;
 using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
@@ -82,6 +83,50 @@ public class JoinedParameterStepTests
         var expected = JoinedParameterStep<double>.Run(Adam(0.1), V(1, 2), V(0.01, -0.01));
 
         Assert.Equal(expected.ToArray(), actual.ToArray());
+    });
+
+    [Fact]
+    public void Run_AfterLoadingACheckpointOfAnotherSize_ContinuesTheCheckpoint() => OnCpu(() =>
+    {
+        var saved = Adam(0.1);
+        for (int t = 0; t < 4; t++) JoinedParameterStep<double>.Run(saved, V(1, 2, 3), V(5, 5, 5));
+        var checkpoint = saved.Serialize();
+        var used = Adam(0.1);
+        JoinedParameterStep<double>.Run(used, V(1, 2), V(1, 1));
+        used.Deserialize(checkpoint);
+
+        var expected = JoinedParameterStep<double>.Run(saved, V(1, 2, 3), V(0.01, -0.01, 1));
+        Assert.Equal(expected.ToArray(), JoinedParameterStep<double>.Run(used, V(1, 2, 3), V(0.01, -0.01, 1)).ToArray());
+    });
+
+    [Fact]
+    public void Adam8Bit_StartsOverWithTheJoinedState() => OnCpu(() =>
+    {
+        Adam8BitOptimizer<double, Matrix<double>, Vector<double>> Create() => new(null,
+            new Adam8BitOptimizerOptions<double, Matrix<double>, Vector<double>> { InitialLearningRate = 0.1 });
+        var saved = Create();
+        for (int t = 0; t < 4; t++) JoinedParameterStep<double>.Run(saved, V(1, 2, 3), V(5, 5, 5));
+        var restored = Create();
+        restored.Deserialize(saved.Serialize());
+        saved.RestartJoinedState();
+        restored.RestartJoinedState();
+
+        var expected = JoinedParameterStep<double>.Run(Create(), V(1, 2, 3), V(0.01, -0.01, 1)).ToArray();
+        Assert.Equal(expected, JoinedParameterStep<double>.Run(saved, V(1, 2, 3), V(0.01, -0.01, 1)).ToArray());
+        Assert.Equal(expected, JoinedParameterStep<double>.Run(restored, V(1, 2, 3), V(0.01, -0.01, 1)).ToArray());
+    });
+
+    [Fact]
+    public void AdamW_AppliesItsMasksByPosition_WhenMaskParametersNamesOtherTensors() => OnCpu(() =>
+    {
+        AdamWOptimizer<double, Matrix<double>, Vector<double>> Create(IReadOnlyList<Tensor<double>>? named) => new(null,
+            new AdamWOptimizerOptions<double, Matrix<double>, Vector<double>>
+            {
+                InitialLearningRate = 0.1, WeightDecay = 0.5, WeightDecayMask = V(1, 0, 1), MaskParameters = named,
+            });
+        var positional = JoinedParameterStep<double>.Run(Create(null), V(1, 2, 3), V(1, 1, 1));
+        var named = JoinedParameterStep<double>.Run(Create(new[] { new Tensor<double>(new[] { 3 }) }), V(1, 2, 3), V(1, 1, 1));
+        Assert.Equal(positional.ToArray(), named.ToArray());
     });
 
     private sealed class LambProbe : LAMBOptimizer<double, Matrix<double>, Vector<double>>
@@ -383,7 +428,9 @@ public class JoinedParameterStepTests
             for (int i = 0; i < 3; i++) p = optimizer.StepJoined(p, Gradient(p));
         }
 
-        var start = V(-0.3, 0.7, 1.1);
+        // Conjugate gradient restarts from steepest descent where its conjugate direction points uphill, which it does at
+        // the other start after these steps: a restarted step equals a first one whether or not the solver was reset.
+        var start = name == "ConjugateGradient" ? V(0.3, -0.7, 0.1) : V(-0.3, 0.7, 1.1);
         var first = New(name).StepJoined(start, Gradient(start)).ToArray();
         var used = New(name);
         Train(used);
@@ -456,12 +503,69 @@ public class JoinedParameterStepTests
             InitialLearningRate = 1.0,
             UseAdaptiveLearningRate = false,
             MaxIterations = 30,
+            // A vector model otherwise trains with the options' default L2 penalty, whose optimum is not the exact fit.
+            Regularization = new AiDotNet.Regularization.NoRegularization<double, TInput, TOutput>(),
         })
         : new LevenbergMarquardtOptimizer<double, TInput, TOutput>(model, new LevenbergMarquardtOptimizerOptions<double, TInput, TOutput>
         {
             InitialDampingFactor = 0.001,
             MaxIterations = 6,
         });
+
+    /// <summary>Exposes the gradient and Hessian Newton's method solves with.</summary>
+    private sealed class NewtonProbe : NewtonMethodOptimizer<double, Matrix<double>, Vector<double>>
+    {
+        public NewtonProbe(IFullModel<double, Matrix<double>, Vector<double>> model, IRegularization<double, Matrix<double>, Vector<double>>? regularization)
+            : base(model, ProbeOptions(regularization)) { }
+
+        private static NewtonMethodOptimizerOptions<double, Matrix<double>, Vector<double>> ProbeOptions(
+            IRegularization<double, Matrix<double>, Vector<double>>? regularization)
+        {
+            var options = new NewtonMethodOptimizerOptions<double, Matrix<double>, Vector<double>> { EnableGradientClipping = false };
+            if (regularization is not null) options.Regularization = regularization;
+            return options;
+        }
+
+        public Vector<double> Gradient(IFullModel<double, Matrix<double>, Vector<double>> model, Matrix<double> x, Vector<double> y) =>
+            CalculateGradient(model, x, y);
+
+        public Matrix<double> Hessian(IFullModel<double, Matrix<double>, Vector<double>> model, Matrix<double> x, Vector<double> y) =>
+            ComputeHessianEfficiently(model, new OptimizationInputData<double, Matrix<double>, Vector<double>> { XTrain = x, YTrain = y });
+    }
+
+    [Fact]
+    public void Newton_SolvesAPenalizedQuadraticInOneStep_WhenThePenaltyOutweighsAFeature()
+    {
+        // The second feature is a thousand times smaller, so the default L2 penalty is nearly all of its curvature. With
+        // the loss's curvature alone the step in that direction overshot by their ratio.
+        var (x, y) = LinearData(60, 2);
+        for (int r = 0; r < 60; r++) x[r, 1] *= 1e-3;
+        var model = new LinearVectorModel(2);
+        var newton = new NewtonProbe(model, regularization: null);
+
+        var step = AiDotNet.Helpers.MatrixSolutionHelper.SolveLinearSystem(
+            newton.Hessian(model, x, y), newton.Gradient(model, x, y), MatrixDecompositionType.Lu);
+        var solved = model.WithParameters(model.GetParameters().Subtract(step));
+
+        foreach (double slope in newton.Gradient(solved, x, y)) Assert.True(Math.Abs(slope) < 1e-6, $"gradient {slope:R} after one step");
+    }
+
+    [Fact]
+    public void Newton_AddsNoCurvatureForAnL1Penalty()
+    {
+        var (x, y) = LinearData(60, 2);
+        var model = new LinearVectorModel(2).WithParameters(V(0.0, -0.4, 0.2));
+        var plain = new NewtonProbe(model, new AiDotNet.Regularization.NoRegularization<double, Matrix<double>, Vector<double>>());
+        var penalized = new NewtonProbe(model, new AiDotNet.Regularization.L1Regularization<double, Matrix<double>, Vector<double>>(
+            new AiDotNet.Models.RegularizationOptions { Type = RegularizationType.L1, Strength = 0.5 }));
+
+        var expected = plain.Hessian(model, x, y);
+        var actual = penalized.Hessian(model, x, y);
+        for (int i = 0; i < 3; i++)
+        {
+            for (int j = 0; j < 3; j++) Assert.Equal(expected[i, j], actual[i, j], 9);
+        }
+    }
 
     [Theory]
     [InlineData("network")]

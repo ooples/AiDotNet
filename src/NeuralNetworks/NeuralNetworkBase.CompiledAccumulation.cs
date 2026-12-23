@@ -207,6 +207,8 @@ public abstract partial class NeuralNetworkBase<T>
         if (typeof(T) != typeof(float) && typeof(T) != typeof(double)) return "numeric type is neither float nor double";
         if (!AiDotNet.Tensors.Engines.Optimization.TensorCodecOptions.Current.EnableCompilation) return "compilation disabled (TensorCodecOptions.EnableCompilation)";
         if (!SupportsFusedCompiledTraining || _parentOwnedTrainingGraph) return "model opts out of compiled training";
+        // Its data (draws, normalized inputs) is computed on the host for each micro-batch; a plan would replay the first's.
+        if (AccumulatesDeclaredObjective) return "the model's declared objective prepares each micro-batch on the host";
         if (StagesCompiledTrainingStep) return "each micro-batch of this model compiles through its staged objective instead";
         if (FusedTrainingDisabledByConfiguration) return "compiled training disabled by the model's configuration";
         if (TrainingForwardSkipsLayersPerStep) return PerStepLayerSkipReason;

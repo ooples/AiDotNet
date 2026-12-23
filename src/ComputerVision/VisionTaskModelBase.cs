@@ -133,6 +133,22 @@ public abstract class VisionTaskModelBase<T> : ModelBase<T, Tensor<T>, Tensor<T>
                 EnableGradientClipping = false,
             });
 
+    /// <summary>
+    /// SGD with heavy-ball momentum whose global gradient norm is clipped at 10, as the Ultralytics-derived YOLO
+    /// trainers step it (<c>clip_grad_norm_(self.model.parameters(), max_norm=10.0)</c> in <c>optimizer_step</c>).
+    /// </summary>
+    private protected IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> YoloSgdMomentum(double learningRate, double momentum)
+        => new AiDotNet.Optimizers.MomentumOptimizer<T, Tensor<T>, Tensor<T>>(this,
+            new AiDotNet.Models.Options.MomentumOptimizerOptions<T, Tensor<T>, Tensor<T>>
+            {
+                InitialLearningRate = learningRate,
+                InitialMomentum = momentum,
+                UseAdaptiveMomentum = false,
+                UseAdaptiveLearningRate = false,
+                EnableGradientClipping = true,
+                MaxGradientNorm = 10.0,
+            });
+
     /// <summary>ADADELTA (Zeiler 2012) at a fixed decay <paramref name="rho"/>. It has no learning rate (1.0).</summary>
     protected IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> PaperAdadelta(double rho, double epsilon)
         => new AiDotNet.Optimizers.AdaDeltaOptimizer<T, Tensor<T>, Tensor<T>>(this,

@@ -46,6 +46,28 @@ public class CheckpointManager<T, TInput, TOutput> : CheckpointManagerBase<T, TI
     /// </summary>
     private const string FusedOptimizerSuffix = ".optfused";
 
+    /// <summary>The sidecar of the training run's own state (<see cref="TrainingStateWriter"/>).</summary>
+    private const string TrainingSuffix = ".train";
+
+    /// <summary>
+    /// Writes state of the running training that belongs to neither the model nor the optimizer (a distillation run's
+    /// averaged weights and teacher) into every checkpoint saved while it is set.
+    /// </summary>
+    internal Action<Stream>? TrainingStateWriter { get; set; }
+
+    /// <summary>Opens the state <see cref="TrainingStateWriter"/> wrote with a checkpoint, or null when it has none.</summary>
+    internal Stream? OpenTrainingState(string checkpointId)
+    {
+        lock (SyncLock)
+        {
+            if (!_checkpoints.TryGetValue(checkpointId, out var metadata) || metadata.FilePath == null) return null;
+            var path = metadata.FilePath + TrainingSuffix;
+            if (!File.Exists(path)) return null;
+            ValidatePathWithinDirectory(path, CheckpointDirectory);
+            return File.OpenRead(path);
+        }
+    }
+
     private static void WriteJsonFile(object value, Stream file)
     {
         using var text = new StreamWriter(file, new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: false), 1024, leaveOpen: true);
@@ -120,6 +142,9 @@ public class CheckpointManager<T, TInput, TOutput> : CheckpointManagerBase<T, TI
                     });
                 if (model is ICheckpointableModel checkpointable)
                     Stage(StateSuffix, checkpointable.SaveState);
+                var trainingState = TrainingStateWriter;
+                if (trainingState is not null)
+                    Stage(TrainingSuffix, trainingState);
                 Stage(string.Empty, stream => WriteJsonFile(checkpoint, stream));
 
                 if (checkpoint.OptimizerDataInSidecar)
@@ -128,6 +153,8 @@ public class CheckpointManager<T, TInput, TOutput> : CheckpointManagerBase<T, TI
                     Publish(FusedOptimizerSuffix);
                 if (model is ICheckpointableModel)
                     Publish(StateSuffix);
+                if (trainingState is not null)
+                    Publish(TrainingSuffix);
                 Publish(string.Empty);
             }
             catch
@@ -419,7 +446,7 @@ public class CheckpointManager<T, TInput, TOutput> : CheckpointManagerBase<T, TI
             // Delete the model-state and optimizer sidecars written by SaveCheckpoint, if present.
             if (metadata.FilePath != null)
             {
-                foreach (var suffix in new[] { StateSuffix, OptimizerSuffix, FusedOptimizerSuffix })
+                foreach (var suffix in new[] { StateSuffix, OptimizerSuffix, FusedOptimizerSuffix, TrainingSuffix })
                 {
                     var sidecarPath = metadata.FilePath + suffix;
                     if (File.Exists(sidecarPath))

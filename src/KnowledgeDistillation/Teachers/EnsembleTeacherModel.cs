@@ -127,30 +127,32 @@ public class EnsembleTeacherModel<T> : TeacherModelBase<Vector<T>, Vector<T>, T>
         _teachers = teachers;
         _aggregationMode = aggregationMode;
 
-        // Validate or create weights
-        if (weights != null)
+        _weights = ResolveWeights(teachers.Length, weights);
+    }
+
+    /// <summary>
+    /// The weights of an ensemble's teachers: a checked copy of the given ones, or equal weights when null.
+    /// </summary>
+    /// <exception cref="ArgumentException">The weights do not match the teachers, lie outside [0, 1] or do not sum to 1.</exception>
+    internal static double[] ResolveWeights(int teacherCount, double[]? weights)
+    {
+        if (weights is null)
         {
-            if (weights.Length != teachers.Length)
-                throw new ArgumentException("Number of weights must match number of teachers", nameof(weights));
-
-            double sum = weights.Sum();
-            if (Math.Abs(sum - 1.0) > 1e-6)
-                throw new ArgumentException($"Weights must sum to 1.0, got {sum}", nameof(weights));
-
-            foreach (var weight in weights)
-            {
-                if (weight < 0 || weight > 1)
-                    throw new ArgumentException("Weights must be between 0 and 1", nameof(weights));
-            }
-
-            _weights = weights;
+            return Enumerable.Repeat(1.0 / teacherCount, teacherCount).ToArray();
         }
-        else
-        {
-            // Uniform weights
-            double uniformWeight = 1.0 / teachers.Length;
-            _weights = Enumerable.Repeat(uniformWeight, teachers.Length).ToArray();
-        }
+
+        if (weights.Length != teacherCount)
+            throw new ArgumentException("Number of weights must match number of teachers", nameof(weights));
+
+        // Written so that NaN fails.
+        if (weights.Any(weight => !(weight >= 0 && weight <= 1)))
+            throw new ArgumentException("Weights must be between 0 and 1", nameof(weights));
+
+        double sum = weights.Sum();
+        if (Math.Abs(sum - 1.0) > 1e-6)
+            throw new ArgumentException($"Weights must sum to 1.0, got {sum}", nameof(weights));
+
+        return (double[])weights.Clone();
     }
 
     /// <summary>

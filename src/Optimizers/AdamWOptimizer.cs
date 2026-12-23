@@ -322,8 +322,9 @@ public partial class AdamWOptimizer<T, TInput, TOutput> : GradientBasedOptimizer
         foreach (var parameter in stepParameters)
             flattenedParameterCount = checked(flattenedParameterCount + parameter.Length);
         // With MaskParameters the masks describe that list, and a step may reach only part of it. Positional masks
-        // describe the whole step, of which this call may get the parameters of one step count.
-        var maskOffsets = MaskOffsets();
+        // describe the whole step, of which this call may get the parameters of one step count. A joined step holds all of
+        // the caller's parameters in tensors of its own, which MaskParameters cannot name: its masks are positional.
+        var maskOffsets = StepsJoinedParameters ? null : MaskOffsets();
         if (maskOffsets is null && !ReferenceEquals(stepParameters, context.Parameters)
             && (_options.WeightDecayMask is not null || _options.LearningRateMask is not null))
             maskOffsets = OffsetsOf(stepParameters);

@@ -361,49 +361,60 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 System.Diagnostics.Trace.TraceWarning(
                     $"LoRA warmup forward failed (proceeding — layers that materialised get wrapped; " +
                     $"lazy ones skipped via IsShapeResolved guard): {ex}");
+
+                // A target layer whose shape is still unknown would be left without its adapter: that is another model
+                // than the one configured.
+                if (neuralNetForLoRA.Layers.OfType<NeuralNetworks.Layers.LayerBase<T>>().Any(layer =>
+                        loraTargetProbe is not null && loraTargetProbe.IsLoRATarget(layer) && !TryDeclareShapeSafely(layer)))
+                {
+                    throw;
+                }
             }
         }
 
         int adaptedCount = 0;
         int skippedLazyCount = 0;
-        for (int i = 0; i < neuralNetForLoRA.Layers.Count; i++)
+        neuralNetForLoRA.WithAdapterSeeds(generation: 0, () =>
         {
-            var originalLayer = neuralNetForLoRA.Layers[i];
-
-            // AiDotNet#1370: gate on TryDeclareShape() rather than IsShapeResolved.
-            // Layers like MHA that allocate weights from ctor-known dims return true
-            // from TryDeclareShape even when InputShape still has a -1 seq placeholder
-            // — LoRA wraps weight matrices, the seq placeholder doesn't matter.
-            //
-            // PR #1388 follow-up review C9PtZ: only probe TryDeclareShape on
-            // layers that ApplyLoRA would actually wrap. A non-target lazy
-            // layer (e.g. a lazy ActivationLayer or DropoutLayer) would get
-            // its TryDeclareShape called, potentially allocating weights or
-            // emitting a Trace warning, only for ApplyLoRA below to return
-            // it unchanged. Gate on the same IsLoRATarget predicate the
-            // pre-scan loop uses so the side effects of TryDeclareShape
-            // only run for actual adaptation candidates.
-            if (originalLayer is NeuralNetworks.Layers.LayerBase<T> lazyCheck
-                && (loraTargetProbe is null || loraTargetProbe.IsLoRATarget(lazyCheck))
-                && !TryDeclareShapeSafely(lazyCheck))
+            for (int i = 0; i < neuralNetForLoRA.Layers.Count; i++)
             {
-                skippedLazyCount++;
-                continue;
-            }
+                var originalLayer = neuralNetForLoRA.Layers[i];
 
-            var adaptedLayer = _loraConfiguration.ApplyLoRA(originalLayer);
+                // AiDotNet#1370: gate on TryDeclareShape() rather than IsShapeResolved.
+                // Layers like MHA that allocate weights from ctor-known dims return true
+                // from TryDeclareShape even when InputShape still has a -1 seq placeholder
+                // — LoRA wraps weight matrices, the seq placeholder doesn't matter.
+                //
+                // PR #1388 follow-up review C9PtZ: only probe TryDeclareShape on
+                // layers that ApplyLoRA would actually wrap. A non-target lazy
+                // layer (e.g. a lazy ActivationLayer or DropoutLayer) would get
+                // its TryDeclareShape called, potentially allocating weights or
+                // emitting a Trace warning, only for ApplyLoRA below to return
+                // it unchanged. Gate on the same IsLoRATarget predicate the
+                // pre-scan loop uses so the side effects of TryDeclareShape
+                // only run for actual adaptation candidates.
+                if (originalLayer is NeuralNetworks.Layers.LayerBase<T> lazyCheck
+                    && (loraTargetProbe is null || loraTargetProbe.IsLoRATarget(lazyCheck))
+                    && !TryDeclareShapeSafely(lazyCheck))
+                {
+                    skippedLazyCount++;
+                    continue;
+                }
 
-            // If the layer was adapted (wrapped with LoRA), update the list
-            if (!ReferenceEquals(originalLayer, adaptedLayer))
-            {
-                neuralNetForLoRA.Layers[i] = adaptedLayer;
-                adaptedCount++;
+                var adaptedLayer = _loraConfiguration.ApplyLoRA(originalLayer);
+
+                // If the layer was adapted (wrapped with LoRA), update the list
+                if (!ReferenceEquals(originalLayer, adaptedLayer))
+                {
+                    neuralNetForLoRA.Layers[i] = adaptedLayer;
+                    adaptedCount++;
+                }
             }
-        }
+        });
 
         if (skippedLazyCount > 0)
         {
-            System.Diagnostics.Trace.TraceInformation($"LoRA skipped {skippedLazyCount} layer(s) whose shape was not resolved post-warmup.");
+            _trainingNotices.Add($"LoRA skipped {skippedLazyCount} layer(s) whose shape is not known before training.");
         }
         System.Diagnostics.Trace.TraceInformation($"LoRA applied to {adaptedCount} layers (rank={_loraConfiguration.Rank}, alpha={_loraConfiguration.Alpha})");
     }

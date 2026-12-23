@@ -183,6 +183,39 @@ public class Mask2FormerFamilyReferenceTests
     }
 
     [Fact]
+    public void Mask2Former_EvaluatingTheObjectiveBetweenSteps_LeavesTheTrainingUnchanged()
+    {
+        // Swin with drop path 0.3: every training forward draws per-sample masks (the blocks' draw counters) and the
+        // set-prediction loss samples its mask points from the model's seeded generator. Evaluating the objective
+        // between steps draws both too, and must put them back, so the same seed trains to the same weights.
+        var configuration = Tiny(MultiScaleBackboneConfiguration.Swin(8, new[] { 1, 1, 2, 1 }, new[] { 1, 2, 2, 4 }, 2, Size, Size, 0.3));
+        Mask2Former<double> Build() => new Mask2Former<double>(Architecture(), options: new Mask2FormerOptions
+        {
+            NumClasses = Classes,
+            NumQueries = configuration.Queries,
+            ArchitectureOverride = configuration,
+            Seed = 7,
+        });
+        const int Steps = 3;
+        var plain = Build();
+        var evaluated = Build();
+        var objective = (AiDotNet.Interfaces.ITrainingObjectiveProvider<double>)evaluated;
+        var x = Image(3);
+        var y = Target();
+        for (int step = 0; step < Steps; step++)
+        {
+            plain.SetTrainingMode(true);
+            plain.Train(x, y);
+            evaluated.SetTrainingMode(true);
+            double value = objective.EvaluateTrainingObjective(x, y);
+            Assert.False(double.IsNaN(value) || double.IsInfinity(value), $"The objective at step {step} is {value}.");
+            evaluated.Train(x, y);
+        }
+
+        Assert.Equal(plain.GetParameters().ToArray(), evaluated.GetParameters().ToArray());
+    }
+
+    [Fact]
     public void Mask2Former_DeclaredObjective_WithAGivenLossFunction_IsTheStandardObjective()
     {
         var configuration = Tiny(TinySwin());
@@ -1314,6 +1347,21 @@ public class Mask2FormerFamilyReferenceTests
         var wrong = TinyDeva(DEVATrainingStage.TemporalPropagation);
         Assert.Throws<ArgumentException>(() => wrong.Train(Image(3), masks));
     }
+    }
+
+    // Two builds at the same seed start from the same weights, the propagation model's nested key and value encoders
+    // included, and take the same propagation step.
+    [Fact]
+    public void DEVA_SameSeed_BuildsAndTrainsThePropagationModelIdentically()
+    {
+        var (frames, masks) = FramePair();
+        var first = TinyDeva(DEVATrainingStage.TemporalPropagation);
+        var second = TinyDeva(DEVATrainingStage.TemporalPropagation);
+        Assert.Equal(first.GetParameters().ToArray(), second.GetParameters().ToArray());
+        first.TrainPropagation(frames, masks);
+        second.TrainPropagation(frames, masks);
+        Assert.Equal(first.GetParameters().ToArray(), second.GetParameters().ToArray());
+    }
 
     // Through the facade: the builder trains DEVA's propagation model on batched frame pairs [N, 2, C, H, W].
     [Fact(Timeout = 600000)]
@@ -1599,5 +1647,31 @@ public class Mask2FormerFamilyReferenceTests
             .Select(e => (e.EmbedDim, e.Depth, e.Heads, e.QueryBlocks)).ToArray();
         Assert.Equal(scaled.Length, scaled.Distinct().Count());
         Assert.All(scaled, e => Assert.True(e.EmbedDim % e.Heads == 0 && e.QueryBlocks <= e.Depth));
+    }
+
+    /// <summary>
+    /// UniVS clips once, at configs/univs/Base.yaml's full-model CLIP_VALUE 0.01: the network and the detectron2 solver
+    /// both take <c>MaxGradNorm</c>, so neither the library's 1.0 nor a second bound applies, and a user's value reaches both.
+    /// </summary>
+    [Theory]
+    [InlineData(null, 0.01)]
+    [InlineData(0.5, 0.5)]
+    [InlineData(0.0, 0.0)]
+    public void UniVS_GradientClip_IsOneNormOnTheNetworkAndTheSolver(double? userNorm, double expected)
+    {
+        var options = new UniVSOptions { NumClasses = Classes, ArchitectureOverride = Tiny(TinyResNet()), Seed = 3 };
+        if (userNorm is { } norm) options.MaxGradNorm = norm;
+        using var model = new UniVS<double>(Architecture(), options: options);
+        AssertOneClipNorm(model, expected);
+    }
+
+    // The network's own clip, the default optimizer's clip, and the bound a tape step applies (the smaller positive one).
+    private static void AssertOneClipNorm(SegmentationModelBase<double> model, double expected)
+    {
+        var optimizer = model.TrainingOptimizer as AiDotNet.Optimizers.GradientBasedOptimizerBase<double, Tensor<double>, Tensor<double>>
+            ?? throw new InvalidOperationException("The model built no gradient-based optimizer.");
+        Assert.Equal(expected, model.MaxGradNormValue, 12);
+        Assert.Equal(expected, optimizer.TapeStepGradientClipNorm, 12);
+        Assert.Equal(expected, NeuralNetworkBase<double>.EffectiveGlobalGradNormClip(optimizer, model.MaxGradNormValue), 12);
     }
 }

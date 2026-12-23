@@ -106,6 +106,37 @@ public sealed class DistillationLossAdapter<T> : LossFunctionBase<T>
     /// </summary>
     public Tensor<int>? CurrentTrueLabelIndices { get; set; }
 
+    /// <summary>
+    /// The label-smoothing factor <c>e</c>: every true label <c>y</c> over <c>K</c> classes is read as
+    /// <c>(1 - e) y + e / K</c> (Szegedy et al. 2016; PyTorch's <c>CrossEntropyLoss(label_smoothing)</c>). The teacher's
+    /// targets are never smoothed. 0 leaves the labels, and class indices, as they are.
+    /// </summary>
+    internal double LabelSmoothing { get; set; }
+
+    // The labels as smoothed [rows, cols] distributions. One class has nothing to spread the mass over.
+    private bool TrySmoothLabels(Tensor<T>? labels, Tensor<int>? indices, int rows, int cols, out Tensor<T>? smoothed)
+    {
+        smoothed = null;
+        if (LabelSmoothing <= 0.0 || cols < 2)
+            return false;
+
+        using var noGrad = new NoGradScope<T>();
+        Tensor<T> distributions;
+        if (indices is not null)
+            distributions = Engine.TensorOneHot<T>(indices, cols);
+        else if (labels is null)
+            return false;
+        else if (labels.Length == rows * cols)
+            distributions = Engine.Reshape(labels, new[] { rows, cols });
+        else
+            distributions = Engine.TensorOneHot<T>(Engine.Reshape(labels, new[] { rows }).Cast<int>(), cols);
+
+        smoothed = Engine.TensorAddScalar(
+            Engine.TensorMultiplyScalar(distributions, NumOps.FromDouble(1.0 - LabelSmoothing)),
+            NumOps.FromDouble(LabelSmoothing / cols));
+        return true;
+    }
+
     internal void SetPreExtractedSparseTeacherTargets(Tensor<int> topIndices, int outputClasses)
     {
         if (topIndices is null) throw new ArgumentNullException(nameof(topIndices));
@@ -555,6 +586,23 @@ public sealed class DistillationLossAdapter<T> : LossFunctionBase<T>
         out Tensor<T>? indicesAsT,
         out Tensor<int>? indicesInt)
     {
+        var layout = ResolveRawLabelLayout(rows, cols, out dense2D, out indicesAsT, out indicesInt);
+        if (!TrySmoothLabels(dense2D ?? indicesAsT, indicesInt, rows, cols, out var smoothed))
+            return layout;
+
+        dense2D = smoothed;
+        indicesAsT = null;
+        indicesInt = null;
+        return PreparedLabelLayout.Dense2D;
+    }
+
+    private PreparedLabelLayout ResolveRawLabelLayout(
+        int rows,
+        int cols,
+        out Tensor<T>? dense2D,
+        out Tensor<T>? indicesAsT,
+        out Tensor<int>? indicesInt)
+    {
         dense2D = null;
         indicesAsT = null;
         indicesInt = null;
@@ -609,6 +657,20 @@ public sealed class DistillationLossAdapter<T> : LossFunctionBase<T>
     }
 
     private void ResolveDirectLabelsForTensor(
+        int rows,
+        int cols,
+        out Tensor<T>? labelsTensor,
+        out Tensor<int>? labelIndices)
+    {
+        ResolveRawLabelsForTensor(rows, cols, out labelsTensor, out labelIndices);
+        if (TrySmoothLabels(labelsTensor, labelIndices, rows, cols, out var smoothed))
+        {
+            labelsTensor = smoothed;
+            labelIndices = null;
+        }
+    }
+
+    private void ResolveRawLabelsForTensor(
         int rows,
         int cols,
         out Tensor<T>? labelsTensor,
@@ -735,6 +797,16 @@ public sealed class DistillationLossAdapter<T> : LossFunctionBase<T>
     }
 
     private Matrix<T>? ResolveLabelsMatrix(int rows, int numClasses)
+    {
+        var labels = ResolveRawLabelsMatrix(rows, numClasses);
+        return labels is not null
+            && TrySmoothLabels(Tensor<T>.FromMatrix(labels), null, rows, numClasses, out var smoothed)
+            && smoothed is not null
+                ? smoothed.ToMatrix()
+                : labels;
+    }
+
+    private Matrix<T>? ResolveRawLabelsMatrix(int rows, int numClasses)
     {
         if (CurrentTrueLabelIndices is { Length: > 0 } intLabels && intLabels.Length == rows)
         {

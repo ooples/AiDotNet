@@ -91,6 +91,21 @@ public class BESTRQPaperTests
         }
     }
 
+    [Theory(Timeout = 60000)]
+    [InlineData(1.0)]
+    [InlineData(0.001)]
+    public async Task FeatureTensor_EqualsFeatures_AtAnyInputScale(double gain)
+    {
+        await Task.Yield();
+        using var model = Create();
+        var network = Network(model);
+        var voice = Voice(4000, 200, gain);
+        var expected = network.Features(Samples(voice)).Cast<double>().ToArray();
+        var actual = network.FeatureTensor(voice).ToArray();
+        Assert.Equal(expected.Length, actual.Length);
+        for (int i = 0; i < expected.Length; i++) Assert.Equal(expected[i], actual[i], 6);
+    }
+
     [Fact(Timeout = 60000)]
     public async Task Quantizer_LabelsEveryFourFrames_AndIgnoresTheInputScale()
     {
