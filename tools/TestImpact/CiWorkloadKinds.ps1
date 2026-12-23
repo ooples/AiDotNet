@@ -306,7 +306,7 @@ function Get-SelfHostedShardPlan {
 # Where sonarcloud.yml's light control jobs and its two build jobs run, as the JSON they pass to fromJSON in runs-on.
 # It is decided at run time, by the last step of a job of the same run that the routed jobs need, from the live
 # runner list and the live job queue (Get-ControlRouteState), and handed to them as a job output:
-#   validation-source (hosted)  -> select-shards              (Get-ControlRunsOn)
+#   validation-source           -> select-shards              (Get-ControlRunsOn)
 #   select-shards               -> build, build-compat        (Get-BuildRunsOn)
 #   runner-failover-plan (hosted) -> reconcile-shard-attempts (Get-ControlRunsOn)
 # A queued job keeps the runner labels it was queued with, so a self-hosted value is only chosen for a runner that is
@@ -393,10 +393,12 @@ function Get-BuildRunsOn {
 #              each count the other, so neither takes a slot only one of them could have (both may go hosted; that is
 #              the safe error). A run still on its earlier steps holds nothing: it reads the queue again when it
 #              decides. Get-SettledControlRouteState closes the remaining gap, a step the API does not list yet.
+# -OwnRunner: the runner of the job that decides. Its job is not counted, because it ends before the routed jobs start.
 # -Get replaces the HTTP call in tests; -Now fixes the clock.
 function Get-ControlRouteState {
     param([string] $Repository, [string] $Token, [string[]] $Labels, [long] $RunId, [hashtable] $RoutingSteps,
-        [int] $ClaimSeconds = 180, [int] $BudgetSeconds = 120, [scriptblock] $Get = $null, [Nullable[DateTime]] $Now = $null)
+        [int] $ClaimSeconds = 180, [int] $BudgetSeconds = 120, [scriptblock] $Get = $null, [Nullable[DateTime]] $Now = $null,
+        [string] $OwnRunner = '')
     $failed = [pscustomobject]@{ Pending = $null; Claimants = 0 }
     if ([string]::IsNullOrWhiteSpace($Token)) { return $failed }
     $clock = if ($null -ne $Now) { ([DateTime] $Now).ToUniversalTime() } else { [DateTime]::UtcNow }
@@ -431,6 +433,9 @@ function Get-ControlRouteState {
                 if ([DateTime]::UtcNow -gt $deadline) { throw "control routing scan exceeded its $BudgetSeconds s budget" }
                 $jobs = @((& $Get "https://api.github.com/repos/$Repository/actions/runs/$($run.id)/jobs?filter=latest&per_page=30&page=$page").jobs | Where-Object { $_ })
                 $open = @($jobs | Where-Object { $_.status -ne 'completed' })
+                if ($OwnRunner -and [long] $run.id -eq $RunId) {
+                    $open = @($open | Where-Object { $_.status -ne 'in_progress' -or [string] $_.runner_name -cne $OwnRunner })
+                }
                 foreach ($label in @($pending.Keys)) { $pending[$label] += @($open | Where-Object { @($_.labels) -ccontains $label }).Count }
                 if ([long] $run.id -ne $RunId -and $null -ne $RoutingSteps) {
                     foreach ($step in @($jobs | ForEach-Object { @($_ | Select-Object -ExpandProperty steps -ErrorAction Ignore) } | Where-Object { $_ -and $RoutingSteps.ContainsKey([string] $_.name) })) {

@@ -509,6 +509,19 @@ Assert-True ((Get-ControlRunsOn -Runners @($ctl) -Pending $s.Pending -Claimants 
     "Another run's queued control job did not keep this run off the control runner."
 Assert-True (@(Get-BuildRunsOn -Runners @($cpuIdle) -Pending $s.Pending -Claimants $s.Claimants)[0].Tier -ceq 'hosted') `
     "Another run's queued build did not keep this run's build off the cpu runner."
+# The routing job's own runner is free once that job ends, so its job is not counted. Every other job there is.
+$own = @{ name = 'Resolve certified PR validation'; status = 'in_progress'; labels = @('self-hosted', 'aidotnet-control'); runner_name = 'control-1'; steps = @() }
+$next = @{ name = 'Select shards'; status = 'queued'; labels = @('self-hosted', 'aidotnet-control'); runner_name = $null; steps = @() }
+$ownState = { param([hashtable] $Queued, [hashtable] $InProgress, [string] $OwnRunner)
+    Get-ControlRouteState -Repository 'o/r' -Token 't' -Labels @('aidotnet-control') -RunId 50 -RoutingSteps $routing -Get (& $fake $Queued $InProgress) -Now $now -OwnRunner $OwnRunner }
+$s = & $ownState @{} @{ [long] 50 = @($own) } 'control-1'
+Assert-True ($s.Pending['aidotnet-control'] -eq 0) 'A routing job on the control runner kept the job it routes off that runner.'
+$s = & $ownState @{ [long] 51 = @($next) } @{ [long] 50 = @($own) } 'control-1'
+Assert-True ($s.Pending['aidotnet-control'] -eq 1) "Another run's job waiting for the control runner was not counted."
+$s = & $ownState @{} @{ [long] 52 = @($own) } 'control-1'
+Assert-True ($s.Pending['aidotnet-control'] -eq 1) "Another run's job on the same runner was taken for this run's own."
+$s = & $ownState @{} @{ [long] 50 = @($own) } 'GitHub Actions 7'
+Assert-True ($s.Pending['aidotnet-control'] -eq 1) 'A job on another runner was taken for the routing job.'
 # A scan that fails, or has no token, gives no counts: the caller routes hosted.
 $s = Get-ControlRouteState -Repository 'o/r' -Token 't' -Labels @('aidotnet-control') -RunId 1 -RoutingSteps $routing -Get { throw 'HTTP 502' }
 Assert-True ($null -eq $s.Pending -and (Get-ControlRunsOn -Runners @($ctl) -Pending $s.Pending).Tier -ceq 'hosted') 'A failed queue scan routed to a self-hosted runner.'
