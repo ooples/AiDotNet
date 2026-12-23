@@ -12,7 +12,6 @@ using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Optimizers;
 using AiDotNet.Tensors.Helpers;
 using Microsoft.ML.OnnxRuntime;
-using MuLaw = AiDotNet.TextToSpeech.Vocoders.MuLaw;
 using OnnxTensors = Microsoft.ML.OnnxRuntime.Tensors;
 
 using AiDotNet.Finance.Base;
@@ -85,7 +84,7 @@ namespace AiDotNet.Finance.Forecasting.Neural;
 [ModelComplexity(ModelComplexity.High)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
 [ResearchPaper("WaveNet: A Generative Model for Raw Audio", "https://arxiv.org/abs/1609.03499", Year = 2016, Authors = "Aaron van den Oord, Sander Dieleman, Heiga Zen, Karen Simonyan, Oriol Vinyals, Alex Graves, Nal Kalchbrenner, Andrew Senior, Koray Kavukcuoglu")]
-[DistinctImplementationOf(typeof(AiDotNet.TextToSpeech.Vocoders.WaveNet<>), "the paper's dilated causal convolution stack applied to time-series forecasting; the vocoder is the audio network with mu-law output and mel conditioning")]
+[DistinctImplementationOf(typeof(AiDotNet.TextToSpeech.Vocoders.WaveNet<>), "a per-series forecaster on companded values, with GluonTS's small network and sampled paths; the vocoder is the audio network, with one-hot input, upsampled mel conditioning and its own layers")]
 public partial class WaveNet<T> : ForecastingModelBase<T>, ITrainingObjectiveProvider<T>
 {
     #region Execution Mode
@@ -869,6 +868,13 @@ public partial class WaveNet<T> : ForecastingModelBase<T>, ITrainingObjectivePro
     /// <summary>The companded value in the middle of a class.</summary>
     private double CompandedClass(int index) => 2.0 * index / (_muLawLevels - 1) - 1;
 
+    /// <summary>The class nearest a companded value.</summary>
+    private double NearestClass(double companded) => Math.Floor((companded + 1) / 2 * (_muLawLevels - 1) + 0.5);
+
+    /// <summary>The amplitude of a companded value: the inverse of <see cref="Compand"/>.</summary>
+    private double Expand(double companded)
+        => Math.Sign(companded) * (Math.Pow(_muLawLevels, Math.Abs(companded)) - 1) / (_muLawLevels - 1);
+
     /// <summary>
     /// The network input of a series that starts with these values: a zero, then every companded value but the last
     /// <paramref name="omitted"/>, so step t holds the value before step t, next to the covariates known for step t
@@ -917,7 +923,7 @@ public partial class WaveNet<T> : ForecastingModelBase<T>, ITrainingObjectivePro
                     throw new ArgumentException("WaveNet needs finite target values.", nameof(target));
                 double amplitude = (value - center[r]) / scale[r];
                 companded[r * steps + t] = Compand(amplitude);
-                classes[r * steps + t] = MuLaw.Encode(amplitude, _muLawLevels);
+                classes[r * steps + t] = NearestClass(companded[r * steps + t]);
             }
         }
 
@@ -1016,7 +1022,7 @@ public partial class WaveNet<T> : ForecastingModelBase<T>, ITrainingObjectivePro
                     Array.Copy(
                         known, (row * (window + steps) + window + h + 1) * _numKnown, drawn, path * columns + 1, _numKnown);
                 samples[(row * steps + h) * _numSamples + path % _numSamples] =
-                    center[row] + scale[row] * MuLaw.Decode(index, _muLawLevels);
+                    center[row] + scale[row] * Expand(CompandedClass(index));
             }
 
             if (h == steps - 1)
@@ -1086,7 +1092,7 @@ public partial class WaveNet<T> : ForecastingModelBase<T>, ITrainingObjectivePro
     private Tensor<T> ExpectedPath(Tensor<T> input)
     {
         var (values, rows, window, center, scale, known) = SeriesRows(input, _forecastHorizon);
-        var amplitudes = ClassAxis(k => MuLaw.Decode(k, _muLawLevels));
+        var amplitudes = ClassAxis(k => Expand(CompandedClass(k)));
         var companded = ClassAxis(CompandedClass);
         var (logits, history) = Encode(values, rows, center, scale, known);
 
