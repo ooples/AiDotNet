@@ -242,7 +242,8 @@ public partial class LSTMNeuralNetwork<T> : SequenceModelLayoutBase<T>
         {
             throw new NotSupportedException(
                 $"The {places} activations of an LSTM layer must be the same function, but got " +
-                $"{string.Join(", ", used.Select(activation => activation.GetType().Name))}. Pass the same activation for each of them.");
+                $"{string.Join(", ", used.Select(activation => activation.GetType().Name))}. Supported: one activation for the cell and " +
+                "the output (default tanh) and one for the forget, input and output gates (default sigmoid). Pass it for each of them.");
         }
 
         return used[0];

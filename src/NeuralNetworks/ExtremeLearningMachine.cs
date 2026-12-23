@@ -359,8 +359,9 @@ public partial class ExtremeLearningMachine<T> : VectorModelLayoutBase<T>
         var transposed = Engine.TensorTranspose(design);
         var hiddenProducts = RidgeReadout.Add(Engine, _hiddenProducts, Engine.TensorMatMul(transposed, design));
         var targetProducts = RidgeReadout.Add(Engine, _targetProducts, Engine.TensorMatMul(transposed, targets));
-        var weights = RidgeReadout.Solve(
-            Engine, hiddenProducts, targetProducts, regularizationFactor, nameof(ExtremeLearningMachineOptions.Regularization)).Cast<T>();
+        var weights = (regularizationFactor > 0
+            ? RidgeReadout.Solve(Engine, hiddenProducts, targetProducts, regularizationFactor, nameof(ExtremeLearningMachineOptions.Regularization))
+            : RidgeReadout.SolveWithPseudoInverse(Engine, hiddenProducts, targetProducts, MatrixExtensions.MachineEpsilon<T>())).Cast<T>();
 
         // The dense readout stores its weights and then its biases; the method has no output bias, so those stay zero.
         var readout = Layers[Layers.Count - 1].ParameterCount > 0 ? Layers[Layers.Count - 1] : Layers[Layers.Count - 2];
@@ -383,6 +384,17 @@ public partial class ExtremeLearningMachine<T> : VectorModelLayoutBase<T>
 
     [Scratch]
     private Tensor<double>? _targetProducts;
+
+    /// <inheritdoc />
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        // Releases up to 0.237.1 always trained with 0.01, so a model they saved keeps training that way.
+        state.DeclareLayoutVersion("ExtremeLearningMachine.Regularization", 1, saved =>
+        {
+            if (saved == 0) _options.Regularization = 0.01;
+        });
+    }
 
     /// <inheritdoc />
     protected override void OnMutableConstructorConfigurationRestored()

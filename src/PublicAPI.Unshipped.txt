@@ -30518,3 +30518,16 @@ AiDotNet.NeuralNetworks.Options.ExtremeLearningMachineOptions.Regularization.get
 AiDotNet.NeuralNetworks.Options.ExtremeLearningMachineOptions.Regularization.set -> void
 AiDotNet.NeuralNetworks.Options.ExtremeLearningMachineOptions.Validate() -> void
 override AiDotNet.NeuralNetworks.ExtremeLearningMachine<T>.OnMutableConstructorConfigurationRestored() -> void
+*REMOVED*AiDotNet.NeuralNetworks.ResidualNeuralNetwork<T>.AddAuxiliaryClassifier(AiDotNet.Interfaces.ILayer<T>! classifier, int layerPosition) -> void
+*REMOVED*AiDotNet.NeuralNetworks.ResidualNeuralNetwork<T>.AuxiliaryLossWeight.get -> T
+*REMOVED*AiDotNet.NeuralNetworks.ResidualNeuralNetwork<T>.AuxiliaryLossWeight.set -> void
+*REMOVED*AiDotNet.NeuralNetworks.ResidualNeuralNetwork<T>.ComputeAuxiliaryLoss() -> T
+*REMOVED*AiDotNet.NeuralNetworks.ResidualNeuralNetwork<T>.GetAuxiliaryLossDiagnostics() -> System.Collections.Generic.Dictionary<string!, string!>!
+*REMOVED*AiDotNet.NeuralNetworks.ResidualNeuralNetwork<T>.GetDiagnostics() -> System.Collections.Generic.Dictionary<string!, string!>!
+*REMOVED*AiDotNet.NeuralNetworks.ResidualNeuralNetwork<T>.UseAuxiliaryLoss.get -> bool
+*REMOVED*AiDotNet.NeuralNetworks.ResidualNeuralNetwork<T>.UseAuxiliaryLoss.set -> void
+*REMOVED*override AiDotNet.NeuralNetworks.ResidualNeuralNetwork<T>.CopyGeneratedLayerAliasesTo(AiDotNet.NeuralNetworks.NeuralNetworkBase<T>! destination) -> void
+*REMOVED*override AiDotNet.NeuralNetworks.ResidualNeuralNetwork<T>.GetExtraTrainableLayers() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.Layers.LayerBase<T>?>!
+*REMOVED*override AiDotNet.NeuralNetworks.ResidualNeuralNetwork<T>.GetGeneratedAdditionalLayerGroups() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.GeneratedAdditionalLayerGroup!>!
+*REMOVED*override AiDotNet.NeuralNetworks.ResidualNeuralNetwork<T>.RebindLayerAliases(System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! previousLayers, System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! replacementLayers) -> void
+override AiDotNet.NeuralNetworks.ExtremeLearningMachine<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void

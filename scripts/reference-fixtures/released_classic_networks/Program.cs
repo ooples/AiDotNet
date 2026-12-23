@@ -58,9 +58,28 @@ var echoCase = new JObject
     ["saved"] = Convert.ToBase64String(echo.Serialize()),
 };
 
+// A residual network with an auxiliary classifier, whose layer the release saves next to the network's own.
+var residual = new ResidualNeuralNetwork<double>(
+    new NeuralNetworkArchitecture<double>(InputType.OneDimensional, NeuralNetworkTaskType.Regression, inputSize: 2, outputSize: 1),
+    options: new ResidualNeuralNetworkOptions { Seed = 3 });
+residual.AddAuxiliaryClassifier(new DenseLayer<double>(1, new IdentityActivation<double>() as IActivationFunction<double>), 0);
+// The trained extreme learning machine keeps the ridge strength of 0.01 that this release always used.
+var machine = new ExtremeLearningMachine<double>(
+    new NeuralNetworkArchitecture<double>(InputType.OneDimensional, NeuralNetworkTaskType.Regression, inputSize: 2, outputSize: 1), 5);
+var table = new Tensor<double>(new[] { 3, 2 }, new Vector<double>(inputs.SelectMany(row => row).ToArray()));
+machine.Train(table, new Tensor<double>(new[] { 3, 1 }, new Vector<double>(inputs.Select(row => row[0] - row[1]).ToArray())));
+JObject Case(NeuralNetworkBase<double> model) => new()
+{
+    ["inputs"] = JArray.FromObject(table.ToArray()),
+    ["outputs"] = JArray.FromObject(model.Predict(table).ToArray()),
+    ["saved"] = Convert.ToBase64String(model.Serialize()),
+};
+
 File.WriteAllText(args[0], new JObject
 {
     ["release"] = typeof(CapsuleNetwork<float>).Assembly.GetName().Version?.ToString(),
     ["capsuleNetwork"] = capsuleCase,
     ["echoStateNetwork"] = echoCase,
+    ["residualNeuralNetwork"] = Case(residual),
+    ["extremeLearningMachine"] = Case(machine),
 }.ToString(Formatting.None));

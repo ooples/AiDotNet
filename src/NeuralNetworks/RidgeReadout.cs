@@ -30,6 +30,24 @@ internal static class RidgeReadout
         return LinalgDispatch<double>.CholeskySolve(targetProducts, factor);
     }
 
+    /// <summary>Returns the Moore-Penrose least-squares weights X⁺Y, the smallest of all best fits.</summary>
+    /// <param name="precision">The machine epsilon of the type the data was computed in.</param>
+    internal static Tensor<double> SolveWithPseudoInverse(
+        IEngine engine, Tensor<double> inputProducts, Tensor<double> targetProducts, double precision)
+    {
+        // X'X = V diag(s^2) V', so X⁺Y = V diag(1/s^2) V' X'Y over the directions the data determines.
+        var (values, vectors) = LinalgDispatch<double>.Eigh(inputProducts);
+        var squares = values.ToArray();
+        int size = squares.Length;
+        double relative = size * precision;
+        // The usual cutoff on s, squared, but not below the rounding error of X'X itself.
+        double cutoff = squares.Max() * Math.Max(relative * relative, size * 2.220446049250313e-16);
+        var inverse = squares.Select(square => square > cutoff ? 1.0 / square : 0.0).ToArray();
+        var scale = new Tensor<double>(new[] { size, 1 }, new Vector<double>(inverse));
+        var projected = engine.TensorMatMul(engine.TensorTranspose(vectors), targetProducts);
+        return engine.TensorMatMul(vectors, engine.TensorMultiply(projected, scale));
+    }
+
     /// <summary>The running sum: a copy of <paramref name="addition"/>, plus <paramref name="total"/> if there is one.</summary>
     internal static Tensor<double> Add(IEngine engine, Tensor<double>? total, Tensor<double> addition)
     {

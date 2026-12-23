@@ -1,3 +1,4 @@
+using System.IO;
 using AiDotNet.ActivationFunctions;
 using AiDotNet.Enums;
 using AiDotNet.Interfaces;
@@ -196,10 +197,51 @@ public class ClassicNetworkOptionTests
         strong.Train(x, y);
         Assert.True(strong.Predict(x).ToArray().Max(Math.Abs) < 0.01 * small.Predict(x).ToArray().Max(Math.Abs));
 
-        // One sample cannot determine six weights without a ridge term.
-        using var undetermined = Machine(6, 0.0);
-        Assert.Throws<InvalidOperationException>(() => undetermined.Train(
-            Table(0, 1, 2, (_, column) => column), Table(0, 1, 1, (_, _) => 1.0)));
+        // Without a ridge term the pseudoinverse gives the smallest exact fit, here of one sample by six weights.
+        using var smallest = Machine(6, 0.0);
+        smallest.Train(Table(0, 1, 2, (_, column) => column), Table(0, 1, 1, (_, _) => 1.0));
+        Assert.Equal(1.0, smallest.Predict(Table(0, 1, 2, (_, column) => column))[0], 1e-9);
+        var hidden = smallest.Layers[1].Forward(smallest.Layers[0].Forward(Table(0, 1, 2, (_, column) => column))).ToArray();
+        var weights = smallest.Layers[2].GetParameters().ToArray();
+        double square = hidden.Sum(h => h * h);
+        for (int i = 0; i < 6; i++) Assert.Equal(hidden[i] / square, weights[i], 1e-9);
+        Assert.Equal(0.0, new ExtremeLearningMachineOptions().Regularization);
         Assert.Throws<ArgumentOutOfRangeException>(() => Machine(6, -1.0));
+    }
+
+    // Files written by scripts/reference-fixtures/released_classic_networks.
+    private static void PredictsAsSaved(NeuralNetworkBase<double> network, string release, string name)
+    {
+        string relative = Path.Combine("UnitTests", "NeuralNetworks", "ReferenceData", $"released_classic_networks_{release}.json");
+        using var file = System.Text.Json.JsonDocument.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, relative)));
+        var saved = file.RootElement.GetProperty(name);
+        double[] Values(string key) => saved.GetProperty(key).EnumerateArray().Select(v => v.GetDouble()).ToArray();
+
+        network.Deserialize(Convert.FromBase64String(saved.GetProperty("saved").GetString() ?? string.Empty));
+        var expected = Values("outputs");
+        var actual = network.Predict(new Tensor<double>(new[] { 3, 2 }, new Vector<double>(Values("inputs")))).ToArray();
+        Assert.Equal(expected.Length, actual.Length);
+        for (int i = 0; i < expected.Length; i++) Assert.Equal(expected[i], actual[i], 1e-9);
+    }
+
+    [Theory(Timeout = 60000)]
+    [InlineData("0.236.1")]
+    [InlineData("0.237.1")]
+    public async Task FilesFromEarlierReleases_PredictAsBefore(string release)
+    {
+        await Task.Yield();
+        NeuralNetworkArchitecture<double> Vectors() => new(inputType: InputType.OneDimensional,
+            taskType: NeuralNetworkTaskType.Regression, inputSize: 2, outputSize: 1);
+
+        // This file holds the layer of an auxiliary classifier, which the network no longer has.
+        using var residual = new ResidualNeuralNetwork<double>(Vectors());
+        PredictsAsSaved(residual, release, "residualNeuralNetwork");
+
+        var options = new ExtremeLearningMachineOptions();
+        using var machine = new ExtremeLearningMachine<double>(Vectors(), 5, options: options);
+        PredictsAsSaved(machine, release, "extremeLearningMachine");
+        // Training it again uses the ridge strength those releases always used.
+        var retrained = Assert.IsType<ExtremeLearningMachineOptions>(machine.GetOptions());
+        Assert.Equal(0.01, retrained.Regularization);
     }
 }

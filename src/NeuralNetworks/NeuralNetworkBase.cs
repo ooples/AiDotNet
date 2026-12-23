@@ -24498,6 +24498,12 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         }
     }
 
+    /// <summary>
+    /// True for a group of extra layers that earlier releases saved and this model no longer has. Its layers are read
+    /// past and dropped; any other unknown group is still an error.
+    /// </summary>
+    private protected virtual bool IsRetiredLayerGroup(string stableId) => false;
+
     private void RestoreGeneratedAdditionalLayerState(BinaryReader reader)
     {
         var groups = CaptureAdditionalLayerGroups();
@@ -24581,6 +24587,8 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
                     State = state
                 });
             }
+
+            if (IsRetiredLayerGroup(stableId)) continue;
 
             if (!byId.TryGetValue(stableId, out var targetGroup))
                 throw new InvalidDataException($"Serialized auxiliary-layer group '{stableId}' is not declared by {GetType().Name}.");
