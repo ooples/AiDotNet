@@ -188,6 +188,20 @@ internal sealed class CompiledNeuralPredictor<T>
         return GraphCapturePredict(input);
     }
 
+    /// <summary>True when predictions run on a compiled program or on a plan that was checked against the eager forward.</summary>
+    internal bool PredictsFromPlan
+    {
+        get
+        {
+            lock (_programGate)
+            {
+                if (_package is not null && !_programDisabled) return true;
+            }
+
+            return _graphSlotsByShape.Values.Any(slot => slot.Stability.IsVerified);
+        }
+    }
+
     /// <summary>
     /// Executes the forward pass and invokes <paramref name="consumer"/> on the output tensor while holding the
     /// active compiled plan slot exclusively, avoiding a full-output device clone when the caller immediately
