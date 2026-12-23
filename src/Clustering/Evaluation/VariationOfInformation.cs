@@ -40,7 +40,6 @@ namespace AiDotNet.Clustering.Evaluation;
 [PipelineStage(PipelineStage.Evaluation)]
 public class VariationOfInformation<T> : IExternalClusterMetric<T>
 {
-    private readonly INumericOperations<T> _numOps;
     private readonly bool _normalized;
     private static readonly double Log2 = Math.Log(2);
 
@@ -50,46 +49,17 @@ public class VariationOfInformation<T> : IExternalClusterMetric<T>
     /// <param name="normalized">If true, normalize VI to [0, 1] range. Default is false.</param>
     public VariationOfInformation(bool normalized = false)
     {
-        _numOps = MathHelper.GetNumericOperations<T>();
         _normalized = normalized;
     }
 
     /// <inheritdoc />
     public double Compute(Vector<T> trueLabels, Vector<T> predictedLabels)
     {
-        int n = trueLabels.Length;
-
-        if (n != predictedLabels.Length)
-        {
-            throw new ArgumentException("Label vectors must have the same length.");
-        }
-
-        if (n == 0)
-        {
-            return 0;
-        }
-
-        // Build contingency table once
-        var (contingency, trueCounts, predCounts) = BuildContingencyTable(trueLabels, predictedLabels);
-
-        // Compute entropies
-        double hC = ComputeEntropyFromCounts(trueCounts, n);
-        double hK = ComputeEntropyFromCounts(predCounts, n);
-        double mi = ComputeMutualInformationFromContingency(contingency, trueCounts, predCounts, n);
-
-        double vi = hC + hK - 2 * mi;
-
-        if (_normalized)
-        {
-            double jointEntropy = hC + hK;
-            if (jointEntropy > 0)
-            {
-                return vi / jointEntropy;
-            }
-            return 0;
-        }
-
-        return vi;
+        var agreement = LabelAgreement.Of(trueLabels, predictedLabels);
+        double joint = agreement.TrueEntropy + agreement.PredictedEntropy - agreement.MutualInformation;
+        double variation = Math.Max(0, joint - agreement.MutualInformation);
+        if (_normalized) return joint > 0 ? variation / joint : 0;
+        return variation / Log2;
     }
 
     /// <summary>
@@ -106,26 +76,8 @@ public class VariationOfInformation<T> : IExternalClusterMetric<T>
     /// </remarks>
     public double ComputeNMI(Vector<T> trueLabels, Vector<T> predictedLabels)
     {
-        int n = trueLabels.Length;
-
-        if (n == 0)
-        {
-            return 1.0;
-        }
-
-        var (contingency, trueCounts, predCounts) = BuildContingencyTable(trueLabels, predictedLabels);
-
-        double hC = ComputeEntropyFromCounts(trueCounts, n);
-        double hK = ComputeEntropyFromCounts(predCounts, n);
-        double mi = ComputeMutualInformationFromContingency(contingency, trueCounts, predCounts, n);
-
-        double denominator = hC + hK;
-        if (denominator == 0)
-        {
-            return 1.0; // Both have zero entropy (single cluster each)
-        }
-
-        return 2 * mi / denominator;
+        var agreement = LabelAgreement.Of(trueLabels, predictedLabels);
+        return agreement.IsTrivial ? 1 : 2 * agreement.MutualInformation / (agreement.TrueEntropy + agreement.PredictedEntropy);
     }
 
     /// <summary>
@@ -145,103 +97,15 @@ public class VariationOfInformation<T> : IExternalClusterMetric<T>
     /// </remarks>
     public double ComputeAMI(Vector<T> trueLabels, Vector<T> predictedLabels)
     {
-        int n = trueLabels.Length;
+        var agreement = LabelAgreement.Of(trueLabels, predictedLabels);
+        if (agreement.IsTrivial) return 1;
+        double expected = ComputeExpectedMI(agreement.TrueSizes.ToArray(), agreement.PredictedSizes.ToArray(), agreement.Rows);
+        double above = agreement.MutualInformation - expected;
+        double most = (agreement.TrueEntropy + agreement.PredictedEntropy) / 2 - expected;
 
-        if (n == 0)
-        {
-            return 1.0;
-        }
-
-        var (contingency, trueCounts, predCounts) = BuildContingencyTable(trueLabels, predictedLabels);
-
-        double hC = ComputeEntropyFromCounts(trueCounts, n);
-        double hK = ComputeEntropyFromCounts(predCounts, n);
-        double mi = ComputeMutualInformationFromContingency(contingency, trueCounts, predCounts, n);
-
-        // Compute expected MI under hypergeometric null model
-        double emi = ComputeExpectedMI(trueCounts, predCounts, n);
-
-        // Use arithmetic mean of entropies as normalizer (most common variant)
-        double meanH = (hC + hK) / 2.0;
-        double denominator = meanH - emi;
-
-        if (Math.Abs(denominator) < 1e-15)
-        {
-            // When denominator is zero, AMI is defined as 1 if MI == EMI, else 0
-            return Math.Abs(mi - emi) < 1e-15 ? 1.0 : 0.0;
-        }
-
-        return (mi - emi) / denominator;
-    }
-
-    private (Dictionary<(int, int), int>, Dictionary<int, int>, Dictionary<int, int>) BuildContingencyTable(
-        Vector<T> trueLabels, Vector<T> predictedLabels)
-    {
-        int n = trueLabels.Length;
-        var contingency = new Dictionary<(int, int), int>();
-        var trueCounts = new Dictionary<int, int>();
-        var predCounts = new Dictionary<int, int>();
-
-        var trueLabelsIds = ClusteringTensorOps.ToIntArray(trueLabels);
-        var predictedLabelsIds = ClusteringTensorOps.ToIntArray(predictedLabels);
-        for (int i = 0; i < n; i++)
-        {
-            int trueLabel = trueLabelsIds[i];
-            int predLabel = predictedLabelsIds[i];
-
-            var key = (trueLabel, predLabel);
-            if (!contingency.ContainsKey(key))
-                contingency[key] = 0;
-            contingency[key]++;
-
-            if (!trueCounts.ContainsKey(trueLabel))
-                trueCounts[trueLabel] = 0;
-            trueCounts[trueLabel]++;
-
-            if (!predCounts.ContainsKey(predLabel))
-                predCounts[predLabel] = 0;
-            predCounts[predLabel]++;
-        }
-
-        return (contingency, trueCounts, predCounts);
-    }
-
-    private double ComputeEntropyFromCounts(Dictionary<int, int> counts, int n)
-    {
-        double entropy = 0;
-        foreach (int count in counts.Values)
-        {
-            if (count > 0)
-            {
-                double p = (double)count / n;
-                entropy -= p * Math.Log(p) / Log2;
-            }
-        }
-        return entropy;
-    }
-
-    private double ComputeMutualInformationFromContingency(
-        Dictionary<(int, int), int> contingency,
-        Dictionary<int, int> trueCounts,
-        Dictionary<int, int> predCounts,
-        int n)
-    {
-        double mi = 0;
-        foreach (var kvp in contingency)
-        {
-            int nij = kvp.Value;
-            int ni = trueCounts[kvp.Key.Item1];
-            int nj = predCounts[kvp.Key.Item2];
-
-            if (nij > 0)
-            {
-                double pij = (double)nij / n;
-                double pi = (double)ni / n;
-                double pj = (double)nj / n;
-                mi += pij * Math.Log(pij / (pi * pj)) / Log2;
-            }
-        }
-        return mi;
+        // Every row in its own cluster in both: the information is the expected one, and the labels agree.
+        if (Math.Abs(most) < 1e-15) return Math.Abs(above) < 1e-15 ? 1 : 0;
+        return above / most;
     }
 
     /// <summary>
@@ -249,11 +113,9 @@ public class VariationOfInformation<T> : IExternalClusterMetric<T>
     /// Uses the exact formula from Vinh, Epps, and Bailey (2010):
     /// "Information Theoretic Measures for Clusterings Comparison"
     /// </summary>
-    private double ComputeExpectedMI(Dictionary<int, int> trueCounts, Dictionary<int, int> predCounts, int n)
+    private static double ComputeExpectedMI(int[] trueList, int[] predList, int n)
     {
         double emi = 0;
-        var trueList = trueCounts.Values.ToArray();
-        var predList = predCounts.Values.ToArray();
 
         // Precompute log factorials for efficiency
         var logFact = new double[n + 1];
@@ -288,7 +150,7 @@ public class VariationOfInformation<T> : IExternalClusterMetric<T>
                     double logTerm = Math.Log((double)nij * n / ((double)ai * bj));
                     if (!double.IsNaN(logTerm) && !double.IsInfinity(logTerm))
                     {
-                        emi += (double)nij / n * logTerm / Log2 * prob;
+                        emi += (double)nij / n * logTerm * prob;
                     }
                 }
             }

@@ -1,6 +1,7 @@
 using System;
 using AiDotNet.Interfaces;
 using AiDotNet.LinearAlgebra;
+using Newtonsoft.Json;
 
 namespace AiDotNet.Preprocessing.Audio;
 
@@ -19,6 +20,7 @@ namespace AiDotNet.Preprocessing.Audio;
 /// </remarks>
 public sealed class AudioEnhancementTransformer<T, TInput> : IDataTransformer<T, TInput, TInput>
 {
+    [JsonProperty] // In the file's contract so that saving refuses it: an enhancer cannot be restored from JSON
     private readonly IAudioEnhancer<T> _enhancer;
 
     /// <summary>Creates an enhancement pipeline step wrapping the given enhancer.</summary>
@@ -91,6 +93,7 @@ public sealed class AudioEnhancementTransformer<T, TInput> : IDataTransformer<T,
 /// </remarks>
 public sealed class AudioEffectTransformer<T, TInput> : IDataTransformer<T, TInput, TInput>
 {
+    [JsonProperty] // As above
     private readonly IAudioEffect<T> _effect;
 
     /// <summary>Creates an effect pipeline step wrapping the given effect.</summary>

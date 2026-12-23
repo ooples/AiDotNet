@@ -62,11 +62,9 @@ public class TimeSeriesDetectorReferenceTests
             "lookback.",
             typeof(NBEATSDetectorExactAnswerTests)),
         [typeof(AnomalyTransformerDetector<>)] = new(
-            "The Anomaly Transformer (Xu et al. 2022) is implemented by no library in the pinned reference " +
-            "environment (no torch; its authors' code needs it), and its random initialisation cannot be reproduced " +
-            "elsewhere. Checked instead: the closed-form score of points no window covers, norm (1 + norm) with norm " +
-            "the standardised distance from the training mean, and the contamination rule's anomaly count.",
-            typeof(AnomalyTransformerDetectorExactAnswerTests)),
+            "Its reference is a file of its own, anomaly_transformer_reference.json from anomaly_transformer.py: training " +
+            "steps and whole runs of the paper's version, the authors' program and PyOD in PyTorch.",
+            typeof(AnomalyTransformerDetectorPaperTests)),
     };
 
     [Fact]

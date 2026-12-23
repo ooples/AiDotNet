@@ -81,8 +81,10 @@ internal static class SegmentationPostProcessing
     /// segment, and every connected component of a thing class becomes one instance.
     /// </summary>
     /// <param name="logits">Class logits <c>[C, H, W]</c>.</param>
-    /// <param name="numStuffClasses">Classes <c>0 .. numStuffClasses - 1</c> are stuff; the rest are things.</param>
+    /// <param name="numStuffClasses">How many classes are stuff: the first ones, or the last ones with
+    /// <paramref name="thingsFirst"/>. The rest are things.</param>
     /// <param name="numClasses">The model's class count; classes at or above it are left unlabelled.</param>
+    /// <param name="thingsFirst">Whether the thing classes come before the stuff classes.</param>
     /// <returns>
     /// <c>SemanticMap</c> is the argmax class; <c>InstanceMap</c> the instance id of thing pixels (ids count up
     /// from 1 across the thing classes in class order, then component order) and 0 elsewhere; <c>PanopticMap</c>
@@ -94,7 +96,7 @@ internal static class SegmentationPostProcessing
     /// Its confidence is the mean probability of its class over its pixels.
     /// </returns>
     internal static PanopticSegmentationResult<T> PanopticFromSemanticLogits<T>(
-        Tensor<T> logits, int numStuffClasses, int numClasses)
+        Tensor<T> logits, int numStuffClasses, int numClasses, bool thingsFirst = false)
     {
         if (logits is null) throw new ArgumentNullException(nameof(logits));
         if (logits.Rank != 3)
@@ -111,8 +113,12 @@ internal static class SegmentationPostProcessing
         double[] classProbability = engine.TensorScatterAdd(new Tensor<double>([channels]), labels, own, 0).ToArray();
 
         // One id map for all instances: a class's components are numbered after those of the classes before it.
-        int thingEnd = Math.Min(numClasses, channels);
-        var (instanceIdArray, instanceClass) = ComponentIds(engine.Reshape(labels, [h, w]), Math.Max(numStuffClasses, 0), thingEnd, classArea);
+        // Both ranges are bounded by numClasses: a class at or above it is left unlabelled on either route.
+        int classEnd = Math.Min(numClasses, channels);
+        int firstRangeEnd = Math.Min(Math.Max(thingsFirst ? numClasses - numStuffClasses : numStuffClasses, 0), classEnd);
+        var (thingStart, thingEnd) = thingsFirst ? (0, firstRangeEnd) : (firstRangeEnd, classEnd);
+        var (stuffStart, stuffEnd) = thingsFirst ? (firstRangeEnd, classEnd) : (0, firstRangeEnd);
+        var (instanceIdArray, instanceClass) = ComponentIds(engine.Reshape(labels, [h, w]), thingStart, thingEnd, classArea);
         var instanceIds = new Tensor<int>(instanceIdArray, [hw]);
         int instances = instanceClass.Count;
 
@@ -120,10 +126,8 @@ internal static class SegmentationPostProcessing
         // The panoptic value of each stuff class; thing classes get theirs per instance below. Stuff segments take
         // the ids after the instances', so a thing's SegmentId stays its InstanceMap value.
         var stuffLabel = new int[channels];
-        // Bounded by numClasses like the thing classes: a class at or above it is left unlabelled on either route.
-        int stuffEnd = Math.Min(numStuffClasses, thingEnd);
         int nextStuffId = instances + 1;
-        for (int cls = 0; cls < stuffEnd; cls++)
+        for (int cls = stuffStart; cls < stuffEnd; cls++)
         {
             stuffLabel[cls] = cls * PanopticLabelDivisor;
             if (classArea[cls] == 0) continue;

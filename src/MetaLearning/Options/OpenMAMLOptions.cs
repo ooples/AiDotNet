@@ -56,7 +56,12 @@ public class OpenMAMLOptions<T, TInput, TOutput> : ModelOptions, IMetaLearnerOpt
     public int CheckpointFrequency { get; set; } = 500;
     /// <inheritdoc cref="IMetaLearnerOptions{T}.UseFirstOrder"/>
     public bool UseFirstOrder { get; set; } = true;
-    /// <summary>Loss function for meta-training; null uses the default multi-class classification loss.</summary>
+    /// <summary>
+    /// Loss function for the inner and outer loops; null picks it from what the meta-model outputs: categorical
+    /// cross-entropy for class probabilities (a softmax output layer, or categorical cross-entropy as the model's
+    /// default loss), binary cross-entropy for a single probability or score, and softmax cross-entropy on raw scores
+    /// otherwise. Set it when the model outputs probabilities without a softmax layer or a probability default loss.
+    /// </summary>
     public ILossFunction<T>? LossFunction { get; set; }
     /// <summary>
     /// Optimizer for the meta-update. When set, it takes the outer step at its own learning rate (so

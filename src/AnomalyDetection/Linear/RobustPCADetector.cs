@@ -49,7 +49,7 @@ namespace AiDotNet.AnomalyDetection.Linear;
 [ModelComplexity(ModelComplexity.High)]
 [ModelInput(typeof(Matrix<>), typeof(Vector<>))]
 [ResearchPaper("Robust Principal Component Analysis?", "https://doi.org/10.1145/1970392.1970395", Year = 2011, Authors = "Emmanuel J. Candes, Xiaodong Li, Yi Ma, John Wright")]
-public partial class RobustPCADetector<T> : AnomalyDetectorBase<T>
+public partial class RobustPCADetector<T> : AnomalyDetectorBase<T>, ITrainingNoticeSource
 {
     private readonly double? _lambda;
     private readonly int _maxIterations;
@@ -65,6 +65,7 @@ public partial class RobustPCADetector<T> : AnomalyDetectorBase<T>
     private Vector<T>? _center;
     private double _penalty;
     private int _nFeatures;
+    private int _nRows;
 
     /// <inheritdoc/>
     /// <remarks>Version 2: the size of a row's sparse part (was the residual off the low-rank subspace).</remarks>
@@ -83,6 +84,30 @@ public partial class RobustPCADetector<T> : AnomalyDetectorBase<T>
 
     /// <summary>Gets whether the training mean of every column is subtracted first.</summary>
     public bool Center => _centered;
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// Theorem 1.1 of the paper guarantees the split only for a low-rank part of rank at most c m / (mu ln(M)^2), where m is
+    /// the smaller and M the larger side of the data and mu is at least 1. The paper does not state c; c = 1 is our assumption.
+    /// Below m = ln(M)^2 the guarantee then does not even cover rank 1, which is what the notice says.
+    /// </remarks>
+    IReadOnlyList<string> ITrainingNoticeSource.TrainingNotices
+    {
+        get
+        {
+            if (!_isFitted || _centered) return Array.Empty<string>();
+            int smaller = Math.Min(_nRows, _nFeatures);
+            double needed = Math.Pow(Math.Log(Math.Max(_nRows, _nFeatures)), 2);
+            if (smaller >= needed) return Array.Empty<string>();
+            return new[]
+            {
+                $"Robust PCA was trained on {_nRows} rows and {_nFeatures} columns without centring. The guarantee of its paper " +
+                $"does not apply to data this small (taking the paper's unstated constant as 1, the smaller side must be at least " +
+                $"{(int)Math.Ceiling(needed)}), so outliers may not stand out. Subtracting the column means with center: true " +
+                "often helps.",
+            };
+        }
+    }
 
     /// <summary>
     /// Creates a new Robust PCA anomaly detector.
@@ -139,6 +164,7 @@ public partial class RobustPCADetector<T> : AnomalyDetectorBase<T>
         int d = X.Columns;
         var values = AnomalyTensorOps.ToFiniteDoubles(AnomalyTensorOps.ToTensor(X), nameof(X));
         _nFeatures = d;
+        _nRows = n;
         var center = new double[d];
         for (int j = 0; _centered && j < d; j++) center[j] = ColumnMean(values, j);
         _center = RowDistances.ToVector<T>(center);

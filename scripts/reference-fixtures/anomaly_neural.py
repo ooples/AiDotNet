@@ -4,6 +4,8 @@ network: a small network's weights, statistics and outputs before and after ten 
 precision and without dropout, so that every number is reproducible.
 variational: the same for PyOD's VAE model and loss, with given normal draws.
 mixture: the same for DAGMM. There is no official code, so the reference is the paper's equations with PyTorch's gradients.
+adversarial: the same for PyOD's AnoGAN networks and training, and the paper's search for a row's code.
+reencoding: the same for GANomaly after the authors' program, with linear layers.
 sphere: the same for PyOD's DeepSVDD network and loss, and for the soft boundary after the authors' formula.
 detectors: over 40 random seeds, PyOD's scores and threshold, with its defaults and with other
 options. Random numbers differ between the programs, so the tests compare these distributions.
@@ -19,6 +21,7 @@ import os
 import numpy as np
 import pyod
 import torch
+from pyod.models.anogan import Discriminator, Generator
 from pyod.models.auto_encoder import AutoEncoder
 from pyod.models.deep_svdd import DeepSVDD, InnerDeepSVDD
 from pyod.models.vae import VAE, VAEModel, vae_loss
@@ -238,6 +241,204 @@ class DagmmDetector:
             return self.model.energy(z, self.fitted).numpy()
 
 
+def adversarial_step(generator, discriminator, g, d, rows, codes, label):
+    """One batch of PyOD's AnoGAN.fit, which cannot be called on its own."""
+    bce = torch.nn.functional.binary_cross_entropy
+    made = generator(codes)
+    real, fake = discriminator(rows), discriminator(made.detach())
+    loss_d = bce(real, torch.full_like(real, label)) + bce(fake, torch.zeros_like(fake))
+    d.zero_grad()
+    loss_d.backward()
+    d.step()
+    answer = discriminator(made)
+    loss_g = bce(answer, torch.ones_like(answer))
+    g.zero_grad()
+    loss_g.backward()
+    g.step()
+    return loss_d.item(), loss_g.item()
+
+
+def search_codes(generator, discriminator, rows, starts, steps, rate, weight, layer):
+    """The paper's equations 3 to 6: only the codes move, and the best of the starting codes counts."""
+    linear = [i for i, m in enumerate(discriminator.model) if isinstance(m, torch.nn.Linear)]
+    describe = discriminator.model[:linear[layer - 1] + 2]
+    generator.eval()
+    discriminator.eval()
+
+    def losses(z):
+        made = generator(z.reshape(-1, z.shape[2])).reshape(len(rows), len(starts), -1)
+        residual = (rows[:, None] - made).abs().sum(2)
+        return (1 - weight) * residual + weight * (describe(rows)[:, None] - describe(made)).abs().sum(2)
+
+    codes = starts.repeat(len(rows), 1, 1).clone().requires_grad_(True)
+    optimizer = torch.optim.Adam([codes], lr=rate)
+    for _ in range(steps):
+        optimizer.zero_grad()
+        losses(codes).sum().backward()
+        optimizer.step()
+    return losses(codes).min(1).values.detach().numpy()
+
+
+def linear_layers(network):
+    return [m for m in network.model if isinstance(m, torch.nn.Linear)]
+
+
+def adversarial_case(weight, layer, label, first_decay):
+    torch.manual_seed(13)
+    generator = Generator(2, 4, [6, 5], 0.0, "tanh", None).double()
+    discriminator = Discriminator(4, [6, 3], 0.0, "tanh").double()
+    layers = linear_layers(generator) + linear_layers(discriminator)
+    random = np.random.default_rng(17)
+    x = torch.from_numpy(random.normal(size=(16, 4)).round(6))
+    codes = torch.from_numpy(random.uniform(size=(6, 8, 2)).round(6))
+    starts = torch.from_numpy(random.uniform(size=(3, 2)).round(6))
+    case = {"discriminationWeight": weight, "featureLayer": layer, "realLabel": label, "firstDecay": first_decay, "rows": numbers(x),
+            "codes": numbers(codes), "starts": numbers(starts), "weights": weights(layers)}
+    g = torch.optim.Adam(generator.parameters(), lr=0.01, betas=(first_decay, 0.999))
+    d = torch.optim.Adam(discriminator.parameters(), lr=0.01, betas=(first_decay, 0.999))
+    losses = [adversarial_step(generator, discriminator, g, d, x[8 * (i % 2):8 * (i % 2) + 8], codes[i], label) for i in range(6)]
+    case.update(losses=numbers(losses), trainedWeights=weights(layers),
+                scores=numbers(search_codes(generator, discriminator, x, starts, 12, 0.05, weight, layer)))
+    return case
+
+
+class AdversarialDetector:
+    """PyOD's networks and training with the paper's score."""
+
+    def __init__(self, seed, latent=2, generator=(20, 10, 3, 10, 20), discriminator=(20, 10, 5), epochs=500, rate=1e-3, steps=500,
+                 contamination=0.1, weight=0.1, batch=32, query_rate=0.01, dropout=0.2, activation="tanh", label=0.9,
+                 first_decay=0.9, layer=3, restarts=8):
+        torch.manual_seed(seed)
+        self.__dict__.update({k: v for k, v in locals().items() if k != "self"})
+
+    def fit(self, x):
+        self.mean, self.std = x.mean(0), x.std(0)
+        x = torch.from_numpy((x - self.mean) / self.std)
+        self.g = Generator(self.latent, x.shape[1], list(self.generator), self.dropout, self.activation, None).double()
+        self.d = Discriminator(x.shape[1], list(self.discriminator), self.dropout, self.activation).double()
+        g, d = (torch.optim.Adam(n.parameters(), lr=self.rate, betas=(self.first_decay, 0.999)) for n in (self.g, self.d))
+        for _ in range(self.epochs):
+            for rows in x[torch.randperm(len(x))].split(self.batch):
+                adversarial_step(self.g, self.d, g, d, rows, torch.rand(len(rows), self.latent, dtype=torch.float64), self.label)
+        self.starts = torch.rand(self.restarts, self.latent, dtype=torch.float64)
+        self.threshold_ = np.quantile(self.score(x), 1 - self.contamination)
+        return self
+
+    def score(self, x):
+        return search_codes(self.g, self.d, x, self.starts, self.steps, self.query_rate, self.weight, self.layer)
+
+    def decision_function(self, x):
+        return self.score(torch.from_numpy((x - self.mean) / self.std))
+
+
+class Ganomaly:
+    """The networks of github.com/samet-akcay/ganomaly with linear layers in place of convolutions, and its training step."""
+
+    def __init__(self, columns, hidden, latent, rate, weights=(1, 50, 1), first_decay=0.5, norm=True, restart=False):
+        def chain(sizes, decoder):
+            layers = []
+            for i, (a, b) in enumerate(zip(sizes, sizes[1:])):
+                layers.append(torch.nn.Linear(a, b))
+                if i < len(sizes) - 2:
+                    if norm and (decoder or i > 0):
+                        layers.append(torch.nn.BatchNorm1d(b))
+                    layers.append(torch.nn.ReLU() if decoder else torch.nn.LeakyReLU(0.2))
+            return torch.nn.Sequential(*layers).double()
+
+        encoder = [columns, *hidden, latent]
+        self.parts = torch.nn.ModuleList([chain(encoder, False), chain(encoder[::-1], True), chain(encoder, False),
+                                          chain([columns, *hidden, 1], False)])
+        self.weights, self.restart = weights, restart
+        self.g = torch.optim.Adam(self.parts[:3].parameters(), lr=rate, betas=(first_decay, 0.999))
+        self.d = torch.optim.Adam(self.parts[3].parameters(), lr=rate, betas=(first_decay, 0.999))
+
+    def flat(self):
+        """The weights in the order of DenseNetwork, and the running statistics."""
+        weight, statistic = [], []
+        for part in self.parts:
+            for m in part:
+                if isinstance(m, torch.nn.Linear):
+                    weight += [m.weight.detach().T, m.bias.detach()]
+                elif isinstance(m, torch.nn.BatchNorm1d):
+                    weight += [m.weight.detach(), m.bias.detach()]
+                    statistic += [m.running_mean, m.running_var]
+        return [numbers(torch.cat([t.reshape(-1) for t in ts])) if ts else [] for ts in (weight, statistic)]
+
+    def step(self, x):
+        mse, bce = torch.nn.functional.mse_loss, torch.nn.functional.binary_cross_entropy_with_logits
+        features = self.parts[3][:-1]
+        z = self.parts[0](x)
+        made = self.parts[1](z)
+        again = self.parts[2](made)
+        f_real, f_fake = features(x), features(made)
+        loss_g = self.weights[0] * mse(f_fake, f_real) + self.weights[1] * (made - x).abs().mean() + self.weights[2] * mse(again, z)
+        # Before the generator's step, whose losses no longer reach the discriminator
+        for m in self.parts[3]:
+            if isinstance(m, torch.nn.BatchNorm1d):
+                m.momentum = 0.0
+        real, fake = self.parts[3](x), self.parts[3](made.detach())
+        for m in self.parts[3]:
+            if isinstance(m, torch.nn.BatchNorm1d):
+                m.momentum = 0.1
+        loss_d = 0.5 * (bce(real, torch.ones_like(real)) + bce(fake, torch.zeros_like(fake)))
+        self.g.zero_grad()
+        loss_g.backward(retain_graph=True)
+        self.g.step()
+        self.d.zero_grad()
+        loss_d.backward()
+        self.d.step()
+        if self.restart and loss_d.item() < 1e-5:
+            for m in self.parts[3]:
+                if hasattr(m, "reset_parameters"):
+                    m.reset_parameters()
+        return loss_g.item(), loss_d.item()
+
+    def differences(self, x):
+        self.parts.eval()
+        with torch.no_grad():
+            z = self.parts[0](x)
+            return (z - self.parts[2](self.parts[1](z))).numpy()
+
+
+def reencoding_case(norm, loss_weights, first_decay):
+    torch.manual_seed(19)
+    model = Ganomaly(4, [6, 5], 3, 0.01, loss_weights, first_decay, norm)
+    x = torch.from_numpy(np.random.default_rng(23).normal(size=(16, 4)).round(6))
+    case = {"batchNormalization": norm, "lossWeights": numbers(loss_weights), "firstDecay": first_decay, "rows": numbers(x),
+            "weights": model.flat()[0]}
+    losses = [model.step(x[8 * (i % 2):8 * (i % 2) + 8]) for i in range(6)]
+    weight, statistic = model.flat()
+    return {**case, "losses": numbers(losses), "trainedWeights": weight, "statistics": statistic, "differences": numbers(model.differences(x))}
+
+
+class GanomalyDetector:
+    """Standardized columns, shuffled whole batches, and the score of the paper's equation 5 or of the authors' program."""
+
+    def __init__(self, seed, hidden=(64,), latent=32, epochs=100, rate=2e-3, code=False, loss_weights=(1, 50, 1), batch=64,
+                 contamination=0.1, first_decay=0.5, norm=True):
+        torch.manual_seed(seed)
+        self.__dict__.update({k: v for k, v in locals().items() if k != "self"})
+
+    def fit(self, x):
+        self.mean, self.std = x.mean(0), x.std(0)
+        x = torch.from_numpy((x - self.mean) / self.std)
+        self.model = Ganomaly(x.shape[1], self.hidden, self.latent, self.rate, self.loss_weights, self.first_decay, self.norm, self.code)
+        size = min(self.batch, len(x))
+        for _ in range(self.epochs):
+            order = torch.randperm(len(x))
+            for i in range(0, len(x) - size + 1, size):
+                self.model.step(x[order[i:i + size]])
+        self.threshold_ = np.quantile(self.score(x), 1 - self.contamination)
+        return self
+
+    def score(self, x):
+        differences = self.model.differences(x)
+        return (differences ** 2).mean(1) if self.code else np.abs(differences).sum(1)
+
+    def decision_function(self, x):
+        return self.score(torch.from_numpy((x - self.mean) / self.std))
+
+
 class CodeSamples:
     """PyOD draws one code per row when scoring; this scores from the mean code (0) or averages several draws instead."""
 
@@ -309,6 +510,13 @@ def detector_cases(x):
             x.shape[1], random_state=s, use_ae=True, hidden_neurons=[8, 6, 4], hidden_activation="tanh",
             output_activation="identity", epochs=20, batch_size=50, dropout_rate=0.1, l2_regularizer=1e-3,
             contamination=0.05, learning_rate=0.005, verbose=0)),
+        (("AnoGANDetector", "short"), lambda s: AdversarialDetector(s, epochs=100, steps=100)),
+        (("AnoGANDetector", "options"), lambda s: AdversarialDetector(
+            s, 3, (12, 8), (10, 6), 60, 0.002, 40, 0.05, 0.3, 50, 0.05, 0.1, "relu", 1.0, 0.5, 1, 4)),
+        (("GANomalyDetector", "default"), GanomalyDetector),
+        (("GANomalyDetector", "code"), lambda s: GanomalyDetector(s, rate=2e-4, code=True)),
+        (("GANomalyDetector", "options"), lambda s: GanomalyDetector(
+            s, (12, 8), 3, 30, 0.005, False, (2, 20, 3), 40, 0.05, 0.9, False)),
     ]
 
 
@@ -327,6 +535,8 @@ def build(detectors):
                         variational_case(0.001, None, 25.0)],
         "mixture": [mixture_case(0.1, 0.005, 3, 1e-6), mixture_case(2.0, 0.0, 1, 1e-3), mixture_case(0.0, 0.05, 4, 1e-2)],
         "sphere": [sphere_case(False, None), sphere_case(True, None), sphere_case(False, 0.3)],
+        "adversarial": [adversarial_case(0.0, 1, 0.9, 0.9), adversarial_case(0.4, 2, 1.0, 0.5)],
+        "reencoding": [reencoding_case(True, (1, 50, 1), 0.5), reencoding_case(False, (3, 5, 2), 0.9)],
         "columns": x.shape[1], "train": numbers(x), "query": numbers(q),
         "detectors": detectors,
     }

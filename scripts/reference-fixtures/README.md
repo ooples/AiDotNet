@@ -35,6 +35,38 @@ The script exits if any installed version differs from its `PINNED` table. Notes
 Each case's reference string must equal the `Reference` property of its `{Model}Tests` class;
 `ClusteringModelTestBase.Labels_MatchReferenceLibrary` checks this.
 
+## Class weights
+
+`class_weights.py` writes `ModelFamilyTests/Classification/ReferenceData/class_weights.json`: scikit-learn 1.10.0's
+`compute_class_weight` for balanced classes, balanced classes counted by sample weight, and weights per label.
+`TrainingWeightsTests` reads it.
+
+## Linear models
+
+`linear_models.py` writes `ModelFamilyTests/Regression/ReferenceData/linear_models.json`: scikit-learn 1.10.0's
+`LinearRegression`, `Ridge`, `Lasso` and `ElasticNet` fits on uncentred, unscaled, collinear, wide, constant-feature and
+tiny-target data. `LinearModelReferenceTests` reads it.
+
+## Robust, beta and isotonic regression
+
+`robust_beta_isotonic.py` writes `ModelFamilyTests/Regression/ReferenceData/robust_beta_isotonic.json`: statsmodels'
+`RLM` with each weight function at its default constant, `BetaModel` with each link, and scikit-learn's isotonic
+prediction between training points. `RobustBetaIsotonicReferenceTests` reads it.
+
+## KMeans, DBSCAN, Gaussian mixtures and PCA
+
+`classical_unsupervised.py` writes
+`tests/AiDotNet.Tests/IntegrationTests/Clustering/ReferenceData/classical_unsupervised_reference.json`: scikit-learn's
+exact results option by option (given centers for k-means, every metric for DBSCAN, every deterministic solver for
+PCA, both weight priors of the Bayesian mixture), and the inertias of 1000 k-means seeds. It needs scikit-learn, scipy and
+numpy at the versions above.
+
+## Clustering evaluation
+
+`clustering_evaluation.py` writes `clustering_evaluation_reference.json` to
+`tests/AiDotNet.Tests/IntegrationTests/Clustering/ReferenceData`: scikit-learn's comparisons of labels with true classes, and
+the gap statistic by its definition. It needs scikit-learn 1.10.0, scipy 1.18.1 and numpy 2.3.5.
+
 ## Classification
 
 `classification.py` writes the expected answers that the classification model-family tests compare against. It writes them to `tests/AiDotNet.Tests/ModelFamilyTests/Classification/ReferenceData/`:
@@ -131,6 +163,8 @@ every stored value is still compared. After changing the cases, run
 `TimeSeriesReferenceCoverageTests`: it fails when a time-series model has no case, external
 reference or exemption, and when a stored case is checked by no test.
 
+`mixed_effects_robust_errors.py` prints the standard errors in `UnitTests/Regression/MixedEffectsRobustErrorTests.cs`.
+
 ## Anomaly detection: `anomaly_detectors.py`
 
 Writes `tests/AiDotNet.Tests/UnitTests/AnomalyDetection/ReferenceData/anomaly_detector_reference.json`: thresholds,
@@ -144,4 +178,16 @@ python -m venv .venv-anomaly
 .venv-anomaly/Scripts/pip install numpy==2.5.5 scipy==1.18.1 scikit-learn==1.10.0 pyod==3.6.10
 .venv-anomaly/Scripts/python -I scripts/reference-fixtures/anomaly_detectors.py --write   # rewrite the JSON (minutes)
 .venv-anomaly/Scripts/python -I scripts/reference-fixtures/anomaly_detectors.py           # verify the stored JSON
+```
+
+## Scalers saved by a published release
+
+`released_scalers/` writes
+`tests/AiDotNet.Tests/IntegrationTests/Preprocessing/ReferenceData/released_scalers.json`: every scaler that release
+0.236.1 could save, as that release wrote it, with its output. `TransformerPersistenceTests` loads those files, so a
+change to the saved format that breaks existing files fails. It references the package, not this source tree:
+
+```bash
+cd scripts/reference-fixtures/released_scalers
+dotnet run -c Release -- ../../../tests/AiDotNet.Tests/IntegrationTests/Preprocessing/ReferenceData/released_scalers.json
 ```
