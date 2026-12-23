@@ -68,7 +68,8 @@ public class METEROptions : FoundationalVLMOptions
         VisionDim = 768;
         TextDim = 768;
         FusionDim = 768;
-        NumVisionLayers = 12;
+        // The authors' CLIP Transformer builds layers - 1 residual blocks (clip_model.py), so ViT-B/16 runs 11.
+        NumVisionLayers = 11;
         NumTextLayers = 12;
         NumFusionLayers = 6;
         // CLIP's image normalization, which METER's clip transforms use (vision_transform.py).
