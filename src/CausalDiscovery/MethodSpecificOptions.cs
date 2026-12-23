@@ -52,7 +52,10 @@ internal enum MethodSpecificOptions
     /// <summary><see cref="CausalDiscoveryOptions.SeriesLengths"/>.</summary>
     SeriesLengths = 33554432,
     /// <summary><see cref="CausalDiscoveryOptions.LaggedSparsityPenalty"/>.</summary>
-    LaggedSparsityPenalty = 67108864
+    LaggedSparsityPenalty = 67108864,
+
+    /// <summary><see cref="CausalDiscoveryOptions.RisingConceptStart"/>.</summary>
+    RisingConceptStart = 134217728
 }
 
 internal static class MethodSpecificOptionsExtensions
@@ -88,6 +91,7 @@ internal static class MethodSpecificOptionsExtensions
         Check(MethodSpecificOptions.MaximizeResidualIndependence, options.MaximizeResidualIndependence.HasValue);
         Check(MethodSpecificOptions.SeriesLengths, options.SeriesLengths is not null);
         Check(MethodSpecificOptions.LaggedSparsityPenalty, options.LaggedSparsityPenalty.HasValue);
+        Check(MethodSpecificOptions.RisingConceptStart, options.RisingConceptStart.HasValue);
 
         void Check(MethodSpecificOptions option, bool isSet)
         {

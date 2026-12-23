@@ -1,5 +1,6 @@
 using AiDotNet.CausalDiscovery.DeepLearning;
 using AiDotNet.LinearAlgebra;
+using AiDotNet.Models.Options;
 using AiDotNet.Tensors.Helpers;
 using Xunit;
 using System.Threading.Tasks;
@@ -471,9 +472,18 @@ public class DeepLearningCausalDiscoveryTests
         Assert.Contains("2 of its links without a direction", Assert.Single(algorithm.Notices));
     }
 
-    [Fact(Timeout = 120000)]
-    public async Task CausalVAE_FindsCausalStructure()
+    /// <summary>
+    /// The default seed, 42, is one of the about 6 percent with which the authors' start misses this graph; the rising start
+    /// finds it. Seed 43 finds it with the authors' start.
+    /// </summary>
+    [Theory(Timeout = 240000)]
+    [InlineData(43, false, true)]
+    [InlineData(42, false, false)]
+    [InlineData(42, true, true)]
+    public async Task CausalVAE_FindsCausalStructure(int seed, bool rising, bool found)
     {
+        await Task.Yield();
+
         // X0 -> X2 <- X1 with known slopes.
         var rng = new Random(5);
         double Noise() => Math.Sqrt(-2 * Math.Log(1 - rng.NextDouble())) * Math.Cos(2 * Math.PI * rng.NextDouble());
@@ -485,7 +495,17 @@ public class DeepLearningCausalDiscoveryTests
             data[i, 2] = 10 + (1.2 * data[i, 0]) - (0.4 * data[i, 1]) + Noise();
         }
 
-        var graph = new CausalVAEAlgorithm<double>().DiscoverStructure(data, FeatureNames);
+        var options = new CausalDiscoveryOptions { Seed = seed, RisingConceptStart = rising ? true : (bool?)null };
+        var algorithm = new CausalVAEAlgorithm<double>(options);
+        var graph = algorithm.DiscoverStructure(data, FeatureNames);
+        if (!found)
+        {
+            Assert.Equal(0, graph.EdgeCount);
+            Assert.Contains("RisingConceptStart", Assert.Single(algorithm.Notices));
+            return;
+        }
+
+        Assert.Empty(algorithm.Notices);
         Assert.Equal(2, graph.EdgeCount);
         Assert.InRange(graph.AdjacencyMatrix[0, 2], 1.1, 1.3);
         Assert.InRange(graph.AdjacencyMatrix[1, 2], -0.45, -0.35);

@@ -30356,3 +30356,5 @@ AiDotNet.Models.Options.TimeSeriesFoundationModelOptions.TimeSeriesFoundationMod
 AiDotNet.Models.Options.TimeSeriesFoundationModelOptions.TimeSeriesFoundationModelOptions(AiDotNet.Models.Options.TimeSeriesFoundationModelOptions! other) -> void
 override AiDotNet.Models.Options.TESTOptions<T>.Validate() -> void
 virtual AiDotNet.Models.Options.TimeSeriesFoundationModelOptions.Validate() -> void
+AiDotNet.Models.Options.CausalDiscoveryOptions.RisingConceptStart.get -> bool?
+AiDotNet.Models.Options.CausalDiscoveryOptions.RisingConceptStart.set -> void

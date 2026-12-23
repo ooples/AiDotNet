@@ -25,7 +25,8 @@ internal sealed class CausalVaeModel
     /// <param name="concepts">The number of variables.</param>
     /// <param name="hidden">The units of each of the two hidden layers of the encoder and of the decoders.</param>
     /// <param name="random">Draws the start values.</param>
-    public CausalVaeModel(int concepts, int hidden, Random random)
+    /// <param name="risingStart">Whether the networks of the observed concepts all start out rising.</param>
+    public CausalVaeModel(int concepts, int hidden, Random random, bool risingStart = false)
     {
         _concepts = concepts;
         _identity = Engine.TensorEye<double>(concepts);
@@ -34,7 +35,7 @@ internal sealed class CausalVaeModel
         AddNetwork(1, d, hidden, hidden, d * ConceptSize);
         AddNetwork(d, ConceptSize, MaskUnits, ConceptSize);
         AddNetwork(d, 1, MaskUnits, 1);
-        StartRising(Parameters.Count - 4);
+        if (risingStart) StartRising(Parameters.Count - 4);
         AddNetwork(d, ConceptSize, hidden, hidden, d);
 
         void AddNetwork(int copies, params int[] sizes)
@@ -62,7 +63,7 @@ internal sealed class CausalVaeModel
     public double[] Graph => CausalTensorHelpers.ToDoubles(Parameters[0]);
 
     /// <summary>
-    /// Changes the sign of the first weights of the networks of the observed concepts that fall at zero, so that all of them
+    /// Changes the sign of the last weights of the networks of the observed concepts that fall at zero, so that all of them
     /// rise. The changed values are as likely a draw as the original ones. The authors leave the sign to chance, and then a run
     /// ends without any edge now and then.
     /// </summary>
@@ -75,7 +76,7 @@ internal sealed class CausalVaeModel
             for (int unit = 0; unit < MaskUnits; unit++)
                 slope += enter[concept, 0, unit] * Math.Min(1, Math.Exp(bias[concept, 0, unit])) * leave[concept, unit, 0];
             if (slope >= 0) continue;
-            for (int unit = 0; unit < MaskUnits; unit++) enter[concept, 0, unit] = -enter[concept, 0, unit];
+            for (int unit = 0; unit < MaskUnits; unit++) leave[concept, unit, 0] = -leave[concept, unit, 0];
         }
     }
 

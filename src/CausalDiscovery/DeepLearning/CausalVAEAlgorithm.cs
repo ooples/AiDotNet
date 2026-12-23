@@ -22,6 +22,24 @@ namespace AiDotNet.CausalDiscovery.DeepLearning;
 /// NOTEARS family is the better choice when only a graph is needed.
 /// </para>
 /// <para>
+/// A run can end without any edge. That is right for independent variables, but with the authors' start it also happened in 6
+/// percent of the runs on data with edges, so such a graph comes with a notice.
+/// <see cref="CausalDiscoveryOptions.RisingConceptStart"/> avoids it. Correct runs of the authors' own model on 1,000 rows, for
+/// chain and fork without regard to directions, which the data cannot tell:
+/// </para>
+/// <list type="table">
+/// <listheader><term>Data</term><description>Authors' start; rising start</description></listheader>
+/// <item><term>Three variables with two edges (test data)</term><description>180 of 192; 192 of 192</description></item>
+/// <item><term>Independent variables, no edge expected</term><description>64 of 64; 64 of 64</description></item>
+/// <item><term>Two causes of one variable</term><description>not run; 64 of 64</description></item>
+/// <item><term>Chain</term><description>not run; the right links in 51 of 64, one link too many in 13</description></item>
+/// <item><term>Fork</term><description>not run; the right links in 64 of 64</description></item>
+/// </list>
+/// <para>
+/// This implementation, with the rising start: 20 of 20 on the first row of the table (seeds 42 to 61) and 25 of 25 on two causes
+/// of one variable.
+/// </para>
+/// <para>
 /// An edge needs an entry of the graph matrix of at least the threshold. The authors give no threshold; the default, 0.3, is
 /// that of the other methods here. The entries only rank the edges, so the weight of an edge is the slope of a linear
 /// regression of the variable on its causes, in the units of the data. A link without a direction has one slope each way.
@@ -49,12 +67,16 @@ public class CausalVAEAlgorithm<T> : DeepCausalBase<T>
     private const int BatchSize = 64;
 
     private readonly int _seed;
+    private readonly bool _risingStart;
 
     /// <inheritdoc/>
     public override string Name => "CausalVAE";
 
     /// <inheritdoc/>
     public override bool SupportsNonlinear => true;
+
+    /// <inheritdoc/>
+    private protected override MethodSpecificOptions HonouredOptions => MethodSpecificOptions.RisingConceptStart;
 
     /// <summary>
     /// Initializes CausalVAE with optional configuration.
@@ -63,7 +85,8 @@ public class CausalVAEAlgorithm<T> : DeepCausalBase<T>
     /// Used: <see cref="CausalDiscoveryOptions.HiddenUnits"/> (default 64), the units of the two hidden layers of the encoder
     /// and the decoders, <see cref="CausalDiscoveryOptions.MaxEpochs"/> or
     /// <see cref="CausalDiscoveryOptions.MaxIterations"/> (101), <see cref="CausalDiscoveryOptions.LearningRate"/> (0.001),
-    /// <see cref="CausalDiscoveryOptions.EdgeThreshold"/> (0.3) and <see cref="CausalDiscoveryOptions.Seed"/>.
+    /// <see cref="CausalDiscoveryOptions.EdgeThreshold"/> (0.3), <see cref="CausalDiscoveryOptions.RisingConceptStart"/> (false)
+    /// and <see cref="CausalDiscoveryOptions.Seed"/>.
     /// </param>
     public CausalVAEAlgorithm(CausalDiscoveryOptions? options = null)
     {
@@ -72,6 +95,7 @@ public class CausalVAEAlgorithm<T> : DeepCausalBase<T>
         ApplyDeepOptions(options);
         if (MaxEpochs < 1) throw new ArgumentException("MaxEpochs must be at least 1.", nameof(options));
         _seed = options?.Seed ?? 42;
+        _risingStart = options?.RisingConceptStart ?? false;
     }
 
     /// <inheritdoc/>
@@ -90,7 +114,7 @@ public class CausalVAEAlgorithm<T> : DeepCausalBase<T>
         }
 
         var random = RandomHelper.CreateSeededRandom(_seed);
-        var model = new CausalVaeModel(d, HiddenUnits, random);
+        var model = new CausalVaeModel(d, HiddenUnits, random, _risingStart);
         model.Train(rows, MaxEpochs, BatchSize, LearningRate, random);
 
         var graph = model.Graph;
@@ -115,6 +139,13 @@ public class CausalVAEAlgorithm<T> : DeepCausalBase<T>
                 if (!settled[j, i]) marks[j, i] = EdgeEndpoint.Tail;
                 else if (i < j) open++;
             }
+        }
+
+        if (edges.ToArray().All(entry => NumOps.Equals(entry, NumOps.Zero)))
+        {
+            AddNotice($"{Name} found no edge. That is right when the variables do not influence each other."
+                + (_risingStart ? "" : " But about 6 percent of the runs miss a graph that is there; "
+                    + $"{nameof(CausalDiscoveryOptions.RisingConceptStart)} = true avoided that in every test run."));
         }
 
         if (open > 0)

@@ -319,6 +319,7 @@ public class CausalDiscoveryReferenceTests
     [InlineData(nameof(CausalDiscoveryOptions.WeightDecay), CausalDiscoveryAlgorithmType.DAGMANonlinear,
         CausalDiscoveryAlgorithmType.NOTEARSNonlinear, CausalDiscoveryAlgorithmType.NTSNOTEARS)]
     [InlineData(nameof(CausalDiscoveryOptions.LaggedSparsityPenalty), CausalDiscoveryAlgorithmType.DYNOTEARS)]
+    [InlineData(nameof(CausalDiscoveryOptions.RisingConceptStart), CausalDiscoveryAlgorithmType.CausalVAE)]
     [InlineData(nameof(CausalDiscoveryOptions.CentreSeries), CausalDiscoveryAlgorithmType.VARLiNGAM,
         CausalDiscoveryAlgorithmType.DYNOTEARS)]
     [InlineData(nameof(CausalDiscoveryOptions.SeriesLengths), CausalDiscoveryAlgorithmType.PCMCI,
@@ -335,6 +336,7 @@ public class CausalDiscoveryReferenceTests
                 break;
             case nameof(CausalDiscoveryOptions.MaxPathLength): options.MaxPathLength = 5; break;
             case nameof(CausalDiscoveryOptions.LaggedSparsityPenalty): options.LaggedSparsityPenalty = 0.1; break;
+            case nameof(CausalDiscoveryOptions.RisingConceptStart): options.RisingConceptStart = true; break;
             case nameof(CausalDiscoveryOptions.CentreSeries): options.CentreSeries = false; break;
             case nameof(CausalDiscoveryOptions.SeriesLengths): options.SeriesLengths = new[] { 50, 50 }; break;
             default: options.WeightDecay = 0.1; break;

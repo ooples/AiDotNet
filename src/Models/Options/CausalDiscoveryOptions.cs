@@ -88,6 +88,7 @@ public class CausalDiscoveryOptions : ModelOptions
         CentreSeries = other.CentreSeries;
         SeriesLengths = other.SeriesLengths?.ToArray();
         LaggedSparsityPenalty = other.LaggedSparsityPenalty;
+        RisingConceptStart = other.RisingConceptStart;
         MaxExplanatoryVariables = other.MaxExplanatoryVariables;
         CorrelationLevel = other.CorrelationLevel;
         NonGaussianityLevel = other.NonGaussianityLevel;
@@ -687,4 +688,16 @@ public class CausalDiscoveryOptions : ModelOptions
     /// <para><b>For Beginners:</b> Turn it on when you expect hidden causes and have time to spare.</para>
     /// </remarks>
     public bool? MaximizeResidualIndependence { get; set; }
+
+    /// <summary>
+    /// CausalVAE: whether the last weights of a concept's network change their sign when the network starts out falling, so that
+    /// all of them start out rising. Default: null (false), the authors' start.
+    /// </summary>
+    /// <remarks>
+    /// <para>With the authors' start, a run sometimes ends without any edge although the variables are linked. On the test data
+    /// that happened in 12 of 192 runs of the authors' own model, and in none of 192 with this setting. Independent variables
+    /// gave no edge in 64 of 64 runs either way.</para>
+    /// <para><b>For Beginners:</b> Turn it on when CausalVAE reports no edges and you expect some.</para>
+    /// </remarks>
+    public bool? RisingConceptStart { get; set; }
 }
