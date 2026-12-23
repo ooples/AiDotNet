@@ -213,17 +213,16 @@ public class TimeSeriesDecompositionDeepMathIntegrationTests
 
     #endregion
 
-    #region Hodrick-Prescott - Matrix Method
+    #region Hodrick-Prescott
 
     [Fact(Timeout = 120000)]
-    public async Task HP_MatrixMethod_CycleEqualsOriginalMinusTrend()
+    public async Task HP_CycleEqualsOriginalMinusTrend()
     {
         var data = new double[24];
         for (int i = 0; i < 24; i++)
             data[i] = 100 + i + 5 * Math.Sin(2 * Math.PI * i / 6.0);
         var ts = new Vector<double>(data);
-        var decomp = new HodrickPrescottDecomposition<double>(ts, lambda: 1600,
-            algorithm: HodrickPrescottAlgorithmType.MatrixMethod);
+        var decomp = new HodrickPrescottDecomposition<double>(ts, new HodrickPrescottDecompositionOptions<double> { Lambda = 1600 });
 
         var trend = decomp.GetComponentAsVector(DecompositionComponentType.Trend);
         var cycle = decomp.GetComponentAsVector(DecompositionComponentType.Cycle);
@@ -235,14 +234,13 @@ public class TimeSeriesDecompositionDeepMathIntegrationTests
     }
 
     [Fact(Timeout = 120000)]
-    public async Task HP_MatrixMethod_LinearSeries_TrendEqualsOriginal()
+    public async Task HP_LinearSeries_TrendEqualsOriginal()
     {
         // For a perfectly linear series, HP trend = original (second differences = 0)
         var data = new double[20];
         for (int i = 0; i < 20; i++) data[i] = 5.0 + 3.0 * i;
         var ts = new Vector<double>(data);
-        var decomp = new HodrickPrescottDecomposition<double>(ts, lambda: 1600,
-            algorithm: HodrickPrescottAlgorithmType.MatrixMethod);
+        var decomp = new HodrickPrescottDecomposition<double>(ts, new HodrickPrescottDecompositionOptions<double> { Lambda = 1600 });
         var trend = decomp.GetComponentAsVector(DecompositionComponentType.Trend);
 
         // For linear data, second differences = 0, so penalty term = 0
@@ -254,13 +252,12 @@ public class TimeSeriesDecompositionDeepMathIntegrationTests
     }
 
     [Fact(Timeout = 120000)]
-    public async Task HP_MatrixMethod_ConstantSeries_TrendEqualsConstant()
+    public async Task HP_ConstantSeries_TrendEqualsConstant()
     {
         var data = new double[20];
         for (int i = 0; i < 20; i++) data[i] = 42.0;
         var ts = new Vector<double>(data);
-        var decomp = new HodrickPrescottDecomposition<double>(ts, lambda: 1600,
-            algorithm: HodrickPrescottAlgorithmType.MatrixMethod);
+        var decomp = new HodrickPrescottDecomposition<double>(ts, new HodrickPrescottDecompositionOptions<double> { Lambda = 1600 });
         var trend = decomp.GetComponentAsVector(DecompositionComponentType.Trend);
 
         for (int i = 0; i < 20; i++)
@@ -270,14 +267,13 @@ public class TimeSeriesDecompositionDeepMathIntegrationTests
     }
 
     [Fact(Timeout = 120000)]
-    public async Task HP_MatrixMethod_LargeLambda_TrendIsVerySmooth()
+    public async Task HP_LargeLambda_TrendIsVerySmooth()
     {
         var data = new double[24];
         for (int i = 0; i < 24; i++)
             data[i] = 50 + i + 10 * Math.Sin(2 * Math.PI * i / 6.0);
         var ts = new Vector<double>(data);
-        var decomp = new HodrickPrescottDecomposition<double>(ts, lambda: 100000,
-            algorithm: HodrickPrescottAlgorithmType.MatrixMethod);
+        var decomp = new HodrickPrescottDecomposition<double>(ts, new HodrickPrescottDecompositionOptions<double> { Lambda = 100000 });
         var trend = decomp.GetComponentAsVector(DecompositionComponentType.Trend);
 
         // With very large lambda, trend should be nearly linear
@@ -290,14 +286,13 @@ public class TimeSeriesDecompositionDeepMathIntegrationTests
     }
 
     [Fact(Timeout = 120000)]
-    public async Task HP_MatrixMethod_SmallLambda_TrendApproximatesOriginal()
+    public async Task HP_SmallLambda_TrendApproximatesOriginal()
     {
         var data = new double[20];
         for (int i = 0; i < 20; i++)
             data[i] = 50 + i + 5 * Math.Sin(2 * Math.PI * i / 5.0);
         var ts = new Vector<double>(data);
-        var decomp = new HodrickPrescottDecomposition<double>(ts, lambda: 0.01,
-            algorithm: HodrickPrescottAlgorithmType.MatrixMethod);
+        var decomp = new HodrickPrescottDecomposition<double>(ts, new HodrickPrescottDecompositionOptions<double> { Lambda = 0.01 });
         var trend = decomp.GetComponentAsVector(DecompositionComponentType.Trend);
 
         // Very small lambda => fit penalty dominates, trend ≈ original
@@ -308,15 +303,14 @@ public class TimeSeriesDecompositionDeepMathIntegrationTests
     }
 
     [Fact(Timeout = 120000)]
-    public async Task HP_MatrixMethod_SecondDifferenceMatrix_HandCalculated()
+    public async Task HP_SecondDifferenceMatrix_HandCalculated()
     {
         // Verify the HP filter for a tiny example where we can solve (I + λD^TD)τ = y by hand
         // For n=4, D is 2x4: [[1,-2,1,0],[0,1,-2,1]]
         // D^TD is 4x4. With λ and solving the system we get specific trend values.
         var data = new double[] { 1, 3, 2, 4 };
         var ts = new Vector<double>(data);
-        var decomp = new HodrickPrescottDecomposition<double>(ts, lambda: 1.0,
-            algorithm: HodrickPrescottAlgorithmType.MatrixMethod);
+        var decomp = new HodrickPrescottDecomposition<double>(ts, new HodrickPrescottDecompositionOptions<double> { Lambda = 1.0 });
         var trend = decomp.GetComponentAsVector(DecompositionComponentType.Trend);
         var cycle = decomp.GetComponentAsVector(DecompositionComponentType.Cycle);
 
@@ -332,344 +326,21 @@ public class TimeSeriesDecompositionDeepMathIntegrationTests
     }
 
     [Fact(Timeout = 120000)]
-    public async Task HP_MatrixMethod_NegativeLambda_Throws()
+    public async Task HP_NegativeLambda_Throws()
     {
         var data = new double[] { 1, 2, 3, 4, 5 };
         var ts = new Vector<double>(data);
-        Assert.Throws<ArgumentException>(() =>
-            new HodrickPrescottDecomposition<double>(ts, lambda: -1.0));
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            new HodrickPrescottDecomposition<double>(ts, new HodrickPrescottDecompositionOptions<double> { Lambda = -1.0 }));
     }
 
     [Fact(Timeout = 120000)]
-    public async Task HP_MatrixMethod_ZeroLambda_Throws()
+    public async Task HP_ZeroLambda_Throws()
     {
         var data = new double[] { 1, 2, 3, 4, 5 };
         var ts = new Vector<double>(data);
-        Assert.Throws<ArgumentException>(() =>
-            new HodrickPrescottDecomposition<double>(ts, lambda: 0.0));
-    }
-
-    #endregion
-
-    #region Hodrick-Prescott - Iterative Method
-
-    [Fact(Timeout = 120000)]
-    public async Task HP_Iterative_CycleEqualsOriginalMinusTrend()
-    {
-        var data = new double[24];
-        for (int i = 0; i < 24; i++)
-            data[i] = 50 + i + 5 * Math.Sin(2 * Math.PI * i / 6.0);
-        var ts = new Vector<double>(data);
-        var decomp = new HodrickPrescottDecomposition<double>(ts, lambda: 1600,
-            algorithm: HodrickPrescottAlgorithmType.IterativeMethod);
-
-        var trend = decomp.GetComponentAsVector(DecompositionComponentType.Trend);
-        var cycle = decomp.GetComponentAsVector(DecompositionComponentType.Cycle);
-
-        for (int i = 0; i < ts.Length; i++)
-        {
-            Assert.Equal(data[i] - trend[i], cycle[i], Tolerance);
-        }
-    }
-
-    [Fact(Timeout = 120000)]
-    public async Task HP_Iterative_BoundaryValues_EqualOriginal()
-    {
-        // The iterative method sets boundary values to original: trend[0,1,n-2,n-1] = data[0,1,n-2,n-1]
-        var data = new double[24];
-        for (int i = 0; i < 24; i++)
-            data[i] = 50 + i + 5 * Math.Sin(2 * Math.PI * i / 6.0);
-        var ts = new Vector<double>(data);
-        var decomp = new HodrickPrescottDecomposition<double>(ts, lambda: 1600,
-            algorithm: HodrickPrescottAlgorithmType.IterativeMethod);
-        var trend = decomp.GetComponentAsVector(DecompositionComponentType.Trend);
-
-        Assert.Equal(data[0], trend[0], Tolerance);
-        Assert.Equal(data[1], trend[1], Tolerance);
-        Assert.Equal(data[22], trend[22], Tolerance);
-        Assert.Equal(data[23], trend[23], Tolerance);
-    }
-
-    [Fact(Timeout = 120000)]
-    public async Task HP_Iterative_ConstantSeries_TrendEqualsConstant()
-    {
-        var data = new double[20];
-        for (int i = 0; i < 20; i++) data[i] = 15.0;
-        var ts = new Vector<double>(data);
-        var decomp = new HodrickPrescottDecomposition<double>(ts, lambda: 1600,
-            algorithm: HodrickPrescottAlgorithmType.IterativeMethod);
-        var trend = decomp.GetComponentAsVector(DecompositionComponentType.Trend);
-
-        for (int i = 0; i < 20; i++)
-        {
-            Assert.Equal(15.0, trend[i], LooseTolerance);
-        }
-    }
-
-    #endregion
-
-    #region Hodrick-Prescott - Kalman Filter
-
-    [Fact(Timeout = 120000)]
-    public async Task HP_Kalman_CycleEqualsOriginalMinusTrend()
-    {
-        var data = new double[24];
-        for (int i = 0; i < 24; i++)
-            data[i] = 50 + i + 5 * Math.Sin(2 * Math.PI * i / 6.0);
-        var ts = new Vector<double>(data);
-        var decomp = new HodrickPrescottDecomposition<double>(ts, lambda: 1600,
-            algorithm: HodrickPrescottAlgorithmType.KalmanFilterMethod);
-
-        var trend = decomp.GetComponentAsVector(DecompositionComponentType.Trend);
-        var cycle = decomp.GetComponentAsVector(DecompositionComponentType.Cycle);
-
-        for (int i = 0; i < ts.Length; i++)
-        {
-            Assert.Equal(data[i] - trend[i], cycle[i], Tolerance);
-        }
-    }
-
-    [Fact(Timeout = 120000)]
-    public async Task HP_Kalman_FirstTrendValue_HandCalculated()
-    {
-        // Kalman filter: x_pred = F*x = [x0+x1, x1] where initial x = [data[0], 0]
-        // First prediction: x_pred = [data[0], 0]
-        // Innovation: y = data[0] - H*x_pred = data[0] - data[0] = 0
-        // Since innovation is 0 at step 0, trend[0] should be close to data[0]
-        var data = new double[] { 100, 102, 104, 103, 105, 107, 106, 108, 110, 109, 111, 113 };
-        var ts = new Vector<double>(data);
-        var decomp = new HodrickPrescottDecomposition<double>(ts, lambda: 1600,
-            algorithm: HodrickPrescottAlgorithmType.KalmanFilterMethod);
-        var trend = decomp.GetComponentAsVector(DecompositionComponentType.Trend);
-
-        // trend[0] should be close to data[0] since initial state is [data[0], 0]
-        Assert.Equal(100.0, trend[0], 1.0);
-    }
-
-    [Fact(Timeout = 120000)]
-    public async Task HP_Kalman_ConstantSeries_TrendConverges()
-    {
-        var data = new double[30];
-        for (int i = 0; i < 30; i++) data[i] = 50.0;
-        var ts = new Vector<double>(data);
-        var decomp = new HodrickPrescottDecomposition<double>(ts, lambda: 1600,
-            algorithm: HodrickPrescottAlgorithmType.KalmanFilterMethod);
-        var trend = decomp.GetComponentAsVector(DecompositionComponentType.Trend);
-
-        // Last values should be very close to 50
-        Assert.Equal(50.0, trend[29], 1.0);
-    }
-
-    [Fact(Timeout = 120000)]
-    public async Task HP_Kalman_LinearSeries_TrendTracksLinear()
-    {
-        var data = new double[30];
-        for (int i = 0; i < 30; i++) data[i] = 10 + 2.0 * i;
-        var ts = new Vector<double>(data);
-        var decomp = new HodrickPrescottDecomposition<double>(ts, lambda: 1600,
-            algorithm: HodrickPrescottAlgorithmType.KalmanFilterMethod);
-        var trend = decomp.GetComponentAsVector(DecompositionComponentType.Trend);
-
-        // After convergence, Kalman should track the linear trend well
-        // Check last 10 values
-        for (int i = 20; i < 30; i++)
-        {
-            Assert.Equal(10 + 2.0 * i, trend[i], 5.0); // within 5 of true value
-        }
-    }
-
-    #endregion
-
-    #region Hodrick-Prescott - Wavelet Method
-
-    [Fact(Timeout = 120000)]
-    public async Task HP_Wavelet_CycleEqualsOriginalMinusTrend()
-    {
-        // Wavelet requires power-of-2 length
-        int n = 32;
-        var data = new double[n];
-        for (int i = 0; i < n; i++)
-            data[i] = 50 + i + 5 * Math.Sin(2 * Math.PI * i / 8.0);
-        var ts = new Vector<double>(data);
-        var decomp = new HodrickPrescottDecomposition<double>(ts, lambda: 1600,
-            algorithm: HodrickPrescottAlgorithmType.WaveletMethod);
-
-        var trend = decomp.GetComponentAsVector(DecompositionComponentType.Trend);
-        var cycle = decomp.GetComponentAsVector(DecompositionComponentType.Cycle);
-
-        for (int i = 0; i < n; i++)
-        {
-            Assert.Equal(data[i] - trend[i], cycle[i], Tolerance);
-        }
-    }
-
-    [Fact(Timeout = 120000)]
-    public async Task HP_Wavelet_DWT_InverseDWT_Roundtrip()
-    {
-        // Test that DWT followed by IDWT gives back original (without thresholding)
-        // We test this indirectly: for constant data, wavelet detail coeffs = 0,
-        // so thresholding changes nothing and trend = original
-        int n = 16;
-        var data = new double[n];
-        for (int i = 0; i < n; i++) data[i] = 42.0;
-        var ts = new Vector<double>(data);
-        var decomp = new HodrickPrescottDecomposition<double>(ts, lambda: 1600,
-            algorithm: HodrickPrescottAlgorithmType.WaveletMethod);
-        var trend = decomp.GetComponentAsVector(DecompositionComponentType.Trend);
-
-        for (int i = 0; i < n; i++)
-        {
-            Assert.Equal(42.0, trend[i], Tolerance);
-        }
-    }
-
-    [Fact(Timeout = 120000)]
-    public async Task HP_Wavelet_DWT_HandCalculated_TwoElements()
-    {
-        // For data [a, b] = [10, 20], one level DWT:
-        // approx = (a+b)/2 = 15, detail = (a-b)/2 = -5
-        // After 0.1 thresholding of detail (i >= n/2=1): detail' = -5 * 0.1 = -0.5
-        // Correct IDWT: a' = approx + detail' = 15 + (-0.5) = 14.5
-        //               b' = approx - detail' = 15 - (-0.5) = 15.5
-        var data = new double[] { 10, 20 };
-        var ts = new Vector<double>(data);
-        var decomp = new HodrickPrescottDecomposition<double>(ts, lambda: 1600,
-            algorithm: HodrickPrescottAlgorithmType.WaveletMethod);
-        var trend = decomp.GetComponentAsVector(DecompositionComponentType.Trend);
-
-        Assert.Equal(14.5, trend[0], Tolerance);
-        Assert.Equal(15.5, trend[1], Tolerance);
-    }
-
-    #endregion
-
-    #region Hodrick-Prescott - State Space Method
-
-    [Fact(Timeout = 120000)]
-    public async Task HP_StateSpace_CycleEqualsOriginalMinusTrend()
-    {
-        var data = new double[24];
-        for (int i = 0; i < 24; i++)
-            data[i] = 50 + i + 5 * Math.Sin(2 * Math.PI * i / 6.0);
-        var ts = new Vector<double>(data);
-        var decomp = new HodrickPrescottDecomposition<double>(ts, lambda: 1600,
-            algorithm: HodrickPrescottAlgorithmType.StateSpaceMethod);
-
-        var trend = decomp.GetComponentAsVector(DecompositionComponentType.Trend);
-        var cycle = decomp.GetComponentAsVector(DecompositionComponentType.Cycle);
-
-        for (int i = 0; i < ts.Length; i++)
-        {
-            Assert.Equal(data[i] - trend[i], cycle[i], Tolerance);
-        }
-    }
-
-    [Fact(Timeout = 120000)]
-    public async Task HP_StateSpace_HandCalculated_FirstThreeSteps()
-    {
-        // State space: alpha=0.1, rho=0.5
-        // mu = data[0], beta = 0, c = 0
-        // Step 0: mu_prev = mu = data[0]; mu = mu_prev + beta = data[0] + 0 = data[0]
-        //         beta = 0 + 0.1*(data[0] - (data[0] + 0)) = 0
-        //         c = 0.5*(data[0] - mu) = 0.5*(data[0] - data[0]) = 0
-        //         trend[0] = mu = data[0], cycle[0] = c = 0
-        var data = new double[] { 100, 105, 103, 108, 106, 110 };
-        var ts = new Vector<double>(data);
-        var decomp = new HodrickPrescottDecomposition<double>(ts, lambda: 1600,
-            algorithm: HodrickPrescottAlgorithmType.StateSpaceMethod);
-        var trend = decomp.GetComponentAsVector(DecompositionComponentType.Trend);
-        var cycle = decomp.GetComponentAsVector(DecompositionComponentType.Cycle);
-
-        double alpha = 0.1, rho = 0.5;
-        double mu = data[0], beta = 0, c = 0;
-
-        for (int i = 0; i < data.Length; i++)
-        {
-            double mu_prev = mu;
-            mu = mu_prev + beta;
-            beta = beta + alpha * (data[i] - (mu_prev + c));
-            c = rho * (data[i] - mu);
-
-            Assert.Equal(mu, trend[i], Tolerance);
-            Assert.Equal(data[i] - mu, cycle[i], Tolerance);
-        }
-    }
-
-    [Fact(Timeout = 120000)]
-    public async Task HP_StateSpace_ConstantSeries_CycleDecays()
-    {
-        // With rho=0.5, cycle should decay towards zero for constant input
-        var data = new double[20];
-        for (int i = 0; i < 20; i++) data[i] = 50.0;
-        var ts = new Vector<double>(data);
-        var decomp = new HodrickPrescottDecomposition<double>(ts, lambda: 1600,
-            algorithm: HodrickPrescottAlgorithmType.StateSpaceMethod);
-        var cycle = decomp.GetComponentAsVector(DecompositionComponentType.Cycle);
-
-        // Later cycles should be smaller than earlier ones
-        Assert.True(Math.Abs(cycle[19]) <= Math.Abs(cycle[1]) + 1e-10,
-            "Cycle should decay for constant input");
-    }
-
-    #endregion
-
-    #region Hodrick-Prescott - Frequency Domain Method
-
-    [Fact(Timeout = 120000)]
-    public async Task HP_FrequencyDomain_CycleEqualsOriginalMinusTrend()
-    {
-        var data = new double[24];
-        for (int i = 0; i < 24; i++)
-            data[i] = 50 + i + 5 * Math.Sin(2 * Math.PI * i / 6.0);
-        var ts = new Vector<double>(data);
-        var decomp = new HodrickPrescottDecomposition<double>(ts, lambda: 1600,
-            algorithm: HodrickPrescottAlgorithmType.FrequencyDomainMethod);
-
-        var trend = decomp.GetComponentAsVector(DecompositionComponentType.Trend);
-        var cycle = decomp.GetComponentAsVector(DecompositionComponentType.Cycle);
-
-        for (int i = 0; i < ts.Length; i++)
-        {
-            Assert.Equal(data[i] - trend[i], cycle[i], Tolerance);
-        }
-    }
-
-    [Fact(Timeout = 120000)]
-    public async Task HP_FrequencyDomain_ConstantSeries_TrendEqualsConstant()
-    {
-        // DC component (frequency 0) should pass through, all others are zero for constant
-        // Use power-of-2 length to avoid zero-padding spectral leakage
-        int n = 32;
-        var data = new double[n];
-        for (int i = 0; i < n; i++) data[i] = 25.0;
-        var ts = new Vector<double>(data);
-        var decomp = new HodrickPrescottDecomposition<double>(ts, lambda: 1600,
-            algorithm: HodrickPrescottAlgorithmType.FrequencyDomainMethod);
-        var trend = decomp.GetComponentAsVector(DecompositionComponentType.Trend);
-
-        for (int i = 0; i < n; i++)
-        {
-            Assert.Equal(25.0, trend[i], LooseTolerance);
-        }
-    }
-
-    [Fact(Timeout = 120000)]
-    public async Task HP_FrequencyDomain_LowFrequencyPreserved()
-    {
-        // Low frequency sinusoid should mostly pass through the low-pass filter
-        int n = 64;
-        var data = new double[n];
-        // Very low frequency: 2 complete cycles in 64 points => freq = 2/64 = 0.03125 < 0.1 cutoff
-        for (int i = 0; i < n; i++)
-            data[i] = 50 + 10 * Math.Cos(2 * Math.PI * 2 * i / n);
-        var ts = new Vector<double>(data);
-        var decomp = new HodrickPrescottDecomposition<double>(ts, lambda: 1600,
-            algorithm: HodrickPrescottAlgorithmType.FrequencyDomainMethod);
-        var trend = decomp.GetComponentAsVector(DecompositionComponentType.Trend);
-
-        // The low-frequency component should be preserved in the trend
-        double trendRange = trend.ToArray().Max() - trend.ToArray().Min();
-        Assert.True(trendRange > 5.0, $"Low frequency should be preserved in trend, range={trendRange}");
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            new HodrickPrescottDecomposition<double>(ts, new HodrickPrescottDecompositionOptions<double> { Lambda = 0.0 }));
     }
 
     #endregion
@@ -718,41 +389,6 @@ public class TimeSeriesDecompositionDeepMathIntegrationTests
     #region Cross-Method Consistency
 
     [Fact(Timeout = 120000)]
-    public async Task AllHP_Methods_ProduceTrendAndCycle()
-    {
-        var data = new double[32];
-        for (int i = 0; i < 32; i++)
-            data[i] = 50 + i + 5 * Math.Sin(2 * Math.PI * i / 8.0);
-        var ts = new Vector<double>(data);
-
-        var algorithms = new[]
-        {
-            HodrickPrescottAlgorithmType.MatrixMethod,
-            HodrickPrescottAlgorithmType.IterativeMethod,
-            HodrickPrescottAlgorithmType.KalmanFilterMethod,
-            HodrickPrescottAlgorithmType.WaveletMethod,
-            HodrickPrescottAlgorithmType.FrequencyDomainMethod,
-            HodrickPrescottAlgorithmType.StateSpaceMethod
-        };
-
-        foreach (var algo in algorithms)
-        {
-            var decomp = new HodrickPrescottDecomposition<double>(ts, lambda: 1600, algorithm: algo);
-            var trend = decomp.GetComponentAsVector(DecompositionComponentType.Trend);
-            var cycle = decomp.GetComponentAsVector(DecompositionComponentType.Cycle);
-
-            Assert.Equal(32, trend.Length);
-            Assert.Equal(32, cycle.Length);
-
-            // Identity: cycle = original - trend
-            for (int i = 0; i < 32; i++)
-            {
-                Assert.Equal(data[i] - trend[i], cycle[i], Tolerance);
-            }
-        }
-    }
-
-    [Fact(Timeout = 120000)]
     public async Task AllAdditive_Methods_ProduceTrendSeasonalResidual()
     {
         var data = new double[48];
@@ -792,14 +428,13 @@ public class TimeSeriesDecompositionDeepMathIntegrationTests
     }
 
     [Fact(Timeout = 120000)]
-    public async Task HP_MatrixMethod_TrendSmootherThanOriginal()
+    public async Task HP_TrendSmootherThanOriginal()
     {
         var data = new double[24];
         for (int i = 0; i < 24; i++)
             data[i] = 50 + i + 10 * Math.Sin(2 * Math.PI * i / 6.0);
         var ts = new Vector<double>(data);
-        var decomp = new HodrickPrescottDecomposition<double>(ts, lambda: 1600,
-            algorithm: HodrickPrescottAlgorithmType.MatrixMethod);
+        var decomp = new HodrickPrescottDecomposition<double>(ts, new HodrickPrescottDecompositionOptions<double> { Lambda = 1600 });
         var trend = decomp.GetComponentAsVector(DecompositionComponentType.Trend);
 
         // Sum of squared second differences should be smaller for trend
@@ -821,15 +456,14 @@ public class TimeSeriesDecompositionDeepMathIntegrationTests
     #region Edge Cases
 
     [Fact(Timeout = 120000)]
-    public async Task HP_MatrixMethod_QuadraticData_TrendCapturesQuadratic()
+    public async Task HP_QuadraticData_TrendCapturesQuadratic()
     {
         // Quadratic: y = i^2. Second differences are constant (=2), so penalty is 4*lambda*(n-2)
         // With small lambda, trend should be close to quadratic
         var data = new double[20];
         for (int i = 0; i < 20; i++) data[i] = i * i;
         var ts = new Vector<double>(data);
-        var decomp = new HodrickPrescottDecomposition<double>(ts, lambda: 1.0,
-            algorithm: HodrickPrescottAlgorithmType.MatrixMethod);
+        var decomp = new HodrickPrescottDecomposition<double>(ts, new HodrickPrescottDecompositionOptions<double> { Lambda = 1.0 });
         var trend = decomp.GetComponentAsVector(DecompositionComponentType.Trend);
 
         // With small lambda, trend should be very close to data
@@ -849,7 +483,7 @@ public class TimeSeriesDecompositionDeepMathIntegrationTests
 
         var decomp1 = new AdditiveDecomposition<double>(ts, new AdditiveDecompositionOptions<double> { Algorithm = AdditiveDecompositionAlgorithmType.MovingAverage });
         var decomp2 = new AdditiveDecomposition<double>(ts, new AdditiveDecompositionOptions<double> { Algorithm = AdditiveDecompositionAlgorithmType.ExponentialSmoothing });
-        var decomp3 = new HodrickPrescottDecomposition<double>(ts, lambda: 1600);
+        var decomp3 = new HodrickPrescottDecomposition<double>(ts, new HodrickPrescottDecompositionOptions<double> { Lambda = 1600 });
 
         foreach (var d in new TimeSeriesDecompositionBase<double>[] { decomp1, decomp2, decomp3 })
         {

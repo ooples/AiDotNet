@@ -31627,3 +31627,21 @@ AiDotNet.Models.Options.EMDDecompositionOptions<T>.Seed.get -> int?
 AiDotNet.Models.Options.EMDDecompositionOptions<T>.Seed.set -> void
 AiDotNet.Models.Options.EMDDecompositionOptions<T>.MultivariateSeries.get -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>?
 AiDotNet.Models.Options.EMDDecompositionOptions<T>.MultivariateSeries.set -> void
+*REMOVED*AiDotNet.DecompositionMethods.TimeSeriesDecomposition.HodrickPrescottDecomposition<T>.HodrickPrescottDecomposition(AiDotNet.Tensors.LinearAlgebra.Vector<T>! timeSeries, double lambda = 1600, AiDotNet.Interfaces.IMatrixDecomposition<T>? decomposition = null, AiDotNet.Enums.AlgorithmTypes.HodrickPrescottAlgorithmType algorithm = AiDotNet.Enums.AlgorithmTypes.HodrickPrescottAlgorithmType.MatrixMethod) -> void
+*REMOVED*AiDotNet.Enums.AlgorithmTypes.HodrickPrescottAlgorithmType.MatrixMethod = 0 -> AiDotNet.Enums.AlgorithmTypes.HodrickPrescottAlgorithmType
+*REMOVED*AiDotNet.Enums.AlgorithmTypes.HodrickPrescottAlgorithmType.IterativeMethod = 1 -> AiDotNet.Enums.AlgorithmTypes.HodrickPrescottAlgorithmType
+*REMOVED*AiDotNet.Enums.AlgorithmTypes.HodrickPrescottAlgorithmType.KalmanFilterMethod = 2 -> AiDotNet.Enums.AlgorithmTypes.HodrickPrescottAlgorithmType
+*REMOVED*AiDotNet.Enums.AlgorithmTypes.HodrickPrescottAlgorithmType.WaveletMethod = 3 -> AiDotNet.Enums.AlgorithmTypes.HodrickPrescottAlgorithmType
+*REMOVED*AiDotNet.Enums.AlgorithmTypes.HodrickPrescottAlgorithmType.FrequencyDomainMethod = 4 -> AiDotNet.Enums.AlgorithmTypes.HodrickPrescottAlgorithmType
+*REMOVED*AiDotNet.Enums.AlgorithmTypes.HodrickPrescottAlgorithmType.StateSpaceMethod = 5 -> AiDotNet.Enums.AlgorithmTypes.HodrickPrescottAlgorithmType
+AiDotNet.DecompositionMethods.TimeSeriesDecomposition.HodrickPrescottDecomposition<T>.HodrickPrescottDecomposition(AiDotNet.Tensors.LinearAlgebra.Vector<T>! timeSeries, AiDotNet.Models.Options.HodrickPrescottDecompositionOptions<T>? options = null) -> void
+AiDotNet.Models.Options.HodrickPrescottDecompositionOptions<T>
+AiDotNet.Models.Options.HodrickPrescottDecompositionOptions<T>.HodrickPrescottDecompositionOptions() -> void
+AiDotNet.Models.Options.HodrickPrescottDecompositionOptions<T>.HodrickPrescottDecompositionOptions(AiDotNet.Models.Options.HodrickPrescottDecompositionOptions<T>! other) -> void
+virtual AiDotNet.Models.Options.HodrickPrescottDecompositionOptions<T>.Validate() -> void
+AiDotNet.Models.Options.HodrickPrescottDecompositionOptions<T>.Lambda.get -> double
+AiDotNet.Models.Options.HodrickPrescottDecompositionOptions<T>.Lambda.set -> void
+AiDotNet.Models.Options.HodrickPrescottDecompositionOptions<T>.Algorithm.get -> AiDotNet.Enums.AlgorithmTypes.HodrickPrescottAlgorithmType
+AiDotNet.Models.Options.HodrickPrescottDecompositionOptions<T>.Algorithm.set -> void
+AiDotNet.Enums.AlgorithmTypes.HodrickPrescottAlgorithmType.TwoSided = 0 -> AiDotNet.Enums.AlgorithmTypes.HodrickPrescottAlgorithmType
+AiDotNet.Enums.AlgorithmTypes.HodrickPrescottAlgorithmType.OneSided = 1 -> AiDotNet.Enums.AlgorithmTypes.HodrickPrescottAlgorithmType

@@ -220,7 +220,7 @@ public class TimeSeriesDecompositionIntegrationTests
     public async Task HodrickPrescott_Construction_DoesNotThrow()
     {
         var ts = CreateSeasonalTimeSeries();
-        var decomp = new HodrickPrescottDecomposition<double>(ts, lambda: 1600);
+        var decomp = new HodrickPrescottDecomposition<double>(ts, new HodrickPrescottDecompositionOptions<double> { Lambda = 1600 });
         Assert.NotNull(decomp);
     }
 
@@ -228,7 +228,7 @@ public class TimeSeriesDecompositionIntegrationTests
     public async Task HodrickPrescott_GetComponents_ContainsTrend()
     {
         var ts = CreateSeasonalTimeSeries();
-        var decomp = new HodrickPrescottDecomposition<double>(ts, lambda: 1600);
+        var decomp = new HodrickPrescottDecomposition<double>(ts, new HodrickPrescottDecompositionOptions<double> { Lambda = 1600 });
         var components = decomp.GetComponents();
         Assert.NotNull(components);
         Assert.True(components.ContainsKey(DecompositionComponentType.Trend),
@@ -239,7 +239,7 @@ public class TimeSeriesDecompositionIntegrationTests
     public async Task HodrickPrescott_TrendComponent_HasCorrectLength()
     {
         var ts = CreateSeasonalTimeSeries();
-        var decomp = new HodrickPrescottDecomposition<double>(ts, lambda: 1600);
+        var decomp = new HodrickPrescottDecomposition<double>(ts, new HodrickPrescottDecompositionOptions<double> { Lambda = 1600 });
         var components = decomp.GetComponents();
 
         Assert.True(components.ContainsKey(DecompositionComponentType.Trend),
