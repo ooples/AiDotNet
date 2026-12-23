@@ -20,6 +20,11 @@ namespace AiDotNet.Regression;
 /// solution using matrix decomposition methods such as SVD (Singular Value Decomposition).
 /// </para>
 /// <para>
+/// Use it for measurements with noise of similar size in the inputs and the target, not for general prediction. When
+/// some inputs are nearly linear combinations of others, it can fit that relation instead of the target and predict
+/// worse than the mean: on scikit-learn's diabetes data the error is several times that of predicting the mean.
+/// </para>
+/// <para>
 /// For Beginners:
 /// Orthogonal regression is useful when you're not sure which variable is dependent and which is independent,
 /// or when both variables have measurement errors. Think of it as finding the line that's as close as possible
