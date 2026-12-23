@@ -394,8 +394,9 @@ public partial class Mask2Former<T> : Common.PanopticSegmentationBase<T>, ITrain
         // the check before the parameters are replaced, so the model keeps its layers and weights.
         DeclaredState.DeclareLayoutVersion(NativeLayoutEntry, NativeLayoutVersion, _ => { });
         DeclaredState.RefuseLayoutsBelow(NativeLayoutEntry, NativeLayoutVersion, saved =>
-            $"This Mask2Former checkpoint uses layout version {saved} (the sequential layer chain of earlier releases); "
-            + $"this release reads layout {NativeLayoutVersion} (the native Mask2Former network). Retrain or re-export it.");
+            $"This Mask2Former file was saved by AiDotNet 0.237.1 or earlier (layout version {saved}), whose Mask2Former was a "
+            + $"sequential layer chain; this release builds the native Mask2Former network (layout {NativeLayoutVersion}), and "
+            + "those weights do not map onto it. No converter exists: train the model again with this release and save it.");
     }
 
     private const string NativeLayoutEntry = "Mask2Former.$nativeNetwork";
