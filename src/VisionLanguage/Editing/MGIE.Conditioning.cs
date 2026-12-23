@@ -263,8 +263,8 @@ public partial class MGIE<T>
             throw new ArgumentOutOfRangeException(nameof(options.MaxSequenceLength), "The sequence must hold image, edit and instruction tokens.");
         if (!FiniteNonnegative(options.GuidanceScale)) throw new ArgumentOutOfRangeException(nameof(options.GuidanceScale));
         if (!FiniteNonnegative(options.ImageGuidanceScale)) throw new ArgumentOutOfRangeException(nameof(options.ImageGuidanceScale));
-        if (options.ImageMean.Length != 3) throw new ArgumentException("ImageMean must contain three channels.", nameof(options.ImageMean));
-        if (options.ImageStd.Length != 3) throw new ArgumentException("ImageStd must contain three channels.", nameof(options.ImageStd));
+        if (options.ImageMean is not { Length: 3 }) throw new ArgumentException("ImageMean must contain three channels.", nameof(options.ImageMean));
+        if (options.ImageStd is not { Length: 3 }) throw new ArgumentException("ImageStd must contain three channels.", nameof(options.ImageStd));
         for (int channel = 0; channel < 3; channel++)
         {
             if (double.IsNaN(options.ImageMean[channel]) || double.IsInfinity(options.ImageMean[channel]))

@@ -85,6 +85,7 @@ public partial class MGIE<T>
         var noiseSpan = noise.AsWritableSpan();
         AiDotNet.Helpers.SeededNoiseTensors.WriteNextGaussian(noiseSpan, RandomGenerator);
         var noisyTarget = InstructionEditGuidance<T>.AddNoise(Engine, Scheduler, targetLatent, noise, timesteps);
+        var editTarget = new Tensor<T>(targetLatent.Shape.ToArray(), ComputeTrainingTargetBatch(targetLatent, noise.ToVector(), timesteps));
         var sourceBranches = SelectRows(sourceLatent, new Tensor<T>(sourceLatent.Shape.ToArray()), dropSource);
 
         int visualCount = _instructionEncoder.JointVisualTokenCount;
@@ -132,7 +133,7 @@ public partial class MGIE<T>
                 rows[row] = _unet.PredictNoise(Engine.TensorNarrow(input, 0, row, 1), timesteps[row],
                     Engine.TensorNarrow(context, 0, row, 1));
             var predicted = rows.Length == 1 ? rows[0] : Engine.TensorConcatenate(rows, axis: 0);
-            var difference = Engine.TensorSubtract(predicted, noise);
+            var difference = Engine.TensorSubtract(predicted, editTarget);
             var editLoss = Engine.TensorMultiplyScalar(
                 Engine.ReduceSum(Engine.TensorMultiply(difference, difference), null),
                 NumOps.FromDouble(_editOptions.EditLossWeight / difference.Length));

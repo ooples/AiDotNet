@@ -43,8 +43,10 @@ public class MGIEOptions<T> : DiffusionModelOptions<T>
         MaxSequenceLength = other.MaxSequenceLength;
         MaxGenerationLength = other.MaxGenerationLength;
         DropoutRate = other.DropoutRate;
-        ImageMean = (double[])other.ImageMean.Clone();
-        ImageStd = (double[])other.ImageStd.Clone();
+        ImageMean = other.ImageMean is { } mean ? (double[])mean.Clone()
+            : throw new ArgumentException("ImageMean is required.", nameof(other.ImageMean));
+        ImageStd = other.ImageStd is { } std ? (double[])std.Clone()
+            : throw new ArgumentException("ImageStd is required.", nameof(other.ImageStd));
         OutputImageSize = other.OutputImageSize;
         NumDiffusionSteps = other.NumDiffusionSteps;
         GuidanceScale = other.GuidanceScale;

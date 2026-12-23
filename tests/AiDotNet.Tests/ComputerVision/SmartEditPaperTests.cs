@@ -62,6 +62,31 @@ public class SmartEditPaperTests
         Vocabulary = vocabulary, ImageTokens = 4, Queries = 5, QueryWidth = 8, QueryLayers = 3, QueryHeads = 2, DenoiserWidth = 6,
     });
 
+    [Fact]
+    public void FreshModelCachesTheClipEmptyPrompt()
+    {
+        var network = Small();
+        var states = network.NullText;
+        Assert.Equal(new[] { 1, 5, 8 }, states.Shape.ToArray());
+        Assert.Contains(states.ToArray(), value => Math.Abs(value) > 1e-8);
+        Assert.Equal(states.ToArray(), network.NullText.ToArray());
+    }
+
+    [Fact]
+    public void CheckpointWithoutNullTextUsesItsFrozenTextEncoder()
+    {
+        var state = Fixture().GetProperty("state");
+        var network = Small();
+        var encoder = new Moq.Mock<AiDotNet.Interfaces.IConditioningModule<double>>();
+        var expected = new Tensor<double>(Enumerable.Range(1, 40).Select(i => (double)i).ToArray(), new[] { 1, 5, 8 });
+        encoder.Setup(e => e.GetUnconditionalEmbedding(1)).Returns(expected);
+        var source = AiDotNet.ModelLoading.TorchTensorSource.From(name =>
+            name != "null_text_embeddings" && state.TryGetProperty(name, out var item) ? Singles(item) : null);
+        network.Load(source, encoder.Object);
+        Assert.Equal(expected.ToArray(), network.NullText.ToArray());
+        encoder.Verify(e => e.GetUnconditionalEmbedding(1), Moq.Times.Once);
+    }
+
     private static double[] Transposed(double[] values, int rows, int columns)
     {
         var result = new double[values.Length];
@@ -157,5 +182,8 @@ public class SmartEditPaperTests
         Refuses(o => o.NumHeads = 3);
         Refuses(o => o.ImageStd = new[] { 1.0, 0.0, 1.0 });
         Refuses(o => o.MaxGenerationLength = -1);
+        Refuses(o => o.ConditionDropoutProbability = -0.01);
+        Refuses(o => o.ConditionDropoutProbability = double.NaN);
+        Refuses(o => o.ConditionDropoutProbability = 0.34);
     }
 }

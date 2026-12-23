@@ -12,6 +12,18 @@ public sealed class MgieJointMapperTests
 {
     public MgieJointMapperTests() => TestModuleInitializer.EnsureInitialized();
 
+    [Theory]
+    [InlineData("ImageMean")]
+    [InlineData("ImageStd")]
+    public void MissingNormalizationNamesTheInvalidOption(string name)
+    {
+        var options = new MGIEOptions<float>();
+        if (name == "ImageMean") options.ImageMean = null!;
+        else options.ImageStd = null!;
+        Assert.Throws<ArgumentException>(name, () => new MGIEOptions<float>(options));
+        Assert.Throws<ArgumentException>(name, () => new MGIE<float>(options: options));
+    }
+
     [Fact]
     public void Mapper_UsesRealMemoryAndQueries_WithNonzeroGradientsAndFixedOutputTokens()
     {

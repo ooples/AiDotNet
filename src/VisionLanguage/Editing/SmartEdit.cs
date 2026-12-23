@@ -378,7 +378,7 @@ public partial class SmartEdit<T> : LatentDiffusionModelBase<T>, IImageEditingVL
         var conversation = SmartEditConversation.Create(instruction, template: 0, _tokenizer, _network);
         // Without reasoning the model writes no words of its own: the image tokens follow the question directly.
         int answerLength = _editOptions.EnableComplexReasoning ? _editOptions.MaxGenerationLength : 0;
-        RequireRoom(conversation, _network.Configuration.ImageTokens);
+        RequireRoom(conversation, (long)answerLength + _network.Configuration.ImageTokens);
 
         using var noGrad = new NoGradScope<T>();
         bool training = _network.Training;
@@ -439,9 +439,9 @@ public partial class SmartEdit<T> : LatentDiffusionModelBase<T>, IImageEditingVL
     private Tensor<T> ImageFeatures(Tensor<T> images, int row) => _network.ImageFeatures(_network.ClipInput(
         Engine.TensorNarrow(images, 0, row, 1), _editOptions.ImageMean, _editOptions.ImageStd));
 
-    private void RequireRoom(SmartEditConversation conversation, int answer)
+    private void RequireRoom(SmartEditConversation conversation, long answer)
     {
-        int length = conversation.Before.Length + _network.ImagePositions + conversation.After.Length + answer;
+        long length = answer + conversation.Before.Length + _network.ImagePositions + conversation.After.Length;
         if (length > _editOptions.MaxSequenceLength)
             throw new ArgumentException(
                 $"The conversation about this instruction takes {length} tokens, {_network.ImagePositions} of them for the image; "
@@ -461,9 +461,9 @@ public partial class SmartEdit<T> : LatentDiffusionModelBase<T>, IImageEditingVL
         : ComputerVision.Segmentation.SpatialResampling.ResizeBicubicAntialias(Engine, image, side, side);
 
     /// <summary>Loads the language path from a state dict with the official model's names.</summary>
-    internal void LoadLanguagePath(ModelLoading.TorchTensorSource source)
+    internal void LoadLanguagePath(ModelLoading.TorchTensorSource source, IConditioningModule<T>? clipText = null)
     {
-        _network.Load(source);
+        _network.Load(source, clipText);
         InvalidateTrainableParametersCache();
     }
 

@@ -251,6 +251,9 @@ public class SmartEditOptions<T> : DiffusionModelOptions<T>
             throw new ArgumentOutOfRangeException(nameof(DecoderDim), DecoderDim, $"The width must give each of the {NumHeads} heads an even number of values.");
         if (MaxGenerationLength < 0)
             throw new ArgumentOutOfRangeException(nameof(MaxGenerationLength), MaxGenerationLength, "The value cannot be negative.");
+        if (!(ConditionDropoutProbability >= 0 && ConditionDropoutProbability <= 1.0 / 3.0))
+            throw new ArgumentOutOfRangeException(nameof(ConditionDropoutProbability), ConditionDropoutProbability,
+                "Each of the three conditioning drop cases needs a probability between zero and one third.");
         if (!(DropoutRate >= 0 && DropoutRate < 1))
             throw new ArgumentOutOfRangeException(nameof(DropoutRate), DropoutRate, "The rate must be at least 0 and below 1.");
         if (ImageMean is not { Length: 3 }) throw new ArgumentException("Give one mean per colour channel.", nameof(ImageMean));
