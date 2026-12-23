@@ -448,8 +448,10 @@ public partial class S4Layer<T> : LayerBase<T>, IShapeContract
         return Engine.Reshape(output, (int[])input._shape.Clone());
     }
 
-    // On the CPU the kernel and the convolution are single tape entries. Other engines and compiled plans need engine operations.
-    private bool UsesCpuOperations => Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive;
+    // The CPU shortcuts materialize arrays. A tape may later request higher-order derivatives, which
+    // need the full dependence of each gradient on the other inputs in the engine operations.
+    private bool UsesCpuOperations => Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive
+        && AiDotNet.Tensors.Engines.Autodiff.GradientTape<T>.Current is null;
 
     // Zero-padding both sides to a power of two of at least 2L - 1 keeps the circular convolution of the transform from
     // wrapping into the first L outputs.
