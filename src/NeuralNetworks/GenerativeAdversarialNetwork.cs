@@ -1013,6 +1013,8 @@ public partial class GenerativeAdversarialNetwork<T> : ImageGeneratorModelLayout
             return Discriminator.BinaryCrossEntropyOnTape(scores, targetIsReal);
         var target = new Tensor<T>(scores._shape);
         if (targetIsReal) Engine.TensorFill(target, NumOps.One);
+        else if (_lossFunction is HingeLoss<T> or SquaredHingeLoss<T> or WassersteinLoss<T>)
+            Engine.TensorFill(target, NumOps.Negate(NumOps.One));
         return _lossFunction.ComputeTapeLoss(scores, target);
     }
 
@@ -1028,8 +1030,8 @@ public partial class GenerativeAdversarialNetwork<T> : ImageGeneratorModelLayout
             matchFeatures ? StepInputPacking<T>.Pack(noise, realImages) : noise,
             StepTarget,
             data => matchFeatures
-                ? GeneratorLoss(StepInputPacking<T>.Slice(data, 0, noiseShape), StepInputPacking<T>.Slice(data, noise.Length, realShape))
-                : GeneratorLoss(data, null),
+                ? GeneratorLoss(StepInputPacking<T>.Slice(data, 0, noiseShape), realShape, StepInputPacking<T>.Slice(data, noise.Length, realShape))
+                : GeneratorLoss(data, realShape, null),
             static (loss, _) => loss,
             out T loss);
         _lastGeneratorLoss = loss;
@@ -1048,13 +1050,13 @@ public partial class GenerativeAdversarialNetwork<T> : ImageGeneratorModelLayout
 
     // The non-saturating loss -mean log D(G(z)) (Goodfellow et al. 2014, section 3), with the distance between the mean
     // features of real and generated images when that is switched on (Salimans et al. 2016, section 3.1).
-    private Tensor<T> GeneratorLoss(Tensor<T> noise, Tensor<T>? realImages)
+    private Tensor<T> GeneratorLoss(Tensor<T> noise, int[] realShape, Tensor<T>? realImages)
     {
         var generated = Generator.ForwardForTraining(noise);
+        if (generated.Rank != realShape.Length) generated = Engine.Reshape(generated, realShape);
         if (realImages is null) return AdversarialLoss(Discriminator.ForwardForTraining(generated), targetIsReal: true);
 
         var layers = FeatureLayers();
-        if (generated.Rank != realImages.Rank) generated = Engine.Reshape(generated, realImages._shape);
         var (scores, fakeFeatures) = DiscriminatorFeatures(generated, layers);
         return WithFeatureMatching(AdversarialLoss(scores, targetIsReal: true), realImages, fakeFeatures);
     }
@@ -1166,8 +1168,11 @@ public partial class GenerativeAdversarialNetwork<T> : ImageGeneratorModelLayout
     public Tensor<T> GenerateImages(Tensor<T> noise)
     {
         Generator.SetTrainingMode(false);
-        return Predict(noise);
+        return GenerateImagesCore(noise);
     }
+
+    // Derived conditional generators can also accept a row that already carries the condition.
+    internal virtual Tensor<T> GenerateImagesCore(Tensor<T> noise) => Predict(noise);
 
     /// <summary>
     /// Evaluates how real a batch of images appears to the discriminator.
@@ -1437,10 +1442,7 @@ public partial class GenerativeAdversarialNetwork<T> : ImageGeneratorModelLayout
     /// - Is standard practice in modern GAN training (WGAN-GP)
     /// </para>
     /// </remarks>
-    public void EnableGradientPenalty(bool enable = true)
-    {
-        _useGradientPenalty = enable;
-    }
+    public void EnableGradientPenalty(bool enable = true) => EnableGradientPenalty(enable, _gradientPenaltyLambda);
 
     /// <summary>
     /// Enables WGAN-GP gradient penalty and overrides the penalty coefficient.
@@ -1456,12 +1458,14 @@ public partial class GenerativeAdversarialNetwork<T> : ImageGeneratorModelLayout
         // Only validate lambda when actually enabling — a caller disabling
         // the penalty doesn't care about the magnitude argument and should
         // not be forced to pass a positive sentinel.
-        if (enable)
-        {
-            if (lambda <= 0)
-                throw new ArgumentOutOfRangeException(nameof(lambda), "λ must be > 0.");
-            _gradientPenaltyLambda = lambda;
-        }
+        if (enable && (lambda <= 0 || double.IsNaN(lambda) || double.IsInfinity(lambda)))
+            throw new ArgumentOutOfRangeException(nameof(lambda), "λ must be finite and > 0.");
+        if (_useGradientPenalty == enable && (!enable || _gradientPenaltyLambda == lambda)) return;
+
+        // The traced objective captures both the penalty branch and the coefficient. Reset only the
+        // discriminator, including its per-optimizer sessions for declared conditional objectives.
+        Discriminator.FusedSession.Reset(stickyDisable: Discriminator.FusedSession.IsDisabled);
+        if (enable) _gradientPenaltyLambda = lambda;
         _useGradientPenalty = enable;
     }
 

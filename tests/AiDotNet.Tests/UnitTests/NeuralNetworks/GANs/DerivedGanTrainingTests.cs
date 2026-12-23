@@ -1,9 +1,15 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
+using AiDotNet.ActivationFunctions;
 using AiDotNet.Enums;
+using AiDotNet.Interfaces;
+using AiDotNet.LossFunctions;
 using AiDotNet.NeuralNetworks;
+using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.NeuralNetworks.Options;
+using AiDotNet.Tensors.Engines.Autodiff;
 using AiDotNet.Tensors.LinearAlgebra;
 using Xunit;
 using static AiDotNet.Tests.UnitTests.NeuralNetworks.GANs.ImageTranslationReference;
@@ -19,19 +25,22 @@ public class DerivedGanTrainingTests
 {
     private const int Batch = 4;
 
-    private static GenerativeAdversarialNetwork<double> Create(string model, int discriminatorSteps = 1)
+    private static GenerativeAdversarialNetwork<double> Create(string model, int discriminatorSteps = 1,
+        double maxGradNorm = 0, ILossFunction<double>? loss = null)
     {
         if (model == "SAGAN")
             return new SAGAN<double>(8, 1, 16, 16, new SAGANOptions
             {
                 GeneratorChannels = 4, DiscriminatorChannels = 4, UseSpectralNormalization = false, CriticIterations = discriminatorSteps, Seed = 3,
-            }, attentionLayers: [1]);
+                MaxGradNorm = maxGradNorm,
+            }, attentionLayers: [1], lossFunction: loss);
         return new ConditionalGAN<double>(
             new NeuralNetworkArchitecture<double>(InputType.OneDimensional, NeuralNetworkTaskType.Generative, NetworkComplexity.Simple,
                 inputSize: 11, outputSize: 16),
             new NeuralNetworkArchitecture<double>(InputType.OneDimensional, NeuralNetworkTaskType.BinaryClassification, NetworkComplexity.Simple,
                 inputSize: 16, outputSize: 1),
-            3, InputType.OneDimensional, options: new ConditionalGANOptions { DiscriminatorSteps = discriminatorSteps, Seed = 3 });
+            3, InputType.OneDimensional, lossFunction: loss,
+            options: new ConditionalGANOptions { DiscriminatorSteps = discriminatorSteps, Seed = 3, MaxGradNorm = maxGradNorm });
     }
 
     private static Tensor<double> Real(string model) => model == "SAGAN" ? Random(1, Batch, 1, 16, 16) : Random(1, Batch, 16);
@@ -43,14 +52,21 @@ public class DerivedGanTrainingTests
         network.UpdateParameters(seed is { } value ? new Vector<double>(Random(value, count).ToArray()) : new Vector<double>(count));
     }
 
-    private static (double[] Generator, double[] Discriminator) Train(string model, int steps = 1, Action<GenerativeAdversarialNetwork<double>>? change = null)
+    private static (double Discriminator, double Generator) Step(GenerativeAdversarialNetwork<double> gan, string model)
     {
-        using var gan = Create(model, steps);
+        var noise = Random(2, Batch, 8);
+        return gan is ConditionalGAN<double> conditional
+            ? conditional.TrainStep(Real(model), conditional.CreateOneHotCondition(Batch, 1), noise)
+            : gan.TrainStep(Real(model), noise);
+    }
+
+    private static int Steps(NeuralNetworkBase<double> network) =>
+        network.CustomEagerStepCount + network.CustomFusedStepCount + network.CustomOutsidePlanStepCount;
+
+    private static void Initialize(GenerativeAdversarialNetwork<double> gan)
+    {
         Fill(gan.Generator, 11);
         Fill(gan.Discriminator, 12);
-        change?.Invoke(gan);
-        gan.Train(Random(2, Batch, 8), Real(model));
-        return (gan.Generator.GetParameters().ToArray(), gan.Discriminator.GetParameters().ToArray());
     }
 
     // A discriminator of zeros gives every image the probability one half: log 2 for the real and log 2 for the generated images.
@@ -62,28 +78,149 @@ public class DerivedGanTrainingTests
         await Task.Yield();
         using var gan = Create(model);
         Fill(gan.Discriminator, null);
-        var noise = Random(2, Batch, 8);
-        var classes = new Tensor<double>([Batch, 3]);
-        for (int i = 0; i < Batch; i++) classes[i, 1] = 1.0;
-        double loss = gan is ConditionalGAN<double> conditional
-            ? conditional.TrainStep(Real(model), classes, noise).discriminatorLoss
-            : gan.TrainStep(Real(model), noise).discriminatorLoss;
+        double loss = Step(gan, model).Discriminator;
         Assert.Equal(2.0 * Math.Log(2.0), loss, 9);
     }
 
     [Theory(Timeout = 300000)]
     [InlineData("SAGAN")]
     [InlineData("ConditionalGAN")]
-    public async Task InheritedSettings_ChangeTheStep(string model)
+    public async Task DiscriminatorSteps_ControlsTheExactNumberOfUpdates(string model)
     {
         await Task.Yield();
-        var plain = Train(model);
-        Assert.Equal(plain.Generator, Train(model).Generator);
-        Assert.NotEqual(plain.Discriminator, Train(model, steps: 2).Discriminator);
-        Assert.NotEqual(plain.Discriminator, Train(model, change: gan => gan.EnableGradientPenalty(true, 10.0)).Discriminator);
-        var matched = Train(model, change: gan => gan.EnableFeatureMatching());
-        Assert.NotEqual(plain.Generator, matched.Generator);
-        Assert.Equal(plain.Discriminator, matched.Discriminator);
-        Assert.All(matched.Generator.Concat(matched.Discriminator), value => Assert.False(double.IsNaN(value) || double.IsInfinity(value)));
+        using var gan = Create(model, discriminatorSteps: 2);
+        Initialize(gan);
+        Step(gan, model);
+        Assert.Equal(2, Steps(gan.Discriminator));
+        Assert.Equal(1, Steps(gan.Generator));
+    }
+
+    [Theory(Timeout = 300000)]
+    [InlineData("SAGAN")]
+    [InlineData("ConditionalGAN")]
+    public async Task EnablingGradientPenaltyAfterTraining_RaisesTheNextDiscriminatorLoss(string model)
+    {
+        await Task.Yield();
+        using var plain = Create(model);
+        using var changed = Create(model);
+        Initialize(plain);
+        Initialize(changed);
+        Assert.Equal(Step(plain, model), Step(changed, model));
+        Assert.Equal(plain.Discriminator.GetParameters().ToArray(), changed.Discriminator.GetParameters().ToArray());
+        changed.EnableGradientPenalty(true, 10.0);
+        var baseline = Step(plain, model);
+        var penalized = Step(changed, model);
+        Assert.True(penalized.Discriminator > baseline.Discriminator);
+        Assert.NotEqual(plain.Discriminator.GetParameters().ToArray(), changed.Discriminator.GetParameters().ToArray());
+    }
+
+    [Theory(Timeout = 300000)]
+    [InlineData("SAGAN")]
+    [InlineData("ConditionalGAN")]
+    public async Task MaxGradNorm_ReducesBothUpdatesBelowAdamsEpsilonScale(string model)
+    {
+        await Task.Yield();
+        static double[] Weights(NeuralNetworkBase<double> network) =>
+            network.CollectTrainableParameters().SelectMany(p => p.ToArray()).ToArray();
+        static double Change(double[] initial, NeuralNetworkBase<double> trained)
+            => initial.Zip(Weights(trained), (a, b) => Math.Abs(a - b)).Max();
+
+        using var plain = Create(model);
+        using var clipped = Create(model, maxGradNorm: 1e-16);
+        Initialize(plain);
+        Initialize(clipped);
+        var generator = Weights(plain.Generator);
+        var discriminator = Weights(plain.Discriminator);
+        Assert.Equal(generator, Weights(clipped.Generator));
+        Assert.Equal(discriminator, Weights(clipped.Discriminator));
+        Step(plain, model);
+        Step(clipped, model);
+        Assert.True(Change(generator, clipped.Generator) < Change(generator, plain.Generator) * 0.01);
+        Assert.True(Change(discriminator, clipped.Discriminator) < Change(discriminator, plain.Discriminator) * 0.01);
+    }
+
+    [Theory(Timeout = 300000)]
+    [InlineData("SAGAN")]
+    [InlineData("ConditionalGAN")]
+    public async Task FeatureMatching_AddsToTheGeneratorLossOnly(string model)
+    {
+        await Task.Yield();
+        using var plain = Create(model);
+        using var matched = Create(model);
+        Initialize(plain);
+        Initialize(matched);
+        matched.EnableFeatureMatching();
+        var baseline = Step(plain, model);
+        var result = Step(matched, model);
+        Assert.True(result.Generator > baseline.Generator);
+        Assert.Equal(baseline.Discriminator, result.Discriminator);
+        Assert.NotEqual(plain.Generator.GetParameters().ToArray(), matched.Generator.GetParameters().ToArray());
+        Assert.Equal(plain.Discriminator.GetParameters().ToArray(), matched.Discriminator.GetParameters().ToArray());
+        Assert.All(matched.Generator.GetParameters().ToArray().Concat(matched.Discriminator.GetParameters().ToArray()),
+            value => Assert.False(double.IsNaN(value) || double.IsInfinity(value)));
+    }
+
+    [Theory]
+    [InlineData("hinge", 1.0)]
+    [InlineData("squared", 2.5)]
+    [InlineData("wasserstein", 1.0)]
+    public void GeneratedScoresReceiveTheNegativeClassGradient(string kind, double expected)
+    {
+        ILossFunction<double> loss = kind switch
+        {
+            "hinge" => new HingeLoss<double>(),
+            "squared" => new SquaredHingeLoss<double>(),
+            _ => new WassersteinLoss<double>(),
+        };
+        using var gan = Create("ConditionalGAN", loss: loss);
+        var scores = new Tensor<double>(new[] { 0.25 }, new[] { 1, 1 });
+        using var tape = new GradientTape<double>();
+        var generated = gan.AdversarialLoss(scores, targetIsReal: false);
+        var gradients = tape.ComputeGradients(generated, new[] { scores });
+        Assert.Equal(expected, gradients[scores][0], 12);
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task ConditionalGeneration_AcceptsLatentsAndAlreadyConditionedRows()
+    {
+        await Task.Yield();
+        using var gan = Assert.IsType<ConditionalGAN<double>>(Create("ConditionalGAN"));
+        Initialize(gan);
+        var noise = Random(2, Batch, 8);
+        var classes = gan.CreateOneHotCondition(Batch, 1);
+        var packed = new Tensor<double>(new[] { Batch, 11 });
+        for (int b = 0; b < Batch; b++)
+        {
+            for (int i = 0; i < 8; i++) packed[b, i] = noise[b, i];
+            packed[b, 9] = 1.0;
+        }
+        Assert.Equal(gan.Predict(noise).ToArray(), gan.GenerateImages(noise).ToArray());
+        Assert.Equal(gan.GenerateConditional(noise, classes).ToArray(), gan.GenerateImages(packed).ToArray());
+        Assert.Throws<ArgumentException>(() => gan.Predict(packed));
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task FlatGenerator_TrainsThroughAnImageDiscriminator()
+    {
+        await Task.Yield();
+        var generator = new NeuralNetworkArchitecture<double>(InputType.OneDimensional, NeuralNetworkTaskType.Generative,
+            inputSize: 8, outputSize: 16, layers: new List<ILayer<double>>
+            {
+                new DenseLayer<double>(16, (IActivationFunction<double>)new TanhActivation<double>()),
+            });
+        var discriminator = new NeuralNetworkArchitecture<double>(InputType.ThreeDimensional, NeuralNetworkTaskType.BinaryClassification,
+            inputDepth: 1, inputHeight: 4, inputWidth: 4, outputSize: 1, layers: new List<ILayer<double>>
+            {
+                new ConvolutionalLayer<double>(outputDepth: 2, kernelSize: 3, stride: 1, padding: 1),
+                new FlattenLayer<double>(),
+                new DenseLayer<double>(1, (IActivationFunction<double>)new IdentityActivation<double>()),
+            });
+        using var gan = new GenerativeAdversarialNetwork<double>(generator, discriminator, InputType.ThreeDimensional,
+            lossFunction: new BinaryCrossEntropyWithLogitsLoss<double>());
+        Initialize(gan);
+        var before = gan.Generator.GetParameters().ToArray();
+        gan.Train(Random(2, Batch, 8), Random(1, Batch, 1, 4, 4));
+        Assert.Equal(1, Steps(gan.Generator));
+        Assert.NotEqual(before, gan.Generator.GetParameters().ToArray());
     }
 }

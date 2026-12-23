@@ -254,6 +254,16 @@ public partial class ConditionalGAN<T> : GenerativeAdversarialNetwork<T>
         return Tensor<T>.Stack([.. results]);
     }
 
+    internal override Tensor<T> GenerateImagesCore(Tensor<T> noise)
+    {
+        Guard.NotNull(noise);
+        // GenerateImages historically accepted the generator's complete [noise | condition] rows.
+        // Predict takes latent vectors and appends its default one-hot class itself.
+        return noise.Rank is 1 or 2 && noise.Shape[noise.Rank - 1] == Generator.Architecture.InputSize
+            ? PredictBatched(Generator, noise)
+            : base.GenerateImagesCore(noise);
+    }
+
     /// <summary>
     /// Predicts output by treating the input as noise and adding default conditions.
     /// </summary>
