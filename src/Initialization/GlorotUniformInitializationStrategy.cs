@@ -20,9 +20,6 @@ public class GlorotUniformInitializationStrategy<T> : InitializationStrategyBase
     }
 
     /// <inheritdoc />
-    public override IInitializationStrategy<T> WithSeededRandom(Random rng) => new GlorotUniformInitializationStrategy<T>(rng);
-
-    /// <inheritdoc />
     public override bool IsLazy => false;
 
     /// <inheritdoc />

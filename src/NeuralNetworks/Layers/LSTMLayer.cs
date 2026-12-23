@@ -1038,6 +1038,11 @@ public partial class LSTMLayer<T> : LayerBase<T>, IShapeContract
     }
 
 
+    /// <summary>What the gates' weights and biases are drawn from; null keeps this layer's default. A model sets it before
+    /// the first use, to the start its reference trains from.</summary>
+    [Scratch]
+    internal AiDotNet.Initialization.InitializationStrategyBase<T>? CellStart { get; set; }
+
     /// <summary>
     /// Initializes the weights of the LSTM layer.
     /// </summary>
@@ -1061,6 +1066,15 @@ public partial class LSTMLayer<T> : LayerBase<T>, IShapeContract
     /// </remarks>
     private void InitializeWeights()
     {
+        if (CellStart is { } start)
+        {
+            var strategy = RandomSeed is int seed ? start.WithSeededRandom(RandomHelper.CreateSeededRandom(seed)) : start;
+            foreach (var weight in new[] { _weightsFi, _weightsIi, _weightsCi, _weightsOi, _weightsFh, _weightsIh, _weightsCh, _weightsOh })
+                strategy.InitializeWeights(weight, weight.Shape[1], _hiddenSize);
+            foreach (var bias in new[] { _biasF, _biasI, _biasC, _biasO }) strategy.InitializeBiases(bias);
+            return;
+        }
+
         // Glorot/Xavier UNIFORM initialization: U(-limit, limit) with limit = sqrt(6 / (fan_in + fan_out)),
         // per Glorot & Bengio 2010 eq. 16, and matching Keras glorot_uniform / PyTorch xavier_uniform_.
         // InitializeWeight draws U(-0.5, 0.5), so it is handed 2*limit and scales that draw onto (-limit, limit).

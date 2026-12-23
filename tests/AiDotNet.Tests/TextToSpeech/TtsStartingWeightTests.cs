@@ -1,6 +1,8 @@
 using AiDotNet.Enums;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
+using AiDotNet.Tensors.LinearAlgebra;
+using AiDotNet.TextToSpeech;
 using AiDotNet.TextToSpeech.Classic;
 using AiDotNet.TextToSpeech.FlowDiffusion;
 using AiDotNet.TextToSpeech.Latest;
@@ -87,6 +89,72 @@ public class TtsStartingWeightTests
         var first = SymbolTable(Create(model), out _, out _);
         Assert.Equal(first, SymbolTable(Create(model), out _, out _));
         Assert.NotEqual(first, SymbolTable(Create(model, seed: 6), out _, out _));
+    }
+
+    /// <summary>PyTorch's <c>nn.Conv1d</c> and <c>nn.Linear</c> start uniform in ±1/√fan_in, the bias too, whether the layer's
+    /// seed is pinned or not.</summary>
+    [Theory]
+    [InlineData(null)]
+    [InlineData(3)]
+    public void TorchDefault_DrawsTheBiasWithTheWeightsFanIn(int? seed)
+    {
+        var layer = new DenseLayer<float>(2000, new AiDotNet.ActivationFunctions.IdentityActivation<float>() as AiDotNet.Interfaces.IActivationFunction<float>,
+            new AiDotNet.Initialization.TorchDefaultInitializationStrategy<float>()) { RandomSeed = seed };
+        layer.Forward(new Tensor<float>([1, 16]));
+        foreach (var parameter in new[] { layer.GetWeights(), layer.GetBiases() })
+        {
+            var values = parameter.ToArray();
+            Assert.All(values, value => Assert.InRange(value, -0.25001f, 0.25001f));
+            Assert.InRange(Deviation(values) * 4 * Math.Sqrt(3), 0.95, 1.05);
+        }
+    }
+
+    /// <summary>NATSpeech's FFT block: fairseq's Xavier-uniform attention, PyTorch's convolutions.</summary>
+    [Fact]
+    public void FftBlock_StartsAsTheReference()
+    {
+        var block = new FeedForwardTransformerBlock<float>(64, 2, 128, 3, 3);
+        block.Forward(new Tensor<float>([1, 5, 64]));
+        var layers = block.GetSubLayers();
+        var attention = layers.OfType<MultiHeadAttentionLayer<float>>().Single().GetTrainableParameters().Where(p => p.Rank == 2).ToArray();
+        Assert.Equal(4, attention.Length);
+        var deviations = attention.Select(p => Deviation(p.ToArray())).OrderBy(d => d).ToArray();
+        for (int i = 0; i < 3; i++) Assert.InRange(deviations[i] / Math.Sqrt(2.0 / (4 * 64)), 0.95, 1.05);
+        Assert.InRange(deviations[3] / Math.Sqrt(2.0 / (2 * 64)), 0.95, 1.05);
+        var kernels = layers.OfType<Conv1DLayer<float>>().Select(l => l.GetTrainableParameters()[0]).ToArray();
+        Assert.InRange(Deviation(kernels[0].ToArray()) * Math.Sqrt(3 * 3 * 64), 0.95, 1.05);
+        Assert.InRange(Deviation(kernels[1].ToArray()) * Math.Sqrt(3 * 3 * 128), 0.95, 1.05);
+    }
+
+    /// <summary>PyTorch's recurrent layers start uniform in ±1/√hidden; each gate's bias here stands for PyTorch's two.</summary>
+    [Theory]
+    [InlineData(RecurrentCellType.Lstm)]
+    [InlineData(RecurrentCellType.Gru)]
+    public void RecurrentLayers_StartAsPyTorch(RecurrentCellType cell)
+    {
+        var layer = TorchStart<float>.Recurrent(new BidirectionalRecurrentLayer<float>(100, 400, cell));
+        layer.Forward(new Tensor<float>([1, 2, 100]));
+        AssertRecurrentStart(layer.GetSubLayers().OfType<LayerBase<float>>(), 1.0 / Math.Sqrt(400));
+    }
+
+    [Fact]
+    public void LstmCell_StartsAsPyTorch()
+    {
+        var cell = TorchStart<float>.Recurrent(new LSTMCellLayer<float>(100, 400));
+        cell.Forward(new Tensor<float>([1, 100]), new Tensor<float>([1, 800]));
+        AssertRecurrentStart(cell.GetSubLayers().OfType<LayerBase<float>>(), 1.0 / Math.Sqrt(400));
+    }
+
+    private static void AssertRecurrentStart(IEnumerable<LayerBase<float>> layers, double bound)
+    {
+        foreach (var parameter in layers.SelectMany(layer => layer.GetTrainableParameters()))
+        {
+            bool bias = parameter.Rank == 1;
+            var values = parameter.ToArray();
+            double limit = (bias ? 2 : 1) * bound * 1.0001;
+            Assert.All(values, value => Assert.InRange(value, -limit, limit));
+            Assert.InRange(Deviation(values) / (bound * Math.Sqrt((bias ? 2 : 1) / 3.0)), bias ? 0.85 : 0.95, bias ? 1.15 : 1.05);
+        }
     }
 
     /// <summary>MegaTTS 3 trains at t = sigmoid(n), n ~ N(0, 1), so logit(t) is a standard normal.</summary>

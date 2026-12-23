@@ -753,6 +753,12 @@ public partial class GRULayer<T> : LayerBase<T>, IShapeContract
             _bz = AllocateLazyWeight([_hiddenSize]);
             _br = AllocateLazyWeight([_hiddenSize]);
             _bh = AllocateLazyWeight([_hiddenSize]);
+            if (CellStart is { } start)
+            {
+                var strategy = start.WithSeededRandom(rng);
+                foreach (var weight in new[] { _Wz, _Wr, _Wh, _Uz, _Ur, _Uh }) strategy.InitializeWeights(weight, weight.Shape[1], _hiddenSize);
+                foreach (var bias in new[] { _bz, _br, _bh }) strategy.InitializeBiases(bias);
+            }
 
             RegisterTrainableParameter(_Wz, PersistentTensorRole.Weights);
             RegisterTrainableParameter(_Wr, PersistentTensorRole.Weights);
@@ -768,6 +774,11 @@ public partial class GRULayer<T> : LayerBase<T>, IShapeContract
         }
     }
 
+
+    /// <summary>What the gates' weights and biases are drawn from; null keeps this layer's default. A model sets it before
+    /// the first use, to the start its reference trains from.</summary>
+    [Scratch]
+    internal AiDotNet.Initialization.InitializationStrategyBase<T>? CellStart { get; set; }
 
     /// <summary>
     /// Initializes a tensor with scaled random values.

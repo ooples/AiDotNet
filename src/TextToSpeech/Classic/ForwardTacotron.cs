@@ -164,11 +164,12 @@ public partial class ForwardTacotron<T> : TtsModelBase<T>, IAcousticModel<T>
             o.PrenetDim, o.PrenetDim, CbhgVariant.ForwardTacotron, o.PrenetDropout);
         _pitchProjection = new WeightNormlessConv(this, 1, 2 * o.PrenetDim, 3);
         _energyProjection = new WeightNormlessConv(this, 1, 2 * o.PrenetDim, 3);
-        _lstm = new BidirectionalRecurrentLayer<T>(2 * o.PrenetDim, o.RnnDim, RecurrentCellType.Lstm);
-        _melProjection = new DenseLayer<T>(o.MelChannels, new IdentityActivation<T>() as IActivationFunction<T>);
+        _lstm = TorchStart<T>.Recurrent(new BidirectionalRecurrentLayer<T>(2 * o.PrenetDim, o.RnnDim, RecurrentCellType.Lstm));
+        _melProjection = new DenseLayer<T>(o.MelChannels, new IdentityActivation<T>() as IActivationFunction<T>, TorchStart<T>.Default);
         _postnet = new CbhgLayer<T>(o.MelChannels, o.PostnetBankSize, o.PostnetChannels, new[] { o.PostnetChannels, o.MelChannels },
             o.PostnetChannels, o.PostnetChannels, CbhgVariant.ForwardTacotron, o.PostnetDropout);
-        _postProjection = new BiasFreeLinearLayer<T>(2 * o.PostnetChannels, o.MelChannels);
+        _postProjection = TorchStart<T>.Redraw(new BiasFreeLinearLayer<T>(2 * o.PostnetChannels, o.MelChannels),
+            new AiDotNet.Initialization.TorchDefaultInitializationStrategy<T>());
 
         AddEncoderDecoderLayers(new List<ILayer<T>> { _embedding, _prenet }, Array.Empty<ILayer<T>>());
         foreach (var predictor in new[] { _durationPredictor, _pitchPredictor, _energyPredictor })
@@ -411,7 +412,8 @@ public partial class ForwardTacotron<T> : TtsModelBase<T>, IAcousticModel<T>
         public WeightNormlessConv(ForwardTacotron<T> owner, int input, int output, int kernel)
         {
             _owner = owner;
-            Layer = new Conv1DLayer<T>(inputChannels: input, outputChannels: output, kernelSize: kernel);
+            Layer = new Conv1DLayer<T>(inputChannels: input, outputChannels: output, kernelSize: kernel,
+                initializationStrategy: TorchStart<T>.Default);
         }
 
         public Conv1DLayer<T> Layer { get; }
@@ -448,12 +450,13 @@ public partial class ForwardTacotron<T> : TtsModelBase<T>, IAcousticModel<T>
             for (int i = 0; i < 3; i++)
             {
                 _convs.Add((new Conv1DLayer<T>(inputChannels: previous, outputChannels: conv, kernelSize: 5,
-                    activation: new ReLUActivation<T>()), new BatchNormalizationLayer<T>(conv, epsilon: 1e-5, momentum: 0.9)));
+                    activation: new ReLUActivation<T>(), initializationStrategy: TorchStart<T>.Default),
+                    new BatchNormalizationLayer<T>(conv, epsilon: 1e-5, momentum: 0.9)));
                 previous = conv;
             }
             _dropout = dropout > 0 ? new DropoutLayer<T>(dropout) : null;
-            _gru = new BidirectionalRecurrentLayer<T>(conv, rnn, RecurrentCellType.Gru);
-            _projection = new DenseLayer<T>(1, new IdentityActivation<T>() as IActivationFunction<T>);
+            _gru = TorchStart<T>.Recurrent(new BidirectionalRecurrentLayer<T>(conv, rnn, RecurrentCellType.Gru));
+            _projection = new DenseLayer<T>(1, new IdentityActivation<T>() as IActivationFunction<T>, TorchStart<T>.Default);
         }
 
         public IEnumerable<LayerBase<T>> Layers

@@ -34,6 +34,48 @@ internal static class TorchStart<T>
     internal static IInitializationStrategy<T> Seeded(InitializationStrategyBase<T> strategy, LayerBase<T> layer)
         => layer.RandomSeed is int seed ? strategy.WithSeededRandom(AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(seed)) : strategy;
 
+    /// <summary>Draws a bias-free linear layer's weight, or a convolution's kernel and bias, again from
+    /// <paramref name="start"/>.</summary>
+    internal static TLayer Redraw<TLayer>(TLayer layer, InitializationStrategyBase<T> start) where TLayer : LayerBase<T>
+    {
+        var strategy = Seeded(start, layer);
+        foreach (var parameter in layer.GetTrainableParameters())
+        {
+            if (parameter.Rank == 1) strategy.InitializeBiases(parameter);
+            else if (layer is Conv1DLayer<T>)                                              // [out, in, kernel]
+                strategy.InitializeWeights(parameter, parameter.Shape[1] * parameter.Shape[2], parameter.Shape[0] * parameter.Shape[2]);
+            else strategy.InitializeWeights(parameter, parameter.Shape[0], parameter.Shape[1]);
+        }
+        return layer;
+    }
+
+    /// <summary>Starts a recurrent layer, or the cells and children inside one, from <paramref name="start"/>, or from
+    /// PyTorch's <c>nn.LSTM</c> and <c>nn.GRU</c> default when it is null.</summary>
+    internal static TLayer Recurrent<TLayer>(TLayer layer, InitializationStrategyBase<T>? start = null) where TLayer : LayerBase<T>
+    {
+        switch (layer)
+        {
+            case LSTMLayer<T> lstm: lstm.CellStart = start ?? new TorchRecurrentInitializationStrategy<T>(lstm.GetOutputShape()[^1]); break;
+            case GRULayer<T> gru: gru.CellStart = start ?? new TorchRecurrentInitializationStrategy<T>(gru.GetOutputShape()[^1]); break;
+            case LSTMCellLayer<T> cell: Gates(cell, start ?? new TorchRecurrentInitializationStrategy<T>(cell.HiddenSize)); break;
+            case BidirectionalRecurrentLayer<T> pair:
+                foreach (var direction in pair.GetSubLayers().OfType<LayerBase<T>>())
+                    Recurrent(direction, start ?? new TorchRecurrentInitializationStrategy<T>(pair.OutputSize / 2));
+                break;
+            default: throw new ArgumentException($"{layer.GetType().Name} is not a recurrent layer.", nameof(layer));
+        }
+        return layer;
+
+        static void Gates(LayerBase<T> cell, InitializationStrategyBase<T> start)
+        {
+            foreach (var part in cell.GetSubLayers().OfType<LayerBase<T>>())
+            {
+                if (part is DenseLayer<T> dense) dense.InitializationStrategy = start;     // drawn at its first use
+                else Redraw(part, start);
+            }
+        }
+    }
+
     /// <summary>Starts every parameter of <paramref name="layer"/> at zero.</summary>
     internal static void Zero(LayerBase<T> layer)
     {

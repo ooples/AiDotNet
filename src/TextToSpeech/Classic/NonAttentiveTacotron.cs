@@ -204,12 +204,16 @@ public partial class NonAttentiveTacotron<T> : TtsModelBase<T>, IAcousticModel<T
             _prenet.Add(new DropoutLayer<T>(o.PrenetDropout));
         }
         int upsampledWidth = encoderWidth + o.PositionalEmbeddingDim;
-        _decoderLstm1 = new LSTMCellLayer<T>(o.PrenetSizes[^1] + upsampledWidth, o.DecoderLstmDim, o.LstmCellClip);
-        _decoderLstm2 = new LSTMCellLayer<T>(o.DecoderLstmDim, o.DecoderLstmDim, o.LstmCellClip);
-        _frameProjection = new DenseLayer<T>(o.MelChannels * o.OutputsPerStep, identity);
+        // Table 6: the decoder LSTMs, the projection and the post-net start uniform in ±0.1.
+        var uniform = new AiDotNet.Initialization.UniformInitializationStrategy<T>(0.1);
+        _decoderLstm1 = TorchStart<T>.Recurrent(
+            new LSTMCellLayer<T>(o.PrenetSizes[^1] + upsampledWidth, o.DecoderLstmDim, o.LstmCellClip), uniform);
+        _decoderLstm2 = TorchStart<T>.Recurrent(new LSTMCellLayer<T>(o.DecoderLstmDim, o.DecoderLstmDim, o.LstmCellClip), uniform);
+        _frameProjection = new DenseLayer<T>(o.MelChannels * o.OutputsPerStep, identity, uniform);
         var postnetChannels = Enumerable.Repeat(o.PostnetDim, o.PostnetLayers - 1).Append(o.MelChannels).ToArray();
         _postnet = new ConvBatchNormStackLayer<T>(o.MelChannels, postnetChannels, o.PostnetKernelSize, useTanh: true,
             linearLast: true, o.PostnetDropout);
+        foreach (var convolution in _postnet.GetSubLayers().OfType<Conv1DLayer<T>>()) TorchStart<T>.Redraw(convolution, uniform);
 
         var encoder = new List<ILayer<T>> { _embedding };
         foreach (var (dropout, norm, conv) in _encoderConvs)

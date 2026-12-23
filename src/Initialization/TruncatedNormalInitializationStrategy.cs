@@ -13,8 +13,6 @@ internal sealed class TruncatedNormalInitializationStrategy<T> : InitializationS
         _deviation = deviation;
     }
 
-    public override IInitializationStrategy<T> WithSeededRandom(Random rng) => new TruncatedNormalInitializationStrategy<T>(_deviation, rng);
-
     public override bool IsLazy => false;
 
     public override bool LoadFromExternal => false;
