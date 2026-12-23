@@ -54,9 +54,9 @@ public class KFoldSplitter<T> : DataSplitterBase<T>
     /// </summary>
     /// <param name="k">Number of folds. Default is 5 (industry standard for large datasets).</param>
     /// <param name="shuffle">Whether to shuffle data before splitting. Default is true.</param>
-    /// <param name="randomSeed">Random seed for reproducibility. Default is 42.</param>
+    /// <param name="randomSeed">Seed for repeatable splits, or null (the default) to draw a random one, which <see cref="DataSplitterBase{T}.UsedSeed"/> reports.</param>
     /// <exception cref="ArgumentOutOfRangeException">If k is less than 2.</exception>
-    public KFoldSplitter(int k = 5, bool shuffle = true, int randomSeed = 42)
+    public KFoldSplitter(int k = 5, bool shuffle = true, int? randomSeed = null)
         : base(shuffle, randomSeed)
     {
         if (k < 2)
