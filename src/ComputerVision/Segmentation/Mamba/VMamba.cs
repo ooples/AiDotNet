@@ -230,6 +230,11 @@ public partial class VMamba<T> : Common.SemanticSegmentationBase<T>
     }
 
     /// <inheritdoc />
+    // The condition under which the rule above takes the step.
+    private protected override bool LearningRuleTakesStep(Tensor<T> input, Tensor<T> expectedOutput)
+        => _paperObjective && ReferenceEquals(LossFunction, _constructedLoss);
+
+    /// <inheritdoc />
     /// <remarks>Every layer is sized at construction and <see cref="NeuralNetworkBase{T}.Layers"/> is not a chain.</remarks>
     protected override void ResolveLazyLayerShapes()
     {
