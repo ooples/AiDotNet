@@ -2,6 +2,7 @@ using System;
 using System.Linq;
 using AiDotNet.Enums;
 using AiDotNet.LossFunctions;
+using AiDotNet.Models;
 using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Options;
