@@ -62,7 +62,7 @@ public class PointLLMPaperTests
     private static PointLLM<double> Loaded(PointLLMTrainingStage stage = PointLLMTrainingStage.InstructionTuning)
     {
         var model = new PointLLM<double>(Architecture(), Small(stage));
-        model.LoadTorchWeights(GlammReferenceTests.Synthetic);
+        model.LoadTorchWeights(AiDotNet.ModelLoading.TorchTensorSource.From(GlammReferenceTests.Synthetic));
         return model;
     }
 

@@ -30507,6 +30507,15 @@ AiDotNet.VisionLanguage.Grounding.GroundingDetectorBase<T>.EvaluateGroundingLoss
 override AiDotNet.VisionLanguage.Grounding.GroundingDetectorBase<T>.GetNamedLayerActivations(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> System.Collections.Generic.Dictionary<string!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
 AiDotNet.VisionLanguage.Grounding.GroundingDetectorBase<T>.Ground(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, string! caption) -> System.Collections.Generic.IReadOnlyList<AiDotNet.VisionLanguage.Grounding.GroundingDetection<T>!>!
 AiDotNet.VisionLanguage.Grounding.GroundingDetectorBase<T>
+override AiDotNet.VisionLanguage.Grounding.GroundingDetectorBase<T>.Dispose(bool disposing) -> void
+override AiDotNet.VisionLanguage.Grounding.GroundingDetectorBase<T>.InitializeLayers() -> void
+override AiDotNet.VisionLanguage.Grounding.GroundingDetectorBase<T>.PredictCore(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.VisionLanguage.Grounding.GroundingDetectorBase<T>.TryApplyLearningRule(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! expected) -> bool
+override AiDotNet.VisionLanguage.Grounding.GroundingDetectorBase<T>.ResolveLazyLayerShapes() -> void
+override AiDotNet.VisionLanguage.Grounding.GroundingDetectorBase<T>.SupportsParameterMutation.get -> bool
+override AiDotNet.VisionLanguage.Grounding.GroundingDetectorBase<T>.PreprocessImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.VisionLanguage.Grounding.GroundingDetectorBase<T>.PostprocessOutput(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! output) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.VisionLanguage.Grounding.GroundingDetectorBase<T>.TrainingOptimizer.get -> AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>?
 AiDotNet.VisionLanguage.Grounding.GroundingDINO15Variant
 AiDotNet.VisionLanguage.Grounding.GroundingDINO15Variant.Edge = 0 -> AiDotNet.VisionLanguage.Grounding.GroundingDINO15Variant
 AiDotNet.VisionLanguage.Grounding.GroundingDINO15Variant.Pro = 1 -> AiDotNet.VisionLanguage.Grounding.GroundingDINO15Variant

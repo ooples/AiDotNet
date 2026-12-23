@@ -47,6 +47,7 @@ Default: verify; --write: regenerate tests/AiDotNet.Tests/VisionLanguage/Referen
 import argparse
 import base64
 import json
+import math
 import os
 import sys
 
@@ -190,9 +191,10 @@ def tokenized():
     glamm_tokenizer_reference.ADDED = ADDED
     try:
         sp, encode, image_token, _ = glamm_tokenizer_reference.wrap(base64.b64decode(stored["model"]))
-        conversation = SYSTEM
+        # Vicuna v1.1's template in FastChat (Apache-2.0): a space after the system prompt, none after </s>.
+        conversation = SYSTEM + " "
         for i, (question, answer) in enumerate(TURNS):
-            conversation += " USER: " + ("<p_start><image><p_end>" if i == 0 else "") + question + " ASSISTANT: " + answer + "</s>"
+            conversation += "USER: " + ("<p_start><image><p_end>" if i == 0 else "") + question + " ASSISTANT: " + answer + "</s>"
         prompt = SYSTEM + " USER: <p_start><image><p_end>" + TURNS[0][0] + " ASSISTANT:"
         ids, prompt_ids = image_token(conversation), image_token(prompt)
         labels, cur = [-100] * len(ids), 1
@@ -265,21 +267,22 @@ def compute():
             "loss_after_instruction_step": after("instruction"), "answer": answer}
 
 
-def difference(stored, computed, tolerance, path=""):
-    """The first place where two fixtures differ, or None. Numbers may differ by the tolerance, relative to their size."""
+def compare_fixture(stored, computed, path="fixture"):
     if isinstance(computed, dict):
         if not isinstance(stored, dict) or stored.keys() != computed.keys():
-            return f"{path}: different keys"
-        pairs = ((f"{path}/{k}", stored[k], computed[k]) for k in computed)
+            raise SystemExit(f"{path}: different keys")
+        for key, value in computed.items():
+            compare_fixture(stored[key], value, f"{path}.{key}")
     elif isinstance(computed, (list, tuple)):
         if not isinstance(stored, list) or len(stored) != len(computed):
-            return f"{path}: different lengths"
-        pairs = ((f"{path}/{i}", s, c) for i, (s, c) in enumerate(zip(stored, computed)))
-    elif isinstance(computed, float) and isinstance(stored, (int, float)):
-        return None if abs(stored - computed) <= tolerance * max(1.0, abs(computed)) else f"{path}: stored {stored}, computed {computed}"
-    else:
-        return None if stored == computed else f"{path}: stored {stored}, computed {computed}"
-    return next((d for d in (difference(s, c, tolerance, p) for p, s, c in pairs) if d), None)
+            raise SystemExit(f"{path}: different lengths")
+        for i, value in enumerate(computed):
+            compare_fixture(stored[i], value, f"{path}[{i}]")
+    elif isinstance(computed, float):
+        if type(stored) not in (int, float) or not math.isclose(stored, computed, rel_tol=1e-10, abs_tol=1e-10):
+            raise SystemExit(f"{path}: recorded {stored}, computed {computed}")
+    elif type(stored) is not type(computed) or stored != computed:
+        raise SystemExit(f"{path}: recorded {stored}, computed {computed}")
 
 
 def main():
@@ -292,10 +295,8 @@ def main():
         print("wrote", {k: result[k] for k in ("loss", "loss_after_alignment_step", "loss_after_instruction_step", "answer")})
         return
     with open(FIXTURE, encoding="utf-8") as f:
-        stored = json.load(f)
-    found = difference(stored, result, 1e-9)
-    print(f"fixture differs at {found}" if found else "fixture matches")
-    sys.exit(1 if found else 0)
+        compare_fixture(json.load(f), result)
+    print("The fixture matches.")
 
 
 if __name__ == "__main__":
