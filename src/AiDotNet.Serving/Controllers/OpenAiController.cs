@@ -36,13 +36,15 @@ public sealed class OpenAiController : ControllerBase
     private readonly ITextGenerationService _textGeneration;
     private readonly ILogger<OpenAiController> _logger;
     private readonly Configuration.ServingLimitsOptions _limits;
+    private readonly IChatTemplateRegistry _chatTemplates;
 
     public OpenAiController(
         IModelRepository modelRepository,
         ITokenizerRegistry tokenizers,
         ITextGenerationService textGeneration,
         ILogger<OpenAiController> logger,
-        Configuration.ServingLimitsOptions? limits = null)
+        Configuration.ServingLimitsOptions? limits = null,
+        IChatTemplateRegistry? chatTemplates = null)
     {
         Guard.NotNull(modelRepository);
         _modelRepository = modelRepository;
@@ -54,6 +56,7 @@ public sealed class OpenAiController : ControllerBase
         _logger = logger;
         // Optional: when no ServingLimitsOptions is registered in DI, the defaults apply (limits stay active).
         _limits = limits ?? new Configuration.ServingLimitsOptions();
+        _chatTemplates = chatTemplates ?? new ChatTemplateRegistry();
     }
 
     // Enforces the configured per-request generation limits at the HTTP boundary. Returns an OpenAI 400
@@ -113,6 +116,18 @@ public sealed class OpenAiController : ControllerBase
         if (request == null || request.Messages == null || request.Messages.Count == 0)
             return OpenAiError(StatusCodes.Status400BadRequest, "'messages' is required and cannot be empty.");
 
+        foreach (var msg in request.Messages)
+        {
+            if (msg is null)
+            {
+                return OpenAiError(StatusCodes.Status400BadRequest, "'messages' must not contain null entries.");
+            }
+            if (msg.ToolCalls is not null && msg.ToolCalls.Any(tc => tc is null))
+            {
+                return OpenAiError(StatusCodes.Status400BadRequest, "'tool_calls' must not contain null entries.");
+            }
+        }
+
         var sw = Stopwatch.StartNew();
 
         // Multi-LoRA: the model field may be "baseModel@adapter" to serve a shared base with a per-request
@@ -130,7 +145,12 @@ public sealed class OpenAiController : ControllerBase
         if (!TryPrepare(baseModel, out var ctx, out var error))
             return error;
 
-        string prompt = ChatTemplate.Render(request.Messages.Select(m => (m.Role, m.TextContent())));
+        var chatTemplate = _chatTemplates.GetForModel(ctx.ModelName);
+        bool includeToolsInPrompt = request.Tools is { Count: > 0 } &&
+            !(request.ToolChoice is { Type: JTokenType.String } tcStr &&
+              string.Equals(tcStr.ToString(), "none", StringComparison.Ordinal));
+        string prompt = chatTemplate.Render(request.Messages, includeToolsInPrompt ? request.Tools : null);
+        bool autoToolMode = ToolConstraintFactory.IsAutoToolMode(request.Tools, request.ToolChoice);
         // Builds a FRESH request every call. The structured-output / tool Constraint is a STATEFUL state
         // machine, so each completion (every one of the `n` choices) must get its own instance — a shared
         // constraint would remain in its terminal state after the first choice and corrupt the rest.
@@ -172,22 +192,17 @@ public sealed class OpenAiController : ControllerBase
             return limitError;
         }
 
-        var stops = request.ResolveStop();
+        var userStops = request.ResolveStop();
+        IReadOnlyList<string> stops = chatTemplate.DefaultStopStrings.Count == 0
+            ? userStops
+            : userStops.Concat(chatTemplate.DefaultStopStrings).Distinct(StringComparer.Ordinal).ToList();
         string id = "chatcmpl-" + Guid.NewGuid().ToString("N");
         long created = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
 
-        // The streaming path implements neither multi-choice (`n`) nor tool-call deltas. Reject those
-        // combinations explicitly rather than silently returning a single choice / streaming the raw
-        // constrained JSON as assistant content (which would violate the request contract).
         if (request.Stream && (request.N ?? 1) != 1)
         {
             ServingMetrics.RecordRequest(success: false, promptTokens: ctx.PromptTokenCount, generationTokens: 0, durationSeconds: sw.Elapsed.TotalSeconds);
             return OpenAiError(StatusCodes.Status400BadRequest, "Streaming with 'n' greater than 1 is not supported.");
-        }
-        if (request.Stream && toolMode)
-        {
-            ServingMetrics.RecordRequest(success: false, promptTokens: ctx.PromptTokenCount, generationTokens: 0, durationSeconds: sw.Elapsed.TotalSeconds);
-            return OpenAiError(StatusCodes.Status400BadRequest, "Streaming tool calls are not supported; use stream=false when passing tools.");
         }
 
         if (!request.Stream)
@@ -219,13 +234,23 @@ public sealed class OpenAiController : ControllerBase
                 }
                 if (toolMode)
                 {
-                    // Parse the constrained JSON into a tool call. Content is null when the model called a tool.
-                    var toolCalls = ToolConstraintFactory.Parse(text, "call_" + Guid.NewGuid().ToString("N"));
+                    // Parse the constrained JSON (or <tool_call> blocks) into tool call(s). Content is null when the model called a tool.
+                    var toolCalls = ToolConstraintFactory.TryParseToolCalls(text, request.Tools);
                     response.Choices.Add(new ChatChoice
                     {
                         Index = i,
                         Message = new ChatMessageOut { Role = "assistant", Content = null, ToolCalls = toolCalls },
-                        FinishReason = toolCalls is not null ? "tool_calls" : finish,
+                        FinishReason = toolCalls is { Count: > 0 } ? "tool_calls" : finish,
+                        LogProbs = logProbs
+                    });
+                }
+                else if (autoToolMode && ToolConstraintFactory.TryParseToolCalls(text, request.Tools) is { Count: > 0 } autoCalls)
+                {
+                    response.Choices.Add(new ChatChoice
+                    {
+                        Index = i,
+                        Message = new ChatMessageOut { Role = "assistant", Content = null, ToolCalls = autoCalls },
+                        FinishReason = "tool_calls",
                         LogProbs = logProbs
                     });
                 }
@@ -241,6 +266,80 @@ public sealed class OpenAiController : ControllerBase
         }
 
         // Streaming (SSE).
+        if (toolMode)
+        {
+            // Collect constrained tool generation BEFORE committing HTTP 200 SSE so any GenerationFailedException
+            // maps cleanly to an OpenAI 500 JSON error instead of an interrupted stream.
+            string toolText;
+            int toolGenCount;
+            string toolFinish;
+            try
+            {
+                (toolText, toolGenCount, toolFinish, _) = await CollectWithLogProbsAsync(ctx, sdr, stops, ct);
+            }
+            catch (GenerationFailedException gfe)
+            {
+                ServingMetrics.RecordRequest(success: false, promptTokens: ctx.PromptTokenCount, generationTokens: 0, durationSeconds: sw.Elapsed.TotalSeconds);
+                return OpenAiError(StatusCodes.Status500InternalServerError, gfe.Message, "server_error");
+            }
+
+            double ttftTool = sw.Elapsed.TotalSeconds;
+            BeginSse();
+            await WriteChunkAsync(new ChatCompletionChunk
+            {
+                Id = id,
+                Created = created,
+                Model = request.Model,
+                Choices = { new ChatChoice { Index = 0, Delta = new ChatMessageOut { Role = "assistant", Content = null } } }
+            }, ct);
+
+            var parsedCalls = ToolConstraintFactory.TryParseToolCalls(toolText, request.Tools);
+            if (parsedCalls is { Count: > 0 })
+            {
+                await WriteToolCallDeltasAsync(id, created, request.Model, parsedCalls, ct);
+                await WriteChunkAsync(new ChatCompletionChunk
+                {
+                    Id = id,
+                    Created = created,
+                    Model = request.Model,
+                    Choices = { new ChatChoice { Index = 0, Delta = new ChatMessageOut(), FinishReason = "tool_calls" } }
+                }, ct);
+            }
+            else
+            {
+                if (!string.IsNullOrEmpty(toolText))
+                {
+                    await WriteChunkAsync(ContentChunk(id, created, request.Model, toolText), ct);
+                }
+                await WriteChunkAsync(new ChatCompletionChunk
+                {
+                    Id = id,
+                    Created = created,
+                    Model = request.Model,
+                    Choices = { new ChatChoice { Index = 0, Delta = new ChatMessageOut(), FinishReason = toolFinish } }
+                }, ct);
+            }
+
+            if (request.StreamOptions?.IncludeUsage == true)
+            {
+                await WriteChunkAsync(new ChatCompletionChunk
+                {
+                    Id = id,
+                    Created = created,
+                    Model = request.Model,
+                    Usage = new Usage
+                    {
+                        PromptTokens = ctx.PromptTokenCount,
+                        CompletionTokens = toolGenCount,
+                        TotalTokens = ctx.PromptTokenCount + toolGenCount
+                    }
+                }, ct);
+            }
+            await WriteDoneAsync(ct);
+            RecordStreamMetrics(ctx.PromptTokenCount, toolGenCount, sw.Elapsed.TotalSeconds, ttftTool);
+            return new EmptyResult();
+        }
+
         BeginSse();
         // First chunk announces the assistant role.
         await WriteChunkAsync(new ChatCompletionChunk
@@ -256,31 +355,78 @@ public sealed class OpenAiController : ControllerBase
         bool stopped = false;
         double? ttftSeconds = null;
 
-        await foreach (int tok in _textGeneration.GenerateStreamAsync(ctx.ModelName, ctx.NumericType, sdr, ct))
+        if (autoToolMode)
         {
-            ttftSeconds ??= sw.Elapsed.TotalSeconds;
-            string delta = decoder.AppendAndGetDelta(tok, stops, out stopped);
-            if (delta.Length > 0)
+            // Buffer auto-tool streaming via the O(1) incremental async stream so we can cleanly emit
+            // delta.tool_calls if the model emits <tool_call> tags or stream plain content otherwise.
+            var autoBuffer = new StringBuilder();
+            await foreach (int tok in _textGeneration.GenerateStreamAsync(ctx.ModelName, ctx.NumericType, sdr, ct))
             {
-                await WriteChunkAsync(ContentChunk(id, created, request.Model, delta), ct);
+                ttftSeconds ??= sw.Elapsed.TotalSeconds;
+                string delta = decoder.AppendAndGetDelta(tok, stops, out stopped);
+                if (delta.Length > 0)
+                {
+                    autoBuffer.Append(delta);
+                }
+                if (stopped)
+                {
+                    break;
+                }
             }
-            if (stopped)
+
+            if (!stopped)
             {
-                break;
+                string tail = decoder.FlushRemaining();
+                if (tail.Length > 0)
+                {
+                    autoBuffer.Append(tail);
+                }
+            }
+
+            string fullAutoText = autoBuffer.ToString();
+            var autoCalls = ToolConstraintFactory.TryParseToolCalls(fullAutoText, request.Tools);
+            if (autoCalls is { Count: > 0 })
+            {
+                await WriteToolCallDeltasAsync(id, created, request.Model, autoCalls, ct);
+                finishReason = "tool_calls";
+            }
+            else
+            {
+                if (!string.IsNullOrEmpty(fullAutoText))
+                {
+                    await WriteChunkAsync(ContentChunk(id, created, request.Model, fullAutoText), ct);
+                }
+                finishReason = stopped ? "stop" : (decoder.TokenCount >= sdr.MaxNewTokens ? "length" : "stop");
             }
         }
-
-        // No stop matched: the held-back tail turned out to be safe — flush it.
-        if (!stopped)
+        else
         {
-            string tail = decoder.FlushRemaining();
-            if (tail.Length > 0)
+            await foreach (int tok in _textGeneration.GenerateStreamAsync(ctx.ModelName, ctx.NumericType, sdr, ct))
             {
-                await WriteChunkAsync(ContentChunk(id, created, request.Model, tail), ct);
+                ttftSeconds ??= sw.Elapsed.TotalSeconds;
+                string delta = decoder.AppendAndGetDelta(tok, stops, out stopped);
+                if (delta.Length > 0)
+                {
+                    await WriteChunkAsync(ContentChunk(id, created, request.Model, delta), ct);
+                }
+                if (stopped)
+                {
+                    break;
+                }
             }
-        }
 
-        finishReason = stopped ? "stop" : (decoder.TokenCount >= sdr.MaxNewTokens ? "length" : "stop");
+            // No stop matched: the held-back tail turned out to be safe — flush it.
+            if (!stopped)
+            {
+                string tail = decoder.FlushRemaining();
+                if (tail.Length > 0)
+                {
+                    await WriteChunkAsync(ContentChunk(id, created, request.Model, tail), ct);
+                }
+            }
+
+            finishReason = stopped ? "stop" : (decoder.TokenCount >= sdr.MaxNewTokens ? "length" : "stop");
+        }
         await WriteChunkAsync(new ChatCompletionChunk
         {
             Id = id,
@@ -667,6 +813,80 @@ public sealed class OpenAiController : ControllerBase
         Model = model,
         Choices = { new ChatChoice { Index = 0, Delta = new ChatMessageOut { Content = content } } }
     };
+
+    private async Task WriteToolCallDeltasAsync(
+        string id,
+        long created,
+        string model,
+        IReadOnlyList<ToolCall> toolCalls,
+        CancellationToken ct)
+    {
+        for (int i = 0; i < toolCalls.Count; i++)
+        {
+            var tc = toolCalls[i];
+            int idx = tc.Index ?? i;
+            string fnName = tc.Function?.Name ?? string.Empty;
+            string fnArgs = tc.Function?.Arguments ?? "{}";
+
+            // Chunk 1: announce tool call index, id, type, and function name
+            await WriteChunkAsync(new ChatCompletionChunk
+            {
+                Id = id,
+                Created = created,
+                Model = model,
+                Choices =
+                {
+                    new ChatChoice
+                    {
+                        Index = 0,
+                        Delta = new ChatMessageOut
+                        {
+                            Content = null,
+                            ToolCalls = new List<ToolCall>
+                            {
+                                new ToolCall
+                                {
+                                    Index = idx,
+                                    Id = tc.Id,
+                                    Type = tc.Type,
+                                    Function = new FunctionCallOut { Name = fnName, Arguments = string.Empty }
+                                }
+                            }
+                        }
+                    }
+                }
+            }, ct);
+
+            // Chunk 2: stream function arguments delta
+            await WriteChunkAsync(new ChatCompletionChunk
+            {
+                Id = id,
+                Created = created,
+                Model = model,
+                Choices =
+                {
+                    new ChatChoice
+                    {
+                        Index = 0,
+                        Delta = new ChatMessageOut
+                        {
+                            Content = null,
+                            ToolCalls = new List<ToolCall>
+                            {
+                                new ToolCall
+                                {
+                                    Index = idx,
+                                    Id = string.Empty,
+                                    Type = tc.Type,
+                                    Function = new FunctionCallOut { Name = string.Empty, Arguments = fnArgs }
+                                }
+                            }
+                        }
+                    }
+                }
+            }, ct);
+        }
+    }
 
     private static CompletionResponse CompletionChunk(string id, long created, string model, string text, string? finish) => new()
     {

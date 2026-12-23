@@ -58,4 +58,25 @@ public partial class BatchNormalizationLayer<T> : IChannelPrunableLayer<T>
 
     void IChannelPrunableLayer<T>.SlimInputChannels(int[] keep)
         => throw new NotSupportedException("A batch normalization's channels are pruned with the layer that makes them.");
+
+    void IChannelPrunableLayer<T>.RestoreChannels(IChannelPrunableLayer<T> original)
+    {
+        var full = (BatchNormalizationLayer<T>)original;
+        var gamma = full._gamma.Clone();
+        var beta = full._beta.Clone();
+        ReplaceTrainableParameter(_gamma, gamma, PersistentTensorRole.NormalizationParams);
+        ReplaceTrainableParameter(_beta, beta, PersistentTensorRole.NormalizationParams);
+        _gamma = gamma;
+        _beta = beta;
+        _runningMean = full._runningMean.Clone();
+        _runningVariance = full._runningVariance.Clone();
+        RegisterRunningStatisticBuffers();
+        _numFeatures = full._numFeatures;
+        _gammaGradient = null;
+        _betaGradient = null;
+        _gammaVelocity = null;
+        _betaVelocity = null;
+        ResetState();
+        RestoreDeclaredShapes(full);
+    }
 }
