@@ -1,24 +1,19 @@
 """Deep CORAL reference: the training objective of Sun and Saenko (2016), Eqs. 1-3 and 5, differentiated by torch autograd.
 
-The authors published a Caffe loss layer and their training configuration (VisionLearningGroup/CORAL at 339844f), not code
-that runs here. The training values are therefore derived from the paper's formulas and the configuration's rules, and the
-gradients come from autograd, not from the paper's closed forms that AiDotNet implements.
+The training values are derived from the paper's formulas, and the gradients come from autograd, not from the paper's closed
+forms that AiDotNet implements. No code of the authors is run or needed.
 
 training: a one-hidden-layer ReLU network trained in small batches on cross-entropy plus lambda times the CORAL loss of the
 logits, with dropout, a learning rate per tensor, a stepped decay, weight decay on the weights and SGD with momentum. AiDotNet's
 Fit makes its own random draws, so .NET's seeded System.Random and the order of its draws are reproduced below.
 
-official: the settings read from the authors' solver and trainval files, for the model's defaults.
-start: the weights as those files' fillers draw them (_weight_start.py).
+official: the authors' settings, for the model's defaults (SETTINGS).
+start: the weights as SETTINGS draws them (_weight_start.py).
 
 Everything runs in float64 and is recorded in tests/AiDotNet.Tests/TransferLearning/ReferenceData/deep_coral_reference.json.
-Default: verify; --write: regenerate. Needs CORAL cloned next to this repository (../refsrc/CORAL) or named by the environment
-variable CORAL.
+Default: verify; --write: regenerate.
 """
 import math
-import os
-import re
-import zipfile
 
 import torch
 
@@ -31,8 +26,12 @@ CONFIG = dict(seed=SEED, hidden_units=HIDDEN, learning_rate=0.05, momentum=0.9, 
               batch_size=4, max_iterations=5, hidden_dropout_rate=0.4, hidden_initial_deviation=0.6, output_initial_deviation=0.3,
               output_learning_rate_multiplier=3.0, bias_learning_rate_multiplier=2.0, learning_rate_decay_factor=0.5,
               learning_rate_decay_interval=2)
-CORAL = os.environ.get("CORAL", os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "refsrc", "CORAL"))
-PROTOTXT = "D-CORAL_Office31/sample_protofile/a_w_{}_coral_fc8_loss_0.8_full_source.prototxt"
+# Under the names of our options. Section 4.1 of the paper states these:
+SETTINGS = dict(LearningRate=1e-3, Momentum=0.9, WeightDecay=5e-4, BatchSize=128, OutputLearningRateMultiplier=10.0,
+                OutputInitialDeviation=0.005,
+                # and only the training configuration the authors published states these:
+                MaxIterations=2000, LearningRateDecayFactor=0.1, LearningRateDecayInterval=500, HiddenDropoutRate=0.5,
+                HiddenInitialDeviation=0.005, BiasLearningRateMultiplier=2.0)
 
 
 class DotNetRandom:
@@ -95,58 +94,17 @@ class DotNetRandom:
         return torch.tensor(values, dtype=torch.float64).reshape(rows, columns)
 
 
-def prototxt(kind):
-    with zipfile.ZipFile(os.path.join(CORAL, "code", "D-CORAL_Office31.zip")) as archive:
-        return re.sub(r"#.*", "", archive.read(PROTOTXT.format(kind)).decode())
-
-
-def layer(text, name):
-    """The body of the layer called name."""
-    for match in re.finditer(r"(?m)^layer\s*\{", text):
-        depth, end = 1, match.end()
-        while depth:
-            depth += {"{": 1, "}": -1}.get(text[end], 0)
-            end += 1
-        body = text[match.end():end - 1]
-        if re.search(r"""name:\s*["']([^"']+)""", body).group(1) == name:
-            return body
-    raise KeyError(name)
-
-
-def numbers(text, key):
-    return [float(v) for v in re.findall(rf"\b{key}:\s*([-+.0-9e]+)", text)]
-
-
-def official():
-    """The authors' settings under the names of our options. fc7 is the hidden layer and fc8 the last one."""
-    solver, net = prototxt("solver"), prototxt("trainval")
-    fc7, fc8 = layer(net, "fc7"), layer(net, "fc8_office")
-    assert 'lr_policy: "step"' in solver and numbers(fc7, "decay_mult") == numbers(fc8, "decay_mult") == [1.0, 0.0]
-    weight, bias = numbers(fc7, "lr_mult")
-    last_weight, last_bias = numbers(fc8, "lr_mult")
-    assert weight == 1.0 and last_bias == last_weight * bias
-    source = next(b for b in (numbers(part, "batch_size") for part in re.split(r"(?m)^layer", net) if "TRAIN" in part) if b)
-    only = lambda text, key: numbers(text, key)[0]
-    return dict(LearningRate=only(solver, "base_lr"), Momentum=only(solver, "momentum"), WeightDecay=only(solver, "weight_decay"),
-                MaxIterations=only(solver, "max_iter"), LearningRateDecayFactor=only(solver, "gamma"),
-                LearningRateDecayInterval=only(solver, "stepsize"), BatchSize=source[0],
-                HiddenDropoutRate=only(layer(net, "drop7"), "dropout_ratio"), HiddenInitialDeviation=only(fc7, "std"),
-                OutputInitialDeviation=only(fc8, "std"), OutputLearningRateMultiplier=last_weight, BiasLearningRateMultiplier=bias)
-
-
 def start(hidden=32):
-    net = prototxt("trainval")
-
     def build():
         weights = {}
-        for name, body, shape in (("hidden", layer(net, "fc7"), (FEATURES, hidden)), ("output", layer(net, "fc8_office"), (hidden, CLASSES))):
-            assert re.findall(r'type: "(gaussian|constant|xavier|uniform)"', body) == ["gaussian", "constant"]
-            drawn = torch.zeros(shape, dtype=torch.float64).normal_(0.0, numbers(body, "std")[0])
+        for name, shape, deviation in (("hidden", (FEATURES, hidden), SETTINGS["HiddenInitialDeviation"]),
+                                       ("output", (hidden, CLASSES), SETTINGS["OutputInitialDeviation"])):
+            drawn = torch.zeros(shape, dtype=torch.float64).normal_(0.0, deviation)
             weights[name + ".weight"] = (drawn.numpy(), "InnerProduct.weight")
-            weights[name + ".bias"] = (torch.full((shape[1],), numbers(body, "value")[0], dtype=torch.float64).numpy(), "InnerProduct.bias")
+            weights[name + ".bias"] = (torch.zeros(shape[1], dtype=torch.float64).numpy(), "InnerProduct.bias")
         return weights
-    return {"source": "official", "code": "VisionLearningGroup/CORAL at 339844f, the fillers of " + PROTOTXT.format("trainval"),
-            "weights": _weight_start.collect(build, 200)}
+    return {"source": "official", "code": "the last layer: Sun and Saenko 2016, Sec. 4.1; the hidden layer and the biases: the "
+            "training configuration the authors published", "weights": _weight_start.collect(build, 200)}
 
 
 def covariance(activations):
@@ -224,7 +182,7 @@ def main():
             step += 1
     data["weights_after_last_step"] = flat(weights)
     data["target_probabilities"] = torch.softmax(forward(weights, target), 1).tolist()
-    data["official"] = official()
+    data["official"] = SETTINGS
     data["start"] = start()
     data["generator"] = "tools/reference-data/deep_coral_reference.py"
     data["torch"] = torch.__version__

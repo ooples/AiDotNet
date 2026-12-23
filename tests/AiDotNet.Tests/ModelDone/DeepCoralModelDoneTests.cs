@@ -66,7 +66,7 @@ public class DeepCoralModelDoneTests
         evidence.Complete();
     }
 
-    /// <summary>The defaults are the settings in the authors' solver and trainval files.</summary>
+    /// <summary>The defaults are the authors' settings: the paper's, and their published configuration's where the paper is silent.</summary>
     [Fact(Timeout = 120000)]
     public async Task Defaults_AreTheAuthorsSettings()
     {
@@ -85,7 +85,7 @@ public class DeepCoralModelDoneTests
     }
 
     [Fact(Timeout = 120000)]
-    public async Task Weights_StartAsTheAuthorsFillersDrawThem()
+    public async Task Weights_StartAsTheAuthorsState()
     {
         await Task.Yield();
         var (x, y, _) = Data(Reference());

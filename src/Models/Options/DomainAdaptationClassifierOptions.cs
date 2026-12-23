@@ -216,9 +216,9 @@ public class DomainAdversarialNeuralNetworkOptions<T> : DomainAdaptationClassifi
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
 /// <remarks>
 /// Defaults follow Sun and Saenko (2016), "Deep CORAL: Correlation Alignment for Deep Domain Adaptation": SGD with
-/// momentum 0.9, weight decay 5e-4, and the CORAL loss applied to the last (logit) layer. What the paper leaves to its
-/// training files (dropout, the stepped decay, the number of iterations, the hidden layer's start and the biases' rate)
-/// follows the files the authors published for Office-31.
+/// momentum 0.9, weight decay 5e-4, and the CORAL loss applied to the last (logit) layer. Dropout, the
+/// stepped decay, the number of iterations, the hidden layer's start and the biases' rate are not in the paper and follow the
+/// training configuration its authors published.
 /// The paper fine-tunes a network pretrained on ImageNet; here every layer is trained from its start.
 /// </remarks>
 [PaperDefault(nameof(Momentum), 0.9, Source = "Sun and Saenko 2016, Sec. 4.1: momentum 0.9")]
@@ -227,12 +227,12 @@ public class DomainAdversarialNeuralNetworkOptions<T> : DomainAdaptationClassifi
 [PaperDefault(nameof(LearningRate), 1e-3, Source = "Sun and Saenko 2016, Sec. 4.1: base learning rate 10^-3")]
 [PaperDefault(nameof(OutputLearningRateMultiplier), 10.0, Source = "Sun and Saenko 2016, Sec. 4.1: fc8 learns at 10 times the other layers' rate")]
 [PaperDefault(nameof(OutputInitialDeviation), 0.005, Source = "Sun and Saenko 2016, Sec. 4.1: fc8 initialized with N(0, 0.005)")]
-[PaperDefault(nameof(HiddenInitialDeviation), 0.005, Source = "Official trainval prototxt: fc7 weight_filler gaussian, std 0.005")]
-[PaperDefault(nameof(BiasLearningRateMultiplier), 2.0, Source = "Official trainval prototxt: lr_mult 2 for biases, 1 for weights")]
-[PaperDefault(nameof(HiddenDropoutRate), 0.5, Source = "Official trainval prototxt: drop7 dropout_ratio 0.5")]
-[PaperDefault(nameof(LearningRateDecayFactor), 0.1, Source = "Official solver prototxt: lr_policy step, gamma 0.1")]
-[PaperDefault(nameof(LearningRateDecayInterval), 500, Source = "Official solver prototxt: stepsize 500")]
-[PaperDefault(nameof(MaxIterations), 2000, Source = "Official solver prototxt: max_iter 2000")]
+[PaperDefault(nameof(HiddenInitialDeviation), 0.005, Source = "The training configuration the authors published; the paper does not state it")]
+[PaperDefault(nameof(BiasLearningRateMultiplier), 2.0, Source = "The training configuration the authors published; the paper does not state it")]
+[PaperDefault(nameof(HiddenDropoutRate), 0.5, Source = "The training configuration the authors published; the paper does not state it")]
+[PaperDefault(nameof(LearningRateDecayFactor), 0.1, Source = "The training configuration the authors published; the paper does not state it")]
+[PaperDefault(nameof(LearningRateDecayInterval), 500, Source = "The training configuration the authors published; the paper does not state it")]
+[PaperDefault(nameof(MaxIterations), 2000, Source = "The training configuration the authors published; the paper does not state it")]
 public class DeepCoralClassifierOptions<T> : DomainAdaptationClassifierOptions<T>
 {
     /// <summary>Creates options with the paper's default settings.</summary>
