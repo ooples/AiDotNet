@@ -43,7 +43,7 @@ public class StochasticGradientDescentOptimizerOptions<T, TInput, TOutput> : Gra
     /// </summary>
     public StochasticGradientDescentOptimizerOptions()
     {
-        MaxIterations = 1000;
+        DefaultMaxIterations = 1000;
     }
 
     /// <summary>

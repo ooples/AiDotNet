@@ -53,7 +53,7 @@ public partial class ChronosFoundationModel<T> : TimeSeriesModelBase<T>
     private readonly List<NeuralNetworks.Layers.LayerBase<T>> _layers = new();
     private readonly ChronosT5<T> _core;
     private readonly Random _random;
-    [Buffer]
+    [AiDotNet.Attributes.FittedParameter(InputSized = true)]
     private Vector<T> _trainingSeries = Vector<T>.Empty();
 
     /// <summary>

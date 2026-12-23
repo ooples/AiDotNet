@@ -40,7 +40,7 @@ namespace AiDotNet.Diffusion;
 /// Specific diffusion models (like DDPM, Latent Diffusion) extend this base to implement
 /// their unique noise prediction architectures.</para>
 /// </remarks>
-public abstract partial class DiffusionModelBase<T> : IRecordsUsedSeed, IDiffusionModel<T>, IConfigurableModel<T>, IModelShape, IDisposable,
+public abstract partial class DiffusionModelBase<T> : IRecordsUsedSeed, IDiffusionModel<T>, IOwnTrainingSetup<T>, IConfigurableModel<T>, IModelShape, IDisposable,
     AiDotNet.Interfaces.IStreamingModelSerializer,
     AiDotNet.Interfaces.ISelfSupervisedModel, AiDotNet.Models.Parameters.IParameterManifestProvider,
     AiDotNet.Models.Parameters.IParameterSurfaceLifecycle, AiDotNet.Models.Parameters.IParameterChunkSource<T>
@@ -2004,6 +2004,17 @@ public abstract partial class DiffusionModelBase<T> : IRecordsUsedSeed, IDiffusi
         _lastTrainingLoss = loss;
         _lastTrainingLossRecorded = true;
     }
+
+    bool IOwnTrainingSetup<T>.DeclaresTrainingOptimizer => true;
+
+    // Predict runs the sampling loop from noise, so its distance from a target says nothing about training.
+    bool IOwnTrainingSetup<T>.HasValidationScore => false;
+
+    IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> IOwnTrainingSetup<T>.ResolveTrainingOptimizer()
+        => GetOrCreateTrainingOptimizer();
+
+    void IOwnTrainingSetup<T>.EndTrainingEpoch(T epochLoss)
+        => (_trainingOptimizer as GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>>)?.OnEpochEnd(NumOps.ToDouble(epochLoss));
 
     /// <summary>
     /// The optimizer every training step uses: the configured factory's, or the DDPM default of Adam with

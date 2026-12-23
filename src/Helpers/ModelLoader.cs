@@ -185,8 +185,9 @@ public static class ModelLoader
             throw new InvalidOperationException(
                 $"Cannot resolve model type '{info.TypeName}'. " +
                 $"Assembly-qualified name: '{info.AssemblyQualifiedName}'. " +
-                "The model type may not be available in the current assembly. " +
-                "Register external model types using ModelTypeRegistry.Register() or ModelTypeRegistry.RegisterAssembly().");
+                (RemovedModels.Advice(info.TypeName)
+                    ?? "The model type may not be available in the current assembly. " +
+                       "Register external model types using ModelTypeRegistry.Register() or ModelTypeRegistry.RegisterAssembly()."));
         }
 
         // Extract payload (raw bytes, possibly encrypted)
