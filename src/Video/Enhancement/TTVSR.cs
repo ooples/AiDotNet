@@ -214,7 +214,7 @@ public partial class TTVSR<T> : VideoSuperResolutionBase<T>, ITrainingObjectiveP
     {
         if (_optimizer is not null) return _optimizer;
         // The rate mask is keyed by parameter tensor, so the lazily shaped convolutions must exist first.
-        ResolveLazyLayerShapes();
+        ProbeLazyLayerShapes();
         // Adam is AdamW without decay; AdamW carries the per-parameter rate mask that gives SPyNet its 0.125.
         var optimizer = new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this, new AiDotNet.Models.Options.AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
         {

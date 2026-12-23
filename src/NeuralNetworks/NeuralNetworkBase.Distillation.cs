@@ -301,17 +301,32 @@ public abstract partial class NeuralNetworkBase<T>
         var architecture = Architecture;
         bool ownSeed = architecture.HasExplicitRandomSeed;
         int? seed = architecture.RandomSeed;
+        int? drawSeed = EffectiveRandomSeed is int current ? unchecked(current + generation * 1_000_003) : null;
         IFullModel<T, Tensor<T>, Tensor<T>> fresh;
+        // The new instance rebuilds its layers before its own constructor arms its seed, and a layer whose shape is known
+        // draws its weights right then. It drew from whatever sequence the last model built on this thread had left, so
+        // the student ignored the generation's seed and started from different weights depending on what had run there.
+        // Those layers draw from a sequence of this seed. The student is sized first, so that a student restored from a
+        // checkpoint and one that has just trained rebuild the same layers with known shapes.
+        if (HasUninitializedParameters)
+        {
+            using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
+                _ = Predict(sampleInput);
+        }
+
+        var enclosing = LayerInitializationSeedScope.CaptureScope();
         try
         {
+            LayerInitializationSeedScope.ResumeSequence(
+                LayerInitializationSeedScope.ComponentSequence(drawSeed, "reinitialized-layers"));
             // The new instance copies the architecture, seed included.
-            if (EffectiveRandomSeed is int current)
-                architecture.RandomSeed = unchecked(current + generation * 1_000_003);
+            if (drawSeed is int next) architecture.RandomSeed = next;
             fresh = CreateNewInstance();
         }
         finally
         {
             architecture.RandomSeed = ownSeed ? seed : null;
+            LayerInitializationSeedScope.RestoreScope(enclosing);
         }
 
         try

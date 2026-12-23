@@ -229,8 +229,8 @@ public class ClassicalTimeSeriesIssue2969Tests
         var actual = restored.Predict(futureX);
         for (int h = 0; h < 20; h++) Assert.Equal(expected[h], actual[h], 10);
 
-        // The trend slope is not a parameter, so the flat vector keeps its pre-slope layout and a vector taken from
-        // a format-1 model restores positionally, field for field.
+        // A model without a linear trend has no slope value in its parameter vector, so a vector taken from a format-1
+        // model restores positionally, field for field.
         var parameters = legacy.GetParameters();
         var copy = new ARIMAXModel<double>(ArimaxOptions(AutoRegressiveTrend.Auto));
         copy.Deserialize(legacy.Serialize());

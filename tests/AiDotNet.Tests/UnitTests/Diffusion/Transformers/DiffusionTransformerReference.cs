@@ -90,7 +90,9 @@ internal sealed class DiffusionTransformerReference : IDisposable
     /// </summary>
     /// <param name="create">Builds the network from a checkpoint.</param>
     /// <param name="predict">Runs the network on the reference's inputs, each sample at its own timestep.</param>
-    public void CheckAgainst<TPredictor>(Func<PretrainedSource, TPredictor> create, Func<TPredictor, Tensor<double>> predict)
+    /// <param name="extraParameters">How many tensors more this network has because the reference stores several as one.</param>
+    public void CheckAgainst<TPredictor>(
+        Func<PretrainedSource, TPredictor> create, Func<TPredictor, Tensor<double>> predict, int extraParameters = 0)
         where TPredictor : NoisePredictorBase<double>
     {
         var engine = AiDotNetEngine.Current;
@@ -110,7 +112,7 @@ internal sealed class DiffusionTransformerReference : IDisposable
         using var gradientModel = create(Checkpoint("gradients"));
         var parameters = model.GetParameterChunks().ToArray();
         var expected = gradientModel.GetParameterChunks().ToArray();
-        Assert.Equal(TextEncoderReference.Required<JObject>(_case, "gradients").Count, parameters.Length);
+        Assert.Equal(TextEncoderReference.Required<JObject>(_case, "gradients").Count + extraParameters, parameters.Length);
         Assert.Equal(parameters.Length, expected.Length);
         using (var tape = new GradientTape<double>())
         {

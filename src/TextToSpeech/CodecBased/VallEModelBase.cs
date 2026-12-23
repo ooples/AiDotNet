@@ -375,6 +375,10 @@ public abstract partial class VallEModelBase<T> : TtsModelBase<T>, ICodecTts<T>
     }
 
     /// <inheritdoc />
+    // These models train on codec tokens, which a token/mel pair does not carry.
+    private protected override bool TrainTakesOwnStep(Tensor<T> input, Tensor<T> expectedOutput) => true;
+
+    /// <inheritdoc />
     protected override T TrainOnSample(TtsTrainingSample<T> sample)
     {
         ThrowIfDisposed();

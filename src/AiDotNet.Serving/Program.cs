@@ -300,6 +300,7 @@ public class Program
         builder.Services.AddSingleton<IModelRepository, ModelRepository>();
         AddConfiguredRequestBatcher(builder.Services);
         builder.Services.AddSingleton<ITextGenerationService, TextGenerationService>();
+        builder.Services.AddSingleton<IChatTemplateRegistry, ChatTemplateRegistry>();
         builder.Services.AddSingleton<ITokenizerRegistry, TokenizerRegistry>();
         // Per-request generation limits enforced by OpenAiController. Bound from the "ServingLimits" config
         // section when present; otherwise the industry-standard defaults on ServingLimitsOptions apply.

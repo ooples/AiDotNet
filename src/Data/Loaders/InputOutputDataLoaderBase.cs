@@ -97,6 +97,10 @@ public abstract class InputOutputDataLoaderBase<T, TInput, TOutput> :
     }
 
     /// <inheritdoc/>
+    /// <remarks>Null unless a loader provides it.</remarks>
+    public virtual AiDotNet.Models.Inputs.TrainingRowData<T, TInput, TOutput>? RowData => null;
+
+    /// <inheritdoc/>
     public abstract int FeatureCount { get; }
 
     /// <inheritdoc/>

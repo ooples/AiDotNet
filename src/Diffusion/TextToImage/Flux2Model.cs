@@ -12,71 +12,34 @@ using AiDotNet.NeuralNetworks;
 
 namespace AiDotNet.Diffusion.TextToImage;
 
-/// <summary>
-/// FLUX.2 model for next-generation text-to-image generation by Black Forest Labs.
-/// </summary>
+/// <summary>FLUX.2, a text-to-image model by Black Forest Labs.</summary>
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
 /// <remarks>
 /// <para>
-/// FLUX.2 is the successor to FLUX.1, featuring improved image quality, better text rendering,
-/// enhanced prompt adherence, and faster inference. It maintains the hybrid MMDiT architecture
-/// with improvements to the attention mechanism, flow matching schedule, and training procedure.
+/// A transformer (<see cref="Flux2TransformerPredictor{T}"/>) turns noise into the latent of an image along a rectified flow, and
+/// an autoencoder with 32 latent channels turns the latent into the image. Defaults of the published models
+/// (black-forest-labs/flux2, src/flux2/util.py and model.py):
 /// </para>
+/// <list type="table">
+/// <listheader><term>Variant</term><description>Joint and single-stream blocks, width, steps, guidance scale</description></listheader>
+/// <item><term>Dev</term><description>8 + 48, 6144, 50 steps, 4.0 as an input of the network</description></item>
+/// <item><term>Klein4B</term><description>5 + 20, 3072, 4 steps, no guidance</description></item>
+/// <item><term>Klein9B</term><description>8 + 24, 4096, 4 steps, no guidance</description></item>
+/// <item><term>KleinBase4B</term><description>as Klein4B, 50 steps, classifier-free guidance at 4.0</description></item>
+/// <item><term>KleinBase9B</term><description>as Klein9B, 50 steps, classifier-free guidance at 4.0</description></item>
+/// </list>
 /// <para>
-/// <b>For Beginners:</b> FLUX.2 is the improved version of FLUX.1, generating even better
-/// images with sharper details and more accurate text rendering.
-///
-/// How FLUX.2 works:
-/// 1. Text is encoded by CLIP ViT-L/14 and T5-XXL encoders (dual encoder design)
-/// 2. A hybrid MMDiT with 19 joint blocks + 38 single blocks processes tokens
-/// 3. Improved rectified flow matching enables efficient 28-step generation
-/// 4. A 16-channel VAE decodes latents to high-resolution images
-///
-/// Model variants:
-/// - FLUX.2 [pro]: Best quality, API-only, not open-source
-/// - FLUX.2 [dev]: Open-weight, guidance-distilled, non-commercial license
-/// - FLUX.2 [schnell]: Fast 1-4 step generation, Apache 2.0 license
-///
-/// Key improvements over FLUX.1:
-/// - Better text rendering and prompt adherence
-/// - Higher image quality at fewer inference steps (28 vs 50)
-/// - Improved color accuracy and composition
-/// - Enhanced fine detail generation
-///
-/// Technical characteristics:
-/// - 12B parameters in the transformer
-/// - Hybrid architecture: 19 double-stream + 38 single-stream blocks
-/// - Hidden size: 3072, 24 attention heads
-/// - Dual text encoders: CLIP ViT-L/14 (768-dim) + T5-XXL (4096-dim)
-/// - 16 latent channels with improved VAE
-/// - Rotary Position Embeddings (RoPE)
-/// - Improved rectified flow with optimized noise schedule
-///
-/// Limitations:
-/// - Very high VRAM requirements (~24GB for dev)
-/// - pro variant is API-only
-/// - Newer model with evolving community support
+/// The text states are three hidden layers of the text encoder side by side: Mistral Small 3's 10th, 20th and 30th for Dev,
+/// Qwen3's 9th, 18th and 27th for the klein models, 512 tokens each. A conditioner that produces them has to be passed in.
 /// </para>
-/// <para>
-/// Reference: Black Forest Labs, "FLUX.2 Technical Report", 2025
-/// </para>
+/// <para><b>For Beginners:</b> Describe a picture and the model paints it, starting from noise. The klein variants are smaller
+/// and much faster than Dev.</para>
 /// </remarks>
 /// <example>
 /// <code>
-/// // Create FLUX.2 dev (open-weight variant)
-/// var flux2 = new Flux2Model&lt;float&gt;();
-///
-/// // Create FLUX.2 schnell for fast generation
-/// var flux2Schnell = new Flux2Model&lt;float&gt;(variant: FluxVariant.Schnell);
-///
-/// // Generate an image
-/// var image = flux2.GenerateFromText(
-///     prompt: "A photorealistic landscape with aurora borealis over snow-capped mountains",
-///     width: 1024,
-///     height: 1024,
-///     numInferenceSteps: 28,
-///     guidanceScale: 3.5,
-///     seed: 42);
+/// // The small, fast model
+/// var flux2 = new Flux2Model&lt;float&gt;(variant: Flux2Variant.Klein4B, conditioner: conditioner);
+/// var image = flux2.GenerateFromText("A lighthouse at dawn", width: 1024, height: 1024, seed: 42);
 /// </code>
 /// </example>
 [ModelDomain(ModelDomain.Vision)]
@@ -87,7 +50,7 @@ namespace AiDotNet.Diffusion.TextToImage;
 [ModelTask(ModelTask.TextToImage)]
 [ModelComplexity(ModelComplexity.High)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
-    [ResearchPaper("FLUX.2 Technical Report", "https://blackforestlabs.ai/flux-2/")]
+[ResearchPaper("FLUX.2", "https://github.com/black-forest-labs/flux2")]
 public partial class Flux2Model<T> : LatentDiffusionModelBase<T>
 {
     /// <inheritdoc />
@@ -111,25 +74,18 @@ public partial class Flux2Model<T> : LatentDiffusionModelBase<T>
     /// </summary>
     public const int DefaultHeight = 1024;
 
-    private const int FLUX2_LATENT_CHANNELS = 16;
-    private const int FLUX2_HIDDEN_SIZE = 3072;
-    private const int FLUX2_JOINT_LAYERS = 19;
-    private const int FLUX2_SINGLE_LAYERS = 38;
-    private const int FLUX2_NUM_HEADS = 24;
-    private const int FLUX2_CONTEXT_DIM = 4096;
-    private const double FLUX2_DEV_GUIDANCE_SCALE = 3.5;
-    private const double FLUX2_SCHNELL_GUIDANCE_SCALE = 0.0;
-    private const int FLUX2_DEV_DEFAULT_STEPS = 50;
-    private const int FLUX2_SCHNELL_DEFAULT_STEPS = 4;
+    private const int LATENT_CHANNELS = 32;
+    private const double BASE_GUIDANCE_SCALE = 4.0;
+    private const double DISTILLED_GUIDANCE_SCALE = 1.0;
 
     #endregion
 
     #region Fields
 
-    private FluxDoubleStreamPredictor<T> _predictor;
+    private Flux2TransformerPredictor<T> _predictor;
     private StandardVAE<T> _vae;
     private readonly IConditioningModule<T>? _conditioner;
-    private readonly FluxVariant _variant;
+    private readonly Flux2Variant _variant;
 
     #endregion
 
@@ -148,52 +104,38 @@ public partial class Flux2Model<T> : LatentDiffusionModelBase<T>
     public override IConditioningModule<T>? Conditioner => _conditioner;
 
     /// <inheritdoc />
-    public override int LatentChannels => FLUX2_LATENT_CHANNELS;
+    public override int LatentChannels => LATENT_CHANNELS;
 
-    /// <inheritdoc />
+    /// <summary>Gets the published model whose defaults this one has.</summary>
+    public Flux2Variant Variant => _variant;
 
-    /// <summary>
-    /// Gets the model variant (Dev, Schnell, or Pro).
-    /// </summary>
-    public FluxVariant Variant => _variant;
-
-    /// <summary>
-    /// Gets whether this variant supports guidance-free generation.
-    /// </summary>
-    public bool IsGuidanceFree => _variant == FluxVariant.Schnell;
+    /// <summary>Gets whether the variant was distilled to work without guidance.</summary>
+    public bool IsGuidanceFree => _variant is Flux2Variant.Klein4B or Flux2Variant.Klein9B;
 
     #endregion
 
     #region Constructor
 
-    /// <summary>
-    /// Initializes a new instance of Flux2Model with full customization support.
-    /// </summary>
+    /// <summary>Initializes a FLUX.2 model.</summary>
     /// <param name="architecture">Optional neural network architecture.</param>
-    /// <param name="options">Configuration options. If null, uses FLUX.2 rectified flow defaults.</param>
-    /// <param name="scheduler">Custom noise scheduler.</param>
-    /// <param name="predictor">Custom FLUX double-stream noise predictor.</param>
-    /// <param name="vae">Custom 16-channel VAE.</param>
-    /// <param name="conditioner">Dual text encoder conditioning module (CLIP + T5).</param>
-    /// <param name="variant">Model variant: Dev (default), Schnell, or Pro.</param>
-    /// <param name="seed">Optional random seed for reproducibility.</param>
+    /// <param name="options">The options; <see cref="Flux2Options{T}"/> also sets the transformer. Null uses the variant's.</param>
+    /// <param name="scheduler">The noise schedule. Null uses the published flow matching with its shift by image size.</param>
+    /// <param name="predictor">The transformer. Null builds the one of <see cref="Flux2Options{T}.Transformer"/>.</param>
+    /// <param name="vae">The autoencoder, with 32 latent channels. Null builds the published size.</param>
+    /// <param name="conditioner">The text encoder.</param>
+    /// <param name="variant">The published model whose defaults to use (default: Dev).</param>
+    /// <param name="seed">Seed of the random numbers.</param>
     public Flux2Model(
         NeuralNetworkArchitecture<T>? architecture = null,
         DiffusionModelOptions<T>? options = null,
         INoiseScheduler<T>? scheduler = null,
-        FluxDoubleStreamPredictor<T>? predictor = null,
+        Flux2TransformerPredictor<T>? predictor = null,
         StandardVAE<T>? vae = null,
         IConditioningModule<T>? conditioner = null,
-        FluxVariant variant = FluxVariant.Dev,
+        Flux2Variant variant = Flux2Variant.Dev,
         int? seed = null)
         : base(
-            options ?? new DiffusionModelOptions<T>
-            {
-                TrainTimesteps = 1000,
-                BetaStart = 0.0001,
-                BetaEnd = 1.0,
-                BetaSchedule = BetaSchedule.Linear
-            },
+            options is null ? new Flux2Options<T>() : new Flux2Options<T>(options),
             // Rectified-flow Euler sampling with FLUX.2's resolution-dependent shift (diffusers Flux2Pipeline:
             // mu = compute_empirical_mu(image_seq_len, num_steps), image_seq_len the packed 2x2 latent tokens).
             scheduler ?? new FlowMatchingScheduler<T>(SchedulerConfig<T>.CreateRectifiedFlow(), useDynamicShifting: true,
@@ -205,10 +147,7 @@ public partial class Flux2Model<T> : LatentDiffusionModelBase<T>
 
         InitializeLayers(predictor, vae, seed);
 
-        var guidanceScale = variant == FluxVariant.Schnell
-            ? FLUX2_SCHNELL_GUIDANCE_SCALE
-            : FLUX2_DEV_GUIDANCE_SCALE;
-        SetGuidanceScale(guidanceScale);
+        SetGuidanceScale(_predictor.EmbeddedGuidance ?? (IsGuidanceFree ? DISTILLED_GUIDANCE_SCALE : BASE_GUIDANCE_SCALE));
     }
 
     #endregion
@@ -216,29 +155,20 @@ public partial class Flux2Model<T> : LatentDiffusionModelBase<T>
     #region Layer Initialization
 
     [MemberNotNull(nameof(_predictor), nameof(_vae))]
-    private void InitializeLayers(
-        FluxDoubleStreamPredictor<T>? predictor,
-        StandardVAE<T>? vae,
-        int? seed)
+    private void InitializeLayers(Flux2TransformerPredictor<T>? predictor, StandardVAE<T>? vae, int? seed)
     {
-        // FLUX.2 uses improved double-stream predictor (V2 variant)
-        _predictor = predictor ?? new FluxDoubleStreamPredictor<T>(
-            inputChannels: 16,
-            variant: FluxPredictorVariant.V2,
-            seed: seed,
-            hiddenSize: PredictorSize.HiddenSize ?? FluxDoubleStreamPredictor<T>.PaperHiddenSize,
-            numJointLayers: PredictorSize.NumLayers ?? FluxDoubleStreamPredictor<T>.PaperNumJointLayers,
-            numSingleLayers: PredictorSize.NumSingleLayers ?? FluxDoubleStreamPredictor<T>.PaperNumSingleLayers,
-            numHeads: PredictorSize.NumHeads ?? FluxDoubleStreamPredictor<T>.PaperNumHeads);
+        var transformer = (DiffusionOptions as Flux2Options<T>)?.Transformer ?? new Flux2TransformerOptions(_variant);
+        _predictor = predictor ?? new Flux2TransformerPredictor<T>(transformer.With(PredictorSize), lossFunction: null, seed);
 
-        // 16-channel VAE (same family as FLUX.1/SD3)
+        // AutoEncoderParams of the official autoencoder.py. It has no scale factor: the published weights bring a mean and a
+        // variance for each packed channel, which an untrained autoencoder doesn't have.
         _vae = vae ?? new StandardVAE<T>(
             inputChannels: 3,
-            latentChannels: FLUX2_LATENT_CHANNELS,
+            latentChannels: LATENT_CHANNELS,
             baseChannels: VaeSize.BaseChannels ?? 128,
             channelMultipliers: [1, 2, 4, 4],
             numResBlocksPerLevel: VaeSize.NumResBlocksPerLevel ?? 2,
-            latentScaleFactor: 1.5305,
+            latentScaleFactor: 1.0,
             seed: seed);
     }
 
@@ -246,9 +176,8 @@ public partial class Flux2Model<T> : LatentDiffusionModelBase<T>
 
     #region Generation Methods
 
-    // The default of the official FLUX.2 [dev] and diffusers' Flux2Pipeline; there is no official schnell.
     /// <inheritdoc />
-    protected override int PublishedInferenceSteps => _variant == FluxVariant.Schnell ? FLUX2_SCHNELL_DEFAULT_STEPS : FLUX2_DEV_DEFAULT_STEPS;
+    protected override int PublishedInferenceSteps => IsGuidanceFree ? 4 : 50;
 
     /// <inheritdoc />
     public override Tensor<T> GenerateFromText(
@@ -260,16 +189,13 @@ public partial class Flux2Model<T> : LatentDiffusionModelBase<T>
         double? guidanceScale = null,
         int? seed = null)
     {
-        var effectiveGuidanceScale = guidanceScale ??
-            (_variant == FluxVariant.Schnell ? FLUX2_SCHNELL_GUIDANCE_SCALE : FLUX2_DEV_GUIDANCE_SCALE);
-
         return base.GenerateFromText(
             prompt,
             negativePrompt,
             width,
             height,
             numInferenceSteps,
-            effectiveGuidanceScale,
+            guidanceScale,
             seed);
     }
 
@@ -283,28 +209,15 @@ public partial class Flux2Model<T> : LatentDiffusionModelBase<T>
         double? guidanceScale = null,
         int? seed = null)
     {
-        var effectiveGuidanceScale = guidanceScale ??
-            (_variant == FluxVariant.Schnell ? FLUX2_SCHNELL_GUIDANCE_SCALE : FLUX2_DEV_GUIDANCE_SCALE);
-
         return base.ImageToImage(
             inputImage,
             prompt,
             negativePrompt,
             strength,
             numInferenceSteps,
-            effectiveGuidanceScale,
+            guidanceScale,
             seed);
     }
-
-    #endregion
-
-    #region IParameterizable Implementation
-
-
-
-    #endregion
-
-    #region ICloneable Implementation
 
     #endregion
 
@@ -317,25 +230,21 @@ public partial class Flux2Model<T> : LatentDiffusionModelBase<T>
         {
             Name = $"FLUX.2 [{_variant}]",
             Version = _variant.ToString(),
-            Description = $"FLUX.2 [{_variant}] next-generation hybrid MMDiT with {FLUX2_JOINT_LAYERS} joint + {FLUX2_SINGLE_LAYERS} single blocks and improved rectified flow",
+            Description = $"FLUX.2 [{_variant}]: a transformer with {_predictor.NumJointLayers} joint and {_predictor.NumSingleLayers} single-stream blocks, trained by flow matching",
             FeatureCount = (int)System.Math.Min((long)int.MaxValue, ParameterCount),
             Complexity = ParameterCount
         };
 
-        metadata.SetProperty("architecture", "hybrid-mmdit-rectified-flow-v2");
         metadata.SetProperty("base_model", "FLUX.2");
-        metadata.SetProperty("text_encoder_1", "CLIP ViT-L/14");
-        metadata.SetProperty("text_encoder_2", "T5-XXL");
-        metadata.SetProperty("context_dim", FLUX2_CONTEXT_DIM);
-        metadata.SetProperty("hidden_size", FLUX2_HIDDEN_SIZE);
-        metadata.SetProperty("joint_layers", FLUX2_JOINT_LAYERS);
-        metadata.SetProperty("single_layers", FLUX2_SINGLE_LAYERS);
-        metadata.SetProperty("num_heads", FLUX2_NUM_HEADS);
-        metadata.SetProperty("latent_channels", FLUX2_LATENT_CHANNELS);
+        metadata.SetProperty("context_dim", _predictor.ContextDimension);
+        metadata.SetProperty("hidden_size", _predictor.HiddenSize);
+        metadata.SetProperty("joint_layers", _predictor.NumJointLayers);
+        metadata.SetProperty("single_layers", _predictor.NumSingleLayers);
+        metadata.SetProperty("latent_channels", LATENT_CHANNELS);
         metadata.SetProperty("default_resolution", DefaultWidth);
-        metadata.SetProperty("guidance_free", _variant == FluxVariant.Schnell);
-        metadata.SetProperty("default_guidance_scale", _variant == FluxVariant.Schnell ? FLUX2_SCHNELL_GUIDANCE_SCALE : FLUX2_DEV_GUIDANCE_SCALE);
-        metadata.SetProperty("default_inference_steps", _variant == FluxVariant.Schnell ? FLUX2_SCHNELL_DEFAULT_STEPS : FLUX2_DEV_DEFAULT_STEPS);
+        metadata.SetProperty("guidance_free", IsGuidanceFree);
+        metadata.SetProperty("default_guidance_scale", GuidanceScale);
+        metadata.SetProperty("default_inference_steps", PublishedInferenceSteps);
 
         return metadata;
     }

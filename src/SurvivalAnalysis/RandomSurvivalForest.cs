@@ -93,7 +93,8 @@ public partial class RandomSurvivalForest<T> : SurvivalModelBase<T>
     /// <summary>
     /// Random generator for reproducibility.
     /// </summary>
-    private readonly Random _random;
+    private readonly int? _configuredSeed;
+    private Random _random = null!;
 
     /// <summary>
     /// The survival trees.
@@ -142,7 +143,7 @@ public partial class RandomSurvivalForest<T> : SurvivalModelBase<T>
         MinSamplesLeaf = minSamplesLeaf;
         MaxFeatures = maxFeatures;
         Bootstrap = bootstrap;
-        _random = seed.HasValue ? RandomHelper.CreateSeededRandom(seed.Value) : RandomHelper.CreateSecureRandom();
+        _configuredSeed = seed;
     }
 
     /// <summary>
@@ -150,6 +151,8 @@ public partial class RandomSurvivalForest<T> : SurvivalModelBase<T>
     /// </summary>
     protected override void FitSurvivalCore(Matrix<T> x, Vector<T> times, Vector<int> events)
     {
+        _random = AiDotNet.Helpers.FitSeed.Start(_configuredSeed, out int usedSeed);
+        UsedSeed = usedSeed;
         var engine = AiDotNetEngine.Current;
         int n = x.Rows;
         int p = x.Columns;

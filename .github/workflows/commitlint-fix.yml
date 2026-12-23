@@ -74,11 +74,12 @@ jobs:
           # strips trailing newlines on both sides, so the compare is exact on
           # content and immune to trailing-newline noise.
           SCRIPT="$GITHUB_WORKSPACE/.github/scripts/commit-msg-autofix.py"
+          # A long header is only a warning (commitlint.config.mjs), so it is no reason to rewrite pushed history.
           NEEDS_FIX=0
           while IFS= read -r sha; do
             [ -z "$sha" ] && continue
             orig=$(git log -1 --format=%B "$sha")
-            fixed=$(printf '%s' "$orig" | python3 "$SCRIPT")
+            fixed=$(printf '%s' "$orig" | python3 "$SCRIPT" --keep-long-headers)
             if [ "$orig" != "$fixed" ]; then
               echo "Will fix: $(git log -1 --format=%s "$sha")"
               NEEDS_FIX=1
@@ -94,7 +95,7 @@ jobs:
           # Apply the fixes in place (preserving diffs + merge topology).
           export FILTER_BRANCH_SQUELCH_WARNING=1
           git filter-branch -f \
-            --msg-filter "python3 \"$SCRIPT\"" \
+            --msg-filter "python3 \"$SCRIPT\" --keep-long-headers" \
             "$RANGE"
 
           echo "changed=true" >> "$GITHUB_OUTPUT"
@@ -131,7 +132,7 @@ jobs:
             const body = [
               '### Commit messages auto-fixed',
               '',
-              'One or more commit messages did not follow Conventional Commits, so they were rewritten to comply (subject case, header length ≤ 100, valid type). **Each commit and its diff were preserved — no squashing.**',
+              'One or more commit messages did not follow Conventional Commits, so they were rewritten to comply (subject case, valid type). **Each commit and its diff were preserved — no squashing.**',
               '',
               'The branch was force-pushed with the corrected messages. If you have local work on this branch, run `git pull --rebase` (or reset to the remote) before pushing again.',
             ].join('\n');

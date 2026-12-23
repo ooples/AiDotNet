@@ -104,11 +104,4 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         batch = joined;
         return true;
     }
-
-    /// <summary>Ends an epoch for the optimizer of a model that steps itself, so a per-epoch schedule advances.</summary>
-    private void EndOwnObjectiveEpoch()
-    {
-        if (_model is DiffusionModelBase<T> && _optimizer is Optimizers.GradientBasedOptimizerBase<T, TInput, TOutput> gradientOptimizer)
-            gradientOptimizer.OnEpochEnd();
-    }
 }

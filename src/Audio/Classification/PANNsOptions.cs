@@ -58,6 +58,8 @@ public class PANNsOptions : ModelOptions
         BaseChannels = other.BaseChannels;
         EmbeddingDim = other.EmbeddingDim;
         DropoutRate = other.DropoutRate;
+        TimeMaskWidth = other.TimeMaskWidth;
+        FrequencyMaskWidth = other.FrequencyMaskWidth;
         Threshold = other.Threshold;
         WindowSize = other.WindowSize;
         WindowOverlap = other.WindowOverlap;
@@ -65,8 +67,8 @@ public class PANNsOptions : ModelOptions
         ModelPath = other.ModelPath;
         OnnxOptions = new OnnxModelOptions(other.OnnxOptions);
         LearningRate = other.LearningRate;
-        WarmUpSteps = other.WarmUpSteps;
-        LabelSmoothing = other.LabelSmoothing;
+#pragma warning disable CS0618
+#pragma warning restore CS0618
     }
 
     #region Audio Preprocessing
@@ -77,16 +79,19 @@ public class PANNsOptions : ModelOptions
     /// <remarks>
     /// <para>PANNs uses 32 kHz audio for better frequency coverage.</para>
     /// </remarks>
+    [AiDotNet.Attributes.PaperDefault(32000, Source = "The authors' AudioSet training settings for CNN14 (qiuqiangkong/audioset_tagging_cnn).")]
     public int SampleRate { get; set; } = 32000;
 
     /// <summary>
     /// Gets or sets the FFT window size.
     /// </summary>
+    [AiDotNet.Attributes.PaperDefault(1024, Source = "The authors' AudioSet training settings for CNN14 (qiuqiangkong/audioset_tagging_cnn).")]
     public int FftSize { get; set; } = 1024;
 
     /// <summary>
     /// Gets or sets the hop length.
     /// </summary>
+    [AiDotNet.Attributes.PaperDefault(320, Source = "The authors' AudioSet training settings for CNN14 (qiuqiangkong/audioset_tagging_cnn).")]
     public int HopLength { get; set; } = 320;
 
     /// <summary>
@@ -95,16 +100,19 @@ public class PANNsOptions : ModelOptions
     /// <remarks>
     /// <para>PANNs CNN14 uses 64 mel bands.</para>
     /// </remarks>
+    [AiDotNet.Attributes.PaperDefault(64, Source = "The authors' AudioSet training settings for CNN14 (qiuqiangkong/audioset_tagging_cnn).")]
     public int NumMels { get; set; } = 64;
 
     /// <summary>
     /// Gets or sets the minimum frequency.
     /// </summary>
+    [AiDotNet.Attributes.PaperDefault(50, Source = "The authors' AudioSet training settings for CNN14 (qiuqiangkong/audioset_tagging_cnn).")]
     public int FMin { get; set; } = 50;
 
     /// <summary>
     /// Gets or sets the maximum frequency.
     /// </summary>
+    [AiDotNet.Attributes.PaperDefault(14000, Source = "The authors' AudioSet training settings for CNN14 (qiuqiangkong/audioset_tagging_cnn).")]
     public int FMax { get; set; } = 14000;
 
     #endregion
@@ -143,6 +151,14 @@ public class PANNsOptions : ModelOptions
     /// Gets or sets the dropout rate.
     /// </summary>
     public double DropoutRate { get; set; } = 0.2;
+
+    /// <summary>Gets or sets the most frames that each of the two masks in time hides in training. 0 for no masks.</summary>
+    [AiDotNet.Attributes.OptionBehaviourExempt("Only random masks in training read it. PANNsPaperTests.Training_UpdatesEveryTensor trains with it.")]
+    public int TimeMaskWidth { get; set; } = 64;
+
+    /// <summary>Gets or sets the most mel bands that each of the two masks in frequency hides in training. 0 for no masks.</summary>
+    [AiDotNet.Attributes.OptionBehaviourExempt("Only random masks in training read it. PANNsPaperTests.Training_UpdatesEveryTensor trains with it.")]
+    public int FrequencyMaskWidth { get; set; } = 8;
 
     #endregion
 
@@ -189,17 +205,8 @@ public class PANNsOptions : ModelOptions
     /// <summary>
     /// Gets or sets the initial learning rate.
     /// </summary>
+    [AiDotNet.Attributes.PaperDefault(1e-3, Source = "The authors' AudioSet training settings for CNN14 (qiuqiangkong/audioset_tagging_cnn).")]
     public double LearningRate { get; set; } = 1e-3;
-
-    /// <summary>
-    /// Gets or sets the warm-up steps.
-    /// </summary>
-    public int WarmUpSteps { get; set; } = 1000;
-
-    /// <summary>
-    /// Gets or sets the label smoothing factor.
-    /// </summary>
-    public double LabelSmoothing { get; set; } = 0.1;
 
     #endregion
 }

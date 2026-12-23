@@ -791,6 +791,13 @@ public static partial class CloneEngine
         var type = value.GetType();
         if (type.IsValueType) return true;
 
+        // With its fitted state: a pipeline's own Clone() returns an unfitted one, and other transformers have none.
+        if (AiDotNet.Preprocessing.TransformerCopy.IsTransformer(type))
+        {
+            copy = AiDotNet.Preprocessing.TransformerCopy.Of(value);
+            return true;
+        }
+
         object? component = DuplicateSubModel(value);
         if (!ReferenceEquals(component, value))
         {
@@ -820,6 +827,13 @@ public static partial class CloneEngine
                 copy = cloned;
                 return true;
             }
+        }
+
+        // An enhancer that is not a model has no copy of its own. Shared, a fit of the copy would change the source's.
+        if (AiDotNet.Preprocessing.TransformerCopy.IsAudioEnhancer(type))
+        {
+            copy = AiDotNet.Preprocessing.TransformerCopy.Of(value);
+            return true;
         }
 
         return false;

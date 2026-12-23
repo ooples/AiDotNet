@@ -110,13 +110,12 @@ internal sealed class RvrtGuidedDeformableAttention<T>
         var units = new T[kvChannels];
         units.AsSpan().Fill(ops.One);
         var kernel = new Tensor<T>(units, new[] { kvChannels, 1, 1, 1 });
-        var window = new T[18];
-        for (int t = 0; t < 9; t++)
-        {
-            window[2 * t] = ops.FromDouble(t / 3 - 1);
-            window[2 * t + 1] = ops.FromDouble(t % 3 - 1);
-        }
-        var places = new Tensor<T>(window, new[] { 1, 9, 1, 2, 1, 1 });
+        // The nine (dy, dx) places, row by row, repeated for every row, group and pixel.
+        var places = engine.TensorTile(
+            new Tensor<T>(
+                ConversionsHelper.FromDoubles<T>(new double[] { -1, -1, -1, 0, -1, 1, 0, -1, 0, 0, 0, 1, 1, -1, 1, 0, 1, 1 }),
+                new[] { 1, 9, 1, 2, 1, 1 }),
+            new[] { n, 1, groups, 1, h, w });
         int[] one = { 1, 1 }, none = { 0, 0 };
 
         var outputs = new Tensor<T>[clip];
