@@ -127,7 +127,7 @@ public partial class BrushEditModel<T> : LatentDiffusionModelBase<T>, IConfigura
     /// </remarks>
     /// <exception cref="InvalidOperationException">There is neither a mask nor a planner.</exception>
     public override Tensor<T> GenerateFromImages(
-        DiffusionImageConditions<T> images, string prompt, string? negativePrompt = null, int numInferenceSteps = 50,
+        DiffusionImageConditions<T> images, string prompt, string? negativePrompt = null, int? numInferenceSteps = null,
         double? guidanceScale = null, int? seed = null)
     {
         if (images?.SourceImage is not { } source || images.Mask is not null)

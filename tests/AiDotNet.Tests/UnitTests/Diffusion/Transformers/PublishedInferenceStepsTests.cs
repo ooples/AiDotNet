@@ -21,6 +21,8 @@ public class PublishedInferenceStepsTests
 {
     public static IEnumerable<object[]> Published()
     {
+        yield return Model("TurboFill", () => new TurboFillModel<float>(), 4);
+        yield return Model("BrushNet", () => new BrushNetModel<float>(), 50);
         yield return Model("InstructPix2Pix", () => new InstructPix2PixModel<float>(), 100);
         yield return Model("Step1X-Edit", () => new Step1XEditModel<float>(), 28);
         yield return Model("SD-Turbo", () => new SDTurboModel<float>(), 1);
@@ -51,8 +53,8 @@ public class PublishedInferenceStepsTests
     [Fact]
     public void OptionsWithoutANumber_KeepThePublishedSteps()
     {
-        Assert.Equal(4, new SDXLLightningModel<float>(options: new DiffusionModelOptions<float>()).InferenceSteps(null));
-        Assert.Equal(6, new SDXLLightningModel<float>(options: new DiffusionModelOptions<float> { DefaultInferenceSteps = 6 }).InferenceSteps(null));
+        Assert.Equal(4, new TurboFillModel<float>(options: new BrushNetOptions<float>()).InferenceSteps(null));
+        Assert.Equal(6, new TurboFillModel<float>(options: new BrushNetOptions<float> { DefaultInferenceSteps = 6 }).InferenceSteps(null));
     }
 
     [Theory]

@@ -1,4 +1,5 @@
-"""Times AiDotNet's image diffusion networks against diffusers' under torch.compile, in ABBA order.
+"""Times AiDotNet's image diffusion networks against diffusers' under torch.compile. The two alternate (ABBA, --rounds times), so
+other work on the machine meets both in the same time window; on a GPU nothing else may compute.
 
     python compare.py --network sd35_medium --device cuda --layers 24 --batch 1 --side 128 --output result.json
 
@@ -155,6 +156,7 @@ def main():
     parser.add_argument("--brushnet-checkout", help="a clone of TencentARC/BrushNet, for --network brushnet")
     parser.add_argument("--warmup", type=int, default=5)
     parser.add_argument("--steps", type=int, default=20)
+    parser.add_argument("--rounds", type=int, default=2, help="how often the ABBA order is repeated")
     parser.add_argument("--output", default="result.json")
     parser.add_argument("--torch-case", help=argparse.SUPPRESS)
     args = parser.parse_args()
@@ -177,12 +179,15 @@ def main():
     }
     runs = {name: [] for name in commands}
     with tempfile.TemporaryDirectory() as folder:
-        for index, name in enumerate(["aidotnet", "torch", "torch", "aidotnet"]):
+        for index, name in enumerate(["aidotnet", "torch", "torch", "aidotnet"] * args.rounds):
             if args.device == "cuda" and (busy := other_gpu_processes()):
                 raise SystemExit(f"Other processes compute on this GPU: {', '.join(busy)}.")
             out = os.path.join(folder, f"{index}.json")
             subprocess.run(commands[name](out), check=True)
             runs[name].append(json.loads(pathlib.Path(out).read_text(encoding="utf-8")))
+    for phase in ("predict_ms", "train_ms"):
+        for name, group in runs.items():
+            print(f"{phase} {name}, median of each run: " + ", ".join(f"{statistics.median(run[phase]):.2f}" for run in group))
     if len({run["parameters"] for group in runs.values() for run in group}) != 1:
         raise SystemExit("The two networks have different parameter counts.")
     report = {"network": args.network, "published_depth": not args.layers or args.layers == NETWORKS[args.network]["layers"],

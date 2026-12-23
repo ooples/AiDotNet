@@ -12,6 +12,7 @@ import argparse
 import importlib
 import importlib.util
 import json
+import math
 import pathlib
 import sys
 import types
@@ -20,6 +21,7 @@ from types import SimpleNamespace
 FIXTURE = pathlib.Path(__file__).resolve().parents[2] / "tests/AiDotNet.Tests/NeuralNetworks/ReferenceData/brushnet_reference.json"
 TOLERANCE = 1e-9
 STEPS = 4
+DEVIATION = math.exp(-1)
 
 
 def load(checkout):
@@ -157,13 +159,16 @@ def pipeline(pipeline_type, unet, brushnet):
             super().__init__(in_channels=4, out_channels=4, latent_channels=4, block_out_channels=(4,), norm_num_groups=1)
 
         def encode(self, x):
-            return SimpleNamespace(latent_dist=SimpleNamespace(sample=lambda: x))
+            return SimpleNamespace(latent_dist=SimpleNamespace(sample=lambda: x + DEVIATION * values["draw"] if sampled else x))
 
     image, noise = (torch.randn((1, 4, 8, 8), generator=g, dtype=torch.float64) for _ in range(2))
     image = image.clamp(-1, 1)
     mask = (torch.rand((1, 1, 8, 8), generator=g, dtype=torch.float64) > 0.5).double()
     prompt, negative = (torch.randn((1, 3, 8), generator=g, dtype=torch.float64) for _ in range(2))
-    values = {"image": image, "mask": mask, "noise": noise, "prompt": prompt, "negative": negative}
+    # What the VAE's distribution draws for the masked image, at a log variance of -2.
+    drawn = torch.randn((1, 4, 8, 8), generator=g, dtype=torch.float64)
+    values = {"image": image, "mask": mask, "noise": noise, "prompt": prompt, "negative": negative, "draw": drawn}
+    sampled = True
 
     def draw(**settings):
         run = pipeline_type(vae=Vae().double(), text_encoder=None, tokenizer=None, unet=unet, brushnet=brushnet, scheduler=ddim(),
@@ -177,6 +182,8 @@ def pipeline(pipeline_type, unet, brushnet):
     values["drawn"] = draw()
     values["drawn_part"] = draw(brushnet_conditioning_scale=0.6, control_guidance_start=0.25, control_guidance_end=0.75)
     values["drawn_guessing"] = draw(guess_mode=True)
+    sampled = False
+    values["drawn_mean"] = draw()
     return tensors({f"pipeline_{name}": value for name, value in values.items()})
 
 

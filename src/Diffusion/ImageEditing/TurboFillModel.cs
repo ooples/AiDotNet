@@ -69,6 +69,10 @@ public partial class TurboFillModel<T> : LatentDiffusionModelBase<T>, IConfigura
     private UNetNoisePredictor<T> _predictor;
     private readonly IConditioningModule<T>? _conditioner;
 
+    // The paper samples with four steps.
+    /// <inheritdoc />
+    protected override int PublishedInferenceSteps => DEFAULT_STEPS;
+
     /// <inheritdoc />
     public override INoisePredictor<T> NoisePredictor => _denoiser;
     /// <inheritdoc />

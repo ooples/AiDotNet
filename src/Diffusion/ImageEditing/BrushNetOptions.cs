@@ -17,9 +17,13 @@ public class BrushNetOptions<T> : TextToImageOptions<T>
     private double _conditioningEnd = 1.0;
 
     /// <summary>
-    /// Initializes the options with the published defaults. Training without masks draws them, as for every inpainting model, but
-    /// never one over the whole image, which the official training code does not use either.
+    /// Initializes the options with the published defaults.
     /// </summary>
+    /// <remarks>
+    /// Training images without masks get random masks, but none that covers the whole image
+    /// (<see cref="DiffusionInpaintingOptions.FullTrainingMaskProbability"/> is 0 here, not 0.25): the official BrushNet training
+    /// uses object masks and random brush strokes only.
+    /// </remarks>
     public BrushNetOptions()
     {
         Inpainting.FullTrainingMaskProbability = 0.0;

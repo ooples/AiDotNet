@@ -113,10 +113,11 @@ public class BrushNetModelPaperTests
 
     /// <summary>The published pipeline, with an identity in place of the VAE's network.</summary>
     [Theory]
-    [InlineData("drawn", 1.0, 0.0, 1.0, false)]
-    [InlineData("drawn_part", 0.6, 0.25, 0.75, false)]
-    [InlineData("drawn_guessing", 1.0, 0.0, 1.0, true)]
-    public void Inpainting_MatchesTheOfficialPipeline(string output, double scale, double start, double end, bool guess)
+    [InlineData("drawn", 1.0, 0.0, 1.0, false, true)]
+    [InlineData("drawn_part", 0.6, 0.25, 0.75, false, true)]
+    [InlineData("drawn_guessing", 1.0, 0.0, 1.0, true, true)]
+    [InlineData("drawn_mean", 1.0, 0.0, 1.0, false, false)]
+    public void Inpainting_MatchesTheOfficialPipeline(string output, double scale, double start, double end, bool guess, bool sampled)
     {
         var reference = Case("stable_diffusion");
         var (_, _, denoiser, options) = Networks("stable_diffusion");
@@ -124,7 +125,11 @@ public class BrushNetModelPaperTests
         options.ConditioningStart = start;
         options.ConditioningEnd = end;
         options.GuessMode = guess;
-        var model = new Pipeline(denoiser, Read(reference, "pipeline_noise"), Read(reference, "pipeline_prompt"), Read(reference, "pipeline_negative"));
+        var settings = new DiffusionInpaintingOptions();
+        Assert.True(settings.SampleMaskedImage);
+        settings.SampleMaskedImage = sampled;
+        var model = new Pipeline(denoiser, new[] { Read(reference, "pipeline_noise"), Read(reference, "pipeline_draw") },
+            Read(reference, "pipeline_prompt"), Read(reference, "pipeline_negative"), settings);
         var drawn = model.GenerateFromImages(
             new DiffusionImageConditions<double> { SourceImage = Read(reference, "pipeline_image"), Mask = Read(reference, "pipeline_mask") },
             "prompt", "negative", numInferenceSteps: 4, guidanceScale: 7.5);
@@ -139,20 +144,21 @@ public class BrushNetModelPaperTests
     {
         public const double Scale = 0.18215;
         private readonly BrushNetNoisePredictor<double> _denoiser;
-        private readonly Tensor<double> _noise;
+        private readonly Queue<Tensor<double>> _draws;
         private readonly IdentityVae _vae = new();
         private readonly TwoTexts _texts;
 
-        public Pipeline(BrushNetNoisePredictor<double> denoiser, Tensor<double> noise, Tensor<double> prompt, Tensor<double> negative)
-            : base(new DiffusionModelOptions<double>(), new DDIMScheduler<double>(SchedulerConfig<double>.CreateStableDiffusion())) =>
-            (_denoiser, _noise, _texts) = (denoiser, noise, new TwoTexts(prompt, negative));
+        public Pipeline(BrushNetNoisePredictor<double> denoiser, Tensor<double>[] draws, Tensor<double> prompt, Tensor<double> negative,
+            DiffusionInpaintingOptions inpainting)
+            : base(new DiffusionModelOptions<double> { Inpainting = inpainting }, new DDIMScheduler<double>(SchedulerConfig<double>.CreateStableDiffusion())) =>
+            (_denoiser, _draws, _texts) = (denoiser, new Queue<Tensor<double>>(draws), new TwoTexts(prompt, negative));
 
         public override IVAEModel<double> VAE => _vae;
         public override INoisePredictor<double> NoisePredictor => _denoiser;
         public override IConditioningModule<double>? Conditioner => _texts;
         public override int LatentChannels => 4;
 
-        protected override Tensor<double> SampleNoiseTensor(int[] shape, Random rng) => _noise;
+        protected override Tensor<double> SampleNoiseTensor(int[] shape, Random rng) => _draws.Dequeue();
     }
 
     private sealed class IdentityVae : VAEModelBase<double>
@@ -163,7 +169,7 @@ public class BrushNetModelPaperTests
         public override double LatentScaleFactor => Pipeline.Scale;
         public override Tensor<double> Encode(Tensor<double> image, bool sampleMode = true) => image;
         public override (Tensor<double> Mean, Tensor<double> LogVariance) EncodeWithDistribution(Tensor<double> image) =>
-            (image, new Tensor<double>(image.Shape.ToArray()));
+            (image, Tensor<double>.CreateDefault(image.Shape.ToArray(), -2.0));
         public override Tensor<double> Decode(Tensor<double> latent) => latent;
         protected override Vector<double> GetParameterGradients() => new(0);
     }

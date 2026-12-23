@@ -30736,7 +30736,7 @@ AiDotNet.Diffusion.ImageEditing.BrushEditOptions<T>.BrushEditOptions() -> void
 AiDotNet.Diffusion.ImageEditing.BrushEditOptions<T>.BrushEditOptions(AiDotNet.Models.Options.DiffusionModelOptions<T>! other) -> void
 AiDotNet.Diffusion.ImageEditing.BrushEditOptions<T>.Planner.get -> AiDotNet.Interfaces.IImageEditPlanner<T>?
 AiDotNet.Diffusion.ImageEditing.BrushEditOptions<T>.Planner.set -> void
-override AiDotNet.Diffusion.ImageEditing.BrushEditModel<T>.GenerateFromImages(AiDotNet.Diffusion.DiffusionImageConditions<T>! images, string! prompt, string? negativePrompt = null, int numInferenceSteps = 50, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Diffusion.ImageEditing.BrushEditModel<T>.GenerateFromImages(AiDotNet.Diffusion.DiffusionImageConditions<T>! images, string! prompt, string? negativePrompt = null, int? numInferenceSteps = null, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 *REMOVED*AiDotNet.Interfaces.ILatentDiffusionModel<T>.GenerateFromText(string! prompt, string? negativePrompt = null, int width = 512, int height = 512, int numInferenceSteps = 50, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 *REMOVED*AiDotNet.Interfaces.ILatentDiffusionModel<T>.ImageToImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! inputImage, string! prompt, string? negativePrompt = null, double strength = 0.8, int numInferenceSteps = 50, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 *REMOVED*AiDotNet.Interfaces.ILatentDiffusionModel<T>.Inpaint(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! inputImage, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! mask, string! prompt, string? negativePrompt = null, int numInferenceSteps = 50, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
@@ -30979,6 +30979,7 @@ override AiDotNet.Diffusion.FastGeneration.TCDModel<T>.PublishedInferenceSteps.g
 override AiDotNet.Diffusion.ImageEditing.CycleGANTurboModel<T>.PublishedInferenceSteps.get -> int
 override AiDotNet.Diffusion.ImageEditing.InstructPix2PixModel<T>.PublishedInferenceSteps.get -> int
 override AiDotNet.Diffusion.ImageEditing.Step1XEditModel<T>.PublishedInferenceSteps.get -> int
+override AiDotNet.Diffusion.ImageEditing.TurboFillModel<T>.PublishedInferenceSteps.get -> int
 override AiDotNet.Diffusion.SuperResolution.SDUpscalerModel<T>.PublishedInferenceSteps.get -> int
 override AiDotNet.Diffusion.SuperResolution.StableSRModel<T>.PublishedInferenceSteps.get -> int
 override AiDotNet.Diffusion.TextToImage.CogView4Model<T>.PublishedInferenceSteps.get -> int
