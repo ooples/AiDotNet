@@ -110,7 +110,7 @@ with the values that differ. A mismatch exits with code 1.
 ## Segmentation references
 
 The segmentation generators (`medical_unet_reference.py`, `swinunetr_reference.py`, `transunet_reference.py`,
-`universeg_reference.py`, `vimunet_reference.py`, `yolo_seg_reference.py`, `yolo_detect_reference.py`, `yolo_checkpoint_reference.py`, `faster_rcnn_reference.py`, `mask_rcnn_reference.py`, `rcnn_checkpoint_reference.py`, `rcnn_preset_reference.py`, `detr_reference.py`, `medsegdiffv2_reference.py`) run in their own environment, built with
+`universeg_reference.py`, `vimunet_reference.py`, `yolo_seg_reference.py`, `yolo_detect_reference.py`, `yolo_checkpoint_reference.py`, `faster_rcnn_reference.py`, `mask_rcnn_reference.py`, `rcnn_checkpoint_reference.py`, `rcnn_preset_reference.py`, `detr_reference.py`, `rtdetr_reference.py`, `medsegdiffv2_reference.py`) run in their own environment, built with
 the PyTorch release their fixtures record (`"torch": "2.15.0+cpu"`) rather than the shared `requirements.txt` pin.
 The pinned packages go in with one pip command, so pip installs their dependencies (torch's `typing_extensions`,
 `sympy`, `filelock` and so on) but cannot move any of them off its pin:

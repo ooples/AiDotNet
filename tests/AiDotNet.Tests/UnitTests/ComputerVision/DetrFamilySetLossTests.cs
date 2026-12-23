@@ -247,7 +247,7 @@ public sealed class DetrFamilySetLossTests
     {
         var box = Slice(boxes, query);
         double l1 = box.Zip(Gold, (left, right) => Math.Abs(left - right)).Sum();
-        return options.L1LossWeight * l1 + options.GIoULossWeight * EngineGIoULoss(CenterToCorners(box), CenterToCorners(Gold));
+        return options.L1LossWeight * l1 + options.GIoULossWeight * PlainGIoULoss(CenterToCorners(box), CenterToCorners(Gold));
     }
 
     private static double[] Slice(double[] boxes, int query) => boxes.Skip(query * 4).Take(4).ToArray();
@@ -271,16 +271,6 @@ public sealed class DetrFamilySetLossTests
         double union = (p[2] - p[0]) * (p[3] - p[1]) + (t[2] - t[0]) * (t[3] - t[1]) - intersection;
         double enclosure = (Math.Max(p[2], t[2]) - Math.Min(p[0], t[0])) * (Math.Max(p[3], t[3]) - Math.Min(p[1], t[1]));
         return 1 - intersection / union + (enclosure - union) / enclosure;
-    }
-
-    private static double EngineGIoULoss(double[] p, double[] t)
-    {
-        double intersection = Math.Max(0, Math.Min(p[2], t[2]) - Math.Max(p[0], t[0]))
-            * Math.Max(0, Math.Min(p[3], t[3]) - Math.Max(p[1], t[1]));
-        double union = (p[2] - p[0]) * (p[3] - p[1]) + (t[2] - t[0]) * (t[3] - t[1]) - intersection;
-        double enclosure = (Math.Max(p[2], t[2]) - Math.Min(p[0], t[0])) * (Math.Max(p[3], t[3]) - Math.Min(p[1], t[1]));
-        const double epsilon = 1e-7; // The engine's documented GIoU stabilizer, as in DetrSemanticTrainingLossTests.
-        return 1 - intersection / (union + epsilon) + (enclosure - union) / (enclosure + epsilon);
     }
 
     private static double Sigmoid(double x) => 1 / (1 + Math.Exp(-x));

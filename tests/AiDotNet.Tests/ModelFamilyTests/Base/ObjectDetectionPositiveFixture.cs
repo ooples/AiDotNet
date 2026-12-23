@@ -28,9 +28,13 @@ internal static class ObjectDetectionPositiveFixture<T> where T : struct
 
     private enum HeadProfile { Yolo, Detr, RtDetr, Dino, FasterRcnn, CascadeRcnn }
 
-    internal static ObjectDetectionOptions<T> CreateOptions() => new()
+    /// <remarks>
+    /// Any detector takes RT-DETR's options as its own. They are used here to turn off RT-DETR's training on squares of 480 to
+    /// 800 pixels, which would replace the 64x64 fixture image.
+    /// </remarks>
+    internal static ObjectDetectionOptions<T> CreateOptions() => new RTDETROptions<T>
     {
-        InputSize = new[] { 64, 64 }, Size = ModelSize.Nano, NumClasses = 2
+        InputSize = new[] { 64, 64 }, Size = ModelSize.Nano, NumClasses = 2, TrainingSizes = Array.Empty<int>()
     };
 
     /// <summary>The same for DETR, which has no published Nano model: a ResNet-18, three layers of width 128 and 50 queries.</summary>

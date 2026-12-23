@@ -259,8 +259,10 @@ public class YoloDetectionReferenceTests
     {
         var expected = Model(name);
         double[] losses = Doubles(expected.GetProperty("trained_losses"));
+        // The reference values are the trained weights themselves, not their moving average.
+        var options = Configured(name, o => o.WeightAveraging = new WeightAveragingOptions { Enabled = false });
         using var model = LoadReference(name,
-            name.StartsWith("YOLOv9-", StringComparison.Ordinal) ? new MainHeadYoloV9(Options(name)) : Create(name, Options(name)), loss: true);
+            name.StartsWith("YOLOv9-", StringComparison.Ordinal) ? new MainHeadYoloV9(options) : Create(name, options), loss: true);
         int[] size = Ints(Data.Value.GetProperty("input"));
         var input = Wave(size[0], size[1], 1.0, 0.3, 1.1);
         var targets = Targets(size[0], size[1]);
