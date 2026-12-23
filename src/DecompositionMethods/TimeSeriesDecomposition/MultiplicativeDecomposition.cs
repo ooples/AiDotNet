@@ -227,6 +227,9 @@ public class MultiplicativeDecomposition<T> : TimeSeriesDecompositionBase<T>
             TrendDegree = 1,
             SeasonalJump = 1,
             TrendJump = 1,
+            SeasonalBandwidth = 0.75,
+            TrendBandwidth = 0.75,
+            LowPassBandwidth = 0.75
         };
 
         var stlDecomposition = new STLDecomposition<T>(stlOptions);

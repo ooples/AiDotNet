@@ -1,5 +1,3 @@
-using AiDotNet.Attributes;
-
 namespace AiDotNet.Models.Options;
 
 /// <summary>
@@ -61,6 +59,9 @@ public class STLDecompositionOptions<T> : TimeSeriesRegressionOptions<T>
         InnerLoopPasses = other.InnerLoopPasses;
         RobustIterations = other.RobustIterations;
         RobustWeightThreshold = other.RobustWeightThreshold;
+        SeasonalBandwidth = other.SeasonalBandwidth;
+        TrendBandwidth = other.TrendBandwidth;
+        LowPassBandwidth = other.LowPassBandwidth;
         TrendWindowSize = other.TrendWindowSize;
         SeasonalLoessWindow = other.SeasonalLoessWindow;
         LowPassFilterWindowSize = other.LowPassFilterWindowSize;
@@ -72,8 +73,8 @@ public class STLDecompositionOptions<T> : TimeSeriesRegressionOptions<T>
         AdjustForDayOfWeek = other.AdjustForDayOfWeek;
         AdjustForMonthOfYear = other.AdjustForMonthOfYear;
         AdjustForHolidays = other.AdjustForHolidays;
-        DayOfWeekFactors = other.DayOfWeekFactors?.Clone();
-        MonthOfYearFactors = other.MonthOfYearFactors?.Clone();
+        DayOfWeekFactors = other.DayOfWeekFactors.Clone();
+        MonthOfYearFactors = other.MonthOfYearFactors.Clone();
         Holidays = new Dictionary<DateTime, T>(other.Holidays);
         OutlierDetectionMethod = other.OutlierDetectionMethod;
         ZScoreThreshold = other.ZScoreThreshold;
@@ -116,7 +117,6 @@ public class STLDecompositionOptions<T> : TimeSeriesRegressionOptions<T>
     /// over time, a value of 1 would better capture this evolution.
     /// </para>
     /// </remarks>
-    [PaperDefault(1, Source = "statsmodels 0.15.0, tsa.seasonal.STL: seasonal_deg=1")]
     public int SeasonalDegree { get; set; } = 1;
 
     /// <summary>
@@ -154,7 +154,6 @@ public class STLDecompositionOptions<T> : TimeSeriesRegressionOptions<T>
     /// and recoveries, a value of 1 would better capture these turning points.
     /// </para>
     /// </remarks>
-    [PaperDefault(1, Source = "statsmodels 0.15.0, tsa.seasonal.STL: trend_deg=1")]
     public int TrendDegree { get; set; } = 1;
 
     /// <summary>
@@ -193,7 +192,6 @@ public class STLDecompositionOptions<T> : TimeSeriesRegressionOptions<T>
     /// might significantly speed up computation with minimal loss in quality.
     /// </para>
     /// </remarks>
-    [PaperDefault(1, Source = "statsmodels 0.15.0, tsa.seasonal.STL: seasonal_jump=1")]
     public int SeasonalJump { get; set; } = 1;
 
     /// <summary>
@@ -232,39 +230,234 @@ public class STLDecompositionOptions<T> : TimeSeriesRegressionOptions<T>
     /// might significantly speed up computation with minimal loss in quality.
     /// </para>
     /// </remarks>
-    [PaperDefault(1, Source = "statsmodels 0.15.0, tsa.seasonal.STL: trend_jump=1")]
     public int TrendJump { get; set; } = 1;
 
     /// <summary>
-    /// Gets or sets how often the seasonal and trend components are refined in turn before the residuals are looked at.
+    /// Gets or sets the number of passes through the inner loop of the STL algorithm.
     /// </summary>
-    /// <value>The number of passes. The default, 0, is statsmodels' choice: 2 with robust passes and 5 without.</value>
+    /// <value>A positive integer, defaulting to 2.</value>
     /// <remarks>
-    /// <para><b>For Beginners:</b> More passes settle the split between season and trend further, at the cost of time.
-    /// The default is enough for nearly every series.</para>
+    /// <para>
+    /// This property specifies the number of passes through the inner loop of the STL algorithm. The inner loop 
+    /// consists of a sequence of smoothing operations that extract the seasonal and trend components. Multiple 
+    /// passes through this loop help refine these components, particularly in the presence of complex patterns. 
+    /// The default value of 2 provides a good balance between refinement and computational efficiency for many 
+    /// applications. A higher value might provide more refined decomposition but requires more computation time. 
+    /// A value of 1 might be sufficient for simpler time series or when computational resources are limited.
+    /// </para>
+    /// <para><b>For Beginners:</b> This setting controls how many times the algorithm refines its estimates of seasonal and trend components.
+    /// 
+    /// The STL algorithm works iteratively:
+    /// - It alternates between estimating seasonal and trend components
+    /// - Each pass through the inner loop refines these estimates
+    /// 
+    /// The default value of 2 means:
+    /// - The algorithm makes two passes through the inner loop
+    /// - This provides good refinement for most applications
+    /// 
+    /// Think of it like this:
+    /// - More passes: More refined decomposition but more computation time
+    /// - Fewer passes: Faster computation but potentially less precise decomposition
+    /// 
+    /// When to adjust this value:
+    /// - Increase it (to 3 or higher) for complex seasonal patterns that need more refinement
+    /// - Decrease it to 1 for simpler patterns or when speed is more important than precision
+    /// 
+    /// For example, with complex economic data that has evolving seasonal patterns,
+    /// increasing this to 3 or 4 might provide a more accurate decomposition.
+    /// </para>
     /// </remarks>
-    public int InnerLoopPasses { get; set; }
+    public int InnerLoopPasses { get; set; } = 2;
 
     /// <summary>
-    /// Gets or sets how many robust passes the Robust algorithm makes.
+    /// Gets or sets the number of robust iterations in the STL algorithm.
     /// </summary>
-    /// <value>The number of passes, 15 by default as in statsmodels.</value>
+    /// <value>A non-negative integer, defaulting to 1.</value>
     /// <remarks>
-    /// <para><b>For Beginners:</b> Each pass gives points with large residuals less weight in the next one, so that a
-    /// few odd values do not bend the trend or the season. The Standard and Fast algorithms make no robust passes.</para>
+    /// <para>
+    /// This property specifies the number of robust iterations in the STL algorithm. Robust iterations help 
+    /// mitigate the influence of outliers by down-weighting them in subsequent passes through the algorithm. 
+    /// A value of 0 disables robust fitting, while a value of 1 or more enables it. The default value of 1 
+    /// provides a basic level of robustness suitable for many applications. Higher values provide more robustness 
+    /// against outliers but require more computation time. Robust fitting is particularly valuable when the time 
+    /// series contains anomalies or outliers that should not influence the seasonal and trend components.
+    /// </para>
+    /// <para><b>For Beginners:</b> This setting controls how the algorithm handles outliers or unusual data points.
+    /// 
+    /// Robust iterations:
+    /// - Help prevent outliers from distorting the seasonal and trend components
+    /// - Work by identifying unusual points and reducing their influence
+    /// 
+    /// The default value of 1 means:
+    /// - The algorithm performs one robust iteration
+    /// - This provides basic protection against outliers
+    /// 
+    /// Think of it like this:
+    /// - 0: No robustness (outliers can significantly influence the results)
+    /// - 1: Basic robustness (default, good for most applications)
+    /// - 2 or more: Increased robustness (better handling of severe outliers)
+    /// 
+    /// When to adjust this value:
+    /// - Increase it when your data contains many outliers or anomalies
+    /// - Set to 0 when you're certain your data has no outliers or when you want to preserve all variations
+    /// 
+    /// For example, in retail sales data with occasional promotional spikes,
+    /// increasing this to 2 or 3 would help prevent these spikes from distorting
+    /// the underlying seasonal pattern.
+    /// </para>
     /// </remarks>
-    [PaperDefault(15, Source = "statsmodels 0.15.0, tsa.seasonal.STL.fit: outer_iter=None, 15 for a robust fit")]
-    public int RobustIterations { get; set; } = 15;
+    public int RobustIterations { get; set; } = 1;
 
     /// <summary>
-    /// Gets or sets the smallest robustness weight that still counts; a point with a lower one gets the weight zero.
+    /// Gets or sets the threshold for robust weights in outlier detection.
     /// </summary>
-    /// <value>A weight between 0 and 1. The default, 0, keeps every weight, as statsmodels does.</value>
+    /// <value>A positive double value between 0 and 1, defaulting to 0.001.</value>
     /// <remarks>
-    /// <para><b>For Beginners:</b> A point that is far off gets a small weight in a robust pass. Raise this to leave such
-    /// points out altogether.</para>
+    /// <para>
+    /// This property specifies the threshold for determining which points are considered outliers in the robust 
+    /// fitting process. Points with residuals that result in weights below this threshold are treated as severe 
+    /// outliers. The default value of 0.001 means that points with weights less than 0.1% of the maximum weight 
+    /// are considered severe outliers. A smaller value is more lenient, treating fewer points as severe outliers, 
+    /// while a larger value is more strict, treating more points as severe outliers. This parameter is only relevant 
+    /// when RobustIterations is greater than 0. The appropriate value depends on the expected frequency and severity 
+    /// of outliers in the data.
+    /// </para>
+    /// <para><b>For Beginners:</b> This setting determines how extreme a point must be to be considered an outlier.
+    /// 
+    /// During robust iterations:
+    /// - The algorithm calculates weights for each data point
+    /// - Points that don't fit the pattern well receive lower weights
+    /// - This threshold determines which points are considered severe outliers
+    /// 
+    /// The default value of 0.001 means:
+    /// - Points with weights below 0.1% of the maximum weight are treated as severe outliers
+    /// - This provides a reasonable balance for most applications
+    /// 
+    /// Think of it like this:
+    /// - Lower values (e.g., 0.0001): More lenient, fewer points treated as severe outliers
+    /// - Higher values (e.g., 0.01): More strict, more points treated as severe outliers
+    /// 
+    /// When to adjust this value:
+    /// - Decrease it when you want to focus only on the most extreme outliers
+    /// - Increase it when you want to be more aggressive in identifying outliers
+    /// 
+    /// This setting only matters when RobustIterations is greater than 0.
+    /// </para>
     /// </remarks>
-    public double RobustWeightThreshold { get; set; }
+    public double RobustWeightThreshold { get; set; } = 0.001;
+
+    /// <summary>
+    /// Gets or sets the bandwidth parameter for the seasonal LOESS smoothing.
+    /// </summary>
+    /// <value>A double value between 0 and 1, defaulting to 0.75.</value>
+    /// <remarks>
+    /// <para>
+    /// This property specifies the bandwidth parameter for the LOESS smoothing of the seasonal component. The 
+    /// bandwidth determines the proportion of data points used in each local regression, controlling the smoothness 
+    /// of the fitted curve. A value closer to 1 uses more points in each local regression, resulting in a smoother 
+    /// seasonal component. A value closer to 0 uses fewer points, allowing for more local variation but potentially 
+    /// capturing noise. The default value of 0.75 provides a moderate level of smoothing suitable for many applications. 
+    /// The appropriate value depends on the characteristics of the seasonal pattern and the presence of noise in the data.
+    /// </para>
+    /// <para><b>For Beginners:</b> This setting controls how smooth the seasonal component will be.
+    /// 
+    /// The seasonal bandwidth determines:
+    /// - What proportion of nearby points are used in each local regression
+    /// - How smooth vs. flexible the seasonal component will be
+    /// 
+    /// The default value of 0.75 means:
+    /// - Each local regression uses 75% of the data points
+    /// - This creates a moderately smooth seasonal component
+    /// 
+    /// Think of it like this:
+    /// - Higher values (closer to 1): Smoother seasonal component, less responsive to local variations
+    /// - Lower values (closer to 0): More flexible seasonal component, more responsive to local variations
+    /// 
+    /// When to adjust this value:
+    /// - Increase it when you want a smoother, more stable seasonal pattern
+    /// - Decrease it when you want to capture more detailed seasonal variations
+    /// 
+    /// For example, in tourism data where seasonal patterns might have sharp peaks,
+    /// decreasing this to 0.5 might better capture these distinctive features.
+    /// </para>
+    /// </remarks>
+    public double SeasonalBandwidth { get; set; } = 0.75;
+
+    /// <summary>
+    /// Gets or sets the bandwidth parameter for the trend LOESS smoothing.
+    /// </summary>
+    /// <value>A double value between 0 and 1, defaulting to 0.75.</value>
+    /// <remarks>
+    /// <para>
+    /// This property specifies the bandwidth parameter for the LOESS smoothing of the trend component. The 
+    /// bandwidth determines the proportion of data points used in each local regression, controlling the smoothness 
+    /// of the fitted curve. A value closer to 1 uses more points in each local regression, resulting in a smoother 
+    /// trend component. A value closer to 0 uses fewer points, allowing for more local variation but potentially 
+    /// capturing noise. The default value of 0.75 provides a moderate level of smoothing suitable for many applications. 
+    /// The appropriate value depends on the characteristics of the trend and the presence of noise in the data.
+    /// </para>
+    /// <para><b>For Beginners:</b> This setting controls how smooth the trend component will be.
+    /// 
+    /// The trend bandwidth determines:
+    /// - What proportion of nearby points are used in each local regression
+    /// - How smooth vs. flexible the trend component will be
+    /// 
+    /// The default value of 0.75 means:
+    /// - Each local regression uses 75% of the data points
+    /// - This creates a moderately smooth trend component
+    /// 
+    /// Think of it like this:
+    /// - Higher values (closer to 1): Smoother trend, less responsive to local variations
+    /// - Lower values (closer to 0): More flexible trend, more responsive to local variations
+    /// 
+    /// When to adjust this value:
+    /// - Increase it when you want a smoother, more stable trend
+    /// - Decrease it when you want to capture more detailed trend variations
+    /// 
+    /// For example, in economic data where you want to capture the overall direction
+    /// while ignoring short-term fluctuations, increasing this to 0.9 might be appropriate.
+    /// </para>
+    /// </remarks>
+    public double TrendBandwidth { get; set; } = 0.75;
+
+    /// <summary>
+    /// Gets or sets the bandwidth parameter for the low-pass filter LOESS smoothing.
+    /// </summary>
+    /// <value>A double value between 0 and 1, defaulting to 0.75.</value>
+    /// <remarks>
+    /// <para>
+    /// This property specifies the bandwidth parameter for the LOESS smoothing used in the low-pass filter step of 
+    /// the STL algorithm. The low-pass filter helps separate the seasonal and trend components by smoothing the 
+    /// detrended series. The bandwidth determines the proportion of data points used in each local regression, 
+    /// controlling the smoothness of the fitted curve. A value closer to 1 uses more points in each local regression, 
+    /// resulting in a smoother filter. A value closer to 0 uses fewer points, allowing for more local variation. 
+    /// The default value of 0.75 provides a moderate level of smoothing suitable for many applications. The appropriate 
+    /// value depends on the characteristics of the time series and the desired separation between seasonal and trend 
+    /// components.
+    /// </para>
+    /// <para><b>For Beginners:</b> This setting controls how the algorithm separates seasonal and trend components.
+    /// 
+    /// The low-pass bandwidth determines:
+    /// - How the algorithm filters out high-frequency variations
+    /// - How clearly seasonal and trend components are separated
+    /// 
+    /// The default value of 0.75 means:
+    /// - Each local regression in the low-pass filter uses 75% of the data points
+    /// - This creates a moderate separation between seasonal and trend components
+    /// 
+    /// Think of it like this:
+    /// - Higher values (closer to 1): Stronger separation between seasonal and trend components
+    /// - Lower values (closer to 0): Less distinct separation between components
+    /// 
+    /// When to adjust this value:
+    /// - Increase it when you want clearer separation between seasonal and trend components
+    /// - Decrease it when the default separation seems too aggressive
+    /// 
+    /// This is a more technical parameter that most users won't need to adjust unless
+    /// they're experiencing specific issues with component separation.
+    /// </para>
+    /// </remarks>
+    public double LowPassBandwidth { get; set; } = 0.75;
 
     /// <summary>
     /// Gets or sets the window size for the trend component smoothing.
@@ -306,33 +499,121 @@ public class STLDecompositionOptions<T> : TimeSeriesRegressionOptions<T>
     public int TrendWindowSize { get; set; } = 18;
 
     /// <summary>
-    /// Gets or sets how many seasons the smoothing of the seasonal component spans.
+    /// Gets or sets the window size for the seasonal component LOESS smoothing.
     /// </summary>
-    /// <value>The number of seasons, 7 by default as in statsmodels. An even number is raised by one, and the smallest is 3.</value>
+    /// <value>A positive odd integer, defaulting to 121 (10 times the default seasonal period plus 1).</value>
     /// <remarks>
-    /// <para><b>For Beginners:</b> The values of one phase, such as all the Januaries, are smoothed over this many years. A
-    /// small window lets the seasonal pattern change quickly; a large one keeps it nearly fixed.</para>
+    /// <para>
+    /// This property specifies the window size for the LOESS smoothing of the seasonal component. It determines how 
+    /// many data points are considered in each local regression for extracting the seasonal component. The window 
+    /// size should be odd to ensure symmetry around the central point. A larger window results in a smoother seasonal 
+    /// component, while a smaller window allows for more variation in the seasonal pattern. The default value of 121 
+    /// (which is 10 times the default seasonal period of 12, plus 1) provides a good balance for many applications 
+    /// with monthly data. For time series with different seasonal periods or different requirements for seasonal 
+    /// smoothness, this value might need adjustment. A common rule of thumb is to set this to 10 times the seasonal 
+    /// period plus 1, which is reflected in the default value.
+    /// </para>
+    /// <para><b>For Beginners:</b> This setting controls how the seasonal pattern is extracted from the data.
+    /// 
+    /// The seasonal LOESS window determines:
+    /// - How many data points are used when extracting the seasonal component
+    /// - How stable vs. variable the seasonal pattern will be across cycles
+    /// 
+    /// The default value of 121 means:
+    /// - For monthly data, the algorithm looks at about 10 years of data for each seasonal estimate
+    /// - This creates a stable seasonal pattern that doesn't change much from year to year
+    /// 
+    /// Think of it like this:
+    /// - Larger values: More stable seasonal pattern that changes very little over time
+    /// - Smaller values: More adaptive seasonal pattern that can evolve over time
+    /// 
+    /// When to adjust this value:
+    /// - Increase it when you want a very stable seasonal pattern
+    /// - Decrease it when you want to allow the seasonal pattern to evolve over time
+    /// - A common rule of thumb is to set it to 10 times your seasonal period plus 1
+    /// 
+    /// For example, if you believe your seasonal pattern is gradually changing over time,
+    /// you might reduce this to 7 times the seasonal period plus 1.
+    /// </para>
     /// </remarks>
-    [PaperDefault(7, Source = "statsmodels 0.15.0, tsa.seasonal.STL: seasonal=7")]
-    public int SeasonalLoessWindow { get; set; } = 7;
+    public int SeasonalLoessWindow { get; set; } = 121;
 
     /// <summary>
-    /// Gets or sets the window of the low-pass filter that keeps the trend out of the seasonal component.
+    /// Gets or sets the window size for the low-pass filter.
     /// </summary>
-    /// <value>The number of points. The default, 0, is statsmodels' choice: the smallest odd number above the seasonal period.</value>
+    /// <value>A positive integer, defaulting to 12 (same as the default seasonal period).</value>
     /// <remarks>
-    /// <para><b>For Beginners:</b> The default is right for nearly every series.</para>
+    /// <para>
+    /// This property specifies the window size for the low-pass filter used in the STL algorithm. The low-pass filter 
+    /// helps separate the seasonal and trend components by smoothing the detrended series. A larger window results in 
+    /// a smoother filter, while a smaller window allows for more local variation. The default value of 12 (which is 
+    /// the same as the default seasonal period) provides a good balance for many applications with monthly data. For 
+    /// time series with different seasonal periods or different requirements for component separation, this value might 
+    /// need adjustment. A common practice is to set this equal to the seasonal period, which is reflected in the default 
+    /// value.
+    /// </para>
+    /// <para><b>For Beginners:</b> This setting controls how the algorithm filters out high-frequency variations.
+    /// 
+    /// The low-pass filter window determines:
+    /// - How many consecutive points are used in the smoothing filter
+    /// - How effectively high-frequency variations are removed
+    /// 
+    /// The default value of 12 means:
+    /// - For monthly data, the filter uses a 12-month window
+    /// - This aligns with the seasonal period, which works well for most applications
+    /// 
+    /// Think of it like this:
+    /// - Larger values: Stronger filtering of high-frequency variations
+    /// - Smaller values: Less filtering, allowing more high-frequency components
+    /// 
+    /// When to adjust this value:
+    /// - Usually best to keep this equal to your seasonal period
+    /// - Adjust only if you have specific requirements for component separation
+    /// 
+    /// This is a technical parameter that most users won't need to adjust unless
+    /// they're experiencing specific issues with the decomposition.
+    /// </para>
     /// </remarks>
-    public int LowPassFilterWindowSize { get; set; }
+    public int LowPassFilterWindowSize { get; set; } = 12;
 
     /// <summary>
-    /// Gets or sets how many points the smoothing of the trend spans.
+    /// Gets or sets the window size for the trend LOESS smoothing.
     /// </summary>
-    /// <value>The number of points. The default, 0, is statsmodels' choice: about 1.5 seasonal periods, a little more for a small seasonal window.</value>
+    /// <value>A positive integer, defaulting to 12 (same as the default seasonal period).</value>
     /// <remarks>
-    /// <para><b>For Beginners:</b> A larger window gives a smoother trend; a smaller one follows the data more closely.</para>
+    /// <para>
+    /// This property specifies the window size for the LOESS smoothing of the trend component. It determines how 
+    /// many consecutive data points are considered in each local regression for the trend. This is an alternative 
+    /// to using the TrendWindowSize property and might be used in certain implementations of the STL algorithm. 
+    /// A larger window results in a smoother trend component, while a smaller window allows the trend to follow 
+    /// more local variations. The default value of 12 (which is the same as the default seasonal period) provides 
+    /// a moderate level of smoothing suitable for many applications with monthly data. For time series with different 
+    /// seasonal periods or different requirements for trend smoothness, this value might need adjustment.
+    /// </para>
+    /// <para><b>For Beginners:</b> This setting is an alternative way to control how smooth the trend component will be.
+    /// 
+    /// The trend LOESS window determines:
+    /// - How many consecutive points are used in each local regression for the trend
+    /// - How smooth vs. responsive the trend component will be
+    /// 
+    /// The default value of 12 means:
+    /// - Each local regression for the trend uses 12 consecutive data points
+    /// - For monthly data, this spans 1 year, which provides moderate smoothing
+    /// 
+    /// Think of it like this:
+    /// - Larger values: Smoother trend that ignores short-term fluctuations
+    /// - Smaller values: More responsive trend that follows shorter-term changes
+    /// 
+    /// When to adjust this value:
+    /// - Increase it when you want a smoother long-term trend
+    /// - Decrease it when you want the trend to capture more medium-term changes
+    /// - This setting may be used instead of TrendWindowSize in certain implementations
+    /// 
+    /// For example, with quarterly data, you might set this to 4 for a one-year window,
+    /// or 8 for a two-year window, depending on how smooth you want the trend to be.
+    /// </para>
     /// </remarks>
-    public int TrendLoessWindow { get; set; }
+    public int TrendLoessWindow { get; set; } = 12; // Same as default SeasonalPeriod
 
     /// <summary>
     /// Gets or sets the type of STL algorithm to use.
@@ -373,84 +654,296 @@ public class STLDecompositionOptions<T> : TimeSeriesRegressionOptions<T>
     public STLAlgorithmType AlgorithmType { get; set; } = STLAlgorithmType.Standard;
 
     /// <summary>
-    /// Gets or sets the date of each observation, in increasing order, for the calendar adjustments.
+    /// Gets or sets the array of dates corresponding to the time series observations.
     /// </summary>
-    /// <value>The dates; empty by default. Dates after the last observation are used for the forecasts.</value>
+    /// <value>An array of DateTime values, defaulting to an empty array.</value>
     /// <remarks>
-    /// <para><b>For Beginners:</b> Only the calendar adjustments read this. When it holds just the dates of the
-    /// observations, the forecasts carry on in the same rhythm: evenly spaced, monthly, or working days. For any other rhythm
-    /// add the future dates too. Use <see cref="StartDate"/> instead for evenly spaced data.</para>
+    /// <para>
+    /// This property provides the dates or timestamps for each observation in the time series. When specified, these 
+    /// dates can be used to handle irregular time series (where observations are not equally spaced in time) and to 
+    /// incorporate calendar effects into the decomposition. The dates are also useful for visualization and for 
+    /// aligning the decomposed components with the original time series. If this property is not set, the time series 
+    /// is assumed to be regular with consecutive integer indices. For regular time series with a known start date and 
+    /// interval, the StartDate and Interval properties can be used instead of providing the full array of dates.
+    /// </para>
+    /// <para><b>For Beginners:</b> This setting provides the actual calendar dates for your time series data points.
+    /// 
+    /// The dates array:
+    /// - Associates each data point with its specific date or timestamp
+    /// - Helps the algorithm handle irregular time series (uneven spacing between observations)
+    /// - Enables calendar-based adjustments (day of week, holidays, etc.)
+    /// 
+    /// The default empty array means:
+    /// - No specific dates are associated with the data points
+    /// - The algorithm treats the series as regular with integer indices (0, 1, 2, ...)
+    /// 
+    /// When to set this value:
+    /// - Always provide dates when working with real-world time series data
+    /// - Especially important for irregular time series or when using calendar adjustments
+    /// - For regular time series, you can alternatively use StartDate and Interval
+    /// 
+    /// For example, if analyzing monthly sales data, you would provide an array of dates
+    /// like [2020-01-01, 2020-02-01, 2020-03-01, ...] to properly align the data with the calendar.
+    /// </para>
     /// </remarks>
     public DateTime[] Dates { get; set; } = Array.Empty<DateTime>();
 
     /// <summary>
-    /// Gets or sets the date of the first observation, for the calendar adjustments when <see cref="Dates"/> is empty.
+    /// Gets or sets the start date of the time series.
     /// </summary>
-    /// <value>The date, or null (the default).</value>
+    /// <value>A nullable DateTime value, defaulting to null.</value>
     /// <remarks>
-    /// <para><b>For Beginners:</b> Together with <see cref="Interval"/> this gives every observation its date.</para>
+    /// <para>
+    /// This property specifies the date or timestamp of the first observation in the time series. When used together 
+    /// with the Interval property, it provides an alternative to the Dates array for regular time series (where 
+    /// observations are equally spaced in time). The start date is used to generate the dates for all observations 
+    /// by adding multiples of the interval. This approach is more memory-efficient than storing all dates explicitly 
+    /// when the time series is regular. If both Dates and StartDate are provided, the Dates array takes precedence.
+    /// </para>
+    /// <para><b>For Beginners:</b> This setting specifies when your time series begins.
+    /// 
+    /// The start date:
+    /// - Defines the date of the first observation in your time series
+    /// - Works together with the Interval property for regular time series
+    /// - Provides a more efficient alternative to listing all dates
+    /// 
+    /// The default null value means:
+    /// - No specific start date is defined
+    /// - The algorithm treats the series as having integer indices
+    /// 
+    /// When to set this value:
+    /// - For regular time series (equal spacing between observations)
+    /// - When you don't want to provide the full array of dates
+    /// - Must be used together with the Interval property
+    /// 
+    /// For example, if you have monthly data starting from January 2020, you would set
+    /// StartDate to 2020-01-01 and Interval to TimeSpan.FromDays(30) or a similar value.
+    /// </para>
     /// </remarks>
     public DateTime? StartDate { get; set; }
 
     /// <summary>
-    /// Gets or sets the time between two observations, for the calendar adjustments.
+    /// Gets or sets the time interval between consecutive observations in the time series.
     /// </summary>
-    /// <value>The interval. The default, null, is one day after <see cref="StartDate"/>, or the rhythm of <see cref="Dates"/>.</value>
+    /// <value>A nullable TimeSpan value, defaulting to null.</value>
     /// <remarks>
-    /// <para><b>For Beginners:</b> Use <see cref="Dates"/> for monthly data: months differ in length.</para>
+    /// <para>
+    /// This property specifies the time interval between consecutive observations in the time series. When used 
+    /// together with the StartDate property, it provides an alternative to the Dates array for regular time series 
+    /// (where observations are equally spaced in time). The interval is used to generate the dates for all observations 
+    /// by adding multiples of the interval to the start date. This approach is more memory-efficient than storing all 
+    /// dates explicitly when the time series is regular. Common values include TimeSpan.FromDays(1) for daily data, 
+    /// TimeSpan.FromDays(7) for weekly data, or TimeSpan.FromDays(30) for approximately monthly data. If both Dates 
+    /// and Interval are provided, the Dates array takes precedence.
+    /// </para>
+    /// <para><b>For Beginners:</b> This setting specifies how much time passes between consecutive data points.
+    /// 
+    /// The interval:
+    /// - Defines the time spacing between observations in your time series
+    /// - Works together with the StartDate property for regular time series
+    /// - Provides a more efficient alternative to listing all dates
+    /// 
+    /// The default null value means:
+    /// - No specific time interval is defined
+    /// - The algorithm treats the series as having integer indices
+    /// 
+    /// When to set this value:
+    /// - For regular time series (equal spacing between observations)
+    /// - When you don't want to provide the full array of dates
+    /// - Must be used together with the StartDate property
+    /// 
+    /// Common interval values:
+    /// - TimeSpan.FromDays(1): Daily data
+    /// - TimeSpan.FromDays(7): Weekly data
+    /// - TimeSpan.FromDays(30): Monthly data (approximate)
+    /// - TimeSpan.FromHours(1): Hourly data
+    /// 
+    /// For example, if you have daily stock prices, you would set Interval to TimeSpan.FromDays(1).
+    /// </para>
     /// </remarks>
     public TimeSpan? Interval { get; set; }
 
     /// <summary>
-    /// Gets or sets whether the series is divided by a factor for its day of the week before it is decomposed.
+    /// Gets or sets whether to adjust for day-of-week effects in the decomposition.
     /// </summary>
-    /// <value>False by default.</value>
+    /// <value>A boolean value, defaulting to false.</value>
     /// <remarks>
-    /// <para><b>For Beginners:</b> If Saturdays sell 30% more, their values are divided by 1.3 before the split into trend and
-    /// season, and forecasts for Saturdays are multiplied by 1.3. The components then describe the adjusted series. Needs
-    /// <see cref="Dates"/> or <see cref="StartDate"/>.</para>
+    /// <para>
+    /// This property specifies whether to incorporate day-of-week effects into the decomposition. When set to true, 
+    /// the algorithm will attempt to identify and account for systematic variations associated with different days 
+    /// of the week. This is particularly relevant for daily data where certain days (e.g., weekends or Mondays) might 
+    /// have consistently different patterns. The day-of-week factors can be pre-specified using the DayOfWeekFactors 
+    /// property or estimated from the data. The default value of false disables this adjustment, which is appropriate 
+    /// for data that doesn't exhibit day-of-week patterns or for non-daily data. Enabling this adjustment requires 
+    /// that dates are provided for the time series, either through the Dates array or through the StartDate and 
+    /// Interval properties.
+    /// </para>
+    /// <para><b>For Beginners:</b> This setting determines whether the algorithm accounts for different patterns on different days of the week.
+    /// 
+    /// Day-of-week adjustment:
+    /// - Helps identify and separate patterns specific to certain days
+    /// - For example, retail sales might always be higher on weekends
+    /// - Or website traffic might always drop on Sundays
+    /// 
+    /// The default false value means:
+    /// - No adjustment is made for day-of-week effects
+    /// - All days are treated the same
+    /// 
+    /// When to enable this feature:
+    /// - For daily data where different days of the week show consistent patterns
+    /// - When you want to separate these weekly patterns from other seasonal patterns
+    /// - Requires that dates are provided for your time series
+    /// 
+    /// For example, if analyzing daily hospital admissions where weekends consistently
+    /// have different patterns than weekdays, you would set this to true.
+    /// </para>
     /// </remarks>
-    public bool AdjustForDayOfWeek { get; set; }
+    public bool AdjustForDayOfWeek { get; set; } = false;
 
     /// <summary>
-    /// Gets or sets whether the series is divided by a factor for its month before it is decomposed.
+    /// Gets or sets whether to adjust for month-of-year effects in the decomposition.
     /// </summary>
-    /// <value>False by default.</value>
+    /// <value>A boolean value, defaulting to false.</value>
     /// <remarks>
-    /// <para><b>For Beginners:</b> The same as <see cref="AdjustForDayOfWeek"/>, for months: useful for daily data with a weekly
-    /// seasonal period.</para>
+    /// <para>
+    /// This property specifies whether to incorporate month-of-year effects into the decomposition. When set to true, 
+    /// the algorithm will attempt to identify and account for systematic variations associated with different months 
+    /// of the year. This is particularly relevant for data where certain months might have consistently different 
+    /// patterns beyond the regular seasonal cycle. The month-of-year factors can be pre-specified using the 
+    /// MonthOfYearFactors property or estimated from the data. The default value of false disables this adjustment, 
+    /// which is appropriate when the regular seasonal component adequately captures monthly variations. Enabling this 
+    /// adjustment requires that dates are provided for the time series, either through the Dates array or through the 
+    /// StartDate and Interval properties.
+    /// </para>
+    /// <para><b>For Beginners:</b> This setting determines whether the algorithm accounts for specific effects of different months.
+    /// 
+    /// Month-of-year adjustment:
+    /// - Helps identify and separate patterns specific to certain months
+    /// - Goes beyond regular seasonality to capture month-specific effects
+    /// - For example, retail sales might have special patterns in December beyond the winter season effect
+    /// 
+    /// The default false value means:
+    /// - No special adjustment is made for month-specific effects
+    /// - Monthly patterns are handled by the regular seasonal component
+    /// 
+    /// When to enable this feature:
+    /// - When certain months consistently show unique patterns beyond regular seasonality
+    /// - When you want to separate these specific monthly effects
+    /// - Requires that dates are provided for your time series
+    /// 
+    /// For example, if analyzing sales data where December has unique patterns beyond
+    /// the regular winter seasonal effect, you would set this to true.
+    /// </para>
     /// </remarks>
-    public bool AdjustForMonthOfYear { get; set; }
+    public bool AdjustForMonthOfYear { get; set; } = false;
 
     /// <summary>
-    /// Gets or sets whether the values on the dates in <see cref="Holidays"/> are divided by their factors before the series is decomposed.
+    /// Gets or sets whether to adjust for holiday effects in the decomposition.
     /// </summary>
-    /// <value>False by default.</value>
+    /// <value>A boolean value, defaulting to false.</value>
     /// <remarks>
-    /// <para><b>For Beginners:</b> A shop that sells double on a holiday has the factor 2 for that date. Add future holidays
-    /// too, and their forecasts are multiplied by the factor.</para>
+    /// <para>
+    /// This property specifies whether to incorporate holiday effects into the decomposition. When set to true, 
+    /// the algorithm will attempt to identify and account for systematic variations associated with holidays or 
+    /// special events. This is particularly relevant for data where holidays might cause significant deviations 
+    /// from the regular patterns. The holidays and their effects can be pre-specified using the Holidays property 
+    /// or estimated from the data. The default value of false disables this adjustment, which is appropriate when 
+    /// holidays don't have significant effects or when they're not of interest for the analysis. Enabling this 
+    /// adjustment requires that dates are provided for the time series, either through the Dates array or through 
+    /// the StartDate and Interval properties.
+    /// </para>
+    /// <para><b>For Beginners:</b> This setting determines whether the algorithm accounts for the effects of holidays and special events.
+    /// 
+    /// Holiday adjustment:
+    /// - Helps identify and separate patterns specific to holidays
+    /// - For example, retail sales might spike before Christmas
+    /// - Or travel data might show unique patterns around major holidays
+    /// 
+    /// The default false value means:
+    /// - No adjustment is made for holiday effects
+    /// - Holidays are treated like any other day
+    /// 
+    /// When to enable this feature:
+    /// - When holidays consistently cause significant deviations in your data
+    /// - When you want to separate these holiday effects from regular patterns
+    /// - Requires that dates are provided for your time series
+    /// - Works best when you also specify the Holidays dictionary
+    /// 
+    /// For example, if analyzing retail sales data where Christmas, Black Friday, and
+    /// other shopping holidays create major spikes, you would set this to true.
+    /// </para>
     /// </remarks>
-    public bool AdjustForHolidays { get; set; }
+    public bool AdjustForHolidays { get; set; } = false;
 
     /// <summary>
-    /// Gets or sets the factors for the days of the week, from Sunday to Saturday.
+    /// Gets or sets the factors for day-of-week effects.
     /// </summary>
-    /// <value>Seven positive numbers. The default, null, estimates them from the series, which must be positive.</value>
+    /// <value>A vector of length 7, defaulting to a new vector of length 7.</value>
     /// <remarks>
-    /// <para><b>For Beginners:</b> 1.2 means 20% more than usual, 1 changes nothing. The factors in use are listed in the model's
-    /// metadata.</para>
+    /// <para>
+    /// This property specifies the factors or coefficients for day-of-week effects when AdjustForDayOfWeek is set to 
+    /// true. Each element in the vector corresponds to a day of the week, typically starting with Sunday (index 0) 
+    /// through Saturday (index 6), though the exact mapping might depend on the implementation. These factors represent 
+    /// the multiplicative or additive effect of each day of the week on the time series values. If not explicitly set, 
+    /// these factors might be estimated from the data when AdjustForDayOfWeek is true. The default is an empty vector 
+    /// of length 7, indicating that no pre-specified factors are provided.
+    /// </para>
+    /// <para><b>For Beginners:</b> This setting allows you to specify how different days of the week affect your data.
+    /// 
+    /// The day-of-week factors:
+    /// - Represent the effect of each day of the week on your data
+    /// - Are stored as a vector with 7 values (one for each day)
+    /// - Can be used to adjust for weekly patterns
+    /// 
+    /// The default empty vector means:
+    /// - No pre-specified day-of-week effects are provided
+    /// - If AdjustForDayOfWeek is true, these will be estimated from the data
+    /// 
+    /// When to set this value:
+    /// - When you have prior knowledge about day-of-week effects
+    /// - When you want to specify these effects manually rather than having them estimated
+    /// - Must be used with AdjustForDayOfWeek set to true
+    /// 
+    /// For example, if you know that Saturdays typically have values 20% higher than
+    /// the average day, you might set the Saturday factor to 1.2.
+    /// </para>
     /// </remarks>
-    public Vector<T>? DayOfWeekFactors { get; set; }
+    public Vector<T> DayOfWeekFactors { get; set; } = new Vector<T>(7);
 
     /// <summary>
-    /// Gets or sets the factors for the months, from January to December.
+    /// Gets or sets the factors for month-of-year effects.
     /// </summary>
-    /// <value>Twelve positive numbers. The default, null, estimates them from the series, which must be positive.</value>
+    /// <value>A vector of length 12, defaulting to a new vector of length 12.</value>
     /// <remarks>
-    /// <para><b>For Beginners:</b> 1.2 means 20% more than usual, 1 changes nothing. The factors in use are listed in the model's
-    /// metadata.</para>
+    /// <para>
+    /// This property specifies the factors or coefficients for month-of-year effects when AdjustForMonthOfYear is set 
+    /// to true. Each element in the vector corresponds to a month of the year, typically starting with January (index 0) 
+    /// through December (index 11), though the exact mapping might depend on the implementation. These factors represent 
+    /// the multiplicative or additive effect of each month on the time series values. If not explicitly set, these 
+    /// factors might be estimated from the data when AdjustForMonthOfYear is true. The default is an empty vector of 
+    /// length 12, indicating that no pre-specified factors are provided.
+    /// </para>
+    /// <para><b>For Beginners:</b> This setting allows you to specify how different months of the year affect your data.
+    /// 
+    /// The month-of-year factors:
+    /// - Represent the effect of each month on your data
+    /// - Are stored as a vector with 12 values (one for each month)
+    /// - Can be used to adjust for monthly patterns beyond regular seasonality
+    /// 
+    /// The default empty vector means:
+    /// - No pre-specified month-of-year effects are provided
+    /// - If AdjustForMonthOfYear is true, these will be estimated from the data
+    /// 
+    /// When to set this value:
+    /// - When you have prior knowledge about month-specific effects
+    /// - When you want to specify these effects manually rather than having them estimated
+    /// - Must be used with AdjustForMonthOfYear set to true
+    /// 
+    /// For example, if you know that December typically has values 50% higher than
+    /// the average month due to holiday effects, you might set the December factor to 1.5.
+    /// </para>
     /// </remarks>
-    public Vector<T>? MonthOfYearFactors { get; set; }
+    public Vector<T> MonthOfYearFactors { get; set; } = new Vector<T>(12);
 
     /// <summary>
     /// Gets or sets the dictionary of holiday dates and their effects.
@@ -493,30 +986,119 @@ public class STLDecompositionOptions<T> : TimeSeriesRegressionOptions<T>
     public Dictionary<DateTime, T> Holidays { get; set; } = new Dictionary<DateTime, T>();
 
     /// <summary>
-    /// Gets or sets how outliers are found and left out of the decomposition.
+    /// Gets or sets the method used for detecting outliers in the time series.
     /// </summary>
-    /// <value>The method. The default, null, keeps every value, as statsmodels does.</value>
+    /// <value>A value from the OutlierDetectionMethod enumeration, defaulting to OutlierDetectionMethod.ZScore.</value>
     /// <remarks>
-    /// <para><b>For Beginners:</b> The series is first decomposed robustly. Values whose residual there is far from the others are
-    /// replaced by the trend and season at that time, and the result is decomposed again. The outliers then show in the residuals.</para>
+    /// <para>
+    /// This property specifies the statistical method used to identify outliers in the time series. Outliers are 
+    /// observations that deviate significantly from the expected pattern and might distort the decomposition if not 
+    /// properly handled. Different methods have different approaches to defining what constitutes an outlier. The 
+    /// Z-Score method (the default) identifies outliers based on how many standard deviations they are from the mean. 
+    /// The IQR (Interquartile Range) method identifies outliers based on how far they are from the first and third 
+    /// quartiles. Other methods might include modified Z-score, Tukey's method, or domain-specific approaches. The 
+    /// choice of method can affect which observations are identified as outliers and how they are treated in the 
+    /// decomposition.
+    /// </para>
+    /// <para><b>For Beginners:</b> This setting determines how the algorithm identifies unusual data points.
+    /// 
+    /// The outlier detection method:
+    /// - Defines the statistical approach used to identify outliers
+    /// - Helps the algorithm handle unusual data points appropriately
+    /// 
+    /// The default Z-Score method:
+    /// - Identifies outliers based on how many standard deviations they are from the mean
+    /// - Points beyond the ZScoreThreshold (default 3.0) are considered outliers
+    /// 
+    /// Common alternatives include:
+    /// - IQR (Interquartile Range): Identifies outliers based on the spread of the middle 50% of data
+    /// - Modified Z-Score: A more robust version of Z-Score for non-normal distributions
+    /// 
+    /// When to adjust this value:
+    /// - Change to IQR when your data is skewed or has a non-normal distribution
+    /// - Keep at Z-Score (default) for most applications with roughly normal data
+    /// 
+    /// For example, in financial data with extreme values, the IQR method might be
+    /// more appropriate as it's less influenced by the extreme values themselves.
+    /// </para>
     /// </remarks>
-    public OutlierDetectionMethod? OutlierDetectionMethod { get; set; }
+    public OutlierDetectionMethod OutlierDetectionMethod { get; set; } = OutlierDetectionMethod.ZScore;
 
     /// <summary>
-    /// Gets or sets how many standard deviations a residual may lie from the mean residual before the value is an outlier.
+    /// Gets or sets the threshold for identifying outliers using the Z-Score method.
     /// </summary>
-    /// <value>A positive number, 3 by default.</value>
+    /// <value>A positive double value, defaulting to 3.0.</value>
     /// <remarks>
-    /// <para><b>For Beginners:</b> Lower it to find more outliers. The ZScore and Combined methods use it.</para>
+    /// <para>
+    /// This property specifies the threshold for identifying outliers when using the Z-Score method 
+    /// (OutlierDetectionMethod.ZScore). Observations with Z-scores (number of standard deviations from the mean) 
+    /// exceeding this threshold in absolute value are considered outliers. The default value of 3.0 is a common 
+    /// choice in statistical practice, corresponding to approximately 99.7% of the data in a normal distribution. 
+    /// A smaller value would identify more observations as outliers, while a larger value would be more conservative, 
+    /// identifying only the most extreme observations as outliers. This property is only relevant when 
+    /// OutlierDetectionMethod is set to ZScore.
+    /// </para>
+    /// <para><b>For Beginners:</b> This setting determines how extreme a data point must be to be considered an outlier when using the Z-Score method.
+    /// 
+    /// The Z-Score threshold:
+    /// - Defines how many standard deviations from the mean a point must be to be an outlier
+    /// - Higher values mean fewer points will be identified as outliers
+    /// 
+    /// The default value of 3.0 means:
+    /// - Points more than 3 standard deviations from the mean are considered outliers
+    /// - For normally distributed data, this identifies about 0.3% of points as outliers
+    /// 
+    /// Think of it like this:
+    /// - Lower values (e.g., 2.0): More aggressive outlier detection, more points flagged
+    /// - Higher values (e.g., 4.0): More conservative detection, only extreme points flagged
+    /// 
+    /// When to adjust this value:
+    /// - Decrease it when you want to be more aggressive in identifying outliers
+    /// - Increase it when you want to be more conservative
+    /// - Only relevant when OutlierDetectionMethod is set to ZScore
+    /// 
+    /// For example, in quality control applications where outliers represent defects,
+    /// you might use a lower threshold like 2.5 to be more sensitive to potential issues.
+    /// </para>
     /// </remarks>
     public double ZScoreThreshold { get; set; } = 3.0;
 
     /// <summary>
-    /// Gets or sets how many interquartile ranges a residual may lie outside the quartiles before the value is an outlier.
+    /// Gets or sets the multiplier for the interquartile range (IQR) when identifying outliers using the IQR method.
     /// </summary>
-    /// <value>A positive number, 1.5 by default.</value>
+    /// <value>A positive double value, defaulting to 1.5.</value>
     /// <remarks>
-    /// <para><b>For Beginners:</b> Lower it to find more outliers. The IQR and Combined methods use it.</para>
+    /// <para>
+    /// This property specifies the multiplier for the interquartile range (IQR) when using the IQR method 
+    /// (OutlierDetectionMethod.IQR) to identify outliers. The IQR is the difference between the third quartile (Q3) 
+    /// and the first quartile (Q1) of the data. Observations below Q1 - (IQRMultiplier * IQR) or above 
+    /// Q3 + (IQRMultiplier * IQR) are considered outliers. The default value of 1.5 is a common choice in statistical 
+    /// practice, corresponding to the "inner fences" in a box plot. A smaller value would identify more observations 
+    /// as outliers, while a larger value would be more conservative, identifying only the most extreme observations 
+    /// as outliers. This property is only relevant when OutlierDetectionMethod is set to IQR.
+    /// </para>
+    /// <para><b>For Beginners:</b> This setting determines how extreme a data point must be to be considered an outlier when using the IQR method.
+    /// 
+    /// The IQR multiplier:
+    /// - Defines how far beyond the quartiles a point must be to be an outlier
+    /// - Higher values mean fewer points will be identified as outliers
+    /// 
+    /// The default value of 1.5 means:
+    /// - Points below Q1 - 1.5*IQR or above Q3 + 1.5*IQR are considered outliers
+    /// - This is the standard definition used in box plots
+    /// 
+    /// Think of it like this:
+    /// - Lower values (e.g., 1.0): More aggressive outlier detection, more points flagged
+    /// - Higher values (e.g., 2.0): More conservative detection, only extreme points flagged
+    /// 
+    /// When to adjust this value:
+    /// - Decrease it when you want to be more aggressive in identifying outliers
+    /// - Increase it when you want to be more conservative
+    /// - Only relevant when OutlierDetectionMethod is set to IQR
+    /// 
+    /// For example, in exploratory data analysis where you want to identify potential
+    /// outliers for further investigation, you might use the standard value of 1.5.
+    /// </para>
     /// </remarks>
     public double IQRMultiplier { get; set; } = 1.5;
 }

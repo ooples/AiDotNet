@@ -16,9 +16,23 @@ public class STLDecompositionTests : TimeSeriesModelTestBase
 
     public override string? Reference => "statsmodels.tsa.seasonal.STL(period=12, robust=False)";
 
-    // The defaults are statsmodels': seasonal window 7, trend window 23, low-pass window 13, five inner passes.
+    // statsmodels' STL defaults for period 12: seasonal window 7, trend window 23 (the smallest odd integer
+    // >= 1.5 * 12 / (1 - 1.5 / 7)), low-pass window 13 (the smallest odd integer > 12), local-linear loess
+    // everywhere, every jump 1, five inner passes (fit()'s default without robustness) and no outer passes.
     protected override IFullModel<double, Matrix<double>, Vector<double>> CreateReferenceModel(TimeSeriesReferenceFixture.ReferenceCase reference)
-        => new STLDecomposition<double>(new STLDecompositionOptions<double> { SeasonalPeriod = 12 });
+        => new STLDecomposition<double>(new STLDecompositionOptions<double>
+        {
+            SeasonalPeriod = 12,
+            SeasonalLoessWindow = 7,
+            TrendLoessWindow = 23,
+            LowPassFilterWindowSize = 13,
+            SeasonalDegree = 1,
+            TrendDegree = 1,
+            SeasonalJump = 1,
+            TrendJump = 1,
+            InnerLoopPasses = 5,
+            AlgorithmType = AiDotNet.Enums.AlgorithmTypes.STLAlgorithmType.Standard,
+        });
 
     protected override IReadOnlyDictionary<string, double[]> ReferenceOutputs(
         IFullModel<double, Matrix<double>, Vector<double>> model, TimeSeriesReferenceFixture.ReferenceCase reference)
