@@ -32,8 +32,8 @@ public class ModelGradientClipScopeTests
     private const double LearningRate = 0.25;
     private const int Rows = 4;
 
-    private static Tensor<float> Wave(int columns, double scale, double phase) => new(
-        Enumerable.Range(0, Rows * columns).Select(i => (float)(scale * Math.Sin(0.9 * i + phase))).ToArray(), new[] { Rows, columns });
+    private static Tensor<float> Wave(int columns, double scale, double phase, double shift = 0) => new(
+        Enumerable.Range(0, Rows * columns).Select(i => (float)(shift + scale * Math.Sin(0.9 * i + phase))).ToArray(), new[] { Rows, columns });
 
     private static Tensor<float> RowsOf(Tensor<float> batch, int from, int count) => new(
         batch.ToArray().Skip(from * batch.Shape[1]).Take(count * batch.Shape[1]).ToArray(), new[] { count, batch.Shape[1] });
@@ -57,7 +57,7 @@ public class ModelGradientClipScopeTests
                 ? StreamingTrainingMode.ForceOn : StreamingTrainingMode.ForceOff;
             if (path == "streaming, two passes") network.StreamingGradientClipMode = StreamingGradientClipMode.ExactTwoPassCheckpointed;
 
-            Tensor<float> input = Wave(3, 1.5, 0.2), target = Wave(3, 8.0, 1.1);
+            Tensor<float> input = Wave(3, 0.5, 0.2), target = Wave(3, 1.0, 1.1, shift: -4.0);
             var parameters = network.Trained;
             var before = parameters.Select(p => p.ToArray()).ToArray();
             network.SetTrainingMode(true);
@@ -97,7 +97,7 @@ public class ModelGradientClipScopeTests
         double norm = Norm(unclipped) / LearningRate;
         Assert.True(norm > 4 * MaxNorm, $"The gradient norm {norm:G6} is too small to test the clip.");
         // Leaving out any one parameter, or counting it twice, must be visible in the norm.
-        Assert.All(unclipped, update => Assert.True(Norm(new[] { update }) / LearningRate > 0.05 * norm));
+        Assert.All(unclipped, update => Assert.True(Norm(new[] { update }) / LearningRate > 0.25 * norm));
 
         var clipped = Step(path, MaxNorm);
 

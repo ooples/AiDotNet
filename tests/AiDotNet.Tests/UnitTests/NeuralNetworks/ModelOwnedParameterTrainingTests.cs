@@ -37,14 +37,14 @@ public class ModelOwnedParameterTrainingTests
                 inputHeight: 16, inputWidth: 16, inputDepth: 3, outputSize: 5) { RandomSeed = 11 },
             imageHeight: 16, imageWidth: 16, channels: 3, patchSize: 8, numClasses: 5,
             options: new VisionTransformerOptions { HiddenDim = 16, NumLayers = 1, NumHeads = 2, MlpDim = 32, Seed = 11 }),
-        "Flamingo" => new FlamingoNeuralNetwork<T>(
+        "Blip2" => new Blip2NeuralNetwork<T>(
             new NeuralNetworkArchitecture<T>(InputType.ThreeDimensional, NeuralNetworkTaskType.MultiClassClassification,
                 inputHeight: 16, inputWidth: 16, inputDepth: 3, outputSize: 10) { RandomSeed = 11 },
-            options: new FlamingoOptions
+            options: new Blip2Options
             {
-                EmbeddingDimension = 32, MaxSequenceLength = 16, ImageSize = 16, PatchSize = 8, Channels = 3,
-                NumPerceiverTokens = 4, MaxImagesInContext = 1, VisionDim = 32, LmHiddenDim = 32, VisionLayers = 1,
-                NumLmLayers = 4, NumHeads = 2, VocabSize = 1000, NumPerceiverLayers = 1, Seed = 11,
+                EmbeddingDimension = 16, MaxSequenceLength = 16, ImageSize = 16, PatchSize = 8, Channels = 3,
+                QformerHiddenDim = 32, VisionDim = 32, LmHiddenDim = 32, NumQformerLayers = 1, NumQueryTokens = 4,
+                NumHeads = 2, NumLmDecoderLayers = 1, VocabSize = 1000, Seed = 11,
             },
             lossFunction: new MeanSquaredErrorLoss<T>()),
         _ => throw new ArgumentOutOfRangeException(nameof(model), model, "No such model."),
@@ -78,8 +78,8 @@ public class ModelOwnedParameterTrainingTests
             CompiledTapeTrainingStep<T>.Invalidate();
             CompiledTapeTrainingStep<T>.ResetFusedStepCount();
             using var network = Build<T>(model);
-            // Flamingo encodes one [channels, height, width] image at a time.
-            var image = model == "Flamingo" ? new[] { 3, 16, 16 } : new[] { 1, 3, 16, 16 };
+            // BLIP-2 encodes one [channels, height, width] image at a time.
+            var image = model == "Blip2" ? new[] { 3, 16, 16 } : new[] { 1, 3, 16, 16 };
             // Sizes the lazy layers, so the parameter vector is complete.
             var output = network.Predict(Wave<T>(image, 0));
             network.SetBaseTrainOptimizer(Optimizer<T>(adam));
@@ -91,8 +91,8 @@ public class ModelOwnedParameterTrainingTests
                 if (starts is not null) network.SetParameters(starts[step]);
                 used[step] = network.GetParameters();
                 before[step] = Read(network, names);
-                var target = model == "Flamingo" ? Wave<T>(output.Shape.ToArray(), 1.0 + step) : new Tensor<T>(output.Shape.ToArray());
-                if (model != "Flamingo") target[step] = (T)Convert.ChangeType(1.0, typeof(T));
+                var target = model == "Blip2" ? Wave<T>(output.Shape.ToArray(), 1.0 + step) : new Tensor<T>(output.Shape.ToArray());
+                if (model != "Blip2") target[step] = (T)Convert.ChangeType(1.0, typeof(T));
                 network.Train(Wave<T>(image, step), target);
                 after[step] = Read(network, names);
             }
@@ -126,7 +126,7 @@ public class ModelOwnedParameterTrainingTests
 
     [Theory(Timeout = 120000)]
     [InlineData("VisionTransformer", "_clsToken,_positionalEmbeddings")]
-    [InlineData("Flamingo", "_perceiverQueries,_visionPositionalEmbeddings")]
+    [InlineData("Blip2", "_queryTokens,_queryPositionalEmbeddings,_visionClsToken,_visionPositionalEmbeddings")]
     public async Task Adam_StepsModelOwnedParametersAlikeEagerAndCompiled(string model, string parameters)
     {
         await Task.Yield();
@@ -137,7 +137,7 @@ public class ModelOwnedParameterTrainingTests
     // float parameter.
     [Theory(Timeout = 120000)]
     [InlineData("VisionTransformer", "_clsToken,_positionalEmbeddings")]
-    [InlineData("Flamingo", "_perceiverQueries,_visionPositionalEmbeddings")]
+    [InlineData("Blip2", "_queryTokens,_queryPositionalEmbeddings,_visionClsToken,_visionPositionalEmbeddings")]
     public async Task Momentum_StepsModelOwnedParametersAlikeEagerAndCompiled(string model, string parameters)
     {
         await Task.Yield();
