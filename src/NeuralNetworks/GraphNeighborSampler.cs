@@ -9,7 +9,7 @@ internal sealed class GraphNeighborSampler<T>(GraphEdges<T> edges)
     // For sampling with repeats: every node's edges, cut or filled up to one length.
     private int[][]? _keptEdges;
 
-    internal GraphNeighborSampler(Tensor<T> adjacency) : this(new GraphEdges<T>(adjacency)) { }
+    internal GraphNeighborSampler(Tensor<T> adjacency) : this(GraphEdges<T>.Of(adjacency)) { }
 
     /// <summary>
     /// Turns sizes per graph layer, the layer next to the input first, into sizes per hop from the target nodes. The last

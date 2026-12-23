@@ -63,7 +63,8 @@ internal sealed class GraphPreparationCache<T>
         using (GraphMode.SuspendRecording())
         using (new NoGradScope<T>())
         {
-            _prepared = Compute(graph, isDirected, preparation, custom).Contiguous();
+            var prepared = Compute(graph, isDirected, preparation, custom);
+            _prepared = prepared is SparseTensor<T> ? prepared : prepared.Contiguous();
         }
 
         _source = graph;
@@ -76,6 +77,9 @@ internal sealed class GraphPreparationCache<T>
 
     private static Tensor<T> Compute(Tensor<T> graph, bool isDirected, GraphPreparation preparation, IGraphNormalization<T>? custom)
     {
+        if (graph is SparseTensor<T>)
+            return Compute(GraphEdges<T>.Of(graph), isDirected, preparation, custom).ToTensor();
+
         var result = isDirected ? graph : GraphNeighborhood<T>.Directed(graph, preparation.Direction);
         // Attention reads only which entries are not zero. Weights of 1 keep a self-loop from cancelling a weight of -1.
         if (preparation.ConnectionsOnly)
@@ -99,15 +103,50 @@ internal sealed class GraphPreparationCache<T>
         return result;
     }
 
+    // The same steps on the connections of a sparse graph.
+    private static GraphEdges<T> Compute(GraphEdges<T> graph, bool isDirected, GraphPreparation preparation, IGraphNormalization<T>? custom)
+    {
+        var result = isDirected ? graph : graph.Directed(preparation.Direction);
+        if (preparation.ConnectionsOnly) result = result.Reweighted((_, _, _) => 1.0);
+        if (preparation.AddSelfLoops) result = result.WithSelfLoops(1.0);
+        switch (preparation.Normalization)
+        {
+            case GraphNormalization.None:
+                break;
+            case GraphNormalization.Symmetric:
+                var sums = result.WeightSums();
+                if (sums.Any(sum => sum < 0.0)) throw NegativeSum(nameof(graph));
+                result = result.Reweighted((row, column, weight) => sums[row] == 0.0 || sums[column] == 0.0
+                    ? 0.0
+                    : weight / Math.Sqrt(sums[row]) / Math.Sqrt(sums[column]));
+                break;
+            case GraphNormalization.Row:
+                var rowSums = result.WeightSums();
+                result = result.Reweighted((row, _, weight) => rowSums[row] == 0.0 ? 0.0 : weight / rowSums[row]);
+                break;
+            case GraphNormalization.Custom:
+                result = GraphEdges<T>.Of(Custom(GraphEdges<T>.Dense(result.ToTensor()), custom));
+                break;
+            default:
+                throw new ArgumentOutOfRangeException(nameof(preparation), preparation.Normalization, "Unknown graph normalization.");
+        }
+
+        return preparation.DiagonalEnhancement == 0.0
+            ? result
+            : result.Reweighted((row, column, weight) => row == column ? weight * (1.0 + preparation.DiagonalEnhancement) : weight);
+    }
+
+    private static ArgumentException NegativeSum(string parameterName) => new(
+        "Symmetric normalization takes the square root of each node's summed connection weights, but a sum is negative. "
+        + "Use another normalization for this graph.", parameterName);
+
     private static Tensor<T> Symmetric(Tensor<T> graph)
     {
         var degrees = Degrees(graph);
         if (!GraphMode.IsActive
             && !EqualityComparer<T>.Default.Equals(Engine.TensorSum(Engine.TensorLessThan(degrees, NumOps.Zero)), NumOps.Zero))
         {
-            throw new ArgumentException(
-                "Symmetric normalization takes the square root of each node's summed connection weights, but a sum is negative. "
-                + "Use another normalization for this graph.", nameof(graph));
+            throw NegativeSum(nameof(graph));
         }
 
         var isolated = Engine.TensorEquals(degrees, NumOps.Zero);

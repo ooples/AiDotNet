@@ -31,10 +31,11 @@ internal static class GraphModelGraph<T>
     /// <summary>Installs the graph on every graph layer.</summary>
     internal static void Install(IEnumerable<ILayer<T>> layers, Tensor<T> graph)
     {
+        Tensor<T>? dense = null;
         foreach (var layer in layers)
         {
             if (layer is IGraphConvolutionLayer<T> graphLayer)
-                graphLayer.SetAdjacencyMatrix(graph);
+                graphLayer.SetAdjacencyMatrix(GraphNeighborhood<T>.ReadsEdges(graphLayer) ? graph : dense ??= GraphEdges<T>.Dense(graph));
         }
     }
 
@@ -70,8 +71,9 @@ internal static class GraphModelGraph<T>
     }
 
     /// <summary>
-    /// The training step of a graph network. The graph and the choice of labelled rows are data of the step, so a
-    /// compiled step replays with the current ones instead of those it was traced with.
+    /// The training step of a graph network. A dense graph and its choice of labelled rows are data of the step, so a
+    /// compiled step replays with the current ones instead of those it was traced with; a sparse graph and its rows are
+    /// constants, and the step is only replayed for the same ones.
     /// </summary>
     internal static AiDotNet.Training.TrainingObjective<T> Objective(
         IReadOnlyList<ILayer<T>> layers,
@@ -85,6 +87,10 @@ internal static class GraphModelGraph<T>
         GraphStep<T>? sample = null)
     {
         var data = new List<Tensor<T>> { features };
+        // On a sparse graph the labelled rows are picked by their numbers, else by a matrix that is data of the step.
+        var rowIndices = labelledRows is not null && GraphEdges<T>.Compact(graph) is SparseTensor<T> sparse
+            ? GraphEdges<T>.Of(sparse).RowIndices(labelledRows)
+            : null;
         if (labelledRows is null)
         {
             data.Add(target);
@@ -92,7 +98,7 @@ internal static class GraphModelGraph<T>
         else
         {
             data.Add(AiDotNetEngine.Current.TensorIndexSelect(target, new Tensor<int>(labelledRows, [labelledRows.Length]), 0));
-            data.Add(RowSelection(labelledRows, target.Shape[0]));
+            if (rowIndices is null) data.Add(RowSelection(labelledRows, target.Shape[0]));
         }
 
         int weights = data.Count;
@@ -105,7 +111,9 @@ internal static class GraphModelGraph<T>
             {
                 using var stepGraphs = graphs.Install(step);
                 var prediction = forward(step[0]);
-                if (labelledRows is not null)
+                if (rowIndices is not null)
+                    prediction = AiDotNetEngine.Current.TensorIndexSelect(prediction, rowIndices, 0);
+                else if (labelledRows is not null)
                     prediction = AiDotNetEngine.Current.TensorMatMul(step[2], prediction);
                 return isWeighted
                     ? GraphRowLosses<T>.WeightedSum(loss, prediction, step[1], step[weights])
@@ -113,6 +121,8 @@ internal static class GraphModelGraph<T>
             })
         {
             Parameters = parameters,
+            Constants = rowIndices is null ? graphs.Constants : [.. graphs.Constants, rowIndices],
+            EagerReason = graphs.EagerReason,
             AfterStep = () => Install(layers, graph),
         };
     }
@@ -155,21 +165,7 @@ internal static class GraphModelGraph<T>
     /// <summary>One graph whose blocks are the given [nodes, nodes] graphs, with no connection between them.</summary>
     internal static Tensor<T> JoinBlocks(IReadOnlyList<Tensor<T>> graphs)
     {
-        if (graphs.Count == 1) return graphs[0];
-        int nodes = graphs.Sum(graph => graph.Shape[0]);
-        var joined = new T[checked(nodes * nodes)];
-        for (int i = 0; i < joined.Length; i++) joined[i] = NumOps.Zero;
-        int start = 0;
-        foreach (var graph in graphs)
-        {
-            int size = graph.Shape[0];
-            var block = graph.ToVector().ToArray();
-            for (int row = 0; row < size; row++)
-                Array.Copy(block, row * size, joined, ((start + row) * nodes) + start, size);
-            start += size;
-        }
-
-        return new Tensor<T>([nodes, nodes], new Vector<T>(joined));
+        return graphs.Count == 1 ? graphs[0] : GraphEdges<T>.Join(graphs.Select(GraphEdges<T>.Of).ToList()).ToTensor();
     }
 
     /// <summary>The share of rows whose highest score is on the labelled class, over the chosen rows.</summary>
@@ -228,7 +224,7 @@ internal static class GraphModelGraph<T>
     {
         if (graph.Rank != 2 || graph.Shape[0] != graph.Shape[1]) return false;
         int nodes = graph.Shape[0];
-        var values = graph.ToVector().ToArray();
+        var values = GraphEdges<T>.Dense(graph).ToVector().ToArray();
         T zero = NumOps.Zero, diagonal = layersAddSelfLoops ? zero : NumOps.One;
         for (int i = 0; i < values.Length; i++)
         {
@@ -240,7 +236,7 @@ internal static class GraphModelGraph<T>
 
     private static bool IsFullyConnected(Tensor<T> graph)
     {
-        if (graph.Rank != 2) return false;
+        if (graph.Rank != 2 || graph is SparseTensor<T>) return false;
         var values = graph.ToVector().ToArray();
         T one = NumOps.One;
         return Array.TrueForAll(values, value => EqualityComparer<T>.Default.Equals(value, one));

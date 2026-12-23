@@ -7016,7 +7016,7 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
         // exact parameter slots before distributing values. This is intentionally a new pre-1.0
         // format: one authoritative shape+value contract is safer than retaining an ambiguous
         // count-only payload that forced hundreds of layer-specific restore overrides.
-        writer.Write(ParameterSerializationMagic);
+        writer.Write(HoldsGraphEdges ? EdgeTableSerializationMagic : ParameterSerializationMagic);
         WriteParameterLayout(writer);
         WriteResolvedShape(writer);
         WriteRegisteredBuffers(writer);
@@ -7166,7 +7166,7 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
     public virtual void Deserialize(BinaryReader reader)
     {
         int magic = reader.ReadInt32();
-        if (magic != ParameterSerializationMagic)
+        if (magic != ParameterSerializationMagic && magic != EdgeTableSerializationMagic)
         {
             throw new InvalidDataException(
                 "Unsupported layer parameter payload. AiDotNet pre-1.0 checkpoints must be " +
@@ -7258,6 +7258,15 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
     // cannot be told apart by content and the magic has to separate them. Same pre-1.0 stance as the
     // previous bump: one authoritative format beats an ambiguous one that needs per-layer rescue.
     private const int ParameterSerializationMagic = unchecked((int)0xA1D07E03);
+
+    // The same layout for a layer that holds a sparse graph as a table of edges. A version that does not know the table
+    // would take it for a dense graph; the other number makes it refuse the payload.
+    private const int EdgeTableSerializationMagic = unchecked((int)0xA1D07E04);
+
+    /// <summary>Whether one of the registered buffers is a sparse graph, stored as a table of edges.</summary>
+    internal bool HoldsGraphEdges
+        => this is IGraphConvolutionLayer<T> layer && GraphNeighborhood<T>.ReadsEdges(layer)
+            && GetRegisteredBuffers().Any(buffer => GraphEdges<T>.IsStoredTable(buffer.Tensor));
 
     /// <summary>Writes the layer's resolved input shape, or a marker saying it has none yet.</summary>
     /// <param name="writer">The writer receiving the shape block.</param>
@@ -7380,6 +7389,15 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
             int length = reader.ReadInt32();
             var values = new double[length];
             for (int i = 0; i < length; i++) values[i] = reader.ReadDouble();
+
+            // An input-sized buffer is the caller's own tensor, such as a graph, and may have another shape than the saved
+            // one: it is replaced, never written to.
+            if (GetRegisteredBufferStateRole(name) == ParameterSlotRole.InputSizedState)
+            {
+                var replacement = new Tensor<T>(shape);
+                for (int i = 0; i < length; i++) replacement[i] = NumOps.FromDouble(values[i]);
+                if (TryRestoreBufferField(name, replacement)) continue;
+            }
 
             // Write THROUGH the registered tensor rather than replacing it. The engine's persistent
             // tensor registry and any GPU-resident copy hold this reference; swapping the object

@@ -1,5 +1,6 @@
 using AiDotNet.Enums;
 using AiDotNet.Interfaces;
+using AiDotNet.Tensors.Engines.Compilation;
 
 namespace AiDotNet.NeuralNetworks.Layers;
 
@@ -21,7 +22,8 @@ internal interface IDirectedGraphLayer
 /// </summary>
 /// <remarks>
 /// The features are [batch, nodes, features] and the adjacency is [batch, rows, nodes]: row r collects from every node with
-/// a nonzero entry. The rows are usually the nodes themselves, or whole graphs when a graph is reduced to one row.
+/// a nonzero entry. The rows are usually the nodes themselves, or whole graphs when a graph is reduced to one row. A sparse
+/// adjacency, [nodes, nodes], is one graph for the whole batch: the features then move along its connections only.
 /// </remarks>
 /// <typeparam name="T">The numeric type of the features.</typeparam>
 internal static class GraphNeighborhood<T>
@@ -37,6 +39,10 @@ internal static class GraphNeighborhood<T>
         IDirectedGraphLayer directed => directed.AggregationDirection,
         _ => GraphAggregationDirection.EdgeTargets,
     };
+
+    /// <summary>Whether a layer takes a sparse graph; the other graph layers read a dense matrix.</summary>
+    internal static bool ReadsEdges(IGraphConvolutionLayer<T> layer)
+        => layer is GraphConvolutionalLayer<T> or GraphSAGELayer<T> or GraphIsomorphismLayer<T> or GraphAttentionLayer<T>;
 
     /// <summary>The graph a layer aggregates over.</summary>
     /// <param name="layer">The graph layer.</param>
@@ -55,6 +61,7 @@ internal static class GraphNeighborhood<T>
     internal static Tensor<T> Directed(Tensor<T> adjacency, GraphAggregationDirection direction)
     {
         if (direction == GraphAggregationDirection.EdgeTargets) return adjacency;
+        if (adjacency is SparseTensor<T>) return GraphEdges<T>.Of(adjacency).Directed(direction).ToTensor();
         var reversed = Engine.TensorPermute(adjacency, adjacency.Rank == 3 ? new[] { 0, 2, 1 } : new[] { 1, 0 }).Contiguous();
         if (direction == GraphAggregationDirection.EdgeSources) return reversed;
 
@@ -68,7 +75,47 @@ internal static class GraphNeighborhood<T>
     internal static Tensor<T> Degrees(Tensor<T> adjacency)
         => GraphStepAdjacency<T>.Degrees is { } degrees
             ? Engine.Reshape(degrees, [1, degrees.Shape[0], 1])
+            : adjacency is SparseTensor<T> ? GraphEdges<T>.Of(adjacency).DegreeColumn
             : Engine.ReduceSum(adjacency, [2], keepDims: true);
+
+    /// <summary>The graph a layer runs on, for the features it is given.</summary>
+    /// <remarks>
+    /// Outside a training step a dense graph with few connections is turned into its edges. Under a gradient tape it stays
+    /// dense, because the caller may want the gradient of the matrix, which also has one where there is no connection.
+    /// </remarks>
+    internal static Tensor<T> InUse(Tensor<T> graph)
+        => GraphStepAdjacency<T>.IsStepData(graph) || AiDotNet.Tensors.Engines.Autodiff.GradientTape<T>.Current is not null
+            || (GraphMode.IsActive && !GraphMode.IsInferenceTrace)
+                ? graph
+                : GraphEdges<T>.Compact(graph);
+
+    /// <summary>The graph as [batch, nodes, nodes]; a sparse one serves every graph of the batch as it is.</summary>
+    internal static Tensor<T> ForBatch(Tensor<T> graph, int batchSize)
+    {
+        if (graph.Rank != 2 || graph is SparseTensor<T>) return graph;
+        var single = Engine.Reshape(graph, [1, graph.Shape[0], graph.Shape[1]]);
+        return batchSize == 1 ? single : Engine.TensorTile(single, [batchSize, 1, 1]);
+    }
+
+    /// <summary>The graph with 1 added to each node's connection with itself; the graph as <see cref="ForBatch"/> gives it.</summary>
+    internal static Tensor<T> WithSelfLoops(Tensor<T> adjacency)
+    {
+        if (adjacency is SparseTensor<T>) return GraphEdges<T>.Of(adjacency).WithSelfLoops(1.0).ToTensor();
+        int nodes = adjacency.Shape[1];
+        return Engine.TensorAdd(adjacency, Engine.TensorTile(
+            Engine.Reshape(Engine.TensorEye<T>(nodes), [1, nodes, nodes]), [adjacency.Shape[0], 1, 1]));
+    }
+
+    /// <summary>The sum over the neighbours, weighted by the adjacency; zero for a row without any.</summary>
+    internal static Tensor<T> Sum(Tensor<T> input, Tensor<T> adjacency)
+    {
+        if (adjacency is not SparseTensor<T>) return Engine.BatchMatMul(adjacency, input);
+        var edges = GraphEdges<T>.Of(adjacency);
+        if (edges.Neighbors.Length == 0) return Engine.TensorMultiplyScalar(input, NumOps.Zero);
+        var messages = Engine.TensorIndexSelect(input, edges.SourceIndices, 1);
+        if (!edges.HasOnlyOnes) messages = Engine.TensorMultiply(messages, edges.WeightRow);
+        return Engine.ScatterAdd(messages, edges.TargetIndices, dim: 1, outputSize: edges.NodeCount);
+    }
 
     /// <summary>The mean over the neighbours, weighted by the adjacency; zero for a row without any.</summary>
     internal static Tensor<T> Mean(Tensor<T> input, Tensor<T> adjacency)
@@ -77,12 +124,13 @@ internal static class GraphNeighborhood<T>
         // that sum to less than 1, whose neighbourhood would then not be averaged.
         var degrees = Degrees(adjacency);
         var divisor = Engine.TensorAdd(degrees, Engine.TensorEquals(degrees, NumOps.Zero));
-        return Engine.TensorDivide(Engine.BatchMatMul(adjacency, input), Engine.TensorTile(divisor, [1, 1, input.Shape[2]]));
+        return Engine.TensorDivide(Sum(input, adjacency), Engine.TensorTile(divisor, [1, 1, input.Shape[2]]));
     }
 
     /// <summary>The largest value of each feature over the neighbours; zero for a row without any.</summary>
     internal static Tensor<T> Max(Tensor<T> input, Tensor<T> adjacency)
     {
+        if (adjacency is SparseTensor<T>) return MaxOverEdges(input, GraphEdges<T>.Of(adjacency));
         int batchSize = input.Shape[0];
         int nodes = input.Shape[1];
         int features = input.Shape[2];
@@ -103,5 +151,24 @@ internal static class GraphNeighborhood<T>
         var hasNeighbor = Engine.TensorTile(
             Engine.TensorGreaterThan(Engine.ReduceMax(adjacency, [2], keepDims: true), NumOps.Zero), [1, 1, features]);
         return Engine.TensorMultiply(largest, hasNeighbor);
+    }
+
+    // As above, only connections with a positive weight count.
+    private static Tensor<T> MaxOverEdges(Tensor<T> input, GraphEdges<T> edges)
+    {
+        var targets = edges.Targets();
+        var counted = Enumerable.Range(0, targets.Length).Where(edge => edges.Weights[edge] > 0.0).ToArray();
+        if (counted.Length == 0) return Engine.TensorMultiplyScalar(input, NumOps.Zero);
+
+        // The largest values of the nodes that have neighbours, put into the rows of those nodes; the other rows stay 0.
+        var nodes = counted.Select(edge => targets[edge]).Distinct().ToArray();
+        var places = new int[edges.NodeCount];
+        for (int place = 0; place < nodes.Length; place++) places[nodes[place]] = place;
+        var candidates = Engine.TensorIndexSelect(
+            input, new Tensor<int>(Array.ConvertAll(counted, edge => edges.Neighbors[edge]), [counted.Length]), 1);
+        var largest = Engine.ScatterMax(
+            candidates, new Tensor<int>(Array.ConvertAll(counted, edge => places[targets[edge]]), [counted.Length]), out _,
+            dim: 1, outputSize: nodes.Length);
+        return Engine.ScatterAdd(largest, new Tensor<int>(nodes, [nodes.Length]), dim: 1, outputSize: edges.NodeCount);
     }
 }

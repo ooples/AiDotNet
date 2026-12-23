@@ -16106,29 +16106,59 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         // two layouts of the same length ([2, 8] + [2, 3] and [1, 16] + [1, 6]) would share a plan whose slices were
         // traced for the first. The target, which the loss never reads, carries the layout instead: a [1, k] row whose
         // k numbers this model's distinct layouts, so each layout gets its own plan and a repeated one reuses its plan.
-        var layoutTarget = new Tensor<T>(new[] { 1, DeclaredObjectiveLayoutCode(shapes) });
+        string? eagerReason = DistributedCoordinator is null ? objective.EagerReason : null;
+        int layoutCode = eagerReason is null ? DeclaredObjectiveLayoutCode(shapes, objective.Constants) : 0;
+        if (layoutCode == 0) eagerReason ??= "what the objective reads as constants changes from step to step";
+        var layoutTarget = new Tensor<T>(new[] { 1, Math.Max(1, layoutCode) });
+        Tensor<T> Loss(Tensor<T> step)
+        {
+            var views = new Tensor<T>[shapes.Length];
+            for (int i = 0; i < views.Length; i++)
+                views[i] = Training.StepInputPacking<T>.Slice(step, offsets[i], shapes[i]);
+            return objective.Loss(views);
+        }
+
+        // Once compiled steps ran, their plan holds the optimizer's state. An uncompiled step then hands its gradients to
+        // that plan, for which the session needs the loss as a closure.
+        bool updatesThroughPlan = eagerReason is not null
+            && ObjectiveSession(ResolveCustomStepOptimizer(objective.Optimizer)).IsCommitted;
         return TrainCustomTapeStep(
             packed,
             layoutTarget,
-            step =>
-            {
-                var views = new Tensor<T>[shapes.Length];
-                for (int i = 0; i < views.Length; i++)
-                    views[i] = Training.StepInputPacking<T>.Slice(step, offsets[i], shapes[i]);
-                return objective.Loss(views);
-            },
+            Loss,
             static (loss, _) => loss,
             objective.Optimizer,
             objective.Parameters,
-            sessionPerOptimizer: true);
+            sessionPerOptimizer: true,
+            closureObjective: updatesThroughPlan ? () => Loss(packed) : null,
+            eagerReason: eagerReason);
     }
 
     private Dictionary<string, int>? _declaredObjectiveLayouts;
 
-    // 1, 2, ... for each distinct list of part shapes a declared objective has packed on this model.
-    private int DeclaredObjectiveLayoutCode(int[][] shapes)
+    // The numbers of the objects that declared objectives of this model read as constants.
+    private System.Runtime.CompilerServices.ConditionalWeakTable<object, System.Runtime.CompilerServices.StrongBox<int>>? _objectiveConstants;
+    private int _objectiveConstantCount;
+    private string? _lastConstantsLayout;
+
+    /// <summary>The number of layouts and sets of constants for which declared objectives were compiled.</summary>
+    internal int CompiledObjectiveLayoutCount => _declaredObjectiveLayouts?.Count ?? 0;
+
+    // 1, 2, ... for each distinct list of part shapes and constants a declared objective has used on this model, or 0 when
+    // the constants differ from those of the step before: a step compiled for them may never run again.
+    private int DeclaredObjectiveLayoutCode(int[][] shapes, IReadOnlyList<object>? constants)
     {
         string layout = string.Join(";", shapes.Select(shape => string.Join(",", shape)));
+        if (constants is { Count: > 0 })
+        {
+            _objectiveConstants ??= new();
+            layout += "|" + string.Join(",", constants.Select(constant => _objectiveConstants.GetValue(
+                constant, _ => new System.Runtime.CompilerServices.StrongBox<int>(++_objectiveConstantCount)).Value));
+            bool isRepeated = _lastConstantsLayout is null || _lastConstantsLayout == layout;
+            _lastConstantsLayout = layout;
+            if (!isRepeated && DistributedCoordinator is null && _declaredObjectiveLayouts?.ContainsKey(layout) != true) return 0;
+        }
+
         _declaredObjectiveLayouts ??= new Dictionary<string, int>(StringComparer.Ordinal);
         if (!_declaredObjectiveLayouts.TryGetValue(layout, out int code))
         {
@@ -23648,6 +23678,9 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     private const int SerializationMagic = 0x4E444941; // "AIDN" (little-endian int)
     // The reader and writer use the same version for the complete neural-network state.
     private const int SerializationVersion = 10;
+    // The same layout for a network whose layers hold a sparse graph as a table of edges. A version that does not know the
+    // table would take it for a dense graph; the other number makes it refuse the file.
+    private const int EdgeTableSerializationVersion = 11;
 
     /// <summary>How the parameter values of a serialized network are stored.</summary>
     private enum SerializedParameterEncoding : byte
@@ -23778,7 +23811,9 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         using var writer = new BinaryWriter(destination, System.Text.Encoding.UTF8, leaveOpen: true);
 
         writer.Write(SerializationMagic);
-        writer.Write(SerializationVersion);
+        writer.Write(Layers.OfType<LayerBase<T>>().Any(layer => layer.HoldsGraphEdges)
+            ? EdgeTableSerializationVersion
+            : SerializationVersion);
         writer.Write((byte)encoding);
 
         // v10: the architecture that describes these layers, so a restore reproduces the model's input and
@@ -24016,8 +24051,9 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         if (headerRead < headerLength || System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(header) != SerializationMagic)
             throw new InvalidDataException("Expected a versioned AIDN neural-network payload.");
         int version = System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(header.AsSpan(sizeof(int)));
-        if (version != SerializationVersion)
-            throw new InvalidDataException($"Serialized network format version {version} is unsupported. Expected {SerializationVersion}.");
+        if (version != SerializationVersion && version != EdgeTableSerializationVersion)
+            throw new InvalidDataException(
+                $"Serialized network format version {version} is unsupported. Expected {SerializationVersion} or {EdgeTableSerializationVersion}.");
 
         // Declared state can change the live model. Check its payload version before installing any state.
         long innerLength = ModelStateEnvelope.ReadOwned(DeclaredState, payload, restoreAfterParameters: false);

@@ -204,6 +204,9 @@ public partial class GraphConvolutionalLayer<T> : LayerBase<T>, IAuxiliaryLossLa
     [AiDotNet.Attributes.FittedParameter(InputSized = true)]
     private Tensor<T>? _adjacencyMatrix;
 
+    // The graph that is set, sparse or dense. The field keeps a sparse one as a table, which can be saved.
+    private Tensor<T>? InstalledGraph => GraphEdges<T>.Restored(_adjacencyMatrix);
+
     /// <summary>
     /// Edge source node indices for sparse graph representation.
     /// When set via SetEdges, enables memory-efficient scatter-based aggregation.
@@ -382,9 +385,9 @@ public partial class GraphConvolutionalLayer<T> : LayerBase<T>, IAuxiliaryLossLa
 
     // The network prepares the graphs of a training step before it runs.
     private Tensor<T>? GraphInUse()
-        => _adjacencyMatrix is null || GraphStepAdjacency<T>.IsStepData(_adjacencyMatrix)
-            ? _adjacencyMatrix
-            : _preparedGraph.Prepare(_adjacencyMatrix, isDirected: false, Preparation, _suppliedNormalization);
+        => InstalledGraph is null || GraphStepAdjacency<T>.IsStepData(InstalledGraph)
+            ? InstalledGraph
+            : _preparedGraph.Prepare(GraphNeighborhood<T>.InUse(InstalledGraph), isDirected: false, Preparation, _suppliedNormalization);
 
     /// <summary>
     /// Gets whether this layer includes a trainable bias vector.
@@ -672,9 +675,9 @@ public partial class GraphConvolutionalLayer<T> : LayerBase<T>, IAuxiliaryLossLa
     private void SetAdjacencyMatrixCore(Tensor<T> adjacencyMatrix, bool isImplicitIdentity)
     {
         // Check if we need to re-extract edges (new matrix or first time)
-        bool needsExtraction = _adjacencyMatrix != adjacencyMatrix || !_edgesExtracted;
+        bool needsExtraction = InstalledGraph != adjacencyMatrix || !_edgesExtracted;
 
-        _adjacencyMatrix = adjacencyMatrix;
+        _adjacencyMatrix = GraphEdges<T>.Stored(adjacencyMatrix);
         _adjacencyIsImplicitIdentity = isImplicitIdentity;
         // Extract edges from adjacency matrix for auxiliary loss computation only if needed
         // We only extract edges from the first batch (assuming all batches have the same graph structure)
@@ -726,7 +729,7 @@ public partial class GraphConvolutionalLayer<T> : LayerBase<T>, IAuxiliaryLossLa
     /// </remarks>
     public Tensor<T>? GetAdjacencyMatrix()
     {
-        return _adjacencyMatrix;
+        return InstalledGraph;
     }
     /// <summary>
     /// Sets the edge list representation of the graph structure for sparse aggregation.
@@ -841,7 +844,7 @@ public partial class GraphConvolutionalLayer<T> : LayerBase<T>, IAuxiliaryLossLa
         // Â = I in the Kipf-Welling propagation H' = Â·H·W, so the layer remains
         // a well-defined per-node transform while production callers can still
         // provide the real graph via SetAdjacencyMatrix or SetEdges.
-        if (_adjacencyMatrix is null)
+        if (InstalledGraph is null)
         {
             if (!_implicitIdentityWhenUnset)
                 throw new InvalidOperationException(
@@ -855,9 +858,9 @@ public partial class GraphConvolutionalLayer<T> : LayerBase<T>, IAuxiliaryLossLa
         // An implicitly generated identity adjacency can go shape-stale if the node count
         // changes between calls; rebuild an identity of the right size. Explicit user-supplied
         // adjacency matrices have a fixed node count and must never be overwritten silently.
-        bool mismatched2D = _adjacencyMatrix.Shape.Length == 2
-            && (_adjacencyMatrix.Shape[0] != inferredNumNodes
-                || _adjacencyMatrix.Shape[1] != inferredNumNodes);
+        bool mismatched2D = InstalledGraph.Shape.Length == 2
+            && (InstalledGraph.Shape[0] != inferredNumNodes
+                || InstalledGraph.Shape[1] != inferredNumNodes);
 
         if (mismatched2D)
         {
@@ -865,7 +868,7 @@ public partial class GraphConvolutionalLayer<T> : LayerBase<T>, IAuxiliaryLossLa
             {
                 throw new ArgumentException(
                     $"Input node count ({inferredNumNodes}) does not match explicit adjacency matrix shape " +
-                    $"[{_adjacencyMatrix.Shape[0]}, {_adjacencyMatrix.Shape[1]}].",
+                    $"[{InstalledGraph.Shape[0]}, {InstalledGraph.Shape[1]}].",
                     nameof(input));
             }
             SetAdjacencyMatrixCore(Engine.TensorEye<T>(inferredNumNodes), isImplicitIdentity: true);
@@ -915,7 +918,7 @@ public partial class GraphConvolutionalLayer<T> : LayerBase<T>, IAuxiliaryLossLa
         int rank = input.Shape.Length;
         var graph = _useSparseAggregation ? null : GraphInUse();
 
-        if (!_useSparseAggregation && rank == 2 && graph != null && graph.Shape.Length == 2)
+        if (!_useSparseAggregation && rank == 2 && graph is { Rank: 2 } and not SparseTensor<T>)
         {
             int nodes2d = input.Shape[0];
             int outFeatures2d = _weights.Shape[1];
@@ -992,7 +995,7 @@ public partial class GraphConvolutionalLayer<T> : LayerBase<T>, IAuxiliaryLossLa
         }
         else
         {
-            // Dense aggregation using adjacency matrix multiplication
+            // Aggregation over the graph, dense or sparse
             if (graph == null)
             {
                 throw new InvalidOperationException(
@@ -1003,7 +1006,7 @@ public partial class GraphConvolutionalLayer<T> : LayerBase<T>, IAuxiliaryLossLa
             // Ensure adjacency matrix has matching rank for batch operation
             // If adjacency is 2D, broadcast adjacency to 3D
             Tensor<T> adjForBatch;
-            if (graph.Shape.Length == 2)
+            if (graph.Rank == 2 && graph is not SparseTensor<T>)
             {
                 // The graph is a constant (no gradient flows to it), so its [batchSize, nodes, nodes] broadcast is built
                 // once per (adjacency, batch size), kept device-resident, and reused, rather than re-tiled (or, for one
@@ -1019,7 +1022,7 @@ public partial class GraphConvolutionalLayer<T> : LayerBase<T>, IAuxiliaryLossLa
             // A (X W): the weight multiply first, then propagation over the graph. (A X) W with a fused linear epilogue
             // was measured too: no faster on CPU inference and noisier on CUDA at the benchmark shapes.
             var xw = BatchedMatMul3Dx2D(processInput, effectiveWeights, batchSize, numNodes, inputFeatures, outputFeatures);
-            result = ApplyActivation(AddBias(Engine.BatchMatMul(adjForBatch, xw), outputFeatures));
+            result = ApplyActivation(AddBias(GraphNeighborhood<T>.Sum(xw, adjForBatch), outputFeatures));
         }
 
         // Only store for backward pass during training - skip during inference
@@ -1289,14 +1292,14 @@ public partial class GraphConvolutionalLayer<T> : LayerBase<T>, IAuxiliaryLossLa
 
         // Expand adjacency to [batch, nodes, nodes] (if single matrix provided, broadcast first dim)
         Tensor<T> adj;
-        if (_adjacencyMatrix != null && _adjacencyMatrix.Shape.Length == 2)
+        if (InstalledGraph != null && InstalledGraph.Shape.Length == 2)
         {
             // [nodes, nodes] -> [batch, nodes, nodes]
-            adj = Engine.TensorRepeatElements(_adjacencyMatrix.Reshape([1, numNodes, numNodes]), batchSize, axis: 0);
+            adj = Engine.TensorRepeatElements(InstalledGraph.Reshape([1, numNodes, numNodes]), batchSize, axis: 0);
         }
-        else if (_adjacencyMatrix != null)
+        else if (InstalledGraph != null)
         {
-            adj = _adjacencyMatrix;
+            adj = InstalledGraph;
         }
         else
         {

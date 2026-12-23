@@ -134,6 +134,9 @@ public partial class GraphSAGELayer<T> : LayerBase<T>, IGraphConvolutionLayer<T>
     [AiDotNet.Attributes.FittedParameter(InputSized = true)]
     private Tensor<T>? _adjacencyMatrix;
 
+    // The graph that is set, sparse or dense. The field keeps a sparse one as a table, which can be saved.
+    private Tensor<T>? InstalledGraph => GraphEdges<T>.Restored(_adjacencyMatrix);
+
     /// <summary>
     /// Stores the original input shape for any-rank tensor support.
     /// </summary>
@@ -274,13 +277,13 @@ public partial class GraphSAGELayer<T> : LayerBase<T>, IGraphConvolutionLayer<T>
     /// <inheritdoc/>
     public void SetAdjacencyMatrix(Tensor<T> adjacencyMatrix)
     {
-        _adjacencyMatrix = adjacencyMatrix;
+        _adjacencyMatrix = GraphEdges<T>.Stored(adjacencyMatrix);
     }
 
     /// <inheritdoc/>
     public Tensor<T>? GetAdjacencyMatrix()
     {
-        return _adjacencyMatrix;
+        return InstalledGraph;
     }
 
     /// <summary>The primary-weight delta of the forward in progress (see <see cref="IPrimaryWeightDeltaGraphLayer{T}"/>), else null.</summary>
@@ -311,15 +314,15 @@ public partial class GraphSAGELayer<T> : LayerBase<T>, IGraphConvolutionLayer<T>
     /// <inheritdoc/>
     protected override Tensor<T> ForwardTraced(Tensor<T> input)
     {
-        if (_adjacencyMatrix == null)
+        if (InstalledGraph == null)
         {
             throw new InvalidOperationException(
                 "Adjacency matrix must be set using SetAdjacencyMatrix before calling Forward.");
         }
 
-        var graph = GraphStepAdjacency<T>.IsStepData(_adjacencyMatrix)
-            ? _adjacencyMatrix
-            : GraphNeighborhood<T>.Directed(_adjacencyMatrix, _aggregationDirection);
+        var graph = GraphStepAdjacency<T>.IsStepData(InstalledGraph)
+            ? InstalledGraph
+            : GraphNeighborhood<T>.Directed(GraphNeighborhood<T>.InUse(InstalledGraph), _aggregationDirection);
 
         // Store original shape for any-rank tensor support
         _originalInputShape = input._shape;
@@ -360,29 +363,7 @@ public partial class GraphSAGELayer<T> : LayerBase<T>, IGraphConvolutionLayer<T>
 
         int numNodes = processInput.Shape[1];
 
-        // Ensure adjacency matrix has matching rank for batch operation
-        // If adjacency is 2D [nodes, nodes] and input is 3D [batch, nodes, features], reshape to 3D
-        Tensor<T> adjForBatch;
-        if (graph.Shape.Length == 2 && processInput.Shape.Length == 3)
-        {
-            // Reshape 2D adjacency [nodes, nodes] to 3D [1, nodes, nodes] and broadcast to [batchSize, nodes, nodes]
-            if (batchSize == 1)
-            {
-                adjForBatch = Engine.Reshape(graph, [1, numNodes, numNodes]);
-            }
-            else
-            {
-                // Broadcast: repeat adjacency matrix for each batch item using Engine.TensorTile
-                var adjReshaped = Engine.Reshape(graph, [1, numNodes, numNodes]);
-                adjForBatch = Engine.TensorTile(adjReshaped, [batchSize, 1, 1]);
-            }
-        }
-        else
-        {
-            adjForBatch = graph;
-        }
-
-
+        var adjForBatch = GraphNeighborhood<T>.ForBatch(graph, batchSize);
         var preNorm = Combine(processInput, adjForBatch, batchSize, numNodes);
 
         Tensor<T> output;
@@ -432,7 +413,7 @@ public partial class GraphSAGELayer<T> : LayerBase<T>, IGraphConvolutionLayer<T>
             // One mean over the node and its neighbours, one weight matrix.
             var count = Engine.TensorAddScalar(GraphNeighborhood<T>.Degrees(adjacency), NumOps.One);
             Tensor<T> Mean(Tensor<T> values, int width) => Engine.TensorDivide(
-                Engine.TensorAdd(values, Engine.BatchMatMul(adjacency, values)), Engine.TensorTile(count, [1, 1, width]));
+                Engine.TensorAdd(values, GraphNeighborhood<T>.Sum(values, adjacency)), Engine.TensorTile(count, [1, 1, width]));
             Tensor<T> Project(Tensor<T> values)
                 => BatchedMatMul3Dx2D(values, EffectiveSelfWeights, batchSize, numNodes, _inputFeatures, BranchFeatures);
             // A mean and a weight matrix can swap places; the graph is multiplied with whichever is narrower.
@@ -471,7 +452,7 @@ public partial class GraphSAGELayer<T> : LayerBase<T>, IGraphConvolutionLayer<T>
             case SAGEAggregatorType.MeanPool:
                 return Narrow(values => GraphNeighborhood<T>.Mean(values, adjacency));
             default:
-                return Narrow(values => Engine.BatchMatMul(adjacency, values));
+                return Narrow(values => GraphNeighborhood<T>.Sum(values, adjacency));
         }
 
         // A weighted sum over the neighbours and a weight matrix can swap places; the graph, which has a row and a column per
@@ -493,9 +474,9 @@ public partial class GraphSAGELayer<T> : LayerBase<T>, IGraphConvolutionLayer<T>
 
         // While a training plan is traced the adjacency is the step's data, so the neighbour lists cannot be read on the
         // host: every node is then offered to every row, and the recorded adjacency column decides who takes it.
-        bool graphIsReplayedData = AiDotNet.Tensors.Engines.Compilation.GraphMode.IsActive
+        bool graphIsReplayedData = adjacency is not SparseTensor<T> && AiDotNet.Tensors.Engines.Compilation.GraphMode.IsActive
             && !AiDotNet.Tensors.Engines.Compilation.GraphMode.IsInferenceTrace
-            && GraphStepAdjacency<T>.IsStepData(_adjacencyMatrix);
+            && GraphStepAdjacency<T>.IsStepData(InstalledGraph);
         if (graphIsReplayedData)
         {
             var isEdge = Engine.TensorSubtract(Tensor<T>.CreateDefault(adjacency._shape, NumOps.One), Engine.TensorEquals(adjacency, NumOps.Zero));
@@ -511,7 +492,7 @@ public partial class GraphSAGELayer<T> : LayerBase<T>, IGraphConvolutionLayer<T>
             return Engine.Reshape(hidden, [batchSize, numNodes, _lstmHiddenSize]);
         }
 
-        var (sources, activeRows, steps) = NeighborSequences(adjacency, numNodes);
+        var (sources, activeRows, steps) = NeighborSequences(adjacency, batchSize, numNodes);
         for (int t = 0; t < steps; t++)
         {
             var step = Engine.TensorIndexSelect(flatInput, new Tensor<int>(sources[t], [rows]), 0);
@@ -522,30 +503,27 @@ public partial class GraphSAGELayer<T> : LayerBase<T>, IGraphConvolutionLayer<T>
     }
 
     // Per step t, the t-th neighbour of every row (row 0 where there is none) and 1 where there is one.
-    private (int[][] Sources, T[][] Active, int Steps) NeighborSequences(Tensor<T> adjacency, int numNodes)
+    private static (int[][] Sources, T[][] Active, int Steps) NeighborSequences(Tensor<T> adjacency, int batchSize, int numNodes)
     {
-        var values = adjacency.ToVector().ToArray();
-        int rows = values.Length / numNodes;
-        var neighbors = new List<int>[rows];
-        for (int row = 0; row < rows; row++)
+        // One graph for the whole batch, or one for each item.
+        var graphs = Enumerable.Range(0, batchSize)
+            .Select(item => GraphEdges<T>.Of(adjacency.Rank == 2 ? adjacency : adjacency.Slice(item).Contiguous())).ToArray();
+        var neighbors = new int[batchSize * numNodes][];
+        for (int row = 0; row < neighbors.Length; row++)
         {
-            int graphStart = row / numNodes * numNodes;
-            var held = new List<int>();
-            for (int column = 0; column < numNodes; column++)
-            {
-                if (!EqualityComparer<T>.Default.Equals(values[(row * numNodes) + column], NumOps.Zero))
-                    held.Add(graphStart + column);
-            }
-            neighbors[row] = held;
+            int item = row / numNodes;
+            var edges = graphs[item];
+            neighbors[row] = Enumerable.Range(edges.Start(row % numNodes), edges.Degree(row % numNodes))
+                .Select(edge => (item * numNodes) + edges.Neighbors[edge]).ToArray();
         }
 
-        int steps = neighbors.Max(held => held.Count);
+        int steps = neighbors.Max(held => held.Length);
         var sources = new int[steps][];
         var active = new T[steps][];
         for (int t = 0; t < steps; t++)
         {
-            sources[t] = Array.ConvertAll(neighbors, held => t < held.Count ? held[t] : 0);
-            active[t] = Array.ConvertAll(neighbors, held => t < held.Count ? NumOps.One : NumOps.Zero);
+            sources[t] = Array.ConvertAll(neighbors, held => t < held.Length ? held[t] : 0);
+            active[t] = Array.ConvertAll(neighbors, held => t < held.Length ? NumOps.One : NumOps.Zero);
         }
         return (sources, active, steps);
     }
