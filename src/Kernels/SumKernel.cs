@@ -30,7 +30,7 @@ namespace AiDotNet.Kernels;
 /// - RBF(short) + RBF(long): Capture both local and global patterns
 /// </para>
 /// </remarks>
-public class SumKernel<T> : IKernelFunction<T>
+public class SumKernel<T> : IKernelFunction<T>, IColumnKernel<T>
 {
     /// <summary>
     /// The list of kernels to sum together.
@@ -74,6 +74,10 @@ public class SumKernel<T> : IKernelFunction<T>
 
         _kernels = kernels;
     }
+
+    /// <inheritdoc/>
+    IKernelFunction<T> IColumnKernel<T>.SelectColumns(int[] active, int inputFeatures)
+        => new SumKernel<T>(Array.ConvertAll(_kernels, kernel => kernel.SelectColumns(active, inputFeatures)));
 
     /// <summary>
     /// Calculates the Sum kernel value between two vectors.

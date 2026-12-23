@@ -205,6 +205,7 @@ public partial class HeteroscedasticGaussianProcess<T> : GaussianProcessBase<T>
     /// </remarks>
     public Vector<T>? GetNoiseVariances()
     {
+        EnsureFitIsCurrent();
         return _noiseVariances?.Clone();
     }
 
@@ -225,7 +226,7 @@ public partial class HeteroscedasticGaussianProcess<T> : GaussianProcessBase<T>
     /// This continues until convergence or max iterations reached.
     /// </para>
     /// </remarks>
-    public override void Fit(Matrix<T> X, Vector<T> y)
+    protected override void FitCore(Matrix<T> X, Vector<T> y)
     {
         if (X is null) throw new ArgumentNullException(nameof(X));
         if (y is null) throw new ArgumentNullException(nameof(y));
@@ -330,7 +331,7 @@ public partial class HeteroscedasticGaussianProcess<T> : GaussianProcessBase<T>
             var rowA = _X.GetRow(ri);
             for (int cj = 0; cj < _X.Rows; cj++)
             {
-                meanKernelMatrix[ri, cj] = _meanKernel.Calculate(rowA, _X.GetRow(cj));
+                meanKernelMatrix[ri, cj] = OnSelection(_meanKernel).Calculate(rowA, _X.GetRow(cj));
             }
         }
 
@@ -374,7 +375,7 @@ public partial class HeteroscedasticGaussianProcess<T> : GaussianProcessBase<T>
             var rowA = _X.GetRow(ri);
             for (int cj = 0; cj < _X.Rows; cj++)
             {
-                meanKernelMatrix[ri, cj] = _meanKernel.Calculate(rowA, _X.GetRow(cj));
+                meanKernelMatrix[ri, cj] = OnSelection(_meanKernel).Calculate(rowA, _X.GetRow(cj));
             }
         }
 
@@ -394,7 +395,7 @@ public partial class HeteroscedasticGaussianProcess<T> : GaussianProcessBase<T>
             var rowA = _X.GetRow(ri);
             for (int cj = 0; cj < _X.Rows; cj++)
             {
-                rawNoiseKernel[ri, cj] = _noiseKernel.Calculate(rowA, _X.GetRow(cj));
+                rawNoiseKernel[ri, cj] = OnSelection(_noiseKernel).Calculate(rowA, _X.GetRow(cj));
             }
         }
         var L_noise = CholeskyDecomposition(GaussianProcessEngineOps.AddToDiagonal(
@@ -457,6 +458,9 @@ public partial class HeteroscedasticGaussianProcess<T> : GaussianProcessBase<T>
     /// </para>
     /// </remarks>
     public (Vector<T> Mean, Vector<T> PredictiveVariance, Vector<T> NoiseVariance) PredictWithUncertainty(Matrix<T> XNew)
+        => PredictWithUncertaintyCore(SelectInput(XNew));
+
+    private (Vector<T> Mean, Vector<T> PredictiveVariance, Vector<T> NoiseVariance) PredictWithUncertaintyCore(Matrix<T> XNew)
     {
         if (!_isTrained)
             throw new InvalidOperationException("Model must be trained before prediction.");
@@ -474,7 +478,7 @@ public partial class HeteroscedasticGaussianProcess<T> : GaussianProcessBase<T>
             var rowA = _X.GetRow(ri);
             for (int cj = 0; cj < _X.Rows; cj++)
             {
-                noiseKernelMatrix[ri, cj] = _noiseKernel.Calculate(rowA, _X.GetRow(cj));
+                noiseKernelMatrix[ri, cj] = OnSelection(_noiseKernel).Calculate(rowA, _X.GetRow(cj));
             }
         }
 
@@ -490,7 +494,7 @@ public partial class HeteroscedasticGaussianProcess<T> : GaussianProcessBase<T>
             var rowA = XNew.GetRow(ri);
             for (int cj = 0; cj < _X.Rows; cj++)
             {
-                meanCross[ri, cj] = _meanKernel.Calculate(rowA, _X.GetRow(cj));
+                meanCross[ri, cj] = OnSelection(_meanKernel).Calculate(rowA, _X.GetRow(cj));
             }
         }
 
@@ -500,7 +504,7 @@ public partial class HeteroscedasticGaussianProcess<T> : GaussianProcessBase<T>
             var rowA = XNew.GetRow(ri);
             for (int cj = 0; cj < _X.Rows; cj++)
             {
-                noiseCross[ri, cj] = _noiseKernel.Calculate(rowA, _X.GetRow(cj));
+                noiseCross[ri, cj] = OnSelection(_noiseKernel).Calculate(rowA, _X.GetRow(cj));
             }
         }
 
@@ -518,7 +522,7 @@ public partial class HeteroscedasticGaussianProcess<T> : GaussianProcessBase<T>
         for (int ri = 0; ri < XNew.Rows; ri++)
         {
             var rowA = XNew.GetRow(ri);
-            meanSelf[ri] = _meanKernel.Calculate(rowA, rowA);
+            meanSelf[ri] = OnSelection(_meanKernel).Calculate(rowA, rowA);
         }
 
         var kStarStar = Tensor<T>.FromVector(meanSelf);
@@ -541,12 +545,12 @@ public partial class HeteroscedasticGaussianProcess<T> : GaussianProcessBase<T>
     /// is the total uncertainty (predictive + noise variance).
     /// </para>
     /// </remarks>
-    public override (T mean, T variance) Predict(Vector<T> x)
+    protected override (T mean, T variance) PredictCore(Vector<T> x)
     {
         // Convert single point to matrix
         var XNew = Tensor<T>.FromVector(x).Reshape(new[] { 1, x.Length }).ToMatrix();
 
-        var (means, predVars, _) = PredictWithUncertainty(XNew);
+        var (means, predVars, _) = PredictWithUncertaintyCore(XNew);
         // Return PREDICTIVE (epistemic) variance only, not total variance.
         // The IGaussianProcess interface variance represents model uncertainty about the
         // function value, not observation noise. Epistemic variance should be low near

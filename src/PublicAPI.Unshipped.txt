@@ -30037,6 +30037,47 @@ override AiDotNet.NeuralNetworks.HopfieldNetwork<T>.RegisterGeneratedParameterCo
 *REMOVED*AiDotNet.Models.Options.TESTOptions<T>.DropoutRate.set -> void
 *REMOVED*AiDotNet.Models.Options.TESTOptions<T>.ModelSize.get -> AiDotNet.Enums.FoundationModelSize
 *REMOVED*AiDotNet.Models.Options.TESTOptions<T>.ModelSize.set -> void
+*REMOVED*abstract AiDotNet.GaussianProcesses.GaussianProcessBase<T>.Fit(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! X, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> void
+*REMOVED*abstract AiDotNet.GaussianProcesses.GaussianProcessBase<T>.Predict(AiDotNet.Tensors.LinearAlgebra.Vector<T>! x) -> (T mean, T variance)
+*REMOVED*override AiDotNet.GaussianProcesses.DeepGaussianProcess<T>.Fit(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! X, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> void
+*REMOVED*override AiDotNet.GaussianProcesses.DeepGaussianProcess<T>.Predict(AiDotNet.Tensors.LinearAlgebra.Vector<T>! x) -> (T mean, T variance)
+*REMOVED*override AiDotNet.GaussianProcesses.GPWithMCMC<T>.Fit(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! X, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> void
+*REMOVED*override AiDotNet.GaussianProcesses.GPWithMCMC<T>.Predict(AiDotNet.Tensors.LinearAlgebra.Vector<T>! x) -> (T mean, T variance)
+*REMOVED*override AiDotNet.GaussianProcesses.HeteroscedasticGaussianProcess<T>.Fit(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! X, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> void
+*REMOVED*override AiDotNet.GaussianProcesses.HeteroscedasticGaussianProcess<T>.Predict(AiDotNet.Tensors.LinearAlgebra.Vector<T>! x) -> (T mean, T variance)
+*REMOVED*override AiDotNet.GaussianProcesses.MultiOutputGaussianProcess<T>.Fit(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! X, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> void
+*REMOVED*override AiDotNet.GaussianProcesses.MultiOutputGaussianProcess<T>.Predict(AiDotNet.Tensors.LinearAlgebra.Vector<T>! x) -> (T mean, T variance)
+*REMOVED*override AiDotNet.GaussianProcesses.MultiTaskGaussianProcess<T>.Fit(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! X, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> void
+*REMOVED*override AiDotNet.GaussianProcesses.MultiTaskGaussianProcess<T>.Predict(AiDotNet.Tensors.LinearAlgebra.Vector<T>! x) -> (T mean, T variance)
+*REMOVED*override AiDotNet.GaussianProcesses.SparseGaussianProcess<T>.Fit(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! X, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> void
+*REMOVED*override AiDotNet.GaussianProcesses.SparseGaussianProcess<T>.Predict(AiDotNet.Tensors.LinearAlgebra.Vector<T>! x) -> (T mean, T variance)
+*REMOVED*override AiDotNet.GaussianProcesses.SparseVariationalGaussianProcess<T>.Fit(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! X, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> void
+*REMOVED*override AiDotNet.GaussianProcesses.SparseVariationalGaussianProcess<T>.Predict(AiDotNet.Tensors.LinearAlgebra.Vector<T>! x) -> (T mean, T variance)
+*REMOVED*override AiDotNet.GaussianProcesses.StandardGaussianProcess<T>.Fit(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! X, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> void
+*REMOVED*override AiDotNet.GaussianProcesses.StandardGaussianProcess<T>.Predict(AiDotNet.Tensors.LinearAlgebra.Vector<T>! x) -> (T mean, T variance)
+*REMOVED*override AiDotNet.GaussianProcesses.StudentTGaussianProcess<T>.Fit(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! X, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> void
+*REMOVED*override AiDotNet.GaussianProcesses.StudentTGaussianProcess<T>.Predict(AiDotNet.Tensors.LinearAlgebra.Vector<T>! x) -> (T mean, T variance)
+*REMOVED*override AiDotNet.GaussianProcesses.VariationalGaussianProcess<T>.Fit(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! X, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> void
+*REMOVED*override AiDotNet.GaussianProcesses.VariationalGaussianProcess<T>.Predict(AiDotNet.Tensors.LinearAlgebra.Vector<T>! x) -> (T mean, T variance)
+*REMOVED*AiDotNet.Finance.Volatility.ClassicalVolatilityModelBase<T>.GetActiveFeatureIndices() -> System.Collections.Generic.IEnumerable<int>!
+*REMOVED*AiDotNet.Finance.Volatility.ClassicalVolatilityModelBase<T>.IsFeatureUsed(int featureIndex) -> bool
+*REMOVED*AiDotNet.Finance.Volatility.ClassicalVolatilityModelBase<T>.SetActiveFeatureIndices(System.Collections.Generic.IEnumerable<int>! featureIndices) -> void
+*REMOVED*AiDotNet.ModelLoading.Pretrained.OnnxFullModelAdapter<T>.GetActiveFeatureIndices() -> System.Collections.Generic.IEnumerable<int>!
+*REMOVED*AiDotNet.ModelLoading.Pretrained.OnnxFullModelAdapter<T>.IsFeatureUsed(int featureIndex) -> bool
+*REMOVED*AiDotNet.ModelLoading.Pretrained.OnnxFullModelAdapter<T>.SetActiveFeatureIndices(System.Collections.Generic.IEnumerable<int>! featureIndices) -> void
+*REMOVED*virtual AiDotNet.Diffusion.DiffusionModelBase<T>.GetActiveFeatureIndices() -> System.Collections.Generic.IEnumerable<int>!
+*REMOVED*virtual AiDotNet.Diffusion.DiffusionModelBase<T>.IsFeatureUsed(int featureIndex) -> bool
+*REMOVED*virtual AiDotNet.Diffusion.DiffusionModelBase<T>.SetActiveFeatureIndices(System.Collections.Generic.IEnumerable<int>! featureIndices) -> void
+*REMOVED*virtual AiDotNet.Diffusion.NoisePredictors.NoisePredictorBase<T>.GetActiveFeatureIndices() -> System.Collections.Generic.IEnumerable<int>!
+*REMOVED*virtual AiDotNet.Diffusion.NoisePredictors.NoisePredictorBase<T>.IsFeatureUsed(int featureIndex) -> bool
+*REMOVED*virtual AiDotNet.Diffusion.NoisePredictors.NoisePredictorBase<T>.SetActiveFeatureIndices(System.Collections.Generic.IEnumerable<int>! featureIndices) -> void
+*REMOVED*virtual AiDotNet.Diffusion.VAE.VAEModelBase<T>.GetActiveFeatureIndices() -> System.Collections.Generic.IEnumerable<int>!
+*REMOVED*virtual AiDotNet.Diffusion.VAE.VAEModelBase<T>.IsFeatureUsed(int featureIndex) -> bool
+*REMOVED*virtual AiDotNet.Diffusion.VAE.VAEModelBase<T>.SetActiveFeatureIndices(System.Collections.Generic.IEnumerable<int>! featureIndices) -> void
+*REMOVED*virtual AiDotNet.ReinforcementLearning.Agents.ReinforcementLearningAgentBase<T>.GetActiveFeatureIndices() -> System.Collections.Generic.IEnumerable<int>!
+*REMOVED*virtual AiDotNet.ReinforcementLearning.Agents.ReinforcementLearningAgentBase<T>.IsFeatureUsed(int featureIndex) -> bool
+*REMOVED*virtual AiDotNet.ReinforcementLearning.Agents.ReinforcementLearningAgentBase<T>.SetActiveFeatureIndices(System.Collections.Generic.IEnumerable<int>! indices) -> void
+*REMOVED*override AiDotNet.NeuralNetworks.SuperNet<T>.SetActiveFeatureIndices(System.Collections.Generic.IEnumerable<int>! featureIndices) -> void
 AiDotNet.ComputerVision.Segmentation.OpenVocabulary.CATSegOptions.AggregatorLayers.get -> int
 AiDotNet.ComputerVision.Segmentation.OpenVocabulary.CATSegOptions.AggregatorLayers.set -> void
 AiDotNet.ComputerVision.Segmentation.OpenVocabulary.CATSegOptions.AttentionHeads.get -> int
@@ -30284,3 +30325,31 @@ AiDotNet.Models.Options.OptimizationAlgorithmOptions<T, TInput, TOutput>.EarlySt
 *REMOVED*AiDotNet.Models.Options.KnowledgeDistillationOptions<T, TInput, TOutput>.TeacherModelType.set -> void
 *REMOVED*AiDotNet.Models.Options.OptimizationAlgorithmOptions<T, TInput, TOutput>.BadFitPatience.get -> int
 *REMOVED*AiDotNet.Models.Options.OptimizationAlgorithmOptions<T, TInput, TOutput>.BadFitPatience.set -> void
+AiDotNet.GaussianProcesses.GaussianProcessBase<T>.Fit(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! X, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> void
+AiDotNet.GaussianProcesses.GaussianProcessBase<T>.Predict(AiDotNet.Tensors.LinearAlgebra.Vector<T>! x) -> (T mean, T variance)
+abstract AiDotNet.GaussianProcesses.GaussianProcessBase<T>.FitCore(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! X, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> void
+abstract AiDotNet.GaussianProcesses.GaussianProcessBase<T>.PredictCore(AiDotNet.Tensors.LinearAlgebra.Vector<T>! x) -> (T mean, T variance)
+override AiDotNet.GaussianProcesses.GaussianProcessBase<T>.GetActiveFeatureIndices() -> System.Collections.Generic.IEnumerable<int>!
+override AiDotNet.GaussianProcesses.GaussianProcessBase<T>.IsFeatureUsed(int featureIndex) -> bool
+override AiDotNet.GaussianProcesses.GaussianProcessBase<T>.RegisterGeneratedState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.GaussianProcesses.GaussianProcessBase<T>.SetActiveFeatureIndices(System.Collections.Generic.IEnumerable<int>! featureIndices) -> void
+override AiDotNet.GaussianProcesses.DeepGaussianProcess<T>.FitCore(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! X, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> void
+override AiDotNet.GaussianProcesses.DeepGaussianProcess<T>.PredictCore(AiDotNet.Tensors.LinearAlgebra.Vector<T>! x) -> (T mean, T variance)
+override AiDotNet.GaussianProcesses.GPWithMCMC<T>.FitCore(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! X, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> void
+override AiDotNet.GaussianProcesses.GPWithMCMC<T>.PredictCore(AiDotNet.Tensors.LinearAlgebra.Vector<T>! x) -> (T mean, T variance)
+override AiDotNet.GaussianProcesses.HeteroscedasticGaussianProcess<T>.FitCore(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! X, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> void
+override AiDotNet.GaussianProcesses.HeteroscedasticGaussianProcess<T>.PredictCore(AiDotNet.Tensors.LinearAlgebra.Vector<T>! x) -> (T mean, T variance)
+override AiDotNet.GaussianProcesses.MultiOutputGaussianProcess<T>.FitCore(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! X, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> void
+override AiDotNet.GaussianProcesses.MultiOutputGaussianProcess<T>.PredictCore(AiDotNet.Tensors.LinearAlgebra.Vector<T>! x) -> (T mean, T variance)
+override AiDotNet.GaussianProcesses.MultiTaskGaussianProcess<T>.FitCore(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! X, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> void
+override AiDotNet.GaussianProcesses.MultiTaskGaussianProcess<T>.PredictCore(AiDotNet.Tensors.LinearAlgebra.Vector<T>! x) -> (T mean, T variance)
+override AiDotNet.GaussianProcesses.SparseGaussianProcess<T>.FitCore(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! X, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> void
+override AiDotNet.GaussianProcesses.SparseGaussianProcess<T>.PredictCore(AiDotNet.Tensors.LinearAlgebra.Vector<T>! x) -> (T mean, T variance)
+override AiDotNet.GaussianProcesses.SparseVariationalGaussianProcess<T>.FitCore(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! X, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> void
+override AiDotNet.GaussianProcesses.SparseVariationalGaussianProcess<T>.PredictCore(AiDotNet.Tensors.LinearAlgebra.Vector<T>! x) -> (T mean, T variance)
+override AiDotNet.GaussianProcesses.StandardGaussianProcess<T>.FitCore(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! X, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> void
+override AiDotNet.GaussianProcesses.StandardGaussianProcess<T>.PredictCore(AiDotNet.Tensors.LinearAlgebra.Vector<T>! x) -> (T mean, T variance)
+override AiDotNet.GaussianProcesses.StudentTGaussianProcess<T>.FitCore(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! X, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> void
+override AiDotNet.GaussianProcesses.StudentTGaussianProcess<T>.PredictCore(AiDotNet.Tensors.LinearAlgebra.Vector<T>! x) -> (T mean, T variance)
+override AiDotNet.GaussianProcesses.VariationalGaussianProcess<T>.FitCore(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! X, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> void
+override AiDotNet.GaussianProcesses.VariationalGaussianProcess<T>.PredictCore(AiDotNet.Tensors.LinearAlgebra.Vector<T>! x) -> (T mean, T variance)

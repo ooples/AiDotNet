@@ -36,7 +36,7 @@ using AiDotNet.Tensors.Helpers;
 /// - Deep kernel learning (combining with neural networks)
 /// </para>
 /// </remarks>
-public class RFFKernel<T> : IKernelFunction<T>
+public class RFFKernel<T> : IKernelFunction<T>, IColumnKernel<T>
 {
     /// <summary>
     /// The random frequency vectors (ω).
@@ -333,6 +333,27 @@ public class RFFKernel<T> : IKernelFunction<T>
 
         return engine.TensorMultiplyScalar(engine.TensorCos(shifted),
             _numOps.FromDouble(Math.Sqrt(2.0 * _outputScale / _numFeatures)));
+    }
+
+    /// <inheritdoc/>
+    IKernelFunction<T> IColumnKernel<T>.SelectColumns(int[] active, int inputFeatures)
+    {
+        KernelColumnSelection.RequireFullWidth(this, _inputDim, active, inputFeatures);
+        return new RFFKernel<T>(this, active);
+    }
+
+    /// <summary>The kernel over some of the input columns: the random frequencies of the others are left out.</summary>
+    private RFFKernel(RFFKernel<T> source, int[] active)
+    {
+        _inputDim = active.Length;
+        _numFeatures = source._numFeatures;
+        _kernelType = source._kernelType;
+        _lengthScale = source._lengthScale;
+        _outputScale = source._outputScale;
+        _numOps = source._numOps;
+        _phases = source._phases;
+        _wideKernel = source._wideKernel is { } wide ? new RFFKernel<double>(wide, active) : null;
+        _frequencies = _wideKernel is null ? InputFeatureSelection.Columns(source._frequencies, active) : source._frequencies;
     }
 
     /// <summary>

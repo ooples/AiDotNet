@@ -31,7 +31,6 @@ public sealed class ClassicalVolatilityModelOptions : ModelOptions
 /// </remarks>
 public abstract class ClassicalVolatilityModelBase<T> :
     IVolatilityModel<T>,
-    IFeatureAware,
     IParameterizable<T, Tensor<T>, Tensor<T>>
 {
     private const int MinimumFitReturnCount = 10;
@@ -444,15 +443,6 @@ public abstract class ClassicalVolatilityModelBase<T> :
         stream.CopyTo(ms);
         Deserialize(ms.ToArray());
     }
-
-    // ---- Feature flags (univariate model — a single return feature) -----------------------------------
-
-    /// <inheritdoc/>
-    public IEnumerable<int> GetActiveFeatureIndices() => new[] { 0 };
-    /// <inheritdoc/>
-    public void SetActiveFeatureIndices(IEnumerable<int> featureIndices) { }
-    /// <inheritdoc/>
-    public bool IsFeatureUsed(int featureIndex) => featureIndex == 0;
 
     // ---- Cloning --------------------------------------------------------------------------------------
 

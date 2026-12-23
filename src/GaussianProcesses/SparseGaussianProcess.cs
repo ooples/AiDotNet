@@ -151,7 +151,7 @@ public partial class SparseGaussianProcess<T> : GaussianProcessBase<T>
     /// After calling this method, your model is ready to make predictions on new data points.
     /// </para>
     /// </remarks>
-    public override void Fit(Matrix<T> X, Vector<T> y)
+    protected override void FitCore(Matrix<T> X, Vector<T> y)
     {
         _X = X;
         _y = y;
@@ -342,10 +342,10 @@ public partial class SparseGaussianProcess<T> : GaussianProcessBase<T>
     /// like in scientific experiments, medical diagnoses, or financial forecasting.
     /// </para>
     /// </remarks>
-    public override (T mean, T variance) Predict(Vector<T> x)
+    protected override (T mean, T variance) PredictCore(Vector<T> x)
     {
         var Kus = CalculateKernelVector(_inducingPoints, x);
-        var Kss = _kernel.Calculate(x, x);
+        var Kss = OnSelection(_kernel).Calculate(x, x);
 
         var f_mean = Kus.DotProduct(_alpha);
 
@@ -384,9 +384,9 @@ public partial class SparseGaussianProcess<T> : GaussianProcessBase<T>
     public override void UpdateKernel(IKernelFunction<T> kernel)
     {
         _kernel = kernel;
-        if (!_X.IsEmpty && !_y.IsEmpty)
+        if (TrainingDataIsCurrent && !_X.IsEmpty && !_y.IsEmpty)
         {
-            Fit(_X, _y);
+            FitCore(_X, _y);
         }
     }
 
@@ -459,7 +459,7 @@ public partial class SparseGaussianProcess<T> : GaussianProcessBase<T>
         {
             for (int j = 0; j < X2.Rows; j++)
             {
-                K[i, j] = _kernel.Calculate(X1.GetRow(i), X2.GetRow(j));
+                K[i, j] = OnSelection(_kernel).Calculate(X1.GetRow(i), X2.GetRow(j));
             }
         }
 
@@ -491,7 +491,7 @@ public partial class SparseGaussianProcess<T> : GaussianProcessBase<T>
         var k = new Vector<T>(X.Rows);
         for (int i = 0; i < X.Rows; i++)
         {
-            k[i] = _kernel.Calculate(X.GetRow(i), x);
+            k[i] = OnSelection(_kernel).Calculate(X.GetRow(i), x);
         }
 
         return k;
@@ -524,7 +524,7 @@ public partial class SparseGaussianProcess<T> : GaussianProcessBase<T>
         var diag = new Vector<T>(X.Rows);
         for (int i = 0; i < X.Rows; i++)
         {
-            diag[i] = _kernel.Calculate(X.GetRow(i), X.GetRow(i));
+            diag[i] = OnSelection(_kernel).Calculate(X.GetRow(i), X.GetRow(i));
         }
 
         return diag;

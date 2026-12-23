@@ -55,13 +55,15 @@ public sealed class MultiOutputRegressor<T>
             throw new ArgumentException("Multi-output target must have at least one column.", nameof(expectedOutput));
         }
 
+        var selected = InputFeatureSelection.Cut(input, _activeFeatures, 0);
+        _inputFeatures = InputFeatureSelection.InputWidth(_activeFeatures, input.Columns);
         _heads.Clear();
         for (var j = 0; j < expectedOutput.Columns; j++)
         {
             var yj = AiDotNetEngine.Current.GetColumn(expectedOutput, j);
 
             var head = _baseFactory();
-            head.Train(input, yj);
+            head.Train(selected, yj);
             _heads.Add(head);
         }
     }
@@ -75,6 +77,7 @@ public sealed class MultiOutputRegressor<T>
                 "MultiOutputRegressor has not been trained. Call Train(input, expectedOutput) before Predict().");
         }
 
+        input = InputFeatureSelection.Cut(input, _activeFeatures, _inputFeatures);
         var result = new Matrix<T>(input.Rows, _heads.Count);
         for (var j = 0; j < _heads.Count; j++)
         {
@@ -198,32 +201,74 @@ public sealed class MultiOutputRegressor<T>
             total = engine.Divide(total, NumOps.FromDouble(_heads.Count));
         }
 
-        return keys.Zip(total, (k, v) => new KeyValuePair<string, T>(k, v))
+        // The heads number the columns they were given; name the columns of the data instead.
+        var importances = keys.Zip(total, (k, v) => new KeyValuePair<string, T>(DataFeatureName(k), v))
             .ToDictionary(kv => kv.Key, kv => kv.Value);
+        if (_activeFeatures is null) return importances;
+
+        // A feature left out has no influence.
+        string? prefix = keys.Select(k => k.TrimEnd(Digits)).FirstOrDefault(k => k.Length > 0);
+        foreach (int feature in Enumerable.Range(0, _inputFeatures).Except(_activeFeatures))
+        {
+            if (prefix is not null) importances[prefix + feature.ToString(CultureInfo.InvariantCulture)] = zero;
+        }
+
+        return importances;
     }
 
-    /// <inheritdoc />
+    private static readonly char[] Digits = "0123456789".ToCharArray();
+
+    /// <summary>
+    /// The name of a feature with its number in the data, from the name a head gives it, such as <c>Feature_1</c>.
+    /// </summary>
+    private string DataFeatureName(string name)
+    {
+        string prefix = name.TrimEnd(Digits);
+        return _activeFeatures is { } active
+            && int.TryParse(name.Substring(prefix.Length), NumberStyles.None, CultureInfo.InvariantCulture, out int column)
+            && column < active.Length
+                ? prefix + active[column].ToString(CultureInfo.InvariantCulture)
+                : name;
+    }
+
+    // The columns in use, in the order given, or null for all; and the number of columns of the training data, or 0 when it
+    // is not known. The heads only ever see the columns in use, so any kind of head can be restricted.
+    private int[]? _activeFeatures;
+    private int _inputFeatures;
+
+    /// <summary>
+    /// Restricts the model to some columns of the data: training and prediction then ignore the rest.
+    /// </summary>
+    /// <param name="featureIndices">Column numbers, starting at 0: at least one, and none twice.</param>
+    /// <remarks>
+    /// A different selection discards the trained heads, so train again after changing it. Selecting every column of the
+    /// training data changes nothing. Methods accept data with all columns, or with just the selected ones in this order.
+    /// The selection is saved and copied with the model.
+    /// </remarks>
     public void SetActiveFeatureIndices(IEnumerable<int> featureIndices)
     {
-        var idx = featureIndices.ToList();
-        foreach (var head in _heads)
-        {
-            if (head is IFeatureAware fa)
-            {
-                fa.SetActiveFeatureIndices(idx);
-            }
-        }
+        int[] selection = InputFeatureSelection.Validate(featureIndices, _inputFeatures);
+        if (InputFeatureSelection.IsCurrent(selection, _activeFeatures, _inputFeatures)) return;
+        _activeFeatures = selection;
+        _heads.Clear();
     }
 
     /// <inheritdoc />
-    public bool IsFeatureUsed(int featureIndex)
-        => _heads.Any(h => h is IFeatureAware fa && fa.IsFeatureUsed(featureIndex));
+    public bool IsFeatureUsed(int featureIndex) => GetActiveFeatureIndices().Contains(featureIndex);
 
-    /// <inheritdoc />
+    /// <summary>
+    /// Gets the columns of the data that the trained heads use; before training, the selected ones.
+    /// </summary>
     public IEnumerable<int> GetActiveFeatureIndices()
-        => _heads.OfType<IFeatureAware>().SelectMany(fa => fa.GetActiveFeatureIndices()).Distinct();
+    {
+        if (_heads.Count == 0 && _activeFeatures is not null) return (int[])_activeFeatures.Clone();
+        var used = _heads.OfType<IFeatureAware>().SelectMany(head => head.GetActiveFeatureIndices()).Distinct();
+        return _activeFeatures is { } active ? used.Where(column => column < active.Length).Select(column => active[column]) : used;
+    }
 
-    // --- Serialization: length-prefixed concatenation of each head's bytes. ---
+    // --- Serialization: length-prefixed concatenation of each head's bytes, then the selected features if there are any. ---
+
+    private const int SelectionMarker = 0x4C455346; // "FSEL"
 
     /// <inheritdoc />
     public byte[] Serialize()
@@ -238,6 +283,18 @@ public sealed class MultiOutputRegressor<T>
             w.Write(bytes);
         }
 
+        if (_activeFeatures is { } active)
+        {
+            w.Write(SelectionMarker);
+            w.Write(_inputFeatures);
+            w.Write(active.Length);
+            foreach (int feature in active)
+            {
+                w.Write(feature);
+            }
+        }
+
+        w.Flush();
         return ms.ToArray();
     }
 
@@ -255,6 +312,22 @@ public sealed class MultiOutputRegressor<T>
             var head = _baseFactory();
             head.Deserialize(bytes);
             _heads.Add(head);
+        }
+
+        // A file without a selection ends here.
+        _activeFeatures = null;
+        _inputFeatures = 0;
+        if (ms.Position < ms.Length && r.ReadInt32() == SelectionMarker)
+        {
+            int inputFeatures = r.ReadInt32();
+            var active = new int[r.ReadInt32()];
+            for (var k = 0; k < active.Length; k++)
+            {
+                active[k] = r.ReadInt32();
+            }
+
+            _activeFeatures = InputFeatureSelection.Validate(active, inputFeatures);
+            _inputFeatures = inputFeatures;
         }
     }
 
@@ -287,7 +360,11 @@ public sealed class MultiOutputRegressor<T>
     /// <inheritdoc />
     public IFullModel<T, Matrix<T>, Matrix<T>> Clone()
     {
-        var clone = new MultiOutputRegressor<T>(_baseFactory);
+        var clone = new MultiOutputRegressor<T>(_baseFactory)
+        {
+            _activeFeatures = (int[]?)_activeFeatures?.Clone(),
+            _inputFeatures = _inputFeatures
+        };
         foreach (var head in _heads)
         {
             clone._heads.Add((IFullModel<T, Matrix<T>, Vector<T>>)head.Clone());

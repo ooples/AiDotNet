@@ -1008,7 +1008,11 @@ public abstract partial class ModelBase<T, TInput, TOutput> : IFullModel<T, TInp
     public virtual IEnumerable<int> GetActiveFeatureIndices() => Array.Empty<int>();
 
     /// <inheritdoc/>
-    public virtual void SetActiveFeatureIndices(IEnumerable<int> featureIndices) { }
+    /// <exception cref="NotSupportedException">Always, unless the model can restrict itself to some of its inputs and
+    /// overrides this method.</exception>
+    public virtual void SetActiveFeatureIndices(IEnumerable<int> featureIndices)
+        => throw new NotSupportedException(
+            $"{GetType().Name} cannot be restricted to some of its input features. Pass it data with only those columns.");
 
     /// <inheritdoc/>
     public virtual bool IsFeatureUsed(int featureIndex) => false;

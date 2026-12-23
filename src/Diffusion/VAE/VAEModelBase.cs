@@ -158,11 +158,6 @@ public abstract partial class VAEModelBase<T> : IVAEModel<T>, IModelShape, ITrai
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _trainingOptimizer;
 
     /// <summary>
-    /// Active feature indices used by the model.
-    /// </summary>
-    private HashSet<int> _activeFeatureIndices = new HashSet<int>();
-
-    /// <summary>
     /// Whether tiling mode is enabled for memory-efficient processing.
     /// </summary>
     protected bool TilingEnabled;
@@ -440,7 +435,6 @@ public abstract partial class VAEModelBase<T> : IVAEModel<T>, IModelShape, ITrai
     public virtual bool SupportsParameterInitialization => ParameterCount > 0;
     /// <inheritdoc/>
     public virtual Vector<T> SanitizeParameters(Vector<T> parameters) => parameters;
-
 
     /// <inheritdoc />
     public virtual bool SupportsTiling => false;
@@ -859,7 +853,6 @@ public abstract partial class VAEModelBase<T> : IVAEModel<T>, IModelShape, ITrai
         };
     }
 
-
     /// <inheritdoc />
     public virtual void SaveModel(string filePath)
     {
@@ -979,44 +972,6 @@ public abstract partial class VAEModelBase<T> : IVAEModel<T>, IModelShape, ITrai
             throw new InvalidOperationException($"Unsupported parameter payload marker: {parameterMarker}.");
         else
             SetParameters(AiDotNet.Models.Parameters.ChunkedParameterPayload<T>.ReadLegacyFlatBody(reader, parameterMarker));
-    }
-
-    #endregion
-
-    #region IFeatureAware Implementation
-
-    /// <summary>
-    /// Ensures active feature indices are initialized with default values if empty.
-    /// </summary>
-    private void EnsureActiveFeatureIndicesInitialized()
-    {
-        if (_activeFeatureIndices.Count == 0 && ParameterCount > 0)
-        {
-            for (int i = 0; i < ParameterCount; i++)
-            {
-                _activeFeatureIndices.Add(i);
-            }
-        }
-    }
-
-    /// <inheritdoc />
-    public virtual IEnumerable<int> GetActiveFeatureIndices()
-    {
-        EnsureActiveFeatureIndicesInitialized();
-        return _activeFeatureIndices;
-    }
-
-    /// <inheritdoc />
-    public virtual void SetActiveFeatureIndices(IEnumerable<int> featureIndices)
-    {
-        _activeFeatureIndices = new HashSet<int>(featureIndices);
-    }
-
-    /// <inheritdoc />
-    public virtual bool IsFeatureUsed(int featureIndex)
-    {
-        EnsureActiveFeatureIndicesInitialized();
-        return _activeFeatureIndices.Contains(featureIndex);
     }
 
     #endregion

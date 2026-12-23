@@ -31,7 +31,7 @@ namespace AiDotNet.Kernels;
 /// The resulting kernel operates on extended vectors: [x; gradient_dim_flag; is_gradient_obs].
 /// </para>
 /// </remarks>
-public class GradientKernel<T> : IKernelFunction<T>
+public class GradientKernel<T> : IKernelFunction<T>, IColumnKernel<T>
 {
     /// <summary>
     /// The base kernel from which derivatives are computed.
@@ -144,6 +144,11 @@ public class GradientKernel<T> : IKernelFunction<T>
     /// Gets the base kernel.
     /// </summary>
     public IKernelFunction<T> BaseKernel => _baseKernel;
+
+    /// <inheritdoc/>
+    IKernelFunction<T> IColumnKernel<T>.SelectColumns(int[] active, int inputFeatures)
+        => throw new NotSupportedException(
+            "GradientKernel reads which feature a gradient belongs to from the data, so it cannot be used with selected features.");
 
     /// <summary>
     /// Calculates the kernel value between two points (value-value, value-gradient, or gradient-gradient).

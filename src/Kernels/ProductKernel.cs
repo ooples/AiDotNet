@@ -34,7 +34,7 @@ namespace AiDotNet.Kernels;
 /// at similar phase" (either condition helps).
 /// </para>
 /// </remarks>
-public class ProductKernel<T> : IKernelFunction<T>
+public class ProductKernel<T> : IKernelFunction<T>, IColumnKernel<T>
 {
     /// <summary>
     /// The list of kernels to multiply together.
@@ -78,6 +78,10 @@ public class ProductKernel<T> : IKernelFunction<T>
 
         _kernels = kernels;
     }
+
+    /// <inheritdoc/>
+    IKernelFunction<T> IColumnKernel<T>.SelectColumns(int[] active, int inputFeatures)
+        => new ProductKernel<T>(Array.ConvertAll(_kernels, kernel => kernel.SelectColumns(active, inputFeatures)));
 
     /// <summary>
     /// Calculates the Product kernel value between two vectors.

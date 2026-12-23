@@ -822,30 +822,6 @@ public abstract partial class ReinforcementLearningAgentBase<T> : IRLAgent<T>, I
         => new Dictionary<string, T>();
 
     /// <summary>
-    /// Gets the indices of active features.
-    /// </summary>
-    public virtual IEnumerable<int> GetActiveFeatureIndices()
-    {
-        return Enumerable.Range(0, FeatureCount);
-    }
-
-    /// <summary>
-    /// Checks if a feature is used by the agent.
-    /// </summary>
-    public virtual bool IsFeatureUsed(int featureIndex)
-    {
-        return featureIndex >= 0 && featureIndex < FeatureCount;
-    }
-
-    /// <summary>
-    /// Sets the active feature indices.
-    /// </summary>
-    public virtual void SetActiveFeatureIndices(IEnumerable<int> indices)
-    {
-        // Default implementation - can be overridden by derived classes
-    }
-
-    /// <summary>
     /// Clones the agent.
     /// </summary>
     /// <remarks>
