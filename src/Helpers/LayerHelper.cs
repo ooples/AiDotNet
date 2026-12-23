@@ -13960,139 +13960,71 @@ public static partial class LayerHelper<T>
         }
     }
 
-    /// <summary>
-    /// Creates the default layer configuration for a DeepFactor (Deep Factor Model).
-    /// </summary>
-    /// <param name="lookbackWindow">The number of past time steps to use as input. Default is 168.</param>
-    /// <param name="forecastHorizon">The number of future time steps to predict. Default is 24.</param>
-    /// <param name="numFeatures">The number of input features per time step. Default is 1.</param>
-    /// <param name="numFactors">The number of latent factors. Default is 10.</param>
-    /// <param name="factorHiddenDim">The hidden dimension for factor model. Default is 64.</param>
-    /// <param name="localHiddenDim">The hidden dimension for local model. Default is 32.</param>
-    /// <param name="numFactorLayers">The number of factor model layers. Default is 2.</param>
-    /// <param name="numLocalLayers">The number of local model layers. Default is 1.</param>
-    /// <param name="dropout">The dropout rate for regularization. Default is 0.1.</param>
-    /// <returns>An enumerable of layers configured for DeepFactor.</returns>
+    /// <summary>Creates the layers of DeepFactor (Deep Factors with a recurrent noise model).</summary>
+    /// <param name="numSeries">The number of different series.</param>
+    /// <param name="seriesEmbeddingDim">The size of the learned vector of a series.</param>
+    /// <param name="numFactors">The number of global factors.</param>
+    /// <param name="factorHiddenDim">The units of each recurrent layer of the factor network.</param>
+    /// <param name="localHiddenDim">The units of each recurrent layer of the noise network.</param>
+    /// <param name="numFactorLayers">The recurrent layers of the factor network.</param>
+    /// <param name="numLocalLayers">The recurrent layers of the noise network.</param>
+    /// <param name="cellType">The recurrent cell of both networks.</param>
+    /// <param name="dropout">The dropout rate after each recurrent layer; 0 adds no dropout layers.</param>
+    /// <returns>
+    /// The series embedding, the loadings, the factor network's recurrent layers and its output, then the noise network's
+    /// recurrent layers and its output.
+    /// </returns>
     /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> DeepFactor decomposes time series into:
-    /// - Global factors: Patterns shared across all series
-    /// - Factor loadings: How much each series responds to each factor
-    /// - Local model: Series-specific residual patterns
-    /// </para>
-    /// <para>
-    /// The architecture includes:
-    /// - Factor RNN: Learns global factor dynamics
-    /// - Loading layer: Maps factors to series-specific contributions
-    /// - Local RNN: Captures residual series-specific patterns
-    /// - Combination layer: Merges factor and local predictions
-    /// </para>
+    /// <para>The defaults are those of the official code in GluonTS.</para>
+    /// <para><b>For Beginners:</b> One network finds patterns that all series share, the loadings say how strongly a series
+    /// follows each of them, and a small second network says how uncertain each step is.</para>
     /// </remarks>
-    /// <exception cref="ArgumentOutOfRangeException">Thrown when any parameter is out of valid range.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">Thrown when a parameter is out of its valid range.</exception>
     public static IEnumerable<ILayer<T>> CreateDefaultDeepFactorLayers(
-        int lookbackWindow = 168,
-        int forecastHorizon = 24,
-        int numFeatures = 1,
+        int numSeries = 1,
+        int seriesEmbeddingDim = 10,
         int numFactors = 10,
-        int factorHiddenDim = 64,
-        int localHiddenDim = 32,
-        int numFactorLayers = 2,
+        int factorHiddenDim = 50,
+        int localHiddenDim = 5,
+        int numFactorLayers = 1,
         int numLocalLayers = 1,
-        double dropout = 0.1)
+        RecurrentCellType cellType = RecurrentCellType.Lstm,
+        double dropout = 0.0)
     {
-        // Validate parameters
-        if (lookbackWindow < 1)
-            throw new ArgumentOutOfRangeException(nameof(lookbackWindow), "Lookback window must be at least 1.");
-        if (forecastHorizon < 1)
-            throw new ArgumentOutOfRangeException(nameof(forecastHorizon), "Forecast horizon must be at least 1.");
-        if (numFeatures < 1)
-            throw new ArgumentOutOfRangeException(nameof(numFeatures), "Number of features must be at least 1.");
-        if (numFactors < 1)
-            throw new ArgumentOutOfRangeException(nameof(numFactors), "Number of factors must be at least 1.");
-        if (factorHiddenDim < 1)
-            throw new ArgumentOutOfRangeException(nameof(factorHiddenDim), "Factor hidden dimension must be at least 1.");
-        if (localHiddenDim < 1)
-            throw new ArgumentOutOfRangeException(nameof(localHiddenDim), "Local hidden dimension must be at least 1.");
-        if (numFactorLayers < 1)
-            throw new ArgumentOutOfRangeException(nameof(numFactorLayers), "Number of factor layers must be at least 1.");
-        if (numLocalLayers < 1)
-            throw new ArgumentOutOfRangeException(nameof(numLocalLayers), "Number of local layers must be at least 1.");
-        if (dropout < 0 || dropout >= 1)
-            throw new ArgumentOutOfRangeException(nameof(dropout), "Dropout must be between 0 and 1.");
-
-        // === Input Projection ===
-        yield return new DenseLayer<T>(
-            outputSize: factorHiddenDim,
-            activationFunction: new ReLUActivation<T>());
-
-        // === Factor Model Layers ===
-        // RNN layers to learn global factor dynamics
-        for (int layer = 0; layer < numFactorLayers; layer++)
+        foreach (var (value, name) in new[]
         {
-            bool returnSeqs = layer < numFactorLayers - 1;
-            yield return new GRULayer<T>(
-                hiddenSize: factorHiddenDim,
-                returnSequences: returnSeqs,
-                activation: (IActivationFunction<T>?)null,
-                recurrentActivation: null);
-
-            if (dropout > 0)
-            {
-                yield return new DropoutLayer<T>(dropout);
-            }
+            (numSeries, nameof(numSeries)), (seriesEmbeddingDim, nameof(seriesEmbeddingDim)), (numFactors, nameof(numFactors)),
+            (factorHiddenDim, nameof(factorHiddenDim)), (localHiddenDim, nameof(localHiddenDim)),
+            (numFactorLayers, nameof(numFactorLayers)), (numLocalLayers, nameof(numLocalLayers)),
+        })
+        {
+            if (value < 1) throw new ArgumentOutOfRangeException(name, value, "The value must be at least 1.");
         }
 
-        // Factor generation layer
-        yield return new DenseLayer<T>(
-            outputSize: numFactors * forecastHorizon,
-            activationFunction: new TanhActivation<T>());
+        if (!(dropout >= 0 && dropout < 1))
+            throw new ArgumentOutOfRangeException(nameof(dropout), dropout, "Dropout must be at least 0 and below 1.");
 
-        // === Factor Loading Layer ===
-        // Learn how factors contribute to predictions
-        yield return new DenseLayer<T>(
-            outputSize: forecastHorizon,
-            activationFunction: null);
+        yield return new EmbeddingLayer<T>(numSeries, seriesEmbeddingDim);
+        yield return new DenseLayer<T>(numFactors, (IActivationFunction<T>?)null, biasMode: BiasMode.Never);
+        foreach (var layer in Recurrent(factorHiddenDim, numFactorLayers)) yield return layer;
+        yield return new DenseLayer<T>(numFactors, (IActivationFunction<T>?)null);
+        foreach (var layer in Recurrent(localHiddenDim, numLocalLayers)) yield return layer;
+        yield return new DenseLayer<T>(1, (IActivationFunction<T>?)null);
 
-        // === Local Model Layers ===
-        // Simpler model for series-specific patterns
-        yield return new DenseLayer<T>(
-            outputSize: localHiddenDim,
-            activationFunction: new ReLUActivation<T>());
-
-        for (int layer = 0; layer < numLocalLayers; layer++)
+        IEnumerable<ILayer<T>> Recurrent(int hidden, int count)
         {
-            yield return new DenseLayer<T>(
-                outputSize: localHiddenDim,
-                activationFunction: new ReLUActivation<T>());
-
-            if (dropout > 0)
+            for (int i = 0; i < count; i++)
             {
-                yield return new DropoutLayer<T>(dropout);
+                yield return cellType switch
+                {
+                    RecurrentCellType.Lstm => new LSTMLayer<T>(hidden, (IActivationFunction<T>?)null),
+                    RecurrentCellType.Gru => new GRULayer<T>(hidden, returnSequences: true, activation: (IActivationFunction<T>?)null),
+                    _ => throw new ArgumentOutOfRangeException(nameof(cellType), cellType, "Unknown recurrent cell."),
+                };
+                if (dropout > 0) yield return new DropoutLayer<T>(dropout);
             }
         }
-
-        // Local noise-scale layer: the raw sigma of each forecast step (softplus in the model). The local model is the
-        // zero-mean random effect of Deep Factors, so there is no combination layer: the forecast is the factor path.
-        yield return new DenseLayer<T>(
-            outputSize: forecastHorizon,
-            activationFunction: null);
     }
-
-    /// <summary>Builds the same layers as the overload without <paramref name="architecture"/>, which this
-    /// factory never read: the layers are sized from the other arguments (#2147).</summary>
-    [Obsolete("The architecture is not read: the layers are sized from the other arguments. Call the overload without it (#2147).")]
-    public static IEnumerable<ILayer<T>> CreateDefaultDeepFactorLayers(
-        NeuralNetworkArchitecture<T> architecture,
-        int lookbackWindow = 168,
-        int forecastHorizon = 24,
-        int numFeatures = 1,
-        int numFactors = 10,
-        int factorHiddenDim = 64,
-        int localHiddenDim = 32,
-        int numFactorLayers = 2,
-        int numLocalLayers = 1,
-        double dropout = 0.1)
-        => CreateDefaultDeepFactorLayers(lookbackWindow: lookbackWindow, forecastHorizon: forecastHorizon, numFeatures: numFeatures, numFactors: numFactors, factorHiddenDim: factorHiddenDim, localHiddenDim: localHiddenDim, numFactorLayers: numFactorLayers, numLocalLayers: numLocalLayers, dropout: dropout);
 
     /// <summary>
     /// Creates the default layer configuration for a TimesFM (Time Series Foundation Model).
