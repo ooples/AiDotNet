@@ -216,6 +216,47 @@ public partial class DiTNoisePredictor<T> : NoisePredictorBase<T>
     private volatile bool _layersInitialized;
     private readonly object _initLock = new();
 
+    private TransformerZeroStart _zeroStart = TransformerZeroStart.IdentityBlocksAndZeroOutput;
+
+    /// <summary>
+    /// The layers whose weights start at zero. An architecture that shares this network but starts differently sets its
+    /// own choice when it creates the predictor.
+    /// </summary>
+    /// <remarks>
+    /// Applies to the layers this class creates; blocks passed in by the caller keep the start they were built with.
+    /// The layers are created on first use, so a later change would do nothing and is refused.
+    /// </remarks>
+    /// <exception cref="InvalidOperationException">The layers already exist and the value differs.</exception>
+    internal TransformerZeroStart ZeroStart
+    {
+        get => _zeroStart;
+        set
+        {
+            lock (_initLock)
+            {
+                if (_layersInitialized && value != _zeroStart)
+                {
+                    throw new InvalidOperationException(
+                        $"{nameof(ZeroStart)} must be set before the predictor's layers are created; they were created with {_zeroStart}.");
+                }
+
+                _zeroStart = value;
+            }
+        }
+    }
+
+    /// <summary>Creates a dense layer that starts at zero if <see cref="ZeroStart"/> names it, and as usual if not.</summary>
+    private DenseLayer<T> LazyDenseStarting(TransformerZeroStart layer, int inputSize, int outputSize) =>
+        (_zeroStart & layer) != 0 ? LazyDenseZero(inputSize, outputSize) : LazyDense(inputSize, outputSize);
+
+    /// <inheritdoc />
+    /// <remarks>A copy made before the first use has no weights to take over and draws its own start.</remarks>
+    private protected override void ReplayPostConstructionStructureFrom(NoisePredictorBase<T> source)
+    {
+        base.ReplayPostConstructionStructureFrom(source);
+        if (source is DiTNoisePredictor<T> dit) ZeroStart = dit.ZeroStart;
+    }
+
     /// <summary>
     /// Whether this predictor's lazy weight tensors have been materialized yet
     /// (i.e. a forward pass, <see cref="GetParameters"/>, or
@@ -488,8 +529,8 @@ public partial class DiTNoisePredictor<T> : NoisePredictorBase<T>
         }
 
         _finalNorm = LazyLayerNorm(_hiddenSize);
-        _adaln_modulation = LazyDense(timeEmbedDim, _hiddenSize * 2);
-        _outputProj = LazyDense(_hiddenSize, patchDim);
+        _adaln_modulation = LazyDenseStarting(TransformerZeroStart.FinalModulation, timeEmbedDim, _hiddenSize * 2);
+        _outputProj = LazyDenseStarting(TransformerZeroStart.OutputProjection, _hiddenSize, patchDim);
 
         // Priority 1: Use custom blocks passed directly
         if (customBlocks != null && customBlocks.Count > 0)
@@ -517,12 +558,12 @@ public partial class DiTNoisePredictor<T> : NoisePredictorBase<T>
                     Norm2 = LazyLayerNorm(_hiddenSize),
                     MLP1 = mlp1,
                     MLP2 = LazyDense((int)(_hiddenSize * _mlpRatio), _hiddenSize),
-                    AdaLNModulation = LazyDense(timeEmbedDim, _hiddenSize * 6),
+                    AdaLNModulation = LazyDenseStarting(TransformerZeroStart.BlockModulation, timeEmbedDim, _hiddenSize * 6),
                     CrossAttnNorm = LazyLayerNorm(_hiddenSize),
                     CrossAttnQ = LazyDense(_hiddenSize, _hiddenSize),
                     CrossAttnK = LazyDense(_contextDim, _hiddenSize),
                     CrossAttnV = LazyDense(_contextDim, _hiddenSize),
-                    CrossAttnOut = LazyDense(_hiddenSize, _hiddenSize)
+                    CrossAttnOut = LazyDenseStarting(TransformerZeroStart.CrossAttentionOutput, _hiddenSize, _hiddenSize)
                 });
             }
             return;
@@ -548,12 +589,12 @@ public partial class DiTNoisePredictor<T> : NoisePredictorBase<T>
                 Norm2 = LazyLayerNorm(_hiddenSize),
                 MLP1 = LazyDense(_hiddenSize, mlpHidden, new GELUActivation<T>()),
                 MLP2 = LazyDense(mlpHidden, _hiddenSize),
-                AdaLNModulation = LazyDense(timeEmbedDim, _hiddenSize * 6),
+                AdaLNModulation = LazyDenseStarting(TransformerZeroStart.BlockModulation, timeEmbedDim, _hiddenSize * 6),
                 CrossAttnNorm = LazyLayerNorm(_hiddenSize),
                 CrossAttnQ = LazyDense(_hiddenSize, _hiddenSize),
                 CrossAttnK = LazyDense(_contextDim, _hiddenSize),
                 CrossAttnV = LazyDense(_contextDim, _hiddenSize),
-                CrossAttnOut = LazyDense(_hiddenSize, _hiddenSize)
+                CrossAttnOut = LazyDenseStarting(TransformerZeroStart.CrossAttentionOutput, _hiddenSize, _hiddenSize)
             });
         }
     }

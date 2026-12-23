@@ -1887,6 +1887,7 @@ shard:
       FullyQualifiedName~AiDotNet.Tests.Diffusion.DiffusionContractTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.Diffusion.DiffusionParameterChunkHelperTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.Diffusion.DiTNoisePredictorResidentCloneTests.|
+      FullyQualifiedName~AiDotNet.Tests.UnitTests.Diffusion.DiTAdaptiveZeroStartTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.Diffusion.MVDreamCloneTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.Diffusion.Models.NoisePredictorWeightStreamingTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.Diffusion.Models.SDXLAddEmbeddingTests.|
