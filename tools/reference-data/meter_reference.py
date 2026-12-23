@@ -192,6 +192,19 @@ def compute(meter):
     return cases
 
 
+def largest_difference(computed, stored, where="cases"):
+    """The largest gap between two fixtures' numbers; raises if names, shapes, lengths or text differ."""
+    if isinstance(computed, dict) and isinstance(stored, dict) and computed.keys() == stored.keys():
+        return max((largest_difference(computed[k], stored[k], f"{where}.{k}") for k in computed), default=0.0)
+    if isinstance(computed, list) and isinstance(stored, list) and len(computed) == len(stored):
+        return max((largest_difference(a, b, f"{where}[{i}]") for i, (a, b) in enumerate(zip(computed, stored))), default=0.0)
+    if isinstance(computed, (int, float)) and isinstance(stored, (int, float)):
+        return abs(computed - stored)
+    if computed == stored:
+        return 0.0
+    raise ValueError(f"the stored fixture differs at {where}")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--write", action="store_true")
@@ -206,7 +219,7 @@ def main():
         return
     with open(FIXTURE, encoding="utf-8") as f:
         stored = json.load(f)["cases"]
-    worst = max(abs(a - b) for c, s in zip(cases, stored) for a, b in zip(c["pooled"], s["pooled"]))
+    worst = largest_difference(cases, stored)
     print(f"max difference {worst:.3g}")
     sys.exit(0 if worst < 1e-12 else 1)
 

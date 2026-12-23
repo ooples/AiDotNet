@@ -100,9 +100,14 @@ public class ImageTrainingCallbackTests
     {
         var criterion = new StopAtSecondEpoch();
 
-        await BuilderWithEpochs(6).ConfigureStoppingCriterion(criterion).BuildAsync();
+        var result = await BuilderWithEpochs(6).ConfigureStoppingCriterion(criterion).BuildAsync();
 
         Assert.Equal(2, criterion.Asked);
+        // The criterion judges the real loss of each iteration, and the result says why training ended early.
+        Assert.Equal(2, criterion.Losses.Length);
+        Assert.All(criterion.Losses, loss => Assert.True(loss > 0f, $"loss {loss}"));
+        Assert.True(result.EarlyStopTriggered);
+        Assert.Contains("Second epoch", result.StopReason ?? string.Empty);
     }
 
     private sealed class StopAtSecondEpoch : AiDotNet.ActiveLearning.Interfaces.IStoppingCriterion<float>
@@ -113,7 +118,13 @@ public class ImageTrainingCallbackTests
 
         public string Description => "Stops at the second epoch.";
 
-        public bool ShouldStop(AiDotNet.ActiveLearning.Interfaces.ActiveLearningContext<float> context) => ++Asked == 2;
+        public float[] Losses { get; private set; } = Array.Empty<float>();
+
+        public bool ShouldStop(AiDotNet.ActiveLearning.Interfaces.ActiveLearningContext<float> context)
+        {
+            Losses = context.LossHistory.ToArray();
+            return ++Asked == 2;
+        }
 
         public float GetProgress(AiDotNet.ActiveLearning.Interfaces.ActiveLearningContext<float> context) => 0f;
 

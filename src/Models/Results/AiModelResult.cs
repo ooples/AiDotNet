@@ -1530,7 +1530,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     /// planned epoch — because a callback asked it to stop, the run was cancelled, or a health
     /// check detected a problem. Read <see cref="StopReason"/> to find out exactly why.</para>
     /// </remarks>
-    public bool EarlyStopTriggered { get; private set; }
+    public bool EarlyStopTriggered { get; internal set; }
 
     /// <summary>
     /// Gets a human-readable explanation of why training stopped early, or <c>null</c> when
@@ -1541,7 +1541,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     /// explaining why training did not run all the way to the end. It is <c>null</c> when
     /// training finished normally.</para>
     /// </remarks>
-    public string? StopReason { get; private set; }
+    public string? StopReason { get; internal set; }
 
     /// <summary>
     /// Gets whether mixed-precision (FP16) training actually engaged during this run.

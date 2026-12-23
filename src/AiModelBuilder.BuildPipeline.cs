@@ -5208,6 +5208,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         {
             Model = _model,
             SegmentationVisualization = _segmentationVisualizationConfig,
+            EarlyStopTriggered = epochBridge?.EarlyStopTriggered ?? false,
+            StopReason = epochBridge?.StopReason,
         };
         return Task.FromResult(result);
     }
@@ -5239,10 +5241,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // ConfigureTrainingCallback / ConfigureTrainingMonitor for an image-space family. Without this the
         // callback contract — documented as "return false to request an early stop" — was unobservable here:
         // no epoch was ever reported and no veto could take effect, for every IImageTrainable model.
-        // Loss is not yet surfaced per epoch by TrainOnImageBatch, so zero is reported rather than a fabricated
-        // value; the epoch index, the total, and the elapsed time are real, and the veto is honoured.
+        // Each iteration reports the loss of its own ray batch, so a loss-based stopping criterion judges real values.
         var numOps = MathHelper.GetNumericOperations<T>();
-        var zeroLoss = numOps.Zero;
 
         // One iteration sees a random handful of rays, so its loss is too noisy to judge progress by. Early stopping
         // judges the mean over as many iterations as it takes to draw every pixel once: an epoch in the usual sense.
@@ -5259,10 +5259,11 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         for (int epoch = 0; epoch < epochs; epoch++)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            passLoss = AddLossScalars(passLoss, imageTrainable.TrainOnImageBatch(typedLoader, raysPerBatch, imgOpts));
+            T batchLoss = imageTrainable.TrainOnImageBatch(typedLoader, raysPerBatch, imgOpts);
+            passLoss = AddLossScalars(passLoss, batchLoss);
             passIterations++;
 
-            if (epochBridge is not null && !epochBridge.OnEpoch(epoch + 1, epochs, zeroLoss))
+            if (epochBridge is not null && !epochBridge.OnEpoch(epoch + 1, epochs, batchLoss))
             {
                 break;
             }

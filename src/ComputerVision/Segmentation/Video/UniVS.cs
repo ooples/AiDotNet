@@ -196,7 +196,7 @@ public partial class UniVS<T> : Common.VideoSegmentationBase<T>
 
     /// <summary>
     /// Creates UniVS's default training optimizer (used only when the constructor was given none):
-    /// a linear-warmup, linear-decay Adam at 1e-4 with the backbone at a tenth of the decoder's rate.
+    /// Adam at 1e-4 after a linear warmup, with the backbone at a tenth of the decoder's rate.
     /// </summary>
     /// <remarks>
     /// This must be the CreateDefaultOptimizer override, not GetOrCreateBaseOptimizer: the tape
@@ -222,11 +222,9 @@ public partial class UniVS<T> : Common.VideoSegmentationBase<T>
                 backboneLayer.LearningRateScale = BackboneLearningRateMultiplier;
         }
 
-        // Small warmup into 1e-4, then linear DECAY to ~0 over the training horizon. A loss probe
-        // showed a held 1e-3 rate lets the deep from-scratch backbone DIVERGE over longer training
-        // (MoreData: 50-iter loss 11.9 -> 200-iter loss 18.9). The lower peak rate plus a decay
-        // phase keeps the descent monotonic across both the short (Training_ShouldReduceLoss) and
-        // long (MoreData) invariants. totalSteps=300 comfortably covers MoreData's 200 iterations.
+        // Small warmup into 1e-4, Mask2Former's rate; a held 1e-3 let the from-scratch backbone diverge. The rate then
+        // holds: the length of the training run is not known here, and a decay over a fixed number of steps would leave
+        // every longer run at rate 0.
         // StepPerBatch: the tape trainer calls OnBatchEnd on this optimizer after every step.
         return new AdamOptimizer<T, Tensor<T>, Tensor<T>>(
             this,
@@ -238,7 +236,6 @@ public partial class UniVS<T> : Common.VideoSegmentationBase<T>
                 LearningRateScheduler = new AiDotNet.LearningRateSchedulers.LinearWarmupScheduler(
                     baseLearningRate: 0.0001,
                     warmupSteps: 5,
-                    totalSteps: 300,
                     warmupInitLr: 0.00001)
             });
     }

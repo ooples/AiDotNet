@@ -445,6 +445,11 @@ public partial class METER<T> : VisionLanguageModelBase<T>, IVisionLanguageFusio
         var kept = ids.Take(_options.MaxSequenceLength).ToList();
         // An empty caption still has one token for the text pooler to read.
         if (kept.Count == 0) kept.Add(0);
+        // The tokenizer always holds its special tokens and single characters, so a small VocabSize can be below its ids.
+        int largest = kept.Max();
+        if (largest >= _options.VocabSize)
+            throw new InvalidOperationException(
+                $"The text needs token id {largest}, but METEROptions.VocabSize is {_options.VocabSize}. Use a larger VocabSize.");
         return kept;
     }
 
@@ -452,10 +457,10 @@ public partial class METER<T> : VisionLanguageModelBase<T>, IVisionLanguageFusio
     private Tensor<T> TokenIds(string text, int batch)
     {
         var ids = Tokenize(text);
-        var values = new T[batch * ids.Count];
+        var values = new double[batch * ids.Count];
         for (int b = 0; b < batch; b++)
-            for (int i = 0; i < ids.Count; i++) values[b * ids.Count + i] = NumOps.FromDouble(ids[i]);
-        return new Tensor<T>(new[] { batch, ids.Count }, new Vector<T>(values));
+            for (int i = 0; i < ids.Count; i++) values[b * ids.Count + i] = ids[i];
+        return new Tensor<double>(values, new[] { batch, ids.Count }).Cast<T>();
     }
 
     /// <summary>The pooled features of an image with an empty caption: <c>[B, 2 * FusionDim]</c>.</summary>
