@@ -22,14 +22,13 @@ public class UniMatchOptions : VideoHyperparameterOptions
     /// changed in one place.
     /// </para>
     /// <para>
-    /// Carried over unchanged. Whether each matches the published paper is verified, and
-    /// corrected where it does not, in a later phase of issue #2090.
+    /// The published flow model's values: 128 feature channels and 6 transformer blocks.
     /// </para>
     /// </remarks>
     public UniMatchOptions()
     {
-        NumFeatures = 64;
-        NumLayers = 8;
+        NumFeatures = 128;
+        NumLayers = 6;
     }
 
 

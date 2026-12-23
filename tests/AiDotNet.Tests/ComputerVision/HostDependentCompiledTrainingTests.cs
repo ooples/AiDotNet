@@ -287,8 +287,9 @@ public class HostDependentCompiledTrainingTests
     public void YoloTargets_KeepObjectNumbersANarrowTypeCannotHold()
     {
         // Half has no value for 2049.
-        var masks = new[] { new[] { 2049, 0, 2051, 1 } };
-        var targets = new YoloSegmentationTargets(8, 8, 2, 2, new[] { Array.Empty<int>() }, new[] { Array.Empty<double>() }, masks);
+        const int objectCount = 2051;
+        var masks = new[] { new[] { 2049, 0, objectCount, 1 } };
+        var targets = new YoloSegmentationTargets(8, 8, 2, 2, new[] { new int[objectCount] }, new[] { new double[4 * objectCount] }, masks);
         var (objects, maps) = targets.ToTensors<Half>();
         Assert.Equal(masks[0], YoloSegmentationTargets.FromTensors(objects, maps).Masks[0]);
     }

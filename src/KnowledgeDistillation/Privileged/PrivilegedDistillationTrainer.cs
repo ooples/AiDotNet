@@ -135,7 +135,6 @@ internal class PrivilegedDistillationTrainer<T>
         NeuralNetworkBase<T> student, Tensor<T> observable, Tensor<T> privileged, Tensor<T> taskTargets)
     {
         int rows = RowCount(observable, privileged, taskTargets);
-        var numOps = MathHelper.GetNumericOperations<T>();
         using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
         double sum = 0.0;
         for (int start = 0; start < rows; start += Options.BatchSize)
@@ -147,7 +146,7 @@ internal class PrivilegedDistillationTrainer<T>
                 Teacher.GetPrivilegedLogits(x, Engine.TensorNarrow(privileged, 0, start, count).Contiguous()),
                 x,
                 Engine.TensorNarrow(taskTargets, 0, start, count).Contiguous());
-            sum += numOps.ToDouble(loss.GetFlat(0)) * count;
+            sum += ConversionsHelper.ToDoubles<T>(loss.ToArray())[0] * count;
         }
 
         return sum / rows;

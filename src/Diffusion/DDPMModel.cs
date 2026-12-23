@@ -177,7 +177,8 @@ public partial class DDPMModel<T> : DiffusionModelBase<T>
                 DefaultInferenceSteps = 50
             },
             scheduler,
-            architecture)
+            architecture,
+            constructionSeed: seed)
     {
         _customPredictor = customPredictor;
 
@@ -194,7 +195,7 @@ public partial class DDPMModel<T> : DiffusionModelBase<T>
             contextDim: 0,  // No cross-attention (unconditional DDPM)
             numHeads: PredictorSize.NumHeads ?? 4,
             inputHeight: imageSize,
-            seed: seed);
+            seed: seed ?? UsedSeed);
     }
 
     /// <summary>
