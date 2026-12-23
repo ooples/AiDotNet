@@ -32445,3 +32445,7 @@ override AiDotNet.VisionLanguage.ThreeD.SceneLLM<T>.GetExtraTrainableLayers() ->
 override AiDotNet.VisionLanguage.ThreeD.SceneLLM<T>.RebindLayerAliases(System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! previousLayers, System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! replacementLayers) -> void
 override AiDotNet.VisionLanguage.ThreeD.SceneLLM<T>.CopyGeneratedLayerAliasesTo(AiDotNet.NeuralNetworks.NeuralNetworkBase<T>! destination) -> void
 override AiDotNet.VisionLanguage.Grounding.GroundingDetectorBase<T>.Deserialize(System.IO.Stream! source) -> void
+override AiDotNet.ComputerVision.Segmentation.Referring.LISA<T>.OnTrainingStepStarting(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! target) -> void
+override AiDotNet.ComputerVision.Segmentation.Referring.LISA<T>.SupportsFusedCompiledTraining.get -> bool
+override AiDotNet.ComputerVision.Segmentation.Referring.VideoLISA<T>.OnTrainingStepStarting(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! target) -> void
+override AiDotNet.ComputerVision.Segmentation.Referring.VideoLISA<T>.SupportsFusedCompiledTraining.get -> bool
