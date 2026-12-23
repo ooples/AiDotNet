@@ -80,6 +80,9 @@ public partial class FlagDiTPredictor<T> : NoisePredictorBase<T>
 
     /// <inheritdoc />
     public override int InputChannels => _inputChannels;
+
+    /// <inheritdoc />
+    internal override int SpatialPatchSize => PatchSize;
     /// <inheritdoc />
     public override int OutputChannels => _inputChannels;
     /// <inheritdoc />

@@ -2804,6 +2804,9 @@ public abstract partial class NoisePredictorBase<T> : INoisePredictor<T>, IModel
         stream.Flush();
     }
 
+    /// <summary>The side of the square latent patch the network reads as one token; the latent's sides are multiples of it.</summary>
+    internal virtual int SpatialPatchSize => 1;
+
     /// <inheritdoc />
     public virtual void LoadState(Stream stream)
     {

@@ -64,11 +64,13 @@ public class DiffusionModelOptions<T> : ModelOptions
         NoisePredictor = new DiffusionNoisePredictorOptions(other.NoisePredictor);
         Vae = new DiffusionVaeOptions(other.Vae);
         ImageEncoder = new DiffusionImageEncoderOptions(other.ImageEncoder);
+        Inpainting = new DiffusionInpaintingOptions(other.Inpainting);
     }
 
     private DiffusionNoisePredictorOptions _noisePredictor = new();
     private DiffusionVaeOptions _vae = new();
     private DiffusionImageEncoderOptions _imageEncoder = new();
+    private DiffusionInpaintingOptions _inpainting = new();
 
     /// <summary>
     /// Gets or sets the size of the noise predictor (U-Net or diffusion transformer) the model builds when none is
@@ -113,6 +115,22 @@ public class DiffusionModelOptions<T> : ModelOptions
     {
         get => _imageEncoder;
         set => _imageEncoder = value ?? throw new ArgumentNullException(nameof(value));
+    }
+
+    /// <summary>
+    /// Gets or sets how a latent diffusion model fills in part of an image: the mask's edge, whether the original's pixels
+    /// are put back, and whether only the area around the mask is generated.
+    /// </summary>
+    /// <value>The defaults of diffusers' inpainting pipelines.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> Only inpainting uses this. Set <c>Inpainting.PreserveUnmaskedPixels = true</c> to keep
+    /// everything outside the mask exactly as it was.</para>
+    /// </remarks>
+    /// <exception cref="ArgumentNullException">The value is null.</exception>
+    public DiffusionInpaintingOptions Inpainting
+    {
+        get => _inpainting;
+        set => _inpainting = value ?? throw new ArgumentNullException(nameof(value));
     }
 
     /// <summary>

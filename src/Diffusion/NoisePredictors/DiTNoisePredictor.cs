@@ -314,6 +314,9 @@ public partial class DiTNoisePredictor<T> : NoisePredictorBase<T>
     /// </summary>
     public int PatchSize => _patchSize;
 
+    /// <inheritdoc />
+    internal override int SpatialPatchSize => _patchSize;
+
     /// <summary>
     /// Initializes a new instance of the DiTNoisePredictor class with full customization support.
     /// </summary>

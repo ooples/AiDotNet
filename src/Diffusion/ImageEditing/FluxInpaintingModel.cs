@@ -19,10 +19,12 @@ namespace AiDotNet.Diffusion.ImageEditing;
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
 /// <remarks>
 /// <para>
-/// Adapts the FLUX rectified flow architecture for inpainting by conditioning on both
-/// the masked image latent and the binary mask. Uses the FLUX hybrid MMDiT with
-/// 19 double-stream + 38 single-stream transformer blocks for high-quality 16-channel
-/// latent inpainting with dual text encoder conditioning (CLIP + T5).
+/// Uses a FLUX-style transformer with 19 double-stream and 38 single-stream blocks on 16-channel latents.
+/// </para>
+/// <para>
+/// <b>Limitation:</b> the published FLUX.1 Fill transformer also reads the masked image and the mask. This one reads only the
+/// noisy latent and inpaints as diffusers' FluxInpaintPipeline does with plain FLUX.1: the original is put back outside the
+/// mask after every step.
 /// </para>
 /// <para>
 /// <b>For Beginners:</b> This is inpainting built on the FLUX architecture, which is
