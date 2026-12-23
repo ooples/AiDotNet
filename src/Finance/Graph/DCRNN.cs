@@ -689,6 +689,10 @@ public partial class DCRNN<T> : ForecastingModelBase<T>
         if (succeeded) _trainingStep++;
     }
 
+    /// <inheritdoc />
+    // Scheduled sampling: the target the decoder is given.
+    private protected override bool StepHooksChangeTraining => true;
+
     /// <summary>
     /// Gets metadata about the DCRNN model.
     /// </summary>
