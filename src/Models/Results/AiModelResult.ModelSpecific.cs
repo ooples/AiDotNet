@@ -177,4 +177,74 @@ public partial class AiModelResult<T, TInput, TOutput>
             $"DeriveArchitecture requires an architecture search (SuperNet<T>); the built model is " +
             $"{EnsureModel.GetType().Name}.");
     }
+
+    /// <summary>
+    /// The graph that a <see cref="CausalVAE{T}"/> learned between the labelled concepts, [cause, effect].
+    /// </summary>
+    /// <returns>The strength of each effect; near zero means none.</returns>
+    /// <exception cref="NotSupportedException">The built model is not a CausalVAE.</exception>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> Row 0, column 2 says how strongly the first concept influences the third one.</para>
+    /// </remarks>
+    public Matrix<T> GetConceptGraph() => ConceptModel(nameof(GetConceptGraph)).ConceptGraph;
+
+    /// <summary>
+    /// The features that a <see cref="CausalVAE{T}"/> has for every concept of the input, [image, concept, feature].
+    /// </summary>
+    /// <param name="input">One image or a batch.</param>
+    /// <returns>The features that the model draws the images from.</returns>
+    /// <exception cref="NotSupportedException">The built model is not a CausalVAE.</exception>
+    public TInput EncodeConcepts(TInput input)
+        => OnImages(nameof(EncodeConcepts), input, (model, images) => model.EncodeConcepts(images), givesImages: false);
+
+    /// <summary>The input as a <see cref="CausalVAE{T}"/> draws it from its concepts, unchanged.</summary>
+    /// <param name="input">One image or a batch.</param>
+    /// <returns>The drawn images, with values between 0 and 1.</returns>
+    /// <exception cref="NotSupportedException">The built model is not a CausalVAE.</exception>
+    public TInput ReconstructInput(TInput input)
+        => OnImages(nameof(ReconstructInput), input, (model, images) => model.Reconstruct(images));
+
+    /// <summary>The input as it would look if one concept of a <see cref="CausalVAE{T}"/> had another value.</summary>
+    /// <param name="input">One image or a batch.</param>
+    /// <param name="concept">The number of the concept, from 0.</param>
+    /// <param name="value">The new value, in the units of the concept's label.</param>
+    /// <returns>The changed images, with values between 0 and 1.</returns>
+    /// <exception cref="NotSupportedException">The built model is not a CausalVAE.</exception>
+    /// <remarks>
+    /// <para>
+    /// <b>For Beginners:</b> Ask "what would this photo look like if the lamp were further left?". What the lamp causes, such as
+    /// the shadow, changes along with it.
+    /// </para>
+    /// </remarks>
+    public TInput InterveneOnConcept(TInput input, int concept, double value)
+        => OnImages(nameof(InterveneOnConcept), input, (model, images) => model.Intervene(images, concept, ModelLabel(concept, value)));
+
+    private CausalVAE<T> ConceptModel(string method) => EnsureModel as CausalVAE<T> ?? throw new NotSupportedException(
+        $"{method} requires a model with labelled concepts (CausalVAE<T>); the built model is {EnsureModel.GetType().Name}.");
+
+    private TInput OnImages(string method, TInput input, Func<CausalVAE<T>, Tensor<T>, Tensor<T>> compute,
+        bool givesImages = true)
+    {
+        var model = ConceptModel(method);
+        var prepared = PreprocessingInfo?.IsFitted == true ? PreprocessingInfo.TransformFeatures(input) : input;
+        if (prepared is not Tensor<T> images || compute(model, images) is not TInput result)
+            throw new ArgumentException($"{method} needs the images as a Tensor<{typeof(T).Name}>.", nameof(input));
+
+        // Drawn images get back the units of the caller's images when the preprocessing can be undone.
+        return givesImages && PreprocessingInfo?.Pipeline is { IsFitted: true, SupportsInverseTransform: true } pipeline
+            ? pipeline.InverseTransform(result)
+            : result;
+    }
+
+    /// <summary>The value of a concept in the units of the labels that the model was trained on.</summary>
+    private double ModelLabel(int concept, double value)
+    {
+        int concepts = ConceptModel(nameof(InterveneOnConcept)).ConceptGraph.Rows;
+        if (concept < 0 || concept >= concepts || PreprocessingInfo?.TargetPipeline is not { IsFitted: true } pipeline) return value;
+        var numOps = MathHelper.GetNumericOperations<T>();
+        var labels = new Tensor<T>(new[] { 1, concepts });
+        for (int k = 0; k < concepts; k++) labels[0, k] = numOps.FromDouble(value);
+        if (labels is TOutput typed && pipeline.Transform(typed) is Tensor<T> scaled) return numOps.ToDouble(scaled[0, concept]);
+        throw new InvalidOperationException("The configured preprocessing of the labels cannot be applied to a single label.");
+    }
 }

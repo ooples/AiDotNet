@@ -30263,3 +30263,50 @@ AiDotNet.Models.Options.TimeSeriesFoundationModelOptions.TimeSeriesFoundationMod
 AiDotNet.Models.Options.TimeSeriesFoundationModelOptions.TimeSeriesFoundationModelOptions(AiDotNet.Models.Options.TimeSeriesFoundationModelOptions! other) -> void
 override AiDotNet.Models.Options.TESTOptions<T>.Validate() -> void
 virtual AiDotNet.Models.Options.TimeSeriesFoundationModelOptions.Validate() -> void
+AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>.EncodeConcepts(TInput input) -> TInput
+AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>.GetConceptGraph() -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>!
+AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>.InterveneOnConcept(TInput input, int concept, double value) -> TInput
+AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>.ReconstructInput(TInput input) -> TInput
+AiDotNet.NeuralNetworks.CausalVAE<T>
+AiDotNet.NeuralNetworks.CausalVAE<T>.CausalVAE(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, int concepts, AiDotNet.NeuralNetworks.Options.CausalVAEOptions? options = null, AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>? optimizer = null) -> void
+AiDotNet.NeuralNetworks.CausalVAE<T>.ConceptGraph.get -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>!
+AiDotNet.NeuralNetworks.CausalVAE<T>.EncodeConcepts(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! images) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.NeuralNetworks.CausalVAE<T>.Intervene(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! images, int concept, double value) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.NeuralNetworks.CausalVAE<T>.Reconstruct(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! images) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.NeuralNetworks.Options.CausalVAEOptions
+AiDotNet.NeuralNetworks.Options.CausalVAEOptions.CausalVAEOptions() -> void
+AiDotNet.NeuralNetworks.Options.CausalVAEOptions.ConceptPriorWeight.get -> double
+AiDotNet.NeuralNetworks.Options.CausalVAEOptions.ConceptPriorWeight.set -> void
+AiDotNet.NeuralNetworks.Options.CausalVAEOptions.ConceptSize.get -> int
+AiDotNet.NeuralNetworks.Options.CausalVAEOptions.ConceptSize.set -> void
+AiDotNet.NeuralNetworks.Options.CausalVAEOptions.CyclePenalty.get -> double
+AiDotNet.NeuralNetworks.Options.CausalVAEOptions.CyclePenalty.set -> void
+AiDotNet.NeuralNetworks.Options.CausalVAEOptions.DecoderUnits.get -> int[]!
+AiDotNet.NeuralNetworks.Options.CausalVAEOptions.DecoderUnits.set -> void
+AiDotNet.NeuralNetworks.Options.CausalVAEOptions.EncoderUnits.get -> int[]!
+AiDotNet.NeuralNetworks.Options.CausalVAEOptions.EncoderUnits.set -> void
+AiDotNet.NeuralNetworks.Options.CausalVAEOptions.InitialGraph.get -> double[,]?
+AiDotNet.NeuralNetworks.Options.CausalVAEOptions.InitialGraph.set -> void
+AiDotNet.NeuralNetworks.Options.CausalVAEOptions.LabelCentres.get -> double[]?
+AiDotNet.NeuralNetworks.Options.CausalVAEOptions.LabelCentres.set -> void
+AiDotNet.NeuralNetworks.Options.CausalVAEOptions.LabelScales.get -> double[]?
+AiDotNet.NeuralNetworks.Options.CausalVAEOptions.LabelScales.set -> void
+AiDotNet.NeuralNetworks.Options.CausalVAEOptions.LatentPriorWeight.get -> double
+AiDotNet.NeuralNetworks.Options.CausalVAEOptions.LatentPriorWeight.set -> void
+AiDotNet.NeuralNetworks.Options.CausalVAEOptions.LatentVariance.get -> double
+AiDotNet.NeuralNetworks.Options.CausalVAEOptions.LatentVariance.set -> void
+AiDotNet.NeuralNetworks.Options.CausalVAEOptions.MaskUnits.get -> int
+AiDotNet.NeuralNetworks.Options.CausalVAEOptions.MaskUnits.set -> void
+AiDotNet.NeuralNetworks.Options.CausalVAEOptions.SquaredCyclePenalty.get -> double
+AiDotNet.NeuralNetworks.Options.CausalVAEOptions.SquaredCyclePenalty.set -> void
+override AiDotNet.NeuralNetworks.CausalVAE<T>.CopyGeneratedTrainableTensorsTo(AiDotNet.NeuralNetworks.NeuralNetworkBase<T>! destination) -> void
+override AiDotNet.NeuralNetworks.CausalVAE<T>.DefineTrainingObjectives(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! target) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Training.TrainingObjective<T>!>?
+override AiDotNet.NeuralNetworks.CausalVAE<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.NeuralNetworks.CausalVAE<T>.GetExtraTrainableTensors() -> System.Collections.Generic.IEnumerable<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+override AiDotNet.NeuralNetworks.CausalVAE<T>.GetModelMetadata() -> AiDotNet.Models.ModelMetadata<T>!
+override AiDotNet.NeuralNetworks.CausalVAE<T>.InitializeLayers() -> void
+override AiDotNet.NeuralNetworks.CausalVAE<T>.PredictCore(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.NeuralNetworks.CausalVAE<T>.RegisterGeneratedState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.NeuralNetworks.CausalVAE<T>.SupportsFusedCompiledTraining.get -> bool
+override AiDotNet.NeuralNetworks.CausalVAE<T>.SupportsTraining.get -> bool
+override AiDotNet.NeuralNetworks.CausalVAE<T>.TrainingOptimizer.get -> AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>?
