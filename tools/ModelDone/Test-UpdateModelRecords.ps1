@@ -140,6 +140,17 @@ try {
     Write-File 'bin/Capture-Filter.ps1' @'
 $filter = $args[$args.IndexOf('--filter') + 1]
 $directory = $env:AIDOTNET_PAPER_FIDELITY_RESULTS
+if ($filter.Contains('StreamingStepTrainingTests.')) {
+    $cases = @(
+        'StreamingStepTrainingTests.StoppedAndResumedRun_MatchesUninterruptedRun',
+        'StreamingStepTrainingTests.StoppedAndResumedRun_OnTheFusedPath_ContinuesTheOptimizerExactly',
+        'StreamingDistributedEnablersTests.Resume_WithDropout_DrawsTheUninterruptedRunsMasks(worldSize: 1)',
+        'StreamingDistributedEnablersTests.Resume_WithDropout_DrawsTheUninterruptedRunsMasks(worldSize: 2)'
+    )
+    $rows = $cases | ForEach-Object { "<UnitTestResult testName='N.$_' outcome='Passed'/>" }
+    [IO.File]::WriteAllText((Join-Path $directory 'checkpoint-resume.trx'), "<TestRun><Results>$($rows -join '')</Results></TestRun>")
+    exit 0
+}
 if ($filter -ceq 'Category=ModelDone') {
     [IO.File]::WriteAllText((Join-Path $directory 'inventory.jsonl'), '{"check":"ModelDoneInventory","model":"N.A.Bar`1"}')
 } else {

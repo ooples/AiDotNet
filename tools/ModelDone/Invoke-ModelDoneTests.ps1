@@ -34,6 +34,24 @@ function Invoke-ModelTests([string] $Name, [string] $Filter) {
 $failed = $false
 Invoke-ModelTests 'model-done' 'Category=ModelDone'
 
+# The model snapshots above prove prediction and fresh training. Exercise a real interruption separately
+# so an ordinary reload cannot count as preserving optimizer moments or the dropout stream.
+Invoke-ModelTests 'checkpoint-resume' 'FullyQualifiedName~StreamingStepTrainingTests.StoppedAndResumedRun_|FullyQualifiedName~StreamingDistributedEnablersTests.Resume_WithDropout_DrawsTheUninterruptedRunsMasks'
+$resume = [xml] [IO.File]::ReadAllText((Join-Path $results 'checkpoint-resume.trx'))
+$passed = @($resume.GetElementsByTagName('UnitTestResult') | Where-Object { $_.GetAttribute('outcome') -ceq 'Passed' } |
+    ForEach-Object { $_.GetAttribute('testName') })
+foreach ($case in @(
+    'StreamingStepTrainingTests.StoppedAndResumedRun_MatchesUninterruptedRun',
+    'StreamingStepTrainingTests.StoppedAndResumedRun_OnTheFusedPath_ContinuesTheOptimizerExactly',
+    'StreamingDistributedEnablersTests.Resume_WithDropout_DrawsTheUninterruptedRunsMasks(worldSize: 1)',
+    'StreamingDistributedEnablersTests.Resume_WithDropout_DrawsTheUninterruptedRunsMasks(worldSize: 2)'
+)) {
+    if (-not ($passed | Where-Object { $_.EndsWith(".$case", [StringComparison]::Ordinal) })) {
+        Write-Host "::error title=Checkpoint resume::$case missing or did not pass"
+        $failed = $true
+    }
+}
+
 # The same test must run when a record is first generated and when CI subsequently verifies that record.
 $models = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
 foreach ($file in (Get-ChildItem -LiteralPath $results -File -Recurse -Filter '*.jsonl')) {
