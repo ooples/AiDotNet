@@ -89,8 +89,35 @@ public partial class DeepAR<T> : ForecastingModelBase<T>, ITrainingObjectiveProv
     /// <inheritdoc/>
     public override int Stride => 1;
 
+    /// <summary>
+    /// The history <c>[batch, LookbackWindow, series]</c>, or with <see cref="DeepAROptions{T}.CovariateSize"/> set the history
+    /// and the forecast steps with the covariates after the series.
+    /// </summary>
+    public override ModelInputShapeConstraint GetInputShapeConstraint()
+        => _options is { CovariateSize: > 0 }
+            ? base.GetInputShapeConstraint() with
+            {
+                ExactAxisSizes = new[] { 0, SequenceLength + PredictionHorizon, NumFeatures + _options.CovariateSize },
+            }
+            : base.GetInputShapeConstraint();
+
     /// <summary>Each input column is its own series: DeepAR is one global model over many series.</summary>
     public override bool IsChannelIndependent => true;
+
+    // Counts have no additive trend to take out.
+    internal override bool ReadsRawValues => _likelihood == DeepARLikelihood.NegativeBinomial;
+
+    // Divides by the mean of each window (§3.3).
+    internal override bool ScalesWindows => true;
+
+    internal override int CovariateCount => _options.CovariateSize;
+
+    internal override bool ReadsAge => _options.UseAgeFeature;
+
+    internal override bool SamplesFutures => UseNativeMode;
+
+    internal override IReadOnlyList<double> ForecastQuantileLevels
+        => UseNativeMode ? new[] { 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9 } : Array.Empty<double>();
 
     private static DeepAROptions<T> OptionsOrDefault(DeepAROptions<T>? options) => options ?? new DeepAROptions<T>();
 
@@ -163,8 +190,7 @@ public partial class DeepAR<T> : ForecastingModelBase<T>, ITrainingObjectiveProv
         if (options.HiddenSize <= 0) throw new ArgumentException("HiddenSize must be positive.");
         if (options.NumLayers <= 0) throw new ArgumentException("NumLayers must be positive.");
         if (options.NumSamples <= 0) throw new ArgumentException("NumSamples must be positive.");
-        if (options.CovariateSize != 0)
-            throw new ArgumentException("The tensor interface carries no future covariates; use DeepARModel for covariates.");
+        if (options.CovariateSize < 0) throw new ArgumentException("CovariateSize must not be negative.");
         return options.ResolveLikelihood();
     }
 
@@ -179,7 +205,7 @@ public partial class DeepAR<T> : ForecastingModelBase<T>, ITrainingObjectiveProv
         var layers = new List<LayerBase<T>>();
         int items = NumFeatures > 1 ? NumFeatures : 0;
         _network = new DeepARNetwork<T>(Engine, layers, new DeepARConfiguration(
-            0, _options.HiddenSize, _options.NumLayers, _options.DropoutRate, _likelihood, _options.ScaleHandling,
+            Covariates, _options.HiddenSize, _options.NumLayers, _options.DropoutRate, _likelihood, _options.ScaleHandling,
             items, items > 0 ? _options.EmbeddingDimension : 0));
         _network.InitializeLikeReference(RandomHelper.CreateSeededRandom(_options.Seed ?? 42));
         Layers.AddRange(layers);
@@ -221,13 +247,110 @@ public partial class DeepAR<T> : ForecastingModelBase<T>, ITrainingObjectiveProv
 
     private DeepARNetwork<T> Network => _network ?? throw new InvalidOperationException("The native network is not initialized.");
 
+    // What the network reads beside the series: the age, then the caller's covariates (§3.4).
+    private int Covariates => (_options.UseAgeFeature ? 1 : 0) + _options.CovariateSize;
+
     private Tensor<T> Batched(Tensor<T> input)
     {
         var x = input.Rank == 2 ? Engine.Reshape(input, new[] { 1, input.Shape[0], input.Shape[1] }) : input;
-        if (x.Rank != 3 || x.Shape[2] != NumFeatures)
+        int extra = x.Rank == 3 ? x.Shape[2] - NumFeatures : -1;
+        if (extra != _options.CovariateSize && !(_options.UseAgeFeature && extra == Covariates))
             throw new ArgumentException(
-                $"DeepAR expects [batch, length, {NumFeatures}] (or [length, {NumFeatures}]), got [{string.Join(", ", input.Shape.ToArray())}].", nameof(input));
+                $"DeepAR expects [batch, length, {NumFeatures + _options.CovariateSize}]: {NumFeatures} series, then {_options.CovariateSize} " +
+                $"covariates. It got [{string.Join(", ", input.Shape.ToArray())}].", nameof(input));
         return x;
+    }
+
+    // The series [B, L, S] of an input and the network's covariates [B·S, L + horizon, K]. An input with covariate columns
+    // also has rows for the forecast steps, and what those hold in the series columns is never read.
+    private (Tensor<T> Series, Tensor<T>? Covariates) Split(Tensor<T> input, int horizon)
+    {
+        var x = Batched(input);
+        int batch = x.Shape[0], series = NumFeatures, given = x.Shape[2] - series;
+        int length = given > 0 ? x.Shape[1] - horizon : x.Shape[1], steps = length + horizon;
+        if (length < 1)
+            throw new ArgumentException(
+                $"An input with covariates covers the history and the {horizon} steps to forecast, so it needs more than {horizon} " +
+                $"rows; it has {x.Shape[1]}.", nameof(input));
+        var values = given > 0 ? Engine.TensorSlice(x, new[] { 0, 0, 0 }, new[] { batch, length, series }) : x;
+        if (Covariates == 0) return (values, null);
+
+        var parts = new List<Tensor<T>>();
+        if (_options.UseAgeFeature && given == _options.CovariateSize) parts.Add(Age(batch, steps));
+        if (given > 0) parts.Add(Engine.TensorSlice(x, new[] { 0, 0, series }, new[] { batch, steps, given }));
+        var covariates = parts.Count == 1 ? parts[0] : Engine.TensorConcatenate(parts.ToArray(), 2);
+        if (series > 1)
+            covariates = Engine.Reshape(
+                Engine.TensorTile(Engine.Reshape(covariates, new[] { batch, 1, steps, Covariates }), new[] { 1, series, 1, 1 }),
+                new[] { batch * series, steps, Covariates });
+        return (values, covariates);
+    }
+
+    // The age of each step counted from the start of the window, standardized over a window of the trained length.
+    private Tensor<T> Age(int batch, int steps)
+    {
+        double window = SequenceLength + PredictionHorizon, deviation = Math.Sqrt((window * window - 1) / 12.0);
+        var age = new double[batch * steps];
+        for (int i = 0; i < age.Length; i++) age[i] = (i % steps - (window - 1) / 2.0) / deviation;
+        return Engine.Reshape(Tensor<T>.FromVector(AiDotNet.TimeSeries.ArimaEstimation.ToVector<T>(age)), new[] { batch, steps, 1 });
+    }
+
+    private static double[,,]? Steps(Tensor<T>? covariates, int from, int count)
+    {
+        if (covariates is null) return null;
+        int rows = covariates.Shape[0], steps = covariates.Shape[1], width = covariates.Shape[2];
+        double[] values = AiDotNet.TimeSeries.ArimaEstimation.ToDoubles(covariates.ToVector());
+        var part = new double[rows, count, width];
+        for (int r = 0; r < rows; r++)
+            for (int t = 0; t < count; t++)
+                for (int k = 0; k < width; k++) part[r, t, k] = values[(r * steps + from + t) * width + k];
+        return part;
+    }
+
+    private double[][][] SamplePaths(Tensor<T> values, Tensor<T>? covariates, int horizon, ForecastSamplingOptions? sampling = null)
+    {
+        var (rows, items) = Series(values);
+        int length = values.Shape[1], samples = sampling?.Samples ?? _options.NumSamples;
+        int perBatch = Math.Min(samples, sampling?.MaxPathsPerBatch ?? samples);
+        double[,,]? past = Steps(covariates, 0, length), future = Steps(covariates, length, horizon);
+        var randoms = sampling?.Seed is int seed
+            ? Enumerable.Range(0, rows.GetLength(0)).Select(_ => RandomHelper.CreateSeededRandom(seed)).ToArray()
+            : RowRandoms(rows.GetLength(0));
+        var paths = new List<double[]>[randoms.Length];
+        for (int r = 0; r < paths.Length; r++) paths[r] = new List<double[]>(samples);
+        for (int drawn = 0; drawn < samples; drawn += perBatch)
+        {
+            // Each row's generator goes on where the last batch left it.
+            var batch = Network.Sample(
+                rows, past, future, horizon, Math.Min(perBatch, samples - drawn), InferenceRandom(), items, randoms);
+            for (int r = 0; r < paths.Length; r++) paths[r].AddRange(batch[r]);
+        }
+
+        return Array.ConvertAll(paths, row => row.ToArray());
+    }
+
+    internal override Tensor<T> SampleQuantiles(Tensor<T> input, int steps, double[] levels, ForecastSamplingOptions? sampling)
+    {
+        if (sampling is { Interpolation: not null } or { LowerTail: not null } or { UpperTail: not null })
+            throw new NotSupportedException(
+                "DeepAR draws from its own distribution, so Interpolation, LowerTail and UpperTail have nothing to fill in. Leave them unset.");
+        sampling?.Validate();
+        return InInferenceMode(() =>
+        {
+            var (x, covariates) = Split(input, steps);
+            var paths = SamplePaths(x, covariates, steps, sampling);
+            var values = new double[paths.Length * steps * levels.Length];
+            for (int r = 0, i = 0; r < paths.Length; r++)
+                for (int h = 0; h < steps; h++)
+                {
+                    var step = Array.ConvertAll(paths[r], path => path[h]);
+                    Array.Sort(step);
+                    foreach (double level in levels) values[i++] = step[Math.Min((int)Math.Floor(level * step.Length), step.Length - 1)];
+                }
+
+            return Engine.Reshape(
+                Tensor<T>.FromVector(AiDotNet.TimeSeries.ArimaEstimation.ToVector<T>(values)), new[] { paths.Length, steps, levels.Length });
+        });
     }
 
     // [B, L, S] → series rows [B·S, L + 1] (z₀ = 0: the input starts the series) and their item ids.
@@ -284,10 +407,8 @@ public partial class DeepAR<T> : ForecastingModelBase<T>, ITrainingObjectiveProv
     {
         // No training-mode switch here: Forecast, PredictCore and the sampling loops run this in inference mode,
         // and a training forward that reaches it must keep dropout and batch normalization in training mode.
-        var x = Batched(input);
-        var (rows, items) = Series(x);
-        var paths = Network.Sample(rows, null, null, PredictionHorizon, _options.NumSamples, InferenceRandom(), items,
-            RowRandoms(rows.GetLength(0)));
+        var (x, covariates) = Split(input, PredictionHorizon);
+        var paths = SamplePaths(x, covariates, PredictionHorizon);
         int batch = x.Shape[0], series = x.Shape[2], horizon = PredictionHorizon;
         double Q(int row, int h, double q)
         {
@@ -309,9 +430,9 @@ public partial class DeepAR<T> : ForecastingModelBase<T>, ITrainingObjectiveProv
     /// <remarks>The differentiable mean path (<see cref="DeepARNetwork{T}.MeanPath"/>), <c>[B, H, S]</c>.</remarks>
     protected override Tensor<T> ForwardNativeForTraining(Tensor<T> input)
     {
-        var x = Batched(input);
+        var (x, covariates) = Split(input, PredictionHorizon);
         var (rows, items) = Series(x);
-        var path = Network.MeanPath(rows, null, null, PredictionHorizon, training: true, _random, items);   // [B·S, H]
+        var path = Network.MeanPath(rows, Steps(covariates, 0, x.Shape[1]), Steps(covariates, x.Shape[1], PredictionHorizon), PredictionHorizon, training: true, _random, items);   // [B·S, H]
         int batch = x.Shape[0], series = x.Shape[2];
         return Engine.TensorPermute(Engine.Reshape(path, new[] { batch, series, PredictionHorizon }), new[] { 0, 2, 1 });
     }
@@ -320,14 +441,15 @@ public partial class DeepAR<T> : ForecastingModelBase<T>, ITrainingObjectiveProv
     // input as the conditioning range.
     private Tensor<T> WindowLoss(Tensor<T> input, Tensor<T> target, bool training)
     {
-        var x = Batched(input);
         var y = target.Rank == 2
-            ? input.Rank == 3 && x.Shape[2] == 1
+            ? input.Rank == 3 && NumFeatures == 1
                 ? Engine.Reshape(target, new[] { target.Shape[0], target.Shape[1], 1 })
                 : Engine.Reshape(target, new[] { 1, target.Shape[0], target.Shape[1] })
             : target;
+        if (y.Rank != 3) throw new ArgumentException($"The target must be [batch, horizon, {NumFeatures}].", nameof(target));
+        var (x, covariates) = Split(input, y.Shape[1]);
         int batch = x.Shape[0], length = x.Shape[1], series = x.Shape[2], horizon = y.Shape[1];
-        if (y.Rank != 3 || y.Shape[0] != batch || y.Shape[2] != series)
+        if (y.Shape[0] != batch || y.Shape[2] != series)
             throw new ArgumentException($"The target must be [{batch}, horizon, {series}].", nameof(target));
         // Series rows [B·S, ·] of the input and the target, z₀ = 0 in front: the window [B·S, L + H + 1], in engine ops
         // so a compiled training plan builds every step's window from that step's data.
@@ -341,7 +463,7 @@ public partial class DeepAR<T> : ForecastingModelBase<T>, ITrainingObjectiveProv
             items = new int[batch * series];
             for (int r = 0; r < items.Length; r++) items[r] = r % series;
         }
-        return Network.Loss(window, null, length, training, _random, items);
+        return Network.Loss(window, covariates, length, training, _random, items);
     }
 
     /// <inheritdoc />
@@ -369,10 +491,8 @@ public partial class DeepAR<T> : ForecastingModelBase<T>, ITrainingObjectiveProv
     {
         if (input is null) throw new ArgumentNullException(nameof(input));
         if (steps < 1) throw new ArgumentOutOfRangeException(nameof(steps), "Steps must be at least 1.");
-        var x = Batched(input);
-        var (rows, items) = Series(x);
-        var paths = Network.Sample(rows, null, null, steps, _options.NumSamples, InferenceRandom(), items,
-            RowRandoms(rows.GetLength(0)));
+        var (x, covariates) = Split(input, steps);
+        var paths = SamplePaths(x, covariates, steps);
         return Unrows((row, h) =>
         {
             var step = paths[row].Select(p => p[h]).OrderBy(v => v).ToArray();
@@ -406,7 +526,7 @@ public partial class DeepAR<T> : ForecastingModelBase<T>, ITrainingObjectiveProv
     public override Tensor<T> ApplyInstanceNormalization(Tensor<T> input)
     {
         if (!UseNativeMode) return input;
-        var x = Batched(input);
+        var (x, _) = Split(input, PredictionHorizon);
         var (rows, _) = Series(x);
         int batch = x.Shape[0], length = x.Shape[1], series = x.Shape[2];
         var values = new double[rows.GetLength(0), length];

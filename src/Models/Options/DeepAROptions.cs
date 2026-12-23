@@ -44,6 +44,7 @@ public class DeepAROptions<T> : TimeSeriesRegressionOptions<T>
     /// Initializes a new instance by copying from another instance.
     /// </summary>
     public DeepAROptions(DeepAROptions<T> other)
+        : base(other)
     {
         if (other == null)
             throw new ArgumentNullException(nameof(other));
@@ -135,10 +136,14 @@ public class DeepAROptions<T> : TimeSeriesRegressionOptions<T>
     public string LikelihoodType { get; set; } = "Gaussian";
 
     /// <summary>
-    /// Gets or sets the number of covariates per step (the time-series model reads them from the input matrix; the
-    /// paper standardizes every covariate).
+    /// Gets or sets the number of covariates per step, known for the history and for the steps to forecast.
     /// </summary>
-    [AiDotNet.Attributes.OptionBehaviourExempt("The tensor DeepAR forecaster's input is the target window alone and it rejects covariates; DeepARModel builds the covariate features.", ModelType = typeof(AiDotNet.Finance.Forecasting.Neural.DeepAR<>))]
+    /// <remarks>
+    /// The input is then <c>[batch, LookbackWindow + ForecastHorizon, series + CovariateSize]</c>, the covariates after the
+    /// series. The series columns of the forecast steps are never read; leave them zero. The paper standardizes every covariate.
+    /// <para><b>For Beginners:</b> Covariates are things you already know about the future that affect the series, such as
+    /// holidays or planned promotions.</para>
+    /// </remarks>
     public int CovariateSize { get; set; } = 0;
 
     /// <summary>
@@ -167,10 +172,13 @@ public class DeepAROptions<T> : TimeSeriesRegressionOptions<T>
     public DeepARScaleHandling ScaleHandling { get; set; } = DeepARScaleHandling.PaperMean;
 
     /// <summary>
-    /// Gets or sets whether the time-series model adds the paper's "age" covariate, the distance to the series' first
-    /// observation, standardized (§3.4: used in all experiments).
+    /// Gets or sets whether the network reads the paper's "age" covariate, the standardized distance to the series' first
+    /// observation (§3.4: used in all experiments).
     /// </summary>
-    [AiDotNet.Attributes.OptionBehaviourExempt("The tensor DeepAR forecaster's input is the target window alone; DeepARModel builds the age covariate (Salinas et al. 2020, section 3.4).", ModelType = typeof(AiDotNet.Finance.Forecasting.Neural.DeepAR<>))]
+    /// <remarks>
+    /// An input tensor holds one window, so the age is counted from its first step. To give the real age, put it in one more
+    /// column right after the series, over the history and the steps to forecast.
+    /// </remarks>
     public bool UseAgeFeature { get; set; } = true;
 
     /// <summary>The likelihood named by <see cref="LikelihoodType"/>.</summary>
