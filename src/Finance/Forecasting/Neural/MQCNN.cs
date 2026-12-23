@@ -439,6 +439,13 @@ public partial class MQCNN<T> : ForecastingModelBase<T>
             _outputLayer = Layers[idx];
     }
 
+    /// <summary>Groups the restored layers by the restored sizes: the instance loaded into may have been built with others.</summary>
+    private protected override void OnDeserialized()
+    {
+        base.OnDeserialized();
+        if (Layers.Count > 0) ExtractLayerReferences();
+    }
+
     /// <summary>
     /// Validates that custom layers meet MQCNN architectural requirements.
     /// </summary>

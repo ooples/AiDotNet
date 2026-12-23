@@ -391,6 +391,13 @@ public partial class Hippo<T> : ForecastingModelBase<T>
         _blockNorms = _useNormalization ? norms : new List<LayerNormalizationLayer<T>>();
     }
 
+    /// <summary>Groups the restored layers by the restored sizes: the instance loaded into may have been built with others.</summary>
+    private protected override void OnDeserialized()
+    {
+        base.OnDeserialized();
+        if (Layers.Count > 0 && Architecture.Layers is not { Count: > 0 }) ExtractLayerReferences();
+    }
+
     /// <summary>
     /// Validates custom layers provided through the architecture.
     /// </summary>

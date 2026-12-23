@@ -439,6 +439,13 @@ public partial class NBEATSFinance<T> : ForecastingModelBase<T>
         _outputProjection = idx < Layers.Count ? Layers[idx] : null;
     }
 
+    /// <summary>Groups the restored layers by the restored sizes: the instance loaded into may have been built with others.</summary>
+    private protected override void OnDeserialized()
+    {
+        base.OnDeserialized();
+        if (Layers.Count > 0) ExtractLayerReferences();
+    }
+
     /// <summary>The blocks of a stack that have layers of their own: one when the stack shares its weights.</summary>
     private int BuiltBlocksPerStack => _shareWeightsInStack ? 1 : _numBlocksPerStack;
 

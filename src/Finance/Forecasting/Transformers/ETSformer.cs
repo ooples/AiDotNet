@@ -389,6 +389,13 @@ public partial class ETSformer<T> : ForecastingModelBase<T>
         _outputProjection = Layers.OfType<DenseLayer<T>>().LastOrDefault();
     }
 
+    /// <summary>Groups the restored layers by the restored sizes: the instance loaded into may have been built with others.</summary>
+    private protected override void OnDeserialized()
+    {
+        base.OnDeserialized();
+        if (Layers.Count > 0 && Architecture.Layers is not { Count: > 0 }) ExtractLayerReferences();
+    }
+
     /// <summary>
     /// Validates that custom layers meet ETSformer requirements.
     /// </summary>

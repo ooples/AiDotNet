@@ -457,6 +457,13 @@ public partial class Crossformer<T> : ForecastingModelBase<T>
             _outputProjection = Layers[idx];
     }
 
+    /// <summary>Groups the restored layers by the restored sizes: the instance loaded into may have been built with others.</summary>
+    private protected override void OnDeserialized()
+    {
+        base.OnDeserialized();
+        if (Layers.Count > 0) ExtractLayerReferences();
+    }
+
     /// <inheritdoc/>
     /// <remarks>
     /// The default topology is not a sequential chain: the segment embedding reads segments of <c>SegmentLength</c>

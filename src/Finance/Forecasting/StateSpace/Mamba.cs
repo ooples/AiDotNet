@@ -403,6 +403,13 @@ public partial class Mamba<T> : ForecastingModelBase<T>
         _outputProjectionLayers = lastBlock < 0 ? new List<ILayer<T>>() : Layers.Skip(lastBlock + 1).ToList();
     }
 
+    /// <summary>Groups the restored layers by the restored sizes: the instance loaded into may have been built with others.</summary>
+    private protected override void OnDeserialized()
+    {
+        base.OnDeserialized();
+        if (Layers.Count > 0) ExtractLayerReferences();
+    }
+
     /// <summary>
     /// Validates that custom layers meet Mamba requirements.
     /// </summary>
