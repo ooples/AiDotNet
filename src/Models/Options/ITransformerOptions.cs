@@ -1,3 +1,5 @@
+using AiDotNet.Attributes;
+using AiDotNet.Enums;
 using AiDotNet.LossFunctions;
 
 namespace AiDotNet.Models.Options;
@@ -23,7 +25,7 @@ namespace AiDotNet.Models.Options;
 /// - <b>ModelDimension:</b> Size of internal representations. Larger = more expressive.
 /// - <b>UseChannelAttention:</b> If true, applies attention across channels (the key innovation).
 ///
-/// Default values are from the original iTransformer paper and work well for most datasets.
+/// The defaults are those of the official code.
 /// </para>
 /// <para>
 /// <b>Reference:</b> Liu et al., "iTransformer: Inverted Transformers Are Effective for Time Series Forecasting",
@@ -34,99 +36,52 @@ public class ITransformerOptions<T> : ModelOptions
 {
     #region Model Architecture
 
-    /// <summary>
-    /// Gets or sets the number of transformer encoder layers.
-    /// Default: 2.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> Each layer learns increasingly abstract patterns from the data.
-    /// More layers can capture more complex relationships but require more computation.
-    /// The iTransformer paper found 2 layers works well for most forecasting tasks.
-    /// </para>
-    /// </remarks>
+    /// <summary>Gets or sets the number of encoder blocks.</summary>
+    /// <value>2 by default; the paper tries 2, 3 and 4.</value>
+    [PaperDefault(2, Source = "thuml/iTransformer run.py, --e_layers")]
     public int NumLayers { get; set; } = 2;
 
-    /// <summary>
-    /// Gets or sets the number of attention heads.
-    /// Default: 8.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> Multiple attention heads allow the model to focus on different
-    /// aspects of the relationships between variables simultaneously. For example, one head
-    /// might learn price-volume correlations while another learns momentum patterns.
-    /// </para>
-    /// </remarks>
+    /// <summary>Gets or sets the number of attention heads.</summary>
+    /// <value>8 by default. It must divide <see cref="ModelDimension"/>.</value>
+    [PaperDefault(8, Source = "thuml/iTransformer run.py, --n_heads")]
     public int NumHeads { get; set; } = 8;
 
-    /// <summary>
-    /// Gets or sets the model dimension (embedding size).
-    /// Default: 512.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> This determines how much information each variable embedding
-    /// can hold. Larger dimensions can represent more nuanced patterns but use more memory.
-    /// </para>
-    /// </remarks>
+    /// <summary>Gets or sets the size of the token of each variable.</summary>
+    /// <value>512 by default; the paper also uses 256.</value>
+    [PaperDefault(512, Source = "thuml/iTransformer run.py, --d_model")]
     public int ModelDimension { get; set; } = 512;
 
-    /// <summary>
-    /// Gets or sets the feedforward network dimension.
-    /// Default: 512.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> The FFN processes each token after attention. This dimension
-    /// controls its capacity. Often set equal to or larger than the model dimension.
-    /// </para>
-    /// </remarks>
-    public int FeedForwardDimension { get; set; } = 512;
+    /// <summary>Gets or sets the hidden width of the feed-forward network in each block.</summary>
+    /// <value>2048 by default. The official scripts for the paper's tables set 512 on most datasets.</value>
+    [PaperDefault(2048, Source = "thuml/iTransformer run.py, --d_ff")]
+    public int FeedForwardDimension { get; set; } = 2048;
 
     #endregion
 
     #region Attention Configuration
 
-    /// <summary>
-    /// Gets or sets whether to use channel attention (inverted attention).
-    /// Default: true.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> This is the key innovation of iTransformer. When true,
-    /// attention is computed across variables/channels instead of across time steps.
-    /// This helps the model learn how different variables (like OHLCV data) relate to each other.
-    /// </para>
-    /// </remarks>
+    /// <summary>Gets or sets whether the variables attend to each other.</summary>
+    /// <value>True by default. False forecasts each variable from its own history alone, as in the paper's ablation.</value>
     public bool UseChannelAttention { get; set; } = true;
 
-    /// <summary>
-    /// Gets or sets the attention dropout rate.
-    /// Default: 0.0.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> Dropout randomly zeros out attention weights during training
-    /// to prevent overfitting. 0.0 means no dropout (as used in the original paper).
-    /// </para>
-    /// </remarks>
-    public double AttentionDropout { get; set; } = 0.0;
+    /// <summary>Gets or sets the dropout of the attention weights.</summary>
+    /// <value>Null (the default) uses <see cref="Dropout"/>, as the reference does.</value>
+    public double? AttentionDropout { get; set; }
+
+    /// <summary>Gets or sets the activation of the feed-forward network in each block: GELU or ReLU.</summary>
+    /// <value>GELU by default, in its exact form.</value>
+    [PaperDefault(ActivationFunction.GELU, Source = "thuml/iTransformer run.py, --activation gelu")]
+    public ActivationFunction FeedForwardActivation { get; set; } = ActivationFunction.GELU;
 
     #endregion
 
     #region Regularization
 
     /// <summary>
-    /// Gets or sets the dropout rate.
-    /// Default: 0.1.
+    /// Gets or sets the dropout after the token embedding and after the attention, activation and feed-forward network of each block.
     /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> Dropout randomly disables neurons during training to prevent
-    /// overfitting. A rate of 0.1 means 10% of neurons are randomly turned off each pass.
-    /// </para>
-    /// </remarks>
+    /// <value>0.1 by default.</value>
+    [PaperDefault(0.1, Source = "thuml/iTransformer run.py, --dropout")]
     public double Dropout { get; set; } = 0.1;
 
     #endregion
@@ -134,29 +89,15 @@ public class ITransformerOptions<T> : ModelOptions
     #region Normalization
 
     /// <summary>
-    /// Gets or sets whether to use instance normalization (RevIN).
-    /// Default: true.
+    /// Gets or sets whether each window is standardized per variable before the network, and the forecast scaled back.
     /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> RevIN normalizes each input sequence to handle distribution shift
-    /// (when data statistics change over time, like stock prices going from $100 to $1000).
-    /// Highly recommended for financial time series.
-    /// </para>
-    /// </remarks>
+    /// <value>True by default.</value>
+    [PaperDefault(true, Source = "thuml/iTransformer run.py, --use_norm")]
     public bool UseInstanceNormalization { get; set; } = true;
 
-    /// <summary>
-    /// Gets or sets whether to use pre-normalization (LayerNorm before attention).
-    /// Default: true.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> Pre-norm applies layer normalization before attention and FFN layers,
-    /// which typically leads to more stable training compared to post-norm.
-    /// </para>
-    /// </remarks>
-    public bool UsePreNorm { get; set; } = true;
+    /// <summary>Gets or sets whether a block normalizes before the attention and the feed-forward network.</summary>
+    /// <value>False (the default) normalizes after them, as the reference does. True often trains deeper networks better.</value>
+    public bool UsePreNorm { get; set; } = false;
 
     #endregion
 
@@ -168,16 +109,24 @@ public class ITransformerOptions<T> : ModelOptions
     /// </summary>
     public ILossFunction<T>? LossFunction { get; set; }
 
-    /// <summary>
-    /// Gets or sets the learning rate.
-    /// Default: 5e-4, the middle of the rates Liu et al. 2024 search (1e-3, 5e-4, 1e-4).
-    /// </summary>
-    /// <value>The optimizer's initial step size; must be finite and positive. Default is 5e-4.</value>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> How big a step training takes when it adjusts the weights. Too large and training
-    /// can diverge; too small and it learns slowly. The default is from the range the iTransformer paper searched.</para>
-    /// </remarks>
-    public double LearningRate { get; set; } = 5e-4;
+    /// <summary>Gets or sets the learning rate of the first epoch. It is halved after every epoch.</summary>
+    /// <value>0.0001 by default; the paper searches among 0.001, 0.0005 and 0.0001.</value>
+    [PaperDefault(1e-4, Source = "thuml/iTransformer run.py, --learning_rate")]
+    public double LearningRate { get; set; } = 1e-4;
+
+    /// <summary>Gets or sets how many times training goes over the data.</summary>
+    /// <value>10 by default, as in the paper.</value>
+    [PaperDefault(10, Source = "Liu et al. 2024, App. A.2: 10 epochs")]
+    public int Epochs { get; set; } = 10;
+
+    /// <summary>Gets or sets the number of windows per training step.</summary>
+    /// <value>32 by default, as in the paper.</value>
+    [PaperDefault(32, Source = "Liu et al. 2024, App. A.2: batch size 32")]
+    public int BatchSize { get; set; } = 32;
+
+    /// <summary>Gets or sets the largest norm of the gradients of a step; larger ones are scaled down to it.</summary>
+    /// <value>0 (the default) does not clip, as the reference trainer.</value>
+    public double GradientClipNorm { get; set; }
 
     #endregion
 
@@ -220,6 +169,16 @@ public class ITransformerOptions<T> : ModelOptions
     /// </remarks>
     public int NumFeatures { get; set; } = 7;
 
+    /// <summary>
+    /// Gets or sets how many covariates the input holds after the variables, such as the hour or the day of the week.
+    /// </summary>
+    /// <value>0 by default.</value>
+    /// <remarks>
+    /// The input is then <c>[batch, SequenceLength, NumFeatures + NumCovariates]</c>. Each covariate is one more token the
+    /// variables attend to. It is not standardized and gets no forecast.
+    /// </remarks>
+    public int NumCovariates { get; set; }
+
     #endregion
 
     #region Validation
@@ -245,13 +204,13 @@ public class ITransformerOptions<T> : ModelOptions
             errors.Add("NumHeads must be at least 1.");
         if (ModelDimension < 1)
             errors.Add("ModelDimension must be at least 1.");
-        if (ModelDimension % NumHeads != 0)
+        if (NumHeads >= 1 && ModelDimension % NumHeads != 0)
             errors.Add("ModelDimension must be divisible by NumHeads.");
         if (FeedForwardDimension < 1)
             errors.Add("FeedForwardDimension must be at least 1.");
         if (Dropout < 0.0 || Dropout >= 1.0)
             errors.Add("Dropout must be in [0, 1).");
-        if (AttentionDropout < 0.0 || AttentionDropout >= 1.0)
+        if (AttentionDropout is < 0.0 or >= 1.0)
             errors.Add("AttentionDropout must be in [0, 1).");
         if (LearningRate <= 0)
             errors.Add("LearningRate must be positive.");
@@ -261,6 +220,15 @@ public class ITransformerOptions<T> : ModelOptions
             errors.Add("PredictionHorizon must be at least 1.");
         if (NumFeatures < 1)
             errors.Add("NumFeatures must be at least 1.");
+
+        if (NumCovariates < 0)
+            errors.Add("NumCovariates must not be negative.");
+        if (Epochs < 1 || BatchSize < 1)
+            errors.Add("Epochs and BatchSize must be at least 1.");
+        if (!(GradientClipNorm >= 0))
+            errors.Add("GradientClipNorm must not be negative.");
+        if (FeedForwardActivation is not (ActivationFunction.GELU or ActivationFunction.ReLU))
+            errors.Add("FeedForwardActivation must be GELU or ReLU.");
 
         return errors;
     }

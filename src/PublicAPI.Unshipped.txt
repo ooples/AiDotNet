@@ -30444,3 +30444,23 @@ AiDotNet.Models.Options.TemporalFusionTransformerOptions<T>.NumKnownFutureFeatur
 *REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultTSMixerLayers(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, int sequenceLength = 96, int predictionHorizon = 24, int numFeatures = 7, int hiddenDim = 64, int numBlocks = 4, double feedForwardExpansion = 2, double dropout = 0.1) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
 *REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultTSMixerLayers(int sequenceLength = 96, int predictionHorizon = 24, int numFeatures = 7, int hiddenDim = 64, int numBlocks = 4, double feedForwardExpansion = 2, double dropout = 0.1) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
 *REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultWaveNetLayers(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, int lookbackWindow = 128, int forecastHorizon = 24, int numFeatures = 1, int residualChannels = 32, int skipChannels = 256, int dilationDepth = 8, int numStacks = 2, double dropout = 0.1) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*AiDotNet.Models.Options.ITransformerOptions<T>.AttentionDropout.get -> double
+*REMOVED*override AiDotNet.Finance.Forecasting.Transformers.ITransformer<T>.CopyGeneratedLayerAliasesTo(AiDotNet.NeuralNetworks.NeuralNetworkBase<T>! destination) -> void
+*REMOVED*override AiDotNet.Finance.Forecasting.Transformers.ITransformer<T>.GetExtraTrainableLayers() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.Layers.LayerBase<T>?>!
+*REMOVED*override AiDotNet.Finance.Forecasting.Transformers.ITransformer<T>.GetGeneratedAdditionalLayerGroups() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.GeneratedAdditionalLayerGroup!>!
+*REMOVED*override AiDotNet.Finance.Forecasting.Transformers.ITransformer<T>.RebindLayerAliases(System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! previousLayers, System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! replacementLayers) -> void
+*REMOVED*override AiDotNet.Finance.Forecasting.Transformers.ITransformer<T>.ValidateCustomLayers(System.Collections.Generic.List<AiDotNet.Interfaces.ILayer<T>!>! layers) -> void
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultITransformerLayers(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, int sequenceLength = 96, int predictionHorizon = 96, int numFeatures = 7, int numLayers = 2, int numHeads = 8, int modelDimension = 512, int feedForwardDimension = 512) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+AiDotNet.Models.Options.ITransformerOptions<T>.AttentionDropout.get -> double?
+AiDotNet.Models.Options.ITransformerOptions<T>.Epochs.get -> int
+AiDotNet.Models.Options.ITransformerOptions<T>.Epochs.set -> void
+AiDotNet.Models.Options.ITransformerOptions<T>.BatchSize.get -> int
+AiDotNet.Models.Options.ITransformerOptions<T>.BatchSize.set -> void
+AiDotNet.Models.Options.ITransformerOptions<T>.GradientClipNorm.get -> double
+AiDotNet.Models.Options.ITransformerOptions<T>.GradientClipNorm.set -> void
+AiDotNet.Models.Options.ITransformerOptions<T>.NumCovariates.get -> int
+AiDotNet.Models.Options.ITransformerOptions<T>.NumCovariates.set -> void
+AiDotNet.Models.Options.ITransformerOptions<T>.FeedForwardActivation.get -> AiDotNet.Enums.ActivationFunction
+AiDotNet.Models.Options.ITransformerOptions<T>.FeedForwardActivation.set -> void
+override AiDotNet.Finance.Forecasting.Transformers.ITransformer<T>.GetInputShapeConstraint() -> AiDotNet.NeuralNetworks.ModelInputShapeConstraint
+override AiDotNet.Finance.Forecasting.Neural.NHiTSFinance<T>.GetInputShapeConstraint() -> AiDotNet.NeuralNetworks.ModelInputShapeConstraint

@@ -34,7 +34,6 @@ public sealed class LayerFactoryArchitectureTests
     /// output projection, otherwise the model silently emits the option's width.
     /// </summary>
     [Theory(Timeout = 60000)]
-    [InlineData("ITransformer")]
     [InlineData("ETSformer")]
     public async Task TheArchitecturesOutputSizeSizesTheOutputProjection(string factory)
     {
@@ -55,10 +54,8 @@ public sealed class LayerFactoryArchitectureTests
     /// change cannot disturb a caller that passes no architecture sizing.
     /// </summary>
     /// <remarks>The expected widths are each factory's own fallback for the options <see cref="Build"/> passes:
-    /// <c>predictionHorizon</c> (8) for iTransformer, <c>predictionHorizon * numFeatures</c> (8 * 4) for
-    /// ETSformer.</remarks>
+    /// <c>predictionHorizon * numFeatures</c> (8 * 4) for ETSformer.</remarks>
     [Theory(Timeout = 60000)]
-    [InlineData("ITransformer", 8)]
     [InlineData("ETSformer", 32)]
     public async Task AnUnsetOutputSizeLeavesTheOptionDefaultInCharge(string factory, int expectedWidth)
     {
@@ -74,9 +71,6 @@ public sealed class LayerFactoryArchitectureTests
     private static List<ILayer<double>> Build(
         string factory, NeuralNetworkArchitecture<double> architecture) => factory switch
     {
-        "ITransformer" => LayerHelper<double>.CreateDefaultITransformerLayers(
-            architecture, sequenceLength: 32, predictionHorizon: 8, numFeatures: 4,
-            numLayers: 1, numHeads: 2, modelDimension: 8, feedForwardDimension: 16).ToList(),
         "ETSformer" => LayerHelper<double>.CreateDefaultETSformerLayers(
             architecture, sequenceLength: 32, predictionHorizon: 8, numFeatures: 4,
             modelDimension: 8, feedForwardDim: 16, numEncoderLayers: 1, numDecoderLayers: 1,

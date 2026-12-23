@@ -147,7 +147,7 @@ internal sealed class FinancialModelFactory<T>
         [typeof(ITransformer<>)] = new(StringComparer.Ordinal)
         {
             ["HiddenSize"] = "ModelDimension", ["DropoutRate"] = "Dropout", ["NumAttentionHeads"] = "NumHeads",
-            ["FeedForwardDim"] = "FeedForwardDimension", ["Epochs"] = null, ["BatchSize"] = null,
+            ["FeedForwardDim"] = "FeedForwardDimension",
         },
         [typeof(NBEATSFinance<>)] = new(StringComparer.Ordinal)
         {

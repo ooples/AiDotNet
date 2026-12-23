@@ -62,10 +62,12 @@ namespace AiDotNet.Finance.Forecasting.Transformers;
 [ModelComplexity(ModelComplexity.High)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
 [ResearchPaper("iTransformer: Inverted Transformers Are Effective for Time Series Forecasting", "https://arxiv.org/abs/2310.06625", Year = 2024, Authors = "Yong Liu, Tengge Hu, Haoran Zhang, Haixu Wu, Shiyu Wang, Lintao Ma, Mingsheng Long")]
-[PaperOptimizer(OptimizerKind.Adam, ReferenceBatchSize = 32, LearningRate = 5e-4,
+[PaperOptimizer(OptimizerKind.Adam, ReferenceBatchSize = 32, LearningRate = 1e-4,
+                Schedule = LearningRateSchedulerType.Exponential, DecayRate = 0.5,
+                ScheduleStepMode = SchedulerStepMode.StepPerEpoch,
                 Provenance = RecipeProvenance.Searched,
                 SearchedValues = [1e-3, 5e-4, 1e-4],
-                Source = "Liu et al. 2024, Sec. 4: Adam with a batch size uniformly 32 over 10 epochs. The rate is recorded as searched rather than prescribed: the paper tries 1e-3, 5e-4 and 1e-4, and the middle value stands for the set, which is carried alongside it.")]
+                Source = "Liu et al. 2024, App. A.2: Adam, batch size 32, 10 epochs, the initial rate searched among 1e-3, 5e-4 and 1e-4. The official run.py defaults to 1e-4 and halves the rate after every epoch (lradj type1).")]
 public partial class ITransformer<T> : ForecastingModelBase<T>
 {
     #region Execution Mode
@@ -79,40 +81,6 @@ public partial class ITransformer<T> : ForecastingModelBase<T>
 
     
     #region Native Mode Fields
-
-    /// <summary>
-    /// Variate embedding layer that embeds each variable's time series.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> This layer takes the entire time series of each variable and
-    /// compresses it into a dense vector (embedding). Think of it like summarizing each
-    /// variable's history into a fixed-size representation.
-    /// </para>
-    /// </remarks>
-    private ILayer<T>? _variateEmbedding;
-
-    /// <summary>
-    /// Transformer encoder layers for cross-variable attention.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> These layers use attention to learn how different variables
-    /// relate to each other. Each variable "attends" to all other variables to understand
-    /// their relationships (e.g., how volume affects price).
-    /// </para>
-    /// </remarks>
-    private readonly List<ILayer<T>> _encoderLayers = [];
-
-    /// <summary>
-    /// Final layer normalization.
-    /// </summary>
-    private ILayer<T>? _finalNorm;
-
-    /// <summary>
-    /// Output projection layer.
-    /// </summary>
-    private ILayer<T>? _outputProjection;
 
     /// <summary>
     /// Instance normalization mean (for RevIN).
@@ -156,39 +124,17 @@ public partial class ITransformer<T> : ForecastingModelBase<T>
     /// </summary>
     private int _numFeatures;
 
-    /// <summary>
-    /// The number of transformer layers.
-    /// </summary>
-    private int _numLayers;
-
-    /// <summary>
-    /// The number of attention heads.
-    /// </summary>
-    private int _numHeads;
-
-    /// <summary>
-    /// The model dimension.
-    /// </summary>
-    private int _modelDimension;
-
-    /// <summary>
-    /// The feedforward dimension.
-    /// </summary>
-    private int _feedForwardDimension;
-
-    /// <summary>
-    /// Whether to use instance normalization (RevIN).
-    /// </summary>
-    private bool _useInstanceNormalization;
-
-    /// <summary>
-    /// Dropout rate.
-    /// </summary>
-    private double _dropout;
-
     #endregion
 
     #region IForecastingModel Properties
+
+    /// <summary>
+    /// The history <c>[batch, SequenceLength, variables]</c>, with the covariates after the variables when there are any.
+    /// </summary>
+    public override ModelInputShapeConstraint GetInputShapeConstraint()
+        => _options is { NumCovariates: > 0 }
+            ? base.GetInputShapeConstraint() with { ExactAxisSizes = new[] { 0, SequenceLength, NumFeatures + _options.NumCovariates } }
+            : base.GetInputShapeConstraint();
 
     /// <inheritdoc/>
     public override int SequenceLength => _sequenceLength;
@@ -271,7 +217,7 @@ public partial class ITransformer<T> : ForecastingModelBase<T>
         ITransformerOptions<T>? options = null)
         : base(architecture,
                lossFunction ?? options?.LossFunction ?? new MeanSquaredErrorLoss<T>(),
-               0.0)
+               options?.GradientClipNorm ?? 0.0)
     {
         // Validate ONNX model path
         if (string.IsNullOrWhiteSpace(onnxModelPath))
@@ -280,35 +226,24 @@ public partial class ITransformer<T> : ForecastingModelBase<T>
             throw new FileNotFoundException($"ONNX model not found: {onnxModelPath}");
 
         options ??= new ITransformerOptions<T>();
+        ValidateOptions(options);
         _options = options;
         Options = _options;
 
         _useNativeMode = false;
         OnnxModelPath = onnxModelPath;
 
-        // Every field below was previously a LITERAL here while the native constructor read the
-        // same value from a parameter, so the two constructors described different models even
-        // when handed the same options object. Both now read the options.
         _sequenceLength = options.SequenceLength;
         _predictionHorizon = options.PredictionHorizon;
         _numFeatures = options.NumFeatures;
-        _numLayers = options.NumLayers;
-        _numHeads = options.NumHeads;
-        _modelDimension = options.ModelDimension;
-        _feedForwardDimension = options.FeedForwardDimension;
-        _useInstanceNormalization = options.UseInstanceNormalization;
-        _dropout = options.Dropout;
 
         InferenceSession? session = null;
         try
         {
             session = new InferenceSession(onnxModelPath);
             OnnxSession = session;
-            // The rate this model publishes on its own options. Built bare, the optimizer
-            // would use its own default instead and LearningRate would be configuration that
-            // nothing reads — the defect that diverged MusicFlamingo's training.
-            _optimizer = optimizer
-    ?? CreateForecastOptimizer(_options.LearningRate);
+            _optimizer = optimizer ?? CreateForecastOptimizer(
+                options.LearningRate, options.GradientClipNorm, options.Epochs, options.BatchSize);
             _lossFunction = lossFunction ?? options.LossFunction ?? new MeanSquaredErrorLoss<T>();
             InitializeLayers();
         }
@@ -370,14 +305,11 @@ public partial class ITransformer<T> : ForecastingModelBase<T>
         ITransformerOptions<T>? options = null)
         : base(architecture,
                lossFunction ?? options?.LossFunction ?? new MeanSquaredErrorLoss<T>(),
-               0.0)
+               options?.GradientClipNorm ?? 0.0)
     {
         options ??= new ITransformerOptions<T>();
 
-        // Same checks as before, reading the options rather than shadowing parameters. See the
-        // note in FEDformer for why this stays a call instead of moving onto the options.
-        ValidateParameters(options.SequenceLength, options.PredictionHorizon, options.NumFeatures,
-            options.NumLayers, options.NumHeads, options.ModelDimension);
+        ValidateOptions(options);
 
         _options = options;
         Options = _options;
@@ -386,48 +318,18 @@ public partial class ITransformer<T> : ForecastingModelBase<T>
         _sequenceLength = options.SequenceLength;
         _predictionHorizon = options.PredictionHorizon;
         _numFeatures = options.NumFeatures;
-        _numLayers = options.NumLayers;
-        _numHeads = options.NumHeads;
-        _modelDimension = options.ModelDimension;
-        _feedForwardDimension = options.FeedForwardDimension;
-        _useInstanceNormalization = options.UseInstanceNormalization;
-        _dropout = options.Dropout;
 
-        // The rate this model publishes on its own options. Built bare, the optimizer
-        // would use its own default instead and LearningRate would be configuration that
-        // nothing reads — the defect that diverged MusicFlamingo's training.
-        _optimizer = optimizer
-    ?? CreateForecastOptimizer(_options.LearningRate);
+        _optimizer = optimizer ?? CreateForecastOptimizer(
+                options.LearningRate, options.GradientClipNorm, options.Epochs, options.BatchSize);
         _lossFunction = lossFunction ?? options.LossFunction ?? new MeanSquaredErrorLoss<T>();
 
         InitializeLayers();
     }
 
-    /// <summary>
-    /// Validates constructor parameters.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> This method checks that all parameters are valid before
-    /// creating the model. It catches common mistakes like setting dimensions to zero
-    /// or using incompatible values (e.g., model dimension not divisible by number of heads).
-    /// </para>
-    /// </remarks>
-    private static void ValidateParameters(int sequenceLength, int predictionHorizon, int numFeatures,
-        int numLayers, int numHeads, int modelDimension)
+    private static void ValidateOptions(ITransformerOptions<T> options)
     {
-        if (sequenceLength < 1)
-            throw new ArgumentOutOfRangeException(nameof(sequenceLength), "Sequence length must be at least 1.");
-        if (predictionHorizon < 1)
-            throw new ArgumentOutOfRangeException(nameof(predictionHorizon), "Prediction horizon must be at least 1.");
-        if (numFeatures < 1)
-            throw new ArgumentOutOfRangeException(nameof(numFeatures), "Number of features must be at least 1.");
-        if (numLayers < 1)
-            throw new ArgumentOutOfRangeException(nameof(numLayers), "Number of layers must be at least 1.");
-        if (numHeads < 1)
-            throw new ArgumentOutOfRangeException(nameof(numHeads), "Number of heads must be at least 1.");
-        if (modelDimension % numHeads != 0)
-            throw new ArgumentException("Model dimension must be divisible by number of heads.", nameof(modelDimension));
+        var errors = options.Validate();
+        if (errors.Count > 0) throw new ArgumentException(string.Join(" ", errors), nameof(options));
     }
 
     #endregion
@@ -435,24 +337,12 @@ public partial class ITransformer<T> : ForecastingModelBase<T>
     #region Initialization
 
     /// <summary>
-    /// Initializes the neural network layers for iTransformer.
+    /// Builds the network of the reference: a linear map of each variable's history to a token, the encoder blocks, a
+    /// normalization, and a linear map of each token to its variable's forecast.
     /// </summary>
     /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> This method sets up the building blocks of the iTransformer model.
-    /// The iTransformer architecture has three main components:
-    /// </para>
-    /// <para>
-    /// <list type="number">
-    /// <item><b>Variate Embedding:</b> Converts each variable's entire time series into a
-    /// dense vector (token). Unlike PatchTST which creates multiple tokens per variable,
-    /// iTransformer creates exactly one token per variable.</item>
-    /// <item><b>Transformer Encoders:</b> Use attention to learn how variables relate to
-    /// each other. For example, learning that high volume often precedes price movements.</item>
-    /// <item><b>Output Projection:</b> Converts each variable's learned representation
-    /// into a forecast for that variable.</item>
-    /// </list>
-    /// </para>
+    /// Layers from the architecture replace all of these. They run one after another on
+    /// <c>[batch, variables, SequenceLength]</c> and must end with <c>[batch, variables, PredictionHorizon]</c>.
     /// </remarks>
     protected override void InitializeLayers()
     {
@@ -463,79 +353,22 @@ public partial class ITransformer<T> : ForecastingModelBase<T>
         }
         else if (_useNativeMode)
         {
-            Layers.AddRange(LayerHelper<T>.CreateDefaultITransformerLayers(
-                Architecture, _sequenceLength, _predictionHorizon, _numFeatures,
-                _numLayers, _numHeads, _modelDimension, _feedForwardDimension));
-
-            ExtractLayerReferences();
+            int width = _options.ModelDimension;
+            var random = RandomHelper.CreateSeededRandom(InitializationSeed);
+            var embedding = new DenseLayer<T>(width, activationFunction: null);
+            Layers.Add(embedding);
+            // Also at rate 0, so the first weights of a seed do not depend on the rate.
+            Layers.Add(new DropoutLayer<T>(_options.Dropout));
+            for (int i = 0; i < _options.NumLayers; i++)
+                Layers.Add(new ITransformerEncoderLayer<T>(
+                    width, _options.NumHeads, _options.FeedForwardDimension, _options.Dropout, _options.AttentionDropout ?? _options.Dropout,
+                    _options.FeedForwardActivation, _options.UsePreNorm, _options.UseChannelAttention));
+            Layers.Add(new LayerNormalizationLayer<T>(width, 1e-5));
+            var projection = new DenseLayer<T>(_predictionHorizon, activationFunction: null);
+            Layers.Add(projection);
+            InitializeLikeTorchLinear(embedding, _sequenceLength, width, random);
+            InitializeLikeTorchLinear(projection, width, _predictionHorizon, random);
         }
-    }
-
-    /// <summary>
-    /// Extracts references to specific layers from the layer collection for direct access.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> iTransformer has several distinct components that need to be
-    /// accessed individually during the forward pass:
-    /// </para>
-    /// <para>
-    /// <list type="bullet">
-    /// <item><b>Variate Embedding:</b> The first layer that converts each variable's
-    /// time series into an embedding token.</item>
-    /// <item><b>Encoder Layers:</b> Multiple transformer encoder layers that process
-    /// the variable tokens using cross-variable attention.</item>
-    /// <item><b>Final Normalization:</b> Layer normalization for stable outputs.</item>
-    /// <item><b>Output Projection:</b> Maps learned representations to forecasts.</item>
-    /// </list>
-    /// </para>
-    /// </remarks>
-    private void ExtractLayerReferences()
-    {
-        // Idempotent: ExtractLayerReferences runs in the ctor AND again after
-        // deserialize. Without clearing, the post-deserialize call appends onto
-        // the construction-time references, so a clone runs a doubled encoder
-        // stack and drifts from the original.
-        _encoderLayers.Clear();
-
-        int idx = 0;
-        if (Layers.Count > idx)
-            _variateEmbedding = Layers[idx++];
-
-        for (int i = 0; i < _numLayers && idx < Layers.Count; i++)
-        {
-            _encoderLayers.Add(Layers[idx++]);
-        }
-
-        if (Layers.Count > idx)
-            _finalNorm = Layers[idx++];
-
-        if (Layers.Count > idx)
-            _outputProjection = Layers[idx];
-    }
-
-    /// <summary>
-    /// Validates that custom layers meet iTransformer's architectural requirements.
-    /// </summary>
-    /// <param name="layers">The list of custom layers to validate.</param>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> iTransformer requires a minimum of 3 layers to function:
-    /// </para>
-    /// <para>
-    /// <list type="number">
-    /// <item><b>Variate Embedding:</b> Converts variable time series to embeddings</item>
-    /// <item><b>At least one Encoder:</b> Processes embeddings with cross-variable attention</item>
-    /// <item><b>Output Projection:</b> Produces the final forecast</item>
-    /// </list>
-    /// </para>
-    /// </remarks>
-    protected override void ValidateCustomLayers(List<ILayer<T>> layers)
-    {
-        base.ValidateCustomLayers(layers);
-
-        if (layers.Count < 3)
-            throw new ArgumentException("iTransformer requires at least 3 layers: variate embedding, encoder(s), and output projection.");
     }
 
     #endregion
@@ -612,40 +445,15 @@ public partial class ITransformer<T> : ForecastingModelBase<T>
                 { "SequenceLength", _sequenceLength },
                 { "PredictionHorizon", _predictionHorizon },
                 { "NumFeatures", _numFeatures },
-                { "NumLayers", _numLayers },
-                { "NumHeads", _numHeads },
-                { "ModelDimension", _modelDimension },
+                { "NumLayers", _options.NumLayers },
+                { "NumHeads", _options.NumHeads },
+                { "ModelDimension", _options.ModelDimension },
                 { "UseNativeMode", _useNativeMode },
                 { "ParameterCount", GetParameterCount() }
             },
             ModelDataProvider = () => _useNativeMode ? this.Serialize() : Array.Empty<byte>()
         };
     }
-
-    /// <summary>
-    /// Writes network-specific configuration data during serialization.
-    /// </summary>
-    /// <param name="writer">The binary writer to write data to.</param>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> Serialization converts the model to bytes for saving to disk.
-    /// This method saves all iTransformer-specific settings like sequence length,
-    /// number of layers, and attention heads.
-    /// </para>
-    /// </remarks>
-
-
-    /// <summary>
-    /// Reads network-specific configuration data during deserialization.
-    /// </summary>
-    /// <param name="reader">The binary reader to read data from.</param>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> Deserialization loads a model from bytes (e.g., from a saved file).
-    /// This method reads back the iTransformer-specific settings that were saved.
-    /// </para>
-    /// </remarks>
-
 
     #endregion
 
@@ -698,7 +506,7 @@ public partial class ITransformer<T> : ForecastingModelBase<T>
     /// </remarks>
     public override Tensor<T> ApplyInstanceNormalization(Tensor<T> input)
     {
-        if (!_useInstanceNormalization)
+        if (!_options.UseInstanceNormalization)
             return input;
 
         return ApplyRevIN(input, normalize: true);
@@ -728,7 +536,7 @@ public partial class ITransformer<T> : ForecastingModelBase<T>
             ["SequenceLength"] = NumOps.FromDouble(_sequenceLength),
             ["PredictionHorizon"] = NumOps.FromDouble(_predictionHorizon),
             ["NumFeatures"] = NumOps.FromDouble(_numFeatures),
-            ["NumTokens"] = NumOps.FromDouble(_numFeatures), // In iTransformer, each feature is a token
+            ["NumTokens"] = NumOps.FromDouble(_numFeatures + _options.NumCovariates),
             ["ParameterCount"] = NumOps.FromDouble(GetParameterCount())
         };
     }
@@ -762,27 +570,36 @@ public partial class ITransformer<T> : ForecastingModelBase<T>
     /// </remarks>
     private Tensor<T> Forward(Tensor<T> input)
     {
-        var processed = _useInstanceNormalization ? ApplyRevIN(input, normalize: true) : input;
-
-        // Invert: transpose from [batch, seq, features] to [batch, features, seq]
-        var inverted = InvertInput(processed);
-
-        // Process through layers
-        var output = inverted;
-        foreach (var layer in Layers)
+        int covariates = _options.NumCovariates, last = input.Rank - 1;
+        if (input.Rank == 2 && _numFeatures + covariates == 1 && input.Shape[1] == _sequenceLength)
         {
-            output = layer.Forward(output);
+            // One series in each row.
+            var rows = Forward(Engine.Reshape(input, new[] { input.Shape[0], _sequenceLength, 1 }));
+            return Engine.Reshape(rows, new[] { input.Shape[0], _predictionHorizon });
         }
 
-        // Un-invert: transpose back from [batch, features, pred] to [batch, pred, features]
-        output = UninvertOutput(output);
+        if (input.Rank is not (2 or 3) || input.Shape[last] != _numFeatures + covariates || input.Shape[last - 1] != _sequenceLength)
+            throw new ArgumentException(
+                $"iTransformer takes [batch, {_sequenceLength}, {_numFeatures + covariates}]: {_numFeatures} variables, then {covariates} " +
+                $"covariates. It got [{string.Join(", ", input.Shape.ToArray())}].", nameof(input));
+        var x = input.Rank == 2 ? Engine.Reshape(input, new[] { 1, _sequenceLength, _numFeatures + covariates }) : input;
+        int batch = x.Shape[0];
 
-        if (_useInstanceNormalization)
-        {
-            output = ApplyRevIN(output, normalize: false);
-        }
+        // Only the forecast variables are normalized; covariates become tokens as they are, and give no forecast.
+        var series = covariates > 0 ? Engine.TensorSlice(x, new[] { 0, 0, 0 }, new[] { batch, _sequenceLength, _numFeatures }) : x;
+        if (_options.UseInstanceNormalization) series = ApplyRevIN(series, normalize: true);
+        if (covariates > 0)
+            series = Engine.TensorConcatenate(
+                new[] { series, Engine.TensorSlice(x, new[] { 0, 0, _numFeatures }, new[] { batch, _sequenceLength, covariates }) }, 2);
 
-        return output;
+        // Each variable's whole history is one token.
+        var tokens = Engine.TensorPermute(series, new[] { 0, 2, 1 });
+        foreach (var layer in Layers) tokens = layer.Forward(tokens);
+        if (covariates > 0) tokens = Engine.TensorSlice(tokens, new[] { 0, 0, 0 }, new[] { batch, _numFeatures, _predictionHorizon });
+
+        var output = Engine.TensorPermute(tokens, new[] { 0, 2, 1 });
+        if (_options.UseInstanceNormalization) output = ApplyRevIN(output, normalize: false);
+        return input.Rank == 2 ? Engine.Reshape(output, new[] { _predictionHorizon, _numFeatures }) : output;
     }
 
     /// <summary>
@@ -841,61 +658,6 @@ public partial class ITransformer<T> : ForecastingModelBase<T>
         NumOps.FromFloatSpan(outputTensor.ToDenseTensor().Buffer.Span.Slice(0, (int)outputTensor.Length), outputData.AsSpan(0, (int)outputTensor.Length));
 
         return new Tensor<T>(outputShape, new Vector<T>(outputData));
-    }
-
-    #endregion
-
-    #region iTransformer-Specific Processing
-
-    /// <summary>
-    /// Inverts the input tensor by transposing time and feature dimensions.
-    /// </summary>
-    /// <param name="input">Input tensor of shape [batch, seq_len, features].</param>
-    /// <returns>Inverted tensor of shape [batch, features, seq_len].</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> This is the key operation that makes iTransformer different.
-    /// Traditional transformers treat time steps as tokens. By inverting (transposing),
-    /// we make each variable/feature into a token instead.
-    /// </para>
-    /// <para>
-    /// After inversion, when attention is computed, each variable "looks at" all other
-    /// variables to understand their relationships. This is particularly useful for
-    /// multivariate forecasting where variables are correlated (like OHLCV data).
-    /// </para>
-    /// </remarks>
-    private Tensor<T> InvertInput(Tensor<T> input)
-    {
-        // Invert the sequence/feature axes so attention runs over variates
-        // (iTransformer, Liu et al. 2024). Tape-connected permute — the previous
-        // manual index copy built a detached tensor and crashed on non-rank-3
-        // input. [B, seq, feat] -> [B, feat, seq]; rank-2 [seq, feat] -> [feat, seq].
-        return input.Rank == 3
-            ? Engine.TensorPermute(input, new[] { 0, 2, 1 })
-            : Engine.TensorPermute(input, new[] { 1, 0 });
-    }
-
-    /// <summary>
-    /// Un-inverts the output tensor by transposing back to standard layout.
-    /// </summary>
-    /// <param name="output">Output tensor of shape [batch, features, pred_horizon].</param>
-    /// <returns>Un-inverted tensor of shape [batch, pred_horizon, features].</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> After processing through the transformer, we need to convert
-    /// the output back to the standard time series format [batch, time, features] so it
-    /// can be used for evaluation and downstream tasks.
-    /// </para>
-    /// </remarks>
-    private Tensor<T> UninvertOutput(Tensor<T> output)
-    {
-        // Transpose back from [B, feat, pred] to [B, pred, feat]. This sits
-        // BETWEEN the layers and the loss, so it MUST be tape-connected or the
-        // gradient never reaches the layer weights — the manual index copy
-        // detached the graph (zero gradients). rank-2 [feat, pred] -> [pred, feat].
-        return output.Rank == 3
-            ? Engine.TensorPermute(output, new[] { 0, 2, 1 })
-            : Engine.TensorPermute(output, new[] { 1, 0 });
     }
 
     #endregion
