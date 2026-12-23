@@ -131,6 +131,11 @@ every stored value is still compared. After changing the cases, run
 `TimeSeriesReferenceCoverageTests`: it fails when a time-series model has no case, external
 reference or exemption, and when a stored case is checked by no test.
 
+## TBATS: `tbats.py`
+
+Prints the least squared innovations and the forecasts `TBATSModelExactAnswerTests` expects: the paper's model written from its
+matrices and minimised by scipy. It needs only numpy and scipy from the list above.
+
 ## Prophet: `prophet_forecasts.py` and `country_holidays.py`
 
 `prophet_forecasts.py` writes `prophet_reference.json` next to the file above, for `ProphetReferenceTests`: prophet 1.6.0 at the

@@ -121,6 +121,46 @@ public class TBATSModelExactAnswerTests
         for (int h = 1; h <= Horizon; h++) Assert.Equal(cycle(N + h - 1), forecast[h - 1], Tolerance);
     }
 
+    // Weights, ARMA errors and starting state fitted together. The expected optimum is scipy's: the same squared innovations
+    // written independently in scripts/reference-fixtures/tbats.py, minimised by Nelder-Mead from eight starts within the
+    // paper's forecastibility condition. The Python tbats 1.2.1 package stops at 141.16 and 141.85, because it keeps the starting
+    // state it computed for its first guess of the weights.
+    [Theory]
+    [InlineData(0, 129.02360828, new[] { 78.913674, 76.723856, 73.419145, 69.847029, 66.926645, 65.4025, 65.644982, 67.551109, 70.572129, 73.860555, 76.497248, 77.737701 })]
+    [InlineData(1, 127.86570389, new[] { 78.842171, 76.670354, 73.344914, 69.730676, 66.753718, 65.163108, 65.334016, 67.168679, 70.123164, 73.353344, 75.941165, 77.140669 })]
+    public void The_fit_reaches_the_least_squared_innovations(int order, double squared, double[] ahead)
+    {
+        long state = 77;
+        double Uniform() => (state = state * 16807 % 2147483647) / 2147483647.0;
+        double w = 2.0 * Math.PI / 12, level = 50.0, trend = 0.2, s = 6.0, sStar = -3.0, error = 0.0;
+        var x = new Matrix<double>(120, 1);
+        var y = new Vector<double>(120);
+        for (int t = 0; t < 120; t++)
+        {
+            double radius = Math.Sqrt(-2.0 * Math.Log(Uniform()));
+            error = (0.5 * error) + (radius * Math.Cos(2.0 * Math.PI * Uniform()));
+            x[t, 0] = t;
+            y[t] = level + trend + s + error;
+            level += trend + (0.3 * error);
+            trend += 0.01 * error;
+            (s, sStar) = ((s * Math.Cos(w)) + (sStar * Math.Sin(w)) + (0.05 * error), (sStar * Math.Cos(w)) - (s * Math.Sin(w)));
+        }
+
+        var model = new TBATSModel<double>(new TBATSModelOptions<double>
+        {
+            SeasonalPeriods = new[] { 12.0 }, ARMAOrder = order, MaxIterations = 20000, Tolerance = 1e-12,
+        });
+        model.Train(x, y);
+        var fitted = model.Predict(x);
+        double total = 0.0;
+        for (int t = 0; t < 120; t++) total += (y[t] - fitted[t]) * (y[t] - fitted[t]);
+        var forecast = model.Forecast(y, 12);
+        string found = $"{total:R}: {string.Join(" ", forecast.ToArray())}";
+        Assert.True(total < squared * 1.001, found);
+        Assert.True(total > squared * 0.99, found);
+        for (int h = 0; h < 12; h++) Assert.True(Math.Abs(forecast[h] - ahead[h]) < 0.05, found);
+    }
+
     [Fact]
     public void Without_periods_the_model_uses_the_seasonal_period_when_one_is_set()
     {

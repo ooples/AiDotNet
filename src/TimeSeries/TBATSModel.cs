@@ -161,16 +161,16 @@ public partial class TBATSModel<T> : TimeSeriesModelBase<T>
         var state = (double[])_seedState.Clone();
         var fitted = new double[n];
         var errors = new double[n];
-        Filter(series, _activePeriods, _harmonics, Damping, _smoothing, state, fitted, errors);
+        Filter(series, new Rotation(_activePeriods, _harmonics), Damping, _smoothing, state, fitted, errors);
         int beyond = Math.Max(positions.Max() - n + 1, 0);
-        double[] ahead = beyond > 0 ? Ahead(state, ArimaEstimation.EnsureHorizon(beyond)) : Array.Empty<double>();
-        double[] correction = ArimaEstimation.PredictAt(ErrorModel(), NoDifferencing, errors, positions);
+        double[] ahead = beyond > 0 ? Ahead(state, errors, ArimaEstimation.EnsureHorizon(beyond)) : Array.Empty<double>();
+        double[] correction = ExpectedErrors(errors, 0);
         var values = new double[positions.Length];
         double lambda = Lambda;
         for (int i = 0; i < values.Length; i++)
         {
             int position = positions[i];
-            values[i] = InverseBoxCox((position < n ? fitted[position] : ahead[position - n]) + correction[i], lambda);
+            values[i] = InverseBoxCox(position < n ? fitted[position] + correction[position] : ahead[position - n], lambda);
         }
 
         return ArimaEstimation.ToVector<T>(values);
@@ -203,11 +203,10 @@ public partial class TBATSModel<T> : TimeSeriesModelBase<T>
         double[] series = Transformed(ArimaEstimation.ToDoubles(history));
         var state = (double[])_seedState.Clone();
         var errors = new double[series.Length];
-        Filter(series, _activePeriods, _harmonics, Damping, _smoothing, state, null, errors);
-        double[] forecast = Ahead(state, horizon);
-        double[] correction = ArimaEstimation.ForecastSeries(ErrorModel(), NoDifferencing, errors, horizon);
+        Filter(series, new Rotation(_activePeriods, _harmonics), Damping, _smoothing, state, null, errors);
+        double[] forecast = Ahead(state, errors, horizon);
         double lambda = Lambda;
-        for (int h = 0; h < horizon; h++) forecast[h] = InverseBoxCox(forecast[h] + correction[h], lambda);
+        for (int h = 0; h < horizon; h++) forecast[h] = InverseBoxCox(forecast[h], lambda);
         return ArimaEstimation.ToVector<T>(forecast);
     }
 
@@ -223,8 +222,6 @@ public partial class TBATSModel<T> : TimeSeriesModelBase<T>
     // The most harmonics one seasonal period is given.
     private const int MaxHarmonics = 5;
 
-    // The differencing polynomial of a series that is not differenced.
-    private static readonly double[] NoDifferencing = { 1.0 };
 
     private double Lambda => _tbatsOptions.BoxCoxLambda;
 
@@ -271,33 +268,49 @@ public partial class TBATSModel<T> : TimeSeriesModelBase<T>
         return value;
     }
 
-    // Moves the state one step on, given the error of the prediction it made (zero when forecasting): the level
+    // How far each harmonic turns in a step, and which period it belongs to.
+    private sealed class Rotation
+    {
+        internal Rotation(double[] periods, int[] harmonics)
+        {
+            var turns = new List<(double Cos, double Sin, int Period)>();
+            for (int i = 0; i < periods.Length; i++)
+            {
+                for (int j = 1; j <= harmonics[i]; j++)
+                {
+                    double frequency = 2.0 * Math.PI * j / periods[i];
+                    turns.Add((Math.Cos(frequency), Math.Sin(frequency), i));
+                }
+            }
+
+            Turns = turns.ToArray();
+        }
+
+        internal (double Cos, double Sin, int Period)[] Turns { get; }
+
+        internal int States => 2 + (2 * Turns.Length);
+    }
+
+    // Moves the state one step on, given the error of the prediction it made (its expectation when forecasting): the level
     // takes the trend, the trend is damped, and every harmonic turns by its frequency.
-    private static void Advance(double[] state, double[] periods, int[] harmonics, double phi, double[] smoothing, double error)
+    private static void Advance(double[] state, Rotation rotation, double phi, double[] smoothing, double error)
     {
         double level = state[0], trend = state[1];
         state[0] = level + phi * trend + smoothing[0] * error;
         state[1] = phi * trend + smoothing[1] * error;
-        int k = 2;
-        for (int i = 0; i < periods.Length; i++)
+        for (int h = 0, k = 2; h < rotation.Turns.Length; h++, k += 2)
         {
-            for (int j = 1; j <= harmonics[i]; j++)
-            {
-                double frequency = 2.0 * Math.PI * j / periods[i];
-                double cos = Math.Cos(frequency), sin = Math.Sin(frequency);
-                double first = state[k], second = state[k + 1];
-                state[k] = first * cos + second * sin + smoothing[2 + 2 * i] * error;
-                state[k + 1] = -first * sin + second * cos + smoothing[3 + 2 * i] * error;
-                k += 2;
-            }
+            var (cos, sin, period) = rotation.Turns[h];
+            double first = state[k], second = state[k + 1];
+            state[k] = first * cos + second * sin + smoothing[2 + 2 * period] * error;
+            state[k + 1] = -first * sin + second * cos + smoothing[3 + 2 * period] * error;
         }
     }
 
     // Walks a series from a state, which is advanced in place. Returns the sum of squared one-step errors, or
     // infinity when the walk leaves the finite numbers.
     private static double Filter(
-        double[] series, double[] periods, int[] harmonics, double phi, double[] smoothing, double[] state,
-        double[]? predictions, double[]? errors)
+        double[] series, Rotation rotation, double phi, double[] smoothing, double[] state, double[]? predictions, double[]? errors)
     {
         double total = 0.0;
         for (int t = 0; t < series.Length; t++)
@@ -307,10 +320,130 @@ public partial class TBATSModel<T> : TimeSeriesModelBase<T>
             if (predictions is not null) predictions[t] = prediction;
             if (errors is not null) errors[t] = error;
             total += error * error;
-            Advance(state, periods, harmonics, phi, smoothing, error);
+            Advance(state, rotation, phi, smoothing, error);
         }
 
         return double.IsNaN(total) || double.IsInfinity(total) ? double.PositiveInfinity : total;
+    }
+
+    // The sum of squared innovations of a full set of coefficients [smoothing weights, AR, MA], with the starting state that
+    // makes it smallest. The errors are linear in that state, so it is a regression (De Livera, Hyndman and Snyder, section 3):
+    // the errors from a zero state on what each state component alone adds to them, both freed of the ARMA model.
+    private static double Concentrated(
+        double[] series, Rotation rotation, double phi, double[] coefficients, int order, out double[] seed)
+    {
+        seed = Array.Empty<double>();
+        int n = series.Length, weights = coefficients.Length - (2 * order);
+        double[] smoothing = coefficients.Take(weights).ToArray();
+        double[] ar = coefficients.Skip(weights).Take(order).ToArray(), ma = coefficients.Skip(weights + order).ToArray();
+        if (!Admissible(smoothing) || !Forgets(rotation, phi, smoothing) || !ArimaEstimation.IsInvertibleMa(ma) ||
+            !ArimaEstimation.IsInvertibleMa(Array.ConvertAll(ar, value => -value)))
+        {
+            return double.PositiveInfinity;
+        }
+
+        double[]? Innovations(double[] values, double[] state)
+        {
+            var errors = new double[n];
+            if (double.IsInfinity(Filter(values, rotation, phi, smoothing, state, null, errors))) return null;
+            var innovations = new double[n];
+            for (int t = 0; t < n; t++)
+            {
+                double value = errors[t];
+                for (int i = 1; i <= Math.Min(order, t); i++) value -= (ar[i - 1] * errors[t - i]) + (ma[i - 1] * innovations[t - i]);
+                innovations[t] = value;
+            }
+
+            return innovations;
+        }
+
+        double[]? target = Innovations(series, new double[rotation.States]);
+        if (target is null) return double.PositiveInfinity;
+        var columns = new double[rotation.States][];
+        var zeros = new double[n];
+        for (int k = 0; k < columns.Length; k++)
+        {
+            var unit = new double[rotation.States];
+            unit[k] = -1.0;
+            double[]? column = Innovations(zeros, unit);
+            if (column is null) return double.PositiveInfinity;
+            columns[k] = column;
+        }
+
+        seed = ArimaEstimation.LeastSquares(columns, target);
+        double total = 0.0;
+        for (int t = 0; t < n; t++)
+        {
+            double innovation = target[t];
+            for (int k = 0; k < columns.Length; k++) innovation -= seed[k] * columns[k][t];
+            total += innovation * innovation;
+        }
+
+        return double.IsNaN(total) || double.IsInfinity(total) ? double.PositiveInfinity : total;
+    }
+
+    // Whether the effect of the starting state on the errors does not grow, the paper's forecastibility condition: no eigenvalue
+    // of the error recursion's state matrix lies outside the unit circle. There a fitted starting state would absorb the shocks
+    // of the whole series, and the 1.01 that R's forecast::tbats allows for a fixed one already lets it. The largest eigenvalue
+    // is read off a high power of the matrix.
+    private static bool Forgets(Rotation rotation, double phi, double[] smoothing)
+    {
+        const int doublings = 20;
+        int states = rotation.States;
+        var power = new double[states, states];
+        var state = new double[states];
+        for (int column = 0; column < states; column++)
+        {
+            Array.Clear(state, 0, states);
+            state[column] = 1.0;
+            Advance(state, rotation, phi, smoothing, -Observe(state, phi));
+            for (int row = 0; row < states; row++) power[row, column] = state[row];
+        }
+
+        // power = exp(logarithm) * (matrix scaled to largest entry 1), squared each time.
+        double logarithm = 0.0;
+        for (int doubling = 0; doubling <= doublings; doubling++)
+        {
+            if (doubling > 0)
+            {
+                var square = new double[states, states];
+                for (int i = 0; i < states; i++)
+                {
+                    for (int k = 0; k < states; k++)
+                    {
+                        double weight = power[i, k];
+                        for (int j = 0; j < states; j++) square[i, j] += weight * power[k, j];
+                    }
+                }
+
+                power = square;
+                logarithm *= 2.0;
+            }
+
+            double largest = 0.0;
+            foreach (double value in power) largest = Math.Max(largest, Math.Abs(value));
+            if (largest == 0.0) return true;
+            if (double.IsNaN(largest) || double.IsInfinity(largest)) return false;
+            for (int i = 0; i < states; i++)
+            {
+                for (int j = 0; j < states; j++) power[i, j] /= largest;
+            }
+
+            logarithm += Math.Log(largest);
+        }
+
+        return logarithm / (1 << doublings) < 1e-4;
+    }
+
+    // Level and trend weights between 0 and 1, seasonal ones between -1 and 1.
+    private static bool Admissible(double[] smoothing)
+    {
+        for (int k = 0; k < smoothing.Length; k++)
+        {
+            if (!(smoothing[k] >= (k < 2 ? 0.0 : -1.0) && smoothing[k] <= 1.0)) return false;
+        }
+
+        return true;
     }
 
     // The state before the first observation, read off a regression of the series on a line and each harmonic's
@@ -424,14 +557,24 @@ public partial class TBATSModel<T> : TimeSeriesModelBase<T>
         return harmonics;
     }
 
-    // The fitted ARMA model of the state recursion's errors, in the form the shared recursion takes it.
-    private ArmaFit ErrorModel() => new ArmaFit
+    // What the ARMA model expects of each error from those before it, none being known before the first, and of the `steps`
+    // errors that follow. The fit measures its innovations from the same expectations.
+    private double[] ExpectedErrors(double[] errors, int steps)
     {
-        ArLags = Enumerable.Range(1, _arCoefficients.Length).ToArray(),
-        Ar = ArimaEstimation.ToDoubles(_arCoefficients),
-        MaLags = Enumerable.Range(1, _maCoefficients.Length).ToArray(),
-        Ma = ArimaEstimation.ToDoubles(_maCoefficients),
-    };
+        double[] ar = ArimaEstimation.ToDoubles(_arCoefficients), ma = ArimaEstimation.ToDoubles(_maCoefficients);
+        int n = errors.Length;
+        var known = new double[n + steps];
+        var innovations = new double[n + steps];
+        var expected = new double[n + steps];
+        for (int t = 0; t < expected.Length; t++)
+        {
+            for (int i = 1; i <= Math.Min(ar.Length, t); i++) expected[t] += (ar[i - 1] * known[t - i]) + (ma[i - 1] * innovations[t - i]);
+            known[t] = t < n ? errors[t] : expected[t];
+            innovations[t] = known[t] - expected[t];
+        }
+
+        return expected;
+    }
 
     // A fit that drops a lag it could not use returns fewer coefficients than the order; the rest are zero.
     private static double[] PadTo(double[] values, int length)
@@ -446,16 +589,19 @@ public partial class TBATSModel<T> : TimeSeriesModelBase<T>
         return padded;
     }
 
-    // The forecasts 1 to `steps` ahead of a state, on the model's scale.
-    private double[] Ahead(double[] state, int steps)
+    // The forecasts 1 to `steps` ahead of a state, on the model's scale. The errors the ARMA model still expects move the state
+    // as observed ones do.
+    private double[] Ahead(double[] state, double[] errors, int steps)
     {
+        double[] expected = ExpectedErrors(errors, steps).Skip(errors.Length).ToArray();
         var working = (double[])state.Clone();
+        var rotation = new Rotation(_activePeriods, _harmonics);
         var forecast = new double[steps];
         double phi = Damping;
         for (int h = 0; h < steps; h++)
         {
-            forecast[h] = Observe(working, phi);
-            Advance(working, _activePeriods, _harmonics, phi, _smoothing, 0.0);
+            forecast[h] = Observe(working, phi) + expected[h];
+            Advance(working, rotation, phi, _smoothing, expected[h]);
         }
 
         return forecast;
@@ -709,29 +855,17 @@ public partial class TBATSModel<T> : TimeSeriesModelBase<T>
         _harmonics = ChooseHarmonics(series, _activePeriods, phi);
         _seedState = SeedState(series, _activePeriods, _harmonics, phi).State;
 
-        // The smoothing weights are the ones with the least one-step squared error from that starting state.
-        double[] periods = _activePeriods;
-        int[] harmonics = _harmonics;
+        // First the smoothing weights with the least one-step squared error from that starting state.
+        var rotation = new Rotation(_activePeriods, _harmonics);
         double[] seed = _seedState;
-        double OneStepError(double[] weights)
-        {
-            if (!(weights[0] >= 0.0 && weights[0] <= 1.0 && weights[1] >= 0.0 && weights[1] <= 1.0))
-            {
-                return double.PositiveInfinity;
-            }
-
-            for (int k = 2; k < weights.Length; k++)
-            {
-                if (!(Math.Abs(weights[k]) <= 1.0)) return double.PositiveInfinity;
-            }
-
-            return Filter(series, periods, harmonics, phi, weights, (double[])seed.Clone(), null, null);
-        }
+        double OneStepError(double[] weights) => Admissible(weights)
+            ? Filter(series, rotation, phi, weights, (double[])seed.Clone(), null, null)
+            : double.PositiveInfinity;
 
         // The objective has several basins (on the airline series one start stopped 5.5% above the minimum, with
         // forecasts up to 15% off), so the search runs from a spread of starts and keeps the best (issue #2969). The
         // first start is the one this used alone, so the result is never worse than it was.
-        var steps = new double[2 + 2 * periods.Length];
+        var steps = new double[2 + 2 * _activePeriods.Length];
         steps[0] = 0.1;
         steps[1] = 0.02;
         for (int k = 2; k < steps.Length; k++) steps[k] = 0.01;
@@ -757,26 +891,68 @@ public partial class TBATSModel<T> : TimeSeriesModelBase<T>
         _smoothing = HoltWintersEstimation.MinimizeFromStarts(
             OneStepError, starts, steps, Math.Max(1, _tbatsOptions.MaxIterations), Math.Max(_tbatsOptions.Tolerance, 0.0));
 
-        var state = (double[])seed.Clone();
         var errors = new double[n];
+        Filter(series, rotation, phi, _smoothing, (double[])seed.Clone(), null, errors);
+
+        // What the state recursion leaves is described by an ARMA model of the configured order.
+        int order = Math.Max(0, _tbatsOptions.ARMAOrder);
+        var fit = ArimaEstimation.FitArma(errors, Enumerable.Range(1, order).ToArray(), Enumerable.Range(1, order).ToArray(), constant: false);
+        double[] coefficients = _smoothing.Concat(PadTo(fit.Ar, order)).Concat(PadTo(fit.Ma, order)).ToArray();
+
+        // Then, from there, weights, ARMA coefficients and starting state together, for the least squared innovations: the
+        // model's likelihood. A series with fewer values than that needs keeps the first fit.
+        if (n > coefficients.Length + rotation.States)
+        {
+            // The optimum often lies on the edge of the forecastible region, where a simplex flattens and stops early: it is
+            // set up again around its best point, with ARMA coefficients of either sign beside it, while that still gains.
+            double Innovations(double[] candidate) => Concentrated(series, rotation, phi, candidate, order, out _);
+            double[] sizes = steps.Concat(Enumerable.Repeat(0.05, 2 * order)).ToArray();
+            double[] together = coefficients;
+            double reached = double.PositiveInfinity;
+            for (int round = 0; round < 10; round++)
+            {
+                var candidates = new List<double[]> { together };
+                if (round == 0) candidates.Add(starts[0].Concat(new double[2 * order]).ToArray());
+                foreach (double shift in order > 0 ? new[] { 0.3, -0.3 } : Array.Empty<double>())
+                {
+                    var beside = (double[])together.Clone();
+                    beside[steps.Length] = Math.Max(-0.9, Math.Min(0.9, beside[steps.Length] + shift));
+                    beside[steps.Length + order] = Math.Max(-0.9, Math.Min(0.9, beside[steps.Length + order] - shift));
+                    candidates.Add(beside);
+                }
+
+                double[] next = HoltWintersEstimation.MinimizeFromStarts(
+                    Innovations, candidates, sizes, Math.Max(1, _tbatsOptions.MaxIterations), Math.Max(_tbatsOptions.Tolerance, 0.0));
+                double value = Innovations(next);
+                if (!(value < reached)) break;
+                bool settled = reached - value <= 1e-6 * value;
+                (together, reached) = (next, value);
+                if (settled) break;
+            }
+
+            if (!double.IsInfinity(Concentrated(series, rotation, phi, together, order, out double[] seeded)))
+            {
+                coefficients = together;
+                _seedState = seeded;
+                _smoothing = together.Take(steps.Length).ToArray();
+            }
+        }
+
+        _arCoefficients = ArimaEstimation.ToVector<T>(coefficients.Skip(steps.Length).Take(order).ToArray());
+        _maCoefficients = ArimaEstimation.ToVector<T>(coefficients.Skip(steps.Length + order).ToArray());
+
+        var state = (double[])_seedState.Clone();
         var levels = new double[n];
         var trends = new double[n];
         for (int t = 0; t < n; t++)
         {
-            errors[t] = series[t] - Observe(state, phi);
-            Advance(state, periods, harmonics, phi, _smoothing, errors[t]);
+            Advance(state, rotation, phi, _smoothing, series[t] - Observe(state, phi));
             levels[t] = state[0];
             trends[t] = state[1];
         }
 
         _level = ArimaEstimation.ToVector<T>(levels);
         _trend = ArimaEstimation.ToVector<T>(trends);
-
-        // What the state recursion leaves is described by an ARMA model of the configured order.
-        int order = Math.Max(0, _tbatsOptions.ARMAOrder);
-        var fit = ArimaEstimation.FitArma(errors, Enumerable.Range(1, order).ToArray(), Enumerable.Range(1, order).ToArray(), constant: false);
-        _arCoefficients = ArimaEstimation.ToVector<T>(PadTo(fit.Ar, order));
-        _maCoefficients = ArimaEstimation.ToVector<T>(PadTo(fit.Ma, order));
 
         // Store learned state as ModelParameters for GetParameters(): [level, trend, AR..., MA...]
         ModelParameters = Vector<T>.Concatenate(
