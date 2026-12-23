@@ -95,7 +95,7 @@ public partial class FinancialSACAgent<T> : TradingAgentBase<T>, IGradientComput
     private readonly INeuralNetwork<T>? _value;
     [Buffer]
     private readonly INeuralNetwork<T>? _targetValue;
-    private readonly ReplayBuffer<T> ReplayBuffer;
+    private readonly UniformReplayBuffer<T, Vector<T>, Vector<T>> ReplayBuffer;
     // The constructor's arguments, kept under their names so a clone can replay the constructor.
     private readonly NeuralNetworkArchitecture<T> _actorArchitecture;
     private readonly NeuralNetworkArchitecture<T> _criticArchitecture;
@@ -201,7 +201,7 @@ public partial class FinancialSACAgent<T> : TradingAgentBase<T>, IGradientComput
             Networks.Add(_value);
             Networks.Add(_targetValue);
         }
-        ReplayBuffer = new ReplayBuffer<T>(options.ReplayBufferSize, options.Seed);
+        ReplayBuffer = new UniformReplayBuffer<T, Vector<T>, Vector<T>>(options.ReplayBufferSize, options.Seed, sampleWithReplacement: true);
 
         if (!UsesStateConditionedHead) _logStd = new Tensor<T>([actionSize]);
         if (options.AutoTuneAlpha)

@@ -60,7 +60,7 @@ public partial class MarketMakingAgent<T> : TradingAgentBase<T>, IGradientComput
     /// <inheritdoc/>
     public override ModelOptions GetOptions() => _mmOptions;
 
-    private readonly ReplayBuffer<T> ReplayBuffer;
+    private readonly UniformReplayBuffer<T, Vector<T>, Vector<T>> ReplayBuffer;
 
     /// <summary>
     /// Action-value critic Q(s, a) over the quoted bid/ask offsets. Without it the agent had no way to tell
@@ -186,7 +186,7 @@ public partial class MarketMakingAgent<T> : TradingAgentBase<T>, IGradientComput
         Networks.Add(_targetPolicyNetwork);
         UseConfiguredLearningRate(_policyNetwork);
         UseConfiguredLearningRate(_critic);
-        ReplayBuffer = new ReplayBuffer<T>(options.ReplayBufferSize, options.Seed);
+        ReplayBuffer = new UniformReplayBuffer<T, Vector<T>, Vector<T>>(options.ReplayBufferSize, options.Seed, sampleWithReplacement: true);
 
         SoftUpdateTargetNetwork(_critic, _targetCritic, 1.0);
         SoftUpdateTargetNetwork(_policyNetwork, _targetPolicyNetwork, 1.0);

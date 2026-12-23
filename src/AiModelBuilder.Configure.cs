@@ -2523,6 +2523,21 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     }
 
     /// <summary>
+    /// The checkpoint manager for an RL run: the configured one, else one for the directory in the RL options, and null
+    /// when neither asks for checkpoints.
+    /// </summary>
+    private CheckpointManagement.CheckpointManager<T, Vector<T>, Vector<T>>? CreateRLCheckpointManager(RLTrainingOptions<T> options)
+    {
+        if (_checkpointManager is not null)
+            return (object)_checkpointManager as CheckpointManagement.CheckpointManager<T, Vector<T>, Vector<T>>
+                ?? throw new NotSupportedException(
+                    $"Reinforcement learning saves checkpoints through CheckpointManager<T, Vector<T>, Vector<T>>, not {_checkpointManager.GetType().Name}.");
+        return options.CheckpointConfig is { } config
+            ? new CheckpointManagement.CheckpointManager<T, Vector<T>, Vector<T>>(config.CheckpointDirectory)
+            : null;
+    }
+
+    /// <summary>
     /// Internal method that performs reinforcement learning training.
     /// This contains all the core RL training logic.
     /// </summary>
@@ -2580,226 +2595,17 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 "The configured model must implement IRLAgent<T> for RL training. " +
                 "Use RL agent types like DQNAgent, PPOAgent, SACAgent, etc.");
 
-        // Track training metrics
-        var episodeRewards = new List<T>();
-        var losses = new List<T>();
-        var stopwatch = System.Diagnostics.Stopwatch.StartNew();
-        int totalStepsAcrossEpisodes = 0;
-
-        var numOps = MathHelper.GetNumericOperations<T>();
-
-        // Invoke OnTrainingStart callback
-        _rlOptions.OnTrainingStart?.Invoke();
-
-        if (verbose)
-        {
-            Console.WriteLine($"Starting RL training for {episodes} episodes...");
-            Console.WriteLine($"Environment: {_rlOptions.Environment.GetType().Name}");
-            Console.WriteLine($"Agent: {rlAgent.GetType().Name}");
-            Console.WriteLine();
-        }
-
-        // Resolve the exploration-strategy override. RLTrainingOptions.ExplorationStrategy and the
-        // fluent ConfigureExplorationStrategy() feed the same seam; options win when both are set.
-        // When present it REPLACES the agent's built-in exploration: the agent produces a greedy
-        // action and the strategy decides the exploratory action (mirrors each policy taking an
-        // IExplorationStrategy<T> and calling GetExplorationAction on its greedy choice). When null,
-        // the agent's own SelectAction(explore: true) exploration is used, so default behaviour is
-        // unchanged. Applying it here — where the facade owns action selection — is the only place
-        // the value can actually reach training, since IRLAgent<T> exposes no policy object to inject
-        // into and each agent implements exploration internally.
-        var explorationStrategy = _rlOptions.ExplorationStrategy ?? _configuredExplorationStrategy;
-        Random? explorationRng = explorationStrategy is null
-            ? null
-            : (_rlOptions.Seed.HasValue ? AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(_rlOptions.Seed.Value) : AiDotNet.Tensors.Helpers.RandomHelper.CreateSecureRandom());
-
-        // Curiosity: an intrinsic-reward module adds a novelty bonus to each step's reward (order-
-        // independent with ConfigureReinforcementLearning via the configured-field fallback).
-        var intrinsicRewardModule = _rlOptions.IntrinsicRewardModule ?? _configuredIntrinsicRewardModule;
-        double intrinsicRewardWeight = _rlOptions.IntrinsicRewardModule is not null
-            ? _rlOptions.IntrinsicRewardWeight
-            : _configuredIntrinsicRewardWeight;
-        T intrinsicRewardScale = numOps.FromDouble(intrinsicRewardWeight);
-
-        // Potential-based reward shaping: the agent stores r + gamma * Phi(s') - Phi(s) (Phi = 0 at a terminal state).
-        var rewardShaper = CreateRewardShaper(_rlOptions);
-        T intrinsicRewardSum = numOps.Zero;
-        long intrinsicRewardCount = 0;
-
-        // Training loop
-        for (int episode = 0; episode < episodes; episode++)
-        {
-            var state = _rlOptions.Environment.Reset();
-            rlAgent.ResetEpisode();
-            explorationStrategy?.Reset();
-            intrinsicRewardModule?.Reset();
-
-            T episodeReward = numOps.Zero;
-            int steps = 0;
-            bool done = false;
-
-            // Episode loop
-            while (!done && steps < _rlOptions.MaxStepsPerEpisode)
-            {
-                // Select action. When an exploration strategy is configured it overrides the agent's
-                // internal exploration: take the greedy (exploit) action and let the strategy inject
-                // exploration. Otherwise use the agent's own exploration path.
-                Vector<T> action;
-                if (explorationStrategy is not null)
-                {
-                    var greedyAction = rlAgent.SelectAction(state, explore: false);
-                    action = explorationStrategy.GetExplorationAction(
-                        state, greedyAction, greedyAction.Length, (explorationRng ?? throw new InvalidOperationException("explorationRng is null where it is required.")));
-                }
-                else
-                {
-                    action = rlAgent.SelectAction(state, explore: true);
-                }
-
-                // Take step in environment
-                var (nextState, reward, isDone, info) = _rlOptions.Environment.Step(action);
-
-                // Curiosity: add a novelty bonus for the state reached, then learn it so it fades.
-                if (intrinsicRewardModule is not null)
-                {
-                    var intrinsic = intrinsicRewardModule.ComputeIntrinsicReward(nextState);
-                    intrinsicRewardModule.Update(nextState);
-                    reward = numOps.Add(reward, numOps.Multiply(intrinsicRewardScale, intrinsic));
-                    intrinsicRewardSum = numOps.Add(intrinsicRewardSum, intrinsic);
-                    intrinsicRewardCount++;
-                }
-
-                // Store experience
-                // Termination vs truncation (Gymnasium): an environment time limit, or the MaxStepsPerEpisode cap
-                // reached in a non-terminal state, truncates the episode, and the agent bootstraps V(nextState).
-                bool truncated = AiDotNet.ReinforcementLearning.Environments.EnvironmentInfoKeys.IsTruncated(info)
-                    || (!isDone && steps + 1 >= _rlOptions.MaxStepsPerEpisode);
-                bool terminated = isDone && !truncated;
-                // A truncated episode bootstraps V(s'), so only a terminated one drops Phi(s').
-                var experienceReward = rewardShaper is null
-                    ? reward
-                    : rewardShaper.ShapeTransition(reward, state, nextState, terminated);
-                rlAgent.StoreExperience(state, action, experienceReward, nextState, terminated, truncated);
-
-                // Train agent
-                var loss = rlAgent.Train();
-                bool didTrain = numOps.ToDouble(loss) > 0;
-                if (didTrain)
-                {
-                    losses.Add(loss);
-                }
-
-                // Advance the exploration schedule (e.g. epsilon/noise decay) once per environment step.
-                explorationStrategy?.Update();
-
-                // Update for next step
-                state = nextState;
-                episodeReward = numOps.Add(episodeReward, reward);
-                steps++;
-                totalStepsAcrossEpisodes++;
-                done = isDone;
-
-                // Invoke OnStepComplete callback
-                if (_rlOptions.OnStepComplete is not null)
-                {
-                    var stepMetrics = new RLStepMetrics<T>
-                    {
-                        Episode = episode + 1,
-                        Step = steps,
-                        TotalSteps = totalStepsAcrossEpisodes,
-                        Reward = reward,
-                        Loss = didTrain ? loss : default,
-                        DidTrain = didTrain
-                    };
-                    _rlOptions.OnStepComplete(stepMetrics);
-                }
-            }
-
-            episodeRewards.Add(episodeReward);
-
-            // Calculate metrics for this episode
-            var recentRewards = episodeRewards.Skip(Math.Max(0, episodeRewards.Count - 100)).Take(100).ToList();
-            var avgRewardRecent = recentRewards.Count > 0
-                ? StatisticsHelper<T>.CalculateMean(recentRewards)
-                : numOps.Zero;
-
-            var recentLosses = losses.Skip(Math.Max(0, losses.Count - 100)).Take(100).ToList();
-            var avgLoss = recentLosses.Count > 0
-                ? StatisticsHelper<T>.CalculateMean(recentLosses)
-                : numOps.Zero;
-
-            // Print progress
-            if (verbose && (episode + 1) % Math.Max(1, episodes / 10) == 0)
-            {
-                Console.WriteLine($"Episode {episode + 1}/{episodes} | " +
-                                  $"Avg Reward (last 100): {numOps.ToDouble(avgRewardRecent):F2} | " +
-                                  $"Avg Loss: {numOps.ToDouble(avgLoss):F6} | " +
-                                  $"Steps: {steps}");
-            }
-
-            // Invoke OnEpisodeComplete callback
-            if (_rlOptions.OnEpisodeComplete is not null)
-            {
-                var episodeMetrics = new RLEpisodeMetrics<T>
-                {
-                    Episode = episode + 1,
-                    TotalReward = episodeReward,
-                    Steps = steps,
-                    AverageLoss = avgLoss,
-                    TerminatedNaturally = done,
-                    AverageRewardRecent = avgRewardRecent,
-                    ElapsedTime = stopwatch.Elapsed
-                };
-                _rlOptions.OnEpisodeComplete(episodeMetrics);
-            }
-        }
-
-        // Stop timing
-        stopwatch.Stop();
-
-        // Calculate final summary metrics
-        var finalRecentRewards = episodeRewards.Skip(Math.Max(0, episodeRewards.Count - 100)).Take(100).ToList();
-        var finalAvgReward = finalRecentRewards.Count > 0
-            ? StatisticsHelper<T>.CalculateMean(finalRecentRewards)
-            : numOps.Zero;
-
-        var overallAvgReward = episodeRewards.Count > 0
-            ? StatisticsHelper<T>.CalculateMean(episodeRewards)
-            : numOps.Zero;
-
-        // The highest episode reward. Seeding the running max with zero reported 0 when every episode
-        // reward was negative.
-        var bestReward = episodeRewards.Count > 0
-            ? AiDotNetEngine.Current.TensorMaxValue(Vector<T>.FromArray(episodeRewards.ToArray()).AsTensor())
-            : numOps.Zero;
-
-        var overallAvgLoss = losses.Count > 0
-            ? StatisticsHelper<T>.CalculateMean(losses)
-            : numOps.Zero;
-
-        if (verbose)
-        {
-            Console.WriteLine();
-            Console.WriteLine("Training completed!");
-            Console.WriteLine($"Final average reward (last 100 episodes): {numOps.ToDouble(finalAvgReward):F2}");
-        }
-
-        // Invoke OnTrainingComplete callback
-        if (_rlOptions.OnTrainingComplete is not null)
-        {
-            var summary = new RLTrainingSummary<T>
-            {
-                TotalEpisodes = episodes,
-                TotalSteps = totalStepsAcrossEpisodes,
-                AverageReward = overallAvgReward,
-                BestReward = bestReward,
-                FinalAverageReward = finalAvgReward,
-                AverageLoss = overallAvgLoss,
-                TotalTime = stopwatch.Elapsed,
-                EarlyStopTriggered = false
-            };
-            _rlOptions.OnTrainingComplete(summary);
-        }
+        // An option set on the RL options wins over the matching Configure* call.
+        bool ownCuriosity = _rlOptions.IntrinsicRewardModule is not null;
+        var loop = new AiDotNet.ReinforcementLearning.Training.RLTrainingLoop<T>(
+            _rlOptions, rlAgent,
+            _rlOptions.ExplorationStrategy ?? _configuredExplorationStrategy,
+            _rlOptions.IntrinsicRewardModule ?? _configuredIntrinsicRewardModule,
+            ownCuriosity ? _rlOptions.IntrinsicRewardWeight : _configuredIntrinsicRewardWeight,
+            CreateRewardShaper(_rlOptions),
+            CreateRLCheckpointManager(_rlOptions),
+            verbose ? Console.WriteLine : null);
+        var trained = loop.Run(episodes);
 
         // Create optimization result for RL training
         var optimizationResult = new OptimizationResult<T, TInput, TOutput>
@@ -2807,8 +2613,15 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             BestSolution = _model
         };
 
-        // RL doesn't use preprocessing like supervised learning - set to null
+        // The observation scaling the agent was trained with belongs to the model: Predict takes raw observations.
         PreprocessingInfo<T, TInput, TOutput>? preprocessingInfo = null;
+        if (trained.Normalizer is not null)
+        {
+            if (trained.Normalizer is not IDataTransformer<T, TInput, TInput> normalizer)
+                throw new NotSupportedException("RLTrainingOptions.NormalizeObservations needs a model whose input is a Vector<T>.");
+            preprocessingInfo = new PreprocessingInfo<T, TInput, TOutput>(
+                new PreprocessingPipeline<T, TInput, TInput>().AddFitted("observation_normalizer", normalizer));
+        }
 
         // Create deployment configuration from individual configs
         var deploymentConfig = DeploymentConfiguration.Create(
@@ -2879,9 +2692,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
         // Surface the mean intrinsic (curiosity) reward, so a caller can see how much novelty drove
         // training and watch it fade across runs as the environment becomes familiar.
-        if (intrinsicRewardCount > 0)
+        if (trained.MeanIntrinsicReward is double meanIntrinsicReward)
         {
-            result.SetConfiguredMetric("MeanIntrinsicReward", numOps.Divide(intrinsicRewardSum, numOps.FromDouble(intrinsicRewardCount)));
+            result.SetConfiguredMetric("MeanIntrinsicReward", MathHelper.GetNumericOperations<T>().FromDouble(meanIntrinsicReward));
         }
 
         return result;

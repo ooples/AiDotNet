@@ -76,7 +76,7 @@ public class OfflineAgentContinuousActionTests
         AssertFiniteThroughTraining(new CQLAgent<float>(new CQLOptions<float>
         {
             StateSize = env.ObservationSpaceDimension, ActionSize = env.ActionSpaceSize,
-            BatchSize = 16, BufferSize = 5_000, PolicyHiddenLayers = [64, 64], QHiddenLayers = [64, 64],
+            BatchSize = 16, ReplayBufferSize = 5_000, PolicyHiddenLayers = [64, 64], QHiddenLayers = [64, 64],
         }), env);
     }
 
@@ -88,7 +88,7 @@ public class OfflineAgentContinuousActionTests
         AssertFiniteThroughTraining(new IQLAgent<float>(new IQLOptions<float>
         {
             StateSize = env.ObservationSpaceDimension, ActionSize = env.ActionSpaceSize,
-            BatchSize = 16, BufferSize = 5_000, PolicyHiddenLayers = [64, 64], QHiddenLayers = [64, 64],
+            BatchSize = 16, ReplayBufferSize = 5_000, PolicyHiddenLayers = [64, 64], QHiddenLayers = [64, 64],
             ValueHiddenLayers = [64, 64],
         }), env);
     }

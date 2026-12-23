@@ -152,7 +152,7 @@ public class RLAgentOptionsHonoredTests
             StateSize = StateSize,
             ActionSize = 2,
             BatchSize = 8,
-            BufferSize = 64,
+            ReplayBufferSize = 64,
             CQLNumActions = 4,
             PolicyHiddenLayers = new List<int> { 8 },
             QHiddenLayers = new List<int> { 8 },
@@ -859,7 +859,7 @@ public class RLAgentOptionsHonoredTests
         {
             StateSize = StateSize,
             ActionSize = 3,
-            BufferSize = 64,
+            ReplayBufferSize = 64,
             PolicyHiddenLayers = new List<int> { 8 },
             QHiddenLayers = new List<int> { 8 },
             TargetEntropy = target,

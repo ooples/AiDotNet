@@ -119,9 +119,9 @@ public class SacActorCriticReachabilityTests
         };
 
         var agent = new SACAgent<double>(options);
-        var actor = PrivateNetwork(agent, "_policyNetwork");
-        var critic1 = PrivateNetwork(agent, "_q1Network");
-        var critic2 = PrivateNetwork(agent, "_q2Network");
+        var actor = PrivateNetwork(agent, "_actor");
+        var critic1 = PrivateNetwork(agent, "_critic1");
+        var critic2 = PrivateNetwork(agent, "_critic2");
 
         var actorTensors = TrainableTensors(actor);
         var criticTensors = TrainableTensors(critic1).Concat(TrainableTensors(critic2)).ToList();

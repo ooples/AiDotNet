@@ -1,14 +1,8 @@
 using AiDotNet.ActivationFunctions;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
-using AiDotNet.Extensions;
-using AiDotNet.LinearAlgebra;
-using AiDotNet.LossFunctions;
-using AiDotNet.Models;
 using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
-using AiDotNet.NeuralNetworks.Layers;
-using AiDotNet.ReinforcementLearning.ReplayBuffers;
 
 namespace AiDotNet.ReinforcementLearning.Agents.CQL;
 
@@ -58,614 +52,300 @@ namespace AiDotNet.ReinforcementLearning.Agents.CQL;
     "https://arxiv.org/abs/2006.04779",
     Year = 2020,
     Authors = "Kumar, A., Zhou, A., Tucker, G., & Levine, S.")]
-public partial class CQLAgent<T> : DeepReinforcementLearningAgentBase<T>, IGradientComputable<T, Vector<T>, Vector<T>>
+public partial class CQLAgent<T> : ContinuousOffPolicyAgentBase<T>
 {
+    private const string ActorId = "cql/actor";
+    private const string Critic1Id = "cql/critic1";
+    private const string Critic2Id = "cql/critic2";
+    private const double LogStdMin = -5.0;
+    private const double LogStdMax = 2.0;
+    private const double MaxMultiplier = 1e6;
 
-    /// <inheritdoc />
-    /// <remarks>The same components, in the same order, that the hand-written
-    /// GetParameters concatenated -- that order is the serialization order.</remarks>
-    protected override void RegisterComponents()
-    {
-        RegisterParameterComponent(_policyNetwork);
-        RegisterParameterComponent(_q1Network);
-        RegisterParameterComponent(_q2Network);
-    }
-    private CQLOptions<T> _options;
+    private readonly CQLOptions<T> _options;
 
-    /// <inheritdoc/>
-    public override ModelOptions GetOptions() => _options;
-    private readonly INumericOperations<T> _numOps;
+    [ParameterAlias(ActorId)]
+    private readonly NeuralNetwork<T> _actor;
+    [ParameterAlias(Critic1Id)]
+    private readonly NeuralNetwork<T> _critic1;
+    [ParameterAlias(Critic2Id)]
+    private readonly NeuralNetwork<T> _critic2;
+    [Buffer]
+    private readonly NeuralNetwork<T> _targetCritic1;
+    [Buffer]
+    private readonly NeuralNetwork<T> _targetCritic2;
 
-    private INeuralNetwork<T> _policyNetwork;
-    private INeuralNetwork<T> _q1Network;
-    private INeuralNetwork<T> _q2Network;
-    private INeuralNetwork<T> _targetQ1Network;
-    private INeuralNetwork<T> _targetQ2Network;
+    private double _logAlpha;
+    private double _logMultiplier;
+    private readonly ScalarAdam? _alphaOptimizer;
+    private readonly ScalarAdam? _multiplierOptimizer;
 
-    private UniformReplayBuffer<T, Vector<T>, Vector<T>> _offlineBuffer;  // Fixed offline dataset
-    private Random _random;
-    private T _logAlpha;
-    private T _alpha;
-    private int _updateCount;
-
-    // CQL-Lagrange multiplier α' in log space, initialised to log 1 as in the reference implementation.
-    private double _logAlphaPrime;
-    private readonly ScalarAdam _alphaPrimeOptimizer;
-    // Built on the first temperature update, so a zero AlphaLearningRate is fine while AutoTuneTemperature is off.
-    private ScalarAdam? _alphaOptimizer;
-
-    /// <summary>
-    /// Initializes a new instance with default settings.
-    /// </summary>
-    public CQLAgent()
-        : this(new CQLOptions<T> { StateSize = 4, ActionSize = 2 })
+    /// <summary>Initializes an agent for four state values and two action dimensions.</summary>
+    public CQLAgent() : this(new CQLOptions<T>())
     {
     }
 
-    public CQLAgent(CQLOptions<T> options) : base(CreateBaseOptions(options))
+    /// <summary>Initializes an agent.</summary>
+    /// <param name="options">The network sizes and training settings; the defaults are those of the authors' code.</param>
+    public CQLAgent(CQLOptions<T> options)
+        : base(options, Checked(options).PolicyLearningRate, options.QLossFunction)
     {
         _options = options;
-        _numOps = MathHelper.GetNumericOperations<T>();
-        _random = Random;
-        _updateCount = 0;
+        _logAlpha = Math.Log(NumOps.ToDouble(options.InitialTemperature));
+        if (options.AutoTuneTemperature) _alphaOptimizer = new ScalarAdam(NumOps.ToDouble(options.AlphaLearningRate));
+        if (options.CQLLagrange) _multiplierOptimizer = new ScalarAdam(NumOps.ToDouble(options.QLearningRate));
 
-        _logAlpha = NumOps.Log(_options.InitialTemperature);
-        _alpha = _options.InitialTemperature;
-        _logAlphaPrime = 0.0;
-        _alphaPrimeOptimizer = new ScalarAdam(_numOps.ToDouble(_options.QLearningRate));
-
-        // Initialize networks directly in constructor
-        _policyNetwork = CreatePolicyNetwork();
-        _q1Network = CreateQNetwork();
-        _q2Network = CreateQNetwork();
-        _targetQ1Network = CreateQNetwork();
-        _targetQ2Network = CreateQNetwork();
-
-        // Register every network so DeepReinforcementLearningAgentBase.Dispose releases it.
-        Networks.Add(_policyNetwork);
-        Networks.Add(_q1Network);
-        Networks.Add(_q2Network);
-        Networks.Add(_targetQ1Network);
-        Networks.Add(_targetQ2Network);
-
-        CopyNetworkWeights(_q1Network, _targetQ1Network);
-        CopyNetworkWeights(_q2Network, _targetQ2Network);
-
-        // Initialize offline buffer
-        _offlineBuffer = new UniformReplayBuffer<T, Vector<T>, Vector<T>>(_options.BufferSize, _options.Seed);
+        _actor = CreateMlp(
+            options.StateSize, options.PolicyHiddenLayers, 2 * options.ActionSize, new IdentityActivation<T>(),
+            CreateNetworkOptimizer(options.PolicyLearningRate));
+        _critic1 = CreateCritic();
+        _critic2 = CreateCritic();
+        _targetCritic1 = CreateCritic();
+        _targetCritic2 = CreateCritic();
+        CopyToTargets();
+        Networks.AddRange([_actor, _critic1, _critic2, _targetCritic1, _targetCritic2]);
+        foreach (var network in new[] { _actor, _critic1, _critic2 }) SaveOptimizerOf(network);
     }
 
-    private static ReinforcementLearningOptions<T> CreateBaseOptions(CQLOptions<T> options)
+    private static CQLOptions<T> Checked(CQLOptions<T> options)
     {
-        if (options == null)
-        {
-            throw new ArgumentNullException(nameof(options));
-        }
-
-        return new ReinforcementLearningOptions<T>
-        {
-            LearningRate = options.QLearningRate,
-            DiscountFactor = options.DiscountFactor,
-            LossFunction = options.QLossFunction,
-            Seed = options.Seed,
-            BatchSize = options.BatchSize,
-            ReplayBufferSize = options.BufferSize
-        };
+        if (options is null) throw new ArgumentNullException(nameof(options));
+        Positive(options.CQLNumActions, nameof(options.CQLNumActions));
+        double alpha = MathHelper.GetNumericOperations<T>().ToDouble(options.InitialTemperature);
+        if (!(alpha > 0.0) || double.IsInfinity(alpha))
+            throw new ArgumentOutOfRangeException(nameof(options), alpha, "InitialTemperature must be positive and finite.");
+        if (options.BehaviorCloningSteps < 0)
+            throw new ArgumentOutOfRangeException(nameof(options), options.BehaviorCloningSteps, "BehaviorCloningSteps cannot be negative.");
+        return options;
     }
 
-    private NeuralNetwork<T> CreatePolicyNetwork()
+    private NeuralNetwork<T> CreateCritic() => CreateMlp(
+        _options.StateSize + _options.ActionSize, _options.QHiddenLayers, 1, new IdentityActivation<T>(),
+        CreateNetworkOptimizer(_options.QLearningRate));
+
+    /// <inheritdoc/>
+    protected override void RegisterComponents()
     {
-        var layers = new List<ILayer<T>>();
-        int previousSize = _options.StateSize;
-
-        foreach (var layerSize in _options.PolicyHiddenLayers)
-        {
-            layers.Add(new DenseLayer<T>(layerSize, (IActivationFunction<T>)new ReLUActivation<T>()));
-            previousSize = layerSize;
-        }
-
-        // Output: mean and log_std for Gaussian policy
-        layers.Add(new DenseLayer<T>(_options.ActionSize * 2, (IActivationFunction<T>)new IdentityActivation<T>()));
-
-        var architecture = new NeuralNetworkArchitecture<T>(
-            inputType: InputType.OneDimensional,
-            taskType: NeuralNetworkTaskType.Regression,
-            complexity: NetworkComplexity.Medium,
-            inputSize: _options.StateSize,
-            outputSize: _options.ActionSize * 2,
-            layers: layers
-        )
-        {
-            RandomSeed = NextNetworkInitializationSeed(),
-        };
-
-        return new NeuralNetwork<T>(architecture, optimizer: CreateNetworkOptimizer(_options.PolicyLearningRate));
+        RegisterParameterComponent(ActorId, _actor);
+        RegisterParameterComponent(Critic1Id, _critic1);
+        RegisterParameterComponent(Critic2Id, _critic2);
     }
 
-    private NeuralNetwork<T> CreateQNetwork()
+    /// <inheritdoc/>
+    protected override void OnParametersRestored()
     {
-        var layers = new List<ILayer<T>>();
-        int inputSize = _options.StateSize + _options.ActionSize;
-        int previousSize = inputSize;
-
-        foreach (var layerSize in _options.QHiddenLayers)
-        {
-            layers.Add(new DenseLayer<T>(layerSize, (IActivationFunction<T>)new ReLUActivation<T>()));
-            previousSize = layerSize;
-        }
-
-        layers.Add(new DenseLayer<T>(1, (IActivationFunction<T>)new IdentityActivation<T>()));
-
-        var architecture = new NeuralNetworkArchitecture<T>(
-            inputType: InputType.OneDimensional,
-            taskType: NeuralNetworkTaskType.Regression,
-            complexity: NetworkComplexity.Medium,
-            inputSize: inputSize,
-            outputSize: 1,
-            layers: layers
-        )
-        {
-            RandomSeed = NextNetworkInitializationSeed(),
-        };
-
-        return new NeuralNetwork<T>(architecture,
-            optimizer: CreateNetworkOptimizer(_options.QLearningRate),
-            lossFunction: _options.QLossFunction);
+        if (!RestoringSavedState) CopyToTargets();
     }
 
-    private void InitializeBuffer()
+    private void CopyToTargets()
     {
-        _offlineBuffer = new UniformReplayBuffer<T, Vector<T>, Vector<T>>(_options.BufferSize, Random.Next());
+        CopyNetworkWeights(_critic1, _targetCritic1);
+        CopyNetworkWeights(_critic2, _targetCritic2);
     }
 
-    /// <summary>
-    /// Load offline dataset into the replay buffer.
-    /// </summary>
-    public void LoadOfflineData(List<(Vector<T> state, Vector<T> action, T reward, Vector<T> nextState, bool done)> dataset)
-    {
-        foreach (var transition in dataset)
-        {
-            var experience = new Experience<T, Vector<T>, Vector<T>>(
-                transition.state,
-                transition.action,
-                transition.reward,
-                transition.nextState,
-                transition.done);
-            _offlineBuffer.Add(experience);
-        }
-    }
-
-    /// <inheritdoc />
-    public override Vector<T> SelectAction(Vector<T> state, bool training = true)
-    {
-        var stateTensor = Tensor<T>.FromVector(state);
-        var policyOutputTensor = _policyNetwork.Predict(stateTensor);
-        var policyOutput = policyOutputTensor.ToVector();
-
-        // Extract mean and log_std (clamped to [-20, 2] for numerical stability)
-        var engine = AiDotNetEngine.Current;
-        var mean = policyOutput.GetSubVector(0, _options.ActionSize);
-        var logStd = engine.Clamp(
-            policyOutput.GetSubVector(_options.ActionSize, _options.ActionSize), _numOps.FromDouble(-20), _numOps.FromDouble(2));
-
-        if (!training)
-        {
-            // Return mean action during evaluation
-            return engine.Tanh(mean);
-        }
-
-        // Sample action from Gaussian policy: tanh(mean + exp(log_std) * N(0, 1)), one draw per dimension in order
-        var noise = StandardNormalDraws(_options.ActionSize);
-        return engine.Tanh(engine.Add(mean, engine.Multiply(engine.Exp(logStd), noise)));
-    }
-
-    /// <inheritdoc />
-    public override void StoreExperience(Vector<T> state, Vector<T> action, T reward, Vector<T> nextState, bool done)
-    {
-        // CQL is offline - data is loaded beforehand
-        // This method is kept for interface compliance but not used in offline setting
-        var experience = new Experience<T, Vector<T>, Vector<T>>(state, action, reward, nextState, done);
-        _offlineBuffer.Add(experience);
-    }
-
-    /// <inheritdoc />
-    public override T Train()
-    {
-        if (_offlineBuffer.Count < _options.BatchSize)
-        {
-            return _numOps.Zero;
-        }
-
-        int gradientSteps = Math.Max(1, _options.GradientSteps);
-        var stepLosses = new List<T>(gradientSteps);
-        for (int step = 0; step < gradientSteps; step++)
-        {
-            stepLosses.Add(TrainStep());
-        }
-
-        T totalLoss = AiDotNetEngine.Current.Sum(Vector<T>.FromEnumerable(stepLosses));
-
-        _updateCount++;
-        return _numOps.Divide(totalLoss, _numOps.FromDouble(gradientSteps));
-    }
-
-    /// <summary>The Lagrange multiplier α' of the conservative penalty (fixed at 1 unless CQLLagrange is set).</summary>
-    internal double ConservativeMultiplier => Math.Exp(_logAlphaPrime);
-
-    /// <summary>The SAC entropy temperature α.</summary>
-    internal double EntropyTemperature => _numOps.ToDouble(_alpha);
-
-    /// <summary>
-    /// The CQL(H) regulariser E_s[log Σ_a exp Q(s,a)] − E_(s,a)~D[Q(s,a)] measured on the most recent step,
-    /// averaged over the two critics, before the CQLAlpha weight.
-    /// </summary>
-    internal double LastConservativeGap { get; private set; }
-
-    /// <summary>
-    /// One CQL(H) gradient step (Kumar et al. 2020, Eq. 4 with the Lagrangian of Eq. 30 when CQLLagrange is set),
-    /// built on SAC as the paper's continuous-control experiments are.
-    /// </summary>
-    private T TrainStep()
-    {
-        var batch = _offlineBuffer.Sample(_options.BatchSize);
-        int n = batch.Count;
-        if (n == 0) return _numOps.Zero;
-
-        int stateDim = _options.StateSize;
-        int actionDim = _options.ActionSize;
-        int saDim = stateDim + actionDim;
-        int samples = Math.Max(1, _options.CQLNumActions);
-        T gamma = _options.DiscountFactor;
-
-        // Rows: the n dataset pairs, then for every state its `samples` uniform actions followed by its `samples`
-        // policy actions, so the sampled block reshapes to [n, 2·samples] one state per row.
-        var engine = AiDotNetEngine.Current;
-
-        // log of the proposal density each sampled action is divided by in the importance-sampled log-sum-exp
-        // (Kumar et al. 2020, Appendix F): Unif([-1,1]^d) has density 2^-d, and a policy sample has π(a|s).
-        double uniformLogDensity = -actionDim * Math.Log(2.0);
-
-        var batchStates = StatesTensor(batch, useNext: false);
-        var policyOutputs = _policyNetwork.Predict(batchStates).ToVector();
-        var nextPolicyOutputs = _policyNetwork.Predict(StatesTensor(batch, useNext: true)).ToVector();
-        int policyWidth = actionDim * 2;
-
-        // Per state, in the order the random stream is consumed: a' ~ π(·|s'), then `samples` uniform actions,
-        // then `samples` policy actions.
-        var blocks = batch.Select((exp, i) => SampleBlock(exp, i * policyWidth, policyOutputs, nextPolicyOutputs, samples, uniformLogDensity)).ToList();
-
-        // Rows: the n dataset pairs, then for every state its `samples` uniform actions followed by its `samples`
-        // policy actions, so the sampled block reshapes to [n, 2·samples] one state per row.
-        var datasetRows = RLTensorOps.Batch(batch.Select(exp => ConcatenateStateAction(RLTensorOps.Head(exp.State, stateDim), RLTensorOps.Head(exp.Action, actionDim))), saDim);
-        var qInput = engine.TensorConcatenate(new[] { datasetRows }.Concat(blocks.Select(block => block.Rows)).ToArray(), 0);
-        var densityCorrection = RLTensorOps.StackRows(blocks.Select(block => block.Density).ToList());
-        var nextStateActions = RLTensorOps.Batch(
-            batch.Select((exp, i) => ConcatenateStateAction(RLTensorOps.Head(exp.NextState, stateDim), blocks[i].NextAction)), saDim);
-
-        // Clipped double-Q TD target with a' ~ π(·|s') and no entropy bonus in the backup (the reference
-        // implementation's deterministic backup): y = r + γ(1 − done)·min(Q'_1, Q'_2)(s', a').
-        var q1Next = RLTensorOps.Head(_targetQ1Network.Predict(nextStateActions).ToVector(), n).AsTensor();
-        var q2Next = RLTensorOps.Head(_targetQ2Network.Predict(nextStateActions).ToVector(), n).AsTensor();
-        var minNext = engine.TensorWhere(engine.TensorLessThan(q1Next, q2Next), q1Next, q2Next).ToVector();
-        var rewards = Vector<T>.FromEnumerable(batch.Select(exp => exp.Reward));
-        var done = batch.Select(exp => exp.Done).ToArray();
-        var tdTargets = new Tensor<T>([n, 1], RLTensorOps.TdTargets(rewards, minNext, done, gamma));
-
-        double alphaPrime = Math.Min(Math.Exp(_logAlphaPrime), 1e6);
-        double penaltyWeight = _numOps.ToDouble(_options.CQLAlpha);
-        double targetGap = _options.CQLLagrange ? _numOps.ToDouble(_options.CQLTargetActionGap) : 0.0;
-
-        double gap1 = TrainConservativeCritic(_q1Network, qInput, tdTargets, densityCorrection, n, samples, alphaPrime * penaltyWeight);
-        double gap2 = TrainConservativeCritic(_q2Network, qInput, tdTargets, densityCorrection, n, samples, alphaPrime * penaltyWeight);
-        LastConservativeGap = 0.5 * (gap1 + gap2);
-
-        // Lagrangian dual ascent on α' (Kumar et al. 2020, Eq. 30): max_{α' ≥ 0} α'·(CQLAlpha·gap − τ). The
-        // reference implementation descends L(α') = −½·α'·Σ_i (CQLAlpha·gap_i − τ) in log α' with the critics'
-        // optimizer settings, which is what QLearningRate is.
-        if (_options.CQLLagrange)
-        {
-            double alphaPrimeGradient = -0.5 * alphaPrime * ((penaltyWeight * gap1 - targetGap) + (penaltyWeight * gap2 - targetGap));
-            _logAlphaPrime = _alphaPrimeOptimizer.Step(_logAlphaPrime, alphaPrimeGradient);
-        }
-
-        T policyLoss = TrainPolicy(batchStates, n);
-
-        if (_options.AutoTuneTemperature)
-        {
-            UpdateTemperature(policyOutputs, n);
-        }
-
-        SoftUpdateTargetNetworks();
-
-        T criticLoss = _numOps.Add(_q1Network.GetLastLoss(), _q2Network.GetLastLoss());
-        return _numOps.Divide(_numOps.Add(criticLoss, policyLoss), _numOps.FromDouble(3));
-    }
-
-    private Tensor<T> StatesTensor(List<Experience<T, Vector<T>, Vector<T>>> batch, bool useNext)
-    {
-        return RLTensorOps.Batch(batch.Select(exp => useNext ? exp.NextState : exp.State), _options.StateSize);
-    }
-
-    /// <summary>
-    /// One critic step on the QLossFunction Bellman error plus <paramref name="penaltyScale"/> times the CQL(H)
-    /// regulariser; returns the regulariser measured before the step.
-    /// </summary>
-    private double TrainConservativeCritic(INeuralNetwork<T> critic, Tensor<T> qInput, Tensor<T> tdTargets,
-        Tensor<T> densityCorrection, int n, int samples, double penaltyScale)
-    {
-        int width = 2 * samples;
-
-        // log Σ exp is shift-invariant, so subtracting each row's maximum (a constant taken from the current
-        // critic) changes nothing mathematically and keeps exp from overflowing.
-        var engine = AiDotNetEngine.Current;
-        var current = critic.Predict(qInput).ToVector();
-        var currentDoubles = current.AsTensor().Cast<double>().ToVector();
-
-        // Per state: m = max_k (Q_k + c_k), log Σ_k exp(Q_k + c_k − m) + m − log(width) − Q(s, a_data), in double.
-        var scores = engine.TensorAdd(
-            engine.Reshape(currentDoubles.GetSubVector(n, n * width).AsTensor(), [n, width]),
-            densityCorrection.Cast<double>());
-        var rowMax = engine.ReduceMax(scores, [1], keepDims: false);
-        var rowSum = engine.ReduceSum(
-            engine.TensorExp(engine.TensorSubtract(scores, engine.TensorTile(engine.Reshape(rowMax, [n, 1]), [1, width]))),
-            [1], keepDims: false);
-        var perState = engine.TensorSubtract(
-            engine.TensorAddScalar(engine.TensorAdd(rowMax, engine.TensorLog(rowSum)), -Math.Log(width)),
-            currentDoubles.GetSubVector(0, n).AsTensor());
-        double gap = engine.TensorSum(perState) / n;
-        var rowShiftVector = rowMax.Cast<T>();
-        var rowShift = engine.TensorTile(engine.Reshape(rowShiftVector, [n, 1]), [1, width]);
-
-        var trainable = (NeuralNetworkBase<T>)critic;
-        trainable.TrainWithCustomLoss(qInput, q =>
-        {
-            var qData = Engine.TensorSlice(q, [0, 0], [n, 1]);
-            // Bellman error under QLossFunction (mean squared error by default, as in the paper).
-            var bellman = Engine.Reshape(_options.QLossFunction.ComputeTapeLoss(qData, tdTargets), [1]);
-
-            var sampled = Engine.Reshape(Engine.TensorSlice(q, [n, 0], [n * width, 1]), [n, width]);
-            var shifted = Engine.TensorSubtract(Engine.TensorAdd(sampled, densityCorrection), rowShift);
-            var logSumExp = Engine.TensorAdd(
-                Engine.TensorLog(Engine.ReduceSum(Engine.TensorExp(shifted), [1], keepDims: false)),
-                rowShiftVector);
-            var conservative = Engine.TensorSubtract(
-                Engine.TensorAddScalar(
-                    Engine.ReduceMean(logSumExp, [0], keepDims: false), _numOps.FromDouble(-Math.Log(width))),
-                Engine.ReduceMean(qData, [0, 1], keepDims: false));
-
-            return Engine.TensorAdd(bellman,
-                Engine.TensorMultiplyScalar(Engine.Reshape(conservative, [1]), _numOps.FromDouble(penaltyScale)));
-        });
-
-        return gap;
-    }
-
-    /// <summary>
-    /// SAC policy improvement (Haarnoja et al. 2018) against the conservative critics: minimise
-    /// E[α·log π(ã|s) − min_i Q_i(s, ã)] with ã = tanh(μ + σ·ε) reparameterised on the tape.
-    /// </summary>
-    private T TrainPolicy(Tensor<T> batchStates, int n)
-    {
-        int actionSize = _options.ActionSize;
-        T alpha = _alpha;
-        var trainableActor = (NeuralNetworkBase<T>)_policyNetwork;
-        return trainableActor.TrainWithCustomLoss(batchStates, actorOutput =>
-        {
-            var means = Engine.TensorSlice(actorOutput, [0, 0], [n, actionSize]);
-            var logStds = Engine.TensorClamp(
-                Engine.TensorSlice(actorOutput, [0, actionSize], [n, actionSize]),
-                _numOps.FromDouble(-20), _numOps.FromDouble(2));
-            var noise = new Tensor<T>([n, actionSize], StandardNormalDraws(n * actionSize));
-            var preSquash = Engine.TensorAdd(means, Engine.TensorMultiply(Engine.TensorExp(logStds), noise));
-            var actions = PolicyDistributionHelper<T>.SquashAction(Engine, preSquash, 1.0);
-            var logProbs = PolicyDistributionHelper<T>.ComputeSquashedGaussianLogProb(Engine, means, logStds, preSquash, 1.0);
-
-            // The critics are forwarded on the tape so dQ/dã reaches the actor; TrainWithCustomLoss updates only
-            // the actor's own tensors.
-            var stateAction = Engine.TensorConcatenate([batchStates, actions], axis: 1);
-            var minQ = Engine.TensorMin(
-                ((NeuralNetworkBase<T>)_q1Network).ForwardForTraining(stateAction),
-                ((NeuralNetworkBase<T>)_q2Network).ForwardForTraining(stateAction));
-            var objective = Engine.TensorSubtract(
-                Engine.TensorMultiplyScalar(logProbs, alpha),
-                Engine.ReduceSum(minQ, [1], keepDims: false));
-            return Engine.ReduceMean(objective, [0], keepDims: false);
-        });
-    }
-
-    /// <summary>
-    /// Samples ã = tanh(μ + σ·ε) from the policy head at <paramref name="offset"/> and returns it with
-    /// log π(ã|s), including the tanh change-of-variables term (Haarnoja et al. 2018, Appendix C).
-    /// </summary>
-    private (Vector<T> Action, double LogProb) SampleSquashedAction(Vector<T> policyOutputs, int offset)
-    {
-        // ã = tanh(μ + σ·ε), log π = Σ_k [−½ε_k² − log σ_k − ½ log 2π − log(1 − ã_k² + 1e-6)], in double precision
-        int actionSize = _options.ActionSize;
-        var engine = AiDotNetEngine.Current;
-        var mean = policyOutputs.GetSubVector(offset, actionSize).AsTensor().Cast<double>().ToVector();
-        var logStd = engine.Clamp(policyOutputs.GetSubVector(offset + actionSize, actionSize).AsTensor().Cast<double>().ToVector(), -20.0, 2.0);
-        var epsilon = StandardNormalDraws(actionSize).AsTensor().Cast<double>().ToVector();
-        var squashed = engine.Tanh(engine.Add(mean, engine.Multiply(engine.Exp(logStd), epsilon)));
-        var oneMinusSquare = engine.Subtract(Vector<double>.CreateDefault(actionSize, 1.0), engine.Multiply(squashed, squashed));
-        var perDimension = engine.Subtract(
-            engine.Subtract(
-                engine.Subtract(engine.Multiply(engine.Multiply(epsilon, epsilon), -0.5), logStd),
-                Vector<double>.CreateDefault(actionSize, 0.5 * Math.Log(2.0 * Math.PI))),
-            engine.TensorLog(engine.TensorAddScalar(oneMinusSquare.AsTensor(), 1e-6)).ToVector());
-        return (squashed.AsTensor().Cast<T>().ToVector(), engine.Sum(perDimension));
-    }
-
-    /// <summary>
-    /// <paramref name="count"/> standard-normal draws from this agent's seeded stream, in order.
-    /// </summary>
-    private Vector<T> StandardNormalDraws(int count)
-    {
-        if (count <= 0)
-        {
-            return new Vector<T>(0);
-        }
-
-        T zero = _numOps.Zero;
-        T one = _numOps.One;
-        return new Vector<T>(Enumerable.Range(0, count).Select(_ => GetSeededNormalRandom(zero, one, _random)));
-    }
-
-    /// <summary>
-    /// One state's sampled critic rows, drawn in the order the scalar loop drew them: a' ~ π(·|s') for the TD
-    /// target, then <paramref name="samples"/> uniform actions on [-1, 1]^d, then <paramref name="samples"/> policy
-    /// actions; with each sampled row's log proposal-density correction.
-    /// </summary>
-    private (Vector<T> NextAction, Tensor<T> Rows, Vector<T> Density) SampleBlock(
-        Experience<T, Vector<T>, Vector<T>> exp, int offset, Vector<T> policyOutputs, Vector<T> nextPolicyOutputs,
-        int samples, double uniformLogDensity)
-    {
-        var engine = AiDotNetEngine.Current;
-        int stateDim = _options.StateSize;
-        int actionDim = _options.ActionSize;
-
-        var (nextAction, _) = SampleSquashedAction(nextPolicyOutputs, offset);
-
-        var uniform = new Vector<double>(Enumerable.Range(0, samples * actionDim).Select(_ => _random.NextDouble()));
-        var uniformActions = engine.Subtract(engine.Multiply(uniform, 2.0), Vector<double>.CreateDefault(samples * actionDim, 1.0));
-        var uniformRows = engine.Reshape(uniformActions.AsTensor().Cast<T>(), [samples, actionDim]);
-
-        var policySamples = Enumerable.Range(0, samples).Select(_ => SampleSquashedAction(policyOutputs, offset)).ToList();
-        var policyRows = RLTensorOps.StackRows(policySamples.Select(sample => sample.Action).ToList());
-
-        var states = engine.TensorTile(engine.Reshape(RLTensorOps.Head(exp.State, stateDim).AsTensor(), [1, stateDim]), [2 * samples, 1]);
-        var actions = engine.TensorConcatenate([uniformRows, policyRows], 0);
-        var rows = engine.TensorConcatenate([states, actions], 1);
-
-        var density = RLTensorOps.Concat(
-            Vector<double>.CreateDefault(samples, -uniformLogDensity).AsTensor().Cast<T>().ToVector(),
-            new Vector<double>(policySamples.Select(sample => -sample.LogProb)).AsTensor().Cast<T>().ToVector());
-        return (nextAction, rows, density);
-    }
-
-    /// <summary>
-    /// SAC automatic entropy tuning (Haarnoja et al. 2018b, Eq. 18), in the form the reference implementations
-    /// optimise: descend L(log α) = −log α·(log π(a|s) + H̄) at AlphaLearningRate, so the step on log α is
-    /// −(log π + H̄). The target entropy H̄ is TargetEntropy, or −dim(A) when it is not configured.
-    /// </summary>
-    private void UpdateTemperature(Vector<T> policyOutputs, int n)
-    {
-        double meanLogProb = 0.0;
-        for (int i = 0; i < n; i++)
-        {
-            meanLogProb += SampleSquashedAction(policyOutputs, i * _options.ActionSize * 2).LogProb;
-        }
-        meanLogProb /= n;
-
-        double gradient = -(meanLogProb + ResolvedTargetEntropy);
-        _alphaOptimizer ??= new ScalarAdam(_numOps.ToDouble(_options.AlphaLearningRate));
-        double logAlpha = _alphaOptimizer.Step(_numOps.ToDouble(_logAlpha), gradient);
-        _logAlpha = _numOps.FromDouble(logAlpha);
-        _alpha = _numOps.FromDouble(Math.Exp(logAlpha));
-    }
-
-    /// <summary>TargetEntropy, or the −dim(A) heuristic of Haarnoja et al. 2018b when it is null.</summary>
+    /// <summary>The entropy the temperature is tuned towards; minus the number of action dimensions by default.</summary>
     internal double ResolvedTargetEntropy => _options.TargetEntropy ?? -_options.ActionSize;
 
+    /// <summary>The learned multiplier of the conservative penalty; 1 without the Lagrange form.</summary>
+    internal double ConservativeMultiplier => _options.CQLLagrange ? Math.Min(Math.Exp(_logMultiplier), MaxMultiplier) : 1.0;
 
-    private void SoftUpdateTargetNetworks()
+    /// <summary>The current entropy temperature.</summary>
+    internal double EntropyTemperature => Math.Exp(_logAlpha);
+
+    /// <summary>Stores a dataset of transitions; the agent then learns through <see cref="OffPolicyAgentBase{T}.Train()"/>.</summary>
+    public void LoadOfflineData(List<(Vector<T> state, Vector<T> action, T reward, Vector<T> nextState, bool done)> dataset)
     {
-        SoftUpdateNetwork(_q1Network, _targetQ1Network);
-        SoftUpdateNetwork(_q2Network, _targetQ2Network);
+        if (dataset is null) throw new ArgumentNullException(nameof(dataset));
+        foreach (var (state, action, reward, nextState, done) in dataset)
+            StoreExperience(state, action, reward, nextState, done);
     }
 
-    private void SoftUpdateNetwork(INeuralNetwork<T> source, INeuralNetwork<T> target)
+    /// <summary>A sample of the squashed Gaussian policy during training, and tanh of its mean otherwise.</summary>
+    public override Vector<T> SelectAction(Vector<T> state, bool training = true)
     {
-        var sourceParams = source.GetParameters();
-        var targetParams = target.GetParameters();
-
-        // theta_target <- tau * theta + (1 - tau) * theta_target
-        target.UpdateParameters(RLTensorOps.SoftUpdate(sourceParams, targetParams, _options.TargetUpdateTau));
+        if (DrawsWarmupAction(training)) return UniformAction();
+        var output = Tensor<T>.FromVector(OutputFor(_actor, state), [1, 2 * _options.ActionSize]);
+        var noise = training ? StandardNormal(1, _options.ActionSize) : new Tensor<T>([1, _options.ActionSize]);
+        return Sample(output, noise, 1).Actions.ToVector();
     }
 
-    private Vector<T> ConcatenateStateAction(Vector<T> state, Vector<T> action)
+    private (Tensor<T> Actions, Tensor<T> LogProbabilities) Sample(Tensor<T> output, Tensor<T> noise, int count)
+        => SampleSquashedGaussian(output, noise, count, LogStdMin, LogStdMax);
+
+    /// <summary>
+    /// One update in the order of the authors' code: the temperature, then the policy against the critics as they were,
+    /// then the critics on targets and proposals drawn from the policy as it was.
+    /// </summary>
+    private protected override T Update(ReplaySample<T> sample)
     {
-        return RLTensorOps.Concat(state, action);
+        int count = sample.Count, size = _options.ActionSize;
+        var policyOutput = _actor.Predict(sample.States);
+        var nextPolicyOutput = _actor.Predict(sample.NextStates);
+        var noise = StandardNormal(count, size);
+        if (_alphaOptimizer is not null)
+        {
+            double meanLogProbability = NumOps.ToDouble(
+                Engine.Sum(Sample(policyOutput, noise, count).LogProbabilities.ToVector())) / count;
+            _logAlpha = _alphaOptimizer.Step(_logAlpha, -(meanLogProbability + ResolvedTargetEntropy));
+        }
+
+        var nextActions = Sample(nextPolicyOutput, StandardNormal(count, size), count).Actions;
+        var targets = sample.Targets(
+            SmallerValue(_targetCritic1, _targetCritic2, StateActions(sample.NextStates, nextActions)));
+        var (rows, densities) = Proposals(sample, policyOutput, nextPolicyOutput);
+
+        T policyLoss = TrainPolicy(sample, noise);
+
+        double scale = ConservativeMultiplier * NumOps.ToDouble(_options.CQLAlpha);
+        if (_multiplierOptimizer is not null)
+        {
+            double excess = 0.5 * (ConservativeGap(_critic1, rows, densities, count) + ConservativeGap(_critic2, rows, densities, count))
+                * NumOps.ToDouble(_options.CQLAlpha) - NumOps.ToDouble(_options.CQLTargetActionGap);
+            _logMultiplier = _multiplierOptimizer.Step(_logMultiplier, -ConservativeMultiplier * excess);
+        }
+
+        if (sample.Weights is not null)
+            sample.Priorities = AbsoluteErrors(
+                RLTensorOps.FirstColumn(_critic1.Predict(StateActions(sample.States, sample.Actions)), count), targets);
+        T criticLoss = NumOps.Add(
+            TrainConservativeCritic(_critic1, rows, densities, targets, sample.Weights, scale),
+            TrainConservativeCritic(_critic2, rows, densities, targets, sample.Weights, scale));
+        if (TargetsFollow(CompletedUpdates + 1))
+        {
+            FollowOnline(_critic1, _targetCritic1);
+            FollowOnline(_critic2, _targetCritic2);
+        }
+
+        return NumOps.Add(criticLoss, policyLoss);
     }
 
-    private T GetSeededNormalRandom(T mean, T stdDev, Random random)
+    private int ProposalsPerState => 3 * _options.CQLNumActions;
+
+    /// <summary>
+    /// The critics' input: the dataset pairs, then for every state the actions proposed by the uniform distribution, by
+    /// the policy there and by the policy at the next state; and minus the log density of every proposal.
+    /// </summary>
+    private (Tensor<T> Rows, Tensor<T> Densities) Proposals(ReplaySample<T> sample, Tensor<T> policyOutput, Tensor<T> nextPolicyOutput)
     {
-        double result = random.NextGaussian() * Convert.ToDouble(stdDev) + Convert.ToDouble(mean);
-        return _numOps.FromDouble(result);
+        int count = sample.Count, size = _options.ActionSize, each = _options.CQLNumActions, all = ProposalsPerState;
+        var uniform = new Vector<double>(Enumerable.Range(0, count * each * size).Select(_ => Random.NextDouble() * 2.0 - 1.0))
+            .AsTensor().Cast<T>();
+        var uniformDensity = Vector<T>.CreateDefault(count * each, NumOps.FromDouble(size * Math.Log(2.0))).AsTensor();
+        var (here, hereLog) = SampleRepeated(policyOutput, count, each);
+        var (next, nextLog) = SampleRepeated(nextPolicyOutput, count, each);
+
+        var actions = Engine.Reshape(
+            Engine.TensorConcatenate(
+                [Engine.Reshape(uniform, [count, each, size]), Engine.Reshape(here, [count, each, size]), Engine.Reshape(next, [count, each, size])],
+                1),
+            [count * all, size]);
+        var densities = Engine.TensorConcatenate(
+            [
+                Engine.Reshape(uniformDensity, [count, each]),
+                Engine.TensorNegate(Engine.Reshape(hereLog, [count, each])),
+                Engine.TensorNegate(Engine.Reshape(nextLog, [count, each])),
+            ], 1);
+        var states = Repeat(sample.States, count, all);
+        return (Engine.TensorConcatenate([StateActions(sample.States, sample.Actions), StateActions(states, actions)], 0), densities);
     }
 
-    /// <inheritdoc />
+    private (Tensor<T> Actions, Tensor<T> LogProbabilities) SampleRepeated(Tensor<T> output, int count, int times)
+        => Sample(Repeat(output, count, times), StandardNormal(count * times, _options.ActionSize), count * times);
+
+    /// <summary>Every row <paramref name="times"/> times in succession.</summary>
+    private Tensor<T> Repeat(Tensor<T> rows, int count, int times)
+    {
+        int width = rows.Length / count;
+        return Engine.Reshape(Engine.TensorTile(Engine.Reshape(rows, [count, 1, width]), [1, times, 1]), [count * times, width]);
+    }
+
+    /// <summary>log sum exp of the weighted proposals' values minus the dataset action's value, for every state.</summary>
+    private Tensor<T> ConservativeGaps(Tensor<T> values, Tensor<T> densities, int count)
+    {
+        int all = ProposalsPerState;
+        var scores = Engine.TensorAdd(Engine.Reshape(Engine.TensorSlice(values, [count, 0], [count * all, 1]), [count, all]), densities);
+        var largest = Engine.StopGradient(Engine.ReduceMax(scores, [1], keepDims: true));
+        var shifted = Engine.TensorSubtract(scores, Engine.TensorTile(largest, [1, all]));
+        var logSumExp = Engine.TensorAdd(
+            Engine.TensorLog(Engine.ReduceSum(Engine.TensorExp(shifted), [1], keepDims: false)), Engine.Reshape(largest, [count]));
+        return Engine.TensorSubtract(logSumExp, Engine.Reshape(Engine.TensorSlice(values, [0, 0], [count, 1]), [count]));
+    }
+
+    private double ConservativeGap(NeuralNetwork<T> critic, Tensor<T> rows, Tensor<T> densities, int count)
+        => NumOps.ToDouble(Engine.Sum(ConservativeGaps(critic.Predict(rows), densities, count).ToVector())) / count;
+
+    private T TrainConservativeCritic(
+        NeuralNetwork<T> critic, Tensor<T> rows, Tensor<T> densities, Vector<T> targets, Vector<T>? weights, double scale)
+    {
+        int count = targets.Length, all = ProposalsPerState;
+        bool weighted = weights is not null;
+        // Per state: target, weight, penalty scale and the proposals' densities, in one tensor for the compiled step.
+        var packed = Engine.TensorConcatenate(
+            [
+                Engine.Reshape(targets.AsTensor(), [count, 1]),
+                Engine.Reshape((weights ?? Vector<T>.CreateDefault(count, NumOps.One)).AsTensor(), [count, 1]),
+                Engine.Reshape(Vector<T>.CreateDefault(count, NumOps.FromDouble(scale)).AsTensor(), [count, 1]),
+                densities,
+            ], 1);
+        return critic.TrainCustomTapeStep(rows, packed, critic.ForwardForTraining, (values, data) =>
+        {
+            Tensor<T> Column(int index) => Engine.Reshape(Engine.TensorSlice(data, [0, index], [count, 1]), [count]);
+            var bellman = WeightedLoss(
+                _options.QLossFunction, Engine.Reshape(Engine.TensorSlice(values, [0, 0], [count, 1]), [count]),
+                Column(0), weighted ? Column(1) : null, sum: false);
+            var gaps = ConservativeGaps(values, Engine.TensorSlice(data, [0, 3], [count, all]), count);
+            var penalty = Engine.ReduceMean(Engine.TensorMultiply(gaps, Column(2)), [0], keepDims: false);
+            return Engine.TensorAdd(Engine.Reshape(bellman, [1]), Engine.Reshape(penalty, [1]));
+        });
+    }
+
+    /// <summary>
+    /// The soft actor-critic step, or in the first updates imitation of the data: both subtract the policy's entropy.
+    /// </summary>
+    private T TrainPolicy(ReplaySample<T> sample, Tensor<T> noise)
+    {
+        int count = sample.Count, states = _options.StateSize, size = _options.ActionSize;
+        bool imitates = CompletedUpdates < _options.BehaviorCloningSteps;
+
+        // atanh of the dataset actions, kept just inside the open interval.
+        T edge = NumOps.FromDouble(1.0 - 1e-6);
+        var inside = Engine.TensorClamp(sample.Actions, NumOps.Negate(edge), edge);
+        var raw = Engine.TensorMultiplyScalar(
+            Engine.TensorSubtract(
+                Engine.TensorLog(Engine.TensorAddScalar(inside, NumOps.One)),
+                Engine.TensorLog(Engine.TensorAddScalar(Engine.TensorNegate(inside), NumOps.One))),
+            NumOps.FromDouble(0.5));
+        var temperatures = Engine.Reshape(
+            Vector<T>.CreateDefault(count, NumOps.FromDouble(EntropyTemperature)).AsTensor(), [count, 1]);
+        var packed = Engine.TensorConcatenate([sample.States, noise, temperatures, raw], 1);
+        return _actor.TrainCustomTapeStep(sample.States, packed, _actor.ForwardForTraining, (output, data) =>
+        {
+            var (actions, logProbabilities) = Sample(output, Engine.TensorSlice(data, [0, states], [count, size]), count);
+            Tensor<T> value;
+            if (imitates)
+            {
+                var (means, logStds) = GaussianParameters(output, count, LogStdMin, LogStdMax);
+                value = PolicyDistributionHelper<T>.ComputeSquashedGaussianLogProb(
+                    Engine, means, logStds, Engine.TensorSlice(data, [0, states + size + 1], [count, size]), 1.0);
+            }
+            else
+            {
+                var pairs = StateActions(Engine.TensorSlice(data, [0, 0], [count, states]), actions);
+                value = Engine.TensorMin(_critic1.ForwardForTraining(pairs), _critic2.ForwardForTraining(pairs));
+            }
+
+            var cost = Engine.TensorMultiply(
+                Engine.Reshape(logProbabilities, [count]),
+                Engine.Reshape(Engine.TensorSlice(data, [0, states + size], [count, 1]), [count]));
+            return Engine.ReduceMean(Engine.TensorSubtract(cost, Engine.Reshape(value, [count])), [0], keepDims: false);
+        });
+    }
+
+    /// <inheritdoc/>
     public override Dictionary<string, T> GetMetrics()
     {
-        return new Dictionary<string, T>
-        {
-            ["updates"] = _numOps.FromDouble(_updateCount),
-            ["buffer_size"] = _numOps.FromDouble(_offlineBuffer.Count),
-            ["alpha"] = _alpha
-        };
-    }
-
-    /// <inheritdoc />
-    public override void ResetEpisode()
-    {
-        // CQL is offline - no episode reset needed
-    }
-
-    /// <inheritdoc />
-    public override Vector<T> Predict(Vector<T> input)
-    {
-        return SelectAction(input, training: false);
-    }
-
-    public Task<Vector<T>> PredictAsync(Vector<T> input)
-    {
-        return Task.FromResult(Predict(input));
-    }
-
-    public Task TrainAsync()
-    {
-        Train();
-        return Task.CompletedTask;
-    }
-
-    /// <inheritdoc/>
-    public override int FeatureCount => _options.StateSize;
-
-    /// <inheritdoc/>
-    public override ModelMetadata<T> GetModelMetadata()
-    {
-        return new ModelMetadata<T>
-        {
-            FeatureCount = _options.StateSize,
-            Complexity = ParameterCount,
-        };
-    }
-
-    /// <inheritdoc/>
-    public Vector<T> ComputeGradients(
-        Vector<T> input, Vector<T> target, ILossFunction<T>? lossFunction = null)
-    {
-        // CQL uses custom gradient computation - return zero gradients as placeholder
-        var parameters = GetParameters();
-        return Vector<T>.CreateDefault(parameters.Length, _numOps.Zero);
-    }
-
-    /// <inheritdoc/>
-    public override void ApplyGradients(Vector<T> gradients, T learningRate)
-    {
-        // CQL uses direct network updates - not directly applicable
-    }
-
-    /// <inheritdoc/>
-    public override void SaveModel(string filepath)
-    {
-        var data = Serialize();
-        System.IO.File.WriteAllBytes(filepath, data);
-    }
-
-    /// <inheritdoc/>
-    public override void LoadModel(string filepath)
-    {
-        var data = System.IO.File.ReadAllBytes(filepath);
-        Deserialize(data);
+        var metrics = base.GetMetrics();
+        metrics["Alpha"] = NumOps.FromDouble(EntropyTemperature);
+        metrics["ConservativeMultiplier"] = NumOps.FromDouble(ConservativeMultiplier);
+        return metrics;
     }
 }

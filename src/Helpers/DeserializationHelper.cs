@@ -783,7 +783,8 @@ public static class DeserializationHelper
         }
         else if (genericDef == typeof(NeuralNetworks.Layers.DuelingCombinationLayer<>))
         {
-            // DuelingCombinationLayer(featureDim, actionSize, numAtoms, int[] valueHidden, int[] advantageHidden, int? seed).
+            // DuelingCombinationLayer(featureDim, actionSize, numAtoms, int[] valueHidden, int[] advantageHidden, int? seed,
+            // double? noisySigma, double sharedGradientScale).
             // A model saved before NumAtoms existed has a scalar-value head with no hidden streams.
             int featureDim = TryGetInt(additionalParams, "FeatureDim")
                 ?? throw new InvalidOperationException("DuelingCombinationLayer metadata has no FeatureDim.");
@@ -793,13 +794,14 @@ public static class DeserializationHelper
             int[] valueHidden = TryGetIntArray(additionalParams, "ValueHiddenWidths") ?? Array.Empty<int>();
             int[] advantageHidden = TryGetIntArray(additionalParams, "AdvantageHiddenWidths") ?? Array.Empty<int>();
 
-            var duelingCtor = type.GetConstructor(new[] { typeof(int), typeof(int), typeof(int), typeof(int[]), typeof(int[]), typeof(int?) });
+            var duelingCtor = type.GetConstructor(new[] { typeof(int), typeof(int), typeof(int), typeof(int[]), typeof(int[]), typeof(int?), typeof(double?), typeof(double) });
             if (duelingCtor is null)
             {
-                throw new MissingLayerCtorException("Cannot find DuelingCombinationLayer(int, int, int, int[], int[], int?) constructor.");
+                throw new MissingLayerCtorException("Cannot find DuelingCombinationLayer(int, int, int, int[], int[], int?, double?, double) constructor.");
             }
 
-            instance = duelingCtor.Invoke(new object?[] { featureDim, actionSize, numAtoms, valueHidden, advantageHidden, null });
+            instance = duelingCtor.Invoke(new object?[] { featureDim, actionSize, numAtoms, valueHidden, advantageHidden, null,
+                TryGetDouble(additionalParams, "NoisySigma"), TryGetDouble(additionalParams, "SharedGradientScale") ?? 1.0 });
         }
         else if (genericDef == typeof(TabMEnsembleLayer<>))
         {

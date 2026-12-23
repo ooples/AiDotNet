@@ -1,14 +1,12 @@
-using System.IO;
 using AiDotNet.ActivationFunctions;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
-using AiDotNet.LinearAlgebra;
-using AiDotNet.LossFunctions;
-using AiDotNet.Models;
 using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
+using AiDotNet.Initialization;
+using AiDotNet.LearningRateSchedulers;
 using AiDotNet.NeuralNetworks.Layers;
-using AiDotNet.ReinforcementLearning.ReplayBuffers;
+using AiDotNet.Optimizers;
 
 namespace AiDotNet.ReinforcementLearning.Agents.IQL;
 
@@ -63,453 +61,197 @@ namespace AiDotNet.ReinforcementLearning.Agents.IQL;
     "https://arxiv.org/abs/2110.06169",
     Year = 2022,
     Authors = "Kostrikov, I., Nair, A., & Levine, S.")]
-public partial class IQLAgent<T> : DeepReinforcementLearningAgentBase<T>, IGradientComputable<T, Vector<T>, Vector<T>>
+public partial class IQLAgent<T> : ContinuousOffPolicyAgentBase<T>
 {
+    private const string ActorId = "iql/actor";
+    private const string ValueId = "iql/value";
+    private const string Critic1Id = "iql/critic1";
+    private const string Critic2Id = "iql/critic2";
+    private const double LogStdMin = -5.0;
+    private const double LogStdMax = 2.0;
 
-    /// <inheritdoc />
-    /// <remarks>Policy, value, then both Q networks -- the order the hand-written concatenation used. It reached them through ExtractNetworkParameters, which is just network.GetParameters(), so registering the networks is the same enumeration with the loops removed.</remarks>
-    protected override void RegisterComponents()
-    {
-        RegisterParameterComponent(_policyNetwork);
-        RegisterParameterComponent(_valueNetwork);
-        RegisterParameterComponent(_q1Network);
-        RegisterParameterComponent(_q2Network);
-    }
-    private IQLOptions<T> _options;
+    private readonly IQLOptions<T> _options;
 
-    /// <inheritdoc/>
-    public override ModelOptions GetOptions() => _options;
-    private readonly INumericOperations<T> _numOps;
-
-    private INeuralNetwork<T> _policyNetwork;
-    private INeuralNetwork<T> _valueNetwork;
-    private INeuralNetwork<T> _q1Network;
-    private INeuralNetwork<T> _q2Network;
+    [ParameterAlias(ActorId)]
+    private readonly NeuralNetwork<T> _actor;
+    [ParameterAlias(ValueId)]
+    private readonly NeuralNetwork<T> _value;
+    [ParameterAlias(Critic1Id)]
+    private readonly NeuralNetwork<T> _critic1;
+    [ParameterAlias(Critic2Id)]
+    private readonly NeuralNetwork<T> _critic2;
     [Buffer]
-    private INeuralNetwork<T> _targetValueNetwork;
+    private readonly NeuralNetwork<T> _targetCritic1;
+    [Buffer]
+    private readonly NeuralNetwork<T> _targetCritic2;
 
-    private UniformReplayBuffer<T, Vector<T>, Vector<T>> _offlineBuffer;
-    private Random _random;
-    private int _updateCount;
-
-    /// <summary>
-    /// Initializes a new instance with default settings.
-    /// </summary>
-    public IQLAgent()
-        : this(new IQLOptions<T> { StateSize = 4, ActionSize = 2 })
+    /// <summary>Initializes an agent for four state values and two action dimensions.</summary>
+    public IQLAgent() : this(new IQLOptions<T>())
     {
     }
 
-    public IQLAgent(IQLOptions<T> options) : base(new ReinforcementLearningOptions<T>
-    {
-        LearningRate = options.PolicyLearningRate,
-        DiscountFactor = options.DiscountFactor,
-        LossFunction = new MeanSquaredErrorLoss<T>(),
-        Seed = options.Seed,
-        BatchSize = options.BatchSize
-    })
+    /// <summary>Initializes an agent.</summary>
+    /// <param name="options">The network sizes and training settings; the defaults are the paper's.</param>
+    public IQLAgent(IQLOptions<T> options)
+        : base(options, Checked(options).PolicyLearningRate, options.QLossFunction)
     {
         _options = options;
-        _options.Validate();
-        _numOps = MathHelper.GetNumericOperations<T>();
-        _random = Random;
-        _updateCount = 0;
-
-        // Initialize networks directly in constructor
-        _policyNetwork = CreatePolicyNetwork();
-        _valueNetwork = CreateValueNetwork();
-        _q1Network = CreateQNetwork();
-        _q2Network = CreateQNetwork();
-        _targetValueNetwork = CreateValueNetwork();
-
-        // Register every network so DeepReinforcementLearningAgentBase.Dispose releases it.
-        Networks.Add(_policyNetwork);
-        Networks.Add(_valueNetwork);
-        Networks.Add(_q1Network);
-        Networks.Add(_q2Network);
-        Networks.Add(_targetValueNetwork);
-
-        CopyNetworkWeights(_valueNetwork, _targetValueNetwork);
-
-        // Initialize offline buffer
-        _offlineBuffer = new UniformReplayBuffer<T, Vector<T>, Vector<T>>(_options.BufferSize, _options.Seed);
+        _actor = CreateActor();
+        _value = CreateMlp(
+            options.StateSize, options.ValueHiddenLayers, 1, new IdentityActivation<T>(),
+            CreateNetworkOptimizer(options.ValueLearningRate));
+        _critic1 = CreateCritic();
+        _critic2 = CreateCritic();
+        _targetCritic1 = CreateCritic();
+        _targetCritic2 = CreateCritic();
+        CopyToTargets();
+        Networks.AddRange([_actor, _value, _critic1, _critic2, _targetCritic1, _targetCritic2]);
+        foreach (var network in new[] { _actor, _value, _critic1, _critic2 }) SaveOptimizerOf(network);
     }
 
-    private NeuralNetwork<T> CreatePolicyNetwork()
+    private static IQLOptions<T> Checked(IQLOptions<T> options)
     {
-        var layers = new List<ILayer<T>>();
-        int prevSize = _options.StateSize;
-
-        foreach (var layerSize in _options.PolicyHiddenLayers)
-        {
-            layers.Add(new DenseLayer<T>(layerSize, (IActivationFunction<T>)new ReLUActivation<T>()));
-            prevSize = layerSize;
-        }
-
-        // Output: mean and log_std for Gaussian policy
-        layers.Add(new DenseLayer<T>(_options.ActionSize * 2, (IActivationFunction<T>)new IdentityActivation<T>()));
-
-        var architecture = new NeuralNetworkArchitecture<T>(
-            inputType: InputType.OneDimensional,
-            taskType: NeuralNetworkTaskType.Regression,
-            complexity: NetworkComplexity.Medium,
-            inputSize: _options.StateSize,
-            outputSize: _options.ActionSize * 2,
-            layers: layers)
-        {
-            RandomSeed = NextNetworkInitializationSeed(),
-        };
-
-        return new NeuralNetwork<T>(architecture,
-            optimizer: CreateNetworkOptimizer(_options.PolicyLearningRate),
-            lossFunction: new MeanSquaredErrorLoss<T>());
+        if (options is null) throw new ArgumentNullException(nameof(options));
+        if (!(options.Expectile > 0.0 && options.Expectile < 1.0))
+            throw new ArgumentOutOfRangeException(nameof(options), options.Expectile, "Expectile must lie between 0 and 1.");
+        if (!(options.MaxAdvantageWeight > 0.0))
+            throw new ArgumentOutOfRangeException(nameof(options), options.MaxAdvantageWeight, "MaxAdvantageWeight must be positive.");
+        if (options.PolicyDecaySteps < 0)
+            throw new ArgumentOutOfRangeException(nameof(options), options.PolicyDecaySteps, "PolicyDecaySteps cannot be negative.");
+        return options;
     }
 
-    private NeuralNetwork<T> CreateValueNetwork()
+    // tanh bounds the mean, and the standard deviation is learned but the same for every state.
+    private NeuralNetwork<T> CreateActor()
     {
-        var layers = new List<ILayer<T>>();
-        int prevSize = _options.StateSize;
+        var layers = _options.PolicyHiddenLayers
+            .Select(width => (ILayer<T>)new DenseLayer<T>(
+                width, (IActivationFunction<T>)new ReLUActivation<T>(), new TorchDefaultInitializationStrategy<T>(Random)))
+            .ToList();
+        layers.Add(new DenseLayer<T>(
+            _options.ActionSize, (IActivationFunction<T>)new TanhActivation<T>(), new TorchDefaultInitializationStrategy<T>(Random)));
+        layers.Add(new LogStdHeadLayer<T>(_options.ActionSize));
 
-        foreach (var layerSize in _options.ValueHiddenLayers)
+        double rate = NumOps.ToDouble(_options.PolicyLearningRate);
+        var optimizer = new AdamOptimizer<T, Tensor<T>, Tensor<T>>(null, new AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
         {
-            layers.Add(new DenseLayer<T>(layerSize, (IActivationFunction<T>)new ReLUActivation<T>()));
-            prevSize = layerSize;
-        }
-
-        layers.Add(new DenseLayer<T>(1, (IActivationFunction<T>)new IdentityActivation<T>()));
-
-        var architecture = new NeuralNetworkArchitecture<T>(
-            inputType: InputType.OneDimensional,
-            taskType: NeuralNetworkTaskType.Regression,
-            complexity: NetworkComplexity.Medium,
-            inputSize: _options.StateSize,
-            outputSize: 1,
-            layers: layers)
-        {
-            RandomSeed = NextNetworkInitializationSeed(),
-        };
-
-        return new NeuralNetwork<T>(architecture, optimizer: CreateNetworkOptimizer(_options.ValueLearningRate));
+            InitialLearningRate = rate,
+            Beta1 = 0.9,
+            Beta2 = 0.999,
+            Epsilon = 1e-8,
+            UseAdaptiveLearningRate = false,
+            EnableGradientClipping = false,
+            LearningRateScheduler = _options.PolicyDecaySteps > 0
+                ? new CosineAnnealingLRScheduler(rate, _options.PolicyDecaySteps)
+                : null,
+            SchedulerStepMode = SchedulerStepMode.StepPerBatch,
+        });
+        return CreateNetwork(_options.StateSize, 2 * _options.ActionSize, layers, optimizer);
     }
 
-    private NeuralNetwork<T> CreateQNetwork()
+    private NeuralNetwork<T> CreateCritic() => CreateMlp(
+        _options.StateSize + _options.ActionSize, _options.QHiddenLayers, 1, new IdentityActivation<T>(),
+        CreateNetworkOptimizer(_options.QLearningRate));
+
+    /// <inheritdoc/>
+    protected override void RegisterComponents()
     {
-        var layers = new List<ILayer<T>>();
-        int inputSize = _options.StateSize + _options.ActionSize;
-        int prevSize = inputSize;
-
-        foreach (var layerSize in _options.QHiddenLayers)
-        {
-            layers.Add(new DenseLayer<T>(layerSize, (IActivationFunction<T>)new ReLUActivation<T>()));
-            prevSize = layerSize;
-        }
-
-        layers.Add(new DenseLayer<T>(1, (IActivationFunction<T>)new IdentityActivation<T>()));
-
-        var architecture = new NeuralNetworkArchitecture<T>(
-            inputType: InputType.OneDimensional,
-            taskType: NeuralNetworkTaskType.Regression,
-            complexity: NetworkComplexity.Medium,
-            inputSize: inputSize,
-            outputSize: 1,
-            layers: layers)
-        {
-            RandomSeed = NextNetworkInitializationSeed(),
-        };
-
-        return new NeuralNetwork<T>(architecture,
-            optimizer: CreateNetworkOptimizer(_options.QLearningRate),
-            lossFunction: _options.QLossFunction);
+        RegisterParameterComponent(ActorId, _actor);
+        RegisterParameterComponent(ValueId, _value);
+        RegisterParameterComponent(Critic1Id, _critic1);
+        RegisterParameterComponent(Critic2Id, _critic2);
     }
 
-    private void InitializeBuffer()
+    /// <inheritdoc/>
+    protected override void OnParametersRestored()
     {
-        _offlineBuffer = new UniformReplayBuffer<T, Vector<T>, Vector<T>>(_options.BufferSize, Random.Next());
+        if (!RestoringSavedState) CopyToTargets();
+    }
+
+    private void CopyToTargets()
+    {
+        CopyNetworkWeights(_critic1, _targetCritic1);
+        CopyNetworkWeights(_critic2, _targetCritic2);
+    }
+
+    /// <summary>Stores a dataset of transitions; the agent then learns through <see cref="OffPolicyAgentBase{T}.Train()"/>.</summary>
+    public void LoadOfflineData(List<(Vector<T> state, Vector<T> action, T reward, Vector<T> nextState, bool done)> dataset)
+    {
+        if (dataset is null) throw new ArgumentNullException(nameof(dataset));
+        foreach (var (state, action, reward, nextState, done) in dataset)
+            StoreExperience(state, action, reward, nextState, done);
+    }
+
+    /// <summary>A sample of the Gaussian policy during training and its mean otherwise, clipped to [-1, 1].</summary>
+    public override Vector<T> SelectAction(Vector<T> state, bool training = true)
+    {
+        if (DrawsWarmupAction(training)) return UniformAction();
+        var output = Tensor<T>.FromVector(OutputFor(_actor, state), [1, 2 * _options.ActionSize]);
+        var (mean, logStd) = GaussianParameters(output, 1, LogStdMin, LogStdMax);
+        var action = training
+            ? Engine.TensorAdd(mean, Engine.TensorMultiply(Engine.TensorExp(logStd), StandardNormal(1, _options.ActionSize)))
+            : mean;
+        return ClipAction(action.ToVector());
     }
 
     /// <summary>
-    /// Load offline dataset into the replay buffer.
+    /// One update in the order of the authors' code: the value network, the policy weighted by the new values, the
+    /// critics, and the target critics.
     /// </summary>
-    public void LoadOfflineData(List<(Vector<T> state, Vector<T> action, T reward, Vector<T> nextState, bool done)> dataset)
+    private protected override T Update(ReplaySample<T> sample)
     {
-        foreach (var transition in dataset)
+        int count = sample.Count, size = _options.ActionSize;
+        var stateActions = StateActions(sample.States, sample.Actions);
+        var actionValues = SmallerValue(_targetCritic1, _targetCritic2, stateActions);
+
+        T above = NumOps.FromDouble(_options.Expectile), below = NumOps.FromDouble(1.0 - _options.Expectile);
+        T valueLoss = _value.TrainCustomTapeStep(
+            sample.States, Engine.Reshape(actionValues.AsTensor(), [count, 1]), _value.ForwardForTraining, (values, targets) =>
+            {
+                var gap = Engine.TensorSubtract(targets, values);
+                var over = Engine.ReLU(gap);
+                var under = Engine.ReLU(Engine.TensorNegate(gap));
+                return Engine.ReduceMean(
+                    Engine.TensorAdd(
+                        Engine.TensorMultiplyScalar(Engine.TensorMultiply(over, over), above),
+                        Engine.TensorMultiplyScalar(Engine.TensorMultiply(under, under), below)),
+                    [0, 1], keepDims: false);
+            });
+
+        // Clamping the exponent rather than the exponential gives the same weight and cannot overflow.
+        var advantages = Engine.Subtract(actionValues, RLTensorOps.FirstColumn(_value.Predict(sample.States), count));
+        var exponents = Engine.Clamp(
+            Engine.Multiply(advantages, _options.Temperature),
+            NumOps.FromDouble(-50.0), NumOps.FromDouble(Math.Log(_options.MaxAdvantageWeight)));
+        var packed = Engine.Concat(
+            new List<Tensor<T>> { sample.Actions, Engine.Reshape(Engine.Exp(exponents).AsTensor(), [count, 1]) }, 1);
+        double logNormalizer = 0.5 * size * Math.Log(2.0 * Math.PI);
+        T policyLoss = _actor.TrainCustomTapeStep(sample.States, packed, _actor.ForwardForTraining, (output, data) =>
         {
-            _offlineBuffer.Add(new Experience<T, Vector<T>, Vector<T>>(transition.state, transition.action, transition.reward, transition.nextState, transition.done));
-        }
-    }
+            var (means, logStds) = GaussianParameters(output, count, LogStdMin, LogStdMax);
+            var scaled = Engine.TensorMultiply(
+                Engine.TensorSubtract(Engine.TensorSlice(data, [0, 0], [count, size]), means),
+                Engine.TensorExp(Engine.TensorNegate(logStds)));
+            var perDimension = Engine.TensorAdd(
+                Engine.TensorMultiplyScalar(Engine.TensorMultiply(scaled, scaled), NumOps.FromDouble(0.5)), logStds);
+            var negativeLogProbability = Engine.TensorAddScalar(
+                Engine.ReduceSum(perDimension, [1], keepDims: false), NumOps.FromDouble(logNormalizer));
+            var weights = Engine.Reshape(Engine.TensorSlice(data, [0, size], [count, 1]), [count]);
+            return Engine.ReduceMean(Engine.TensorMultiply(weights, negativeLogProbability), [0], keepDims: false);
+        });
 
-    /// <inheritdoc />
-    public override Vector<T> SelectAction(Vector<T> state, bool training = true)
-    {
-        var stateTensor = Tensor<T>.FromVector(state);
-        var policyOutputTensor = _policyNetwork.Predict(stateTensor);
-        var policyOutput = policyOutputTensor.ToVector();
-
-        // Extract mean and log_std (clamped to [-20, 2])
-        var engine = AiDotNetEngine.Current;
-        var mean = policyOutput.GetSubVector(0, _options.ActionSize);
-        var logStd = engine.Clamp(
-            policyOutput.GetSubVector(_options.ActionSize, _options.ActionSize), _numOps.FromDouble(-20), _numOps.FromDouble(2));
-
-        if (!training)
+        var criticTargets = sample.Targets(RLTensorOps.FirstColumn(_value.Predict(sample.NextStates), count));
+        if (sample.Weights is not null)
+            sample.Priorities = AbsoluteErrors(RLTensorOps.FirstColumn(_critic1.Predict(stateActions), count), criticTargets);
+        T criticLoss = NumOps.Add(
+            TrainCritic(_critic1, stateActions, criticTargets, sample.Weights, _options.QLossFunction),
+            TrainCritic(_critic2, stateActions, criticTargets, sample.Weights, _options.QLossFunction));
+        if (TargetsFollow(CompletedUpdates + 1))
         {
-            // Return mean action during evaluation
-            return engine.Tanh(mean);
-        }
-
-        // Sample from Gaussian policy: tanh(mean + exp(log_std) * N(0, 1)), one draw per dimension in order
-        var noise = RLTensorOps.NormalRandom<T>(_random, _options.ActionSize);
-        return engine.Tanh(engine.Add(mean, engine.Multiply(engine.Exp(logStd), noise)));
-    }
-
-    /// <inheritdoc />
-    public override void StoreExperience(Vector<T> state, Vector<T> action, T reward, Vector<T> nextState, bool done)
-    {
-        // IQL is offline - data is loaded beforehand
-        _offlineBuffer.Add(new Experience<T, Vector<T>, Vector<T>>(state, action, reward, nextState, done));
-    }
-
-    /// <inheritdoc />
-    public override T Train()
-    {
-        if (_offlineBuffer.Count < _options.BatchSize)
-        {
-            return _numOps.Zero;
-        }
-
-        var batch = _offlineBuffer.Sample(_options.BatchSize);
-        int n = batch.Count;
-        if (n == 0) return _numOps.Zero;
-
-        int stateDim = _options.StateSize;
-        int actionDim = _options.ActionSize;
-        int saDim = stateDim + actionDim;
-        T gamma = _options.DiscountFactor;
-        double tau = _options.Expectile;
-
-        // Every network sees the whole batch in one forward.
-        var engine = AiDotNetEngine.Current;
-        var saInputs = RLTensorOps.Batch(batch.Select(exp => ConcatenateStateAction(exp.State, exp.Action)), saDim);
-        var q1 = RLTensorOps.FirstColumn(_q1Network.Predict(saInputs), n).AsTensor();
-        var q2 = RLTensorOps.FirstColumn(_q2Network.Predict(saInputs), n).AsTensor();
-        var qMin = engine.TensorWhere(engine.TensorLessThan(q1, q2), q1, q2);
-
-        var valueInputs = RLTensorOps.Batch(batch.Select(exp => exp.State), stateDim);
-        var v = RLTensorOps.FirstColumn(_valueNetwork.Predict(valueInputs), n).AsTensor();
-
-        // --- Expectile value regression (Kostrikov et al. 2021, eq. 5) ---
-        // The asymmetric expectile loss L2^tau(qMin − V) has gradient w·(V − qMin) with
-        // w = tau when qMin > V and (1−tau) otherwise. That is exactly the MSE gradient toward
-        // the per-sample target V + w·(qMin − V), so we realise the expectile update through the
-        // standard MSE Train without a custom loss.
-        var w = engine.TensorWhere(
-            engine.TensorGreaterThan(qMin, v),
-            engine.TensorFullLike(v, _numOps.FromDouble(tau)),
-            engine.TensorFullLike(v, _numOps.FromDouble(1.0 - tau)));
-        var advantage = engine.TensorSubtract(qMin, v);
-        var valueTargets = engine.Reshape(engine.TensorAdd(v, engine.TensorMultiply(w, advantage)), [n, 1]);
-
-        // --- Q Bellman regression toward V of the next state (IQL bootstraps off the learned
-        // value rather than a next action): y = r + gamma·(1−done)·V'(s'). ---
-        var vNext = RLTensorOps.FirstColumn(_targetValueNetwork.Predict(RLTensorOps.Batch(batch.Select(exp => exp.NextState), stateDim)), n);
-        var rewards = Vector<T>.FromEnumerable(batch.Select(exp => exp.Reward));
-        var done = batch.Select(exp => exp.Done).ToArray();
-        var qTargets = new Tensor<T>([n, 1], RLTensorOps.TdTargets(rewards, vNext, done, gamma));
-
-        // --- Advantage-weighted policy extraction (IQL §4.2): pull the policy mean toward the
-        // dataset action with a weight that grows with the advantage A = qMin − V. The per-sample
-        // weighting is realised as a target blend: target_mean = mean + coef·(a − mean),
-        // coef = clamp(exp(temperature·A), 0, 1) (high-advantage actions imitated fully,
-        // low/negative-advantage ones barely). log_std targets 0. ---
-        var coef = engine.TensorClamp(
-            engine.TensorExp(engine.TensorMultiplyScalar(advantage, _options.Temperature)), _numOps.Zero, _numOps.One);
-        var policyInputs = valueInputs;
-        var policyOut = _policyNetwork.Predict(policyInputs);
-        var means = engine.TensorSlice(engine.Reshape(policyOut, [n, policyOut.ToVector().Length / n]), [0, 0], [n, actionDim]);
-        var datasetActions = RLTensorOps.Batch(batch.Select(exp => exp.Action), actionDim);
-        var coefTile = engine.TensorTile(engine.Reshape(coef, [n, 1]), [1, actionDim]);
-        var meanTargets = engine.TensorAdd(means, engine.TensorMultiply(coefTile, engine.TensorSubtract(datasetActions, means)));
-        var policyTargets = engine.TensorConcatenate([meanTargets, new Tensor<T>([n, actionDim])], 1);
-
-        // Apply the gradient updates (each Train() is a tape-based forward/backward/step).
-        _valueNetwork.Train(valueInputs, valueTargets);
-        _q1Network.Train(saInputs, qTargets);
-        _q2Network.Train(saInputs, qTargets);
-        _policyNetwork.Train(policyInputs, policyTargets);
-
-        T totalLoss = _numOps.Add(
-            _numOps.Add(_valueNetwork.GetLastLoss(), _q1Network.GetLastLoss()),
-            _numOps.Add(_q2Network.GetLastLoss(), _policyNetwork.GetLastLoss()));
-
-        // 4. Soft update target value network
-        SoftUpdateTargetNetwork();
-
-        _updateCount++;
-
-        return _numOps.Divide(totalLoss, _numOps.FromDouble(4));
-    }
-
-    private T ComputeExpectileLoss(T diff, double expectile)
-    {
-        // Expectile loss: |tau - I(diff < 0)| * diff^2
-        var diffSquared = _numOps.Multiply(diff, diff);
-        var isNegative = _numOps.ToDouble(diff) < 0.0;
-
-        T weight;
-        if (isNegative)
-        {
-            weight = _numOps.FromDouble(1.0 - expectile);
-        }
-        else
-        {
-            weight = _numOps.FromDouble(expectile);
+            FollowOnline(_critic1, _targetCritic1);
+            FollowOnline(_critic2, _targetCritic2);
         }
 
-        return _numOps.Multiply(weight, diffSquared);
-    }
-
-    private void SoftUpdateTargetNetwork()
-    {
-        var sourceParams = _valueNetwork.GetParameters();
-        var targetParams = _targetValueNetwork.GetParameters();
-
-        // theta_target <- tau * theta + (1 - tau) * theta_target
-        _targetValueNetwork.SetParameters(RLTensorOps.SoftUpdate(sourceParams, targetParams, _options.TargetUpdateTau));
-    }
-
-    private Vector<T> ConcatenateStateAction(Vector<T> state, Vector<T> action)
-    {
-        return RLTensorOps.Concat(state, action);
-    }
-
-    /// <inheritdoc />
-    public override Dictionary<string, T> GetMetrics()
-    {
-        return new Dictionary<string, T>
-        {
-            ["updates"] = _numOps.FromDouble(_updateCount),
-            ["buffer_size"] = _numOps.FromDouble(_offlineBuffer.Count)
-        };
-    }
-
-    /// <inheritdoc />
-    public override void ResetEpisode()
-    {
-        // IQL is offline - no episode reset needed
-    }
-
-    /// <inheritdoc />
-    public override Vector<T> Predict(Vector<T> input)
-    {
-        return SelectAction(input, training: false);
-    }
-
-    public Task<Vector<T>> PredictAsync(Vector<T> input)
-    {
-        return Task.FromResult(Predict(input));
-    }
-
-    public Task TrainAsync()
-    {
-        Train();
-        return Task.CompletedTask;
-    }
-
-    /// <inheritdoc/>
-    public override int FeatureCount => _options.StateSize;
-
-    /// <inheritdoc/>
-    public override ModelMetadata<T> GetModelMetadata()
-    {
-        return new ModelMetadata<T>
-        {
-            FeatureCount = _options.StateSize,
-            Complexity = ParameterCount,
-        };
-    }
-
-    /// <inheritdoc/>
-    public Vector<T> ComputeGradients(
-        Vector<T> input,
-        Vector<T> target,
-        ILossFunction<T>? lossFunction = null)
-    {
-        // Returned GetParameters() -- the WEIGHTS -- where this interface promises "gradients
-        // with respect to all model parameters". The length matches, so nothing downstream could
-        // detect the substitution: ApplyGradients subtracts it element-wise, and Elastic Weight
-        // Consolidation / Gradient Episodic Memory / Memory Aware Synapses build Fisher-information
-        // estimates from it. A distributed trainer averaging these across workers was averaging
-        // parameters and calling the result a gradient.
-        //
-        // This agent trains through its own loss inside Train(), with its networks driven by
-        // separate optimizers, so there is no single parameter-gradient vector here.
-        throw new NotSupportedException(
-            "IQLAgent trains via its own loss inside the Train() method, so there is no single "
-            + "parameter-gradient vector for this interface to return. Call Train() instead.");
-    }
-
-    /// <inheritdoc/>
-    public override void ApplyGradients(Vector<T> gradients, T learningRate)
-    {
-        // IQL uses offline training with separate network updates
-        // Gradient application is handled by individual network updates
-    }
-
-    /// <inheritdoc/>
-    public override void SaveModel(string filepath)
-    {
-        var data = Serialize();
-        File.WriteAllBytes(filepath, data);
-    }
-
-    /// <inheritdoc/>
-    public override void LoadModel(string filepath)
-    {
-        var data = File.ReadAllBytes(filepath);
-        Deserialize(data);
-    }
-
-    private Vector<T> ExtractNetworkParameters(INeuralNetwork<T> network)
-    {
-        return network.GetParameters();
-    }
-
-    private void UpdateNetworkParameters(INeuralNetwork<T> network, Vector<T> parameters)
-    {
-        network.SetParameters(parameters);
-    }
-
-    private byte[] SerializeNetwork(INeuralNetwork<T> network)
-    {
-        using var ms = new MemoryStream();
-        using var writer = new BinaryWriter(ms);
-
-        var parameters = network.GetParameters();
-        writer.Write(parameters.Length);
-
-        var values = parameters.Length == 0 ? new Vector<double>(0) : parameters.AsTensor().Cast<double>().ToVector();
-        foreach (double value in values)
-        {
-            writer.Write(value);
-        }
-
-        return ms.ToArray();
-    }
-
-    private void DeserializeNetwork(INeuralNetwork<T> network, byte[] data)
-    {
-        using var ms = new MemoryStream(data);
-        using var reader = new BinaryReader(ms);
-
-        int paramCount = reader.ReadInt32();
-        var values = new double[paramCount];
-        for (int i = 0; i < paramCount; i++)
-        {
-            values[i] = reader.ReadDouble();
-        }
-
-        var parameters = paramCount == 0 ? new Vector<T>(0) : Vector<double>.FromArray(values).AsTensor().Cast<T>().ToVector();
-
-        network.SetParameters(parameters);
+        return NumOps.Add(NumOps.Add(valueLoss, policyLoss), criticLoss);
     }
 }

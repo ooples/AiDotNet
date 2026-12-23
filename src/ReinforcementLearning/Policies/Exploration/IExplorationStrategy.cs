@@ -30,5 +30,19 @@ namespace AiDotNet.ReinforcementLearning.Policies.Exploration
         /// Resets internal state (e.g., for new episodes or training sessions).
         /// </summary>
         void Reset();
+
+        /// <summary>
+        /// Called when a new episode begins. Schedules go on across episodes; only state that belongs to one episode,
+        /// such as correlated noise, starts over.
+        /// </summary>
+        void StartEpisode();
+
+        /// <summary>Reports the reward the environment gave for <paramref name="action"/>.</summary>
+        void ObserveReward(Vector<T> action, T reward);
+
+        /// <summary>
+        /// Whether <c>policyAction</c> must hold the value of every action rather than the chosen action.
+        /// </summary>
+        bool UsesActionValues { get; }
     }
 }

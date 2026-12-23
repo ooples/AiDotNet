@@ -73,44 +73,28 @@ public class RLTrainingOptions<T>
     public int MaxStepsPerEpisode { get; set; } = 500;
 
     /// <summary>
-    /// Gets or sets the number of initial random steps before training begins.
+    /// Environment steps before the first weight update. Null, the default, keeps the value in the agent's own options; an agent that
+    /// has no such setting rejects any other value.
     /// </summary>
-    /// <remarks>
-    /// <b>For Beginners:</b> Before the agent starts learning, it's helpful to fill
-    /// the replay buffer with some random experiences. This provides diverse starting data.
-    /// Default: 1000 warmup steps.
-    /// </remarks>
-    public int WarmupSteps { get; set; } = 1000;
+    public int? WarmupSteps { get; set; }
 
     /// <summary>
-    /// Gets or sets the frequency of training updates (every N steps).
+    /// Environment steps between updates. Null, the default, keeps the value in the agent's own options; an agent that
+    /// has no such setting rejects any other value.
     /// </summary>
-    /// <remarks>
-    /// <b>For Beginners:</b> The agent doesn't have to learn after every single step.
-    /// Training every N steps can be more efficient. Set to 1 for training every step.
-    /// Default: 1 (train every step).
-    /// </remarks>
-    public int TrainFrequency { get; set; } = 1;
+    public int? TrainFrequency { get; set; }
 
     /// <summary>
-    /// Gets or sets the number of gradient steps per training update.
+    /// Weight updates made each time an update is due. Null, the default, keeps the value in the agent's own options; an agent that
+    /// has no such setting rejects any other value.
     /// </summary>
-    /// <remarks>
-    /// <b>For Beginners:</b> Each training update can perform multiple gradient descent steps.
-    /// More gradient steps can speed up learning but may cause instability.
-    /// Default: 1 gradient step per update.
-    /// </remarks>
-    public int GradientSteps { get; set; } = 1;
+    public int? GradientSteps { get; set; }
 
     /// <summary>
-    /// Gets or sets the batch size for sampling from the replay buffer.
+    /// Transitions per update. Null, the default, keeps the value in the agent's own options; an agent that
+    /// has no such setting rejects any other value.
     /// </summary>
-    /// <remarks>
-    /// <b>For Beginners:</b> When learning, the agent samples a batch of past experiences.
-    /// Larger batches give more stable gradients but use more memory.
-    /// Default: 64 experiences per batch.
-    /// </remarks>
-    public int BatchSize { get; set; } = 64;
+    public int? BatchSize { get; set; }
 
     /// <summary>
     /// Gets or sets the optional exploration strategy to use during training.
@@ -340,10 +324,6 @@ public class RLTrainingOptions<T>
             Environment = environment,
             Episodes = 1000,
             MaxStepsPerEpisode = 500,
-            WarmupSteps = 1000,
-            TrainFrequency = 1,
-            GradientSteps = 1,
-            BatchSize = 64,
             LogFrequency = 10
         };
     }

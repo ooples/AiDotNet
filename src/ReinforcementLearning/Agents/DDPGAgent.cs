@@ -1,14 +1,13 @@
 using AiDotNet.ActivationFunctions;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
-using AiDotNet.Interfaces;
-using AiDotNet.LinearAlgebra;
-using AiDotNet.LossFunctions;
-using AiDotNet.Models;
 using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
+using AiDotNet.Initialization;
 using AiDotNet.NeuralNetworks.Layers;
-using AiDotNet.ReinforcementLearning.ReplayBuffers;
+using AiDotNet.Optimizers;
+using AiDotNet.Regularization;
+using AiDotNet.ReinforcementLearning.Policies.Exploration;
 
 namespace AiDotNet.ReinforcementLearning.Agents.DDPG;
 
@@ -63,457 +62,146 @@ namespace AiDotNet.ReinforcementLearning.Agents.DDPG;
     "https://arxiv.org/abs/1509.02971",
     Year = 2016,
     Authors = "Lillicrap, T. P., Hunt, J. J., Pritzel, A., Heess, N., Erez, T., Tassa, Y., Silver, D., & Wierstra, D.")]
-public partial class DDPGAgent<T> : DeepReinforcementLearningAgentBase<T>, IGradientComputable<T, Vector<T>, Vector<T>>
+public partial class DDPGAgent<T> : ContinuousOffPolicyAgentBase<T>
 {
+    private const string ActorId = "ddpg/actor";
+    private const string CriticId = "ddpg/critic";
 
-    /// <inheritdoc />
-    /// <remarks>The same components, in the same order, that the hand-written
-    /// GetParameters concatenated -- that order is the serialization order.</remarks>
-    protected override void RegisterComponents()
-    {
-        RegisterParameterComponent(_actorNetwork);
-        RegisterParameterComponent(_criticNetwork);
-    }
-
-    /// <inheritdoc />
-    /// <remarks>Refreshes what derives from the parameters. This ran at the end of the
-    /// hand-written SetParameters; losing it would not fail a test, it would just leave
-    /// the agent training against a stale target.</remarks>
-    protected override void OnParametersRestored()
-    {
-        CopyNetworkWeights(_actorNetwork, _actorTargetNetwork);
-        CopyNetworkWeights(_criticNetwork, _criticTargetNetwork);
-    }
-    private DDPGOptions<T> _options;
-
-    /// <inheritdoc/>
-    public override ModelOptions GetOptions() => _options;
-    private readonly UniformReplayBuffer<T, Vector<T>, Vector<T>> _replayBuffer;
+    private readonly DDPGOptions<T> _options;
+    // Restarts with every episode, so it is not saved.
+    [ExternalState]
     private readonly OrnsteinUhlenbeckNoise<T> _noise;
 
-    private INeuralNetwork<T> _actorNetwork;
-    private INeuralNetwork<T> _actorTargetNetwork;
-    private INeuralNetwork<T> _criticNetwork;
-    private INeuralNetwork<T> _criticTargetNetwork;
-    private int _steps;
+    [ParameterAlias(ActorId)]
+    private readonly NeuralNetwork<T> _actor;
+    [ParameterAlias(CriticId)]
+    private readonly NeuralNetwork<T> _critic;
+    [Buffer]
+    private readonly NeuralNetwork<T> _targetActor;
+    [Buffer]
+    private readonly NeuralNetwork<T> _targetCritic;
 
-    /// <inheritdoc/>
-    public override int FeatureCount => _options.StateSize;
-
-    /// <summary>
-    /// Initializes a new instance with default settings.
-    /// </summary>
-    public DDPGAgent()
-        : this(new DDPGOptions<T> { StateSize = 4, ActionSize = 2 })
+    /// <summary>Initializes an agent for four state values and two action dimensions.</summary>
+    public DDPGAgent() : this(new DDPGOptions<T>())
     {
     }
 
+    /// <summary>Initializes an agent.</summary>
+    /// <param name="options">The network sizes and training settings; the defaults are the paper's.</param>
     public DDPGAgent(DDPGOptions<T> options)
-        : base(CreateBaseOptions(options))
+        : base(options, options is null ? throw new ArgumentNullException(nameof(options)) : options.ActorLearningRate, options.CriticLossFunction)
     {
         _options = options;
-        _replayBuffer = new UniformReplayBuffer<T, Vector<T>, Vector<T>>(options.ReplayBufferSize, options.Seed);
-        _noise = new OrnsteinUhlenbeckNoise<T>(options.ActionSize, NumOps, Random, options.ExplorationNoise);
-        _steps = 0;
-
-        // Build networks
-        _actorNetwork = BuildActorNetwork();
-        _actorTargetNetwork = BuildActorNetwork();
-        _criticNetwork = BuildCriticNetwork();
-        _criticTargetNetwork = BuildCriticNetwork();
-
-        // Initialize targets
-        CopyNetworkWeights(_actorNetwork, _actorTargetNetwork);
-        CopyNetworkWeights(_criticNetwork, _criticTargetNetwork);
-
-        Networks.Add(_actorNetwork);
-        Networks.Add(_actorTargetNetwork);
-        Networks.Add(_criticNetwork);
-        Networks.Add(_criticTargetNetwork);
+        foreach (double value in new[] { options.ExplorationNoise, options.ExplorationNoiseTheta, options.ExplorationNoiseTimeStep, options.CriticWeightDecay, options.OutputWeightRange })
+            if (!(value >= 0.0) || double.IsInfinity(value))
+                throw new ArgumentOutOfRangeException(
+                    nameof(options), value, "The noise, weight decay and output range settings must be finite and not negative.");
+        _noise = new OrnsteinUhlenbeckNoise<T>(
+            options.ActionSize, options.ExplorationNoiseTheta, options.ExplorationNoise, dt: options.ExplorationNoiseTimeStep);
+        _actor = CreateActor();
+        _critic = CreateCritic();
+        _targetActor = CreateActor();
+        _targetCritic = CreateCritic();
+        CopyToTargets();
+        Networks.AddRange([_actor, _critic, _targetActor, _targetCritic]);
+        SaveOptimizerOf(_actor);
+        SaveOptimizerOf(_critic);
     }
 
-
-    private static ReinforcementLearningOptions<T> CreateBaseOptions(DDPGOptions<T> options)
+    // Hidden layers start uniform in +-1/sqrt(fan-in), which is what the Torch default gives, and output layers in a
+    // small range, so that the first actions and values are near zero.
+    private NeuralNetwork<T> CreateActor()
     {
-        if (options == null)
-        {
-            throw new ArgumentNullException(nameof(options));
-        }
-
-        return new ReinforcementLearningOptions<T>
-        {
-            LearningRate = options.ActorLearningRate,
-            DiscountFactor = options.DiscountFactor,
-            LossFunction = options.CriticLossFunction,
-            Seed = options.Seed,
-            BatchSize = options.BatchSize,
-            ReplayBufferSize = options.ReplayBufferSize,
-            WarmupSteps = options.WarmupSteps
-        };
+        var layers = _options.ActorHiddenLayers.Select(HiddenLayer).ToList();
+        layers.Add(new DenseLayer<T>(
+            _options.ActionSize, (IActivationFunction<T>)new TanhActivation<T>(), OutputInitialization()));
+        return CreateNetwork(_options.StateSize, _options.ActionSize, layers, CreateNetworkOptimizer(_options.ActorLearningRate));
     }
 
-    private NeuralNetwork<T> BuildActorNetwork()
+    private NeuralNetwork<T> CreateCritic()
     {
-        var layers = new List<ILayer<T>>();
-        int prevSize = _options.StateSize;
-
-        foreach (var hiddenSize in _options.ActorHiddenLayers)
-        {
-            layers.Add(new DenseLayer<T>(hiddenSize, (IActivationFunction<T>)new ReLUActivation<T>()));
-            prevSize = hiddenSize;
-        }
-
-        // Output layer with tanh activation to bound actions to [-1, 1]
-        layers.Add(new DenseLayer<T>(_options.ActionSize, (IActivationFunction<T>)new TanhActivation<T>()));
-
-        var architecture = new NeuralNetworkArchitecture<T>(
-            inputType: InputType.OneDimensional,
-            taskType: NeuralNetworkTaskType.Regression,
-            inputSize: _options.StateSize,
-            outputSize: _options.ActionSize,
-            layers: layers
-        )
-        {
-            RandomSeed = NextNetworkInitializationSeed(),
-        };
-
-        return new NeuralNetwork<T>(architecture, optimizer: CreateNetworkOptimizer(_options.ActorLearningRate));
+        var layers = _options.CriticHiddenLayers
+            .Select((width, index) => index == 0
+                ? new StateThenActionLayer<T>(
+                    _options.StateSize, _options.ActionSize, width, new TorchDefaultInitializationStrategy<T>(Random))
+                : HiddenLayer(width))
+            .ToList();
+        layers.Add(new DenseLayer<T>(1, (IActivationFunction<T>)new IdentityActivation<T>(), OutputInitialization()));
+        return CreateNetwork(_options.StateSize + _options.ActionSize, 1, layers, CreateCriticOptimizer());
     }
 
-    private NeuralNetwork<T> BuildCriticNetwork()
+    private ILayer<T> HiddenLayer(int width) => new DenseLayer<T>(
+        width, (IActivationFunction<T>)new ReLUActivation<T>(), new TorchDefaultInitializationStrategy<T>(Random));
+
+    private IInitializationStrategy<T> OutputInitialization()
+        => new SeededUniformInitializationStrategy<T>(_options.OutputWeightRange, Random);
+
+    // The decay belongs to the gradient (L2), as in the paper, and not to the weights directly (AdamW).
+    private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> CreateCriticOptimizer()
+        => new AdamOptimizer<T, Tensor<T>, Tensor<T>>(null, new AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
+        {
+            InitialLearningRate = NumOps.ToDouble(_options.CriticLearningRate),
+            Beta1 = 0.9,
+            Beta2 = 0.999,
+            Epsilon = 1e-8,
+            UseAdaptiveLearningRate = false,
+            EnableGradientClipping = false,
+            Regularization = new L2Regularization<T, Tensor<T>, Tensor<T>>(
+                new RegularizationOptions { Type = RegularizationType.L2, Strength = _options.CriticWeightDecay }),
+        });
+
+    /// <inheritdoc/>
+    protected override void RegisterComponents()
     {
-        // Critic takes state + action as input
-        var layers = new List<ILayer<T>>();
-        int inputSize = _options.StateSize + _options.ActionSize;
-        int prevSize = inputSize;
-
-        foreach (var hiddenSize in _options.CriticHiddenLayers)
-        {
-            layers.Add(new DenseLayer<T>(hiddenSize, (IActivationFunction<T>)new ReLUActivation<T>()));
-            prevSize = hiddenSize;
-        }
-
-        // Output single Q-value
-        layers.Add(new DenseLayer<T>(1, (IActivationFunction<T>)new IdentityActivation<T>()));
-
-        var architecture = new NeuralNetworkArchitecture<T>(
-            inputType: InputType.OneDimensional,
-            taskType: NeuralNetworkTaskType.Regression,
-            inputSize: inputSize,
-            outputSize: 1,
-            layers: layers
-        )
-        {
-            RandomSeed = NextNetworkInitializationSeed(),
-        };
-
-        return new NeuralNetwork<T>(architecture,
-            optimizer: CreateNetworkOptimizer(_options.CriticLearningRate),
-            lossFunction: _options.CriticLossFunction);
+        RegisterParameterComponent(ActorId, _actor);
+        RegisterParameterComponent(CriticId, _critic);
     }
 
     /// <inheritdoc/>
+    protected override void OnParametersRestored()
+    {
+        if (!RestoringSavedState) CopyToTargets();
+    }
+
+    private void CopyToTargets()
+    {
+        CopyNetworkWeights(_actor, _targetActor);
+        CopyNetworkWeights(_critic, _targetCritic);
+    }
+
+    /// <summary>The actor's action, with Ornstein-Uhlenbeck noise during training.</summary>
     public override Vector<T> SelectAction(Vector<T> state, bool training = true)
     {
-        var stateTensor = Tensor<T>.FromVector(state);
-        var actionTensor = _actorNetwork.Predict(stateTensor);
-        var action = actionTensor.ToVector();
+        if (DrawsWarmupAction(training)) return UniformAction();
+        var action = OutputFor(_actor, state);
+        return training ? _noise.GetExplorationAction(state, action, action.Length, Random) : action;
+    }
 
-        if (training)
+    /// <inheritdoc/>
+    public override void ResetEpisode()
+    {
+        base.ResetEpisode();
+        _noise.Reset();
+    }
+
+    /// <inheritdoc/>
+    private protected override T Update(ReplaySample<T> sample)
+    {
+        int count = sample.Count;
+        var nextPairs = StateActions(sample.NextStates, _targetActor.Predict(sample.NextStates));
+        var targets = sample.Targets(RLTensorOps.FirstColumn(_targetCritic.Predict(nextPairs), count));
+        var stateActions = StateActions(sample.States, sample.Actions);
+        if (sample.Weights is not null)
+            sample.Priorities = AbsoluteErrors(RLTensorOps.FirstColumn(_critic.Predict(stateActions), count), targets);
+
+        T criticLoss = TrainCritic(_critic, stateActions, targets, sample.Weights, _options.CriticLossFunction);
+        T actorLoss = TrainActorThroughCritic(_actor, _critic, sample.States);
+        if (TargetsFollow(CompletedUpdates + 1))
         {
-            // Add exploration noise
-            var noise = _noise.Sample();
-            var engine = AiDotNetEngine.Current;
-            action = engine.Clamp(engine.Add(action, RLTensorOps.Head(noise, action.Length)), NumOps.FromDouble(-1.0), NumOps.FromDouble(1.0));
+            FollowOnline(_actor, _targetActor);
+            FollowOnline(_critic, _targetCritic);
         }
 
-        return action;
-    }
-
-    /// <inheritdoc/>
-    public override void StoreExperience(Vector<T> state, Vector<T> action, T reward, Vector<T> nextState, bool done)
-    {
-        _replayBuffer.Add(new Experience<T, Vector<T>, Vector<T>>(state, action, reward, nextState, done));
-    }
-
-    /// <summary>
-    /// Performs a one-shot supervised update for the training/test harness.
-    /// </summary>
-    /// <remarks>
-    /// The shared base adapter decodes <paramref name="target"/> into a discrete one-hot action sized
-    /// to the target length, which is incompatible with DDPG's continuous critic input
-    /// (StateSize + ActionSize) — the stored experience would have the wrong action dimensionality.
-    /// We act in the state to obtain an action of the agent's own ActionSize, derive a bounded scalar
-    /// reward from the supervised target, store the transition, and run a DDPG update.
-    /// </remarks>
-    public override void Train(Vector<T> state, Vector<T> target)
-    {
-        if (state is null) throw new ArgumentNullException(nameof(state));
-        if (target is null) throw new ArgumentNullException(nameof(target));
-        if (target.Length == 0)
-            throw new ArgumentException("target must contain at least one element.", nameof(target));
-
-        var action = SelectAction(state, training: true);
-
-        // mean of the supervised target
-        T reward = NumOps.Divide(AiDotNetEngine.Current.Sum(target), NumOps.FromDouble(target.Length));
-
-        // Treat this one-shot supervised transition as terminal: nextState is fabricated as `state`, so
-        // done: false would inject a γQ'(s, μ'(s)) bootstrap and optimize against an invented target.
-        // done: true makes the critic target just the supplied reward.
-        StoreExperience(state, action, reward, state, done: true);
-
-        SupervisedUpdateRequested = true;
-        try
-        {
-            Train();
-        }
-        finally
-        {
-            SupervisedUpdateRequested = false;
-        }
-    }
-
-    /// <inheritdoc/>
-    public override T Train()
-    {
-        _steps++;
-        TrainingSteps++;
-
-        // A supervised one-shot Train(state, target) call bypasses the autonomous-exploration warmup
-        // and trains on the samples gathered so far (clamped to the buffer); autonomous stepping still
-        // respects warmup.
-        int effectiveBatchSize = SupervisedUpdateRequested
-            ? System.Math.Min(_options.BatchSize, _replayBuffer.Count)
-            : _options.BatchSize;
-        if ((!SupervisedUpdateRequested && _steps < _options.WarmupSteps)
-            || effectiveBatchSize <= 0
-            || !_replayBuffer.CanSample(effectiveBatchSize))
-        {
-            return NumOps.Zero;
-        }
-
-        var batch = _replayBuffer.Sample(effectiveBatchSize);
-        int n = batch.Count;
-        if (n == 0) return NumOps.Zero;
-
-        int stateDim = _options.StateSize;
-        int actionDim = _options.ActionSize;
-        int saDim = stateDim + actionDim;
-        T gamma = _options.DiscountFactor;
-
-        // --- Critic update (Lillicrap et al. 2015) ---
-        // y = r + gamma*(1-done)*Q'(s', mu'(s')); regress the critic toward y.
-        // Validate replay-sample shapes before any tensor write: StoreExperience() is a public
-        // input boundary, so a malformed transition would otherwise corrupt the critic inputs
-        // (saInputs) or throw deep inside the target-network forwards. Reject it with a clear message.
-        foreach (var exp in batch)
-        {
-            if (exp.State.Length != stateDim || exp.NextState.Length != stateDim || exp.Action.Length != actionDim)
-            {
-                throw new InvalidOperationException(
-                    $"DDPG replay experience has wrong dimensions; expected State={stateDim}, " +
-                    $"NextState={stateDim}, Action={actionDim} but got State={exp.State.Length}, " +
-                    $"NextState={exp.NextState.Length}, Action={exp.Action.Length}.");
-            }
-        }
-
-        // Q'(s', mu'(s')) for the whole batch: the target actor and target critic each run once on it.
-        var nextStates = RLTensorOps.Batch(batch.Select(exp => exp.NextState), stateDim);
-        var nextActions = RLTensorOps.Rows(_actorTargetNetwork.Predict(nextStates), n);
-        var nextSA = RLTensorOps.Batch(batch.Select((exp, row) => ConcatenateStateAction(exp.NextState, nextActions[row])), saDim);
-        var qNext = RLTensorOps.FirstColumn(_criticTargetNetwork.Predict(nextSA), n);
-
-        var rewards = Vector<T>.FromEnumerable(batch.Select(exp => exp.Reward));
-        var done = batch.Select(exp => exp.Done).ToArray();
-        var y = RLTensorOps.TdTargets(rewards, qNext, done, gamma);
-
-        var saInputs = RLTensorOps.Batch(batch.Select(exp => ConcatenateStateAction(exp.State, exp.Action)), saDim);
-        var yTargets = new Tensor<T>([n, 1], y);
-        _criticNetwork.Train(saInputs, yTargets);
-        T criticLoss = _criticNetwork.GetLastLoss();
-
-        // --- Actor update via the deterministic policy gradient ---
-        // ∇θ J = E[∇a Q(s,a)|a=mu(s) · ∇θ mu(s)]. ComputeDDPGPolicyGradient returns −∇a Q (a loss
-        // gradient for gradient ASCENT on Q); the Q-ascending action target is therefore
-        // a − step·(−∇a Q) = a + step·∇a Q. Training the actor toward it realises the chain rule
-        // ∇θ mu through the network's MSE Train.
-        // DPG action-space ascent step for building the actor's regression target (Lillicrap et al.
-        // 2015). Named constant rather than a magic literal; deliberately distinct from the actor
-        // NETWORK's optimizer learning rate (_options.ActorLearningRate, already wired into
-        // _actorNetwork) — they play different roles and must not be conflated.
-        const double actorPolicyGradientStep = 0.05;
-        T stepSize = NumOps.FromDouble(actorPolicyGradientStep);
-        var engine = AiDotNetEngine.Current;
-        var actorInputs = RLTensorOps.Batch(batch.Select(exp => exp.State), stateDim);
-        var currentActions = RLTensorOps.Rows(_actorNetwork.Predict(actorInputs), n);
-
-        // clip(a - step * (-dQ/da), -1, 1) per sample
-        T lowerBound = NumOps.FromDouble(-1.0);
-        T upperBound = NumOps.FromDouble(1.0);
-        var actorTargets = RLTensorOps.Batch(
-            batch.Select((exp, row) => engine.Clamp(
-                engine.Subtract(currentActions[row], engine.Multiply(ComputeDDPGPolicyGradient(exp.State, currentActions[row]), stepSize)),
-                lowerBound, upperBound)),
-            actionDim);
-        _actorNetwork.Train(actorInputs, actorTargets);
-        T actorLoss = _actorNetwork.GetLastLoss();
-
-        // Soft update target networks
-        SoftUpdateTargets();
-
-        var totalLoss = NumOps.Add(criticLoss, actorLoss);
-        LossHistory.Add(totalLoss);
-
-        return totalLoss;
-    }
-
-
-    private Vector<T> ComputeDDPGPolicyGradient(Vector<T> state, Vector<T> action)
-    {
-        // DDPG uses deterministic policy gradient: ∇θ J = E[∇a Q(s,a)|a=μ(s) * ∇θ μ(s)]
-        //
-        // Step 1: Compute ∇a Q(s,a) - gradient of Q-value w.r.t. actions
-        // We approximate this using central finite differences, ∂Q/∂a_i ≈ (Q(s,a+ε e_i) - Q(s,a-ε e_i)) / (2ε),
-        // evaluating all 2 * |a| perturbed state-actions in one batched critic forward.
-        //
-        // Step 2: This gradient is then backpropagated through the actor network
-        // to compute ∇θ μ(s) via the chain rule
-        var engine = AiDotNetEngine.Current;
-        int width = action.Length;
-        if (width == 0)
-        {
-            return new Vector<T>(0);
-        }
-
-        T epsilon = NumOps.FromDouble(0.001); // Small perturbation for finite differences
-        var perturbations = Enumerable.Range(0, width).Select(dim => engine.Multiply(RLTensorOps.OneHot<T>(width, dim), epsilon)).ToList();
-        var probes = perturbations.Select(delta => ConcatenateStateAction(state, engine.Add(action, delta)))
-            .Concat(perturbations.Select(delta => ConcatenateStateAction(state, engine.Subtract(action, delta))))
-            .ToList();
-        var q = RLTensorOps.FirstColumn(_criticNetwork.Predict(RLTensorOps.StackRows(probes)), 2 * width);
-        var dQda = engine.Divide(
-            engine.Subtract(q.GetSubVector(0, width), q.GetSubVector(width, width)),
-            NumOps.Multiply(NumOps.FromDouble(2.0), epsilon));
-
-        // We negate because we want to maximize Q (gradient ascent)
-        return engine.Negate(dQda);
-    }
-
-    private void SoftUpdateTargets()
-    {
-        SoftUpdateNetwork(_actorNetwork, _actorTargetNetwork);
-        SoftUpdateNetwork(_criticNetwork, _criticTargetNetwork);
-    }
-
-    private void SoftUpdateNetwork(INeuralNetwork<T> source, INeuralNetwork<T> target)
-    {
-        var sourceParams = source.GetParameters();
-        var targetParams = target.GetParameters();
-
-        // theta_target <- tau * theta + (1 - tau) * theta_target
-        target.UpdateParameters(RLTensorOps.SoftUpdate(sourceParams, targetParams, _options.TargetUpdateTau));
-    }
-
-    private Vector<T> ConcatenateStateAction(Vector<T> state, Vector<T> action)
-    {
-        return RLTensorOps.Concat(state, action);
-    }
-
-    /// <inheritdoc/>
-    public override Dictionary<string, T> GetMetrics()
-    {
-        var baseMetrics = base.GetMetrics();
-        baseMetrics["ReplayBufferSize"] = NumOps.FromDouble(_replayBuffer.Count);
-        baseMetrics["Steps"] = NumOps.FromDouble(_steps);
-        return baseMetrics;
-    }
-
-    /// <inheritdoc/>
-    public override ModelMetadata<T> GetModelMetadata()
-    {
-        return new ModelMetadata<T>
-        {
-            FeatureCount = _options.StateSize,
-        };
-    }
-
-    private void MaterializeNetworks()
-    {
-        var state = new Tensor<T>([_options.StateSize]);
-        var stateAction = new Tensor<T>([_options.StateSize + _options.ActionSize]);
-        _ = _actorNetwork.Predict(state);
-        _ = _actorTargetNetwork.Predict(state);
-        _ = _criticNetwork.Predict(stateAction);
-        _ = _criticTargetNetwork.Predict(stateAction);
-    }
-
-    /// <inheritdoc/>
-    public Vector<T> ComputeGradients(
-        Vector<T> input, Vector<T> target, ILossFunction<T>? lossFunction = null)
-    {
-        throw new NotSupportedException(
-            "DDPG uses actor-critic training via Train() method. " +
-            "Direct gradient computation through this interface is not applicable.");
-    }
-
-    /// <inheritdoc/>
-    public override void ApplyGradients(Vector<T> gradients, T learningRate)
-    {
-        throw new NotSupportedException(
-            "DDPG uses actor-critic training via Train() method. " +
-            "Direct gradient application through this interface is not applicable.");
-    }
-
-    /// <inheritdoc/>
-    public override void SaveModel(string filepath)
-    {
-        var data = Serialize();
-        System.IO.File.WriteAllBytes(filepath, data);
-    }
-
-    /// <inheritdoc/>
-    public override void LoadModel(string filepath)
-    {
-        var data = System.IO.File.ReadAllBytes(filepath);
-        Deserialize(data);
-    }
-}
-
-/// <summary>
-/// Ornstein-Uhlenbeck process for temporally correlated exploration noise.
-/// </summary>
-internal class OrnsteinUhlenbeckNoise<T>
-{
-    private readonly int _size;
-    private readonly INumericOperations<T> _numOps;
-    private readonly Random _random;
-    private readonly double _theta;
-    private readonly double _sigma;
-    private Vector<T> _state;
-
-    public OrnsteinUhlenbeckNoise(int size, INumericOperations<T> numOps, Random random, double sigma, double theta = 0.15)
-    {
-        _size = size;
-        _numOps = numOps;
-        _random = random;
-        _theta = theta;
-        _sigma = sigma;
-        _state = new Vector<T>(size);
-    }
-
-    public Vector<T> Sample()
-    {
-        // dx = -theta x + sigma N(0, 1), one draw per dimension in index order
-        var engine = AiDotNetEngine.Current;
-        var drift = engine.Multiply(_state, _numOps.FromDouble(-_theta));
-        var diffusion = engine.Multiply(RLTensorOps.NormalRandom<T>(_random, _size), _numOps.FromDouble(_sigma));
-        _state = engine.Add(_state, engine.Add(drift, diffusion));
-        return _state.Clone();
-    }
-
-    public void Reset()
-    {
-        _state = new Vector<T>(_size);
+        return NumOps.Add(criticLoss, actorLoss);
     }
 }

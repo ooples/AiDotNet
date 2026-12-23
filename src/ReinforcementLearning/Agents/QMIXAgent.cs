@@ -89,6 +89,7 @@ public partial class QMIXAgent<T> : DeepReinforcementLearningAgentBase<T>, IGrad
     private INeuralNetwork<T> _targetMixingNetwork;
 
     // pymarl's ReplayBuffer: a ring of whole episodes.
+    [ExternalState]
     private readonly Episode?[] _episodes;
     private int _episodesInBuffer;
     private int _episodeSlot;
@@ -476,6 +477,64 @@ public partial class QMIXAgent<T> : DeepReinforcementLearningAgentBase<T>, IGrad
         _episodes[_episodeSlot] = episode;
         _episodeSlot = (_episodeSlot + 1) % _episodes.Length;
         _episodesInBuffer = Math.Min(_episodesInBuffer + 1, _episodes.Length);
+    }
+
+    /// <inheritdoc/>
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        int[] layout = [];
+        state.Declare("QMIXAgent.episodeLayout", () => EpisodeLayout(), value => layout = value ?? []);
+        state.Declare("QMIXAgent.episodeRows", () => EpisodeRows(), value => RestoreEpisodes(layout, value));
+    }
+
+    private IEnumerable<Episode> StoredEpisodes => _episodes.Take(_episodesInBuffer).OfType<Episode>();
+
+    // Per episode its length, whether it terminated, and the actions step by step.
+    private int[]? EpisodeLayout()
+        => _episodesInBuffer == 0
+            ? null
+            : StoredEpisodes.SelectMany(episode =>
+                new[] { episode.Length, episode.Terminated ? 1 : 0 }.Concat(episode.Actions.SelectMany(actions => actions))).ToArray();
+
+    // Per episode a row for each of its L + 1 observations: every agent's observation, the state and the reward (0 in the last).
+    private Tensor<T>? EpisodeRows()
+        => _episodesInBuffer == 0
+            ? null
+            : RLTensorOps.StackRows(StoredEpisodes.SelectMany(episode => Enumerable.Range(0, episode.Length + 1).Select(t =>
+                RLTensorOps.Concat(
+                    episode.Observations[t].Append(episode.States[t])
+                        .Append(Vector<T>.CreateDefault(1, t < episode.Length ? episode.Rewards[t] : NumOps.Zero)).ToArray()))).ToList());
+
+    private void RestoreEpisodes(int[] layout, Tensor<T>? rows)
+    {
+        Array.Clear(_episodes, 0, _episodes.Length);
+        if (rows is null) return;
+        int agents = _options.NumAgents, width = _options.StateSize, stateWidth = _options.GlobalStateSize;
+        if (rows.Rank != 2 || rows.Shape[1] != agents * width + stateWidth + 1)
+            throw new InvalidDataException("The saved QMIX episodes do not fit the agent's options.");
+        var stored = RLTensorOps.Rows(rows, rows.Shape[0]);
+        int next = 0, row = 0;
+        for (int slot = 0; next < layout.Length; slot++)
+        {
+            int length = next + 1 < layout.Length ? layout[next] : -1;
+            if (length < 0 || length > stored.Count - row - 1 || slot >= _episodes.Length || layout.Length - next - 2 < (long)length * agents)
+                throw new InvalidDataException("The saved QMIX episodes are damaged.");
+            bool terminated = layout[next + 1] != 0;
+            next += 2;
+            var actions = Enumerable.Range(0, length).Select(t => layout.Skip(next + t * agents).Take(agents).ToArray()).ToArray();
+            next += length * agents;
+            var own = stored.GetRange(row, length + 1);
+            row += length + 1;
+            _episodes[slot] = new Episode
+            {
+                Observations = own.Select(values => Enumerable.Range(0, agents).Select(i => values.GetSubVector(i * width, width)).ToArray()).ToArray(),
+                States = own.Select(values => values.GetSubVector(agents * width, stateWidth)).ToArray(),
+                Actions = actions,
+                Rewards = own.Take(length).Select(values => RLTensorOps.FirstValue(values.GetSubVector(agents * width + stateWidth, 1).AsTensor())).ToArray(),
+                Terminated = terminated,
+            };
+        }
     }
 
     // pymarl's ReplayBuffer.sample: the buffer in slot order when it holds exactly a batch, else a batch drawn without

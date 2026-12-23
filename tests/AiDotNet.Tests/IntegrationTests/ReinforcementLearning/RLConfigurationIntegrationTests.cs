@@ -19,9 +19,9 @@ public class RLConfigurationIntegrationTests
         Assert.Same(environment, options.Environment);
         Assert.Equal(1000, options.Episodes);
         Assert.Equal(500, options.MaxStepsPerEpisode);
-        Assert.Equal(1000, options.WarmupSteps);
-        Assert.Equal(1, options.TrainFrequency);
-        Assert.Equal(64, options.BatchSize);
+        Assert.Null(options.WarmupSteps);
+        Assert.Null(options.TrainFrequency);
+        Assert.Null(options.BatchSize);
     }
 
     [Fact(Timeout = 120000)]

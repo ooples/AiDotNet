@@ -290,6 +290,7 @@ internal sealed class RandomSearchRLAutoML<T>
                     Seed = seed
                 };
                 AutoMLHyperparameterApplicator.ApplyToOptions(options, parameters);
+                ShortenWarmup(options);
                 return new DQNAgent<T>(options);
             }
 
@@ -333,6 +334,7 @@ internal sealed class RandomSearchRLAutoML<T>
                     Seed = seed
                 };
                 AutoMLHyperparameterApplicator.ApplyToOptions(options, parameters);
+                ShortenWarmup(options);
                 return new DDPGAgent<T>(options);
             }
 
@@ -350,11 +352,19 @@ internal sealed class RandomSearchRLAutoML<T>
                     Seed = seed
                 };
                 AutoMLHyperparameterApplicator.ApplyToOptions(options, parameters);
+                ShortenWarmup(options);
                 return new SACAgent<T>(options);
             }
         }
 
         throw new NotSupportedException($"Unsupported RL agent type: {agentType}");
+    }
+
+    // A warm-up made for millions of steps would leave a short trial without a single update.
+    private void ShortenWarmup(OffPolicyAgentOptions<T> options)
+    {
+        long trialSteps = (long)_maxStepsPerEpisode * Math.Max(1, _options.TrainingEpisodesPerTrial);
+        options.WarmupSteps = (int)Math.Min(options.WarmupSteps, trialSteps / 10);
     }
 
     private int? TryGetSeed(IReadOnlyDictionary<string, object> parameters)
@@ -452,54 +462,24 @@ internal sealed class RandomSearchRLAutoML<T>
     }
 
     private void TrainEpisodes(IRLAgent<T> agent, int episodes)
-    {
-        _ = RunEpisodes(agent, episodes, explore: true, train: true);
-    }
+        => new AiDotNet.ReinforcementLearning.Training.RLTrainingLoop<T>(
+            new RLTrainingOptions<T> { Environment = _environment, MaxStepsPerEpisode = _maxStepsPerEpisode }, agent).Run(episodes);
 
     private double EvaluateEpisodes(IRLAgent<T> agent, int episodes)
     {
-        return RunEpisodes(agent, episodes, explore: false, train: false);
-    }
-
-    private double RunEpisodes(IRLAgent<T> agent, int episodes, bool explore, bool train)
-    {
-        if (episodes <= 0)
-        {
-            return double.NegativeInfinity;
-        }
-
         double totalReward = 0.0;
         for (int episode = 0; episode < episodes; episode++)
         {
             var state = _environment.Reset();
             agent.ResetEpisode();
-
-            double episodeReward = 0.0;
             bool done = false;
-            int steps = 0;
-
-            while (!done && steps < _maxStepsPerEpisode)
+            for (int step = 0; step < _maxStepsPerEpisode && !done; step++)
             {
-                var action = agent.SelectAction(state, explore: explore);
-                var (nextState, reward, isDone, info) = _environment.Step(action);
-
-                if (train)
-                {
-                    // An environment time limit, or the step cap reached in a non-terminal state, truncates the
-                    // episode: the agent bootstraps V(nextState) there and not after a termination.
-                    bool truncated = AiDotNet.ReinforcementLearning.Environments.EnvironmentInfoKeys.IsTruncated(info)
-                        || (!isDone && steps + 1 >= _maxStepsPerEpisode);
-                    agent.StoreExperience(state, action, reward, nextState, isDone && !truncated, truncated);
-                    _ = agent.Train();
-                }
-
-                episodeReward += _numOps.ToDouble(reward);
+                var (nextState, reward, isDone, _) = _environment.Step(agent.SelectAction(state, explore: false));
+                totalReward += _numOps.ToDouble(reward);
                 state = nextState;
                 done = isDone;
-                steps++;
             }
-
-            totalReward += episodeReward;
         }
 
         return totalReward / episodes;

@@ -99,9 +99,27 @@ public class CheckpointManager<T, TInput, TOutput> : CheckpointManagerBase<T, TI
         if (optimizer == null)
             throw new ArgumentNullException(nameof(optimizer));
 
+        return Save(new Checkpoint<T, TInput, TOutput>(model, optimizer, epoch, step, metrics, metadata), model);
+    }
+
+    /// <summary>
+    /// Saves a model that keeps its optimizer state itself, such as a reinforcement learning agent, which trains several
+    /// networks with an optimizer each.
+    /// </summary>
+    internal string SaveModelCheckpoint(ICheckpointableModel model, int epoch, int step, Dictionary<string, T> metrics)
+    {
+        if (model == null)
+            throw new ArgumentNullException(nameof(model));
+
+        // The state goes into its own file, so the JSON names the model's type and does not repeat its fields.
+        return Save(
+            new Checkpoint<T, TInput, TOutput>(model.GetType().Name, new Dictionary<string, object>(), null, epoch, step, metrics), model);
+    }
+
+    private string Save(Checkpoint<T, TInput, TOutput> checkpoint, object model)
+    {
         lock (SyncLock)
         {
-            var checkpoint = new Checkpoint<T, TInput, TOutput>(model, optimizer, epoch, step, metrics, metadata);
             var checkpointPath = GetCheckpointFilePath(checkpoint.CheckpointId);
 
             // Stage all payloads, then publish the JSON last. File.Move never overwrites an
@@ -176,9 +194,9 @@ public class CheckpointManager<T, TInput, TOutput> : CheckpointManagerBase<T, TI
             var checkpointMetadata = new CheckpointMetadata<T>
             {
                 CheckpointId = checkpoint.CheckpointId,
-                Epoch = epoch,
-                Step = step,
-                Metrics = new Dictionary<string, T>(metrics),
+                Epoch = checkpoint.Epoch,
+                Step = checkpoint.Step,
+                Metrics = new Dictionary<string, T>(checkpoint.Metrics),
                 CreatedAt = checkpoint.CreatedAt,
                 FilePath = checkpointPath,
                 FileSizeBytes = new FileInfo(checkpointPath).Length

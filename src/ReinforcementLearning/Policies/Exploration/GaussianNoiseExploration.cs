@@ -34,12 +34,14 @@ namespace AiDotNet.ReinforcementLearning.Policies.Exploration
     public class GaussianNoiseExploration<T> : ExplorationStrategyBase<T>
     {
         private double _noiseStdDev;
+        private readonly double _initialStdDev;
         private readonly double _noiseDecay;
         private readonly double _minNoise;
 
         public GaussianNoiseExploration(double initialStdDev = 0.1, double noiseDecay = 0.995, double minNoise = 0.01)
         {
             _noiseStdDev = initialStdDev;
+            _initialStdDev = initialStdDev;
             _noiseDecay = noiseDecay;
             _minNoise = minNoise;
         }
@@ -65,7 +67,7 @@ namespace AiDotNet.ReinforcementLearning.Policies.Exploration
         /// <inheritdoc />
         public override void Reset()
         {
-            // Noise doesn't typically reset between episodes
+            _noiseStdDev = _initialStdDev;
         }
 
         public double CurrentNoiseStdDev => _noiseStdDev;

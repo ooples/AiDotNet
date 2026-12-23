@@ -52,6 +52,9 @@ public class HuberLoss<T> : LossFunctionBase<T>
     /// </summary>
     private readonly T _delta;
 
+    /// <summary>The error at which the loss turns from quadratic to linear.</summary>
+    internal T Delta => _delta;
+
     /// <summary>
     /// Initializes a new instance of the HuberLoss class with the specified delta.
     /// </summary>

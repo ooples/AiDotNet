@@ -95,6 +95,18 @@ public partial class DuelingCombinationLayer<T> : LayerBase<T>, IShapeContract
     [AiDotNet.Attributes.TrainableParameter(Role = PersistentTensorRole.Biases)]
     private readonly Tensor<T>[] _advantageHiddenBiases;
 
+    // The noise scales of a noisy head, in the order value stream then advantage stream, each from its first hidden
+    // layer to its output; empty without noise.
+    [AiDotNet.Attributes.TrainableParameter(Role = PersistentTensorRole.Weights)]
+    private readonly Tensor<T>[] _noisyWeightScales;
+    [AiDotNet.Attributes.TrainableParameter(Role = PersistentTensorRole.Biases)]
+    private readonly Tensor<T>[] _noisyBiasScales;
+
+    private readonly double? _noisySigma;
+    private readonly double _sharedGradientScale;
+    private readonly Random _rng;
+    private readonly object _rngLock = new();
+
     private readonly int _numAtoms;
     private readonly int[] _valueHiddenWidths;
     private readonly int[] _advantageHiddenWidths;
@@ -128,8 +140,16 @@ public partial class DuelingCombinationLayer<T> : LayerBase<T>, IShapeContract
     /// or a mean over every (action, atom) logit, adds the same constant to all of an action's logits, which
     /// the per-action softmax over atoms cancels, so the value stream would receive no gradient.
     /// </remarks>
+    /// <param name="noisySigma">
+    /// Null for ordinary streams. Otherwise every layer of both streams is a factorised noisy layer (Fortunato et al.,
+    /// 2018) whose noise scales start at this value divided by the square root of the layer's input width (0.5 in the
+    /// paper). The noise is on in training mode only.
+    /// </param>
+    /// <param name="sharedGradientScale">
+    /// What the gradient that both streams send back into the shared features is multiplied by; Wang et al. use 1/sqrt(2).
+    /// </param>
     public DuelingCombinationLayer(int featureDim, int actionSize, int numAtoms = 1, int[]? valueHiddenWidths = null,
-        int[]? advantageHiddenWidths = null, int? seed = null)
+        int[]? advantageHiddenWidths = null, int? seed = null, double? noisySigma = null, double sharedGradientScale = 1.0)
         : base(
             inputShape: [-1],
             outputShape: [actionSize * numAtoms],
@@ -143,6 +163,13 @@ public partial class DuelingCombinationLayer<T> : LayerBase<T>, IShapeContract
         if (valueHiddenWidths.Any(w => w <= 0) || advantageHiddenWidths.Any(w => w <= 0))
             throw new ArgumentOutOfRangeException(nameof(valueHiddenWidths), "Every stream width must be positive.");
 
+        if (noisySigma is double sigma && (!(sigma >= 0.0) || double.IsInfinity(sigma)))
+            throw new ArgumentOutOfRangeException(nameof(noisySigma), sigma, "The noise scale must be finite and not negative.");
+        if (!(sharedGradientScale > 0.0) || double.IsInfinity(sharedGradientScale))
+            throw new ArgumentOutOfRangeException(nameof(sharedGradientScale), sharedGradientScale, "The gradient scale must be positive and finite.");
+
+        _noisySigma = noisySigma;
+        _sharedGradientScale = sharedGradientScale;
         _featureDim = featureDim;
         _actionSize = actionSize;
         _numAtoms = numAtoms;
@@ -152,6 +179,7 @@ public partial class DuelingCombinationLayer<T> : LayerBase<T>, IShapeContract
         var rng = (seed ?? RandomSeed).HasValue
             ? RandomHelper.CreateSeededRandom((seed ?? RandomSeed).GetValueOrDefault())
             : RandomHelper.CreateSecureRandom();
+        _rng = rng;
 
         int valueIn = featureDim;
         int advantageIn = featureDim;
@@ -163,8 +191,8 @@ public partial class DuelingCombinationLayer<T> : LayerBase<T>, IShapeContract
         // Glorot-uniform initialisation, separate range per head:
         // U(-sqrt(6 / (fan_in + fan_out)), +same). The value and advantage heads draw first, in that order, so a
         // head without hidden streams initialises exactly as it always did.
-        InitializeUniform(_valueWeights, rng, _valueWeights.Shape[0], numAtoms);
-        InitializeUniform(_advantageWeights, rng, _advantageWeights.Shape[0], actionSize * numAtoms);
+        InitializeUniform(_valueWeights, _valueBias, rng);
+        InitializeUniform(_advantageWeights, _advantageBias, rng);
         // Biases zeroed (PyTorch default for linear layers).
 
         _valueHiddenWeights = new Tensor<T>[_valueHiddenWidths.Length];
@@ -173,7 +201,7 @@ public partial class DuelingCombinationLayer<T> : LayerBase<T>, IShapeContract
         {
             _valueHiddenWeights[i] = new Tensor<T>([valueIn, _valueHiddenWidths[i]]);
             _valueHiddenBiases[i] = new Tensor<T>([_valueHiddenWidths[i]]);
-            InitializeUniform(_valueHiddenWeights[i], rng, valueIn, _valueHiddenWidths[i]);
+            InitializeUniform(_valueHiddenWeights[i], _valueHiddenBiases[i], rng);
             valueIn = _valueHiddenWidths[i];
         }
 
@@ -183,9 +211,15 @@ public partial class DuelingCombinationLayer<T> : LayerBase<T>, IShapeContract
         {
             _advantageHiddenWeights[i] = new Tensor<T>([advantageIn, _advantageHiddenWidths[i]]);
             _advantageHiddenBiases[i] = new Tensor<T>([_advantageHiddenWidths[i]]);
-            InitializeUniform(_advantageHiddenWeights[i], rng, advantageIn, _advantageHiddenWidths[i]);
+            InitializeUniform(_advantageHiddenWeights[i], _advantageHiddenBiases[i], rng);
             advantageIn = _advantageHiddenWidths[i];
         }
+
+        var noisyLayers = noisySigma is null
+            ? Array.Empty<Tensor<T>>()
+            : _valueHiddenWeights.Append(_valueWeights).Concat(_advantageHiddenWeights).Append(_advantageWeights).ToArray();
+        _noisyWeightScales = noisyLayers.Select(weights => NoiseScale(weights, [weights.Shape[0], weights.Shape[1]])).ToArray();
+        _noisyBiasScales = noisyLayers.Select(weights => NoiseScale(weights, [weights.Shape[1]])).ToArray();
     }
 
     private static int LastWidth(int[] widths, int input) => widths.Length == 0 ? input : widths[widths.Length - 1];
@@ -199,11 +233,53 @@ public partial class DuelingCombinationLayer<T> : LayerBase<T>, IShapeContract
     /// <summary>Widths of the advantage stream's hidden layers.</summary>
     internal IReadOnlyList<int> AdvantageHiddenWidths => _advantageHiddenWidths;
 
-    private void InitializeUniform(Tensor<T> tensor, Random rng, int fanIn, int fanOut)
+    /// <summary>The noise scale the constructor was given, or null for ordinary streams.</summary>
+    internal double? NoisySigma => _noisySigma;
+
+    /// <summary>What the gradient into the shared features is multiplied by.</summary>
+    internal double SharedGradientScale => _sharedGradientScale;
+
+    private Tensor<T> NoiseScale(Tensor<T> weights, int[] shape)
     {
-        double range = Math.Sqrt(6.0 / (fanIn + fanOut));
-        for (int i = 0; i < tensor.Length; i++)
-            tensor[i] = NumOps.FromDouble((rng.NextDouble() * 2.0 - 1.0) * range);
+        var scale = new Tensor<T>(shape);
+        scale.Fill(NumOps.FromDouble(_noisySigma.GetValueOrDefault() / Math.Sqrt(weights.Shape[0])));
+        return scale;
+    }
+
+    // Weights and biases start uniform in +-1/sqrt(fan-in), as nn.Linear and the noisy layers of Fortunato et al. do.
+    private void InitializeUniform(Tensor<T> weights, Tensor<T> bias, Random rng)
+    {
+        double range = 1.0 / Math.Sqrt(weights.Shape[0]);
+        foreach (var tensor in new[] { weights, bias })
+            new Vector<double>(Enumerable.Range(0, tensor.Length).Select(_ => (rng.NextDouble() * 2.0 - 1.0) * range))
+                .AsTensor().Cast<T>().AsSpan().CopyTo(tensor.AsWritableSpan());
+    }
+
+    /// <summary>One layer of a stream; <paramref name="layer"/> is its position among the noise scales.</summary>
+    private Tensor<T> Project(Tensor<T> features, Tensor<T> weights, Tensor<T> bias, int layer)
+    {
+        if (_noisySigma is not null && IsTrainingMode)
+        {
+            var input = SignedRootNoise(weights.Shape[0]);
+            var output = SignedRootNoise(weights.Shape[1]);
+            var weightNoise = Engine.TensorMatMul(Engine.Reshape(input, [input.Length, 1]), Engine.Reshape(output, [1, output.Length]));
+            weights = Engine.TensorAdd(weights, Engine.TensorMultiply(_noisyWeightScales[layer], weightNoise));
+            bias = Engine.TensorAdd(bias, Engine.TensorMultiply(_noisyBiasScales[layer], output));
+        }
+
+        return Engine.TensorAdd(Engine.TensorMatMul(features, weights), Engine.Reshape(bias, [1, bias.Length]));
+    }
+
+    // f(x) = sgn(x) * sqrt(|x|) of standard normal draws.
+    private Tensor<T> SignedRootNoise(int count)
+    {
+        double[] draws;
+        lock (_rngLock)
+        {
+            draws = Enumerable.Range(0, count).Select(_ => AiDotNet.Extensions.RandomExtensions.NextGaussian(_rng)).ToArray();
+        }
+
+        return new Vector<double>(draws.Select(x => Math.Sign(x) * Math.Sqrt(Math.Abs(x)))).AsTensor().Cast<T>();
     }
 
     /// <inheritdoc/>
@@ -293,26 +369,27 @@ public partial class DuelingCombinationLayer<T> : LayerBase<T>, IShapeContract
         }
 
         // Each stream's hidden ReLU layers.
+        if (_sharedGradientScale != 1.0)
+        {
+            var scaled = Engine.TensorMultiplyScalar(flatInput, NumOps.FromDouble(_sharedGradientScale));
+            flatInput = Engine.TensorAdd(scaled, Engine.StopGradient(Engine.TensorSubtract(flatInput, scaled)));
+        }
+
         var valueFeatures = flatInput;
+        int layer = 0;
         for (int i = 0; i < _valueHiddenWeights.Length; i++)
-            valueFeatures = Engine.ReLU(Engine.TensorAdd(Engine.TensorMatMul(valueFeatures, _valueHiddenWeights[i]),
-                Engine.Reshape(_valueHiddenBiases[i], [1, _valueHiddenWidths[i]])));
+            valueFeatures = Engine.ReLU(Project(valueFeatures, _valueHiddenWeights[i], _valueHiddenBiases[i], layer++));
+        var valueOutput = Project(valueFeatures, _valueWeights, _valueBias, layer++);
         var advantageFeatures = flatInput;
         for (int i = 0; i < _advantageHiddenWeights.Length; i++)
-            advantageFeatures = Engine.ReLU(Engine.TensorAdd(Engine.TensorMatMul(advantageFeatures, _advantageHiddenWeights[i]),
-                Engine.Reshape(_advantageHiddenBiases[i], [1, _advantageHiddenWidths[i]])));
-
-        int width = _actionSize * _numAtoms;
+            advantageFeatures = Engine.ReLU(Project(advantageFeatures, _advantageHiddenWeights[i], _advantageHiddenBiases[i], layer++));
+        var advantageOutput = Project(advantageFeatures, _advantageWeights, _advantageBias, layer);
 
         // V(s, z): [batch, numAtoms] -> [batch, 1, numAtoms].
-        var vRaw = Engine.TensorMatMul(valueFeatures, _valueWeights);
-        var vBiasBroadcast = Engine.Reshape(_valueBias, [1, _numAtoms]);
-        var v = Engine.Reshape(Engine.TensorAdd(vRaw, vBiasBroadcast), [batchSize, 1, _numAtoms]);
+        var v = Engine.Reshape(valueOutput, [batchSize, 1, _numAtoms]);
 
         // A(s, a, z): [batch, actionSize * numAtoms] -> [batch, actionSize, numAtoms], action-major.
-        var aRaw = Engine.TensorMatMul(advantageFeatures, _advantageWeights);
-        var aBiasBroadcast = Engine.Reshape(_advantageBias, [1, width]);
-        var a = Engine.Reshape(Engine.TensorAdd(aRaw, aBiasBroadcast), [batchSize, _actionSize, _numAtoms]);
+        var a = Engine.Reshape(advantageOutput, [batchSize, _actionSize, _numAtoms]);
 
         // Mean of A across the action axis (axis=1) for each atom → [batch, 1, numAtoms].
         var aMean = Engine.ReduceMean(a, [1], keepDims: true);
@@ -364,6 +441,8 @@ public partial class DuelingCombinationLayer<T> : LayerBase<T>, IShapeContract
         metadata["NumAtoms"] = _numAtoms.ToString(inv);
         metadata["ValueHiddenWidths"] = string.Join(",", _valueHiddenWidths.Select(w => w.ToString(inv)));
         metadata["AdvantageHiddenWidths"] = string.Join(",", _advantageHiddenWidths.Select(w => w.ToString(inv)));
+        if (_noisySigma is double sigma) metadata["NoisySigma"] = sigma.ToString("R", inv);
+        metadata["SharedGradientScale"] = _sharedGradientScale.ToString("R", inv);
         return metadata;
     }
 }

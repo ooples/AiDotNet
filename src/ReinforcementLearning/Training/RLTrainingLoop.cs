@@ -1,0 +1,420 @@
+using AiDotNet.CheckpointManagement;
+using AiDotNet.Configuration;
+using AiDotNet.ReinforcementLearning.Agents;
+using AiDotNet.ReinforcementLearning.Environments;
+using AiDotNet.ReinforcementLearning.IntrinsicMotivation;
+using AiDotNet.ReinforcementLearning.Policies.Exploration;
+using AiDotNet.ReinforcementLearning.RewardShaping;
+
+namespace AiDotNet.ReinforcementLearning.Training;
+
+/// <summary>What a training run hands back besides the trained agent.</summary>
+/// <param name="Summary">The run's totals.</param>
+/// <param name="Normalizer">The observation scaling the agent was trained with, or null.</param>
+/// <param name="MeanIntrinsicReward">The mean curiosity bonus, or null without curiosity.</param>
+internal sealed record RLTrainingResult<T>(RLTrainingSummary<T> Summary, ObservationNormalizer<T>? Normalizer, double? MeanIntrinsicReward);
+
+/// <summary>
+/// Trains an agent in an environment: it plays episodes, stores every transition, and asks the agent to learn when the
+/// agent's <see cref="LearningSchedule"/> says so.
+/// </summary>
+/// <typeparam name="T">The numeric type used for calculations.</typeparam>
+internal sealed class RLTrainingLoop<T>
+{
+    private const string RewardMetric = "AverageReward";
+    private const int RecentWindow = 100;
+    private const int TrainingStateVersion = 1;
+    private const double RewardLimit = 10.0;
+    private const double RewardEpsilon = 1e-8;
+
+    private readonly INumericOperations<T> _numOps = MathHelper.GetNumericOperations<T>();
+    private readonly RLTrainingOptions<T> _options;
+    private readonly IEnvironment<T> _environment;
+    private readonly IRLAgent<T> _agent;
+    private readonly ReinforcementLearningAgentBase<T>? _ownAgent;
+    private readonly IActionValueProvider<T>? _actionValues;
+    private readonly IExplorationStrategy<T>? _exploration;
+    private readonly Random? _explorationRandom;
+    private readonly IIntrinsicRewardModule<T>? _curiosity;
+    private readonly double _curiosityWeight;
+    private readonly PotentialBasedRewardShaper<T>? _shaper;
+    private readonly CheckpointManager<T, Vector<T>, Vector<T>>? _checkpoints;
+    private readonly Action<string>? _log;
+
+    private readonly RunningMoments _observations = new();
+    private readonly RunningMoments _returns = new();
+    private readonly ObservationNormalizer<T>? _normalizer;
+    private double _discountedReturn;
+
+    private readonly List<double> _rewards = new();
+    private readonly List<double> _recentLosses = new();
+    private double _lossSum;
+    private long _lossCount;
+    private readonly List<string> _savedHere = new();
+    private int _episode;
+    private int _steps;
+    private double _best = double.NegativeInfinity;
+    private int _bestEpisode;
+
+    internal RLTrainingLoop(
+        RLTrainingOptions<T> options, IRLAgent<T> agent, IExplorationStrategy<T>? exploration = null,
+        IIntrinsicRewardModule<T>? curiosity = null, double curiosityWeight = 0.0, PotentialBasedRewardShaper<T>? shaper = null,
+        CheckpointManager<T, Vector<T>, Vector<T>>? checkpoints = null, Action<string>? log = null)
+    {
+        _options = options ?? throw new ArgumentNullException(nameof(options));
+        _environment = options.Environment ?? throw new InvalidOperationException("RLTrainingOptions.Environment is not set.");
+        _agent = agent ?? throw new ArgumentNullException(nameof(agent));
+        _ownAgent = agent as ReinforcementLearningAgentBase<T>;
+        _exploration = exploration;
+        _curiosity = curiosity;
+        _curiosityWeight = curiosityWeight;
+        _shaper = shaper;
+        _checkpoints = checkpoints;
+        _log = log;
+
+        RequirePositive(options.MaxStepsPerEpisode, nameof(options.MaxStepsPerEpisode));
+        if (options.EvaluationConfig is { } evaluation)
+        {
+            RequirePositive(evaluation.EvaluateEveryEpisodes, nameof(evaluation.EvaluateEveryEpisodes));
+            RequirePositive(evaluation.EvaluationEpisodes, nameof(evaluation.EvaluationEpisodes));
+        }
+
+        if (options.EarlyStoppingConfig is { } stopping)
+            RequirePositive(stopping.PatienceEpisodes, nameof(stopping.PatienceEpisodes));
+        if (options.CheckpointConfig is { } checkpointing)
+        {
+            RequirePositive(checkpointing.SaveEveryEpisodes, nameof(checkpointing.SaveEveryEpisodes));
+            RequirePositive(checkpointing.KeepBestN, nameof(checkpointing.KeepBestN));
+        }
+
+        if (options.RewardClipping is { UseClipping: true } clipping
+            && _numOps.ToDouble(clipping.MinReward) > _numOps.ToDouble(clipping.MaxReward))
+            throw new ArgumentException("RewardClipping.MinReward is above MaxReward.", nameof(options));
+        if (exploration is not null && options.ExplorationSchedule is not null)
+            throw new InvalidOperationException(
+                "An exploration strategy replaces the agent's own exploration, so RLTrainingOptions.ExplorationSchedule would have no effect. Set one of them.");
+
+        if (exploration is { UsesActionValues: true })
+            _actionValues = agent as IActionValueProvider<T> ?? throw new NotSupportedException(
+                $"{exploration.GetType().Name} needs the value of every action, which {agent.GetType().Name} does not provide.");
+        _explorationRandom = exploration is null
+            ? null
+            : options.Seed is int seed ? RandomHelper.CreateSeededRandom(seed) : RandomHelper.CreateSecureRandom();
+        _normalizer = options.NormalizeObservations ? new ObservationNormalizer<T>() : null;
+
+        if (_ownAgent is not null) _ownAgent.ApplyTrainingOptions(options);
+        else ReinforcementLearningAgentBase<T>.RejectAgentTrainingOptions(options, agent.GetType().Name);
+    }
+
+    /// <summary>Trains for <paramref name="episodes"/> episodes, or until early stopping ends the run.</summary>
+    internal RLTrainingResult<T> Run(int episodes)
+    {
+        if (episodes < 0) throw new ArgumentOutOfRangeException(nameof(episodes), episodes, "The number of episodes cannot be negative.");
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        if (_options.Seed is int seed) _environment.Seed(seed);
+        _exploration?.Reset();
+        if (_options.CheckpointConfig is { ResumeFromLatest: true }) Resume();
+        _options.OnTrainingStart?.Invoke();
+        _log?.Invoke($"Training {_agent.GetType().Name} in {_environment.GetType().Name} for {episodes} episodes.");
+
+        var schedule = _ownAgent?.Learning ?? LearningSchedule.EveryStep;
+        int collected = 0;
+        double curiositySum = 0.0;
+        long curiosityCount = 0;
+        bool stopped = false;
+
+        while (_episode < episodes && !stopped)
+        {
+            var raw = _environment.Reset();
+            _agent.ResetEpisode();
+            _exploration?.StartEpisode();
+            _curiosity?.Reset();
+            _discountedReturn = 0.0;
+            var state = Observe(raw, learn: true);
+            double episodeReward = 0.0;
+            int steps = 0;
+            bool done = false;
+
+            while (!done && steps < _options.MaxStepsPerEpisode)
+            {
+                var action = ChooseAction(state);
+                var (rawNext, reward, ended, info) = _environment.Step(action);
+                steps++;
+                _steps++;
+                done = ended;
+
+                // An environment's time limit, or the step cap, cuts an episode off in a state that still has a value.
+                bool truncated = EnvironmentInfoKeys.IsTruncated(info) || (!ended && steps >= _options.MaxStepsPerEpisode);
+                bool terminated = ended && !truncated;
+                _exploration?.ObserveReward(action, reward);
+
+                var next = Observe(rawNext, learn: true);
+                double learned = LearnedReward(_numOps.ToDouble(reward));
+                if (_curiosity is not null)
+                {
+                    double bonus = _numOps.ToDouble(_curiosity.ComputeIntrinsicReward(next));
+                    _curiosity.Update(next);
+                    curiositySum += bonus;
+                    curiosityCount++;
+                    learned += _curiosityWeight * bonus;
+                }
+
+                T stored = _numOps.FromDouble(learned);
+                if (_shaper is not null) stored = _shaper.ShapeTransition(stored, state, next, terminated);
+                _agent.StoreExperience(state, action, stored, next, terminated, truncated);
+                collected++;
+
+                T loss = _numOps.Zero;
+                bool trained = false;
+                if (schedule.IsDue(collected, terminated || truncated))
+                {
+                    collected = 0;
+                    (loss, trained) = Learn();
+                    if (trained) RecordLoss(_numOps.ToDouble(loss));
+                }
+
+                _exploration?.Update();
+                state = next;
+                episodeReward += _numOps.ToDouble(reward);
+                _options.OnStepComplete?.Invoke(new RLStepMetrics<T>
+                {
+                    Episode = _episode + 1,
+                    Step = steps,
+                    TotalSteps = _steps,
+                    Reward = reward,
+                    Loss = trained ? loss : default,
+                    DidTrain = trained,
+                });
+            }
+
+            _episode++;
+            _rewards.Add(episodeReward);
+            double recent = RecentMean(_rewards);
+            double? evaluated = _options.EvaluationConfig is { } evaluation && _episode % evaluation.EvaluateEveryEpisodes == 0
+                ? Evaluate(evaluation)
+                : null;
+            if (_options.LogFrequency > 0 && _episode % _options.LogFrequency == 0)
+                _log?.Invoke(FormattableString.Invariant(
+                    $"Episode {_episode}/{episodes} | average reward {recent:F2} | average loss {RecentMean(_recentLosses):F6} | steps {steps}")
+                    + (evaluated is double score ? FormattableString.Invariant($" | evaluation {score:F2}") : string.Empty));
+
+            // Improvement is judged on the evaluation reward when there is one, else on the recent average.
+            bool improved = Improves(evaluated ?? (_options.EvaluationConfig is null ? recent : null));
+            stopped = ShouldStop(evaluated ?? recent);
+            SaveCheckpoints(recent, improved, last: stopped || _episode >= episodes);
+            _options.OnEpisodeComplete?.Invoke(new RLEpisodeMetrics<T>
+            {
+                Episode = _episode,
+                TotalReward = _numOps.FromDouble(episodeReward),
+                Steps = steps,
+                AverageLoss = _numOps.FromDouble(RecentMean(_recentLosses)),
+                TerminatedNaturally = done,
+                AverageRewardRecent = _numOps.FromDouble(recent),
+                ElapsedTime = clock.Elapsed,
+                EvaluationReward = evaluated,
+            });
+        }
+
+        clock.Stop();
+        var summary = new RLTrainingSummary<T>
+        {
+            TotalEpisodes = _episode,
+            TotalSteps = _steps,
+            AverageReward = _numOps.FromDouble(_rewards.Count > 0 ? _rewards.Average() : 0.0),
+            BestReward = _numOps.FromDouble(_rewards.Count > 0 ? _rewards.Max() : 0.0),
+            FinalAverageReward = _numOps.FromDouble(RecentMean(_rewards)),
+            AverageLoss = _numOps.FromDouble(_lossCount > 0 ? _lossSum / _lossCount : 0.0),
+            TotalTime = clock.Elapsed,
+            EarlyStopTriggered = stopped,
+        };
+        _log?.Invoke(FormattableString.Invariant(
+            $"Training finished after {_episode} episodes; average reward of the last {Math.Min(RecentWindow, _rewards.Count)}: {RecentMean(_rewards):F2}."));
+        _options.OnTrainingComplete?.Invoke(summary);
+        return new RLTrainingResult<T>(summary, _normalizer, curiosityCount > 0 ? curiositySum / curiosityCount : null);
+    }
+
+    private Vector<T> ChooseAction(Vector<T> state)
+    {
+        if (_exploration is null || _explorationRandom is null) return _agent.SelectAction(state, explore: true);
+        var proposal = _actionValues is not null ? _actionValues.GetActionValues(state) : _agent.SelectAction(state, explore: false);
+        return _exploration.GetExplorationAction(state, proposal, proposal.Length, _explorationRandom);
+    }
+
+    private Vector<T> Observe(Vector<T> raw, bool learn)
+    {
+        if (_normalizer is null) return raw;
+        if (learn)
+        {
+            _observations.Add(raw.AsTensor().Cast<double>().ToVector());
+            _normalizer.Follow(_observations);
+        }
+
+        return _normalizer.Transform(raw);
+    }
+
+    /// <summary>
+    /// The reward as the agent sees it: divided by the running deviation of the discounted return when rewards are
+    /// normalized, then clipped.
+    /// </summary>
+    private double LearnedReward(double reward)
+    {
+        if (_options.NormalizeRewards)
+        {
+            double discount = _ownAgent is null ? 0.99 : _numOps.ToDouble(_ownAgent.TrainingDiscountFactor);
+            _discountedReturn = discount * _discountedReturn + reward;
+            _returns.Add(new Vector<double>([_discountedReturn]));
+            reward = Math.Max(-RewardLimit, Math.Min(RewardLimit, reward / _returns.Deviation(RewardEpsilon)[0]));
+        }
+
+        if (_options.RewardClipping is { UseClipping: true } clipping)
+            reward = Math.Max(_numOps.ToDouble(clipping.MinReward), Math.Min(_numOps.ToDouble(clipping.MaxReward), reward));
+        return reward;
+    }
+
+    private (T Loss, bool Trained) Learn()
+    {
+        long? before = _ownAgent?.WeightUpdates;
+        T loss = _agent.Train();
+        // An agent that does not count its updates is taken to have learned when it reports a loss.
+        return (loss, before is long count ? _ownAgent?.WeightUpdates > count : _numOps.ToDouble(loss) != 0.0);
+    }
+
+    /// <summary>Plays episodes without storing or learning anything; normalization statistics stay as they are.</summary>
+    private double Evaluate(RLEvaluationConfig evaluation)
+    {
+        double total = 0.0;
+        for (int episode = 0; episode < evaluation.EvaluationEpisodes; episode++)
+        {
+            var state = Observe(_environment.Reset(), learn: false);
+            _agent.ResetEpisode();
+            bool done = false;
+            for (int step = 0; step < _options.MaxStepsPerEpisode && !done; step++)
+            {
+                var (next, reward, ended, _) = _environment.Step(_agent.SelectAction(state, explore: !evaluation.Deterministic));
+                total += _numOps.ToDouble(reward);
+                state = Observe(next, learn: false);
+                done = ended;
+            }
+        }
+
+        return total / evaluation.EvaluationEpisodes;
+    }
+
+    private bool Improves(double? score)
+    {
+        double needed = _options.EarlyStoppingConfig is { } stopping ? _numOps.ToDouble(stopping.MinImprovement) : 0.0;
+        if (score is not double value || !(value > _best + (double.IsNegativeInfinity(_best) ? 0.0 : needed))) return false;
+        _best = value;
+        _bestEpisode = _episode;
+        return true;
+    }
+
+    private bool ShouldStop(double score)
+        => _options.EarlyStoppingConfig is { } stopping
+            && ((stopping.RewardThreshold is double threshold && score >= threshold)
+                || _episode - _bestEpisode >= stopping.PatienceEpisodes);
+
+    private void SaveCheckpoints(double recent, bool improved, bool last)
+    {
+        if (_checkpoints is null) return;
+        var config = _options.CheckpointConfig ?? new RLCheckpointConfig();
+        if (!last && _episode % config.SaveEveryEpisodes != 0 && !(improved && config.SaveOnBestReward)) return;
+
+        _checkpoints.TrainingStateWriter = WriteTrainingState;
+        try
+        {
+            _savedHere.Add(_checkpoints.SaveModelCheckpoint(
+                _agent, _episode, _steps, new Dictionary<string, T> { [RewardMetric] = _numOps.FromDouble(recent) }));
+        }
+        finally
+        {
+            _checkpoints.TrainingStateWriter = null;
+        }
+
+        // Keep the best ones and the newest; files from other runs are not touched.
+        var rewards = _checkpoints.ListCheckpoints()
+            .Where(saved => saved.Metrics.ContainsKey(RewardMetric))
+            .ToDictionary(saved => saved.CheckpointId, saved => _numOps.ToDouble(saved.Metrics[RewardMetric]));
+        string newest = _savedHere[_savedHere.Count - 1];
+        var surplus = _savedHere.Where(rewards.ContainsKey).OrderByDescending(id => rewards[id])
+            .Skip(config.KeepBestN).Where(id => id != newest).ToList();
+        foreach (string id in surplus)
+        {
+            _checkpoints.DeleteCheckpoint(id);
+            _savedHere.Remove(id);
+        }
+    }
+
+    private void WriteTrainingState(Stream stream)
+    {
+        using var writer = new BinaryWriter(stream, System.Text.Encoding.UTF8, leaveOpen: true);
+        writer.Write(TrainingStateVersion);
+        writer.Write(_episode);
+        writer.Write(_steps);
+        writer.Write(_best);
+        writer.Write(_bestEpisode);
+        WriteValues(writer, _rewards);
+        WriteValues(writer, _recentLosses);
+        writer.Write(_lossSum);
+        writer.Write(_lossCount);
+        _observations.Write(writer);
+        _returns.Write(writer);
+    }
+
+    private void Resume()
+    {
+        if (_checkpoints is null) throw new InvalidOperationException("Resuming needs a checkpoint directory.");
+        var latest = _checkpoints.ListCheckpoints().OrderByDescending(saved => saved.CreatedAt).FirstOrDefault();
+        if (latest is null) return;
+        if (!_checkpoints.RestoreModelState(latest.CheckpointId, _agent))
+            throw new InvalidOperationException($"Checkpoint '{latest.CheckpointId}' holds no agent state.");
+        using var stream = _checkpoints.OpenTrainingState(latest.CheckpointId)
+            ?? throw new InvalidOperationException($"Checkpoint '{latest.CheckpointId}' was not saved by a reinforcement learning run.");
+        using var reader = new BinaryReader(stream);
+        int version = reader.ReadInt32();
+        if (version != TrainingStateVersion)
+            throw new InvalidDataException($"Checkpoint '{latest.CheckpointId}' has training state version {version}; {TrainingStateVersion} was expected.");
+        _episode = reader.ReadInt32();
+        _steps = reader.ReadInt32();
+        _best = reader.ReadDouble();
+        _bestEpisode = reader.ReadInt32();
+        ReadValues(reader, _rewards, _episode);
+        ReadValues(reader, _recentLosses, RecentWindow);
+        _lossSum = reader.ReadDouble();
+        _lossCount = reader.ReadInt64();
+        _observations.Read(reader, _environment.ObservationSpaceDimension);
+        _returns.Read(reader, 1);
+        if (_normalizer is not null && _observations.Count > 0) _normalizer.Follow(_observations);
+        _log?.Invoke($"Resuming after episode {_episode}.");
+    }
+
+    private static void WriteValues(BinaryWriter writer, List<double> values)
+    {
+        writer.Write(values.Count);
+        foreach (double value in values) writer.Write(value);
+    }
+
+    private static void ReadValues(BinaryReader reader, List<double> values, int maxCount)
+    {
+        int count = reader.ReadInt32();
+        if (count < 0 || count > maxCount) throw new InvalidDataException("The saved training state is damaged.");
+        values.Clear();
+        for (int i = 0; i < count; i++) values.Add(reader.ReadDouble());
+    }
+
+    private void RecordLoss(double loss)
+    {
+        _lossSum += loss;
+        _lossCount++;
+        _recentLosses.Add(loss);
+        if (_recentLosses.Count > RecentWindow) _recentLosses.RemoveAt(0);
+    }
+
+    private static double RecentMean(List<double> values)
+        => values.Count == 0 ? 0.0 : values.Skip(Math.Max(0, values.Count - RecentWindow)).Average();
+
+    private static void RequirePositive(int value, string name)
+    {
+        if (value <= 0) throw new ArgumentOutOfRangeException(name, value, $"{name} must be positive.");
+    }
+}

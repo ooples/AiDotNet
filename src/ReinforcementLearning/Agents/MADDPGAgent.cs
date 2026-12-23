@@ -89,7 +89,8 @@ public partial class MADDPGAgent<T> : DeepReinforcementLearningAgentBase<T>
     [Buffer]
     private List<INeuralNetwork<T>> _targetCriticNetworks;
 
-    private UniformReplayBuffer<T, Vector<T>, Vector<T>> _replayBuffer;
+    [ExternalState]
+    private readonly UniformReplayBuffer<T, Vector<T>, Vector<T>> _replayBuffer;
     private int _stepCount;
 
     // Actor-update hyperparameters (named rather than magic literals). ActorGradientStepSize is the
@@ -100,7 +101,7 @@ public partial class MADDPGAgent<T> : DeepReinforcementLearningAgentBase<T>
 
     // Track per-agent rewards for competitive/mixed-motive scenarios
     // Maps experience index to array of per-agent rewards
-    private Dictionary<int, List<T>> _perAgentRewards;
+    private Dictionary<int, Vector<T>> _perAgentRewards;
 
     public MADDPGAgent() : this(new MADDPGOptions<T>()) { }
 
@@ -116,7 +117,7 @@ public partial class MADDPGAgent<T> : DeepReinforcementLearningAgentBase<T>
         _options.Validate();
         _stepCount = 0;
         _replayBuffer = new UniformReplayBuffer<T, Vector<T>, Vector<T>>(_options.ReplayBufferSize, Random.Next());
-        _perAgentRewards = new Dictionary<int, List<T>>();
+        _perAgentRewards = new Dictionary<int, Vector<T>>();
 
         // Initialize networks directly in constructor
         _actorNetworks = new List<INeuralNetwork<T>>();
@@ -220,9 +221,11 @@ public partial class MADDPGAgent<T> : DeepReinforcementLearningAgentBase<T>
             lossFunction: _options.LossFunction);
     }
 
-    private void InitializeReplayBuffer()
+    /// <inheritdoc/>
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
     {
-        _replayBuffer = new UniformReplayBuffer<T, Vector<T>, Vector<T>>(_options.ReplayBufferSize, Random.Next());
+        base.RegisterState(state);
+        ReplayBufferPersistence.Declare(state, "MADDPGAgent.replay", () => _replayBuffer);
     }
 
     /// <summary>
@@ -302,7 +305,7 @@ public partial class MADDPGAgent<T> : DeepReinforcementLearningAgentBase<T>
         }
 
         // Store per-agent rewards at the buffer index for competitive/mixed-motive scenarios
-        _perAgentRewards[bufferIndex] = new List<T>(rewards);
+        _perAgentRewards[bufferIndex] = Vector<T>.FromEnumerable(rewards);
 
         // Also compute average reward for cooperative scenarios (backward compatibility)
         T rewardSum = rewards.Count == 0 ? NumOps.Zero : AiDotNetEngine.Current.Sum(Vector<T>.FromEnumerable(rewards));
@@ -508,10 +511,10 @@ public partial class MADDPGAgent<T> : DeepReinforcementLearningAgentBase<T>
         // A per-agent reward override must cover EVERY agent; a partial list would
         // silently fall back to the averaged scalar reward for the later agents and
         // train their critics on inconsistent targets. Reject it loudly instead.
-        if (pr.Count != _options.NumAgents)
+        if (pr.Length != _options.NumAgents)
         {
             throw new InvalidOperationException(
-                $"Per-agent reward override for replay index {replayIndex} contains {pr.Count} " +
+                $"Per-agent reward override for replay index {replayIndex} contains {pr.Length} " +
                 $"rewards; expected {_options.NumAgents}.");
         }
 

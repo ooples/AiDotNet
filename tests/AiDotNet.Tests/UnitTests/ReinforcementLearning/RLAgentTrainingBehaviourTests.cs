@@ -280,7 +280,7 @@ public class RLAgentTrainingBehaviourTests
                 StateSize = StateSize,
                 ActionSize = 2,
                 BatchSize = 8,
-                BufferSize = 64,
+                ReplayBufferSize = 64,
                 QLossFunction = loss,
                 Seed = 9,
             });
