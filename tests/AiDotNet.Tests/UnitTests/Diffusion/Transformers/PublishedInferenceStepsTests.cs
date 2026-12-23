@@ -27,6 +27,9 @@ public class PublishedInferenceStepsTests
         yield return Model("Step1X-Edit", () => new Step1XEditModel<float>(), 28);
         yield return Model("SD-Turbo", () => new SDTurboModel<float>(), 1);
         yield return Model("SDXL-Lightning", () => new SDXLLightningModel<float>(), 4);
+        yield return Model("PeRFlow", () => new PeRFlowModel<float>(), 4);
+        yield return Model("PCM", () => new PCMModel<float>(), 4);
+        yield return Model("SwiftBrush", () => new SwiftBrushModel<float>(), 1);
         yield return Model("SANA-Sprint", () => new SANASprintModel<float>(), 2);
         yield return Model("LCM", () => new LatentConsistencyModel<float>(), 4);
         yield return Model("SD 3", () => new StableDiffusion3Model<float>(), 28);

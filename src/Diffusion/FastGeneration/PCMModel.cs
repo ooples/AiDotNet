@@ -74,6 +74,10 @@ public partial class PCMModel<T> : LatentDiffusionModelBase<T>
     private readonly IConditioningModule<T>? _conditioner;
     private readonly bool _isXLVariant;
 
+    // One of the published 1, 2, 4, 8 and 16-step versions.
+    /// <inheritdoc />
+    protected override int PublishedInferenceSteps => 4;
+
     /// <inheritdoc />
     public override INoisePredictor<T> NoisePredictor => _predictor;
     /// <inheritdoc />

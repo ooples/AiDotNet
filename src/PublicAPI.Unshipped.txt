@@ -31009,3 +31009,14 @@ override AiDotNet.Diffusion.TextToImage.StableDiffusion3Model<T>.PublishedInfere
 override AiDotNet.Diffusion.Video.LuminaT2XModel<T>.PublishedInferenceSteps.get -> int
 AiDotNet.Models.Options.DiffusionInpaintingOptions.SampleMaskedImage.get -> bool
 AiDotNet.Models.Options.DiffusionInpaintingOptions.SampleMaskedImage.set -> void
+override AiDotNet.Diffusion.FastGeneration.FlashDiffusionModel<T>.PublishedInferenceSteps.get -> int
+override AiDotNet.Diffusion.FastGeneration.HyperSDModel<T>.PublishedInferenceSteps.get -> int
+override AiDotNet.Diffusion.FastGeneration.SwiftBrushModel<T>.PublishedInferenceSteps.get -> int
+override AiDotNet.Diffusion.FastGeneration.SiDModel<T>.PublishedInferenceSteps.get -> int
+override AiDotNet.Diffusion.FastGeneration.PixArtDeltaLCMModel<T>.PublishedInferenceSteps.get -> int
+override AiDotNet.Diffusion.FastGeneration.PCMModel<T>.PublishedInferenceSteps.get -> int
+override AiDotNet.Diffusion.FastGeneration.PeRFlowModel<T>.PublishedInferenceSteps.get -> int
+override AiDotNet.Diffusion.FastGeneration.SCottModel<T>.PublishedInferenceSteps.get -> int
+override AiDotNet.Diffusion.FastGeneration.ImprovedConsistencyModel<T>.PublishedInferenceSteps.get -> int
+override AiDotNet.Diffusion.FastGeneration.MultistepLCModel<T>.PublishedInferenceSteps.get -> int
+override AiDotNet.Diffusion.FastGeneration.TrainingEfficientLCM<T>.PublishedInferenceSteps.get -> int

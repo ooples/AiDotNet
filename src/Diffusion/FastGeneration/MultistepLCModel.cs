@@ -80,6 +80,10 @@ public partial class MultistepLCModel<T> : LatentDiffusionModelBase<T>
 
     #region Properties
 
+    // This class's documented number; not checked against official code.
+    /// <inheritdoc />
+    protected override int PublishedInferenceSteps => 4;
+
     /// <inheritdoc />
     public override INoisePredictor<T> NoisePredictor => _predictor;
 
