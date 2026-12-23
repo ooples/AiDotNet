@@ -162,10 +162,11 @@ public partial class MAMLAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TInp
         Vector<T>? accumulatedMetaGradients = null;
         T totalMetaLoss = NumOps.Zero;
 
-        foreach (var task in taskBatch.Tasks)
+        foreach (var rawTask in taskBatch.Tasks)
         {
             // Clone the meta model for this task
             var taskModel = CloneModel();
+            var task = WithLossTargets(rawTask, taskModel);
             var initialParams = InterfaceGuard.Parameterizable(taskModel).GetParameters();
 
             // Inner loop: Adapt to the task using support set
@@ -252,6 +253,7 @@ public partial class MAMLAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TInp
 
         // Clone the meta model
         var adaptedModel = CloneModel();
+        task = WithLossTargets(task, adaptedModel);
 
         // Perform inner loop adaptation
         var adaptedParameters = InnerLoopAdaptation(adaptedModel, task);
@@ -373,6 +375,70 @@ public partial class MAMLAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TInp
     /// Each step uses the same support set data (full-batch inner loop).
     /// </para>
     /// </remarks>
+    /// <summary>
+    /// The task with class-index labels one-hot encoded when the loss compares outputs to targets element by element.
+    /// </summary>
+    /// <remarks>
+    /// With a regression network MAML's default loss is the network's own (mean squared error), which needs a target
+    /// of the output's shape; class indices <c>[n]</c> against scores <c>[n, classes]</c> threw "Tensor shapes must
+    /// match". When the support and query labels are rank-1 tensors of whole numbers in <c>[0, classes)</c> and the
+    /// model scores each row over two or more classes, they become one-hot rows, the same targets one-hot labels give.
+    /// Cross-entropy losses read class indices themselves and get the task unchanged; so does anything else.
+    /// </remarks>
+    private IMetaLearningTask<T, TInput, TOutput> WithLossTargets(IMetaLearningTask<T, TInput, TOutput> task, IFullModel<T, TInput, TOutput> model)
+    {
+        if (FewShotEpisodeObjective<T>.IsCrossEntropy(LossFunction)
+            || task.SupportOutput is not Tensor<T> { Shape.Length: 1 } support
+            || task.QueryOutput is not Tensor<T> { Shape.Length: 1 } query
+            || model.Predict(task.SupportInput) is not Tensor<T> { Shape.Length: 2 } scores
+            || scores.Shape[0] != support.Length || scores.Shape[1] < 2)
+        {
+            return task;
+        }
+
+        int classes = scores.Shape[1];
+        var supportOneHot = OneHotOrNull(support, classes);
+        var queryOneHot = OneHotOrNull(query, classes);
+        if (supportOneHot is null || queryOneHot is null)
+        {
+            return task;
+        }
+
+        return new MetaLearningTask<T, TInput, TOutput>
+        {
+            SupportSetX = task.SupportInput,
+            SupportSetY = (TOutput)(object)supportOneHot,
+            QuerySetX = task.QueryInput,
+            QuerySetY = (TOutput)(object)queryOneHot,
+            NumWays = task.NumWays,
+            NumShots = task.NumShots,
+            NumQueryPerClass = task.NumQueryPerClass,
+            Name = task.Name,
+            Metadata = task.Metadata,
+            TaskId = task.TaskId
+        };
+    }
+
+    /// <summary>One-hot rows <c>[n, classes]</c> of whole-number labels in <c>[0, classes)</c>; null for anything else.</summary>
+    [AiDotNet.Attributes.ScalarKernel("Validates and one-hot encodes a handful of episode labels, one class index per row.")]
+    private Tensor<T>? OneHotOrNull(Tensor<T> labels, int classes)
+    {
+        var values = labels.ToArray();
+        var oneHot = new Tensor<T>(new[] { values.Length, classes });
+        for (int i = 0; i < values.Length; i++)
+        {
+            double v = NumOps.ToDouble(values[i]);
+            if (v != Math.Floor(v) || v < 0 || v >= classes)
+            {
+                return null;
+            }
+
+            oneHot[i, (int)v] = NumOps.One;
+        }
+
+        return oneHot;
+    }
+
     private List<(TInput input, TOutput target)> BuildAdaptationStepsList(IMetaLearningTask<T, TInput, TOutput> task)
     {
         var steps = new List<(TInput input, TOutput target)>();

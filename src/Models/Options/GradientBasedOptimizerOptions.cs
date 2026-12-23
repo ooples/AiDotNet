@@ -28,8 +28,7 @@ namespace AiDotNet.Models.Options;
 /// gradient-based methods.
 /// </para>
 /// </remarks>
-public class GradientBasedOptimizerOptions<T, TInput, TOutput> : OptimizationAlgorithmOptions<T, TInput, TOutput>,
-    IConfigurationCopyCompletion
+public class GradientBasedOptimizerOptions<T, TInput, TOutput> : OptimizationAlgorithmOptions<T, TInput, TOutput>
 {
     private double _armijoConstant = 1e-4;
     private double _lineSearchContractionFactor = 0.5;
@@ -98,7 +97,10 @@ public class GradientBasedOptimizerOptions<T, TInput, TOutput> : OptimizationAlg
         if (other is null) throw new ArgumentNullException(nameof(other));
 
         Seed = other.Seed;
-        MaxIterations = other.MaxIterations;
+        // Only a length that was set: copying the default would make it count as the caller's choice.
+        ConfiguredMaxIterations = other.ConfiguredMaxIterations;
+        DefaultMaxIterations = other.DefaultMaxIterations;
+        RestoreBestModel = other.RestoreBestModel;
         UseEarlyStopping = other.UseEarlyStopping;
         EarlyStoppingPatience = other.EarlyStoppingPatience;
         EarlyStoppingMinDelta = other.EarlyStoppingMinDelta;
@@ -286,8 +288,9 @@ public class GradientBasedOptimizerOptions<T, TInput, TOutput> : OptimizationAlg
     /// A configuration clone assigns <see cref="Regularization"/> through its setter, which would mark even the untouched
     /// default as chosen; the clone takes whether it was chosen from its source instead.
     /// </summary>
-    void IConfigurationCopyCompletion.CompleteConfigurationCopy(object source)
+    private protected override void CompleteConfigurationCopy(object source)
     {
+        base.CompleteConfigurationCopy(source);
         if (source is GradientBasedOptimizerOptions<T, TInput, TOutput> other)
         {
             RegularizationExplicitlySet = other.RegularizationExplicitlySet;

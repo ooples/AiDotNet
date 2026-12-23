@@ -1,4 +1,10 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.Helpers;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Enums;
@@ -87,6 +93,13 @@ public class SimulatedAnnealingFS<T> : TransformerBase<T, Matrix<T>, Matrix<T>>,
 
         _nInputFeatures = data.Columns;
         int p = data.Columns;
+
+        if (Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)) && _scorer is null && data.Rows > 0 && p > 0)
+        {
+            FitCpuFast(data, target, data.Rows, p);
+            return;
+        }
 
         var random = _randomState.HasValue
             ? RandomHelper.CreateSeededRandom(_randomState.Value)
@@ -187,6 +200,212 @@ public class SimulatedAnnealingFS<T> : TransformerBase<T, Matrix<T>, Matrix<T>>,
         IsFitted = true;
     }
 
+    private void FitCpuFast(Matrix<T> data, Vector<T> target, int n, int p)
+    {
+        bool isDouble = typeof(T) == typeof(double);
+        var random = _randomState.HasValue
+            ? RandomHelper.CreateSeededRandom(_randomState.Value)
+            : RandomHelper.CreateSecureRandom();
+
+        int numToSelect = Math.Min(_nFeaturesToSelect, p);
+        double invN = 1.0 / n;
+
+        var absCorr = ArrayPool<double>.Shared.Rent(p);
+        var current = ArrayPool<bool>.Shared.Rent(p);
+        var neighbor = ArrayPool<bool>.Shared.Rent(p);
+        var best = ArrayPool<bool>.Shared.Rent(p);
+        var randKeys = ArrayPool<int>.Shared.Rent(p);
+        var idxBuf = ArrayPool<int>.Shared.Rent(p);
+        try
+        {
+            var dataSpan = data.AsSpan();
+            var targetSpan = target.AsSpan();
+
+            if (isDouble)
+            {
+                ref double ySpan = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(targetSpan));
+                double yMean = 0.0;
+                for (int i = 0; i < n; i++) yMean += Unsafe.Add(ref ySpan, i);
+                yMean *= invN;
+                double syy = 0.0;
+                for (int i = 0; i < n; i++) { double dy = Unsafe.Add(ref ySpan, i) - yMean; syy += dy * dy; }
+                ref double dSpan = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dataSpan));
+                for (int j = 0; j < p; j++)
+                {
+                    double xMean = 0.0;
+                    for (int i = 0; i < n; i++) xMean += Unsafe.Add(ref dSpan, i * p + j);
+                    xMean *= invN;
+                    double sxx = 0.0, sxy = 0.0;
+                    for (int i = 0; i < n; i++)
+                    {
+                        double dx = Unsafe.Add(ref dSpan, i * p + j) - xMean;
+                        double dy = Unsafe.Add(ref ySpan, i) - yMean;
+                        sxx += dx * dx;
+                        sxy += dx * dy;
+                    }
+                    absCorr[j] = (sxx > 1e-10 && syy > 1e-10) ? Math.Abs(sxy / Math.Sqrt(sxx * syy)) : 0.0;
+                }
+            }
+            else
+            {
+                ref float ySpan = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(targetSpan));
+                double yMean = 0.0;
+                for (int i = 0; i < n; i++) yMean += Unsafe.Add(ref ySpan, i);
+                yMean *= invN;
+                double syy = 0.0;
+                for (int i = 0; i < n; i++) { double dy = Unsafe.Add(ref ySpan, i) - yMean; syy += dy * dy; }
+                ref float dSpan = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dataSpan));
+                for (int j = 0; j < p; j++)
+                {
+                    double xMean = 0.0;
+                    for (int i = 0; i < n; i++) xMean += Unsafe.Add(ref dSpan, i * p + j);
+                    xMean *= invN;
+                    double sxx = 0.0, sxy = 0.0;
+                    for (int i = 0; i < n; i++)
+                    {
+                        double dx = Unsafe.Add(ref dSpan, i * p + j) - xMean;
+                        double dy = Unsafe.Add(ref ySpan, i) - yMean;
+                        sxx += dx * dx;
+                        sxy += dx * dy;
+                    }
+                    absCorr[j] = (sxx > 1e-10 && syy > 1e-10) ? Math.Abs(sxy / Math.Sqrt(sxx * syy)) : 0.0;
+                }
+            }
+
+            // Initialize with exact same RNG order as Enumerable.Range(0, p).OrderBy(_ => random.Next()).Take(numToSelect)
+            Array.Clear(current, 0, p);
+            for (int j = 0; j < p; j++)
+            {
+                idxBuf[j] = j;
+                randKeys[j] = random.Next();
+            }
+            Array.Sort(idxBuf, 0, p, Comparer<int>.Create((a, b) =>
+            {
+                int cmp = randKeys[a].CompareTo(randKeys[b]);
+                return cmp != 0 ? cmp : a.CompareTo(b);
+            }));
+
+            double curSum = 0.0;
+            int curCount = numToSelect;
+            for (int s = 0; s < numToSelect; s++)
+            {
+                int idx = idxBuf[s];
+                current[idx] = true;
+                curSum += absCorr[idx];
+            }
+
+            double currentFitness = curCount > 0 ? curSum / curCount : double.NegativeInfinity;
+            Array.Copy(current, 0, best, 0, p);
+            double bestFitness = currentFitness;
+
+            var featScores = new double[p];
+            _featureScores = featScores;
+            double temperature = _initialTemperature;
+
+            for (int iter = 0; iter < _nIterations; iter++)
+            {
+                Array.Copy(current, 0, neighbor, 0, p);
+                double nSum = curSum;
+                int nCount = curCount;
+
+                int numFlips = random.NextDouble() < 0.7 ? 1 : 2;
+                int firstFlipIdx = -1;
+                bool sameIndexTwice = false;
+                for (int f = 0; f < numFlips; f++)
+                {
+                    int flipIdx = random.Next(p);
+                    if (f == 0) firstFlipIdx = flipIdx;
+                    else sameIndexTwice = flipIdx == firstFlipIdx;
+                    if (neighbor[flipIdx])
+                    {
+                        neighbor[flipIdx] = false;
+                        nSum -= absCorr[flipIdx];
+                        nCount--;
+                    }
+                    else
+                    {
+                        neighbor[flipIdx] = true;
+                        nSum += absCorr[flipIdx];
+                        nCount++;
+                    }
+                }
+
+                if (sameIndexTwice)
+                {
+                    nSum = curSum;
+                    nCount = curCount;
+                }
+
+                if (nCount == 0)
+                {
+                    int addIdx = random.Next(p);
+                    neighbor[addIdx] = true;
+                    nSum = absCorr[addIdx];
+                    nCount = 1;
+                }
+
+                double neighborFitness = nSum / nCount;
+                double delta = neighborFitness - currentFitness;
+                bool accept = delta > 0.0 || random.NextDouble() < Math.Exp(delta / temperature);
+
+                if (accept)
+                {
+                    Array.Copy(neighbor, 0, current, 0, p);
+                    curSum = nSum;
+                    curCount = nCount;
+                    currentFitness = neighborFitness;
+
+                    if (currentFitness > bestFitness)
+                    {
+                        Array.Copy(current, 0, best, 0, p);
+                        bestFitness = currentFitness;
+                    }
+                }
+
+                for (int j = 0; j < p; j++)
+                {
+                    if (current[j])
+                        featScores[j] += currentFitness;
+                }
+
+                temperature *= _coolingRate;
+            }
+
+            int selCount = 0;
+            for (int j = 0; j < p; j++)
+                if (best[j]) idxBuf[selCount++] = j;
+
+            if (selCount > numToSelect)
+            {
+                Array.Sort(idxBuf, 0, selCount, Comparer<int>.Create((a, b) =>
+                {
+                    int cmp = featScores[b].CompareTo(featScores[a]);
+                    return cmp != 0 ? cmp : a.CompareTo(b);
+                }));
+                var selected = new int[numToSelect];
+                Array.Copy(idxBuf, 0, selected, 0, numToSelect);
+                Array.Sort(selected);
+                _selectedIndices = selected;
+            }
+            else
+            {
+                var selected = new int[selCount];
+                Array.Copy(idxBuf, 0, selected, 0, selCount);
+                _selectedIndices = selected;
+            }
+            IsFitted = true;
+        }
+        finally
+        {
+            ArrayPool<double>.Shared.Return(absCorr);
+            ArrayPool<bool>.Shared.Return(current);
+            ArrayPool<bool>.Shared.Return(neighbor);
+            ArrayPool<bool>.Shared.Return(best);
+            ArrayPool<int>.Shared.Return(randKeys);
+            ArrayPool<int>.Shared.Return(idxBuf);
+        }
+    }
+
     private double EvaluateSolution(Matrix<T> data, Vector<T> target, bool[] solution,
         Func<Matrix<T>, Vector<T>, int[], double> scorer)
     {
@@ -253,15 +472,40 @@ public class SimulatedAnnealingFS<T> : TransformerBase<T, Matrix<T>, Matrix<T>>,
         if (_selectedIndices is null)
             throw new InvalidOperationException("SimulatedAnnealingFS has not been fitted.");
 
+        if (Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            int n = data.Rows;
+            int p = data.Columns;
+            int k = _selectedIndices.Length;
+            foreach (int index in _selectedIndices)
+            {
+                if ((uint)index >= (uint)p)
+                    throw new ArgumentOutOfRangeException(
+                        nameof(data), "A selected column is outside the input matrix.");
+            }
+            var result = new Matrix<T>(n, k);
+            var src = data.AsSpan();
+            var dst = result.AsWritableSpan();
+            for (int i = 0; i < n; i++)
+            {
+                int sRow = i * p;
+                int dRow = i * k;
+                for (int j = 0; j < k; j++)
+                    dst[dRow + j] = src[sRow + _selectedIndices[j]];
+            }
+            return result;
+        }
+
         int numRows = data.Rows;
         int numCols = _selectedIndices.Length;
-        var result = new T[numRows, numCols];
+        var resultArr = new T[numRows, numCols];
 
         for (int i = 0; i < numRows; i++)
             for (int j = 0; j < numCols; j++)
-                result[i, j] = data[i, _selectedIndices[j]];
+                resultArr[i, j] = data[i, _selectedIndices[j]];
 
-        return new Matrix<T>(result);
+        return new Matrix<T>(resultArr);
     }
 
     /// <inheritdoc />

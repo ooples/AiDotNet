@@ -91,6 +91,20 @@ public class SampleObjectiveFacadeTrainingTests
         }
     }
 
+    /// <summary>Without one comparable held-out score, the last epoch is returned and the result says so.</summary>
+    [Fact(Timeout = 180000)]
+    public async Task Build_WithoutAFiniteHeldOutScore_ReportsTheLastEpoch()
+    {
+        await Task.Yield();
+        var result = await new AiModelBuilder<double, Tensor<double>, Tensor<double>>()
+            .ConfigureModel(new ScriptedObjectiveFastSpeech2(new[] { double.NaN, double.PositiveInfinity }))
+            .ConfigureSampleObjectiveTraining(new SampleObjectiveTrainingOptions { Epochs = 2, EarlyStoppingPatience = 0 })
+            .BuildAsync(Enumerable.Range(0, 10).Select(Sample).ToList());
+
+        Assert.Equal(2, result.ReturnedEpoch);
+        Assert.Contains("no epoch had a finite validation score", Assert.Single(result.TrainingNotices));
+    }
+
     [Theory(Timeout = 180000)]
     [InlineData(true)]
     [InlineData(false)]
@@ -120,6 +134,37 @@ public class SampleObjectiveFacadeTrainingTests
         Assert.Equal(restoreBestModel ? best : last, model.GetParameters().ToArray());
         Assert.Equal(restoreBestModel ? 2 : 4, model.Buffer);
         Assert.Same(model, result.Model);
+    }
+
+    [Fact(Timeout = 180000)]
+    public async Task Build_AStoppingCriterionAlone_StopsTraining()
+    {
+        await Task.Yield();
+        var criterion = new StopAtSecondEpoch();
+        var result = await ((AiModelBuilder<double, Tensor<double>, Tensor<double>>)
+                new AiModelBuilder<double, Tensor<double>, Tensor<double>>()
+                    .ConfigureModel(new ScriptedObjectiveFastSpeech2(new[] { 5.0, 4.0, 3.0, 2.0 }))
+                    .ConfigureSampleObjectiveTraining(new SampleObjectiveTrainingOptions { Epochs = 4 })
+                    .ConfigureStoppingCriterion(criterion))
+            .BuildAsync(Enumerable.Range(0, 10).Select(Sample).ToList());
+
+        Assert.Equal(2, criterion.Asked);
+        Assert.Equal(new[] { 5.0, 4.0 }, result.GetTrainingMetricsHistory()?["validation_loss"]);
+    }
+
+    private sealed class StopAtSecondEpoch : AiDotNet.ActiveLearning.Interfaces.IStoppingCriterion<double>
+    {
+        public int Asked { get; private set; }
+
+        public string Name => "Second epoch";
+
+        public string Description => "Stops at the second epoch.";
+
+        public bool ShouldStop(AiDotNet.ActiveLearning.Interfaces.ActiveLearningContext<double> context) => ++Asked == 2;
+
+        public double GetProgress(AiDotNet.ActiveLearning.Interfaces.ActiveLearningContext<double> context) => 0.0;
+
+        public void Reset() => Asked = 0;
     }
 
     [Fact(Timeout = 180000)]
