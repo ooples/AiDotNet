@@ -135,6 +135,13 @@ class DeepCoral(nn.Module):
 
 FRAMES, PHONES = 500, 120  # ten seconds of speech at 50 frames per second, and its phones
 IGNORED = -100
+REPERTOIRE = 32
+
+
+def speech_codes(shape: tuple[int, ...], codes: int, level: int = 0) -> torch.Tensor:
+    """Codes from a repertoire of 32 per level. Uniformly random codes have nothing to learn: Pheme's own training code and
+    these twins then stay at the loss of a guess, so a falling loss could not show that the measured step trains."""
+    return (torch.randint(0, REPERTOIRE, shape) * 31 + level) % codes
 
 
 class PhemeText(nn.Module):
@@ -163,12 +170,12 @@ class PhemeText(nn.Module):
         return self.training_loss(*x.split([PHONES + 3, FRAMES + 3], 1))
 
     def make_batch(self, batch_size: int, device: torch.device) -> tuple[torch.Tensor, torch.Tensor]:
-        def framed(length: int, low: int, high: int) -> torch.Tensor:
-            ids = torch.randint(low, high, (batch_size, length + 3))
+        def framed(ids: torch.Tensor) -> torch.Tensor:
             ids[:, 0], ids[:, 1], ids[:, -1] = self.BEGIN, self.SPEAKER, self.END
             return ids.to(device)
 
-        return framed(PHONES, 5, self.SYMBOLS), framed(FRAMES, self.SYMBOLS, self.SYMBOLS + self.CODES)
+        return (framed(torch.randint(5, self.SYMBOLS, (batch_size, PHONES + 3))),
+                framed(self.SYMBOLS + speech_codes((batch_size, FRAMES + 3), self.CODES)))
 
     def inference_input(self, batch: tuple[torch.Tensor, torch.Tensor]) -> torch.Tensor:
         return torch.cat(batch, 1)
@@ -290,7 +297,7 @@ class PhemeAcoustic(nn.Module):
     def make_batch(self, batch_size: int, device: torch.device) -> tuple[torch.Tensor, tuple[torch.Tensor, torch.Tensor, int]]:
         """The level belongs to the batch, so that the first epoch meets, and compiles, every level the later ones use."""
         levels = len(self.embedding)
-        codes = torch.randint(0, self.codes, (batch_size, levels + 1, FRAMES + 1))
+        codes = torch.stack([speech_codes((batch_size, FRAMES + 1), self.codes, level) for level in range(levels + 1)], 1)
         codes[:, :, 0] = self.codes + 1
         speaker = F.normalize(torch.randn(batch_size, self.SPEAKER_WIDTH), dim=1)
         return codes[:, 1:].to(device), (codes[:, 0].to(device), speaker.to(device), int(torch.randint(0, levels, (1,))))
@@ -336,7 +343,7 @@ class VevoStyle(nn.Module):
         return torch.cat([prefix, output], 1), torch.cat([torch.full_like(prefix, IGNORED), output], 1)
 
     def make_batch(self, batch_size: int, device: torch.device) -> tuple[torch.Tensor, torch.Tensor]:
-        x, y = self.join(torch.randint(0, self.phones, (batch_size, PHONES)), torch.randint(0, self.codes, (batch_size, FRAMES - 1)))
+        x, y = self.join(torch.randint(0, self.phones, (batch_size, PHONES)), speech_codes((batch_size, FRAMES - 1), self.codes))
         return x.to(device), y.to(device)
 
     def inference_input(self, batch):

@@ -194,9 +194,17 @@ internal sealed class AiDotNetPhemeRow : SpeechRow
     protected override TtsTrainingSample<float> Sample() => new()
     {
         Tokens = Ids(Phones, 5, Symbols),
-        CodecTokens = Ids(Frames * Codebooks, 0, Codes).Reshape([Frames, Codebooks]),
+        CodecTokens = SpeechCodes(),
         SpeakerReference = Recording(16000),
     };
+
+    /// <summary>pilot_rows.py's <c>speech_codes</c>: 32 codes per codebook, because uniformly random ones have nothing to learn.</summary>
+    private Tensor<float> SpeechCodes()
+    {
+        var values = new float[Frames * Codebooks];
+        for (int i = 0; i < values.Length; i++) values[i] = (Random.Next(32) * 31 + i % Codebooks) % Codes;
+        return new Tensor<float>(values, [Frames, Codebooks]);
+    }
 
     protected override double Train(TtsTrainingSample<float> sample)
     {

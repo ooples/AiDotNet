@@ -423,6 +423,19 @@ class MedicalSam2Tests(unittest.TestCase):
                 self.assertTrue(bool(((probabilities >= 0) & (probabilities <= 1)).all()))
 
 
+class SpeechDataTests(unittest.TestCase):
+    def test_the_rows_data_can_be_learned(self):
+        torch.manual_seed(1)
+        for name, codes_of in (("pheme-t2s", lambda b: b[1][:, 2:-1]), ("pheme-s2a", lambda b: b[0][:, 0, 1:]), ("vevo-ar", None)):
+            with self.subTest(name):
+                model = {"pheme-t2s": lambda: pilot_rows.PhemeText(width=16, feed_forward=32, head=8, heads=2, layers=1),
+                         "pheme-s2a": lambda: pilot_rows.PhemeAcoustic(16, 1, 2, 8, 5, 1024, 3),
+                         "vevo-ar": lambda: pilot_rows.VevoStyle(20, 1024, 16, 32, 2, 2)}[name]()
+                if codes_of is None:
+                    codes_of = lambda b: b[1][b[1] != pilot_rows.IGNORED][:-1]
+                self.assertLessEqual(len(codes_of(model.make_batch(1, torch.device("cpu"))).unique()), pilot_rows.REPERTOIRE + 1)
+
+
 @unittest.skipIf(sys.version_info >= (3, 14), "torch.compile does not support this Python")
 class CompileTests(unittest.TestCase):
     """The compiled configurations time compiled code: each twin's step is one graph and gives the uncompiled loss."""
