@@ -128,6 +128,7 @@ public partial class CMAESOptimizer<T, TInput, TOutput> : OptimizerBase<T, TInpu
     /// </remarks>
     public override OptimizationResult<T, TInput, TOutput> Optimize(OptimizationInputData<T, TInput, TOutput> inputData)
     {
+        Random = StartRunSeed();
         ValidationHelper<T>.ValidateInputData(inputData);
 
         var bestStepData = new OptimizationStepData<T, TInput, TOutput>();

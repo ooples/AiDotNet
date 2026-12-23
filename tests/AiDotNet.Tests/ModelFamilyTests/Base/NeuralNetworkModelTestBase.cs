@@ -1579,6 +1579,13 @@ public abstract class NeuralNetworkModelTestBase<T> : IAsyncLifetime
     protected virtual string? OuterOptimizerStepExemption => null;
 
     /// <summary>
+    /// The model <see cref="OuterOptimizerStep_ShouldTrainLikeTrain"/> trains, and the shapes of its batch. The comparison
+    /// trains it up to nine steps, so a model whose published size takes minutes for that names a smaller one of its kind.
+    /// </summary>
+    protected virtual (Func<INeuralNetworkModel<T>> Create, int[] InputShape, int[] OutputShape) OuterOptimizerStepFixture
+        => (CreateNetwork, EffectiveInputShape, ShapeCheckedOutputShape);
+
+    /// <summary>
     /// AiModelBuilder trains a network by letting its optimizer drive the network's step. That step must be the one
     /// <c>Train</c> takes: from the same weights, batch and random seed, both end at the same weights. Models with their own
     /// learning rule, objective, target preparation or training hooks used to learn the plain prediction error there.
@@ -1591,13 +1598,14 @@ public abstract class NeuralNetworkModelTestBase<T> : IAsyncLifetime
 
         using var _arena = TensorArena.Create();
         var rng = ModelTestHelpers.CreateSeededRandom();
-        using var probe = CreateNetwork();
+        var fixture = OuterOptimizerStepFixture;
+        using var probe = fixture.Create();
         if (probe is not NeuralNetworkBase<T> || TrainingInvariantsNotApplicable(probe)) return;
-        var input = CreateRandomTensor(EffectiveInputShape, rng);
-        var target = CreateLossCompatibleTarget(probe, ShapeCheckedOutputShape, rng);
+        var input = CreateRandomTensor(fixture.InputShape, rng);
+        var target = CreateLossCompatibleTarget(probe, fixture.OutputShape, rng);
 
-        var (direct, directError) = TrainedParameters(input, target, outerOptimizer: false);
-        var (driven, drivenError) = TrainedParameters(input, target, outerOptimizer: true);
+        var (direct, directError) = TrainedParameters(fixture.Create, input, target, outerOptimizer: false);
+        var (driven, drivenError) = TrainedParameters(fixture.Create, input, target, outerOptimizer: true);
         if (directError is not null)
         {
             Assert.True(drivenError is not null && drivenError.GetType() == directError.GetType(),
@@ -1610,16 +1618,17 @@ public abstract class NeuralNetworkModelTestBase<T> : IAsyncLifetime
         string? difference = DescribeParameterDifference(direct, driven);
         if (difference is null) return;
 
-        var (repeated, _) = TrainedParameters(input, target, outerOptimizer: false);
+        var (repeated, _) = TrainedParameters(fixture.Create, input, target, outerOptimizer: false);
         string? unstable = DescribeParameterDifference(direct, repeated);
         Assert.Fail(unstable is null
             ? $"The outer optimizer's step trained other weights than Train: {difference}"
             : $"Two runs of Train from the same start already differ, so this model is not reproducible: {unstable}");
     }
 
-    private (List<double[]> Parameters, Exception? Error) TrainedParameters(Tensor<T> input, Tensor<T> target, bool outerOptimizer)
+    private (List<double[]> Parameters, Exception? Error) TrainedParameters(
+        Func<INeuralNetworkModel<T>> create, Tensor<T> input, Tensor<T> target, bool outerOptimizer)
     {
-        using var created = CreateNetwork();
+        using var created = create();
         var network = (NeuralNetworkBase<T>)created;
         network.SetTrainingMode(false);
         try

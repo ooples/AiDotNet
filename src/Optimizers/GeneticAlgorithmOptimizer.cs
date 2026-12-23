@@ -180,12 +180,14 @@ public partial class GeneticAlgorithmOptimizer<T, TInput, TOutput> : OptimizerBa
         _geneticAlgorithm.ConfigureGeneticParameters(geneticParams);
 
         Random = StartRunSeed();
-        _geneticAlgorithm.UseSeed(UsedSeed!.Value);
+        if (UsedSeed is int runSeed) _geneticAlgorithm.UseSeed(runSeed);
+        _geneticAlgorithm.BeginSearch();
 
         // Let the genetic algorithm handle the evolutionary process
         // MaxGenerations is the evolution's budget (MaxIterations, the generic optimizer cap, used to stand in for it).
         FitnessCalculator = _geneticAlgorithm.GetFitnessCalculator();
         var evolutionStats = _geneticAlgorithm.Evolve(_geneticOptions.MaxGenerations, inputData);
+        _geneticAlgorithm.EndSearch();
 
         // Convert the result to optimization result format
         var bestIndividual = _geneticAlgorithm.GetBestIndividual();

@@ -95,6 +95,7 @@ public partial class NormalOptimizer<T, TInput, TOutput> : OptimizerBase<T, TInp
     /// <returns>The result of the optimization process.</returns>
     public override OptimizationResult<T, TInput, TOutput> Optimize(OptimizationInputData<T, TInput, TOutput> inputData)
     {
+        Random = StartRunSeed();
         ValidationHelper<T>.ValidateInputData(inputData);
 
         // Initialize feature bounds if not explicitly configured

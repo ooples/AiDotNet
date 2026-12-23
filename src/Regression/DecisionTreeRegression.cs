@@ -67,7 +67,7 @@ public partial class DecisionTreeRegression<T> : DecisionTreeRegressionBase<T>
     /// <summary>
     /// Random number generator used for feature selection and other randomized operations.
     /// </summary>
-    private Random _random = null!;
+    private Random _random = AiDotNet.Tensors.Helpers.RandomHelper.CreateSecureRandom();
 
     /// <summary>
     /// When true, each node draws ONE threshold per candidate feature uniformly between that feature's minimum and
