@@ -78,6 +78,16 @@ public partial class GammaRegression<T> : RegressionBase<T>
     /// </summary>
     private T _dispersion;
 
+    // Releases up to 0.237.1 predicted the linear predictor, without the inverse link; their files say nothing about it.
+    private bool _predictsLinearly;
+
+    /// <inheritdoc />
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        state.ResetWhenAbsent("GammaRegression._predictsLinearly", () => _predictsLinearly = true);
+    }
+
     /// <summary>
     /// Gets the estimated dispersion parameter.
     /// </summary>
@@ -195,6 +205,7 @@ public partial class GammaRegression<T> : RegressionBase<T>
 
         Coefficients = beta.GetSubVector(0, numFeatures);
         Intercept = beta[numFeatures];
+        _predictsLinearly = false;
         EstimateDispersion(x, y);
     }
 
@@ -471,6 +482,6 @@ public partial class GammaRegression<T> : RegressionBase<T>
     {
         // The predicted mean mu = g^-1(X b + intercept).
         var eta = Engine.Add(x.Multiply(Coefficients), Engine.Fill(x.Rows, Intercept));
-        return ApplyInverseLink(eta);
+        return _predictsLinearly ? eta : ApplyInverseLink(eta);
     }
 }

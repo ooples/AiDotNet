@@ -98,12 +98,22 @@ public partial class OrdinalLogisticRegression<T> : OrdinalClassifierBase<T>,
     /// Keeping the centre in the model, instead of folding it into the cut points as θₖ + β·mean, is what keeps
     /// distinct cut points distinct when the features sit far from zero: at a mean of 2^53 adjacent doubles are 1
     /// apart, so the folded cut points of a fit whose centred cut points differ by less than that would round to
-    /// one value and give a middle class zero probability. Every fitted model with features has it; a payload without
-    /// it is rejected on load (it is <see cref="RequiredStateAttribute"/>), never read in raw coordinates.
+    /// one value and give a middle class zero probability. Null means a centre of zero: releases up to 0.237.1 fitted
+    /// the features as they are and saved no means, so their coefficients and cut points hold for x itself.
     /// </remarks>
     [Buffer(Availability = ParameterAvailability.Fit)]
-    [RequiredState]
     private Vector<T>? _featureMeans;
+
+    /// <inheritdoc />
+    /// <remarks>
+    /// A file without the means was written by a release that did not centre. Its centre is zero, not the one this
+    /// instance may hold from an earlier fit.
+    /// </remarks>
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        state.ResetWhenAbsent("OrdinalLogisticRegression._featureMeans", () => _featureMeans = null);
+    }
 
     /// <summary>
     /// The Newton settings.
@@ -939,30 +949,19 @@ public partial class OrdinalLogisticRegression<T> : OrdinalClassifierBase<T>,
             x = x.Slice(1, 0, NumFeatures);
         }
 
-        if (NumFeatures == 0)
+        if (NumFeatures == 0 || _featureMeans is not { } means)
         {
             return x;
         }
 
-        RequireFeatureMeans();
-
-        return Engine.TensorSubtract(x, _featureMeans!.AsTensor().Reshape(1, NumFeatures));
-    }
-
-    /// <summary>
-    /// Every fitted model with features carries the feature means its centred coefficients and cut points are
-    /// relative to. A model restored from a payload without them (one not written by this version) has no valid
-    /// interpretation, so it is refused here rather than read in raw coordinates.
-    /// </summary>
-    private void RequireFeatureMeans()
-    {
-        if (_featureMeans is null || _featureMeans.Length != NumFeatures)
+        if (means.Length != NumFeatures)
         {
             throw new InvalidOperationException(
-                $"{nameof(OrdinalLogisticRegression<T>)} has {NumFeatures} feature(s) but no matching feature means, " +
-                "so its centred coefficients and cut points cannot be used. The model was not fitted or saved by " +
-                "this version; refit it and save it again.");
+                $"{nameof(OrdinalLogisticRegression<T>)} has {NumFeatures} feature(s) but {means.Length} feature means, " +
+                "so its centred coefficients and cut points cannot be used. Refit the model.");
         }
+
+        return Engine.TensorSubtract(x, means.AsTensor().Reshape(1, NumFeatures));
     }
 
     /// <summary>

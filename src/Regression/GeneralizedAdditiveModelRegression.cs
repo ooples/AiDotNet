@@ -205,6 +205,13 @@ public partial class GeneralizedAdditiveModel<T> : RegressionBase<T>
     private int BasisColumnsPerFeature => _options.Degree + _options.NumSplines;
 
     /// <summary>
+    /// The polynomial terms per feature of the fitted basis. Releases up to 0.237.1 fitted none: their models have one
+    /// coefficient per knot and the intercept, and keep predicting on that basis.
+    /// </summary>
+    private int FittedPolynomialTerms
+        => _trainingKnots is { Count: > 0 } knots && _coefficients.Length == 1 + knots.Sum(k => k.Length) ? 0 : _options.Degree;
+
+    /// <summary>
     /// Validates that the input data dimensions are compatible.
     /// </summary>
     /// <param name="x">The feature matrix.</param>
@@ -244,8 +251,9 @@ public partial class GeneralizedAdditiveModel<T> : RegressionBase<T>
     private Matrix<T> CreateBasisFunctions(Matrix<T> x, bool storeFittedKnots)
     {
         int numFeatures = x.Columns;
+        int polynomialTerms = storeFittedKnots ? _options.Degree : FittedPolynomialTerms;
         // +1 for the intercept column
-        int block = BasisColumnsPerFeature;
+        int block = polynomialTerms + _options.NumSplines;
         int numBasisFunctions = block * numFeatures + 1;
         Matrix<T> basisFunctions = new Matrix<T>(x.Rows, numBasisFunctions);
 
@@ -279,7 +287,7 @@ public partial class GeneralizedAdditiveModel<T> : RegressionBase<T>
             }
 
             int column = 1 + i * block;
-            for (int power = 1; power <= _options.Degree; power++)
+            for (int power = 1; power <= polynomialTerms; power++)
             {
                 basisFunctions.SetColumn(column++,
                     Engine.TensorPower(Tensor<T>.FromVector(feature), NumOps.FromDouble(power)).ToVector());
@@ -465,7 +473,7 @@ public partial class GeneralizedAdditiveModel<T> : RegressionBase<T>
     /// <returns>A vector of feature importance scores.</returns>
     protected override Vector<T> CalculateFeatureImportances()
     {
-        int block = BasisColumnsPerFeature;
+        int block = FittedPolynomialTerms + _options.NumSplines;
         int numFeatures = _coefficients.Length > 0 ? (_coefficients.Length - 1) / block : 0;
         if (numFeatures <= 0)
         {

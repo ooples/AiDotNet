@@ -122,6 +122,15 @@ public partial class NegativeBinomialRegression<T> : RegressionBase<T>
 
     private T _yShift;
 
+    // Releases up to 0.237.1 predicted the linear predictor, without the inverse link; their files say nothing about it.
+    private bool _predictsLinearly;
+
+    /// <inheritdoc />
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        state.ResetWhenAbsent("NegativeBinomialRegression._predictsLinearly", () => _predictsLinearly = true);
+    }
 
     public NegativeBinomialRegression(NegativeBinomialRegressionOptions<T>? options = null, IRegularization<T, Matrix<T>, Vector<T>>? regularization = null)
         : base(options, regularization)
@@ -178,6 +187,7 @@ public partial class NegativeBinomialRegression<T> : RegressionBase<T>
         }
 
         _yShift = NumOps.Zero;
+        _predictsLinearly = false;
         InitializeCoefficients(X.Columns);
         T meanY = NumOps.Divide(Engine.Sum(y), NumOps.FromDouble(y.Length));
         T meanFloor = NumOps.FromDouble(1e-10);
@@ -401,7 +411,7 @@ public partial class NegativeBinomialRegression<T> : RegressionBase<T>
     {
         // The predicted count is the mean mu = exp(X b + intercept). This used to return the linear predictor
         // itself, log(mu).
-        var means = PredictMeans(X);
+        var means = _predictsLinearly ? X.Multiply(Coefficients).Add(Intercept) : PredictMeans(X);
         if (NumOps.GreaterThan(_yShift, NumOps.Zero))
         {
             // Only a model serialized before the target shift was removed carries one.

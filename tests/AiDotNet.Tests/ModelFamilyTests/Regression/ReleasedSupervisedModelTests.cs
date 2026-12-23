@@ -1,0 +1,122 @@
+using AiDotNet.Classification.Ordinal;
+using AiDotNet.Interfaces;
+using AiDotNet.Regression;
+using AiDotNet.Tensors.LinearAlgebra;
+using Newtonsoft.Json.Linq;
+using Xunit;
+
+namespace AiDotNet.Tests.ModelFamilyTests.Regression;
+
+/// <summary>
+/// Files saved by the published release 0.236.1 load and predict as that release did, although several models are fitted
+/// or predict differently now. Files and predictions: ReferenceData/released_supervised.json, written by that release
+/// (scripts/reference-fixtures/released_supervised).
+/// </summary>
+public class ReleasedSupervisedModelTests
+{
+    private const int Rows = 40;
+
+    private static readonly Lazy<JObject> Fixture = new(() => JObject.Parse(File.ReadAllText(Path.Combine(
+        AppContext.BaseDirectory, "ModelFamilyTests", "Regression", "ReferenceData", "released_supervised.json"))));
+
+    private static IFullModel<T, Matrix<T>, Vector<T>> New<T>(string model) => model switch
+    {
+        nameof(GammaRegression<T>) => new GammaRegression<T>(),
+        nameof(InverseGaussianRegression<T>) => new InverseGaussianRegression<T>(),
+        nameof(PoissonRegression<T>) => new PoissonRegression<T>(),
+        nameof(TweedieRegression<T>) => new TweedieRegression<T>(),
+        nameof(NegativeBinomialRegression<T>) => new NegativeBinomialRegression<T>(),
+        nameof(GeneralizedAdditiveModel<T>) => new GeneralizedAdditiveModel<T>(),
+        nameof(BayesianRegression<T>) => new BayesianRegression<T>(),
+        nameof(IsotonicRegression<T>) => new IsotonicRegression<T>(),
+        nameof(BetaRegression<T>) => new BetaRegression<T>(),
+        nameof(RidgeRegression<T>) => new RidgeRegression<T>(),
+        nameof(LassoRegression<T>) => new LassoRegression<T>(),
+        nameof(ElasticNetRegression<T>) => new ElasticNetRegression<T>(),
+        nameof(PolynomialRegression<T>) => new PolynomialRegression<T>(),
+        nameof(RobustRegression<T>) => new RobustRegression<T>(),
+        nameof(OrdinalLogisticRegression<T>) => new OrdinalLogisticRegression<T>(),
+        _ => throw new ArgumentOutOfRangeException(nameof(model), model, "No such model."),
+    };
+
+    [Theory(Timeout = 120000)]
+    [InlineData("GammaRegression")]
+    [InlineData("InverseGaussianRegression")]
+    [InlineData("PoissonRegression")]
+    [InlineData("TweedieRegression")]
+    [InlineData("NegativeBinomialRegression")]
+    [InlineData("GeneralizedAdditiveModel")]
+    [InlineData("BayesianRegression")]
+    [InlineData("IsotonicRegression")]
+    [InlineData("BetaRegression")]
+    [InlineData("RidgeRegression")]
+    [InlineData("LassoRegression")]
+    [InlineData("ElasticNetRegression")]
+    [InlineData("PolynomialRegression")]
+    [InlineData("RobustRegression")]
+    [InlineData("OrdinalLogisticRegression")]
+    public async Task AReleasedFile_PredictsAsTheReleaseDid(string name)
+    {
+        await Task.Yield();
+        Verify<double>(name, "models", 1e-12);
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task AReleasedFileInSinglePrecision_PredictsAsTheReleaseDid()
+    {
+        await Task.Yield();
+        Verify<float>("OrdinalLogisticRegression", "single", 1e-6);
+    }
+
+    private static void Verify<T>(string name, string group, double tolerance)
+    {
+        var saved = Fixture.Value[group]?[name];
+        Assert.NotNull(saved);
+        int features = saved.Value<int>("features");
+        double[] expected = saved["predictions"]?.Values<double>().ToArray() ?? Array.Empty<double>();
+        byte[] file = Convert.FromBase64String(saved.Value<string>("file") ?? string.Empty);
+        var x = new Matrix<T>(Rows, features);
+        var y = new Vector<T>(Rows);
+        for (int i = 0; i < Rows; i++)
+        {
+            for (int j = 0; j < features; j++)
+            {
+                x[i, j] = (T)Convert.ChangeType(4 + 3 * j + Math.Sin(0.37 * i + 1.3 * j) + 0.02 * i, typeof(T));
+            }
+
+            // Shares for beta regression, positive counts for the others.
+            y[i] = (T)Convert.ChangeType(name == "BetaRegression" ? 0.2 + 0.1 * (i % 7) : 1 + i % 7, typeof(T));
+        }
+
+        // An instance that was fitted before must keep nothing of its own fit.
+        var used = New<T>(name);
+        used.Train(x, y);
+        foreach (var model in new[] { New<T>(name), used })
+        {
+            model.Deserialize(file);
+            AssertClose(expected, model.Predict(x), tolerance, "loaded");
+
+            var again = New<T>(name);
+            again.Deserialize(model.Serialize());
+            AssertClose(expected, again.Predict(x), tolerance, "saved again");
+            AssertClose(expected, model.Clone().Predict(x), tolerance, "cloned");
+        }
+
+        // A new fit replaces the old way to predict.
+        used.Train(x, y);
+        var fresh = New<T>(name);
+        fresh.Train(x, y);
+        AssertClose(fresh.Predict(x).ToArray().Select(v => Convert.ToDouble(v)).ToArray(), used.Predict(x), tolerance, "trained again");
+    }
+
+    private static void AssertClose<T>(double[] expected, Vector<T> actual, double tolerance, string what)
+    {
+        Assert.Equal(expected.Length, actual.Length);
+        for (int i = 0; i < expected.Length; i++)
+        {
+            double value = Convert.ToDouble(actual[i]);
+            Assert.True(Math.Abs(expected[i] - value) <= tolerance * Math.Max(1.0, Math.Abs(expected[i])),
+                $"Row {i} ({what}): {value:R} instead of {expected[i]:R}.");
+        }
+    }
+}

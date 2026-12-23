@@ -165,7 +165,7 @@ reference or exemption, and when a stored case is checked by no test.
 
 `mixed_effects_robust_errors.py` prints the standard errors in `UnitTests/Regression/MixedEffectsRobustErrorTests.cs`.
 
-## Scalers saved by a published release
+## Models saved by a published release
 
 `released_scalers/` writes
 `tests/AiDotNet.Tests/IntegrationTests/Preprocessing/ReferenceData/released_scalers.json`: every scaler that release
@@ -176,3 +176,7 @@ change to the saved format that breaks existing files fails. It references the p
 cd scripts/reference-fixtures/released_scalers
 dotnet run -c Release -- ../../../tests/AiDotNet.Tests/IntegrationTests/Preprocessing/ReferenceData/released_scalers.json
 ```
+
+`released_supervised/` writes
+`tests/AiDotNet.Tests/ModelFamilyTests/Regression/ReferenceData/released_supervised.json` the same way: regression and
+ordinal models as release 0.236.1 saved them, with its predictions. `ReleasedSupervisedModelTests` loads them.

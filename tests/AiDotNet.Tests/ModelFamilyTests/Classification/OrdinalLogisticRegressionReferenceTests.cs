@@ -275,42 +275,6 @@ public class OrdinalLogisticRegressionReferenceTests
         }
     }
 
-    [Fact(Timeout = 60000)]
-    public async Task PayloadWithoutFeatureMeans_IsRejected()
-    {
-        // The coefficients and cut points are in centred coordinates, so a payload without the means cannot be
-        // used; reading it as raw coordinates would shift every cut point by β·mean.
-        await Task.Yield();
-        var model = new OrdinalLogisticRegression<double>();
-        model.Train(Column(0, 0, 0, 0, 1, 1, 1, 1), new Vector<double>(new double[] { 0, 0, 0, 1, 0, 1, 1, 1 }));
-        var payload = model.Serialize();
-
-        // A payload without the means entry, as an earlier version wrote: renaming the entry in place (same length,
-        // so every offset stays valid) leaves a state block this model has no means entry in.
-        var entryName = System.Text.Encoding.UTF8.GetBytes("OrdinalLogisticRegression._featureMeans");
-        int at = IndexOf(payload, entryName);
-        Assert.True(at >= 0, "the payload carries the means entry by name");
-        Assert.Equal(-1, IndexOf(payload, entryName, at + 1));
-        payload[at + entryName.Length - 1] = (byte)'X';
-
-        var restored = new OrdinalLogisticRegression<double>();
-        var error = Assert.Throws<System.IO.InvalidDataException>(() => restored.Deserialize(payload));
-        Assert.Contains("_featureMeans", error.Message);
-        Assert.Contains("Refit", error.Message);
-    }
-
-    private static int IndexOf(byte[] haystack, byte[] needle, int start = 0)
-    {
-        for (int i = start; i <= haystack.Length - needle.Length; i++)
-        {
-            int j = 0;
-            while (j < needle.Length && haystack[i + j] == needle[j]) j++;
-            if (j == needle.Length) return i;
-        }
-
-        return -1;
-    }
-
     private static double[] Coefficients(OrdinalLogisticRegression<double> model) => Field(model, "_coefficients");
 
     // The model keeps its cut points at the training feature means; statsmodels reports them at x = 0

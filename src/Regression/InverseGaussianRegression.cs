@@ -78,6 +78,16 @@ public partial class InverseGaussianRegression<T> : RegressionBase<T>
     /// </summary>
     private T _dispersion;
 
+    // Releases up to 0.237.1 predicted the linear predictor, without the inverse link; their files say nothing about it.
+    private bool _predictsLinearly;
+
+    /// <inheritdoc />
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        state.ResetWhenAbsent("InverseGaussianRegression._predictsLinearly", () => _predictsLinearly = true);
+    }
+
     /// <summary>
     /// Gets the estimated dispersion parameter.
     /// </summary>
@@ -163,6 +173,7 @@ public partial class InverseGaussianRegression<T> : RegressionBase<T>
         int numSamples = x.Rows;
         Coefficients = new Vector<T>(numFeatures);
         Intercept = NumOps.Zero;
+        _predictsLinearly = false;
 
         // Initialize coefficients using mean for appropriate link
         T meanY = NumOps.Divide(Engine.Sum(y), NumOps.FromDouble(numSamples));
@@ -478,6 +489,6 @@ public partial class InverseGaussianRegression<T> : RegressionBase<T>
         // predictor X b + intercept itself -- under the default log link, log(mu) (about 5.3 where the mean
         // is about 207).
         var eta = Engine.Add(x.Multiply(Coefficients), Engine.Fill(x.Rows, Intercept));
-        return ApplyInverseLink(eta);
+        return _predictsLinearly ? eta : ApplyInverseLink(eta);
     }
 }
