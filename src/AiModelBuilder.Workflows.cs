@@ -2265,6 +2265,11 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     ///     })
     ///     .Build(unlabeledImages);
     /// </code>
+    /// <para>
+    /// Without a method, a network that has a pre-training of its own (SAINT, TabTransformer, TabNet) runs it on the training
+    /// rows before the training. The epochs and the batch size set here win over those in its options. Other models only
+    /// store the settings.
+    /// </para>
     /// </remarks>
     public IAiModelBuilder<T, TInput, TOutput> ConfigureSelfSupervisedLearning(
         Action<SelfSupervisedLearning.SelfSupervisedLearningConfig<T>>? configure = null)

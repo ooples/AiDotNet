@@ -45,6 +45,24 @@ public abstract class TabularNeuralNetworkBase<T> : NeuralNetworkBase<T>, IShape
     /// </summary>
     private protected virtual bool HasOutdatedLayers => false;
 
+    /// <summary>Gets the output of the first layer, the encoder, as one flat vector per row, without dropout and gradients.</summary>
+    /// <param name="rows">The table, <c>[rows, columns]</c>.</param>
+    private protected Tensor<T> EncodeRows(Tensor<T> rows)
+    {
+        bool training = IsTrainingMode;
+        SetTrainingMode(false);
+        try
+        {
+            using var noGradient = new Tensors.Engines.Autodiff.NoGradScope<T>();
+            var encoded = Layers[0].Forward(rows).Contiguous();
+            return encoded.Reshape(new[] { rows.Shape[0], encoded.Length / rows.Shape[0] });
+        }
+        finally
+        {
+            SetTrainingMode(training);
+        }
+    }
+
     /// <summary>Trains weights on rows without answers and returns the average loss of each epoch.</summary>
     /// <param name="rows">The table.</param>
     /// <param name="epochs">How often to go through the rows.</param>
