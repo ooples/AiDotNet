@@ -413,3 +413,10 @@ public class SelfSupervisedVisionTransformerPaperTests
         }
     }
 }
+
+/// <summary>The head of DINO against the official code.</summary>
+public class PrototypeHeadPaperTests
+{
+    [Fact]
+    public void Projects_like_the_official_code() => SelfSupervisedReference.ProjectOnPrototypes();
+}

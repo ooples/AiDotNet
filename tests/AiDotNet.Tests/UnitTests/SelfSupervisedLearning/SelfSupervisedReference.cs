@@ -10,6 +10,8 @@ using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.SelfSupervisedLearning;
 using AiDotNet.Tensors.LinearAlgebra;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
 using Xunit;
 
 namespace AiDotNet.Tests.UnitTests.SelfSupervisedLearning;
@@ -147,6 +149,23 @@ internal static class SelfSupervisedReference
                     VisionTransformerFeatures.MeanOfPatches => "mean",
                     _ => "classes",
                 }), features.ToString());
+        }
+    }
+
+    internal static void ProjectOnPrototypes()
+    {
+        foreach (var reference in Cases.Value.GetProperty("PrototypeHead").EnumerateArray())
+        {
+            var head = new PrototypeHead<double>(8, 10, hiddenDimension: 12, bottleneckDimension: 6, useBatchNorm: reference.GetProperty("normalized").GetBoolean());
+            Write(head.GetTrainableTensors(), reference.GetProperty("start"));
+            var rows = Read(reference.GetProperty("rows"));
+            using var tape = new GradientTape<double>();
+            var output = head.Project(rows);
+            Compare(output, reference.GetProperty("output"), "Output");
+            var engine = AiDotNetEngine.Current;
+            var weighted = engine.TensorMultiply(output, Read(reference.GetProperty("slope")));
+            var loss = engine.ReduceSum(weighted, new[] { 0, 1 }, keepDims: false);
+            Compare(tape.ComputeGradients(loss, new[] { rows })[rows], reference.GetProperty("gradient"), "Gradient");
         }
     }
 

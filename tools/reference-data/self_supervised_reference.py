@@ -438,6 +438,29 @@ def vision_transformer(seed):
     return result
 
 
+def prototype_head(seed):
+    """DINO's head alone, with and without batch normalization, and its loss gradient."""
+    cases = []
+    for normalized in (False, True):
+        torch.manual_seed(seed)
+        head = dino_vit.DINOHead(8, 10, use_bn=normalized, hidden_dim=12, bottleneck_dim=6)
+        randomize(head, 0.3)
+        with torch.no_grad():
+            head.last_layer.weight_g.fill_(1)
+        start = []
+        for module in head.mlp:
+            if isinstance(module, (nn.Linear, nn.BatchNorm1d)):
+                start += [stored(module.weight, isinstance(module, nn.Linear)), stored(module.bias)]
+        start.append(stored(head.last_layer.weight_v, True))
+        rows = torch.randn(5, 8, requires_grad=True)
+        output = head(rows)
+        slope = torch.randn(5, 10)
+        (output * slope).sum().backward()
+        cases.append(dict(normalized=normalized, start=start, rows=stored(rows), output=stored(output), slope=stored(slope),
+                          gradient=stored(rows.grad)))
+    return cases
+
+
 def masked_autoencoder(seed, normalize):
     from transformers import ViTMAEConfig, ViTMAEForPreTraining
     torch.manual_seed(seed)
@@ -535,6 +558,7 @@ cases["iBOT"] = distillation("iBOT", 32)
 cases["MAE"] = masked_autoencoder(41, True)
 cases["MAEPixels"] = masked_autoencoder(42, False)
 cases["VisionTransformer"] = vision_transformer(43)
+cases["PrototypeHead"] = prototype_head(44)
 cases["Augmentation"] = augmentation(51)
 with open(target, "w", encoding="utf-8", newline="\n") as handle:
     json.dump(dict(generator="tools/reference-data/self_supervised_reference.py", torch=torch.__version__, cases=cases), handle)
