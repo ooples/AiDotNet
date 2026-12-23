@@ -14047,6 +14047,7 @@ override AiDotNet.NeuralNetworks.Layers.AcousticConditionEncoderLayer<T>.WriteCo
 override AiDotNet.NeuralNetworks.Layers.AcousticConditionEncoderLayer<T>.HasCompleteConstructionObjectState.get -> bool
 AiDotNet.NeuralNetworks.SyntheticData.PATEGANGenerator<T>.PrivacySpent.get -> double
 AiDotNet.NeuralNetworks.SyntheticData.PATEGANGenerator<T>.IterationsTrained.get -> int
+override AiDotNet.NeuralNetworks.SyntheticData.PATEGANGenerator<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 AiDotNet.NeuralNetworks.Layers.ActNormFlowLayer<T>.OutputAxesFor(int inputRank) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.OutputAxisContract>?
 override AiDotNet.NeuralNetworks.Layers.ActNormFlowLayer<T>.IsShapePreserving.get -> bool
 override AiDotNet.NeuralNetworks.Layers.ActNormFlowLayer<T>.AppendDeclaredParameterComponents(System.Collections.Generic.List<AiDotNet.NeuralNetworks.Layers.LayerBase<T>.DeclaredParameterComponent>! components) -> void

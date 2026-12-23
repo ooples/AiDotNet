@@ -695,19 +695,17 @@ public partial class PATEGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
             throw new ArgumentException(
                 $"DomainLowerBounds and DomainUpperBounds need one entry for each of the {data.Columns} data columns.");
 
-        // Validate the declared metadata before fitting. Even two finite endpoints can overflow on subtraction.
-        for (int column = 0; column < _columns.Count; column++)
-        {
-            if (IsCategorical(column)) continue;
-            int source = SourceColumn(column, data);
-            T lo = lower[source], hi = upper[source];
-            if (NumOps.IsNaN(lo) || NumOps.IsInfinity(lo) || NumOps.IsNaN(hi) || NumOps.IsInfinity(hi)
-                || NumOps.IsInfinity(NumOps.Subtract(hi, lo)))
-                throw new ArgumentException($"Column {source} must have finite numeric bounds and span.");
-        }
+        if (_columns.Count == 0) return;
         var numeric = new Tensor<int>(Enumerable.Range(0, _columns.Count).Select(c => IsCategorical(c) ? 0 : 1).ToArray(),
             new[] { _columns.Count }).Cast<T>();
-        var inverted = Engine.TensorMultiply(numeric, Engine.TensorLessThan(SelectBounds(upper, data), SelectBounds(lower, data)));
+        var lo = SelectBounds(lower, data);
+        var hi = SelectBounds(upper, data);
+        // A non-finite endpoint or an overflowing subtraction makes the span non-finite.
+        var span = Engine.TensorSubtract(hi, lo);
+        var invalid = Engine.TensorWhere(Engine.TensorIsFinite(span), Engine.TensorZerosLike(span), numeric);
+        if (Engine.TensorCountNonzero(invalid) > 0)
+            throw new ArgumentException("Numeric columns must have finite numeric bounds and span.");
+        var inverted = Engine.TensorMultiply(numeric, Engine.TensorLessThan(hi, lo));
         if (Engine.TensorCountNonzero(inverted) > 0)
             throw new ArgumentException("DomainUpperBounds has an entry below the matching DomainLowerBounds entry.");
     }
