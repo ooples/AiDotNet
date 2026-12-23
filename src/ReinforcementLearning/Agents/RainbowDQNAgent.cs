@@ -69,7 +69,23 @@ public partial class RainbowDQNAgent<T> : DeepQAgentBase<T>
     private readonly RainbowDQNOptions<T> _options;
 
     // The transitions whose n-step return is not complete yet.
+    [ExternalState]
     private readonly List<Experience<T, Vector<T>, Vector<T>>> _pending = new();
+
+    /// <inheritdoc/>
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        ReplayBufferPersistence.Declare(state, "RainbowDQNAgent.pending", _pending);
+        // The noise goes on where it was, as the agent's other random draws do.
+        var streams = new[] { OnlineNetwork, TargetNetwork }
+            .SelectMany(network => network.Layers.OfType<DuelingCombinationLayer<T>>()).ToList();
+        for (int i = 0; i < streams.Count; i++)
+        {
+            var layer = streams[i];
+            state.DeclareRandom($"RainbowDQNAgent.noise{i}", () => layer.NoiseRandom);
+        }
+    }
 
     /// <summary>Initializes an agent for four state values and two actions.</summary>
     public RainbowDQNAgent() : this(new RainbowDQNOptions<T>())

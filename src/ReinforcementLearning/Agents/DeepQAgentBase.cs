@@ -79,6 +79,7 @@ public abstract partial class DeepQAgentBase<T> : OffPolicyAgentBase<T>, IAction
             Decay = 0.95,
             Epsilon = 0.01,
             Centered = true,
+            InitialMomentum = 0.0,
             EpsilonInsideRoot = true,
             EnableGradientClipping = _qOptions.MaxGradientNorm > 0.0,
             GradientClippingMethod = GradientClippingMethod.ByNorm,

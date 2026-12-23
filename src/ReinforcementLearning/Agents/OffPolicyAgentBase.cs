@@ -36,6 +36,9 @@ public abstract partial class OffPolicyAgentBase<T> : DeepReinforcementLearningA
     // Networks whose optimizer is saved with the agent.
     [ExternalState]
     private readonly List<IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>> _optimizers = new();
+
+    [ExternalState]
+    private readonly List<ScalarAdam> _scalarOptimizers = new();
     private readonly Dictionary<INeuralNetwork<T>, IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>> _optimizerOf = new();
 
     private long _environmentSteps;
@@ -105,12 +108,26 @@ public abstract partial class OffPolicyAgentBase<T> : DeepReinforcementLearningA
             var optimizer = _optimizers[i];
             state.DeclareChild($"OffPolicyAgentBase.optimizer{i}", () => optimizer);
         }
+
+        for (int i = 0; i < _scalarOptimizers.Count; i++)
+        {
+            var optimizer = _scalarOptimizers[i];
+            state.Declare($"OffPolicyAgentBase.scalarOptimizer{i}", () => optimizer.Averages, values => optimizer.Averages = values);
+        }
     }
 
     /// <summary>Saves the running averages of the optimizer that trains <paramref name="network"/> with the agent.</summary>
     private protected void SaveOptimizerOf(INeuralNetwork<T> network)
     {
         if (_optimizerOf.TryGetValue(network, out var optimizer)) _optimizers.Add(optimizer);
+    }
+
+    /// <summary>An optimizer of one number, such as a temperature, whose running averages are saved with the agent.</summary>
+    private protected ScalarAdam CreateScalarOptimizer(T learningRate)
+    {
+        var optimizer = new ScalarAdam(NumOps.ToDouble(learningRate));
+        _scalarOptimizers.Add(optimizer);
+        return optimizer;
     }
 
     /// <summary>Stores a transition; <paramref name="done"/> means a terminal state was reached.</summary>

@@ -294,6 +294,21 @@ internal sealed class TapeTrainingStepper<T>
     public static T EagerStep(FusedTrainingStepRequest<T> request)
         => EagerStep(request, owner: null);
 
+    /// <summary>
+    /// Adds the armed reachability probe's tensors to the ones a step differentiates, or null when no probe asks. An
+    /// armed probe only ever adds questions: its tensors are differentiated, never updated.
+    /// </summary>
+    internal static Func<IReadOnlyList<Tensor<T>>, IReadOnlyList<Tensor<T>>>? ReachabilitySources
+        => NeuralNetworks.TapeReachabilityProbe<T>.Current is { Requested.Count: > 0 } probe
+            ? parameters =>
+            {
+                var widened = new List<Tensor<T>>(parameters.Count + probe.Requested.Count);
+                widened.AddRange(parameters);
+                widened.AddRange(probe.Requested);
+                return widened;
+            }
+            : null;
+
     /// <summary>Forward, loss and backward on the tape with explicit owner context for distributed/mixed-precision coordination.</summary>
     internal static T EagerStep(FusedTrainingStepRequest<T> request, object? owner)
     {
@@ -324,7 +339,10 @@ internal sealed class TapeTrainingStepper<T>
                 ModelGradientClipScope = request.ModelGradientClipScope,
                 Optimizer = request.Optimizer,
                 ReportsRetainedOutputOutcome = ReportsRetainedOutputOutcome(request.Optimizer),
-
+                GradientSources = ReachabilitySources,
+                OnTapeGradients = owner is not null && NeuralNetworks.TapeReachabilityProbe<T>.Current is { } reachability
+                    ? gradients => reachability.Record(owner, gradients)
+                    : null,
             });
     }
 

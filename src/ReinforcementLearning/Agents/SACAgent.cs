@@ -95,7 +95,7 @@ public partial class SACAgent<T> : ContinuousOffPolicyAgentBase<T>
         if (!(alpha > 0.0) || double.IsInfinity(alpha))
             throw new ArgumentOutOfRangeException(nameof(options), alpha, "InitialTemperature must be positive and finite.");
         _logAlpha = Math.Log(alpha);
-        if (options.AutoTuneTemperature) _alphaOptimizer = new ScalarAdam(NumOps.ToDouble(options.AlphaLearningRate));
+        if (options.AutoTuneTemperature) _alphaOptimizer = CreateScalarOptimizer(options.AlphaLearningRate);
 
         _actor = CreateMlp(
             options.StateSize, options.PolicyHiddenLayers, 2 * options.ActionSize, new IdentityActivation<T>(),
