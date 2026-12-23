@@ -390,7 +390,7 @@ public partial class Transformer<T>
             {
                 for (int row = 0; row < batch; row++)
                     if (finished[row]) ids[row] = filler;
-                var certain = OneHot(new Tensor<T>(ids.Select(id => NumOps.FromDouble(id)).ToArray(), new[] { batch }), width);
+                var certain = OneHot(new Tensor<int>(ids.ToArray(), new[] { batch }).Cast<T>(), width);
                 var done = new Tensor<T>(finished.Select(value => value ? NumOps.One : NumOps.Zero).ToArray(), new[] { batch, 1 });
                 var open = Engine.TensorAddScalar(Engine.TensorNegate(done), NumOps.One);
                 predicted = Engine.Reshape(Engine.TensorAdd(
@@ -400,7 +400,7 @@ public partial class Transformer<T>
             steps.Add(predicted);
             for (int row = 0; row < batch; row++) finished[row] |= ids[row] == _options.EndTokenId;
             if (finished.All(done => done)) break;
-            next = new Tensor<T>(ids.Select(id => NumOps.FromDouble(id)).ToArray(), new[] { batch, 1 });
+            next = new Tensor<int>(ids.ToArray(), new[] { batch, 1 }).Cast<T>();
         }
         var written = steps.Count == 1 ? steps[0] : Engine.TensorConcatenate(steps.ToArray(), 1);
         return single ? Engine.Reshape(written, new[] { written.Shape[1], width }) : written;
@@ -501,8 +501,7 @@ public partial class Transformer<T>
             bool same = sources.Count == Logits.Count && sources.Select((source, i) => source == i).All(unchanged => unchanged);
             // Always a copy: the start must stay as it is.
             _writer = _writer.Continue(same ? null : new Tensor<int>(sources.ToArray(), new[] { sources.Count }));
-            var ops = MathHelper.GetNumericOperations<T>();
-            Logits = Rows(_writer.Next(new Tensor<T>(tokens.Select(token => ops.FromDouble(token)).ToArray(), new[] { tokens.Count, 1 })));
+            Logits = Rows(_writer.Next(new Tensor<int>(tokens.ToArray(), new[] { tokens.Count, 1 }).Cast<T>()));
         }
 
         private static double[][] Rows(Tensor<T> scores)
