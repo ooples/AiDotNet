@@ -282,15 +282,15 @@ public partial class TransformerEmbeddingNetwork<T> : TextEmbeddingModelLayoutBa
         int pad = _options.PadTokenId ?? 0;
         if (_options.PadTokenId is null && rows.Any(row => row.Count != length))
             throw new InvalidOperationException("Texts of different lengths need a PadTokenId.");
-        var data = new T[rows.Count * length];
+        var data = new double[rows.Count * length];
         for (int row = 0; row < rows.Count; row++)
         {
             var ids = rows[row];
             for (int column = 0; column < length; column++)
-                data[row * length + column] = NumOps.FromDouble(column < ids.Count ? ids[column] : pad);
+                data[row * length + column] = column < ids.Count ? ids[column] : pad;
         }
 
-        return new Tensor<T>(data, new[] { rows.Count, length });
+        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(data), new[] { rows.Count, length });
     }
 
     // ---------------------------------------------------------------- embedding
@@ -597,14 +597,15 @@ public partial class TransformerEmbeddingNetwork<T> : TextEmbeddingModelLayoutBa
         var logits = Scale(Engine.TensorMatMul(Member(groups, 0), Engine.TensorTranspose(candidates)));
         if (hardNegativeWeight != 0 && others > 1)
         {
-            var weights = new Tensor<T>(new[] { batch, others * batch });
+            int columns = others * batch;
+            var weights = new double[batch * columns];
             for (int column = 1; column < others; column++)
             {
                 for (int row = 0; row < batch; row++)
-                    weights[row, column * batch + row] = NumOps.FromDouble(hardNegativeWeight);
+                    weights[row * columns + column * batch + row] = hardNegativeWeight;
             }
 
-            logits = Engine.TensorAdd(logits, weights);
+            logits = Engine.TensorAdd(logits, new Tensor<T>(ConversionsHelper.FromDoubles<T>(weights), new[] { batch, columns }));
         }
 
         return CrossEntropy(logits, Engine.TensorArange<T>(0, batch));

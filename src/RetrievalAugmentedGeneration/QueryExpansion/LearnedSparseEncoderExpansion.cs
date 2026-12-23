@@ -79,7 +79,7 @@ public class LearnedSparseEncoderExpansion : QueryExpansionBase
     private List<(string Word, float Weight)> ExpansionTerms(string query)
     {
         var (model, tokenizer) = _splade.Value;
-        var weights = model.Embed(query);
+        float[] weights = model.Embed(query).AsSpan().ToArray();
         var own = new HashSet<string>(tokenizer.Tokenize(query), StringComparer.Ordinal);
         return Enumerable.Range(0, weights.Length)
             .Where(id => weights[id] > 0 && weights[id] >= _minTermWeight)

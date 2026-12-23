@@ -84,11 +84,12 @@ public partial class MatryoshkaEmbedding<T> : TransformerEmbeddingNetwork<T>
     private protected override Tensor<T> ContrastiveLoss(Tensor<T> groups)
     {
         Tensor<T>? total = null;
+        T[]? importance = _options.RelativeImportance is { } weights ? ConversionsHelper.FromDoubles<T>(weights) : null;
         for (int i = 0; i < _options.NestedDimensions.Length; i++)
         {
             var loss = InBatchLoss(Normalize(Engine.TensorNarrow(groups, 2, 0, _options.NestedDimensions[i]).Contiguous()), 0);
-            if (_options.RelativeImportance is { } importance)
-                loss = Engine.TensorMultiplyScalar(loss, NumOps.FromDouble(importance[i]));
+            if (importance is not null)
+                loss = Engine.TensorMultiplyScalar(loss, importance[i]);
             total = total is null ? loss : Engine.TensorAdd(total, loss);
         }
 

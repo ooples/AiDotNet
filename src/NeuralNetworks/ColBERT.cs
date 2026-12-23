@@ -126,10 +126,10 @@ public partial class ColBERT<T> : TransformerEmbeddingNetwork<T>
     {
         var ids = PadRows(new[] { EncodeText(text, isQuery) });
         var vectors = Predict(ids);
-        var kept = TokenMask(ids);
+        double[] kept = ConversionsHelper.ToDoubles<T>(TokenMask(ids).Contiguous().AsSpan());
         int length = ids.Shape[1];
         var rows = Engine.Reshape(vectors, new[] { length, _options.OutputDimension }).ToMatrix();
-        var picks = Enumerable.Range(0, length).Where(i => NumOps.ToDouble(kept[0, i]) != 0).ToList();
+        var picks = Enumerable.Range(0, length).Where(i => kept[i] != 0).ToList();
         var result = new Matrix<T>(picks.Count, _options.OutputDimension);
         for (int i = 0; i < picks.Count; i++)
             result.SetRow(i, rows.GetRow(picks[i]));
@@ -180,8 +180,8 @@ public partial class ColBERT<T> : TransformerEmbeddingNetwork<T>
         var ids = "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~"
             .Select(mark => Tokenizer.Encode(mark.ToString(), new Tokenization.Models.EncodingOptions { AddSpecialTokens = false }).TokenIds)
             .Where(tokens => tokens.Count == 1 && tokens[0] < _options.VocabSize)
-            .Select(tokens => tokens[0]).Distinct().ToArray();
-        return new Tensor<T>(ids.Select(id => NumOps.FromDouble(id)).ToArray(), new[] { 1, 1, ids.Length });
+            .Select(tokens => (double)tokens[0]).Distinct().ToArray();
+        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(ids), new[] { 1, 1, ids.Length });
     }
 
     /// <inheritdoc/>
