@@ -25128,55 +25128,6 @@ public static partial class LayerHelper<T>
     }
 
     /// <summary>
-    /// Creates layers for 3D point cloud VLMs with point-based encoder.
-    /// Architecture: Point encoder (MHA-based) -> Q-Former bridge -> projection -> LLM decoder.
-    /// Used by PointLLM, 3D-LLM, LEO-VL, 3DGraphLLM, GPT4Point, SceneLLM.
-    /// </summary>
-    public static IEnumerable<ILayer<T>> CreateDefaultPointCloudVLMLayers(
-        int pointEncoderDim = 512,
-        int decoderDim = 4096,
-        int numEncoderLayers = 6,
-        int numDecoderLayers = 32,
-        int numHeads = 12,
-        double dropoutRate = 0.1)
-    {
-        IActivationFunction<T> geluActivation = new GELUActivation<T>();
-        IActivationFunction<T> identityActivation = new IdentityActivation<T>();
-        int encoderFfnDim = pointEncoderDim * 4;
-        int decoderFfnDim = decoderDim * 4;
-
-        // === Point Cloud Encoder (MHA-based, not ViT patch-based) ===
-        for (int i = 0; i < numEncoderLayers; i++)
-        {
-            yield return new MultiHeadAttentionLayer<T>(numHeads > 8 ? 8 : numHeads, (pointEncoderDim) / (numHeads > 8 ? 8 : numHeads));
-            yield return new LayerNormalizationLayer<T>();
-            yield return new DenseLayer<T>(encoderFfnDim, geluActivation);
-            yield return new DenseLayer<T>(pointEncoderDim, identityActivation);
-            yield return new LayerNormalizationLayer<T>();
-            if (dropoutRate > 0) yield return new DropoutLayer<T>(dropoutRate);
-        }
-
-        // === Q-Former Bridge (point-language alignment) ===
-        yield return new MultiHeadAttentionLayer<T>(numHeads > 8 ? 8 : numHeads, (pointEncoderDim) / (numHeads > 8 ? 8 : numHeads));
-        yield return new LayerNormalizationLayer<T>();
-
-        // === Projection to LLM space ===
-        yield return new DenseLayer<T>(decoderDim, geluActivation);
-        yield return new LayerNormalizationLayer<T>();
-
-        // === LLM Decoder ===
-        for (int i = 0; i < numDecoderLayers; i++)
-        {
-            yield return new MultiHeadAttentionLayer<T>(numHeads, (decoderDim) / (numHeads));
-            yield return new LayerNormalizationLayer<T>();
-            yield return new DenseLayer<T>(decoderFfnDim, geluActivation);
-            yield return new DenseLayer<T>(decoderDim, identityActivation);
-            yield return new LayerNormalizationLayer<T>();
-            if (dropoutRate > 0) yield return new DropoutLayer<T>(dropoutRate);
-        }
-    }
-
-    /// <summary>
     /// Creates layers for grounding/detection VLMs with cross-modal feature fusion.
     /// Architecture: ViT + text encoder -> feature fusion -> detection decoder.
     /// Used by GroundingDINO-1.5, DINO-X, OWL-ViT and OWLv2.
@@ -29268,56 +29219,6 @@ public static partial class LayerHelper<T>
             yield return new TransformerEncoderLayer<T>( numHeads, lmFfnDim);
 
         // Output projection
-        yield return new DenseLayer<T>(vocabularySize, (IActivationFunction<T>?)null);
-    }
-
-    /// <summary>
-    /// Creates layers for the GPT-4 Vision native mode.
-    /// Architecture inspired by GPT-4V multimodal capabilities.
-    /// </summary>
-    public static IEnumerable<ILayer<T>> CreateGpt4VisionLayers(
-        int imageSize = 336,
-        int patchSize = 14,
-        int visionEmbeddingDim = 1024,
-        int embeddingDimension = 4096,
-        int hiddenDim = 4096,
-        int numVisionLayers = 24,
-        int numLanguageLayers = 32,
-        int numHeads = 12,
-        int vocabularySize = 100256)
-    {
-        int ffnDim = hiddenDim * 4;
-
-        // Vision encoder: PatchEmbed + TransformerEncoder × numVisionLayers + LayerNorm
-        yield return new PatchEmbeddingLayer<T>(patchSize, visionEmbeddingDim);
-        for (int i = 0; i < numVisionLayers; i++)
-            yield return new TransformerEncoderLayer<T>( numHeads, ffnDim);
-        yield return new LayerNormalizationLayer<T>();
-
-        // Vision projectors (2-layer MLP)
-        yield return new DenseLayer<T>(embeddingDimension, (IActivationFunction<T>?)null);
-        yield return new DenseLayer<T>(embeddingDimension, (IActivationFunction<T>?)null);
-
-        // Text token embedding
-        yield return LayerGraphContract.FromExternalInput(
-            new EmbeddingLayer<T>(vocabularySize, embeddingDimension));
-
-        // Language model transformer layers + cross-attention layers
-        int crossAttnCount = 0;
-        for (int i = 0; i < numLanguageLayers; i++)
-        {
-            // Causal self-attention LM block.
-            yield return new TransformerDecoderLayer<T>(numHeads, ffnDim, ffnActivation: null);
-            if (i % 4 == 0)
-            {
-                // Cross-attention block at every 4th layer (decoder for self+cross).
-                yield return new TransformerDecoderLayer<T>(numHeads, ffnDim, ffnActivation: null);
-                crossAttnCount++;
-            }
-        }
-
-        // Final layer norm + LM head
-        yield return new LayerNormalizationLayer<T>();
         yield return new DenseLayer<T>(vocabularySize, (IActivationFunction<T>?)null);
     }
 

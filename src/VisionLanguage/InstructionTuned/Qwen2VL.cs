@@ -167,6 +167,11 @@ public partial class Qwen2VL<T> : VisualChatModelBase<T>, IVisualEncoder<T>
                 ChatRole.Assistant => "assistant",
                 _ => throw new NotSupportedException($"Qwen2-VL has no messages of role {turn.Role}."),
             } + "\n");
+            if (turn.Role == ChatRole.Assistant && turn.Images.Count == 0)
+            {
+                prompt.Answer(turn.Text + "<|im_end|>").Text("\n");
+                continue;
+            }
             foreach (var part in turn.Parts)
             {
                 if (part.Image is { } image)

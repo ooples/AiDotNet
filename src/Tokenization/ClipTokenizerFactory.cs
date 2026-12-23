@@ -5,7 +5,6 @@ using AiDotNet.Tokenization.Algorithms;
 using AiDotNet.Tokenization.Interfaces;
 using AiDotNet.Tokenization.Models;
 using AiDotNet.Tokenization.Vocabulary;
-using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 
 namespace AiDotNet.Tokenization;
@@ -105,30 +104,15 @@ public static class ClipTokenizerFactory
         if (!File.Exists(mergesPath))
             throw new FileNotFoundException($"Merges file not found: {mergesPath}");
 
-        // Load vocabulary
-        var vocabJson = File.ReadAllText(vocabPath);
-        var vocabDict = JsonConvert.DeserializeObject<Dictionary<string, int>>(vocabJson);
-        if (vocabDict == null)
-            throw new InvalidOperationException("Failed to parse vocabulary file.");
-
-        var vocabulary = new Vocabulary.Vocabulary("<|endoftext|>");
-        foreach (var kvp in vocabDict)
+        // Read as a published CLIP folder is, whatever the two files are called, so that a saved model holds the same files.
+        var files = TokenizerFiles.Of(new Dictionary<string, byte[]>
         {
-            vocabulary.AddToken(kvp.Key);
-        }
-
-        // Load merges
-        var mergesText = File.ReadAllLines(mergesPath);
-
-        // Process merges, skipping header lines and empty lines
-        var merges = mergesText
-            .Where(line => !line.StartsWith("#") && !string.IsNullOrWhiteSpace(line))
-            .Select(line => line.Split(' '))
-            .Where(parts => parts.Length == 2)
-            .Select((parts, rank) => new { Parts = parts, Rank = rank })
-            .ToDictionary(x => (x.Parts[0], x.Parts[1]), x => x.Rank);
-
-        return new BpeTokenizer(vocabulary, merges, SpecialTokens.Clip(), ClipPattern);
+            ["vocab.json"] = File.ReadAllBytes(vocabPath),
+            ["merges.txt"] = File.ReadAllBytes(mergesPath),
+            ["tokenizer_config.json"] = System.Text.Encoding.UTF8.GetBytes("{\"tokenizer_class\": \"CLIPTokenizer\"}"),
+        });
+        return HuggingFace.HuggingFaceTokenizerLoader.Load(files) as BpeTokenizer
+            ?? throw new InvalidOperationException("The CLIP vocabulary was not read as byte-pair encoding.");
     }
 
     /// <summary>

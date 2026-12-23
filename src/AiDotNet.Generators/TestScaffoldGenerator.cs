@@ -1,4 +1,4 @@
-﻿using System.Collections.Generic;
+using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.Linq;
 using System.Text;
@@ -113,7 +113,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
     /// routed by VisionLanguageTestBase), so they take neither the grounding token input nor its iteration settings.
     /// </summary>
     private static readonly System.Collections.Generic.HashSet<string> GroundingNetworkModels =
-        new System.Collections.Generic.HashSet<string>(System.StringComparer.Ordinal) { "GroundingDINO", "GroundedSAM2", "GLaMM" };
+        new System.Collections.Generic.HashSet<string>(System.StringComparer.Ordinal) { "GroundingDINO", "GroundingDINO15", "GroundedSAM2", "GLaMM" };
 
     private static readonly System.Collections.Generic.HashSet<string> FoundationScaleVisionLanguageModels =
         new System.Collections.Generic.HashSet<string>(System.StringComparer.Ordinal)
@@ -125,7 +125,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
         "Eagle", "Eagle25", "Mantis", "Maya",
         "MiniCPMo", "MiniCPMV", "Molmo", "Monkey", "Moondream",
         "NVLM", "Ovis", "VILA", "VILAU", "PathVLM", "RadFM",
-        "QVQ72B", "SkyworkR1V", "SkyworkR1V2",
+        "SkyworkR1V", "SkyworkR1V2",
         "GeoChat", "RSGPT", "SkyEyeGPT",
         // SmartEdit pairs a 7B MLLM with the full Stable Diffusion U-Net (320 base channels,
         // {1,2,4,4}), so its fixture built ~860M fp64 weights and both LatentDiffusion invariants
@@ -183,7 +183,6 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             "Pix2Pix",
             "PhysicsInformedNeuralNetwork",
             "MultiFidelityPINN",
-            "Gpt4VisionNeuralNetwork",
             "ECAPATDNNLanguageIdentifier",
             "Wav2Vec2LanguageIdentifier",
             "DomainDecompositionPINN",
@@ -273,16 +272,16 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
         // JanusProTests) run a reduced-scale config — same architecture shape,
         // ~8x smaller dims — that exercises every code path in seconds on CPU.
         "Janus", "JanusPro",
-        // Helix (Figure AI 2025) / GPT4Point (Qi et al. 2024): ~6.7B dual-system
-        // VLAs (DecoderDim=4096 × 32 layers). A single full-model Adam step at
+        // Helix (Figure AI 2025): a ~6.7B dual-system
+        // VLA (DecoderDim=4096 × 32 layers). A single full-model Adam step at
         // paper scale cannot complete in the 120s CI budget on CPU at any
         // precision (profiled >580s/step fp64, still >120s float) — the
         // memory-bounded streaming training path makes such a step possible where
-        // it would OOM, but not unit-test-fast. The manual HelixTests /
-        // GPT4PointTests run the same dual-system architecture at reduced float
+        // it would OOM, but not unit-test-fast. The manual HelixTests
+        // run the same dual-system architecture at reduced float
         // scale (Janus precedent), exercising every code path in seconds. See
-        // ModelFamilyTests/NeuralNetworks/{HelixTests,GPT4PointTests}.
-        "Helix", "GPT4Point",
+        // ModelFamilyTests/NeuralNetworks/HelixTests.
+        "Helix",
 
         // OmniGen2 (VisionLanguage.Unified): paper-faithful unified understanding +
         // generation VLM (VisionDim=1024, DecoderDim=4096, 24 vision + 32 decoder layers,
@@ -1008,14 +1007,6 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
         // graduated after its kMaX loss, Predict and clone fixes (its entry below has the re-timing). The three
         // entries that remain (METER, MedSAM2, LISA) were not reported by those runs, so nothing measures them yet.
         // HeavyTimeoutScalingExecutorTests.GraduatedGeneratedClasses_CarryNoHeavyTimeoutTrait pins the list.
-        // KimiVL / KimiVLThinking (Kimi-VL, Moonshot 2025): 16B-parameter Mixture-of-Experts VLM (2B active) at its paper
-        // defaults (MoonViT encoder + MoE reasoning LM). Verified locally on the CI-matched serial J-M
-        // shard: it OOM-crashes the 16 GB testhost during the warm-up forward at DenseLayer.EnsureInitialized,
-        // which aborts the whole run and marks every following J-M class failed (pure collateral). Float
-        // cannot save it — 16B weights are ~64 GB even at fp32 — so it runs in the nightly HeavyTimeout lane
-        // at full paper scale. The model defaults stay 16B and fully user-customizable; only the default-gate test defers.
-        // KimiVLThinking is the same 16B MoE backbone with a reasoning head — same OOM profile, same deferral.
-        // Graduated to the PR gate (#1622); see the note at the top of this set.
         // TrOCR at paper scale: greedy decoding re-runs the whole decoder stack over the growing sequence at every
         // step (no KV cache), and random weights rarely emit end-of-sequence, so every Predict decodes to
         // MaxSequenceLength. Even ParameterCount_IsPositive, which predicts once to size the lazy layers, timed out
@@ -2499,7 +2490,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
         // precision rung; bound only generated-test repetition while retaining their public-option topology.
         "FTTransformerNetwork", "EdgeSAM", "Emu3", "DocOwl",
         "DenseNetNetwork", "Donut", "Emu", "ExtremeLearningMachine", "FastText",
-        "MCDropoutNeuralNetwork", "GPT4Point", "InternImage", "Janus",
+        "MCDropoutNeuralNetwork", "InternImage", "Janus",
         // InvestLM's 12-block decoder is floated for memory, but its generic
         // 100-step memorization probe still exceeds the per-test CPU timeout.
         // Keep the paper architecture and trim only repeated training probes.
@@ -4904,7 +4895,8 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
          // Florence-2: DaViT has a total stride of 32; 64 px is the smallest image with a 2x2 grid.
          : className == "Florence2" ? 64
          // Grounding DINO's fixture: a 64 px image gives the Swin levels 8x8, 4x4 and 2x2 and the extra level 1x1.
-         : className is "GroundingDINO" or "GroundedSAM2" ? 64
+         // Grounding DINO 1.5's: EfficientViT's 8x8, 4x4 and 2x2.
+         : className is "GroundingDINO" or "GroundingDINO15" or "GroundedSAM2" ? 64
          // GLaMM's fixture: CLIP reads 28 px (a 4x4 grid of 7 px patches).
          : className == "GLaMM" ? 28
          // SAM, SAM21, SlimSAM, MaskAdapter and Mask2Former are deliberately NOT in this list.
@@ -5816,7 +5808,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
     /// shape-mismatch this contract prevents.
     /// </summary>
     private static bool IsTokenConsumingVisionLanguageModel(string className)
-        => className is "GPT4Point" or "Helix" or "Octo" or "ViLT"
+        => className is "Helix" or "Octo" or "ViLT"
             // KOSMOS-1/2 are NOT here: their rebuilt CLIP ViT reads raw [3, H, W] images (Huang et al. 2023; Peng et al. 2023).
             // Florence-2 is not here either: its rebuilt DaViT encoder reads raw [3, H, W] images (Xiao et al. 2024).
             // Encoder-decoder VLM family (AiDotNet.VisionLanguage.Generative.*) built from
@@ -5845,17 +5837,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             // over-VisionDim contract, so they consume post-patch-embedding token tensors
             // [batch, num_tokens, VisionDim] — never raw [3, spatial, spatial] pixels. (Helix/Octo
             // are token-consuming too but listed above with their own vision dims.)
-            or "PaLME" or "RT2" or "GR00TN1" or "PiZero" or "ThreeDVLA"
-            // Point-cloud 3D VLM family (AiDotNet.VisionLanguage.ThreeD.*) built from
-            // CreateDefaultPointCloudVLMLayers: a point/vision encoder whose first
-            // MultiHeadAttention is sized to VisionDim, then a projection to DecoderDim +
-            // autoregressive decoder. Like the encoders above, the stack consumes
-            // post-embedding token tensors [batch, num_tokens, VisionDim] — the generic
-            // [3, spatial, spatial] image branch makes the first attention throw
-            // "Input embedding dimension (128) does not match weight dimension (512)".
-            // (GPT4Point/Helix are the same family but excluded from generation with manual
-            // reduced-float scaffolds; see the exclusion list.)
-            or "LEOVL" or "PointLLM" or "SceneLLM" or "ThreeDLLM" or "ThreeDGraphLLM";
+            or "PaLME" or "RT2" or "GR00TN1" or "PiZero" or "ThreeDVLA";
 
     /// <summary>
     /// The post-patch-embedding vision_dim for a <see cref="IsTokenConsumingVisionLanguageModel"/>
@@ -5865,7 +5847,6 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
     private static int GetTokenConsumingVlmVisionDim(string className)
         => className switch
         {
-            "GPT4Point" => 512,
             "Helix" => 1024,
             // Octo built at CI-smoke VisionDim=16 (see the Octo constructor branch in
             // EmitGeneratedTestClass): its paper default is Octo-Base scale (VisionDim 384, DecoderDim
@@ -5890,7 +5871,6 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             // branch in EmitGeneratedTestClass); the [1,4,128] token InputShape matches the
             // reduced VisionDim. Paper default (1024) with DecoderDim=4096 / 24+32 layers
             // OOMs on construction.
-            "LEOVL" or "PointLLM" or "SceneLLM" or "ThreeDLLM" or "ThreeDGraphLLM" => 128,
             _ => 768, // SigLIP2, ViLT
         };
 
@@ -5904,7 +5884,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
         => className switch
         {
             // Liu 2023 — DETR-style transformer decoder dim.
-            "GroundingDINO15" or "DINOX" => 256,
+            "DINOX" => 256,
             "OWLViT" => 32, // Generated public-options fixture; production default remains 768.
             "OWLv2" => 32, // Generated public-options fixture; production default remains 1024.
             // OWLv2 / Ferret / FerretV2 / GLaMM / Groma / Shikra — ViT-L/14 hidden dim.
@@ -6583,6 +6563,71 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "SamWindowSize = 2, SamGlobalAttention = new[] { 1 }, SamPromptDim = 16, SamMaskInChannels = 8, " +
                     "SamDecoderHeads = 2, SamDecoderMlpDim = 32, SamIouHiddenDim = 16, ModelMaxLength = 256 })";
             }
+            else if (model.ClassName == "PointLLM" && model.TypeParameterCount == 1)
+            {
+                // The paper's three parts at fixture scale through the public options: Point-BERT with 8 groups of 5
+                // points (width 32, two layers), the projector, and a two-layer LLaMA of width 32. Vicuna's tokenizer is
+                // not shipped; the fixture reads the small BPE model of the tokenizer reference test.
+                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
+                    "inputType: AiDotNet.Enums.InputType.TwoDimensional, " +
+                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.TextGeneration, " +
+                    "inputHeight: 40, inputWidth: 6, outputSize: 32), " +
+                    "new AiDotNet.VisionLanguage.ThreeD.PointLLMOptions { " +
+                    "Tokenizer = AiDotNet.Tests.VisionLanguage.GlammTokenizerReferenceTests.TestTokenizer(), " +
+                    "VocabSize = AiDotNet.Tests.VisionLanguage.GlammTokenizerReferenceTests.TestTokenizer().Model.Count + 3, " +
+                    "MaxPoints = 40, PointGroups = 8, PointGroupSize = 5, PointGroupDim = 48, PointEncoderDim = 32, " +
+                    "PointEncoderLayers = 2, PointEncoderHeads = 4, ProjectorHiddenDims = new[] { 24, 40 }, " +
+                    "LlmHidden = 32, LlmLayers = 2, LlmHeads = 4, LlmKeyValueHeads = 4, LlmIntermediate = 64, " +
+                    "MaxSequenceLength = 256, MaxGenerationLength = 4 })";
+            }
+            else if (model.ClassName == "GPT4Point" && model.TypeParameterCount == 1)
+            {
+                // Both frozen parts and the querying transformer at fixture scale through the public options. Without a tokenizer
+                // the language model reads the queries alone.
+                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
+                    "inputType: AiDotNet.Enums.InputType.TwoDimensional, " +
+                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.TextGeneration, " +
+                    "inputHeight: 24, inputWidth: 6, outputSize: 40), " +
+                    "new AiDotNet.VisionLanguage.ThreeD.GPT4PointOptions { PointGroups = 6, PointGroupSize = 4, PointGroupDim = 16, " +
+                    "PointEncoderDim = 24, PointEncoderLayers = 2, PointEncoderHeads = 2, FeatureDim = 20, NumQueries = 4, QueryDim = 24, " +
+                    "QueryLayers = 2, QueryHeads = 2, QueryFeedForwardDim = 32, VocabSize = 40, DecoderDim = 32, NumDecoderLayers = 2, " +
+                    "NumHeads = 4, FeedForwardDim = 64, MaxSequenceLength = 64, MaxGenerationLength = 4, BeamCount = 2 })";
+            }
+            else if (model.ClassName == "LEOVL" && model.TypeParameterCount == 1)
+            {
+                // The paper's network at fixture scale through its public options: points of 32 visual features, a mark and a
+                // position, and a two-layer Qwen of width 32. Without a tokenizer it reads the scene alone.
+                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
+                    "inputType: AiDotNet.Enums.InputType.TwoDimensional, " +
+                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.TextGeneration, " +
+                    "inputHeight: 24, inputWidth: 36, outputSize: 40), " +
+                    "new AiDotNet.VisionLanguage.ThreeD.LEOVLOptions { VocabSize = 40, DecoderDim = 32, NumDecoderLayers = 2, NumHeads = 4, " +
+                    "NumKeyValueHeads = 2, FeedForwardDim = 64, MaxSequenceLength = 256, LoraRank = 2, MaxGenerationLength = 4, BeamCount = 2 })";
+            }
+            else if (model.ClassName == "SceneLLM" && model.TypeParameterCount == 1)
+            {
+                // The paper's network at fixture scale through its public options: points of 4 semantic values, color and
+                // position, and a two-layer Llama of width 32. Without a tokenizer it reads the scene alone.
+                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
+                    "inputType: AiDotNet.Enums.InputType.TwoDimensional, " +
+                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.TextGeneration, " +
+                    "inputHeight: 24, inputWidth: 10, outputSize: 42), " +
+                    "new AiDotNet.VisionLanguage.ThreeD.SceneLLMOptions { SemanticFeatureDim = 4, ProjectorHiddenDim = 12, VocabSize = 40, " +
+                    "DecoderDim = 32, NumDecoderLayers = 2, NumHeads = 4, NumKeyValueHeads = 4, FeedForwardDim = 64, MaxSequenceLength = 256, " +
+                    "MaxGenerationLength = 4 })";
+            }
+            else if (model.ClassName == "ThreeDGraphLLM" && model.TypeParameterCount == 1)
+            {
+                // The published network at fixture scale through its public options: scenes of at most 8 objects with features
+                // of widths 6, 5 and 4, and a two-layer Llama of width 32. Without a tokenizer it reads the scene alone.
+                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
+                    "inputType: AiDotNet.Enums.InputType.TwoDimensional, " +
+                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.TextGeneration, " +
+                    "inputHeight: 5, inputWidth: 25, outputSize: 48), " +
+                    "new AiDotNet.VisionLanguage.ThreeD.ThreeDGraphLLMOptions { PointFeatureDim = 6, ImageFeatureDim = 5, " +
+                    "RelationFeatureDim = 4, MaxObjects = 8, VocabSize = 40, DecoderDim = 32, NumDecoderLayers = 2, NumHeads = 4, " +
+                    "NumKeyValueHeads = 2, FeedForwardDim = 64, LoraRank = 2, MaxSequenceLength = 256, MaxGenerationLength = 4, BeamCount = 2 })";
+            }
             else if (model.ClassName == "NeuralFP" && model.TypeParameterCount == 1)
             {
                 // The published network with half the blocks and a thirtieth of the channels, on the published 32 steps of a second.
@@ -6674,6 +6719,22 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "inputHeight: 64, inputWidth: 64, inputDepth: 3, outputSize: 32), " +
                     "new AiDotNet.VisionLanguage.Grounding.GroundingDINOOptions { ImageSize = 64, VisionDim = 16, " +
                     "SwinDepths = new[] { 1, 1, 2, 1 }, SwinHeads = new[] { 1, 2, 2, 4 }, SwinWindowSize = 4, SwinDropPathRate = 0.0, " +
+                    "TextHiddenSize = 32, TextLayers = 2, TextHeads = 2, TextIntermediateSize = 64, DecoderDim = 32, " +
+                    "NumVisionLayers = 1, NumDecoderLayers = 1, NumHeads = 4, FeedForwardDim = 64, NumSamplingPoints = 2, " +
+                    "NumQueryPositions = 10, MaxSequenceLength = 16, MaxDetections = 10, FusionDropPathRate = 0.0 })";
+            }
+            else if (model.ClassName == "GroundingDINO15" && model.TypeParameterCount == 1
+                     && typeName.StartsWith("AiDotNet.VisionLanguage.Grounding.", System.StringComparison.Ordinal))
+            {
+                // Grounding DINO 1.5 Edge at fixture scale through its public options: EfficientViT of widths 2 to 32 with
+                // one block per stage, and Grounding DINO's fixture sizes for the rest. Production keeps EfficientViT-L1,
+                // BERT-base and Grounding DINO's widths.
+                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
+                    "inputType: AiDotNet.Enums.InputType.ThreeDimensional, " +
+                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.ObjectDetection, " +
+                    "inputHeight: 64, inputWidth: 64, inputDepth: 3, outputSize: 32), " +
+                    "new AiDotNet.VisionLanguage.Grounding.GroundingDINO15Options { ImageSize = 64, VisionDim = 2, " +
+                    "BackboneDepths = new[] { 1, 1, 1, 1, 1 }, BackboneHeadDim = 8, " +
                     "TextHiddenSize = 32, TextLayers = 2, TextHeads = 2, TextIntermediateSize = 64, DecoderDim = 32, " +
                     "NumVisionLayers = 1, NumDecoderLayers = 1, NumHeads = 4, FeedForwardDim = 64, NumSamplingPoints = 2, " +
                     "NumQueryPositions = 10, MaxSequenceLength = 16, MaxDetections = 10, FusionDropPathRate = 0.0 })";
@@ -9655,21 +9716,6 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "boundaryConditions: new AiDotNet.PhysicsInformed.Interfaces.IBoundaryCondition<double>[0], " +
                     $"options: new AiDotNet.PhysicsInformed.Options.{model.ClassName}Options {{ NumCollocationPoints = 64 }})";
             }
-            else if (model.ClassName == "Gpt4VisionNeuralNetwork" && model.TypeParameterCount == 1)
-            {
-                // Every size bounded; production keeps the GPT-4V-scale defaults. imageSize 16 equals
-                // the pinned 16 x 16 architecture, which is where the vision fixture reads its shape.
-                constructorExpr = $"new {typeName}<double>(" +
-                    "architecture: new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
-                    "inputType: AiDotNet.Enums.InputType.ThreeDimensional, " +
-                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
-                    "inputHeight: 16, inputWidth: 16, inputDepth: 3, outputSize: 16), " +
-                    "tokenizer: AiDotNet.Tokenization.ClipTokenizerFactory.CreateShapeCompatibleForTesting(), " +
-                    "options: new AiDotNet.NeuralNetworks.Options.Gpt4VisionOptions { " +
-                    "EmbeddingDimension = 16, VisionDim = 16, MaxSequenceLength = 16, " +
-                    "ContextWindowSize = 64, ImageSize = 16, HiddenDim = 16, VisionLayers = 1, " +
-                    "NumLmLayers = 1, NumHeads = 2, PatchSize = 8, VocabSize = 49408 })";
-            }
             else if (model.ClassName == "MultiOutputGaussianProcess" && model.TypeParameterCount == 1)
             {
                 // The only required argument is the covariance kernel. GaussianKernel (the RBF /
@@ -12136,17 +12182,29 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "QFormerDim = 32, NumQFormerLayers = 2, NumQueryTokens = 8, NumQFormerHeads = 4, " +
                     "VocabSize = 32, DropoutRate = 0.0 })";
             }
-            else if (model.ClassName == "Qwen2VL" && model.TypeParameterCount == 1)
+            else if (model.ClassName is "Qwen2VL" or "QVQ72B" && model.TypeParameterCount == 1)
             {
                 // The published topology with small widths: patches of 7 px, four joined into a token.
                 constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
                     "inputType: AiDotNet.Enums.InputType.ThreeDimensional, " +
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.TextGeneration, " +
                     "inputHeight: 28, inputWidth: 56, inputDepth: 3, outputSize: 32), " +
-                    "new AiDotNet.VisionLanguage.InstructionTuned.Qwen2VLOptions { PatchSize = 7, VisionDim = 16, VisionNumHeads = 2, " +
+                    $"new AiDotNet.VisionLanguage.{(model.ClassName == "QVQ72B" ? "Reasoning.QVQ72B" : "InstructionTuned.Qwen2VL")}Options {{ PatchSize = 7, VisionDim = 16, VisionNumHeads = 2, " +
                     "VisionFfnDim = 32, NumVisionLayers = 2, DecoderDim = 32, DecoderNumHeads = 4, DecoderNumKeyValueHeads = 2, " +
                     "DecoderFfnDim = 64, NumDecoderLayers = 2, RotarySections = new[] { 2, 1, 1 }, VocabSize = 32, " +
                     "MaxSequenceLength = 256, MinPixels = 196, MaxPixels = 1568 })";
+            }
+            else if (model.ClassName is "KimiVL" or "KimiVLThinking" && model.TypeParameterCount == 1)
+            {
+                // The published topology with small widths: 7 px patches, one plain layer and one with experts.
+                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
+                    "inputType: AiDotNet.Enums.InputType.ThreeDimensional, " +
+                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.TextGeneration, " +
+                    "inputHeight: 28, inputWidth: 56, inputDepth: 3, outputSize: 32), " +
+                    $"new AiDotNet.VisionLanguage.Reasoning.{model.ClassName}Options {{ PatchSize = 7, VisionDim = 16, VisionNumHeads = 2, " +
+                    "VisionFfnDim = 32, NumVisionLayers = 2, PositionTableSize = 4, DecoderDim = 32, DecoderNumHeads = 4, DecoderFfnDim = 64, " +
+                    "NumDecoderLayers = 2, KeyValueRank = 8, PositionFreeHeadDim = 4, RotaryHeadDim = 4, ValueHeadDim = 8, NumExperts = 4, " +
+                    "NumSharedExperts = 1, ExpertFfnDim = 16, NumExpertsPerToken = 2, VocabSize = 32, MaxSequenceLength = 256, MaxVisualTokens = 8 })";
             }
             else if (model.ClassName == "LLaVANeXT" && model.TypeParameterCount == 1)
             {
@@ -13225,35 +13283,6 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "NumHeads = 2, NumQFormerHeads = 2, NumQueryTokens = 4, MaxVisualTokens = 4, " +
                     "VocabSize = 64, MaxSequenceLength = 8, MaxGenerationLength = 8, DropoutRate = 0.0 })";
             }
-            else if ((model.ClassName == "KimiVL" || model.ClassName == "KimiVLThinking")
-                     && typeName.StartsWith("AiDotNet.VisionLanguage.Reasoning.", System.StringComparison.Ordinal))
-            {
-                // Kimi-VL and Kimi-VL-Thinking are 16B-total / 2B-active MoE VLMs: a 1024-wide
-                // 24-layer MoonViT feeding a 4096-wide 28-layer / 32-head decoder over 384px images
-                // with a 128k vocabulary, plus 128K long-context and (for Thinking) a 4096-token
-                // reasoning chain. Both throw OutOfMemoryException in their generated forward probe
-                // on a 16 GB runner.
-                // Preserve the complete MoonViT -> resampler -> MoE-decoder topology at CI-smoke
-                // scale through the public options; 32px / sqrt(4 tokens) gives a legal 16px patch
-                // for ComputePatchSize(). The long-context / long-thinking switches are turned off
-                // because they size buffers independently of the dims above. Production defaults are
-                // unchanged.
-                string kimiOptionsType = model.ClassName == "KimiVL"
-                    ? "AiDotNet.VisionLanguage.Reasoning.KimiVLOptions"
-                    : "AiDotNet.VisionLanguage.Reasoning.KimiVLThinkingOptions";
-                string kimiLongContextFlag = model.ClassName == "KimiVL"
-                    ? "EnableLongContext = false"
-                    : "EnableLongThinking = false";
-                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
-                    "inputType: AiDotNet.Enums.InputType.ThreeDimensional, " +
-                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
-                    "inputHeight: 32, inputWidth: 32, inputDepth: 3, outputSize: 4), " +
-                    $"new {kimiOptionsType} {{ ImageSize = 32, " +
-                    "VisionDim = 32, DecoderDim = 32, ProjectionDim = 32, NumVisionLayers = 1, " +
-                    "NumDecoderLayers = 1, NumHeads = 2, MaxVisualTokens = 4, VocabSize = 64, " +
-                    "MaxSequenceLength = 8, MaxGenerationLength = 8, " +
-                    $"{kimiLongContextFlag}, DropoutRate = 0.0 }})";
-            }
             else if (model.ClassName == "Llama32Vision"
                      && typeName.StartsWith("AiDotNet.VisionLanguage.InstructionTuned.", System.StringComparison.Ordinal))
             {
@@ -13510,26 +13539,17 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "NumVisionLayers = 2, NumResamplerLayers = 1, NumDecoderLayers = 2, " +
                     "MaxVisualTokens = 4, NumHeads = 4, NumResamplerHeads = 4, DropoutRate = 0.0 })";
             }
-            else if ((model.ClassName is "LEOVL" or "PointLLM" or "SceneLLM" or "ThreeDLLM" or "ThreeDGraphLLM")
-                     && model.TypeParameterCount == 1
-                     && typeName.StartsWith(
-                         "AiDotNet.VisionLanguage.ThreeD.", System.StringComparison.Ordinal))
+            else if (model.ClassName == "ThreeDLLM" && model.TypeParameterCount == 1)
             {
-                // Point-cloud 3D VLM family (LEO-VL, PointLLM, SceneLLM, 3D-LLM, 3D-Graph-LLM) —
-                // all extend ThreeDVLMOptions and build CreateDefaultPointCloudVLMLayers at LLaMA-scale
-                // paper defaults (VisionDim 512-1024, DecoderDim=4096, 12+32 layers, ~7 B fp64 params)
-                // that OOM the runner on construction, before any assertion runs. Build the identical
-                // point-cloud VLM stack (VisionDim-wide encoder attention -> projection -> decoder) at
-                // CI-smoke width: all dims 128, 2 vision + 2 decoder layers, 4 heads. VisionDim=128
-                // keeps the encoder's first attention in lockstep with the [1,4,128] post-embedding
-                // token InputShape emitted for token-consuming VLMs (paper-faithful architecture, only
-                // the width/depth are reduced for CI).
+                // The querying transformer and Flan-T5 at fixture scale through the public options. Without a tokenizer the language
+                // model reads the queries and its end token.
                 constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
-                    "inputType: AiDotNet.Enums.InputType.OneDimensional, " +
-                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
-                    "inputSize: 128, outputSize: 4), " +
-                    $"new AiDotNet.VisionLanguage.ThreeD.{model.ClassName}Options {{ VisionDim = 128, DecoderDim = 128, " +
-                    "NumVisionLayers = 2, NumDecoderLayers = 2, NumHeads = 4, DropoutRate = 0.0 })";
+                    "inputType: AiDotNet.Enums.InputType.TwoDimensional, " +
+                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.TextGeneration, " +
+                    "inputHeight: 24, inputWidth: 23, outputSize: 40), " +
+                    "new AiDotNet.VisionLanguage.ThreeD.ThreeDLLMOptions { MaxPoints = 24, FeatureDim = 20, NumQueries = 4, QueryDim = 24, " +
+                    "QueryLayers = 2, QueryHeads = 2, QueryFeedForwardDim = 32, LocationTokens = 4, VocabSize = 40, DecoderDim = 32, KeyValueDim = 8, " +
+                    "NumHeads = 4, FeedForwardDim = 64, NumEncoderLayers = 2, NumDecoderLayers = 2, MaxGenerationLength = 4 })";
             }
             else if (model.ClassName == "MedFlamingo"
                      && model.TypeParameterCount == 1
@@ -14568,7 +14588,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                 // Excluding forecasters here keeps the architecture (inputSize) and
                 // the InputShape (below) on the 1-D forecasting contract.
                 // VisionLanguage models that consume POST-PATCH-EMBEDDING tokens
-                // [batch, num_tokens, vision_dim] (GPT4Point/Helix/Octo/SigLIP2/ViLT/Florence2)
+                // [batch, num_tokens, vision_dim] (Helix/Octo/SigLIP2/ViLT/Florence2)
                 // carry the Vision domain but must NOT be built as raw-image 3D inputs: their
                 // InputShape override feeds [1, 4, vision_dim] and their architecture inputSize
                 // must equal vision_dim. Excluding them here drops them through to the generic 1D
@@ -14732,7 +14752,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
 
                     // VisionLanguage models that consume POST-PATCH-EMBEDDING tokens
                     // [batch, num_tokens, vision_dim] (see the [1, 4, vision_dim] InputShape override
-                    // for GPT4Point / Helix / Octo / SigLIP2 / ViLT / Florence2): the architecture's
+                    // for Helix / Octo / SigLIP2 / ViLT / Florence2): the architecture's
                     // inputSize MUST equal that vision_dim. Otherwise the lazy fusion LayerNorm /
                     // attention resolves to 128 during the architecture-driven warm-up and the real
                     // vision_dim forward throws a gamma/weight shape mismatch.
@@ -15471,7 +15491,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                 sb.AppendLine("    protected override int[] InputShape => new[] { 2, 3, 32, 32 };");
                 sb.AppendLine("    protected override int[] OutputShape => new[] { 4 };");
             }
-            else if (model.ClassName is "LLaVANeXT" or "Qwen2VL")
+            else if (model.ClassName is "LLaVANeXT" or "Qwen2VL" or "QVQ72B" or "KimiVL" or "KimiVLThinking")
             {
                 sb.AppendLine("    protected override int[] InputShape => new[] { 3, 28, 56 };");
                 sb.AppendLine("    protected override int[] OutputShape => new[] { 1, 32 };");
@@ -15629,6 +15649,45 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             sb.AppendLine("    protected override int[] InputShape => new[] { 4, 32 };");
             sb.AppendLine("    protected override int[] OutputShape => new[] { 4 };");
         }
+        else if (model.ClassName == "ThreeDLLM")
+        {
+            // 24 points at the grid's first place with their features in; the scores of the answer's first token out.
+            sb.AppendLine("    protected override int[] InputShape => new[] { 1, 24, 23 };");
+            sb.AppendLine("    protected override int[] OutputShape => new[] { 1, 40 };");
+        }
+        else if (model.ClassName == "GPT4Point")
+        {
+            // 24 colored points in; the scores of the answer's first token out.
+            sb.AppendLine("    protected override int[] InputShape => new[] { 1, 24, 6 };");
+            sb.AppendLine("    protected override int[] OutputShape => new[] { 1, 40 };");
+        }
+        else if (model.ClassName == "LEOVL")
+        {
+            // 24 points of 32 visual features, a mark and a position in; the scores of the answer's first token out.
+            sb.AppendLine("    protected override int[] InputShape => new[] { 1, 24, 36 };");
+            sb.AppendLine("    protected override int[] OutputShape => new[] { 1, 40 };");
+        }
+        else if (model.ClassName == "SceneLLM")
+        {
+            // 24 points of 4 semantic values, color and position in; the scores of the answer's first token over the fixture's 40
+            // tokens and the two scene marks out.
+            sb.AppendLine("    protected override int[] InputShape => new[] { 1, 24, 10 };");
+            sb.AppendLine("    protected override int[] OutputShape => new[] { 1, 42 };");
+        }
+        else if (model.ClassName == "ThreeDGraphLLM")
+        {
+            // Five objects (features of 6 + 5, a box, and two relations of 4) in; the scores of the answer's first token over the
+            // fixture's 40 tokens and 8 object names out.
+            sb.AppendLine("    protected override int[] InputShape => new[] { 1, 5, 25 };");
+            sb.AppendLine("    protected override int[] OutputShape => new[] { 1, 48 };");
+        }
+        else if (model.ClassName == "PointLLM")
+        {
+            // A coloured cloud of 40 points in; the scores of the answer's first token over the fixture tokenizer's vocabulary
+            // out. Every invariant's step trains on a synthetic conversation (VisionLanguageTestBase).
+            sb.AppendLine("    protected override int[] InputShape => new[] { 1, 40, 6 };");
+            sb.AppendLine("    protected override int[] OutputShape => new[] { 1, AiDotNet.Tests.VisionLanguage.GlammTokenizerReferenceTests.TestTokenizer().Model.Count + 3 };");
+        }
         else if (isVisionModel && GroundingNetworkModels.Contains(model.ClassName))
         {
             // These read a 64 px RGB image and train every invariant's step through TrainGrounding with synthetic
@@ -15645,6 +15704,8 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             {
                 "GroundedSAM2" => "    protected override int[] OutputShape => new[] { 1, 32, 4, 4 };",
                 "GLaMM" => "    protected override int[] OutputShape => new[] { 1, 16, 32 };",
+                // Grounding DINO 1.5 Edge has no extra level: 64 + 16 + 4 tokens.
+                "GroundingDINO15" => "    protected override int[] OutputShape => new[] { 1, 84, 32 };",
                 _ => "    protected override int[] OutputShape => new[] { 1, 85, 32 };",
             });
             sb.AppendLine("    protected override int TrainingIterations => 3;");
@@ -16280,8 +16341,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
         }
         else if (isVisionModel && IsTokenConsumingVisionLanguageModel(model.ClassName))
         {
-            // These VisionLanguage models (GPT4Point — Qi et al. 2024;
-            // Helix — Figure AI 2025; Octo — Octo Model Team 2024;
+            // These VisionLanguage models (Helix — Figure AI 2025; Octo — Octo Model Team 2024;
             // SigLIP2 — Tschannen et al. 2025; ViLT — Kim et al. 2021)
             // begin their native layer chain with a LayerNormalization +
             // vision MultiHeadAttention(vision_dim) and therefore expect
@@ -16292,7 +16352,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             // hard-reject inside the first attention with `Input embedding
             // dimension (X) does not match weight dimension (Y)`. vision_dim
             // per each model's *Options.cs default:
-            //   GPT4Point.VisionDim = 512, Helix.VisionDim = 1024,
+            //   Helix.VisionDim = 1024,
             //   Octo.VisionDim = 384, SigLIP2.VisionEmbeddingDim = 768,
             //   ViLT.FusionDim = 768 (vision/text/fusion dims all 768, so
             //   the helper's projection layers collapse to identity and the
@@ -16418,11 +16478,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     else
                         sb.AppendLine($"    protected override int[] InputShape => ResolveModelDeclaredInputShape(new[] {{ 3, {spatial}, {spatial} }});");
                 }
-                // Gpt4Vision returns the pooled image embedding in the language space, embeddingDimension
-                // wide (pinned at 16). The generic [4] declared a training target of the wrong width.
-                sb.AppendLine(model.ClassName == "Gpt4VisionNeuralNetwork"
-                    ? "    protected override int[] OutputShape => new[] { 16 };"
-                    : "    protected override int[] OutputShape => new[] { 4 };");
+                sb.AppendLine("    protected override int[] OutputShape => new[] { 4 };");
             }
 
             // Paper-scale vision / vision-language encoders use the original

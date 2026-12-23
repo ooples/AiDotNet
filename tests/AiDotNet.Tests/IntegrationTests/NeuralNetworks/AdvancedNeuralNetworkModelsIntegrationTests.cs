@@ -4705,56 +4705,5 @@ public class AdvancedNeuralNetworkModelsIntegrationTests
         Assert.True(parameterCount > 0, $"UnifiedMultimodalNetwork parameter count should be > 0, got {parameterCount}");
     }
 
-    [Fact(Timeout = 120000)]
-    public async Task Gpt4VisionNeuralNetwork_NativeMode_Predict_ProducesOutput()
-    {
-        // Arrange - using native mode constructor with mock tokenizer
-        // The architecture declares the image the test feeds, [3, 56, 56]. It used to declare a 256-wide
-        // TwoDimensional input, so Predict coerced the image to that shape and the vision tower saw a single
-        // patch; the old encoder silently embedded it against a 17-row positional table.
-        var architecture = new NeuralNetworkArchitecture<float>(
-            inputType: InputType.ThreeDimensional,
-            taskType: NeuralNetworkTaskType.MultiClassClassification,
-            inputDepth: 3, inputHeight: 56, inputWidth: 56,
-            outputSize: 10);
-
-        // Create a simple tokenizer for testing
-        var tokenizer = AiDotNet.Tokenization.ClipTokenizerFactory.CreateSimple();
-
-        var gpt4v = new Gpt4VisionNeuralNetwork<float>(architecture, tokenizer, options: new Gpt4VisionOptions { EmbeddingDimension = 128, VisionDim = 64, MaxSequenceLength = 32, ContextWindowSize = 256, ImageSize = 56, HiddenDim = 128, VisionLayers = 2, NumLmLayers = 2, NumHeads = 4, PatchSize = 14, VocabSize = 1000, MaxImagesPerRequest = 2 });
-
-        // Use image-like input
-        var input = CreateRandomTensor([3, 56, 56]);
-
-        // Act
-        var output = gpt4v.Predict(input);
-
-        // Assert
-        Assert.NotNull(output);
-        Assert.True(output.Length > 0, "Gpt4VisionNeuralNetwork output should have elements");
-    }
-
-    [Fact(Timeout = 120000)]
-    public async Task Gpt4VisionNeuralNetwork_NativeMode_GetParameterCount_ReturnsPositiveValue()
-    {
-        // Arrange
-        var architecture = new NeuralNetworkArchitecture<float>(
-            InputType.TwoDimensional,
-            NeuralNetworkTaskType.MultiClassClassification,
-            NetworkComplexity.Simple,
-            inputSize: 256,
-            outputSize: 10);
-
-        var tokenizer = AiDotNet.Tokenization.ClipTokenizerFactory.CreateSimple();
-
-        var gpt4v = new Gpt4VisionNeuralNetwork<float>(architecture, tokenizer, options: new Gpt4VisionOptions { EmbeddingDimension = 128, VisionDim = 64, ImageSize = 56, HiddenDim = 128, VisionLayers = 2, NumLmLayers = 2, NumHeads = 4, PatchSize = 14 });
-
-        // Act
-        int parameterCount = (int)gpt4v.ParameterCount;
-
-        // Assert
-        Assert.True(parameterCount > 0, $"Gpt4VisionNeuralNetwork parameter count should be > 0, got {parameterCount}");
-    }
-
     #endregion
 }

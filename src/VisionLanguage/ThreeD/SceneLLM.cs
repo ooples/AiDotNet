@@ -1,48 +1,49 @@
-using AiDotNet.LearningRateSchedulers;
-using AiDotNet.Enums;
+using AiDotNet.Agentic.Models;
 using AiDotNet.Attributes;
+using AiDotNet.Enums;
 using AiDotNet.Extensions;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
+using AiDotNet.LearningRateSchedulers;
+using AiDotNet.ModelLoading;
+using AiDotNet.ModelLoading.Pretrained;
 using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
-using AiDotNet.Onnx;
+using AiDotNet.NeuralNetworks.Generation;
+using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Optimizers;
-using AiDotNet.VisionLanguage.Interfaces;
+using AiDotNet.TextToSpeech.CodecBased;
+using AiDotNet.Tokenization.Interfaces;
 
 namespace AiDotNet.VisionLanguage.ThreeD;
 
 /// <summary>
-/// Scene-LLM: voxel-based 3D scene understanding with language models.
+/// Scene-LLM (Fu et al. 2024): a language model that reads a 3D scene as voxels of visual features, answers questions about it,
+/// and plans the next step of a task while the scene changes.
 /// </summary>
-/// <typeparam name="T">The numeric type used for calculations.</typeparam>
 /// <remarks>
 /// <para>
-/// Scene-LLM (2024) extends language models for 3D visual understanding and reasoning using
-/// voxel-based scene representations. It discretizes 3D environments into voxel grids with
-/// semantic features, enabling language-guided spatial reasoning about object locations,
-/// room layouts, and navigation instructions in indoor environments.
+/// Built from the paper alone: the authors published neither code nor weights, so nothing here is checked against their
+/// implementation. It reads points of <see cref="SceneLLMOptions.SemanticFeatureDim"/> CLIP values, three of color and three of
+/// position. <see cref="Frame"/> lifts a camera image into such points; the pixel-wise CLIP features it needs come from
+/// elsewhere, as the paper does not say how it extracts them. Points of several frames, joined, are a scene.
 /// </para>
 /// <para>
-/// The published language model is not implemented yet: training, <c>Predict</c> and <c>EncodeImage</c> run a generic
-/// vision-language layer stack, and the methods that would give this model's answer throw <see cref="NotSupportedException"/>.
+/// Where the paper leaves a choice: clusters within a voxel are the connected parts of the nearest-neighbor graph of the
+/// positions; the projection's second layer ends at the language model's width, because the 768 the paper gives does not fit
+/// Llama 2 7B; and the words of a question follow the scene directly.
 /// </para>
-/// <para><b>References:</b>
-/// <list type="bullet"><item>Paper: "Scene-LLM: Extending Language Model for 3D Visual Understanding and Reasoning (Various, 2024)"</item></list></para>
-/// <para><b>For Beginners:</b> Scene-LLM is a vision-language model for voxel-based 3D scene
-/// understanding with language-guided spatial reasoning. Default values follow the original
-/// paper settings.</para>
+/// <para><b>For Beginners:</b> Give it a scanned room and ask "How many chairs are there?".</para>
 /// </remarks>
+/// <typeparam name="T">The numeric type used for calculations.</typeparam>
 /// <example>
 /// <code>
-/// // Create a Scene-LLM model for voxel-based 3D scene understanding
-/// // with language-guided spatial reasoning over indoor environments
-/// var architecture = new NeuralNetworkArchitecture&lt;double&gt;(
-///     inputType: InputType.TwoDimensional,
-///     taskType: NeuralNetworkTaskType.ImageClassification,
-///     inputHeight: 224, inputWidth: 224, inputDepth: 3, outputSize: 512);
-///
-/// var model = new SceneLLM&lt;double&gt;(architecture, new SceneLLMOptions());
+/// var model = new SceneLLM&lt;float&gt;(architecture, new SceneLLMOptions
+/// {
+///     Pretrained = PretrainedSource.HuggingFace("meta-llama/Llama-2-7b-hf"),
+/// });
+/// var frame = model.ToWorld(model.Frame(clipFeatures, image, depth, intrinsics), cameraToWorld);
+/// string answer = model.Answer(new[] { frame }, "Describe the scene in detail.");
 /// </code>
 /// </example>
 [ModelDomain(ModelDomain.Vision)]
@@ -50,7 +51,6 @@ namespace AiDotNet.VisionLanguage.ThreeD;
 [ModelDomain(ModelDomain.ThreeD)]
 [ModelCategory(ModelCategory.Transformer)]
 [ModelCategory(ModelCategory.FoundationModel)]
-[ModelTask(ModelTask.Classification)]
 [ModelTask(ModelTask.Generation)]
 [ModelComplexity(ModelComplexity.High)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
@@ -58,200 +58,298 @@ namespace AiDotNet.VisionLanguage.ThreeD;
     "Scene-LLM: Extending Language Model for 3D Visual Understanding and Reasoning",
     "https://arxiv.org/abs/2403.11401",
     Year = 2024,
-    Authors = "Fu et al."
+    Authors = "Rao Fu, Jingyu Liu, Xilun Chen, Yixin Nie, Wenhan Xiong"
 )]
 [PaperOptimizer(OptimizerKind.AdamW, LearningRate = 1e-5, ReferenceBatchSize = 64,
                 WarmupSteps = 1000, Phase = TrainingPhase.PreTraining,
-                Source = "Fu et al. 2024, Sec. 4: AdamW at a total batch size of 64, with a learning "
+                Source = "Fu et al. 2024, supplement 15.2: AdamW at a total batch size of 64, with a learning "
                         + "rate of 1e-5 to train the projection layer, starting with 1000 warmup steps "
                         + "at a warmup learning rate of 1e-6.")]
 [PaperOptimizer(OptimizerKind.AdamW, LearningRate = 2e-5, ReferenceBatchSize = 64,
                 WarmupSteps = 2000, Phase = TrainingPhase.FineTuning,
-                Source = "Fu et al. 2024, Sec. 4: the stage that finetunes the projection layer "
+                Source = "Fu et al. 2024, supplement 15.3: the stage that finetunes the projection layer "
                         + "together with the LLM uses a learning rate of 2e-5 and 2000 warmup steps, at "
                         + "the same total batch size of 64.")]
-public partial class SceneLLM<T> : VisionLanguageModelBase<T>, IThreeDVisionLanguageModel<T>
+public partial class SceneLLM<T> : VisualChatModelBase<T>
 {
+    private const string SceneStart = "[3D]", SceneEnd = "[/3D]", Bos = "<s>", Eos = "</s>";
+
+    // The paper's identifier for what the camera sees now.
+    private const string Saw = "I saw";
+
     private readonly SceneLLMOptions _options;
-
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
-    private bool _useNativeMode;
-    private bool _disposed;
-    private int _encoderLayerEnd;
+    private DenseLayer<T>[] _projection = Array.Empty<DenseLayer<T>>();
+    private LlamaNetwork<T>? _decoder;
+    private List<LayerBase<T>> _trained = new();
 
-    public SceneLLM(
-        NeuralNetworkArchitecture<T> architecture,
-        string modelPath,
-        SceneLLMOptions? options = null
-    )
-        : base(architecture)
+    /// <summary>Builds the model from its options, with the published language model when they name it.</summary>
+    /// <param name="architecture">The architecture.</param>
+    /// <param name="options">The options; null for the paper's.</param>
+    /// <param name="optimizer">The optimizer; null for the paper's AdamW of the training stage.</param>
+    public SceneLLM(NeuralNetworkArchitecture<T> architecture, SceneLLMOptions? options = null,
+        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null)
+        : base(architecture, maxGradNorm: (options ??= new SceneLLMOptions()).MaxGradNorm)
     {
-        _options = options ?? new SceneLLMOptions();
+        _options = options;
         Options = _options;
-        _useNativeMode = false;
-        base.ImageSize = _options.ImageSize;
-        base.ImageChannels = 3;
+        Validate(_options);
         base.EmbeddingDim = _options.DecoderDim;
-        PromptVocabularySize = _options.VocabSize;
-        if (string.IsNullOrWhiteSpace(modelPath))
-            throw new ArgumentException("Model path cannot be null or empty.", nameof(modelPath));
-        if (!File.Exists(modelPath))
-            throw new FileNotFoundException($"ONNX model not found: {modelPath}", modelPath);
-        _options.ModelPath = modelPath;
-        OnnxModel = new OnnxModel<T>(modelPath, _options.OnnxOptions);
+        _optimizer = optimizer ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this,
+            phase: _options.TrainingStage == SceneLLMTrainingStage.FeatureAlignment ? TrainingPhase.PreTraining : TrainingPhase.FineTuning,
+            learningRateOverride: _options.LearningRate, weightDecayOverride: _options.WeightDecay);
+        if (optimizer is null && _optimizer?.GetOptions() is GradientBasedOptimizerOptions<T, Tensor<T>, Tensor<T>> clipped)
+            clipped.MaxGradientNorm = _options.MaxGradNorm;
         InitializeLayers();
     }
 
-    public SceneLLM(
-        NeuralNetworkArchitecture<T> architecture,
-        SceneLLMOptions? options = null,
-        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null
-    )
-        : base(architecture)
+    /// <inheritdoc/>
+    protected internal override IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? TrainingOptimizer => _optimizer;
+
+    private protected override LlamaNetwork<T> Decoder => _decoder ?? throw new InvalidOperationException("The network is not built yet.");
+    private protected override ITokenizer? ConfiguredTokenizer => _options.Tokenizer;
+    private protected override PretrainedSource? PretrainedSource => _options.Pretrained;
+    private protected override int ContextLength => _options.MaxSequenceLength;
+    private protected override IReadOnlyList<LayerBase<T>> TrainableLayers => _trained;
+    private protected override IReadOnlyList<string> OwnTokens { get; } = new[] { SceneStart, SceneEnd };
+    private protected override string EndToken => Eos;
+
+    /// <inheritdoc/>
+    public override string ModelId => "Scene-LLM";
+
+    private protected override TextGenerationOptions PublishedGeneration => new() { MaxNewTokens = _options.MaxGenerationLength, Sample = false };
+
+    // ---- Points and voxels ----
+
+    private int PointWidth => _options.SemanticFeatureDim + 6;
+
+    private protected override int InputRank => 2;
+
+    private protected override string InputDescription =>
+        $"A scene must be [points, {PointWidth}]: {_options.SemanticFeatureDim} semantic values, three of color and three of position";
+
+    private protected override bool AcceptsInput(Tensor<T> input) => input.Shape[1] == PointWidth;
+
+    /// <summary>
+    /// Lifts a camera image into 3D: one point for every pixel with a depth, in the camera's coordinates (x right, y down, z
+    /// forward).
+    /// </summary>
+    /// <param name="features">The pixel-wise semantic features <c>[SemanticFeatureDim, height, width]</c>.</param>
+    /// <param name="image">The image <c>[3, height, width]</c>, 0 to 1.</param>
+    /// <param name="depth">Each pixel's distance along the camera's axis <c>[height, width]</c>; 0 where it is unknown.</param>
+    /// <param name="intrinsics">The camera matrix <c>[3, 3]</c>.</param>
+    /// <returns>The points <c>[points, SemanticFeatureDim + 6]</c>.</returns>
+    public Tensor<T> Frame(Tensor<T> features, Tensor<T> image, Tensor<T> depth, Tensor<T> intrinsics)
     {
-        _options = options ?? new SceneLLMOptions();
-        Options = _options;
-        _useNativeMode = true;
-        _optimizer = optimizer
-    ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this)
-    ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this);
-        base.ImageSize = _options.ImageSize;
-        base.ImageChannels = 3;
-        base.EmbeddingDim = _options.DecoderDim;
-        PromptVocabularySize = _options.VocabSize;
-        InitializeLayers();
+        PinholeCamera.Require(depth, nameof(depth), -1, -1);
+        int height = depth.Shape[0], width = depth.Shape[1];
+        PinholeCamera.Require(features, nameof(features), _options.SemanticFeatureDim, height, width);
+        PinholeCamera.Require(image, nameof(image), 3, height, width);
+        PinholeCamera.Require(intrinsics, nameof(intrinsics), 3, 3);
+        var (seen, positions) = PinholeCamera.Lift(depth, intrinsics, height, width);
+        return Engine.TensorConcatenate(new[]
+        {
+            PinholeCamera.Rows(Engine, features, seen), PinholeCamera.Rows(Engine, image, seen),
+            new Tensor<double>(positions, new[] { seen.Length, 3 }).Cast<T>(),
+        }, 1);
     }
 
-    /// <inheritdoc />
-    public int EmbeddingDimension => _options.DecoderDim;
-    int IVisualEncoder<T>.ImageSize => _options.ImageSize;
-    int IVisualEncoder<T>.ImageChannels => 3;
-    /// <inheritdoc />
-    public int MaxGenerationLength => _options.MaxGenerationLength;
-    /// <inheritdoc />
-    public int DecoderEmbeddingDim => _options.DecoderDim;
-    /// <inheritdoc />
-    public int MaxPoints => _options.MaxPoints;
-    /// <inheritdoc />
-    public int PointChannels => _options.PointChannels;
-
-    /// <inheritdoc />
-    public Tensor<T> EncodeImage(Tensor<T> image)
+    /// <summary>Moves points from the camera's coordinates to the world's.</summary>
+    /// <param name="points">Points <c>[points, SemanticFeatureDim + 6]</c>.</param>
+    /// <param name="cameraToWorld">The camera's pose <c>[4, 4]</c>.</param>
+    public Tensor<T> ToWorld(Tensor<T> points, Tensor<T> cameraToWorld)
     {
-        ThrowIfDisposed();
-        var p = PreprocessImage(image);
-        if (IsOnnxMode && OnnxModel is not null)
-            return L2Normalize(OnnxModel.Run(p));
-        var c = p;
-        for (int i = 0; i < _encoderLayerEnd; i++)
-            c = Layers[i].Forward(c);
-        return L2Normalize(c);
+        RequireInput(points, nameof(points));
+        PinholeCamera.Require(cameraToWorld, nameof(cameraToWorld), 4, 4);
+        return PinholeCamera.Move(Engine, points, cameraToWorld);
     }
 
-    /// <inheritdoc />
-    /// <exception cref="NotSupportedException">In native mode, because this model's published language model is not
-    /// implemented; in ONNX mode when a prompt is given, because the graph receives only the image.</exception>
-    public Tensor<T> GenerateFromImage(Tensor<T> image, string? prompt = null)
+    /// <summary>
+    /// The voxels the language model reads: one row for every voxel with points, the mean of the voxel's largest cluster. The
+    /// result is a scene itself, much smaller than the points; the model makes it from points by itself.
+    /// </summary>
+    /// <param name="points">Points <c>[points, SemanticFeatureDim + 6]</c>.</param>
+    /// <returns>The voxels <c>[voxels, SemanticFeatureDim + 6]</c>.</returns>
+    public Tensor<T> Voxelize(Tensor<T> points)
     {
-        ThrowIfDisposed();
-        return RunAnswerGraph(image, prompt);
+        RequireInput(points, nameof(points));
+        return Rows(SceneVoxels.Average(points.Cast<double>().ToArray(), PointWidth, _options.VoxelSize, _options.ClusterNeighbors));
     }
 
-    /// <inheritdoc />
-    /// <exception cref="NotSupportedException">Always, until the published architecture is implemented.</exception>
-    public Tensor<T> GenerateFrom3D(Tensor<T> pointCloud, string prompt) =>
-        throw NotImplementedToPaper(nameof(GenerateFrom3D));
+    /// <summary>
+    /// The scene after a new look at a part of it (the paper's equation 1): the voxels the frame sees are replaced by the
+    /// frame's, the others stay.
+    /// </summary>
+    /// <param name="scene">The scene so far, points or voxels.</param>
+    /// <param name="frame">The points of the new frame in the scene's coordinates.</param>
+    /// <returns>The voxels of the updated scene.</returns>
+    public Tensor<T> UpdateScene(Tensor<T> scene, Tensor<T> frame) =>
+        Rows(SceneVoxels.Update(Voxelize(scene).Cast<double>().ToArray(), Voxelize(frame).Cast<double>().ToArray(), PointWidth, _options.VoxelSize));
 
+    private Tensor<T> Rows(double[] values) => new Tensor<double>(values, new[] { values.Length / PointWidth, PointWidth }).Cast<T>();
+
+    // ---- Planning ----
+
+    /// <summary>
+    /// Plans the next step of a task (section 4.3): describes what the camera sees now, updates the scene with it, and asks for
+    /// the next step.
+    /// </summary>
+    /// <param name="scene">The scene so far, in world coordinates.</param>
+    /// <param name="frame">The points the camera sees now, in its own coordinates, as <see cref="Frame"/> returns them.</param>
+    /// <param name="cameraToWorld">The camera's pose <c>[4, 4]</c>.</param>
+    /// <param name="task">The task, such as "Put a knife in a blue container.".</param>
+    /// <param name="completedSteps">The steps already taken, oldest first.</param>
+    /// <param name="options">How to write; null for the model's settings.</param>
+    /// <returns>The step, what the camera sees, and the updated scene for the next call.</returns>
+    public SceneLLMPlan<T> PlanNextStep(Tensor<T> scene, Tensor<T> frame, Tensor<T> cameraToWorld, string task,
+        IReadOnlyList<string>? completedSteps = null, TextGenerationOptions? options = null)
+    {
+        if (string.IsNullOrWhiteSpace(task)) throw new ArgumentException("A task is needed.", nameof(task));
+        string seen = $"{Saw} {DescribeFrame(frame, options)}";
+        var updated = UpdateScene(scene, ToWorld(frame, cameraToWorld));
+        string request = string.Join(" ", new[] { seen, task }.Concat(completedSteps ?? Array.Empty<string>()).Append("Next-step:"));
+        return new SceneLLMPlan<T>(Answer(new[] { updated }, request, options), seen, updated);
+    }
+
+    /// <summary>Describes what a camera sees, after the paper's identifier "I saw".</summary>
+    /// <param name="frame">The points of a frame, in the camera's or the world's coordinates.</param>
+    /// <param name="options">How to write; null for the model's settings.</param>
+    public string DescribeFrame(Tensor<T> frame, TextGenerationOptions? options = null) => Answer(new[] { frame }, Saw, options);
+
+    // ---- The language model ----
+
+    private protected override void WritePrompt(VisualPrompt<T> prompt, IReadOnlyList<VisualChatTurn<T>> turns)
+    {
+        if (HasTokenizer) prompt.Token(Bos);
+        foreach (var turn in turns)
+            switch (turn.Role)
+            {
+                case ChatRole.System or ChatRole.User:
+                    if (turn.Role == ChatRole.System && turn.Images.Count > 0) throw new NotSupportedException("Scene-LLM reads scenes only in the user's messages.");
+                    foreach (var scene in turn.Images) prompt.Token(SceneStart).Features(Project(scene)).Token(SceneEnd);
+                    prompt.Text(turn.Text).Break();
+                    break;
+                case ChatRole.Assistant:
+                    prompt.Answer(turn.Text + Eos).Break();
+                    break;
+                default:
+                    throw new NotSupportedException($"Scene-LLM has no messages of role {turn.Role}.");
+            }
+    }
+
+    private Tensor<T> Project(Tensor<T> scene) =>
+        _projection[1].Forward(ActivationHelper.ExactGelu(_projection[0].Forward(Voxelize(scene)), Engine));
+
+    /// <inheritdoc/>
     protected override void InitializeLayers()
     {
-        if (!_useNativeMode)
+        if (_options is null || _decoder is not null) return;
+        if (Architecture.Layers is { Count: > 0 })
+            throw new NotSupportedException("Scene-LLM builds the paper's network from its options; custom layers are not supported.");
+        var layers = new List<LayerBase<T>>();
+        _projection = new[] { _options.ProjectorHiddenDim, _options.DecoderDim }
+            .Select(width => new DenseLayer<T>(width, (IActivationFunction<T>)new IdentityActivation<T>())).ToArray();
+        layers.AddRange(_projection);
+        var decoder = new LlamaNetwork<T>(Engine, layers, new LlamaConfiguration
+        {
+            VocabSize = _options.VocabSize + OwnTokens.Count, Hidden = _options.DecoderDim, Layers = _options.NumDecoderLayers, Heads = _options.NumHeads,
+            KeyValueHeads = _options.NumKeyValueHeads, Intermediate = _options.FeedForwardDim, RopeTheta = 10000, RmsEpsilon = 1e-5,
+        });
+        var random = Tensors.Helpers.RandomHelper.CreateSeededRandom(_options.Seed ?? 42);
+        LoadProjection(PyTorchLinear(random));
+        LoadLanguageModel(decoder, random);
+        _trained = _options.TrainingStage == SceneLLMTrainingStage.FeatureAlignment ? new List<LayerBase<T>>(_projection) : layers;
+        _decoder = decoder;
+        Layers.AddRange(layers);
+    }
+
+    /// <summary>Loads the projection's two linear layers, <c>projection.0</c> and <c>projection.2</c>.</summary>
+    internal void LoadProjection(TorchTensorSource source)
+    {
+        TorchParameters.Linear(Engine, _projection[0], PointWidth, _options.ProjectorHiddenDim, source, "projection.0.weight", "projection.0.bias");
+        TorchParameters.Linear(Engine, _projection[1], _options.ProjectorHiddenDim, _options.DecoderDim, source, "projection.2.weight", "projection.2.bias");
+    }
+
+    /// <summary>Loads the language model by Hugging Face's names.</summary>
+    internal void LoadLanguageModel(TorchTensorSource source) => Decoder.LoadTorchWeights(source);
+
+    // PyTorch's initialization of a linear layer: weights and biases uniform in ±1/√inputs.
+    private static TorchTensorSource PyTorchLinear(Random random)
+    {
+        double bound = 0;
+        return TorchTensorSource.From((name, shape) =>
+        {
+            if (name.EndsWith(".weight", StringComparison.Ordinal)) bound = 1 / Math.Sqrt(shape[1]);   // a layer's bias follows its weight
+            var values = new double[shape.Aggregate(1, (a, b) => a * b)];
+            for (int i = 0; i < values.Length; i++) values[i] = bound * (2 * random.NextDouble() - 1);
+            return values;
+        });
+    }
+
+    private void LoadLanguageModel(LlamaNetwork<T> decoder, Random random)
+    {
+        var initial = LlamaNetwork<T>.InitialWeights(random);
+        if (_options.Pretrained is not { } source)
+        {
+            decoder.LoadTorchWeights(initial);
             return;
-        if (Architecture.Layers is not null && Architecture.Layers.Count > 0)
-        {
-            Layers.AddRange(Architecture.Layers);
-            _encoderLayerEnd = Layers.Count / 2;
         }
-        else
+        var files = new PretrainedFiles(source);
+        var config = files.ReadConfig();
+        if ((string?)config["model_type"] is { } type && type != "llama")
+            throw new NotSupportedException($"{source} is a '{type}' model; Scene-LLM reads a Llama one.");
+        RequireConfig(config, source,
+            ("vocab_size", _options.VocabSize, nameof(SceneLLMOptions.VocabSize)),
+            ("num_hidden_layers", _options.NumDecoderLayers, nameof(SceneLLMOptions.NumDecoderLayers)),
+            ("num_attention_heads", _options.NumHeads, nameof(SceneLLMOptions.NumHeads)),
+            ("num_key_value_heads", _options.NumKeyValueHeads, nameof(SceneLLMOptions.NumKeyValueHeads)),
+            ("rope_theta", 10000, "the model's rotary base"),
+            ("rms_norm_eps", 1e-5, "the model's epsilon"));
+        using var weights = files.OpenWeights(PretrainedFiles.TransformersWeights, _ => true);
+        decoder.LoadTorchWeights(new ResizedTokenSource(weights.Weights, initial, _options.VocabSize, "model.embed_tokens.weight", "lm_head.weight"));
+        weights.RequireAllUsed(name => name.EndsWith("rotary_emb.inv_freq", StringComparison.Ordinal));
+    }
+
+    private static void Validate(SceneLLMOptions options)
+    {
+        void Positive(double value, string name)
         {
-            Layers.AddRange(
-                LayerHelper<T>.CreateDefaultPointCloudVLMLayers(
-                    // Was hard-coded 512; drive the encoder's vision-token dim from the configured
-                    // VisionDim so the encoder, the declared option, and the post-embedding token
-                    // input all agree (mirrors the LEOVL fix; see AiDotNet.Tensors#775 context).
-                    _options.VisionDim,
-                    _options.DecoderDim,
-                    _options.NumVisionLayers,
-                    _options.NumDecoderLayers,
-                    _options.NumHeads,
-                    _options.DropoutRate
-                )
-            );
-            ComputeEncoderDecoderBoundary();
+            if (!(value > 0) || double.IsInfinity(value)) throw new ArgumentOutOfRangeException(name, value, $"{name} must be positive.");
         }
+        Positive(options.SemanticFeatureDim, nameof(options.SemanticFeatureDim));
+        Positive(options.VoxelSize, nameof(options.VoxelSize));
+        Positive(options.ClusterNeighbors, nameof(options.ClusterNeighbors));
+        Positive(options.ProjectorHiddenDim, nameof(options.ProjectorHiddenDim));
+        Positive(options.VocabSize, nameof(options.VocabSize));
+        Positive(options.MaxSequenceLength, nameof(options.MaxSequenceLength));
+        Positive(options.MaxGenerationLength, nameof(options.MaxGenerationLength));
+        if (options.LearningRate is { } rate) Positive(rate, nameof(options.LearningRate));
+        if (!(options.WeightDecay >= 0)) throw new ArgumentOutOfRangeException(nameof(options.WeightDecay), options.WeightDecay, "WeightDecay must not be negative.");
+        if (!Enum.IsDefined(typeof(SceneLLMTrainingStage), options.TrainingStage))
+            throw new ArgumentOutOfRangeException(nameof(options.TrainingStage), options.TrainingStage, "Unknown training stage.");
     }
 
-    private void ComputeEncoderDecoderBoundary()
-    {
-        int lpb = _options.DropoutRate > 0 ? 6 : 5;
-        _encoderLayerEnd = _options.NumVisionLayers * lpb + 4;
-    }
+    /// <inheritdoc/>
+    protected override bool SupportsParameterMutation => true;
 
+    /// <inheritdoc/>
+    protected override Tensor<T> PreprocessImage(Tensor<T> image) => image;
 
-    /// <inheritdoc />
-    protected override Tensor<T> PredictCore(Tensor<T> input)
-    {
-        ThrowIfDisposed();
-        if (IsOnnxMode && OnnxModel is not null)
-            return OnnxModel.Run(input);
-        var c = input;
-        foreach (var l in Layers)
-            c = l.Forward(c);
-        return c;
-    }
-
-    /// <inheritdoc />
-    /// <remarks>In this mode the weights belong to the loaded graph. The base refuses the
-    /// write on every parameter surface, so the guard is stated once here instead of being
-    /// repeated -- and cannot be applied to one surface and forgotten on another.</remarks>
-    protected override bool SupportsParameterMutation => _useNativeMode;
-    /// <inheritdoc />
-    protected override Tensor<T> PreprocessImage(Tensor<T> image) =>
-        NormalizeImage(image, _options.ImageMean, _options.ImageStd);
-
-    /// <inheritdoc />
+    /// <inheritdoc/>
     protected override Tensor<T> PostprocessOutput(Tensor<T> output) => output;
 
-    /// <inheritdoc />
+    /// <inheritdoc/>
     public override ModelMetadata<T> GetModelMetadata()
     {
-        var m = new ModelMetadata<T>
+        var metadata = new ModelMetadata<T>
         {
-            Name = _useNativeMode ? "Scene-LLM-Native" : "Scene-LLM-ONNX",
-            Description = "Scene-LLM: voxel-based 3D scene understanding with language models.",
-            FeatureCount = _options.DecoderDim,
-            Complexity = _options.NumVisionLayers + _options.NumDecoderLayers,
+            Name = "Scene-LLM",
+            Description = "Scene-LLM: Extending Language Model for 3D Visual Understanding and Reasoning (Fu et al., 2024)",
+            FeatureCount = PointWidth,
+            Complexity = _options.NumDecoderLayers,
         };
-        m.AdditionalInfo["Architecture"] = "Scene-LLM";
-        m.AdditionalInfo["LanguageModel"] = _options.LanguageModelName;
-        return m;
-    }
-
-
-
-
-
-    private void ThrowIfDisposed()
-    {
-        if (_disposed)
-            throw new ObjectDisposedException(GetType().FullName ?? nameof(SceneLLM<T>));
-    }
-
-    /// <inheritdoc />
-    protected override void Dispose(bool disposing)
-    {
-        if (_disposed)
-            return;
-        _disposed = true;
-        base.Dispose(disposing);
+        metadata.AdditionalInfo["Architecture"] = "Scene-LLM";
+        metadata.AdditionalInfo["VoxelSize"] = _options.VoxelSize.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        return metadata;
     }
 }

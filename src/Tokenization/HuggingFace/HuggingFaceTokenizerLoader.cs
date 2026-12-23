@@ -76,6 +76,11 @@ namespace AiDotNet.Tokenization.HuggingFace
                 return LoadSentencePieceModel(files, LlamaSentencePieceModelFile);
             }
 
+            if (files.Exists(TiktokenTokenizer.ModelFile) && files.Exists("tokenizer_config.json"))
+            {
+                return TiktokenTokenizer.Load(files);
+            }
+
             // Determine which vocab file exists (BERT uses vocab.txt, GPT uses vocab.json)
             var vocabFile = files.Exists("vocab.json") ? "vocab.json" : "vocab.txt";
 
@@ -119,6 +124,10 @@ namespace AiDotNet.Tokenization.HuggingFace
                         TrimOffsets = true
                     };
                 }
+                else if (tokenizerClass.Contains("clip"))
+                {
+                    return LoadClipTokenizer(files, vocabFile, decoderAddedTokens);
+                }
 
                 return LoadBpeTokenizer(
                     files,
@@ -159,6 +168,30 @@ namespace AiDotNet.Tokenization.HuggingFace
         }
 
         /// <summary>
+        /// Loads CLIP's tokenizer from its vocab.json and merges.txt, as Hugging Face's <c>CLIPTokenizer</c> builds it:
+        /// lower-cased text in Unicode form C, byte-level BPE whose words end in <c>&lt;/w&gt;</c>, and the start and end
+        /// tokens around the sequence. A vocabulary without that marker is read as plain BPE.
+        /// </summary>
+        private static BpeTokenizer LoadClipTokenizer(
+            TokenizerFiles files, string vocabFile, List<(int Id, string Content, bool Special)>? addedTokens)
+        {
+            var specialTokens = SpecialTokens.Clip();
+            var pipeline = new BpePipelineOptions
+            {
+                Normalizers = new TextNormalizerStep[]
+                {
+                    new UnicodeNormalizer(System.Text.NormalizationForm.FormC),
+                    new ReplaceNormalizer(new Regex(@"\s+", RegexOptions.CultureInvariant, PipelineRegexTimeout), " "),
+                    new LowercaseNormalizer(),
+                },
+                EndOfWordSuffix = "</w>",
+                PostProcessorPrefix = new[] { specialTokens.BosToken },
+                PostProcessorSuffix = new[] { specialTokens.EosToken },
+            };
+            return LoadBpeTokenizer(files, vocabFile, specialTokens, "clip", false, addedTokens, pipeline, ClipTokenizerFactory.ClipPattern);
+        }
+
+        /// <summary>
         /// Loads a BPE tokenizer from HuggingFace format.
         /// </summary>
         private static BpeTokenizer LoadBpeTokenizer(
@@ -168,7 +201,8 @@ namespace AiDotNet.Tokenization.HuggingFace
             string tokenizerClass = "",
             bool addBosToken = false,
             List<(int Id, string Content, bool Special)>? addedTokens = null,
-            BpePipelineOptions? pipeline = null)
+            BpePipelineOptions? pipeline = null,
+            string? pattern = null)
         {
             if (!files.Exists(vocabFile))
                 throw new FileNotFoundException($"Vocabulary file not found: {files.Describe(vocabFile)}");
@@ -181,6 +215,13 @@ namespace AiDotNet.Tokenization.HuggingFace
 
             if (vocabDict == null)
                 throw new InvalidOperationException("Failed to parse vocabulary");
+
+            // A vocabulary of the user's own without the end-of-word marker is plain BPE over CLIP's word pattern.
+            if (pipeline is { EndOfWordSuffix.Length: > 0 } && !vocabDict.Keys.Any(k => k.EndsWith(pipeline.EndOfWordSuffix, StringComparison.Ordinal)))
+            {
+                pipeline = null;
+                tokenizerClass = string.Empty;
+            }
 
             var specialTokenStrings = new HashSet<string>(StringComparer.Ordinal);
             if (addedTokens != null)
@@ -214,7 +255,8 @@ namespace AiDotNet.Tokenization.HuggingFace
 
             foreach (var line in mergeLines)
             {
-                if (string.IsNullOrWhiteSpace(line) || line.StartsWith("#", StringComparison.Ordinal))
+                // Only the header is a comment: "# #" is a merge.
+                if (string.IsNullOrWhiteSpace(line) || line.StartsWith("#version", StringComparison.Ordinal))
                     continue;
 
                 int spaceIdx = line.IndexOf(' ');
@@ -229,18 +271,19 @@ namespace AiDotNet.Tokenization.HuggingFace
                 || tokenizerClass.Contains("bart")
                 || tokenizerClass.Contains("qwen")
                 || tokenizerClass.Contains("llama")
+                || tokenizerClass.Contains("clip")
                 || vocabDict.Keys.Any(k => k.IndexOf('\u0120') >= 0);
 
             if (pipeline is not null)
             {
-                return new BpeTokenizer(vocabulary, merges, specialTokens, null, byteLevel, specialTokenStrings, pipeline);
+                return new BpeTokenizer(vocabulary, merges, specialTokens, pattern, byteLevel, specialTokenStrings, pipeline);
             }
 
             return new BpeTokenizer(
                 vocabulary,
                 merges,
                 specialTokens,
-                pattern: null,
+                pattern: pattern,
                 byteLevel: byteLevel,
                 specialTokenStrings: specialTokenStrings,
                 addBosToken: addBosToken,
@@ -494,7 +537,7 @@ namespace AiDotNet.Tokenization.HuggingFace
 
             var filesToDownload = new[]
             {
-                "tokenizer.json", "tokenizer_config.json", SentencePieceModelFile, LlamaSentencePieceModelFile,
+                "tokenizer.json", "tokenizer_config.json", SentencePieceModelFile, LlamaSentencePieceModelFile, TiktokenTokenizer.ModelFile,
                 "vocab.json", "vocab.txt", "merges.txt"
             };
 
@@ -511,8 +554,8 @@ namespace AiDotNet.Tokenization.HuggingFace
         }
 
         /// <summary>
-        /// Whether <paramref name="directory"/> holds a tokenizer that needs no further file: a <c>tokenizer.json</c>
-        /// or a SentencePiece model, each with its <c>tokenizer_config.json</c>.
+        /// Whether <paramref name="directory"/> holds a tokenizer that needs no further file: a <c>tokenizer.json</c>,
+        /// a SentencePiece model or a tiktoken model, each with its <c>tokenizer_config.json</c>.
         /// </summary>
         internal static bool HasCompleteTokenizer(string directory)
         {
@@ -522,6 +565,7 @@ namespace AiDotNet.Tokenization.HuggingFace
             // merges.txt sits next to it (otherwise the BPE files are read, and must be present).
             return File.Exists(Path.Combine(directory, "tokenizer.json"))
                 || File.Exists(Path.Combine(directory, SentencePieceModelFile))
+                || File.Exists(Path.Combine(directory, TiktokenTokenizer.ModelFile))
                 || (File.Exists(Path.Combine(directory, LlamaSentencePieceModelFile))
                     && !File.Exists(Path.Combine(directory, "vocab.json"))
                     && !File.Exists(Path.Combine(directory, "merges.txt")));
@@ -724,6 +768,7 @@ namespace AiDotNet.Tokenization.HuggingFace
                 PreTokenization = preTokenization,
                 MetaspaceReplacement = metaspaceReplacement,
                 ByteFallback = model["byte_fallback"]?.Type == JTokenType.Boolean && (model["byte_fallback"]?.Value<bool>() ?? false),
+                EndOfWordSuffix = model["end_of_word_suffix"]?.Type == JTokenType.String ? model["end_of_word_suffix"]?.Value<string>() ?? string.Empty : string.Empty,
                 FuseUnknown = model["fuse_unk"]?.Type == JTokenType.Boolean && (model["fuse_unk"]?.Value<bool>() ?? false),
                 Decoders = decoders,
                 PostProcessorPrefix = prefix,

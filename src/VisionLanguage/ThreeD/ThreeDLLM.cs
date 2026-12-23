@@ -1,48 +1,49 @@
-using AiDotNet.LearningRateSchedulers;
-using AiDotNet.Enums;
+using System.Text.RegularExpressions;
+using AiDotNet.Agentic.Models;
 using AiDotNet.Attributes;
+using AiDotNet.Enums;
 using AiDotNet.Extensions;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
+using AiDotNet.LearningRateSchedulers;
+using AiDotNet.ModelLoading;
+using AiDotNet.ModelLoading.Pretrained;
 using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
-using AiDotNet.Onnx;
+using AiDotNet.NeuralNetworks.Generation;
+using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Optimizers;
-using AiDotNet.VisionLanguage.Interfaces;
+using AiDotNet.TextToSpeech.CodecBased;
+using AiDotNet.Tokenization.Interfaces;
+using AiDotNet.Tokenization.Models;
 
 namespace AiDotNet.VisionLanguage.ThreeD;
 
 /// <summary>
-/// 3D-LLM: injects 3D spatial features into large language models.
+/// 3D-LLM (Hong et al. 2023): answers questions and holds dialogues about a scene or an object given as points with features.
 /// </summary>
-/// <typeparam name="T">The numeric type used for calculations.</typeparam>
 /// <remarks>
 /// <para>
-/// 3D-LLM (UCLA, 2023) injects 3D spatial features into large language models by rendering
-/// multi-view images from 3D scenes and projecting 2D features back into 3D space. This
-/// enables the LLM to understand spatial layouts, answer questions about 3D environments,
-/// and follow language-guided navigation instructions within reconstructed 3D scenes.
+/// BLIP-2 read in three dimensions: 32 learned queries of a querying transformer read the points' features, to which an encoding of
+/// their places is added, and Flan-T5 reads the queries with the question and writes the answer. It follows the released code (MIT)
+/// and reads its weights.
 /// </para>
 /// <para>
-/// The published language model is not implemented yet: training, <c>Predict</c> and <c>EncodeImage</c> run a generic
-/// vision-language layer stack, and the methods that would give this model's answer throw <see cref="NotSupportedException"/>.
+/// The model reads features, as the published one does: they come from pictures of the scene, where EVA-CLIP ViT-g encodes the
+/// regions Segment Anything finds, and are carried onto the points by the pictures' depth. Those steps are not part of 3D-LLM.
+/// <see cref="Scene"/> puts places and features into the one tensor the model reads.
 /// </para>
-/// <para><b>References:</b>
-/// <list type="bullet"><item>Paper: "3D-LLM: Injecting the 3D World into Large Language Models (UCLA, 2023)"</item></list></para>
-/// <para><b>For Beginners:</b> 3D-LLM is a vision-language model that enables language
-/// understanding of 3D environments and scenes. Default values follow the original paper
-/// settings.</para>
+/// <para><b>For Beginners:</b> Give it a scanned room and ask "What should I do to tidy up this room?".</para>
 /// </remarks>
+/// <typeparam name="T">The numeric type used for calculations.</typeparam>
 /// <example>
 /// <code>
-/// // Create a 3D-LLM model for injecting 3D spatial features into LLMs
-/// // enabling language-guided 3D scene navigation and understanding
-/// var architecture = new NeuralNetworkArchitecture&lt;double&gt;(
-///     inputType: InputType.TwoDimensional,
-///     taskType: NeuralNetworkTaskType.ImageClassification,
-///     inputHeight: 224, inputWidth: 224, inputDepth: 3, outputSize: 512);
-///
-/// var model = new ThreeDLLM&lt;double&gt;(architecture, new ThreeDLLMOptions());
+/// var model = new ThreeDLLM&lt;float&gt;(architecture, new ThreeDLLMOptions
+/// {
+///     Pretrained = PretrainedSource.Safetensors("models/3d-llm"),   // the folder with the authors' .pth file
+///     TextModel = PretrainedSource.HuggingFace("google/flan-t5-xl"),
+/// });
+/// string answer = model.Answer(new[] { model.Scene(places, features) }, "Where is the sofa located?");
 /// </code>
 /// </example>
 [ModelDomain(ModelDomain.Vision)]
@@ -50,7 +51,6 @@ namespace AiDotNet.VisionLanguage.ThreeD;
 [ModelDomain(ModelDomain.ThreeD)]
 [ModelCategory(ModelCategory.Transformer)]
 [ModelCategory(ModelCategory.FoundationModel)]
-[ModelTask(ModelTask.Classification)]
 [ModelTask(ModelTask.Generation)]
 [ModelComplexity(ModelComplexity.High)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
@@ -67,188 +67,272 @@ namespace AiDotNet.VisionLanguage.ThreeD;
                         + "decay of 0.05, under a linear warmup over the initial 1K steps rising from "
                         + "1e-8 to 1e-5, followed by a cosine decay to a minimum learning rate of 0. The "
                         + "1e-5 warmup endpoint is the peak rate.")]
-public partial class ThreeDLLM<T> : VisionLanguageModelBase<T>, IThreeDVisionLanguageModel<T>
+public partial class ThreeDLLM<T> : EncoderDecoderChatModelBase<T>
 {
+    private static readonly Regex Punctuation = new("[.!\"()*#:;~]", RegexOptions.CultureInvariant, TimeSpan.FromSeconds(5));
+
+    private static readonly IReadOnlyList<string> PublishedFiles = new[]
+    {
+        "pretrain_blip2_sam_flant5xl_v2.pth", "pretrain_blip2_sam_flant5xl_v1.pth", "blip2_pretrained_flant5xl.pth",
+    };
+
     private readonly ThreeDLLMOptions _options;
-
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
-    private bool _useNativeMode;
-    private bool _disposed;
-    private int _encoderLayerEnd;
+    private readonly Random _random;
+    private readonly string[] _locations;
+    private ThreeDLlmNetwork<T>? _network;
 
-    public ThreeDLLM(
-        NeuralNetworkArchitecture<T> architecture,
-        string modelPath,
-        ThreeDLLMOptions? options = null
-    )
-        : base(architecture)
+    /// <summary>Builds the model from its options, with the published weights when they name them.</summary>
+    /// <param name="architecture">The architecture.</param>
+    /// <param name="options">The options; null for the published sizes.</param>
+    /// <param name="optimizer">The optimizer; null for the paper's AdamW.</param>
+    public ThreeDLLM(NeuralNetworkArchitecture<T> architecture, ThreeDLLMOptions? options = null,
+        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null)
+        : base(architecture, maxGradNorm: (options ??= new ThreeDLLMOptions()).MaxGradNorm)
     {
-        _options = options ?? new ThreeDLLMOptions();
+        _options = options;
         Options = _options;
-        _useNativeMode = false;
-        base.ImageSize = _options.ImageSize;
-        base.ImageChannels = 3;
+        Validate(_options);
+        _random = Tensors.Helpers.RandomHelper.CreateSeededRandom((_options.Seed ?? 42) + 1);
+        _locations = Enumerable.Range(0, _options.LocationTokens).Select(i => $"<loc{i}>").ToArray();
         base.EmbeddingDim = _options.DecoderDim;
-        PromptVocabularySize = _options.VocabSize;
-        if (string.IsNullOrWhiteSpace(modelPath))
-            throw new ArgumentException("Model path cannot be null or empty.", nameof(modelPath));
-        if (!File.Exists(modelPath))
-            throw new FileNotFoundException($"ONNX model not found: {modelPath}", modelPath);
-        _options.ModelPath = modelPath;
-        OnnxModel = new OnnxModel<T>(modelPath, _options.OnnxOptions);
+        _optimizer = optimizer ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this,
+            warmupStepsOverride: _options.WarmupSteps == 0 ? -1 : _options.WarmupSteps, learningRateOverride: _options.LearningRate, weightDecayOverride: _options.WeightDecay);
+        if (optimizer is null && _optimizer?.GetOptions() is AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>> adamW)
+        {
+            adamW.ExcludeBiasFromWeightDecay = true;
+            adamW.EnableGradientClipping = _options.MaxGradNorm > 0;
+            if (_options.MaxGradNorm > 0) adamW.MaxGradientNorm = _options.MaxGradNorm;
+        }
         InitializeLayers();
     }
 
-    public ThreeDLLM(
-        NeuralNetworkArchitecture<T> architecture,
-        ThreeDLLMOptions? options = null,
-        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null
-    )
-        : base(architecture)
+    private ThreeDLlmNetwork<T> Network => _network ?? throw new InvalidOperationException("The network is not built yet.");
+
+    /// <inheritdoc/>
+    protected internal override IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? TrainingOptimizer => _optimizer;
+
+    private protected override T5Seq2Seq<T> TextModel => Network.TextModel;
+    private protected override Random DropoutRandom => _random;
+    private protected override int MaxTrainingAnswerTokens => _options.MaxAnswerTokens;
+    private protected override ITokenizer? ConfiguredTokenizer => _options.Tokenizer;
+    private protected override PretrainedSource? PretrainedSource => _options.TextModel;
+    private protected override IReadOnlyList<LayerBase<T>> TrainableLayers => Network.Trained;
+    private protected override IReadOnlyList<string> OwnTokens => _locations;
+
+    /// <inheritdoc/>
+    public override string ModelId => "3D-LLM";
+
+    private protected override TextGenerationOptions PublishedGeneration => new()
     {
-        _options = options ?? new ThreeDLLMOptions();
-        Options = _options;
-        _useNativeMode = true;
-        _optimizer = optimizer
-    ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this)
-    ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this);
-        base.ImageSize = _options.ImageSize;
-        base.ImageChannels = 3;
-        base.EmbeddingDim = _options.DecoderDim;
-        PromptVocabularySize = _options.VocabSize;
-        InitializeLayers();
+        MaxNewTokens = _options.MaxGenerationLength, Sample = false, BeamCount = _options.BeamCount, RepetitionPenalty = _options.RepetitionPenalty,
+    };
+
+    private protected override int InputRank => 2;
+
+    private protected override string InputDescription =>
+        $"A scene must be [points, {3 + _options.FeatureDim}]: a point's place along each axis and its features, as Scene builds it";
+
+    private protected override bool AcceptsInput(Tensor<T> input) => input.Shape[1] == 3 + _options.FeatureDim;
+
+    /// <summary>Puts a scene into the one tensor the model reads.</summary>
+    /// <param name="places">The points' places <c>[points, 3]</c>, in whole steps from 0 to <see cref="ThreeDLLMOptions.GridSize"/> - 1.</param>
+    /// <param name="features">The points' features <c>[points, FeatureDim]</c>.</param>
+    /// <returns>The scene <c>[points, 3 + FeatureDim]</c>.</returns>
+    public Tensor<T> Scene(Tensor<T> places, Tensor<T> features)
+    {
+        if (places is null) throw new ArgumentNullException(nameof(places));
+        if (features is null) throw new ArgumentNullException(nameof(features));
+        if (places.Rank != 2 || places.Shape[1] != 3 || features.Rank != 2 || features.Shape[1] != _options.FeatureDim || features.Shape[0] != places.Shape[0])
+            throw new ArgumentException($"A scene needs places [points, 3] and features [points, {_options.FeatureDim}] of the same points.", nameof(features));
+        return Engine.TensorConcatenate(new[] { places, features }, 1);
     }
 
-    /// <inheritdoc />
-    public int EmbeddingDimension => _options.DecoderDim;
-    int IVisualEncoder<T>.ImageSize => _options.ImageSize;
-    int IVisualEncoder<T>.ImageChannels => 3;
-    /// <inheritdoc />
-    public int MaxGenerationLength => _options.MaxGenerationLength;
-    /// <inheritdoc />
-    public int DecoderEmbeddingDim => _options.DecoderDim;
-    /// <inheritdoc />
-    public int MaxPoints => _options.MaxPoints;
-    /// <inheritdoc />
-    public int PointChannels => _options.PointChannels;
+    // ---- The text ----
 
-    /// <inheritdoc />
-    public Tensor<T> EncodeImage(Tensor<T> image)
+    private protected override void WritePrompt(VisualPrompt<T> prompt, IReadOnlyList<VisualChatTurn<T>> turns) => Write(prompt, turns, int.MaxValue);
+
+    private protected override void WriteTrainingPrompt(VisualPrompt<T> prompt, IReadOnlyList<VisualChatTurn<T>> turns) =>
+        Write(prompt, turns, _options.MaxQuestionTokens);
+
+    private void Write(VisualPrompt<T> prompt, IReadOnlyList<VisualChatTurn<T>> turns, int most)
     {
-        ThrowIfDisposed();
-        var p = PreprocessImage(image);
-        if (IsOnnxMode && OnnxModel is not null)
-            return L2Normalize(OnnxModel.Run(p));
-        var c = p;
-        for (int i = 0; i < _encoderLayerEnd; i++)
-            c = Layers[i].Forward(c);
-        return L2Normalize(c);
+        if (turns.Any(turn => turn.Role != ChatRole.User && turn.Role != ChatRole.Assistant) || turns[turns.Count - 1].Role != ChatRole.User)
+            throw new NotSupportedException("3D-LLM reads what a person and it said, ending with the person. Put instructions into the question.");
+        var scenes = turns.SelectMany(turn => turn.Images).ToList();
+        if (scenes.Count != 1) throw new NotSupportedException($"3D-LLM talks about one scene; got {scenes.Count}.");
+        prompt.Features(Network.Encode(Filled(scenes[0])));
+        string text = CleanQuestion(turns.Count == 1 ? turns[0].Text
+            : string.Join(" ", turns.Select(turn => (turn.Role == ChatRole.User ? "Human: " : "Robot: ") + turn.Text)), _options.MaxQuestionWords);
+        if (HasTokenizer && text.Length > 0)
+            prompt.Ids(Tokenizer.Encode(text, new EncodingOptions { AddSpecialTokens = false }).TokenIds.Take(most - 1).ToList());
+        prompt.Ids(new[] { ThreeDLlmNetwork<T>.EndToken });
     }
 
-    /// <inheritdoc />
-    /// <exception cref="NotSupportedException">In native mode, because this model's published language model is not
-    /// implemented; in ONNX mode when a prompt is given, because the graph receives only the image.</exception>
-    public Tensor<T> GenerateFromImage(Tensor<T> image, string? prompt = null)
+    /// <summary>A question as the model was trained on them: lower case, without some punctuation, and cut.</summary>
+    internal static string CleanQuestion(string question, int mostWords)
     {
-        ThrowIfDisposed();
-        return RunAnswerGraph(image, prompt);
+        string clean = Punctuation.Replace(question.ToLowerInvariant(), string.Empty).TrimEnd(' ');
+        var words = clean.Split(' ');
+        return words.Length <= mostWords ? clean : string.Join(" ", words.Take(mostWords));
     }
 
-    /// <inheritdoc />
-    /// <exception cref="NotSupportedException">Always, until the published architecture is implemented.</exception>
-    public Tensor<T> GenerateFrom3D(Tensor<T> pointCloud, string prompt) =>
-        throw NotImplementedToPaper(nameof(GenerateFrom3D));
+    // The released code gives the queries the empty points of a small scene too.
+    private Tensor<T> Filled(Tensor<T> scene)
+    {
+        int points = scene.Shape[0];
+        return points >= _options.MaxPoints ? scene
+            : Engine.TensorConcatenate(new[] { scene, new Tensor<T>(new[] { _options.MaxPoints - points, scene.Shape[1] }) }, 0);
+    }
 
+    private protected override VisualConversation<T> DrawTrainingSample(VisualConversation<T> sample) =>
+        new(sample.Turns.Select(turn => turn with { Inputs = turn.Inputs?.Select(Drawn).ToList() }).ToList());
+
+    private Tensor<T> Drawn(Tensor<T> scene)
+    {
+        int points = scene.Shape[0], most = _options.MaxPoints;
+        if (points <= most) return scene;
+        var kept = Enumerable.Range(0, points).Select(i => (i, _random.NextDouble())).OrderBy(e => e.Item2).Take(most).Select(e => e.i).OrderBy(i => i).ToArray();
+        return Engine.TensorIndexSelect(scene, new Tensor<int>(kept, new[] { most }), 0);
+    }
+
+    // ---- Building and loading ----
+
+    /// <inheritdoc/>
+    public override void SetTrainingMode(bool isTraining)
+    {
+        base.SetTrainingMode(isTraining);
+        if (_network is not null) _network.Queries.Training = isTraining;
+    }
+
+    /// <inheritdoc/>
     protected override void InitializeLayers()
     {
-        if (!_useNativeMode)
-            return;
-        if (Architecture.Layers is not null && Architecture.Layers.Count > 0)
-        {
-            Layers.AddRange(Architecture.Layers);
-            _encoderLayerEnd = Layers.Count / 2;
-        }
-        else
-        {
-            Layers.AddRange(
-                LayerHelper<T>.CreateDefaultPointCloudVLMLayers(
-                    // Was hard-coded 512; drive the encoder's vision-token dim from the configured
-                    // VisionDim so the encoder, the declared option, and the post-embedding token
-                    // input all agree (mirrors the LEOVL fix; see AiDotNet.Tensors#775 context).
-                    _options.VisionDim,
-                    _options.DecoderDim,
-                    _options.NumVisionLayers,
-                    _options.NumDecoderLayers,
-                    _options.NumHeads,
-                    _options.DropoutRate
-                )
-            );
-            ComputeEncoderDecoderBoundary();
-        }
+        if (_options is null || _network is not null) return;
+        if (Architecture.Layers is { Count: > 0 })
+            throw new NotSupportedException("3D-LLM builds the paper's network from its options; custom layers are not supported.");
+        var layers = new List<LayerBase<T>>();
+        var network = new ThreeDLlmNetwork<T>(Engine, layers, _options);
+        LoadWeights(network, Tensors.Helpers.RandomHelper.CreateSeededRandom(_options.Seed ?? 42));
+        _network = network;
+        Layers.AddRange(layers);
     }
 
-    private void ComputeEncoderDecoderBoundary()
+    /// <summary>Loads all weights by the released names.</summary>
+    internal void LoadTorchWeights(TorchTensorSource source)
     {
-        int lpb = _options.DropoutRate > 0 ? 6 : 5;
-        _encoderLayerEnd = _options.NumVisionLayers * lpb + 4;
+        Network.LoadQueries(source);
+        Network.LoadTextModel(source);
     }
 
-
-    /// <inheritdoc />
-    protected override Tensor<T> PredictCore(Tensor<T> input)
+    private void LoadWeights(ThreeDLlmNetwork<T> network, Random random)
     {
-        ThrowIfDisposed();
-        if (IsOnnxMode && OnnxModel is not null)
-            return OnnxModel.Run(input);
-        var c = input;
-        foreach (var l in Layers)
-            c = l.Forward(c);
-        return c;
+        PretrainedWeights? trained = null, text = null;
+        try
+        {
+            TorchTensorSource? published = null, language = null;
+            if (_options.Pretrained is { } source)
+            {
+                trained = new PretrainedFiles(source).OpenWeights(_options.WeightsFile is { } file ? new[] { file } : PublishedFiles,
+                    name => name.StartsWith("model.", StringComparison.Ordinal) && Uses(name.Substring("model.".Length)));
+                published = trained.Weights.WithPrefix("model.");
+            }
+            if (_options.TextModel is { } model) (text, language) = OpenTextModel(model, random);
+            network.LoadQueries(published ?? ThreeDLlmNetwork<T>.InitialQueries(_options, random));
+            if (published is not null && !published.Contains("t5_model.decoder.final_layer_norm.weight") && language is null)
+                throw new InvalidOperationException($"{_options.Pretrained} holds only what training changes. Set TextModel to the language model it was trained with, such as google/flan-t5-xl.");
+            var all = published is null ? language : language is null ? published : published.Or(language);
+            if (all is null) network.TextModel.InitializeLikeHuggingFace(random);
+            else network.LoadTextModel(all);
+            trained?.RequireAllUsed();
+            // The trained file replaces the published token table and head.
+            text?.RequireAllUsed(name => published is not null && name is "shared.weight" or "lm_head.weight");
+        }
+        finally
+        {
+            trained?.Dispose();
+            text?.Dispose();
+        }
     }
 
-    /// <inheritdoc />
-    /// <remarks>In this mode the weights belong to the loaded graph. The base refuses the
-    /// write on every parameter surface, so the guard is stated once here instead of being
-    /// repeated -- and cannot be applied to one surface and forgotten on another.</remarks>
-    protected override bool SupportsParameterMutation => _useNativeMode;
-    /// <inheritdoc />
-    protected override Tensor<T> PreprocessImage(Tensor<T> image) =>
-        NormalizeImage(image, _options.ImageMean, _options.ImageStd);
+    // The names of a released checkpoint the model reads. The others are BLIP-2's image encoder and copies of the token table.
+    private static bool Uses(string name) =>
+        name == "query_tokens" || name.StartsWith("t5_proj.", StringComparison.Ordinal)
+        || (name.StartsWith("Qformer.bert.", StringComparison.Ordinal) && !name.EndsWith("position_ids", StringComparison.Ordinal))
+        || (name.StartsWith("t5_model.", StringComparison.Ordinal) && !name.EndsWith("embed_tokens.weight", StringComparison.Ordinal));
 
-    /// <inheritdoc />
+    private (PretrainedWeights Files, TorchTensorSource Weights) OpenTextModel(PretrainedSource source, Random random)
+    {
+        var files = new PretrainedFiles(source);
+        var config = files.ReadConfig();
+        if ((string?)config["model_type"] is { } type && type != "t5")
+            throw new NotSupportedException($"{source} is a '{type}' model; 3D-LLM reads a 't5' one.");
+        if ((string?)config["feed_forward_proj"] is { } gate && gate != "gated-gelu")
+            throw new NotSupportedException($"{source} has the feed-forward layers '{gate}'; 3D-LLM reads the 'gated-gelu' ones of Flan-T5.");
+        RequireConfig(config, source,
+            ("num_layers", _options.NumEncoderLayers, nameof(ThreeDLLMOptions.NumEncoderLayers)),
+            ("num_decoder_layers", _options.NumDecoderLayers, nameof(ThreeDLLMOptions.NumDecoderLayers)),
+            ("num_heads", _options.NumHeads, nameof(ThreeDLLMOptions.NumHeads)));
+        var weights = files.OpenWeights(PretrainedFiles.TransformersWeights, name => !name.EndsWith("embed_tokens.weight", StringComparison.Ordinal));
+        const string prefix = "t5_model.";
+        return (weights, new ResizedTokenSource(
+            weights.Weights.WithNames(name => name.StartsWith(prefix, StringComparison.Ordinal) ? name.Substring(prefix.Length) : name),
+            ThreeDLlmNetwork<T>.InitialTokens(_options, random), (int?)config["vocab_size"] ?? 32128, prefix + "shared.weight", prefix + "lm_head.weight"));
+    }
+
+    private static void Validate(ThreeDLLMOptions options)
+    {
+        foreach (var (value, name) in new[]
+        {
+            (options.MaxPoints, nameof(options.MaxPoints)), (options.GridSize, nameof(options.GridSize)), (options.FeatureDim, nameof(options.FeatureDim)),
+            (options.NumQueries, nameof(options.NumQueries)), (options.QueryDim, nameof(options.QueryDim)), (options.QueryLayers, nameof(options.QueryLayers)),
+            (options.QueryHeads, nameof(options.QueryHeads)), (options.QueryFeedForwardDim, nameof(options.QueryFeedForwardDim)),
+            (options.CrossAttentionFrequency, nameof(options.CrossAttentionFrequency)), (options.LocationTokens + 1, nameof(options.LocationTokens)),
+            (options.VocabSize, nameof(options.VocabSize)), (options.DecoderDim, nameof(options.DecoderDim)), (options.KeyValueDim, nameof(options.KeyValueDim)),
+            (options.NumHeads, nameof(options.NumHeads)), (options.FeedForwardDim, nameof(options.FeedForwardDim)),
+            (options.NumEncoderLayers, nameof(options.NumEncoderLayers)), (options.NumDecoderLayers, nameof(options.NumDecoderLayers)),
+            (options.MaxQuestionWords, nameof(options.MaxQuestionWords)), (options.MaxQuestionTokens, nameof(options.MaxQuestionTokens)),
+            (options.MaxAnswerTokens, nameof(options.MaxAnswerTokens)), (options.MaxGenerationLength, nameof(options.MaxGenerationLength)),
+            (options.BeamCount, nameof(options.BeamCount)),
+        })
+            if (value <= 0) throw new ArgumentOutOfRangeException(name, value, $"{name} is too small.");
+        if (options.VocabSize <= options.LocationTokens + ThreeDLlmNetwork<T>.EndToken)
+            throw new ArgumentOutOfRangeException(nameof(options.VocabSize), options.VocabSize, "VocabSize must leave room for words besides the location tokens.");
+        foreach (var (value, name) in new[]
+        {
+            (options.QueryDropoutRate, nameof(options.QueryDropoutRate)), (options.DropoutRate, nameof(options.DropoutRate)),
+        })
+            if (!(value is >= 0 and < 1)) throw new ArgumentOutOfRangeException(name, value, $"{name} must be at least 0 and below 1.");
+        foreach (var (value, name) in new[]
+        {
+            (options.PositionScale, nameof(options.PositionScale)), (options.WeightDecay, nameof(options.WeightDecay)),
+            (options.MaxGradNorm, nameof(options.MaxGradNorm)), (options.WarmupSteps, nameof(options.WarmupSteps)),
+        })
+            if (!(value >= 0) || double.IsInfinity(value)) throw new ArgumentOutOfRangeException(name, value, $"{name} must not be negative.");
+        foreach (var (value, name) in new[] { (options.LearningRate, nameof(options.LearningRate)), (options.RepetitionPenalty, nameof(options.RepetitionPenalty)) })
+            if (!(value > 0) || double.IsInfinity(value)) throw new ArgumentOutOfRangeException(name, value, $"{name} must be positive.");
+    }
+
+    /// <inheritdoc/>
+    protected override bool SupportsParameterMutation => true;
+
+    /// <inheritdoc/>
+    protected override Tensor<T> PreprocessImage(Tensor<T> image) => image;
+
+    /// <inheritdoc/>
     protected override Tensor<T> PostprocessOutput(Tensor<T> output) => output;
 
-    /// <inheritdoc />
+    /// <inheritdoc/>
     public override ModelMetadata<T> GetModelMetadata()
     {
-        var m = new ModelMetadata<T>
+        var metadata = new ModelMetadata<T>
         {
-            Name = _useNativeMode ? "3D-LLM-Native" : "3D-LLM-ONNX",
-            Description = "3D-LLM: injects 3D spatial features into large language models.",
-            FeatureCount = _options.DecoderDim,
-            Complexity = _options.NumVisionLayers + _options.NumDecoderLayers,
+            Name = "3D-LLM",
+            Description = "3D-LLM: Injecting the 3D World into Large Language Models (Hong et al., 2023)",
+            FeatureCount = 3 + _options.FeatureDim,
+            Complexity = _options.QueryLayers + _options.NumEncoderLayers + _options.NumDecoderLayers,
         };
-        m.AdditionalInfo["Architecture"] = "3D-LLM";
-        m.AdditionalInfo["LanguageModel"] = _options.LanguageModelName;
-        return m;
-    }
-
-
-
-
-
-    private void ThrowIfDisposed()
-    {
-        if (_disposed)
-            throw new ObjectDisposedException(GetType().FullName ?? nameof(ThreeDLLM<T>));
-    }
-
-    /// <inheritdoc />
-    protected override void Dispose(bool disposing)
-    {
-        if (_disposed)
-            return;
-        _disposed = true;
-        base.Dispose(disposing);
+        metadata.AdditionalInfo["Architecture"] = "3D-LLM";
+        return metadata;
     }
 }

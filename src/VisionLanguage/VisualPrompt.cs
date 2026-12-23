@@ -31,6 +31,9 @@ internal sealed class VisualPrompt<T>
     private readonly List<(int[]? Ids, Tensor<T>? Rows, (int Height, int Width)? Grid)> _parts = new();
     private readonly System.Text.StringBuilder _text = new();
     private readonly Queue<(int Id, string Token, Tensor<T> Rows, (int Height, int Width)? Grid)> _pending = new();
+    private readonly List<(int Start, int End)> _answers = new();
+    private readonly HashSet<int> _scored = new();
+    private int _length;
     private List<int>? _ids;
 
     /// <param name="tokenizer">The tokenizer; without one the prompt keeps only features and ids and leaves out all text, which
@@ -50,6 +53,22 @@ internal sealed class VisualPrompt<T>
         return this;
     }
 
+    /// <summary>Adds an answer of the model with what ends it, such as <c>answer&lt;/s&gt;</c>. It is tokenized with the text around
+    /// it; training on a conversation scores its tokens.</summary>
+    public VisualPrompt<T> Answer(string text)
+    {
+        if (_tokenizer is null) return this;
+        _answers.Add((_text.Length, _text.Length + text.Length));
+        return Text(text);
+    }
+
+    /// <summary>Ends the text so far: what follows is tokenized by itself, where the official code does so.</summary>
+    public VisualPrompt<T> Break()
+    {
+        EndText();
+        return this;
+    }
+
     /// <summary>Adds one token by its text; an error when the tokenizer does not have it.</summary>
     public VisualPrompt<T> Token(string token)
     {
@@ -65,7 +84,16 @@ internal sealed class VisualPrompt<T>
         EndText();
         _ids = null;
         if (ids.Count > 0) _parts.Add((ids.ToArray(), null, null));
+        _length += ids.Count;
         return this;
+    }
+
+    /// <summary>Adds token ids of an answer, which training on a conversation scores.</summary>
+    public VisualPrompt<T> AnswerIds(IReadOnlyList<int> ids)
+    {
+        EndText();
+        for (int i = 0; i < ids.Count; i++) _scored.Add(_length + i);
+        return Ids(ids);
     }
 
     /// <summary>Adds feature rows <c>[tokens, hidden]</c> that no token of the published prompt stands for.</summary>
@@ -107,6 +135,7 @@ internal sealed class VisualPrompt<T>
     {
         _ids = null;
         _parts.Add((Enumerable.Repeat(placeholderId, rows.Shape[0]).ToArray(), rows, grid));
+        _length += rows.Shape[0];
     }
 
     /// <summary>The ids of every position; a feature row's is its placeholder.</summary>
@@ -116,6 +145,16 @@ internal sealed class VisualPrompt<T>
         {
             EndText();
             return _ids ??= _parts.SelectMany(part => part.Ids ?? Array.Empty<int>()).ToList();
+        }
+    }
+
+    /// <summary>Whether each position holds a token of an <see cref="Answer"/>.</summary>
+    public bool[] Scored
+    {
+        get
+        {
+            int length = AllIds.Count;
+            return Enumerable.Range(0, length).Select(_scored.Contains).ToArray();
         }
     }
 
@@ -162,13 +201,18 @@ internal sealed class VisualPrompt<T>
     }
 
     /// <summary>The whole prompt as embeddings <c>[1, length, hidden]</c>.</summary>
-    public Tensor<T> Embed(LlamaNetwork<T> decoder, IEngine engine)
+    public Tensor<T> Embed(LlamaNetwork<T> decoder, IEngine engine) => Embed(ids => decoder.Embed(Row(ids)), engine);
+
+    /// <summary>The whole prompt as embeddings <c>[1, length, hidden]</c>.</summary>
+    /// <param name="table">The embeddings <c>[1, count, hidden]</c> of token ids.</param>
+    /// <param name="engine">The engine to run on.</param>
+    public Tensor<T> Embed(Func<IReadOnlyList<int>, Tensor<T>> table, IEngine engine)
     {
         EndText();
         if (Length == 0) throw new ArgumentException("The prompt is empty.");
         var parts = _parts.Select(part => part.Rows is { } rows
             ? engine.Reshape(rows, new[] { 1, rows.Shape[0], _hidden })
-            : decoder.Embed(Row(part.Ids ?? Array.Empty<int>()))).ToArray();
+            : table(part.Ids ?? Array.Empty<int>())).ToArray();
         return parts.Length == 1 ? parts[0] : engine.TensorConcatenate(parts, 1);
     }
 
@@ -183,7 +227,19 @@ internal sealed class VisualPrompt<T>
     private void EndText()
     {
         if (_text.Length == 0 || _tokenizer is null) return;
-        var ids = _tokenizer.Encode(_text.ToString(), new EncodingOptions { AddSpecialTokens = false }).TokenIds;
+        string text = _text.ToString();
+        List<int> Encode(string part) => _tokenizer.Encode(part, new EncodingOptions { AddSpecialTokens = false }).TokenIds;
+        var ids = Encode(text);
+        // An answer's tokens begin where the ids stop agreeing with those of the text before it, and end with the text to its end.
+        var answered = new HashSet<int>();
+        foreach (var (start, end) in _answers)
+        {
+            var before = start == 0 ? new List<int>() : Encode(text.Substring(0, start));
+            int first = 0, last = end == text.Length ? ids.Count : Math.Min(ids.Count, Encode(text.Substring(0, end)).Count);
+            while (first < before.Count && first < ids.Count && before[first] == ids[first]) first++;
+            for (int i = first; i < last; i++) answered.Add(i);
+        }
+        _answers.Clear();
         _text.Clear();
         _ids = null;
         var placeholders = new HashSet<int>(_pending.Select(p => p.Id));
@@ -191,16 +247,19 @@ internal sealed class VisualPrompt<T>
         void EndRun()
         {
             if (run.Count > 0) _parts.Add((run.ToArray(), null, null));
+            _length += run.Count;
             run.Clear();
         }
         int found = ids.Count(placeholders.Contains);
         if (found != _pending.Count)
             throw new ArgumentException(
                 $"The text holds {found} image placeholders for {_pending.Count} images. Leave {string.Join(", ", _pending.Select(p => $"'{p.Token}'").Distinct())} out of the messages.");
-        foreach (int id in ids)
+        for (int i = 0; i < ids.Count; i++)
         {
+            int id = ids[i];
             if (!placeholders.Contains(id))
             {
+                if (answered.Contains(i)) _scored.Add(_length + run.Count);
                 run.Add(id);
                 continue;
             }

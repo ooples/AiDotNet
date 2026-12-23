@@ -9,11 +9,13 @@ namespace AiDotNet.TextToSpeech.CodecBased;
 /// <summary>The sizes of a T5 encoder–decoder (Raffel et al. 2020; Hugging Face <c>T5Config</c> names).</summary>
 /// <param name="SeparateEncoderEmbedding">The encoder reads its own token table (Hugging Face's
 /// <c>encoder.embed_tokens</c> untied from <c>shared</c>) instead of the decoder's, so the two can train apart.</param>
+/// <param name="ExactGelu">The gate is the exact GELU (<c>dense_act_fn</c> "gelu") instead of its tanh form ("gelu_new"), as BLIP-2
+/// runs Flan-T5.</param>
 internal sealed record T5Configuration(
     int VocabularySize, int ModelDim, int FeedForwardDim, int KeyValueDim, int Heads, int EncoderLayers,
     int DecoderLayers, int RelativeBuckets = 32, int RelativeMaxDistance = 128, double Dropout = 0.1,
     double LayerNormEpsilon = 1e-6, int DecoderStartTokenId = 0, int EndTokenId = 2, bool GatedGelu = false,
-    bool TieWordEmbeddings = true, int PadTokenId = 0, bool SeparateEncoderEmbedding = false);
+    bool TieWordEmbeddings = true, int PadTokenId = 0, bool SeparateEncoderEmbedding = false, bool ExactGelu = false);
 
 /// <summary>
 /// The relative position buckets of T5 (Raffel et al. 2020, §2.1; Hugging Face <c>T5Attention._relative_position_bucket</c>):
@@ -126,6 +128,29 @@ internal sealed class T5Attention<T>
         return Output.Forward(merged);
     }
 
+    /// <summary>The keys and values <c>[B, heads, length, KeyValueDim]</c> of rows <c>[B, length, ModelDim]</c>, to keep while
+    /// writing.</summary>
+    public (Tensor<T> Keys, Tensor<T> Values) KeysAndValues(Tensor<T> x) => (Heads4(Key.Forward(x)), Heads4(Value.Forward(x)));
+
+    /// <summary>Queries <c>[B, length, ModelDim]</c> reading kept keys and values, whose one row serves every query row. Without
+    /// dropout.</summary>
+    /// <param name="bias">Added to the scores: <c>[1, heads, length, read]</c>.</param>
+    public Tensor<T> Read(Tensor<T> queries, (Tensor<T> Keys, Tensor<T> Values) held, Tensor<T>? bias)
+    {
+        int batch = queries.Shape[0], length = queries.Shape[1], read = held.Keys.Shape[2], flat = batch * _heads;
+        Tensor<T> Flat(Tensor<T> x) => _engine.Reshape(x.Shape[0] == batch ? x
+            : _engine.TensorBroadcastTo(x, new[] { batch, _heads, read, _keyValueDim }), new[] { flat, read, _keyValueDim });
+        var q = _engine.Reshape(Heads4(Query.Forward(queries)), new[] { flat, length, _keyValueDim });
+        var scores = _engine.BatchMatMul(q, _engine.TensorPermute(Flat(held.Keys), new[] { 0, 2, 1 }));
+        if (bias is not null)
+            scores = _engine.TensorAdd(scores, _engine.Reshape(_engine.TensorBroadcastTo(bias, new[] { batch, _heads, length, read }), new[] { flat, length, read }));
+        var context = _engine.Reshape(_engine.BatchMatMul(_engine.Softmax(scores, axis: 2), Flat(held.Values)), new[] { batch, _heads, length, _keyValueDim });
+        return Output.Forward(_engine.Reshape(_engine.TensorPermute(context, new[] { 0, 2, 1, 3 }), new[] { batch, length, _heads * _keyValueDim }));
+    }
+
+    private Tensor<T> Heads4(Tensor<T> x) =>
+        _engine.TensorPermute(_engine.Reshape(x, new[] { x.Shape[0], x.Shape[1], _heads, _keyValueDim }), new[] { 0, 2, 1, 3 });
+
     private Tensor<T> Dropout(Tensor<T> x, Random random) => T5Seq2Seq<T>.Dropout(_engine, x, DropoutRate, random);
 }
 
@@ -136,11 +161,13 @@ internal sealed class T5Attention<T>
 internal sealed class T5Block<T>
 {
     private readonly IEngine _engine;
+    private readonly bool _exactGelu;
     private double _dropout;
 
     public T5Block(IEngine engine, List<LayerBase<T>> layers, T5Configuration c, bool decoder)
     {
         _engine = engine;
+        _exactGelu = c.ExactGelu;
         _dropout = c.Dropout;
         SelfNorm = T5Attention<T>.Own(layers, new RMSNormalizationLayer<T>(c.ModelDim, c.LayerNormEpsilon));
         SelfAttention = new T5Attention<T>(engine, layers, c.ModelDim, c.Heads, c.KeyValueDim, c.Dropout);
@@ -185,10 +212,7 @@ internal sealed class T5Block<T>
             h = _engine.TensorAdd(h, Drop(CrossAttention.Forward(crossNormed, memory, crossBias, training, random), training, random));
         }
         var feedForwardInput = FeedForwardNorm.Forward(h);
-        var hidden = WiLinear is null
-            ? _engine.ReLU(Wi.Forward(feedForwardInput))
-            : _engine.TensorMultiply(_engine.GELU(Wi.Forward(feedForwardInput)), WiLinear.Forward(feedForwardInput));
-        hidden = Drop(hidden, training, random);
+        var hidden = Drop(Gate(feedForwardInput), training, random);
         return _engine.TensorAdd(h, Drop(Wo.Forward(hidden), training, random));
     }
 
@@ -202,11 +226,28 @@ internal sealed class T5Block<T>
             h = _engine.TensorAdd(h, Drop(CrossAttention.ForwardBatched(crossNormed, memory, crossBias, training, random), training, random));
         }
         var feedForwardInput = FeedForwardNorm.Forward(h);
-        var hidden = WiLinear is null
-            ? _engine.ReLU(Wi.Forward(feedForwardInput))
-            : _engine.TensorMultiply(_engine.GELU(Wi.Forward(feedForwardInput)), WiLinear.Forward(feedForwardInput));
-        hidden = Drop(hidden, training, random);
+        var hidden = Drop(Gate(feedForwardInput), training, random);
         return _engine.TensorAdd(h, Drop(Wo.Forward(hidden), training, random));
+    }
+
+    private Tensor<T> Gate(Tensor<T> x) => WiLinear is null
+        ? _engine.ReLU(Wi.Forward(x))
+        : _engine.TensorMultiply(_exactGelu ? ActivationHelper.ExactGelu(Wi.Forward(x), _engine) : _engine.GELU(Wi.Forward(x)), WiLinear.Forward(x));
+
+    /// <summary>One more token of every row <c>[B, 1, ModelDim]</c>, after the tokens <paramref name="past"/> holds.</summary>
+    /// <param name="past">The keys and values <c>[B, heads, length, KeyValueDim]</c> of the tokens before; null at the first.</param>
+    /// <param name="memory">The keys and values of what the encoder read, one row for all.</param>
+    internal (Tensor<T> Hidden, (Tensor<T> Keys, Tensor<T> Values) Past) Step(Tensor<T> h, Tensor<T> selfBias,
+        (Tensor<T> Keys, Tensor<T> Values)? past, (Tensor<T> Keys, Tensor<T> Values) memory)
+    {
+        if (CrossAttention is null || CrossNorm is null) throw new InvalidOperationException("This block has no cross-attention.");
+        var normed = SelfNorm.Forward(h);
+        var held = SelfAttention.KeysAndValues(normed);
+        if (past is { } before)
+            held = (_engine.TensorConcatenate(new[] { before.Keys, held.Keys }, 2), _engine.TensorConcatenate(new[] { before.Values, held.Values }, 2));
+        h = _engine.TensorAdd(h, SelfAttention.Read(normed, held, selfBias));
+        h = _engine.TensorAdd(h, CrossAttention.Read(CrossNorm.Forward(h), memory, null));
+        return (_engine.TensorAdd(h, Wo.Forward(Gate(FeedForwardNorm.Forward(h)))), held);
     }
 
     private Tensor<T> Drop(Tensor<T> x, bool training, Random random) =>
@@ -340,8 +381,15 @@ internal sealed class T5Seq2Seq<T>
     /// (padding, missing values) receive no attention.</summary>
     public Tensor<T> Encode(Tensor<T> ids, bool training, Random random, bool[]? mask = null)
     {
-        int length = ids.Length;
-        var h = Drop((EncoderEmbedding ?? Shared).Forward(ids), training, random);
+        return EncodeEmbeddings((EncoderEmbedding ?? Shared).Forward(ids), training, random, mask);
+    }
+
+    /// <summary>The encoder's states <c>[L, ModelDim]</c> of embeddings <c>[L, ModelDim]</c> (Hugging Face's <c>inputs_embeds</c>), which
+    /// can hold other features between those of tokens.</summary>
+    public Tensor<T> EncodeEmbeddings(Tensor<T> embeddings, bool training, Random random, bool[]? mask = null)
+    {
+        int length = embeddings.Shape[0];
+        var h = Drop(embeddings, training, random);
         var bias = PositionBias(EncoderBias, length, length, bidirectional: true, causal: false);
         if (mask is not null) bias = _engine.TensorAdd(bias, MaskBias(length, mask));
         foreach (var block in Encoder) h = block.Forward(h, bias, null, null, training, random);
@@ -412,6 +460,38 @@ internal sealed class T5Seq2Seq<T>
         }
         var target = new Tensor<T>(targetValues, logits._shape);
         return _engine.ReduceSum(_engine.TensorMultiply(logProbabilities, target), new[] { 0, 1 }, keepDims: false);
+    }
+
+    /// <summary>What each decoder block reads of the encoder's states <c>[L, ModelDim]</c>, to keep while writing.</summary>
+    internal List<(Tensor<T> Keys, Tensor<T> Values)> MemoryKeysAndValues(Tensor<T> memory)
+    {
+        var row = _engine.Reshape(memory, new[] { 1, memory.Shape[0], memory.Shape[1] });
+        return Decoder.Select(block => (block.CrossAttention ?? throw new InvalidOperationException("This T5 has no decoder.")).KeysAndValues(row)).ToList();
+    }
+
+    /// <summary>The scores <c>[B, vocabulary]</c> of the token after each row's next one. Without dropout.</summary>
+    /// <param name="tokens">The next token of each row.</param>
+    /// <param name="position">How many tokens every row has already.</param>
+    /// <param name="past">Each block's keys and values of those tokens; replaced by ones with the new token.</param>
+    /// <param name="memory">The result of <see cref="MemoryKeysAndValues"/>.</param>
+    internal Tensor<T> DecodeNext(IReadOnlyList<int> tokens, int position, List<(Tensor<T> Keys, Tensor<T> Values)> past,
+        IReadOnlyList<(Tensor<T> Keys, Tensor<T> Values)> memory)
+    {
+        if (DecoderBias is null || DecoderFinalNorm is null) throw new InvalidOperationException("This T5 has no decoder.");
+        var c = Configuration;
+        var buckets = Enumerable.Range(0, position + 1).Select(j => (double)T5RelativePosition.Bucket(j - position, false, c.RelativeBuckets, c.RelativeMaxDistance)).ToArray();
+        var bias = _engine.Reshape(_engine.TensorPermute(DecoderBias.Forward(TensorFromDoubles(buckets, new[] { position + 1 })), new[] { 1, 0 }),
+            new[] { 1, c.Heads, 1, position + 1 });
+        var h = _engine.Reshape(Shared.Forward(TtsIdTensors.From<T>(tokens)), new[] { tokens.Count, 1, c.ModelDim });
+        for (int i = 0; i < Decoder.Count; i++)
+        {
+            (h, var held) = Decoder[i].Step(h, bias, position == 0 ? null : past[i], memory[i]);
+            if (position == 0) past.Add(held);
+            else past[i] = held;
+        }
+        h = _engine.Reshape(DecoderFinalNorm.Forward(h), new[] { tokens.Count, c.ModelDim });
+        return LanguageModelHead is not null ? LanguageModelHead.Forward(h)
+            : Shared.Logits(_engine.TensorMultiplyScalar(h, NumOps.FromDouble(1.0 / Math.Sqrt(c.ModelDim))));
     }
 
     private static Tensor<T> TensorFromDoubles(double[] values, int[] shape) =>

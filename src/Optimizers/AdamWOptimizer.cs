@@ -150,7 +150,7 @@ public partial class AdamWOptimizer<T, TInput, TOutput> : GradientBasedOptimizer
         // A masked run cannot be expressed here: the config below carries decay as a single float, so
         // the compiled kernel would decay every parameter including the ones the mask exempts. Decline
         // rather than diverge from the eager path.
-        if (_options.WeightDecayMask is not null || _options.LearningRateMask is not null) return false;
+        if (_options.WeightDecayMask is not null || _options.LearningRateMask is not null || _options.ExcludeBiasFromWeightDecay) return false;
         // The eager tape step clips before the update. The compiled plan can reproduce a global-norm
         // clip (carried below) but not a per-element value clip, so a value-clipped run stays eager.
         bool clips = GradientOptions.EnableGradientClipping;
@@ -432,6 +432,8 @@ public partial class AdamWOptimizer<T, TInput, TOutput> : GradientBasedOptimizer
                 && TryGetUniformMaskMultiplier(rateMask, parameterMaskOffset, param.Length, out paramRateMultiplier);
             double effectiveLr = uniformParameterMasks ? learningRateValue * paramRateMultiplier : learningRateValue;
             double effectiveWeightDecay = uniformParameterMasks ? _options.WeightDecay * paramDecayMultiplier : _options.WeightDecay;
+            // Joined parameters have no shapes of their own, so all of them decay.
+            if (_options.ExcludeBiasFromWeightDecay && !StepsJoinedParameters && (param.Rank <= 1 || _options.IsBias?.Invoke(param) == true)) effectiveWeightDecay = 0.0;
             // Cheap presence check — defer sparse→dense materialization until after
             // the sparse fast path declines, so a sparse-only embedding param isn't
             // ToDense'd into a full [vocab, dim] tensor that the scatter path below
@@ -448,7 +450,7 @@ public partial class AdamWOptimizer<T, TInput, TOutput> : GradientBasedOptimizer
                 {
                     if (compressedGrad.Length != param.Length)
                         throw new ArgumentException("Compressed AdamW gradient length must match the parameter length.", nameof(context));
-                    CompressedMomentStep(param, compressedGrad, gpuAdam);
+                    CompressedMomentStep(param, compressedGrad, gpuAdam, (float)effectiveWeightDecay);
                 }
                 continue;
             }
@@ -617,9 +619,9 @@ public partial class AdamWOptimizer<T, TInput, TOutput> : GradientBasedOptimizer
             // belonging to this tensor. GPU and sparse scalar-decay fast paths are deliberately
             // bypassed above when a mask is present because neither can express elementwise decay.
             Tensor<T> decayTerm;
-            if (configuredMask is null)
+            if (configuredMask is null || effectiveWeightDecay == 0.0)
             {
-                decayTerm = Engine.TensorMultiplyScalar(param, decayScale);
+                decayTerm = Engine.TensorMultiplyScalar(param, effectiveWeightDecay == 0.0 ? NumOps.Zero : decayScale);
             }
             else
             {
@@ -881,7 +883,7 @@ public partial class AdamWOptimizer<T, TInput, TOutput> : GradientBasedOptimizer
     /// Gets whether this optimizer supports GPU-accelerated parameter updates.
     /// </summary>
     public override bool SupportsGpuUpdate =>
-        _options.WeightDecayMask is null && _options.MomentStorage == OptimizerMomentStorage.Float32;
+        _options.WeightDecayMask is null && !_options.ExcludeBiasFromWeightDecay && _options.MomentStorage == OptimizerMomentStorage.Float32;
 
     /// <summary>
     /// Disposes GPU-allocated optimizer state.

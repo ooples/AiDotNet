@@ -179,6 +179,8 @@ namespace AiDotNet.Tokenization.Core
     {
         protected override string Map(string scalar)
         {
+            // The one letter whose lowercase is always two characters: an i and a combining dot. .NET leaves it as it is.
+            if (scalar == "\u0130") return "i\u0307";
             string lower = scalar.ToLowerInvariant();
             if (scalar.Length == 2 && string.Equals(lower, scalar, StringComparison.Ordinal))
             {
@@ -690,6 +692,9 @@ namespace AiDotNet.Tokenization.Core
         internal bool ByteFallback { get; set; }
 
         internal bool FuseUnknown { get; set; }
+
+        /// <summary>What the last symbol of every word ends in (<c>end_of_word_suffix</c>, CLIP's <c>&lt;/w&gt;</c>); empty for none.</summary>
+        internal string EndOfWordSuffix { get; set; } = string.Empty;
 
         /// <summary>The decoders; null keeps the tokenizer's built-in decoding.</summary>
         internal IReadOnlyList<TokenDecoderStep>? Decoders { get; set; }

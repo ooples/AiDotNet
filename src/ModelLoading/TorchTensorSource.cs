@@ -79,10 +79,26 @@ internal abstract partial class TorchTensorSource
             throw new ArgumentException($"'{name}' is [{rows}, {cols}]; the destination holds {destination.Length} values.");
         if (Count(shape) != (long)rows * cols)
             throw new ArgumentException($"'{name}' is [{string.Join(", ", shape)}], not a [{rows}, {cols}] matrix.");
+        CopyTransposed(name, shape, rows, cols, destination, 0);
+    }
+
+    /// <summary>Copies a stored <c>[rows, cols]</c> matrix as <c>[cols, rows]</c> into the part of <paramref name="destination"/>
+    /// that starts at <paramref name="offset"/>: one matrix of several held in one tensor. The caller publishes the tensor
+    /// once all are written.</summary>
+    public void CopyTransposedInto<T>(string name, int rows, int cols, Tensor<T> destination, int offset)
+    {
+        if (!Contains(name)) throw Missing(name);
+        if (offset < 0 || offset + (long)rows * cols > destination.Length)
+            throw new ArgumentException($"'{name}' is [{rows}, {cols}]; the destination holds {destination.Length - offset} values from offset {offset}.");
+        CopyTransposed(name, new[] { rows, cols }, rows, cols, destination, offset);
+    }
+
+    private void CopyTransposed<T>(string name, int[] shape, int rows, int cols, Tensor<T> destination, int offset)
+    {
         var ops = MathHelper.GetNumericOperations<T>();
         long count = Decode(name, shape, (start, values) =>
         {
-            var span = destination.AsWritableSpan();
+            var span = destination.AsWritableSpan().Slice(offset, rows * cols);
             // Element k of the stored matrix is (k / cols, k % cols); step the row and column instead of dividing.
             int r = start / cols, c = start % cols;
             for (int i = 0; i < values.Length; i++)

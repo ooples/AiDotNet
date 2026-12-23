@@ -59,6 +59,10 @@ internal sealed record LlamaConfiguration
     /// states another head reads (CosyVoice 2's Qwen2 reads text through the table and speaks through its own head).</summary>
     public bool IncludeHead { get; init; } = true;
 
+    /// <summary>The first token embeddings that training leaves out of the gradient, for a model that trains only the tokens it
+    /// added after them; 0 for none.</summary>
+    public int FrozenEmbeddings { get; init; }
+
     /// <summary>LoRA rank on the <see cref="LoraTargets"/> projections (Hu et al. 2022); 0 for none.</summary>
     public int LoraRank { get; init; }
 
@@ -157,8 +161,27 @@ internal sealed record LlamaConfiguration
     /// </summary>
     public IReadOnlyList<int>? RotarySections { get; init; }
 
+    /// <summary>OPT's learned positions in place of rotary ones (<c>embed_positions</c>): the most positions of a sequence, 0 for
+    /// none. The table has two rows more, which come first.</summary>
+    public int LearnedPositions { get; init; }
+
+    /// <summary>OPT's feed-forward block: <c>down(relu(up(x)))</c> without a gate.</summary>
+    public bool ReluFeedForward { get; init; }
+
+    /// <summary>Biases on the output, up and down projections too, as OPT has them.</summary>
+    public bool ProjectionBias { get; init; }
+
+    /// <summary>OPT's dropout on each block's output before the residual sum, active in training.</summary>
+    public double ResidualDropout { get; init; }
+
+    /// <summary>DeepSeek's latent attention in place of LLaMA's; null for none.</summary>
+    public LlamaLatentAttention? LatentAttention { get; init; }
+
+    /// <summary>DeepSeek-V3's routed experts in place of the feed-forward block of the later layers; null for none.</summary>
+    public LlamaExperts? Experts { get; init; }
+
     /// <summary>The rotary dimensions of each head.</summary>
-    internal int RotaryDim => (int)(ResolvedHeadDim * PartialRotaryFactor);
+    internal int RotaryDim => LatentAttention?.RotaryHeadDim ?? (int)(ResolvedHeadDim * PartialRotaryFactor);
 
     /// <summary>The resolved head width.</summary>
     internal int ResolvedHeadDim => HeadDim > 0 ? HeadDim : Hidden / Heads;
@@ -182,15 +205,18 @@ internal sealed class LlamaCache<T>
 /// </summary>
 /// <remarks>Parameter names follow the Hugging Face checkpoints (<c>model.embed_tokens</c>, <c>model.layers.{i}.*</c>,
 /// <c>model.norm</c>, <c>lm_head</c>).</remarks>
-internal sealed class LlamaNetwork<T>
+internal sealed partial class LlamaNetwork<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
     private readonly IEngine _engine;
 
     internal sealed record Layer(BiasFreeLinearLayer<T> InputNorm, BiasFreeLinearLayer<T> Query, BiasFreeLinearLayer<T> Key,
-        BiasFreeLinearLayer<T> Value, BiasFreeLinearLayer<T> Output, BiasFreeLinearLayer<T> PostNorm, BiasFreeLinearLayer<T> Gate,
+        BiasFreeLinearLayer<T> Value, BiasFreeLinearLayer<T> Output, BiasFreeLinearLayer<T> PostNorm, BiasFreeLinearLayer<T>? GateProjection,
         BiasFreeLinearLayer<T> Up, BiasFreeLinearLayer<T> Down, Lora? QueryLora, Lora? ValueLora)
     {
+        /// <summary>The feed-forward block's gate, which every block has but <see cref="LlamaConfiguration.ReluFeedForward"/>'s.</summary>
+        public BiasFreeLinearLayer<T> Gate => GateProjection ?? throw new InvalidOperationException("A ReLU feed-forward block has no gate.");
+
         /// <summary>Dropout on the softmax attention probabilities; null at the released zero rate.</summary>
         public DropoutLayer<T>? AttentionDropout { get; init; }
 
@@ -198,6 +224,11 @@ internal sealed class LlamaNetwork<T>
         public BiasFreeLinearLayer<T>? QueryBias { get; init; }
         public BiasFreeLinearLayer<T>? KeyBias { get; init; }
         public BiasFreeLinearLayer<T>? ValueBias { get; init; }
+
+        /// <summary>The other projections' biases, null without <see cref="LlamaConfiguration.ProjectionBias"/>.</summary>
+        public BiasFreeLinearLayer<T>? OutputBias { get; init; }
+        public BiasFreeLinearLayer<T>? UpBias { get; init; }
+        public BiasFreeLinearLayer<T>? DownBias { get; init; }
 
         /// <summary>Qwen3's per-head query and key RMSNorm weights, null without <see cref="LlamaConfiguration.QueryKeyNorm"/>.</summary>
         public BiasFreeLinearLayer<T>? QueryNorm { get; init; }
@@ -214,6 +245,12 @@ internal sealed class LlamaNetwork<T>
         public Lora? GateLora { get; init; }
         public Lora? UpLora { get; init; }
         public Lora? DownLora { get; init; }
+
+        /// <summary>The norm of the keys' and values' narrow vector, null without <see cref="LlamaConfiguration.LatentAttention"/>.</summary>
+        public BiasFreeLinearLayer<T>? LatentNorm { get; init; }
+
+        /// <summary>The routed experts, null in a layer without them.</summary>
+        public ExpertBank? Experts { get; init; }
 
         /// <summary>Every LoRA branch of the layer.</summary>
         /// <summary>The fused query-key-value adapter of <see cref="LlamaConfiguration.FusedLora"/>; its B rows are the
@@ -235,9 +272,16 @@ internal sealed class LlamaNetwork<T>
         if (double.IsNaN(c.AttentionDropout) || double.IsInfinity(c.AttentionDropout)
             || c.AttentionDropout < 0 || c.AttentionDropout >= 1)
             throw new ArgumentOutOfRangeException(nameof(configuration), "AttentionDropout must be finite and in [0, 1).");
-        if ((c.HeadDim <= 0 && c.Hidden % c.Heads != 0) || c.Heads % c.KeyValueHeads != 0)
+        ValidateDeepSeek(c);
+        if ((c.HeadDim <= 0 && c.LatentAttention is null && c.Hidden % c.Heads != 0) || c.Heads % c.KeyValueHeads != 0)
             throw new ArgumentException("The width must divide by the heads, and the heads by the key-value heads.", nameof(configuration));
-        if (!c.SqrtAlibi && (c.RotaryDim % 2 != 0 || c.RotaryDim <= 0 || c.RotaryDim > c.ResolvedHeadDim))
+        if (c.LearnedPositions < 0) throw new ArgumentOutOfRangeException(nameof(configuration), "LearnedPositions is 0 (none) or positive.");
+        if (c.LearnedPositions > 0 && (c.SqrtAlibi || c.RotarySections is not null))
+            throw new ArgumentException("Learned positions replace ALiBi and rotary positions.", nameof(configuration));
+        if (!(c.ResidualDropout is >= 0 and < 1)) throw new ArgumentOutOfRangeException(nameof(configuration), "ResidualDropout must be in [0, 1).");
+        if (c.ReluFeedForward && (c.LoraTargets & LlamaLoraTargets.Gate) != 0 && c.LoraRank > 0)
+            throw new ArgumentException("A ReLU feed-forward block has no gate to adapt.", nameof(configuration));
+        if (!c.SqrtAlibi && c.LearnedPositions == 0 && (c.RotaryDim % 2 != 0 || c.RotaryDim <= 0 || (c.LatentAttention is null && c.RotaryDim > c.ResolvedHeadDim)))
             throw new ArgumentException("Rotary embeddings need an even number of the head's dimensions.", nameof(configuration));
         if ((c.LongRopeShortFactors is not null && c.LongRopeShortFactors.Length != c.RotaryDim / 2)
             || (c.LongRopeLongFactors is not null && c.LongRopeLongFactors.Length != c.RotaryDim / 2))
@@ -276,6 +320,7 @@ internal sealed class LlamaNetwork<T>
         }
         if (c.VocabSize < 0) throw new ArgumentOutOfRangeException(nameof(configuration), "The vocabulary is 0 (none) or positive.");
         Embeddings = c.VocabSize > 0 ? Values(c.VocabSize * c.Hidden) : null;
+        PositionEmbeddings = c.LearnedPositions > 0 ? Values((c.LearnedPositions + PositionOffset) * c.Hidden) : null;
         if (c.FusedLora && (c.LoraTargets & (LlamaLoraTargets.Query | LlamaLoraTargets.Key | LlamaLoraTargets.Value)) is not
                 (LlamaLoraTargets.None or (LlamaLoraTargets.Query | LlamaLoraTargets.Key | LlamaLoraTargets.Value)))
             throw new ArgumentException("A fused qkv adapter covers the query, key and value together.", nameof(configuration));
@@ -284,6 +329,11 @@ internal sealed class LlamaNetwork<T>
             throw new ArgumentException("A fused gate_up adapter covers the gate and up projections together.", nameof(configuration));
         for (int i = 0; i < c.Layers; i++)
         {
+            if (c.LatentAttention is { } latent)
+            {
+                Layers.Add(DeepSeekLayer(c, latent, i, Linear));
+                continue;
+            }
             var input = Values(c.Hidden);
             var inputBias = c.LayerNorm ? Values(c.Hidden) : null;
             var query = Linear(c.Hidden, qd);
@@ -298,11 +348,12 @@ internal sealed class LlamaNetwork<T>
             var valueBias = c.AttentionBias ? Values(kv) : null;
             var output = Linear(qd, c.Hidden);
             var outputLora = Adapter(LlamaLoraTargets.Output, c.Hidden, qd);
+            var outputBias = c.ProjectionBias ? Values(c.Hidden) : null;
             var queryNorm = c.QueryKeyNorm ? Values(hd) : null;
             var keyNorm = c.QueryKeyNorm ? Values(hd) : null;
             var postNorm = Values(c.Hidden);
             var postBias = c.LayerNorm ? Values(c.Hidden) : null;
-            var gate = Linear(c.Hidden, c.Intermediate);
+            var gate = c.ReluFeedForward ? null : Linear(c.Hidden, c.Intermediate);
             var up = Linear(c.Hidden, c.Intermediate);
             bool fusedGateUp = c.FusedLora && c.FusedGateUpLora;
             var gateUpLora = fusedGateUp ? Adapter(LlamaLoraTargets.Gate, 2 * c.Intermediate) : null;
@@ -310,16 +361,25 @@ internal sealed class LlamaNetwork<T>
             var upLora = fusedGateUp ? null : Adapter(LlamaLoraTargets.Up, c.Intermediate);
             var down = Linear(c.Intermediate, c.Hidden);
             var downLora = Adapter(LlamaLoraTargets.Down, c.Hidden, c.Intermediate);
+            var upBias = c.ProjectionBias ? Values(c.Intermediate) : null;
+            var downBias = c.ProjectionBias ? Values(c.Hidden) : null;
             Layers.Add(new Layer(input, query, key, value, output, postNorm, gate, up, down, queryLora, valueLora)
             {
                 QueryBias = queryBias, KeyBias = keyBias, ValueBias = valueBias, QueryNorm = queryNorm, KeyNorm = keyNorm,
                 KeyLora = keyLora, OutputLora = outputLora, GateLora = gateLora, UpLora = upLora, DownLora = downLora,
                 QkvLora = qkvLora, GateUpLora = gateUpLora, InputNormBias = inputBias, PostNormBias = postBias,
+                OutputBias = outputBias, UpBias = upBias, DownBias = downBias,
             });
         }
         FinalNorm = c.IncludeFinalNorm ? Values(c.Hidden) : null;
         FinalNormBias = c.IncludeFinalNorm && c.LayerNorm ? Values(c.Hidden) : null;
         LmHead = c.VocabSize > 0 && c.IncludeHead && !c.TieWordEmbeddings ? Linear(c.Hidden, c.VocabSize) : null;
+        if (c.ResidualDropout > 0)
+        {
+            _residualDropout = Add(new DropoutLayer<T>(c.ResidualDropout));
+            _residualDropout.SetTrainingMode(false);
+            _dropouts.Add(_residualDropout);
+        }
         // Register parameter-free dropout after all projections so enabling it does not reorder
         // initialization of the existing trainable tensors or their checkpoint parameter sequence.
         if (c.AttentionDropout > 0)
@@ -344,6 +404,13 @@ internal sealed class LlamaNetwork<T>
     public LlamaConfiguration Configuration { get; }
 
     private readonly List<DropoutLayer<T>> _dropouts = new();
+    private readonly DropoutLayer<T>? _residualDropout;
+
+    // OPTLearnedPositionalEmbedding: the first position reads row 2.
+    private const int PositionOffset = 2;
+
+    /// <summary>The learned positions; null without <see cref="LlamaConfiguration.LearnedPositions"/>.</summary>
+    public BiasFreeLinearLayer<T>? PositionEmbeddings { get; }
 
     /// <summary>Whether attention and LoRA dropout are active. A new network starts in inference mode.</summary>
     public bool Training
@@ -429,7 +496,20 @@ internal sealed class LlamaNetwork<T>
             }
         var embeddings = Embeddings ?? throw new InvalidOperationException("This decoder has no token table; pass input embeddings to Forward.");
         var table = _engine.Reshape(Value(embeddings), new[] { c.VocabSize, c.Hidden });
-        return _engine.Reshape(_engine.TensorIndexSelect(table, index, 0), new[] { b, l, c.Hidden });
+        var rows = _engine.TensorIndexSelect(table, index, 0);
+        if (c.FrozenEmbeddings > 0) rows = WithoutFrozen(rows, ids);
+        return _engine.Reshape(rows, new[] { b, l, c.Hidden });
+    }
+
+    // The rows of frozen tokens cut from the tape.
+    private Tensor<T> WithoutFrozen(Tensor<T> rows, int[,] ids)
+    {
+        var trained = ids.Cast<int>().Select(id => id >= Configuration.FrozenEmbeddings ? 1 : 0).ToArray();
+        if (Array.IndexOf(trained, 0) < 0) return rows;
+        var fixedRows = _engine.StopGradient(rows);
+        if (Array.IndexOf(trained, 1) < 0) return fixedRows;
+        var mask = new Tensor<int>(trained, new[] { trained.Length, 1 }).Cast<T>();
+        return _engine.TensorAdd(fixedRows, _engine.TensorMultiply(_engine.TensorSubtract(rows, fixedRows), _engine.TensorBroadcastTo(mask, rows.Shape.ToArray())));
     }
 
     /// <summary>RMSNorm: <c>w · x / sqrt(mean(x²) + ε)</c> over the last axis.</summary>
@@ -448,12 +528,12 @@ internal sealed class LlamaNetwork<T>
         return _engine.TensorAdd(_engine.TensorMultiply(_engine.TensorMultiply(centred, _engine.TensorBroadcastTo(inverse, shape)), w), b);
     }
 
-    private Tensor<T> RmsNorm(BiasFreeLinearLayer<T> weight, Tensor<T> x)
+    private Tensor<T> RmsNorm(BiasFreeLinearLayer<T> weight, Tensor<T> x, double? epsilon = null)
     {
         var shape = x._shape;
         int rank = shape.Length;
         var meanSquare = _engine.ReduceMean(_engine.TensorMultiply(x, x), new[] { rank - 1 }, true);
-        var inverse = _engine.TensorPower(_engine.TensorAddScalar(meanSquare, NumOps.FromDouble(Configuration.RmsEpsilon)), NumOps.FromDouble(-0.5));
+        var inverse = _engine.TensorPower(_engine.TensorAddScalar(meanSquare, NumOps.FromDouble(epsilon ?? Configuration.RmsEpsilon)), NumOps.FromDouble(-0.5));
         var w = _engine.Reshape(Value(weight), Enumerable.Repeat(1, rank - 1).Concat(new[] { shape[rank - 1] }).ToArray());
         return _engine.TensorMultiply(_engine.TensorMultiply(x, _engine.TensorBroadcastTo(inverse, shape)), _engine.TensorBroadcastTo(w, shape));
     }
@@ -491,6 +571,14 @@ internal sealed class LlamaNetwork<T>
         {
             positionIds = new int[b, l];
             for (int i = 0; i < b; i++) for (int j = 0; j < l; j++) positionIds[i, j] = past + j;
+            // OPT counts only the positions that are not padding.
+            if (PositionEmbeddings is not null && attentionMask is not null)
+                for (int i = 0; i < b; i++)
+                    for (int j = 0, seen = 0; j < total; j++)
+                    {
+                        if (attentionMask[i, j]) seen++;
+                        if (j >= past) positionIds[i, j - past] = attentionMask[i, j] ? seen - 1 : -1;
+                    }
         }
 
         // Rotary tables per (batch, position): cos and sin of position times the inverse frequencies, repeated for both halves.
@@ -535,12 +623,24 @@ internal sealed class LlamaNetwork<T>
             while (cache.Layers.Count < Layers.Count) cache.Layers.Add(null);
         // GraniteModel scales whatever embeddings it is given, the multimodal sequence included.
         var x = c.EmbeddingMultiplier == 1 ? embeddings : _engine.TensorMultiplyScalar(embeddings, NumOps.FromDouble(c.EmbeddingMultiplier));
+        if (PositionEmbeddings is not null) x = _engine.TensorAdd(x, LearnedPositions(PositionEmbeddings, positionIds));
         for (int i = 0; i < Layers.Count; i++) x = Run(Layers[i], x, cos, sin, bias, cache, i);
         if (cache is not null) cache.Length = total;
         var hidden = FinalNorm is null ? x : Norm(FinalNorm, FinalNormBias, x);
         if (!computeLogits) return (hidden, null);
         var read = lastLogitsOnly ? _engine.TensorSlice(hidden, new[] { 0, l - 1, 0 }, new[] { b, 1, c.Hidden }) : hidden;
         return (hidden, Head(read));
+    }
+
+    private Tensor<T> LearnedPositions(BiasFreeLinearLayer<T> holder, int[,] positionIds)
+    {
+        var c = Configuration;
+        int b = positionIds.GetLength(0), l = positionIds.GetLength(1);
+        var rows = positionIds.Cast<int>().Select(position => position + PositionOffset).ToArray();
+        if (rows.Any(row => row < 0 || row >= c.LearnedPositions + PositionOffset))
+            throw new ArgumentException($"This decoder reads at most {c.LearnedPositions} positions.", nameof(positionIds));
+        var table = _engine.Reshape(Value(holder), new[] { c.LearnedPositions + PositionOffset, c.Hidden });
+        return _engine.Reshape(_engine.TensorIndexSelect(table, new Tensor<int>(rows, new[] { rows.Length }), 0), new[] { b, l, c.Hidden });
     }
 
     /// <summary>The rotary inverse frequencies, with Llama 3's scaling when it is set (Hugging Face's
@@ -585,7 +685,7 @@ internal sealed class LlamaNetwork<T>
 
     private Tensor<T> Rotate(Tensor<T> x, Tensor<T> cos, Tensor<T> sin)
     {
-        if (Configuration.SqrtAlibi) return x;
+        if (Configuration.SqrtAlibi || Configuration.LearnedPositions > 0) return x;
         var shape = x.Shape;
         int hd = shape[3], rd = cos.Shape[3], half = rd / 2;
         // Phi-3's partial rotary embedding turns the leading rd dimensions and passes the rest.
@@ -603,6 +703,7 @@ internal sealed class LlamaNetwork<T>
     private Tensor<T> Run(Layer layer, Tensor<T> x, Tensor<T> cos, Tensor<T> sin, Tensor<T> bias, LlamaCache<T>? cache, int index)
     {
         var c = Configuration;
+        if (c.LatentAttention is { } latent) return RunDeepSeek(layer, latent, x, cos, sin, bias, cache, index);
         int b = x.Shape[0], l = x.Shape[1], hd = c.ResolvedHeadDim, groups = c.Heads / c.KeyValueHeads;
         var normed = Norm(layer.InputNorm, layer.InputNormBias, x);
         // A projection of `input` plus peft's LoRA update: W x + (alpha / r) B A dropout(x).
@@ -615,14 +716,14 @@ internal sealed class LlamaNetwork<T>
         }
         Tensor<T> Project(BiasFreeLinearLayer<T> projection, Lora? lora, BiasFreeLinearLayer<T>? projectionBias)
         {
-            var y = Adapted(projection, lora, normed);
-            if (projectionBias is not null)
-            {
-                var shape = y.Shape.ToArray();
-                var row = _engine.Reshape(Value(projectionBias), Enumerable.Repeat(1, shape.Length - 1).Concat(new[] { shape[^1] }).ToArray());
-                y = _engine.TensorAdd(y, _engine.TensorBroadcastTo(row, shape));
-            }
-            return y;
+            return Biased(Adapted(projection, lora, normed), projectionBias);
+        }
+        Tensor<T> Biased(Tensor<T> y, BiasFreeLinearLayer<T>? projectionBias)
+        {
+            if (projectionBias is null) return y;
+            var shape = y.Shape.ToArray();
+            var row = _engine.Reshape(Value(projectionBias), Enumerable.Repeat(1, shape.Length - 1).Concat(new[] { shape[^1] }).ToArray());
+            return _engine.TensorAdd(y, _engine.TensorBroadcastTo(row, shape));
         }
         // Heads [B, heads, L, hd]; Qwen3 normalizes each query and key head (q_norm, k_norm) before the rotary embedding.
         Tensor<T> Heads(Tensor<T> projected, int heads, BiasFreeLinearLayer<T>? norm)
@@ -684,19 +785,21 @@ internal sealed class LlamaNetwork<T>
         var context = _engine.Reshape(_engine.TensorPermute(
             _engine.Reshape(_engine.BatchMatMul(probabilities, _engine.Reshape(v, new[] { b * c.Heads, keys, hd })), new[] { b, c.Heads, l, hd }),
             new[] { 0, 2, 1, 3 }), new[] { b, l, c.Heads * hd });
+        Tensor<T> Dropped(Tensor<T> block) => _residualDropout is null ? block : _residualDropout.Forward(block);
         Tensor<T> Residual(Tensor<T> block) => c.ResidualMultiplier == 1 ? block : _engine.TensorMultiplyScalar(block, NumOps.FromDouble(c.ResidualMultiplier));
-        x = _engine.TensorAdd(x, Residual(Adapted(layer.Output, layer.OutputLora, context)));
+        x = _engine.TensorAdd(x, Residual(Dropped(Biased(Adapted(layer.Output, layer.OutputLora, context), layer.OutputBias))));
         var post = Norm(layer.PostNorm, layer.PostNormBias, x);
         var gateUp = Fused(layer.GateUpLora, post, c.Intermediate, c.Intermediate);
+        var upPath = Biased(Adapted(layer.Up, layer.UpLora, post), layer.UpBias);
+        Tensor<T> FeedForward(Tensor<T> inner) => _engine.TensorAdd(x, Residual(Dropped(Biased(Adapted(layer.Down, layer.DownLora, inner), layer.DownBias))));
+        if (layer.GateProjection is null) return FeedForward(_engine.ReLU(upPath));
         var gatePath = Adapted(layer.Gate, layer.GateLora, post);
-        var upPath = Adapted(layer.Up, layer.UpLora, post);
         if (gateUp is not null)
         {
             gatePath = _engine.TensorAdd(gatePath, gateUp[0]);
             upPath = _engine.TensorAdd(upPath, gateUp[1]);
         }
-        var gated = _engine.TensorMultiply(_engine.Swish(gatePath), upPath);
-        return _engine.TensorAdd(x, Residual(Adapted(layer.Down, layer.DownLora, gated)));
+        return FeedForward(_engine.TensorMultiply(_engine.Swish(gatePath), upPath));
     }
 
     /// <summary>
@@ -724,10 +827,17 @@ internal sealed class LlamaNetwork<T>
         void Vector(BiasFreeLinearLayer<T> holder, string name, int[] shape)
             => TorchParameters.Linear(holder, 1, shape.Aggregate(1, (a, s) => a * s), source, name, shape);
         if (Embeddings is not null) Vector(Embeddings, $"{prefix}embed_tokens.weight", new[] { c.VocabSize, h });
+        if (PositionEmbeddings is not null)
+            Vector(PositionEmbeddings, $"{prefix}embed_positions.weight", new[] { c.LearnedPositions + PositionOffset, h });
         for (int i = 0; i < Layers.Count; i++)
         {
             var layer = Layers[i];
             string n = $"{prefix}layers.{i}";
+            if (c.LatentAttention is { } latent)
+            {
+                LoadDeepSeekLayer(layer, latent, source, n);
+                continue;
+            }
             Vector(layer.InputNorm, $"{n}.input_layernorm.weight", new[] { h });
             Linear(layer.Query, $"{n}.self_attn.q_proj.weight", h, qd);
             Linear(layer.Key, $"{n}.self_attn.k_proj.weight", h, kv);
@@ -741,9 +851,12 @@ internal sealed class LlamaNetwork<T>
             Vector(layer.PostNorm, $"{n}.post_attention_layernorm.weight", new[] { h });
             if (layer.InputNormBias is not null) Vector(layer.InputNormBias, $"{n}.input_layernorm.bias", new[] { h });
             if (layer.PostNormBias is not null) Vector(layer.PostNormBias, $"{n}.post_attention_layernorm.bias", new[] { h });
-            Linear(layer.Gate, $"{n}.mlp.gate_proj.weight", h, c.Intermediate);
+            if (layer.OutputBias is not null) Vector(layer.OutputBias, $"{n}.self_attn.o_proj.bias", new[] { h });
+            if (layer.GateProjection is not null) Linear(layer.Gate, $"{n}.mlp.gate_proj.weight", h, c.Intermediate);
             Linear(layer.Up, $"{n}.mlp.up_proj.weight", h, c.Intermediate);
             Linear(layer.Down, $"{n}.mlp.down_proj.weight", c.Intermediate, h);
+            if (layer.UpBias is not null) Vector(layer.UpBias, $"{n}.mlp.up_proj.bias", new[] { c.Intermediate });
+            if (layer.DownBias is not null) Vector(layer.DownBias, $"{n}.mlp.down_proj.bias", new[] { h });
             if (layer.QueryLora is not null)
             {
                 Linear(layer.QueryLora.A, $"{n}.self_attn.q_proj.lora_A.weight", h, c.LoraRank);
@@ -773,22 +886,45 @@ internal sealed class LlamaNetwork<T>
         if (LmHead is not null) Linear(LmHead, headName, h, c.VocabSize);
     }
 
+    /// <summary>The settings of an OPT decoder that reads layer norms first, as every size but 350m does; the defaults are
+    /// OPT-2.7b's.</summary>
+    public static LlamaConfiguration Opt(int vocabulary = 50272, int hidden = 2560, int layers = 32, int heads = 32, int intermediate = 10240,
+        int positions = 2048, double dropout = 0.1) => new()
+        {
+            VocabSize = vocabulary, Hidden = hidden, Layers = layers, Heads = heads, KeyValueHeads = heads, Intermediate = intermediate,
+            LearnedPositions = positions, ResidualDropout = dropout, RmsEpsilon = 1e-5, LayerNorm = true, AttentionBias = true,
+            ProjectionBias = true, ReluFeedForward = true, TieWordEmbeddings = true,
+        };
+
+    /// <summary>Loads an <c>OPTForCausalLM</c> state dict, or one with <paramref name="prefix"/> before its names.</summary>
+    public void LoadOptWeights(AiDotNet.ModelLoading.TorchTensorSource source, string prefix = "") =>
+        LoadTorchWeights(source.WithNames(name => prefix + OptName(name)), "model.decoder.");
+
+    private static string OptName(string name) => name
+        .Replace(".input_layernorm.", ".self_attn_layer_norm.").Replace(".post_attention_layernorm.", ".final_layer_norm.")
+        .Replace(".self_attn.o_proj.", ".self_attn.out_proj.").Replace(".mlp.up_proj.", ".fc1.").Replace(".mlp.down_proj.", ".fc2.")
+        .Replace("model.decoder.norm.", "model.decoder.final_layer_norm.");
+
     /// <summary>The reference initialization (Hugging Face <c>LlamaPreTrainedModel._init_weights</c>): linear weights and
     /// embeddings N(0, 0.02²), RMSNorm weights 1; and peft's for LoRA: A uniform in ±1/√Hidden (Kaiming with a = √5), B
     /// zero, so a new adapter leaves the model unchanged.</summary>
-    public void InitializeLikeReference(Random random)
+    public void InitializeLikeReference(Random random) => LoadTorchWeights(InitialWeights(random));
+
+    /// <summary>The weights <see cref="InitializeLikeReference"/> loads.</summary>
+    internal static AiDotNet.ModelLoading.TorchTensorSource InitialWeights(Random random)
     {
         double Normal() => Math.Sqrt(-2.0 * Math.Log(1.0 - random.NextDouble())) * Math.Cos(2.0 * Math.PI * random.NextDouble());
         // Generated run by run straight into the layers, in the order the reference draws them.
-        LoadTorchWeights(AiDotNet.ModelLoading.TorchTensorSource.Generated((name, shape, offset, values) =>
+        return AiDotNet.ModelLoading.TorchTensorSource.Generated((name, shape, offset, values) =>
         {
-            // lora_B and the projections' biases start at zero.
-            if (name.EndsWith("lora_B.weight", StringComparison.Ordinal) || name.EndsWith(".bias", StringComparison.Ordinal))
+            // lora_B, the projections' biases and the routers' balancing biases start at zero.
+            if (name.EndsWith("lora_B.weight", StringComparison.Ordinal) || name.EndsWith("bias", StringComparison.Ordinal))
             {
                 values.Clear();
                 return;
             }
-            if (name.EndsWith("lora_A.weight", StringComparison.Ordinal))
+            // lora_A and DeepSeek-V3's router (MoEGate.reset_parameters).
+            if (name.EndsWith("lora_A.weight", StringComparison.Ordinal) || name.EndsWith(".mlp.gate.weight", StringComparison.Ordinal))
             {
                 double bound = 1.0 / Math.Sqrt(shape[1]);
                 for (int i = 0; i < values.Length; i++) values[i] = bound * (2 * random.NextDouble() - 1);
@@ -796,6 +932,6 @@ internal sealed class LlamaNetwork<T>
             }
             bool norm = name.EndsWith("layernorm.weight", StringComparison.Ordinal) || name.EndsWith("norm.weight", StringComparison.Ordinal);
             for (int i = 0; i < values.Length; i++) values[i] = norm ? 1.0 : 0.02 * Normal();
-        }));
+        });
     }
 }

@@ -219,7 +219,7 @@ public partial class GOTOCR2<T> : VisualChatModelBase<T>, IVisualEncoder<T>
                     prompt.Text((string.IsNullOrWhiteSpace(turn.Text) ? ImageQuestion : turn.Text) + "<|im_end|>");
                     break;
                 case ChatRole.Assistant:
-                    Message("assistant", turn.Text);
+                    prompt.Text("<|im_start|>assistant\n").Answer(turn.Text + "<|im_end|>");
                     break;
                 default:
                     throw new NotSupportedException($"GOT-OCR2 has no messages of role {turn.Role}.");

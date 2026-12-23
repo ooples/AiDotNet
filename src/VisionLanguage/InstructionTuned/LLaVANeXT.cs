@@ -167,7 +167,7 @@ public partial class LLaVANeXT<T> : VisualChatModelBase<T>, IVisualEncoder<T>
                     prompt.Text(turn.Text).Text(" [/INST]");
                     break;
                 case ChatRole.Assistant:
-                    prompt.Text(" " + turn.Text + "</s> ");
+                    prompt.Text(" ").Answer(turn.Text + "</s>").Text(" ");
                     break;
                 default:
                     throw new NotSupportedException($"LLaVA-NeXT has no messages of role {turn.Role}.");
