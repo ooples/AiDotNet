@@ -104,7 +104,7 @@ public partial class MiniGPT4<T> : VisionLanguageModelBase<T>, IInstructionTuned
         MiniGPT4Options? options = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null
     )
-        : base(architecture)
+        : base(architecture, maxGradNorm: 0)
     {
         _options = options ?? new MiniGPT4Options();
         Options = _options;
@@ -118,6 +118,8 @@ public partial class MiniGPT4<T> : VisionLanguageModelBase<T>, IInstructionTuned
                 {
                     InitialLearningRate = _options.LearningRate,
                     WeightDecay = _options.WeightDecay,
+                    // The official training runner does not clip gradients.
+                    EnableGradientClipping = false,
                 }));
         base.ImageSize = _options.ImageSize;
         base.ImageChannels = 3;

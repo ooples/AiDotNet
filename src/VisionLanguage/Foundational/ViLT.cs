@@ -98,7 +98,7 @@ public partial class ViLT<T> : VisionLanguageModelBase<T>, IVisionLanguageFusion
         ViLTOptions? options = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null
     )
-        : base(architecture)
+        : base(architecture, maxGradNorm: 0)
     {
         _options = options ?? new ViLTOptions();
         Options = _options;
@@ -113,6 +113,8 @@ public partial class ViLT<T> : VisionLanguageModelBase<T>, IVisionLanguageFusion
                     // The old parameterless AdamW silently trained at 1e-3.
                     InitialLearningRate = _options.LearningRate,
                     WeightDecay = _options.WeightDecay,
+                    // The official training passes no gradient_clip_val, so it does not clip.
+                    EnableGradientClipping = false,
                     SchedulerStepMode = AiDotNet.LearningRateSchedulers.SchedulerStepMode.StepPerBatch,
                     LearningRateScheduler = new AiDotNet.LearningRateSchedulers.LinearWarmupScheduler(
                         baseLearningRate: _options.LearningRate,
