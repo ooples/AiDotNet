@@ -21,10 +21,12 @@ public abstract partial class OffPolicyAgentBase<T> : DeepReinforcementLearningA
     private IReplayBuffer<T, Vector<T>, Vector<T>> _replay;
 
     // The settings in force: the agent's options, unless the training run overrides them.
-    private int _batchSize;
-    private int _warmupSteps;
-    private int _trainFrequency;
-    private int _gradientSteps;
+    // What a training run set instead of the option of the same name; -1 leaves the option in force, whose value may still
+    // change between two updates.
+    private int _batchSizeOverride = -1;
+    private int _warmupStepsOverride = -1;
+    private int _trainFrequencyOverride = -1;
+    private int _gradientStepsOverride = -1;
     private double _targetTau;
     private double _priorityBeta;
     private double _priorityBetaFinal;
@@ -49,10 +51,6 @@ public abstract partial class OffPolicyAgentBase<T> : DeepReinforcementLearningA
         })
     {
         _offPolicyOptions = options;
-        _batchSize = options.BatchSize;
-        _warmupSteps = options.WarmupSteps;
-        _trainFrequency = options.TrainFrequency;
-        _gradientSteps = options.GradientSteps;
         _targetTau = NumOps.ToDouble(options.TargetUpdateTau);
         _priorityBeta = options.PriorityBeta;
         _priorityBetaFinal = options.PriorityBetaFinal;
@@ -79,7 +77,9 @@ public abstract partial class OffPolicyAgentBase<T> : DeepReinforcementLearningA
     private protected long CompletedUpdates => _updates;
 
     /// <summary>The number of environment steps before the first update.</summary>
-    private protected int WarmupSteps => _warmupSteps;
+    private protected int WarmupSteps => InForce(_warmupStepsOverride, _offPolicyOptions.WarmupSteps);
+
+    private static int InForce(int runSetting, int option) => runSetting >= 0 ? runSetting : option;
 
     /// <summary>How far a target network moves to its online network; 1 copies it.</summary>
     private protected double TargetTau { get => _targetTau; set => _targetTau = value; }
@@ -92,7 +92,7 @@ public abstract partial class OffPolicyAgentBase<T> : DeepReinforcementLearningA
 
     /// <summary>Whether the action is still drawn uniformly at random, because the warm-up lasts.</summary>
     private protected bool DrawsWarmupAction(bool training)
-        => training && _offPolicyOptions.RandomWarmupActions && _environmentSteps < _warmupSteps;
+        => training && _offPolicyOptions.RandomWarmupActions && _environmentSteps < WarmupSteps;
 
     /// <inheritdoc/>
     protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
@@ -140,14 +140,17 @@ public abstract partial class OffPolicyAgentBase<T> : DeepReinforcementLearningA
     /// </summary>
     public override T Train()
     {
-        int batchSize = SupervisedUpdateRequested ? Math.Min(_batchSize, _replay.Count) : _batchSize;
+        int batchSize = InForce(_batchSizeOverride, _offPolicyOptions.BatchSize);
+        int gradientSteps = InForce(_gradientStepsOverride, _offPolicyOptions.GradientSteps);
+        if (SupervisedUpdateRequested) batchSize = Math.Min(batchSize, _replay.Count);
         if (batchSize <= 0 || _replay.Count < batchSize) return NumOps.Zero;
         if (!SupervisedUpdateRequested
-            && (_environmentSteps < _warmupSteps || _environmentSteps % _trainFrequency != 0))
+            && (_environmentSteps < WarmupSteps
+                || _environmentSteps % InForce(_trainFrequencyOverride, _offPolicyOptions.TrainFrequency) != 0))
             return NumOps.Zero;
 
         T total = NumOps.Zero;
-        for (int step = 0; step < _gradientSteps; step++)
+        for (int step = 0; step < gradientSteps; step++)
         {
             total = NumOps.Add(total, UpdateOnBatch(batchSize));
             _updates++;
@@ -155,7 +158,7 @@ public abstract partial class OffPolicyAgentBase<T> : DeepReinforcementLearningA
             AfterUpdate(_updates);
         }
 
-        T loss = NumOps.Divide(total, NumOps.FromDouble(_gradientSteps));
+        T loss = NumOps.Divide(total, NumOps.FromDouble(gradientSteps));
         LossHistory.Add(loss);
         return loss;
     }
@@ -247,12 +250,12 @@ public abstract partial class OffPolicyAgentBase<T> : DeepReinforcementLearningA
     internal override void ApplyTrainingOptions(RLTrainingOptions<T> options)
     {
         Guard.NotNull(options);
-        _batchSize = Positive(options.BatchSize ?? _batchSize, nameof(options.BatchSize));
-        _trainFrequency = Positive(options.TrainFrequency ?? _trainFrequency, nameof(options.TrainFrequency));
-        _gradientSteps = Positive(options.GradientSteps ?? _gradientSteps, nameof(options.GradientSteps));
-        _warmupSteps = options.WarmupSteps ?? _warmupSteps;
-        if (_warmupSteps < 0)
-            throw new ArgumentOutOfRangeException(nameof(options), _warmupSteps, "WarmupSteps cannot be negative.");
+        _batchSizeOverride = Setting(options.BatchSize, _batchSizeOverride, nameof(options.BatchSize));
+        _trainFrequencyOverride = Setting(options.TrainFrequency, _trainFrequencyOverride, nameof(options.TrainFrequency));
+        _gradientStepsOverride = Setting(options.GradientSteps, _gradientStepsOverride, nameof(options.GradientSteps));
+        _warmupStepsOverride = options.WarmupSteps ?? _warmupStepsOverride;
+        if (options.WarmupSteps < 0)
+            throw new ArgumentOutOfRangeException(nameof(options), options.WarmupSteps, "WarmupSteps cannot be negative.");
 
         if (options.ReplayBuffer is not null && options.UsePrioritizedReplay)
             throw new InvalidOperationException("Set RLTrainingOptions.ReplayBuffer or UsePrioritizedReplay, not both.");
@@ -356,6 +359,8 @@ public abstract partial class OffPolicyAgentBase<T> : DeepReinforcementLearningA
             throw new ArgumentOutOfRangeException(nameof(options), tau, "TargetUpdateTau must be above 0 and at most 1.");
         return options;
     }
+
+    private static int Setting(int? value, int current, string name) => value is { } set ? Positive(set, name) : current;
 
     private protected static int Positive(int value, string name)
         => value > 0 ? value : throw new ArgumentOutOfRangeException(name, value, $"{name} must be positive.");
