@@ -66,11 +66,6 @@ public partial class DecisionTreeRegression<T> : DecisionTreeRegressionBase<T>
     public override ModelOptions GetOptions() => _options;
 
     /// <summary>
-    /// Random number generator used for feature selection and other randomized operations.
-    /// </summary>
-    private Random _random = null!;
-
-    /// <summary>
     /// When true, each node draws ONE threshold per candidate feature uniformly between that feature's minimum and
     /// maximum in the node, and keeps the best of those random splits (the Extra-Trees splitter of Geurts, Ernst and
     /// Wehenkel 2006) instead of searching every boundary. Set by <see cref="ExtremelyRandomizedTreesRegression{T}"/>.
@@ -180,8 +175,6 @@ public partial class DecisionTreeRegression<T> : DecisionTreeRegressionBase<T>
     /// </remarks>
     public override void Train(Matrix<T> x, Vector<T> y)
     {
-        _random = AiDotNet.Helpers.FitSeed.Start(_options.Seed, out int usedSeed);
-        UsedSeed = usedSeed;
         // Both builders index targets by feature row. A short y would leave the fast builder's copied
         // target array zero-padded, training silently on invented targets; TrainWithWeights already rejects it.
         if (x.Rows != y.Length)
@@ -382,8 +375,6 @@ public partial class DecisionTreeRegression<T> : DecisionTreeRegressionBase<T>
     /// </remarks>
     public void TrainWithWeights(Matrix<T> x, Vector<T> y, Vector<T> sampleWeights)
     {
-        _random = AiDotNet.Helpers.FitSeed.Start(_options.Seed, out int usedSeed);
-        UsedSeed = usedSeed;
         // Validate inputs
         if (x.Rows != y.Length || x.Rows != sampleWeights.Length)
         {

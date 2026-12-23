@@ -1,6 +1,10 @@
 using System;
 using System.Linq;
+using System.Threading.Tasks;
+using AiDotNet.Classification.Ensemble;
+using AiDotNet.Data.Loaders;
 using AiDotNet.Enums;
+using AiDotNet.Interfaces;
 using AiDotNet.Models.Options;
 using AiDotNet.Onnx;
 using AiDotNet.Regression;
@@ -790,5 +794,80 @@ public class EnsembleTreeOptionsTests
         Assert.Throws<ArgumentOutOfRangeException>(() => tree.SoftTreeTemperature = temperature);
         var forest = new RandomForestRegression<double>(new RandomForestRegressionOptions());
         Assert.Throws<ArgumentOutOfRangeException>(() => forest.SoftTreeTemperature = temperature);
+    }
+
+    /// <summary>The ensembles that train their member trees on shared columns, with their default options and a seed.</summary>
+    private static IFullModel<double, Matrix<double>, Vector<double>> ColumnTrainedEnsemble(string name, int? seed) => name switch
+    {
+        "RandomForestRegression" => new RandomForestRegression<double>(new RandomForestRegressionOptions { Seed = seed }),
+        "GradientBoostingRegression" => new GradientBoostingRegression<double>(new GradientBoostingRegressionOptions { Seed = seed }),
+        "QuantileRegressionForests" => new QuantileRegressionForests<double>(new QuantileRegressionForestsOptions { Seed = seed }),
+        "GradientBoostingClassifier" => new GradientBoostingClassifier<double>(new GradientBoostingClassifierOptions<double> { Seed = seed }),
+        _ => throw new ArgumentOutOfRangeException(nameof(name), name, "Unknown model.")
+    };
+
+    /// <summary>
+    /// A member tree drew its features from a random generator that only the matrix path created, so these models failed
+    /// with a NullReferenceException on every dataset.
+    /// </summary>
+    [Theory(Timeout = 120000)]
+    [InlineData("RandomForestRegression", null)]
+    [InlineData("RandomForestRegression", 7)]
+    [InlineData("GradientBoostingRegression", null)]
+    [InlineData("GradientBoostingRegression", 7)]
+    [InlineData("QuantileRegressionForests", null)]
+    [InlineData("QuantileRegressionForests", 7)]
+    [InlineData("GradientBoostingClassifier", null)]
+    [InlineData("GradientBoostingClassifier", 7)]
+    public async Task Ensembles_TrainThroughTheBuilder_AndRepeatWithASeed(string name, int? seed)
+    {
+        var (x, y) = Data();
+        if (name.EndsWith("Classifier", StringComparison.Ordinal)) y = new Vector<double>(y.Select(value => value > 50 ? 1.0 : 0.0));
+
+        async Task<double[]> Predictions()
+        {
+            var result = await new AiModelBuilder<double, Matrix<double>, Vector<double>>()
+                .ConfigureModel(ColumnTrainedEnsemble(name, seed))
+                .ConfigureDataLoader(new InMemoryDataLoader<double, Matrix<double>, Vector<double>>(x, y))
+                .BuildAsync();
+            return result.Predict(x).ToArray();
+        }
+
+        double[] first = await Predictions();
+        Assert.True(first.Distinct().Count() > 1, "The model learned nothing.");
+        Assert.All(first, value => Assert.False(double.IsNaN(value)));
+        if (seed is not null) Assert.Equal(first, await Predictions());
+    }
+
+    /// <summary>Every way to train a tree starts its random stream anew and records the seed.</summary>
+    [Fact]
+    public void ATree_StartsItsRandomStreamOnEveryTrainingPath()
+    {
+        var (x, y) = Data();
+        var columns = DecisionTreeRegression<double>.ToColumns(x);
+        int[] rows = Enumerable.Range(0, x.Rows).ToArray();
+        var ones = new Vector<double>(Enumerable.Repeat(1.0, x.Rows));
+        double[] Fit(int? seed, Action<DecisionTreeRegression<double>> train)
+        {
+            // Half of the features per node, so that the draw decides the tree.
+            var tree = new DecisionTreeRegression<double>(new DecisionTreeOptions { MaxFeatures = 0.5, Seed = seed });
+            train(tree);
+            Assert.NotNull(tree.UsedSeed);
+            if (seed is not null) Assert.Equal(seed, tree.UsedSeed);
+            double[] once = tree.Predict(x).ToArray();
+            train(tree);
+            if (seed is not null) Assert.Equal(once, tree.Predict(x).ToArray());
+            return once;
+        }
+
+        foreach (int? seed in new int?[] { null, 3 })
+        {
+            double[] matrix = Fit(seed, tree => tree.Train(x, y));
+            double[] weighted = Fit(seed, tree => tree.TrainWithWeights(x, y, ones));
+            double[] byColumns = Fit(seed, tree => tree.TrainOnColumns(columns, y.ToArray(), rows));
+            if (seed is null) continue;
+            Assert.Equal(matrix, weighted);
+            Assert.Equal(matrix, byColumns);
+        }
     }
 }
