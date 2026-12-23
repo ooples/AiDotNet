@@ -2021,7 +2021,16 @@ public abstract partial class TimeSeriesModelBase<T> : IRecordsUsedSeed, ITimeSe
         // A checkpoint that does not carry the feature width (one saved before it existed) leaves it unknown rather
         // than this instance's previous fit; one that carries it restores it below.
         _trainedFeatureColumns = UnknownFeatureWidth;
-        data = AiDotNet.Models.ModelStateEnvelope.ExtractOwnedBeforeParameters(DeclaredState, data);
+        try
+        {
+            data = AiDotNet.Models.ModelStateEnvelope.ExtractOwnedBeforeParameters(DeclaredState, data);
+        }
+        catch (InvalidOperationException ex) when (IsRefusedCheckpoint(ex))
+        {
+            IsTrained = false;
+            throw RefusedCheckpoint($"This {GetType().Name} checkpoint cannot be loaded because of a model it contains. {ex.Message}", ex);
+        }
+
         if (data == null)
         {
             throw new ArgumentNullException(nameof(data), "Serialized data cannot be null.");
@@ -2198,7 +2207,7 @@ public abstract partial class TimeSeriesModelBase<T> : IRecordsUsedSeed, ITimeSe
         {
             // The restore stopped part-way, so whatever this instance now holds is not a fitted model.
             IsTrained = false;
-            throw new InvalidOperationException($"This {GetType().Name} checkpoint cannot be loaded: {ex.Message}", ex);
+            throw RefusedCheckpoint($"This {GetType().Name} checkpoint cannot be loaded: {ex.Message}", ex);
         }
 
         // The stable-ID restore loads every slot the checkpoint names and leaves the rest at their construction
@@ -2207,11 +2216,24 @@ public abstract partial class TimeSeriesModelBase<T> : IRecordsUsedSeed, ITimeSe
         if (IsTrained && MissingFittedState() is string missing)
         {
             IsTrained = false;
-            throw new InvalidOperationException(
+            throw RefusedCheckpoint(
                 $"This {GetType().Name} checkpoint is marked trained but lacks {missing}, which the model needs to " +
-                "predict; it was probably saved by an earlier version. Retrain the model and save it again.");
+                "predict; it was probably saved by an earlier version. Retrain the model and save it again.", null);
         }
     }
+
+    private const string RefusedCheckpointMark = "AiDotNet.TimeSeries.RefusedCheckpoint";
+
+    // Marked, so that a model that contains the refused one can say that the contained model is the reason.
+    private static InvalidOperationException RefusedCheckpoint(string message, Exception? cause)
+    {
+        var refusal = new InvalidOperationException(message, cause);
+        refusal.Data[RefusedCheckpointMark] = true;
+        return refusal;
+    }
+
+    /// <summary>Whether an exception is a time-series model's refusal of a checkpoint.</summary>
+    internal static bool IsRefusedCheckpoint(Exception exception) => exception.Data.Contains(RefusedCheckpointMark);
 
     /// <summary>Whether this model saves fitted statistics by name only, outside its parameter vector.</summary>
     private bool KeepsFittedStateOutsideParameters()

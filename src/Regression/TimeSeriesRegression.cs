@@ -1167,12 +1167,12 @@ public partial class TimeSeriesRegression<T> : RegressionBase<T>
             // AutoRegressive payload into the ARIMA model a default-constructed instance holds is refused by ARIMA's
             // state-format check (and would otherwise read another model's bytes).
             _timeSeriesModel = CreateErrorModel(_options);
-            base.Deserialize(baseData);
+            LoadContained(() => base.Deserialize(baseData));
 
             // Deserialize the time series model
             int modelDataLength = legacyModelDataLength ?? reader.ReadInt32();
             byte[] timeSeriesModelData = reader.ReadBytes(modelDataLength);
-            _timeSeriesModel.Deserialize(timeSeriesModelData);
+            LoadContained(() => _timeSeriesModel.Deserialize(timeSeriesModelData));
 
             // Only the current layout is read: the recursive-forecasting state, the autocorrelation-correction state
             // and the regression state all follow the inner model. A payload that ends early is refused.
@@ -1236,6 +1236,19 @@ public partial class TimeSeriesRegression<T> : RegressionBase<T>
             _regressionCoefficients = AiDotNet.TimeSeries.ArimaEstimation.ToVector<T>(coefficients);
             _trainingFeatureTail = new Tensor<T>(
                 AiDotNet.TimeSeries.ArimaEstimation.ToVector<T>(tail).ToArray(), new[] { tailRows, tailColumns }).ToMatrix();
+        }
+    }
+
+    private void LoadContained(Action load)
+    {
+        try
+        {
+            load();
+        }
+        catch (InvalidOperationException ex) when (TimeSeriesModelBase<T>.IsRefusedCheckpoint(ex))
+        {
+            throw new InvalidOperationException(
+                $"This {GetType().Name} cannot be loaded because of the time-series model it contains. {ex.Message}", ex);
         }
     }
 

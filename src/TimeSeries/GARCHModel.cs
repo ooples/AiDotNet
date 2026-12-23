@@ -656,9 +656,37 @@ public partial class GARCHModel<T> : TimeSeriesModelBase<T>
         base.OnParametersRestored();
         if (_residuals.Length > 0 && _omega.Length == 1)
         {
+            bool earlierFile = _backcast == 0.0;
+            if (earlierFile) RestoreFromResiduals();
             CalculateVariances();
+            if (earlierFile) _logLikelihood = LogLikelihoodOfResiduals();
         }
     }
+
+    // A file of an earlier version may lack these; whatever this instance held before must not stand in for them.
+    private protected override void ClearStateBeforeRestore()
+    {
+        base.ClearStateBeforeRestore();
+        _trainingSeries = new Vector<T>(0);
+        _timeIndexKnown = false;
+        _backcast = 0.0;
+        _rowsWithoutShock = 0;
+        _logLikelihood = 0.0;
+    }
+
+    // What a file of 0.237.1 or earlier does not carry. Its mean model returned the first training values unchanged, so
+    // their errors are zero and say nothing about the variance.
+    private void RestoreFromResiduals()
+    {
+        double[] residuals = ArimaEstimation.ToDoubles(_residuals);
+        _rowsWithoutShock = residuals.TakeWhile(residual => residual == 0.0).Count() % residuals.Length;
+        _backcast = GarchEstimation.BackcastOf(residuals.Skip(_rowsWithoutShock).ToArray());
+        if (_meanModel is ARIMAModel<T> { SeriesOfEarlierFile: { } series }) _trainingSeries = series.Clone();
+    }
+
+    private double LogLikelihoodOfResiduals()
+        => ArimaEstimation.ToDoubles(_residuals).Zip(ArimaEstimation.ToDoubles(_conditionalVariances), (error, variance) =>
+            -0.5 * (Math.Log(2.0 * Math.PI * variance) + (error * error / variance))).Skip(_rowsWithoutShock).Sum();
 
     /// <summary>
     /// Creates a new instance of the GARCH model with the same options.
@@ -914,9 +942,18 @@ public partial class GARCHModel<T> : TimeSeriesModelBase<T>
         double normal = NormalDistribution.TwoSidedQuantile(confidence);
         Vector<T> predictions = Predict(input);
         int trained = _conditionalVariances.Length;
-        int[] positions = ArimaEstimation.ResolvePositions(
-            ArimaEstimation.FirstColumn(input), input.Rows, _timeIndexKnown, _timeIndexStart, _timeIndexStep, trained);
+        int[] positions = _meanModel is ARIMAModel<T> { SeriesOfEarlierFile: not null }
+            ? Enumerable.Range(0, input.Rows).ToArray()
+            : ArimaEstimation.ResolvePositions(
+                ArimaEstimation.FirstColumn(input), input.Rows, _timeIndexKnown, _timeIndexStart, _timeIndexStep, trained);
         int steps = positions.Length == 0 ? 0 : positions.Max() - trained + 1;
+        if (steps > 0 && _trainingSeries.Length == 0)
+        {
+            throw new InvalidOperationException(
+                "This model comes from a file of an earlier version, which does not hold the training series that the range of a " +
+                "forecast needs. Train the model again, or use ForecastWithQuantiles with the series.");
+        }
+
         GarchForecastDistribution? ahead = steps > 0 ? DistributionAfter(_trainingSeries, steps) : null;
 
         var half = new Dictionary<int, double>();
@@ -973,7 +1010,7 @@ public partial class GARCHModel<T> : TimeSeriesModelBase<T>
         const int Longest = 500;
         double omega = NumOps.ToDouble(_omega[0]);
         int trained = _trainingSeries.Length;
-        bool continues = history.Length >= trained
+        bool continues = trained > 0 && history.Length >= trained
             && history.AsSpan().Slice(0, trained).SequenceEqual(_trainingSeries.AsSpan());
         var shocks = continues ? ArimaEstimation.ToDoubles(_residuals).ToList() : new List<double>();
         var variances = continues ? ArimaEstimation.ToDoubles(_conditionalVariances).ToList() : new List<double>();

@@ -116,6 +116,9 @@ public partial class ARIMAModel<T> : TimeSeriesModelBase<T>, IRegressionErrorMod
     private double _timeIndexStart;
     private double _timeIndexStep;
 
+    // Loaded from a file of 0.237.1 or earlier: predicts as that version did, until it is trained again.
+    private bool _predictsAsSaved;
+
     // The fitted model run over its training series; rebuilt when a coefficient or the series changes.
     [Scratch]
     private SarimaxPredictor? _trained;
@@ -161,6 +164,9 @@ public partial class ARIMAModel<T> : TimeSeriesModelBase<T>, IRegressionErrorMod
         _arCoefficients.Length + _maCoefficients.Length + _sarCoefficients.Length + _smaCoefficients.Length == 0
         && _fitD == 0 && _fitSeasonalD == 0 && !_fitLinear && _trainingRegressors.Columns == 0;
 
+    // The training series of a model from a file of 0.237.1 or earlier, whose input rows count from its start; otherwise null.
+    internal Vector<T>? SeriesOfEarlierFile => _predictsAsSaved ? _trainingSeries : null;
+
     // The number of lags and whether there is a constant, for a fit that is nothing but an autoregression of the series itself.
     internal (int Lags, bool Constant)? PlainAutoregression =>
         _maCoefficients.Length + _sarCoefficients.Length + _smaCoefficients.Length == 0
@@ -187,6 +193,13 @@ public partial class ARIMAModel<T> : TimeSeriesModelBase<T>, IRegressionErrorMod
         _trained = null;
     }
 
+    // A file without this entry is not such a model, whatever this instance held before.
+    private protected override void ClearStateBeforeRestore()
+    {
+        base.ClearStateBeforeRestore();
+        _predictsAsSaved = false;
+    }
+
     /// <inheritdoc/>
     public override void Reset()
     {
@@ -199,6 +212,7 @@ public partial class ARIMAModel<T> : TimeSeriesModelBase<T>, IRegressionErrorMod
         _trainingSeries = Vector<T>.Empty();
         _trainingRegressors = new Matrix<T>(0, 0);
         _innovationVariance = 0.0;
+        _predictsAsSaved = false;
         _trained = null;
     }
 
@@ -237,11 +251,10 @@ public partial class ARIMAModel<T> : TimeSeriesModelBase<T>, IRegressionErrorMod
     }
 
     /// <summary>
-    /// Reads only the current state format. A payload from an earlier format composed the regular and seasonal
-    /// coefficients additively; read now they would compose multiplicatively, a different equation, and forecast
-    /// differently without any error, so it is refused and the model must be retrained and saved again.
+    /// Reads the current state format, and the files of 0.237.1 and earlier (which have no format number) of a model with
+    /// one difference and no moving-average terms: only its estimation has changed since. Every other earlier file is refused.
     /// </summary>
-    /// <exception cref="InvalidDataException">The payload is not in the current state format.</exception>
+    /// <exception cref="InvalidDataException">The model predicted wrongly in the version that saved it, or the format is unknown.</exception>
     protected override void DeserializeCore(BinaryReader reader)
     {
         int format = 0;
@@ -250,13 +263,103 @@ public partial class ARIMAModel<T> : TimeSeriesModelBase<T>, IRegressionErrorMod
             format = reader.ReadInt32();
         }
 
-        if (format != CurrentStateFormat)
+        if (format == CurrentStateFormat) return;
+        if (format != 0) throw new InvalidDataException(UnreadableFormat(format, CurrentStateFormat));
+
+        const string Saved = "it was saved by AiDotNet 0.237.1 or earlier, which ";
+        const string Again = " Train the model again and save it.";
+        if (_arimaOptions.D < 1)
         {
             throw new InvalidDataException(
-                $"This {GetType().Name} was saved in state format {format}; only format {CurrentStateFormat} can be " +
-                "loaded. Earlier formats composed the regular and seasonal coefficients differently, so the saved model " +
-                "would forecast with a different equation than it was estimated under. Retrain the model and save it again.");
+                Saved + "gave rows inside the training range forecasts from its end when D was 0." + Again);
         }
+
+        if (_arimaOptions.D > 1)
+        {
+            throw new InvalidDataException(
+                Saved + "put predictions back on the original scale wrongly when D was above 1" +
+                (_maCoefficients.Length > 0 ? " and left the moving-average terms out of them." : ".") + Again);
+        }
+
+        if (_maCoefficients.Length > 0)
+        {
+            throw new InvalidDataException(Saved + "left the moving-average terms out of its predictions." + Again);
+        }
+
+        if (IsTrained) RestoreEarlierFit();
+    }
+
+    /// <summary>Why a state format this version does not read is refused.</summary>
+    internal static string UnreadableFormat(int format, int current) => format > current
+        ? $"it was saved in state format {format} by a newer version of AiDotNet, and this version reads format {current}. " +
+          "Load it with the version that saved it."
+        : $"it was saved in state format {format}, which held the constant as a term of the recursion; this version reads " +
+          $"format {current}, where the trend has coefficients of its own. Train the model again and save it.";
+
+    // A file of 0.237.1 or earlier carries the autoregressive coefficients, the series and the options. The rest follows from
+    // them: that version's constant was the mean difference times one minus the sum of the coefficients.
+    private void RestoreEarlierFit()
+    {
+        double[] series = ArimaEstimation.ToDoubles(_trainingSeries);
+        if (series.Length < 2) throw new InvalidDataException("it does not hold the training series. Train the model again and save it.");
+
+        (_fitPeriod, _fitD, _fitSeasonalD) = (0, 1, 0);
+        (_fitConstant, _fitLinear) = (false, true);
+        _sarCoefficients = Vector<T>.Empty();
+        _smaCoefficients = Vector<T>.Empty();
+        _regressionCoefficients = ArimaEstimation.ToVector<T>(new[] { Differences(series).Average() });
+        _trainingRegressors = new Matrix<T>(series.Length, 0);
+        _timeIndexKnown = false;
+        _predictsAsSaved = true;
+
+        double[] predicted = PredictAsSaved(series.Length);
+        double[] squares = series.Zip(predicted, (value, prediction) => (value - prediction) * (value - prediction))
+            .Skip(_arCoefficients.Length + 1).ToArray();
+        _innovationVariance = squares.Length == 0 ? 0.0 : squares.Average();
+
+        // The seasonal orders had no effect on this model; now they would have one if it is trained again.
+        (_arimaOptions.SeasonalP, _arimaOptions.SeasonalD, _arimaOptions.SeasonalQ) = (0, 0, 0);
+        _arimaOptions.AutoDetectSeasonality = false;
+        _arimaOptions.ExogenousCount = 0;
+        _arimaOptions.Trend = AutoRegressiveTrend.ConstantAndLinear;
+        _trained = null;
+    }
+
+    private static double[] Differences(double[] series) => series.Skip(1).Zip(series, (next, value) => next - value).ToArray();
+
+    // The next difference after the first `count` of them; lags before the first one are left out.
+    private static double NextDifference(IReadOnlyList<double> differences, int count, double constant, double[] ar)
+        => constant + ar.Take(count).Select((weight, lag) => weight * differences[count - 1 - lag]).Sum();
+
+    // The predictions of 0.237.1 and earlier: row i is time i of the training series, whatever the input holds, and the
+    // rows that lack their lags are the training values.
+    private double[] PredictAsSaved(int rows)
+    {
+        double[] series = ArimaEstimation.ToDoubles(_trainingSeries);
+        double[] differences = Differences(series);
+        double[] ar = ArimaEstimation.ToDoubles(_arCoefficients);
+        double constant = RecursionConstant();
+        IEnumerable<double> inside = Enumerable.Range(0, Math.Min(rows, series.Length)).Select(t => t <= ar.Length
+            ? series[t]
+            : series[t - 1] + NextDifference(differences, t - 1, constant, ar));
+        return inside.Concat(ForecastAsSaved(series, ArimaEstimation.EnsureHorizon((long)rows - series.Length))).ToArray();
+    }
+
+    private double[] ForecastAsSaved(double[] history, int steps)
+    {
+        double[] ar = ArimaEstimation.ToDoubles(_arCoefficients);
+        double constant = RecursionConstant();
+        double level = history[history.Length - 1];
+        var differences = new List<double>(Differences(history));
+        var forecasts = new double[steps];
+        for (int h = 0; h < steps; h++)
+        {
+            double next = NumOps.ToDouble(GuardPrediction(NumOps.FromDouble(NextDifference(differences, differences.Count, constant, ar))));
+            differences.Add(next);
+            forecasts[h] = level += next;
+        }
+
+        return forecasts;
     }
 
     /// <inheritdoc/>
@@ -314,12 +417,21 @@ public partial class ARIMAModel<T> : TimeSeriesModelBase<T>, IRegressionErrorMod
     /// <para><b>For Beginners:</b> Ask for the next months and you get forecasts. Ask for the months the model was trained
     /// on and you see how well it would have predicted each of them.</para>
     /// </remarks>
-    public override Vector<T> Predict(Matrix<T> input) => Guarded(PredictionsFor(input).Mean);
+    public override Vector<T> Predict(Matrix<T> input)
+    {
+        if (_predictsAsSaved && input is not null) return ArimaEstimation.ToVector<T>(PredictAsSaved(input.Rows));
+        return Guarded(PredictionsFor(input).Mean);
+    }
 
     private (double[] Mean, double[] Variance) PredictionsFor(Matrix<T> input)
     {
         SarimaxPredictor trained = Trained();
         if (input is null) throw new ArgumentNullException(nameof(input));
+        if (_predictsAsSaved)
+        {
+            return (PredictAsSaved(input.Rows), trained.At(Enumerable.Range(0, input.Rows).ToArray(), Array.Empty<double[]>()).Variance);
+        }
+
         int[] positions = ArimaEstimation.ResolvePositions(
             ArimaEstimation.FirstColumn(input), input.Rows, _timeIndexKnown, _timeIndexStart, _timeIndexStep, _trainingSeries.Length);
         bool ahead = positions.Any(position => position >= _trainingSeries.Length);
@@ -423,6 +535,7 @@ public partial class ARIMAModel<T> : TimeSeriesModelBase<T>, IRegressionErrorMod
         _regressionCoefficients = ArimaEstimation.ToVector<T>(fit.Regression);
         _innovationVariance = fit.Parameters.Variance;
         _trainingSeries = y.Clone();
+        _predictsAsSaved = false;
         _trainingRegressors = new Matrix<T>(y.Length, regressors.Length);
         for (int k = 0; k < regressors.Length; k++) _trainingRegressors.SetColumn(k, x.GetColumn(k + 1));
         _trained = null;
@@ -582,6 +695,8 @@ public partial class ARIMAModel<T> : TimeSeriesModelBase<T>, IRegressionErrorMod
             throw new ArgumentException(
                 $"History length ({history.Length}) is too short for the fitted model, which reaches back {form.Degree} values.", nameof(history));
         }
+
+        if (_predictsAsSaved) return ArimaEstimation.ToVector<T>(ForecastAsSaved(ArimaEstimation.ToDoubles(history), steps));
 
         return Guarded(PredictorOver(ArimaEstimation.ToDoubles(history), Array.Empty<double[]>()).Forecast(Array.Empty<double[]>(), steps).Mean);
     }

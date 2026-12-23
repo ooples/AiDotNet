@@ -212,11 +212,7 @@ public partial class SARIMAModel<T> : TimeSeriesModelBase<T>, IRegressionErrorMo
         writer.Write(CurrentStateFormat);
     }
 
-    /// <summary>
-    /// Reads only the current state format. A payload from an earlier format composed the regular and seasonal
-    /// coefficients additively; read now they would compose multiplicatively, a different equation, and forecast
-    /// differently without any error, so it is refused and the model must be retrained and saved again.
-    /// </summary>
+    /// <summary>Reads only the current state format; the models of earlier versions predicted wrongly.</summary>
     /// <exception cref="InvalidDataException">The payload is not in the current state format.</exception>
     protected override void DeserializeCore(BinaryReader reader)
     {
@@ -226,13 +222,14 @@ public partial class SARIMAModel<T> : TimeSeriesModelBase<T>, IRegressionErrorMo
             format = reader.ReadInt32();
         }
 
-        if (format != CurrentStateFormat)
+        if (format == 0)
         {
             throw new InvalidDataException(
-                $"This {GetType().Name} was saved in state format {format}; only format {CurrentStateFormat} can be " +
-                "loaded. Earlier formats composed the regular and seasonal coefficients differently, so the saved model " +
-                "would forecast with a different equation than it was estimated under. Retrain the model and save it again.");
+                "it was saved by AiDotNet 0.237.1 or earlier, which left the moving-average terms out of its forecasts and " +
+                "returned the training values as its predictions inside the training range. Train the model again and save it.");
         }
+
+        if (format != CurrentStateFormat) throw new InvalidDataException(ARIMAModel<T>.UnreadableFormat(format, CurrentStateFormat));
     }
 
     /// <inheritdoc/>
