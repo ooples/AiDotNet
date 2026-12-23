@@ -22968,14 +22968,12 @@ AiDotNet.CausalDiscovery.DeepLearning.DeepCausalBase<T>.BuildFinalAdjacency(AiDo
 AiDotNet.CausalDiscovery.DeepLearning.DeepCausalBase<T>.ProjectToDag(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! p, int d) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 AiDotNet.CausalDiscovery.DeepLearning.DeepCausalBase<T>.ProjectToDag(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! p, int d, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! sourceScore) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 AiDotNet.CausalDiscovery.TimeSeries.TiMINoAlgorithm<T>.ModelFitRejected.get -> bool
-AiDotNet.AnomalyDetection.NeuralNetwork.GANomalyDetector<T>.GANomalyDetector(int latentDim = 32, int hiddenDim = 64, int epochs = 100, double learningRate = 0.0002, double contamination = 0.1, int randomSeed = 42, double adversarialWeight = 1, double contextualWeight = 50, double encoderWeight = 1) -> void
 *REMOVED*AiDotNet.AnomalyDetection.TreeBased.SCiForest<T>.SCiForest(int numTrees = 100, int maxSamples = 256, double sparsity = 0.2, double contamination = 0.1, int randomSeed = 42) -> void
 *REMOVED*AiDotNet.AnomalyDetection.TreeBased.SCiForest<T>.Sparsity.get -> double
 AiDotNet.AnomalyDetection.TreeBased.SCiForest<T>.SCiForest(int numTrees = 100, int maxSamples = 256, int attributesPerHyperplane = 2, int hyperplanesPerNode = 10, double contamination = 0.1, int randomSeed = 42) -> void
 AiDotNet.AnomalyDetection.TreeBased.SCiForest<T>.AttributesPerHyperplane.get -> int
 AiDotNet.AnomalyDetection.TreeBased.SCiForest<T>.HyperplanesPerNode.get -> int
 *REMOVED*AiDotNet.AnomalyDetection.NeuralNetwork.GANomalyDetector<T>.GANomalyDetector(int latentDim = 32, int hiddenDim = 64, int epochs = 100, double learningRate = 0.0002, double contamination = 0.1, int randomSeed = 42) -> void
-AiDotNet.AnomalyDetection.NeuralNetwork.GANomalyDetector<T>.GANomalyDetector(int latentDim, int hiddenDim, int epochs, double learningRate, double contamination, int randomSeed) -> void
 *REMOVED*AiDotNet.VisionLanguage.Robotics.HelixSystem2Latent<T>.L2Norm() -> double
 AiDotNet.VisionLanguage.Robotics.HelixSystem2Latent<T>.L2Norm() -> T
 *REMOVED*static AiDotNet.Finance.Evaluation.BootstrapConfidenceInterval<T>.Compute(System.Collections.Generic.IReadOnlyList<T>! returns, System.Random! rng, System.Func<System.Collections.Generic.IReadOnlyList<double>!, double>? statistic = null, double confidence = 0.95, int nResamples = 1000, double meanBlockLength = 1) -> AiDotNet.Finance.Evaluation.BootstrapConfidenceInterval<T>.Interval!
@@ -29270,7 +29268,6 @@ override AiDotNet.TimeSeries.ARIMAXModel<T>.DeserializeCore(System.IO.BinaryRead
 override AiDotNet.Classification.TimeSeries.MiniRocketClassifier<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 override AiDotNet.PhysicsInformed.NeuralOperators.GraphNeuralOperator<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 *REMOVED*AiDotNet.AnomalyDetection.NeuralNetwork.AnoGANDetector<T>.AnoGANDetector(int latentDim = 64, int hiddenDim = 128, int epochs = 100, double learningRate = 0.0002, int inferenceSteps = 100, double contamination = 0.1, int randomSeed = 42) -> void
-AiDotNet.AnomalyDetection.NeuralNetwork.AnoGANDetector<T>.AnoGANDetector(int latentDim = 64, int hiddenDim = 128, int epochs = 100, double learningRate = 0.0002, int inferenceSteps = 100, double contamination = 0.1, int randomSeed = 42, double discriminationWeight = 0.1) -> void
 AiDotNet.AnomalyDetection.NeuralNetwork.AnoGANDetector<T>.DiscriminationWeight.get -> double
 *REMOVED*AiDotNet.Models.Options.MisGANOptions<T>.MissingRate.get -> double
 *REMOVED*AiDotNet.Models.Options.MisGANOptions<T>.MissingRate.set -> void
@@ -30615,3 +30612,18 @@ AiDotNet.AnomalyDetection.NeuralNetwork.DeepSVDDDetector<T>.Nu.get -> double?
 AiDotNet.AnomalyDetection.NeuralNetwork.DeepSVDDDetector<T>.Radius.get -> double
 AiDotNet.AnomalyDetection.NeuralNetwork.DeepSVDDDetector<T>.UseAutoencoder.get -> bool
 AiDotNet.AnomalyDetection.NeuralNetwork.DeepSVDDDetector<T>.DeepSVDDDetector(int[]? hiddenSizes = null, int epochs = 100, double learningRate = 0.0001, int batchSize = 32, double contamination = 0.1, int randomSeed = 42, AiDotNet.Enums.ActivationFunction activation = AiDotNet.Enums.ActivationFunction.ReLU, AiDotNet.Enums.ActivationFunction outputActivation = AiDotNet.Enums.ActivationFunction.Sigmoid, bool useAutoencoder = false, double dropoutRate = 0.2, double weightDecay = 5E-07, double? nu = null, int warmUpEpochs = 10, int pretrainEpochs = 0, double[]? center = null, bool batchNormalization = false, AiDotNet.Enums.ActivationFunction? embeddingActivation = null, bool standardize = true) -> void
+*REMOVED*AiDotNet.AnomalyDetection.NeuralNetwork.AnoGANDetector<T>.HiddenDim.get -> int
+AiDotNet.AnomalyDetection.NeuralNetwork.AnoGANDetector<T>.AnoGANDetector(int latentDim = 2, int[]? generatorSizes = null, int[]? discriminatorSizes = null, int epochs = 500, double learningRate = 0.001, int inferenceSteps = 500, double contamination = 0.1, int randomSeed = 42, double discriminationWeight = 0.1, int batchSize = 32, double inferenceLearningRate = 0.01, double dropoutRate = 0.2, AiDotNet.Enums.ActivationFunction activation = AiDotNet.Enums.ActivationFunction.Tanh, AiDotNet.Enums.ActivationFunction outputActivation = AiDotNet.Enums.ActivationFunction.Identity, double realLabel = 0.9, double firstMomentDecay = 0.9, int? featureLayer = null, int restarts = 8, bool standardize = true) -> void
+AiDotNet.AnomalyDetection.NeuralNetwork.AnoGANDetector<T>.GeneratorSizes.get -> System.Collections.Generic.IReadOnlyList<int>!
+AiDotNet.AnomalyDetection.NeuralNetwork.AnoGANDetector<T>.DiscriminatorSizes.get -> System.Collections.Generic.IReadOnlyList<int>!
+AiDotNet.AnomalyDetection.NeuralNetwork.AnoGANDetector<T>.InferenceSteps.get -> int
+AiDotNet.AnomalyDetection.NeuralNetwork.AnoGANDetector<T>.Restarts.get -> int
+AiDotNet.AnomalyDetection.NeuralNetwork.AnoGANDetector<T>.FeatureLayer.get -> int
+*REMOVED*AiDotNet.AnomalyDetection.NeuralNetwork.GANomalyDetector<T>.HiddenDim.get -> int
+AiDotNet.Enums.GANomalyVariant
+AiDotNet.Enums.GANomalyVariant.Paper = 0 -> AiDotNet.Enums.GANomalyVariant
+AiDotNet.Enums.GANomalyVariant.AuthorsCode = 1 -> AiDotNet.Enums.GANomalyVariant
+AiDotNet.AnomalyDetection.NeuralNetwork.GANomalyDetector<T>.GANomalyDetector(int latentDim = 32, int[]? hiddenSizes = null, int epochs = 100, double? learningRate = null, double contamination = 0.1, int randomSeed = 42, double adversarialWeight = 1, double contextualWeight = 50, double encoderWeight = 1, AiDotNet.Enums.GANomalyVariant variant = AiDotNet.Enums.GANomalyVariant.Paper, int batchSize = 64, bool batchNormalization = true, double leakySlope = 0.2, double firstMomentDecay = 0.5, AiDotNet.Enums.ActivationFunction outputActivation = AiDotNet.Enums.ActivationFunction.Identity, bool standardize = true) -> void
+AiDotNet.AnomalyDetection.NeuralNetwork.GANomalyDetector<T>.HiddenSizes.get -> System.Collections.Generic.IReadOnlyList<int>!
+AiDotNet.AnomalyDetection.NeuralNetwork.GANomalyDetector<T>.Variant.get -> AiDotNet.Enums.GANomalyVariant
+AiDotNet.AnomalyDetection.NeuralNetwork.GANomalyDetector<T>.LearningRate.get -> double

@@ -99,6 +99,11 @@ public class NeuralDetectorReferenceTests
     [InlineData(7)]
     [InlineData(8)]
     [InlineData(9)]
+    [InlineData(10)]
+    [InlineData(11)]
+    [InlineData(12)]
+    [InlineData(13)]
+    [InlineData(14)]
     public async Task Detector_ScoresLikePyOd(int index)
     {
         await Task.Yield();
@@ -200,6 +205,13 @@ public class NeuralDetectorReferenceTests
         ("DAGMMDetector", "default") => new DAGMMDetector<double>(randomSeed: seed),
         ("DAGMMDetector", "options") => new DAGMMDetector<double>(2, new[] { 16 }, new[] { 8, 6 }, 2, 60, 0.002, 64, 0.05, seed, 0.05,
             0.01, dropoutRate: 0.2, weightDecay: 1e-3, covarianceRegularization: 1e-4),
+        ("AnoGANDetector", "short") => new AnoGANDetector<double>(epochs: 100, inferenceSteps: 100, randomSeed: seed),
+        ("AnoGANDetector", "options") => new AnoGANDetector<double>(3, new[] { 12, 8 }, new[] { 10, 6 }, 60, 0.002, 40, 0.05, seed, 0.3,
+            50, 0.05, 0.1, ActivationFunction.ReLU, realLabel: 1.0, firstMomentDecay: 0.5, featureLayer: 1, restarts: 4),
+        ("GANomalyDetector", "default") => new GANomalyDetector<double>(randomSeed: seed),
+        ("GANomalyDetector", "code") => new GANomalyDetector<double>(randomSeed: seed, variant: GANomalyVariant.AuthorsCode),
+        ("GANomalyDetector", "options") => new GANomalyDetector<double>(3, new[] { 12, 8 }, 30, 0.005, 0.05, seed, 2, 20, 3, batchSize: 40,
+            batchNormalization: false, firstMomentDecay: 0.9),
         ("DeepSVDDDetector", "default") => new DeepSVDDDetector<double>(randomSeed: seed),
         ("DeepSVDDDetector", "options") => new DeepSVDDDetector<double>(new[] { 8, 6, 4 }, 20, 0.005, 50, 0.05, seed,
             ActivationFunction.Tanh, ActivationFunction.Identity, useAutoencoder: true, dropoutRate: 0.1, weightDecay: 1e-3),
