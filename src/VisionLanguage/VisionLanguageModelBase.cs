@@ -280,23 +280,23 @@ public abstract partial class VisionLanguageModelBase<T> : NeuralNetworkBase<T>,
     /// </summary>
     private protected virtual (int Layer, InstructionTuned.InstructionTunedVLMOptions Options)? Connector => null;
 
-    // The ProjectionDim this model was created with, while a file is loaded: the file's options replace the model's before the
-    // layers are read, and a file from before the option was honored states a width its connector does not have.
-    private int? _createdConnectorWidth;
+    // The ProjectionDim the caller created this model with, while a file is loaded: the file's options replace the model's
+    // before the layers are read. Null for a model the loader created itself, whose options are only the type's defaults.
+    private int? _callerConnectorWidth;
 
     /// <inheritdoc/>
-    /// <exception cref="InvalidDataException">The saved connector's hidden width is neither the one the file's
-    /// <c>ProjectionDim</c> states nor the one this model was created with.</exception>
+    /// <exception cref="InvalidDataException">The saved connector's hidden width is not the <c>ProjectionDim</c> this model was
+    /// created with.</exception>
     public override void Deserialize(Stream source)
     {
-        _createdConnectorWidth = IsOnnxMode ? null : Connector?.Options.ProjectionDim;
+        _callerConnectorWidth = IsOnnxMode || SerializedArchitectureAdoption.IsActive ? null : Connector?.Options.ProjectionDim;
         try
         {
             base.Deserialize(source);
         }
         finally
         {
-            _createdConnectorWidth = null;
+            _callerConnectorWidth = null;
         }
     }
 
@@ -305,13 +305,12 @@ public abstract partial class VisionLanguageModelBase<T> : NeuralNetworkBase<T>,
     {
         base.DeserializeNetworkSpecificData(reader);
         if (IsOnnxMode || Connector is not { } connector || connector.Layer >= Layers.Count) return;
-        int saved = Layers[connector.Layer].GetOutputShape()[^1], stated = connector.Options.ProjectionDim;
-        if (saved == stated) return;
-        if (saved != _createdConnectorWidth)
+        int saved = Layers[connector.Layer].GetOutputShape()[^1], wanted = _callerConnectorWidth ?? connector.Options.ProjectionDim;
+        if (saved != wanted)
             throw new InvalidDataException(
-                $"The saved {GetType().Name} has a connector {saved} wide, but its ProjectionDim option is {stated}: it was saved "
-                + $"before that option set the width. Create the model with ProjectionDim = {saved} and load the file into it.");
-        // The options now describe the loaded layers, so saving this model again writes a consistent file.
+                $"The saved {GetType().Name} has a connector {saved} wide, but ProjectionDim is {wanted}. Create the model with "
+                + $"ProjectionDim = {saved} and load the file into it. Models saved before that option set the width have 4 x VisionDim.");
+        // A file from before the option was honored states another width than its connector has.
         connector.Options.ProjectionDim = saved;
     }
 
