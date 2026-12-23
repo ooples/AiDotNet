@@ -2480,25 +2480,22 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     /// <param name="steps">The number of steps to forecast.</param>
     /// <param name="quantiles">The levels to return, each one the model was trained on; null for all of them.</param>
     /// <param name="sampling">Settings for this call; null for the ones saved with the model.</param>
+    /// <param name="exogenousVariables">
+    /// For a model trained with covariates, one column for each: a row per forecast step when the history is the training series,
+    /// and otherwise a row per value of the history followed by those.
+    /// </param>
     /// <returns>One row per step and one column per level.</returns>
     /// <exception cref="NotSupportedException">The built model does not forecast these quantiles.</exception>
     public Matrix<T> ForecastQuantiles(
-        Vector<T> history, int steps, double[]? quantiles = null, AiDotNet.Models.Options.ForecastSamplingOptions? sampling = null)
+        Vector<T> history, int steps, double[]? quantiles = null, AiDotNet.Models.Options.ForecastSamplingOptions? sampling = null,
+        Matrix<T>? exogenousVariables = null)
     {
         if (history is null) throw new ArgumentNullException(nameof(history));
         if (EnsureModel is not IQuantileTimeSeriesModel<T> model)
             throw new NotSupportedException(
                 $"ForecastQuantiles requires a forecaster used through AsTimeSeriesModel(); the built model is {EnsureModel.GetType().Name}.");
 
-        var modelHistory = history;
-        if (PreprocessingInfo?.IsTargetFitted == true && PreprocessingInfo.TargetPipeline is { } targetPipeline
-            && history is TOutput historyAsOutput
-            && targetPipeline.Transform(historyAsOutput) is Vector<T> scaledHistory)
-        {
-            modelHistory = scaledHistory;
-        }
-
-        var forecast = model.ForecastQuantiles(modelHistory, steps, quantiles, sampling);
+        var forecast = model.ForecastQuantiles(ScaledHistory(history), steps, quantiles, sampling, ScaledFeatures(exogenousVariables));
         for (int level = 0; level < forecast.Columns; level++)
         {
             if (forecast.GetColumn(level) is TOutput column && FinishForecast(column, true) is Vector<T> finished)
@@ -2507,6 +2504,18 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
 
         return forecast;
     }
+
+    // A history or covariates in original units as the model was trained on them.
+    private Vector<T> ScaledHistory(Vector<T> history)
+        => PreprocessingInfo?.IsTargetFitted == true && PreprocessingInfo.TargetPipeline is { } pipeline
+            && history is TOutput output && pipeline.Transform(output) is Vector<T> scaled
+                ? scaled
+                : history;
+
+    private Matrix<T>? ScaledFeatures(Matrix<T>? features)
+        => features is TInput input && PreprocessingInfo?.IsFitted == true && PreprocessingInfo.TransformFeatures(input) is Matrix<T> scaled
+            ? scaled
+            : features;
 
     /// <summary>
     /// Forecasts the conditional variance of the next <paramref name="steps"/> observations past the end of the
@@ -2606,6 +2615,14 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
             throw new ArgumentException(
                 $"Forecast horizon must be positive (the input matrix has {horizon} rows). " +
                 "Pass an N-row matrix to request an N-step forecast.", nameof(newData));
+        }
+
+        // The rows are the covariates of the steps to forecast.
+        if (model is AiDotNet.Finance.Base.ForecasterTimeSeriesView<T> { CovariateCount: > 0 } view
+            && (object?)newData is Matrix<T> covariates && view.ForecastWithCovariates(ScaledFeatures(covariates) ?? covariates) is TOutput continued)
+        {
+            LastForecastShape = null;
+            return continued;
         }
 
         // Exogenous models (ARIMAX, dynamic regression): the input matrix's CONTENTS are the

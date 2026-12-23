@@ -204,7 +204,8 @@ public partial class AiModelResult<T, TInput, TOutput>
     /// </summary>
     /// <param name="history">The observed series to extend.</param>
     /// <param name="horizon">How many steps ahead to forecast.</param>
-    /// <param name="exogenousVariables">Future values of any external drivers, one row per step ahead.</param>
+    /// <param name="exogenousVariables">Future values of any external drivers, one row per step ahead. A forecaster with covariates
+    /// needs the rows of the history first when that is not the training series.</param>
     /// <returns>The forecast, one value per step.</returns>
     /// <exception cref="NotSupportedException">The built model does not forecast from a supplied history.</exception>
     /// <remarks>
@@ -233,8 +234,14 @@ public partial class AiModelResult<T, TInput, TOutput>
             return bsts.Forecast(history, horizon, exogenousVariables);
         }
 
+        if (EnsureModel is IQuantileTimeSeriesModel<T> forecaster)
+        {
+            var forecast = forecaster.Forecast(ScaledHistory(history), horizon, ScaledFeatures(exogenousVariables));
+            return forecast is TOutput output && FinishForecast(output, true) is Vector<T> finished ? finished : forecast;
+        }
+
         throw new NotSupportedException(
-            $"Forecast(history, horizon) requires a structural time-series model " +
+            $"Forecast(history, horizon) requires a forecaster used through AsTimeSeriesModel() or a structural time-series model " +
             $"(BayesianStructuralTimeSeriesModel<T>); the built model is {EnsureModel.GetType().Name}. " +
             $"For ordinary sequence models use Predict(lookback, horizon).");
     }

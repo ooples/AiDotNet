@@ -26,7 +26,11 @@ public interface IQuantileTimeSeriesModel<T> : ITimeSeriesModel<T>
     /// </summary>
     /// <param name="history">The series so far, oldest value first.</param>
     /// <param name="steps">The number of steps to forecast.</param>
-    Vector<T> Forecast(Vector<T> history, int steps);
+    /// <param name="exogenousVariables">
+    /// For a model trained with covariates, one column for each: a row per forecast step when the history is the training series,
+    /// and otherwise a row per value of the history followed by those.
+    /// </param>
+    Vector<T> Forecast(Vector<T> history, int steps, Matrix<T>? exogenousVariables = null);
 
     /// <summary>The quantiles of what <c>Predict</c> forecasts for each row of <paramref name="input"/>.</summary>
     /// <param name="input">The rows, read as <c>Predict</c> reads them.</param>
@@ -43,8 +47,13 @@ public interface IQuantileTimeSeriesModel<T> : ITimeSeriesModel<T>
     /// <param name="steps">The number of steps to forecast.</param>
     /// <param name="quantiles">The levels to return, each one of <see cref="QuantileLevels"/>; null for all of them.</param>
     /// <param name="sampling">Settings for this call; null for <see cref="ForecastSampling"/>.</param>
+    /// <param name="exogenousVariables">
+    /// For a model trained with covariates, one column for each: a row per forecast step when the history is the training series,
+    /// and otherwise a row per value of the history followed by those.
+    /// </param>
     /// <returns>One row per step and one column per level.</returns>
     /// <exception cref="NotSupportedException">The model forecasts no quantiles, or not the ones asked for.</exception>
     Matrix<T> ForecastQuantiles(
-        Vector<T> history, int steps, double[]? quantiles = null, ForecastSamplingOptions? sampling = null);
+        Vector<T> history, int steps, double[]? quantiles = null, ForecastSamplingOptions? sampling = null,
+        Matrix<T>? exogenousVariables = null);
 }

@@ -1,3 +1,4 @@
+using AiDotNet.Attributes;
 using AiDotNet.Interfaces;
 using AiDotNet.Models;
 using AiDotNet.Models.Options;
@@ -17,16 +18,28 @@ namespace AiDotNet.Finance.Base;
 /// training series, and cut into every window of the network's input length plus its horizon. The network trains on them
 /// with its own optimizer, schedule, epochs and batch size, and forecasts are mapped back.
 /// </remarks>
+[ModelMetadataExempt]
 internal sealed partial class ForecasterTimeSeriesView<T> : TimeSeriesModelBase<T>, IQuantileTimeSeriesModel<T>, IDirectFitModel,
     ISupportsLossFunction<T>
 {
     private const int WindowsPerBatch = 256;
 
+    // The network is the one parameter component, so the parameters of the view are the network's.
     private ForecastingModelBase<T>? _network;
+
+    // Training data, not parameters. The view saves and loads it itself, with the network.
+    [Scratch]
     private Vector<T> _series = Vector<T>.Empty();
     private double _mean;
     private double _deviation = 1.0;
     private ForecastSamplingOptions _sampling = new();
+    // The covariates of training [observations, covariates] as the network reads them, and what standardized them (one row
+    // of means, one of deviations).
+    [Scratch]
+    private Matrix<T> _covariates = new(0, 0);
+    private double[] _covariateMeans = Array.Empty<double>();
+    private double[] _covariateDeviations = Array.Empty<double>();
+    private int _trainedLength;
 
     /// <summary>For loading a saved model: the network comes from the saved data.</summary>
     public ForecasterTimeSeriesView()
@@ -60,12 +73,22 @@ internal sealed partial class ForecasterTimeSeriesView<T> : TimeSeriesModelBase<
         _network = network;
     }
 
+    [ParameterAlias(nameof(_network))]
     private ForecastingModelBase<T> Network => _network
         ?? throw new InvalidOperationException("This time-series model holds no network yet: load a saved one first.");
 
     private int Lookback => Network.SequenceLength;
 
     private int Horizon => Network.PredictionHorizon;
+
+    /// <summary>The covariates the network reads per step, beside the age.</summary>
+    [JsonIgnore]
+    internal int CovariateCount => _network?.CovariateCount ?? 0;
+
+    private bool ReadsColumns => Network.ReadsAge || CovariateCount > 0;
+
+    // Standardized covariates by time: row r of Rows is time First + r.
+    private sealed record KnownCovariates(Matrix<T> Rows, int First);
 
     /// <inheritdoc/>
     [JsonIgnore]
@@ -114,15 +137,24 @@ internal sealed partial class ForecasterTimeSeriesView<T> : TimeSeriesModelBase<
                 $"Training takes at least {Lookback + Horizon} observations (the input length plus the horizon), got {y.Length}.",
                 nameof(y));
 
+        if (CovariateCount > 0 && (x.Rows != y.Length || x.Columns != CovariateCount))
+            throw new ArgumentException(
+                $"{Network.GetType().Name} reads {CovariateCount} covariates, so training takes a [{y.Length}, {CovariateCount}] " +
+                $"matrix of them, one row per observation; it got [{x.Rows}, {x.Columns}].", nameof(x));
+
         // Layers that size themselves on their first input must do so before training opens its arena, whose memory is
         // reused after every step.
-        Network.Forecast(new Tensor<T>(new[] { 1, Lookback, 1 }));
+        Network.Forecast(new Tensor<T>(ReadsColumns
+            ? new[] { 1, Lookback + Horizon, 1 + (Network.ReadsAge ? 1 : 0) + CovariateCount }
+            : new[] { 1, Lookback, 1 }));
     }
 
     protected override void TrainCore(Matrix<T> x, Vector<T> y)
     {
         int lookback = Lookback, horizon = Horizon, samples = y.Length - lookback - horizon + 1;
         _series = y.Clone();
+        _trainedLength = y.Length;
+        FitCovariates(x);
         ModelParameters = new Vector<T>(1);
 
         Vector<T> prepared = y;
@@ -134,8 +166,11 @@ internal sealed partial class ForecasterTimeSeriesView<T> : TimeSeriesModelBase<
         else
         {
             prepared = ArimaEstimation.ToVector<T>(RemoveFittedTrend(ArimaEstimation.ToDoubles(y)));
-            (_mean, _deviation) = TimeSeriesEngineOps<T>.PopulationMeanStd(prepared);
-            if (_deviation < 1e-12) _deviation = 1.0;
+            if (!Network.ScalesWindows)
+            {
+                (_mean, _deviation) = TimeSeriesEngineOps<T>.PopulationMeanStd(prepared);
+                if (_deviation < 1e-12) _deviation = 1.0;
+            }
         }
 
         var windows = Engine.TensorUnfold(Scale(Tensor<T>.FromVector(prepared)), 0, lookback + horizon, 1);
@@ -178,8 +213,9 @@ internal sealed partial class ForecasterTimeSeriesView<T> : TimeSeriesModelBase<
                     var picked = Engine.TensorIndexSelect(windows, rows, 0);
                     var history = Engine.TensorSlice(picked, new[] { 0, 0 }, new[] { batchSize, lookback });
                     var target = Engine.TensorSlice(picked, new[] { 0, lookback }, new[] { batchSize, horizon });
+                    int[] firstTimes = new ArraySegment<int>(order, start, batchSize).ToArray();
                     Network.Train(
-                        Engine.Reshape(history, new[] { batchSize, lookback, 1 }), Engine.Reshape(target, new[] { batchSize, horizon, 1 }));
+                        Input(history, lookback, horizon, Trained, (b, t) => firstTimes[b] + t), Engine.Reshape(target, new[] { batchSize, horizon, 1 }));
                     lossSum += NumOps.ToDouble(network.GetLastLoss());
                     batches++;
                 }
@@ -206,6 +242,100 @@ internal sealed partial class ForecasterTimeSeriesView<T> : TimeSeriesModelBase<
         }
     }
 
+    private void FitCovariates(Matrix<T> x)
+    {
+        int count = CovariateCount;
+        _covariateMeans = new double[count];
+        _covariateDeviations = new double[count];
+        _covariates = new Matrix<T>(0, 0);
+        if (count == 0) return;
+        for (int c = 0; c < count; c++)
+        {
+            (_covariateMeans[c], _covariateDeviations[c]) = TimeSeriesEngineOps<T>.PopulationMeanStd(x.GetColumn(c));
+            if (_covariateDeviations[c] < 1e-12) _covariateDeviations[c] = 1.0;
+        }
+
+        _covariates = Standardized(x);
+    }
+
+    private Matrix<T> Standardized(Matrix<T> covariates)
+    {
+        var values = Tensor<T>.FromMatrix(covariates);
+        int count = covariates.Columns;
+        var means = Tensor<T>.FromVector(ArimaEstimation.ToVector<T>(_covariateMeans));
+        var deviations = Tensor<T>.FromVector(ArimaEstimation.ToVector<T>(_covariateDeviations));
+        return Engine.TensorDivide(
+            Engine.TensorSubtract(values, Engine.TensorTile(Engine.Reshape(means, new[] { 1, count }), new[] { covariates.Rows, 1 })),
+            Engine.TensorTile(Engine.Reshape(deviations, new[] { 1, count }), new[] { covariates.Rows, 1 })).ToMatrix();
+    }
+
+    private KnownCovariates Trained => new(_covariates, 0);
+
+    // The covariates of a history that ends just before `end` and of the steps after it.
+    private KnownCovariates Known(Vector<T> history, int end, int steps, Matrix<T>? given)
+    {
+        int count = CovariateCount;
+        if (count == 0)
+            return given is null
+                ? Trained
+                : throw new ArgumentException($"{Network.GetType().Name} was set up without covariates, so it cannot use any.", nameof(given));
+        if (given is null)
+            throw new ArgumentException(
+                $"{Network.GetType().Name} was trained with {count} covariates: pass their values as exogenousVariables, one row for " +
+                $"each of the {steps} steps to forecast.", "exogenousVariables");
+        if (given.Columns != count || given.Rows != steps && given.Rows != history.Length + steps)
+            throw new ArgumentException(
+                $"exogenousVariables must have {count} columns and {steps} rows, one per step to forecast (or {history.Length + steps}, " +
+                $"those of the history first); it is [{given.Rows}, {given.Columns}].", "exogenousVariables");
+        var rows = Standardized(given);
+        if (given.Rows != steps) return new(rows, end - history.Length);
+
+        // Only the training series has covariates of its own here.
+        int compared = Math.Min(Math.Min(history.Length, Lookback), _series.Length);
+        double[] recent = ArimaEstimation.ToDoubles(history.GetSubVector(history.Length - compared, compared));
+        double[] trained = ArimaEstimation.ToDoubles(_series.GetSubVector(_series.Length - compared, compared));
+        for (int i = 0; i < compared; i++)
+            if (end != _series.Length || Math.Abs(recent[i] - trained[i]) > 1e-6 * Math.Max(1.0, Math.Abs(trained[i])))
+                throw new ArgumentException(
+                    "This history is not the training series, so exogenousVariables needs a row for each of its " +
+                    $"{history.Length} values too, before the {steps} rows of the steps to forecast.", "exogenousVariables");
+        return new(
+            Engine.TensorConcatenate(new[] { Tensor<T>.FromMatrix(_covariates), Tensor<T>.FromMatrix(rows) }, 0).ToMatrix(), 0);
+    }
+
+    // The network's input for windows [batch, lookback]: with an age or covariates, those of every step beside the series,
+    // which is zero over the steps to forecast. `time` gives the time of step t of window b. Past the last known row its
+    // values repeat, which only happens for steps nobody asked for.
+    private Tensor<T> Input(Tensor<T> windows, int lookback, int steps, KnownCovariates known, Func<int, int, int> time)
+    {
+        int batch = windows.Shape[0], length = lookback + steps, count = CovariateCount;
+        if (!ReadsColumns) return Engine.Reshape(windows, new[] { batch, lookback, 1 });
+        var times = new int[batch * length];
+        for (int i = 0; i < times.Length; i++) times[i] = time(i / length, i % length);
+
+        var columns = new List<Tensor<T>>
+        {
+            Engine.Reshape(Engine.TensorConcatenate(new[] { windows, new Tensor<T>(new[] { batch, steps }) }, 1), new[] { batch, length, 1 }),
+        };
+        if (Network.ReadsAge)
+        {
+            // §3.4: standardized over the training observations.
+            double n = Math.Max(_trainedLength, 2), deviation = Math.Sqrt((n * n - 1) / 12.0);
+            double[] ages = Array.ConvertAll(times, t => (t - (n - 1) / 2.0) / deviation);
+            columns.Add(Engine.Reshape(Tensor<T>.FromVector(ArimaEstimation.ToVector<T>(ages)), new[] { batch, length, 1 }));
+        }
+
+        if (count > 0)
+        {
+            int[] rows = Array.ConvertAll(times, t => Math.Min(Math.Max(t - known.First, 0), known.Rows.Rows - 1));
+            columns.Add(Engine.Reshape(
+                Engine.TensorIndexSelect(Tensor<T>.FromMatrix(known.Rows), new Tensor<int>(new[] { rows.Length }, new Vector<int>(rows)), 0),
+                new[] { batch, length, count }));
+        }
+
+        return Engine.TensorConcatenate(columns.ToArray(), 2);
+    }
+
     private Tensor<T> Scale(Tensor<T> values)
         => Engine.TensorDivideScalar(Engine.TensorSubtractScalar(values, NumOps.FromDouble(_mean)), NumOps.FromDouble(_deviation));
 
@@ -218,9 +348,12 @@ internal sealed partial class ForecasterTimeSeriesView<T> : TimeSeriesModelBase<
     /// or with NaN for a network that reads missing values.
     /// <c>times[b]</c> is the time of its first forecast step, counted from the start of training.
     /// </summary>
-    private double[][][] ForecastAfter(Vector<T> values, int[] firsts, int[] ends, int[] times, double[]? levels)
+    private double[][][] ForecastAfter(
+        Vector<T> values, int[] firsts, int[] ends, int[] times, double[]? levels, KnownCovariates known,
+        int? steps = null, ForecastSamplingOptions? sampling = null)
     {
-        int lookback = Lookback, horizon = Horizon;
+        bool samples = Network.SamplesFutures;
+        int lookback = Lookback, horizon = samples && steps is int wanted ? wanted : Horizon;
         bool marksMissing = Network.ReadsMissingValues;
         var source = Tensor<T>.FromVector(values);
         var result = new double[ends.Length][][];
@@ -245,7 +378,16 @@ internal sealed partial class ForecasterTimeSeriesView<T> : TimeSeriesModelBase<
 
             var gathered = Engine.TensorIndexSelect(source, new Tensor<int>(new[] { positions.Length }, new Vector<int>(positions)), 0);
             var window = Scale(Engine.TensorSubtract(gathered, Tensor<T>.FromVector(ArimaEstimation.ToVector<T>(removed))));
-            var forecast = Network.Forecast(Engine.Reshape(window, new[] { count, lookback, 1 }), levels);
+            int offset = start;
+            var input = Input(Engine.Reshape(window, new[] { count, lookback }), lookback, horizon, known, (b, t) =>
+            {
+                int end = ends[offset + b];
+                int position = t < lookback ? Math.Max(firsts[offset + b], end - lookback + t) : end + t - lookback;
+                return times[offset + b] - end + position;
+            });
+            var forecast = samples
+                ? Network.SampleQuantiles(input, horizon, levels ?? new[] { 0.5 }, levels is null ? null : sampling)
+                : Network.Forecast(input, levels);
             int outputs = forecast.Length / (count * horizon);
             if (outputs == 0 || forecast.Length != count * horizon * outputs || levels is not null && outputs != levels.Length)
                 throw new InvalidOperationException(
@@ -253,15 +395,15 @@ internal sealed partial class ForecasterTimeSeriesView<T> : TimeSeriesModelBase<
             double[] numbers = ArimaEstimation.ToDoubles(Unscale(Engine.Reshape(forecast, new[] { forecast.Length })).ToVector());
             for (int b = 0; b < count; b++)
             {
-                var steps = new double[horizon][];
+                var forecasts = new double[horizon][];
                 for (int h = 0; h < horizon; h++)
                 {
                     double trend = TrendOffsetAt(times[start + b] + h);
-                    steps[h] = new double[outputs];
-                    for (int o = 0; o < outputs; o++) steps[h][o] = numbers[(b * horizon + h) * outputs + o] + trend;
+                    forecasts[h] = new double[outputs];
+                    for (int o = 0; o < outputs; o++) forecasts[h][o] = numbers[(b * horizon + h) * outputs + o] + trend;
                 }
 
-                result[start + b] = steps;
+                result[start + b] = forecasts;
             }
         }
 
@@ -288,24 +430,33 @@ internal sealed partial class ForecasterTimeSeriesView<T> : TimeSeriesModelBase<
     private Vector<T> Guarded(double[] values) => GuardPredictions(Tensor<T>.FromVector(ArimaEstimation.ToVector<T>(values)));
 
     /// <inheritdoc/>
-    public override Vector<T> Forecast(Vector<T> history, int steps)
+    public override Vector<T> Forecast(Vector<T> history, int steps) => Forecast(history, steps, null);
+
+    /// <inheritdoc/>
+    public Vector<T> Forecast(Vector<T> history, int steps, Matrix<T>? exogenousVariables)
     {
         if (history is null) throw new ArgumentNullException(nameof(history));
         if (history.Length == 0) throw new ArgumentException("The history must hold at least one value.", nameof(history));
         if (steps < 1) throw new ArgumentException("Number of forecast steps must be positive.", nameof(steps));
         RequireTrained();
-        return Guarded(Continue(history, steps));
+        return Guarded(Continue(history, steps, Known(history, EndOf(history.Length), steps, exogenousVariables)));
     }
 
-    private double[] Continue(Vector<T> history, int steps)
+    /// <summary>The steps after the training series, one for each row of their covariates.</summary>
+    internal Vector<T> ForecastWithCovariates(Matrix<T> covariates) => Forecast(_series, covariates.Rows, covariates);
+
+    private double[] Continue(Vector<T> history, int steps, KnownCovariates known)
     {
         int end = EndOf(history.Length);
+        if (Network.SamplesFutures)
+            return Array.ConvertAll(
+                ForecastAfter(history, new[] { 0 }, new[] { history.Length }, new[] { end }, null, known, steps)[0], Point);
         var forecast = new List<double>();
         var extended = history;
         while (forecast.Count < steps)
         {
             double[] next = Array.ConvertAll(
-                ForecastAfter(extended, new[] { 0 }, new[] { extended.Length }, new[] { end + forecast.Count }, null)[0], Point);
+                ForecastAfter(extended, new[] { 0 }, new[] { extended.Length }, new[] { end + forecast.Count }, null, known)[0], Point);
             forecast.AddRange(next);
             extended = Vector<T>.Concatenate(extended, ArimaEstimation.ToVector<T>(next));
         }
@@ -333,28 +484,34 @@ internal sealed partial class ForecasterTimeSeriesView<T> : TimeSeriesModelBase<
     public Matrix<T> PredictQuantiles(Matrix<T> input, double[]? quantiles = null)
     {
         if (input is null) throw new ArgumentNullException(nameof(input));
-        int[] requested = Requested(quantiles);
-        return ToMatrix(ForecastRows(input, QuantileLevels.ToArray(), ForecastSampling), requested);
+        var (levels, requested) = Requested(quantiles);
+        return ToMatrix(ForecastRows(input, levels, ForecastSampling), requested);
     }
 
     /// <inheritdoc/>
     public Matrix<T> ForecastQuantiles(
-        Vector<T> history, int steps, double[]? quantiles = null, ForecastSamplingOptions? sampling = null)
+        Vector<T> history, int steps, double[]? quantiles = null, ForecastSamplingOptions? sampling = null,
+        Matrix<T>? exogenousVariables = null)
     {
         if (history is null) throw new ArgumentNullException(nameof(history));
         if (history.Length == 0) throw new ArgumentException("The history must hold at least one value.", nameof(history));
         if (steps < 1) throw new ArgumentException("Number of forecast steps must be positive.", nameof(steps));
-        int[] requested = Requested(quantiles);
+        var (levels, requested) = Requested(quantiles);
         RequireTrained();
-        return ToMatrix(ContinueQuantiles(history, steps, QuantileLevels.ToArray(), sampling ?? ForecastSampling), requested);
+        var known = Known(history, EndOf(history.Length), steps, exogenousVariables);
+        return ToMatrix(ContinueQuantiles(history, steps, levels, sampling ?? ForecastSampling, known), requested);
     }
 
     // Each step's quantiles at every level of the model, after a history that starts where training started.
-    private double[][] ContinueQuantiles(Vector<T> history, int steps, double[] levels, ForecastSamplingOptions sampling)
+    private double[][] ContinueQuantiles(
+        Vector<T> history, int steps, double[] levels, ForecastSamplingOptions sampling, KnownCovariates known)
     {
-        int end = EndOf(history.Length), kept = Math.Min(history.Length, Lookback);
+        int end = EndOf(history.Length);
+        if (Network.SamplesFutures)
+            return ForecastAfter(history, new[] { 0 }, new[] { history.Length }, new[] { end }, levels, known, steps, sampling)[0];
+        int kept = Math.Min(history.Length, Lookback);
         double[] recent = ArimaEstimation.ToDoubles(history.GetSubVector(history.Length - kept, kept));
-        double[][] own = ForecastAfter(history, new[] { 0 }, new[] { history.Length }, new[] { end }, levels)[0];
+        double[][] own = ForecastAfter(history, new[] { 0 }, new[] { history.Length }, new[] { end }, levels, known)[0];
         return ForecastPathSampler.Forecast(own, levels, Enumerable.Range(0, levels.Length).ToArray(), steps, sampling, drawn =>
         {
             int length = recent.Length + drawn[0].Length;
@@ -362,7 +519,7 @@ internal sealed partial class ForecasterTimeSeriesView<T> : TimeSeriesModelBase<
             var firsts = Enumerable.Range(0, drawn.Length).Select(i => i * length).ToArray();
             var forecasts = ForecastAfter(
                 ArimaEstimation.ToVector<T>(values), firsts, Array.ConvertAll(firsts, first => first + length),
-                Enumerable.Repeat(end + drawn[0].Length, drawn.Length).ToArray(), levels);
+                Enumerable.Repeat(end + drawn[0].Length, drawn.Length).ToArray(), levels, known);
             return Array.ConvertAll(forecasts, horizon => horizon[0]);
         });
     }
@@ -373,25 +530,40 @@ internal sealed partial class ForecasterTimeSeriesView<T> : TimeSeriesModelBase<
         RequireTrained();
         int rows = input.Rows, trained = _series.Length;
         if (rows == 0) return Array.Empty<double[]>();
-        if (trained == 0 && input.Columns == 1)
+        var known = Trained;
+        bool covariates = CovariateCount > 0;
+        if (covariates)
+        {
+            // The rows are covariates: those of the training observations, or of the steps after them.
+            if (input.Columns != CovariateCount)
+                throw new ArgumentException(
+                    $"{Network.GetType().Name} reads {CovariateCount} covariates, so each row must hold those; it has {input.Columns} columns.",
+                    nameof(input));
+            if (trained == 0) throw new InvalidOperationException("The model must be trained before predicting from covariates.");
+            known = rows == trained ? new(Standardized(input), 0) : Known(_series, trained, rows, input);
+        }
+
+        if (!covariates && trained == 0 && input.Columns == 1)
             throw new InvalidOperationException(
                 "One column asks about times of the training series, and the model was not trained. Use Forecast(history, steps).");
-        if (input.Columns != 1 && rows != trained)
+        if (!covariates && input.Columns != 1 && rows != trained)
         {
             int columns = input.Columns;
             var starts = Enumerable.Range(0, rows).Select(i => i * columns).ToArray();
             var forecasts = ForecastAfter(
                 input.ToRowVector(), starts, Array.ConvertAll(starts, start => start + columns),
-                Enumerable.Repeat(EndOf(columns), rows).ToArray(), levels);
+                Enumerable.Repeat(EndOf(columns), rows).ToArray(), levels, known, 1, sampling);
             return Array.ConvertAll(forecasts, horizon => horizon[0]);
         }
 
-        int[] positions = input.Columns == 1 ? ForecastPositions(input, trained) : Enumerable.Range(0, rows).ToArray();
+        int[] positions = covariates
+            ? Enumerable.Range(rows == trained ? 0 : trained, rows).ToArray()
+            : input.Columns == 1 ? ForecastPositions(input, trained) : Enumerable.Range(0, rows).ToArray();
         int[] inside = positions.Where(position => position > 0 && position < trained).Distinct().ToArray();
         var oneStep = new Dictionary<int, double[]>();
         if (inside.Length > 0)
         {
-            var forecasts = ForecastAfter(_series, new int[inside.Length], inside, inside, levels);
+            var forecasts = ForecastAfter(_series, new int[inside.Length], inside, inside, levels, known, 1, sampling);
             for (int i = 0; i < inside.Length; i++) oneStep[inside[i]] = forecasts[i][0];
         }
 
@@ -399,8 +571,8 @@ internal sealed partial class ForecasterTimeSeriesView<T> : TimeSeriesModelBase<
         double[][] ahead = beyond <= 0
             ? Array.Empty<double[]>()
             : levels is null || sampling is null
-                ? Array.ConvertAll(Continue(_series, beyond), value => new[] { value })
-                : ContinueQuantiles(_series, beyond, levels, sampling);
+                ? Array.ConvertAll(Continue(_series, beyond, known), value => new[] { value })
+                : ContinueQuantiles(_series, beyond, levels, sampling, known);
         return Array.ConvertAll(positions, position =>
             position >= trained ? ahead[position - trained] : position > 0 ? oneStep[position] : BeforeAnyValue(levels));
     }
@@ -414,52 +586,39 @@ internal sealed partial class ForecasterTimeSeriesView<T> : TimeSeriesModelBase<
         return Array.ConvertAll(levels, level => ForecastPathSampler.Empirical(sorted, level));
     }
 
-    // The positions of the requested levels among the model's.
-    private int[] Requested(double[]? quantiles)
+    // The levels to forecast, and the positions of the requested ones among them.
+    private (double[] Levels, int[] Columns) Requested(double[]? quantiles)
     {
         var levels = QuantileLevels;
         if (levels.Count == 0)
             throw new NotSupportedException(
                 $"{Network.GetType().Name} is set up for point forecasts, so it has no quantiles to give. " +
                 "Use a model trained on quantile levels.");
-        if (quantiles is null) return Enumerable.Range(0, levels.Count).ToArray();
-        return Array.ConvertAll(quantiles, wanted =>
+        if (Network.SamplesFutures)
+        {
+            double[] any = quantiles ?? levels.ToArray();
+            foreach (double level in any)
+                if (!(level > 0 && level < 1))
+                    throw new ArgumentOutOfRangeException(nameof(quantiles), level, "A quantile level lies between 0 and 1.");
+            return (any, Enumerable.Range(0, any.Length).ToArray());
+        }
+
+        if (quantiles is null) return (levels.ToArray(), Enumerable.Range(0, levels.Count).ToArray());
+        return (levels.ToArray(), Array.ConvertAll(quantiles, wanted =>
         {
             for (int i = 0; i < levels.Count; i++)
                 if (Math.Abs(levels[i] - wanted) < 1e-9) return i;
             throw new NotSupportedException(
                 $"{Network.GetType().Name} was trained on the quantile levels {string.Join(", ", levels)}, not {wanted}.");
-        });
+        }));
     }
 
     private Matrix<T> ToMatrix(double[][] rows, int[] columns)
     {
-        var matrix = new Matrix<T>(rows.Length, columns.Length);
-        if (rows.Length == 0 || columns.Length == 0) return matrix;
+        if (rows.Length == 0 || columns.Length == 0) return new Matrix<T>(rows.Length, columns.Length);
         Vector<T> guarded = Guarded(rows.SelectMany(row => columns.Select(column => row[column])).ToArray());
-        for (int r = 0; r < rows.Length; r++)
-            for (int c = 0; c < columns.Length; c++)
-                matrix[r, c] = guarded[r * columns.Length + c];
-        return matrix;
+        return new Tensor<T>(new[] { rows.Length, columns.Length }, guarded).ToMatrix();
     }
-
-    /// <inheritdoc/>
-    public override Vector<T> GetParameters() => Network.GetParameters();
-
-    /// <inheritdoc/>
-    public override void SetParameters(Vector<T> parameters) => Network.SetParameters(parameters);
-
-    /// <inheritdoc/>
-    public override long ParameterCount => _network?.ParameterCount ?? 0;
-
-    /// <inheritdoc/>
-    public override IEnumerable<AiDotNet.Models.Parameters.ParameterChunk<T>> GetParameterStateChunks() => Network.GetParameterStateChunks();
-
-    /// <inheritdoc/>
-    public override IEnumerable<Tensor<T>> GetParameterChunks() => Network.GetParameterChunks();
-
-    /// <inheritdoc/>
-    public override void SetParameterChunks(IEnumerable<Tensor<T>> chunks) => Network.SetParameterChunks(chunks);
 
     /// <inheritdoc/>
     public override ModelMetadata<T> GetModelMetadata() => _network?.GetModelMetadata() ?? new ModelMetadata<T>();
@@ -499,7 +658,12 @@ internal sealed partial class ForecasterTimeSeriesView<T> : TimeSeriesModelBase<
         foreach (double value in ArimaEstimation.ToDoubles(_series)) writer.Write(value);
         writer.Write(_mean);
         writer.Write(_deviation);
-        writer.Write(_sampling.Samples);
+        writer.Write(_trainedLength);
+        writer.Write(_covariates.Rows);
+        writer.Write(_covariates.Columns);
+        foreach (double value in ArimaEstimation.ToDoubles(_covariates.ToRowVector())) writer.Write(value);
+        foreach (double value in _covariateMeans.Concat(_covariateDeviations)) writer.Write(value);
+        writer.Write(_sampling.Samples ?? 0);
         writer.Write(_sampling.Seed.HasValue);
         writer.Write(_sampling.Seed ?? 0);
         writer.Write(_sampling.Interpolation is { } interpolation ? (int)interpolation : -1);
@@ -529,12 +693,28 @@ internal sealed partial class ForecasterTimeSeriesView<T> : TimeSeriesModelBase<
         _mean = reader.ReadDouble();
         _deviation = reader.ReadDouble();
 
-        var sampling = new ForecastSamplingOptions { Samples = reader.ReadInt32() };
+        _trainedLength = reader.ReadInt32();
+        int observations = reader.ReadInt32(), covariates = reader.ReadInt32();
+        double[] Read(int count)
+        {
+            var values = new double[count];
+            for (int i = 0; i < count; i++) values[i] = reader.ReadDouble();
+            return values;
+        }
+
+        _covariates = observations == 0
+            ? new Matrix<T>(0, 0)
+            : Tensor<T>.FromVector(ArimaEstimation.ToVector<T>(Read(observations * covariates)), new[] { observations, covariates }).ToMatrix();
+        _covariateMeans = Read(covariates);
+        _covariateDeviations = Read(covariates);
+
+        int samples = reader.ReadInt32();
+        var sampling = new ForecastSamplingOptions { Samples = samples > 0 ? samples : null };
         bool seeded = reader.ReadBoolean();
         int seed = reader.ReadInt32();
         if (seeded) sampling.Seed = seed;
         int interpolation = reader.ReadInt32();
-        if (interpolation >= 0) sampling.Interpolation = (AiDotNet.Enums.QuantileInterpolation)interpolation;
+        if (interpolation >= 0) sampling.Interpolation = (AiDotNet.Enums.ForecastQuantileInterpolation)interpolation;
         sampling.MaxPathsPerBatch = reader.ReadInt32();
         sampling.LowerTail = ReadTail(reader, _sampling.LowerTail);
         sampling.UpperTail = ReadTail(reader, _sampling.UpperTail);

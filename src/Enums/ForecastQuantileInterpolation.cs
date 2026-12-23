@@ -3,7 +3,7 @@ namespace AiDotNet.Enums;
 /// <summary>
 /// How a sampled forecast reads a value between two quantile levels a model was trained on.
 /// </summary>
-public enum QuantileInterpolation
+public enum ForecastQuantileInterpolation
 {
     /// <summary>A straight line over the z-scores of the levels. Exact when the forecast is normal.</summary>
     NormalScale = 0,

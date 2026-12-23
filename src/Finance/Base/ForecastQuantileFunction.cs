@@ -16,7 +16,7 @@ internal sealed class ForecastQuantileFunction
 
     private readonly double[] _levels;
     private readonly double[] _scores;
-    private readonly QuantileInterpolation _interpolation;
+    private readonly ForecastQuantileInterpolation _interpolation;
     private readonly ForecastTailOptions _lower;
     private readonly ForecastTailOptions _upper;
 
@@ -37,7 +37,7 @@ internal sealed class ForecastQuantileFunction
 
         _levels = levels;
         _scores = Array.ConvertAll(levels, StatisticalSpecialFunctions.InverseNormal);
-        _interpolation = sampling.Interpolation ?? QuantileInterpolation.NormalScale;
+        _interpolation = sampling.Interpolation ?? ForecastQuantileInterpolation.NormalScale;
         _lower = sampling.LowerTail ?? new ForecastTailOptions();
         _upper = sampling.UpperTail ?? new ForecastTailOptions();
         RequireLevels(_lower, nameof(sampling.LowerTail), levels.Count(level => level < 0.5));
@@ -106,8 +106,8 @@ internal sealed class ForecastQuantileFunction
         int right = Array.BinarySearch(_levels, level);
         if (right >= 0) return values[right];
         right = ~right;
-        double[] axis = _interpolation == QuantileInterpolation.Linear ? _levels : _scores;
-        double position = _interpolation == QuantileInterpolation.Linear ? level : StatisticalSpecialFunctions.InverseNormal(level);
+        double[] axis = _interpolation == ForecastQuantileInterpolation.Linear ? _levels : _scores;
+        double position = _interpolation == ForecastQuantileInterpolation.Linear ? level : StatisticalSpecialFunctions.InverseNormal(level);
         double share = (position - axis[right - 1]) / (axis[right] - axis[right - 1]);
         return values[right - 1] + share * (values[right] - values[right - 1]);
     }

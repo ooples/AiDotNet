@@ -224,6 +224,34 @@ public abstract class ForecastingModelBase<T> : FinancialModelBase<T>, IForecast
     internal virtual bool ReadsRawValues => false;
 
     /// <summary>
+    /// Whether this model scales each window itself. The table view then takes out the trend of the series but not its scale.
+    /// </summary>
+    internal virtual bool ScalesWindows => false;
+
+    /// <summary>
+    /// The covariates this model reads per step, known for the steps to forecast too. With any, or with
+    /// <see cref="ReadsAge"/>, the table view gives it <c>[batch, history + steps, 1 + age + covariates]</c>, the series zero
+    /// over the steps to forecast. The forecast of a step must not depend on the covariates of later steps.
+    /// </summary>
+    internal virtual int CovariateCount => 0;
+
+    /// <summary>Whether this model reads the standardized time since the start of the series, in the column after it.</summary>
+    internal virtual bool ReadsAge => false;
+
+    /// <summary>
+    /// Whether this model draws whole futures from its own distribution, and so forecasts any quantile over any number of
+    /// steps (<see cref="SampleQuantiles"/>). <see cref="ForecastQuantileLevels"/> are then the levels it gives by default.
+    /// </summary>
+    internal virtual bool SamplesFutures => false;
+
+    /// <summary>
+    /// The quantiles <c>[batch, steps, levels]</c> of futures drawn after each window; without <paramref name="sampling"/>,
+    /// as many as the model's own options say.
+    /// </summary>
+    internal virtual Tensor<T> SampleQuantiles(Tensor<T> input, int steps, double[] levels, ForecastSamplingOptions? sampling)
+        => throw new NotSupportedException($"{GetType().Name} does not draw futures.");
+
+    /// <summary>
     /// This model as a time-series model that trains on and forecasts one series in a table, for use with
     /// <c>AiModelBuilder&lt;T, Matrix&lt;T&gt;, Vector&lt;T&gt;&gt;</c>.
     /// </summary>

@@ -13947,6 +13947,7 @@ virtual AiDotNet.NeuralNetworks.Layers.ActNormFlowLayer<T>.GetParameterRoles() -
 override AiDotNet.NeuralNetworks.SyntheticData.OCTGANGenerator<T>.ResolveLazyLayerShapes() -> void
 override AiDotNet.NeuralNetworks.SyntheticData.OCTGANGenerator<T>.GetExtraTrainableTensors() -> System.Collections.Generic.IEnumerable<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
 override AiDotNet.NeuralNetworks.SyntheticData.OCTGANGenerator<T>.CopyGeneratedTrainableTensorsTo(AiDotNet.NeuralNetworks.NeuralNetworkBase<T>! destination) -> void
+override AiDotNet.Finance.Forecasting.Neural.DeepAR<T>.GetInputShapeConstraint() -> AiDotNet.NeuralNetworks.ModelInputShapeConstraint
 override AiDotNet.Finance.Forecasting.Neural.DeepAR<T>.SupportsTraining.get -> bool
 override AiDotNet.Finance.Forecasting.Neural.DeepAR<T>.GetNamedLayerActivations(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> System.Collections.Generic.Dictionary<string!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
 override AiDotNet.Finance.Forecasting.Neural.DeepAR<T>.PredictCore(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
@@ -30301,21 +30302,21 @@ AiDotNet.Enums.ForecastTailKind.Flat = 3 -> AiDotNet.Enums.ForecastTailKind
 AiDotNet.Enums.ForecastTailKind.GeneralizedPareto = 2 -> AiDotNet.Enums.ForecastTailKind
 AiDotNet.Enums.ForecastTailKind.Normal = 0 -> AiDotNet.Enums.ForecastTailKind
 AiDotNet.Enums.ForecastTailKind.StudentT = 1 -> AiDotNet.Enums.ForecastTailKind
-AiDotNet.Enums.QuantileInterpolation
-AiDotNet.Enums.QuantileInterpolation.Linear = 1 -> AiDotNet.Enums.QuantileInterpolation
-AiDotNet.Enums.QuantileInterpolation.NormalScale = 0 -> AiDotNet.Enums.QuantileInterpolation
+AiDotNet.Enums.ForecastQuantileInterpolation
+AiDotNet.Enums.ForecastQuantileInterpolation.Linear = 1 -> AiDotNet.Enums.ForecastQuantileInterpolation
+AiDotNet.Enums.ForecastQuantileInterpolation.NormalScale = 0 -> AiDotNet.Enums.ForecastQuantileInterpolation
 AiDotNet.Interfaces.IForecastTail
 AiDotNet.Interfaces.IForecastTail.Quantile(double level, System.Collections.Generic.IReadOnlyList<double>! levels, System.Collections.Generic.IReadOnlyList<double>! values) -> double
 AiDotNet.Models.Options.ForecastSamplingOptions
 AiDotNet.Models.Options.ForecastSamplingOptions.ForecastSamplingOptions() -> void
 AiDotNet.Models.Options.ForecastSamplingOptions.ForecastSamplingOptions(AiDotNet.Models.Options.ForecastSamplingOptions! other) -> void
-AiDotNet.Models.Options.ForecastSamplingOptions.Interpolation.get -> AiDotNet.Enums.QuantileInterpolation?
+AiDotNet.Models.Options.ForecastSamplingOptions.Interpolation.get -> AiDotNet.Enums.ForecastQuantileInterpolation?
 AiDotNet.Models.Options.ForecastSamplingOptions.Interpolation.set -> void
 AiDotNet.Models.Options.ForecastSamplingOptions.LowerTail.get -> AiDotNet.Models.Options.ForecastTailOptions?
 AiDotNet.Models.Options.ForecastSamplingOptions.LowerTail.set -> void
 AiDotNet.Models.Options.ForecastSamplingOptions.MaxPathsPerBatch.get -> int
 AiDotNet.Models.Options.ForecastSamplingOptions.MaxPathsPerBatch.set -> void
-AiDotNet.Models.Options.ForecastSamplingOptions.Samples.get -> int
+AiDotNet.Models.Options.ForecastSamplingOptions.Samples.get -> int?
 AiDotNet.Models.Options.ForecastSamplingOptions.Samples.set -> void
 AiDotNet.Models.Options.ForecastSamplingOptions.Seed.get -> int?
 AiDotNet.Models.Options.ForecastSamplingOptions.Seed.set -> void
@@ -30338,11 +30339,13 @@ AiDotNet.Interfaces.IQuantileTimeSeriesModel<T>
 AiDotNet.Interfaces.IQuantileTimeSeriesModel<T>.QuantileLevels.get -> System.Collections.Generic.IReadOnlyList<double>!
 AiDotNet.Interfaces.IQuantileTimeSeriesModel<T>.ForecastSampling.get -> AiDotNet.Models.Options.ForecastSamplingOptions!
 AiDotNet.Interfaces.IQuantileTimeSeriesModel<T>.ForecastSampling.set -> void
-AiDotNet.Interfaces.IQuantileTimeSeriesModel<T>.Forecast(AiDotNet.Tensors.LinearAlgebra.Vector<T>! history, int steps) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+AiDotNet.Interfaces.IQuantileTimeSeriesModel<T>.Forecast(AiDotNet.Tensors.LinearAlgebra.Vector<T>! history, int steps, AiDotNet.Tensors.LinearAlgebra.Matrix<T>? exogenousVariables = null) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
 AiDotNet.Interfaces.IQuantileTimeSeriesModel<T>.PredictQuantiles(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! input, double[]? quantiles = null) -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>!
-AiDotNet.Interfaces.IQuantileTimeSeriesModel<T>.ForecastQuantiles(AiDotNet.Tensors.LinearAlgebra.Vector<T>! history, int steps, double[]? quantiles = null, AiDotNet.Models.Options.ForecastSamplingOptions? sampling = null) -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>!
-AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>.ForecastQuantiles(AiDotNet.Tensors.LinearAlgebra.Vector<T>! history, int steps, double[]? quantiles = null, AiDotNet.Models.Options.ForecastSamplingOptions? sampling = null) -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>!
+AiDotNet.Interfaces.IQuantileTimeSeriesModel<T>.ForecastQuantiles(AiDotNet.Tensors.LinearAlgebra.Vector<T>! history, int steps, double[]? quantiles = null, AiDotNet.Models.Options.ForecastSamplingOptions? sampling = null, AiDotNet.Tensors.LinearAlgebra.Matrix<T>? exogenousVariables = null) -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>!
+AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>.ForecastQuantiles(AiDotNet.Tensors.LinearAlgebra.Vector<T>! history, int steps, double[]? quantiles = null, AiDotNet.Models.Options.ForecastSamplingOptions? sampling = null, AiDotNet.Tensors.LinearAlgebra.Matrix<T>? exogenousVariables = null) -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>!
 AiDotNet.Finance.Base.ForecastingModelBase<T>.AsTimeSeriesModel(AiDotNet.Models.Options.TimeSeriesRegressionOptions<T>? options = null) -> AiDotNet.Interfaces.IQuantileTimeSeriesModel<T>!
 AiDotNet.AiModelBuilder<T, TInput, TOutput>.ConfigureForecastSampling(AiDotNet.Models.Options.ForecastSamplingOptions! options) -> AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>!
 AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>.ConfigureForecastSampling(AiDotNet.Models.Options.ForecastSamplingOptions! options) -> AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>!
 *REMOVED*AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>.CrossValidationError.get -> System.Exception?
+AiDotNet.Configuration.YamlModelConfig.ForecastSampling.get -> AiDotNet.Models.Options.ForecastSamplingOptions?
+AiDotNet.Configuration.YamlModelConfig.ForecastSampling.set -> void

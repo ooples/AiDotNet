@@ -33,20 +33,20 @@ public class ForecastSamplingOptions
         MaxPathsPerBatch = other.MaxPathsPerBatch;
     }
 
-    /// <summary>
-    /// Gets or sets the number of futures to draw. Defaults to 1000, which places a 10% or 90% level of a normal forecast
-    /// to within about 5% of its standard deviation.
-    /// </summary>
-    public int Samples { get; set; } = 1000;
+    /// <summary>The number of futures drawn. More give steadier quantiles and take longer.</summary>
+    /// <value>
+    /// Null (the default) draws 1000, or for a forecaster that always samples, such as DeepAR, the number in its own options.
+    /// </value>
+    public int? Samples { get; set; }
 
     /// <summary>Gets or sets the random seed, or null (the default) to draw different futures on every call.</summary>
     public int? Seed { get; set; }
 
     /// <summary>
     /// Gets or sets how values between two trained levels are read, or null (the default) for
-    /// <see cref="QuantileInterpolation.NormalScale"/>. Only for a model that forecasts quantile levels.
+    /// <see cref="ForecastQuantileInterpolation.NormalScale"/>. Only for a model that forecasts quantile levels.
     /// </summary>
-    public QuantileInterpolation? Interpolation { get; set; }
+    public ForecastQuantileInterpolation? Interpolation { get; set; }
 
     /// <summary>
     /// Gets or sets what lies below the lowest trained level, or null (the default) for a normal tail. Only for a model
@@ -71,10 +71,10 @@ public class ForecastSamplingOptions
     /// <exception cref="InvalidOperationException">A tail has a setting of another kind of tail.</exception>
     public void Validate()
     {
-        if (Samples < 1) throw new ArgumentOutOfRangeException(nameof(Samples), Samples, "At least one sample is needed.");
+        if (Samples is < 1) throw new ArgumentOutOfRangeException(nameof(Samples), Samples, "At least one sample is needed.");
         if (MaxPathsPerBatch < 1)
             throw new ArgumentOutOfRangeException(nameof(MaxPathsPerBatch), MaxPathsPerBatch, "A batch holds at least one path.");
-        if (Interpolation is < QuantileInterpolation.NormalScale or > QuantileInterpolation.Linear)
+        if (Interpolation is < ForecastQuantileInterpolation.NormalScale or > ForecastQuantileInterpolation.Linear)
             throw new ArgumentOutOfRangeException(nameof(Interpolation), Interpolation, "Unknown interpolation.");
         LowerTail?.Validate();
         UpperTail?.Validate();

@@ -81,6 +81,26 @@ public class ForecasterTimeSeriesViewTests
         return times;
     }
 
+    /// <summary>The parameters of the view are the network's, each once, before and after training.</summary>
+    [Fact(Timeout = 120000)]
+    public async Task ItsParameters_AreTheNetworks()
+    {
+        await Task.Yield();
+        var (times, series) = Data();
+        var network = Network();
+        var view = network.AsTimeSeriesModel();
+        Assert.Equal(network.GetParameters().ToArray(), view.GetParameters().ToArray());
+
+        view.Train(times, series);
+        double[] trained = network.GetParameters().ToArray();
+        Assert.Equal(trained, view.GetParameters().ToArray());
+        Assert.Equal(network.ParameterCount, view.ParameterCount);
+
+        double[] halved = trained.Select(value => value / 2).ToArray();
+        view.SetParameters(new Vector<double>(halved));
+        Assert.Equal(halved, network.GetParameters().ToArray());
+    }
+
     [Fact(Timeout = 120000)]
     public async Task ThroughTheBuilder_ItTrainsPredictsSavesLoadsAndClones()
     {

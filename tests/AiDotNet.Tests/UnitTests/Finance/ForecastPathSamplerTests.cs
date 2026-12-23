@@ -130,7 +130,7 @@ public class ForecastPathSamplerTests
         {
             LowerTail = new ForecastTailOptions { Kind = ForecastTailKind.Flat },
             UpperTail = new ForecastTailOptions { Kind = ForecastTailKind.Error },
-            Interpolation = QuantileInterpolation.Linear,
+            Interpolation = ForecastQuantileInterpolation.Linear,
         };
         double[] forecast = { 3, 1, 2 }; // crossed levels are sorted
         double[] values = Read(Levels, forecast, options, 0.01, 0.3, 0.7);
@@ -187,7 +187,7 @@ public class ForecastPathSamplerTests
         Assert.Throws<ArgumentOutOfRangeException>(() => new ForecastSamplingOptions { Samples = 0 }.Validate());
         Assert.Throws<ArgumentOutOfRangeException>(() => new ForecastSamplingOptions { MaxPathsPerBatch = 0 }.Validate());
         Assert.Throws<ArgumentOutOfRangeException>(
-            () => new ForecastSamplingOptions { Interpolation = (QuantileInterpolation)9 }.Validate());
+            () => new ForecastSamplingOptions { Interpolation = (ForecastQuantileInterpolation)9 }.Validate());
     }
 
     [Fact]
@@ -199,14 +199,14 @@ public class ForecastPathSamplerTests
             Samples = 7,
             Seed = 3,
             MaxPathsPerBatch = 2,
-            Interpolation = QuantileInterpolation.Linear,
+            Interpolation = ForecastQuantileInterpolation.Linear,
             LowerTail = new ForecastTailOptions { Kind = ForecastTailKind.StudentT, DegreesOfFreedom = 5 },
             UpperTail = new ForecastTailOptions { Kind = ForecastTailKind.Custom, CustomTail = tail },
         };
         var copy = new ForecastSamplingOptions(original);
         original.LowerTail.DegreesOfFreedom = 9;
 
-        Assert.Equal((7, 3, 2, QuantileInterpolation.Linear), (copy.Samples, copy.Seed, copy.MaxPathsPerBatch, copy.Interpolation));
+        Assert.Equal((7, 3, 2, ForecastQuantileInterpolation.Linear), (copy.Samples, copy.Seed, copy.MaxPathsPerBatch, copy.Interpolation));
         Assert.Equal(5, copy.LowerTail?.DegreesOfFreedom);
         Assert.Same(tail, copy.UpperTail?.CustomTail);
     }

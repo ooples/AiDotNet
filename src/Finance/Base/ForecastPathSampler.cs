@@ -37,7 +37,7 @@ internal static class ForecastPathSampler
 
         var distribution = new ForecastQuantileFunction(levels, sampling);
         var random = sampling.Seed is int seed ? RandomHelper.CreateSeededRandom(seed) : RandomHelper.CreateSecureRandom();
-        int count = sampling.Samples;
+        int count = sampling.Samples ?? 1000;
         var paths = new double[count][];
         for (int path = 0; path < count; path++) paths[path] = Array.Empty<double>();
 
