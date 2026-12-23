@@ -167,7 +167,10 @@ public partial class Tacotron2<T> : TtsModelBase<T>, IAcousticModel<T>, ITrainin
             throw new ArgumentException("The encoder width is split over two LSTM directions; it must be even.");
         int mel = o.MelChannels, group = mel * o.OutputsPerStep;
         IActivationFunction<T> identity = new IdentityActivation<T>();
-        _embedding = new EmbeddingLayer<T>(o.VocabSize, o.EmbeddingDim);
+        _embedding = new EmbeddingLayer<T>(o.VocabSize, o.EmbeddingDim)
+        {
+            TableStart = new AiDotNet.Initialization.GlorotUniformInitializationStrategy<T>(),       // ±√(6 / (symbols + width))
+        };
         _encoderConvolutions = new ConvBatchNormStackLayer<T>(o.EmbeddingDim, Enumerable.Repeat(o.EmbeddingDim, o.NumEncoderLayers).ToArray(),
             5, useTanh: false, linearLast: false, dropoutRate: o.ConvolutionDropout);
         _encoderLstm = new BidirectionalRecurrentLayer<T>(o.EmbeddingDim, o.EncoderDim / 2, RecurrentCellType.Lstm);

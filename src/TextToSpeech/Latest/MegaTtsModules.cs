@@ -170,7 +170,7 @@ internal sealed class MegaTtsContentEncoder<T>
         Width = width;
         if (!(dropout >= 0 && dropout < 1))
             throw new ArgumentOutOfRangeException(nameof(dropout), "Content dropout must be in [0, 1).");
-        Embedding = new TiedEmbeddingLayer<T>(vocabulary, width);
+        Embedding = TorchStart<T>.ScaledEmbedding(vocabulary, width);
         layers.Add(Embedding);
         if (dropout > 0)
         {

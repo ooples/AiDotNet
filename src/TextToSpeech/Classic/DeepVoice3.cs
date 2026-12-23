@@ -183,7 +183,7 @@ public partial class DeepVoice3<T> : TtsModelBase<T>, IAcousticModel<T>
             => new(input, output, 1, 1, 0, Math.Sqrt(stdMul * (1.0 - p) / input));
 
         _dropout = p > 0 ? new DropoutLayer<T>(p) : null;
-        _embedding = new EmbeddingLayer<T>(o.VocabSize, o.EmbeddingDim);
+        _embedding = TorchStart<T>.Embedding(o.VocabSize, o.EmbeddingDim, 0.1);
         _encoderIn = Linear(o.EmbeddingDim, o.EncoderChannels);
         for (int i = 0; i < o.NumEncoderLayers; i++)
             _encoderBlocks.Add(new GatedConvolutionBlockLayer<T>(o.EncoderChannels, o.EncoderChannels, o.ConvKernelSize, 1,

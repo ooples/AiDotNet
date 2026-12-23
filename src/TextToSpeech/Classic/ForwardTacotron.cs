@@ -156,7 +156,7 @@ public partial class ForwardTacotron<T> : TtsModelBase<T>, IAcousticModel<T>
         }
 
         var o = _options;
-        _embedding = new EmbeddingLayer<T>(o.VocabSize, o.EmbeddingDim);
+        _embedding = TorchStart<T>.Embedding(o.VocabSize, o.EmbeddingDim);
         _durationPredictor = new SeriesPredictor(this, o.VocabSize, o.SeriesEmbeddingDim, o.DurationConvDim, o.DurationRnnDim, o.DurationDropout);
         _pitchPredictor = new SeriesPredictor(this, o.VocabSize, o.SeriesEmbeddingDim, o.PitchConvDim, o.PitchRnnDim, o.PitchDropout);
         _energyPredictor = new SeriesPredictor(this, o.VocabSize, o.SeriesEmbeddingDim, o.EnergyConvDim, o.EnergyRnnDim, o.EnergyDropout);
@@ -443,7 +443,7 @@ public partial class ForwardTacotron<T> : TtsModelBase<T>, IAcousticModel<T>
         public SeriesPredictor(ForwardTacotron<T> owner, int vocab, int embedding, int conv, int rnn, double dropout)
         {
             _owner = owner;
-            _embedding = new EmbeddingLayer<T>(vocab, embedding);
+            _embedding = TorchStart<T>.Embedding(vocab, embedding);
             int previous = embedding;
             for (int i = 0; i < 3; i++)
             {

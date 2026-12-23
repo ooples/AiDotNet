@@ -158,7 +158,7 @@ class-embedding table.
 | `ovsam_reference.py` | `ComputerVision/ReferenceData/ovsam_reference.json` | HarborYuan/ovsam@b6f33a33, mmdetection v3.3.0@44ebd17b; mmcv's RoIAlign via `torchvision.ops.roi_align` |
 | `tts_mel_reference.py` | `tts_mel_reference.json` | the official mel spectrograms of F5-TTS, Matcha-TTS, BigVGAN and StyleTTS, and librosa for Non-Attentive Tacotron |
 | `bark_reference.py` | `TextToSpeech/ReferenceData/bark_reference.json` | suno-ai/bark's `GPT` and `FineGPT` at a small size: the semantic prompt with its text and history embeddings added, and the fine stage's heads (pass a checkout with `--official`) |
-| `prodiff_reference.py` | `TextToSpeech/ReferenceData/prodiff_reference.json` | Rongjiehuang/ProDiff's noise schedules, `GaussianDiffusion` of teacher and student (training loss, distillation target, sampling) and mel losses, around a fixed stand-in for the denoiser (pass a checkout with `--official`) |
+| `prodiff_reference.py` | `TextToSpeech/ReferenceData/prodiff_reference.json` | Rongjiehuang/ProDiff's noise schedules, `GaussianDiffusion` of teacher and student (training loss, distillation target, sampling) and mel losses, with its `DiffNet`, around a fixed stand-in for FastSpeech 2's output (pass a checkout with `--official`) |
 
 ```
 python -I tools/reference-data/pidnet_vmamba_reference.py          # verify; add --write to regenerate

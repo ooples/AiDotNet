@@ -194,7 +194,7 @@ public partial class PortaSpeech<T> : TtsModelBase<T>, IAcousticModel<T>
 
         var o = _options;
         int h = o.HiddenDim;
-        _embedding = new EmbeddingLayer<T>(o.VocabSize, h);
+        _embedding = TorchStart<T>.Embedding(o.VocabSize, h, 1.0 / Math.Sqrt(h));
         _phonemePrenet = new ResidualConvReluNormLayer<T>(h, o.PrenetKernelSize, o.PrenetLayers, 0.0);
         for (int i = 0; i < o.NumEncoderLayers; i++)
             _phonemeBlocks.Add(new RelativePositionTransformerBlock<T>(h, o.NumHeads, o.FilterChannels, o.EncoderKernelSize,
