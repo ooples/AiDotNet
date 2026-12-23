@@ -83,11 +83,12 @@ namespace AiDotNet.ComputerVision.Segmentation.Referring;
 [ModelComplexity(ModelComplexity.High)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
 [ResearchPaper("One Token to Seg Them All: Language Instructed Reasoning Segmentation in Videos", "https://arxiv.org/abs/2409.19603", Year = 2024, Authors = "Zechen Bai, Tong He, Haiyang Mei, Pichao Wang, Ziteng Gao, Joya Chen, Lei Liu, Zheng Zhang, Mike Zheng Shou")]
-[PaperOptimizer(OptimizerKind.AdamW, LearningRate = 0.0003, WeightDecay = 0, MaxGradientNorm = 1.0,
+[PaperOptimizer(OptimizerKind.AdamW, LearningRate = 0.0003, WeightDecay = 0, Beta1 = 0.9, Beta2 = 0.95, MaxGradientNorm = 1.0,
                 Source = "Bai et al. 2024, Sec. 4: AdamW with the learning rate and weight decay set to "
                         + "0.0003 and 0 respectively. The zero weight decay is the paper value, not an "
                         + "omission. The official training clips the gradient norm at 1 (DeepSpeed "
-                        + "gradient_clipping 1.0, https://github.com/showlab/VideoLISA/blob/main/train_joint.py#L306).")]
+                        + "gradient_clipping 1.0, https://github.com/showlab/VideoLISA/blob/main/train_joint.py#L306) and uses "
+                        + "betas (0.9, 0.95) (train_joint.py#L92-L93, passed to AdamW at #L287).")]
 public partial class VideoLISA<T> : Common.ReferringSegmentationBase<T>
 {
     /// <inheritdoc />
@@ -403,6 +404,9 @@ public partial class VideoLISA<T> : Common.ReferringSegmentationBase<T>
                 {
                     InitialLearningRate = _options.LearningRate,
                     WeightDecay = _options.WeightDecay,
+                    // The official betas (0.9, 0.95): https://github.com/showlab/VideoLISA/blob/main/train_joint.py#L92-L93.
+                    Beta1 = 0.9,
+                    Beta2 = 0.95,
                     UseAdaptiveLearningRate = false,
                     EnableGradientClipping = _options.MaxGradNorm > 0,
                     MaxGradientNorm = Math.Max(0.0, _options.MaxGradNorm),

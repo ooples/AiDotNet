@@ -64,9 +64,11 @@ namespace AiDotNet.ComputerVision.Segmentation.Semantic;
 [ModelComplexity(ModelComplexity.High)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
 [ResearchPaper("ViT-CoMer: Vision Transformer with Convolutional Multi-scale Feature Interaction for Dense Predictions", "https://arxiv.org/abs/2403.07392", Year = 2024, Authors = "Xia et al.")]
-[PaperOptimizer(OptimizerKind.AdamW, LearningRate = 1e-4, WeightDecay = 0.05,
+[PaperOptimizer(OptimizerKind.AdamW, LearningRate = 6e-5, WeightDecay = 0.01, Beta1 = 0.9, Beta2 = 0.999,
                 ReferenceBatchSize = 16,
-                Source = "Xia et al. 2024, Settings: AdamW with a learning rate of 1e-4 and weight decay 0.05, total batch size 16.")]
+                Source = "Official ADE20K UperNet segmentation config: AdamW, lr 6e-5, betas (0.9, 0.999), weight decay 0.01 "
+                        + "(https://github.com/Traffic-X/ViT-CoMer/blob/main/segmentation/configs/ade20k/upernet_vit_comer_small_512_160k_ade20k.py#L50; "
+                        + "the base config at #L48 is the same), batch size 16. The paper's lr 1e-4 / weight decay 0.05 is its COCO detection setting.")]
 public partial class ViTCoMer<T> : Common.SemanticSegmentationBase<T>
 {
     /// <inheritdoc />
@@ -153,6 +155,11 @@ public partial class ViTCoMer<T> : Common.SemanticSegmentationBase<T>
             new AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
             {
                 InitialLearningRate = _options.LearningRate,
+                // weight_decay=0.01 in the official ADE20K configs
+                // (https://github.com/Traffic-X/ViT-CoMer/blob/main/segmentation/configs/ade20k/upernet_vit_comer_small_512_160k_ade20k.py#L50).
+                WeightDecay = 0.01,
+                Beta1 = 0.9,
+                Beta2 = 0.999,
                 UseAdaptiveLearningRate = false,
                 // The official configs set no grad_clip (optimizer_config = dict(),
                 // https://github.com/Traffic-X/ViT-CoMer/blob/main/segmentation/configs/_base_/schedules/schedule_160k.py#L3),
