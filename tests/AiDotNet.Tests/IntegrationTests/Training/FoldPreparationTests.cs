@@ -104,6 +104,24 @@ public class FoldPreparationTests
         CheckFolds(folds, x, y, scaleTargets);
     }
 
+    /// <summary>Such a pipeline cannot be saved, but the folds only need a copy in memory.</summary>
+    [Fact(Timeout = 120000)]
+    public async Task APreprocessingStepWithAFunction_IsPreparedPerFoldToo()
+    {
+        var (x, y) = Data();
+        var result = await new AiModelBuilder<double, Matrix<double>, Vector<double>>()
+            .ConfigureModel(new RidgeRegression<double>())
+            .ConfigurePreprocessing(pipeline => pipeline
+                .Add(new AiDotNet.Preprocessing.FeatureGeneration.FunctionTransformer<double>(func: rows => rows))
+                .Add(new StandardScaler<double>()))
+            .ConfigureCrossValidation(KFold(4)).BuildAsync(x, y);
+
+        var folds = result.CrossValidationResult?.FoldResults
+            ?? throw new InvalidOperationException("No folds.", result.CrossValidationError);
+        Assert.Equal(4, folds.Count);
+        CheckFolds(folds, x, y, scaledTargets: false);
+    }
+
     [Fact(Timeout = 120000)]
     public async Task NestedCrossValidation_PreparesEachOuterFold()
     {
