@@ -131,28 +131,7 @@ internal sealed partial class GroundingDinoNetwork<T>
         var coordinateLogits = _engine.TensorAdd(Mlp(EncoderBoxHead, objectQuery), proposals);
         int queries = Math.Min(c.Queries, tokens);
         var maxima = _engine.ReduceMax(encoderClass, new[] { 2 }, keepDims: false, out _);
-        var selectedRowIndices = AiDotNet.Training.CompiledStepHostValue<T>.Compute(
-            "GroundingDinoQuerySelect",
-            new[] { maxima },
-            new[] { b * queries },
-            (inputs, outputIndices) =>
-            {
-                var maxValues = inputs[0].Cast<double>().ToArray();
-                var rowBuffer = new double[b * queries];
-                for (int i = 0; i < b; i++)
-                {
-                    int rowBase = i * tokens;
-                    var order = Enumerable.Range(0, tokens)
-                        .OrderByDescending(t => maxValues[rowBase + t])
-                        .ThenBy(t => t)
-                        .Take(queries)
-                        .ToArray();
-                    for (int q = 0; q < queries; q++)
-                        rowBuffer[i * queries + q] = rowBase + order[q];
-                }
-                var typedIndices = new Tensor<double>(new[] { b * queries }, new Vector<double>(rowBuffer)).Cast<T>();
-                typedIndices.AsSpan().CopyTo(outputIndices.AsWritableSpan());
-            });
+        var selectedRowIndices = SelectQueries(maxima, b, tokens, queries);
         var target = _engine.TensorBroadcastTo(_engine.Reshape(_engine.TensorSlice(_engine.Reshape(Value(QueryEmbedding), new[] { c.Queries, c.Dim }),
             new[] { 0, 0 }, new[] { queries, c.Dim }), new[] { 1, queries, c.Dim }), new[] { b, queries, c.Dim });
         // The encoder's outputs for its auxiliary loss, as the official code takes them (hs_enc and refpoint_embed_undetach):
@@ -322,5 +301,33 @@ internal sealed partial class GroundingDinoNetwork<T>
         var valid = new Tensor<T>(validValues, new[] { b, s, d });
         var query = Rows(EncoderOutputNorm, Rows(EncoderOutput, _engine.TensorMultiply(memory, valid)));
         return (query, proposals);
+    }
+
+    // The rows of the best-scored tokens of every image. It has its own method so that what a compiled training step replays
+    // holds only these sizes, not the network.
+    private static Tensor<T> SelectQueries(Tensor<T> maxima, int b, int tokens, int queries)
+    {
+        return AiDotNet.Training.CompiledStepHostValue<T>.Compute(
+            "GroundingDinoQuerySelect",
+            new[] { maxima },
+            new[] { b * queries },
+            (inputs, outputIndices) =>
+            {
+                var maxValues = inputs[0].Cast<double>().ToArray();
+                var rowBuffer = new double[b * queries];
+                for (int i = 0; i < b; i++)
+                {
+                    int rowBase = i * tokens;
+                    var order = Enumerable.Range(0, tokens)
+                        .OrderByDescending(t => maxValues[rowBase + t])
+                        .ThenBy(t => t)
+                        .Take(queries)
+                        .ToArray();
+                    for (int q = 0; q < queries; q++)
+                        rowBuffer[i * queries + q] = rowBase + order[q];
+                }
+                var typedIndices = new Tensor<double>(new[] { b * queries }, new Vector<double>(rowBuffer)).Cast<T>();
+                typedIndices.AsSpan().CopyTo(outputIndices.AsWritableSpan());
+            });
     }
 }
