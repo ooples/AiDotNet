@@ -41,5 +41,11 @@ public enum ResultComponent
     /// The LoRA configuration. The library's own configuration is saved and restored; only a custom configuration or
     /// adapter is listed as missing.
     /// </summary>
-    LoRAConfiguration = 8
+    LoRAConfiguration = 8,
+
+    /// <summary>The fitted vectorizer that turns text into the model's features.</summary>
+    TextVectorizer = 9,
+
+    /// <summary>The model that turns text into vectors.</summary>
+    EmbeddingModel = 10
 }

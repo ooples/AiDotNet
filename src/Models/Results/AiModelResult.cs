@@ -4246,6 +4246,8 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
             PreprocessingInfo = PreprocessingInfo,
             BiasDetector = BiasDetector,
             FairnessEvaluator = FairnessEvaluator,
+            TextVectorizer = TextVectorizer,
+            EmbeddingModel = EmbeddingModel,
             RagRetriever = RagRetriever,
             RagReranker = RagReranker,
             RagGenerator = RagGenerator,
@@ -6002,6 +6004,8 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
             PreprocessingInfo = PreprocessingInfo,
             BiasDetector = BiasDetector,
             FairnessEvaluator = FairnessEvaluator,
+            TextVectorizer = TextVectorizer,
+            EmbeddingModel = EmbeddingModel,
             RagRetriever = RagRetriever,
             RagReranker = RagReranker,
             RagGenerator = RagGenerator,
@@ -6977,20 +6981,6 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
         {
             GenerationStopTokenIds = generationStopTokenIds;
         }
-    }
-
-    /// <summary>
-    /// Re-attaches a fitted text vectorizer to this result so <see cref="PredictText"/> works after
-    /// a save/load round-trip (the vectorizer is [JsonIgnore] and not serialized with the model).
-    /// </summary>
-    /// <param name="vectorizer">The fitted text vectorizer to attach.</param>
-    /// <remarks>
-    /// This is internal and used by AiModelBuilder during construction and by the model loader to
-    /// restore text inference, mirroring <see cref="AttachTokenizer"/>.
-    /// </remarks>
-    internal void AttachTextVectorizer(ITextVectorizer<T>? vectorizer)
-    {
-        TextVectorizer = vectorizer;
     }
 
     /// <summary>

@@ -98,6 +98,41 @@ public class SavedResultComponentsTests
     }
 
     [Fact(Timeout = 120000)]
+    public async Task Text_parts_survive_a_copy_and_are_missing_after_loading()
+    {
+        await Task.Yield();
+        var texts = new[] { "red blue", "blue", "red red" };
+        var vectorizer = new AiDotNet.Preprocessing.TextVectorizers.CountVectorizer<double>();
+        vectorizer.Fit(texts);
+        var embedding = new AiDotNet.RetrievalAugmentedGeneration.Embeddings.StubEmbeddingModel<double>(embeddingDimension: 8);
+        var saved = Builder().ConfigureTextVectorizer(vectorizer).ConfigureEmbeddingModel(embedding).Build(Rows());
+        double[] before = saved.PredictText(texts).ToArray();
+
+        var copy = (AiModelResult<double, Matrix<double>, Vector<double>>)saved.DeepCopy();
+        Assert.Equal(before, copy.PredictText(texts).ToArray());
+        Assert.Same(embedding, copy.EmbeddingModel);
+
+        var (loaded, warning) = Load(saved.Serialize());
+        var expected = new[] { ResultComponent.TextVectorizer, ResultComponent.EmbeddingModel };
+        Assert.Equal(expected, loaded.MissingComponents);
+        Assert.All(expected, part => Assert.Contains(part.ToString(), warning, StringComparison.Ordinal));
+        var error = Assert.Throws<InvalidOperationException>(() => loaded.PredictText(texts));
+        Assert.Contains(nameof(loaded.AttachTextVectorizer), error.Message, StringComparison.Ordinal);
+
+        Assert.Throws<ArgumentException>(() =>
+            loaded.AttachTextVectorizer(new AiDotNet.Preprocessing.TextVectorizers.CountVectorizer<double>()));
+        loaded.AttachTextVectorizer(vectorizer);
+        loaded.AttachEmbeddingModel(embedding);
+        Assert.Empty(loaded.MissingComponents);
+        Assert.Equal(before, loaded.PredictText(texts).ToArray());
+        Assert.Same(embedding, loaded.EmbeddingModel);
+
+        // Without a vectorizer in the first place the message stays the old one.
+        Assert.Contains("not trained on text", Assert.Throws<InvalidOperationException>(
+            () => Load(Builder().Build(Rows()).Serialize()).Result.PredictText(texts)).Message, StringComparison.Ordinal);
+    }
+
+    [Fact(Timeout = 120000)]
     public async Task The_librarys_LoRA_configuration_comes_back_and_a_custom_one_is_missing()
     {
         await Task.Yield();

@@ -131,6 +131,37 @@ public partial class AiModelResult<T, TInput, TOutput>
         RemoveAttachedFromMissing();
     }
 
+    /// <summary>Attaches the fitted text vectorizer that <see cref="PredictText"/> uses, for example after loading.</summary>
+    /// <param name="vectorizer">The vectorizer the model was trained with, already fitted.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="vectorizer"/> is null.</exception>
+    /// <exception cref="ArgumentException"><paramref name="vectorizer"/> is not fitted.</exception>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> A vectorizer turns words into the numbers the model learned from. It has to be the same
+    /// one as in training: another one gives the words other numbers, and the predictions would be wrong.</para>
+    /// </remarks>
+    public void AttachTextVectorizer(ITextVectorizer<T> vectorizer)
+    {
+        Guard.NotNull(vectorizer);
+        if (!vectorizer.IsFitted)
+            throw new ArgumentException("The vectorizer is not fitted. Attach the one the model was trained with.", nameof(vectorizer));
+        TextVectorizer = vectorizer;
+        RemoveAttachedFromMissing();
+    }
+
+    /// <summary>Attaches the model that turns text into vectors, for example after loading.</summary>
+    /// <param name="embeddingModel">The model the features were prepared with.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="embeddingModel"/> is null.</exception>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> Use the same embedding model as before the save, so that new text gets vectors the
+    /// trained model understands.</para>
+    /// </remarks>
+    public void AttachEmbeddingModel(IEmbeddingModel<T> embeddingModel)
+    {
+        Guard.NotNull(embeddingModel);
+        EmbeddingModel = embeddingModel;
+        RemoveAttachedFromMissing();
+    }
+
     private bool HasComponent(ResultComponent component) => component switch
     {
         ResultComponent.RagRetriever => RagRetriever is not null,
@@ -142,6 +173,8 @@ public partial class AiModelResult<T, TInput, TOutput>
         ResultComponent.BiasDetector => BiasDetector is not null,
         ResultComponent.FairnessEvaluator => FairnessEvaluator is not null,
         ResultComponent.LoRAConfiguration => LoRAConfiguration is not null,
+        ResultComponent.TextVectorizer => TextVectorizer is not null,
+        ResultComponent.EmbeddingModel => EmbeddingModel is not null,
         _ => false
     };
 
@@ -201,12 +234,14 @@ public partial class AiModelResult<T, TInput, TOutput>
         BiasDetector = null;
         FairnessEvaluator = null;
         LoRAConfiguration = null;
+        TextVectorizer = null;
+        EmbeddingModel = null;
         DeploymentConfiguration = null;
 
         _componentsWereRecorded = saved?.Recorded == true;
         if (!_componentsWereRecorded)
         {
-            warnings.Add("The file was written by a version that did not record retrieval, bias, fairness and LoRA parts or "
+            warnings.Add("The file was written by a version that did not record retrieval, text, bias, fairness and LoRA parts or "
                 + "deployment settings. If the result had any, configure them again; an empty MissingComponents does not mean "
                 + "that nothing is missing.");
         }

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using AiDotNet.Agentic.Models.Local;
 using AiDotNet.Configuration;
 using AiDotNet.Interfaces;
@@ -22,7 +23,8 @@ public partial class AiModelResult<T, TInput, TOutput>
     /// <returns>The model's predictions for the documents.</returns>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="documents"/> is null.</exception>
     /// <exception cref="InvalidOperationException">
-    /// Thrown when the model was not trained on text (no vectorizer was configured), or the model's input type is
+    /// Thrown when the model was not trained on text (no vectorizer was configured), when it was loaded from a file and
+    /// the vectorizer has not been attached again, or the model's input type is
     /// not a feature <see cref="Matrix{T}"/>.
     /// </exception>
     /// <remarks>
@@ -55,6 +57,15 @@ public partial class AiModelResult<T, TInput, TOutput>
 
         if (TextVectorizer is null)
         {
+            if (_missingComponents.Contains(ResultComponent.TextVectorizer) || !_componentsWereRecorded)
+            {
+                throw new InvalidOperationException(
+                    (_componentsWereRecorded
+                        ? "This result was loaded from a file that cannot contain its text vectorizer. "
+                        : "This result has no text vectorizer; the file it was loaded from does not say whether it had one. ")
+                    + $"Attach the fitted vectorizer the model was trained with, using {nameof(AttachTextVectorizer)}.");
+            }
+
             throw new InvalidOperationException(
                 "This model was not trained on text. Call ConfigureTextVectorizer(...) before BuildAsync(), " +
                 "or use Predict(...) with already-vectorized features.");

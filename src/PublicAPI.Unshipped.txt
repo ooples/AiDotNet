@@ -30285,17 +30285,21 @@ AiDotNet.Models.Options.OptimizationAlgorithmOptions<T, TInput, TOutput>.EarlySt
 *REMOVED*AiDotNet.Models.Options.OptimizationAlgorithmOptions<T, TInput, TOutput>.BadFitPatience.get -> int
 *REMOVED*AiDotNet.Models.Options.OptimizationAlgorithmOptions<T, TInput, TOutput>.BadFitPatience.set -> void
 AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>.AttachBiasDetector(AiDotNet.Interfaces.IBiasDetector<T>! detector) -> void
+AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>.AttachEmbeddingModel(AiDotNet.Interfaces.IEmbeddingModel<T>! embeddingModel) -> void
 AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>.AttachFairnessEvaluator(AiDotNet.Interfaces.IFairnessEvaluator<T>! evaluator) -> void
 AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>.AttachLoRAConfiguration(AiDotNet.Interfaces.ILoRAConfiguration<T>! configuration) -> void
 AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>.AttachRetrievalAugmentedGeneration(AiDotNet.Interfaces.IRetriever<T>? retriever = null, AiDotNet.Interfaces.IReranker<T>? reranker = null, AiDotNet.Interfaces.IGenerator<T>? generator = null, System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.IQueryProcessor!>? queryProcessors = null, AiDotNet.Interfaces.IChunkingStrategy? chunkingStrategy = null, AiDotNet.Interfaces.IContextCompressor<T>? contextCompressor = null) -> void
+AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>.AttachTextVectorizer(AiDotNet.Interfaces.ITextVectorizer<T>! vectorizer) -> void
 AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>.MissingComponents.get -> System.Collections.Generic.IReadOnlyList<AiDotNet.Models.Results.ResultComponent>!
 AiDotNet.Models.Results.ResultComponent
 AiDotNet.Models.Results.ResultComponent.BiasDetector = 6 -> AiDotNet.Models.Results.ResultComponent
 AiDotNet.Models.Results.ResultComponent.ChunkingStrategy = 4 -> AiDotNet.Models.Results.ResultComponent
 AiDotNet.Models.Results.ResultComponent.ContextCompressor = 5 -> AiDotNet.Models.Results.ResultComponent
+AiDotNet.Models.Results.ResultComponent.EmbeddingModel = 10 -> AiDotNet.Models.Results.ResultComponent
 AiDotNet.Models.Results.ResultComponent.FairnessEvaluator = 7 -> AiDotNet.Models.Results.ResultComponent
 AiDotNet.Models.Results.ResultComponent.LoRAConfiguration = 8 -> AiDotNet.Models.Results.ResultComponent
 AiDotNet.Models.Results.ResultComponent.QueryProcessors = 3 -> AiDotNet.Models.Results.ResultComponent
 AiDotNet.Models.Results.ResultComponent.RagGenerator = 2 -> AiDotNet.Models.Results.ResultComponent
 AiDotNet.Models.Results.ResultComponent.RagReranker = 1 -> AiDotNet.Models.Results.ResultComponent
 AiDotNet.Models.Results.ResultComponent.RagRetriever = 0 -> AiDotNet.Models.Results.ResultComponent
+AiDotNet.Models.Results.ResultComponent.TextVectorizer = 9 -> AiDotNet.Models.Results.ResultComponent
