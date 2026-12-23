@@ -151,7 +151,7 @@ public partial class F5TTS<T> : FlowMatchingTtsModelBase<T>, IAcousticModel<T>
         var o = _options;
         var layers = new List<LayerBase<T>>();
         _time = new FlowTimestepEmbedding<T>(Engine, layers, o.HiddenDim);
-        _text = new FlowTextEmbedding<T>(Engine, layers, o.VocabSize, o.TextDim, o.TextConvLayers, 2);
+        _text = new FlowTextEmbedding<T>(Engine, layers, o.VocabSize, o.TextDim, o.TextConvLayers, 2, o.TextMaskPadding);
         _input = new FlowInputEmbedding<T>(Engine, layers, 2 * o.MelChannels + o.TextDim, o.HiddenDim);
         for (int i = 0; i < o.NumLayers; i++)
             _blocks.Add(new FlowDiTBlock<T>(Engine, layers, o.HiddenDim, o.NumHeads, o.HeadDim, o.HiddenDim * o.FeedForwardMultiplier,

@@ -280,6 +280,10 @@ override AiDotNet.TextToSpeech.FlowDiffusion.E3TTSOptions.NumHeads.get -> int
 override AiDotNet.TextToSpeech.FlowDiffusion.E3TTSOptions.NumHeads.set -> void
 *REMOVED*AiDotNet.TextToSpeech.TtsModelOptions.DropoutRate.get -> double
 *REMOVED*AiDotNet.TextToSpeech.TtsModelOptions.DropoutRate.set -> void
+*REMOVED*AiDotNet.TextToSpeech.TtsModelOptions.LearningRate.get -> double
+*REMOVED*AiDotNet.TextToSpeech.TtsModelOptions.LearningRate.set -> void
+*REMOVED*AiDotNet.TextToSpeech.TtsModelOptions.WeightDecay.get -> double
+*REMOVED*AiDotNet.TextToSpeech.TtsModelOptions.WeightDecay.set -> void
 *REMOVED*AiDotNet.TextToSpeech.TtsModelOptions.MelChannels.get -> int
 *REMOVED*AiDotNet.TextToSpeech.TtsModelOptions.MelChannels.set -> void
 *REMOVED*AiDotNet.TextToSpeech.TtsModelOptions.NumEncoderLayers.get -> int
@@ -288,6 +292,10 @@ override AiDotNet.TextToSpeech.FlowDiffusion.E3TTSOptions.NumHeads.set -> void
 *REMOVED*AiDotNet.TextToSpeech.TtsModelOptions.NumHeads.set -> void
 virtual AiDotNet.TextToSpeech.TtsModelOptions.DropoutRate.get -> double
 virtual AiDotNet.TextToSpeech.TtsModelOptions.DropoutRate.set -> void
+virtual AiDotNet.TextToSpeech.TtsModelOptions.LearningRate.get -> double
+virtual AiDotNet.TextToSpeech.TtsModelOptions.LearningRate.set -> void
+virtual AiDotNet.TextToSpeech.TtsModelOptions.WeightDecay.get -> double
+virtual AiDotNet.TextToSpeech.TtsModelOptions.WeightDecay.set -> void
 virtual AiDotNet.TextToSpeech.TtsModelOptions.MelChannels.get -> int
 virtual AiDotNet.TextToSpeech.TtsModelOptions.MelChannels.set -> void
 virtual AiDotNet.TextToSpeech.TtsModelOptions.NumEncoderLayers.get -> int
@@ -296,6 +304,10 @@ virtual AiDotNet.TextToSpeech.TtsModelOptions.NumHeads.get -> int
 virtual AiDotNet.TextToSpeech.TtsModelOptions.NumHeads.set -> void
 override AiDotNet.TextToSpeech.VoiceCloning.OpenVoiceOptions.DropoutRate.get -> double
 override AiDotNet.TextToSpeech.VoiceCloning.OpenVoiceOptions.DropoutRate.set -> void
+override AiDotNet.TextToSpeech.VoiceCloning.OpenVoiceOptions.LearningRate.get -> double
+override AiDotNet.TextToSpeech.VoiceCloning.OpenVoiceOptions.LearningRate.set -> void
+override AiDotNet.TextToSpeech.VoiceCloning.OpenVoiceOptions.WeightDecay.get -> double
+override AiDotNet.TextToSpeech.VoiceCloning.OpenVoiceOptions.WeightDecay.set -> void
 override AiDotNet.TextToSpeech.VoiceCloning.OpenVoiceOptions.MelChannels.get -> int
 override AiDotNet.TextToSpeech.VoiceCloning.OpenVoiceOptions.MelChannels.set -> void
 override AiDotNet.TextToSpeech.VoiceCloning.OpenVoiceOptions.NumEncoderLayers.get -> int
@@ -304,6 +316,10 @@ override AiDotNet.TextToSpeech.VoiceCloning.OpenVoiceOptions.NumHeads.get -> int
 override AiDotNet.TextToSpeech.VoiceCloning.OpenVoiceOptions.NumHeads.set -> void
 override AiDotNet.TextToSpeech.VoiceCloning.OpenVoiceV2Options.DropoutRate.get -> double
 override AiDotNet.TextToSpeech.VoiceCloning.OpenVoiceV2Options.DropoutRate.set -> void
+override AiDotNet.TextToSpeech.VoiceCloning.OpenVoiceV2Options.LearningRate.get -> double
+override AiDotNet.TextToSpeech.VoiceCloning.OpenVoiceV2Options.LearningRate.set -> void
+override AiDotNet.TextToSpeech.VoiceCloning.OpenVoiceV2Options.WeightDecay.get -> double
+override AiDotNet.TextToSpeech.VoiceCloning.OpenVoiceV2Options.WeightDecay.set -> void
 override AiDotNet.TextToSpeech.VoiceCloning.OpenVoiceV2Options.MelChannels.get -> int
 override AiDotNet.TextToSpeech.VoiceCloning.OpenVoiceV2Options.MelChannels.set -> void
 override AiDotNet.TextToSpeech.VoiceCloning.OpenVoiceV2Options.NumEncoderLayers.get -> int
@@ -3534,6 +3550,7 @@ AiDotNet.TextToSpeech.DescriptionBased.PromptTTS<T>.MelChannels.get -> int
 AiDotNet.TextToSpeech.DescriptionBased.PromptTTS<T>.HopSize.get -> int
 AiDotNet.TextToSpeech.DescriptionBased.PromptTTS<T>.FftSize.get -> int
 AiDotNet.TextToSpeech.DescriptionBased.PromptTTS<T>.TextToMel(string! text) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.TextToSpeech.DescriptionBased.PromptTTS<T>.TrainOnSample(AiDotNet.TextToSpeech.TtsTrainingSample<T>! sample) -> T
 override AiDotNet.TextToSpeech.DescriptionBased.PromptTTS<T>.UsesL1MelLoss.get -> bool
 AiDotNet.TextToSpeech.DescriptionBased.PromptTTS<T>.CurrentStage.get -> AiDotNet.TextToSpeech.DescriptionBased.PromptTTSTrainingStage
 override AiDotNet.TextToSpeech.DescriptionBased.PromptTTS<T>.RequiredSupervision.get -> AiDotNet.TextToSpeech.TtsSupervision
@@ -9839,6 +9856,8 @@ AiDotNet.TextToSpeech.Latest.MegaTTSOptions.DiscriminatorWindows.get -> int[]!
 AiDotNet.TextToSpeech.Latest.MegaTTSOptions.DiscriminatorWindows.set -> void
 AiDotNet.TextToSpeech.Latest.MegaTTSOptions.DiscriminatorHidden.set -> void
 AiDotNet.TextToSpeech.Latest.MegaTTSOptions.DiscriminatorHidden.get -> int
+AiDotNet.TextToSpeech.Latest.MegaTTSOptions.DiscriminatorDropout.get -> double
+AiDotNet.TextToSpeech.Latest.MegaTTSOptions.DiscriminatorDropout.set -> void
 AiDotNet.TextToSpeech.Latest.MegaTTSOptions.TopK.set -> void
 AiDotNet.TextToSpeech.Latest.MegaTTSOptions.TopK.get -> int
 AiDotNet.TextToSpeech.Latest.MegaTTSOptions.SamplingSeed.set -> void
@@ -10106,6 +10125,8 @@ AiDotNet.TextToSpeech.Latest.MegaTTS2Options.DiscriminatorWindows.get -> int[]!
 AiDotNet.TextToSpeech.Latest.MegaTTS2Options.DiscriminatorWindows.set -> void
 AiDotNet.TextToSpeech.Latest.MegaTTS2Options.DiscriminatorHidden.set -> void
 AiDotNet.TextToSpeech.Latest.MegaTTS2Options.DiscriminatorHidden.get -> int
+AiDotNet.TextToSpeech.Latest.MegaTTS2Options.DiscriminatorDropout.get -> double
+AiDotNet.TextToSpeech.Latest.MegaTTS2Options.DiscriminatorDropout.set -> void
 AiDotNet.TextToSpeech.Latest.MegaTTS2Options.TopK.get -> int
 AiDotNet.TextToSpeech.Latest.MegaTTS2Options.TopK.set -> void
 AiDotNet.TextToSpeech.Latest.MegaTTS2Options.SamplingSeed.set -> void
@@ -11115,6 +11136,8 @@ AiDotNet.TextToSpeech.MultiModal.SpeechT5Options.MaskProbability.get -> double
 AiDotNet.TextToSpeech.MultiModal.SpeechT5Options.MaskLength.get -> int
 AiDotNet.TextToSpeech.MultiModal.SpeechT5Options.MaskLength.set -> void
 AiDotNet.TextToSpeech.MultiModal.SpeechT5Options.MaxSpeechSamples.get -> int
+AiDotNet.TextToSpeech.MultiModal.SpeechT5Options.FeatureGradientScale.get -> double
+AiDotNet.TextToSpeech.MultiModal.SpeechT5Options.FeatureGradientScale.set -> void
 AiDotNet.TextToSpeech.MultiModal.SpeechT5Options.FeaturePenaltyWeight.get -> double
 AiDotNet.TextToSpeech.MultiModal.SpeechT5Options.MaxSpeechSamples.set -> void
 AiDotNet.TextToSpeech.MultiModal.SpeechT5Options.FeaturePenaltyWeight.set -> void
@@ -11976,6 +11999,7 @@ AiDotNet.TextToSpeech.MultiModal.AudioPaLM<T>.FitSpeechTokenizer(System.Collecti
 AiDotNet.TextToSpeech.MultiModal.AudioPaLM<T>.LoadSpeechTokenizerCodebook(double[,]! centroids) -> void
 override AiDotNet.TextToSpeech.MultiModal.LlamaOmni<T>.CopyGeneratedLayerAliasesTo(AiDotNet.NeuralNetworks.NeuralNetworkBase<T>! destination) -> void
 AiDotNet.TextToSpeech.MultiModal.AudioPaLM<T>.AudioTokensOf(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! recording) -> int[]!
+AiDotNet.TextToSpeech.MultiModal.AudioPaLM<T>.Generate(System.Collections.Generic.IReadOnlyList<int>! prefix) -> int[]!
 AiDotNet.TextToSpeech.MultiModal.AudioPaLM<T>.Generate(System.Collections.Generic.IReadOnlyList<int>! prefix, bool audioOutput) -> int[]!
 AiDotNet.TextToSpeech.MultiModal.AudioPaLM<T>.Detokenize(System.Collections.Generic.IReadOnlyList<int>! codes, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! voiceRecording) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 override AiDotNet.TextToSpeech.MultiModal.LlamaOmni<T>.GetGeneratedAdditionalLayerGroups() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.GeneratedAdditionalLayerGroup!>!
@@ -13229,6 +13253,8 @@ AiDotNet.TextToSpeech.FlowDiffusion.F5TTSOptions.TextConvLayers.get -> int
 AiDotNet.TextToSpeech.FlowDiffusion.F5TTSOptions.TextConvLayers.set -> void
 AiDotNet.TextToSpeech.FlowDiffusion.F5TTSOptions.RotaryHeads.get -> int?
 AiDotNet.TextToSpeech.FlowDiffusion.F5TTSOptions.RotaryHeads.set -> void
+AiDotNet.TextToSpeech.FlowDiffusion.F5TTSOptions.TextMaskPadding.get -> bool
+AiDotNet.TextToSpeech.FlowDiffusion.F5TTSOptions.TextMaskPadding.set -> void
 AiDotNet.TextToSpeech.FlowDiffusion.F5TTSOptions.MaskFractionMin.get -> double
 AiDotNet.TextToSpeech.FlowDiffusion.F5TTSOptions.MaskFractionMin.set -> void
 AiDotNet.TextToSpeech.FlowDiffusion.F5TTSOptions.MaskFractionMax.get -> double

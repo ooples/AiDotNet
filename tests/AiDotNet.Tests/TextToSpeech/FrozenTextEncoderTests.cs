@@ -62,6 +62,28 @@ public class FrozenTextEncoderTests
     }
 
     [Fact]
+    public void DiTTo_TellsOnceThatItsFrozenPartsAreRandom()
+    {
+        using var model = new DiTToTTS<double>(new NeuralNetworkArchitecture<double>(InputType.OneDimensional,
+            NeuralNetworkTaskType.Regression, inputSize: 1, outputSize: 1), DiTToTTSPaperTests.TinyOptions()) { CurrentStage = DiTToTrainingStage.Diffusion };
+        var sample = new TtsTrainingSample<double>
+        {
+            Tokens = model.TextToTokens("hi"), Text = "hi",
+            Mel = new Tensor<double>(Enumerable.Range(0, 32).Select(i => -3 + 0.1 * Math.Sin(i)).ToArray(), new[] { 8, 4 }),
+        };
+        using var listener = new Listener();
+        Trace.Listeners.Add(listener);
+        try
+        {
+            model.Train(sample);
+            model.Train(sample);
+        }
+        finally { Trace.Listeners.Remove(listener); }
+        Assert.Equal(1, listener.Count("DiTTo-TTS trains with a frozen SpeechT5 text encoder"));
+        Assert.Equal(1, listener.Count("DiTTo-TTS trains with a frozen Mel-VAE"));
+    }
+
+    [Fact]
     public void Parler_RefusesAMissingEncoderFile()
     {
         using var model = new ParlerTTS<double>(new NeuralNetworkArchitecture<double>(InputType.OneDimensional,

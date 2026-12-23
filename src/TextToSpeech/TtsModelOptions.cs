@@ -186,12 +186,12 @@ public class TtsModelOptions : ModelOptions
     public OnnxModelOptions OnnxOptions { get; set; } = new();
 
     /// <summary>Gets or sets the learning rate.</summary>
-    public double LearningRate { get; set; } = 1e-4;
+    public virtual double LearningRate { get; set; } = 1e-4;
 
     /// <summary>Gets or sets the weight decay.</summary>
     [AiDotNet.Attributes.OptionBehaviourExempt("Tacotron trains with plain Adam and no weight decay (§4); the inherited decay has no part to act on.", ModelType = typeof(Classic.Tacotron<>))]
     [AiDotNet.Attributes.OptionBehaviourExempt("SpeedySpeech trains with Adam at its default parameters and no weight decay (Vainer and Dusek 2020, section 4.3).", ModelType = typeof(Classic.SpeedySpeech<>))]
     [AiDotNet.Attributes.OptionBehaviourExempt("EmotiVoice's released recipe trains with Adam (0.5, 0.9, 1e-9) and no weight decay.", ModelType = typeof(StyleEmotion.EmotiVoice<>))]
     [AiDotNet.Attributes.OptionBehaviourExempt("ProDiff trains with Adam (0.9, 0.98, 1e-9) on the rsqrt schedule and no weight decay (Huang et al. 2022, section 4.1).", ModelType = typeof(Classic.ProDiff<>))]
-    public double WeightDecay { get; set; } = 0.01;
+    public virtual double WeightDecay { get; set; } = 0.01;
 }

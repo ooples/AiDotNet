@@ -25,6 +25,10 @@ internal static class WhisperSpeechOps
         return table;
     }
 
+    /// <summary>The start <c>nn.Linear</c> gives a bias, U(±1/√inputs); the release's own initializer sets only the weight of its
+    /// query heads and embedding projectors.</summary>
+    public static double TorchBias(Random random, int inputs) => (2 * random.NextDouble() - 1) / Math.Sqrt(inputs);
+
     /// <summary>Truncated normal at ±3σ (torch's <c>trunc_normal_</c>), by rejection.</summary>
     public static double TruncatedNormal(Random random, double std)
     {

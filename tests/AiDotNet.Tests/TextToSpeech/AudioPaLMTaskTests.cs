@@ -309,6 +309,24 @@ public class AudioPaLMTaskTests
         Assert.All(text, id => Assert.True(id < 81 && id != 2 && id != 0, $"{id}"));
     }
 
+    /// <summary>§3.4's combined tasks write text and then audio tokens in one decoding.</summary>
+    [Fact(Timeout = 600000)]
+    public async Task CombinedTask_WritesTheTextAndThenTheAudioItLearned()
+    {
+        await Task.Yield();
+        var options = AudioPaLMFixture.Options();
+        options.LearningRate = 3e-2;
+        options.DropoutRate = 0;
+        options.MaxNewTokens = 12;
+        var model = AudioPaLMFixture.Tts<double>(options);
+        const string tag = "[ASR AST S2ST English French]";
+        int[] input = { model.AudioOffset + 1, model.AudioOffset + 4 };
+        var output = model.TokenizeText("hello").Concat(new[] { model.AudioOffset + 2, model.AudioOffset + 5 }).ToArray();
+        for (int i = 0; i < 300 && !model.Generate(model.TaskPrefix(tag, input)).SequenceEqual(output); i++)
+            for (int step = 0; step < 5; step++) model.TrainTask(tag, input, output);
+        Assert.Equal(output, model.Generate(model.TaskPrefix(tag, input)));
+    }
+
     [Theory(Timeout = 300000)]
     [InlineData(AudioPalmDetokenizer.SoundStorm)]
     [InlineData(AudioPalmDetokenizer.AudioLM)]

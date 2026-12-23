@@ -229,6 +229,13 @@ public partial class AudioPaLM<T> : TtsModelBase<T>
     /// </summary>
     public int[] Generate(IReadOnlyList<int> prefix, bool audioOutput) => Inference(() => Core.Generate(prefix, audioOutput));
 
+    /// <summary>
+    /// Continues <paramref name="prefix"/> among text and audio tokens alike, as a combined task needs (§3.4):
+    /// <c>[ASR AST S2ST English French]</c> writes the English text, the French text and the French audio tokens in one
+    /// decoding. Ids from <see cref="AudioOffset"/> on are audio tokens. Returns the new ids without the end token.
+    /// </summary>
+    public int[] Generate(IReadOnlyList<int> prefix) => Inference(() => Core.Generate(prefix, null));
+
     /// <summary>Renders audio token codes to a 16 kHz waveform with the detokenizer, continuing the voice prompt taken
     /// from <paramref name="voiceRecording"/> (§3.3).</summary>
     public Tensor<T> Detokenize(IReadOnlyList<int> codes, Tensor<T> voiceRecording) => Inference(() => Core.Detokenize(codes, voiceRecording));

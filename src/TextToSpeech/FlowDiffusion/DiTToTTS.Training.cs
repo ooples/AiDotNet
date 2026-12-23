@@ -26,7 +26,12 @@ public partial class DiTToTTS<T>
     {
         ThrowIfDisposed(); RequirePaperModel();
         if (_optimizer is null) throw new NotSupportedException("Training is not supported in ONNX mode.");
-        if (IsCodecStage) return TrainCodec(sample);
+        if (IsCodecStage)
+        {
+            _melVaeReady = true;
+            return TrainCodec(sample);
+        }
+        TellOfRandomFrozenParts();
         return CurrentStage == DiTToTrainingStage.Diffusion
             ? TrainDiffusion(sample)
             : TrainLength(sample);

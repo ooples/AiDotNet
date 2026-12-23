@@ -23,6 +23,7 @@ internal sealed record SpeechT5Configuration
     public int MelChannels { get; init; } = 80;
     public int ReductionFactor { get; init; } = 2;
     public int SpeakerDim { get; init; } = 512;
+    public double FeatureGradientScale { get; init; } = 1.0;
     public int PrenetUnits { get; init; } = 256;
     public int PrenetLayers { get; init; } = 2;
     public double PrenetDropout { get; init; } = 0.5;

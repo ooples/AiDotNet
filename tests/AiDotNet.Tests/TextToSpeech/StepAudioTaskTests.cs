@@ -76,6 +76,41 @@ public class StepAudioTaskTests
         Assert.NotNull(model.Answer(StepAudioFixture.Tones<double>(0.5), StepAudioFixture.SampleRate));
     }
 
+    /// <summary>A text and its recording train the TTS model; the chat model's stages have steps of their own.</summary>
+    [Theory]
+    [InlineData(StepAudioTrainingStage.ChatFineTuning, "TrainChat")]
+    [InlineData(StepAudioTrainingStage.RewardModel, "TrainReward")]
+    [InlineData(StepAudioTrainingStage.Ppo, "TrainPpo")]
+    public void SampleTraining_AtAChatStage_NamesThatStagesStep(StepAudioTrainingStage stage, string method)
+    {
+        var options = StepAudioFixture.Options();
+        options.Stage = stage;
+        using var model = StepAudioFixture.Tts<double>(options);
+        var error = Assert.Throws<InvalidOperationException>(() => model.Train(new AiDotNet.TextToSpeech.TtsTrainingSample<double>
+        {
+            Tokens = new Tensor<double>(new[] { 5.0, 6.0 }, new[] { 2 }), Audio = StepAudioFixture.Tones<double>(0.4),
+        }));
+        Assert.Contains(method, error.Message);
+    }
+
+    /// <summary>Lengths, first sounding sample and sums of utils.py's <c>trim_silence</c> (librosa's trim, 512-sample frames, hop 128)
+    /// on a 200 Hz tone between silences.</summary>
+    [Theory]
+    [InlineData(4000, 8000, 9000, 12960, 961, 8959, 2545.16995793571)]
+    [InlineData(100, 8000, 200, 12720, 901, 8899, 2545.16995793571)]
+    [InlineData(0, 3000, 0, 7440, 801, 3799, 954.4387342258906)]
+    [InlineData(5001, 777, 20000, 5760, 938, 1713, 246.42558310136855)]
+    public void PromptRecordings_AreTrimmedAsTheReleaseDoes(int lead, int sound, int tail, int length, int first, int last, double sum)
+    {
+        var audio = new double[lead + sound + tail];
+        for (int i = 0; i < sound; i++) audio[lead + i] = 0.5 * Math.Sin(2 * Math.PI * 200 * i / 16000);
+        var trimmed = StepAudioCore<double>.TrimPrompt(audio);
+        Assert.Equal(length, trimmed.Length);
+        Assert.Equal(first, Array.FindIndex(trimmed, value => value != 0));
+        Assert.Equal(last, Array.FindLastIndex(trimmed, value => value != 0));
+        Assert.Equal(sum, trimmed.Sum(value => Math.Abs(value)), 9);
+    }
+
     [Fact(Timeout = 900000)]
     public async Task Stages_TrainAndLowerTheLoss()
     {

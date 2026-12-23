@@ -175,6 +175,10 @@ public class SpeechT5Options : TtsModelOptions
     /// <summary>The longest pre-training recording in samples, randomly cropped to (250000).</summary>
     public int MaxSpeechSamples { get; set; } = 250000;
 
+    /// <summary>Factor on the gradient that reaches the waveform's convolutional feature extractor in pre-training (0.1, the
+    /// released <c>t5_transformer_base</c>'s <c>feature_grad_mult</c>); 0 freezes the extractor.</summary>
+    public double FeatureGradientScale { get; set; } = 0.1;
+
     /// <summary>Weight of the feature penalty (10).</summary>
     public double FeaturePenaltyWeight { get; set; } = 10;
 

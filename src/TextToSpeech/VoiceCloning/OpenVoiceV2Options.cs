@@ -52,14 +52,53 @@ public class OpenVoiceV2Options : VoiceCloningOptions
     /// <summary>Gets or sets the hidden width of the decoder.</summary>
     public int DecoderDim { get; set; } = 192;
 
-    /// <summary>First AdamW moment coefficient used by the released recipe.</summary>
-    public double Beta1 { get; set; } = 0.8;
+    /// <summary>First AdamW moment coefficient used by the released recipe. Shares the setting with <see cref="Training"/>.</summary>
+    [Newtonsoft.Json.JsonIgnore]
+    public double Beta1
+    {
+        get => Training.Beta1;
+        set => Training.Beta1 = value;
+    }
 
-    /// <summary>Second AdamW moment coefficient used by the released recipe.</summary>
-    public double Beta2 { get; set; } = 0.99;
+    /// <summary>Second AdamW moment coefficient used by the released recipe. Shares the setting with <see cref="Training"/>.</summary>
+    [Newtonsoft.Json.JsonIgnore]
+    public double Beta2
+    {
+        get => Training.Beta2;
+        set => Training.Beta2 = value;
+    }
 
-    /// <summary>AdamW numerical-stability epsilon used by the released recipe.</summary>
-    public double Epsilon { get; set; } = 1e-9;
+    /// <summary>AdamW numerical-stability epsilon used by the released recipe. Shares the setting with <see cref="Training"/>.</summary>
+    [Newtonsoft.Json.JsonIgnore]
+    public double Epsilon
+    {
+        get => Training.Epsilon;
+        set => Training.Epsilon = value;
+    }
+
+    /// <summary>AdamW learning rate of the released recipe. Shares the setting with <see cref="Training"/>.</summary>
+    [Newtonsoft.Json.JsonIgnore]
+    public override double LearningRate
+    {
+        get => Training?.LearningRate ?? base.LearningRate;
+        set
+        {
+            base.LearningRate = value;
+            if (Training is not null) Training.LearningRate = value;
+        }
+    }
+
+    /// <summary>AdamW weight decay of the released recipe. Shares the setting with <see cref="Training"/>.</summary>
+    [Newtonsoft.Json.JsonIgnore]
+    public override double WeightDecay
+    {
+        get => Training?.WeightDecay ?? base.WeightDecay;
+        set
+        {
+            base.WeightDecay = value;
+            if (Training is not null) Training.WeightDecay = value;
+        }
+    }
 
     /// <summary>Number of layers in the auxiliary IPA training encoder. Shares the setting with <see cref="Training"/>.</summary>
     public override int NumEncoderLayers

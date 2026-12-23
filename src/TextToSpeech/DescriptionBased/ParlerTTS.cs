@@ -351,7 +351,7 @@ public partial class ParlerTTS<T> : TtsModelBase<T>, ICodecTts<T>
         if (_options.FreezeTextEncoder && HasPaperLayers && !_textEncoderLoaded && !_toldOfRandomTextEncoder)
         {
             _toldOfRandomTextEncoder = true;
-            FrontEnd.FrozenTextEncoder.WarnOfRandomWeights("Parler-TTS", "Flan-T5", nameof(LoadTextEncoderWeights), nameof(ParlerTTSOptions.FreezeTextEncoder));
+            FrontEnd.FrozenTextEncoder.WarnOfRandomWeights("Parler-TTS", "Flan-T5", nameof(LoadTextEncoderWeights), $"set {nameof(ParlerTTSOptions.FreezeTextEncoder)} to false to train the encoder too");
         }
         var objective = BuildObjective(sample, _trainingRandom, training: true);
         return TrainWithCustomObjective(sample.Tokens, sample.Tokens, objective, Optimizer());

@@ -5,6 +5,9 @@ padding at width 4, a 6-wide speaker embedding, 30 acoustic positions), with the
 the hidden-to-embedding projection kept) and seeded random weights in float64 (LayerNorm's and the unembedding's
 float32 casts and the rotary table's float32 frequencies removed).
 
+A third case, "causal", runs the first model's weights with a causal semantic encoder, whose own next-token loss (times
+0.1) the training loss then adds.
+
 Records for each: the training loss (each quantizer's next-token cross-entropy, ignoring 1024, averaged), the eval
 logits, and greedy generation (T = 1e-5, N = 18) through generate() with optimize()'s caches and merged projections.
 Usage: python tools/reference-data/whisperspeech_s2a_reference.py --whisperspeech <WhisperSpeech checkout> [--write]
@@ -37,9 +40,9 @@ def patch_rotary(modules):
     modules.Rotary.forward = forward
 
 
-def build(cls, tunables_cls):
+def build(cls, tunables_cls, **tunables):
     torch.manual_seed(0)
-    model = cls(**CONFIG, tunables=tunables_cls(**tunables_cls.upgrade({"rope": True, "linear_heads": False}))).double()
+    model = cls(**CONFIG, tunables=tunables_cls(**tunables_cls.upgrade({"rope": True, "linear_heads": False, **tunables}))).double()
     with torch.no_grad():
         for name, p in model.named_parameters():
             p.copy_(1 + 0.2 * torch.randn_like(p) if "ln" in name and name.endswith("weight") else 0.4 * torch.randn_like(p))
@@ -82,17 +85,20 @@ def main():
     plain = build(s2a.SADelARTransformer, s2a.Tunables)
     plain_state = {k: v.reshape(-1).tolist() for k, v in plain.state_dict().items() if torch.is_tensor(v) and v.dtype.is_floating_point}
     plain_data = run(plain, lambda speaker: speaker)
+    # build() seeds itself, so these are plain's weights.
+    causal = build(s2a.SADelARTransformer, s2a.Tunables, causal_encoder=True)
+    causal_data = run(causal, lambda speaker: speaker)
     cond = build(s2a_cond.SADelARTransformer, s2a_cond.Tunables)
     cond_state = {k: v.reshape(-1).tolist() for k, v in cond.state_dict().items() if torch.is_tensor(v) and v.dtype.is_floating_point}
     cond_data = run(cond, lambda speaker: [dict(speaker=speaker[0], snr=25.0, c50=33.0)])
-    data = {"plain": plain_data, "cond": cond_data}
+    data = {"plain": plain_data, "cond": cond_data, "causal": causal_data}
     if args.write:
         _fixture.save(FIXTURE, {"config": CONFIG, "plain_state": plain_state, "cond_state": cond_state, **data}, __file__)
         print("wrote", FIXTURE, plain_data["loss"], cond_data["loss"], plain_data["generated"][:12])
         return
     stored = _fixture.load(FIXTURE)
     check = _fixture.Comparison("WhisperSpeech S2A")
-    for key in ("plain", "cond"):
+    for key in ("plain", "cond", "causal"):
         check.floats(f"{key} loss", [stored[key]["loss"]], [data[key]["loss"]], 1e-12, float)
         check.floats(f"{key} logits", stored[key]["logits"], data[key]["logits"], 1e-12, float)
         if stored[key]["generated"] != data[key]["generated"]:

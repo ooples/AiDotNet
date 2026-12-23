@@ -35,6 +35,30 @@ public class OpenVoiceOptions : EndToEndTtsOptions
     public int SpeakerEmbeddingDim { get; set; } = 256;
     /// <summary>Gets or sets the number of layers in the tone-color converter.</summary>
     public int NumToneColorLayers { get; set; } = 3;
+    /// <summary>AdamW learning rate of the released recipe. Shares the setting with <see cref="Training"/>.</summary>
+    [Newtonsoft.Json.JsonIgnore]
+    public override double LearningRate
+    {
+        get => Training?.LearningRate ?? base.LearningRate;
+        set
+        {
+            base.LearningRate = value;
+            if (Training is not null) Training.LearningRate = value;
+        }
+    }
+
+    /// <summary>AdamW weight decay of the released recipe. Shares the setting with <see cref="Training"/>.</summary>
+    [Newtonsoft.Json.JsonIgnore]
+    public override double WeightDecay
+    {
+        get => Training?.WeightDecay ?? base.WeightDecay;
+        set
+        {
+            base.WeightDecay = value;
+            if (Training is not null) Training.WeightDecay = value;
+        }
+    }
+
     /// <summary>Number of layers in the auxiliary IPA training encoder. Shares the setting with <see cref="Training"/>.</summary>
     public override int NumEncoderLayers
     {

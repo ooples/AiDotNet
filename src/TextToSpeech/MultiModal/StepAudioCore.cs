@@ -154,14 +154,19 @@ internal sealed class StepAudioCore<T>
 
     /// <summary>
     /// The dual-codebook tokens of a recording (tokenizer.py's <c>wav2token</c> as <c>__call__</c> runs it: resampled to
-    /// 16 kHz, its peak scaled to 0.999 — not below 0.01 — and not trimmed): the linguistic codes, the semantic codes, and
-    /// their interleaved ids (65536 + code, two linguistic then three semantic).
+    /// 16 kHz, its peak scaled to 0.999 — not below 0.01 — and not trimmed; a TTS prompt recording is trimmed): the
+    /// linguistic codes, the semantic codes, and their interleaved ids (65536 + code, two linguistic then three semantic).
     /// </summary>
-    public (int[] Ids, int[] Linguistic, int[] Semantic) AudioTokens(Tensor<T> audio, int sampleRate)
+    public (int[] Ids, int[] Linguistic, int[] Semantic) AudioTokens(Tensor<T> audio, int sampleRate, bool trim = false)
     {
         var x = Resample(audio, sampleRate, TokenizerRate);
         double peak = x.Length == 0 ? 0 : Ops.ToDouble(_engine.TensorMaxValue(_engine.TensorAbs(x)));
         x = _engine.TensorMultiplyScalar(x, Ops.FromDouble(0.999 / Math.Max(peak, 0.01)));
+        if (trim)
+        {
+            var trimmed = TrimPrompt(ConversionsHelper.ToDoubles<T>(x.ToArray()));
+            x = new Tensor<T>(ConversionsHelper.FromDoubles<T>(trimmed), new[] { trimmed.Length });
+        }
         int[] linguistic, semantic;
         using (new NoGradScope<T>())
         {
@@ -169,6 +174,18 @@ internal sealed class StepAudioCore<T>
             semantic = SemanticCodes(x);
         }
         return (StepAudioTokens.AudioIds(linguistic, semantic), linguistic, semantic);
+    }
+
+    /// <summary>utils.py's <c>trim_silence</c> of 16 kHz audio: 0.05 s before the sound and 0.22 s after it, whole 240-sample
+    /// frames between them, zeros where the recording has none.</summary>
+    internal static double[] TrimPrompt(double[] audio)
+    {
+        const int left = TokenizerRate / 20, right = 22 * TokenizerRate / 100, frame = 240;
+        var (from, to) = VoiceCloning.ChatterboxVoiceEncoder<T>.SoundBounds(audio, 20, 512, 128);
+        var result = new double[(to - from + frame - 1) / frame * frame + left + right];
+        int start = from - left, source = Math.Max(0, start), target = Math.Max(0, -start);
+        Array.Copy(audio, source, result, target, Math.Min(audio.Length - source, result.Length - target));
+        return result;
     }
 
     /// <summary>The linguistic codes of 16 kHz audio: the streaming Paraformer encoder's frames, each the nearest
@@ -223,7 +240,7 @@ internal sealed class StepAudioCore<T>
 
     /// <summary>
     /// A speaker from a prompt recording and its transcript (tts.py's <c>preprocess_prompt_wav</c>): the recording's
-    /// dual-codebook ids, its mel at 22.05 kHz (the decoder's <c>feat_extractor</c>: 1024-point FFT, hop 256, 80 bands to 8
+    /// dual-codebook ids (silence around the speech trimmed), its mel at 22.05 kHz (the decoder's <c>feat_extractor</c>: 1024-point FFT, hop 256, 80 bands to 8
     /// kHz, not centred) and its CAM++ x-vector (16 kHz Kaldi filterbanks minus their mean).
     /// </summary>
     public StepAudioSpeaker<T> CreateSpeaker(Tensor<T> recording, int sampleRate, string transcript, string name)
@@ -232,7 +249,7 @@ internal sealed class StepAudioCore<T>
         // result's buffer after Reset/Dispose, and keep its tensors in storage of their own.
         using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
         using var _ = new NoGradScope<T>();
-        var (ids, _, _) = AudioTokens(recording, sampleRate);
+        var (ids, _, _) = AudioTokens(recording, sampleRate, trim: true);
         var at22 = Resample(recording, sampleRate, Options.SampleRate);
         _mel ??= new DifferentiableMel<T>(_engine, Options.SampleRate, 1024, 256, 1024, Options.MelChannelCount, 0, 8000);
         var mel = _mel.Forward(at22);                                                                    // [frames, mels]

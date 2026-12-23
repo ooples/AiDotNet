@@ -413,6 +413,7 @@ public partial class PromptTTS<T> : VarianceAdaptorTtsModelBase<T>, IAcousticMod
         Guard.NotNull(stylePrompt);
         Guard.NotNull(factorLabels);
         var ids = StyleIds(stylePrompt, nameof(stylePrompt));
+        _styleEncoderReady |= _options.StyleFineTuning == PromptStyleFineTuning.Standard;
         _styleStep = true;
         try
         {
@@ -423,6 +424,22 @@ public partial class PromptTTS<T> : VarianceAdaptorTtsModelBase<T>, IAcousticMod
         {
             _styleStep = false;
         }
+    }
+
+    // Saved with the model, so that a reloaded model still knows whether its frozen style encoder has trained weights.
+    private bool _styleEncoderReady;
+    [AiDotNet.Attributes.Scratch] private bool _toldOfRandomStyleEncoder;
+
+    /// <inheritdoc />
+    protected override T TrainOnSample(TtsTrainingSample<T> sample)
+    {
+        if (_bert is not null && !_options.TrainStyleEncoderWithSynthesis && !_styleEncoderReady && !_toldOfRandomStyleEncoder)
+        {
+            _toldOfRandomStyleEncoder = true;
+            FrontEnd.FrozenTextEncoder.WarnOfRandomWeights("PromptTTS", "BERT style encoder", nameof(LoadStyleEncoderWeights),
+                $"set {nameof(PromptTTSOptions.TrainStyleEncoderWithSynthesis)} to train it with the synthesis");
+        }
+        return base.TrainOnSample(sample);
     }
 
     /// <summary>The style-classification loss of a prompt and its labels, without dropout or an update.</summary>
@@ -504,6 +521,7 @@ public partial class PromptTTS<T> : VarianceAdaptorTtsModelBase<T>, IAcousticMod
         using var file = AiDotNet.ModelLoading.TorchCheckpointFile.Open(path, strictAxes: true);
         string prefix = file.Contains("bert.embeddings.word_embeddings.weight") ? "bert." : "";
         StyleEncoder.LoadTorchWeights(file, prefix);
+        _styleEncoderReady = true;
         int h = _options.StyleHiddenDim;
         TorchParameters.Linear(Engine, _pooler!, h, h, file, prefix + "pooler.dense.weight", prefix + "pooler.dense.bias");
     }
@@ -523,6 +541,7 @@ public partial class PromptTTS<T> : VarianceAdaptorTtsModelBase<T>, IAcousticMod
             throw new InvalidOperationException("A P-tuning v2 classifier has one head; build the model with one style factor.");
         int h = o.StyleHiddenDim, prefixWidth = o.StyleLayers * 2 * h, classes = o.StyleFactorClasses[0];
         StyleEncoder.LoadTorchWeights(source, "bert.");
+        _styleEncoderReady = true;
         TorchParameters.Linear(Engine, _pooler!, h, h, source, "bert.pooler.dense.weight", "bert.pooler.dense.bias");
         if (_prefixHidden is null)
         {

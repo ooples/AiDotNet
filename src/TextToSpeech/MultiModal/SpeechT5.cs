@@ -166,7 +166,7 @@ public partial class SpeechT5<T> : TtsModelBase<T>
         ConvPositionKernel = o.ConvPositionKernel, ConvPositionGroups = o.ConvPositionGroups, FinalDim = o.FinalDim, HubertClasses = o.HubertClasses,
         LatentVars = o.LatentVars, LatentGroups = o.LatentGroups, Dropout = o.DropoutRate, AttentionDropout = o.AttentionDropout,
         ActivationDropout = o.ActivationDropout, EncoderLayerDrop = o.EncoderLayerDrop, DecoderLayerDrop = o.DecoderLayerDrop,
-        PositionalDropout = o.PositionalDropout,
+        PositionalDropout = o.PositionalDropout, FeatureGradientScale = o.FeatureGradientScale,
     };
 
     /// <inheritdoc />

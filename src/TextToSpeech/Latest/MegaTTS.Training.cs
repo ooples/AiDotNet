@@ -65,7 +65,7 @@ public partial class MegaTTS<T>
         {
             loss = TrainWithCustomObjective(sample.Tokens, sample.Tokens, (_, _) =>
             {
-                var (total, reconstruction) = AcousticLoss(utterance, generatorStarts);
+                var (total, reconstruction) = AcousticLoss(utterance, generatorStarts, random);
                 if (adversarial && AiDotNet.Tensors.Engines.Autodiff.GradientRecording.IsRecording<T>())
                     AiDotNet.Tensors.Engines.Autodiff.GradientRecording.RetainOutput("megatts-mel", Engine.StopGradient(reconstruction.Mel));
                 return total;
@@ -86,9 +86,9 @@ public partial class MegaTTS<T>
             {
                 TrainWithCustomObjective(sample.Tokens, sample.Tokens, (_, _) =>
                 {
-                    var real = Network.Discriminator.Forward(Batch(utterance.Mel), realStarts)
+                    var real = Network.Discriminator.Forward(Batch(utterance.Mel), realStarts, random)
                         ?? throw new InvalidOperationException("Discriminator returned null for real mel.");
-                    var forged = Network.Discriminator.Forward(Batch(fake), fakeStarts)
+                    var forged = Network.Discriminator.Forward(Batch(fake), fakeStarts, random)
                         ?? throw new InvalidOperationException("Discriminator returned null for generated mel.");
                     return Engine.TensorAdd(MeanSquare(real, 1), MeanSquare(forged, 0));
                 }, Optimizer(Turn.Discriminator));
@@ -200,7 +200,7 @@ public partial class MegaTTS<T>
 
     /// <summary>The generator's loss: the mean squared mel error, the VQ loss, the duration losses, and with window
     /// starts the adversarial loss.</summary>
-    internal (Tensor<T> Loss, Reconstruction Reconstruction) AcousticLoss(Utterance u, IReadOnlyList<int>? starts)
+    internal (Tensor<T> Loss, Reconstruction Reconstruction) AcousticLoss(Utterance u, IReadOnlyList<int>? starts, Random? dropout = null)
     {
         var o = _options;
         var r = Reconstruct(u);
@@ -208,7 +208,7 @@ public partial class MegaTTS<T>
         loss = Engine.TensorAdd(loss, DurationLoss(r.Durations, u.Phones, u.Durations));
         if (starts is not null)
         {
-            var score = Network.Discriminator.Forward(Batch(r.Mel), starts);
+            var score = Network.Discriminator.Forward(Batch(r.Mel), starts, dropout);
             if (score is not null)
                 loss = Engine.TensorAdd(loss, Engine.TensorMultiplyScalar(MeanSquare(score, 1), NumOps.FromDouble(o.AdversarialWeight)));
         }

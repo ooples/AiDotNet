@@ -110,6 +110,10 @@ public class MegaTTSOptions : TtsModelOptions
     /// <summary>See <see cref="DiscriminatorWindows"/>.</summary>
     public int DiscriminatorHidden { get; set; } = 192;
 
+    /// <summary>Probability that training drops a whole channel after each of the discriminator's activations (0.25, SyntaSpeech's
+    /// <c>nn.Dropout2d</c>).</summary>
+    public double DiscriminatorDropout { get; set; } = 0.25;
+
     /// <summary>Top-k sampling of the prosody codes (5).</summary>
     public int TopK { get; set; } = 5;
 

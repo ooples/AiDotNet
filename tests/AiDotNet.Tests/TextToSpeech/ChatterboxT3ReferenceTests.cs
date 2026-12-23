@@ -8,6 +8,27 @@ namespace AiDotNet.Tests.TextToSpeech;
 
 public sealed class ChatterboxT3ReferenceTests
 {
+    /// <summary>The release's plain <c>nn.Linear</c> layers start U(±1/√inputs), biases included.</summary>
+    [Fact]
+    public void Projections_StartAsTorchLinearDoes()
+    {
+        var options = ChatterboxFixture.Options();
+        var model = new ChatterboxT3<double>(AiDotNetEngine.Current, new List<LayerBase<double>>(), options, new Random(1));
+        void Check(LayerBase<double> layer, int inputs)
+        {
+            var values = layer.GetParameters().ToArray();
+            double bound = 1 / Math.Sqrt(inputs);
+            Assert.All(values, value => Assert.InRange(Math.Abs(value), 0, bound));
+            Assert.True(values.Max(value => Math.Abs(value)) > 0.8 * bound, layer.GetType().Name);
+            Assert.DoesNotContain(0.0, values);
+        }
+        Check(model.SpeakerProjection, options.T3SpeakerEmbeddingDim);
+        Check(model.TextHead, options.LLMDim);
+        Check(model.SpeechHead, options.LLMDim);
+        Check(model.EmotionProjection ?? throw new InvalidOperationException("No emotion projection."), 1);
+        foreach (var layer in new[] { model.Perceiver.ToQuery, model.Perceiver.ToKey, model.Perceiver.ToValue, model.Perceiver.Output }) Check(layer, options.LLMDim);
+    }
+
     [Fact]
     public void T3_OriginalForwardLogitsAndNextTokenLossMatchBeforeAndAfterSgd()
     {

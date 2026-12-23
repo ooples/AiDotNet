@@ -25,7 +25,7 @@ internal static class SpeechT5Fixture
             inputSize: 1, outputSize: 1) { RandomSeed = 7 }, options);
 
     internal static bool IsPretraining(string option) => option is
-        "PretrainEpsilon" or "MaskId" or "PretrainUpdates" or "FeaturePenaltyWeight"
+        "PretrainEpsilon" or "MaskId" or "PretrainUpdates" or "FeaturePenaltyWeight" or "FeatureGradientScale"
         or "PretrainWeightDecay" or "BosId" or "EosId" or "PretrainLearningRate"
         or "DiversityWeight" or "TextRandomRatio" or "PretrainMaxGradientNorm"
         or "CodebookProbability" or "MaskProbability" or "PretrainWarmupFraction"

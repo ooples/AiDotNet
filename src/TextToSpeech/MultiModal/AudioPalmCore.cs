@@ -267,13 +267,13 @@ internal sealed class AudioPalmCore<T>
 
     // ---------------------------------------------------------------- generation
 
-    /// <summary>Continues <paramref name="prefix"/> until the end token or MaxNewTokens, among audio tokens or text
-    /// tokens (and the end after the first); greedy, or sampled at the temperature. The new ids, without the end.</summary>
-    public int[] Generate(IReadOnlyList<int> prefix, bool audioOutput) => Generate(prefix, audioOutput, out _);
+    /// <summary>Continues <paramref name="prefix"/> until the end token or MaxNewTokens, among audio tokens, text
+    /// tokens or, with null, both (and the end after the first); greedy, or sampled at the temperature. The new ids, without the end.</summary>
+    public int[] Generate(IReadOnlyList<int> prefix, bool? audioOutput) => Generate(prefix, audioOutput, out _);
 
-    /// <summary>As <see cref="Generate(IReadOnlyList{int}, bool)"/>, with the probability (over the allowed tokens) of
+    /// <summary>As <see cref="Generate(IReadOnlyList{int}, bool?)"/>, with the probability (over the allowed tokens) of
     /// each token chosen, the end token included.</summary>
-    public int[] Generate(IReadOnlyList<int> prefix, bool audioOutput, out double[] probabilities)
+    public int[] Generate(IReadOnlyList<int> prefix, bool? audioOutput, out double[] probabilities)
     {
         if (prefix is null) throw new ArgumentNullException(nameof(prefix));
         if (prefix.Count == 0) throw new ArgumentException("The prefix is empty.", nameof(prefix));
@@ -296,9 +296,10 @@ internal sealed class AudioPalmCore<T>
         return output.ToArray();
     }
 
-    private int Choose(Tensor<T> logits, bool audioOutput, bool mayEnd, Random random, out double probability)
+    private int Choose(Tensor<T> logits, bool? audioOutput, bool mayEnd, Random random, out double probability)
     {
-        bool Allowed(int id) => (mayEnd && id == _o.EndId) || (audioOutput ? id >= _o.VocabSize : id < _o.VocabSize && id != _o.EndId && id != _o.BeginId);
+        bool Allowed(int id) => (mayEnd && id == _o.EndId)
+            || (id >= _o.VocabSize ? audioOutput != false : audioOutput != true && id != _o.EndId && id != _o.BeginId);
         int vocabulary = Vocabulary, best = -1;
         double bestValue = double.NegativeInfinity;
         var values = new double[vocabulary];

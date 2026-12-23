@@ -146,7 +146,7 @@ internal sealed class WhisperSpeechS2A<T>
             foreach (var candidate in new[] { block.Attention, block.CrossAttention })
             {
                 if (candidate is not { } attention) continue;
-                TorchParameters.Linear(_engine, attention.Query, w, w, static () => 0.0, static () => 0.0);
+                TorchParameters.Linear(_engine, attention.Query, w, w, static () => 0.0, () => WhisperSpeechOps.TorchBias(random, w));
                 TorchParameters.Linear(attention.Key, w, w, () => WhisperSpeechOps.TruncatedNormal(random, c.InitStd / w));
                 Linear(attention.Value, w, w);
                 Linear(attention.Output, w, w);
@@ -162,7 +162,11 @@ internal sealed class WhisperSpeechS2A<T>
 
     /// <summary>The encoder's states <c>[SemanticLength, width]</c> plus the speaker (or conditions) of padded semantic ids
     /// and a speaker embedding.</summary>
-    public Tensor<T> Encode(IReadOnlyList<int> semantic, Tensor<T> speaker, WhisperSpeechConditions? conditions = null)
+    public Tensor<T> Encode(IReadOnlyList<int> semantic, Tensor<T> speaker, WhisperSpeechConditions? conditions = null) =>
+        Condition(EncodeSemantic(semantic), speaker, conditions);
+
+    // The encoder's states of the semantic tokens alone.
+    private Tensor<T> EncodeSemantic(IReadOnlyList<int> semantic)
     {
         var c = Configuration;
         int n = semantic.Count;
@@ -171,7 +175,13 @@ internal sealed class WhisperSpeechS2A<T>
         if (EmbedToHidden is not null) x = EmbedToHidden.Forward(x);
         var positions = Enumerable.Range(0, n).ToArray();
         foreach (var block in EncoderBlocks) x = block.Forward(x, positions, null, null, c.CausalEncoder);
-        x = EncoderNorm.Forward(x);
+        return EncoderNorm.Forward(x);
+    }
+
+    private Tensor<T> Condition(Tensor<T> x, Tensor<T> speaker, WhisperSpeechConditions? conditions)
+    {
+        var c = Configuration;
+        int n = x.Shape[0];
         // F.normalize(speaker): x / max(‖x‖, 1e-12).
         var s = _engine.Reshape(speaker, new[] { 1, c.SpeakerWidth });
         var speakerValues = ConversionsHelper.ToDoubles<T>(s.ToArray());
@@ -230,15 +240,16 @@ internal sealed class WhisperSpeechS2A<T>
 
     /// <summary>
     /// The training loss (<c>forward</c>): for each quantizer, the cross-entropy of its next acoustic token (1024 ignored),
-    /// averaged over the quantizers. <paramref name="acoustic"/> is already delayed (quantizer i shifted right by i + 1,
+    /// averaged over the quantizers, plus 0.1 × the semantic encoder's own next-token cross-entropy when it is causal.
+    /// <paramref name="acoustic"/> is already delayed (quantizer i shifted right by i + 1,
     /// the start token 1025 before it).
     /// </summary>
     public Tensor<T> Loss(IReadOnlyList<int> semanticInput, int[][] acoustic, Tensor<T> speaker, WhisperSpeechConditions? conditions = null)
     {
         var c = Configuration;
         int n = acoustic[0].Length;
-        var encoded = Encode(semanticInput, speaker, conditions);
-        var logits = Decode(acoustic, Enumerable.Range(0, n).ToArray(), encoded);
+        var semanticStates = EncodeSemantic(semanticInput);
+        var logits = Decode(acoustic, Enumerable.Range(0, n).ToArray(), Condition(semanticStates, speaker, conditions));
         int vocabulary = logits.Shape[2];
         Tensor<T>? total = null;
         for (int q = 0; q < c.Quantizers; q++)
@@ -254,7 +265,28 @@ internal sealed class WhisperSpeechS2A<T>
             var term = _engine.ReduceSum(_engine.TensorMultiply(log, picks), new[] { 0, 1 }, false);
             total = total is null ? term : _engine.TensorAdd(total, term);
         }
-        return _engine.TensorMultiplyScalar(total!, NumOps.FromDouble(1.0 / c.Quantizers));
+        var loss = _engine.TensorMultiplyScalar(total ?? throw new InvalidOperationException("The model has no codebook."), NumOps.FromDouble(1.0 / c.Quantizers));
+        return c.CausalEncoder
+            ? _engine.TensorAdd(loss, _engine.TensorMultiplyScalar(EncoderLoss(semanticStates, semanticInput), NumOps.FromDouble(0.1)))
+            : loss;
+    }
+
+    // The causal encoder's cross-entropy: its states, projected back to the semantic width and scored against the semantic
+    // table, predict the next semantic token (padding included, as there).
+    private Tensor<T> EncoderLoss(Tensor<T> states, IReadOnlyList<int> semanticInput)
+    {
+        var c = Configuration;
+        int n = semanticInput.Count - 1;
+        var x = HiddenToEmbed is not null ? HiddenToEmbed.Forward(states) : states;
+        x = _engine.TensorSlice(x, new[] { 0, 0 }, new[] { n, c.SemanticWidth });
+        var table = _engine.Reshape(SemanticEmbedding.Weights, new[] { c.SemanticCodes, c.SemanticWidth });
+        var logits = _engine.TensorMultiplyScalar(_engine.TensorMatMul(x, _engine.TensorTranspose(table)),
+            NumOps.FromDouble(c.OutputMult / ((double)c.Width / c.BaseWidth)));
+        var picks = new T[n * c.SemanticCodes];
+        var weight = NumOps.FromDouble(-1.0 / n);
+        for (int t = 0; t < n; t++) picks[t * c.SemanticCodes + semanticInput[t + 1]] = weight;
+        var log = _engine.TensorLogSoftmax(logits, axis: 1);
+        return _engine.ReduceSum(_engine.TensorMultiply(log, new Tensor<T>(picks, log._shape)), new[] { 0, 1 }, false);
     }
 
     /// <summary>The release's delayed layout of codes <c>[quantizers][frames]</c>: quantizer i's row starts with i + 1 start

@@ -67,6 +67,7 @@ internal sealed record MegaTts2Configuration
     public int DurationCodes { get; init; } = 128;
     public int[] DiscriminatorWindows { get; init; } = { 32, 64, 128 };
     public int DiscriminatorHidden { get; init; } = 192;
+    public double DiscriminatorDropout { get; init; } = 0.25;
 }
 
 /// <summary>
@@ -631,7 +632,8 @@ internal sealed class MegaTts2Network<T>
         ProsodyModel = new MegaTts2CodeDecoder<T>(engine, lm, c.Codes + 2, c.Hidden, c.LmHidden, c.LmHeads, c.LmLayers, c.Codes + 1, regression: false);
         DurationModel = new MegaTts2CodeDecoder<T>(engine, duration, c.DurationCodes + 2, c.Hidden, c.DurationHidden, c.DurationHeads, c.DurationLayers, 1,
             regression: true);
-        Discriminator = new MegaTtsMelDiscriminator<T>(engine, discriminator, c.DiscriminatorWindows, c.Mels, c.DiscriminatorHidden);
+        Discriminator = new MegaTtsMelDiscriminator<T>(engine, discriminator, c.DiscriminatorWindows, c.Mels, c.DiscriminatorHidden,
+            c.DiscriminatorDropout);
     }
 
     public MegaTts2Configuration Configuration { get; }

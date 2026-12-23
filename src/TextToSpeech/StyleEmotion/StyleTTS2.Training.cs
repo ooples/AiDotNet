@@ -33,10 +33,31 @@ public partial class StyleTTS2<T>
     private StyleTts2TrainingStage _stage = StyleTts2TrainingStage.Pretraining;
 
     /// <summary>The modules a training step updates.</summary>
+    /// <remarks>Going from <see cref="StyleTts2TrainingStage.Pretraining"/>, after at least one of its updates, to the first
+    /// <see cref="StyleTts2TrainingStage.Joint"/> stage copies the acoustic style encoder into the prosodic one, as
+    /// <c>train_second.py</c> does.</remarks>
     public StyleTts2TrainingStage CurrentStage
     {
         get => _stage;
-        set => _stage = value;
+        set
+        {
+            if (value == StyleTts2TrainingStage.Joint && _stage == StyleTts2TrainingStage.Pretraining && PretrainingUpdates > 0
+                && JointUpdates == 0 && _predictorEncoder is not null)
+            {
+                for (int i = 0; i < _styleLayers.Count; i++) _predictorEncoderLayers[i].SetParameters(_styleLayers[i].GetParameters());
+                _moduleOfParameter = null;
+            }
+            _stage = value;
+        }
+    }
+
+    // meldataset.py puts the pad symbol at both ends of every training text, while the text route writes only the opening one,
+    // as the released inference does.
+    private int[] TrainingIds(TtsTrainingSample<T> sample)
+    {
+        var ids = ToIds(sample.Tokens, nameof(sample));
+        bool closed = ids.Length == 0 || ids[ids.Length - 1] == 0;
+        return closed || ids.Length >= Math.Min(_options.Bert.MaxPositions, _options.DiffusionMaxLength) ? ids : ids.Append(0).ToArray();
     }
 
     /// <summary>Stage-1 updates taken (they decide when the aligner's objectives start).</summary>
@@ -77,7 +98,7 @@ public partial class StyleTTS2<T>
         if (IsOnnxMode) throw new NotSupportedException("Training is not supported in ONNX mode.");
         if (!HasPaperLayers) throw new NotSupportedException("The paper objective needs the paper's layers; this model was built from caller-supplied layers.");
         Validation.Guard.NotNull(sample);
-        var ids = ToIds(sample.Tokens, nameof(sample));
+        var ids = TrainingIds(sample);
         var wave = Padded(sample.Audio ?? throw new ArgumentException($"{GetType().Name} trains on the recording; set Audio.", nameof(sample)));
         var mel = MelOf(wave);
         var step = DrawStep(_trainingRandom);
@@ -115,7 +136,7 @@ public partial class StyleTTS2<T>
     {
         ThrowIfDisposed();
         Validation.Guard.NotNull(sample);
-        var ids = ToIds(sample.Tokens, nameof(sample));
+        var ids = TrainingIds(sample);
         var wave = Padded(sample.Audio ?? throw new ArgumentException($"{GetType().Name} trains on the recording; set Audio.", nameof(sample)));
         var mel = MelOf(wave);
         bool wasTraining = IsTrainingMode;

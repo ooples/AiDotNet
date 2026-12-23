@@ -35,9 +35,10 @@ internal sealed class ChatterboxT3<T>
 
         TextEmbedding = Own(layers, new TiedEmbeddingLayer<T>(options.VocabSize, options.LLMDim));
         SpeechEmbedding = Own(layers, new TiedEmbeddingLayer<T>(options.SpeechVocabularySize, options.LLMDim));
-        SpeakerProjection = Own(layers, Dense(options.LLMDim));
-        TextHead = Own(layers, new BiasFreeLinearLayer<T>(options.LLMDim, options.VocabSize));
-        SpeechHead = Own(layers, new BiasFreeLinearLayer<T>(options.LLMDim, options.SpeechVocabularySize));
+        // t3.py, cond_enc.py and perceiver.py use plain nn.Linear layers, so their weights and biases start U(±1/√inputs).
+        SpeakerProjection = IndexTtsOps.Linear(engine, layers, random, options.T3SpeakerEmbeddingDim, options.LLMDim);
+        TextHead = IndexTtsOps.BiasFree(layers, random, options.LLMDim, options.VocabSize);
+        SpeechHead = IndexTtsOps.BiasFree(layers, random, options.LLMDim, options.SpeechVocabularySize);
         double Gaussian(double std)
         {
             double radius = std * Math.Sqrt(-2.0 * Math.Log(1.0 - random.NextDouble()));
@@ -52,7 +53,8 @@ internal sealed class ChatterboxT3<T>
             _gptPositions.Reinitialize(() => Gaussian(0.02));
             _gpt = new IndexTtsGpt2<T>(engine, layers, random, options.LLMDim, options.NumHeads, options.NumLLMLayers, 0.1);
             SpeechHeadBias = Own(layers, new BiasFreeLinearLayer<T>(1, options.SpeechVocabularySize));
-            TorchParameters.Linear(SpeechHeadBias, 1, options.SpeechVocabularySize, new double[options.SpeechVocabularySize]);
+            TorchParameters.Linear(SpeechHeadBias, 1, options.SpeechVocabularySize, 
+                IndexTtsOps.Uniform(random, options.SpeechVocabularySize, options.LLMDim));
             TextEmbedding.Reinitialize(() => Gaussian(1.0));
             SpeechEmbedding.Reinitialize(() => Gaussian(1.0));
             return;
@@ -60,7 +62,7 @@ internal sealed class ChatterboxT3<T>
 
         TextPositionEmbedding = Own(layers, new TiedEmbeddingLayer<T>(options.MaxTextLength + 2, options.LLMDim));
         SpeechPositionEmbedding = Own(layers, new TiedEmbeddingLayer<T>(options.MaxSpeechTokens + 4, options.LLMDim));
-        EmotionProjection = Own(layers, new BiasFreeLinearLayer<T>(1, options.LLMDim));
+        EmotionProjection = IndexTtsOps.BiasFree(layers, random, 1, options.LLMDim);
         _perceiver = new ChatterboxPerceiver<T>(engine, layers, options, random);
 
         _transformer = new LlamaNetwork<T>(engine, layers, new LlamaConfiguration
@@ -462,9 +464,6 @@ internal sealed class ChatterboxT3<T>
         layers.Add(layer);
         return layer;
     }
-
-    private static DenseLayer<T> Dense(int outputs) =>
-        new(outputs, new IdentityActivation<T>() as IActivationFunction<T>);
 }
 /// <summary>The shared pre-norm attention block used for both prompt cross-attention and query self-attention.</summary>
 internal sealed class ChatterboxPerceiver<T>
@@ -483,10 +482,10 @@ internal sealed class ChatterboxPerceiver<T>
         if (_dim % _heads != 0) throw new ArgumentException("Perceiver heads must divide LLMDim.");
         Query = Own(layers, new TiedEmbeddingLayer<T>(options.PerceiverQueries, _dim));
         Norm = Own(layers, new LayerNormalizationLayer<T>(_dim));
-        ToQuery = Own(layers, Dense(_dim));
-        ToKey = Own(layers, Dense(_dim));
-        ToValue = Own(layers, Dense(_dim));
-        Output = Own(layers, Dense(_dim));
+        ToQuery = IndexTtsOps.Linear(engine, layers, random, _dim, _dim);
+        ToKey = IndexTtsOps.Linear(engine, layers, random, _dim, _dim);
+        ToValue = IndexTtsOps.Linear(engine, layers, random, _dim, _dim);
+        Output = IndexTtsOps.Linear(engine, layers, random, _dim, _dim);
         _dropout = Own(layers, new DropoutLayer<T>(options.PerceiverDropout));
 
         double bound = Math.Sqrt(3.0) * Math.Sqrt(2.0 / (2.0 * options.PerceiverQueries));
@@ -552,7 +551,4 @@ internal sealed class ChatterboxPerceiver<T>
         layers.Add(layer);
         return layer;
     }
-
-    private static DenseLayer<T> Dense(int outputs) =>
-        new(outputs, new IdentityActivation<T>() as IActivationFunction<T>);
 }

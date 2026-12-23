@@ -236,7 +236,7 @@ public partial class MegaTTS2<T> : TtsModelBase<T>, IEndToEndTts<T>
             Downsampling = o.Downsampling, TimbreHeads = o.TimbreHeads, DecoderBlocks = o.DecoderBlocks, Mels = o.MelChannels,
             LmLayers = o.LmLayers, LmHidden = o.LmHidden, LmHeads = o.LmHeads, DurationLayers = o.DurationLayers,
             DurationHidden = o.DurationHidden, DurationHeads = o.DurationHeads, DurationCodes = o.DurationCodes,
-            DiscriminatorWindows = o.DiscriminatorWindows, DiscriminatorHidden = o.DiscriminatorHidden,
+            DiscriminatorWindows = o.DiscriminatorWindows, DiscriminatorHidden = o.DiscriminatorHidden, DiscriminatorDropout = o.DiscriminatorDropout,
         });
         // CVQ-VAE starts its codebook uniform in ±1/K.
         _network.Quantizer.Reset(AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(o.TrainingSeed));

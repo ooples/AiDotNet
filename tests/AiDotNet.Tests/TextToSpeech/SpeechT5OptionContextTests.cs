@@ -11,6 +11,7 @@ public class SpeechT5OptionContextTests
     [InlineData("MaskId")]
     [InlineData("PretrainUpdates")]
     [InlineData("FeaturePenaltyWeight")]
+    [InlineData("FeatureGradientScale")]
     [InlineData("PretrainWeightDecay")]
     [InlineData("BosId")]
     [InlineData("EosId")]

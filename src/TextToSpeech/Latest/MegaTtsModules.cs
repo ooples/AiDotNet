@@ -370,6 +370,7 @@ internal sealed class MegaTtsMelDiscriminator<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
     private readonly IEngine _engine;
+    private readonly double _dropout;
 
     internal sealed class Window
     {
@@ -379,9 +380,10 @@ internal sealed class MegaTtsMelDiscriminator<T>
         public DenseLayer<T> Output = null!;
     }
 
-    public MegaTtsMelDiscriminator(IEngine engine, List<LayerBase<T>> layers, int[] windows, int bins, int hidden)
+    public MegaTtsMelDiscriminator(IEngine engine, List<LayerBase<T>> layers, int[] windows, int bins, int hidden, double dropout = 0)
     {
         _engine = engine;
+        _dropout = dropout;
         Bins = bins;
         Hidden = hidden;
         foreach (int length in windows)
@@ -407,8 +409,9 @@ internal sealed class MegaTtsMelDiscriminator<T>
     public List<Window> Windows { get; } = new();
 
     /// <summary>The summed score <c>[B]</c> of mels <c>[B, T, bins]</c> at the given window starts; null when the mel is
-    /// shorter than a window (SyntaSpeech then skips the loss).</summary>
-    public Tensor<T>? Forward(Tensor<T> mel, IReadOnlyList<int> starts)
+    /// shorter than a window (SyntaSpeech then skips the loss). <paramref name="dropout"/> draws the training dropout, which
+    /// zeroes whole channels after each activation (<c>nn.Dropout2d</c>); null leaves it out.</summary>
+    public Tensor<T>? Forward(Tensor<T> mel, IReadOnlyList<int> starts, Random? dropout = null)
     {
         int b = mel.Shape[0], t = mel.Shape[1];
         Tensor<T>? total = null;
@@ -421,6 +424,11 @@ internal sealed class MegaTtsMelDiscriminator<T>
             {
                 x = w.Convs[i].Forward(x);
                 x = _engine.LeakyReLU(x, NumOps.FromDouble(0.2));
+                if (dropout is not null && _dropout > 0)
+                {
+                    var mask = AiDotNet.Training.CompiledStepRandom<T>.InvertedDropoutMask(new[] { b, Hidden, 1, 1 }, dropout, _dropout);
+                    x = _engine.TensorMultiply(x, _engine.TensorBroadcastTo(mask, x._shape));
+                }
                 if (i < 2) x = w.Norms[i].Forward(x);
             }
             var score = w.Output.Forward(_engine.Reshape(x, new[] { b, x.Length / b }));

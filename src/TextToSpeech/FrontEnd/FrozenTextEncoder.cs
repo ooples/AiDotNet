@@ -7,9 +7,9 @@ internal static class FrozenTextEncoder
     /// <param name="model">The model's name.</param>
     /// <param name="encoder">The encoder's name.</param>
     /// <param name="loader">The method that loads the encoder's weights.</param>
-    /// <param name="option">The option that freezes the encoder.</param>
-    public static void WarnOfRandomWeights(string model, string encoder, string loader, string option) =>
+    /// <param name="alternative">What else gives the encoder trained weights, as an instruction; null when only the loader does.</param>
+    public static void WarnOfRandomWeights(string model, string encoder, string loader, string? alternative) =>
         System.Diagnostics.Trace.TraceWarning(
             $"{model} trains with a frozen {encoder}, and no {encoder} weights were loaded with {loader}. Unless they were set in another way, "
-            + $"the encoder keeps its random starting weights. Call {loader} first, or set {option} to false to train the encoder too.");
+            + $"the encoder keeps its random starting weights. Call {loader} first{(alternative is null ? "" : ", or " + alternative)}.");
 }

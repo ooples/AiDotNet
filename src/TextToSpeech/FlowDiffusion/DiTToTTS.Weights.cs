@@ -23,6 +23,23 @@ public sealed class DiTToCheckpointPaths
 
 public partial class DiTToTTS<T>
 {
+    // Saved with the model, so that a reloaded model still knows whether its frozen parts have trained weights.
+    private bool _textEncoderLoaded;
+    private bool _melVaeReady;
+    [AiDotNet.Attributes.Scratch] private bool _toldOfRandomParts;
+
+    // The diffusion and length stages read the frozen SpeechT5 encoder and Mel-VAE (both pretrained in the paper).
+    private void TellOfRandomFrozenParts()
+    {
+        if (_toldOfRandomParts) return;
+        _toldOfRandomParts = true;
+        if (!_textEncoderLoaded)
+            FrontEnd.FrozenTextEncoder.WarnOfRandomWeights("DiTTo-TTS", "SpeechT5 text encoder", nameof(LoadConvertedWeights), null);
+        if (!_melVaeReady)
+            FrontEnd.FrozenTextEncoder.WarnOfRandomWeights("DiTTo-TTS", "Mel-VAE", nameof(LoadConvertedWeights),
+                $"train it at {nameof(DiTToTrainingStage)}.{nameof(DiTToTrainingStage.MelVaePretraining)}");
+    }
+
     /// <summary>
     /// Loads the public SpeechT5/BigVGAN state and AiDotNet-converted DiTTo/CLaM tensors. This deliberately does not call
     /// the converted files "official": as of the paper publication there is no author-released DiTTo repository or model.
@@ -31,7 +48,9 @@ public partial class DiTToTTS<T>
     {
         Validation.Guard.NotNull(checkpoints); ThrowIfDisposed(); RequirePaperModel();
         WithWeights(checkpoints.SpeechT5, source => TextEncoder!.LoadHuggingFace(source));
+        _textEncoderLoaded = true;
         WithWeights(checkpoints.MelVae, source => MelVae!.Load(source, ""));
+        _melVaeReady = true;
         WithWeights(checkpoints.DiffusionTransformer, source => DiffusionTransformer!.Load(source, ""));
         WithWeights(checkpoints.LengthPredictor, source => LengthPredictor!.Load(source, ""));
         WithWeights(checkpoints.BigVgan, source =>

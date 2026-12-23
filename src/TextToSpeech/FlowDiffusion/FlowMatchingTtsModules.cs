@@ -150,10 +150,12 @@ internal sealed class FlowTextEmbedding<T>
     private readonly EmbeddingLayer<T> _embedding;
     private readonly List<ConvNeXtV2Block<T>> _blocks = new();
     private readonly int _dim;
+    private readonly bool _maskPadding;
 
-    public FlowTextEmbedding(IEngine engine, List<LayerBase<T>> layers, int vocabulary, int dim, int convLayers, int convMultiplier)
+    public FlowTextEmbedding(IEngine engine, List<LayerBase<T>> layers, int vocabulary, int dim, int convLayers, int convMultiplier, bool maskPadding = false)
     {
         _engine = engine;
+        _maskPadding = maskPadding;
         _dim = dim;
         _embedding = FlowMatchingTts.Own(layers, new EmbeddingLayer<T>(vocabulary + 1, dim));
         for (int i = 0; i < convLayers; i++)
@@ -182,7 +184,17 @@ internal sealed class FlowTextEmbedding<T>
         if (_blocks.Count == 0) return x;
         x = _engine.TensorAdd(x, FlowMatchingTts.TextPositions<T>(frames, _dim));
         var batched = _engine.Reshape(x, new[] { 1, frames, _dim });
-        foreach (var block in _blocks) batched = block.Forward(batched);
+        if (!_maskPadding || kept == frames)
+        {
+            foreach (var block in _blocks) batched = block.Forward(batched);
+            return _engine.Reshape(batched, new[] { frames, _dim });
+        }
+        // text_mask_padding: the filler frames after the text are zero before and after every block, for dropped text too.
+        var keep = new Tensor<T>(new[] { 1, frames, 1 });
+        keep.AsWritableSpan().Slice(0, kept).Fill(MathHelper.GetNumericOperations<T>().One);
+        var mask = _engine.TensorBroadcastTo(keep, new[] { 1, frames, _dim });
+        batched = _engine.TensorMultiply(batched, mask);
+        foreach (var block in _blocks) batched = _engine.TensorMultiply(block.Forward(batched), mask);
         return _engine.Reshape(batched, new[] { frames, _dim });
     }
 }

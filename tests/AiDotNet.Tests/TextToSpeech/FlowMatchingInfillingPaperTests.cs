@@ -38,6 +38,33 @@ public class FlowMatchingInfillingPaperTests
         NumFunctionEvaluations = 4,
     }, new AiDotNet.Optimizers.AdamOptimizer<double, Tensor<double>, Tensor<double>>(null));
 
+    /// <summary>F5-TTS v1's <c>text_mask_padding</c>: the frames after the text are zero, also when guidance drops the text.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void TextMaskPadding_KeepsTheFillerFramesAtZero(bool drop)
+    {
+        var tokens = new Tensor<double>(new[] { 1.0, 2.0, 3.0 }, new[] { 3 });
+        double[] Encode(bool mask, int frames)
+        {
+            var layers = new System.Collections.Generic.List<AiDotNet.NeuralNetworks.Layers.LayerBase<double>>();
+            var text = new FlowTextEmbedding<double>(AiDotNet.Tensors.Engines.AiDotNetEngine.Current, layers, 5, 4, 2, 2, mask);
+            // The same weights in every encoder.
+            var random = new Random(5);
+            _ = text.Forward(tokens, frames, drop);
+            foreach (var layer in layers)
+                layer.SetParameters(new Vector<double>(Enumerable.Range(0, layer.GetParameters().Length).Select(_ => random.NextDouble() - 0.5).ToArray()));
+            return text.Forward(tokens, frames, drop).ToArray();
+        }
+        var masked = Encode(true, 7);
+        var open = Encode(false, 7);
+        Assert.All(masked.Skip(3 * 4), value => Assert.Equal(0.0, value));
+        Assert.Contains(open.Skip(3 * 4), value => Math.Abs(value) > 1e-9);
+        Assert.Contains(masked.Take(3 * 4), value => Math.Abs(value) > 1e-9);
+        // Text that fills every frame has nothing to mask.
+        Assert.Equal(Encode(false, 3), Encode(true, 3));
+    }
+
     private static (Tensor<double> Tokens, Tensor<double> Mel) Example()
     {
         var tokens = new Tensor<double>(new[] { 5 });

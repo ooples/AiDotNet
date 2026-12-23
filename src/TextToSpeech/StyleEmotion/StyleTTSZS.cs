@@ -460,6 +460,13 @@ public partial class StyleTTSZS<T> : TtsModelBase<T>, IEndToEndTts<T>
         var o = _options;
         var (text, style) = PromptTextNetwork.Forward(ids, promptMel, false, random);
         var e = BertEncoderLayer.Forward(BertNetwork.Encode(ids, false, random));
+        if (o.UseDistilledSampler && !_studentDistilled && !_toldOfUndistilledStudent)
+        {
+            _toldOfUndistilledStudent = true;
+            System.Diagnostics.Trace.TraceWarning($"StyleTTS-ZS samples the style with its one-step student, which this model has not distilled. Unless its "
+                + $"weights come from a distilled model, train at {nameof(StyleTtsZsTrainingStage)}.{nameof(StyleTtsZsTrainingStage.Distillation)} first, "
+                + $"or set {nameof(StyleTTSZSOptions.UseDistilledSampler)} to false to sample with the diffusion model.");
+        }
         var h = o.UseDistilledSampler ? StudentSample(noise, e, promptMel, o.Guidance, false, random)
             : TeacherSample(noise, e, promptMel, o.Guidance, false, random);
         var frames = FramesOf(DurationDecoderNetwork.Forward(e, h, false, random));

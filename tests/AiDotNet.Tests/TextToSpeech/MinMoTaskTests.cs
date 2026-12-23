@@ -15,6 +15,17 @@ namespace AiDotNet.Tests.TextToSpeech;
 /// (<c>tools/reference-data/minmo_projector_reference.py</c>).</summary>
 public class MinMoTaskTests
 {
+    /// <summary>SenseVoice-Large has 1,500 positions; cut speech would be paired with its full transcript.</summary>
+    [Fact]
+    public void LargeEncoder_RefusesSpeechBeyondThirtySeconds()
+    {
+        using var model = MinMoFixture.Tts<float>();
+        using var scope = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<float>();
+        var error = Assert.Throws<ArgumentException>(() => model.Core.SpeechEmbeddings(MinMoFixture.Tones<float>(31), MinMoFixture.SampleRate));
+        Assert.Contains("30 seconds", error.Message);
+        Assert.True(model.Core.SpeechEmbeddings(MinMoFixture.Tones<float>(30), MinMoFixture.SampleRate).Shape[0] > 0);
+    }
+
     // TtsPaperNumerics.IsFinite is not on .NET Framework.
     private static bool Finite(double x) => !double.IsNaN(x) && !double.IsInfinity(x);
 

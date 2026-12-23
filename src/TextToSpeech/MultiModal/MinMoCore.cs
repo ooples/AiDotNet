@@ -106,8 +106,11 @@ internal sealed class MinMoCore<T>
         if (LargeEncoder is not null)
         {
             var mel = OpenAiWhisperTranscriber<T>.LogMelSpectrogram(wave, Options.LargeEncoderMels);
-            int mels = mel.Shape[0], frames = Math.Min(mel.Shape[1], 3000);
+            int mels = mel.Shape[0], frames = mel.Shape[1];
             if (frames < 2) throw new ArgumentException("The recording is too short for the voice encoder.", nameof(audio));
+            if (frames > 3000)
+                throw new ArgumentException($"SenseVoice-Large reads up to 30 seconds and this recording has {frames / 100.0:0.##}. Cut it, or set "
+                    + $"{nameof(MinMoOptions.Encoder)} to {nameof(MinMoVoiceEncoder.SenseVoiceSmall)}, which has no limit.", nameof(audio));
             var melTensor = _engine.TensorSlice(mel, new[] { 0, 0 }, new[] { mels, frames }).Contiguous();
             var states = LargeEncoder.Encode(melTensor);
             encoded = _engine.Reshape(states, new[] { states.Shape[1], states.Shape[2] });

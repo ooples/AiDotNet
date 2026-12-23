@@ -3,8 +3,8 @@ namespace AiDotNet.TextToSpeech.MultiModal;
 /// <summary>Step-Audio's training stages (§4.2 and §5).</summary>
 public enum StepAudioTrainingStage
 {
-    /// <summary>Pre-training stage 1: audio continuation (and text), the 5,120 new audio tokens' embedding and head rows
-    /// at 5× the backbone's 2e-5.</summary>
+    /// <summary>Pre-training stage 1: audio continuation (and text), the token embedding and the language-model head at 5×
+    /// the backbone's 2e-5.</summary>
     PreTraining1,
 
     /// <summary>Stage 2: audio continuation and audio-text interleaved data, the same rates.</summary>

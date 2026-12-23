@@ -200,6 +200,7 @@ internal sealed record MegaTtsConfiguration
     public int LmKernel { get; init; } = 5;
     public int[] DiscriminatorWindows { get; init; } = { 32, 64, 128 };
     public int DiscriminatorHidden { get; init; } = 192;
+    public double DiscriminatorDropout { get; init; } = 0.25;
 }
 
 /// <summary>
@@ -237,7 +238,8 @@ internal sealed class MegaTtsNetwork<T>
         LmNorm = new LayerNormalizationLayer<T>(c.LmHidden, 1e-5);
         lm.Add(LmNorm);
         LmHead = MegaTts3Ops.Linear(lm, c.Codes + 2);
-        Discriminator = new MegaTtsMelDiscriminator<T>(engine, discriminator, c.DiscriminatorWindows, c.Mels, c.DiscriminatorHidden);
+        Discriminator = new MegaTtsMelDiscriminator<T>(engine, discriminator, c.DiscriminatorWindows, c.Mels, c.DiscriminatorHidden,
+            c.DiscriminatorDropout);
     }
 
     public MegaTtsConfiguration Configuration { get; }

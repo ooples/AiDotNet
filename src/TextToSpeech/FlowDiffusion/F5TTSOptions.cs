@@ -34,6 +34,7 @@ public class F5TTSOptions : TtsModelOptions
         TextDim = other.TextDim;
         TextConvLayers = other.TextConvLayers;
         RotaryHeads = other.RotaryHeads;
+        TextMaskPadding = other.TextMaskPadding;
         MaskFractionMin = other.MaskFractionMin;
         MaskFractionMax = other.MaskFractionMax;
         AudioDropProbability = other.AudioDropProbability;
@@ -82,6 +83,10 @@ public class F5TTSOptions : TtsModelOptions
 
     /// <summary>Gets or sets how many leading heads carry the rotary embedding (1, the reference configuration; null for all).</summary>
     public int? RotaryHeads { get; set; } = 1;
+
+    /// <summary>Gets or sets whether the frames after the text stay zero through the text encoder (<c>text_mask_padding</c>).
+    /// False is F5-TTS Base; the released F5-TTS v1 Base uses true, with <see cref="RotaryHeads"/> null.</summary>
+    public bool TextMaskPadding { get; set; }
 
     /// <summary>Gets or sets the smallest masked fraction of a training utterance (0.7).</summary>
     public double MaskFractionMin { get; set; } = 0.7;

@@ -100,6 +100,13 @@ internal sealed class SpeechT5SpeechEncoderPrenet<T>
     public (Tensor<T> Inputs, Tensor<T> Penalty) Forward(Tensor<T> wave, bool[]? mask, bool training, Random? random, int? frames = null)
     {
         var features = Features(wave);
+        if (_c.FeatureGradientScale != 1.0)
+        {
+            // GradMultiply: the value unchanged, the gradient scaled.
+            var constant = _engine.StopGradient(features);
+            features = _engine.TensorAdd(constant,
+                _engine.TensorMultiplyScalar(_engine.TensorSubtract(features, constant), NumOps.FromDouble(_c.FeatureGradientScale)));
+        }
         // forward_targets crops the features to the frames the labels cover.
         if (frames is int keep && keep < features.Shape[0]) features = _engine.TensorNarrow(features, 0, 0, keep);
         int count = features.Shape[0], d = _c.Hidden;

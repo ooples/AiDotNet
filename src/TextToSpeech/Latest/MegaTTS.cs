@@ -209,7 +209,7 @@ public partial class MegaTTS<T> : TtsModelBase<T>, IEndToEndTts<T>
             ProsodyBlocks = o.ConvBlocks, ProsodyBins = o.ProsodyBins, Codes = o.Codes, CodeDimension = o.CodeDimension,
             TimbreBlocks = o.ConvBlocks, TimbreKernel = o.TimbreKernel, DecoderBlocks = o.ConvBlocks, Mels = o.MelChannels,
             DurationLayers = o.DurationLayers, DurationKernel = o.DurationKernel, LmLayers = o.LmLayers, LmHidden = o.LmHidden,
-            LmHeads = o.LmHeads, DiscriminatorWindows = o.DiscriminatorWindows, DiscriminatorHidden = o.DiscriminatorHidden,
+            LmHeads = o.LmHeads, DiscriminatorWindows = o.DiscriminatorWindows, DiscriminatorHidden = o.DiscriminatorHidden, DiscriminatorDropout = o.DiscriminatorDropout,
         });
         _vocoder = new HiFiGanGenerator<T>(Engine, o.MelChannels, o.VocoderInitialChannels, o.VocoderRates, o.VocoderKernels,
             o.VocoderResBlockKernels, o.VocoderResBlockDilations, resblockType1: true);

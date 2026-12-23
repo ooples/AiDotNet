@@ -137,8 +137,14 @@ internal sealed class ChatterboxVoiceEncoder<T>
 
     internal static double[] TrimSilence(double[] audio, double topDb)
     {
-        const int frameLength = 2048;
-        const int hop = 512;
+        var (from, to) = SoundBounds(audio, topDb, 2048, 512);
+        return audio.Skip(from).Take(to - from).ToArray();
+    }
+
+    /// <summary>The samples <c>librosa.effects.trim</c> keeps (its second result): from the first to past the last centred frame
+    /// whose RMS lies within <paramref name="topDb"/> of the loudest frame's.</summary>
+    internal static (int Start, int End) SoundBounds(double[] audio, double topDb, int frameLength, int hop)
+    {
         int frames = 1 + audio.Length / hop;
         var rms = new double[frames];
         double maximum = 0;
@@ -167,9 +173,6 @@ internal sealed class ChatterboxVoiceEncoder<T>
             if (first < 0) first = frame;
             last = frame;
         }
-        if (first < 0) return audio;
-        int from = Math.Min(audio.Length, first * hop);
-        int to = Math.Min(audio.Length, (last + 1) * hop);
-        return audio.Skip(from).Take(Math.Max(0, to - from)).ToArray();
+        return first < 0 ? (0, audio.Length) : (Math.Min(audio.Length, first * hop), Math.Min(audio.Length, (last + 1) * hop));
     }
 }

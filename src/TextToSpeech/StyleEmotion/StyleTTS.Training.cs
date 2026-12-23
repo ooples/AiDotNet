@@ -47,6 +47,7 @@ public partial class StyleTTS<T>
         var ids = ToIds(sample.Tokens, nameof(sample));
         var mel = MelOf(sample);
         var step = DrawStep(_trainingRandom, training: true);
+        ApplyStageModes();
         var prepared = Prepare(ids, mel, step, training: true);
         if (prepared is null)
         {
@@ -61,6 +62,7 @@ public partial class StyleTTS<T>
             // update. The style encoder runs in inference mode here, so only the generator's pass refines its spectral
             // norms, once per step as in the reference.
             Tensor<T> fake;
+            ApplyStageModes();
             using (new NoGradScope<T>()) fake = Generate(prepared, step, training: true, refineStyleNorms: false).Mel;
             var real = prepared.RealForDiscriminator;
             var realShape = (int[])real._shape.Clone();
@@ -83,7 +85,11 @@ public partial class StyleTTS<T>
                 _discriminatorStep = false;
             }
         }
-        var loss = TrainWithCustomObjective(sample.Tokens, sample.Tokens, (_, _) => GeneratorLoss(prepared, step, training: true), GeneratorOptimizer());
+        var loss = TrainWithCustomObjective(sample.Tokens, sample.Tokens, (_, _) =>
+        {
+            ApplyStageModes();
+            return GeneratorLoss(prepared, step, training: true);
+        }, GeneratorOptimizer());
         if (CurrentStage == StyleTtsTrainingStage.Reconstruction) ReconstructionUpdates++;
         return loss;
     }
@@ -233,7 +239,20 @@ public partial class StyleTTS<T>
         return new Tensor<T>(ConversionsHelper.FromDoubles<T>(values), new[] { mels, output });
     }
 
-    /// <summary>Everything a step reads that its trained modules do not produce; null when the segment is too short.</summary>
+    /// <summary>The prosody stage trains the predictor and the discriminator; <c>train_second.py</c> keeps every other module in
+    /// inference mode, so its dropout is off and its norms' statistics stay as the first stage left them.</summary>
+    private void ApplyStageModes()
+    {
+        if (CurrentStage != StyleTtsTrainingStage.Prosody) return;
+        foreach (var layer in FrozenProsodyLayers) layer.SetTrainingMode(false);
+    }
+
+    /// <summary>The layers the prosody stage reads and does not train.</summary>
+    internal IEnumerable<LayerBase<T>> FrozenProsodyLayers =>
+        _textEncoderLayers.Concat(_styleLayers).Concat(_decoderLayers).Concat(_alignerLayers).Concat(_pitchLayers);
+
+    /// <summary>Everything a step reads that its trained modules do not produce; null when the segment is too short. The prosody
+    /// stage computes it with frozen modules, without dropout.</summary>
     private PreparedStep? Prepare(int[] ids, Tensor<T> mel, StepDraws step, bool training)
     {
         var random = step.Fork(0);
@@ -241,9 +260,9 @@ public partial class StyleTTS<T>
         if (CurrentStage == StyleTtsTrainingStage.Prosody)
         {
             using var _ = new NoGradScope<T>();
-            var (soft, _) = Attention(ids, mel, training, random);
+            var (soft, _) = Attention(ids, mel, false, random);
             prepared.OriginalHard = HardPath(ToMatrix(soft, NumOps));
-            prepared.Text = TextEncoderModule.Forward(ToTensor(ids), training, random);
+            prepared.Text = TextEncoderModule.Forward(ToTensor(ids), false, random);
             prepared.UtteranceStyle = StyleEncoderModule.Forward(mel);
             mel = Stretch(mel, step.Stretch);
         }
@@ -254,7 +273,7 @@ public partial class StyleTTS<T>
         if (CurrentStage == StyleTtsTrainingStage.Prosody)
         {
             using var _ = new NoGradScope<T>();
-            var (soft, _) = Attention(ids, mel, training, random);
+            var (soft, _) = Attention(ids, mel, false, random);
             prepared.Hard = HardPath(ToMatrix(soft, NumOps));
         }
         var target = Engine.TensorSlice(mel, new[] { 0, 0 }, new[] { _options.MelChannels, 2 * prepared.Segment });
@@ -264,11 +283,11 @@ public partial class StyleTTS<T>
         {
             using var _ = new NoGradScope<T>();
             prepared.SegmentStyle = StyleEncoderModule.Forward(target);
-            var f0 = PitchModule.Forward(target, training, random);
+            var f0 = PitchModule.Forward(target, false, random);
             prepared.RealF0 = f0;
             var asr = Crop(Engine.Reshape(Engine.TensorMatMul(Engine.Reshape(prepared.Text!, new[] { _options.HiddenDim, ids.Length }),
                 FromMatrix(prepared.Hard)), new[] { 1, _options.HiddenDim, prepared.Hard.GetLength(1) }), prepared.Segment);
-            prepared.Reconstruction = DecoderModule.Forward(asr, f0, prepared.Energy, prepared.SegmentStyle, training, random);
+            prepared.Reconstruction = DecoderModule.Forward(asr, f0, prepared.Energy, prepared.SegmentStyle, false, random);
             prepared.RealForDiscriminator = prepared.Reconstruction;
         }
         else
@@ -345,7 +364,7 @@ public partial class StyleTTS<T>
         pass.Energy = energyFake;
         var asrStretched = Crop(Engine.Reshape(Engine.TensorMatMul(Engine.Reshape(p.Text!, new[] { c, p.Ids.Length }), FromMatrix(p.Hard)),
             new[] { 1, c, frames }), p.Segment);
-        pass.Mel = DecoderModule.Forward(asrStretched, f0Fake, energyFake, p.SegmentStyle!, training, random);
+        pass.Mel = DecoderModule.Forward(asrStretched, f0Fake, energyFake, p.SegmentStyle!, false, random);
         return pass;
     }
 

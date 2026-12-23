@@ -211,6 +211,15 @@ public partial class StepAudio<T>
         var core = Core;
         if (sample.Audio is null) throw new ArgumentException("Step-Audio trains on the recording; set the sample's Audio.", nameof(sample));
         int rate = _options.SampleRate;
+        string? own = _options.Stage switch
+        {
+            StepAudioTrainingStage.ChatFineTuning => nameof(TrainChat),
+            StepAudioTrainingStage.RewardModel => nameof(TrainReward),
+            StepAudioTrainingStage.Ppo => nameof(TrainPpo),
+            _ => null,
+        };
+        if (own is not null)
+            throw new InvalidOperationException($"A text and its recording train the TTS model, not the stage {_options.Stage}; call {own} for that stage.");
         if (_options.Stage is StepAudioTrainingStage.PreTraining1 or StepAudioTrainingStage.PreTraining2 or StepAudioTrainingStage.PreTraining3)
         {
             var sequence = core.Tokens.Encode(AudioTokenString(sample.Audio, rate));

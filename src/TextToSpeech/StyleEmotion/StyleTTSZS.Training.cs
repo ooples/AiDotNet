@@ -33,6 +33,10 @@ public partial class StyleTTSZS<T>
     /// <summary>The modules a training step updates.</summary>
     public StyleTtsZsTrainingStage CurrentStage { get; set; } = StyleTtsZsTrainingStage.Training;
 
+    // Saved with the model, so that a reloaded model still knows whether its student was distilled.
+    private bool _studentDistilled;
+    [AiDotNet.Attributes.Scratch] private bool _toldOfUndistilledStudent;
+
     /// <summary>Training updates taken (they decide when the aligner's objectives and the adversarial terms start).</summary>
     public int TrainingUpdates { get; private set; }
 
@@ -79,7 +83,10 @@ public partial class StyleTTSZS<T>
             return NumOps.Zero;
         }
         if (CurrentStage == StyleTtsZsTrainingStage.Distillation)
+        {
+            _studentDistilled = true;
             return RunStep(sample.Tokens, new[] { "student" }, discriminator: false, () => DistillationLoss(prepared, training: true));
+        }
 
         // The discriminators see the generator's outputs from this step's draws, before its update.
         (Tensor<T> Wave, Tensor<T> Durations, Tensor<T> Prosody, Tensor<T> Style)? fake;

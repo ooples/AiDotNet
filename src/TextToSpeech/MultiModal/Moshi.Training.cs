@@ -121,6 +121,8 @@ public partial class Moshi<T>
         return TrainWithCustomObjective(marker, marker, (_, _) => core.Loss(codes), LanguageModelOptimizer(textOnly));
     }
 
+    [AiDotNet.Attributes.Scratch] private bool _toldOfMaskedText;
+
     // A sample's sequence: its tokens at their durations (frames at 12.5 Hz) when it has them, else the text masked.
     private int[,] SampleSequence(TtsTrainingSample<T> sample)
     {
@@ -130,7 +132,18 @@ public partial class Moshi<T>
         using (new NoGradScope<T>()) moshi = core.AudioCodes(sample.Audio);
         int frames = moshi.GetLength(1);
         var text = Enumerable.Repeat(-1, frames).ToArray();
-        if (sample.Durations is not null && sample.Durations.Length == sample.Tokens.Length)
+        if (sample.Durations is null)
+        {
+            if (sample.Tokens.Length > 0 && !_toldOfMaskedText)
+            {
+                _toldOfMaskedText = true;
+                System.Diagnostics.Trace.TraceWarning($"Moshi trains on the recording alone and masks the text: the sample's tokens have no {nameof(sample.Durations)} "
+                    + $"to place them on the recording. Set {nameof(sample.Durations)} (12.5 Hz frames per token), or use {nameof(TrainConversation)} with timed words.");
+            }
+        }
+        else if (sample.Durations.Length != sample.Tokens.Length)
+            throw new ArgumentException($"The sample has {sample.Tokens.Length} tokens and {sample.Durations.Length} durations.", nameof(sample));
+        else
         {
             var words = new List<MoshiTokenSpan>();
             int start = 0;

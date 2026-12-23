@@ -32,7 +32,8 @@ public partial class E3TTS<T>
         if (_options.FreezeBert && !_bertLoaded && !_toldOfRandomBert)
         {
             _toldOfRandomBert = true;
-            FrontEnd.FrozenTextEncoder.WarnOfRandomWeights("E3 TTS", "BERT", nameof(LoadBertWeights), nameof(E3TTSOptions.FreezeBert));
+            FrontEnd.FrozenTextEncoder.WarnOfRandomWeights("E3 TTS", "BERT", nameof(LoadBertWeights),
+                $"set {nameof(E3TTSOptions.FreezeBert)} to false to train the encoder too");
         }
         var example = PrepareTrainingExample(sample, _trainingRandom);
         return TrainWithCustomObjective(sample.Tokens, sample.Tokens, (_, _) => DiffusionObjective(example), _optimizer);

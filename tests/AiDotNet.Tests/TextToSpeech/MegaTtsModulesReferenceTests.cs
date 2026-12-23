@@ -19,6 +19,27 @@ namespace AiDotNet.Tests.TextToSpeech;
 /// </summary>
 public class MegaTtsModulesReferenceTests
 {
+    /// <summary><c>nn.Dropout2d(0.25)</c>: whole channels are zero, the others are scaled by 4/3, and scoring has none.</summary>
+    [Fact]
+    public void Discriminator_DropsWholeChannelsInTrainingOnly()
+    {
+        var engine = AiDotNet.Tensors.Engines.AiDotNetEngine.Current;
+        MegaTtsMelDiscriminator<double> Build(double rate) => new(engine, new List<LayerBase<double>>(), new[] { 8 }, 20, 6, rate);
+        var mel = new Tensor<double>(Enumerable.Range(0, 160).Select(i => Math.Sin(0.3 * i)).ToArray(), new[] { 1, 8, 20 });
+        using var _ = new NoGradScope<double>();
+        var discriminator = Build(0.25);
+        foreach (var window in discriminator.Windows)
+            foreach (var norm in window.Norms) norm.SetTrainingMode(false);
+        double Score(int? seed) => discriminator.Forward(mel, new[] { 0 }, seed is int s ? new Random(s) : null) is { } score ? score[0] : double.NaN;
+        Assert.Equal(Score(null), Score(null));
+        Assert.Equal(Score(3), Score(3));
+        Assert.True(Enumerable.Range(1, 8).Select(seed => Score(seed)).Distinct().Count() > 1);
+
+        var mask = AiDotNet.Training.CompiledStepRandom<double>.InvertedDropoutMask(new[] { 1, 4000, 1, 1 }, new Random(1), 0.25).ToArray();
+        Assert.All(mask, value => Assert.True(value == 0 || Math.Abs(value - 4.0 / 3.0) < 1e-12));
+        Assert.InRange(mask.Count(value => value == 0), 900, 1100);
+    }
+
     [Fact(Timeout = 300000)]
     public async Task Modules_MatchNatSpeechAndSyntaSpeech()
     {

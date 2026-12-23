@@ -53,6 +53,35 @@ public class SpeechT5ReferenceTests
         }
     }
 
+    /// <summary>Pre-training passes a tenth of the gradient to the feature extractor and leaves the loss unchanged.</summary>
+    [Fact]
+    public void FeatureGradientScale_ScalesOnlyTheExtractorsGradient()
+    {
+        var f = Fixture();
+        var wave = Tensor(f["wave"]!, 1600);
+        var mask = f["mask"]!.Select(v => (bool)v).ToArray();
+        (double Loss, double[] Extractor, double[] Encoder) Step(double scale)
+        {
+            var engine = AiDotNet.Tensors.Engines.AiDotNetEngine.Current;
+            var core = new SpeechT5Core<double>(engine, new List<LayerBase<double>>(), new List<LayerBase<double>>(),
+                TinyConfiguration() with { FeatureGradientScale = scale }, new Random(3));
+            var extractor = core.SpeechEncoderPrenet.Convolutions[0].GetTrainableParameters()[0];
+            var norm = core.SpeechEncoderPrenet.FeatureNorm.GetTrainableParameters()[0];
+            using var tape = new GradientTape<double>();
+            var loss = core.SpeechPretrainLoss(wave, new[] { Ints(f["hubert"]!) }, Tensor(f["pt_mel"]!, 10, 10), Tensor(f["spk"]!, 6), mask,
+                Permutation(Ints(f["permutation"]!), mask.Length), 0.5, 50, 16000, false, null).Total;
+            var gradients = tape.ComputeGradients(loss, new[] { extractor, norm });
+            return (loss.GetFlat(0), gradients[extractor].ToArray(), gradients[norm].ToArray());
+        }
+
+        var full = Step(1.0);
+        var tenth = Step(0.1);
+        Assert.Equal(full.Loss, tenth.Loss, 9);
+        Assert.Contains(full.Extractor, value => Math.Abs(value) > 1e-6);
+        for (int i = 0; i < full.Extractor.Length; i++) Assert.Equal(0.1 * full.Extractor[i], tenth.Extractor[i], 8);
+        for (int i = 0; i < full.Encoder.Length; i++) Assert.Equal(full.Encoder[i], tenth.Encoder[i], 8);
+    }
+
     private static int[] Permutation(int[] given, int n) =>
         given.Where(p => p < n).Concat(Enumerable.Range(0, n).Where(i => !given.Contains(i))).ToArray();
 

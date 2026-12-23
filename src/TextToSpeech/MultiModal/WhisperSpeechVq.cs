@@ -116,7 +116,7 @@ internal sealed class WhisperSpeechVq<T>
     public int SemanticLength => Whisper.Dimensions.AudioContext / Configuration.Downsample;
 
     // init_transformer: linears (biases too) truncated-normal at init_std / fan_in, the positions at embeddings_std, the
-    // query heads zero, layer norms at 1 and 0; the codebook l2-normalized Kaiming-uniform rows, its sums the same rows and
+    // query heads' weights zero (their biases keep nn.Linear's start), layer norms at 1 and 0; the codebook l2-normalized Kaiming-uniform rows, its sums the same rows and
     // its usage zero (no k-means initialization).
     private void Initialize()
     {
@@ -142,7 +142,8 @@ internal sealed class WhisperSpeechVq<T>
         TorchParameters.Linear(Positions, 1, Whisper.Dimensions.AudioContext * w, Normal(Whisper.Dimensions.AudioContext * w, c.EmbeddingsStd));
         foreach (var block in Blocks)
         {
-            TorchParameters.Linear(_engine, block.Attention.Query, w, w, new double[w * w], new double[w]);
+            TorchParameters.Linear(_engine, block.Attention.Query, w, w, new double[w * w],
+                Enumerable.Range(0, w).Select(_ => WhisperSpeechOps.TorchBias(_random, w)).ToArray());
             TorchParameters.Linear(block.Attention.Key, w, w, Normal(w * w, c.InitStd / w));
             Linear(block.Attention.Value, w, w);
             Linear(block.Attention.Output, w, w);

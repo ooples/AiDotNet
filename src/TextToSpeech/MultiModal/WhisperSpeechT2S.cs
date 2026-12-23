@@ -106,7 +106,8 @@ internal sealed class WhisperSpeechT2S<T>
         _engine.TensorSlice(table, new[] { start, 0 }, new[] { count, Configuration.Width });
 
     // The release's init_transformer: linears truncated-normal at init_std / fan_in (biases too), embeddings at
-    // embeddings_std, projectors at init_std, query heads and layer norms at their constants.
+    // embeddings_std, projectors' weights at init_std, query heads' weights and layer norms at their constants; the biases of
+    // projectors and query heads keep nn.Linear's start.
     private void Initialize(Random random)
     {
         var c = Configuration;
@@ -135,7 +136,7 @@ internal sealed class WhisperSpeechT2S<T>
             foreach (var candidate in new[] { block.Attention, block.CrossAttention })
             {
                 if (candidate is not { } attention) continue;
-                TorchParameters.Linear(_engine, attention.Query, w, w, static () => 0.0, static () => 0.0);
+                TorchParameters.Linear(_engine, attention.Query, w, w, static () => 0.0, () => WhisperSpeechOps.TorchBias(random, w));
                 TorchParameters.Linear(attention.Key, w, w, () => WhisperSpeechOps.TruncatedNormal(random, c.InitStd / w));
                 Linear(attention.Value, w, w, c.InitStd / w);
                 Linear(attention.Output, w, w, c.InitStd / w);
@@ -143,10 +144,14 @@ internal sealed class WhisperSpeechT2S<T>
             Linear(block.Mlp1, w, w * c.FfnMult, c.InitStd / w);
             Linear(block.Mlp2, w * c.FfnMult, w, c.InitStd / (w * (double)c.FfnMult));
         }
-        if (SemanticEmbeddings.EmbedToHidden is not null)
-            Linear(SemanticEmbeddings.EmbedToHidden, c.SemanticWidth, w, c.InitStd);
-        if (SemanticEmbeddings.HiddenToEmbed is not null)
-            Linear(SemanticEmbeddings.HiddenToEmbed, w, c.SemanticWidth, c.InitStd);
+        void Projector(DenseLayer<T>? layer, int inputs, int outputs)
+        {
+            if (layer is not null)
+                TorchParameters.Linear(_engine, layer, inputs, outputs,
+                    () => WhisperSpeechOps.TruncatedNormal(random, c.InitStd), () => WhisperSpeechOps.TorchBias(random, inputs));
+        }
+        Projector(SemanticEmbeddings.EmbedToHidden, c.SemanticWidth, w);
+        Projector(SemanticEmbeddings.HiddenToEmbed, w, c.SemanticWidth);
     }
 
     /// <summary>The characters-per-second bin's embedding (<c>_embed_cps</c>: ⌊cps / 20 · bins⌋, capped).</summary>
