@@ -64,8 +64,6 @@ public partial class COPKMeans<T> : ClusteringBase<T>
 
     /// <inheritdoc/>
     public override ModelOptions GetOptions() => _options;
-    private HashSet<(int, int)>? _mustLinkClosure;
-    private HashSet<(int, int)>? _cannotLinkClosure;
 
     /// <summary>
     /// Initializes a new COP-KMeans instance.
@@ -117,18 +115,21 @@ public partial class COPKMeans<T> : ClusteringBase<T>
         int n = x.Rows;
         int d = x.Columns;
         int k = _options.NumClusters;
+        ValidateFit(n);
+        HostDoubles.RequireFinite(HostDoubles.Of(x), "Input data contains NaN or Infinity values.");
         NumFeatures = d;
         NumClusters = k;
 
-        var rand = Options.Seed.HasValue
-            ? RandomHelper.CreateSeededRandom(Options.Seed.Value)
-            : RandomHelper.CreateSecureRandom();
+        var rand = FitSeed.Start(_options.Seed, out int seed);
+        UsedSeed = seed;
         var metric = _options.DistanceMetric ?? new EuclideanDistance<T>();
 
-        // Compute transitive closures of constraints
-        ComputeConstraintClosures(n);
+        var links = Links(n);
 
-        int restarts = Math.Max(1, _options.NumInitializations ?? 10);
+        // k-means' stopping rule: the centers moved less than the tolerance times the mean variance of the columns.
+        var spread = ClusteringTensorOps.SubtractRow(x, ClusteringTensorOps.ColumnMeans(x));
+        double tolerance = _options.Tolerance * NumOps.ToDouble(Engine.TensorSum(Engine.TensorSquare(spread))) / ((double)n * d);
+        int restarts = _options.NumInitializations ?? 10;
         Matrix<T>? bestCenters = null;
         int[] bestLabels = new int[n];
         int bestViolations = int.MaxValue;
@@ -136,8 +137,8 @@ public partial class COPKMeans<T> : ClusteringBase<T>
 
         for (int run = 0; run < restarts; run++)
         {
-            var (centers, labels) = RunFromStart(x, k, n, d, rand, metric);
-            int violations = CountViolations(labels);
+            var (centers, labels) = RunFromStart(x, k, n, d, rand, metric, links, tolerance);
+            int violations = CountViolations(labels, links);
             double inertia = NumOps.ToDouble(Engine.TensorSum(
                 ClusteringTensorOps.AssignedSquaredDistances(x, labels, centers).AsTensor()));
             if (bestCenters is null || violations < bestViolations
@@ -168,17 +169,13 @@ public partial class COPKMeans<T> : ClusteringBase<T>
     /// constraints are checked only against the points already placed in the current pass.
     /// </summary>
     private (Matrix<T> Centers, int[] Labels) RunFromStart(
-        Matrix<T> x, int k, int n, int d, Random rand, IDistanceMetric<T> metric)
+        Matrix<T> x, int k, int n, int d, Random rand, IDistanceMetric<T> metric, (int[][] Must, int[][] Cannot) links,
+        double tolerance)
     {
         var centers = InitializeCenters(x, k, n, d, rand, metric);
         var labels = new int[n];
         var previous = new int[n];
         for (int i = 0; i < n; i++) previous[i] = -1;
-        if (k <= 0)
-        {
-            return (centers, previous);
-        }
-
         var allowed = new List<int>(k);
         var everyCluster = Enumerable.Range(0, k).ToList();
         for (int iteration = 0; iteration < _options.MaxIterations; iteration++)
@@ -194,7 +191,7 @@ public partial class COPKMeans<T> : ClusteringBase<T>
                 allowed.Clear();
                 for (int c = 0; c < k; c++)
                 {
-                    if (!ViolatesConstraints(i, c, labels))
+                    if (!ViolatesConstraints(c, labels, links.Must[i], links.Cannot[i]))
                     {
                         allowed.Add(c);
                     }
@@ -207,11 +204,14 @@ public partial class COPKMeans<T> : ClusteringBase<T>
 
             // Update centers (empty clusters keep their previous center)
             var means = ClusteringTensorOps.ClusterMeans(x, ClusteringTensorOps.FromIntArray<T>(labels), k, out var counts);
-            centers = ClusteringTensorOps.RowsWherePositive(counts, means, centers);
+            var updated = ClusteringTensorOps.RowsWherePositive(counts, means, centers);
+            double moved = NumOps.ToDouble(Engine.TensorSum(Engine.TensorSquare(
+                Engine.TensorSubtract(Tensor<T>.FromMatrix(updated), Tensor<T>.FromMatrix(centers)))));
+            centers = updated;
 
             bool changed = !labels.SequenceEqual(previous);
             Array.Copy(labels, previous, n);
-            if (!changed)
+            if (!changed || moved <= tolerance)
             {
                 break;
             }
@@ -235,158 +235,107 @@ public partial class COPKMeans<T> : ClusteringBase<T>
         return NumOps.LessThan(candidates[best], NumOps.MaxValue) ? allowed[best] : -1;
     }
 
-    private void ComputeConstraintClosures(int n)
+    private void ValidateFit(int n)
     {
-        _mustLinkClosure = new HashSet<(int, int)>();
-        _cannotLinkClosure = new HashSet<(int, int)>();
-
-        // Add original must-link constraints
-        if (_options.MustLink is not null)
+        int k = _options.NumClusters;
+        if (k < 1 || k > n) throw new ArgumentException($"NumClusters must be between 1 and the number of rows ({n}), not {k}.");
+        if (!(_options.Tolerance >= 0)) throw new ArgumentException($"Tolerance must be zero or more, not {_options.Tolerance}.");
+        if (_options.NumInitializations is < 1)
         {
-            foreach (var (i, j) in _options.MustLink)
-            {
-                _mustLinkClosure.Add((Math.Min(i, j), Math.Max(i, j)));
-            }
+            throw new ArgumentException($"NumInitializations must be at least 1, not {_options.NumInitializations}.");
         }
 
-        // Compute transitive closure for must-link
-        if (_options.UseTransitiveClosure && _mustLinkClosure.Count > 0)
+        foreach (var (name, pairs) in new[] { ("MustLink", _options.MustLink), ("CannotLink", _options.CannotLink) })
         {
-            var unionFind = new int[n];
-            for (int i = 0; i < n; i++) unionFind[i] = i;
-
-            int Find(int x)
+            foreach (var (i, j) in pairs ?? new List<(int, int)>())
             {
-                if (unionFind[x] != x)
-                    unionFind[x] = Find(unionFind[x]);
-                return unionFind[x];
-            }
-
-            void Union(int x, int y)
-            {
-                int px = Find(x), py = Find(y);
-                if (px != py) unionFind[px] = py;
-            }
-
-            foreach (var (i, j) in _mustLinkClosure)
-            {
-                Union(i, j);
-            }
-
-            // Regenerate must-link from connected components
-            _mustLinkClosure.Clear();
-            var components = new Dictionary<int, List<int>>();
-            for (int i = 0; i < n; i++)
-            {
-                int root = Find(i);
-                if (!components.ContainsKey(root))
+                if (i < 0 || j < 0 || i >= n || j >= n)
                 {
-                    components[root] = new List<int>();
+                    throw new ArgumentException($"{name} has the pair ({i}, {j}), but the rows go from 0 to {n - 1}.");
                 }
-                components[root].Add(i);
-            }
 
-            foreach (var component in components.Values)
-            {
-                for (int i = 0; i < component.Count; i++)
-                {
-                    for (int j = i + 1; j < component.Count; j++)
-                    {
-                        _mustLinkClosure.Add((component[i], component[j]));
-                    }
-                }
-            }
-        }
-
-        // Add cannot-link constraints (with transitive extension from must-link)
-        if (_options.CannotLink is not null)
-        {
-            foreach (var (i, j) in _options.CannotLink)
-            {
-                _cannotLinkClosure.Add((Math.Min(i, j), Math.Max(i, j)));
-
-                // If i must-link with k, then k cannot-link with j
-                if (_options.UseTransitiveClosure)
-                {
-                    foreach (var (a, b) in _mustLinkClosure)
-                    {
-                        if (a == i || b == i)
-                        {
-                            int other = a == i ? b : a;
-                            _cannotLinkClosure.Add((Math.Min(other, j), Math.Max(other, j)));
-                        }
-                        if (a == j || b == j)
-                        {
-                            int other = a == j ? b : a;
-                            _cannotLinkClosure.Add((Math.Min(other, i), Math.Max(other, i)));
-                        }
-                    }
-                }
+                if (i == j && name == "CannotLink") throw new ArgumentException($"CannotLink has row {i} paired with itself.");
             }
         }
     }
 
-    private bool ViolatesConstraints(int pointIdx, int cluster, int[] labels)
+    /// <summary>
+    /// The rows each row must share a cluster with, and those it must not. The transitive closure adds every pair that
+    /// follows: must-links connect rows to groups, and a cannot-link between two rows separates all rows of their groups
+    /// (Wagstaff et al. 2001, section 3).
+    /// </summary>
+    private (int[][] Must, int[][] Cannot) Links(int n)
     {
-        // Check must-link constraints
-        foreach (var (i, j) in (_mustLinkClosure ?? throw new InvalidOperationException("_mustLinkClosure is null where it is required.")))
+        var group = Enumerable.Range(0, n).ToArray();
+        int Find(int row)
         {
-            if (i == pointIdx || j == pointIdx)
+            while (group[row] != row) row = group[row] = group[group[row]];
+            return row;
+        }
+
+        var must = new HashSet<int>[n];
+        var cannot = new HashSet<int>[n];
+        for (int i = 0; i < n; i++) (must[i], cannot[i]) = (new HashSet<int>(), new HashSet<int>());
+        void Connect(HashSet<int>[] links, int i, int j)
+        {
+            if (i == j) return;
+            links[i].Add(j);
+            links[j].Add(i);
+        }
+
+        var mustPairs = _options.MustLink ?? new List<(int, int)>();
+        var cannotPairs = _options.CannotLink ?? new List<(int, int)>();
+        if (!_options.UseTransitiveClosure)
+        {
+            foreach (var (i, j) in mustPairs) Connect(must, i, j);
+            foreach (var (i, j) in cannotPairs) Connect(cannot, i, j);
+        }
+        else
+        {
+            foreach (var (i, j) in mustPairs) group[Find(i)] = Find(j);
+            var members = Enumerable.Range(0, n).ToLookup(Find);
+            foreach (var rows in members)
             {
-                int other = i == pointIdx ? j : i;
-                if (labels[other] >= 0 && labels[other] != cluster)
+                foreach (int i in rows)
                 {
-                    return true; // Must-linked point is in different cluster
+                    foreach (int j in rows) Connect(must, i, j);
+                }
+            }
+
+            foreach (var (first, second) in cannotPairs.Select(pair => (Find(pair.Item1), Find(pair.Item2))).Distinct())
+            {
+                foreach (int i in members[first])
+                {
+                    foreach (int j in members[second]) Connect(cannot, i, j);
                 }
             }
         }
 
-        // Check cannot-link constraints
-        foreach (var (i, j) in (_cannotLinkClosure ?? throw new InvalidOperationException("_cannotLinkClosure is null where it is required.")))
+        return (must.Select(rows => rows.ToArray()).ToArray(), cannot.Select(rows => rows.ToArray()).ToArray());
+    }
+
+    private static bool ViolatesConstraints(int cluster, int[] labels, int[] must, int[] cannot)
+    {
+        foreach (int other in must)
         {
-            if (i == pointIdx || j == pointIdx)
-            {
-                int other = i == pointIdx ? j : i;
-                if (labels[other] == cluster)
-                {
-                    return true; // Cannot-linked point is in same cluster
-                }
-            }
+            if (labels[other] >= 0 && labels[other] != cluster) return true;
+        }
+
+        foreach (int other in cannot)
+        {
+            if (labels[other] == cluster) return true;
         }
 
         return false;
     }
 
-    private int CountViolations(int[] labels)
-    {
-        int violations = 0;
-
-        foreach (var (i, j) in (_mustLinkClosure ?? throw new InvalidOperationException("_mustLinkClosure is null where it is required.")))
-        {
-            if (labels[i] != labels[j])
-            {
-                violations++;
-            }
-        }
-
-        foreach (var (i, j) in (_cannotLinkClosure ?? throw new InvalidOperationException("_cannotLinkClosure is null where it is required.")))
-        {
-            if (labels[i] == labels[j])
-            {
-                violations++;
-            }
-        }
-
-        return violations;
-    }
+    // Each pair is in the lists of both of its rows.
+    private static int CountViolations(int[] labels, (int[][] Must, int[][] Cannot) links)
+        => Enumerable.Range(0, labels.Length).Sum(row => links.Must[row].Count(other => labels[other] != labels[row])
+            + links.Cannot[row].Count(other => labels[other] == labels[row])) / 2;
 
     private Matrix<T> InitializeCenters(Matrix<T> x, int k, int n, int d, Random rand, IDistanceMetric<T> metric)
     {
-        if (k <= 0)
-        {
-            return new Matrix<T>(0, d);
-        }
-
         // K-Means++ initialization
         var chosen = new int[k];
         chosen[0] = rand.Next(n);

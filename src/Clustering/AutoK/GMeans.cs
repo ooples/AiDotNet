@@ -17,16 +17,18 @@ namespace AiDotNet.Clustering.AutoK;
 /// <remarks>
 /// <para>
 /// G-Means tests whether data in each cluster comes from a Gaussian distribution.
-/// If not, the cluster is split. It uses the Anderson-Darling test projected
-/// onto the principal direction connecting cluster centers.
+/// If not, the cluster is split.
 /// </para>
 /// <para>
-/// Algorithm:
-/// 1. Start with K=1 (all data in one cluster)
-/// 2. For each cluster, project data onto the main axis
-/// 3. Test if projection is Gaussian (Anderson-Darling)
-/// 4. If not Gaussian, split the cluster
-/// 5. Repeat until all clusters are Gaussian or max K reached
+/// Algorithm (Hamerly and Elkan 2003):
+/// 1. Start with <see cref="GMeansOptions{T}.MinClusters"/> clusters, by default one with all rows
+/// 2. Run k-means with two centers on each cluster, starting on both sides of its mean along the first principal component
+/// 3. Project the rows on the line between the two centers and test them with the Anderson-Darling test
+/// 4. Keep both centers if the projection is not Gaussian
+/// 5. Run k-means on all rows from the new centers, and repeat until no cluster is split
+/// </para>
+/// <para>
+/// Clusters with fewer than 8 rows are not split, because the critical values of the test do not hold for them.
 /// </para>
 /// <para><b>For Beginners:</b> G-Means assumes good clusters are Gaussian.
 ///
@@ -66,6 +68,9 @@ public partial class GMeans<T> : ClusteringBase<T>
     /// <inheritdoc/>
     public override ModelOptions GetOptions() => _options;
 
+    /// <inheritdoc/>
+    private protected override bool UsesDistanceMetric => false;
+
     /// <summary>
     /// Initializes a new GMeans instance.
     /// </summary>
@@ -90,231 +95,146 @@ public partial class GMeans<T> : ClusteringBase<T>
     public override void Train(Matrix<T> x, Vector<T> y)
     {
         x = TrainingColumns(x);
-        int n = x.Rows;
-        int d = x.Columns;
+        int n = x.Rows, d = x.Columns;
+        ValidateFit(n);
+        var values = HostDoubles.Of(x);
+        HostDoubles.RequireFinite(values, "Input data contains NaN or Infinity values.");
         NumFeatures = d;
+        FitSeed.Start(_options.Seed, out int seed);
+        UsedSeed = seed;
 
-        // Start with minimum clusters
-        int currentK = Math.Max(1, _options.MinClusters);
-
-        var kmeans = new KMeans<T>(new KMeansOptions<T>
+        var rows = HostDoubles.ToMatrix<double>(values, n, d);
+        var all = Cluster(rows, _options.MinClusters, null, seed);
+        while (true)
         {
-            NumClusters = currentK,
-            MaxIterations = _options.MaxIterations,
-            NumInitializations = 10,
-            Seed = Options.Seed ?? 42
-        });
-
-        kmeans.Train(x);
-        var kmeansLabels = kmeans.Labels ?? throw new InvalidOperationException("K-means has not been trained.");
-        var currentLabels = ClusteringTensorOps.ToIntArray(kmeansLabels);
-        var currentCenters = CenterRows(kmeans.ClusterCenters, currentK, d);
-
-        // Iteratively test and split clusters
-        bool improved = true;
-        while (improved && currentCenters.Count < _options.MaxClusters)
-        {
-            improved = false;
-            var newCenters = new List<Vector<T>>();
-            var newLabels = new int[n];
-            var clusterMapping = new Dictionary<int, int>();
-
-            for (int c = 0; c < currentCenters.Count; c++)
+            var (centers, labels) = (Centers(all), ClusteringTensorOps.ToIntArray(all.Labels ?? new Vector<double>(n)));
+            var next = new List<Vector<double>>();
+            for (int cluster = 0; cluster < centers.Rows; cluster++)
             {
-                // Get points in this cluster
-                var clusterPoints = new List<int>();
-                for (int i = 0; i < n; i++)
-                {
-                    if (currentLabels[i] == c)
-                    {
-                        clusterPoints.Add(i);
-                    }
-                }
-
-                if (clusterPoints.Count < 4)
-                {
-                    // Too few points to test
-                    clusterMapping[c] = newCenters.Count;
-                    newCenters.Add(currentCenters[c]);
-                    continue;
-                }
-
-                // Create sub-matrix for this cluster
-                var subMatrix = ClusteringTensorOps.SelectRows(x, clusterPoints.ToArray());
-
-                // Test if Gaussian using Anderson-Darling
-                bool isGaussian = TestGaussian(subMatrix, clusterPoints.Count, d);
-
-                if (!isGaussian && newCenters.Count + 1 < _options.MaxClusters)
-                {
-                    // Split this cluster
-                    var subKMeans = new KMeans<T>(new KMeansOptions<T>
-                    {
-                        NumClusters = 2,
-                        MaxIterations = _options.MaxIterations,
-                        NumInitializations = 10,
-                        Seed = Options.Seed ?? 42
-                    });
-
-                    subKMeans.Train(subMatrix);
-
-                    // Add both children
-                    newCenters.AddRange(CenterRows(subKMeans.ClusterCenters, 2, d));
-
-                    // Update labels for points in this cluster
-                    var subLabels = subKMeans.Labels ?? throw new InvalidOperationException("K-means has not been trained.");
-                    var subIds = ClusteringTensorOps.ToIntArray(subLabels);
-                    for (int i = 0; i < clusterPoints.Count; i++)
-                    {
-                        newLabels[clusterPoints[i]] = newCenters.Count - 2 + subIds[i];
-                    }
-
-                    improved = true;
-                }
-                else
-                {
-                    // Keep this cluster
-                    clusterMapping[c] = newCenters.Count;
-                    newCenters.Add(currentCenters[c]);
-
-                    foreach (int i in clusterPoints)
-                    {
-                        newLabels[i] = newCenters.Count - 1;
-                    }
-                }
+                var members = Enumerable.Range(0, n).Where(row => labels[row] == cluster).ToArray();
+                var parts = next.Count + centers.Rows - cluster < _options.MaxClusters
+                    ? Split(ClusteringTensorOps.SelectRows(rows, members), seed)
+                    : null;
+                if (parts is null) next.Add(centers.GetRow(cluster));
+                else next.AddRange(new[] { parts.GetRow(0), parts.GetRow(1) });
             }
 
-            currentCenters = newCenters;
-            currentLabels = newLabels;
+            if (next.Count == centers.Rows) break;
+            all = Cluster(rows, next.Count, Matrix<double>.FromRows(next.Cast<IEnumerable<double>>().ToArray()), seed);
         }
 
-        // Set final results
-        NumClusters = currentCenters.Count;
-        ClusterCenters = NumClusters > 0
-            ? Matrix<T>.FromRows(currentCenters.Cast<IEnumerable<T>>().ToArray())
-            : new Matrix<T>(0, d);
-        Labels = ClusteringTensorOps.FromIntArray<T>(currentLabels);
-
+        NumClusters = Centers(all).Rows;
+        ClusterCenters = HostDoubles.ToMatrix<T>(HostDoubles.Of(Centers(all)), NumClusters, d);
+        Labels = ClusteringTensorOps.FromIntArray<T>(ClusteringTensorOps.ToIntArray(all.Labels ?? new Vector<double>(n)));
+        Inertia = NumOps.FromDouble(all.Inertia);
         IsTrained = true;
     }
 
-    /// <summary>The first <paramref name="count"/> center rows (zero rows when the model has no centers).</summary>
-    private static List<Vector<T>> CenterRows(Matrix<T>? centers, int count, int d)
+    private void ValidateFit(int n)
     {
-        var rows = new List<Vector<T>>(count);
-        for (int c = 0; c < count; c++)
+        if (_options.MinClusters < 1 || _options.MinClusters > n)
         {
-            rows.Add(centers is not null && c < centers.Rows ? centers.GetRow(c) : new Vector<T>(d));
+            throw new ArgumentException($"MinClusters must be between 1 and the number of rows ({n}), not {_options.MinClusters}.");
         }
 
-        return rows;
-    }
-
-    private bool TestGaussian(Matrix<T> data, int n, int d)
-    {
-        if (n < 4) return true;
-
-        // Project data onto principal axis
-        // For simplicity, project onto first principal component
-        var projections = ProjectToPrincipalAxis(data, n, d).AsTensor();
-
-        // Standardize projections
-        T mean = Engine.TensorMean(projections);
-        var centered = Engine.TensorSubtractScalar(projections, mean);
-        T std = NumOps.Sqrt(NumOps.Divide(Engine.TensorSum(Engine.TensorSquare(centered)), NumOps.FromDouble(n)));
-
-        if (NumOps.LessThan(std, NumericTolerance.Of<T>(1e-10))) return true; // Constant data
-
-        var standardized = Engine.TensorMsort(Engine.TensorDivideScalar(centered, std));
-
-        // Anderson-Darling test
-        T ad = ComputeAndersonDarling(standardized, n);
-
-        // Get critical value for significance level
-        T criticalValue = NumOps.FromDouble(GetADCriticalValue(_options.SignificanceLevel));
-
-        return !NumOps.GreaterThan(ad, criticalValue);
-    }
-
-    private Vector<T> ProjectToPrincipalAxis(Matrix<T> data, int n, int d)
-    {
-        // Center data
-        var centered = ClusteringTensorOps.SubtractRow(data, ClusteringTensorOps.ColumnMeans(data));
-        var centeredT = Engine.TensorTranspose(centered);
-
-        // Compute first principal component using power iteration
-        // Seeded start vector in [-0.5, 0.5)^d: d rand.NextDouble() draws, shifted by 0.5
-        var rand = RandomHelper.CreateSeededRandom(42);
-        var pc = Engine.TensorSubtractScalar(
-            Tensor<T>.FromVector(Vector<T>.CreateRandom(rand, d), new[] { d, 1 }), NumOps.FromDouble(0.5));
-
-        // Normalize
-        pc = Engine.TensorDivideScalar(pc, NumOps.Sqrt(Engine.TensorSum(Engine.TensorSquare(pc))));
-
-        // Power iteration
-        for (int iter = 0; iter < 20; iter++)
+        if (_options.MaxClusters < _options.MinClusters)
         {
-            // Compute X^T * X * pc
-            var newPc = Engine.TensorMatMul(centeredT, Engine.TensorMatMul(centered, pc));
-
-            // Normalize
-            T norm = NumOps.Sqrt(Engine.TensorSum(Engine.TensorSquare(newPc)));
-            if (IsTiny(norm)) break;
-
-            pc = Engine.TensorDivideScalar(newPc, norm);
+            throw new ArgumentException($"MaxClusters ({_options.MaxClusters}) must not be below MinClusters ({_options.MinClusters}).");
         }
 
-        // Project data onto PC
-        return Engine.TensorMatMul(centered, pc).ToVector();
+        if (!(_options.SignificanceLevel > 0 && _options.SignificanceLevel < 1))
+        {
+            throw new ArgumentException($"SignificanceLevel must be above 0 and below 1, not {_options.SignificanceLevel}.");
+        }
     }
 
-    /// <summary>True when a norm is too small to normalize by.</summary>
-    private bool IsTiny(T norm) => NumOps.LessThan(norm, NumericTolerance.Of<T>(1e-10));
-
-    internal T ComputeAndersonDarling(Tensor<T> sortedStandardized, int n)
+    private KMeans<double> Cluster(Matrix<double> rows, int clusters, Matrix<double>? centers, int seed)
     {
-        // Anderson-Darling test statistic: -n - (1/n) sum (2i - 1)(ln F(z_i) + ln(1 - F(z_{n+1-i})))
-        if (n == 0) return NumOps.Zero;
-
-        // Both probabilities are floored at 1e-10 (or the smallest value T resolves). 1 - F(z) is evaluated as
-        // F(-z): 1 - (1 - 1e-10) is exactly 0 in single and half precision, so subtracting from one would leave
-        // ln(0) = -inf for a well separated split.
-        T low = NumericTolerance.Of<T>(1e-10);
-        var phi = Engine.TensorMax(NormalCdf(sortedStandardized), low);
-        var upperTail = Engine.TensorMax(
-            NormalCdf(Engine.TensorNegate(Engine.TensorFlip(sortedStandardized, new[] { 0 }))), low);
-        var terms = Engine.TensorAdd(Engine.TensorLog(phi), Engine.TensorLog(upperTail));
-
-        // The weighted sum is reduced in double: the weights 2i - 1 reach 2n and the sum about 4n^2 (past 65504 in
-        // half precision for a few dozen points), and -n - sum / n then cancels down to the statistic.
-        var weights = Engine.TensorArange<double>(1, 2.0 * n, 2);
-        double sum = Engine.TensorSum(Engine.TensorMultiply(weights, terms.Contiguous().Cast<double>()));
-        double nd = n;
-        double ad = -nd - sum / nd;
-
-        // Apply correction for small samples
-        return NumOps.FromDouble(ad * (1 + 4.0 / nd - 25.0 / (nd * nd)));
+        var model = new KMeans<double>(new KMeansOptions<double>
+        {
+            NumClusters = clusters, InitialCenters = centers, NumInitializations = _options.NumInitializations ?? 10,
+            MaxIterations = _options.MaxIterations, Tolerance = _options.Tolerance, Seed = seed
+        });
+        model.Train(rows);
+        return model;
     }
 
-    /// <summary>Standard normal CDF, 0.5 (1 + erf(z / sqrt 2)).</summary>
-    private Tensor<T> NormalCdf(Tensor<T> z)
+    private static Matrix<double> Centers(KMeans<double> model)
+        => model.ClusterCenters ?? throw new InvalidOperationException("k-means returned no centers.");
+
+    // The two centers that replace a cluster, or null if its rows look Gaussian.
+    private Matrix<double>? Split(Matrix<double> rows, int seed)
     {
-        var erf = Engine.TensorErf(Engine.TensorMultiplyScalar(z, NumOps.FromDouble(1.0 / Math.Sqrt(2))));
-        return Engine.TensorMultiplyScalar(Engine.TensorAddScalar(erf, NumOps.One), NumOps.FromDouble(0.5));
+        const int FewestRows = 8;
+        int n = rows.Rows, d = rows.Columns;
+        if (n < FewestRows) return null;
+
+        var mean = ClusteringTensorOps.ColumnMeans(rows);
+        var centered = Tensor<double>.FromMatrix(ClusteringTensorOps.SubtractRow(rows, mean).ToMatrix());
+        var (_, singular, directions) = LinalgDispatch<double>.Svd(centered, fullMatrices: false);
+        double variance = singular[0] * singular[0] / n;
+        if (!(variance > 0)) return null; // all rows are equal
+
+        // The start of the paper: the mean plus and minus the first principal component times sqrt(2 * variance / pi). The
+        // component points to the side where its largest entry is positive, so the numbers of the clusters do not vary.
+        int largest = 0;
+        for (int c = 1; c < d; c++)
+        {
+            if (Math.Abs(directions[0, c]) > Math.Abs(directions[0, largest])) largest = c;
+        }
+
+        double offset = Math.Sqrt(2 * variance / Math.PI) * (directions[0, largest] < 0 ? -1 : 1);
+        var start = new Matrix<double>(2, d);
+        for (int c = 0; c < d; c++)
+        {
+            start[0, c] = mean[c] - offset * directions[0, c];
+            start[1, c] = mean[c] + offset * directions[0, c];
+        }
+
+        var centers = Centers(Cluster(rows, 2, start, seed));
+        var projected = new double[n];
+        for (int row = 0; row < n; row++)
+        {
+            for (int c = 0; c < d; c++) projected[row] += rows[row, c] * (centers[0, c] - centers[1, c]);
+        }
+
+        return AndersonDarling(projected) > CriticalValue(_options.SignificanceLevel) ? centers : null;
     }
 
-    private double GetADCriticalValue(double alpha)
+    /// <summary>
+    /// The Anderson-Darling statistic of values against a normal distribution with their mean and standard deviation, with the
+    /// correction for the number of values that the paper uses.
+    /// </summary>
+    internal static double AndersonDarling(double[] values)
     {
-        // Critical values for Anderson-Darling test
-        // These are approximate values for normal distribution
-        if (alpha >= 0.15) return 0.576;
-        if (alpha >= 0.10) return 0.656;
-        if (alpha >= 0.05) return 0.787;
-        if (alpha >= 0.025) return 0.918;
-        if (alpha >= 0.01) return 1.092;
-        if (alpha >= 0.005) return 1.227;
-        if (alpha >= 0.001) return 1.551;
-        return 1.8; // Very strict
+        int n = values.Length;
+        double mean = values.Average();
+        double deviation = Math.Sqrt(values.Sum(value => (value - mean) * (value - mean)) / (n - 1));
+        if (!(deviation > 0)) return 0;
+        var sorted = values.Select(value => (value - mean) / deviation).OrderBy(value => value).ToArray();
+        double sum = 0;
+        for (int i = 0; i < n; i++)
+        {
+            // 1 - F(z) is calculated as F(-z), which does not lose its digits for large z.
+            sum += (2 * i + 1) * (Math.Log(StatisticalSpecialFunctions.NormalCdf(sorted[i]))
+                + Math.Log(StatisticalSpecialFunctions.NormalCdf(-sorted[n - 1 - i])));
+        }
+
+        return (-n - sum / n) * (1 + 4.0 / n - 25.0 / ((double)n * n));
+    }
+
+    /// <summary>
+    /// The critical value of the statistic: Stephens' table, and 1.8692 for 0.0001 from the paper. Values in between are
+    /// interpolated in the logarithm of the level, in which the table is almost a straight line.
+    /// </summary>
+    internal static double CriticalValue(double level)
+    {
+        double[] levels = { 0.15, 0.10, 0.05, 0.025, 0.01, 0.0001 };
+        double[] critical = { 0.576, 0.656, 0.787, 0.918, 1.092, 1.8692 };
+        int upper = 1;
+        while (upper < levels.Length - 1 && level < levels[upper]) upper++;
+        double position = Math.Log(level / levels[upper - 1]) / Math.Log(levels[upper] / levels[upper - 1]);
+        return Math.Max(0, critical[upper - 1] + position * (critical[upper] - critical[upper - 1]));
     }
 
     /// <inheritdoc />
@@ -322,21 +242,14 @@ public partial class GMeans<T> : ClusteringBase<T>
     {
         x = SelectedColumns(x);
         ValidateIsTrained();
-
-        if (ClusterCenters is not null && x.Columns != ClusterCenters.Columns)
+        if (ClusterCenters is null) throw new InvalidOperationException("The model has no cluster centers. Train it first.");
+        if (x.Columns != ClusterCenters.Columns)
+        {
             throw new ArgumentException(
                 $"Input has {x.Columns} features but model was trained with {ClusterCenters.Columns} features.");
-
-        if (ClusterCenters is null || NumClusters == 0)
-        {
-            return new Vector<T>(x.Rows);
         }
 
-        var metric = _options.DistanceMetric ?? new EuclideanDistance<T>();
-        var centers = ClusterCenters.Rows == NumClusters
-            ? ClusterCenters
-            : ClusterCenters.GetSubMatrix(0, 0, NumClusters, ClusterCenters.Columns);
-        return ClusteringTensorOps.FromIntArray<T>(ClusteringTensorOps.NearestCenters(metric, x, centers));
+        return ClusteringTensorOps.FromIntArray<T>(ClusteringTensorOps.NearestCenters(new EuclideanDistance<T>(), x, ClusterCenters));
     }
 
     /// <inheritdoc />

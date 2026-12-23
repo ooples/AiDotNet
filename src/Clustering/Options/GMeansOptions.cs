@@ -1,3 +1,4 @@
+using AiDotNet.Attributes;
 using AiDotNet.Clustering.Interfaces;
 
 namespace AiDotNet.Clustering.Options;
@@ -30,7 +31,8 @@ namespace AiDotNet.Clustering.Options;
 public class GMeansOptions<T> : IterativeClusteringOptions<T>
 {
     /// <summary>
-    /// Initializes GMeansOptions with appropriate defaults.
+    /// Initializes GMeansOptions with appropriate defaults. NumInitializations is used only when
+    /// <see cref="MinClusters"/> is above 1; it is 10 if unset.
     /// </summary>
     public GMeansOptions()
     {
@@ -41,6 +43,7 @@ public class GMeansOptions<T> : IterativeClusteringOptions<T>
     /// Gets or sets the minimum number of clusters.
     /// </summary>
     /// <value>Minimum clusters. Default is 1.</value>
+    [PaperDefault(1, Source = "Hamerly and Elkan 2003, Learning the k in k-means: start with one center")]
     public int MinClusters { get; set; } = 1;
 
     /// <summary>
@@ -60,5 +63,6 @@ public class GMeansOptions<T> : IterativeClusteringOptions<T>
     /// Common values: 0.05, 0.01, 0.001, 0.0001
     /// </para>
     /// </remarks>
+    [PaperDefault(0.0001, Source = "Hamerly and Elkan 2003, Learning the k in k-means: alpha = 0.0001")]
     public double SignificanceLevel { get; set; } = 0.0001;
 }

@@ -1,3 +1,4 @@
+using AiDotNet.Attributes;
 using AiDotNet.Clustering.Interfaces;
 
 namespace AiDotNet.Clustering.Options;
@@ -30,29 +31,33 @@ namespace AiDotNet.Clustering.Options;
 public class XMeansOptions<T> : IterativeClusteringOptions<T>
 {
     /// <summary>
-    /// Initializes XMeansOptions with appropriate defaults.
+    /// Initializes XMeansOptions with pyclustering's defaults. NumInitializations is 1 if unset.
     /// </summary>
     public XMeansOptions()
     {
-        MaxIterations = 100;
+        MaxIterations = 200;
+        Tolerance = 0.001;
     }
 
     /// <summary>
     /// Gets or sets the minimum number of clusters.
     /// </summary>
     /// <value>Minimum clusters. Default is 2.</value>
+    [PaperDefault(2, Source = "pyclustering 0.10.1.2, xmeans: two initial centers")]
     public int MinClusters { get; set; } = 2;
 
     /// <summary>
     /// Gets or sets the maximum number of clusters.
     /// </summary>
     /// <value>Maximum clusters. Default is 20.</value>
+    [PaperDefault(20, Source = "pyclustering 0.10.1.2, xmeans: kmax=20")]
     public int MaxClusters { get; set; } = 20;
 
     /// <summary>
     /// Gets or sets the information criterion to use.
     /// </summary>
     /// <value>Criterion type. Default is BIC.</value>
+    [PaperDefault(InformationCriterion.BIC, Source = "pyclustering 0.10.1.2, xmeans: criterion=BAYESIAN_INFORMATION_CRITERION")]
     public InformationCriterion Criterion { get; set; } = InformationCriterion.BIC;
 }
 

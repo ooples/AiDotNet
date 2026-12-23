@@ -94,105 +94,154 @@ public partial class SeededKMeans<T> : ClusteringBase<T>
     public override void Train(Matrix<T> x, Vector<T> y)
     {
         x = TrainingColumns(x);
-        int n = x.Rows;
-        int d = x.Columns;
-        NumFeatures = d;
-
-        var metric = _options.DistanceMetric ?? new EuclideanDistance<T>();
-
-        // Determine number of clusters from seeds or option
+        int n = x.Rows, d = x.Columns;
         var seeds = _options.Seeds ?? new Dictionary<int, int>();
-        int k = _options.NumClusters > 0
-            ? _options.NumClusters
-            : seeds.Count > 0 ? seeds.Values.Max() + 1 : 3;
-
+        int k = _options.NumClusters > 0 ? _options.NumClusters : seeds.Count > 0 ? seeds.Values.Max() + 1 : 3;
+        ValidateFit(seeds, n, k);
+        var rows = HostDoubles.Of(x);
+        HostDoubles.RequireFinite(rows, "Input data contains NaN or Infinity values.");
+        NumFeatures = d;
         NumClusters = k;
+        var random = FitSeed.Start(_options.Seed, out int seed);
+        UsedSeed = seed;
 
-        // Initialize centers from seeds
-        var centers = InitializeCentersFromSeeds(x, seeds, k, n, d);
-
-        var labels = new int[n];
-        for (int i = 0; i < n; i++)
+        // k-means' stopping rule: the centers moved less than the tolerance times the mean variance of the columns.
+        double tolerance = _options.Tolerance * MeanVariance(rows, n, d);
+        bool everyClusterHasASeed = Enumerable.Range(0, k).All(seeds.ContainsValue);
+        int starts = everyClusterHasASeed ? 1 : _options.NumInitializations ?? 1;
+        double least = double.PositiveInfinity;
+        for (int start = 0; start < starts; start++)
         {
-            labels[i] = seeds.ContainsKey(i) ? seeds[i] : -1;
+            var (centers, labels, inertia) = Fit(x, rows, seeds, InitialCenters(rows, seeds, n, d, k, random), tolerance);
+            if (start > 0 && !(inertia < least)) continue;
+            least = inertia;
+            ClusterCenters = centers;
+            Labels = ClusteringTensorOps.FromIntArray<T>(labels);
         }
-
-        // Main K-Means loop
-        bool changed = true;
-        int iterations = 0;
-
-        while (changed && iterations < _options.MaxIterations)
-        {
-            changed = false;
-            iterations++;
-
-            // Assign points to nearest cluster
-            var nearest = ClusteringTensorOps.NearestCenters(metric, x, centers);
-            for (int i = 0; i < n; i++)
-            {
-                // Skip constrained seeds
-                if (_options.ConstrainSeeds && seeds.ContainsKey(i))
-                {
-                    continue;
-                }
-
-                if (nearest[i] != labels[i])
-                {
-                    labels[i] = nearest[i];
-                    changed = true;
-                }
-            }
-
-            // Update centers (empty clusters keep their previous center)
-            var means = ClusteringTensorOps.ClusterMeans(x, ClusteringTensorOps.FromIntArray<T>(labels), k, out var counts);
-            centers = ClusteringTensorOps.RowsWherePositive(counts, means, centers);
-        }
-
-        // Set results
-        ClusterCenters = centers;
-        Labels = ClusteringTensorOps.FromIntArray<T>(labels);
 
         // The algorithm's own clusters are kept: no distance rule merges them afterwards (issue #2884).
+        Inertia = NumOps.FromDouble(least);
         IsTrained = true;
     }
 
-    private Matrix<T> InitializeCentersFromSeeds(Matrix<T> x, Dictionary<int, int> seeds, int k, int n, int d)
+    private void ValidateFit(Dictionary<int, int> seeds, int n, int k)
     {
-        // Seed label per point (-1 for unseeded points and out-of-range seeds)
-        var seedLabels = new int[n];
-        for (int i = 0; i < n; i++)
+        if (k > n) throw new ArgumentException($"There are {k} clusters but only {n} rows.");
+        if (_options.MaxIterations < 1) throw new ArgumentException($"MaxIterations must be at least 1, not {_options.MaxIterations}.");
+        if (!(_options.Tolerance >= 0)) throw new ArgumentException($"Tolerance must be zero or more, not {_options.Tolerance}.");
+        if (_options.NumInitializations is < 1)
         {
-            seedLabels[i] = -1;
+            throw new ArgumentException($"NumInitializations must be at least 1, not {_options.NumInitializations}.");
         }
 
-        foreach (var kvp in seeds)
+        foreach (var seed in seeds)
         {
-            int pointIdx = kvp.Key;
-            int clusterLabel = kvp.Value;
-
-            if (clusterLabel >= 0 && clusterLabel < k && pointIdx >= 0 && pointIdx < n)
+            if (seed.Key < 0 || seed.Key >= n) throw new ArgumentException($"Seeds has row {seed.Key}, but the rows go from 0 to {n - 1}.");
+            if (seed.Value < 0 || seed.Value >= k)
             {
-                seedLabels[pointIdx] = clusterLabel;
+                throw new ArgumentException($"Seeds puts row {seed.Key} in cluster {seed.Value}, but the clusters go from 0 to {k - 1}.");
+            }
+        }
+    }
+
+    private static double MeanVariance(double[] rows, int n, int d)
+    {
+        double total = 0;
+        for (int c = 0; c < d; c++)
+        {
+            double mean = 0, squares = 0;
+            for (int i = 0; i < n; i++) mean += rows[i * d + c];
+            mean /= n;
+            for (int i = 0; i < n; i++) squares += (rows[i * d + c] - mean) * (rows[i * d + c] - mean);
+            total += squares / n;
+        }
+
+        return total / d;
+    }
+
+    // The mean of each cluster's seeds, and a random row without a seed for the clusters that have none.
+    private static double[] InitialCenters(double[] rows, Dictionary<int, int> seeds, int n, int d, int k, Random random)
+    {
+        var labels = Enumerable.Range(0, n).Select(row => seeds.TryGetValue(row, out int cluster) ? cluster : -1).ToArray();
+        var centers = Means(rows, labels, new double[k * d], d, k, out var counts);
+        var free = Enumerable.Range(0, n).Where(row => labels[row] < 0).ToList();
+        for (int cluster = 0; cluster < k; cluster++)
+        {
+            if (counts[cluster] > 0) continue;
+            int row;
+            if (free.Count == 0)
+            {
+                row = random.Next(n);
+            }
+            else
+            {
+                int position = random.Next(free.Count);
+                row = free[position];
+                free.RemoveAt(position);
+            }
+
+            Array.Copy(rows, row * d, centers, cluster * d, d);
+        }
+
+        return centers;
+    }
+
+    // The mean of each cluster's rows. An empty cluster keeps its center.
+    private static double[] Means(double[] rows, int[] labels, double[] centers, int d, int k, out int[] counts)
+    {
+        var means = new double[k * d];
+        counts = new int[k];
+        for (int i = 0; i < labels.Length; i++)
+        {
+            if (labels[i] < 0) continue;
+            counts[labels[i]]++;
+            for (int c = 0; c < d; c++) means[labels[i] * d + c] += rows[i * d + c];
+        }
+
+        for (int cluster = 0; cluster < k; cluster++)
+        {
+            for (int c = 0; c < d; c++)
+            {
+                means[cluster * d + c] = counts[cluster] > 0 ? means[cluster * d + c] / counts[cluster] : centers[cluster * d + c];
             }
         }
 
-        // Average the seeds of each cluster
-        var means = ClusteringTensorOps.ClusterMeans(x, ClusteringTensorOps.FromIntArray<T>(seedLabels), k, out var counts);
+        return means;
+    }
 
-        var rand = Options.Seed.HasValue
-            ? RandomHelper.CreateSeededRandom(Options.Seed.Value)
-            : RandomHelper.CreateSecureRandom();
-
-        // Clusters without seeds start at a random data point
-        var seedCounts = ClusteringTensorOps.ToIntArray(counts);
-        var fallbackRows = new int[k];
-        for (int c = 0; c < k; c++)
+    private (Matrix<T> Centers, int[] Labels, double Inertia) Fit(
+        Matrix<T> x, double[] rows, Dictionary<int, int> seeds, double[] centers, double tolerance)
+    {
+        int n = x.Rows, d = x.Columns, k = NumClusters;
+        var metric = _options.DistanceMetric ?? new EuclideanDistance<T>();
+        int[] Assign(double[] to)
         {
-            fallbackRows[c] = seedCounts[c] > 0 ? 0 : rand.Next(n);
+            var nearest = ClusteringTensorOps.NearestCenters(metric, x, HostDoubles.ToMatrix<T>(to, k, d));
+            if (_options.ConstrainSeeds)
+            {
+                foreach (var seed in seeds) nearest[seed.Key] = seed.Value;
+            }
+
+            return nearest;
         }
 
-        var fallback = n > 0 ? ClusteringTensorOps.SelectRows(x, fallbackRows) : new Matrix<T>(k, d);
-        return ClusteringTensorOps.RowsWherePositive(counts, means, fallback);
+        int[]? labels = null;
+        for (int iteration = 0; iteration < _options.MaxIterations; iteration++)
+        {
+            var assigned = Assign(centers);
+            var updated = Means(rows, assigned, centers, d, k, out _);
+            double moved = 0;
+            for (int i = 0; i < updated.Length; i++) moved += (updated[i] - centers[i]) * (updated[i] - centers[i]);
+            bool same = labels is not null && labels.SequenceEqual(assigned);
+            (centers, labels) = (updated, assigned);
+            if (same || moved <= tolerance) break;
+        }
+
+        // The labels fit the final centers, so Predict returns them for the training rows (except for constrained seeds).
+        labels = Assign(centers);
+        var between = RowDistances.Between(_options.DistanceMetric, d);
+        double inertia = Enumerable.Range(0, n).Sum(i => Math.Pow(between(rows, i * d, centers, labels[i] * d), 2));
+        return (HostDoubles.ToMatrix<T>(centers, k, d), labels, inertia);
     }
 
     /// <inheritdoc />

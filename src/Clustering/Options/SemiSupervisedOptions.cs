@@ -1,3 +1,4 @@
+using AiDotNet.Attributes;
 using AiDotNet.Clustering.Interfaces;
 
 namespace AiDotNet.Clustering.Options;
@@ -63,6 +64,7 @@ public class COPKMeansOptions<T> : IterativeClusteringOptions<T>
     /// Enabling this computes all implied must-links automatically.
     /// </para>
     /// </remarks>
+    [PaperDefault(true, Source = "Wagstaff et al. 2001: the transitive closure of the constraints")]
     public bool UseTransitiveClosure { get; set; } = true;
 }
 
@@ -119,5 +121,6 @@ public class SeededKMeansOptions<T> : IterativeClusteringOptions<T>
     /// This is useful when seed labels are certain.
     /// </para>
     /// </remarks>
+    [PaperDefault(false, Source = "Basu et al. 2002: Seeded-KMeans uses the seeds only to start; Constrained-KMeans keeps them")]
     public bool ConstrainSeeds { get; set; }
 }

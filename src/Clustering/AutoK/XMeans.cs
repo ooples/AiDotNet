@@ -66,6 +66,9 @@ public partial class XMeans<T> : ClusteringBase<T>
     /// <inheritdoc/>
     public override ModelOptions GetOptions() => _options;
 
+    /// <inheritdoc/>
+    private protected override bool UsesDistanceMetric => false;
+
     private T _bic;
 
 
@@ -103,8 +106,19 @@ public partial class XMeans<T> : ClusteringBase<T>
         int n = x.Rows;
         int d = x.Columns;
         NumFeatures = d;
-        int maxClusters = Math.Max(1, _options.MaxClusters);
-        var rand = Options.Seed.HasValue ? RandomHelper.CreateSeededRandom(Options.Seed.Value) : RandomHelper.CreateSecureRandom();
+        if (_options.MinClusters < 1 || _options.MinClusters > n)
+        {
+            throw new ArgumentException($"MinClusters must be between 1 and the number of rows ({n}), not {_options.MinClusters}.");
+        }
+
+        int maxClusters = _options.MaxClusters;
+        if (maxClusters < _options.MinClusters)
+        {
+            throw new ArgumentException($"MaxClusters ({maxClusters}) must not be below MinClusters ({_options.MinClusters}).");
+        }
+
+        var rand = FitSeed.Start(_options.Seed, out int seed);
+        UsedSeed = seed;
 
         // X-means (Pelleg and Moore 2000, as pyclustering runs it): k-means on all the data from the current centers
         // (Improve-Params), then each cluster is split in two by a local 2-means and keeps the split when the children
@@ -112,8 +126,8 @@ public partial class XMeans<T> : ClusteringBase<T>
         // and the centers are refined by k-means once more
         var start = new KMeans<T>(new KMeansOptions<T>
         {
-            NumClusters = Math.Max(1, Math.Min(_options.MinClusters, n)),
-            NumInitializations = 1,
+            NumClusters = _options.MinClusters,
+            NumInitializations = _options.NumInitializations ?? 1,
             MaxIterations = _options.MaxIterations,
             Seed = rand.Next()
         });
@@ -142,7 +156,7 @@ public partial class XMeans<T> : ClusteringBase<T>
                 var split = new KMeans<T>(new KMeansOptions<T>
                 {
                     NumClusters = 2,
-                    NumInitializations = 1,
+                    NumInitializations = _options.NumInitializations ?? 1,
                     MaxIterations = _options.MaxIterations,
                     Seed = rand.Next()
                 });
@@ -244,17 +258,13 @@ public partial class XMeans<T> : ClusteringBase<T>
         x = SelectedColumns(x);
         ValidateIsTrained();
 
-        // Return stored labels for in-sample prediction
-        if (Labels is not null && ReferenceEquals(x, TrainingDataRef))
-            return new Vector<T>(Labels);
-
         int k = ClusterCenters is null ? 0 : Math.Min(NumClusters, ClusterCenters.Rows);
         if (ClusterCenters is null || k <= 0)
         {
             return new Vector<T>(x.Rows);
         }
 
-        var metric = _options.DistanceMetric ?? new EuclideanDistance<T>();
+        var metric = new EuclideanDistance<T>();
         var centers = ClusterCenters.Rows == k ? ClusterCenters : ClusterCenters.GetSubMatrix(0, 0, k, ClusterCenters.Columns);
         return ClusteringTensorOps.FromIntArray<T>(ClusteringTensorOps.NearestCenters(metric, x, centers));
     }
