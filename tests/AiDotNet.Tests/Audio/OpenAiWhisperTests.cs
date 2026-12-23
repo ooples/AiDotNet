@@ -24,19 +24,19 @@ public class OpenAiWhisperTests
 {
     private static JObject? _fixture;
 
-    private static JObject Reference()
+    internal static JObject Reference() => _fixture ??= Reference("openai_whisper_reference.json");
+
+    internal static JObject Reference(string fileName)
     {
-        if (_fixture is not null) return _fixture;
-        const string fileName = "openai_whisper_reference.json";
         string output = Path.Combine(AppContext.BaseDirectory, "Audio", "ReferenceData", fileName);
         for (var dir = new DirectoryInfo(AppContext.BaseDirectory); !File.Exists(output) && dir is not null; dir = dir.Parent)
             output = Path.Combine(dir.FullName, "tests", "AiDotNet.Tests", "Audio", "ReferenceData", fileName);
-        return _fixture = JObject.Parse(File.ReadAllText(output));
+        return JObject.Parse(File.ReadAllText(output));
     }
 
     private static double[] Values(JToken token) => token.Select(v => (double)v).ToArray();
 
-    private static double[] Floats(JToken token)
+    internal static double[] Floats(JToken token)
     {
         var bytes = Convert.FromBase64String((string)token!);
         return Enumerable.Range(0, bytes.Length / 4).Select(i => (double)BitConverter.ToSingle(bytes, 4 * i)).ToArray();
@@ -56,15 +56,26 @@ public class OpenAiWhisperTests
                 $"{what}[{i}]: reference {expected[i]:R}, port {actual[i]:R}.");
     }
 
-    private static (OpenAiWhisperNetwork<double> Model, OpenAiWhisperTranscriber<double> Transcriber) Model()
+    internal static WhisperDimensions Dimensions()
     {
-        var f = Reference();
-        var dims = f["dims"]!;
-        var d = new WhisperDimensions((int)dims["n_mels"]!, (int)dims["n_audio_ctx"]!, (int)dims["n_audio_state"]!, (int)dims["n_audio_head"]!,
+        var dims = Reference()["dims"]!;
+        return new WhisperDimensions((int)dims["n_mels"]!, (int)dims["n_audio_ctx"]!, (int)dims["n_audio_state"]!, (int)dims["n_audio_head"]!,
             (int)dims["n_audio_layer"]!, (int)dims["n_vocab"]!, (int)dims["n_text_ctx"]!, (int)dims["n_text_state"]!, (int)dims["n_text_head"]!,
             (int)dims["n_text_layer"]!);
+    }
+
+    private static (OpenAiWhisperNetwork<double> Model, OpenAiWhisperTranscriber<double> Transcriber) Model()
+    {
         var engine = AiDotNetEngine.Current;
-        var model = new OpenAiWhisperNetwork<double>(engine, new List<LayerBase<double>>(), d, new Random(0));
+        var model = new OpenAiWhisperNetwork<double>(engine, new List<LayerBase<double>>(), Dimensions(), new Random(0));
+        Load(model);
+        return (model, new OpenAiWhisperTranscriber<double>(engine, model));
+    }
+
+    /// <summary>Loads the reference model's weights, every one of them, as <paramref name="change"/> leaves them.</summary>
+    internal static void Load(OpenAiWhisperNetwork<double> model, Action<string, double[]>? change = null)
+    {
+        var f = Reference();
         string path = Path.Combine(Path.GetTempPath(), $"whisper_{Guid.NewGuid():N}.safetensors");
         File.WriteAllBytes(path, Convert.FromBase64String((string)f["safetensors_base64"]!));
         var weights = new WeightLoader().LoadWeights(path);
@@ -76,10 +87,10 @@ public class OpenAiWhisperTests
             used.Add(name);
             var v = weights[name].ToVector().Select(x => (double)x).ToArray();
             Assert.Equal(shape.Aggregate(1, (a, b) => a * b), v.Length);
+            change?.Invoke(name, v);
             return v;
         });
         Assert.Empty(weights.Keys.Where(k => !used.Contains(k)));
-        return (model, new OpenAiWhisperTranscriber<double>(engine, model));
     }
 
     private static Tensor<double> Window(double[] audio, int mels)

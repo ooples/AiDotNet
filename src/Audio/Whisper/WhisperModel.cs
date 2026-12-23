@@ -1,7 +1,5 @@
 using AiDotNet.LearningRateSchedulers;
-using System.Diagnostics;
 using AiDotNet.Attributes;
-using AiDotNet.Diffusion.Audio;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
@@ -13,6 +11,7 @@ using AiDotNet.Onnx;
 using AiDotNet.Optimizers;
 using AiDotNet.Tensors.Helpers;
 using AiDotNet.Tensors.LinearAlgebra;
+using AiDotNet.Tokenization.Algorithms;
 
 namespace AiDotNet.Audio.Whisper;
 
@@ -112,7 +111,7 @@ namespace AiDotNet.Audio.Whisper;
                 PostWarmupDecay = LinearWarmupScheduler.DecayMode.Linear, MinLearningRate = 0,
                 MaxGradientNorm = 1.0, ReferenceBatchSize = 256,
                 Source = "Radford et al. 2022, Table 17 (Appendix F): AdamW, beta1 0.9, beta2 0.98, eps 1e-6, weight decay 0.1, 2048 warmup updates, linear decay, max grad norm 1.0, batch size 256. No learning rate is declared here because Table 19 states one per size and has no row for LargeV3, which post-dates the paper.")]
-public partial class WhisperModel<T> : AudioNeuralNetworkBase<T>, ISpeechRecognizer<T>, IPaperOptimizerVariant
+public partial class WhisperModel<T> : AudioNeuralNetworkBase<T>, ISpeechRecognizer<T>, IPaperOptimizerVariant, ITrainingObjectiveProvider<T>
 {
     private readonly WhisperOptions _options;
 
@@ -140,16 +139,6 @@ public partial class WhisperModel<T> : AudioNeuralNetworkBase<T>, ISpeechRecogni
     #endregion
 
     #region Shared Fields
-
-    /// <summary>
-    /// The mel spectrogram preprocessor.
-    /// </summary>
-    private readonly MelSpectrogram<T> _melSpectrogram;
-
-    /// <summary>
-    /// The tokenizer for converting between text and tokens.
-    /// </summary>
-    private readonly WhisperTokenizer _tokenizer;
 
     /// <summary>
     /// Optimizer for training (unused in ONNX mode).
@@ -203,33 +192,16 @@ public partial class WhisperModel<T> : AudioNeuralNetworkBase<T>, ISpeechRecogni
     private int _decoderStartIndex;
 
     /// <summary>
-    /// Teacher-forcing token IDs used by the current native training step.
-    /// </summary>
-    /// <remarks>
-    /// This is a channel from <c>Train</c> to <c>ForwardForTraining</c>, which cannot take an extra
-    /// argument: the framework's <c>TrainWithTape</c> is what calls it. Two consequences, both
-    /// handled rather than left implicit:
-    /// <list type="bullet">
-    /// <item>Two <c>Train</c> calls on one instance would overwrite each other's tokens, so both are
-    /// serialized on <see cref="_trainingGate"/>. <c>TrainWithTape</c> invokes
-    /// <c>ForwardForTraining</c> synchronously on the calling thread, so holding the gate across the
-    /// whole call is what makes the field safe to read there.</item>
-    /// <item><c>ForwardForTraining</c> is public and is legitimately called outside training -- the
-    /// adversarial attacks (FGSMAttack, PGDAttack) do exactly that. Those calls find this null and
-    /// take the start-token decode, which is the right forward for them but is NOT the function
-    /// training optimizes. It is announced rather than silent; see the method.</item>
-    /// </list>
-    /// </remarks>
-    [Scratch]
-    private Tensor<T>? _teacherForcingTokens;
-
-    /// <summary>Serializes native training steps, so their teacher-forcing state cannot interleave.</summary>
-    private readonly object _trainingGate = new();
-
-    /// <summary>
     /// Beam size for beam search decoding.
     /// </summary>
     private readonly int _beamSize;
+
+    /// <summary>The published transcription loop over this model's network, exported graphs or supplied layers.</summary>
+    private WhisperRecognizer<T>? _recognizer;
+
+    private readonly Func<WhisperDimensions, WhisperDimensions>? _resize;
+
+    internal WhisperRecognizer<T> Recognizer => _recognizer ?? throw new InvalidOperationException("The model is not initialized.");
 
     /// <summary>
     /// Temperature for sampling (0 = greedy).
@@ -257,11 +229,6 @@ public partial class WhisperModel<T> : AudioNeuralNetworkBase<T>, ISpeechRecogni
     private readonly int _numHeads;
 
     /// <summary>
-    /// Feed-forward dimension.
-    /// </summary>
-    private readonly int _ffDim;
-
-    /// <summary>
     /// Disposed flag.
     /// </summary>
     private bool _disposed;
@@ -283,7 +250,7 @@ public partial class WhisperModel<T> : AudioNeuralNetworkBase<T>, ISpeechRecogni
     /// <summary>
     /// Gets whether this model can identify timestamps for each word.
     /// </summary>
-    public bool SupportsWordTimestamps => true;
+    public bool SupportsWordTimestamps => false;
 
     #endregion
 
@@ -332,15 +299,7 @@ public partial class WhisperModel<T> : AudioNeuralNetworkBase<T>, ISpeechRecogni
     /// <param name="architecture">The neural network architecture configuration.</param>
     /// <param name="encoderPath">Path to the encoder ONNX model.</param>
     /// <param name="decoderPath">Path to the decoder ONNX model.</param>
-    /// <param name="modelSize">Model size variant (Tiny, Base, Small, Medium, Large).</param>
-    /// <param name="language">Target language code (e.g., "en", "es"). Null for auto-detection.</param>
-    /// <param name="translate">Whether to translate non-English to English.</param>
-    /// <param name="sampleRate">Audio sample rate in Hz. Whisper expects 16000.</param>
-    /// <param name="numMels">Number of mel filterbank channels. Whisper uses 80.</param>
-    /// <param name="maxAudioLengthSeconds">Maximum audio length to process. Whisper uses 30s chunks.</param>
-    /// <param name="maxTokens">Maximum number of tokens to generate.</param>
-    /// <param name="beamSize">Beam size for beam search decoding.</param>
-    /// <param name="temperature">Sampling temperature (0 = greedy/deterministic).</param>
+    /// <param name="options">The checkpoint, the audio it is given and how text is decoded.</param>
     /// <param name="onnxOptions">ONNX runtime options.</param>
     /// <remarks>
     /// <para><b>For Beginners:</b> Use this constructor when you have downloaded Whisper ONNX models.
@@ -358,8 +317,7 @@ public partial class WhisperModel<T> : AudioNeuralNetworkBase<T>, ISpeechRecogni
     ///     architecture,
     ///     encoderPath: "whisper-base-encoder.onnx",
     ///     decoderPath: "whisper-base-decoder.onnx",
-    ///     modelSize: WhisperModelSize.Base,
-    ///     language: "en");  // English transcription
+    ///     new WhisperOptions { ModelSize = WhisperModelSize.Base, Language = "en" });
     /// </code>
     /// </para>
     /// </remarks>
@@ -392,26 +350,11 @@ public partial class WhisperModel<T> : AudioNeuralNetworkBase<T>, ISpeechRecogni
         _temperature = _options.Temperature;
 
         // Get model dimensions based on size
-        (_modelDim, _numEncoderLayers, _numDecoderLayers, _numHeads, _ffDim) = GetModelParameters(_options.ModelSize);
+        (_modelDim, _numEncoderLayers, _numDecoderLayers, _numHeads) = GetModelParameters(_options.ModelSize);
 
         // Set audio properties from base class
         SampleRate = _options.SampleRate;
         NumMels = _options.NumMels;
-
-        // Create tokenizer
-        _tokenizer = new WhisperTokenizer();
-
-        // Create mel spectrogram preprocessor with Whisper parameters
-        _melSpectrogram = new MelSpectrogram<T>(
-            sampleRate: _options.SampleRate,
-            nMels: _options.NumMels,
-            nFft: 400,      // Whisper uses 25ms windows at 16kHz
-            hopLength: WhisperHopLength, // Whisper uses 10ms hop at 16kHz
-            fMin: 0,
-            fMax: 8000,     // Whisper limits to 8kHz
-            logMel: false); // mel power: PreprocessAudio applies Whisper's own log scale
-
-        MelSpec = _melSpectrogram;
 
         // Load ONNX models with proper cleanup on failure
         // Falls back to the declared option rather than a fresh default, which is what made
@@ -436,7 +379,7 @@ public partial class WhisperModel<T> : AudioNeuralNetworkBase<T>, ISpeechRecogni
         }
 
         // Initialize supported languages
-        SupportedLanguages = GetSupportedLanguages();
+        SupportedLanguages = GetSupportedLanguages(_modelSize);
 
         // Default loss function (cross-entropy is standard for sequence-to-sequence ASR)
         _lossFunction = LossFunction;
@@ -448,16 +391,8 @@ public partial class WhisperModel<T> : AudioNeuralNetworkBase<T>, ISpeechRecogni
     /// Creates a Whisper network for training from scratch using native layers.
     /// </summary>
     /// <param name="architecture">The neural network architecture configuration.</param>
-    /// <param name="modelSize">Model size variant (determines layer dimensions).</param>
-    /// <param name="language">Target language code. Null for multilingual training.</param>
-    /// <param name="translate">Whether to train for translation task.</param>
-    /// <param name="sampleRate">Audio sample rate in Hz.</param>
-    /// <param name="numMels">Number of mel filterbank channels.</param>
-    /// <param name="maxAudioLengthSeconds">Maximum audio length to process.</param>
-    /// <param name="maxTokens">Maximum sequence length for decoder.</param>
-    /// <param name="beamSize">Beam size for inference.</param>
-    /// <param name="temperature">Sampling temperature.</param>
-    /// <param name="optimizer">Optimizer for training. If null, uses Adam with default settings.</param>
+    /// <param name="options">The checkpoint, the audio it is given and how text is decoded.</param>
+    /// <param name="optimizer">Optimizer for training. If null, uses the paper's AdamW recipe for the checkpoint.</param>
     /// <param name="lossFunction">Loss function for training. If null, uses cross-entropy.</param>
     /// <remarks>
     /// <para><b>For Beginners:</b> Use this constructor when you want to train a speech recognition
@@ -497,8 +432,20 @@ public partial class WhisperModel<T> : AudioNeuralNetworkBase<T>, ISpeechRecogni
         WhisperOptions? options = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null)
+        : this(architecture, options, null, optimizer, lossFunction)
+    {
+    }
+
+    /// <summary>A native network of the options' dimensions as <paramref name="resize"/> changes them, not a released checkpoint's.</summary>
+    internal WhisperModel(
+        NeuralNetworkArchitecture<T> architecture,
+        WhisperOptions? options,
+        Func<WhisperDimensions, WhisperDimensions>? resize,
+        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
+        ILossFunction<T>? lossFunction = null)
         : base(architecture: architecture, lossFunction ?? new CrossEntropyWithLogitsLoss<T>())
     {
+        _resize = resize;
         _options = options ?? new WhisperOptions();
         _options.Validate();
         Options = _options;
@@ -513,28 +460,14 @@ public partial class WhisperModel<T> : AudioNeuralNetworkBase<T>, ISpeechRecogni
         _temperature = _options.Temperature;
 
         // Get model dimensions based on size
-        (_modelDim, _numEncoderLayers, _numDecoderLayers, _numHeads, _ffDim) = GetModelParameters(_options.ModelSize);
+        (_modelDim, _numEncoderLayers, _numDecoderLayers, _numHeads) = GetModelParameters(_options.ModelSize);
 
         // Set audio properties from base class
         SampleRate = _options.SampleRate;
         NumMels = _options.NumMels;
 
-        // Create tokenizer
-        _tokenizer = new WhisperTokenizer();
-
-        _melSpectrogram = new MelSpectrogram<T>(
-            sampleRate: _options.SampleRate,
-            nMels: _options.NumMels,
-            nFft: 400,
-            hopLength: WhisperHopLength,
-            fMin: 0,
-            fMax: 8000,
-            logMel: false); // mel power: PreprocessAudio applies Whisper's own log scale
-
-        MelSpec = _melSpectrogram;
-
         // Initialize supported languages
-        SupportedLanguages = GetSupportedLanguages();
+        SupportedLanguages = GetSupportedLanguages(_modelSize);
 
         // Initialize training components
         _optimizer = optimizer
@@ -550,54 +483,47 @@ public partial class WhisperModel<T> : AudioNeuralNetworkBase<T>, ISpeechRecogni
     #region Initialization
 
     /// <summary>
-    /// Initializes layers following the golden standard pattern.
+    /// Builds the openai-whisper network for this checkpoint, or takes the layers the architecture supplies.
     /// </summary>
     protected override void InitializeLayers()
     {
-        // ONNX mode - layers are handled by ONNX runtime
-        if (!_useNativeMode)
+        int seed = _options.Seed ?? 0;
+        // Two mel frames per encoder position: 50 positions a second.
+        var dimensions = new WhisperDimensions(_numMels, 50 * _maxAudioLengthSeconds, _modelDim, _numHeads, _numEncoderLayers,
+            _modelSize == WhisperModelSize.LargeV3 ? WhisperVocabSize + 1 : WhisperVocabSize, 448, _modelDim, _numHeads, _numDecoderLayers);
+        if (_resize is not null) dimensions = _resize(dimensions);
+        if (_useNativeMode && !(Architecture.Layers is { Count: > 0 }))
         {
+            var layers = new List<LayerBase<T>>();
+            _recognizer = new WhisperRecognizer<T>(Engine, layers, dimensions, seed, _translate, _beamSize, _maxTokens);
+            if (_resize is null && ReleasedName(_modelSize) is { } release) _recognizer.Network.SetAlignmentHeads(OpenAiWhisperNetwork<T>.ReleasedAlignmentHeads[release]);
+            Layers.AddRange(layers);
             return;
         }
 
-        // Golden Standard Pattern:
-        // 1. Check if user provided custom layers
-        // 2. If yes, use them (full customization)
-        // 3. If no, use LayerHelper.CreateDefaultWhisperLayers()
-        if (Architecture.Layers is not null && Architecture.Layers.Count > 0)
+        if (_useNativeMode)
         {
-            Layers.AddRange(Architecture.Layers);
+            Layers.AddRange(Architecture.Layers!);
             ValidateLayerConfiguration(Layers);
-            _decoderStartIndex = FindDecoderStart(Layers);
+            _decoderStartIndex = _options.EncoderLayerCount ?? FindDecoderStart(Layers);
+            if (_decoderStartIndex < 1 || _decoderStartIndex >= Layers.Count)
+                throw new ArgumentOutOfRangeException(nameof(_options.EncoderLayerCount), _decoderStartIndex,
+                    $"EncoderLayerCount must leave at least one encoder and one decoder layer of the {Layers.Count} supplied.");
         }
-        else
-        {
-            // Calculate max frames from audio parameters
-            int maxFrames = (SampleRate * _maxAudioLengthSeconds) / WhisperHopLength;
-
-            // Use default Whisper architecture
-            Layers.AddRange(LayerHelper<T>.CreateDefaultWhisperLayers(
-                modelDim: _modelDim,
-                numEncoderLayers: _numEncoderLayers,
-                numDecoderLayers: _numDecoderLayers,
-                numHeads: _numHeads,
-                ffDim: _ffDim,
-                numMels: _numMels,
-                maxFrames: maxFrames,
-                maxTokens: _maxTokens,
-                vocabSize: WhisperVocabSize,
-                dropoutRate: 0.0));
-
-            // FOUND FROM THE LAYERS, not recomputed from the parameters that built them. The old
-            // arithmetic (3 + _numEncoderLayers + 1) assumed one layer per encoder block; the factory
-            // actually emits five per block -- attention, norm, two dense, norm -- plus a conditional
-            // dropout. At the default six encoder layers the boundary landed inside the encoder, so
-            // the "decoder" pass replayed encoder layers and the encoder pass stopped early. Asking
-            // the built list where its token embedding is cannot drift from the factory the way a
-            // parallel formula does.
-            _decoderStartIndex = FindDecoderStart(Layers);
-        }
+        _recognizer = new WhisperRecognizer<T>(Engine, new WhisperLayerBackend<T>(Engine, dimensions, EncodeWindow, ForwardDecoder), seed, _translate, _beamSize, _maxTokens);
     }
+
+    private static string? ReleasedName(WhisperModelSize size) => size switch
+    {
+        WhisperModelSize.Tiny => "tiny",
+        WhisperModelSize.Base => "base",
+        WhisperModelSize.Small => "small",
+        WhisperModelSize.Medium => "medium",
+        WhisperModelSize.Large => "large-v1",
+        WhisperModelSize.LargeV2 => "large-v2",
+        WhisperModelSize.LargeV3 => "large-v3",
+        _ => null,
+    };
 
     private static int FindDecoderStart(List<ILayer<T>> layers)
     {
@@ -627,83 +553,61 @@ public partial class WhisperModel<T> : AudioNeuralNetworkBase<T>, ISpeechRecogni
         }
     }
 
-    private static (int modelDim, int encoderLayers, int decoderLayers, int heads, int ffDim) GetModelParameters(WhisperModelSize size)
+    private static (int modelDim, int encoderLayers, int decoderLayers, int heads) GetModelParameters(WhisperModelSize size)
     {
         return size switch
         {
-            WhisperModelSize.Tiny => (384, 4, 4, 6, 1536),
-            WhisperModelSize.Base => (512, 6, 6, 8, 2048),
-            WhisperModelSize.Small => (768, 12, 12, 12, 3072),
-            WhisperModelSize.Medium => (1024, 24, 24, 16, 4096),
-            WhisperModelSize.Large or WhisperModelSize.LargeV2 or WhisperModelSize.LargeV3 => (1280, 32, 32, 20, 5120),
-            _ => (512, 6, 6, 8, 2048) // Default to Base
+            WhisperModelSize.Tiny => (384, 4, 4, 6),
+            WhisperModelSize.Base => (512, 6, 6, 8),
+            WhisperModelSize.Small => (768, 12, 12, 12),
+            WhisperModelSize.Medium => (1024, 24, 24, 16),
+            WhisperModelSize.Large or WhisperModelSize.LargeV2 or WhisperModelSize.LargeV3 => (1280, 32, 32, 20),
+            _ => (512, 6, 6, 8) // Default to Base
         };
     }
 
-    private static IReadOnlyList<string> GetSupportedLanguages()
-    {
-        // All Whisper models support these 99 languages
-        return new[]
-        {
-            "en", "zh", "de", "es", "ru", "ko", "fr", "ja", "pt", "tr",
-            "pl", "ca", "nl", "ar", "sv", "it", "id", "hi", "fi", "vi",
-            "he", "uk", "el", "ms", "cs", "ro", "da", "hu", "ta", "no",
-            "th", "ur", "hr", "bg", "lt", "la", "mi", "ml", "cy", "sk",
-            "te", "fa", "lv", "bn", "sr", "az", "sl", "kn", "et", "mk",
-            "br", "eu", "is", "hy", "ne", "mn", "bs", "kk", "sq", "sw",
-            "gl", "mr", "pa", "si", "km", "sn", "yo", "so", "af", "oc",
-            "ka", "be", "tg", "sd", "gu", "am", "yi", "lo", "uz", "fo",
-            "ht", "ps", "tk", "nn", "mt", "sa", "lb", "my", "bo", "tl",
-            "mg", "as", "tt", "haw", "ln", "ha", "ba", "jw", "su"
-        };
-    }
+    // 99 languages, and Cantonese from large-v3 on.
+    private static IReadOnlyList<string> GetSupportedLanguages(WhisperModelSize size) =>
+        WhisperTiktoken.LanguageCodes.Take(size == WhisperModelSize.LargeV3 ? 100 : 99).ToList();
 
     #endregion
 
     #region ISpeechRecognizer Implementation
 
     /// <summary>
-    /// Transcribes audio to text.
+    /// Transcribes a recording of any length (openai-whisper's <c>transcribe</c>), or translates it to English when
+    /// <see cref="Translate"/> is set.
     /// </summary>
-    /// <param name="audio">Audio waveform tensor [batch, samples] or [samples].</param>
-    /// <param name="language">Optional language code. Auto-detected if null.</param>
-    /// <param name="includeTimestamps">Whether to include word-level timestamps. When null,
-    /// the model's configured <c>ReturnTimestamps</c> is used.</param>
-    /// <returns>Transcription result containing text and optional timestamps.</returns>
+    /// <param name="audio">The mono recording at the configured sample rate.</param>
+    /// <param name="language">The language spoken; null uses the configured language, or detects it.</param>
+    /// <param name="includeTimestamps">Whether to return the timed segments.</param>
     public TranscriptionResult<T> Transcribe(Tensor<T> audio, string? language = null, bool? includeTimestamps = null)
     {
         ThrowIfDisposed();
-
-        // The declared ReturnTimestamps was unreachable while this defaulted to false: a caller
-        // who configured it still got no timestamps unless they also passed the argument.
-
-        var stopwatch = Stopwatch.StartNew();
-
-        // Override language if specified
-        string effectiveLanguage = language ?? _language ?? "en";
-
-        // Preprocess audio to mel spectrogram
-        var melFeatures = PreprocessAudio(audio);
-
-        // Encode audio features
-        var encoderOutput = EncodeAudio(melFeatures);
-
-        // Decode to text tokens with confidence
-        var (tokens, confidence) = DecodeTokens(encoderOutput, effectiveLanguage);
-
-        // Convert tokens to text
-        var text = _tokenizer.Decode(tokens);
-
-        stopwatch.Stop();
-
+        var result = Recognizer.Transcribe(ExtractHostAudioSamples(AtWhisperRate(audio)), language ?? _language, wordTimestamps: false, Temperatures());
         return new TranscriptionResult<T>
         {
-            Text = text,
-            Language = effectiveLanguage,
-            Confidence = NumOps.FromDouble(confidence),
-            DurationSeconds = (double)audio.Length / SampleRate,
-            Segments = ResolveReturnTimestamps(includeTimestamps) ? ExtractSegments(tokens, text) : Array.Empty<TranscriptionSegment<T>>()
+            Text = result.Text,
+            Language = result.Language,
+            Confidence = result.Confidence,
+            DurationSeconds = audio.Length / (double)SampleRate,
+            Segments = ResolveReturnTimestamps(includeTimestamps) ? result.Segments : Array.Empty<TranscriptionSegment<T>>()
         };
+    }
+
+    // openai-whisper's fallback: from the configured temperature to 1 in steps of 0.2.
+    private double[] Temperatures() =>
+        Enumerable.Range(0, 6).Select(i => _temperature + 0.2 * i).Where(t => t < 1.0 + 1e-6).ToArray();
+
+    private Tensor<T> AtWhisperRate(Tensor<T> audio)
+    {
+        if (SampleRate == WhisperSampleRate) return audio;
+        int rows = audio.Rank == 1 ? 1 : audio.Shape[0], length = audio.Length / rows;
+        var resampled = Enumerable.Range(0, rows)
+            .Select(r => Resampling.SoxrResampler.LibrosaResample(ExtractHostAudioSamples(audio, r * length, length), SampleRate, WhisperSampleRate)).ToArray();
+        var values = resampled.SelectMany(row => row).ToArray();
+        var shape = audio.Rank == 1 ? new[] { values.Length } : new[] { rows, resampled[0].Length };
+        return new Tensor<double>(shape, new Vector<double>(values)).Cast<T>();
     }
 
     /// <summary>
@@ -719,86 +623,21 @@ public partial class WhisperModel<T> : AudioNeuralNetworkBase<T>, ISpeechRecogni
     }
 
     /// <summary>
-    /// Detects the language spoken in the audio.
+    /// Detects the language spoken in the recording's first window.
     /// </summary>
     public string DetectLanguage(Tensor<T> audio)
     {
-        var probabilities = DetectLanguageProbabilities(audio);
-        if (probabilities.Count == 0)
-            throw new InvalidOperationException("Sequence contains no elements");
-
-        // First language with the highest probability (a stable descending sort's head); NaN ranks last.
-        var languages = probabilities.Keys.ToArray();
-        var scores = new Tensor<T>(probabilities.Values.ToArray(), [1, languages.Length]);
-        var cleaned = AiDotNet.Helpers.NanToNumHelper.Apply(Engine, scores, double.NegativeInfinity, double.PositiveInfinity, double.NegativeInfinity);
-        return languages[Engine.TensorArgMax(cleaned, 1).ToArray()[0]];
+        ThrowIfDisposed();
+        return DetectNativeWhisperLanguage(AtWhisperRate(audio), Recognizer);
     }
 
     /// <summary>
-    /// Gets language detection probabilities for the audio.
+    /// Gets every supported language's probability for the recording's first window (openai-whisper's <c>detect_language</c>).
     /// </summary>
     public IReadOnlyDictionary<string, T> DetectLanguageProbabilities(Tensor<T> audio)
     {
         ThrowIfDisposed();
-
-        // Preprocess audio
-        var melFeatures = PreprocessAudio(audio);
-
-        // Encode audio
-        var encoderOutput = EncodeAudio(melFeatures);
-
-        // Get language token probabilities from decoder
-        if (OnnxDecoder is null && !_useNativeMode)
-            throw new InvalidOperationException("Decoder not loaded.");
-
-        // Create initial token sequence for language detection
-        var initialTokens = new Tensor<T>([1, 1]);
-        initialTokens[0, 0] = NumOps.FromDouble(_tokenizer.StartOfTranscript);
-
-        Tensor<T> logits;
-        if (_useNativeMode)
-        {
-            // Native mode: run through decoder layers
-            logits = ForwardDecoder(initialTokens, encoderOutput);
-        }
-        else
-        {
-            var inputs = new Dictionary<string, Tensor<T>>
-            {
-                ["encoder_hidden_states"] = encoderOutput,
-                ["input_ids"] = initialTokens
-            };
-            var output = (OnnxDecoder ?? throw new InvalidOperationException("OnnxDecoder has not been initialized.")).Run(inputs);
-            logits = output.Values.First();
-        }
-
-        // Extract language token logits from the first decoder position with one gather
-        int vocabSize = logits.Shape[^1];
-        var languages = new List<string>();
-        var languageTokens = new List<int>();
-        foreach (var lang in SupportedLanguages)
-        {
-            var langToken = _tokenizer.GetLanguageToken(lang);
-            if (langToken >= 0 && langToken < vocabSize)
-            {
-                languages.Add(lang);
-                languageTokens.Add((int)langToken);
-            }
-        }
-
-        var languageProbs = new Dictionary<string, T>();
-        if (languages.Count > 0)
-        {
-            var firstPosition = Engine.TensorSlice(logits, [0, 0, 0], [1, 1, vocabSize]).Reshape([vocabSize]);
-            var languageLogits = Engine.TensorIndexSelect(firstPosition, new Tensor<int>(languageTokens.ToArray(), [languageTokens.Count]), 0).ToArray();
-            for (int i = 0; i < languages.Count; i++)
-            {
-                languageProbs[languages[i]] = languageLogits[i];
-            }
-        }
-
-        // Apply softmax
-        return ApplySoftmax(languageProbs);
+        return DetectNativeWhisperLanguageProbabilities(AtWhisperRate(audio), Recognizer);
     }
 
     /// <summary>
@@ -814,75 +653,20 @@ public partial class WhisperModel<T> : AudioNeuralNetworkBase<T>, ISpeechRecogni
     #region AudioNeuralNetworkBase Implementation
 
     /// <summary>
-    /// Preprocesses raw audio for model input.
+    /// Whisper's log-mel spectrogram of one window (<c>pad_or_trim</c>, then <c>log_mel_spectrogram</c>):
+    /// <c>[frames, mels]</c>, or <c>[batch, frames, mels]</c>.
     /// </summary>
     protected override Tensor<T> PreprocessAudio(Tensor<T> rawAudio)
     {
-        // Pad or truncate to max length
-        int targetLength = SampleRate * _maxAudioLengthSeconds;
-        var paddedAudio = PadOrTruncate(rawAudio, targetLength);
-
-        // OpenAI Whisper computes a centered 400-point STFT and removes its
-        // final time frame (`stft[..., :-1]`), leaving exactly 3000 frames for
-        // a 30-second chunk (and proportionally fewer for shorter chunks).
-        int expectedFrames = targetLength / WhisperHopLength;
-
-        // whisper.audio.log_mel_spectrogram exactly (the release's mel filters, periodic Hann, log10 floored at
-        // 1e-10, clamped to max - 8, then (x + 4) / 4), which is the input a Whisper encoder (an ONNX export of the
-        // released weights included) was trained on. The dB scale this fed before ranged over -80..+34 instead of
-        // about -1..1.5.
-        if (SampleRate == WhisperSampleRate && _numMels is 80 or 128)
-        {
-            if (paddedAudio.Rank == 1)
-                return TrimMelFrames(WhisperLogMel(paddedAudio), expectedFrames);
-
-            int batch = paddedAudio.Shape[0];
-            var items = new Tensor<T>[batch];
-            for (int b = 0; b < batch; b++)
-            {
-                var row = Engine.TensorSlice(paddedAudio, [b, 0], [1, paddedAudio.Shape[1]]);
-                items[b] = TrimMelFrames(WhisperLogMel(row), expectedFrames);
-            }
-            return Engine.TensorStack(items, 0);
-        }
-
-        // Other configurations have no released filter table: the same log scale over this model's mel power.
-        return TrimMelFrames(WhisperLogScale(_melSpectrogram.Forward(paddedAudio)), expectedFrames);
+        var audio = AtWhisperRate(rawAudio);
+        int rows = audio.Rank == 1 ? 1 : audio.Shape[0];
+        var windows = new Tensor<T>[rows];
+        for (int r = 0; r < rows; r++)
+            windows[r] = Engine.TensorTranspose(Recognizer.WindowTensor(SliceBatchAudioRow(audio, r, rows))).Contiguous();
+        return audio.Rank == 1 ? windows[0] : Engine.TensorStack(windows, 0);
     }
 
     private const int WhisperSampleRate = 16000;
-
-    /// <summary><see cref="OpenAiWhisperTranscriber{T}.LogMelSpectrogram(Tensor{T}, int, int)"/> of one waveform,
-    /// frame-major: <c>[frames, NumMels]</c>.</summary>
-    private Tensor<T> WhisperLogMel(Tensor<T> audio)
-    {
-        var mel = OpenAiWhisperTranscriber<T>.LogMelSpectrogram(audio, _numMels);
-        return Engine.TensorTranspose(mel).Contiguous();
-    }
-
-    /// <summary>Whisper's log scale on a mel power spectrogram <c>[frames, mels]</c> or <c>[batch, frames, mels]</c>:
-    /// x = log10(max(p, 1e-10)), x = max(x, max(x) - 8) per waveform, (x + 4) / 4.</summary>
-    private Tensor<T> WhisperLogScale(Tensor<T> power)
-    {
-        if (power.Rank == 3)
-        {
-            var items = new Tensor<T>[power.Shape[0]];
-            for (int b = 0; b < items.Length; b++)
-            {
-                var item = Engine.Reshape(
-                    Engine.TensorSlice(power, [b, 0, 0], [1, power.Shape[1], power.Shape[2]]),
-                    [power.Shape[1], power.Shape[2]]);
-                items[b] = WhisperLogScale(item);
-            }
-            return Engine.TensorStack(items, 0);
-        }
-
-        using var noGrad = new Tensors.Engines.Autodiff.NoGradScope<T>();
-        var log = Engine.TensorLog10(Engine.TensorMax(power, NumOps.FromDouble(1e-10)));
-        T max = Engine.TensorMaxValue(log);
-        var clipped = Engine.TensorMax(log, NumOps.Subtract(max, NumOps.FromDouble(8.0)));
-        return Engine.TensorDivideScalar(Engine.TensorAddScalar(clipped, NumOps.FromDouble(4.0)), NumOps.FromDouble(4.0));
-    }
 
     /// <summary>
     /// Postprocesses model output into the final result format.
@@ -894,74 +678,36 @@ public partial class WhisperModel<T> : AudioNeuralNetworkBase<T>, ISpeechRecogni
     }
 
     /// <summary>
-    /// Makes a prediction using the model.
-    /// </summary>
-    protected override Tensor<T> PredictCore(Tensor<T> input)
-    {
-        // Whisper's layer stack consumes frame-major log-mel features [.., frames, NumMels], and
-        // Transcribe() feeds a RAW waveform and calls PreprocessAudio itself. Unconditionally
-        // re-featurizing here made Predict disagree with Train (which forwards `input` straight
-        // through Layers) and pushed an already-featurized tensor back through PadOrTruncate ->
-        // a 30 s zero-padded buffer -> the STFT. Detect features that are already mel-shaped.
-        var preprocessed = EnsureMelFeatures(input);
-
-        if (!_useNativeMode)
-        {
-            return RunOnnxInference(preprocessed);
-        }
-        else
-        {
-            return Forward(preprocessed);
-        }
-    }
-
-    /// <summary>
-    /// Runs native Whisper encoder-decoder inference from preprocessed log-mel features.
-    /// A single start-of-transcript token is used so the returned tensor contains the
-    /// next-token vocabulary logits; autoregressive generation remains in Transcribe.
-    /// </summary>
-    protected override Tensor<T> Forward(Tensor<T> input)
-    {
-        var encoderOutput = EncodeAudio(input);
-        int batchSize = encoderOutput.Rank >= 3 ? encoderOutput.Shape[0] : 1;
-        var initialTokens = new Tensor<T>([batchSize, 1]);
-        initialTokens.Fill(NumOps.FromDouble(_tokenizer.StartOfTranscript));
-
-        return ForwardDecoder(initialTokens, encoderOutput);
-    }
-
-    /// <summary>
-    /// Runs paper-correct teacher-forced native training: waveform to log-mel,
-    /// audio encoder, shifted transcript tokens, decoder vocabulary logits.
+    /// The decoder's logits after each start token, <c>[4, vocabulary]</c> or <c>[batch, 4, vocabulary]</c>.
     /// </summary>
     /// <remarks>
-    /// <b>EnsureMelFeatures, not PreprocessAudio.</b> The tape reaches this method with a tensor that is
-    /// ALREADY log-mel: <c>Train</c> calls <c>TrainWithTape(EnsureMelFeatures(input), ...)</c>. Calling
-    /// <c>PreprocessAudio</c> here featurized it a second time -- <c>PadOrTruncate</c> accepts rank 2,
-    /// reads <c>Shape[^1]</c> as a sample count, and expands a <c>[frames, 80]</c> mel tensor into
-    /// <c>[frames, 480000]</c> before the STFT ever runs. That is the same double-featurization this PR
-    /// fixes elsewhere, reintroduced on the one path that only training takes.
+    /// The input is a waveform, or log-mel features <c>[.., frames, mels]</c>. The start tokens name the language and the
+    /// task; <see cref="Transcribe"/> is the call that returns text.
     /// </remarks>
-    public override Tensor<T> ForwardForTraining(Tensor<T> input)
-    {
-        var melFeatures = EnsureMelFeatures(input);
-        var encoderOutput = EncodeAudio(melFeatures);
-        var tokens = _teacherForcingTokens;
-        if (tokens is null)
-        {
-            // Reached from outside a training step -- the adversarial attacks call this directly. The
-            // decoder then sees only a start token, which is a legitimate forward but a DIFFERENT
-            // function from the teacher-forced one training minimizes. Saying so is the point: the
-            // difference is otherwise invisible, since both return well-formed vocabulary logits.
-            System.Diagnostics.Trace.TraceWarning(
-                "AiDotNet.WhisperModel.ForwardForTraining: called outside Train, so there is no " +
-                "ground-truth token prefix to condition on. Decoding from the start token alone. " +
-                "This is not the teacher-forced function used during training.");
-            tokens = CreateStartTokens(batchSize: 1, sequenceLength: 1);
-        }
+    protected override Tensor<T> PredictCore(Tensor<T> input) => PromptLogits(EnsureMelFeatures(input));
 
-        return ForwardDecoder(tokens, encoderOutput);
+    private Tensor<T> PromptLogits(Tensor<T> features)
+    {
+        int rows = features.Rank == 2 ? 1 : features.Shape[0];
+        var outputs = new Tensor<T>[rows];
+        for (int r = 0; r < rows; r++) outputs[r] = Recognizer.PromptLogits(WindowRow(features, r), _language ?? "en");
+        return features.Rank == 2 ? outputs[0] : Engine.TensorStack(outputs, 0);
     }
+
+    // Row r of the features as the network's [mels, frames].
+    private Tensor<T> WindowRow(Tensor<T> features, int r)
+    {
+        int frames = features.Shape[^2], mels = features.Shape[^1];
+        var row = features.Rank == 2 ? features : Engine.Reshape(Engine.TensorSlice(features, new[] { r, 0, 0 }, new[] { 1, frames, mels }), new[] { frames, mels });
+        return Engine.TensorPermute(row, new[] { 1, 0 });
+    }
+
+    /// <inheritdoc/>
+    protected override Tensor<T> Forward(Tensor<T> input) => PromptLogits(EnsureMelFeatures(input));
+
+    /// <inheritdoc/>
+    /// <remarks>Without a transcript there is nothing to teacher-force, so this is the start tokens' logits, as in prediction.</remarks>
+    public override Tensor<T> ForwardForTraining(Tensor<T> input) => PromptLogits(EnsureMelFeatures(input));
 
     /// <inheritdoc />
     /// <remarks>In this mode the weights belong to the loaded graph. The base refuses the
@@ -969,77 +715,63 @@ public partial class WhisperModel<T> : AudioNeuralNetworkBase<T>, ISpeechRecogni
     /// repeated -- and cannot be applied to one surface and forgotten on another.</remarks>
     protected override bool SupportsParameterMutation => _useNativeMode;
     /// <inheritdoc/>
-    /// <remarks>Audio is converted to log-mel features, as for transcription.</remarks>
-    protected override (Tensor<T> Input, Tensor<T>? Target) PrepareTrainingPair(Tensor<T> input, Tensor<T>? target, long draw)
-        => (EnsureMelFeatures(input), target);
-
-    /// <inheritdoc/>
     /// <remarks>
-    /// A training step holds the training gate, and the decoder is teacher-forced with the target transcript's tokens
-    /// (Radford et al. 2022).
+    /// Teacher forcing (Radford et al. 2022, section 2.3): the decoder reads the start tokens and the transcript, and the
+    /// loss covers the transcript and the end token. The target holds the transcript's token ids, or a distribution over the
+    /// vocabulary per token.
     /// </remarks>
-    protected override void OnTrainingStepStarting(Tensor<T> input, Tensor<T> target)
+    /// <inheritdoc />
+    public override double MaxGradNormValue => _options?.MaxGradNorm ?? 1.0;
+
+    protected override bool TryApplyLearningRule(Tensor<T> input, Tensor<T> target)
     {
-        base.OnTrainingStepStarting(input, target);
-        System.Threading.Monitor.Enter(_trainingGate);
-        try
-        {
-            _teacherForcingTokens = CreateTeacherForcingTokens(target);
-        }
-        catch
-        {
-            // OnTrainingStepEnded runs only once this hook returns.
-            System.Threading.Monitor.Exit(_trainingGate);
-            throw;
-        }
+        if (!_useNativeMode) return false;
+        var features = EnsureMelFeatures(input);
+        var transcripts = Transcripts(features, target);
+        TrainWithCustomObjective(features, target, (x, _) => TranscriptLoss(x, transcripts), _optimizer);
+        return true;
     }
 
-    /// <inheritdoc/>
-    protected override void OnTrainingStepEnded(bool succeeded)
+    TrainingObjectiveKind ITrainingObjectiveProvider<T>.TrainingObjectiveKind => TrainingObjectiveKind.Supervised;
+
+    Tensor<T> ITrainingObjectiveProvider<T>.ResolveTrainingTarget(Tensor<T> input, Tensor<T> proposedTarget) => proposedTarget;
+
+    T ITrainingObjectiveProvider<T>.EvaluateTrainingObjective(Tensor<T> input, Tensor<T> target)
     {
-        _teacherForcingTokens = null;
-        System.Threading.Monitor.Exit(_trainingGate);
-        base.OnTrainingStepEnded(succeeded);
+        using var _ = new Tensors.Engines.Autodiff.NoGradScope<T>();
+        var features = EnsureMelFeatures(input);
+        return TranscriptLoss(features, Transcripts(features, target)).AsSpan()[0];
     }
 
-    /// <summary>
-    /// Converts a raw waveform to log-mel features, passing through tensors that are already
-    /// mel-shaped. Shared by <see cref="PredictCore"/> and <see cref="Train"/> so the inference and
-    /// training pipelines cannot drift apart again.
-    /// </summary>
-    /// <summary>
-    /// Whisper's STFT hop: 10 ms at 16 kHz.
-    /// </summary>
-    /// <remarks>
-    /// One constant because this number was written out four times -- twice as a constructor argument to
-    /// the mel front-end and twice as a divisor deriving a frame count from a sample count. Those two
-    /// roles must agree exactly: if a copy of the divisor drifts from the hop the front-end actually
-    /// used, <c>TrimMelFrames</c> trims to the wrong length and the encoder is handed a silently
-    /// mis-sized tensor rather than an error.
-    /// </remarks>
-    private const int WhisperHopLength = 160;
+    private int[][] Transcripts(Tensor<T> features, Tensor<T> target)
+    {
+        int rows = features.Rank == 2 ? 1 : features.Shape[0];
+        return Enumerable.Range(0, rows)
+            .Select(r => Recognizer.TranscriptTokens(SliceBatchTargetRow(target, r, rows, width => width == Recognizer.Vocabulary))).ToArray();
+    }
 
-    /// <summary>
-    /// Whisper's multilingual vocabulary size.
-    /// </summary>
-    /// <remarks>
-    /// Written out twice before -- once configuring the decoder in <c>InitializeLayers</c> and once as a
-    /// local <c>const</c> in <c>CreateTeacherForcingTokens</c>, where it decides whether a target tensor
-    /// is a soft distribution by testing <c>Shape[^1] == vocabSize</c>. If those two ever disagreed, the
-    /// soft-target branch would silently stop recognising its own decoder's output and fall through to
-    /// the hard-token path, reading a probability as a token id.
-    /// </remarks>
+    // The batch's mean loss.
+    private Tensor<T> TranscriptLoss(Tensor<T> features, int[][] transcripts)
+    {
+        Tensor<T>? total = null;
+        for (int r = 0; r < transcripts.Length; r++)
+        {
+            var loss = Engine.Reshape(Recognizer.TranscriptLoss(WindowRow(features, r), transcripts[r], _language ?? "en", _lossFunction), new[] { 1 });
+            total = total is null ? loss : Engine.TensorAdd(total, loss);
+        }
+        if (total is null) throw new ArgumentException("No audio.", nameof(features));
+        return transcripts.Length == 1 ? total : Engine.TensorMultiplyScalar(total, NumOps.FromDouble(1.0 / transcripts.Length));
+    }
+
+
+    /// <summary>The multilingual vocabulary; large-v3 has one more token, for its hundredth language.</summary>
     private const int WhisperVocabSize = 51865;
 
-    private Tensor<T> EnsureMelFeatures(Tensor<T> input)
-    {
-        // Whisper's layer stack consumes frame-major log-mel features [.., frames, NumMels], while
-        // Transcribe() feeds a RAW waveform and calls PreprocessAudio itself. Re-featurizing
-        // unconditionally would push an already-featurized tensor back through PadOrTruncate -> a
-        // 30 s zero-padded buffer -> the STFT, so detect features that are already mel-shaped.
-        bool alreadyMelFeatures = input.Rank >= 2 && input.Shape[input.Rank - 1] == _numMels;
-        return alreadyMelFeatures ? input : PreprocessAudio(input);
-    }
+    /// <summary>
+    /// The log-mel features of a waveform; features, recognized by their mel axis, pass through.
+    /// </summary>
+    private Tensor<T> EnsureMelFeatures(Tensor<T> input) =>
+        input.Rank >= 2 && input.Shape[input.Rank - 1] == _numMels ? input : PreprocessAudio(input);
 
     /// <summary>
     /// Gets metadata about the model.
@@ -1073,175 +805,23 @@ public partial class WhisperModel<T> : AudioNeuralNetworkBase<T>, ISpeechRecogni
 
     #region Private Methods
 
-    private Tensor<T> PadOrTruncate(Tensor<T> audio, int targetLength)
-    {
-        if (audio.Rank is not (1 or 2))
-        {
-            throw new ArgumentException(
-                $"Whisper audio must have shape [samples] or [batch, samples], got [{string.Join(", ", audio.Shape)}].",
-                nameof(audio));
-        }
-
-        int currentLength = audio.Shape[^1];
-
-        if (currentLength == targetLength)
-        {
-            return audio;
-        }
-
-        // Zero pad or truncate the last axis (a fresh tensor, off the tape like the copy it replaces).
-        return ResizeAxis(audio, audio.Rank - 1, targetLength);
-    }
-
-    /// <summary>
-    /// A new tensor equal to <paramref name="source"/> truncated or zero padded to <paramref name="length"/>
-    /// along <paramref name="axis"/>. It is not recorded on the gradient tape.
-    /// </summary>
-    private Tensor<T> ResizeAxis(Tensor<T> source, int axis, int length)
-    {
-        using var _ = new Tensors.Engines.Autodiff.NoGradScope<T>();
-        int current = source.Shape[axis];
-        int keep = Math.Min(current, length);
-        var start = new int[source.Rank];
-        var kept = source.Shape.ToArray();
-        kept[axis] = keep;
-        var head = new Tensor<T>(Engine.TensorSlice(source, start, kept).ToArray(), kept);
-        if (keep == length)
-        {
-            return head;
-        }
-
-        var padShape = source.Shape.ToArray();
-        padShape[axis] = length - keep;
-        return Engine.TensorConcatenate(new[] { head, new Tensor<T>(padShape) }, axis);
-    }
-
-    /// <summary>
-    /// Resizes a mel spectrogram to exactly <paramref name="frameCount"/> frames, padding as well as
-    /// trimming.
-    /// </summary>
-    /// <remarks>
-    /// <b>It only trimmed.</b> Both branches sized the output with <c>Math.Min</c>, so a long
-    /// spectrogram was cut to length and a SHORT one passed through unchanged -- the one case with no
-    /// symptom. OpenAI Whisper pads the mel spectrogram to exactly the chunk's frame count; it does not
-    /// accept fewer. A short input shifts the encoder's positional encoding relative to the audio
-    /// content, which degrades the transcription with no error and no log line. The output tensor is now
-    /// allocated at <paramref name="frameCount"/> and the copy bound is the smaller of the two, so the
-    /// tail stays zero -- which is what padding a log-mel buffer means here.
-    /// </remarks>
-    private Tensor<T> TrimMelFrames(Tensor<T> melSpec, int frameCount)
-    {
-        if (melSpec.Rank == 2)
-        {
-            return ResizeAxis(melSpec, 0, frameCount);
-        }
-
-        if (melSpec.Rank == 3)
-        {
-            return ResizeAxis(melSpec, 1, frameCount);
-        }
-
-        throw new InvalidOperationException(
-            $"Whisper mel preprocessing expected rank 2 or 3, got rank {melSpec.Rank}.");
-    }
-
-    private Tensor<T> CreateTeacherForcingTokens(Tensor<T> target)
-    {
-        const int vocabSize = WhisperVocabSize;
-        bool softTargets = target.Rank >= 2 && target.Shape[^1] == vocabSize;
-        int batchSize = target.Rank >= (softTargets ? 3 : 2) ? target.Shape[0] : 1;
-        int sequenceLength = softTargets
-            ? target.Shape[^2]
-            : target.Shape[^1];
-        if (sequenceLength <= 1)
-        {
-            return CreateStartTokens(batchSize, sequenceLength);
-        }
-
-        // Token ids per (batch, position): the arg-max of each soft distribution (first maximum wins),
-        // or the rounded hard label clamped into the vocabulary (NaN -> 0).
-        Tensor<T> ids;
-        using (new Tensors.Engines.Autodiff.NoGradScope<T>())
-        {
-            if (softTargets)
-            {
-                var distributions = Engine.Reshape(target, [batchSize * sequenceLength, vocabSize]);
-                ids = Engine.TensorArgMax(distributions, 1).Cast<T>().Reshape([batchSize, sequenceLength]);
-            }
-            else
-            {
-                var labels = Engine.Reshape(target, [batchSize, sequenceLength]);
-                var rounded = Engine.TensorRound(AiDotNet.Helpers.NanToNumHelper.Apply(Engine, labels, 0.0, double.PositiveInfinity, double.NegativeInfinity));
-                ids = Engine.TensorClamp(rounded, NumOps.Zero, NumOps.FromDouble(vocabSize - 1));
-            }
-
-            // Shift right: position p reads the token at p - 1, position 0 is start-of-transcript.
-            var start = new Tensor<T>([batchSize, 1]);
-            start.Fill(NumOps.FromDouble(_tokenizer.StartOfTranscript));
-            var previous = new Tensor<T>(Engine.TensorSlice(ids, [0, 0], [batchSize, sequenceLength - 1]).ToArray(), [batchSize, sequenceLength - 1]);
-            return Engine.TensorConcatenate(new[] { start, previous }, 1);
-        }
-    }
-
-    private Tensor<T> CreateStartTokens(int batchSize, int sequenceLength)
-    {
-        if (sequenceLength < 1)
-            throw new ArgumentOutOfRangeException(nameof(sequenceLength), "A token sequence needs at least the start token.");
-
-        // Start-of-transcript in column 0, zeros after it.
-        var start = new Tensor<T>([batchSize, 1]);
-        start.Fill(NumOps.FromDouble(_tokenizer.StartOfTranscript));
-        if (sequenceLength == 1)
-            return start;
-        return Engine.TensorConcatenate(new[] { start, new Tensor<T>([batchSize, sequenceLength - 1]) }, 1);
-    }
-
-    private Tensor<T> EncodeAudio(Tensor<T> melFeatures)
+    // The audio features of a [1, mels, frames] window from the exported encoder, or from the supplied layers, which read [1, frames, mels].
+    private Tensor<T> EncodeWindow(Tensor<T> mel)
     {
         if (!_useNativeMode)
-        {
-            if (OnnxEncoder is null)
-                throw new InvalidOperationException("Encoder not loaded.");
+            return (OnnxEncoder ?? throw new InvalidOperationException("Encoder not loaded.")).Run(mel.Contiguous());
 
-            // Add batch dimension if needed
-            if (melFeatures.Rank == 2)
-            {
-                melFeatures = new Tensor<T>(melFeatures.ToArray(), [1, melFeatures.Shape[0], melFeatures.Shape[1]]);
-            }
-
-            return OnnxEncoder.Run(melFeatures);
-        }
-        else
-        {
-            // Native mode: forward through encoder layers
-            // Encoder layers are approximately the first half of layers
-            // (2 projection + 1 positional + numEncoderLayers * 4 layers per block + 1 final norm)
-            var current = melFeatures;
-            if (current.Rank == 2)
-            {
-                current = new Tensor<T>(current.ToArray(), [1, current.Shape[0], current.Shape[1]]);
-            }
-
-            for (int i = 0; i < _decoderStartIndex && i < Layers.Count; i++)
-            {
-                current = Layers[i].Forward(current);
-            }
-            return current;
-        }
+        var current = Engine.TensorPermute(mel, new[] { 0, 2, 1 });
+        for (int i = 0; i < _decoderStartIndex && i < Layers.Count; i++) current = Layers[i].Forward(current);
+        return current;
     }
 
     private Tensor<T> ForwardDecoder(Tensor<T> tokens, Tensor<T> encoderOutput)
     {
         if (!_useNativeMode)
         {
-            // ONNX mode: create input dictionary with both tokens and encoder output
-            var inputs = new Dictionary<string, Tensor<T>>
-            {
-                ["tokens"] = tokens,
-                ["encoder_hidden_states"] = encoderOutput
-            };
-            var outputs = OnnxDecoder?.Run(inputs);
-            return outputs?.Values.FirstOrDefault() ?? tokens;
+            var decoder = OnnxDecoder ?? throw new InvalidOperationException("Decoder not loaded.");
+            return decoder.Run(new Dictionary<string, Tensor<T>> { ["input_ids"] = tokens, ["encoder_hidden_states"] = encoderOutput }).Values.First();
         }
 
         // Calculate where decoder layers start
@@ -1269,219 +849,6 @@ public partial class WhisperModel<T> : AudioNeuralNetworkBase<T>, ISpeechRecogni
         return current;
     }
 
-    private (List<long> tokens, double confidence) DecodeTokens(Tensor<T> encoderOutput, string language)
-    {
-        var tokens = new List<long>();
-        var tokenProbabilities = new List<double>();
-
-        // Start with special tokens
-        tokens.Add(_tokenizer.StartOfTranscript);
-        tokens.Add(_tokenizer.GetLanguageToken(language));
-
-        if (_translate)
-        {
-            tokens.Add(_tokenizer.TranslateToken);
-        }
-        else
-        {
-            tokens.Add(_tokenizer.TranscribeToken);
-        }
-
-        // Autoregressive decoding
-        for (int step = 0; step < _maxTokens; step++)
-        {
-            // Create input tensor for decoder
-            var tokenTensor = CreateTokenTensor(tokens);
-
-            Tensor<T> logits;
-            if (_useNativeMode)
-            {
-                logits = ForwardDecoder(tokenTensor, encoderOutput);
-            }
-            else
-            {
-                if (OnnxDecoder is null)
-                    throw new InvalidOperationException("Decoder not loaded.");
-
-                var inputs = new Dictionary<string, Tensor<T>>
-                {
-                    ["encoder_hidden_states"] = encoderOutput,
-                    ["input_ids"] = tokenTensor
-                };
-
-                var output = OnnxDecoder.Run(inputs);
-                logits = output.Values.First();
-            }
-
-            // Get next token and its probability
-            var (nextToken, probability) = GetNextTokenWithProbability(logits, tokens.Count - 1);
-
-            if (nextToken == _tokenizer.EndOfText)
-            {
-                break;
-            }
-
-            tokens.Add(nextToken);
-            tokenProbabilities.Add(probability);
-        }
-
-        // Calculate overall confidence as geometric mean of token probabilities
-        double confidence = 1.0;
-        if (tokenProbabilities.Count > 0)
-        {
-            // Use log-sum for numerical stability, then convert back
-            double logSum = tokenProbabilities.Sum(p => Math.Log(Math.Max(p, 1e-10)));
-            confidence = Math.Exp(logSum / tokenProbabilities.Count);
-        }
-
-        return (tokens, confidence);
-    }
-
-    internal static (int token, double probability) GetNextTokenWithProbability(Tensor<T> logits, int position)
-    {
-        // Token selection and confidence use one finite, consistently sanitized row.
-        var engine = AiDotNetEngine.Current;
-        var numOps = MathHelper.GetNumericOperations<T>();
-        int vocabSize = logits.Shape[^1];
-        var row = engine.TensorSlice(logits, [0, position, 0], [1, 1, vocabSize]).Reshape([1, vocabSize]);
-        var cleaned = AiDotNet.Helpers.NanToNumHelper.Apply(engine, row, numOps.ToDouble(numOps.MinValue), numOps.ToDouble(numOps.MaxValue), numOps.ToDouble(numOps.MinValue));
-        int maxIdx = engine.TensorArgMax(cleaned, 1).ToArray()[0];
-        var probabilities = engine.TensorSoftmax(cleaned.Cast<double>(), 1);
-        double probability = probabilities.GetFlat(maxIdx);
-
-        return (maxIdx, probability);
-    }
-
-    private Tensor<T> CreateTokenTensor(List<long> tokens)
-    {
-        // Whisper token ids fit in int; one bulk conversion to T.
-        var ids = tokens.Select(token => checked((int)token)).ToArray();
-        return new Tensor<int>(ids, [1, tokens.Count]).Cast<T>();
-    }
-
-
-    private IReadOnlyDictionary<string, T> ApplySoftmax(Dictionary<string, T> logits)
-    {
-        var result = new Dictionary<string, T>();
-        if (logits.Count == 0)
-        {
-            return result;
-        }
-
-        // One engine softmax over the language logits (max-shifted inside the op)
-        var keys = logits.Keys.ToArray();
-        var values = new Tensor<T>(logits.Values.ToArray(), [1, keys.Length]);
-        var probabilities = Engine.TensorSoftmax(values, 1).ToArray();
-        for (int i = 0; i < keys.Length; i++)
-        {
-            result[keys[i]] = probabilities[i];
-        }
-
-        return result;
-    }
-
-    /// <summary>
-    /// Segments a Whisper token stream into time-aligned text spans by
-    /// parsing the timestamp tokens the model emits between transcribed
-    /// phrases (Whisper §2.3 — timestamp tokens are interleaved with text
-    /// tokens at the <c>TimestampBeginId + n</c> offsets, marking the start
-    /// and end of each segment in 20 ms increments).
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// Token-stream shape: <c>&lt;|startoftranscript|&gt; &lt;|lang|&gt; &lt;|transcribe|&gt;
-    /// &lt;|t1|&gt; text1 text1 &lt;|t2|&gt; &lt;|t3|&gt; text2 text2 &lt;|t4|&gt; …
-    /// &lt;|endoftext|&gt;</c>, where every pair of timestamp tokens delimits a
-    /// segment whose text is the BPE tokens between them.
-    /// </para>
-    /// </remarks>
-    private IReadOnlyList<TranscriptionSegment<T>> ExtractSegments(List<long> tokens, string text)
-    {
-        var segments = new List<TranscriptionSegment<T>>();
-
-        // Pairs of consecutive timestamp tokens delimit segments. Walk through
-        // and accumulate the text-token run between each pair, decoding it
-        // back into a string via the tokenizer.
-        double? segStart = null;
-        var pendingTextTokens = new List<long>();
-
-        foreach (long tok in tokens)
-        {
-            // Token IDs always come from DecodeTokens internally, but the
-            // long->int narrowing is defensive against future callers that
-            // pass external token streams (e.g. an external rescorer feeding
-            // generated IDs back through ExtractSegments).
-            if (tok < int.MinValue || tok > int.MaxValue) continue;
-            int tokId = (int)tok;
-            if (_tokenizer.IsTimestampToken(tokId))
-            {
-                double time = _tokenizer.GetTimeFromToken(tokId);
-                if (segStart is null)
-                {
-                    segStart = time;
-                    pendingTextTokens.Clear();
-                }
-                else
-                {
-                    // End of this segment. Decode the accumulated text tokens.
-                    var segText = _tokenizer.Decode(pendingTextTokens);
-                    if (!string.IsNullOrWhiteSpace(segText))
-                    {
-                        segments.Add(new TranscriptionSegment<T>
-                        {
-                            Text = segText,
-                            StartTime = segStart.Value,
-                            EndTime = time,
-                            Confidence = NumOps.One
-                        });
-                    }
-                    // The closing timestamp may also open the next segment.
-                    segStart = time;
-                    pendingTextTokens.Clear();
-                }
-            }
-            else if (segStart is not null && !_tokenizer.IsSpecialToken(tokId))
-            {
-                pendingTextTokens.Add(tok);
-            }
-        }
-
-        // Flush a trailing segment when the stream ends mid-segment (e.g. the
-        // decoder hit max_tokens before a closing timestamp token, or the
-        // generation was truncated). Without this the in-flight text gets
-        // silently dropped because the close-timestamp branch above never
-        // fires for the final segment.
-        if (segStart is not null && pendingTextTokens.Count > 0)
-        {
-            var tailText = _tokenizer.Decode(pendingTextTokens);
-            if (!string.IsNullOrWhiteSpace(tailText))
-            {
-                segments.Add(new TranscriptionSegment<T>
-                {
-                    Text = tailText,
-                    StartTime = segStart.Value,
-                    EndTime = _maxAudioLengthSeconds,
-                    Confidence = NumOps.One
-                });
-            }
-        }
-
-        // Fallback: when no timestamp tokens were emitted (e.g., decoded with
-        // suppress_timestamps), surface the full transcription as one segment
-        // spanning the configured maximum audio length.
-        if (segments.Count == 0 && !string.IsNullOrWhiteSpace(text))
-        {
-            segments.Add(new TranscriptionSegment<T>
-            {
-                Text = text,
-                StartTime = 0.0,
-                EndTime = _maxAudioLengthSeconds,
-                Confidence = NumOps.One
-            });
-        }
-
-        return segments;
-    }
 
     private void ThrowIfDisposed()
     {

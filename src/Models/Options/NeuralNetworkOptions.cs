@@ -47,5 +47,6 @@ public class NeuralNetworkOptions : ModelOptions
     [AiDotNet.Attributes.OptionBehaviourExempt("Medical SAM 2's Hiera image encoder depth is MedicalSAM2Options.HieraStageDepths (or the ModelSize preset).", ModelType = typeof(AiDotNet.ComputerVision.Segmentation.Medical.MedicalSAM2<>))]
     [AiDotNet.Attributes.OptionBehaviourExempt("DualX-VSR is a recurrent dual-axial spatial-temporal transformer with an upsampler, not an encoder/decoder stack; its custom-layer path runs the supplied layers in sequence, so no layer index marks an encoder end.", ModelType = typeof(AiDotNet.Video.Enhancement.DualXVSR<>))]
     [AiDotNet.Attributes.OptionBehaviourExempt("Upscale-A-Video's native graph is its own latent diffusion model (U-Net, VAE and propagation modules), not a layer list; its custom-layer path runs the supplied layers in sequence, so no layer index marks an encoder end.", ModelType = typeof(AiDotNet.Video.Enhancement.StableVideoSR<>))]
+    [AiDotNet.Attributes.OptionBehaviourExempt("Whisper's native network has its checkpoint's encoder and decoder; the option splits layers the caller supplies. Covered by WhisperModelPaperTests.", ModelType = typeof(AiDotNet.Audio.Whisper.WhisperModel<>))]
     public int? EncoderLayerCount { get; set; }
 }

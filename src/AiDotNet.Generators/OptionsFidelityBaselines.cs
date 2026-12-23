@@ -860,7 +860,6 @@ internal static class OptionsFidelityBaselines
             "AiDotNet.Audio.VoiceActivity.MarbleNetOptions",
             "AiDotNet.Audio.VoiceActivity.QuailVadOptions",
             "AiDotNet.Audio.VoiceActivity.WebRTCVadOptions",
-            "AiDotNet.Audio.Whisper.WhisperOptions",
             "AiDotNet.Classification.DiscriminantAnalysis.DiscriminantAnalysisOptions<T>",
             "AiDotNet.Classification.Linear.PassiveAggressiveOptions<T>",
             "AiDotNet.Classification.Meta.BaggingClassifierOptions<T>",

@@ -52,12 +52,12 @@ internal sealed class OpenAiWhisperTranscriber<T>
     public const int TokensPerSecond = SampleRate / (HopLength * 2);
 
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly OpenAiWhisperNetwork<T> _model;
+    private readonly IWhisperNetwork<T> _model;
     private readonly IEngine _engine;
     private readonly TiktokenEncoding _encoding;
     private readonly int _languages;
 
-    public OpenAiWhisperTranscriber(IEngine engine, OpenAiWhisperNetwork<T> model)
+    public OpenAiWhisperTranscriber(IEngine engine, IWhisperNetwork<T> model)
     {
         _engine = engine;
         _model = model;
@@ -87,11 +87,26 @@ internal sealed class OpenAiWhisperTranscriber<T>
     public int NoTimestamps { get; }
     public int TimestampBegin { get; }
 
+    /// <summary><c>task="translate"</c>: the text is English whatever the language spoken.</summary>
+    public bool TranslateToEnglish { get; init; }
+
+    /// <summary><c>beam_size</c>, used at temperature 0; 1 decodes greedily.</summary>
+    public int BeamSize { get; init; } = 1;
+
+    /// <summary><c>sample_len</c>: the most tokens decoded per window; null for half the text context.</summary>
+    public int? SampleLength { get; init; }
+
+    /// <summary>The mel frames of one window: two per encoder position, 3,000 (30 seconds) in every released checkpoint.</summary>
+    public int WindowFrames => 2 * _model.Dimensions.AudioContext;
+
+    /// <summary>The samples of one window.</summary>
+    public int WindowSamples => WindowFrames * HopLength;
+
     public IReadOnlyList<string> LanguageCodes => WhisperTiktoken.LanguageCodes.Take(_languages).ToList();
 
     public int LanguageToken(string code) => Special($"<|{code}|>");
 
-    public int[] SotSequence(string language) => new[] { Sot, LanguageToken(language), Transcribe };
+    public int[] SotSequence(string language) => new[] { Sot, LanguageToken(language), TranslateToEnglish ? Translate : Transcribe };
 
     public int[] Encode(string text) => _encoding.Encode(text, allowSpecial: false);
 
@@ -279,17 +294,17 @@ internal sealed class OpenAiWhisperTranscriber<T>
         return LogMelSpectrogram(new Tensor<double>(new[] { audio.Length }, new Vector<double>(audio)).Cast<T>(), mels, padding);
     }
 
-    /// <summary><c>pad_or_trim(mel[:, start:start + size], N_FRAMES)</c>: <c>[mels, 3000]</c>.</summary>
-    internal static Tensor<T> Window(Tensor<T> mel, int start, int size)
+    /// <summary><c>pad_or_trim(mel[:, start:start + size], N_FRAMES)</c>: <c>[mels, frames]</c>, 3,000 frames unless given.</summary>
+    internal static Tensor<T> Window(Tensor<T> mel, int start, int size, int frames = ChunkFrames)
     {
         var engine = AiDotNetEngine.Current;
         int mels = mel.Shape[0], available = mel.Shape[1];
-        int take = Math.Max(0, Math.Min(Math.Min(size, ChunkFrames), available - start));
-        if (take == 0) return new Tensor<T>(new[] { mels, ChunkFrames });
+        int take = Math.Max(0, Math.Min(Math.Min(size, frames), available - start));
+        if (take == 0) return new Tensor<T>(new[] { mels, frames });
         var part = engine.TensorSlice(mel, new[] { 0, start }, new[] { mels, take });
-        if (take == ChunkFrames)
+        if (take == frames)
             return AiDotNet.Tensors.Engines.Compilation.GraphMode.IsActive ? part : part.Contiguous();
-        return engine.PadNd(part, new[] { 0, ChunkFrames - take }, EnginePadMode.Constant, NumOps.Zero);
+        return engine.PadNd(part, new[] { 0, frames - take }, EnginePadMode.Constant, NumOps.Zero);
     }
 
     // ---------------------------------------------------------------- language detection and decoding
@@ -393,14 +408,14 @@ internal sealed class OpenAiWhisperTranscriber<T>
         return max + Math.Log(sum);
     }
 
-    /// <summary><c>DecodingTask.run</c> for one window with <c>beam_size</c> and <c>best_of</c> unset: greedy at
+    /// <summary><c>DecodingTask.run</c> for one window with <c>best_of</c> unset: beam search (or greedy, for one beam) at
     /// temperature 0, a draw from logits / temperature otherwise.</summary>
     public WhisperDecodingResult Decode(Tensor<T> window, double temperature, string? language, IReadOnlyList<int>? prompt, Random random)
     {
         using var _ = new NoGradScope<T>();
         var d = _model.Dimensions;
         var features = window.Shape.Length == 3 ? window : _model.Encode(window);
-        int sampleLength = d.TextContext / 2;
+        int sampleLength = SampleLength ?? d.TextContext / 2;
         var initial = new List<int>();
         if (prompt is not null && prompt.Count > 0)
         {
@@ -418,7 +433,8 @@ internal sealed class OpenAiWhisperTranscriber<T>
             initial[sotIndex + 1] = LanguageToken(chosen);
         }
         int sampleBegin = initial.Count;
-        int maxInitial = (int)Math.Round(1.0 / (ChunkLength / (double)d.AudioContext), MidpointRounding.ToEven);
+        int maxInitial = TokensPerSecond;   // max_initial_timestamp 1.0 s over 0.02 s a position
+        if (temperature == 0 && BeamSize > 1) return BeamDecode(features, initial, sotIndex, maxInitial, sampleLength, chosen);
         var tokens = new List<int>(initial);
         var cache = new OpenAiWhisperNetwork<T>.Cache();
         double sumLogprob = 0, noSpeech = double.NaN;
@@ -446,6 +462,75 @@ internal sealed class OpenAiWhisperTranscriber<T>
         var result = sampled.Take(end).ToList();
         string text = PythonStrip(Decode(result));
         return new WhisperDecodingResult(result, text, chosen, sumLogprob / (result.Count + 1), noSpeech, temperature, CompressionRatio(text));
+    }
+
+    // DecodingTask with BeamSearchDecoder (patience 1) and MaximumLikelihoodRanker (no length penalty).
+    private WhisperDecodingResult BeamDecode(Tensor<T> features, List<int> initial, int sotIndex, int maxInitial, int sampleLength, string language)
+    {
+        int sampleBegin = initial.Count, context = _model.Dimensions.TextContext;
+        var cache = new OpenAiWhisperNetwork<T>.Cache();
+        // Every beam starts from the same tokens, so the first step needs one row.
+        var beams = new List<(List<int> Tokens, double Logprob)> { (new List<int>(initial), 0.0) };
+        var finished = new List<(List<int> Tokens, double Logprob)>();
+        double noSpeech = double.NaN;
+        for (int i = 0; i < sampleLength; i++)
+        {
+            var logits = i == 0 ? _model.Logits(initial, features, cache)
+                : _model.BeamLogits(beams.Select(b => b.Tokens[b.Tokens.Count - 1]).ToArray(), features, cache);
+            if (i == 0) noSpeech = Softmax(Row(logits, sotIndex))[NoSpeech];
+            var candidates = new List<(int Source, int Token, double Logprob)>();
+            for (int b = 0; b < beams.Count; b++)
+            {
+                var row = Row(logits, i == 0 ? logits.Shape[0] - 1 : b);
+                ApplyFilters(row, beams[b].Tokens, sampleBegin, maxInitial);
+                var logprobs = LogSoftmax(row);
+                foreach (int token in Largest(logprobs, BeamSize + 1)) candidates.Add((b, token, beams[b].Logprob + logprobs[token]));
+            }
+            var next = new List<(List<int> Tokens, double Logprob)>();
+            var sources = new List<int>();
+            var ended = new List<(List<int> Tokens, double Logprob)>();
+            foreach (var (source, token, logprob) in candidates.OrderByDescending(c => c.Logprob))
+            {
+                var sequence = new List<int>(beams[source].Tokens) { token };
+                if (token == Eot)
+                {
+                    ended.Add((sequence, logprob));
+                    continue;
+                }
+                next.Add((sequence, logprob));
+                sources.Add(source);
+                if (next.Count == BeamSize) break;
+            }
+            finished.AddRange(ended.Take(BeamSize - finished.Count));
+            beams = next;
+            if (finished.Count >= BeamSize || beams[0].Tokens.Count > context) break;
+            cache.Reorder(_engine, sources.ToArray());
+        }
+        // Unfinished beams fill the places left, most likely first.
+        foreach (var (sequence, logprob) in beams.OrderByDescending(b => b.Logprob))
+        {
+            if (finished.Count >= BeamSize) break;
+            finished.Add((new List<int>(sequence) { Eot }, logprob));
+        }
+        var best = finished.Select(f => (Tokens: f.Tokens.GetRange(sampleBegin, f.Tokens.IndexOf(Eot, sampleBegin) - sampleBegin), f.Logprob))
+            .OrderByDescending(f => f.Logprob / f.Tokens.Count).First();
+        string text = PythonStrip(Decode(best.Tokens));
+        return new WhisperDecodingResult(best.Tokens, text, language, best.Logprob / (best.Tokens.Count + 1), noSpeech, 0.0, CompressionRatio(text));
+    }
+
+    // topk's indices, largest value first.
+    private static int[] Largest(double[] values, int count)
+    {
+        var top = new List<int>(count + 1);
+        for (int i = 0; i < values.Length; i++)
+        {
+            if (top.Count == count && !(values[i] > values[top[count - 1]])) continue;
+            int at = top.Count;
+            while (at > 0 && values[i] > values[top[at - 1]]) at--;
+            top.Insert(at, i);
+            if (top.Count > count) top.RemoveAt(count);
+        }
+        return top.ToArray();
     }
 
     private static double[] Row(Tensor<T> logits, int row)
@@ -562,6 +647,7 @@ internal sealed class OpenAiWhisperTranscriber<T>
     public List<WhisperWordTiming> FindAlignment(string language, IReadOnlyList<int> textTokens, Tensor<T> window, int numFrames)
     {
         if (textTokens.Count == 0) return new List<WhisperWordTiming>();
+        if (_model.AlignmentHeads.Count == 0) throw new NotSupportedException("Word timestamps read the decoder's cross-attention, which this network does not expose.");
         using var _ = new NoGradScope<T>();
         var sot = SotSequence(language);
         var tokens = sot.Concat(new[] { NoTimestamps }).Concat(textTokens).Concat(new[] { Eot }).ToList();
@@ -766,14 +852,14 @@ internal sealed class OpenAiWhisperTranscriber<T>
     public WhisperTranscription TranscribeAudio(double[] audio, IReadOnlyList<double> temperatures, bool wordTimestamps, string? language, Random random)
     {
         var d = _model.Dimensions;
-        var mel = LogMelSpectrogram(audio, d.Mels, ChunkSamples);
-        int contentFrames = mel.Shape[1] - ChunkFrames;
+        var mel = LogMelSpectrogram(audio, d.Mels, WindowSamples);
+        int contentFrames = mel.Shape[1] - WindowFrames;
         if (language is null)
         {
             using var _ = new NoGradScope<T>();
-            language = ArgmaxLanguage(DetectLanguage(_model.Encode(Window(mel, 0, ChunkFrames))));
+            language = ArgmaxLanguage(DetectLanguage(_model.Encode(Window(mel, 0, WindowFrames, WindowFrames))));
         }
-        int inputStride = ChunkFrames / d.AudioContext;
+        const int inputStride = 2;
         double timePrecision = inputStride * (double)HopLength / SampleRate;
         var allTokens = new List<int>();
         var allSegments = new List<WhisperTranscriptSegment>();
@@ -782,8 +868,8 @@ internal sealed class OpenAiWhisperTranscriber<T>
         while (seek < contentFrames)
         {
             double timeOffset = seek * (double)HopLength / SampleRate;
-            int segmentSize = Math.Min(ChunkFrames, contentFrames - seek);
-            var window = Window(mel, seek, segmentSize);
+            int segmentSize = Math.Min(WindowFrames, contentFrames - seek);
+            var window = Window(mel, seek, segmentSize, WindowFrames);
             double segmentDuration = segmentSize * (double)HopLength / SampleRate;
             var prompt = allTokens.Skip(promptResetSince).ToList();
             WhisperDecodingResult result = null!;

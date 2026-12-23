@@ -49,5 +49,6 @@ public class AudioNeuralNetworkOptions : ModelHyperparameterOptions
     /// declared its own copy that nothing read.
     /// </para>
     /// </remarks>
+    [AiDotNet.Attributes.OptionBehaviourExempt("ReturnTimestamps chooses whether Transcribe returns segments; Predict returns the start tokens' logits. Covered by WhisperModelPaperTests.", ModelType = typeof(AiDotNet.Audio.Whisper.WhisperModel<>))]
     public bool ReturnTimestamps { get; set; } = false;
 }

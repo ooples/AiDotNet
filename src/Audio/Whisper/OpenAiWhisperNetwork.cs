@@ -28,6 +28,25 @@ internal sealed record WhisperDimensions(int Mels, int AudioContext, int AudioSt
     public bool EncoderOnly { get; init; }
 }
 
+/// <summary>What Whisper's transcription loop reads: an encoder, and a decoder's logits over the vocabulary.</summary>
+internal interface IWhisperNetwork<T>
+{
+    /// <summary>The checkpoint's dimensions.</summary>
+    WhisperDimensions Dimensions { get; }
+
+    /// <summary>The decoder's (layer, head) pairs whose cross-attention follows the audio; empty when it cannot be read.</summary>
+    List<(int Layer, int Head)> AlignmentHeads { get; }
+
+    /// <summary>The audio features <c>[1, context, width]</c> of a log-mel window <c>[mels, frames]</c>.</summary>
+    Tensor<T> Encode(Tensor<T> mel);
+
+    /// <summary>The logits <c>[tokens, vocabulary]</c> of tokens that follow those in <paramref name="cache"/>.</summary>
+    Tensor<T> Logits(IReadOnlyList<int> tokens, Tensor<T> audio, OpenAiWhisperNetwork<T>.Cache? cache = null, List<Tensor<T>>? crossScores = null);
+
+    /// <summary>One more token for every beam: the logits <c>[beams, vocabulary]</c>.</summary>
+    Tensor<T> BeamLogits(IReadOnlyList<int> tokens, Tensor<T> audio, OpenAiWhisperNetwork<T>.Cache cache);
+}
+
 /// <summary>
 /// Whisper (Radford et al. 2022) as openai-whisper 20240930's <c>model.py</c> computes it: the audio encoder (two GELU
 /// convolutions, the second with stride 2, fixed sinusoidal positions, pre-norm blocks), the text decoder (learned
@@ -37,7 +56,7 @@ internal sealed record WhisperDimensions(int Mels, int AudioContext, int AudioSt
 /// </summary>
 /// <remarks>Parameter names follow openai-whisper's checkpoints (<c>encoder.conv1</c>, <c>encoder.blocks.{i}.attn.query</c>,
 /// <c>decoder.token_embedding</c>, ...).</remarks>
-internal sealed class OpenAiWhisperNetwork<T>
+internal sealed class OpenAiWhisperNetwork<T> : IWhisperNetwork<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
     private readonly IEngine _engine;
@@ -99,7 +118,7 @@ internal sealed class OpenAiWhisperNetwork<T>
         };
         Conv1 = Add(new NormedConv1DLayer<T>(d.Mels, d.AudioState, 3, 1, 1, 1, 1, false, ConvolutionNormalization.None));
         Conv2 = Add(new NormedConv1DLayer<T>(d.AudioState, d.AudioState, 3, 2, 1, 1, 1, false, ConvolutionNormalization.None));
-        AudioPositions = Values(d.AudioContext * d.AudioState);
+        AudioPositions = Add(new WhisperAudioPositionsLayer<T>(d.AudioContext, d.AudioState));
         for (int i = 0; i < d.AudioLayers; i++) EncoderBlocks.Add(NewBlock(d.AudioState, false));
         PostNormWeight = Values(d.AudioState);
         PostNormBias = Values(d.AudioState);
@@ -122,7 +141,7 @@ internal sealed class OpenAiWhisperNetwork<T>
     public WhisperDimensions Dimensions { get; }
     public NormedConv1DLayer<T> Conv1 { get; }
     public NormedConv1DLayer<T> Conv2 { get; }
-    public BiasFreeLinearLayer<T> AudioPositions { get; }
+    public WhisperAudioPositionsLayer<T> AudioPositions { get; }
     public List<Block> EncoderBlocks { get; } = new();
     public BiasFreeLinearLayer<T> PostNormWeight { get; }
     public BiasFreeLinearLayer<T> PostNormBias { get; }
@@ -177,12 +196,37 @@ internal sealed class OpenAiWhisperNetwork<T>
 
         /// <summary>Positions read so far by the decoder.</summary>
         public int Length;
+
+        /// <summary>The self-attention entries, which hold one row per beam; cross-attention holds the audio once.</summary>
+        public readonly HashSet<Attention> SelfAttentions = new();
+
+        /// <summary>Every beam's tokens so far, for networks that cannot continue from keys and values.</summary>
+        public List<int>[]? Prefixes;
+
+        /// <summary><c>rearrange_kv_cache</c>: beam <c>i</c> continues from beam <c>sources[i]</c>.</summary>
+        public void Reorder(IEngine engine, int[] sources)
+        {
+            if (Prefixes is not null) Prefixes = sources.Select(s => new List<int>(Prefixes[s])).ToArray();
+            foreach (var attention in SelfAttentions)
+            {
+                var (keys, values) = Entries[attention];
+                if (keys.Shape[0] == sources.Length && sources.Select((s, i) => s == i).All(same => same)) continue;
+                var index = new Tensor<int>(new[] { sources.Length }, new Vector<int>(sources));
+                Entries[attention] = (engine.TensorIndexSelect(keys, index, 0), engine.TensorIndexSelect(values, index, 0));
+            }
+        }
     }
 
-    // MultiHeadAttention: q, k, v of [1, n, d]; scaled scores, softmax, output projection. Returns the output and the scores.
+    // MultiHeadAttention: q, k, v of [batch, n, d]; scaled scores, softmax, output projection. Returns the output and the scores.
     private (Tensor<T> Output, Tensor<T> Scores) Attend(Attention a, Tensor<T> x, Tensor<T>? source, int heads, bool causal, Cache? cache)
     {
-        int n = x.Shape[1], d = x.Shape[2], hd = d / heads;
+        int batch = x.Shape[0], n = x.Shape[1], d = x.Shape[2], hd = d / heads;
+        if (source is not null && source.Shape[0] == 1 && batch > 1)
+        {
+            // Beams over one recording: cross-attention has no mask, so their queries are one long query sequence.
+            var (joined, joinedScores) = Attend(a, _engine.Reshape(x, new[] { 1, batch * n, d }), source, heads, causal, cache);
+            return (_engine.Reshape(joined, new[] { batch, n, d }), joinedScores);
+        }
         var q = Linear(a.Query, a.QueryBias, x);
         Tensor<T> k, v;
         if (source is not null && cache is not null && cache.Entries.TryGetValue(a, out var held))
@@ -202,14 +246,15 @@ internal sealed class OpenAiWhisperNetwork<T>
                     v = _engine.TensorConcatenate(new[] { past.Values, v }, 1);
                 }
                 cache.Entries[a] = (k, v);
+                if (source is null) cache.SelfAttentions.Add(a);
             }
         }
         int m = k.Shape[1];
         double scale = Math.Pow(hd, -0.25);
-        Tensor<T> Heads(Tensor<T> t, int length) => _engine.Reshape(_engine.TensorPermute(_engine.Reshape(t, new[] { 1, length, heads, hd }), new[] { 0, 2, 1, 3 }), new[] { heads, length, hd });
+        Tensor<T> Heads(Tensor<T> t, int length) => _engine.Reshape(_engine.TensorPermute(_engine.Reshape(t, new[] { batch, length, heads, hd }), new[] { 0, 2, 1, 3 }), new[] { batch * heads, length, hd });
         var qh = _engine.TensorMultiplyScalar(Heads(q, n), NumOps.FromDouble(scale));
         var kh = _engine.TensorMultiplyScalar(Heads(k, m), NumOps.FromDouble(scale));
-        var scores = _engine.BatchMatMul(qh, _engine.TensorPermute(kh, new[] { 0, 2, 1 }));   // [heads, n, m]
+        var scores = _engine.BatchMatMul(qh, _engine.TensorPermute(kh, new[] { 0, 2, 1 }));   // [batch * heads, n, m]
         if (causal && n > 1)
         {
             // mask[:n_ctx, :n_ctx]: -inf above the diagonal (only when the queries start at position 0, as the reference's
@@ -217,10 +262,10 @@ internal sealed class OpenAiWhisperNetwork<T>
             var mask = new Tensor<T>(new[] { 1, n, m });
             for (int i = 0; i < n; i++)
                 for (int j = i + 1; j < Math.Min(n, m); j++) mask[0, i, j] = NumOps.FromDouble(double.NegativeInfinity);
-            scores = _engine.TensorAdd(scores, _engine.TensorBroadcastTo(mask, new[] { heads, n, m }));
+            scores = _engine.TensorAdd(scores, _engine.TensorBroadcastTo(mask, new[] { batch * heads, n, m }));
         }
         var weights = _engine.Softmax(scores, axis: 2);
-        var context = _engine.Reshape(_engine.TensorPermute(_engine.Reshape(_engine.BatchMatMul(weights, Heads(v, m)), new[] { 1, heads, n, hd }), new[] { 0, 2, 1, 3 }), new[] { 1, n, d });
+        var context = _engine.Reshape(_engine.TensorPermute(_engine.Reshape(_engine.BatchMatMul(weights, Heads(v, m)), new[] { batch, heads, n, hd }), new[] { 0, 2, 1, 3 }), new[] { batch, n, d });
         return (Linear(a.Out, a.OutBias, context), scores);
     }
 
@@ -246,9 +291,7 @@ internal sealed class OpenAiWhisperNetwork<T>
         x = _engine.TensorPermute(x, new[] { 0, 2, 1 });
         int frames = x.Shape[1];
         if (d.VariableAudioLength ? frames > d.AudioContext : frames != d.AudioContext) throw new ArgumentException("incorrect audio shape", nameof(mel));
-        var positions = _engine.Reshape(Value(AudioPositions), new[] { 1, d.AudioContext, d.AudioState });
-        if (frames != d.AudioContext) positions = _engine.TensorSlice(positions, new[] { 0, 0, 0 }, new[] { 1, frames, d.AudioState });
-        x = _engine.TensorAdd(x, positions);
+        x = AudioPositions.Forward(x);
         foreach (var block in EncoderBlocks) x = RunBlock(block, x, null, d.AudioHeads, false, null, null);
         return LayerNorm(PostNormWeight, PostNormBias, x);
     }
@@ -256,23 +299,30 @@ internal sealed class OpenAiWhisperNetwork<T>
     /// <summary>The decoder's logits <c>[n, vocabulary]</c> for tokens after those <paramref name="cache"/> has read (all of
     /// them without a cache); the cross-attention scores of each layer go to <paramref name="crossScores"/>.</summary>
     public Tensor<T> Logits(IReadOnlyList<int> tokens, Tensor<T> audio, Cache? cache = null, List<Tensor<T>>? crossScores = null)
+        => Decode(tokens, 1, audio, cache, crossScores);
+
+    /// <inheritdoc/>
+    public Tensor<T> BeamLogits(IReadOnlyList<int> tokens, Tensor<T> audio, Cache cache) => Decode(tokens, tokens.Count, audio, cache, null);
+
+    // tokens holds the batch's rows one after another; the result is [batch * n, vocabulary].
+    private Tensor<T> Decode(IReadOnlyList<int> tokens, int batch, Tensor<T> audio, Cache? cache, List<Tensor<T>>? crossScores)
     {
         var d = Dimensions;
-        int offset = cache?.Length ?? 0, n = tokens.Count;
+        int offset = cache?.Length ?? 0, total = tokens.Count, n = total / batch;
         if (TokenEmbedding is null || TextPositions is null || NormWeight is null || NormBias is null)
             throw new InvalidOperationException("This Whisper network is encoder-only.");
         var table = _engine.Reshape(Value(TokenEmbedding), new[] { d.Vocabulary, d.TextState });
-        var index = new Tensor<int>(new[] { n }, new Vector<int>(tokens.ToArray()));
-        var x = _engine.TensorIndexSelect(table, index, 0);
+        var index = new Tensor<int>(new[] { total }, new Vector<int>(tokens.ToArray()));
+        var x = _engine.Reshape(_engine.TensorIndexSelect(table, index, 0), new[] { batch, n, d.TextState });
         var positions = _engine.TensorSlice(_engine.Reshape(Value(TextPositions), new[] { d.TextContext, d.TextState }), new[] { offset, 0 }, new[] { n, d.TextState });
-        x = _engine.Reshape(_engine.TensorAdd(x, positions), new[] { 1, n, d.TextState });
+        x = _engine.TensorAdd(x, _engine.TensorBroadcastTo(_engine.Reshape(positions, new[] { 1, n, d.TextState }), new[] { batch, n, d.TextState }));
         foreach (var block in DecoderBlocks) x = RunBlock(block, x, audio, d.TextHeads, true, cache, crossScores);
         x = LayerNorm(NormWeight, NormBias, x);
         if (cache is not null) cache.Length = offset + n;
-        if (OutputProjection is not null) return Linear(OutputProjection, OutputBias, _engine.Reshape(x, new[] { n, d.TextState }));
+        if (OutputProjection is not null) return Linear(OutputProjection, OutputBias, _engine.Reshape(x, new[] { total, d.TextState }));
         // x @ token_embedding.weight.T, contracted against the table's rows in place: materialising the transpose copied
         // the whole vocabulary-by-width table on every decoding step.
-        return _engine.TensorMatMulTransposed(_engine.Reshape(x, new[] { n, d.TextState }), table);
+        return _engine.TensorMatMulTransposed(_engine.Reshape(x, new[] { total, d.TextState }), table);
     }
 
     // ---------------------------------------------------------------- weights
@@ -318,7 +368,7 @@ internal sealed class OpenAiWhisperNetwork<T>
         }
         Conv1.LoadTorchWeights(source, "encoder.conv1.weight", new[] { d.AudioState, d.Mels, 3 }, null, "encoder.conv1.bias");
         Conv2.LoadTorchWeights(source, "encoder.conv2.weight", new[] { d.AudioState, d.AudioState, 3 }, null, "encoder.conv2.bias");
-        Vector(AudioPositions, "encoder.positional_embedding", new[] { d.AudioContext, d.AudioState });
+        AudioPositions.Load(source, "encoder.positional_embedding");
         for (int i = 0; i < EncoderBlocks.Count; i++) LoadBlock(EncoderBlocks[i], $"encoder.blocks.{i}", d.AudioState);
         Vector(PostNormWeight, "encoder.ln_post.weight", new[] { d.AudioState });
         Vector(PostNormBias, "encoder.ln_post.bias", new[] { d.AudioState });

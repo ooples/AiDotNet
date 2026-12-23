@@ -31,9 +31,8 @@ public class WhisperOptions : AudioNeuralNetworkOptions
         Language = null;
         Translate = false;
         SampleRate = 16000;
-        NumMels = 80;
         MaxAudioLengthSeconds = 30;
-        MaxTokens = 448;
+        MaxTokens = 224;
         BeamSize = 5;
         Temperature = 0.0;
     }
@@ -51,7 +50,7 @@ public class WhisperOptions : AudioNeuralNetworkOptions
         Language = other.Language;
         Translate = other.Translate;
         SampleRate = other.SampleRate;
-        NumMels = other.NumMels;
+        _numMels = other._numMels;
         MaxAudioLengthSeconds = other.MaxAudioLengthSeconds;
         OnnxOptions = other.OnnxOptions;
         MaxTokens = other.MaxTokens;
@@ -77,21 +76,33 @@ public class WhisperOptions : AudioNeuralNetworkOptions
     public bool Translate { get; set; } = false;
 
     /// <summary>
-    /// Gets or sets the sample rate expected by the model.
-    /// Whisper expects 16kHz audio.
+    /// Gets or sets the sample rate of the audio passed to the model.
     /// </summary>
+    /// <remarks>Whisper itself runs at 16 kHz; audio at any other rate is resampled to it first.</remarks>
+    [AiDotNet.Attributes.PaperDefault(16000, Source = "Radford et al. 2022, Sec. 2.2: audio resampled to 16,000 Hz.")]
     public int SampleRate { get; set; } = 16000;
 
-    /// <summary>
-    /// Gets or sets the number of mel filterbank channels.
-    /// Whisper uses 80 mel channels.
-    /// </summary>
-    public int NumMels { get; set; } = 80;
+    private int? _numMels;
 
     /// <summary>
-    /// Gets or sets the maximum length of audio to process in seconds.
-    /// Whisper processes 30-second chunks.
+    /// Gets or sets the number of mel filterbank channels: 80, or 128.
     /// </summary>
+    /// <remarks>Unless set, this follows <see cref="ModelSize"/>: 128 for large-v3 and 80 for every other checkpoint.</remarks>
+    [AiDotNet.Attributes.PaperDefault(80, Source = "Radford et al. 2022, Sec. 2.2: an 80-channel log-magnitude mel spectrogram.")]
+    public int NumMels
+    {
+        get => _numMels ?? (ModelSize == WhisperModelSize.LargeV3 ? 128 : 80);
+        set => _numMels = value;
+    }
+
+    /// <summary>
+    /// Gets or sets the length in seconds of the window the network reads at once.
+    /// </summary>
+    /// <remarks>
+    /// Every released checkpoint reads 30 seconds. Transcription moves this window along the recording, so it does not
+    /// limit the recording's length; training examples and predictions are padded or cut to one window.
+    /// </remarks>
+    [AiDotNet.Attributes.PaperDefault(30, Source = "Radford et al. 2022, Sec. 2.1: 30-second segments.")]
     public int MaxAudioLengthSeconds { get; set; } = 30;
 
     /// <summary>
@@ -100,30 +111,29 @@ public class WhisperOptions : AudioNeuralNetworkOptions
     public OnnxModelOptions OnnxOptions { get; set; } = new();
 
     /// <summary>
-    /// Gets or sets the maximum number of tokens to generate.
+    /// Gets or sets the maximum number of tokens to generate per window: 224, half the text context, by default.
     /// </summary>
-    public int MaxTokens { get; set; } = 448;
+    [AiDotNet.Attributes.OptionBehaviourExempt("MaxTokens bounds the text Transcribe decodes; Predict returns the start tokens' logits. Covered by WhisperModelPaperTests.")]
+    public int MaxTokens { get; set; } = 224;
 
     /// <summary>
-    /// Gets or sets the beam size for beam search decoding.
+    /// Gets or sets the number of beams searched at temperature 0; 1 decodes greedily.
     /// Higher values give better results but are slower.
     /// </summary>
+    [AiDotNet.Attributes.OptionBehaviourExempt("BeamSize is how Transcribe searches for text; Predict returns the start tokens' logits. Covered by WhisperModelPaperTests.")]
+    [AiDotNet.Attributes.PaperDefault(5, Source = "Radford et al. 2022, Sec. 4.5: beam search with 5 beams.")]
     public int BeamSize { get; set; } = 5;
 
     /// <summary>
-    /// Gets or sets the temperature for sampling.
-    /// Lower values make output more deterministic.
+    /// Gets or sets the first temperature a window is decoded at.
     /// </summary>
+    /// <remarks>
+    /// At 0 the most likely text is searched for; above 0 tokens are drawn at random. A window whose text is too
+    /// repetitive or too unlikely is decoded again at temperatures raised in steps of 0.2, up to 1, as openai-whisper does.
+    /// </remarks>
+    [AiDotNet.Attributes.OptionBehaviourExempt("Temperature is how Transcribe draws text; Predict returns the start tokens' logits. Covered by WhisperModelPaperTests.")]
+    [AiDotNet.Attributes.PaperDefault(0.0, Source = "Radford et al. 2022, Sec. 4.5: temperature 0 first, raised by 0.2 up to 1.0.")]
     public double Temperature { get; set; } = 0.0;
-
-    // WordTimestamps was declared here and never read. Timestamps are configured by
-    // AudioNeuralNetworkOptions.ReturnTimestamps, which Whisper honours via
-    // ResolveReturnTimestamps, so two switches described one behaviour and a caller could set
-    // the inert one. Word-level granularity is genuinely absent rather than merely unwired:
-    // TranscriptionSegment<T> carries Text/StartTime/EndTime/Confidence and has no per-word
-    // structure, so there is nothing for a word timestamp to be returned in. Adding it means
-    // a new shape on ISpeechRecognizer -- which 104 models implement -- plus cross-attention
-    // DTW alignment, and belongs in its own change rather than behind a bool.
 
     /// <summary>
     /// Throws if a value this model requires has been left unset or is not positive.
@@ -134,5 +144,11 @@ public class WhisperOptions : AudioNeuralNetworkOptions
     public void Validate()
     {
         ValidateCore();
+        if (NumMels != 80 && NumMels != 128) throw new ArgumentException("Whisper reads 80 or 128 mel channels.", nameof(NumMels));
+        if (SampleRate <= 0) throw new ArgumentException("The sample rate must be positive.", nameof(SampleRate));
+        if (MaxAudioLengthSeconds < 1 || MaxAudioLengthSeconds > 30) throw new ArgumentException("The window must be 1 to 30 seconds.", nameof(MaxAudioLengthSeconds));
+        if (MaxTokens < 1 || MaxTokens > 448) throw new ArgumentException("A window decodes 1 to 448 tokens.", nameof(MaxTokens));
+        if (BeamSize < 1) throw new ArgumentException("Decoding needs at least one beam.", nameof(BeamSize));
+        if (!(Temperature >= 0 && Temperature <= 1)) throw new ArgumentException("The temperature must be between 0 and 1.", nameof(Temperature));
     }
 }

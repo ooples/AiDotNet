@@ -13,36 +13,50 @@ internal sealed class WhisperRecognizer<T>
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
     private readonly IEngine _engine;
 
-    public WhisperRecognizer(IEngine engine, List<LayerBase<T>> layers, WhisperDimensions dimensions, int seed)
+    private readonly IWhisperNetwork<T> _model;
+
+    public WhisperRecognizer(IEngine engine, List<LayerBase<T>> layers, WhisperDimensions dimensions, int seed,
+        bool translateToEnglish = false, int beamSize = 1, int? sampleLength = null)
+        : this(engine, new OpenAiWhisperNetwork<T>(engine, layers, dimensions, Tensors.Helpers.RandomHelper.CreateSeededRandom(seed)),
+            seed, translateToEnglish, beamSize, sampleLength)
+    {
+    }
+
+    public WhisperRecognizer(IEngine engine, IWhisperNetwork<T> model, int seed, bool translateToEnglish = false, int beamSize = 1,
+        int? sampleLength = null)
     {
         _engine = engine;
-        Network = new OpenAiWhisperNetwork<T>(engine, layers, dimensions, Tensors.Helpers.RandomHelper.CreateSeededRandom(seed));
-        Transcriber = new OpenAiWhisperTranscriber<T>(engine, Network);
+        _model = model;
+        Transcriber = new OpenAiWhisperTranscriber<T>(engine, model) { TranslateToEnglish = translateToEnglish, BeamSize = beamSize, SampleLength = sampleLength };
         Seed = seed;
     }
 
-    public OpenAiWhisperNetwork<T> Network { get; }
+    /// <summary>The openai-whisper network; a recognizer over an ONNX graph or custom layers has none.</summary>
+    public OpenAiWhisperNetwork<T> Network => _model as OpenAiWhisperNetwork<T>
+        ?? throw new NotSupportedException("This recognizer does not run the native Whisper network.");
 
     public OpenAiWhisperTranscriber<T> Transcriber { get; }
 
     public int Seed { get; }
 
+    public int Vocabulary => _model.Dimensions.Vocabulary;
+
     /// <summary>The log-mel window <c>[mels, 3000]</c> of a 16 kHz waveform padded or trimmed to 30 seconds.</summary>
     public Tensor<T> Window(double[] audio)
     {
-        int mels = Network.Dimensions.Mels, frames = OpenAiWhisperTranscriber<T>.ChunkFrames;
-        var samples = new double[OpenAiWhisperTranscriber<T>.ChunkSamples];
+        int mels = _model.Dimensions.Mels, frames = Transcriber.WindowFrames;
+        var samples = new double[Transcriber.WindowSamples];
         Array.Copy(audio, samples, Math.Min(audio.Length, samples.Length));
         var mel = OpenAiWhisperTranscriber<T>.LogMelSpectrogram(samples, mels);
-        return OpenAiWhisperTranscriber<T>.Window(mel, 0, frames);
+        return OpenAiWhisperTranscriber<T>.Window(mel, 0, frames, frames);
     }
 
     /// <summary>The log-mel window <c>[mels, 3000]</c> computed directly from a <see cref="Tensor{T}"/> waveform via engine ops.</summary>
     public Tensor<T> WindowTensor(Tensor<T> audio)
     {
-        int mels = Network.Dimensions.Mels;
-        int frames = OpenAiWhisperTranscriber<T>.ChunkFrames;
-        int chunkSamples = OpenAiWhisperTranscriber<T>.ChunkSamples;
+        int mels = _model.Dimensions.Mels;
+        int frames = Transcriber.WindowFrames;
+        int chunkSamples = Transcriber.WindowSamples;
         var flat = _engine.Reshape(audio, new[] { audio.Length });
         Tensor<T> paddedOrTrimmed;
         if (flat.Length == chunkSamples)
@@ -59,7 +73,7 @@ internal sealed class WhisperRecognizer<T>
         }
 
         var mel = OpenAiWhisperTranscriber<T>.LogMelSpectrogram(paddedOrTrimmed, mels);
-        return OpenAiWhisperTranscriber<T>.Window(mel, 0, frames);
+        return OpenAiWhisperTranscriber<T>.Window(mel, 0, frames, frames);
     }
 
     /// <summary>The decoder's start: start of transcript, language, transcribe, no timestamps.</summary>
@@ -68,26 +82,29 @@ internal sealed class WhisperRecognizer<T>
 
     /// <summary>The decoder's logits <c>[prompt, vocabulary]</c> over the start sequence; the last row is the first
     /// token's distribution.</summary>
-    public Tensor<T> PromptLogits(Tensor<T> window, string language) => Network.Logits(Prompt(language), Network.Encode(window));
+    public Tensor<T> PromptLogits(Tensor<T> window, string language) => _model.Logits(Prompt(language), _model.Encode(window));
 
     /// <summary>
     /// The teacher-forced cross-entropy of a transcript: the decoder reads the start sequence and the transcript, and
     /// predicts each transcript token and the closing end of text (section 2.3: training predicts the transcript tokens
     /// after the special tokens).
     /// </summary>
-    public Tensor<T> TranscriptLoss(Tensor<T> window, IReadOnlyList<int> transcript, string language)
+    public Tensor<T> TranscriptLoss(Tensor<T> window, IReadOnlyList<int> transcript, string language, ILossFunction<T>? loss = null)
     {
         var prompt = Prompt(language);
         var input = prompt.Concat(transcript).ToArray();
-        var logits = Network.Logits(input, Network.Encode(window));
-        int predicted = transcript.Count + 1, vocabulary = Network.Dimensions.Vocabulary;
+        var logits = _model.Logits(input, _model.Encode(window));
+        int predicted = transcript.Count + 1, vocabulary = logits.Shape[1];
         var targets = _engine.TensorSlice(logits, new[] { prompt.Length - 1, 0 }, new[] { predicted, vocabulary });
-        var wData = new T[predicted * vocabulary];
-        T negWeight = NumOps.FromDouble(-1.0 / predicted);
+        bool crossEntropy = loss is null or LossFunctions.CrossEntropyWithLogitsLoss<T>;
+        var weights = new T[predicted * vocabulary];
+        T weight = NumOps.FromDouble(crossEntropy ? -1.0 / predicted : 1.0);
         for (int i = 0; i < predicted; i++)
-            wData[i * vocabulary + (i < transcript.Count ? transcript[i] : Transcriber.Eot)] = negWeight;
-        var weights = new Tensor<T>(wData, new[] { predicted, vocabulary });
-        return _engine.ReduceSum(_engine.TensorMultiply(_engine.TensorLogSoftmax(targets, axis: -1), weights), new[] { 0, 1 }, keepDims: false);
+            weights[i * vocabulary + (i < transcript.Count ? transcript[i] : Transcriber.Eot)] = weight;
+        var perToken = new Tensor<T>(weights, new[] { predicted, vocabulary });
+        return crossEntropy
+            ? _engine.ReduceSum(_engine.TensorMultiply(_engine.TensorLogSoftmax(targets, axis: -1), perToken), new[] { 0, 1 }, keepDims: false)
+            : loss!.ComputeTapeLoss(targets, perToken);
     }
 
     /// <summary>
@@ -96,7 +113,7 @@ internal sealed class WhisperRecognizer<T>
     /// </summary>
     public int[] TranscriptTokens(Tensor<T> target)
     {
-        int vocabulary = Network.Dimensions.Vocabulary;
+        int vocabulary = _model.Dimensions.Vocabulary;
         double[] values = target.Cast<double>().ToArray();
         if (target.Rank >= 2 && target.Shape[^1] == vocabulary)
         {
@@ -151,13 +168,13 @@ internal sealed class WhisperRecognizer<T>
     public Dictionary<string, double> DetectLanguage(double[] audio)
     {
         using var _ = new NoGradScope<T>();
-        return Transcriber.DetectLanguage(Network.Encode(Window(audio)));
+        return Transcriber.DetectLanguage(_model.Encode(Window(audio)));
     }
 
     /// <summary>The language probabilities of a tensor waveform's first 30 seconds (<c>detect_language</c>).</summary>
     public Dictionary<string, double> DetectLanguage(Tensor<T> audio)
     {
         using var _ = new NoGradScope<T>();
-        return Transcriber.DetectLanguage(Network.Encode(WindowTensor(audio)));
+        return Transcriber.DetectLanguage(_model.Encode(WindowTensor(audio)));
     }
 }

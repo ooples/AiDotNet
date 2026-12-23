@@ -13,6 +13,8 @@ AiDotNet.ModelLoading.ModelInfo
 AiDotNet.ModelLoading.ModelInfo.Description.get -> string!
 AiDotNet.ModelLoading.ModelInfo.ModelId.get -> string!
 AiDotNet.ModelLoading.ModelInfo.Revision.get -> string!
+override AiDotNet.Audio.Whisper.WhisperModel<T>.MaxGradNormValue.get -> double
+override AiDotNet.Audio.Whisper.WhisperModel<T>.TryApplyLearningRule(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! target) -> bool
 override AiDotNet.Finance.Forecasting.Foundation.TEST<T>.DefineTrainingObjectives(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! expectedOutput) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Training.TrainingObjective<T>!>?
 override AiDotNet.NeuralNetworks.Layers.GraphConvolutionalLayer<T>.Dispose(bool disposing) -> void
 virtual AiDotNet.Optimizers.GradientBasedOptimizerBase<T, TInput, TOutput>.ReportsRetainedOutputUpdateOutcome.get -> bool
@@ -30263,3 +30265,6 @@ AiDotNet.Models.Options.TimeSeriesFoundationModelOptions.TimeSeriesFoundationMod
 AiDotNet.Models.Options.TimeSeriesFoundationModelOptions.TimeSeriesFoundationModelOptions(AiDotNet.Models.Options.TimeSeriesFoundationModelOptions! other) -> void
 override AiDotNet.Models.Options.TESTOptions<T>.Validate() -> void
 virtual AiDotNet.Models.Options.TimeSeriesFoundationModelOptions.Validate() -> void
+*REMOVED*override AiDotNet.Audio.Whisper.WhisperModel<T>.OnTrainingStepEnded(bool succeeded) -> void
+*REMOVED*override AiDotNet.Audio.Whisper.WhisperModel<T>.OnTrainingStepStarting(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! target) -> void
+*REMOVED*override AiDotNet.Audio.Whisper.WhisperModel<T>.PrepareTrainingPair(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>? target, long draw) -> (AiDotNet.Tensors.LinearAlgebra.Tensor<T>! Input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>? Target)

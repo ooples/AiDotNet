@@ -91,6 +91,13 @@ public class OpenAiWhisperConstructionMemoryTests
                 actual = sc.Kernel().AsSpan().ToArray();
                 expected = rc.Kernel().AsSpan().ToArray();
             }
+            else if (streamedLayers[i] is WhisperAudioPositionsLayer<double> sp && referenceLayers[i] is WhisperAudioPositionsLayer<double> rp)
+            {
+                // Added to zeros, the fixed positions themselves.
+                var zeros = new Tensor<double>(new[] { 1, d.AudioContext, d.AudioState });
+                actual = sp.Forward(zeros).AsSpan().ToArray();
+                expected = rp.Forward(zeros).AsSpan().ToArray();
+            }
             else continue;
             compared++;
             Assert.Equal(expected.Length, actual.Length);

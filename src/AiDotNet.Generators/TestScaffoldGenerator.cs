@@ -6330,18 +6330,14 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             }
             else if (model.ClassName == "WhisperModel" && model.TypeParameterCount == 1)
             {
-                // Whisper's layer chain keeps the ENCODER's sequence length all the way to the vocab
-                // projection, so at the paper-scale 30 s default the model emits one 51865-wide logit
-                // row per mel frame: [3001, 51865] = 155.6M values, 622 MB per tensor in float with
-                // several live on the tape. That is what OOM'd the lane. Bind a 2 s clip through the
-                // public ctor -- (16000 * 2) / 160 = 200 frames instead of 3000 -- which exercises the
-                // identical code path at 1/15th the footprint. Every assertion still runs in full;
-                // only the clip length changes, and the library's own 30 s paper default is untouched.
+                // The checkpoint's network a thirty-second as wide with a sixth of its blocks, over a one-second window.
                 constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
                     "inputType: AiDotNet.Enums.InputType.OneDimensional, " +
-                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.SequenceClassification, " +
-                    "inputSize: 32000, outputSize: 32), " +
-                    "options: new AiDotNet.Audio.Whisper.WhisperOptions { ModelSize = AiDotNet.Audio.Whisper.WhisperModelSize.Tiny, MaxAudioLengthSeconds = 2, MaxTokens = 16 }" + ")";
+                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.SequenceToSequence, " +
+                    "inputSize: 16000, outputSize: 51865), " +
+                    "new AiDotNet.Audio.Whisper.WhisperOptions { MaxAudioLengthSeconds = 1 }, " +
+                    "d => d with { AudioState = d.AudioState / 32, TextState = d.TextState / 32, AudioHeads = System.Math.Max(1, d.AudioHeads / 4), " +
+                    "TextHeads = System.Math.Max(1, d.TextHeads / 4), AudioLayers = System.Math.Max(1, d.AudioLayers / 6), TextLayers = System.Math.Max(1, d.TextLayers / 6) })";
             }
             else if (model.ClassName == "MedSAM2" && model.TypeParameterCount == 1
                      && typeName.StartsWith("AiDotNet.ComputerVision.Segmentation.Medical.", System.StringComparison.Ordinal))
@@ -13619,29 +13615,6 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             // training invariants time out. This generic fallback would shadow RAFT's CI-smoke constructor
             // branch further down, so let RAFT fall through to it. (RVRT/RealisVSR/DAMVSR/etc. have no
             // parameterless ctor, so they already skip this branch and reach their own overrides.)
-            else if (model.ClassName == "WhisperModel" && model.TypeParameterCount == 1
-                     && typeName.StartsWith("AiDotNet.Audio.Whisper.", System.StringComparison.Ordinal))
-            {
-                // Exact Generated U-Z evidence after the production-correct Whisper rewrite:
-                // the full default FP32 forward passes in 24 s, but the already-capped 1-vs-2
-                // MoreData training probe still hit 120 s. Precision and iteration caps have
-                // therefore both been exhausted. Use the model's supported custom-layer contract
-                // for a small legal CI fixture: exact 16 kHz/400-point-STFT preprocessing, one
-                // residual audio-encoder block, one cross-attention decoder block, and the full
-                // 51,865-token Whisper vocabulary. Production defaults remain unchanged.
-                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
-                    "inputType: AiDotNet.Enums.InputType.OneDimensional, " +
-                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.SpeechRecognition, " +
-                    "inputSize: 1600, outputSize: 51865, " +
-                    "layers: new System.Collections.Generic.List<AiDotNet.Interfaces.ILayer<double>>(" +
-                    "AiDotNet.Helpers.LayerHelper<double>.CreateDefaultWhisperLayers(" +
-                    "modelDim: 32, numEncoderLayers: 1, numDecoderLayers: 1, numHeads: 4, " +
-                    "ffDim: 64, " +
-                    "options: new AiDotNet.Audio.Whisper.WhisperOptions { NumMels = 80 }" + ", maxFrames: 100, maxTokens: 4, " +
-                    "vocabSize: 51865, dropoutRate: 0.0))), " +
-                    "modelSize: AiDotNet.Audio.Whisper.WhisperModelSize.Tiny, " +
-                    "maxAudioLengthSeconds: 1, maxTokens: 4)";
-            }
             else if (model.ClassName == "DeepSVDDDetector" && model.TypeParameterCount == 1)
             {
                 // Deep SVDD's production defaults remain the paper-scale 64/32 network trained
@@ -17366,7 +17339,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                 // token objective. Exercise the paper's waveform -> log-mel -> encoder ->
                 // autoregressive-decoder path with a short non-silent waveform fixture.
                 sb.AppendLine("    protected override int[] InputShape => new[] { 1600 };");
-                sb.AppendLine("    protected override int[] OutputShape => new[] { 1, 1, 51865 };");
+                sb.AppendLine("    protected override int[] OutputShape => new[] { 4, 51865 };");
             }
             else if (model.ClassName == "RoomImpulseResponse")
             {
