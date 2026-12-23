@@ -36,13 +36,16 @@ public class AmazonPollyOptions : CloudTtsOptions
     /// <summary>Gets or sets the AWS region (us-east-1).</summary>
     public string Region { get; set; } = "us-east-1";
 
-    /// <summary>Gets or sets the AWS access key id.</summary>
+    /// <summary>Gets or sets the AWS access key id. It is read from JSON but never written to it.</summary>
+    [Newtonsoft.Json.JsonConverter(typeof(CloudTtsSecretConverter))]
     public string AccessKeyId { get; set; } = string.Empty;
 
-    /// <summary>Gets or sets the AWS secret access key.</summary>
+    /// <summary>Gets or sets the AWS secret access key. It is read from JSON but never written to it.</summary>
+    [Newtonsoft.Json.JsonConverter(typeof(CloudTtsSecretConverter))]
     public string SecretAccessKey { get; set; } = string.Empty;
 
-    /// <summary>Gets or sets the session token of temporary credentials, or null.</summary>
+    /// <summary>Gets or sets the session token of temporary credentials, or null. It is read from JSON but never written.</summary>
+    [Newtonsoft.Json.JsonConverter(typeof(CloudTtsSecretConverter))]
     public string? SessionToken { get; set; }
 
     /// <summary>Gets or sets the engine: standard, neural, long-form or generative (neural).</summary>
