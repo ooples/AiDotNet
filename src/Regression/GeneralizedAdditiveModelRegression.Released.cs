@@ -1,4 +1,4 @@
-using AiDotNet.Models.Parameters;
+using AiDotNet.Attributes;
 
 namespace AiDotNet.Regression;
 
