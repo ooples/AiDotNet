@@ -1712,7 +1712,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
         // get a CI-smoke constructor (below) + <float> here, whose Fp32-gated audio-branch smoke-iteration
         // caps fit them to budget — the same recipe as Wav2Vec2ASR, and WITHOUT the MoreDataTolerance
         // double-define that HeavyTrainingTimeoutClassNames would cause (the audio branch already emits it).
-        "Wav2Vec2", "Wav2Vec2Model", "HuBERT", "WavLM", "W2vBert", "Data2Vec2",
+        "Wav2Vec2Model", "HuBERT", "WavLM", "W2vBert", "Data2Vec2",
         // ConvTransformer (SpeechRecognition/ConformerFamily): same deep conv+attention ASR encoder;
         // routes to the audio branch and already gets its relaxed MoreDataTolerance there, but without
         // this membership it missed the smoke-iteration caps and MoreData (250 iters) timed out solo.
@@ -11878,7 +11878,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     // Fine-tuning's regularizers (SpecAugment masking, LayerDrop, dropout) are switched off so the
                     // training invariants see a deterministic objective; the paper's values remain the defaults.
                     "options: new AiDotNet.Models.Options.Wav2Vec2ModelOptions { HiddenDim = 64, NumTransformerLayers = 2, NumHeads = 4, FfDim = 128, " +
-                    "HiddenDropout = 0.0, AttentionDropout = 0.0, ActivationDropout = 0.0, LayerDrop = 0.0, MaskTimeProbability = 0.0, FinalDropout = 0.0 }" + ")";
+                    "HiddenDropout = 0.0, AttentionDropout = 0.0, ActivationDropout = 0.0, LayerDrop = 0.0, MaskTimeProbability = 0.0, MaskFeatureProbability = 0.0, FinalDropout = 0.0 }" + ")";
             }
             else if (model.ClassName == "W2vBert" && model.TypeParameterCount == 1)
             {
@@ -11901,9 +11901,9 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "MaskProbability = 0.3, MaskLength = 2, SemanticLayer = 1, SemanticClusters = 4, WarmupSteps = 1, LearningRate = 3e-5, " +
                     "FixedDraw = 7 })";
             }
-            else if ((model.ClassName is "Wav2Vec2" or "HuBERT" or "WavLM") && model.TypeParameterCount == 1)
+            else if ((model.ClassName is "HuBERT" or "WavLM") && model.TypeParameterCount == 1)
             {
-                // Foundations Wav2Vec2 / HuBERT / WavLM share CreateDefaultFoundationModelLayers, whose
+                // Foundations HuBERT / WavLM share CreateDefaultFoundationModelLayers, whose
                 // paper default is BERT-base scale (768-wide, 12 RESIDUAL transformer layers). After the
                 // residual-TransformerEncoderBlock refactor each per-step forward+backward is multi-second
                 // even at <float>, so the smoke-capped training invariants still overran the 120/180 s gate
