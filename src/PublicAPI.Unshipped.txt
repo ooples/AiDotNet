@@ -30516,6 +30516,11 @@ AiDotNet.Models.Options.OptimizationAlgorithmOptions<T, TInput, TOutput>.EarlySt
 *REMOVED*AiDotNet.Models.Options.KnowledgeDistillationOptions<T, TInput, TOutput>.TeacherModelType.set -> void
 *REMOVED*AiDotNet.Models.Options.OptimizationAlgorithmOptions<T, TInput, TOutput>.BadFitPatience.get -> int
 *REMOVED*AiDotNet.Models.Options.OptimizationAlgorithmOptions<T, TInput, TOutput>.BadFitPatience.set -> void
+AiDotNet.Models.Options.Wav2Vec2ModelOptions.LearningRate.get -> double
+AiDotNet.Models.Options.Wav2Vec2ModelOptions.LearningRate.set -> void
+AiDotNet.Models.Options.Wav2Vec2ModelOptions.MaskFeatureProbability.get -> double
+AiDotNet.Models.Options.Wav2Vec2ModelOptions.MaskFeatureProbability.set -> void
+override AiDotNet.Audio.SpeechRecognition.Wav2Vec2Model<T>.MaxGradNormValue.get -> double
 AiDotNet.TextToSpeech.Vocoders.APNet2Options.ResolutionAdversarialWeight.get -> double
 AiDotNet.TextToSpeech.Vocoders.APNet2Options.ResolutionAdversarialWeight.set -> void
 AiDotNet.TextToSpeech.Vocoders.APNetOptions.ResblockKernelSizes.get -> int[]!
@@ -31545,3 +31550,7 @@ AiDotNet.Audio.Classification.PANNsOptions.TimeMaskWidth.set -> void
 *REMOVED*AiDotNet.Audio.MusicAnalysis.CREPEOptions.HopLength.set -> void
 *REMOVED*AiDotNet.Audio.Foundations.Data2Vec2Options.SampleRate.get -> int
 *REMOVED*AiDotNet.Audio.Foundations.Data2Vec2Options.SampleRate.set -> void
+*REMOVED*override AiDotNet.Audio.SpeechRecognition.Wav2Vec2Model<T>.CopyGeneratedLayerAliasesTo(AiDotNet.NeuralNetworks.NeuralNetworkBase<T>! destination) -> void
+*REMOVED*override AiDotNet.Audio.SpeechRecognition.Wav2Vec2Model<T>.GetExtraTrainableLayers() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.Layers.LayerBase<T>?>!
+*REMOVED*override AiDotNet.Audio.SpeechRecognition.Wav2Vec2Model<T>.GetGeneratedAdditionalLayerGroups() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.GeneratedAdditionalLayerGroup!>!
+*REMOVED*override AiDotNet.Audio.SpeechRecognition.Wav2Vec2Model<T>.RebindLayerAliases(System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! previousLayers, System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! replacementLayers) -> void
