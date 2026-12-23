@@ -59,10 +59,11 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     {
         if (!loader.IsLoaded) await loader.LoadAsync(cancellationToken).ConfigureAwait(false);
         cancellationToken.ThrowIfCancellationRequested();
-        return BuildGraphInternal(loader.GetBatches(batchSize: 1, shuffle: false).ToList(), cancellationToken, (loader as GraphDataLoaderBase<T>)?.GraphLabels);
+        return await BuildGraphInternalAsync(loader.GetBatches(batchSize: 1, shuffle: false).ToList(), cancellationToken, (loader as GraphDataLoaderBase<T>)?.GraphLabels)
+            .ConfigureAwait(false);
     }
 
-    private AiModelResult<T, TInput, TOutput> BuildGraphInternal(
+    private async Task<AiModelResult<T, TInput, TOutput>> BuildGraphInternalAsync(
         IReadOnlyList<GraphData<T>> graphs, CancellationToken cancellationToken, Tensor<T>? graphLabels = null)
     {
         if (_model is not IGraphTrainable<T> network || _model is not { } model)
@@ -77,7 +78,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         ResetTrainingReport();
         RejectConfigurationUnsupportedOnGraphs();
         var profilerSession = CreateProfilerSession();
-        using var _ = profilerSession?.Scope(nameof(BuildGraphInternal));
+        using var _ = profilerSession?.Scope("BuildGraphInternal");
         ApplyGpuConfiguration();
         AdoptModelOptimizer();
         ApplyConfiguredLossFunction();
@@ -97,13 +98,25 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             regularized.SetRegularization(_regularization);
         }
 
+        var started = DateTime.UtcNow;
+        ValidateLossAttributionConfiguration();
         if (network is NeuralNetworkBase<T> networkBase) InstallTrainingOptimizer(networkBase, gradientOptimizer);
+        var (mixedPrecisionEngaged, mixedPrecisionStatus) = EnableConfiguredMixedPrecision(optimizer);
 
         var options = _graphTrainingOptions ?? new GraphTrainingOptions();
         var saved = FindSavedGraphRun(options);
-        var data = new GraphTrainingSet<T>(
+        var preparation = CreateGraphPreparation();
+        GraphTrainingSet<T> CreateData(GraphDataPreparation<T>? prepared, GraphSplitRows? split) => new(
             graphs, options, saved?.DataSeed ?? network.ModelSeed, options.HideHeldOutNodes ?? network.HidesHeldOutNodes,
-            network.PredictsWholeGraphs, graphLabels, network.GetNetworkLayers());
+            network.PredictsWholeGraphs, graphLabels, network.GetNetworkLayers(), prepared, split);
+        var data = CreateData(preparation, null);
+        await ApplyConfiguredLoRAAdaptersAsync(
+            () =>
+            {
+                network.UseGraph(data.SampleInput.Graph);
+                return Task.FromResult((TInput)(object)data.SampleInput.Features);
+            },
+            sampleIsModelInput: true).ConfigureAwait(false);
         long? maxSteps = ApplyTrainingLength(
             optimizer.GetOptions(), data.StepsPerEpoch(GraphBatchSize), lengthSetElsewhere: SearchesTrainingLength);
         var neighborsPerHop = GraphNeighborSampler<T>.PerHop(
@@ -115,9 +128,14 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         var record = new GraphTrainingRecord(_experimentTracker, training, options);
         OptimizationResult<T, TInput, TOutput> optimizationResult;
         HyperparameterOptimizationResult<T>? search;
+        CrossValidationResult<T, TInput, TOutput>? crossValidation;
+        string? dataVersion;
         try
         {
+            dataVersion = TrackGraphDataVersion(graphs, graphLabels, record.RunId);
+            if (dataVersion is not null) record.LogDataVersion(dataVersion);
             search = SearchGraphHyperparameters(training, record);
+            crossValidation = CrossValidateOnGraphs(training, split => CreateData(preparation?.ForFold(), split));
             if (_checkpointManager is CheckpointManagement.CheckpointManager<T, TInput, TOutput>) training.Settings = DescribeGraphRun(training, options);
             optimizationResult = TrainOnGraphs(training, record, saved);
             record.Complete(optimizationResult);
@@ -128,9 +146,31 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             throw;
         }
 
+        // The calibration predicts on the graph the network holds.
+        network.UseGraph(data.SampleInput.Graph);
+        var (quantizationInfo, quantizationReport) = QuantizeTrainedModel(optimizationResult, (TInput)(object)data.SampleInput.Features);
+        model = optimizationResult.BestSolution ?? model;
+        if (model is IGraphTrainable<T> returned) network = returned;
+        FitPostprocessingOnGraphs(model, data);
+        network.UseGraph(data.SingleGraph);
+        var (registeredName, registeredVersion) = RegisterTrainedModel(
+            model, ModelName(model), data.FeatureCount, FinalMetrics(optimizationResult), record.RunId, DateTime.UtcNow - started,
+            ModelName(optimizer), started);
+
         var result = AttachDiagnostics(new AiModelResult<T, TInput, TOutput>(new AiModelResultOptions<T, TInput, TOutput>
         {
             OptimizationResult = optimizationResult,
+            PreprocessingInfo = GraphPreprocessingInfo(),
+            PostprocessingPipeline = _postprocessingPipeline,
+            CrossValidationResult = crossValidation,
+            LoRAConfiguration = _loraConfiguration,
+            MixedPrecisionEngaged = mixedPrecisionEngaged,
+            MixedPrecisionStatus = mixedPrecisionStatus,
+            QuantizationInfo = quantizationInfo,
+            ModelRegistry = _modelRegistry,
+            RegisteredModelName = registeredName,
+            ModelVersion = registeredVersion,
+            DataVersionHash = dataVersion,
             Tokenizer = _tokenizer,
             TokenizationConfig = _tokenizationConfig,
             InferenceOptimizationConfig = _inferenceOptimizationConfig,
@@ -166,7 +206,12 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             WeightStreamingReport = BuildWeightStreamingReport(),
             ProfilingReport = profilerSession?.GetReport(),
         }));
+        result.QuantizationRetentionReport = quantizationReport;
         ComputeConfiguredMetrics(result, optimizationResult.TestResult);
+        ComputeGraphClusterEvaluation(result, optimizationResult);
+        ComputeModelCompression(result, optimizationResult, scored => TrainingRmse(scored, data));
+        network.UseGraph(data.SingleGraph);
+        if (_configuredModelExplainer is not null) result.SetExplainability(_configuredModelExplainer, null);
         ProcessKnowledgeGraphOptions(result);
         AttachSafetyPipeline(result);
         AttachAdversarialRobustness(result);
@@ -359,6 +404,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         /// <summary>What decides how the run goes, written into its checkpoints; empty when nothing saves them.</summary>
         internal SortedDictionary<string, string> Settings { get; set; } = new(StringComparer.Ordinal);
 
+        /// <summary>The same training on other data, such as those of a fold.</summary>
+        internal GraphTraining On(GraphTrainingSet<T> other) => new(Model, Network, other, Optimizer, GradientOptimizer, NeighborsPerHop, MaxSteps, CancellationToken);
+
         /// <summary>The steps the model's paper trains for, or null when epochs decide.</summary>
         internal long? MaxSteps { get; } = maxSteps;
 
@@ -497,6 +545,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             }
         }
 
+        internal void LogDataVersion(string version) => _run?.LogParameter("data_version_hash", version);
+
         internal void LogTrial(int trial, Dictionary<string, object> values, T validationLoss)
         {
             if (_run is null) return;
@@ -523,19 +573,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         internal void Complete(OptimizationResult<T, TInput, TOutput> result)
         {
             if (_run is null) return;
-            var scores = new Dictionary<string, T>();
-            void Add(string split, ErrorStats<T>? errors)
-            {
-                if (errors is null) return;
-                scores[$"{split}_rmse"] = errors.RMSE;
-                scores[$"{split}_mae"] = errors.MAE;
-                scores[$"{split}_mse"] = errors.MSE;
-            }
-
-            Add("training", result.TrainingResult.ErrorStats);
-            Add("validation", result.ValidationResult.ErrorStats);
-            Add("test", result.TestResult.ErrorStats);
-            _run.LogMetrics(scores, step: result.Iterations);
+            _run.LogMetrics(FinalMetrics(result), step: result.Iterations);
             _run.Complete();
         }
 
@@ -576,9 +614,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             if (configured) refused.Add(name);
         }
 
-        // These cut the data into independent rows, which the nodes of a graph are not.
-        Refuse(_crossValidator is not null, nameof(ConfigureCrossValidation));
-        Refuse(_configuredDataSplitter is not null, nameof(ConfigureDataSplitter) + " (set the graph's masks instead)");
+        // These treat the data as independent rows, which the nodes of a graph are not.
         Refuse(_dataPreparationPipeline is { Count: > 0 }, nameof(ConfigureDataPreparation));
         Refuse(_trainingGroups is not null, nameof(ConfigureTrainingGroups));
         Refuse(_federatedLearningOptions is not null, nameof(ConfigureFederatedLearning));
@@ -587,18 +623,11 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         Refuse(_configuredQueryStrategy is not null, nameof(ConfigureQueryStrategy));
         Refuse(_autoMLModel is not null || _autoMLOptions is not null, nameof(ConfigureAutoML));
 
-        Refuse(_preprocessingPipeline is not null, nameof(ConfigurePreprocessing) + " (transform the node features before creating the loader)");
-        Refuse(_targetPipeline is not null, nameof(ConfigureTargetScaling));
-        Refuse(_postprocessingPipeline is not null, nameof(ConfigurePostprocessing));
         Refuse(_augmentationConfig is not null, nameof(ConfigureAugmentation));
         Refuse(_selfSupervisedLearningConfig is not null, nameof(ConfigureSelfSupervisedLearning));
         Refuse(_knowledgeDistillationOptions is not null, nameof(ConfigureKnowledgeDistillation));
         Refuse(_configuredDistillationStrategy is not null, nameof(ConfigureDistillationStrategy));
         Refuse(_distributedBackend is not null || _distributedConfiguration is not null, nameof(ConfigureDistributedTraining));
-        Refuse(_loraConfiguration is not null, nameof(ConfigureLoRA) + " (call EnableLoRAFineTuning on the network instead)");
-        Refuse(_mixedPrecisionConfig is not null, nameof(ConfigureMixedPrecision));
-        Refuse(_quantizer is not null, nameof(ConfigureQuantization));
-        Refuse(_configuredModelCompressionStrategy is not null, nameof(ConfigureModelCompressionStrategy));
         Refuse(_fineTuningConfiguration is { Enabled: true }, nameof(ConfigureFineTuning));
         Refuse(_trainingPipelineConfiguration?.Stages is { Count: > 0 }, nameof(ConfigureTrainingPipeline));
         Refuse(_curriculumLearningOptions is not null, nameof(ConfigureCurriculumLearning));
@@ -608,16 +637,17 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         Refuse(_configuredAdversarialAttack is not null, nameof(ConfigureAdversarialAttack));
         Refuse(_configuredCertifiedDefense is not null, nameof(ConfigureCertifiedDefense));
 
-        Refuse(_modelRegistry is not null, nameof(ConfigureModelRegistry));
-        Refuse(_dataVersionControl is not null, nameof(ConfigureDataVersionControl));
-        Refuse(IsLossAttributionRequested, nameof(ConfigureProfiling) + " with loss attribution");
+        // These two need held-out rows that the network can read one by one; the entropy of the weights needs none.
+        Refuse(
+            _profilingConfig is { EnableLossAttribution: true } or { EnableBitPlaneSensitivity: true },
+            nameof(ConfigureProfiling) + " with EnableLossAttribution or EnableBitPlaneSensitivity");
+        Refuse(
+            _configuredModelCompressionStrategy is ModelCompression.PruningCompressionStrategy<T>,
+            nameof(ConfigureModelCompressionStrategy) + " with pruning during training");
         Refuse(_uncertaintyQuantificationOptions is not null, nameof(ConfigureUncertaintyQuantification));
         Refuse(_causalDiscoveryOptions is not null, nameof(ConfigureCausalDiscovery));
-        Refuse(_configuredClusterMetric is not null, nameof(ConfigureClusterMetric));
-        Refuse(_configuredExternalClusterMetric is not null, nameof(ConfigureExternalClusterMetric));
         Refuse(_configuredFinancialMetric is not null, nameof(ConfigureFinancialMetric));
         Refuse(_configuredDriftDetector is not null, nameof(ConfigureDriftDetection));
-        Refuse(_configuredModelExplainer is not null, nameof(ConfigureModelExplainer));
         Refuse(_configuredTimeSeriesDecomposition is not null, nameof(ConfigureTimeSeriesDecomposition));
 
         if (refused.Count == 0) return;

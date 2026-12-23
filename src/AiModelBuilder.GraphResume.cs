@@ -253,6 +253,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         settings.Add("graphs in a step", GraphBatchSize);
         settings.Add("loss", _configuredLossFunction);
         settings.Add("credit rule", _creditRule);
+        settings.Add("LoRA", _loraConfiguration);
+        settings.Add("mixed precision", _mixedPrecisionConfig);
         settings.Add("regularization", _regularization);
         settings.Add("learning rate schedule", _configuredLearningRateScheduler);
         settings.Add("stopping criterion", _configuredStoppingCriterion);

@@ -113,6 +113,80 @@ public abstract class CrossValidatorBase<T, TInput, TOutput> : IRecordsUsedSeed,
     /// <summary>The fold that is running, or that failed the last run, counted from 1; null outside the folds.</summary>
     internal virtual string? RunningFold => _runningFold is { } fold ? $"fold {fold}" : null;
 
+    // Trains and scores the folds instead of this class; null for rows.
+    private Func<IReadOnlyList<(int[] Training, int[] Validation)>, CrossValidationResult<T, TInput, TOutput>>? _trainFolds;
+
+    /// <summary>
+    /// Cross-validates items that cannot be cut out as rows, such as the nodes of a graph: the validator chooses the items
+    /// of every fold from <paramref name="X"/> and <paramref name="y"/>, and the caller trains and scores the folds.
+    /// </summary>
+    internal static CrossValidationResult<T, TInput, TOutput> ValidateWithFolds(
+        ICrossValidator<T, TInput, TOutput> validator, IFullModel<T, TInput, TOutput> model, TInput X, TOutput y,
+        IOptimizer<T, TInput, TOutput> optimizer,
+        Func<IReadOnlyList<(int[] Training, int[] Validation)>, CrossValidationResult<T, TInput, TOutput>> trainFolds)
+    {
+        if (validator is not CrossValidatorBase<T, TInput, TOutput> known || validator is NestedCrossValidator<T, TInput, TOutput>)
+        {
+            throw new NotSupportedException(
+                $"{validator.GetType().Name} trains its folds on rows of its own, which the nodes of a graph are not. Use a validator "
+                + $"that derives from {nameof(CrossValidatorBase<T, TInput, TOutput>)} and calls {nameof(PerformCrossValidation)}.");
+        }
+
+        bool asked = false;
+        known._trainFolds = folds =>
+        {
+            asked = true;
+            return trainFolds(folds);
+        };
+        try
+        {
+            var result = known.Validate(model, X, y, optimizer);
+            return asked
+                ? result
+                : throw new NotSupportedException(
+                    $"{validator.GetType().Name} cannot cross-validate a graph, because it does not call {nameof(PerformCrossValidation)}.");
+        }
+        finally
+        {
+            known._trainFolds = null;
+        }
+    }
+
+    private protected Func<TInput, TOutput, PreparedFold<T, TInput, TOutput>>? FoldPreparation => _prepareFold;
+
+    /// <summary>The random generators the splits of this validator are drawn from.</summary>
+    internal virtual IEnumerable<Random> SplitGenerators => new[] { Random };
+
+    /// <summary>
+    /// The position in the random numbers that the next splits are drawn from. A continued search puts it back, because a
+    /// trial it takes from its folder draws none.
+    /// </summary>
+    internal byte[] SaveSplitState()
+    {
+        using var stream = new MemoryStream();
+        using var writer = new BinaryWriter(stream);
+        foreach (var random in SplitGenerators) AiDotNet.Models.ModelStateRegistry<T>.SaveRandom(writer, random);
+        writer.Flush();
+        return stream.ToArray();
+    }
+
+    internal void RestoreSplitState(byte[] state)
+    {
+        using var reader = new BinaryReader(new MemoryStream(state));
+        foreach (var random in SplitGenerators)
+        {
+            AiDotNet.Models.ModelStateRegistry<T>.LoadRandomInto(reader, random, "cross-validation splits");
+        }
+    }
+
+    private protected PreparedFold<T, TInput, TOutput> PrepareFold(TInput trainingFeatures, TOutput trainingTargets)
+    {
+        _foldsPrepared = true;
+        return _prepareFold is null
+            ? new PreparedFold<T, TInput, TOutput>(trainingFeatures, trainingTargets)
+            : _prepareFold(trainingFeatures, trainingTargets);
+    }
+
     /// <summary>
     /// Executes the cross-validation process using the provided model, data, folds, and optimizer.
     /// </summary>
@@ -150,6 +224,7 @@ public abstract class CrossValidatorBase<T, TInput, TOutput> : IRecordsUsedSeed,
         IEnumerable<(int[] trainIndices, int[] validationIndices)> folds,
         IOptimizer<T, TInput, TOutput> optimizer, TrainingRowData<T, TInput, TOutput>? rowData = null)
     {
+        if (_trainFolds is { } trainFolds) return trainFolds(folds.ToList());
         bool fitsItself = FitsItself(model, optimizer, X);
         RequireUsableRowData(model, y, rowData, fitsItself);
 

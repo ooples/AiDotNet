@@ -34,6 +34,10 @@ internal sealed class GraphTrainingSet<T>
     private readonly int[] _train;
     private readonly int[] _validation;
     private readonly int[] _test;
+    private readonly int[] _unused;
+
+    private readonly GraphDataPreparation<T>? _preparation;
+    private Action? _fitPreparation;
 
     private readonly bool _hideTestNodesInValidation;
 
@@ -48,7 +52,8 @@ internal sealed class GraphTrainingSet<T>
 
     internal GraphTrainingSet(
         IReadOnlyList<GraphData<T>> graphs, GraphTrainingOptions options, int? modelSeed, bool hideHeldOutNodes,
-        bool wholeGraphs, Tensor<T>? graphLabels, IReadOnlyList<ILayer<T>> layers)
+        bool wholeGraphs, Tensor<T>? graphLabels, IReadOnlyList<ILayer<T>> layers, GraphDataPreparation<T>? preparation = null,
+        GraphSplitRows? split = null)
     {
         if (graphs.Count == 0) throw new InvalidOperationException("The graph data loader holds no graphs.");
         if (wholeGraphs && options.SamplerInUse != GraphSamplerType.WholeGraph)
@@ -78,6 +83,7 @@ internal sealed class GraphTrainingSet<T>
                 throw new InvalidOperationException("All graphs must have the same number of node features and of label columns.");
         }
 
+        _preparation = preparation;
         if (HasSeveralGraphs)
         {
             if (graphs.Any(graph => graph.TrainMask is not null || graph.ValMask is not null || graph.TestMask is not null))
@@ -86,14 +92,22 @@ internal sealed class GraphTrainingSet<T>
                     "Several graphs are split graph by graph, so their node masks would be ignored. Remove the masks, or join the graphs into one.");
             }
 
-            (_train, _validation, _test) = Split(_graphs.Count);
+            split ??= preparation is { HasSplitter: true }
+                ? preparation.Split(null, wholeGraphs ? Stack(_graphs.Select(graph => graph.Labels).ToList()) : null, _graphs.Count)
+                : Split(_graphs.Count);
         }
         else
         {
-            (_train, _validation, _test) = SplitNodes(graphs[0], _graphs[0].Features.Shape[0]);
+            split ??= SplitNodes(graphs[0], _graphs[0].Features.Shape[0]);
+        }
+
+        (_train, _validation, _test, _unused) = split;
+        if (preparation is not null) Prepare(preparation);
+        if (!HasSeveralGraphs)
+        {
             if (hideHeldOutNodes)
             {
-                _trainingGraphNodes = Without(_graphs[0], _validation.Concat(_test));
+                _trainingGraphNodes = Without(_graphs[0], _validation.Concat(_test).Concat(_unused));
                 _trainingGraph = PartOf(_graphs[0], _trainingGraphNodes);
             }
             else
@@ -112,6 +126,61 @@ internal sealed class GraphTrainingSet<T>
                 nameof(options));
         }
     }
+
+    // Fitted on the training nodes or graphs only, and applied to all of them.
+    private void Prepare(GraphDataPreparation<T> preparation)
+    {
+        Tensor<T> TrainingRows(Func<GraphStep<T>, Tensor<T>> rows)
+            => HasSeveralGraphs ? Stack(_train.Select(index => rows(_graphs[index])).ToList()) : BatchGather.Rows(rows(_graphs[0]), _train);
+        var features = TrainingRows(graph => graph.Features);
+        var labels = TrainingRows(graph => graph.Labels);
+        _fitPreparation = () => preparation.Fit(features, labels);
+        _fitPreparation();
+        for (int i = 0; i < _graphs.Count; i++)
+        {
+            var graph = _graphs[i];
+            _graphs[i] = new GraphStep<T>(
+                preparation.Features(graph.Features), graph.Graph, preparation.Labels(graph.Labels), graph.LabelledRows, graph.Sizes);
+        }
+    }
+
+    /// <summary>Fits the transformations on this set's training part once more, after a fold fitted them on its own.</summary>
+    internal void FitPreparationAgain() => _fitPreparation?.Invoke();
+
+    /// <summary>
+    /// The nodes or graphs that folds are made of: the ones for training and validation. The test ones stay out.
+    /// </summary>
+    internal int[] RowsForFolds => [.. _train.Concat(_validation).OrderBy(row => row)];
+
+    /// <summary>The split of a fold: a seeded sixth of its training rows stops the training, and its held-out rows are scored.</summary>
+    internal GraphSplitRows ForFold(int[] training, int[] heldOut, int fold)
+    {
+        var order = (int[])training.Clone();
+        GraphSampling.Shuffle(order, RandomHelper.CreateSeededRandom(unchecked((Seed * 31) + fold)));
+        int stopping = order.Length < 2 ? 0 : Math.Max(1, order.Length / 6);
+        var used = new HashSet<int>(RowsForFolds);
+        return new GraphSplitRows([.. order.Skip(stopping).OrderBy(row => row)], [.. order.Take(stopping).OrderBy(row => row)], heldOut,
+            [.. _test.Concat(used.Except(training).Except(heldOut)).Concat(_unused).Distinct()]).Checked(int.MaxValue, "The cross-validator");
+    }
+
+    /// <summary>Features and labels of the given rows for a validator to choose folds from. It never trains on them.</summary>
+    internal (Tensor<T> Features, Tensor<T> Labels) ForChoosingFolds(int[] rows, bool wholeGraphs)
+    {
+        if (!HasSeveralGraphs)
+            return (BatchGather.Rows(_graphs[0].Features, rows), AsColumn(BatchGather.Rows(_graphs[0].Labels, rows)));
+        var numbers = GraphDataPreparation<T>.RowNumbers(rows.Length);
+        return (numbers, wholeGraphs ? AsColumn(Stack(rows.Select(row => _graphs[row].Labels).ToList())) : numbers);
+    }
+
+    private static Tensor<T> AsColumn(Tensor<T> labels)
+        => new([labels.Shape[0], 1], GraphDataPreparation<T>.ClassNumbers(labels));
+
+    /// <summary>One graph that training sees, for settings that measure the trained model on sample data.</summary>
+    internal (Tensor<T> Features, Tensor<T> Graph) SampleInput
+        => _trainingGraph is { } graph ? (graph.Features, graph.Graph) : (_graphs[_train[0]].Features, _graphs[_train[0]].Graph);
+
+    /// <summary>Puts scaled labels or predictions back into their own units, where the scaling can be undone.</summary>
+    internal Tensor<T> InOwnUnits(Tensor<T> rows) => _preparation?.InOwnUnits(rows) ?? rows;
 
     /// <summary>Describes the graphs and their split, so that a later build can tell whether it has the same ones.</summary>
     internal void Describe(AiDotNet.HyperparameterOptimization.SettingsDescription<T> settings)
@@ -440,9 +509,10 @@ internal sealed class GraphTrainingSet<T>
             var graph = _graphs[0];
             if (split == GraphSplit.Validation && _hideTestNodesInValidation && _test.Length > 0)
             {
+                var hidden = _test.Concat(_unused).ToArray();
                 // The validation nodes keep their order, so their rows only move up past the hidden ones.
-                chosen = _validation.OrderBy(node => node).Select(node => node - _test.Count(other => other < node)).ToArray();
-                graph = _withoutTestNodes ??= PartOf(graph, Without(graph, _test));
+                chosen = _validation.OrderBy(node => node).Select(node => node - hidden.Count(other => other < node)).ToArray();
+                graph = _withoutTestNodes ??= PartOf(graph, Without(graph, _test.Concat(_unused)));
             }
 
             var predictions = predict(graph.Features, graph.Graph);
@@ -478,17 +548,26 @@ internal sealed class GraphTrainingSet<T>
             yield return order.Skip(start).Take(size).ToArray();
     }
 
-    private (int[] Train, int[] Validation, int[] Test) Split(int count)
+    private GraphSplitRows Split(int count)
     {
         var order = Enumerable.Range(0, count).ToArray();
         GraphSampling.Shuffle(order, _random);
         int heldOut = count < 3 ? 0 : Math.Max(1, (int)Math.Round(count * HeldOutShare));
-        return (order.Skip(2 * heldOut).ToArray(), order.Take(heldOut).ToArray(), order.Skip(heldOut).Take(heldOut).ToArray());
+        return new GraphSplitRows(
+            order.Skip(2 * heldOut).ToArray(), order.Take(heldOut).ToArray(), order.Skip(heldOut).Take(heldOut).ToArray(), []);
     }
 
-    private (int[] Train, int[] Validation, int[] Test) SplitNodes(GraphData<T> graph, int nodes)
+    private GraphSplitRows SplitNodes(GraphData<T> graph, int nodes)
     {
-        if (graph.TrainMask is null && graph.ValMask is null && graph.TestMask is null) return Split(nodes);
+        bool hasSplitter = _preparation is { HasSplitter: true };
+        if (graph.TrainMask is null && graph.ValMask is null && graph.TestMask is null)
+            return hasSplitter && _preparation is not null ? _preparation.Split(_graphs[0].Features, _graphs[0].Labels, nodes) : Split(nodes);
+        if (hasSplitter)
+        {
+            throw new InvalidOperationException(
+                "The graph's masks already split its nodes, so the data splitter would be ignored. Remove the masks or the call to ConfigureDataSplitter.");
+        }
+
         if (graph.TrainMask is null || graph.ValMask is null || graph.TestMask is null)
         {
             throw new InvalidOperationException(
@@ -502,7 +581,7 @@ internal sealed class GraphTrainingSet<T>
         if (train.Length == 0) throw new InvalidOperationException("TrainMask selects no nodes, so there is nothing to learn from.");
         if (train.Intersect(validation).Any() || train.Intersect(test).Any() || validation.Intersect(test).Any())
             throw new InvalidOperationException("TrainMask, ValMask and TestMask must not select the same node.");
-        return (train, validation, test);
+        return new GraphSplitRows(train, validation, test, []);
     }
 
     private static int[] Selected(Tensor<T> mask, int nodes, string name)

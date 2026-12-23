@@ -42,8 +42,7 @@ public static class AiModelResultGraphExtensions
             nameof(PredictOnGraph),
             () =>
             {
-                graph.SetAdjacencyMatrix(adjacencyMatrix);
-                return graph.ForwardOnGraph(nodeFeatures);
+                return PredictPrepared(result, graph, adjacencyMatrix, nodeFeatures);
             },
             resultCount: nodeFeatures.Shape.Length > 0 ? nodeFeatures.Shape[0] : (int?)null);
     }
@@ -86,7 +85,7 @@ public static class AiModelResultGraphExtensions
         }
 
         graph.SetAdjacencyMatrix(adjacencyMatrix);
-        var predictions = graph.ForwardOnGraph(nodeFeatures);
+        var predictions = graph.ForwardOnGraph(Prepared(result, nodeFeatures));
         if (predictions.Shape.Length != 2)
         {
             throw new InvalidOperationException(
@@ -168,8 +167,7 @@ public static class AiModelResultGraphExtensions
             lock (GraphInferenceLocks.GetLock(graph))
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                graph.SetAdjacencyMatrix(adjacencyMatrix);
-                return graph.ForwardOnGraph(nodeFeatures);
+                return PredictPrepared(result, graph, adjacencyMatrix, nodeFeatures);
             }
         }, cancellationToken);
     }
@@ -199,11 +197,29 @@ public static class AiModelResultGraphExtensions
         var outputs = new Tensor<T>[list.Count];
         for (int i = 0; i < list.Count; i++)
         {
-            graph.SetAdjacencyMatrix(list[i].Item1);
-            outputs[i] = graph.ForwardOnGraph(list[i].Item2);
+            outputs[i] = PredictPrepared(result, graph, list[i].Item1, list[i].Item2);
         }
         return outputs;
     }
+
+    // The features go through the preprocessing the model was trained with, and the outputs back through the target
+    // scaling and the postprocessing, as in Predict.
+    private static Tensor<T> PredictPrepared<T, TInput, TOutput>(
+        AiModelResult<T, TInput, TOutput> result, AiDotNet.Interfaces.IGraphInferenceModel<T> graph,
+        Tensor<T> adjacencyMatrix, Tensor<T> nodeFeatures)
+    {
+        graph.SetAdjacencyMatrix(adjacencyMatrix);
+        var predictions = graph.ForwardOnGraph(Prepared(result, nodeFeatures));
+        if (predictions is not TOutput output) return predictions;
+        if (result.PreprocessingInfo is { IsTargetFitted: true } info) output = info.InverseTransformPredictions(output);
+        if (result.PostprocessingPipeline is { Count: > 0 } postprocessing) output = postprocessing.Transform(output);
+        return output as Tensor<T> ?? predictions;
+    }
+
+    private static Tensor<T> Prepared<T, TInput, TOutput>(AiModelResult<T, TInput, TOutput> result, Tensor<T> nodeFeatures)
+        => result.PreprocessingInfo is { ChangesInputs: true } info && nodeFeatures is TInput input
+            ? info.TransformFeatures(input) as Tensor<T> ?? nodeFeatures
+            : nodeFeatures;
 
     private static AiDotNet.Interfaces.IGraphInferenceModel<T> RequireGraphModel<T, TInput, TOutput>(
         AiModelResult<T, TInput, TOutput> result,

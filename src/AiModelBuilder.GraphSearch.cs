@@ -52,30 +52,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             }
         }
 
-        // One prediction creates whatever the network only creates when it first sees data, so that every trial starts equal.
-        training.ValidationLoss();
-        byte[] firstWeights = SnapshotModelState(training.Model);
-        byte[] firstRandomState;
-        using (var state = new MemoryStream())
-        {
-            using var writer = new BinaryWriter(state);
-            TrainingState<T>.Save(writer, training.Model, training.Optimizer);
-            writer.Flush();
-            firstRandomState = state.ToArray();
-        }
-
-        void Restart()
-        {
-            RestoreModelState(training.Model, firstWeights);
-            using (var reader = new BinaryReader(new MemoryStream(firstRandomState))) TrainingState<T>.Load(reader, training.Model);
-            training.Optimizer.Reset();
-            if (training.Network is NeuralNetworkBase<T> network)
-            {
-                network.InvalidateLayerWeightCaches();
-                InstallTrainingOptimizer(network, training.GradientOptimizer);
-            }
-        }
-
+        var restart = RememberStart(training);
         var numOps = MathHelper.GetNumericOperations<T>();
         bool maximizes = search is HyperparameterOptimizerBase<T, TInput, TOutput> { LooksForHighest: true };
         int notices = _trainingNotices.Count;
@@ -89,7 +66,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             {
                 training.CancellationToken.ThrowIfCancellationRequested();
                 Set(values);
-                Restart();
+                restart();
                 int epochs = training.Epochs(GraphBatchSize);
                 if (values.TryGetValue(TrialBudget, out var budget) && !properties.ContainsKey(TrialBudget))
                     epochs = Math.Max(1, Math.Min(epochs, Convert.ToInt32(budget, System.Globalization.CultureInfo.InvariantCulture)));
@@ -140,7 +117,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         _returnedEpoch = null;
         if (result.BestParameters is not { } best) throw new InvalidOperationException("The hyperparameter search returned no best values.");
         Set(best);
-        Restart();
+        restart();
         record.LogBest(result.BestTrial?.TrialNumber ?? 0, best.Where(value => properties.ContainsKey(value.Key)).ToDictionary(value => value.Key, value => value.Value));
         return result;
     }
