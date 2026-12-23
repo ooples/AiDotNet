@@ -52,10 +52,10 @@ public class SelfSupervisedLearningSession<T>
 
     // Distributed training support
     private ICommunicationBackend<T>? _communicationBackend;
+    private DistributedTapeCoordinator<T>? _coordinator;
     private readonly bool _isDistributed;
     private readonly int _worldSize;
     private readonly int _rank;
-    private int _localStepCounter;
 
     /// <summary>
     /// Event raised at the start of each epoch.
@@ -134,11 +134,11 @@ public class SelfSupervisedLearningSession<T>
     {
         return distConfig.Backend switch
         {
-            SelfSupervisedLearningCommunicationBackend.InMemory => new InMemoryCommunicationBackend<T>(distConfig.WorldSize, distConfig.Rank),
-            SelfSupervisedLearningCommunicationBackend.NCCL => new NCCLCommunicationBackend<T>(distConfig.WorldSize, distConfig.Rank),
-            SelfSupervisedLearningCommunicationBackend.MPI => new MPICommunicationBackend<T>(distConfig.WorldSize, distConfig.Rank),
-            SelfSupervisedLearningCommunicationBackend.Gloo => new GlooCommunicationBackend<T>(distConfig.WorldSize, distConfig.Rank),
-            _ => new InMemoryCommunicationBackend<T>(distConfig.WorldSize, distConfig.Rank)
+            SelfSupervisedLearningCommunicationBackend.InMemory => new InMemoryCommunicationBackend<T>(distConfig.Rank, distConfig.WorldSize),
+            SelfSupervisedLearningCommunicationBackend.NCCL => new NCCLCommunicationBackend<T>(distConfig.Rank, distConfig.WorldSize),
+            SelfSupervisedLearningCommunicationBackend.MPI => new MPICommunicationBackend<T>(distConfig.Rank, distConfig.WorldSize),
+            SelfSupervisedLearningCommunicationBackend.Gloo => new GlooCommunicationBackend<T>(distConfig.Rank, distConfig.WorldSize),
+            _ => new InMemoryCommunicationBackend<T>(distConfig.Rank, distConfig.WorldSize)
         };
     }
 
@@ -172,38 +172,73 @@ public class SelfSupervisedLearningSession<T>
         var totalEpochs = _config.PretrainingEpochs ?? 100;
         _startTime = DateTime.Now;
         _isTraining = true;
-        _localStepCounter = 0;
 
-        // Distributed: barrier to ensure all workers start together
-        if (_isDistributed && _communicationBackend is not null)
-        {
-            _communicationBackend.Barrier();
-        }
-
+        FailureSharingBackend<T>? processes = null;
+        NeuralNetworks.NeuralNetworkBase<T>? connected = null;
         try
         {
-            for (_currentEpoch = 0; _currentEpoch < totalEpochs && _isTraining; _currentEpoch++)
+            if (_isDistributed && _communicationBackend is not null)
+            {
+                if (!_communicationBackend.IsInitialized) _communicationBackend.Initialize();
+                processes = new FailureSharingBackend<T>(_communicationBackend);
+                connected = ConnectProcesses(processes);
+            }
+
+            for (_currentEpoch = 0; _currentEpoch < totalEpochs && AllProcesses(_isTraining); _currentEpoch++)
             {
                 TrainEpoch(dataLoader, validationData, validationLabels);
             }
 
             // Distributed: final barrier before returning result
-            if (_isDistributed && _communicationBackend is not null)
-            {
-                _communicationBackend.Barrier();
-            }
-
+            processes?.Barrier();
             return CreateResult();
         }
         catch (Exception ex)
         {
+            processes?.ReportFailure(ex);
             return SelfSupervisedLearningResult<T>.Failure(ex.Message);
         }
         finally
         {
+            if (connected is not null) connected.DistributedCoordinator = null;
+            _coordinator?.Dispose();
+            _coordinator = null;
+
+            // The next training opens the connection again. MPI cannot be started twice in one program, so it stays open.
+            if (_communicationBackend is not null and not MPICommunicationBackend<T>) _communicationBackend.Shutdown();
             _isTraining = false;
         }
     }
+
+    /// <summary>
+    /// Starts every process from process 0's weights and makes the encoder's training steps average their gradients.
+    /// </summary>
+    private NeuralNetworks.NeuralNetworkBase<T> ConnectProcesses(FailureSharingBackend<T> processes)
+    {
+        if (_config.Distributed is { GradientSyncFrequency: not 1 } settings)
+        {
+            throw new NotSupportedException(
+                $"GradientSyncFrequency {settings.GradientSyncFrequency} is not supported: every step averages the gradients " +
+                "of all processes. Use 1.");
+        }
+
+        if (_method.GetEncoder() is not NeuralNetworks.NeuralNetworkBase<T> encoder)
+        {
+            throw new NotSupportedException(
+                $"A {_method.GetEncoder().GetType().Name} encoder cannot be trained on several processes; it needs to derive " +
+                "from NeuralNetworkBase.");
+        }
+
+        _coordinator = new DistributedTapeCoordinator<T>(processes, DistributedStrategy.DDP,
+            new ShardingConfiguration<T>(processes) { SyncBatchNorm = _config.Distributed?.SyncBatchNorm ?? true });
+        SynchronizeParameters();
+        _coordinator.BroadcastBuffers(encoder.CollectRegisteredBuffers(), encoder.InvalidateLayerWeightCaches);
+        encoder.DistributedCoordinator = _coordinator;
+        return encoder;
+    }
+
+    // Whether every process says yes. One process alone answers for itself.
+    private bool AllProcesses(bool local) => _coordinator?.AllRanks(local) ?? local;
 
     /// <summary>
     /// Trains for a single epoch.
@@ -219,25 +254,17 @@ public class SelfSupervisedLearningSession<T>
         T epochLoss = default;
         int stepCount = 0;
 
-        // Get gradient sync frequency for DDP
-        var gradientSyncFreq = _config.Distributed?.GradientSyncFrequency ?? 1;
-
-        foreach (var batch in dataLoader())
+        // An epoch ends for every process when one of them has no batch left: a step needs all of them.
+        using var batches = dataLoader().GetEnumerator();
+        while (AllProcesses(batches.MoveNext()))
         {
+            var batch = batches.Current;
+
+            // On several processes this averages their gradients before it changes the weights.
             var result = _method.TrainStep(batch);
             epochLoss = result.Loss;
             stepCount++;
             _globalStep++;
-            _localStepCounter++;
-
-            // DDP: Synchronize gradients across workers
-            if (_isDistributed && _communicationBackend is not null)
-            {
-                if (_localStepCounter % gradientSyncFreq == 0)
-                {
-                    SynchronizeGradients();
-                }
-            }
 
             OnStepComplete?.Invoke(_globalStep, result);
 
@@ -270,39 +297,14 @@ public class SelfSupervisedLearningSession<T>
             _method is SelfSupervisedLearningMethodBase<T> baseMethod ? baseMethod.GetEffectiveLearningRate() : 0,
             0);
 
-        // DDP: Epoch-end barrier to synchronize all workers
-        if (_isDistributed && _communicationBackend is not null)
+        // Without synchronized batch normalization each process has its own running averages; all go on with process 0's.
+        if (_coordinator is { } coordinator && _method.GetEncoder() is NeuralNetworks.NeuralNetworkBase<T> encoder)
         {
-            _communicationBackend.Barrier();
+            coordinator.BroadcastBuffers(encoder.CollectRegisteredBuffers(), encoder.InvalidateLayerWeightCaches);
         }
 
         _method.OnEpochEnd(_currentEpoch);
         OnEpochEnd?.Invoke(_currentEpoch, epochLoss);
-    }
-
-    /// <summary>
-    /// Synchronizes gradients across all distributed workers using AllReduce.
-    /// </summary>
-    /// <remarks>
-    /// <para>This is the core of DDP: after each worker computes local gradients,
-    /// they are averaged across all workers using AllReduce. All workers then
-    /// have identical gradients and will apply the same parameter update.</para>
-    /// </remarks>
-    private void SynchronizeGradients()
-    {
-        if (_communicationBackend is null) return;
-
-        // Get encoder parameters and their gradients
-        var encoder = _method.GetEncoder();
-        var gradients = encoder.GetParameterGradients();
-
-        if (gradients.Length == 0) return;
-
-        // AllReduce to average gradients across all workers
-        _communicationBackend.AllReduce(gradients, ReductionOperation.Average);
-
-        // The encoder will use these averaged gradients in its next update
-        // Note: This requires the SelfSupervisedLearningMethod to properly apply gradients after this sync
     }
 
     /// <summary>
@@ -316,13 +318,29 @@ public class SelfSupervisedLearningSession<T>
     {
         if (!_isDistributed || _communicationBackend is null) return;
 
+        // The method's own parameters include the projector and, where it has one, the momentum copy of the encoder.
+        ICommunicationBackend<T> backend = _coordinator?.Backend ?? _communicationBackend;
+        if (!backend.IsInitialized) backend.Initialize();
+        if (_method is IParameterizable<T, Tensor<T>, Tensor<T>> method)
+        {
+            method.SetParameters(ShareParameters(backend, method.GetParameters()));
+            return;
+        }
+
         var encoder = _method.GetEncoder();
-        var parameters = encoder.GetParameters();
+        encoder.UpdateParameters(ShareParameters(backend, encoder.GetParameters()));
+    }
+
+    private static Vector<T> ShareParameters(ICommunicationBackend<T> backend, Vector<T> parameters)
+    {
+        if (!CollectiveValues<T>.AllEqual(backend, parameters.Length))
+        {
+            throw new InvalidOperationException(
+                "The processes have models with different numbers of parameters. Create the same model on each of them.");
+        }
 
         // Broadcast from rank 0 to ensure all workers start with identical parameters
-        var syncedParameters = _communicationBackend.Broadcast(parameters, root: 0);
-
-        encoder.UpdateParameters(syncedParameters);
+        return backend.Broadcast(parameters, root: 0);
     }
 
     /// <summary>

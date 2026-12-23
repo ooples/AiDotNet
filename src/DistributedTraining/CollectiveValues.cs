@@ -18,6 +18,17 @@ internal static class CollectiveValues<T>
 
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
 
+    /// <summary>How many elements <see cref="PackLong"/> fills.</summary>
+    public const int ElementsPerLong = GroupsPerLong;
+
+    /// <summary>Writes a whole number as elements that keep it exact in every numeric type.</summary>
+    public static void PackLong(Span<T> destination, long value)
+        => Write(destination.Slice(0, GroupsPerLong), unchecked((ulong)value));
+
+    /// <summary>Reads what <see cref="PackLong"/> wrote.</summary>
+    public static long UnpackLong(ReadOnlySpan<T> source)
+        => unchecked((long)Read(source.Slice(0, GroupsPerLong)));
+
     /// <summary>Whether any process says yes.</summary>
     public static bool Any(ICommunicationBackend<T> backend, bool local)
     {

@@ -221,6 +221,7 @@ public abstract partial class NeuralNetworkBase<T>
         if (_mixedPrecisionContext is not null && typeof(T) != typeof(float)) return "mixed precision trains float models only";
         if (_creditRule is { IsExactBackprop: false }) return "non-backprop credit rule";
         if (_accumulationMicroBatchBinder is not null) return "per-micro-batch distillation targets run on the eager tape";
+        if (DistributedTraining.SyncBatchNormStep<T>.Current is not null) return "synchronized batch normalization exchanges values between processes";
         if (selectedParameters.Count == 0) return "no trainable parameters";
         return null;
     }

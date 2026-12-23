@@ -376,7 +376,8 @@ public class SelfSupervisedLearningDistributedConfig
     /// </summary>
     /// <remarks>
     /// <para>Default: <c>true</c></para>
-    /// <para>SyncBN is important for SSL methods where batch statistics affect training.</para>
+    /// <para>SyncBN is important for SSL methods where batch statistics affect training. Batch normalization then uses the
+    /// mean and variance of all workers' rows, at the cost of two more exchanges per batch normalization in every step.</para>
     /// </remarks>
     public bool SyncBatchNorm { get; set; } = true;
 
@@ -385,7 +386,7 @@ public class SelfSupervisedLearningDistributedConfig
     /// </summary>
     /// <remarks>
     /// <para>Default: <c>1</c> (sync every step)</para>
-    /// <para>Set to higher values for gradient accumulation across workers.</para>
+    /// <para>Only 1 is supported: every step averages the gradients of all workers. Training fails with other values.</para>
     /// </remarks>
     public int GradientSyncFrequency { get; set; } = 1;
 

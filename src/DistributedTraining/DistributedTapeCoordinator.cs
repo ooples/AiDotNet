@@ -138,7 +138,9 @@ internal sealed class DistributedTapeCoordinator<T> : IDisposable
         ValidateStrategy(strategy);
         Strategy = strategy;
 
-        OverlapCommunication = configuration?.OverlapCommunication ?? true;
+        // Batch normalization layers exchange during the backward pass too, so the gradients wait until it ends.
+        SyncBatchNorm = configuration?.SyncBatchNorm ?? false;
+        OverlapCommunication = !SyncBatchNorm && (configuration?.OverlapCommunication ?? true);
         GradientBucketSizeBytes = configuration is not null && configuration.GradientBucketSizeBytes > 0
             ? configuration.GradientBucketSizeBytes
             : 25 * 1024 * 1024;
@@ -182,6 +184,9 @@ internal sealed class DistributedTapeCoordinator<T> : IDisposable
     /// Gets the total number of participating ranks in the communication group.
     /// </summary>
     public int WorldSize => Backend.WorldSize;
+
+    /// <summary>Gets whether batch normalization uses the statistics of all processes' rows.</summary>
+    public bool SyncBatchNorm { get; }
 
     /// <summary>
     /// Gets whether asynchronous bucketed communication overlaps with backward propagation.
@@ -489,6 +494,10 @@ internal sealed class DistributedTapeCoordinator<T> : IDisposable
     /// <param name="buffers">Every registered buffer of the model, in the same order on every rank.</param>
     /// <param name="invalidateCaches">Invoked after the buffers are overwritten.</param>
     public void BroadcastBuffers(IReadOnlyList<Tensor<T>> buffers, Action? invalidateCaches = null)
+        => BroadcastBuffers(buffers, invalidateCaches, root: 0);
+
+    /// <summary>Gives every rank the registered buffers of rank <paramref name="root"/>.</summary>
+    internal void BroadcastBuffers(IReadOnlyList<Tensor<T>> buffers, Action? invalidateCaches, int root)
     {
         ThrowIfDisposed();
         if (buffers is null) throw new ArgumentNullException(nameof(buffers));
@@ -513,10 +522,10 @@ internal sealed class DistributedTapeCoordinator<T> : IDisposable
             throw new InvalidOperationException(
                 $"Rank {Rank}: the ranks' models register different buffers ({unique.Count} tensors, {total} elements here, "
                 + $"shapes {DescribeShapes(unique)}), "
-                + "so rank 0's buffers cannot be broadcast onto them.");
+                + $"so rank {root}'s buffers cannot be broadcast onto them.");
         if (total == 0) return;
         var flat = new Vector<T>(checked((int)total));
-        if (Rank == 0)
+        if (Rank == root)
         {
             Span<T> dst = flat.AsWritableSpan();
             int offset = 0;
@@ -526,7 +535,7 @@ internal sealed class DistributedTapeCoordinator<T> : IDisposable
                 offset += buffer.Length;
             }
         }
-        flat = Backend.Broadcast(flat, root: 0);
+        flat = Backend.Broadcast(flat, root);
         UnpackVectorIntoParameters(flat.AsSpan().Slice(0, (int)total), unique.ToArray(), preserveGpuWeightBuffers: false);
         invalidateCaches?.Invoke();
     }
@@ -644,6 +653,18 @@ internal sealed class DistributedTapeCoordinator<T> : IDisposable
                 nameof(localTokenCount),
                 localTokenCount,
                 "Local token count cannot be negative.");
+        }
+
+        if (SyncBatchNormStep<T>.Current is { } batchNorm)
+        {
+            batchNorm.FinishPass();
+            batchNorm.SetScoredTargets(localTokenCount);
+        }
+        else if (SyncBatchNorm && WorldSize > 1)
+        {
+            throw new NotSupportedException(
+                "This kind of training step does not support SyncBatchNorm on several processes yet. Turn SyncBatchNorm off, " +
+                "or train with the model's ordinary training step.");
         }
 
         _stepStartTimestamp = Stopwatch.GetTimestamp();
@@ -897,6 +918,7 @@ internal sealed class DistributedTapeCoordinator<T> : IDisposable
             _stepExposedCommMilliseconds = 0.0;
         }
 
+        SyncBatchNormStep<T>.Current?.Finish();
         var reducer = EnsureReducer(trainableParameters);
         if (!_backwardStepBegun)
         {
