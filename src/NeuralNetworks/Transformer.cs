@@ -40,20 +40,25 @@ namespace AiDotNet.NeuralNetworks;
 /// </para>
 /// </remarks>
 /// <example>
+/// An encoder-decoder that learns to answer each source of three tokens with a target of four:
 /// <code>
-/// var trainX = Tensor&lt;float&gt;.CreateRandom(4, 8);
-/// var trainY = Tensor&lt;float&gt;.CreateRandom(4, 2);
-/// var input = Tensor&lt;float&gt;.CreateRandom(new[] { 1, 128, 512 });
+/// // sources: [samples, 3] token ids. targets: [samples, 4] token ids, each ending in the end token 2.
 /// var architecture = new TransformerArchitecture&lt;float&gt;(
-///     InputType.OneDimensional, NeuralNetworkTaskType.SequenceClassification,
-///     numEncoderLayers: 0, numDecoderLayers: 2, numHeads: 2,
-///     modelDimension: 32, feedForwardDimension: 64,
-///     NetworkComplexity.Simple, inputSize: 64, outputSize: 64);
-/// var result = new AiModelBuilder&lt;float, Tensor&lt;float&gt;, Tensor&lt;float&gt;&gt;()
-///     .ConfigureModel(new Transformer&lt;float&gt;(architecture))
-///     .Build(trainX, trainY);
-/// var output = result.Predict(input);
+///     InputType.OneDimensional, NeuralNetworkTaskType.Translation,
+///     numEncoderLayers: 1, numDecoderLayers: 1, numHeads: 2, modelDimension: 16, feedForwardDimension: 32,
+///     inputSize: 3, outputSize: 7, maxSequenceLength: 4, vocabularySize: 7);
+/// var model = new Transformer&lt;float&gt;(architecture,
+///     options: new TransformerOptions { DecoderStartTokenId = 1, EndTokenId = 2, PadTokenId = 0 });
+///
+/// var result = await new AiModelBuilder&lt;float, Tensor&lt;float&gt;, Tensor&lt;float&gt;&gt;()
+///     .ConfigureModel(model)
+///     .ConfigureDataLoader(DataLoaders.FromTensors(sources, targets))
+///     .BuildAsync();
+///
+/// // The probabilities of every token at each step the model writes.
+/// var probabilities = result.Predict(sources);
 /// </code>
+/// A classifier has encoder layers only (<c>numDecoderLayers: 0</c>) and gives one row of class probabilities per sequence.
 /// </example>
 /// <typeparam name="T">The data type used for calculations (typically float or double).</typeparam>
 [ModelDomain(ModelDomain.General)]
