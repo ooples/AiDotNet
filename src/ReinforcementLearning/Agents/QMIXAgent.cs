@@ -155,10 +155,6 @@ public partial class QMIXAgent<T> : DeepReinforcementLearningAgentBase<T>, IGrad
         _options = options;
         Options = _options;
 
-        // The paper's learning rate when none is given (the base's generic default is 1e-3).
-        if (options.LearningRate is null || NumOps.Equals(options.LearningRate, NumOps.Zero))
-            LearningRate = NumOps.FromDouble(5e-4);
-
         _configuredOptimizer = optimizer;
         _jointOptimizer = _configuredOptimizer ?? options.Optimizer;
         if (_jointOptimizer is null && options.OptimizerFactory is null)
