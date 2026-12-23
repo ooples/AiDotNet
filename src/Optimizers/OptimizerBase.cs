@@ -2362,6 +2362,14 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
     }
 
     /// <summary>
+    /// Whether the score has settled, which ends a run while early stopping is on: it still changes, but by less than
+    /// <paramref name="tolerance"/>. A score that does not change at all has not settled. It may move in steps, as an
+    /// accuracy does, or say nothing about this model, so only the patience of early stopping ends such a run.
+    /// </summary>
+    private protected bool ScoreHasSettled(T previous, T current, double tolerance)
+        => Options.UseEarlyStopping && !NumOps.Equals(previous, current) && FitnessChangeBelow(previous, current, tolerance);
+
+    /// <summary>
     /// Updates the iteration history with the current step data and checks if early stopping should be applied.
     /// </summary>
     /// <param name="iteration">The current iteration number.</param>

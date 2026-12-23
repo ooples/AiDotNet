@@ -113,6 +113,7 @@ public class OptimizationAlgorithmOptions<T, TInput, TOutput> : ModelOptions, IC
     /// </summary>
     /// <value>True to use early stopping (default), false otherwise.</value>
     /// <remarks>
+    /// <para>When this is off, every configured epoch runs: neither the patience nor <see cref="Tolerance"/> ends training.</para>
     /// <para><b>For Beginners:</b> Early stopping is like knowing when to stop studying - if your performance
     /// isn't improving anymore, it's time to stop. This prevents the model from memorizing the training data
     /// (overfitting) instead of learning general patterns.</para>
@@ -145,6 +146,11 @@ public class OptimizationAlgorithmOptions<T, TInput, TOutput> : ModelOptions, IC
     /// <para><b>For Beginners:</b> This is how patient the algorithm is. If it hasn't seen any improvement
     /// for this many iterations, it will stop training. Higher values make the algorithm more patient,
     /// giving it more chances to find improvements.</para>
+    /// <para>
+    /// Some models learn nothing measurable for a while before the loss starts to fall. When that takes longer than the
+    /// patience, training ends on the flat part and returns a model that has learned little. Raise the patience then, or
+    /// turn <see cref="UseEarlyStopping"/> off.
+    /// </para>
     /// </remarks>
     public int EarlyStoppingPatience { get; set; } = 10;
 
@@ -393,6 +399,11 @@ public class OptimizationAlgorithmOptions<T, TInput, TOutput> : ModelOptions, IC
     /// becomes smaller than this value, the algorithm will stop, assuming it has converged to a solution.
     /// When the score is the validation loss, the default for neural networks, the change is measured relative to the
     /// loss, so the scale of the targets does not matter.
+    /// </para>
+    /// <para>
+    /// The rule applies only while <see cref="UseEarlyStopping"/> is on. A score that does not change at all does not
+    /// count as converged, because it may move in steps, as an accuracy does; <see cref="EarlyStoppingPatience"/> decides
+    /// then. Set 0 to stop by the patience alone.
     /// </para>
     /// <para><b>For Beginners:</b> Think of tolerance as the precision level of your answer. A smaller value
     /// (like 0.000001) means the algorithm will try to find a more precise answer, but might take longer.

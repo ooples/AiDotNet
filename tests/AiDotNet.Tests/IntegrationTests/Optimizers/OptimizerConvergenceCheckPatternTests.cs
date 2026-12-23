@@ -1,7 +1,9 @@
 using System;
 using System.Collections.Generic;
 using System.Threading.Tasks;
+using AiDotNet.FitnessCalculators;
 using AiDotNet.Interfaces;
+using AiDotNet.Models;
 using AiDotNet.Models.Inputs;
 using AiDotNet.Models.Options;
 using AiDotNet.Optimizers;
@@ -137,14 +139,49 @@ public class OptimizerConvergenceCheckPatternTests
             new CoordinateDescentOptimizer<double, Matrix<double>, Vector<double>>(model,
                 new CoordinateDescentOptimizerOptions<double, Matrix<double>, Vector<double>> { MaxIterations = maxIter, InitialLearningRate = 0.01, Tolerance = Tol }));
 
-        // DFPOptimizer has an UNRELATED pre-existing bug in UpdateInverseHessian
-        // ("Vector lengths must match. Got 3 and 0") that is independent of the
-        // convergence-check pattern fixed here. It throws before reaching the
-        // convergence check on epoch 2, so the regression test would crash for
-        // reasons unrelated to this PR. We still apply the convergence-check
-        // pattern fix to DFPOptimizer.cs:143 but exclude it from this regression
-        // sweep until the inverse-hessian initialisation bug is fixed in a
-        // separate issue / PR.
+        yield return Row("DFPOptimizer", (model, maxIter) =>
+            new DFPOptimizer<double, Matrix<double>, Vector<double>>(model,
+                new DFPOptimizerOptions<double, Matrix<double>, Vector<double>> { MaxIterations = maxIter, InitialLearningRate = 0.01, Tolerance = Tol }));
+
+        yield return Row("AdamOptimizer", (model, maxIter) =>
+            new AdamOptimizer<double, Matrix<double>, Vector<double>>(model,
+                new AdamOptimizerOptions<double, Matrix<double>, Vector<double>> { MaxIterations = maxIter, InitialLearningRate = 0.01, Tolerance = Tol }));
+
+        yield return Row("ADMMOptimizer", (model, maxIter) =>
+            new ADMMOptimizer<double, Matrix<double>, Vector<double>>(model,
+                new ADMMOptimizerOptions<double, Matrix<double>, Vector<double>> { MaxIterations = maxIter, InitialLearningRate = 0.01, Tolerance = Tol }));
+
+        yield return Row("ASGDOptimizer", (model, maxIter) =>
+            new ASGDOptimizer<double, Matrix<double>, Vector<double>>(model,
+                new ASGDOptimizerOptions<double, Matrix<double>, Vector<double>> { MaxIterations = maxIter, InitialLearningRate = 0.01, Tolerance = Tol }));
+
+        yield return Row("AdafactorOptimizer", (model, maxIter) =>
+            new AdafactorOptimizer<double, Matrix<double>, Vector<double>>(model,
+                new AdafactorOptimizerOptions<double, Matrix<double>, Vector<double>> { MaxIterations = maxIter, InitialLearningRate = 0.01, Tolerance = Tol }));
+
+        yield return Row("DAdaptAdamOptimizer", (model, maxIter) =>
+            new DAdaptAdamOptimizer<double, Matrix<double>, Vector<double>>(model,
+                new DAdaptAdamOptimizerOptions<double, Matrix<double>, Vector<double>> { MaxIterations = maxIter, InitialLearningRate = 0.01, Tolerance = Tol }));
+
+        yield return Row("MuonOptimizer", (model, maxIter) =>
+            new MuonOptimizer<double, Matrix<double>, Vector<double>>(model,
+                new MuonOptimizerOptions<double, Matrix<double>, Vector<double>> { MaxIterations = maxIter, InitialLearningRate = 0.01, Tolerance = Tol }));
+
+        yield return Row("RAdamOptimizer", (model, maxIter) =>
+            new RAdamOptimizer<double, Matrix<double>, Vector<double>>(model,
+                new RAdamOptimizerOptions<double, Matrix<double>, Vector<double>> { MaxIterations = maxIter, InitialLearningRate = 0.01, Tolerance = Tol }));
+
+        yield return Row("RpropOptimizer", (model, maxIter) =>
+            new RpropOptimizer<double, Matrix<double>, Vector<double>>(model,
+                new RpropOptimizerOptions<double, Matrix<double>, Vector<double>> { MaxIterations = maxIter, InitialLearningRate = 0.01, Tolerance = Tol }));
+
+        yield return Row("ScaledAdamOptimizer", (model, maxIter) =>
+            new ScaledAdamOptimizer<double, Matrix<double>, Vector<double>>(model,
+                new ScaledAdamOptimizerOptions<double, Matrix<double>, Vector<double>> { MaxIterations = maxIter, InitialLearningRate = 0.01, Tolerance = Tol }));
+
+        yield return Row("ScheduleFreeAdamWOptimizer", (model, maxIter) =>
+            new ScheduleFreeAdamWOptimizer<double, Matrix<double>, Vector<double>>(model,
+                new ScheduleFreeAdamWOptimizerOptions<double, Matrix<double>, Vector<double>> { MaxIterations = maxIter, InitialLearningRate = 0.01, Tolerance = Tol }));
 
         yield return Row("FTRLOptimizer", (model, maxIter) =>
             new FTRLOptimizer<double, Matrix<double>, Vector<double>>(model,
@@ -213,6 +250,39 @@ public class OptimizerConvergenceCheckPatternTests
         yield return Row("TrustRegionOptimizer", (model, maxIter) =>
             new TrustRegionOptimizer<double, Matrix<double>, Vector<double>>(model,
                 new TrustRegionOptimizerOptions<double, Matrix<double>, Vector<double>> { MaxIterations = maxIter, InitialLearningRate = 0.01, Tolerance = Tol }));
+    }
+
+    /// <summary>A score that never changes, like an R-squared of class indices.</summary>
+    private sealed class ConstantScore() : FitnessCalculatorBase<double, Matrix<double>, Vector<double>>(isHigherScoreBetter: true)
+    {
+        protected override double GetFitnessScore(DataSetStats<double, Matrix<double>, Vector<double>> dataSet) => 0.0;
+    }
+
+    /// <summary>
+    /// Without early stopping every configured epoch runs, whatever the score does. Two equal scores used to end the run
+    /// after two epochs.
+    /// </summary>
+    [Theory(Timeout = 60000)]
+    [MemberData(nameof(OptimizerFactories))]
+    public async Task Optimize_RunsEveryEpoch_WithAConstantScore_WhenEarlyStoppingIsOff(
+        string optimizerName, OptimizerFactory factory)
+    {
+        await Task.Yield();
+        var (x, y) = BuildQuadraticFixture();
+        const int epochs = 12;
+        var optimizer = Assert.IsAssignableFrom<OptimizerBase<double, Matrix<double>, Vector<double>>>(
+            factory(new MultipleRegression<double>(new RegressionOptions<double> { UseIntercept = true }), epochs));
+        var options = optimizer.GetOptions();
+        options.UseEarlyStopping = false;
+        options.Tolerance = 1.0;
+        optimizer.UseFitnessCalculator(new ConstantScore());
+
+        var result = optimizer.Optimize(new OptimizationInputData<double, Matrix<double>, Vector<double>>
+        {
+            XTrain = x, YTrain = y, XValidation = x, YValidation = y, XTest = x, YTest = y,
+        });
+
+        Assert.True(result.Iterations == epochs, $"{optimizerName} ran {result.Iterations} of {epochs} epochs.");
     }
 
     private static object[] Row(string name, OptimizerFactory factory) => new object[] { name, factory };

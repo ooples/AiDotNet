@@ -7306,7 +7306,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             {
                 _trainingNotices.Add(
                     $"Training ended after epoch {stoppedAt}: the score changed by less than Tolerance from one epoch to the " +
-                    "next. UseEarlyStopping does not control this; set Tolerance to 0 to run every epoch.");
+                    "next. Set Tolerance to 0 to stop by EarlyStoppingPatience alone, or UseEarlyStopping to false to run every epoch.");
             }
 
             trainingDispatchCompleted = true;

@@ -578,7 +578,6 @@ public partial class NelderMeadOptimizer<T, TInput, TOutput> : OptimizerBase<T, 
 
         var bestStepData = new OptimizationStepData<T, TInput, TOutput>();
         var previousStepData = new OptimizationStepData<T, TInput, TOutput>();
-        var tolerance = NumOps.FromDouble(_options.Tolerance);
 
         bool OnIteration(int iteration, Vector<T> best, T bestValue, OptimizationStepData<T, TInput, TOutput> currentStepData)
         {
@@ -596,10 +595,7 @@ public partial class NelderMeadOptimizer<T, TInput, TOutput> : OptimizerBase<T, 
             // would always be 0 < tolerance and the optimiser would exit after
             // the first iteration. Issue #1340 / PR #1351 fix swept across the
             // optimizer suite.
-            if (iteration > 0 &&
-                NumOps.LessThan(
-                    NumOps.Abs(NumOps.Subtract(previousStepData.FitnessScore, currentStepData.FitnessScore)),
-                    tolerance))
+            if (iteration > 0 && ScoreHasSettled(previousStepData.FitnessScore, currentStepData.FitnessScore, _options.Tolerance))
             {
                 return true;
             }

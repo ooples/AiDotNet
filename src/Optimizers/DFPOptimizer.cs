@@ -176,6 +176,8 @@ public partial class DFPOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBa
         var previousStepData = new OptimizationStepData<T, TInput, TOutput>();
 
         _inverseHessian = Matrix<T>.CreateIdentity(InterfaceGuard.Parameterizable(currentSolution).GetParameters().Length);
+        _previousGradient = Vector<T>.Empty();
+        _previousParameters = null;
 
         InitializeAdaptiveParameters();
 
@@ -183,7 +185,9 @@ public partial class DFPOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBa
         {
             NotifyEpochStart(epoch);
 
+            var parameters = InterfaceGuard.Parameterizable(currentSolution).GetParameters();
             var gradient = CalculateGradient(currentSolution, inputData.XTrain, inputData.YTrain);
+            UpdateInverseHessian(parameters, gradient);
             var direction = CalculateDirection(gradient);
             var newSolution = UpdateSolution(currentSolution, direction, gradient, inputData);
 
@@ -191,7 +195,6 @@ public partial class DFPOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBa
             UpdateBestSolution(currentStepData, ref bestStepData);
 
             UpdateAdaptiveParameters(currentStepData, previousStepData);
-            UpdateInverseHessian(currentSolution, newSolution, gradient);
 
             if (UpdateIterationHistoryAndCheckEarlyStopping(epoch, bestStepData))
             {
@@ -210,6 +213,7 @@ public partial class DFPOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBa
             }
 
             _previousGradient = gradient;
+            _previousParameters = parameters;
             currentSolution = newSolution;
             previousStepData = currentStepData;
         }
@@ -266,41 +270,40 @@ public partial class DFPOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBa
     /// <summary>
     /// Updates the inverse Hessian approximation using the DFP update formula.
     /// </summary>
-    /// <param name="currentSolution">The current solution model.</param>
-    /// <param name="newSolution">The new solution model.</param>
-    /// <param name="gradient">The current gradient.</param>
+    /// <param name="parameters">The current parameters.</param>
+    /// <param name="gradient">The gradient at <paramref name="parameters"/>.</param>
     /// <remarks>
     /// <para><b>For Beginners:</b> This method updates the optimizer's "memory" of how the solution space looks.
     /// It helps the optimizer make better decisions about which direction to move in future iterations.
     /// </para>
     /// </remarks>
-    private void UpdateInverseHessian(IFullModel<T, TInput, TOutput> currentSolution, IFullModel<T, TInput, TOutput> newSolution, Vector<T> gradient)
+    private void UpdateInverseHessian(Vector<T> parameters, Vector<T> gradient)
     {
-        // === Partially Vectorized DFP Hessian Update using IEngine (Phase B: US-GPU-015) ===
-
-        if (_previousGradient == null)
+        // The first step has no previous point to compare with
+        if (_previousGradient.Length > 0 && _previousParameters is not null)
         {
-            _previousGradient = gradient;
-            return;
+            // s = x_k - x_{k-1}
+            var s = (Vector<T>)Engine.Subtract(parameters, _previousParameters);
+            // y = g_k - g_{k-1}
+            var y = (Vector<T>)Engine.Subtract(gradient, _previousGradient);
+
+            var sTy = s.DotProduct(y);
+
+            // Only update if curvature condition is satisfied
+            if (NumOps.GreaterThan(sTy, NumOps.FromDouble(1e-10)))
+            {
+                // DFP update formula: H = H + (s s^T) / (s^T y) - (H y) (H y)^T / (y^T H y)
+                var term1 = Matrix<T>.OuterProduct(s, s).Divide(sTy);
+                var Hy = _inverseHessian.Multiply(y);
+                var yTHy = y.DotProduct(Hy);
+
+                if (NumOps.GreaterThan(NumOps.Abs(yTHy), NumOps.FromDouble(1e-10)))
+                {
+                    var term2 = Matrix<T>.OuterProduct(Hy, Hy).Divide(yTHy);
+                    _inverseHessian = _inverseHessian.Add(term1).Subtract(term2);
+                }
+            }
         }
-
-        // Vectorized parameter and gradient differences
-        var s = (Vector<T>)Engine.Subtract(InterfaceGuard.Parameterizable(newSolution).GetParameters(), InterfaceGuard.Parameterizable(currentSolution).GetParameters());
-        var y = (Vector<T>)Engine.Subtract(gradient, _previousGradient);
-
-        var sTy = s.DotProduct(y);
-        if (NumOps.LessThanOrEquals(sTy, NumOps.Zero))
-        {
-            return; // Skip update if sTy is not positive
-        }
-
-        // DFP update formula: H = H + (s s^T) / (s^T y) - (H y) (H y)^T / (y^T H y)
-        var term1 = Matrix<T>.OuterProduct(s, s).Divide(sTy);
-        var Hy = _inverseHessian.Multiply(y);
-        var yTHy = y.DotProduct(Hy);
-        var term2 = Matrix<T>.OuterProduct(Hy, Hy).Divide(yTHy);
-
-        _inverseHessian = _inverseHessian.Add(term1).Subtract(term2);
     }
 
     /// <summary>
@@ -394,31 +397,7 @@ public partial class DFPOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBa
             _previousParameters = null;
         }
 
-        // Update inverse Hessian if we have previous state
-        if (_previousGradient.Length > 0 && _previousParameters is not null)
-        {
-            // s = x_k - x_{k-1}
-            var s = (Vector<T>)Engine.Subtract(parameters, _previousParameters);
-            // y = g_k - g_{k-1}
-            var y = (Vector<T>)Engine.Subtract(gradient, _previousGradient);
-
-            var sTy = s.DotProduct(y);
-
-            // Only update if curvature condition is satisfied
-            if (NumOps.GreaterThan(sTy, NumOps.FromDouble(1e-10)))
-            {
-                // DFP update formula: H = H + (s s^T) / (s^T y) - (H y) (H y)^T / (y^T H y)
-                var term1 = Matrix<T>.OuterProduct(s, s).Divide(sTy);
-                var Hy = _inverseHessian.Multiply(y);
-                var yTHy = y.DotProduct(Hy);
-
-                if (NumOps.GreaterThan(NumOps.Abs(yTHy), NumOps.FromDouble(1e-10)))
-                {
-                    var term2 = Matrix<T>.OuterProduct(Hy, Hy).Divide(yTHy);
-                    _inverseHessian = _inverseHessian.Add(term1).Subtract(term2);
-                }
-            }
-        }
+        UpdateInverseHessian(parameters, gradient);
 
         // Ensure learning rate is initialized (guard against calling SolverStep before Optimize)
         if (NumOps.Equals(_adaptiveLearningRate, NumOps.Zero))

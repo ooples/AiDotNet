@@ -207,7 +207,7 @@ public sealed class BestEpochScoreTests
 
     /// <summary>
     /// R-squared is 0 for class indices in every epoch, which counted as converged after two epochs even with early
-    /// stopping off. A run that does end by its tolerance says so.
+    /// stopping off. The tolerance ends a run only with early stopping on, and the run then says so.
     /// </summary>
     [Theory(Timeout = 120000)]
     [InlineData(true)]
@@ -217,7 +217,7 @@ public sealed class BestEpochScoreTests
         await Task.Yield();
         var (x, y) = Labelled(indices: true, noise: 0.5);
         var network = Classifier();
-        var options = new AdamOptions { InitialLearningRate = 0.02, MaxIterations = 15, BatchSize = 10, UseEarlyStopping = false };
+        var options = new AdamOptions { InitialLearningRate = 0.02, MaxIterations = 15, BatchSize = 10, UseEarlyStopping = converges };
         if (converges) options.Tolerance = 1e6;
         var optimizer = new Adam(network, options);
         int epochs = 0;

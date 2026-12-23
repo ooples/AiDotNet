@@ -1411,8 +1411,8 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     }
 
     /// <summary>
-    /// Returns true when the per-epoch convergence signal is below
-    /// <paramref name="tolerance"/>. Implements the H6/issue-#1340 fix:
+    /// Returns true when early stopping is on and the per-epoch convergence signal is below
+    /// <paramref name="tolerance"/> but not zero. Implements the H6/issue-#1340 fix:
     /// compares CURRENT against PREVIOUS epoch fitness (not against
     /// best, which would false-positive-converge on epoch 0 because
     /// UpdateBestSolution copies currentStepData into bestStepData on
@@ -1432,7 +1432,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         double tolerance)
     {
         ToleranceStopEpoch = null;
-        if (epoch <= 0 || !FitnessChangeBelow(previous.FitnessScore, current.FitnessScore, tolerance)) return false;
+        if (epoch <= 0 || !ScoreHasSettled(previous.FitnessScore, current.FitnessScore, tolerance)) return false;
         ToleranceStopEpoch = epoch + 1;
         return true;
     }
