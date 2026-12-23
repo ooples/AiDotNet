@@ -291,6 +291,9 @@ public partial class ODISESegmentation<T> : Common.PanopticSegmentationBase<T>, 
     /// <remarks>A loss configured after construction replaces the set-prediction objective, as the constructor's does.</remarks>
     private protected override void OnLossFunctionConfigured(ILossFunction<T> lossFunction) => _lossFunction = lossFunction;
 
+    private protected override bool LearningRuleTakesStep(Tensor<T> input, Tensor<T> expected)
+        => UsesSetPredictionLoss && _heads is not null;
+
     /// <summary>Trains with the Mask2Former set-prediction loss when no loss function was given to the constructor.</summary>
     protected override bool TryApplyLearningRule(Tensor<T> input, Tensor<T> expected)
     {

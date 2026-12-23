@@ -258,6 +258,11 @@ public partial class MaskAdapter<T> : Common.OpenVocabSegmentationBase<T>, ITrai
         return true;
     }
 
+    /// <inheritdoc />
+    // The condition under which the rule above takes the step.
+    private protected override bool LearningRuleTakesStep(Tensor<T> input, Tensor<T> expected)
+        => _usesPaperLoss;
+
     /// <summary>
     /// Mask-Adapter's loss of one batch: each class's ground-truth mask is classified, and the cross-entropy of the
     /// present classes' logits (absent classes are ignored, as the reference pads with label -1) is weighted by 2.

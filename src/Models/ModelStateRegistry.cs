@@ -2703,6 +2703,7 @@ public sealed class ModelStateRegistry<T>
                     ? new List<System.Reflection.PropertyInfo>()
                     : ScalarOptionProperties(options.GetType());
                 var assignments = new List<(System.Reflection.PropertyInfo Property, object? Value)>();
+                var savedNames = new List<string>();
 
                 if (marker == NamedOptionsFormat)
                 {
@@ -2711,6 +2712,7 @@ public sealed class ModelStateRegistry<T>
                     for (int i = 0; i < count; i++)
                     {
                         string propertyName = r.ReadString();
+                        savedNames.Add(propertyName);
                         byName.TryGetValue(propertyName, out var target);
                         var value = ReadScalarOption(r, target?.PropertyType);
                         if (options is not null && target is not null) assignments.Add((target, value));
@@ -2751,6 +2753,7 @@ public sealed class ModelStateRegistry<T>
                 {
                     var live = get() ?? options;   // re-fetched: an earlier entry may have replaced the options object
                     foreach (var (property, value) in assignments) property.SetValue(live, value);
+                    if (live is ISavedOptionsUpgrade older) older.UpgradeSaved(savedNames);
                 };
 
                 bool aliased = false;

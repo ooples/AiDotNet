@@ -17,6 +17,8 @@ namespace AiDotNet.TextToSpeech.Vocoders;
 /// <c>log10(max(x, 1e-10))</c>; PQMF cutoff 0.142 and Kaiser β 9.</para>
 /// <para><b>For Beginners:</b> These options configure the Multi-band MelGAN model. Default values follow the original paper settings.</para>
 /// </remarks>
+[AiDotNet.Attributes.DimensionDivisibility(nameof(UpsampleInitialChannels), nameof(UpsampleChannelDivisor))]
+[Newtonsoft.Json.JsonConverter(typeof(SavedVocoderOptionsConverter))]
 public class MultiBandMelGANOptions : VocoderOptions
 {
     /// <summary>Initializes a new instance by copying from another instance.</summary>
@@ -25,11 +27,14 @@ public class MultiBandMelGANOptions : VocoderOptions
     public MultiBandMelGANOptions(MultiBandMelGANOptions other)
         : base(other ?? throw new ArgumentNullException(nameof(other)))
     {
+        UpsampleRates = (int[])other.UpsampleRates.Clone();
+        UpsampleInitialChannels = other.UpsampleInitialChannels;
         NumBands = other.NumBands;
         PqmfTaps = other.PqmfTaps;
         PqmfCutoffRatio = other.PqmfCutoffRatio;
         PqmfBeta = other.PqmfBeta;
         ResidualLayers = other.ResidualLayers;
+        ResidualOutputKernelSize = other.ResidualOutputKernelSize;
         NumDiscriminators = other.NumDiscriminators;
         DiscriminatorChannels = (int[])other.DiscriminatorChannels.Clone();
         DiscriminatorWidthDivisor = other.DiscriminatorWidthDivisor;
@@ -59,11 +64,19 @@ public class MultiBandMelGANOptions : VocoderOptions
         MelChannels = 80;
         HopSize = 200;
         FftSize = 1024;
-        UpsampleRates = [2, 5, 5];
-        UpsampleInitialChannels = 384;
         LearningRate = 1e-4;
         WeightDecay = 0.0;
     }
+
+    /// <summary>Gets or sets the upsampling factor of each generator stage.</summary>
+    public int[] UpsampleRates { get; set; } = [2, 5, 5];
+
+    /// <summary>Gets or sets the channels before the first upsampling stage.</summary>
+    public int UpsampleInitialChannels { get; set; } = 384;
+
+    /// <summary>The factor the upsampling stages divide <see cref="UpsampleInitialChannels"/> by (2 per stage), which
+    /// it must be a multiple of for the last stage to keep a channel.</summary>
+    public int UpsampleChannelDivisor => 1 << UpsampleRates.Length;
 
     /// <summary>Gets or sets the number of sub-bands (4).</summary>
     public int NumBands { get; set; } = 4;
@@ -76,6 +89,10 @@ public class MultiBandMelGANOptions : VocoderOptions
 
     /// <summary>Gets or sets the PQMF prototype's Kaiser β (9).</summary>
     public double PqmfBeta { get; set; } = 9.0;
+
+    /// <summary>Gets or sets the kernel of the second convolution of each residual block: 1 as in the official code, or 3 as
+    /// drawn in the MelGAN paper's Figure 4 (1).</summary>
+    public int ResidualOutputKernelSize { get; set; } = 1;
 
     /// <summary>Gets or sets the residual blocks per stack (4: dilations 1, 3, 9, 27).</summary>
     public int ResidualLayers { get; set; } = 4;
@@ -140,4 +157,11 @@ public class MultiBandMelGANOptions : VocoderOptions
 
     /// <summary>Gets or sets the seed of the training segment draws.</summary>
     public int SamplingSeed { get; set; }
+
+    internal override string AddedNetworkSettings => FormattableString.Invariant($"{nameof(ResidualOutputKernelSize)}={ResidualOutputKernelSize}");
+
+    private protected override void UseSettingsOfOlderRelease(ICollection<string> savedNames)
+    {
+        ResidualOutputKernelSize = 3;
+    }
 }
