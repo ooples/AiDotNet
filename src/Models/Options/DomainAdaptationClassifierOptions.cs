@@ -27,9 +27,6 @@ public class DomainAdaptationClassifierOptions<T> : ClassifierOptions<T>, IClass
     /// <inheritdoc/>
     public Dictionary<double, double>? ClassWeights { get; set; }
 
-    /// <inheritdoc/>
-    public void Validate() => TrainingWeights.ValidateOptions(this);
-
     /// <summary>Creates options with the default settings.</summary>
     public DomainAdaptationClassifierOptions()
     {
@@ -136,6 +133,7 @@ public class DomainAdaptationClassifierOptions<T> : ClassifierOptions<T>, IClass
     public void Validate()
     {
         if (Problem() is { } problem) throw new ArgumentOutOfRangeException(null, problem);
+        TrainingWeights.ValidateOptions(this);
     }
 
     /// <summary>What makes these options impossible to train with, or <c>null</c>.</summary>

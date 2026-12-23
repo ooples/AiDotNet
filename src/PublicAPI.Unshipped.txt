@@ -31047,7 +31047,6 @@ AiDotNet.Models.Options.DomainAdaptationClassifierOptions<T>.ClassWeightMode.get
 AiDotNet.Models.Options.DomainAdaptationClassifierOptions<T>.ClassWeightMode.set -> void
 AiDotNet.Models.Options.DomainAdaptationClassifierOptions<T>.ClassWeights.get -> System.Collections.Generic.Dictionary<double, double>?
 AiDotNet.Models.Options.DomainAdaptationClassifierOptions<T>.ClassWeights.set -> void
-AiDotNet.Models.Options.DomainAdaptationClassifierOptions<T>.Validate() -> void
 AiDotNet.Models.Inputs.TrainingRowData<T, TInput, TOutput>
 AiDotNet.Models.Inputs.TrainingRowData<T, TInput, TOutput>.TrainingRowData() -> void
 AiDotNet.Models.Inputs.TrainingRowData<T, TInput, TOutput>.SampleWeights.get -> AiDotNet.Tensors.LinearAlgebra.Vector<T>?
