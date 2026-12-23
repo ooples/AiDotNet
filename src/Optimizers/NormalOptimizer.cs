@@ -66,6 +66,14 @@ public partial class NormalOptimizer<T, TInput, TOutput> : OptimizerBase<T, TInp
     }
 
     /// <summary>
+    /// Whether the feature bounds make this optimizer train on subsets of the features. Unset bounds mean every
+    /// feature, and an earlier <see cref="Optimize"/> call may have filled them in with the feature count.
+    /// </summary>
+    internal bool SearchesFeatures(int totalFeatures)
+        => (Options.MinimumFeatures > 0 && Options.MinimumFeatures < totalFeatures)
+            || (Options.MaximumFeatures > 0 && Options.MaximumFeatures < totalFeatures);
+
+    /// <summary>
     /// Performs the optimization process.
     /// </summary>
     /// <remarks>

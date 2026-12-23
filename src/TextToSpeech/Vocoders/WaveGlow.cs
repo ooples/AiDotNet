@@ -92,8 +92,9 @@ public partial class WaveGlow<T> : SegmentVocoderBase<T>
             throw new ArgumentException($"The hop ({o.HopSize}) must be a multiple of the group size ({o.GroupSize}).");
         if (o.SegmentSamples < o.GroupSize)
             throw new ArgumentOutOfRangeException(nameof(o.SegmentSamples), "A recording segment must contain at least one audio group.");
-        _flow = new WaveGlowFlow<T>(Engine, o.MelChannels, o.HopSize, o.UpsampleKernel, o.GroupSize, o.NumFlows, o.EarlyOutputEvery,
-            o.EarlyOutputChannels, o.NumWaveNetLayers, o.ResidualChannels, o.GateChannels, o.SkipChannels, o.KernelSize);
+        _flow = VocoderOps.Seeded(AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(InitializationSeed + 7), () =>
+            new WaveGlowFlow<T>(Engine, o.MelChannels, o.HopSize, o.UpsampleKernel, o.GroupSize, o.NumFlows, o.EarlyOutputEvery,
+                o.EarlyOutputChannels, o.NumWaveNetLayers, o.ResidualChannels, o.GateChannels, o.SkipChannels, o.KernelSize));
         _features = new TacotronSpectrogram(o.SampleRate, o.FftSize, o.HopSize, o.WindowSize, o.MelChannels, o.MelMinFrequency, o.MelMaxFrequency);
         return _flow.Layers;
     }
