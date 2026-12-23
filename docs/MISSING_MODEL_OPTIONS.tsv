@@ -68,8 +68,6 @@ GenerativeAdversarialNetworkOptions	ImageSize	src/NeuralNetworks/GenerativeAdver
 GenerativeAdversarialNetworkOptions	LatentSize	src/NeuralNetworks/GenerativeAdversarialNetwork.cs	1	architecture	input width of the generator architecture
 GloVeOptions	EmbeddingDim	src/NeuralNetworks/GloVe.cs	1	renamed	EmbeddingDimension
 GloVeOptions	VocabSize	src/NeuralNetworks/GloVe.cs	1	exists	GloVeOptions.VocabSize, read by GloVe; paper default not declared: the paper could not be fetched to verify (nlp.stanford.edu refused the connection)
-Gpt4VisionOptions	ImageSize	src/NeuralNetworks/Gpt4VisionNeuralNetwork.cs	1	exists	Gpt4VisionOptions.ImageSize, read by Gpt4VisionNeuralNetwork; paper default not declared: the GPT-4 report gives no architecture details
-Gpt4VisionOptions	MaxTextLength	src/NeuralNetworks/Gpt4VisionNeuralNetwork.cs	1	renamed	MaxSequenceLength
 GradientBanditOptions	StepSize	src/ReinforcementLearning/Agents/GradientBanditAgent.cs	1	renamed	Alpha
 GraphAttentionNetworkOptions	HiddenSize	src/NeuralNetworks/GraphAttentionNetwork.cs	1	implemented	GraphAttentionNetworkOptions.HiddenSize = 64 (8 heads x 8 features, Velickovic et al. 2018); paper default declared ([PaperDefault], Sec. 3.3 (8 heads x 8 features = 64))
 GraphAttentionNetworkOptions	NodeFeatureSize	src/NeuralNetworks/GraphAttentionNetwork.cs	1	architecture	NeuralNetworkArchitecture input shape

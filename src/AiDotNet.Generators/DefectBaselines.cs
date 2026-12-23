@@ -977,7 +977,6 @@ internal static class DefectBaselines
             "global::AiDotNet.NeuralNetworks.GatedDeltaNetLanguageModel<T>",
             "global::AiDotNet.NeuralNetworks.GenerativeAdversarialNetwork<T>",
             "global::AiDotNet.NeuralNetworks.GloVe<T>",
-            "global::AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>",
             "global::AiDotNet.NeuralNetworks.GraphAttentionNetwork<T>",
             "global::AiDotNet.NeuralNetworks.GraphGenerationModel<T>",
             "global::AiDotNet.NeuralNetworks.GraphIsomorphismNetwork<T>",

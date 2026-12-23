@@ -11,13 +11,12 @@ namespace AiDotNet.Tests.UnitTests.NeuralNetworks;
 public sealed class VisionLanguageNativeConstructorValidationTests
 {
     public VisionLanguageNativeConstructorValidationTests() => TestModuleInitializer.EnsureInitialized();
-    public enum ModelCase { Blip, Blip2, Flamingo, Gpt4Vision, ImageBind, Llava, VideoClip }
+    public enum ModelCase { Blip, Blip2, Flamingo, ImageBind, Llava, VideoClip }
 
     [Theory]
     [InlineData(ModelCase.Blip, nameof(BlipOptions.VocabSize))]
     [InlineData(ModelCase.Blip2, nameof(Blip2Options.NumQueryTokens))]
     [InlineData(ModelCase.Flamingo, nameof(FlamingoOptions.NumPerceiverTokens))]
-    [InlineData(ModelCase.Gpt4Vision, nameof(Gpt4VisionOptions.ContextWindowSize))]
     [InlineData(ModelCase.ImageBind, nameof(ImageBindOptions.AudioSampleRate))]
     [InlineData(ModelCase.Llava, nameof(LLaVAOptions.VisionEncoderType))]
     [InlineData(ModelCase.VideoClip, nameof(VideoCLIPOptions.NumFrames))]
@@ -32,8 +31,6 @@ public sealed class VisionLanguageNativeConstructorValidationTests
                 ModelCase.Blip => new BlipNeuralNetwork<float>(architecture, new BlipOptions { VocabSize = 0 }),
                 ModelCase.Blip2 => new Blip2NeuralNetwork<float>(architecture, new Blip2Options { NumQueryTokens = 0 }),
                 ModelCase.Flamingo => new FlamingoNeuralNetwork<float>(architecture, new FlamingoOptions { NumPerceiverTokens = 0 }),
-                ModelCase.Gpt4Vision => new Gpt4VisionNeuralNetwork<float>(architecture,
-                    ClipTokenizerFactory.CreateShapeCompatibleForTesting(512, new[] { "a" }), new Gpt4VisionOptions { ContextWindowSize = 0 }),
                 ModelCase.ImageBind => new ImageBindNeuralNetwork<float>(architecture, new ImageBindOptions { AudioSampleRate = 0 }),
                 ModelCase.Llava => new LLaVANeuralNetwork<float>(architecture, new LLaVAOptions { VisionEncoderType = " " }),
                 ModelCase.VideoClip => new VideoCLIPNeuralNetwork<float>(architecture, new VideoCLIPOptions { NumFrames = 0 }),

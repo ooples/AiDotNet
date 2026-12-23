@@ -30874,56 +30874,6 @@ public static partial class LayerHelper<T>
     }
 
     /// <summary>
-    /// Creates layers for the GPT-4 Vision native mode.
-    /// Architecture inspired by GPT-4V multimodal capabilities.
-    /// </summary>
-    public static IEnumerable<ILayer<T>> CreateGpt4VisionLayers(
-        int imageSize = 336,
-        int patchSize = 14,
-        int visionEmbeddingDim = 1024,
-        int embeddingDimension = 4096,
-        int hiddenDim = 4096,
-        int numVisionLayers = 24,
-        int numLanguageLayers = 32,
-        int numHeads = 12,
-        int vocabularySize = 100256)
-    {
-        int ffnDim = hiddenDim * 4;
-
-        // Vision encoder: PatchEmbed + TransformerEncoder × numVisionLayers + LayerNorm
-        yield return new PatchEmbeddingLayer<T>(patchSize, visionEmbeddingDim);
-        for (int i = 0; i < numVisionLayers; i++)
-            yield return new TransformerEncoderLayer<T>( numHeads, ffnDim);
-        yield return new LayerNormalizationLayer<T>();
-
-        // Vision projectors (2-layer MLP)
-        yield return new DenseLayer<T>(embeddingDimension, (IActivationFunction<T>?)null);
-        yield return new DenseLayer<T>(embeddingDimension, (IActivationFunction<T>?)null);
-
-        // Text token embedding
-        yield return LayerGraphContract.FromExternalInput(
-            new EmbeddingLayer<T>(vocabularySize, embeddingDimension));
-
-        // Language model transformer layers + cross-attention layers
-        int crossAttnCount = 0;
-        for (int i = 0; i < numLanguageLayers; i++)
-        {
-            // Causal self-attention LM block.
-            yield return new TransformerDecoderLayer<T>(numHeads, ffnDim, ffnActivation: null);
-            if (i % 4 == 0)
-            {
-                // Cross-attention block at every 4th layer (decoder for self+cross).
-                yield return new TransformerDecoderLayer<T>(numHeads, ffnDim, ffnActivation: null);
-                crossAttnCount++;
-            }
-        }
-
-        // Final layer norm + LM head
-        yield return new LayerNormalizationLayer<T>();
-        yield return new DenseLayer<T>(vocabularySize, (IActivationFunction<T>?)null);
-    }
-
-    /// <summary>
     /// Creates layers for the NeRF (Neural Radiance Field) model.
     /// Architecture from "NeRF: Representing Scenes as Neural Radiance Fields for View Synthesis" (Mildenhall et al., 2020).
     /// </summary>

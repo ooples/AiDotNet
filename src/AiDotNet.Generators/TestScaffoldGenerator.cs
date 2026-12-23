@@ -176,7 +176,6 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             "Pix2Pix",
             "PhysicsInformedNeuralNetwork",
             "MultiFidelityPINN",
-            "Gpt4VisionNeuralNetwork",
             "ECAPATDNNLanguageIdentifier",
             "Wav2Vec2LanguageIdentifier",
             "DomainDecompositionPINN",
@@ -9480,21 +9479,6 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "boundaryConditions: new AiDotNet.PhysicsInformed.Interfaces.IBoundaryCondition<double>[0], " +
                     $"options: new AiDotNet.PhysicsInformed.Options.{model.ClassName}Options {{ NumCollocationPoints = 64 }})";
             }
-            else if (model.ClassName == "Gpt4VisionNeuralNetwork" && model.TypeParameterCount == 1)
-            {
-                // Every size bounded; production keeps the GPT-4V-scale defaults. imageSize 16 equals
-                // the pinned 16 x 16 architecture, which is where the vision fixture reads its shape.
-                constructorExpr = $"new {typeName}<double>(" +
-                    "architecture: new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
-                    "inputType: AiDotNet.Enums.InputType.ThreeDimensional, " +
-                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
-                    "inputHeight: 16, inputWidth: 16, inputDepth: 3, outputSize: 16), " +
-                    "tokenizer: AiDotNet.Tokenization.ClipTokenizerFactory.CreateShapeCompatibleForTesting(), " +
-                    "options: new AiDotNet.NeuralNetworks.Options.Gpt4VisionOptions { " +
-                    "EmbeddingDimension = 16, VisionDim = 16, MaxSequenceLength = 16, " +
-                    "ContextWindowSize = 64, ImageSize = 16, HiddenDim = 16, VisionLayers = 1, " +
-                    "NumLmLayers = 1, NumHeads = 2, PatchSize = 8, VocabSize = 49408 })";
-            }
             else if (model.ClassName == "MultiOutputGaussianProcess" && model.TypeParameterCount == 1)
             {
                 // The only required argument is the covariance kernel. GaussianKernel (the RBF /
@@ -16160,11 +16144,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     else
                         sb.AppendLine($"    protected override int[] InputShape => ResolveModelDeclaredInputShape(new[] {{ 3, {spatial}, {spatial} }});");
                 }
-                // Gpt4Vision returns the pooled image embedding in the language space, embeddingDimension
-                // wide (pinned at 16). The generic [4] declared a training target of the wrong width.
-                sb.AppendLine(model.ClassName == "Gpt4VisionNeuralNetwork"
-                    ? "    protected override int[] OutputShape => new[] { 16 };"
-                    : "    protected override int[] OutputShape => new[] { 4 };");
+                sb.AppendLine("    protected override int[] OutputShape => new[] { 4 };");
             }
 
             // Paper-scale vision / vision-language encoders use the original

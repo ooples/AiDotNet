@@ -17,7 +17,6 @@ public class VisionLanguageNativeOptionsTests
         Blip2,
         Flamingo,
         LLaVA,
-        Gpt4Vision,
         ImageBind,
         VideoClip,
         Clip
@@ -54,7 +53,6 @@ public class VisionLanguageNativeOptionsTests
         yield return new object[] { ModelFamily.Blip2 };
         yield return new object[] { ModelFamily.Flamingo };
         yield return new object[] { ModelFamily.LLaVA };
-        yield return new object[] { ModelFamily.Gpt4Vision };
         yield return new object[] { ModelFamily.ImageBind };
         yield return new object[] { ModelFamily.VideoClip };
     }
@@ -377,9 +375,6 @@ public class VisionLanguageNativeOptionsTests
             case ModelFamily.LLaVA:
                 var llava = new LLaVAOptions();
                 return (llava, llava.Validate);
-            case ModelFamily.Gpt4Vision:
-                var gpt4Vision = new Gpt4VisionOptions();
-                return (gpt4Vision, gpt4Vision.Validate);
             case ModelFamily.ImageBind:
                 var imageBind = new ImageBindOptions();
                 return (imageBind, imageBind.Validate);

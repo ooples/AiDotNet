@@ -30280,3 +30280,95 @@ AiDotNet.Models.Options.OptimizationAlgorithmOptions<T, TInput, TOutput>.EarlySt
 *REMOVED*AiDotNet.Models.Options.KnowledgeDistillationOptions<T, TInput, TOutput>.TeacherModelType.set -> void
 *REMOVED*AiDotNet.Models.Options.OptimizationAlgorithmOptions<T, TInput, TOutput>.BadFitPatience.get -> int
 *REMOVED*AiDotNet.Models.Options.OptimizationAlgorithmOptions<T, TInput, TOutput>.BadFitPatience.set -> void
+*REMOVED*AiDotNet.Configuration.YamlModelConfig.Gpt4VisionModel.get -> AiDotNet.Configuration.YamlTypeSection?
+*REMOVED*AiDotNet.Configuration.YamlModelConfig.Gpt4VisionModel.set -> void
+*REMOVED*AiDotNet.Interfaces.IGpt4VisionModel<T>
+*REMOVED*AiDotNet.Interfaces.IGpt4VisionModel<T>.AnalyzeChart(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! chartImage) -> (string! ChartType, System.Collections.Generic.Dictionary<string!, object!>! Data, string! Interpretation)
+*REMOVED*AiDotNet.Interfaces.IGpt4VisionModel<T>.AnalyzeDocument(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! documentImage, string! analysisType = "summary", string? additionalPrompt = null) -> string!
+*REMOVED*AiDotNet.Interfaces.IGpt4VisionModel<T>.AnswerVisualQuestion(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, string! question) -> (string! Answer, T Confidence)
+*REMOVED*AiDotNet.Interfaces.IGpt4VisionModel<T>.Chat(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, System.Collections.Generic.IEnumerable<(string! Role, string! Content)>! conversationHistory, string! userMessage, int maxTokens = 1024) -> string!
+*REMOVED*AiDotNet.Interfaces.IGpt4VisionModel<T>.CompareImages(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image1, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image2, string! comparisonType = "detailed") -> string!
+*REMOVED*AiDotNet.Interfaces.IGpt4VisionModel<T>.ContextWindowSize.get -> int
+*REMOVED*AiDotNet.Interfaces.IGpt4VisionModel<T>.DescribeImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, string! style = "factual", string! detailLevel = "medium") -> string!
+*REMOVED*AiDotNet.Interfaces.IGpt4VisionModel<T>.DetectObjects(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, string? objectQuery = null) -> System.Collections.Generic.IEnumerable<(string! Label, T Confidence, int X, int Y, int Width, int Height)>!
+*REMOVED*AiDotNet.Interfaces.IGpt4VisionModel<T>.EvaluateImageQuality(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image) -> (System.Collections.Generic.Dictionary<string!, T>! QualityScores, System.Collections.Generic.IEnumerable<string!>! Suggestions)
+*REMOVED*AiDotNet.Interfaces.IGpt4VisionModel<T>.ExtractStructuredData(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, string! schema) -> string!
+*REMOVED*AiDotNet.Interfaces.IGpt4VisionModel<T>.ExtractText(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, bool preserveLayout = false) -> (string! Text, System.Collections.Generic.Dictionary<string!, object!>? LayoutInfo)
+*REMOVED*AiDotNet.Interfaces.IGpt4VisionModel<T>.Generate(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, string! prompt, int maxTokens = 1024, double temperature = 0.7) -> string!
+*REMOVED*AiDotNet.Interfaces.IGpt4VisionModel<T>.GenerateCodeFromUI(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! uiScreenshot, string! targetFramework = "html_css", string? additionalInstructions = null) -> string!
+*REMOVED*AiDotNet.Interfaces.IGpt4VisionModel<T>.GenerateEditInstructions(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, string! editRequest) -> string!
+*REMOVED*AiDotNet.Interfaces.IGpt4VisionModel<T>.GenerateFromMultipleImages(System.Collections.Generic.IEnumerable<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! images, string! prompt, int maxTokens = 1024, double temperature = 0.7) -> string!
+*REMOVED*AiDotNet.Interfaces.IGpt4VisionModel<T>.GenerateStory(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, string! genre = "general", string! length = "medium") -> string!
+*REMOVED*AiDotNet.Interfaces.IGpt4VisionModel<T>.GetAttentionMap(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, string! prompt) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.Interfaces.IGpt4VisionModel<T>.MaxImageResolution.get -> (int Width, int Height)
+*REMOVED*AiDotNet.Interfaces.IGpt4VisionModel<T>.MaxImagesPerRequest.get -> int
+*REMOVED*AiDotNet.Interfaces.IGpt4VisionModel<T>.SafetyCheck(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image) -> System.Collections.Generic.Dictionary<string!, (bool IsFlagged, T Confidence)>!
+*REMOVED*AiDotNet.Interfaces.IGpt4VisionModel<T>.SupportedDetailLevels.get -> System.Collections.Generic.IReadOnlyList<string!>!
+*REMOVED*AiDotNet.Interfaces.IGpt4VisionModel<T>.VisualReasoning(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, string! reasoningTask, string! question) -> (string! Answer, string! Explanation)
+*REMOVED*AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>
+*REMOVED*AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.AnalyzeChart(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! chartImage) -> (string! ChartType, System.Collections.Generic.Dictionary<string!, object!>! Data, string! Interpretation)
+*REMOVED*AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.AnalyzeDocument(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! documentImage, string! analysisType = "summary", string? additionalPrompt = null) -> string!
+*REMOVED*AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.AnswerVisualQuestion(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, string! question) -> (string! Answer, T Confidence)
+*REMOVED*AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.Chat(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, System.Collections.Generic.IEnumerable<(string! Role, string! Content)>! conversationHistory, string! userMessage, int maxTokens = 1024) -> string!
+*REMOVED*AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.CompareImages(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image1, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image2, string! comparisonType = "detailed") -> string!
+*REMOVED*AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.ComputeSimilarity(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, string! text) -> T
+*REMOVED*AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.ComputeSimilarity(AiDotNet.Tensors.LinearAlgebra.Vector<T>! textEmbedding, AiDotNet.Tensors.LinearAlgebra.Vector<T>! imageEmbedding) -> T
+*REMOVED*AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.ContextWindowSize.get -> int
+*REMOVED*AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.DescribeImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, string! style = "factual", string! detailLevel = "medium") -> string!
+*REMOVED*AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.DetectObjects(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, string? objectQuery = null) -> System.Collections.Generic.IEnumerable<(string! Label, T Confidence, int X, int Y, int Width, int Height)>!
+*REMOVED*AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.EmbeddingDimension.get -> int
+*REMOVED*AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.EncodeImage(double[]! imageData) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+*REMOVED*AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.EncodeImageBatch(System.Collections.Generic.IEnumerable<double[]!>! imageDataBatch) -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>!
+*REMOVED*AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.EncodeText(string! text) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+*REMOVED*AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.EncodeTextBatch(System.Collections.Generic.IEnumerable<string!>! texts) -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>!
+*REMOVED*AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.EvaluateImageQuality(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image) -> (System.Collections.Generic.Dictionary<string!, T>! QualityScores, System.Collections.Generic.IEnumerable<string!>! Suggestions)
+*REMOVED*AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.ExtractStructuredData(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, string! schema) -> string!
+*REMOVED*AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.ExtractText(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, bool preserveLayout = false) -> (string! Text, System.Collections.Generic.Dictionary<string!, object!>? LayoutInfo)
+*REMOVED*AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.Generate(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, string! prompt, int maxTokens = 1024, double temperature = 0.7) -> string!
+*REMOVED*AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.GenerateCodeFromUI(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! uiScreenshot, string! targetFramework = "html_css", string? additionalInstructions = null) -> string!
+*REMOVED*AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.GenerateEditInstructions(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, string! editRequest) -> string!
+*REMOVED*AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.GenerateFromMultipleImages(System.Collections.Generic.IEnumerable<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! images, string! prompt, int maxTokens = 1024, double temperature = 0.7) -> string!
+*REMOVED*AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.GenerateStory(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, string! genre = "general", string! length = "medium") -> string!
+*REMOVED*AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.GetAttentionMap(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, string! prompt) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.GetImageEmbedding(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+*REMOVED*AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.GetImageEmbeddings(System.Collections.Generic.IEnumerable<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! images) -> System.Collections.Generic.IEnumerable<AiDotNet.Tensors.LinearAlgebra.Vector<T>!>!
+*REMOVED*AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.GetTextEmbedding(string! text) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+*REMOVED*AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.GetTextEmbeddings(System.Collections.Generic.IEnumerable<string!>! texts) -> System.Collections.Generic.IEnumerable<AiDotNet.Tensors.LinearAlgebra.Vector<T>!>!
+*REMOVED*AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.Gpt4VisionNeuralNetwork(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.Tokenization.Interfaces.ITokenizer! tokenizer, AiDotNet.NeuralNetworks.Options.Gpt4VisionOptions? options = null, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null) -> void
+*REMOVED*AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.Gpt4VisionNeuralNetwork(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, string! visionEncoderPath, string! languageModelPath, AiDotNet.Tokenization.Interfaces.ITokenizer! tokenizer, AiDotNet.NeuralNetworks.Options.Gpt4VisionOptions? options = null, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null) -> void
+*REMOVED*AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.ImageEmbeddingDimension.get -> int
+*REMOVED*AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.ImageSize.get -> int
+*REMOVED*AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.MaxImageResolution.get -> (int Width, int Height)
+*REMOVED*AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.MaxImagesPerRequest.get -> int
+*REMOVED*AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.MaxSequenceLength.get -> int
+*REMOVED*AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.RetrieveImages(string! query, System.Collections.Generic.IEnumerable<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! images, int topK = 5) -> System.Collections.Generic.IEnumerable<(int Index, T Score)>!
+*REMOVED*AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.RetrieveTexts(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, System.Collections.Generic.IEnumerable<string!>! texts, int topK = 5) -> System.Collections.Generic.IEnumerable<(int Index, T Score)>!
+*REMOVED*AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.SafetyCheck(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image) -> System.Collections.Generic.Dictionary<string!, (bool IsFlagged, T Confidence)>!
+*REMOVED*AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.SupportedDetailLevels.get -> System.Collections.Generic.IReadOnlyList<string!>!
+*REMOVED*AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.TextEmbeddingDimension.get -> int
+*REMOVED*AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.VisualReasoning(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, string! reasoningTask, string! question) -> (string! Answer, string! Explanation)
+*REMOVED*AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.ZeroShotClassify(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, System.Collections.Generic.IEnumerable<string!>! labels) -> System.Collections.Generic.Dictionary<string!, T>!
+*REMOVED*AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.ZeroShotClassify(double[]! imageData, System.Collections.Generic.IEnumerable<string!>! labels) -> System.Collections.Generic.Dictionary<string!, T>!
+*REMOVED*AiDotNet.NeuralNetworks.Options.Gpt4VisionOptions
+*REMOVED*AiDotNet.NeuralNetworks.Options.Gpt4VisionOptions.ContextWindowSize.get -> int
+*REMOVED*AiDotNet.NeuralNetworks.Options.Gpt4VisionOptions.ContextWindowSize.set -> void
+*REMOVED*AiDotNet.NeuralNetworks.Options.Gpt4VisionOptions.Gpt4VisionOptions() -> void
+*REMOVED*AiDotNet.NeuralNetworks.Options.Gpt4VisionOptions.MaxImagesPerRequest.get -> int
+*REMOVED*AiDotNet.NeuralNetworks.Options.Gpt4VisionOptions.MaxImagesPerRequest.set -> void
+*REMOVED*AiDotNet.NeuralNetworks.Options.Gpt4VisionOptions.NumLmLayers.get -> int
+*REMOVED*AiDotNet.NeuralNetworks.Options.Gpt4VisionOptions.NumLmLayers.set -> void
+*REMOVED*AiDotNet.NeuralNetworks.Options.Gpt4VisionOptions.Validate() -> void
+*REMOVED*override AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.CopyGeneratedLayerAliasesTo(AiDotNet.NeuralNetworks.NeuralNetworkBase<T>! destination) -> void
+*REMOVED*override AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.CopyGeneratedTrainableTensorsTo(AiDotNet.NeuralNetworks.NeuralNetworkBase<T>! destination) -> void
+*REMOVED*override AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.Dispose(bool disposing) -> void
+*REMOVED*override AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.GetExtraTrainableLayers() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.Layers.LayerBase<T>?>!
+*REMOVED*override AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.GetExtraTrainableTensors() -> System.Collections.Generic.IEnumerable<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+*REMOVED*override AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.GetGeneratedAdditionalLayerGroups() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.GeneratedAdditionalLayerGroup!>!
+*REMOVED*override AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.GetModelMetadata() -> AiDotNet.Models.ModelMetadata<T>!
+*REMOVED*override AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.InitializeLayers() -> void
+*REMOVED*override AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.PredictCore(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.RebindLayerAliases(System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! previousLayers, System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! replacementLayers) -> void
+*REMOVED*override AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.RegisterGeneratedState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+*REMOVED*override AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.TrainingUnavailableReason.get -> string?
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateGpt4VisionLayers(int imageSize = 336, int patchSize = 14, int visionEmbeddingDim = 1024, int embeddingDimension = 4096, int hiddenDim = 4096, int numVisionLayers = 24, int numLanguageLayers = 32, int numHeads = 12, int vocabularySize = 100256) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!

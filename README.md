@@ -196,7 +196,6 @@ Full runnable version (inline Iris dataset, train/test split, accuracy report):
 - `BlipNeuralNetwork`, `Blip2NeuralNetwork` - BLIP
 - `LLaVANeuralNetwork` - LLaVA
 - `FlamingoNeuralNetwork` - Flamingo
-- `Gpt4VisionNeuralNetwork` - GPT-4V
 
 #### Attention Mechanisms
 - `AttentionNetwork`

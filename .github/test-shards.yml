@@ -1658,7 +1658,6 @@ shard:
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.GANs.GanAdversarialStepTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.Generation.AutoregressiveDecoderTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.GenomeActivationCollectionTests.|
-      FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.Gpt4VisionOnnxContractTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.GraphCaptureCompatibilityTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.LayerBufferRegistryTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.LayerDisposeIdempotencyTests.|
@@ -1917,7 +1916,6 @@ shard:
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.FlashAttentionLayerTransformerTrainingIssue1346Tests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.FTTransformerClassifierTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.Generation.TokenSamplerTests.|
-      FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.Gpt4VisionWidthContractTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.ImageBindOnnxContractTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.InputContractTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.LayerInputDomainTests.|

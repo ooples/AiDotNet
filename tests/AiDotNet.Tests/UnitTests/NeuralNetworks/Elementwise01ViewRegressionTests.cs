@@ -29,17 +29,6 @@ public partial class Elementwise01NumericalRegressionTests
         Assert.Equal(new[] { 0f, 0.25f, 0.5f, 1f }, scaled.ToArray());
     }
 
-    [Fact]
-    public void Gpt4VisionNormalization_ScalesTheRowsOfASlicedViewNotTheStartOfItsStorage()
-    {
-        var view = LastTwoRowsView(100f, 200f, 300f, 400f, 2f, 4f, 6f, 10f);
-        var model = NumericModel<float, Gpt4VisionNeuralNetwork<float>>();
-
-        var scaled = Assert.IsType<Tensor<float>>(Invoke(typeof(Gpt4VisionNeuralNetwork<float>), model, "NormalizeTensor", view));
-
-        Assert.Equal(new[] { 0f, 0.25f, 0.5f, 1f }, scaled.ToArray());
-    }
-
     [Theory]
     [InlineData(7)]
     [InlineData(50)]

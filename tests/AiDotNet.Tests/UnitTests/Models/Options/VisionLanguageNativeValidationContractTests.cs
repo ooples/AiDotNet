@@ -27,9 +27,6 @@ public sealed class VisionLanguageNativeValidationContractTests
             (typeof(FlamingoOptions), new[] { nameof(FlamingoOptions.NumPerceiverTokens), nameof(FlamingoOptions.MaxImagesInContext),
                 nameof(FlamingoOptions.VisionDim), nameof(FlamingoOptions.LmHiddenDim), nameof(FlamingoOptions.VisionLayers),
                 nameof(FlamingoOptions.NumLmLayers), nameof(FlamingoOptions.NumHeads), nameof(FlamingoOptions.VocabSize), nameof(FlamingoOptions.NumPerceiverLayers) }),
-            (typeof(Gpt4VisionOptions), new[] { nameof(Gpt4VisionOptions.ContextWindowSize), nameof(Gpt4VisionOptions.MaxImagesPerRequest),
-                nameof(Gpt4VisionOptions.HiddenDim), nameof(Gpt4VisionOptions.VisionDim), nameof(Gpt4VisionOptions.VisionLayers),
-                nameof(Gpt4VisionOptions.NumLmLayers), nameof(Gpt4VisionOptions.NumHeads), nameof(Gpt4VisionOptions.VocabSize) }),
             (typeof(Blip2Options), new[] { nameof(Blip2Options.QformerHiddenDim), nameof(Blip2Options.VisionDim),
                 nameof(Blip2Options.LmHiddenDim), nameof(Blip2Options.NumQformerLayers), nameof(Blip2Options.NumQueryTokens),
                 nameof(Blip2Options.NumHeads), nameof(Blip2Options.NumLmDecoderLayers), nameof(Blip2Options.VocabSize) })
