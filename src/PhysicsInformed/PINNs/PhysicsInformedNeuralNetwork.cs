@@ -160,7 +160,7 @@ namespace AiDotNet.PhysicsInformed.PINNs
             IInitialCondition<T>? initialCondition = null,
             IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
             PhysicsInformedNeuralNetworkOptions? options = null)
-            : base(architecture, NeuralNetworkHelper<T>.GetDefaultLossFunction(architecture.TaskType), maxGradNorm: 0.0)
+            : base(architecture, NeuralNetworkHelper<T>.GetDefaultLossFunction(architecture.TaskType), 1.0)
         {
             _options = options ?? new PhysicsInformedNeuralNetworkOptions();
             _options.Validate();
@@ -193,9 +193,7 @@ namespace AiDotNet.PhysicsInformed.PINNs
 
             if (optimizer == null)
             {
-                // Raissi et al.'s code does not clip gradients, so neither the optimizer nor the network does.
-                _optimizer = new AdamOptimizer<T, Tensor<T>, Tensor<T>>(
-                    this, new AdamOptimizerOptions<T, Tensor<T>, Tensor<T>> { EnableGradientClipping = false });
+                _optimizer = new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this);
                 _usesDefaultOptimizer = true;
             }
             else
@@ -309,10 +307,7 @@ namespace AiDotNet.PhysicsInformed.PINNs
             if (_usesDefaultOptimizer)
             {
                 _optimizer = new AdamOptimizer<T, Tensor<T>, Tensor<T>>(
-                    this, new AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
-                    {
-                        InitialLearningRate = learningRate, EnableGradientClipping = false
-                    });
+                    this, new AdamOptimizerOptions<T, Tensor<T>, Tensor<T>> { InitialLearningRate = learningRate });
             }
         }
 
