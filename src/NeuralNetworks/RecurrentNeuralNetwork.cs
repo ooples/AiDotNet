@@ -232,11 +232,14 @@ public partial class RecurrentNeuralNetwork<T> : SequenceModelLayoutBase<T>
     }
 
     /// <inheritdoc/>
-    /// <remarks>Each step starts from a fresh recurrent state.</remarks>
+    /// <remarks>
+    /// Each step starts from a fresh recurrent state. A dropout layer keeps counting: resetting it would drop the same
+    /// units at every step.
+    /// </remarks>
     protected override void OnTrainingStepStarting(Tensor<T> input, Tensor<T> target)
     {
         foreach (var layer in Layers)
-            layer.ResetState();
+            if (layer is not DropoutLayer<T>) layer.ResetState();
     }
     /// <summary>
     /// Updates the parameters of all layers in the network based on computed gradients.

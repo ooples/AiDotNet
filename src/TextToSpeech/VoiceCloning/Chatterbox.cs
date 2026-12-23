@@ -353,7 +353,7 @@ public partial class Chatterbox<T> : CosyVoiceBase<T>
         Random random)
     {
         throw new InvalidOperationException(
-            "Chatterbox's T3 loss needs the voice-encoder recording as well as CAM++; use Train(TtsTrainingSample).");
+            "Chatterbox's T3 loss needs the voice-encoder recording as well as CAM++; use Train(TtsTrainingSample), or give AiModelBuilder.BuildAsync a list of such samples.");
     }
 
     private protected override void LoadLanguageModel(TorchTensorSource source) => T3.LoadTorchWeights(source);
