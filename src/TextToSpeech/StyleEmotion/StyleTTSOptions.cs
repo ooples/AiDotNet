@@ -41,8 +41,18 @@ public enum StyleTtsTrainingStage
 /// <para><b>For Beginners:</b> These options set the sizes of StyleTTS's networks, its audio features and how it is
 /// trained. The defaults reproduce the paper.</para>
 /// </remarks>
-public abstract class StyleTtsBaseOptions : ModelOptions
+public abstract class StyleTtsBaseOptions : ModelOptions, AiDotNet.Models.ISavedOptionsUpgrade
 {
+    /// <summary>A file that does not name <see cref="MelFilterSampleRate"/> was trained on bands laid out for the recordings'
+    /// own sample rate.</summary>
+    void AiDotNet.Models.ISavedOptionsUpgrade.UpgradeSaved(ICollection<string> savedNames)
+    {
+        if (savedNames is null) throw new ArgumentNullException(nameof(savedNames));
+        if (savedNames.Contains(nameof(MelFilterSampleRate))) return;
+        MelFilterSampleRate = SampleRate;
+        if (this is StyleTTSOptions first && !savedNames.Contains(nameof(StyleTTSOptions.WavePadding))) first.WavePadding = 0;
+    }
+
     /// <summary>Audio sample rate in Hz.</summary>
     public int SampleRate { get; set; } = 22050;
     /// <summary>Mel frequency channels.</summary>

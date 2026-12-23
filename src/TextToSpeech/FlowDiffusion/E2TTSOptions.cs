@@ -14,8 +14,19 @@ namespace AiDotNet.TextToSpeech.FlowDiffusion;
 /// <para><b>For Beginners:</b> These options configure the F5TTS model. Default values follow the original paper settings.</para>
 /// </remarks>
 [Newtonsoft.Json.JsonConverter(typeof(InfillingOptionsConverter))]
-public class E2TTSOptions : TtsModelOptions
+public class E2TTSOptions : TtsModelOptions, AiDotNet.Models.ISavedOptionsUpgrade
 {
+    /// <summary>Tells the owner of a file that does not name <see cref="MelSpectrogramType"/> that it was trained on a mel
+    /// spectrogram this release no longer makes.</summary>
+    void AiDotNet.Models.ISavedOptionsUpgrade.UpgradeSaved(ICollection<string> savedNames)
+    {
+        if (savedNames is null) throw new ArgumentNullException(nameof(savedNames));
+        if (savedNames.Contains(nameof(MelSpectrogramType))) return;
+        System.Diagnostics.Trace.TraceWarning(
+            "This E2TTS file was saved by release 0.236 or older, which trained on another mel spectrogram than the official code. "
+            + "Reference recordings are now read as the official code reads them, so train the model again or load official weights.");
+    }
+
     /// <summary>The earlier half of the paired U-Net Transformer (12 blocks in E2 TTS Base).</summary>
     public override int NumEncoderLayers { get => NumLayers / 2; set => NumLayers = checked(2 * value); }
 

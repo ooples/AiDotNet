@@ -126,14 +126,11 @@ public partial class CbhgLayer<T> : LayerBase<T>, IShapeContract
         _highwayWidth = highwayWidth;
         _gruUnits = gruUnits;
 
-        // TensorFlow's batch normalization in Tacotron, PyTorch's in ForwardTacotron.
-        bool torch = variant == CbhgVariant.ForwardTacotron;
-        double epsilon = torch ? 1e-5 : 1e-3, momentum = torch ? 0.9 : 0.99;
         for (int k = 1; k <= bankSize; k++)
         {
             var conv = new Conv1DLayer<T>(inputChannels: inputChannels, outputChannels: bankChannels, kernelSize: k,
                 padding: 0, activation: new ReLUActivation<T>());
-            var norm = new BatchNormalizationLayer<T>(bankChannels, epsilon: epsilon, momentum: momentum);
+            var norm = new BatchNormalizationLayer<T>(bankChannels, epsilon: 1e-3, momentum: 0.99);
             _bank.Add(conv);
             _bankNorms.Add(norm);
             RegisterSubLayer(conv);
@@ -141,10 +138,10 @@ public partial class CbhgLayer<T> : LayerBase<T>, IShapeContract
         }
         _projection1 = new Conv1DLayer<T>(inputChannels: bankSize * bankChannels, outputChannels: projections[0],
             kernelSize: 3, padding: 0, activation: new ReLUActivation<T>());
-        _projection1Norm = new BatchNormalizationLayer<T>(projections[0], epsilon: epsilon, momentum: momentum);
+        _projection1Norm = new BatchNormalizationLayer<T>(projections[0], epsilon: 1e-3, momentum: 0.99);
         _projection2 = new Conv1DLayer<T>(inputChannels: projections[0], outputChannels: projections[1], kernelSize: 3,
             padding: 0);
-        _projection2Norm = new BatchNormalizationLayer<T>(projections[1], epsilon: epsilon, momentum: momentum);
+        _projection2Norm = new BatchNormalizationLayer<T>(projections[1], epsilon: 1e-3, momentum: 0.99);
         RegisterSubLayer(_projection1);
         RegisterSubLayer(_projection1Norm);
         RegisterSubLayer(_projection2);
@@ -175,7 +172,7 @@ public partial class CbhgLayer<T> : LayerBase<T>, IShapeContract
         _backwardGru = new GRULayer<T>(gruUnits, returnSequences: true, resetAfter: false);
         RegisterSubLayer(_forwardGru);
         RegisterSubLayer(_backwardGru);
-        if (!torch) return;
+        if (variant != CbhgVariant.ForwardTacotron) return;
 
         AiDotNet.TextToSpeech.TorchStart<T>.Convolutions(_bank.Append(_projection1).Append(_projection2));
         if (_highwayInputBiasFree is not null)

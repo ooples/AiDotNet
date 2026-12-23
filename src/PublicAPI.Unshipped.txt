@@ -17555,7 +17555,6 @@ override AiDotNet.KnowledgeDistillation.Strategies.PromptInTheLoopDistillationSt
 *REMOVED*override AiDotNet.TextToSpeech.Classic.GradTTS<T>.PreprocessText(string! text) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 *REMOVED*override AiDotNet.TextToSpeech.Classic.PortaSpeech<T>.PreprocessText(string! text) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 *REMOVED*override AiDotNet.TextToSpeech.Classic.PortaSpeech<T>.TrainingOptimizer.get -> AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>?
-*REMOVED*override AiDotNet.TextToSpeech.Classic.ProDiff<T>.EnsureParametersReady() -> void
 *REMOVED*override AiDotNet.TextToSpeech.Classic.ProDiff<T>.PreprocessText(string! text) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 *REMOVED*override AiDotNet.TextToSpeech.Classic.SpeedySpeech<T>.PreprocessText(string! text) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 *REMOVED*override AiDotNet.TextToSpeech.Classic.Tacotron<T>.PreprocessText(string! text) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
@@ -31422,3 +31421,5 @@ override AiDotNet.TextToSpeech.FlowDiffusion.CoMoSpeech<T>.TargetFftSize.get -> 
 override AiDotNet.TextToSpeech.FlowDiffusion.MatchaTTS<T>.TargetFftSize.get -> int
 override AiDotNet.TextToSpeech.FlowDiffusion.F5TTS<T>.TargetFftSize.get -> int
 override AiDotNet.TextToSpeech.FlowDiffusion.E2TTS<T>.TargetFftSize.get -> int
+override AiDotNet.TextToSpeech.Classic.ProDiff<T>.Deserialize(System.IO.Stream! source) -> void
+override AiDotNet.TextToSpeech.CodecBased.BarkModel<T>.Deserialize(System.IO.Stream! source) -> void

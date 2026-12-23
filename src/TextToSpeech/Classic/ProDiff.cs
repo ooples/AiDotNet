@@ -218,10 +218,13 @@ public partial class ProDiff<T> : VarianceAdaptorTtsModelBase<T>, IAcousticModel
         }
 
         var o = _options;
+        _builtForRelease = FollowsRelease;
+        // The released encoder scales its looked-up symbols by √width; the paper does not mention it.
+        double scale = _builtForRelease ? Math.Sqrt(o.EncoderDim) : 1.0;
         // Encoder (§4.4, Table 4): embedding, a 3-layer pre-net, FFT blocks and a final linear projection.
         var encoder = new List<ILayer<T>>
         {
-            TorchStart<T>.Embedding(o.VocabSize, o.EncoderDim, 1.0 / Math.Sqrt(o.EncoderDim), Math.Sqrt(o.EncoderDim)),
+            TorchStart<T>.Embedding(o.VocabSize, o.EncoderDim, 1.0 / scale, scale),
             new ResidualConvReluNormLayer<T>(o.EncoderDim, o.PrenetKernelSize, o.PrenetLayers, o.DropoutRate),
             new PositionalEncodingLayer<T>(o.MaxTextLength, o.EncoderDim),
         };
@@ -236,6 +239,31 @@ public partial class ProDiff<T> : VarianceAdaptorTtsModelBase<T>, IAcousticModel
         AddEncoderDecoderLayers(encoder, new ILayer<T>[] { adaptor });
         _denoiser = CreateDenoiser();
         ComponentLayers.AddRange(_denoiser.Layers);
+    }
+
+    [AiDotNet.Attributes.Scratch] private bool _loading;
+    [AiDotNet.Attributes.Scratch] private bool _builtForRelease;
+
+    /// <inheritdoc />
+    public override void Deserialize(Stream source)
+    {
+        _loading = true;
+        try { base.Deserialize(source); }
+        finally { _loading = false; }
+    }
+
+    /// <inheritdoc />
+    /// <remarks>A file's options are restored before its weights. If they name the other recipe, the network is built again,
+    /// since the two scale the looked-up symbols differently.</remarks>
+    protected override void EnsureParametersReady()
+    {
+        base.EnsureParametersReady();
+        if (!_loading || !HasPaperLayers || _builtForRelease == FollowsRelease) return;
+        foreach (var layer in Layers.Concat(ComponentLayers).OfType<IDisposable>().ToArray()) layer.Dispose();
+        ClearLayers();
+        ComponentLayers.Clear();
+        _optimizer?.Reset();
+        InitializeLayers();
     }
 
     private bool HasPaperLayers => _denoiser is not null;

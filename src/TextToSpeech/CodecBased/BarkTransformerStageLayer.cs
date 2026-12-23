@@ -155,6 +155,17 @@ internal partial class BarkTransformerStageLayer<T> : LayerBase<T>, IShapeContra
         }
     }
 
+    /// <summary>Names a stage saved since its prompts are merged and its fine heads are its embeddings.</summary>
+    internal const string OfficialFormKey = "OfficialForm";
+
+    /// <inheritdoc />
+    internal override Dictionary<string, string> GetMetadata()
+    {
+        var metadata = base.GetMetadata();
+        metadata[OfficialFormKey] = "1";
+        return metadata;
+    }
+
     private int InputVocabularySize => _options.InputVocabularySize;
     private int OutputVocabularySize => _options.OutputVocabularySize;
     private int HiddenSize => _options.HiddenSize;

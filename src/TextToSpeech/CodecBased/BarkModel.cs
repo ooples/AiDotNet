@@ -183,6 +183,55 @@ public partial class BarkModel<T> : TtsModelBase<T>
         StreamingTraining = StreamingTrainingMode.Auto;
     }
 
+    /// <inheritdoc />
+    /// <remarks>Up to release 0.236 the semantic stage read text and history one after the other, and every head had weights and a
+    /// bias of its own. No setting of the official network reproduces such a model, so its file is refused before this model
+    /// changes.</remarks>
+    public override void Deserialize(Stream source)
+    {
+        if (source is null) throw new ArgumentNullException(nameof(source));
+        if (IsSavedByOlderRelease(source))
+            throw new NotSupportedException(
+                "This Bark file was saved by release 0.236 or older. Its network reads the prompt in another order and has separate "
+                + "output heads, so this release would generate other speech from it. Load it with release 0.236.1, or train or load "
+                + "the weights again with this release. This model was not changed.");
+        base.Deserialize(source);
+    }
+
+    // Reads up to the first stage's description. A payload that does not hold one is left to the base class to judge.
+    private bool IsSavedByOlderRelease(Stream source)
+    {
+        if (!source.CanSeek || source.Length == 0) return false;
+        try
+        {
+            source.Position = 0;
+            using var reader = new BinaryReader(source, System.Text.Encoding.UTF8, leaveOpen: true);
+            reader.ReadInt32();                                                          // magic
+            reader.ReadInt32();                                                          // format version
+            reader.ReadByte();                                                           // parameter encoding
+            Architecture.ReadAndRestoreDescriptor(reader, apply: false);
+            reader.ReadInt32();                                                          // mirrored layers
+            if (reader.ReadInt32() <= 0) return false;                                   // layers
+            if (!reader.ReadString().Contains("BarkTransformerStageLayer")) return false;
+            for (int shape = 0; shape < 2; shape++)
+                for (int left = reader.ReadInt32(); left > 0; left--) reader.ReadInt32();
+            for (int left = reader.ReadInt32(); left > 0; left--)
+            {
+                if (reader.ReadString() == BarkTransformerStageLayer<T>.OfficialFormKey) return false;
+                reader.ReadString();
+            }
+            return true;
+        }
+        catch (Exception exception) when (exception is EndOfStreamException or InvalidDataException or FormatException)
+        {
+            return false;
+        }
+        finally
+        {
+            source.Position = 0;
+        }
+    }
+
     /// <summary>The validated Bark configuration.</summary>
     public BarkOptions BarkConfiguration => new(_options);
 

@@ -29,6 +29,7 @@ public partial class StyleTTSZS<T>
     private HashSet<string> _steppedModules = new();
     private CenteredComplexStft<T>? _melStft;
     private Tensor<T>? _melBasis;
+    [AiDotNet.Attributes.Scratch] private int _melBasisRate;
 
     /// <summary>The modules a training step updates.</summary>
     public StyleTtsZsTrainingStage CurrentStage { get; set; } = StyleTtsZsTrainingStage.Training;
@@ -154,8 +155,10 @@ public partial class StyleTTSZS<T>
     {
         var o = _options;
         _melStft ??= new CenteredComplexStft<T>(Engine, o.FftSize, o.HopSize, o.WindowLength);
-        if (_melBasis is null)
+        // Loading a file can change the rate after the filters were made.
+        if (_melBasis is null || _melBasisRate != o.MelFilterSampleRate)
         {
+            _melBasisRate = o.MelFilterSampleRate;
             var basis = MelFilterbanks.Htk(o.MelFilterSampleRate, o.FftSize, o.MelChannels, 0.0, Math.Floor(o.MelFilterSampleRate / 2.0));
             int fftBins = o.FftSize / 2 + 1;
             var basisValues = new double[o.MelChannels * fftBins];

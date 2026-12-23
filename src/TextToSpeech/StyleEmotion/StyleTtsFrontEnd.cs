@@ -16,6 +16,7 @@ internal sealed class StyleTtsFrontEnd<T>
     private readonly StyleTtsBaseOptions _options;
     private CenteredComplexStft<T>? _stft;
     private Tensor<T>? _melBasis;
+    private int _melBasisRate;
 
     public StyleTtsFrontEnd(IEngine engine, StyleTtsBaseOptions options)
     {
@@ -63,8 +64,10 @@ internal sealed class StyleTtsFrontEnd<T>
         if (audio is null) throw new ArgumentNullException(nameof(audio));
         var o = _options;
         _stft ??= new CenteredComplexStft<T>(_engine, o.FftSize, o.HopSize, o.WindowLength);
-        if (_melBasis is null)
+        // Loading a file can change the rate after the filters were made.
+        if (_melBasis is null || _melBasisRate != o.MelFilterSampleRate)
         {
+            _melBasisRate = o.MelFilterSampleRate;
             var basis = MelFilterbanks.Htk(o.MelFilterSampleRate, o.FftSize, o.MelChannels, 0.0, Math.Floor(o.MelFilterSampleRate / 2.0));
             // The filterbank is [mels, fft / 2 + 1], row-major like the tensor.
             var flat = new double[o.MelChannels * (o.FftSize / 2 + 1)];

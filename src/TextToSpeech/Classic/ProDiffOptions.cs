@@ -42,8 +42,18 @@ public enum ProDiffNoiseSchedule
 /// </para>
 /// <para><b>For Beginners:</b> These options configure the ProDiff model. Default values follow the original paper settings.</para>
 /// </remarks>
-public class ProDiffOptions : AcousticModelOptions
+public class ProDiffOptions : AcousticModelOptions, AiDotNet.Models.ISavedOptionsUpgrade
 {
+    /// <summary>A file that does not name <see cref="Recipe"/> was saved by a release that knew the paper's form alone, and its
+    /// network was trained for that.</summary>
+    void AiDotNet.Models.ISavedOptionsUpgrade.UpgradeSaved(ICollection<string> savedNames)
+    {
+        if (savedNames is null) throw new ArgumentNullException(nameof(savedNames));
+        if (savedNames.Contains(nameof(Recipe))) return;
+        Recipe = ProDiffRecipe.Paper;
+        NoiseSchedule = ProDiffNoiseSchedule.Cosine;
+    }
+
     /// <summary>Initializes a new instance by copying from another instance.</summary>
     /// <param name="other">The options instance to copy from.</param>
     /// <exception cref="ArgumentNullException">Thrown when other is null.</exception>
