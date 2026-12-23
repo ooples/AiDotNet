@@ -1357,27 +1357,42 @@ namespace AiDotNet.Tokenization.HuggingFace
             // Hugging Face matches pieces of any length, so do not cap them below the longest vocabulary piece.
             int maxPieceLength = Math.Max(16, pieces.Count > 0 ? pieces.Max(piece => piece.Length) : 0);
 
-            ExtractMetaspaceFromJson(root, out var replacement, out var prependPrefix, out var split);
+            ExtractMetaspaceFromJson(root, out var replacement, out var prependPrefix, out var firstOnly, out var split);
             ExtractPostProcessorSpecials(root["post_processor"], out var prefix, out var suffix);
 
             var normalizerNodes = new List<JObject>();
             CollectStageNodes(root["normalizer"], "normalizers", normalizerNodes);
 
+            // An added token may lie outside the model's pieces and then has the id the file gives it.
+            var addedTokens = new List<(string Content, bool StripLeft, bool StripRight)>();
+            foreach (var added in (root["added_tokens"] as JArray)?.OfType<JObject>() ?? Enumerable.Empty<JObject>())
+            {
+                if (added["content"]?.Type != JTokenType.String || added["content"]?.Value<string>() is not { Length: > 0 } content)
+                    continue;
+                if (!vocabDict.ContainsKey(content) && added["id"]?.Type == JTokenType.Integer)
+                    vocabDict[content] = added["id"]?.Value<int>() ?? 0;
+                if (vocabDict.ContainsKey(content))
+                    addedTokens.Add((content, ReadBool(added, "lstrip", false), ReadBool(added, "rstrip", false)));
+            }
+
             var vocabulary = new Vocabulary.Vocabulary(vocabDict, specialTokens.UnkToken);
             return new UnigramTokenizer(
                 vocabulary, tokenScores, specialTokens, maxPieceLength, replacement, prependPrefix, split, prefix, suffix,
-                normalizerNodes.Select(CreateNormalizer).ToArray(), ReadBool(model, "byte_fallback", false));
+                normalizerNodes.Select(CreateNormalizer).ToArray(), ReadBool(model, "byte_fallback", false),
+                addedTokens, firstOnly);
         }
 
         /// <summary>
         /// Reads the Metaspace pre-tokenizer (possibly inside a Sequence): its replacement character, whether it
         /// prepends it (prepend_scheme "always"/"first", or the legacy add_prefix_space; Hugging Face defaults to
-        /// "always") and whether it splits words. <paramref name="replacement"/> is null when there is no Metaspace.
+        /// "always"), whether only where the text begins ("first"), and whether it splits words. <paramref name="replacement"/> is null when there is no Metaspace.
         /// </summary>
-        private static void ExtractMetaspaceFromJson(JObject root, out string? replacement, out bool prependPrefix, out bool split)
+        private static void ExtractMetaspaceFromJson(
+            JObject root, out string? replacement, out bool prependPrefix, out bool firstOnly, out bool split)
         {
             replacement = null;
             prependPrefix = false;
+            firstOnly = false;
             split = false;
 
             var preNodes = new List<JObject>();
@@ -1401,6 +1416,7 @@ namespace AiDotNet.Tokenization.HuggingFace
                 prependPrefix = metaspace["add_prefix_space"]!.Value<bool>();
             else
                 prependPrefix = true;
+            firstOnly = string.Equals(scheme, "first", StringComparison.OrdinalIgnoreCase);
 
             split = metaspace["split"]?.Type == JTokenType.Boolean ? metaspace["split"]!.Value<bool>() : true;
         }
