@@ -8,7 +8,8 @@
     <ManagePackageVersionsCentrally>false</ManagePackageVersionsCentrally>
   </PropertyGroup>
   <ItemGroup>
-    <!-- A published release, not this source tree: the files must come from code that is already in use. -->
-    <PackageReference Include="AiDotNet" Version="$(ReleasedVersion)" />
+    <!-- Pin the exact package used to serialize the fixtures, including its version in the generator assembly. -->
+    <PackageReference Include="AiDotNet" Version="[$(ReleasedVersion)]" />
+    <AssemblyMetadata Include="AiDotNetPackageVersion" Value="$(ReleasedVersion)" />
   </ItemGroup>
 </Project>

@@ -19570,6 +19570,9 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                     // GPU weight-cache coherence, see InvalidateWeightCachesAfterSuccessfulWeightUpdate. From a finally:
                     // a step that throws part-way has already written host weights, whose device copies must be dropped.
                     InvalidateWeightCachesAfterSuccessfulWeightUpdate();
+                    // The cached parameter walk only covers layers. Drop host-updated copies of model-owned weights too.
+                    if (extraTrainableTensors.Count != 0)
+                        InvalidateResidentGpuBuffersForHostStep(extraTrainableTensors);
                 }
             }
 

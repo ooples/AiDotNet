@@ -169,6 +169,29 @@ public class EchoStateNetworkPaperTests
     }
 
     [Fact(Timeout = 60000)]
+    public async Task RejectedFit_PreservesLegacySettledStateAndProjection()
+    {
+        await Task.Yield();
+        using var network = new EchoStateNetwork<double>(Architecture(2, 1), 2,
+            reservoirInputScalarActivation: new TanhActivation<double>(),
+            reservoirOutputScalarActivation: new TanhActivation<double>(),
+            outputScalarActivation: new SigmoidActivation<double>(),
+            options: new EchoStateNetworkOptions { Seed = 4, WarmupPeriod = 0, LeakingRate = 1.0 });
+        Set(network, "_readoutUsesSettledState", true);
+        Set(network, "_inputWeights", Matrix(new[] { 1.0, 0.0, 0.0, 1.0 }, 2, 2));
+        Set(network, "_reservoirWeights", new Matrix<double>(2, 2));
+        Set(network, "_reservoirBias", new Vector<double>(2));
+        Set(network, "_outputWeights", new Tensor<double>(new[] { 2, 1 }, new Vector<double>(new[] { 1.0, -1.0 })));
+        Set(network, "_outputBias", new Vector<double>(1));
+        var row = new Tensor<double>(new[] { 1, 2 }, new Vector<double>(new[] { 1.0, 2.0 }));
+        double expected = 1.0 / (1.0 + Math.Exp(Math.Tanh(2.0) - Math.Tanh(1.0)));
+        Assert.Equal(expected, network.Predict(row)[0], 10);
+        Assert.Throws<ArgumentException>(() => network.Train(row, new Tensor<double>(new[] { 1, 1 })));
+        Assert.Equal(expected, network.Predict(row)[0], 10);
+        Assert.Throws<NotSupportedException>(() => network.Predict(new Tensor<double>(new[] { 2, 2 })));
+    }
+
+    [Fact(Timeout = 60000)]
     public async Task InputsThatCannotTrain_AreRejected()
     {
         await Task.Yield();

@@ -60,6 +60,7 @@ public partial class CapsuleNetwork<T> : ImageClassifierModelLayoutBase<T>, IDia
 {
     private readonly CapsuleNetworkOptions _options;
     private readonly bool _usesDefaultOptimizer;
+    private bool _usesDefaultLoss;
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
 
     /// <summary>The last training batch, for <see cref="GetDiagnostics"/>.</summary>
@@ -107,6 +108,7 @@ public partial class CapsuleNetwork<T> : ImageClassifierModelLayoutBase<T>, IDia
 
         InitializeLayers();
 
+        _usesDefaultLoss = lossFunction is null;
         _usesDefaultOptimizer = optimizer is null;
         _optimizer = optimizer;
     }
@@ -156,8 +158,16 @@ public partial class CapsuleNetwork<T> : ImageClassifierModelLayoutBase<T>, IDia
         }
 
         _options.Validate();
-        // The default optimizer takes its rate from the options, so it is built again from the restored ones.
+        // Rebuild only defaults derived from the saved options. Preserve caller-supplied losses and optimizers.
+        if (_usesDefaultLoss) LossFunction = CreateMarginLoss(_options);
         if (_usesDefaultOptimizer) _optimizer = null;
+    }
+
+    /// <inheritdoc />
+    private protected override void OnLossFunctionConfigured(ILossFunction<T> lossFunction)
+    {
+        base.OnLossFunctionConfigured(lossFunction);
+        _usesDefaultLoss = false;
     }
 
     /// <inheritdoc />
@@ -412,7 +422,24 @@ public partial class CapsuleNetwork<T> : ImageClassifierModelLayoutBase<T>, IDia
     private Tensor<T> ToOneHot(Tensor<T> labels, int batch)
     {
         int classes = Architecture.OutputSize;
-        if (labels.Length == batch * classes) return Engine.Reshape(labels, new[] { batch, classes });
+        if (labels.Length == batch * classes)
+        {
+            var values = labels.AsSpan();
+            for (int row = 0; row < batch; row++)
+            {
+                int selected = 0;
+                for (int column = 0; column < classes; column++)
+                {
+                    double value = NumOps.ToDouble(values[row * classes + column]);
+                    if (value == 1.0) selected++;
+                    else if (value != 0.0)
+                        throw new ArgumentException($"One-hot row {row} contains a value other than 0 or 1.", nameof(labels));
+                }
+                if (selected != 1)
+                    throw new ArgumentException($"One-hot row {row} must select exactly one class.", nameof(labels));
+            }
+            return Engine.Reshape(labels, new[] { batch, classes });
+        }
         if (labels.Length != batch)
             throw new ArgumentException(
                 $"Expected {batch} class indices or {batch} rows of {classes} class values, got [{string.Join(", ", labels._shape)}].", nameof(labels));

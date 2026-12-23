@@ -752,13 +752,33 @@ public static partial class LayerHelper<T>
         => CreateDefaultCNNLayers(
             architecture, convLayerCount, filterCount, kernelSize, padding: 1, denseLayerCount, denseLayerSize, dropoutRate: 0.0, outputSize);
 
-    /// <summary>The convolutional network's layers for the given settings.</summary>
+    /// <summary>Creates a convolutional network using the configured image and dense layers.</summary>
+    /// <param name="architecture">The input image dimensions, task and output size.</param>
+    /// <param name="options">Filter, kernel, dense layer and dropout settings.</param>
+    /// <returns>The image feature extractor and prediction layers in execution order.</returns>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> A convolution applies the same filter across the image, so it can recognize a feature at different positions.</para>
+    /// </remarks>
     internal static IEnumerable<ILayer<T>> CreateDefaultCNNLayers(
         NeuralNetworkArchitecture<T> architecture, ConvolutionalNeuralNetworkOptions options)
         => CreateDefaultCNNLayers(
             architecture, options.ConvolutionLayerCount, options.FilterCount, options.KernelSize, options.KernelSize / 2,
             options.DenseLayerCount, options.DenseLayerSize, options.DropoutRate, architecture.OutputSize);
 
+    /// <summary>Builds a convolutional network from explicit dimensions.</summary>
+    /// <param name="architecture">The input image dimensions, task and output size.</param>
+    /// <param name="convLayerCount">Number of convolution and pooling pairs.</param>
+    /// <param name="filterCount">Number of feature maps per convolution.</param>
+    /// <param name="kernelSize">Width and height of each square filter.</param>
+    /// <param name="padding">Pixels of padding on each side of a convolution.</param>
+    /// <param name="denseLayerCount">Number of hidden dense layers.</param>
+    /// <param name="denseLayerSize">Output width of each hidden dense layer.</param>
+    /// <param name="dropoutRate">Probability of dropping a hidden dense output during training.</param>
+    /// <param name="outputSize">Number of output values per example.</param>
+    /// <returns>The convolution and pooling pairs, flattening layer, dense stack and prediction head.</returns>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> Filters find small patterns in an image. Pooling shrinks the maps, then dense layers combine the patterns into predictions.</para>
+    /// </remarks>
     private static IEnumerable<ILayer<T>> CreateDefaultCNNLayers(
         NeuralNetworkArchitecture<T> architecture,
         int convLayerCount,
@@ -1638,7 +1658,13 @@ public static partial class LayerHelper<T>
     public static IEnumerable<ILayer<T>> CreateDefaultCapsuleNetworkLayers(NeuralNetworkArchitecture<T> architecture)
         => CreateDefaultCapsuleNetworkLayers(architecture, new CapsuleNetworkOptions());
 
-    /// <summary>The capsule network's layers for the given settings; a decoder comes last if the settings ask for one.</summary>
+    /// <summary>Creates the capsule classifier and its optional reconstruction decoder.</summary>
+    /// <param name="architecture">The input image dimensions, task and output size.</param>
+    /// <param name="options">Convolution sizes, capsule dimensions, routing iterations and decoder settings.</param>
+    /// <returns>The image encoder, primary and class capsules, then the decoder when enabled.</returns>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> A capsule represents a pattern with a vector. Routing combines local patterns into class predictions, and the decoder can reconstruct the input image.</para>
+    /// </remarks>
     internal static IEnumerable<ILayer<T>> CreateDefaultCapsuleNetworkLayers(NeuralNetworkArchitecture<T> architecture, CapsuleNetworkOptions options)
     {
         if (architecture.CalculatedInputSize == 0)
@@ -1658,6 +1684,7 @@ public static partial class LayerHelper<T>
                 nameof(architecture));
         }
 
+        // Extract local image features for the primary capsules.
         yield return new ConvolutionalLayer<T>(
             outputDepth: options.ConvolutionFilters,
             kernelSize: options.ConvolutionKernelSize,
@@ -1667,6 +1694,7 @@ public static partial class LayerHelper<T>
             initializationStrategy: new Initialization.TruncatedNormalInitializationStrategy<T>(0.05, bias: 0.1)
         );
 
+        // Group local features into vectors on the spatial grid.
         yield return new PrimaryCapsuleLayer<T>(
             inputChannels: options.ConvolutionFilters,
             capsuleChannels: options.PrimaryCapsuleChannels,
@@ -1676,6 +1704,7 @@ public static partial class LayerHelper<T>
             scalarActivation: new SquashActivation<T>()
         );
 
+        // Route the primary vectors to one capsule per class.
         int numClasses = architecture.OutputSize;
         yield return new DigitCapsuleLayer<T>(
             inputCapsules: options.PrimaryCapsuleChannels * gridHeight * gridWidth,
@@ -1685,6 +1714,7 @@ public static partial class LayerHelper<T>
             routingIterations: options.RoutingIterations
         );
 
+        // Optionally decode the selected class capsule back to image pixels.
         if (!options.UseReconstruction) yield break;
 
         yield return new ReconstructionLayer<T>(
@@ -2549,10 +2579,13 @@ public static partial class LayerHelper<T>
             Normalize = normalize,
         });
 
-    /// <summary>
-    /// Creates the layers of the supervised GraphSAGE model (Hamilton et al. 2017): the aggregator layers, the last one
-    /// without an activation, and a dense class head that returns logits.
-    /// </summary>
+    /// <summary>Creates supervised GraphSAGE layers following Hamilton et al. (2017).</summary>
+    /// <param name="architecture">The node feature width and number of predicted classes.</param>
+    /// <param name="options">The aggregator, widths, depth, normalization and combination settings.</param>
+    /// <returns>The neighborhood aggregation layers followed by a dense layer producing class logits.</returns>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> Each layer updates a node using its neighbors. Stacking layers brings in information from more distant nodes.</para>
+    /// </remarks>
     internal static IEnumerable<ILayer<T>> CreateDefaultGraphSAGELayers(
         NeuralNetworkArchitecture<T> architecture,
         AiDotNet.NeuralNetworks.Options.GraphSAGEOptions options)
@@ -2739,7 +2772,13 @@ public static partial class LayerHelper<T>
     public static IEnumerable<ILayer<T>> CreateDefaultGRULayers(NeuralNetworkArchitecture<T> architecture)
         => CreateDefaultGRULayers(architecture, new GRUOptions());
 
-    /// <summary>The GRU network's layers for the given settings.</summary>
+    /// <summary>Creates a GRU network for the requested sequence task.</summary>
+    /// <param name="architecture">The input feature dimensions, sequence task and output size.</param>
+    /// <param name="options">Recurrent width, depth, direction and dropout settings.</param>
+    /// <returns>The recurrent stack and readout in execution order.</returns>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> A GRU uses gates to decide what to remember. A sequence task can use every hidden state or just the final one.</para>
+    /// </remarks>
     internal static IEnumerable<ILayer<T>> CreateDefaultGRULayers(NeuralNetworkArchitecture<T> architecture, GRUOptions options)
     {
         // Check if we have the minimum required network dimensions
@@ -3016,7 +3055,15 @@ public static partial class LayerHelper<T>
         int recurrentLayerCount = 2)
         => CreateDefaultRNNLayers(architecture, hiddenSize, recurrentLayerCount, dropoutRate: 0.0);
 
-    /// <summary>The recurrent network's layers, with dropout between the recurrent ones.</summary>
+    /// <summary>Creates the input, recurrent and output layers for a simple RNN.</summary>
+    /// <param name="architecture">The input feature dimensions, sequence task and output size.</param>
+    /// <param name="hiddenSize">Number of hidden values in each layer. Zero selects a width from the input and output sizes.</param>
+    /// <param name="recurrentLayerCount">Number of recurrent layers to stack.</param>
+    /// <param name="dropoutRate">Probability of dropping a hidden value between layers during training.</param>
+    /// <returns>The layers in forward order, including a task-specific readout.</returns>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> A recurrent layer combines the current input with its previous hidden values to remember earlier steps.</para>
+    /// </remarks>
     internal static IEnumerable<ILayer<T>> CreateDefaultRNNLayers(
         NeuralNetworkArchitecture<T> architecture,
         int hiddenSize,
@@ -3706,7 +3753,14 @@ public static partial class LayerHelper<T>
         => CreateDefaultLSTMNetworkLayers(architecture, new LSTMOptions(), hiddenSize => new LSTMLayer<T>(
             hiddenSize, new TanhActivation<T>(), new SigmoidActivation<T>() as IActivationFunction<T>));
 
-    /// <summary>The LSTM network's layers for the given settings; <paramref name="createLstm"/> builds one of a given width.</summary>
+    /// <summary>Creates the LSTM stack and its output layers.</summary>
+    /// <param name="architecture">The input feature dimensions, sequence task and output size.</param>
+    /// <param name="options">Hidden width, layer count and dropout between layers.</param>
+    /// <param name="createLstm">Builds one LSTM layer for the requested hidden width.</param>
+    /// <returns>The recurrent layers, optional dropout, dense readout and task activation in execution order.</returns>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> Each LSTM carries a memory along the sequence. The final dense layer converts that memory into predictions.</para>
+    /// </remarks>
     internal static IEnumerable<ILayer<T>> CreateDefaultLSTMNetworkLayers(
         NeuralNetworkArchitecture<T> architecture, LSTMOptions options, Func<int, LSTMLayer<T>> createLstm)
     {

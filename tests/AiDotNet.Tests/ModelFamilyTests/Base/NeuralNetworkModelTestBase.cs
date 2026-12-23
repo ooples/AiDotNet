@@ -2851,8 +2851,7 @@ public abstract class NeuralNetworkModelTestBase<T> : IAsyncLifetime
     // =====================================================
 
     /// <summary>
-    /// A saved network must come back from its bytes alone, computing what it computed. When it was built with something a
-    /// file cannot hold, loading must say so instead of returning a different network.
+    /// A saved network must come back from its bytes alone, computing what it computed.
     /// </summary>
     [ScaledFact(120000)]
     public async Task SavedNetwork_IsRebuiltFromItsBytesAlone()
@@ -2866,16 +2865,8 @@ public abstract class NeuralNetworkModelTestBase<T> : IAsyncLifetime
         var original = network.Predict(input);
         byte[] saved = network.Serialize();
 
-        AiDotNet.Interfaces.IModelSerializer rebuilt;
-        try
-        {
-            using var payload = new System.IO.MemoryStream(saved, writable: false);
-            rebuilt = AiDotNet.Helpers.ModelTypeRegistry.CreateInstance<T>(network.GetType(), payload);
-        }
-        catch (InvalidOperationException ex) when (ex.Message.Contains("which a file cannot hold", StringComparison.Ordinal))
-        {
-            return;
-        }
+        using var payload = new System.IO.MemoryStream(saved, writable: false);
+        var rebuilt = AiDotNet.Helpers.ModelTypeRegistry.CreateInstance<T>(network.GetType(), payload);
 
         using var restored = Assert.IsAssignableFrom<INeuralNetworkModel<T>>(rebuilt);
         using (AiDotNet.NeuralNetworks.SerializedArchitectureAdoption.Begin()) restored.Deserialize(saved);

@@ -70,8 +70,14 @@ public static class ModelStateEnvelope
             {
                 string entry = reader.ReadString();
                 int size = reader.ReadInt32();
-                if (size < 0) throw new InvalidDataException($"State '{entry}' declares a negative length {size}.");
-                if (string.Equals(entry, name, StringComparison.Ordinal)) return reader.ReadBytes(size);
+                if (size < 0 || size > block.Length - block.Position)
+                    throw new InvalidDataException($"State '{entry}' declares an invalid length {size}.");
+                if (string.Equals(entry, name, StringComparison.Ordinal))
+                {
+                    var bytes = reader.ReadBytes(size);
+                    if (bytes.Length != size) throw new InvalidDataException($"State '{entry}' is truncated.");
+                    return bytes;
+                }
                 block.Seek(size, SeekOrigin.Current);
             }
 

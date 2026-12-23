@@ -77,6 +77,9 @@ public partial class GraphSAGELayer<T> : LayerBase<T>, IGraphConvolutionLayer<T>
         };
     }
 
+    // Match GraphSAGEOptions for learned mean pooling. The original MaxPool overload pools raw features.
+    private const int DefaultMeanPoolingHiddenSize = 512;
+
     private readonly int _inputFeatures;
     private readonly int _outputFeatures;
     private readonly SAGEAggregatorType _aggregatorType;
@@ -158,7 +161,8 @@ public partial class GraphSAGELayer<T> : LayerBase<T>, IGraphConvolutionLayer<T>
         IActivationFunction<T>? activationFunction = null,
         IInitializationStrategy<T>? initializationStrategy = null)
         : this(inputFeatures, outputFeatures, aggregatorType, normalize, concatenate: false, useBias: true,
-            poolingHiddenSize: 0, lstmHiddenSize: 128, activationFunction, initializationStrategy)
+            poolingHiddenSize: aggregatorType == SAGEAggregatorType.MeanPool ? DefaultMeanPoolingHiddenSize : 0,
+            lstmHiddenSize: 128, activationFunction, initializationStrategy)
     {
     }
 

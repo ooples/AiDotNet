@@ -6341,6 +6341,9 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
                     modelBytes = ModelMetaData?.ModelData ?? [];
                 }
 
+                if (OptimizationResult.SavedNetwork is not null && modelBytes.Length == 0)
+                    throw new InvalidDataException("The saved network reference has no model state.");
+
                 if (Model is null && OptimizationResult.SavedNetwork is { } network)
                 {
                     using var saved = new MemoryStream(modelBytes, writable: false);
