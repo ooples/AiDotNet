@@ -3,7 +3,6 @@ using AiDotNet.Enums;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.ReinforcementLearning.Agents.A3C;
 using AiDotNet.ReinforcementLearning.Agents.DecisionTransformer;
-using AiDotNet.ReinforcementLearning.Agents.MuZero;
 using AiDotNet.ReinforcementLearning.Common;
 using Xunit;
 using System.Threading.Tasks;
@@ -47,26 +46,6 @@ public class TrajectoryAndHelpersIntegrationTests
         context.ReturnsToGo.Add(1.5);
 
         Assert.Equal(1, context.Length);
-    }
-
-    [Fact(Timeout = 120000)]
-    public async Task MCTSNode_DefaultsAndAssignments_Work()
-    {
-        var node = new MCTSNode<double>
-        {
-            HiddenState = CreateVector(2, 0.2),
-            Value = 0.5
-        };
-
-        node.Children[0] = new MCTSNode<double> { HiddenState = CreateVector(2, 0.3), Value = 0.0 };
-        node.VisitCounts[0] = 1;
-        node.QValues[0] = 0.25;
-        node.Rewards[0] = 0.1;
-        node.TotalVisits = 1;
-
-        Assert.Single(node.Children);
-        Assert.Equal(1, node.VisitCounts[0]);
-        Assert.Equal(1, node.TotalVisits);
     }
 
     private static Vector<double> CreateVector(int size, double start)

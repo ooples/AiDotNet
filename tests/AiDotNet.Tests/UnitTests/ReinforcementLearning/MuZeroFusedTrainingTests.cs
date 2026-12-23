@@ -27,7 +27,9 @@ public class MuZeroFusedTrainingTests
         const int obs = 4, actionDim = 2, batch = 4;
         var agent = new MuZeroAgent<double>(new MuZeroOptions<double>
         {
-            ObservationSize = obs,
+            StateSize = obs,
+            SupportSize = 5,
+            WarmupSteps = 0,
             ActionSize = actionDim,
             LatentStateSize = 6,
             BatchSize = batch,

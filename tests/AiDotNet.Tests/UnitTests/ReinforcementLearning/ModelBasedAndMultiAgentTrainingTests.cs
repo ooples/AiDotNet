@@ -145,7 +145,9 @@ public class ModelBasedAndMultiAgentTrainingTests
         const int obs = 4, actionDim = 2, batch = 8;
         var agent = new MuZeroAgent<double>(new MuZeroOptions<double>
         {
-            ObservationSize = obs,
+            StateSize = obs,
+            SupportSize = 5,
+            WarmupSteps = 0,
             ActionSize = actionDim,
             LatentStateSize = 16,
             BatchSize = batch,
@@ -179,7 +181,9 @@ public class ModelBasedAndMultiAgentTrainingTests
         const int obs = 4, actionDim = 2, batch = 8;
         var agent = new MuZeroAgent<double>(new MuZeroOptions<double>
         {
-            ObservationSize = obs,
+            StateSize = obs,
+            SupportSize = 5,
+            WarmupSteps = 0,
             ActionSize = actionDim,
             LatentStateSize = 12,
             BatchSize = batch,

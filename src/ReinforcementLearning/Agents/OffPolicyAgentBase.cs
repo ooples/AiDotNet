@@ -197,6 +197,9 @@ public abstract partial class OffPolicyAgentBase<T> : DeepReinforcementLearningA
     private protected List<Experience<T, Vector<T>, Vector<T>>> StoredSequence(int slot, int length)
         => ReplayBufferSequences.From(SequentialReplay, slot, length);
 
+    /// <summary>The stored experience in slot order.</summary>
+    internal IReadOnlyList<Experience<T, Vector<T>, Vector<T>>> StoredExperience => SequentialReplay.Entries;
+
     /// <summary>The buffer slots of <paramref name="sample"/>'s experiences.</summary>
     private protected IReadOnlyList<int> SlotsOf(ReplaySample<T> sample)
         => sample.Slots ?? throw new NotSupportedException(SequenceNeeded);

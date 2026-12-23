@@ -437,7 +437,7 @@ public class DeepAgentsIntegrationTests
     {
         var muzero = new MuZeroAgent<double>(new MuZeroOptions<double>
         {
-            ObservationSize = DiscreteStateSize,
+            StateSize = DiscreteStateSize,
             ActionSize = DiscreteActionSize,
             LatentStateSize = 4,
             RepresentationLayers = new List<int> { 4 },
@@ -449,7 +449,8 @@ public class DeepAgentsIntegrationTests
             ReplayBufferSize = 4,
             LearningRate = LearningRate,
             DiscountFactor = DiscountFactor,
-            LossFunction = CreateLoss(),
+            SupportSize = 5,
+            WarmupSteps = 0,
             Seed = 111
         });
 

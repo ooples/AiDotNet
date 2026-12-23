@@ -247,8 +247,10 @@ public class RLAgentOptionsHonoredTests
         new MuZeroAgent<double>(new MuZeroOptions<double>
         {
             OptimizerFactory = optimizerFactory,
-            ObservationSize = StateSize,
+            StateSize = StateSize,
             ActionSize = 4,
+            SupportSize = 10,
+            WarmupSteps = 0,
             LatentStateSize = 6,
             RepresentationLayers = new List<int> { 8 },
             DynamicsLayers = new List<int> { 8 },
@@ -268,29 +270,18 @@ public class RLAgentOptionsHonoredTests
     public void MuZero_UsePrioritizedReplay_SelectsPriorityOrUniformSampling()
     {
         Assert.True(new MuZeroOptions<double>().UsePrioritizedReplay);
-
-        // All the priority mass is on slot 2.
-        var scaled = new[] { 0.0, 0.0, 1.0, 0.0 };
-        var cumulative = new[] { 0.0, 0.0, 1.0, 1.0 };
-
-        var prioritized = SmallMuZero(0.3, 0.25);
-        for (int i = 0; i < 50; i++)
+        foreach (bool prioritized in new[] { true, false })
         {
-            var (slot, weight) = prioritized.DrawReplaySlot(cumulative, scaled);
-            Assert.Equal(2, slot);
-            Assert.Equal(1.0 / 4.0, weight, 12);
-        }
+            var agent = SmallMuZero(0.3, 0.25, usePrioritizedReplay: prioritized);
+            foreach (var (state, action, reward, next, done) in DiscreteData(16, 4, seed: 31))
+                agent.StoreExperience(state, action, reward, next, done);
+            Assert.All(agent.StoredExperience, entry => Assert.Equal(1.0, entry.Priority));
 
-        var uniform = SmallMuZero(0.3, 0.25, usePrioritizedReplay: false);
-        var seen = new HashSet<int>();
-        for (int i = 0; i < 200; i++)
-        {
-            var (slot, weight) = uniform.DrawReplaySlot(cumulative, scaled);
-            Assert.InRange(slot, 0, 3);
-            Assert.Equal(1.0, weight);
-            seen.Add(slot);
+            agent.Train();
+
+            // Prioritized replay writes |search value - value target| back; uniform replay has no use for it.
+            Assert.Equal(prioritized, agent.StoredExperience.Any(entry => Math.Abs(entry.Priority - 1.0) > 1e-9));
         }
-        Assert.Equal(4, seen.Count);
     }
 
     [Fact]
@@ -300,8 +291,8 @@ public class RLAgentOptionsHonoredTests
 
         // Fraction 0 leaves the network's priors, softmax(logits), untouched.
         var agentWithoutNoise = SmallMuZero(0.3, 0.0);
-        var untouched = agentWithoutNoise.MixRootNoise(policy);
-        var priors = agentWithoutNoise.PolicyPriors(policy);
+        var priors = MuZeroAgent<double>.Probabilities(policy.ToArray());
+        var untouched = agentWithoutNoise.WithRootNoise(priors);
         for (int a = 0; a < 4; a++) Assert.Equal(priors[a], untouched[a], 12);
 
         // Fraction 1 is pure Dirichlet noise: a distribution, peaked for a small alpha and nearly flat for a large one.
@@ -311,7 +302,7 @@ public class RLAgentOptionsHonoredTests
             double total = 0.0;
             for (int draw = 0; draw < 200; draw++)
             {
-                var noise = agent.MixRootNoise(policy);
+                var noise = agent.WithRootNoise(priors);
                 Assert.Equal(1.0, noise.Sum(), 9);
                 total += noise.Max();
             }
@@ -331,22 +322,22 @@ public class RLAgentOptionsHonoredTests
     {
         var raw = new Vector<double>(new[] { 1.2, -0.5, 0.6, 0.2 });
 
-        var clean = SmallMuZero(0.3, 0.0).MixRootNoise(raw);
+        var clean = MuZeroAgent<double>.Probabilities(raw.ToArray());
         double norm = raw.Sum(z => Math.Exp(z));
         for (int a = 0; a < 4; a++) Assert.Equal(Math.Exp(raw[a]) / norm, clean[a], 12);
 
         var agent = SmallMuZero(0.3, 0.25);
         for (int draw = 0; draw < 50; draw++)
         {
-            var mixed = agent.MixRootNoise(raw);
+            var mixed = agent.WithRootNoise(clean);
             Assert.Equal(1.0, mixed.Sum(), 9);
             Assert.All(mixed, p => Assert.True(p >= 0.0, $"negative prior {p}"));
         }
 
         // A non-finite logit gets no mass; with none finite the priors are uniform.
-        var partial = SmallMuZero(0.3, 0.0).PolicyPriors(new Vector<double>(new[] { 0.0, double.NaN, 0.0, double.PositiveInfinity }));
+        var partial = MuZeroAgent<double>.Probabilities([0.0, double.NaN, 0.0, double.PositiveInfinity]);
         Assert.Equal(new[] { 0.5, 0.0, 0.5, 0.0 }, partial);
-        var uniform = SmallMuZero(0.3, 0.0).PolicyPriors(new Vector<double>(new[] { double.NaN, double.NaN, double.NaN, double.NaN }));
+        var uniform = MuZeroAgent<double>.Probabilities([double.NaN, double.NaN, double.NaN, double.NaN]);
         Assert.All(uniform, p => Assert.Equal(0.25, p, 12));
     }
 
@@ -379,27 +370,10 @@ public class RLAgentOptionsHonoredTests
         var demo = new Vector<double>(new[] { 0.0, 0.0, 1.0, 0.0 });
         agent.StoreExperience(next, demo, 0.0, state, true);
 
-        var targets = agent.ReplayPolicyTargets;
-        var searched = targets[0] ?? throw new InvalidOperationException("No policy target stored for the searched step.");
+        var searched = agent.StoredExperience[0].Annotation?.Take(4).ToArray() ?? throw new InvalidOperationException("No policy target stored for the searched step.");
         Assert.Equal(1.0, searched.Sum(), 9);
         Assert.True(searched.Count(p => p > 0.0) > 1, "A 50-simulation search should spread visits over several actions.");
-        Assert.Equal(new[] { 0.0, 0.0, 1.0, 0.0 }, targets[1]);
-    }
-
-    [Fact]
-    public void MuZero_TrainingRewritesReplayPrioritiesFromValueError()
-    {
-        var agent = SmallMuZero(0.3, 0.25);
-        foreach (var (state, action, reward, next, done) in DiscreteData(16, 4, seed: 31))
-            agent.StoreExperience(state, action, reward, next, done);
-
-        // New transitions enter at the running maximum priority (1 before any update).
-        Assert.All(agent.ReplayPriorities, p => Assert.Equal(1.0, p));
-
-        agent.Train();
-
-        // The sampled windows now carry |v(o_0) - z_0| + floor, which is not the placeholder 1.
-        Assert.Contains(agent.ReplayPriorities, p => Math.Abs(p - 1.0) > 1e-9);
+        Assert.Null(agent.StoredExperience[1].Annotation);
     }
 
     private static double A2CDisplacement(double valueLearningRate)
@@ -798,8 +772,10 @@ public class RLAgentOptionsHonoredTests
         var factory = new CountingFactory();
         var options = new MuZeroOptions<double>
         {
-            ObservationSize = StateSize,
+            StateSize = StateSize,
             ActionSize = 4,
+            SupportSize = 10,
+            WarmupSteps = 0,
             LatentStateSize = 6,
             RepresentationLayers = new List<int> { 8 },
             DynamicsLayers = new List<int> { 8 },

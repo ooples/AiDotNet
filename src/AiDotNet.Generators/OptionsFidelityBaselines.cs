@@ -1087,7 +1087,6 @@ internal static class OptionsFidelityBaselines
             "AiDotNet.Models.Options.MiniRocketOptions<T>",
             "AiDotNet.Models.Options.MisGANOptions<T>",
             "AiDotNet.Models.Options.MixtureOfExpertsOptions<T>",
-            "AiDotNet.Models.Options.MuZeroOptions<T>",
             "AiDotNet.Models.Options.MultilayerPerceptronOptions<T, TInput, TOutput>",
             "AiDotNet.Models.Options.MultinomialLogisticRegressionOptions<T>",
             "AiDotNet.Models.Options.NBEATSModelOptions<T>",
