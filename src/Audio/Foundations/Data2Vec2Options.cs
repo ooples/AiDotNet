@@ -35,9 +35,11 @@ public class Data2Vec2Options : ModelOptions
     #region Architecture
 
     /// <summary>Gets or sets the model hidden dimension.</summary>
+    [AiDotNet.Attributes.PaperDefault(768, Source = "fairseq's base_audio_only_task.yaml.")]
     public int HiddenDim { get; set; } = 768;
 
     /// <summary>Gets or sets the number of transformer layers.</summary>
+    [AiDotNet.Attributes.PaperDefault(12, Source = "fairseq's base_audio_only_task.yaml.")]
     public int NumLayers { get; set; } = 12;
 
     /// <summary>Gets or sets the number of attention heads.</summary>
@@ -63,6 +65,7 @@ public class Data2Vec2Options : ModelOptions
     #region Self-Distillation
 
     /// <summary>Gets or sets the teacher EMA decay rate at the start of training.</summary>
+    [AiDotNet.Attributes.PaperDefault(0.999, Source = "fairseq's base_audio_only_task.yaml.")]
     public double EMADecay { get; set; } = 0.999;
 
     /// <summary>Gets or sets the teacher EMA decay rate after <see cref="EMADecaySteps"/> steps.</summary>
@@ -72,15 +75,18 @@ public class Data2Vec2Options : ModelOptions
     public int EMADecaySteps { get; set; } = 75000;
 
     /// <summary>Gets or sets the share of the frames that masked spans cover, before overlaps.</summary>
+    [AiDotNet.Attributes.PaperDefault(0.5, Source = "fairseq's base_audio_only_task.yaml.")]
     public double MaskProbability { get; set; } = 0.5;
 
     /// <summary>Gets or sets the mask span length in frames.</summary>
+    [AiDotNet.Attributes.PaperDefault(5, Source = "fairseq's base_audio_only_task.yaml.")]
     public int MaskSpanLength { get; set; } = 5;
 
     /// <summary>Gets or sets how many differently masked copies of a clip one training step uses.</summary>
     /// <remarks>
     /// <para>The teacher and the convolutions run once for all of them, which is much of what makes version 2.0 fast.</para>
     /// </remarks>
+    [AiDotNet.Attributes.PaperDefault(8, Source = "fairseq's base_audio_only_task.yaml.")]
     public int MaskedCopies { get; set; } = 8;
 
     /// <summary>Gets or sets the number of top-k layers averaged for teacher targets.</summary>
@@ -110,12 +116,14 @@ public class Data2Vec2Options : ModelOptions
     #region Training
 
     /// <summary>Gets or sets the learning rate.</summary>
+    [AiDotNet.Attributes.PaperDefault(7.5e-4, Source = "fairseq's base_audio_only_task.yaml.")]
     public double LearningRate { get; set; } = 7.5e-4;
 
     /// <summary>Gets or sets the dropout rate, for the attention's shares as well.</summary>
     public double DropoutRate { get; set; } = 0.1;
 
     /// <summary>Gets or sets how often training skips a transformer layer.</summary>
+    [AiDotNet.Attributes.PaperDefault(0.05, Source = "fairseq's base_audio_only_task.yaml.")]
     public double LayerDropRate { get; set; } = 0.05;
 
     #endregion

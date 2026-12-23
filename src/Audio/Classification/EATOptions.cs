@@ -36,15 +36,6 @@ public class EATOptions : ModelOptions
     public int SampleRate { get; set; } = 16000;
 
     /// <summary>
-    /// Gets or sets an FFT size that is not used.
-    /// </summary>
-    /// <remarks>
-    /// <para>EAT reads Kaldi's filterbanks: windows of 25 ms, padded to the next power of two.</para>
-    /// </remarks>
-    [Obsolete("Windows last 25 ms and are padded to the next power of two. This value is ignored.")]
-    public int FftSize { get; set; } = 512;
-
-    /// <summary>
     /// Gets or sets the hop length between FFT frames.
     /// </summary>
     public int HopLength { get; set; } = 160;
@@ -52,6 +43,7 @@ public class EATOptions : ModelOptions
     /// <summary>
     /// Gets or sets the number of mel filterbank channels.
     /// </summary>
+    [AiDotNet.Attributes.PaperDefault(128, Source = "The authors' released config.json (cwx-worst-one/EAT).")]
     public int NumMels { get; set; } = 128;
 
     /// <summary>
@@ -77,16 +69,19 @@ public class EATOptions : ModelOptions
     /// <remarks>
     /// <para>EAT uses 768 dimensions for the base model, matching ViT-Base.</para>
     /// </remarks>
+    [AiDotNet.Attributes.PaperDefault(768, Source = "The authors' released config.json (cwx-worst-one/EAT).")]
     public int EmbeddingDim { get; set; } = 768;
 
     /// <summary>
     /// Gets or sets the number of Transformer encoder layers.
     /// </summary>
+    [AiDotNet.Attributes.PaperDefault(12, Source = "The authors' released config.json (cwx-worst-one/EAT).")]
     public int NumEncoderLayers { get; set; } = 12;
 
     /// <summary>
     /// Gets or sets the number of attention heads.
     /// </summary>
+    [AiDotNet.Attributes.PaperDefault(12, Source = "The authors' released config.json (cwx-worst-one/EAT).")]
     public int NumAttentionHeads { get; set; } = 12;
 
     /// <summary>
@@ -97,11 +92,13 @@ public class EATOptions : ModelOptions
     /// <summary>
     /// Gets or sets the patch size.
     /// </summary>
+    [AiDotNet.Attributes.PaperDefault(16, Source = "The authors' released config.json (cwx-worst-one/EAT).")]
     public int PatchSize { get; set; } = 16;
 
     /// <summary>
     /// Gets or sets the patch stride.
     /// </summary>
+    [AiDotNet.Attributes.PaperDefault(16, Source = "The authors' released config.json (cwx-worst-one/EAT).")]
     public int PatchStride { get; set; } = 16;
 
     /// <summary>
@@ -110,11 +107,13 @@ public class EATOptions : ModelOptions
     /// <remarks>
     /// <para>The authors use none: they leave out whole branches instead, see <see cref="DropPathRate"/>.</para>
     /// </remarks>
+    [AiDotNet.Attributes.PaperDefault(0.0, Source = "The authors' released config.json (cwx-worst-one/EAT).")]
     public double DropoutRate { get; set; } = 0.0;
 
     /// <summary>
     /// Gets or sets the attention dropout rate.
     /// </summary>
+    [AiDotNet.Attributes.PaperDefault(0.0, Source = "The authors' released config.json (cwx-worst-one/EAT).")]
     public double AttentionDropoutRate { get; set; } = 0.0;
 
     /// <summary>
@@ -128,30 +127,6 @@ public class EATOptions : ModelOptions
     #endregion
 
     #region EAT-Specific: Teacher-Student
-
-    /// <summary>
-    /// Gets or sets the EMA (Exponential Moving Average) decay for teacher model updates.
-    /// </summary>
-    /// <remarks>
-    /// <para>EAT uses a momentum teacher updated via EMA. The decay rate controls how quickly
-    /// the teacher incorporates student improvements. Higher values = slower, more stable teacher.</para>
-    /// <para><b>For Beginners:</b> The teacher model slowly follows the student's improvements,
-    /// providing stable training targets.</para>
-    /// </remarks>
-    public double EmaDecay { get; set; } = 0.9998;
-
-    /// <summary>
-    /// Gets or sets the mask ratio for self-supervised pre-training.
-    /// </summary>
-    /// <remarks>
-    /// <para>EAT masks 75% of patches during pre-training, similar to BEATs.</para>
-    /// </remarks>
-    public double MaskRatio { get; set; } = 0.75;
-
-    /// <summary>
-    /// Gets or sets the minimum span length for masking.
-    /// </summary>
-    public int MinMaskSpanLength { get; set; } = 2;
 
     #endregion
 
@@ -202,11 +177,6 @@ public class EATOptions : ModelOptions
     /// <para>The authors fine-tune with 0.00005. Their 0.0005 is for pre-training without labels.</para>
     /// </remarks>
     public double LearningRate { get; set; } = 5e-5;
-
-    /// <summary>
-    /// Gets or sets the number of warm-up steps.
-    /// </summary>
-    public int WarmUpSteps { get; set; } = 8000;
 
     /// <summary>
     /// Gets or sets how far labels move from 0 and 1 toward one half in training.

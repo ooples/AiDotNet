@@ -36,21 +36,26 @@ public class FDYSEDOptions : ModelOptions
 
     /// <summary>Gets or sets the FFT window size.</summary>
     [AiDotNet.Attributes.OptionBehaviourExempt("Only features of a recording read it. FDYSEDPaperTests.AudioOptions_ChangeTheFeatures checks it.")]
+    [AiDotNet.Attributes.PaperDefault(2048, Source = "The authors' config.yaml (frednam93/FDY-SED).")]
     public int FftSize { get; set; } = 2048;
 
     /// <summary>Gets or sets the hop length between FFT frames.</summary>
     [AiDotNet.Attributes.OptionBehaviourExempt("Only features of a recording read it. FDYSEDPaperTests.AudioOptions_ChangeTheFeatures checks it.")]
+    [AiDotNet.Attributes.PaperDefault(256, Source = "The authors' config.yaml (frednam93/FDY-SED).")]
     public int HopLength { get; set; } = 256;
 
     /// <summary>Gets or sets the number of mel filterbank channels.</summary>
+    [AiDotNet.Attributes.PaperDefault(128, Source = "The authors' config.yaml (frednam93/FDY-SED).")]
     public int NumMels { get; set; } = 128;
 
     /// <summary>Gets or sets the minimum frequency for mel filterbank.</summary>
     [AiDotNet.Attributes.OptionBehaviourExempt("Only features of a recording read it. FDYSEDPaperTests.AudioOptions_ChangeTheFeatures checks it.")]
+    [AiDotNet.Attributes.PaperDefault(0, Source = "The authors' config.yaml (frednam93/FDY-SED).")]
     public int FMin { get; set; } = 0;
 
     /// <summary>Gets or sets the maximum frequency for mel filterbank.</summary>
     [AiDotNet.Attributes.OptionBehaviourExempt("Only features of a recording read it. FDYSEDPaperTests.AudioOptions_ChangeTheFeatures checks it.")]
+    [AiDotNet.Attributes.PaperDefault(8000, Source = "The authors' config.yaml (frednam93/FDY-SED).")]
     public int FMax { get; set; } = 8000;
 
     #endregion
@@ -67,10 +72,6 @@ public class FDYSEDOptions : ModelOptions
     /// <summary>Gets or sets how many blocks, from the first on, also halve the number of frames.</summary>
     public int NumTimePoolings { get; set; } = 2;
 
-    /// <summary>Gets or sets an embedding dimension that is not used.</summary>
-    [Obsolete("The recurrent layers read the last block's channels. This value is ignored.")]
-    public int EmbeddingDim { get; set; } = 256;
-
     /// <summary>Gets or sets the number of basis kernels in a frequency dynamic convolution.</summary>
     /// <remarks>
     /// <para>Every frequency mixes these kernels into one of its own.</para>
@@ -81,16 +82,15 @@ public class FDYSEDOptions : ModelOptions
     /// <remarks>
     /// <para>A high temperature keeps the shares alike, so that every kernel trains.</para>
     /// </remarks>
+    [AiDotNet.Attributes.PaperDefault(31.0, Source = "The authors' config.yaml (frednam93/FDY-SED).")]
     public double AttentionTemperature { get; set; } = 31;
 
-    /// <summary>Gets or sets a hidden size that is not used.</summary>
-    [Obsolete("The layer that mixes the kernels has a quarter of the block's channels, as published. This value is ignored.")]
-    public int FDYKernelHiddenSize { get; set; } = 64;
-
     /// <summary>Gets or sets the number of units of the recurrent layers in each direction.</summary>
+    [AiDotNet.Attributes.PaperDefault(256, Source = "The authors' config.yaml (frednam93/FDY-SED).")]
     public int RNNHiddenSize { get; set; } = 256;
 
     /// <summary>Gets or sets the number of RNN layers.</summary>
+    [AiDotNet.Attributes.PaperDefault(2, Source = "The authors' config.yaml (frednam93/FDY-SED).")]
     public int NumRNNLayers { get; set; } = 2;
 
     #endregion
@@ -131,18 +131,12 @@ public class FDYSEDOptions : ModelOptions
     public double LearningRate { get; set; } = 1e-3;
 
     /// <summary>Gets or sets the dropout rate.</summary>
+    [AiDotNet.Attributes.PaperDefault(0.5, Source = "The authors' config.yaml (frednam93/FDY-SED).")]
     public double DropoutRate { get; set; } = 0.5;
 
     /// <summary>Gets or sets how far labels move from 0 and 1 toward one half in training.</summary>
     [AiDotNet.Attributes.OptionBehaviourExempt("A rebuilt model keeps the loss it was given. FDYSEDPaperTests.LabelSmoothing_MovesTheLabels checks it.")]
     public double LabelSmoothing { get; set; } = 0.0;
-
-    /// <summary>Gets or sets the mean teacher consistency weight for semi-supervised training.</summary>
-    /// <remarks>
-    /// <para>The authors also train on clips without labels, whose targets come from a moving average of the network. Training here
-    /// is supervised, so nothing reads this value yet.</para>
-    /// </remarks>
-    public double MeanTeacherWeight { get; set; } = 2.0;
 
     #endregion
 }

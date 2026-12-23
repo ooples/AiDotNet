@@ -28,6 +28,7 @@ public class BasicPitchOptions : ModelOptions
     /// Gets or sets the expected audio sample rate in Hz.
     /// </summary>
     [AiDotNet.Attributes.OptionBehaviourExempt("The constant-Q transform of audio reads it; Predict and Train take that transform as their input. BasicPitchPaperTests.AudioAndNoteOptions_ChangeTheNotes checks it.")]
+    [AiDotNet.Attributes.PaperDefault(22050, Source = "Spotify's constants.py and inference defaults (spotify/basic-pitch).")]
     public int SampleRate { get; set; } = 22050;
 
     /// <summary>
@@ -40,6 +41,7 @@ public class BasicPitchOptions : ModelOptions
     /// Gets or sets the number of frequency bins per octave of the constant-Q transform and the contours.
     /// </summary>
     [AiDotNet.Attributes.OptionBehaviourExempt("The contour bins, the notes and the bins per octave fix one another (contour bins = notes * bins per octave / 12), so none can change alone. BasicPitchPaperTests.LinkedSizes_ChangeTogether checks them.")]
+    [AiDotNet.Attributes.PaperDefault(36, Source = "Spotify's constants.py and inference defaults (spotify/basic-pitch).")]
     public int BinsPerOctave { get; set; } = 36;
 
     /// <summary>
@@ -47,11 +49,13 @@ public class BasicPitchOptions : ModelOptions
     /// </summary>
     /// <remarks>The transform halves the audio's rate once per octave below the top one, eight times at the published sizes, so this must be a multiple of 256.</remarks>
     [AiDotNet.Attributes.OptionBehaviourExempt("The constant-Q transform of audio reads it; Predict and Train take that transform as their input. BasicPitchPaperTests.AudioAndNoteOptions_ChangeTheNotes checks it.")]
+    [AiDotNet.Attributes.PaperDefault(256, Source = "Spotify's constants.py and inference defaults (spotify/basic-pitch).")]
     public int HopLength { get; set; } = 256;
 
     /// <summary>
     /// Gets or sets the number of harmonics to stack: 0.5, 1, 2, ... times each pitch.
     /// </summary>
+    [AiDotNet.Attributes.PaperDefault(8, Source = "Spotify's constants.py and inference defaults (spotify/basic-pitch).")]
     public int NumHarmonics { get; set; } = 8;
 
     #endregion
@@ -80,11 +84,6 @@ public class BasicPitchOptions : ModelOptions
     /// </summary>
     public int NumEncoderLayers { get; set; } = 1;
 
-    /// <summary>
-    /// Gets or sets the number of output heads (note, onset, contour).
-    /// </summary>
-    public int NumOutputHeads { get; set; } = 3;
-
     #endregion
 
     #region Inference
@@ -93,12 +92,14 @@ public class BasicPitchOptions : ModelOptions
     /// Gets or sets the height an onset peak needs to start a note.
     /// </summary>
     [AiDotNet.Attributes.OptionBehaviourExempt("Turning activations into notes reads it; Predict and Train stop at the activations. BasicPitchPaperTests.AudioAndNoteOptions_ChangeTheNotes checks it.")]
+    [AiDotNet.Attributes.PaperDefault(0.5, Source = "Spotify's constants.py and inference defaults (spotify/basic-pitch).")]
     public double OnsetThreshold { get; set; } = 0.5;
 
     /// <summary>
     /// Gets or sets the activation that keeps a note sounding (0.3 in the published decoder).
     /// </summary>
     [AiDotNet.Attributes.OptionBehaviourExempt("Turning activations into notes reads it; Predict and Train stop at the activations. BasicPitchPaperTests.AudioAndNoteOptions_ChangeTheNotes checks it.")]
+    [AiDotNet.Attributes.PaperDefault(0.3, Source = "Spotify's constants.py and inference defaults (spotify/basic-pitch).")]
     public double NoteThreshold { get; set; } = 0.3;
 
     /// <summary>

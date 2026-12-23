@@ -28,6 +28,7 @@ public class MarbleNetOptions : ModelOptions
     public int SampleRate { get; set; } = 16000;
 
     /// <summary>Gets or sets the number of mel filterbank channels.</summary>
+    [AiDotNet.Attributes.PaperDefault(64, Source = "Jia et al. 2021: MarbleNet-3x2x64 with a 128-filter first layer and kernels from 11.")]
     public int NumMels { get; set; } = 64;
 
     /// <summary>Gets or sets the FFT window size.</summary>
@@ -44,15 +45,19 @@ public class MarbleNetOptions : ModelOptions
     #region Architecture
 
     /// <summary>Gets or sets the number of initial convolution filters.</summary>
+    [AiDotNet.Attributes.PaperDefault(128, Source = "Jia et al. 2021: MarbleNet-3x2x64 with a 128-filter first layer and kernels from 11.")]
     public int InitialFilters { get; set; } = 128;
 
     /// <summary>Gets or sets the number of separable conv blocks.</summary>
+    [AiDotNet.Attributes.PaperDefault(3, Source = "Jia et al. 2021: MarbleNet-3x2x64 with a 128-filter first layer and kernels from 11.")]
     public int NumBlocks { get; set; } = 3;
 
     /// <summary>Gets or sets the number of sub-blocks per block. The published model is MarbleNet-3x2x64.</summary>
+    [AiDotNet.Attributes.PaperDefault(2, Source = "Jia et al. 2021: MarbleNet-3x2x64 with a 128-filter first layer and kernels from 11.")]
     public int SubBlocksPerBlock { get; set; } = 2;
 
     /// <summary>Gets or sets the first convolution's kernel size; each block after it is 2 wider.</summary>
+    [AiDotNet.Attributes.PaperDefault(11, Source = "Jia et al. 2021: MarbleNet-3x2x64 with a 128-filter first layer and kernels from 11.")]
     public int KernelSize { get; set; } = 11;
 
     /// <summary>Gets or sets the detection threshold.</summary>

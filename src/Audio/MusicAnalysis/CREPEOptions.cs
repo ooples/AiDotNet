@@ -26,17 +26,14 @@ public class CREPEOptions : ModelOptions
     /// <summary>
     /// Gets or sets the expected audio sample rate in Hz.
     /// </summary>
+    [AiDotNet.Attributes.PaperDefault(16000, Source = "Kim et al. 2018 and the authors' code (marl/crepe).")]
     public int SampleRate { get; set; } = 16000;
 
     /// <summary>
     /// Gets or sets the input frame size in samples (CREPE uses 1024 samples at 16 kHz).
     /// </summary>
+    [AiDotNet.Attributes.PaperDefault(1024, Source = "Kim et al. 2018 and the authors' code (marl/crepe).")]
     public int FrameSize { get; set; } = 1024;
-
-    /// <summary>
-    /// Gets or sets the hop length between frames in samples.
-    /// </summary>
-    public int HopLength { get; set; } = 160;
 
     #endregion
 
@@ -54,11 +51,13 @@ public class CREPEOptions : ModelOptions
     /// <summary>
     /// Gets or sets the capacity multiplier for convolutional filter counts.
     /// </summary>
+    [AiDotNet.Attributes.PaperDefault(32, Source = "Kim et al. 2018 and the authors' code (marl/crepe).")]
     public int CapacityMultiplier { get; set; } = 32;
 
     /// <summary>
     /// Gets or sets the number of pitch bins (20-cent resolution from C1 to B7).
     /// </summary>
+    [AiDotNet.Attributes.PaperDefault(360, Source = "Kim et al. 2018 and the authors' code (marl/crepe).")]
     public int NumBins { get; set; } = 360;
 
     /// <summary>
@@ -75,6 +74,7 @@ public class CREPEOptions : ModelOptions
     /// <summary>
     /// Gets or sets the cents per bin resolution.
     /// </summary>
+    [AiDotNet.Attributes.PaperDefault(20.0, Source = "Kim et al. 2018 and the authors' code (marl/crepe).")]
     public double CentsPerBin { get; set; } = 20.0;
 
     #endregion
@@ -115,11 +115,13 @@ public class CREPEOptions : ModelOptions
     /// <summary>
     /// Gets or sets the learning rate for training.
     /// </summary>
+    [AiDotNet.Attributes.PaperDefault(2e-4, Source = "Kim et al. 2018 and the authors' code (marl/crepe).")]
     public double LearningRate { get; set; } = 2e-4;
 
     /// <summary>
     /// Gets or sets the dropout rate.
     /// </summary>
+    [AiDotNet.Attributes.PaperDefault(0.25, Source = "Kim et al. 2018 and the authors' code (marl/crepe).")]
     public double DropoutRate { get; set; } = 0.25;
 
     #endregion

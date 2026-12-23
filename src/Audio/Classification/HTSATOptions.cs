@@ -33,16 +33,19 @@ public class HTSATOptions : ModelOptions
     /// <summary>
     /// Gets or sets the audio sample rate in Hz.
     /// </summary>
+    [AiDotNet.Attributes.PaperDefault(32000, Source = "The authors' config.py (RetroCirce/HTS-Audio-Transformer).")]
     public int SampleRate { get; set; } = 32000;
 
     /// <summary>
     /// Gets or sets the FFT window size.
     /// </summary>
+    [AiDotNet.Attributes.PaperDefault(1024, Source = "The authors' config.py (RetroCirce/HTS-Audio-Transformer).")]
     public int FftSize { get; set; } = 1024;
 
     /// <summary>
     /// Gets or sets the hop length between FFT frames.
     /// </summary>
+    [AiDotNet.Attributes.PaperDefault(320, Source = "The authors' config.py (RetroCirce/HTS-Audio-Transformer).")]
     public int HopLength { get; set; } = 320;
 
     /// <summary>
@@ -51,16 +54,19 @@ public class HTSATOptions : ModelOptions
     /// <remarks>
     /// <para>HTS-AT uses 64 mel bands by default.</para>
     /// </remarks>
+    [AiDotNet.Attributes.PaperDefault(64, Source = "The authors' config.py (RetroCirce/HTS-Audio-Transformer).")]
     public int NumMels { get; set; } = 64;
 
     /// <summary>
     /// Gets or sets the minimum frequency for mel filterbank.
     /// </summary>
+    [AiDotNet.Attributes.PaperDefault(50, Source = "The authors' config.py (RetroCirce/HTS-Audio-Transformer).")]
     public int FMin { get; set; } = 50;
 
     /// <summary>
     /// Gets or sets the maximum frequency for mel filterbank.
     /// </summary>
+    [AiDotNet.Attributes.PaperDefault(14000, Source = "The authors' config.py (RetroCirce/HTS-Audio-Transformer).")]
     public int FMax { get; set; } = 14000;
 
     #endregion
@@ -76,6 +82,7 @@ public class HTSATOptions : ModelOptions
     /// <para><b>For Beginners:</b> The base feature size that grows as the model processes
     /// deeper levels of the hierarchy.</para>
     /// </remarks>
+    [AiDotNet.Attributes.PaperDefault(96, Source = "The authors' config.py (RetroCirce/HTS-Audio-Transformer).")]
     public int EmbeddingDim { get; set; } = 96;
 
     /// <summary>
@@ -102,11 +109,13 @@ public class HTSATOptions : ModelOptions
     /// (which is slow), HTS-AT divides patches into small windows and computes attention
     /// within each window. This is much faster.</para>
     /// </remarks>
+    [AiDotNet.Attributes.PaperDefault(8, Source = "The authors' config.py (RetroCirce/HTS-Audio-Transformer).")]
     public int WindowSize { get; set; } = 8;
 
     /// <summary>
     /// Gets or sets the patch size for initial embedding.
     /// </summary>
+    [AiDotNet.Attributes.PaperDefault(4, Source = "The authors' config.py (RetroCirce/HTS-Audio-Transformer).")]
     public int PatchSize { get; set; } = 4;
 
     /// <summary>Gets or sets how many times wider than a token the hidden layer of a block is: a whole number.</summary>
@@ -114,11 +123,6 @@ public class HTSATOptions : ModelOptions
 
     /// <summary>Gets or sets the dropout rate of the embedded patches.</summary>
     public double DropoutRate { get; set; } = 0.0;
-
-    /// <summary>
-    /// Gets or sets the attention dropout rate.
-    /// </summary>
-    public double AttentionDropoutRate { get; set; } = 0.0;
 
     /// <summary>
     /// Gets or sets the drop path rate for stochastic depth.
@@ -196,12 +200,8 @@ public class HTSATOptions : ModelOptions
     /// <remarks>
     /// <para>The authors' training code warms up to a tenth of 1e-3.</para>
     /// </remarks>
-    public double LearningRate { get; set; } = 1e-4;
-
-    /// <summary>
-    /// Gets or sets the warm-up steps.
-    /// </summary>
-    public int WarmUpSteps { get; set; } = 1000;
+    [AiDotNet.Attributes.PaperDefault(1e-3, Source = "The authors' config.py (RetroCirce/HTS-Audio-Transformer).")]
+    public double LearningRate { get; set; } = 1e-3;
 
     /// <summary>Gets or sets how far labels move from 0 and 1 toward one half in training.</summary>
     public double LabelSmoothing { get; set; } = 0.0;

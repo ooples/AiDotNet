@@ -27,11 +27,13 @@ public class OnsetsAndFramesOptions : ModelOptions
     /// Gets or sets the expected audio sample rate in Hz.
     /// </summary>
     [AiDotNet.Attributes.OptionBehaviourExempt("Only the spectrogram of a recording reads it; Predict and Train take spectrogram frames. OnsetsAndFramesPaperTests.AudioAndNoteOptions_ChangeTheNotes checks it.")]
+    [AiDotNet.Attributes.PaperDefault(16000, Source = "Magenta's onsets_frames_transcription configuration.")]
     public int SampleRate { get; set; } = 16000;
 
     /// <summary>
     /// Gets or sets the number of mel filterbank channels.
     /// </summary>
+    [AiDotNet.Attributes.PaperDefault(229, Source = "Magenta's onsets_frames_transcription configuration.")]
     public int NumMels { get; set; } = 229;
 
     /// <summary>
@@ -44,12 +46,14 @@ public class OnsetsAndFramesOptions : ModelOptions
     /// Gets or sets the hop length between frames in samples.
     /// </summary>
     [AiDotNet.Attributes.OptionBehaviourExempt("Only the spectrogram of a recording reads it; Predict and Train take spectrogram frames. OnsetsAndFramesPaperTests.AudioAndNoteOptions_ChangeTheNotes checks it.")]
+    [AiDotNet.Attributes.PaperDefault(512, Source = "Magenta's onsets_frames_transcription configuration.")]
     public int HopLength { get; set; } = 512;
 
     /// <summary>
     /// Gets or sets the minimum frequency for the mel filterbank.
     /// </summary>
     [AiDotNet.Attributes.OptionBehaviourExempt("Only the spectrogram of a recording reads it; Predict and Train take spectrogram frames. OnsetsAndFramesPaperTests.AudioAndNoteOptions_ChangeTheNotes checks it.")]
+    [AiDotNet.Attributes.PaperDefault(30.0, Source = "Magenta's onsets_frames_transcription configuration.")]
     public double FMin { get; set; } = 30.0;
 
     /// <summary>
@@ -132,6 +136,7 @@ public class OnsetsAndFramesOptions : ModelOptions
     /// <summary>
     /// Gets or sets the learning rate for training.
     /// </summary>
+    [AiDotNet.Attributes.PaperDefault(6e-4, Source = "Magenta's onsets_frames_transcription configuration.")]
     public double LearningRate { get; set; } = 6e-4;
 
     /// <summary>

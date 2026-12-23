@@ -10556,7 +10556,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "inputHeight: 64, inputWidth: 32, inputDepth: 1, outputSize: 4), " +
                     "new AiDotNet.Audio.Classification.BEATsOptions { NumMels = 32, PatchSize = 8, PatchStride = 8, " +
                     "PatchEmbeddingDim = 16, EmbeddingDim = 32, NumEncoderLayers = 2, NumAttentionHeads = 4, FeedForwardDim = 64, " +
-                    "CodebookSize = 32, TokenizerIterations = 1, MaskProbability = 0.5, LayerDropRate = 0.0, " +
+                    "LayerDropRate = 0.0, " +
                     "DropoutRate = 0.0, AttentionDropoutRate = 0.0, " +
                     "CustomLabels = new[] { \"a\", \"b\", \"c\", \"d\" } })";
             }

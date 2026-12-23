@@ -34,17 +34,20 @@ public class TitaNetOptions : ModelOptions, IConfigurationCopyCompletion
     /// Gets or sets the expected audio sample rate in Hz.
     /// </summary>
     [AiDotNet.Attributes.OptionBehaviourExempt("Only the features of a recording read it; Predict and Train take features. TitaNetPaperTests.AudioOptions_ChangeTheVoicePrint checks it.")]
+    [AiDotNet.Attributes.PaperDefault(16000, Source = "NeMo's titanet-large.yaml.")]
     public int SampleRate { get; set; } = 16000;
 
     /// <summary>
     /// Gets or sets the number of mel filterbank channels.
     /// </summary>
+    [AiDotNet.Attributes.PaperDefault(80, Source = "NeMo's titanet-large.yaml.")]
     public int NumMels { get; set; } = 80;
 
     /// <summary>
     /// Gets or sets the FFT window size in samples.
     /// </summary>
     [AiDotNet.Attributes.OptionBehaviourExempt("Only the features of a recording read it; Predict and Train take features. TitaNetPaperTests.AudioOptions_ChangeTheVoicePrint checks it.")]
+    [AiDotNet.Attributes.PaperDefault(512, Source = "NeMo's titanet-large.yaml.")]
     public int FftSize { get; set; } = 512;
 
     /// <summary>
@@ -117,6 +120,7 @@ public class TitaNetOptions : ModelOptions, IConfigurationCopyCompletion
     /// <summary>
     /// Gets or sets the output embedding dimension.
     /// </summary>
+    [AiDotNet.Attributes.PaperDefault(192, Source = "NeMo's titanet-large.yaml.")]
     public int EmbeddingDim { get; set; } = 192;
 
     /// <summary>
@@ -161,16 +165,19 @@ public class TitaNetOptions : ModelOptions, IConfigurationCopyCompletion
     /// <summary>
     /// Gets or sets the peak learning rate for training (0.08 in the paper).
     /// </summary>
+    [AiDotNet.Attributes.PaperDefault(0.08, Source = "NeMo's titanet-large.yaml.")]
     public double LearningRate { get; set; } = 0.08;
 
     /// <summary>
     /// Gets or sets the weight decay for regularization.
     /// </summary>
+    [AiDotNet.Attributes.PaperDefault(2e-4, Source = "NeMo's titanet-large.yaml.")]
     public double WeightDecay { get; set; } = 2e-4;
 
     /// <summary>
     /// Gets or sets the dropout rate in the residual blocks (0.1 in NeMo's recipe).
     /// </summary>
+    [AiDotNet.Attributes.PaperDefault(0.1, Source = "NeMo's titanet-large.yaml.")]
     public double DropoutRate { get; set; } = 0.1;
 
     #endregion
