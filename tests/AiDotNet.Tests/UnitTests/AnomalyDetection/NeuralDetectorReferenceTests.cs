@@ -16,11 +16,11 @@ public class NeuralDetectorReferenceTests
 {
     private const int Seeds = 30;
 
-    internal static readonly Lazy<JObject> Fixture = new(ReadFixture);
+    internal static readonly Lazy<JObject> Fixture = new(() => ReadFixture());
 
-    private static JObject ReadFixture()
+    internal static JObject ReadFixture(string name = "anomaly_neural_reference.json")
     {
-        string relative = Path.Combine("UnitTests", "AnomalyDetection", "ReferenceData", "anomaly_neural_reference.json");
+        string relative = Path.Combine("UnitTests", "AnomalyDetection", "ReferenceData", name);
         for (var folder = new DirectoryInfo(AppContext.BaseDirectory); folder is not null; folder = folder.Parent)
         {
             foreach (string path in new[] { Path.Combine(folder.FullName, relative), Path.Combine(folder.FullName, "tests", "AiDotNet.Tests", relative) })
@@ -218,7 +218,7 @@ public class NeuralDetectorReferenceTests
         _ => throw new ArgumentException($"No detector for {detector}, {option}."),
     };
 
-    private static void AssertSameDistribution(double[] own, double[] reference, string what)
+    internal static void AssertSameDistribution(double[] own, double[] reference, string what)
     {
         double error = Math.Sqrt(Variance(own) / own.Length + Variance(reference) / reference.Length);
         Assert.True(Math.Abs(own.Average() - reference.Average()) <= 4.0 * error,

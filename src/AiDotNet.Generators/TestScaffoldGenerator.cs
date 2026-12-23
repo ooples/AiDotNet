@@ -13803,10 +13803,10 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                 // and the same remedy as DeepSVDDDetector directly below.
                 //
                 // Exercises the identical association-discrepancy, attention, training and scoring
-                // paths at CI-smoke scale. Production defaults (64/4/100/10) are untouched, as is
+                // paths at CI-smoke scale. Production defaults (512/8/100/10) are untouched, as is
                 // every public customization point.
                 constructorExpr = $"new {typeName}<double>(modelDim: 16, numHeads: 2, seqLength: 16, " +
-                    "epochs: 3, learningRate: 0.0001, contamination: 0.1, randomSeed: 42)";
+                    "epochs: 3, learningRate: 0.0001, contamination: 0.1, randomSeed: 42, numLayers: 2, feedForwardDim: 32)";
             }
             // RAFT is excluded here even though it has a public parameterless ctor: that ctor builds the
             // paper-default model (256 features, 4 correlation levels, radius 4, 12 GRU iterations), whose

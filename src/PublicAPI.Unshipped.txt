@@ -31587,3 +31587,21 @@ AiDotNet.AnomalyDetection.NeuralNetwork.GANomalyDetector<T>.GANomalyDetector(int
 AiDotNet.AnomalyDetection.NeuralNetwork.GANomalyDetector<T>.HiddenSizes.get -> System.Collections.Generic.IReadOnlyList<int>!
 AiDotNet.AnomalyDetection.NeuralNetwork.GANomalyDetector<T>.Variant.get -> AiDotNet.Enums.GANomalyVariant
 AiDotNet.AnomalyDetection.NeuralNetwork.GANomalyDetector<T>.LearningRate.get -> double
+*REMOVED*AiDotNet.AnomalyDetection.TimeSeries.AnomalyTransformerDetector<T>.AnomalyTransformerDetector(int modelDim = 64, int numHeads = 4, int seqLength = 100, int epochs = 10, double learningRate = 0.0001, double contamination = 0.1, int randomSeed = 42) -> void
+AiDotNet.AnomalyDetection.TimeSeries.AnomalyTransformerDetector<T>.AnomalyTransformerDetector(int? modelDim = null, int? numHeads = null, int? seqLength = null, int? epochs = null, double? learningRate = null, double? contamination = null, int randomSeed = 42, AiDotNet.Enums.AnomalyTransformerVariant variant = AiDotNet.Enums.AnomalyTransformerVariant.Paper, int? numLayers = null, int? batchSize = null, double? associationWeight = null, int? step = null, double? dropoutRate = null, int? feedForwardDim = null, double? temperature = null, double? learningRateDecay = null, double? validationFraction = null, int? patience = null, bool? standardize = null) -> void
+AiDotNet.AnomalyDetection.TimeSeries.AnomalyTransformerDetector<T>.Variant.get -> AiDotNet.Enums.AnomalyTransformerVariant
+AiDotNet.AnomalyDetection.TimeSeries.AnomalyTransformerDetector<T>.NumLayers.get -> int
+AiDotNet.AnomalyDetection.TimeSeries.AnomalyTransformerDetector<T>.Step.get -> int
+AiDotNet.AnomalyDetection.TimeSeries.AnomalyTransformerDetector<T>.BatchSize.get -> int
+AiDotNet.AnomalyDetection.TimeSeries.AnomalyTransformerDetector<T>.LearningRateDecay.get -> double
+AiDotNet.AnomalyDetection.TimeSeries.AnomalyTransformerDetector<T>.AssociationWeight.get -> double
+AiDotNet.AnomalyDetection.TimeSeries.AnomalyTransformerDetector<T>.DropoutRate.get -> double
+AiDotNet.AnomalyDetection.TimeSeries.AnomalyTransformerDetector<T>.FeedForwardDim.get -> int
+AiDotNet.AnomalyDetection.TimeSeries.AnomalyTransformerDetector<T>.Temperature.get -> double
+AiDotNet.AnomalyDetection.TimeSeries.AnomalyTransformerDetector<T>.ValidationFraction.get -> double
+AiDotNet.AnomalyDetection.TimeSeries.AnomalyTransformerDetector<T>.Patience.get -> int?
+AiDotNet.AnomalyDetection.TimeSeries.AnomalyTransformerDetector<T>.Standardize.get -> bool
+AiDotNet.Enums.AnomalyTransformerVariant
+AiDotNet.Enums.AnomalyTransformerVariant.Paper = 0 -> AiDotNet.Enums.AnomalyTransformerVariant
+AiDotNet.Enums.AnomalyTransformerVariant.AuthorsCode = 1 -> AiDotNet.Enums.AnomalyTransformerVariant
+AiDotNet.Enums.AnomalyTransformerVariant.PyOD = 2 -> AiDotNet.Enums.AnomalyTransformerVariant

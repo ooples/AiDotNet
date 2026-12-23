@@ -77,7 +77,6 @@ internal static class DefectBaselines
             "global::AiDotNet.AnomalyDetection.Statistical.PercentileDetector<T>",
             "global::AiDotNet.AnomalyDetection.Statistical.ZScoreDetector<T>",
             "global::AiDotNet.AnomalyDetection.TimeSeries.ARIMADetector<T>",
-            "global::AiDotNet.AnomalyDetection.TimeSeries.AnomalyTransformerDetector<T>",
             "global::AiDotNet.AnomalyDetection.TimeSeries.LSTMDetector<T>",
             "global::AiDotNet.AnomalyDetection.TimeSeries.MatrixProfileDetector<T>",
             "global::AiDotNet.AnomalyDetection.TimeSeries.MovingAverageDetector<T>",
