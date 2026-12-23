@@ -43,18 +43,22 @@ public class GANDALFOptions<T> : TabularNetworkOptions
     /// Gets or sets the number of stages. Each picks features and combines them with what the stages before it found.
     /// </summary>
     /// <value>Defaults to 6.</value>
+    [AiDotNet.Attributes.PaperDefault(6, Source = "Joseph and Raj 2022; the defaults of the authors' pytorch_tabular (GANDALFConfig)")]
     public int NumStages { get; set; } = 6;
 
     /// <summary>Gets or sets the dropout after every stage.</summary>
     /// <value>Defaults to 0.</value>
+    [AiDotNet.Attributes.PaperDefault(0.0, Source = "Joseph and Raj 2022; the defaults of the authors' pytorch_tabular (GANDALFConfig)")]
     public double DropoutRate { get; set; }
 
     /// <summary>Gets or sets the share of the features each stage ignores at the start, from 0 to 1.</summary>
     /// <value>Defaults to 0.3.</value>
+    [AiDotNet.Attributes.PaperDefault(0.3, Source = "Joseph and Raj 2022; the defaults of the authors' pytorch_tabular (GANDALFConfig)")]
     public double InitialFeatureSparsity { get; set; } = 0.3;
 
     /// <summary>Gets or sets whether training changes how many features each stage ignores.</summary>
     /// <value>Defaults to true.</value>
+    [AiDotNet.Attributes.PaperDefault(true, Source = "Joseph and Raj 2022; the defaults of the authors' pytorch_tabular (GANDALFConfig)")]
     public bool LearnSparsity { get; set; } = true;
 
     /// <summary>Gets or sets whether the numeric columns are normalized over the batch.</summary>
@@ -86,6 +90,7 @@ public class GANDALFOptions<T> : TabularNetworkOptions
 
     /// <summary>Gets or sets the learning rate of the default Adam optimizer.</summary>
     /// <value>Defaults to 0.001.</value>
+    [AiDotNet.Attributes.PaperDefault(1e-3, Source = "Joseph and Raj 2022; the defaults of the authors' pytorch_tabular (GANDALFConfig)")]
     public double LearningRate { get; set; } = 1e-3;
 
     /// <inheritdoc/>
