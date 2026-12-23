@@ -1,71 +1,44 @@
 // AiDotNet — SimCLR Self-Supervised Learning
 //
-// Self-supervised pretraining through the AiModelBuilder facade:
-// ConfigureSelfSupervisedLearning selects the SSL method (SimCLR) and the
-// pretraining schedule; BuildAsync wires the SSL stage ahead of supervised
-// training and returns an AiModelResult you predict through.
+// ConfigureSelfSupervisedLearning pretrains the configured network on the inputs alone, before the supervised training
+// that BuildAsync runs with the targets. SimCLR is the default method.
 
 using AiDotNet;
 using AiDotNet.Data.Loaders;
-using AiDotNet.Regression;               // RidgeRegression
-using AiDotNet.SelfSupervisedLearning;   // SSLConfig<T>
+using AiDotNet.Enums;
+using AiDotNet.NeuralNetworks;
 using AiDotNet.Tensors.LinearAlgebra;
 
-Console.WriteLine("===========================================");
-Console.WriteLine("  SimCLR - Self-Supervised Learning Demo  ");
-Console.WriteLine("===========================================\n");
-
-// ── Synthetic feature dataset ──────────────────────────────────────────────
-const int rows = 64;
-const int features = 8;
-var rng = new Random(42);
-var xData = new double[rows, features];
-var yData = new double[rows];
-for (int r = 0; r < rows; r++)
+const int Rows = 64;
+const int Features = 8;
+var random = new Random(42);
+var x = new Tensor<double>(new[] { Rows, Features });
+var y = new Tensor<double>(new[] { Rows, 1 });
+for (int row = 0; row < Rows; row++)
 {
-    double sum = 0;
-    for (int c = 0; c < features; c++)
+    for (int column = 0; column < Features; column++)
     {
-        xData[r, c] = rng.NextDouble() * 2 - 1;
-        sum += xData[r, c];
+        x[row, column] = (random.NextDouble() * 2) - 1;
+        y[row, 0] += x[row, column];
     }
-    yData[r] = sum;
-}
-var x = new Matrix<double>(xData);
-var y = new Vector<double>(yData);
-
-Console.WriteLine($"Dataset: {rows} samples, {features} features");
-Console.WriteLine("Pretraining method: SimCLR (contrastive)\n");
-
-// ── Configure SSL pretraining through the facade ───────────────────────────
-Console.WriteLine("Training through AiModelBuilder.ConfigureSelfSupervisedLearning ...");
-try
-{
-    var result = await new AiModelBuilder<double, Matrix<double>, Vector<double>>()
-        .ConfigureDataLoader(DataLoaders.FromMatrixVector(x, y))
-        .ConfigureModel(new RidgeRegression<double>())
-        .ConfigureSelfSupervisedLearning(cfg =>
-        {
-            // cfg.Method is left null: SimCLR is the default. Name a method
-            // (cfg.Method = MoCoV2<double>.Create(...)) only when you want another —
-            // including one the library does not ship.
-            cfg.PretrainingEpochs = 1;
-        })
-        .BuildAsync();
-
-    Console.WriteLine("  Training complete.");
-    var preds = result.Predict(x);
-    Console.WriteLine($"  Predicted {preds.Length} values; first three: {preds[0]:F3}, {preds[1]:F3}, {preds[2]:F3}");
-}
-catch (Exception ex)
-{
-    Console.WriteLine($"  SSL pretraining reported: {ex.Message}");
 }
 
-Console.WriteLine(@"
-SimCLR learns representations by pulling augmented views of the same sample
-together and pushing different samples apart — no labels are needed for the
-pretraining stage; the configured base model is then trained on top.
-");
+var network = new NeuralNetwork<double>(new NeuralNetworkArchitecture<double>(
+    InputType.OneDimensional, NeuralNetworkTaskType.Regression, inputSize: Features, outputSize: 1));
 
-Console.WriteLine("=== Sample Complete ===");
+var result = await new AiModelBuilder<double, Tensor<double>, Tensor<double>>()
+    .ConfigureDataLoader(new InMemoryDataLoader<double, Tensor<double>, Tensor<double>>(x, y))
+    .ConfigureModel(network)
+    .ConfigureSelfSupervisedLearning(settings =>
+    {
+        // Everything that is not set here keeps SimCLR's published value. For another method, set for example
+        // settings.Method = new BYOL<double>(network, 1, settings) from AiDotNet.SelfSupervisedLearning.
+        settings.PretrainingEpochs = 5;
+        settings.BatchSize = 16;
+    })
+    .BuildAsync();
+
+var report = result.SelfSupervisedLearningPretrainingResult;
+Console.WriteLine($"{report?.MethodName}: {report?.StepsRun} steps before the supervised training.");
+var predictions = result.Predict(x);
+Console.WriteLine($"First predictions: {predictions[0, 0]:F3}, {predictions[1, 0]:F3}, {predictions[2, 0]:F3}");
