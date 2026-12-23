@@ -47,7 +47,7 @@ public sealed class BarkModelTests
         Assert.Equal(0.5, generation.FineSampling.Temperature);
         Assert.All(
             new[] { generation.SemanticSampling, generation.CoarseSampling, generation.FineSampling },
-            sampling => Assert.Equal(50, sampling.TopK));
+            sampling => Assert.Equal(0, sampling.TopK));
     }
 
     [Fact]

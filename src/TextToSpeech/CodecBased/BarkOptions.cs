@@ -213,7 +213,8 @@ public class BarkOptions : CodecTtsOptions
     /// <summary>Fine codebooks supplied rather than predicted.</summary>
     public int NumberOfFineCodebooksGiven { get; set; } = 1;
 
-    /// <summary>Maximum semantic history tokens included in a prompt.</summary>
+    /// <summary>Maximum semantic history tokens included in a prompt. Their embeddings are added to the text's, so a history
+    /// as long as the text takes no extra room.</summary>
     public int SemanticHistoryLength { get; set; } = 256;
 
     /// <summary>Maximum flattened coarse history tokens.</summary>
@@ -345,8 +346,8 @@ public class BarkOptions : CodecTtsOptions
             throw new ArgumentException(
                 "CoarseSemanticContextLength + inference token + CoarseHistoryLength + CoarseSlidingWindowLength "
                 + "must fit Coarse.BlockSize.");
-        if (MaxSemanticNewTokens <= 0 || MaxTextLength + SemanticHistoryLength + 1 > Semantic.BlockSize)
+        if (MaxSemanticNewTokens <= 0 || MaxTextLength <= 0 || Math.Max(MaxTextLength, SemanticHistoryLength) + 1 > Semantic.BlockSize)
             throw new ArgumentException(
-                "The semantic text, history, and inference marker must fit Semantic.BlockSize; generation advances through a sliding KV context.");
+                "The semantic prompt (the longer of MaxTextLength and SemanticHistoryLength, and the inference marker) must fit Semantic.BlockSize.");
     }
 }
