@@ -53,8 +53,10 @@ public class WalkForwardSplitter<T> : DataSplitterBase<T>
     /// <param name="testSize">Size of each test period.</param>
     /// <param name="stepSize">How much to advance each iteration (null = testSize).</param>
     public WalkForwardSplitter(int initialTrainSize, int testSize, int? stepSize = null)
-        : base(shuffle: false, randomSeed: 42)
+        : base(shuffle: false)
     {
+        // This split draws nothing, so there is no seed to report.
+        UsedSeed = null;
         if (initialTrainSize < 1)
         {
             throw new ArgumentOutOfRangeException(nameof(initialTrainSize), "Initial train size must be at least 1.");

@@ -14,7 +14,7 @@ internal sealed partial class GroundingDinoNetwork<T>
             throw new ArgumentException("One id row and one mask row per image.", nameof(inputIds));
 
         // Text: phrase masks and positions, truncated to the head's width, through BERT and the projection.
-        var (selfMask, positions) = PhraseMasks(inputIds);
+        var (selfMask, positions) = PhraseMasks(inputIds, includeDelimiterPosition: c.EfficientEnhancer);
         int l = Math.Min(inputIds.GetLength(1), c.MaxTextLength);
         int[,] Cut(int[,] x) { var r = new int[b, l]; for (int i = 0; i < b; i++) for (int j = 0; j < l; j++) r[i, j] = x[i, j]; return r; }
         var ids = Cut(inputIds);

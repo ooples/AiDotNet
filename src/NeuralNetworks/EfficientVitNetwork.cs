@@ -84,7 +84,7 @@ internal sealed class EfficientVitNetwork<T> : IImagePyramid<T>
         for (int i = 0; i < c.Depths[0]; i++)
         {
             _stem.Add(Convolve(width, width, 3, 1, 1, true, true, $"stem.res{i}.main.conv1"));
-            _stem.Add(Convolve(width, width, 1, 1, 1, true, false, $"stem.res{i}.main.conv2"));
+            _stem.Add(Convolve(width, width, 3, 1, 1, true, false, $"stem.res{i}.main.conv2"));
         }
 
         for (int stage = 0; stage < c.Widths.Length - 1; stage++)
