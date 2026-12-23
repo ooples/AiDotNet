@@ -250,14 +250,9 @@ def build(datasets):
     entry("PolynomialFeatures(degree=3) + LinearRegression() [bmi]", "PolynomialRegression", bmi, m.predict(bmi.xte),
           tol_closed_form(poly))
 
-    # Bayesian linear regression with a fixed isotropic Gaussian prior (precision alpha on every weight,
-    # intercept included) and noise precision beta: the posterior mean is ridge with lambda = alpha/beta
-    # on the design augmented with a ones column.
-    aug_tr = np.column_stack([np.ones(len(d.xtr)), d.xtr])
-    aug_te = np.column_stack([np.ones(len(d.xte)), d.xte])
-    m = lm.Ridge(alpha=1.0 / 1.0, fit_intercept=False, solver="cholesky").fit(aug_tr, d.ytr)
-    entry("sklearn.linear_model.Ridge(alpha=Alpha/Beta=1, fit_intercept=False) on [1, X]", "BayesianRegression", d,
-          m.predict(aug_te), tol_closed_form(aug_tr, intercept=False))
+    m = lm.BayesianRidge().fit(d.xtr, d.ytr)
+    entry("sklearn.linear_model.BayesianRidge()", "BayesianRegression", d, m.predict(d.xte),
+          tol_iterative(1e-8, "The same updates of the two precisions, stopped by the same rule, so only rounding differs."))
 
     m = PLSRegression(n_components=2, scale=True).fit(d.xtr, d.ytr)
     entry("sklearn.cross_decomposition.PLSRegression(n_components=2, scale=True)", "PartialLeastSquaresRegression", d,
