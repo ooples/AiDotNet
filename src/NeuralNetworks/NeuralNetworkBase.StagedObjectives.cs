@@ -108,6 +108,7 @@ public abstract partial class NeuralNetworkBase<T>
         if (TrainingForwardSkipsLayersPerStep) return PerStepLayerSkipReason;
         if (IsGradientCheckpointingEnabled && Engine is not DirectGpuTensorEngine) return "gradient checkpointing on a host engine";
         if (AuxiliaryInput is not null) return "auxiliary-input training requires the eager tape";
+        if (DistributedTraining.SyncBatchNormStep<T>.Current is not null) return "synchronized batch normalization exchanges values between processes";
         if (_mixedPrecisionContext is not null) return "mixed precision runs these objectives on the eager tape";
         if (TapeReachabilityProbe<T>.Current is not null) return "a reachability probe reads the tape's intermediate tensors";
         return null;

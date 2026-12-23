@@ -313,7 +313,13 @@ public partial class MLPProjector<T> : IProjectorHead<T>, AiDotNet.Models.Parame
             Tensor<T> output;
             Tensor<T> batchMean;
             Tensor<T> batchVariance;
-            if (AiDotNet.Tensors.Engines.Compilation.GraphMode.IsActive && batchSize > 1)
+            long count = batchSize;
+            if (AiDotNet.DistributedTraining.SyncBatchNormFunction<T>.TryNormalize(Engine, input, gamma, beta, _batchNormEpsilon)
+                is { } synchronized)
+            {
+                (output, batchMean, batchVariance, count) = synchronized;
+            }
+            else if (AiDotNet.Tensors.Engines.Compilation.GraphMode.IsActive && batchSize > 1)
             {
                 batchMean = Engine.ReduceMean(input, new[] { 0 }, keepDims: false);
                 var centered = Engine.TensorSubtract(input, Engine.TensorBroadcastTo(Engine.Reshape(batchMean, new[] { 1, dim }), new[] { batchSize, dim }));
@@ -329,7 +335,7 @@ public partial class MLPProjector<T> : IProjectorHead<T>, AiDotNet.Models.Parame
                 output = Engine.BatchNorm(input, gamma, beta, _batchNormEpsilon, out batchMean, out batchVariance);
             }
 
-            double unbias = batchSize > 1 ? batchSize / (batchSize - 1.0) : 1.0;
+            double unbias = count > 1 ? count / (count - 1.0) : 1.0;
             if (!AiDotNet.Training.CompiledStepRandom<T>.InNonStepForward)
             using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
             {

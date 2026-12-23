@@ -1590,6 +1590,7 @@ public sealed partial class StreamingDistributedEnablersTests : IDisposable
         public bool CpuOffloadParams => false;
         public bool OverlapCommunication { get; }
         public int GradientBucketSizeBytes { get; }
+        public bool SyncBatchNorm => false;
     }
 
     private sealed class TensorMeanCenterTransformer : IDataTransformer<float, Tensor<float>, Tensor<float>>

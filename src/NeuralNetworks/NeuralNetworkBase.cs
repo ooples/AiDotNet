@@ -8909,6 +8909,19 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             RunWithOptimizerStepHooks(() => TrainWithTapeAccumulatedCore(microBatches, learningRate, optimizer, normalizeAndPrepareInputs: true));
     }
 
+    /// <summary>
+    /// Makes batch normalization use all processes' rows for one step, when that is configured; otherwise null.
+    /// </summary>
+    /// <param name="passes">How many forward passes this process makes in the step; 0 when it has no rows.</param>
+    private DistributedTraining.SyncBatchNormStep<T>? BeginSyncBatchNormStep(int passes)
+    {
+        var step = DistributedTraining.SyncBatchNormStep<T>.Begin(_distributedCoordinator, passes, this);
+        if (step is null || _creditRule is not { IsExactBackprop: false } rule) return step;
+        step.Dispose();
+        throw new NotSupportedException(
+            $"Credit rule '{rule.Name}' cannot be combined with SyncBatchNorm on several processes yet.");
+    }
+
     private struct AccumulationStepState
     {
         public long LocalTotalTokens;
@@ -8950,6 +8963,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         ResolveGlobalTrainingSetExamples();
         if (_distributedCoordinator is { } exampleCoordinator)
             logicalExamples = checked((int)exampleCoordinator.SumAcrossRanks(logicalExamples));
+        using var batchNorm = BeginSyncBatchNormStep(preparedMicroBatches.Count);
 
         if (preparedMicroBatches.Count > 0 && HasLazyUninitializedLayers())
         {
@@ -9510,7 +9524,8 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         using var tape = new GradientTape<T>(Training.TrainingTapeOptions.Step);
         var (lossTensor, alignedTarget) = ComputeAccumulationMicroBatchObjective(mbInput, mbTarget, loss);
         long mbTokens = DistributedTraining.DistributedTapeCoordinator<T>.CountValidElements(alignedTarget, loss);
-        if (mbTokens <= 0) return;
+        DistributedTraining.SyncBatchNormStep<T>.Current?.SetScoredTargets(mbTokens);
+        if (mbTokens <= 0 && DistributedTraining.SyncBatchNormStep<T>.Current is null) return;
 
         double mbUnscaledLoss = ReadScalarLossAsDouble(lossTensor);
         var lossForBackward = ScaleLossForMixedPrecision(mpCtx, lossTensor);
@@ -9633,6 +9648,12 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         var finalGrads = new Dictionary<Tensor<T>, Tensor<T>>(
             selectedParameters.Count,
             Helpers.TensorReferenceComparer<Tensor<T>>.Instance);
+
+        if (DistributedTraining.SyncBatchNormStep<T>.Current is { } batchNorm)
+        {
+            batchNorm.SetScoredTargets(lastTokens);
+            batchNorm.RequireScoredTargets();
+        }
 
         if (localTotalTokens <= 0)
             return finalGrads;
@@ -18458,6 +18479,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         AccumulationLogicalBatchExamples = _distributedCoordinator is { } exampleCoordinator
             ? checked((int)exampleCoordinator.SumAcrossRanks(expected.Length == 0 ? 0 : LeadingAxisExamples(input)))
             : null;
+        using var batchNorm = BeginSyncBatchNormStep(input.Length == 0 || expected.Length == 0 ? 0 : 1);
         try
         {
             TrainWithTapeCore(input, expected, optimizer);

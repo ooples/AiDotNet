@@ -55,6 +55,9 @@ public class ShardingConfiguration<T> : IShardingConfiguration<T>
     /// <inheritdoc/>
     public int GradientBucketSizeBytes { get; set; } = 25 * 1024 * 1024;
 
+    /// <inheritdoc/>
+    public bool SyncBatchNorm { get; set; }
+
     /// <summary>
     /// Creates a new sharding configuration with the specified communication backend.
     /// </summary>

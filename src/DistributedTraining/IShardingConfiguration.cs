@@ -195,4 +195,18 @@ public interface IShardingConfiguration<T>
     /// <para>Default: 25 MiB (26,214,400 bytes)</para>
     /// </remarks>
     int GradientBucketSizeBytes { get; }
+
+    /// <summary>
+    /// Gets whether batch normalization uses the mean and variance of all processes' rows instead of each process's own.
+    /// </summary>
+    /// <remarks>
+    /// <para><b>For Beginners:</b>
+    /// Batch normalization rescales values using the average of the current batch. With several processes, each one sees
+    /// only its part of the batch, so its average is less exact. This makes them share one average, as a single process
+    /// with the whole batch would compute it. It helps most when each process has few rows, and costs two extra
+    /// exchanges per batch normalization layer in every step. It has no effect with one process.
+    /// </para>
+    /// <para>Default: false</para>
+    /// </remarks>
+    bool SyncBatchNorm { get; }
 }

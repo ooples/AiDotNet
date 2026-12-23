@@ -476,7 +476,10 @@ internal sealed class TapeTrainingStepper<T>
         // A beforeUpdate hook (quantization-aware training restores shadow weights between backward and update) has no
         // place in a fused plan, and an objective that already contains the optimizer's regularization must not get
         // the plan's L2 on top.
-        if (beforeUpdate is null
+        // Synchronized batch normalization exchanges values within the forward and backward passes, which a plan cannot.
+        bool synchronizesBatchNorm = owner is NeuralNetworks.NeuralNetworkBase<T>
+            { DistributedCoordinator: { SyncBatchNorm: true, WorldSize: > 1 } };
+        if (beforeUpdate is null && !synchronizesBatchNorm
             && (applyOptimizerRegularization || FusedTrainingSession<T>.OptimizerRegularizationOf(optimizer) is null)
             && ForOwner(optimizer).TryClosureObjectiveStep(parameters, objective, optimizer, onGradients,
                 modelGradientClip, out T compiledLoss, graphBreakReason))
@@ -1228,6 +1231,13 @@ internal sealed class TapeTrainingStepper<T>
         else if (hasNonEmpty && distNet.HasLazyUninitializedLayers())
         {
             WarmupNetworkInInferenceMode(distNet, input, target, recomputeForward);
+        }
+
+        using var batchNorm = DistributedTraining.SyncBatchNormStep<T>.Begin(distCoord, hasNonEmpty ? 1 : 0, distNet);
+        if (batchNorm is not null && objectiveTerms is not null)
+        {
+            throw new NotSupportedException(
+                "SyncBatchNorm on several processes does not support a training step made of separate objective terms yet.");
         }
 
         if (!hasNonEmpty)

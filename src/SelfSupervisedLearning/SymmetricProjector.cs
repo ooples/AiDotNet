@@ -331,7 +331,13 @@ public class SymmetricProjector<T> : IProjectorHead<T>, AiDotNet.Models.Paramete
             Tensor<T> output;
             Tensor<T> mean;
             Tensor<T> variance;
-            if (AiDotNet.Tensors.Engines.Compilation.GraphMode.IsActive && batch > 1)
+            long count = batch;
+            if (AiDotNet.DistributedTraining.SyncBatchNormFunction<T>.TryNormalize(Engine, input, gamma, beta, BatchNormEpsilon)
+                is { } synchronized)
+            {
+                (output, mean, variance, count) = synchronized;
+            }
+            else if (AiDotNet.Tensors.Engines.Compilation.GraphMode.IsActive && batch > 1)
             {
                 mean = Engine.ReduceMean(input, new[] { 0 }, keepDims: false);
                 var centered = Engine.TensorSubtract(input, Engine.TensorBroadcastTo(Engine.Reshape(mean, new[] { 1, dim }), new[] { batch, dim }));
@@ -347,7 +353,7 @@ public class SymmetricProjector<T> : IProjectorHead<T>, AiDotNet.Models.Paramete
                 output = Engine.BatchNorm(input, gamma, beta, BatchNormEpsilon, out mean, out variance);
             }
 
-            double unbias = batch > 1 ? batch / (batch - 1.0) : 1.0;
+            double unbias = count > 1 ? count / (count - 1.0) : 1.0;
             if (!AiDotNet.Training.CompiledStepRandom<T>.InNonStepForward)
             using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
             {

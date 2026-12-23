@@ -798,6 +798,11 @@ public partial class BatchNormalizationLayer<T> : LayerBase<T>, ILayerSerializat
         return applied ? output : Engine.ReLU(output);
     }
 
+    /// <inheritdoc/>
+    internal override string? CompiledTrainingGraphBreakReason => DistributedTraining.SyncBatchNormStep<T>.Current is null
+        ? null
+        : "synchronized batch normalization exchanges values between processes in every forward and backward pass";
+
     /// <inheritdoc />
     protected override Tensor<T> ForwardTraced(Tensor<T> input)
     {
@@ -922,7 +927,12 @@ public partial class BatchNormalizationLayer<T> : LayerBase<T>, ILayerSerializat
         // Recalibration (OverwriteRunningStatistics) takes the batch-statistics branch whatever the layer's mode, so
         // a caller that forces evaluation mode mid-forward (several PredictCore overrides do) cannot silently turn a
         // recalibration pass into an ordinary inference pass over stale statistics.
-        if ((IsTrainingMode || OverwriteRunningStatistics) && valuesPerFeature > 1)
+        // With synchronized batch normalization the values of every process count, also where this one has a single value.
+        var shared = IsTrainingMode && !OverwriteRunningStatistics
+            ? DistributedTraining.SyncBatchNormFunction<T>.TryNormalize(Engine, input, _gamma, _beta, NumOps.ToDouble(_epsilon))
+            : null;
+        long statisticsCount = shared?.Count ?? valuesPerFeature;
+        if ((IsTrainingMode || OverwriteRunningStatistics) && statisticsCount > 1)
         {
             Tensor<T> output;
             Tensor<T> batchMean;
@@ -930,7 +940,11 @@ public partial class BatchNormalizationLayer<T> : LayerBase<T>, ILayerSerializat
             bool canUseDirectRecordedFloat4D = typeof(T) == typeof(float) && input.Rank == 4
                 && input.IsContiguous && _gamma.IsContiguous && _beta.IsContiguous
                 && _gamma.Length == input._shape[1] && _beta.Length == input._shape[1];
-            if (AiDotNet.Tensors.Engines.Compilation.GraphMode.IsActive
+            if (shared is { } synchronized)
+            {
+                (output, batchMean, batchVariance, _) = synchronized;
+            }
+            else if (AiDotNet.Tensors.Engines.Compilation.GraphMode.IsActive
                 && !canUseDirectRecordedFloat4D
                 && input.Rank >= 2
                 && input.Shape[1] == _runningMean.Length)
@@ -1030,7 +1044,7 @@ public partial class BatchNormalizationLayer<T> : LayerBase<T>, ILayerSerializat
                 // The batch normalizes with its biased variance, but the inference statistic is the unbiased
                 // estimate m/(m-1)·σ²_B over the m values per feature (Ioffe & Szegedy 2015, Algorithm 2; PyTorch's
                 // running_var).
-                T unbiased = OverwriteRunningStatistics ? NumOps.One : NumOps.FromDouble(valuesPerFeature / (valuesPerFeature - 1.0));
+                T unbiased = OverwriteRunningStatistics ? NumOps.One : NumOps.FromDouble(statisticsCount / (statisticsCount - 1.0));
                 AiDotNet.Tensors.Engines.RunningStatistics.UpdateInPlace(Engine, _runningVariance, batchVariance,
                     momentum, NumOps.Multiply(oneMinusMomentum, unbiased));
                 // Bump tensor versions so ConvolutionBatchNormFolding's engine-side folded-weight cache

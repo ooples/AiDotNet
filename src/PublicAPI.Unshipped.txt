@@ -25580,6 +25580,9 @@ AiDotNet.DistributedTraining.CommunicationBackendBase<T>.CollectiveCount.get -> 
 AiDotNet.DistributedTraining.CommunicationBackendBase<T>.DrainAsyncCollectives() -> void
 AiDotNet.DistributedTraining.CommunicationBackendBase<T>.RecordCollectiveDurationTicks(long elapsedStopwatchTicks) -> void
 AiDotNet.DistributedTraining.CommunicationBackendBase<T>.TotalCollectiveMilliseconds.get -> double
+AiDotNet.DistributedTraining.IShardingConfiguration<T>.SyncBatchNorm.get -> bool
+AiDotNet.DistributedTraining.ShardingConfiguration<T>.SyncBatchNorm.get -> bool
+AiDotNet.DistributedTraining.ShardingConfiguration<T>.SyncBatchNorm.set -> void
 AiDotNet.DistributedTraining.IAsyncCollectiveHandle
 AiDotNet.DistributedTraining.IAsyncCollectiveHandle.Elapsed.get -> System.TimeSpan
 AiDotNet.DistributedTraining.IAsyncCollectiveHandle.IsCompleted.get -> bool
