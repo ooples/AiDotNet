@@ -92,11 +92,17 @@ public class ExplainableBoostingClassifierOptions<T> : ClassifierOptions<T>
     public double ValidationSize { get; set; } = 0.15;
 
     /// <summary>
-    /// Gets or sets the number of initial cyclic rounds whose two-leaf trees split at a random cut.
+    /// Gets or sets the number of initial cyclic rounds whose trees split at random cuts.
     /// </summary>
     /// <value>Default is 75, InterpretML's default.</value>
     /// <remarks>Random cuts smooth the shape functions before the gain-driven rounds start.</remarks>
     public int SmoothingRounds { get; set; } = 75;
+
+    /// <summary>
+    /// Gets or sets how many rounds cut the feature pairs at random places before the cuts are searched for.
+    /// </summary>
+    /// <value>Default is 75, InterpretML's interaction_smoothing_rounds for classification; 0 turns them off.</value>
+    public int InteractionSmoothingRounds { get; set; } = 75;
 
     /// <summary>
     /// Gets or sets the greedy ratio: after each cyclic pass that measures every term's gain, this many rounds'
@@ -104,6 +110,23 @@ public class ExplainableBoostingClassifierOptions<T> : ClassifierOptions<T>
     /// </summary>
     /// <value>Default is 10, InterpretML's default. 0 boosts cyclically only.</value>
     public double GreedyRatio { get; set; } = 10.0;
+
+    /// <summary>
+    /// Gets or sets which share of the cyclic rounds changes the model, from 0 to 1.
+    /// </summary>
+    /// <value>Default is 0, InterpretML's cyclic_progress: a cyclic round only measures the gains that the greedy rounds
+    /// then follow. With <see cref="GreedyRatio"/> 0 every cyclic round changes the model.</value>
+    public double CyclicProgress { get; set; }
+
+    /// <summary>
+    /// Gets or sets the most leaves of the tree that one step fits to a feature.
+    /// </summary>
+    /// <value>Default is 2 (one cut), InterpretML's max_leaves for classification. At least 2.</value>
+    /// <remarks>
+    /// The random cuts of the smoothing rounds make this many slices of each feature, in pairs too. A searched step on a pair
+    /// always has three leaves, as in InterpretML.
+    /// </remarks>
+    public int MaxLeaves { get; set; } = 2;
 
     /// <summary>
     /// Gets or sets the most boosting rounds (a round is one step per feature).
@@ -130,32 +153,39 @@ public class ExplainableBoostingClassifierOptions<T> : ClassifierOptions<T>
     public double EarlyStoppingTolerance { get; set; } = 1e-5;
 
     /// <summary>
-    /// Gets or sets the maximum number of pairwise interactions to detect.
+    /// Gets or sets how many feature pairs are fitted, or null to derive it from <see cref="InteractionsPerFeature"/>.
     /// </summary>
-    /// <value>Default is 10.</value>
+    /// <value>Default is null. 0 fits no pairs (a pure additive model).</value>
     /// <remarks>
-    /// Set to 0 to disable interaction detection (pure additive model).
+    /// Every outer bag ranks the pairs on its own training rows, the ranks are averaged over the bags, and this many pairs
+    /// of best mean rank are fitted in every bag. Fewer pairs make the model easier to read.
     /// </remarks>
-    public int MaxInteractions { get; set; } = 10;
+    public int? MaxInteractions { get; set; }
 
     /// <summary>
-    /// Gets or sets the maximum number of features to consider when searching for interactions.
+    /// Gets or sets how many pairs are fitted per feature when <see cref="MaxInteractions"/> is null, rounded up over all
+    /// features.
     /// </summary>
-    /// <value>Default is 10.</value>
-    /// <remarks>
-    /// Limits the candidate feature pairs for interaction detection.
-    /// Increase for broader search at the cost of additional compute.
-    /// </remarks>
-    public int MaxInteractionFeatures { get; set; } = 10;
+    /// <value>Default is 3, InterpretML's interactions='3x' for classification.</value>
+    public double InteractionsPerFeature { get; set; } = 3.0;
 
     /// <summary>
-    /// Gets or sets the maximum number of bins for interaction terms.
+    /// Gets or sets how many features, counted from the first, can take part in a pair.
     /// </summary>
-    /// <value>Default is 32.</value>
+    /// <value>Default is every feature, as in InterpretML.</value>
     /// <remarks>
-    /// Interaction terms use fewer bins than main effects to reduce complexity.
+    /// A limit saves time with many features, but only makes sense when the most important ones come first.
     /// </remarks>
-    public int MaxInteractionBins { get; set; } = 32;
+    public int MaxInteractionFeatures { get; set; } = int.MaxValue;
+
+    /// <summary>
+    /// Gets or sets the most bins per feature in a pair's grid.
+    /// </summary>
+    /// <value>Default is 64, InterpretML's max_interaction_bins. At least 2.</value>
+    /// <remarks>
+    /// A pair is fitted on a coarser grid than the single features, because its rows spread over many more cells.
+    /// </remarks>
+    public int MaxInteractionBins { get; set; } = 64;
 
     /// <summary>
     /// Gets or sets early stopping rounds: boosting stops once the best validation loss of the last this-many

@@ -27,15 +27,25 @@ namespace AiDotNet.Models.Options;
 public class ExplainableBoostingMachineOptions : DecisionTreeOptions
 {
     /// <summary>
+    /// Creates options with InterpretML's ExplainableBoostingRegressor defaults. The inherited
+    /// <see cref="DecisionTreeOptions.MinSamplesLeaf"/> starts at 4 here (min_samples_leaf=4). It holds for every cut that
+    /// is searched for, not for the random cuts of the smoothing rounds.
+    /// </summary>
+    public ExplainableBoostingMachineOptions()
+    {
+        MinSamplesLeaf = 4;
+    }
+
+    /// <summary>
     /// Gets or sets the number of outer boosting iterations.
     /// </summary>
-    /// <value>Default is 5000.</value>
+    /// <value>Default is 50000, InterpretML's max_rounds. Early stopping normally ends the training long before.</value>
     /// <remarks>
     /// More iterations generally improve accuracy but increase training time.
     /// EBM typically needs more iterations than traditional gradient boosting
     /// because it trains features one at a time.
     /// </remarks>
-    public int NumberOfOuterIterations { get; set; } = 5000;
+    public int NumberOfOuterIterations { get; set; } = 50000;
 
     /// <summary>
     /// Gets or sets the number of inner boosting iterations per feature.
@@ -60,7 +70,7 @@ public class ExplainableBoostingMachineOptions : DecisionTreeOptions
     /// <summary>
     /// Gets or sets the maximum number of bins for continuous features.
     /// </summary>
-    /// <value>Default is 256.</value>
+    /// <value>Default is 1024, as in InterpretML.</value>
     /// <remarks>
     /// <para>
     /// Continuous features are binned to speed up training and create interpretable
@@ -72,25 +82,90 @@ public class ExplainableBoostingMachineOptions : DecisionTreeOptions
     /// 10-20, etc.). More bins means more precise shapes but takes longer to train.
     /// </para>
     /// </remarks>
-    public int MaxBins { get; set; } = 256;
+    public int MaxBins { get; set; } = 1024;
 
     /// <summary>
-    /// Gets or sets the maximum number of interaction terms to consider.
+    /// Gets or sets how many rounds cut the features at random places before the cuts are searched for.
     /// </summary>
-    /// <value>Default is 10.</value>
+    /// <value>Default is 500, InterpretML's smoothing_rounds for regression; 0 turns them off.</value>
     /// <remarks>
     /// <para>
-    /// Interaction terms capture how pairs of features work together. For example,
-    /// the effect of "age" might depend on "income". More interactions can improve
-    /// accuracy but reduce interpretability. As in InterpretML, every outer bag ranks the pairs on its own training rows,
-    /// the ranks are averaged over the bags, and this many pairs of best mean rank are fitted in every bag.
+    /// The average of many small steps with random cuts is a smooth curve, which generalizes better than the few best cuts
+    /// repeated over and over. Early stopping only starts to count after these rounds.
     /// </para>
-    /// <para><b>For Beginners:</b> Sometimes two features together have an effect that
-    /// neither has alone. For example, "hot weather" and "ice cream store nearby" together
-    /// boost ice cream sales more than you'd expect from each alone. Interactions capture this.
-    /// </para>
+    /// <para><b>For Beginners:</b> These first rounds sketch the broad outline of every curve. The rounds after them add
+    /// the sharp details that the data support.</para>
     /// </remarks>
-    public int MaxInteractionBins { get; set; } = 10;
+    public int SmoothingRounds { get; set; } = 500;
+
+    /// <summary>
+    /// Gets or sets how many rounds cut the feature pairs at random places before the cuts are searched for.
+    /// </summary>
+    /// <value>Default is 100, InterpretML's interaction_smoothing_rounds for regression; 0 turns them off.</value>
+    public int InteractionSmoothingRounds { get; set; } = 100;
+
+    /// <summary>
+    /// Gets or sets how many greedy rounds follow each cyclic round once the smoothing rounds are over.
+    /// </summary>
+    /// <value>Default is 10, InterpretML's greedy_ratio; 0 boosts in cyclic rounds only.</value>
+    /// <remarks>
+    /// <para>
+    /// A greedy round takes as many steps as there are features (or pairs), each on the one with the largest expected gain.
+    /// </para>
+    /// <para><b>For Beginners:</b> Instead of working on every feature equally often, the model spends most of its time on
+    /// the features where there is still something to learn.</para>
+    /// </remarks>
+    public double GreedyRatio { get; set; } = 10.0;
+
+    /// <summary>
+    /// Gets or sets which share of the cyclic rounds changes the model, from 0 to 1.
+    /// </summary>
+    /// <value>Default is 0, InterpretML's cyclic_progress: a cyclic round only measures the gains that the greedy rounds
+    /// then follow. With <see cref="GreedyRatio"/> 0 every cyclic round changes the model.</value>
+    public double CyclicProgress { get; set; }
+
+    /// <summary>
+    /// Gets or sets the most leaves of the tree that one step fits to a feature.
+    /// </summary>
+    /// <value>Default is 2 (one cut), InterpretML's max_leaves for regression. At least 2.</value>
+    /// <remarks>
+    /// The random cuts of the smoothing rounds make this many slices of each feature, in pairs too. A searched step on a pair
+    /// always has three leaves, as in InterpretML.
+    /// </remarks>
+    public int MaxLeaves { get; set; } = 2;
+
+    /// <summary>
+    /// Gets or sets how many feature pairs are fitted, or null to derive it from <see cref="InteractionsPerFeature"/>.
+    /// </summary>
+    /// <value>Default is null.</value>
+    /// <remarks>
+    /// <para>
+    /// Every outer bag ranks the pairs on its own training rows, the ranks are averaged over the bags, and this many pairs
+    /// of best mean rank are fitted in every bag. Fewer pairs make the model easier to read.
+    /// </para>
+    /// <para><b>For Beginners:</b> Sometimes two features together have an effect that neither has alone. For example,
+    /// "hot weather" and "ice cream store nearby" together boost ice cream sales more than you'd expect from each alone.
+    /// Interactions capture this.</para>
+    /// </remarks>
+    public int? MaxInteractions { get; set; }
+
+    /// <summary>
+    /// Gets or sets how many pairs are fitted per feature when <see cref="MaxInteractions"/> is null, rounded up over all
+    /// features.
+    /// </summary>
+    /// <value>Default is 5, InterpretML's interactions='5x' for regression.</value>
+    public double InteractionsPerFeature { get; set; } = 5.0;
+
+    /// <summary>
+    /// Gets or sets the most bins per feature in a pair's grid.
+    /// </summary>
+    /// <value>Default is 64, InterpretML's max_interaction_bins. At least 2.</value>
+    /// <remarks>
+    /// <para>A pair is fitted on a coarser grid than the single features, because its rows spread over many more cells.</para>
+    /// <para><b>Changed meaning:</b> up to version 0.236.1 this setting was the number of pairs to fit. That is now
+    /// <see cref="MaxInteractions"/>.</para>
+    /// </remarks>
+    public int MaxInteractionBins { get; set; } = 64;
 
     /// <summary>
     /// Gets or sets whether to automatically detect and include pairwise interactions.
@@ -103,14 +178,14 @@ public class ExplainableBoostingMachineOptions : DecisionTreeOptions
     public bool DetectInteractions { get; set; } = true;
 
     /// <summary>
-    /// Gets or sets the minimum samples required in each bin.
+    /// Gets or sets how many rows a bin should hold on average at least.
     /// </summary>
-    /// <value>Default is 2.</value>
+    /// <value>Default is 1, as in InterpretML.</value>
     /// <remarks>
-    /// Bins with fewer samples than this will be merged with adjacent bins.
-    /// Higher values provide more robust estimates but coarser shape functions.
+    /// This limits the number of bins to the number of rows divided by this value. Higher values give coarser curves. How
+    /// many rows a leaf needs is a separate setting, <see cref="DecisionTreeOptions.MinSamplesLeaf"/>.
     /// </remarks>
-    public int MinSamplesPerBin { get; set; } = 2;
+    public int MinSamplesPerBin { get; set; } = 1;
 
     /// <summary>
     /// Gets or sets the subsampling ratio for each iteration.
@@ -128,8 +203,8 @@ public class ExplainableBoostingMachineOptions : DecisionTreeOptions
     /// </summary>
     /// <value>Default is true.</value>
     /// <remarks>
-    /// When true, features are updated in a fixed cyclic order. When false,
-    /// features are randomly selected each iteration (can improve robustness).
+    /// When true, a cyclic round visits the features in their fixed order. When false, their order is drawn anew for every
+    /// cyclic round. With greedy rounds (<see cref="GreedyRatio"/> above 0) it is always drawn anew, as in InterpretML.
     /// </remarks>
     public bool CyclicTraining { get; set; } = true;
 
@@ -153,6 +228,17 @@ public class ExplainableBoostingMachineOptions : DecisionTreeOptions
     public int? EarlyStoppingRounds { get; set; } = 100;
 
     /// <summary>
+    /// Gets or sets by which share of itself the held-out error must fall within <see cref="EarlyStoppingRounds"/> rounds
+    /// for the boosting to go on.
+    /// </summary>
+    /// <value>Default is 1e-5, InterpretML's early_stopping_tolerance.</value>
+    /// <remarks>
+    /// A negative value keeps boosting a little beyond the lowest error. The step with the lowest held-out error is still
+    /// the one that is kept.
+    /// </remarks>
+    public double EarlyStoppingTolerance { get; set; } = 1e-5;
+
+    /// <summary>
     /// Gets or sets the number of outer bags: independent boosting runs, each with its own random validation split,
     /// whose shape functions, interaction terms and intercepts are averaged.
     /// </summary>
@@ -161,7 +247,7 @@ public class ExplainableBoostingMachineOptions : DecisionTreeOptions
     /// <para>
     /// Averaging the bags smooths the shape functions and lowers the variance of the fit. Values below 1 are treated
     /// as 1. Training time grows linearly with the number of bags. When nothing random separates the bags (early
-    /// stopping off, <see cref="CyclicTraining"/> on and <see cref="SubsampleRatio"/> 1), they would all be the same fit,
+    /// stopping, smoothing rounds and greedy rounds off, <see cref="CyclicTraining"/> on and <see cref="SubsampleRatio"/> 1), they would all be the same fit,
     /// so one is trained.
     /// </para>
     /// <para><b>For Beginners:</b> This is how many separate models are trained and averaged. Each one holds out a

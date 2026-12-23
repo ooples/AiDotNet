@@ -30514,3 +30514,29 @@ override AiDotNet.Regression.DeepSurv<T>.GetOptions() -> AiDotNet.Models.Options
 AiDotNet.Regression.DeepHit<T>.DeepHit(AiDotNet.Models.Options.DeepHitOptions<T>? options = null) -> void
 *REMOVED*AiDotNet.Regression.DeepSurv<T>.DeepSurv(AiDotNet.Models.Options.DeepSurvOptions<T>? options = null, AiDotNet.Interfaces.IRegularization<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>? regularization = null) -> void
 AiDotNet.Regression.DeepSurv<T>.DeepSurv(AiDotNet.Models.Options.DeepSurvOptions<T>? options = null) -> void
+AiDotNet.Models.Options.ExplainableBoostingMachineOptions.SmoothingRounds.get -> int
+AiDotNet.Models.Options.ExplainableBoostingMachineOptions.SmoothingRounds.set -> void
+AiDotNet.Models.Options.ExplainableBoostingMachineOptions.InteractionSmoothingRounds.get -> int
+AiDotNet.Models.Options.ExplainableBoostingMachineOptions.InteractionSmoothingRounds.set -> void
+AiDotNet.Models.Options.ExplainableBoostingMachineOptions.GreedyRatio.get -> double
+AiDotNet.Models.Options.ExplainableBoostingMachineOptions.GreedyRatio.set -> void
+AiDotNet.Models.Options.ExplainableBoostingMachineOptions.CyclicProgress.get -> double
+AiDotNet.Models.Options.ExplainableBoostingMachineOptions.CyclicProgress.set -> void
+AiDotNet.Models.Options.ExplainableBoostingMachineOptions.MaxLeaves.get -> int
+AiDotNet.Models.Options.ExplainableBoostingMachineOptions.MaxLeaves.set -> void
+AiDotNet.Models.Options.ExplainableBoostingMachineOptions.EarlyStoppingTolerance.get -> double
+AiDotNet.Models.Options.ExplainableBoostingMachineOptions.EarlyStoppingTolerance.set -> void
+AiDotNet.Models.Options.ExplainableBoostingMachineOptions.MaxInteractions.get -> int?
+AiDotNet.Models.Options.ExplainableBoostingMachineOptions.MaxInteractions.set -> void
+AiDotNet.Models.Options.ExplainableBoostingMachineOptions.InteractionsPerFeature.get -> double
+AiDotNet.Models.Options.ExplainableBoostingMachineOptions.InteractionsPerFeature.set -> void
+AiDotNet.Models.Options.ExplainableBoostingClassifierOptions<T>.InteractionSmoothingRounds.get -> int
+AiDotNet.Models.Options.ExplainableBoostingClassifierOptions<T>.InteractionSmoothingRounds.set -> void
+AiDotNet.Models.Options.ExplainableBoostingClassifierOptions<T>.CyclicProgress.get -> double
+AiDotNet.Models.Options.ExplainableBoostingClassifierOptions<T>.CyclicProgress.set -> void
+AiDotNet.Models.Options.ExplainableBoostingClassifierOptions<T>.MaxLeaves.get -> int
+AiDotNet.Models.Options.ExplainableBoostingClassifierOptions<T>.MaxLeaves.set -> void
+AiDotNet.Models.Options.ExplainableBoostingClassifierOptions<T>.InteractionsPerFeature.get -> double
+AiDotNet.Models.Options.ExplainableBoostingClassifierOptions<T>.InteractionsPerFeature.set -> void
+*REMOVED*AiDotNet.Models.Options.ExplainableBoostingClassifierOptions<T>.MaxInteractions.get -> int
+AiDotNet.Models.Options.ExplainableBoostingClassifierOptions<T>.MaxInteractions.get -> int?

@@ -3,6 +3,7 @@ using System.Linq;
 using AiDotNet.Models.Options;
 using AiDotNet.Regression;
 using AiDotNet.Tensors.LinearAlgebra;
+using AiDotNet.TreeBoosting;
 using Xunit;
 
 namespace AiDotNet.Tests.UnitTests.Regression;
@@ -202,7 +203,8 @@ public class ExplainableBoostingMachineRegressionFitTests
             NumberOfOuterIterations = 1,
             LearningRate = 1.0,
             SubsampleRatio = 1.0,
-            MinSamplesPerBin = 1,
+            MinSamplesLeaf = 1,
+            SmoothingRounds = 0,
             DetectInteractions = false,
             ShapeSmoothing = 0.0,
             EarlyStoppingRounds = null,
@@ -216,8 +218,8 @@ public class ExplainableBoostingMachineRegressionFitTests
     }
 
     /// <summary>
-    /// A round whose subsample holds fewer rows than MinSamplesPerBin leaves the shape unchanged: a single row must not
-    /// move the whole feature (4 rows, SubsampleRatio 0.25, MinSamplesPerBin 2: every prediction stays the mean).
+    /// A round whose subsample holds fewer rows than MinSamplesLeaf leaves the shape unchanged: a single row must not
+    /// move the whole feature (4 rows, SubsampleRatio 0.25, MinSamplesLeaf 2: every prediction stays the mean).
     /// </summary>
     [Fact]
     [Trait("category", "unit")]
@@ -229,7 +231,7 @@ public class ExplainableBoostingMachineRegressionFitTests
             NumberOfOuterIterations = 20,
             LearningRate = 0.5,
             SubsampleRatio = 0.25,
-            MinSamplesPerBin = 2,
+            MinSamplesLeaf = 2,
             DetectInteractions = false,
             ShapeSmoothing = 0.0,
             EarlyStoppingRounds = null,
@@ -264,7 +266,7 @@ public class ExplainableBoostingMachineRegressionFitTests
     }
 
     /// <summary>
-    /// With no validation split, a cyclic feature order and no row subsampling, every outer bag is the same fit, so the
+    /// With no validation split, random cuts, greedy rounds or row subsampling and a fixed feature order, every outer bag is the same fit, so the
     /// model fits it once: the predictions equal those of a single bag.
     /// </summary>
     [Fact]
@@ -280,6 +282,9 @@ public class ExplainableBoostingMachineRegressionFitTests
                 OuterBags = bags,
                 EarlyStoppingRounds = null,
                 CyclicTraining = true,
+                SmoothingRounds = 0,
+                InteractionSmoothingRounds = 0,
+                GreedyRatio = 0,
                 SubsampleRatio = 1.0,
                 NumberOfOuterIterations = 50
             });
@@ -289,6 +294,7 @@ public class ExplainableBoostingMachineRegressionFitTests
 
         Assert.Equal(Predict(Fit(1), x), Predict(Fit(14), x));
     }
+
     /// <summary>
     /// The pairs are chosen as InterpretML 0.7.8's EBMModel.fit merges its bags' FAST rankings: per-bag ranks
     /// (strongest first) averaged over the bags, lowest mean rank kept. The expected values come from running that
@@ -303,11 +309,63 @@ public class ExplainableBoostingMachineRegressionFitTests
         var gains = new[] { new[] { 100.0, 1, 2 }, new[] { 0.1, 0.3, 0.2 }, new[] { 0.1, 0.3, 0.2 } };
 
         Assert.Equal(new[] { (0, 2) },
-            ExplainableBoostingMachineRegression<double>.PoolPairRanks(candidates, gains, 1).ToArray());
+            AdditiveModelFitter.PoolPairRanks(candidates, gains, 1).ToArray());
         Assert.Equal(new[] { (0, 2), (1, 2) },
-            ExplainableBoostingMachineRegression<double>.PoolPairRanks(candidates, gains, 2).ToArray());
+            AdditiveModelFitter.PoolPairRanks(candidates, gains, 2).ToArray());
         // Equal strengths: Python's reverse tuple sort ranks the larger indices first.
         Assert.Equal(new[] { (1, 2), (0, 2) },
-            ExplainableBoostingMachineRegression<double>.PoolPairRanks(candidates, new[] { new double[3] }, 2).ToArray());
+            AdditiveModelFitter.PoolPairRanks(candidates, new[] { new double[3] }, 2).ToArray());
+    }
+
+    /// <summary>
+    /// MaxInteractionBins used to be the number of pairs (default 10) and is now the bins per feature in a pair. A model
+    /// saved by an earlier version, whose payload starts with the tree depth, is refused, so its 10 is never read as bins.
+    /// </summary>
+    [Fact]
+    [Trait("category", "unit")]
+    public void Model_saved_by_an_earlier_version_is_refused_and_changes_no_setting()
+    {
+        var options = new ExplainableBoostingMachineOptions();
+        var model = new ExplainableBoostingMachineRegression<double>(options);
+        byte[] old = new[] { 10, 2, 1, -1, 0, 10 }.SelectMany(BitConverter.GetBytes).ToArray();
+
+        var error = Assert.Throws<System.IO.InvalidDataException>(() => model.Deserialize(old));
+
+        Assert.Contains("saved by an earlier AiDotNet version", error.Message);
+        Assert.Equal(64, options.MaxInteractionBins);
+        Assert.Null(options.MaxInteractions);
+        Assert.Equal(5.0, options.InteractionsPerFeature);
+    }
+
+    /// <summary>The number of pairs and the size of their grids are separate settings.</summary>
+    [Fact]
+    [Trait("category", "unit")]
+    public void MaxInteractions_counts_pairs_and_MaxInteractionBins_sizes_their_grids()
+    {
+        var rng = new ReferenceLcg(7);
+        var x = new Matrix<double>(120, 4);
+        var y = new double[120];
+        for (int i = 0; i < 120; i++)
+        {
+            for (int f = 0; f < 4; f++) x[i, f] = rng.Uniform();
+            y[i] = x[i, 0] * x[i, 1] - x[i, 2] * x[i, 3];
+        }
+
+        ExplainableBoostingMachineRegression<double> Fit(int? pairs, double perFeature)
+        {
+            var model = new ExplainableBoostingMachineRegression<double>(new ExplainableBoostingMachineOptions
+            {
+                Seed = 1, OuterBags = 1, NumberOfOuterIterations = 5, MaxInteractions = pairs,
+                InteractionsPerFeature = perFeature, MaxInteractionBins = 7,
+            });
+            model.Train(x, new Vector<double>(y));
+            return model;
+        }
+
+        Assert.Equal(2, Fit(2, 5).InteractionTerms.Count);
+        Assert.Equal(3, Fit(null, 0.6).InteractionTerms.Count);
+        Assert.Equal(6, Fit(null, 5).InteractionTerms.Count);
+        Assert.Empty(Fit(0, 5).InteractionTerms);
+        Assert.All(Fit(2, 5).InteractionTerms.Values, grid => Assert.Equal((7, 7), (grid.Rows, grid.Columns)));
     }
 }

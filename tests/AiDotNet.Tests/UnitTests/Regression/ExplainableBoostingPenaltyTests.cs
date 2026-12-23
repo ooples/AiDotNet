@@ -69,7 +69,7 @@ public class ExplainableBoostingPenaltyTests
     private static ExplainableBoostingMachineOptions RegressorOptions() => new()
     {
         DetectInteractions = false, OuterBags = 1, EarlyStoppingRounds = null, LearningRate = 0.1,
-        NumberOfOuterIterations = 40, MinSamplesPerBin = 2, SubsampleRatio = 1, CyclicTraining = true, Seed = 1,
+        NumberOfOuterIterations = 40, MinSamplesLeaf = 2, MaxLeaves = 3, SmoothingRounds = 0, GreedyRatio = 0, SubsampleRatio = 1, CyclicTraining = true, Seed = 1,
     };
 
     // InterpretML sums in single precision, which leaves about 1e-8 (classifier) and 1e-6 (regressor).
@@ -156,6 +156,143 @@ public class ExplainableBoostingPenaltyTests
             var options = RegressorOptions();
             set(options);
             Assert.Throws<ArgumentOutOfRangeException>(() => new ExplainableBoostingMachineRegression<double>(options).Train(x, y));
+        }
+    }
+
+    // MaxInteractions, GreedyRatio, rounds, MinSamplesLeaf, then InterpretML's answers for the first 12 rows.
+    public static TheoryData<int, double, int, int, double[]> RegressorPairCases() => new()
+    {
+        { 1, 0, 1, 2, new[] { 5.805760760794782, 6.34579559977589, 8.384834973543443, 6.1150825044876465, 8.384834973543443, 6.34579559977589, 6.34579559977589, 8.384834973543443, 6.34579559977589, 8.384834973543443, 6.34579559977589, 5.805760760794782 } },
+        { 1, 0, 30, 2, new[] { 3.8733241568108863, 6.619487142202793, 15.917002872015908, 1.0557137873596956, 7.203336052753141, 3.154965030246223, 6.107420922702816, 14.431289731572537, -0.8559302640850848, 11.214231347084448, 3.770909419756558, -0.053826545812517335 } },
+        { 0, 3, 30, 2, new[] { -0.14112386814518896, 5.294017416578365, 16.559799835305096, 1.5299925050755059, 10.946987294143064, 2.2580109087778126, 4.4308314367357315, 15.99949780974858, 2.4171221983414712, 11.173478359878988, 1.3948249289351793, 3.1213737053912873 } },
+        { 1, 3, 30, 2, new[] { 3.6118425380145274, 6.497658790328692, 16.58232118815918, 0.47623434654313646, 7.43431555428297, 2.3296350188490633, 6.221927810497368, 14.94573965121621, -1.095549541518622, 11.245102469950238, 3.185921302696815, -0.0310892057194323 } },
+        { 3, 3, 60, 4, new[] { 6.6767159340324405, 7.256196597827304, 17.04307074079384, 0.08714628336581483, 5.128636742673896, 2.395396236473284, 7.067758860843627, 15.140641130506515, -3.4213651428702603, 11.369321476317829, 3.7311048080905653, -1.322027481008642 } },
+    };
+
+    public static TheoryData<int, double, int, int, double[]> ClassifierPairCases() => new()
+    {
+        { 1, 0, 1, 2, new[] { 0.4447610226737468, 0.4690848577021675, 0.5984499857535498, 0.4447610226737468, 0.6040642644130275, 0.4505512460116007, 0.4447610226737468, 0.5984499857535498, 0.4690848577021675, 0.6040642644130275, 0.4447610226737468, 0.4489275460964382 } },
+        { 1, 0, 30, 2, new[] { 0.5009344863255316, 0.3719431560834675, 0.8751405904668212, 0.16384239636810446, 0.8028853265852856, 0.10023416746275099, 0.3189065646021388, 0.9265704639819844, 0.059488002429927786, 0.9231229361608638, 0.16085771165415488, 0.15039229102807256 } },
+        { 0, 3, 30, 2, new[] { 0.09095101650170521, 0.3550896594491734, 0.9846796549079099, 0.18864462031711213, 0.9659169444790183, 0.07186046827629326, 0.21581234254439033, 0.9889776698196244, 0.24993538156016518, 0.9445011146593765, 0.06054174036019091, 0.3730738866512953 } },
+        { 1, 3, 30, 2, new[] { 0.42901950073561607, 0.39826426903556705, 0.9680215729809832, 0.13306137196676202, 0.7165166732956232, 0.06070099537688948, 0.34786668491469475, 0.9833970412200728, 0.02886078049939701, 0.9342310505011663, 0.11104008039137503, 0.14813140802479835 } },
+        { 3, 3, 60, 4, new[] { 0.5113481463986871, 0.7338422874918307, 0.9969496150164301, 0.009326258238268211, 0.37154188752290773, 0.0017059172951026024, 0.5299743310398919, 0.9991978065522016, 0.0017946228938106852, 0.99537476954961, 0.013495483667433583, 0.030328981963531735 } },
+    };
+
+    // Three features with 7, 6 and 5 levels, as pair_rows in the generator makes them.
+    private static (Matrix<double> X, double[] Y) PairData()
+    {
+        var x = new Matrix<double>(150, 3);
+        var y = new double[150];
+        for (int i = 0; i < 150; i++)
+        {
+            x[i, 0] = (i * 5 + i / 7) % 7;
+            x[i, 1] = (i * 3 + i / 11) % 6;
+            x[i, 2] = (i * 2 + i / 13) % 5;
+            y[i] = (x[i, 0] - 3) * (x[i, 1] - 2) + x[i, 2] * x[i, 2] + i * 37 % 11 / 4.0;
+        }
+
+        return (x, y);
+    }
+
+    /// <summary>The searched pair steps, the pair ranking and the greedy rounds follow InterpretML step for step.</summary>
+    [Theory]
+    [MemberData(nameof(RegressorPairCases))]
+    public void Regressor_pairs_and_greedy_rounds_match_interpret(int pairs, double greedyRatio, int rounds, int minSamplesLeaf,
+        double[] expected)
+    {
+        var (x, y) = PairData();
+        var model = new ExplainableBoostingMachineRegression<double>(new ExplainableBoostingMachineOptions
+        {
+            MaxInteractions = pairs, OuterBags = 1, EarlyStoppingRounds = null, SmoothingRounds = 0,
+            InteractionSmoothingRounds = 0, GreedyRatio = greedyRatio, LearningRate = 0.1, NumberOfOuterIterations = rounds,
+            MinSamplesLeaf = minSamplesLeaf,
+        });
+        model.Train(x, new Vector<double>(y));
+
+        Vector<double> actual = model.Predict(x);
+        for (int i = 0; i < expected.Length; i++) Assert.Equal(expected[i], actual[i], 5);
+    }
+
+    private static ExplainableBoostingClassifier<double> PairClassifier(int pairs, double greedyRatio, int rounds,
+        int minSamplesLeaf, int pairBins = 64)
+    {
+        var (x, y) = PairData();
+        var model = new ExplainableBoostingClassifier<double>(new ExplainableBoostingClassifierOptions<double>
+        {
+            MaxInteractions = pairs, OuterBags = 1, ValidationSize = 0, EarlyStoppingRounds = 0, SmoothingRounds = 0,
+            InteractionSmoothingRounds = 0, GreedyRatio = greedyRatio, LearningRate = 0.1, MaxRounds = rounds,
+            MinSamplesLeaf = minSamplesLeaf, MaxInteractionBins = pairBins, Seed = 1,
+        });
+        model.Train(x, new Vector<double>(y.Select(v => v > 6 ? 1.0 : 0.0).ToArray()));
+        return model;
+    }
+
+    /// <summary>The pair grids used to be boosted for InnerBags rounds, which is 0 by default, so they stayed zero.</summary>
+    [Theory]
+    [MemberData(nameof(ClassifierPairCases))]
+    public void Classifier_pairs_and_greedy_rounds_match_interpret(int pairs, double greedyRatio, int rounds, int minSamplesLeaf,
+        double[] expected)
+    {
+        Matrix<double> actual = PairClassifier(pairs, greedyRatio, rounds, minSamplesLeaf).PredictProbabilities(PairData().X);
+        for (int i = 0; i < expected.Length; i++) Assert.Equal(expected[i], actual[i, 1], 6);
+    }
+
+    /// <summary>
+    /// A classifier saved before the pair-grid layout was recorded put every bin past the end of a grid into its last row
+    /// or column. It keeps those predictions after loading.
+    /// </summary>
+    [Fact]
+    public void Classifier_saved_with_clamped_pair_grids_predicts_as_it_was_saved()
+    {
+        var model = PairClassifier(pairs: 1, greedyRatio: 0, rounds: 30, minSamplesLeaf: 2, pairBins: 3);
+        var ((f1, f2), grid) = (model.InteractionTerms.Keys.Single(), model.InteractionTerms.Values.Single());
+        Assert.Equal((3, 3), (grid.Rows, grid.Columns));
+
+        // The payload of an earlier version has no layout entry; renaming the entry leaves it without one.
+        byte[] payload = model.Serialize();
+        byte[] name = System.Text.Encoding.UTF8.GetBytes("$pairGridLayout");
+        int at = Enumerable.Range(0, payload.Length - name.Length).Single(i => name.Select((b, k) => payload[i + k] == b).All(same => same));
+        payload[at + 1] = (byte)'q';
+        var loaded = new ExplainableBoostingClassifier<double>(ClassifierOptions());
+        loaded.Deserialize(payload);
+
+        // Every level is one bin, so a row's value is its bin.
+        var (x, _) = PairData();
+        for (int i = 0; i < 40; i++)
+        {
+            double expected = grid[Math.Min((int)x[i, f1], 2), Math.Min((int)x[i, f2], 2)];
+            Assert.Equal(expected, loaded.ExplainPrediction(x.GetRow(i))[$"interaction_{f1}x{f2}"]);
+        }
+    }
+
+    /// <summary>A setting the boosting cannot use is refused instead of quietly changing the fit.</summary>
+    [Fact]
+    public void Unusable_boosting_settings_are_refused()
+    {
+        var (x, y, _) = Data(1);
+        foreach (var set in new Action<ExplainableBoostingMachineOptions>[]
+                 {
+                     o => o.SmoothingRounds = -1, o => o.InteractionSmoothingRounds = -1, o => o.GreedyRatio = -1,
+                     o => o.GreedyRatio = double.NaN, o => o.CyclicProgress = 1.5, o => o.MaxLeaves = 1,
+                     o => o.MaxInteractionBins = 1, o => o.MaxInteractions = -1, o => o.InteractionsPerFeature = double.NaN,
+                     o => o.EarlyStoppingTolerance = double.NaN,
+                 })
+        {
+            var options = RegressorOptions();
+            set(options);
+            Assert.Throws<ArgumentOutOfRangeException>(() => new ExplainableBoostingMachineRegression<double>(options).Train(x, y));
+        }
+
+        foreach (var set in new Action<ExplainableBoostingClassifierOptions<double>>[]
+                 {
+                     o => o.SmoothingRounds = -1, o => o.InteractionSmoothingRounds = -1, o => o.GreedyRatio = -1,
+                     o => o.CyclicProgress = 1.5, o => o.MaxLeaves = 1, o => o.MaxInteractionBins = 1,
+                     o => o.MaxInteractions = -1, o => o.InteractionsPerFeature = double.NaN, o => o.InnerBags = -1,
+                 })
+        {
+            var options = ClassifierOptions();
+            set(options);
+            Assert.Throws<ArgumentOutOfRangeException>(() => new ExplainableBoostingClassifier<double>(options).Train(x, y));
         }
     }
 }

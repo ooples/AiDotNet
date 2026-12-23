@@ -172,6 +172,7 @@ public partial class ExplainableBoostingClassifier<T> : EnsembleClassifierBase<T
         AdditiveShapes.RequireStrength(_options.L1Regularization, nameof(_options.L1Regularization));
         AdditiveShapes.RequireStrength(_options.L2Regularization, nameof(_options.L2Regularization));
         AdditiveShapes.RequireStrength(_options.ShapeSmoothing, nameof(_options.ShapeSmoothing));
+        ValidateBoostingOptions();
 
         _numFeatures = x.Columns;
         int n = x.Rows;
@@ -196,46 +197,16 @@ public partial class ExplainableBoostingClassifier<T> : EnsembleClassifierBase<T
         // Convert to binary labels
         T positiveClass = ClassLabels[ClassLabels.Length - 1];
         var yBinary = engine.TensorEquals(y.AsTensor(), positiveClass).ToVector();
-        int posCount = engine.TensorCountNonzero(yBinary.AsTensor());
 
-        // Initialize intercept as log-odds of prior
-        double p = Math.Max(1e-10, Math.Min(1 - 1e-10, (double)posCount / n));
-        _intercept = NumOps.FromDouble(Math.Log(p / (1 - p)));
-
-        // Create bins for each feature
+        // Create bins for each feature, and map the samples to them
         CreateBins(x);
-
-        // Initialize shape functions to zero
-        _shapeFunctions = new List<Vector<T>>(_numFeatures);
-        for (int f = 0; f < _numFeatures; f++)
-        {
-            _shapeFunctions.Add(new Vector<T>(_binEdges[f].Length + 1));
-        }
-
-        // Initialize interaction terms
-        _interactionTerms = new Dictionary<(int, int), Matrix<T>>();
-
-        // Map samples to bins for each feature
         var sampleBins = new Tensor<int>[_numFeatures];
         for (int f = 0; f < _numFeatures; f++)
         {
             sampleBins[f] = GetBinIndices(x.GetColumn(f), f);
         }
 
-        // InterpretML's bagged, early-stopped cyclic/greedy boosting of the main effects
-        var rowBins = new int[_numFeatures][];
-        for (int f = 0; f < _numFeatures; f++)
-        {
-            rowBins[f] = sampleBins[f].ToArray();
-        }
-
-        BoostMainEffects(rowBins, yBinary);
-
-        // Detect and add interaction terms if enabled
-        if (_options.MaxInteractions > 0)
-        {
-            DetectInteractions(x, sampleBins, yBinary);
-        }
+        FitTerms(sampleBins.Select(bins => bins.ToArray()).ToArray(), ConversionsHelper.ToDoubles<T>(yBinary.AsSpan()));
 
         // Center shape functions (subtract mean to make intercept interpretable)
         CenterShapeFunctions(sampleBins, n);
@@ -285,10 +256,10 @@ public partial class ExplainableBoostingClassifier<T> : EnsembleClassifierBase<T
         // Main effects
         var logOdds = ComputeLogOdds(bins, n);
 
-        // Interaction effects (bins clamped to the term's grid)
+        // Interaction effects
         foreach (var kvp in _interactionTerms)
         {
-            var cells = InteractionCells(bins[kvp.Key.Item1], bins[kvp.Key.Item2], kvp.Value.Rows, kvp.Value.Columns);
+            var cells = InteractionCells(bins, kvp.Key, kvp.Value.Rows, kvp.Value.Columns);
             logOdds = engine.Add(logOdds, engine.TensorGather(FlattenMatrix(kvp.Value), cells, 0).ToVector());
         }
 
@@ -326,7 +297,7 @@ public partial class ExplainableBoostingClassifier<T> : EnsembleClassifierBase<T
         {
             int f1 = kvp.Key.Item1;
             int f2 = kvp.Key.Item2;
-            var cell = InteractionCells(bins[f1], bins[f2], kvp.Value.Rows, kvp.Value.Columns);
+            var cell = InteractionCells(bins, kvp.Key, kvp.Value.Rows, kvp.Value.Columns);
             contributions[$"interaction_{f1}x{f2}"] = engine.TensorGather(FlattenMatrix(kvp.Value), cell, 0).ToArray()[0];
         }
 
@@ -339,422 +310,125 @@ public partial class ExplainableBoostingClassifier<T> : EnsembleClassifierBase<T
     private const double FinalInterceptLearningRate = 0.25;
 
     /// <summary>
-    /// InterpretML's main-effect boosting. Each outer bag holds out a stratified validation share, starts from the
-    /// log-odds of its training rows' prior, and boosts one two-leaf tree on one feature's bins per step: first
-    /// <see cref="ExplainableBoostingClassifierOptions{T}.SmoothingRounds"/> cyclic rounds with random cuts, then
-    /// alternating a cyclic pass that measures every feature's best-cut gain with greedy steps that boost the
-    /// feature of largest gain. Leaves take the Newton step -lr * G / (H + l2). The bag stops once the last
-    /// EarlyStoppingRounds rounds bring no validation improvement and keeps its best model; the bags' shape
-    /// functions and intercepts are averaged and the intercept then refitted on all rows.
+    /// Boosts the curves and then the pairs with the log loss, averages the outer bags, and refits the intercept on all
+    /// rows, as InterpretML's ExplainableBoostingClassifier does.
     /// </summary>
-    [AiDotNet.Attributes.ScalarKernel("Histogram boosting: gradients and hessians are summed into data-dependent bins and scores are gathered by bin per row.")]
-    private void BoostMainEffects(int[][] bins, Vector<T> yBinary)
+    private void FitTerms(int[][] bins, double[] targets)
     {
-        var y = new double[yBinary.Length];
-        for (int i = 0; i < y.Length; i++)
-        {
-            y[i] = NumOps.ToDouble(yBinary[i]);
-        }
+        var binCounts = _binEdges.Select(edges => edges.Length + 1).ToArray();
+        var splits = Enumerable.Range(0, Math.Max(1, _options.OuterBags)).Select(_ => SplitRows(targets)).ToList();
+        int pairCount = AdditiveModelFitter.PairCount(_options.MaxInteractions, _options.InteractionsPerFeature, _numFeatures);
+        var fit = AdditiveModelFitter.Fit(bins, binCounts, targets, splits,
+            BoostingSettings(_options.SmoothingRounds, _options.ShapeSmoothing),
+            BoostingSettings(_options.InteractionSmoothingRounds, shapeSmoothing: 0), pairCount,
+            _options.MaxInteractionFeatures, _options.MaxInteractionBins, _random);
 
-        int n = y.Length;
-        int features = _numFeatures;
-        var numBins = new int[features];
-        for (int f = 0; f < features; f++)
-        {
-            numBins[f] = _binEdges[f].Length + 1;
-        }
-
-        int bags = Math.Max(1, _options.OuterBags);
-        var averaged = new double[features][];
-        for (int f = 0; f < features; f++)
-        {
-            averaged[f] = new double[numBins[f]];
-        }
-
-        double interceptSum = 0;
-        for (int bag = 0; bag < bags; bag++)
-        {
-            var (model, intercept) = BoostBag(bins, y, numBins);
-            interceptSum += intercept;
-            for (int f = 0; f < features; f++)
-            {
-                for (int b = 0; b < numBins[f]; b++)
-                {
-                    averaged[f][b] += model[f][b];
-                }
-            }
-        }
-
-        var baseScores = new double[n];
-        for (int f = 0; f < features; f++)
-        {
-            for (int b = 0; b < numBins[f]; b++)
-            {
-                averaged[f][b] /= bags;
-            }
-
-            // Before the scores, so the intercept is fitted to the curves the model keeps.
-            averaged[f] = AdditiveShapes.Smooth(averaged[f], _options.ShapeSmoothing);
-
-            for (int i = 0; i < n; i++)
-            {
-                baseScores[i] += averaged[f][bins[f][i]];
-            }
-        }
-
-        double finalIntercept = interceptSum / bags;
+        double intercept = fit.Intercept;
+        double[] scores = _numFeatures == 0 ? new double[targets.Length] : fit.Scores(bins);
         for (int round = 0; round < FinalInterceptRounds; round++)
         {
             double gradient = 0, hessian = 0;
-            for (int i = 0; i < n; i++)
+            for (int i = 0; i < scores.Length; i++)
             {
-                double p = Sigmoid(finalIntercept + baseScores[i]);
-                gradient += p - y[i];
+                double p = AdditiveTermBooster.Probability(intercept + scores[i]);
+                gradient += p - targets[i];
                 hessian += p * (1 - p);
             }
 
-            if (hessian > 0)
-            {
-                finalIntercept -= FinalInterceptLearningRate * gradient / hessian;
-            }
+            if (hessian > 0) intercept -= FinalInterceptLearningRate * gradient / hessian;
         }
 
-        _intercept = NumOps.FromDouble(finalIntercept);
-        _shapeFunctions = new List<Vector<T>>(features);
-        for (int f = 0; f < features; f++)
+        _intercept = NumOps.FromDouble(intercept);
+        _shapeFunctions = fit.Shapes.Select(shape => new Vector<T>(ConversionsHelper.FromDoubles<T>(shape))).ToList();
+        _interactionTerms = new Dictionary<(int, int), Matrix<T>>();
+        for (int p = 0; p < fit.Pairs.Count; p++)
         {
-            var values = new T[numBins[f]];
-            for (int b = 0; b < values.Length; b++)
-            {
-                values[b] = NumOps.FromDouble(averaged[f][b]);
-            }
-
-            _shapeFunctions.Add(Vector<T>.Wrap(values));
+            var (f1, f2) = fit.Pairs[p];
+            _interactionTerms[(f1, f2)] = new Vector<T>(ConversionsHelper.FromDoubles<T>(fit.PairTerms[p])).AsTensor()
+                .Reshape(fit.PairBins[f1], fit.PairBins[f2]).ToMatrix();
         }
     }
 
-    private static double Sigmoid(double z) => z >= 0 ? 1.0 / (1.0 + Math.Exp(-z)) : Math.Exp(z) / (1.0 + Math.Exp(z));
-
-    // Boosts one outer bag; returns its shape functions (the best on validation when early stopping) and intercept.
-    [AiDotNet.Attributes.ScalarKernel("Histogram boosting: gradients and hessians are summed into data-dependent bins and scores are gathered by bin per row.")]
-    private (double[][] Model, double Intercept) BoostBag(int[][] bins, double[] y, int[] numBins)
+    /// <summary>The settings of a boosting stage: the main effects and the pairs differ in their smoothing only.</summary>
+    private AdditiveBoostingSettings BoostingSettings(int smoothingRounds, double shapeSmoothing) => new()
     {
-        int n = y.Length;
-        int features = numBins.Length;
-        bool[] isValidation = MakeValidationSplit(y);
-        var trainRows = new List<int>(n);
-        var validationRows = new List<int>();
-        for (int i = 0; i < n; i++)
-        {
-            (isValidation[i] ? validationRows : trainRows).Add(i);
-        }
+        LogLoss = true,
+        LearningRate = _options.LearningRate,
+        MaxLeaves = _options.MaxLeaves,
+        MinSamplesLeaf = _options.MinSamplesLeaf,
+        MinHessian = _options.MinHessian,
+        L1 = _options.L1Regularization,
+        L2 = _options.L2Regularization,
+        ShapeSmoothing = shapeSmoothing,
+        SmoothingRounds = smoothingRounds,
+        GreedyRatio = _options.GreedyRatio,
+        CyclicProgress = _options.CyclicProgress,
+        MaxRounds = _options.MaxRounds,
+        EarlyStoppingRounds = _options.EarlyStoppingRounds ?? 0,
+        EarlyStoppingTolerance = _options.EarlyStoppingTolerance,
+        InnerBags = _options.InnerBags,
+    };
 
-        // Inner bags: bootstrap counts of the training rows, fixed for the whole bag; none means every row once.
-        int innerBags = Math.Max(0, _options.InnerBags);
-        var rowWeights = new double[Math.Max(1, innerBags)][];
-        for (int k = 0; k < rowWeights.Length; k++)
-        {
-            rowWeights[k] = new double[n];
-            if (innerBags == 0)
-            {
-                foreach (int i in trainRows) rowWeights[k][i] = 1.0;
-            }
-            else
-            {
-                for (int draw = 0; draw < trainRows.Count; draw++)
-                {
-                    rowWeights[k][trainRows[_random.Next(trainRows.Count)]] += 1.0;
-                }
-            }
-        }
-
-        double positives = 0;
-        foreach (int i in trainRows) positives += y[i];
-        double prior = Math.Max(1e-12, Math.Min(1 - 1e-12, positives / Math.Max(1, trainRows.Count)));
-        double intercept = Math.Log(prior / (1 - prior));
-
-        var scores = new double[n];
-        for (int i = 0; i < n; i++) scores[i] = intercept;
-
-        var model = new double[features][];
-        var best = new double[features][];
-        for (int f = 0; f < features; f++)
-        {
-            model[f] = new double[numBins[f]];
-            best[f] = new double[numBins[f]];
-        }
-
-        var dirty = new bool[features];
-        double bestMetric = double.PositiveInfinity;
-
-        int earlyRounds = Math.Max(0, _options.EarlyStoppingRounds ?? 0);
-        var circular = new double[validationRows.Count > 0 ? earlyRounds * features : 0];
-        for (int i = 0; i < circular.Length; i++) circular[i] = double.PositiveInfinity;
-        int circularIndex = 0;
-        double minMetric = double.PositiveInfinity, minPreviousMetric = double.PositiveInfinity;
-
-        long maxSteps = (long)Math.Max(0, _options.MaxRounds) * features;
-        double greedyRatio = Math.Min(Math.Max(0, _options.GreedyRatio), Math.Max(0, _options.MaxRounds));
-        int greedySteps = (int)Math.Ceiling(greedyRatio * features);
-        double cyclicProgress = greedySteps <= 0 ? 1.0 : 0.0;
-        double cyclicState = cyclicProgress;
-        int smoothingRounds = Math.Max(0, _options.SmoothingRounds);
-
-        var order = new int[features];
-        for (int f = 0; f < features; f++) order[f] = f;
-
-        // Gain heap entries (-gain, random tie-break, feature); the smallest key is the largest gain.
-        var heap = new List<(double NegGain, long Tie, int Feature)>();
-        (double NegGain, long Tie, int Feature)? bestKey = null;
-        double[]? cachedUpdate = null;
-
-        long step = 0;
-        int state = 0;
-        var gradients = new double[n];
-        var hessians = new double[n];
-        while (step < maxSteps && features > 0)
-        {
-            int feature;
-            bool makeProgress;
-            if (state >= 0)
-            {
-                if (state == 0)
-                {
-                    bestKey = null;
-                    heap.Clear();
-                    if (step == 0 || greedySteps > 0)
-                    {
-                        for (int i = features - 1; i > 0; i--)
-                        {
-                            int j = _random.Next(i + 1);
-                            (order[i], order[j]) = (order[j], order[i]);
-                        }
-                    }
-                }
-
-                feature = order[state];
-                makeProgress = cyclicState >= 1.0 || smoothingRounds > 0;
-            }
-            else
-            {
-                makeProgress = true;
-                int top = 0;
-                for (int h = 1; h < heap.Count; h++)
-                {
-                    if (CompareKeys(heap[h], heap[top]) < 0) top = h;
-                }
-
-                feature = heap[top].Feature;
-                heap.RemoveAt(top);
-            }
-
-            double[] update;
-            (double NegGain, long Tie, int Feature) key;
-            if (bestKey is null || state >= 0)
-            {
-                for (int i = 0; i < n; i++)
-                {
-                    double p = Sigmoid(scores[i]);
-                    gradients[i] = p - y[i];
-                    hessians[i] = p * (1 - p);
-                }
-
-                double gain;
-                (update, gain) = TermUpdate(bins[feature], numBins[feature], gradients, hessians, rowWeights, smoothingRounds > 0);
-                key = (-gain, _random.Next(), feature);
-                if (!makeProgress && (bestKey is null || CompareKeys(key, bestKey.Value) < 0))
-                {
-                    bestKey = key;
-                    cachedUpdate = update;
-                }
-            }
-            else
-            {
-                key = bestKey.Value;
-                bestKey = null;
-                update = cachedUpdate ?? new double[numBins[feature]];
-            }
-
-            heap.Add(key);
-
-            if (makeProgress)
-            {
-                step++;
-                var term = model[feature];
-                for (int b = 0; b < term.Length; b++) term[b] += update[b];
-                for (int i = 0; i < n; i++) scores[i] += update[bins[feature][i]];
-                dirty[feature] = true;
-
-                double metric = 0;
-                if (validationRows.Count > 0)
-                {
-                    foreach (int i in validationRows)
-                    {
-                        double z = scores[i];
-                        // log(1 + exp(-z)) for a positive row, log(1 + exp(z)) for a negative one
-                        double margin = y[i] > 0.5 ? -z : z;
-                        metric += margin > 0 ? margin + Math.Log(1 + Math.Exp(-margin)) : Math.Log(1 + Math.Exp(margin));
-                    }
-
-                    metric /= validationRows.Count;
-                    if (metric < bestMetric)
-                    {
-                        bestMetric = metric;
-                        for (int f = 0; f < features; f++)
-                        {
-                            if (dirty[f])
-                            {
-                                Array.Copy(model[f], best[f], model[f].Length);
-                                dirty[f] = false;
-                            }
-                        }
-                    }
-                }
-
-                double tolerance = Math.Min(Math.Abs(minMetric), Math.Abs(minPreviousMetric)) * _options.EarlyStoppingTolerance;
-                if (double.IsNaN(tolerance) || double.IsInfinity(tolerance)) tolerance = 0;
-                minMetric = Math.Min(metric, minMetric);
-
-                if (circular.Length > 0 && smoothingRounds <= 0)
-                {
-                    double toss = circular[circularIndex];
-                    circular[circularIndex] = metric;
-                    circularIndex = (circularIndex + 1) % circular.Length;
-                    minPreviousMetric = Math.Min(toss, minPreviousMetric);
-                    double recent = double.PositiveInfinity;
-                    for (int c = 0; c < circular.Length; c++) recent = Math.Min(recent, circular[c]);
-                    if (minPreviousMetric - tolerance <= recent)
-                    {
-                        break;
-                    }
-                }
-            }
-
-            state++;
-            if (features <= state)
-            {
-                if (smoothingRounds > 0)
-                {
-                    state = 0;
-                    smoothingRounds--;
-                }
-                else
-                {
-                    state = -greedySteps;
-                    if (cyclicState >= 1.0) cyclicState -= 1.0;
-                    cyclicState += cyclicProgress;
-                }
-            }
-        }
-
-        return (circular.Length > 0 ? best : model, intercept);
+    /// <summary>Refuses settings that the boosting cannot use, instead of quietly fitting something else.</summary>
+    private void ValidateBoostingOptions()
+    {
+        var o = _options;
+        AdditiveModelFitter.Require(o.SmoothingRounds >= 0, nameof(o.SmoothingRounds), o.SmoothingRounds, "at least 0");
+        AdditiveModelFitter.Require(o.InteractionSmoothingRounds >= 0, nameof(o.InteractionSmoothingRounds), o.InteractionSmoothingRounds, "at least 0");
+        AdditiveModelFitter.Require(o.InnerBags >= 0, nameof(o.InnerBags), o.InnerBags, "at least 0");
+        AdditiveModelFitter.Require(o.GreedyRatio >= 0, nameof(o.GreedyRatio), o.GreedyRatio, "at least 0");
+        AdditiveModelFitter.Require(o.CyclicProgress is >= 0 and <= 1, nameof(o.CyclicProgress), o.CyclicProgress, "between 0 and 1");
+        AdditiveModelFitter.Require(!double.IsNaN(o.EarlyStoppingTolerance) && !double.IsInfinity(o.EarlyStoppingTolerance),
+            nameof(o.EarlyStoppingTolerance), o.EarlyStoppingTolerance, "finite");
+        AdditiveModelFitter.Require(o.MaxLeaves >= 2, nameof(o.MaxLeaves), o.MaxLeaves, "at least 2");
+        AdditiveModelFitter.Require(o.MaxInteractionBins >= 2, nameof(o.MaxInteractionBins), o.MaxInteractionBins, "at least 2");
+        AdditiveModelFitter.Require(o.MaxInteractions is not < 0, nameof(o.MaxInteractions), o.MaxInteractions, "at least 0, or null");
+        AdditiveModelFitter.Require(o.InteractionsPerFeature >= 0 && !double.IsInfinity(o.InteractionsPerFeature),
+            nameof(o.InteractionsPerFeature), o.InteractionsPerFeature, "finite and at least 0");
     }
 
-    private static int CompareKeys((double NegGain, long Tie, int Feature) a, (double NegGain, long Tie, int Feature) b)
+    // Pair grids as this version predicts them (AdditiveModelFitter.CoarseBin); 0 clamped every bin to the grid's edge.
+    private const int PairGridLayout = 1;
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// Declares the layout of the pair grids. A model saved by an earlier version put every bin past the end of a grid into
+    /// its last row or column. Loading it spreads its grids out to one row or column per bin, so it predicts as it was saved.
+    /// </remarks>
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
     {
-        int c = a.NegGain.CompareTo(b.NegGain);
-        if (c != 0) return c;
-        c = a.Tie.CompareTo(b.Tie);
-        return c != 0 ? c : a.Feature.CompareTo(b.Feature);
+        base.RegisterState(state);
+        state.DeclareLayoutVersion("ExplainableBoostingClassifier.$pairGridLayout", PairGridLayout, saved =>
+        {
+            if (saved < PairGridLayout) SpreadClampedPairGrids();
+        });
     }
 
-    /// <summary>
-    /// One term update: a two-leaf tree on a feature's bins, averaged over the inner bags. The cut is the one of
-    /// largest Newton gain whose sides hold MinSamplesLeaf rows and MinHessian hessian, or a uniformly random cut
-    /// in smoothing rounds; with no admissible cut the whole feature takes one leaf. Returns the per-bin update and
-    /// the gain per unit of training weight.
-    /// </summary>
-    [AiDotNet.Attributes.ScalarKernel("Histogram boosting: gradients and hessians are summed into data-dependent bins.")]
-    private (double[] Update, double Gain) TermUpdate(int[] rowBins, int numBins, double[] gradients, double[] hessians,
-        double[][] rowWeights, bool randomSplit)
+    [ScalarKernel("Runs once when an old model is loaded; it repeats the last row and column of each grid.")]
+    private void SpreadClampedPairGrids()
     {
-        var update = new double[numBins];
-        double gainSum = 0;
-        double lr = _options.LearningRate;
-        double l1 = _options.L1Regularization;
-        double l2 = _options.L2Regularization;
-        var g = new double[numBins];
-        var h = new double[numBins];
-        var w = new double[numBins];
-        foreach (var weights in rowWeights)
+        foreach (var pair in _interactionTerms.Keys.ToList())
         {
-            Array.Clear(g, 0, numBins);
-            Array.Clear(h, 0, numBins);
-            Array.Clear(w, 0, numBins);
-            double gTotal = 0, hTotal = 0, wTotal = 0;
-            for (int i = 0; i < rowBins.Length; i++)
+            var saved = _interactionTerms[pair];
+            var spread = new Matrix<T>(_binEdges[pair.Item1].Length + 1, _binEdges[pair.Item2].Length + 1);
+            for (int r = 0; r < spread.Rows; r++)
             {
-                double weight = weights[i];
-                if (weight <= 0) continue;
-                int b = rowBins[i];
-                g[b] += weight * gradients[i];
-                h[b] += weight * hessians[i];
-                w[b] += weight;
-                gTotal += weight * gradients[i];
-                hTotal += weight * hessians[i];
-                wTotal += weight;
-            }
-
-            int cut = -1;
-            double gain = 0;
-            if (numBins > 1 && randomSplit)
-            {
-                cut = 1 + _random.Next(numBins - 1);
-            }
-            else if (numBins > 1)
-            {
-                double shrunk = TreeGrower.Shrink(gTotal, l1);
-                double parent = hTotal + l2 > 0 ? shrunk * shrunk / (hTotal + l2) : 0;
-                double gl = 0, hl = 0, wl = 0;
-                double bestGain = double.NegativeInfinity;
-                for (int c = 1; c < numBins; c++)
+                for (int c = 0; c < spread.Columns; c++)
                 {
-                    gl += g[c - 1];
-                    hl += h[c - 1];
-                    wl += w[c - 1];
-                    double gr = gTotal - gl, hr = hTotal - hl, wr = wTotal - wl;
-                    if (wl < _options.MinSamplesLeaf || wr < _options.MinSamplesLeaf
-                        || hl < _options.MinHessian || hr < _options.MinHessian)
-                    {
-                        continue;
-                    }
-
-                    double sl = TreeGrower.Shrink(gl, l1), sr = TreeGrower.Shrink(gr, l1);
-                    double candidate = sl * sl / (hl + l2) + sr * sr / (hr + l2) - parent;
-                    if (candidate > bestGain)
-                    {
-                        bestGain = candidate;
-                        cut = c;
-                    }
-                }
-
-                if (cut > 0)
-                {
-                    gain = Math.Max(0, bestGain);
+                    spread[r, c] = saved[Math.Min(r, saved.Rows - 1), Math.Min(c, saved.Columns - 1)];
                 }
             }
 
-            if (cut > 0)
-            {
-                double gl = 0, hl = 0;
-                for (int b = 0; b < cut; b++) { gl += g[b]; hl += h[b]; }
-                double left = hl + l2 > 0 ? -lr * TreeGrower.Shrink(gl, l1) / (hl + l2) : 0;
-                double right = hTotal - hl + l2 > 0
-                    ? -lr * TreeGrower.Shrink(gTotal - gl, l1) / (hTotal - hl + l2)
-                    : 0;
-                for (int b = 0; b < numBins; b++) update[b] += b < cut ? left : right;
-            }
-            else
-            {
-                double whole = hTotal + l2 > 0 ? -lr * TreeGrower.Shrink(gTotal, l1) / (hTotal + l2) : 0;
-                for (int b = 0; b < numBins; b++) update[b] += whole;
-            }
-
-            gainSum += wTotal > 0 ? gain / wTotal : 0;
+            _interactionTerms[pair] = spread;
         }
+    }
 
-        for (int b = 0; b < numBins; b++) update[b] /= rowWeights.Length;
-        return (update, gainSum / rowWeights.Length);
+    /// <summary>One outer bag's training and validation rows; the validation rows are drawn per class.</summary>
+    private (int[] Train, int[] Validation) SplitRows(double[] targets)
+    {
+        bool[] held = MakeValidationSplit(targets);
+        var rows = Enumerable.Range(0, targets.Length).ToList();
+        return (rows.Where(i => !held[i]).ToArray(), rows.Where(i => held[i]).ToArray());
     }
 
     /// <summary>
@@ -888,53 +562,15 @@ public partial class ExplainableBoostingClassifier<T> : EnsembleClassifierBase<T
     }
 
     /// <summary>
-    /// Per-bin Newton step lr * G_b / (H_b + l2) from the gradients y - p and hessians p(1 - p) summed per bin, with
-    /// each G_b first shrunk towards 0 by L1Regularization; zero for bins whose hessian is not above <paramref name="eps"/>.
+    /// Flat cell index of each sample in a pair's grid, through the same map as the fit
+    /// (<see cref="AdditiveModelFitter.CoarseBin"/>).
     /// </summary>
-    private Vector<T> ComputeBinUpdates(Vector<T> logOdds, Vector<T> yBinary, Tensor<int> bins, int numBins,
-        T learningRate, T l2Reg, T eps)
+    private Tensor<int> InteractionCells(Tensor<int>[] sampleBins, (int F1, int F2) pair, int rows, int columns)
     {
-        var engine = Engine;
-        var zeros = new Tensor<T>(new[] { numBins });
-        if (logOdds.Length == 0)
-        {
-            return zeros.ToVector();
-        }
-
-        var prob = engine.Sigmoid(logOdds).AsTensor();
-        var grad = engine.TensorSubtract(yBinary.AsTensor(), prob);
-        var hess = engine.TensorMultiply(prob, engine.ScalarMinusTensor(NumOps.One, prob));
-
-        var binGradients = engine.TensorScatterAdd(zeros, bins, grad, 0);
-        if (_options.L1Regularization > 0)
-        {
-            T l1 = NumOps.FromDouble(_options.L1Regularization);
-            binGradients = engine.TensorSubtract(binGradients,
-                engine.TensorClampMax(engine.TensorClampMin(binGradients, NumOps.Negate(l1)), l1));
-        }
-
-        var binHessians = engine.TensorScatterAdd(zeros, bins, hess, 0);
-
-        // Bins without hessian mass are skipped, as in the scalar loop, and must not be divided either: with
-        // L2 = 0 an empty bin (normal in an interaction grid) has a zero divisor, which throws for decimal
-        var active = engine.TensorGreaterThan(binHessians, eps);
-        var ones = new Tensor<T>(zeros.Shape.ToArray());
-        engine.TensorFill(ones, NumOps.One);
-        var step = engine.TensorMultiplyScalar(
-            engine.TensorDivide(binGradients, engine.TensorWhere(active, engine.TensorAddScalar(binHessians, l2Reg), ones)),
-            learningRate);
-        return engine.TensorWhere(active, step, zeros).ToVector();
-    }
-
-    /// <summary>
-    /// Flat cell index min(b1, rows - 1) * columns + min(b2, columns - 1) of each sample in an interaction grid.
-    /// </summary>
-    private Tensor<int> InteractionCells(Tensor<int> bins1, Tensor<int> bins2, int rows, int columns)
-    {
-        var engine = Engine;
-        var b1 = engine.TensorClampMax(bins1, rows - 1);
-        var b2 = engine.TensorClampMax(bins2, columns - 1);
-        return engine.TensorAdd(engine.TensorMultiplyScalar(b1, columns), b2);
+        int count1 = _binEdges[pair.F1].Length + 1, count2 = _binEdges[pair.F2].Length + 1;
+        int[] cells = sampleBins[pair.F1].ToArray().Zip(sampleBins[pair.F2].ToArray(), (b1, b2) =>
+            AdditiveModelFitter.CoarseBin(b1, count1, rows) * columns + AdditiveModelFitter.CoarseBin(b2, count2, columns)).ToArray();
+        return new Tensor<int>(cells, new[] { cells.Length });
     }
 
     /// <summary>
@@ -943,122 +579,6 @@ public partial class ExplainableBoostingClassifier<T> : EnsembleClassifierBase<T
     private static Tensor<T> FlattenMatrix(Matrix<T> matrix)
     {
         return Tensor<T>.FromMatrix(matrix).Reshape(matrix.Rows * matrix.Columns);
-    }
-
-    /// <summary>
-    /// Detects important pairwise interactions and trains them with cyclic boosting.
-    /// </summary>
-    private void DetectInteractions(Matrix<T> x, Tensor<int>[] sampleBins, Vector<T> yBinary)
-    {
-        int n = x.Rows;
-        var engine = Engine;
-        var logOdds = ComputeLogOdds(sampleBins, n);
-        var residuals = engine.Subtract(yBinary, engine.Sigmoid(logOdds));
-
-        // Check top feature pairs
-        var candidates = new List<(int, int)>();
-        var candidateScores = new List<T>();
-
-        int maxFeaturesToConsider = Math.Min(_numFeatures, Math.Max(0, _options.MaxInteractionFeatures));
-        if (maxFeaturesToConsider < 2)
-        {
-            return;
-        }
-
-        for (int f1 = 0; f1 < maxFeaturesToConsider; f1++)
-        {
-            for (int f2 = f1 + 1; f2 < maxFeaturesToConsider; f2++)
-            {
-                candidateScores.Add(ComputeInteractionScore(sampleBins[f1], sampleBins[f2], _binEdges[f2].Length + 1, residuals));
-                candidates.Add((f1, f2));
-            }
-        }
-
-        // Select top interactions (stable descending by score) and initialize their terms
-        var topIndices = AiDotNet.ActiveLearning.ActiveLearningEngineOps.SelectTopScoring(
-            new Vector<T>(candidateScores), _options.MaxInteractions);
-
-        foreach (int top in topIndices)
-        {
-            var (f1, f2) = candidates[top];
-            int numBins1 = Math.Min(_binEdges[f1].Length + 1, _options.MaxInteractionBins);
-            int numBins2 = Math.Min(_binEdges[f2].Length + 1, _options.MaxInteractionBins);
-            _interactionTerms[(f1, f2)] = new Matrix<T>(numBins1, numBins2);
-        }
-
-        if (_interactionTerms.Count == 0) return;
-
-        // Recompute running log-odds including main effects
-        var runningLogOdds = logOdds.Clone();
-
-        T learningRate = NumOps.FromDouble(_options.LearningRate);
-        T l2Reg = NumOps.FromDouble(_options.L2Regularization);
-        T eps = Tolerance(1e-10);
-
-        // Cyclic boosting over interaction terms (same structure as main effect training)
-        var keys = _interactionTerms.Keys.ToList();
-        for (int outer = 0; outer < _options.InnerBags; outer++)
-        {
-            foreach (var key in keys)
-            {
-                var term = _interactionTerms[key];
-                int numBins1 = term.Rows;
-                int numBins2 = term.Columns;
-                var cells = InteractionCells(sampleBins[key.Item1], sampleBins[key.Item2], numBins1, numBins2);
-
-                var cellUpdates = ComputeBinUpdates(runningLogOdds, yBinary, cells, numBins1 * numBins2,
-                    learningRate, l2Reg, eps);
-
-                var updated = engine.TensorAdd(FlattenMatrix(term), cellUpdates.AsTensor());
-                _interactionTerms[key] = updated.Reshape(numBins1, numBins2).ToMatrix();
-
-                // Update running log-odds for this interaction's changes
-                runningLogOdds = engine.Add(runningLogOdds,
-                    engine.TensorGather(cellUpdates.AsTensor(), cells, 0).ToVector());
-            }
-        }
-    }
-
-    /// <summary>
-    /// Computes interaction score (variance reduction): total variance of the residuals minus the
-    /// sample-weighted variance inside each (bin1, bin2) group.
-    /// </summary>
-    private T ComputeInteractionScore(Tensor<int> bins1, Tensor<int> bins2, int numBins2, Vector<T> residuals)
-    {
-        int n = residuals.Length;
-        T totalVar = ComputeVariance(residuals);
-        if (n < 2)
-        {
-            return totalVar;
-        }
-
-        // Group id of each sample; the bins are in [0, edges + 1), so this is a unique id per pair.
-        var engine = Engine;
-        var groupIds = engine.TensorAdd(engine.TensorMultiplyScalar(bins1, numBins2), bins2);
-        int numGroups = engine.TensorMaxValue(groupIds) + 1;
-
-        // sum_g (|g| / n) * Var(g) = sum_i (r_i - mean_{g(i)})^2 / n; singleton groups contribute zero.
-        var r = residuals.AsTensor();
-        var zeros = new Tensor<T>(new[] { numGroups });
-        var groupSums = engine.TensorScatterAdd(zeros, groupIds, r, 0);
-        var groupCounts = CountsToValues(engine.TensorClampMin(engine.TensorBinCount(groupIds, numGroups).Slice(0, 0, numGroups), 1));
-        var groupMeans = engine.TensorDivide(groupSums, groupCounts);
-        var deviation = engine.TensorSubtract(r, engine.TensorGather(groupMeans, groupIds, 0));
-        T withinVar = NumOps.Divide(TensorReductionHelper.SumOfSquares(engine, deviation), NumOps.FromDouble(n));
-
-        return NumOps.Subtract(totalVar, withinVar);
-    }
-
-    /// <summary>
-    /// Computes the population variance.
-    /// </summary>
-    private T ComputeVariance(Vector<T> values)
-    {
-        if (values.Length < 2) return NumOps.Zero;
-        var engine = Engine;
-        T mean = engine.Mean(values);
-        var diff = engine.TensorSubtractScalar(values.AsTensor(), mean);
-        return NumOps.Divide(TensorReductionHelper.SumOfSquares(engine, diff), NumOps.FromDouble(values.Length));
     }
 
     /// <summary>
