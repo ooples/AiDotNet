@@ -7,7 +7,8 @@ log-probabilities from the unprocessed logits. Sampling is random, so for it the
 tokens before it and the scores after the processors and warpers of generate (repetition penalty, no repeated n-gram,
 temperature, top-k, top-p), from which the draw is made.
 
-generate casts logits to float32 before it scores beams, so beam scores agree to about 1e-6.
+Where the classes and generate fix float32 (normalization, attention, rotary tables, scores), float64 is used instead.
+Each search also runs in float32 with the unchanged classes ("single").
 Default: verify; --write: regenerate tests/AiDotNet.Tests/NeuralNetworks/ReferenceData/text_generation_reference.json.
 """
 import argparse
@@ -19,6 +20,34 @@ FIXTURE = "tests/AiDotNet.Tests/NeuralNetworks/ReferenceData/text_generation_ref
 VOCABULARY = 40
 
 
+def patch_float64():
+    import torch
+    from transformers.models.llama import modeling_llama as llama
+    softmax, to = torch.nn.functional.softmax, torch.Tensor.to
+    torch.nn.functional.softmax = lambda input, dim=None, dtype=None, **_: softmax(input, dim=dim)
+
+    def wide(self, *args, **kwargs):
+        if kwargs.get("dtype") is torch.float32:
+            kwargs["dtype"] = torch.float64
+        return to(self, *(torch.float64 if a is torch.float32 else a for a in args), **kwargs)
+
+    def rotary(self, x, position_ids, **_):
+        c = self.config
+        size = c.hidden_size // c.num_attention_heads
+        frequency = 1.0 / c.rope_parameters["rope_theta"] ** (torch.arange(0, size, 2).double() / size)
+        angle = position_ids[:, :, None].double() * frequency
+        angle = torch.cat((angle, angle), dim=-1)
+        return angle.cos(), angle.sin()
+
+    original = llama.LlamaRotaryEmbedding.forward
+    torch.Tensor.to = wide
+    llama.LlamaRotaryEmbedding.forward = rotary
+
+    def undo():
+        torch.nn.functional.softmax, torch.Tensor.to, llama.LlamaRotaryEmbedding.forward = softmax, to, original
+    return undo
+
+
 def compute():
     import torch
     from transformers import LlamaConfig, LlamaForCausalLM
@@ -26,6 +55,7 @@ def compute():
         LogitsProcessorList, NoRepeatNGramLogitsProcessor, RepetitionPenaltyLogitsProcessor, TemperatureLogitsWarper,
         TopKLogitsWarper, TopPLogitsWarper)
 
+    undo = patch_float64()
     torch.manual_seed(7)
     config = LlamaConfig(vocab_size=VOCABULARY, hidden_size=16, intermediate_size=32, num_hidden_layers=2, num_attention_heads=4,
                          num_key_value_heads=2, max_position_embeddings=128, rms_norm_eps=1e-5, attn_implementation="eager",
@@ -102,6 +132,10 @@ def compute():
         probabilities = torch.softmax(steps(before, logits.clone()), -1)[0]
         warps.append({"temperature": temperature, "top_k": top_k, "top_p": top_p, "repetition_penalty": repetition,
                       "no_repeat_ngram_size": ngram, "probabilities": probabilities.tolist()})
+    undo()
+    model.float()
+    for case in cases:
+        case["single"] = run(case["name"], case["eos"] or None, len(case["sequences"]), **case["settings"])["sequences"]
     return {"state": state, "prompt": prompt[0].tolist(), "cases": cases,
             "sampling": {"written": greedy[:5], "logits": logits[0].tolist(), "warps": warps}}
 

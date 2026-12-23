@@ -40,9 +40,11 @@ public class TextGeneratorReferenceTests
     private static double[] Numbers(JsonElement e) => e.EnumerateArray().Select(v => v.GetDouble()).ToArray();
     private static int[] Ids(JsonElement e) => e.EnumerateArray().Select(v => v.GetInt32()).ToArray();
 
-    private static LlamaNetwork<double> Network()
+    private static LlamaNetwork<double> Network() => Network<double>();
+
+    private static LlamaNetwork<T> Network<T>()
     {
-        var network = new LlamaNetwork<double>(AiDotNetEngine.Current, new List<LayerBase<double>>(), new LlamaConfiguration
+        var network = new LlamaNetwork<T>(AiDotNetEngine.Current, new List<LayerBase<T>>(), new LlamaConfiguration
         {
             VocabSize = 40, Hidden = 16, Layers = 2, Heads = 4, KeyValueHeads = 2, Intermediate = 32, RopeTheta = 10000, RmsEpsilon = 1e-5,
         });
@@ -51,11 +53,11 @@ public class TextGeneratorReferenceTests
         return network;
     }
 
-    private static LlamaDecodingState<double> State(LlamaNetwork<double> network, int[] prompt, bool keepHidden = false)
+    private static LlamaDecodingState<T> State<T>(LlamaNetwork<T> network, int[] prompt, bool keepHidden = false)
     {
         var ids = new int[1, prompt.Length];
         for (int i = 0; i < prompt.Length; i++) ids[0, i] = prompt[i];
-        return new LlamaDecodingState<double>(network, AiDotNetEngine.Current, network.Embed(ids), keepHidden: keepHidden);
+        return new LlamaDecodingState<T>(network, AiDotNetEngine.Current, network.Embed(ids), keepHidden: keepHidden);
     }
 
     private static TextGenerator Generator(IDecodingState state, TextDecoding decoding, int[] prompt) =>
@@ -69,6 +71,20 @@ public class TextGeneratorReferenceTests
     public async Task Search_MatchesTheReference(string name)
     {
         await Task.Yield();
+        Search<double>(name, "sequences", 1e-9);
+    }
+
+    // The precision models usually run in, against the unchanged float32 classes.
+    [Theory(Timeout = 120000)]
+    [MemberData(nameof(Cases))]
+    public async Task SearchInSinglePrecision_MatchesTheReference(string name)
+    {
+        await Task.Yield();
+        Search<float>(name, "single", 1e-4);
+    }
+
+    private static void Search<T>(string name, string sequences, double tolerance)
+    {
         var k = Fixture.GetProperty("cases").EnumerateArray().Single(c => c.GetProperty("name").GetString() == name);
         var settings = k.GetProperty("settings");
         double Setting(string key, double otherwise) => settings.TryGetProperty(key, out var v) ? v.GetDouble() : otherwise;
@@ -85,9 +101,9 @@ public class TextGeneratorReferenceTests
             AlternativeTokenCount = 3,
         };
         var prompt = Ids(Fixture.GetProperty("prompt"));
-        var expected = k.GetProperty("sequences").EnumerateArray().ToArray();
+        var expected = k.GetProperty(sequences).EnumerateArray().ToArray();
 
-        var found = Generator(State(Network(), prompt), decoding, prompt).Generate(expected.Length, s => string.Join(" ", s.Tokens));
+        var found = Generator(State(Network<T>(), prompt), decoding, prompt).Generate(expected.Length, s => string.Join(" ", s.Tokens));
 
         Assert.Equal(expected.Length, found.Count);
         for (int i = 0; i < expected.Length; i++)
@@ -96,7 +112,7 @@ public class TextGeneratorReferenceTests
             var log = Numbers(expected[i].GetProperty("log_probabilities"));
             for (int t = 0; t < log.Length; t++)
             {
-                Assert.Equal(log[t], found[i].LogProbabilities[t], 9);
+                Assert.InRange(found[i].LogProbabilities[t], log[t] - tolerance, log[t] + tolerance);
                 var others = found[i].Alternatives[t];
                 Assert.Equal(3, others.Length);
                 Assert.DoesNotContain(others, o => o.Id == found[i].Tokens[t]);

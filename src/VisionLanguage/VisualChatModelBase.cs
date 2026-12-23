@@ -81,6 +81,16 @@ public abstract partial class VisualChatModelBase<T> : VisionLanguageModelBase<T
     /// <summary>The question that goes with an image when the model is trained or run on images alone.</summary>
     private protected virtual string ImageQuestion => string.Empty;
 
+    /// <summary>The rank of one input without a batch axis: 3 for an image <c>[3, height, width]</c>.</summary>
+    private protected virtual int InputRank => 3;
+
+    /// <summary>What <see cref="RequireInput"/> accepts, for its error.</summary>
+    private protected virtual string InputDescription => "An image must be RGB, [3, height, width]";
+
+    /// <summary>Whether a tensor of rank <see cref="InputRank"/> is an input the model reads. A model that reads something
+    /// other than images, such as point clouds, overrides this with the two members above.</summary>
+    private protected virtual bool AcceptsInput(Tensor<T> input) => input.Shape[0] == 3;
+
     // ---- Answering ----
 
     /// <summary>The model's name in chat responses.</summary>
@@ -226,20 +236,21 @@ public abstract partial class VisualChatModelBase<T> : VisionLanguageModelBase<T
 
     // ---- Conversations ----
 
-    private static VisualChatTurn<T> Question(IReadOnlyList<Tensor<T>> images, string question)
+    private VisualChatTurn<T> Question(IReadOnlyList<Tensor<T>> images, string question)
     {
         if (images is null) throw new ArgumentNullException(nameof(images));
         if (string.IsNullOrWhiteSpace(question)) throw new ArgumentException("A question is required.", nameof(question));
-        foreach (var image in images) RequireImage(image, nameof(images));
+        foreach (var image in images) RequireInput(image, nameof(images));
         return new VisualChatTurn<T>(ChatRole.User,
             images.Select(image => new VisualChatPart<T>(null, image)).Append(new VisualChatPart<T>(question, null)).ToList());
     }
 
-    private static void RequireImage(Tensor<T> image, string parameter)
+    /// <summary>Refuses a tensor that is not one of the model's inputs.</summary>
+    private protected void RequireInput(Tensor<T> input, string parameter)
     {
-        if (image is null) throw new ArgumentNullException(parameter);
-        if (image.Rank != 3 || image.Shape[0] != 3 || image.Length == 0)
-            throw new ArgumentException($"An image must be RGB, [3, height, width]; got [{string.Join(", ", image.Shape.ToArray())}].", parameter);
+        if (input is null) throw new ArgumentNullException(parameter);
+        if (input.Rank != InputRank || input.Length == 0 || !AcceptsInput(input))
+            throw new ArgumentException($"{InputDescription}; got [{string.Join(", ", input.Shape.ToArray())}].", parameter);
     }
 
     private static List<VisualChatTurn<T>> Turns(IReadOnlyList<ChatMessage> messages)
@@ -302,18 +313,17 @@ public abstract partial class VisualChatModelBase<T> : VisionLanguageModelBase<T
 
     // ---- Running and training on images ----
 
-    // An image [3, H, W], or a batch of them [B, 3, H, W], as one conversation each.
+    // One input, or a batch of them, as one conversation each.
     private List<VisualPrompt<T>> ImagePrompts(Tensor<T> input)
     {
         if (input is null) throw new ArgumentNullException(nameof(input));
-        if (input.Rank is < 3 or > 4 || input.Shape[input.Rank - 3] != 3 || input.Length == 0)
-            throw new ArgumentException($"Images must be RGB, [3, height, width] or [batch, 3, height, width]; got "
-                + $"[{string.Join(", ", input.Shape.ToArray())}].", nameof(input));
-        int batch = input.Rank == 4 ? input.Shape[0] : 1, height = input.Shape[input.Rank - 2], width = input.Shape[input.Rank - 1];
+        bool batched = input.Rank == InputRank + 1 && input.Length > 0;
+        int batch = batched ? input.Shape[0] : 1;
         var prompts = new List<VisualPrompt<T>>();
         for (int i = 0; i < batch; i++)
         {
-            var image = input.Rank == 3 ? input : Engine.Reshape(Engine.TensorNarrow(input, 0, i, 1), new[] { 3, height, width });
+            var image = batched ? Engine.Reshape(Engine.TensorNarrow(input, 0, i, 1), input.Shape.ToArray().Skip(1).ToArray()) : input;
+            RequireInput(image, nameof(input));
             var parts = new List<VisualChatPart<T>> { new(null, image) };
             if (ImageQuestion.Length > 0) parts.Add(new VisualChatPart<T>(ImageQuestion, null));
             // Training on token ids needs no tokenizer: the answer then follows the image alone.

@@ -77,7 +77,8 @@ public sealed class LLaVANeXTReferenceTests : IDisposable
         using var model = Create(Small(_reference.Checkpoint(), Characters()));
         VisualChatReference.Same(VisualChatReference.Values(_reference.Fixture, "logits"), model.Predict(Batch()), "scores");
         // Without a tokenizer the answer follows the image alone.
-        using var bare = Create(Small(_reference.Checkpoint()));
+        using var bare = Create(Small());
+        bare.Deserialize(model.Serialize());
         VisualChatReference.Same(VisualChatReference.Values(_reference.Fixture, "bare_logits"), bare.Predict(_reference.Image(0)), "scores without a prompt");
     }
 
@@ -119,9 +120,9 @@ public sealed class LLaVANeXTReferenceTests : IDisposable
     public async Task SavedAndClonedModels_PredictTheSame()
     {
         await Task.Yield();
-        using var model = Create(Small(_reference.Checkpoint()));
+        using var model = Create(Small(_reference.Checkpoint(), Characters()));
         var expected = model.Predict(_reference.Image(2)).ToArray();
-        using var loaded = Create(Small());
+        using var loaded = Create(Small(tokenizer: Characters()));
         Assert.NotEqual(expected, loaded.Predict(_reference.Image(2)).ToArray());
         loaded.Deserialize(model.Serialize());
         Assert.Equal(expected, loaded.Predict(_reference.Image(2)).ToArray());
@@ -188,6 +189,6 @@ public sealed class LLaVANeXTReferenceTests : IDisposable
         Refused(o => o.PatchSize = 5);
         Refused(o => o.ImageGridPinpoints = new[] { new[] { 30, 56 } });
         Refused(o => o.DropoutRate = 1);
-        Assert.Throws<InvalidOperationException>(() => model.Answer(new[] { _reference.Image(0) }, "What is this?"));
+        Assert.Throws<FileNotFoundException>(() => model.Answer(new[] { _reference.Image(0) }, "What is this?"));
     }
 }

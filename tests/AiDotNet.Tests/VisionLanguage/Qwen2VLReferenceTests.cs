@@ -85,7 +85,8 @@ public sealed class Qwen2VLReferenceTests : IDisposable
         using var model = Create(Small(_reference.Checkpoint(), Characters()));
         VisualChatReference.Same(VisualChatReference.Values(_reference.Fixture, "logits"), model.Predict(Batch()), "scores");
         // Without a tokenizer the answer follows the image alone.
-        using var bare = Create(Small(_reference.Checkpoint()));
+        using var bare = Create(Small());
+        bare.Deserialize(model.Serialize());
         VisualChatReference.Same(VisualChatReference.Values(_reference.Fixture, "bare_logits"), bare.Predict(_reference.Image(0)), "scores without a prompt");
     }
 
@@ -127,9 +128,9 @@ public sealed class Qwen2VLReferenceTests : IDisposable
     public async Task SavedAndClonedModels_PredictTheSame()
     {
         await Task.Yield();
-        using var model = Create(Small(_reference.Checkpoint()));
+        using var model = Create(Small(_reference.Checkpoint(), Characters()));
         var expected = model.Predict(_reference.Image(2)).ToArray();
-        using var loaded = Create(Small());
+        using var loaded = Create(Small(tokenizer: Characters()));
         Assert.NotEqual(expected, loaded.Predict(_reference.Image(2)).ToArray());
         loaded.Deserialize(model.Serialize());
         Assert.Equal(expected, loaded.Predict(_reference.Image(2)).ToArray());
@@ -189,13 +190,20 @@ public sealed class Qwen2VLReferenceTests : IDisposable
         using var model = Create(few);
         Assert.Equal((16, 32), model.Network.Resolution(20, 40));
         Assert.Throws<ArgumentException>(() => model.Network.Resolution(1, 201));
-        Assert.Throws<InvalidOperationException>(() => model.Answer(new[] { _reference.Image(0) }, "What is this?"));
+        Assert.Throws<FileNotFoundException>(() => model.Answer(new[] { _reference.Image(0) }, "What is this?"));
 
         // The 2B model's layout: the token table scores the tokens, and there is no output layer to load.
-        var tied = Small(_reference.Checkpoint(rename: name => name == "lm_head.weight" ? null : name, config: c => c["tie_word_embeddings"] = true));
+        var tied = Small(_reference.Checkpoint(rename: name => name == "lm_head.weight" ? null : name, config: c => c["tie_word_embeddings"] = true), Characters());
         tied.TieWordEmbeddings = true;
         using var small = Create(tied);
         Assert.Equal(new[] { 1, 104 }, small.Predict(_reference.Image(0)).Shape.ToArray());
+        // A checkpoint that disagrees with the option is refused, and never loads with an untrained output layer.
+        var untied = Small(_reference.Checkpoint(rename: name => name == "lm_head.weight" ? null : name, config: c => c["tie_word_embeddings"] = true));
+        Assert.Contains(nameof(Qwen2VLOptions.TieWordEmbeddings), Assert.Throws<ArgumentException>(() => Create(untied)).Message);
+        tied.Pretrained = _reference.Checkpoint(config: c => c["tie_word_embeddings"] = false);
+        Assert.Contains(nameof(Qwen2VLOptions.TieWordEmbeddings), Assert.Throws<ArgumentException>(() => Create(tied)).Message);
+        Assert.Throws<InvalidDataException>(() => Create(Small(_reference.Checkpoint(
+            rename: name => name == "lm_head.weight" ? null : name, config: c => c.Remove("tie_word_embeddings")))));
 
         void Refused(Action<Qwen2VLOptions> change)
         {

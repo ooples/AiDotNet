@@ -102,7 +102,7 @@ internal sealed class LLaVANeXTNetwork<T> : ILayerAliasOwner<T>
     {
         int height = image.Shape[1], width = image.Shape[2], size = _options.ImageSize;
         var source = VisualPixels<T>.Bytes(_engine, _engine.Reshape(image, new[] { 1, 3, height, width }));
-        Tensor<T> Resize(int h, int w) => VisualPixels<T>.Resize(_engine, source, h, w);
+        Tensor<T> Resize(int h, int w) => VisualPixels<T>.Resize(source, h, w);
 
         double scaleWidth = (double)gridWidth / width, scaleHeight = (double)gridHeight / height;
         int fittedWidth = scaleWidth < scaleHeight ? gridWidth : Math.Min((int)Math.Ceiling(width * scaleHeight), gridWidth);

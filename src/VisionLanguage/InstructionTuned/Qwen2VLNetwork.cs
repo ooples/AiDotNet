@@ -110,7 +110,7 @@ internal sealed class Qwen2VLNetwork<T> : ILayerAliasOwner<T>
         int p = _options.PatchSize, m = _options.SpatialMergeSize, frames = _options.TemporalPatchSize;
         var (height, width) = Resolution(image.Shape[1], image.Shape[2]);
         var bytes = VisualPixels<T>.Bytes(_engine, _engine.Reshape(image, new[] { 1, 3, image.Shape[1], image.Shape[2] }));
-        var pixels = VisualPixels<T>.Normalize(_engine, VisualPixels<T>.Resize(_engine, bytes, height, width), _options.ImageMean, _options.ImageStd);
+        var pixels = VisualPixels<T>.Normalize(_engine, VisualPixels<T>.Resize(bytes, height, width), _options.ImageMean, _options.ImageStd);
         int rows = height / p, columns = width / p, count = rows * columns;
         var split = _engine.TensorPermute(_engine.Reshape(pixels, new[] { 3, rows / m, m, p, columns / m, m, p }), new[] { 1, 4, 2, 5, 0, 3, 6 });
         var repeated = _engine.TensorBroadcastTo(_engine.Reshape(split, new[] { count, 3, 1, p * p }), new[] { count, 3, frames, p * p });
