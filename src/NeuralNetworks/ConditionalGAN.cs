@@ -352,6 +352,7 @@ public partial class ConditionalGAN<T> : GenerativeAdversarialNetwork<T>
         return (_lastDiscriminatorLoss, _lastGeneratorLoss);
     }
 
+    [Scratch]
     private Tensor<T>? _pendingConditions;
     private (bool Generator, bool Discriminator)? _savedModes;
 

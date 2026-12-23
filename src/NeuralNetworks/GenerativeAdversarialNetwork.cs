@@ -337,6 +337,7 @@ public partial class GenerativeAdversarialNetwork<T> : ImageGeneratorModelLayout
     }
 
     private T _discriminatorLossValue;
+    [Scratch]
     private Tensor<T>? _discriminatorLossCopy;
 
     /// <summary>
@@ -364,6 +365,7 @@ public partial class GenerativeAdversarialNetwork<T> : ImageGeneratorModelLayout
     private T _generatorLossValue;
 
     // The compiled generator step's loss tensor: the plan reuses it every step, so it always holds the latest loss.
+    [Scratch]
     private Tensor<T>? _pendingGeneratorLoss;
 
     /// <summary>
@@ -373,8 +375,8 @@ public partial class GenerativeAdversarialNetwork<T> : ImageGeneratorModelLayout
     private sealed class GeneratorLossHistory
     {
         private const int Capacity = 100;
-        private readonly List<Tensor<T>> _snapshots = new();
-        private readonly List<T?> _values = new();
+        private readonly List<Tensor<T>?> _snapshots = new();
+        private readonly List<T> _values = new();
         private readonly Stack<Tensor<T>> _free = new();
 
         public int Count => _values.Count;
@@ -385,12 +387,12 @@ public partial class GenerativeAdversarialNetwork<T> : ImageGeneratorModelLayout
         {
             var snapshot = _free.Count > 0 ? _free.Pop() : new Tensor<T>(new[] { 1 });
             engine.TensorCopy(loss.Reshape(new[] { 1 }), snapshot);
-            Push(snapshot, default);
+            Push(snapshot, MathHelper.GetNumericOperations<T>().Zero);
         }
 
-        private void Push(Tensor<T>? snapshot, T? value)
+        private void Push(Tensor<T>? snapshot, T value)
         {
-            _snapshots.Add(snapshot!);
+            _snapshots.Add(snapshot);
             _values.Add(value);
             if (_values.Count > Capacity)
             {
@@ -407,10 +409,10 @@ public partial class GenerativeAdversarialNetwork<T> : ImageGeneratorModelLayout
                 if (_snapshots[index] is { } snapshot)
                 {
                     _values[index] = snapshot[0];
-                    _snapshots[index] = null!;
+                    _snapshots[index] = null;
                     _free.Push(snapshot);
                 }
-                return _values[index]!;
+                return _values[index];
             }
         }
 

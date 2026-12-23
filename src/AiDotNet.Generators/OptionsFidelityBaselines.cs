@@ -1259,7 +1259,6 @@ internal static class OptionsFidelityBaselines
             "AiDotNet.NeuralNetworks.Options.BGEOptions",
             "AiDotNet.NeuralNetworks.Options.CapsuleNetworkOptions",
             "AiDotNet.NeuralNetworks.Options.ClipOptions",
-            "AiDotNet.NeuralNetworks.Options.ConditionalGANOptions",
             "AiDotNet.NeuralNetworks.Options.ConvolutionalNeuralNetworkOptions",
             "AiDotNet.NeuralNetworks.Options.DeepBeliefNetworkOptions",
             "AiDotNet.NeuralNetworks.Options.DeepBoltzmannMachineOptions",

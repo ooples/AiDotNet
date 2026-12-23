@@ -1,3 +1,4 @@
+using AiDotNet.Attributes;
 using AiDotNet.Enums;
 
 namespace AiDotNet.NeuralNetworks.Options;
@@ -6,6 +7,14 @@ namespace AiDotNet.NeuralNetworks.Options;
 /// Settings of <see cref="CycleGAN{T}"/>. The defaults are the published ones: generators with nine residual blocks,
 /// 70x70 PatchGANs, instance normalization, the least-squares loss and a pool of 50 generated images.
 /// </summary>
+[PaperDefault(nameof(CycleWeightA), 10.0, Source = "Zhu et al. 2017, Sec. 4: lambda = 10")]
+[PaperDefault(nameof(CycleWeightB), 10.0, Source = "Zhu et al. 2017, Sec. 4: lambda = 10")]
+[PaperDefault(nameof(IdentityWeight), 0.5, Source = "Zhu et al. 2017, Sec. 5.2: identity loss of weight 0.5 lambda")]
+[PaperDefault(nameof(PoolSize), 50, Source = "Zhu et al. 2017, Sec. 4: 50 previously created images")]
+[PaperDefault(nameof(ResidualBlocks), 9, Source = "Zhu et al. 2017, Sec. 4: 9 blocks for 256x256 images")]
+[PaperDefault(nameof(InitialLearningRate), 0.0002, Source = "Zhu et al. 2017, Sec. 4: Adam with a learning rate of 0.0002")]
+[PaperDefault(nameof(ConstantRateEpochs), 100, Source = "Zhu et al. 2017, Sec. 4: the same rate for the first 100 epochs")]
+[PaperDefault(nameof(DecayEpochs), 100, Source = "Zhu et al. 2017, Sec. 4: linearly to zero over the next 100 epochs")]
 public class CycleGANOptions : ImageTranslationGanOptions
 {
     /// <summary>Initializes the published settings.</summary>

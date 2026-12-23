@@ -148,7 +148,7 @@ public abstract class ImageTranslationGanOptions : ModelHyperparameterOptions
 
     /// <summary>Throws when a setting is out of its range.</summary>
     /// <exception cref="ArgumentException">Thrown when a setting is out of its range.</exception>
-    protected void ValidateImageTranslation()
+    private protected void ValidateImageTranslation()
     {
         Require(InputChannels, nameof(InputChannels));
         Require(OutputChannels, nameof(OutputChannels));
