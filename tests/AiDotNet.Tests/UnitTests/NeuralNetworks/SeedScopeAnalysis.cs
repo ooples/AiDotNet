@@ -57,6 +57,7 @@ internal sealed class SeedScopeAnalysis
     private readonly Dictionary<(Module, int), bool> _resumeWrappers = new();
     private readonly Dictionary<(Module, int), List<MethodBase>> _callers = new();
     private readonly HashSet<(Module, int)> _delegatesRunArmed = new();
+    private readonly HashSet<((Module, int), int)> _armedDelegateLoads = new();
     private readonly Dictionary<Type, List<MethodBase>> _sites = new();
     private readonly Type[] _concrete;
 
@@ -131,13 +132,14 @@ internal sealed class SeedScopeAnalysis
 
         // Armed inside this method on every path to every such call: whoever calls the method does not matter
         var code = BodyOf(method).Code;
-        var armed = ArmedAt(method, _delegatesRunArmed.Contains(Key(method)));
+        var methodKey = Key(method);
+        var armed = ArmedAt(method, _delegatesRunArmed.Contains(methodKey));
         bool calls = false, allArmed = true;
         for (int i = 0; i < code.Length; i++)
         {
             if (!IsCallTo(method, code[i], calleeKeys)) continue;
             calls = true;
-            allArmed &= armed[i];
+            allArmed &= armed[i] || _armedDelegateLoads.Contains((methodKey, i));
         }
 
         if (calls && allArmed) return null;
@@ -224,24 +226,44 @@ internal sealed class SeedScopeAnalysis
     {
         foreach (var method in Types.SelectMany(Methods))
         {
-            var pendingDelegates = new List<MethodBase>();
-            foreach (var instruction in BodyOf(method).Code)
+            var pendingDelegates = new List<(int Index, MethodBase Callee)>();
+            var code = BodyOf(method).Code;
+            var methodKey = Key(method);
+            for (int i = 0; i < code.Length; i++)
             {
+                var instruction = code[i];
                 var opCode = instruction.OpCode;
                 bool loadsFunction = opCode == OpCodes.Ldftn || opCode == OpCodes.Ldvirtftn;
                 if (!loadsFunction && opCode != OpCodes.Call && opCode != OpCodes.Callvirt && opCode != OpCodes.Newobj) continue;
                 var callee = Resolve(method, instruction.Token);
-                if (callee?.DeclaringType is null || callee.Module != _module) continue;
+                if (callee?.DeclaringType is null || callee.Module != _module)
+                {
+                    // Any other method may invoke the delegates loaded before it (Action.Invoke does); only creating the
+                    // delegate object leaves them pending for the wrapper they are handed to.
+                    if (!loadsFunction && opCode != OpCodes.Newobj) pendingDelegates.Clear();
+                    continue;
+                }
                 if (!_callers.TryGetValue(Key(callee), out var list)) _callers[Key(callee)] = list = new List<MethodBase>();
                 list.Add(method);
                 if (loadsFunction)
                 {
-                    pendingDelegates.Add(callee);
+                    pendingDelegates.Add((i, callee));
                 }
                 else if (opCode != OpCodes.Newobj && pendingDelegates.Count > 0)
                 {
-                    // A delegate handed to a method that invokes it only inside a resumed sequence runs armed
-                    if (IsResumeWrapper(callee)) foreach (var d in pendingDelegates) _delegatesRunArmed.Add(Key(d));
+                    // A delegate handed to a method that invokes it only inside a resumed sequence runs armed.
+                    // Record both the target key (for non-virtual methods/lambdas) and the exact load instruction
+                    // (for virtual method groups like BuildFromConstructionSequence(InitializeLayers), where
+                    // ldvirtftn resolves to the base definition rather than the concrete override).
+                    if (IsResumeWrapper(callee))
+                    {
+                        foreach (var (index, d) in pendingDelegates)
+                        {
+                            _delegatesRunArmed.Add(Key(d));
+                            _armedDelegateLoads.Add((methodKey, index));
+                        }
+                    }
+
                     pendingDelegates.Clear();
                 }
             }

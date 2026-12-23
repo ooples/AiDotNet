@@ -115,6 +115,59 @@ internal sealed class YoloSegmentationTargets
         return new YoloSegmentationTargets(imageHeight, imageWidth, mh, mw, classes, boxes, masks);
     }
 
+    /// <summary>
+    /// The targets as tensors a compiled plan can rebind: the sizes, each image's object count and every object's class
+    /// and box, and the masks <c>[B, H, W]</c>. The object list is padded (never cut) to a power of two, so batches
+    /// with similar numbers of objects share one plan; the counts say which entries are real.
+    /// </summary>
+    internal (Tensor<T> Objects, Tensor<T> Masks) ToTensors<T>()
+    {
+        var values = new List<double> { ImageHeight, ImageWidth };
+        values.AddRange(Classes.Select(c => (double)c.Length));
+        int header = values.Count, objects = Classes.Sum(c => c.Length), capacity = 1;
+        for (int b = 0; b < ImageCount; b++)
+            for (int i = 0; i < Classes[b].Length; i++)
+            {
+                values.Add(Classes[b][i]);
+                for (int side = 0; side < 4; side++) values.Add(Boxes[b][4 * i + side]);
+            }
+        while (capacity < objects) capacity *= 2;
+        values.AddRange(new double[header + 5 * capacity - values.Count]);
+        // Packed as well: a narrow T has no value for every object number (Half has none for 2049).
+        var ids = Training.CompiledStepHostObjective<T>.Pack(Masks.SelectMany(m => m.Select(id => (double)id)).ToArray());
+        var masks = new Tensor<T>(new[] { ids.Shape[0], ImageCount, MaskHeight, MaskWidth }, new Vector<T>(ids.ToArray()));
+        return (Training.CompiledStepHostObjective<T>.Pack(values), masks);
+    }
+
+    /// <summary>The targets <see cref="ToTensors{T}"/> wrote.</summary>
+    internal static YoloSegmentationTargets FromTensors<T>(Tensor<T> objects, Tensor<T> masks)
+    {
+        if (objects is null) throw new ArgumentNullException(nameof(objects));
+        if (masks is null) throw new ArgumentNullException(nameof(masks));
+        var values = Training.CompiledStepHostObjective<T>.Unpack(objects);
+        int images = masks.Shape[1], cells = masks.Shape[2] * masks.Shape[3], next = 2 + images;
+        var ids = Training.CompiledStepHostObjective<T>.Unpack(
+            new Tensor<T>(new[] { masks.Shape[0], images * cells }, new Vector<T>(masks.ToArray())));
+        var classes = new int[images][];
+        var boxes = new double[images][];
+        var maps = new int[images][];
+        for (int b = 0; b < images; b++)
+        {
+            int count = (int)Math.Round(values[2 + b]);
+            classes[b] = new int[count];
+            boxes[b] = new double[4 * count];
+            for (int i = 0; i < count; i++, next += 5)
+            {
+                classes[b][i] = (int)Math.Round(values[next]);
+                Array.Copy(values, next + 1, boxes[b], 4 * i, 4);
+            }
+            maps[b] = new int[cells];
+            for (int p = 0; p < cells; p++) maps[b][p] = (int)Math.Round(ids[b * cells + p]);
+        }
+        return new YoloSegmentationTargets((int)Math.Round(values[0]), (int)Math.Round(values[1]),
+            masks.Shape[2], masks.Shape[3], classes, boxes, maps);
+    }
+
     private static double[] DetectionBox<T>(DetectionTrainingTarget<T> box)
         => new Tensor<T>(new[] { 4 }, new Vector<T>(new[] { box.CenterX, box.CenterY, box.Width, box.Height })).Cast<double>().ToArray();
 

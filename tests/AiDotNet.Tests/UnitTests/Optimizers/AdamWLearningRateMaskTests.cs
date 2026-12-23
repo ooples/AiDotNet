@@ -27,7 +27,7 @@ public class AdamWLearningRateMaskTests
             InitialLearningRate = LearningRate, WeightDecay = WeightDecay, Epsilon = Epsilon,
             LearningRateMask = new Vector<double>(new[] { 1.0, 0.5, 0.0 }),
         });
-        var updated = optimizer.UpdateParameters(new Vector<double>(new[] { 1.0, 1.0, 1.0 }), new Vector<double>(new[] { 1.0, 1.0, 1.0 }));
+        var updated = optimizer.StepJoined(new Vector<double>(new[] { 1.0, 1.0, 1.0 }), new Vector<double>(new[] { 1.0, 1.0, 1.0 }));
         Assert.Equal(1.0 - Moved(1.0), updated[0], 12);
         Assert.Equal(1.0 - Moved(0.5), updated[1], 12);
         Assert.Equal(1.0, updated[2], 12);

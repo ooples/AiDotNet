@@ -500,7 +500,7 @@ public class SeemFamilyArchitectureTests
             for (int i = 0; i < want.Length; i++)
                 Assert.True(Math.Abs(want[i] - got[i]) <= tolerance * scale, $"{key}[{i}]: reference {want[i]:R}, AiDotNet {got[i]:R}.");
         }
-        Assert.Equal(SegmentationReferenceData.Ints(reference.Root.GetProperty("valid")), valid.Select(v => v ? 1 : 0).ToArray());
+        Assert.Equal(SegmentationReferenceData.Ints(reference.Root.GetProperty("valid")), valid.Contiguous().ToArray().Select(v => (int)v).ToArray());
 
         // The public model: open_voc_inference's fused class scores spread over the mask, log(p(class) · sigmoid(mask) + 1e-8).
         var scores = model.Predict(images);
