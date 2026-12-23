@@ -159,6 +159,7 @@ class-embedding table.
 | `deep_rl_reference.py` | `ReinforcementLearning/ReferenceData/deep_rl_reference.json` | five updates each of DQN, Double DQN, Dueling DQN, Rainbow, DDPG, TD3, SAC, CQL and IQL, written from the papers in PyTorch |
 | `on_policy_reference.py` | `ReinforcementLearning/ReferenceData/on_policy_reference.json` | two rollouts and their updates each of PPO, A2C, A3C and REINFORCE, written from the papers in PyTorch |
 | `policy_reference.py` | `ReinforcementLearning/ReferenceData/policy_reference.json` | two gradient descent steps of each policy on an action's negative log-likelihood and on a mean squared error, from `torch.distributions` |
+| `classical_agents_reference.py` | `ReinforcementLearning/ReferenceData/classical_agents_reference.json` | the tabular, linear, Monte Carlo, planning, least-squares and bandit agents on recorded episodes, written from Sutton and Barto and the cited papers in plain Python |
 
 ```
 python -I tools/reference-data/pidnet_vmamba_reference.py          # verify; add --write to regenerate

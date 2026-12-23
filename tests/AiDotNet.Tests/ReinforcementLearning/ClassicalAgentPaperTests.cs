@@ -130,16 +130,18 @@ public abstract class ClassicalAgentPaperTestBase
     public async Task Trains_through_the_builder_and_loads_with_the_same_predictions()
     {
         var environment = new DeterministicBanditEnvironment<double>(3, UsesFeatures ? 3 : 1, maxSteps: 4);
+        long steps = 0;
         var agent = Create();
         var result = await new AiModelBuilder<double, Vector<double>, Vector<double>>()
             .ConfigureReinforcementLearning(new RLTrainingOptions<double>
             {
                 Environment = environment, Episodes = 30, MaxStepsPerEpisode = 4, LogFrequency = 0,
+                OnTrainingComplete = summary => steps = summary.TotalSteps,
             })
             .ConfigureModel(agent)
             .BuildAsync();
 
-        Assert.Equal(30 * 4, environment.TotalSteps);
+        Assert.Equal(30 * 4, steps);
         var loaded = Create();
         loaded.Deserialize(agent.Serialize());
         for (int s = 0; s < States; s++) Assert.Equal(result.Predict(State(s)).ToArray(), loaded.Predict(State(s)).ToArray());

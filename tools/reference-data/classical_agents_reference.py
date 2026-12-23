@@ -1,4 +1,4 @@
-"""Reference values for ClassicalAgentReferenceTests.
+"""Reference values for ClassicalAgentPaperTests.
 
 A seeded transcript of episodes on a random 5-state chain, some of which a time limit cuts off, is replayed through
 independent implementations of the algorithms as the books and papers print them (Sutton & Barto 1998 and 2018,
