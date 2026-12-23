@@ -24,8 +24,11 @@ namespace AiDotNet.ComputerVision.Segmentation.Foundation;
 /// (<c>masks_sample_points</c>, k = 10; the choice is dropped below ten foreground pixels) or the mask at the prompt
 /// resolution with Gaussian noise on its boundary (<c>masks_noise</c>), and one decoder pass returns the HQ token's mask
 /// alone (train.py:443-450, <c>multimask_output=False, hq_token_only=True</c>). Its loss is binary cross-entropy plus dice
-/// (train.py:453-454, <c>loss_masks</c>); they are taken over every pixel of the mask rather than over loss_mask.py's
-/// 12,544 uncertainty-sampled points, and there is no IoU loss.</para>
+/// (train.py:453-454, <c>loss_masks</c>) on 112·112 = 12,544 points of the mask (train/utils/loss_mask.py:159-196): 3·12,544
+/// uniform candidates, the 75% of points whose detached logits are nearest 0 (<c>calculate_uncertainty</c>, lines 143-157,
+/// and PointRend's <c>get_uncertain_point_coords_with_randomness</c>, lines 38-89) and the rest uniform, the logits and the
+/// ground truth in the encoder frame read there bilinearly (<c>point_sample</c>, <c>align_corners=False</c>, lines 6-28);
+/// the points are drawn from the training generator. There is no IoU loss.</para>
 /// </remarks>
 internal sealed class SamTraining<T>
 {
@@ -108,7 +111,8 @@ internal sealed class SamTraining<T>
     /// <summary>The objective of one training call, its prompts drawn from <paramref name="random"/>: SAM's interactive
     /// one, or HQ-SAM's on the HQ decoder's own parameters.</summary>
     internal Training.TrainingObjective<T> Declare(Tensor<T> input, Tensor<T> expectedOutput, Random random)
-        => Declare(_engine, input, expectedOutput, (truth, h, w) => Draw(truth, h, w, random), EpisodeLoss,
+        => Declare(_engine, input, expectedOutput, (truth, h, w) => Draw(truth, h, w, random),
+            (image, truth, episode) => EpisodeLoss(image, truth, episode, random),
             HighQuality ? new Func<IReadOnlyList<Tensor<T>>>(_network.HighQualityParameters) : null);
 
     private bool HighQuality => _network.HighQuality is not null;
@@ -116,8 +120,8 @@ internal sealed class SamTraining<T>
     private double[] Draw(double[] gt, int h, int w, Random random)
         => HighQuality ? DrawHighQualityEpisode(gt, h, w, random) : DrawEpisode(gt, h, w, random);
 
-    private Tensor<T> EpisodeLoss(Tensor<T> image, Tensor<T> truth, Tensor<T> episode)
-        => HighQuality ? HighQualityLoss(image, truth, episode) : Loss(image, truth, episode);
+    private Tensor<T> EpisodeLoss(Tensor<T> image, Tensor<T> truth, Tensor<T> episode, Random random)
+        => HighQuality ? HighQualityLoss(image, truth, episode, random) : Loss(image, truth, episode);
 
     private static double[] Binary(Tensor<T> mask)
     {
@@ -139,7 +143,7 @@ internal sealed class SamTraining<T>
         var truth = new Tensor<double>(gt, new[] { 1, 1, h, w }).Cast<T>();
         var drawn = Draw(gt, h, w, random);
         var episode = new Tensor<double>(drawn, new[] { 1, drawn.Length }).Cast<T>();
-        return () => EpisodeLoss(image, truth, episode);
+        return () => EpisodeLoss(image, truth, episode, random);
     }
 
     /// <summary>One image's prompts and sampling draws, laid out as the constants above say.</summary>
@@ -317,19 +321,7 @@ internal sealed class SamTraining<T>
     private double[] NoisyMask(double[] gt, int h, int w, Random random)
     {
         int size = _network.Configuration.ImageSize, side = PromptSide;
-        double[] frame;
-        if (PromptScale(h, w) is null)
-        {
-            // Training images are padded to the encoder square (or already are it).
-            frame = new double[size * size];
-            for (int y = 0; y < Math.Min(h, size); y++)
-                for (int x = 0; x < Math.Min(w, size); x++) frame[y * size + x] = gt[y * w + x];
-        }
-        else
-        {
-            frame = Bilinear(gt, h, w, size, size);
-        }
-        var mask = Bilinear(frame, size, size, side, side);
+        var mask = Bilinear(EncoderFrameMask(gt, h, w), size, size, side, side);
         int small = Math.Max(1, side / 8);
         var recovered = Bilinear(Bilinear(mask, side, side, small, small), small, small, side, side);
         var noisy = new double[mask.Length];
@@ -343,6 +335,21 @@ internal sealed class SamTraining<T>
         }
         return noisy;
     }
+
+    /// <summary>An <paramref name="h"/>×<paramref name="w"/> mask in the encoder's square frame, where sam-hq's 1024-pixel
+    /// labels live: padded like a training image (or resized with it by a square transform).</summary>
+    private double[] EncoderFrameMask(double[] gt, int h, int w)
+    {
+        int size = _network.Configuration.ImageSize;
+        if (PromptScale(h, w) is not null) return Bilinear(gt, h, w, size, size);
+        var frame = new double[size * size];
+        for (int y = 0; y < Math.Min(h, size); y++)
+            for (int x = 0; x < Math.Min(w, size); x++) frame[y * size + x] = gt[y * w + x];
+        return frame;
+    }
+
+    /// <summary>loss_mask.py's point sampling (lines 166-172): 112·112 points, oversampled 3×, 75% by uncertainty.</summary>
+    private static readonly Common.MaskPointSamplingSettings HighQualityLossPoints = new(112 * 112, 3.0, 0.75);
 
     /// <summary>PyTorch's <c>F.interpolate(mode="bilinear", align_corners=False)</c> of one plane.</summary>
     private static double[] Bilinear(double[] source, int h, int w, int outH, int outW)
@@ -370,11 +377,12 @@ internal sealed class SamTraining<T>
 
     /// <summary>
     /// HQ-SAM's loss of one image <c>[1, C, H, W]</c> with its mask <c>[1, 1, H, W]</c> and its sam-hq prompt: SAM's encoders
-    /// without gradients, one decoder pass for the HQ token's mask, and the mask loss on it.
+    /// without gradients, one decoder pass for the HQ token's mask, and the mask loss on its points drawn from
+    /// <paramref name="random"/> (loss_mask.py's <c>loss_masks</c>).
     /// </summary>
     /// <remarks>Every prompt kind runs the same operations: the prompts the kind does not use keep their tokens with zero
     /// validity, and the dense embedding is the noisy mask's for a mask prompt and the no-mask embedding otherwise.</remarks>
-    private Tensor<T> HighQualityLoss(Tensor<T> image, Tensor<T> truth, Tensor<T> episode)
+    private Tensor<T> HighQualityLoss(Tensor<T> image, Tensor<T> truth, Tensor<T> episode, Random random)
     {
         var net = _network;
         int h = image.Shape[2], w = image.Shape[3], side = PromptSide;
@@ -395,7 +403,15 @@ internal sealed class SamTraining<T>
             withMask, withoutMask);
         var (low, _) = net.DecodeMasks(embedding, net.DensePositional(), _engine.StopGradient(sparse), _engine.StopGradient(dense),
             multimask: false, sparseValidity: validity, highQualityTokenOnly: true);
-        return MaskLoss(Postprocess(low, h, w), truth);
+        // loss_masks: the points from the detached low-resolution logits (no_grad), the labels and logits read there.
+        var sampling = HighQualityLossPoints;
+        var coords = Common.MaskPointSampling.UncertainCoordinates(low.Contiguous().Cast<double>().ToArray(), 1, side, side, sampling,
+            random.NextDouble);
+        int size = net.Configuration.ImageSize;
+        var labels = new Tensor<double>(Common.MaskPointSampling.Sample(EncoderFrameMask(truth.Contiguous().Cast<double>().ToArray(), h, w),
+            1, size, size, coords, sampling.Points, false), new[] { 1, sampling.Points }).Cast<T>();
+        var logits = Common.MaskPointSampling.Sample(_engine.Reshape(low, new[] { 1, side * side }), side, side, coords, sampling.Points, false);
+        return MaskLoss(logits, labels);
     }
 
     // A point's label where the flag is 1, and the absent label -2 where it is 0.
