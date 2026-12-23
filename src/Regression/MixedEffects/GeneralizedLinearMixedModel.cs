@@ -437,7 +437,9 @@ public partial class GeneralizedLinearMixedModel<T> : RegressionBase<T>
             GLMMLinkFunction.Logit => Engine.Reciprocal(Engine.Multiply(mu, oneMinusMu)),
             GLMMLinkFunction.Log => Engine.Reciprocal(mu),
             GLMMLinkFunction.Probit => Engine.Reciprocal(NormalPDF(NormalQuantile(mu))),
-            GLMMLinkFunction.CLogLog => Engine.Reciprocal(Engine.Multiply(oneMinusMu, Engine.Log(oneMinusMu))),
+            // 1 / ((1 - mu) * -log(1 - mu)), positive because log(1 - mu) is negative.
+            GLMMLinkFunction.CLogLog => Engine.Reciprocal(Engine.Multiply(
+                Engine.Multiply(oneMinusMu, Engine.Log(oneMinusMu)), NumOps.Negate(NumOps.One))),
             GLMMLinkFunction.Inverse => Engine.Divide(Engine.Fill(n, NumOps.Negate(NumOps.One)), Engine.Multiply(mu, mu)),
             GLMMLinkFunction.Sqrt => Engine.Divide(Engine.Fill(n, NumOps.FromDouble(0.5)), Engine.Sqrt(mu)),
             _ => ones

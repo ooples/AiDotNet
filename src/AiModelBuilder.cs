@@ -179,7 +179,6 @@ public partial class AiModelBuilder<T, TInput, TOutput> : IAiModelBuilder<T, TIn
 
     private PreprocessingPipeline<T, TInput, TInput>? _preprocessingPipeline;
     private PreprocessingPipeline<T, TOutput, TOutput>? _targetPipeline;
-    private IReadOnlyList<IReadOnlyList<int>>? _trainingGroups;
     private PostprocessingPipeline<T, TOutput, TOutput>? _postprocessingPipeline;
 
     /// <summary>
@@ -480,6 +479,23 @@ public partial class AiModelBuilder<T, TInput, TOutput> : IAiModelBuilder<T, TIn
         bool isClusteringBase = _model is Clustering.Base.ClusteringBase<T>;
         bool isLoraWrappedNeuralNetwork =
             _loraConfiguration is not null && _model is NeuralNetworks.NeuralNetworkBase<T>;
+
+        // One Train call is one step for a network that trains with its own or a configured gradient optimizer: it
+        // needs the epoch loop, whose batches go through the same Train and so handle LoRA adapters and lazily sized
+        // layers alike.
+        if (ShouldUseDirectSupervisedNeuralTraining(model)
+            && (_trainsWithModelOptimizer || _optimizer is IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>))
+        {
+            return false;
+        }
+
+        if (isLoraWrappedNeuralNetwork && _optimizer is not null
+            && _optimizer is not IGradientBasedOptimizer<T, TInput, TOutput>)
+        {
+            throw new NotSupportedException(
+                $"ConfigureLoRA trains the adapters by gradient, which {_optimizer.GetType().Name} does not do. Configure " +
+                "a gradient-based optimizer such as AdamOptimizer, or none to train with the model's own.");
+        }
 
         // A model handed its third input by Build(covariates, treatment, outcome) or
         // Build(features, times, events) has to be trained once, on the caller's rows, in the caller's

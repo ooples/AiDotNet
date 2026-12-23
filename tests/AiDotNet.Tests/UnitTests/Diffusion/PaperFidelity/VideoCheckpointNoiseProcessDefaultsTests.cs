@@ -4,6 +4,9 @@ using AiDotNet.Diffusion;
 using AiDotNet.Diffusion.Schedulers;
 using AiDotNet.Diffusion.SuperResolution;
 using AiDotNet.Diffusion.Video;
+using AiDotNet.Diffusion.Video.LongVideo;
+using AiDotNet.Diffusion.Video.VideoEditing;
+using AiDotNet.Diffusion.Video.WorldModels;
 using AiDotNet.Enums;
 using AiDotNet.Interfaces;
 using AiDotNet.Models.Options;
@@ -32,6 +35,10 @@ public class VideoCheckpointNoiseProcessDefaultsTests
         new object[] { "PyramidFlow", (Func<DiffusionModelBase<float>>)(() => new PyramidFlowModel<float>()) },
         new object[] { "MAGI1", (Func<DiffusionModelBase<float>>)(() => new MAGI1Model<float>()) },
         new object[] { "MovieGen", (Func<DiffusionModelBase<float>>)(() => new MovieGenModel<float>()) },
+        // Cosmos-Predict2.5: flow matching on a velocity target.
+        new object[] { "Cosmos", (Func<DiffusionModelBase<float>>)(() => new CosmosModel<float>()) },
+        // Alpha-VLLM/Lumina-Next-SFT-diffusers: FlowMatchEulerDiscreteScheduler, shift 1.0.
+        new object[] { "LuminaT2X", (Func<DiffusionModelBase<float>>)(() => new LuminaT2XModel<float>()) },
     };
 
     [Theory]
@@ -211,6 +218,69 @@ public class VideoCheckpointNoiseProcessDefaultsTests
         Assert.IsType<EulerAncestralDiscreteScheduler<float>>(model.Scheduler);
         AssertVp(model, BetaSchedule.Linear, 0.0001, 0.02, DiffusionPredictionType.Epsilon);
         Assert.Equal(TimestepSpacing.Linspace, model.Scheduler.Config.TimestepSpacing);
+    }
+
+    public static IEnumerable<object[]> StableDiffusionBasedModels() => new[]
+    {
+        // Each samples a Stable Diffusion / ModelScope / VideoCrafter base whose scheduler_config.json (or LDM config)
+        // is scaled_linear 0.00085 to 0.012, epsilon.
+        new object[] { "InstructVid2Vid", (Func<DiffusionModelBase<float>>)(() => new InstructVid2VidModel<float>()) },
+        new object[] { "FateZero", (Func<DiffusionModelBase<float>>)(() => new FateZeroModel<float>()) },
+        new object[] { "FlowVid", (Func<DiffusionModelBase<float>>)(() => new FlowVidModel<float>()) },
+        new object[] { "TokenFlow", (Func<DiffusionModelBase<float>>)(() => new TokenFlowModel<float>()) },
+        new object[] { "VideoP2P", (Func<DiffusionModelBase<float>>)(() => new VideoP2PModel<float>()) },
+        new object[] { "StreamingT2V", (Func<DiffusionModelBase<float>>)(() => new StreamingT2VModel<float>()) },
+        new object[] { "FreeNoiseVideo", (Func<DiffusionModelBase<float>>)(() => new FreeNoiseVideoModel<float>()) },
+        new object[] { "VideoCrafter2", (Func<DiffusionModelBase<float>>)(() => new VideoCrafter2Model<float>()) },
+    };
+
+    [Theory]
+    [MemberData(nameof(StableDiffusionBasedModels))]
+    public void StableDiffusionBasedVideoModels_UseScaledLinearEpsilon(string name, Func<DiffusionModelBase<float>> create)
+    {
+        using var model = create();
+        Assert.True(model.Scheduler is DDIMScheduler<float>, name);
+        AssertVp(model, BetaSchedule.ScaledLinear, 0.00085, 0.012, DiffusionPredictionType.Epsilon);
+    }
+
+    [Fact]
+    public void Show1_IsSquaredCosineEpsilon()
+    {
+        // showlab/show-1-base: DPMSolverMultistepScheduler, squaredcos_cap_v2, epsilon.
+        using var model = new Show1Model<float>();
+        Assert.Equal(BetaSchedule.SquaredCosine, model.Scheduler.Config.BetaSchedule);
+        Assert.Equal(DiffusionPredictionType.Epsilon, model.Scheduler.Config.PredictionType);
+    }
+
+    [Fact]
+    public void AnimateDiff_IsLinearBetasFrom000085To0012()
+    {
+        // guoyww/AnimateDiff configs/training/v1/training.yaml: beta_schedule "linear", 0.00085 to 0.012, epsilon.
+        using var model = new AnimateDiffModel<float>();
+        AssertVp(model, BetaSchedule.Linear, 0.00085, 0.012, DiffusionPredictionType.Epsilon);
+    }
+
+    [Fact]
+    public void StableVideoDiffusion_PredictsVelocity()
+    {
+        // stabilityai/stable-video-diffusion-img2vid-xt: scaled_linear 0.00085 to 0.012, v_prediction.
+        using var model = new StableVideoDiffusion<float>();
+        AssertVp(model, BetaSchedule.ScaledLinear, 0.00085, 0.012, DiffusionPredictionType.VPrediction);
+    }
+
+    [Fact]
+    public void Diamond_IsAnEdmDenoiserWithEulerSteps()
+    {
+        // eloialonso/diamond: EDM preconditioning with sigma_data 0.5 (config/agent/default.yaml); sampler defaults
+        // sigma_min 2e-3, sigma_max 5, rho 7, order 1 (DiffusionSamplerConfig).
+        using var model = new DIAMONDModel<float>();
+        var scheduler = Assert.IsType<EDMDPMSolverMultistepScheduler<float>>(model.Scheduler);
+        var state = scheduler.GetState();
+        Assert.Equal(0.002, state["sigma_min"]);
+        Assert.Equal(5.0, state["sigma_max"]);
+        Assert.Equal(0.5, state["sigma_data"]);
+        Assert.Equal(7.0, state["rho"]);
+        Assert.Equal(1, state["solver_order"]);
     }
 
     [Fact]

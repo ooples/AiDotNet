@@ -99,7 +99,8 @@ public partial class RAkELClassifier<T> : MultiLabelClassifierBase<T>
     /// <summary>
     /// Random instance for reproducibility.
     /// </summary>
-    private readonly Random _random;
+    private readonly int? _seed;
+    private Random _random = null!;
 
     /// <summary>
     /// Creates a new RAkEL classifier.
@@ -127,9 +128,7 @@ public partial class RAkELClassifier<T> : MultiLabelClassifierBase<T>
         _labelCombinationMaps = new List<Dictionary<string, int>>();
         _inverseLabelMaps = new List<Dictionary<int, int[]>>();
 
-        _random = seed.HasValue
-            ? RandomHelper.CreateSeededRandom(seed.Value)
-            : RandomHelper.CreateSecureRandom();
+        _seed = seed;
     }
 
     /// <summary>
@@ -137,6 +136,8 @@ public partial class RAkELClassifier<T> : MultiLabelClassifierBase<T>
     /// </summary>
     protected override void TrainMultiLabelCore(Matrix<T> features, Matrix<T> labels)
     {
+        _random = AiDotNet.Helpers.FitSeed.Start(_seed, out int usedSeed);
+        UsedSeed = usedSeed;
         int effectiveLabelsetSize = Math.Min(LabelsetSize, NumLabels);
 
         // Auto-calculate number of labelsets if not specified

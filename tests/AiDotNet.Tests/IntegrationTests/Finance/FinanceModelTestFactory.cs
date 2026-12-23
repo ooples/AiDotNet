@@ -1082,6 +1082,13 @@ internal static class FinanceModelTestFactory
             return GetIntOption(options, "ContextLength");
         }
 
+        // These options have no feature count: the models read one series, so the input size is the context length.
+        // Without this, the hidden dimension below would be stated as the input size, which the model refuses (#2147).
+        if (options is TimeSeriesFoundationModelOptions)
+        {
+            return GetIntOption(options, "ContextLength");
+        }
+
         return GetIntOption(options, "NumFeatures")
             ?? GetIntOption(options, "InputDim")
             ?? GetIntOption(options, "InputSize")
