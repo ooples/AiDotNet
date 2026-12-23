@@ -30365,6 +30365,24 @@ AiDotNet.Models.Options.TimeSeriesFoundationModelOptions.TimeSeriesFoundationMod
 AiDotNet.Models.Options.TimeSeriesFoundationModelOptions.TimeSeriesFoundationModelOptions(AiDotNet.Models.Options.TimeSeriesFoundationModelOptions! other) -> void
 override AiDotNet.Models.Options.TESTOptions<T>.Validate() -> void
 virtual AiDotNet.Models.Options.TimeSeriesFoundationModelOptions.Validate() -> void
+*REMOVED*AiDotNet.NeuralNetworks.Layers.LiltLayoutEmbeddingLayer<T>.LiltLayoutEmbeddingLayer(int hiddenDim, int maxSequenceLength = 512, int maxPosition2D = 1024, int channelShrinkRatio = 4) -> void
+AiDotNet.NeuralNetworks.Layers.LiltLayoutEmbeddingLayer<T>.LiltLayoutEmbeddingLayer(int hiddenDim, int maxSequenceLength = 512, int maxPosition2D = 1024, int channelShrinkRatio = 4, double layerNormEpsilon = 1E-12) -> void
+AiDotNet.NeuralNetworks.Layers.LiltLayoutEmbeddingLayer<T>.LiltLayoutEmbeddingLayer(int hiddenDim, int maxSequenceLength, int maxPosition2D, int channelShrinkRatio) -> void
+AiDotNet.NeuralNetworks.Tabular.TabNetBase<T>.ForwardInference(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.Video.OpticalFlowBase<T>.EstimateFlowFromStackedPair(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Video.Denoising.FastDVDNet<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Video.Motion.NeuFlowV2<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Video.Motion.NeuFlowV2<T>.ResolveLazyLayerShapes() -> void
+override AiDotNet.Video.Motion.NeuFlowV2<T>.SupportsBatchedEstimateFlow.get -> bool
+override AiDotNet.Video.Motion.SEARAFT<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Video.Motion.SEARAFT<T>.ResolveLazyLayerShapes() -> void
+override AiDotNet.Video.Motion.SEARAFT<T>.SupportsBatchedEstimateFlow.get -> bool
+override AiDotNet.Video.Motion.SKFlow<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Video.Motion.SKFlow<T>.ResolveLazyLayerShapes() -> void
+override AiDotNet.Video.Motion.SKFlow<T>.SupportsBatchedEstimateFlow.get -> bool
+override AiDotNet.Video.Motion.UniMatch<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Video.Motion.UniMatch<T>.ResolveLazyLayerShapes() -> void
+override AiDotNet.Video.Motion.UniMatch<T>.SupportsBatchedEstimateFlow.get -> bool
 AiDotNet.Models.Options.KnowledgeDistillationOptions<T, TInput, TOutput>.AttentionWeightSchedule.get -> AiDotNet.LearningRateSchedulers.ILearningRateScheduler?
 AiDotNet.Models.Options.KnowledgeDistillationOptions<T, TInput, TOutput>.AttentionWeightSchedule.set -> void
 AiDotNet.Models.Options.OptimizationAlgorithmOptions<T, TInput, TOutput>.EarlyStoppingMinDelta.get -> double

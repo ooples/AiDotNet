@@ -650,6 +650,49 @@ public class LinearClassifierIntegrationTests
         Assert.True(correct >= 8, $"PA-II should classify correctly. Got {correct}/10");
     }
 
+    /// <summary>
+    /// On overlapping classes PA never has an epoch without updates, so it must stop by scikit-learn's rule: five epochs
+    /// in a row whose summed hinge loss is not below the best by Tolerance * n. Reference: scikit-learn 1.10.0
+    /// SGDClassifier(loss='hinge', penalty=None, learning_rate='pa1' / 'pa2', eta0=C, shuffle=False, max_iter=1000,
+    /// tol=1e-4, fit_intercept=False) (PassiveAggressiveClassifier's replacement): it stops after 43 (PA-I) and 64
+    /// (PA-II) epochs. Running all 1000 epochs gives [0.81596, -0.43554, 0.29701] and [0.27629, -0.28153, 0.04385].
+    /// </summary>
+    [Theory(Timeout = 120000)]
+    [InlineData(PassiveAggressiveType.PA_I, 0.01, new[] { 0.8143307933681977, -0.4393034524710818, 0.3047343155488305 })]
+    [InlineData(PassiveAggressiveType.PA_II, 0.001, new[] { 0.27271549630430036, -0.2781647444357796, 0.0471497839443203 })]
+    public async Task PassiveAggressive_StopsWhenTheEpochLossStopsImproving(PassiveAggressiveType type, double c, double[] expected)
+    {
+        await Task.Yield();
+        const int n = 60;
+        var x = new Matrix<double>(n, 3);
+        var y = new Vector<double>(n);
+        for (int i = 0; i < n; i++)
+        {
+            y[i] = i % 2;
+            x[i, 0] = Math.Sin(1.3 * i) + 0.3 * y[i];
+            x[i, 1] = Math.Cos(0.9 * i) - 0.3 * y[i];
+            x[i, 2] = Math.Sin(0.37 * i * i);
+        }
+
+        var pa = new PassiveAggressiveClassifier<double>(new PassiveAggressiveOptions<double>
+        {
+            PAType = type,
+            C = c,
+            Shuffle = false,
+            FitIntercept = false,
+            Tolerance = 1e-4,
+            MaxIterations = 1000,
+        });
+        pa.Train(x, y);
+
+        var weights = pa.GetParameters();
+        Assert.Equal(expected.Length, weights.Length);
+        for (int j = 0; j < expected.Length; j++)
+        {
+            Assert.Equal(expected[j], weights[j], 1e-9);
+        }
+    }
+
     [Fact(Timeout = 120000)]
     public async Task PassiveAggressive_DifferentC_AffectsAggressiveness()
     {

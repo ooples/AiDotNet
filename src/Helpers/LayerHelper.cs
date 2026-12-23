@@ -9227,6 +9227,11 @@ public static partial class LayerHelper<T>
         // sequence [B, N, numFeatures] back into a 2-D feature map [B, numFeatures, H/P,
         // W/P] before the DPT decoder below.
         yield return new PatchEmbeddingLayer<T>(patchSize, numFeatures);
+        // ViT/DINOv2 add a learned position embedding to the patch tokens (Dosovitskiy et al. 2021, Sec. 3.1;
+        // DINOv2 pos_embed). Without it the encoder is permutation-equivariant: four identical patches gave four
+        // identical tokens wherever they sat. One row per patch of the configured grid.
+        int gridPatches = System.Math.Max(1, (inputHeight / patchSize) * (inputWidth / patchSize));
+        yield return new LearnedPositionalEmbeddingLayer<T>(gridPatches, numFeatures);
         for (int i = 0; i < numEncoderBlocks; i++)
         {
             yield return new TransformerEncoderLayer<T>(numHeads, ffnDim);
@@ -9821,6 +9826,22 @@ public static partial class LayerHelper<T>
     /// <summary>
     /// Creates default layers for FastDVDNet video denoising.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// FastDVDnet (Tassano et al. 2020, Fig. 2; m-tassano/fastdvdnet <c>models.py</c>) is two identical denoising
+    /// blocks in cascade. The first block runs on each of the three overlapping triplets of the five input frames with
+    /// shared weights; the second block reads the three outputs. Each block is a small U-Net whose output is
+    /// subtracted from its center frame (<c>DenBlock.forward</c>: <c>x = in1 - x</c>). This returns the 31 layers of the
+    /// first block followed by the 31 layers of the second, in the reference's parameter order:
+    /// </para>
+    /// <list type="bullet">
+    /// <item>InputCvBlock: grouped 3x3 conv (3 groups, one per frame and its noise map, 30 channels each), BN, 3x3 conv, BN.</item>
+    /// <item>DownBlock x2: stride-2 3x3 conv, BN, then a CvBlock (conv, BN, conv, BN), doubling the width each time.</item>
+    /// <item>UpBlock x2: CvBlock, 3x3 conv to four times the output width, pixel shuffle x2.</item>
+    /// <item>OutputCvBlock: 3x3 conv, BN, 3x3 conv to the image channels.</item>
+    /// </list>
+    /// <para>Every convolution is bias-free and every BN is followed by ReLU (applied in <c>FastDVDNet</c>'s forward).</para>
+    /// </remarks>
     public static IEnumerable<ILayer<T>> CreateDefaultFastDVDNetLayers(
         int inputChannels = 3,
         int inputHeight = 480,
@@ -9828,24 +9849,58 @@ public static partial class LayerHelper<T>
         int numFeatures = 32,
         int numInputFrames = 5)
     {
-        int h = inputHeight;
-        int w = inputWidth;
+        foreach (var layer in CreateFastDVDNetDenBlockLayers(inputChannels, numFeatures, secondStage: false))
+            yield return layer;
+        foreach (var layer in CreateFastDVDNetDenBlockLayers(inputChannels, numFeatures, secondStage: true))
+            yield return layer;
+    }
 
-        // Stage 1: Multi-frame denoising blocks (process frames in pairs)
-        int stage1Input = inputChannels * 3 + 1; // 3 frames + noise map
-        yield return new ConvolutionalLayer<T>(numFeatures, 3, 1, 1, new ReLUActivation<T>() as IActivationFunction<T>);
-        yield return new ConvolutionalLayer<T>(numFeatures, 3, 1, 1, new ReLUActivation<T>() as IActivationFunction<T>);
-        yield return new ConvolutionalLayer<T>(numFeatures, 3, 1, 1, new ReLUActivation<T>() as IActivationFunction<T>);
-        yield return new ConvolutionalLayer<T>(numFeatures, 3, 1, 1, new ReLUActivation<T>() as IActivationFunction<T>);
-        yield return new ConvolutionalLayer<T>(inputChannels, 3, 1, 1);
+    private static IEnumerable<ILayer<T>> CreateFastDVDNetDenBlockLayers(int channels, int width0, bool secondStage)
+    {
+        // Reference widths: chs_lyr0 = 32, chs_lyr1 = 64, chs_lyr2 = 128; InputCvBlock.interm_ch = 30.
+        const int intermediatePerFrame = 30;
+        const int framesPerBlock = 3;
+        int width1 = width0 * 2, width2 = width0 * 4;
 
-        // Stage 2: Temporal fusion (combine stage 1 outputs)
-        int stage2Input = inputChannels * 3 + 1; // 3 denoised frames + noise map
-        yield return new ConvolutionalLayer<T>(numFeatures, 3, 1, 1, new ReLUActivation<T>() as IActivationFunction<T>);
-        yield return new ConvolutionalLayer<T>(numFeatures, 3, 1, 1, new ReLUActivation<T>() as IActivationFunction<T>);
-        yield return new ConvolutionalLayer<T>(numFeatures, 3, 1, 1, new ReLUActivation<T>() as IActivationFunction<T>);
-        yield return new ConvolutionalLayer<T>(numFeatures, 3, 1, 1, new ReLUActivation<T>() as IActivationFunction<T>);
-        yield return new ConvolutionalLayer<T>(inputChannels, 3, 1, 1);
+        ConvolutionalLayer<T> Conv(int inDepth, int outDepth, int stride = 1, int groups = 1)
+            => ConvolutionalLayer<T>.WithInputDepth(inDepth, outDepth, 3, stride, 1, activationFunction: null,
+                groups: groups, biasMode: BiasMode.Never);
+
+        // InputCvBlock reads cat(f0, noise, f1, noise, f2, noise): each frame with its own noise map.
+        var input = Conv(framesPerBlock * (channels + 1), framesPerBlock * intermediatePerFrame, groups: framesPerBlock);
+        // Neither stage reads the previous entry of this list: the first reads the stacked frame window and noise
+        // map, the second the three first-stage outputs.
+        yield return secondStage ? LayerGraphContract.FromDerivedInput(input, "stage1") : LayerGraphContract.FromExternalInput(input);
+        yield return new BatchNormalizationLayer<T>(framesPerBlock * intermediatePerFrame);
+        yield return Conv(framesPerBlock * intermediatePerFrame, width0);
+        yield return new BatchNormalizationLayer<T>(width0);
+
+        // DownBlock(32, 64) and DownBlock(64, 128).
+        foreach (var (inW, outW) in new[] { (width0, width1), (width1, width2) })
+        {
+            yield return Conv(inW, outW, stride: 2);
+            yield return new BatchNormalizationLayer<T>(outW);
+            yield return Conv(outW, outW);
+            yield return new BatchNormalizationLayer<T>(outW);
+            yield return Conv(outW, outW);
+            yield return new BatchNormalizationLayer<T>(outW);
+        }
+
+        // UpBlock(128, 64) and UpBlock(64, 32).
+        foreach (var (inW, outW) in new[] { (width2, width1), (width1, width0) })
+        {
+            yield return Conv(inW, inW);
+            yield return new BatchNormalizationLayer<T>(inW);
+            yield return Conv(inW, inW);
+            yield return new BatchNormalizationLayer<T>(inW);
+            yield return Conv(inW, outW * 4);
+            yield return new PixelShuffleLayer<T>(2);
+        }
+
+        // OutputCvBlock(32, 3).
+        yield return Conv(width0, width0);
+        yield return new BatchNormalizationLayer<T>(width0);
+        yield return Conv(width0, channels);
     }
 
 
@@ -10206,24 +10261,31 @@ public static partial class LayerHelper<T>
         // exploded and training diverged. Use real RESIDUAL blocks — out = x + Conv3x3(x) via
         // ResidualLayer — so the identity skip carries the signal and the gradient.
 
-        // ResNet stem: 7x7 conv /2 -> BN -> 3x3 max-pool /2.
+        // ResNet stem: 7x7 conv /2 -> BN -> ReLU -> 3x3 max-pool /2. Every BatchNorm below is followed by the
+        // ReLU ResNet places there (He et al. 2016); the convolutions themselves are linear. Without them the
+        // whole backbone was one affine map of the page.
         yield return new ConvolutionalLayer<T>(64, 7, 2, 3);
         yield return new BatchNormalizationLayer<T>();
+        yield return new ActivationLayer<T>((IActivationFunction<T>)new ReLUActivation<T>());
         yield return new MaxPoolingLayer<T>(3, 2);
 
         // Residual stage: ResNet basic blocks (identity skip, same 64 channels, stride 1).
         yield return new ResidualLayer<T>(new ConvolutionalLayer<T>(64, 3, 1, 1));
         yield return new BatchNormalizationLayer<T>();
+        yield return new ActivationLayer<T>((IActivationFunction<T>)new ReLUActivation<T>());
         yield return new ResidualLayer<T>(new ConvolutionalLayer<T>(64, 3, 1, 1));
         yield return new BatchNormalizationLayer<T>();
+        yield return new ActivationLayer<T>((IActivationFunction<T>)new ReLUActivation<T>());
 
         // Strided transition conv to the next stage width (/2).
         yield return new ConvolutionalLayer<T>(backboneChannels, 3, 2, 1);
         yield return new BatchNormalizationLayer<T>();
+        yield return new ActivationLayer<T>((IActivationFunction<T>)new ReLUActivation<T>());
 
         // Segmentation head: 3x3 conv -> BN, then a 1x1 conv to per-pixel class LOGITS (identity).
         yield return new ConvolutionalLayer<T>(hiddenDim, 3, 1, 1);
         yield return new BatchNormalizationLayer<T>();
+        yield return new ActivationLayer<T>((IActivationFunction<T>)new ReLUActivation<T>());
         yield return new ConvolutionalLayer<T>(numClasses, 1, 1, 0, (IActivationFunction<T>)new IdentityActivation<T>());
     }
 
@@ -10687,7 +10749,6 @@ public static partial class LayerHelper<T>
         int imageSize = 224,
         int numClasses = 16)
     {
-        IActivationFunction<T> geluActivation = new GELUActivation<T>();
         IActivationFunction<T> identityActivation = new IdentityActivation<T>();
         int intermediateSize = hiddenDim * 4;
         int numPatches = (imageSize / patchSize) * (imageSize / patchSize);
@@ -10708,14 +10769,14 @@ public static partial class LayerHelper<T>
         yield return new LayerNormalizationLayer<T>();
         yield return new DropoutLayer<T>(0.1);
 
-        // ViT transformer encoder
+        // BEiT encoder layers, which DiT is (Li et al. 2022; transformers BeitLayer): pre-norm residual blocks
+        // x + Attn(LN(x)), then x + MLP(LN(x)), with the exact (erf) GELU and LayerNorm eps 1e-12. The stack used to be
+        // MHA -> LN -> Dense -> Dense -> LN with no skip at all, so the page reached the logits only through attention.
         for (int i = 0; i < numLayers; i++)
         {
-            yield return new MultiHeadAttentionLayer<T>(numHeads, (hiddenDim) / (numHeads), identityActivation);
-            yield return new LayerNormalizationLayer<T>();
-            yield return new DenseLayer<T>(intermediateSize, geluActivation);
-            yield return new DenseLayer<T>(hiddenDim, identityActivation);
-            yield return new LayerNormalizationLayer<T>();
+            yield return new TransformerEncoderBlock<T>(hiddenDim, numHeads, intermediateSize, dropoutRate: 0.0,
+                ffnActivation: new ExactGELUActivation<T>(), normPlacement: TransformerNormPlacement.PreNorm,
+                layerNormEpsilon: 1e-12);
         }
 
         // Classification head (from CLS token)
@@ -10742,7 +10803,11 @@ public static partial class LayerHelper<T>
         int maxPosition2D = 1024,
         int channelShrinkRatio = 4)
     {
-        IActivationFunction<T> geluActivation = new GELUActivation<T>();
+        // Exact (erf) GELU: transformers LiltIntermediate uses hidden_act="gelu", which the released checkpoints
+        // were trained with; the tanh approximation differs by up to about 5e-4 per activation.
+        IActivationFunction<T> geluActivation = new ExactGELUActivation<T>();
+        // LayerNorm eps 1e-12 (LiltConfig.layer_norm_eps), not the library default 1e-5.
+        const double layerNormEps = 1e-12;
         IActivationFunction<T> identityActivation = new IdentityActivation<T>();
         int intermediateSize = hiddenDim * 4;
         int maxSequenceLength = 512;
@@ -10756,11 +10821,13 @@ public static partial class LayerHelper<T>
         // lets one pre-trained layout encoder pair with any language's text encoder -- so this stream
         // is fed a bare token sequence and never sees a box.
         yield return new LayoutEmbeddingLayer<T>(vocabSize, hiddenDim, maxSequenceLength, maxPosition2D);
+        // RoBERTa text embedding (transformers LiltTextEmbeddings): LayerNorm(word + position + token type).
+        yield return new LayerNormalizationLayer<T>(layerNormEps);
 
         // Layout embeddings stream (reference LiltLayoutEmbeddings): six coordinate tables of hidden / 6,
         // concatenated, a linear map to the layout width, a box position embedding, and LayerNorm.
         yield return LayerGraphContract.FromDerivedInput(
-            new LiltLayoutEmbeddingLayer<T>(hiddenDim, maxSequenceLength, maxPosition2D, channelShrinkRatio), "layout");
+            new LiltLayoutEmbeddingLayer<T>(hiddenDim, maxSequenceLength, maxPosition2D, channelShrinkRatio, layerNormEps), "layout");
 
         // Each block holds both flows. LiLT.RunDualStream wires them with BiACM: the text and layout attention
         // scores are shared, with the text scores detached in the layout flow. Each flow has its own
@@ -10772,19 +10839,19 @@ public static partial class LayerHelper<T>
             yield return LayerGraphContract.FromDerivedInput(new DenseLayer<T>(hiddenDim, identityActivation), "text");
             yield return LayerGraphContract.FromDerivedInput(new DenseLayer<T>(hiddenDim, identityActivation), "text");
             yield return new DenseLayer<T>(hiddenDim, identityActivation);
-            yield return new LayerNormalizationLayer<T>();
+            yield return new LayerNormalizationLayer<T>(layerNormEps);
             yield return new DenseLayer<T>(intermediateSize, geluActivation);
             yield return new DenseLayer<T>(hiddenDim, identityActivation);
-            yield return new LayerNormalizationLayer<T>();
+            yield return new LayerNormalizationLayer<T>(layerNormEps);
 
             yield return LayerGraphContract.FromDerivedInput(new DenseLayer<T>(layoutDim, identityActivation), "layout");
             yield return LayerGraphContract.FromDerivedInput(new DenseLayer<T>(layoutDim, identityActivation), "layout");
             yield return LayerGraphContract.FromDerivedInput(new DenseLayer<T>(layoutDim, identityActivation), "layout");
             yield return new DenseLayer<T>(layoutDim, identityActivation);
-            yield return new LayerNormalizationLayer<T>();
+            yield return new LayerNormalizationLayer<T>(layerNormEps);
             yield return new DenseLayer<T>(layoutIntermediate, geluActivation);
             yield return new DenseLayer<T>(layoutDim, identityActivation);
-            yield return new LayerNormalizationLayer<T>();
+            yield return new LayerNormalizationLayer<T>(layerNormEps);
         }
 
         // The token classifier reads the TEXT flow (reference LiltForTokenClassification: Linear(hidden_size)).
@@ -29081,19 +29148,22 @@ public static partial class LayerHelper<T>
             yield return new ConvolutionalLayer<T>(numFeatures, 3, 1, 1);
         }
 
-        // Upsampling layers
-        int numUpsample = scaleFactor == 4 ? 2 : 1;
-        int currentHeight = height;
-        int currentWidth = width;
-        for (int i = 0; i < numUpsample; i++)
+        // Upsampler (mmagic BasicVSRPlusPlus.upsample, Chan et al. 2022): upconv1 (mid -> 4 mid) and upconv2
+        // (mid -> 4 * 64), each followed by pixel shuffle x2 and LeakyReLU(0.1) (elementwise, so applying it before the
+        // shuffle is the same), then conv_hr (64 -> 64, LeakyReLU) and conv_last (64 -> channels). A x2 model has the
+        // second stage only. BasicVSRPlusPlus adds the bilinearly upsampled input frame to conv_last's output.
+        const int hrChannels = 64;
+        if (scaleFactor == 4)
         {
-            int[] inputShape = [1, numFeatures * 4, currentHeight, currentWidth];
+            yield return new ConvolutionalLayer<T>(numFeatures * 4, 3, 1, 1, (IActivationFunction<T>)new LeakyReLUActivation<T>(0.1));
             yield return new PixelShuffleLayer<T>(2);
-            currentHeight *= 2;
-            currentWidth *= 2;
         }
 
-        // Output conv
+        yield return new ConvolutionalLayer<T>(hrChannels * 4, 3, 1, 1, (IActivationFunction<T>)new LeakyReLUActivation<T>(0.1));
+        yield return new PixelShuffleLayer<T>(2);
+        yield return new ConvolutionalLayer<T>(hrChannels, 3, 1, 1, (IActivationFunction<T>)new LeakyReLUActivation<T>(0.1));
+
+        // conv_last
         yield return new ConvolutionalLayer<T>(channels, 3, 1, 1);
     }
 
@@ -29179,12 +29249,25 @@ public static partial class LayerHelper<T>
         int numCMSLevels = 4,
         int numRecurrentLayers = 3,
         int inContextLearningLevels = 5)
+        => CreateHopeNetworkLayers(hiddenDim, numCMSLevels, numRecurrentLayers, inContextLearningLevels, hiddenDim);
+
+    /// <summary>
+    /// Creates the HopeNetwork layers for an input of width <paramref name="inputDim"/>. The first CMS block reads
+    /// the network input directly, so it is declared at that width: a block declared at hiddenDim was silently
+    /// re-sized by its first forward, and a deserialized copy, built at hiddenDim, then rejected the saved weights.
+    /// </summary>
+    internal static IEnumerable<ILayer<T>> CreateHopeNetworkLayers(
+        int hiddenDim,
+        int numCMSLevels,
+        int numRecurrentLayers,
+        int inContextLearningLevels,
+        int inputDim)
     {
         // CMS blocks as sequential MLP chains (Equation 30 from paper)
         for (int i = 0; i < numCMSLevels; i++)
         {
             yield return new ContinuumMemorySystemLayer<T>(
-                inputShape: new[] { hiddenDim },
+                inputShape: new[] { i == 0 ? inputDim : hiddenDim },
                 hiddenDim: hiddenDim,
                 numFrequencyLevels: inContextLearningLevels);
         }
