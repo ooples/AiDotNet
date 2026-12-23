@@ -387,11 +387,15 @@ internal sealed partial class FedformerNetwork<T> : LayerBase<T>, IShapeContract
     private static (Tensor<T> Real, Tensor<T> Imaginary) ComplexUniform(int[] shape, double scale)
     {
         var random = LayerInitializationSeedScope.NextRandom();
-        var real = new Tensor<T>(shape);
-        var imaginary = new Tensor<T>(shape);
-        for (int i = 0; i < real.Length; i++) real[i] = Ops.FromDouble(scale * random.NextDouble());
-        for (int i = 0; i < imaginary.Length; i++) imaginary[i] = Ops.FromDouble(scale * random.NextDouble());
-        return (real, imaginary);
+        Tensor<T> Draw()
+        {
+            var values = new double[shape.Aggregate(1, (size, axis) => size * axis)];
+            for (int i = 0; i < values.Length; i++) values[i] = scale * random.NextDouble();
+            return new Tensor<double>(values, shape).Cast<T>();
+        }
+
+        var real = Draw();
+        return (real, Draw());
     }
 
     // TokenEmbedding's kaiming_normal_(mode='fan_in', nonlinearity='leaky_relu') for a [d_model, features, 3] kernel. Its
