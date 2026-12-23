@@ -99,16 +99,16 @@ public class MissingModelsIntegrationTests
     public async Task DDPMModel_Generate_ReturnsExpectedShape()
     {
         var model = new DDPMModel<float>();
-        var output = model.Generate(new[] { 1, 2 }, numInferenceSteps: 2);
+        var output = model.Generate(new[] { 1, 3, 8, 8 }, numInferenceSteps: 2);
 
-        Assert.Equal(new[] { 1, 2 }, output.Shape.ToArray());
+        Assert.Equal(new[] { 1, 3, 8, 8 }, output.Shape.ToArray());
     }
 
     [Fact(Timeout = 120000)]
     public async Task DDPMModel_PredictNoise_ReturnsExpectedShape()
     {
         var model = new DDPMModel<float>();
-        var input = CreateRandomTensor(new[] { 1, 3 }, 17);
+        var input = CreateRandomTensor(new[] { 1, 3, 8, 8 }, 17);
 
         var output = model.PredictNoise(input, timestep: 1);
 

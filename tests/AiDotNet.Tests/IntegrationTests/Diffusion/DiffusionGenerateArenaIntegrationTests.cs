@@ -54,7 +54,7 @@ public class DiffusionGenerateArenaIntegrationTests
     {
         const int seed = 42;
         const int steps = 10;
-        var shape = new[] { 1, 4, 8, 8 };
+        var shape = new[] { 1, 3, 8, 8 };
 
         // Fresh model per path: same seed → same initial noise + same deterministic
         // scheduler trajectory, so the only variable is the arena.
@@ -77,7 +77,7 @@ public class DiffusionGenerateArenaIntegrationTests
     public void Generate_ArenaOn_ReplayIsDeterministic()
     {
         const int seed = 7;
-        var shape = new[] { 1, 4, 4, 4 };
+        var shape = new[] { 1, 3, 8, 8 };
 
         var (first, second) = WithArena(true, () =>
         {

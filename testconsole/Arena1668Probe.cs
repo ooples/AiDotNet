@@ -18,7 +18,7 @@ internal static class Arena1668Probe
 {
     public static void Run()
     {
-        var shape = new[] { 1, 4, 8, 8 };
+        var shape = new[] { 1, 3, 8, 8 };
         const int seed = 42, steps = 10;
 
         var off = Generate(shape, steps, seed, arena: false);
@@ -43,7 +43,7 @@ internal static class Arena1668Probe
         // Replay determinism with the denoise arena ON: two generations from the
         // same seed on the same instance must be bit-identical (catches arena state
         // bleeding between generations / a carried buffer aliasing recycled scratch).
-        var replayShape = new[] { 1, 4, 4, 4 };
+        var replayShape = new[] { 1, 3, 8, 8 };
         float rmax = float.NaN;
         try
         {

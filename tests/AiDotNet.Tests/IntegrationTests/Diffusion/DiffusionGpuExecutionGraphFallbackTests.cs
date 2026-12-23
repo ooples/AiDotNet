@@ -45,7 +45,7 @@ public class DiffusionGpuExecutionGraphFallbackTests
 
         const int seed = 42;
         const int steps = 10;
-        var shape = new[] { 1, 4, 8, 8 };
+        var shape = new[] { 1, 3, 8, 8 };
 
         // Two models identical except for the flag; same seed -> same UNet weights + same
         // initial noise + same scheduler trajectory. On the CPU engine the flag is inert

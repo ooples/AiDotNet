@@ -26,11 +26,11 @@ namespace AiDotNetBenchmarkTests.Diffusion;
 /// host-side scheduler.Step / RNG advance work between awaits.
 /// </para>
 /// <para>
-/// The benchmark uses <see cref="DDPMModel{T}"/>'s placeholder zero-prediction
-/// path so we measure the framework's per-step plumbing cost in isolation,
+/// The benchmark gives <see cref="DDPMModel{T}"/> a custom predictor that returns zeros,
+/// so we measure the framework's per-step plumbing cost in isolation,
 /// not the noise predictor's forward — the noise-predictor cost is
 /// benchmarked separately under each predictor's own benchmark file. With
-/// the placeholder predictor, the only difference between sync and async
+/// that predictor, the only difference between sync and async
 /// paths is the await-vs-block plumbing cost, which is the signal we want
 /// to measure.
 /// </para>
@@ -47,7 +47,8 @@ public class DiffusionGenerateBenchmark
     [GlobalSetup]
     public void Setup()
     {
-        _model = new DDPMModel<float>(seed: 42);
+        _model = new DDPMModel<float>(
+            customPredictor: (sample, _) => new Tensor<float>(sample.Shape.ToArray()), seed: 42);
         // SDXL-class latent shape per the issue's acceptance criterion.
         _shape = new[] { 1, 4, 128, 128 };
     }

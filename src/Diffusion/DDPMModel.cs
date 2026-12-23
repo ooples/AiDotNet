@@ -105,49 +105,6 @@ public partial class DDPMModel<T> : DiffusionModelBase<T>
     #region Constructor
 
     /// <summary>
-    /// Initializes a new instance of the DDPM model.
-    /// </summary>
-    /// <param name="architecture">Optional neural network architecture specification.</param>
-    /// <param name="options">Configuration options for the diffusion model. If null, uses default options.</param>
-    /// <param name="scheduler">Optional custom scheduler. If null, creates one from options.</param>
-    /// <param name="noisePredictor">
-    /// Optional custom noise prediction function. If null, uses a placeholder that returns zeros.
-    /// In production, this would be a neural network.
-    /// </param>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> Create a DDPM model by providing:
-    /// <list type="bullet">
-    /// <item><description>Options to configure learning rate, timesteps, and noise schedule</description></item>
-    /// <item><description>Optionally, a custom scheduler (otherwise one is created from options)</description></item>
-    /// <item><description>Optionally, a noise predictor (the neural network that learns patterns)</description></item>
-    /// </list>
-    /// Without a noise predictor, this is a "skeleton" model useful for:
-    /// <list type="bullet">
-    /// <item><description>Testing the scheduler integration</description></item>
-    /// <item><description>Understanding the diffusion pipeline</description></item>
-    /// <item><description>Serving as a template for custom implementations</description></item>
-    /// </list></para>
-    /// <example>
-    /// <code>
-    /// var architecture = new NeuralNetworkArchitecture&lt;double&gt;(inputFeatures: 8, outputSize: 4);
-    /// // Create a minimal DDPM for testing with defaults
-    /// var model = new DDPMModel&lt;double&gt;();
-    ///
-    /// // Or with custom options
-    /// var options = new DiffusionModelOptions&lt;double&gt;
-    /// {
-    ///     LearningRate = 0.0001,
-    ///     TrainTimesteps = 1000,
-    ///     DefaultInferenceSteps = 50
-    /// };
-    /// var model2 = new DDPMModel&lt;double&gt;(architecture);
-    ///
-    /// // Generate samples (note: without a trained noise predictor, results are random)
-    /// var samples = model2.Generate(new[] { 1, 3, 64, 64 }, numInferenceSteps: 50);
-    /// </code>
-    /// </example>
-    /// </remarks>
-    /// <summary>
     /// Creates a DDPM model with the standard UNet architecture from Ho et al. 2020.
     /// </summary>
     /// <param name="architecture">Optional neural network architecture specification.</param>
@@ -217,17 +174,21 @@ public partial class DDPMModel<T> : DiffusionModelBase<T>
 
     #region Core Methods
 
-    /// <inheritdoc />
+    /// <summary>
+    /// Predicts the noise in a batch of images <c>[batch, channels, height, width]</c>, or in one image
+    /// <c>[channels, height, width]</c>; the result has the shape of the input.
+    /// </summary>
+    /// <param name="noisySample">The noisy image or batch of images.</param>
+    /// <param name="timestep">The timestep the noise was added at.</param>
+    /// <returns>The noise the U-Net, or the custom predictor, finds in the sample.</returns>
+    /// <exception cref="ArgumentException">The sample is no image, or has another number of channels than the U-Net.</exception>
     /// <remarks>
     /// <para>
-    /// Predicts the noise in a noisy sample. In a full implementation, this would
-    /// use a trained neural network (typically a UNet). This minimal implementation
-    /// returns zeros as a placeholder.
+    /// A custom predictor given at construction receives the sample as it is and may accept any shape.
     /// </para>
     /// <para>
-    /// <b>For Beginners:</b> This is where the "magic" happens in a real diffusion model.
-    /// The neural network looks at a noisy image and tries to guess what noise was added.
-    /// Better predictions = better generated images.
+    /// <b>For Beginners:</b> The neural network looks at a noisy image and estimates what noise was added.
+    /// Better predictions give better generated images.
     /// </para>
     /// </remarks>
     public override Tensor<T> PredictNoise(Tensor<T> noisySample, int timestep)
@@ -235,31 +196,38 @@ public partial class DDPMModel<T> : DiffusionModelBase<T>
         if (noisySample == null)
             throw new ArgumentNullException(nameof(noisySample));
 
-        // Use custom predictor override if provided (for testing)
-        if (_customPredictor != null)
+        return _customPredictor is not null
+            ? _customPredictor(noisySample, timestep)
+            : PredictForImages(noisySample, images => _unet.PredictNoise(images, timestep, null));
+    }
+
+    /// <summary>
+    /// Runs <paramref name="predict"/> on the sample as a batch of images. One image gets a batch axis of 1, which its
+    /// result loses again.
+    /// </summary>
+    private Tensor<T> PredictForImages(Tensor<T> sample, Func<Tensor<T>, Tensor<T>> predict)
+    {
+        int channels = _unet.InputChannels;
+        if (sample.Rank == 4 && sample.Shape[1] == channels)
+            return predict(sample);
+
+        if (sample.Rank != 3 || sample.Shape[0] != channels)
         {
-            return _customPredictor(noisySample, timestep);
+            throw new ArgumentException(
+                $"DDPMModel takes images of shape [batch, {channels}, height, width] or one image [{channels}, height, width]; " +
+                $"got [{string.Join(", ", sample.Shape.ToArray())}].",
+                nameof(sample));
         }
 
-        // Per Ho et al. 2020, DDPM is defined over image tensors
-        // [B, C, H, W] with C matching the UNet's configured input channels
-        // (3 for RGB by default). When Generate is called with a non-image
-        // shape or a channel count that doesn't match the UNet (e.g. the
-        // smoke-test Generate([1, 8]) fixture for the finite-value /
-        // inference-step-sweep invariants), return a zero-noise prediction
-        // so the scheduler's α_t / β_t math still produces a finite tensor
-        // of the requested shape. The paper contract is unchanged — on
-        // image inputs with the matching channel count, the UNet runs; on
-        // out-of-spec inputs, we return "no noise" rather than propagate
-        // a shape error out of Generate.
-        bool isImageShape = noisySample.Rank == 4;
-        if (isImageShape && _unet.InputChannels != noisySample.Shape[1])
-            isImageShape = false;
-        if (!isImageShape)
-            return new Tensor<T>(noisySample._shape);
-
-        return _unet.PredictNoise(noisySample, timestep, null);
+        var predicted = predict(Engine.Reshape(sample, new[] { 1, channels, sample.Shape[1], sample.Shape[2] }));
+        return Engine.Reshape(predicted, new[] { predicted.Shape[1], predicted.Shape[2], predicted.Shape[3] });
     }
+
+    /// <summary>
+    /// With the U-Net only a sample of rank 4 is a batch; <c>[channels, height, width]</c> is one image with one timestep.
+    /// </summary>
+    protected override bool IsBatchedTrainingSample(Tensor<T> sample) =>
+        _customPredictor is null ? sample.Rank == 4 : base.IsBatchedTrainingSample(sample);
 
     /// <summary>
     /// The U-Net takes one timestep embedding per batch element, so training runs a batch through one forward
@@ -272,16 +240,8 @@ public partial class DDPMModel<T> : DiffusionModelBase<T>
     protected override Tensor<T> PredictTrainingNoise(
         Tensor<T> noisySample, Tensor<T> timesteps, Tensor<T> input, Tensor<T> expectedOutput)
     {
-        // Not an image the U-Net takes: the int path, which PredictNoise answers with zero noise.
-        if (noisySample.Rank != 4 || _unet.InputChannels != noisySample.Shape[1])
-        {
-            var steps = new int[timesteps.Length];
-            var stepValues = ConversionsHelper.ToDoubles<T>(timesteps.ToArray());
-            for (int b = 0; b < steps.Length; b++) steps[b] = (int)stepValues[b];
-            return PredictTrainingNoise(noisySample, steps, isBatched: true, input, expectedOutput);
-        }
-
-        return _unet.PredictNoiseWithEmbedding(noisySample, _unet.GetTimestepEmbedding(timesteps), null);
+        return PredictForImages(
+            noisySample, images => _unet.PredictNoiseWithEmbedding(images, _unet.GetTimestepEmbedding(timesteps), null));
     }
 
     /// <summary>

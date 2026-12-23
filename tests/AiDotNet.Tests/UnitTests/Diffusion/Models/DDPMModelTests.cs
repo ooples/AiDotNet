@@ -1,4 +1,6 @@
+using System.Linq;
 using AiDotNet.Diffusion;
+using AiDotNet.Diffusion.NoisePredictors;
 using AiDotNet.Interfaces;
 using AiDotNet.Diffusion.Schedulers;
 using Xunit;
@@ -80,7 +82,7 @@ public class DDPMModelTests : DiffusionUnitTestBase
         int seed = 42;
         var model1 = new DDPMModel<double>(seed: seed);
         var model2 = new DDPMModel<double>(seed: seed);
-        var shape = new[] { 1, 4 };
+        var shape = new[] { 1, 3, 8, 8 };
 
         // Act
         var result1 = model1.Generate(shape, numInferenceSteps: 5, seed: seed);
@@ -99,25 +101,63 @@ public class DDPMModelTests : DiffusionUnitTestBase
 
     #region PredictNoise Tests
 
-    [Fact(Timeout = 120000)]
-    public async Task PredictNoise_WithoutPredictor_ReturnsZeros()
+    /// <summary>One image is predicted as a batch of one is, and keeps its own shape.</summary>
+    [Fact]
+    public void PredictNoise_OfOneImage_EqualsABatchOfOne()
     {
-        // Arrange
-        var model = new DDPMModel<double>();
-        var shape = new[] { 2, 3 };
-        var sample = new Tensor<double>(shape, new Vector<double>(new double[] { 0.1, 0.2, 0.3, 0.4, 0.5, 0.6 }));
+        var model = SmallModel();
+        // The U-Net starts with a zero output layer, so give every weight a value first.
+        model.PredictNoise(Images(1, 3, 8, 8), 500);
+        var random = new Random(3);
+        model.SetParameters(new Vector<double>(
+            Enumerable.Range(0, (int)model.ParameterCount).Select(_ => 0.02 * (random.NextDouble() - 0.5)).ToArray()));
 
-        // Act
-        var result = model.PredictNoise(sample, 500);
+        var batch = model.PredictNoise(Images(1, 3, 8, 8), 500);
+        var one = model.PredictNoise(Images(3, 8, 8), 500);
 
-        // Assert - Default predictor returns zeros
-        var resultVec = result.ToVector();
-        Assert.Equal(sample.ToVector().Length, resultVec.Length);
-        foreach (var v in resultVec)
-        {
-            Assert.Equal(0.0, v);
-        }
+        Assert.Equal(new[] { 3, 8, 8 }, one.Shape.ToArray());
+        Assert.Contains(batch.ToArray(), value => value != 0.0);
+        Assert.Equal(batch.ToArray(), one.ToArray());
     }
+
+    /// <summary>A sample the U-Net cannot take is an error that names both shapes, not a prediction of zero noise.</summary>
+    [Theory]
+    [InlineData(2, 3)]
+    [InlineData(4, 8, 8)]
+    [InlineData(1, 4, 8, 8)]
+    [InlineData(1, 1, 3, 8, 8)]
+    public void PredictNoise_OfAnotherShape_Throws(params int[] shape)
+    {
+        var model = SmallModel();
+
+        var error = Assert.Throws<ArgumentException>(() => model.PredictNoise(Images(shape), 500));
+
+        Assert.Contains("[batch, 3, height, width]", error.Message);
+        Assert.Contains("[" + string.Join(", ", shape) + "]", error.Message);
+    }
+
+    /// <summary>One image trains the network with one timestep; its channels are not separate samples.</summary>
+    [Fact]
+    public void Train_OnOneImage_ChangesTheNetwork()
+    {
+        var model = SmallModel();
+        model.PredictNoise(Images(3, 8, 8), 500);
+        var before = model.GetParameters().ToArray();
+
+        model.Train(Images(3, 8, 8), Images(3, 8, 8));
+
+        Assert.NotEqual(before, model.GetParameters().ToArray());
+    }
+
+    private static DDPMModel<double> SmallModel() => new(
+        unet: new UNetNoisePredictor<double>(
+            inputChannels: 3, outputChannels: 3, baseChannels: 32, channelMultipliers: new[] { 1 }, numResBlocks: 1,
+            attentionResolutions: Array.Empty<int>(), contextDim: 0, numHeads: 1, inputHeight: 8, seed: 1),
+        seed: 2);
+
+    private static Tensor<double> Images(params int[] shape) => new(
+        shape,
+        new Vector<double>(Enumerable.Range(0, shape.Aggregate(1, (a, b) => a * b)).Select(i => Math.Sin(i)).ToArray()));
 
     [Fact(Timeout = 120000)]
     public async Task PredictNoise_WithNullInput_ThrowsArgumentNullException()
@@ -188,7 +228,7 @@ public class DDPMModelTests : DiffusionUnitTestBase
     {
         // Arrange
         var model = new DDPMModel<double>();
-        var shape = new[] { 1, 16 };
+        var shape = new[] { 1, 3, 8, 8 };
 
         // Act
         var result = model.Generate(shape, numInferenceSteps: 10, seed: 42);
@@ -229,7 +269,7 @@ public class DDPMModelTests : DiffusionUnitTestBase
     {
         // Arrange
         var model = new DDPMModel<double>();
-        var shape = new[] { 1, 4 };
+        var shape = new[] { 1, 3, 8, 8 };
 
         // Act & Assert
         Assert.Throws<ArgumentOutOfRangeException>(() =>
@@ -244,7 +284,7 @@ public class DDPMModelTests : DiffusionUnitTestBase
     {
         // Arrange
         var model = new DDPMModel<double>();
-        var shape = new[] { 1, 8 };
+        var shape = new[] { 1, 3, 8, 8 };
 
         // Act
         var result = model.Generate(shape, numInferenceSteps: steps, seed: 123);
@@ -268,9 +308,9 @@ public class DDPMModelTests : DiffusionUnitTestBase
     {
         // Arrange
         var model = new DDPMModel<double>();
-        var shape = new[] { 2, 4 };
-        var cleanSamples = new Tensor<double>(shape, new Vector<double>(new double[] { 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8 }));
-        var noise = new Tensor<double>(shape, new Vector<double>(new double[] { 0.01, 0.02, 0.03, 0.04, 0.05, 0.06, 0.07, 0.08 }));
+        var cleanSamples = Images(2, 3, 8, 8);
+        var noise = new Tensor<double>(
+            new[] { 2, 3, 8, 8 }, new Vector<double>(Enumerable.Range(0, 384).Select(i => Math.Cos(i)).ToArray()));
         var timesteps = new[] { 500 };
 
         // Act
@@ -555,8 +595,8 @@ public class DDPMModelTests : DiffusionUnitTestBase
 
         // Assert
         Assert.NotNull(model);
-        var result = model.Generate(new[] { 1, 4 }, numInferenceSteps: 5, seed: 42);
-        Assert.Equal(4, result.ToVector().Length);
+        var result = model.Generate(new[] { 1, 3, 8, 8 }, numInferenceSteps: 5, seed: 42);
+        Assert.Equal(3 * 8 * 8, result.ToVector().Length);
     }
 
     [Fact(Timeout = 120000)]
