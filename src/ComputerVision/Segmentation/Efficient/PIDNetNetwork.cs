@@ -160,17 +160,20 @@ internal sealed class PIDNetNetwork<T> : ILayerAliasOwner<T>
         x = e.ReLU(Run(_layer3, x));
         xP = _pag3.Forward(e, xP, _compression3.Forward(e, x));
         xD = e.TensorAdd(xD, SpatialResampling.Resize(e, _diff3.Forward(e, x), h, w));
+        // The reference's ReLU works in place, so the training heads read the rectified P and D maps, not the maps before it.
+        xP = e.ReLU(xP);
         var tempP = xP;
 
         x = e.ReLU(Run(_layer4, x));
-        xP = Run(_layer4P, e.ReLU(xP));
+        xP = Run(_layer4P, xP);
         xD = Run(_layer4D, e.ReLU(xD));
         xP = _pag4.Forward(e, xP, _compression4.Forward(e, x));
         xD = e.TensorAdd(xD, SpatialResampling.Resize(e, _diff4.Forward(e, x), h, w));
+        xD = e.ReLU(xD);
         var tempD = xD;
 
         xP = Run(_layer5P, e.ReLU(xP));
-        xD = Run(_layer5D, e.ReLU(xD));
+        xD = Run(_layer5D, xD);
         x = SpatialResampling.Resize(e, _spp.Forward(e, Run(_layer5, x)), h, w);
 
         var main = _final.Forward(e, _dfm.Forward(e, xP, x, xD));
