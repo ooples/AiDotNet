@@ -108,6 +108,7 @@ public class TabROptions<T> : TabularNetworkOptions
     /// </para>
     /// </remarks>
     [AiDotNet.Attributes.OptionBehaviourExempt("The generated test trains on a single row, which has no neighbours; NumberOfNeighborsAndTemperature_ShapeTheWeights covers it.")]
+    [AiDotNet.Attributes.PaperDefault(96, Source = "Gorishniy et al. 2024, TabR-S: exp/tabr/adult/default-evaluation/0.toml of the authors' code")]
     public int NumNeighbors { get; set; } = 96;
 
     /// <summary>
@@ -126,6 +127,7 @@ public class TabROptions<T> : TabularNetworkOptions
     /// - Larger (256-384): More capacity, better for complex relationships
     /// </para>
     /// </remarks>
+    [AiDotNet.Attributes.PaperDefault(265, Source = "Gorishniy et al. 2024, TabR-S: exp/tabr/adult/default-evaluation/0.toml of the authors' code")]
     public int EmbeddingDimension { get; set; } = 265;
 
     /// <summary>
@@ -137,6 +139,7 @@ public class TabROptions<T> : TabularNetworkOptions
     /// The reference sets <c>d_block = int(d_main * d_multiplier)</c>, truncating, and each block maps
     /// <c>d_main -&gt; d_block -&gt; d_main</c>. Must be positive and give a block width of at least 1.
     /// </remarks>
+    [AiDotNet.Attributes.PaperDefault(2.0, Source = "Gorishniy et al. 2024, TabR-S: exp/tabr/adult/default-evaluation/0.toml of the authors' code")]
     public double BlockWidthMultiplier { get; set; } = 2.0;
 
     /// <summary>
@@ -148,6 +151,7 @@ public class TabROptions<T> : TabularNetworkOptions
     /// Each block is <c>x + Dropout(dropout1)(Linear(Dropout(dropout0)(Activation(Linear(Norm(x))))))</c>, the norm
     /// skipped on the first encoder block. Must not be negative.
     /// </remarks>
+    [AiDotNet.Attributes.PaperDefault(0, Source = "Gorishniy et al. 2024, TabR-S: exp/tabr/adult/default-evaluation/0.toml of the authors' code")]
     public int EncoderNumBlocks { get; set; } = 0;
 
     /// <summary>
@@ -159,6 +163,7 @@ public class TabROptions<T> : TabularNetworkOptions
     /// Every predictor block normalizes its input first. The head after them is
     /// <c>Linear(Activation(Norm(x)))</c>. Must not be negative.
     /// </remarks>
+    [AiDotNet.Attributes.PaperDefault(1, Source = "Gorishniy et al. 2024, TabR-S: exp/tabr/adult/default-evaluation/0.toml of the authors' code")]
     public int PredictorNumBlocks { get; set; } = 1;
 
     /// <summary>
@@ -178,6 +183,7 @@ public class TabROptions<T> : TabularNetworkOptions
     /// <c>normalization</c>.
     /// </summary>
     /// <value><see cref="TabRNormalization.LayerNorm"/> by default, the paper's choice.</value>
+    [AiDotNet.Attributes.PaperDefault(TabRNormalization.LayerNorm, Source = "Gorishniy et al. 2024, TabR-S: exp/tabr/adult/default-evaluation/0.toml of the authors' code")]
     public TabRNormalization Normalization { get; set; } = TabRNormalization.LayerNorm;
 
     /// <summary>
@@ -188,6 +194,7 @@ public class TabROptions<T> : TabularNetworkOptions
     /// <remarks>
     /// Any element-wise activation; <see cref="ActivationFunction.Softmax"/> is rejected because it is not one.
     /// </remarks>
+    [AiDotNet.Attributes.PaperDefault(ActivationFunction.ReLU, Source = "Gorishniy et al. 2024, TabR-S: exp/tabr/adult/default-evaluation/0.toml of the authors' code")]
     public ActivationFunction Activation { get; set; } = ActivationFunction.ReLU;
 
     /// <summary>
@@ -201,6 +208,7 @@ public class TabROptions<T> : TabularNetworkOptions
     /// <c>features * d_embedding</c> inputs. Categorical and
     /// binary columns are left out.
     /// </remarks>
+    [AiDotNet.Attributes.PaperDefault(TabRNumericEmbedding.None, Source = "Gorishniy et al. 2024, TabR-S: exp/tabr/adult/default-evaluation/0.toml of the authors' code")]
     public TabRNumericEmbedding NumericEmbedding { get; set; } = TabRNumericEmbedding.None;
 
     /// <summary>
@@ -249,6 +257,7 @@ public class TabROptions<T> : TabularNetworkOptions
     /// activation of every encoder and predictor block and of T; <see cref="BlockOutputDropoutRate"/> is
     /// <c>dropout1</c>. It drops only inside training steps; prediction never drops. Must lie in [0, 1).
     /// </remarks>
+    [AiDotNet.Attributes.PaperDefault(0.38852797479169876, Source = "Gorishniy et al. 2024, TabR-S: exp/tabr/adult/default-evaluation/0.toml of the authors' code")]
     public double DropoutRate { get; set; } = 0.38852797479169876;
 
     /// <summary>
@@ -261,6 +270,7 @@ public class TabROptions<T> : TabularNetworkOptions
     /// and prediction never drops. The reference's <c>dropout1 = 'dropout0'</c> is this set equal to
     /// <see cref="DropoutRate"/>. Must lie in [0, 1).
     /// </remarks>
+    [AiDotNet.Attributes.PaperDefault(0.0, Source = "Gorishniy et al. 2024, TabR-S: exp/tabr/adult/default-evaluation/0.toml of the authors' code")]
     public double BlockOutputDropoutRate { get; set; } = 0.0;
 
     /// <summary>
@@ -272,6 +282,7 @@ public class TabROptions<T> : TabularNetworkOptions
     /// they weight the values. It drops only inside training steps. Must lie in [0, 1).
     /// </remarks>
     [AiDotNet.Attributes.OptionBehaviourExempt("The generated test trains on a single row, which has no neighbours; ContextDropout_DropsNeighborsInTrainingOnly covers it.")]
+    [AiDotNet.Attributes.PaperDefault(0.38920071545944357, Source = "Gorishniy et al. 2024, TabR-S: exp/tabr/adult/default-evaluation/0.toml of the authors' code")]
     public double ContextDropoutRate { get; set; } = 0.38920071545944357;
 
     /// <summary>
@@ -330,6 +341,7 @@ public class TabROptions<T> : TabularNetworkOptions
 
     /// <summary>Gets or sets the learning rate of AdamW.</summary>
     /// <value>0.0003121273641315169 by default, the paper's TabR-S setting.</value>
+    [AiDotNet.Attributes.PaperDefault(0.0003121273641315169, Source = "Gorishniy et al. 2024, TabR-S: exp/tabr/adult/default-evaluation/0.toml of the authors' code")]
     public double LearningRate { get; set; } = 0.0003121273641315169;
 
     /// <summary>Gets or sets the weight decay of AdamW.</summary>
@@ -338,6 +350,7 @@ public class TabROptions<T> : TabularNetworkOptions
     /// It applies to every weight, biases and normalization included. The authors meant to leave those out, but their code applies it
     /// to all and says so, to keep the published results reproducible.
     /// </remarks>
+    [AiDotNet.Attributes.PaperDefault(1.2260352006404615e-06, Source = "Gorishniy et al. 2024, TabR-S: exp/tabr/adult/default-evaluation/0.toml of the authors' code")]
     public double WeightDecay { get; set; } = 1.2260352006404615e-06;
 
     /// <summary>
