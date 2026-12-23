@@ -131,7 +131,6 @@ public partial class UniVSTModel<T> : LatentDiffusionModelBase<T>, IVideoMaskPro
     /// <summary>Creates a UniVST model.</summary>
     /// <param name="architecture">Optional network architecture.</param>
     /// <param name="options">Settings of UniVST and of its diffusion model. Defaults to the published values.</param>
-    /// </param>
     /// <param name="scheduler">Noise scheduler. Defaults to DDIM, which UniVST requires for inversion.</param>
     /// <param name="predictor">Optional pretrained noise predictor.</param>
     /// <param name="vae">Optional pretrained VAE.</param>
