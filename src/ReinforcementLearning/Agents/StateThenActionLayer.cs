@@ -36,6 +36,8 @@ internal sealed partial class StateThenActionLayer<T> : LayerBase<T>, IShapeCont
         InitializationStrategy = initializationStrategy;
         _state = new DenseLayer<T>(hidden, (IActivationFunction<T>)new ReLUActivation<T>(), initializationStrategy);
         RegisterSubLayer(_state);
+        // The state width is known, so the weights exist before the first forward pass.
+        _state.ResolveShapesOnly(new[] { stateSize });
     }
 
     /// <summary>The number of state values.</summary>
