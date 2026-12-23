@@ -9025,6 +9025,19 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "NumBridgeLayers = 1, NumHeads = 4, VocabSize = 64, " +
                     "MaxSequenceLength = 16, DropoutRate = 0.0 })";
             }
+            else if (model.ClassName == "METER" && model.TypeParameterCount == 1)
+            {
+                // METER's defaults are the authors' CLIP ViT-B/16, RoBERTa-base and six co-attention layers. The option
+                // tests build that model several times per option and ran out of memory. The fixture keeps both
+                // encoders, the fusion layers and the poolers, at test width.
+                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
+                    "inputType: AiDotNet.Enums.InputType.ThreeDimensional, " +
+                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.MultiClassClassification, " +
+                    "inputHeight: 32, inputWidth: 32, inputDepth: 3, outputSize: 64), " +
+                    "new AiDotNet.VisionLanguage.Foundational.METEROptions { ImageSize = 32, " +
+                    "VisionDim = 32, TextDim = 32, FusionDim = 32, NumVisionLayers = 2, NumTextLayers = 2, " +
+                    "NumFusionLayers = 2, NumHeads = 4, VocabSize = 1024, MaxSequenceLength = 16 })";
+            }
             else if (model.ClassName == "PixelLM" && model.TypeParameterCount == 1)
             {
                 // PixelLM builds the paper's CLIP ViT-L/14 tower, LLaVA-7B with LoRA, codebook and
@@ -15503,6 +15516,12 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             // stem produces a 4x4 visual-token grid at FusionDim=32.
             sb.AppendLine("    protected override int[] InputShape => new[] { 3, 32, 32 };");
             sb.AppendLine("    protected override int[] OutputShape => new[] { 16, 32 };");
+        }
+        else if (model.ClassName == "METER")
+        {
+            // The bounded 32x32 METER fixture: the pooled text and image features, 2 * FusionDim.
+            sb.AppendLine("    protected override int[] InputShape => new[] { 3, 32, 32 };");
+            sb.AppendLine("    protected override int[] OutputShape => new[] { 64 };");
         }
         else if (model.ClassName == "Cutie")
         {
