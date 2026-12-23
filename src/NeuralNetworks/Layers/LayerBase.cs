@@ -497,6 +497,19 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
         }
     }
 
+    /// <summary>Declares the shapes <paramref name="original"/>, an unpruned copy of this layer, declares.</summary>
+    internal void RestoreDeclaredShapes(LayerBase<T> original)
+    {
+        if (original is null) throw new ArgumentNullException(nameof(original));
+        InputShape = (int[])original.InputShape.Clone();
+        InputShapes = original.InputShapes is null
+            ? [InputShape]
+            : original.InputShapes.Select(shape => (int[])shape.Clone()).ToArray();
+        OutputShape = (int[])original.OutputShape.Clone();
+        _cachedInputPorts = null;
+        _cachedOutputPorts = null;
+    }
+
     /// <summary>
     /// What this layer accepts in its input tensor: continuous values, or integer indices in
     /// a bounded range. Defaults to continuous, which is right for almost every layer.
@@ -10143,6 +10156,17 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
     /// they change.
     /// </remarks>
     internal virtual IReadOnlyList<(int Offset, int Length, double MaxLearningRate)>? OwnParameterMaxLearningRates => null;
+
+    /// <summary>
+    /// Runs after every successful optimizer step of the network that holds this layer, for a layer whose parameters
+    /// must stay in a set the optimizer does not know about (S4 keeps its state matrix stable). By default it reaches the
+    /// child layers the step trained; an override constrains the layer's own parameters.
+    /// </summary>
+    internal virtual void ConstrainParametersAfterOptimizerStep()
+    {
+        foreach (var child in GetSubLayers())
+            if (!IsFrozenChildOf(this, child)) (child as LayerBase<T>)?.ConstrainParametersAfterOptimizerStep();
+    }
 
     /// <summary>
     /// Invalidates cached learning-rate policy walks after a change to <see cref="OwnParameterLearningRateSegments"/>.

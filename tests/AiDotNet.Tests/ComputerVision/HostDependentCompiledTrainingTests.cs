@@ -1,0 +1,317 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading.Tasks;
+using AiDotNet.ComputerVision.Detection;
+using AiDotNet.ComputerVision.Segmentation.Efficient;
+using AiDotNet.ComputerVision.Segmentation.Foundation;
+using AiDotNet.ComputerVision.Segmentation.InstanceSegmentation;
+using AiDotNet.ComputerVision.Segmentation.Interactive;
+using AiDotNet.ComputerVision.Segmentation.Medical;
+using AiDotNet.ComputerVision.Segmentation.OpenVocabulary;
+using AiDotNet.Enums;
+using AiDotNet.Finance.Portfolio;
+using AiDotNet.Models.Options;
+using AiDotNet.NeuralNetworks;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Optimization;
+using AiDotNet.Tensors.LinearAlgebra;
+using AiDotNet.Tests.Helpers;
+using AiDotNet.Training;
+using Xunit;
+
+namespace AiDotNet.Tests.ComputerVision;
+
+/// <summary>
+/// Models whose training step makes choices on the host from the step's own values (target assignment, query matching,
+/// hard-pixel selection, sampled prompts, path signatures) train on a compiled plan that makes them again on every step.
+/// Each model trains on three different batches, compiled and eager, from the same weights: a plan that replayed the first
+/// batch's choices would give the later batches another loss and another update, and a silent eager fallback fails the
+/// fused-step count.
+/// </summary>
+[Collection("FusedOptimizerGlobalState")]
+public class HostDependentCompiledTrainingTests
+{
+    private const int Steps = 3;
+
+    // The fused plan takes Adam's beta1, beta2 and epsilon as float (see ClosureObjectiveFusedTrainingTests), so double
+    // updates agree to a few 1e-8 relative rather than to double rounding.
+    private const double UpdateTolerance = 1e-5;
+    private const double LossTolerance = 1e-9;
+
+    private sealed record Run(double[] Losses, double[][] Parameters, long FusedSteps, string Miss);
+
+    private sealed record Case(Func<NeuralNetworkBase<double>> Build, Action<NeuralNetworkBase<double>, int> Train);
+
+    private static NeuralNetworkArchitecture<double> Architecture(int size, int classes) =>
+        new(InputType.ThreeDimensional, NeuralNetworkTaskType.MultiClassClassification, NetworkComplexity.Deep,
+            inputSize: 0, inputHeight: size, inputWidth: size, inputDepth: 3, outputSize: classes);
+
+    // The centres and radii of a step's objects: their number and places differ between steps.
+    private static readonly (double X, double Y, double Radius)[][] Objects =
+    {
+        new[] { (0.35, 0.4, 0.22), (0.75, 0.7, 0.18) },
+        new[] { (0.6, 0.35, 0.27) },
+        new[] { (0.3, 0.7, 0.2), (0.7, 0.3, 0.24) },
+    };
+
+    private static bool Inside((double X, double Y, double Radius) o, int x, int y, int size)
+    {
+        double dx = (x + 0.5) / size - o.X, dy = (y + 0.5) / size - o.Y;
+        return dx * dx + dy * dy <= o.Radius * o.Radius;
+    }
+
+    private static Tensor<double> Image(int step, int size, double scale = 1.0)
+    {
+        var values = new double[3 * size * size];
+        for (int c = 0; c < 3; c++)
+            for (int y = 0; y < size; y++)
+                for (int x = 0; x < size; x++)
+                    values[(c * size + y) * size + x] = scale * (0.4 + 0.15 * Math.Sin(0.31 * x * (c + 1) + 0.17 * y + step)
+                        + (Objects[step].Any(o => Inside(o, x, y, size)) ? 0.25 + 0.05 * c : 0.0));
+        return new Tensor<double>(values, new[] { 1, 3, size, size });
+    }
+
+    // Object k of a step is class k + 1 + step (modulo the class count) on background class 0.
+    private static Tensor<double> Labels(int step, int size, int classes)
+    {
+        var values = new double[size * size];
+        for (int k = 0; k < Objects[step].Length; k++)
+            for (int y = 0; y < size; y++)
+                for (int x = 0; x < size; x++)
+                    if (Inside(Objects[step][k], x, y, size)) values[y * size + x] = 1 + (k + step) % (classes - 1);
+        return new Tensor<double>(values, new[] { 1, size, size });
+    }
+
+    private static Tensor<double> OneHot(int step, int size, int classes)
+    {
+        var labels = Labels(step, size, classes).ToArray();
+        var values = new double[classes * size * size];
+        for (int p = 0; p < labels.Length; p++) values[(int)labels[p] * size * size + p] = 1.0;
+        return new Tensor<double>(values, new[] { 1, classes, size, size });
+    }
+
+    private static Tensor<double> Mask(int step, int size)
+        => new(Labels(step, size, 4).ToArray().Select(v => v > 0 ? 1.0 : 0.0).ToArray(), new[] { size * size });
+
+    private static IReadOnlyList<IReadOnlyList<InstanceSegmentationTrainingTarget<double>>> Instances(int step, int size, int classes)
+        => new[]
+        {
+            Objects[step].Select((o, k) =>
+            {
+                var mask = new double[size * size];
+                for (int y = 0; y < size; y++)
+                    for (int x = 0; x < size; x++)
+                        if (Inside(o, x, y, size)) mask[y * size + x] = 1.0;
+                return new InstanceSegmentationTrainingTarget<double>(
+                    new DetectionTrainingTarget<double>((k + step) % classes, o.X, o.Y, 2 * o.Radius, 2 * o.Radius),
+                    new Tensor<double>(mask, new[] { size, size }));
+            }).ToArray(),
+        };
+
+    private static Tensor<double> Prices(int step, int steps, int assets)
+    {
+        var values = new double[steps * assets];
+        for (int t = 0; t < steps; t++)
+            for (int a = 0; a < assets; a++)
+                values[t * assets + a] = 100 + 5 * a + 3 * Math.Sin(0.4 * t * (1 + 0.3 * a) + step) + 0.2 * (a - step) * t;
+        return new Tensor<double>(values, new[] { steps, assets });
+    }
+
+    private static Case Segmenter(Func<NeuralNetworkBase<double>> build, int size, int classes, bool oneHot = false)
+        => new(build, (m, step) => m.Train(Image(step, size), oneHot ? OneHot(step, size, classes) : Labels(step, size, classes)));
+
+    private static Case Promptable(Func<NeuralNetworkBase<double>> build)
+        => new(build, (m, step) => m.Train(Image(step, 32, 255.0), Mask(step, 32)));
+
+    private static Case Yolo<TModel>(Func<NeuralNetworkArchitecture<double>, TModel> build, int classes,
+        Action<TModel, Tensor<double>, IReadOnlyList<IReadOnlyList<InstanceSegmentationTrainingTarget<double>>>> train)
+        where TModel : NeuralNetworkBase<double>
+        => new(() => build(Architecture(64, classes)),
+            (m, step) => train(Assert.IsType<TModel>(m), Image(step, 64), Instances(step, 64, classes)));
+
+    private static DeterministicTextEncoder<double> Text() => new(8);
+
+    private static Case Of(string model) => model switch
+    {
+        "PIDNet" => Segmenter(() => new PIDNet<double>(Architecture(64, 4), options: new PIDNetOptions { NumClasses = 4 }), 64, 4),
+        "SAN" => Segmenter(() => new SAN<double>(Architecture(32, 4), Text(), options: OpenVocabularyTinyOptions.San(4)), 32, 4),
+        "CATSeg" => Segmenter(() => new CATSeg<double>(Architecture(32, 4), Text(), options: OpenVocabularyTinyOptions.CatSeg(4)), 32, 4),
+        "SED" => Segmenter(() => new SED<double>(Architecture(32, 4), Text(), options: OpenVocabularyTinyOptions.Sed(4)), 32, 4),
+        "MaskAdapter" => Segmenter(() => new MaskAdapter<double>(Architecture(32, 4), Text(), options: OpenVocabularyTinyOptions.MaskAdapter(4)), 32, 4),
+        "SEEM" => Segmenter(() => new SEEM<double>(Architecture(64, 3), options: new SEEMOptions
+        {
+            NumClasses = 3, ChannelDimensions = new[] { 8, 16, 32, 64 }, StageDepths = new[] { 1, 1, 1, 1 }, FocalLevels = 2,
+            DecoderDimension = 32, NumQueries = 6, DecoderLayers = 2, PixelDecoderLayers = 1, AttentionHeads = 4, FeedForwardDimension = 64,
+        }), 64, 3, oneHot: true),
+        "BiomedParse" => Segmenter(() => new BiomedParse<double>(Architecture(64, 3), options: new BiomedParseOptions
+        {
+            NumClasses = 3, ChannelDimensions = new[] { 8, 16, 32, 64 }, StageDepths = new[] { 1, 1, 1, 1 }, FocalLevels = 2,
+            DecoderDimension = 32, NumQueries = 6, DecoderLayers = 2, PixelDecoderLayers = 1, AttentionHeads = 4, FeedForwardDimension = 64,
+        }), 64, 3, oneHot: true),
+        "OpenVocabSAM" => Segmenter(() => new OpenVocabSAM<double>(Architecture(64, 3), Text(), options: new OpenVocabSAMOptions
+        {
+            NumClasses = 3, ChannelDimensions = new[] { 16, 32, 64, 128 }, StageDepths = new[] { 1, 1, 1, 1 },
+            NeckEmbeddingDimension = 32, DecoderDimension = 16,
+        }), 64, 3, oneHot: true),
+        "SAM" => Promptable(() => new SAM<double>(Architecture(32, 1), options: new SAMOptions
+        {
+            NumClasses = 1, EncoderDim = 32, EncoderDepth = 1, EncoderHeads = 2, GlobalAttentionBlocks = new[] { 0 },
+        })),
+        "EdgeSAM" => Promptable(() => new EdgeSAM<double>(Architecture(32, 1))),
+        "EfficientSAM" => Promptable(() => new EfficientSAM<double>(Architecture(32, 1), options: new EfficientSAMOptions { EncoderDepth = 2 })),
+        "MobileSAM" => Promptable(() => new MobileSAM<double>(Architecture(32, 1))),
+        "SlimSAM" => Promptable(() => new SlimSAM<double>(Architecture(32, 1), options: new SlimSAMOptions
+        {
+            EncoderDepth = 2, GlobalAttentionBlocks = new[] { 1 },
+        })),
+        "MedSAM" => Promptable(() => new MedSAM<double>(Architecture(32, 1), options: new MedSAMOptions
+        {
+            EncoderDim = 32, EncoderDepth = 1, EncoderHeads = 2, GlobalAttentionBlocks = new[] { 0 }, BoxShift = 4,
+        })),
+        "FastSAM" => Yolo(a => new FastSAM<double>(a, options: new FastSAMOptions { ModelSize = FastSAMModelSize.S }), 1, (m, x, t) => m.TrainInstances(x, t)),
+        "YOLOv8Seg" => Yolo(a => new YOLOv8Seg<double>(a, options: new YOLOv8SegOptions { NumClasses = 4 }), 4, (m, x, t) => m.TrainInstances(x, t)),
+        "YOLOv9Seg" => Yolo(a => new YOLOv9Seg<double>(a, options: new YOLOv9SegOptions { NumClasses = 4 }), 4, (m, x, t) => m.TrainInstances(x, t)),
+        "YOLO11Seg" => Yolo(a => new YOLO11Seg<double>(a, options: new YOLO11SegOptions { NumClasses = 4 }), 4, (m, x, t) => m.TrainInstances(x, t)),
+        "YOLOv12Seg" => Yolo(a => new YOLOv12Seg<double>(a, options: new YOLOv12SegOptions { NumClasses = 4 }), 4, (m, x, t) => m.TrainInstances(x, t)),
+        // An epoch per step moves the one-to-many weight on every step too.
+        "YOLO26Seg" => Yolo(a => new YOLO26Seg<double>(a, options: new YOLO26SegOptions { NumClasses = 4, TrainingEpochs = 3, StepsPerEpoch = 1 }), 4, (m, x, t) => m.TrainInstances(x, t)),
+        "SignatureInformedTransformer" => new Case(
+            () => new SignatureInformedTransformer<double>(new SignatureInformedTransformerOptions<double> { NumAssets = 4, LookbackWindow = 12 }),
+            (m, step) => m.Train(Prices(step, 12, 4), new Tensor<double>(Enumerable.Range(0, 4).Select(a => Math.Cos(a + 2.0 * step)).ToArray(), new[] { 4 }))),
+        _ => throw new ArgumentOutOfRangeException(nameof(model), model, "No training case."),
+    };
+
+    private static Run Train(Case model, bool compile, ref double[]? initial)
+    {
+        var original = TensorCodecOptions.Current;
+        try
+        {
+            TensorCodecOptions.SetCurrent(new TensorCodecOptions { EnableCompilation = compile });
+            CompiledTapeTrainingStep<double>.Invalidate();
+            CompiledTapeTrainingStep<double>.ResetFusedStepCount();
+            using var network = model.Build();
+            if (initial is null) initial = network.GetParameters().ToArray();
+            else network.SetParameters(new Vector<double>(initial));
+            var losses = new double[Steps];
+            var parameters = new double[Steps][];
+            for (int step = 0; step < Steps; step++)
+            {
+                network.SetTrainingMode(true);
+                model.Train(network, step);
+                losses[step] = network.GetLastLoss();
+                parameters[step] = network.GetParameters().ToArray();
+            }
+
+            bool custom = network.CustomFusedStepCount + network.CustomEagerStepCount + network.CustomOutsidePlanStepCount > 0;
+            return new Run(losses, parameters, custom ? network.CustomFusedStepCount : CompiledTapeTrainingStep<double>.GetFusedStepCount(),
+                network.LastObjectiveMissReason ?? CompiledTapeTrainingStep<double>.GetLastFallbackException()?.ToString() ?? "none recorded");
+        }
+        finally
+        {
+            TensorCodecOptions.SetCurrent(original);
+            CompiledTapeTrainingStep<double>.Invalidate();
+        }
+    }
+
+    [Theory(Timeout = 600000)]
+    [InlineData("PIDNet")]
+    [InlineData("SAN")]
+    [InlineData("CATSeg")]
+    [InlineData("SED")]
+    [InlineData("MaskAdapter")]
+    [InlineData("SEEM")]
+    [InlineData("BiomedParse")]
+    [InlineData("OpenVocabSAM")]
+    [InlineData("SAM")]
+    [InlineData("EdgeSAM")]
+    [InlineData("EfficientSAM")]
+    [InlineData("MobileSAM")]
+    [InlineData("SlimSAM")]
+    [InlineData("MedSAM")]
+    [InlineData("FastSAM")]
+    [InlineData("YOLOv8Seg")]
+    [InlineData("YOLOv9Seg")]
+    [InlineData("YOLO11Seg")]
+    [InlineData("YOLOv12Seg")]
+    [InlineData("YOLO26Seg")]
+    [InlineData("SignatureInformedTransformer")]
+    public async Task CompiledTraining_MatchesEagerOnEveryBatch(string model)
+    {
+        await Task.Yield();
+        double[]? initial = null;
+        var eager = Train(Of(model), compile: false, ref initial);
+        var compiled = Train(Of(model), compile: true, ref initial);
+        double[] start = initial ?? throw new InvalidOperationException("The eager run recorded no weights.");
+
+        Assert.Equal(0, eager.FusedSteps);
+        Assert.True(compiled.FusedSteps == Steps,
+            $"{model} ran {compiled.FusedSteps} of {Steps} steps on a compiled plan; last miss: {compiled.Miss}");
+        for (int step = 0; step < Steps; step++)
+        {
+            Assert.False(double.IsNaN(eager.Losses[step]) || double.IsInfinity(eager.Losses[step]), $"{model} step {step}: the loss is not finite.");
+            double lossScale = Math.Max(1.0, Math.Abs(eager.Losses[step]));
+            // The weights of the steps before agree only to UpdateTolerance of an update, which a loss may magnify.
+            double tolerance = step == 0 ? LossTolerance : UpdateTolerance;
+            Assert.True(Math.Abs(compiled.Losses[step] - eager.Losses[step]) <= tolerance * lossScale,
+                $"{model} step {step}: compiled loss {compiled.Losses[step]:R}, eager {eager.Losses[step]:R}");
+
+            double[] eagerFrom = step == 0 ? start : eager.Parameters[step - 1];
+            double[] compiledFrom = step == 0 ? start : compiled.Parameters[step - 1];
+            double[] eagerTo = eager.Parameters[step], compiledTo = compiled.Parameters[step];
+            Assert.Equal(eagerTo.Length, compiledTo.Length);
+            double scale = 0, worst = 0;
+            for (int i = 0; i < eagerTo.Length; i++)
+            {
+                double update = eagerTo[i] - eagerFrom[i];
+                scale = Math.Max(scale, Math.Abs(update));
+                worst = Math.Max(worst, Math.Abs(compiledTo[i] - compiledFrom[i] - update));
+            }
+            Assert.True(scale > 0, $"{model} step {step} did not move the parameters.");
+            Assert.True(worst <= UpdateTolerance * scale,
+                $"{model} step {step}: the compiled update differs from the eager one by {worst:G6} (update scale {scale:G6}).");
+        }
+    }
+
+    [Fact]
+    public void PackedHostNumbers_KeepTheirValueInANarrowType()
+    {
+        // A double needs three floats; the counts and coordinates of a target need fewer.
+        double[] values = { 0.0, 1.0, 1023.6180339887, 1.0 / 3.0, -57.29577951308232, 8191.0 };
+        var single = CompiledStepHostObjective<float>.Unpack(CompiledStepHostObjective<float>.Pack(values));
+        for (int i = 0; i < values.Length; i++) Assert.Equal(values[i], single[i], 14 - (int)Math.Ceiling(Math.Log10(Math.Max(1.0, Math.Abs(values[i])))));
+        Assert.Equal(values, CompiledStepHostObjective<double>.Unpack(CompiledStepHostObjective<double>.Pack(values)));
+    }
+
+    [Fact]
+    public void YoloTargets_KeepObjectNumbersANarrowTypeCannotHold()
+    {
+        // Half has no value for 2049.
+        const int objectCount = 2051;
+        var masks = new[] { new[] { 2049, 0, objectCount, 1 } };
+        var targets = new YoloSegmentationTargets(8, 8, 2, 2, new[] { new int[objectCount] }, new[] { new double[4 * objectCount] }, masks);
+        var (objects, maps) = targets.ToTensors<Half>();
+        Assert.Equal(masks[0], YoloSegmentationTargets.FromTensors(objects, maps).Masks[0]);
+    }
+
+    [Fact]
+    public void YoloTargets_SurviveTheirTensorForm()
+    {
+        int size = 64;
+        var masks = new[] { Enumerable.Range(0, 256).Select(i => i % 3).ToArray(), new int[256], Enumerable.Range(0, 256).Select(i => i % 2).ToArray() };
+        var targets = new YoloSegmentationTargets(size, size, 16, 16,
+            new[] { new[] { 3, 1 }, Array.Empty<int>(), new[] { 2 } },
+            new[] { new[] { 1.1, 2.2, 30.3, 40.4, 5.5, 6.6, 27.7, 28.8 }, Array.Empty<double>(), new[] { 0.1, 0.2, 63.9, 61.7 } }, masks);
+        var (objects, maps) = targets.ToTensors<double>();
+        var restored = YoloSegmentationTargets.FromTensors(objects, maps);
+        Assert.Equal(targets.ImageHeight, restored.ImageHeight);
+        for (int b = 0; b < 3; b++)
+        {
+            Assert.Equal(targets.Classes[b], restored.Classes[b]);
+            Assert.Equal(targets.Boxes[b], restored.Boxes[b]);
+            Assert.Equal(targets.Masks[b], restored.Masks[b]);
+        }
+        // Two sizes and three counts, then four (three rounded up) entries of a class and a box.
+        Assert.Equal(new[] { 4, 5 + 4 * 5 }, objects.Shape.ToArray());
+    }
+}

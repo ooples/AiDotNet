@@ -198,21 +198,14 @@ public partial class GradientDescentOptimizer<T, TInput, TOutput> : GradientBase
     {
         // #1413 CONSOLIDATION: NN solutions go through base.UpdateSolution
         // which synthesizes a TapeStepContext and delegates to Step
-        // (one source of truth, matches PyTorch/TF/JAX). Non-NN solutions
-        // (regression, clustering, classical models) keep the legacy
-        // flat-vector path below for backward compatibility.
+        // (one source of truth, matches PyTorch/TF/JAX). Other solutions
+        // (regression, clustering, classical models) step on their joined parameters.
         if (currentSolution is AiDotNet.Interfaces.INeuralNetwork<T>)
         {
             return base.UpdateSolution(currentSolution, gradient);
         }
-        // === Vectorized Gradient Descent Update using IEngine (Phase B: US-GPU-015) ===
-        // params = params - learningRate * gradient
 
-        Vector<T> currentParams = InterfaceGuard.Parameterizable(currentSolution).GetParameters();
-        var scaledGradient = (Vector<T>)Engine.Multiply(gradient, CurrentLearningRate);
-        var updatedParams = (Vector<T>)Engine.Subtract(currentParams, scaledGradient);
-
-        return InterfaceGuard.Parameterizable(currentSolution).WithParameters(updatedParams);
+        return StepJoinedSolution(currentSolution, gradient);
     }
 
     /// <summary>
@@ -272,28 +265,6 @@ public partial class GradientDescentOptimizer<T, TInput, TOutput> : GradientBase
                 Engine.TensorSubtractInPlace(param, update);
             }
         }
-    }
-
-    /// <inheritdoc />
-    public override Vector<T> ReverseUpdate(Vector<T> updatedParameters, Vector<T> appliedGradients)
-    {
-        if (updatedParameters == null)
-            throw new ArgumentNullException(nameof(updatedParameters));
-        if (appliedGradients == null)
-            throw new ArgumentNullException(nameof(appliedGradients));
-
-        if (updatedParameters.Length != appliedGradients.Length)
-        {
-            throw new ArgumentException(
-                $"Updated parameters size ({updatedParameters.Length}) must match applied gradients size ({appliedGradients.Length})",
-                nameof(appliedGradients));
-        }
-
-        // === Vectorized Reverse Gradient Descent Update using IEngine (Phase B: US-GPU-015) ===
-        // Reverse: original = updated + lr * gradient
-        var currentLrVec = Vector<T>.CreateDefault(appliedGradients.Length, CurrentLearningRate);
-        var gradientStep = (Vector<T>)Engine.Multiply(currentLrVec, appliedGradients);
-        return (Vector<T>)Engine.Add(updatedParameters, gradientStep);
     }
 
     /// <summary>
@@ -388,18 +359,5 @@ public partial class GradientDescentOptimizer<T, TInput, TOutput> : GradientBase
     {
         var baseKey = base.GenerateGradientCacheKey(model, X, y);
         return $"{baseKey}_GD_{CurrentLearningRate}_{_gdOptions.MaxIterations}";
-    }
-
-    /// <summary>
-    /// Updates parameters on the GPU using vanilla SGD.
-    /// </summary>
-    public override void UpdateParametersGpu(IGpuBuffer parameters, IGpuBuffer gradients, int parameterCount, IDirectGpuBackend backend)
-    {
-        backend.SgdUpdate(
-            parameters,
-            gradients,
-            (float)NumOps.ToDouble(CurrentLearningRate),
-            0.0f, // No weight decay for basic GD
-            parameterCount);
     }
 }

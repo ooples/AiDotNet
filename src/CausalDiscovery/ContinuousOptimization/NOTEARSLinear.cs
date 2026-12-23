@@ -253,162 +253,72 @@ public class NOTEARSLinear<T> : ContinuousOptimizationBase<T>
     /// </remarks>
     private Matrix<T> SolveLBFGSSubproblem(Matrix<T> X, Matrix<T> W, double alpha, double rho, int d)
     {
-        // Flatten W to vector for L-BFGS
+        // Smooth reformulation W = W+ - W- with W+, W- >= 0 (Zheng et al. 2018, notears/linear.py).
+        // Splitting the L1 term into linear penalties on non-negative variables eliminates the L1
+        // zero-kink that otherwise stalls Armijo backtracking and causes L-BFGS to stop early.
         int vecLen = d * d;
-        double[] w = FlattenMatrix(W, d);
-        double[] prevW = (double[])w.Clone();
-        double[]? prevGrad = null; // null signals no valid previous gradient yet
+        int dim = 2 * vecLen;
+        double[] wInit = FlattenMatrix(W, d);
+        double[] x = new double[dim];
+        for (int i = 0; i < vecLen; i++)
+        {
+            if (i / d == i % d) continue;
+            if (wInit[i] >= 0.0) x[i] = wInit[i];
+            else x[vecLen + i] = -wInit[i];
+        }
 
-        // L-BFGS memory
+        double[] wBuf = new double[vecLen];
+        double[]? prevX = null;
+        double[]? prevGrad = null;
         var sVectors = new List<double[]>();
         var yVectors = new List<double[]>();
 
         for (int iter = 0; iter < INNER_MAX_ITERATIONS; iter++)
         {
-            // Snapshot the iterate at the start of this step for the L1-aware convergence test below.
-            double[] wStart = (double[])w.Clone();
+            for (int i = 0; i < vecLen; i++) wBuf[i] = x[i] - x[vecLen + i];
+            var currentW = UnflattenMatrix(wBuf, d);
+            var (gradMat, smoothObj) = ComputeAugmentedLagrangianGradient(X, currentW, alpha, rho, d);
+            double[] gradW = FlattenMatrix(gradMat, d);
 
-            // Compute objective and gradient
-            var currentW = UnflattenMatrix(w, d);
-            var (grad, objValue) = ComputeAugmentedLagrangianGradient(X, currentW, alpha, rho, d);
-            double[] g = FlattenMatrix(grad, d);
-
-            // Add L1 subgradient
+            double l1Sum = 0.0;
+            double[] g = new double[dim];
+            double[] pg = new double[dim];
+            double maxPg = 0.0;
             for (int i = 0; i < vecLen; i++)
             {
-                int row = i / d;
-                int col = i % d;
-                if (row == col)
-                {
-                    // Self edges are fixed at zero, so their gradients are not feasible directions.
-                    g[i] = 0.0;
-                }
-                else
-                {
-                    // Exact zero selects the L1 subgradient; an epsilon would change the objective.
-                    int sign = Math.Sign(w[i]);
-                    g[i] = sign != 0
-                        ? g[i] + Lambda1 * sign
-                        : Math.Sign(g[i]) * Math.Max(0.0, Math.Abs(g[i]) - Lambda1);
-                }
+                if (i / d == i % d) continue;
+                l1Sum += x[i] + x[vecLen + i];
+
+                double gp = gradW[i] + Lambda1;
+                double gn = -gradW[i] + Lambda1;
+                g[i] = gp;
+                g[vecLen + i] = gn;
+
+                double pgp = (x[i] <= 0.0 && gp > 0.0) ? 0.0 : gp;
+                double pgn = (x[vecLen + i] <= 0.0 && gn > 0.0) ? 0.0 : gn;
+                pg[i] = pgp;
+                pg[vecLen + i] = pgn;
+                maxPg = Math.Max(maxPg, Math.Max(Math.Abs(pgp), Math.Abs(pgn)));
             }
 
-            // Check convergence: ||gradient||_inf < tolerance
-            double maxGrad = 0;
-            for (int i = 0; i < vecLen; i++)
-            {
-                maxGrad = Math.Max(maxGrad, Math.Abs(g[i]));
-            }
-
-            if (maxGrad < INNER_TOLERANCE)
+            if (maxPg < INNER_TOLERANCE)
             {
                 break;
             }
 
-            // Compute L-BFGS direction
-            double[] direction = ComputeLBFGSDirection(g, sVectors, yVectors);
-
-            // Line search with Armijo condition
-            double stepSize = LBFGS_LEARNING_RATE;
-            bool armijoAccepted = false;
-            for (int ls = 0; ls < 20; ls++)
+            if (prevX != null && prevGrad != null)
             {
-                var trialW = new double[vecLen];
-                for (int i = 0; i < vecLen; i++)
+                var s = new double[dim];
+                var y = new double[dim];
+                double sy = 0.0;
+                for (int k = 0; k < dim; k++)
                 {
-                    trialW[i] = w[i] + stepSize * direction[i];
+                    s[k] = x[k] - prevX[k];
+                    y[k] = g[k] - prevGrad[k];
+                    sy += s[k] * y[k];
                 }
 
-                // Project: zero out diagonal entries
-                for (int i = 0; i < d; i++)
-                {
-                    trialW[i * d + i] = 0;
-                }
-
-                var trialWMat = UnflattenMatrix(trialW, d);
-                double trialObj = ComputeAugmentedLagrangianObjective(X, trialWMat, alpha, rho)
-                    + Lambda1 * ComputeL1NormFromFlat(trialW, d);
-
-                double directionalDeriv = 0;
-                for (int i = 0; i < vecLen; i++)
-                {
-                    directionalDeriv += g[i] * direction[i];
-                }
-
-                if (trialObj <= objValue + Lambda1 * ComputeL1NormFromFlat(w, d) + 1e-4 * stepSize * directionalDeriv)
-                {
-                    w = trialW;
-                    armijoAccepted = true;
-                    break;
-                }
-
-                stepSize *= 0.5;
-                if (ls == 19)
-                {
-                    // Line search failed — take a conservative step in the descent direction.
-                    double dirNorm = 0;
-                    for (int i = 0; i < vecLen; i++)
-                        dirNorm += direction[i] * direction[i];
-                    dirNorm = Math.Sqrt(dirNorm);
-                    double fallbackStep = dirNorm > 0 ? 1e-4 / dirNorm : 0;
-                    for (int i = 0; i < vecLen; i++)
-                    {
-                        w[i] = w[i] + fallbackStep * direction[i];
-                    }
-
-                    // Zero diagonal
-                    for (int i = 0; i < d; i++)
-                    {
-                        w[i * d + i] = 0;
-                    }
-                }
-            }
-
-            // L1-aware convergence stop. The gradient-norm test above (maxGrad < INNER_TOLERANCE)
-            // can NEVER fire for this L1-regularized objective: the L1 subgradient pins |g_i| >= Lambda1
-            // (0.1) for every ACTIVE weight, so without this the inner L-BFGS ran ALL
-            // INNER_MAX_ITERATIONS (1000) every outer step (~3.5 min per solve, timing the
-            // DiscoverStructure tests out at 60 s). Stop when the projected iterate stops moving — the
-            // correct convergence signal for the L1 proximal subproblem; it reaches the same solution
-            // in one-to-two orders of magnitude fewer iterations.
-            double maxStep = 0.0;
-            for (int i = 0; i < vecLen; i++)
-                maxStep = Math.Max(maxStep, Math.Abs(w[i] - wStart[i]));
-
-            // Only after an ACCEPTED Armijo step. A stalled line search produces the same small-step
-            // signal as convergence: when all 20 trials fail, the fallback takes a step of norm 1e-4,
-            // and a descent direction spread over many coordinates puts the largest per-coordinate
-            // move below INNER_TOLERANCE. The subproblem then exited on its first iteration with W
-            // unchanged, h(0) = 0 satisfied HTolerance in the outer loop, the whole solver terminated
-            // at zeros. Distinguishing the two cases is what stops a failed search from
-            // being reported as a converged one.
-            if (armijoAccepted && maxStep < INNER_TOLERANCE)
-            {
-                break;
-            }
-
-            // Update L-BFGS memory (skip first iteration since we have no valid previous gradient)
-            var newGrad = FlattenMatrix(ComputeAugmentedLagrangianGradient(X, UnflattenMatrix(w, d), alpha, rho, d).Gradient, d);
-            for (int i = 0; i < d; i++) newGrad[i * d + i] = 0.0;
-
-            if (prevGrad != null)
-            {
-                var s = new double[vecLen];
-                var y = new double[vecLen];
-
-                for (int i = 0; i < vecLen; i++)
-                {
-                    s[i] = w[i] - prevW[i];
-                    y[i] = newGrad[i] - prevGrad[i];
-                }
-
-                double sy = 0;
-                for (int i = 0; i < vecLen; i++)
-                {
-                    sy += s[i] * y[i];
-                }
-
-                if (sy > 1e-10) // Curvature condition
+                if (sy > 1e-12)
                 {
                     sVectors.Add(s);
                     yVectors.Add(y);
@@ -420,11 +330,80 @@ public class NOTEARSLinear<T> : ContinuousOptimizationBase<T>
                 }
             }
 
-            prevW = (double[])w.Clone();
-            prevGrad = newGrad;
+            double[] direction = ComputeLBFGSDirection(pg, sVectors, yVectors);
+            double dirDeriv = 0.0;
+            for (int k = 0; k < dim; k++)
+            {
+                if (x[k] <= 0.0 && g[k] > 0.0)
+                {
+                    direction[k] = 0.0;
+                }
+
+                dirDeriv += g[k] * direction[k];
+            }
+
+            if (dirDeriv >= 0.0)
+            {
+                sVectors.Clear();
+                yVectors.Clear();
+                dirDeriv = 0.0;
+                for (int k = 0; k < dim; k++)
+                {
+                    direction[k] = -pg[k];
+                    dirDeriv += g[k] * direction[k];
+                }
+            }
+
+            double baseObj = smoothObj + Lambda1 * l1Sum;
+            double stepSize = LBFGS_LEARNING_RATE;
+            bool accepted = false;
+            var trialX = new double[dim];
+            for (int ls = 0; ls < 30; ls++)
+            {
+                double trialL1 = 0.0;
+                double actualSlope = 0.0;
+                for (int i = 0; i < vecLen; i++)
+                {
+                    if (i / d == i % d)
+                    {
+                        trialX[i] = 0.0;
+                        trialX[vecLen + i] = 0.0;
+                        wBuf[i] = 0.0;
+                        continue;
+                    }
+
+                    double tp = Math.Max(0.0, x[i] + stepSize * direction[i]);
+                    double tn = Math.Max(0.0, x[vecLen + i] + stepSize * direction[vecLen + i]);
+                    trialX[i] = tp;
+                    trialX[vecLen + i] = tn;
+                    wBuf[i] = tp - tn;
+                    trialL1 += tp + tn;
+                    actualSlope += g[i] * (tp - x[i]) + g[vecLen + i] * (tn - x[vecLen + i]);
+                }
+
+                double trialObj = ComputeAugmentedLagrangianObjective(X, UnflattenMatrix(wBuf, d), alpha, rho)
+                    + Lambda1 * trialL1;
+
+                if (trialObj <= baseObj + 1e-4 * actualSlope)
+                {
+                    prevX = (double[])x.Clone();
+                    prevGrad = g;
+                    Array.Copy(trialX, x, dim);
+                    accepted = true;
+                    break;
+                }
+
+                stepSize *= 0.5;
+            }
+
+            if (!accepted)
+            {
+                break;
+            }
         }
 
-        return UnflattenMatrix(w, d);
+        for (int i = 0; i < vecLen; i++) wBuf[i] = x[i] - x[vecLen + i];
+        return UnflattenMatrix(wBuf, d);
     }
 
     /// <summary>
@@ -569,23 +548,6 @@ public class NOTEARSLinear<T> : ContinuousOptimizationBase<T>
             for (int j = 0; j < d; j++)
                 result[i, j] = NumOps.FromDouble(vector[i * d + j]);
         return result;
-    }
-
-    private static double ComputeL1NormFromFlat(double[] w, int d)
-    {
-        double sum = 0;
-        for (int i = 0; i < d; i++)
-        {
-            for (int j = 0; j < d; j++)
-            {
-                if (i != j)
-                {
-                    sum += Math.Abs(w[i * d + j]);
-                }
-            }
-        }
-
-        return sum;
     }
 
     #endregion

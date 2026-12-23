@@ -252,8 +252,8 @@ internal sealed class FullPrecisionStreamingAdam<T> : FullPrecisionStreamingOpti
         nextMoments[0] = m;
         nextMoments[1] = v;
 
-        // Bias correction with the global step t (advanced once per BeginStep, matching
-        // AdamOptimizer._t). For t >= 1 these are always > 0, so no guard is needed.
+        // Bias correction with this parameter's own step count, as torch.optim.Adam. It is at least 1 here, so both
+        // corrections are positive and no guard is needed.
         double biasCorr1 = 1.0 - Math.Pow(_beta1, Step);
         double biasCorr2 = 1.0 - Math.Pow(_beta2, Step);
 
