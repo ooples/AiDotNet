@@ -127,20 +127,18 @@ public class NestedCrossValidator<T, TInput, TOutput> : CrossValidatorBase<T, TI
     public override CrossValidationResult<T, TInput, TOutput> Validate(IFullModel<T, TInput, TOutput> model, TInput X, TOutput y,
         IOptimizer<T, TInput, TOutput> optimizer, TrainingRowData<T, TInput, TOutput>? rowData = null)
     {
-        bool fitsItself = FitsItself(model, optimizer, X);
-        RequireUsableRowData(model, y, rowData, fitsItself);
+        RequireUsableRowData(model, y, rowData);
 
         var nestedResults = new List<FoldResult<T, TInput, TOutput>>();
         var totalTimer = Stopwatch.StartNew();
         int outerFoldIndex = 0;
 
         // Use the Validate method of the outer validator with the optimizer
-        var outerResults = _outerValidator.Validate(model, X, y, optimizer, rowData);
+        var outerResults = Validate(_outerValidator, model, X, y, optimizer, FoldPreparation, rowData);
 
         foreach (var outerFoldResult in outerResults.FoldResults)
         {
             // Extract training data for this outer fold using indices from FoldResult
-            var validationActualVector = outerFoldResult.ActualValues;
             var trainIndices = outerFoldResult.TrainingIndices ?? throw new InvalidOperationException(
                 $"TrainingIndices not available for outer fold {outerFoldResult.FoldIndex}. " +
                 "Ensure the outer cross-validator populates TrainingIndices in FoldResult.");
@@ -149,26 +147,34 @@ public class NestedCrossValidator<T, TInput, TOutput> : CrossValidatorBase<T, TI
             var outerTrainRowData = TrainingRows.Select(rowData, trainIndices);
 
             // Perform inner cross-validation with the optimizer
-            var innerResult = _innerValidator.Validate(model, outerTrainX, outerTrainY, optimizer, outerTrainRowData);
+            var innerResult = Validate(
+                _innerValidator, model, outerTrainX, outerTrainY, optimizer, FoldPreparation, outerTrainRowData);
             var bestModel = _modelSelector(innerResult);
 
             List<int>? selectedFeatures = null;
-            if (fitsItself)
+            var prepared = PrepareForOwnFit(bestModel, optimizer, outerTrainX, outerTrainY, rowData);
+            if (prepared is not null)
             {
-                TrainingRows.Train(bestModel, outerTrainX, outerTrainY, outerTrainRowData);
+                TrainingRows.Train(
+                    bestModel, prepared.TrainingFeatures, prepared.TrainingTargets, RowDataForFold(rowData, trainIndices, prepared));
             }
             else
             {
                 // Perform outer fold evaluation using the best model and optimizer
-                var (emptyXVal, emptyYVal, _) = ModelHelper<T, TInput, TOutput>.CreateDefaultModelData();
+                var (trainingRows, stoppingRows) = SplitForOptimizer(Enumerable.Range(0, trainIndices.Length).ToArray());
+                prepared = PrepareFold(
+                    InputHelper<T, TInput>.GetBatch(outerTrainX, trainingRows),
+                    InputHelper<T, TOutput>.GetBatch(outerTrainY, trainingRows));
+                var stoppingX = prepared.Features(InputHelper<T, TInput>.GetBatch(outerTrainX, stoppingRows));
+                var stoppingY = prepared.Targets(InputHelper<T, TOutput>.GetBatch(outerTrainY, stoppingRows));
                 var optimizationInput = new OptimizationInputData<T, TInput, TOutput>
                 {
-                    XTrain = outerTrainX,
-                    YTrain = outerTrainY,
-                    XValidation = emptyXVal,
-                    YValidation = emptyYVal,
-                    XTest = emptyXVal,
-                    YTest = emptyYVal
+                    XTrain = prepared.TrainingFeatures,
+                    YTrain = prepared.TrainingTargets,
+                    XValidation = stoppingX,
+                    YValidation = stoppingY,
+                    XTest = stoppingX,
+                    YTest = stoppingY
                 };
 
                 // Zero-alloc training scope (#1804): reuse Engine-op scratch across this outer fold's steps.
@@ -176,7 +182,13 @@ public class NestedCrossValidator<T, TInput, TOutput> : CrossValidatorBase<T, TI
                 // before the arena's scratch is released (the copied params are plain-heap).
                 using (var __trainArena = AiDotNet.Tensors.Helpers.TensorArena.Create())
                 {
-                    var optimizationResult = optimizer.Optimize(optimizationInput);
+                    // Trained on this outer fold's rows only: the optimizer's own model may have seen the others.
+                    var optimizationResult = WithItsOwnModel(optimizer, model, () =>
+                    {
+                        optimizer.Reset();
+                        optimizer.SetModel(bestModel);
+                        return optimizer.Optimize(optimizationInput);
+                    });
 
                     // Throw exception if optimization failed to prevent evaluating untrained models
                     if (optimizationResult.BestSolution == null)
@@ -187,7 +199,11 @@ public class NestedCrossValidator<T, TInput, TOutput> : CrossValidatorBase<T, TI
                             "This indicates the optimizer was unable to find a valid solution.");
                     }
 
-                    AiDotNet.Models.Parameters.ParameterTransfer.Copy(InterfaceGuard.Parameterizable(optimizationResult.BestSolution), InterfaceGuard.Parameterizable(bestModel));
+                    if (!ReferenceEquals(optimizationResult.BestSolution, bestModel))
+                    {
+                        AiDotNet.Models.Parameters.ParameterTransfer.Copy(InterfaceGuard.Parameterizable(optimizationResult.BestSolution), InterfaceGuard.Parameterizable(bestModel));
+                    }
+
                     selectedFeatures = optimizationResult.SelectedFeatureIndices;
                 }
             }
@@ -200,16 +216,21 @@ public class NestedCrossValidator<T, TInput, TOutput> : CrossValidatorBase<T, TI
             // tensors went through one Predict call each, OOM-prone on NN
             // models. NeuralBatchHelper dispatches NN -> PredictInBatches,
             // everything else -> Predict unchanged.
-            var validationPredictions = NeuralBatchHelper.PredictMaybeBatched(bestModel, SelectedColumns(outerValidationX, selectedFeatures));
+            var validationPredictions = NeuralBatchHelper.PredictMaybeBatched(
+                bestModel, SelectedColumns(prepared.Features(outerValidationX), selectedFeatures));
 
             // Get feature importance from the best model
             var featureImportance = bestModel.GetModelMetadata().FeatureImportance;
 
             // Convert predictions to Vector<T> for metrics calculation
             var trainingPredictionsVector = ConversionsHelper.ConvertToVector<T, TOutput>(
-                NeuralBatchHelper.PredictMaybeBatched(bestModel, SelectedColumns(outerTrainX, selectedFeatures)));
-            var trainingActualVector = ConversionsHelper.ConvertToVector<T, TOutput>(outerTrainY);
-            var validationPredictionsVector = ConversionsHelper.ConvertToVector<T, TOutput>(validationPredictions);
+                prepared.ScoredPredictions(NeuralBatchHelper.PredictMaybeBatched(
+                    bestModel, SelectedColumns(prepared.Features(outerTrainX), selectedFeatures))));
+            var trainingActualVector = ConversionsHelper.ConvertToVector<T, TOutput>(prepared.ScoredTargets(outerTrainY));
+            var validationPredictionsVector = ConversionsHelper.ConvertToVector<T, TOutput>(
+                prepared.ScoredPredictions(validationPredictions));
+            var validationActualVector = ConversionsHelper.ConvertToVector<T, TOutput>(
+                prepared.ScoredTargets(InputHelper<T, TOutput>.GetBatch(y, validationIndices)));
 
             var featureCount = InputHelper<T, TInput>.GetInputSize(X);
 

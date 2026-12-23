@@ -1,0 +1,238 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading.Tasks;
+using AiDotNet.Augmentation;
+using AiDotNet.Augmentation.Tabular;
+using AiDotNet.CrossValidators;
+using AiDotNet.Interfaces;
+using AiDotNet.Models.Inputs;
+using AiDotNet.Models.Options;
+using AiDotNet.Models.Results;
+using AiDotNet.Optimizers;
+using AiDotNet.Preprocessing.Scalers;
+using AiDotNet.Regression;
+using AiDotNet.Tensors.LinearAlgebra;
+using Xunit;
+
+namespace AiDotNet.Tests.IntegrationTests.Training;
+
+/// <summary>
+/// A build cross-validates with the configured preprocessing and target scaling, learned from each fold's own training
+/// rows. It used to leave them out, so the scores were those of another setup than the one that was configured.
+/// </summary>
+public class FoldPreparationTests
+{
+    private const int Rows = 40;
+
+    // Outliers give every selection of rows its own statistics.
+    private static (Matrix<double> X, Vector<double> Y) Data()
+    {
+        var x = new Matrix<double>(Rows, 2);
+        var y = new Vector<double>(Rows);
+        for (int i = 0; i < Rows; i++)
+        {
+            x[i, 0] = Math.Sin(i) + (i % 7 == 0 ? i : 0);
+            x[i, 1] = 1000.0 * Math.Cos(1.7 * i);
+            y[i] = 50.0 + (3.0 * x[i, 0]) - (0.002 * x[i, 1]) + Math.Sin(5.0 * i);
+        }
+
+        return (x, y);
+    }
+
+    private static Matrix<double> Select(Matrix<double> x, int[] rows)
+    {
+        var selected = new Matrix<double>(rows.Length, x.Columns);
+        for (int i = 0; i < rows.Length; i++)
+        {
+            for (int j = 0; j < x.Columns; j++) selected[i, j] = x[rows[i], j];
+        }
+
+        return selected;
+    }
+
+    private static Vector<double> Select(Vector<double> y, int[] rows) => new(rows.Select(row => y[row]).ToArray());
+
+    private static KFoldCrossValidator<double, Matrix<double>, Vector<double>> KFold(int folds)
+        => new(new CrossValidationOptions { NumberOfFolds = folds, ShuffleData = false });
+
+    private static IAiModelBuilder<double, Matrix<double>, Vector<double>> Builder()
+        => new AiModelBuilder<double, Matrix<double>, Vector<double>>()
+            .ConfigureModel(new RidgeRegression<double>())
+            .ConfigurePreprocessing(new StandardScaler<double>());
+
+    /// <summary>
+    /// Fits the scalers by hand on the rows each fold trains on, which are all its training rows for a model that trains
+    /// itself, and predicts the held-out rows with them.
+    /// </summary>
+    private static void CheckFolds(
+        List<FoldResult<double, Matrix<double>, Vector<double>>> folds, Matrix<double> x, Vector<double> y, bool scaledTargets)
+    {
+        foreach (var fold in folds)
+        {
+            int[] training = fold.TrainingIndices ?? throw new InvalidOperationException("No training rows.");
+            int[] heldOut = fold.ValidationIndices ?? throw new InvalidOperationException("No held-out rows.");
+            var model = fold.Model ?? throw new InvalidOperationException("No model.");
+            var scaler = new StandardScaler<double>();
+            scaler.FitTransform(Select(x, training));
+            double[] targets = Select(y, training).ToArray();
+            double mean = scaledTargets ? targets.Average() : 0.0;
+            double deviation = scaledTargets ? Math.Sqrt(targets.Average(value => (value - mean) * (value - mean))) : 1.0;
+
+            var expected = model.Predict(scaler.Transform(Select(x, heldOut)));
+            for (int i = 0; i < heldOut.Length; i++)
+            {
+                Assert.Equal(y[heldOut[i]], fold.ActualValues[i], 10);
+                Assert.Equal((expected[i] * deviation) + mean, fold.PredictedValues[i], 8);
+            }
+        }
+    }
+
+    [Theory(Timeout = 120000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TheBuild_PreparesEachFold(bool scaleTargets)
+    {
+        var (x, y) = Data();
+        var builder = Builder().ConfigureCrossValidation(KFold(4));
+        if (scaleTargets) builder.ConfigureTargetScaling();
+        var result = await builder.BuildAsync(x, y);
+
+        var folds = result.CrossValidationResult?.FoldResults
+            ?? throw new InvalidOperationException("No folds.", result.CrossValidationError);
+        Assert.Equal(4, folds.Count);
+        CheckFolds(folds, x, y, scaleTargets);
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task NestedCrossValidation_PreparesEachOuterFold()
+    {
+        var (x, y) = Data();
+        var nested = new NestedCrossValidator<double, Matrix<double>, Vector<double>>(
+            KFold(3), KFold(2),
+            inner => inner.FoldResults[0].Model ?? throw new InvalidOperationException("No model."));
+        var result = await Builder().ConfigureCrossValidation(nested).BuildAsync(x, y);
+
+        var folds = result.CrossValidationResult?.FoldResults
+            ?? throw new InvalidOperationException("No folds.", result.CrossValidationError);
+        Assert.Equal(3, folds.Count);
+        CheckFolds(folds, x, y, scaledTargets: false);
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task AFoldThatTheOptimizerTrains_PreparesWithoutTheRowsItStopsOn()
+    {
+        var (x, y) = Data();
+        var optimizer = new NormalOptimizer<double, Matrix<double>, Vector<double>>(
+            null, new GeneticAlgorithmOptimizerOptions<double, Matrix<double>, Vector<double>>
+            {
+                MinimumFeatures = 1, MaximumFeatures = 1, MaxIterations = 3,
+            });
+        var result = await Builder().ConfigureOptimizer(optimizer).ConfigureCrossValidation(KFold(4)).BuildAsync(x, y);
+
+        var folds = result.CrossValidationResult?.FoldResults
+            ?? throw new InvalidOperationException("No folds.", result.CrossValidationError);
+        Assert.Equal(4, folds.Count);
+        foreach (var fold in folds)
+        {
+            int[] training = fold.TrainingIndices ?? throw new InvalidOperationException("No training rows.");
+            int[] heldOut = fold.ValidationIndices ?? throw new InvalidOperationException("No held-out rows.");
+            var scaler = new StandardScaler<double>();
+            scaler.FitTransform(Select(x, training.Take(training.Length - (training.Length / 6)).ToArray()));
+            var expected = scaler.Transform(Select(x, heldOut));
+            var actual = fold.Preparation?.Features(Select(x, heldOut))
+                ?? throw new InvalidOperationException("No preparation.");
+            for (int i = 0; i < heldOut.Length; i++)
+            {
+                for (int j = 0; j < x.Columns; j++) Assert.Equal(expected[i, j], actual[i, j], 10);
+            }
+        }
+    }
+
+    [Fact]
+    public void RowData_ReachesPreparedFolds()
+    {
+        var (x, y) = Data();
+        var weights = new Vector<double>(Enumerable.Range(1, Rows).Select(i => (double)i).ToArray());
+        var model = new RidgeRegression<double>();
+        var result = CrossValidatorBase<double, Matrix<double>, Vector<double>>.Validate(
+            KFold(4), model, x, y, new NormalOptimizer<double, Matrix<double>, Vector<double>>(model),
+            (features, targets) =>
+            {
+                var scaler = new StandardScaler<double>();
+                return new PreparedFold<double, Matrix<double>, Vector<double>>(
+                    scaler.FitTransform(features), targets, scaler.Transform);
+            },
+            new TrainingRowData<double, Matrix<double>, Vector<double>> { SampleWeights = weights });
+
+        Assert.Equal(4, result.FoldResults.Count);
+        foreach (var fold in result.FoldResults)
+        {
+            int[] training = fold.TrainingIndices ?? throw new InvalidOperationException("No training rows.");
+            int[] heldOut = fold.ValidationIndices ?? throw new InvalidOperationException("No held-out rows.");
+            var scaler = new StandardScaler<double>();
+            var weighted = new RidgeRegression<double>();
+            weighted.Train(scaler.FitTransform(Select(x, training)), Select(y, training), Select(weights, training));
+            var expected = weighted.Predict(scaler.Transform(Select(x, heldOut)));
+            var unweighted = new RidgeRegression<double>();
+            unweighted.Train(scaler.Transform(Select(x, training)), Select(y, training));
+            Assert.NotEqual(unweighted.Intercept, weighted.Intercept, 6);
+            for (int i = 0; i < heldOut.Length; i++) Assert.Equal(expected[i], fold.PredictedValues[i], 8);
+        }
+    }
+
+    [Fact]
+    public void RowData_IsRefused_WhenThePreparationChangesTheRows()
+    {
+        var (x, y) = Data();
+        var model = new RidgeRegression<double>();
+        Assert.Throws<ArgumentException>(() => CrossValidatorBase<double, Matrix<double>, Vector<double>>.Validate(
+            KFold(4), model, x, y, new NormalOptimizer<double, Matrix<double>, Vector<double>>(model),
+            (features, targets) =>
+            {
+                int[] kept = Enumerable.Range(0, targets.Length - 1).ToArray();
+                return new PreparedFold<double, Matrix<double>, Vector<double>>(Select(features, kept), Select(targets, kept));
+            },
+            new TrainingRowData<double, Matrix<double>, Vector<double>>
+            {
+                SampleWeights = new Vector<double>(Enumerable.Repeat(1.0, Rows).ToArray()),
+            }));
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task Augmentation_IsReportedInsteadOfLeftOut()
+    {
+        var (x, y) = Data();
+        var augmentation = new AugmentationConfig();
+        augmentation.SetCustomAugmenter(new FeatureNoise<double>());
+        var result = await Builder().ConfigureAugmentation(augmentation)
+            .ConfigureCrossValidation(KFold(4)).BuildAsync(x, y);
+
+        Assert.Null(result.CrossValidationResult);
+        var refused = Assert.IsType<NotSupportedException>(result.CrossValidationError);
+        Assert.Contains("ConfigureAugmentation", refused.Message);
+    }
+
+    private sealed class OwnValidator : ICrossValidator<double, Matrix<double>, Vector<double>>
+    {
+        public CrossValidationResult<double, Matrix<double>, Vector<double>> Validate(
+            IFullModel<double, Matrix<double>, Vector<double>> model, Matrix<double> X, Vector<double> y,
+            IOptimizer<double, Matrix<double>, Vector<double>> optimizer,
+            TrainingRowData<double, Matrix<double>, Vector<double>>? rowData = null)
+            => KFold(2).Validate(model, X, y, optimizer, rowData);
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task AValidatorThatCannotPrepareFolds_ReportsIt()
+    {
+        var (x, y) = Data();
+        var refused = await Builder().ConfigureCrossValidation(new OwnValidator()).BuildAsync(x, y);
+        Assert.Null(refused.CrossValidationResult);
+        Assert.IsType<NotSupportedException>(refused.CrossValidationError);
+
+        var plain = await new AiModelBuilder<double, Matrix<double>, Vector<double>>()
+            .ConfigureModel(new RidgeRegression<double>())
+            .ConfigureCrossValidation(new OwnValidator()).BuildAsync(x, y);
+        Assert.NotNull(plain.CrossValidationResult);
+    }
+}

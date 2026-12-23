@@ -37,6 +37,8 @@ namespace AiDotNet.Clustering.Density;
 /// - Can find clusters at multiple scales
 /// - Better for clusters with varying densities
 /// </para>
+/// <para><b>Privacy:</b> a saved file contains all training rows, because the rule for new rows compares
+/// with them. Do not share the file if the data is private.</para>
 /// </remarks>
 /// <example>
 /// <code>
@@ -120,6 +122,9 @@ public partial class OPTICS<T> : ClusteringBase<T>
         newInstance.SetParameters(parameters);
         return newInstance;
     }
+
+    /// <inheritdoc />
+    private protected override bool PredictsFromTrainingRows => true;
 
     /// <inheritdoc />
     public override void Train(Matrix<T> x, Vector<T> y)

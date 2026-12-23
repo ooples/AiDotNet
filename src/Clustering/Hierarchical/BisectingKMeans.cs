@@ -39,6 +39,9 @@ namespace AiDotNet.Clustering.Hierarchical;
 /// - Naturally creates a hierarchy (like a family tree of clusters)
 /// - Each split is a small K-Means problem, so it's efficient
 /// </para>
+/// <para><b>Privacy:</b> a saved file leaves the training rows out unless
+/// <see cref="ClusteringOptions{T}.SaveTrainingRows"/> is set. Without them, a loaded model labels a training row by its
+/// rule for new rows, which may differ from the row's label in <see cref="ClusteringBase{T}.Labels"/>. The center of a cluster with one row is that row.</para>
 /// </remarks>
 /// <example>
 /// <code>

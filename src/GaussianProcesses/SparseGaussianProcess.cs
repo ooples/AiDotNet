@@ -21,6 +21,10 @@ namespace AiDotNet.GaussianProcesses;
 /// 
 /// This approach makes Gaussian Processes practical for larger datasets while maintaining most of their predictive power.
 /// </para>
+/// <para><b>Privacy:</b> a saved file contains the inducing points, which are up to 100 of the training rows, because
+/// predictions compare new rows with them. It leaves out the other rows and the targets, unless a result is saved with
+/// <see cref="AiDotNet.Models.Options.ModelSaveOptions.IncludeTrainingData"/>. Without them, a loaded model predicts the
+/// same, but <see cref="UpdateKernel"/> needs a new fit.</para>
 /// </remarks>
 [ModelDomain(ModelDomain.MachineLearning)]
 [ModelCategory(ModelCategory.Bayesian)]
@@ -40,12 +44,14 @@ public partial class SparseGaussianProcess<T> : GaussianProcessBase<T>
     /// The training input data matrix.
     /// </summary>
     [Buffer]
+    [TrainingRows]
     private Matrix<T> _X;
 
     /// <summary>
     /// The training output data vector.
     /// </summary>
     [Buffer]
+    [TrainingRows]
     private Vector<T> _y;
 
     /// <summary>
@@ -383,12 +389,18 @@ public partial class SparseGaussianProcess<T> : GaussianProcessBase<T>
     /// </remarks>
     public override void UpdateKernel(IKernelFunction<T> kernel)
     {
+        if (_X.IsEmpty && !_inducingPoints.IsEmpty) throw WithoutTrainingRows(nameof(UpdateKernel));
         _kernel = kernel;
         if (!_X.IsEmpty && !_y.IsEmpty)
         {
             Fit(_X, _y);
         }
     }
+
+    /// <summary>Loaded from a file that leaves the training rows out.</summary>
+    private static InvalidOperationException WithoutTrainingRows(string member) => new(
+        $"{member} needs the training rows, which saved files leave out. Fit the model again, or save a result with " +
+        "ModelSaveOptions.IncludeTrainingData. Predictions work without them.");
 
     /// <summary>
     /// Selects a subset of data points to use as inducing points for the sparse Gaussian Process.

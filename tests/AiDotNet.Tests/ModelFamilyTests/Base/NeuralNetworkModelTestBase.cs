@@ -93,7 +93,7 @@ internal static class ModelFamilyTestGcGate
 /// Tests mathematical invariants: training loss decrease, gradient flow,
 /// parameter sensitivity, output stability, and architecture consistency.
 /// </summary>
-public abstract class NeuralNetworkModelTestBase<T> : IAsyncLifetime
+public abstract partial class NeuralNetworkModelTestBase<T> : IAsyncLifetime
 {
     /// <summary>
     /// Describes the public target domain accepted by a model family. This belongs on the shared
@@ -2755,6 +2755,9 @@ public abstract class NeuralNetworkModelTestBase<T> : IAsyncLifetime
         int iterations = ResolveConformanceTrainingIterations(network, TrainingIterations);
         for (int i = 0; i < iterations; i++)
             TrainOn(network, trainInput, trainTarget);
+
+        // Before any other input runs through the network and replaces what its layers cached.
+        AssertSavedNetworkHasNoTrainingExample(network, trainInput, trainTarget);
 
         // Force eval mode before capturing the trained baseline so layers
         // like Dropout / GaussianNoise / BatchNorm-with-running-stats

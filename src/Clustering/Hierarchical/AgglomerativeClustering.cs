@@ -36,6 +36,10 @@ namespace AiDotNet.Clustering.Hierarchical;
 ///
 /// Use Ward linkage for most cases - it creates nice, balanced clusters.
 /// </para>
+/// <para><b>Privacy:</b> a saved file leaves the training rows out unless
+/// <see cref="ClusteringOptions{T}.SaveTrainingRows"/> is set. Without them, a loaded model labels a training row by its
+/// rule for new rows, which may differ from the row's label in <see cref="ClusteringBase{T}.Labels"/>. The center of a cluster with one row is that row. The dendrogram
+/// is left out too, since its distances can reveal rows.</para>
 /// </remarks>
 /// <example>
 /// <code>
@@ -63,6 +67,7 @@ public partial class AgglomerativeClustering<T> : ClusteringBase<T>
 
     /// <inheritdoc/>
     public override ModelOptions GetOptions() => _options;
+    [AiDotNet.Attributes.TrainingRows]
     private List<(int Cluster1, int Cluster2, T Distance, int Size)>? _dendrogram;
 
     /// <summary>
@@ -84,6 +89,7 @@ public partial class AgglomerativeClustering<T> : ClusteringBase<T>
 
     /// <summary>
     /// Gets the dendrogram (merge history).
+    /// It is null after loading from a file, unless <see cref="ClusteringOptions{T}.SaveTrainingRows"/> was set.
     /// </summary>
     public List<(int Cluster1, int Cluster2, T Distance, int Size)>? Dendrogram => _dendrogram;
 
@@ -419,9 +425,11 @@ public partial class AgglomerativeClustering<T> : ClusteringBase<T>
     /// <returns>Cluster labels for the specified number of clusters.</returns>
     public Vector<T> GetLabelsForNClusters(int numClusters)
     {
+        ValidateIsTrained();
         if (_dendrogram is null || Labels is null)
         {
-            throw new InvalidOperationException("Model must be trained first.");
+            throw new InvalidOperationException(
+                "The model has no dendrogram. Saved files leave it out unless SaveTrainingRows in the model's options, or ModelSaveOptions.IncludeTrainingData for a saved result, was set.");
         }
 
         int n = Labels.Length;

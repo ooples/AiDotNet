@@ -601,6 +601,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     /// </code>
     /// </para>
     /// </remarks>
+    [JsonProperty] // the setter is internal, so a load would skip it
     public CrossValidationResult<T, TInput, TOutput>? CrossValidationResult { get; internal set; }
 
     /// <summary>
@@ -888,6 +889,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     /// </para>
     /// <para><b>For Beginners:</b> If you enabled AutoML, this tells you how the automatic search went.</para>
     /// </remarks>
+    [JsonProperty] // the setter is internal, so a load would skip it
     public AutoMLRunSummary? AutoMLSummary { get; internal set; }
 
     /// <summary>
@@ -934,6 +936,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     /// means you're at steady-state. For small models (under 10B
     /// parameters by default) this stays null.</para>
     /// </remarks>
+    [JsonProperty] // the setter is internal, so a load would skip it
     public AiDotNet.Deployment.Configuration.WeightStreamingReport? WeightStreamingReport { get; internal set; }
 
     /// <summary>
@@ -6056,6 +6059,8 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
 
         var copy = new AiModelResult<T, TInput, TOutput>(options);
         CopyRobustnessStateTo(copy);
+        CopyUncertaintyStateTo(copy);
+        copy._clusteringScores = _clusteringScores;
         return copy;
     }
 
@@ -6085,7 +6090,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     /// <remarks>
     /// <para>
     /// This method serializes the AiModelResult object: the model, what prediction needs of the optimization results
-    /// (not the training rows or the diagnostics computed from them; see <see cref="Serialize(ModelSaveOptions?)"/>),
+    /// (not the training rows or anything with one value per row; see <see cref="Serialize(ModelSaveOptions?)"/>),
     /// normalization information, and metadata. The model is serialized using its own Serialize() method, 
     /// ensuring that model-specific serialization logic is properly applied. The other components are 
     /// serialized using JSON. This approach ensures that each component of the AiModelResult is 
@@ -6113,11 +6118,16 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     /// <returns>A byte array containing the serialized model.</returns>
     /// <remarks>
     /// <para>
-    /// By default the bytes hold only what prediction needs. The training, validation and test rows, the predictions,
-    /// error lists and statistics computed from them, the selected feature columns and the per-fold cross-validation
-    /// results are left out: a model trained on private data would otherwise carry every training row to whoever
-    /// receives the file, and the file would grow with the dataset instead of with the model.
-    /// <see cref="ModelSaveOptions.IncludeTrainingData"/> puts them back for debugging.
+    /// By default the bytes hold the model and the statistics of its training run. The training, validation and test
+    /// rows and everything with one value per row (predictions, residuals, selected feature columns, the values and
+    /// row numbers of the cross-validation folds) are left out: a model trained on private data would otherwise carry
+    /// every training row to whoever receives the file, and the file would grow with the dataset instead of with the
+    /// model. <see cref="ModelSaveOptions.IncludeTrainingData"/> puts them back. Reading a value that was left out
+    /// after loading throws an error that names this setting.
+    /// </para>
+    /// <para>
+    /// The statistics include the smallest and largest value, the median, the quartiles and the largest error, which
+    /// are values of single rows. See <see cref="ModelSaveOptions"/>.
     /// </para>
     /// <para>
     /// One exception is inherent to the model: a time-series model forecasts by continuing the series it was fitted
@@ -6153,14 +6163,18 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
             {
                 // Persist a model-owned snapshot so deserialization can restore state without relying on JSON for model internals.
                 // Wrap in InternalOperation to avoid double-counting (guard already fired above)
-                using (ModelPersistenceGuard.InternalOperation())
+                // The metadata holds a snapshot of the model as well, so the choice about its rows covers both.
+                using (SavedTrainingRows.Include(includeTrainingData))
                 {
-                    SerializedModelData = modelToSerialize.Serialize();
-                    CompiledProgram = ExportCompiledProgram();
-                }
+                    using (ModelPersistenceGuard.InternalOperation())
+                    {
+                        SerializedModelData = modelToSerialize.Serialize();
+                        CompiledProgram = ExportCompiledProgram();
+                    }
 
-                // Refresh metadata for consistency and to keep ModelMetaData aligned with the persisted snapshot.
-                ModelMetaData = modelToSerialize.GetModelMetadata();
+                    // Refresh metadata for consistency and to keep ModelMetaData aligned with the persisted snapshot.
+                    ModelMetaData = modelToSerialize.GetModelMetadata();
+                }
             }
 
             // Create JSON settings with custom converters and safe type binding
@@ -6175,7 +6189,13 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
                 ContractResolver = new AiModelResultContractResolver()
             };
 
-            // Prediction-only by default: the JSON is written from a view of this result that holds no data rows.
+            // The scores of a clustering need the rows, so they are computed before the view without rows replaces them.
+            if (Model is AiDotNet.Clustering.Interfaces.IClustering<T>)
+            {
+                _ = Evaluation;
+            }
+
+            // Without the training data by default: the JSON is written from a view of this result that holds no rows.
             // The view is swapped in for the write only; the finally below puts the full results back.
             if (!includeTrainingData)
             {
@@ -6191,11 +6211,18 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
                         keepForecastTarget: forecasts && !multivariate);
                 }
 
-                CrossValidationResult = null;
+                CrossValidationResult = fullCrossValidationResult?.WithoutRows();
             }
 
             // Serialize the object to JSON bytes
-            var jsonString = JsonConvert.SerializeObject(this, settings);
+            // Further models, such as ensemble members, are serialized while the JSON is written.
+            string jsonString;
+            using (SavedTrainingRows.Include(includeTrainingData))
+            using (PairwiseStatisticLimit.Use(options?.MaxRowsForDynamicTimeWarping ?? PairwiseStatisticLimit.Default))
+            {
+                jsonString = JsonConvert.SerializeObject(this, settings);
+            }
+
             var jsonBytes = Encoding.UTF8.GetBytes(jsonString);
 
             // Apply compression if configured
@@ -6265,7 +6292,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
                 TypeNameHandling = TypeNameHandling.Auto,
                 SerializationBinder = new SafeSerializationBinder(),
                 Converters = JsonConverterRegistry.GetAllConverters(),
-                ContractResolver = new AiModelResultContractResolver()
+                ContractResolver = new AiModelResultContractResolver(skipsModel: Model is not null)
             };
 
             // Deserialize the object
@@ -6274,6 +6301,8 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
             if (deserializedObject != null)
             {
                 OptimizationResult = deserializedObject.OptimizationResult;
+                _cachedEvaluation = null;
+                _clusteringScores = deserializedObject._clusteringScores;
                 PreprocessingInfo = deserializedObject.PreprocessingInfo;
                 ModelMetaData = deserializedObject.ModelMetaData;
                 BiasDetector = deserializedObject.BiasDetector;
@@ -6344,8 +6373,12 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
                     // Model is the JSON skeleton built from the type's defaults, so it adopts the saved architecture.
                     using (AiDotNet.NeuralNetworks.SerializedArchitectureAdoption.Begin())
                         Model.Deserialize(modelBytes);
-                    OptimizationResult.BestSolution = Model;
                 }
+
+                if (Model != null)
+                    OptimizationResult.BestSolution = Model;
+
+                RestoreUncertaintyStateFrom(deserializedObject);
 
                 // Recompute layer metadata from the live model (serialized snapshots may be stale)
                 if (Model is ILayeredModel<T> layeredModel)
@@ -6562,16 +6595,28 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
         // Decompress if needed (CompressionHelper automatically detects compressed data)
         var decompressedData = CompressionHelper.DecompressIfNeeded(data);
         var jsonString = Encoding.UTF8.GetString(decompressedData);
-        // Use TypeNameHandling.Auto to match serialization and minimize type info exposure
-        var settings = new JsonSerializerSettings
+        var serializer = JsonSerializer.Create(new JsonSerializerSettings
         {
+            // Matches serialization and minimizes type info exposure
             TypeNameHandling = TypeNameHandling.Auto,
             SerializationBinder = new SafeSerializationBinder(),
             Converters = JsonConverterRegistry.GetAllConverters(),
             ConstructorHandling = ConstructorHandling.AllowNonPublicDefaultConstructor
-        };
-        var deserializedObject = JsonConvert.DeserializeObject<AiModelResult<T, TInput, TOutput>>(jsonString, settings);
-        return deserializedObject?.ModelMetaData ?? new();
+        });
+
+        // Only the metadata: creating the model in the file is what the caller's factory is for.
+        using var reader = new JsonTextReader(new StringReader(jsonString));
+        while (reader.Read())
+        {
+            if (reader.Depth == 1 && reader.TokenType == JsonToken.PropertyName
+                && string.Equals(reader.Value as string, nameof(ModelMetaData), StringComparison.Ordinal))
+            {
+                reader.Read();
+                return serializer.Deserialize<ModelMetadata<T>>(reader) ?? new();
+            }
+        }
+
+        return new();
     }
 
     /// <summary>

@@ -449,6 +449,50 @@ public class StatisticsHelperIntegrationTests
 
     #endregion
 
+    #region Kendall's tau
+
+    // Values from scipy.stats.kendalltau of SciPy 1.18.1 (tau-b, the default).
+    [Theory]
+    [InlineData(new double[] { 12, 2, 1, 12, 2 }, new double[] { 1, 4, 7, 1, 0 }, -0.4714045207910316)]
+    [InlineData(new double[] { 1, 2, 3, 4, 5, 6 }, new double[] { 6, 5, 4, 3, 2, 1 }, -1.0)]
+    [InlineData(new double[] { 1, 1, 2, 2, 3, 3, 3, 4 }, new double[] { 2, 1, 1, 3, 3, 3, 2, 5 }, 0.6521739130434784)]
+    public void CalculateKendallTau_MatchesSciPy(double[] x, double[] y, double expected)
+    {
+        Assert.Equal(expected, StatisticsHelper<double>.CalculateKendallTau(new Vector<double>(x), new Vector<double>(y)), 12);
+        Assert.Equal(expected, StatisticsHelper<double>.CalculateKendallTau(new Vector<double>(y), new Vector<double>(x)), 12);
+    }
+
+    /// <summary>The number of pairs in the larger case does not fit in an int, which made the earlier count overflow.</summary>
+    [Theory]
+    [InlineData(5000, 0.6163737754408439)]
+    [InlineData(100000, 0.7081314080521737)]
+    public void CalculateKendallTau_MatchesSciPy_OnLargeData(int rows, double expected)
+    {
+        var x = new Vector<double>(rows);
+        var y = new Vector<double>(rows);
+        for (long i = 0; i < rows; i++)
+        {
+            long first = i * 7919 % (rows == 5000 ? 1000 : 100003);
+            x[(int)i] = first;
+            y[(int)i] = rows == 5000 ? (first + i * 104729 % 700) / 10 : first + i * 104729 % 50021;
+        }
+
+        Assert.Equal(expected, StatisticsHelper<double>.CalculateKendallTau(x, y), 12);
+    }
+
+    [Fact]
+    public void CalculateKendallTau_WithoutAnOrdering()
+    {
+        var constant = new Vector<double>(new double[] { 2, 2, 2 });
+        var rising = new Vector<double>(new double[] { 1, 2, 3 });
+        Assert.Equal(0.0, StatisticsHelper<double>.CalculateKendallTau(constant, rising));
+        Assert.Equal(0.0, StatisticsHelper<double>.CalculateKendallTau(new Vector<double>(1), new Vector<double>(1)));
+        Assert.True(double.IsNaN(StatisticsHelper<double>.CalculateKendallTau(
+            new Vector<double>(new[] { 1, double.NaN, 3 }), rising)));
+    }
+
+    #endregion
+
     #region Distance Metrics Tests
 
     [Fact(Timeout = 120000)]

@@ -43,6 +43,8 @@ namespace AiDotNet.Clustering.Density;
 /// - Robust noise detection
 /// - Provides cluster hierarchy
 /// </para>
+/// <para><b>Privacy:</b> a saved file contains all training rows, because the rule for new rows compares
+/// with them. Do not share the file if the data is private.</para>
 /// </remarks>
 /// <example>
 /// <code>
@@ -116,6 +118,9 @@ public partial class HDBSCAN<T> : ClusteringBase<T>
         newInstance.SetParameters(parameters);
         return newInstance;
     }
+
+    /// <inheritdoc />
+    private protected override bool PredictsFromTrainingRows => true;
 
     /// <inheritdoc />
     public override void Train(Matrix<T> x, Vector<T> y)
