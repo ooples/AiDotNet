@@ -20239,6 +20239,8 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
 
             int idx = testName.IndexOf(baseName, substringComparison);
             if (idx < 0) continue;
+            // The tail of a longer acronym is another model: NEATTests does not test EAT.
+            if (idx > 0 && char.IsUpper(testName[idx - 1]) && IsAllUpperAcronym(baseName)) continue;
             int afterMatch = idx + baseName.Length;
 
             // An EMPTY remainder means the candidate's name merely ENDS with the model's name, which

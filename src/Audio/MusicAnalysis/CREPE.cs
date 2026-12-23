@@ -69,7 +69,7 @@ public partial class CREPE<T> : AudioNeuralNetworkBase<T>, IPitchDetector<T>
     public double MinPitch { get; set; }
 
     /// <inheritdoc />
-    public double MaxPitch { get; set; }
+    public double MaxPitch { get => _options.MaxFrequency; set => _options.MaxFrequency = value; }
 
     #endregion
 
@@ -88,7 +88,6 @@ public partial class CREPE<T> : AudioNeuralNetworkBase<T>, IPitchDetector<T>
         _options.ModelPath = modelPath;
         OnnxEncoder = new OnnxModel<T>(modelPath, _options.OnnxOptions);
         MinPitch = _options.MinFrequency;
-        MaxPitch = _options.MaxFrequency;
         InitializeLayers();
     }
 
@@ -107,7 +106,6 @@ public partial class CREPE<T> : AudioNeuralNetworkBase<T>, IPitchDetector<T>
             new AiDotNet.Models.Options.AdamOptimizerOptions<T, Tensor<T>, Tensor<T>> { InitialLearningRate = _options.LearningRate });
         base.SampleRate = _options.SampleRate;
         MinPitch = _options.MinFrequency;
-        MaxPitch = _options.MaxFrequency;
         InitializeLayers();
     }
 

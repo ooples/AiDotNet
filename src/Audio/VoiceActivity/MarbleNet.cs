@@ -85,13 +85,13 @@ public partial class MarbleNet<T> : AudioNeuralNetworkBase<T>, IVoiceActivityDet
     public int FrameSize => _options.SampleRate * _options.FrameDurationMs / 1000;
 
     /// <inheritdoc />
-    public double Threshold { get; set; }
+    public double Threshold { get => _options.Threshold; set => _options.Threshold = value; }
 
     /// <inheritdoc />
-    public int MinSpeechDurationMs { get; set; }
+    public int MinSpeechDurationMs { get => _options.MinSpeechDurationMs; set => _options.MinSpeechDurationMs = value; }
 
     /// <inheritdoc />
-    public int MinSilenceDurationMs { get; set; }
+    public int MinSilenceDurationMs { get => _options.MinSilenceDurationMs; set => _options.MinSilenceDurationMs = value; }
 
     #endregion
 
@@ -109,9 +109,6 @@ public partial class MarbleNet<T> : AudioNeuralNetworkBase<T>, IVoiceActivityDet
         base.SampleRate = _options.SampleRate;
         _options.ModelPath = modelPath;
         OnnxEncoder = new OnnxModel<T>(modelPath, _options.OnnxOptions);
-        Threshold = _options.Threshold;
-        MinSpeechDurationMs = _options.MinSpeechDurationMs;
-        MinSilenceDurationMs = _options.MinSilenceDurationMs;
         InitializeLayers();
     }
 
@@ -129,14 +126,11 @@ public partial class MarbleNet<T> : AudioNeuralNetworkBase<T>, IVoiceActivityDet
         // would use its own default instead and LearningRate would be configuration that
         // nothing reads — the defect that diverged MusicFlamingo's training.
         _optimizer = optimizer
-    ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this)
+    ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this, learningRateOverride: _options.LearningRate)
     ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this,
         new AiDotNet.Models.Options.AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
         { InitialLearningRate = _options.LearningRate });
         base.SampleRate = _options.SampleRate;
-        Threshold = _options.Threshold;
-        MinSpeechDurationMs = _options.MinSpeechDurationMs;
-        MinSilenceDurationMs = _options.MinSilenceDurationMs;
         InitializeLayers();
     }
 

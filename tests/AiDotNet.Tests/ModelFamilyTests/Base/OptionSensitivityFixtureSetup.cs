@@ -515,6 +515,21 @@ internal static class OptionSensitivityFixtureSetup
             }
             return OptionSensitivityHarness.Fingerprint(values);
         }
+        if (network is AiDotNet.Audio.VoiceActivity.MarbleNet<T> marbleNet
+            && option is "SampleRate" or "FftSize" or "HopLength" or "FrameDurationMs" or "Threshold" or "MinSpeechDurationMs" or "MinSilenceDurationMs")
+        {
+            // These options act on a recording: its MFCCs, the frames it is cut into, and the runs of speech and silence
+            // a segment needs. The fixture feeds ready-made MFCCs. Bursts and pauses move an untrained network's
+            // probabilities little, so for the durations the threshold is set to their median.
+            var vadOps = AiDotNet.Tensors.Helpers.MathHelper.GetNumericOperations<T>();
+            var random = AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(11);
+            var talk = new Tensor<double>(Enumerable.Range(0, 48000)
+                .Select(n => (Math.Sin(n * n * 1e-9) * Math.Sin(0.06 * n)) + (0.05 * random.NextDouble())).ToArray(), new[] { 48000 }).Cast<T>();
+            var heard = marbleNet.GetFrameProbabilities(talk).Select(vadOps.ToDouble).ToList();
+            if (option is "FftSize" or "HopLength" or "SampleRate" or "FrameDurationMs") return OptionSensitivityHarness.Fingerprint(heard);
+            if (option != "Threshold") marbleNet.Threshold = heard.OrderBy(p => p).ElementAt(heard.Count / 2);
+            return OptionSensitivityHarness.Fingerprint(marbleNet.DetectSpeechSegments(talk).SelectMany(s => new double[] { s.StartSample, s.EndSample }));
+        }
         if (network is AiDotNet.Audio.Classification.AudioEventDetector<T> events && option == "PatchFrames")
             // A recording becomes one PatchFrames-frame log-mel patch (Hershey et al.'s 960 ms window); the fixture
             // feeds ready-made patches. The ResNet's global average pooling takes any patch length.

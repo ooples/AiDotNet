@@ -24,9 +24,6 @@ public class Data2Vec2Options : ModelOptions
 {
     #region Audio Settings
 
-    /// <summary>Gets or sets the audio sample rate in Hz.</summary>
-    public int SampleRate { get; set; } = 16000;
-
     /// <summary>Gets or sets whether every waveform is brought to mean 0 and variance 1 first, as the published models expect.</summary>
     public bool NormalizeWaveform { get; set; } = true;
 

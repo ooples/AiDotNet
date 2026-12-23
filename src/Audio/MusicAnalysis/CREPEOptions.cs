@@ -27,12 +27,14 @@ public class CREPEOptions : ModelOptions
     /// Gets or sets the expected audio sample rate in Hz.
     /// </summary>
     [AiDotNet.Attributes.PaperDefault(16000, Source = "Kim et al. 2018 and the authors' code (marl/crepe).")]
+    [AiDotNet.Attributes.OptionBehaviourExempt("Acts when a recording is decoded into pitches; the generated test feeds one ready-made frame. Covered by CREPEPaperTests.Contour_FollowsEachDecodingOption.")]
     public int SampleRate { get; set; } = 16000;
 
     /// <summary>
     /// Gets or sets the input frame size in samples (CREPE uses 1024 samples at 16 kHz).
     /// </summary>
     [AiDotNet.Attributes.PaperDefault(1024, Source = "Kim et al. 2018 and the authors' code (marl/crepe).")]
+    [AiDotNet.Attributes.OptionBehaviourExempt("Acts when a recording is decoded into pitches; the generated test feeds one ready-made frame. Covered by CREPEPaperTests.FrameSize_CutsTheRecordingIntoFramesOfThatSize.")]
     public int FrameSize { get; set; } = 1024;
 
     #endregion
@@ -64,17 +66,20 @@ public class CREPEOptions : ModelOptions
     /// Gets or sets the frequency of the first pitch bin in Hz. The published weights place it at 10 * 2^(1997.38 / 1200),
     /// just below C1.
     /// </summary>
+    [AiDotNet.Attributes.OptionBehaviourExempt("Acts when a recording is decoded into pitches; the generated test feeds one ready-made frame. Covered by CREPEPaperTests.Contour_FollowsEachDecodingOption.")]
     public double MinFrequency { get; set; } = 31.7;
 
     /// <summary>
     /// Gets or sets the maximum frequency in Hz (B7).
     /// </summary>
+    [AiDotNet.Attributes.OptionBehaviourExempt("Acts when a recording is decoded into pitches; the generated test feeds one ready-made frame. Covered by CREPEPaperTests.Contour_FollowsEachDecodingOption.")]
     public double MaxFrequency { get; set; } = 1975.53;
 
     /// <summary>
     /// Gets or sets the cents per bin resolution.
     /// </summary>
     [AiDotNet.Attributes.PaperDefault(20.0, Source = "Kim et al. 2018 and the authors' code (marl/crepe).")]
+    [AiDotNet.Attributes.OptionBehaviourExempt("Acts when a recording is decoded into pitches; the generated test feeds one ready-made frame. Covered by CREPEPaperTests.Contour_FollowsEachDecodingOption.")]
     public double CentsPerBin { get; set; } = 20.0;
 
     #endregion
@@ -87,11 +92,13 @@ public class CREPEOptions : ModelOptions
     /// <remarks>
     /// Frames with confidence below this threshold are considered unvoiced.
     /// </remarks>
+    [AiDotNet.Attributes.OptionBehaviourExempt("Acts when a recording is decoded into pitches; the generated test feeds one ready-made frame. Covered by CREPEPaperTests.Contour_FollowsEachDecodingOption.")]
     public double VoicingThreshold { get; set; } = 0.21;
 
     /// <summary>
     /// Gets or sets whether to use Viterbi decoding for pitch smoothing.
     /// </summary>
+    [AiDotNet.Attributes.OptionBehaviourExempt("Acts when a recording is decoded into pitches; the generated test feeds one ready-made frame. Covered by CREPEPaperTests.Contour_WithViterbi_SmoothsJumps.")]
     public bool UseViterbiDecoding { get; set; } = true;
 
     #endregion

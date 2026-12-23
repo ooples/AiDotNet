@@ -176,6 +176,84 @@ public class CREPEPaperTests
     }
 
     [Fact]
+    public void Contour_FollowsEachDecodingOption()
+    {
+        // The classifier's bias alone decides the activation: a peak at bin 171 of confidence sigmoid(1.75) = 0.85.
+        static double Logit(int bin) => Math.Max(-6, 2 - Math.Abs(bin - 171.25));
+        static IReadOnlyList<PitchFrame<double>> Contour(Action<CREPEOptions> change)
+        {
+            var model = Model(1, change);
+            Load(model, (name, count) => name == "classifier/bias" ? Enumerable.Range(0, count).Select(Logit).ToArray()
+                : name == "classifier/kernel" ? new double[count] : Weight(name, count));
+            return model.ExtractDetailedPitchContour(new Tensor<double>(new[] { 1600 }));
+        }
+
+        static double Pitch(double first, double cents)
+        {
+            var around = Enumerable.Range(167, 9).Select(b => (Bin: b, Salience: 1 / (1 + Math.Exp(-Logit(b))))).ToArray();
+            double center = around.Sum(b => b.Bin * b.Salience) / around.Sum(b => b.Salience);
+            return first * Math.Pow(2, center * cents / 1200);
+        }
+
+        Assert.All(Contour(o => o.MinFrequency = 40), f => Assert.Equal(Pitch(40, 20), f.Pitch, 6));
+        Assert.All(Contour(o => o.CentsPerBin = 10), f => Assert.Equal(Pitch(31.7, 10), f.Pitch, 6));
+        Assert.All(Contour(o => o.MaxFrequency = Pitch(31.7, 20) + 1), f => Assert.True(f.IsVoiced));
+        Assert.All(Contour(o => o.MaxFrequency = Pitch(31.7, 20) - 1), f => Assert.False(f.IsVoiced));
+        Assert.All(Contour(o => o.VoicingThreshold = 0.8), f => Assert.True(f.IsVoiced));
+        Assert.All(Contour(o => o.VoicingThreshold = 0.9), f => Assert.False(f.IsVoiced));
+
+        // Ten milliseconds are 80 samples at 8 kHz.
+        var slow = Contour(o => o.SampleRate = 8000);
+        Assert.Equal(1 + (1600 / 80), slow.Count);
+        Assert.Equal(0.2, slow[20].Time, 9);
+    }
+
+    [Fact]
+    public void Contour_WithViterbi_SmoothsJumps()
+    {
+        const int Low = 100, High = 250, Bins = 360;
+        static IReadOnlyList<PitchFrame<double>> Contour(bool viterbi, double high, double middle)
+        {
+            var model = Model(1, o => { o.UseViterbiDecoding = viterbi; o.VoicingThreshold = 0; o.MaxFrequency = 1e6; });
+            Load(model, (name, count) => name switch
+            {
+                "classifier/bias" => Enumerable.Range(0, count).Select(b => b == Low ? -middle : b == High && high != 0 ? middle : -50).ToArray(),
+                "classifier/kernel" => Weight(name, count).Select((_, i) => (i % Bins == Low ? 1 : i % Bins == High ? high : 0) * Math.Cos(i / Bins)).ToArray(),
+                _ => Weight(name, count),
+            });
+            var random = new Random(3);
+            return model.ExtractDetailedPitchContour(new Tensor<double>(Enumerable.Range(0, 4800).Select(_ => random.NextDouble() - 0.5).ToArray(), new[] { 4800 }));
+        }
+
+        static double Travel(IReadOnlyList<PitchFrame<double>> contour)
+            => contour.Zip(contour.Skip(1), (a, b) => Math.Abs(Math.Log(b.Pitch / a.Pitch))).Sum();
+        // What the lower bin alone answers to each frame of the noise. Against the middle of that, the frames peak at one of two bins far apart.
+        var answers = Contour(false, 0, 0).Select(f => { double c = Convert.ToDouble(f.Confidence); return Math.Log(c / (1 - c)); }).ToArray();
+        double middle = (answers.Max() + answers.Min()) / 2;
+        var jumping = Contour(false, -1, middle);
+        var smooth = Contour(true, -1, middle);
+
+        Assert.Equal(jumping.Count, smooth.Count);
+        Assert.Equal(jumping.Select(f => f.Confidence), smooth.Select(f => f.Confidence));
+        Assert.True(Travel(smooth) < 0.5 * Travel(jumping), $"{Travel(smooth)} against {Travel(jumping)}");
+    }
+
+    [Fact]
+    public void FrameSize_CutsTheRecordingIntoFramesOfThatSize()
+    {
+        static long Parameters(int frameSize)
+        {
+            var model = Model(1, o => o.FrameSize = frameSize);
+            Assert.Equal(11, model.ExtractDetailedPitchContour(new Tensor<double>(new[] { 1600 })).Count);
+            return model.ParameterCount;
+        }
+
+        // Six poolings and a stride of four leave 4 steps of a 1024-sample frame and 8 of a 2048-sample one, each with
+        // 16 channels into 360 bins.
+        Assert.Equal(4 * 16 * 360, Parameters(2048) - Parameters(1024));
+    }
+
+    [Fact]
     public void Detection_IgnoresLoudnessAndOffset()
     {
         // core.py standardizes every frame.

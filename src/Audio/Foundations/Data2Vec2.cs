@@ -100,7 +100,7 @@ public partial class Data2Vec2<T> : AudioNeuralNetworkBase<T>, IAudioFoundationM
         _options = options ?? new Data2Vec2Options();
         Options = _options;
         _useNativeMode = false;
-        base.SampleRate = _options.SampleRate;
+        base.SampleRate = 16000; // the rate the published models read
         _options.ModelPath = modelPath;
         OnnxEncoder = new OnnxModel<T>(modelPath, _options.OnnxOptions);
         InitializeLayers();
@@ -122,7 +122,7 @@ public partial class Data2Vec2<T> : AudioNeuralNetworkBase<T>, IAudioFoundationM
     ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this,
         new AiDotNet.Models.Options.AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
         { InitialLearningRate = _options.LearningRate });
-        base.SampleRate = _options.SampleRate;
+        base.SampleRate = 16000; // the rate the published models read
         InitializeLayers();
     }
 
