@@ -90,7 +90,13 @@ public class GraphSAGEReferenceTests
     }
 
     private static bool Differs(Tensor<double> a, Tensor<double> b)
-        => a.Length != b.Length || a.ToVector().ToArray().Zip(b.ToVector().ToArray(), (x, y) => Math.Abs(x - y)).Max() > 1e-9;
+    {
+        var left = a.ToArray();
+        var right = b.ToArray();
+        Assert.All(left, x => Assert.False(double.IsNaN(x) || double.IsInfinity(x)));
+        Assert.All(right, x => Assert.False(double.IsNaN(x) || double.IsInfinity(x)));
+        return !a.Shape.SequenceEqual(b.Shape) || left.Zip(right, (x, y) => Math.Abs(x - y)).Any(d => d > 1e-9);
+    }
 
     public static TheoryData<int> NetworkCases() => [.. Enumerable.Range(0, 7)];
 
@@ -162,7 +168,8 @@ public class GraphSAGEReferenceTests
             var result = layer.Forward(Features());
             output = result.ToVector().ToArray();
             var engine = AiDotNetEngine.Current;
-            var recorded = tape.ComputeGradients(engine.ReduceSum(engine.TensorMultiply(result, result), [0, 1], keepDims: false), parameters);
+            var upstream = new Tensor<double>(Values(reference.GetProperty("upstream")), result.Shape.ToArray());
+            var recorded = tape.ComputeGradients(engine.ReduceSum(engine.TensorMultiply(result, upstream), [0, 1], keepDims: false), parameters);
             foreach (var parameter in parameters)
             {
                 Assert.True(recorded.TryGetValue(parameter, out var gradient), "a parameter received no gradient");
@@ -188,12 +195,23 @@ public class GraphSAGEReferenceTests
         Assert.IsType<CrossEntropyWithLogitsLoss<double>>(Create().DefaultLossFunction);
     }
 
-    public static TheoryData<string> OutputOptions() =>
-        ["Aggregator:Sum", "Aggregator:Lstm", "Concatenate", "HiddenSize", "NumLayers", "Normalize", "NormalizeLayers", "UseBias", "Pooling", "LstmSize"];
+    public static TheoryData<string, int, int, int> OutputOptions() => new()
+    {
+        { "Aggregator:Sum", 87, 7, 3 },
+        { "Aggregator:Lstm", 414, 7, 3 },
+        { "Concatenate", 60, 7, 3 },
+        { "HiddenSize", 243, 7, 3 },
+        { "NumLayers", 123, 7, 3 },
+        { "Normalize", 87, 7, 3 },
+        { "NormalizeLayers", 87, 7, 3 },
+        { "UseBias", 99, 7, 3 },
+        { "Pooling", 225, 7, 3 },
+        { "LstmSize", 852, 7, 3 },
+    };
 
     [Theory]
     [MemberData(nameof(OutputOptions))]
-    public void StructuralOption_ChangesTheNetwork(string option)
+    public void StructuralOption_ChangesTheNetwork(string option, int parameterCount, int nodes, int classes)
     {
         GraphSAGEOptions Base()
         {
@@ -218,17 +236,36 @@ public class GraphSAGEReferenceTests
             case "LstmSize": changed.LstmHiddenSize = 7; break;
         }
 
-        var before = Create(Base());
-        var after = Create(changed);
+        using var before = Create(Base());
+        using var after = Create(changed);
         foreach (var network in new[] { before, after })
         {
             network.SetAdjacencyMatrix(Graph());
             network.Predict(Features());
         }
 
-        if (before.GetParameters().Length != after.GetParameters().Length) return;
-        after.SetParameters(before.GetParameters());
-        Assert.True(Differs(before.Predict(Features()), after.Predict(Features())), $"{option} has no effect");
+        Assert.Equal(parameterCount, after.GetParameters().Length);
+        Assert.Equal(new[] { nodes, classes }, after.Predict(Features()).Shape.ToArray());
+        if (before.GetParameters().Length == parameterCount)
+        {
+            after.SetParameters(before.GetParameters());
+            Assert.True(Differs(before.Predict(Features()), after.Predict(Features())), $"{option} has no effect");
+        }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Gcn_UsesOneHiddenWidth(bool concatenate)
+    {
+        var options = SmallOptions();
+        options.AggregatorType = SAGEAggregatorType.Gcn;
+        options.ConcatenateNeighbors = concatenate;
+        using var network = Create(options);
+        network.SetAdjacencyMatrix(Graph());
+        network.Predict(Features());
+        Assert.Equal(36, network.GetParameters().Length);
+        Assert.Equal(Int("hidden"), network.Layers[0].GetOutputShape()[^1]);
     }
 
     public static TheoryData<string> TrainingOptions() => ["LearningRate", "WeightDecay", "GradientClipValue", "MaxGradNorm", "DropoutRate"];
@@ -312,6 +349,27 @@ public class GraphSAGEReferenceTests
         network.SetAdjacencyMatrix(Ring(4));
         Assert.Throws<ArgumentException>(() => network.Predict(Features()));
         Assert.Throws<ArgumentException>(() => network.SetAdjacencyMatrix(new Tensor<double>([3, 4])));
+    }
+
+    [Fact]
+    public void Copies_DistinguishAnExplicitAllOnesGraphFromTheAutomaticGraph()
+    {
+        using var source = Create();
+        var adjacency = new Tensor<double>([Int("nodes"), Int("nodes")]);
+        adjacency.Fill(1.0);
+        source.SetAdjacencyMatrix(adjacency);
+        source.Predict(Features());
+        using var clone = Assert.IsType<GraphSAGENetwork<double>>(source.Clone());
+        using var loaded = Create();
+        loaded.Deserialize(source.Serialize());
+        var smaller = new Tensor<double>([3, Int("features")]);
+        Assert.Throws<ArgumentException>(() => clone.Predict(smaller));
+        Assert.Throws<ArgumentException>(() => loaded.Predict(smaller));
+
+        using var automatic = Create();
+        automatic.Predict(Features());
+        loaded.Deserialize(automatic.Serialize());
+        Assert.Equal(3, loaded.Predict(smaller).Shape[0]);
     }
 
     [Fact]

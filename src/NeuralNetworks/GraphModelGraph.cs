@@ -8,9 +8,8 @@ namespace AiDotNet.NeuralNetworks;
 /// or the fully connected graph that stands for "no graph was set".
 /// </summary>
 /// <remarks>
-/// The graph layers persist their adjacency, so a copied network finds the caller's graph there. A fully connected
-/// graph found in a layer counts as "no graph", because that is exactly what no graph means for these networks; it can
-/// then follow the size of the next input.
+/// The layers persist their adjacency. The model remembers whether the caller explicitly set a graph, because an
+/// all-ones matrix may be either the caller's fixed graph or an automatic graph that follows the next input's size.
 /// </remarks>
 internal static class GraphModelGraph<T>
 {
@@ -39,12 +38,12 @@ internal static class GraphModelGraph<T>
     }
 
     /// <summary>The caller's graph held by the layers of a copied network, or null when they hold none.</summary>
-    internal static Tensor<T>? HeldByLayers(IEnumerable<ILayer<T>> layers, Tensor<T>? automaticGraph)
+    internal static Tensor<T>? HeldByLayers(IEnumerable<ILayer<T>> layers, Tensor<T>? automaticGraph, bool explicitlySet)
     {
         foreach (var layer in layers)
         {
             if (layer is IGraphConvolutionLayer<T> graphLayer && graphLayer.GetAdjacencyMatrix() is { } held)
-                return ReferenceEquals(held, automaticGraph) || IsFullyConnected(held) ? null : held;
+                return !explicitlySet && (ReferenceEquals(held, automaticGraph) || IsFullyConnected(held)) ? null : held;
         }
 
         return null;
