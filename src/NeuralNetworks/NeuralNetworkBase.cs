@@ -6706,7 +6706,28 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// things — the generator by a latent vector, the discriminator by an image — so it cannot
     /// resolve either from its own <see cref="Architecture"/>, which mirrors only one of them.
     /// </summary>
-    internal void ResolveLazyLayerShapesFromOwnArchitecture() => ResolveLazyLayerShapes();
+    internal void ResolveLazyLayerShapesFromOwnArchitecture() => ProbeLazyLayerShapes();
+
+    /// <summary>
+    /// Runs <see cref="ResolveLazyLayerShapes"/> as what it is: a forward that resolves shapes and is not a training
+    /// step.
+    /// </summary>
+    /// <remarks>
+    /// Several overrides resolve by running a probe forward on a blank input, and the model is usually still in
+    /// training mode when they run (construction, a parameter read, a mode switch). Inference mode alone suppresses
+    /// only the backward caches, so a training-mode BatchNorm folded the blank input into its running statistics, a
+    /// dropout advanced its mask counter, and a later Predict, clone or reload saw a model the probe had changed. The
+    /// non-step scope is the one the fused session's own shape pass uses: every layer keeps its mode, per-step state
+    /// does not advance and nothing draws, so the probe leaves the model as it found it for every override, without
+    /// each model switching its layers to evaluation mode and back.
+    /// </remarks>
+    internal void ProbeLazyLayerShapes()
+    {
+        using (AiDotNet.Training.CompiledStepRandom<T>.SuppressDraws())
+        {
+            ResolveLazyLayerShapes();
+        }
+    }
 
     /// <summary>
     /// The base class's entry to <see cref="ResolveLazyLayerShapes"/>: skipped while a forward that carries the real
@@ -6723,7 +6744,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     private void ResolveLazyLayerShapesUnlessDeferred()
     {
         if (_deferLazyShapeResolutionToForward) return;
-        ResolveLazyLayerShapes();
+        ProbeLazyLayerShapes();
     }
 
     protected virtual void ResolveLazyLayerShapes()
@@ -15649,7 +15670,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         if (network is null) yield break;
 
         network.EnsureParametersReady();
-        network.ResolveLazyLayerShapes();
+        network.ProbeLazyLayerShapes();
 
         var seen = new List<object>();
         bool IsNew(object candidate)
@@ -15684,7 +15705,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         if (network is null) yield break;
 
         network.EnsureParametersReady();
-        network.ResolveLazyLayerShapes();
+        network.ProbeLazyLayerShapes();
 
         foreach (var tensor in network.GetExtraTrainableTensors())
         {
@@ -16227,6 +16248,17 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// </remarks>
     protected virtual bool TryApplyLearningRule(Tensor<T> input, Tensor<T> target) => false;
 
+    /// <summary>
+    /// The library-internal counterpart of <see cref="TryApplyLearningRule"/>, consulted when that rule declines: a
+    /// model's own objective over a target layout only the library defines (a panoptic target carrying instance planes),
+    /// kept out of the public surface. Returns true when it took the step.
+    /// </summary>
+    /// <remarks>
+    /// Being a gradient objective, it also runs in <see cref="TryTrainStepWithOptimizer"/>, so an override steps through
+    /// <see cref="TrainWithCustomObjective"/>, which gives the caller's optimizer precedence.
+    /// </remarks>
+    private protected virtual bool TryApplyInternalLearningRule(Tensor<T> input, Tensor<T> target) => false;
+
     /// <summary>The standard gradient step on (input, target), for a learning rule that includes it.</summary>
     protected void TrainStandardStep(Tensor<T> input, Tensor<T> target)
         => RunTrainStep(input, target, optimizerOverride: null);
@@ -16301,7 +16333,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         _applyingLearningRule = true;
         try
         {
-            return TryApplyLearningRule(input, target);
+            return TryApplyLearningRule(input, target) || TryApplyInternalLearningRule(input, target);
         }
         finally
         {
@@ -22553,8 +22585,13 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             // A model that declares its own objectives (word2vec's window pairs, GloVe's co-occurrence regression, a
             // graph model's adjacency step) trains on them here as in Train, with the caller's optimizer taking each
             // step: the standard prediction-versus-target step is not that model's objective.
+            // A model's internal objective over its own target layout (a panoptic target's instance planes) is a gradient
+            // step too, so it takes this one with the caller's optimizer; the standard step cannot read that layout.
             if (!TryTrainDeclaredObjectives(input, expectedOutput, runStandardStep: false, runLearningRule: false))
-                RunWithOptimizerStepHooks(() => RunTrainStep(input, expectedOutput, optimizer));
+                RunWithOptimizerStepHooks(() =>
+                {
+                    if (!TryApplyInternalLearningRule(input, expectedOutput)) RunTrainStep(input, expectedOutput, optimizer);
+                });
         }
         finally
         {
@@ -25856,7 +25893,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         var sourceReadinessLayers = AiDotNet.Helpers.CopyOnWriteCloneHelper.CollectTrainableLayers<T>(this);
         var destinationReadinessLayers = AiDotNet.Helpers.CopyOnWriteCloneHelper.CollectTrainableLayers<T>(copyBase);
         if (sourceReadinessLayers.Count != destinationReadinessLayers.Count)
-            copyBase.ResolveLazyLayerShapes();
+            copyBase.ProbeLazyLayerShapes();
 
         // Shape/readiness work above can replace a nested network's layers. Reconcile both parent
         // views once more before the reflection walk establishes the 1:1 COW correspondence.
@@ -28029,6 +28066,16 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         ValidateLossFunctionOverride(lossFunction);
 
         LossFunction = lossFunction;
+        OnLossFunctionConfigured(lossFunction);
+    }
+
+    /// <summary>
+    /// Called after <see cref="SetLossFunction"/> adopts a caller's loss. A model that trains an objective of its own
+    /// unless a loss is supplied keeps the constructor's loss argument to tell the two apart; it records the loss here,
+    /// so one configured after construction replaces that objective too, and a clone replays it.
+    /// </summary>
+    private protected virtual void OnLossFunctionConfigured(ILossFunction<T> lossFunction)
+    {
     }
 
     /// <summary>
@@ -28223,7 +28270,10 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// Keeping the numerical oracle here prevents the test assembly from reimplementing target
     /// alignment, composite losses, or model-specific training-forward semantics. Evaluation keeps
     /// the caller's current training mode so the numerical objective has exactly the same forward
-    /// semantics as the objective differentiated by <see cref="BuildTrainingObjective"/>.
+    /// semantics as the objective differentiated by <see cref="BuildTrainingObjective"/>. It is not a step, so per-step
+    /// state does not advance: a training-mode BatchNorm normalizes with the batch's statistics but leaves its running
+    /// statistics alone, the random draws (a drop-path mask) are put back, and the next Train finds the model exactly
+    /// as it was.
     /// </remarks>
     internal T EvaluateTrainingObjective(
         Tensor<T> input,
@@ -28231,6 +28281,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         ILossFunction<T>? lossFunction = null)
     {
         using var _ = new NoGradScope<T>();
+        using var notAStep = BeginObjectiveEvaluation();
         var pair = PrepareTrainingPair(input, target, _trainingPairDraws);
         var pairedTarget = pair.Target ?? target;
         var trainingInput = ForwardForTrainingOwnsPublicInputPreparation()
@@ -28239,6 +28290,57 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         var prediction = AdaptedTrainingForward(trainingInput);
         var objective = ComputeObjectiveFromPrediction(pair.Input, prediction, pairedTarget, lossFunction);
         return objective.Length > 0 ? objective[0] : NumOps.Zero;
+    }
+
+    /// <summary>
+    /// Starts an evaluation of the training objective that is not a training step: per-step state does not advance
+    /// (<see cref="AiDotNet.Training.CompiledStepRandom{T}.HoldStepState"/>), and disposing puts back the random progress
+    /// the evaluation's draws made, so evaluating the objective between two steps does not change the training that
+    /// follows.
+    /// </summary>
+    /// <remarks>
+    /// The forward draws what a step draws (a drop-path mask, a set-prediction loss's sampled points), and those draws
+    /// advance two kinds of state: each layer's seeded stream and per-step draw counter, and the generators the model
+    /// itself owns (its component stream, a family's training generator that its backbone and loss share by
+    /// reference). Layers are put back through their own snapshot; a model-owned generator is rewound in place, so
+    /// every component that holds the same instance sees the rewind.
+    /// </remarks>
+    internal ObjectiveEvaluationScope BeginObjectiveEvaluation() => new ObjectiveEvaluationScope(this);
+
+    /// <summary>The scope <see cref="BeginObjectiveEvaluation"/> returns.</summary>
+    internal sealed class ObjectiveEvaluationScope : IDisposable
+    {
+        private readonly AiDotNet.Training.CompiledStepRandom<T>.StateHoldScope _hold;
+        private readonly List<(LayerBase<T> Layer, (Random? SeededRandom, long? DrawCounter) State)> _layers;
+        private readonly List<(Random Live, Random Saved)> _generators = new();
+        private bool _disposed;
+
+        internal ObjectiveEvaluationScope(NeuralNetworkBase<T> model)
+        {
+            _layers = model.AllLayersPreOrder().Select(layer => (layer, layer.CaptureRandomState())).ToList();
+            for (Type? type = model.GetType(); type is not null && type != typeof(object); type = type.BaseType)
+            {
+                foreach (var field in type.GetFields(BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public
+                                                     | BindingFlags.DeclaredOnly))
+                {
+                    if (!typeof(Random).IsAssignableFrom(field.FieldType) || field.GetValue(model) is not Random live)
+                        continue;
+                    if (_generators.Exists(g => ReferenceEquals(g.Live, live))) continue;
+                    _generators.Add((live, LayerCloning.CloneRandom(live)));
+                }
+            }
+
+            _hold = AiDotNet.Training.CompiledStepRandom<T>.HoldStepState();
+        }
+
+        public void Dispose()
+        {
+            if (_disposed) return;
+            _disposed = true;
+            _hold.Dispose();
+            foreach (var (layer, state) in _layers) layer.RestoreRandomState(state);
+            foreach (var (live, saved) in _generators) LayerCloning.RestoreRandomInPlace(live, saved);
+        }
     }
 
     /// <summary>
