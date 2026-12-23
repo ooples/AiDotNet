@@ -30878,3 +30878,32 @@ override AiDotNet.Regression.IsotonicRegression<T>.TrainWeighted(AiDotNet.Tensor
 AiDotNet.Regression.BayesianRegression<T>.BayesianRegression(AiDotNet.Models.Options.BayesianRegressionOptions<T>? bayesianOptions = null) -> void
 AiDotNet.Regression.BayesianRegression<T>.NoisePrecision.get -> double?
 AiDotNet.Regression.BayesianRegression<T>.PriorPrecision.get -> double?
+*REMOVED*AiDotNet.Models.Options.GammaRegressionOptions<T>.InitialDispersion.get -> double
+*REMOVED*AiDotNet.Models.Options.GammaRegressionOptions<T>.InitialDispersion.set -> void
+*REMOVED*AiDotNet.Models.Options.InverseGaussianRegressionOptions<T>.InitialDispersion.get -> double
+*REMOVED*AiDotNet.Models.Options.InverseGaussianRegressionOptions<T>.InitialDispersion.set -> void
+*REMOVED*AiDotNet.Models.Options.TweedieRegressionOptions<T>.InitialDispersion.get -> double
+*REMOVED*AiDotNet.Models.Options.TweedieRegressionOptions<T>.InitialDispersion.set -> void
+*REMOVED*override AiDotNet.Regression.NegativeBinomialRegression<T>.Predict(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! X) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+*REMOVED*override AiDotNet.Regression.NegativeBinomialRegression<T>.Train(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! X, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> void
+AiDotNet.Models.Options.GammaRegressionOptions<T>.Dispersion.get -> double?
+AiDotNet.Models.Options.GammaRegressionOptions<T>.Dispersion.set -> void
+AiDotNet.Models.Options.InverseGaussianRegressionOptions<T>.Dispersion.get -> double?
+AiDotNet.Models.Options.InverseGaussianRegressionOptions<T>.Dispersion.set -> void
+AiDotNet.Models.Options.TweedieRegressionOptions<T>.Dispersion.get -> double?
+AiDotNet.Models.Options.TweedieRegressionOptions<T>.Dispersion.set -> void
+AiDotNet.Models.Options.NegativeBinomialRegressionOptions<T>.Dispersion.get -> double?
+AiDotNet.Models.Options.NegativeBinomialRegressionOptions<T>.Dispersion.set -> void
+AiDotNet.Regression.NegativeBinomialRegression<T>.Dispersion.get -> T
+override AiDotNet.Regression.PoissonRegression<T>.SupportsSampleWeights.get -> bool
+override AiDotNet.Regression.PoissonRegression<T>.TrainWeighted(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y, AiDotNet.Tensors.LinearAlgebra.Vector<T>? sampleWeights) -> void
+override AiDotNet.Regression.GammaRegression<T>.SupportsSampleWeights.get -> bool
+override AiDotNet.Regression.GammaRegression<T>.TrainWeighted(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y, AiDotNet.Tensors.LinearAlgebra.Vector<T>? sampleWeights) -> void
+override AiDotNet.Regression.InverseGaussianRegression<T>.SupportsSampleWeights.get -> bool
+override AiDotNet.Regression.InverseGaussianRegression<T>.TrainWeighted(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y, AiDotNet.Tensors.LinearAlgebra.Vector<T>? sampleWeights) -> void
+override AiDotNet.Regression.TweedieRegression<T>.SupportsSampleWeights.get -> bool
+override AiDotNet.Regression.TweedieRegression<T>.TrainWeighted(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y, AiDotNet.Tensors.LinearAlgebra.Vector<T>? sampleWeights) -> void
+override AiDotNet.Regression.NegativeBinomialRegression<T>.SupportsSampleWeights.get -> bool
+override AiDotNet.Regression.NegativeBinomialRegression<T>.TrainWeighted(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y, AiDotNet.Tensors.LinearAlgebra.Vector<T>? sampleWeights) -> void
+override AiDotNet.Regression.NegativeBinomialRegression<T>.Predict(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+override AiDotNet.Regression.NegativeBinomialRegression<T>.Train(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> void

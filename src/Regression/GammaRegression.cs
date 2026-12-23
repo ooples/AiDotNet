@@ -65,8 +65,6 @@ namespace AiDotNet.Regression;
     [ResearchPaper("Generalized Linear Models", "https://doi.org/10.1007/978-1-4899-3242-6")]
 public partial class GammaRegression<T> : RegressionBase<T>
 {
-    private const double MuFloor = 1e-10;
-    private const double MuCeiling = 1e10;
 
     /// <summary>
     /// Configuration options for the Gamma regression model.
@@ -87,7 +85,8 @@ public partial class GammaRegression<T> : RegressionBase<T>
     /// </value>
     /// <remarks>
     /// <para>
-    /// The dispersion parameter is estimated after model fitting using the Pearson residuals.
+    /// Unless the options fix it, training estimates it from the Pearson residuals over the residual degrees of freedom. It is
+    /// NaN when no degrees of freedom are left.
     /// Smaller values indicate less spread in the data relative to the mean.
     /// </para>
     /// <para>
@@ -119,358 +118,50 @@ public partial class GammaRegression<T> : RegressionBase<T>
         : base(options ??= new GammaRegressionOptions<T>(), regularization)
     {
         _options = options;
-        _dispersion = NumOps.FromDouble(_options.InitialDispersion);
+        _dispersion = NumOps.FromDouble(_options.Dispersion ?? 1.0);
     }
 
-    /// <summary>
-    /// Trains the Gamma regression model on the provided data.
-    /// </summary>
-    /// <param name="x">The input features matrix where each row is a training example and each column is a feature.</param>
-    /// <param name="y">The target positive continuous values vector corresponding to each training example.</param>
+    /// <inheritdoc/>
+    public override void Train(Matrix<T> x, Vector<T> y) => TrainWeighted(x, y, null);
+
+    /// <inheritdoc/>
+    public override bool SupportsSampleWeights => true;
+
+    /// <summary>Fits the model by iteratively reweighted least squares.</summary>
     /// <remarks>
-    /// <para>
-    /// This method implements the iteratively reweighted least squares (IRLS) algorithm to fit the Gamma regression model.
-    /// The steps are:
-    /// 1. Initialize coefficients and intercept
-    /// 2. For each iteration:
-    ///    a. Compute the predicted mean (mu) using the current coefficients and link function
-    ///    b. Compute the weights matrix (W) based on mu and link function
-    ///    c. Compute the working response (z)
-    ///    d. Solve the weighted least squares problem to get new coefficients
-    ///    e. Check for convergence
-    /// 3. Estimate the dispersion parameter from the residuals
-    /// </para>
-    /// <para>
-    /// For Beginners:
-    /// Training is the process where the model learns from your data. The algorithm starts with initial guesses
-    /// for the coefficients and then iteratively improves them until they converge to the best values. At each step,
-    /// it calculates predicted values, compares them to the actual values, and adjusts the coefficients to reduce
-    /// the difference. This process continues until the changes become very small (convergence) or until a maximum
-    /// number of iterations is reached.
-    /// </para>
+    /// The objective is half the weighted deviance plus the penalty of the configured regularizer: strength/2 times the
+    /// squared coefficients for L2, strength times their absolute values for L1, and their mix for Elastic Net. The
+    /// intercept is not penalized. A weight of 2 counts a row twice. Scikit-learn's <c>GammaRegressor</c> with <c>alpha</c>
+    /// is an L2 strength of <c>alpha</c> times the sum of the weights.
     /// </remarks>
-    /// <exception cref="ArgumentException">Thrown when any target value is not positive.</exception>
-    public override void Train(Matrix<T> x, Vector<T> y)
+    /// <param name="x">The features, one row per sample.</param>
+    /// <param name="y">The targets, all above 0.</param>
+    /// <param name="sampleWeights">One weight per row, or null for 1 each.</param>
+    /// <exception cref="ArgumentException">A target is 0 or less.</exception>
+    protected override void TrainWeighted(Matrix<T> x, Vector<T> y, Vector<T>? sampleWeights)
     {
         ValidationHelper<T>.ValidateInputData(x, y);
-        ValidateGammaData(y);
+        var family = GeneralizedLinearFamily.Tweedie(2.0);
+        double? known = GeneralizedLinearFit.RequireDispersion(_options.Dispersion);
+        var (l1, l2) = GetPenalty();
+        var problem = GeneralizedLinearFit.Create(
+            x, y, _options.UseIntercept, l1, l2, sampleWeights, _options.DecompositionType, family, GetType().Name);
+        var fit = problem.Fit(family, Link, _options.MaxIterations, _options.Tolerance);
         TrainingFeatureCount = x.Columns;
-
-        // Iteratively reweighted least squares for the Gamma GLM (McCullagh & Nelder 1989, section 8.3).
-        // This used to fit ORDINARY LEAST SQUARES and return, so the model was a linear regression that
-        // ignored both the Gamma variance function and the link.
-        int numFeatures = x.Columns;
-        var design = x.AddColumn(Vector<T>.CreateDefault(x.Rows, NumOps.One)); // intercept last
-        T meanY = NumOps.Divide(Engine.Sum(y), NumOps.FromDouble(y.Length));
-        var beta = new Vector<T>(numFeatures + 1);
-        beta[numFeatures] = ApplyLink(new Vector<T>(new[] { meanY }))[0];
-
-        var userStrength = Regularization?.GetOptions().Strength ?? 0.0;
-        for (int iteration = 0; iteration < _options.MaxIterations; iteration++)
-        {
-            var eta = design.Multiply(beta);
-            var mu = ClampMu(ApplyInverseLink(eta));
-            var w = ComputeWeights(mu);
-            var z = ComputeWorkingResponse(eta, y, mu);
-            var xTw = design.Transpose().Multiply(w);
-            var xTwx = xTw.Multiply(design);
-            if (userStrength > 0)
-            {
-                xTwx = Engine.MatrixAdd(xTwx, Matrix<T>.CreateDiagonal(Engine.Fill(xTwx.Rows, NumOps.FromDouble(userStrength))));
-            }
-
-            var newBeta = MatrixSolutionHelper.SolveLinearSystem(xTwx, xTw.Multiply(z), _options.DecompositionType);
-            if (Regularization != null)
-            {
-                newBeta = Regularization.Regularize(newBeta);
-            }
-
-            bool converged = HasConverged(beta, newBeta);
-            beta = newBeta;
-            if (converged)
-            {
-                break;
-            }
-        }
-
-        Coefficients = beta.GetSubVector(0, numFeatures);
-        Intercept = beta[numFeatures];
-        EstimateDispersion(x, y);
+        SetLeastSquaresFit(fit.ToLinearFit());
+        _dispersion = NumOps.FromDouble(known ?? problem.PearsonDispersion(family, fit));
     }
 
-    /// <summary>
-    /// Validates that all target values are positive, as required for Gamma regression.
-    /// </summary>
-    /// <param name="y">The target values vector to validate.</param>
-    /// <exception cref="ArgumentException">Thrown when any value is not positive.</exception>
-    /// <remarks>
-    /// <para>
-    /// The Gamma distribution is only defined for positive values. This validation ensures
-    /// the data is appropriate for Gamma regression.
-    /// </para>
-    /// <para>
-    /// For Beginners:
-    /// Gamma regression can only work with positive numbers (greater than zero). If your data
-    /// contains zero or negative values, you'll need to transform it or use a different model.
-    /// </para>
-    /// </remarks>
-    private void ValidateGammaData(Vector<T> y)
+    private GeneralizedLinearLink Link => _options.LinkFunction switch
     {
-        // A non-positive target is outside the Gamma distribution's support. This used to shift the whole
-        // target (the caller's own vector, in place) until it was positive, which silently fitted a
-        // different problem and corrupted the caller's data.
-        if (y.Length > 0)
-        {
-            T smallest = Engine.TensorMinValue(Tensor<T>.FromVector(y));
-            if (!NumOps.GreaterThan(smallest, NumOps.Zero))
-            {
-                throw new ArgumentException(
-                    $"Gamma regression requires strictly positive target values. Found value {NumOps.ToDouble(smallest)}.",
-                    nameof(y));
-            }
-        }
-    }
+        GammaLinkFunction.Log => GeneralizedLinearLink.Log,
+        GammaLinkFunction.Inverse => GeneralizedLinearLink.OfPower(-1.0),
+        GammaLinkFunction.Identity => GeneralizedLinearLink.Identity,
+        _ => throw new NotSupportedException($"Unknown link function {_options.LinkFunction}."),
+    };
 
-    /// <summary>
-    /// Applies the inverse link function to convert the linear predictor to the mean.
-    /// </summary>
-    /// <param name="eta">The linear predictor (X × β).</param>
-    /// <returns>The predicted mean values μ.</returns>
-    /// <remarks>
-    /// <para>
-    /// The inverse link function converts from the linear scale to the response scale:
-    /// - Log link: μ = exp(η)
-    /// - Inverse link: μ = 1/η
-    /// - Identity link: μ = η
-    /// </para>
-    /// <para>
-    /// For Beginners:
-    /// The link function transforms predictions to ensure they're always positive.
-    /// The log link is most common because it naturally ensures positive predictions
-    /// through the exponential function.
-    /// </para>
-    /// </remarks>
-    private Vector<T> ApplyInverseLink(Vector<T> eta)
-    {
-        return _options.LinkFunction switch
-        {
-            GammaLinkFunction.Log => Engine.Exp(eta),
-            GammaLinkFunction.Inverse => Engine.Reciprocal(eta),
-            GammaLinkFunction.Identity => eta.Clone(),
-            _ => Engine.Exp(eta)
-        };
-    }
-
-    /// <summary>
-    /// Applies the link function to convert the mean to the linear predictor scale.
-    /// </summary>
-    /// <param name="mu">The mean values.</param>
-    /// <returns>The linear predictor η.</returns>
-    /// <remarks>
-    /// <para>
-    /// The link function maps from the response scale to the linear predictor scale:
-    /// - Log link: η = log(μ)
-    /// - Inverse link: η = 1/μ
-    /// - Identity link: η = μ
-    /// </para>
-    /// <para>
-    /// For Beginners:
-    /// The link function is the mathematical transformation that connects your predicted
-    /// values to the linear combination of features. It's the "bridge" between the feature
-    /// weights and the actual predictions.
-    /// </para>
-    /// </remarks>
-    private Vector<T> ApplyLink(Vector<T> mu)
-    {
-        return _options.LinkFunction switch
-        {
-            GammaLinkFunction.Log => Engine.Log(mu),
-            GammaLinkFunction.Inverse => Engine.Reciprocal(mu),
-            GammaLinkFunction.Identity => mu.Clone(),
-            _ => Engine.Log(mu)
-        };
-    }
-
-    /// <summary>
-    /// Clamps the mean values to ensure they're positive and numerically stable.
-    /// </summary>
-    /// <param name="mu">The mean values to clamp.</param>
-    /// <returns>The clamped mean values.</returns>
-    /// <remarks>
-    /// <para>
-    /// This prevents numerical issues when mu gets too close to zero or becomes negative
-    /// due to numerical errors in the optimization process.
-    /// </para>
-    /// <para>
-    /// For Beginners:
-    /// During the iterative fitting process, the predicted values might temporarily become
-    /// very small or even slightly negative due to numerical approximations. This method
-    /// ensures they stay positive and reasonably sized to keep the calculations stable.
-    /// </para>
-    /// </remarks>
-    private Vector<T> ClampMu(Vector<T> mu)
-    {
-        T minValue = NumOps.FromDouble(MuFloor);
-        T maxValue = NumOps.FromDouble(MuCeiling);
-
-        return Engine.Clamp(mu, minValue, maxValue);
-    }
-
-    /// <summary>
-    /// Computes the weights matrix for the iteratively reweighted least squares algorithm.
-    /// </summary>
-    /// <param name="mu">The vector of predicted mean values.</param>
-    /// <returns>A diagonal matrix of weights.</returns>
-    /// <remarks>
-    /// <para>
-    /// For Gamma regression, the weights depend on the link function:
-    /// - Log link: W = 1 (constant weights, since variance × (dη/dμ)² = μ² × (1/μ)² = 1)
-    /// - Inverse link: W = μ² (canonical link, since variance × (dη/dμ)² = μ² × (1/μ²)² = 1/μ²)
-    /// - Identity link: W = 1/μ² (since variance × (dη/dμ)² = μ² × 1 = μ²)
-    ///
-    /// The weight formula is: W = 1 / (V(μ) × (g'(μ))²)
-    /// where V(μ) = μ² is the variance function for Gamma.
-    /// </para>
-    /// <para>
-    /// For Beginners:
-    /// In the iterative fitting process, each observation is given a weight that depends on
-    /// its current predicted value and the link function being used. These weights help the
-    /// algorithm converge to the correct solution by balancing the influence of different
-    /// observations.
-    /// </para>
-    /// </remarks>
-    private Matrix<T> ComputeWeights(Vector<T> mu)
-    {
-        var weights = _options.LinkFunction switch
-        {
-            // W = 1 / (V(μ) × (g'(μ))²) = 1 / (μ² × (1/μ)²) = 1
-            GammaLinkFunction.Log => Engine.Fill(mu.Length, NumOps.One),
-            // W = 1 / (V(μ) × (g'(μ))²) = 1 / (μ² × (1/μ²)²) = μ²
-            GammaLinkFunction.Inverse => Engine.Multiply(mu, mu),
-            // W = 1 / (V(μ) × (g'(μ))²) = 1 / (μ² × 1) = 1/μ²
-            GammaLinkFunction.Identity => Engine.Reciprocal(Engine.Multiply(mu, mu)),
-            _ => Engine.Fill(mu.Length, NumOps.One)
-        };
-
-        return Matrix<T>.CreateDiagonal(weights);
-    }
-
-    /// <summary>
-    /// Computes the working response for the iteratively reweighted least squares algorithm.
-    /// </summary>
-    /// <param name="eta">The linear predictor.</param>
-    /// <param name="y">The target values vector.</param>
-    /// <param name="mu">The vector of predicted mean values.</param>
-    /// <returns>The working response vector.</returns>
-    /// <remarks>
-    /// <para>
-    /// The working response is computed as: z = η + (y - μ) × g'(μ)
-    /// where g'(μ) is the derivative of the link function.
-    ///
-    /// For different link functions:
-    /// - Log link: z = η + (y - μ)/μ
-    /// - Inverse link: z = η - (y - μ)/μ²
-    /// - Identity link: z = η + (y - μ) = y
-    /// </para>
-    /// <para>
-    /// For Beginners:
-    /// The working response is an adjusted version of the target variable that helps the algorithm
-    /// converge to the correct solution. It combines the current linear predictor with the error term
-    /// (difference between actual and predicted values) scaled appropriately for the link function.
-    /// </para>
-    /// </remarks>
-    private Vector<T> ComputeWorkingResponse(Vector<T> eta, Vector<T> y, Vector<T> mu)
-    {
-        var diff = Engine.Subtract(y, mu);
-
-        return _options.LinkFunction switch
-        {
-            // g'(μ) = 1/μ, so z = η + (y - μ)/μ
-            GammaLinkFunction.Log => Engine.Add(eta, Engine.Divide(diff, mu)),
-            // g'(μ) = -1/μ², so z = η - (y - μ)/μ²
-            GammaLinkFunction.Inverse => Engine.Subtract(eta, Engine.Divide(diff, Engine.Multiply(mu, mu))),
-            // g'(μ) = 1, so z = η + (y - μ) = y
-            GammaLinkFunction.Identity => y.Clone(),
-            _ => Engine.Add(eta, Engine.Divide(diff, mu))
-        };
-    }
-
-    /// <summary>
-    /// Checks if the algorithm has converged by comparing the change in coefficients.
-    /// </summary>
-    /// <param name="oldCoefficients">The coefficients from the previous iteration.</param>
-    /// <param name="newCoefficients">The coefficients from the current iteration.</param>
-    /// <returns>True if the change is less than the tolerance, indicating convergence; otherwise, false.</returns>
-    /// <remarks>
-    /// <para>
-    /// Convergence is determined by calculating the L2 norm (Euclidean distance) between the old and new coefficients
-    /// and checking if it's less than the specified tolerance.
-    /// </para>
-    /// <para>
-    /// For Beginners:
-    /// This method checks if the model has "settled down" and found the best solution. It does this by measuring
-    /// how much the coefficients changed in the last iteration. If the change is very small (less than the tolerance),
-    /// we consider the model to have converged and stop the training process.
-    /// </para>
-    /// </remarks>
-    private bool HasConverged(Vector<T> oldCoefficients, Vector<T> newCoefficients)
-    {
-        T diff = oldCoefficients.Subtract(newCoefficients).L2Norm();
-        return NumOps.LessThan(diff, NumOps.FromDouble(_options.Tolerance));
-    }
-
-    /// <summary>
-    /// Estimates the dispersion parameter using Pearson residuals after model fitting.
-    /// </summary>
-    /// <param name="x">The input features matrix.</param>
-    /// <param name="y">The target values vector.</param>
-    /// <remarks>
-    /// <para>
-    /// The dispersion parameter is estimated as:
-    /// φ = (1/(n-p)) × Σ((y_i - μ_i)/μ_i)²
-    /// where n is the number of samples and p is the number of parameters.
-    /// </para>
-    /// <para>
-    /// For Beginners:
-    /// The dispersion parameter measures how much the actual values vary compared to what the model predicts.
-    /// It's calculated after the model is fitted by looking at the squared standardized differences between
-    /// actual and predicted values.
-    /// </para>
-    /// </remarks>
-    private void EstimateDispersion(Matrix<T> x, Vector<T> y)
-    {
-        Vector<T> predictions = Predict(x);
-        int n = y.Length;
-        int p = Coefficients.Length + 1; // coefficients + intercept
-
-        var pearsonResiduals = Engine.Divide(Engine.Subtract(y, predictions), predictions);
-        T sumPearsonResidualsSq = Engine.DotProduct(pearsonResiduals, pearsonResiduals);
-
-        // Estimate dispersion as sum of squared Pearson residuals divided by degrees of freedom
-        _dispersion = NumOps.Divide(sumPearsonResidualsSq, NumOps.FromDouble(Math.Max(1, n - p)));
-    }
-
-    /// <summary>
-    /// Makes predictions for the given input data.
-    /// </summary>
-    /// <param name="x">The input features matrix where each row is an example and each column is a feature.</param>
-    /// <returns>A vector of predicted mean values for each input example.</returns>
-    /// <remarks>
-    /// <para>
-    /// This method adds an intercept column to the input matrix, computes the linear predictor,
-    /// and applies the inverse link function to get the predicted means.
-    /// </para>
-    /// <para>
-    /// For Beginners:
-    /// After training, this method is used to make predictions on new data. It takes your input features,
-    /// applies the learned coefficients, and returns the predicted positive values. The predictions are always
-    /// positive, which is appropriate for data like costs, durations, or amounts.
-    /// </para>
-    /// </remarks>
-    public override Vector<T> Predict(Matrix<T> x)
-    {
-        // The predicted mean mu = g^-1(X b + intercept).
-        var eta = Engine.Add(x.Multiply(Coefficients), Engine.Fill(x.Rows, Intercept));
-        return ApplyInverseLink(eta);
-    }
+    /// <summary>Predicts the mean of the target for every row.</summary>
+    /// <param name="x">The features, one row per sample.</param>
+    /// <returns>The predicted means; NaN for a row whose linear predictor belongs to no mean under the link.</returns>
+    public override Vector<T> Predict(Matrix<T> x) => GeneralizedLinearFit.Invert(base.Predict(x), Link);
 }

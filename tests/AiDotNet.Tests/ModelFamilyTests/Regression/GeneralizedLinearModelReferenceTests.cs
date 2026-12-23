@@ -1,0 +1,278 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Text.Json;
+using AiDotNet.Enums;
+using AiDotNet.Interfaces;
+using AiDotNet.Models.Options;
+using AiDotNet.Regression;
+using AiDotNet.Regularization;
+using AiDotNet.Tensors.LinearAlgebra;
+using AiDotNet.Tests.ModelFamilyTests.Base;
+using Xunit;
+using static AiDotNet.Tests.ModelFamilyTests.Regression.BayesianIsotonicReferences;
+
+namespace AiDotNet.Tests.ModelFamilyTests.Regression;
+
+/// <summary>
+/// Poisson, gamma, inverse Gaussian, Tweedie and negative binomial regression against scikit-learn 1.10.0 and statsmodels
+/// 0.15.0, with every link, with and without penalty, intercept and row weights. The values come from
+/// scripts/reference-fixtures/generalized_linear_models.py.
+/// </summary>
+public class GeneralizedLinearModelReferenceTests
+{
+    private const double Tolerance = 1e-7;
+
+    private static readonly Lazy<JsonElement> Reference = new(() =>
+    {
+        using var document = JsonDocument.Parse(File.ReadAllText(RegressionReferenceFixtures.ResolvePath(
+            "ModelFamilyTests/Regression/ReferenceData/generalized_linear_models.json")));
+        return document.RootElement.Clone();
+    });
+
+    private static IEnumerable<JsonElement> Cases(string model)
+        => Reference.Value.GetProperty("cases").EnumerateArray().Where(c => c.GetProperty("model").GetString() == model);
+
+    private static double Number(JsonElement c, string name) => c.GetProperty(name).GetDouble();
+
+    private static bool Flag(JsonElement c, string name) => c.GetProperty(name).GetBoolean();
+
+    private static TLink LinkOf<TLink>(JsonElement c) where TLink : struct
+        => Enum.TryParse<TLink>(c.GetProperty("link").GetString(), out var link) ? link : throw new InvalidDataException("Unknown link.");
+
+    private static Matrix<T> Convert<T>(Matrix<double> x) where T : struct
+    {
+        var converted = new Matrix<T>(x.Rows, x.Columns);
+        for (int i = 0; i < x.Rows; i++)
+        {
+            for (int j = 0; j < x.Columns; j++) converted[i, j] = (T)System.Convert.ChangeType(x[i, j], typeof(T));
+        }
+
+        return converted;
+    }
+
+    private static Vector<T> Convert<T>(double[] values) where T : struct
+        => new(values.Select(v => (T)System.Convert.ChangeType(v, typeof(T))).ToArray());
+
+    private static IRegularization<T, Matrix<T>, Vector<T>>? Penalty<T>(JsonElement c)
+    {
+        double l1 = Number(c, "l1");
+        double l2 = Number(c, "l2");
+        if (l1 == 0.0 && l2 == 0.0) return null;
+        if (l1 == 0.0) return new L2Regularization<T, Matrix<T>, Vector<T>>(new RegularizationOptions { Strength = l2 });
+        return l2 == 0.0
+            ? new L1Regularization<T, Matrix<T>, Vector<T>>(new RegularizationOptions { Strength = l1 })
+            : new ElasticNetRegularization<T, Matrix<T>, Vector<T>>(
+                new RegularizationOptions { Strength = l1 + l2, L1Ratio = l1 / (l1 + l2) });
+    }
+
+    private static RegressionBase<T> Create<T>(
+        JsonElement c, double tolerance, MatrixDecompositionType decomposition = MatrixDecompositionType.Qr, double? dispersion = null)
+    {
+        bool intercept = Flag(c, "intercept");
+        var penalty = Penalty<T>(c);
+        return c.GetProperty("model").GetString() switch
+        {
+            "Poisson" => new PoissonRegression<T>(
+                new() { UseIntercept = intercept, Tolerance = tolerance, DecompositionType = decomposition }, penalty),
+            "Gamma" => new GammaRegression<T>(new()
+            {
+                UseIntercept = intercept, Tolerance = tolerance, DecompositionType = decomposition, Dispersion = dispersion,
+                LinkFunction = LinkOf<GammaLinkFunction>(c),
+            }, penalty),
+            "InverseGaussian" => new InverseGaussianRegression<T>(new()
+            {
+                UseIntercept = intercept, Tolerance = tolerance, DecompositionType = decomposition, Dispersion = dispersion,
+                LinkFunction = LinkOf<InverseGaussianLinkFunction>(c), MaxIterations = 1000,
+            }, penalty),
+            "Tweedie" => new TweedieRegression<T>(new()
+            {
+                UseIntercept = intercept, Tolerance = tolerance, DecompositionType = decomposition, Dispersion = dispersion,
+                LinkFunction = LinkOf<TweedieLinkFunction>(c), PowerParameter = Number(c, "power"),
+            }, penalty),
+            "NegativeBinomial" => new NegativeBinomialRegression<T>(new()
+            {
+                UseIntercept = intercept, Tolerance = tolerance, DecompositionType = decomposition, Dispersion = Optional(c, "alpha"),
+            }, penalty),
+            var name => throw new InvalidDataException($"Unknown model {name}."),
+        };
+    }
+
+    private static double DispersionOf<T>(RegressionBase<T> model) => System.Convert.ToDouble(model switch
+    {
+        GammaRegression<T> gamma => gamma.Dispersion,
+        InverseGaussianRegression<T> inverseGaussian => inverseGaussian.Dispersion,
+        TweedieRegression<T> tweedie => tweedie.Dispersion,
+        NegativeBinomialRegression<T> negativeBinomial => negativeBinomial.Dispersion,
+        _ => throw new InvalidDataException("The model has no dispersion."),
+    });
+
+    private static void Train<T>(RegressionBase<T> model, JsonElement c) where T : struct
+    {
+        var x = Convert<T>(Rows(Reference.Value.GetProperty("x")));
+        var y = Convert<T>(Numbers(Reference.Value.GetProperty("targets").GetProperty(c.GetProperty("target").GetString() ?? "")));
+        if (!Flag(c, "weighted"))
+        {
+            model.Train(x, y);
+            return;
+        }
+
+        // statsmodels estimates the dispersion on repeated rows, so whole weights stand for them there.
+        bool repeated = c.GetProperty("model").GetString() == "NegativeBinomial" && Optional(c, "alpha") is null;
+        model.Train(x, y, Convert<T>(Numbers(Reference.Value.GetProperty(repeated ? "repeats" : "weights"))));
+    }
+
+    private static string Name(JsonElement c) => string.Join(", ", c.EnumerateObject()
+        .Where(p => p.Name is not ("coefficients" or "interceptValue")).Select(p => $"{p.Name} {p.Value}"));
+
+    private static void Check<T>(RegressionBase<T> model, JsonElement c, double tolerance)
+    {
+        double[] coefficients = Numbers(c.GetProperty("coefficients"));
+
+        // The features differ by a factor of a thousand in size, so each coefficient counts by its feature's size.
+        double[] sizes = { 3.0, 30.0, 0.02 };
+        double scale = Math.Abs(Number(c, "interceptValue")) + coefficients.Select((b, j) => Math.Abs(b) * sizes[j]).Sum();
+        for (int j = 0; j < coefficients.Length; j++)
+        {
+            double error = Math.Abs(coefficients[j] - System.Convert.ToDouble(model.Coefficients[j])) * sizes[j];
+            Assert.True(error <= tolerance * scale, $"{Name(c)}: coefficient {j} expected {coefficients[j]:R}, got {model.Coefficients[j]}.");
+        }
+
+        double intercept = System.Convert.ToDouble(model.Intercept);
+        Assert.True(Math.Abs(intercept - Number(c, "interceptValue")) <= tolerance * scale,
+            $"{Name(c)}: intercept expected {Number(c, "interceptValue"):R}, got {intercept:R}.");
+        if (Optional(c, "dispersion") is { } dispersion)
+        {
+            double actual = DispersionOf(model);
+            Assert.True(Math.Abs(actual - dispersion) <= 10.0 * tolerance * dispersion, $"{Name(c)}: dispersion expected {dispersion:R}, got {actual:R}.");
+        }
+    }
+
+    [Theory]
+    [InlineData("Poisson", 16)]
+    [InlineData("Gamma", 20)]
+    [InlineData("InverseGaussian", 24)]
+    [InlineData("Tweedie", 38)]
+    [InlineData("NegativeBinomial", 12)]
+    public void Fits_MatchTheOfficialLibraries(string name, int count)
+    {
+        var cases = Cases(name).ToArray();
+        Assert.Equal(count, cases.Length);
+        foreach (var c in cases)
+        {
+            var model = Create<double>(c, 1e-10);
+            Train(model, c);
+            Check(model, c, Tolerance);
+        }
+    }
+
+    [Theory]
+    [InlineData("Poisson")]
+    [InlineData("Gamma")]
+    [InlineData("InverseGaussian")]
+    [InlineData("Tweedie")]
+    [InlineData("NegativeBinomial")]
+    public void SinglePrecisionAndDefaultTolerance_MatchToo(string name)
+    {
+        foreach (var c in Cases(name))
+        {
+            var model = Create<float>(c, 1e-6);
+            Train(model, c);
+            Check(model, c, 2e-5);
+        }
+    }
+
+    [Theory]
+    [InlineData(MatrixDecompositionType.Cholesky)]
+    [InlineData(MatrixDecompositionType.Lu)]
+    [InlineData(MatrixDecompositionType.Svd)]
+    public void EveryDecomposition_FindsTheSameFit(MatrixDecompositionType decomposition)
+    {
+        foreach (string name in new[] { "Poisson", "Gamma", "InverseGaussian", "Tweedie", "NegativeBinomial" })
+        {
+            foreach (var c in Cases(name).Where(c => c.GetProperty("link").GetString() == "Log"))
+            {
+                var model = Create<double>(c, 1e-8, decomposition);
+                Train(model, c);
+                Check(model, c, 1e-6);
+            }
+        }
+    }
+
+    [Fact]
+    public void AFixedDispersion_IsKept_AndLeavesTheCoefficientsAlone()
+    {
+        foreach (string name in new[] { "Gamma", "InverseGaussian", "Tweedie" })
+        {
+            var c = Cases(name).First(c => c.GetProperty("source").GetString() == "statsmodels");
+            var estimated = Create<double>(c, 1e-10);
+            var given = Create<double>(c, 1e-10, dispersion: 0.25);
+            Train(estimated, c);
+            Train(given, c);
+            Assert.Equal(0.25, DispersionOf(given));
+            Assert.Equal(estimated.Coefficients.ToArray(), given.Coefficients.ToArray());
+        }
+
+        var wrong = new GammaRegression<double>(new() { Dispersion = 0.0 });
+        Assert.Throws<ArgumentOutOfRangeException>(() => wrong.Train(
+            new Matrix<double>(new double[,] { { 1.0 }, { 2.0 }, { 4.0 } }), new Vector<double>(new[] { 1.0, 2.0, 3.0 })));
+    }
+
+    [Fact]
+    public void CountsThatAreAllZero_PredictZero()
+    {
+        var x = new Matrix<double>(new double[,] { { 1.0 }, { 2.0 }, { 4.0 } });
+        foreach (RegressionBase<double> model in new RegressionBase<double>[]
+        {
+            new PoissonRegression<double>(), new NegativeBinomialRegression<double>(), new TweedieRegression<double>(),
+        })
+        {
+            model.Train(x, new Vector<double>(3));
+            Assert.All(model.Predict(x).ToArray(), prediction => Assert.InRange(prediction, 0.0, 1e-37));
+        }
+    }
+
+    [Fact]
+    public void AGroupWithoutAnyCount_StillGivesAFiniteFit()
+    {
+        // The second feature marks rows whose counts are all 0: its best coefficient is minus infinity.
+        var x = new Matrix<double>(new double[,] { { 1, 0 }, { 2, 0 }, { 3, 0 }, { 4, 0 }, { 1, 1 }, { 3, 1 } });
+        var model = new PoissonRegression<double>();
+        model.Train(x, new Vector<double>(new double[] { 1, 3, 4, 9, 0, 0 }));
+        double[] predictions = model.Predict(x).ToArray();
+
+        // The other rows are fitted as if the group weren't there.
+        var alone = new PoissonRegression<double>();
+        alone.Train(new Matrix<double>(new double[,] { { 1 }, { 2 }, { 3 }, { 4 } }), new Vector<double>(new double[] { 1, 3, 4, 9 }));
+        Assert.Equal(alone.Coefficients[0], model.Coefficients[0], 5);
+        Assert.InRange(predictions[4], 0.0, 1e-5);
+        Assert.InRange(predictions[5], 0.0, 1e-5);
+    }
+
+    [Fact]
+    public void ALargePrediction_IsNotCutOff()
+    {
+        // log(mean) = 2 x, beyond the exp(20) at which predictions used to stop.
+        var x = new Matrix<double>(new double[,] { { 0.0 }, { 1.0 }, { 2.0 }, { 3.0 } });
+        var y = new Vector<double>(Enumerable.Range(0, 4).Select(i => Math.Exp(2.0 * i)).ToArray());
+        var model = new PoissonRegression<double>(new() { Tolerance = 1e-10 });
+        model.Train(x, y);
+        double prediction = model.Predict(new Matrix<double>(new double[,] { { 15.0 } }))[0];
+        Assert.InRange(prediction / Math.Exp(30.0), 1.0 - 1e-6, 1.0 + 1e-6);
+    }
+
+    [Fact]
+    public void TargetsOutsideTheDistribution_AreRefused()
+    {
+        var x = new Matrix<double>(new double[,] { { 1.0 }, { 2.0 } });
+        var negative = new Vector<double>(new[] { 1.0, -1.0 });
+        var zero = new Vector<double>(new[] { 1.0, 0.0 });
+        Assert.Contains("PoissonRegression", Assert.Throws<ArgumentException>(() => new PoissonRegression<double>().Train(x, negative)).Message);
+        Assert.Throws<ArgumentException>(() => new NegativeBinomialRegression<double>().Train(x, negative));
+        Assert.Throws<ArgumentException>(() => new TweedieRegression<double>().Train(x, negative));
+        Assert.Throws<ArgumentException>(() => new GammaRegression<double>().Train(x, zero));
+        Assert.Throws<ArgumentException>(() => new InverseGaussianRegression<double>().Train(x, zero));
+        Assert.Throws<ArgumentException>(() => new TweedieRegression<double>(new() { PowerParameter = 2.0 }).Train(x, zero));
+    }
+}

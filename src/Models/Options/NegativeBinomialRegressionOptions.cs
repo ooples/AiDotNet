@@ -81,38 +81,11 @@ public class NegativeBinomialRegressionOptions<T> : RegressionOptions<T>
     /// <value>The convergence tolerance, defaulting to 0.000001 (1e-6).</value>
     /// <remarks>
     /// <para>
-    /// This parameter defines the threshold for determining when the optimization has converged. The algorithm
-    /// will stop when the improvement in the log-likelihood between consecutive iterations falls below this
-    /// tolerance value. A smaller tolerance requires more precision in the parameter estimates, potentially
-    /// leading to better model performance but requiring more iterations. A larger tolerance allows for earlier
-    /// termination but might result in less optimal parameter estimates.
+    /// Training stops when a step changes the linear predictor by less than this, relative to its own size (for the log
+    /// link: in absolute terms, which is a relative change of the predicted mean).
     /// </para>
-    /// <para><b>For Beginners:</b> This setting determines how much improvement is considered
-    /// "good enough" to stop training.
-    /// 
-    /// Continuing with our recipe analogy:
-    /// - As you make adjustments, the dish gets better
-    /// - Eventually, the improvements become very small
-    /// - This setting decides when those improvements are small enough to stop tasting and adjusting
-    /// 
-    /// The default value of 0.000001 (one millionth) means:
-    /// - If an iteration improves the model by less than one millionth of its current quality
-    /// - The algorithm will decide it's "good enough" and stop
-    /// 
-    /// This is a fairly strict setting, appropriate for many statistical modeling applications
-    /// where high precision is desirable.
-    /// 
-    /// You might want to increase this value (make it less strict, like 1e-4) if:
-    /// - Training is taking too long
-    /// - You're doing preliminary analysis
-    /// - You don't need extremely precise parameter estimates
-    /// 
-    /// You might want to decrease this value (make it more strict, like 1e-8) if:
-    /// - You need very precise parameter estimates
-    /// - You're working on a problem where tiny differences matter
-    /// - You have the computational resources for longer training
-    /// 
-    /// Finding the right tolerance is about balancing precision with computational efficiency.
+    /// <para><b>For Beginners:</b> A smaller value gives more exact coefficients and needs a few more steps. The default
+    /// of one millionth is exact enough for almost every use.
     /// </para>
     /// </remarks>
     public double Tolerance { get; set; } = 1e-6;
@@ -123,13 +96,30 @@ public class NegativeBinomialRegressionOptions<T> : RegressionOptions<T>
     /// <value>The matrix decomposition type, defaulting to QR decomposition.</value>
     /// <remarks>
     /// <para>
-    /// The decomposition type determines how the system of linear equations is solved during each iteration
-    /// of the IRLS algorithm. QR decomposition is a numerically stable choice suitable for most problems.
+    /// QR, the default, factorizes the weighted features themselves, which keeps the most digits. Every other choice
+    /// factorizes the normal equations, which is faster on many rows but squares the condition number. With an L2 penalty
+    /// QR stands for the Cholesky solver of ridge regression, and an L1 penalty is solved by coordinate descent whatever
+    /// is set here.
     /// </para>
-    /// <para><b>For Beginners:</b> This setting controls the mathematical method used to solve equations
-    /// during model fitting. The default QR method works well for most cases - you typically don't need
-    /// to change this unless you have specific performance or numerical stability requirements.
+    /// <para><b>For Beginners:</b> This is the mathematical method that solves the equations of each step. The default works
+    /// well; you rarely need to change it.
     /// </para>
     /// </remarks>
     public MatrixDecompositionType DecompositionType { get; set; } = MatrixDecompositionType.Qr;
+
+    /// <summary>
+    /// Gets or sets a fixed dispersion, or null to estimate it.
+    /// </summary>
+    /// <value>The dispersion, defaulting to null.</value>
+    /// <remarks>
+    /// <para>
+    /// The variance of the count is <c>mu + dispersion mu^2</c>. Null estimates it by maximum likelihood together with the
+    /// coefficients, as statsmodels' <c>NegativeBinomial</c> does. A fixed value gives the generalized linear model of
+    /// statsmodels' <c>GLM</c> with the <c>NegativeBinomial(alpha)</c> family.
+    /// </para>
+    /// <para><b>For Beginners:</b> The dispersion says how far the values spread around their average. Leave this at null
+    /// and training works it out from your data. Set it only when you know the value, for example from an earlier study.
+    /// </para>
+    /// </remarks>
+    public double? Dispersion { get; set; }
 }

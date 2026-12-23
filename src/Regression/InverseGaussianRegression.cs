@@ -65,8 +65,6 @@ namespace AiDotNet.Regression;
     [ResearchPaper("Generalized Linear Models", "https://doi.org/10.1007/978-1-4899-3242-6")]
 public partial class InverseGaussianRegression<T> : RegressionBase<T>
 {
-    private const double MuFloor = 1e-10;
-    private const double MuCeiling = 1e10;
 
     /// <summary>
     /// Configuration options for the Inverse Gaussian regression model.
@@ -87,7 +85,8 @@ public partial class InverseGaussianRegression<T> : RegressionBase<T>
     /// </value>
     /// <remarks>
     /// <para>
-    /// The dispersion parameter is estimated after model fitting using the Pearson residuals.
+    /// Unless the options fix it, training estimates it from the Pearson residuals over the residual degrees of freedom. It is
+    /// NaN when no degrees of freedom are left.
     /// Smaller values indicate less spread in the data relative to the mean cubed.
     /// </para>
     /// <para>
@@ -119,365 +118,51 @@ public partial class InverseGaussianRegression<T> : RegressionBase<T>
         : base(options ??= new InverseGaussianRegressionOptions<T>(), regularization)
     {
         _options = options;
-        _dispersion = NumOps.FromDouble(_options.InitialDispersion);
+        _dispersion = NumOps.FromDouble(_options.Dispersion ?? 1.0);
     }
 
-    /// <summary>
-    /// Trains the Inverse Gaussian regression model on the provided data.
-    /// </summary>
-    /// <param name="x">The input features matrix where each row is a training example and each column is a feature.</param>
-    /// <param name="y">The target positive continuous values vector corresponding to each training example.</param>
+    /// <inheritdoc/>
+    public override void Train(Matrix<T> x, Vector<T> y) => TrainWeighted(x, y, null);
+
+    /// <inheritdoc/>
+    public override bool SupportsSampleWeights => true;
+
+    /// <summary>Fits the model by iteratively reweighted least squares.</summary>
     /// <remarks>
-    /// <para>
-    /// This method implements the iteratively reweighted least squares (IRLS) algorithm to fit the model.
-    /// The steps are:
-    /// 1. Initialize coefficients and intercept
-    /// 2. For each iteration:
-    ///    a. Compute the predicted mean (mu) using the current coefficients and link function
-    ///    b. Compute the weights matrix (W) based on mu and link function
-    ///    c. Compute the working response (z)
-    ///    d. Solve the weighted least squares problem to get new coefficients
-    ///    e. Check for convergence
-    /// 3. Estimate the dispersion parameter from the residuals
-    /// </para>
-    /// <para>
-    /// For Beginners:
-    /// Training is the process where the model learns from your data. The algorithm starts with initial guesses
-    /// for the coefficients and then iteratively improves them until they converge to the best values.
-    /// </para>
+    /// The objective is half the weighted deviance plus the penalty of the configured regularizer: strength/2 times the
+    /// squared coefficients for L2, strength times their absolute values for L1, and their mix for Elastic Net. The
+    /// intercept is not penalized. A weight of 2 counts a row twice. Scikit-learn's <c>TweedieRegressor(power=3)</c> with <c>alpha</c>
+    /// is an L2 strength of <c>alpha</c> times the sum of the weights.
     /// </remarks>
-    /// <exception cref="ArgumentException">Thrown when any target value is not positive.</exception>
-    public override void Train(Matrix<T> x, Vector<T> y)
+    /// <param name="x">The features, one row per sample.</param>
+    /// <param name="y">The targets, all above 0.</param>
+    /// <param name="sampleWeights">One weight per row, or null for 1 each.</param>
+    /// <exception cref="ArgumentException">A target is 0 or less.</exception>
+    protected override void TrainWeighted(Matrix<T> x, Vector<T> y, Vector<T>? sampleWeights)
     {
         ValidationHelper<T>.ValidateInputData(x, y);
-        ValidateInverseGaussianData(y);
+        var family = GeneralizedLinearFamily.Tweedie(3.0);
+        double? known = GeneralizedLinearFit.RequireDispersion(_options.Dispersion);
+        var (l1, l2) = GetPenalty();
+        var problem = GeneralizedLinearFit.Create(
+            x, y, _options.UseIntercept, l1, l2, sampleWeights, _options.DecompositionType, family, GetType().Name);
+        var fit = problem.Fit(family, Link, _options.MaxIterations, _options.Tolerance);
         TrainingFeatureCount = x.Columns;
-
-        // This method previously fitted ORDINARY LEAST SQUARES and returned immediately. The
-        // guard that followed it was written as a condition but is always true for any real
-        // problem, so it acted as an unconditional return and left the real estimation below
-        // unreachable: callers received a plain linear least-squares fit from a model named for a
-        // different algorithm. The real estimation now runs.
-
-        int numFeatures = x.Columns;
-        int numSamples = x.Rows;
-        Coefficients = new Vector<T>(numFeatures);
-        Intercept = NumOps.Zero;
-
-        // Initialize coefficients using mean for appropriate link
-        T meanY = NumOps.Divide(Engine.Sum(y), NumOps.FromDouble(numSamples));
-
-        // Set initial intercept based on link function
-        double meanYDouble = NumOps.ToDouble(meanY);
-        Intercept = _options.LinkFunction switch
-        {
-            InverseGaussianLinkFunction.Log => NumOps.FromDouble(Math.Log(meanYDouble)),
-            InverseGaussianLinkFunction.InverseSquared => NumOps.Negate(NumOps.Divide(NumOps.One, NumOps.Multiply(NumOps.FromDouble(2.0), NumOps.Multiply(meanY, meanY)))),
-            InverseGaussianLinkFunction.Inverse => NumOps.Divide(NumOps.One, meanY),
-            InverseGaussianLinkFunction.Identity => meanY,
-            _ => NumOps.FromDouble(Math.Log(meanYDouble))
-        };
-
-        Matrix<T> xWithIntercept = x.AddColumn(Vector<T>.CreateDefault(x.Rows, NumOps.One));
-
-        for (int iteration = 0; iteration < _options.MaxIterations; iteration++)
-        {
-            Vector<T> currentCoefficients = new([.. Coefficients, Intercept]);
-            Vector<T> eta = xWithIntercept.Multiply(currentCoefficients);
-            Vector<T> mu = ApplyInverseLink(eta);
-
-            // Ensure mu values are positive and not too small
-            mu = ClampMu(mu);
-
-            Matrix<T> w = ComputeWeights(mu);
-            Vector<T> z = ComputeWorkingResponse(eta, y, mu);
-
-            Matrix<T> xTw = xWithIntercept.Transpose().Multiply(w);
-            Matrix<T> xTwx = xTw.Multiply(xWithIntercept);
-            Vector<T> xTwz = xTw.Multiply(z);
-
-            // Add ridge regularization to ensure numerical stability
-            var minRegularization = 1e-10;
-            var userStrength = Regularization?.GetOptions().Strength ?? 0.0;
-            var effectiveStrength = NumOps.FromDouble(Math.Max(minRegularization, userStrength));
-            xTwx = Engine.MatrixAdd(xTwx, Matrix<T>.CreateDiagonal(Engine.Fill(xTwx.Rows, effectiveStrength)));
-
-            Vector<T> newCoefficients = MatrixSolutionHelper.SolveLinearSystem(xTwx, xTwz, _options.DecompositionType);
-
-            // Apply regularization to the coefficients
-            if (Regularization != null)
-            {
-                newCoefficients = Regularization.Regularize(newCoefficients);
-            }
-
-            bool converged = HasConverged(currentCoefficients, newCoefficients);
-            UnpackCoefficients(newCoefficients, numFeatures);
-            if (converged)
-            {
-                break;
-            }
-        }
-
-        // Estimate dispersion parameter using Pearson residuals
-        EstimateDispersion(x, y);
+        SetLeastSquaresFit(fit.ToLinearFit());
+        _dispersion = NumOps.FromDouble(known ?? problem.PearsonDispersion(family, fit));
     }
 
-    /// <summary>
-    /// Validates that all target values are positive, as required for Inverse Gaussian regression.
-    /// </summary>
-    /// <param name="y">The target values vector to validate.</param>
-    /// <exception cref="ArgumentException">Thrown when any value is not positive.</exception>
-    /// <remarks>
-    /// <para>
-    /// The Inverse Gaussian distribution is only defined for positive values.
-    /// </para>
-    /// <para>
-    /// For Beginners:
-    /// Inverse Gaussian regression can only work with positive numbers (greater than zero).
-    /// </para>
-    /// </remarks>
-    private void ValidateInverseGaussianData(Vector<T> y)
+    private GeneralizedLinearLink Link => _options.LinkFunction switch
     {
-        if (y.Length == 0)
-        {
-            return;
-        }
+        InverseGaussianLinkFunction.Log => GeneralizedLinearLink.Log,
+        InverseGaussianLinkFunction.InverseSquared => GeneralizedLinearLink.OfPower(-2.0, scale: -0.5),
+        InverseGaussianLinkFunction.Inverse => GeneralizedLinearLink.OfPower(-1.0),
+        InverseGaussianLinkFunction.Identity => GeneralizedLinearLink.Identity,
+        _ => throw new NotSupportedException($"Unknown link function {_options.LinkFunction}."),
+    };
 
-        // The first non-positive value (NaN compares false, so it is not reported).
-        var nonPositive = RegressionEngineOps.NonzeroIndices(Engine.TensorLessEqual(
-            Tensor<T>.FromVector(y), Tensor<T>.FromVector(Engine.FillZero<T>(y.Length))));
-        if (nonPositive.Length > 0)
-        {
-            int i = nonPositive[0];
-            double value = NumOps.ToDouble(y[i]);
-            throw new ArgumentException($"Inverse Gaussian regression requires strictly positive target values. Found value {value} at index {i}.");
-        }
-    }
-
-    /// <summary>
-    /// Splits the augmented IRLS solution [coefficients..., intercept] into Coefficients and Intercept.
-    /// </summary>
-    private void UnpackCoefficients(Vector<T> augmented, int numFeatures)
-    {
-        Coefficients = augmented.GetSubVector(0, numFeatures);
-        Intercept = augmented[numFeatures];
-    }
-
-    /// <summary>
-    /// Applies the inverse link function to convert the linear predictor to the mean.
-    /// </summary>
-    /// <param name="eta">The linear predictor (X × β).</param>
-    /// <returns>The predicted mean values μ.</returns>
-    /// <remarks>
-    /// <para>
-    /// The inverse link function converts from the linear scale to the response scale:
-    /// - Log link: μ = exp(η)
-    /// - InverseSquared link: μ = 1/sqrt(-2η)
-    /// - Inverse link: μ = 1/η
-    /// - Identity link: μ = η
-    /// </para>
-    /// <para>
-    /// For Beginners:
-    /// The link function transforms predictions to ensure they're always positive.
-    /// </para>
-    /// </remarks>
-    private Vector<T> ApplyInverseLink(Vector<T> eta)
-    {
-        return _options.LinkFunction switch
-        {
-            InverseGaussianLinkFunction.Log => Engine.Exp(eta),
-            // μ = 1/sqrt(-2η), but need to handle sign carefully: large positive if η >= 0 (invalid)
-            InverseGaussianLinkFunction.InverseSquared => Engine.TensorWhere(
-                Engine.TensorGreaterEqual(Tensor<T>.FromVector(eta), Tensor<T>.FromVector(Engine.FillZero<T>(eta.Length))),
-                Tensor<T>.FromVector(Engine.Fill(eta.Length, NumOps.FromDouble(1e10))),
-                Tensor<T>.FromVector(Engine.Reciprocal(Engine.Sqrt(Engine.Multiply(eta, NumOps.FromDouble(-2.0)))))).ToVector(),
-            InverseGaussianLinkFunction.Inverse => Engine.Reciprocal(eta),
-            InverseGaussianLinkFunction.Identity => eta.Clone(),
-            _ => Engine.Exp(eta)
-        };
-    }
-
-    /// <summary>
-    /// Clamps the mean values to ensure they're positive and numerically stable.
-    /// </summary>
-    /// <param name="mu">The mean values to clamp.</param>
-    /// <returns>The clamped mean values.</returns>
-    /// <remarks>
-    /// <para>
-    /// This prevents numerical issues when mu gets too close to zero or becomes negative.
-    /// </para>
-    /// <para>
-    /// For Beginners:
-    /// During the iterative fitting process, the predicted values might temporarily become
-    /// very small or even slightly negative due to numerical approximations. This method
-    /// ensures they stay positive and reasonably sized.
-    /// </para>
-    /// </remarks>
-    private Vector<T> ClampMu(Vector<T> mu)
-    {
-        T minValue = NumOps.FromDouble(MuFloor);
-        T maxValue = NumOps.FromDouble(MuCeiling);
-
-        return Engine.Clamp(mu, minValue, maxValue);
-    }
-
-    /// <summary>
-    /// Computes the weights matrix for the iteratively reweighted least squares algorithm.
-    /// </summary>
-    /// <param name="mu">The vector of predicted mean values.</param>
-    /// <returns>A diagonal matrix of weights.</returns>
-    /// <remarks>
-    /// <para>
-    /// For Inverse Gaussian regression, the weights depend on the link function.
-    /// The weight formula is: W = 1 / (V(μ) × (g'(μ))²)
-    /// where V(μ) = μ³ is the variance function for Inverse Gaussian.
-    ///
-    /// - Log link: g'(μ) = 1/μ, so W = 1 / (μ³ × (1/μ)²) = 1/μ
-    /// - InverseSquared link: g'(μ) = 1/μ³, so W = 1 / (μ³ × (1/μ³)²) = μ³
-    /// - Inverse link: g'(μ) = -1/μ², so W = 1 / (μ³ × (1/μ²)²) = μ
-    /// - Identity link: g'(μ) = 1, so W = 1/μ³
-    /// </para>
-    /// <para>
-    /// For Beginners:
-    /// Each observation is given a weight that depends on its current predicted value.
-    /// </para>
-    /// </remarks>
-    private Matrix<T> ComputeWeights(Vector<T> mu)
-    {
-        var weights = _options.LinkFunction switch
-        {
-            // W = 1 / (V(μ) × (g'(μ))²) = 1 / (μ³ × (1/μ)²) = 1/μ
-            InverseGaussianLinkFunction.Log => Engine.Reciprocal(mu),
-            // W = 1 / (V(μ) × (g'(μ))²) = 1 / (μ³ × (1/μ³)²) = μ³
-            InverseGaussianLinkFunction.InverseSquared => Cube(mu),
-            // W = 1 / (V(μ) × (g'(μ))²) = 1 / (μ³ × (1/μ²)²) = μ
-            InverseGaussianLinkFunction.Inverse => mu.Clone(),
-            // W = 1 / (V(μ) × (g'(μ))²) = 1 / (μ³ × 1) = 1/μ³
-            InverseGaussianLinkFunction.Identity => Engine.Reciprocal(Cube(mu)),
-            _ => Engine.Reciprocal(mu)
-        };
-
-        return Matrix<T>.CreateDiagonal(weights);
-    }
-
-    /// <summary>μ³ element-wise, multiplied as μ * (μ * μ).</summary>
-    private Vector<T> Cube(Vector<T> mu)
-    {
-        return Engine.Multiply(mu, Engine.Multiply(mu, mu));
-    }
-
-    /// <summary>
-    /// Computes the working response for the iteratively reweighted least squares algorithm.
-    /// </summary>
-    /// <param name="eta">The linear predictor.</param>
-    /// <param name="y">The target values vector.</param>
-    /// <param name="mu">The vector of predicted mean values.</param>
-    /// <returns>The working response vector.</returns>
-    /// <remarks>
-    /// <para>
-    /// The working response is computed as: z = η + (y - μ) × g'(μ)
-    /// where g'(μ) is the derivative of the link function.
-    ///
-    /// - Log link: z = η + (y - μ)/μ
-    /// - InverseSquared link: z = η + (y - μ)/(μ³)
-    /// - Inverse link: z = η - (y - μ)/μ²
-    /// - Identity link: z = y
-    /// </para>
-    /// <para>
-    /// For Beginners:
-    /// The working response is an adjusted version of the target variable that helps convergence.
-    /// </para>
-    /// </remarks>
-    private Vector<T> ComputeWorkingResponse(Vector<T> eta, Vector<T> y, Vector<T> mu)
-    {
-        var diff = Engine.Subtract(y, mu);
-        var muSquared = Engine.Multiply(mu, mu);
-
-        return _options.LinkFunction switch
-        {
-            // g'(μ) = 1/μ, so z = η + (y - μ)/μ
-            InverseGaussianLinkFunction.Log => Engine.Add(eta, Engine.Divide(diff, mu)),
-            // g'(μ) = 1/μ³, so z = η + (y - μ)/μ³
-            InverseGaussianLinkFunction.InverseSquared => Engine.Add(eta, Engine.Divide(diff, Engine.Multiply(muSquared, mu))),
-            // g'(μ) = -1/μ², so z = η - (y - μ)/μ²
-            InverseGaussianLinkFunction.Inverse => Engine.Subtract(eta, Engine.Divide(diff, muSquared)),
-            // g'(μ) = 1, so z = η + (y - μ) = y
-            InverseGaussianLinkFunction.Identity => y.Clone(),
-            _ => Engine.Add(eta, Engine.Divide(diff, mu))
-        };
-    }
-
-    /// <summary>
-    /// Checks if the algorithm has converged by comparing the change in coefficients.
-    /// </summary>
-    /// <param name="oldCoefficients">The coefficients from the previous iteration.</param>
-    /// <param name="newCoefficients">The coefficients from the current iteration.</param>
-    /// <returns>True if the change is less than the tolerance; otherwise, false.</returns>
-    /// <remarks>
-    /// <para>
-    /// Convergence is determined by calculating the L2 norm between the old and new coefficients.
-    /// </para>
-    /// <para>
-    /// For Beginners:
-    /// This method checks if the model has found the best solution by measuring how much
-    /// the coefficients changed in the last iteration.
-    /// </para>
-    /// </remarks>
-    private bool HasConverged(Vector<T> oldCoefficients, Vector<T> newCoefficients)
-    {
-        T diff = oldCoefficients.Subtract(newCoefficients).L2Norm();
-        return NumOps.LessThan(diff, NumOps.FromDouble(_options.Tolerance));
-    }
-
-    /// <summary>
-    /// Estimates the dispersion parameter using Pearson residuals after model fitting.
-    /// </summary>
-    /// <param name="x">The input features matrix.</param>
-    /// <param name="y">The target values vector.</param>
-    /// <remarks>
-    /// <para>
-    /// The dispersion parameter is estimated as:
-    /// φ = (1/(n-p)) × Σ((y_i - μ_i)²/μ_i³)
-    /// where n is the number of samples and p is the number of parameters.
-    /// </para>
-    /// <para>
-    /// For Beginners:
-    /// The dispersion parameter measures how much the actual values vary compared to predictions.
-    /// </para>
-    /// </remarks>
-    private void EstimateDispersion(Matrix<T> x, Vector<T> y)
-    {
-        Vector<T> predictions = Predict(x);
-        int n = y.Length;
-        int p = Coefficients.Length + 1;
-
-        // For Inverse Gaussian, variance = μ³, so Pearson residual = (y - μ) / sqrt(μ³)
-        var diff = Engine.Subtract(y, predictions);
-        T sumPearsonResidualsSq = Engine.Sum(Engine.Divide(Engine.Multiply(diff, diff), Cube(predictions)));
-
-        _dispersion = NumOps.Divide(sumPearsonResidualsSq, NumOps.FromDouble(Math.Max(1, n - p)));
-    }
-
-    /// <summary>
-    /// Makes predictions for the given input data.
-    /// </summary>
-    /// <param name="x">The input features matrix where each row is an example and each column is a feature.</param>
-    /// <returns>A vector of predicted mean values for each input example.</returns>
-    /// <remarks>
-    /// <para>
-    /// This method computes the linear predictor and applies the inverse link function.
-    /// </para>
-    /// <para>
-    /// For Beginners:
-    /// After training, this method is used to make predictions on new data.
-    /// </para>
-    /// </remarks>
-    public override Vector<T> Predict(Matrix<T> x)
-    {
-        // The model's prediction is the MEAN, mu = g^-1(X b + intercept). This used to return the linear
-        // predictor X b + intercept itself -- under the default log link, log(mu) (about 5.3 where the mean
-        // is about 207).
-        var eta = Engine.Add(x.Multiply(Coefficients), Engine.Fill(x.Rows, Intercept));
-        return ApplyInverseLink(eta);
-    }
+    /// <summary>Predicts the mean of the target for every row.</summary>
+    /// <param name="x">The features, one row per sample.</param>
+    /// <returns>The predicted means; NaN for a row whose linear predictor belongs to no mean under the link.</returns>
+    public override Vector<T> Predict(Matrix<T> x) => GeneralizedLinearFit.Invert(base.Predict(x), Link);
 }
