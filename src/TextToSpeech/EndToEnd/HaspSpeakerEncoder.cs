@@ -227,22 +227,42 @@ internal sealed class HaspSpeakerEncoder<T>
     }
 
     /// <summary>
-    /// The d-vector of a 16 kHz recording (Coqui <c>compute_embedding(x, num_frames=250, num_eval=10)</c>): the mean
-    /// of the normalized embeddings of ten 250-frame windows at evenly spaced offsets (the whole recording when it is
-    /// shorter).
+    /// One embedding of a recording of any length: the normalized mean of the normalized embeddings of
+    /// <paramref name="windows"/> evenly spaced windows.
     /// </summary>
-    public Tensor<T> DVector(Tensor<T> audio)
+    /// <param name="audio">The waveform <c>[samples]</c> at <see cref="SampleRate"/>.</param>
+    /// <param name="windows">The number of windows. The first starts at the beginning, the last ends at the end.</param>
+    /// <param name="windowSeconds">The length of a window in seconds. Audio that isn't longer is embedded as a whole.</param>
+    /// <returns>The embedding <c>[projectionDim]</c>, of length 1.</returns>
+    /// <remarks>
+    /// Chung et al. 2020, "In defence of metric learning for speaker recognition" (arXiv:2003.11982, Sec. 4, evaluation protocol):
+    /// ten 4-second crops at regular intervals from each recording, scored by the mean similarity over all pairs of crops. The dot
+    /// product of two such means, before they are normalized, is that score. Normalizing the mean is this library's choice.
+    /// </remarks>
+    public Tensor<T> DVector(Tensor<T> audio, int windows = 10, double windowSeconds = 4.0)
     {
-        int length = audio.Length, window = Math.Min(250 * HopSize, length);
-        const int evaluations = 10;
-        Tensor<T>? sum = null;
-        for (int e = 0; e < evaluations; e++)
+        Guard.NotNull(audio);
+        if (windows < 1) throw new ArgumentOutOfRangeException(nameof(windows), windows, "At least one window is needed.");
+        if (!(windowSeconds > 0) || double.IsInfinity(windowSeconds))
+            throw new ArgumentOutOfRangeException(nameof(windowSeconds), windowSeconds, "The window length must be a positive number of seconds.");
+        double exact = Math.Round(windowSeconds * SampleRate);
+        if (exact < 1) throw new ArgumentOutOfRangeException(nameof(windowSeconds), windowSeconds, "The window is shorter than one sample.");
+        int samples = audio.Length;
+        if (samples <= exact) return Embed(audio);
+        int length = (int)exact;
+        var waveform = _engine.Reshape(audio, new[] { samples });
+        var crops = new Tensor<T>[windows];
+        for (int i = 0; i < windows; i++)
         {
-            int start = (int)((length - window) * (double)e / (evaluations - 1));
-            var embedding = Embed(_engine.TensorSlice(_engine.Reshape(audio, new[] { length }), new[] { start }, new[] { window }));
-            sum = sum is null ? embedding : _engine.TensorAdd(sum, embedding);
+            int start = windows == 1 ? 0 : (int)Math.Round((double)i * (samples - length) / (windows - 1));
+            crops[i] = _engine.Reshape(_engine.TensorSlice(waveform, new[] { start }, new[] { length }), new[] { 1, length });
         }
-        return _engine.TensorMultiplyScalar(sum!, NumOps.FromDouble(1.0 / evaluations));
+        var numeric = MathHelper.GetNumericOperations<T>();
+        var embeddings = EmbedBatch(windows == 1 ? crops[0] : _engine.TensorConcatenate(crops, 0));
+        var mean = _engine.TensorMultiplyScalar(_engine.ReduceSum(embeddings, new[] { 0 }, keepDims: true), numeric.FromDouble(1.0 / windows));
+        var squared = _engine.ReduceSum(_engine.TensorMultiply(mean, mean), new[] { 1 }, keepDims: true);
+        var inverse = _engine.TensorPower(_engine.TensorAddScalar(squared, numeric.FromDouble(1e-12)), numeric.FromDouble(-0.5));
+        return _engine.Reshape(_engine.TensorMultiply(mean, _engine.TensorBroadcastTo(inverse, mean.Shape.ToArray())), new[] { ProjectionDim });
     }
 
     // The unnormalized projection [proj].
