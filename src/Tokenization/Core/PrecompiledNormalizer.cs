@@ -75,9 +75,13 @@ namespace AiDotNet.Tokenization.Core
                 if ((unit & ((1u << 31) | 0xFF)) != b) return null;
                 node ^= Offset(unit);
                 if (((unit >> 8) & 1) == 0 || node >= _trie.Length) continue;
-                int start = (int)(_trie[node] & ((1u << 31) - 1)), end = start;
-                while (end < _replacements.Length && _replacements[end] != 0) end++;
-                return start > end ? null : Encoding.UTF8.GetString(_replacements, start, end - start);
+                int start = (int)(_trie[node] & ((1u << 31) - 1));
+                if (start >= _replacements.Length)
+                    throw new System.IO.InvalidDataException("SentencePiece replacement offset falls outside the character map.");
+                int end = Array.IndexOf(_replacements, (byte)0, start);
+                if (end < 0)
+                    throw new System.IO.InvalidDataException("SentencePiece replacement has no zero terminator.");
+                return Encoding.UTF8.GetString(_replacements, start, end - start);
             }
 
             return null;
