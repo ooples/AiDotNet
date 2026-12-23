@@ -26,30 +26,13 @@ public class Emotion2VecOptions : ModelOptions
     /// <summary>
     /// Gets or sets the expected audio sample rate in Hz.
     /// </summary>
+    [AiDotNet.Attributes.OptionBehaviourExempt("Only the emotions over time read it; Predict and Train take samples. Emotion2VecPaperTests.RecognitionOptions_ChangeTheResult checks it.")]
     public int SampleRate { get; set; } = 16000;
 
     /// <summary>
     /// Gets or sets whether every waveform is brought to mean 0 and variance 1 first, as the published models expect.
     /// </summary>
     public bool NormalizeWaveform { get; set; } = true;
-
-    /// <summary>
-    /// Gets or sets the number of mel filterbank channels.
-    /// </summary>
-    [Obsolete("emotion2vec reads the waveform itself. This value is ignored.")]
-    public int NumMels { get; set; } = 80;
-
-    /// <summary>
-    /// Gets or sets the FFT window size in samples.
-    /// </summary>
-    [Obsolete("emotion2vec reads the waveform itself. This value is ignored.")]
-    public int FftSize { get; set; } = 400;
-
-    /// <summary>
-    /// Gets or sets the hop length between frames in samples.
-    /// </summary>
-    [Obsolete("emotion2vec reads the waveform itself. This value is ignored.")]
-    public int HopLength { get; set; } = 160;
 
     #endregion
 
@@ -122,6 +105,7 @@ public class Emotion2VecOptions : ModelOptions
     /// <summary>
     /// Gets or sets whether to include arousal/valence regression heads.
     /// </summary>
+    [AiDotNet.Attributes.OptionBehaviourExempt("Only the recognition result reads it. Emotion2VecPaperTests.RecognitionOptions_ChangeTheResult checks it.")]
     public bool IncludeArousalValence { get; set; } = true;
 
     #endregion

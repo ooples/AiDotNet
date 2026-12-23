@@ -148,4 +148,20 @@ public class Emotion2VecPaperTests
         // The utterance's embedding, not its emotion scores.
         Assert.Equal(16, model.ExtractEmotionFeatures(clip).Length);
     }
+
+    [Fact]
+    public void RecognitionOptions_ChangeTheResult()
+    {
+        var clip = BandSplitRNNReference.Recording(16000);
+        using var model = Create();
+        using var without = Create(("IncludeArousalValence", false));
+        Assert.NotEqual(0, model.RecognizeEmotion(clip).Arousal);
+        Assert.Equal(0, without.RecognizeEmotion(clip).Arousal);
+        Assert.Equal(0, without.RecognizeEmotion(clip).Valence);
+
+        // Half a second is 8,000 samples at 16 kHz and 4,000 at 8 kHz.
+        using var slower = Create(("SampleRate", 8000));
+        Assert.Equal(new[] { 0.0, 0.5 }, model.RecognizeEmotionTimeSeries(clip, 500, 500).Select(r => r.StartTime).ToArray());
+        Assert.Equal(new[] { 0.0, 0.5, 1.0, 1.5 }, slower.RecognizeEmotionTimeSeries(clip, 500, 500).Select(r => r.StartTime).ToArray());
+    }
 }

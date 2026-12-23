@@ -37,9 +37,12 @@ public class WavLMSEROptions : ModelOptions
         }
 
         SampleRate = other.SampleRate;
-        NumMels = other.NumMels;
-        FftSize = other.FftSize;
-        HopLength = other.HopLength;
+#pragma warning disable CS0618 // copies keep retired values
+#pragma warning restore CS0618
+#pragma warning disable CS0618 // copies keep retired values
+#pragma warning restore CS0618
+#pragma warning disable CS0618 // copies keep retired values
+#pragma warning restore CS0618
         Variant = other.Variant;
         HiddenDim = other.HiddenDim;
         NumLayers = other.NumLayers;
@@ -49,27 +52,23 @@ public class WavLMSEROptions : ModelOptions
         NumClasses = other.NumClasses;
         EmotionLabels = (string[])other.EmotionLabels.Clone();
         IncludeArousalValence = other.IncludeArousalValence;
-        FeatureLayerIndex = other.FeatureLayerIndex;
+#pragma warning disable CS0618 // copies keep retired values
+#pragma warning restore CS0618
         ModelPath = other.ModelPath;
         OnnxOptions = new OnnxModelOptions(other.OnnxOptions);
         LearningRate = other.LearningRate;
         WeightDecay = other.WeightDecay;
         DropoutRate = other.DropoutRate;
+        ClassifierHiddenDim = other.ClassifierHiddenDim;
+        LayerDropRate = other.LayerDropRate;
+        MaskTimeProbability = other.MaskTimeProbability;
     }
 
     #region Audio Preprocessing
 
     /// <summary>Gets or sets the expected audio sample rate in Hz.</summary>
+    [AiDotNet.Attributes.OptionBehaviourExempt("Only the emotions over time read it; Predict and Train take samples. WavLMSERPaperTests.RecognitionOptions_ChangeTheResult checks it.")]
     public int SampleRate { get; set; } = 16000;
-
-    /// <summary>Gets or sets the number of mel filterbank channels.</summary>
-    public int NumMels { get; set; } = 80;
-
-    /// <summary>Gets or sets the FFT window size.</summary>
-    public int FftSize { get; set; } = 512;
-
-    /// <summary>Gets or sets the hop length between frames.</summary>
-    public int HopLength { get; set; } = 160;
 
     #endregion
 
@@ -104,10 +103,8 @@ public class WavLMSEROptions : ModelOptions
     public string[] EmotionLabels { get; set; } = ["neutral", "happy", "sad", "angry", "fearful", "disgusted", "surprised"];
 
     /// <summary>Gets or sets whether to include arousal/valence estimation.</summary>
+    [AiDotNet.Attributes.OptionBehaviourExempt("Only the recognition result reads it. WavLMSERPaperTests.RecognitionOptions_ChangeTheResult checks it.")]
     public bool IncludeArousalValence { get; set; } = true;
-
-    /// <summary>Gets or sets which WavLM layer to use for features (-1 = weighted sum).</summary>
-    public int FeatureLayerIndex { get; set; } = -1;
 
     #endregion
 
@@ -135,6 +132,23 @@ public class WavLMSEROptions : ModelOptions
 
     /// <summary>Gets or sets the dropout rate.</summary>
     public double DropoutRate { get; set; } = 0.1;
+
+    /// <summary>
+    /// Gets or sets the width of the projection before the frames' mean.
+    /// </summary>
+    public int ClassifierHiddenDim { get; set; } = 256;
+
+    /// <summary>
+    /// Gets or sets how often training skips a transformer layer.
+    /// </summary>
+    [AiDotNet.Attributes.OptionBehaviourExempt("A few steps of a small network rarely show it. WavLMSERPaperTests.Training_UpdatesEveryTensor checks it.")]
+    public double LayerDropRate { get; set; } = 0.05;
+
+    /// <summary>
+    /// Gets or sets the share of frames at which training starts to hide ten frames (SpecAugment).
+    /// </summary>
+    [AiDotNet.Attributes.OptionBehaviourExempt("A few steps of a small network rarely show it. WavLMSERPaperTests.Training_UpdatesEveryTensor checks it.")]
+    public double MaskTimeProbability { get; set; } = 0.05;
 
     #endregion
 }
