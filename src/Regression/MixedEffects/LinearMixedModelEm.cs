@@ -207,6 +207,35 @@ internal static class LinearMixedModelEm<T>
     }
 
     /// <summary>
+    /// The robust ("sandwich") covariance of the fixed effects, A (sum_g s_g s_g') A with A = (sum X_g' V_g^-1 X_g)^-1
+    /// and the group scores s_g = X_g' V_g^-1 r_g (Liang and Zeger 1986). It stays valid when the assumed covariance V
+    /// is wrong, given enough groups. This is SAS PROC MIXED's EMPIRICAL option, clubSandwich's CR0.
+    /// </summary>
+    /// <param name="groups">The independent groups. Without random effects these are the single rows.</param>
+    /// <param name="fit">The fitted model.</param>
+    public static Matrix<T> RobustCovariance(IEnumerable<MixedModelGroup<T>> groups, MixedModelFit<T> fit)
+    {
+        var a = fit.BetaCovariance;
+        // An exact fit has no residuals, so every score is zero (and V is singular).
+        if (!NumOps.GreaterThan(fit.Sigma2, NumOps.Zero)) return a;
+        int q = fit.D.Rows;
+        var identity = Matrix<T>.CreateIdentity(q).Multiply(fit.Sigma2);
+        var middle = new Matrix<T>(a.Rows, a.Rows);
+        foreach (var group in groups)
+        {
+            var score = group.XtY.Subtract(group.XtX.Multiply(fit.Beta));
+            if (q > 0 && group.HasRandomEffects)
+            {
+                var k = fit.D.Multiply(identity.Add(group.ZtZ.Multiply(fit.D)).Inverse());
+                score = score.Subtract(group.ZtX.Transpose().Multiply(k.Multiply(group.ZtY.Subtract(group.ZtX.Multiply(fit.Beta)))));
+            }
+            middle = middle.Add(Outer(score));
+        }
+        T inverse = NumOps.Divide(NumOps.One, fit.Sigma2);
+        return a.Multiply(middle.Multiply(NumOps.Multiply(inverse, inverse))).Multiply(a);
+    }
+
+    /// <summary>
     /// The marginal (restricted, when <paramref name="reml"/>) log-likelihood of the groups at the variance components
     /// (<paramref name="sigma2"/>, <paramref name="d"/>): log N(y | X beta, V) with V_g = Z_g D Z_g' + sigma2 I, plus the
     /// REML term for the integrated fixed effects. The fixed effects are <paramref name="beta"/> when given (a fitted
