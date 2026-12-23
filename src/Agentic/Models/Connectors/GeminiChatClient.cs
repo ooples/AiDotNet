@@ -22,7 +22,8 @@ namespace AiDotNet.Agentic.Models.Connectors;
 /// Streaming is provided as a single-shot fallback (it returns the complete answer as one update rather than
 /// incremental tokens; tool-call deltas are not streamed) — use <see cref="ChatClientBase{T}.GetResponseAsync"/>
 /// for native tool calling. Tool calling round-trips in Gemini's native format: assistant tool-call turns are
-/// sent back as <c>functionCall</c> parts and tool results as <c>functionResponse</c> parts.
+/// sent back as <c>functionCall</c> parts and tool results as <c>functionResponse</c> parts. Images in user turns are
+/// sent as <c>inlineData</c> (bytes) or <c>fileData</c> (an address) parts.
 /// </para>
 /// <para><b>For Beginners:</b> Same agent code, pointed at Google Gemini. This class quietly translates
 /// between AiDotNet's message format and Gemini's so everything else just works.
@@ -153,7 +154,7 @@ public sealed class GeminiChatClient<T> : ChatClientBase<T>
                     contents.Add(new JObject { ["role"] = "user", ["parts"] = BuildFunctionResponseParts(message, callIdToName) });
                     break;
                 default:
-                    contents.Add(new JObject { ["role"] = "user", ["parts"] = TextParts(message.Text) });
+                    contents.Add(new JObject { ["role"] = "user", ["parts"] = BuildUserParts(message) });
                     break;
             }
         }
@@ -179,7 +180,55 @@ public sealed class GeminiChatClient<T> : ChatClientBase<T>
         return payload;
     }
 
-    private static JArray TextParts(string text) => new() { new JObject { ["text"] = text } };
+    // User turn → text and image parts in the order the caller gave them. A turn with nothing to say keeps one
+    // empty text part, because Gemini refuses a content without parts.
+    private static JArray BuildUserParts(ChatMessage message)
+    {
+        var parts = new JArray();
+        foreach (var content in message.Contents)
+        {
+            switch (content)
+            {
+                case TextContent text when text.Text.Length > 0:
+                    parts.Add(new JObject { ["text"] = text.Text });
+                    break;
+                case ImageContent image:
+                    parts.Add(BuildImagePart(image));
+                    break;
+            }
+        }
+
+        if (parts.Count == 0)
+        {
+            parts.Add(new JObject { ["text"] = message.Text });
+        }
+
+        return parts;
+    }
+
+    // Image bytes travel as inlineData (base64), an image address as fileData.
+    private static JObject BuildImagePart(ImageContent image)
+    {
+        if (image.Data is { } data)
+        {
+            return new JObject
+            {
+                ["inlineData"] = new JObject
+                {
+                    ["mimeType"] = (image.MediaType ?? ImageMediaType.Png).ToMimeType(),
+                    ["data"] = Convert.ToBase64String(data),
+                },
+            };
+        }
+
+        var file = new JObject { ["fileUri"] = image.Uri ?? string.Empty };
+        if (image.MediaType is { } mediaType)
+        {
+            file["mimeType"] = mediaType.ToMimeType();
+        }
+
+        return new JObject { ["fileData"] = file };
+    }
 
     // Assistant turn → model parts, preserving functionCall structure for tool-call turns.
     private static JArray BuildModelParts(ChatMessage message, Dictionary<string, string> callIdToName)

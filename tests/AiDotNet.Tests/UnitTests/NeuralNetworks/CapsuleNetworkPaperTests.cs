@@ -1,6 +1,7 @@
 using System.IO;
 using System.Text.Json;
 using AiDotNet.Enums;
+using AiDotNet.LossFunctions;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Options;
 using AiDotNet.Tensors.LinearAlgebra;
@@ -126,6 +127,31 @@ public class CapsuleNetworkPaperTests
     }
 
     [Fact(Timeout = 120000)]
+    public async Task RestoringOptions_RefreshesOnlyTheDefaultMarginLoss()
+    {
+        await Task.Yield();
+        var options = SmallOptions();
+        options.PositiveMargin = 0.8;
+        options.NegativeMargin = 0.15;
+        options.AbsentClassWeight = 0.25;
+        using var source = new CapsuleNetwork<double>(Architecture<double>(9, 3), options: options);
+        source.Predict(new Tensor<double>(new[] { 1, 1, 9, 9 }));
+        var saved = source.Serialize();
+        using var restored = new CapsuleNetwork<double>(Architecture<double>(9, 3), options: SmallOptions());
+        restored.Deserialize(saved);
+        var scores = new Vector<double>(new[] { 0.4, 0.3, 0.5 });
+        var labels = new Vector<double>(new[] { 1.0, 0.0, 0.0 });
+        var expected = new MarginLoss<double>(0.8, 0.15, 0.25);
+        Assert.Equal(expected.CalculateLoss(scores, labels), restored.DefaultLossFunction.CalculateLoss(scores, labels), 12);
+
+        var custom = new MarginLoss<double>(0.7, 0.2, 0.1);
+        using var configured = new CapsuleNetwork<double>(Architecture<double>(9, 3), options: SmallOptions());
+        configured.SetLossFunction(custom);
+        configured.Deserialize(saved);
+        Assert.Same(custom, configured.DefaultLossFunction);
+    }
+
+    [Fact(Timeout = 120000)]
     public async Task SaveLoadAndClone_KeepScoresAndDecoder()
     {
         await Task.Yield();
@@ -143,6 +169,16 @@ public class CapsuleNetworkPaperTests
         }
     }
 
+    // The release generator uses a compact decoder and class capsules with four coordinates.
+    private static CapsuleNetworkOptions ReleasedOptions()
+    {
+        var options = SmallOptions();
+        options.ConvolutionFilters = 3;
+        options.ClassCapsuleDimension = 4;
+        options.DecoderSecondHiddenSize = 8;
+        return options;
+    }
+
     [Theory(Timeout = 120000)]
     [InlineData("0.236.1")]
     [InlineData("0.237.1")]
@@ -152,7 +188,7 @@ public class CapsuleNetworkPaperTests
         var file = Fixture($"released_classic_networks_{release}.json");
         var saved = file.GetProperty("capsuleNetwork");
         Assert.Equal(release, string.Join(".", (file.GetProperty("release").GetString() ?? string.Empty).Split('.').Take(3)));
-        var options = SmallOptions();
+        var options = ReleasedOptions();
         options.LearningRate = 0.02;
         using var network = new CapsuleNetwork<float>(Architecture<float>(8, 2), options: options);
         network.Deserialize(Convert.FromBase64String(saved.GetProperty("saved").GetString() ?? string.Empty));
@@ -163,17 +199,29 @@ public class CapsuleNetworkPaperTests
         Assert.Equal(0.002, options.ReconstructionWeight, 8);
         Assert.Equal(0.001, options.LearningRate, 12);
 
-        // That release's class capsules, and its image from the longest one.
+        // Earlier releases fed all capsules to the decoder. Compare its saved weights on that same input.
         var images = new Tensor<float>(new[] { 2, 1, 8, 8 },
             new Vector<float>(Values(saved, "images").Select(v => (float)v).ToArray()));
         double[] capsules = Values(saved, "capsules");
         var lengths = Enumerable.Range(0, 4).Select(c => Math.Sqrt(capsules.Skip(c * 4).Take(4).Sum(v => v * v))).ToArray();
         Close(lengths, network.Predict(images).ToArray().Select(v => (double)v).ToArray(), 1e-5, "score");
-        Close(Values(saved, "reconstruction"), network.Reconstruct(images).ToArray().Select(v => (double)v).ToArray(), 1e-5, "pixel");
+        var allCapsules = new Tensor<float>(new[] { 2, 8 }, new Vector<float>(capsules.Select(v => (float)v).ToArray()));
+        var reconstruction = network.Layers[^1].Forward(allCapsules);
+        Close(Values(saved, "reconstruction"), reconstruction.ToArray().Select(v => (double)v).ToArray(), 1e-5, "pixel");
+        // The current reconstruction selects the longest capsule in each image.
+        var masked = allCapsules.ToArray();
+        for (int row = 0; row < 2; row++)
+        {
+            int drop = lengths[2 * row] >= lengths[(2 * row) + 1] ? 1 : 0;
+            Array.Clear(masked, (row * 8) + (drop * 4), 4);
+        }
+        var selected = network.Layers[^1].Forward(new Tensor<float>(new[] { 2, 8 }, new Vector<float>(masked)));
+        Close(selected.ToArray().Select(v => (double)v).ToArray(),
+            network.Reconstruct(images).ToArray().Select(v => (double)v).ToArray(), 1e-5, "selected pixel");
 
         // It trains on, and what it saves now loads again with the same settings.
         network.Train(images, new Tensor<float>(new[] { 2 }, new Vector<float>(new[] { 0f, 1f })));
-        using var again = new CapsuleNetwork<float>(Architecture<float>(8, 2), options: SmallOptions());
+        using var again = new CapsuleNetwork<float>(Architecture<float>(8, 2), options: ReleasedOptions());
         again.Deserialize(network.Serialize());
         Close(network.Predict(images).ToArray().Select(v => (double)v).ToArray(),
             again.Predict(images).ToArray().Select(v => (double)v).ToArray(), 1e-6, "score");
@@ -188,6 +236,35 @@ public class CapsuleNetworkPaperTests
         using var network = new CapsuleNetwork<double>(Architecture<double>(9, 3), options: options);
         Assert.Equal(3, network.Layers.Count);
         Assert.Throws<InvalidOperationException>(() => network.Reconstruct(new Tensor<double>(new[] { 1, 9, 9 })));
+    }
+
+    [Theory(Timeout = 120000)]
+    [InlineData(1.0, 1.0, 0.0)]
+    [InlineData(0.0, 0.0, 0.0)]
+    [InlineData(double.NaN, 1.0, 0.0)]
+    [InlineData(0.5, 0.5, 0.0)]
+    public async Task Reconstruction_RejectsMalformedOneHotRows(double a, double b, double c)
+    {
+        await Task.Yield();
+        var (network, images, _) = ReferenceNetwork();
+        using (network)
+        {
+            var labels = new Tensor<double>(new[] { 2, 3 }, new Vector<double>(new[] { 0.0, 0.0, 1.0, a, b, c }));
+            Assert.Throws<ArgumentException>(() => network.Reconstruct(images, labels));
+        }
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task MultiLabelRows_MayMarkSeveralClasses()
+    {
+        await Task.Yield();
+        var architecture = new NeuralNetworkArchitecture<double>(inputType: InputType.ThreeDimensional,
+            taskType: NeuralNetworkTaskType.MultiLabelClassification, inputHeight: 9, inputWidth: 9, inputDepth: 1, outputSize: 3);
+        using var network = new CapsuleNetwork<double>(architecture, options: SmallOptions());
+        var image = new Tensor<double>(new[] { 1, 1, 9, 9 });
+        network.Train(image, new Tensor<double>(new[] { 1, 3 }, new Vector<double>(new[] { 1.0, 0.0, 1.0 })));
+        Assert.Throws<ArgumentException>(() => network.Train(
+            image, new Tensor<double>(new[] { 1, 3 }, new Vector<double>(new[] { 0.5, 0.5, 0.0 }))));
     }
 
     [Fact(Timeout = 120000)]

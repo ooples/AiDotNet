@@ -91,6 +91,10 @@ else:
     with open(FIXTURE, encoding="utf-8") as f:
         saved = json.load(f)
     for key, value in result.items():
-        pairs = zip(saved[key], value) if isinstance(value, list) else [(saved[key], value)]
+        if isinstance(value, list):
+            assert isinstance(saved[key], list) and len(saved[key]) == len(value), key
+            pairs = zip(saved[key], value)
+        else:
+            pairs = [(saved[key], value)]
         assert all(math.isclose(a, b, rel_tol=1e-9, abs_tol=1e-12) for a, b in pairs), key
     print("matches")

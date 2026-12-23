@@ -106,6 +106,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             BenchmarkingOptions = _benchmarkingOptions,
         };
 
-        return new AiModelResult<T, TInput, TOutput>(options);
+        var result = new AiModelResult<T, TInput, TOutput>(options);
+        // A later LoadModel on this builder must not replace the weights in a result already in use.
+        _unusedModel = null;
+        return result;
     }
 }

@@ -1,5 +1,8 @@
 // Writes small trained networks as the referenced AiDotNet release saves them, with that release's outputs.
 // Run: dotnet run -c Release -p:ReleasedVersion=0.236.1 -- <output file>, and again with 0.237.1.
+// For 0.237.1, use the release-packages-v0.237.1 artifact from ooples/AiDotNet run 51236468219
+// as an additional NuGet source. The build completed before publication was cancelled.
+using System.Reflection;
 using AiDotNet.ActivationFunctions;
 using AiDotNet.Enums;
 using AiDotNet.Interfaces;
@@ -14,14 +17,18 @@ const int Size = 8, Classes = 2;
 var layers = new List<ILayer<float>>
 {
     new ConvolutionalLayer<float>(outputDepth: 3, kernelSize: 3, stride: 1, padding: 0, activationFunction: new ReLUActivation<float>()),
-    new PrimaryCapsuleLayer<float>(3, 2, 4, 3, 2, new SquashActivation<float>()),
+    new PrimaryCapsuleLayer<float>(3, 2, 4, 3, 2, (IVectorActivationFunction<float>)new SquashActivation<float>()),
     new DigitCapsuleLayer<float>(2 * 2 * 2, 4, Classes, 4, 3),
-    new ReconstructionLayer<float>(Classes * 4, 6, 8, Size * Size, new ReLUActivation<float>(), new SigmoidActivation<float>()),
+    new ReconstructionLayer<float>(Classes * 4, 6, 8, Size * Size, (IActivationFunction<float>)new ReLUActivation<float>(), new SigmoidActivation<float>()),
 };
 var architecture = new NeuralNetworkArchitecture<float>(InputType.ThreeDimensional, NeuralNetworkTaskType.MultiClassClassification,
-    inputHeight: Size, inputWidth: Size, inputDepth: 1, outputSize: Classes, layers: layers);
+    inputHeight: Size, inputWidth: Size, inputDepth: 1, outputSize: Classes);
 // Values that differ from the defaults, so a load that drops them shows.
-var network = new CapsuleNetwork<float>(architecture) { UseAuxiliaryLoss = false, AuxiliaryLossWeight = 0.002f };
+using var network = new CapsuleNetwork<float>(architecture) { UseAuxiliaryLoss = false, AuxiliaryLossWeight = 0.002f };
+// Older releases validate custom layers as a flat classifier. Install the compact encoder and decoder
+// after construction so their spatial and capsule axes are preserved.
+network.Layers.Clear();
+network.Layers.AddRange(layers);
 
 var images = new Tensor<float>(new[] { 2, 1, Size, Size });
 for (int i = 0; i < images.Length; i++) images[i] = (i * 37 % 64) / 64f;
@@ -44,7 +51,7 @@ var capsuleCase = new JObject
 };
 
 // An echo state network that takes one input of two values and gives one value.
-var echo = new EchoStateNetwork<double>(
+using var echo = new EchoStateNetwork<double>(
     new NeuralNetworkArchitecture<double>(InputType.OneDimensional, NeuralNetworkTaskType.Regression, inputSize: 2, outputSize: 1),
     reservoirSize: 12, lossFunction: null, reservoirInputScalarActivation: null,
     options: new EchoStateNetworkOptions { Seed = 5, Sparsity = 0.4, LeakingRate = 0.6 });
@@ -77,7 +84,9 @@ JObject Case(NeuralNetworkBase<double> model) => new()
 
 File.WriteAllText(args[0], new JObject
 {
-    ["release"] = typeof(CapsuleNetwork<float>).Assembly.GetName().Version?.ToString(),
+    // AssemblyVersion can stay fixed across package releases.
+    ["release"] = Assembly.GetExecutingAssembly().GetCustomAttributes<AssemblyMetadataAttribute>()
+        .Single(attribute => attribute.Key == "AiDotNetPackageVersion").Value,
     ["capsuleNetwork"] = capsuleCase,
     ["echoStateNetwork"] = echoCase,
     ["residualNeuralNetwork"] = Case(residual),

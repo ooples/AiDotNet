@@ -49,7 +49,7 @@ public class GRUOptions : ModelHyperparameterOptions
     public double DropoutRate { get; set; } = 0.2;
 
     /// <summary>
-    /// Gets or sets whether the first layer reads the sequence in both directions, each with half the width. Null does so
+    /// Gets or sets whether the first layer adds the two directions, each at the full hidden width. Null does so
     /// for sequence classification and sequence-to-sequence tasks unless the architecture's complexity is simple.
     /// </summary>
     public bool? Bidirectional { get; set; }

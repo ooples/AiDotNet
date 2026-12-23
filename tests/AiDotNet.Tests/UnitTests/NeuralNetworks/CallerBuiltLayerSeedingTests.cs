@@ -128,9 +128,20 @@ public class CallerBuiltLayerSeedingTests
                 var dropout = new DropoutLayer<double>(0.3);
                 Assert.True(dropout.RandomSeedCameFromConstructionScope, "the earlier model's scope was not left armed");
 
-                _ = new SuppliedStack(Architecture(new List<ILayer<double>> { dropout }, seed: null));
+                int? stale = dropout.RandomSeed;
+                Assert.NotNull(stale);
 
-                Assert.Null(dropout.RandomSeed);
+                // The model draws a random seed of its own, so its layers take seeds from that one.
+                var unseeded = new SuppliedStack(Architecture(new List<ILayer<double>> { dropout }, seed: null));
+
+                Assert.NotNull(unseeded.UsedSeed);
+                Assert.NotNull(dropout.RandomSeed);
+                Assert.NotEqual(stale, dropout.RandomSeed);
+                Assert.True(unseeded.LayerSeedIsUnchosen(dropout));
+                dropout.StochasticFallbackSeed = 123;
+                dropout.RandomSeed = 7;
+                Assert.Null(dropout.StochasticFallbackSeed);
+                Assert.False(unseeded.LayerSeedIsUnchosen(dropout));
             }
             catch (Exception e) { failure = e; }
         });

@@ -283,6 +283,31 @@ public static class LayerCloning
         return (Random)DeepCopyGraph(source, copies);
     }
 
+    /// <summary>
+    /// Rewinds <paramref name="target"/> to the state of <paramref name="saved"/> (a <see cref="CloneRandom"/> snapshot of
+    /// it) in place, so every holder of <paramref name="target"/> sees the rewind. <paramref name="saved"/> is left as it
+    /// is and can be restored from again.
+    /// </summary>
+    internal static void RestoreRandomInPlace(Random target, Random saved)
+    {
+        if (target is null) throw new ArgumentNullException(nameof(target));
+        if (saved is null) throw new ArgumentNullException(nameof(saved));
+        if (target.GetType() != saved.GetType())
+            throw new ArgumentException($"A {saved.GetType().Name} snapshot cannot restore a {target.GetType().Name}.", nameof(saved));
+
+        // The snapshot's own references (an implementation object's back-pointer to its owner) map onto the target.
+        var copies = new Dictionary<object, object>(AiDotNet.Helpers.TensorReferenceComparer<object>.Instance) { [saved] = target };
+        for (Type? t = saved.GetType(); t is not null && t != typeof(object); t = t.BaseType)
+        {
+            foreach (var field in t.GetFields(BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public
+                                              | BindingFlags.DeclaredOnly))
+            {
+                object? value = field.GetValue(saved);
+                field.SetValue(target, value is null ? null : DeepCopyGraph(value, copies));
+            }
+        }
+    }
+
     private static object DeepCopyGraph(object value, Dictionary<object, object> copies)
     {
         var type = value.GetType();

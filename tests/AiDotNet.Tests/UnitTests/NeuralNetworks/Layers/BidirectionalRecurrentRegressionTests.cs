@@ -34,6 +34,25 @@ public class BidirectionalRecurrentRegressionTests
     }
 
     [Fact(Timeout = 120000)]
+    public async Task Final_gru_states_are_independent_of_other_batch_rows()
+    {
+        await Task.Yield();
+        var layer = new BidirectionalLayer<double>(
+            new GRULayer<double>(4, returnSequences: false,
+                (IActivationFunction<double>)new TanhActivation<double>(), new SigmoidActivation<double>()),
+            mergeMode: true, (IActivationFunction<double>)new IdentityActivation<double>());
+        layer.SetTrainingMode(false);
+        var batch = Sequence(17, 2, 5, 3);
+        var original = layer.Forward(batch).ToArray();
+        Assert.Equal(8, original.Length);
+        for (int i = 15; i < batch.Length; i++) batch[i] = -batch[i];
+        layer.ResetState();
+        var changed = layer.Forward(batch).ToArray();
+        for (int i = 0; i < 4; i++) Assert.Equal(original[i], changed[i], 10);
+        Assert.True(Enumerable.Range(4, 4).Any(i => Math.Abs(original[i] - changed[i]) > 1e-8));
+    }
+
+    [Fact(Timeout = 120000)]
     public async Task The_input_gradient_flows_through_both_directions()
     {
         await Task.Yield();
