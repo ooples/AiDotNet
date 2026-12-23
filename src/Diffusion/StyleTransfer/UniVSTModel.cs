@@ -151,7 +151,10 @@ public partial class UniVSTModel<T> : LatentDiffusionModelBase<T>
         int? seed = null)
         : base(options ?? new DiffusionModelOptions<T>
         {
-            TrainTimesteps = 1000, BetaStart = 0.00085, BetaEnd = 0.012, BetaSchedule = BetaSchedule.ScaledLinear,
+            TrainTimesteps = 1000,
+            BetaStart = 0.00085,
+            BetaEnd = 0.012,
+            BetaSchedule = BetaSchedule.ScaledLinear,
         },
             // DDIM specifically: UniVST's mask propagation reads features from a DDIM INVERSION pass,
             // which a non-invertible sampler cannot provide.

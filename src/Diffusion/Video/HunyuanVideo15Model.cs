@@ -163,11 +163,11 @@ public partial class HunyuanVideo15Model<T> : VideoDiffusionModelBase<T>
     /// The checkpoint's noise process (hunyuanvideo-community/HunyuanVideo-1.5-Diffusers-480p_t2v: FlowMatchEulerDiscreteScheduler, a rectified flow with velocity prediction (checkpoint shift 5.0)).
     /// </summary>
     private static DiffusionModelOptions<T> CreateDefaultOptions() => new DiffusionModelOptions<T>
-        {
-            TrainTimesteps = 1000,
-            BetaStart = 0.0001,
-            BetaEnd = 0.02,
-            BetaSchedule = BetaSchedule.Linear,
-            PredictionType = DiffusionPredictionType.VPrediction
-        };
+    {
+        TrainTimesteps = 1000,
+        BetaStart = 0.0001,
+        BetaEnd = 0.02,
+        BetaSchedule = BetaSchedule.Linear,
+        PredictionType = DiffusionPredictionType.VPrediction
+    };
 }

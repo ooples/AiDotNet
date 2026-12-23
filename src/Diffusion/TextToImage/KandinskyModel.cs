@@ -377,25 +377,25 @@ public partial class KandinskyModel<T> : LatentDiffusionModelBase<T>
     /// </summary>
     private static DiffusionModelOptions<T> CreateDefaultOptions(KandinskyVersion version) => version == KandinskyVersion.V2_2
         ? new DiffusionModelOptions<T>
-            {
-                TrainTimesteps = 1000,
-                BetaStart = 0.00085,
-                BetaEnd = 0.012,
-                BetaSchedule = BetaSchedule.Linear,
-                PredictionType = DiffusionPredictionType.Epsilon,
-                ClipSample = true,
-                TimestepSpacing = TimestepSpacing.Leading,
-                StepsOffset = 1
-            }
+        {
+            TrainTimesteps = 1000,
+            BetaStart = 0.00085,
+            BetaEnd = 0.012,
+            BetaSchedule = BetaSchedule.Linear,
+            PredictionType = DiffusionPredictionType.Epsilon,
+            ClipSample = true,
+            TimestepSpacing = TimestepSpacing.Leading,
+            StepsOffset = 1
+        }
         : new DiffusionModelOptions<T>
-            {
-                TrainTimesteps = 1000,
-                BetaStart = 0.00085,
-                BetaEnd = 0.012,
-                BetaSchedule = BetaSchedule.SquaredCosine,
-                PredictionType = DiffusionPredictionType.Epsilon,
-                ClipSample = true,
-                TimestepSpacing = TimestepSpacing.Leading,
-                StepsOffset = 1
-            };
+        {
+            TrainTimesteps = 1000,
+            BetaStart = 0.00085,
+            BetaEnd = 0.012,
+            BetaSchedule = BetaSchedule.SquaredCosine,
+            PredictionType = DiffusionPredictionType.Epsilon,
+            ClipSample = true,
+            TimestepSpacing = TimestepSpacing.Leading,
+            StepsOffset = 1
+        };
 }

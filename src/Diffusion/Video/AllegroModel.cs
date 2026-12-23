@@ -162,12 +162,12 @@ public partial class AllegroModel<T> : VideoDiffusionModelBase<T>
     /// The checkpoint's noise process (rhymes-ai/Allegro: EulerAncestralDiscreteScheduler, VP linear 0.0001 to 0.02 with epsilon prediction).
     /// </summary>
     private static DiffusionModelOptions<T> CreateDefaultOptions() => new DiffusionModelOptions<T>
-        {
-            TrainTimesteps = 1000,
-            BetaStart = 0.0001,
-            BetaEnd = 0.02,
-            BetaSchedule = BetaSchedule.Linear,
-            PredictionType = DiffusionPredictionType.Epsilon,
-            TimestepSpacing = TimestepSpacing.Linspace
-        };
+    {
+        TrainTimesteps = 1000,
+        BetaStart = 0.0001,
+        BetaEnd = 0.02,
+        BetaSchedule = BetaSchedule.Linear,
+        PredictionType = DiffusionPredictionType.Epsilon,
+        TimestepSpacing = TimestepSpacing.Linspace
+    };
 }
