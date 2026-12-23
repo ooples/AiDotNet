@@ -45,6 +45,19 @@ namespace AiDotNetTests.UnitTests.RAG.Embeddings
         private static OpenAIEmbeddingModel<double> ModelWith(StubHandler handler, int dimension)
             => new("test-api-key", "text-embedding-ada-002", dimension, 8191, new HttpClient(handler));
 
+        [Theory]
+        [InlineData("text-embedding-3-large", true)]
+        [InlineData("text-embedding-ada-002", false)]
+        public async Task Request_NamesTheDimension_OnlyForModelsThatCanShortenTheirVectors(string name, bool sent)
+        {
+            var handler = new StubHandler("{\"data\":[{\"index\":0,\"embedding\":[1.0,0.0]}]}");
+            var model = new OpenAIEmbeddingModel<double>("test-api-key", name, 2, 8191, new HttpClient(handler));
+
+            await model.EmbedAsync("a cat");
+
+            Assert.Equal(sent, JObject.Parse(handler.LastRequestBody).ContainsKey("dimensions"));
+        }
+
         // ────────── Constructor validation ──────────
 
         [Fact]

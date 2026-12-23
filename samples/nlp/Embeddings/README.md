@@ -168,7 +168,6 @@ var mostSimilar = FindMostSimilar(result, vocabulary);  // Returns "queen"
 | `HuggingFaceEmbeddingModel` | HuggingFace models | Model-dependent |
 | `OpenAIEmbeddingModel` | OpenAI ada-002 | 1536 |
 | `CohereEmbeddingModel` | Cohere embeddings | 1024/4096 |
-| `LocalTransformerEmbedding` | Local transformer | Model-dependent |
 
 ## Production Usage
 
