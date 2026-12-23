@@ -175,13 +175,14 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // applied before the whole update is).
         (Vector<T> Gradient, T Loss) Evaluate(int i)
         {
-            T loss = SampleLoss(model, lossFunction, inputs[i], outputs[i]);
+            var (input, output) = AsTrained(model, inputs[i], outputs[i]);
+            T loss = SampleLoss(model, lossFunction, input, output);
             // A model whose training objective is not its prediction loss (a VAE's sampled posterior plus KL) is
             // stepped on that objective, as its own Train would be; ComputeGradients stays the prediction-loss gradient.
             Vector<T> gradient = model is ITrainingObjectiveGradientComputable<T> objectiveModel
-                && inputs[i] is Tensor<T> objectiveInput && outputs[i] is Tensor<T> objectiveTarget
+                && input is Tensor<T> objectiveInput && output is Tensor<T> objectiveTarget
                 ? objectiveModel.ComputeTrainingObjectiveGradients(objectiveInput, objectiveTarget, lossFunction)
-                : gradientModel.ComputeGradients(inputs[i], outputs[i], lossFunction);
+                : gradientModel.ComputeGradients(input, output, lossFunction);
             if (parameterCount < 0)
             {
                 parameterCount = gradient.Length;
@@ -269,6 +270,17 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         stepLoss = ApplyAccumulatedStreamingGradientModelStep(state);
         return true;
     }
+
+    /// <summary>
+    /// One streamed sample as the model trains on it. A diffusion model or a VAE is trained on batches, so its sample
+    /// becomes a batch of one; any other model takes the sample as the loader gave it.
+    /// </summary>
+    private static (TInput Input, TOutput Output) AsTrained(IFullModel<T, TInput, TOutput> model, TInput input, TOutput output)
+        => model is IOwnTrainingSetup<T> && input is Tensor<T> x && output is Tensor<T> y
+            && TryStackTensorBatch(new[] { x }, out var batchX) && batchX is TInput oneInput
+            && TryStackTensorBatch(new[] { y }, out var batchY) && batchY is TOutput oneOutput
+                ? (oneInput, oneOutput)
+                : (input, output);
 
     /// <summary>
     /// Hands the running gradient and loss sums from the rank whose turn it is to every other rank, in one
