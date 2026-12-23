@@ -138,6 +138,17 @@ public sealed class Qwen2VLReferenceTests : IDisposable
     }
 
     [Fact(Timeout = 600000)]
+    public async Task FileOfAnEarlierRelease_IsRefusedWithTheReason()
+    {
+        await Task.Yield();
+        using var model = Create(Small(tokenizer: Characters()));
+        var before = model.GetParameters().ToArray();
+        var error = Assert.Throws<NotSupportedException>(() => model.Deserialize(VisualChatReference.SavedByRelease0236("qwen2_vl")));
+        Assert.Contains("0.236.1", error.Message);
+        Assert.Equal(before, model.GetParameters().ToArray());
+    }
+
+    [Fact(Timeout = 600000)]
     public async Task Builder_TakesTheSameStepAndAnswers()
     {
         await Task.Yield();

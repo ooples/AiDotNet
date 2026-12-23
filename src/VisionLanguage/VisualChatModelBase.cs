@@ -60,6 +60,9 @@ public abstract partial class VisualChatModelBase<T> : VisionLanguageModelBase<T
     /// <summary>The published generation settings.</summary>
     private protected abstract TextGenerationOptions PublishedGeneration { get; }
 
+    /// <summary>The published settings for a prompt with this many images, where they depend on it.</summary>
+    private protected virtual TextGenerationOptions PublishedGenerationFor(int images) => PublishedGeneration;
+
     /// <summary>The most positions the decoder reads, prompt and answer together.</summary>
     private protected abstract int ContextLength { get; }
 
@@ -208,7 +211,7 @@ public abstract partial class VisualChatModelBase<T> : VisionLanguageModelBase<T
     }
 
     private TextDecoding Resolve(TextGenerationOptions? options, VisualPrompt<T> prompt, int count, bool reportsTokens) =>
-        TextDecoding.Resolve(options, PublishedGeneration, EndTokenIds, count, ContextLength - prompt.Length, reportsTokens);
+        TextDecoding.Resolve(options, PublishedGenerationFor(prompt.Images), EndTokenIds, count, ContextLength - prompt.Length, reportsTokens);
 
     private VisualPrompt<T> Prompt(IReadOnlyList<VisualChatTurn<T>> turns)
     {
@@ -437,6 +440,24 @@ public abstract partial class VisualChatModelBase<T> : VisionLanguageModelBase<T
             || layers.Any(layer => ReferenceEquals(layer, Layers[layerIndex]))
             ? declared
             : AiDotNet.Models.Parameters.ParameterSlotRole.Frozen;
+
+    /// <inheritdoc/>
+    /// <exception cref="NotSupportedException">The file holds another network, such as one saved by release 0.236.1 or
+    /// earlier, before these models had their published layers. The model stays as it was.</exception>
+    public override void Deserialize(Stream source)
+    {
+        if (!IsOnnxMode && !SerializedArchitectureAdoption.IsActive && Layers.Count > 0 && SavedNetworkHeader.Read(Architecture, source) is { } saved)
+        {
+            var first = Layers[0].GetType();
+            if (saved.Layers != Layers.Count || saved.FirstType != DeserializationHelper.GetLayerTypeIdentity(
+                    first.IsGenericType ? first.GetGenericTypeDefinition() : first))
+                throw new NotSupportedException(
+                    $"The file holds a network of {saved.Layers} layers, but {GetType().Name.Split('`')[0]} with these options has {Layers.Count}. "
+                    + "Either the options differ from the saved model's, or the file comes from release 0.236.1 or earlier, whose network was "
+                    + "a different one: its weights cannot be used. Load the published weights with Pretrained, or train the model again.");
+        }
+        base.Deserialize(source);
+    }
 
     /// <inheritdoc/>
     protected override void ResolveLazyLayerShapes()

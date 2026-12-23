@@ -122,6 +122,9 @@ internal sealed class VisualPrompt<T>
     /// <summary>The number of positions.</summary>
     public int Length => AllIds.Count;
 
+    /// <summary>The images in the prompt, counted as the model added their features.</summary>
+    public int Images => _pending.Count + _parts.Count(part => part.Rows is not null);
+
     /// <summary>
     /// The positions <c>[3, 1, length]</c> in time, height and width (Qwen2-VL's <c>get_rope_index</c>), and the position after
     /// the last: text advances all three together, a picture spans its height and width at one time, and what follows starts

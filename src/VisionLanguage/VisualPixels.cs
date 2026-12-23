@@ -12,15 +12,18 @@ internal static class VisualPixels<T>
     /// <summary>An image or images <c>[N, 3, H, W]</c> with values from 0 to 1, as whole numbers from 0 to 255.</summary>
     public static Tensor<T> Bytes(IEngine engine, Tensor<T> image) => Whole(engine, engine.TensorMultiplyScalar(image, Number(255)));
 
-    /// <summary>PIL's bicubic resize of 8-bit images <c>[N, 3, H, W]</c>: across, then down, each to whole numbers with
-    /// PIL's fixed-point weights.</summary>
+    /// <summary>PIL's bicubic resize of 8-bit images <c>[N, 3, H, W]</c>, one axis after the other, each to whole numbers
+    /// with PIL's fixed-point weights. Like Pillow 13, it goes down first when that removes more than twice as many rows as
+    /// columns, and across first otherwise.</summary>
     public static Tensor<T> Resize(Tensor<T> bytes, int height, int width)
     {
         int images = bytes.Shape[0] * bytes.Shape[1], oldHeight = bytes.Shape[2], oldWidth = bytes.Shape[3];
         if (height == oldHeight && width == oldWidth) return bytes;
         var pixels = bytes.Cast<double>().ToArray();
-        if (width != oldWidth) pixels = Along(pixels, images * oldHeight, oldWidth, 1, width);
-        if (height != oldHeight) pixels = Along(pixels, images, oldHeight, width, height);
+        bool downFirst = oldHeight > height && oldHeight - height > 2 * (oldWidth - width);
+        if (downFirst) pixels = Along(pixels, images, oldHeight, oldWidth, height);
+        if (width != oldWidth) pixels = Along(pixels, images * (downFirst ? height : oldHeight), oldWidth, 1, width);
+        if (!downFirst && height != oldHeight) pixels = Along(pixels, images, oldHeight, width, height);
         return new Tensor<double>(pixels, new[] { bytes.Shape[0], bytes.Shape[1], height, width }).Cast<T>();
     }
 

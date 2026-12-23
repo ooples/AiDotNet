@@ -30567,6 +30567,7 @@ AiDotNet.VisionLanguage.InstructionTuned.Qwen2VLOptions.VisionNumHeads.get -> in
 AiDotNet.VisionLanguage.InstructionTuned.Qwen2VLOptions.VisionNumHeads.set -> void
 override AiDotNet.VisionLanguage.InstructionTuned.Qwen2VL<T>.SupportsParameterMutation.get -> bool
 override AiDotNet.VisionLanguage.VisualChatModelBase<T>.GetNamedLayerActivations(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> System.Collections.Generic.Dictionary<string!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+override AiDotNet.VisionLanguage.VisualChatModelBase<T>.Deserialize(System.IO.Stream! source) -> void
 override AiDotNet.VisionLanguage.VisualChatModelBase<T>.ResolveLazyLayerShapes() -> void
 *REMOVED*AiDotNet.VisionLanguage.InstructionTuned.LLaVANeXT<T>.Chat(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, System.Collections.Generic.IEnumerable<(string! Role, string! Content)>! conversationHistory, string! userMessage) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 *REMOVED*AiDotNet.VisionLanguage.InstructionTuned.LLaVANeXT<T>.DecoderEmbeddingDim.get -> int

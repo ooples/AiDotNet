@@ -31,6 +31,9 @@ internal sealed class VisualChatReference : IDisposable
         if (Directory.Exists(_root)) Directory.Delete(_root, recursive: true);
     }
 
+    /// <summary>A small model of the same class as release 0.236.1 saved it.</summary>
+    public static byte[] SavedByRelease0236(string model) => File.ReadAllBytes(FixturePath(model + "_0.236.1.bin"));
+
     private static string FixturePath(string name)
     {
         string relative = Path.Combine("NeuralNetworks", "ReferenceData", name);
