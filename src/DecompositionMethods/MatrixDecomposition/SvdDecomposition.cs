@@ -67,6 +67,15 @@ public class SvdDecomposition<T> : MatrixDecompositionBase<T>
     /// </remarks>
     public Matrix<T> Vt { get; private set; } = new Matrix<T>(0, 0);
 
+    // scikit-learn's randomized_svd draws ten columns more than the number of values it returns.
+    private const int RandomizedOversamples = 10;
+
+    // The gap between 1 and the next value of T. Other types are computed in double.
+    private static readonly double MachineEpsilon =
+        typeof(T) == typeof(float) ? 1.1920928955078125e-07
+        : typeof(T) == typeof(Half) ? 9.765625e-04
+        : 2.220446049250313e-16;
+
     private readonly SvdAlgorithmType _algorithm = SvdAlgorithmType.GolubReinsch;
     private readonly double? _relativeTolerance;
 
@@ -76,8 +85,8 @@ public class SvdDecomposition<T> : MatrixDecompositionBase<T>
     /// <remarks>
     /// <para>
     /// A singular value counts as zero when it is at or below <c>RelativeTolerance * S[0]</c>,
-    /// the largest singular value. The default is <c>max(rows, columns) * 2.22e-16</c>, matching
-    /// the convention LAPACK's <c>gelsd</c> and SciPy's <c>lstsq</c> use for <c>rcond</c>.
+    /// the largest singular value. The default is <c>max(rows, columns)</c> times the machine epsilon
+    /// of <typeparamref name="T"/>, the convention LAPACK's <c>gelsd</c> and SciPy's <c>lstsq</c> use for <c>rcond</c>.
     /// </para>
     /// <para>
     /// <b>For Beginners:</b> A rank-deficient matrix - one whose columns repeat information - has
@@ -110,8 +119,9 @@ public class SvdDecomposition<T> : MatrixDecompositionBase<T>
     /// <param name="svdAlgorithm">The algorithm to use for SVD computation.</param>
     /// <param name="relativeTolerance">
     /// The cutoff below which a singular value counts as zero, as a multiple of the largest
-    /// singular value. When null, <c>max(rows, columns) * 2.22e-16</c> is used, which is the
-    /// LAPACK and SciPy default. Pass 0 to invert every non-zero singular value; that reproduces
+    /// singular value. When null, <c>max(rows, columns)</c> times the machine epsilon of
+    /// <typeparamref name="T"/> is used (2.2e-16 for double, 1.2e-7 for float), which is the NumPy
+    /// and SciPy default. Pass 0 to invert every non-zero singular value; that reproduces
     /// an exact-arithmetic pseudoinverse and is almost never what a floating-point computation
     /// wants.
     /// </param>
@@ -148,7 +158,7 @@ public class SvdDecomposition<T> : MatrixDecompositionBase<T>
         // The LAPACK and SciPy default: relative to the largest singular value, and scaled by the
         // size of the matrix because each dimension contributes rounding to the smallest one.
         RelativeTolerance = _relativeTolerance
-            ?? Math.Max(A.Rows, A.Columns) * 2.220446049250313e-16;
+            ?? Math.Max(A.Rows, A.Columns) * MachineEpsilon;
 
         var cutoff = SingularValueCutoff();
 
@@ -178,12 +188,13 @@ public class SvdDecomposition<T> : MatrixDecompositionBase<T>
     {
         return algorithm switch
         {
-            SvdAlgorithmType.GolubReinsch => ComputeSvdGolubReinsch(matrix),
-            SvdAlgorithmType.Jacobi => ComputeSvdJacobi(matrix),
+            SvdAlgorithmType.GolubReinsch
+                or SvdAlgorithmType.PowerIteration
+                or SvdAlgorithmType.TruncatedSVD
+                or SvdAlgorithmType.DividedAndConquer => ComputeSvdGolubReinsch(matrix),
+            // One-sided Jacobi rotations (LAPACK's gesvj).
+            SvdAlgorithmType.Jacobi => ComputeEngineSvd(matrix, fullMatrices: true),
             SvdAlgorithmType.Randomized => ComputeSvdRandomized(matrix),
-            SvdAlgorithmType.PowerIteration => ComputeSvdPowerIteration(matrix),
-            SvdAlgorithmType.TruncatedSVD => ComputeTruncatedSvd(matrix),
-            SvdAlgorithmType.DividedAndConquer => ComputeSvdDividedAndConquer(matrix),
             _ => throw new ArgumentException("Unsupported SVD algorithm", nameof(algorithm)),
         };
     }
@@ -202,6 +213,13 @@ public class SvdDecomposition<T> : MatrixDecompositionBase<T>
     /// </remarks>
     public override Vector<T> Solve(Vector<T> b)
     {
+        Guard.NotNull(b);
+        if (b.Length != A.Rows)
+        {
+            throw new ArgumentException(
+                $"The right-hand side has {b.Length} values, but the matrix has {A.Rows} rows.", nameof(b));
+        }
+
         int l = S.Length;
         int n = Vt.Columns;
         if (l == 0)
@@ -227,7 +245,7 @@ public class SvdDecomposition<T> : MatrixDecompositionBase<T>
     }
 
     /// <summary>
-    /// Computes the SVD using the Golub-Reinsch algorithm.
+    /// Computes the SVD with Householder bidiagonalization and implicitly shifted QR sweeps.
     /// </summary>
     /// <param name="matrix">The matrix to decompose.</param>
     /// <returns>A tuple containing the U, S, and V^T components of the decomposition.</returns>
@@ -238,68 +256,54 @@ public class SvdDecomposition<T> : MatrixDecompositionBase<T>
     /// iteratively refining it until we get the diagonal form we need.
     /// </para>
     /// <para>
-    /// For wide matrices (m &lt; n), the algorithm transposes the matrix first since the
-    /// standard Golub-Reinsch algorithm assumes m ≥ n. This follows the LAPACK convention.
+    /// The arithmetic is done in double precision for every element type and rounded once at the end.
     /// </para>
     /// </remarks>
     private (Matrix<T> U, Vector<T> S, Matrix<T> VT) ComputeSvdGolubReinsch(Matrix<T> matrix)
     {
+        RefuseIntegralElements();
+
         int m = matrix.Rows;
         int n = matrix.Columns;
-
-        // For wide matrices (m < n), compute SVD of A^T and swap U/V
-        // Since A^T = V * S * U^T, we have A = U * S * V^T
-        // This follows the LAPACK convention for handling wide matrices
-        bool transposed = m < n;
-        Matrix<T> workMatrix = transposed ? matrix.Transpose() : matrix;
-        int workM = workMatrix.Rows;
-        int workN = workMatrix.Columns;
-        int l = Math.Min(workM, workN);
-
-        // Use BidiagonalDecomposition for the bidiagonalization step
-        // This class is known to work correctly (all 24 tests pass)
-        var bidiag = new BidiagonalDecomposition<T>(workMatrix);
-        Matrix<T> U = bidiag.U;
-        Matrix<T> B = bidiag.B;
-        Matrix<T> VT = bidiag.V.Transpose();  // BidiagonalDecomposition stores V, we need VT
-
-        Vector<T> S = new(l);
-
-        // Diagonalization - this is where we still need to verify correctness
-        DiagonalizeGolubReinsch(B, U, VT);
-
-        // Extract singular values and ensure they are non-negative
-        for (int i = 0; i < l; i++)
+        if (m == 0 || n == 0)
         {
-            T diagValue = B[i, i];
-            S[i] = NumOps.Abs(diagValue);
-
-            // If singular value was negative, flip the sign of the corresponding column of U
-            if (NumOps.LessThan(diagValue, NumOps.Zero))
-            {
-                for (int row = 0; row < workM; row++)
-                {
-                    U[row, i] = NumOps.Negate(U[row, i]);
-                }
-            }
+            return (Matrix<T>.CreateIdentity(m), new Vector<T>(0), Matrix<T>.CreateIdentity(n));
         }
 
-        // Sort singular values in descending order
-        SortSingularValues(S, U, VT);
+        var (u, s, v) = DenseSvd.Compute(ToColumnMajor(Tensor<T>.FromMatrix(matrix)), m, n, full: true);
 
-        // If we transposed, swap U and VT back
-        // A^T = V * S * U^T means A = U * S * V^T
-        // So for the transposed case: our computed U becomes V, and VT becomes U^T
-        if (transposed)
+        // V stored by column is V^T stored by row.
+        return (
+            FromColumnMajor(u, m, m).Cast<T>().ToMatrix(),
+            new Tensor<double>(s, new[] { s.Length }).Cast<T>().ToVector(),
+            new Tensor<double>(v, new[] { n, n }).Cast<T>().ToMatrix());
+    }
+
+    /// <summary>Copies a matrix into a double array that holds it column by column.</summary>
+    private double[] ToColumnMajor<TValue>(Tensor<TValue> matrix)
+    {
+        // A tensor is stored by row, so the rows of the transpose are the columns of the matrix.
+        var transposed = Engine.TensorTranspose(matrix).Cast<double>();
+        var columns = new double[transposed.Length];
+        transposed.AsSpan().CopyTo(columns);
+        return columns;
+    }
+
+    /// <summary>The rows x columns matrix that <paramref name="values"/> holds column by column.</summary>
+    private Tensor<double> FromColumnMajor(double[] values, int rows, int columns)
+        => Engine.TensorTranspose(new Tensor<double>(values, new[] { columns, rows }));
+
+    /// <summary>
+    /// Refuses element types without fractions: the factors of an integer matrix are fractional.
+    /// </summary>
+    private void RefuseIntegralElements()
+    {
+        if (NumOps.Equals(NumOps.FromDouble(0.5), NumOps.Zero))
         {
-            // Swap: original U = computed V^T^T = computed V
-            //       original V^T = computed U^T
-            Matrix<T> originalU = VT.Transpose();  // VT from transposed is actually V of original, so VT^T = V = U_original
-            Matrix<T> originalVT = U.Transpose();  // U from transposed is actually V of original
-            return (originalU, S, originalVT);
+            throw new NotSupportedException(
+                $"The singular value decomposition of a {typeof(T).Name} matrix has fractional factors, which "
+                + $"{typeof(T).Name} cannot hold; use a floating-point or decimal element type.");
         }
-
-        return (U, S, VT);
     }
 
     /// <summary>
@@ -352,716 +356,92 @@ public class SvdDecomposition<T> : MatrixDecompositionBase<T>
     }
 
     /// <summary>
-    /// Computes the Singular Value Decomposition using the Jacobi method.
+    /// Computes the SVD from a random projection of the matrix.
     /// </summary>
-    /// <param name="matrix">The input matrix to decompose</param>
-    /// <returns>A tuple containing the U matrix, singular values S, and VT matrix</returns>
+    /// <param name="matrix">The matrix to decompose.</param>
+    /// <returns>The thin U, the singular values, and the thin V^T.</returns>
     /// <remarks>
     /// <para>
-    /// <b>For Beginners:</b> The Jacobi method is an iterative approach to find the SVD. It works by 
-    /// repeatedly applying small rotations to eliminate off-diagonal elements. This is like 
-    /// gradually untangling the relationships in your data until you find the core patterns 
-    /// (singular values) and their associated directions (singular vectors).
+    /// Halko, Martinsson and Tropp (2011), as in scikit-learn's randomized_svd: a Gaussian test
+    /// matrix with extra columns, power iterations that are orthonormalized at each step, and an
+    /// exact SVD of the small projected matrix.
     /// </para>
-    /// </remarks>
-    private (Matrix<T> U, Vector<T> S, Matrix<T> VT) ComputeSvdJacobi(Matrix<T> matrix)
-    {
-        int m = matrix.Rows;
-        int n = matrix.Columns;
-        int l = Math.Min(m, n);
-
-        Matrix<T> A = matrix.Clone();
-        Matrix<T> U = Matrix<T>.CreateIdentityMatrix(m);
-        Vector<T> S = new(l);
-        Matrix<T> VT = Matrix<T>.CreateIdentityMatrix(n);
-
-        const int maxIterations = 100;
-        int iteration = 0;
-
-        while (iteration < maxIterations)
-        {
-            bool converged = true;
-            for (int i = 0; i < n - 1; i++)
-            {
-                for (int j = i + 1; j < n; j++)
-                {
-                    // VECTORIZED: Compute alpha, beta, gamma using Engine operations
-                    var colI = Engine.GetColumn(A, i);
-                    var colJ = Engine.GetColumn(A, j);
-
-                    T alpha = Engine.Sum((Vector<T>)Engine.Multiply(colI, colI));
-                    T beta = Engine.Sum((Vector<T>)Engine.Multiply(colJ, colJ));
-                    T gamma = Engine.Sum((Vector<T>)Engine.Multiply(colI, colJ));
-
-                    if (!NumOps.Equals(gamma, NumOps.Zero))
-                    {
-                        converged = false;
-                        T zeta = NumOps.Divide(NumOps.Subtract(beta, alpha), NumOps.Multiply(NumOps.FromDouble(2), gamma));
-                        T t = NumOps.Divide(NumOps.One, NumOps.Add(NumOps.Abs(zeta), NumOps.Sqrt(NumOps.Add(NumOps.One, NumOps.Multiply(zeta, zeta)))));
-                        if (NumOps.LessThan(zeta, NumOps.Zero))
-                            t = NumOps.Negate(t);
-
-                        T c = NumOps.Divide(NumOps.One, NumOps.Sqrt(NumOps.Add(NumOps.One, NumOps.Multiply(t, t))));
-                        T s = NumOps.Multiply(t, c);
-
-                        // VECTORIZED: Apply rotation to A columns
-                        var aColI = Engine.GetColumn(A, i);
-                        var aColJ = Engine.GetColumn(A, j);
-                        var cVecA = Engine.Fill<T>(aColI.Length, c);
-                        var sVecA = Engine.Fill<T>(aColI.Length, s);
-                        var negSVecA = Engine.Fill<T>(aColI.Length, NumOps.Negate(s));
-
-                        var newAColI = (Vector<T>)Engine.Add(
-                            Engine.Multiply(aColI, cVecA),
-                            Engine.Multiply(aColJ, sVecA)
-                        );
-                        var newAColJ = (Vector<T>)Engine.Add(
-                            Engine.Multiply(aColI, negSVecA),
-                            Engine.Multiply(aColJ, cVecA)
-                        );
-                        Engine.SetColumn(A, i, newAColI);
-                        Engine.SetColumn(A, j, newAColJ);
-
-                        // VECTORIZED: Apply rotation to VT rows
-                        var vtRowI = Engine.GetRow(VT, i);
-                        var vtRowJ = Engine.GetRow(VT, j);
-                        var cVecVT = Engine.Fill<T>(vtRowI.Length, c);
-                        var sVecVT = Engine.Fill<T>(vtRowI.Length, s);
-                        var negSVecVT = Engine.Fill<T>(vtRowI.Length, NumOps.Negate(s));
-
-                        var newVtRowI = (Vector<T>)Engine.Add(
-                            Engine.Multiply(vtRowI, cVecVT),
-                            Engine.Multiply(vtRowJ, sVecVT)
-                        );
-                        var newVtRowJ = (Vector<T>)Engine.Add(
-                            Engine.Multiply(vtRowI, negSVecVT),
-                            Engine.Multiply(vtRowJ, cVecVT)
-                        );
-                        Engine.SetRow(VT, i, newVtRowI);
-                        Engine.SetRow(VT, j, newVtRowJ);
-                    }
-                }
-            }
-
-            if (converged)
-                break;
-
-            iteration++;
-        }
-
-        // After Jacobi rotations, A has orthogonal columns
-        // S[i] = norm of column i, U = A with normalized columns
-        for (int i = 0; i < l; i++)
-        {
-            var colI = Engine.GetColumn(A, i);
-            T norm = colI.Norm();
-            S[i] = norm;
-
-            // Normalize the column to get U
-            if (!NumOps.Equals(norm, NumOps.Zero))
-            {
-                var normalizedCol = colI.Divide(norm);
-                for (int row = 0; row < m; row++)
-                {
-                    U[row, i] = normalizedCol[row];
-                }
-            }
-        }
-
-        // Sort singular values in descending order
-        SortSingularValues(S, U, VT);
-
-        return (U, S, VT);
-    }
-
-    /// <summary>
-    /// Computes the Singular Value Decomposition using a randomized algorithm.
-    /// </summary>
-    /// <param name="matrix">The input matrix to decompose</param>
-    /// <returns>A tuple containing the U matrix, singular values S, and VT matrix</returns>
-    /// <remarks>
     /// <para>
-    /// <b>For Beginners:</b> Randomized SVD is a faster approach for large matrices. Instead of processing 
-    /// the entire matrix, it creates a smaller random projection of the data that preserves the most 
-    /// important information. This is like creating a quick sketch of a large image that captures 
-    /// the main features while ignoring minor details.
+    /// <b>For Beginners:</b> Randomized SVD multiplies the matrix by a small random matrix. The result
+    /// spans nearly the same directions as the original data, so the decomposition can be done on a much
+    /// smaller matrix.
     /// </para>
     /// </remarks>
     private (Matrix<T> U, Vector<T> S, Matrix<T> VT) ComputeSvdRandomized(Matrix<T> matrix)
     {
-        int m = matrix.Rows;
-        int n = matrix.Columns;
-        int k = Math.Min(m, n) / 2; // Number of singular values to compute
-
-        // Step 1: Random projection
-        Matrix<T> Omega = GenerateRandomMatrix(n, k);
-        Matrix<T> Y = matrix.Multiply(Omega);
-
-        // Step 2: QR decomposition of Y
-        var qr = new QrDecomposition<T>(Y);
-        Matrix<T> Q = qr.Q;
-
-        // Step 3: Form B = Q^T * A
-        Matrix<T> B = Q.Transpose().Multiply(matrix);
-
-        // Step 4: SVD of B
-        var svd = new SvdDecomposition<T>(B);
-
-        // Step 5: Compute U = Q * U_B
-        Matrix<T> U = Q.Multiply(svd.U);
-
-        return (U, svd.S, svd.Vt);
-    }
-
-    /// <summary>
-    /// Generates a random matrix with values between -1 and 1.
-    /// </summary>
-    /// <param name="rows">Number of rows in the matrix</param>
-    /// <param name="cols">Number of columns in the matrix</param>
-    /// <returns>A randomly generated matrix</returns>
-    private Matrix<T> GenerateRandomMatrix(int rows, int cols)
-    {
-        // Uniform entries in [-1, 1) from a secure source.
-        var random = RandomHelper.CreateSecureRandom();
-        var uniform = Tensor<T>.FromMatrix(Matrix<T>.CreateRandom(random, rows, cols));
-        return Engine.TensorSubtractScalar(Engine.TensorMultiplyScalar(uniform, NumOps.FromDouble(2)), NumOps.One).ToMatrix();
-    }
-
-    /// <summary>
-    /// Computes the Singular Value Decomposition using the default algorithm.
-    /// </summary>
-    /// <param name="matrix">The input matrix to decompose</param>
-    /// <returns>A tuple containing the U matrix, singular values S, and VT matrix</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> This is the standard SVD algorithm that works in two main steps:
-    /// 1. Bidiagonalization - transforms the matrix into a simpler form with non-zero values only on the main diagonal and one adjacent diagonal
-    /// 2. Diagonalization - further simplifies the matrix to extract the singular values
-    /// 
-    /// Think of it as organizing a complex dataset into its most fundamental components.
-    /// </para>
-    /// </remarks>
-    private (Matrix<T> U, Vector<T> S, Matrix<T> VT) ComputeSvdDefault(Matrix<T> matrix)
-    {
-        int m = matrix.Rows;
-        int n = matrix.Columns;
-        int l = Math.Min(m, n);
-
-        Matrix<T> A = matrix.Clone();
-        Matrix<T> U = new(m, m);
-        Vector<T> S = new(l);
-        Matrix<T> VT = new(n, n);
-
-        // Initialize U and VT as identity matrices
-        for (int i = 0; i < m; i++) U[i, i] = NumOps.One;
-        for (int i = 0; i < n; i++) VT[i, i] = NumOps.One;
-
-        // Bidiagonalization
-        for (int k = 0; k < l; k++)
-        {
-            // Householder transformation for columns - VECTORIZED
-            var colSlice = A.GetColumn(k).Slice(k, m - k);
-            T alpha = NumOps.Sqrt(Engine.Sum((Vector<T>)Engine.Multiply(colSlice, colSlice)));
-            if (NumOps.GreaterThan(A[k, k], NumOps.Zero))
-                alpha = NumOps.Negate(alpha);
-
-            T r = NumOps.Sqrt(NumOps.Multiply(NumOps.Multiply(NumOps.FromDouble(2), alpha), NumOps.Subtract(A[k, k], alpha)));
-            Vector<T> u = new Vector<T>(m - k);
-            u[0] = NumOps.Divide(NumOps.Subtract(A[k, k], alpha), r);
-            for (int i = 1; i < m - k; i++)
-                u[i] = NumOps.Divide(A[k + i, k], r);
-
-            ApplyHouseholderLeft(A, u, k, m, k, n);
-            ApplyHouseholderRight(U, u, 0, m, k, m);
-
-            if (k < n - 1)
-            {
-                // Householder transformation for rows - VECTORIZED
-                var rowSlice = A.GetRow(k).Slice(k + 1, n - k - 1);
-                T beta = NumOps.Sqrt(Engine.Sum((Vector<T>)Engine.Multiply(rowSlice, rowSlice)));
-                if (NumOps.GreaterThan(A[k, k + 1], NumOps.Zero))
-                    beta = NumOps.Negate(beta);
-
-                r = NumOps.Sqrt(NumOps.Multiply(NumOps.Multiply(NumOps.FromDouble(2), beta), NumOps.Subtract(A[k, k + 1], beta)));
-                Vector<T> v = new(n - k - 1)
-                {
-                    [0] = NumOps.Divide(NumOps.Subtract(A[k, k + 1], beta), r)
-                };
-
-                for (int j = 1; j < n - k - 1; j++)
-                    v[j] = NumOps.Divide(A[k, k + j + 1], r);
-
-                ApplyHouseholderRight(A, v, k, m, k + 1, n);
-                ApplyHouseholderLeft(VT, v, k + 1, n, 0, n);
-            }
-        }
-
-        // Extract singular values (must be non-negative by definition)
-        for (int i = 0; i < l; i++)
-        {
-            S[i] = NumOps.Abs(A[i, i]);
-        }
-
-        // Sort singular values in descending order
-        for (int i = 0; i < l - 1; i++)
-        {
-            for (int j = i + 1; j < l; j++)
-            {
-                if (NumOps.LessThan(S[i], S[j]))
-                {
-                    T temp = S[i];
-                    S[i] = S[j];
-                    S[j] = temp;
-
-                    // VECTORIZED: Swap columns in U
-                    Engine.SwapColumns(U, i, j);
-
-                    // VECTORIZED: Swap rows in VT
-                    Engine.SwapRows(VT, i, j);
-                }
-            }
-        }
-
-        return (U, S, VT);
-    }
-
-    /// <summary>
-    /// Diagonalizes a bidiagonal matrix using the Golub-Reinsch algorithm.
-    /// </summary>
-    /// <param name="B">The bidiagonal matrix to diagonalize</param>
-    /// <param name="U">The left orthogonal matrix</param>
-    /// <param name="VT">The right orthogonal matrix transposed</param>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> This method takes a matrix that already has most elements set to zero
-    /// (from the bidiagonalization step) and further simplifies it to have non-zero values 
-    /// only on the main diagonal. These diagonal values become our singular values.
-    /// </para>
-    /// </remarks>
-    private void DiagonalizeGolubReinsch(Matrix<T> B, Matrix<T> U, Matrix<T> VT)
-    {
-        int m = B.Rows;
-        int n = B.Columns;
-        int p = Math.Min(m, n);
-        Vector<T> _e = new(n);  // Superdiagonal elements
-        Vector<T> _d = new(p);  // Diagonal elements
-
-        for (int i = 0; i < p; i++)
-        {
-            _d[i] = B[i, i];
-            if (i < n - 1)
-                _e[i] = B[i, i + 1];
-        }
-
-        for (int k = p - 1; k >= 0; k--)
-        {
-            int _maxIterations = 30;
-            for (int iteration = 0; iteration < _maxIterations; iteration++)
-            {
-                // Check for convergence of singular value k
-                if (k > 0 && NumOps.LessThanOrEquals(NumOps.Abs(_e[k - 1]),
-                    NumOps.Multiply(NumOps.FromDouble(1e-14), NumOps.Add(NumOps.Abs(_d[k]), NumOps.Abs(_d[k - 1])))))
-                {
-                    _e[k - 1] = NumOps.Zero;
-                    break; // Singular value k has converged
-                }
-
-                // Find the start of the unreduced block
-                int l = k;
-                while (l > 0)
-                {
-                    // Check if e[l-1] is small enough to split
-                    if (NumOps.LessThanOrEquals(NumOps.Abs(_e[l - 1]),
-                        NumOps.Multiply(NumOps.FromDouble(1e-14), NumOps.Add(NumOps.Abs(_d[l]), NumOps.Abs(_d[l - 1])))))
-                    {
-                        _e[l - 1] = NumOps.Zero;
-                        break;
-                    }
-                    l--;
-                }
-
-                // Perform one QR step on the unreduced block [l, k]
-                if (l <= k)
-                {
-                    GolubKahanStep(_d, _e, l, k, U, VT);
-                }
-            }
-        }
-
-        // Copy diagonal elements back to B
-        for (int i = 0; i < p; i++)
-        {
-            B[i, i] = _d[i];
-        }
-    }
-
-    /// <summary>
-    /// Performs a Golub-Kahan SVD step on a bidiagonal matrix.
-    /// </summary>
-    /// <param name="d">The diagonal elements of the bidiagonal matrix</param>
-    /// <param name="e">The superdiagonal elements of the bidiagonal matrix</param>
-    /// <param name="l">The starting index for the computation</param>
-    /// <param name="k">The ending index for the computation</param>
-    /// <param name="U">The left orthogonal matrix to be updated</param>
-    /// <param name="VT">The right orthogonal matrix (transposed) to be updated</param>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> This method implements a mathematical technique called the "Golub-Kahan SVD step" 
-    /// which helps find the singular values of a matrix. Think of it as a specialized algorithm that 
-    /// gradually refines our approximation of the matrix's important characteristics. The method works 
-    /// on a simplified form of the matrix (called bidiagonal) where most values are zero except along 
-    /// two diagonals.
-    /// </para>
-    /// </remarks>
-    private void GolubKahanStep(Vector<T> d, Vector<T> e, int l, int k, Matrix<T> U, Matrix<T> VT)
-    {
-        // Wilkinson shift from the trailing 2x2 submatrix of B^T * B
-        // For bidiagonal B with diagonal d and superdiagonal e, the trailing 2x2 of B^T*B is:
-        // [d[k-1]^2 + e[k-2]^2,  d[k-1]*e[k-1]]
-        // [d[k-1]*e[k-1],        d[k]^2 + e[k-1]^2]
-        T dk = d[k];
-        T dk1 = k > l ? d[k - 1] : NumOps.Zero;
-        T ek1 = k > l ? e[k - 1] : NumOps.Zero;
-
-        // Compute Wilkinson shift
-        T t22 = NumOps.Add(NumOps.Multiply(dk, dk), NumOps.Multiply(ek1, ek1));
-        T t12 = NumOps.Multiply(dk1, ek1);
-        T t11 = NumOps.Multiply(dk1, dk1);
-        if (k > l + 1)
-            t11 = NumOps.Add(t11, NumOps.Multiply(e[k - 2], e[k - 2]));
-
-        T delta = NumOps.Multiply(NumOps.FromDouble(0.5), NumOps.Subtract(t11, t22));
-        T shift;
-        if (NumOps.Equals(t12, NumOps.Zero))
-        {
-            shift = t22;
-        }
-        else
-        {
-            T signDelta = NumOps.GreaterThanOrEquals(delta, NumOps.Zero) ? NumOps.One : NumOps.Negate(NumOps.One);
-            T sqrtTerm = NumOps.Sqrt(NumOps.Add(NumOps.Multiply(delta, delta), NumOps.Multiply(t12, t12)));
-            shift = NumOps.Subtract(t22, NumOps.Divide(NumOps.Multiply(t12, t12), NumOps.Add(delta, NumOps.Multiply(signDelta, sqrtTerm))));
-        }
-
-        // Initialize for the first Givens rotation
-        T f = NumOps.Subtract(NumOps.Multiply(d[l], d[l]), shift);
-        T g = NumOps.Multiply(d[l], e[l]);
-
-        // Chase the bulge from l to k
-        for (int i = l; i < k; i++)
-        {
-            // Compute Givens rotation to eliminate g from [f; g]
-            T r = NumOps.Sqrt(NumOps.Add(NumOps.Multiply(f, f), NumOps.Multiply(g, g)));
-            T c = NumOps.Divide(f, r);
-            T s = NumOps.Divide(g, r);
-
-            if (NumOps.Equals(r, NumOps.Zero))
-            {
-                c = NumOps.One;
-                s = NumOps.Zero;
-            }
-
-            // Apply rotation to VT (right singular vectors)
-            var vtRow_i = Engine.GetRow(VT, i);
-            var vtRow_i1 = Engine.GetRow(VT, i + 1);
-            var sVecVT = Engine.Fill<T>(vtRow_i.Length, s);
-            var cVecVT = Engine.Fill<T>(vtRow_i.Length, c);
-            var negSVecVT = Engine.Fill<T>(vtRow_i.Length, NumOps.Negate(s));
-
-            var newVtRow_i = (Vector<T>)Engine.Add(
-                Engine.Multiply(vtRow_i, cVecVT),
-                Engine.Multiply(vtRow_i1, sVecVT)
-            );
-            var newVtRow_i1 = (Vector<T>)Engine.Add(
-                Engine.Multiply(vtRow_i, negSVecVT),
-                Engine.Multiply(vtRow_i1, cVecVT)
-            );
-            Engine.SetRow(VT, i, newVtRow_i);
-            Engine.SetRow(VT, i + 1, newVtRow_i1);
-
-            // Update bidiagonal matrix elements for V rotation (affects columns)
-            if (i > l)
-                e[i - 1] = r;
-
-            T di = d[i];
-            T ei = e[i];
-            T di1 = d[i + 1];
-
-            f = NumOps.Add(NumOps.Multiply(c, di), NumOps.Multiply(s, ei));
-            e[i] = NumOps.Subtract(NumOps.Multiply(c, ei), NumOps.Multiply(s, di));
-            g = NumOps.Multiply(s, di1);
-            d[i + 1] = NumOps.Multiply(c, di1);
-
-            // Compute Givens rotation to eliminate g from [f; g]
-            r = NumOps.Sqrt(NumOps.Add(NumOps.Multiply(f, f), NumOps.Multiply(g, g)));
-            c = NumOps.Divide(f, r);
-            s = NumOps.Divide(g, r);
-
-            if (NumOps.Equals(r, NumOps.Zero))
-            {
-                c = NumOps.One;
-                s = NumOps.Zero;
-            }
-
-            // Apply rotation to U (left singular vectors)
-            var uCol_i = Engine.GetColumn(U, i);
-            var uCol_i1 = Engine.GetColumn(U, i + 1);
-            var sVecU = Engine.Fill<T>(uCol_i.Length, s);
-            var cVecU = Engine.Fill<T>(uCol_i.Length, c);
-            var negSVecU = Engine.Fill<T>(uCol_i.Length, NumOps.Negate(s));
-
-            var newUCol_i = (Vector<T>)Engine.Add(
-                Engine.Multiply(uCol_i, cVecU),
-                Engine.Multiply(uCol_i1, sVecU)
-            );
-            var newUCol_i1 = (Vector<T>)Engine.Add(
-                Engine.Multiply(uCol_i, negSVecU),
-                Engine.Multiply(uCol_i1, cVecU)
-            );
-            Engine.SetColumn(U, i, newUCol_i);
-            Engine.SetColumn(U, i + 1, newUCol_i1);
-
-            // Update bidiagonal matrix elements for U rotation (affects rows)
-            d[i] = r;
-            f = NumOps.Add(NumOps.Multiply(c, e[i]), NumOps.Multiply(s, d[i + 1]));
-            d[i + 1] = NumOps.Subtract(NumOps.Multiply(c, d[i + 1]), NumOps.Multiply(s, e[i]));
-
-            if (i < k - 1)
-            {
-                g = NumOps.Multiply(s, e[i + 1]);
-                e[i + 1] = NumOps.Multiply(c, e[i + 1]);
-            }
-
-            e[i] = f;
-        }
-    }
-
-    /// <summary>
-    /// Sorts singular values in descending order and rearranges the corresponding columns/rows in U and VT.
-    /// </summary>
-    /// <param name="S">Vector of singular values to sort</param>
-    /// <param name="U">Left singular vectors matrix to rearrange</param>
-    /// <param name="VT">Right singular vectors matrix (transposed) to rearrange</param>
-    private void SortSingularValues(Vector<T> S, Matrix<T> U, Matrix<T> VT)
-    {
-        int l = S.Length;
-        for (int i = 0; i < l - 1; i++)
-        {
-            for (int j = i + 1; j < l; j++)
-            {
-                if (NumOps.LessThan(S[i], S[j]))
-                {
-                    // Swap singular values
-                    T temp = S[i];
-                    S[i] = S[j];
-                    S[j] = temp;
-
-                    // VECTORIZED: Swap corresponding columns in U
-                    Engine.SwapColumns(U, i, j);
-
-                    // VECTORIZED: Swap corresponding rows in VT
-                    Engine.SwapRows(VT, i, j);
-                }
-            }
-        }
-    }
-
-    /// <summary>
-    /// Applies a Householder transformation from the left side to a matrix.
-    /// </summary>
-    /// <param name="A">The matrix to transform</param>
-    /// <param name="u">The Householder vector</param>
-    /// <param name="rowStart">Starting row index</param>
-    /// <param name="rowEnd">Ending row index</param>
-    /// <param name="colStart">Starting column index</param>
-    /// <param name="colEnd">Ending column index</param>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> A Householder transformation is a mathematical operation that reflects vectors
-    /// across a plane. In SVD, we use it to systematically zero out elements in our matrix. This helps
-    /// simplify the matrix structure step by step until we can easily extract the singular values.
-    /// </para>
-    /// </remarks>
-    private void ApplyHouseholderLeft(Matrix<T> A, Vector<T> u, int rowStart, int rowEnd, int colStart, int colEnd)
-    {
-        for (int j = colStart; j < colEnd; j++)
-        {
-            // VECTORIZED: Use dot product for sum computation
-            int rowCount = rowEnd - rowStart;
-            var colSlice = new T[rowCount];
-            for (int i = 0; i < rowCount; i++)
-                colSlice[i] = A[rowStart + i, j];
-
-            var colVec = new Vector<T>(colSlice);
-            T s = u.DotProduct(colVec);
-            s = NumOps.Multiply(NumOps.FromDouble(2), s);
-
-            for (int i = 0; i < rowCount; i++)
-                A[rowStart + i, j] = NumOps.Subtract(A[rowStart + i, j], NumOps.Multiply(s, u[i]));
-        }
-    }
-
-    /// <summary>
-    /// Applies a Householder transformation from the right side to a matrix.
-    /// </summary>
-    /// <param name="A">The matrix to transform</param>
-    /// <param name="u">The Householder vector</param>
-    /// <param name="rowStart">Starting row index</param>
-    /// <param name="rowEnd">Ending row index</param>
-    /// <param name="colStart">Starting column index</param>
-    /// <param name="colEnd">Ending column index</param>
-    private void ApplyHouseholderRight(Matrix<T> A, Vector<T> u, int rowStart, int rowEnd, int colStart, int colEnd)
-    {
-        for (int i = rowStart; i < rowEnd; i++)
-        {
-            // VECTORIZED: Use dot product for sum computation
-            int colCount = colEnd - colStart;
-            var rowSlice = new T[colCount];
-            for (int j = 0; j < colCount; j++)
-                rowSlice[j] = A[i, colStart + j];
-
-            var rowVec = new Vector<T>(rowSlice);
-            T s = rowVec.DotProduct(u);
-            s = NumOps.Multiply(NumOps.FromDouble(2), s);
-
-            for (int j = 0; j < colCount; j++)
-                A[i, colStart + j] = NumOps.Subtract(A[i, colStart + j], NumOps.Multiply(s, u[j]));
-        }
-    }
-
-    /// <summary>
-    /// Computes the thin Singular Value Decomposition for the <see cref="SvdAlgorithmType.PowerIteration"/> option.
-    /// </summary>
-    /// <param name="matrix">The input matrix to decompose</param>
-    /// <returns>A tuple containing the U matrix, singular values S, and VT matrix</returns>
-    /// <remarks>
-    /// <para>
-    /// No power iteration runs: the result is the thin SVD (U m x k, S k, V^T k x n, k = min(m, n)) from
-    /// one engine call (<c>Linalg.Svd</c>), with the singular values in descending order, which is the
-    /// order power iteration with deflation delivers them. The engine SVD is Gram-based (it works with
-    /// A^T A), so it squares the condition number: small singular values of an ill-conditioned matrix
-    /// lose relative accuracy compared with the Golub-Kahan and Jacobi options. Use those options when
-    /// the small singular values matter.
-    /// </para>
-    /// <para>
-    /// <b>For Beginners:</b> This option returns the same kind of result as power iteration (the most
-    /// important patterns first), but computes all of them at once with the tensor engine.
-    /// </para>
-    /// </remarks>
-    private (Matrix<T> U, Vector<T> S, Matrix<T> VT) ComputeSvdPowerIteration(Matrix<T> matrix)
-    {
-        // Power iteration with deflation on A^T A recovers the singular triplets one at a time in
-        // descending order: the thin SVD (U m x k, S k, V^T k x n, k = min(m, n)).
-        return ComputeEngineSvd(matrix, fullMatrices: false);
-    }
-
-    /// <summary>
-    /// Computes a truncated Singular Value Decomposition that keeps only the most significant singular values.
-    /// </summary>
-    /// <param name="matrix">The input matrix to decompose</param>
-    /// <returns>A tuple containing the U matrix, singular values S, and VT matrix</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> Truncated SVD is like creating a compressed version of your data that keeps 
-    /// only the most important patterns. This is similar to image compression where you keep the 
-    /// main features while discarding less noticeable details. It's useful for dimensionality 
-    /// reduction and speeding up calculations.
-    /// </para>
-    /// </remarks>
-    private (Matrix<T> U, Vector<T> S, Matrix<T> VT) ComputeTruncatedSvd(Matrix<T> matrix)
-    {
-        int m = matrix.Rows;
-        int n = matrix.Columns;
-        int k = Math.Min(m, n) / 2; // Truncate to half the singular values
-
-        Matrix<T> Q = Matrix<T>.CreateRandom(m, k);
-        Q = MatrixHelper<T>.OrthogonalizeColumns(Q);
-
-        for (int iter = 0; iter < 5; iter++) // You may need to adjust the number of iterations
-        {
-            Q = matrix.Multiply(matrix.Transpose().Multiply(Q));
-            Q = MatrixHelper<T>.OrthogonalizeColumns(Q);
-        }
-
-        Matrix<T> B = Q.Transpose().Multiply(matrix);
-        var svd = new SvdDecomposition<T>(B);
-
-        Matrix<T> U = Q.Multiply(svd.U);
-        Vector<T> S = svd.S;
-        Matrix<T> VT = svd.Vt;
-
-        return (U, S, VT);
-    }
-
-    /// <summary>
-    /// Computes the Singular Value Decomposition using a divide-and-conquer approach.
-    /// </summary>
-    /// <param name="matrix">The input matrix to decompose</param>
-    /// <returns>A tuple containing the U matrix, singular values S, and VT matrix</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> The divide-and-conquer approach breaks down a large problem into smaller, 
-    /// more manageable pieces. It's like solving a large puzzle by first solving smaller sections 
-    /// and then combining them. This method divides the matrix into four smaller matrices, computes 
-    /// SVD for each, and then combines the results.
-    /// </para>
-    /// </remarks>
-    private (Matrix<T> U, Vector<T> S, Matrix<T> VT) ComputeSvdDividedAndConquer(Matrix<T> matrix)
-    {
-        int m = matrix.Rows;
-        int n = matrix.Columns;
-
-        if (m <= 32 || n <= 32) // Base case: use another SVD method for small matrices
-        {
-            return ComputeSvdDefault(matrix);
-        }
-
-        // Divide the matrix into four submatrices
-        int midM = m / 2;
-        int midN = n / 2;
-
-        Matrix<T> A11 = matrix.SubMatrix(0, midM, 0, midN);
-        Matrix<T> A12 = matrix.SubMatrix(0, midM, midN, n);
-        Matrix<T> A21 = matrix.SubMatrix(midM, m, 0, midN);
-        Matrix<T> A22 = matrix.SubMatrix(midM, m, midN, n);
-
-        // Recursively compute SVD for each submatrix
-        var (U1, S1, VT1) = ComputeSvdDividedAndConquer(A11);
-        var (U2, S2, VT2) = ComputeSvdDividedAndConquer(A12);
-        var (U3, S3, VT3) = ComputeSvdDividedAndConquer(A21);
-        var (U4, S4, VT4) = ComputeSvdDividedAndConquer(A22);
-
-        // Combine the results
-        Matrix<T> U = Matrix<T>.BlockDiagonal(U1, U2, U3, U4);
-        Vector<T> S = Vector<T>.Concatenate(S1, S2, S3, S4);
-        Matrix<T> VT = Matrix<T>.BlockDiagonal(VT1, VT2, VT3, VT4);
-
-        // Perform a few iterations of the power method to refine the result
-        for (int iter = 0; iter < 3; iter++)
-        {
-            Matrix<T> temp = matrix.Multiply(VT.Transpose());
-            U = MatrixHelper<T>.OrthogonalizeColumns(temp);
-            temp = U.Transpose().Multiply(matrix);
-            VT = MatrixHelper<T>.OrthogonalizeColumns(temp.Transpose()).Transpose();
-        }
-
-        S = ComputeDiagonalElements(U.Transpose().Multiply(matrix).Multiply(VT.Transpose()));
-
-        return (U, S, VT);
-    }
-
-    /// <summary>
-    /// Extracts the diagonal elements from a matrix as singular values.
-    /// </summary>
-    /// <param name="matrix">The input matrix</param>
-    /// <returns>A vector containing the absolute values of diagonal elements (singular values must be non-negative)</returns>
-    private Vector<T> ComputeDiagonalElements(Matrix<T> matrix)
-    {
+        RefuseIntegralElements();
         if (matrix.Rows == 0 || matrix.Columns == 0)
         {
-            return new Vector<T>(0);
+            return (new Matrix<T>(matrix.Rows, 0), new Vector<T>(0), new Matrix<T>(0, matrix.Columns));
         }
 
-        return Engine.TensorAbs(LinalgDispatch<T>.Diagonal(Tensor<T>.FromMatrix(matrix))).ToVector();
+        int k = Math.Min(matrix.Rows, matrix.Columns);
+        double scale = NumOps.ToDouble(Engine.TensorMaxValue(Engine.TensorAbs(Tensor<T>.FromMatrix(matrix))));
+        if (double.IsNaN(scale) || double.IsInfinity(scale))
+        {
+            throw new ArgumentException(
+                "The singular value decomposition needs finite values; the matrix holds NaN or infinity.", nameof(matrix));
+        }
+
+        if (scale == 0.0)
+        {
+            return ComputeSvdGolubReinsch(matrix);
+        }
+
+        // The projection works on the tall orientation, so the test matrix has the smaller dimension.
+        // Dividing by the largest entry keeps the squares in the QR steps in range.
+        bool transposed = matrix.Rows < matrix.Columns;
+        var a = Engine.TensorMultiplyScalar(Tensor<T>.FromMatrix(matrix).Cast<double>(), 1.0 / scale);
+        if (transposed)
+        {
+            a = Engine.TensorTranspose(a);
+        }
+
+        int columns = a.Shape[1];
+        int samples = Math.Min(k + RandomizedOversamples, columns);
+        var aTransposed = Engine.TensorTranspose(a);
+
+        var random = RandomHelper.CreateSecureRandom();
+        var gaussian = new double[columns * samples];
+        for (int i = 0; i < gaussian.Length; i++)
+        {
+            double radius = Math.Sqrt(-2.0 * Math.Log(1.0 - random.NextDouble()));
+            gaussian[i] = radius * Math.Cos(2.0 * Math.PI * random.NextDouble());
+        }
+
+        var range = new Tensor<double>(gaussian, new[] { columns, samples });
+
+        // scikit-learn's "auto": seven iterations when few values are wanted, otherwise four.
+        int iterations = k < 0.1 * columns ? 7 : 4;
+        for (int i = 0; i < iterations; i++)
+        {
+            range = LinalgDispatch<double>.QR(Engine.TensorMatMul(a, range), "reduced").Q;
+            range = LinalgDispatch<double>.QR(Engine.TensorMatMul(aTransposed, range), "reduced").Q;
+        }
+
+        var q = LinalgDispatch<double>.QR(Engine.TensorMatMul(a, range), "reduced").Q;
+        var projected = Engine.TensorMatMul(Engine.TensorTranspose(q), a);
+        var (uSmall, s, v) = DenseSvd.Compute(ToColumnMajor(projected), samples, columns, full: false);
+        int computed = s.Length;
+
+        // Both factors as rows x k and columns x k, for the k values that are kept.
+        var tallLeft = Engine.TensorMatMul(q, Engine.TensorSlice(
+            FromColumnMajor(uSmall, samples, computed), new[] { 0, 0 }, new[] { samples, k }));
+        var tallRight = Engine.TensorSlice(
+            FromColumnMajor(v, columns, computed), new[] { 0, 0 }, new[] { columns, k });
+        var values = Engine.TensorMultiplyScalar(
+            Engine.TensorSlice(new Tensor<double>(s, new[] { computed }), new[] { 0 }, new[] { k }), scale);
+
+        // The left vectors of the tall orientation are the right vectors of a wide matrix.
+        var (left, right) = transposed ? (tallRight, tallLeft) : (tallLeft, tallRight);
+        return (
+            left.Cast<T>().ToMatrix(),
+            values.Cast<T>().ToVector(),
+            Engine.TensorTranspose(right).Cast<T>().ToMatrix());
     }
 }

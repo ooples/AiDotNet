@@ -146,6 +146,7 @@
     <Content Include="xunit.runner.json" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="ModelLoading\ReferenceData\TinyLlama\*" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="IntegrationTests\Clustering\ReferenceData\*.json" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="IntegrationTests\DecompositionMethods\ReferenceData\*.json" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="ModelFamilyTests\Clustering\ReferenceData\*.json" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="IntegrationTests\ScikitLearnParity\ReferenceData\*.csv" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="ModelFamilyTests\Classification\ReferenceData\*.json" CopyToOutputDirectory="PreserveNewest" />
