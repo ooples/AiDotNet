@@ -1,14 +1,18 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using AiDotNet.CrossValidators;
 using AiDotNet.Enums;
 using AiDotNet.FitnessCalculators;
+using AiDotNet.Interfaces;
 using AiDotNet.Models;
+using AiDotNet.Models.Options;
 using AiDotNet.Models.Results;
 using AiDotNet.Statistics;
 using AiDotNet.SurvivalAnalysis;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Tests.IntegrationTests.SurvivalAnalysis;
+using Newtonsoft.Json;
 using Xunit;
 
 namespace AiDotNet.Tests.UnitTests.SurvivalAnalysis;
@@ -179,5 +183,49 @@ public class SurvivalScoreReportTests
         string report = result.GenerateReport();
         Assert.Contains("Concordance index", report);
         Assert.DoesNotContain("RMSE", report);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void EveryFoldIsScoredOnItsHeldOutRows_AndSavedResultsKeepTheScores(bool nested)
+    {
+        var (x, weeks, events) = Rossi();
+        KFoldCrossValidator<double, Matrix<double>, Vector<double>> KFold(int folds) =>
+            new(new CrossValidationOptions { NumberOfFolds = folds, ShuffleData = false });
+        ICrossValidator<double, Matrix<double>, Vector<double>> validator = nested
+            ? new NestedCrossValidator<double, Matrix<double>, Vector<double>>(KFold(3), KFold(2),
+                inner => inner.FoldResults[0].Model ?? throw new InvalidOperationException("The fold reports no model."))
+            : KFold(3);
+        var built = new AiModelBuilder<double, Matrix<double>, Vector<double>>()
+            .ConfigureModel(new CoxProportionalHazards<double>())
+            .ConfigureCrossValidation(validator)
+            .Build(WithEvents(x, events), weeks);
+        double[] folds = Indexes(built);
+        Assert.Equal(3, folds.Length);
+        Assert.All(folds, index => Assert.InRange(index, 0.0, 1.0));
+
+        var loaded = new AiModelResult<double, Matrix<double>, Vector<double>>();
+        loaded.Deserialize(built.Serialize());
+        Assert.Equal(folds, Indexes(loaded));
+        var before = built.Evaluation.TrainingSet;
+        var after = loaded.Evaluation.TrainingSet;
+        Assert.NotNull(before.SurvivalStats?.ConcordanceIndex);
+        Assert.Equal(before.SurvivalStats.ConcordanceIndex, after.SurvivalStats?.ConcordanceIndex);
+        AssertOrdinaryScoresDoNotApply(after.ErrorStats, after.PredictionStats);
+
+        static double[] Indexes(AiModelResult<double, Matrix<double>, Vector<double>> result) =>
+            (result.CrossValidationResult ?? throw new InvalidOperationException("No folds.")).FoldResults
+                .Select(fold => fold.SurvivalStats?.ConcordanceIndex ?? double.NaN).ToArray();
+    }
+
+    [Fact]
+    public void AMissingScoreKeepsItsReasonWhenSaved()
+    {
+        var loaded = JsonConvert.DeserializeObject<SurvivalStats>(JsonConvert.SerializeObject(new SurvivalStats("No events are known.")));
+        Assert.NotNull(loaded);
+        Assert.Null(loaded.ConcordanceIndex);
+        Assert.Contains("No events are known.",
+            Assert.Throws<InvalidOperationException>(() => loaded.Require(MetricType.ConcordanceIndex)).Message);
     }
 }

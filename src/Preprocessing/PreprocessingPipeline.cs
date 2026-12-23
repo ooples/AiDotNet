@@ -417,6 +417,29 @@ public class PreprocessingPipeline<T, TInput, TOutput> : IDataTransformer<T, TIn
     /// </summary>
     internal PreprocessingPipeline<T, TInput, TOutput> DeepCopy() => TransformerCopy.Of(this);
 
+    /// <summary>
+    /// A pipeline with transformers of its own, to be fitted on other rows without changing this one.
+    /// </summary>
+    internal PreprocessingPipeline<T, TInput, TOutput> CopyToFit()
+    {
+        var copy = new PreprocessingPipeline<T, TInput, TOutput>();
+        foreach (var step in _steps) copy.Add(step.Name, CopyTransformer(step.Transformer));
+        if (_finalTransformer is not null) copy.SetFinalTransformer(CopyTransformer(_finalTransformer));
+        return copy;
+    }
+
+    // Not through a file: a file cannot hold a function or an audio enhancer. A user's transformer is constructed again,
+    // since its fields may hold objects that a copy would share with this one.
+    private static IDataTransformer<T, TInput, TTo> CopyTransformer<TTo>(IDataTransformer<T, TInput, TTo> transformer)
+    {
+        if (transformer.GetType().Assembly != typeof(PreprocessingPipeline<T, TInput, TOutput>).Assembly)
+        {
+            return (IDataTransformer<T, TInput, TTo>)AiDotNet.Models.CloneEngine.CopyConfiguration(transformer);
+        }
+
+        return TransformerCopy.Of(transformer);
+    }
+
     // The final transformer is a field, so it is copied already; the steps are held in a class of their own.
     void INestedTransformers.CopyNestedTransformers()
     {

@@ -1,4 +1,5 @@
 using AiDotNet.SurvivalAnalysis;
+using Newtonsoft.Json;
 
 namespace AiDotNet.Statistics;
 
@@ -16,6 +17,7 @@ namespace AiDotNet.Statistics;
 /// </remarks>
 public sealed class SurvivalStats
 {
+    [JsonProperty("Reason")]
     private readonly string _reason = string.Empty;
 
     /// <summary>
@@ -37,6 +39,14 @@ public sealed class SurvivalStats
         {
             _reason = exception.Message;
         }
+    }
+
+    // Restores a saved score.
+    [JsonConstructor]
+    private SurvivalStats(double? concordanceIndex, string? reason)
+    {
+        ConcordanceIndex = concordanceIndex;
+        _reason = reason ?? string.Empty;
     }
 
     /// <summary>

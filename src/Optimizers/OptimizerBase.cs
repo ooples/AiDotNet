@@ -1273,6 +1273,23 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
             return survivalSet;
         }
 
+        return StatsOfPredictions(X, y, predictions, predictionType);
+    }
+
+    /// <summary>
+    /// All statistics of a finished result. The scoring of a training step calculates only R² for the datasets it does
+    /// not select by, and the other values were reported as zero. They are built from the stored predictions, without
+    /// running the model again, and each is calculated when it is first read.
+    /// </summary>
+    private DataSetStats<T, TInput, TOutput> CompleteStatistics(
+        DataSetStats<T, TInput, TOutput> stats, PredictionType predictionType)
+        => stats.PredictionStats.HoldsOnlyR2
+            ? StatsOfPredictions(stats.Features, stats.Actual, stats.Predicted, predictionType)
+            : stats;
+
+    private DataSetStats<T, TInput, TOutput> StatsOfPredictions(
+        TInput X, TOutput y, TOutput predictions, PredictionType predictionType)
+    {
         var inputSize = InputHelper<T, TInput>.GetInputSize(X);
 
         // First-class multi-output (n×H) regression: uniform-average R² + pooled error stats (see helper).
@@ -1595,6 +1612,11 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
             }
         }
 
+        var finalPredictionType = InferPredictionTypeOnce(input.YTrain);
+        var training = CompleteStatistics(bestStepData.EvaluationData.TrainingSet, finalPredictionType);
+        var validation = CompleteStatistics(bestStepData.EvaluationData.ValidationSet, finalPredictionType);
+        var test = CompleteStatistics(bestStepData.EvaluationData.TestSet, finalPredictionType);
+
         return OptimizerHelper<T, TInput, TOutput>.CreateOptimizationResult(
             bestSolutionForResult,
             bestStepData.FitnessScore,
@@ -1605,33 +1627,33 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
                 X = bestStepData.XTrainSubset,
                 Y = input.YTrain,
                 Predictions = bestStepData.EvaluationData.TrainingSet.Predicted,
-                ErrorStats = bestStepData.EvaluationData.TrainingSet.ErrorStats,
-                ActualBasicStats = bestStepData.EvaluationData.TrainingSet.ActualBasicStats,
-                PredictedBasicStats = bestStepData.EvaluationData.TrainingSet.PredictedBasicStats,
-                PredictionStats = bestStepData.EvaluationData.TrainingSet.PredictionStats,
-                SurvivalStats = bestStepData.EvaluationData.TrainingSet.SurvivalStats
+                ErrorStats = training.ErrorStats,
+                ActualBasicStats = training.ActualBasicStats,
+                PredictedBasicStats = training.PredictedBasicStats,
+                PredictionStats = training.PredictionStats,
+                SurvivalStats = training.SurvivalStats
             },
             new OptimizationResult<T, TInput, TOutput>.DatasetResult
             {
                 X = bestStepData.XValSubset,
                 Y = input.YValidation,
                 Predictions = bestStepData.EvaluationData.ValidationSet.Predicted,
-                ErrorStats = bestStepData.EvaluationData.ValidationSet.ErrorStats,
-                ActualBasicStats = bestStepData.EvaluationData.ValidationSet.ActualBasicStats,
-                PredictedBasicStats = bestStepData.EvaluationData.ValidationSet.PredictedBasicStats,
-                PredictionStats = bestStepData.EvaluationData.ValidationSet.PredictionStats,
-                SurvivalStats = bestStepData.EvaluationData.ValidationSet.SurvivalStats
+                ErrorStats = validation.ErrorStats,
+                ActualBasicStats = validation.ActualBasicStats,
+                PredictedBasicStats = validation.PredictedBasicStats,
+                PredictionStats = validation.PredictionStats,
+                SurvivalStats = validation.SurvivalStats
             },
             new OptimizationResult<T, TInput, TOutput>.DatasetResult
             {
                 X = bestStepData.XTestSubset,
                 Y = input.YTest,
                 Predictions = bestStepData.EvaluationData.TestSet.Predicted,
-                ErrorStats = bestStepData.EvaluationData.TestSet.ErrorStats,
-                ActualBasicStats = bestStepData.EvaluationData.TestSet.ActualBasicStats,
-                PredictedBasicStats = bestStepData.EvaluationData.TestSet.PredictedBasicStats,
-                PredictionStats = bestStepData.EvaluationData.TestSet.PredictionStats,
-                SurvivalStats = bestStepData.EvaluationData.TestSet.SurvivalStats
+                ErrorStats = test.ErrorStats,
+                ActualBasicStats = test.ActualBasicStats,
+                PredictedBasicStats = test.PredictedBasicStats,
+                PredictionStats = test.PredictionStats,
+                SurvivalStats = test.SurvivalStats
             },
             bestStepData.FitDetectionResult,
             IterationHistoryList.Count,
@@ -2060,6 +2082,9 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
     public virtual void Reset()
     {
         ModelCache.ClearCache();
+        // Early stopping compares a run with this history; left in place, it would stop the next run in its first epochs.
+        FitnessList.Clear();
+        IterationHistoryList.Clear();
         ResetAdaptiveParameters();
         ResetSolverState();
     }
