@@ -126,6 +126,8 @@ namespace AiDotNet.NeuralNetworks
         private const double ArchitectureWeightDecay = 1e-3;
         private const double WeightLearningRate = 0.025;
         private const double WeightMomentum = 0.9;
+        // train_search.py: --grad_clip 5
+        private const double WeightGradientNorm = 5.0;
         private const double WeightDecay = 3e-4;
         private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _architectureOptimizer;
         private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _weightOptimizer;
@@ -619,6 +621,8 @@ namespace AiDotNet.NeuralNetworks
                     InitialLearningRate = ArchitectureLearningRate,
                     Beta1 = 0.5,
                     Beta2 = 0.999,
+                    // DARTS (architect.py) clips the weights' gradients only.
+                    EnableGradientClipping = false,
                 });
 
         private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> WeightOptimizer
@@ -627,6 +631,8 @@ namespace AiDotNet.NeuralNetworks
                 {
                     InitialLearningRate = WeightLearningRate,
                     InitialMomentum = WeightMomentum,
+                    EnableGradientClipping = true,
+                    MaxGradientNorm = WeightGradientNorm,
                 });
 
         private List<Tensor<T>> ArchitectureSources()
