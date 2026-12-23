@@ -277,7 +277,9 @@ public class LayerLearningRateGroupTests
         const int length = 8, width = 4;
         var network = new NeuralNetwork<double>(new NeuralNetworkArchitecture<double>(
             InputType.TwoDimensional, NeuralNetworkTaskType.Regression, NetworkComplexity.Simple,
-            inputHeight: length, inputWidth: width, outputSize: length * width, layers: new List<ILayer<double>> { layer }) { RandomSeed = 7 },
+            inputHeight: length, inputWidth: width,
+            // A dense layer declares only its last axis.
+            outputSize: layer is DenseLayer<double> ? width : length * width, layers: new List<ILayer<double>> { layer }) { RandomSeed = 7 },
             Optimizer<double>(optimizer, null), new MeanSquaredErrorLoss<double>());
         var x = Wave(3, length, width);
         var saved = TensorCodecOptions.Current;
