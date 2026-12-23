@@ -1,3 +1,4 @@
+using AiDotNet.Agentic.Models.Local;
 using AiDotNet.Extensions;
 using AiDotNet.Helpers;
 using AiDotNet.ModelLoading;
