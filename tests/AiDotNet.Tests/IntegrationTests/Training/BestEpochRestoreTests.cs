@@ -253,4 +253,30 @@ public sealed class BestEpochRestoreTests
         Assert.Equal(mean, norm.GetRunningMean().ToArray());
         Assert.Same(weights, ((LayerBase<float>)network.Layers[1]).GetTrainableParameters()[0]);
     }
+
+    /// <summary>State a layer carries from one forward to the next is put back too, also after a batch of another size.</summary>
+    [Theory]
+    [InlineData(2)]
+    [InlineData(3)]
+    public void CarriedState_IsPutBack(int laterBatch)
+    {
+        var block = new AiDotNet.NeuralNetworks.Layers.SSM.RWKV7Block<float>(4, 8, 2);
+        block.SetTrainingMode(false);
+        _ = block.Forward(Filled(21, 1.0, 2, 4, 8));
+        var kept = block.CopyInputSizedBuffers();
+        Assert.NotEmpty(kept);
+
+        _ = block.Forward(Filled(22, 1.0, laterBatch, 4, 8));
+        Assert.NotEqual(kept[0].Values, block.CopyInputSizedBuffers()[0].Values);
+
+        block.RestoreInputSizedBuffers(kept);
+        var restored = block.CopyInputSizedBuffers();
+        Assert.Equal(kept.Count, restored.Count);
+        for (int i = 0; i < kept.Count; i++)
+        {
+            Assert.Equal(kept[i].Name, restored[i].Name);
+            Assert.Equal(kept[i].Shape, restored[i].Shape);
+            Assert.Equal(kept[i].Values, restored[i].Values);
+        }
+    }
 }

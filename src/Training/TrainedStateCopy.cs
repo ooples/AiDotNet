@@ -46,6 +46,8 @@ internal sealed class TrainedStateCopy<T>
     private Dictionary<(object Owner, int Index), T[]> _values = new(OwnerComparer.Instance);
     private Dictionary<(object Owner, int Index), T[]> _reusable = new(OwnerComparer.Instance);
     private readonly Dictionary<ModelStateRegistry<T>.LiveState, object> _declared = new(EntryComparer.Instance);
+    private readonly Dictionary<object, IReadOnlyList<(string Name, int[] Shape, T[] Values)>> _inputSized
+        = new(TensorReferenceComparer<object>.Instance);
     private bool _captured;
 
     // Of the pass that is running.
@@ -65,6 +67,7 @@ internal sealed class TrainedStateCopy<T>
         _reusable = _values;
         _values = new Dictionary<(object Owner, int Index), T[]>(OwnerComparer.Instance);
         _declared.Clear();
+        _inputSized.Clear();
         Run(Pass.Capture);
         _reusable = new Dictionary<(object Owner, int Index), T[]>(OwnerComparer.Instance);
         _captured = true;
@@ -194,10 +197,10 @@ internal sealed class TrainedStateCopy<T>
 
             // Input-sized buffers are outside the flat parameter surface. Visit them
             // separately so they cannot hide legacy parameters in the length check
-            // below. LiveTensor deduplicates aliases across the whole network.
-            foreach (var buffer in concrete.GetRegisteredBufferState())
-                if (buffer.StateRole == ParameterSlotRole.InputSizedState)
-                    LiveTensor(layer, index++, buffer.Tensor);
+            // below. They are kept by name, because a later batch can replace them by
+            // ones of another size.
+            if (_pass == Pass.Capture) _inputSized[layer] = concrete.CopyInputSizedBuffers();
+            else if (_pass == Pass.Restore && _inputSized.TryGetValue(layer, out var buffers)) concrete.RestoreInputSizedBuffers(buffers);
         }
 
         foreach (var child in concrete?.GetTrainedStateSubLayers() ?? layer.GetSubLayers())
