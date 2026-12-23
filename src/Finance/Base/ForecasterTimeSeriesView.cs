@@ -61,6 +61,16 @@ internal sealed partial class ForecasterTimeSeriesView<T> : TimeSeriesModelBase<
             throw new ArgumentException(
                 $"{nameof(options.LagOrder)} and {nameof(options.LossFunction)} do not apply here: " +
                 "the network sets its own input length and loss.", nameof(options));
+        if (options.IncludeTrend != defaults.IncludeTrend)
+            throw new ArgumentException(
+                $"{nameof(options.IncludeTrend)} does not apply here; set {nameof(options.Trend)} to None to leave the trend in the series.",
+                nameof(options));
+        if (options.NumFeatures != defaults.NumFeatures || options.AutocorrelationCorrection != defaults.AutocorrelationCorrection
+            || options.ModelType != defaults.ModelType || options.DecompositionMethod is not null || options.UseIntercept != defaults.UseIntercept)
+            throw new ArgumentException(
+                $"{nameof(options.NumFeatures)}, {nameof(options.AutocorrelationCorrection)}, {nameof(options.ModelType)}, " +
+                $"{nameof(options.DecompositionMethod)} and {nameof(options.UseIntercept)} are settings of statistical models and have " +
+                "no effect on a neural forecaster.", nameof(options));
         if (network.ReadsRawValues && options.Trend is not (AiDotNet.Enums.AutoRegressiveTrend.Auto or AiDotNet.Enums.AutoRegressiveTrend.None))
             throw new ArgumentException(
                 $"{network.GetType().Name} reads the raw series, so {nameof(options.Trend)} = {options.Trend} would have no " +
@@ -72,6 +82,11 @@ internal sealed partial class ForecasterTimeSeriesView<T> : TimeSeriesModelBase<
                 nameof(options));
         _network = network;
     }
+
+    /// <inheritdoc/>
+    protected override void RegisterComponents()
+        => RegisterParameterComponent(
+            "network", new AiDotNet.Models.Parameters.ComponentAccessorParameterSource<T>(() => _network, optional: true));
 
     [ParameterAlias(nameof(_network))]
     private ForecastingModelBase<T> Network => _network
@@ -283,22 +298,30 @@ internal sealed partial class ForecasterTimeSeriesView<T> : TimeSeriesModelBase<
             throw new ArgumentException(
                 $"{Network.GetType().Name} was trained with {count} covariates: pass their values as exogenousVariables, one row for " +
                 $"each of the {steps} steps to forecast.", "exogenousVariables");
-        if (given.Columns != count || given.Rows != steps && given.Rows != history.Length + steps)
+        // A longer history may be the training series and what was observed since, such as the rows a build held out.
+        int newer = Math.Max(0, history.Length - _series.Length);
+        if (given.Columns != count || given.Rows != steps && given.Rows != newer + steps && given.Rows != history.Length + steps)
             throw new ArgumentException(
-                $"exogenousVariables must have {count} columns and {steps} rows, one per step to forecast (or {history.Length + steps}, " +
-                $"those of the history first); it is [{given.Rows}, {given.Columns}].", "exogenousVariables");
+                $"exogenousVariables must have {count} columns and {newer + steps} rows, one for each step after the training series " +
+                $"(or {history.Length + steps}, those of the whole history first); it is [{given.Rows}, {given.Columns}].",
+                "exogenousVariables");
         var rows = Standardized(given);
-        if (given.Rows != steps) return new(rows, end - history.Length);
+        if (given.Rows == history.Length + steps) return new(rows, end - history.Length);
 
         // Only the training series has covariates of its own here.
-        int compared = Math.Min(Math.Min(history.Length, Lookback), _series.Length);
-        double[] recent = ArimaEstimation.ToDoubles(history.GetSubVector(history.Length - compared, compared));
+        int compared = newer > 0 ? _series.Length : Math.Min(history.Length, Lookback);
+        double[] recent = ArimaEstimation.ToDoubles(history.GetSubVector(history.Length - newer - compared, compared));
         double[] trained = ArimaEstimation.ToDoubles(_series.GetSubVector(_series.Length - compared, compared));
         for (int i = 0; i < compared; i++)
-            if (end != _series.Length || Math.Abs(recent[i] - trained[i]) > 1e-6 * Math.Max(1.0, Math.Abs(trained[i])))
+            if (Math.Abs(recent[i] - trained[i]) > 1e-6 * Math.Max(1.0, Math.Abs(trained[i])))
                 throw new ArgumentException(
                     "This history is not the training series, so exogenousVariables needs a row for each of its " +
                     $"{history.Length} values too, before the {steps} rows of the steps to forecast.", "exogenousVariables");
+        if (given.Rows != newer + steps)
+            throw new ArgumentException(
+                $"This history goes on for {newer} values after the {_series.Length} the model was trained on (a build holds out the " +
+                $"last rows of its table), so exogenousVariables needs a row for each of them too, before the {steps} rows of the " +
+                "steps to forecast.", "exogenousVariables");
         return new(
             Engine.TensorConcatenate(new[] { Tensor<T>.FromMatrix(_covariates), Tensor<T>.FromMatrix(rows) }, 0).ToMatrix(), 0);
     }

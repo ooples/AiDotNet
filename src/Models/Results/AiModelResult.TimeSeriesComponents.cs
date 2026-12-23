@@ -205,7 +205,7 @@ public partial class AiModelResult<T, TInput, TOutput>
     /// <param name="history">The observed series to extend.</param>
     /// <param name="horizon">How many steps ahead to forecast.</param>
     /// <param name="exogenousVariables">Future values of any external drivers, one row per step ahead. A forecaster with covariates
-    /// needs the rows of the history first when that is not the training series.</param>
+    /// needs one row for every step after its training series, or those of the whole history first when that is another series.</param>
     /// <returns>The forecast, one value per step.</returns>
     /// <exception cref="NotSupportedException">The built model does not forecast from a supplied history.</exception>
     /// <remarks>
