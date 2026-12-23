@@ -250,14 +250,9 @@ def build(datasets):
     entry("PolynomialFeatures(degree=3) + LinearRegression() [bmi]", "PolynomialRegression", bmi, m.predict(bmi.xte),
           tol_closed_form(poly))
 
-    # Bayesian linear regression with a fixed isotropic Gaussian prior (precision alpha on every weight,
-    # intercept included) and noise precision beta: the posterior mean is ridge with lambda = alpha/beta
-    # on the design augmented with a ones column.
-    aug_tr = np.column_stack([np.ones(len(d.xtr)), d.xtr])
-    aug_te = np.column_stack([np.ones(len(d.xte)), d.xte])
-    m = lm.Ridge(alpha=1.0 / 1.0, fit_intercept=False, solver="cholesky").fit(aug_tr, d.ytr)
-    entry("sklearn.linear_model.Ridge(alpha=Alpha/Beta=1, fit_intercept=False) on [1, X]", "BayesianRegression", d,
-          m.predict(aug_te), tol_closed_form(aug_tr, intercept=False))
+    m = lm.BayesianRidge().fit(d.xtr, d.ytr)
+    entry("sklearn.linear_model.BayesianRidge()", "BayesianRegression", d, m.predict(d.xte),
+          tol_iterative(1e-8, "The same updates of the two precisions, stopped by the same rule, so only rounding differs."))
 
     m = PLSRegression(n_components=2, scale=True).fit(d.xtr, d.ytr)
     entry("sklearn.cross_decomposition.PLSRegression(n_components=2, scale=True)", "PartialLeastSquaresRegression", d,
@@ -480,21 +475,24 @@ def write_har():
     return path
 
 
-def gam_knots(column, count):
-    """GeneralizedAdditiveModel's knots: sorted training values at positions i * (n // (count + 1)), i = 1..count."""
-    s = np.sort(column)
-    step = len(s) // (count + 1)
-    return s[[i * step for i in range(1, count + 1)]]
+def smooth_additive_predictions(x, y, new, splines=20, degree=3, smoothing=0.6):
+    """pyGAM's LinearGAM, whose own fixture is generalized_additive_models.py: B-splines on equal intervals of each feature's
+    range, continued along their tangents, with the squared second differences of their coefficients penalized."""
+    from scipy.interpolate import BSpline
+    intervals = splines - degree
+    curves = BSpline(np.arange(-degree, intervals + degree + 1.0), np.eye(splines), degree)
 
+    def design(rows):
+        position = (rows - x.min(axis=0)) / (x.max(axis=0) - x.min(axis=0)) * intervals
+        inside = np.clip(position, 0, intervals)
+        return np.column_stack([curves(inside[:, j]) + (position - inside)[:, [j]] * curves.derivative()(inside[:, j])
+                                for j in range(rows.shape[1])])
 
-def additive_spline_design(x, knots_per_feature, degree):
-    """Per feature: x, x^2, ..., x^degree, then (x - k)_+^degree for every knot (the truncated-power spline basis)."""
-    cols = []
-    for j, knots in enumerate(knots_per_feature):
-        v = x[:, j]
-        cols += [v ** p for p in range(1, degree + 1)]
-        cols += [np.where(v > k, (v - k) ** degree, 0.0) for k in knots]
-    return np.column_stack(cols)
+    b = design(x)
+    differences = np.kron(np.eye(x.shape[1]), np.diff(np.eye(splines), 2, axis=0)) * np.sqrt(smoothing)
+    rows = np.vstack([b - b.mean(axis=0), differences])
+    coefficients = np.linalg.lstsq(rows, np.concatenate([y - y.mean(), np.zeros(len(differences))]), rcond=1e-12)[0]
+    return y.mean() + (design(new) - b.mean(axis=0)) @ coefficients
 
 
 def forward_stepwise(x, y, min_improvement):
@@ -633,13 +631,12 @@ def build_statistical(datasets):
           tol_iterative(1e-6, "Joint maximum likelihood of the mean and scale coefficients: SciPy BFGS then exact-Hessian Newton to gradient 1e-9, "
                               "AiDotNet RS cycles to deviance change 1e-12."))
 
-    # ---- additive regression splines, stepwise selection, RBF network ---------------------------
-    knots = [gam_knots(smooth.xtr[:, j], 3) for j in range(smooth.xtr.shape[1])]
-    design = additive_spline_design(smooth.xtr, knots, 3)
-    m = lm.LinearRegression().fit(design, smooth.ytr)
-    entry("LinearRegression() on the additive cubic truncated-power basis, 3 knots per feature [age, bmi, bp, s5]",
-          "GeneralizedAdditiveModel", smooth, m.predict(additive_spline_design(smooth.xte, knots, 3)),
-          tol_closed_form(design))
+    # ---- additive smooth curves, stepwise selection, RBF network ---------------------------
+    predictions = smooth_additive_predictions(smooth.xtr, smooth.ytr, smooth.xte)
+    entry("LinearGAM(lam=0.6, 20 cubic P-splines per feature): scipy BSpline design, numpy least squares with second "
+          "differences [age, bmi, bp, s5]", "GeneralizedAdditiveModel", smooth, predictions,
+          {"absolute": 0.0, "relative": 1e-8, "reason": "Penalized least squares solved directly on both sides; the splines "
+                                                        "of a feature add up to 1, so only predictions are comparable."})
 
     selected = forward_stepwise(d.xtr, d.ytr, 0.001)
     m = lm.LinearRegression().fit(d.xtr[:, selected], d.ytr)

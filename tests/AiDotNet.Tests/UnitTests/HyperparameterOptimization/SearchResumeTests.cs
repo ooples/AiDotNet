@@ -151,6 +151,32 @@ public sealed class SearchResumeTests : IDisposable
         Assert.Equal(0, _scored);
     }
 
+    /// <summary>The pruner compares new trials with those of before the interruption, epoch by epoch.</summary>
+    [Fact(Timeout = 300000)]
+    public async Task APrunedSearch_EndsLikeAnUninterruptedOne()
+    {
+        SearchOptions Pruned(SearchOptions options)
+        {
+            options.Pruner = new TrialPruner<double>(maximize: false, warmupSteps: 2);
+            return options;
+        }
+
+        var whole = await Run(Create("random"), Pruned(new SearchOptions { Scorer = Score, ScorerGreaterIsBetter = false }), trials: 8);
+        Assert.InRange(SearchOf(whole).PrunedTrials, 1, 6);
+        int all = _scored;
+        foreach (int stop in new[] { all / 3, all / 2, all - 1 })
+        {
+            _stopAt = stop;
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Run(Create("random"), Pruned(Kept()), trials: 8));
+            _stopAt = int.MaxValue;
+            var continued = await Run(Create("random"), Pruned(Kept()), trials: 8);
+            AssertSame(whole, continued);
+            Assert.Equal(
+                SearchOf(whole).AllTrials.Select(t => t.IntermediateValues), SearchOf(continued).AllTrials.Select(t => t.IntermediateValues));
+            Directory.Delete(_folder, recursive: true);
+        }
+    }
+
     /// <summary>Every place at which a search can stop, with and without folds, and a network that draws dropout masks.</summary>
     [Theory(Timeout = 600000)]
     [InlineData("asha", false)]

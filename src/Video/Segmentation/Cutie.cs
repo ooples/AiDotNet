@@ -78,7 +78,7 @@ namespace AiDotNet.Video.Segmentation;
                 ReferenceBatchSize = 16,
                 Source = "Cheng et al. 2024, Sec. 4: the AdamW optimizer with a learning rate of 1e-4, "
                         + "a batch size of 16 and a weight decay of 0.001.")]
-public partial class Cutie<T> : NeuralNetworkBase<T>
+public partial class Cutie<T> : NeuralNetworkBase<T>, AiDotNet.Interfaces.IVideoMaskPropagation<T>
 {
     private readonly CutieOptions _options;
 
@@ -359,6 +359,31 @@ public partial class Cutie<T> : NeuralNetworkBase<T>
 
         return masks;
     }
+
+    /// <inheritdoc/>
+    Tensor<T> AiDotNet.Interfaces.IVideoMaskPropagation<T>.PropagateMask(Tensor<T> frames, Tensor<T> mask, int maskFrame) =>
+        ComputerVision.Segmentation.Common.VideoMaskOps.Run(frames, mask, maskFrame, anyFrame: false, nameof(Cutie<T>), (video, regions) =>
+        {
+            // The memory of another video is put back afterwards.
+            var banks = new[] { _memoryBank };
+            var kept = banks.Select(bank => bank.ToArray()).ToArray();
+            bool training = IsTrainingMode;
+            SetTrainingMode(false);
+            try
+            {
+                return ComputerVision.Segmentation.Common.VideoMaskOps.EachObject(video.Count, regions, region =>
+                    TrackObject(video, Engine.Reshape(region, new[] { 1, 1, region.Shape[0], region.Shape[1] })));
+            }
+            finally
+            {
+                SetTrainingMode(training);
+                for (int i = 0; i < banks.Length; i++)
+                {
+                    banks[i].Clear();
+                    banks[i].AddRange(kept[i]);
+                }
+            }
+        });
 
     /// <summary>
     /// Segments a single frame using the current memory state.

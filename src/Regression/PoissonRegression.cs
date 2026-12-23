@@ -59,10 +59,6 @@ public partial class PoissonRegression<T> : RegressionBase<T>
     /// </value>
     private readonly PoissonRegressionOptions<T> _options;
 
-    /// <summary>
-    /// Minimum value for numerical stability guards to prevent division by zero.
-    /// </summary>
-    private const double MinSafeValue = 1e-10;
 
     /// <summary>
     /// Shift applied to y to make it positive (0 if y was already positive).
@@ -94,240 +90,46 @@ public partial class PoissonRegression<T> : RegressionBase<T>
         _options = options;
     }
 
-    /// <summary>
-    /// Trains the Poisson regression model on the provided data.
-    /// </summary>
-    /// <param name="x">The input features matrix where each row is a training example and each column is a feature.</param>
-    /// <param name="y">The target count values vector corresponding to each training example.</param>
+    /// <inheritdoc/>
+    public override void Train(Matrix<T> x, Vector<T> y) => TrainWeighted(x, y, null);
+
+    /// <inheritdoc/>
+    public override bool SupportsSampleWeights => true;
+
+    /// <summary>Fits the model by iteratively reweighted least squares.</summary>
     /// <remarks>
-    /// <para>
-    /// This method implements the iteratively reweighted least squares (IRLS) algorithm to fit the Poisson regression model.
-    /// The steps are:
-    /// 1. Initialize coefficients and intercept
-    /// 2. For each iteration:
-    ///    a. Compute the predicted mean (mu) using the current coefficients
-    ///    b. Compute the weights matrix (W) based on mu
-    ///    c. Compute the working response (z)
-    ///    d. Solve the weighted least squares problem to get new coefficients
-    ///    e. Check for convergence
-    /// </para>
-    /// <para>
-    /// For Beginners:
-    /// Training is the process where the model learns from your data. The algorithm starts with initial guesses
-    /// for the coefficients and then iteratively improves them until they converge to the best values. At each step,
-    /// it calculates predicted values, compares them to the actual values, and adjusts the coefficients to reduce
-    /// the difference. This process continues until the changes become very small (convergence) or until a maximum
-    /// number of iterations is reached.
-    /// </para>
+    /// The objective is half the weighted deviance plus the penalty of the configured regularizer: strength/2 times the
+    /// squared coefficients for L2, strength times their absolute values for L1, and their mix for Elastic Net. The
+    /// intercept is not penalized. A weight of 2 counts a row twice. Scikit-learn's <c>PoissonRegressor</c> with <c>alpha</c>
+    /// is an L2 strength of <c>alpha</c> times the sum of the weights.
     /// </remarks>
-    public override void Train(Matrix<T> x, Vector<T> y)
+    /// <param name="x">The features, one row per sample.</param>
+    /// <param name="y">The counts or rates, none below 0.</param>
+    /// <param name="sampleWeights">One weight per row, or null for 1 each.</param>
+    /// <exception cref="ArgumentException">A target is below 0.</exception>
+    protected override void TrainWeighted(Matrix<T> x, Vector<T> y, Vector<T>? sampleWeights)
     {
         ValidationHelper<T>.ValidateInputData(x, y);
-
-        // Poisson targets are non-negative counts (or rates), and zero is a valid -- often the commonest --
-        // count. This used to shift the target by |min| + 1 whenever it contained a zero, which fitted
-        // log(mu + 1) rather than log(mu) and moved every prediction on real count data.
+        var family = GeneralizedLinearFamily.Tweedie(1.0);
+        var (l1, l2) = GetPenalty();
+        var problem = GeneralizedLinearFit.Create(
+            x, y, _options.UseIntercept, l1, l2, sampleWeights, _options.DecompositionType, family, GetType().Name);
+        var fit = problem.Fit(family, GeneralizedLinearLink.Log, _options.MaxIterations, _options.Tolerance);
+        TrainingFeatureCount = x.Columns;
+        SetLeastSquaresFit(fit.ToLinearFit());
         _yShift = NumOps.Zero;
-        if (y.Length > 0)
-        {
-            T smallest = Engine.TensorMinValue(Tensor<T>.FromVector(y));
-            if (!NumOps.GreaterThanOrEquals(smallest, NumOps.Zero))
-            {
-                throw new ArgumentException(
-                    $"Poisson regression requires non-negative targets. Found value {NumOps.ToDouble(smallest)}.",
-                    nameof(y));
-            }
-        }
-
-        int numFeatures = x.Columns;
-        Coefficients = new Vector<T>(numFeatures);
-        // Initialize intercept to log(mean(y)) for better convergence
-        T meanY = Engine.Mean(y);
-        T minSafe = NumOps.FromDouble(MinSafeValue);
-        Intercept = NumOps.Log(NumOps.GreaterThan(meanY, minSafe) ? meanY : minSafe);
-
-        Matrix<T> xWithIntercept = x.AddColumn(Vector<T>.CreateDefault(x.Rows, NumOps.One));
-
-        // Ridge regularization added to the diagonal for numerical stability (loop invariant)
-        var minRegularization = MinSafeValue;
-        var userStrength = Regularization?.GetOptions().Strength ?? 0.0;
-        var effectiveStrength = NumOps.FromDouble(Math.Max(minRegularization, userStrength));
-
-        for (int iteration = 0; iteration < _options.MaxIterations; iteration++)
-        {
-            Vector<T> currentCoefficients = new([.. Coefficients, Intercept]);
-            Vector<T> mu = PredictMean(xWithIntercept, currentCoefficients);
-            Matrix<T> w = ComputeWeights(mu);
-            Vector<T> z = ComputeWorkingResponse(xWithIntercept, y, mu, currentCoefficients);
-
-            Matrix<T> xTw = xWithIntercept.Transpose().Multiply(w);
-            Matrix<T> xTwx = xTw.Multiply(xWithIntercept);
-            Vector<T> xTwz = xTw.Multiply(z);
-
-            // Add ridge regularization to ensure numerical stability
-            // This adds a small value to the diagonal to prevent singularity
-            xTwx = RegressionEngineOps2.AddDiagonal(xTwx, effectiveStrength);
-
-            Vector<T> newCoefficients = MatrixSolutionHelper.SolveLinearSystem(xTwx, xTwz, _options.DecompositionType);
-
-            // Apply regularization to the coefficients
-            if (Regularization != null)
-            {
-                newCoefficients = Regularization.Regularize(newCoefficients);
-            }
-
-            // Guard against NaN/Inf leaking out of the IRLS step. Even with
-            // ridge diagonal loading the qr/svd solve can produce non-finite
-            // entries when the reweighted x^t·w·x is numerically singular
-            // (e.g. when exp-clamping collapses most mu's to the floor),
-            // and propagating those poisons every subsequent predict() with
-            // nan. when we hit that, stop iterating with the last known-good
-            // coefficients rather than overwriting them — this mirrors how
-            // statsmodels' glm halts on a "linear algebra error".
-            bool hasBadEntry = !RegressionEngineOps2.AllFinite(newCoefficients);
-            if (hasBadEntry)
-                break;
-
-            if (HasConverged(currentCoefficients, newCoefficients))
-            {
-                break;
-            }
-
-            Coefficients = newCoefficients.GetSubVector(0, numFeatures);
-            Intercept = newCoefficients[numFeatures];
-        }
     }
 
-    /// <summary>
-    /// Predicts the mean (expected value) for the given input data using the current model parameters.
-    /// </summary>
-    /// <param name="x">The input features matrix, including the intercept column.</param>
-    /// <param name="coefficients">The model coefficients, including the intercept.</param>
-    /// <returns>A vector of predicted mean values.</returns>
-    /// <remarks>
-    /// <para>
-    /// This method computes the linear predictor (X * coefficients) and applies the exponential function
-    /// to get the predicted mean, as required by the Poisson regression model.
-    /// </para>
-    /// <para>
-    /// For Beginners:
-    /// In Poisson regression, we predict the expected count by first calculating a linear combination of
-    /// the input features and coefficients, then applying the exponential function to ensure the result
-    /// is always positive (since counts can't be negative).
-    /// </para>
-    /// </remarks>
-    private Vector<T> PredictMean(Matrix<T> x, Vector<T> coefficients)
-    {
-        var linearPredictor = x.Multiply(coefficients);
-        // Clamp linear predictor to prevent exp() overflow
-        // exp(20) ≈ 5e8, safe range
-        return Engine.Exp(Engine.Clamp(linearPredictor, NumOps.FromDouble(-20.0), NumOps.FromDouble(20.0)));
-    }
-
-    /// <summary>
-    /// Computes the weights matrix for the iteratively reweighted least squares algorithm.
-    /// </summary>
-    /// <param name="mu">The vector of predicted mean values.</param>
-    /// <returns>A diagonal matrix of weights.</returns>
-    /// <remarks>
-    /// <para>
-    /// For Poisson regression, the weights are equal to the predicted mean values.
-    /// </para>
-    /// <para>
-    /// For Beginners:
-    /// In the iterative fitting process, each observation is given a weight based on its predicted value.
-    /// For Poisson regression, observations with higher predicted counts get higher weights in the next iteration.
-    /// </para>
-    /// </remarks>
-    private Matrix<T> ComputeWeights(Vector<T> mu)
-    {
-        return Matrix<T>.CreateDiagonal(mu);
-    }
-
-    /// <summary>
-    /// Computes the working response for the iteratively reweighted least squares algorithm.
-    /// </summary>
-    /// <param name="x">The input features matrix, including the intercept column.</param>
-    /// <param name="y">The target count values vector.</param>
-    /// <param name="mu">The vector of predicted mean values.</param>
-    /// <param name="coefficients">The current model coefficients, including the intercept.</param>
-    /// <returns>The working response vector.</returns>
-    /// <remarks>
-    /// <para>
-    /// The working response is computed as eta + (y - mu) / mu, where eta is the linear predictor.
-    /// </para>
-    /// <para>
-    /// For Beginners:
-    /// The working response is an adjusted version of the target variable that helps the algorithm
-    /// converge to the correct solution. It combines the current predictions with the error term
-    /// (difference between actual and predicted values) in a way that's appropriate for the Poisson model.
-    /// </para>
-    /// </remarks>
-    private static Vector<T> ComputeWorkingResponse(Matrix<T> x, Vector<T> y, Vector<T> mu, Vector<T> coefficients)
-    {
-        var ops = MathHelper.GetNumericOperations<T>();
-        var engine = AiDotNetEngine.Current;
-        Vector<T> eta = x.Multiply(coefficients);
-        // Guard against near-zero mu to prevent division by zero (NaN poisoning)
-        var safeMu = RegressionEngineOps2.ClampMin(mu, ops.FromDouble(MinSafeValue));
-        var safeRatio = engine.Divide(engine.Subtract(y, safeMu), safeMu);
-        return engine.Add(eta, safeRatio);
-    }
-
-    /// <summary>
-    /// Checks if the algorithm has converged by comparing the change in coefficients.
-    /// </summary>
-    /// <param name="oldCoefficients">The coefficients from the previous iteration.</param>
-    /// <param name="newCoefficients">The coefficients from the current iteration.</param>
-    /// <returns>True if the change is less than the tolerance, indicating convergence; otherwise, false.</returns>
-    /// <remarks>
-    /// <para>
-    /// Convergence is determined by calculating the L2 norm (Euclidean distance) between the old and new coefficients
-    /// and checking if it's less than the specified tolerance.
-    /// </para>
-    /// <para>
-    /// For Beginners:
-    /// This method checks if the model has "settled down" and found the best solution. It does this by measuring
-    /// how much the coefficients changed in the last iteration. If the change is very small (less than the tolerance),
-    /// we consider the model to have converged and stop the training process.
-    /// </para>
-    /// </remarks>
-    private bool HasConverged(Vector<T> oldCoefficients, Vector<T> newCoefficients)
-    {
-        T diff = oldCoefficients.Subtract(newCoefficients).L2Norm();
-        return NumOps.LessThan(diff, NumOps.FromDouble(_options.Tolerance));
-    }
-
-    /// <summary>
-    /// Makes predictions for the given input data.
-    /// </summary>
-    /// <param name="x">The input features matrix where each row is an example and each column is a feature.</param>
-    /// <returns>A vector of predicted count values for each input example.</returns>
-    /// <remarks>
-    /// <para>
-    /// This method adds an intercept column to the input matrix, combines the coefficients and intercept,
-    /// and calls PredictMean to compute the predicted counts.
-    /// </para>
-    /// <para>
-    /// For Beginners:
-    /// After training, this method is used to make predictions on new data. It takes your input features,
-    /// applies the learned coefficients, and returns the predicted counts. The predictions are always
-    /// non-negative, which is appropriate for count data.
-    /// </para>
-    /// </remarks>
+    /// <summary>Predicts the expected count for every row.</summary>
+    /// <param name="x">The features, one row per sample.</param>
+    /// <returns>The predicted means.</returns>
     public override Vector<T> Predict(Matrix<T> x)
     {
-        Matrix<T> xWithIntercept = x.AddColumn(Vector<T>.CreateDefault(x.Rows, NumOps.One));
-        Vector<T> coefficientsWithIntercept = RegressionEngineOps2.Append(Coefficients, Intercept);
-
-        var predictions = PredictMean(xWithIntercept, coefficientsWithIntercept);
+        var means = GeneralizedLinearFit.Invert(base.Predict(x), GeneralizedLinearLink.Log);
 
         // Only a model serialized before the target shift was removed carries one.
-        if (NumOps.GreaterThan(_yShift, NumOps.Zero))
-        {
-            predictions = RegressionEngineOps2.AddScalar(predictions, NumOps.Negate(_yShift));
-        }
-
-        return predictions;
+        return NumOps.GreaterThan(_yShift, NumOps.Zero)
+            ? RegressionEngineOps2.AddScalar(means, NumOps.Negate(_yShift))
+            : means;
     }
 }

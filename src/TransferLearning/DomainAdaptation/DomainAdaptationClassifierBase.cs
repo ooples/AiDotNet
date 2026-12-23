@@ -327,21 +327,6 @@ public abstract partial class DomainAdaptationClassifierBase<T> : ProbabilisticC
         // and CausalDiscoveryBase do).
         using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
 
-        NumFeatures = x.Columns;
-        ClassLabels = ExtractClassLabels(y);
-        NumClasses = ClassLabels.Length;
-        TaskType = InferTaskType(y);
-
-        var random = options.Seed.HasValue
-            ? RandomHelper.CreateSeededRandom(options.Seed.Value)
-            : RandomHelper.CreateSecureRandom();
-
-        int hiddenUnits = options.HiddenUnits;
-        _hiddenWeights = GlorotUniform(NumFeatures, hiddenUnits, random);
-        _hiddenBias = new Tensor<T>(new[] { hiddenUnits });
-        _outputWeights = GlorotUniform(hiddenUnits, NumClasses, random);
-        _outputBias = new Tensor<T>(new[] { NumClasses });
-
         bool adapt = target is not null && target.Rows > 0 && options.AdaptationWeight > 0;
         if (adapt && target is not null)
         {
@@ -356,12 +341,31 @@ public abstract partial class DomainAdaptationClassifierBase<T> : ProbabilisticC
                     target.Rows < minimum ? nameof(target) : nameof(x));
         }
 
+        // A fitted model stays as it is when anything here is refused, so nothing is stored before this point.
+        var classLabels = ExtractClassLabels(y);
+
         // Per-row source weights from the class weights. Null when every weight is 1, so an unweighted run performs
         // exactly the update it always did.
-        var classIndex = GetClassIndexTensor(y).ToArray();
+        var classIndex = GetClassIndexTensor(y, classLabels).ToArray();
         var classWeights = TrainingWeights.ForClasses(
-            options, ClassLabels.Select(NumOps.ToDouble).ToArray(), classIndex, countingWeights: null);
+            options, classLabels.Select(NumOps.ToDouble).ToArray(), classIndex, countingWeights: null);
         double[]? rowWeights = TrainingWeights.ForRows(null, classWeights, classIndex, allowNegative: false);
+
+        NumFeatures = x.Columns;
+        ClassLabels = classLabels;
+        NumClasses = ClassLabels.Length;
+        TaskType = InferTaskType(y);
+
+        var random = options.Seed.HasValue
+            ? RandomHelper.CreateSeededRandom(options.Seed.Value)
+            : RandomHelper.CreateSecureRandom();
+
+        int hiddenUnits = options.HiddenUnits;
+        _hiddenWeights = GlorotUniform(NumFeatures, hiddenUnits, random);
+        _hiddenBias = new Tensor<T>(new[] { hiddenUnits });
+        _outputWeights = GlorotUniform(hiddenUnits, NumClasses, random);
+        _outputBias = new Tensor<T>(new[] { NumClasses });
+
         InitializeAuxiliaryParameters(hiddenUnits, NumClasses, random);
         if (adapt) InitializeAlignment(hiddenUnits, NumClasses, random);
 

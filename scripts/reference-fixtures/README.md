@@ -47,6 +47,25 @@ Each case's reference string must equal the `Reference` property of its `{Model}
 `LinearRegression`, `Ridge`, `Lasso` and `ElasticNet` fits on uncentred, unscaled, collinear, wide, constant-feature and
 tiny-target data. `LinearModelReferenceTests` reads it.
 
+## Bayesian and isotonic regression
+
+`bayesian_isotonic.py` writes `ModelFamilyTests/Regression/ReferenceData/bayesian_isotonic.json`: scikit-learn 1.10.0's
+`BayesianRidge` with estimated and fixed precisions on the data of `linear_models.py`, and its `IsotonicRegression` with every
+direction, bounds, weights and ties. `BayesianRegressionPaperTests` and `IsotonicRegressionPaperTests` read it.
+
+## Generalized linear models
+
+`generalized_linear_models.py` writes `ModelFamilyTests/Regression/ReferenceData/generalized_linear_models.json`:
+scikit-learn 1.10.0's `PoissonRegressor`, `GammaRegressor` and `TweedieRegressor`, and statsmodels 0.15.0's `GLM` with every
+link, its L1 penalty and `NegativeBinomial`, each with and without an intercept and row weights.
+`GeneralizedLinearModelReferenceTests` reads it.
+
+## Generalized additive models
+
+`generalized_additive_models.py` writes `ModelFamilyTests/Regression/ReferenceData/generalized_additive_models.json`: pyGAM
+0.12.0's predictions, degrees of freedom, dispersion and chosen smoothing for five distributions, and Bayesian intervals of
+the mean from the same matrices. `GeneralizedAdditiveModelPaperTests` reads it.
+
 ## Robust, beta and isotonic regression
 
 `robust_beta_isotonic.py` writes `ModelFamilyTests/Regression/ReferenceData/robust_beta_isotonic.json`: statsmodels'

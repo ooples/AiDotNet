@@ -124,6 +124,23 @@ public class HyperparameterSearchOptions<T, TInput, TOutput> : ModelOptions
     public string? ResumeLabel { get; set; }
 
     /// <summary>
+    /// Stops trials that look bad while they are still training, or <c>null</c> to finish every trial.
+    /// </summary>
+    /// <value>Default <c>null</c>.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> After every epoch the trial is scored on the validation rows, and the pruner compares the
+    /// score with those of the trials before it. <c>new TrialPruner&lt;double&gt;()</c> stops a trial that is worse than the
+    /// median. A search with many trials gets much shorter, at a small risk of stopping a setting that starts slowly.</para>
+    /// <para>It works with grid, random and Bayesian search and with models that train in epochs. ASHA, Hyperband and
+    /// population-based training stop weak trials themselves, so a pruner with them is an error, and so is one together
+    /// with <see cref="CrossValidator"/>. A stopped trial counts as pruned, not as failed, keeps the scores of its epochs and
+    /// cannot win.</para>
+    /// <para>The pruner is reset when the search starts. Its thresholds are in its own direction: for an error such as RMSE,
+    /// build it with <c>maximize: false</c>.</para>
+    /// </remarks>
+    public ITrialPruner<T>? Pruner { get; set; }
+
+    /// <summary>
     /// Builds each trial's model from that trial's values, or <c>null</c> to search the options of the configured model.
     /// </summary>
     /// <value>Default <c>null</c>.</value>

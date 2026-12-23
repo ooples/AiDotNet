@@ -146,14 +146,18 @@ internal sealed class SearchJournal : IDisposable
     }
 
     /// <summary>Writes down the trial that <see cref="Next"/> started last.</summary>
-    public void Record(IReadOnlyDictionary<string, object> values, double score, Exception? error)
+    /// <param name="epochScores">The scores after each epoch that a pruner saw, or none.</param>
+    public void Record(
+        IReadOnlyDictionary<string, object> values, double score, Exception? error, IReadOnlyList<double>? epochScores = null)
         => Write(PathOf(_next - 1), new Trial
         {
             Settings = Texts(values),
             Splits = _splits?.Save(),
             TrainingNotKept = _trainingNotKept,
-            Score = score.ToString("R", CultureInfo.InvariantCulture),
-            Error = error?.Message,
+            Score = Text(score),
+            EpochScores = epochScores is { Count: > 0 } ? epochScores.Select(Text).ToList() : null,
+            PrunedAfter = (error as TrialPrunedException)?.Epoch,
+            Error = error is TrialPrunedException ? null : error?.Message,
             InvalidSettings = error is ArgumentException,
         });
 
@@ -250,6 +254,10 @@ internal sealed class SearchJournal : IDisposable
 
     private string PathOf(int trial) => Path.Combine(_folder, $"trial-{trial.ToString("D5", CultureInfo.InvariantCulture)}.json");
 
+    private static string Text(double score) => score.ToString("R", CultureInfo.InvariantCulture);
+
+    private static double Number(string score) => double.Parse(score, NumberStyles.Float, CultureInfo.InvariantCulture);
+
     private static Dictionary<string, string> Texts(IReadOnlyDictionary<string, object> values)
         => values.ToDictionary(entry => entry.Key,
             entry => $"{entry.Value.GetType().Name} {SettingsDescription<double>.Text(entry.Value)}");
@@ -317,16 +325,25 @@ internal sealed class SearchJournal : IDisposable
         /// <summary>The score in the direction of its metric, as text that gives the same number back.</summary>
         public string Score { get; set; } = string.Empty;
 
+        /// <summary>The scores after each epoch, when the search has a pruner.</summary>
+        public List<string>? EpochScores { get; set; }
+
+        /// <summary>The epoch after which the pruner stopped the trial, or null.</summary>
+        public int? PrunedAfter { get; set; }
+
         /// <summary>Why the trial failed, or null.</summary>
         public string? Error { get; set; }
 
         /// <summary>Whether it failed because its settings are not allowed.</summary>
         public bool InvalidSettings { get; set; }
 
-        /// <summary>Gives the score, or fails the way the trial did.</summary>
+        public IEnumerable<double> ReadEpochScores() => EpochScores?.Select(Number) ?? Enumerable.Empty<double>();
+
+        /// <summary>Gives the score, or ends the way the trial did.</summary>
         public double ScoreOrThrow()
         {
-            if (Error is null) return double.Parse(Score, NumberStyles.Float, CultureInfo.InvariantCulture);
+            if (PrunedAfter is { } epoch) throw new TrialPrunedException(epoch);
+            if (Error is null) return Number(Score);
             throw InvalidSettings ? new ArgumentException(Error) : new InvalidOperationException(Error);
         }
     }

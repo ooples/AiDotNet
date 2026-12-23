@@ -61,7 +61,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         var own = new List<string>();
         if (options.Scorer is not null) own.Add(nameof(options.Scorer));
         if (options.ModelFactory is not null) own.Add(nameof(options.ModelFactory));
-        foreach (object? part in new object?[] { search, options.CrossValidator, optimizer })
+        foreach (object? part in new object?[] { search, options.CrossValidator, options.Pruner, optimizer })
         {
             if (part is not null && part.GetType().Assembly != typeof(SearchJournal).Assembly) own.Add(part.GetType().Name);
         }
@@ -90,6 +90,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         settings.Add("scorer is better when higher", options.Scorer is null ? null : options.ScorerGreaterIsBetter);
         settings.Add("RestartPromotedTrials", options.RestartPromotedTrials);
         settings.Add("cross-validator", options.CrossValidator);
+        settings.Add("pruner", options.Pruner);
         settings.Add("ResumeLabel", options.ResumeLabel);
 
         if (_modelFactorySession is null) DescribeModel(settings, model);

@@ -357,6 +357,16 @@ internal sealed class Sam2Runtime<T>
         return tracker.Propagate(frames.Count, t => Network.EncodeFeatures(Preprocess(frames[t], video: true)), prompts, freshReverse);
     }
 
+    /// <summary>Follows regions <c>[objects, H, W]</c> of one frame through a video, forwards and backwards; each frame's
+    /// probabilities <c>[objects, H, W]</c>.</summary>
+    public IReadOnlyList<Tensor<T>> Follow(IReadOnlyList<Tensor<T>> frames, Tensor<T> regions, int maskFrame, bool freshReverse = false)
+    {
+        int height = regions.Shape[1], width = regions.Shape[2];
+        return Common.VideoMaskOps.EachObject(frames.Count, regions, region =>
+            Track(frames, new Dictionary<int, Sam2Prompt<T>> { [maskFrame] = MaskPrompt(region, height, width) }, freshReverse)
+                .Select(output => VideoProbabilities(output, height, width)).ToArray());
+    }
+
     /// <summary>Segments one object through a set of images <c>[1, 3, H, W]</c> as a pseudo-video conditioned on a fresh
     /// self-sorting memory bank (Medical SAM 2), its draws seeded by <paramref name="seed"/>; every image's output.</summary>
     public Sam2FrameOutput<T>[] TrackImageSet(IReadOnlyList<Tensor<T>> images, IReadOnlyDictionary<int, Sam2Prompt<T>> prompts, int seed)

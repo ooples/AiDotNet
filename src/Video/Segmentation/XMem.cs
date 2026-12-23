@@ -79,7 +79,7 @@ namespace AiDotNet.Video.Segmentation;
                 ReferenceBatchSize = 8, Phase = TrainingPhase.FineTuning,
                 Source = "Cheng and Schwing 2022, Sec. 4: main training runs 110K iterations at a batch "
                         + "size of 8, otherwise as the pre-training stage.")]
-public partial class XMem<T> : NeuralNetworkBase<T>
+public partial class XMem<T> : NeuralNetworkBase<T>, AiDotNet.Interfaces.IVideoMaskPropagation<T>
 {
     private readonly XMemOptions _options;
 
@@ -277,6 +277,31 @@ public partial class XMem<T> : NeuralNetworkBase<T>
 
         return masks;
     }
+
+    /// <inheritdoc/>
+    Tensor<T> AiDotNet.Interfaces.IVideoMaskPropagation<T>.PropagateMask(Tensor<T> frames, Tensor<T> mask, int maskFrame) =>
+        ComputerVision.Segmentation.Common.VideoMaskOps.Run(frames, mask, maskFrame, anyFrame: false, nameof(XMem<T>), (video, regions) =>
+        {
+            // The memory of another video is put back afterwards.
+            var banks = new[] { _sensoryMemory, _workingMemory, _longTermMemory };
+            var kept = banks.Select(bank => bank.ToArray()).ToArray();
+            bool training = IsTrainingMode;
+            SetTrainingMode(false);
+            try
+            {
+                return ComputerVision.Segmentation.Common.VideoMaskOps.EachObject(video.Count, regions, region =>
+                    TrackObjectLongTerm(video, Engine.Reshape(region, new[] { 1, 1, region.Shape[0], region.Shape[1] })));
+            }
+            finally
+            {
+                SetTrainingMode(training);
+                for (int i = 0; i < banks.Length; i++)
+                {
+                    banks[i].Clear();
+                    banks[i].AddRange(kept[i]);
+                }
+            }
+        });
 
     /// <summary>
     /// Segments a single frame using the memory hierarchy.

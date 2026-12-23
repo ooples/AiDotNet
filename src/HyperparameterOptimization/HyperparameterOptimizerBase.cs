@@ -41,6 +41,9 @@ public abstract class HyperparameterOptimizerBase<T, TInput, TOutput> : IHyperpa
     /// </summary>
     internal virtual int? MaxResource => null;
 
+    /// <summary>The trial whose objective is being computed.</summary>
+    internal HyperparameterTrial<T>? RunningTrial { get; private set; }
+
     /// <summary>
     /// The search space being optimized.
     /// </summary>
@@ -249,6 +252,7 @@ public abstract class HyperparameterOptimizerBase<T, TInput, TOutput> : IHyperpa
             throw new ArgumentNullException(nameof(parameters));
 
         trial.Parameters = parameters;
+        RunningTrial = trial;
 
         try
         {
@@ -262,6 +266,10 @@ public abstract class HyperparameterOptimizerBase<T, TInput, TOutput> : IHyperpa
         catch (StackOverflowException)
         {
             throw;
+        }
+        catch (TrialPrunedException)
+        {
+            trial.Prune();
         }
         catch (ArgumentException ex)
         {
@@ -289,6 +297,10 @@ public abstract class HyperparameterOptimizerBase<T, TInput, TOutput> : IHyperpa
             // This ensures the optimization loop continues even if a trial fails unexpectedly
             trial.Fail();
             trial.UserAttributes["error"] = $"{ex.GetType().Name}: {ex.Message}";
+        }
+        finally
+        {
+            RunningTrial = null;
         }
     }
 

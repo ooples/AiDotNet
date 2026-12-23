@@ -30840,9 +30840,127 @@ AiDotNet.Diffusion.StyleTransfer.UniVSTMaskPropagation<T>.UniVSTMaskPropagation(
 *REMOVED*AiDotNet.NER.Options.SpanBasedNEROptions.NegativeSpanSampleRatio.get -> int
 *REMOVED*AiDotNet.NER.Options.SpanBasedNEROptions.NegativeSpanSampleRatio.set -> void
 *REMOVED*AiDotNet.NER.Options.SpanBasedNEROptions.UseNegativeSampling.get -> bool
-*REMOVED*AiDotNet.NER.Options.SpanBasedNEROptions.UseNegativeSampling.set -> void
 AiDotNet.NER.Options.SpanBasedNEROptions.NegativeSpansPerSentence.get -> int
 AiDotNet.NER.Options.SpanBasedNEROptions.NegativeSpansPerSentence.set -> void
 AiDotNet.NER.Options.SpanBasedNEROptions.UseNegativeSampling.get -> bool?
-AiDotNet.NER.Options.SpanBasedNEROptions.UseNegativeSampling.set -> void
-AiDotNet.Diffusion.StyleTransfer.UniVSTModel<T>.PropagateMask(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! frames, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! firstFrameMask) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.Diffusion.StyleTransfer.UniVSTModel<T>.PropagateMask(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! frames, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! mask, int maskFrame = 0) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.Interfaces.IVideoMaskPropagation<T>
+AiDotNet.Interfaces.IVideoMaskPropagation<T>.PropagateMask(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! frames, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! mask, int maskFrame = 0) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>.PropagateMask(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! frames, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! mask, int maskFrame = 0) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.Models.Options.BayesianRegressionOptions<T>.Alpha.get -> double
+*REMOVED*AiDotNet.Models.Options.BayesianRegressionOptions<T>.Beta.get -> double
+AiDotNet.Models.Options.BayesianRegressionOptions<T>.Alpha.get -> double?
+AiDotNet.Models.Options.BayesianRegressionOptions<T>.Beta.get -> double?
+AiDotNet.Models.Options.BayesianRegressionOptions<T>.MaxIterations.get -> int
+AiDotNet.Models.Options.BayesianRegressionOptions<T>.MaxIterations.set -> void
+AiDotNet.Models.Options.BayesianRegressionOptions<T>.Tolerance.get -> double
+AiDotNet.Models.Options.BayesianRegressionOptions<T>.Tolerance.set -> void
+override AiDotNet.Regression.BayesianRegression<T>.SupportsSampleWeights.get -> bool
+override AiDotNet.Regression.BayesianRegression<T>.TrainWeighted(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y, AiDotNet.Tensors.LinearAlgebra.Vector<T>? sampleWeights) -> void
+*REMOVED*AiDotNet.Regression.IsotonicRegression<T>.IsotonicRegression(AiDotNet.Models.Options.NonLinearRegressionOptions? options = null, AiDotNet.Interfaces.IRegularization<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>? regularization = null) -> void
+AiDotNet.Regression.IsotonicRegression<T>.IsotonicRegression(AiDotNet.Models.Options.IsotonicRegressionOptions? options = null) -> void
+AiDotNet.Enums.IsotonicDirection
+AiDotNet.Enums.IsotonicOutOfRange
+AiDotNet.Enums.IsotonicDirection.Increasing = 0 -> AiDotNet.Enums.IsotonicDirection
+AiDotNet.Enums.IsotonicDirection.Decreasing = 1 -> AiDotNet.Enums.IsotonicDirection
+AiDotNet.Enums.IsotonicDirection.Auto = 2 -> AiDotNet.Enums.IsotonicDirection
+AiDotNet.Enums.IsotonicOutOfRange.Clip = 0 -> AiDotNet.Enums.IsotonicOutOfRange
+AiDotNet.Enums.IsotonicOutOfRange.NaN = 1 -> AiDotNet.Enums.IsotonicOutOfRange
+AiDotNet.Enums.IsotonicOutOfRange.Throw = 2 -> AiDotNet.Enums.IsotonicOutOfRange
+AiDotNet.Models.Options.IsotonicRegressionOptions
+AiDotNet.Models.Options.IsotonicRegressionOptions.IsotonicRegressionOptions() -> void
+AiDotNet.Models.Options.IsotonicRegressionOptions.Direction.get -> AiDotNet.Enums.IsotonicDirection
+AiDotNet.Models.Options.IsotonicRegressionOptions.Direction.set -> void
+AiDotNet.Models.Options.IsotonicRegressionOptions.LowerBound.get -> double?
+AiDotNet.Models.Options.IsotonicRegressionOptions.LowerBound.set -> void
+AiDotNet.Models.Options.IsotonicRegressionOptions.UpperBound.get -> double?
+AiDotNet.Models.Options.IsotonicRegressionOptions.UpperBound.set -> void
+AiDotNet.Models.Options.IsotonicRegressionOptions.OutOfRange.get -> AiDotNet.Enums.IsotonicOutOfRange
+AiDotNet.Models.Options.IsotonicRegressionOptions.OutOfRange.set -> void
+override AiDotNet.Regression.IsotonicRegression<T>.GetOptions() -> AiDotNet.Models.Options.ModelOptions!
+override AiDotNet.Regression.IsotonicRegression<T>.SupportsSampleWeights.get -> bool
+override AiDotNet.Regression.IsotonicRegression<T>.TrainWeighted(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y, AiDotNet.Tensors.LinearAlgebra.Vector<T>? sampleWeights) -> void
+*REMOVED*AiDotNet.Regression.BayesianRegression<T>.BayesianRegression(AiDotNet.Models.Options.BayesianRegressionOptions<T>? bayesianOptions = null, AiDotNet.Interfaces.IRegularization<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>? regularization = null) -> void
+AiDotNet.Regression.BayesianRegression<T>.BayesianRegression(AiDotNet.Models.Options.BayesianRegressionOptions<T>? bayesianOptions = null) -> void
+AiDotNet.Regression.BayesianRegression<T>.NoisePrecision.get -> double?
+AiDotNet.Regression.BayesianRegression<T>.PriorPrecision.get -> double?
+*REMOVED*AiDotNet.Models.Options.GammaRegressionOptions<T>.InitialDispersion.get -> double
+*REMOVED*AiDotNet.Models.Options.GammaRegressionOptions<T>.InitialDispersion.set -> void
+*REMOVED*AiDotNet.Models.Options.InverseGaussianRegressionOptions<T>.InitialDispersion.get -> double
+*REMOVED*AiDotNet.Models.Options.InverseGaussianRegressionOptions<T>.InitialDispersion.set -> void
+*REMOVED*AiDotNet.Models.Options.TweedieRegressionOptions<T>.InitialDispersion.get -> double
+*REMOVED*AiDotNet.Models.Options.TweedieRegressionOptions<T>.InitialDispersion.set -> void
+*REMOVED*override AiDotNet.Regression.NegativeBinomialRegression<T>.Predict(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! X) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+*REMOVED*override AiDotNet.Regression.NegativeBinomialRegression<T>.Train(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! X, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> void
+AiDotNet.Models.Options.GammaRegressionOptions<T>.Dispersion.get -> double?
+AiDotNet.Models.Options.GammaRegressionOptions<T>.Dispersion.set -> void
+AiDotNet.Models.Options.InverseGaussianRegressionOptions<T>.Dispersion.get -> double?
+AiDotNet.Models.Options.InverseGaussianRegressionOptions<T>.Dispersion.set -> void
+AiDotNet.Models.Options.TweedieRegressionOptions<T>.Dispersion.get -> double?
+AiDotNet.Models.Options.TweedieRegressionOptions<T>.Dispersion.set -> void
+AiDotNet.Models.Options.NegativeBinomialRegressionOptions<T>.Dispersion.get -> double?
+AiDotNet.Models.Options.NegativeBinomialRegressionOptions<T>.Dispersion.set -> void
+AiDotNet.Regression.NegativeBinomialRegression<T>.Dispersion.get -> T
+override AiDotNet.Regression.PoissonRegression<T>.SupportsSampleWeights.get -> bool
+override AiDotNet.Regression.PoissonRegression<T>.TrainWeighted(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y, AiDotNet.Tensors.LinearAlgebra.Vector<T>? sampleWeights) -> void
+override AiDotNet.Regression.GammaRegression<T>.SupportsSampleWeights.get -> bool
+override AiDotNet.Regression.GammaRegression<T>.TrainWeighted(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y, AiDotNet.Tensors.LinearAlgebra.Vector<T>? sampleWeights) -> void
+override AiDotNet.Regression.InverseGaussianRegression<T>.SupportsSampleWeights.get -> bool
+override AiDotNet.Regression.InverseGaussianRegression<T>.TrainWeighted(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y, AiDotNet.Tensors.LinearAlgebra.Vector<T>? sampleWeights) -> void
+override AiDotNet.Regression.TweedieRegression<T>.SupportsSampleWeights.get -> bool
+override AiDotNet.Regression.TweedieRegression<T>.TrainWeighted(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y, AiDotNet.Tensors.LinearAlgebra.Vector<T>? sampleWeights) -> void
+override AiDotNet.Regression.NegativeBinomialRegression<T>.SupportsSampleWeights.get -> bool
+override AiDotNet.Regression.NegativeBinomialRegression<T>.TrainWeighted(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y, AiDotNet.Tensors.LinearAlgebra.Vector<T>? sampleWeights) -> void
+override AiDotNet.Regression.NegativeBinomialRegression<T>.Predict(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+override AiDotNet.Regression.NegativeBinomialRegression<T>.Train(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> void
+AiDotNet.Enums.AdditiveModelDistribution
+AiDotNet.Enums.AdditiveModelDistribution.Normal = 0 -> AiDotNet.Enums.AdditiveModelDistribution
+AiDotNet.Enums.AdditiveModelDistribution.Poisson = 1 -> AiDotNet.Enums.AdditiveModelDistribution
+AiDotNet.Enums.AdditiveModelDistribution.Gamma = 2 -> AiDotNet.Enums.AdditiveModelDistribution
+AiDotNet.Enums.AdditiveModelDistribution.InverseGaussian = 3 -> AiDotNet.Enums.AdditiveModelDistribution
+AiDotNet.Enums.AdditiveModelDistribution.Binomial = 4 -> AiDotNet.Enums.AdditiveModelDistribution
+AiDotNet.Enums.AdditiveModelLink
+AiDotNet.Enums.AdditiveModelLink.Automatic = 0 -> AiDotNet.Enums.AdditiveModelLink
+AiDotNet.Enums.AdditiveModelLink.Identity = 1 -> AiDotNet.Enums.AdditiveModelLink
+AiDotNet.Enums.AdditiveModelLink.Log = 2 -> AiDotNet.Enums.AdditiveModelLink
+AiDotNet.Enums.AdditiveModelLink.Logit = 3 -> AiDotNet.Enums.AdditiveModelLink
+AiDotNet.Enums.AdditiveModelLink.Inverse = 4 -> AiDotNet.Enums.AdditiveModelLink
+AiDotNet.Models.Options.GeneralizedAdditiveModelOptions<T>.Smoothing.get -> double?
+AiDotNet.Models.Options.GeneralizedAdditiveModelOptions<T>.Smoothing.set -> void
+AiDotNet.Models.Options.GeneralizedAdditiveModelOptions<T>.SmoothingCandidates.get -> double[]!
+AiDotNet.Models.Options.GeneralizedAdditiveModelOptions<T>.SmoothingCandidates.set -> void
+AiDotNet.Models.Options.GeneralizedAdditiveModelOptions<T>.SelectionPenalty.get -> double
+AiDotNet.Models.Options.GeneralizedAdditiveModelOptions<T>.SelectionPenalty.set -> void
+AiDotNet.Models.Options.GeneralizedAdditiveModelOptions<T>.PenaltyOrder.get -> int
+AiDotNet.Models.Options.GeneralizedAdditiveModelOptions<T>.PenaltyOrder.set -> void
+AiDotNet.Models.Options.GeneralizedAdditiveModelOptions<T>.Distribution.get -> AiDotNet.Enums.AdditiveModelDistribution
+AiDotNet.Models.Options.GeneralizedAdditiveModelOptions<T>.Distribution.set -> void
+AiDotNet.Models.Options.GeneralizedAdditiveModelOptions<T>.Link.get -> AiDotNet.Enums.AdditiveModelLink
+AiDotNet.Models.Options.GeneralizedAdditiveModelOptions<T>.Link.set -> void
+AiDotNet.Models.Options.GeneralizedAdditiveModelOptions<T>.MaxIterations.get -> int
+AiDotNet.Models.Options.GeneralizedAdditiveModelOptions<T>.MaxIterations.set -> void
+AiDotNet.Models.Options.GeneralizedAdditiveModelOptions<T>.Tolerance.get -> double
+AiDotNet.Models.Options.GeneralizedAdditiveModelOptions<T>.Tolerance.set -> void
+AiDotNet.Models.Options.GeneralizedAdditiveModelOptions<T>.Validate() -> void
+AiDotNet.Regression.GeneralizedAdditiveModel<T>.Dispersion.get -> T
+AiDotNet.Regression.GeneralizedAdditiveModel<T>.Smoothing.get -> T
+AiDotNet.Regression.GeneralizedAdditiveModel<T>.EffectiveDegreesOfFreedom.get -> T
+AiDotNet.Regression.GeneralizedAdditiveModel<T>.PartialEffect(int featureIndex, AiDotNet.Tensors.LinearAlgebra.Vector<T>! values) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+AiDotNet.Regression.GeneralizedAdditiveModel<T>.PredictMeanInterval(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! input, double confidenceLevel = 0.95) -> (AiDotNet.Tensors.LinearAlgebra.Vector<T>! Lower, AiDotNet.Tensors.LinearAlgebra.Vector<T>! Upper)
+override AiDotNet.Regression.GeneralizedAdditiveModel<T>.SupportsSampleWeights.get -> bool
+override AiDotNet.Regression.GeneralizedAdditiveModel<T>.TrainWeighted(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y, AiDotNet.Tensors.LinearAlgebra.Vector<T>? sampleWeights) -> void
+override AiDotNet.Regression.GeneralizedAdditiveModel<T>.GetInputShape() -> int[]!
+override AiDotNet.Regression.GeneralizedAdditiveModel<T>.IsFeatureUsed(int featureIndex) -> bool
+override AiDotNet.Regression.GeneralizedAdditiveModel<T>.GetActiveFeatureIndices() -> System.Collections.Generic.IEnumerable<int>!
+override AiDotNet.Regression.GeneralizedAdditiveModel<T>.SetActiveFeatureIndices(System.Collections.Generic.IEnumerable<int>! featureIndices) -> void
+override AiDotNet.Regression.GeneralizedAdditiveModel<T>.ComputeGradients(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! input, AiDotNet.Tensors.LinearAlgebra.Vector<T>! target, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+AiDotNet.Interfaces.ITrialPruner<T>
+AiDotNet.Interfaces.ITrialPruner<T>.Maximize.get -> bool
+AiDotNet.Interfaces.ITrialPruner<T>.ReportAndCheckPrune(AiDotNet.Models.HyperparameterTrial<T>! trial, int step, T value) -> bool
+AiDotNet.Interfaces.ITrialPruner<T>.Reset() -> void
+AiDotNet.Models.Options.HyperparameterSearchOptions<T, TInput, TOutput>.Pruner.get -> AiDotNet.Interfaces.ITrialPruner<T>?
+AiDotNet.Models.Options.HyperparameterSearchOptions<T, TInput, TOutput>.Pruner.set -> void
+AiDotNet.HyperparameterOptimization.TrialPruner<T>.Maximize.get -> bool
+*REMOVED*AiDotNet.HyperparameterOptimization.TrialPruner<T>.TrialPruner(bool maximize = true, AiDotNet.HyperparameterOptimization.PruningStrategy strategy = AiDotNet.HyperparameterOptimization.PruningStrategy.MedianPruning, double percentile = 50, int warmupSteps = 3, int checkInterval = 1) -> void
+AiDotNet.HyperparameterOptimization.TrialPruner<T>.TrialPruner(bool maximize = true, AiDotNet.HyperparameterOptimization.PruningStrategy strategy = AiDotNet.HyperparameterOptimization.PruningStrategy.MedianPruning, double percentile = 50, int warmupSteps = 3, int checkInterval = 1, double? threshold = null) -> void
+*REMOVED*AiDotNet.HyperparameterOptimization.TrialPruner<T>.MarkComplete(string! trialId) -> void

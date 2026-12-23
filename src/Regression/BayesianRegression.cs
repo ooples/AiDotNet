@@ -90,36 +90,38 @@ public partial class BayesianRegression<T> : RegressionBase<T>
     [Buffer(Availability = Models.Parameters.ParameterAvailability.Fit)]
     private Matrix<T> _kernelTrainingFeatures = new(0, 0);
 
+    /// <summary>The means of the design's columns, which the posterior covariance is relative to.</summary>
+    [Buffer(Availability = Models.Parameters.ParameterAvailability.Fit)]
+    private Vector<T> _designMeans = new(0);
+
+    /// <summary>The fitted precisions of the prior and of the noise.</summary>
+    [Buffer(Availability = Models.Parameters.ParameterAvailability.Fit)]
+    private Vector<T> _precisions = new(0);
+
     /// <summary>
-    /// Initializes a new instance of the <see cref="BayesianRegression{T}"/> class with the specified options and regularization.
+    /// Initializes a new instance of the <see cref="BayesianRegression{T}"/> class with the specified options.
     /// </summary>
     /// <param name="bayesianOptions">The options for configuring the Bayesian regression algorithm. If null, default options are used.</param>
-    /// <param name="regularization">Optional regularization to prevent overfitting.</param>
     /// <remarks>
     /// <para>
-    /// The constructor initializes the Bayesian regression model with the specified options and regularization.
+    /// The constructor initializes the Bayesian regression model with the specified options. The prior is the regularization.
     /// The options control parameters such as the prior precision (alpha), noise precision (beta),
     /// kernel type, and kernel-specific parameters.
     /// </para>
     /// <para><b>For Beginners:</b> This creates a new Bayesian regression model with specific settings.
     /// 
     /// The options parameter controls important settings like:
-    /// - Alpha: Controls the strength of the prior belief about parameters (higher = stronger prior)
-    /// - Beta: Controls the assumed noise level in the data (higher = less noise)
+    /// - Alpha: The strength of the prior belief that coefficients are small (higher = stronger); estimated by default
+    /// - Beta: How little noise the data has (higher = less noise); estimated by default
     /// - KernelType: Specifies what kind of relationship pattern to look for (linear, curved, etc.)
     /// - DecompositionType: Technical setting for how certain matrix operations are performed
-    /// 
-    /// The regularization parameter helps prevent "overfitting" - a situation where the model works well
-    /// on training data but poorly on new data because it's too closely tailored to the specific examples
-    /// it was trained on.
     /// 
     /// If you're not sure what values to use, the default options typically provide a good starting point
     /// for many regression problems.
     /// </para>
     /// </remarks>
-    public BayesianRegression(BayesianRegressionOptions<T>? bayesianOptions = null,
-                              IRegularization<T, Matrix<T>, Vector<T>>? regularization = null)
-        : base(bayesianOptions ??= new BayesianRegressionOptions<T>(), regularization)
+    public BayesianRegression(BayesianRegressionOptions<T>? bayesianOptions = null)
+        : base(bayesianOptions ??= new BayesianRegressionOptions<T>())
     {
         _bayesOptions = bayesianOptions;
         _posteriorCovariance = new Matrix<T>(0, 0);
@@ -147,98 +149,81 @@ public partial class BayesianRegression<T> : RegressionBase<T>
     /// <param name="y">The target values vector corresponding to the input samples.</param>
     /// <remarks>
     /// <para>
-    /// This method implements Bayesian inference for linear regression. It computes the posterior distribution
-    /// over the regression coefficients given the input data, target values, and prior distribution.
-    /// The main steps of the algorithm are:
-    /// 1. Preprocess the input data (add intercept, apply kernel, regularize)
-    /// 2. Compute the prior precision matrix (inverse of prior covariance)
-    /// 3. Compute the data likelihood precision matrix
-    /// 4. Compute the posterior precision matrix (prior + likelihood)
-    /// 5. Invert the posterior precision to get the posterior covariance
-    /// 6. Compute the posterior mean (coefficients)
+    /// This method computes the posterior distribution of the coefficients. The precision of the prior and that of the noise
+    /// are estimated from the data by maximizing the evidence, exactly as scikit-learn's <c>BayesianRidge</c> does, unless
+    /// <see cref="BayesianRegressionOptions{T}.Alpha"/> or <see cref="BayesianRegressionOptions{T}.Beta"/> fixes them. The
+    /// intercept has a flat prior, so shifting all targets shifts all predictions.
     /// </para>
     /// <para><b>For Beginners:</b> This method teaches the model to make predictions based on your training data.
-    /// 
-    /// Here's what happens during training:
-    /// 1. The method first prepares your data:
-    ///    - It adds a constant term if you're using an intercept (like y-intercept in a line equation)
-    ///    - It applies a kernel transformation if you've selected a non-linear kernel
-    ///    - It applies regularization to help prevent overfitting
-    /// 
-    /// 2. Then it uses Bayesian math to:
-    ///    - Calculate how much to trust the prior beliefs (prior precision)
-    ///    - Calculate how much to trust the data (design precision)
-    ///    - Combine these to get the final model parameters
-    ///    - Store information about uncertainty for later use
-    /// 
+    ///
+    /// It repeats two steps until nothing changes any more:
+    /// 1. Find the most likely coefficients, given how noisy the data and how large the coefficients are thought to be
+    /// 2. Look at the result and update both of those beliefs
+    ///
     /// Unlike regular regression that gives single "best" values for each coefficient,
     /// Bayesian regression captures a distribution of likely values, which allows it to
     /// estimate uncertainty in its predictions.
     /// </para>
     /// </remarks>
-    public override void Train(Matrix<T> x, Vector<T> y)
+    public override void Train(Matrix<T> x, Vector<T> y) => TrainWeighted(x, y, null);
+
+    /// <summary>
+    /// Gets the precision (one over the variance) of the coefficients' prior that the model was fitted with: the estimate, or
+    /// <see cref="BayesianRegressionOptions{T}.Alpha"/> when that is set. Null before training.
+    /// </summary>
+    /// <remarks>
+    /// <para>It is <c>lambda_</c> of scikit-learn's <c>BayesianRidge</c>.</para>
+    /// <para><b>For Beginners:</b> A large value means the data gave little reason to move the coefficients away from zero.</para>
+    /// </remarks>
+    public double? PriorPrecision => _precisions.Length == 2 ? NumOps.ToDouble(_precisions[0]) : null;
+
+    /// <summary>
+    /// Gets the precision (one over the variance) of the noise in the targets that the model was fitted with: the estimate, or
+    /// <see cref="BayesianRegressionOptions{T}.Beta"/> when that is set. Null before training.
+    /// </summary>
+    /// <remarks>
+    /// <para>It is <c>alpha_</c> of scikit-learn's <c>BayesianRidge</c>.</para>
+    /// <para><b>For Beginners:</b> One over the square root of this value is the typical distance between a target and the
+    /// line.</para>
+    /// </remarks>
+    public double? NoisePrecision => _precisions.Length == 2 ? NumOps.ToDouble(_precisions[1]) : null;
+
+    /// <inheritdoc/>
+    public override bool SupportsSampleWeights => true;
+
+    /// <inheritdoc/>
+    /// <remarks>A row of weight 2 counts as two rows with the same values, except in the kernel's centres.</remarks>
+    protected override void TrainWeighted(Matrix<T> x, Vector<T> y, Vector<T>? sampleWeights)
     {
-        int n = x.Rows;
-        int d = x.Columns;
-        TrainingFeatureCount = d;
-
-        // This method previously fitted ORDINARY LEAST SQUARES and returned immediately. The
-        // guard that followed it was written as a condition but is always true for any real
-        // problem, so it acted as an unconditional return and left the real estimation below
-        // unreachable: callers received a plain linear least-squares fit from a model named for a
-        // different algorithm. The real estimation now runs.
-
-        if (_bayesOptions.KernelType == KernelType.Linear)
+        static void Positive(double? value, string name)
         {
-            _kernelTrainingFeatures = new Matrix<T>(0, 0);
-            if (Options.UseIntercept)
-            {
-                x = x.AddConstantColumn(NumOps.One);
-            }
+            if (value is { } given && !(given > 0 && !double.IsInfinity(given)))
+                throw new ArgumentOutOfRangeException(name, given, "A precision must be positive and finite, or null to estimate it.");
         }
-        else
+        Positive(_bayesOptions.Alpha, nameof(_bayesOptions.Alpha));
+        Positive(_bayesOptions.Beta, nameof(_bayesOptions.Beta));
+        if (_bayesOptions.MaxIterations < 1)
+            throw new ArgumentOutOfRangeException(nameof(_bayesOptions.MaxIterations), _bayesOptions.MaxIterations, "At least one iteration is needed.");
+        if (!(_bayesOptions.Tolerance >= 0))
+            throw new ArgumentOutOfRangeException(nameof(_bayesOptions.Tolerance), _bayesOptions.Tolerance, "The tolerance cannot be negative.");
+
+        TrainingFeatureCount = x.Columns;
+        // Kernel Bayesian regression works in the space of the training rows. Its copy of them is what prediction compares
+        // new rows with.
+        _kernelTrainingFeatures = _bayesOptions.KernelType == KernelType.Linear ? new Matrix<T>(0, 0) : x.Clone();
+        var fit = BayesianLinearFit.Fit(ApplyKernel(x), y, Options.UseIntercept, sampleWeights, _bayesOptions.Alpha, _bayesOptions.Beta,
+            _bayesOptions.MaxIterations, _bayesOptions.Tolerance, _bayesOptions.DecompositionType);
+        if (!fit.Converged && (_bayesOptions.Alpha is null || _bayesOptions.Beta is null))
         {
-            // Kernel Bayesian regression operates in the n-dimensional dual feature space. Keep
-            // an owned copy of the centres so prediction can build K(test, train), not K(test,test).
-            _kernelTrainingFeatures = x.Clone();
-            x = ApplyKernel(_kernelTrainingFeatures);
-            if (Options.UseIntercept)
-            {
-                x = x.AddConstantColumn(NumOps.One);
-            }
+            System.Diagnostics.Trace.TraceWarning(
+                $"[AiDotNet] Warning: BayesianRegression's precisions did not settle in {fit.Iterations} iterations. Raise MaxIterations.");
         }
-        d = x.Columns;
 
-        // Note: Bayesian regression has built-in regularization through the prior precision (alpha).
-        // Additional regularization is not applied through data transformation.
-
-        // Compute prior precision (inverse of prior covariance)
-        var priorPrecision = Matrix<T>.CreateIdentity(d).Multiply(NumOps.FromDouble(_bayesOptions.Alpha));
-
-        // Compute the design matrix precision
-        var noisePrecision = NumOps.FromDouble(_bayesOptions.Beta);
-        var designPrecision = x.Transpose().Multiply(x).Multiply(noisePrecision);
-
-        // Compute posterior precision and covariance
-        var posteriorPrecision = priorPrecision.Add(designPrecision);
-
-        // Use the factory to create the appropriate decomposition
-        var decomposition = MatrixDecompositionFactory.CreateDecomposition(posteriorPrecision, _bayesOptions.DecompositionType);
-        _posteriorCovariance = MatrixHelper<T>.InvertUsingDecomposition(decomposition);
-
-        // Compute posterior mean (coefficients)
-        var xTy = x.Transpose().Multiply(y).Multiply(noisePrecision);
-        var coeffs = _posteriorCovariance.Multiply(xTy);
-
-        if (Options.UseIntercept)
-        {
-            Intercept = coeffs[0];
-            Coefficients = new Vector<T>([.. coeffs.Skip(1)]);
-        }
-        else
-        {
-            Coefficients = coeffs;
-        }
+        Coefficients = new Vector<T>(ConversionsHelper.FromDoubles<T>(fit.Coefficients));
+        Intercept = NumOps.FromDouble(fit.Intercept);
+        _posteriorCovariance = Tensor<double>.FromMatrix(fit.Covariance).Cast<T>().ToMatrix();
+        _designMeans = new Vector<T>(ConversionsHelper.FromDoubles<T>(fit.Means));
+        _precisions = new Vector<T>(ConversionsHelper.FromDoubles<T>(new[] { fit.PriorPrecision, fit.NoisePrecision }));
     }
 
     /// <summary>
@@ -250,17 +235,13 @@ public partial class BayesianRegression<T> : RegressionBase<T>
     /// <para>
     /// This method performs predictions using the mean of the posterior distribution over the model parameters.
     /// The prediction process consists of the following steps:
-    /// 1. Preprocess the input data (add intercept, apply kernel)
+    /// 1. Apply the kernel, if there is one
     /// 2. Compute the predicted values using the trained model parameters
     /// </para>
     /// <para><b>For Beginners:</b> This method uses the trained model to make predictions on new data.
     /// 
-    /// Here's how the prediction works:
-    /// 1. The method first prepares your input data:
-    ///    - It adds a constant term if you're using an intercept
-    ///    - It applies the same kernel transformation used during training (if any)
-    /// 
-    /// 2. Then it multiplies the prepared input by the learned coefficients to get predictions
+    /// It applies the same kernel as during training (if any), multiplies by the learned coefficients and adds the
+    /// intercept.
     /// 
     /// This method gives you the "expected" or "mean" prediction, without information about uncertainty.
     /// If you want uncertainty estimates as well, use the PredictWithUncertainty method instead.
@@ -307,24 +288,23 @@ public partial class BayesianRegression<T> : RegressionBase<T>
     /// </remarks>
     public (Vector<T> Mean, Vector<T> Variance) PredictWithUncertainty(Matrix<T> input)
     {
-        // Call Predict with original input - it handles its own augmentation
-        var mean = Predict(input);
-
-        // Now augment input for variance calculation
-        var augmentedInput = CreatePredictionDesign(input);
-        if (Options.UseIntercept)
+        if (_precisions.Length != 2)
         {
-            augmentedInput = augmentedInput.AddConstantColumn(NumOps.One);
+            throw new InvalidOperationException(
+                "The model has no fitted uncertainty. Train it first; a model saved by an earlier version has to be trained again.");
         }
 
-        // variance_i = x_i^T * Sigma * x_i + 1/beta, for every row at once: rowSum((X * Sigma) .* X)
+        var mean = Predict(input);
+
+        // variance_i = (x_i - m)' Sigma (x_i - m) + 1/noise, for every row at once: rowSum((X * Sigma) .* X)
         var engine = Engine;
-        var xSigma = engine.MatrixMultiply(augmentedInput, _posteriorCovariance);
+        var design = Tensor<T>.FromMatrix(CreatePredictionDesign(input));
+        var centred = engine.TensorSubtract(design, engine.TensorBroadcastTo(
+            engine.Reshape(Tensor<T>.FromVector(_designMeans), new[] { 1, _designMeans.Length }), new[] { design.Shape[0], design.Shape[1] }));
+        var spread = engine.MatrixMultiply(centred.ToMatrix(), _posteriorCovariance);
         var quadratic = engine.ReduceSum(
-            engine.TensorMultiply(Tensor<T>.FromMatrix(xSigma), Tensor<T>.FromMatrix(augmentedInput)),
-            new[] { 1 },
-            keepDims: false).ToVector();
-        var variance = engine.Add(quadratic, engine.Fill(quadratic.Length, NumOps.FromDouble(1.0 / _bayesOptions.Beta)));
+            engine.TensorMultiply(Tensor<T>.FromMatrix(spread), centred), new[] { 1 }, keepDims: false).ToVector();
+        var variance = engine.Add(quadratic, engine.Fill(quadratic.Length, NumOps.Divide(NumOps.One, _precisions[1])));
 
         return (mean, variance);
     }
@@ -448,6 +428,9 @@ public partial class BayesianRegression<T> : RegressionBase<T>
         int baseLength = reader.ReadInt32();
         if (baseLength < 0 || baseLength > stream.Length - stream.Position)
             throw new InvalidDataException("Invalid Bayesian regression base-state length.");
+        // Files of earlier versions lack these two, and an earlier fit of this object must not stand in for them.
+        _designMeans = new Vector<T>(0);
+        _precisions = new Vector<T>(0);
         base.Deserialize(reader.ReadBytes(baseLength));
         _posteriorCovariance = ReadMatrix(reader);
         _kernelTrainingFeatures = ReadMatrix(reader);
@@ -458,8 +441,7 @@ public partial class BayesianRegression<T> : RegressionBase<T>
     {
         writer.Write(matrix.Rows);
         writer.Write(matrix.Columns);
-        for (int r = 0; r < matrix.Rows; r++)
-            for (int c = 0; c < matrix.Columns; c++) writer.Write(NumOps.ToDouble(matrix[r, c]));
+        foreach (double value in ConversionsHelper.ToDoubles<T>(matrix.AsSpan())) writer.Write(value);
     }
 
     private Matrix<T> ReadMatrix(BinaryReader reader)
@@ -487,10 +469,9 @@ public partial class BayesianRegression<T> : RegressionBase<T>
                 $"The Bayesian matrix payload is truncated: shape {rows}x{columns} requires {requiredBytes} bytes.");
         }
 
-        var matrix = new Matrix<T>(rows, columns);
-        for (int r = 0; r < rows; r++)
-            for (int c = 0; c < columns; c++) matrix[r, c] = NumOps.FromDouble(reader.ReadDouble());
-        return matrix;
+        var values = new double[elementCount];
+        for (long i = 0; i < elementCount; i++) values[i] = reader.ReadDouble();
+        return RegressionEngineOps2.FromRowMajor(new Vector<T>(ConversionsHelper.FromDoubles<T>(values)), rows, columns);
     }
 
 }

@@ -1,6 +1,8 @@
 using System;
+using System.Linq;
 using AiDotNet.Models.Options;
 using AiDotNet.Regression;
+using AiDotNet.Regression.MixedEffects;
 using AiDotNet.Tensors.LinearAlgebra;
 using Xunit;
 
@@ -38,6 +40,24 @@ public class MixedEffectsRobustErrorTests
     {
         Assert.Equal(expected.Length, actual.Length);
         for (int i = 0; i < expected.Length; i++) Assert.InRange(actual[i], expected[i] - tolerance, expected[i] + tolerance);
+    }
+
+    [Theory]
+    [Trait("category", "unit")]
+    [InlineData(1e-12f)]
+    [InlineData(1e12f)]
+    public void InSinglePrecision_VerySmallAndVeryLargeErrors_GiveTheirOwnScale(float error)
+    {
+        // Four rows of a constant with errors of +-e around zero: the sandwich is e^2 / 4.
+        var groups = Enumerable.Range(0, 4).Select(i => new MixedModelGroup<float>(
+            new Matrix<float>(new[,] { { 1f } }), new Matrix<float>(1, 1),
+            new Vector<float>(new[] { i % 2 == 0 ? error : -error }), hasRandomEffects: false)).ToArray();
+        float variance = error * error;
+        var fit = new MixedModelFit<float>(
+            new Vector<float>(1), new Matrix<float>(new[,] { { variance / 4f } }), new Matrix<float>(0, 0), variance,
+            Array.Empty<Vector<float>>(), 0f, 1, true);
+
+        Assert.Equal(1.0, LinearMixedModelEm<float>.RobustCovariance(groups, fit)[0, 0] / (variance / 4f), 5);
     }
 
     [Theory]

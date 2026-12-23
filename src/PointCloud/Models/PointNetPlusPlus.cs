@@ -125,10 +125,12 @@ public partial class PointNetPlusPlus<T> : NeuralNetworkBase<T>, IPointCloudMode
     /// <param name="options">Configuration options for the PointNet++ model.</param>
     /// <param name="lossFunction">Optional loss function for training.</param>
     /// <param name="optimizer">Optional user-supplied optimizer. Defaults to the paper's Adam configuration.</param>
+#pragma warning disable RS0026 // This overload existed already; its first argument keeps every call unambiguous.
     public PointNetPlusPlus(
         PointNetPlusPlusOptions options,
         ILossFunction<T>? lossFunction = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null)
+#pragma warning restore RS0026
         : base(CreateArchitecture((options ?? throw new ArgumentNullException(nameof(options))).NumClasses, options.InputFeatureDim), lossFunction ?? NeuralNetworkHelper<T>.GetDefaultLossFunction(NeuralNetworkTaskType.MultiClassClassification))
     {
         if (options.NumClasses <= 0)

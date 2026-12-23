@@ -67,7 +67,7 @@ namespace AiDotNet.Diffusion.StyleTransfer;
     "https://arxiv.org/abs/2410.20084",
     Year = 2024,
     Authors = "Quanjian Song, Mingbao Lin, Wengyi Zhan, Shuicheng Yan, Liujuan Cao, Rongrong Ji")]
-public partial class UniVSTModel<T> : LatentDiffusionModelBase<T>
+public partial class UniVSTModel<T> : LatentDiffusionModelBase<T>, IVideoMaskPropagation<T>
 {
     /// <inheritdoc />
     /// <remarks>Registration order is serialization order, and matches the
@@ -131,7 +131,6 @@ public partial class UniVSTModel<T> : LatentDiffusionModelBase<T>
     /// <summary>Creates a UniVST model.</summary>
     /// <param name="architecture">Optional network architecture.</param>
     /// <param name="options">Settings of UniVST and of its diffusion model. Defaults to the published values.</param>
-    /// </param>
     /// <param name="scheduler">Noise scheduler. Defaults to DDIM, which UniVST requires for inversion.</param>
     /// <param name="predictor">Optional pretrained noise predictor.</param>
     /// <param name="vae">Optional pretrained VAE.</param>
@@ -209,57 +208,58 @@ public partial class UniVSTModel<T> : LatentDiffusionModelBase<T>
     }
 
     /// <summary>
-    /// Follows a region through a video: the user marks it in the first frame, and points of later frames take the label of
-    /// the points with the most similar features (paper, section IV-A and Algorithm 1).
+    /// Follows marked regions through a video: points of later frames take the label of the points with the most similar
+    /// features in earlier ones (paper, section IV-A and Algorithm 1).
     /// </summary>
     /// <param name="frames">The video, <c>[frames, 3, height, width]</c> in [-1, 1].</param>
-    /// <param name="firstFrameMask">The region in the first frame, <c>[height, width]</c>; values above 0.5 belong to it.</param>
-    /// <returns>One mask per frame, <c>[frames, height, width]</c>, of zeros and ones; the first is the given one.</returns>
+    /// <param name="mask">The region in the first frame, <c>[height, width]</c>, or several, <c>[objects, height, width]</c>;
+    /// values above 0.5 belong to it.</param>
+    /// <param name="maskFrame">The frame of the mask. This model accepts only the first, 0.</param>
+    /// <returns>Zeros and ones, <c>[frames, height, width]</c> or <c>[frames, objects, height, width]</c>.</returns>
     /// <remarks>
     /// The features are those of decoder level <see cref="UniVSTOptions{T}.MaskFeatureUpBlockIndex"/> when the video's
     /// latents, inverted with DDIM, reach <see cref="UniVSTOptions{T}.MaskFeatureTimestepFraction"/> of the noise schedule.
     /// </remarks>
-    public Tensor<T> PropagateMask(Tensor<T> frames, Tensor<T> firstFrameMask)
+    public Tensor<T> PropagateMask(Tensor<T> frames, Tensor<T> mask, int maskFrame = 0)
     {
-        if (frames is null) throw new ArgumentNullException(nameof(frames));
-        if (firstFrameMask is null) throw new ArgumentNullException(nameof(firstFrameMask));
-        if (frames.Rank != 4 || frames.Shape[1] != _vae.InputChannels)
+        if (frames is not null && frames.Rank == 4 && frames.Shape[1] != _vae.InputChannels)
             throw new ArgumentException($"Expected a video [frames, {_vae.InputChannels}, height, width].", nameof(frames));
-        int count = frames.Shape[0], height = frames.Shape[2], width = frames.Shape[3];
-        if (firstFrameMask.Rank != 2 || firstFrameMask.Shape[0] != height || firstFrameMask.Shape[1] != width)
-            throw new ArgumentException($"Expected a mask [{height}, {width}], the size of the frames.", nameof(firstFrameMask));
+        return ComputerVision.Segmentation.Common.VideoMaskOps.Run(frames ?? throw new ArgumentNullException(nameof(frames)), mask,
+            maskFrame, anyFrame: false, "UniVST", (video, regions) =>
+            {
+                var features = MaskFeatures(frames);
+                return ComputerVision.Segmentation.Common.VideoMaskOps.EachObject(video.Count, regions, region => FollowRegion(features, region));
+            });
+    }
 
-        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+    // Each frame's features [rows, columns, channels].
+    private List<Tensor<T>> MaskFeatures(Tensor<T> frames)
+    {
+        int count = frames.Shape[0];
         var features = new List<Tensor<T>>(count);
         for (int start = 0; start < count; start += _univstOptions.NumFrames)
         {
             int batch = Math.Min(_univstOptions.NumFrames, count - start);
             var maps = Engine.TensorPermute(
-                InversionFeatures(Engine.TensorNarrow(frames, 0, start, batch)), new[] { 0, 2, 3, 1 }).Contiguous();
+                InversionFeatures(Engine.TensorNarrow(frames, 0, start, batch).Contiguous()), new[] { 0, 2, 3, 1 }).Contiguous();
             var shape = new[] { maps.Shape[1], maps.Shape[2], maps.Shape[3] };
             for (int frame = 0; frame < batch; frame++)
                 features.Add(Engine.Reshape(Engine.TensorNarrow(maps, 0, frame, 1), shape));
         }
 
-        int rows = features[0].Shape[0], columns = features[0].Shape[1];
-        var region = Engine.TensorGreaterThan(firstFrameMask, NumOps.FromDouble(0.5));
+        return features;
+    }
+
+    private IReadOnlyList<Tensor<T>> FollowRegion(List<Tensor<T>> features, Tensor<T> region)
+    {
+        int height = region.Shape[0], width = region.Shape[1], rows = features[0].Shape[0], columns = features[0].Shape[1];
         // The mask is read at the centre of each feature cell.
         int[] Centres(int cells, int pixels) => Enumerable.Range(0, cells).Select(i => (int)(((2L * i) + 1) * pixels / (2L * cells))).ToArray();
         var small = Engine.TensorIndexSelect(
             Engine.TensorIndexSelect(region, new Tensor<int>(Centres(rows, height), new[] { rows }), 0),
             new Tensor<int>(Centres(columns, width), new[] { columns }), 1);
-        var propagated = MaskPropagation.Propagate(features, small);
-
-        var masks = new Tensor<T>[count];
-        masks[0] = Engine.Reshape(region, new[] { 1, height, width });
-        for (int frame = 1; frame < count; frame++)
-        {
-            var full = Engine.Interpolate(Engine.Reshape(propagated[frame], new[] { 1, 1, rows, columns }), new[] { height, width },
-                InterpolateMode.Bilinear, alignCorners: false);
-            masks[frame] = Engine.Reshape(Engine.TensorGreaterThan(full, NumOps.FromDouble(0.5)), new[] { 1, height, width });
-        }
-
-        return Engine.TensorConcatenate(masks, 0);
+        return MaskPropagation.Propagate(features, small).Select(labels => Engine.Interpolate(
+            Engine.Reshape(labels, new[] { 1, 1, rows, columns }), new[] { height, width }, InterpolateMode.Bilinear, alignCorners: false)).ToArray();
     }
 
     // DDIM inversion (Song et al. 2021) of the frames' latents without a prompt, up to the timestep the features come from.

@@ -66,6 +66,45 @@ internal static class PenalizedLeastSquares
         double[]? start = null,
         Func<Matrix<double>, Vector<double>, Vector<double>>? ridgeSolver = null)
     {
+        RequirePenalty(l1, nameof(l1));
+        RequirePenalty(l2, nameof(l2));
+        var (design, target, means, targetMean, _) = Prepare(x, y, fitIntercept, weights);
+        int rows = x.Rows;
+        int columns = x.Columns;
+
+        double[] coefficients;
+        int iterations = 0;
+        bool converged = true;
+        if (columns == 0)
+        {
+            coefficients = Array.Empty<double>();
+        }
+        else if (l1 > 0.0)
+        {
+            coefficients = CoordinateDescent(
+                design, target, rows, columns, l1, l2, maxIterations, tolerance, start, out iterations, out converged);
+        }
+        else if (l2 > 0.0)
+        {
+            coefficients = Ridge(design, target, rows, columns, l2, ridgeSolver);
+        }
+        else
+        {
+            coefficients = MinimumNorm(design, target, rows, columns);
+        }
+
+        double intercept = targetMean;
+        for (int j = 0; j < columns; j++) intercept -= means[j] * coefficients[j];
+        return new PenalizedLeastSquaresResult(coefficients, fitIntercept ? intercept : 0.0, iterations, converged);
+    }
+
+    /// <summary>
+    /// Checks the data and returns copies in double precision (row by row), centred when there is an intercept and with every
+    /// row multiplied by the square root of its weight, so that an unweighted fit of them is the weighted fit of the data.
+    /// </summary>
+    internal static (double[] Design, double[] Target, double[] Means, double TargetMean, double[]? Weights) Prepare<T>(
+        Matrix<T> x, Vector<T> y, bool fitIntercept, Vector<T>? weights)
+    {
         int rows = x.Rows;
         int columns = x.Columns;
         if (rows != y.Length)
@@ -82,9 +121,6 @@ internal static class PenalizedLeastSquares
         {
             throw new ArgumentException($"x has {rows} rows but there are {weights.Length} weights.", nameof(weights));
         }
-
-        RequirePenalty(l1, nameof(l1));
-        RequirePenalty(l2, nameof(l2));
 
         double[] design = columns == 0 ? Array.Empty<double>() : Tensor<T>.FromMatrix(x).Cast<double>().ToArray();
         double[] target = y.AsTensor().Cast<double>().ToArray();
@@ -118,30 +154,7 @@ internal static class PenalizedLeastSquares
             }
         }
 
-        double[] coefficients;
-        int iterations = 0;
-        bool converged = true;
-        if (columns == 0)
-        {
-            coefficients = Array.Empty<double>();
-        }
-        else if (l1 > 0.0)
-        {
-            coefficients = CoordinateDescent(
-                design, target, rows, columns, l1, l2, maxIterations, tolerance, start, out iterations, out converged);
-        }
-        else if (l2 > 0.0)
-        {
-            coefficients = Ridge(design, target, rows, columns, l2, ridgeSolver);
-        }
-        else
-        {
-            coefficients = MinimumNorm(design, target, rows, columns);
-        }
-
-        double intercept = targetMean;
-        for (int j = 0; j < columns; j++) intercept -= means[j] * coefficients[j];
-        return new PenalizedLeastSquaresResult(coefficients, fitIntercept ? intercept : 0.0, iterations, converged);
+        return (design, target, means, targetMean, rowWeights);
     }
 
     private static void RequirePenalty(double value, string name)
@@ -292,25 +305,37 @@ internal static class PenalizedLeastSquares
         if (rows <= columns)
         {
             // X' = W V', with the columns of W orthogonal, gives X+ y = sum_k W_k (V_k . y) / |W_k|^2.
+            double unit = SafeUnit(design.Max(v => Math.Abs(v)));
             var samples = new double[rows][];
             for (int i = 0; i < rows; i++)
             {
                 samples[i] = new double[columns];
-                Array.Copy(design, i * columns, samples[i], 0, columns);
+                for (int j = 0; j < columns; j++) samples[i][j] = design[i * columns + j] / unit;
             }
 
             var rotation = Orthogonalize(samples);
-            return CombineByInverseSquare(samples, rotation, samples, target, cutoff, columns);
+            return DivideAll(CombineByInverseSquare(samples, rotation, samples, target, cutoff, columns), unit);
         }
 
         // Columns of unit length, so that a feature's units cannot make it look negligible in the rank test.
+        var largest = new double[columns];
+        for (int i = 0; i < rows; i++)
+        {
+            for (int j = 0; j < columns; j++) largest[j] = Math.Max(largest[j], Math.Abs(design[i * columns + j]));
+        }
+
+        var units = largest.Select(SafeUnit).ToArray();
         var norms = new double[columns];
         for (int i = 0; i < rows; i++)
         {
-            for (int j = 0; j < columns; j++) norms[j] += design[i * columns + j] * design[i * columns + j];
+            for (int j = 0; j < columns; j++)
+            {
+                double value = design[i * columns + j] / units[j];
+                norms[j] += value * value;
+            }
         }
 
-        for (int j = 0; j < columns; j++) norms[j] = norms[j] > 0.0 ? Math.Sqrt(norms[j]) : 1.0;
+        for (int j = 0; j < columns; j++) norms[j] = norms[j] > 0.0 ? Math.Sqrt(norms[j]) * units[j] : 1.0;
         var scaled = new double[design.Length];
         for (int i = 0; i < rows; i++)
         {
@@ -325,15 +350,35 @@ internal static class PenalizedLeastSquares
         }
 
         // Rank deficient: the smallest-norm solution depends on the units, so it is taken in the caller's.
+        double common = SafeUnit(largest.Max());
         var factor = new double[columns][];
         for (int j = 0; j < columns; j++)
         {
             factor[j] = new double[columns];
-            for (int i = 0; i <= j; i++) factor[j][i] = r[i * columns + j] * norms[j];
+            for (int i = 0; i <= j; i++) factor[j][i] = r[i * columns + j] * (norms[j] / common);
         }
 
         var right = Orthogonalize(factor);
-        return CombineByInverseSquare(factor, factor, right, projected, cutoff, columns);
+        return DivideAll(CombineByInverseSquare(factor, factor, right, projected, cutoff, columns), common);
+    }
+
+    /// <summary>
+    /// What to divide values up to <paramref name="largest"/> by so that sums of their squares neither overflow nor
+    /// vanish: 1 for ordinary values, else a power of two, which leaves the digits as they are.
+    /// </summary>
+    private static double SafeUnit(double largest)
+        => largest == 0.0 || (largest > 1e-100 && largest < 1e100)
+            ? 1.0
+            : Math.Pow(2.0, Math.Floor(Math.Log(largest, 2.0)));
+
+    private static double[] DivideAll(double[] values, double divisor)
+    {
+        if (divisor != 1.0)
+        {
+            for (int i = 0; i < values.Length; i++) values[i] /= divisor;
+        }
+
+        return values;
     }
 
     /// <summary>

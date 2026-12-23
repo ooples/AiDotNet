@@ -37,7 +37,7 @@ public class CrossValidatorDirectFitTests
     private static KFoldCrossValidator<double, Matrix<double>, Vector<double>> ThreeFolds()
         => new(new CrossValidationOptions { NumberOfFolds = 3, ShuffleData = false });
 
-    private static int[] TrainingRows(AiDotNet.Models.Results.FoldResult<double, Matrix<double>, Vector<double>> fold)
+    private static int[] RowsOf(AiDotNet.Models.Results.FoldResult<double, Matrix<double>, Vector<double>> fold)
         => fold.TrainingIndices ?? throw new InvalidOperationException("The fold has no training indices.");
 
     private static void AssertFoldsAreRidgeFits(
@@ -52,7 +52,7 @@ public class CrossValidatorDirectFitTests
         Assert.Equal(3, result.FoldResults.Count);
         foreach (var fold in result.FoldResults)
         {
-            int[] rows = TrainingRows(fold);
+            int[] rows = RowsOf(fold);
             var expected = new RidgeRegression<double>();
             expected.Train(
                 AiDotNet.Data.BatchGather.Rows(x, rows), AiDotNet.Data.BatchGather.Elements(y, rows));
@@ -90,7 +90,7 @@ public class CrossValidatorDirectFitTests
         Assert.Equal(3, result.FoldResults.Count);
         foreach (var fold in result.FoldResults)
         {
-            int[] rows = TrainingRows(fold);
+            int[] rows = RowsOf(fold);
             double expected = rows.Sum(r => weights[r] * y[r]) / rows.Sum(r => weights[r]);
             Assert.Equal(expected, Assert.IsType<WeightedMean>(fold.Model).Intercept, 12);
         }
