@@ -2,8 +2,8 @@
 output, loss and weights over three Adam steps, without dropout. Checked against commit d88536fbe9733e45d182fb600657d0bdf82b640c.
 
 The authors' model.py runs as it is, with these changes: double precision; a batch norm with the documented defaults of
-tf.contrib in place of tf.contrib, which TensorFlow 2 no longer has; no epsilon inside the log loss; and the squared loss,
-half the sum over the batch, divided by half the number of rows. The gradients come from the authors' graph. Adam follows
+tf.contrib in place of tf.contrib, which TensorFlow 2 no longer has; a log loss without epsilon in place of tf.losses.log_loss,
+which computes in single precision; and the squared loss, half the sum over the batch, divided by half the number of rows. The gradients come from the authors' graph. Adam follows
 the algorithm of Kingma & Ba 2015, whose epsilon TensorFlow scales differently.
 
 Usage (needs tensorflow and tf_keras): python autoint_reference.py --source <checkout of AutoInt> [--write]
@@ -48,6 +48,11 @@ def batch_norm(x, decay, center, scale, updates_collections, is_training, reuse,
         return tf.nn.batch_normalization(x, mean, variance, beta, gamma, 1e-3)
 
 
+def double_log_loss(labels, probabilities):
+    labels = tf.cast(labels, tf.float64)
+    return -tf.reduce_mean(labels * tf.log(probabilities) + (1 - labels) * tf.log(1 - probabilities))
+
+
 def load(source):
     """The authors' module in double precision."""
     contrib = "tensorflow.contrib.layers.python.layers"
@@ -60,10 +65,11 @@ def load(source):
                      ("np.float32", "np.float64"), ("tf.zeros(params_shape)", "tf.zeros(params_shape, tf.float64)"),
                      ("tf.ones(params_shape)", "tf.ones(params_shape, tf.float64)"),
                      ("0.0, 0.01)", "0.0, 0.01, tf.float64)"), ("0.0, 0.001)", "0.0, 0.001, tf.float64)"),
-                     ("tf.losses.log_loss(self.label, self.out)", "tf.losses.log_loss(self.label, self.out, epsilon=0.0)")):
+                     ("tf.losses.log_loss(self.label, self.out)", "double_log_loss(self.label, self.out)")):
         assert old in text, old
         text = text.replace(old, new)
     module = types.ModuleType("autoint_model")
+    module.double_log_loss = double_log_loss
     exec(compile(text, "model.py", "exec"), module.__dict__)
     return module.AutoInt
 
@@ -132,9 +138,10 @@ def run(case, AutoInt):
     feed = {model.feat_index: np.stack(index, 1), model.feat_value: np.stack(value, 1), model.label: target,
             model.dropout_keep_prob: [1, 1, 1]}
 
-    # Embeddings start near zero; larger ones exercise the attention.
-    values = model.sess.run(order)
-    values[0] = values[0] * 60
+    # TensorFlow's initial weights differ from run to run, and the embeddings start too near zero to exercise the attention.
+    # Biases and scales are positive, so that few ReLU units are dead.
+    values = [random.randn(*v.shape.as_list()) * 0.5 for v in order]
+    values = [np.abs(v) if np.ndim(v) < 2 else v for v in values]
     model.sess.run(assign, dict(zip(places, values)))
     before = list(values)
     output = model.sess.run(model.out, {**feed, model.train_phase: False})

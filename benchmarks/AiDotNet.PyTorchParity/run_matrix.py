@@ -53,9 +53,18 @@ FAMILIES = {
     "gcn": dict(family="GNN (GCN)"),
     "gat": dict(family="GNN (GAT)", batch=1, inference=[1]),
 }
+# Tabular networks on an Adult-sized table, at the batch size FT-Transformer's paper uses there. The RTX qualification
+# covers MODELS only, so these rows are not part of it.
+TABULAR = {
+    "ft-transformer": dict(family="tabular (attention)", batch=256, inference=[1, 256, 1024]),
+    "autoint": dict(family="tabular (attention)", batch=256, inference=[1, 256, 1024]),
+    "gandalf": dict(family="tabular (gated features)", batch=256, inference=[1, 256, 1024]),
+}
 MODELS = CORE_MODELS + list(FAMILIES)
+ROWS = MODELS + list(TABULAR)
+SPECS = {**FAMILIES, **TABULAR}
 # --models accepts these group names as well as row names.
-GROUPS = {"core": CORE_MODELS, "families": list(FAMILIES), "all": MODELS}
+GROUPS = {"core": CORE_MODELS, "families": list(FAMILIES), "tabular": list(TABULAR), "all": MODELS}
 DEFAULT_LAUNCHES = 9
 # The PyTorch configurations AiDotNet is compared against. Each row's bar is the fastest of those run on its device.
 ARMS = {
@@ -476,7 +485,7 @@ def clock_lock_path(gpu_id):
 
 def row_arguments(model, smoke, batch_size=None, inference_batches=None):
     """The benchmark arguments for one row: the core rows' shared schedule, or a family row's own shape."""
-    spec = FAMILIES.get(model, {})
+    spec = SPECS.get(model, {})
     batch = spec.get("batch", 64) if batch_size is None else batch_size
     inference = spec.get("inference", BATCHES) if inference_batches is None else inference_batches
     epochs, batches, iters, warm = (2, 2, 3, 1) if smoke else (3, spec.get("train_batches", 20), spec.get("iterations", 100), 10)
@@ -637,7 +646,7 @@ def summarize(rows, launches):
             torch_first_loss=losses.get("torch_first_loss"), torch_last_loss=losses.get("torch_last_loss"),
             sm_mhz_median=quantile(clocks, 0.5) if clocks else None,
             flags=";".join(sorted(flags))))
-    order = {m: i for i, m in enumerate(MODELS)}
+    order = {m: i for i, m in enumerate(ROWS)}
     summary.sort(key=lambda s: (s["device"] != "cuda", order.get(s["model"], 99), s["operation"] != "train", s["batch"]))
     return summary
 
@@ -993,9 +1002,9 @@ def require_cpp_tools(parser, classical):
 def parse_arguments(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--devices", nargs="+", choices=["cuda", "cpu"], default=["cuda", "cpu"])
-    parser.add_argument("--models", nargs="+", choices=MODELS + list(GROUPS), default=["core"],
+    parser.add_argument("--models", nargs="+", choices=ROWS + list(GROUPS), default=["core"],
                         help="Rows or groups: core (the 11 original rows, the default), families (the A-6 rows: "
-                             + ", ".join(FAMILIES) + ") or all")
+                             + ", ".join(FAMILIES) + "), tabular (" + ", ".join(TABULAR) + ") or all (core and families)")
     parser.add_argument("--batch-size", type=int, help="Training batch size for a single explicitly selected model")
     parser.add_argument("--inference-batches", metavar="B1,B2,...",
                         help="Comma-separated inference batch sizes for a single explicitly selected model")
@@ -1116,7 +1125,7 @@ def main():
         print(f"Results: {dest}", flush=True)
         info = dict(started=now(), models=args.models, devices=args.devices, launches=launches, smoke=args.smoke, common=common,
                     rowArguments={m: row_arguments(m, args.smoke, args.batch_size, args.inference_batches) for m in args.models},
-                    families={m: FAMILIES[m]["family"] for m in args.models if m in FAMILIES},
+                    families={m: SPECS[m]["family"] for m in args.models if m in SPECS},
                     scale=scale, gpuClockLock=args.gpu_clock_lock,
                     threads=THREADS, referenceModels=[m for m in REFERENCE if m in args.models],
                     torchConfigurations={d: arms[d] for d in args.devices},

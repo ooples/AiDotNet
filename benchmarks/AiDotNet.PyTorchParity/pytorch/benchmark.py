@@ -49,6 +49,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from benchmark_telemetry import begin_peak_window, mark_phase, window_peaks
+from tabular import ADULT_CATEGORIES, ADULT_NUMERIC, TABULAR_MODELS
 
 BATCH_SIZES = [1, 8, 32, 128]
 
@@ -1999,6 +2000,8 @@ def make_model(name: str) -> tuple[nn.Module, tuple[int, ...]]:
     if name in TIME_SERIES_MODELS:
         factory, shape = TIME_SERIES_MODELS[name]
         return factory(), shape
+    if name in TABULAR_MODELS:
+        return TABULAR_MODELS[name](), (ADULT_NUMERIC + len(ADULT_CATEGORIES),)
     if name == "mlp":
         return MLP(), (1, 28, 28)
     if name == "cnn":
