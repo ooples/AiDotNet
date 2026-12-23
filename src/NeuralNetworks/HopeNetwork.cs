@@ -159,7 +159,9 @@ public partial class HopeNetwork<T> : VectorModelLayoutBase<T>
         else
         {
             Layers.AddRange(LayerHelper<T>.CreateHopeNetworkLayers(
-                _hiddenDim, _numCMSLevels, _numRecurrentLayers, _inContextLearningLevels));
+                _hiddenDim, _numCMSLevels, _numRecurrentLayers, _inContextLearningLevels,
+                // An architecture without a declared input width (CalculatedInputSize 0) keeps the hidden width.
+                Architecture.CalculatedInputSize > 0 ? Architecture.CalculatedInputSize : _hiddenDim));
         }
 
         // Distribute layers to internal arrays
@@ -193,7 +195,11 @@ public partial class HopeNetwork<T> : VectorModelLayoutBase<T>
     {
         try
         {
-            var probe = new Tensor<T>(new[] { _hiddenDim });
+            // The probe has the network input's width: a hiddenDim-wide probe re-sized the first CMS block to
+            // hiddenDim inputs, the first real forward then re-sized it back, and a deserialized copy (probed the
+            // same way) rejected the saved weights.
+            int inputWidth = Architecture.CalculatedInputSize > 0 ? Architecture.CalculatedInputSize : _hiddenDim;
+            var probe = new Tensor<T>(new[] { inputWidth });
             var current = probe;
             foreach (var layer in Layers)
                 current = layer.Forward(current);

@@ -101,11 +101,13 @@ public partial class Concerto<T> : Common.SemanticSegmentationBase<T>
 
     /// <inheritdoc />
     private protected override AiDotNet.Training.StagedTrainingStep<T>? StageCompiledTrainingStep(Tensor<T> input, Tensor<T> expected)
-        => Encoder?.StageTrainingStep(input, expected, LossFunction, _numClasses);
+        => _useNativeMode
+            ? PointTransformerV3Encoder<T>.StageableIn(Layers)?.StageTrainingStep(input, expected, LossFunction, _numClasses)
+            : null;
 
     /// <inheritdoc />
     private protected override AiDotNet.Training.StagedTrainingStep<T>? StageCompiledForward(Tensor<T> input)
-        => Encoder?.StageForward(input);
+        => _useNativeMode ? PointTransformerV3Encoder<T>.StageableIn(Layers)?.StageForward(input) : null;
 
     /// <summary>Per-point logits are not an image-aligned map, so Predict does not resample them.</summary>
     private protected override bool ResamplesToInputResolution => false;
@@ -273,7 +275,8 @@ public partial class Concerto<T> : Common.SemanticSegmentationBase<T>
                     if (CompilesPretraining)
                     {
                         // The same objective with everything the host decides computed up front, on a compiled plan.
-                        var staged = StagePretrainingObjective(sample, teacherLogits, center);
+                        var staged = OnGradientPlanWhenDeclined(
+                            StagePretrainingObjective(sample, teacherLogits, center), opt, EncoderParameters);
                         MarkTrainMutationStarted();
                         sampleLosses[sampleIndex] = AiDotNet.Training.TapeTrainingStepper<T>.EagerObjectiveStep(
                             EncoderParameters, staged, opt);
