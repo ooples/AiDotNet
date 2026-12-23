@@ -450,8 +450,8 @@ public partial class NormedConv1DLayer<T> : LayerBase<T>, IShapeContract
         int rows = _direction.Shape[0], per = _direction.Length / rows;
         var v = Engine.Reshape(_direction, new[] { rows, per });
 
-        // Match torch.nn.utils.parametrizations.spectral_norm: update u from the stored v FIRST, then v from the
-        // new u. The older spectral_norm hook used the opposite order; those orders disagree after a weight update.
+        // The order of torch.nn.utils.spectral_norm, which the GAN vocoders' official code uses: v from the stored u,
+        // then u from the new v. (torch.nn.utils.parametrizations.spectral_norm does the opposite and warms both up.)
         // Both vectors are kept; σ = uᵀ V v with u and v held constant. Evaluation uses the stored state unchanged.
         Tensor<T> uT, vT;
         // Power iteration treats u/v as state, not differentiable functions of the weights. Keep the matrix and
@@ -467,8 +467,8 @@ public partial class NormedConv1DLayer<T> : LayerBase<T>, IShapeContract
                     var norm = Engine.TensorSqrt(Engine.ReduceSum(Engine.TensorMultiply(x, x), null));
                     return Engine.TensorMultiply(x, Engine.TensorReciprocal(Engine.TensorMax(norm, NumOps.FromDouble(1e-12))));
                 }
-                var nextU = Normalize(Engine.TensorMatMul(v, vT));
-                var nextV = Normalize(Engine.TensorMatMul(Engine.Reshape(nextU, new[] { 1, rows }), v));
+                var nextV = Normalize(Engine.TensorMatMul(uT, v));
+                var nextU = Normalize(Engine.TensorMatMul(v, Engine.Reshape(nextV, new[] { per, 1 })));
                 if (CompiledStepRandom<T>.InNonStepForward)
                 {
                     // Shape-resolution forwards must not advance the accepted state.

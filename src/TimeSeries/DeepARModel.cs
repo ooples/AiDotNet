@@ -75,7 +75,7 @@ public partial class DeepARModel<T> : TimeSeriesModelBase<T>
     private readonly DeepARNetwork<T> _network;
     private readonly Random _random;
     private readonly List<double> _epochLosses = new();
-    [Buffer]
+    [AiDotNet.Attributes.FittedParameter(InputSized = true)]
     private Vector<T> _trainingSeries = Vector<T>.Empty();
 
     // Standardization of the covariates (§3.4, "we standardize all covariates") from the training rows; the age
