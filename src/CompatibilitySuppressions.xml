@@ -74523,6 +74523,27 @@
     <IsBaselineSuppression>true</IsBaselineSuppression>
   </Suppression>
   <Suppression>
+    <DiagnosticId>CP0006</DiagnosticId>
+    <Target>M:AiDotNet.Interfaces.IAiModelBuilder`3.ConfigureForecastSampling(AiDotNet.Models.Options.ForecastSamplingOptions)</Target>
+    <Left>lib/net10.0/AiDotNet.dll</Left>
+    <Right>lib/net10.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0006</DiagnosticId>
+    <Target>M:AiDotNet.Interfaces.IAiModelBuilder`3.ConfigureForecastSampling(AiDotNet.Models.Options.ForecastSamplingOptions)</Target>
+    <Left>lib/net471/AiDotNet.dll</Left>
+    <Right>lib/net471/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0006</DiagnosticId>
+    <Target>M:AiDotNet.Interfaces.IAiModelBuilder`3.ConfigureForecastSampling(AiDotNet.Models.Options.ForecastSamplingOptions)</Target>
+    <Left>lib/net8.0/AiDotNet.dll</Left>
+    <Right>lib/net8.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
     <Target>M:AiDotNet.Interfaces.ICrossValidator`3.Validate(AiDotNet.Interfaces.IFullModel{`0,`1,`2},`1,`2,AiDotNet.Interfaces.IOptimizer{`0,`1,`2})</Target>
     <Left>lib/net10.0/AiDotNet.dll</Left>
