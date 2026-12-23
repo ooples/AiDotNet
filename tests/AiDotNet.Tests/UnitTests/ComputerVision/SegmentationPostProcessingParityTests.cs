@@ -230,6 +230,22 @@ public class SegmentationPostProcessingParityTests
         => PanopticMatchesScan<float>(classes, numStuff, numClasses, seed);
 
     [Fact]
+    public void PanopticFromSemanticLogits_ThingsFirst_SplitsTheFirstClassesIntoInstances()
+    {
+        // One row, four channels, three model classes: class 0 is the only thing class (two separate pixels), classes 1
+        // and 2 are stuff, and class 3 is not a model class.
+        int[] winner = { 0, 1, 0, 2, 3 };
+        var logits = new Tensor<double>(new[] { 4, 1, winner.Length });
+        for (int c = 0; c < winner.Length; c++) logits[winner[c], 0, c] = 5;
+
+        var result = SegmentationPostProcessing.PanopticFromSemanticLogits(logits, 2, 3, thingsFirst: true);
+
+        Assert.Equal(new double[] { 1, 0, 2, 0, 0 }, result.InstanceMap.ToArray());
+        Assert.Equal(new double[] { 1, 1000, 2, 2000, 0 }, result.PanopticMap.ToArray());
+        Assert.Equal(new[] { (1, false), (2, false), (0, true), (0, true) }, result.Segments.Select(s => (s.ClassId, s.IsThing)));
+    }
+
+    [Fact]
     public void PanopticFromSemanticLogits_LeavesAStuffClassAtOrAboveNumClassesUnlabelled()
     {
         // Three channels, two stuff classes, one model class: the left half is won by class 0 and the right half by
