@@ -32,6 +32,9 @@ jobs:
         run: |
           . ./tools/TestImpact/CiWorkloadKinds.ps1
           $runners = Get-SelfHostedRunners -Repository $env:GITHUB_REPOSITORY -Token $env:SELF_HOSTED_RUNNER_TOKEN -OwnRunner ([string] $env:RUNNER_NAME)
+          # This probe only plans sample shards. Busy online runners demonstrate
+          # the route too. The production scheduler still requires idle runners.
+          foreach ($runner in $runners) { if ($runner) { $runner.busy = $false } }
           $plan = Get-SelfHostedShardPlan -Config $env:SELF_HOSTED_RUNNERS -Runners $runners
           Write-Host "Self-hosted routing: $($plan.Count) shard(s), up to $($plan.HeavyCount) heavy. $($plan.Reason)"
           # 40 ordinary and 4 heavy sample shards: capacity is filled, heavy ones first, the rest stays hosted.
