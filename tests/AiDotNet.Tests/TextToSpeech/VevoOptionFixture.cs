@@ -74,8 +74,20 @@ internal static class VevoOptionFixture
                 return OptionSensitivityHarness.Fingerprint(mel.ToArray().Select(ops.ToDouble));
 
             var flowCodes = Enumerable.Range(0, mel.Shape[0]).Select(i => i % options.ContentStyleCodes).ToArray();
-            var velocity = model.Flow.Velocity(mel, 0.5, model.Flow.Embed(flowCodes));
-            return OptionSensitivityHarness.Fingerprint(velocity.ToArray().Select(ops.ToDouble));
+            // The tiny float model's initial adaptive RMS scale rounds attention to uniform
+            // weights for every head count. Probe at unit gain, then restore the training state.
+            var bias = model.Flow.Transformer.Layers[0].InputNorm.GetBiases();
+            var original = bias.ToArray();
+            try
+            {
+                for (int i = 0; i < bias.Length; i++) bias[i] = ops.One;
+                var velocity = model.Flow.Velocity(mel, 0.5, model.Flow.Embed(flowCodes));
+                return OptionSensitivityHarness.Fingerprint(velocity.ToArray().Select(ops.ToDouble));
+            }
+            finally
+            {
+                for (int i = 0; i < bias.Length; i++) bias[i] = original[i];
+            }
         }
         if (option is "HubertHeads" or "NumEncoderLayers")
             return OptionSensitivityHarness.Fingerprint(model.HubertFeatures(model.AtContentRate(Recording<T>())).ToArray().Select(ops.ToDouble));
