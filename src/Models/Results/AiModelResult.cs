@@ -7879,7 +7879,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
         {
             ModelName = exportConfig.ModelName,
             ModelVersion = exportConfig.ModelVersion,
-            ModelDescription = exportConfig.ModelDescription,
+            ModelDescription = exportConfig.IncludeMetadata ? exportConfig.ModelDescription : null,
             IncludeMetadata = exportConfig.IncludeMetadata,
             TargetPlatform = exportConfig.TargetPlatform,
             OptimizeModel = exportConfig.OptimizeModel,

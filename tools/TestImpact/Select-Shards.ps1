@@ -75,6 +75,8 @@ param(
     [Parameter(ParameterSetName = 'Classify')] [string] $PullRequestHeadSha,
     [Parameter(ParameterSetName = 'Select')]
     [Parameter(ParameterSetName = 'Classify')] [string] $OutFile,
+    # Classify BaseSha..HeadSha instead of BaseSha..HEAD: an earlier commit, not the checked-out change.
+    [Parameter(ParameterSetName = 'Classify')] [string] $HeadSha,
     [Parameter(Mandatory, ParameterSetName = 'Classify')] [switch] $ClassifyOnly,
     [Parameter(Mandatory, ParameterSetName = 'SelfTest')] [switch] $SelfTest
 )
@@ -201,9 +203,9 @@ $script:IndependentToolPaths = @(
 #     into it (push to master, nightly, manual dispatch; no pull-request trigger, no workflow_call, only
 #     third-party actions). Listed ahead of time, as read on that branch, so the two changes can merge in either
 #     order; a listed path with no file is allowed.
-#   - cancel and report helpers: cancel-on-pr-close and cancel-superseded-merged-runs only cancel runs;
+#   - cancel and report helpers: cancel-on-pr-close, cancel-outdated-runs and cancel-superseded-merged-runs only cancel runs;
 #     cancellation-report runs after a cancelled run and explains it. None can make a shard pass or be skipped.
-#   - separate checks with their own jobs and triggers: layer-factory-architecture, recurrent-foundations,
+#   - separate checks with their own jobs and triggers: ci-script-tests, layer-factory-architecture, recurrent-foundations,
 #     tts-paper-contracts, test-attribution-canary, self-hosted-routing-check (manual dispatch), and
 #     converter-tests (Python only: the Hugging Face converter's unittest under tools/converters).
 #   - tensors-validation-preflight only checks candidate restore in its own push/dispatch job; it is not called
@@ -215,8 +217,10 @@ $script:NonRuntimeWorkflowPaths = @(
     '.github/workflows/automated-release.yml.disabled',
     '.github/workflows/azure-functions-deploy.yml',
     '.github/workflows/cancel-on-pr-close.yml',
+    '.github/workflows/cancel-outdated-runs.yml',
     '.github/workflows/cancel-superseded-merged-runs.yml',
     '.github/workflows/cancellation-report.yml',
+    '.github/workflows/ci-script-tests.yml',
     '.github/workflows/ci-website.yml',
     '.github/workflows/codacy.yml',
     '.github/workflows/codeql.yml',
@@ -5758,7 +5762,7 @@ if ($ClassifyOnly) {
         if ($LASTEXITCODE -ne 0) { throw "base commit '$BaseSha' is not present in this checkout" }
         # A source-to-Markdown rename must report both the deleted source path and added Markdown
         # path; otherwise looking only at the destination could incorrectly authorize no CI.
-        $changedFiles = @(& git -c core.quotepath=false diff --no-renames --name-only $BaseSha HEAD --)
+        $changedFiles = @(& git -c core.quotepath=false diff --no-renames --name-only $BaseSha $(if ($HeadSha) { $HeadSha } else { 'HEAD' }) --)
         if ($LASTEXITCODE -ne 0) { throw "git diff --name-only from '$BaseSha' failed" }
         $changedFiles = @($changedFiles | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
         if ($changedFiles.Count -eq 0) {
@@ -5767,11 +5771,12 @@ if ($ClassifyOnly) {
         else {
             # No shard manifest here, so only the build-only outcome can be established; a bump that reaches
             # test projects stays full validation for the test-level stage, which then narrows nothing.
-            if ($changedFiles -ccontains $script:PackagePropsPath) {
+            if (-not $HeadSha -and $changedFiles -ccontains $script:PackagePropsPath) {
                 $script:PackagePropsVerdict = Resolve-PackagePropsVerdict -BaseSha $BaseSha
             }
             $reviewed = [pscustomobject]@{ Paths = @(); Shards = @() }
-            if (Test-Path "$PSScriptRoot/CiPolicyImpact.ps1") {
+            # The reviewed-control rules compare with the checked-out files, so they cannot clear an earlier commit.
+            if (-not $HeadSha -and (Test-Path "$PSScriptRoot/CiPolicyImpact.ps1")) {
                 . "$PSScriptRoot/CiPolicyImpact.ps1"
                 $reviewed = Get-ReviewedCiPolicyImpact -BaseSha $BaseSha -Paths $changedFiles
             }

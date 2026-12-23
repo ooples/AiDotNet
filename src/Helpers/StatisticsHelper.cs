@@ -2099,21 +2099,23 @@ public static class StatisticsHelper<T>
     /// Weibull distribution that best describes it, using a technique called the "method of moments"
     /// followed by refinement with the Newton-Raphson method.
     /// </para>
+    /// <para>
+    /// Identical positive values are the limit of an infinite shape, with all probability at the scale. Values no Weibull
+    /// distribution can have (a mean that is not positive, a mean or variance that is not finite) give NaN for both. A type
+    /// without these numbers, such as decimal, gets its largest value for the infinite shape and zero, which is no Weibull
+    /// parameter either, for NaN.
+    /// </para>
     /// </remarks>
     public static (T Shape, T Scale) EstimateWeibullParameters(Vector<T> values)
     {
-        // Method of moments estimation for Weibull parameters
-        T mean = values.Average();
-        T variance = CalculateVariance(values, mean);
-
-        double meanD = Convert.ToDouble(mean);
-        double varD = Convert.ToDouble(variance);
-        if (meanD <= 0.0 || varD <= 0.0 || double.IsNaN(meanD) || double.IsNaN(varD))
+        if (!HasWeibullSpread(values, out T mean, out double varD))
         {
-            T fallbackShape = _numOps.One;
-            T fallbackScale = meanD > 0.0 ? mean : _numOps.One;
-            return (fallbackShape, fallbackScale);
+            T noShape = HoldsNonFiniteValues ? _numOps.FromDouble(double.PositiveInfinity) : _numOps.MaxValue;
+            return varD == 0.0 ? (noShape, mean) : (mean, mean);
         }
+
+        // Method of moments estimation for Weibull parameters
+        double meanD = Convert.ToDouble(mean);
 
         // Solve R(k) - 1 = var / mean^2 where R(k) = Gamma(1 + 2/k) / Gamma(1 + 1/k)^2.
         // R(k) is strictly decreasing for k > 0 with derivative:
@@ -2151,6 +2153,33 @@ public static class StatisticsHelper<T>
         T scale = _numOps.Divide(mean, Gamma(_numOps.Add(_numOps.One, _numOps.Divide(_numOps.One, shape))));
 
         return (shape, scale);
+    }
+
+    private static readonly bool HoldsNonFiniteValues = typeof(T) == typeof(double) || typeof(T) == typeof(float)
+        || typeof(T) == typeof(Half) || typeof(T) == typeof(BFloat16);
+
+    // Whether a Weibull distribution with a finite shape can be fitted. If not, the location is the one value the sample
+    // has (variance zero), or NaN - zero in a type without NaN - when no Weibull distribution has such values.
+    private static bool HasWeibullSpread(Vector<T> values, out T location, out double variance)
+    {
+        location = values.Average();
+        variance = Convert.ToDouble(CalculateVariance(values, location));
+        double mean = Convert.ToDouble(location);
+        if (!(mean > 0.0) || !(variance >= 0.0) || double.IsInfinity(mean) || double.IsInfinity(variance))
+        {
+            location = HoldsNonFiniteValues ? _numOps.FromDouble(double.NaN) : _numOps.Zero;
+            variance = double.NaN;
+            return false;
+        }
+
+        // The rounded mean of identical values can differ from them, which leaves a variance of rounding errors.
+        if (!values.Distinct().Skip(1).Any())
+        {
+            location = values[0];
+            variance = 0.0;
+        }
+
+        return variance > 0.0;
     }
 
     /// <summary>
@@ -2193,6 +2222,9 @@ public static class StatisticsHelper<T>
     /// </remarks>
     public static (T LowerBound, T UpperBound) CalculateWeibullCredibleIntervals(Vector<T> sample, T lowerProbability, T upperProbability)
     {
+        // Every quantile of identical values is that value.
+        if (!HasWeibullSpread(sample, out T location, out _)) return (location, location);
+
         // Estimate Weibull parameters
         var (shape, scale) = EstimateWeibullParameters(sample);
 
@@ -2497,6 +2529,10 @@ public static class StatisticsHelper<T>
     public static (T LowerBound, T UpperBound) CalculateWeibullConfidenceIntervals(Vector<T> values, T confidenceLevel)
     {
         const int bootstrapSamples = 1000;
+
+        // Identical values have no spread to resample, and invalid ones no fit.
+        if (!HasWeibullSpread(values, out T location, out _)) return (location, location);
+
         var rng = RandomHelper.CreateSecureRandom();
         var estimates = new List<(T Shape, T Scale)>();
 
@@ -2508,8 +2544,11 @@ public static class StatisticsHelper<T>
                 bootstrapSample[j] = values[rng.Next(values.Length)];
             }
 
-            estimates.Add(EstimateWeibullParameters(bootstrapSample));
+            // A resample can hold one value only, or have no fit; it says nothing about the parameters.
+            if (HasWeibullSpread(bootstrapSample, out _, out _)) estimates.Add(EstimateWeibullParameters(bootstrapSample));
         }
+
+        if (estimates.Count == 0) estimates.Add(EstimateWeibullParameters(values));
 
         var sortedShapes = estimates.Select(e => e.Shape).OrderBy(s => s).ToList();
         var sortedScales = estimates.Select(e => e.Scale).OrderBy(s => s).ToList();
@@ -2521,11 +2560,11 @@ public static class StatisticsHelper<T>
         T halfAlpha = _numOps.Divide(alpha, _numOps.FromDouble(2));
         T oneMinusHalfAlpha = _numOps.Subtract(_numOps.One, halfAlpha);
 
-        T lowerIndexT = _numOps.Multiply(_numOps.FromDouble(bootstrapSamples - 1), halfAlpha);
+        T lowerIndexT = _numOps.Multiply(_numOps.FromDouble(estimates.Count - 1), halfAlpha);
         int lowerIndex = Math.Max(0, Convert.ToInt32(_numOps.Floor(lowerIndexT)));
 
-        T upperIndexT = _numOps.Multiply(_numOps.FromDouble(bootstrapSamples - 1), oneMinusHalfAlpha);
-        int upperIndex = Math.Min(bootstrapSamples - 1, Convert.ToInt32(_numOps.Ceiling(upperIndexT)));
+        T upperIndexT = _numOps.Multiply(_numOps.FromDouble(estimates.Count - 1), oneMinusHalfAlpha);
+        int upperIndex = Math.Min(estimates.Count - 1, Convert.ToInt32(_numOps.Ceiling(upperIndexT)));
 
         return (_numOps.Multiply(sortedShapes[lowerIndex], sortedScales[lowerIndex]),
                 _numOps.Multiply(sortedShapes[upperIndex], sortedScales[upperIndex]));
