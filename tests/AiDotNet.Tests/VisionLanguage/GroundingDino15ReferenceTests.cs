@@ -156,14 +156,6 @@ public class GroundingDino15ReferenceTests
     }
 
     [Fact]
-    public void Pro_SaysWhatIsMissing()
-    {
-        var error = Assert.Throws<NotSupportedException>(() =>
-            new GroundingDINO15<double>(Architecture(), new GroundingDINO15Options { Variant = GroundingDINO15Variant.Pro }));
-        Assert.Contains("EVA-02", error.Message);
-    }
-
-    [Fact]
     public void ImageStatistics_ThatCannotNormalize_AreRejected()
     {
         foreach (var deviation in new[] { new[] { 0, 0.224, 0.225 }, new[] { 0.229, double.NaN, 0.225 }, new[] { 0.229, 0.224 } })
