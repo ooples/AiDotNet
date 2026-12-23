@@ -228,7 +228,7 @@ public abstract class ForecastingModelBase<T> : FinancialModelBase<T>, IForecast
     /// <c>AiModelBuilder&lt;T, Matrix&lt;T&gt;, Vector&lt;T&gt;&gt;</c>.
     /// </summary>
     /// <param name="options">
-    /// Settings for the series: its trend, the training time limit, early stopping, the seed of the shuffling and the
+    /// Settings for the series: its trend and the seasonal period used to fit that trend, the training time limit, early stopping, the seed of the shuffling and the
     /// largest prediction. Null for the defaults. Settings of the network, such as its input length, stay on the network.
     /// </param>
     /// <returns>A view of this model: training it trains this network.</returns>

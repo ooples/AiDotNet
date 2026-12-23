@@ -44,14 +44,19 @@ internal sealed partial class ForecasterTimeSeriesView<T> : TimeSeriesModelBase<
                 $"A time-series table holds one series, and {network.GetType().Name} is set up for {network.NumFeatures}. " +
                 "Create it with one feature, or train it on tensors.");
         var defaults = new TimeSeriesRegressionOptions<T>();
-        if (options.LagOrder != defaults.LagOrder || options.SeasonalPeriod != defaults.SeasonalPeriod || options.LossFunction is not null)
+        if (options.LagOrder != defaults.LagOrder || options.LossFunction is not null)
             throw new ArgumentException(
-                $"{nameof(options.LagOrder)}, {nameof(options.SeasonalPeriod)} and {nameof(options.LossFunction)} do not apply here: " +
+                $"{nameof(options.LagOrder)} and {nameof(options.LossFunction)} do not apply here: " +
                 "the network sets its own input length and loss.", nameof(options));
         if (network.ReadsRawValues && options.Trend is not (AiDotNet.Enums.AutoRegressiveTrend.Auto or AiDotNet.Enums.AutoRegressiveTrend.None))
             throw new ArgumentException(
                 $"{network.GetType().Name} reads the raw series, so {nameof(options.Trend)} = {options.Trend} would have no " +
                 "effect. Set the trend on the network's own options.", nameof(options));
+        if (options.SeasonalPeriod != defaults.SeasonalPeriod
+            && (network.ReadsRawValues || options.Trend == AiDotNet.Enums.AutoRegressiveTrend.None))
+            throw new ArgumentException(
+                $"{nameof(options.SeasonalPeriod)} only helps to fit the trend, and here no trend is taken out of the series.",
+                nameof(options));
         _network = network;
     }
 

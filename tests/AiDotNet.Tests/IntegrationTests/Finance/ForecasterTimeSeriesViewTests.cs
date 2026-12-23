@@ -268,6 +268,27 @@ public class ForecasterTimeSeriesViewTests
     }
 
     [Fact]
+    public void ASeasonalPeriod_ChangesTheFittedTrend_AndIsRefusedWithoutOne()
+    {
+        var (times, series) = Data();
+        double[] Forecast(int period)
+        {
+            var model = Network(epochs: 1).AsTimeSeriesModel(new TimeSeriesRegressionOptions<double>
+            {
+                Trend = AutoRegressiveTrend.ConstantAndLinear, SeasonalPeriod = period,
+            });
+            model.Train(times, series);
+            return model.Forecast(series, 5).ToArray();
+        }
+
+        double[] seasonal = Forecast(8);
+        Assert.Equal(seasonal, Forecast(8));
+        Assert.NotEqual(Forecast(0), seasonal);
+        Assert.Throws<ArgumentException>(() => Network().AsTimeSeriesModel(
+            new TimeSeriesRegressionOptions<double> { Trend = AutoRegressiveTrend.None, SeasonalPeriod = 8 }));
+    }
+
+    [Fact]
     public void AShortHistory_IsFilledOnTheLeftWithItsFirstValue()
     {
         var (times, series) = Data();
