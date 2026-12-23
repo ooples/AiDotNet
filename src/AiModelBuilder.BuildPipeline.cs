@@ -5022,6 +5022,15 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     {
         if (_trainsWithModelOptimizer && ReferenceEquals(_modelOptimizerOwner, _model)) return;
         ReleaseModelOptimizer();
+
+        // A network that fits completely in its own Train (word vectors) steps the configured optimizer in there.
+        if (IsSelfFittingNetwork(_model)
+            && _model is NeuralNetworks.NeuralNetworkBase<T> selfFitting
+            && _optimizer is IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> configured)
+        {
+            selfFitting.SetBaseTrainOptimizer(configured);
+        }
+
         if (_optimizer is not null
             || _model is IDirectFitModel { FitsInTrain: true }
             || _model is not IOwnTrainingSetup<T> network
@@ -5936,7 +5945,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
         if (fitsInTrain && (_optimizer is null || _optimizer is IGradientBasedOptimizer<T, TInput, TOutput>))
         {
-            if (_optimizer is not null)
+            if (_optimizer is not null && !IsSelfFittingNetwork(_model))
             {
                 System.Diagnostics.Trace.TraceWarning(
                     $"[AiDotNet] Warning: {DisplayName(_optimizer)} was configured for {DisplayName(_model)}, which fits " +

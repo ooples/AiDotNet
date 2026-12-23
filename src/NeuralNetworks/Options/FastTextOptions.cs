@@ -94,6 +94,7 @@ public class FastTextOptions : EmbeddingModelOptions
 
     /// <summary>
     /// Gets or sets the learning rate at the start; it falls linearly to nearly 0 (0.05 by default).
+    /// An optimizer of your own brings its own learning rate instead.
     /// </summary>
     [PaperDefault(0.05, Source = "Bojanowski et al. 2017, Sec. 4.3: step size 0.05")]
     public double LearningRate { get; set; } = 0.05;

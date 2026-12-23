@@ -65,6 +65,9 @@ namespace AiDotNet.NeuralNetworks
         private readonly GloVeOptions _options;
         private readonly ITokenizer? _tokenizer;
 
+        // The caller's loss; null trains the published objective.
+        private ILossFunction<T>? _lossFunction;
+
         /// <inheritdoc/>
         public int EmbeddingDimension => _options.EmbeddingDimension;
 
@@ -89,9 +92,19 @@ namespace AiDotNet.NeuralNetworks
         /// <param name="architecture">The architecture; its output size is the embedding dimension.</param>
         /// <param name="options">The settings; null uses the defaults.</param>
         /// <param name="tokenizer">Splits text into words and numbers them. Needed for text; token ids work without it.</param>
-        public GloVe(NeuralNetworkArchitecture<T> architecture, GloVeOptions? options = null, ITokenizer? tokenizer = null)
-            : base(architecture, new MeanSquaredErrorLoss<T>(), options?.MaxGradNorm ?? 1.0)
+        /// <param name="optimizer">The optimizer, which brings its own learning rate and batch size; null uses the official program's AdaGrad.</param>
+        /// <param name="lossFunction">Compares the predicted and the counted log co-occurrences, both times the square root of the weight f; null uses the published loss. With a loss
+        /// but no optimizer, Adam trains the model.</param>
+        public GloVe(
+            NeuralNetworkArchitecture<T> architecture,
+            GloVeOptions? options = null,
+            ITokenizer? tokenizer = null,
+            IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
+            ILossFunction<T>? lossFunction = null)
+            : base(architecture, WordVectorGradientTraining.RequireTapeLoss(lossFunction ?? new MeanSquaredErrorLoss<T>()), options?.MaxGradNorm ?? 1.0)
         {
+            _lossFunction = lossFunction;
+            if (optimizer is not null) SetBaseTrainOptimizer(optimizer);
             _options = options ?? new GloVeOptions();
             _options.Validate();
             Options = _options;
@@ -140,9 +153,19 @@ namespace AiDotNet.NeuralNetworks
         protected override bool TryApplyLearningRule(Tensor<T> input, Tensor<T> target)
         {
             var corpus = WordVectorNetwork.Read(input, _options.VocabSize, _options.PadTokenId);
-            var trainer = Trainer(corpus.Words, _options.Seed ?? Architecture.RandomSeed ?? RandomHelper.CreateSecureRandom().Next());
-            LastLoss = NumOps.FromDouble(
-                trainer.Train(Counts(corpus), WordVectorNetwork.Report(_epochCallback, _options.Epochs)));
+            int seed = _options.Seed ?? Architecture.RandomSeed ?? RandomHelper.CreateSecureRandom().Next();
+            var report = WordVectorNetwork.Report(_epochCallback, _options.Epochs);
+            if (TrainsByGradient)
+            {
+                var pairs = Counts(corpus).ToArray();
+                var random = RandomHelper.CreateSeededRandom(seed);
+                LastLoss = NumOps.FromDouble(WordVectorGradientTraining.Train(this, _options.Epochs,
+                    size => Batches(pairs.OrderBy(_ => random.Next()).ToArray(), corpus.Words, size), BatchLoss, report));
+                return true;
+            }
+
+            var trainer = Trainer(corpus.Words, seed);
+            LastLoss = NumOps.FromDouble(trainer.Train(Counts(corpus), report));
 
             // The trainer keeps each vector and its bias side by side; the tables keep them apart.
             int words = corpus.Words.Length, dimension = _options.EmbeddingDimension;
@@ -167,7 +190,41 @@ namespace AiDotNet.NeuralNetworks
         T ITrainingObjectiveProvider<T>.EvaluateTrainingObjective(Tensor<T> input, Tensor<T> target)
         {
             var corpus = WordVectorNetwork.Read(input, _options.VocabSize, _options.PadTokenId);
+            if (_lossFunction is not null)
+                return NumOps.FromDouble(WordVectorGradientTraining.Evaluate(Batches(Counts(corpus).ToArray(), corpus.Words, 256), BatchLoss));
             return NumOps.FromDouble(Trainer(corpus.Words, seed: 0).Evaluate(Counts(corpus)));
+        }
+
+        // Word ids, context ids, the square root of the weight f and the log count times that root.
+        private IEnumerable<Tensor<T>[]> Batches(KeyValuePair<long, double>[] pairs, int[] words, int size)
+        {
+            for (int start = 0; start < pairs.Length; start += size)
+            {
+                int count = Math.Min(size, pairs.Length - start);
+                var parts = new[] { new double[count], new double[count], new double[count], new double[count] };
+                for (int i = 0; i < count; i++)
+                {
+                    var pair = pairs[start + i];
+                    double root = Math.Sqrt(GloVeTrainer.Weight(pair.Value, _options.XMax, _options.Alpha));
+                    parts[0][i] = words[pair.Key / words.Length];
+                    parts[1][i] = words[pair.Key % words.Length];
+                    parts[2][i] = root;
+                    parts[3][i] = root * Math.Log(pair.Value);
+                }
+
+                yield return parts.Select((values, part) =>
+                    new Tensor<T>(ConversionsHelper.FromDoubles<T>(values), part < 2 ? new[] { count } : new[] { count, 1 })).ToArray();
+            }
+        }
+
+        // The square root on both sides makes the default squared error the f-weighted one of Eq. 8.
+        private Tensor<T> BatchLoss(IReadOnlyList<Tensor<T>> data)
+        {
+            int dimension = _options.EmbeddingDimension;
+            var products = Engine.TensorMultiply(Table(0, dimension).Forward(data[0]), Table(1, dimension).Forward(data[1]));
+            var scores = Engine.TensorAdd(Engine.ReduceSum(products, new[] { 1 }, true),
+                Engine.TensorAdd(Table(2, 1).Forward(data[0]), Table(3, 1).Forward(data[1])));
+            return WordVectorGradientTraining.TapeLoss(LossFunction, Engine.TensorMultiply(scores, data[2]), data[3]);
         }
 
         private SortedDictionary<long, double> Counts(WordVectorNetwork.Corpus corpus)
@@ -203,10 +260,10 @@ namespace AiDotNet.NeuralNetworks
             }, words.Length, weights);
         }
 
-        /// <summary>The model trains its published objective; no other loss can replace it.</summary>
-        protected override void ValidateLossFunctionOverride(ILossFunction<T> lossFunction)
-            => throw new ArgumentException(
-                $"GloVe trains its own published objective; {lossFunction.GetType().Name} cannot replace it.", nameof(lossFunction));
+        /// <inheritdoc/>
+        private protected override void OnLossFunctionConfigured(ILossFunction<T> lossFunction) => _lossFunction = lossFunction;
+
+        private bool TrainsByGradient => _lossFunction is not null || WordVectorGradientTraining.HasOptimizer(this);
 
         /// <inheritdoc/>
         /// <remarks>One call to <c>Train</c> runs every epoch over the corpus it is given.</remarks>

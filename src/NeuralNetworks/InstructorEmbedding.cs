@@ -3,6 +3,7 @@ using AiDotNet.Enums;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
 using AiDotNet.LossFunctions;
+using AiDotNet.ModelLoading;
 using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.NeuralNetworks.Options;
 using AiDotNet.Tokenization.Interfaces;
@@ -21,6 +22,12 @@ namespace AiDotNet.NeuralNetworks;
 /// <para>
 /// Training takes groups <c>[batch, 3, length]</c> from <see cref="TransformerEmbeddingNetwork{T}.TokenizeGroups"/>: a query, its match
 /// and a hard negative. Among token ids, those of an instruction are given plus <c>VocabSize</c>, which tells them from the text's.
+/// </para>
+/// <para>
+/// <b>Not yet verified against the published model.</b> The paper builds on GTR, whose encoder is T5; this class has a BERT
+/// encoder and tokenizer. The instruction handling, pooling and loss are the paper's, and the model trains, saves and loads,
+/// but its embeddings are not those of the published models. Asking for their weights with
+/// <see cref="TransformerEmbeddingOptions.PretrainedModelPath"/> is an error.
 /// </para>
 /// <para>
 /// <b>For Beginners:</b> One sentence can matter for different reasons: its topic, its mood, the question it answers. You tell this
@@ -56,7 +63,7 @@ public partial class InstructorEmbedding<T> : TransformerEmbeddingNetwork<T>
     /// </summary>
     /// <param name="architecture">The architecture; layers it holds replace the encoder.</param>
     /// <param name="options">The model's options; null uses the defaults.</param>
-    /// <param name="tokenizer">Turns text into token ids; null uses the published model's.</param>
+    /// <param name="tokenizer">Turns text into token ids; null uses BERT's.</param>
     /// <param name="optimizer">The optimizer; null uses Adam with the published learning rate.</param>
     /// <param name="lossFunction">Compares embeddings with target embeddings when training on single texts; null uses the
     /// mean squared error.</param>
@@ -77,6 +84,12 @@ public partial class InstructorEmbedding<T> : TransformerEmbeddingNetwork<T>
 
     /// <inheritdoc/>
     private protected override int HeadCount => 1;
+
+    /// <summary>Refuses the published weights: they belong to a T5 encoder, which this class doesn't have yet.</summary>
+    private protected override void LoadWeights(TorchTensorSource source, TransformerEmbeddingOptions options)
+        => throw new NotSupportedException(
+            "InstructorEmbedding cannot load pretrained weights yet: the published Instructor models use a T5 encoder and this " +
+            "class has a BERT encoder. Leave PretrainedModelPath empty to train it from scratch.");
 
     /// <inheritdoc/>
     private protected override Tensor<T> Represent(Tensor<T> ids)
@@ -156,7 +169,7 @@ public partial class InstructorEmbedding<T> : TransformerEmbeddingNetwork<T>
     {
         var metadata = base.GetModelMetadata();
         metadata.Name = "InstructorEmbedding";
-        metadata.Description = "Instruction-tuned embedding model";
+        metadata.Description = "Instruction-tuned embedding model with a BERT encoder (the published models use T5)";
         metadata.AdditionalInfo["DefaultInstruction"] = _options.DefaultInstruction;
         return metadata;
     }

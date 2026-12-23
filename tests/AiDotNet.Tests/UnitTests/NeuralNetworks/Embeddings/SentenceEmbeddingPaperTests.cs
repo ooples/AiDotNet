@@ -211,6 +211,15 @@ public class SGPTPaperTests
 public class InstructorEmbeddingPaperTests
 {
     [Fact]
+    public void PublishedWeights_AreRefusedUntilTheEncoderIsT5()
+    {
+        // Any readable checkpoint will do: the refusal must not depend on what is in it.
+        var error = Assert.Throws<NotSupportedException>(() => Check("bge", new InstructorEmbeddingOptions(),
+            (options, optimizer) => new InstructorEmbedding<double>(Architecture(Width), options, optimizer: optimizer)));
+        Assert.Contains("T5", error.Message);
+    }
+
+    [Fact]
     public void Loss_IsTheTwoWayInBatchLossOverCosineSimilarities()
     {
         var options = Small(new InstructorEmbeddingOptions(), normalize: true);

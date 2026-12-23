@@ -55,12 +55,14 @@ public class GloVeOptions : EmbeddingModelOptions
 
     /// <summary>
     /// Gets or sets the learning rate of AdaGrad (0.05 by default).
+    /// An optimizer of your own brings its own learning rate instead.
     /// </summary>
     [PaperDefault(0.05, Source = "Pennington et al. 2014, Sec. 4.2: AdaGrad with initial learning rate of 0.05")]
     public double LearningRate { get; set; } = 0.05;
 
     /// <summary>
     /// Gets or sets the largest size of one gradient value (100 by default, as in the official program).
+    /// An optimizer of your own clips by <c>MaxGradNorm</c> instead.
     /// </summary>
     public double GradientClipValue { get; set; } = 100;
 

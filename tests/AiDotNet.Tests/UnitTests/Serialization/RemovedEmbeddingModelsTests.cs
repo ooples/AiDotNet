@@ -12,6 +12,7 @@ public class RemovedEmbeddingModelsTests
 {
     [Theory]
     [InlineData("SiameseNeuralNetwork`1", "TransformerEmbeddingNetwork")]
+    [InlineData("AiDotNet.NeuralNetworks.Layers.FastTextEmbeddingLayer`1[[System.Double]]", "has no replacement")]
     public void ARemovedEmbeddingModel_IsNamedWithItsReplacement(string savedName, string replacement)
     {
         string? advice = RemovedModels.Advice(savedName);

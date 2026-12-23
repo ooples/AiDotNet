@@ -462,6 +462,10 @@ public partial class AiModelBuilder<T, TInput, TOutput> : IAiModelBuilder<T, TIn
         }
     }
 
+    /// <summary>Whether <paramref name="model"/> is a network whose <c>Train</c> runs every epoch itself.</summary>
+    private static bool IsSelfFittingNetwork(IFullModel<T, TInput, TOutput>? model)
+        => model is NeuralNetworks.NeuralNetworkBase<T> and IDirectFitModel { FitsInTrain: true };
+
     private bool UseDirectTrainingPath(IFullModel<T, TInput, TOutput> model)
     {
         // The `model` parameter is the resolved model at the call site
@@ -475,6 +479,10 @@ public partial class AiModelBuilder<T, TInput, TOutput> : IAiModelBuilder<T, TIn
         // these clauses without realising the intent (the
         // IParameterizable check follows the wrapped chain; the other
         // two follow the original user choice).
+        // One Train call is the whole fit, so neither the epoch loop nor an outer search may repeat it.
+        if (IsSelfFittingNetwork(model) && _optimizer is (null or IGradientBasedOptimizer<T, TInput, TOutput>))
+            return true;
+
         bool modelLacksParameterizableInit = !CanInitializeParameters(model);
         bool isClusteringBase = _model is Clustering.Base.ClusteringBase<T>;
         bool isLoraWrappedNeuralNetwork =

@@ -62,6 +62,7 @@ public class Word2VecOptions : EmbeddingModelOptions
     /// <summary>
     /// Gets or sets the learning rate at the start; it falls linearly to nearly 0. Null (default) takes the official
     /// program's: 0.025 for skip-gram, 0.05 for CBOW.
+    /// An optimizer of your own brings its own learning rate instead.
     /// </summary>
     public double? LearningRate { get; set; }
 

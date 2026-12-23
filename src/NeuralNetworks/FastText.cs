@@ -61,6 +61,9 @@ namespace AiDotNet.NeuralNetworks
         private readonly FastTextOptions _options;
         private readonly ITokenizer? _tokenizer;
 
+        // The caller's loss; null trains the published objective.
+        private ILossFunction<T>? _lossFunction;
+
         /// <inheritdoc/>
         public int EmbeddingDimension => _options.EmbeddingDimension;
 
@@ -86,9 +89,19 @@ namespace AiDotNet.NeuralNetworks
         /// <param name="options">The settings; null uses the defaults.</param>
         /// <param name="tokenizer">Splits text into words and numbers them. Needed for text, and for token
         /// ids too unless subwords are off: the n-grams come from the spelling of each word.</param>
-        public FastText(NeuralNetworkArchitecture<T> architecture, FastTextOptions? options = null, ITokenizer? tokenizer = null)
-            : base(architecture, new BinaryCrossEntropyLoss<T>(), options?.MaxGradNorm ?? 1.0)
+        /// <param name="optimizer">The optimizer, which brings its own learning rate and batch size; null uses the official program's gradient descent.</param>
+        /// <param name="lossFunction">Compares the predicted probabilities and their 0 or 1 labels; null uses the published loss. With a loss
+        /// but no optimizer, Adam trains the model.</param>
+        public FastText(
+            NeuralNetworkArchitecture<T> architecture,
+            FastTextOptions? options = null,
+            ITokenizer? tokenizer = null,
+            IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
+            ILossFunction<T>? lossFunction = null)
+            : base(architecture, WordVectorGradientTraining.RequireTapeLoss(lossFunction ?? new BinaryCrossEntropyLoss<T>()), options?.MaxGradNorm ?? 1.0)
         {
+            _lossFunction = lossFunction;
+            if (optimizer is not null) SetBaseTrainOptimizer(optimizer);
             _options = options ?? new FastTextOptions();
             _options.Validate();
             Options = _options;
@@ -176,10 +189,18 @@ namespace AiDotNet.NeuralNetworks
             var corpus = WordVectorNetwork.Read(input, _options.VocabSize, _options.PadTokenId);
             var (features, inputRows) = Features(corpus.Words);
             int seed = _options.Seed ?? Architecture.RandomSeed ?? RandomHelper.CreateSecureRandom().Next();
+            var report = WordVectorNetwork.Report(_epochCallback, _options.Epochs);
+            if (TrainsByGradient)
+            {
+                var random = RandomHelper.CreateSeededRandom(seed);
+                LastLoss = NumOps.FromDouble(WordVectorGradientTraining.Train(this, _options.Epochs,
+                    size => Batches(Settings(seed), corpus, features, inputRows, random, size), BatchLoss, report));
+                return true;
+            }
+
             var trainer = new WordVectorTrainer(Settings(seed), corpus.Counts, features,
                 WordVectorNetwork.Gather(InputTable(), inputRows), GatherOutput(corpus), GatherNodes(corpus));
-            LastLoss = NumOps.FromDouble(trainer.Train(corpus.Sentences,
-                onEpoch: WordVectorNetwork.Report(_epochCallback, _options.Epochs)));
+            LastLoss = NumOps.FromDouble(trainer.Train(corpus.Sentences, onEpoch: report));
 
             WordVectorNetwork.Scatter(InputTable(), inputRows, trainer.Input);
             if (_options.NegativeSamples > 0)
@@ -193,9 +214,30 @@ namespace AiDotNet.NeuralNetworks
         {
             var corpus = WordVectorNetwork.Read(input, _options.VocabSize, _options.PadTokenId);
             var (features, inputRows) = Features(corpus.Words);
+            if (_lossFunction is not null)
+            {
+                return NumOps.FromDouble(WordVectorGradientTraining.Evaluate(
+                    Batches(Settings(0) with { SubsamplingThreshold = 0 }, corpus, features, inputRows, RandomHelper.CreateSeededRandom(0), 256),
+                    BatchLoss));
+            }
+
             return NumOps.FromDouble(WordVectorTrainer.Evaluate(Settings(0), corpus.Counts, features,
                 WordVectorNetwork.Gather(InputTable(), inputRows), GatherOutput(corpus), GatherNodes(corpus), corpus.Sentences));
         }
+
+        private IEnumerable<Tensor<T>[]> Batches(WordVectorSettings settings, WordVectorNetwork.Corpus corpus, int[][]? features,
+            int[] inputRows, Random random, int size)
+        {
+            int width = features?.Max(rows => rows.Length) ?? 1;
+            if (_options.Type == Word2VecType.CBOW) width *= 2 * _options.WindowSize;
+            return WordVectorGradientTraining.Batches<T>(
+                WordVectorGradientTraining.Draw(settings, corpus.Counts, features, corpus.Sentences, random),
+                size, width, inputRows, corpus.Words);
+        }
+
+        // A batch of tree nodes carries a fifth tensor.
+        private Tensor<T> BatchLoss(IReadOnlyList<Tensor<T>> data)
+            => WordVectorGradientTraining.Loss(InputTable(), data.Count > 4 ? NodeTable() : OutputTable(), LossFunction, data);
 
         private EmbeddingLayer<T> InputTable()
             => WordVectorNetwork.Table(Layers, 0, _options.VocabSize + BucketRows, _options.EmbeddingDimension);
@@ -259,10 +301,10 @@ namespace AiDotNet.NeuralNetworks
             return (features, rows.ToArray());
         }
 
-        /// <summary>The model trains its published objective; no other loss can replace it.</summary>
-        protected override void ValidateLossFunctionOverride(ILossFunction<T> lossFunction)
-            => throw new ArgumentException(
-                $"FastText trains its own published objective; {lossFunction.GetType().Name} cannot replace it.", nameof(lossFunction));
+        /// <inheritdoc/>
+        private protected override void OnLossFunctionConfigured(ILossFunction<T> lossFunction) => _lossFunction = lossFunction;
+
+        private bool TrainsByGradient => _lossFunction is not null || WordVectorGradientTraining.HasOptimizer(this);
 
         /// <inheritdoc/>
         /// <remarks>One call to <c>Train</c> runs every epoch over the corpus it is given.</remarks>

@@ -25549,6 +25549,14 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             creditCopy._creditRuleRandom = _creditRuleRandom;
         }
 
+        // A network that runs its whole fit inside Train chooses its method by whether an optimizer was configured, so a
+        // copy without it (a cross-validation fold) would silently train by the other method.
+        if (copy is NeuralNetworkBase<T> selfFittingCopy && BaseTrainOptimizerTakesPrecedence
+            && this is IDirectFitModel { FitsInTrain: true })
+        {
+            selfFittingCopy.SetBaseTrainOptimizer(_baseTrainOptimizer);
+        }
+
         // The traced chain validation is a one-time diagnostic of the layer graph's dataflow, and it costs an extra
         // forward (see PredictAndValidateChain). A copy has its source's graph, so once the source has been validated
         // its copies need not repeat it: kMaX-DeepLab paid 1.8 s per first Predict on every clone in a CI trace (#1622).

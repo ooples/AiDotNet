@@ -164,12 +164,140 @@ public class WordEmbeddingObjectiveTests
         Assert.Throws<ArgumentOutOfRangeException>(() => WordEmbeddingCorpus.ReadSentences(corpus, 5, "input"));
     }
 
-    [Fact]
-    public void AModelWithItsOwnObjective_RejectsAnotherLoss()
+    private static IGradientBasedOptimizer<double, Tensor<double>, Tensor<double>> Optimizer(string name) => name switch
     {
-        var glove = new GloVe<double>(Architecture(), new GloVeOptions { VocabSize = Vocabulary, EmbeddingDimension = Dimension });
-        Assert.Throws<ArgumentException>(() => glove.SetLossFunction(new AiDotNet.LossFunctions.HuberLoss<double>()));
-        Assert.Throws<ArgumentException>(() => Word2Vec(Word2VecType.CBOW).SetLossFunction(new AiDotNet.LossFunctions.HuberLoss<double>()));
+        "sgd" => new StochasticGradientDescentOptimizer<double, Tensor<double>, Tensor<double>>(null,
+            new StochasticGradientDescentOptimizerOptions<double, Tensor<double>, Tensor<double>> { InitialLearningRate = 0.5, BatchSize = 32 }),
+        "adam" => new AdamOptimizer<double, Tensor<double>, Tensor<double>>(null,
+            new AdamOptimizerOptions<double, Tensor<double>, Tensor<double>> { InitialLearningRate = 0.02, BatchSize = 32 }),
+        _ => new AdagradOptimizer<double, Tensor<double>, Tensor<double>>(null,
+            new AdagradOptimizerOptions<double, Tensor<double>, Tensor<double>> { InitialLearningRate = 0.1 }),
+    };
+
+    [Theory]
+    [InlineData("sgd", Word2VecType.SkipGram, 5, false)]
+    [InlineData("adam", Word2VecType.SkipGram, 5, true)]
+    [InlineData("adagrad", Word2VecType.SkipGram, 0, true)]
+    [InlineData("adam", Word2VecType.CBOW, 5, false)]
+    [InlineData("sgd", Word2VecType.CBOW, 0, true)]
+    public void Word2Vec_TrainsItsObjectiveWithTheCallersOptimizer(string optimizer, Word2VecType type, int negatives, bool hierarchical)
+    {
+        var corpus = PairedCorpus();
+        var options = new Word2VecOptions
+        {
+            VocabSize = Vocabulary, EmbeddingDimension = Dimension, WindowSize = 2, Type = type, Epochs = 30, SubsamplingThreshold = 0,
+            Seed = 5, NegativeSamples = negatives, UseHierarchicalSoftmax = hierarchical,
+        };
+        var model = new Word2Vec<double>(Architecture(), options, optimizer: Optimizer(optimizer));
+        double before = Objective(model, corpus);
+        model.Train(corpus, Unused());
+        double after = Objective(model, corpus);
+        Assert.True(after < 0.9 * before, $"{before} -> {after}");
+    }
+
+    [Fact]
+    public void FastText_TrainsItsObjectiveWithTheCallersOptimizer()
+    {
+        var corpus = PairedCorpus();
+        var model = new FastText<double>(Architecture(), new FastTextOptions
+        {
+            VocabSize = Vocabulary, EmbeddingDimension = Dimension, WindowSize = 2, Epochs = 30, SubsamplingThreshold = 0, Seed = 5,
+            MaxNgramLength = 0,
+        }, optimizer: Optimizer("adam"));
+        double before = Objective(model, corpus);
+        model.Train(corpus, Unused());
+        double after = Objective(model, corpus);
+        Assert.True(after < 0.9 * before, $"{before} -> {after}");
+    }
+
+    [Fact]
+    public void Word2Vec_TrainsTheCallersLoss()
+    {
+        var corpus = PairedCorpus();
+        var model = Word2Vec(Word2VecType.SkipGram);
+        model.SetLossFunction(new AiDotNet.LossFunctions.HuberLoss<double>());
+        double before = Objective(model, corpus);
+        model.Train(corpus, Unused());
+        double after = Objective(model, corpus);
+        // The Huber loss of a probability never exceeds 1/2, and an untrained one of 1/2 costs 1/8.
+        Assert.Equal(0.125, before, 6);
+        Assert.True(after < 0.9 * before, $"{before} -> {after}");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void GloVe_WithTheCallersOptimizerAndLoss_TakesTheGradientStep(bool huber)
+    {
+        // One epoch in one batch of plain gradient descent moves each weight by the slope of the objective, which finite
+        // differences of the reported objective measure without the training code.
+        const double rate = 0.1, step = 1e-5;
+        var corpus = PairedCorpus();
+        GloVe<double> Create(Vector<double>? weights)
+        {
+            var glove = new GloVe<double>(Architecture(),
+                new GloVeOptions
+                {
+                    VocabSize = Vocabulary, EmbeddingDimension = Dimension, WindowSize = 2, XMax = 10, Epochs = 1, Seed = 5, MaxGradNorm = 1e9,
+                },
+                optimizer: new StochasticGradientDescentOptimizer<double, Tensor<double>, Tensor<double>>(null,
+                    new StochasticGradientDescentOptimizerOptions<double, Tensor<double>, Tensor<double>>
+                    {
+                        InitialLearningRate = rate, BatchSize = 1000,
+                    }),
+                lossFunction: huber ? new AiDotNet.LossFunctions.HuberLoss<double>() : new AiDotNet.LossFunctions.MeanSquaredErrorLoss<double>());
+            if (weights is not null) glove.SetParameters(weights);
+            return glove;
+        }
+
+        int count = checked((int)Create(null).ParameterCount);
+        var start = new Vector<double>(Enumerable.Range(0, count).Select(k => 0.5 * Math.Sin(0.37 * k + 0.11)).ToArray());
+        double At(int index, double change)
+        {
+            var moved = start.ToArray();
+            moved[index] += change;
+            return Objective(Create(new Vector<double>(moved)), corpus);
+        }
+
+        var trained = Create(start);
+        trained.Train(corpus, Unused());
+        var after = trained.GetParameters();
+        for (int i = 0; i < count; i++)
+        {
+            double slope = (At(i, step) - At(i, -step)) / (2 * step);
+            Assert.Equal(start[i] - rate * slope, after[i], 7);
+        }
+    }
+
+    [Fact(Timeout = 180000)]
+    public async Task ConfigureOptimizer_StepsAWordVectorModel()
+    {
+        var corpus = PairedCorpus();
+        var adam = new AdamOptimizer<double, Tensor<double>, Tensor<double>>(null,
+            new AdamOptimizerOptions<double, Tensor<double>, Tensor<double>> { InitialLearningRate = 0.02, BatchSize = 32 });
+        var model = Word2Vec(Word2VecType.SkipGram);
+        double before = Objective(model, corpus);
+        var result = await new AiModelBuilder<double, Tensor<double>, Tensor<double>>()
+            .ConfigureModel(model)
+            .ConfigureOptimizer(adam)
+            .ConfigureDataLoader(new InMemoryDataLoader<double, Tensor<double>, Tensor<double>>(corpus, Unused()))
+            .BuildAsync();
+
+        Assert.True(adam.CurrentStep > 0, "The configured optimizer never stepped.");
+        double after = Objective(Assert.IsAssignableFrom<ITrainingObjectiveProvider<double>>(result.Model), corpus);
+        Assert.True(after < 0.9 * before, $"{before} -> {after}");
+    }
+
+    [Fact]
+    public void ACopy_KeepsTheCallersOptimizer()
+    {
+        var corpus = PairedCorpus();
+        var adam = new AdamOptimizer<double, Tensor<double>, Tensor<double>>(null,
+            new AdamOptimizerOptions<double, Tensor<double>, Tensor<double>> { InitialLearningRate = 0.02, BatchSize = 32 });
+        var model = Word2Vec(Word2VecType.SkipGram);
+        model.SetBaseTrainOptimizer(adam);
+        Assert.IsType<Word2Vec<double>>(model.DeepCopy()).Train(corpus, Unused());
+        Assert.True(adam.CurrentStep > 0);
     }
 
     private static double MaxAbsDiff(Vector<double> a, Vector<double> b)
