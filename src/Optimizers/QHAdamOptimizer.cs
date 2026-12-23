@@ -48,7 +48,7 @@ public partial class QHAdamOptimizer<T, TInput, TOutput> : GradientBasedOptimize
     /// <param name="options">The options for configuring the QHAdam optimizer, or null for paper defaults.</param>
     /// <remarks>
     /// <para><b>For Beginners:</b> This sets up the QHAdam optimizer. Passing no options gives you the settings
-    /// from the paper (learning rate 0.001, beta1 0.9, beta2 0.999), which are a good default for most models.
+    /// from the paper (learning rate 0.001, beta1 0.995, beta2 0.999, nu1 0.7, nu2 1), which are a good default for most models.
     /// </para>
     /// </remarks>
     public QHAdamOptimizer(
@@ -56,7 +56,7 @@ public partial class QHAdamOptimizer<T, TInput, TOutput> : GradientBasedOptimize
         QHAdamOptimizerOptions<T, TInput, TOutput>? options = null)
         : base(model, options ?? new())
     {
-
+        _options.Validate();
         InitializeAdaptiveParameters();
     }
 
