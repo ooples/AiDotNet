@@ -83,9 +83,10 @@ public partial class ODISESegmentation<T> : Common.PanopticSegmentationBase<T>, 
     // _useNativeMode, _onnxModelPath, _onnxSession, _optimizer, _disposed and _encoderLayerEnd all
     // come from PanopticSegmentationBase -> SegmentationModelBase.
     // Retained verbatim (including null) so ClonePlanGenerator passes null on default-objective clones rather than
-    // NeuralNetworkBase.LossFunction's non-null fallback, keeping _usesSetPredictionLoss true across clones.
+    // NeuralNetworkBase.LossFunction's non-null fallback, keeping UsesSetPredictionLoss true across clones.
     private ILossFunction<T>? _lossFunction;
-    private bool _usesSetPredictionLoss => _lossFunction is null;
+    /// <summary>Whether Train descends the Mask2Former set-prediction loss (no loss function was given).</summary>
+    internal bool UsesSetPredictionLoss => _lossFunction is null;
     // The frozen CLIP text tower that embeds the class names (ODISE's CategoryEmbed); null uses the fixed table.
     private readonly ITextEncoder<T>? _textEncoder;
     private ODISENetwork<T>? _network;
@@ -293,7 +294,7 @@ public partial class ODISESegmentation<T> : Common.PanopticSegmentationBase<T>, 
     /// <summary>Trains with the Mask2Former set-prediction loss when no loss function was given to the constructor.</summary>
     protected override bool TryApplyLearningRule(Tensor<T> input, Tensor<T> expected)
     {
-        if (!_usesSetPredictionLoss || _heads is null) return false;
+        if (!UsesSetPredictionLoss || _heads is null) return false;
         if (!_useNativeMode) throw new NotSupportedException("Training is not supported in ONNX inference mode.");
         TrainWithCustomObjective(input, expected, SetPredictionLoss, Optimizer);
         return true;
@@ -332,7 +333,7 @@ public partial class ODISESegmentation<T> : Common.PanopticSegmentationBase<T>, 
     /// </summary>
     T AiDotNet.Interfaces.ITrainingObjectiveProvider<T>.EvaluateTrainingObjective(Tensor<T> input, Tensor<T> target)
         => Common.Mask2FormerNetwork<T>.EvaluateTrainingObjective(this,
-            _usesSetPredictionLoss && _heads is not null && _useNativeMode
+            UsesSetPredictionLoss && _heads is not null && _useNativeMode
                 ? DenseSetPredictionLoss
                 : null,
             input, target);
