@@ -331,19 +331,19 @@ public class FacadeModelOwnStepTests
             var network = Network(x);
             var optimizer = Optimizer("StochasticGradientDescent", network);
             network.SetBaseTrainOptimizer(optimizer);
-            for (int i = 0; i < 3; i++) Assert.True(network.TryTrainStepWithOptimizer(x, y, optimizer, out _));
+            for (int i = 0; i < 3; i++) network.TrainStepWithOptimizer(x, y, optimizer);
             optimizer.Optimize(new AiDotNet.Models.Inputs.OptimizationInputData<float, Tensor<float>, Tensor<float>>
             {
                 XTrain = x, YTrain = y, XValidation = x, YValidation = y, XTest = x, YTest = y,
             });
             var before = network.GetParameters().ToArray();
-            Assert.True(network.TryTrainStepWithOptimizer(x, y, optimizer, out _));
+            network.TrainStepWithOptimizer(x, y, optimizer);
             var after = network.GetParameters().ToArray();
 
             // The same step from the same weights with an optimizer that never ran a loop.
             var fresh = Network(x);
             fresh.SetParameters(new Vector<float>(before));
-            Assert.True(fresh.TryTrainStepWithOptimizer(x, y, Optimizer("StochasticGradientDescent", fresh), out _));
+            fresh.TrainStepWithOptimizer(x, y, Optimizer("StochasticGradientDescent", fresh));
             Assert.True(RelativeDistance(after, before) > 0);
             Assert.True(RelativeDistance(after, fresh.GetParameters().ToArray()) <= 1e-6);
         }
