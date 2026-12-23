@@ -184,6 +184,35 @@ public partial class BuilderFailedStepTests
         AssertNamed(result, "The clustering evaluation");
     }
 
+    [Theory(Timeout = 120000)]
+    [InlineData(1, true)]
+    [InlineData(2, false)]
+    public async Task OneFailingClusterMetric_StopsTheBuild_UnlessTryingAgainHelps(int failures, bool succeeds)
+    {
+        int calls = 0;
+        var metric = new Mock<IClusterMetric<double>>();
+        metric.Setup(m => m.Name).Returns("failing");
+        metric.Setup(m => m.Compute(It.IsAny<Matrix<double>>(), It.IsAny<Vector<double>>()))
+            .Returns(() => ++calls <= failures ? throw new InvalidOperationException(Reason) : 0.25);
+        var builder = Builder()
+            .ConfigureModel(new KMeans<double>(new KMeansOptions<double> { NumClusters = 2, Seed = 42 }))
+            .ConfigureClusterMetric(metric.Object)
+            .ConfigureReportFailures(new ReportFailureOptions { Handler = new Handler(_ => ReportFailureAction.Retry), MaxRetries = 1 });
+
+        if (succeeds)
+        {
+            var result = await builder.BuildAsync();
+            Assert.Equal(0.25, result.ConfiguredMetrics["failing"]);
+            Assert.DoesNotContain(result.TrainingNotices, notice => notice.Contains(Reason));
+            return;
+        }
+
+        var thrown = await Stopped(builder);
+        Assert.Equal(BuildReport.ClusteringEvaluation, thrown.Report);
+        Assert.Equal(Reason, thrown.InnerException?.Message);
+        Assert.NotNull(thrown.Result?.ClusteringEvaluation); // the metrics that work are kept
+    }
+
     [Fact(Timeout = 120000)]
     public async Task FailedFinancialEvaluation_IsReported()
     {
