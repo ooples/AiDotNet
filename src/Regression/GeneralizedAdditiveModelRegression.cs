@@ -346,12 +346,26 @@ public partial class GeneralizedAdditiveModel<T> : RegressionBase<T>
             scaleTensor).ToVector();
         _basisFunctions = DivideColumns(_basisFunctions, _basisScales);
 
-        Matrix<T> xTx = _basisFunctions.Transpose().Multiply(_basisFunctions);
-        var regularizedXTx = xTx.Add(Regularization.Regularize(xTx));
+        // Column 0 is the intercept, which the solver fits itself and leaves out of the penalty.
+        var (l1, l2) = GetPenalty();
+        if (Options.DecompositionMethod is { } supplied)
+        {
+            if (l1 > 0.0 || l2 > 0.0)
+            {
+                throw new NotSupportedException(
+                    $"{nameof(Options.DecompositionMethod)} holds an already factorized matrix, so a regularization " +
+                    "penalty cannot be added to it. Configure one or the other.");
+            }
 
-        Vector<T> xTy = _basisFunctions.Transpose().Multiply(y);
+            // The factorization of B'B, with B the scaled basis whose first column is the intercept.
+            _coefficients = supplied.Solve(_basisFunctions.Transpose().Multiply(y));
+            return;
+        }
 
-        _coefficients = SolveSystem(regularizedXTx, xTy);
+        var fit = PenalizedLeastSquares.Fit(
+            _basisFunctions.GetSubMatrix(0, 1, n, p - 1), y, fitIntercept: true, l1, l2);
+        _coefficients = new Vector<T>(
+            new[] { fit.Intercept }.Concat(fit.Coefficients).Select(NumOps.FromDouble).ToArray());
     }
 
     /// <summary>
