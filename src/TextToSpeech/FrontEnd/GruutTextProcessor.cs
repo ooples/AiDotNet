@@ -27,7 +27,6 @@ internal sealed class GruutTextProcessor
         public PythonDecimal? Number;
         public DateTime? Date;
         public string? CurrencySymbol;
-        public string? CurrencyName;
         public string Format = "";
         public string Role = "";
         public string? Pos;
@@ -355,7 +354,7 @@ internal sealed class GruutTextProcessor
 
     private IEnumerable<Node> VerbalizeCurrency(Node word)
     {
-        if (word.Kind != NodeKind.Word || word.InterpretAs != "currency" || (word.CurrencySymbol is null && word.CurrencyName is null) || word.Number is null)
+        if (word.Kind != NodeKind.Word || word.InterpretAs != "currency" || word.CurrencySymbol is null || word.Number is null)
             return Enumerable.Empty<Node>();
         return WordsOf(ReadAloud("amount", word), word).ToList();
     }
