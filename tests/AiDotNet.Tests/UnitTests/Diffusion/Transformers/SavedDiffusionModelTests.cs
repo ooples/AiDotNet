@@ -56,9 +56,9 @@ public class SavedDiffusionModelTests
 
     [Theory]
     [MemberData(nameof(Families))]
-    public void WeightsInTheReleasedLayout_StillLoad(string family)
+    public void FilesOfTheReleasedVersion_LoadWithTheSchedulerTheyWereSavedWith(string family)
     {
-        var source = WithNonzeroWeights(Create(family));
+        var source = WithNonzeroWeights(Create(family, scheduler: DefaultSchedulerOfTheReleasedVersion(family)));
         var x = Latents(family);
         var expected = source.Predict(x).ToArray();
 
@@ -83,17 +83,25 @@ public class SavedDiffusionModelTests
     [Fact]
     public void AnotherScheduler_IsRefusedWithWhatToDo()
     {
-        // Up to 0.237.0 rectified-flow models sampled with Stable Diffusion 1.5's DDIM schedule by default.
+        // Neither the model's scheduler today nor its default in 0.237.0, so only the caller can know it.
         var former = WithNonzeroWeights(
             Create("flagdit", scheduler: new DDIMScheduler<float>(SchedulerConfig<float>.CreateStableDiffusion())));
-        var state = InReleasedLayout(former);
+        using var today = new MemoryStream();
+        former.SaveState(today);
 
-        var error = Assert.Throws<InvalidOperationException>(() => Create("flagdit").LoadState(new MemoryStream(state)));
-        Assert.Contains("Pass that scheduler to the model's constructor", error.Message);
+        foreach (var (state, advice) in new[]
+                 {
+                     (InReleasedLayout(former), "Pass that scheduler to the model's constructor"),
+                     (today.ToArray(), "Pass the checkpoint's scheduler ('ddim'"),
+                 })
+        {
+            var error = Assert.Throws<InvalidOperationException>(() => Create("flagdit").LoadState(new MemoryStream(state)));
+            Assert.Contains(advice, error.Message);
 
-        var same = Create("flagdit", seed: 2, scheduler: new DDIMScheduler<float>(SchedulerConfig<float>.CreateStableDiffusion()));
-        same.LoadState(new MemoryStream(state));
-        Assert.Equal(former.Predict(Latents("flagdit")).ToArray(), same.Predict(Latents("flagdit")).ToArray());
+            var same = Create("flagdit", seed: 2, scheduler: new DDIMScheduler<float>(SchedulerConfig<float>.CreateStableDiffusion()));
+            same.LoadState(new MemoryStream(state));
+            Assert.Equal(former.Predict(Latents("flagdit")).ToArray(), same.Predict(Latents("flagdit")).ToArray());
+        }
     }
 
     [Fact]
@@ -114,18 +122,32 @@ public class SavedDiffusionModelTests
             Assert.Equal(plain.Step(output, step, sample, 0.0).ToArray(), loaded.Step(output, step, sample, 0.0).ToArray());
     }
 
-    /// <summary>The model's state as 0.237.0 wrote it: no scalar width, every value a double.</summary>
+    /// <summary>The scheduler the family's model had in 0.237.0 when its constructor was given none.</summary>
+    private static INoiseScheduler<float> DefaultSchedulerOfTheReleasedVersion(string family) => family switch
+    {
+        "dit" => new DDIMScheduler<float>(new SchedulerConfig<float>(
+            trainTimesteps: 1000, betaStart: 0.0001f, betaEnd: 0.02f, betaSchedule: BetaSchedule.SquaredCosine,
+            predictionType: DiffusionPredictionType.Epsilon)),
+        "flagdit" => new DDIMScheduler<float>(SchedulerConfig<float>.CreateRectifiedFlow()),
+        _ => new DDIMScheduler<float>(SchedulerConfig<float>.CreateStableDiffusion()),
+    };
+
+    /// <summary>
+    /// The model's state as 0.237.0 wrote it: version 1, six settings of the scheduler without its kind, no scalar width, and
+    /// every value a double.
+    /// </summary>
     private static byte[] InReleasedLayout(LatentDiffusionModelBase<float> model)
     {
-        using var current = new MemoryStream();
-        model.SaveState(current);
-        var bytes = current.ToArray();
-        int at = Enumerable.Range(0, bytes.Length - 3)
-            .First(i => BitConverter.ToInt32(bytes, i) == ChunkedParameterPayload<float>.Marker);
-
         using var released = new MemoryStream();
         using var writer = new BinaryWriter(released);
-        writer.Write(bytes, 0, at);
+        var config = model.Scheduler.Config;
+        writer.Write(1);
+        writer.Write(config.TrainTimesteps);
+        writer.Write((double)config.BetaStart);
+        writer.Write((double)config.BetaEnd);
+        writer.Write((int)config.BetaSchedule);
+        writer.Write((int)config.PredictionType);
+        writer.Write(config.ClipSample);
         writer.Write(ChunkedParameterPayload<float>.ReleasedMarker);
         var chunks = model.GetParameterChunks().Select(chunk => chunk.ToArray()).ToList();
         writer.Write(chunks.Count);
