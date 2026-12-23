@@ -23,6 +23,7 @@ def patch_float64():
     import torch
     import diffusers.models.embeddings as embeddings
     import diffusers.models.transformers.transformer_flux as transformer_flux
+    import diffusers.models.transformers.transformer_flux2 as transformer_flux2
     from diffusers.models.normalization import RMSNorm
 
     def get_timestep_embedding(timesteps, embedding_dim, flip_sin_to_cos=False, downscale_freq_shift=1, scale=1, max_period=10000):
@@ -47,8 +48,9 @@ def patch_float64():
         return x * cos + torch.stack([-imaginary, real], dim=-1).flatten(3) * sin
 
     embeddings.get_timestep_embedding = get_timestep_embedding
-    transformer_flux.get_1d_rotary_pos_embed = get_1d_rotary_pos_embed
-    transformer_flux.apply_rotary_emb = apply_rotary_emb
+    for network in (transformer_flux, transformer_flux2):
+        network.get_1d_rotary_pos_embed = get_1d_rotary_pos_embed
+        network.apply_rotary_emb = apply_rotary_emb
     RMSNorm.forward = forward
 
 
@@ -167,6 +169,39 @@ def flux(seed, guided):
     return result
 
 
+def flux_2(seed, guided):
+    """Flux2Pipeline's inputs around the transformer: it packs the latent, numbers patches and words and unpacks the prediction."""
+    import torch
+    from diffusers import Flux2Pipeline, Flux2Transformer2DModel
+    generator = torch.Generator().manual_seed(seed)
+    channels, height, width = 3, 8, 4
+    model = Flux2Transformer2DModel(
+        patch_size=1, in_channels=4 * channels, num_layers=2, num_single_layers=1, attention_head_dim=12, num_attention_heads=2,
+        joint_attention_dim=6, mlp_ratio=1.5, guidance_embeds=guided, axes_dims_rope=(2, 2, 4, 4)).double()
+    randomize(model, generator, scale=0.12)
+    inputs = {
+        "sample": torch.randn(2, channels, height, width, generator=generator, dtype=torch.float64),
+        "text": torch.randn(2, 3, 6, generator=generator, dtype=torch.float64),
+        "timesteps": torch.tensor([125.5, 731.0], dtype=torch.float64),
+    }
+
+    def predict(t, scale=4.0):
+        packed = Flux2Pipeline._patchify_latents(inputs["sample"])
+        places = Flux2Pipeline._prepare_latent_ids(packed)
+        tokens = model(
+            hidden_states=Flux2Pipeline._pack_latents(packed), encoder_hidden_states=inputs["text"], timestep=t / 1000,
+            img_ids=places, txt_ids=Flux2Pipeline._prepare_text_ids(inputs["text"]),
+            guidance=torch.full((2,), scale, dtype=torch.float64) if guided else None).sample
+        return Flux2Pipeline._unpatchify_latents(Flux2Pipeline._unpack_latents_with_ids(tokens, places))
+
+    with torch.no_grad():
+        other_scale = flat(predict(inputs["timesteps"], 1.5))
+    result = record(model, inputs, predict, generator, learning_rate=0.01)
+    if guided:
+        result["output_at_scale_1_5"] = other_scale
+    return result
+
+
 def compute():
     import torch
     torch.set_num_threads(4)
@@ -178,6 +213,8 @@ def compute():
         "sd35_large": stable_diffusion_3(3, out_channels=3, qk_norm="rms_norm"),
         "flux_dev": flux(4, True),
         "flux_schnell": flux(5, False),
+        "flux_2_dev": flux_2(6, True),
+        "flux_2_klein": flux_2(7, False),
     }
 
 
