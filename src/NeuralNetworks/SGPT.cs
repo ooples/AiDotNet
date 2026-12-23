@@ -78,7 +78,7 @@ public partial class SGPT<T> : TransformerEmbeddingNetwork<T>
     private protected override IEnumerable<ILayer<T>> CreateEncoder(TransformerEmbeddingOptions options)
     {
         yield return new EmbeddingLayer<T>(options.VocabSize, options.EmbeddingDimension);
-        yield return new EmbeddingLayer<T>(options.MaxPositionEmbeddings, options.EmbeddingDimension);
+        yield return new LearnedPositionalEmbeddingLayer<T>(options.MaxPositionEmbeddings, options.EmbeddingDimension);
         for (int i = 0; i < options.NumLayers; i++)
             yield return new GptNeoBlockLayer<T>(options.EmbeddingDimension, options.NumHeads, options.FeedForwardDim,
                 i % 2 == 0 ? 0 : ((SGPTOptions)options).LocalAttentionWindow, options.DropoutRate);
@@ -92,8 +92,7 @@ public partial class SGPT<T> : TransformerEmbeddingNetwork<T>
         int length = ids.Shape[1];
         if (length > _options.MaxPositionEmbeddings)
             throw new ArgumentException($"The text has {length} tokens; the model has {_options.MaxPositionEmbeddings} positions.", nameof(ids));
-        var positions = Engine.TensorBroadcastTo(Engine.Reshape(Engine.TensorArange<T>(0, length), new[] { 1, length }), ids.Shape.ToArray()).Contiguous();
-        var states = Engine.TensorAdd(Layers[0].Forward(ids), Layers[1].Forward(positions));
+        var states = Layers[1].Forward(Layers[0].Forward(ids));
         var mask = AttentionMask(ids);
         foreach (var block in Layers.OfType<GptNeoBlockLayer<T>>())
             states = mask is null ? block.Forward(states) : block.Forward(states, mask);
@@ -154,7 +153,7 @@ public partial class SGPT<T> : TransformerEmbeddingNetwork<T>
         if (stored != blocks.Count)
             throw new InvalidOperationException($"The checkpoint has {stored} GPT-Neo blocks but the model has {blocks.Count}; set NumLayers to {stored}.");
         LoadTable((EmbeddingLayer<T>)Layers[0], source, $"{prefix}wte.weight");
-        LoadTable((EmbeddingLayer<T>)Layers[1], source, $"{prefix}wpe.weight");
+        LoadTable(((LearnedPositionalEmbeddingLayer<T>)Layers[1]).PositionTable, source, $"{prefix}wpe.weight");
         for (int i = 0; i < blocks.Count; i++)
             blocks[i].LoadTorchWeights(source, $"{prefix}h.{i}");
         TextToSpeech.CodecBased.TorchParameters.LayerNorm(Engine, (LayerNormalizationLayer<T>)Layers[Layers.Count - 1], source,

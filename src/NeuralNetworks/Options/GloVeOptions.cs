@@ -70,11 +70,6 @@ public class GloVeOptions : EmbeddingModelOptions
     public int? PadTokenId { get; set; }
 
     /// <summary>
-    /// Gets or sets the seed of the training's random choices; null takes the architecture's seed, or a new one each time.
-    /// </summary>
-    public int? Seed { get; set; }
-
-    /// <summary>
     /// Throws if a value is out of range.
     /// </summary>
     /// <exception cref="ArgumentException">A value is out of range.</exception>
