@@ -1,4 +1,6 @@
+using AiDotNet.Attributes;
 using AiDotNet.Models.Options;
+using AiDotNet.Tokenization.Interfaces;
 
 namespace AiDotNet.VisionLanguage.ThreeD;
 
@@ -18,16 +20,17 @@ public enum PointLLMTrainingStage
 /// <remarks>
 /// <para>The defaults are the paper's 7B model: 8192 points of position and colour, Point-BERT with 513 output tokens of width
 /// 384, a projector with hidden widths 1024 and 2048, and Vicuna-7B.</para>
-/// <para>PointLLM reads Vicuna's SentencePiece model (<c>tokenizer.model</c>), which is not shipped: set
-/// <see cref="TokenizerPath"/> or <see cref="TokenizerModel"/>.</para>
+/// <para>PointLLM reads Vicuna's tokenizer, which is not shipped: set <see cref="Tokenizer"/>.</para>
 /// <para><b>For Beginners:</b> These options set the sizes of the part that reads the points and of the part that writes the
 /// answer. For the paper's model you only need to supply the tokenizer.</para>
 /// </remarks>
-[AiDotNet.Attributes.DimensionDivisibility(nameof(PointEncoderDim), nameof(PointEncoderHeads))]
-[AiDotNet.Attributes.DimensionDivisibility(nameof(LlmHidden), nameof(LlmHeads))]
-[AiDotNet.Attributes.DimensionDivisibility(nameof(LlmHeads), nameof(LlmKeyValueHeads))]
+[DimensionDivisibility(nameof(PointEncoderDim), nameof(PointEncoderHeads))]
+[DimensionDivisibility(nameof(LlmHidden), nameof(LlmHeads))]
+[DimensionDivisibility(nameof(LlmHeads), nameof(LlmKeyValueHeads))]
 public class PointLLMOptions : ModelOptions
 {
+    private const string Implementation = "Xu et al. 2024, section 5.1, implementation details";
+
     /// <summary>Initializes a new instance with the paper's 7B configuration.</summary>
     public PointLLMOptions()
     {
@@ -42,9 +45,8 @@ public class PointLLMOptions : ModelOptions
             throw new ArgumentNullException(nameof(other));
 
         Seed = other.Seed;
-        TokenizerPath = other.TokenizerPath;
-        TokenizerModel = other.TokenizerModel is null ? null : (byte[])other.TokenizerModel.Clone();
-        TokenizerPieces = other.TokenizerPieces;
+        Tokenizer = other.Tokenizer;
+        VocabSize = other.VocabSize;
         TrainingStage = other.TrainingStage;
         MaxPoints = other.MaxPoints;
         PointChannels = other.PointChannels;
@@ -64,28 +66,33 @@ public class PointLLMOptions : ModelOptions
         MaxGenerationLength = other.MaxGenerationLength;
     }
 
-    /// <summary>Gets or sets the path of Vicuna's SentencePiece <c>tokenizer.model</c>.</summary>
-    public string? TokenizerPath { get; set; }
+    /// <summary>
+    /// Gets or sets Vicuna's tokenizer, such as <c>AutoTokenizer.FromPretrained(directory)</c> for a directory with its
+    /// <c>tokenizer.model</c>. Default: null; then the model encodes point clouds, but conversations need it.
+    /// </summary>
+    /// <remarks>PointLLM adds its three tokens itself. A saved model does not contain the tokenizer: set it again in the options of the
+    /// model you load into.</remarks>
+    public ITokenizer? Tokenizer { get; set; }
 
-    /// <summary>Gets or sets the bytes of a SentencePiece BPE model, in place of <see cref="TokenizerPath"/>.</summary>
-    [AiDotNet.Attributes.OptionBehaviourExempt("Serialized SentencePiece BPE weights are an opaque model asset, not scalar configuration. Arbitrary byte-array perturbations corrupt protobuf; GlammTokenizerReferenceTests compares valid model bytes, tokenization and decoding to the pinned reference.")]
-    public byte[]? TokenizerModel { get; set; }
-
-    /// <summary>Gets or sets the pieces of the tokenizer the language model embeds (32000, Vicuna's), used to size the
-    /// network when it is built before its tokenizer is supplied; a tokenizer loaded later must have this many.</summary>
-    public int TokenizerPieces { get; set; } = 32000;
+    /// <summary>Gets or sets the tokens the language model embeds (32003): the tokenizer's, then padding,
+    /// <c>&lt;p_start&gt;</c> and <c>&lt;p_end&gt;</c>.</summary>
+    [PaperDefault(32003, Source = Implementation + ": the vocabulary size of PointLLM is V = 32003")]
+    public int VocabSize { get; set; } = 32003;
 
     /// <summary>Gets or sets which of the paper's two stages training runs, which decides the parts that learn and the
     /// learning rate (2e-3, then 2e-5).</summary>
     public PointLLMTrainingStage TrainingStage { get; set; } = PointLLMTrainingStage.InstructionTuning;
 
     /// <summary>Gets or sets the most points read (8192); a larger cloud is reduced to this many spread-out points.</summary>
+    [PaperDefault(8192, Source = Implementation + ": n = 8192 points per cloud")]
     public int MaxPoints { get; set; } = 8192;
 
     /// <summary>Gets or sets the values per point (6: x, y, z, then red, green and blue in 0..1).</summary>
+    [PaperDefault(6, Source = Implementation + ": d = 6 dimensions per point")]
     public int PointChannels { get; set; } = 6;
 
     /// <summary>Gets or sets the groups the cloud is divided into, one token each (512).</summary>
+    [PaperDefault(512, Source = Implementation + ": m = 513 point features, a class token and one per group")]
     public int PointGroups { get; set; } = 512;
 
     /// <summary>Gets or sets the points per group (32).</summary>
@@ -95,6 +102,7 @@ public class PointLLMOptions : ModelOptions
     public int PointGroupDim { get; set; } = 256;
 
     /// <summary>Gets or sets the point encoder's width (384).</summary>
+    [PaperDefault(384, Source = Implementation + ": the point encoder outputs features of c = 384 dimensions")]
     public int PointEncoderDim { get; set; } = 384;
 
     /// <summary>Gets or sets the point encoder's layers (12).</summary>
@@ -104,6 +112,7 @@ public class PointLLMOptions : ModelOptions
     public int PointEncoderHeads { get; set; } = 6;
 
     /// <summary>Gets or sets the projector's hidden widths (1024 and 2048); its last layer ends at <see cref="LlmHidden"/>.</summary>
+    [PaperDefault(new[] { 1024, 2048 }, Source = "Xu et al. 2024, table 5: hidden dimensions 1024 and 2048, the best projector")]
     public int[] ProjectorHiddenDims { get; set; } = { 1024, 2048 };
 
     /// <summary>Gets or sets the language model's width (4096; 5120 for the 13B model).</summary>

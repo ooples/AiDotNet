@@ -541,7 +541,7 @@ namespace AiDotNet.Tokenization.Algorithms
             foreach (var piece in pieces)
             {
                 int start = pos;
-                pos += piece.Length;
+                pos = Math.Min(pos + piece.Length, rawWord.Length);   // the last piece may end in the end-of-word marker
                 var offset = offsets is null || aligned is null
                     ? (0, 0)
                     : MapOffsets(aligned, wordIndex + start, wordIndex + pos, fullText);
@@ -636,6 +636,10 @@ namespace AiDotNet.Tokenization.Algorithms
                 i += n;
             }
 
+            // The marker is part of the word's last symbol, so the merges that end a word see it.
+            if (_pipeline is { EndOfWordSuffix.Length: > 0 })
+                tokens[tokens.Count - 1] += _pipeline.EndOfWordSuffix;
+
             while (tokens.Count > 1)
             {
                 // Find the best pair to merge
@@ -715,6 +719,14 @@ namespace AiDotNet.Tokenization.Algorithms
         {
             if (tokens == null || tokens.Count == 0)
                 return string.Empty;
+
+            var text = JoinTokens(tokens);
+            // The marker stands for the space the pre-tokenizer dropped (Hugging Face's CLIPTokenizer decodes it so).
+            return _pipeline is { EndOfWordSuffix.Length: > 0 } ? text.Replace(_pipeline.EndOfWordSuffix, " ").Trim() : text;
+        }
+
+        private string JoinTokens(List<string> tokens)
+        {
 
             // The tokenizer.json decoders run in order whenever the file has any (e.g. Llama's Replace "\u2581" -> " ",
             // ByteFallback, Fuse, Strip; GPT-2's ByteLevel; or a ByteLevel followed by a Replace).
