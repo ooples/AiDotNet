@@ -40,7 +40,6 @@ public class ThreeDGraphLLMOptions : ThreeDVLMOptions
         PointChannels = other.PointChannels;
         LanguageModelName = other.LanguageModelName;
         PointEncoderDim = other.PointEncoderDim;
-        MaxGraphNodes = other.MaxGraphNodes;
     }
 
     /// <summary>Initializes a new instance with default values.</summary>
@@ -58,7 +57,4 @@ public class ThreeDGraphLLMOptions : ThreeDVLMOptions
         PointChannels = 6;
         PointEncoderDim = 768;
     }
-
-    /// <summary>Gets or sets the maximum number of graph nodes.</summary>
-    public int MaxGraphNodes { get; set; } = 256;
 }
