@@ -242,7 +242,7 @@ public class LatentNormalizationTests
         return stream.ToArray();
     }
 
-    // Version 1 of the state: the same bytes without the normalization, which follows the scheduler's settings.
+    // Version 2 of the state: the same bytes without the normalization, which follows the scheduler's.
     private static byte[] WithoutNormalization(byte[] state, LatentDiffusionModelBase<double> model)
     {
         using var block = new MemoryStream();
@@ -253,9 +253,9 @@ public class LatentNormalizationTests
         }
 
         byte[] removed = block.ToArray();
-        int start = Enumerable.Range(0, 200).First(i => state.Skip(i).Take(removed.Length).SequenceEqual(removed));
-        Assert.Equal(2, BitConverter.ToInt32(state, 0));
-        return BitConverter.GetBytes(1).Concat(state.Skip(4).Take(start - 4)).Concat(state.Skip(start + removed.Length)).ToArray();
+        int start = Enumerable.Range(0, 2000).First(i => state.Skip(i).Take(removed.Length).SequenceEqual(removed));
+        Assert.Equal(3, BitConverter.ToInt32(state, 0));
+        return BitConverter.GetBytes(2).Concat(state.Skip(4).Take(start - 4)).Concat(state.Skip(start + removed.Length)).ToArray();
     }
 
     private static Tensor<double> Latents(params int[] shape)

@@ -75,7 +75,7 @@ public partial class BayProNetAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T,
 
     public BayProNetAlgorithm(BayProNetOptions<T, TInput, TOutput> options)
         : base((options ?? throw new ArgumentNullException(nameof(options))).MetaModel,
-               options.LossFunction ?? NeuralNetworkHelper<T>.GetDefaultLossFunction(NeuralNetworkTaskType.MultiClassClassification),
+               options.LossFunction ?? ClassificationLossFor(options.MetaModel),
                options, options.DataLoader, options.MetaOptimizer, options.InnerOptimizer)
     {
         _algoOptions = options;
@@ -187,7 +187,7 @@ public partial class BayProNetAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T,
         int numSamples = Math.Max(1, _algoOptions.EmbeddingDim / 8);
         return new PosteriorPredictiveModel<T, TInput, TOutput>(
             MetaModel, adaptedParams.Clone(), _posteriorLogVar.Clone(), numSamples, RandomGenerator.Next(),
-            FewShotEpisodeObjective<T>.IsCrossEntropy(LossFunction));
+            LossFunction is AiDotNet.LossFunctions.CrossEntropyWithLogitsLoss<T>);
     }
 
     /// <summary>
@@ -256,9 +256,11 @@ public partial class BayProNetAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T,
 
 /// <summary>
 /// A model that predicts with a diagonal Gaussian posterior over its parameters: the predictive averaged over draws
-/// <c>theta_s = mean + exp(logVar / 2) * eps_s</c>. For a classifier the class probabilities (row softmax of the outputs)
-/// are averaged, as a Bayesian model average; otherwise the outputs are. A posterior with zero variance predicts with
-/// the mean weights directly.
+/// <c>theta_s = mean + exp(logVar / 2) * eps_s</c>. For a classifier that outputs raw scores the class probabilities
+/// (row softmax of the scores) are averaged, as a Bayesian model average, and returned as their logarithms: raw scores
+/// again, whose softmax is the averaged distribution, so the learner's softmax cross-entropy scores the average as it
+/// is. Otherwise (a regressor, or a model that already outputs probabilities) the outputs are averaged. A posterior
+/// with zero variance predicts with the mean weights directly.
 /// </summary>
 internal sealed class PosteriorPredictiveModel<T, TInput, TOutput> : IModel<TInput, TOutput, ModelMetadata<T>>, IAdaptedMetaModel<T>
 {
@@ -336,9 +338,15 @@ internal sealed class PosteriorPredictiveModel<T, TInput, TOutput> : IModel<TInp
             total = total is null ? term : engine.TensorAdd(total, term);
         }
 
+        var numOps = MathHelper.GetNumericOperations<T>();
         var average = engine.TensorMultiplyScalar(
             total ?? throw new InvalidOperationException("No posterior draws were taken."),
-            MathHelper.GetNumericOperations<T>().FromDouble(1.0 / _samples));
+            numOps.FromDouble(1.0 / _samples));
+        if (_classifier && average.Shape[1] > 1)
+        {
+            average = engine.TensorLog(engine.TensorClampMin(average, numOps.FromDouble(1e-12)));
+        }
+
         return ClassifierOutputs<T>.ToOutput<TOutput>(shape is { Length: 1 } ? average.Reshape(shape) : average);
     }
 
