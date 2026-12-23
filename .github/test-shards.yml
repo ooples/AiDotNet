@@ -1989,6 +1989,7 @@ shard:
       FullyQualifiedName~AiDotNetTests.IntegrationTests.Regularization.RegularizationContractTests.|
       FullyQualifiedName~AiDotNetTests.IntegrationTests.SyntheticData.PrivBayesDifferentialPrivacyTests.|
       FullyQualifiedName~AiDotNetTests.IntegrationTests.SyntheticData.AIMPaperFidelityTests.|
+      FullyQualifiedName~AiDotNetTests.IntegrationTests.SyntheticData.GeneratorPrivacyClaimTests.|
       FullyQualifiedName~AiDotNetTests.IntegrationTests.SyntheticData.PrivBayesPaperFidelityTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.Elementwise03bNumericalRegressionTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.WordEmbeddingObjectiveTests.|

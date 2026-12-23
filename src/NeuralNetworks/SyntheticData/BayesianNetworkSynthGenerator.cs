@@ -98,6 +98,13 @@ public class BayesianNetworkSynthGenerator<T> : SyntheticTabularGeneratorBase<T>
     /// <inheritdoc />
     protected override void FitInternal(Matrix<T> data, IReadOnlyList<ColumnMetadata> columns, int epochs)
     {
+        // Half-given bounds are a mistake the discretizer reports; without privacy the data may set the domain.
+        if (_options.EnableDifferentialPrivacy && _options.DomainLowerBounds is null == _options.DomainUpperBounds is null)
+        {
+            PrivateDomain.Require("PrivBayes", columns, _options.DomainLowerBounds, _options.DomainUpperBounds,
+                _options.AllowNonPrivateTraining);
+        }
+
         _numFeatures = data.Columns;
         int n = data.Rows;
 

@@ -101,8 +101,31 @@ public partial class PATEGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
     /// <inheritdoc />
     public bool IsFitted { get; private set; }
 
-    /// <summary>The privacy spent so far, ε̂ = min_l (α(l) + log(1/δ)) / l (Algorithm 1, line 25).</summary>
-    public double PrivacySpent { get; private set; }
+    /// <summary>
+    /// The privacy spent by the last <see cref="Fit"/>, ε̂ = min_l (α(l) + log(1/δ)) / l (Algorithm 1, line 25).
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The guarantee covers the student and the generator, so it holds for generated rows. It does not cover a saved
+    /// model, which contains the teachers trained directly on the private data. ε̂ is computed from the teachers' votes and
+    /// so depends on the private data itself: publish the budget <see cref="PATEGANOptions{T}.Epsilon"/>, not this value.
+    /// </para>
+    /// <para>
+    /// <b>For Beginners:</b> How much of the privacy budget training used. It never exceeds the budget.
+    /// </para>
+    /// </remarks>
+    /// <exception cref="InvalidOperationException">
+    /// The last fit read a column's domain from the data, so its output is not differentially private.
+    /// </exception>
+    public double PrivacySpent => _domainFromData
+        ? throw new InvalidOperationException(
+            "PATE-GAN: the output is not differentially private, because a column's range or categories were read from the "
+            + "private data (AllowNonPrivateTraining). No epsilon can be stated for it.")
+        : _privacySpent;
+
+    // Whether the last fit took a column's range or categories from the private data.
+    private bool _domainFromData;
+    private double _privacySpent;
 
     /// <summary>The number of generator iterations the last <see cref="Fit"/> ran before ε was spent.</summary>
     public int IterationsTrained { get; private set; }
@@ -256,8 +279,13 @@ public partial class PATEGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
         int k = _options.NumTeachers;
         if (data.Rows < k)
             throw new ArgumentException($"PATE-GAN partitions the data among {k} teachers and needs at least that many rows.", nameof(data));
+        var lower = _options.DomainLowerBounds;
+        var upper = _options.DomainUpperBounds;
+        PrivateDomain.Require("PATE-GAN", columns, lower, upper, _options.AllowNonPrivateTraining);
+        _domainFromData = !PrivateDomain.IsDeclared(columns, lower, upper);
+        IsFitted = false;
         _columns = columns.ToList();
-
+        ValidateBounds(data, lower, upper);
         FitEncoding(data);
         var encoded = Encode(data);
         BuildFromConstructionSequence(() =>
@@ -269,7 +297,7 @@ public partial class PATEGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
         _studentOptimizer = CreateAdam();
         _teacherOptimizers = Enumerable.Range(0, k).Select(_ => (IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>)CreateAdam()).ToArray();
         _moments = new double[Math.Max(1, _options.MomentOrders)];
-        PrivacySpent = 0.0;
+        _privacySpent = 0.0;
         IterationsTrained = 0;
 
         // Algorithm 1, line 3: k disjoint partitions of size |D| / k.
@@ -281,19 +309,33 @@ public partial class PATEGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
         SetTrainingMode(true);
         try
         {
-            // Lines 4-25: iterate until the privacy budget is spent.
-            while (IterationsTrained < maxIterations && PrivacySpent < _options.Epsilon)
+            // Lines 4-25: iterate until the next student step would overspend the budget. The paper compares ε̂ with ε
+            // only between iterations, which exceeds ε in the last one.
+            bool budgetLeft = true;
+            while (IterationsTrained < maxIterations && budgetLeft)
             {
                 for (int step = 0; step < _options.TeacherSteps; step++)
                 {
                     var fake = GenerateDetached(n);
                     for (int i = 0; i < k; i++) TrainTeacher(i, Rows(encoded, partitions[i], n), fake);
                 }
-                for (int step = 0; step < _options.StudentSteps; step++) TrainStudent(n);
+                int studentSteps = 0;
+                while (budgetLeft && studentSteps < _options.StudentSteps)
+                {
+                    budgetLeft = TryTrainStudent(n);
+                    if (budgetLeft) studentSteps++;
+                }
+                if (!budgetLeft && studentSteps == 0) break;
                 TrainGenerator(n);
                 IterationsTrained++;
-                PrivacySpent = Enumerable.Range(1, _moments.Length)
-                    .Min(l => (_moments[l - 1] + Math.Log(1.0 / _options.Delta)) / l);
+            }
+
+            if (maxIterations > 0 && IterationsTrained == 0)
+            {
+                throw new InvalidOperationException(
+                    $"PATE-GAN: the privacy budget Epsilon = {_options.Epsilon} does not pay for one student step of "
+                    + $"{n} noisy votes with {k} teachers and LaplaceScale = {_options.LaplaceScale}. Raise Epsilon, "
+                    + "LaplaceScale or NumTeachers, or lower BatchSize.");
             }
         }
         finally
@@ -348,9 +390,9 @@ public partial class PATEGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
 
     /// <summary>
     /// Lines 12-21: label generated rows with PATE_λ, update the moments accountant for each label, and train the
-    /// student on the labelled rows (Eq. 7).
+    /// student on the labelled rows (Eq. 7). Returns false, with nothing labelled or spent, when the step would take ε̂ past ε.
     /// </summary>
-    private void TrainStudent(int n)
+    private bool TryTrainStudent(int n)
     {
         var fake = GenerateDetached(n);
         var votes = new int[n];
@@ -368,14 +410,24 @@ public partial class PATEGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
             if (voteCounts is not null) votes = voteCounts.Reshape(new[] { n }).Cast<int>().ToArray();
         }
 
-        var labelBits = new int[n];
         int k = _teacherLayers.Count;
+        double gamma = 1.0 / _options.LaplaceScale;
+        var moments = (double[])_moments.Clone();
+        foreach (int n1 in votes)
+        {
+            for (int l = 1; l <= moments.Length; l++) moments[l - 1] += MomentBound(gamma, Math.Abs(k - 2 * n1), l);
+        }
+        double spent = Enumerable.Range(1, moments.Length).Min(l => (moments[l - 1] + Math.Log(1.0 / _options.Delta)) / l);
+        if (!(spent <= _options.Epsilon)) return false;
+        _moments = moments;
+        _privacySpent = spent;
+
+        var labelBits = new int[n];
         for (int j = 0; j < n; j++)
         {
             int n1 = votes[j], n0 = k - n1;
             // Eq. 4: argmax over the classes of the Laplace-noised counts.
             labelBits[j] = n1 + Laplace(_options.LaplaceScale) > n0 + Laplace(_options.LaplaceScale) ? 1 : 0;
-            AccountQuery(Math.Abs(n0 - n1));
         }
         var labels = new Tensor<int>(labelBits, new[] { n, 1 }).Cast<T>();
 
@@ -404,23 +456,17 @@ public partial class PATEGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
     }
 
     /// <summary>
-    /// Lines 17-19 for one query with vote gap |n0 − n1|, at the privacy parameter γ = 1/λ of the Lap(λ) noise:
-    /// α(l) += min{2γ²l(l+1), log((1−q)((1−q)/(1−e^{2γ}q))^l + q e^{2γl})}, q = (2 + γ|n0−n1|) / (4 exp(γ|n0−n1|)).
-    /// The data-dependent term only applies while 1 − e^{2γ}q is positive.
+    /// The bound on the l-th moment of one noisy vote with gap |n0 − n1| at privacy parameter γ = 1/λ (lines 17-19):
+    /// min{2γ²l(l+1), log((1−q)((1−q)/(1−e^{2γ}q))^l + q e^{2γl})}, q = (2 + γ|n0−n1|) / (4 exp(γ|n0−n1|)).
+    /// The data-dependent term is only a bound for q below (e^{2γ} − 1)/(e^{4γ} − 1) = 1/(e^{2γ} + 1) (Papernot et al.
+    /// 2017, Theorem 3); outside that range it understates the privacy spent.
     /// </summary>
-    private void AccountQuery(int gap)
-    {
-        double gamma = 1.0 / _options.LaplaceScale;
-        for (int l = 1; l <= _moments.Length; l++) _moments[l - 1] += MomentBound(gamma, gap, l);
-    }
-
-    /// <summary>The bound on the l-th moment of one noisy vote with gap |n0 − n1| at privacy parameter γ.</summary>
     internal static double MomentBound(double gamma, int gap, int l)
     {
         double q = (2.0 + gamma * gap) / (4.0 * Math.Exp(gamma * gap));
         double bound = 2.0 * gamma * gamma * l * (l + 1);
         double denominator = 1.0 - Math.Exp(2.0 * gamma) * q;
-        if (q < 1.0 && denominator > 0)
+        if (q < 1.0 / (Math.Exp(2.0 * gamma) + 1.0))
         {
             double dataDependent = Math.Log((1 - q) * Math.Pow((1 - q) / denominator, l) + q * Math.Exp(2.0 * gamma * l));
             if (!double.IsNaN(dataDependent)) bound = Math.Min(bound, dataDependent);
@@ -526,17 +572,20 @@ public partial class PATEGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
             min = engine.TensorWhere(anyNaN, nan, min);
             max = engine.TensorWhere(allNaN, nan, max);
         }
-        _columnMin = min.ToVector();
-        _columnMax = max.ToVector();
+        _columnMin = _options.DomainLowerBounds is { } lowerBounds ? SelectBounds(lowerBounds, data).ToVector() : min.ToVector();
+        _columnMax = _options.DomainUpperBounds is { } upperBounds ? SelectBounds(upperBounds, data).ToVector() : max.ToVector();
 
-        // A categorical column spans its categories and every index up to round(max); a non-finite maximum adds none.
+        // A categorical column has its declared categories; without them, every index up to round(max) (a non-finite
+        // maximum adds none).
         // At least one slot, so an all-negative index column still has a block to encode into.
         var roundedMax = engine.TensorRound(AiDotNet.Helpers.NanToNumHelper.Apply(engine, max, -1.0, -1.0, -1.0)).Cast<int>().ToArray();
         _columnWidth = new int[count];
         for (int c = 0; c < count; c++)
         {
             _columnWidth[c] = IsCategorical(c)
-                ? Math.Max(1, Math.Max(_columns[c].Categories.Count, roundedMax[c] + 1))
+                ? DeclaresCategories(_columns[c])
+                    ? _columns[c].NumCategories
+                    : Math.Max(1, roundedMax[c] + 1)
                 : 1;
         }
         _dataWidth = _columnWidth.Sum();
@@ -549,6 +598,32 @@ public partial class PATEGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
         var sources = new int[count];
         for (int c = 0; c < count; c++) sources[c] = SourceColumn(c, data);
         return Engine.TensorIndexSelect(Tensor<T>.FromMatrix(data), new Tensor<int>(sources, new[] { count }), 1);
+    }
+
+    private static bool DeclaresCategories(ColumnMetadata column)
+        => column.NumCategories > 0 && !column.CategoriesInferredFromData;
+
+    // The declared bounds in the order of _columns.
+    private Tensor<T> SelectBounds(Vector<T> bounds, Matrix<T> data)
+    {
+        var sources = Enumerable.Range(0, _columns.Count).Select(c => SourceColumn(c, data)).ToArray();
+        return Engine.TensorIndexSelect(Tensor<T>.FromVector(bounds), new Tensor<int>(sources, new[] { sources.Length }), 0);
+    }
+
+    private void ValidateBounds(Matrix<T> data, Vector<T>? lower, Vector<T>? upper)
+    {
+        if (lower is null && upper is null) return;
+        if (lower is null || upper is null)
+            throw new ArgumentException("DomainLowerBounds and DomainUpperBounds must be supplied together.");
+        if (lower.Length != data.Columns || upper.Length != data.Columns)
+            throw new ArgumentException(
+                $"DomainLowerBounds and DomainUpperBounds need one entry for each of the {data.Columns} data columns.");
+
+        var numeric = new Tensor<int>(Enumerable.Range(0, _columns.Count).Select(c => IsCategorical(c) ? 0 : 1).ToArray(),
+            new[] { _columns.Count }).Cast<T>();
+        var inverted = Engine.TensorMultiply(numeric, Engine.TensorLessThan(SelectBounds(upper, data), SelectBounds(lower, data)));
+        if (Engine.TensorCountNonzero(inverted) > 0)
+            throw new ArgumentException("DomainUpperBounds has an entry below the matching DomainLowerBounds entry.");
     }
 
     private int SourceColumn(int c, Matrix<T> data)
@@ -569,7 +644,7 @@ public partial class PATEGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
         var half = new Tensor<T>(x._shape);
         half.Fill(NumOps.FromDouble(0.5));
         var scaled = engine.TensorWhere(engine.TensorGreaterThan(range, NumOps.Zero),
-            engine.TensorDivide(engine.TensorSubtract(x, min), range), half);
+            engine.TensorClamp(engine.TensorDivide(engine.TensorSubtract(x, min), range), NumOps.Zero, NumOps.One), half);
         // Categorical columns: the one-hot of round(value) clamped to the column's slots; NaN is index 0.
         var lastSlot = new int[count];
         for (int c = 0; c < count; c++) lastSlot[c] = _columnWidth[c] - 1;
@@ -647,9 +722,7 @@ public partial class PATEGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
                 ["GeneratorType"] = "PATEGANGenerator",
                 ["NumTeachers"] = _options.NumTeachers,
                 ["LaplaceScale"] = _options.LaplaceScale,
-                ["Epsilon"] = _options.Epsilon,
-                ["Delta"] = _options.Delta,
-                ["PrivacySpent"] = PrivacySpent,
+                ["DifferentiallyPrivate"] = IsFitted && !_domainFromData,
                 ["IterationsTrained"] = IterationsTrained,
                 ["BatchSize"] = _options.BatchSize,
                 ["LearningRate"] = _options.LearningRate,

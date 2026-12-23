@@ -36,6 +36,14 @@ public class PATEGANPaperTests
         return (data, columns);
     }
 
+    // The public domain of Table: the value is in [5, 6]; the category's entry is ignored.
+    private static PATEGANOptions<double> InDomain(PATEGANOptions<double> options)
+    {
+        options.DomainLowerBounds = new Vector<double>(new[] { 5.0, 0.0 });
+        options.DomainUpperBounds = new Vector<double>(new[] { 6.0, 0.0 });
+        return options;
+    }
+
     private static NeuralNetworkArchitecture<double> Architecture() =>
         new(InputType.OneDimensional, NeuralNetworkTaskType.Generative, inputSize: 4, outputSize: 4);
 
@@ -60,7 +68,7 @@ public class PATEGANPaperTests
     {
         await Task.Yield();
         var (data, columns) = Table(60, 1, 0.5);
-        var generator = new PATEGANGenerator<double>(Architecture(), new PATEGANOptions<double> { Seed = 2, NumTeachers = 3, BatchSize = 16 });
+        var generator = new PATEGANGenerator<double>(Architecture(), InDomain(new PATEGANOptions<double> { Seed = 2, NumTeachers = 3, BatchSize = 16, Epsilon = 1e3 }));
         generator.Fit(data, columns, epochs: 1);
         // [0, 1]^d: one min-max value and a three-way one-hot block.
         int d = generator.EncodedWidth, h = d / 2;
@@ -83,6 +91,8 @@ public class PATEGANPaperTests
     [InlineData(1.0, 10, 3, 0.05583749401078813)]
     [InlineData(1.0, 0, 2, 12.0)]
     [InlineData(0.5, 4, 2, 0.9623606688040371)]
+    // q = 0.276 is above 1/(e^{2γ} + 1) = 0.269, where the data-dependent term (10.9 here) is no bound at all.
+    [InlineData(0.5, 2, 10, 55.0)]
     public async Task MomentsAccountant_IsAlgorithmOnesBound(double gamma, int gap, int order, double expected)
     {
         await Task.Yield();
@@ -98,18 +108,18 @@ public class PATEGANPaperTests
         var (data, columns) = Table(60, 3, 0.5);
         int Iterations(double noise, double epsilon, out double spent)
         {
-            var generator = new PATEGANGenerator<double>(Architecture(), new PATEGANOptions<double>
+            var generator = new PATEGANGenerator<double>(Architecture(), InDomain(new PATEGANOptions<double>
             {
                 Seed = 4, NumTeachers = 3, BatchSize = 8, LaplaceScale = noise, Epsilon = epsilon,
-            });
+            }));
             generator.Fit(data, columns, epochs: 1000);
             spent = generator.PrivacySpent;
             return generator.IterationsTrained;
         }
 
-        // Every iteration spends privacy; training runs until ε̂ reaches ε, well before the iteration cap.
+        // Every student step spends privacy; training stops before the step that would exceed ε, well before the cap.
         int quiet = Iterations(4.0, 30.0, out double quietSpent);
-        Assert.True(quietSpent >= 30.0 && quiet < 1000, $"{quiet} iterations, ε̂ = {quietSpent}");
+        Assert.True(quietSpent > 20.0 && quietSpent <= 30.0 && quiet < 1000, $"{quiet} iterations, ε̂ = {quietSpent}");
         // More noise per vote buys more iterations of the same budget.
         int loud = Iterations(8.0, 30.0, out _);
         Assert.True(loud > quiet, $"λ = 8: {loud} iterations, λ = 4: {quiet}");
@@ -122,7 +132,7 @@ public class PATEGANPaperTests
         // Lines 5-10: each teacher learns to tell its partition from generated rows (Eq. 6); line 24 moves the
         // generator, which only ever sees the student.
         var (data, columns) = Table(200, 5, 0.8);
-        var options = new PATEGANOptions<double> { Seed = 6, NumTeachers = 4, BatchSize = 32, LaplaceScale = 0.05, Epsilon = 1e12, LearningRate = 2e-3 };
+        var options = InDomain(new PATEGANOptions<double> { Seed = 6, NumTeachers = 4, BatchSize = 32, LaplaceScale = 0.05, Epsilon = 1e12, LearningRate = 2e-3 });
         var untrained = new PATEGANGenerator<double>(Architecture(), options);
         untrained.Fit(data, columns, epochs: 0);
         var trained = new PATEGANGenerator<double>(Architecture(), options);
@@ -157,7 +167,7 @@ public class PATEGANPaperTests
             new("Value", ColumnDataType.Continuous, columnIndex: 0),
             new("Index", ColumnDataType.Categorical, Array.Empty<string>(), columnIndex: 1),
         };
-        var generator = new PATEGANGenerator<double>(Architecture(), new PATEGANOptions<double> { Seed = 1, NumTeachers = 2, BatchSize = 4 });
+        var generator = new PATEGANGenerator<double>(Architecture(), new PATEGANOptions<double> { Seed = 1, NumTeachers = 2, BatchSize = 4, AllowNonPrivateTraining = true });
         generator.Fit(data, columns, epochs: 0);
 
         Assert.Equal(2, generator.EncodedWidth);

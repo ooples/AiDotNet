@@ -14,8 +14,8 @@ using AiDotNet.Training;
 namespace AiDotNet.NeuralNetworks.SyntheticData;
 
 /// <summary>
-/// Differentially Private CTGAN (DP-CTGAN) for generating synthetic tabular data
-/// with formal (epsilon, delta)-differential privacy guarantees.
+/// DP-CTGAN: CTGAN whose critic is trained with clipped and noised per-example gradients. It gives no
+/// differential-privacy guarantee yet.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -26,31 +26,15 @@ namespace AiDotNet.NeuralNetworks.SyntheticData;
 /// - Full autodiff and JIT compilation support
 /// </para>
 /// <para>
-/// DP-CTGAN modifies the CTGAN training loop to provide differential privacy:
-/// - <b>Per-sample gradient clipping</b>: Each sample's gradient is clipped to a fixed L2 norm
-/// - <b>Gaussian noise</b>: Calibrated noise added to aggregated clipped gradients
-/// - <b>Privacy accounting</b>: Tracks cumulative privacy cost using moments accountant
-/// - <b>Early stopping</b>: Training halts when privacy budget is exhausted
+/// <b>Not differentially private.</b> There is no valid privacy accounting for this training loop, and the encoder and
+/// the conditional sampler are fitted on the raw data. Fitting therefore throws unless
+/// <see cref="DPCTGANOptions{T}.AllowNonPrivateTraining"/> is set, and <see cref="CumulativeEpsilon"/> always throws.
 /// </para>
 /// <para>
-/// <b>For Beginners:</b> DP-CTGAN works exactly like CTGAN but with a "privacy shield":
-///
-/// <b>Standard CTGAN training step:</b>
-/// <code>
-/// 1. Compute gradient for each sample
-/// 2. Average gradients
-/// 3. Update model
-/// </code>
-///
-/// <b>DP-CTGAN training step:</b>
-/// <code>
-/// 1. Compute gradient for each sample
-/// 2. CLIP each gradient to max norm C     -- limits individual influence
-/// 3. Average clipped gradients
-/// 4. ADD Gaussian noise (scaled by C)     -- obscures individual contributions
-/// 5. Update model with noisy gradient
-/// 6. TRACK privacy budget spent           -- ensures total privacy bound
-/// </code>
+/// <b>For Beginners:</b> DP-CTGAN works like CTGAN but limits and blurs what the critic learns from each example:
+/// each example's gradient is clipped to a maximum length, the clipped gradients are averaged, and random noise is added
+/// before the critic is updated. How much this protects a person in the data has not been established, so do not treat
+/// the generated data as anonymous.
 ///
 /// If you provide custom layers in the architecture, those will be used directly
 /// for the generator network. If not, the network creates industry-standard
@@ -64,8 +48,7 @@ namespace AiDotNet.NeuralNetworks.SyntheticData;
 /// );
 /// var options = new DPCTGANOptions&lt;double&gt;
 /// {
-///     Epsilon = 3.0,
-///     Delta = 1e-5,
+///     AllowNonPrivateTraining = true, // no privacy guarantee
 ///     ClipNorm = 1.0,
 ///     Epochs = 300
 /// };
@@ -120,9 +103,7 @@ public partial class DPCTGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
     // Whether custom layers are being used (disables residual connection logic)
     private bool _usingCustomLayers;
 
-    // Privacy accounting
     private double _computedNoiseMultiplier;
-    private double _cumulativeEpsilon;
 
     // Pre-allocated training buffers to avoid per-row GC pressure
     [Scratch]
@@ -149,15 +130,20 @@ public partial class DPCTGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
     private Tensor<T>? _sampleGradBuf;
 
     /// <summary>
-    /// Gets the cumulative privacy cost (epsilon) spent so far during training.
+    /// Always throws: the output of this generator is not differentially private, so no epsilon can be stated.
     /// </summary>
     /// <remarks>
     /// <para>
-    /// <b>For Beginners:</b> This tells you how much of your privacy budget has been used.
-    /// Once this reaches the target epsilon, training stops to preserve privacy.
+    /// <b>For Beginners:</b> Epsilon says how well the people in the data are protected. A number here would be a promise
+    /// this model cannot keep, so reading it is an error.
     /// </para>
     /// </remarks>
-    public double CumulativeEpsilon => _cumulativeEpsilon;
+    /// <exception cref="NotSupportedException">Always.</exception>
+    public double CumulativeEpsilon => throw new NotSupportedException(NotPrivate + " No epsilon can be stated for it.");
+
+    private const string NotPrivate =
+        "DP-CTGAN's output is not differentially private: it has no valid privacy accounting, and its encoder is fitted on "
+        + "the raw data.";
 
     /// <summary>
     /// Gets the DP-CTGAN-specific options.
@@ -179,8 +165,8 @@ public partial class DPCTGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
     /// <param name="lossFunction">Loss function (defaults based on task type).</param>
     /// <remarks>
     /// <para>
-    /// <b>For Beginners:</b> This constructor creates a DP-CTGAN network. The key privacy parameters
-    /// (epsilon, delta, clipNorm) are in the options object. Lower epsilon = more privacy.
+    /// <b>For Beginners:</b> This constructor creates a DP-CTGAN network. The key noise parameters
+    /// (clipNorm, noiseMultiplier) are in the options object. They give no privacy guarantee yet.
     /// </para>
     /// </remarks>
     /// <summary>
@@ -322,24 +308,35 @@ public partial class DPCTGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
     #region ISyntheticTabularGenerator<T> Implementation
 
     /// <summary>
-    /// Fits the DP-CTGAN generator to the provided real tabular data with differential privacy.
+    /// Fits the DP-CTGAN generator to the provided real tabular data, without a privacy guarantee.
     /// </summary>
     /// <param name="data">The real data matrix.</param>
     /// <param name="columns">Column metadata.</param>
-    /// <param name="epochs">Number of training epochs (may stop early if privacy budget exhausted). When null, the model's published Epochs from its options is used.</param>
+    /// <param name="epochs">Number of training epochs. When null, the model's published Epochs from its options is used.</param>
     /// <remarks>
     /// <para>
-    /// <b>For Beginners:</b> Training proceeds like CTGAN but with privacy protections.
-    /// Training will stop early if the privacy budget (epsilon) is exhausted before
-    /// all epochs complete. Check CumulativeEpsilon after training to see how much
-    /// privacy was actually consumed.
+    /// <b>For Beginners:</b> Training proceeds like CTGAN with clipped and noised critic gradients. Because the result is
+    /// not differentially private, it only runs after you set AllowNonPrivateTraining.
     /// </para>
     /// </remarks>
+    /// <exception cref="NotSupportedException">AllowNonPrivateTraining is not set.</exception>
     public void Fit(Matrix<T> data, IReadOnlyList<ColumnMetadata> columns, int? epochs = null)
+        => Fit(data, columns, epochs, CancellationToken.None);
+
+    /// <inheritdoc />
+    public async Task FitAsync(Matrix<T> data, IReadOnlyList<ColumnMetadata> columns, int? epochs = null, CancellationToken ct = default)
+        => await Task.Run(() => Fit(data, columns, epochs, ct), ct).ConfigureAwait(false);
+
+    private void Fit(Matrix<T> data, IReadOnlyList<ColumnMetadata> columns, int? epochs, CancellationToken ct)
     {
+        if (!_options.AllowNonPrivateTraining)
+        {
+            throw new NotSupportedException(NotPrivate + " Set AllowNonPrivateTraining to train without a privacy guarantee.");
+        }
+
         try
         {
-            FitCore(data, columns, epochs);
+            FitCore(data, columns, epochs, ct);
         }
         finally
         {
@@ -350,7 +347,7 @@ public partial class DPCTGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
         }
     }
 
-    private void FitCore(Matrix<T> data, IReadOnlyList<ColumnMetadata> columns, int? epochs)
+    private void FitCore(Matrix<T> data, IReadOnlyList<ColumnMetadata> columns, int? epochs, CancellationToken ct)
     {
         int epochCount = epochs ?? _options.Epochs;
         ValidateFitInputs(data, columns, epochCount);
@@ -367,137 +364,32 @@ public partial class DPCTGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
         _sampler.Fit(data, _columns);
         _condWidth = _sampler.ConditionalVectorWidth;
 
-        // Step 3: Setup dimensions
-        _packedInputDim = (_dataWidth + _condWidth) * _options.PacSize;
-
-        // Step 4: Rebuild layers with actual dimensions
+        // Step 3: Rebuild layers with actual dimensions
+        int pacSize = _options.PacSize;
+        _packedInputDim = (_dataWidth + _condWidth) * pacSize;
         int genInputDim = _options.EmbeddingDimension + _condWidth;
         BuildFromConstructionSequence(() => RebuildLayersWithActualDimensions(genInputDim, _dataWidth, _packedInputDim));
         InitializeTrainingBuffers(genInputDim);
 
-        // Step 5: Transform data
+        // Step 4: Transform data
         var transformedData = _transformer.Transform(data);
-
-        // Step 6: Compute noise multiplier from privacy budget
         ComputeNoiseMultiplier(data.Rows, epochCount);
-        _cumulativeEpsilon = 0;
 
-        // Step 7: Training loop with privacy budget check
-        T lr = NumOps.FromDouble(_options.LearningRate);
-        int pacSize = _options.PacSize;
-        int batchSize = _options.BatchSize;
-        int numPacks = Math.Max(1, batchSize / pacSize);
+        // Step 5: Training loop
+        int numPacks = Math.Max(1, _options.BatchSize / pacSize);
         int numBatches = Math.Max(1, data.Rows / (numPacks * pacSize));
-
-        bool privacyBudgetExhausted = false;
-        for (int epoch = 0; epoch < epochCount && !privacyBudgetExhausted; epoch++)
+        for (int epoch = 0; epoch < epochCount; epoch++)
         {
-            if (_cumulativeEpsilon >= _options.Epsilon)
+            ct.ThrowIfCancellationRequested();
+            for (int batch = 0; batch < numBatches; batch++)
             {
-                break; // Privacy budget exhausted
-            }
-
-            for (int batch = 0; batch < numBatches && !privacyBudgetExhausted; batch++)
-            {
-                // DP-SGD-faithful schedule (Abadi et al. 2016 §3 over CTGAN's
-                // PacGAN-packed WGAN-GP). Critic step applies the per-step
-                // (clip, noise) primitive on its tape-computed gradients;
-                // generator step does the standard untrained-critic max.
-                //
-                // CRITICAL: charge privacy budget for EVERY critic step,
-                // not just once per outer batch. Each TrainDiscriminatorStepBatchedDP
-                // touches real data and consumes one DP-SGD privacy slot;
-                // accumulating only the outer-loop's stepEpsilon under-counts
-                // by a factor of DiscriminatorSteps and lets the early-stop
-                // guard (_cumulativeEpsilon >= _options.Epsilon) leak budget.
-                // Check budget INSIDE the inner loop too — without that
-                // mid-epoch exit, a critic step can push the run past the
-                // (ε, δ) target and the remaining steps in that epoch still
-                // execute, consuming extra privacy.
                 for (int dStep = 0; dStep < _options.DiscriminatorSteps; dStep++)
                 {
                     TrainDiscriminatorStepBatchedDP(transformedData, numPacks);
-                    _cumulativeEpsilon += ComputeStepPrivacyCost(data.Rows, numPacks * pacSize);
-                    if (_cumulativeEpsilon >= _options.Epsilon)
-                    {
-                        privacyBudgetExhausted = true;
-                        break;
-                    }
                 }
-                if (!privacyBudgetExhausted) TrainGeneratorStepBatched(transformedData, numPacks);
+                TrainGeneratorStepBatched(transformedData, numPacks);
             }
         }
-
-        IsFitted = true;
-    }
-
-    /// <inheritdoc />
-    public async Task FitAsync(Matrix<T> data, IReadOnlyList<ColumnMetadata> columns, int? epochs = null, CancellationToken ct = default)
-    {
-        int epochCount = epochs ?? _options.Epochs;
-        ValidateFitInputs(data, columns, epochCount);
-
-        _columns = PrepareColumns(data, columns);
-
-        await Task.Run(() =>
-        {
-            ct.ThrowIfCancellationRequested();
-
-            _transformer = new TabularDataTransformer<T>(_options.VGMModes, _random);
-            _transformer.Fit(data, _columns);
-            _dataWidth = _transformer.TransformedWidth;
-
-            _sampler = new CTGANDataSampler<T>(_random);
-            _sampler.Fit(data, _columns);
-            _condWidth = _sampler.ConditionalVectorWidth;
-
-            _packedInputDim = (_dataWidth + _condWidth) * _options.PacSize;
-
-            int genInputDim = _options.EmbeddingDimension + _condWidth;
-            BuildFromConstructionSequence(() => RebuildLayersWithActualDimensions(genInputDim, _dataWidth, _packedInputDim));
-            InitializeTrainingBuffers(genInputDim);
-
-            var transformedData = _transformer.Transform(data);
-
-            ComputeNoiseMultiplier(data.Rows, epochCount);
-            _cumulativeEpsilon = 0;
-
-            T lr = NumOps.FromDouble(_options.LearningRate);
-            int pacSize = _options.PacSize;
-            int batchSize = _options.BatchSize;
-            int numPacks = Math.Max(1, batchSize / pacSize);
-            int numBatches = Math.Max(1, data.Rows / (numPacks * pacSize));
-
-            bool privacyBudgetExhausted = false;
-            for (int epoch = 0; epoch < epochCount && !privacyBudgetExhausted; epoch++)
-            {
-                ct.ThrowIfCancellationRequested();
-                if (_cumulativeEpsilon >= _options.Epsilon) break;
-
-                for (int batch = 0; batch < numBatches && !privacyBudgetExhausted; batch++)
-                {
-                    // Charge privacy budget per critic step — each one touches
-                    // real data and is its own DP-SGD privacy event. Charging
-                    // only the outer-loop step under-counts by DiscriminatorSteps
-                    // and leaks budget past the early-stop guard. The mid-batch
-                    // privacy-exhaustion break stops further critic + generator
-                    // updates so a single critic step can't push the run past
-                    // the (ε, δ) target and still execute the remaining steps.
-                    for (int dStep = 0; dStep < _options.DiscriminatorSteps; dStep++)
-                    {
-                        TrainDiscriminatorStepBatchedDP(transformedData, numPacks);
-                        _cumulativeEpsilon += ComputeStepPrivacyCost(data.Rows, numPacks * pacSize);
-                        if (_cumulativeEpsilon >= _options.Epsilon)
-                        {
-                            privacyBudgetExhausted = true;
-                            break;
-                        }
-                    }
-                    if (privacyBudgetExhausted) break;
-                    TrainGeneratorStepBatched(transformedData, numPacks);
-                }
-            }
-        }, ct).ConfigureAwait(false);
 
         IsFitted = true;
     }
@@ -550,10 +442,11 @@ public partial class DPCTGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
 
     #endregion
 
-    #region Privacy Mechanisms
+    #region Noise Level
 
     /// <summary>
-    /// Computes the noise multiplier from the privacy budget if not manually specified.
+    /// The noise multiplier: the configured one, or a heuristic derived from Epsilon and Delta. The heuristic only sets how
+    /// much noise is added; it is not privacy accounting and supports no claim.
     /// </summary>
     private void ComputeNoiseMultiplier(int datasetSize, int epochs)
     {
@@ -563,34 +456,12 @@ public partial class DPCTGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
             return;
         }
 
-        // Approximate noise multiplier from privacy budget
-        // Using simplified Gaussian mechanism: sigma >= sqrt(2 * ln(1.25/delta)) * sensitivity / epsilon
-        //
-        // Per-step privacy events: each TrainDiscriminatorStepBatchedDP call
-        // is a separate privacy event under Abadi 2016 §3 (the privacy budget
-        // is charged per critic step in the training loop). DiscriminatorSteps
-        // > 1 multiplies the number of events per outer batch, so the
-        // perStepEpsilon must be divided across DiscriminatorSteps × batches ×
-        // epochs — otherwise the auto-derived sigma is under-noised and the
-        // reported (ε, δ) bound is overstated.
         int totalSteps = epochs
             * Math.Max(1, datasetSize / _options.BatchSize)
             * Math.Max(1, _options.DiscriminatorSteps);
         double perStepEpsilon = _options.Epsilon / Math.Max(totalSteps, 1);
-        double sensitivity = _options.ClipNorm;
-        double minNoise = Math.Sqrt(2.0 * Math.Log(1.25 / _options.Delta)) * sensitivity / Math.Max(perStepEpsilon, 1e-10);
-        _computedNoiseMultiplier = Math.Max(minNoise, 0.1);
-    }
-
-    /// <summary>
-    /// Computes the privacy cost (epsilon) for a single training step.
-    /// </summary>
-    private double ComputeStepPrivacyCost(int datasetSize, int batchSize)
-    {
-        // Simplified moments accountant approximation
-        double q = Math.Min(1.0, (double)batchSize / datasetSize); // sampling rate
-        double sigma = _computedNoiseMultiplier;
-        return q * Math.Sqrt(2.0) / Math.Max(sigma, 1e-10);
+        double noise = Math.Sqrt(2.0 * Math.Log(1.25 / _options.Delta)) * _options.ClipNorm / Math.Max(perStepEpsilon, 1e-10);
+        _computedNoiseMultiplier = Math.Max(noise, 0.1);
     }
 
     #endregion
@@ -647,9 +518,7 @@ public partial class DPCTGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
     }
 
     /// <summary>
-    /// Non-DP generator step (Abadi et al. 2016 only requires privacy on
-    /// the discriminator-side gradients since the generator never sees real
-    /// data directly — privacy comes via the data-processing inequality).
+    /// The generator step, without clipping or noise.
     /// </summary>
     private void TrainGeneratorStepBatched(Matrix<T> transformedData, int numPacks)
     {
@@ -838,10 +707,8 @@ public partial class DPCTGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
                 { "DiscriminatorDimensions", _options.DiscriminatorDimensions },
                 { "BatchSize", _options.BatchSize },
                 { "PacSize", _options.PacSize },
-                { "Epsilon", _options.Epsilon },
-                { "Delta", _options.Delta },
                 { "ClipNorm", _options.ClipNorm },
-                { "CumulativeEpsilon", _cumulativeEpsilon },
+                { "DifferentiallyPrivate", false },
                 { "GeneratorLayerCount", Layers.Count },
                 { "GeneratorLayerTypes", Layers.Select(l => l.GetType().Name).ToArray() }
             },

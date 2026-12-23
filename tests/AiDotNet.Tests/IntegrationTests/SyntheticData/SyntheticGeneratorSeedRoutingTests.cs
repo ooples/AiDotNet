@@ -182,7 +182,7 @@ public class SyntheticGeneratorSeedRoutingTests
                 NeuralNetworkTaskType.Generative, inputSize: 4, outputSize: 1);
             if (pate)
             {
-                var options = new PATEGANOptions<double> { Seed = seed, NumTeachers = 2 };
+                var options = new PATEGANOptions<double> { Seed = seed, NumTeachers = 2, AllowNonPrivateTraining = true };
                 return (new PATEGANGenerator<double>(architecture, options), options);
             }
             var octOptions = new OCTGANOptions<double>

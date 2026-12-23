@@ -85,9 +85,8 @@ namespace AiDotNet.NeuralNetworks.SyntheticData;
 /// </para>
 /// <para>
 /// <b>Beyond the paper</b>, and off by default so that the default configuration is exactly
-/// medGAN's: <see cref="MedGANOptions{T}.EnablePrivacy"/> trains the discriminator under DP-SGD
-/// (Abadi et al. 2016) for a formal privacy bound where the paper offers only an empirical
-/// observation, and <see cref="MedGANOptions{T}.ConstraintWeight"/> penalizes generated values
+/// medGAN's: <see cref="MedGANOptions{T}.EnablePrivacy"/> clips and noises the discriminator's gradients, which gives no
+/// differential-privacy guarantee yet, and <see cref="MedGANOptions{T}.ConstraintWeight"/> penalizes generated values
 /// outside the range observed in training.
 /// </para>
 /// <example>
@@ -441,6 +440,14 @@ public partial class MedGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
 
     private void FitCore(Matrix<T> data, IReadOnlyList<ColumnMetadata> columns, int? epochs)
     {
+        if (_options.EnablePrivacy && !_options.AllowNonPrivateTraining)
+        {
+            throw new NotSupportedException(
+                "medGAN's output is not differentially private: its autoencoder is trained on the raw records and its noise is "
+                + "not backed by valid privacy accounting. Turn EnablePrivacy off, or set AllowNonPrivateTraining to train "
+                + "with the noise but without a privacy guarantee.");
+        }
+
         int epochCount = epochs ?? _options.Epochs;
         _columns = new List<ColumnMetadata>(columns);
 
@@ -620,8 +627,7 @@ public partial class MedGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
                 ["DataType"] = _options.DataType.ToString(),
                 ["UseMinibatchAveraging"] = _options.UseMinibatchAveraging,
                 ["DiscriminatorSteps"] = _options.DiscriminatorSteps,
-                ["EnablePrivacy"] = _options.EnablePrivacy,
-                ["Epsilon"] = _options.Epsilon,
+                ["DifferentiallyPrivate"] = false,
                 ["IsFitted"] = IsFitted
             }
         };
@@ -777,8 +783,8 @@ public partial class MedGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
     /// </para>
     /// <para>
     /// No differential privacy is applied on this step even when privacy is enabled: the generator
-    /// never touches real data, so its guarantee follows from the discriminator's by
-    /// post-processing.
+    /// is only updated through the discriminator. The decoder it updates was pre-trained on the raw records, which is
+    /// one reason the model has no privacy guarantee.
     /// </para>
     /// </remarks>
     private void TrainGeneratorStepBatched(int batchSize)
@@ -868,6 +874,7 @@ public partial class MedGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
         return Engine.TensorNegate(Engine.Softplus(Engine.TensorNegate(x)));
     }
 
+    /// <summary>A heuristic noise level derived from Epsilon. It is not privacy accounting and supports no claim.</summary>
     private double ComputeNoiseMultiplier(int dataSize, int epochs)
     {
         double delta = 1.0 / ((double)dataSize * dataSize);

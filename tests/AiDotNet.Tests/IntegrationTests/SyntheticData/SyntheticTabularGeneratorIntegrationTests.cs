@@ -306,14 +306,14 @@ public class SyntheticTabularGeneratorIntegrationTests
             VGMModes = 3,
             Epsilon = 10.0,
             Delta = 1e-5,
-            ClipNorm = 1.0
+            ClipNorm = 1.0,
+            AllowNonPrivateTraining = true
         };
 
         var generator = new DPCTGANGenerator<double>(arch, options);
         generator.Fit(data, columns, FewEpochs);
 
         Assert.True(generator.IsFitted);
-        Assert.True(generator.CumulativeEpsilon >= 0);
 
         var generated = generator.Generate(GenSamples);
         ValidateGeneratedData(generated, GenSamples, TotalCols, "DPCTGAN");
@@ -361,7 +361,9 @@ public class SyntheticTabularGeneratorIntegrationTests
             StudentDimensions = [64, 64],
             BatchSize = 50,
             NumTeachers = 3,
-            LaplaceScale = 0.5
+            LaplaceScale = 0.5,
+            Epsilon = 1e6,
+            AllowNonPrivateTraining = true
         };
 
         var generator = new PATEGANGenerator<double>(arch, options);
@@ -388,7 +390,9 @@ public class SyntheticTabularGeneratorIntegrationTests
             StudentDimensions = [64, 64],
             BatchSize = 50,
             NumTeachers = 3,
-            LaplaceScale = 0.5
+            LaplaceScale = 0.5,
+            Epsilon = 1e6,
+            AllowNonPrivateTraining = true
         };
 
         var generator = new PATEGANGenerator<double>(arch, options);
@@ -860,7 +864,8 @@ public class SyntheticTabularGeneratorIntegrationTests
             VGMModes = 3,
             EnablePrivacy = true,
             Epsilon = 10.0,
-            ClipNorm = 1.0
+            ClipNorm = 1.0,
+            AllowNonPrivateTraining = true
         };
 
         var generator = new MedGANGenerator<double>(arch, options);
@@ -1437,7 +1442,8 @@ public class SyntheticTabularGeneratorIntegrationTests
             Seed = Seed,
             Epsilon = 5.0,
             MaxMarginalOrder = 2,
-            NumIterations = 3
+            NumIterations = 3,
+            AllowNonPrivateTraining = true
         };
 
         var generator = new AIMGenerator<double>(options);
@@ -1455,7 +1461,8 @@ public class SyntheticTabularGeneratorIntegrationTests
         {
             Seed = Seed,
             MaxParents = 2,
-            NumBins = 5
+            NumBins = 5,
+            AllowNonPrivateTraining = true
         };
 
         var generator = new BayesianNetworkSynthGenerator<double>(options);
@@ -1608,33 +1615,6 @@ public class SyntheticTabularGeneratorIntegrationTests
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(
             () => generator.FitAsync(data, columns, 100, cts.Token));
-    }
-
-    [Fact(Timeout = 120000)]
-    public async Task DPCTGANGenerator_PrivacyBudgetExhaustion_StopsTraining()
-    {
-        var (data, columns) = CreateTestData();
-        var arch = CreateArchitecture(TotalCols, TotalCols);
-        var options = new DPCTGANOptions<double>
-        {
-            Seed = Seed,
-            EmbeddingDimension = 32,
-            GeneratorDimensions = [64],
-            DiscriminatorDimensions = [64],
-            BatchSize = 50,
-            PacSize = 5,
-            VGMModes = 3,
-            Epsilon = 0.01, // Very small budget - should exhaust quickly
-            Delta = 1e-5,
-            ClipNorm = 1.0
-        };
-
-        var generator = new DPCTGANGenerator<double>(arch, options);
-        generator.Fit(data, columns, 50); // Request many epochs
-
-        // Privacy budget should have been exhausted before all epochs completed
-        Assert.True(generator.IsFitted);
-        Assert.True(generator.CumulativeEpsilon > 0);
     }
 
     [Fact(Timeout = 120000)]

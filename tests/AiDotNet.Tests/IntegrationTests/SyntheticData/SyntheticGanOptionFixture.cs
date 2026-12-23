@@ -1,4 +1,5 @@
 using AiDotNet.Interfaces;
+using Xunit;
 using AiDotNet.Enums;
 using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks.SyntheticData;
@@ -23,7 +24,17 @@ internal static class SyntheticGanOptionFixture
             // With unit Laplace noise the first moment is always the tightest bound.
             // A larger noise scale makes the accountant's moment-order limit observable.
             if (option == "MomentOrders") type.GetProperty("LaplaceScale")?.SetValue(options, 10.0);
-            if (option == "Epochs") type.GetProperty("Epsilon")?.SetValue(options, 100.0);
+            // A budget that pays for part of the four iterations, so a larger one trains longer; "Epochs" needs one that
+            // never runs out.
+            type.GetProperty("Epsilon")?.SetValue(options, option == "Epochs" ? 1000.0 : 40.0);
+            if (option == "AllowNonPrivateTraining")
+            {
+                type.GetProperty(option)?.SetValue(options, true);
+                return;
+            }
+            // The public domain of Data: declared, so the accountant's epsilon can be read.
+            type.GetProperty("DomainLowerBounds")?.SetValue(options, Bounds(type, -1));
+            type.GetProperty("DomainUpperBounds")?.SetValue(options, Bounds(type, 2));
             return;
         }
         if (definition != typeof(CTABGANPlusOptions<>) && definition != typeof(CopulaGANOptions<>) && definition != typeof(CausalGANOptions<>)
@@ -40,10 +51,15 @@ internal static class SyntheticGanOptionFixture
         Set("VGMModes", 2);
         Set("PacSize", 1);
         Set("DiscriminatorSteps", 1);
+        Set("AllowNonPrivateTraining", true);
         if (option == "MaxGradNorm") Set("MaxGradNorm", .001);
         if (option != "DiscriminatorDropout") Set("DiscriminatorDropout", 0.0);
         if (option is "ClassifierWeight" or "TargetColumnIndex") Set("TargetColumnIndex", 1);
     }
+
+    private static object Bounds(Type options, int value) => options.GetGenericArguments()[0] == typeof(float)
+        ? new Vector<float>(Enumerable.Repeat((float)value, 3).ToArray())
+        : new Vector<double>(Enumerable.Repeat((double)value, 3).ToArray());
 
     internal static (Matrix<T> Data, List<ColumnMetadata> Columns) Data<T>() => Data<T>(tiedClusters: false);
 
@@ -83,10 +99,22 @@ internal static class SyntheticGanOptionFixture
             case CTABGANPlusGenerator<T> ctab: ctab.Fit(data, columns); break;
             case CopulaGANGenerator<T> copula: copula.Fit(data, columns); break;
             case CausalGANGenerator<T> causal: causal.Fit(data, columns); break;
-            case PATEGANGenerator<T> pate: pate.Fit(data, columns); break;
+            case PATEGANGenerator<T> pate:
+                columns[1].Categories = new[] { "0", "1" };
+                FitOrRefuse<T, InvalidOperationException>(pate, data, columns,
+                    pate.Options.AllowNonPrivateTraining || pate.Options.DomainLowerBounds is not null);
+                break;
             case OCTGANGenerator<T> oct: oct.Fit(data, columns); break;
-            case DPCTGANGenerator<T> dp: dp.Fit(data, columns); break;
+            case DPCTGANGenerator<T> dp: FitOrRefuse<T, NotSupportedException>(dp, data, columns, dp.Options.AllowNonPrivateTraining); break;
         }
+    }
+
+    // Without AllowNonPrivateTraining the generator must refuse to fit; it then stays untrained and is observed as such.
+    private static void FitOrRefuse<T, TRefusal>(ISyntheticTabularGenerator<T> model, Matrix<T> data, List<ColumnMetadata> columns, bool allowed)
+        where TRefusal : Exception
+    {
+        if (allowed) model.Fit(data, columns);
+        else Assert.Throws<TRefusal>(() => model.Fit(data, columns));
     }
 
     internal static long Observe<T>(INeuralNetworkModel<T> model)
@@ -100,7 +128,7 @@ internal static class SyntheticGanOptionFixture
             var values = new List<double>();
             if (model is PATEGANGenerator<T> pate)
             {
-                values.Add(pate.PrivacySpent);
+                if (pate.Options.DomainLowerBounds is not null) values.Add(pate.PrivacySpent);
                 values.Add(pate.IterationsTrained);
                 values.Add(pate.MeanTeacherScore(pate.EncodeRows(Data<T>().Data)));
             }
