@@ -49,6 +49,7 @@ public class WorldModelsOptions<T> : OffPolicyAgentOptions<T>
     /// <remarks>
     /// The paper first collects 10,000 random episodes of up to 1000 steps. That many images do not fit into memory, so <c>WarmupSteps</c>
     /// is 10,000 steps here; raise it, and <c>ReplayBufferSize</c>, as far as your memory allows.
+    /// It gives no batch size either; 100 is SketchRNN's (Ha &amp; Eck 2017), the model M follows.
     /// </remarks>
     public WorldModelsOptions()
     {
@@ -59,8 +60,8 @@ public class WorldModelsOptions<T> : OffPolicyAgentOptions<T>
         BatchSize = 100;
         WarmupSteps = 10_000;
         RandomWarmupActions = true;
-        VAELearningRate = numOps.FromDouble(1e-4);
-        RNNLearningRate = numOps.FromDouble(1e-3);
+        VAELearningRate = numOps.FromDouble(1e-3);
+        RNNLearningRate = numOps.FromDouble(1e-4);
     }
 
     /// <summary>Copies <paramref name="other"/>.</summary>
@@ -134,13 +135,13 @@ public class WorldModelsOptions<T> : OffPolicyAgentOptions<T>
     public double VAEBeta { get; set; } = 1.0;
 
     /// <summary>
-    /// The KL divergence for each latent value, in nats, below which it is not trained (0.5, as in the authors' code; the paper does
-    /// not mention it). 0 turns it off.
+    /// The KL divergence for each latent value, in nats, below which it is not trained (0, which
+    /// is off: the paper has no such bound).
     /// </summary>
-    public double VAEFreeNats { get; set; } = 0.5;
+    public double VAEFreeNats { get; set; }
 
     /// <summary>
-    /// V's Adam step size (1e-4, as in the authors' code; the paper does not give it).
+    /// V's Adam step size (1e-3, Adam's own default in Kingma &amp; Ba 2015; the paper does not give one).
     /// </summary>
     public T VAELearningRate { get; set; }
 
@@ -169,22 +170,24 @@ public class WorldModelsOptions<T> : OffPolicyAgentOptions<T>
     public int NumMixtures { get; set; } = 5;
 
     /// <summary>
-    /// M's first Adam step size (1e-3, as in the authors' code; the paper does not give it).
+    /// M's first Adam step size (1e-4). The paper does not give one; it calls M very similar to SketchRNN's decoder, whose rate
+    /// this is (Ha &amp; Eck 2017, arXiv 1704.03477).
     /// </summary>
     public T RNNLearningRate { get; set; }
 
     /// <summary>
-    /// What M's step size is multiplied by after every step (0.9999, as in the authors' code); 1 keeps it constant.
+    /// What M's step size is multiplied by after every step (1, which keeps it constant: the paper names no decay).
     /// </summary>
-    public double RNNLearningRateDecay { get; set; } = 0.9999;
+    public double RNNLearningRateDecay { get; set; } = 1.0;
 
     /// <summary>
-    /// The value M's step size does not fall below (1e-5, as in the authors' code).
+    /// The value M's step size does not fall below when it decays (0, no bound).
     /// </summary>
-    public double RNNMinimumLearningRate { get; set; } = 1e-5;
+    public double RNNMinimumLearningRate { get; set; }
 
     /// <summary>
-    /// The bound on each value of M's gradient (1, as in the authors' code); 0 means no bound.
+    /// The bound on each value of M's gradient (1, SketchRNN's gradient clipping in Ha &amp; Eck 2017; the paper does not give
+    /// one); 0 means no bound.
     /// </summary>
     public double RNNMaxGradientValue { get; set; } = 1.0;
 
@@ -235,14 +238,16 @@ public class WorldModelsOptions<T> : OffPolicyAgentOptions<T>
     public int ControllerEvaluationRollouts { get; set; } = 16;
 
     /// <summary>
-    /// CMA-ES's first standard deviation (0.1, as in the authors' code).
+    /// CMA-ES's first standard deviation (0.1). The paper does not give one; this is this library's choice, small enough that a
+    /// controller that starts at zero does not saturate its tanh outputs.
     /// </summary>
     public double ControllerInitialStepSize { get; set; } = 0.1;
 
     /// <summary>
-    /// What is taken off a controller's return for each unit of its mean squared weight (0.01, as in the authors' code).
+    /// What is taken off a controller's return for each unit of its mean squared weight (0, off: the paper's fitness is the mean
+    /// return alone).
     /// </summary>
-    public double ControllerWeightPenalty { get; set; } = 0.01;
+    public double ControllerWeightPenalty { get; set; }
 
     /// <summary>
     /// Makes one optimizer for each of the encoder, the decoder and M; null means Adam with the rates above. The controller is evolved, not
