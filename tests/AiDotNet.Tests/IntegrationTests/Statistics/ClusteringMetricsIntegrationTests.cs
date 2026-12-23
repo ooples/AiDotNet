@@ -155,10 +155,10 @@ public class ClusteringMetricsIntegrationTests
     }
 
     /// <summary>
-    /// Single cluster should return 0 (need at least 2 clusters).
+    /// The silhouette of a single cluster is not defined (it needs at least 2 clusters).
     /// </summary>
     [Fact(Timeout = 120000)]
-    public async Task SilhouetteScore_SingleCluster_ReturnsZero()
+    public async Task SilhouetteScore_SingleCluster_IsNotDefined()
     {
         // Arrange - All points in one cluster
         var data = new Matrix<double>(4, 2);
@@ -175,7 +175,7 @@ public class ClusteringMetricsIntegrationTests
         var score = metric.Compute(data, labels);
 
         // Assert - Need at least 2 clusters
-        Assert.Equal(0.0, score, Tolerance);
+        Assert.True(double.IsNaN(score));
     }
 
     /// <summary>
