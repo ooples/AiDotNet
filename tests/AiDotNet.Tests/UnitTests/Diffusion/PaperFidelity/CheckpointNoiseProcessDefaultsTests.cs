@@ -85,6 +85,24 @@ public class CheckpointNoiseProcessDefaultsTests
     }
 
     [Fact]
+    public void OmniGen_SamplesARectifiedFlowWithVelocity()
+    {
+        // Shitao/OmniGen-v1-diffusers: FlowMatchEulerDiscreteScheduler, shift 1.0.
+        using var model = new OmniGenModel<float>();
+        Assert.IsType<FlowMatchingScheduler<float>>(model.Scheduler);
+        Assert.Equal(DiffusionPredictionType.VPrediction, model.Scheduler.Config.PredictionType);
+    }
+
+    [Fact]
+    public void PixArtDeltaLcm_UsesPixArtsLinearBetas()
+    {
+        // PixArt-alpha/PixArt-LCM-XL-2-1024-MS: LCMScheduler, linear 0.0001 to 0.02, epsilon, 1000 steps.
+        using var model = new PixArtDeltaLCMModel<float>();
+        Assert.IsType<LCMScheduler<float>>(model.Scheduler);
+        AssertVp(model.Scheduler, 1000, BetaSchedule.Linear, 0.0001, 0.02, DiffusionPredictionType.Epsilon);
+    }
+
+    [Fact]
     public void AuraFlow_SamplesARectifiedFlowWithVelocity()
     {
         // fal/AuraFlow: FlowMatchEulerDiscreteScheduler.
