@@ -1206,7 +1206,9 @@ internal static class PaperOptimizerFactory
 
             // A schedule stated in epochs must be stepped in epochs, so the recipe chooses; and the
             // chosen cadence is always written, because the options do not already agree with it.
-            ApplyScheduleCadence(options, recipe.ScheduleStepMode);
+            // A plateau is one of the monitored error, which exists once per epoch. Stepped per batch it saw no
+            // metric at all, counted every batch as "no improvement", and cut the rate until training stood still.
+            ApplyScheduleCadence(options, scheduler is ReduceOnPlateauScheduler ? SchedulerStepMode.StepPerEpoch : recipe.ScheduleStepMode);
         }
     }
 

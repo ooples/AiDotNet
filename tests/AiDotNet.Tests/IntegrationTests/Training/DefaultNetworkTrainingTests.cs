@@ -388,6 +388,55 @@ public sealed class DefaultNetworkTrainingTests : IDisposable
         await TrainsItself(model, own, streaming);
     }
 
+    [Theory(Timeout = 120000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AccumulatedGradient_IsSteppedByTheModelsOwnOptimizer(bool vae)
+    {
+        Adam own;
+        IFullModel<float, Tensor<float>, Tensor<float>> model;
+        if (vae)
+        {
+            var standard = new StandardVAE<float>(null, 3, 4, 32, new[] { 1, 2 }, 1, seed: 3);
+            own = (Adam)((IOwnTrainingSetup<float>)standard).ResolveTrainingOptimizer();
+            own.GetOptions().MaxIterations = 1;
+            model = standard;
+        }
+        else
+        {
+            own = Optimizer(epochs: 1, halveEachEpoch: false);
+            model = new DDPMModel<float>(
+                options: new DiffusionModelOptions<float> { OptimizerFactory = () => own },
+                unet: new UNetNoisePredictor<float>(inputChannels: 3, outputChannels: 3, baseChannels: 32,
+                    channelMultipliers: new[] { 1 }, numResBlocks: 1, attentionResolutions: Array.Empty<int>(),
+                    contextDim: 0, numHeads: 1, inputHeight: 8, seed: 1),
+                seed: 2);
+        }
+
+        var before = model.GetParameters().ToArray();
+        var (_, stream) = Images();
+        var result = await new Builder()
+            .ConfigureModel(model)
+            .ConfigureDataLoader(stream, new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>> { GradientAccumulationSteps = 2 })
+            .BuildAsync();
+        var after = Assert.IsAssignableFrom<IFullModel<float, Tensor<float>, Tensor<float>>>(result.Model).GetParameters().ToArray();
+
+        // Two batches of five make the epoch's one update. Adam's first update moves every parameter that has a gradient
+        // by its rate, whatever the gradient's size; a plain gradient step moves it by the rate times the gradient. Only a
+        // gradient as small as Adam's epsilon moves a parameter by less, so most of those that moved are at the rate.
+        double rate = own.GetOptions().InitialLearningRate;
+        int moved = 0, atTheRate = 0;
+        for (int i = 0; i < before.Length; i++)
+        {
+            double delta = Math.Abs((double)after[i] - before[i]);
+            Assert.True(delta <= rate * 1.02, $"parameter {i} moved {delta:G6}; Adam's first step moves at most {rate:G6}");
+            if (delta > 0) moved++;
+            if (delta >= rate * 0.98) atTheRate++;
+        }
+        Assert.True(moved > 0, "no parameter moved");
+        Assert.True(atTheRate > moved / 2, $"{atTheRate} of the {moved} parameters that moved did so by Adam's rate");
+    }
+
     private static async Task TrainsItself(IFullModel<float, Tensor<float>, Tensor<float>> model, Adam own, bool streaming)
     {
         var (x, stream) = Images();

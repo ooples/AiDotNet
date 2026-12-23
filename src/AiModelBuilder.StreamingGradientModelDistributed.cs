@@ -313,8 +313,18 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // every rank.
         T sampleCount = numOps.FromDouble(accumulatedSamples);
         Vector<T> meanGradient = RegularizeStreamingGradient(gradientSum.Divide(sampleCount));
-        InterfaceGuard.GradientComputable(model).ApplyGradients(
-            meanGradient, numOps.FromDouble(ResolveStreamingGradientModelLearningRate()));
+        if (_trainsWithModelOptimizer && _optimizer is IGradientBasedOptimizer<T, TInput, TOutput> own)
+        {
+            // A model that trains with its own optimizer (a diffusion model or a VAE) steps the accumulated gradient
+            // with it, as its Train steps a single batch's; a plain gradient step would replace its optimizer by SGD.
+            var parameterized = InterfaceGuard.Parameterizable(model);
+            parameterized.SetParameters(Optimizers.JoinedParameterStep<T>.Run(own, parameterized.GetParameters(), meanGradient));
+        }
+        else
+        {
+            InterfaceGuard.GradientComputable(model).ApplyGradients(
+                meanGradient, numOps.FromDouble(ResolveStreamingGradientModelLearningRate()));
+        }
         EndStreamingGradientModelBatch();
         return numOps.Divide(lossSum, sampleCount);
     }
@@ -387,7 +397,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             && _model is not INeuralNetwork<T>
             && _optimizer is Optimizers.GradientBasedOptimizerBase<T, TInput, TOutput> gradientOptimizer)
         {
-            gradientOptimizer.OnEpochEnd();
+            // The epoch's loss, so a schedule that follows a metric (reduce on plateau) sees it rather than NaN.
+            gradientOptimizer.OnEpochEnd(MathHelper.GetNumericOperations<T>().ToDouble(epochLoss));
         }
     }
 

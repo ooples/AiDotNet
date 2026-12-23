@@ -795,7 +795,7 @@ public class MetaLearningNewAlgorithmsIntegrationTests
         var model = new LinearVectorModel(3);
         var options = new NPBMLOptions<double, Matrix<double>, Vector<double>>(model)
         {
-            OuterLearningRate = 0.01
+            OuterLearningRate = 0.01, NumMetaIterations = 2, AdaptationSteps = 2
         };
 
         var algorithm = new NPBMLAlgorithm<double, Matrix<double>, Vector<double>>(options);

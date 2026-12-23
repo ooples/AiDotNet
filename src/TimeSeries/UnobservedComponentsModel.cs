@@ -775,7 +775,8 @@ public partial class UnobservedComponentsModel<T, TInput, TOutput> : TimeSeriesM
     protected override void OnParametersRestored()
     {
         base.OnParametersRestored();
-        var s = Structure();
+        // A fitted model keeps the structure it was fitted with, even if its options changed since.
+        var s = _stateTransition.Rows > 0 ? FittedStructure() : Structure();
         if (_y.Length > s.StateCount && _parameters.Length == s.ParameterCount)
         {
             ApplyFit(s, FittedParameters(), ArimaEstimation.ToDoubles(_y));

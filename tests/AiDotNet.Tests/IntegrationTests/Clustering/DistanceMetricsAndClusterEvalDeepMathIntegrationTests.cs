@@ -613,7 +613,7 @@ public class DistanceMetricsAndClusterEvalDeepMathIntegrationTests
     }
 
     [Fact(Timeout = 120000)]
-    public async Task Silhouette_SingleCluster_ReturnsZero()
+    public async Task Silhouette_SingleCluster_IsNotDefined()
     {
         var silhouette = new SilhouetteScore<double>();
         var data = new Matrix<double>(new double[,]
@@ -625,7 +625,7 @@ public class DistanceMetricsAndClusterEvalDeepMathIntegrationTests
         var labels = new Vector<double>(new double[] { 0, 0, 0 });
 
         double score = silhouette.Compute(data, labels);
-        Assert.Equal(0.0, score, Tolerance);
+        Assert.True(double.IsNaN(score));
     }
 
     [Fact(Timeout = 120000)]
@@ -678,7 +678,7 @@ public class DistanceMetricsAndClusterEvalDeepMathIntegrationTests
     }
 
     [Fact(Timeout = 120000)]
-    public async Task Silhouette_SinglePoint_ReturnsZero()
+    public async Task Silhouette_SinglePoint_IsNotDefined()
     {
         var silhouette = new SilhouetteScore<double>();
         var data = new Matrix<double>(new double[,]
@@ -688,7 +688,7 @@ public class DistanceMetricsAndClusterEvalDeepMathIntegrationTests
         var labels = new Vector<double>(new double[] { 0 });
 
         double score = silhouette.Compute(data, labels);
-        Assert.Equal(0.0, score, Tolerance);
+        Assert.True(double.IsNaN(score));
     }
 
     [Fact(Timeout = 120000)]
@@ -737,7 +737,7 @@ public class DistanceMetricsAndClusterEvalDeepMathIntegrationTests
     }
 
     [Fact(Timeout = 120000)]
-    public async Task DaviesBouldin_SingleCluster_ReturnsZero()
+    public async Task DaviesBouldin_SingleCluster_IsNotDefined()
     {
         var db = new DaviesBouldinIndex<double>();
         var data = new Matrix<double>(new double[,]
@@ -749,7 +749,7 @@ public class DistanceMetricsAndClusterEvalDeepMathIntegrationTests
         var labels = new Vector<double>(new double[] { 0, 0, 0 });
 
         double score = db.Compute(data, labels);
-        Assert.Equal(0.0, score, Tolerance);
+        Assert.True(double.IsNaN(score));
     }
 
     [Fact(Timeout = 120000)]

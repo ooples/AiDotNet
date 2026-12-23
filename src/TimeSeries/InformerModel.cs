@@ -115,7 +115,7 @@ public partial class InformerModel<T> : TimeSeriesModelBase<T>, ISupportsLossFun
         if (o.Epochs <= 0 || o.BatchSize <= 0 || o.LearningRate <= 0)
             throw new ArgumentException("Epochs, BatchSize and LearningRate must be positive.", nameof(options));
 
-        var seeds = InformerNetwork<T>.Seeds(o.Seed);
+        var seeds = InformerNetwork<T>.Seeds(RunSeed);
         _random = RandomHelper.CreateSeededRandom(seeds.Sampling);
         // Univariate forecasting (the reference's features='S'): one input channel, one output.
         _network = new InformerNetwork<T>(Engine, _layers, new InformerConfiguration(
@@ -265,7 +265,7 @@ public partial class InformerModel<T> : TimeSeriesModelBase<T>, ISupportsLossFun
             ScaleAll(Engine.TensorSubtract(gathered, Tensor<T>.FromVector(ArimaEstimation.ToVector<T>(removed)))), new[] { count, lookback, 1 });
         using var _ = new Tensors.Engines.Autodiff.NoGradScope<T>();
         var forecast = _network.Forward(window, null, _network.DecoderInput(window), null, training: false,
-            InformerNetwork<T>.InferenceRandom(_options.Seed));
+            InformerNetwork<T>.InferenceRandom(RunSeed));
         return Engine.TensorAdd(
             UnscaleAll(Engine.Reshape(forecast, new[] { count, horizon })),
             Engine.Reshape(Tensor<T>.FromVector(ArimaEstimation.ToVector<T>(restored)), new[] { count, horizon }));

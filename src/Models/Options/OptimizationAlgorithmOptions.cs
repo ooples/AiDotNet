@@ -1,5 +1,6 @@
 using AiDotNet.Caching;
 using AiDotNet.Enums;
+using Newtonsoft.Json;
 
 namespace AiDotNet.Models.Options;
 
@@ -16,7 +17,7 @@ namespace AiDotNet.Models.Options;
 /// how quickly and accurately the algorithm learns from your data.
 /// </para>
 /// </remarks>
-public class OptimizationAlgorithmOptions<T, TInput, TOutput> : ModelOptions
+public class OptimizationAlgorithmOptions<T, TInput, TOutput> : ModelOptions, IConfigurationCopyCompletion
 {
     /// <summary>Creates optimization options with the documented defaults.</summary>
     public OptimizationAlgorithmOptions()
@@ -80,14 +81,29 @@ public class OptimizationAlgorithmOptions<T, TInput, TOutput> : ModelOptions
     /// Each complete pass is called an "epoch". More iterations give the algorithm more chances to learn,
     /// but too many can lead to overfitting (memorizing the data instead of learning patterns).</para>
     /// </remarks>
+    [JsonIgnore]
     public int MaxIterations
     {
         get => ConfiguredMaxIterations ?? DefaultMaxIterations;
         set => ConfiguredMaxIterations = value;
     }
 
-    /// <summary><see cref="MaxIterations"/> when the user or the model set it, else null.</summary>
+    /// <summary>
+    /// <see cref="MaxIterations"/> when the user or the model set it, else null. Saved under that name, and only when set,
+    /// so a default does not load as a choice.
+    /// </summary>
+    [JsonProperty(nameof(MaxIterations), NullValueHandling = NullValueHandling.Ignore)]
     internal int? ConfiguredMaxIterations { get; set; }
+
+    /// <summary>A configuration clone assigns <see cref="MaxIterations"/>, which would mark a default as set.</summary>
+    void IConfigurationCopyCompletion.CompleteConfigurationCopy(object source) => CompleteConfigurationCopy(source);
+
+    /// <summary>Copies from the source what assigning the public properties cannot.</summary>
+    private protected virtual void CompleteConfigurationCopy(object source)
+    {
+        if (source is OptimizationAlgorithmOptions<T, TInput, TOutput> other)
+            ConfiguredMaxIterations = other.ConfiguredMaxIterations;
+    }
 
     /// <summary>What <see cref="MaxIterations"/> is until it is set. An optimizer's options may use their own.</summary>
     private protected int DefaultMaxIterations { get; set; } = 100;
