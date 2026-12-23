@@ -56,6 +56,10 @@ internal sealed class StableDiffusionReference : IDisposable
     public static TorchTensorSource Direction(int index) =>
         TorchTensorSource.Generated((name, _, offset, values) => Noise($"direction{index}/{name}", offset, values));
 
+    /// <summary>The weights of one of the script's networks, by the prefix it draws them under.</summary>
+    public static TorchTensorSource Weights(string prefix) => TorchTensorSource.Generated((name, shape, offset, values) =>
+        Weight($"{prefix}/{name}", shape).AsSpan((int)offset, values.Length).CopyTo(values));
+
     private static double[] Weight(string name, int[] shape)
     {
         var values = new double[shape.Aggregate(1, (count, size) => count * size)];

@@ -35,7 +35,7 @@ namespace AiDotNet.Diffusion.FastGeneration;
 /// Key characteristics:
 /// - 2-8 step generation (vs 20-50 for standard SD)
 /// - Based on consistency distillation (not adversarial training)
-/// - Lower guidance scales needed (1.0-2.0 vs 7.5)
+/// - Reads the guidance scale as an input, so guidance costs no second prediction
 /// - LCM-LoRA variant: lightweight adapter compatible with any SD fine-tune
 /// - Compatible with SD 1.5, SD 2.1, and SDXL base models
 ///
@@ -48,7 +48,7 @@ namespace AiDotNet.Diffusion.FastGeneration;
 /// Limitations:
 /// - Slightly lower diversity than full-step models
 /// - Very low step counts (1-2) may show artifacts
-/// - Lower guidance scales may reduce prompt adherence
+/// - No negative prompts, because there is no unconditional prediction to steer away from
 /// </para>
 /// <para>
 /// Technical specifications:
@@ -56,8 +56,8 @@ namespace AiDotNet.Diffusion.FastGeneration;
 /// - Base: SD 1.5/2.1/SDXL U-Net with consistency training
 /// - Distillation: Latent Consistency Distillation (LCD)
 /// - Optimal steps: 4 (good quality/speed tradeoff)
-/// - Guidance scale: 1.0-2.0 (lower than standard SD)
-/// - Scheduler: LCM scheduler with skipping timesteps
+/// - Guidance scale: 8.5 by default, embedded in 256 values and added to the timestep
+/// - Scheduler: LCM scheduler with skipping timesteps and fresh noise after every step but the last
 /// - LCM-LoRA: ~67M adapter parameters for any SD fine-tune
 ///
 /// Reference: Luo et al., "Latent Consistency Models: Synthesizing High-Resolution Images with Few-Step Inference", 2023
@@ -74,7 +74,7 @@ namespace AiDotNet.Diffusion.FastGeneration;
 ///     width: 512,
 ///     height: 512,
 ///     numInferenceSteps: 4,
-///     guidanceScale: 1.5,
+///     guidanceScale: 8.5,
 ///     seed: 42);
 /// </code>
 /// </example>
@@ -114,10 +114,17 @@ public partial class LatentConsistencyModel<T> : LatentDiffusionModelBase<T>
     /// </summary>
     private const int LCM_CROSS_ATTENTION_DIM = 768;
 
+    /// <summary>The guidance scale of diffusers' LatentConsistencyModelPipeline, on Stable Diffusion's scale (1 = none).</summary>
+    private const double LCM_DEFAULT_GUIDANCE_SCALE = 8.5;
+
     /// <summary>
-    /// Default guidance scale for LCM (1.5, much lower than standard SD).
+    /// The default for a U-Net of the caller's without a guidance input, which guides with two predictions: a distilled
+    /// network needs far less of that.
     /// </summary>
-    private const double LCM_DEFAULT_GUIDANCE_SCALE = 1.5;
+    private const double TWO_PREDICTION_GUIDANCE_SCALE = 1.5;
+
+    /// <summary>The published U-Net's <c>time_cond_proj_dim</c> (SimianLuo/LCM_Dreamshaper_v7).</summary>
+    private const int LCM_GUIDANCE_EMBEDDING_DIM = 256;
 
     #endregion
 
@@ -177,10 +184,11 @@ public partial class LatentConsistencyModel<T> : LatentDiffusionModelBase<T>
     /// Configuration options. If null, uses LCM defaults.
     /// </param>
     /// <param name="scheduler">
-    /// Custom noise scheduler. If null, creates a DDIM scheduler configured for LCM.
+    /// Custom noise scheduler. If null, creates the LCM scheduler with the published settings.
     /// </param>
     /// <param name="unet">
-    /// Custom U-Net. If null, creates a consistency-distilled SD 1.5 U-Net.
+    /// Custom U-Net. If null, creates the SD 1.5 U-Net with a guidance-scale input. A U-Net without that input
+    /// (<c>timeConditionDim</c> 0) is guided with two predictions per step, at a default scale of 1.5.
     /// </param>
     /// <param name="vae">
     /// Custom VAE. If null, creates the standard SD VAE.
@@ -209,7 +217,7 @@ public partial class LatentConsistencyModel<T> : LatentDiffusionModelBase<T>
                 BetaEnd = 0.012,
                 BetaSchedule = BetaSchedule.ScaledLinear
             },
-            scheduler ?? new DDIMScheduler<T>(SchedulerConfig<T>.CreateStableDiffusion()),
+            scheduler ?? new LCMScheduler<T>(SchedulerConfig<T>.CreateStableDiffusion()),
             architecture)
     {
         _conditioner = conditioner;
@@ -217,7 +225,7 @@ public partial class LatentConsistencyModel<T> : LatentDiffusionModelBase<T>
 
         InitializeLayers(unet, vae, seed);
 
-        SetGuidanceScale(LCM_DEFAULT_GUIDANCE_SCALE);
+        SetGuidanceScale(_unet.SupportsCFG ? TWO_PREDICTION_GUIDANCE_SCALE : LCM_DEFAULT_GUIDANCE_SCALE);
     }
 
     #endregion
@@ -253,7 +261,8 @@ public partial class LatentConsistencyModel<T> : LatentDiffusionModelBase<T>
             contextDim: contextDim,
             architecture: Architecture,
             seed: seed,
-            numHeads: PredictorSize.NumHeads ?? 8);
+            numHeads: PredictorSize.NumHeads ?? 8,
+            timeConditionDim: LCM_GUIDANCE_EMBEDDING_DIM);
 
         // Standard SD VAE
         _vae = vae ?? new StandardVAE<T>(
@@ -280,15 +289,14 @@ public partial class LatentConsistencyModel<T> : LatentDiffusionModelBase<T>
         double? guidanceScale = null,
         int? seed = null)
     {
-        var effectiveGuidanceScale = guidanceScale ?? LCM_DEFAULT_GUIDANCE_SCALE;
-
+        RefuseNegativePrompt(negativePrompt);
         return base.GenerateFromText(
             prompt,
             negativePrompt,
             width,
             height,
             numInferenceSteps,
-            effectiveGuidanceScale,
+            guidanceScale,
             seed);
     }
 
@@ -302,16 +310,48 @@ public partial class LatentConsistencyModel<T> : LatentDiffusionModelBase<T>
         double? guidanceScale = null,
         int? seed = null)
     {
-        var effectiveGuidanceScale = guidanceScale ?? LCM_DEFAULT_GUIDANCE_SCALE;
-
+        RefuseNegativePrompt(negativePrompt);
         return base.ImageToImage(
             inputImage,
             prompt,
             negativePrompt,
             strength,
             numInferenceSteps,
-            effectiveGuidanceScale,
+            guidanceScale,
             seed);
+    }
+
+    /// <inheritdoc />
+    public override Tensor<T> Inpaint(
+        Tensor<T> inputImage,
+        Tensor<T> mask,
+        string prompt,
+        string? negativePrompt = null,
+        int numInferenceSteps = 4,
+        double? guidanceScale = null,
+        int? seed = null)
+    {
+        RefuseNegativePrompt(negativePrompt);
+        return base.Inpaint(inputImage, mask, prompt, negativePrompt, numInferenceSteps, guidanceScale, seed);
+    }
+
+    private void RefuseNegativePrompt(string? negativePrompt)
+    {
+        if (!_unet.SupportsCFG && !string.IsNullOrEmpty(negativePrompt))
+            throw new ArgumentException(
+                "A latent consistency model makes one guided prediction per step and has no unconditional one for a negative "
+                + "prompt to replace. Leave the negative prompt out.", nameof(negativePrompt));
+    }
+
+    /// <inheritdoc />
+    /// <remarks>The LCM scheduler adds fresh noise after every step but the last, as in diffusers.</remarks>
+    private protected override Vector<T> TakeSchedulerStep(
+        Vector<T> prediction, int timestep, Vector<T> sample, int[] latentShape, Random rng)
+    {
+        var timesteps = Scheduler.Timesteps;
+        if (Scheduler is not LCMScheduler<T> || timestep == timesteps[timesteps.Length - 1])
+            return base.TakeSchedulerStep(prediction, timestep, sample, latentShape, rng);
+        return Scheduler.Step(prediction, timestep, sample, NumOps.One, SampleNoiseTensor(latentShape, rng).ToVector());
     }
 
     #endregion
@@ -343,7 +383,7 @@ public partial class LatentConsistencyModel<T> : LatentDiffusionModelBase<T>
         metadata.SetProperty("architecture", "consistency-distilled-latent-diffusion");
         metadata.SetProperty("base_model", _baseModel);
         metadata.SetProperty("optimal_steps", 4);
-        metadata.SetProperty("guidance_scale", LCM_DEFAULT_GUIDANCE_SCALE);
+        metadata.SetProperty("guidance_scale", GuidanceScale);
         metadata.SetProperty("latent_channels", LCM_LATENT_CHANNELS);
         metadata.SetProperty("default_resolution", DefaultWidth);
 

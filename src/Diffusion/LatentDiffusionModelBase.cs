@@ -587,6 +587,11 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
                 nameof(sample));
     }
 
+    /// <summary>One denoising step of the generation loops, without fresh noise unless the model's sampler needs it.</summary>
+    private protected virtual Vector<T> TakeSchedulerStep(
+        Vector<T> prediction, int timestep, Vector<T> sample, int[] latentShape, Random rng) =>
+        Scheduler.Step(prediction, timestep, sample, NumOps.Zero);
+
     /// <inheritdoc />
     public virtual Tensor<T> DecodeFromLatent(Tensor<T> latent)
     {
@@ -666,7 +671,7 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
             // Scheduler step
             var latentVector = latents.ToVector();
             var noiseVector = noisePrediction.ToVector();
-            latentVector = Scheduler.Step(noiseVector, timestep, latentVector, NumOps.Zero);
+            latentVector = TakeSchedulerStep(noiseVector, timestep, latentVector, latentShape, rng);
             latents = new Tensor<T>(latentShape, latentVector);
         }
 
@@ -764,7 +769,7 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
 
             var latentVector = latents.ToVector();
             var noiseVector = noisePrediction.ToVector();
-            latentVector = Scheduler.Step(noiseVector, timestep, latentVector, NumOps.Zero);
+            latentVector = TakeSchedulerStep(noiseVector, timestep, latentVector, latentShape, rng);
             latents = new Tensor<T>(latentShape, latentVector);
         }
 
@@ -911,7 +916,7 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
             // Scheduler step
             var latentVector = latents.ToVector();
             var noiseVector = noisePrediction.ToVector();
-            latentVector = Scheduler.Step(noiseVector, timestep, latentVector, NumOps.Zero);
+            latentVector = TakeSchedulerStep(noiseVector, timestep, latentVector, latentShape, rng);
             latents = new Tensor<T>(latentShape, latentVector);
 
             if (maskInput is null)

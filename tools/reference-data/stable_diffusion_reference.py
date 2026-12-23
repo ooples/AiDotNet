@@ -2,7 +2,8 @@
 
 A small model in the published layout (U-Net, VAE, CLIP text encoder, tokenizer, PNDM), in double precision: the U-Net's
 prediction, its mean squared error with the error's gradients and value after one step of gradient descent, and an image made
-from a prompt. The weights are not stored: both sides draw them from each tensor's name with the generator in `noise`.
+from a prompt. A latent consistency model with the same VAE and text encoder, whose U-Net reads the guidance scale: its images
+at two scales. The weights are not stored: both sides draw them from each tensor's name with the generator in `noise`.
 
     python tools/reference-data/stable_diffusion_reference.py [--write]
 
@@ -23,6 +24,7 @@ FIXTURE = pathlib.Path(__file__).resolve().parents[2] / "tests/AiDotNet.Tests/Ne
 LEARNING_RATE = 0.05
 TOLERANCE = 1e-9
 LENGTH = 12
+GUIDANCE_WIDTH = 6
 
 UNET = dict(sample_size=8, in_channels=4, out_channels=4, block_out_channels=[32, 64], layers_per_block=1,
             down_block_types=["CrossAttnDownBlock2D", "DownBlock2D"], up_block_types=["UpBlock2D", "CrossAttnUpBlock2D"],
@@ -158,6 +160,45 @@ def compute():
         for p in unet.parameters():
             p -= LEARNING_RATE * p.grad
         result["unet"]["loss_after"] = ((predict() - target) ** 2).mean().item()
+    result["latent_consistency"] = latent_consistency(vae, text, tokenizer, scheduler.alphas_cumprod)
+    return result
+
+
+def latent_consistency(vae, text, tokenizer, alphas_cumprod):
+    import diffusers.schedulers.scheduling_lcm as lcm
+    from diffusers import LatentConsistencyModelPipeline, LCMScheduler, UNet2DConditionModel
+
+    class Pipeline(LatentConsistencyModelPipeline):
+        def get_guidance_scale_embedding(self, w, embedding_dim=512, dtype=torch.float32):
+            """diffusers' formula, which takes the logarithm in float32, in double precision."""
+            half = embedding_dim // 2
+            frequencies = torch.exp(-math.log(10000.0) / (half - 1) * torch.arange(half, dtype=torch.float64))
+            angles = 1000 * w.double()[:, None] * frequencies[None]
+            return torch.cat([torch.sin(angles), torch.cos(angles)], dim=1)
+
+    config = dict(UNET, time_cond_proj_dim=GUIDANCE_WIDTH)
+    unet = fill(UNet2DConditionModel(**config), "lcm")
+    drawn = []
+
+    def fresh_noise(shape, **_):
+        drawn.append(len(drawn) + 1)
+        return tensor(f"lcm_noise{drawn[-1]}", list(shape))
+
+    lcm.randn_tensor = fresh_noise
+    result = {"config": config, "shapes": shapes(unet)}
+    for name, scale in (("image", 8.5), ("image_unguided", 1.0)):
+        drawn.clear()
+        scheduler = LCMScheduler(**{k: v for k, v in SCHEDULER.items() if k not in ("skip_prk_steps", "set_alpha_to_one")})
+        scheduler.alphas_cumprod = alphas_cumprod
+        pipeline = Pipeline(vae=vae, text_encoder=text, tokenizer=tokenizer, unet=unet, scheduler=scheduler, safety_checker=None,
+                            feature_extractor=None, requires_safety_checker=False)
+        pipeline.set_progress_bar_config(disable=True)
+        with torch.no_grad():
+            latents = pipeline("a cat", latents=tensor("latents", [1, 4, 8, 8]), height=16, width=16, num_inference_steps=3,
+                               guidance_scale=scale, output_type="latent").images
+            result[name] = flat(vae.decode(latents / VAE["scaling_factor"]).sample)
+        result["timesteps"] = scheduler.timesteps.tolist()
+        assert len(drawn) == 2, "fresh noise after every step but the last"
     return result
 
 

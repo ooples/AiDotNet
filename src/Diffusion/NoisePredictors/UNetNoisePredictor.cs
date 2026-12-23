@@ -127,6 +127,17 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
     private DenseLayer<T>? _timeEmbedMlp2;
 
     /// <summary>
+    /// diffusers' <c>time_embedding.cond_proj</c>: maps the embedded guidance scale to the sinusoids' width, without a
+    /// bias. Null unless timeConditionDim is set.
+    /// </summary>
+    private DenseLayer<T>? _timeConditionProjection;
+
+    /// <summary>The width the guidance scale is embedded in (diffusers' <c>time_cond_proj_dim</c>), 0 for none.</summary>
+    private readonly int _timeConditionDim;
+
+    private readonly System.Threading.AsyncLocal<double?> _guidance = new();
+
+    /// <summary>
     /// SDXL's add-embedding MLP (diffusers' <c>add_embedding</c>, a <c>TimestepEmbedding</c>): projects the pooled text
     /// embedding and the Fourier-embedded micro-conditions to the time-embedding width, added to the time embedding.
     /// Null unless <c>addEmbeddingInputDim</c> is positive.
@@ -282,7 +293,8 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
     public override int TimeEmbeddingDim => _timeEmbeddingDim;
 
     /// <inheritdoc />
-    public override bool SupportsCFG => true;
+    /// <remarks>False when the network reads the guidance scale itself: one prediction is then already the guided one.</remarks>
+    public override bool SupportsCFG => _timeConditionDim == 0;
 
     /// <inheritdoc />
     public override bool SupportsCrossAttention => _contextDim > 0 || (_attentionContextDims?.Any(width => width > 0) ?? false);
@@ -367,6 +379,11 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
     /// level's own tokens (diffusers' <c>only_cross_attention</c>). Default null: no level. The x4 upscaler is
     /// [true, true, true, false].
     /// </param>
+    /// <param name="timeConditionDim">
+    /// The width in which the guidance scale is embedded and added to the timestep (diffusers'
+    /// <c>time_cond_proj_dim</c>), for a network distilled to predict the guided noise in one evaluation. Default 0:
+    /// none, and guidance combines two predictions. Latent Consistency Models are 256.
+    /// </param>
     /// <param name="encoderBlocks">
     /// Optional custom encoder blocks. If provided, these blocks are used instead of creating
     /// default blocks. This allows full customization of the encoder path.
@@ -425,9 +442,14 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
         bool concatenateClassEmbedding = false,
         int numClassEmbeds = 0,
         int classLabel = 0,
-        bool[]? onlyCrossAttention = null)
+        bool[]? onlyCrossAttention = null,
+        int timeConditionDim = 0)
         : base(lossFunction, seed)
     {
+        if (timeConditionDim < 0 || timeConditionDim is > 0 and < 4)
+            throw new ArgumentOutOfRangeException(nameof(timeConditionDim), timeConditionDim,
+                "The guidance scale's embedding must be at least 4 wide, or 0 for a network without it.");
+        _timeConditionDim = timeConditionDim;
         _architecture = architecture;
         _inputChannels = inputChannels;
         _outputChannels = outputChannels ?? inputChannels;
@@ -559,6 +581,12 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
         _inputConv = CreateInputConv();
         _timeEmbedMlp1 = CreateTimeEmbeddingProjection(first: true);
         _timeEmbedMlp2 = CreateTimeEmbeddingProjection(first: false);
+        if (_timeConditionDim > 0)
+        {
+            _timeConditionProjection = new DenseLayer<T>(
+                _baseChannels, new IdentityActivation<T>(), InitializationStrategies<T>.Lazy, BiasMode.Never);
+            _timeConditionProjection.ResolveShapesOnly(new[] { _timeConditionDim });
+        }
         if (_addEmbeddingInputDim > 0)
         {
             _addEmbedMlp1 = LazyDense(_addEmbeddingInputDim, _timeEmbeddingDim, new SiLUActivation<T>());
@@ -1569,9 +1597,49 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
             throw new InvalidOperationException("Time embedding layers not initialized.");
         }
 
+        if (_timeConditionProjection is not null && _guidance.Value is { } scale)
+            timeEmbed = Engine.TensorAdd(timeEmbed, _timeConditionProjection.Forward(GuidanceEmbedding(scale)));
         var x = _timeEmbedMlp1.Forward(timeEmbed);
         x = _timeEmbedMlp2.Forward(x);
         return x;
+    }
+
+    /// <summary>
+    /// The guidance scale as <c>[1, timeConditionDim]</c> sinusoids: diffusers' <c>get_guidance_scale_embedding</c> of
+    /// w = scale - 1, the paper's scale, in which 0 means no guidance.
+    /// </summary>
+    private Tensor<T> GuidanceEmbedding(double scale)
+    {
+        int half = _timeConditionDim / 2;
+        double rate = Math.Log(10000.0) / (half - 1);
+        var values = new T[_timeConditionDim];
+        for (int i = 0; i < values.Length; i++) values[i] = NumOps.Zero; // an odd width ends in a zero
+        for (int i = 0; i < half; i++)
+        {
+            double angle = 1000.0 * (scale - 1.0) * Math.Exp(-rate * i);
+            values[i] = NumOps.FromDouble(Math.Sin(angle));
+            values[half + i] = NumOps.FromDouble(Math.Cos(angle));
+        }
+        return new Tensor<T>(values, new[] { 1, _timeConditionDim });
+    }
+
+    /// <inheritdoc />
+    internal override IDisposable? BeginGuidance(double scale)
+    {
+        if (_timeConditionDim == 0) return null;
+        var before = _guidance.Value;
+        _guidance.Value = scale;
+        return new GuidanceScope(this, before);
+    }
+
+    private sealed class GuidanceScope : IDisposable
+    {
+        private readonly UNetNoisePredictor<T> _owner;
+        private readonly double? _before;
+
+        public GuidanceScope(UNetNoisePredictor<T> owner, double? before) => (_owner, _before) = (owner, before);
+
+        public void Dispose() => _owner._guidance.Value = _before;
     }
 
     /// <summary>
@@ -2115,6 +2183,7 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
         // continuous-valued layer precedes it in this flat order.
         yield return _classEmbeddingTable;
         yield return _inputConv;
+        yield return _timeConditionProjection;
         yield return _timeEmbedMlp1;
         yield return _timeEmbedMlp2;
         yield return _addEmbedMlp1;
@@ -2462,6 +2531,7 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
 
         CollectLayerGradients(layerGrads, ref totalCount, _classEmbeddingTable);
         CollectLayerGradients(layerGrads, ref totalCount, _inputConv);
+        CollectLayerGradients(layerGrads, ref totalCount, _timeConditionProjection);
         CollectLayerGradients(layerGrads, ref totalCount, _timeEmbedMlp1);
         CollectLayerGradients(layerGrads, ref totalCount, _timeEmbedMlp2);
         CollectLayerGradients(layerGrads, ref totalCount, _addEmbedMlp1);

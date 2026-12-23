@@ -36,6 +36,8 @@ public partial class UNetNoisePredictor<T>
             throw new InvalidOperationException("The U-Net has no layers.");
 
         Load(_inputConv, _inputChannels, _baseChannels, 3, source, "conv_in");
+        if (_timeConditionProjection is not null)
+            Load(_timeConditionProjection, _timeConditionDim, _baseChannels, source, "time_embedding.cond_proj");
         Load(_timeEmbedMlp1, _baseChannels, _timeEmbeddingDim, source, "time_embedding.linear_1");
         Load(_timeEmbedMlp2, _timeEmbeddingDim, _timeEmbeddingDim, source, "time_embedding.linear_2");
         if (_addEmbedMlp1 is not null && _addEmbedMlp2 is not null)
