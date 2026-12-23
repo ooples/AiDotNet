@@ -27542,6 +27542,7 @@ virtual AiDotNet.Regression.AsyncDecisionTreeRegressionBase<T>.FitsInTrain.get -
 virtual AiDotNet.Regression.DecisionTreeRegressionBase<T>.FitsInTrain.get -> bool
 AiDotNet.Interfaces.IDirectFitModel.FitsInTrain.get -> bool
 virtual AiDotNet.Classification.ClassifierBase<T>.FitsInTrain.get -> bool
+virtual AiDotNet.SurvivalAnalysis.SurvivalModelBase<T>.FitsInTrain.get -> bool
 AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>.Serialize(AiDotNet.Models.Options.ModelSaveOptions? options) -> byte[]!
 AiDotNet.Models.Options.ModelSaveOptions.IncludeTrainingData.set -> void
 AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>.SaveModel(string! filePath, AiDotNet.Models.Options.ModelSaveOptions? options) -> void
@@ -28949,6 +28950,7 @@ override AiDotNet.Finance.Forecasting.Neural.LSTNet<T>.GetNamedLayerActivations(
 *REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultWaveNetLayers(int lookbackWindow = 128, int forecastHorizon = 24, int numFeatures = 1, int residualChannels = 32, int skipChannels = 256, int dilationDepth = 8, int numStacks = 2, double dropout = 0.1) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
 static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultWaveNetLayers(int lookbackWindow = 128, int forecastHorizon = 24, int numFeatures = 1, int residualChannels = 32, int skipChannels = 256, int dilationDepth = 8, int numStacks = 2, double dropout = 0.1, int kernelSize = 2) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
 override AiDotNet.Finance.Forecasting.Foundation.Chronos<T>.GetInputDomain(int[]? inputShape) -> AiDotNet.NeuralNetworks.Layers.LayerInputDomain
+override AiDotNet.Finance.Forecasting.Neural.DeepFactor<T>.GetInputDomain(int[]? inputShape) -> AiDotNet.NeuralNetworks.Layers.LayerInputDomain
 virtual AiDotNet.Finance.Volatility.ClassicalVolatilityModelBase<T>.ForecastVariancePath(T nextVariance, AiDotNet.Tensors.LinearAlgebra.Vector<T>! natural, int steps) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 override AiDotNet.Finance.Risk.NeuralCVaR<T>.CalculateCVaR(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! portfolioReturns, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! weights) -> T
 override AiDotNet.Finance.Risk.NeuralCVaR<T>.EstimateExceedanceProbability(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! portfolioReturns, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! weights, T lossThreshold) -> T

@@ -176,7 +176,8 @@ public partial class DeepFactor<T> : ForecastingModelBase<T>, ITrainingObjective
         DeepFactorOptions<T>? options = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null)
-        : base(architecture, lossFunction ?? new MeanSquaredErrorLoss<T>(), 1.0)
+        // The released code clips single gradient entries (MaxGradientValue), not the norm.
+        : base(architecture, lossFunction ?? new MeanSquaredErrorLoss<T>(), maxGradNorm: 0.0)
     {
         if (string.IsNullOrWhiteSpace(onnxModelPath))
             throw new ArgumentException("ONNX model path cannot be null or empty.", nameof(onnxModelPath));
@@ -219,7 +220,8 @@ public partial class DeepFactor<T> : ForecastingModelBase<T>, ITrainingObjective
         DeepFactorOptions<T>? options = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null)
-        : base(architecture, lossFunction ?? new MeanSquaredErrorLoss<T>(), 1.0)
+        // The released code clips single gradient entries (MaxGradientValue), not the norm.
+        : base(architecture, lossFunction ?? new MeanSquaredErrorLoss<T>(), maxGradNorm: 0.0)
     {
         options ??= new DeepFactorOptions<T>();
         _options = options;
@@ -347,7 +349,7 @@ public partial class DeepFactor<T> : ForecastingModelBase<T>, ITrainingObjective
     /// <summary>Checks that there is exactly one layer for every role.</summary>
     protected override void ValidateCustomLayers(List<ILayer<T>> layers)
     {
-        base.ValidateCustomLayers(layers);
+        // The two networks run side by side, so the base's check of one chain from the input to the output doesn't apply.
         // Fewer layers would leave a role empty; more would leave layers that never run.
         int required = 4 + RecurrentLayersPerLevel * (_numFactorLayers + _numLocalLayers);
         if (layers.Count != required)
@@ -432,6 +434,10 @@ public partial class DeepFactor<T> : ForecastingModelBase<T>, ITrainingObjective
 
     /// <inheritdoc/>
     public override bool SupportsTraining => _useNativeMode;
+
+    /// <inheritdoc/>
+    /// <remarks>The first layer embeds the index of the series, not the window, so its index domain isn't the model's.</remarks>
+    public override LayerInputDomain GetInputDomain(int[]? inputShape) => LayerInputDomain.Continuous;
 
     /// <inheritdoc/>
     /// <remarks>

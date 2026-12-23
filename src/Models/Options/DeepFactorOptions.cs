@@ -98,6 +98,7 @@ public class DeepFactorOptions<T> : TimeSeriesRegressionOptions<T>
     /// <para><b>For Beginners:</b> Every shop, sensor or product reacts to the shared patterns with its own strength.
     /// To learn those strengths, the model has to know which series a window comes from.</para>
     /// </remarks>
+    [AiDotNet.Attributes.OptionBehaviourExempt("Above 1 the model needs an input feature with the index of the series, which the generated window of one feature lacks; DeepFactorReferenceTests trains with three series.")]
     public int NumSeries { get; set; } = 1;
 
     /// <summary>Gets or sets the size of the learned vector that describes a series.</summary>
@@ -134,9 +135,11 @@ public class DeepFactorOptions<T> : TimeSeriesRegressionOptions<T>
 
     /// <summary>Gets or sets the number of passes over the training data of the default optimizer.</summary>
     /// <value>Defaults to 100.</value>
+    [AiDotNet.Attributes.OptionBehaviourExempt("Counts the passes of a training run by the builder; the generated test takes single steps. DeepFactorReferenceTests trains through the builder.")]
     public int Epochs { get; set; } = 100;
 
     /// <summary>Gets or sets the number of windows per training step of the default optimizer.</summary>
     /// <value>Defaults to 32.</value>
+    [AiDotNet.Attributes.OptionBehaviourExempt("Splits the windows of a training run by the builder; the generated test takes single steps on one window. DeepFactorReferenceTests trains through the builder.")]
     public int BatchSize { get; set; } = 32;
 }
