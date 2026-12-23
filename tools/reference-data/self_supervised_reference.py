@@ -567,4 +567,4 @@ cases["Augmentation"] = augmentation(51)
 with open(target, "w", encoding="utf-8", newline="\n") as handle:
     json.dump(dict(generator="tools/reference-data/self_supervised_reference.py", torch=torch.__version__, cases=cases), handle)
 for name, case in cases.items():
-    print(name, [round(step["loss"], 6) for step in case.get("steps", [])])
+    print(name, [round(step["loss"], 6) for step in case.get("steps", [])] if isinstance(case, dict) else len(case))
