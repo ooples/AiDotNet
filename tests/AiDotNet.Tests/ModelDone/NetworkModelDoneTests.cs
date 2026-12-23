@@ -124,6 +124,9 @@ public class NetworkModelDoneTests
             new AiModelBuilder<double, Tensor<double>, Tensor<double>>()
                 .ConfigureDataLoader(DataLoaders.FromTensors(images, masks))
                 .ConfigureModel(model)
+                // The prompt simulation changes its graph between batches. Keep AdamW state
+                // with the optimizer across the graph breaks and the subsequent train step.
+                .ConfigureCompilation(CompilationOptions.Eager)
                 .ConfigureOptimizer(new AiDotNet.Optimizers.AdamWOptimizer<double, Tensor<double>, Tensor<double>>(model,
                     new AdamWOptimizerOptions<double, Tensor<double>, Tensor<double>>
                     {
