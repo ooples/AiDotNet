@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.IO;
@@ -818,6 +818,11 @@ public sealed class ModelStateRegistry<T>
     {
         foreach (var entry in _entries)
         {
+            if (entry.Required && RequiredInPhase(entry, restoreAfterParameters)) throw MissingRequired(entry.Name);
+        }
+
+        foreach (var entry in _entries)
+        {
             if (entry.ResetWhenAbsent is not null && InPhase(entry, restoreAfterParameters)) entry.ResetWhenAbsent();
         }
 
@@ -827,6 +832,17 @@ public sealed class ModelStateRegistry<T>
             if (entry.RestoreAfterParameters && entry.OnAbsent is not null) entry.OnAbsent();
         }
     }
+
+    /// <summary>
+    /// Whether a restore phase checks that a required entry is present: the phase that restores it, and also the
+    /// before-parameters phase for an entry validated there, so its absence refuses the load before anything changes.
+    /// </summary>
+    private static bool RequiredInPhase(Entry entry, bool? restoreAfterParameters)
+        => InPhase(entry, restoreAfterParameters) || (restoreAfterParameters == false && entry.ValidateBeforeParameters);
+
+    private static InvalidDataException MissingRequired(string name) => new(
+        $"State '{name}' is required but missing from the payload: it was not written by this " +
+        "version of the model. Refit the model and save it again.");
 
     private static bool InPhase(Entry entry, bool? restoreAfterParameters)
         => !restoreAfterParameters.HasValue || entry.RestoreAfterParameters == restoreAfterParameters.Value;
@@ -3345,11 +3361,8 @@ public sealed class ModelStateRegistry<T>
 
             foreach (var entry in _entries)
             {
-                if (!entry.Required || present.Contains(entry.Name)) continue;
-                if (restoreAfterParameters.HasValue && entry.RestoreAfterParameters != restoreAfterParameters.Value) continue;
-                throw new InvalidDataException(
-                    $"State '{entry.Name}' is required but missing from the payload: it was not written by this " +
-                    "version of the model. Refit the model and save it again.");
+                if (!entry.Required || present.Contains(entry.Name) || !RequiredInPhase(entry, restoreAfterParameters)) continue;
+                throw MissingRequired(entry.Name);
             }
 
             // Entries the payload predates install their absent meaning (a layout-version migration), after every
