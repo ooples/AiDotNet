@@ -19,7 +19,15 @@ Console.WriteLine(result.GetModelMetadata().VerificationStatus);
 Each model that is being verified has a record in `verification/`. The record says which points of the
 [definition of done](https://github.com/ooples/AiDotNet/issues/3182) are proven, and by which tests. A model gets a status
 only when all eight are. Do not edit a record by hand: the `model-done` job reruns the tests, rebuilds the record and fails if
-the committed one differs. The job uploads the rebuilt records as the `model-records` artifact; commit those.
+the committed one differs. The job uploads the rebuilt records as the `model-records` artifact.
+
+## Adding the first record
+
+Add the model to `ModelDoneInventoryTests.Models` and include its reference tests in `Category=ModelDone`.
+CI uses the inventory from that run and the committed records to select the generated option tests. The first
+run reports a missing record. Once the tests have passed, copy the artifact's `model-records/verification/`
+files into `verification/` and commit them on the same pull request. The next run must reproduce those files
+and retain the previously proven points. A missing record still fails the check.
 
 ## Starting weights
 

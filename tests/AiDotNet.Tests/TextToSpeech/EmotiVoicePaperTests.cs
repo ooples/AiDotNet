@@ -163,7 +163,6 @@ public class EmotiVoicePaperTests
 
     [Fact(Timeout = 600000)]
     [Trait("Category", "ModelDone")]
-    [Covers(typeof(EmotiVoice<>), nameof(EmotiVoice<double>.Train))]
     public async Task TwoUpdates_MatchTheReleasedTrainingScript()
     {
         await Task.Yield();

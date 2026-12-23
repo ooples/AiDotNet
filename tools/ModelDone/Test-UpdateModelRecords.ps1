@@ -124,9 +124,43 @@ try {
     Write-File 'repo/src/DefectBaselines.cs' "class D {`n  // `"global::N.A.Foo<T>`"`n  `"global::N.A.FooBar<T>`",`n}`n"
     Invoke-TestGit add -A
     Write-Run (New-Evidence)
+    $artifact = Join-Path $root 'artifact'
+    $missing = Invoke-Script @('-OutputDirectory', $artifact)
+    if ($missing.Exit -ne 1 -or -not $missing.Output.Contains('N.A.Foo-1.json: missing')) {
+        throw "the first run must fail for a missing record: $($missing.Output)"
+    }
     $first = Invoke-Script @('-Write')
     if ($first.Exit -ne 0) { throw "could not write the first record: $($first.Output)" }
     $good = [IO.File]::ReadAllText((Join-Path $root $recordPath))
+    if ([IO.File]::ReadAllText((Join-Path $artifact 'verification/N.A.Foo-1.json')) -cne $good) {
+        throw 'The first run did not publish the exact record needed for the next run.'
+    }
+
+    # Capture the filter without running a test project. Bar has no committed record, Foo already has one.
+    Write-File 'bin/Capture-Filter.ps1' @'
+$filter = $args[$args.IndexOf('--filter') + 1]
+$directory = $env:AIDOTNET_PAPER_FIDELITY_RESULTS
+if ($filter -ceq 'Category=ModelDone') {
+    [IO.File]::WriteAllText((Join-Path $directory 'inventory.jsonl'), '{"check":"ModelDoneInventory","model":"N.A.Bar`1"}')
+} else {
+    [IO.File]::WriteAllText((Join-Path $directory 'filter.txt'), $filter)
+}
+exit 0
+'@
+    Write-File 'bin/Select-Tests.ps1' @'
+Set-Alias -Name dotnet -Value (Join-Path $PSScriptRoot 'Capture-Filter.ps1')
+& $args[0] -ResultsDirectory $args[1] -RecordDirectory $args[2]
+exit $LASTEXITCODE
+'@
+    $runner = Join-Path $PSScriptRoot 'Invoke-ModelDoneTests.ps1'
+    $selection = Join-Path $root 'selection'
+    & $pwshPath -NoProfile -File (Join-Path $root 'bin/Select-Tests.ps1') $runner $selection (Join-Path $root 'repo/verification')
+    if ($LASTEXITCODE -ne 0) { throw 'Failed to select model option tests.' }
+    $filter = [IO.File]::ReadAllText((Join-Path $selection 'filter.txt'))
+    foreach ($class in 'GeneratedPaperDefaultsTests', 'BarTests', 'FooTests') {
+        if (-not $filter.Contains("FullyQualifiedName~.Generated.$class.")) { throw "$class missing from $filter" }
+    }
+    Write-Host 'ok: first run publishes a missing record and selects new and existing models'
     $parsed = $good | ConvertFrom-Json
     $open = @($parsed.points.PSObject.Properties | Where-Object { -not $_.Value.proven } | ForEach-Object { $_.Name })
     if (($open -join ',') -cne 'speed' -or $parsed.done -or $parsed.status -cne 'NotYetVerified') { $failures.Add("the full run must leave only 'speed' open: $good") }
