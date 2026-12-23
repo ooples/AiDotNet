@@ -178,7 +178,9 @@ public partial class MultilayerPerceptronRegression<T> : NonLinearRegressionBase
             InitialLearningRate = _options.LearningRate,
             Beta1 = 0.9,
             Beta2 = 0.999,
-            Epsilon = 1e-8
+            Epsilon = 1e-8,
+            // Like scikit-learn's MLPRegressor, which doesn't clip gradients.
+            EnableGradientClipping = false
         });
         _weights = new List<Matrix<T>>();
         _biases = new List<Vector<T>>();
