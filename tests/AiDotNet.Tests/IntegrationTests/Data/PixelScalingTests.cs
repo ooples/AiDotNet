@@ -135,7 +135,8 @@ public class PixelScalingTests
 
     private static NeuralNetworkArchitecture<double> Architecture() => new(
         InputType.ThreeDimensional, NeuralNetworkTaskType.MultiClassClassification,
-        inputHeight: 2, inputWidth: 2, inputDepth: 1, outputSize: 2,
+        // The image loaders hand out images with the channel last: [2, 2, 1].
+        inputDepth: 2, inputHeight: 2, inputWidth: 1, outputSize: 2,
         layers: new List<ILayer<double>>
         {
             new FlattenLayer<double>(),
