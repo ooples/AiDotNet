@@ -15,7 +15,7 @@ namespace AiDotNet.ComputerVision.Segmentation.PointCloud;
 /// <para>
 /// A closure objective whose structure changes more than <c>ClosureObjectiveState.MaxEarlyFailures</c> times in its first
 /// steps stops being cached. The third vector of a key is therefore grown to one and a half times the largest sizes
-/// kept, so only a batch that outgrows even that adds a fourth. As many vectors are kept as the trainer keeps plans
+/// it was asked for, so only a batch that outgrows even that adds a fourth. As many vectors are kept as the trainer keeps plans
 /// (<see cref="MaxBuckets"/>), least recently used dropped first.
 /// </para>
 /// <para>
@@ -34,8 +34,9 @@ internal sealed class PointCloudBuckets
     private const int BucketsBeforeGrowth = 2;
     private const long MaxWaste = 4;
 
-    // Most recently used first.
-    private readonly List<(int[] Key, int[] Capacity)> _buckets = new();
+    // Most recently used first. Need holds the sizes the vector was made for, before any rounding or growth: the next one
+    // grows from them, or a size that never changed would grow again with every new vector.
+    private readonly List<(int[] Key, int[] Capacity, int[] Need)> _buckets = new();
 
     /// <summary>Batches that fitted a vector already in use.</summary>
     internal int Hits { get; private set; }
@@ -60,7 +61,7 @@ internal sealed class PointCloudBuckets
         long bestTotal = long.MaxValue;
         for (int i = 0; i < _buckets.Count; i++)
         {
-            var (bucketKey, capacity) = _buckets[i];
+            var (bucketKey, capacity, _) = _buckets[i];
             if (capacity.Length != need.Length || !bucketKey.SequenceEqual(key)) continue;
             same++;
             long total = Total(capacity);
@@ -80,24 +81,29 @@ internal sealed class PointCloudBuckets
 
         Misses++;
         var created = new int[need.Length];
-        for (int d = 0; d < need.Length; d++) created[d] = Round(need[d]);
+        var largest = (int[])need.Clone();
         bool grows = same >= BucketsBeforeGrowth;
-        foreach (var (bucketKey, capacity) in _buckets)
+        foreach (var (bucketKey, capacity, neededBefore) in _buckets)
         {
             if (capacity.Length != need.Length || !bucketKey.SequenceEqual(key)) continue;
             if (!grows && Total(capacity) > MaxWaste * Total(need)) continue;
-            for (int d = 0; d < created.Length; d++) created[d] = Math.Max(created[d], capacity[d]);
+            for (int d = 0; d < created.Length; d++)
+            {
+                created[d] = Math.Max(created[d], capacity[d]);
+                largest[d] = Math.Max(largest[d], neededBefore[d]);
+            }
         }
 
         for (int d = 0; d < created.Length; d++)
         {
-            long size = grows ? created[d] + (created[d] + 1L) / 2 : created[d];
+            long rounded = Round(largest[d]);
+            long size = Math.Max(created[d], grows ? rounded + (rounded + 1L) / 2 : rounded);
             size = Math.Min(size, limit[d]);
             if (d > 0 && perFirst is not null) size = Math.Min(size, (long)perFirst[d] * created[0]);
             created[d] = (int)Math.Max(need[d], size);
         }
 
-        _buckets.Insert(0, ((int[])key.Clone(), created));
+        _buckets.Insert(0, ((int[])key.Clone(), created, largest));
         if (_buckets.Count > MaxBuckets) _buckets.RemoveAt(_buckets.Count - 1);
         return created;
     }
