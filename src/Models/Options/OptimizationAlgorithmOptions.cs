@@ -1,5 +1,6 @@
 using AiDotNet.Caching;
 using AiDotNet.Enums;
+using Newtonsoft.Json;
 
 namespace AiDotNet.Models.Options;
 
@@ -16,7 +17,7 @@ namespace AiDotNet.Models.Options;
 /// how quickly and accurately the algorithm learns from your data.
 /// </para>
 /// </remarks>
-public class OptimizationAlgorithmOptions<T, TInput, TOutput> : ModelOptions
+public class OptimizationAlgorithmOptions<T, TInput, TOutput> : ModelOptions, IConfigurationCopyCompletion
 {
     /// <summary>Creates optimization options with the documented defaults.</summary>
     public OptimizationAlgorithmOptions()
@@ -31,8 +32,10 @@ public class OptimizationAlgorithmOptions<T, TInput, TOutput> : ModelOptions
         if (other is null) throw new ArgumentNullException(nameof(other));
 
         Seed = other.Seed;
-        MaxIterations = other.MaxIterations;
+        ConfiguredMaxIterations = other.ConfiguredMaxIterations;
+        DefaultMaxIterations = other.DefaultMaxIterations;
         UseEarlyStopping = other.UseEarlyStopping;
+        RestoreBestModel = other.RestoreBestModel;
         EarlyStoppingPatience = other.EarlyStoppingPatience;
         EarlyStoppingMinDelta = other.EarlyStoppingMinDelta;
         MinimumFeatures = other.MinimumFeatures;
@@ -78,7 +81,32 @@ public class OptimizationAlgorithmOptions<T, TInput, TOutput> : ModelOptions
     /// Each complete pass is called an "epoch". More iterations give the algorithm more chances to learn,
     /// but too many can lead to overfitting (memorizing the data instead of learning patterns).</para>
     /// </remarks>
-    public int MaxIterations { get; set; } = 100;
+    [JsonIgnore]
+    public int MaxIterations
+    {
+        get => ConfiguredMaxIterations ?? DefaultMaxIterations;
+        set => ConfiguredMaxIterations = value;
+    }
+
+    /// <summary>
+    /// <see cref="MaxIterations"/> when the user or the model set it, else null. Saved under that name, and only when set,
+    /// so a default does not load as a choice.
+    /// </summary>
+    [JsonProperty(nameof(MaxIterations), NullValueHandling = NullValueHandling.Ignore)]
+    internal int? ConfiguredMaxIterations { get; set; }
+
+    /// <summary>A configuration clone assigns <see cref="MaxIterations"/>, which would mark a default as set.</summary>
+    void IConfigurationCopyCompletion.CompleteConfigurationCopy(object source) => CompleteConfigurationCopy(source);
+
+    /// <summary>Copies from the source what assigning the public properties cannot.</summary>
+    private protected virtual void CompleteConfigurationCopy(object source)
+    {
+        if (source is OptimizationAlgorithmOptions<T, TInput, TOutput> other)
+            ConfiguredMaxIterations = other.ConfiguredMaxIterations;
+    }
+
+    /// <summary>What <see cref="MaxIterations"/> is until it is set. An optimizer's options may use their own.</summary>
+    private protected int DefaultMaxIterations { get; set; } = 100;
 
     /// <summary>
     /// Gets or sets whether to use early stopping to prevent overfitting.
@@ -90,6 +118,24 @@ public class OptimizationAlgorithmOptions<T, TInput, TOutput> : ModelOptions
     /// (overfitting) instead of learning general patterns.</para>
     /// </remarks>
     public bool UseEarlyStopping { get; set; } = true;
+
+    /// <summary>
+    /// Gets or sets whether training returns the model of the epoch with the best validation score, rather than that of
+    /// the last epoch.
+    /// </summary>
+    /// <value>Defaults to <c>true</c>.</value>
+    /// <remarks>
+    /// <para>
+    /// The model's whole state is kept, including running statistics and averaged weights, which holds one more copy of
+    /// it in memory. Without a validation score to compare epochs on, the last epoch is returned: streaming training
+    /// without a validation loader, a GAN or a diffusion model.
+    /// <see cref="AiDotNet.Models.Results.AiModelResult{T, TInput, TOutput}.ReturnedEpoch"/> tells which epoch it was.
+    /// </para>
+    /// <para><b>For Beginners:</b> A model often gets worse on new data when it trains for too long. Leave this on to get
+    /// back the version that did best on data it was not trained on. Turn it off to keep the final version, for example
+    /// to continue training it.</para>
+    /// </remarks>
+    public bool RestoreBestModel { get; set; } = true;
 
     /// <summary>
     /// Gets or sets the number of iterations to wait before stopping if no improvement is observed.

@@ -88,7 +88,7 @@ public partial class StateSpaceModel<T> : TimeSeriesModelBase<T>
     /// <summary>
     /// The initial state vector at time t=0.
     /// </summary>
-    [Buffer]
+    [AiDotNet.Attributes.FittedParameter(InputSized = true)]
     private Vector<T> _initialState;
 
     /// <summary>
@@ -124,8 +124,16 @@ public partial class StateSpaceModel<T> : TimeSeriesModelBase<T>
     /// <summary>
     /// The smoothed states from training, used for in-sample predictions.
     /// </summary>
-    [Buffer]
+    [AiDotNet.Attributes.FittedParameter(InputSized = true)]
     private List<Vector<T>> _smoothedStates;
+
+    /// <summary>
+    /// The observations the states were smoothed from (less the fitted baseline, for a single series), one row per time:
+    /// replaced matrices give different states. Empty in a model loaded from a checkpoint that did not keep them, whose
+    /// states stay as they were fitted.
+    /// </summary>
+    [AiDotNet.Attributes.FittedParameter(InputSized = true)]
+    private Matrix<T> _observations = new Matrix<T>(0, 0);
 
     // Whether the states describe the series less its fitted baseline (a single observed series) or the
     // observations as given (several).
@@ -231,6 +239,12 @@ public partial class StateSpaceModel<T> : TimeSeriesModelBase<T>
         if (input.Rows == 0)
         {
             return new Vector<T>(0);
+        }
+
+        if (_smoothedStates.Count == 0 && _observations.Rows > 0)
+        {
+            throw new InvalidOperationException(
+                "The Kalman filter cannot run with the matrices set on this model: an innovation covariance is not positive definite.");
         }
 
         // Each row asks about a time: its own time index when training was given one, otherwise its row number.
@@ -479,10 +493,9 @@ public partial class StateSpaceModel<T> : TimeSeriesModelBase<T>
         // H, Q and R to the maximisers of the expected complete-data likelihood. It stops when a pass raises the
         // log-likelihood by no more than Tolerance x (|log-likelihood| + 1). (The M-step used to leave out the
         // lag-one covariances and the transition out of x_0, so its fixed point was not the likelihood's maximum.)
-        var rows = new double[observations.Rows][];
-        for (int t = 0; t < rows.Length; t++) rows[t] = ArimaEstimation.ToDoubles(observations.GetRow(t));
+        _observations = observations.Clone();
         var fit = LinearGaussianStateSpaceEm.Estimate(
-            rows, ArimaEstimation.ToDoubles(_initialState), ToArray(_transitionMatrix), ToArray(_observationMatrix),
+            ObservationRows(), ArimaEstimation.ToDoubles(_initialState), ToArray(_transitionMatrix), ToArray(_observationMatrix),
             ToArray(_processNoise), ToArray(_observationNoise), _maxIterations, _tolerance);
         _transitionMatrix = FromArray(fit.A);
         _observationMatrix = FromArray(fit.H);
@@ -494,6 +507,36 @@ public partial class StateSpaceModel<T> : TimeSeriesModelBase<T>
 
         // Populate ModelParameters from transition matrix for GetParameters()
         ModelParameters = _transitionMatrix.ToRowVector();
+    }
+
+    private double[][] ObservationRows()
+    {
+        var rows = new double[_observations.Rows][];
+        for (int t = 0; t < rows.Length; t++) rows[t] = ArimaEstimation.ToDoubles(_observations.GetRow(t));
+        return rows;
+    }
+
+    /// <summary>
+    /// Smooths the training states again with the restored matrices, so a forecast does not carry states of the previous
+    /// matrices forward. Matrices the filter cannot run with leave no states, and predicting reports it.
+    /// </summary>
+    protected override void OnParametersRestored()
+    {
+        base.OnParametersRestored();
+        if (_observations.Rows == 0) return;
+        double[][]? states = LinearGaussianStateSpaceEm.SmoothStates(
+            ObservationRows(), ArimaEstimation.ToDoubles(_initialState), ToArray(_transitionMatrix), ToArray(_observationMatrix),
+            ToArray(_processNoise), ToArray(_observationNoise));
+        _smoothedStates = states is null
+            ? new List<Vector<T>>()
+            : states.Select(state => ArimaEstimation.ToVector<T>(state)).ToList();
+    }
+
+    /// <inheritdoc/>
+    private protected override void ClearStateBeforeRestore()
+    {
+        base.ClearStateBeforeRestore();
+        _observations = new Matrix<T>(0, 0);
     }
 
     // Predict(history, horizon) is Forecast(history, horizon): PredictSingle does not take a history (it takes one feature row),
