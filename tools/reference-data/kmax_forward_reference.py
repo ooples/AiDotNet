@@ -262,6 +262,7 @@ class kMaXTransformerDecoder(nn.Module):
 
 
 def main():
+    args = _fixture.parse_args(__doc__)
     torch.set_default_dtype(torch.float64)
     maps = features(CHANNELS, SIZES, BATCH)
     decoder = kMaXTransformerDecoder(dec_layers=[1, 1, 1], in_channels=CHANNELS, num_classes=3, num_queries=6, query=16,
@@ -276,7 +277,7 @@ def main():
                              "mask_logits": record(p["mask_logits"], SAMPLE_STRIDE),
                              "pixel_feature": record(p["pixel_feature"], SAMPLE_STRIDE)} for p in predictions]}
     print("parameters", count, [round(float(p["mask_logits"].abs().sum()), 6) for p in predictions])
-    _fixture.save("tests/AiDotNet.Tests/ComputerVision/ReferenceData/kmax_forward_reference.json", data, __file__)
+    _fixture.save_or_verify("tests/AiDotNet.Tests/ComputerVision/ReferenceData/kmax_forward_reference.json", data, __file__, args.write)
 
 
 if __name__ == "__main__":

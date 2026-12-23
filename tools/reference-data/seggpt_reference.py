@@ -80,6 +80,7 @@ def record(output):
 
 
 def main():
+    args = _fixture.parse_args(__doc__)
     torch.set_default_dtype(torch.float64)
     softmax = F.softmax
     torch.nn.functional.softmax = lambda x, dim=None, dtype=None, **kw: softmax(x, dim=dim)
@@ -107,7 +108,7 @@ def main():
                                "output": record(output.pred_masks), "loss": float(output.loss)}
         print(name, list(output.pred_masks.shape), float(output.pred_masks.abs().sum()), float(output.loss))
     print("paper parameter count", data["paper_parameter_count"])
-    _fixture.write_json(OUT, data)
+    _fixture.write_or_verify(OUT, data, args.write, relative_tolerance=1e-5, versions=("generator", "transformers"))
 
 
 if __name__ == "__main__":

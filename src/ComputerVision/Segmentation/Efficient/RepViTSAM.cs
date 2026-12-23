@@ -241,6 +241,17 @@ public partial class RepViTSAM<T> : Common.PromptableSegmentationBase<T>, Founda
     /// <remarks>A model loaded from ONNX runs the exported model.</remarks>
     public override Tensor<T> ForwardForTraining(Tensor<T> input) => _useNativeMode ? Forward(input) : PredictOnnx(input);
 
+    /// <inheritdoc/>
+    /// <exception cref="NotSupportedException">Splitting the batch bypasses the prompt-based SAM objective.</exception>
+    public override void TrainWithGradientAccumulation(Tensor<T> input, Tensor<T> target, int batchSize)
+    {
+        if (input is null) throw new ArgumentNullException(nameof(input));
+        if (target is null) throw new ArgumentNullException(nameof(target));
+        if (input.Rank == 4 && input.Shape[0] > Math.Max(1, batchSize))
+            throw new NotSupportedException("SAM needs prompt-based training and its selected parameters. Use Train on the full batch.");
+        Train(input, target);
+    }
+
     /// <summary>
     /// One step of SAM's interactive training on an image <c>[C,H,W]</c> (or <c>[1,C,H,W]</c>) and its ground-truth mask
     /// (<c>H·W</c> values), or on a batch <c>[B,C,H,W]</c> and its masks: each image's prompt loop, averaged

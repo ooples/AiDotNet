@@ -92,6 +92,7 @@ def record(output, stride=None):
 
 
 def main():
+    args = _fixture.parse_args(__doc__)
     torch.set_default_dtype(torch.float64)
     config = Mask2FormerConfig(
         backbone_config=SwinConfig(), feature_size=32, mask_feature_size=32, hidden_dim=32, encoder_feedforward_dim=48,
@@ -116,7 +117,7 @@ def main():
                             for c, m in zip(classes, out.masks_queries_logits)]}
     print("parameters", count, "predictions", len(classes),
           [round(float(m.abs().sum()), 6) for m in out.masks_queries_logits])
-    _fixture.save("tests/AiDotNet.Tests/ComputerVision/ReferenceData/mask2former_forward_reference.json", data, __file__)
+    _fixture.save_or_verify("tests/AiDotNet.Tests/ComputerVision/ReferenceData/mask2former_forward_reference.json", data, __file__, args.write)
 
 
 if __name__ == "__main__":

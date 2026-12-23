@@ -55,34 +55,52 @@ public class SAMHQOptions : SegmentationModelOptions
     }
 
     /// <summary>The ViT width; null takes <see cref="ModelSize"/>'s (768, 1024, 1280).</summary>
+    /// <value>Feature width or null for the selected model size.</value>
+    /// <remarks><para><b>For Beginners:</b> Wider tokens carry more information per image patch.</para></remarks>
     internal int? EncoderDim { get; set; }
 
     /// <summary>The ViT's blocks; null takes <see cref="ModelSize"/>'s (12, 24, 32).</summary>
+    /// <value>Block count or null for the selected model size.</value>
+    /// <remarks><para><b>For Beginners:</b> Each block refines the image representation.</para></remarks>
     internal int? EncoderDepth { get; set; }
 
     /// <summary>The ViT's attention heads; null takes <see cref="ModelSize"/>'s (12, 16, 16).</summary>
+    /// <value>Head count per block or null for the selected model size.</value>
+    /// <remarks><para><b>For Beginners:</b> Attention heads can learn different relationships between patches.</para></remarks>
     internal int? EncoderHeads { get; set; }
 
     /// <summary>The ViT blocks that attend globally (the first is HQ-SAM's early feature); null takes
     /// <see cref="ModelSize"/>'s.</summary>
+    /// <value>Zero-based block indices or null for the selected model size.</value>
+    /// <remarks><para><b>For Beginners:</b> Global attention lets distant patches exchange information.</para></remarks>
     internal int[]? GlobalAttentionBlocks { get; set; }
 
     /// <summary>The selected size's ViT scaled down in proportion (width and depth divisors, heads kept), before
     /// <see cref="EncoderDim"/>, <see cref="EncoderDepth"/> and the encoder layer count apply; null builds it full size.</summary>
+    /// <value>Width and depth divisors or null for full size.</value>
+    /// <remarks><para><b>For Beginners:</b> Larger divisors build a smaller encoder that needs less memory.</para></remarks>
     internal (int Width, int Depth)? EncoderScale { get; set; }
 
     /// <summary>The weight of the mask objective's focal term: 2, so that with <see cref="FocalGamma"/> 0 and
     /// <see cref="FocalAlpha"/> 0.5 it is exactly the binary cross-entropy of sam-hq's <c>loss_masks</c>
     /// (train/utils/loss_mask.py, <c>sigmoid_ce_loss</c> + <c>dice_loss</c>, summed 1:1 in train/train.py).</summary>
+    /// <value>2 by default.</value>
+    /// <remarks><para><b>For Beginners:</b> Increase this weight to emphasize individual pixel classification.</para></remarks>
     internal double MaskFocalWeight { get; set; } = 2.0;
 
     /// <summary>The dice-loss weight of the mask objective (1).</summary>
+    /// <value>1 by default.</value>
+    /// <remarks><para><b>For Beginners:</b> Increase this weight to emphasize overlap between the proposed mask and the target.</para></remarks>
     internal double MaskDiceWeight { get; set; } = 1.0;
 
     /// <summary>The focal loss's focusing exponent γ (0: no focusing, the cross-entropy itself).</summary>
+    /// <value>0 by default.</value>
+    /// <remarks><para><b>For Beginners:</b> Larger exponents reduce the contribution of easy pixels.</para></remarks>
     internal double FocalGamma { get; set; } = 0.0;
 
     /// <summary>The focal loss's class balance α (0.5: both classes alike).</summary>
+    /// <value>0.5 by default.</value>
+    /// <remarks><para><b>For Beginners:</b> This fraction weights foreground pixels. The remaining fraction weights background pixels.</para></remarks>
     internal double FocalAlpha { get; set; } = 0.5;
 
     /// <summary>

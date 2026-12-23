@@ -14,7 +14,7 @@ namespace AiDotNet.ComputerVision.Segmentation.Interactive;
 /// elsewhere (<c>F.smooth_l1_loss</c>); the sum over the masked pixels of every channel and sample is divided by their
 /// count, as <c>(loss * mask).sum() / mask.sum()</c>.
 /// </remarks>
-internal sealed class SegGPTInContextLoss<T> : LossFunctionBase<T>
+internal sealed class SegGPTInContextLoss<T> : LossFunctionBase<T>, AiDotNet.Interfaces.ITensorSampleLoss<T>
 {
     private readonly int _patchSize;
     private readonly double _beta;
@@ -29,6 +29,12 @@ internal sealed class SegGPTInContextLoss<T> : LossFunctionBase<T>
     }
 
     /// <inheritdoc />
+    T AiDotNet.Interfaces.ITensorSampleLoss<T>.Score(Tensor<T> predicted, Tensor<T> target)
+    {
+        using var scope = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        return ComputeTapeLoss(predicted, target).ToArray()[0];
+    }
+
     /// <remarks>Vectors carry no canvas geometry, so this is the smooth-L1 mean over every element.</remarks>
     public override T CalculateLoss(Vector<T> predicted, Vector<T> actual)
     {

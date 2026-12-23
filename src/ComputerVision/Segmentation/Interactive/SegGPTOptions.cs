@@ -63,32 +63,50 @@ public class SegGPTOptions : SegmentationModelOptions
     public SegGPTModelSize ModelSize { get; set; }
 
     /// <summary>The side of the square patches the image and mask canvases are cut into (<c>patch_size</c>, 16).</summary>
+    /// <value>16 pixels by default.</value>
+    /// <remarks><b>For Beginners:</b> Smaller patches retain finer details and create more tokens.</remarks>
     public int PatchSize { get; set; } = 16;
 
     /// <summary>The ViT width (<c>hidden_size</c>, 1024).</summary>
+    /// <value>1024 features by default.</value>
+    /// <remarks><b>For Beginners:</b> Each patch is represented by this many numbers.</remarks>
     public int HiddenSize { get; set; } = 1024;
 
     /// <summary>The number of ViT layers (<c>num_hidden_layers</c>, 24).</summary>
+    /// <value>24 layers by default.</value>
+    /// <remarks><b>For Beginners:</b> Each layer refines the patch representations using information from other patches.</remarks>
     public int NumLayers { get; set; } = 24;
 
     /// <summary>The attention heads per layer (<c>num_attention_heads</c>, 16).</summary>
+    /// <value>16 heads by default.</value>
+    /// <remarks><b>For Beginners:</b> Heads look for different relationships in parallel. The width must divide evenly among them.</remarks>
     public int NumHeads { get; set; } = 16;
 
     /// <summary>The MLP width (<c>mlp_dim</c>, 4096 = 4 x <see cref="HiddenSize"/>).</summary>
+    /// <value>4096 units by default.</value>
+    /// <remarks><b>For Beginners:</b> This controls the temporary expansion of each patch representation inside a layer.</remarks>
     public int MlpDim { get; set; } = 4096;
 
     /// <summary>The image size the absolute position table was pretrained at (<c>pretrain_image_size</c>, 224): the
     /// table holds a class-token row and a (224/16)² grid, bicubically resized to the canvas' patch grid.</summary>
+    /// <value>224 pixels by default.</value>
+    /// <remarks><b>For Beginners:</b> Use the original training resolution so the position table can be scaled to a new canvas.</remarks>
     public int PretrainImageSize { get; set; } = 224;
 
     /// <summary>The layer after which the image and mask streams are averaged into one (<c>merge_index</c>, 2).</summary>
+    /// <value>Zero-based layer index, default 2.</value>
+    /// <remarks><b>For Beginners:</b> The model processes image and mask separately through this layer and then combines them.</remarks>
     public int MergeIndex { get; set; } = 2;
 
     /// <summary>The layers whose outputs (each through the final LayerNorm) the decoder concatenates
     /// (<c>intermediate_hidden_state_indices</c>, 5, 11, 17, 23); each must come after <see cref="MergeIndex"/>.</summary>
+    /// <value>Zero-based indices, default 5, 11, 17 and 23.</value>
+    /// <remarks><b>For Beginners:</b> The decoder combines features from these stages to recover both detail and context.</remarks>
     public int[] IntermediateLayerIndices { get; set; } = [5, 11, 17, 23];
 
     /// <summary>The decoder width (<c>decoder_hidden_size</c>, 64).</summary>
+    /// <value>64 features by default.</value>
+    /// <remarks><b>For Beginners:</b> This controls how much information the decoder uses to reconstruct each pixel.</remarks>
     public int DecoderHiddenSize { get; set; } = 64;
 
     /// <summary>

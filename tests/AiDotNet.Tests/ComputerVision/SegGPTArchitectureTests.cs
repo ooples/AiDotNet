@@ -156,7 +156,12 @@ public class SegGPTArchitectureTests
         Assert.Equal(new[] { 1, 3, 64, 32 }, output.Shape.ToArray());
         Assert.Equal(new[] { 3, 64, 32 }, model.Predict(Canvas(3, 64, 32)).Shape.ToArray());
         // Another size is resized to the canvas and back.
-        Assert.Equal(new[] { 2, 3, 48, 40 }, model.Predict(Canvas(2, 6, 48, 40)).Shape.ToArray());
+        var smaller = Canvas(2, 6, 48, 40);
+        var resized = model.Predict(smaller);
+        Assert.Equal(new[] { 2, 3, 48, 40 }, resized.Shape.ToArray());
+        for (int c = 3; c < 6; c++)
+            for (int x = 0; x < 40; x++) smaller[0, c, 24, x] = 100.0;
+        Assert.Equal(resized.ToArray(), model.Predict(smaller).ToArray());
 
         var altered = canvas.Clone();
         for (int c = 3; c < 6; c++)
@@ -166,6 +171,22 @@ public class SegGPTArchitectureTests
         var promptChanged = canvas.Clone();
         promptChanged[0, 3, 0, 0] = 5.0;
         Assert.NotEqual(output.ToArray(), model.Predict(promptChanged).ToArray());
+    }
+
+    [Fact]
+    public void SampleScoring_IgnoresPromptErrorsAndMatchesTapeLoss()
+    {
+        using var model = new SegGPT<double>(Architecture(64, 32), options: Small());
+        var scorer = Assert.IsAssignableFrom<ITensorSampleLoss<double>>(model.DefaultLossFunction);
+        var loss = Assert.IsType<SegGPTInContextLoss<double>>(scorer);
+        var predicted = new Tensor<double>(new[] { 1, 3, 64, 32 });
+        var target = predicted.Clone();
+        target[0, 0, 0, 0] = 1.0;
+        Assert.Equal(0.0, scorer.Score(predicted, target));
+        target[0, 0, 32, 0] = 1.0;
+        double score = scorer.Score(predicted, target);
+        Assert.True(score > 0);
+        Assert.Equal(loss.ComputeTapeLoss(predicted, target).ToArray()[0], score);
     }
 
     [Fact]

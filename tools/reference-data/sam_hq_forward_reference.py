@@ -35,6 +35,7 @@ SAMPLE_STRIDE = 3
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--refs", required=True)
+    parser.add_argument("--write", action="store_true", help="rewrite the fixture instead of verifying it")
     args = parser.parse_args()
     root = os.path.join(args.refs, "sam-hq-main")  # other SAM repositories under DIR also hold a segment_anything
     repo = os.path.dirname(find_repo(root if os.path.isdir(root) else args.refs, "segment_anything"))
@@ -82,7 +83,7 @@ def main():
             "embedding": record(embedding, SAMPLE_STRIDE), "early_features": record(interm[0], SAMPLE_STRIDE),
             "results": results}
     print("parameters", data["parameter_count"], [r["logits"]["abs_sum"] for r in results])
-    _fixture.save("tests/AiDotNet.Tests/ComputerVision/ReferenceData/sam_hq_forward_reference.json", data, __file__)
+    _fixture.save_or_verify("tests/AiDotNet.Tests/ComputerVision/ReferenceData/sam_hq_forward_reference.json", data, __file__, args.write)
 
 
 if __name__ == "__main__":

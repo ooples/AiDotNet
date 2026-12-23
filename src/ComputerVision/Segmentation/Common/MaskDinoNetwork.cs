@@ -565,10 +565,18 @@ internal sealed class MaskDinoNetwork<T>
     /// <summary>The decoder's predictions for <paramref name="image"/> (UNINEXT: retrieved by <paramref name="prompts"/>
     /// <c>[B, L, Dl]</c>, laid out by <paramref name="layout"/>).</summary>
     public IReadOnlyList<MaskDinoPrediction<T>> Forward(Tensor<T> image, bool encoderOutput = false, Tensor<T>? prompts = null,
-        PromptTokens<T>? layout = null)
+        PromptTokens<T>? layout = null, bool training = false)
     {
-        var (maskFeatures, levels, fused) = Encode(image, prompts, null, layout);
-        return Decode(maskFeatures, levels, encoderOutput, null, fused, image.Shape[2], image.Shape[3], null, layout);
+        SetDropoutTraining(training);
+        try
+        {
+            var (maskFeatures, levels, fused) = Encode(image, prompts, training ? TrainingRandom : null, layout);
+            return Decode(maskFeatures, levels, encoderOutput, null, fused, image.Shape[2], image.Shape[3], null, layout);
+        }
+        finally
+        {
+            SetDropoutTraining(false);
+        }
     }
 
     /// <summary>

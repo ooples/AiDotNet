@@ -295,7 +295,23 @@ public partial class SegGPT<T> : Common.PromptableSegmentationBase<T>
         if (resize)
         {
             images = Engine.Interpolate(images, new[] { c.ImageHeight, c.ImageWidth }, InterpolateMode.Bilinear, false);
-            masks = Engine.Interpolate(masks, new[] { c.ImageHeight, c.ImageWidth }, InterpolateMode.Bilinear, false);
+            if (channels == 2 * c.Channels && height > 1)
+            {
+                // Bilinear interpolation across the seam would expose hidden labels to the prompt.
+                int split = height / 2;
+                var prompt = Engine.TensorSlice(masks, new[] { 0, 0, 0, 0 }, new[] { batch, c.Channels, split, width });
+                var query = Engine.TensorSlice(masks, new[] { 0, 0, split, 0 }, new[] { batch, c.Channels, height - split, width });
+                var halfSize = new[] { c.ImageHeight / 2, c.ImageWidth };
+                masks = Engine.TensorConcatenate(new[]
+                {
+                    Engine.Interpolate(prompt, halfSize, InterpolateMode.Bilinear, false),
+                    Engine.Interpolate(query, halfSize, InterpolateMode.Bilinear, false)
+                }, 2);
+            }
+            else
+            {
+                masks = Engine.Interpolate(masks, new[] { c.ImageHeight, c.ImageWidth }, InterpolateMode.Bilinear, false);
+            }
         }
         var output = Network.Forward(images, masks, IsTrainingMode, _trainingRandom);
         if (resize) output = Engine.Interpolate(output, new[] { height, width }, InterpolateMode.Bilinear, false);

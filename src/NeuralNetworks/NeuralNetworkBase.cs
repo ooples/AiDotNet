@@ -21499,8 +21499,8 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     }
 
     /// <summary>
-    /// Clips a custom objective's gradients the way the other entry points clip theirs: global norm at
-    /// <c>MaxGradNorm</c> over the layer-owned set (per <see cref="GradientClippingGroups"/> group when the model names
+    /// Clips the selected trainable tensors, including registered parameters outside Layers, at
+    /// <c>MaxGradNorm</c> (per <see cref="GradientClippingGroups"/> group when the model names
     /// groups), then each component to <see cref="GradientValueClip"/>.
     /// </summary>
     /// <remarks>This path used to skip clipping, so a model trained through its own objective (FastSpeech 2, AlignTTS,
@@ -21515,7 +21515,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             var groups = GradientClippingGroups(trainableParams);
             if (groups is null)
             {
-                ApplyGradientClipping(grads, maxGradNorm, CollectLayerOwnedTrainableTensorsForClipping(trainableParams));
+                ApplyGradientClipping(grads, maxGradNorm, trainableParams);
             }
             else
             {
@@ -24256,6 +24256,12 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// <summary>Marks the trailer that closes the registered-component block of a network payload.</summary>
     private const int RegisteredComponentTrailerMagic = 0x43504D43; // "CMPC" (little-endian int)
 
+    // Composite forward graphs can retain layer references that generated alias rebinding cannot reach.
+    private protected virtual bool RequiresInPlaceLayerRestore => false;
+
+    // Some native heads store part of their learned state exclusively in registered components.
+    private protected virtual bool RequiresComponentCheckpoint => false;
+
     /// <summary>
     /// Writes the values of every component registered with <c>RegisterParameterComponent</c>, after the
     /// network-specific data, as <c>values..., count, magic</c>.
@@ -24392,6 +24398,15 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         // subclass reading optional trailing data still sees the payload end exactly where it did.
         using var ms = new AiDotNet.Helpers.PayloadWindowStream(payload, 0, innerLength) { Position = headerLength };
         using var reader = new BinaryReader(ms);
+        if (RequiresComponentCheckpoint)
+        {
+            if (ms.Length < headerLength + sizeof(int) * 2)
+                throw new InvalidDataException("Missing registered-component checkpoint data.");
+            ms.Position = ms.Length - sizeof(int);
+            if (reader.ReadInt32() != RegisteredComponentTrailerMagic)
+                throw new InvalidDataException($"{GetType().Name} cannot load a legacy checkpoint without registered-component state.");
+            ms.Position = headerLength;
+        }
         var encoding = (SerializedParameterEncoding)reader.ReadByte();
         if (encoding != SerializedParameterEncoding.Float64 && encoding != SerializedParameterEncoding.Float32)
             throw new InvalidDataException($"Serialized network declares unknown parameter encoding {(byte)encoding}.");
@@ -24408,6 +24423,8 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         // keep pointing at) those layer instances instead of a later build appending a second set.
         EnsureParametersReady();
         var previousLayers = _layers.ToArray();
+        if (RequiresInPlaceLayerRestore && layerCount != previousLayers.Length)
+            throw new InvalidDataException($"{GetType().Name} requires {previousLayers.Length} layers, but the checkpoint contains {layerCount}.");
         ClearLayers();
 
         // Read and recreate each layer
@@ -24563,6 +24580,11 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             {
                 if (!ReferenceEquals(restoredLayer, previousLayer)) restoredLayer.Dispose();
                 layer = previousLayer;
+            }
+            else if (RequiresInPlaceLayerRestore)
+            {
+                (layer as IDisposable)?.Dispose();
+                throw new InvalidDataException($"Checkpoint layer {i} cannot be restored into the native {GetType().Name} graph.");
             }
 
             // Add the layer to the network

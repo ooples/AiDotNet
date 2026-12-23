@@ -91,7 +91,12 @@ public class UniVSOptions : SegmentationModelOptions
     /// Thrown when <see cref="SegmentationModelOptions.NumClasses"/> is not positive, or when
     /// <see cref="SegmentationModelOptions.DropRate"/> is not a fraction in [0, 1).
     /// </exception>
-    public void Validate() => ValidateSegmentationCore();
+    public void Validate()
+    {
+        ValidateSegmentationCore();
+        if (double.IsNaN(MaxGradNorm) || double.IsInfinity(MaxGradNorm))
+            throw new ArgumentOutOfRangeException(nameof(MaxGradNorm), "MaxGradNorm must be finite.");
+    }
 
     /// <summary>
     /// Gets or sets what the layers supplied through the architecture stand for: the whole network (default), or the

@@ -18,7 +18,7 @@ public class U2SegOptions : SegmentationModelOptions
     public U2SegOptions()
     {
         NumClasses = 28;    // u2seg_R50_800.yaml SEM_SEG_HEAD.NUM_CLASSES (27 stuff clusters + things)
-        DropRate = 0.1;
+        DropRate = 0.0;
     }
 
     /// <summary>Initializes a new instance by copying from another instance.</summary>
@@ -33,11 +33,19 @@ public class U2SegOptions : SegmentationModelOptions
         EncoderLayerCount = other.EncoderLayerCount;
         MaxGradNorm = other.MaxGradNorm;
         NumClasses = other.NumClasses;
+        NumInstanceClasses = other.NumInstanceClasses;
         DropRate = other.DropRate;
         CustomLayerRole = other.CustomLayerRole;
         IgnoreIndex = other.IgnoreIndex;
         ArchitectureOverride = other.ArchitectureOverride;
     }
+    /// <summary>Number of instance clusters in the cascade mask head. Defaults to 800.</summary>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> The semantic head labels pixels. The instance branch separates individual
+    /// objects. Set this to 0 to build only the semantic head and omit the instance parameters.</para>
+    /// </remarks>
+    public int NumInstanceClasses { get; set; } = 800;
+
 
     /// <summary>
     /// Gets or sets what the layers supplied through the architecture stand for: the whole network (default), or the
@@ -45,6 +53,8 @@ public class U2SegOptions : SegmentationModelOptions
     /// </summary>
     /// <value>The default is <see cref="AiDotNet.Enums.CustomLayerRole.WholeNetwork"/>.</value>
     /// <remarks>
+    /// <para><b>For Beginners:</b> Choose Backbone to reuse a feature extractor and let U2Seg predict masks.
+    /// Choose WholeNetwork when your layers already produce the final class scores.</para>
     /// <para>
     /// <see cref="AiDotNet.Enums.CustomLayerRole.WholeNetwork"/>: the layers run as a plain chain whose output is the
     /// per-pixel class scores. <see cref="AiDotNet.Enums.CustomLayerRole.Backbone"/>: U2Seg builds its
@@ -63,7 +73,14 @@ public class U2SegOptions : SegmentationModelOptions
     /// </summary>
     /// <exception cref="ArgumentException">
     /// Thrown when <see cref="SegmentationModelOptions.NumClasses"/> is not positive, or when
-    /// <see cref="SegmentationModelOptions.DropRate"/> is not a fraction in [0, 1).
+    /// <see cref="SegmentationModelOptions.DropRate"/> is nonzero.
     /// </exception>
-    public void Validate() => ValidateSegmentationCore();
+    public void Validate()
+    {
+        ValidateSegmentationCore();
+        if (NumInstanceClasses < 0)
+            throw new ArgumentOutOfRangeException(nameof(NumInstanceClasses), "Instance class count cannot be negative.");
+        if (DropRate != 0)
+            throw new ArgumentOutOfRangeException(nameof(DropRate), "U2Seg has no dropout layers. Set DropRate to zero.");
+    }
 }

@@ -268,6 +268,7 @@ class Encoder(nn.Module):
 
 
 def main():
+    args = _fixture.parse_args(__doc__)
     torch.set_default_dtype(torch.float64)
     i = torch.arange(math.prod(IMAGE), dtype=torch.float64)
     image = (0.5 + 0.5 * torch.sin(0.05 * i + 0.2)).reshape(IMAGE)
@@ -282,7 +283,7 @@ def main():
                                for m, c in zip(masks, classes)]
         print(case, len(masks), [round(float(m.abs().sum()), 6) for m in masks])
     print("parameters", data["parameter_count"])
-    _fixture.save("tests/AiDotNet.Tests/ComputerVision/ReferenceData/eomt_forward_reference.json", data, __file__)
+    _fixture.save_or_verify("tests/AiDotNet.Tests/ComputerVision/ReferenceData/eomt_forward_reference.json", data, __file__, args.write)
 
 
 if __name__ == "__main__":

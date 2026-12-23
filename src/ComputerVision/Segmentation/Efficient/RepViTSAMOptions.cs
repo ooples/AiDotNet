@@ -43,21 +43,33 @@ public class RepViTSAMOptions : SegmentationModelOptions
     }
 
     /// <summary>The RepViT stage widths (official <c>repvit</c> table, RepViT-M2.3: 80, 160, 320, 640).</summary>
+    /// <value>Channel counts, one for each of the four stages.</value>
+    /// <remarks><para><b>For Beginners:</b> A wider stage can represent more features at each location.</para></remarks>
     internal int[] StageWidths { get; set; } = { 80, 160, 320, 640 };
 
     /// <summary>The RepViT stage depths, each stage after the first counting its downsampling block (official: 7, 8, 36, 3).</summary>
+    /// <value>Block counts in order from the first stage to the last.</value>
+    /// <remarks><para><b>For Beginners:</b> More blocks let each stage refine its features more times.</para></remarks>
     internal int[] StageDepths { get; set; } = { 7, 8, 36, 3 };
 
     /// <summary>The focal-loss weight of SAM's mask objective (20, SAM's focal:dice ratio of 20:1).</summary>
+    /// <value>20 by default.</value>
+    /// <remarks><para><b>For Beginners:</b> Increase this weight to emphasize individual pixel classification.</para></remarks>
     internal double MaskFocalWeight { get; set; } = 20.0;
 
     /// <summary>The dice-loss weight of SAM's mask objective (1).</summary>
+    /// <value>1 by default.</value>
+    /// <remarks><para><b>For Beginners:</b> Increase this weight to emphasize overlap between the proposed mask and the target.</para></remarks>
     internal double MaskDiceWeight { get; set; } = 1.0;
 
     /// <summary>The focal loss's focusing exponent γ (2).</summary>
+    /// <value>2 by default.</value>
+    /// <remarks><para><b>For Beginners:</b> Larger exponents reduce the contribution of easy pixels.</para></remarks>
     internal double FocalGamma { get; set; } = 2.0;
 
     /// <summary>The focal loss's class balance α (0.25).</summary>
+    /// <value>0.25 by default.</value>
+    /// <remarks><para><b>For Beginners:</b> This fraction weights foreground pixels. The remaining fraction weights background pixels.</para></remarks>
     internal double FocalAlpha { get; set; } = 0.25;
 
     /// <summary>

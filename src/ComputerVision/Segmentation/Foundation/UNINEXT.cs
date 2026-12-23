@@ -113,6 +113,7 @@ public partial class UNINEXT<T> : Common.PanopticSegmentationBase<T>, AiDotNet.I
     // The paper's backbone, deformable pixel decoder and query decoder, held in Layers in that order.
     private readonly Common.MaskDinoNetworkConfiguration _configuration;
     private Common.MaskDinoNetwork<T>? _network;
+    private protected override bool RequiresComponentCheckpoint => _network is not null;
 
     // Draws the set-prediction loss's sampled points. The network shares this instance; as the model's own field it is part
     // of the model's state, so a clone or a restored checkpoint continues the stream.
@@ -528,7 +529,7 @@ public partial class UNINEXT<T> : Common.PanopticSegmentationBase<T>, AiDotNet.I
         }
         else
         {
-            var predictions = _network.Forward(input, prompts: ClassPrompts(input.Shape[0]), layout: ClassTokens(input.Shape[0]));
+            var predictions = _network.Forward(input, prompts: ClassPrompts(input.Shape[0]), layout: ClassTokens(input.Shape[0]), training: IsTrainingMode);
             output = Common.MaskDinoNetwork<T>.SemanticInference(Engine, predictions[predictions.Count - 1], input.Shape[2], input.Shape[3]);
         }
 

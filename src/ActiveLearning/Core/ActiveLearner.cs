@@ -664,7 +664,11 @@ public class ActiveLearner<T, TInput, TOutput> : IActiveLearner<T, TInput, TOutp
         // Use the model's loss function for proper loss computation
         try
         {
-            // Convert outputs to vectors for loss computation
+            if (_model.DefaultLossFunction is AiDotNet.Interfaces.ITensorSampleLoss<T> tensorLoss &&
+                predicted is Tensor<T> predictedTensor && expected is Tensor<T> targetTensor)
+                return tensorLoss.Score(predictedTensor, targetTensor);
+
+            // Vector-based losses use flattened samples.
             var predictedVector = ConversionsHelper.ConvertToVector<T, TOutput>(predicted);
             var expectedVector = ConversionsHelper.ConvertToVector<T, TOutput>(expected);
 

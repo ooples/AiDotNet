@@ -333,6 +333,7 @@ class MaskDINODecoder(nn.Module):
 
 
 def main():
+    args = _fixture.parse_args(__doc__)
     torch.set_default_dtype(torch.float64)
     maps = features([D] * 5, LEVELS + [MASK], BATCH)
     decoder = MaskDINODecoder(num_classes=CLASSES, hidden_dim=D, num_queries=QUERIES, nheads=HEADS, dim_feedforward=FFN,
@@ -347,7 +348,7 @@ def main():
             "predictions": [{"class_logits": record(c, SAMPLE_STRIDE), "mask_logits": record(m, SAMPLE_STRIDE),
                              "boxes": record(b, 1)} for c, m, b in predictions]}
     print("parameters", count, "names", len(names), [round(float(m.abs().sum()), 6) for _, m, _ in predictions])
-    _fixture.save("tests/AiDotNet.Tests/ComputerVision/ReferenceData/maskdino_forward_reference.json", data, __file__)
+    _fixture.save_or_verify("tests/AiDotNet.Tests/ComputerVision/ReferenceData/maskdino_forward_reference.json", data, __file__, args.write)
 
 
 if __name__ == "__main__":

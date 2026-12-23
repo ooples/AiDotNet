@@ -333,6 +333,7 @@ public class SegmentationTrainingRobustnessTests : IDisposable
     [Fact(Timeout = 120000)]
     public async Task U2Seg_PanopticTarget_IsScoredOnItsSemanticPlanes()
     {
+        await Task.Yield();
         // Training reads K + 2 planes (semantic, then instance ids and classes); Predict returns K, so the optimizer's
         // prediction statistics must compare against the first K planes rather than find two lengths and give up.
         using var model = new U2Seg<float>(Arch(), options: new U2SegOptions { NumClasses = 5 });

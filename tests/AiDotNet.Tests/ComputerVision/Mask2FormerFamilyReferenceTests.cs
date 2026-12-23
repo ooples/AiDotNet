@@ -843,7 +843,10 @@ public class Mask2FormerFamilyReferenceTests
 
         var output = model.Predict(Image(6));
         Assert.Equal(new[] { 1, Classes, Size, Size }, output.Shape.ToArray());
+        var predictor = model.Layers[model.Layers.Count - 1];
+        var semanticWeights = predictor.GetParameters().ToArray();
         AssertTrainingStepMoves(model.Predict, (x, y) => model.Train(x, y));
+        Assert.NotEqual(semanticWeights, predictor.GetParameters().ToArray());
     }
 
     // A U2Seg with the cascade branch: the library's cascade head reads 256-channel FPN levels, the rest is reduced.
@@ -935,6 +938,55 @@ public class Mask2FormerFamilyReferenceTests
         Assert.Contains(after.Segments, segment => segment.IsThing);
     }
 
+    private sealed class PanopticEvaluationProbe : AiDotNet.Optimizers.GradientDescentOptimizer<float, Tensor<float>, Tensor<float>>
+    {
+        public PanopticEvaluationProbe(U2Seg<float> model) : base(model) { }
+
+        public AiDotNet.Models.ModelEvaluationData<float, Tensor<float>, Tensor<float>> Score(
+            U2Seg<float> model, Tensor<float> image, Tensor<float> target)
+            => EvaluateSolution(model, new AiDotNet.Models.Inputs.OptimizationInputData<float, Tensor<float>, Tensor<float>>
+            {
+                XTrain = image, YTrain = target,
+                XValidation = image, YValidation = target,
+                XTest = image, YTest = target
+            }).EvaluationData;
+    }
+
+    [Fact]
+    public void U2Seg_OptimizerScoresOnlySemanticPlanesForFullAndR2OnlyStatistics()
+    {
+        using var model = TinyPanopticU2Seg();
+        var target = PanopticTarget();
+        var expected = target.ToArray().Take(Classes * Size * Size).ToArray();
+        var evaluation = new PanopticEvaluationProbe(model).Score(model, FloatImage(3), target);
+        foreach (var set in new[] { evaluation.TrainingSet, evaluation.ValidationSet, evaluation.TestSet })
+        {
+            Assert.True(set.IsDataProvided);
+            Assert.Equal(expected, set.Actual!.ToArray());
+            var prediction = set.Predicted!.ToArray();
+            Assert.Equal(expected.Length, prediction.Length);
+            double mean = expected.Average();
+            double total = expected.Sum(x => (x - mean) * (x - mean));
+            double residual = expected.Zip(prediction, (x, y) => Math.Pow(x - y, 2)).Sum();
+            double r2 = 1 - residual / total;
+            Assert.InRange(Math.Abs(set.PredictionStats.R2 - r2), 0, 1e-4 * Math.Max(1, Math.Abs(r2)));
+        }
+    }
+
+    [Fact]
+    public void U2Seg_TrainedInstanceHead_SurvivesSerializationAndCloning()
+    {
+        using var model = TinyPanopticU2Seg();
+        model.Train(FloatImage(3), PanopticTarget());
+        var expected = model.Network!.InstanceHead!.GetParameters().ToArray();
+        Assert.NotEmpty(expected);
+        using var restored = TinyPanopticU2Seg();
+        restored.Deserialize(model.Serialize());
+        using var clone = Assert.IsType<U2Seg<float>>(model.Clone());
+        Assert.Equal(expected, restored.Network!.InstanceHead!.GetParameters().ToArray());
+        Assert.Equal(expected, clone.Network!.InstanceHead!.GetParameters().ToArray());
+    }
+
     [Fact]
     public void U2Seg_PanopticTrainingStep_UpdatesTheCascadeHead()
     {
@@ -950,12 +1002,15 @@ public class Mask2FormerFamilyReferenceTests
 
         var before = head.GetParameters().ToArray();
         var semanticBefore = model.Predict(FloatImage(3)).ToArray();
+        var predictor = model.Layers[model.Layers.Count - 1];
+        var semanticWeights = predictor.GetParameters().ToArray();
         model.Train(FloatImage(3), PanopticTarget());
         var after = head.GetParameters().ToArray();
         Assert.All(after, v => Assert.True(!float.IsNaN(v) && !float.IsInfinity(v)));
         int moved = before.Zip(after, (a, b) => a != b ? 1 : 0).Sum();
         Assert.True(moved > before.Length / 10, $"The panoptic step moved {moved} of {before.Length} cascade parameters.");
         Assert.NotEqual(semanticBefore, model.Predict(FloatImage(3)).ToArray());
+        Assert.NotEqual(semanticWeights, predictor.GetParameters().ToArray());
     }
 
     [Fact]
@@ -995,8 +1050,29 @@ public class Mask2FormerFamilyReferenceTests
         var head = model.Network?.InstanceHead ?? throw new InvalidOperationException("No cascade head.");
         var before = head.GetParameters().ToArray();
         var semantic = new Tensor<float>(PanopticTarget().ToArray().Take(Classes * Size * Size).ToArray(), new[] { 1, Classes, Size, Size });
+        model.Predict(FloatImage(3));
+        var predictor = model.Layers[model.Layers.Count - 1];
+        var semanticWeights = predictor.GetParameters().ToArray();
         model.Train(FloatImage(3), semantic);
+        Assert.NotEqual(semanticWeights, predictor.GetParameters().ToArray());
         Assert.Equal(before, head.GetParameters().ToArray());
+    }
+
+    [Fact]
+    public void U2Seg_Combine_OnlyStuffCanFillUnclaimedRegionsAtAreaLimit()
+    {
+        using var model = TinyPanopticU2Seg();
+        const int h = 64, w = 128;
+        var logits = new Tensor<float>(new[] { 1, Classes, h, w });
+        for (int row = 0; row < h; row++)
+            for (int col = 0; col < w; col++)
+                logits[0, col < w / 2 ? 0 : 1, row, col] = 5f;
+
+        var result = model.CombinePanoptic(logits, new Tensor<int>(new[] { 1, h * w }),
+            new[] { 0 }, new Tensor<float>(new[] { 0f }, new[] { 1 }));
+        var stuff = Assert.Single(result.Segments);
+        Assert.False(stuff.IsThing);
+        Assert.Equal(1, stuff.ClassId);
     }
 
     [Fact]

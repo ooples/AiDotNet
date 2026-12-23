@@ -25221,6 +25221,8 @@ AiDotNet.ComputerVision.Segmentation.Panoptic.KMaXDeepLabOptions.SemanticHeadDim
 AiDotNet.ComputerVision.Segmentation.Panoptic.KMaXDeepLabOptions.SemanticHeadDimension.set -> void
 AiDotNet.ComputerVision.Segmentation.Foundation.U2SegOptions.CustomLayerRole.get -> AiDotNet.Enums.CustomLayerRole
 AiDotNet.ComputerVision.Segmentation.Foundation.U2SegOptions.CustomLayerRole.set -> void
+AiDotNet.ComputerVision.Segmentation.Foundation.U2SegOptions.NumInstanceClasses.get -> int
+AiDotNet.ComputerVision.Segmentation.Foundation.U2SegOptions.NumInstanceClasses.set -> void
 AiDotNet.ComputerVision.Segmentation.Panoptic.ODISEOptions.ClassNames.get -> string![]?
 AiDotNet.ComputerVision.Segmentation.Panoptic.ODISEOptions.ClassNames.set -> void
 AiDotNet.ComputerVision.Segmentation.Panoptic.ODISEOptions.InVocabularyClassNames.get -> string![]?

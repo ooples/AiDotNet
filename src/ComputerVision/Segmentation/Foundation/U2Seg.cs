@@ -65,7 +65,7 @@ namespace AiDotNet.ComputerVision.Segmentation.Foundation;
 /// var model = new U2Seg&lt;double&gt;(architecture);
 /// // Every tunable is now set through the options object; these are the defaults:
 /// var custom = new U2Seg&lt;double&gt;(architecture,
-///     options: new U2SegOptions { NumClasses = 150, DropRate = 0.1 });
+///     options: new U2SegOptions { NumClasses = 150 });
 ///
 /// // Or load a pre-trained ONNX model for annotation-free segmentation
 /// var onnxModel = new U2Seg&lt;double&gt;(architecture, "u2seg.onnx");
@@ -81,6 +81,10 @@ public partial class U2Seg<T> : Common.PanopticSegmentationBase<T>, IPredictionT
 {
     private readonly U2SegOptions _options;
     private U2SegNetwork<T>? _network;
+    private protected override bool RequiresComponentCheckpoint => _network is not null;
+    private protected override bool RequiresInPlaceLayerRestore => _network is not null;
+    [AiDotNet.Attributes.Scratch]
+    private bool _resolvingShapes;
     private bool _lazyShapesResolved;
     [AiDotNet.Attributes.Scratch]
     private Random? _trainingRandom;
@@ -111,6 +115,7 @@ public partial class U2Seg<T> : Common.PanopticSegmentationBase<T>, IPredictionT
         : base(architecture, optimizer, lossFunction, (options ??= new U2SegOptions()).NumClasses,
                options.NumClasses - ThingClassCount, ThingClassCount)
     {
+        options.Validate();
         _options = options;
         Options = _options;
         InitializeLayers();
@@ -131,6 +136,7 @@ public partial class U2Seg<T> : Common.PanopticSegmentationBase<T>, IPredictionT
         : base(architecture, onnxModelPath, (options ??= new U2SegOptions()).NumClasses,
                options.NumClasses - ThingClassCount, ThingClassCount)
     {
+        options.Validate();
         _options = options;
         Options = _options;
         InitializeLayers();
@@ -149,7 +155,9 @@ public partial class U2Seg<T> : Common.PanopticSegmentationBase<T>, IPredictionT
     };
 
     private U2SegConfiguration Configuration()
-        => (_options.ArchitectureOverride ?? PaperConfiguration(_numClasses, _channels)) with { SemanticClasses = _numClasses };
+        => _options.ArchitectureOverride is { } custom
+            ? custom with { SemanticClasses = _numClasses }
+            : PaperConfiguration(_numClasses, _channels) with { InstanceClasses = _options.NumInstanceClasses };
 
     /// <inheritdoc />
     protected override Tensor<T> PredictCore(Tensor<T> input)
@@ -213,6 +221,7 @@ public partial class U2Seg<T> : Common.PanopticSegmentationBase<T>, IPredictionT
             supplied = SuppliedBackbone();
         }
 
+        AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.ResetForModelConstruction(_options.Seed);
         var layers = new List<LayerBase<T>>();
         _network = new U2SegNetwork<T>(Engine, layers, Configuration(),
             Tensors.Helpers.RandomHelper.CreateSeededRandom(_options.Seed ?? 42), supplied);
@@ -235,14 +244,20 @@ public partial class U2Seg<T> : Common.PanopticSegmentationBase<T>, IPredictionT
     /// <summary>Resolves the lazy layers through one real forward: the network is not a sequential layer chain.</summary>
     protected override void ResolveLazyLayerShapes()
     {
-        if (_lazyShapesResolved) return;
+        if (_lazyShapesResolved || _resolvingShapes) return;
         if (_network is null) { base.ResolveLazyLayerShapes(); return; }
-        using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
-        using (InferenceMode.Enter())
+        _resolvingShapes = true;
+        try
         {
-            _network.SemanticLogits(new Tensor<T>(new[] { 1, _channels, _height, _width }));
+            using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
+            // RunInEvaluationMode also enters InferenceMode and restores the prior training mode.
+            RunInEvaluationMode(() => _network.SemanticLogits(new Tensor<T>(new[] { 1, _channels, _height, _width })));
+            _lazyShapesResolved = true;
         }
-        _lazyShapesResolved = true;
+        finally
+        {
+            _resolvingShapes = false;
+        }
     }
 
     /// <inheritdoc />
@@ -258,7 +273,13 @@ public partial class U2Seg<T> : Common.PanopticSegmentationBase<T>, IPredictionT
             {
                 { "ModelName", "U2Seg" }, { "InputHeight", _height }, { "InputWidth", _width },
                 { "InputChannels", _channels }, { "NumClasses", _numClasses },
-                { "UseNativeMode", _useNativeMode }, { "NumLayers", Layers.Count }
+                { "UseNativeMode", _useNativeMode }, { "NumLayers", Layers.Count },
+                { "ModelType", "U2Seg" }, { "ParameterCount", GetParameterCount() },
+                { "Architecture", !_useNativeMode ? "ONNX" : _network is null ? "Custom" :
+                    _network.InstanceHead is null ? "Panoptic FPN" : "Panoptic FPN with Cascade Mask R-CNN" },
+                { "InputShape", new[] { _channels, _height, _width } },
+                { "OutputShape", new[] { _numClasses, _height, _width } },
+                { "InstanceClasses", _network?.Configuration.InstanceClasses ?? 0 }
             },
             ModelDataProvider = () => SerializeForMetadata()
         };

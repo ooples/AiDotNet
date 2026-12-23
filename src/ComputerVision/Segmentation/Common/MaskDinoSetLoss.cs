@@ -100,7 +100,7 @@ internal static class MaskDinoSetLoss
             // loss_labelsVL, segmentation.py token_sigmoid_binary_focal_loss).
             var tokenLayout = layout is { ClassMap: not null } ? TokenTargets.Create(layout) : null;
             var decodeLayout = tokenLayout is null ? layout : new PromptTokens<T>(layout?.Mask ?? throw new InvalidOperationException(), null);
-            var (maskFeatures, levels, fused) = network.Encode(image, prompts, random, decodeLayout);
+            var (maskFeatures, levels, fused) = network.Encode(image, prompts, training ? random : null, decodeLayout);
             var (maskHeight, maskWidth) = network.MaskLogitSize(maskFeatures);
             var truth = Targets<T>.Create(target, classes, maskFeatures.Shape[0], maskHeight, maskWidth, ignoreIndex, weights);
             var c = network.Configuration;
@@ -269,7 +269,7 @@ internal static class MaskDinoSetLoss
         Tensor<T>? classLoss = null, maskLoss = null, diceLoss = null, l1Loss = null, giouLoss = null, iouLoss = null;
         int pairTotal = 0;
         var sampledRows = new List<Tensor<T>>();
-        var sampledTruth = new List<double>();
+        var sampledTruth = new List<(int Image, int Segment)>();
         for (int i = 0; i < b; i++)
         {
             var cls = engine.Reshape(engine.TensorSlice(prediction.ClassLogits, new[] { i, 0, 0 }, new[] { 1, n, k }), new[] { n, k });
@@ -336,9 +336,7 @@ internal static class MaskDinoSetLoss
             if (masks is not null && points is not null)
             {
                 sampledRows.Add(engine.TensorMatMul(querySelect, masks));                                // [P, HW]
-                int plane = truth.Height * truth.Width;
-                foreach (int s in segment)
-                    for (int j = 0; j < plane; j++) sampledTruth.Add(truth.Hosts[i][s * plane + j]);
+                foreach (int s in segment) sampledTruth.Add((i, s));
             }
             else if (masks is not null)
             {
@@ -373,7 +371,7 @@ internal static class MaskDinoSetLoss
             var coords = MaskPointSampling.UncertainCoordinates(rows.Cast<double>().ToArray(), r, prediction.Height, prediction.Width,
                 points, Uniform(uniform));
             var x = MaskPointSampling.Sample(rows, prediction.Height, prediction.Width, coords, points.Points, false);
-            var y = new Tensor<double>(MaskPointSampling.Sample(sampledTruth.ToArray(), r, truth.Height, truth.Width, coords, points.Points, false),
+            var y = new Tensor<double>(MaskPointSampling.SampleMatched(truth.Hosts, sampledTruth, truth.Height, truth.Width, coords, points.Points),
                 new[] { r, points.Points }).Cast<T>();
             (maskLoss, diceLoss) = MaskTerms(engine, x, y, points.Points, w.FocalMaskLoss);
         }

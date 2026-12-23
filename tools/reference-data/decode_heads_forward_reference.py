@@ -53,6 +53,7 @@ def mmseg(name):
 
 
 def main():
+    args = _fixture.parse_args(__doc__)
     torch.set_default_dtype(torch.float64)
     maps = features(CHANNELS, SIZES, BATCH)
     uper = UperNetHead(UperNetConfig(hidden_size=16, num_labels=5, pool_scales=[1, 2, 3, 6]), in_channels=CHANNELS).double().eval()
@@ -69,7 +70,7 @@ def main():
                           "logits": record(segformer_logits, SAMPLE_STRIDE)}}
     print("uper", data["uper"]["parameter_count"], list(uper_logits.shape), float(uper_logits.abs().sum()))
     print("segformer", data["segformer"]["parameter_count"], list(segformer_logits.shape), float(segformer_logits.abs().sum()))
-    _fixture.save("tests/AiDotNet.Tests/ComputerVision/ReferenceData/decode_heads_forward_reference.json", data, __file__)
+    _fixture.save_or_verify("tests/AiDotNet.Tests/ComputerVision/ReferenceData/decode_heads_forward_reference.json", data, __file__, args.write)
 
 
 if __name__ == "__main__":

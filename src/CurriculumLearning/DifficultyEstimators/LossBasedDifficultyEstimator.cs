@@ -78,7 +78,11 @@ public class LossBasedDifficultyEstimator<T, TInput, TOutput> : DifficultyEstima
         // Calculate loss
         if (_useModelLoss)
         {
-            // Use model's default loss function
+            if (model.DefaultLossFunction is AiDotNet.Interfaces.ITensorSampleLoss<T> tensorLoss &&
+                prediction is Tensor<T> predictedTensor && expectedOutput is Tensor<T> targetTensor)
+                return tensorLoss.Score(predictedTensor, targetTensor);
+
+            // Vector-based losses use flattened samples.
             var predictionVec = ConversionsHelper.ConvertToVector<T, TOutput>(prediction);
             var expectedVec = ConversionsHelper.ConvertToVector<T, TOutput>(expectedOutput);
             return model.DefaultLossFunction.CalculateLoss(predictionVec, expectedVec);

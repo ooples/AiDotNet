@@ -32,6 +32,7 @@ TASK = [49406, 518, 10549, 533, 29119, 1550, 49407]  # "the task is semantic"
 
 
 def main():
+    args = _fixture.parse_args(__doc__)
     torch.set_default_dtype(torch.float64)
     config = OneFormerConfig(
         backbone_config=SwinConfig(), conv_dim=32, mask_dim=32, hidden_dim=32, encoder_feedforward_dim=48,
@@ -58,7 +59,7 @@ def main():
                              "mask_logits": record(q["masks_queries_logits"], SAMPLE_STRIDE)} for q in predictions]}
     print("parameters", count, "predictions", len(predictions),
           [round(float(q["masks_queries_logits"].abs().sum()), 6) for q in predictions])
-    _fixture.save("tests/AiDotNet.Tests/ComputerVision/ReferenceData/oneformer_forward_reference.json", data, __file__)
+    _fixture.save_or_verify("tests/AiDotNet.Tests/ComputerVision/ReferenceData/oneformer_forward_reference.json", data, __file__, args.write)
 
 
 if __name__ == "__main__":

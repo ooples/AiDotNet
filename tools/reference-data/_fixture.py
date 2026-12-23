@@ -50,6 +50,14 @@ def save(relative, data, script):
     write_json(fixture_path(relative), data)
 
 
+def save_or_verify(relative, data, script, write):
+    """Attach generator metadata and compare the fixture unless explicitly regenerating it."""
+    data["generator"] = "tools/reference-data/" + os.path.basename(script)
+    data["torch"] = torch.__version__ if torch is not None else None
+    write_or_verify(fixture_path(relative), data, write, relative_tolerance=1e-5,
+                    versions=("generator", "torch", "transformers"))
+
+
 def flat(tensor):
     return [float(v) for v in tensor.detach().to(torch.float32).reshape(-1).tolist()]
 

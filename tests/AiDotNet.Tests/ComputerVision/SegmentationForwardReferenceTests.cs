@@ -104,9 +104,17 @@ public class SegmentationForwardReferenceTests
         return new Tensor<double>(values, shape);
     }
 
+    // The decoders store H and W alongside a flattened spatial axis. Use those dimensions, independent of the fixture.
+    private static Tensor<double> Spatial(Tensor<double> tensor, int height, int width)
+    {
+        Assert.Equal(3, tensor.Rank);
+        Assert.Equal(height * width, tensor.Shape[2]);
+        return AiDotNetEngine.Current.Reshape(tensor, new[] { tensor.Shape[0], tensor.Shape[1], height, width });
+    }
+
     private static void AssertMatches(JsonElement reference, Tensor<double> actual, string what, int stride)
     {
-        Assert.Equal(reference.GetProperty("shape").EnumerateArray().Select(v => v.GetInt32()).Aggregate(1, (a, b) => a * b), actual.Length);
+        Assert.Equal(reference.GetProperty("shape").EnumerateArray().Select(v => v.GetInt32()).ToArray(), actual.Shape.ToArray());
         Assert.Equal((actual.Length + stride - 1) / stride, reference.GetProperty("samples").GetArrayLength());
         double[] values = actual.Contiguous().ToArray();
         double[] samples = reference.GetProperty("samples").EnumerateArray().Select(v => v.GetDouble()).ToArray();
@@ -296,7 +304,8 @@ public class SegmentationForwardReferenceTests
         for (int i = 0; i < predictions.Count; i++)
         {
             AssertMatches(expected[i].GetProperty("class_logits"), predictions[i].ClassLogits, $"prediction {i} class logits", stride);
-            AssertMatches(expected[i].GetProperty("mask_logits"), predictions[i].MaskLogits, $"prediction {i} mask logits", stride);
+            AssertMatches(expected[i].GetProperty("mask_logits"), Spatial(predictions[i].MaskLogits, predictions[i].Height, predictions[i].Width),
+                $"prediction {i} mask logits", stride);
         }
     }
 
@@ -342,7 +351,8 @@ public class SegmentationForwardReferenceTests
         var (maskFeatures, levels) = network.Encode(AnyImage(data));
         AssertMatches(data.GetProperty("mask_features"), maskFeatures, "mask features", stride);
         var memory = data.GetProperty("memory").EnumerateArray().ToArray();
-        for (int l = 0; l < 3; l++) AssertMatches(memory[l], levels[l].Memory, $"memory level {l}", stride);
+        for (int l = 0; l < 3; l++)
+            AssertMatches(memory[l], Spatial(levels[l].Memory, levels[l].Height, levels[l].Width), $"memory level {l}", stride);
         AssertPredictions(data, network.Decode(maskFeatures, levels), stride);
     }
 
@@ -659,8 +669,11 @@ public class SegmentationForwardReferenceTests
         for (int i = 0; i < predictions.Count; i++)
         {
             AssertMatches(expected[i].GetProperty("class_logits"), predictions[i].ClassLogits, $"prediction {i} class logits", stride);
-            AssertMatches(expected[i].GetProperty("mask_logits"), predictions[i].MaskLogits, $"prediction {i} mask logits", stride);
-            AssertMatches(expected[i].GetProperty("pixel_feature"), predictions[i].PixelFeatures ?? throw new InvalidOperationException("No pixel features."), $"prediction {i} pixel features", stride);
+            AssertMatches(expected[i].GetProperty("mask_logits"), Spatial(predictions[i].MaskLogits, predictions[i].Height, predictions[i].Width),
+                $"prediction {i} mask logits", stride);
+            var features = predictions[i].PixelFeatures ?? throw new InvalidOperationException("No pixel features.");
+            AssertMatches(expected[i].GetProperty("pixel_feature"), Spatial(features, predictions[i].Height, predictions[i].Width),
+                $"prediction {i} pixel features", stride);
         }
     }
 
@@ -747,7 +760,8 @@ public class SegmentationForwardReferenceTests
         for (int i = 0; i < predictions.Count; i++)
         {
             AssertMatches(expected[i].GetProperty("class_logits"), predictions[i].ClassLogits, $"prediction {i} class logits", stride);
-            AssertMatches(expected[i].GetProperty("mask_logits"), predictions[i].MaskLogits, $"prediction {i} mask logits", stride);
+            AssertMatches(expected[i].GetProperty("mask_logits"), Spatial(predictions[i].MaskLogits, predictions[i].Height, predictions[i].Width),
+                $"prediction {i} mask logits", stride);
             AssertMatches(expected[i].GetProperty("boxes"), predictions[i].Boxes, $"prediction {i} boxes", 1);
         }
     }

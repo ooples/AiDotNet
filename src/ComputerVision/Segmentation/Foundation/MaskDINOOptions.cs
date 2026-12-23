@@ -37,6 +37,7 @@ public class MaskDINOOptions : CustomBackboneSegmentationOptions
         NumClasses = other.NumClasses;
         NumQueries = other.NumQueries;
         DropRate = other.DropRate;
+        MaxGradNorm = other.MaxGradNorm;
         CustomLayerRole = other.CustomLayerRole;
         IgnoreIndex = other.IgnoreIndex;
         ModelSize = other.ModelSize;
