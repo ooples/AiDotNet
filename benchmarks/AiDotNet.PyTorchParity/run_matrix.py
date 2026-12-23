@@ -51,7 +51,10 @@ FAMILIES = {
     "hifigan-v1": dict(family="TTS vocoder", batch=1, inference=[1], train_batches=5, iterations=10),
     "faster-rcnn": dict(family="detection", batch=1, inference=[1], train_batches=10, iterations=10),
     "gcn": dict(family="GNN (GCN)"),
+    "gcn-cora": dict(family="GNN (GCN)", batch=1, inference=[1]),
     "gat": dict(family="GNN (GAT)", batch=1, inference=[1]),
+    "graphsage": dict(family="GNN (GraphSAGE)", batch=1, inference=[1]),
+    "gin": dict(family="GNN (GIN)", batch=32, inference=[1, 8, 32]),
 }
 MODELS = CORE_MODELS + list(FAMILIES)
 # --models accepts these group names as well as row names.
@@ -1041,7 +1044,7 @@ def parse_arguments(argv=None):
         if args.batch_size is not None and args.batch_size < 1:
             parser.error("--batch-size must be positive.")
         model = args.models[0]
-        if model in ("hifigan-v1", "gat", "faster-rcnn") and args.batch_size is not None and args.batch_size > 1:
+        if model in ("hifigan-v1", "gcn-cora", "gat", "graphsage", "faster-rcnn") and args.batch_size is not None and args.batch_size > 1:
             parser.error(f"{model} supports training only at batch size 1.")
         if args.inference_batches is not None:
             try:
@@ -1050,7 +1053,7 @@ def parse_arguments(argv=None):
                 parser.error("--inference-batches requires comma-separated integers.")
             if min(args.inference_batches) < 1 or len(set(args.inference_batches)) != len(args.inference_batches):
                 parser.error("--inference-batches requires distinct positive sizes.")
-            if model in ("gat", "faster-rcnn") and max(args.inference_batches) > 1:
+            if model in ("gcn-cora", "gat", "graphsage", "faster-rcnn") and max(args.inference_batches) > 1:
                 parser.error(f"{model} supports inference only at batch size 1.")
     args.models = list(dict.fromkeys(m for name in args.models for m in GROUPS.get(name, [name])))
     return parser, args

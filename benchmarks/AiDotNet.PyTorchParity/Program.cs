@@ -686,10 +686,14 @@ internal sealed class AiDotNetTensorBackend(int seed, HifiBenchmarkFixture? hifi
         "deepar" => new AiDotNetTimeSeriesModel(seed, TimeSeriesFamily.DeepAR),
         "nbeats" => new AiDotNetTimeSeriesModel(seed, TimeSeriesFamily.NBeats),
         // More shipped families (MoreFamilyRows.cs): EfficientNet-B0 at CIFAR [3, 32, 32]; Kingma & Welling's MNIST VAE;
-        // Velickovic et al.'s Cora GAT (batch size 1: one sample is the whole graph); Radford et al.'s 64x64 DCGAN.
+        // Radford et al.'s 64x64 DCGAN.
         "efficientnet-b0" => new AiDotNetEfficientNetB0Model(seed),
         "vae" => new AiDotNetVaeModel(seed),
-        "gat" => new AiDotNetGatModel(seed),
+        // The authors' graph models at their published settings (GraphRows.cs).
+        "gcn-cora" => new AiDotNetGraphModel(seed, GraphFamily.Gcn),
+        "gat" => new AiDotNetGraphModel(seed, GraphFamily.Gat),
+        "graphsage" => new AiDotNetGraphModel(seed, GraphFamily.GraphSage),
+        "gin" => new AiDotNetGraphModel(seed, GraphFamily.Gin),
         "dcgan" => new AiDotNetDcganModel(seed),
         // Audio and speech (AudioRows.cs): PANNs CNN14 on 10 s AudioSet log-mel clips [1001, 64]; wav2vec 2.0 BASE CTC
         // fine-tuning on 2 s of raw 16 kHz audio; HiFi-GAN V1's GAN step on an 8192-sample segment (batch size 1).
@@ -1344,8 +1348,7 @@ internal sealed class AiDotNetGcnModel : AiDotNetBenchmarkModel
             inputSize: Features,
             outputSize: 10,
             layers: layers);
-        var network = new GraphNeuralNetwork<float>(arch, lossFunction: new CrossEntropyWithLogitsLoss<float>(),
-            graphConvolutionalVectorActivation: null);
+        var network = new GraphNeuralNetwork<float>(arch, lossFunction: new CrossEntropyWithLogitsLoss<float>());
         network.SetAdjacencyMatrix(KipfGraph());
         return network;
     }
