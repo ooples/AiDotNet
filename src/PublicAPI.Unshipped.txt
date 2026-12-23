@@ -30478,3 +30478,21 @@ AiDotNet.Preprocessing.DimensionalityReduction.PCASolver.Auto = 0 -> AiDotNet.Pr
 AiDotNet.Preprocessing.DimensionalityReduction.PCASolver.CovarianceEigen = 2 -> AiDotNet.Preprocessing.DimensionalityReduction.PCASolver
 AiDotNet.Preprocessing.DimensionalityReduction.PCASolver.Full = 1 -> AiDotNet.Preprocessing.DimensionalityReduction.PCASolver
 AiDotNet.Preprocessing.DimensionalityReduction.PCASolver.Randomized = 3 -> AiDotNet.Preprocessing.DimensionalityReduction.PCASolver
+*REMOVED*AiDotNet.DecompositionMethods.TimeSeriesDecomposition.SSADecomposition<T>.SSADecomposition(AiDotNet.Tensors.LinearAlgebra.Vector<T>! timeSeries, int windowSize, int numberOfComponents, AiDotNet.Enums.AlgorithmTypes.SSAAlgorithmType algorithmType = AiDotNet.Enums.AlgorithmTypes.SSAAlgorithmType.Basic) -> void
+AiDotNet.DecompositionMethods.TimeSeriesDecomposition.SSADecomposition<T>.SSADecomposition(AiDotNet.Tensors.LinearAlgebra.Vector<T>! timeSeries, AiDotNet.Models.Options.SSADecompositionOptions<T>? options = null) -> void
+AiDotNet.DecompositionMethods.TimeSeriesDecomposition.SSADecomposition<T>.SingularValues.get -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+AiDotNet.DecompositionMethods.TimeSeriesDecomposition.SSADecomposition<T>.Reconstruct(params int[]! components) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+AiDotNet.Models.Options.SSADecompositionOptions<T>
+AiDotNet.Models.Options.SSADecompositionOptions<T>.SSADecompositionOptions() -> void
+AiDotNet.Models.Options.SSADecompositionOptions<T>.SSADecompositionOptions(AiDotNet.Models.Options.SSADecompositionOptions<T>! other) -> void
+virtual AiDotNet.Models.Options.SSADecompositionOptions<T>.Validate() -> void
+AiDotNet.Models.Options.SSADecompositionOptions<T>.WindowSize.get -> int?
+AiDotNet.Models.Options.SSADecompositionOptions<T>.WindowSize.set -> void
+AiDotNet.Models.Options.SSADecompositionOptions<T>.NumberOfComponents.get -> int?
+AiDotNet.Models.Options.SSADecompositionOptions<T>.NumberOfComponents.set -> void
+AiDotNet.Models.Options.SSADecompositionOptions<T>.Algorithm.get -> AiDotNet.Enums.AlgorithmTypes.SSAAlgorithmType
+AiDotNet.Models.Options.SSADecompositionOptions<T>.Algorithm.set -> void
+AiDotNet.Models.Options.SSADecompositionOptions<T>.TrendComponents.get -> int[]?
+AiDotNet.Models.Options.SSADecompositionOptions<T>.TrendComponents.set -> void
+AiDotNet.Models.Options.SSADecompositionOptions<T>.SeasonalComponents.get -> int[]?
+AiDotNet.Models.Options.SSADecompositionOptions<T>.SeasonalComponents.set -> void

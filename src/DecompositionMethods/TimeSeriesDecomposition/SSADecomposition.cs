@@ -1,5 +1,7 @@
 using AiDotNet.Attributes;
+using AiDotNet.DecompositionMethods.MatrixDecomposition;
 using AiDotNet.Enums;
+using AiDotNet.TimeSeries;
 
 namespace AiDotNet.DecompositionMethods.TimeSeriesDecomposition;
 
@@ -17,6 +19,7 @@ namespace AiDotNet.DecompositionMethods.TimeSeriesDecomposition;
 /// SSA works by transforming your time series into a matrix, analyzing patterns using mathematical 
 /// techniques, and then reconstructing the important components.
 /// </para>
+/// <para>The trend, the seasonal part and the residual always add up to the series.</para>
 /// </remarks>
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
 [ModelDomain(ModelDomain.MachineLearning)]
@@ -29,346 +32,236 @@ namespace AiDotNet.DecompositionMethods.TimeSeriesDecomposition;
 [ResearchPaper("Analysis of Time Series Structure: SSA and Related Techniques", "https://doi.org/10.1201/9781420035841")]
 public class SSADecomposition<T> : TimeSeriesDecompositionBase<T>
 {
-    private readonly int _windowSize;
-    private readonly int _numberOfComponents;
-    private readonly SSAAlgorithmType _algorithmType;
+    private readonly SSADecompositionOptions<T> _options;
+    private Spectrum _spectrum = new(Array.Empty<double>(), Array.Empty<double[]>(), Array.Empty<double[]>(), 0.0);
 
     /// <summary>
-    /// Initializes a new instance of the SSA decomposition algorithm.
+    /// Decomposes a series.
     /// </summary>
+    /// <param name="timeSeries">The series, at least 3 observations without a missing value.</param>
+    /// <param name="options">The settings. Null uses the defaults.</param>
+    /// <exception cref="ArgumentException">A setting does not fit the series, or a value is missing or infinite.</exception>
     /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> The window size determines how much historical data is considered when looking for patterns.
-    /// A larger window can capture longer-term patterns but requires more data. The number of components 
-    /// controls how many different patterns you want to extract from your data.
-    /// </para>
+    /// <para><b>For Beginners:</b> The decomposition is ready when the object is created. Read the parts with
+    /// <see cref="TimeSeriesDecompositionBase{T}.GetComponentAsVector"/>, or single patterns with <see cref="Reconstruct"/>.</para>
     /// </remarks>
-    /// <param name="timeSeries">The time series data to decompose.</param>
-    /// <param name="windowSize">The window size for the trajectory matrix. Must be positive and not greater than half the time series length.</param>
-    /// <param name="numberOfComponents">The number of components to extract. Must be positive and not greater than the window size.</param>
-    /// <param name="algorithmType">The SSA algorithm variant to use. Defaults to Basic.</param>
-    /// <exception cref="ArgumentException">Thrown when window size or number of components are invalid.</exception>
-    public SSADecomposition(Vector<T> timeSeries, int windowSize, int numberOfComponents, SSAAlgorithmType algorithmType = SSAAlgorithmType.Basic)
+    public SSADecomposition(Vector<T> timeSeries, SSADecompositionOptions<T>? options = null)
         : base(timeSeries)
     {
-        if (windowSize <= 0 || windowSize > timeSeries.Length / 2)
-        {
-            throw new ArgumentException("Window size must be positive and not greater than half the time series length.", nameof(windowSize));
-        }
-
-        if (numberOfComponents <= 0 || numberOfComponents > windowSize)
-        {
-            throw new ArgumentException("Number of components must be positive and not greater than the window size.", nameof(numberOfComponents));
-        }
-
-        _windowSize = windowSize;
-        _numberOfComponents = numberOfComponents;
-        _algorithmType = algorithmType;
+        _options = options is null ? new SSADecompositionOptions<T>() : new SSADecompositionOptions<T>(options);
+        _options.Validate();
         Decompose();
     }
 
+    internal override ITimeSeriesDecomposition<T> OnSeries(Vector<T> series) => new SSADecomposition<T>(series, _options);
+
     /// <summary>
-    /// Performs the time series decomposition using the selected SSA algorithm.
+    /// Gets how strong each kept component is, the strongest first.
     /// </summary>
+    /// <value>The singular values of the trajectory matrix; for the Toeplitz variant, the lengths of the principal components.
+    /// The Sequential variant gives those of the series without its trend.</value>
     /// <remarks>
-    /// This method orchestrates the entire decomposition process by selecting the appropriate
-    /// algorithm, grouping components, and reconstructing the time series.
+    /// <para><b>For Beginners:</b> Two neighbours of nearly the same size are usually one seasonal wave. Where the values level
+    /// off, the noise begins.</para>
     /// </remarks>
+    public Vector<T> SingularValues => ArimaEstimation.ToVector<T>(_spectrum.Values);
+
+    /// <summary>
+    /// Gives the part of the series that some components make up together.
+    /// </summary>
+    /// <param name="components">Their indexes, 0 for the strongest.</param>
+    /// <returns>A series as long as the original one.</returns>
+    /// <exception cref="ArgumentException">An index is given twice or does not exist.</exception>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> <c>Reconstruct(0, 1)</c> shows what the two strongest patterns look like together. The
+    /// Sequential variant numbers the components of the series without its trend.</para>
+    /// </remarks>
+    public Vector<T> Reconstruct(params int[] components)
+    {
+        if (components is null)
+        {
+            throw new ArgumentNullException(nameof(components));
+        }
+
+        if (components.Distinct().Count() != components.Length)
+        {
+            throw new ArgumentException("Each component can be given once.", nameof(components));
+        }
+
+        return ArimaEstimation.ToVector<T>(Sum(_spectrum, components, nameof(components)));
+    }
+
+    /// <inheritdoc/>
     protected override void Decompose()
     {
-        Matrix<T> trajectoryMatrix;
-        Matrix<T> U;
-        Vector<T> S;
-        Matrix<T> V;
-
-        switch (_algorithmType)
+        double[] series = CompleteSeries(1);
+        int n = series.Length;
+        if (n < 3)
         {
-            case SSAAlgorithmType.Basic:
-                trajectoryMatrix = CreateTrajectoryMatrix();
-                (U, S, V) = PerformSVD(trajectoryMatrix);
-                break;
-            case SSAAlgorithmType.Sequential:
-                (U, S, V) = PerformSequentialSSA();
-                break;
-            case SSAAlgorithmType.Toeplitz:
-                (U, S, V) = PerformToeplitzSSA();
-                break;
-            default:
-                throw new ArgumentException("Invalid SSA algorithm type.");
+            throw new ArgumentException($"SSA needs at least 3 observations, but the series has {n}.");
         }
 
-        var groupedComponents = GroupComponents(U, S, V);
-        var reconstructedComponents = ReconstructComponents(groupedComponents);
-
-        AssignComponents(reconstructedComponents);
-    }
-
-    /// <summary>
-    /// Performs Singular Value Decomposition on the trajectory matrix.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> SVD is a mathematical technique that breaks down a complex matrix into simpler parts.
-    /// It's like factoring a number (e.g., 12 = 3 × 4), but for matrices. This helps identify the most 
-    /// important patterns in your data.
-    /// </para>
-    /// </remarks>
-    /// <param name="trajectoryMatrix">The trajectory matrix to decompose.</param>
-    /// <returns>The U, S, and V components of the SVD.</returns>
-    private (Matrix<T> U, Vector<T> S, Matrix<T> V) PerformSVD(Matrix<T> trajectoryMatrix)
-    {
-        var svdDecomposition = new SvdDecomposition<T>(trajectoryMatrix);
-        return (svdDecomposition.U, svdDecomposition.S, svdDecomposition.Vt);
-    }
-
-    /// <summary>
-    /// Performs Sequential SSA using an iterative approach.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> Sequential SSA extracts patterns one by one, starting with the strongest pattern.
-    /// After finding each pattern, it removes that pattern from the data before looking for the next one.
-    /// This is like identifying the loudest instrument in an orchestra, removing its sound, then identifying
-    /// the next loudest, and so on.
-    /// </para>
-    /// </remarks>
-    /// <returns>The U, S, and V components of the decomposition.</returns>
-    private (Matrix<T> U, Vector<T> S, Matrix<T> V) PerformSequentialSSA()
-    {
-        int N = TimeSeries.Length;
-        int K = N - _windowSize + 1;
-
-        Matrix<T> X = CreateTrajectoryMatrix();
-        Matrix<T> U = new Matrix<T>(_windowSize, _numberOfComponents);
-        Matrix<T> V = new Matrix<T>(K, _numberOfComponents);
-        var singularValues = new List<Tensor<T>>();
-
-        for (int i = 0; i < _numberOfComponents; i++)
+        int window = _options.WindowSize ?? n / 2;
+        window = Math.Max(window, 2);
+        if (window >= n)
         {
-            Vector<T> u = Vector<T>.CreateRandom(_windowSize);
-            u = u.Normalize();
+            throw new ArgumentException($"The window of {window} observations must be shorter than the series, which has {n}.");
+        }
 
-            for (int iter = 0; iter < 10; iter++) // Number of iterations for power method
+        _spectrum = Analyse(series, window);
+        int[] trendParts = _options.TrendComponents ?? Leading(_spectrum, slow: true);
+        double[] trend = Sum(_spectrum, trendParts, nameof(_options.TrendComponents));
+        if (_options.Algorithm == SSAAlgorithmType.Sequential)
+        {
+            // Golyandina and Zhigljavsky (2013), section 2.5.5: the season comes from a second analysis, of the series without
+            // its trend and with the longest useful window.
+            _spectrum = Analyse(series.Zip(trend, (y, level) => y - level).ToArray(), Math.Max(n / 2, 2));
+            trendParts = Array.Empty<int>();
+        }
+
+        int[] seasonalParts = _options.SeasonalComponents ?? Leading(_spectrum, slow: false).Except(trendParts).ToArray();
+        if (_options.TrendComponents is null)
+        {
+            // A listed seasonal component is not part of the trend.
+            int[] claimed = seasonalParts.Intersect(trendParts).ToArray();
+            if (claimed.Length > 0) trend = Sum(_spectrum, trendParts.Except(claimed).ToArray(), nameof(_options.TrendComponents));
+        }
+
+        double[] seasonal = Sum(_spectrum, seasonalParts, nameof(_options.SeasonalComponents));
+        AddComponents(trend, seasonal, series.Select((y, t) => y - trend[t] - seasonal[t]).ToArray());
+    }
+
+    /// <summary>The leading components: strength, pattern within the window, course over time scaled by the strength, and the
+    /// strength that noise alone hardly exceeds.</summary>
+    private sealed record Spectrum(double[] Values, double[][] Patterns, double[][] Courses, double Noise);
+
+    private Spectrum Analyse(double[] series, int window)
+    {
+        int columns = series.Length - window + 1, all = Math.Min(window, columns);
+        int kept = _options.NumberOfComponents ?? Math.Min(50, all);
+        if (kept > all)
+        {
+            throw new ArgumentException($"A window of {window} on {series.Length} observations gives {all} components, not {kept}.");
+        }
+
+        double[] values;
+        double[][] patterns, courses;
+        if (_options.Algorithm == SSAAlgorithmType.Toeplitz)
+        {
+            (values, patterns, courses) = Toeplitz(series, window);
+        }
+        else
+        {
+            var trajectory = new double[window, columns];
+            for (int i = 0; i < window; i++)
             {
-                Vector<T> v1 = X.Transpose().Multiply(u);
-                T s1 = v1.Norm();
-                v1 = v1.Divide(s1);
-
-                u = X.Multiply(v1);
-                u = u.Normalize();
+                for (int j = 0; j < columns; j++) trajectory[i, j] = series[i + j];
             }
 
-            Vector<T> v = X.Transpose().Multiply(u);
-            T s = v.Norm();
-            v = v.Divide(s);
-
-            U.SetColumn(i, u);
-            singularValues.Add(Tensor<T>.FromScalar(s).Reshape(new[] { 1 }));
-            V.SetColumn(i, v);
-
-            // Deflate X
-            X = X.Subtract(u.OuterProduct(v).Multiply(s));
+            var svd = new SvdDecomposition<double>(new Matrix<double>(trajectory));
+            values = svd.S.ToArray();
+            patterns = Enumerable.Range(0, kept).Select(k => svd.U.GetColumn(k).ToArray()).ToArray();
+            courses = Enumerable.Range(0, kept).Select(k => svd.Vt.GetRow(k).ToArray().Select(v => v * values[k]).ToArray()).ToArray();
         }
 
-        Vector<T> S = singularValues.Count > 0
-            ? Engine.TensorConcatenate(singularValues.ToArray(), 0).ToVector()
-            : new Vector<T>(0);
-        return (U, S, V);
+        // For white noise the squared strengths behave like independent exponential values. Their median gives the scale, and
+        // the largest of m exceeds scale * ln(m / 0.01) in 1 of 100 series. Rounding sets the floor for a series without noise.
+        double[] squares = values.Take(all).Select(s => s * s).OrderBy(s => s).ToArray();
+        double median = 0.5 * (squares[(all - 1) / 2] + squares[all / 2]);
+        double noise = Math.Sqrt(median / Math.Log(2.0) * Math.Log(100.0 * all));
+        noise = Math.Max(noise, values[0] * 1e-12 * Math.Max(window, columns));
+        return new Spectrum(values.Take(kept).ToArray(), patterns.Take(kept).ToArray(), courses.Take(kept).ToArray(), noise);
     }
 
     /// <summary>
-    /// Performs Toeplitz SSA using the autocovariance matrix.
+    /// Vautard and Ghil (1989): the patterns are the eigenvectors of the Toeplitz matrix of the lagged products, and the courses
+    /// are the series projected on them.
     /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> Toeplitz SSA is a variation that uses a special matrix structure to find patterns.
-    /// It focuses on how data points relate to each other at different time lags. This approach can be 
-    /// more efficient for certain types of time series data, especially when the patterns are consistent
-    /// over time.
-    /// </para>
-    /// </remarks>
-    /// <returns>The U, S, and V components of the decomposition.</returns>
-    private (Matrix<T> U, Vector<T> S, Matrix<T> V) PerformToeplitzSSA()
+    private static (double[] Values, double[][] Patterns, double[][] Courses) Toeplitz(double[] series, int window)
     {
-        int N = TimeSeries.Length;
-        int K = N - _windowSize + 1;
-
-        // Create the Toeplitz matrix C[i, j] = c(|i - j|), where the lag-l autocovariance
-        // c(l) = sum_{k < N - l} x[k] x[k + l] / (N - l) comes from the zero-padded self-correlation
-        // of the series (lag l at output position N - 1 - l).
-        var signal = Tensor<T>.FromVector(TimeSeries, new[] { 1, 1, N });
-        var correlation = Engine.Conv1D(signal, signal, 1, N - 1).Reshape(new[] { 2 * N - 1 });
-        var lagSums = Engine.TensorFlip(
-            Engine.TensorSlice(correlation, new[] { N - _windowSize }, new[] { _windowSize }), new[] { 0 });
-        var pairCounts = Engine.ScalarMinusTensor(NumOps.FromDouble(N), Engine.TensorArange<T>(0, _windowSize, 1));
-        var autocovariance = DivideElementwise(lagSums, pairCounts);
-
-        var index = Engine.TensorArange<int>(0, _windowSize, 1);
-        var lags = Engine.TensorAbs(Engine.TensorSubtract(
-            Engine.TensorBroadcastTo(index.Reshape(new[] { _windowSize, 1 }), new[] { _windowSize, _windowSize }),
-            Engine.TensorBroadcastTo(index.Reshape(new[] { 1, _windowSize }), new[] { _windowSize, _windowSize })));
-        Matrix<T> C = Engine.TensorIndexSelect(autocovariance, lags.Reshape(new[] { _windowSize * _windowSize }), 0)
-            .Reshape(new[] { _windowSize, _windowSize }).ToMatrix();
-
-        // Perform eigendecomposition
-        var eigenDecomposition = new EigenDecomposition<T>(C);
-        Matrix<T> U = eigenDecomposition.EigenVectors;
-        Vector<T> S = Engine.TensorSqrt(Tensor<T>.FromVector(eigenDecomposition.EigenValues)).ToVector();
-
-        // Compute V: column i is X^T u_i / s_i
-        Matrix<T> X = CreateTrajectoryMatrix();
-        var leading = Engine.TensorSlice(Tensor<T>.FromMatrix(U), new[] { 0, 0 }, new[] { U.Rows, _numberOfComponents });
-        var projected = Engine.TensorMatMul(Engine.TensorTranspose(Tensor<T>.FromMatrix(X)), leading);
-        var leadingS = Engine.TensorSlice(Tensor<T>.FromVector(S), new[] { 0 }, new[] { _numberOfComponents });
-        Matrix<T> V = DivideElementwise(
-            projected,
-            Engine.TensorBroadcastTo(leadingS.Reshape(new[] { 1, _numberOfComponents }), new[] { K, _numberOfComponents })).ToMatrix();
-
-        // Truncate to the specified number of components
-        U = U.Submatrix(0, _windowSize - 1, 0, _numberOfComponents - 1);
-        S = S.Subvector(0, _numberOfComponents - 1);
-        V = V.Submatrix(0, K - 1, 0, _numberOfComponents - 1);
-
-        return (U, S, V);
-    }
-
-    /// <summary>
-    /// Assigns the reconstructed components to their respective types (trend, seasonal, residual).
-    /// </summary>
-    /// <remarks>
-    /// By convention, the first component is typically assigned as the trend, the second as seasonal (if available),
-    /// and the remaining components are combined into the residual.
-    /// </remarks>
-    /// <param name="reconstructedComponents">The array of reconstructed components.</param>
-    private void AssignComponents(Vector<T>[] reconstructedComponents)
-    {
-        AddComponent(DecompositionComponentType.Trend, reconstructedComponents[0]);
-
-        if (reconstructedComponents.Length > 2)
+        int n = series.Length, columns = n - window + 1;
+        var lagged = new double[window];
+        for (int lag = 0; lag < window; lag++)
         {
-            AddComponent(DecompositionComponentType.Seasonal, reconstructedComponents[1]);
+            double sum = 0.0;
+            for (int t = 0; t + lag < n; t++) sum += series[t] * series[t + lag];
+            lagged[lag] = sum / (n - lag);
+        }
 
-            var residual = new Vector<T>(TimeSeries.Length);
-            for (int i = 2; i < reconstructedComponents.Length; i++)
+        var products = new double[window, window];
+        for (int i = 0; i < window; i++)
+        {
+            for (int j = 0; j < window; j++) products[i, j] = lagged[Math.Abs(i - j)];
+        }
+
+        Matrix<double> vectors = new EigenDecomposition<double>(new Matrix<double>(products)).EigenVectors;
+        var parts = Enumerable.Range(0, window).Select(k =>
+        {
+            double[] pattern = vectors.GetColumn(k).ToArray();
+            var course = new double[columns];
+            for (int j = 0; j < columns; j++)
             {
-                residual = residual.Add(reconstructedComponents[i]);
+                for (int i = 0; i < window; i++) course[j] += pattern[i] * series[i + j];
             }
-            AddComponent(DecompositionComponentType.Residual, residual);
-        }
-        else if (reconstructedComponents.Length == 2)
+
+            return (Value: Math.Sqrt(course.Sum(v => v * v)), Pattern: pattern, Course: course);
+        }).OrderByDescending(part => part.Value).ToArray();
+        return (parts.Select(p => p.Value).ToArray(), parts.Select(p => p.Pattern).ToArray(), parts.Select(p => p.Course).ToArray());
+    }
+
+    /// <summary>The components above the noise that vary more slowly (or not more slowly) than once per window.</summary>
+    private int[] Leading(Spectrum spectrum, bool slow)
+        => Enumerable.Range(0, spectrum.Values.Length)
+            .Where(k => spectrum.Values[k] > spectrum.Noise
+                && IsSlow(Sum(spectrum, new[] { k }, nameof(spectrum)), spectrum.Patterns[k].Length) == slow)
+            .ToArray();
+
+    /// <summary>
+    /// Whether at least half the power of a component lies below three quarters of the frequency once per window. A season as
+    /// long as the window itself stays above that limit, also when it does not fit the series a whole number of times.
+    /// </summary>
+    private static bool IsSlow(double[] component, int window)
+    {
+        int n = component.Length, highest = Math.Max(1, (int)(0.75 * n / window));
+        double slow = 0.0;
+        for (int k = 0; k <= highest; k++)
         {
-            AddComponent(DecompositionComponentType.Residual, reconstructedComponents[1]);
+            double cosine = 0.0, sine = 0.0;
+            for (int t = 0; t < n; t++)
+            {
+                double angle = 2.0 * Math.PI * k * t / n;
+                cosine += component[t] * Math.Cos(angle);
+                sine += component[t] * Math.Sin(angle);
+            }
+
+            // Every frequency but 0 and the highest possible one occurs twice in the spectrum.
+            slow += (k == 0 || 2 * k == n ? 1.0 : 2.0) * (cosine * cosine + sine * sine);
         }
+
+        return slow >= 0.5 * n * component.Sum(v => v * v);
     }
 
-    /// <summary>
-    /// Creates a trajectory matrix from the time series data.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> A trajectory matrix is a way to reorganize your time series data into a matrix format.
-    /// Imagine taking a sliding window of size _windowSize and moving it through your data one step at a time.
-    /// Each position of this window becomes a column in the matrix. This transformation helps us identify
-    /// patterns that might not be obvious in the original data.
-    /// </para>
-    /// </remarks>
-    /// <returns>A matrix where each column represents a segment of the original time series.</returns>
-    private Matrix<T> CreateTrajectoryMatrix()
+    /// <summary>The sum of components, each turned back into a series by averaging the anti-diagonals of its matrix.</summary>
+    private double[] Sum(Spectrum spectrum, int[] components, string name)
     {
-        int K = TimeSeries.Length - _windowSize + 1;
-
-        // Hankel matrix: trajectoryMatrix[j, i] = x[i + j]
-        var rowIndex = Engine.TensorArange<int>(0, _windowSize, 1).Reshape(new[] { _windowSize, 1 });
-        var columnIndex = Engine.TensorArange<int>(0, K, 1).Reshape(new[] { 1, K });
-        var positions = Engine.TensorAdd(
-            Engine.TensorBroadcastTo(rowIndex, new[] { _windowSize, K }),
-            Engine.TensorBroadcastTo(columnIndex, new[] { _windowSize, K }));
-        return Engine.TensorIndexSelect(Tensor<T>.FromVector(TimeSeries), positions.Reshape(new[] { _windowSize * K }), 0)
-            .Reshape(new[] { _windowSize, K }).ToMatrix();
-    }
-
-    /// <summary>
-    /// Groups the decomposed components based on the SVD results.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> After breaking down our data using SVD (Singular Value Decomposition), 
-    /// this method reconstructs each individual component. Think of it like reassembling specific 
-    /// instruments from an orchestra recording - we're recreating each instrument's contribution 
-    /// to the overall sound.
-    /// </para>
-    /// <para>
-    /// The mathematical operation used here (outer product) combines the patterns found in the U and V 
-    /// matrices, weighted by their importance (S values).
-    /// </para>
-    /// </remarks>
-    /// <param name="U">The left singular vectors from SVD.</param>
-    /// <param name="S">The singular values from SVD.</param>
-    /// <param name="V">The right singular vectors from SVD.</param>
-    /// <returns>An array of matrices, each representing a component in the trajectory matrix space.</returns>
-    private Matrix<T>[] GroupComponents(Matrix<T> U, Vector<T> S, Matrix<T> V)
-    {
-        var groupedComponents = new Matrix<T>[_numberOfComponents];
-        var singularValues = Tensor<T>.FromVector(S);
-
-        for (int i = 0; i < _numberOfComponents; i++)
+        int count = spectrum.Values.Length;
+        if (components.Any(k => k < 0 || k >= count))
         {
-            var Ui = U.GetColumn(i);
-            var Vi = V.GetColumn(i);
-            T si = Engine.TensorSum(Engine.TensorSlice(singularValues, new[] { i }, new[] { 1 }));
-            groupedComponents[i] = Ui.OuterProduct(Vi).Multiply(si);
+            throw new ArgumentException($"There are {count} components, with the indexes 0 to {count - 1}, but {name} is {string.Join(", ", components)}.");
         }
 
-        return groupedComponents;
-    }
-
-    /// <summary>
-    /// Reconstructs the time series components from the grouped components.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> This method converts the matrix components back into time series format.
-    /// Since we transformed our original time series into a matrix earlier, we now need to reverse
-    /// that process to get meaningful time series components.
-    /// </para>
-    /// <para>
-    /// The process involves a technique called "diagonal averaging" where we average values along 
-    /// diagonals of the matrix. Imagine the matrix as a grid - we take all values that are the same 
-    /// "distance" from the top-left corner and average them together.
-    /// </para>
-    /// </remarks>
-    /// <param name="groupedComponents">The grouped components in matrix form.</param>
-    /// <returns>An array of vectors, each representing a reconstructed component of the original time series.</returns>
-    private Vector<T>[] ReconstructComponents(Matrix<T>[] groupedComponents)
-    {
-        var reconstructedComponents = new Vector<T>[_numberOfComponents];
-
-        // Every grouped component has the same [W, K] shape, so the anti-diagonal counts are shared.
-        Tensor<T>? counts = null;
-        for (int k = 0; k < _numberOfComponents; k++)
+        int n = TimeSeries.Length;
+        var sum = new double[n];
+        foreach (int k in components)
         {
-            var X = Tensor<T>.FromMatrix(groupedComponents[k]);
-            var sums = AntiDiagonalSums(X);
-            counts ??= AntiDiagonalSums(Engine.TensorOnesLike(X));
-            reconstructedComponents[k] = DivideElementwise(sums, counts).ToVector();
+            double[] pattern = spectrum.Patterns[k], course = spectrum.Courses[k];
+            for (int i = 0; i < pattern.Length; i++)
+            {
+                for (int j = 0; j < course.Length; j++) sum[i + j] += pattern[i] * course[j];
+            }
         }
 
-        return reconstructedComponents;
-    }
-
-    /// <summary>
-    /// Sums of a [W, K] matrix along its W + K - 1 anti-diagonals (i = row + column), by skewing:
-    /// [X | 0_W] flattened and re-read with row length W + K - 1 shifts row j right by j, so the
-    /// column sums of the skewed matrix are the anti-diagonal sums.
-    /// </summary>
-    private Tensor<T> AntiDiagonalSums(Tensor<T> matrix)
-    {
-        int rows = matrix.Shape[0];
-        int columns = matrix.Shape[1];
-        int length = rows + columns - 1;
-        var widened = Engine.TensorConcatenate(new[] { matrix, new Tensor<T>(new[] { rows, rows }) }, 1)
-            .Reshape(new[] { rows * (columns + rows) });
-        var skewed = Engine.TensorSlice(widened, new[] { 0 }, new[] { rows * length }).Reshape(new[] { rows, length });
-        return Engine.ReduceSum(skewed, new[] { 0 }, false);
+        int shorter = Math.Min(spectrum.Patterns[0].Length, spectrum.Courses[0].Length);
+        return sum.Select((value, t) => value / Math.Min(Math.Min(t + 1, n - t), shorter)).ToArray();
     }
 }

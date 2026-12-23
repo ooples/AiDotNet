@@ -155,6 +155,8 @@ generated series and their components by statsmodels `seasonal_decompose` and `S
 .venv/Scripts/python -I scripts/reference-fixtures/timeseries_decompositions.py
 ```
 
+`ssa.py` writes `ssa.json` beside it for `SSADecompositionTests`, with numpy 2.5.5 and pyts 0.14.2.
+
 ## Scalers saved by a published release
 
 `released_scalers/` writes

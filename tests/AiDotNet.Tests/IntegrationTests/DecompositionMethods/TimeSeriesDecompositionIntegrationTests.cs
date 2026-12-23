@@ -154,7 +154,7 @@ public class TimeSeriesDecompositionIntegrationTests
     public async Task SSA_Construction_DoesNotThrow()
     {
         var ts = CreateSeasonalTimeSeries();
-        var decomp = new SSADecomposition<double>(ts, windowSize: 12, numberOfComponents: 3);
+        var decomp = new SSADecomposition<double>(ts, new SSADecompositionOptions<double> { WindowSize = 12, NumberOfComponents = 3 });
         Assert.NotNull(decomp);
     }
 
@@ -162,7 +162,7 @@ public class TimeSeriesDecompositionIntegrationTests
     public async Task SSA_GetComponents_ReturnsComponents()
     {
         var ts = CreateSeasonalTimeSeries();
-        var decomp = new SSADecomposition<double>(ts, windowSize: 12, numberOfComponents: 3);
+        var decomp = new SSADecomposition<double>(ts, new SSADecompositionOptions<double> { WindowSize = 12, NumberOfComponents = 3 });
         var components = decomp.GetComponents();
         Assert.NotNull(components);
         Assert.True(components.Count > 0, "SSA should produce components");
