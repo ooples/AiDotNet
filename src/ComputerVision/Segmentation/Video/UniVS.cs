@@ -80,15 +80,13 @@ public partial class UniVS<T> : Common.VideoSegmentationBase<T>
     // Only UniVS's OWN configuration lives here. _height, _width, _channels, _numClasses,
     // _useNativeMode, _onnxModelPath, _onnxSession, _optimizer, _disposed and _encoderLayerEnd all
     // come from VideoSegmentationBase -> SegmentationModelBase. _optimizer in particular still holds
-    // EXACTLY what the caller passed (the base never defaults it eagerly), which is what
-    // GetOrCreateBaseOptimizer below relies on.
+    // EXACTLY what the caller passed; the base defaults it lazily through CreateDefaultOptimizer,
+    // which UniVS overrides below with its tuned warmup Adam.
     private readonly UniVSModelSize _modelSize;
     private readonly int[] _channelDims;
     private readonly int _decoderDim;
     private readonly int[] _depths;
     private readonly double _dropRate;
-    private readonly bool _hasUserSuppliedOptimizer;
-    private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _baseTapeOptimizer;
     private bool _lazyShapesWarmed;
     #endregion
 
@@ -118,15 +116,14 @@ public partial class UniVS<T> : Common.VideoSegmentationBase<T>
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null,
         UniVSOptions? options = null)
-        // `optimizer` is passed straight through INCLUDING null, exactly as before: UniVS must NOT
-        // get a defaulted AdamW, because GetOrCreateBaseOptimizer below installs its own tuned
-        // warmup Adam whenever the caller supplied nothing. The base stores the argument verbatim
-        // and only ever defaults it lazily through the Optimizer property, which UniVS never reads.
+        // `optimizer` is passed straight through INCLUDING null. The base stores it verbatim, so a
+        // caller-supplied optimizer always wins; when it is null the base's Optimizer property
+        // (which the tape trainer reads via TrainingOptimizer) lazily calls CreateDefaultOptimizer,
+        // overridden below to install UniVS's tuned warmup Adam instead of the generic AdamW.
         : base(architecture, optimizer, lossFunction, Validated(options ??= new UniVSOptions()).NumClasses, maxTrackedObjects: 256)
     {
         _options = options; Options = _options;
         _modelSize = _options.ModelSize; _dropRate = _options.DropRate;
-        _hasUserSuppliedOptimizer = optimizer is not null;
         (_channelDims, _depths, _decoderDim) = GetModelConfig(_options.ModelSize);
         InitializeLayers();
         // Materialize every lazy conv/BN layer up front (one real eval-mode forward). DeepCopy /
@@ -198,23 +195,25 @@ public partial class UniVS<T> : Common.VideoSegmentationBase<T>
     private const double BackboneLearningRateMultiplier = 0.1;
 
     /// <summary>
-    /// Supplies the training optimizer. Honors a constructor-supplied optimizer; otherwise
-    /// uses a linear-warmup Adam at 1e-3 rather than the framework-default rate.
+    /// Creates UniVS's default training optimizer (used only when the constructor was given none):
+    /// a linear-warmup, linear-decay Adam at 1e-4 with the backbone at a tenth of the decoder's rate.
     /// </summary>
     /// <remarks>
+    /// This must be the CreateDefaultOptimizer override, not GetOrCreateBaseOptimizer: the tape
+    /// trainer resolves <c>TrainingOptimizer</c> first, which SegmentationModelBase maps to its lazily
+    /// defaulted Optimizer property, so a recipe placed only in GetOrCreateBaseOptimizer is never
+    /// reached and training silently ran the generic AdamW at 1e-3. A caller-supplied optimizer is
+    /// stored in _optimizer by the base and returned without ever calling this method.
+    /// <para>
     /// The from-scratch ResNet-50 backbone + Mask2Former-style decoder is a deep encoder-decoder
     /// whose per-pixel cross-entropy does NOT descend under a plain high-rate step — a loss probe
     /// showed the CE loss holding / rising (10.95 -> 11.11) with the default optimizer, i.e. the
-    /// deep stack overshoots. A small linear warmup into 1e-3 gives a stable monotonic descent
-    /// (same fix as ODISE's from-scratch SD-U-Net). Without this override the constructor-built
-    /// optimizer was never consulted at all (GetOrCreateBaseOptimizer fell through to the base
-    /// default), so training used an untuned rate.
+    /// deep stack overshoots. A small linear warmup gives a stable monotonic descent (same fix as
+    /// ODISE's from-scratch SD-U-Net).
+    /// </para>
     /// </remarks>
-    protected override IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> GetOrCreateBaseOptimizer()
+    protected override IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> CreateDefaultOptimizer()
     {
-        if (_hasUserSuppliedOptimizer && _optimizer is not null)
-            return _optimizer;
-
         // Mask2Former's recipe, which UniVS trains with (SOLVER.BACKBONE_MULTIPLIER = 0.1): the backbone learns at a
         // tenth of the decoder's rate. Without it Adam moves all 23.5M ResNet-50 weights by the full rate every step.
         for (int i = 0; i < _encoderLayerEnd && i < Layers.Count; i++)
@@ -223,12 +222,13 @@ public partial class UniVS<T> : Common.VideoSegmentationBase<T>
                 backboneLayer.LearningRateScale = BackboneLearningRateMultiplier;
         }
 
-        // Small warmup into 3e-4, then linear DECAY to ~0 over the training horizon. A loss probe
+        // Small warmup into 1e-4, then linear DECAY to ~0 over the training horizon. A loss probe
         // showed a held 1e-3 rate lets the deep from-scratch backbone DIVERGE over longer training
         // (MoreData: 50-iter loss 11.9 -> 200-iter loss 18.9). The lower peak rate plus a decay
         // phase keeps the descent monotonic across both the short (Training_ShouldReduceLoss) and
         // long (MoreData) invariants. totalSteps=300 comfortably covers MoreData's 200 iterations.
-        return _baseTapeOptimizer ??= new AdamOptimizer<T, Tensor<T>, Tensor<T>>(
+        // StepPerBatch: the tape trainer calls OnBatchEnd on this optimizer after every step.
+        return new AdamOptimizer<T, Tensor<T>, Tensor<T>>(
             this,
             new AiDotNet.Models.Options.AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
             {
@@ -242,6 +242,14 @@ public partial class UniVS<T> : Common.VideoSegmentationBase<T>
                     warmupInitLr: 0.00001)
             });
     }
+
+    /// <summary>
+    /// Kept only because it is shipped API; defers to the base, which returns the same
+    /// <c>Optimizer</c> (caller-supplied, else <see cref="CreateDefaultOptimizer"/>) that the tape
+    /// trainer already resolves through <c>TrainingOptimizer</c>, so there is one source of truth.
+    /// </summary>
+    protected override IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> GetOrCreateBaseOptimizer()
+        => base.GetOrCreateBaseOptimizer();
 
     /// <summary>
     /// Resolves each layer's lazy shape by running the REAL forward once, so serialize/clone
