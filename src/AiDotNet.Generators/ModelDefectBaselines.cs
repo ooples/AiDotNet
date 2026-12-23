@@ -125,7 +125,6 @@ internal static class ModelDefectBaselines
             "AiDotNet.VisionLanguage.Encoders.CLIPA<T>",
             "AiDotNet.VisionLanguage.Encoders.DeCLIP<T>",
             "AiDotNet.VisionLanguage.Encoders.DFNCLIP<T>",
-            "AiDotNet.VisionLanguage.Encoders.DINOv2<T>",
             "AiDotNet.VisionLanguage.Encoders.DINOv3<T>",
             "AiDotNet.VisionLanguage.Encoders.EVACLIP<T>",
             "AiDotNet.VisionLanguage.Encoders.FLIP<T>",

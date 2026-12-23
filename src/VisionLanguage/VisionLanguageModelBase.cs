@@ -424,20 +424,12 @@ public abstract partial class VisionLanguageModelBase<T> : NeuralNetworkBase<T>,
                 throw new ArgumentOutOfRangeException(nameof(std), "Channel standard deviations must be positive and finite.");
         }
 
-        int batches = image.Rank == 4 ? image.Shape[0] : 1;
-        int spatialSize = image.Length / batches / channels;
-        var values = ConversionsHelper.ToDoubles<T>(image.ToArray());
-        for (int batch = 0; batch < batches; batch++)
-        {
-            for (int c = 0; c < channels; c++)
-            {
-                int offset = (batch * channels + c) * spatialSize;
-                for (int i = 0; i < spatialSize; i++)
-                    values[offset + i] = (values[offset + i] - mean[c]) / std[c];
-            }
-        }
-
-        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(values), image._shape);
+        // Engine operations, not a host loop: gradients reach the image, and a compiled training step normalizes each new batch.
+        var perChannel = image.Rank == 4 ? new[] { 1, channels, 1, 1 } : new[] { channels, 1, 1 };
+        var shape = image.Shape.ToArray();
+        Tensor<T> Everywhere(double[] values) =>
+            Engine.TensorBroadcastTo(new Tensor<T>(ConversionsHelper.FromDoubles<T>(values), perChannel), shape);
+        return Engine.TensorDivide(Engine.TensorSubtract(image, Everywhere(mean)), Everywhere(std));
     }
 
     /// <summary>

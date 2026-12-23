@@ -3,13 +3,16 @@
 Two small models with random weights, built as dinov2/hub/backbones.py builds the published ones:
   plain      an MLP, no registers, positions resized with the offset of 0.1; some patches are masked.
   registers  a gated feed-forward block, two registers, positions resized with antialiasing.
-Each runs on images of its own size and of another size. The fixture records the weights under the names of the Hugging Face
-checkpoints, the tokens after the final norm, the mean squared class token as a loss, and that loss after one SGD step (lr 0.01).
+Each runs on images of its own size and of another size. The fixture records the weights (the plain model's under the names of
+the Hugging Face checkpoints, the other's under the original ones), the tokens after the final norm, the mean squared class token
+as a loss, and that loss after one SGD step (lr 0.01). Without masks it records the class tokens, the own size's patch tokens and
+the class tokens after one AdamW step (lr 0.001, weight decay 0.04, gradient norm clipped at 3) on the own size's loss.
 
 Usage: python tools/reference-data/dinov2_reference.py --repo <clone of the repository> [--write]
 Default: verify; --write: regenerate tests/AiDotNet.Tests/NeuralNetworks/ReferenceData/dinov2_reference.json.
 """
 import argparse
+import copy
 import json
 import os
 import sys
@@ -60,8 +63,20 @@ def compute(repo):
             for key, p in model.named_parameters():
                 p.copy_(1 + 0.1 * torch.randn_like(p) if p.dim() == 1 and not key.endswith("bias")
                         else (0.05 if key.endswith("bias") else 0.2) * torch.randn_like(p))
-        case = {"state": {k: {"shape": list(v.shape), "values": v.flatten().tolist()} for k, v in published(model.state_dict()).items()},
+        case = {"state": {k: {"shape": list(v.shape), "values": v.flatten().tolist()} for k, v in (published(model.state_dict()) if name == "plain" else model.state_dict()).items()},
                 "tokens": {}}
+
+        with torch.no_grad():
+            features = {size: model.forward_features(images[size]) for size in images}
+        case["class"] = {size: f["x_norm_clstoken"].flatten().tolist() for size, f in features.items()}
+        case["patches"] = features["own"]["x_norm_patchtokens"].flatten().tolist()
+        trained = copy.deepcopy(model)
+        optimizer = torch.optim.AdamW(trained.parameters(), lr=1e-3, betas=(0.9, 0.999), eps=1e-8, weight_decay=0.04)
+        (trained(images["own"]) ** 2).mean().backward()
+        torch.nn.utils.clip_grad_norm_(trained.parameters(), 3.0)
+        optimizer.step()
+        with torch.no_grad():
+            case["class_after_adamw"] = trained(images["own"]).flatten().tolist()
 
         def run():
             loss, tokens = 0.0, {}

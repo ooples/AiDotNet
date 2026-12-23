@@ -25,7 +25,7 @@ public class VisionTowerReferenceTests
         ImageHeight = 16, ImageWidth = 16, PatchSize = 4, Hidden = 16, Layers = 2, Heads = 2, Intermediate = 24,
     };
 
-    private static JsonElement Fixture(string name = "vision_tower_reference.json")
+    internal static JsonElement Fixture(string name = "vision_tower_reference.json")
     {
         string relative = Path.Combine("NeuralNetworks", "ReferenceData", name);
         string path = Path.Combine(AppContext.BaseDirectory, relative);
@@ -38,7 +38,7 @@ public class VisionTowerReferenceTests
         return JsonDocument.Parse(File.ReadAllText(path)).RootElement;
     }
 
-    private static double[] Values(JsonElement e) => e.EnumerateArray().Select(v => v.GetDouble()).ToArray();
+    internal static double[] Values(JsonElement e) => e.EnumerateArray().Select(v => v.GetDouble()).ToArray();
 
     private static (VisionTowerConfiguration Configuration, VisionTowerNames Names, bool Masked) Case(string name) => name switch
     {
@@ -84,7 +84,7 @@ public class VisionTowerReferenceTests
         _ => throw new ArgumentOutOfRangeException(nameof(name)),
     };
 
-    private static void AssertClose(double[] expected, Tensor<double> actual, string what)
+    internal static void AssertClose(double[] expected, Tensor<double> actual, string what)
     {
         Assert.Equal(expected.Length, actual.Length);
         var values = actual.Contiguous().ToArray();
@@ -232,7 +232,7 @@ public class VisionTowerReferenceTests
             var stored = state.GetProperty(key);
             Assert.Equal(stored.GetProperty("shape").EnumerateArray().Select(d => d.GetInt32()), shape);
             return Values(stored.GetProperty("values"));
-        }), plain ? VisionTowerNames.Dinov2 : VisionTowerNames.Dinov2Gated);
+        }), plain ? VisionTowerNames.Dinov2 : VisionTowerNames.Dinov2OriginalGated);
 
         var sizes = new (string Name, int Height, int Width)[] { ("own", 16, 16), ("other", 20, 12) };
         VisionTowerOutput<double> Encode((string Name, int Height, int Width) size) => tower.Forward(

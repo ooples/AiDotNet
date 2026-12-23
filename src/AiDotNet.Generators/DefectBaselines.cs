@@ -1493,7 +1493,6 @@ internal static class DefectBaselines
             "global::AiDotNet.VisionLanguage.Encoders.BiomedCLIP<T>",
             "global::AiDotNet.VisionLanguage.Encoders.CLIPA<T>",
             "global::AiDotNet.VisionLanguage.Encoders.DFNCLIP<T>",
-            "global::AiDotNet.VisionLanguage.Encoders.DINOv2<T>",
             "global::AiDotNet.VisionLanguage.Encoders.DINOv3<T>",
             "global::AiDotNet.VisionLanguage.Encoders.DeCLIP<T>",
             "global::AiDotNet.VisionLanguage.Encoders.EVACLIP<T>",

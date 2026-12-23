@@ -99,12 +99,12 @@ public class VisionEncoderOptions : ModelOptions
     public OnnxModelOptions OnnxOptions { get; set; } = new();
 
     /// <summary>
-    /// Gets or sets the initial learning rate.
+    /// Gets or sets the peak learning rate of the model's own optimizer. Null takes the paper's.
     /// </summary>
-    public double LearningRate { get; set; } = 1e-4;
+    public double? LearningRate { get; set; }
 
     /// <summary>
-    /// Gets or sets the weight decay for regularization.
+    /// Gets or sets the weight decay of the model's own optimizer. Null takes the paper's.
     /// </summary>
-    public double WeightDecay { get; set; } = 0.05;
+    public double? WeightDecay { get; set; }
 }

@@ -13340,7 +13340,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                 // EmbeddingDim = 128, NumHeads = 4 (32-d head) — the same architecture-preserving
                 // reduced-scale trick the robotics / perceiver VLAs above use, so every residual /
                 // attention / gradient / clone invariant runs, stably, in seconds. DINOv2 is only 12L
-                // but its paper default is ImageSize 518 / PatchSize 14 = 1369-token sequence (its
+                // but its paper default is ImageSize 518 / PatchSize 14 = 1369-token sequence (the siblings'
                 // native mode rebinds ImageSize = architecture.InputHeight, so the 112-px reduced
                 // input below shrinks it to a 64-token sequence); the wide siblings ViT / SAM (12L,
                 // 224-px) already fit and keep their paper defaults.
@@ -13348,7 +13348,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "inputType: AiDotNet.Enums.InputType.ThreeDimensional, " +
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
                     "inputHeight: 112, inputWidth: 112, inputDepth: 3, outputSize: 4), " +
-                    $"new AiDotNet.VisionLanguage.Encoders.{model.ClassName}Options {{ NumLayers = 4, EmbeddingDim = 128, NumHeads = 4 }})";
+                    $"new AiDotNet.VisionLanguage.Encoders.{model.ClassName}Options {{ ImageSize = 112, NumLayers = 4, EmbeddingDim = 128, NumHeads = 4 }})";
             }
             else if (model.ClassName == "DocOwl"
                      && typeName.StartsWith(

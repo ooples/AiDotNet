@@ -1,13 +1,11 @@
 using AiDotNet.LearningRateSchedulers;
 using AiDotNet.Enums;
 using AiDotNet.Attributes;
-using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
+using AiDotNet.ModelLoading;
 using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
-using AiDotNet.Onnx;
 using AiDotNet.Optimizers;
-using AiDotNet.VisionLanguage.Interfaces;
 
 namespace AiDotNet.VisionLanguage.Encoders;
 
@@ -18,9 +16,14 @@ namespace AiDotNet.VisionLanguage.Encoders;
 /// <remarks>
 /// <para>
 /// DINOv2 (Oquab et al., 2024) trains ViT with iBOT masked image modeling + DINO self-distillation
-/// on LVD-142M curated images. Register tokens reduce artifact patterns in attention maps. The model
-/// produces features usable for classification, segmentation, and depth estimation via linear probing.
+/// on LVD-142M curated images. The model produces features usable for classification, segmentation, and depth
+/// estimation via linear probing: <see cref="VisionTransformerEncoderBase{T}.EncodeImage"/> gives one vector per image and
+/// <see cref="VisionTransformerEncoderBase{T}.EncodePatches"/> one per patch.
 /// </para>
+/// <para>The defaults are ViT-B/14, <c>facebook/dinov2-base</c>; <see cref="DINOv2Options"/> lists the other sizes. The variants with
+/// register tokens (Darcet et al., 2024, "Vision Transformers Need Registers") have
+/// <see cref="DINOv2Options.UseRegisterTokens"/> set. Load the published weights with
+/// <see cref="VisionTransformerEncoderBase{T}.LoadPretrainedWeights"/>.</para>
 /// <para><b>References:</b>
 /// <list type="bullet"><item>Paper: "DINOv2: Learning Robust Visual Features without Supervision" (Oquab et al., 2024)</item></list></para>
 /// <para><b>For Beginners:</b> DINOv2 from Meta learns powerful visual features without any
@@ -34,13 +37,14 @@ namespace AiDotNet.VisionLanguage.Encoders;
 /// // Create a DINOv2 model for self-supervised visual feature extraction
 /// // producing universal features for classification, segmentation, and depth
 /// var architecture = new NeuralNetworkArchitecture&lt;double&gt;(
-///     inputType: InputType.TwoDimensional,
-///     taskType: NeuralNetworkTaskType.ImageClassification,
-///     inputHeight: 224, inputWidth: 224, inputDepth: 3, outputSize: 512);
+///     inputType: InputType.ThreeDimensional,
+///     taskType: NeuralNetworkTaskType.Regression,
+///     inputHeight: 224, inputWidth: 224, inputDepth: 3, outputSize: 768);
 ///
 /// var model = new DINOv2&lt;double&gt;(architecture, new DINOv2Options());
 /// var image = Tensor&lt;double&gt;.CreateRandom(3, 224, 224);   // [3, H, W] RGB, the architecture's input size
-/// Tensor&lt;double&gt; embedding = model.EncodeImage(image);
+/// Tensor&lt;double&gt; embedding = model.EncodeImage(image);    // [768]
+/// Tensor&lt;double&gt; patches = model.EncodePatches(image);    // [768, 16, 16]
 /// </code>
 /// </example>
 [ModelDomain(ModelDomain.Vision)]
@@ -56,136 +60,96 @@ namespace AiDotNet.VisionLanguage.Encoders;
     Year = 2024,
     Authors = "Oquab et al."
 )]
-[PaperOptimizer(OptimizerKind.AdamW, LearningRate = 1e-3, ReferenceBatchSize = 2048,
+[PaperOptimizer(OptimizerKind.AdamW, LearningRate = 1e-3, ReferenceBatchSize = 2048, MaxGradientNorm = 3,
                 WarmupSteps = 100000, MinLearningRate = 0,
                 Schedule = LearningRateSchedulerType.CosineAnnealing,
                 Source = "Oquab et al. 2023, Table 16: AdamW with a learning rate of 1e-3 and a batch "
                         + "size of 2048 for the S, B and L models, warming up over 100k iterations; the "
                         + "g model uses 3.5e-4 at a batch of 3072. No weight decay is declared because "
-                        + "the paper schedules it on a cosine of its own rather than holding one value.")]
-public partial class DINOv2<T> : VisionLanguageModelBase<T>, IVisualEncoder<T>
+                        + "the paper schedules it on a cosine of its own rather than holding one value. The official code clips "
+                        + "the gradient norm of the backbone at 3.")]
+public partial class DINOv2<T> : VisionTransformerEncoderBase<T>
 {
     private readonly DINOv2Options _options;
 
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
-    private bool _useNativeMode;
-    private bool _disposed;
+    private readonly bool _useNativeMode;
 
+    /// <summary>Creates a model that runs an exported ONNX graph.</summary>
+    /// <param name="architecture">The input's shape.</param>
+    /// <param name="modelPath">The graph.</param>
+    /// <param name="options">The settings; null for ViT-B/14.</param>
     public DINOv2(
         NeuralNetworkArchitecture<T> architecture,
         string modelPath,
         DINOv2Options? options = null
     )
-        : base(architecture)
+        : base(architecture, maxGradNorm: 3)
     {
         _options = options ?? new DINOv2Options();
         Options = _options;
         _useNativeMode = false;
-        base.ImageSize = _options.ImageSize;
-        base.ImageChannels = 3;
-        base.EmbeddingDim = _options.EmbeddingDim;
-        if (string.IsNullOrWhiteSpace(modelPath))
-            throw new ArgumentException("Model path cannot be null or empty.", nameof(modelPath));
-        if (!File.Exists(modelPath))
-            throw new FileNotFoundException($"ONNX model not found: {modelPath}", modelPath);
-        _options.ModelPath = modelPath;
-        OnnxModel = new OnnxModel<T>(modelPath, _options.OnnxOptions);
-        InitializeLayers();
+        UseOptions();
+        UseOnnx(modelPath);
     }
 
+    /// <summary>Creates a model with its own network, which can be trained and can load the published weights.</summary>
+    /// <param name="architecture">The input's shape. Images of other sizes work too.</param>
+    /// <param name="options">The settings; null for ViT-B/14.</param>
+    /// <param name="optimizer">The optimizer; null for the paper's.</param>
     public DINOv2(
         NeuralNetworkArchitecture<T> architecture,
         DINOv2Options? options = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null
     )
-        : base(architecture)
+        : base(architecture, maxGradNorm: 3)
     {
         _options = options ?? new DINOv2Options();
         Options = _options;
-        if (architecture.InputType == InputType.ThreeDimensional && architecture.InputHeight > 0)
-        {
-            if (architecture.InputWidth > 0 && architecture.InputWidth != architecture.InputHeight)
-                throw new ArgumentException(
-                    "DINOv2 native mode requires square images (InputWidth must equal InputHeight).",
-                    nameof(architecture)
-                );
-            if (architecture.InputDepth > 0 && architecture.InputDepth != 3)
-                throw new ArgumentException(
-                    "DINOv2 native mode requires 3-channel RGB input (InputDepth must equal 3).",
-                    nameof(architecture)
-                );
-            _options = new DINOv2Options(_options) { ImageSize = architecture.InputHeight };
-            Options = _options;
-        }
         _useNativeMode = true;
         _optimizer = optimizer
-    ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this)
-    ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this);
-        base.ImageSize = _options.ImageSize;
-        base.ImageChannels = 3;
-        base.EmbeddingDim = _options.EmbeddingDim;
+            ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this,
+                learningRateOverride: _options.LearningRate, weightDecayOverride: _options.WeightDecay)
+            ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this);
+        UseOptions();
         InitializeLayers();
     }
 
-    /// <inheritdoc />
-    public int EmbeddingDimension => _options.EmbeddingDim;
-    int IVisualEncoder<T>.ImageSize => _options.ImageSize;
-    int IVisualEncoder<T>.ImageChannels => 3;
+    private protected override VisionEncoderOptions EncoderOptions => _options;
 
-    /// <inheritdoc />
-    public Tensor<T> EncodeImage(Tensor<T> image)
+    private int Registers => _options.UseRegisterTokens ? _options.NumRegisterTokens : 0;
+
+    private protected override VisionTowerConfiguration TowerConfiguration()
     {
-        ThrowIfDisposed();
-        var p = PreprocessImage(image);
-        if (IsOnnxMode && OnnxModel is not null)
-            return L2Normalize(OnnxModel.Run(p));
-        var c = p;
-        foreach (var l in Layers)
-            c = l.Forward(c);
-        return L2Normalize(c);
+        int inner = _options.EmbeddingDim * _options.FfnMultiplier;
+        return new VisionTowerConfiguration
+        {
+            ImageHeight = _options.ImageSize, ImageWidth = _options.ImageSize, PatchSize = _options.PatchSize,
+            Hidden = _options.EmbeddingDim, Layers = _options.NumLayers, Heads = _options.NumHeads,
+            // The gated block keeps two thirds of the width, rounded up to a multiple of 8.
+            Intermediate = _options.UseSwiGLU ? (inner * 2 / 3 + 7) / 8 * 8 : inner,
+            GatedFeedForward = _options.UseSwiGLU, Activation = _options.UseSwiGLU ? VisionActivation.Silu : VisionActivation.Gelu,
+            RegisterTokens = Registers, MaskToken = true, LayerScale = _options.LayerScaleInit,
+            // The published models with registers resize the positions differently from those without.
+            PositionResize = Registers > 0 ? VisionPositionResize.BicubicAntialias : VisionPositionResize.BicubicOffset,
+            Dropout = _options.DropoutRate, DropPathRate = _options.DropPathRate, Initialization = VisionInitialization.Dinov2,
+        };
     }
 
-    protected override void InitializeLayers()
-    {
-        if (!_useNativeMode)
-            return;
-        if (Architecture.Layers is not null && Architecture.Layers.Count > 0)
-            Layers.AddRange(Architecture.Layers);
-        else
-            Layers.AddRange(
-                LayerHelper<T>.CreateDefaultViTLayers(
-                    _options.EmbeddingDim,
-                    _options.NumLayers,
-                    _options.NumHeads,
-                    _options.DropoutRate,
-                    patchSize: _options.PatchSize
-                )
-            );
-    }
-
-    /// <inheritdoc />
-    protected override Tensor<T> PredictCore(Tensor<T> input)
-    {
-        ThrowIfDisposed();
-        if (IsOnnxMode && OnnxModel is not null)
-            return OnnxModel.Run(input);
-        var c = input;
-        foreach (var l in Layers)
-            c = l.Forward(c);
-        return c;
-    }
+    private protected override VisionTowerNames CheckpointNames(TorchTensorSource checkpoint) =>
+        (checkpoint.Contains("cls_token"), _options.UseSwiGLU) switch
+        {
+            (true, false) => VisionTowerNames.Dinov2Original,
+            (true, true) => VisionTowerNames.Dinov2OriginalGated,
+            (false, false) => VisionTowerNames.Dinov2,
+            _ => VisionTowerNames.Dinov2Gated,
+        };
 
     /// <inheritdoc />
     /// <remarks>In this mode the weights belong to the loaded graph. The base refuses the
     /// write on every parameter surface, so the guard is stated once here instead of being
     /// repeated -- and cannot be applied to one surface and forgotten on another.</remarks>
     protected override bool SupportsParameterMutation => _useNativeMode;
-    /// <inheritdoc />
-    protected override Tensor<T> PreprocessImage(Tensor<T> image) =>
-        NormalizeImage(image, _options.ImageMean, _options.ImageStd);
-
-    /// <inheritdoc />
-    protected override Tensor<T> PostprocessOutput(Tensor<T> output) => output;
 
     /// <inheritdoc />
     public override ModelMetadata<T> GetModelMetadata()
@@ -199,26 +163,7 @@ public partial class DINOv2<T> : VisionLanguageModelBase<T>, IVisualEncoder<T>
             Complexity = _options.NumLayers,
         };
         m.AdditionalInfo["Architecture"] = "DINOv2";
-        m.AdditionalInfo["RegisterTokens"] = _options.NumRegisterTokens.ToString();
+        m.AdditionalInfo["RegisterTokens"] = Registers.ToString();
         return m;
-    }
-
-
-
-
-
-    private void ThrowIfDisposed()
-    {
-        if (_disposed)
-            throw new ObjectDisposedException(GetType().FullName ?? nameof(DINOv2<T>));
-    }
-
-    /// <inheritdoc />
-    protected override void Dispose(bool disposing)
-    {
-        if (_disposed)
-            return;
-        _disposed = true;
-        base.Dispose(disposing);
     }
 }

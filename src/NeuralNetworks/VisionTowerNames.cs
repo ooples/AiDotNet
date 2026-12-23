@@ -98,6 +98,20 @@ internal sealed record VisionTowerNames
         Down = "encoder.layer.{0}.mlp.weights_out",
     };
 
+    /// <summary>The original DINOv2 code's checkpoints (<c>dinov2_vitb14_pretrain.pth</c>).</summary>
+    public static VisionTowerNames Dinov2Original => Timm with
+    {
+        RegisterTokens = "register_tokens",
+        TokenShape = (name, rows, width) => name == "mask_token" ? new[] { rows, width } : new[] { 1, rows, width },
+    };
+
+    /// <summary>The same with a gated feed-forward block (ViT-g).</summary>
+    public static VisionTowerNames Dinov2OriginalGated => Dinov2Original with
+    {
+        GateAndUp = "blocks.{0}.mlp.w12",
+        Down = "blocks.{0}.mlp.w3",
+    };
+
     /// <summary>Hugging Face's <c>DINOv3ViTModel</c>.</summary>
     public static VisionTowerNames Dinov3 { get; } = new()
     {
