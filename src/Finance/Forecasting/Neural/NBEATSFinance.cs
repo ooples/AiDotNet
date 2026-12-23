@@ -377,7 +377,7 @@ public partial class NBEATSFinance<T> : ForecastingModelBase<T>
     /// </remarks>
     private void InitializeLikeReference()
     {
-        var random = RandomHelper.CreateSeededRandom(_options.Seed ?? 42);
+        var random = RandomHelper.CreateSeededRandom(InitializationSeed);
 
         // A block is its hidden stack (the first layer reads the lookback window), then the backcast and forecast heads.
         // Blocks that share weights are one block, initialized once.

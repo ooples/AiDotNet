@@ -181,6 +181,13 @@ public partial class NHiTSFinance<T> : ForecastingModelBase<T>
     /// <inheritdoc/>
     public override int PatchSize => 1;
 
+    /// <summary>One series: <c>[batch, LookbackWindow]</c> or <c>[batch, LookbackWindow, 1]</c>.</summary>
+    public override ModelInputShapeConstraint GetInputShapeConstraint()
+        => _lookbackWindow < 1
+            ? base.GetInputShapeConstraint()
+            : new ModelInputShapeConstraint(MinimumRank: 2, MinimumElementCount: 0, MaximumRank: 3,
+                ExactAxisSizes: new[] { 0, _lookbackWindow, 1 });
+
     /// <inheritdoc/>
     public override int Stride => 1;
 
@@ -349,7 +356,7 @@ public partial class NHiTSFinance<T> : ForecastingModelBase<T>
     // The layers start as the reference's do: nn.Linear's default (its "lecun_normal" choice leaves that in place).
     private void InitializeLikeReference()
     {
-        var random = RandomHelper.CreateSeededRandom(_options.Seed ?? 42);
+        var random = RandomHelper.CreateSeededRandom(InitializationSeed);
         for (int stack = 0; stack < _stackBlocks.Count; stack++)
         {
             int kernel = _poolingKernelSizes[stack], stepsPerKnot = _frequencyDownsampling?[stack] ?? kernel;

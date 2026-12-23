@@ -206,7 +206,7 @@ public partial class Autoformer<T> : ForecastingModelBase<T>
             _numFeatures, _numFeatures, _numFeatures, o.EmbeddingDim, o.NumAttentionHeads, o.NumEncoderLayers,
             o.NumDecoderLayers, o.FeedForwardDim, o.MovingAverageKernel, o.AutoCorrelationFactor, o.DropoutRate, o.UseGelu,
             TimeFeatures: 0, o.LabelLength, o.ForecastHorizon));
-        _network.InitializeLikeReference(RandomHelper.CreateSeededRandom(o.Seed ?? 42));
+        _network.InitializeLikeReference(RandomHelper.CreateSeededRandom(InitializationSeed));
         Layers.AddRange(layers);
     }
 

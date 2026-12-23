@@ -181,7 +181,7 @@ public partial class DeepAR<T> : ForecastingModelBase<T>, ITrainingObjectiveProv
         _network = new DeepARNetwork<T>(Engine, layers, new DeepARConfiguration(
             0, _options.HiddenSize, _options.NumLayers, _options.DropoutRate, _likelihood, _options.ScaleHandling,
             items, items > 0 ? _options.EmbeddingDimension : 0));
-        _network.InitializeLikeReference(RandomHelper.CreateSeededRandom(_options.Seed ?? 42));
+        _network.InitializeLikeReference(RandomHelper.CreateSeededRandom(InitializationSeed));
         Layers.AddRange(layers);
     }
 

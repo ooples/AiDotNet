@@ -995,6 +995,13 @@ public abstract class ForecastingModelBase<T> : FinancialModelBase<T>, IForecast
     }
 
     /// <summary>
+    /// The seed a forecaster draws its first weights from: an explicit seed of the architecture, then
+    /// <see cref="ModelOptions.Seed"/>, then 42.
+    /// </summary>
+    private protected int InitializationSeed
+        => Architecture.HasExplicitRandomSeed && Architecture.RandomSeed is int own ? own : Options?.Seed ?? 42;
+
+    /// <summary>
     /// Fills a dense layer with PyTorch's <c>nn.Linear</c> default, which the reference forecasters train from: weights
     /// and biases uniform in ±1/√<paramref name="inputs"/>. Any other layer keeps its own initialization.
     /// </summary>
