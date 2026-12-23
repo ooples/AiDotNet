@@ -188,7 +188,7 @@ public class LaggedCausalGraph<T>
     public CausalGraph<T> ToSummaryGraph()
     {
         var (weights, source, target) = SummaryParts();
-        return new CausalGraph<T>(weights, (string[])FeatureNames.Clone(), source, target) { IsLaggedSummary = true };
+        return new CausalGraph<T>(weights, (string[])FeatureNames.Clone(), source, target);
     }
 
     /// <summary>

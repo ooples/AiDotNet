@@ -70,9 +70,6 @@ public class CausalDiscoveryOptions : ModelOptions
         DefaultKlWeight = other.DefaultKlWeight;
         MaxKlWeight = other.MaxKlWeight;
         UseKlWarmUp = other.UseKlWarmUp;
-        ConditionSelectionAlpha = other.ConditionSelectionAlpha;
-        MinLag = other.MinLag;
-        FalseDiscoveryRateMethod = other.FalseDiscoveryRateMethod;
         MaxPathLength = other.MaxPathLength;
         WeightDecay = other.WeightDecay;
         ColliderPriority = other.ColliderPriority;
@@ -161,8 +158,8 @@ public class CausalDiscoveryOptions : ModelOptions
     public double? EdgeThreshold { get; set; }
 
     /// <summary>
-    /// Maximum conditioning set size for constraint-based methods. Default: null (no limit for PC, FCI and
-    /// PCMCI, 3 for the others).
+    /// Maximum conditioning set size for constraint-based methods. Default: null (no limit for PC and FCI,
+    /// 3 for the others).
     /// </summary>
     /// <remarks>
     /// <para>Limits the size of conditioning sets tested in PC/FCI algorithms.
@@ -269,8 +266,7 @@ public class CausalDiscoveryOptions : ModelOptions
     }
 
     /// <summary>
-    /// Maximum lag order for time-series causal discovery methods. Default: null (1 for PCMCI and VAR-LiNGAM, 3 for the
-    /// others).
+    /// Maximum lag order for time-series causal discovery methods. Default: null (1 for VAR-LiNGAM, 3 for the others).
     /// </summary>
     /// <remarks>
     /// <para>Controls how many past time steps are considered for lagged effects in methods
@@ -425,32 +421,6 @@ public class CausalDiscoveryOptions : ModelOptions
     /// <see cref="MaxKlWeight"/> over the first 25% of epochs. When false, uses a fixed weight.</para>
     /// </remarks>
     public bool? UseKlWarmUp { get; set; }
-
-    /// <summary>
-    /// Significance level of the condition-selection step of PCMCI. Default: null (0.2).
-    /// </summary>
-    /// <remarks>
-    /// <para>A lagged variable stays in the conditioning sets while its p-value is at most this level. Larger values keep
-    /// more conditions. <see cref="SignificanceLevel"/> is the level of the final tests. Any other method throws when
-    /// this is set.</para>
-    /// </remarks>
-    public double? ConditionSelectionAlpha { get; set; }
-
-    /// <summary>
-    /// Shortest lag that PCMCI tests, from 0 to <see cref="MaxLag"/>. Default: null (0).
-    /// </summary>
-    /// <remarks>
-    /// <para>Set 1 to leave out links between values of the same time. Any other method throws when this is set.</para>
-    /// </remarks>
-    public int? MinLag { get; set; }
-
-    /// <summary>
-    /// How PCMCI corrects the p-values of its lagged links for the number of tests. Default: null (no correction).
-    /// </summary>
-    /// <remarks>
-    /// <para>Links at lag 0 are not corrected, as in tigramite. Any other method throws when this is set.</para>
-    /// </remarks>
-    public FalseDiscoveryRateMethod? FalseDiscoveryRateMethod { get; set; }
 
     /// <summary>
     /// Longest discriminating path, in edges, that orientation rule R4 of FCI uses. Default: null (no limit).

@@ -19,7 +19,7 @@ namespace AiDotNet.CausalDiscovery;
 /// the relation that is left after the third variable is accounted for.
 /// </para>
 /// </remarks>
-internal sealed class GaussianStatistics : IIndependenceTest
+internal sealed partial class GaussianStatistics : IIndependenceTest
 {
     /// <summary>Residual share of variance below which a variable counts as fully explained by the others.</summary>
     private const double RedundantShare = 1e-12;
@@ -96,43 +96,6 @@ internal sealed class GaussianStatistics : IIndependenceTest
     public double Correlation(int i, int j) => _correlation[i * Variables + j];
 
     /// <summary>
-    /// Partial correlation of <paramref name="i"/> and <paramref name="j"/> given the first
-    /// <paramref name="count"/> entries of <paramref name="given"/>, or NaN when the given variables determine one of
-    /// the two exactly, so that nothing is left to correlate.
-    /// </summary>
-    public double PartialCorrelation(int i, int j, int[] given, int count)
-    {
-        if (IsConstant(i) || IsConstant(j)) return 0;
-        if (count == 0) return Correlation(i, j);
-
-        // Cholesky factor of the correlation matrix ordered (given, i, j).
-        int k = count + 2;
-        var factor = Work(k * k);
-        for (int c = 0; c <= count; c++)
-        {
-            int column = c < count ? given[c] : i;
-            double pivot = 1;
-            for (int m = 0; m < c; m++) pivot -= factor[c * k + m] * factor[c * k + m];
-            bool redundant = pivot <= RedundantShare;
-            if (redundant && c == count) return double.NaN;
-
-            double inverseRoot = redundant ? 0 : 1 / Math.Sqrt(pivot);
-            for (int r = c + 1; r < k; r++)
-            {
-                int row = r < count ? given[r] : r == count ? i : j;
-                double value = Correlation(row, column);
-                for (int m = 0; m < c; m++) value -= factor[r * k + m] * factor[c * k + m];
-                factor[r * k + c] = value * inverseRoot;
-            }
-        }
-
-        double remaining = 1;
-        int last = (k - 1) * k;
-        for (int m = 0; m < count; m++) remaining -= factor[last + m] * factor[last + m];
-        return remaining <= RedundantShare ? double.NaN : factor[last + count] / Math.Sqrt(remaining);
-    }
-
-    /// <summary>
     /// Two-sided p-value of Fisher's z-test that <paramref name="i"/> and <paramref name="j"/> are independent given
     /// the first <paramref name="count"/> entries of <paramref name="given"/>. It is 1 when there are too few samples
     /// to test, and 0 when the partial correlation is undefined: deterministic relations give no evidence of
@@ -153,20 +116,6 @@ internal sealed class GaussianStatistics : IIndependenceTest
     }
 
     double IIndependenceTest.PValue(int i, int j, int[] given, int count) => FisherZPValue(i, j, given, count);
-
-    /// <summary>
-    /// Two-sided p-value of Student's t-test for a partial correlation of <paramref name="observations"/> samples
-    /// given <paramref name="count"/> variables; 1 when there are too few samples.
-    /// </summary>
-    public static double StudentPValue(double partialCorrelation, int observations, int count)
-    {
-        int degreesOfFreedom = observations - count - 2;
-        if (degreesOfFreedom < 1) return 1;
-        double unexplained = 1 - partialCorrelation * partialCorrelation;
-        if (unexplained <= 0) return 0;
-        double t = Math.Abs(partialCorrelation) * Math.Sqrt(degreesOfFreedom / unexplained);
-        return Math.Min(1, 2 * StatisticalSpecialFunctions.StudentTSurvival(t, degreesOfFreedom));
-    }
 
     /// <summary>
     /// Natural logarithm of the residual variance (divisor n) of <paramref name="target"/> regressed on

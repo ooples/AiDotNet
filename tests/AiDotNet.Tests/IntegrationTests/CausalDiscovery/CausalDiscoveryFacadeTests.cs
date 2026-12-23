@@ -66,7 +66,6 @@ public class CausalDiscoveryFacadeTests
     [InlineData(CausalDiscoveryAlgorithmType.DAGMALinear)]
     [InlineData(CausalDiscoveryAlgorithmType.DirectLiNGAM)]
     [InlineData(CausalDiscoveryAlgorithmType.ICALiNGAM)]
-    [InlineData(CausalDiscoveryAlgorithmType.PCMCI)]
     [InlineData(CausalDiscoveryAlgorithmType.VARLiNGAM)]
     public async Task Result_SurvivesSaveLoadAndClone(CausalDiscoveryAlgorithmType type)
     {
@@ -93,7 +92,7 @@ public class CausalDiscoveryFacadeTests
             Assert.Equal(built.ElapsedTime, restored.ElapsedTime);
             AssertSame(built.Graph, restored.Graph);
 
-            if (type is not (CausalDiscoveryAlgorithmType.PCMCI or CausalDiscoveryAlgorithmType.VARLiNGAM))
+            if (type != CausalDiscoveryAlgorithmType.VARLiNGAM)
             {
                 Assert.Null(restored.LaggedGraph);
                 continue;
