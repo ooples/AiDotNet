@@ -179,8 +179,10 @@ public class ModelOptionsLearningRateTests
 
         var set = Options(Build(new TabNetOptions<double> { LearningRate = 0.005, LearningRateDecayRate = 0.5, LearningRateDecaySteps = 2 }));
         Assert.Equal(0.005, set.InitialLearningRate);
-        var schedule = Assert.IsType<StepLRScheduler>(set.LearningRateScheduler);
-        Assert.Equal(new[] { 0.005, 0.0025, 0.0025, 0.00125 }, Enumerable.Range(0, 4).Select(_ => schedule.Step()).ToArray());
+        var schedule = Assert.IsType<ExponentialLRScheduler>(set.LearningRateScheduler);
+        // Halved over two steps, smoothly: 0.005 * 0.5^(step / 2), as the authors' tf.train.exponential_decay.
+        foreach (double expected in new[] { 0.0035355339059327377, 0.0025, 0.0017677669529663688, 0.00125 })
+            Assert.Equal(expected, schedule.Step(), 12);
     }
 
     [PaperOptimizer(OptimizerKind.Muon, LearningRate = 1e-4, WeightDecay = 0.1, Momentum = 0.9, Beta1 = 0.8, Beta2 = 0.9,

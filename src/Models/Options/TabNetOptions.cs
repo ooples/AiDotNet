@@ -234,7 +234,7 @@ public class TabNetOptions<T> : RiskModelOptions<T>
     public double LearningRate { get; set; } = 0.02;
 
     /// <summary>
-    /// Gets or sets the factor the learning rate is multiplied by every <see cref="LearningRateDecaySteps"/> steps.
+    /// Gets or sets the factor the learning rate falls by, smoothly, over every <see cref="LearningRateDecaySteps"/> steps.
     /// </summary>
     /// <value>Defaults to 0.95, the paper's Forest Cover Type schedule.</value>
     public double LearningRateDecayRate { get; set; } = 0.95;
