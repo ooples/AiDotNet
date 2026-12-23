@@ -110,7 +110,7 @@ public abstract partial class NonLinearRegressionBase<T> : INonLinearRegression<
     /// instead of learning general patterns (regularization).
     /// </para>
     /// </remarks>
-    protected NonLinearRegressionOptions Options { get; private set; }
+    protected NonLinearRegressionOptions Options { get; private protected set; }
 
     /// <inheritdoc/>
     public virtual ModelOptions GetOptions() => Options;
@@ -784,6 +784,14 @@ public abstract partial class NonLinearRegressionBase<T> : INonLinearRegression<
         Regularization = RegularizationFactory.CreateRegularization<T, Matrix<T>, Vector<T>>(regularizationOptions);
 
         NumOps = MathHelper.GetNumericOperations<T>();
+        AfterDeserialize();
+    }
+
+    /// <summary>
+    /// Runs after a saved model was read completely, for models that turn an older layout into the current one.
+    /// </summary>
+    private protected virtual void AfterDeserialize()
+    {
     }
 
     /// <summary>
@@ -1257,7 +1265,8 @@ public abstract partial class NonLinearRegressionBase<T> : INonLinearRegression<
             var lossCurrent = loss.CalculateLoss(predictions, target);
             var alphaGradients = Engine.Divide(
                 Engine.Subtract(new Vector<T>(lossesPlus), Engine.Fill(alphaCount, lossCurrent)), epsilon);
-            alphaGradients.AsSpan().CopyTo(gradients.AsWritableSpan());
+            // The bias comes first, as in GetParameters.
+            alphaGradients.AsSpan().CopyTo(gradients.AsWritableSpan().Slice(1));
         }
 
         // Gradient for bias term
@@ -1271,7 +1280,7 @@ public abstract partial class NonLinearRegressionBase<T> : INonLinearRegression<
 
             var lossCurrentB = loss.CalculateLoss(predictions, target);
 
-            gradients[Alphas.Length] = NumOps.Divide(NumOps.Subtract(lossPlusB, lossCurrentB), epsilon);
+            gradients[0] = NumOps.Divide(NumOps.Subtract(lossPlusB, lossCurrentB), epsilon);
         }
         finally
         {

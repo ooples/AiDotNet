@@ -31018,3 +31018,21 @@ AiDotNet.Models.Options.SVMOptions<T>.Validate() -> void
 *REMOVED*override AiDotNet.Classification.SVM.SupportVectorClassifier<T>.RegisterGeneratedState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 *REMOVED*override AiDotNet.Classification.SVM.SupportVectorClassifier<T>.RegisterGeneratedParameterComponents(AiDotNet.Models.Parameters.ParameterComponentRegistry<T>! registry) -> void
 *REMOVED*override AiDotNet.Classification.SVM.NuSupportVectorClassifier<T>.RegisterGeneratedParameterComponents(AiDotNet.Models.Parameters.ParameterComponentRegistry<T>! registry) -> void
+AiDotNet.Models.Options.SupportVectorRegressionOptions.Shrinking.get -> bool
+AiDotNet.Models.Options.SupportVectorRegressionOptions.Shrinking.set -> void
+AiDotNet.Models.Options.SupportVectorRegressionOptions.CacheSize.get -> double
+AiDotNet.Models.Options.SupportVectorRegressionOptions.CacheSize.set -> void
+AiDotNet.Models.Options.SupportVectorRegressionOptions.Validate() -> void
+override AiDotNet.Regression.SupportVectorRegression<T>.SupportsSampleWeights.get -> bool
+override AiDotNet.Regression.SupportVectorRegression<T>.TrainWeighted(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y, AiDotNet.Tensors.LinearAlgebra.Vector<T>? sampleWeights) -> void
+AiDotNet.Regression.SupportVectorRegression<T>.IterationCount.get -> int?
+AiDotNet.Regression.SupportVectorRegression<T>.Converged.get -> bool?
+AiDotNet.Regression.SupportVectorRegression<T>.StopReason.get -> AiDotNet.Enums.SolverStopReason?
+AiDotNet.Regression.SupportVectorRegression<T>.StopMessage.get -> string?
+AiDotNet.Regression.SupportVectorRegression<T>.ObjectiveHistory.get -> AiDotNet.Tensors.LinearAlgebra.Vector<T>?
+AiDotNet.Regression.SupportVectorRegression<T>.TrainingEpochCallback.get -> System.Func<AiDotNet.Interfaces.TrainingProgress<T>!, bool>?
+AiDotNet.Regression.SupportVectorRegression<T>.TrainingEpochCallback.set -> void
+*REMOVED*AiDotNet.Regression.SupportVectorRegression<T>.SupportVectorRegression(AiDotNet.Models.Options.SupportVectorRegressionOptions? options = null, AiDotNet.Interfaces.IRegularization<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>? regularization = null) -> void
+AiDotNet.Regression.SupportVectorRegression<T>.SupportVectorRegression(AiDotNet.Models.Options.SupportVectorRegressionOptions? options = null) -> void
+override AiDotNet.Regression.SupportVectorRegression<T>.Train(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> void
+override AiDotNet.Regression.SupportVectorRegression<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void

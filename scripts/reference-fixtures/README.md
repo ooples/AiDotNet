@@ -64,6 +64,12 @@ The probabilities depend on random folds, so the file holds their mean and sprea
 and `NuSupportVectorClassifierPaperTests` read it. `svm-0.236.1.json` holds files written by the published AiDotNet 0.236.1
 package and what that version predicted, for the tests that load older files.
 
+## Support vector regression
+
+`svr.py` writes `ModelFamilyTests/Regression/ReferenceData/svr.json`: scikit-learn 1.10.0's `SVR` with every kernel and row
+weights, solved to double precision. `SupportVectorRegressionPaperTests` reads it, and `svr-0.236.1.json`, which holds files
+written by the published AiDotNet 0.236.1 package and what that version predicted.
+
 ## Linear support vector classifier
 
 `linear_svm.py` writes `ModelFamilyTests/Classification/ReferenceData/linear-svm.json`: scikit-learn 1.10.0's `LinearSVC` with

@@ -1,3 +1,4 @@
+using AiDotNet.Enums;
 using AiDotNet.Onnx;
 
 namespace AiDotNet.Regression;
@@ -118,8 +119,7 @@ public partial class GradientBoostingRegression<T> : IOnnxExportableModel
 public partial class SupportVectorRegression<T> : IOnnxExportableModel
 {
     /// <inheritdoc/>
-    public int OnnxInputFeatureCount =>
-        _useOLS && _olsCoefficients is not null ? _olsCoefficients.Length : SupportVectors.Rows == 0 ? 0 : SupportVectors.Columns;
+    public int OnnxInputFeatureCount => SupportVectors.Columns;
 
     /// <inheritdoc/>
     public OnnxLayerOutputs ConvertToOnnx(OnnxGraphBuilder builder, OnnxLayerInputs inputs)
@@ -127,20 +127,21 @@ public partial class SupportVectorRegression<T> : IOnnxExportableModel
         if (builder is null) throw new ArgumentNullException(nameof(builder));
         if (inputs is null) throw new ArgumentNullException(nameof(inputs));
 
-        // Models saved before the kernel fit was restored predict from a linear fit.
-        if (_useOLS && _olsCoefficients is not null)
+        float bias = (float)NumOps.ToDouble(B);
+        int count = SupportVectors.Rows;
+        if (count == 0)
         {
-            return new OnnxLayerOutputs(OnnxClassicalModelWriter.Affine(
-                builder, inputs.Primary, OnnxClassicalModelWriter.ToFloats(_olsCoefficients), (float)NumOps.ToDouble(_olsIntercept)));
+            // Without support vectors the prediction is constant; a precomputed kernel is weighted column by column.
+            var weights = new float[SupportVectors.Columns];
+            for (int s = 0; s < _supportRows.Length; s++) weights[_supportRows[s]] = (float)NumOps.ToDouble(Alphas[s]);
+            return new OnnxLayerOutputs(OnnxClassicalModelWriter.Affine(builder, inputs.Primary, weights, bias));
         }
 
         // K(x, support vectors) · alphas + b, with the gamma the fit resolved.
-        int count = SupportVectors.Rows;
-        var alphas = Alphas.Length == count ? Alphas : Alphas.GetSubVector(0, count);
         return new OnnxLayerOutputs(OnnxClassicalModelWriter.KernelExpansion(
             builder, inputs.Primary, OnnxClassicalModelWriter.ToFloats(SupportVectors), count, SupportVectors.Columns,
-            OnnxClassicalModelWriter.ToFloats(alphas), (float)NumOps.ToDouble(B), Options.KernelType,
-            (float)Options.Gamma, (float)Options.Coef0, Options.PolynomialDegree, GetType().Name));
+            OnnxClassicalModelWriter.ToFloats(Alphas), bias, (KernelType)_fitKernel,
+            (float)_fitGamma, (float)_fitCoef0, _fitDegree, GetType().Name));
     }
 }
 

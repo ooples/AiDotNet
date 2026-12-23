@@ -1,5 +1,7 @@
 using AiDotNet.Attributes;
+using AiDotNet.Classification.SVM;
 using AiDotNet.Enums;
+using AiDotNet.Solvers.QuadraticProgramming;
 
 namespace AiDotNet.Regression;
 
@@ -26,11 +28,15 @@ namespace AiDotNet.Regression;
 /// - You want to draw a line (or curve) through your data points
 /// - Instead of drawing the line directly through the points, you create a tunnel of a certain width
 /// - You try to include as many points as possible inside this tunnel
-/// - Points outside the tunnel are called "support vectors" and help define its shape
+/// - Points on its edge or outside are called "support vectors"; they alone define its shape
 /// 
 /// For example, when predicting house prices, SVR would create a tunnel through the data
 /// that captures the general trend while allowing some houses to fall outside the tunnel
 /// if they're unusually priced for their features.
+/// </para>
+/// <para>
+/// The model is that of LIBSVM and scikit-learn's SVR: it minimizes 1/2 |w|^2 + C sum_i max(0, |y_i - f(x_i)| - epsilon),
+/// where the weight of a row multiplies its C.
 /// </para>
 /// </remarks>
 /// <example>
@@ -59,459 +65,281 @@ namespace AiDotNet.Regression;
 [ModelComplexity(ModelComplexity.Medium)]
 [ModelInput(typeof(Matrix<>), typeof(Vector<>))]
 [ResearchPaper("A Tutorial on Support Vector Regression", "https://doi.org/10.1023/B:STCO.0000035301.49549.88", Year = 2004, Authors = "Alex J. Smola, Bernhard Scholkopf")]
-public partial class SupportVectorRegression<T> : NonLinearRegressionBase<T>
+public partial class SupportVectorRegression<T> : NonLinearRegressionBase<T>, IFitReport<T>, ITrainingEpochReporter<T>
 {
-    /// <inheritdoc/>
-    /// <summary>
-    /// Configuration options for the Support Vector Regression model.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// These options control key aspects of the SVR algorithm, including:
-    /// - Epsilon: The width of the tube within which no penalty is given to errors
-    /// - C: The regularization parameter that balances fitting the data vs. keeping the model simple
-    /// - MaxIterations: The maximum number of optimization iterations to perform
-    /// - KernelType: The type of kernel function to use for transforming the data
-    /// </para>
-    /// <para><b>For Beginners:</b> These settings control how your model learns from data:
-    /// 
-    /// - Epsilon: How wide your tunnel is (wider = more tolerant of errors)
-    /// - C: How strictly you want to fit your data (higher = follows data more closely)
-    /// - MaxIterations: How many attempts the model makes to improve itself
-    /// - KernelType: What kind of shape your tunnel can take (straight, curved, etc.)
-    /// 
-    /// These parameters let you balance between a model that fits your training data very closely
-    /// (which might not generalize well) and one that's too simple to capture important patterns.
-    /// </para>
-    /// </remarks>
-    private readonly SupportVectorRegressionOptions _options;
+    // What prediction needs from the options. It is saved with the model, so changing an option does not change a trained model.
+    private int _fitKernel;
+    private double _fitGamma;
+    private double _fitCoef0;
+    private int _fitDegree;
 
-    /// <inheritdoc/>
-    public override ModelOptions GetOptions() => _options;
+    // With a precomputed kernel, the support vectors as columns of the kernel matrix.
+    private int[] _supportRows = Array.Empty<int>();
+
+    // Turns the state of an older file into this version's; set while such a file is read.
+    private Action? _restoreOlder;
+
+    private int _iterationCount = -1;
+    private int _stopReason = -1;
+    private string _stopMessage = string.Empty;
+    private Vector<T> _objectiveHistory = new Vector<T>(0);
 
     /// <summary>
-    /// Creates a new Support Vector Regression model.
+    /// Creates a support vector regression.
     /// </summary>
-    /// <param name="options">
-    /// Optional configuration settings for the SVR model. These settings control aspects like:
-    /// - The width of the epsilon-insensitive tube (epsilon)
-    /// - The regularization parameter (C)
-    /// - The type of kernel function to use
-    /// If not provided, default options will be used.
-    /// </param>
-    /// <param name="regularization">
-    /// Optional regularization method to prevent overfitting.
-    /// If not provided, no additional regularization will be applied beyond the built-in regularization of SVR.
-    /// </param>
+    /// <param name="options">The options, or null for scikit-learn's defaults.</param>
     /// <remarks>
-    /// <para>
-    /// This constructor creates a new Support Vector Regression model with the specified configuration options
-    /// and regularization method. If options are not provided, default values are used.
-    /// </para>
-    /// <para><b>For Beginners:</b> This method sets up a new SVR model before training.
-    /// 
-    /// Think of it like configuring a new tool:
-    /// - You can use the default settings (by not specifying options)
-    /// - Or you can customize how it works (by providing specific options)
-    /// - The regularization parameter provides extra protection against overfitting
-    /// 
-    /// After setting up the model with these options, you'll need to train it on your data
-    /// to find the support vectors and coefficients that best describe your data pattern.
-    /// </para>
+    /// <para><b>For Beginners:</b> Start with the defaults and scale your features to similar ranges. If the predictions are too
+    /// flat, raise C; if they follow the noise, lower it or raise Epsilon.</para>
     /// </remarks>
-    public SupportVectorRegression(SupportVectorRegressionOptions? options = null, IRegularization<T, Matrix<T>, Vector<T>>? regularization = null)
-        : base(options ??= new SupportVectorRegressionOptions(), regularization)
+    public SupportVectorRegression(SupportVectorRegressionOptions? options = null)
+        : base(options ?? new SupportVectorRegressionOptions())
     {
-        // One options instance for this class and the base: the kernel reads the base's, so a default-constructed
-        // model must not carry a second, separate NonLinearRegressionOptions with the base class's own defaults.
-        _olsIntercept = NumOps.Zero;
-        _options = options;
     }
 
-    /// <summary>
-    /// SVR uses SMO algorithm — random parameter injection is not applicable.
-    /// </summary>
-        /// <remarks>
-    /// Expressed as a capability, not as a count. A zero ParameterCount also suppresses
-    /// injection -- that is why this was written that way -- but it overloads a COUNT to carry
-    /// a CAPABILITY: the model does have parameters (the base getter returns its coefficients
-    /// and intercept), so the count contradicted the vector and anything pairing the two by
-    /// length saw parameters the model claimed not to have.
-    /// </remarks>
+    private new SupportVectorRegressionOptions Options => (SupportVectorRegressionOptions)base.Options;
+
+    /// <inheritdoc/>
+    public override ModelOptions GetOptions() => Options;
+
+    /// <inheritdoc/>
+    /// <remarks>False: training starts from zero, so there is nothing to initialize.</remarks>
     public override bool SupportsParameterInitialization => false;
 
+    /// <inheritdoc/>
+    public override bool SupportsSampleWeights => true;
+
     /// <summary>
-    /// Optimizes the SVR model using the provided input data and target values.
+    /// Gets how many steps the solver took, or null before training. A step changes two multipliers.
     /// </summary>
-    /// <param name="x">The input feature matrix, where rows represent observations and columns represent features.</param>
-    /// <param name="y">The target values vector containing the actual output values to predict.</param>
+    public int? IterationCount => _iterationCount < 0 ? null : _iterationCount;
+
+    /// <summary>
+    /// Gets whether training met <see cref="NonLinearRegressionOptions.Tolerance"/>, or null before training.
+    /// </summary>
+    public bool? Converged => _stopReason < 0 ? null : _stopReason == (int)SolverStopReason.Converged;
+
+    /// <summary>Gets why training stopped, or null before training.</summary>
+    public SolverStopReason? StopReason => _stopReason < 0 ? null : (SolverStopReason)_stopReason;
+
+    /// <summary>Gets what went wrong in training, or null when nothing did.</summary>
+    public string? StopMessage => _stopMessage.Length == 0 ? null : _stopMessage;
+
+    /// <summary>
+    /// Gets the dual objective, which training minimizes, or null before training: at the start and after every round of up
+    /// to 1,000 solver steps.
+    /// </summary>
+    public Vector<T>? ObjectiveHistory => _objectiveHistory.Length == 0 ? null : _objectiveHistory.Clone();
+
+    /// <inheritdoc/>
     /// <remarks>
-    /// <para>
-    /// This method implements the core optimization for SVR. It:
-    /// 1. Applies regularization to the input matrix
-    /// 2. Uses the Sequential Minimal Optimization (SMO) algorithm to find the optimal parameters
-    /// 3. Applies regularization to the resulting alpha coefficients
-    /// 
-    /// The SMO algorithm is an efficient way to solve the quadratic programming problem
-    /// that arises when training an SVR model.
-    /// </para>
-    /// <para><b>For Beginners:</b> This method finds the best tunnel through your data points.
-    /// 
-    /// The process works like this:
-    /// 
-    /// 1. The model prepares your data with regularization (like smoothing it out)
-    /// 2. It uses a special algorithm (SMO) to find the optimal tunnel shape
-    /// 3. It identifies which points (support vectors) are most important for defining this tunnel
-    /// 4. It calculates how much influence each support vector should have on predictions
-    /// 
-    /// After optimization, the model knows exactly how to predict new values based on
-    /// the patterns it found in your training data.
-    /// </para>
+    /// It is called after every round of up to 1,000 solver steps with the dual objective. Returning false ends the
+    /// search; the model can still predict.
     /// </remarks>
-    /// <summary>
-    /// Returns all features since SVR uses kernel-based predictions across all features.
-    /// </summary>
-    public override IEnumerable<int> GetActiveFeatureIndices()
+    [Newtonsoft.Json.JsonIgnore]
+    public Func<TrainingProgress<T>, bool>? TrainingEpochCallback { get; set; }
+
+    private bool IsPrecomputed => _fitKernel == (int)KernelType.Precomputed;
+
+    /// <inheritdoc/>
+    public override void Train(Matrix<T> x, Vector<T> y) => TrainWeighted(x, y, null);
+
+    /// <inheritdoc/>
+    protected override void OptimizeModel(Matrix<T> x, Vector<T> y) => TrainWeighted(x, y, null);
+
+    /// <inheritdoc/>
+    protected override void TrainWeighted(Matrix<T> x, Vector<T> y, Vector<T>? sampleWeights)
     {
-        if (_useOLS && _olsCoefficients is not null)
-            return Enumerable.Range(0, _olsCoefficients.Length);
-        return base.GetActiveFeatureIndices();
-    }
-
-    private bool _useOLS;
-
-    // Whether gamma is scikit-learn's 'scale', resolved from each training set (so a retrain on other data
-    // re-resolves it rather than reusing the previous data's value).
-    private bool _scaleGamma;
-
-    /// <summary>
-    /// scikit-learn's gamma = 'scale': 1 / (n_features * Var(X)) with the population variance over every entry of
-    /// X, or 1 when that variance is zero.
-    /// </summary>
-    private double ScaleGamma(Matrix<T> x)
-    {
-        int count = x.Rows * x.Columns;
-        if (count == 0)
+        Options.Validate();
+        ValidationHelper<T>.ValidateInputData(x, y);
+        bool precomputed = Options.KernelType == KernelType.Precomputed;
+        if (precomputed && x.Rows != x.Columns)
         {
-            return 1.0;
+            throw new ArgumentException(
+                $"A precomputed kernel must be a square matrix of the training rows, but is {x.Rows} by {x.Columns}.", nameof(x));
         }
 
-        var all = Tensor<T>.FromMatrix(x);
-        T mean = NumOps.Divide(Engine.TensorSum(all), NumOps.FromDouble(count));
-        T variance = NumOps.Divide(
-            Engine.TensorSum(Engine.TensorSquare(Engine.TensorAddScalar(all, NumOps.Negate(mean)))),
-            NumOps.FromDouble(count));
-        double value = NumOps.ToDouble(variance);
-        return value > 0.0 ? 1.0 / (x.Columns * value) : 1.0;
-    }
-    [AiDotNet.Attributes.Buffer]
-    private Vector<T>? _olsCoefficients;
-
-
-    private T _olsIntercept;
-
-
-
-    /// <inheritdoc />
-    protected override void OptimizeModel(Matrix<T> x, Vector<T> y)
-    {
-        // This method previously fitted ORDINARY LEAST SQUARES and returned immediately —
-        // `_useOLS = true` was set unconditionally and the guard below it made the entire
-        // kernel/epsilon-tube/SMO implementation unreachable. A caller asking for support-vector
-        // regression received a linear least-squares fit: no kernel, no epsilon-insensitive loss,
-        // no support vectors. The real algorithm now runs.
-        //
-        // `_useOLS` is retained (always false for newly trained models) purely so that models
-        // serialized before this fix still deserialize and predict through their stored OLS
-        // coefficients rather than silently changing behaviour on load.
-        _useOLS = false;
-
-        // C, epsilon and gamma are used exactly as configured; their defaults are scikit-learn's (C = 1, epsilon = 0.1,
-        // gamma = 'scale'). The defaults used to be sentinels: a C of exactly 1 was replaced by the standard deviation
-        // of y, an epsilon of exactly 0.1 by 5% of y's range and a gamma of exactly 1 by 1 / sum_j Var(X_j), so those
-        // values could not be asked for and the defaults were a different model from scikit-learn's (issue #2819).
-        //
-        // gamma <= 0 asks for scikit-learn's 'scale': 1 / (n_features * Var(X)), the variance taken over every entry
-        // of X (1 when that variance is zero). The resolved value is stored in the options, which the prediction
-        // kernel reads.
-        if (_scaleGamma || Options.Gamma <= 0.0)
+        double[] values = SvmTrainingRows.Finite(x, nameof(x)), targets = DoubleArrays.From(y);
+        if (targets.Any(value => double.IsNaN(value) || double.IsInfinity(value)))
         {
-            _scaleGamma = true;
-            Options.Gamma = ScaleGamma(x);
+            throw new ArgumentException("The targets must not be NaN or infinite.", nameof(y));
         }
 
-        SequentialMinimalOptimization(x, y);
+        double[]? weights = sampleWeights is null ? null : TrainingWeights.Validate(sampleWeights, x.Rows, allowNegative: false);
+        int[] rows = Enumerable.Range(0, x.Rows).Where(i => weights is null || weights[i] > 0.0).ToArray();
+        if (rows.Length == 0) throw new ArgumentException("Every row has weight zero.", nameof(sampleWeights));
+
+        double gamma = Options.Gamma > 0.0 ? Options.Gamma : KernelMap.ScaleGamma(values, x.Columns);
+        var kernel = new KernelMap(Options.KernelType, gamma, Options.Coef0, Options.PolynomialDegree);
+
+        // Two multipliers per row, one for each side of the tube (Smola and Scholkopf, equation 10):
+        // minimize 1/2 (a - b)'K(a - b) + epsilon sum(a + b) - y'(a - b) with sum(a - b) = 0 and 0 <= a, b <= C.
+        int count = rows.Length;
+        var problem = new KernelDualProblem
+        {
+            Signs = new double[2 * count], Linear = new double[2 * count], Upper = new double[2 * count],
+        };
+        for (int i = 0; i < count; i++)
+        {
+            (problem.Signs[i], problem.Signs[count + i]) = (1.0, -1.0);
+            problem.Linear[i] = Options.Epsilon - targets[rows[i]];
+            problem.Linear[count + i] = Options.Epsilon + targets[rows[i]];
+            problem.Upper[i] = problem.Upper[count + i] = Options.C * (weights is null ? 1.0 : weights[rows[i]]);
+        }
+
+        var solution = new KernelDualSolver(values, x.Columns, rows, kernel, Options.CacheSize)
+            .Solve(problem, Options.Tolerance, Options.MaxIterations, Options.Shrinking, ProgressReporter());
+
+        var coefficients = Enumerable.Range(0, count).Select(i => solution.Alphas[i] - solution.Alphas[count + i]).ToArray();
+        int[] support = Enumerable.Range(0, count).Where(i => coefficients[i] != 0.0).ToArray();
+        _supportRows = precomputed ? Array.ConvertAll(support, i => rows[i]) : Array.Empty<int>();
+        SupportVectors = precomputed || support.Length == 0
+            ? new Matrix<T>(0, x.Columns)
+            : x.GetRows(Array.ConvertAll(support, i => rows[i]));
+        Alphas = DoubleArrays.ToVector<T>(Array.ConvertAll(support, i => coefficients[i]));
+        B = NumOps.FromDouble(solution.Bias[0]);
+        _fitKernel = (int)Options.KernelType;
+        _fitGamma = gamma;
+        _fitCoef0 = Options.Coef0;
+        _fitDegree = Options.PolynomialDegree;
+        _iterationCount = solution.Steps;
+        _stopReason = (int)solution.StopReason;
+        _objectiveHistory = DoubleArrays.ToVector<T>(solution.History);
+        _stopMessage = solution.StopReason switch
+        {
+            SolverStopReason.IterationLimit =>
+                $"Training reached MaxIterations ({Options.MaxIterations} steps) before the tolerance. Raise it, or scale the features.",
+            SolverStopReason.NoProgress =>
+                "Rounding errors kept the solution above the tolerance. Raise Tolerance, or scale the features.",
+            _ => string.Empty,
+        };
+        if (_stopMessage.Length > 0) System.Diagnostics.Trace.TraceWarning($"[AiDotNet] Warning: {TrainingWeights.NameOf(this)}: {_stopMessage}");
+    }
+
+    private Func<int, double, bool>? ProgressReporter()
+    {
+        if (TrainingEpochCallback is not { } callback) return null;
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        // The number of rounds is not known in advance.
+        return (round, objective) => callback(new TrainingProgress<T>(
+            round, 0, NumOps.FromDouble(objective), metrics: null, elapsed: watch.Elapsed));
     }
 
     /// <summary>
-    /// Predicts target values for a matrix of input features.
+    /// Predicts the target of every row: the sum of the coefficients times the kernel with the support vectors, plus a constant.
     /// </summary>
-    /// <param name="input">The input feature matrix for which to make predictions.</param>
-    /// <returns>A vector of predicted values, one for each row in the input matrix.</returns>
-    /// <remarks>
-    /// <para>
-    /// This method makes predictions for multiple input samples. It predicts each sample individually
-    /// using the PredictSingle method, computing kernel similarities with support vectors. Note that
-    /// SVR regularization is controlled through the C parameter during training, not through data
-    /// transformation during prediction.
-    /// </para>
-    /// <para><b>For Beginners:</b> This method uses your trained model to predict values for new data.
-    ///
-    /// The prediction process works like this:
-    /// For each row of data (like each house you want to price):
-    /// - It calculates how similar this house is to each support vector
-    /// - It combines these similarities using the trained weights (alphas)
-    /// - It adds the bias term (B) to get the final prediction
-    ///
-    /// This lets you predict many values at once, like estimating prices for multiple houses simultaneously.
-    /// </para>
-    /// </remarks>
+    /// <param name="input">The rows. For a precomputed kernel, their kernel with the training rows.</param>
+    /// <returns>One prediction per row.</returns>
     public override Vector<T> Predict(Matrix<T> input)
     {
-        if (_useOLS && _olsCoefficients is not null)
+        if (SupportVectors.Columns == 0) throw new InvalidOperationException("Model must be trained before prediction.");
+        if (input.Columns != SupportVectors.Columns)
         {
-            if (input.Rows == 0)
-            {
-                return new Vector<T>(0);
-            }
-
-            // pred = intercept + x[:, :k] · coef, k = min(columns, coefficient count)
-            int k = Math.Min(input.Columns, _olsCoefficients.Length);
-            var used = k == input.Columns ? input : input.GetSubMatrix(0, 0, input.Rows, k);
-            return RegressionEngineOps2.AddScalar(Engine.MatrixVectorMultiply(used, _olsCoefficients), _olsIntercept);
+            throw new ArgumentException(
+                $"The input has {input.Columns} columns but the model was trained on {SupportVectors.Columns}.", nameof(input));
         }
 
-        // Note: SVR doesn't transform input data - predictions use kernel similarity
-        return KernelPredict(input);
+        var kernel = new KernelMap((KernelType)_fitKernel, _fitGamma, _fitCoef0, _fitDegree);
+        var support = IsPrecomputed
+            ? kernel.Points(Array.Empty<double>(), input.Columns, _supportRows)
+            : kernel.Points(DoubleArrays.From(SupportVectors), input.Columns, Enumerable.Range(0, SupportVectors.Rows).ToArray());
+        if (Alphas.Length != support.Count)
+        {
+            throw new InvalidOperationException($"The model has {support.Count} support vectors but {Alphas.Length} coefficients.");
+        }
+
+        return DoubleArrays.ToVector<T>(KernelClassifierFit.Decide(
+            SvmTrainingRows.Finite(input, nameof(input)), input.Rows, input.Columns, support, kernel,
+            DoubleArrays.From(Alphas), new[] { NumOps.ToDouble(B) }));
     }
 
-    /// <summary>
-    /// Predicts a target value for a single input feature vector.
-    /// </summary>
-    /// <param name="input">The input feature vector for which to make a prediction.</param>
-    /// <returns>The predicted value for the input vector.</returns>
-    /// <remarks>
-    /// <para>
-    /// This method implements the SVR prediction function for a single input sample:
-    /// f(x) = b + sum(alpha_i * K(support_vector_i, x))
-    /// 
-    /// where:
-    /// - b is the bias term (B)
-    /// - alpha_i are the Lagrange multipliers (Alphas)
-    /// - K is the kernel function
-    /// - support_vector_i are the training examples that define the model
-    /// </para>
-    /// <para><b>For Beginners:</b> This method predicts a value for a single data point.
-    /// 
-    /// Think of it like this:
-    /// 1. Start with a base value (the bias term B)
-    /// 2. For each support vector (key data points from training):
-    ///    - Calculate how similar your input is to this support vector using the kernel function
-    ///    - Multiply this similarity by the importance (alpha) of that support vector
-    ///    - Add this contribution to your prediction
-    /// 3. The final sum is your predicted value
-    /// 
-    /// For example, predicting a house price might involve comparing the house to several key 
-    /// houses (support vectors) from your training data, with each comparison weighted by how
-    /// important that house is for making predictions.
-    /// </para>
-    /// </remarks>
-    protected override T PredictSingle(Vector<T> input)
+    /// <inheritdoc/>
+    protected override T PredictSingle(Vector<T> input) => Predict(RegressionEngineOps2.AsRowMatrix(input))[0];
+
+    /// <inheritdoc/>
+    /// <remarks>With a precomputed kernel these are the training rows that are support vectors.</remarks>
+    public override IEnumerable<int> GetActiveFeatureIndices() => IsPrecomputed ? _supportRows.ToArray() : base.GetActiveFeatureIndices();
+
+    /// <inheritdoc/>
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
     {
-        if (SupportVectors.Rows == 0)
+        base.RegisterState(state);
+
+        // Older versions kept two copies of the options, and some saved a linear least-squares fit in place of a machine.
+        var fitOptions = new SupportVectorRegressionOptions();
+        bool linear = false, scalesGamma = false;
+        Vector<T>? coefficients = null;
+        T intercept = NumOps.Zero;
+        state.DeclareOptions("SupportVectorRegression._options", () => fitOptions);
+        state.DeclareBoolean("SupportVectorRegression._useOLS", () => linear, value => linear = value);
+        state.DeclareBoolean("SupportVectorRegression._scaleGamma", () => scalesGamma, value => scalesGamma = value);
+        state.Declare("SupportVectorRegression._olsCoefficients", () => coefficients, (Vector<T>? value) => coefficients = value);
+        state.DeclareScalar("SupportVectorRegression._olsIntercept", () => intercept, value => intercept = value);
+        foreach (string field in new[] { "_options", "_useOLS", "_scaleGamma", "_olsCoefficients", "_olsIntercept" })
         {
-            return B;
+            state.ReadOnlyFromLegacyPayloads($"SupportVectorRegression.{field}");
         }
 
-        return KernelPredict(RegressionEngineOps2.AsRowMatrix(input))[0];
+        state.DeclareLayoutVersion("SupportVectorRegression.$layout", 1, saved =>
+        {
+            // The options and support vectors are read after the state, so the change has to wait for them.
+            var (older, isLinear, isScaled, weights, constant) = (fitOptions, linear, scalesGamma, coefficients, intercept);
+            _restoreOlder = saved == 0 ? () => RestoreOlderLayout(older, isLinear ? weights : null, constant, isScaled) : null;
+            (fitOptions, linear, scalesGamma, coefficients) = (new SupportVectorRegressionOptions(), false, false, null);
+        });
     }
 
-    /// <summary>
-    /// B + Σ_i alpha_i · K(supportVector_i, row) for every input row at once.
-    /// </summary>
-    private Vector<T> KernelPredict(Matrix<T> input)
+    private protected override void AfterDeserialize()
     {
-        int supportCount = SupportVectors.Rows;
-        if (supportCount == 0 || input.Rows == 0)
-        {
-            return Engine.Fill(input.Rows, B);
-        }
-
-        var kernel = RegressionEngineOps2.KernelMatrix(input, SupportVectors, Options);
-        var alphas = Alphas.Length == supportCount ? Alphas : Alphas.GetSubVector(0, supportCount);
-        return RegressionEngineOps2.AddScalar(Engine.MatrixVectorMultiply(kernel, alphas), B);
+        _restoreOlder?.Invoke();
+        _restoreOlder = null;
     }
 
-    /// <summary>
-    /// Implements the Sequential Minimal Optimization (SMO) algorithm for SVR.
-    /// </summary>
-    /// <param name="x">The input feature matrix.</param>
-    /// <param name="y">The target values vector.</param>
-    /// <remarks>
-    /// <para>
-    /// This method implements the Sequential Minimal Optimization algorithm for training SVR models.
-    /// SMO breaks down the complex quadratic programming problem into a series of smallest possible
-    /// sub-problems that can be solved analytically. It:
-    /// 
-    /// 1. Initializes alpha coefficients to zero
-    /// 2. Iteratively selects pairs of coefficients to optimize
-    /// 3. Updates the bias term (B) after each optimization step
-    /// 4. Continues until convergence or maximum iterations are reached
-    /// 5. Extracts the support vectors (data points with non-zero alphas)
-    /// </para>
-    /// <para><b>For Beginners:</b> This method is like a coach training athletes one pair at a time.
-    /// 
-    /// The training process works like this:
-    /// 
-    /// 1. Start with all influence values (alphas) set to zero
-    /// 2. For multiple rounds (iterations):
-    ///    - Pick a data point that violates the current model's predictions
-    ///    - Find another data point to pair it with
-    ///    - Adjust both points' influence values to improve the model
-    ///    - Update the base prediction value (bias) accordingly
-    /// 3. Keep the data points that ended up with non-zero influence (support vectors)
-    /// 
-    /// This approach is efficient because it focuses on the most problematic data points
-    /// and only keeps the ones that are truly important for defining the model.
-    /// </para>
-    /// </remarks>
-    private void SequentialMinimalOptimization(Matrix<T> x, Vector<T> y)
+    private void RestoreOlderLayout(SupportVectorRegressionOptions fitOptions, Vector<T>? linearFit, T intercept, bool scalesGamma)
     {
-        int m = x.Rows;
-
-        // Precompute the kernel matrix; SMO reads each entry many times.
-        // Kernel matrix is symmetric: keep the lower triangle and mirror it.
-        var K = RegressionEngineOps2.SymmetricFromLower(RegressionEngineOps2.KernelMatrix(x, x, Options));
-
-        // The epsilon-insensitive regression dual (Smola and Scholkopf, 2004; LIBSVM's formulation)
-        // uses TWO multipliers per training point, one for each side of the epsilon-tube:
-        //
-        //     minimize  ½·[a; a*]ᵀ[Q -Q; -Q Q][a; a*] + [eps - y; eps + y]ᵀ[a; a*]
-        //     subject to  sum(a) - sum(a*) = 0,   0 <= a, a* <= C
-        //
-        // Written with labels +1 for the first half and -1 for the second, that is exactly the
-        // shared solver's problem with Q_ij = y_i·y_j·K(point(i), point(j)).
-        //
-        // This replaces a hand-rolled loop that used a single signed multiplier in [-C, C] and
-        // updated it from prediction errors with a heuristic pair choice. That formulation cannot
-        // represent the epsilon-tube's two-sided structure exactly, and the loop shared none of its
-        // machinery with the classifier's copy of the same algorithm.
-        if (m > int.MaxValue / 2)
+        // The base class holds the options the prediction used, in some versions without those of the fit.
+        var used = base.Options;
+        var options = used as SupportVectorRegressionOptions ?? new SupportVectorRegressionOptions
         {
-            throw new ArgumentOutOfRangeException(nameof(x), "SVR requires two dual variables per row; the training set is too large to index safely.");
-        }
+            C = fitOptions.C, Epsilon = fitOptions.Epsilon, Tolerance = fitOptions.Tolerance, Seed = fitOptions.Seed,
+            KernelType = used.KernelType, Coef0 = used.Coef0, PolynomialDegree = used.PolynomialDegree, Gamma = used.Gamma,
+        };
+        base.Options = options;
 
-        int total = 2 * m;
-        T epsilon = NumOps.FromDouble(_options.Epsilon);
-        T c = NumOps.FromDouble(_options.C);
+        // Those versions limited passes over the data, not solver steps.
+        options.MaxIterations = -1;
+        _supportRows = Array.Empty<int>();
+        _iterationCount = -1;
+        _stopReason = -1;
+        _stopMessage = string.Empty;
+        _objectiveHistory = new Vector<T>(0);
+        _fitKernel = (int)options.KernelType;
+        _fitGamma = options.Gamma;
+        _fitCoef0 = options.Coef0;
+        _fitDegree = options.PolynomialDegree;
 
-        var epsilons = Engine.Fill(m, epsilon);
-        var labels = Vector<T>.Concatenate(Engine.Fill(m, NumOps.One), Engine.Fill(m, NumOps.Negate(NumOps.One)));
-        var linear = Vector<T>.Concatenate(Engine.Subtract(epsilons, y), Engine.Add(epsilons, y));
-        var upperBounds = Engine.Fill(total, c);
+        // The gamma chosen from the data was written over the setting.
+        if (scalesGamma) options.Gamma = 0.0;
+        if (linearFit is null) return;
 
-        long requestedIterations = _options.MaxIterations > 0
-            ? (long)_options.MaxIterations * total
-            : 1_000_000L;
-        int iterationBudget = (int)Math.Min(requestedIterations, int.MaxValue);
-
-        var solver = new AiDotNet.Solvers.QuadraticProgramming.SequentialMinimalOptimizationSolver<T>(
-            new SequentialMinimalOptimizationOptions
-            {
-                MaxIterations = iterationBudget,
-                Tolerance = _options.Tolerance,
-            });
-
-        var (dual, bias, _) = solver.Solve(
-            (a, b) => K[a, b], labels, linear, upperBounds, kernelIndex: i => i % m);
-
-        // Collapse the two-sided multipliers back into the signed form the prediction path uses:
-        // f(x) = sum_i (a_i - a*_i)·K(x_i, x) + b.
-        var signedAlphas = Engine.Subtract(dual.GetSubVector(0, m), dual.GetSubVector(m, m));
-
-        B = bias;
-        SetSupportVectorState(x, signedAlphas);
+        // A linear fit is a linear kernel with the coefficients as its one support vector.
+        _fitKernel = (int)KernelType.Linear;
+        SupportVectors = RegressionEngineOps2.AsRowMatrix(linearFit);
+        Alphas = Engine.Fill(1, NumOps.One);
+        B = intercept;
     }
 
-    /// <summary>
-    /// Gets metadata about the SVR model.
-    /// </summary>
-    /// <returns>A ModelMetadata object containing information about the model.</returns>
-    /// <remarks>
-    /// <para>
-    /// This method returns metadata about the SVR model, including:
-    /// - Base metadata from the parent class
-    /// - The epsilon parameter (width of the insensitive tube)
-    /// - The C parameter (regularization strength)
-    /// - The type of regularization used
-    /// 
-    /// This metadata is useful for model inspection, logging, and debugging.
-    /// </para>
-    /// <para><b>For Beginners:</b> This method shares details about your model's configuration.
-    /// 
-    /// It's like getting a summary sheet about your model:
-    /// - It includes the basic information about your model
-    /// - It adds SVR-specific settings like epsilon and C
-    /// - It notes what type of regularization was used
-    /// 
-    /// This information is helpful for comparing different models or documenting
-    /// which settings worked best for your problem.
-    /// </para>
-    /// </remarks>
+    /// <inheritdoc/>
     public override ModelMetadata<T> GetModelMetadata()
     {
         var metadata = base.GetModelMetadata();
-        metadata.AdditionalInfo["Epsilon"] = _options.Epsilon;
-        metadata.AdditionalInfo["C"] = _options.C;
-        metadata.AdditionalInfo["RegularizationType"] = Regularization.GetType().Name;
-
+        metadata.AdditionalInfo["Epsilon"] = Options.Epsilon;
+        metadata.AdditionalInfo["C"] = Options.C;
+        metadata.AdditionalInfo["Gamma"] = Options.Gamma > 0.0 ? Options.Gamma : "scale";
+        metadata.AdditionalInfo["SupportVectorsCount"] = Alphas.Length;
         return metadata;
     }
 
-    /// <summary>
-    /// Creates a new instance of the Support Vector Regression model with the same configuration.
-    /// </summary>
-    /// <returns>A new instance of the Support Vector Regression model.</returns>
-    /// <exception cref="InvalidOperationException">Thrown when the creation fails or required components are null.</exception>
-    /// <remarks>
-    /// <para>
-    /// This method creates a deep copy of the current Support Vector Regression model, including its options,
-    /// support vectors, alpha coefficients, bias term, and regularization settings. The new instance is completely 
-    /// independent of the original, allowing modifications without affecting the original model.
-    /// </para>
-    /// <para><b>For Beginners:</b> This method creates an exact copy of your trained model.
-    /// 
-    /// Think of it like making a perfect duplicate of your tunnel:
-    /// - It copies all the configuration settings (like epsilon, C, and kernel type)
-    /// - It preserves the support vectors (the key data points that define your tunnel)
-    /// - It maintains the alpha coefficients (how important each support vector is)
-    /// - It keeps the bias term (B) which affects the overall position of your tunnel
-    /// 
-    /// Creating a copy is useful when you want to:
-    /// - Create a backup before further modifying the model
-    /// - Create variations of the same model for different purposes
-    /// - Share the model with others while keeping your original intact
-    /// </para>
-    /// </remarks>
-    protected override IFullModel<T, Matrix<T>, Vector<T>> CreateInstance()
-    {
-        var newModel = new SupportVectorRegression<T>(_options, Regularization) { _scaleGamma = _scaleGamma };
-
-        // Copy support vectors if they exist
-        if (SupportVectors != null)
-        {
-            newModel.SupportVectors = SupportVectors.Clone();
-        }
-
-        // Copy alpha coefficients if they exist
-        if (Alphas != null)
-        {
-            newModel.Alphas = Alphas.Clone();
-        }
-
-        // Copy the bias term
-        newModel.B = B;
-
-        return newModel;
-    }
+    /// <inheritdoc/>
+    protected override IFullModel<T, Matrix<T>, Vector<T>> CreateInstance() => new SupportVectorRegression<T>(Options);
 }

@@ -1161,7 +1161,6 @@ internal static class DefectBaselines
             "global::AiDotNet.Regression.SplineRegression<T>",
             "global::AiDotNet.Regression.StepwiseRegression<T>",
             "global::AiDotNet.Regression.SuperLearner<T>",
-            "global::AiDotNet.Regression.SupportVectorRegression<T>",
             "global::AiDotNet.Regression.SymbolicRegression<T>",
             "global::AiDotNet.Regression.TimeSeriesRegression<T>",
             "global::AiDotNet.Regression.TweedieRegression<T>",

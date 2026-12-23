@@ -372,6 +372,24 @@ public class SupportVectorClassifierPaperTests
         Assert.Throws<InvalidOperationException>(() => bare.Predict(query));
     }
 
+    [Theory]
+    [InlineData("two")]
+    [InlineData("three")]
+    public void APrecomputedKernel_WithRowsOfWeightZero_EqualsTheKernelItself(string name)
+    {
+        // scikit-learn 1.10.0 picks the wrong support rows here, so its own two answers differ.
+        var (x, y, query, weights) = SvmReference.Data(name);
+        Assert.Contains(0.0, weights.ToArray());
+        var polynomial = new SupportVectorClassifier<double>(new SVMOptions<double>
+        {
+            Kernel = KernelType.Polynomial, Degree = 2, Gamma = 1.0, Coef0 = 1.0, Tolerance = 1e-9,
+        });
+        polynomial.Train(x, y, weights);
+        var precomputed = new SupportVectorClassifier<double>(new SVMOptions<double> { Kernel = KernelType.Precomputed, Tolerance = 1e-9 });
+        precomputed.Train(SvmReference.Kernel(x, x), y, weights);
+        SvmReference.Close(polynomial.DecisionFunction(query), precomputed.DecisionFunction(SvmReference.Kernel(query, x)), 1e-6);
+    }
+
     [Fact]
     public void TheLaplacianKernel_EqualsItsPrecomputedMatrix()
     {

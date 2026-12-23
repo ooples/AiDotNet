@@ -1,3 +1,6 @@
+using AiDotNet.Attributes;
+using AiDotNet.Enums;
+
 namespace AiDotNet.Models.Options;
 
 /// <summary>
@@ -40,13 +43,17 @@ namespace AiDotNet.Models.Options;
 public class SupportVectorRegressionOptions : NonLinearRegressionOptions
 {
     /// <summary>
-    /// Creates SVR options with scikit-learn's defaults: C = 1, epsilon = 0.1 and gamma = 'scale'.
+    /// Creates SVR options with scikit-learn's defaults: C = 1, epsilon = 0.1, gamma = 'scale' and no limit on the steps.
     /// </summary>
     /// <remarks>
     /// <para>
     /// <see cref="NonLinearRegressionOptions.Gamma"/> starts at 0 here, which SVR reads as scikit-learn's
     /// <c>gamma='scale'</c>: 1 / (number of features * variance of every entry of X), resolved from the training data.
-    /// Any positive gamma is used as given.
+    /// Any positive gamma is used as given. The option itself is not changed by training.
+    /// </para>
+    /// <para>
+    /// <see cref="NonLinearRegressionOptions.MaxIterations"/> starts at -1, no limit. A positive value limits the steps of the
+    /// solver, each of which changes two multipliers.
     /// </para>
     /// <para><b>For Beginners:</b> Left alone, the kernel width adapts to how spread out your features are, as
     /// scikit-learn's SVR does. Set Gamma to a positive number to choose it yourself.
@@ -55,6 +62,7 @@ public class SupportVectorRegressionOptions : NonLinearRegressionOptions
     public SupportVectorRegressionOptions()
     {
         Gamma = 0.0;
+        MaxIterations = -1;
     }
 
     /// <summary>
@@ -138,4 +146,41 @@ public class SupportVectorRegressionOptions : NonLinearRegressionOptions
     /// </para>
     /// </remarks>
     public double C { get; set; } = 1.0;
+
+    /// <summary>
+    /// Gets or sets whether the solver sets aside multipliers that look settled at a bound.
+    /// </summary>
+    /// <value>True (the default, as in scikit-learn). It usually makes training faster and gives the same model.</value>
+    [OptionBehaviourExempt("Changes only the work per solver step: both values reach the same solution, so a fit cannot show it.")]
+    public bool Shrinking { get; set; } = true;
+
+    /// <summary>
+    /// Gets or sets the memory for kernel values, in megabytes.
+    /// </summary>
+    /// <value>Default is 200, as in scikit-learn. More can make training on many rows faster.</value>
+    [OptionBehaviourExempt("Bounds the kernel-row cache of the solver only: every cache size gives the same multipliers, so a fit cannot show it.")]
+    public double CacheSize { get; set; } = 200.0;
+
+    /// <summary>
+    /// Checks that the options are usable.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">An option is out of range.</exception>
+    public void Validate()
+    {
+        if (!(C > 0.0) || double.IsInfinity(C)) throw new InvalidOperationException($"C must be positive and finite, but is {C}.");
+        if (!(Epsilon >= 0.0) || double.IsInfinity(Epsilon))
+            throw new InvalidOperationException($"Epsilon must be zero or more and finite, but is {Epsilon}.");
+        if (!Enum.IsDefined(typeof(KernelType), KernelType)) throw new InvalidOperationException($"Unknown KernelType {KernelType}.");
+        if (!(Gamma >= 0.0) || double.IsInfinity(Gamma))
+            throw new InvalidOperationException($"Gamma must be positive and finite, or 0 to choose it from the data, but is {Gamma}.");
+        if (PolynomialDegree < 0)
+            throw new InvalidOperationException($"PolynomialDegree must be zero or more, but is {PolynomialDegree}.");
+        if (double.IsNaN(Coef0) || double.IsInfinity(Coef0))
+            throw new InvalidOperationException($"Coef0 must be finite, but is {Coef0}.");
+        if (!(Tolerance > 0.0) || double.IsInfinity(Tolerance))
+            throw new InvalidOperationException($"Tolerance must be positive and finite, but is {Tolerance}.");
+        if (MaxIterations < 1 && MaxIterations != -1)
+            throw new InvalidOperationException($"MaxIterations must be at least 1, or -1 for no limit, but is {MaxIterations}.");
+        if (!(CacheSize >= 0.0)) throw new InvalidOperationException($"CacheSize must be zero or more, but is {CacheSize}.");
+    }
 }
