@@ -430,16 +430,18 @@ public partial class GraphSAGELayer<T> : LayerBase<T>, IGraphConvolutionLayer<T>
         if (_aggregatorType == SAGEAggregatorType.Gcn)
         {
             // One mean over the node and its neighbours, one weight matrix.
-            var total = Engine.TensorAdd(input, Engine.BatchMatMul(adjacency, input));
             var count = Engine.TensorAddScalar(GraphNeighborhood<T>.Degrees(adjacency), NumOps.One);
-            var mean = Engine.TensorDivide(total, Engine.TensorTile(count, [1, 1, _inputFeatures]));
-            combined = BatchedMatMul3Dx2D(mean, EffectiveSelfWeights, batchSize, numNodes, _inputFeatures, BranchFeatures);
+            Tensor<T> Mean(Tensor<T> values, int width) => Engine.TensorDivide(
+                Engine.TensorAdd(values, Engine.BatchMatMul(adjacency, values)), Engine.TensorTile(count, [1, 1, width]));
+            Tensor<T> Project(Tensor<T> values)
+                => BatchedMatMul3Dx2D(values, EffectiveSelfWeights, batchSize, numNodes, _inputFeatures, BranchFeatures);
+            // A mean and a weight matrix can swap places; the graph is multiplied with whichever is narrower.
+            combined = BranchFeatures < _inputFeatures ? Mean(Project(input), BranchFeatures) : Project(Mean(input, _inputFeatures));
         }
         else
         {
             var fromSelf = BatchedMatMul3Dx2D(input, EffectiveSelfWeights, batchSize, numNodes, _inputFeatures, BranchFeatures);
-            var aggregated = Aggregate(input, adjacency, batchSize, numNodes);
-            var fromNeighbors = BatchedMatMul3Dx2D(aggregated, _neighborWeights, batchSize, numNodes, AggregatedFeatures, BranchFeatures);
+            var fromNeighbors = FromNeighbors(input, adjacency, batchSize, numNodes);
             combined = _concatenate
                 ? Engine.Concat(new[] { fromSelf, fromNeighbors }, 2)
                 : Engine.TensorAdd(fromSelf, fromNeighbors);
@@ -448,9 +450,11 @@ public partial class GraphSAGELayer<T> : LayerBase<T>, IGraphConvolutionLayer<T>
         return _useBias ? Engine.TensorAdd(combined, BroadcastBias(_bias, batchSize, numNodes)) : combined;
     }
 
-    private Tensor<T> Aggregate(Tensor<T> input, Tensor<T> adjacency, int batchSize, int numNodes)
+    private Tensor<T> FromNeighbors(Tensor<T> input, Tensor<T> adjacency, int batchSize, int numNodes)
     {
-        if (HasLstm) return AggregateWithLstm(input, adjacency, batchSize, numNodes);
+        Tensor<T> Project(Tensor<T> values)
+            => BatchedMatMul3Dx2D(values, _neighborWeights, batchSize, numNodes, AggregatedFeatures, BranchFeatures);
+        if (HasLstm) return Project(AggregateWithLstm(input, adjacency, batchSize, numNodes));
 
         var messages = input;
         if (HasPooling)
@@ -462,13 +466,18 @@ public partial class GraphSAGELayer<T> : LayerBase<T>, IGraphConvolutionLayer<T>
         switch (_aggregatorType)
         {
             case SAGEAggregatorType.MaxPool:
-                return GraphNeighborhood<T>.Max(messages, adjacency);
+                return Project(GraphNeighborhood<T>.Max(messages, adjacency));
             case SAGEAggregatorType.Mean:
             case SAGEAggregatorType.MeanPool:
-                return GraphNeighborhood<T>.Mean(messages, adjacency);
+                return Narrow(values => GraphNeighborhood<T>.Mean(values, adjacency));
             default:
-                return Engine.BatchMatMul(adjacency, messages);
+                return Narrow(values => Engine.BatchMatMul(adjacency, values));
         }
+
+        // A weighted sum over the neighbours and a weight matrix can swap places; the graph, which has a row and a column per
+        // node, is multiplied with whichever is narrower.
+        Tensor<T> Narrow(Func<Tensor<T>, Tensor<T>> aggregate)
+            => BranchFeatures < AggregatedFeatures ? aggregate(Project(messages)) : Project(aggregate(messages));
     }
 
     /// <summary>
