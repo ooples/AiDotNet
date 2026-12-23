@@ -16,7 +16,7 @@ using Xunit;
 namespace AiDotNet.Tests.IntegrationTests.CausalDiscovery;
 
 /// <summary>
-/// PC, FCI and GES against causal-learn and PCMCI against tigramite, on the data and results in
+/// PC, FCI and GES against causal-learn, on the data and results in
 /// ReferenceData/causal_discovery_reference.json (scripts/reference-fixtures/causal_discovery.py), and the behaviour
 /// every method shares: signed effects, nothing found on unrelated data, clear errors on unusable input.
 /// </summary>
@@ -111,53 +111,6 @@ public class CausalDiscoveryReferenceTests
     }
 
     [Fact(Timeout = 120000)]
-    public async Task Pcmci_EqualsTigramite()
-    {
-        await Task.Yield();
-        foreach (var testCase in Item(Fixture.Value, "lagged"))
-        {
-            int maxLag = (int)Item(testCase, "maxLag");
-            var method = new PCMCIAlgorithm<double>(new CausalDiscoveryOptions
-            {
-                MaxLag = maxLag,
-                SignificanceLevel = (double)Item(testCase, "alpha"),
-                ConditionSelectionAlpha = (double?)testCase["selectionAlpha"],
-                MinLag = (int?)testCase["minLag"],
-                FalseDiscoveryRateMethod = (string?)testCase["correction"] is { } correction
-                    ? (FalseDiscoveryRateMethod)Enum.Parse(typeof(FalseDiscoveryRateMethod), correction)
-                    : null,
-            });
-            method.DiscoverStructure(Data(testCase));
-            var lagged = method.LaggedGraph ?? throw new InvalidOperationException("No lagged graph.");
-
-            var graph = Item(testCase, "graph").ToObject<string[][][]>() ?? throw new InvalidDataException("No graph.");
-            var values = Item(testCase, "values").ToObject<double[][][]>() ?? throw new InvalidDataException("No values.");
-            var pValues = Item(testCase, "pValues").ToObject<double[][][]>() ?? throw new InvalidDataException("No p.");
-            for (int i = 0; i < graph.Length; i++)
-            {
-                for (int j = 0; j < graph.Length; j++)
-                {
-                    for (int lag = 0; lag <= maxLag; lag++)
-                    {
-                        if (lag == 0 && i == j) continue;
-                        var expected = graph[i][j][lag] switch
-                        {
-                            "" => (EdgeEndpoint.None, EdgeEndpoint.None),
-                            "-->" => (EdgeEndpoint.Tail, EdgeEndpoint.Arrow),
-                            "o-o" => (EdgeEndpoint.Circle, EdgeEndpoint.Circle),
-                            var other => throw new InvalidDataException(other),
-                        };
-                        Assert.Equal(expected, lagged.GetEndpoints(i, j, lag));
-                        if (graph[i][j][lag].Length == 0) continue;
-                        Assert.Equal(values[i][j][lag], lagged.GetWeight(i, j, lag), 9);
-                        Assert.Equal(pValues[i][j][lag], lagged.GetPValue(i, j, lag) ?? double.NaN, 9);
-                    }
-                }
-            }
-        }
-    }
-
-    [Fact(Timeout = 120000)]
     public async Task Weights_AreSignedEffects_AndDoShiftsTheTarget()
     {
         await Task.Yield();
@@ -215,7 +168,6 @@ public class CausalDiscoveryReferenceTests
     [InlineData(CausalDiscoveryAlgorithmType.PC)]
     [InlineData(CausalDiscoveryAlgorithmType.FCI)]
     [InlineData(CausalDiscoveryAlgorithmType.GES)]
-    [InlineData(CausalDiscoveryAlgorithmType.PCMCI)]
     public async Task ConstantColumn_HasNoEdges_AndNonFiniteDataThrows(CausalDiscoveryAlgorithmType type)
     {
         await Task.Yield();
@@ -308,13 +260,10 @@ public class CausalDiscoveryReferenceTests
     {
         Assert.ThrowsAny<ArgumentException>(() => new PCAlgorithm<double>(new CausalDiscoveryOptions { SignificanceLevel = 1.5 }));
         Assert.ThrowsAny<ArgumentException>(() => new FCIAlgorithm<double>(new CausalDiscoveryOptions { MaxConditioningSetSize = -1 }));
-        Assert.ThrowsAny<ArgumentException>(() => new PCMCIAlgorithm<double>(new CausalDiscoveryOptions { SignificanceLevel = 0 }));
     }
 
     [Theory]
-    [InlineData(nameof(CausalDiscoveryOptions.ConditionSelectionAlpha), CausalDiscoveryAlgorithmType.PCMCI)]
-    [InlineData(nameof(CausalDiscoveryOptions.MinLag), CausalDiscoveryAlgorithmType.PCMCI)]
-    [InlineData(nameof(CausalDiscoveryOptions.FalseDiscoveryRateMethod), CausalDiscoveryAlgorithmType.PCMCI, CausalDiscoveryAlgorithmType.GrangerCausality, CausalDiscoveryAlgorithmType.CCM)]
+    [InlineData(nameof(CausalDiscoveryOptions.FalseDiscoveryRateMethod), CausalDiscoveryAlgorithmType.GrangerCausality, CausalDiscoveryAlgorithmType.CCM)]
     [InlineData(nameof(CausalDiscoveryOptions.EmbeddingDimension), CausalDiscoveryAlgorithmType.CCM)]
     [InlineData(nameof(CausalDiscoveryOptions.CrossMapSamples), CausalDiscoveryAlgorithmType.CCM)]
     [InlineData(nameof(CausalDiscoveryOptions.ConditionOnOtherSeries), CausalDiscoveryAlgorithmType.GrangerCausality)]
@@ -325,16 +274,13 @@ public class CausalDiscoveryReferenceTests
     [InlineData(nameof(CausalDiscoveryOptions.RisingConceptStart), CausalDiscoveryAlgorithmType.CausalVAE)]
     [InlineData(nameof(CausalDiscoveryOptions.CentreSeries), CausalDiscoveryAlgorithmType.VARLiNGAM,
         CausalDiscoveryAlgorithmType.DYNOTEARS)]
-    [InlineData(nameof(CausalDiscoveryOptions.SeriesLengths), CausalDiscoveryAlgorithmType.PCMCI,
-        CausalDiscoveryAlgorithmType.GrangerCausality, CausalDiscoveryAlgorithmType.CCM,
+    [InlineData(nameof(CausalDiscoveryOptions.SeriesLengths), CausalDiscoveryAlgorithmType.GrangerCausality, CausalDiscoveryAlgorithmType.CCM,
         CausalDiscoveryAlgorithmType.VARLiNGAM, CausalDiscoveryAlgorithmType.DYNOTEARS, CausalDiscoveryAlgorithmType.NTSNOTEARS)]
     public void OptionOfSomeMethods_ThrowsForEveryOther(string option, params CausalDiscoveryAlgorithmType[] owners)
     {
         var options = new CausalDiscoveryOptions();
         switch (option)
         {
-            case nameof(CausalDiscoveryOptions.ConditionSelectionAlpha): options.ConditionSelectionAlpha = 0.1; break;
-            case nameof(CausalDiscoveryOptions.MinLag): options.MinLag = 1; break;
             case nameof(CausalDiscoveryOptions.FalseDiscoveryRateMethod):
                 options.FalseDiscoveryRateMethod = FalseDiscoveryRateMethod.BenjaminiHochberg;
                 break;
@@ -403,11 +349,11 @@ public class CausalDiscoveryReferenceTests
     }
 
     [Fact(Timeout = 120000)]
-    public async Task Pcmci_SummaryRefusesInterventions()
+    public async Task LaggedSummary_RefusesInterventions()
     {
         await Task.Yield();
         var data = Data(Item(Item(Fixture.Value, "lagged"), 0));
-        var graph = new PCMCIAlgorithm<double>().DiscoverStructure(data);
+        var graph = new GrangerCausalityAlgorithm<double>().DiscoverStructure(data);
         Assert.Throws<InvalidOperationException>(() => graph.ComputeInterventionalDistribution(0, 1.0, 1, data));
     }
 

@@ -135,7 +135,7 @@ public class CCMAlgorithm<T> : TimeSeriesCausalBase<T>
             }
         }
 
-        var corrected = PCMCIAlgorithm<T>.CorrectPValues(tests.Select(test => test.P).ToArray(), _correction);
+        var corrected = PValueCorrection.Adjust(tests.Select(test => test.P).ToArray(), _correction);
         var found = new bool[d, d];
         for (int k = 0; k < tests.Count; k++) found[tests[k].Cause, tests[k].Effect] = corrected[k] <= _level;
         for (int k = 0; k < tests.Count; k++)

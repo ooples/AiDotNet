@@ -47,7 +47,6 @@ public class SeriesLengthsTests
     }
 
     [Theory(Timeout = 120000)]
-    [InlineData(CausalDiscoveryAlgorithmType.PCMCI)]
     [InlineData(CausalDiscoveryAlgorithmType.GrangerCausality)]
     [InlineData(CausalDiscoveryAlgorithmType.VARLiNGAM)]
     [InlineData(CausalDiscoveryAlgorithmType.DYNOTEARS)]
@@ -61,7 +60,6 @@ public class SeriesLengthsTests
     }
 
     [Theory(Timeout = 120000)]
-    [InlineData(CausalDiscoveryAlgorithmType.PCMCI)]
     [InlineData(CausalDiscoveryAlgorithmType.GrangerCausality)]
     [InlineData(CausalDiscoveryAlgorithmType.VARLiNGAM)]
     [InlineData(CausalDiscoveryAlgorithmType.DYNOTEARS)]
@@ -91,45 +89,7 @@ public class SeriesLengthsTests
         }
     }
 
-    [Fact(Timeout = 120000)]
-    public async Task Pcmci_FindsTheLinksOfTigramite()
-    {
-        await Task.Yield();
-        var run = JObject.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "IntegrationTests", "CausalDiscovery",
-            "ReferenceData", "causal_recordings_reference.json")));
-        TValue Read<TValue>(string name) => (run[name] ?? throw new InvalidDataException($"The fixture has no {name}."))
-            .ToObject<TValue>() ?? throw new InvalidDataException($"The fixture's {name} is empty.");
-
-        var values = Read<double[][][]>("values");
-        var pValues = Read<double[][][]>("pValues");
-        int maxLag = Read<int>("maxLag");
-        var method = new AiDotNet.CausalDiscovery.TimeSeries.PCMCIAlgorithm<double>(new CausalDiscoveryOptions
-        {
-            MaxLag = maxLag,
-            SeriesLengths = Read<int[]>("lengths"),
-        });
-        method.DiscoverStructure(Table(Read<double[][]>("data")));
-        var graph = method.LaggedGraph ?? throw new InvalidOperationException("PCMCI reported no lagged graph.");
-        for (int source = 0; source < values.Length; source++)
-        {
-            for (int target = 0; target < values.Length; target++)
-            {
-                for (int lag = 1; lag <= maxLag; lag++)
-                {
-                    bool expected = pValues[source][target][lag] <= 0.05;
-                    Assert.Equal(expected, graph.HasLink(source, target, lag));
-                    if (!expected) continue;
-                    Assert.Equal(values[source][target][lag], graph.GetWeight(source, target, lag), 8);
-                    double? found = graph.GetPValue(source, target, lag);
-                    Assert.True(found.HasValue);
-                    Assert.Equal(pValues[source][target][lag], found.GetValueOrDefault(), 8);
-                }
-            }
-        }
-    }
-
     [Theory]
-    [InlineData(CausalDiscoveryAlgorithmType.PCMCI)]
     [InlineData(CausalDiscoveryAlgorithmType.GrangerCausality)]
     [InlineData(CausalDiscoveryAlgorithmType.VARLiNGAM)]
     [InlineData(CausalDiscoveryAlgorithmType.DYNOTEARS)]

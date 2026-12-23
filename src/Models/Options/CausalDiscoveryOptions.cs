@@ -68,8 +68,6 @@ public class CausalDiscoveryOptions : ModelOptions
         DefaultKlWeight = other.DefaultKlWeight;
         MaxKlWeight = other.MaxKlWeight;
         UseKlWarmUp = other.UseKlWarmUp;
-        ConditionSelectionAlpha = other.ConditionSelectionAlpha;
-        MinLag = other.MinLag;
         FalseDiscoveryRateMethod = other.FalseDiscoveryRateMethod;
         MaxPathLength = other.MaxPathLength;
         WeightDecay = other.WeightDecay;
@@ -143,8 +141,8 @@ public class CausalDiscoveryOptions : ModelOptions
     public double? EdgeThreshold { get; set; }
 
     /// <summary>
-    /// Maximum conditioning set size for constraint-based methods. Default: null (no limit for PC, FCI and
-    /// PCMCI, 3 for the others).
+    /// Maximum conditioning set size for constraint-based methods. Default: null (no limit for PC and FCI,
+    /// 3 for the others).
     /// </summary>
     /// <remarks>
     /// <para>Limits the size of conditioning sets tested in PC/FCI algorithms.
@@ -252,7 +250,7 @@ public class CausalDiscoveryOptions : ModelOptions
     }
 
     /// <summary>
-    /// Maximum lag order for time-series causal discovery methods. Default: null (1 for PCMCI and VAR-LiNGAM, 9 for
+    /// Maximum lag order for time-series causal discovery methods. Default: null (1 for VAR-LiNGAM, 9 for
     /// CCM, 3 for the others).
     /// </summary>
     /// <remarks>
@@ -403,29 +401,10 @@ public class CausalDiscoveryOptions : ModelOptions
     public bool? UseKlWarmUp { get; set; }
 
     /// <summary>
-    /// Significance level of the condition-selection step of PCMCI. Default: null (0.2).
+    /// How Granger causality and CCM correct the p-values of their pairs for the number of tests. Default: null (no correction).
     /// </summary>
     /// <remarks>
-    /// <para>A lagged variable stays in the conditioning sets while its p-value is at most this level. Larger values keep
-    /// more conditions. <see cref="SignificanceLevel"/> is the level of the final tests. Any other method throws when
-    /// this is set.</para>
-    /// </remarks>
-    public double? ConditionSelectionAlpha { get; set; }
-
-    /// <summary>
-    /// Shortest lag that PCMCI tests, from 0 to <see cref="MaxLag"/>. Default: null (0).
-    /// </summary>
-    /// <remarks>
-    /// <para>Set 1 to leave out links between values of the same time. Any other method throws when this is set.</para>
-    /// </remarks>
-    public int? MinLag { get; set; }
-
-    /// <summary>
-    /// How PCMCI corrects the p-values of its lagged links, and Granger causality and CCM those of their pairs, for the
-    /// number of tests. Default: null (no correction).
-    /// </summary>
-    /// <remarks>
-    /// <para>Links at lag 0 are not corrected, as in tigramite. Any other method throws when this is set.</para>
+    /// <para>Any other method throws when this is set.</para>
     /// </remarks>
     public FalseDiscoveryRateMethod? FalseDiscoveryRateMethod { get; set; }
 
@@ -604,9 +583,8 @@ public class CausalDiscoveryOptions : ModelOptions
     /// <remarks>
     /// <para>
     /// No row then counts as the past of a row of another recording. The lengths must add up to the number of rows, and each
-    /// must be larger than the largest lag. All recordings must follow the same causal structure. PCMCI also needs them to
-    /// have the same means, as in tigramite; the other methods subtract the mean of each recording. Methods without lags throw
-    /// when this is set.
+    /// must be larger than the largest lag. All recordings must follow the same causal structure. DYNOTEARS,
+    /// VAR-LiNGAM and NTS-NOTEARS subtract the mean of each recording. Methods that do not use this option throw when it is set.
     /// </para>
     /// <para>
     /// <b>For Beginners:</b> use this when you measured the same thing several times, for example ten patients for one hour

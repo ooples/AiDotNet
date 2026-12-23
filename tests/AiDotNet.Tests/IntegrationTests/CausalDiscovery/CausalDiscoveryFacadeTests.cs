@@ -73,7 +73,6 @@ public class CausalDiscoveryFacadeTests
     [InlineData(CausalDiscoveryAlgorithmType.ICALiNGAM)]
     [InlineData(CausalDiscoveryAlgorithmType.RCD)]
     [InlineData(CausalDiscoveryAlgorithmType.CAMUV)]
-    [InlineData(CausalDiscoveryAlgorithmType.PCMCI)]
     [InlineData(CausalDiscoveryAlgorithmType.VARLiNGAM)]
     [InlineData(CausalDiscoveryAlgorithmType.DYNOTEARS)]
     [InlineData(CausalDiscoveryAlgorithmType.NTSNOTEARS)]
@@ -105,7 +104,7 @@ public class CausalDiscoveryFacadeTests
             Assert.Equal(built.ElapsedTime, restored.ElapsedTime);
             AssertSame(built.Graph, restored.Graph);
 
-            if (type is not (CausalDiscoveryAlgorithmType.PCMCI or CausalDiscoveryAlgorithmType.VARLiNGAM
+            if (type is not (CausalDiscoveryAlgorithmType.VARLiNGAM
                 or CausalDiscoveryAlgorithmType.DYNOTEARS or CausalDiscoveryAlgorithmType.NTSNOTEARS))
             {
                 Assert.Null(restored.LaggedGraph);

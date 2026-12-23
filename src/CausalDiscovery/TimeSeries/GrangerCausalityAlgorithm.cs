@@ -121,7 +121,7 @@ public class GrangerCausalityAlgorithm<T> : TimeSeriesCausalBase<T>
             }
         }
 
-        var corrected = PCMCIAlgorithm<T>.CorrectPValues(pairs.Select(pair => pair.P).ToArray(), _correction);
+        var corrected = PValueCorrection.Adjust(pairs.Select(pair => pair.P).ToArray(), _correction);
         for (int k = 0; k < pairs.Count; k++)
             if (corrected[k] <= _significanceLevel) AddLinks(graph, statistics, pairs[k].Cause, pairs[k].Target, d);
         return ReportLagged(graph);
