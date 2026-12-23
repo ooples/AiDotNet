@@ -151,7 +151,7 @@ public class SavedModelRowsTests
                 new CrossValidationOptions { NumberOfFolds = 3, ShuffleData = false }))
             .Build(data, targets);
         var folds = result.CrossValidationResult?.FoldResults
-            ?? throw new InvalidOperationException("No folds.", result.CrossValidationError);
+            ?? throw new InvalidOperationException("No folds.");
 
         byte[] file = result.Serialize(new ModelSaveOptions { IncludeTrainingData = includeTrainingData });
         var settings = new JsonSerializerSettings { ContractResolver = new AiDotNet.Serialization.AiModelResultContractResolver() };
