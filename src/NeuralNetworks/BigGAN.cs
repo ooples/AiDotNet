@@ -21,6 +21,8 @@ namespace AiDotNet.NeuralNetworks;
 /// generator reads rows of noise followed by a one-hot class; the discriminator scores an image together with its class.
 /// Images are generated with an average of the generator's weights over the training steps.
 /// </para>
+/// <para><b>Reference</b> Andrew Brock, Jeff Donahue, and Karen Simonyan,
+/// "Large Scale GAN Training for High Fidelity Natural Image Synthesis", ICLR 2019.</para>
 /// <para><b>For Beginners:</b> You tell BigGAN which kind of picture you want, such as "cat" or "dog", and it invents one.
 /// Train it with pictures and their classes through <see cref="TrainStep(Tensor{T}, Tensor{T}, Tensor{T}, Tensor{T})"/>, or
 /// give the builder rows made by <see cref="JoinNoiseAndClasses"/> as the inputs and the pictures as the targets.</para>
@@ -62,10 +64,10 @@ public partial class BigGAN<T> : GenerativeAdversarialNetwork<T>
     public NeuralNetworkBase<T>? AveragedGenerator { get; private set; }
 
     /// <summary>Gets the length of the noise.</summary>
-    public int LatentSize => _options.LatentSize;
+    public int LatentSize { get; }
 
     /// <summary>Gets the number of classes.</summary>
-    public int NumClasses => _options.NumClasses;
+    public int NumClasses { get; }
 
     /// <summary>
     /// Gets or sets whether noise values further from 0 than <see cref="TruncationThreshold"/> are drawn again when the model
@@ -107,11 +109,18 @@ public partial class BigGAN<T> : GenerativeAdversarialNetwork<T>
             OptimizerOptions(options, options.DiscriminatorLearningRate))
     {
         _options = options;
+        LatentSize = options.LatentSize;
+        NumClasses = options.NumClasses;
         Options = _options;
         _lossFunction = lossFunction;
         UseTruncation = options.UseTruncation;
         TruncationThreshold = options.TruncationThreshold;
         if (options.AverageDecay > 0.0) AveragedGenerator = GeneratorAverage<T>.Create(GeneratorArchitecture(options), Generator);
+
+        // The same bodies accept plain noise and noise with a one-hot class appended.
+        int[] conditionalShape = [LatentSize + NumClasses];
+        if (Generator is FeedForwardNeuralNetwork<T> generator) generator.AcceptAdditionalInputShape(conditionalShape);
+        if (AveragedGenerator is FeedForwardNeuralNetwork<T> average) average.AcceptAdditionalInputShape(conditionalShape);
     }
 
     private static AdamOptimizerOptions<T, Tensor<T>, Tensor<T>> OptimizerOptions(BigGANOptions options, double rate)

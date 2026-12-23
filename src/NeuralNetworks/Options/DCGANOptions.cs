@@ -77,10 +77,10 @@ public class DCGANOptions : GanOptions
         Require(CriticIterations, nameof(CriticIterations));
         Require(InitializationDeviation, nameof(InitializationDeviation));
         Check(KernelSize is >= 3 and <= 15, nameof(KernelSize), "must be from 3 to 15");
-        Check(LeakySlope >= 0.0, nameof(LeakySlope), "must be 0 or more");
+        Check(LeakySlope is >= 0.0 and < double.PositiveInfinity, nameof(LeakySlope), "must be finite and nonnegative");
         Check(Beta1 is >= 0.0 and < 1.0, nameof(Beta1), "must be at least 0 and below 1");
         Check(Beta2 is >= 0.0 and < 1.0, nameof(Beta2), "must be at least 0 and below 1");
-        Check(WeightDecay >= 0.0, nameof(WeightDecay), "must be 0 or more");
+        Check(WeightDecay is >= 0.0 and < double.PositiveInfinity, nameof(WeightDecay), "must be finite and nonnegative");
         Check(MaxGradNorm >= 0.0, nameof(MaxGradNorm), "must be 0 or more");
     }
 

@@ -993,7 +993,8 @@ def require_cpp_tools(parser, classical):
 def parse_arguments(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--devices", nargs="+", choices=["cuda", "cpu"], default=["cuda", "cpu"])
-    parser.add_argument("--models", nargs="+", choices=MODELS + list(GROUPS), default=["core"],
+    # Keep the experimental DCGAN row opt-in until its full gate matrix is measured.
+    parser.add_argument("--models", nargs="+", choices=MODELS + list(GROUPS) + ["dcgan"], default=["core"],
                         help="Rows or groups: core (the 11 original rows, the default), families (the A-6 rows: "
                              + ", ".join(FAMILIES) + ") or all")
     parser.add_argument("--batch-size", type=int, help="Training batch size for a single explicitly selected model")
@@ -1041,6 +1042,8 @@ def parse_arguments(argv=None):
         if args.batch_size is not None and args.batch_size < 1:
             parser.error("--batch-size must be positive.")
         model = args.models[0]
+        if model == "dcgan" and args.batch_size == 1:
+            parser.error("dcgan training requires --batch-size 2 or greater for generator batch normalization.")
         if model in ("hifigan-v1", "gat", "faster-rcnn") and args.batch_size is not None and args.batch_size > 1:
             parser.error(f"{model} supports training only at batch size 1.")
         if args.inference_batches is not None:

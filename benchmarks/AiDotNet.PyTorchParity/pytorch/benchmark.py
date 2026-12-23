@@ -2284,6 +2284,8 @@ def run(args: argparse.Namespace) -> dict[str, object]:
     if fixture_path is None and getattr(args, "hifigan_workload_receipt", None) is not None:
         raise ValueError("--hifigan-workload-receipt requires --hifigan-fixture")
     selected = [item.strip() for item in args.models.split(",") if item.strip()]
+    if "dcgan" in selected and args.batch_size < 2:
+        raise ValueError("dcgan training requires --batch-size 2 or greater for generator batch normalization.")
     if "hifigan-v1" in selected and args.batch_size != 1:
         # Checked here, before the synthetic batch pool is built and retained, not in the first train step.
         raise ValueError("The hifigan-v1 row trains one utterance per step: use --batch-size 1.")

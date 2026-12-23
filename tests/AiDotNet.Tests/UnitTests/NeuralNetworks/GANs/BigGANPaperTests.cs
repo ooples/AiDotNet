@@ -267,6 +267,26 @@ public class BigGANPaperTests
         Assert.NotEqual(Untrained(4), Untrained(5));
     }
 
+    [Theory]
+    [InlineData(0.0)]
+    [InlineData(0.5)]
+    public void ConditionalGeneration_UsesConstructedDimensions(double averageDecay)
+    {
+        var options = Small();
+        options.AverageDecay = averageDecay;
+        var model = new BigGAN<double>(options);
+        options.LatentSize = 12;
+        options.NumClasses = 4;
+        Assert.Equal(6, model.LatentSize);
+        Assert.Equal(3, model.NumClasses);
+        var labels = model.CreateOneHotLabels(2, 2);
+        Assert.Equal(new[] { 2, 3 }, labels.Shape.ToArray());
+        var noise = Random(3, 2, 6);
+        var images = model.GenerateConditional(noise, labels);
+        Assert.Equal(2 * 16 * 16, images.Length);
+        Assert.Throws<ArgumentOutOfRangeException>(() => model.CreateOneHotLabels(2, 3));
+    }
+
     [Fact]
     public void SettingsOutOfRange_AreRefused()
     {
@@ -274,6 +294,7 @@ public class BigGANPaperTests
         {
             o => o.LatentSize = 7, o => o.ImageHeight = 18, o => o.ImageWidth = 4, o => o.NumClasses = 0, o => o.PowerIterations = 0,
             o => o.AverageDecay = 1, o => o.TruncationThreshold = 0, o => o.AttentionResolutions = [0], o => o.Beta2 = 1, o => o.CriticIterations = 0,
+            o => o.GeneratorOrthogonalPenalty = double.PositiveInfinity, o => o.DiscriminatorOrthogonalPenalty = double.PositiveInfinity,
         })
         {
             var options = Small();

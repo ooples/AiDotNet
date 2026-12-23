@@ -158,6 +158,7 @@ public class DCGANPaperTests
         {
             o => o.ImageHeight = 4, o => o.ImageWidth = 18, o => o.KernelSize = 2, o => o.CriticIterations = 0, o => o.Beta1 = 1,
             o => o.WeightDecay = -1, o => o.LatentSize = 0, o => o.LeakySlope = -1, o => o.InitializationDeviation = 0, o => o.MaxGradNorm = -1,
+            o => o.WeightDecay = double.PositiveInfinity, o => o.LeakySlope = double.PositiveInfinity,
         })
         {
             var options = Small();
