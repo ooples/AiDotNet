@@ -14,6 +14,7 @@ internal sealed class PcmciSettings
     public int Samples { get; set; }
 
     public bool RepeatSelection { get; set; }
+    public int MaxConditions { get; set; } = int.MaxValue;
     public int MinLag { get; set; }
     public int MaxLag { get; set; } = 1;
     public int MaxTargetConditions { get; set; } = int.MaxValue;
@@ -68,7 +69,8 @@ internal static class PcmciSearch
 
     private static int[][] Select(LaggedTests tests, PcmciSettings settings)
     {
-        int[][] At(double level) => tests.SelectConditions(level, Math.Max(1, settings.MinLag), settings.MaxLag, settings.RepeatSelection);
+        int[][] At(double level) => tests.SelectConditions(level, Math.Max(1, settings.MinLag), settings.MaxLag, settings.RepeatSelection,
+            settings.MaxConditions);
         if (settings.SelectionLevel is { } chosen) return At(chosen);
 
         var options = Array.ConvertAll(Levels, At);

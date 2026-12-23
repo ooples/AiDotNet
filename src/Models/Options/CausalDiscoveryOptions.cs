@@ -158,7 +158,8 @@ public class CausalDiscoveryOptions : ModelOptions
     public double? EdgeThreshold { get; set; }
 
     /// <summary>
-    /// Maximum conditioning set size for constraint-based methods. Default: null (no limit for PCMCI+; for LPCMCI no limit in its
+    /// Maximum conditioning set size for constraint-based methods. Default: null (no limit for PCMCI, where it
+    /// limits the condition selection, and PCMCI+; for LPCMCI no limit in its
     /// first removal phase and 3 in its last; 3 for the others).
     /// </summary>
     /// <remarks>

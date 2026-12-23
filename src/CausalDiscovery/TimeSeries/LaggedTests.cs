@@ -69,7 +69,8 @@ internal sealed class LaggedTests
     /// <param name="lastLag">The largest lag.</param>
     /// <param name="untilStable">Whether to repeat the last round until nothing goes, as the 2026 correction of Runge (2020)
     /// requires.</param>
-    public int[][] SelectConditions(double level, int firstLag, int lastLag, bool untilStable)
+    /// <param name="maxSize">The largest p.</param>
+    public int[][] SelectConditions(double level, int firstLag, int lastLag, bool untilStable, int maxSize = int.MaxValue)
     {
         var selected = new int[Variables][];
         for (int target = 0; target < Variables; target++)
@@ -77,7 +78,7 @@ internal sealed class LaggedTests
             var kept = Enumerable.Range(firstLag * Variables, Math.Max(0, lastLag - firstLag + 1) * Variables).ToArray();
             var weakest = kept.ToDictionary(node => node, _ => double.PositiveInfinity);
             bool removed = false;
-            for (int p = 0; kept.Length > 0 && (kept.Length - 1 >= p || (untilStable && removed)); p++)
+            for (int p = 0; kept.Length > 0 && p <= maxSize && (kept.Length - 1 >= p || (untilStable && removed)); p++)
             {
                 p = Math.Min(p, kept.Length - 1);
                 var stay = new List<int>();

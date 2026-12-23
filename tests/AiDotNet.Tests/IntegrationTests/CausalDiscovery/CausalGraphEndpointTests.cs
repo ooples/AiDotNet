@@ -430,8 +430,12 @@ public class CausalGraphEndpointTests
         Assert.NotSame(first, granger.LaggedGraph);
     }
 
-    [Fact(Timeout = 300000)]
-    public async Task Facade_TimeSeriesAlgorithm_ExposesLaggedGraph()
+    [Theory(Timeout = 300000)]
+    [InlineData(CausalDiscoveryAlgorithmType.GrangerCausality)]
+    [InlineData(CausalDiscoveryAlgorithmType.PCMCI)]
+    [InlineData(CausalDiscoveryAlgorithmType.PCMCIPlus)]
+    [InlineData(CausalDiscoveryAlgorithmType.LPCMCI)]
+    public async Task Facade_TimeSeriesAlgorithm_ExposesLaggedGraph(CausalDiscoveryAlgorithmType algorithm)
     {
         var data = FeedbackVar();
         int n = data.Rows;
@@ -447,7 +451,7 @@ public class CausalGraphEndpointTests
         var result = await new AiModelBuilder<double, Matrix<double>, Vector<double>>()
             .ConfigureDataLoader(AiDotNet.Data.Loaders.DataLoaders.FromMatrixVector(x, y))
             .ConfigureModel(new AiDotNet.Regression.MultipleRegression<double>())
-            .ConfigureCausalDiscovery(options => options.Algorithm = CausalDiscoveryAlgorithmType.GrangerCausality)
+            .ConfigureCausalDiscovery(options => options.Algorithm = algorithm)
             .BuildAsync();
 
         var causal = result.CausalDiscoveryResult;

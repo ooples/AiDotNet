@@ -48,7 +48,7 @@ public class PCMCIAlgorithm<T> : TimeSeriesCausalBase<T>
         if (options is not null)
         {
             LaggedSearchOptions.RejectUnused(options, Name,
-                nameof(options.ConditionSelectionAlpha), nameof(options.MinLag), nameof(options.SeriesLengths),
+                nameof(options.MaxConditioningSetSize), nameof(options.ConditionSelectionAlpha), nameof(options.MinLag), nameof(options.SeriesLengths),
                 nameof(options.CorrectionMethod), nameof(options.RepeatConditionSelection), nameof(options.MaxTargetConditions),
                 nameof(options.MaxSourceConditions));
         }
@@ -63,6 +63,7 @@ public class PCMCIAlgorithm<T> : TimeSeriesCausalBase<T>
             RepeatSelection = options?.RepeatConditionSelection ?? false,
             MinLag = LaggedSearchOptions.FirstLag(options?.MinLag, MaxLag),
             MaxLag = MaxLag,
+            MaxConditions = LaggedSearchOptions.Count(options?.MaxConditioningSetSize, nameof(options.MaxConditioningSetSize)) ?? int.MaxValue,
             MaxTargetConditions = LaggedSearchOptions.Count(options?.MaxTargetConditions, nameof(options.MaxTargetConditions)) ?? int.MaxValue,
             MaxSourceConditions = LaggedSearchOptions.Count(options?.MaxSourceConditions, nameof(options.MaxSourceConditions)) ?? int.MaxValue,
             Correction = LaggedSearchOptions.Defined(options?.CorrectionMethod,
