@@ -1303,14 +1303,13 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         }
 
         // Rows that all weigh nothing cannot be trained on, so such a draw is repeated.
-        var ops = MathHelper.GetNumericOperations<T>();
-        var weights = rowData?.SampleWeights;
+        double[]? weights = rowData?.SampleWeights?.AsTensor().Cast<double>().ToArray();
         var rows = new int[count];
         do
         {
             for (int i = 0; i < count; i++) rows[i] = rng.Next(count);
         }
-        while (weights is not null && rows.All(row => ops.Equals(weights[row], ops.Zero)));
+        while (weights is not null && rows.All(row => weights[row] == 0.0));
 
         return (rows, null);
     }

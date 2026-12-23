@@ -1,6 +1,7 @@
 using System.Runtime.ExceptionServices;
 using AiDotNet.AutoML;
 using AiDotNet.Evaluation;
+using AiDotNet.HyperparameterOptimization;
 using AiDotNet.Models.Inputs;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.Optimizers;

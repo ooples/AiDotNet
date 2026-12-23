@@ -5760,8 +5760,10 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             }
             else
             {
-                (autoMLXTrain, autoMLYTrain, autoMLXVal, autoMLYVal, _, _) = DataSplitter.Split<T, TInput, TOutput>(
+                var parts = DataSplitter.Split<T, TInput, TOutput>(
                     autoMLPreparedX, autoMLPreparedY, trainRatio: 0.7, validationRatio: 0.15, shuffle: shuffleBeforeSplit);
+                (autoMLXTrain, autoMLYTrain) = (parts.Item1, parts.Item2);
+                (autoMLXVal, autoMLYVal) = (parts.Item3, parts.Item4);
             }
 
             var (untransformedX, untransformedY) = (autoMLXTrain, autoMLYTrain);
@@ -5834,7 +5836,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
             // Cross-validated trials fit the same transforms on each fold instead of using the ones fitted above.
             if (supervisedSearch is not null) supervisedSearch.UntransformedRows = AutoMLFoldRows(untransformedX, untransformedY, searchRowData);
-            if (searchRowData?.ValidationFeatures is not null)
+            if (searchRowData is { ValidationFeatures: not null })
             {
                 searchRowData = TrainingRows.Copy(searchRowData);
                 (searchRowData.ValidationFeatures, searchRowData.ValidationLabels) = (autoMLXVal, autoMLYVal);
