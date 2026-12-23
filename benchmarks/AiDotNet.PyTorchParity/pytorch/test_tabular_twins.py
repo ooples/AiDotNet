@@ -41,6 +41,10 @@ class TabularTwinTests(unittest.TestCase):
                 position += tensor.numel()
         self.assertEqual(position, weights.numel())
         x = expected["x"].reshape(data["rows"], -1)
+        for cell in case.get("missing", []):
+            row, column = divmod(cell, case["columns"])
+            categories = dict(zip(case["categoricalColumns"], case["cardinalities"]))
+            x[row, column] = categories.get(column, float("nan"))
         target = expected["target"].reshape(data["rows"], -1)
         activation, objective = {
             "multiclass": (lambda s: s.softmax(-1), F.cross_entropy),
@@ -51,9 +55,9 @@ class TabularTwinTests(unittest.TestCase):
         model.eval()
         torch.testing.assert_close(flat([activation(model.scores(x))]), expected["output"], rtol=0, atol=1e-10)
         model.train()
-        # FT-Transformer's authors decay the linear layers' weights and the last norm's, TabTransformer decays everything and
+        # FT-Transformer's authors decay the linear layers' weights and the last norm's, TabTransformer and SAINT decay everything and
         # the other two networks nothing.
-        decayed = list(model.parameters()) if isinstance(model, tabular.TabTransformer) else [m.weight for m in model.modules() if isinstance(m, torch.nn.Linear) or m is getattr(model, "norm", None)]
+        decayed = list(model.parameters()) if isinstance(model, (tabular.TabTransformer, tabular.Saint)) else [m.weight for m in model.modules() if isinstance(m, torch.nn.Linear) or m is getattr(model, "norm", None)]
         rest = [p for p in model.parameters() if all(p is not weight for weight in decayed)]
         groups = [dict(params=decayed, weight_decay=data.get("decay", 0.0)), dict(params=rest, weight_decay=0.0)]
         optimizer = torch.optim.AdamW(groups, lr=data["rate"])
@@ -63,7 +67,7 @@ class TabularTwinTests(unittest.TestCase):
             loss.backward()
             optimizer.step()
             self.assertAlmostEqual(float(loss.detach()), expected_loss, delta=1e-9)
-        torch.testing.assert_close(flat(model.library_order()), expected["after"], rtol=0, atol=1e-8)
+        torch.testing.assert_close(flat(model.library_order())[::data.get("every", 1)], expected["after"], rtol=0, atol=1e-8)
 
     def test_ft_transformer(self):
         self.check("ft_transformer_reference.json", lambda c: not c["ratio"] and c["activation"] == "ReGLU", lambda c, table:
@@ -82,6 +86,11 @@ class TabularTwinTests(unittest.TestCase):
     def test_tab_transformer(self):
         self.check("tab_transformer_reference.json", lambda c: c["paper"] and c["columnEmbedding"] == "Concatenate", lambda c, table:
                    tabular.TabTransformer(**table, outputs=c["outputs"], width=8, blocks=2, head_count=2, multipliers=(2, 1), dropout=0.0))
+
+    def test_saint(self):
+        self.check("saint_reference.json", lambda c: True, lambda c, table:
+                   tabular.Saint(**table, outputs=c["outputs"], width=4, stages=c["layers"], head_count=2, attention=c["attention"],
+                                 attention_dropout=0.0, feed_forward_dropout=0.0))
 
     def test_rows_train_and_return_probabilities(self):
         for name in tabular.TABULAR_MODELS:

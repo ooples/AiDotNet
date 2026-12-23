@@ -285,4 +285,75 @@ class TabTransformer(TableModel):
         yield from linear_weights(self.head)
 
 
-TABULAR_MODELS = {"ft-transformer": FTTransformer, "autoint": AutoInt, "gandalf": Gandalf, "tab-transformer": TabTransformer}
+
+class Saint(TableModel):
+    """SAINT (Somepalli et al. 2021) as the authors' code builds it with attention between columns and rows: one stage, width
+    32, 8 heads. Dropout on the attention weights, which their code accepts and doesn't apply, is that of the paper."""
+
+    def __init__(self, columns=14, categorical=tuple(range(6, 14)), cardinalities=ADULT_CATEGORIES, outputs=2, width=32,
+                 stages=1, head_count=8, attention="colrow", attention_dropout=0.1, feed_forward_dropout=0.8) -> None:
+        super().__init__(columns, categorical, [count + 1 for count in cardinalities])
+        self.heads, self.attention_dropout, self.feed_forward_dropout = head_count, attention_dropout, feed_forward_dropout
+        numbers, hidden = self.numeric.numel(), 100
+        self.token = nn.Parameter(torch.randn(1, width))
+        self.vectors = nn.Parameter(torch.randn(sum(self.cardinalities), width)) if self.cardinalities else None
+        self.number_weights = nn.ParameterList()
+        if numbers:
+            bound = 1 / math.sqrt(hidden)
+            self.number_weights.extend([
+                torch.randn(numbers, width), torch.rand(numbers, hidden) * 2 - 1, torch.rand(numbers, hidden) * 2 - 1,
+                (torch.rand(numbers, hidden, width) * 2 - 1) * bound, (torch.rand(numbers, width) * 2 - 1) * bound])
+        row = (columns + 1) * width
+        self.blocks = nn.ModuleList()
+        for _ in range(stages):
+            for between_rows, size, head_width in ((False, width, 16), (True, row, 64)):
+                if attention != ("col" if between_rows else "row"):
+                    inner = head_width * head_count
+                    block = nn.ModuleDict(dict(
+                        attention_norm=nn.LayerNorm(size), projection=nn.Linear(size, 3 * inner, bias=False), out=nn.Linear(inner, size),
+                        feed_forward_norm=nn.LayerNorm(size), widen=nn.Linear(size, 8 * size), narrow=nn.Linear(4 * size, size)))
+                    block.between_rows = between_rows
+                    self.blocks.append(block)
+        self.hidden, self.head = nn.Linear(width, 1000), nn.Linear(1000, outputs)
+
+    def embed(self, x: torch.Tensor) -> torch.Tensor:
+        numbers, codes = self.split(x)
+        tokens = [self.token.expand(x.shape[0], 1, -1)]
+        if self.vectors is not None:
+            tokens.append(F.embedding(codes + self.offsets, self.vectors))
+        if len(self.number_weights):
+            missing, weight1, bias1, weight2, bias2 = self.number_weights
+            hidden = F.relu(numbers.nan_to_num(0.0).unsqueeze(2) * weight1 + bias1)
+            embedded = torch.bmm(hidden.transpose(0, 1), weight2).transpose(0, 1) + bias2
+            tokens.append(torch.where(numbers.isnan().unsqueeze(2), missing, embedded))
+        return torch.cat(tokens, dim=1)
+
+    def scores(self, x: torch.Tensor) -> torch.Tensor:
+        x = self.embed(x)
+        shape = x.shape
+        attention_dropout = self.attention_dropout if self.training else 0.0
+        for block in self.blocks:
+            x = x.reshape(1, shape[0], -1) if block.between_rows else x.reshape(shape)
+            x = block["attention_norm"](x)
+            query, key, value = (heads(part, self.heads) for part in block["projection"](x).chunk(3, dim=2))
+            attended = F.scaled_dot_product_attention(query, key, value, dropout_p=attention_dropout).transpose(1, 2).flatten(2)
+            x = block["feed_forward_norm"](x + block["out"](attended))
+            values, gates = block["widen"](x).chunk(2, dim=2)
+            x = x + block["narrow"](F.dropout(values * F.gelu(gates), self.feed_forward_dropout, self.training))
+        return self.head(F.relu(self.hidden(x.reshape(shape)[:, 0])))
+
+    def library_order(self):
+        yield self.token
+        if self.vectors is not None:
+            yield self.vectors
+        yield from self.number_weights
+        for block in self.blocks:
+            yield from block["attention_norm"].parameters()
+            yield from (weight.T for weight in block["projection"].weight.chunk(3))
+            yield from linear_weights(block["out"])
+            yield from block["feed_forward_norm"].parameters()
+            yield from linear_weights(block["widen"], block["narrow"])
+        yield from linear_weights(self.hidden, self.head)
+
+
+TABULAR_MODELS = {"ft-transformer": FTTransformer, "autoint": AutoInt, "gandalf": Gandalf, "tab-transformer": TabTransformer, "saint": Saint}
