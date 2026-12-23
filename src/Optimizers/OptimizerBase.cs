@@ -609,8 +609,9 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
         IFullModel<T, TInput, TOutput> solution,
         OptimizationInputData<T, TInput, TOutput> inputData)
     {
-        string cacheKey = GenerateCacheKey(solution, inputData);
-        var cachedStepData = ModelCache.GetCachedStepData(cacheKey);
+        // Several processes agree on every fitness, so none of them may skip the exchange because of its cache.
+        string? cacheKey = DataParallel is null ? GenerateCacheKey(solution, inputData) : null;
+        var cachedStepData = cacheKey is null ? null : ModelCache.GetCachedStepData(cacheKey);
 
         if (cachedStepData != null)
         {
@@ -655,7 +656,7 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
         {
             nn?.SetTrainingMode(wasTraining);
         }
-        ModelCache.CacheStepData(cacheKey, stepData);
+        if (cacheKey is not null) ModelCache.CacheStepData(cacheKey, stepData);
 
         return stepData;
     }
@@ -693,7 +694,12 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
         nnGuard?.SetTrainingMode(false);
         try
         {
-            return PrepareAndEvaluateSolutionCore(solution, inputData);
+            if (DataParallel is not { } processes) return PrepareAndEvaluateSolutionCore(solution, inputData);
+
+            processes.SynchronizeBuffers(solution);
+            var stepData = PrepareAndEvaluateSolutionCore(solution, inputData);
+            stepData.FitnessScore = processes.ShareFitness(stepData.FitnessScore);
+            return stepData;
         }
         finally
         {
@@ -740,6 +746,7 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
         {
             selectedFeaturesIndices = RandomlySelectFeatures(
                 totalFeatures, Options.MinimumFeatures, Options.MaximumFeatures);
+            if (DataParallel is { } processes) selectedFeaturesIndices = processes.ShareIndices(selectedFeaturesIndices);
         }
 
         // Step 2: Apply feature selection to the model BEFORE we check the cache.
@@ -1262,7 +1269,23 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
             };
         }
 
-        var predictions = PredictForEvaluation(model, X);
+        return StatsOfPredictions(X, y, PredictForEvaluation(model, X), predictionType);
+    }
+
+    /// <summary>
+    /// All statistics of a finished result. The scoring of a training step calculates only R² for the datasets it does
+    /// not select by, and the other values were reported as zero. They are built from the stored predictions, without
+    /// running the model again, and each is calculated when it is first read.
+    /// </summary>
+    private DataSetStats<T, TInput, TOutput> CompleteStatistics(
+        DataSetStats<T, TInput, TOutput> stats, PredictionType predictionType)
+        => stats.PredictionStats.HoldsOnlyR2
+            ? StatsOfPredictions(stats.Features, stats.Actual, stats.Predicted, predictionType)
+            : stats;
+
+    private DataSetStats<T, TInput, TOutput> StatsOfPredictions(
+        TInput X, TOutput y, TOutput predictions, PredictionType predictionType)
+    {
         var inputSize = InputHelper<T, TInput>.GetInputSize(X);
 
         // First-class multi-output (n×H) regression: uniform-average R² + pooled error stats (see helper).
@@ -1585,6 +1608,11 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
             }
         }
 
+        var finalPredictionType = InferPredictionTypeOnce(input.YTrain);
+        var training = CompleteStatistics(bestStepData.EvaluationData.TrainingSet, finalPredictionType);
+        var validation = CompleteStatistics(bestStepData.EvaluationData.ValidationSet, finalPredictionType);
+        var test = CompleteStatistics(bestStepData.EvaluationData.TestSet, finalPredictionType);
+
         return OptimizerHelper<T, TInput, TOutput>.CreateOptimizationResult(
             bestSolutionForResult,
             bestStepData.FitnessScore,
@@ -1595,30 +1623,30 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
                 X = bestStepData.XTrainSubset,
                 Y = input.YTrain,
                 Predictions = bestStepData.EvaluationData.TrainingSet.Predicted,
-                ErrorStats = bestStepData.EvaluationData.TrainingSet.ErrorStats,
-                ActualBasicStats = bestStepData.EvaluationData.TrainingSet.ActualBasicStats,
-                PredictedBasicStats = bestStepData.EvaluationData.TrainingSet.PredictedBasicStats,
-                PredictionStats = bestStepData.EvaluationData.TrainingSet.PredictionStats
+                ErrorStats = training.ErrorStats,
+                ActualBasicStats = training.ActualBasicStats,
+                PredictedBasicStats = training.PredictedBasicStats,
+                PredictionStats = training.PredictionStats
             },
             new OptimizationResult<T, TInput, TOutput>.DatasetResult
             {
                 X = bestStepData.XValSubset,
                 Y = input.YValidation,
                 Predictions = bestStepData.EvaluationData.ValidationSet.Predicted,
-                ErrorStats = bestStepData.EvaluationData.ValidationSet.ErrorStats,
-                ActualBasicStats = bestStepData.EvaluationData.ValidationSet.ActualBasicStats,
-                PredictedBasicStats = bestStepData.EvaluationData.ValidationSet.PredictedBasicStats,
-                PredictionStats = bestStepData.EvaluationData.ValidationSet.PredictionStats
+                ErrorStats = validation.ErrorStats,
+                ActualBasicStats = validation.ActualBasicStats,
+                PredictedBasicStats = validation.PredictedBasicStats,
+                PredictionStats = validation.PredictionStats
             },
             new OptimizationResult<T, TInput, TOutput>.DatasetResult
             {
                 X = bestStepData.XTestSubset,
                 Y = input.YTest,
                 Predictions = bestStepData.EvaluationData.TestSet.Predicted,
-                ErrorStats = bestStepData.EvaluationData.TestSet.ErrorStats,
-                ActualBasicStats = bestStepData.EvaluationData.TestSet.ActualBasicStats,
-                PredictedBasicStats = bestStepData.EvaluationData.TestSet.PredictedBasicStats,
-                PredictionStats = bestStepData.EvaluationData.TestSet.PredictionStats
+                ErrorStats = test.ErrorStats,
+                ActualBasicStats = test.ActualBasicStats,
+                PredictedBasicStats = test.PredictedBasicStats,
+                PredictionStats = test.PredictionStats
             },
             bestStepData.FitDetectionResult,
             IterationHistoryList.Count,
@@ -2047,6 +2075,9 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
     public virtual void Reset()
     {
         ModelCache.ClearCache();
+        // Early stopping compares a run with this history; left in place, it would stop the next run in its first epochs.
+        FitnessList.Clear();
+        IterationHistoryList.Clear();
         ResetAdaptiveParameters();
         ResetSolverState();
     }
@@ -2209,6 +2240,16 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
         OptimizationStepData<T, TInput, TOutput> stepData,
         bool isLoss,
         (int Patience, double MinDelta)? threshold = null)
+    {
+        bool stop = RecordIterationAndDecideToStop(iteration, stepData, isLoss, threshold);
+        return DataParallel?.Any(stop) ?? stop;
+    }
+
+    private bool RecordIterationAndDecideToStop(
+        int iteration,
+        OptimizationStepData<T, TInput, TOutput> stepData,
+        bool isLoss,
+        (int Patience, double MinDelta)? threshold)
     {
         // Iterations count up within a run, so one that does not follow the last entry starts a new run. Its patience
         // must not be spent against the best of the run before it.
@@ -3120,6 +3161,22 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
     /// </para>
     /// </remarks>
     protected virtual IFullModel<T, TInput, TOutput> InitializeWorkingSolution(TInput trainingData)
+    {
+        var solution = PrepareWorkingSolution(trainingData);
+        DataParallel?.Begin(solution, trainingData, ShuffleSeed);
+        return solution;
+    }
+
+    /// <summary>
+    /// The other processes this optimizer trains with, or <c>null</c> when it trains alone. The builder sets it for the
+    /// length of a build.
+    /// </summary>
+    internal DistributedTraining.DataParallelRun<T, TInput, TOutput>? DataParallel { get; set; }
+
+    /// <summary>The configured seed of the batch order, or <c>null</c> without one.</summary>
+    private protected virtual int? ShuffleSeed => null;
+
+    private IFullModel<T, TInput, TOutput> PrepareWorkingSolution(TInput trainingData)
     {
         if (trainingData == null) throw new ArgumentNullException(nameof(trainingData));
 

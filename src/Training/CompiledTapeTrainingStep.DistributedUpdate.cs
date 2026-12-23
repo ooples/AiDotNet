@@ -157,7 +157,7 @@ public static partial class CompiledTapeTrainingStep<T>
         // Shared memory with float device gradients: the gradients go straight into the shared slots and back (see
         // TryExchangeInSharedSlots); the loss is read on its own first, since the metadata collectives use the slots.
         var slotBackend = typeof(T) == typeof(float) && coordinator.WorldSize > 1 && !state.SlotStagingFailed
-            ? coordinator.Backend as SharedMemoryCommunicationBackend<T> : null;
+            ? coordinator.SharedMemory : null;
         // Otherwise the page-locked copy path (float plans on a backend with it): every gradient and the loss in one
         // batch of async copies and a single wait, written back stream-ordered before the update. Otherwise the
         // per-buffer Read/Write below.
@@ -312,7 +312,7 @@ public static partial class CompiledTapeTrainingStep<T>
         if (coordinator.WorldSize > 1)
         {
             // Shared memory: scaled straight into this rank's slot and summed straight back into the staging.
-            if (coordinator.Backend is SharedMemoryCommunicationBackend<T> shm
+            if (coordinator.SharedMemory is { } shm
                 && shm.TryAllReduceScaledSum(staged, (float)rankWeight, staged))
             {
                 exchange.WriteStaged();

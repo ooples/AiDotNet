@@ -316,8 +316,8 @@ public class SelfSupervisedLearningConfig<T>
 /// combined before every step, so all workers keep the same weights.
 /// </summary>
 /// <remarks>
-/// <para>The contrastive methods and Barlow Twins compare the samples of all workers, as in their published code. Batch
-/// normalization uses the samples of one worker.</para>
+/// <para>The contrastive methods and Barlow Twins compare the samples of all workers, as in their published code. Every step
+/// needs a batch of the same size from every worker; an epoch ends for all when one of them has no batch left.</para>
 /// <para><b>For Beginners:</b> With four workers and 64 samples each, a step learns from 256 samples.</para>
 /// </remarks>
 public class SelfSupervisedLearningDistributedConfig
@@ -345,6 +345,13 @@ public class SelfSupervisedLearningDistributedConfig
     /// </summary>
     public bool ShuffleBatchNormalization { get; set; } = true;
 
+    /// <summary>
+    /// Gets or sets whether batch normalization uses the mean and variance of the samples of all workers. Default: null, what
+    /// the published code of the method does: false for MoCo and MoCo v2, which mix the samples instead, true for the others.
+    /// </summary>
+    /// <remarks>It costs two more exchanges per batch normalization in every step.</remarks>
+    public bool? SyncBatchNorm { get; set; }
+
     /// <summary>Creates a copy of these settings.</summary>
     public SelfSupervisedLearningDistributedConfig Clone() => (SelfSupervisedLearningDistributedConfig)MemberwiseClone();
 
@@ -365,6 +372,7 @@ public class SelfSupervisedLearningDistributedConfig
         ["backend"] = Backend.ToString(),
         ["sharedMemoryQueue"] = SharedMemoryQueue,
         ["shuffleBatchNormalization"] = ShuffleBatchNormalization,
+        ["syncBatchNorm"] = SyncBatchNorm?.ToString() ?? "published",
     };
 }
 

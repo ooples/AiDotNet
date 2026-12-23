@@ -1,4 +1,5 @@
 using AiDotNet.Attributes;
+using AiDotNet.DistributedTraining;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
@@ -153,6 +154,13 @@ public abstract partial class SelfSupervisedLearningMethodBase<T> : ModelBase<T,
     [Scratch]
     internal ICommunicationBackend<T>? Workers { get; set; }
 
+    /// <summary>What batch normalization needs to use the samples of all workers; null when each worker uses its own.</summary>
+    [Scratch]
+    internal DistributedTapeCoordinator<T>? BatchNormWorkers { get; set; }
+
+    /// <summary>Gets whether the published code of this method normalizes with the samples of all workers.</summary>
+    internal virtual bool PublishedSyncBatchNorm => true;
+
     /// <summary>
     /// Gets whether <see cref="ComputeObjective"/> returns the loss over the samples of all workers (see <see cref="GatherRows"/>)
     /// instead of its own. The gradients of the workers are then added, otherwise averaged.
@@ -183,6 +191,7 @@ public abstract partial class SelfSupervisedLearningMethodBase<T> : ModelBase<T,
         var (view1, view2) = CreateViews(batch, augmentationContext);
         InitializeLazyLayers(view1);
         BeforeForward();
+        using var synchronized = SyncBatchNormStep<T>.Begin(BatchNormWorkers, passes: 1);
         var loss = TapeTrainingStepper<T>.EagerTapeStep(
             () => ComputeObjective(view1, view2), GetOnlineTrainableTensors, Update, view1, view2,
             (_, _) => throw new NotSupportedException("The optimizers of self-supervised learning evaluate a step once."),

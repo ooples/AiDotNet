@@ -222,7 +222,37 @@ public class OptimizationResult<T, TInput, TOutput>
     /// only uses 5 of them, this list would contain those 5 selected features.
     /// </para>
     /// </remarks>
-    public List<Vector<T>> SelectedFeatures { get; set; }
+    /// <exception cref="InvalidOperationException">
+    /// The result was loaded from a file that was saved without the training data.
+    /// </exception>
+    [JsonIgnore]
+    public List<Vector<T>> SelectedFeatures
+    {
+        get => _selectedFeatures.Read(nameof(SelectedFeatures));
+        set => _selectedFeatures = SavedRows<List<Vector<T>>>.Of(value);
+    }
+    private SavedRows<List<Vector<T>>> _selectedFeatures;
+
+    // What a file holds for the columns. The mark is written last, so that reading it follows reading the columns.
+    [JsonProperty(nameof(SelectedFeatures))]
+    private List<Vector<T>> StoredSelectedFeatures
+    {
+        get => _selectedFeatures.Stored;
+        set => _selectedFeatures = SavedRows<List<Vector<T>>>.Of(value);
+    }
+
+    [JsonProperty(Order = 100, DefaultValueHandling = DefaultValueHandling.Ignore)]
+    private bool SelectedFeaturesLeftOut
+    {
+        get => _selectedFeatures.IsLeftOut;
+        set { if (value) _selectedFeatures = SavedRows<List<Vector<T>>>.LeftOut(new List<Vector<T>>()); }
+    }
+
+    // A copy of the columns that stays marked as left out when they were.
+    private SavedRows<List<Vector<T>>> CopySelectedFeatures() => _selectedFeatures.IsLeftOut
+        ? _selectedFeatures
+        : SavedRows<List<Vector<T>>>.Of(
+            _selectedFeatures.Stored?.Select(v => new Vector<T>(v.ToArray())).ToList() ?? new List<Vector<T>>());
 
     /// <summary>
     /// Gets or sets the column indices of features selected during optimization.
@@ -472,25 +502,19 @@ public class OptimizationResult<T, TInput, TOutput>
     }
 
     /// <summary>
-    /// A copy that holds only what prediction needs: no training, validation or test rows, no predictions, error
-    /// lists or statistics computed from them, and no selected feature columns.
+    /// A copy without the training data: no training, validation or test rows, and nothing with one value per row
+    /// (predictions, residuals, selected feature columns). The statistics computed from them stay.
     /// </summary>
     /// <param name="keepForecastFeatures">Keeps the training features: the series a multivariate forecast continues.</param>
     /// <param name="keepForecastTarget">Keeps the training target: the series a univariate forecast continues.</param>
     /// <remarks>
     /// The best solution is shared with this instance, not copied. A time-series model forecasts by continuing the
     /// series it was fitted on, so that series is part of what its predictions need and is kept on request; nothing
-    /// else of the data is.
+    /// else of the data is. Reading a value that was left out, from the copy or from a file written from it, throws an
+    /// error that names <see cref="AiDotNet.Models.Options.ModelSaveOptions.IncludeTrainingData"/>.
     /// </remarks>
     internal OptimizationResult<T, TInput, TOutput> WithoutTrainingData(bool keepForecastFeatures, bool keepForecastTarget)
     {
-        var trainingResult = new DatasetResult();
-        if (TrainingResult is not null)
-        {
-            if (keepForecastFeatures) trainingResult.X = TrainingResult.X;
-            if (keepForecastTarget) trainingResult.Y = TrainingResult.Y;
-        }
-
         return new OptimizationResult<T, TInput, TOutput>
         {
             BestSolution = BestSolution,
@@ -498,13 +522,11 @@ public class OptimizationResult<T, TInput, TOutput>
             BestFitnessScore = BestFitnessScore,
             Iterations = Iterations,
             FitnessHistory = FitnessHistory ?? Vector<T>.Empty(),
-            SelectedFeatures = new List<Vector<T>>(),
+            _selectedFeatures = _selectedFeatures.WithoutRows<T>(new List<Vector<T>>()),
             SelectedFeatureIndices = SelectedFeatureIndices != null ? new List<int>(SelectedFeatureIndices) : new List<int>(),
-            TrainingResult = trainingResult,
-            ValidationResult = new DatasetResult(),
-            TestResult = new DatasetResult(),
-            // The verdict, without the detector's working values: a detector may record a value per observation
-            // there (Cook's distances), which is the data this view leaves out.
+            TrainingResult = TrainingResult?.WithoutRows(keepForecastFeatures, keepForecastTarget) ?? new DatasetResult(),
+            ValidationResult = ValidationResult?.WithoutRows(keepX: false, keepY: false) ?? new DatasetResult(),
+            TestResult = TestResult?.WithoutRows(keepX: false, keepY: false) ?? new DatasetResult(),
             FitDetectionResult = FitDetectionResult is null
                 ? new FitDetectorResult<T>()
                 : new FitDetectorResult<T>
@@ -513,11 +535,30 @@ public class OptimizationResult<T, TInput, TOutput>
                     ConfidenceLevel = FitDetectionResult.ConfidenceLevel,
                     Recommendations = FitDetectionResult.Recommendations is null
                         ? new List<string>()
-                        : new List<string>(FitDetectionResult.Recommendations)
+                        : new List<string>(FitDetectionResult.Recommendations),
+                    AdditionalInfo = DetectorStatistics(FitDetectionResult.AdditionalInfo)
                 },
             CoefficientLowerBounds = CoefficientLowerBounds ?? Vector<T>.Empty(),
             CoefficientUpperBounds = CoefficientUpperBounds ?? Vector<T>.Empty()
         };
+    }
+
+    // A detector may record a value per observation (Cook's distances) or nested results that hold some. Only single
+    // numbers, and named sets of them, are known not to.
+    private static Dictionary<string, object> DetectorStatistics(Dictionary<string, object>? recorded)
+    {
+        var kept = new Dictionary<string, object>();
+        if (recorded is null) return kept;
+        foreach (var entry in recorded)
+        {
+            if (entry.Value is T or Dictionary<string, T> or Dictionary<string, double>
+                || entry.Value is not null && entry.Value.GetType().IsPrimitive)
+            {
+                kept[entry.Key] = entry.Value;
+            }
+        }
+
+        return kept;
     }
 
     /// <summary>
@@ -533,7 +574,7 @@ public class OptimizationResult<T, TInput, TOutput>
             BestFitnessScore = BestFitnessScore,
             Iterations = Iterations,
             FitnessHistory = FitnessHistory != null ? new Vector<T>(FitnessHistory.ToArray()) : Vector<T>.Empty(),
-            SelectedFeatures = SelectedFeatures?.Select(v => new Vector<T>(v.ToArray())).ToList() ?? new List<Vector<T>>(),
+            _selectedFeatures = CopySelectedFeatures(),
             SelectedFeatureIndices = SelectedFeatureIndices != null ? new List<int>(SelectedFeatureIndices) : new List<int>(),
             TrainingResult = TrainingResult,
             ValidationResult = ValidationResult,
@@ -558,7 +599,7 @@ public class OptimizationResult<T, TInput, TOutput>
             BestFitnessScore = BestFitnessScore,
             Iterations = Iterations,
             FitnessHistory = FitnessHistory != null ? new Vector<T>(FitnessHistory.ToArray()) : Vector<T>.Empty(),
-            SelectedFeatures = SelectedFeatures?.Select(v => new Vector<T>(v.ToArray())).ToList() ?? new List<Vector<T>>(),
+            _selectedFeatures = CopySelectedFeatures(),
             SelectedFeatureIndices = SelectedFeatureIndices != null ? new List<int>(SelectedFeatureIndices) : new List<int>(),
             TrainingResult = TrainingResult,
             ValidationResult = ValidationResult,
@@ -639,7 +680,16 @@ public class OptimizationResult<T, TInput, TOutput>
         /// square footage, number of bedrooms, location, etc. for each house.
         /// </para>
         /// </remarks>
-        public TInput X { get; set; }
+        /// <exception cref="InvalidOperationException">
+        /// The result was loaded from a file that was saved without the training data.
+        /// </exception>
+        [JsonIgnore]
+        public TInput X
+        {
+            get => _x.Read("The X (features) of this dataset");
+            set => _x = SavedRows<TInput>.Of(value);
+        }
+        private SavedRows<TInput> _x;
 
         /// <summary>
         /// Gets or sets the target values for the dataset.
@@ -662,7 +712,16 @@ public class OptimizationResult<T, TInput, TOutput>
         /// actual sale price for each house in your dataset.
         /// </para>
         /// </remarks>
-        public TOutput Y { get; set; }
+        /// <exception cref="InvalidOperationException">
+        /// The result was loaded from a file that was saved without the training data.
+        /// </exception>
+        [JsonIgnore]
+        public TOutput Y
+        {
+            get => _y.Read("The Y (targets) of this dataset");
+            set => _y = SavedRows<TOutput>.Of(value);
+        }
+        private SavedRows<TOutput> _y;
 
         /// <summary>
         /// Gets or sets the model's predictions for the dataset.
@@ -686,7 +745,76 @@ public class OptimizationResult<T, TInput, TOutput>
         /// estimated price for each house in the dataset.
         /// </para>
         /// </remarks>
-        public TOutput Predictions { get; set; }
+        /// <exception cref="InvalidOperationException">
+        /// The result was loaded from a file that was saved without the training data.
+        /// </exception>
+        [JsonIgnore]
+        public TOutput Predictions
+        {
+            get => _predictions.Read("The Predictions of this dataset");
+            set => _predictions = SavedRows<TOutput>.Of(value);
+        }
+        private SavedRows<TOutput> _predictions;
+
+        // What a file holds for the three values. The names of those left out are written last, so that reading them
+        // follows reading the values.
+        [JsonProperty(nameof(X))]
+        private TInput StoredX { get => _x.Stored; set => _x = SavedRows<TInput>.Of(value); }
+
+        [JsonProperty(nameof(Y))]
+        private TOutput StoredY { get => _y.Stored; set => _y = SavedRows<TOutput>.Of(value); }
+
+        [JsonProperty(nameof(Predictions))]
+        private TOutput StoredPredictions
+        {
+            get => _predictions.Stored;
+            set => _predictions = SavedRows<TOutput>.Of(value);
+        }
+
+        [JsonProperty(Order = 100, NullValueHandling = NullValueHandling.Ignore)]
+        private string[]? LeftOut
+        {
+            get
+            {
+                var names = new List<string>(3);
+                if (_x.IsLeftOut) names.Add(nameof(X));
+                if (_y.IsLeftOut) names.Add(nameof(Y));
+                if (_predictions.IsLeftOut) names.Add(nameof(Predictions));
+                return names.Count > 0 ? names.ToArray() : null;
+            }
+            set
+            {
+                if (value is null) return;
+                if (value.Contains(nameof(X))) _x = SavedRows<TInput>.LeftOut(_x.Stored);
+                if (value.Contains(nameof(Y))) _y = SavedRows<TOutput>.LeftOut(_y.Stored);
+                if (value.Contains(nameof(Predictions)))
+                    _predictions = SavedRows<TOutput>.LeftOut(_predictions.Stored);
+            }
+        }
+
+        /// <summary>The rows as they are stored, for a view that passes on whether they were left out.</summary>
+        internal (SavedRows<TInput> X, SavedRows<TOutput> Y, SavedRows<TOutput> Predictions) Rows
+            => (_x, _y, _predictions);
+
+        /// <summary>
+        /// A copy with the statistics but without anything that has one value per data row.
+        /// </summary>
+        /// <param name="keepX">Keeps the features, for a model that needs them to predict.</param>
+        /// <param name="keepY">Keeps the targets, for a model that needs them to predict.</param>
+        internal DatasetResult WithoutRows(bool keepX, bool keepY)
+        {
+            var copy = new DatasetResult
+            {
+                ErrorStats = ErrorStats is null ? ErrorStats<T>.Empty() : ErrorStats.WithoutRows(),
+                PredictionStats = PredictionStats ?? PredictionStats<T>.Empty(),
+                ActualBasicStats = ActualBasicStats ?? BasicStats<T>.Empty(),
+                PredictedBasicStats = PredictedBasicStats ?? BasicStats<T>.Empty()
+            };
+            copy._x = keepX ? _x : _x.WithoutRows<T>(copy._x.Stored);
+            copy._y = keepY ? _y : _y.WithoutRows<T>(copy._y.Stored);
+            copy._predictions = _predictions.WithoutRows<T>(copy._predictions.Stored);
+            return copy;
+        }
 
         /// <summary>
         /// Gets or sets the error statistics for the model's predictions.

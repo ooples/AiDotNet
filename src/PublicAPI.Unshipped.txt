@@ -25706,6 +25706,9 @@ AiDotNet.DistributedTraining.CommunicationBackendBase<T>.CollectiveCount.get -> 
 AiDotNet.DistributedTraining.CommunicationBackendBase<T>.DrainAsyncCollectives() -> void
 AiDotNet.DistributedTraining.CommunicationBackendBase<T>.RecordCollectiveDurationTicks(long elapsedStopwatchTicks) -> void
 AiDotNet.DistributedTraining.CommunicationBackendBase<T>.TotalCollectiveMilliseconds.get -> double
+AiDotNet.DistributedTraining.IShardingConfiguration<T>.SyncBatchNorm.get -> bool
+AiDotNet.DistributedTraining.ShardingConfiguration<T>.SyncBatchNorm.get -> bool
+AiDotNet.DistributedTraining.ShardingConfiguration<T>.SyncBatchNorm.set -> void
 AiDotNet.DistributedTraining.IAsyncCollectiveHandle
 AiDotNet.DistributedTraining.IAsyncCollectiveHandle.Elapsed.get -> System.TimeSpan
 AiDotNet.DistributedTraining.IAsyncCollectiveHandle.IsCompleted.get -> bool
@@ -31502,3 +31505,7 @@ AiDotNet.Audio.Classification.PANNsOptions.TimeMaskWidth.set -> void
 *REMOVED*AiDotNet.VisionLanguage.Unified.ShowOOptions.ImageTokenCount.set -> void
 override AiDotNet.VisionLanguage.VisionLanguageModelBase<T>.DeserializeNetworkSpecificData(System.IO.BinaryReader! reader) -> void
 override AiDotNet.VisionLanguage.VisionLanguageModelBase<T>.Deserialize(System.IO.Stream! source) -> void
+AiDotNet.Clustering.Options.ClusteringOptions<T>.SaveTrainingRows.get -> bool
+AiDotNet.Clustering.Options.ClusteringOptions<T>.SaveTrainingRows.set -> void
+AiDotNet.Models.Options.ModelSaveOptions.MaxRowsForDynamicTimeWarping.get -> int
+AiDotNet.Models.Options.ModelSaveOptions.MaxRowsForDynamicTimeWarping.set -> void

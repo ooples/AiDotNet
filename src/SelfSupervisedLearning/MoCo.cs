@@ -116,6 +116,8 @@ public partial class MoCo<T> : TeacherStudentSSL<T>
         return Engine.TensorMultiplyScalar(Engine.ReduceSum(correct, null, keepDims: false), NumOps.FromDouble(-1.0 / count));
     }
 
+    internal override bool PublishedSyncBatchNorm => false;
+
     private Tensor<T> Keys(Tensor<T> view)
     {
         using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();

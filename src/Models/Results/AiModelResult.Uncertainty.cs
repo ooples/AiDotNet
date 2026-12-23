@@ -24,8 +24,23 @@ public partial class AiModelResult<T, TInput, TOutput>
     private readonly object _monteCarloDropoutLock = new();
     private readonly object _parameterSamplingLock = new();
 
-    [JsonProperty]
+    [JsonIgnore]
     private List<IFullModel<T, TInput, TOutput>>? _deepEnsembleModels;
+
+    // Each member as the bytes of its own serializer. They used to be written as JSON of their public properties, which
+    // left out private state and could not be loaded again.
+    [JsonProperty("DeepEnsemble", NullValueHandling = NullValueHandling.Ignore)]
+    private List<SavedModel<T, TInput, TOutput>>? SavedDeepEnsemble
+    {
+        get => _deepEnsembleModels?.Select(member => ReferenceEquals(member, Model)
+            ? new SavedModel<T, TInput, TOutput>()
+            : SavedModel<T, TInput, TOutput>.Of(member)).ToList() ?? _loadedDeepEnsemble;
+        set => _loadedDeepEnsemble = value;
+    }
+
+    // What a file held, until the result that loads it takes it over.
+    [JsonIgnore]
+    private List<SavedModel<T, TInput, TOutput>>? _loadedDeepEnsemble;
 
     [JsonProperty]
     internal UncertaintyQuantificationOptions? UncertaintyQuantificationOptions { get; private set; }
@@ -142,6 +157,55 @@ public partial class AiModelResult<T, TInput, TOutput>
         SwagPosteriorVarianceDiag = artifacts.SwagPosteriorVarianceDiag;
         HasExpectedCalibrationError = artifacts.HasExpectedCalibrationError;
         ExpectedCalibrationError = artifacts.ExpectedCalibrationError;
+    }
+
+    /// <summary>Takes over the uncertainty state that <paramref name="loaded"/> read from a file.</summary>
+    /// <remarks>Called once <see cref="Model"/> is restored, because it can be a member of the ensemble.</remarks>
+    private void RestoreUncertaintyStateFrom(AiModelResult<T, TInput, TOutput> loaded)
+    {
+        CopyUncertaintySettings(loaded, this);
+        _deepEnsembleModels = loaded._loadedDeepEnsemble?
+            .Select(member => member.Skeleton is null ? Model : member.Restore())
+            .OfType<IFullModel<T, TInput, TOutput>>().ToList();
+    }
+
+    /// <summary>Gives a copy of this result the uncertainty state, with its own ensemble members.</summary>
+    private void CopyUncertaintyStateTo(AiModelResult<T, TInput, TOutput> copy)
+    {
+        CopyUncertaintySettings(this, copy);
+        copy._deepEnsembleModels = _deepEnsembleModels?
+            .Select(member => ReferenceEquals(member, Model) ? copy.Model : member.DeepCopy())
+            .OfType<IFullModel<T, TInput, TOutput>>().ToList();
+    }
+
+    private static void CopyUncertaintySettings(
+        AiModelResult<T, TInput, TOutput> from, AiModelResult<T, TInput, TOutput> to)
+    {
+        to.UncertaintyQuantificationOptions = from.UncertaintyQuantificationOptions;
+        to.HasConformalRegression = from.HasConformalRegression;
+        to.ConformalRegressionQuantile = from.ConformalRegressionQuantile;
+        to.HasConformalClassification = from.HasConformalClassification;
+        to.ConformalClassificationThreshold = from.ConformalClassificationThreshold;
+        to.ConformalClassificationNumClasses = from.ConformalClassificationNumClasses;
+        to.HasAdaptiveConformalClassification = from.HasAdaptiveConformalClassification;
+        to.ConformalClassificationAdaptiveBinEdges = from.ConformalClassificationAdaptiveBinEdges;
+        to.ConformalClassificationAdaptiveThresholds = from.ConformalClassificationAdaptiveThresholds;
+        to.HasTemperatureScaling = from.HasTemperatureScaling;
+        to.TemperatureScalingTemperature = from.TemperatureScalingTemperature;
+        to.HasPlattScaling = from.HasPlattScaling;
+        to.PlattScalingA = from.PlattScalingA;
+        to.PlattScalingB = from.PlattScalingB;
+        to.HasIsotonicRegressionCalibration = from.HasIsotonicRegressionCalibration;
+        to.IsotonicCalibrationX = from.IsotonicCalibrationX;
+        to.IsotonicCalibrationY = from.IsotonicCalibrationY;
+        to.HasLaplacePosterior = from.HasLaplacePosterior;
+        to.LaplacePosteriorMean = from.LaplacePosteriorMean;
+        to.LaplacePosteriorVarianceDiag = from.LaplacePosteriorVarianceDiag;
+        to.HasSwagPosterior = from.HasSwagPosterior;
+        to.SwagPosteriorMean = from.SwagPosteriorMean;
+        to.SwagPosteriorVarianceDiag = from.SwagPosteriorVarianceDiag;
+        to.HasExpectedCalibrationError = from.HasExpectedCalibrationError;
+        to.ExpectedCalibrationError = from.ExpectedCalibrationError;
     }
 
     internal void SetDeepEnsembleModels(List<IFullModel<T, TInput, TOutput>> models)

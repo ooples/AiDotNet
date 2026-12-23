@@ -234,10 +234,14 @@ internal sealed class HeadLayer<T>
                 Engine.TensorMultiply(Engine.Reshape(scale, new[] { 1, width }), normalized), Engine.Reshape(offset, new[] { 1, width }));
         }
 
-        if (batch < 2)
+        var synchronized = AiDotNet.DistributedTraining.SyncBatchNormFunction<T>.TryNormalize(Engine, input, scale, offset, _epsilon);
+        if (batch < 2 && synchronized is null)
             throw new ArgumentException("Batch normalization in training needs at least two samples in a batch.", nameof(input));
 
-        var output = Engine.BatchNorm(input, scale, offset, _epsilon, out var batchMean, out var batchVariance);
+        Tensor<T> output, batchMean, batchVariance;
+        double count = batch;
+        if (synchronized is { } all) (output, batchMean, batchVariance, count) = all;
+        else output = Engine.BatchNorm(input, scale, offset, _epsilon, out batchMean, out batchVariance);
 
         // A forward that only traces a compiled plan is not a step.
         if (AiDotNet.Training.CompiledStepRandom<T>.InNonStepForward) return output;
@@ -245,7 +249,7 @@ internal sealed class HeadLayer<T>
         var keep = NumOps.FromDouble(1 - _momentum);
         AiDotNet.Tensors.Engines.RunningStatistics.UpdateInPlace(Engine, mean, batchMean, keep, NumOps.FromDouble(_momentum));
         AiDotNet.Tensors.Engines.RunningStatistics.UpdateInPlace(
-            Engine, variance, batchVariance, keep, NumOps.FromDouble(_momentum * batch / (batch - 1.0)));
+            Engine, variance, batchVariance, keep, NumOps.FromDouble(_momentum * count / (count - 1.0)));
         return output;
     }
 

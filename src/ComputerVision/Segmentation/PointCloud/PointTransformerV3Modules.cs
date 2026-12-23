@@ -174,13 +174,20 @@ internal sealed class PtBatchNorm<T> : PtNorm<T>
     {
         var engine = _ctx.Engine;
         var ops = _ctx.NumOps;
-        int count = x.Shape[0];
+        var shared = training
+            ? AiDotNet.DistributedTraining.SyncBatchNormFunction<T>.TryNormalize(engine, x, _ctx[_gamma], _ctx[_beta], Epsilon)
+            : null;
+        long count = shared?.Count ?? x.Shape[0];
         if (training && count > 1)
         {
             Tensor<T> output;
             Tensor<T> mean;
             Tensor<T> variance;
-            if (AiDotNet.Tensors.Engines.Compilation.GraphMode.IsActive)
+            if (shared is { } synchronized)
+            {
+                (output, mean, variance, _) = synchronized;
+            }
+            else if (AiDotNet.Tensors.Engines.Compilation.GraphMode.IsActive)
             {
                 var inputShape = x.Shape.ToArray();
                 int ch = inputShape[1];

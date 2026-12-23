@@ -34,6 +34,7 @@ public class SelfSupervisedLearningSession<T>
     private readonly SelfSupervisedLearningMetrics<T> _metrics = new();
     private readonly ICommunicationBackend<T>? _workers;
     private readonly int _orderSeed;
+    private FailureSharingBackend<T>? _connection;
 
     private SelfSupervisedLearningTrainingHistory<T> _history = new();
     private LinearEvalResult<T>? _linearEvaluation;
@@ -161,13 +162,21 @@ public class SelfSupervisedLearningSession<T>
         try
         {
             StartWorkers();
-            for (; _currentEpoch < Epochs && !_stopRequested; _currentEpoch++)
+            for (; _currentEpoch < Epochs && !AnyWorker(_stopRequested); _currentEpoch++)
             {
                 if (!TrainEpoch(batchesOf(_currentEpoch), evaluation)) break;
                 bool last = _currentEpoch + 1 == Epochs;
                 if (_config.CheckpointPath is { } target && Rank == 0 && (last || (_config.CheckpointFrequency > 0 && (_currentEpoch + 1) % _config.CheckpointFrequency == 0)))
                     WriteCheckpoint(target, _currentEpoch + 1);
             }
+
+            _connection?.Barrier();
+        }
+        catch (Exception failure)
+        {
+            // The other workers end with the same error instead of waiting for this one.
+            _connection?.ReportFailure(failure);
+            throw;
         }
         finally
         {
@@ -196,16 +205,37 @@ public class SelfSupervisedLearningSession<T>
     private void StartWorkers()
     {
         if (_workers is null || _method is not SelfSupervisedLearningMethodBase<T> method) return;
-        _workers.Initialize();
-        method.Workers = _workers;
-        method.SetParameters(_workers.Broadcast(method.GetParameters(), 0));
+        if (!_workers.IsInitialized) _workers.Initialize();
+        _connection = new FailureSharingBackend<T>(_workers);
+        var parameters = method.GetParameters();
+        if (!CollectiveValues<T>.AllEqual(_connection, parameters.Length))
+            throw new InvalidOperationException("The workers have models with different numbers of parameters. Create the same model on each of them.");
+        method.Workers = _connection;
+        if (_config.Distributed?.SyncBatchNorm ?? method.PublishedSyncBatchNorm)
+        {
+            method.BatchNormWorkers = new DistributedTapeCoordinator<T>(_connection, DistributedStrategy.DDP,
+                new ShardingConfiguration<T>(_connection) { SyncBatchNorm = true });
+        }
+
+        method.SetParameters(_connection.Broadcast(parameters, 0));
     }
+
+    private bool AnyWorker(bool local) => _connection is null ? local : CollectiveValues<T>.Any(_connection, local);
 
     private void StopWorkers()
     {
         if (_workers is null) return;
-        if (_method is SelfSupervisedLearningMethodBase<T> method) method.Workers = null;
-        _workers.Shutdown();
+        if (_method is SelfSupervisedLearningMethodBase<T> method)
+        {
+            method.Workers = null;
+            method.BatchNormWorkers?.Dispose();
+            method.BatchNormWorkers = null;
+        }
+
+        _connection = null;
+
+        // MPI cannot be started twice in one program, so it stays open.
+        if (_workers is not MPICommunicationBackend<T>) _workers.Shutdown();
     }
 
     // False when Stop ended the epoch early.
@@ -217,9 +247,13 @@ public class SelfSupervisedLearningSession<T>
         int steps = 0;
         Tensor<T>? sample = null;
         SelfSupervisedLearningStepResult<T>? report = null;
-        foreach (var batch in batches)
+        using var remaining = batches.GetEnumerator();
+
+        // A step needs all workers, so an epoch ends for all when one of them has no batch left.
+        while (!AnyWorker(!remaining.MoveNext()))
         {
-            if (_stopRequested) return false;
+            if (AnyWorker(_stopRequested)) return false;
+            var batch = remaining.Current;
             report = _method.TrainStep(batch);
             sample = batch;
             loss += NumOps.ToDouble(report.Loss);
