@@ -30454,3 +30454,7 @@ AiDotNet.Models.Options.OptimizationAlgorithmOptions<T, TInput, TOutput>.EarlySt
 *REMOVED*AiDotNet.Models.Options.KnowledgeDistillationOptions<T, TInput, TOutput>.TeacherModelType.set -> void
 *REMOVED*AiDotNet.Models.Options.OptimizationAlgorithmOptions<T, TInput, TOutput>.BadFitPatience.get -> int
 *REMOVED*AiDotNet.Models.Options.OptimizationAlgorithmOptions<T, TInput, TOutput>.BadFitPatience.set -> void
+*REMOVED*AiDotNet.AnomalyDetection.NeuralNetwork.AutoencoderDetector<T>.AutoencoderDetector(int encodingDim = 0, int epochs = 50, double learningRate = 0.01, int batchSize = 32, double contamination = 0.1, int randomSeed = 42) -> void
+*REMOVED*AiDotNet.AnomalyDetection.NeuralNetwork.AutoencoderDetector<T>.EncodingDim.get -> int
+AiDotNet.AnomalyDetection.NeuralNetwork.AutoencoderDetector<T>.AutoencoderDetector(int[]? hiddenSizes = null, int epochs = 10, double learningRate = 0.001, int batchSize = 32, double contamination = 0.1, int randomSeed = 42, AiDotNet.Enums.ActivationFunction activation = AiDotNet.Enums.ActivationFunction.ReLU, bool batchNormalization = true, double dropoutRate = 0.2, double weightDecay = 1E-05, bool standardize = true) -> void
+AiDotNet.AnomalyDetection.NeuralNetwork.AutoencoderDetector<T>.HiddenSizes.get -> System.Collections.Generic.IReadOnlyList<int>!
