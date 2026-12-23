@@ -1,3 +1,4 @@
+using AiDotNet.Attributes;
 using AiDotNet.Clustering.Interfaces;
 
 namespace AiDotNet.Clustering.Options;
@@ -39,9 +40,9 @@ public class CLARANSOptions<T> : ClusteringOptions<T>
     public int NumClusters { get; set; } = 5;
 
     /// <summary>
-    /// Gets or sets the number of local search iterations.
+    /// Gets or sets how many random swaps in a row may fail before a search ends.
     /// </summary>
-    /// <value>Max neighbors to explore. Default is max(250, 1.25% of n*k).</value>
+    /// <value>Default is null: the larger of 250 and 1.25% of k * (n - k), the number of possible swaps.</value>
     /// <remarks>
     /// <para>
     /// Controls how many neighbor solutions are explored before accepting
@@ -60,5 +61,6 @@ public class CLARANSOptions<T> : ClusteringOptions<T>
     /// and the best result is kept. More restarts = better results but slower.
     /// </para>
     /// </remarks>
+    [PaperDefault(2, Source = "Ng and Han 2002: numlocal = 2")]
     public int NumLocal { get; set; } = 2;
 }

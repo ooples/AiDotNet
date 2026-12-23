@@ -115,112 +115,54 @@ public partial class CLARANS<T> : ClusteringBase<T>
     public override void Train(Matrix<T> x, Vector<T> y)
     {
         x = TrainingColumns(x);
-        int n = x.Rows;
-        int d = x.Columns;
-        int k = _options.NumClusters;
+        int n = x.Rows, d = x.Columns, k = _options.NumClusters;
+        if (k < 1 || k >= n) throw new ArgumentException($"NumClusters must be at least 1 and below the number of rows ({n}), not {k}.");
+        if (_options.NumLocal < 1) throw new ArgumentException($"NumLocal must be at least 1, not {_options.NumLocal}.");
+        if (_options.MaxNeighbor is < 1) throw new ArgumentException($"MaxNeighbor must be at least 1, not {_options.MaxNeighbor}.");
+        var rows = HostDoubles.Of(x);
+        HostDoubles.RequireFinite(rows, "Input data contains NaN or Infinity values.");
         NumFeatures = d;
         NumClusters = k;
+        var random = FitSeed.Start(_options.Seed, out int seed);
+        UsedSeed = seed;
 
-        if (k >= n)
+        // Distances are calculated when they are needed, so the memory grows with the rows and not with their square.
+        var between = RowDistances.Between(_options.DistanceMetric, d);
+        var distancesOf = RowDistances.Of(x, rows, _options.DistanceMetric);
+        long most = _options.MaxNeighbor ?? Math.Max(250, (long)(0.0125 * k * (n - k)));
+        var candidate = new double[n];
+        MedoidSwaps? best = null;
+        for (int local = 0; local < _options.NumLocal; local++)
         {
-            throw new ArgumentException($"Number of clusters ({k}) must be less than number of samples ({n}).");
-        }
-
-        var rand = Random ?? RandomHelper.CreateSecureRandom();
-        var metric = _options.DistanceMetric ?? new EuclideanDistance<T>();
-
-        // Precompute distance matrix for efficiency
-        var distMatrix = ComputeDistanceMatrix(x, n, metric);
-
-        // Compute max neighbors to explore
-        int maxNeighbor = _options.MaxNeighbor ?? Math.Max(250, (int)(0.0125 * n * k));
-
-        _bestCost = NumOps.MaxValue;
-        int[]? bestMedoids = null;
-
-        // Run numLocal iterations
-        for (int iter = 0; iter < _options.NumLocal; iter++)
-        {
-            // Initialize random medoids
-            var currentMedoids = SelectRandomMedoids(n, k, rand);
-            T currentCost = ComputeTotalCost(distMatrix, currentMedoids, n);
-
-            // Local search: random single-medoid swaps, accepted when they lower the cost
-            int neighborsExplored = 0;
-            while (neighborsExplored < maxNeighbor)
+            var swaps = new MedoidSwaps(KMedoids<T>.Sample(n, k, random), n, (i, j) => between(rows, i * d, rows, j * d));
+            for (long tried = 0; tried < most;)
             {
-                // Select random medoid to swap
-                int medoidIdx = rand.Next(k);
-
-                // Select random non-medoid
-                int newMedoid;
+                int medoid = random.Next(k);
+                int row;
                 do
                 {
-                    newMedoid = rand.Next(n);
-                } while (currentMedoids.Contains(newMedoid));
-
-                // Compute cost of swap
-                var newMedoids = (int[])currentMedoids.Clone();
-                newMedoids[medoidIdx] = newMedoid;
-                T newCost = ComputeTotalCost(distMatrix, newMedoids, n);
-
-                if (IsLower(newCost, currentCost))
-                {
-                    // Accept swap, reset counter
-                    currentMedoids = newMedoids;
-                    currentCost = newCost;
-                    neighborsExplored = 0;
+                    row = random.Next(n);
                 }
-                else
-                {
-                    neighborsExplored++;
-                }
+                while (swaps.IsMedoid(row));
+
+                distancesOf(row, candidate);
+                double loss = swaps.Loss;
+                if (swaps.ChangeOf(medoid, candidate, 0) < 0) swaps.Swap(medoid, row, candidate, 0);
+                tried = swaps.Loss < loss ? 0 : tried + 1;
             }
 
-            // Update best if improved
-            if (IsLower(currentCost, _bestCost))
-            {
-                _bestCost = currentCost;
-                bestMedoids = (int[])currentMedoids.Clone();
-            }
+            if (best is null || swaps.Loss < best.Loss) best = swaps;
         }
 
-        _medoidIndices = bestMedoids ?? SelectRandomMedoids(n, k, rand);
-
-        // Set cluster centers as medoid points
-        ClusterCenters = ClusteringTensorOps.SelectRows(x, _medoidIndices);
-
-        // Assign labels
-        Labels = ClusteringTensorOps.FromIntArray<T>(
-            ClusteringTensorOps.ArgMinRows(ClusteringTensorOps.SelectColumns(distMatrix, _medoidIndices).ToMatrix()));
+        if (best is null) throw new InvalidOperationException("No local search was run.");
+        _bestCost = NumOps.FromDouble(best.Loss);
+        Inertia = _bestCost;
+        _medoidIndices = best.Medoids;
+        ClusterCenters = ClusteringTensorOps.SelectRows(x, best.Medoids);
+        Labels = ClusteringTensorOps.FromIntArray<T>(best.Nearest);
 
         // The algorithm's own clusters are kept: no distance rule merges them afterwards (issue #2884).
         IsTrained = true;
-    }
-
-    /// <summary>Scalar comparison of two costs.</summary>
-    private bool IsLower(T candidate, T reference) => NumOps.LessThan(candidate, reference);
-
-    private Tensor<T> ComputeDistanceMatrix(Matrix<T> x, int n, IDistanceMetric<T> metric)
-    {
-        // Symmetric pairwise distances with a zero diagonal
-        return Tensor<T>.FromMatrix(metric.ComputePairwise(x));
-    }
-
-    private int[] SelectRandomMedoids(int n, int k, Random rand)
-    {
-        var indices = new HashSet<int>();
-        while (indices.Count < k)
-        {
-            indices.Add(rand.Next(n));
-        }
-        return indices.ToArray();
-    }
-
-    private T ComputeTotalCost(Tensor<T> distMatrix, int[] medoids, int n)
-    {
-        // Sum over points of the distance to their nearest medoid
-        return Engine.TensorSum(ClusteringTensorOps.MinRows(ClusteringTensorOps.SelectColumns(distMatrix, medoids).ToMatrix()).AsTensor());
     }
 
     /// <inheritdoc />
