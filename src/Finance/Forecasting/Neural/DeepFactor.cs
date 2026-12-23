@@ -334,11 +334,16 @@ public partial class DeepFactor<T> : ForecastingModelBase<T>, ITrainingObjective
         OnnxSession = null;
         OnnxModelPath = null;
 
-        // The rate this model publishes on its own options. Built bare, the optimizer
-        // would use its own default instead and LearningRate would be configuration that
-        // nothing reads — the defect that diverged MusicFlamingo's training.
+        // Wang et al. specify a rate but no optimizer. At 5e-3 Adam's normalized first steps can
+        // overshoot the Gaussian likelihood minimum as the local model narrows its noise scale.
+        // Use plain SGD at the configured rate unless the caller or a recipe selects an optimizer.
         _optimizer = optimizer
-    ?? CreateRecipeOptimizer(_options.LearningRate);
+            ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this, learningRateOverride: options.LearningRate)
+            ?? new StochasticGradientDescentOptimizer<T, Tensor<T>, Tensor<T>>(this,
+                new StochasticGradientDescentOptimizerOptions<T, Tensor<T>, Tensor<T>>
+                {
+                    InitialLearningRate = options.LearningRate
+                });
         _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
 
         _lookbackWindow = options.LookbackWindow;
