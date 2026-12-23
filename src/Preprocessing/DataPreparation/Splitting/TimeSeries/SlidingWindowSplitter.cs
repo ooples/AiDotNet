@@ -60,8 +60,10 @@ public class SlidingWindowSplitter<T> : DataSplitterBase<T>
         int testSize,
         int? stepSize = null,
         int gap = 0)
-        : base(shuffle: false, randomSeed: 42)
+        : base(shuffle: false)
     {
+        // This split draws nothing, so there is no seed to report.
+        UsedSeed = null;
         if (trainSize < 1)
         {
             throw new ArgumentOutOfRangeException(nameof(trainSize), "Train size must be at least 1.");
