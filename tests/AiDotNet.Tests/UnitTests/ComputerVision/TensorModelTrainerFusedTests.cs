@@ -282,4 +282,88 @@ public class TensorModelTrainerFusedTests
             CompiledTapeTrainingStep<double>.Invalidate();
         }
     }
+
+    private static Tensor<double> ReplayableObjective(Tensor<double> prediction, Tensor<double> target)
+    {
+        var engine = AiDotNetEngine.Current;
+        var difference = engine.TensorSubtract(prediction, target);
+        return engine.ReduceMean(engine.TensorMultiply(difference, difference), new[] { 0, 1 }, keepDims: false);
+    }
+
+    // Mean squared error plus a term that reads the batch's targets through a second view. Two leaves over one storage
+    // cannot be compared or refilled independently, so the trace is unsignable whatever operations the engine offers.
+    private static Tensor<double> UnsignableObjective(
+        Tensor<double> prediction, Tensor<double> target, Tensor<double> flatView)
+    {
+        var engine = AiDotNetEngine.Current;
+        var difference = engine.TensorSubtract(prediction, target);
+        var again = engine.TensorSubtract(engine.Reshape(prediction, new[] { flatView.Length }), flatView);
+        return engine.TensorAdd(
+            engine.ReduceMean(engine.TensorMultiply(difference, difference), new[] { 0, 1 }, keepDims: false),
+            engine.ReduceMean(engine.TensorMultiply(again, engine.TensorAbs(again)), new[] { 0 }, keepDims: false));
+    }
+
+    /// <summary>
+    /// An objective no plan can replay trains as it does uncompiled, with the optimizer's state carried on, whether it
+    /// comes first or after steps that already trained compiled. It never stops the run.
+    /// </summary>
+    [Theory(Timeout = 120000)]
+    [InlineData(0)]
+    [InlineData(2)]
+    public async Task UnsignableObjective_TrainsLikeUncompiled(int firstUnsignableStep)
+    {
+        await Task.Yield();
+        const int Steps = 7;
+        (double[] Weights, long CompiledSteps) RunSteps(bool compile)
+        {
+            var original = TensorCodecOptions.Current;
+            try
+            {
+                TensorCodecOptions.SetCurrent(new TensorCodecOptions { EnableCompilation = compile });
+                CompiledTapeTrainingStep<double>.Invalidate();
+                var model = new LinearModel();
+                var optimizer = new AdamOptimizer<double, Tensor<double>, Tensor<double>>(null,
+                    new AdamOptimizerOptions<double, Tensor<double>, Tensor<double>> { InitialLearningRate = 0.05, EnableGradientClipping = false });
+                for (int step = 0; step < Steps; step++)
+                {
+                    var input = new Tensor<double>([4, 3]);
+                    var target = new Tensor<double>([4, 2]);
+                    for (int i = 0; i < input.Length; i++) input[i] = Math.Sin(0.4 * i + step);
+                    for (int i = 0; i < target.Length; i++) target[i] = Math.Cos(0.6 * i - step);
+                    var flatView = target.Reshape(target.Length);
+                    bool unsignable = step >= firstUnsignableStep;
+                    Tensor<double> Objective() => unsignable
+                        ? UnsignableObjective(model.Predict(input), target, flatView)
+                        : ReplayableObjective(model.Predict(input), target);
+                    var placeholder = new Tensor<double>([1]);
+                    TapeTrainingStepper<double>.ForOwner(model).Step(new FusedTrainingStepRequest<double>
+                    {
+                        Layers = Array.Empty<ITrainableLayer<double>>(),
+                        Input = placeholder,
+                        Target = placeholder,
+                        Forward = _ => Objective(),
+                        ComputeLoss = static (value, _) => value,
+                        ClosureObjective = Objective,
+                        Optimizer = optimizer,
+                        ExtraParameters = new[] { model.Weight },
+                    });
+                }
+
+                return (model.Weight.ToArray(), TapeTrainingStepper<double>.ForOwner(model).FusedStepCount);
+            }
+            finally
+            {
+                TensorCodecOptions.SetCurrent(original);
+                CompiledTapeTrainingStep<double>.Invalidate();
+            }
+        }
+
+        var (uncompiled, _) = RunSteps(compile: false);
+        var (compiled, compiledSteps) = RunSteps(compile: true);
+
+        // First: nothing has trained compiled, so the run stays uncompiled. Later: each step runs a plan of its own.
+        Assert.Equal(firstUnsignableStep == 0 ? 0 : Steps, compiledSteps);
+        for (int i = 0; i < uncompiled.Length; i++)
+            Assert.True(Math.Abs(uncompiled[i] - compiled[i]) <= 1e-10, $"weight {i}: uncompiled {uncompiled[i]}, compiled {compiled[i]}");
+    }
 }

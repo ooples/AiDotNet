@@ -664,7 +664,10 @@ internal sealed class FusedTrainingSession<T>
         deferredLoss.Value = null;
         // A step that may be undone keeps its per-step draws and seed counters, so the eager step that then runs the
         // same batch reuses them instead of consuming the generators a second time.
-        var stepDraws = !isDistributed && (trace is not null || snapshot is not null) ? CompiledStepRandom<T>.CaptureDraws() : null;
+        // A closure objective's first step may prove unsignable after its trace has drawn, so it keeps them too.
+        bool firstClosureStep = request.ClosureObjective is not null && !IsCommitted;
+        var stepDraws = !isDistributed && (trace is not null || snapshot is not null || firstClosureStep)
+            ? CompiledStepRandom<T>.CaptureDraws() : null;
         var stepArena = TensorArena.Create(poolWhenNested: true);
         try
         {
@@ -720,8 +723,6 @@ internal sealed class FusedTrainingSession<T>
             }
 
             LastFallbackException = CompiledTapeTrainingStep<T>.GetLastFallbackException();
-            if (CompiledTapeTrainingStep<T>.LastFallbackWasUnreplayableClosureStep)
-                return FusedStepOutcome.CommittedFailure;
             // The first replay after the trace could not run (a closure objective whose next step no guarded plan can
             // replay): the traced step is undone and redone eagerly, as for a disagreeing replay.
             if (IsCommitted && _pendingTrace is not null)
@@ -729,7 +730,10 @@ internal sealed class FusedTrainingSession<T>
                     + (LastFallbackException?.Message ?? "no reason") + ")");
             if (IsCommitted)
                 return FusedStepOutcome.CommittedFailure;
+            // Nothing has trained compiled yet, so the whole run can still train on the eager tape.
             IsDisabled = true;
+            if (firstClosureStep && stepDraws is not null)
+                CompiledStepRandom<T>.ArmReplay(stepDraws.Detached(), this);
             return Decline("compiled plan declined the step ("
                 + (LastFallbackException is null ? "no exception" : LastFallbackException.GetType().Name + ": " + LastFallbackException.Message)
                 + ")");
