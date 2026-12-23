@@ -49,25 +49,7 @@ public sealed class HarRvModel<T> : RegressionBase<T>
     /// </summary>
     public override void Train(Matrix<T> x, Vector<T> y)
     {
-        if (Options.UseIntercept)
-        {
-            x = x.AddConstantColumn(NumOps.One);
-        }
-
-        var xTx = x.Transpose().Multiply(x);
-        var regularizedXTx = xTx.Add(Regularization.Regularize(xTx));
-        var xTy = x.Transpose().Multiply(y);
-        var solution = SolveSystem(regularizedXTx, xTy);
-
-        if (Options.UseIntercept)
-        {
-            Intercept = solution[0];
-            Coefficients = new Vector<T>([.. solution.Skip(1)]);
-        }
-        else
-        {
-            Coefficients = new Vector<T>(solution);
-        }
+        FitLeastSquares(x, y);
     }
 
     /// <summary>

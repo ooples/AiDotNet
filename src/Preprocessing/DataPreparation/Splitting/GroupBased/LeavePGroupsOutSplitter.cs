@@ -42,8 +42,8 @@ public class LeavePGroupsOutSplitter<T> : DataSplitterBase<T>
     /// </summary>
     /// <param name="p">Number of groups to leave out for testing in each split. Default is 2.</param>
     /// <param name="groups">Optional array assigning each sample to a group.</param>
-    /// <param name="randomSeed">Random seed for reproducibility. Default is 42.</param>
-    public LeavePGroupsOutSplitter(int p = 2, int[]? groups = null, int randomSeed = 42)
+    /// <param name="randomSeed">Seed for repeatable splits, or null (the default) to draw a random one, which <see cref="DataSplitterBase{T}.UsedSeed"/> reports.</param>
+    public LeavePGroupsOutSplitter(int p = 2, int[]? groups = null, int? randomSeed = null)
         : base(shuffle: false, randomSeed)
     {
         if (p < 1)
