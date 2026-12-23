@@ -189,6 +189,10 @@ public class InstructionEditConditioningTests
             AiDotNet.Enums.LanguageModelBackbone.OPT, vocabSize: 300);
         model.InstructionTokenizer = bpe;
         Assert.Same(bpe, model.InstructionTokenizer);
+        var restored = new SmartEdit<double>(options: SmartOptions(8), seed: 3);
+        restored.Deserialize(model.Serialize());
+        Assert.NotNull(restored.InstructionTokenizer);
+        Assert.Equal(bpe.Encode("make the digit 1").TokenIds, restored.InstructionTokenizer!.Encode("make the digit 1").TokenIds);
         model.InstructionTokenizer = null;
         Assert.Throws<NotSupportedException>(() => model.InstructionTokenizer = new OwnTokenizer());
         Assert.Null(model.InstructionTokenizer);

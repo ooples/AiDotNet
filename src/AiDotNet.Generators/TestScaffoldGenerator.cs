@@ -15453,6 +15453,11 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             sb.AppendLine("    // InputShape/OutputShape come from LatentDiffusionTestBase:");
             sb.AppendLine("    // { LatentChannels, 16, 16 }, derived from this model's own latent depth.");
         }
+        else if (model.ClassName is "LLaVANeXT" or "Qwen2VL")
+        {
+            sb.AppendLine("    protected override int[] InputShape => new[] { 3, 28, 56 };");
+            sb.AppendLine("    protected override int[] OutputShape => new[] { 1, 32 };");
+        }
         else if (isTemporalVideoModel)
         {
             // Temporal video: [frames, channels, height, width]. Dims must
@@ -15470,11 +15475,6 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                 // in lockstep with this.
                 sb.AppendLine("    protected override int[] InputShape => new[] { 2, 3, 32, 32 };");
                 sb.AppendLine("    protected override int[] OutputShape => new[] { 4 };");
-            }
-            else if (model.ClassName is "LLaVANeXT" or "Qwen2VL")
-            {
-                sb.AppendLine("    protected override int[] InputShape => new[] { 3, 28, 56 };");
-                sb.AppendLine("    protected override int[] OutputShape => new[] { 1, 32 };");
             }
             else if (model.ClassName == "VideoLLaMA2")
             {
