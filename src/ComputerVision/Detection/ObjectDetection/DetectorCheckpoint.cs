@@ -8,9 +8,8 @@ namespace AiDotNet.ComputerVision.Detection.ObjectDetection;
 /// <summary>Recognizes and opens published PyTorch checkpoints (.pt, .pth, .safetensors) for the detectors.</summary>
 internal static class DetectorCheckpoint
 {
-    // Where a checkpoint keeps the network: the averaged copy ("ema") is preferred over "model"; others wrap the
-    // state dict or save it bare.
-    private static readonly string[] Roots = { "ema.", "model.", "state_dict.", "model_state_dict.", "" };
+    // Where a checkpoint keeps the network: DETR's under "model", MMDetection's under "state_dict", torchvision's bare.
+    private static readonly string[] Roots = { "model.", "state_dict.", "" };
 
     /// <summary>The local file, or the cached download of an address.</summary>
     internal static async Task<string> ResolveFileAsync(WeightDownloader downloader, string pathOrUrl, CancellationToken cancellationToken)

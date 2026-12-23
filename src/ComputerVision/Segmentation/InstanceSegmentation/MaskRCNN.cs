@@ -187,8 +187,7 @@ public partial class MaskRCNN<T> : InstanceSegmenterBase<T>, IHostProposalVision
         var size = Options.HasInputSize ? Options.InputSize : new[] { published.InputHeight, published.InputWidth };
         var transform = DetectionImageTransform.Create(published.Resize, imageHeight, imageWidth, size[0], size[1], published.Interpolation);
         var input = transform.Pad(Normalize(transform.Resize(image)), 0.0);
-        var frame = new RcnnBoxes.Frame(transform.Left, transform.Top,
-            transform.Left + transform.ResizedWidth, transform.Top + transform.ResizedHeight);
+        var frame = new RcnnBoxes.Frame(0, 0, transform.ResizedWidth, transform.ResizedHeight);
 
         var (pyramid, regions) = Propose(input);
         var (proposals, owners) = RcnnBoxHead<T>.Join(_rpn.Proposals(regions, frame, _settings.InferenceProposals, _settings.InferenceProposals));

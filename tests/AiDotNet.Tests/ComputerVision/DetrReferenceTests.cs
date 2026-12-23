@@ -305,7 +305,7 @@ public class DetrReferenceTests
             var transform = DetectionImageTransform.Create(published.Resize, sizes[0], sizes[1], published.InputHeight, published.InputWidth,
                 published.Interpolation);
             Assert.Equal((sizes[2], sizes[3]), (transform.ResizedHeight, transform.ResizedWidth));
-            Assert.Equal((0, 0, 0, 0), (transform.Top, transform.Bottom, transform.Left, transform.Right));
+            Assert.Equal((0, 0), (transform.Bottom, transform.Right));
         }
     }
 

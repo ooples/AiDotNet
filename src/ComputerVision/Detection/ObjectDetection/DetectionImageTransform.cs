@@ -94,18 +94,19 @@ internal readonly struct DetectionImageTransform
     /// <inheritdoc cref="ResizedHeight"/>
     internal int ResizedWidth { get; }
 
-    internal int Top { get; }
+    /// <summary>The rows added below the resized image.</summary>
     internal int Bottom { get; }
-    internal int Left { get; }
+
+    /// <summary>The columns added to its right.</summary>
     internal int Right { get; }
 
     private DetectionImageTransform(int imageHeight, int imageWidth, int resizedHeight, int resizedWidth,
-        int top, int bottom, int left, int right, PixelInterpolation interpolation = PixelInterpolation.OpenCv)
+        int bottom, int right, PixelInterpolation interpolation = PixelInterpolation.OpenCv)
     {
         _interpolation = interpolation;
         (_imageHeight, _imageWidth) = (imageHeight, imageWidth);
         (ResizedHeight, ResizedWidth) = (resizedHeight, resizedWidth);
-        (Top, Bottom, Left, Right) = (top, bottom, left, right);
+        (Bottom, Right) = (bottom, right);
     }
 
     /// <summary>
@@ -126,8 +127,8 @@ internal readonly struct DetectionImageTransform
             if ((double)longest / shortest * side > inputWidth) side = Math.Max((int)Math.Round((double)inputWidth * shortest / longest), 1);
             int other = (int)((long)side * longest / shortest);
             return imageWidth < imageHeight
-                ? new DetectionImageTransform(imageHeight, imageWidth, other, side, 0, 0, 0, 0, interpolation)
-                : new DetectionImageTransform(imageHeight, imageWidth, side, other, 0, 0, 0, 0, interpolation);
+                ? new DetectionImageTransform(imageHeight, imageWidth, other, side, 0, 0, interpolation)
+                : new DetectionImageTransform(imageHeight, imageWidth, side, other, 0, 0, interpolation);
         }
 
         if (mode == ImageResizeMode.ShortestEdge)
@@ -138,12 +139,12 @@ internal readonly struct DetectionImageTransform
             int scaledHeight = Math.Max((int)Math.Floor((imageHeight * scale) + rounding), 1);
             int scaledWidth = Math.Max((int)Math.Floor((imageWidth * scale) + rounding), 1);
             return new DetectionImageTransform(imageHeight, imageWidth, scaledHeight, scaledWidth,
-                0, RoundUp(scaledHeight) - scaledHeight, 0, RoundUp(scaledWidth) - scaledWidth, interpolation);
+                RoundUp(scaledHeight) - scaledHeight, RoundUp(scaledWidth) - scaledWidth, interpolation);
         }
 
         if (mode != ImageResizeMode.Stretch)
             throw new ArgumentOutOfRangeException(nameof(mode), mode, "Unknown image resize mode.");
-        return new DetectionImageTransform(imageHeight, imageWidth, RoundUp(inputHeight), RoundUp(inputWidth), 0, 0, 0, 0);
+        return new DetectionImageTransform(imageHeight, imageWidth, RoundUp(inputHeight), RoundUp(inputWidth), 0, 0);
     }
 
     private static int RoundUp(int size) => checked((size + Stride - 1) / Stride * Stride);
@@ -161,15 +162,15 @@ internal readonly struct DetectionImageTransform
             _ => CvTensorOps<T>.ResizeBilinearHalfPixel(image, ResizedHeight, ResizedWidth),
         };
 
-    /// <summary>Surrounds a resized image with a constant border.</summary>
-    internal Tensor<T> Pad<T>(Tensor<T> image, double value) => CvTensorOps<T>.PadConstant(image, Top, Bottom, Left, Right, value);
+    /// <summary>Pads a resized image at the bottom and the right with a constant.</summary>
+    internal Tensor<T> Pad<T>(Tensor<T> image, double value) => CvTensorOps<T>.PadConstant(image, 0, Bottom, 0, Right, value);
 
-    /// <summary>Maps a box from network-input pixels to the image and clips it.</summary>
+    /// <summary>Maps a box from network-input pixels to the image, each axis by its own ratio (torchvision <c>resize_boxes</c>), and clips it.</summary>
     internal (double X1, double Y1, double X2, double Y2) ToImage(double x1, double y1, double x2, double y2)
     {
         double gainX = (double)ResizedWidth / _imageWidth, gainY = (double)ResizedHeight / _imageHeight;
-        return (Clip((x1 - Left) / gainX, _imageWidth), Clip((y1 - Top) / gainY, _imageHeight),
-            Clip((x2 - Left) / gainX, _imageWidth), Clip((y2 - Top) / gainY, _imageHeight));
+        return (Clip(x1 / gainX, _imageWidth), Clip(y1 / gainY, _imageHeight),
+            Clip(x2 / gainX, _imageWidth), Clip(y2 / gainY, _imageHeight));
     }
 
     /// <summary>A box in the model's numeric type.</summary>

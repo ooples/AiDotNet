@@ -207,8 +207,7 @@ public partial class FasterRCNN<T> : ObjectDetectorBase<T>, IDetectionTrainingMo
     private RcnnBoxes.Frame FrameOf(int imageHeight, int imageWidth)
     {
         var transform = TransformFor(imageHeight, imageWidth);
-        return new RcnnBoxes.Frame(transform.Left, transform.Top,
-            transform.Left + transform.ResizedWidth, transform.Top + transform.ResizedHeight);
+        return new RcnnBoxes.Frame(0, 0, transform.ResizedWidth, transform.ResizedHeight);
     }
 
     private List<Detection<T>> Decode(double[] logits, double[] deltas, double[] proposals, int imageWidth, int imageHeight,

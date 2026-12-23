@@ -217,8 +217,8 @@ public partial class DETR<T> : ObjectDetectorBase<T>, IDetectionTrainingModel<T>
         var probabilities = Engine.Softmax(outputs[0], -1).Contiguous().Cast<double>().ToArray();
         var boxes = Engine.Sigmoid(outputs[1]).Contiguous().Cast<double>().ToArray();
         var transform = TransformFor(imageHeight, imageWidth);
-        double inputWidth = transform.Left + transform.ResizedWidth + transform.Right;
-        double inputHeight = transform.Top + transform.ResizedHeight + transform.Bottom;
+        double inputWidth = transform.ResizedWidth + transform.Right;
+        double inputHeight = transform.ResizedHeight + transform.Bottom;
         double scaleX = (double)imageWidth / transform.ResizedWidth, scaleY = (double)imageHeight / transform.ResizedHeight;
 
         var found = new List<(double Score, Detection<T> Detection)>();
@@ -229,8 +229,8 @@ public partial class DETR<T> : ObjectDetectorBase<T>, IDetectionTrainingModel<T>
                 if (probabilities[(q * classes) + c] > probabilities[(q * classes) + best]) best = c;
             double score = probabilities[(q * classes) + best];
             if (score < confidenceThreshold) continue;
-            double centerX = ((boxes[4 * q] * inputWidth) - transform.Left) * scaleX, width = boxes[(4 * q) + 2] * inputWidth * scaleX;
-            double centerY = ((boxes[(4 * q) + 1] * inputHeight) - transform.Top) * scaleY, height = boxes[(4 * q) + 3] * inputHeight * scaleY;
+            double centerX = boxes[4 * q] * inputWidth * scaleX, width = boxes[(4 * q) + 2] * inputWidth * scaleX;
+            double centerY = boxes[(4 * q) + 1] * inputHeight * scaleY, height = boxes[(4 * q) + 3] * inputHeight * scaleY;
             var box = new BoundingBox<T>(NumOps.FromDouble(centerX - (width / 2)), NumOps.FromDouble(centerY - (height / 2)),
                 NumOps.FromDouble(centerX + (width / 2)), NumOps.FromDouble(centerY + (height / 2)));
             found.Add((score, new Detection<T>(box, best, NumOps.FromDouble(score), best < ClassNames.Length ? ClassNames[best] : null)));
