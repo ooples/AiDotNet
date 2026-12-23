@@ -1935,7 +1935,6 @@ internal static class OptionsFidelityBaselines
             "AiDotNet.VisionLanguage.Robotics.ThreeDVLAOptions",
             "AiDotNet.VisionLanguage.ThreeD.GPT4PointOptions",
             "AiDotNet.VisionLanguage.ThreeD.LEOVLOptions",
-            "AiDotNet.VisionLanguage.ThreeD.PointLLMOptions",
             "AiDotNet.VisionLanguage.ThreeD.SceneLLMOptions",
             "AiDotNet.VisionLanguage.ThreeD.ThreeDGraphLLMOptions",
             "AiDotNet.VisionLanguage.ThreeD.ThreeDLLMOptions",

@@ -1659,7 +1659,6 @@ internal static class DefectBaselines
             "global::AiDotNet.VisionLanguage.Robotics.ThreeDVLA<T>",
             "global::AiDotNet.VisionLanguage.ThreeD.GPT4Point<T>",
             "global::AiDotNet.VisionLanguage.ThreeD.LEOVL<T>",
-            "global::AiDotNet.VisionLanguage.ThreeD.PointLLM<T>",
             "global::AiDotNet.VisionLanguage.ThreeD.SceneLLM<T>",
             "global::AiDotNet.VisionLanguage.ThreeD.ThreeDGraphLLM<T>",
             "global::AiDotNet.VisionLanguage.ThreeD.ThreeDLLM<T>",

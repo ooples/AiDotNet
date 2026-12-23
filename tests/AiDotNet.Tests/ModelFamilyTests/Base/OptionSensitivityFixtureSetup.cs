@@ -169,6 +169,8 @@ internal static class OptionSensitivityFixtureSetup
             : network is AiDotNet.Audio.Speaker.CAMPlusPlus<T> && option is "FrameShiftMilliseconds" or "FrameLengthMilliseconds" ? "cam-audio-frontend"
             : network is AiDotNet.VisionLanguage.Grounding.GLaMM<T> && option == "RegionGroupNormGroups" ? "glamm-region-conversation"
             : network is AiDotNet.VisionLanguage.Grounding.GLaMM<T> && option == "TokenizerPieces" ? "glamm-unloaded-tokenizer"
+            : network is AiDotNet.VisionLanguage.ThreeD.PointLLM<T> && option == "TokenizerPieces" ? "pointllm-unloaded-tokenizer"
+            : network is AiDotNet.VisionLanguage.ThreeD.PointLLM<T> && option == "MaxGenerationLength" ? "pointllm-answer"
             : network is AiDotNet.TextToSpeech.Latest.IndexTTS2<T> && option is "EmotionGroupSizes" or "EmotionMode" ? "index-emotion-table"
             : network is AiDotNet.TextToSpeech.Latest.IndexTTS2<T> && option == "LatentFusionProbability" ? "index-latent-fusion"
             : network is AiDotNet.TextToSpeech.Latest.IndexTTS2<T> && IsIndexFlowOption(option) ? "index-semantic-to-mel"
@@ -1393,6 +1395,13 @@ internal static class OptionSensitivityFixtureSetup
                 System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.Invoke(e3, new object[] { waveform })!;
             return OptionSensitivityHarness.Combine(fingerprint,
                 OptionSensitivityHarness.Fingerprint(trimmed.Select(value => ops.ToDouble(value))));
+        }
+        if (network is AiDotNet.VisionLanguage.ThreeD.PointLLM<T> pointLlm && option == "MaxGenerationLength")
+        {
+            // Predict encodes the cloud; the length limit acts on the written answer.
+            var ops = AiDotNet.Tensors.Helpers.MathHelper.GetNumericOperations<T>();
+            var answer = pointLlm.GenerateFrom3D(input, "What is this?").Select(ops.ToDouble).ToList();
+            return OptionSensitivityHarness.Combine(fingerprint, OptionSensitivityHarness.Fingerprint(answer.Append(answer.Count)));
         }
         if (network is not AiDotNet.VisionLanguage.Grounding.GLaMM<T> glamm || option != "RegionGroupNormGroups")
         {
@@ -2695,6 +2704,11 @@ internal static class OptionSensitivityFixtureSetup
         {
             dgcnn.UseDropout = true;
             dgcnn.DropoutRate = 0.5;
+        }
+        if (options is AiDotNet.VisionLanguage.ThreeD.PointLLMOptions pointLlm && option == "TokenizerPieces")
+        {
+            pointLlm.TokenizerModel = null;
+            pointLlm.TokenizerPath = null; // As GLaMM's below.
         }
         if (options is AiDotNet.VisionLanguage.Grounding.GLaMMOptions glamm && option == "TokenizerPieces")
         {
