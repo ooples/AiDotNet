@@ -1,56 +1,43 @@
-using AiDotNet.LearningRateSchedulers;
 using AiDotNet.ActivationFunctions;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
-using AiDotNet.Interfaces;
-using AiDotNet.LinearAlgebra;
-using AiDotNet.LossFunctions;
-using AiDotNet.Models;
+using AiDotNet.Initialization;
 using AiDotNet.Models.Options;
-using AiDotNet.NeuralNetworks;
-using AiDotNet.NeuralNetworks.Layers;
-using AiDotNet.Optimizers;
 using AiDotNet.ReinforcementLearning.ReplayBuffers;
-using AiDotNet.Validation;
 
 namespace AiDotNet.ReinforcementLearning.Agents.MADDPG;
 
 /// <summary>
-/// Multi-Agent Deep Deterministic Policy Gradient (MADDPG) agent for cooperative
-/// and competitive multi-agent reinforcement learning with continuous action spaces.
+/// Multi-agent deep deterministic policy gradient (MADDPG, Lowe et al., 2017): every agent has a policy that sees only its
+/// own observation and a critic that sees the observations and actions of all of them.
 /// </summary>
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
 /// <remarks>
 /// <para>
-/// MADDPG extends DDPG to multi-agent settings with centralized training
-/// and decentralized execution.
+/// Each update takes the agents in turn. For agent i it draws a batch of joint steps, trains the critic towards
+/// r_i + gamma * Q'_i(x', mu'_1(o'_1), ..., mu'_N(o'_N)), then changes the policy so that the critic's value of the agent's
+/// own action rises, with the other agents' actions as they were stored. The gradient runs through the critic into the
+/// policy.
 /// </para>
-/// <para><b>For Beginners:</b>
-/// MADDPG enables multiple agents to learn together in shared environments.
-/// During training, critics can "see" all agents' actions (centralized),
-/// but during execution, each agent acts independently (decentralized).
-///
-/// Key features:
-/// - **Centralized Critics**: Observe all agents during training
-/// - **Decentralized Actors**: Independent policies per agent
-/// - **Continuous Actions**: Based on DDPG
-/// - **Cooperative or Competitive**: Handles both settings
-///
-/// Think of it like: Team sports where players practice together seeing
-/// everyone's moves, but during games each makes independent decisions.
-///
-/// Examples: Robot swarms, traffic control, multi-player games
+/// <para>
+/// A joint state is all observations in the order of the agents, a joint action all their actions.
+/// <see cref="SelectAction"/> takes a joint state and returns the joint action, so an environment for the whole team works
+/// with <c>AiModelBuilder</c>; its one reward then counts for every agent. When agents have rewards of their own, store the
+/// steps with <see cref="StoreMultiAgentExperience"/>.
+/// </para>
+/// <para>
+/// <b>For Beginners:</b> Think of a team that trains together: the coach (the critic) sees what everybody does, but in the
+/// match every player decides from what they see themselves. Rewards may be shared, opposed or anything in between.
 /// </para>
 /// </remarks>
 /// <example>
 /// <code>
-/// // Create a multi-agent DDPG system with 3 cooperative agents
-/// var options = new MADDPGOptions&lt;double&gt; { NumAgents = 3, ActorLearningRate = 0.001 };
-/// var agent = new MADDPGAgent&lt;double&gt;(options);
+/// // Two agents with four observations and two actions each
+/// var agent = new MADDPGAgent&lt;double&gt;(new MADDPGOptions&lt;double&gt; { NumAgents = 2, StateSize = 4, ActionSize = 2 });
 ///
-/// // Each agent selects a continuous action from its observation
-/// var state = new Vector&lt;double&gt;(new double[] { 0.5, -0.3, 1.0, 0.2, 0.8, -0.1, 0.4, 0.6 });
-/// var action = agent.SelectAction(state);
+/// // Each agent acts from its own observation
+/// var first = agent.SelectActionForAgent(0, new Vector&lt;double&gt;(new[] { 0.5, -0.3, 1.0, 0.2 }));
+/// var second = agent.SelectActionForAgent(1, new Vector&lt;double&gt;(new[] { 0.8, -0.1, 0.4, 0.6 }));
 /// </code>
 /// </example>
 [ModelDomain(ModelDomain.MachineLearning)]
@@ -67,590 +54,284 @@ namespace AiDotNet.ReinforcementLearning.Agents.MADDPG;
                 Source = "Lowe et al. 2017, Experimental Results: the Adam optimizer with a learning "
                         + "rate of 0.01. The 0.01 tau in the same sentence is the target-network soft "
                         + "update rate, not an optimizer setting.")]
-public partial class MADDPGAgent<T> : DeepReinforcementLearningAgentBase<T>
+public partial class MADDPGAgent<T> : ContinuousOffPolicyAgentBase<T>
 {
+    private readonly MADDPGOptions<T> _options;
 
-    /// <inheritdoc />
-    /// <remarks>Actors, then critics, then TARGET actors, in the order the hand-written concatenation walked them. Including the target actors is unusual -- most agents treat a target as a derived copy and leave it out -- but it is what this agent serialized, and changing membership would change the vector length and invalidate its checkpoints.</remarks>
+    // The parameter registry owns the trained networks, and RegisterState saves the targets.
+    [ExternalState]
+    private readonly List<NetworkGroup<T>> _actors;
+    [ExternalState]
+    private readonly List<NetworkGroup<T>> _critics;
+    [ExternalState]
+    private readonly List<NetworkGroup<T>> _targetActors;
+    [ExternalState]
+    private readonly List<NetworkGroup<T>> _targetCritics;
+
+    /// <summary>Initializes a new instance with default settings.</summary>
+    public MADDPGAgent() : this(new MADDPGOptions<T>())
+    {
+    }
+
+    /// <summary>Initializes a new instance with the given settings.</summary>
+    /// <param name="options">The agent's settings.</param>
+    public MADDPGAgent(MADDPGOptions<T> options)
+        : base(options, options is null ? throw new ArgumentNullException(nameof(options)) : options.ActorLearningRate, options.CriticLossFunction)
+    {
+        _options = options;
+        Positive(options.NumAgents, nameof(options.NumAgents));
+        foreach (double value in new[] { options.ExplorationNoise, options.MaxGradientNorm, options.PolicyRegularization })
+            if (!(value >= 0.0) || double.IsInfinity(value))
+                throw new ArgumentOutOfRangeException(
+                    nameof(options), value, "The noise, gradient norm and regularization settings must be finite and not negative.");
+        if (!(options.GumbelTemperature > 0.0) || double.IsInfinity(options.GumbelTemperature))
+            throw new ArgumentOutOfRangeException(nameof(options), options.GumbelTemperature, "GumbelTemperature must be positive and finite.");
+        _actors = CreateAll(CreateActor);
+        _critics = CreateAll(CreateCritic);
+        _targetActors = CreateAll(CreateActor);
+        _targetCritics = CreateAll(CreateCritic);
+        CopyToTargets();
+        foreach (var trained in _actors.Concat(_critics)) SaveOptimizerOf(trained);
+
+        List<NetworkGroup<T>> CreateAll(Func<NetworkGroup<T>> create)
+        {
+            var created = Enumerable.Range(0, options.NumAgents).Select(_ => create()).ToList();
+            Networks.AddRange(created);
+            return created;
+        }
+    }
+
+    // The output is the policy's own number per action; Act bounds it or turns the row into a choice.
+    private NetworkGroup<T> CreateActor()
+        => CreateChain(_options.StateSize, _options.ActorHiddenLayers, _options.ActionSize, _options.ActorLearningRate);
+
+    private NetworkGroup<T> CreateCritic()
+        => CreateChain(ReplayStateSize + ReplayActionSize, _options.CriticHiddenLayers, 1, _options.CriticLearningRate);
+
+    // The authors' networks start from TensorFlow's default: uniform weights after Glorot and Bengio, biases of zero.
+    private NetworkGroup<T> CreateChain(int inputSize, IEnumerable<int> hiddenSizes, int outputSize, T learningRate)
+    {
+        var layers = hiddenSizes
+            .Select(width => (ILayer<T>)new DenseLayer<T>(
+                width, (IActivationFunction<T>)new ReLUActivation<T>(), new GlorotUniformInitializationStrategy<T>(Random)))
+            .Append(new DenseLayer<T>(
+                outputSize, (IActivationFunction<T>)new IdentityActivation<T>(), new GlorotUniformInitializationStrategy<T>(Random)))
+            .ToList();
+        return CreateGroup(
+            [(inputSize, layers)], _options.OptimizerFactory?.Invoke() ?? CreateNetworkOptimizer(learningRate), _options.MaxGradientNorm);
+    }
+
+    private protected override int ReplayStateSize => _options.StateSize * _options.NumAgents;
+
+    private protected override int ReplayActionSize => _options.ActionSize * _options.NumAgents;
+
+    /// <summary>Every agent learns from a batch of its own.</summary>
+    private protected override int BatchesPerUpdate => _options.NumAgents;
+
+    /// <inheritdoc/>
     protected override void RegisterComponents()
     {
-        foreach (var network in _actorNetworks) RegisterParameterComponent(network);
-        foreach (var network in _criticNetworks) RegisterParameterComponent(network);
-        foreach (var network in _targetActorNetworks) RegisterParameterComponent(network);
-        foreach (var network in _targetCriticNetworks) RegisterParameterComponent(network);
-    }
-    private MADDPGOptions<T> _options;
-
-    // Networks for each agent
-    private List<INeuralNetwork<T>> _actorNetworks;
-    [Buffer]
-    private List<INeuralNetwork<T>> _targetActorNetworks;
-    private List<INeuralNetwork<T>> _criticNetworks;
-    [Buffer]
-    private List<INeuralNetwork<T>> _targetCriticNetworks;
-
-    [ExternalState]
-    private readonly UniformReplayBuffer<T, Vector<T>, Vector<T>> _replayBuffer;
-    private int _stepCount;
-
-    // Actor-update hyperparameters (named rather than magic literals). ActorGradientStepSize is the
-    // deterministic-policy-gradient ascent step; ActorFiniteDifferenceEpsilon is the central
-    // finite-difference interval used to estimate ∇_{a_i} Q_i (Lowe et al. 2017).
-    private const double ActorGradientStepSize = 0.05;
-    private const double ActorFiniteDifferenceEpsilon = 1e-3;
-
-    // Track per-agent rewards for competitive/mixed-motive scenarios
-    // Maps experience index to array of per-agent rewards
-    private Dictionary<int, Vector<T>> _perAgentRewards;
-
-    public MADDPGAgent() : this(new MADDPGOptions<T>()) { }
-
-    /// <summary>Initializes a new instance with the given options.</summary>
-    /// <param name="options">The agent's configuration. Its <see cref="MADDPGOptions{T}.OptimizerFactory"/>, when set,
-    /// supplies every actor's and critic's optimizer.</param>
-    public MADDPGAgent(MADDPGOptions<T> options)
-        : base(options)
-    {
-        Guard.NotNull(options);
-        _options = options;
-        Options = _options;
-        _options.Validate();
-        _stepCount = 0;
-        _replayBuffer = new UniformReplayBuffer<T, Vector<T>, Vector<T>>(_options.ReplayBufferSize, Random.Next());
-        _perAgentRewards = new Dictionary<int, Vector<T>>();
-
-        // Initialize networks directly in constructor
-        _actorNetworks = new List<INeuralNetwork<T>>();
-        _targetActorNetworks = new List<INeuralNetwork<T>>();
-        _criticNetworks = new List<INeuralNetwork<T>>();
-        _targetCriticNetworks = new List<INeuralNetwork<T>>();
-
-        for (int i = 0; i < _options.NumAgents; i++)
-        {
-            // Actor: state -> action (per agent)
-            var actor = CreateActorNetwork();
-            var targetActor = CreateActorNetwork();
-            CopyNetworkWeights(actor, targetActor);
-
-            _actorNetworks.Add(actor);
-            _targetActorNetworks.Add(targetActor);
-
-            // Critic: (all states, all actions) -> Q-value (centralized)
-            var critic = CreateCriticNetwork();
-            var targetCritic = CreateCriticNetwork();
-            CopyNetworkWeights(critic, targetCritic);
-
-            _criticNetworks.Add(critic);
-            _targetCriticNetworks.Add(targetCritic);
-
-            // Register networks with base class
-            Networks.Add(actor);
-            Networks.Add(targetActor);
-            Networks.Add(critic);
-            Networks.Add(targetCritic);
-        }
-    }
-
-    private INeuralNetwork<T> CreateActorNetwork()
-    {
-        // Create layers
-        var layers = new List<ILayer<T>>();
-
-        // Input layer
-        layers.Add(new DenseLayer<T>(_options.ActorHiddenLayers[0], (IActivationFunction<T>)new ReLUActivation<T>()));
-
-        // Hidden layers
-        for (int i = 1; i < _options.ActorHiddenLayers.Count; i++)
-        {
-            layers.Add(new DenseLayer<T>(_options.ActorHiddenLayers[i], (IActivationFunction<T>)new ReLUActivation<T>()));
-        }
-
-        // Output layer with Tanh for continuous actions
-        // Issue #1 fix: DenseLayer constructor automatically applies Xavier/Glorot weight initialization
-        layers.Add(new DenseLayer<T>(_options.ActionSize, (IActivationFunction<T>)new TanhActivation<T>()));
-
-        var architecture = new NeuralNetworkArchitecture<T>(
-            inputType: InputType.OneDimensional,
-            taskType: NeuralNetworkTaskType.Regression,
-            complexity: NetworkComplexity.Medium,
-            inputSize: _options.StateSize,
-            outputSize: _options.ActionSize,
-            layers: layers)
-        {
-            RandomSeed = NextNetworkInitializationSeed(),
-        };
-
-        return new NeuralNetwork<T>(architecture,
-            optimizer: _options.OptimizerFactory?.Invoke() ?? CreateNetworkOptimizer(_options.ActorLearningRate),
-            lossFunction: _options.LossFunction);
-    }
-
-    private INeuralNetwork<T> CreateCriticNetwork()
-    {
-        // Centralized critic: observes all agents' states and actions
-        int inputSize = (_options.StateSize + _options.ActionSize) * _options.NumAgents;
-
-        // Create layers
-        var layers = new List<ILayer<T>>();
-
-        // Input layer
-        layers.Add(new DenseLayer<T>(_options.CriticHiddenLayers[0], (IActivationFunction<T>)new ReLUActivation<T>()));
-
-        // Hidden layers
-        for (int i = 1; i < _options.CriticHiddenLayers.Count; i++)
-        {
-            layers.Add(new DenseLayer<T>(_options.CriticHiddenLayers[i], (IActivationFunction<T>)new ReLUActivation<T>()));
-        }
-
-        // Output layer (Q-value)
-        layers.Add(new DenseLayer<T>(1, (IActivationFunction<T>)new IdentityActivation<T>()));
-
-        var architecture = new NeuralNetworkArchitecture<T>(
-            inputType: InputType.OneDimensional,
-            taskType: NeuralNetworkTaskType.Regression,
-            complexity: NetworkComplexity.Medium,
-            inputSize: inputSize,
-            outputSize: 1,
-            layers: layers)
-        {
-            RandomSeed = NextNetworkInitializationSeed(),
-        };
-
-        return new NeuralNetwork<T>(architecture,
-            optimizer: _options.OptimizerFactory?.Invoke() ?? CreateNetworkOptimizer(_options.CriticLearningRate),
-            lossFunction: _options.LossFunction);
+        for (int agent = 0; agent < _actors.Count; agent++) RegisterParameterComponent($"maddpg/actor{agent}", _actors[agent]);
+        for (int agent = 0; agent < _critics.Count; agent++) RegisterParameterComponent($"maddpg/critic{agent}", _critics[agent]);
     }
 
     /// <inheritdoc/>
     protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
     {
         base.RegisterState(state);
-        ReplayBufferPersistence.Declare(state, "MADDPGAgent.replay", () => _replayBuffer);
+        foreach (var (name, networks) in new[] { ("actor", _targetActors), ("critic", _targetCritics) })
+            for (int agent = 0; agent < networks.Count; agent++)
+            {
+                var network = networks[agent];
+                state.Declare($"MADDPGAgent.target-{name}{agent}", () => network.GetParameters(), saved =>
+                {
+                    if (saved is not null) network.UpdateParameters(saved);
+                });
+            }
     }
 
-    /// <summary>
-    /// Selects an action for a specific agent from its own actor network.
-    /// </summary>
-    /// <param name="agentId">The agent's index, in [0, NumAgents).</param>
-    /// <param name="state">The agent's local observation.</param>
-    /// <param name="training">Whether to add exploration noise.</param>
-    /// <returns>The agent's action.</returns>
+    /// <inheritdoc/>
+    protected override void OnParametersRestored()
+    {
+        if (!RestoringSavedState) CopyToTargets();
+    }
+
+    private void CopyToTargets()
+    {
+        for (int agent = 0; agent < _actors.Count; agent++)
+        {
+            CopyNetworkWeights(_actors[agent], _targetActors[agent]);
+            CopyNetworkWeights(_critics[agent], _targetCritics[agent]);
+        }
+    }
+
+    /// <summary>The action of one agent for its own observation.</summary>
+    /// <param name="agentId">The agent, from 0.</param>
+    /// <param name="state">What this agent observes.</param>
+    /// <param name="training">Whether to explore: noise on continuous actions, a random draw of discrete ones.</param>
+    /// <returns>
+    /// Continuous values between -1 and 1. With <see cref="MADDPGOptions{T}.DiscreteActions"/>, one weight per action that add
+    /// up to 1 while training, and 1 for the best action and 0 for the others otherwise.
+    /// </returns>
     public Vector<T> SelectActionForAgent(int agentId, Vector<T> state, bool training = true)
     {
+        if (state is null) throw new ArgumentNullException(nameof(state));
         if (agentId < 0 || agentId >= _options.NumAgents)
-        {
-            throw new ArgumentException($"Invalid agent ID: {agentId}");
-        }
+            throw new ArgumentOutOfRangeException(nameof(agentId), agentId, $"There are {_options.NumAgents} agents.");
+        if (state.Length != _options.StateSize)
+            throw new ArgumentException($"An agent observes {_options.StateSize} values, not {state.Length}.", nameof(state));
 
-        var inputTensor = Tensor<T>.FromVector(state);
-        var actionTensor = _actorNetworks[agentId].Predict(inputTensor);
-        var action = actionTensor.ToVector();
+        if (DrawsWarmupAction(training))
+            return _options.DiscreteActions ? RLTensorOps.OneHot<T>(_options.ActionSize, Random.Next(_options.ActionSize)) : UniformAction();
+        var output = _actors[agentId].Predict(Tensor<T>.FromVector(state, [1, state.Length]));
+        if (_options.DiscreteActions && !training)
+            return RLTensorOps.OneHot<T>(_options.ActionSize, RLTensorOps.ArgMax(output.ToVector()));
 
-        if (training)
-        {
-            // Add exploration noise: clip(a + N(0, sigma), -1, 1), one draw per dimension in order
-            var engine = AiDotNetEngine.Current;
-            var noise = RLTensorOps.NormalRandom(Random, action.Length, NumOps.Zero, NumOps.FromDouble(_options.ExplorationNoise));
-            action = engine.Clamp(engine.Add(action, noise), NumOps.FromDouble(-1), NumOps.FromDouble(1));
-        }
-
-        return action;
+        var action = Act(output, _options.DiscreteActions ? GumbelNoise(1) : null).ToVector();
+        return training && !_options.DiscreteActions && _options.ExplorationNoise > 0.0
+            ? ClipAction(Engine.Add(action, RLTensorOps.NormalRandom(
+                Random, action.Length, NumOps.Zero, NumOps.FromDouble(_options.ExplorationNoise))))
+            : action;
     }
 
-    /// <inheritdoc />
+    /// <summary>The actions of all agents for a joint state, or the first agent's for a single observation.</summary>
+    /// <param name="state">All agents' observations one after another, or one observation.</param>
+    /// <param name="training">Whether to explore.</param>
+    /// <returns>All agents' actions one after another, or one action.</returns>
     public override Vector<T> SelectAction(Vector<T> state, bool training = true)
     {
-        // Default to agent 0
-        return SelectActionForAgent(0, state, training);
+        if (state is null) throw new ArgumentNullException(nameof(state));
+        if (state.Length == _options.StateSize) return SelectActionForAgent(0, state, training);
+        CheckLength(state, ReplayStateSize, nameof(state));
+        return RLTensorOps.Concat(Enumerable.Range(0, _options.NumAgents)
+            .Select(agent => SelectActionForAgent(agent, state.GetSubVector(agent * _options.StateSize, _options.StateSize), training))
+            .ToArray());
     }
 
-    /// <summary>
-    /// Store multi-agent experience with per-agent reward tracking.
-    /// </summary>
-    /// <remarks>
-    /// Stores individual rewards for each agent to support both cooperative and
-    /// competitive/mixed-motive scenarios. For backward compatibility, also stores
-    /// an averaged reward in the experience.
-    ///
-    /// The per-agent rewards are stored keyed by the buffer index where the experience
-    /// will be placed. This accounts for the circular buffer behavior when capacity is reached.
-    /// </remarks>
+    /// <summary>Stores one step of all agents.</summary>
+    /// <param name="states">What every agent observed.</param>
+    /// <param name="actions">What every agent did.</param>
+    /// <param name="rewards">The reward of every agent.</param>
+    /// <param name="nextStates">What every agent observed next.</param>
+    /// <param name="done">
+    /// Whether the episode ended here for good. Pass <c>false</c> when only a time limit stopped it: what follows then still
+    /// counts.
+    /// </param>
     public void StoreMultiAgentExperience(
-        List<Vector<T>> states,
-        List<Vector<T>> actions,
-        List<T> rewards,
-        List<Vector<T>> nextStates,
-        bool done)
+        List<Vector<T>> states, List<Vector<T>> actions, List<T> rewards, List<Vector<T>> nextStates, bool done)
     {
-        // Concatenate all agents' observations for centralized storage
-        var jointState = ConcatenateVectors(states);
-        var jointAction = ConcatenateVectors(actions);
-        var jointNextState = ConcatenateVectors(nextStates);
-
-        // Compute the buffer index where this experience will be stored
-        // This accounts for circular buffer behavior: if buffer is not full, index = Count
-        // If buffer is full, the circular position is used (which we approximate here)
-        int bufferIndex;
-        if (_replayBuffer.Count < _replayBuffer.Capacity)
+        var values = Vector<T>.FromEnumerable(rewards ?? throw new ArgumentNullException(nameof(rewards)));
+        CheckLength(values, _options.NumAgents, nameof(rewards));
+        T mean = NumOps.Divide(Engine.Sum(values), NumOps.FromDouble(values.Length));
+        Store(new Experience<T, Vector<T>, Vector<T>>(
+            Join(states, _options.StateSize, nameof(states)), Join(actions, _options.ActionSize, nameof(actions)), mean,
+            Join(nextStates, _options.StateSize, nameof(nextStates)), done)
         {
-            // Buffer not full yet, experience goes at the end
-            bufferIndex = _replayBuffer.Count;
-        }
-        else
-        {
-            // Buffer is full, circular overwrite - use modulo to find position
-            // Note: We approximate the position since we don't have access to internal _position field
-            // This works because experiences are added sequentially
-            bufferIndex = _stepCount % _replayBuffer.Capacity;
-        }
-
-        // Store per-agent rewards at the buffer index for competitive/mixed-motive scenarios
-        _perAgentRewards[bufferIndex] = Vector<T>.FromEnumerable(rewards);
-
-        // Also compute average reward for cooperative scenarios (backward compatibility)
-        T rewardSum = rewards.Count == 0 ? NumOps.Zero : AiDotNetEngine.Current.Sum(Vector<T>.FromEnumerable(rewards));
-        T avgReward = NumOps.Divide(rewardSum, NumOps.FromDouble(rewards.Count));
-
-        _replayBuffer.Add(new Experience<T, Vector<T>, Vector<T>>(jointState, jointAction, avgReward, jointNextState, done));
-        _stepCount++;
+            Annotation = values.AsTensor().Cast<double>().ToVector().ToArray(),
+        });
     }
 
-    /// <inheritdoc />
-    public override void StoreExperience(Vector<T> state, Vector<T> action, T reward, Vector<T> nextState, bool done)
+    /// <summary>Stores one joint step whose reward counts for every agent.</summary>
+    /// <param name="state">All agents' observations one after another.</param>
+    /// <param name="action">All agents' actions one after another.</param>
+    /// <param name="reward">The reward of every agent.</param>
+    /// <param name="nextState">All agents' next observations.</param>
+    /// <param name="terminated">Whether the episode ended here for good.</param>
+    /// <param name="truncated">Whether only a time limit stopped it.</param>
+    public override void StoreExperience(
+        Vector<T> state, Vector<T> action, T reward, Vector<T> nextState, bool terminated, bool truncated)
     {
-        // Clear any per-agent reward override left at this buffer position by an earlier joint
-        // transition. _perAgentRewards is keyed only by replay index, so without this a scalar
-        // transition that reuses a circular-buffer slot would inherit the previous occupant's STALE
-        // per-agent rewards in Train(). Index computed exactly as StoreMultiAgentExperience does.
-        int bufferIndex = _replayBuffer.Count < _replayBuffer.Capacity
-            ? _replayBuffer.Count
-            : _stepCount % _replayBuffer.Capacity;
-        _perAgentRewards.Remove(bufferIndex);
-
-        _replayBuffer.Add(new Experience<T, Vector<T>, Vector<T>>(state, action, reward, nextState, done));
-        _stepCount++;
+        CheckLength(state, ReplayStateSize, nameof(state));
+        CheckLength(action, ReplayActionSize, nameof(action));
+        CheckLength(nextState, ReplayStateSize, nameof(nextState));
+        base.StoreExperience(state, action, reward, nextState, terminated, truncated);
     }
 
-    /// <summary>
-    /// Performs a one-shot supervised update for the training/test harness.
-    /// </summary>
-    /// <remarks>
-    /// MADDPG trains on JOINT transitions across all agents (centralized critic over the concatenated
-    /// per-agent states and actions), so the shared single-transition adapter — which supplies one
-    /// agent's state and a one-hot action — cannot drive it. We synthesize a valid joint transition:
-    /// use this state for every agent, take each agent's own continuous action, derive a bounded scalar
-    /// reward from the supervised target, store it via <see cref="StoreMultiAgentExperience"/>, and run
-    /// a MADDPG update.
-    /// </remarks>
+    private Vector<T> Join(List<Vector<T>> parts, int size, string name)
+    {
+        if (parts is null) throw new ArgumentNullException(name);
+        if (parts.Count != _options.NumAgents || parts.Any(part => part is null || part.Length != size))
+            throw new ArgumentException($"{_options.NumAgents} vectors of {size} values are needed, one per agent.", name);
+        return RLTensorOps.Concat(parts.ToArray());
+    }
+
+    private void CheckLength(Vector<T> vector, int length, string name)
+    {
+        if (vector is null) throw new ArgumentNullException(name);
+        if (vector.Length != length)
+            throw new ArgumentException(
+                $"{length} values are needed for {_options.NumAgents} agents, not {vector.Length}. " +
+                $"Pass the values of all agents one after another, or use {nameof(StoreMultiAgentExperience)}.", name);
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>A single observation is taken as what every agent sees.</remarks>
     public override void Train(Vector<T> state, Vector<T> target)
     {
         if (state is null) throw new ArgumentNullException(nameof(state));
-        if (target is null) throw new ArgumentNullException(nameof(target));
-        if (target.Length == 0)
-            throw new ArgumentException("target must contain at least one element.", nameof(target));
+        base.Train(
+            state.Length == _options.StateSize ? RLTensorOps.Concat(Enumerable.Repeat(state, _options.NumAgents).ToArray()) : state, target);
+    }
 
-        // mean of the supervised target
-        T reward = NumOps.Divide(AiDotNetEngine.Current.Sum(target), NumOps.FromDouble(target.Length));
+    /// <inheritdoc/>
+    private protected override T Update(ReplaySample<T> sample)
+    {
+        int agent = sample.Batch, count = sample.Count;
+        var critic = _critics[agent];
+        var rewards = Vector<T>.FromEnumerable(sample.Entries.Select(entry =>
+            entry.Annotation is { } own ? NumOps.FromDouble(own[agent]) : entry.Reward));
+        var nextActions = _targetActors.Select((actor, i) => Act(
+            actor.Evaluate(0, Columns(sample.NextStates, i * _options.StateSize, _options.StateSize)),
+            _options.DiscreteActions ? GumbelNoise(count) : null));
+        var nextPairs = Engine.TensorConcatenate(nextActions.Prepend(sample.NextStates).ToArray(), axis: 1);
+        var targets = Engine.Add(rewards, Engine.Multiply(
+            sample.Discounts, RLTensorOps.FirstColumn(_targetCritics[agent].Evaluate(0, nextPairs), count)));
+        var pairs = StateActions(sample.States, sample.Actions);
+        if (sample.Weights is not null)
+            sample.Priorities = AbsoluteErrors(RLTensorOps.FirstColumn(critic.Evaluate(0, pairs), count), targets);
 
-        int numAgents = _options.NumAgents;
-        var states = new List<Vector<T>>(numAgents);
-        var actions = new List<Vector<T>>(numAgents);
-        var rewards = new List<T>(numAgents);
-        var nextStates = new List<Vector<T>>(numAgents);
-        for (int a = 0; a < numAgents; a++)
+        T loss = NumOps.Add(
+            TrainCritic(critic, pairs, targets, sample.Weights, _options.CriticLossFunction),
+            TrainActor(agent, _options.DiscreteActions ? StateActions(pairs, GumbelNoise(count)) : pairs));
+        if (TargetsFollow(CompletedUpdates + 1))
         {
-            states.Add(state);
-            actions.Add(SelectActionForAgent(a, state, training: true));
-            rewards.Add(reward);
-            nextStates.Add(state);
+            FollowOnline(_actors[agent], _targetActors[agent]);
+            FollowOnline(critic, _targetCritics[agent]);
         }
 
-        StoreMultiAgentExperience(states, actions, rewards, nextStates, done: false);
+        return NumOps.Divide(loss, NumOps.FromDouble(_options.NumAgents));
+    }
 
-        SupervisedUpdateRequested = true;
-        try
+    /// <summary>One step on -mean Q_i(x, a_1, ..., mu_i(o_i), ..., a_N) + c * mean(output^2).</summary>
+    /// <param name="agent">The agent whose policy learns.</param>
+    /// <param name="data">Joint states, joint actions and, for discrete actions, the policy's noise.</param>
+    private T TrainActor(int agent, Tensor<T> data)
+    {
+        int size = _options.ActionSize, actionsEnd = ReplayStateSize + ReplayActionSize;
+        int start = ReplayStateSize + agent * size, end = start + size;
+        return _actors[agent].TrainOn(data, batch =>
         {
-            Train();
-        }
-        finally
-        {
-            SupervisedUpdateRequested = false;
-        }
+            var output = _actors[agent].Run(0, Columns(batch, agent * _options.StateSize, _options.StateSize));
+            var own = Act(output, _options.DiscreteActions ? Columns(batch, actionsEnd, size) : null);
+            var parts = new List<Tensor<T>> { Columns(batch, 0, start), own };
+            if (end < actionsEnd) parts.Add(Columns(batch, end, actionsEnd - end));
+            var value = Engine.ReduceMean(_critics[agent].Run(0, Engine.TensorConcatenate(parts.ToArray(), axis: 1)), [0, 1], keepDims: false);
+            var size2 = Engine.ReduceMean(Engine.TensorMultiply(output, output), [0, 1], keepDims: false);
+            return Engine.TensorSubtract(Engine.TensorMultiplyScalar(size2, NumOps.FromDouble(_options.PolicyRegularization)), value);
+        });
     }
 
-    /// <inheritdoc />
-    public override T Train()
-    {
-        // A supervised one-shot Train(state, target) call bypasses the autonomous-exploration warmup
-        // and trains on the samples gathered so far (clamped to the buffer); autonomous stepping still
-        // respects warmup.
-        int effectiveBatchSize = SupervisedUpdateRequested
-            ? System.Math.Min(_options.BatchSize, _replayBuffer.Count)
-            : _options.BatchSize;
-        if ((!SupervisedUpdateRequested && _replayBuffer.Count < _options.WarmupSteps)
-            || effectiveBatchSize <= 0
-            || _replayBuffer.Count < effectiveBatchSize)
-        {
-            return NumOps.Zero;
-        }
+    /// <summary>The actions for a policy's output: tanh, or a relaxed draw from its categorical distribution.</summary>
+    private Tensor<T> Act(Tensor<T> output, Tensor<T>? gumbelNoise)
+        => gumbelNoise is null
+            ? PolicyDistributionHelper<T>.SquashAction(Engine, output, 1.0)
+            : Engine.Softmax(
+                Engine.TensorMultiplyScalar(Engine.TensorAdd(output, gumbelNoise), NumOps.FromDouble(1.0 / _options.GumbelTemperature)), 1);
 
-        // Sample batch with indices to retrieve per-agent rewards
-        var (batch, indices) = _replayBuffer.SampleWithIndices(effectiveBatchSize);
-        int n = batch.Count;
-        int numAgents = _options.NumAgents;
-        int sd = _options.StateSize;
-        int ad = _options.ActionSize;
-        int criticIn = (sd + ad) * numAgents;
-        T gamma = DiscountFactor;
+    /// <summary>Draws of -log(-log(u)) for one action of <paramref name="rows"/> states.</summary>
+    private Tensor<T> GumbelNoise(int rows)
+        => new Tensor<double>([rows, _options.ActionSize], new Vector<double>(Enumerable.Range(0, rows * _options.ActionSize)
+            .Select(_ => -Math.Log(-Math.Log(Math.Max(Random.NextDouble(), double.Epsilon)))))).Cast<T>();
 
-        // MADDPG trains on JOINT transitions stored by StoreMultiAgentExperience: the state is the
-        // concatenation of every agent's observation and the action of every agent's action. Validate
-        // EVERY sampled item (not just batch[0]) and fail loudly on a non-joint transition (e.g. a
-        // single-agent vector passed through the generic StoreExperience) rather than silently
-        // no-op'ing or indexing out of bounds deep in the per-agent loops below.
-        int expectedJointState = numAgents * sd;
-        int expectedJointAction = numAgents * ad;
-        if (n == 0)
-        {
-            return NumOps.Zero;
-        }
-        for (int i = 0; i < n; i++)
-        {
-            var item = batch[i];
-            if (item.State.Length != expectedJointState ||
-                item.NextState.Length != expectedJointState ||
-                item.Action.Length != expectedJointAction)
-            {
-                throw new InvalidOperationException(
-                    $"{nameof(MADDPGAgent<T>)}.{nameof(Train)} requires joint transitions stored via " +
-                    $"{nameof(StoreMultiAgentExperience)}. Batch item {i} has state/action/next-state " +
-                    $"lengths {item.State.Length}/{item.Action.Length}/{item.NextState.Length}; expected " +
-                    $"{expectedJointState}/{expectedJointAction}/{expectedJointState}.");
-            }
-        }
-
-        var agentLosses = new List<T>(numAgents);
-
-        // Per-agent centralized-critic + decentralized-actor update (Lowe et al. 2017).
-        for (int agentId = 0; agentId < numAgents; agentId++)
-        {
-            agentLosses.Add(TrainAgent(agentId, batch, indices, gamma));
-
-            // Soft update target networks
-            SoftUpdateTargetNetwork(_actorNetworks[agentId], _targetActorNetworks[agentId]);
-            SoftUpdateTargetNetwork(_criticNetworks[agentId], _targetCriticNetworks[agentId]);
-        }
-
-        T totalLoss = AiDotNetEngine.Current.Sum(Vector<T>.FromEnumerable(agentLosses));
-        return NumOps.Divide(totalLoss, NumOps.FromDouble(_options.NumAgents * 2));
-    }
-
-    /// <summary>
-    /// One agent's centralized-critic and decentralized-actor update on the sampled joint batch; returns the
-    /// critic loss plus the actor loss.
-    /// </summary>
-    private T TrainAgent(int agentId, List<Experience<T, Vector<T>, Vector<T>>> batch, IReadOnlyList<int> indices, T gamma)
-    {
-        var engine = AiDotNetEngine.Current;
-        int n = batch.Count;
-        int numAgents = _options.NumAgents;
-        int sd = _options.StateSize;
-        int ad = _options.ActionSize;
-        int criticIn = (sd + ad) * numAgents;
-
-        // --- Centralized critic update: y = r_i + gamma*(1-done)*Q'_i(x', a'_1..a'_N),
-        // a'_j = mu'_j(o'_j). Regress critic_i toward y on the stored (x, a_1..a_N). ---
-        // Each target actor runs once on its agents' next observations for the whole batch.
-        var nextActionsPerAgent = Enumerable.Range(0, numAgents)
-            .Select(j => RLTensorOps.Rows(
-                _targetActorNetworks[j].Predict(RLTensorOps.Batch(batch.Select(exp => exp.NextState.GetSubVector(j * sd, sd)), sd)), n))
-            .ToList();
-        var targetCriticInputs = RLTensorOps.Batch(
-            batch.Select((exp, row) => RLTensorOps.Concat(
-                new[] { exp.NextState }.Concat(nextActionsPerAgent.Select(actions => RLTensorOps.Head(actions[row], ad))).ToArray())),
-            criticIn);
-        var qNext = RLTensorOps.FirstColumn(_targetCriticNetworks[agentId].Predict(targetCriticInputs), n);
-        var agentRewards = Vector<T>.FromEnumerable(batch.Select((exp, row) => AgentReward(exp, indices[row], agentId)));
-        var done = batch.Select(exp => exp.Done).ToArray();
-        var yTargets = new Tensor<T>([n, 1], RLTensorOps.TdTargets(agentRewards, qNext, done, gamma));
-
-        var criticInputs = RLTensorOps.Batch(batch.Select(exp => ConcatTwo(exp.State, exp.Action)), criticIn);
-        _criticNetworks[agentId].Train(criticInputs, yTargets);
-        T criticLoss = _criticNetworks[agentId].GetLastLoss();
-
-        // --- Decentralized actor update via the deterministic policy gradient: improve a_i in
-        // the direction ∇_{a_i} Q_i (estimated by central finite differences, holding the other
-        // agents' actions fixed), then train actor_i toward the improved action. ---
-        T step = NumOps.FromDouble(ActorGradientStepSize);
-        T lowerBound = NumOps.FromDouble(-1.0);
-        T upperBound = NumOps.FromDouble(1.0);
-        var actorInputs = RLTensorOps.Batch(batch.Select(exp => SliceVector(exp.State, agentId * sd, sd)), sd);
-        var currentActions = RLTensorOps.Rows(_actorNetworks[agentId].Predict(actorInputs), n);
-        var actorTargets = RLTensorOps.Batch(
-            batch.Select((exp, row) => engine.Clamp(
-                engine.Add(currentActions[row], engine.Multiply(OwnActionGradient(agentId, exp, currentActions[row]), step)),
-                lowerBound, upperBound)),
-            ad);
-        _actorNetworks[agentId].Train(actorInputs, actorTargets);
-        T actorLoss = _actorNetworks[agentId].GetLastLoss();
-
-        return NumOps.Add(criticLoss, actorLoss);
-    }
-
-    /// <summary>
-    /// Agent <paramref name="agentId"/>'s reward for a sampled transition: its per-agent override when the joint
-    /// transition stored one, else the averaged scalar reward.
-    /// </summary>
-    private T AgentReward(Experience<T, Vector<T>, Vector<T>> exp, int replayIndex, int agentId)
-    {
-        if (!_perAgentRewards.TryGetValue(replayIndex, out var pr))
-        {
-            return exp.Reward;
-        }
-
-        // A per-agent reward override must cover EVERY agent; a partial list would
-        // silently fall back to the averaged scalar reward for the later agents and
-        // train their critics on inconsistent targets. Reject it loudly instead.
-        if (pr.Length != _options.NumAgents)
-        {
-            throw new InvalidOperationException(
-                $"Per-agent reward override for replay index {replayIndex} contains {pr.Length} " +
-                $"rewards; expected {_options.NumAgents}.");
-        }
-
-        return pr[agentId];
-    }
-
-    /// <summary>
-    /// ∇_{a_i} Q_i(x, a) by central finite differences on agent i's action slot, with that slot holding the current
-    /// actor output and the other agents' actions fixed; all 2 * ActionSize probes in one batched critic forward.
-    /// </summary>
-    private Vector<T> OwnActionGradient(int agentId, Experience<T, Vector<T>, Vector<T>> exp, Vector<T> ownAction)
-    {
-        var engine = AiDotNetEngine.Current;
-        int ad = _options.ActionSize;
-        int jointWidth = exp.Action.Length;
-        int slot = agentId * ad;
-        T eps = NumOps.FromDouble(ActorFiniteDifferenceEpsilon);
-        T twoEps = NumOps.FromDouble(2.0 * ActorFiniteDifferenceEpsilon);
-
-        // Joint action with agent i's slot replaced by the current actor output.
-        var jointAction = RLTensorOps.Concat(
-            exp.Action.GetSubVector(0, slot), RLTensorOps.Head(ownAction, ad), exp.Action.GetSubVector(slot + ad, jointWidth - slot - ad));
-        var perturbations = Enumerable.Range(0, ad).Select(k => engine.Multiply(RLTensorOps.OneHot<T>(jointWidth, slot + k), eps)).ToList();
-        var probes = perturbations.Select(delta => ConcatTwo(exp.State, engine.Add(jointAction, delta)))
-            .Concat(perturbations.Select(delta => ConcatTwo(exp.State, engine.Subtract(jointAction, delta))))
-            .ToList();
-        var q = RLTensorOps.FirstColumn(_criticNetworks[agentId].Predict(RLTensorOps.StackRows(probes)), 2 * ad);
-        return engine.Divide(engine.Subtract(q.GetSubVector(0, ad), q.GetSubVector(ad, ad)), twoEps);
-    }
-
-    private static Vector<T> SliceVector(Vector<T> v, int start, int length)
-    {
-        return v.GetSubVector(start, length);
-    }
-
-    private static Vector<T> ConcatTwo(Vector<T> a, Vector<T> b)
-    {
-        return RLTensorOps.Concat(a, b);
-    }
-
-    private void SoftUpdateTargetNetwork(INeuralNetwork<T> source, INeuralNetwork<T> target)
-    {
-        var sourceParams = source.GetParameters();
-        var targetParams = target.GetParameters();
-
-        // theta_target <- tau * theta + (1 - tau) * theta_target
-        target.UpdateParameters(RLTensorOps.SoftUpdate(sourceParams, targetParams, _options.TargetUpdateTau));
-    }
-
-    private Vector<T> ConcatenateVectors(List<Vector<T>> vectors)
-    {
-        return RLTensorOps.Concat(vectors.ToArray());
-    }
-
-    private Vector<T> ConcatenateStateAction(Vector<T> state, Vector<T> action)
-    {
-        return RLTensorOps.Concat(state, action);
-    }
-
-    private Vector<T> ComputeJointTargetActions(Vector<T> jointNextState)
-    {
-        // Each agent's target actor acts on its own slice of the joint next state; the actions are concatenated.
-        int stateSize = _options.StateSize;
-        var individualActions = Enumerable.Range(0, _options.NumAgents)
-            .Select(agent => _targetActorNetworks[agent].Predict(Tensor<T>.FromVector(jointNextState.GetSubVector(agent * stateSize, stateSize))).ToVector())
-            .ToList();
-        return ConcatenateVectors(individualActions);
-    }
-
-    /// <inheritdoc />
-    public override Dictionary<string, T> GetMetrics()
-    {
-        return new Dictionary<string, T>
-        {
-            ["steps"] = NumOps.FromDouble(_stepCount),
-            ["buffer_size"] = NumOps.FromDouble(_replayBuffer.Count)
-        };
-    }
-
-    /// <inheritdoc />
-    public override void ResetEpisode()
-    {
-        // No episode-specific state
-    }
-
-    /// <inheritdoc />
-    public override Vector<T> Predict(Vector<T> input)
-    {
-        return SelectAction(input, training: false);
-    }
-
-    public Task<Vector<T>> PredictAsync(Vector<T> input)
-    {
-        return Task.FromResult(Predict(input));
-    }
-
-    public Task TrainAsync()
-    {
-        Train();
-        return Task.CompletedTask;
-    }
-
-    /// <inheritdoc />
-    public override ModelMetadata<T> GetModelMetadata()
-    {
-        return new ModelMetadata<T>
-        {
-        };
-    }
-
-    /// <inheritdoc />
-    public override int FeatureCount => _options.StateSize;
-
-    /// <summary>
-    /// Saves the trained model to a file.
-    /// </summary>
-    /// <param name="filepath">Path to save the model.</param>
-    /// <remarks>
-    /// Uses <see cref="Serialize"/> to persist network weights.
-    /// </remarks>
-    public override void SaveModel(string filepath)
-    {
-        var data = Serialize();
-        File.WriteAllBytes(filepath, data);
-    }
-
-    /// <summary>
-    /// Loads a trained model from a file.
-    /// </summary>
-    /// <param name="filepath">Path to load the model from.</param>
-    /// <remarks>
-    /// Uses <see cref="Deserialize"/> to restore network weights.
-    /// </remarks>
-    public override void LoadModel(string filepath)
-    {
-        var data = File.ReadAllBytes(filepath);
-        Deserialize(data);
-    }
+    private Tensor<T> Columns(Tensor<T> rows, int start, int width) => Engine.TensorSlice(rows, [0, start], [rows.Shape[0], width]);
 }

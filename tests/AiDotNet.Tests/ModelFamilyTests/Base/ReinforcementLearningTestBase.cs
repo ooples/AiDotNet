@@ -516,11 +516,12 @@ public abstract class ReinforcementLearningTestBase<T>
 
         bool loweredWarmup = TryLowerInt(options, "WarmupSteps", 2);
         bool loweredBatch = TryLowerInt(options, "BatchSize", 8);
+        bool loweredFrequency = TryLowerInt(options, "TrainFrequency", 4);
         // On-policy rollout agents (PPO, A2C) update only once StepsPerUpdate transitions are stored (Schulman et al.
         // 2017, Algorithm 1). PPO's paper default of 2048 exceeds the whole step budget, so its parameters never moved;
         // a 16-step rollout gives dozens of full updates, as the option-sensitivity probe already uses.
         bool loweredRollout = TryLowerInt(options, "StepsPerUpdate", 16);
-        return loweredWarmup || loweredBatch || loweredRollout;
+        return loweredWarmup || loweredBatch || loweredFrequency || loweredRollout;
     }
 
     /// <summary>
@@ -1401,6 +1402,8 @@ public abstract class ReinforcementLearningTestBase<T>
                 TryLowerInt(options, "WarmupSteps", 2);
                 // A batch of eight masks every warmup candidate around two: neither agent can update yet.
                 TryLowerInt(options, "BatchSize", option == "WarmupSteps" ? 1 : 8);
+                // An update after every hundred steps (Lowe et al. 2017) comes later than the probe ends.
+                TryLowerInt(options, "TrainFrequency", 4);
                 if (options is AiDotNet.Models.Options.QMIXOptions<T> qmixOptions)
                 {
                     // QMIX batches complete episodes, not transitions: this probe stores four episodes.

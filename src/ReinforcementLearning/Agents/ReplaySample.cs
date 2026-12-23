@@ -49,6 +49,9 @@ internal sealed class ReplaySample<T>
     /// <summary>The buffer slot of every experience, when the buffer tells.</summary>
     internal IReadOnlyList<int>? Slots { get; init; }
 
+    /// <summary>Which of the update's batches this is, from 0.</summary>
+    internal int Batch { get; init; }
+
     /// <summary>The index of the taken action, for one-hot actions.</summary>
     internal IReadOnlyList<int> TakenActions => Entries.Select(entry => RLTensorOps.ArgMax(entry.Action)).ToList();
 

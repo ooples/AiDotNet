@@ -32,7 +32,7 @@ public abstract partial class ContinuousOffPolicyAgentBase<T> : OffPolicyAgentBa
     private protected Vector<T> ClipAction(Vector<T> action) => Engine.Clamp(action, NumOps.FromDouble(-1.0), NumOps.One);
 
     /// <summary>The output of <paramref name="network"/> for one state.</summary>
-    private protected static Vector<T> OutputFor(NeuralNetwork<T> network, Vector<T> state)
+    private protected static Vector<T> OutputFor(NeuralNetworkBase<T> network, Vector<T> state)
         => network.Predict(Tensor<T>.FromVector(state, [1, state.Length])).ToVector();
 
     /// <summary>Standard normal draws, one row per transition.</summary>
@@ -77,7 +77,7 @@ public abstract partial class ContinuousOffPolicyAgentBase<T> : OffPolicyAgentBa
 
     /// <summary>One step of a critic towards <paramref name="targets"/>.</summary>
     private protected T TrainCritic(
-        NeuralNetwork<T> critic, Tensor<T> stateActions, Vector<T> targets, Vector<T>? weights, ILossFunction<T> loss)
+        NeuralNetworkBase<T> critic, Tensor<T> stateActions, Vector<T> targets, Vector<T>? weights, ILossFunction<T> loss)
     {
         int count = targets.Length;
         var columns = new List<Tensor<T>> { Engine.Reshape(targets.AsTensor(), [count, 1]) };
@@ -95,7 +95,7 @@ public abstract partial class ContinuousOffPolicyAgentBase<T> : OffPolicyAgentBa
     /// One step of a deterministic actor along the policy gradient of Silver et al. (2014): it lowers
     /// -mean Q(s, actor(s)), and only the actor's weights change.
     /// </summary>
-    private protected T TrainActorThroughCritic(NeuralNetwork<T> actor, NeuralNetwork<T> critic, Tensor<T> states)
+    private protected T TrainActorThroughCritic(NeuralNetworkBase<T> actor, NeuralNetworkBase<T> critic, Tensor<T> states)
         => actor.TrainCustomTapeStep(states, states, actor.ForwardForTraining, (actions, stateData) =>
             Engine.TensorNegate(Engine.ReduceMean(
                 critic.ForwardForTraining(StateActions(stateData, actions)), [0, 1], keepDims: false)));

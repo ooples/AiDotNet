@@ -1070,7 +1070,6 @@ internal static class OptionsFidelityBaselines
             "AiDotNet.Models.Options.LocallyWeightedRegressionOptions",
             "AiDotNet.Models.Options.LogisticRegressionOptions<T>",
             "AiDotNet.Models.Options.M5ModelTreeOptions",
-            "AiDotNet.Models.Options.MADDPGOptions<T>",
             "AiDotNet.Models.Options.MAModelOptions<T>",
             "AiDotNet.Models.Options.MGTSDOptions<T>",
             "AiDotNet.Models.Options.MLkNNOptions<T>",

@@ -52,6 +52,7 @@ public class ModelBasedAndMultiAgentTrainingTests
             ActionSize = actionDim,
             BatchSize = batch,
             WarmupSteps = 0,
+            TrainFrequency = 1,
         });
         var rng = RandomHelper.CreateSeededRandom(3);
         for (int t = 0; t < batch * 2; t++)

@@ -51,7 +51,7 @@ public class AgentReplayAfterCloneTests
                 var maddpg = new MADDPGAgent<double>(new MADDPGOptions<double>
                 {
                     NumAgents = 2, StateSize = 3, ActionSize = 1, BatchSize = Transitions, ReplayBufferSize = 32,
-                    WarmupSteps = 0, Seed = 5, ActorHiddenLayers = [8], CriticHiddenLayers = [8]
+                    WarmupSteps = 0, TrainFrequency = 1, Seed = 5, ActorHiddenLayers = [8], CriticHiddenLayers = [8]
                 });
                 for (int i = 0; i < Transitions; i++)
                     maddpg.StoreMultiAgentExperience([Values(3, i), Values(3, i + 20)], [Values(1, i), Values(1, i + 20)],

@@ -124,10 +124,16 @@ public abstract partial class OffPolicyAgentBase<T> : DeepReinforcementLearningA
     public override void StoreExperience(
         Vector<T> state, Vector<T> action, T reward, Vector<T> nextState, bool terminated, bool truncated)
     {
-        AddToReplay(new Experience<T, Vector<T>, Vector<T>>(state, action, reward, nextState, terminated)
+        Store(new Experience<T, Vector<T>, Vector<T>>(state, action, reward, nextState, terminated)
         {
             Truncated = truncated && !terminated,
         });
+    }
+
+    /// <summary>Stores one step of the environment.</summary>
+    private protected void Store(Experience<T, Vector<T>, Vector<T>> experience)
+    {
+        AddToReplay(experience);
         _environmentSteps++;
     }
 
@@ -152,7 +158,7 @@ public abstract partial class OffPolicyAgentBase<T> : DeepReinforcementLearningA
         T total = NumOps.Zero;
         for (int step = 0; step < gradientSteps; step++)
         {
-            total = NumOps.Add(total, UpdateOnBatch(batchSize));
+            for (int batch = 0; batch < BatchesPerUpdate; batch++) total = NumOps.Add(total, UpdateOnBatch(batchSize, batch));
             _updates++;
             TrainingSteps++;
             AfterUpdate(_updates);
@@ -163,21 +169,21 @@ public abstract partial class OffPolicyAgentBase<T> : DeepReinforcementLearningA
         return loss;
     }
 
-    private T UpdateOnBatch(int batchSize)
+    private T UpdateOnBatch(int batchSize, int batch)
     {
         if (_replay is UniformReplayBuffer<T, Vector<T>, Vector<T>> uniform)
         {
             var (drawn, indices) = uniform.SampleWithIndices(batchSize);
-            return Update(Lay(drawn, null, indices));
+            return Update(Lay(drawn, null, indices, batch));
         }
 
         if (_replay is not PrioritizedReplayBuffer<T> prioritized)
-            return Update(Lay(_replay.Sample(batchSize), null, null));
+            return Update(Lay(_replay.Sample(batchSize), null, null, batch));
 
         double progress = Math.Min(1.0, _environmentSteps / (double)_priorityBetaSteps);
         double beta = _priorityBeta + (_priorityBetaFinal - _priorityBeta) * progress;
         var (entries, slots, weights) = prioritized.Sample(batchSize, prioritized.Alpha, beta);
-        var sample = Lay(entries, new Vector<double>(weights).AsTensor().Cast<T>().ToVector(), slots);
+        var sample = Lay(entries, new Vector<double>(weights).AsTensor().Cast<T>().ToVector(), slots, batch);
         T loss = Update(sample);
         prioritized.UpdatePriorities(
             slots,
@@ -187,8 +193,14 @@ public abstract partial class OffPolicyAgentBase<T> : DeepReinforcementLearningA
     }
 
     private ReplaySample<T> Lay(
-        IReadOnlyList<Experience<T, Vector<T>, Vector<T>>> entries, Vector<T>? weights, IReadOnlyList<int>? slots)
-        => new(entries, weights, _offPolicyOptions.StateSize, ReplayActionSize, DiscountFactor) { Slots = slots };
+        IReadOnlyList<Experience<T, Vector<T>, Vector<T>>> entries, Vector<T>? weights, IReadOnlyList<int>? slots, int batch)
+        => new(entries, weights, ReplayStateSize, ReplayActionSize, DiscountFactor) { Slots = slots, Batch = batch };
+
+    /// <summary>How many batches one update draws and learns from in turn.</summary>
+    private protected virtual int BatchesPerUpdate => 1;
+
+    /// <summary>The length of the states stored in the replay buffer.</summary>
+    private protected virtual int ReplayStateSize => _offPolicyOptions.StateSize;
 
     /// <summary>The number of values in a stored action.</summary>
     private protected virtual int ReplayActionSize => _offPolicyOptions.ActionSize;
@@ -357,9 +369,10 @@ public abstract partial class OffPolicyAgentBase<T> : DeepReinforcementLearningA
     /// Several chains of layers that one optimizer trains together on one loss, seeded from the agent's seed.
     /// </summary>
     private protected NetworkGroup<T> CreateGroup(
-        IReadOnlyList<(int InputSize, IReadOnlyList<ILayer<T>> Layers)> parts, IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> optimizer)
+        IReadOnlyList<(int InputSize, IReadOnlyList<ILayer<T>> Layers)> parts, IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> optimizer,
+        double maxTensorGradientNorm = 0.0)
     {
-        var group = new NetworkGroup<T>(parts, NextNetworkInitializationSeed(), optimizer);
+        var group = new NetworkGroup<T>(parts, NextNetworkInitializationSeed(), optimizer, maxTensorGradientNorm);
         _optimizerOf[group] = optimizer;
         return group;
     }

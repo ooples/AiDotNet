@@ -22,16 +22,17 @@ internal sealed partial class NetworkGroup<T> : NeuralNetworkBase<T>
     /// <summary>Initializes the group.</summary>
     /// <param name="parts">The input width and the layers of every chain.</param>
     /// <param name="seed">The seed of the layers' initial weights.</param>
-    /// <param name="optimizer">Trains every chain; only its own gradient clipping applies.</param>
+    /// <param name="optimizer">Trains every chain.</param>
+    /// <param name="maxTensorGradientNorm">The largest gradient norm of each weight tensor by itself; 0 means no limit.</param>
     public NetworkGroup(
         IReadOnlyList<(int InputSize, IReadOnlyList<ILayer<T>> Layers)> parts, int? seed,
-        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> optimizer)
+        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> optimizer, double maxTensorGradientNorm = 0.0)
         : base(
             new NeuralNetworkArchitecture<T>(
                 inputType: InputType.OneDimensional, taskType: NeuralNetworkTaskType.Regression,
                 inputSize: parts[0].InputSize, outputSize: 1)
             { RandomSeed = seed },
-            new MeanSquaredErrorLoss<T>(), maxGradNorm: 0.0)
+            new MeanSquaredErrorLoss<T>(), maxGradNorm: maxTensorGradientNorm)
     {
         _parts = parts;
         _optimizer = optimizer;
@@ -41,6 +42,10 @@ internal sealed partial class NetworkGroup<T> : NeuralNetworkBase<T>
 
     /// <inheritdoc/>
     protected internal override IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? TrainingOptimizer => _optimizer;
+
+    /// <inheritdoc/>
+    protected override IReadOnlyList<IReadOnlyList<Tensor<T>>> GradientClippingGroups(IReadOnlyList<Tensor<T>> trainableParameters)
+        => trainableParameters.Select(tensor => (IReadOnlyList<Tensor<T>>)[tensor]).ToList();
 
     /// <summary>The output of chain <paramref name="part"/> for the rows of <paramref name="input"/>.</summary>
     internal Tensor<T> Run(int part, Tensor<T> input)

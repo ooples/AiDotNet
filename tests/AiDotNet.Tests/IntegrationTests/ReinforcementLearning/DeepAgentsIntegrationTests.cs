@@ -577,10 +577,9 @@ public class DeepAgentsIntegrationTests
             BatchSize = 1,
             ReplayBufferSize = 4,
             WarmupSteps = 0,
+            TrainFrequency = 1,
             ExplorationNoise = 0.0,
-            LearningRate = LearningRate,
             DiscountFactor = DiscountFactor,
-            LossFunction = CreateLoss(),
             ActorHiddenLayers = new List<int> { 4 },
             CriticHiddenLayers = new List<int> { 4 }
         });

@@ -1,113 +1,34 @@
-﻿using AiDotNet.Interfaces;
-using AiDotNet.LinearAlgebra;
-using AiDotNet.ReinforcementLearning.Agents;
+using AiDotNet.Attributes;
+using AiDotNet.LossFunctions;
 
 namespace AiDotNet.Models.Options;
 
 /// <summary>
-/// Configuration options for Multi-Agent DDPG (MADDPG) agents.
+/// The settings of a <see cref="AiDotNet.ReinforcementLearning.Agents.MADDPG.MADDPGAgent{T}"/>.
 /// </summary>
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
 /// <remarks>
 /// <para>
-/// MADDPG extends DDPG to multi-agent settings with centralized training and
-/// decentralized execution. Critics observe all agents during training.
+/// The defaults are those of Lowe et al. (2017) and, where the paper is silent, of the authors' code.
 /// </para>
-/// <para><b>For Beginners:</b>
-/// MADDPG allows multiple agents to learn together in shared environments.
-/// During training, agents can "see" what others are doing (centralized critics),
-/// but during execution, each agent acts independently (decentralized actors).
-///
-/// Key features:
-/// - **Centralized Training**: Critics see all agents' observations and actions
-/// - **Decentralized Execution**: Actors only use their own observations
-/// - **Continuous Actions**: Based on DDPG for continuous control
-/// - **Cooperative or Competitive**: Works for both settings
-///
-/// Think of it like: Team sports where players practice together (centralized)
-/// but during the game each player makes their own decisions (decentralized).
-///
-/// Examples: Robot coordination, traffic control, multi-player games
+/// <para>
+/// <b>For Beginners:</b> Several agents learn in one world. Set how many there are and how many values each one observes
+/// and controls; the other values are the paper's.
 /// </para>
 /// </remarks>
-public class MADDPGOptions<T> : ReinforcementLearningOptions<T>
+[PaperDefault(nameof(ActorLearningRate), 0.01, Source = "Lowe et al. 2017, Appendix: Adam with a learning rate of 0.01")]
+[PaperDefault(nameof(CriticLearningRate), 0.01, Source = "Lowe et al. 2017, Appendix: Adam with a learning rate of 0.01")]
+[PaperDefault(nameof(TargetUpdateTau), 0.01, Source = "Lowe et al. 2017, Appendix")]
+[PaperDefault(nameof(DiscountFactor), 0.95, Source = "Lowe et al. 2017, Appendix")]
+[PaperDefault(nameof(ReplayBufferSize), 1000000, Source = "Lowe et al. 2017, Appendix")]
+[PaperDefault(nameof(TrainFrequency), 100, Source = "Lowe et al. 2017, Appendix: an update after every 100 samples")]
+[PaperDefault(nameof(BatchSize), 1024, Source = "Lowe et al. 2017, Appendix")]
+[PaperDefault(nameof(WarmupSteps), 25600, Source = "authors' code, github.com/openai/maddpg: batch size times the episode length of 25")]
+[PaperDefault(nameof(MaxGradientNorm), 0.5, Source = "authors' code, github.com/openai/maddpg: grad_norm_clipping")]
+[PaperDefault(nameof(PolicyRegularization), 0.001, Source = "authors' code, github.com/openai/maddpg: p_reg * 1e-3")]
+public class MADDPGOptions<T> : OffPolicyAgentOptions<T>
 {
-    /// <summary>The number of agents trained jointly.</summary>
-    /// <value>Default: 2.</value>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> Increase this when your environment has more decision-makers.</para>
-    /// </remarks>
-    public int NumAgents { get; init; } = 2;
-
-    /// <summary>The per-agent observation vector size.</summary>
-    /// <value>Default: 4.</value>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> This is how many input features each agent sees at every step.</para>
-    /// </remarks>
-    public int StateSize { get; init; } = 4;
-
-    /// <summary>The per-agent action vector size.</summary>
-    /// <value>Default: 2.</value>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> This is how many continuous action values each agent outputs per step.</para>
-    /// </remarks>
-    public int ActionSize { get; init; } = 2;
-
-    /// <summary>Learning rate for actor network updates.</summary>
-    /// <value>Default: 0.0001.</value>
-    public T ActorLearningRate { get; init; }
-
-    /// <summary>Learning rate for critic network updates.</summary>
-    /// <value>Default: 0.001.</value>
-    public T CriticLearningRate { get; init; }
-
-    /// <summary>Soft update coefficient for target networks.</summary>
-    /// <value>Default: 0.001.</value>
-    public T TargetUpdateTau { get; init; }
-
-    /// <summary>Standard deviation of Gaussian noise added for exploration.</summary>
-    /// <value>Default: 0.1.</value>
-    public double ExplorationNoise { get; init; } = 0.1;
-
-    /// <summary>Hidden layer sizes for each agent's actor network.</summary>
-    public List<int> ActorHiddenLayers { get; init; } = new List<int> { 64, 64 };
-
-    /// <summary>Hidden layer sizes for each agent's critic network.</summary>
-    public List<int> CriticHiddenLayers { get; init; } = new List<int> { 64, 64 };
-
-    /// <summary>
-    /// Gets or sets a factory for the optimizer each of this agent's actor and critic networks trains with.
-    /// </summary>
-    /// <value>
-    /// A delegate that returns a new optimizer on each call, or <c>null</c> (the default): every actor then trains
-    /// with Adam at <see cref="ActorLearningRate"/> and every critic with Adam at <see cref="CriticLearningRate"/>.
-    /// </value>
-    /// <remarks>
-    /// <para>
-    /// The agent invokes the factory once for every actor and critic it builds (two networks per agent), so the
-    /// factory must create a new optimizer instance on each call. A shared instance would share its step counter, and
-    /// Adam's bias correction would then advance on every network's step instead of only on that network's own.
-    /// </para>
-    /// <para><b>For Beginners:</b> The optimizer decides how the network weights change after each update. Leave this
-    /// empty to use Adam at the actor and critic learning rates. Supply a factory only to use a different optimizer,
-    /// and make it build a new optimizer every time it is called.</para>
-    /// </remarks>
-    public Func<IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>>? OptimizerFactory { get; init; }
-
-    /// <summary>
-    /// Initializes a new instance with the paper's training settings.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// Lowe et al. 2017 (Sec. 5 and Appendix) train every actor and critic with Adam at a learning rate of 0.01,
-    /// soft-update the target networks with τ = 0.01, discount by γ = 0.95, sample minibatches of 1024 from a replay
-    /// buffer of 10^6 transitions, and use two-layer ReLU MLPs of 64 units. Those are this constructor's values; the
-    /// earlier 1e-4 / 1e-3 learning rates and τ = 0.001 were single-agent DDPG's, not MADDPG's. Any of them can
-    /// still be overridden in an object initializer.
-    /// </para>
-    /// <para><b>For Beginners:</b> Creating the options with no arguments gives you the settings the MADDPG paper
-    /// trained with.</para>
-    /// </remarks>
+    /// <summary>Initializes a new instance with the paper's settings.</summary>
     public MADDPGOptions()
     {
         var numOps = MathHelper.GetNumericOperations<T>();
@@ -116,75 +37,79 @@ public class MADDPGOptions<T> : ReinforcementLearningOptions<T>
         TargetUpdateTau = numOps.FromDouble(0.01);
         DiscountFactor = numOps.FromDouble(0.95);
         BatchSize = 1024;
-        ReplayBufferSize = 1000000;
+        WarmupSteps = 25_600;
+        TrainFrequency = 100;
     }
 
-    /// <summary>
-    /// Initializes a new instance by copying values from another instance.
-    /// </summary>
-    /// <param name="other">The options to copy from.</param>
-    public MADDPGOptions(MADDPGOptions<T> other) : this()
+    /// <summary>Initializes a new instance as a copy of <paramref name="other"/>.</summary>
+    /// <param name="other">The settings to copy.</param>
+    public MADDPGOptions(MADDPGOptions<T> other) : base(other)
     {
-        if (other is null) throw new ArgumentNullException(nameof(other));
-
-        // Copy base class properties
-        // Seed included: it is declared on the base rather than in this file, so a copy constructor
-        // written from the local declarations alone misses it, and a clone then initializes from a
-        // different random stream than the instance it was cloned from.
-        Seed = other.Seed;
-        LearningRate = other.LearningRate;
-        DiscountFactor = other.DiscountFactor;
-        LossFunction = other.LossFunction;
-        BatchSize = other.BatchSize;
-        ReplayBufferSize = other.ReplayBufferSize;
-        TargetUpdateFrequency = other.TargetUpdateFrequency;
-        UsePrioritizedReplay = other.UsePrioritizedReplay;
-        EpsilonStart = other.EpsilonStart;
-        EpsilonEnd = other.EpsilonEnd;
-
-        // Copy MADDPG-specific properties
         NumAgents = other.NumAgents;
-        StateSize = other.StateSize;
-        ActionSize = other.ActionSize;
+        DiscreteActions = other.DiscreteActions;
+        GumbelTemperature = other.GumbelTemperature;
         ActorLearningRate = other.ActorLearningRate;
         CriticLearningRate = other.CriticLearningRate;
-        TargetUpdateTau = other.TargetUpdateTau;
+        CriticLossFunction = other.CriticLossFunction;
         ExplorationNoise = other.ExplorationNoise;
-        // Cloned, not shared: a bare assignment leaves the clone and the original writing
-        // through the SAME buffer, so mutating one silently reconfigures the other.
-        // A null here would be stored as a non-nullable property holding null, so the failure
-        // surfaces much later as a null reference in model code with nothing pointing back at the
-        // clone that produced it. Reject it at the boundary instead.
-        if (other.ActorHiddenLayers is null)
-        {
-            throw new ArgumentException(
-                $"{nameof(other.ActorHiddenLayers)} must not be null.", nameof(other));
-        }
+        MaxGradientNorm = other.MaxGradientNorm;
+        PolicyRegularization = other.PolicyRegularization;
         ActorHiddenLayers = new List<int>(other.ActorHiddenLayers);
-        // Cloned, not shared: a bare assignment leaves the clone and the original writing
-        // through the SAME buffer, so mutating one silently reconfigures the other.
-        // A null here would be stored as a non-nullable property holding null, so the failure
-        // surfaces much later as a null reference in model code with nothing pointing back at the
-        // clone that produced it. Reject it at the boundary instead.
-        if (other.CriticHiddenLayers is null)
-        {
-            throw new ArgumentException(
-                $"{nameof(other.CriticHiddenLayers)} must not be null.", nameof(other));
-        }
         CriticHiddenLayers = new List<int>(other.CriticHiddenLayers);
         OptimizerFactory = other.OptimizerFactory;
     }
 
-    /// <summary>
-    /// Validates that required properties are set.
-    /// </summary>
-    public void Validate()
-    {
-        if (NumAgents <= 0)
-            throw new ArgumentException("NumAgents must be greater than 0", nameof(NumAgents));
-        if (StateSize <= 0)
-            throw new ArgumentException("StateSize must be greater than 0", nameof(StateSize));
-        if (ActionSize <= 0)
-            throw new ArgumentException("ActionSize must be greater than 0", nameof(ActionSize));
-    }
+    /// <summary>Gets or sets how many agents learn together.</summary>
+    /// <value>Default: 2. <c>StateSize</c> and <c>ActionSize</c> count the values of one of them.</value>
+    public int NumAgents { get; set; } = 2;
+
+    /// <summary>Gets or sets whether every agent picks one of <c>ActionSize</c> actions.</summary>
+    /// <value>
+    /// Default: <c>false</c>, <c>ActionSize</c> continuous values between -1 and 1. With <c>true</c> the policies draw their
+    /// actions with the Gumbel-softmax estimator, as the paper's do where agents choose a word or a direction.
+    /// </value>
+    public bool DiscreteActions { get; set; }
+
+    /// <summary>Gets or sets how soft the draws of discrete actions are.</summary>
+    /// <value>Default: 1, as in the authors' code. Values near 0 give almost pure choices and steeper gradients.</value>
+    public double GumbelTemperature { get; set; } = 1.0;
+
+    /// <summary>Gets or sets the step size of every policy.</summary>
+    /// <value>Default: 0.01.</value>
+    public T ActorLearningRate { get; set; }
+
+    /// <summary>Gets or sets the step size of every critic.</summary>
+    /// <value>Default: 0.01.</value>
+    public T CriticLearningRate { get; set; }
+
+    /// <summary>Gets or sets how a critic's errors are measured.</summary>
+    /// <value>Default: the mean squared error.</value>
+    public ILossFunction<T> CriticLossFunction { get; set; } = new MeanSquaredErrorLoss<T>();
+
+    /// <summary>Gets or sets the standard deviation of the noise added to continuous actions while training.</summary>
+    /// <value>Default: 0.1. The paper adds a random process without giving its size.</value>
+    public double ExplorationNoise { get; set; } = 0.1;
+
+    /// <summary>Gets or sets the largest gradient norm of each weight tensor by itself.</summary>
+    /// <value>Default: 0.5. 0 means no limit, which also lets the update run compiled.</value>
+    public double MaxGradientNorm { get; set; } = 0.5;
+
+    /// <summary>Gets or sets the weight of the mean squared policy output in the policy's loss.</summary>
+    /// <value>Default: 0.001. It keeps the outputs small enough for tanh and softmax to still pass a gradient.</value>
+    public double PolicyRegularization { get; set; } = 0.001;
+
+    /// <summary>Gets or sets the widths of the hidden layers of every policy.</summary>
+    /// <value>Default: 64, 64.</value>
+    public List<int> ActorHiddenLayers { get; set; } = new List<int> { 64, 64 };
+
+    /// <summary>Gets or sets the widths of the hidden layers of every critic.</summary>
+    /// <value>Default: 64, 64.</value>
+    public List<int> CriticHiddenLayers { get; set; } = new List<int> { 64, 64 };
+
+    /// <summary>Gets or sets what creates the optimizer of each network.</summary>
+    /// <value>
+    /// Default: <c>null</c>, Adam with <see cref="ActorLearningRate"/> or <see cref="CriticLearningRate"/>. It is called once
+    /// per network and must return a new optimizer every time, because an optimizer counts the steps of its own network.
+    /// </value>
+    public Func<IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>>? OptimizerFactory { get; set; }
 }
