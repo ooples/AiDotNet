@@ -601,7 +601,7 @@ public partial class TimesFM<T> : TimeSeriesFoundationModelBase<T>
     protected override Tensor<T> ForecastCore(Tensor<T> historicalData, double[]? quantiles)
     {
         if (quantiles is { Length: > 0 })
-            return ForecastQuantileLevels(historicalData, quantiles);
+            return ForecastTrainedQuantiles(historicalData, quantiles);
 
         return _useNativeMode ? ForecastNative(historicalData) : ForecastOnnx(historicalData);
     }
@@ -610,7 +610,7 @@ public partial class TimesFM<T> : TimeSeriesFoundationModelBase<T>
     /// [batch, horizon, levels] quantiles of the forecast. Only trained levels, k / (NumQuantiles + 1), can be requested, as
     /// in the published code.
     /// </summary>
-    private Tensor<T> ForecastQuantileLevels(Tensor<T> input, double[] quantiles)
+    private Tensor<T> ForecastTrainedQuantiles(Tensor<T> input, double[] quantiles)
     {
         if (!_useNativeMode)
             throw new NotSupportedException(
