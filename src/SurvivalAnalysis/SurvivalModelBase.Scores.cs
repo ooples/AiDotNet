@@ -165,6 +165,11 @@ public abstract partial class SurvivalModelBase<T>
     {
         if (given is not null)
         {
+            if (given.Length == 0)
+            {
+                throw new ArgumentException("There are no evaluation times.", "evaluationTimes");
+            }
+
             return SortedTimes.Distinct(ToDoubles(given));
         }
 
