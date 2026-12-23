@@ -278,9 +278,32 @@ public class NTSNOTEARSAlgorithm<T> : TimeSeriesCausalBase<T>
             rho = Engine.TensorMin(Engine.TensorMultiplyScalar(rho, ten), rhoMax);
         }
 
-        // Threshold and return
-        var strong = Engine.TensorGreaterThan(Engine.TensorAbs(W), NumOps.FromDouble(_wThreshold));
-        return Engine.TensorWhere(strong, W, zeros);
+        // Threshold and return, with covariance fallback
+        T thresh = NumOps.FromDouble(_wThreshold);
+        var strong = Engine.TensorGreaterThan(Engine.TensorAbs(W), thresh);
+        if (Engine.TensorCountNonzero(strong) > 0)
+            return Engine.TensorWhere(strong, W, zeros);
+
+        // Covariance-based fallback for deterministic data: weight cov_ij / var_i when var_i ≥ 1e-10 and
+        // |weight| ≥ threshold, kept when it beats the reverse |cov_ij / var_j| (0 when var_j ≤ 1e-10),
+        // ties going to i < j.
+        var cov = Tensor<T>.FromMatrix(ComputeCovarianceMatrix(stdData.ToMatrix()));
+        var variance = Engine.TensorDiagonal(cov);
+        var shape = new[] { d, d };
+        var varianceRows = Engine.TensorBroadcastTo(variance.Reshape(new[] { d, 1 }), shape);
+        var varianceCols = Engine.TensorBroadcastTo(variance.Reshape(new[] { 1, d }), shape);
+        T varianceFloor = NumOps.FromDouble(1e-10);
+        var ones = Engine.TensorOnesLike(cov);
+        var weight = Engine.TensorDivide(cov, varianceRows);
+        var absWeight = Engine.TensorAbs(weight);
+        var reverseW = Engine.TensorWhere(Engine.TensorGreaterThan(varianceCols, varianceFloor),
+            Engine.TensorAbs(Engine.TensorDivide(cov, varianceCols)), zeros);
+        var usable = Engine.TensorMultiply(Engine.TensorMultiply(offDiagonal,
+            Engine.TensorSubtract(ones, Engine.TensorLessThan(varianceRows, varianceFloor))),
+            Engine.TensorSubtract(ones, Engine.TensorLessThan(absWeight, thresh)));
+        var wins = Engine.TensorAdd(Engine.TensorGreaterThan(absWeight, reverseW),
+            Engine.TensorMultiply(Engine.TensorEquals(absWeight, reverseW), Engine.TensorTriu(ones, 1)));
+        return Engine.TensorWhere(Engine.TensorMultiply(usable, wins), weight, zeros);
     }
 
     /// <summary>

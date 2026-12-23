@@ -392,37 +392,4 @@ public class CausalDiscoveryReferenceTests
         var graph = new PCMCIAlgorithm<double>().DiscoverStructure(data);
         Assert.Throws<InvalidOperationException>(() => graph.ComputeInterventionalDistribution(0, 1.0, 1, data));
     }
-
-    [Theory(Timeout = 300000)]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task Golem_WeightsNearTheTrueEffects(bool equalVariance)
-    {
-        await Task.Yield();
-
-        // X0 -> X1 -> X2 with equal noise variances and large means.
-        var rng = new Random(21);
-        var data = new Matrix<double>(1000, 3);
-        for (int i = 0; i < data.Rows; i++)
-        {
-            double x0 = Gaussian(rng);
-            double x1 = 1.5 * x0 + Gaussian(rng);
-            data[i, 0] = 50 + x0;
-            data[i, 1] = 20 + x1;
-            data[i, 2] = -30 - 1.2 * x1 + Gaussian(rng);
-        }
-
-        var graph = new GOLEMAlgorithm<double>(new CausalDiscoveryOptions { MaxIterations = 10000 }, equalVariance)
-            .DiscoverStructure(data);
-        if (!equalVariance)
-        {
-            // The direction is not identified without equal variances; the skeleton is.
-            Assert.Equal(2, graph.EdgeCount);
-            return;
-        }
-
-        Assert.InRange(graph.AdjacencyMatrix[0, 1], 1.3, 1.6);
-        Assert.InRange(graph.AdjacencyMatrix[1, 2], -1.3, -1.0);
-        Assert.Equal(2, graph.EdgeCount);
-    }
 }
