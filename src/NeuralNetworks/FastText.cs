@@ -151,7 +151,7 @@ namespace AiDotNet.NeuralNetworks
         private double[] Mean(int[] rows)
         {
             int dimension = _options.EmbeddingDimension;
-            var vectors = WordVectorNetwork.Gather(InputTable, rows);
+            var vectors = WordVectorNetwork.Gather(InputTable(), rows);
             var mean = new double[dimension];
             for (int i = 0; i < vectors.Length; i++) mean[i % dimension] += vectors[i] / rows.Length;
             return mean;
@@ -177,15 +177,15 @@ namespace AiDotNet.NeuralNetworks
             var (features, inputRows) = Features(corpus.Words);
             int seed = _options.Seed ?? Architecture.RandomSeed ?? RandomHelper.CreateSecureRandom().Next();
             var trainer = new WordVectorTrainer(Settings(seed), corpus.Counts, features,
-                WordVectorNetwork.Gather(InputTable, inputRows), GatherOutput(corpus), GatherNodes(corpus));
+                WordVectorNetwork.Gather(InputTable(), inputRows), GatherOutput(corpus), GatherNodes(corpus));
             LastLoss = NumOps.FromDouble(trainer.Train(corpus.Sentences,
                 onEpoch: WordVectorNetwork.Report(_epochCallback, _options.Epochs)));
 
-            WordVectorNetwork.Scatter(InputTable, inputRows, trainer.Input);
+            WordVectorNetwork.Scatter(InputTable(), inputRows, trainer.Input);
             if (_options.NegativeSamples > 0)
-                WordVectorNetwork.Scatter(OutputTable, corpus.Words, trainer.Output);
+                WordVectorNetwork.Scatter(OutputTable(), corpus.Words, trainer.Output);
             if (_options.UseHierarchicalSoftmax)
-                WordVectorNetwork.Scatter(NodeTable, NodeRows(corpus), trainer.NodeOutput);
+                WordVectorNetwork.Scatter(NodeTable(), NodeRows(corpus), trainer.NodeOutput);
             return true;
         }
 
@@ -194,26 +194,26 @@ namespace AiDotNet.NeuralNetworks
             var corpus = WordVectorNetwork.Read(input, _options.VocabSize, _options.PadTokenId);
             var (features, inputRows) = Features(corpus.Words);
             return NumOps.FromDouble(WordVectorTrainer.Evaluate(Settings(0), corpus.Counts, features,
-                WordVectorNetwork.Gather(InputTable, inputRows), GatherOutput(corpus), GatherNodes(corpus), corpus.Sentences));
+                WordVectorNetwork.Gather(InputTable(), inputRows), GatherOutput(corpus), GatherNodes(corpus), corpus.Sentences));
         }
 
-        private EmbeddingLayer<T> InputTable
+        private EmbeddingLayer<T> InputTable()
             => WordVectorNetwork.Table(Layers, 0, _options.VocabSize + BucketRows, _options.EmbeddingDimension);
 
-        private EmbeddingLayer<T> OutputTable
+        private EmbeddingLayer<T> OutputTable()
             => WordVectorNetwork.Table(Layers, 1, _options.VocabSize, _options.EmbeddingDimension);
 
-        private EmbeddingLayer<T> NodeTable => WordVectorNetwork.Table(Layers, _options.NegativeSamples > 0 ? 2 : 1,
+        private EmbeddingLayer<T> NodeTable() => WordVectorNetwork.Table(Layers, _options.NegativeSamples > 0 ? 2 : 1,
             Math.Max(1, _options.VocabSize - 1), _options.EmbeddingDimension);
 
         private double[] GatherOutput(WordVectorNetwork.Corpus corpus)
-            => _options.NegativeSamples > 0 ? WordVectorNetwork.Gather(OutputTable, corpus.Words) : [];
+            => _options.NegativeSamples > 0 ? WordVectorNetwork.Gather(OutputTable(), corpus.Words) : [];
 
         // The Huffman tree is built from the corpus's own counts, so its inner nodes take the first rows.
         private static int[] NodeRows(WordVectorNetwork.Corpus corpus) => Enumerable.Range(0, corpus.Words.Length - 1).ToArray();
 
         private double[] GatherNodes(WordVectorNetwork.Corpus corpus)
-            => _options.UseHierarchicalSoftmax ? WordVectorNetwork.Gather(NodeTable, NodeRows(corpus)) : [];
+            => _options.UseHierarchicalSoftmax ? WordVectorNetwork.Gather(NodeTable(), NodeRows(corpus)) : [];
 
         private WordVectorSettings Settings(int seed) => new()
         {

@@ -66,7 +66,7 @@ namespace AiDotNetTests.UnitTests.RetrievalAugmentedGeneration
                 components[i] = 1.0;
                 vocab[words[i]] = new Vector<double>(components);
             }
-            return new StaticWordEmbeddingModel<double>(vocab, dim, ignoreUnknown: false);
+            return new StaticWordEmbeddingModel<double>(vocab, dim);
         }
 
         private static Document<double> Doc(string id, string content) => new Document<double>(id, content);
@@ -162,7 +162,7 @@ namespace AiDotNetTests.UnitTests.RetrievalAugmentedGeneration
                 components[i] = 1.0;
                 vocab[words[i]] = new Vector<double>(components);
             }
-            var embedder = new StaticWordEmbeddingModel<double>(vocab, dim, ignoreUnknown: false);
+            var embedder = new StaticWordEmbeddingModel<double>(vocab, dim);
             var reranker = new ColbertReranker<double>(embedder);
             var docs = new[]
             {

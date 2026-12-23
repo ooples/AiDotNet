@@ -29215,9 +29215,7 @@ AiDotNet.NeuralNetworks.Layers.TanhGateLayer<T>.TanhGateLayer(double initialAlph
 AiDotNet.NeuralNetworks.Layers.TanhGateLayer<T>.Gate.get -> T
 *REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultMQCNNLayers(int lookbackWindow = 168, int forecastHorizon = 24, int numFeatures = 1, int numQuantiles = 3, int encoderChannels = 64, int decoderChannels = 32, int numEncoderLayers = 4, int numDecoderLayers = 2, double dropout = 0.2) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
 static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultMQCNNLayers(int lookbackWindow = 168, int forecastHorizon = 24, int numFeatures = 1, int numQuantiles = 3, int encoderChannels = 64, int decoderChannels = 32, int numEncoderLayers = 4, int numDecoderLayers = 2, double dropout = 0.2, int kernelSize = 3) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
-override AiDotNet.NeuralNetworks.GloVe<T>.DefineTrainingObjectives(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! target) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Training.TrainingObjective<T>!>?
 override AiDotNet.NeuralNetworks.SyntheticData.TimeGANGenerator<T>.RegisterGeneratedParameterComponents(AiDotNet.Models.Parameters.ParameterComponentRegistry<T>! registry) -> void
-override AiDotNet.NeuralNetworks.Word2Vec<T>.DefineTrainingObjectives(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! target) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Training.TrainingObjective<T>!>?
 AiDotNet.Diffusion.Attention.DiffusionCrossAttention<T>.DiffusionCrossAttention(int queryDim, int contextDim, int numHeads = 8, int spatialSize = 64, bool transformerBlock = false) -> void
 *REMOVED*AiDotNet.Diffusion.Attention.DiffusionCrossAttention<T>.DiffusionCrossAttention(int queryDim, int contextDim, int numHeads = 8, int spatialSize = 64) -> void
 AiDotNet.Diffusion.Attention.DiffusionCrossAttention<T>.DiffusionCrossAttention(int queryDim, int contextDim, int numHeads, int spatialSize) -> void
@@ -29479,12 +29477,7 @@ override AiDotNet.PointCloud.Models.PointNetPlusPlus<T>.OnMutableConstructorConf
 *REMOVED*AiDotNet.NeuralNetworks.Tabular.GANDALFBase<T>.NumTrees.get -> int
 *REMOVED*AiDotNet.NeuralNetworks.Tabular.GANDALFBase<T>.TreeDepth.get -> int
 AiDotNet.NeuralNetworks.Tabular.GANDALFBase<T>.NumStages.get -> int
-AiDotNet.NeuralNetworks.TransformerEmbeddingNetwork<T>.EncodeTokenIds(string! text, bool addSpecialTokens) -> System.Collections.Generic.List<int>!
-AiDotNet.NeuralNetworks.TransformerEmbeddingNetwork<T>.EmbedTokenIds(System.Collections.Generic.IReadOnlyList<int>! tokenIds, int poolStart, int poolCount) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
-static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultMRLLayers(int vocabSize = 30522, int maxEmbeddingDimension = 1536, int maxSequenceLength = 512, int numLayers = 12, int numHeads = 12, int feedForwardDim = 3072, int hiddenDimension = 768) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
 *REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultMRLLayers(int vocabSize = 30522, int maxEmbeddingDimension = 1536, int maxSequenceLength = 512, int numLayers = 12, int numHeads = 12, int feedForwardDim = 3072) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
-AiDotNet.NeuralNetworks.Options.MatryoshkaEmbeddingOptions.HiddenDimension.get -> int
-AiDotNet.NeuralNetworks.Options.MatryoshkaEmbeddingOptions.HiddenDimension.set -> void
 *REMOVED*AiDotNet.NeuralNetworks.Layers.SSM.MambaBlock<T>.MambaBlock(int sequenceLength, int modelDimension = 256, int stateDimension = 16, int expandFactor = 2, int convKernelSize = 4, int dtRank = -1, AiDotNet.Interfaces.IActivationFunction<T>? activationFunction = null, AiDotNet.Initialization.IInitializationStrategy<T>? initializationStrategy = null, double deltaMin = 0.001, double deltaMax = 0.1) -> void
 AiDotNet.NeuralNetworks.Layers.SSM.MambaBlock<T>.MambaBlock(int sequenceLength, int modelDimension = 256, int stateDimension = 16, int expandFactor = 2, int convKernelSize = 4, int dtRank = -1, AiDotNet.Interfaces.IActivationFunction<T>? activationFunction = null, AiDotNet.Initialization.IInitializationStrategy<T>? initializationStrategy = null, double deltaMin = 0.001, double deltaMax = 0.1, double selectionNormEpsilon = 0) -> void
 AiDotNet.NeuralNetworks.Layers.SSM.HybridBlockScheduler<T>.CarriesStateAcrossCalls.get -> bool
@@ -31488,3 +31481,301 @@ AiDotNet.Audio.Classification.PANNsOptions.TimeMaskWidth.set -> void
 *REMOVED*AiDotNet.Audio.MusicAnalysis.CREPEOptions.HopLength.set -> void
 *REMOVED*AiDotNet.Audio.Foundations.Data2Vec2Options.SampleRate.get -> int
 *REMOVED*AiDotNet.Audio.Foundations.Data2Vec2Options.SampleRate.set -> void
+AiDotNet.Enums.EmbeddingPoolingStrategy.LastToken = 4 -> AiDotNet.Enums.EmbeddingPoolingStrategy
+AiDotNet.Enums.EmbeddingPoolingStrategy.WeightedMean = 3 -> AiDotNet.Enums.EmbeddingPoolingStrategy
+AiDotNet.Enums.EmbeddingTrainingObjective
+AiDotNet.Enums.EmbeddingTrainingObjective.Classification = 0 -> AiDotNet.Enums.EmbeddingTrainingObjective
+AiDotNet.Enums.EmbeddingTrainingObjective.CosineRegression = 1 -> AiDotNet.Enums.EmbeddingTrainingObjective
+AiDotNet.Enums.EmbeddingTrainingObjective.InBatchContrastive = 3 -> AiDotNet.Enums.EmbeddingTrainingObjective
+AiDotNet.Enums.EmbeddingTrainingObjective.Triplet = 2 -> AiDotNet.Enums.EmbeddingTrainingObjective
+AiDotNet.Enums.SpladePooling
+AiDotNet.Enums.SpladePooling.Max = 1 -> AiDotNet.Enums.SpladePooling
+AiDotNet.Enums.SpladePooling.Sum = 0 -> AiDotNet.Enums.SpladePooling
+AiDotNet.NeuralNetworks.BGE<T>.EmbedQuery(string! query) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+AiDotNet.NeuralNetworks.FastText<T>.FastText(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.NeuralNetworks.Options.FastTextOptions? options = null, AiDotNet.Tokenization.Interfaces.ITokenizer? tokenizer = null) -> void
+AiDotNet.NeuralNetworks.FastText<T>.FitsInTrain.get -> bool
+AiDotNet.NeuralNetworks.GloVe<T>.FitsInTrain.get -> bool
+AiDotNet.NeuralNetworks.GloVe<T>.GloVe(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.NeuralNetworks.Options.GloVeOptions? options = null, AiDotNet.Tokenization.Interfaces.ITokenizer? tokenizer = null) -> void
+AiDotNet.NeuralNetworks.Options.BGEOptions.QueryInstruction.get -> string!
+AiDotNet.NeuralNetworks.Options.BGEOptions.QueryInstruction.set -> void
+AiDotNet.NeuralNetworks.Options.ColBERTOptions.AttendToMaskTokens.get -> bool
+AiDotNet.NeuralNetworks.Options.ColBERTOptions.AttendToMaskTokens.set -> void
+AiDotNet.NeuralNetworks.Options.ColBERTOptions.DocumentMarkerTokenId.get -> int
+AiDotNet.NeuralNetworks.Options.ColBERTOptions.DocumentMarkerTokenId.set -> void
+AiDotNet.NeuralNetworks.Options.ColBERTOptions.MaskPunctuation.get -> bool
+AiDotNet.NeuralNetworks.Options.ColBERTOptions.MaskPunctuation.set -> void
+AiDotNet.NeuralNetworks.Options.ColBERTOptions.MaskTokenId.get -> int
+AiDotNet.NeuralNetworks.Options.ColBERTOptions.MaskTokenId.set -> void
+AiDotNet.NeuralNetworks.Options.ColBERTOptions.MaxDocumentLength.get -> int
+AiDotNet.NeuralNetworks.Options.ColBERTOptions.MaxDocumentLength.set -> void
+AiDotNet.NeuralNetworks.Options.ColBERTOptions.QueryMarkerTokenId.get -> int
+AiDotNet.NeuralNetworks.Options.ColBERTOptions.QueryMarkerTokenId.set -> void
+AiDotNet.NeuralNetworks.Options.FastTextOptions.Epochs.get -> int
+AiDotNet.NeuralNetworks.Options.FastTextOptions.Epochs.set -> void
+AiDotNet.NeuralNetworks.Options.FastTextOptions.LearningRate.get -> double
+AiDotNet.NeuralNetworks.Options.FastTextOptions.LearningRate.set -> void
+AiDotNet.NeuralNetworks.Options.FastTextOptions.NegativeSamples.get -> int
+AiDotNet.NeuralNetworks.Options.FastTextOptions.NegativeSamples.set -> void
+AiDotNet.NeuralNetworks.Options.FastTextOptions.PadTokenId.get -> int?
+AiDotNet.NeuralNetworks.Options.FastTextOptions.PadTokenId.set -> void
+AiDotNet.NeuralNetworks.Options.FastTextOptions.SubsamplingThreshold.get -> double
+AiDotNet.NeuralNetworks.Options.FastTextOptions.SubsamplingThreshold.set -> void
+AiDotNet.NeuralNetworks.Options.FastTextOptions.Type.get -> AiDotNet.Enums.Word2VecType
+AiDotNet.NeuralNetworks.Options.FastTextOptions.Type.set -> void
+AiDotNet.NeuralNetworks.Options.FastTextOptions.UseDynamicWindow.get -> bool
+AiDotNet.NeuralNetworks.Options.FastTextOptions.UseDynamicWindow.set -> void
+AiDotNet.NeuralNetworks.Options.FastTextOptions.UseHierarchicalSoftmax.get -> bool
+AiDotNet.NeuralNetworks.Options.FastTextOptions.UseHierarchicalSoftmax.set -> void
+AiDotNet.NeuralNetworks.Options.FastTextOptions.WindowSize.get -> int
+AiDotNet.NeuralNetworks.Options.FastTextOptions.WindowSize.set -> void
+AiDotNet.NeuralNetworks.Options.GloVeOptions.Epochs.get -> int
+AiDotNet.NeuralNetworks.Options.GloVeOptions.Epochs.set -> void
+AiDotNet.NeuralNetworks.Options.GloVeOptions.GradientClipValue.get -> double
+AiDotNet.NeuralNetworks.Options.GloVeOptions.GradientClipValue.set -> void
+AiDotNet.NeuralNetworks.Options.GloVeOptions.LearningRate.get -> double
+AiDotNet.NeuralNetworks.Options.GloVeOptions.LearningRate.set -> void
+AiDotNet.NeuralNetworks.Options.GloVeOptions.PadTokenId.get -> int?
+AiDotNet.NeuralNetworks.Options.GloVeOptions.PadTokenId.set -> void
+AiDotNet.NeuralNetworks.Options.GloVeOptions.Symmetric.get -> bool
+AiDotNet.NeuralNetworks.Options.GloVeOptions.Symmetric.set -> void
+AiDotNet.NeuralNetworks.Options.InstructorEmbeddingOptions.DefaultInstruction.get -> string!
+AiDotNet.NeuralNetworks.Options.InstructorEmbeddingOptions.DefaultInstruction.set -> void
+AiDotNet.NeuralNetworks.Options.MatryoshkaEmbeddingOptions.RelativeImportance.get -> double[]?
+AiDotNet.NeuralNetworks.Options.MatryoshkaEmbeddingOptions.RelativeImportance.set -> void
+AiDotNet.NeuralNetworks.Options.SGPTOptions.LocalAttentionWindow.get -> int
+AiDotNet.NeuralNetworks.Options.SGPTOptions.LocalAttentionWindow.set -> void
+AiDotNet.NeuralNetworks.Options.SGPTOptions.TrainOnlyBiases.get -> bool
+AiDotNet.NeuralNetworks.Options.SGPTOptions.TrainOnlyBiases.set -> void
+AiDotNet.NeuralNetworks.Options.SGPTOptions.UseSpecialBrackets.get -> bool
+AiDotNet.NeuralNetworks.Options.SGPTOptions.UseSpecialBrackets.set -> void
+AiDotNet.NeuralNetworks.Options.SPLADEOptions.DocumentSparsityWeight.get -> double
+AiDotNet.NeuralNetworks.Options.SPLADEOptions.DocumentSparsityWeight.set -> void
+AiDotNet.NeuralNetworks.Options.SPLADEOptions.Pooling.get -> AiDotNet.Enums.SpladePooling
+AiDotNet.NeuralNetworks.Options.SPLADEOptions.Pooling.set -> void
+AiDotNet.NeuralNetworks.Options.SPLADEOptions.QuerySparsityWeight.get -> double
+AiDotNet.NeuralNetworks.Options.SPLADEOptions.QuerySparsityWeight.set -> void
+AiDotNet.NeuralNetworks.Options.SPLADEOptions.SparsityWarmupSteps.get -> int
+AiDotNet.NeuralNetworks.Options.SPLADEOptions.SparsityWarmupSteps.set -> void
+AiDotNet.NeuralNetworks.Options.SimCSEOptions.HardNegativeWeight.get -> double
+AiDotNet.NeuralNetworks.Options.SimCSEOptions.HardNegativeWeight.set -> void
+AiDotNet.NeuralNetworks.Options.TransformerEmbeddingOptions.DropoutRate.get -> double
+AiDotNet.NeuralNetworks.Options.TransformerEmbeddingOptions.DropoutRate.set -> void
+AiDotNet.NeuralNetworks.Options.TransformerEmbeddingOptions.FeedForwardDim.get -> int
+AiDotNet.NeuralNetworks.Options.TransformerEmbeddingOptions.FeedForwardDim.set -> void
+AiDotNet.NeuralNetworks.Options.TransformerEmbeddingOptions.MaxPositionEmbeddings.get -> int
+AiDotNet.NeuralNetworks.Options.TransformerEmbeddingOptions.MaxPositionEmbeddings.set -> void
+AiDotNet.NeuralNetworks.Options.TransformerEmbeddingOptions.NormalizeEmbeddings.get -> bool
+AiDotNet.NeuralNetworks.Options.TransformerEmbeddingOptions.NormalizeEmbeddings.set -> void
+AiDotNet.NeuralNetworks.Options.TransformerEmbeddingOptions.NumClasses.get -> int
+AiDotNet.NeuralNetworks.Options.TransformerEmbeddingOptions.NumClasses.set -> void
+AiDotNet.NeuralNetworks.Options.TransformerEmbeddingOptions.NumHeads.get -> int
+AiDotNet.NeuralNetworks.Options.TransformerEmbeddingOptions.NumHeads.set -> void
+AiDotNet.NeuralNetworks.Options.TransformerEmbeddingOptions.NumLayers.get -> int
+AiDotNet.NeuralNetworks.Options.TransformerEmbeddingOptions.NumLayers.set -> void
+AiDotNet.NeuralNetworks.Options.TransformerEmbeddingOptions.PadTokenId.get -> int?
+AiDotNet.NeuralNetworks.Options.TransformerEmbeddingOptions.PadTokenId.set -> void
+AiDotNet.NeuralNetworks.Options.TransformerEmbeddingOptions.PretrainedModelPath.get -> string?
+AiDotNet.NeuralNetworks.Options.TransformerEmbeddingOptions.PretrainedModelPath.set -> void
+AiDotNet.NeuralNetworks.Options.TransformerEmbeddingOptions.Temperature.get -> double
+AiDotNet.NeuralNetworks.Options.TransformerEmbeddingOptions.Temperature.set -> void
+AiDotNet.NeuralNetworks.Options.TransformerEmbeddingOptions.TrainingObjective.get -> AiDotNet.Enums.EmbeddingTrainingObjective
+AiDotNet.NeuralNetworks.Options.TransformerEmbeddingOptions.TrainingObjective.set -> void
+AiDotNet.NeuralNetworks.Options.TransformerEmbeddingOptions.TripletMargin.get -> double
+AiDotNet.NeuralNetworks.Options.TransformerEmbeddingOptions.TripletMargin.set -> void
+AiDotNet.NeuralNetworks.Options.TransformerEmbeddingOptions.TypeVocabSize.get -> int
+AiDotNet.NeuralNetworks.Options.TransformerEmbeddingOptions.TypeVocabSize.set -> void
+AiDotNet.NeuralNetworks.Options.Word2VecOptions.Epochs.get -> int
+AiDotNet.NeuralNetworks.Options.Word2VecOptions.Epochs.set -> void
+AiDotNet.NeuralNetworks.Options.Word2VecOptions.LearningRate.get -> double?
+AiDotNet.NeuralNetworks.Options.Word2VecOptions.LearningRate.set -> void
+AiDotNet.NeuralNetworks.Options.Word2VecOptions.NegativeSamples.get -> int
+AiDotNet.NeuralNetworks.Options.Word2VecOptions.NegativeSamples.set -> void
+AiDotNet.NeuralNetworks.Options.Word2VecOptions.PadTokenId.get -> int?
+AiDotNet.NeuralNetworks.Options.Word2VecOptions.PadTokenId.set -> void
+AiDotNet.NeuralNetworks.Options.Word2VecOptions.SubsamplingThreshold.get -> double
+AiDotNet.NeuralNetworks.Options.Word2VecOptions.SubsamplingThreshold.set -> void
+AiDotNet.NeuralNetworks.Options.Word2VecOptions.UseDynamicWindow.get -> bool
+AiDotNet.NeuralNetworks.Options.Word2VecOptions.UseDynamicWindow.set -> void
+AiDotNet.NeuralNetworks.Options.Word2VecOptions.UseHierarchicalSoftmax.get -> bool
+AiDotNet.NeuralNetworks.Options.Word2VecOptions.UseHierarchicalSoftmax.set -> void
+AiDotNet.NeuralNetworks.SGPT<T>.EmbedQuery(string! query) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+AiDotNet.NeuralNetworks.TransformerEmbeddingNetwork<T>.TokenizeGroups(System.Collections.Generic.IReadOnlyList<System.Collections.Generic.IReadOnlyList<string!>!>! groups) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.NeuralNetworks.Word2Vec<T>.FitsInTrain.get -> bool
+AiDotNet.NeuralNetworks.Word2Vec<T>.Word2Vec(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.NeuralNetworks.Options.Word2VecOptions? options = null, AiDotNet.Tokenization.Interfaces.ITokenizer? tokenizer = null) -> void
+AiDotNet.Preprocessing.TextVectorizers.Doc2VecArchitecture.PV_DM_Concatenation = 2 -> AiDotNet.Preprocessing.TextVectorizers.Doc2VecArchitecture
+AiDotNet.Preprocessing.TextVectorizers.Doc2VecVectorizer<T>.Doc2VecVectorizer(int vectorSize = 100, int windowSize = 5, int minCount = 5, int epochs = 10, double learningRate = 0.025, int negativeSamples = 5, AiDotNet.Preprocessing.TextVectorizers.Doc2VecArchitecture architecture = AiDotNet.Preprocessing.TextVectorizers.Doc2VecArchitecture.PV_DM, bool lowercase = true, int? randomState = null, System.Func<string!, System.Collections.Generic.IEnumerable<string!>!>? tokenizer = null, System.Collections.Generic.HashSet<string!>? stopWords = null, AiDotNet.Tokenization.Interfaces.ITokenizer? advancedTokenizer = null, int? inferenceEpochs = null, double subsamplingThreshold = 0, bool useHierarchicalSoftmax = false, bool useDynamicWindow = false) -> void
+AiDotNet.Preprocessing.TextVectorizers.FastTextVectorizer<T>.FastTextVectorizer(int vectorSize = 100, int windowSize = 5, int minCount = 5, int epochs = 5, double learningRate = 0.05, int negativeSamples = 5, (int Min, int Max)? subwordNGramRange = null, int buckets = 2000000, AiDotNet.Preprocessing.TextVectorizers.Word2VecAggregation aggregation = AiDotNet.Preprocessing.TextVectorizers.Word2VecAggregation.Mean, bool lowercase = true, int? randomState = null, System.Func<string!, System.Collections.Generic.IEnumerable<string!>!>? tokenizer = null, System.Collections.Generic.HashSet<string!>? stopWords = null, AiDotNet.Tokenization.Interfaces.ITokenizer? advancedTokenizer = null, AiDotNet.Enums.Word2VecType architecture = AiDotNet.Enums.Word2VecType.SkipGram, double subsamplingThreshold = 0.0001, bool useHierarchicalSoftmax = false, bool useDynamicWindow = true) -> void
+AiDotNet.Preprocessing.TextVectorizers.GloVeVectorizer<T>.GloVeVectorizer(int vectorSize = 100, int windowSize = 10, int minCount = 5, int epochs = 25, double learningRate = 0.05, double xMax = 100, double alpha = 0.75, AiDotNet.Preprocessing.TextVectorizers.Word2VecAggregation aggregation = AiDotNet.Preprocessing.TextVectorizers.Word2VecAggregation.Mean, bool lowercase = true, int? randomState = null, System.Func<string!, System.Collections.Generic.IEnumerable<string!>!>? tokenizer = null, System.Collections.Generic.HashSet<string!>? stopWords = null, AiDotNet.Tokenization.Interfaces.ITokenizer? advancedTokenizer = null, bool symmetric = true, double gradientClip = 100) -> void
+AiDotNet.Preprocessing.TextVectorizers.Word2VecVectorizer<T>.Word2VecVectorizer(int vectorSize = 100, int windowSize = 5, int minCount = 5, int epochs = 5, double? learningRate = null, int negativeSamples = 5, AiDotNet.Enums.Word2VecType architecture = AiDotNet.Enums.Word2VecType.SkipGram, AiDotNet.Preprocessing.TextVectorizers.Word2VecAggregation aggregation = AiDotNet.Preprocessing.TextVectorizers.Word2VecAggregation.Mean, bool lowercase = true, int? randomState = null, System.Func<string!, System.Collections.Generic.IEnumerable<string!>!>? tokenizer = null, System.Collections.Generic.HashSet<string!>? stopWords = null, AiDotNet.Tokenization.Interfaces.ITokenizer? advancedTokenizer = null, double subsamplingThreshold = 0.001, bool useHierarchicalSoftmax = false, bool useDynamicWindow = true) -> void
+AiDotNet.RetrievalAugmentedGeneration.EmbeddingModels.ONNXSentenceTransformer<T>.ONNXSentenceTransformer(string! modelPath, int dimension = 384, int maxTokens = 512, AiDotNet.Enums.EmbeddingPoolingStrategy? pooling = null) -> void
+AiDotNet.RetrievalAugmentedGeneration.Embeddings.StaticWordEmbeddingModel<T>.StaticWordEmbeddingModel(System.Collections.Generic.Dictionary<string!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>! wordVectors, int dimension) -> void
+AiDotNet.RetrievalAugmentedGeneration.Embeddings.StaticWordEmbeddingModel<T>.StaticWordEmbeddingModel(string! filePath) -> void
+AiDotNet.RetrievalAugmentedGeneration.Embeddings.StaticWordEmbeddingModel<T>.StaticWordEmbeddingModel(string! filePath, int vocabLimit) -> void
+override AiDotNet.NeuralNetworks.FastText<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.NeuralNetworks.FastText<T>.PredictCore(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.NeuralNetworks.FastText<T>.TryApplyLearningRule(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! target) -> bool
+override AiDotNet.NeuralNetworks.FastText<T>.ValidateLossFunctionOverride(AiDotNet.Interfaces.ILossFunction<T>! lossFunction) -> void
+override AiDotNet.NeuralNetworks.GloVe<T>.TryApplyLearningRule(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! target) -> bool
+override AiDotNet.NeuralNetworks.Options.BGEOptions.Validate() -> void
+override AiDotNet.NeuralNetworks.Options.InstructorEmbeddingOptions.Validate() -> void
+override AiDotNet.NeuralNetworks.Options.SGPTOptions.Validate() -> void
+override AiDotNet.NeuralNetworks.Options.SPLADEOptions.Validate() -> void
+override AiDotNet.NeuralNetworks.Options.SimCSEOptions.Validate() -> void
+override AiDotNet.NeuralNetworks.TransformerEmbeddingNetwork<T>.DefineTrainingObjectives(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! target) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Training.TrainingObjective<T>!>?
+override AiDotNet.NeuralNetworks.TransformerEmbeddingNetwork<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.NeuralNetworks.TransformerEmbeddingNetwork<T>.GetNamedLayerActivations(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> System.Collections.Generic.Dictionary<string!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+override AiDotNet.NeuralNetworks.TransformerEmbeddingNetwork<T>.ResolveLazyLayerShapes() -> void
+override AiDotNet.NeuralNetworks.TransformerEmbeddingNetwork<T>.SizesLayersFromOptions.get -> bool
+override AiDotNet.NeuralNetworks.Word2Vec<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.NeuralNetworks.Word2Vec<T>.TryApplyLearningRule(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! target) -> bool
+override AiDotNet.NeuralNetworks.Word2Vec<T>.ValidateLossFunctionOverride(AiDotNet.Interfaces.ILossFunction<T>! lossFunction) -> void
+static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultFastTextLayers(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, int vocabSize, int bucketSize, int embeddingDimension, bool negativeSampling = true, bool hierarchicalSoftmax = false) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultWord2VecLayers(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, int vocabSize, int embeddingDimension, bool negativeSampling = true, bool hierarchicalSoftmax = false) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+static AiDotNet.Helpers.LayerHelper<T>.CreateTransformerEmbeddingLayers(int vocabSize = 30522, int embeddingDimension = 768, int maxSequenceLength = 512, int numLayers = 12, int numHeads = 12, int feedForwardDim = 3072, int typeVocabSize = 2, double dropoutRate = 0.1) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*AiDotNet.NeuralNetworks.FastText<T>.FastText(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.NeuralNetworks.Options.FastTextOptions? options = null, AiDotNet.Tokenization.Interfaces.ITokenizer? tokenizer = null, AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>? optimizer = null, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null) -> void
+*REMOVED*AiDotNet.NeuralNetworks.GloVe<T>.GloVe(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.NeuralNetworks.Options.GloVeOptions? options = null, AiDotNet.Tokenization.Interfaces.ITokenizer? tokenizer = null, AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>? optimizer = null, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null) -> void
+*REMOVED*AiDotNet.NeuralNetworks.InstructorEmbedding<T>.SetDefaultInstruction(string! instruction) -> void
+*REMOVED*AiDotNet.NeuralNetworks.Layers.FastTextEmbeddingLayer<T>
+*REMOVED*AiDotNet.NeuralNetworks.Layers.FastTextEmbeddingLayer<T>.FastTextEmbeddingLayer(int vocabularySize, int bucketSize, int embeddingDimension) -> void
+*REMOVED*AiDotNet.NeuralNetworks.Layers.FastTextEmbeddingLayer<T>.FeatureEmbedding.get -> AiDotNet.NeuralNetworks.Layers.EmbeddingLayer<T>!
+*REMOVED*AiDotNet.NeuralNetworks.Layers.FastTextEmbeddingLayer<T>.LookupFeatures(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! featureIds) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.NeuralNetworks.Layers.FastTextEmbeddingLayer<T>.OutputAxesFor(int inputRank) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.OutputAxisContract>?
+*REMOVED*AiDotNet.NeuralNetworks.Options.EmbeddingModelOptions.FeedForwardDim.get -> int
+*REMOVED*AiDotNet.NeuralNetworks.Options.EmbeddingModelOptions.FeedForwardDim.set -> void
+*REMOVED*AiDotNet.NeuralNetworks.Options.EmbeddingModelOptions.NumHeads.get -> int
+*REMOVED*AiDotNet.NeuralNetworks.Options.EmbeddingModelOptions.NumHeads.set -> void
+*REMOVED*AiDotNet.NeuralNetworks.Options.EmbeddingModelOptions.NumLayers.get -> int
+*REMOVED*AiDotNet.NeuralNetworks.Options.EmbeddingModelOptions.NumLayers.set -> void
+*REMOVED*AiDotNet.NeuralNetworks.Options.SiameseNeuralNetworkOptions
+*REMOVED*AiDotNet.NeuralNetworks.Options.SiameseNeuralNetworkOptions.EmbeddingDimension.get -> int
+*REMOVED*AiDotNet.NeuralNetworks.Options.SiameseNeuralNetworkOptions.EmbeddingDimension.set -> void
+*REMOVED*AiDotNet.NeuralNetworks.Options.SiameseNeuralNetworkOptions.MaxSequenceLength.get -> int
+*REMOVED*AiDotNet.NeuralNetworks.Options.SiameseNeuralNetworkOptions.MaxSequenceLength.set -> void
+*REMOVED*AiDotNet.NeuralNetworks.Options.SiameseNeuralNetworkOptions.SiameseNeuralNetworkOptions() -> void
+*REMOVED*AiDotNet.NeuralNetworks.Options.SiameseNeuralNetworkOptions.Validate() -> void
+*REMOVED*AiDotNet.NeuralNetworks.Options.SiameseNeuralNetworkOptions.VocabSize.get -> int
+*REMOVED*AiDotNet.NeuralNetworks.Options.SiameseNeuralNetworkOptions.VocabSize.set -> void
+*REMOVED*AiDotNet.NeuralNetworks.Options.SimCSEOptions.DropoutRate.get -> double
+*REMOVED*AiDotNet.NeuralNetworks.Options.SimCSEOptions.DropoutRate.set -> void
+*REMOVED*AiDotNet.NeuralNetworks.SiameseNeuralNetwork<T>
+*REMOVED*AiDotNet.NeuralNetworks.SiameseNeuralNetwork<T>.Embed(string! text) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+*REMOVED*AiDotNet.NeuralNetworks.SiameseNeuralNetwork<T>.EmbedAsync(string! text) -> System.Threading.Tasks.Task<AiDotNet.Tensors.LinearAlgebra.Vector<T>!>!
+*REMOVED*AiDotNet.NeuralNetworks.SiameseNeuralNetwork<T>.EmbedBatch(System.Collections.Generic.IEnumerable<string!>! texts) -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>!
+*REMOVED*AiDotNet.NeuralNetworks.SiameseNeuralNetwork<T>.EmbedBatchAsync(System.Collections.Generic.IEnumerable<string!>! texts) -> System.Threading.Tasks.Task<AiDotNet.Tensors.LinearAlgebra.Matrix<T>!>!
+*REMOVED*AiDotNet.NeuralNetworks.SiameseNeuralNetwork<T>.EmbeddingDimension.get -> int
+*REMOVED*AiDotNet.NeuralNetworks.SiameseNeuralNetwork<T>.Forward(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.NeuralNetworks.SiameseNeuralNetwork<T>.MaxTokens.get -> int
+*REMOVED*AiDotNet.NeuralNetworks.SiameseNeuralNetwork<T>.SiameseNeuralNetwork() -> void
+*REMOVED*AiDotNet.NeuralNetworks.SiameseNeuralNetwork<T>.SiameseNeuralNetwork(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.Tokenization.Interfaces.ITokenizer? tokenizer = null, AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>? optimizer = null, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null, AiDotNet.NeuralNetworks.Options.SiameseNeuralNetworkOptions? options = null) -> void
+*REMOVED*AiDotNet.NeuralNetworks.TransformerEmbeddingNetwork<T>.PoolBatchOutput(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! output) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.NeuralNetworks.Word2Vec<T>.Word2Vec(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.NeuralNetworks.Options.Word2VecOptions? options = null, AiDotNet.Tokenization.Interfaces.ITokenizer? tokenizer = null, AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>? optimizer = null, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null) -> void
+*REMOVED*AiDotNet.Preprocessing.TextVectorizers.Doc2VecVectorizer<T>.Doc2VecVectorizer(int vectorSize = 100, int windowSize = 5, int minCount = 5, int epochs = 10, double learningRate = 0.025, int negativeSamples = 5, AiDotNet.Preprocessing.TextVectorizers.Doc2VecArchitecture architecture = AiDotNet.Preprocessing.TextVectorizers.Doc2VecArchitecture.PV_DM, bool lowercase = true, int? randomState = null, System.Func<string!, System.Collections.Generic.IEnumerable<string!>!>? tokenizer = null, System.Collections.Generic.HashSet<string!>? stopWords = null, AiDotNet.Tokenization.Interfaces.ITokenizer? advancedTokenizer = null) -> void
+*REMOVED*AiDotNet.Preprocessing.TextVectorizers.FastTextVectorizer<T>.FastTextVectorizer(int vectorSize = 100, int windowSize = 5, int minCount = 5, int epochs = 5, double learningRate = 0.05, int negativeSamples = 5, (int Min, int Max)? subwordNGramRange = null, int buckets = 2000000, AiDotNet.Preprocessing.TextVectorizers.Word2VecAggregation aggregation = AiDotNet.Preprocessing.TextVectorizers.Word2VecAggregation.Mean, bool lowercase = true, int? randomState = null, System.Func<string!, System.Collections.Generic.IEnumerable<string!>!>? tokenizer = null, System.Collections.Generic.HashSet<string!>? stopWords = null, AiDotNet.Tokenization.Interfaces.ITokenizer? advancedTokenizer = null) -> void
+*REMOVED*AiDotNet.Preprocessing.TextVectorizers.GloVeVectorizer<T>.GloVeVectorizer(int vectorSize = 100, int windowSize = 10, int minCount = 5, int epochs = 25, double learningRate = 0.05, double xMax = 100, double alpha = 0.75, AiDotNet.Preprocessing.TextVectorizers.Word2VecAggregation aggregation = AiDotNet.Preprocessing.TextVectorizers.Word2VecAggregation.Mean, bool lowercase = true, int? randomState = null, System.Func<string!, System.Collections.Generic.IEnumerable<string!>!>? tokenizer = null, System.Collections.Generic.HashSet<string!>? stopWords = null, AiDotNet.Tokenization.Interfaces.ITokenizer? advancedTokenizer = null) -> void
+*REMOVED*AiDotNet.Preprocessing.TextVectorizers.Word2VecArchitecture
+*REMOVED*AiDotNet.Preprocessing.TextVectorizers.Word2VecArchitecture.CBOW = 0 -> AiDotNet.Preprocessing.TextVectorizers.Word2VecArchitecture
+*REMOVED*AiDotNet.Preprocessing.TextVectorizers.Word2VecArchitecture.SkipGram = 1 -> AiDotNet.Preprocessing.TextVectorizers.Word2VecArchitecture
+*REMOVED*AiDotNet.Preprocessing.TextVectorizers.Word2VecVectorizer<T>.Word2VecVectorizer(int vectorSize = 100, int windowSize = 5, int minCount = 5, int epochs = 5, double learningRate = 0.025, int negativeSamples = 5, AiDotNet.Preprocessing.TextVectorizers.Word2VecArchitecture architecture = AiDotNet.Preprocessing.TextVectorizers.Word2VecArchitecture.SkipGram, AiDotNet.Preprocessing.TextVectorizers.Word2VecAggregation aggregation = AiDotNet.Preprocessing.TextVectorizers.Word2VecAggregation.Mean, bool lowercase = true, int? randomState = null, System.Func<string!, System.Collections.Generic.IEnumerable<string!>!>? tokenizer = null, System.Collections.Generic.HashSet<string!>? stopWords = null, AiDotNet.Tokenization.Interfaces.ITokenizer? advancedTokenizer = null) -> void
+*REMOVED*AiDotNet.RetrievalAugmentedGeneration.EmbeddingModels.LocalTransformerEmbedding<T>
+*REMOVED*AiDotNet.RetrievalAugmentedGeneration.EmbeddingModels.LocalTransformerEmbedding<T>.LocalTransformerEmbedding(string! modelPath, int dimension = 384, int maxTokens = 512) -> void
+*REMOVED*AiDotNet.RetrievalAugmentedGeneration.EmbeddingModels.MultiModalEmbeddingModel<T>
+*REMOVED*AiDotNet.RetrievalAugmentedGeneration.EmbeddingModels.MultiModalEmbeddingModel<T>.EmbedImage(string! imagePath) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+*REMOVED*AiDotNet.RetrievalAugmentedGeneration.EmbeddingModels.MultiModalEmbeddingModel<T>.EmbedImageBatch(System.Collections.Generic.IEnumerable<string!>! imagePaths) -> System.Collections.Generic.IEnumerable<AiDotNet.Tensors.LinearAlgebra.Vector<T>!>!
+*REMOVED*AiDotNet.RetrievalAugmentedGeneration.EmbeddingModels.MultiModalEmbeddingModel<T>.MultiModalEmbeddingModel(string! modelPath, bool normalizeEmbeddings, int dimension) -> void
+*REMOVED*AiDotNet.RetrievalAugmentedGeneration.EmbeddingModels.ONNXSentenceTransformer<T>.ONNXSentenceTransformer(string! modelPath, int dimension = 384, int maxTokens = 512) -> void
+*REMOVED*AiDotNet.RetrievalAugmentedGeneration.EmbeddingModels.SentenceTransformersFineTuner<T>
+*REMOVED*AiDotNet.RetrievalAugmentedGeneration.EmbeddingModels.SentenceTransformersFineTuner<T>.FineTune(System.Collections.Generic.IEnumerable<(string! anchor, string! positive, string! negative)>! trainingPairs) -> void
+*REMOVED*AiDotNet.RetrievalAugmentedGeneration.EmbeddingModels.SentenceTransformersFineTuner<T>.SentenceTransformersFineTuner(string! baseModelPath, string! outputModelPath, int epochs, T learningRate, int dimension) -> void
+*REMOVED*AiDotNet.RetrievalAugmentedGeneration.Embeddings.StaticWordEmbeddingModel<T>.StaticWordEmbeddingModel(System.Collections.Generic.Dictionary<string!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>! wordVectors, int dimension, bool ignoreUnknown = true) -> void
+*REMOVED*override AiDotNet.NeuralNetworks.BGE<T>.Embed(string! text) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+*REMOVED*override AiDotNet.NeuralNetworks.BGE<T>.EmbedAsync(string! text) -> System.Threading.Tasks.Task<AiDotNet.Tensors.LinearAlgebra.Vector<T>!>!
+*REMOVED*override AiDotNet.NeuralNetworks.BGE<T>.EmbedBatchAsync(System.Collections.Generic.IEnumerable<string!>! texts) -> System.Threading.Tasks.Task<AiDotNet.Tensors.LinearAlgebra.Matrix<T>!>!
+*REMOVED*override AiDotNet.NeuralNetworks.BGE<T>.InitializeLayers() -> void
+*REMOVED*override AiDotNet.NeuralNetworks.BGE<T>.SizesLayersFromOptions.get -> bool
+*REMOVED*override AiDotNet.NeuralNetworks.ColBERT<T>.Embed(string! text) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+*REMOVED*override AiDotNet.NeuralNetworks.ColBERT<T>.InitializeLayers() -> void
+*REMOVED*override AiDotNet.NeuralNetworks.ColBERT<T>.SizesLayersFromOptions.get -> bool
+*REMOVED*override AiDotNet.NeuralNetworks.FastText<T>.TrainingOptimizer.get -> AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>?
+*REMOVED*override AiDotNet.NeuralNetworks.GloVe<T>.TrainingOptimizer.get -> AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>?
+*REMOVED*override AiDotNet.NeuralNetworks.InstructorEmbedding<T>.Embed(string! text) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+*REMOVED*override AiDotNet.NeuralNetworks.InstructorEmbedding<T>.EmbedAsync(string! text) -> System.Threading.Tasks.Task<AiDotNet.Tensors.LinearAlgebra.Vector<T>!>!
+*REMOVED*override AiDotNet.NeuralNetworks.InstructorEmbedding<T>.EmbedBatchAsync(System.Collections.Generic.IEnumerable<string!>! texts) -> System.Threading.Tasks.Task<AiDotNet.Tensors.LinearAlgebra.Matrix<T>!>!
+*REMOVED*override AiDotNet.NeuralNetworks.InstructorEmbedding<T>.InitializeLayers() -> void
+*REMOVED*override AiDotNet.NeuralNetworks.InstructorEmbedding<T>.SizesLayersFromOptions.get -> bool
+*REMOVED*override AiDotNet.NeuralNetworks.Layers.FastTextEmbeddingLayer<T>.AppendDeclaredParameterComponents(System.Collections.Generic.List<AiDotNet.NeuralNetworks.Layers.LayerBase<T>.DeclaredParameterComponent>! components) -> void
+*REMOVED*override AiDotNet.NeuralNetworks.Layers.FastTextEmbeddingLayer<T>.EnsureInitialized() -> void
+*REMOVED*override AiDotNet.NeuralNetworks.Layers.FastTextEmbeddingLayer<T>.ForwardTraced(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.NeuralNetworks.Layers.FastTextEmbeddingLayer<T>.GetInputDomain(int[]? inputShape) -> AiDotNet.NeuralNetworks.Layers.LayerInputDomain
+*REMOVED*override AiDotNet.NeuralNetworks.Layers.FastTextEmbeddingLayer<T>.GetSubLayers() -> System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*override AiDotNet.NeuralNetworks.Layers.FastTextEmbeddingLayer<T>.HasCompleteConstructionObjectState.get -> bool
+*REMOVED*override AiDotNet.NeuralNetworks.Layers.FastTextEmbeddingLayer<T>.HasDeclaredSubLayerStructure.get -> bool
+*REMOVED*override AiDotNet.NeuralNetworks.Layers.FastTextEmbeddingLayer<T>.InputPorts.get -> System.Collections.Generic.IReadOnlyList<AiDotNet.NeuralNetworks.Layers.LayerPort!>!
+*REMOVED*override AiDotNet.NeuralNetworks.Layers.FastTextEmbeddingLayer<T>.OutputPorts.get -> System.Collections.Generic.IReadOnlyList<AiDotNet.NeuralNetworks.Layers.LayerPort!>!
+*REMOVED*override AiDotNet.NeuralNetworks.Layers.FastTextEmbeddingLayer<T>.ResetState() -> void
+*REMOVED*override AiDotNet.NeuralNetworks.Layers.FastTextEmbeddingLayer<T>.SupportsTraining.get -> bool
+*REMOVED*override AiDotNet.NeuralNetworks.Layers.FastTextEmbeddingLayer<T>.WriteConstructionObjects(System.Collections.Generic.Dictionary<string!, object!>! __values) -> void
+*REMOVED*override AiDotNet.NeuralNetworks.Layers.FastTextEmbeddingLayer<T>.WriteConstructionState(System.Collections.Generic.Dictionary<string!, string!>! __metadata) -> void
+*REMOVED*override AiDotNet.NeuralNetworks.MatryoshkaEmbedding<T>.Embed(string! text) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+*REMOVED*override AiDotNet.NeuralNetworks.MatryoshkaEmbedding<T>.EmbedAsync(string! text) -> System.Threading.Tasks.Task<AiDotNet.Tensors.LinearAlgebra.Vector<T>!>!
+*REMOVED*override AiDotNet.NeuralNetworks.MatryoshkaEmbedding<T>.EmbedBatchAsync(System.Collections.Generic.IEnumerable<string!>! texts) -> System.Threading.Tasks.Task<AiDotNet.Tensors.LinearAlgebra.Matrix<T>!>!
+*REMOVED*override AiDotNet.NeuralNetworks.MatryoshkaEmbedding<T>.InitializeLayers() -> void
+*REMOVED*override AiDotNet.NeuralNetworks.MatryoshkaEmbedding<T>.PredictCore(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.NeuralNetworks.MatryoshkaEmbedding<T>.SizesLayersFromOptions.get -> bool
+*REMOVED*override AiDotNet.NeuralNetworks.SGPT<T>.Embed(string! text) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+*REMOVED*override AiDotNet.NeuralNetworks.SGPT<T>.EmbedAsync(string! text) -> System.Threading.Tasks.Task<AiDotNet.Tensors.LinearAlgebra.Vector<T>!>!
+*REMOVED*override AiDotNet.NeuralNetworks.SGPT<T>.EmbedBatchAsync(System.Collections.Generic.IEnumerable<string!>! texts) -> System.Threading.Tasks.Task<AiDotNet.Tensors.LinearAlgebra.Matrix<T>!>!
+*REMOVED*override AiDotNet.NeuralNetworks.SGPT<T>.InitializeLayers() -> void
+*REMOVED*override AiDotNet.NeuralNetworks.SGPT<T>.SizesLayersFromOptions.get -> bool
+*REMOVED*override AiDotNet.NeuralNetworks.SPLADE<T>.Embed(string! text) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+*REMOVED*override AiDotNet.NeuralNetworks.SPLADE<T>.EmbedAsync(string! text) -> System.Threading.Tasks.Task<AiDotNet.Tensors.LinearAlgebra.Vector<T>!>!
+*REMOVED*override AiDotNet.NeuralNetworks.SPLADE<T>.EmbedBatchAsync(System.Collections.Generic.IEnumerable<string!>! texts) -> System.Threading.Tasks.Task<AiDotNet.Tensors.LinearAlgebra.Matrix<T>!>!
+*REMOVED*override AiDotNet.NeuralNetworks.SPLADE<T>.InitializeLayers() -> void
+*REMOVED*override AiDotNet.NeuralNetworks.SPLADE<T>.SizesLayersFromOptions.get -> bool
+*REMOVED*override AiDotNet.NeuralNetworks.SiameseNeuralNetwork<T>.ArchitectureInputSizesFromOptions.get -> System.Collections.Generic.IReadOnlyCollection<int>?
+*REMOVED*override AiDotNet.NeuralNetworks.SiameseNeuralNetwork<T>.GetModelMetadata() -> AiDotNet.Models.ModelMetadata<T>!
+*REMOVED*override AiDotNet.NeuralNetworks.SiameseNeuralNetwork<T>.InitializeLayers() -> void
+*REMOVED*override AiDotNet.NeuralNetworks.SiameseNeuralNetwork<T>.PredictEager(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.NeuralNetworks.SiameseNeuralNetwork<T>.RegisterGeneratedState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+*REMOVED*override AiDotNet.NeuralNetworks.SiameseNeuralNetwork<T>.SizesLayersFromOptions.get -> bool
+*REMOVED*override AiDotNet.NeuralNetworks.SiameseNeuralNetwork<T>.TrainingOptimizer.get -> AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>?
+*REMOVED*override AiDotNet.NeuralNetworks.SimCSE<T>.Embed(string! text) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+*REMOVED*override AiDotNet.NeuralNetworks.SimCSE<T>.EmbedAsync(string! text) -> System.Threading.Tasks.Task<AiDotNet.Tensors.LinearAlgebra.Vector<T>!>!
+*REMOVED*override AiDotNet.NeuralNetworks.SimCSE<T>.EmbedBatchAsync(System.Collections.Generic.IEnumerable<string!>! texts) -> System.Threading.Tasks.Task<AiDotNet.Tensors.LinearAlgebra.Matrix<T>!>!
+*REMOVED*override AiDotNet.NeuralNetworks.SimCSE<T>.InitializeLayers() -> void
+*REMOVED*override AiDotNet.NeuralNetworks.SimCSE<T>.SizesLayersFromOptions.get -> bool
+*REMOVED*override AiDotNet.NeuralNetworks.TransformerEmbeddingNetwork<T>.TrainingOptimizer.get -> AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>?
+*REMOVED*override AiDotNet.NeuralNetworks.Word2Vec<T>.TrainingOptimizer.get -> AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>?
+*REMOVED*override AiDotNet.RetrievalAugmentedGeneration.EmbeddingModels.LocalTransformerEmbedding<T>.Dispose(bool disposing) -> void
+*REMOVED*override AiDotNet.RetrievalAugmentedGeneration.EmbeddingModels.LocalTransformerEmbedding<T>.EmbedCore(string! text) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+*REMOVED*override AiDotNet.RetrievalAugmentedGeneration.EmbeddingModels.LocalTransformerEmbedding<T>.EmbeddingDimension.get -> int
+*REMOVED*override AiDotNet.RetrievalAugmentedGeneration.EmbeddingModels.LocalTransformerEmbedding<T>.MaxTokens.get -> int
+*REMOVED*override AiDotNet.RetrievalAugmentedGeneration.EmbeddingModels.MultiModalEmbeddingModel<T>.EmbedCore(string! text) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+*REMOVED*override AiDotNet.RetrievalAugmentedGeneration.EmbeddingModels.MultiModalEmbeddingModel<T>.EmbeddingDimension.get -> int
+*REMOVED*override AiDotNet.RetrievalAugmentedGeneration.EmbeddingModels.MultiModalEmbeddingModel<T>.MaxTokens.get -> int
+*REMOVED*override AiDotNet.RetrievalAugmentedGeneration.EmbeddingModels.SentenceTransformersFineTuner<T>.Dispose(bool disposing) -> void
+*REMOVED*override AiDotNet.RetrievalAugmentedGeneration.EmbeddingModels.SentenceTransformersFineTuner<T>.EmbedCore(string! text) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+*REMOVED*override AiDotNet.RetrievalAugmentedGeneration.EmbeddingModels.SentenceTransformersFineTuner<T>.EmbeddingDimension.get -> int
+*REMOVED*override AiDotNet.RetrievalAugmentedGeneration.EmbeddingModels.SentenceTransformersFineTuner<T>.MaxTokens.get -> int
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultBGELayers(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, int vocabSize = 30522, int embeddingDimension = 768, int maxSequenceLength = 512, int numLayers = 12, int numHeads = 12, int feedForwardDim = 3072) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultBGELayers(int vocabSize = 30522, int embeddingDimension = 768, int maxSequenceLength = 512, int numLayers = 12, int numHeads = 12, int feedForwardDim = 3072) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultColBERTLayers(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, int vocabSize = 30522, int embeddingDimension = 128, int maxSequenceLength = 512, int numLayers = 12, int numHeads = 12, int feedForwardDim = 3072) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultColBERTLayers(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, int vocabSize, int embeddingDimension, int maxSequenceLength, int numLayers, int numHeads, int feedForwardDim, int hiddenDimension) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultColBERTLayers(int vocabSize = 30522, int embeddingDimension = 128, int maxSequenceLength = 512, int numLayers = 12, int numHeads = 12, int feedForwardDim = 3072) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultColBERTLayers(int vocabSize, int embeddingDimension, int maxSequenceLength, int numLayers, int numHeads, int feedForwardDim, int hiddenDimension) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultFastTextLayers(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, int vocabSize, int bucketSize, int embeddingDimension) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultInstructorLayers(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, int vocabSize = 30522, int embeddingDimension = 768, int maxSequenceLength = 512, int numLayers = 12, int numHeads = 12, int feedForwardDim = 3072) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultInstructorLayers(int vocabSize = 30522, int embeddingDimension = 768, int maxSequenceLength = 512, int numLayers = 12, int numHeads = 12, int feedForwardDim = 3072) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultMRLLayers(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, int vocabSize = 30522, int maxEmbeddingDimension = 1536, int maxSequenceLength = 512, int numLayers = 12, int numHeads = 12, int feedForwardDim = 3072) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultSGPTLayers(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, int vocabSize = 50257, int embeddingDimension = 768, int maxSequenceLength = 1024, int numLayers = 12, int numHeads = 12, int feedForwardDim = 3072) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultSGPTLayers(int vocabSize = 50257, int embeddingDimension = 768, int maxSequenceLength = 1024, int numLayers = 12, int numHeads = 12, int feedForwardDim = 3072) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultSPLADELayers(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, int vocabSize = 30522, int embeddingDimension = 768, int maxSequenceLength = 512, int numLayers = 12, int numHeads = 12, int feedForwardDim = 3072) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultSPLADELayers(int vocabSize = 30522, int embeddingDimension = 768, int maxSequenceLength = 512, int numLayers = 12, int numHeads = 12, int feedForwardDim = 3072) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultSiameseLayers(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, int vocabSize = 30522, int embeddingDimension = 768, int maxSequenceLength = 512) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultSiameseLayers(int vocabSize = 30522, int embeddingDimension = 768, int maxSequenceLength = 512) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultSimCSELayers(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, int vocabSize = 30522, int embeddingDimension = 768, int maxSequenceLength = 512, int numLayers = 12, int numHeads = 12, int feedForwardDim = 3072) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultSimCSELayers(int vocabSize = 30522, int embeddingDimension = 768, int maxSequenceLength = 512, int numLayers = 12, int numHeads = 12, int feedForwardDim = 3072) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultWord2VecLayers(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, int vocabSize, int embeddingDimension) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateTransformerEmbeddingLayers(int vocabSize = 30522, int embeddingDimension = 768, int maxSequenceLength = 512, int numLayers = 12, int numHeads = 12, int feedForwardDim = 3072) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*static AiDotNet.NeuralNetworks.GloVe<T>.CreateBertCompatible() -> AiDotNet.NeuralNetworks.GloVe<T>!
+*REMOVED*static AiDotNet.RetrievalAugmentedGeneration.Embeddings.StaticWordEmbeddingModel<T>.LoadFromTextFile(string! filePath, int? vocabLimit = null) -> AiDotNet.RetrievalAugmentedGeneration.Embeddings.StaticWordEmbeddingModel<T>!
+*REMOVED*virtual AiDotNet.NeuralNetworks.TransformerEmbeddingNetwork<T>.PoolOutput(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! output) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!

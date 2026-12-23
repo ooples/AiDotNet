@@ -68,9 +68,19 @@ public class StaticWordEmbeddingModel<T> : EmbeddingModelBase<T>
     /// an optional first line with the counts.
     /// </summary>
     /// <param name="filePath">The file.</param>
-    /// <param name="vocabLimit">How many words to read; null reads all. Published files start with the most frequent words.</param>
     /// <exception cref="FormatException">A line does not hold a word and as many numbers as the first word has.</exception>
-    public StaticWordEmbeddingModel(string filePath, int? vocabLimit = null)
+    public StaticWordEmbeddingModel(string filePath)
+        : this(ReadVectors(filePath, null, out int dimension), dimension)
+    {
+    }
+
+    /// <summary>
+    /// Loads the first word vectors of such a text file. Published files start with the most frequent words.
+    /// </summary>
+    /// <param name="filePath">The file.</param>
+    /// <param name="vocabLimit">How many words to read.</param>
+    /// <exception cref="FormatException">A line does not hold a word and as many numbers as the first word has.</exception>
+    public StaticWordEmbeddingModel(string filePath, int vocabLimit)
         : this(ReadVectors(filePath, vocabLimit, out int dimension), dimension)
     {
     }

@@ -157,7 +157,7 @@ public partial class TransformerEmbeddingNetwork<T> : TextEmbeddingModelLayoutBa
 
     private protected ILayer<T> Head(int index) => Layers[Layers.Count - HeadCount + index];
 
-    private protected IEnumerable<ILayer<T>> Encoder => Layers.Take(Layers.Count - HeadCount);
+    private protected IEnumerable<ILayer<T>> EncoderLayers() => Layers.Take(Layers.Count - HeadCount);
 
     /// <inheritdoc/>
     protected override void InitializeLayers() => BuildLayers();
@@ -190,7 +190,7 @@ public partial class TransformerEmbeddingNetwork<T> : TextEmbeddingModelLayoutBa
 
         var ids = new[] { 1, _options.MaxSequenceLength };
         var states = new[] { 1, _options.MaxSequenceLength, _options.EmbeddingDimension };
-        foreach (var layer in Encoder)
+        foreach (var layer in EncoderLayers())
         {
             if (layer is LayerBase<T> { IsShapeResolved: false } lazy)
                 lazy.ResolveShapesOnly(layer is BertEmbeddingLayer<T> or EmbeddingLayer<T> ? ids : states);
@@ -392,7 +392,7 @@ public partial class TransformerEmbeddingNetwork<T> : TextEmbeddingModelLayoutBa
     {
         var mask = AttentionMask(ids);
         var current = ids;
-        foreach (var layer in Encoder)
+        foreach (var layer in EncoderLayers())
         {
             current = mask is not null && layer is TransformerEncoderBlock<T> block
                 ? block.Forward(current, mask)
@@ -672,7 +672,7 @@ public partial class TransformerEmbeddingNetwork<T> : TextEmbeddingModelLayoutBa
     /// <summary>Loads a checkpoint's encoder.</summary>
     private protected virtual void LoadWeights(TorchTensorSource source, TransformerEmbeddingOptions options)
     {
-        var encoder = Encoder.ToList();
+        var encoder = EncoderLayers().ToList();
         var embedding = encoder.OfType<BertEmbeddingLayer<T>>().FirstOrDefault()
             ?? throw new InvalidOperationException($"{GetType().Name} can load a BERT checkpoint only into its own BERT encoder.");
         BertCheckpoint.LoadEncoder(Engine, embedding, encoder.OfType<TransformerEncoderBlock<T>>().ToList(), source, BertCheckpoint.Prefix(source));
