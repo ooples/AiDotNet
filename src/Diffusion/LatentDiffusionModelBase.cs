@@ -534,6 +534,19 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
     private protected virtual double CaptionDropoutProbability =>
         (DiffusionOptions as TextToImage.TextToImageOptions<T>)?.UnconditionalProbability ?? DefaultUnconditionalProbability;
 
+    /// <summary>The number of denoising steps the published model samples with.</summary>
+    /// <remarks>Generation uses it when neither the call nor
+    /// <see cref="DiffusionModelOptions{T}.DefaultInferenceSteps"/> sets a number.</remarks>
+    protected virtual int PublishedInferenceSteps => 50;
+
+    /// <summary>The steps of a generation: the call's own number, else the options', else the published one.</summary>
+    internal int InferenceSteps(int? requested) =>
+        requested ?? (DiffusionOptions.DefaultInferenceSteps != 0 ? DiffusionOptions.DefaultInferenceSteps : PublishedInferenceSteps);
+
+    // Ten steps keep Predict quick; a model made for fewer takes its own number.
+    private protected override int PredictionSteps =>
+        DiffusionOptions.DefaultInferenceSteps != 0 ? DiffusionOptions.DefaultInferenceSteps : Math.Min(10, PublishedInferenceSteps);
+
     /// <summary>The share of captions the next training step drops.</summary>
     internal double TrainingCaptionDropout => CaptionDropoutProbability;
 
@@ -745,11 +758,11 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
         string? negativePrompt = null,
         int width = 512,
         int height = 512,
-        int numInferenceSteps = 50,
+        int? numInferenceSteps = null,
         double? guidanceScale = null,
         int? seed = null)
         => GenerateBeside(null, prompt, negativePrompt,
-            new[] { 1, LatentChannels, height / VAE.DownsampleFactor, width / VAE.DownsampleFactor }, numInferenceSteps, guidanceScale, seed);
+            new[] { 1, LatentChannels, height / VAE.DownsampleFactor, width / VAE.DownsampleFactor }, InferenceSteps(numInferenceSteps), guidanceScale, seed);
 
     /// <summary>Generates from a prompt and the images the denoiser reads.</summary>
     /// <param name="images">
@@ -769,7 +782,7 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
         DiffusionImageConditions<T> images,
         string prompt,
         string? negativePrompt = null,
-        int numInferenceSteps = 50,
+        int? numInferenceSteps = null,
         double? guidanceScale = null,
         int? seed = null)
     {
@@ -786,7 +799,7 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
                 + "to start from the image.", nameof(images));
 
         var latents = EncodeToLatent(source, sampleMode: false);
-        return GenerateBeside(SourceChannels(latents), prompt, negativePrompt, latents._shape, numInferenceSteps, guidanceScale, seed);
+        return GenerateBeside(SourceChannels(latents), prompt, negativePrompt, latents._shape, InferenceSteps(numInferenceSteps), guidanceScale, seed);
     }
 
     private string ModelName => GetType().Name.Split('`')[0];
@@ -863,7 +876,7 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
             // Scheduler step
             var latentVector = latents.ToVector();
             var noiseVector = noisePrediction.ToVector();
-            latentVector = Scheduler.Step(noiseVector, timestep, latentVector, NumOps.Zero);
+            latentVector = TakeSchedulerStep(noiseVector, timestep, latentVector, () => SampleNoiseTensor(latentShape, rng).ToVector());
             latents = new Tensor<T>(latentShape, latentVector);
         }
 
@@ -877,10 +890,11 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
         string prompt,
         string? negativePrompt = null,
         double strength = 0.8,
-        int numInferenceSteps = 50,
+        int? numInferenceSteps = null,
         double? guidanceScale = null,
         int? seed = null)
     {
+        int steps = InferenceSteps(numInferenceSteps);
         RequirePublishedModel();
         if (Conditioner == null)
             throw new InvalidOperationException("Image-to-image generation requires a conditioning module.");
@@ -921,11 +935,11 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
         }
 
         // Calculate starting timestep based on strength
-        SetSchedulerTimesteps(numInferenceSteps, latents._shape);
-        var startStep = (int)(numInferenceSteps * (1.0 - strength));
+        SetSchedulerTimesteps(steps, latents._shape);
+        var startStep = (int)(steps * (1.0 - strength));
 
-        // If startStep equals numInferenceSteps, there's nothing to denoise
-        if (startStep >= numInferenceSteps)
+        // If startStep equals the number of steps, there's nothing to denoise
+        if (startStep >= steps)
         {
             return DecodeFromLatent(latents);
         }
@@ -955,7 +969,7 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
 
             var latentVector = latents.ToVector();
             var noiseVector = noisePrediction.ToVector();
-            latentVector = Scheduler.Step(noiseVector, timestep, latentVector, NumOps.Zero);
+            latentVector = TakeSchedulerStep(noiseVector, timestep, latentVector, () => SampleNoiseTensor(latentShape, rng).ToVector());
             latents = new Tensor<T>(latentShape, latentVector);
         }
 
@@ -972,7 +986,7 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
         Tensor<T> mask,
         string prompt,
         string? negativePrompt = null,
-        int numInferenceSteps = 50,
+        int? numInferenceSteps = null,
         double? guidanceScale = null,
         int? seed = null)
     {
@@ -990,7 +1004,7 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
         var softMask = InpaintingImages<T>.Blur(InpaintingImages<T>.FitMask(mask, batch, height, width), settings.MaskBlurRadius);
         Tensor<T> Paint(Tensor<T> image, Tensor<T> imageMask) => InpaintWholeImage(image,
             settings.MaskThreshold is double threshold ? InpaintingImages<T>.Binarize(imageMask, threshold) : imageMask,
-            prompt, negativePrompt, numInferenceSteps, guidanceScale, seed);
+            prompt, negativePrompt, InferenceSteps(numInferenceSteps), guidanceScale, seed);
 
         if (settings.MaskCropPadding is not int padding)
         {
@@ -1042,18 +1056,6 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
         // Resize mask to latent size
         var latentMask = ResizeMaskToLatent(mask, latentShape);
 
-        // An inpainting network (Stable Diffusion Inpainting's U-Net, 9 channels) reads the mask and the latent of the image
-        // with the masked area at 0 next to the noisy latent. Any other network doesn't know the mask, so the original is
-        // put back around the area after every step instead.
-        Tensor<T>? maskInput = null;
-        if (NoisePredictor.InputChannels == 2 * latentShape[1] + 1)
-        {
-            maskInput = MaskChannels(KeepOutside(inputImage, mask), latentMask);
-        }
-
-        // A network that edits a source image reads the image itself.
-        var beside = maskInput ?? (ReadsSourceImage ? SourceChannels(originalLatents) : NoImageChannels(latentShape));
-
         // Encode text prompts
         var promptTokens = Conditioner.Tokenize(prompt);
         var promptEmbedding = Conditioner.EncodeText(promptTokens);
@@ -1077,6 +1079,18 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
         var noise = SampleNoiseTensor(latentShape, rng);
         var latents = noise;
 
+        // An inpainting network (Stable Diffusion Inpainting's U-Net, 9 channels) reads the mask and the latent of the image
+        // without the masked area next to the noisy latent. Any other network doesn't know the mask, so the original is
+        // put back around the area after every step instead.
+        Tensor<T>? maskInput = null;
+        if (NoisePredictor.InputChannels == 2 * latentShape[1] + 1)
+        {
+            maskInput = MaskChannels(KeepOutside(inputImage, mask), latentMask, rng);
+        }
+
+        // A network that edits a source image reads the image itself.
+        var beside = maskInput ?? (ReadsSourceImage ? SourceChannels(originalLatents) : NoImageChannels(latentShape));
+
         // Set up scheduler; sigma-space schedulers start from noise of standard deviation sigma_max
         SetSchedulerTimesteps(numInferenceSteps, latents._shape);
         latents = ScaleInitialNoise(latents);
@@ -1092,7 +1106,7 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
             // Scheduler step
             var latentVector = latents.ToVector();
             var noiseVector = noisePrediction.ToVector();
-            latentVector = Scheduler.Step(noiseVector, timestep, latentVector, NumOps.Zero);
+            latentVector = TakeSchedulerStep(noiseVector, timestep, latentVector, () => SampleNoiseTensor(latentShape, rng).ToVector());
             latents = new Tensor<T>(latentShape, latentVector);
 
             if (maskInput is null)
@@ -1380,13 +1394,25 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
         // The whole image is masked.
         return MaskChannels(Tensor<T>.CreateDefault(
                 new[] { 1, vae.InputChannels, height * vae.DownsampleFactor, width * vae.DownsampleFactor }, NumOps.FromDouble(MaskedPixelValue)),
-            Tensor<T>.CreateDefault(new[] { 1, 1, height, width }, NumOps.One));
+            Tensor<T>.CreateDefault(new[] { 1, 1, height, width }, NumOps.One), rng: null);
     }
 
-    // The mask at the latent's size, then the latent of the image without the masked area.
-    private Tensor<T> MaskChannels(Tensor<T> keptImage, Tensor<T> latentMask)
+    // The mask at the latent's size, then the latent of the image without the masked area: a draw from the VAE's distribution as
+    // in the published pipelines and training, or its mean without a generator or when the options ask for it.
+    private Tensor<T> MaskChannels(Tensor<T> keptImage, Tensor<T> latentMask, Random? rng)
     {
-        var kept = EncodeToLatent(keptImage, sampleMode: false);
+        Tensor<T> kept;
+        if (rng is null || !DiffusionOptions.Inpainting.SampleMaskedImage)
+        {
+            kept = EncodeToLatent(keptImage, sampleMode: false);
+        }
+        else
+        {
+            var (mean, logVariance) = VAE.EncodeWithDistribution(keptImage);
+            var deviation = Engine.TensorExp(Engine.TensorMultiplyScalar(logVariance, NumOps.FromDouble(0.5)));
+            kept = VAE.ScaleLatent(Engine.TensorAdd(mean, Engine.TensorMultiply(deviation, SampleNoiseTensor(mean._shape, rng))));
+        }
+
         if (kept.Shape[2] != latentMask.Shape[2] || kept.Shape[3] != latentMask.Shape[3])
             throw new InvalidOperationException(
                 $"The VAE returns latents of {kept.Shape[2]} x {kept.Shape[3]}, but its {nameof(IVAEModel<T>.DownsampleFactor)} of "
@@ -1465,7 +1491,7 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
         if (settings.MaskThreshold is double threshold) mask = InpaintingImages<T>.Binarize(mask, threshold);
         int factor = VAE.DownsampleFactor;
         return MaskChannels(KeepOutside(image, mask),
-            ResizeMaskToLatent(mask, new[] { image.Shape[0], LatentChannels, image.Shape[2] / factor, image.Shape[3] / factor }));
+            ResizeMaskToLatent(mask, new[] { image.Shape[0], LatentChannels, image.Shape[2] / factor, image.Shape[3] / factor }), RandomGenerator);
     }
 
     // InstructPix2Pix reads the source image's latent without the scaling its noisy latent has.

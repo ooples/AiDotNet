@@ -288,13 +288,17 @@ public partial class KandinskyModel<T> : LatentDiffusionModelBase<T>
 
     #region Generation Methods
 
+    // diffusers' KandinskyPipeline and KandinskyV22Pipeline default.
+    /// <inheritdoc />
+    protected override int PublishedInferenceSteps => 100;
+
     /// <inheritdoc />
     public override Tensor<T> GenerateFromText(
         string prompt,
         string? negativePrompt = null,
         int width = DefaultWidth,
         int height = DefaultHeight,
-        int numInferenceSteps = 50,
+        int? numInferenceSteps = null,
         double? guidanceScale = null,
         int? seed = null)
     {
@@ -316,7 +320,7 @@ public partial class KandinskyModel<T> : LatentDiffusionModelBase<T>
         string prompt,
         string? negativePrompt = null,
         double strength = 0.75,
-        int numInferenceSteps = 50,
+        int? numInferenceSteps = null,
         double? guidanceScale = null,
         int? seed = null)
     {

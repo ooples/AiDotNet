@@ -186,7 +186,7 @@ public partial class ControlNetXSModel<T> : LatentDiffusionModelBase<T>
     public override Tensor<T> GenerateFromText(
         string prompt, string? negativePrompt = null,
         int width = DefaultWidth, int height = DefaultHeight,
-        int numInferenceSteps = 20, double? guidanceScale = null, int? seed = null)
+        int? numInferenceSteps = null, double? guidanceScale = null, int? seed = null)
     {
         return base.GenerateFromText(prompt, negativePrompt, width, height,
             numInferenceSteps, guidanceScale ?? DEFAULT_GUIDANCE_SCALE, seed);

@@ -210,7 +210,7 @@ public partial class HunyuanDiTModel<T> : LatentDiffusionModelBase<T>
         string? negativePrompt = null,
         int width = DefaultWidth,
         int height = DefaultHeight,
-        int numInferenceSteps = 30,
+        int? numInferenceSteps = null,
         double? guidanceScale = null,
         int? seed = null)
     {

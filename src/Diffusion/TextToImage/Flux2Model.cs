@@ -119,7 +119,7 @@ public partial class Flux2Model<T> : LatentDiffusionModelBase<T>
     private const int FLUX2_CONTEXT_DIM = 4096;
     private const double FLUX2_DEV_GUIDANCE_SCALE = 3.5;
     private const double FLUX2_SCHNELL_GUIDANCE_SCALE = 0.0;
-    private const int FLUX2_DEV_DEFAULT_STEPS = 28;
+    private const int FLUX2_DEV_DEFAULT_STEPS = 50;
     private const int FLUX2_SCHNELL_DEFAULT_STEPS = 4;
 
     #endregion
@@ -246,21 +246,20 @@ public partial class Flux2Model<T> : LatentDiffusionModelBase<T>
 
     #region Generation Methods
 
+    // The default of the official FLUX.2 [dev] and diffusers' Flux2Pipeline; there is no official schnell.
+    /// <inheritdoc />
+    protected override int PublishedInferenceSteps => _variant == FluxVariant.Schnell ? FLUX2_SCHNELL_DEFAULT_STEPS : FLUX2_DEV_DEFAULT_STEPS;
+
     /// <inheritdoc />
     public override Tensor<T> GenerateFromText(
         string prompt,
         string? negativePrompt = null,
         int width = DefaultWidth,
         int height = DefaultHeight,
-        int numInferenceSteps = FLUX2_DEV_DEFAULT_STEPS,
+        int? numInferenceSteps = null,
         double? guidanceScale = null,
         int? seed = null)
     {
-        // Schnell variant uses 4 steps by default with no guidance
-        var effectiveSteps = _variant == FluxVariant.Schnell && numInferenceSteps == FLUX2_DEV_DEFAULT_STEPS
-            ? FLUX2_SCHNELL_DEFAULT_STEPS
-            : numInferenceSteps;
-
         var effectiveGuidanceScale = guidanceScale ??
             (_variant == FluxVariant.Schnell ? FLUX2_SCHNELL_GUIDANCE_SCALE : FLUX2_DEV_GUIDANCE_SCALE);
 
@@ -269,7 +268,7 @@ public partial class Flux2Model<T> : LatentDiffusionModelBase<T>
             negativePrompt,
             width,
             height,
-            effectiveSteps,
+            numInferenceSteps,
             effectiveGuidanceScale,
             seed);
     }
@@ -280,7 +279,7 @@ public partial class Flux2Model<T> : LatentDiffusionModelBase<T>
         string prompt,
         string? negativePrompt = null,
         double strength = 0.75,
-        int numInferenceSteps = FLUX2_DEV_DEFAULT_STEPS,
+        int? numInferenceSteps = null,
         double? guidanceScale = null,
         int? seed = null)
     {

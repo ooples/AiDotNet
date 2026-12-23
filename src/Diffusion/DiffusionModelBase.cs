@@ -944,7 +944,8 @@ public abstract partial class DiffusionModelBase<T> : IDiffusionModel<T>, IConfi
         // AsyncLocal and flows across await/continuations, so this is safe for async (#1668).
         using var _inferenceScope = InferenceMode.Enter();
 
-        Vector<T> sample = ResolveInitialSample(shape, numInferenceSteps, seed, initialSample, totalElements);
+        var rng = CreateInferenceRng(seed);
+        Vector<T> sample = ResolveInitialSample(shape, rng, initialSample, totalElements);
 
         SetSchedulerTimesteps(numInferenceSteps, shape);
         var inputScaling = SchedulerInputScaling;
@@ -973,7 +974,7 @@ public abstract partial class DiffusionModelBase<T> : IDiffusionModel<T>, IConfi
                     $"predictor's output shape matches the input tensor shape.");
             predSpan.CopyTo(noisePredVec.AsWritableSpan());
 
-            sample = _scheduler.Step(noisePredVec, timestep, sample, NumOps.Zero);
+            sample = TakeSchedulerStep(noisePredVec, timestep, sample, () => SampleNoise(noisePredVec.Length, rng));
 
             // NaN/Inf guard via shared helper — same contract the sync
             // Generate path uses, centralised so the two surfaces can't drift.
@@ -1062,7 +1063,7 @@ public abstract partial class DiffusionModelBase<T> : IDiffusionModel<T>, IConfi
     /// directly; otherwise draws fresh Gaussian noise via the seeded RNG.
     /// Shared between the sync and async Generate paths.
     /// </summary>
-    private Vector<T> ResolveInitialSample(int[] shape, int numInferenceSteps, int? seed, Vector<T>? initialSample, long totalElements)
+    private Vector<T> ResolveInitialSample(int[] shape, Random rng, Vector<T>? initialSample, long totalElements)
     {
         if (initialSample is not null)
         {
@@ -1072,9 +1073,23 @@ public abstract partial class DiffusionModelBase<T> : IDiffusionModel<T>, IConfi
                     nameof(initialSample));
             return initialSample;
         }
-        var rng = CreateInferenceRng(seed);
         return SampleNoise((int)totalElements, rng);
     }
+
+    /// <summary>
+    /// One denoising step. The latent consistency sampler gets fresh noise for every step but the last, as published; the
+    /// other schedulers step without noise (eta 0).
+    /// </summary>
+    private protected Vector<T> TakeSchedulerStep(Vector<T> prediction, int timestep, Vector<T> sample, Func<Vector<T>> drawNoise)
+    {
+        var timesteps = _scheduler.Timesteps;
+        return _scheduler is LCMScheduler<T> && timestep != timesteps[timesteps.Length - 1]
+            ? _scheduler.Step(prediction, timestep, sample, NumOps.One, drawNoise())
+            : _scheduler.Step(prediction, timestep, sample, NumOps.Zero);
+    }
+
+    /// <summary>The denoising steps of <see cref="Predict(Tensor{T})"/>.</summary>
+    private protected virtual int PredictionSteps => _options.DefaultInferenceSteps != 0 ? _options.DefaultInferenceSteps : 10;
 
     /// <summary>
     /// The scheduler's input-scaling capability, or null when its sample already is the denoiser input
@@ -1242,7 +1257,8 @@ public abstract partial class DiffusionModelBase<T> : IDiffusionModel<T>, IConfi
         // Suppress tape recording during inference (like PyTorch torch.no_grad())
         using var _ = new NoGradScope<T>();
 
-        Vector<T> sample = ResolveInitialSample(shape, numInferenceSteps, seed, initialSample, totalElements);
+        var rng = CreateInferenceRng(seed);
+        Vector<T> sample = ResolveInitialSample(shape, rng, initialSample, totalElements);
 
         // Set up the scheduler for inference
         SetSchedulerTimesteps(numInferenceSteps, shape);
@@ -1349,12 +1365,7 @@ public abstract partial class DiffusionModelBase<T> : IDiffusionModel<T>, IConfi
             predSpan.CopyTo(noisePredVec.AsWritableSpan());
 
             // Perform one denoising step
-            // eta=0 for deterministic generation
-            sample = _scheduler.Step(
-                noisePredVec,
-                timestep,
-                sample,
-                NumOps.Zero);
+            sample = TakeSchedulerStep(noisePredVec, timestep, sample, () => SampleNoise(noisePredVec.Length, rng));
 
             // Detach the carried latent to a GC-owned buffer so it survives the
             // arena Reset() below: Vector arithmetic in _scheduler.Step routes its
@@ -2149,7 +2160,7 @@ public abstract partial class DiffusionModelBase<T> : IDiffusionModel<T>, IConfi
         var src = input.AsSpan();
         var dst = initial.AsWritableSpan();
         src.CopyTo(dst);
-        return Generate(input._shape, _options.DefaultInferenceSteps, seed: null, initialSample: initial);
+        return Generate(input._shape, PredictionSteps, seed: null, initialSample: initial);
     }
 
     /// <inheritdoc />

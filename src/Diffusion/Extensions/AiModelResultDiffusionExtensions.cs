@@ -52,7 +52,7 @@ public static class AiModelResultDiffusionExtensions
     /// <param name="negativePrompt">Optional negative prompt.</param>
     /// <param name="width">Width of the image.</param>
     /// <param name="height">Height of the image.</param>
-    /// <param name="numInferenceSteps">Number of denoising steps.</param>
+    /// <param name="numInferenceSteps">Number of denoising steps, or null for the options' or the published number.</param>
     /// <param name="guidanceScale">Classifier-free guidance scale, or null for the model's default.</param>
     /// <param name="seed">Optional random seed.</param>
     /// <returns>The generated image.</returns>
@@ -63,7 +63,7 @@ public static class AiModelResultDiffusionExtensions
         string? negativePrompt = null,
         int width = 512,
         int height = 512,
-        int numInferenceSteps = 50,
+        int? numInferenceSteps = null,
         double? guidanceScale = null,
         int? seed = null)
     {
@@ -74,7 +74,7 @@ public static class AiModelResultDiffusionExtensions
             result,
             nameof(GenerateFromText),
             () => model.GenerateFromText(prompt, negativePrompt, width, height, numInferenceSteps, guidanceScale, seed),
-            resultCount: numInferenceSteps);
+            resultCount: numInferenceSteps ?? (model as LatentDiffusionModelBase<T>)?.InferenceSteps(null) ?? 1);
     }
 
     /// <summary>
@@ -88,7 +88,7 @@ public static class AiModelResultDiffusionExtensions
     /// <param name="images">The images the model reads.</param>
     /// <param name="prompt">The text prompt, or the edit instruction.</param>
     /// <param name="negativePrompt">Optional negative prompt.</param>
-    /// <param name="numInferenceSteps">Number of denoising steps.</param>
+    /// <param name="numInferenceSteps">Number of denoising steps, or null for the options' or the published number.</param>
     /// <param name="guidanceScale">Classifier-free guidance scale, or null for the model's default.</param>
     /// <param name="seed">Optional random seed.</param>
     /// <returns>The generated image.</returns>
@@ -99,7 +99,7 @@ public static class AiModelResultDiffusionExtensions
         DiffusionImageConditions<T> images,
         string prompt,
         string? negativePrompt = null,
-        int numInferenceSteps = 50,
+        int? numInferenceSteps = null,
         double? guidanceScale = null,
         int? seed = null)
     {
@@ -112,7 +112,7 @@ public static class AiModelResultDiffusionExtensions
             result,
             nameof(GenerateFromImages),
             () => model.GenerateFromImages(images, prompt, negativePrompt, numInferenceSteps, guidanceScale, seed),
-            resultCount: numInferenceSteps);
+            resultCount: model.InferenceSteps(numInferenceSteps));
     }
 
     /// <summary>

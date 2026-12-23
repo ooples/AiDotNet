@@ -193,13 +193,17 @@ public partial class PixArtSigmaModel<T> : LatentDiffusionModelBase<T>
 
     #region Generation Methods
 
+    // diffusers' PixArtSigmaPipeline default.
+    /// <inheritdoc />
+    protected override int PublishedInferenceSteps => 20;
+
     /// <inheritdoc />
     public override Tensor<T> GenerateFromText(
         string prompt,
         string? negativePrompt = null,
         int width = DefaultWidth,
         int height = DefaultHeight,
-        int numInferenceSteps = 20,
+        int? numInferenceSteps = null,
         double? guidanceScale = null,
         int? seed = null)
     {

@@ -76,6 +76,10 @@ public partial class FluxSchnellModel<T> : LatentDiffusionModelBase<T>
     // diverging on a fresh seed. Resolved once, so two separately-constructed unseeded models still differ.
     private readonly int _layerSeed;
 
+    // The default of the official flux/cli.py for schnell.
+    /// <inheritdoc />
+    protected override int PublishedInferenceSteps => DEFAULT_STEPS;
+
     /// <inheritdoc />
     public override INoisePredictor<T> NoisePredictor => _predictor;
     /// <inheritdoc />

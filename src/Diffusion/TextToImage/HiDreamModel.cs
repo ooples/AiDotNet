@@ -129,8 +129,6 @@ public partial class HiDreamModel<T> : LatentDiffusionModelBase<T>
     private const int HIDREAM_FAST_HIDDEN_SIZE = 2560;
     private const int HIDREAM_CONTEXT_DIM = 4096;
     private const double HIDREAM_DEFAULT_GUIDANCE = 5.0;
-    private const int HIDREAM_DEFAULT_STEPS = 50;
-    private const int HIDREAM_FAST_STEPS = 28;
 
     #endregion
 
@@ -239,21 +237,25 @@ public partial class HiDreamModel<T> : LatentDiffusionModelBase<T>
 
     #region Generation Methods
 
+    // num_inference_steps of the official inference.py.
+    /// <inheritdoc />
+    protected override int PublishedInferenceSteps => _variant switch
+    {
+        HiDreamVariant.Full => 50,
+        HiDreamVariant.Fast => 16,
+        _ => 28
+    };
+
     /// <inheritdoc />
     public override Tensor<T> GenerateFromText(
         string prompt,
         string? negativePrompt = null,
         int width = DefaultWidth,
         int height = DefaultHeight,
-        int numInferenceSteps = HIDREAM_DEFAULT_STEPS,
+        int? numInferenceSteps = null,
         double? guidanceScale = null,
         int? seed = null)
     {
-        // Fast variant uses fewer default steps
-        var effectiveSteps = _variant == HiDreamVariant.Fast && numInferenceSteps == HIDREAM_DEFAULT_STEPS
-            ? HIDREAM_FAST_STEPS
-            : numInferenceSteps;
-
         var effectiveGuidanceScale = guidanceScale ?? HIDREAM_DEFAULT_GUIDANCE;
 
         return base.GenerateFromText(
@@ -261,7 +263,7 @@ public partial class HiDreamModel<T> : LatentDiffusionModelBase<T>
             negativePrompt,
             width,
             height,
-            effectiveSteps,
+            numInferenceSteps,
             effectiveGuidanceScale,
             seed);
     }
@@ -272,7 +274,7 @@ public partial class HiDreamModel<T> : LatentDiffusionModelBase<T>
         string prompt,
         string? negativePrompt = null,
         double strength = 0.75,
-        int numInferenceSteps = HIDREAM_DEFAULT_STEPS,
+        int? numInferenceSteps = null,
         double? guidanceScale = null,
         int? seed = null)
     {
@@ -330,7 +332,7 @@ public partial class HiDreamModel<T> : LatentDiffusionModelBase<T>
         metadata.SetProperty("latent_channels", HIDREAM_LATENT_CHANNELS);
         metadata.SetProperty("default_resolution", DefaultWidth);
         metadata.SetProperty("default_guidance_scale", HIDREAM_DEFAULT_GUIDANCE);
-        metadata.SetProperty("default_inference_steps", _variant == HiDreamVariant.Fast ? HIDREAM_FAST_STEPS : HIDREAM_DEFAULT_STEPS);
+        metadata.SetProperty("default_inference_steps", PublishedInferenceSteps);
 
         return metadata;
     }

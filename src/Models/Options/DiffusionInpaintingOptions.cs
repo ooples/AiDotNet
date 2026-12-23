@@ -39,6 +39,7 @@ public class DiffusionInpaintingOptions
         MaskCropPadding = other.MaskCropPadding;
         MaskCropGenerationHeight = other.MaskCropGenerationHeight;
         MaskCropGenerationWidth = other.MaskCropGenerationWidth;
+        SampleMaskedImage = other.SampleMaskedImage;
         RandomTrainingMasks = other.RandomTrainingMasks;
         FullTrainingMaskProbability = other.FullTrainingMaskProbability;
     }
@@ -97,6 +98,14 @@ public class DiffusionInpaintingOptions
     /// <value>Null, the image's own width. Set together with <see cref="MaskCropGenerationHeight"/>.</value>
     /// <remarks>The multiple of <see cref="MaskCropGenerationHeight"/> applies.</remarks>
     public int? MaskCropGenerationWidth { get; set; }
+
+    /// <summary>
+    /// Gets or sets whether the latent of the image without its masked area, which an inpainting network reads, is drawn at
+    /// random from the distribution the VAE gives (diffusers' <c>latent_dist.sample()</c>).
+    /// </summary>
+    /// <value>True, as in the published pipelines and training. False uses the distribution's mean. The seed of a generation
+    /// also fixes this draw.</value>
+    public bool SampleMaskedImage { get; set; } = true;
 
     /// <summary>
     /// Gets or sets whether an inpainting model that is trained on images without masks draws a random mask for each of them.

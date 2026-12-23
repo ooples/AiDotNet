@@ -71,6 +71,9 @@ public partial class InstaFlowModel<T> : LatentDiffusionModelBase<T>
     private readonly IConditioningModule<T>? _conditioner;
 
     /// <inheritdoc />
+    protected override int PublishedInferenceSteps => 1;
+
+    /// <inheritdoc />
     public override INoisePredictor<T> NoisePredictor => _predictor;
     /// <inheritdoc />
     public override IVAEModel<T> VAE => _vae;

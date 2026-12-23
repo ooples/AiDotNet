@@ -113,7 +113,7 @@ public interface ILatentDiffusionModel<T> : IDiffusionModel<T>
     /// <param name="negativePrompt">Optional negative prompt (what to avoid).</param>
     /// <param name="width">Image width in pixels (should be divisible by VAE downsample factor).</param>
     /// <param name="height">Image height in pixels (should be divisible by VAE downsample factor).</param>
-    /// <param name="numInferenceSteps">Number of denoising steps.</param>
+    /// <param name="numInferenceSteps">The number of denoising steps, or null for the options' or the published number.</param>
     /// <param name="guidanceScale">How closely to follow the prompt (higher = closer).</param>
     /// <param name="seed">Optional random seed for reproducibility.</param>
     /// <returns>The generated image tensor.</returns>
@@ -137,7 +137,7 @@ public interface ILatentDiffusionModel<T> : IDiffusionModel<T>
         string? negativePrompt = null,
         int width = 512,
         int height = 512,
-        int numInferenceSteps = 50,
+        int? numInferenceSteps = null,
         double? guidanceScale = null,
         int? seed = null);
 
@@ -148,7 +148,7 @@ public interface ILatentDiffusionModel<T> : IDiffusionModel<T>
     /// <param name="prompt">The text prompt describing the desired transformation.</param>
     /// <param name="negativePrompt">Optional negative prompt.</param>
     /// <param name="strength">How much to transform (0.0 = no change, 1.0 = full regeneration).</param>
-    /// <param name="numInferenceSteps">Number of denoising steps.</param>
+    /// <param name="numInferenceSteps">The number of denoising steps, or null for the options' or the published number.</param>
     /// <param name="guidanceScale">Classifier-free guidance scale.</param>
     /// <param name="seed">Optional random seed.</param>
     /// <returns>The transformed image tensor.</returns>
@@ -171,7 +171,7 @@ public interface ILatentDiffusionModel<T> : IDiffusionModel<T>
         string prompt,
         string? negativePrompt = null,
         double strength = 0.8,
-        int numInferenceSteps = 50,
+        int? numInferenceSteps = null,
         double? guidanceScale = null,
         int? seed = null);
 
@@ -182,7 +182,7 @@ public interface ILatentDiffusionModel<T> : IDiffusionModel<T>
     /// <param name="mask">Binary mask where 1 = inpaint, 0 = keep original.</param>
     /// <param name="prompt">Text prompt describing what to generate in the masked area.</param>
     /// <param name="negativePrompt">Optional negative prompt.</param>
-    /// <param name="numInferenceSteps">Number of denoising steps.</param>
+    /// <param name="numInferenceSteps">The number of denoising steps, or null for the options' or the published number.</param>
     /// <param name="guidanceScale">Classifier-free guidance scale.</param>
     /// <param name="seed">Optional random seed.</param>
     /// <returns>The inpainted image tensor.</returns>
@@ -203,7 +203,7 @@ public interface ILatentDiffusionModel<T> : IDiffusionModel<T>
         Tensor<T> mask,
         string prompt,
         string? negativePrompt = null,
-        int numInferenceSteps = 50,
+        int? numInferenceSteps = null,
         double? guidanceScale = null,
         int? seed = null);
 

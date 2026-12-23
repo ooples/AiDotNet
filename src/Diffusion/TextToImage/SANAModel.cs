@@ -253,13 +253,17 @@ public partial class SANAModel<T> : LatentDiffusionModelBase<T>
 
     #region Generation Methods
 
+    // diffusers' SanaPipeline default.
+    /// <inheritdoc />
+    protected override int PublishedInferenceSteps => SANA_DEFAULT_STEPS;
+
     /// <inheritdoc />
     public override Tensor<T> GenerateFromText(
         string prompt,
         string? negativePrompt = null,
         int width = DefaultWidth,
         int height = DefaultHeight,
-        int numInferenceSteps = SANA_DEFAULT_STEPS,
+        int? numInferenceSteps = null,
         double? guidanceScale = null,
         int? seed = null)
     {
@@ -281,7 +285,7 @@ public partial class SANAModel<T> : LatentDiffusionModelBase<T>
         string prompt,
         string? negativePrompt = null,
         double strength = 0.75,
-        int numInferenceSteps = SANA_DEFAULT_STEPS,
+        int? numInferenceSteps = null,
         double? guidanceScale = null,
         int? seed = null)
     {

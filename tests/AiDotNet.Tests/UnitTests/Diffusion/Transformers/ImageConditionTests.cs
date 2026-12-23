@@ -18,6 +18,7 @@ namespace AiDotNet.Tests.UnitTests.Diffusion.Transformers;
 public class ImageConditionTests
 {
     private const double Scale = 0.5;
+    private const double LogVariance = -2.0;
 
     [Fact]
     public void Editing_MatchesTheDiffusersInstructPix2PixPipeline()
@@ -53,7 +54,7 @@ public class ImageConditionTests
     [InlineData(true)]
     public void Training_ShowsTheMaskAndTheMaskedImage(bool images)
     {
-        var model = new Model(9);
+        var model = new Model(9, inpainting: new DiffusionInpaintingOptions { SampleMaskedImage = false });
         var image = Values(2, 4, 8, 8);
         var mask = Mask(2, 8, 8);
         if (images) model.Train(null, new DiffusionImageConditions<double> { Mask = mask }, image);
@@ -64,6 +65,20 @@ public class ImageConditionTests
         double[] keep = mask.ToArray();
         var kept = image.ToArray().Select((v, i) => keep[i / 256 * 64 + i % 64] == 1.0 ? 0.0 : v * Scale).ToArray();
         Close(new Tensor<double>(new[] { 2, 4, 8, 8 }, new Vector<double>(kept)), Channels(input, 5, 4));
+    }
+
+    /// <summary>As in the published training, the masked image's latent is a draw: mean + deviation * noise, then scaled.</summary>
+    [Fact]
+    public void Training_DrawsTheLatentOfTheMaskedImage()
+    {
+        var model = new Model(9);
+        var image = new Tensor<double>(new[] { 4, 4, 8, 8 });
+        model.Train(Mask(4, 8, 8), image);
+        double deviation = Scale * Math.Exp(LogVariance / 2.0);
+        double[] noise = Channels(model.Seen[^1], 5, 4).ToArray().Select(v => v / deviation).ToArray();
+        Assert.InRange(noise.Average(), -0.15, 0.15);
+        Assert.InRange(noise.Average(v => v * v), 0.8, 1.2);
+        Assert.Equal(noise.Length, noise.Distinct().Count());
     }
 
     [Fact]
@@ -96,7 +111,7 @@ public class ImageConditionTests
     [Fact]
     public void TrainingWithoutAMask_DrawsMasks_AFourthOfThemOverEverything()
     {
-        var model = new Model(9);
+        var model = new Model(9, inpainting: new DiffusionInpaintingOptions { SampleMaskedImage = false });
         var image = Values(4, 4, 8, 8);
         double[] original = image.ToArray();
         var masks = new List<double[]>();
@@ -326,7 +341,7 @@ public class ImageConditionTests
         }
 
         public override (Tensor<double> Mean, Tensor<double> LogVariance) EncodeWithDistribution(Tensor<double> image) =>
-            (image, new Tensor<double>(image.Shape.ToArray()));
+            (image, Tensor<double>.CreateDefault(image.Shape.ToArray(), ImageConditionTests.LogVariance));
         public override Tensor<double> Decode(Tensor<double> latent) => latent;
         protected override Vector<double> GetParameterGradients() => new(0);
     }

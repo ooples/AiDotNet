@@ -130,14 +130,18 @@ public abstract partial class AudioDiffusionModelBase<T> : LatentDiffusionModelB
     #region IAudioDiffusionModel<T> Implementation
 
     /// <inheritdoc />
+    protected override int PublishedInferenceSteps => 100;
+
+    /// <inheritdoc />
     public virtual Tensor<T> GenerateFromText(
         string prompt,
         string? negativePrompt = null,
         double? durationSeconds = null,
-        int numInferenceSteps = 100,
+        int? numInferenceSteps = null,
         double guidanceScale = 3.0,
         int? seed = null)
     {
+        int steps = InferenceSteps(numInferenceSteps);
         if (!SupportsTextToAudio)
             throw new NotSupportedException("This model does not support text-to-audio generation.");
 
@@ -176,7 +180,7 @@ public abstract partial class AudioDiffusionModelBase<T> : LatentDiffusionModelB
         var latents = DiffusionNoiseHelper<T>.SampleGaussian(latentShape, rng);
 
         // Set up scheduler; sigma-space schedulers start from noise of standard deviation sigma_max
-        SetSchedulerTimesteps(numInferenceSteps, latentShape);
+        SetSchedulerTimesteps(steps, latentShape);
         latents = ScaleInitialNoise(latents);
 
         // Denoising loop

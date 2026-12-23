@@ -410,6 +410,10 @@ public partial class ConsistencyModel<T> : LatentDiffusionModelBase<T>
         return Engine.TensorAdd<T>(skipTerm, outTerm);
     }
 
+    // Two-step sampling (Song et al. 2023, algorithm 1); one step is the least the model runs with.
+    /// <inheritdoc />
+    protected override int PublishedInferenceSteps => 2;
+
     /// <summary>
     /// Generates an image using consistency sampling.
     /// </summary>
@@ -433,12 +437,13 @@ public partial class ConsistencyModel<T> : LatentDiffusionModelBase<T>
         string? negativePrompt = null,
         int width = 512,
         int height = 512,
-        int numInferenceSteps = 2,
+        int? numInferenceSteps = null,
         double? guidanceScale = null,
         int? seed = null)
     {
+        int stepCount = InferenceSteps(numInferenceSteps);
         // Clamp steps to valid range for consistency model
-        numInferenceSteps = Math.Max(1, Math.Min(numInferenceSteps, _numTrainSteps));
+        stepCount = Math.Max(1, Math.Min(stepCount, _numTrainSteps));
 
         // Get conditioning
         Tensor<T>? promptEmbedding = null;
@@ -477,7 +482,7 @@ public partial class ConsistencyModel<T> : LatentDiffusionModelBase<T>
         latents = ScaleTensor(latents, _sigmaMax);
 
         // Compute step indices for multistep sampling
-        var stepIndices = ComputeStepIndices(numInferenceSteps);
+        var stepIndices = ComputeStepIndices(stepCount);
 
         // Consistency sampling loop
         for (int i = 0; i < stepIndices.Length; i++)
