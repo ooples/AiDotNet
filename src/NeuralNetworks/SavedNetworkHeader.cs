@@ -1,14 +1,57 @@
 namespace AiDotNet.NeuralNetworks;
 
+/// <summary>How the parameter values of a serialized network are stored.</summary>
+internal enum SerializedParameterEncoding : byte
+{
+    /// <summary>8-byte IEEE doubles, used for every T other than float.</summary>
+    Float64 = 0,
+
+    /// <summary>4-byte IEEE floats, exact for a float network.</summary>
+    Float32 = 1,
+}
+
 /// <summary>
 /// The start of a saved network: how many layers follow and the type of the first. A model with a fixed set of layers reads
 /// it to refuse a file of another network before it changes itself.
 /// </summary>
 internal static class SavedNetworkHeader
 {
-    // As NeuralNetworkBase writes them: "AIDN", and the first format version that stores the architecture before the layers.
-    private const int Magic = 0x4E444941;
-    private const int FirstVersionWithArchitecture = 10;
+    internal const int Magic = 0x4E444941; // "AIDN" (little-endian int)
+    internal const int Version = 10;
+
+    // Validate before installing any declared state. The descriptor follows in the payload window
+    // that excludes the state trailer, so the caller needs the offset of its first byte.
+    internal static long ReadPrefix(Stream source)
+    {
+        source.Position = 0;
+        using var reader = new BinaryReader(source, System.Text.Encoding.UTF8, leaveOpen: true);
+        try
+        {
+            if (reader.ReadInt32() != Magic)
+                throw new InvalidDataException("Expected a versioned AIDN neural-network payload.");
+            int version = reader.ReadInt32();
+            if (version != Version)
+                throw new InvalidDataException($"Serialized network format version {version} is unsupported. Expected {Version}.");
+            return source.Position;
+        }
+        catch (EndOfStreamException ex)
+        {
+            throw new InvalidDataException("Expected a versioned AIDN neural-network payload.", ex);
+        }
+    }
+
+    internal static (SerializedParameterEncoding Encoding, int MirrorCount, int Layers) ReadDescriptor<T>(
+        NeuralNetworkArchitecture<T> architecture, BinaryReader reader, bool adopt)
+    {
+        var encoding = (SerializedParameterEncoding)reader.ReadByte();
+        if (encoding != SerializedParameterEncoding.Float64 && encoding != SerializedParameterEncoding.Float32)
+            throw new InvalidDataException($"Serialized network declares unknown parameter encoding {(byte)encoding}.");
+        architecture.ReadAndRestoreDescriptor(reader, apply: adopt);
+        int mirrorCount = reader.ReadInt32();
+        int layers = reader.ReadInt32();
+        if (layers < 0) throw new InvalidDataException("Serialized network declares a negative layer count.");
+        return (encoding, mirrorCount, layers);
+    }
 
     /// <summary>The layer count and the first layer's type, or null for a payload without them, which
     /// <see cref="NeuralNetworkBase{T}.Deserialize(Stream)"/> refuses for its format. The stream keeps its position.</summary>
@@ -17,16 +60,12 @@ internal static class SavedNetworkHeader
         long start = source.Position;
         try
         {
-            source.Position = 0;
+            ReadPrefix(source);
             using var reader = new BinaryReader(source, System.Text.Encoding.UTF8, leaveOpen: true);
-            if (reader.ReadInt32() != Magic || reader.ReadInt32() < FirstVersionWithArchitecture) return null;
-            _ = reader.ReadByte();   // the encoding of the weights
-            architecture.ReadAndRestoreDescriptor(reader, apply: false);
-            _ = reader.ReadInt32();  // the architecture's own layers
-            int layers = reader.ReadInt32();
+            int layers = ReadDescriptor(architecture, reader, adopt: false).Layers;
             return (layers, layers > 0 ? reader.ReadString() : string.Empty);
         }
-        catch (EndOfStreamException)
+        catch (Exception ex) when (ex is EndOfStreamException or InvalidDataException)
         {
             return null;
         }

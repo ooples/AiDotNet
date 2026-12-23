@@ -7,6 +7,7 @@ using AiDotNet.Enums;
 using AiDotNet.LossFunctions;
 using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
+using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.NeuralNetworks.Options;
 using AiDotNet.Optimizers;
 using AiDotNet.Tensors.LinearAlgebra;
@@ -75,6 +76,20 @@ public sealed class FlamingoParameterTests
     }
 
     [Fact(Timeout = 120000)]
+    public async Task CaptionTraining_UpdatesLatentQueriesWhenVisualGateIsOpen()
+    {
+        await Task.Yield();
+        using var model = Create();
+        model.Predict(Image());
+        // A closed cross-attention gate blocks all gradient from the caption to the visual branch.
+        model.Layers.OfType<TanhGateLayer<double>>().First().SetParameters(new Vector<double>(new[] { 1.0 }));
+        var before = LatentQueries(model);
+        model.TrainRecognition(Image(), new[] { "a a" });
+        var after = LatentQueries(model);
+        Assert.True(before.Zip(after, (a, b) => Math.Abs(a - b)).Max() > 0, "The caption did not update the queries.");
+    }
+
+    [Fact(Timeout = 120000)]
     public async Task ParametersWithoutTheQueries_Load_KeepingTheModelsOwn()
     {
         await Task.Yield();
@@ -85,6 +100,11 @@ public sealed class FlamingoParameterTests
         using var model = Create();
         model.Predict(Image());
         var own = LatentQueries(model);
+        var original = model.GetParameters().ToArray();
+        using var copy = model.WithParameters(new Vector<double>(old));
+        Assert.Equal(old.Concat(own), copy.GetParameters().ToArray());
+        Assert.Equal(original, model.GetParameters().ToArray());
+        Assert.ThrowsAny<ArgumentException>(() => model.WithParameters(new Vector<double>(old.Skip(1).ToArray())));
         string warning = Traced(() => model.SetParameters(new Vector<double>(old)));
         Assert.Contains("latent queries", warning);
         Assert.Equal(old.Concat(own), model.GetParameters().ToArray());
@@ -99,6 +119,10 @@ public sealed class FlamingoParameterTests
         model.Predict(Image());
         var own = LatentQueries(model);
         model.Deserialize(File.ReadAllBytes(SavedByRelease0236()));
+        var gates = model.Layers.OfType<TanhGateLayer<double>>().ToArray();
+        Assert.Equal(2, gates.Length);
+        Assert.Equal(1.0, gates[0].Gate, 12);
+        Assert.Equal(0.0, gates[1].Gate);
         Assert.Equal(own, LatentQueries(model));
         // The first scores that release gave for this image.
         var scores = model.Predict(Image()).ToArray();
@@ -113,6 +137,28 @@ public sealed class FlamingoParameterTests
         while (directory is not null && !File.Exists(Path.Combine(directory.FullName, "tests", "AiDotNet.Tests", relative)))
             directory = directory.Parent;
         return Path.Combine(directory?.FullName ?? throw new FileNotFoundException(relative), "tests", "AiDotNet.Tests", relative);
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task SavedHeader_MatchesCurrentWriter_AndPreservesStreamPosition()
+    {
+        await Task.Yield();
+        using var model = Create();
+        model.Predict(Image());
+        byte[] bytes = model.Serialize();
+        using var stream = new MemoryStream(bytes) { Position = 3 };
+        var header = SavedNetworkHeader.Read(model.Architecture, stream);
+        Assert.True(header.HasValue);
+        Assert.Equal(model.Layers.Count, header.Value.Layers);
+        var first = model.Layers[0].GetType();
+        Assert.Equal(AiDotNet.Helpers.DeserializationHelper.GetLayerTypeIdentity(
+            first.IsGenericType ? first.GetGenericTypeDefinition() : first), header.Value.FirstType);
+        Assert.Equal(3L, stream.Position);
+
+        bytes[sizeof(int)] ^= 1;
+        Assert.Null(SavedNetworkHeader.Read(model.Architecture, stream));
+        Assert.Equal(3L, stream.Position);
+        Assert.Throws<InvalidDataException>(() => model.Deserialize(bytes));
     }
 
     [Fact(Timeout = 120000)]

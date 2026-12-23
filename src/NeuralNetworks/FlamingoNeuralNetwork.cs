@@ -283,6 +283,20 @@ public partial class FlamingoNeuralNetwork<T> : MultimodalModelLayoutBase<T>, IF
         InitializePositionalEmbeddings(_textPositionalEmbeddings);
     }
 
+    /// <inheritdoc/>
+    private protected override void OnDeserialized()
+    {
+        base.OnDeserialized();
+        // The old layout omits four layers per gated block, shifting all subsequent branch indices.
+        int restoredCount = Layers.Count;
+        RebindNativeLayerReferences();
+        if (Layers.Count != restoredCount)
+        {
+            InvalidateParameterCountCache();
+            SetTrainingMode(false);
+        }
+    }
+
     /// <summary>
     /// Rebinds Flamingo's branch-specific layer references to the canonical base
     /// <see cref="NeuralNetworkBase{T}.Layers"/> collection.
@@ -1101,7 +1115,8 @@ public partial class FlamingoNeuralNetwork<T> : MultimodalModelLayoutBase<T>, IF
                 if (ids.Count < 2)
                     throw new ArgumentException($"Caption {b} encodes to fewer than two tokens; there is no next token to predict.", nameof(transcriptions));
 
-                var parameters = AiDotNet.Training.TapeTrainingStep<T>.CollectParameters(Layers);
+                // Include the model-owned Perceiver queries alongside the layer parameters.
+                var parameters = CollectModelTrainableTensors();
                 LastLoss = AiDotNet.Training.TapeTrainingStepper<T>.EagerObjectiveStep(
                     parameters, () => CaptionLoss(image, ids, outputProjection), optimizer);
             }
