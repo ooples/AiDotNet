@@ -271,8 +271,8 @@ public class LayerLearningRateGroupTests
         }
     }
 
-    // Trains one layer on a [3, 8, 4] batch and returns its parameters before and after.
-    private static (double[] Before, double[] After, bool Compiled) TrainLayer(LayerBase<double> layer, string optimizer, bool compiled, int steps)
+    // Trains one layer on a [3, 8, 4] batch and returns its parameters before and after, and the loss of every step.
+    private static (double[] Before, double[] After, double[] Losses, bool Compiled) TrainLayer(LayerBase<double> layer, string optimizer, bool compiled, int steps)
     {
         const int length = 8, width = 4;
         var network = new NeuralNetwork<double>(new NeuralNetworkArchitecture<double>(
@@ -288,8 +288,14 @@ public class LayerLearningRateGroupTests
             layer.SetParameters(new Vector<double>(
                 Enumerable.Range(0, (int)layer.ParameterCount).Select(i => 0.4 * Math.Sin(1.7 * i + 0.3)).ToArray()));
             var before = layer.GetParameters().ToArray();
-            for (int step = 0; step < steps; step++) network.Train(x, Wave(3, length, width, 0.7));
-            return (before, layer.GetParameters().ToArray(), network.FusedSession.IsCommitted);
+            var losses = new double[steps];
+            for (int step = 0; step < steps; step++)
+            {
+                network.Train(x, Wave(3, length, width, 0.7));
+                losses[step] = network.GetLastLoss();
+            }
+
+            return (before, layer.GetParameters().ToArray(), losses, network.FusedSession.IsCommitted);
         }
         finally
         {
@@ -330,6 +336,8 @@ public class LayerLearningRateGroupTests
         var requested = TrainLayer(Layer(), "adam", compiled: true, steps: 5);
         Assert.False(requested.Compiled);
         Assert.NotEqual(requested.Before, requested.After);
+        Assert.All(requested.Losses, value => Assert.False(double.IsNaN(value) || double.IsInfinity(value)));
+        Assert.Equal(eager.Losses, requested.Losses);
         Assert.All(requested.After, value => Assert.False(double.IsNaN(value) || double.IsInfinity(value)));
         Assert.Equal(eager.After, requested.After);
     }

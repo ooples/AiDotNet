@@ -630,7 +630,8 @@ public partial class S4Layer<T> : LayerBase<T>, IShapeContract
     /// <remarks>
     /// A plan cannot replay the kernel. The bilinear rule solves a linear system, which runs outside the trace, so the plan
     /// would read an operand that was never computed and train on NaN. The zero-order hold chooses its number of squarings
-    /// from the parameters' values on the host.
+    /// from the parameters' values on the host. This is temporary: the bilinear rule can compile once a plan can record and
+    /// differentiate <c>Linalg.Solve</c>, the zero-order hold once its number of squarings is chosen in a traceable way.
     /// </remarks>
     internal override string? CompiledTrainingGraphBreakReason =>
         "S4Layer discretizes its state space on the host, which a compiled plan cannot replay.";
