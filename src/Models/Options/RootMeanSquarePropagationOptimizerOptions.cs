@@ -45,6 +45,23 @@ namespace AiDotNet.Models.Options;
 public class RootMeanSquarePropagationOptimizerOptions<T, TInput, TOutput> : GradientBasedOptimizerOptions<T, TInput, TOutput>
 {
     /// <summary>
+    /// Creates the options with their defaults. Unlike other optimizers, RMSProp starts without momentum
+    /// (<c>InitialMomentum = 0</c>, <c>UseAdaptiveMomentum = false</c>), as Hinton describes it and as PyTorch does.
+    /// </summary>
+    /// <remarks>
+    /// Training through a builder or <c>Optimize</c> used to add a momentum of 0.9 to the raw gradient. Set
+    /// <c>InitialMomentum = 0.9</c> and <c>UseAdaptiveMomentum = true</c> to get that back. For RMSProp with momentum as
+    /// papers use it, set <see cref="Momentum"/>. The centered update reads <c>InitialMomentum</c>, so it has no
+    /// momentum by default either.
+    /// </remarks>
+    public RootMeanSquarePropagationOptimizerOptions()
+    {
+        InitialMomentum = 0.0;
+        // The adaptive rule keeps the momentum between MinMomentum and MaxMomentum, so it would raise 0 to 0.5.
+        UseAdaptiveMomentum = false;
+    }
+
+    /// <summary>
     /// Gets or sets the batch size for mini-batch gradient descent.
     /// </summary>
     /// <value>A positive integer, defaulting to 32.</value>
@@ -145,7 +162,7 @@ public class RootMeanSquarePropagationOptimizerOptions<T, TInput, TOutput> : Gra
 
     /// <summary>
     /// Gets or sets the momentum of the uncentered update: <c>v ← μ·v + η·g/√(s + ε)</c>, <c>θ ← θ − v</c>. Default 0
-    /// (no momentum). The centered update keeps using the optimizer's <c>InitialMomentum</c>, as it always has.
+    /// (no momentum). The centered update uses the optimizer's <c>InitialMomentum</c>.
     /// </summary>
     /// <remarks>TensorFlow's RMSProp and PyTorch's <c>momentum</c> argument both apply momentum this way; papers
     /// trained with it (EfficientNet, MnasNet, MobileNetV3) state "RMSProp with momentum 0.9".</remarks>

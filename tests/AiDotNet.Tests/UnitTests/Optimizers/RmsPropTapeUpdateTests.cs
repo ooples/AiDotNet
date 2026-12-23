@@ -87,8 +87,8 @@ public class RmsPropTapeUpdateTests
         Step(optimizer, parameter, 4.0);
         Assert.Equal(0.7266812568953027, parameter[0], 12);
 
-        Assert.Equal(0.9, options.InitialMomentum);
-        Assert.True(options.UseAdaptiveMomentum);
+        Assert.Equal(0.0, options.InitialMomentum);
+        Assert.False(options.UseAdaptiveMomentum);
         Assert.False(options.Centered);
     }
 

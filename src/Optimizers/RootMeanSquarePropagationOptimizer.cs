@@ -48,8 +48,9 @@ public partial class RootMeanSquarePropagationOptimizer<T, TInput, TOutput> : Gr
     bool Fused.IFusedOptimizerSpec.TryGetFusedOptimizerConfig(out Fused.FusedOptimizerConfig config)
     {
         config = default;
-        // The fused kernel's mean-square state starts at zero.
-        if (_options.UseAdaptiveLearningRate || RequiresExtendedState || _options.InitialMeanSquare > 0.0)
+        // The fused kernel's mean-square state starts at zero, and it has no momentum on the raw gradient.
+        if (_options.UseAdaptiveLearningRate || RequiresExtendedState || _options.InitialMeanSquare > 0.0
+            || ActiveLoopMomentum != 0.0)
         {
             return false;
         }
@@ -150,10 +151,11 @@ public partial class RootMeanSquarePropagationOptimizer<T, TInput, TOutput> : Gr
 
 
     /// <inheritdoc />
-    protected override bool SupportsModelOwnStep =>
-        _options.Centered
-        || (!_options.UseAdaptiveMomentum
-            && Math.Abs(_options.InitialMomentum) == 0.0);
+    protected override bool SupportsModelOwnStep => true;
+
+    /// <summary>The training loop adds InitialMomentum to the raw gradient of the uncentered update; the centered one
+    /// applies it to the scaled step instead (<see cref="ActiveMomentum"/>).</summary>
+    private protected override double TrainingLoopMomentum => _options.Centered ? 0.0 : _options.InitialMomentum;
 
     /// <summary>
     /// Performs the RMSProp optimization to find the best solution for the given input data.
@@ -208,11 +210,7 @@ public partial class RootMeanSquarePropagationOptimizer<T, TInput, TOutput> : Gr
 
             foreach (var (xBatch, yBatch, batchIndices) in batcher.GetBatches())
             {
-                if (TryModelOwnStep(currentSolution, xBatch, yBatch)) continue;
-                var gradient = CalculateGradient(currentSolution, xBatch, yBatch);
-                if (!_options.Centered)
-                    gradient = ApplyMomentum(gradient);
-                currentSolution = UpdateSolution(currentSolution, gradient);
+                currentSolution = TrainBatch(currentSolution, xBatch, yBatch);
             }
 
             var currentStepData = EvaluateSolution(currentSolution, inputData);

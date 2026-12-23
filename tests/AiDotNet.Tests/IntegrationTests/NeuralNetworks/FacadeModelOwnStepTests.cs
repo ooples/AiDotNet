@@ -231,6 +231,8 @@ public class FacadeModelOwnStepTests
                 With(new MomentumOptimizerOptions<float, Tensor<float>, Tensor<float>> { BatchSize = Batch })),
             "AMSGrad" => new AMSGradOptimizer<float, Tensor<float>, Tensor<float>>(network,
                 With(new AMSGradOptimizerOptions<float, Tensor<float>, Tensor<float>> { BatchSize = Batch })),
+            "RootMeanSquarePropagation" => new RootMeanSquarePropagationOptimizer<float, Tensor<float>, Tensor<float>>(network,
+                With(new RootMeanSquarePropagationOptimizerOptions<float, Tensor<float>, Tensor<float>> { BatchSize = Batch })),
             "AdaDelta" => new AdaDeltaOptimizer<float, Tensor<float>, Tensor<float>>(network,
                 With(new AdaDeltaOptimizerOptions<float, Tensor<float>, Tensor<float>> { BatchSize = Batch })),
             _ => throw new ArgumentOutOfRangeException(nameof(name)),
@@ -284,6 +286,7 @@ public class FacadeModelOwnStepTests
     [InlineData("NesterovAcceleratedGradient")]   // its momentum changes every epoch, as Momentum's does
     [InlineData("Momentum")]
     [InlineData("AMSGrad")]   // the paper's form, without bias correction
+    [InlineData("RootMeanSquarePropagation")]
     [InlineData("AdaDelta")]   // its rho changes every epoch
     public async Task The_model_step_matches_the_flat_path_with_default_settings(string name)
     {
