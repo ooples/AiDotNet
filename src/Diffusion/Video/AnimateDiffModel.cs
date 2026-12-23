@@ -242,7 +242,15 @@ public partial class AnimateDiffModel<T> : VideoDiffusionModelBase<T>
         int defaultFPS = 8)
         : base(
             options,
-            scheduler ?? new DDIMScheduler<T>(SchedulerConfig<T>.CreateStableDiffusion()),
+            // guoyww/AnimateDiff configs/training/v1/training.yaml and its inference configs: beta_schedule "linear"
+            // from 0.00085 to 0.012 (linear in beta, not Stable Diffusion's scaled_linear), epsilon.
+            scheduler ?? new DDIMScheduler<T>(new SchedulerConfig<T>(
+                trainTimesteps: 1000,
+                betaStart: MathHelper.GetNumericOperations<T>().FromDouble(0.00085),
+                betaEnd: MathHelper.GetNumericOperations<T>().FromDouble(0.012),
+                betaSchedule: BetaSchedule.Linear,
+                clipSample: false,
+                predictionType: DiffusionPredictionType.Epsilon)),
             defaultNumFrames,
             defaultFPS,
             architecture)

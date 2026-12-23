@@ -569,7 +569,9 @@ internal static class PreprocessingTensorOps
         var width = engine.TensorAddScalar(engine.TensorDivideScalar(range, ops.FromDouble(bins)), Tolerance<T>(1e-10));
         var scaled = engine.TensorDivide(
             engine.TensorSubtract(x, engine.Reshape(min, new[] { 1, p })), engine.Reshape(width, new[] { 1, p }));
-        var binIndex = engine.TensorMin(engine.TensorFloor(scaled), ops.FromDouble(bins - 1));
+        // Temporary lower limit of 0: the GPU engine gave bin -1 for doubles, as if the column minimum were rounded up.
+        // Remove it once AiDotNet.Tensors reduces doubles exactly on the GPU.
+        var binIndex = engine.TensorMax(engine.TensorMin(engine.TensorFloor(scaled), ops.FromDouble(bins - 1)), ops.Zero);
         varying = engine.TensorAddScalar(
             engine.TensorNegate(engine.TensorLessThan(range, Tolerance<T>(1e-10))), ops.One);
         return OneHotBins(binIndex, bins);
@@ -593,7 +595,9 @@ internal static class PreprocessingTensorOps
         var min = engine.Reshape(ColumnMin(x), new[] { 1, p });
         var range = engine.TensorSubtract(engine.Reshape(ColumnMax(x), new[] { 1, p }), min);
         var scaled = engine.TensorMultiplyScalar(engine.TensorDivide(engine.TensorSubtract(x, min), range), ops.FromDouble(bins - 1));
-        var binIndex = engine.TensorMin(engine.TensorFloor(scaled), ops.FromDouble(bins - 1));
+        // Temporary lower limit of 0: the GPU engine gave bin -1 for doubles, as if the column minimum were rounded up.
+        // Remove it once AiDotNet.Tensors reduces doubles exactly on the GPU.
+        var binIndex = engine.TensorMax(engine.TensorMin(engine.TensorFloor(scaled), ops.FromDouble(bins - 1)), ops.Zero);
         var varying = engine.TensorBroadcastTo(engine.TensorGreaterThan(range, Tolerance<T>(1e-10)), new[] { n, p });
         return OneHotBins(engine.TensorWhere(varying, binIndex, new Tensor<T>(new[] { n, p })), bins);
     }
