@@ -8,8 +8,6 @@ using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Onnx;
 using AiDotNet.Optimizers;
 using AiDotNet.Tensors.LinearAlgebra;
-using AiDotNet.Tokenization;
-using AiDotNet.Tokenization.Interfaces;
 using AiDotNet.VisionLanguage.Interfaces;
 
 namespace AiDotNet.VisionLanguage.Robotics;
@@ -24,6 +22,10 @@ namespace AiDotNet.VisionLanguage.Robotics;
 /// integrates vision, language, and robot control. It injects continuous sensor observations
 /// (images, point clouds, robot state) as tokens into the PaLM language model, enabling
 /// embodied reasoning, task planning, and real-world robotic manipulation from natural language.
+/// </para>
+/// <para>
+/// The published language model is not implemented yet: training, <c>Predict</c> and <c>EncodeImage</c> run a generic
+/// vision-language layer stack, and the methods that would give this model's answer throw <see cref="NotSupportedException"/>.
 /// </para>
 /// <para><b>References:</b>
 /// <list type="bullet"><item>Paper: "PaLM-E: An Embodied Multimodal Language Model (Google, 2023)"</item></list></para>
@@ -42,7 +44,7 @@ namespace AiDotNet.VisionLanguage.Robotics;
 ///
 /// var model = new PaLME&lt;double&gt;(architecture, new PaLMEOptions());
 /// var image = Tensor&lt;double&gt;.CreateRandom(3, 224, 224);   // [3, H, W] RGB, the architecture's input size
-/// Tensor&lt;double&gt; action = model.PredictAction(image, "pick up the red cup");
+/// Tensor&lt;double&gt; features = model.EncodeImage(image);
 /// </code>
 /// </example>
 [ModelDomain(ModelDomain.Vision)]
@@ -64,7 +66,6 @@ public partial class PaLME<T> : VisionLanguageModelBase<T>, IVisionLanguageActio
     private readonly PaLMEOptions _options;
 
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
-    private readonly ITokenizer? _tokenizer;
     private bool _useNativeMode;
     private bool _disposed;
     private int _encoderLayerEnd;
@@ -100,7 +101,6 @@ public partial class PaLME<T> : VisionLanguageModelBase<T>, IVisionLanguageActio
             throw new FileNotFoundException($"ONNX model not found: {modelPath}", modelPath);
         _options.ModelPath = modelPath;
         OnnxModel = new OnnxModel<T>(modelPath, _options.OnnxOptions);
-        _tokenizer = ClipTokenizerFactory.CreateSimple(vocabSize: _options.VocabSize);
         InitializeLayers();
     }
 
@@ -129,7 +129,6 @@ public partial class PaLME<T> : VisionLanguageModelBase<T>, IVisionLanguageActio
         base.ImageChannels = 3;
         base.EmbeddingDim = _options.DecoderDim;
         PromptVocabularySize = _options.VocabSize;
-        _tokenizer = ClipTokenizerFactory.CreateSimple(vocabSize: _options.VocabSize);
         InitializeLayers();
 
         // Stream / offload PaLM-E's 562B weights — at double precision the
@@ -170,136 +169,19 @@ public partial class PaLME<T> : VisionLanguageModelBase<T>, IVisionLanguageActio
         return L2Normalize(c);
     }
 
-    /// <summary>
-    /// Generates from image using PaLM-E's embodied multimodal approach.
-    /// Visual tokens from ViT are injected into the LLM sequence interleaved with text tokens
-    /// via learned linear projection. The LLM reasons over the interleaved multimodal sequence.
-    /// </summary>
+    /// <inheritdoc />
+    /// <exception cref="NotSupportedException">In native mode, because this model's published language model is not
+    /// implemented; in ONNX mode when a prompt is given, because the graph receives only the image.</exception>
     public Tensor<T> GenerateFromImage(Tensor<T> image, string? prompt = null)
     {
         ThrowIfDisposed();
-        var p = PreprocessImage(image);
-        if (IsOnnxMode && OnnxModel is not null)
-            return OnnxModel.Run(p);
-
-        int dim = _options.DecoderDim;
-        var encoderOut = p;
-        for (int i = 0; i < _encoderLayerEnd; i++)
-            encoderOut = Layers[i].Forward(encoderOut);
-
-        // Embed the prompt tokens and append them to the visual token sequence
-
-        Tensor<T> fusedInput;
-
-        if (prompt is not null)
-        {
-            var promptTokens = TokenizeText(prompt);
-
-            fusedInput = FusePromptTokens(encoderOut, promptTokens);
-        }
-        else
-        {
-            fusedInput = encoderOut;
-        }
-
-        var output = fusedInput;
-        for (int i = _encoderLayerEnd; i < Layers.Count; i++)
-            output = Layers[i].Forward(output);
-        return output;
+        return RunAnswerGraph(image, prompt);
     }
 
-    /// <summary>
-    /// Predicts action using PaLM-E's embodied multimodal approach. Per the paper
-    /// (Google 2023), visual tokens from ViT are injected directly into the LLM
-    /// input sequence, interleaved with text tokens. The key innovation is that
-    /// visual observations become "words" in the language model's vocabulary via
-    /// a learned linear projection. The LLM then reasons over the interleaved
-    /// multimodal sequence and generates structured action plans that are decoded
-    /// into continuous robot actions.
-    /// </summary>
-    public Tensor<T> PredictAction(Tensor<T> observation, string instruction)
-    {
-        ThrowIfDisposed();
-        int actionDim = _options.ActionDimension;
-        int horizon = _options.PredictionHorizon;
-
-        // Step 1: Encode visual observation into visual tokens
-        var visualTokens = EncodeImage(observation);
-        int dim = visualTokens.Length;
-
-        // Step 2: Encode instruction into language tokens
-        var instrTokens = TokenizeText(instruction);
-        int instrLen = instrTokens.Length;
-
-        // Step 3: Build interleaved multimodal sequence
-        // PaLM-E interleaves visual tokens with text: <img><img>...<text><text>...
-        // Visual tokens are projected to the LLM embedding space
-        var engine = Engine;
-        int numVisualTokens = dim / 2; // First half for visual
-        int numTextSlots = dim - numVisualTokens; // Second half for text
-
-        // Visual tokens (projected to LLM embedding dim), then the text tokens embedded into
-        // continuous space as sin(instr[d % instrLen] * 0.01) * 0.5 (zeros with no instruction).
-        var visualPart = engine.TensorSlice(visualTokens.Reshape([dim]), [0], [numVisualTokens]);
-        var textPart = instrLen > 0
-            ? engine.TensorMultiplyScalar(
-                engine.TensorSin(engine.TensorMultiplyScalar(CyclicTake(instrTokens, numTextSlots), NumOps.FromDouble(0.01))),
-                NumOps.FromDouble(0.5))
-            : new Tensor<T>([numTextSlots]);
-        var multimodalSeq = engine.TensorConcatenate([visualPart, textPart], 0);
-
-        // Step 4: Process through LLM decoder (reasoning over multimodal input)
-        var output = multimodalSeq;
-        for (int i = _encoderLayerEnd; i < Layers.Count; i++)
-            output = Layers[i].Forward(output);
-
-        // Step 5: Decode structured action plan
-        // PaLM-E generates action plans as structured text, which we decode
-        // into continuous actions using learned action decoding
-        int totalActions = actionDim * horizon;
-        if (totalActions == 0)
-            return new Tensor<T>([totalActions]);
-        if (dim == 0)
-            throw new IndexOutOfRangeException("The decoder output has no features to aggregate into actions.");
-
-        // Action t aggregates output[start, end) with start = min(t * blockSize, dim - 1) and
-        // end = min(start + blockSize, dim), weighted by w = exp(-0.1 stepIdx) (1 + 0.1 sin(dimIdx pi / actionDim)).
-        int blockSize = Math.Max(1, dim / totalActions);
-        var outputFlat = engine.TensorSlice(output.Reshape([output.Length]), [0], [dim]);
-        var starts = engine.TensorMin(
-            engine.TensorMultiplyScalar(engine.TensorArange<int>(0, totalActions, 1), blockSize), dim - 1);
-        var positions = engine.TensorAdd(
-            engine.TensorBroadcastTo(starts.Reshape([totalActions, 1]), [totalActions, blockSize]),
-            engine.TensorBroadcastTo(engine.TensorArange<int>(0, blockSize, 1).Reshape([1, blockSize]), [totalActions, blockSize]));
-        var inBlock = engine.TensorLessThan(positions, dim).Cast<T>();
-        var blockValues = engine.TensorWhere(
-            inBlock,
-            engine.TensorTake(outputFlat, engine.TensorMin(positions, dim - 1)),
-            new Tensor<T>([totalActions, blockSize]));
-        var blockSum = engine.ReduceSum(blockValues, [1], false);
-        var blockCount = engine.ReduceSum(inBlock, [1], false);
-
-        // Temporal decay: later timesteps get less confident predictions; action-dimension-specific weighting.
-        var temporalWeight = engine.TensorExp(engine.TensorMultiplyScalar(
-            engine.TensorArange<T>(0, horizon, 1), NumOps.FromDouble(-0.1))).Reshape([horizon, 1]);
-        var dimWeight = engine.TensorAddScalar(
-            engine.TensorMultiplyScalar(
-                engine.TensorSin(engine.TensorMultiplyScalar(engine.TensorArange<T>(0, actionDim, 1), NumOps.FromDouble(Math.PI / actionDim))),
-                NumOps.FromDouble(0.1)),
-            NumOps.One).Reshape([1, actionDim]);
-        var weight = engine.TensorMultiply(
-            engine.TensorBroadcastTo(temporalWeight, [horizon, actionDim]), dimWeight).Reshape([totalActions]);
-        var actionVal = engine.TensorMultiply(blockSum, weight);
-        var weightSum = engine.TensorMultiply(blockCount, weight);
-
-        // Normalize and apply tanh to bound actions to [-1, 1]
-        var actions = engine.TensorTanh(engine.TensorWhere(
-            engine.TensorGreaterThan(weightSum, NumOps.FromDouble(1e-8)),
-            engine.TensorDivide(actionVal, weightSum),
-            actionVal));
-
-        return actions;
-    }
+    /// <inheritdoc />
+    /// <exception cref="NotSupportedException">Always, until the published architecture is implemented.</exception>
+    public Tensor<T> PredictAction(Tensor<T> observation, string instruction) =>
+        throw NotImplementedToPaper(nameof(PredictAction));
 
     protected override void InitializeLayers()
     {
@@ -346,14 +228,6 @@ public partial class PaLME<T> : VisionLanguageModelBase<T>, IVisionLanguageActio
         _encoderLayerEnd = 1 + _options.NumVisionLayers * lpb + 2;
     }
 
-    private Tensor<T> TokenizeText(string text)
-    {
-        if (_tokenizer is null)
-            throw new InvalidOperationException("Tokenizer not initialized.");
-        var encoding = _tokenizer.Encode(text);
-        int seqLen = Math.Min(encoding.TokenIds.Count, _options.MaxSequenceLength);
-        return TokenIdsToTensor(encoding.TokenIds, seqLen);
-    }
 
     /// <inheritdoc />
     protected override Tensor<T> PredictCore(Tensor<T> input)
@@ -451,25 +325,6 @@ public partial class PaLME<T> : VisionLanguageModelBase<T>, IVisionLanguageActio
     // _patchEmbed is discovered as a single-layer member and surfaced automatically.
     // Removed under AIDN082.
 
-    /// <summary>
-    /// Lazily creates _patchEmbed when the incoming parameter vector is
-    /// longer than the layer-sum, indicating the saved model was trained
-    /// in vision mode. Builds it by running a probe NCHW tensor through
-    /// the helper, which constructs and weight-allocates the conv. Idempotent.
-    /// </summary>
-    private void EnsurePatchEmbedForParameterVector(int paramVectorLength)
-    {
-        if (_patchEmbed is not null)
-            return;
-        long layerSum = 0L;
-        for (int i = 0; i < Layers.Count; i++)
-            layerSum += Layers[i].ParameterCount;
-        if (paramVectorLength <= layerSum)
-            return;
-
-        var probe = new Tensor<T>(new[] { 1, 3, _options.ImageSize, _options.ImageSize });
-        TokenizeImageInput(probe);
-    }
 
     // UpdateParameters restated a fold the base now derives from generated component registration.
     // Removed under AIDN082.
