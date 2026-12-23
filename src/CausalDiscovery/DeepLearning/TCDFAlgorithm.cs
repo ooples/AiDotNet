@@ -110,6 +110,7 @@ public class TCDFAlgorithm<T> : DeepCausalBase<T>
         // dominant input variable.
         var standardised = StandardiseColumnsLocal(data);
 
+        UsedSeed = _seed;
         var rng = Tensors.Helpers.RandomHelper.CreateSeededRandom(_seed);
         T scale = NumOps.FromDouble(Math.Sqrt(2.0 / kernelSize));
         var cov = ComputeCovarianceMatrix(standardised);

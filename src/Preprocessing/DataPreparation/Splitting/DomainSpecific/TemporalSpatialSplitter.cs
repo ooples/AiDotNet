@@ -45,7 +45,7 @@ public class TemporalSpatialSplitter<T> : DataSplitterBase<T>
     /// <param name="timeColumn">Column index for time. Default is 0.</param>
     /// <param name="xColumn">Column index for X coordinate. Default is 1.</param>
     /// <param name="yColumn">Column index for Y coordinate. Default is 2.</param>
-    /// <param name="randomSeed">Random seed for reproducibility. Default is 42.</param>
+    /// <param name="randomSeed">Seed for repeatable splits, or null (the default) to draw a random one, which <see cref="DataSplitterBase{T}.UsedSeed"/> reports.</param>
     public TemporalSpatialSplitter(
         double testSize = 0.2,
         double temporalWeight = 0.5,
@@ -53,7 +53,7 @@ public class TemporalSpatialSplitter<T> : DataSplitterBase<T>
         int timeColumn = 0,
         int xColumn = 1,
         int yColumn = 2,
-        int randomSeed = 42)
+        int? randomSeed = null)
         : base(shuffle: false, randomSeed) // No shuffle for temporal data
     {
         if (testSize <= 0 || testSize >= 1)
