@@ -78,6 +78,27 @@ public class AnomalyDetectorReferenceTests
         for (int i = 0; i < x.Rows; i++) Assert.Equal(centeredScores[i], shiftedScores[i], 1e-8);
     }
 
+    [Theory(Timeout = 120000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async System.Threading.Tasks.Task RobustPCA_StaysInsideThePlaneOfItsRows(bool center)
+    {
+        await System.Threading.Tasks.Task.Yield();
+        // Every row satisfies z = x + y, the last far out in the first column. The means of whole rows lie in that plane too,
+        // so its rows need no sparse part, and a row one unit off it in z needs one of length 1 (pursuit and split in
+        // anomaly_detectors.py).
+        var plane = new Matrix<double>(new double[,]
+        {
+            { -2, 2, 0 }, { -1, 1, 0 }, { 0, 0, 0 }, { 1, -1, 0 }, { 2, -2, 0 }, { 10, 0, 10 },
+        });
+        var detector = new RobustPCADetector<double>(lambda: 1, tolerance: 1e-12, center: center);
+        detector.Fit(plane);
+        foreach (double score in detector.ScoreAnomalies(plane).ToArray()) Assert.Equal(0.0, score, 1e-8);
+        var query = detector.ScoreAnomalies(new Matrix<double>(new double[,] { { 0, 0, 1 }, { 3, -2, 1 } }));
+        Assert.Equal(1.0, query[0], 1e-8);
+        Assert.Equal(0.0, query[1], 1e-8);
+    }
+
     /// <summary>The paper's own setting: a low-rank matrix with a few corrupted entries, which the sparse part recovers.</summary>
     [Fact(Timeout = 120000)]
     public async System.Threading.Tasks.Task RobustPCA_FindsCorruptedRowsOfLowRankData()
