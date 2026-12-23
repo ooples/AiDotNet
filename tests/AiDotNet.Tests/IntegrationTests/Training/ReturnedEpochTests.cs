@@ -62,6 +62,9 @@ public sealed class ReturnedEpochTests
     [PaperOptimizer(OptimizerKind.Adam, Epochs = 3, Source = "Test recipe: a run length in epochs.")]
     private sealed class PaperEpochsNetwork(Adam own) : PlainNetwork(own);
 
+    [PaperOptimizer(OptimizerKind.Adam, Epochs = Epochs, Source = "Test recipe: long enough to diverge.")]
+    private sealed class PaperDivergingNetwork(Adam own) : PlainNetwork(own);
+
     [PaperOptimizer(OptimizerKind.Adam, TrainingSteps = 6, Source = "Test recipe: a run length in steps.")]
     private sealed class PaperStepsNetwork(Adam own) : PlainNetwork(own);
 
@@ -74,6 +77,44 @@ public sealed class ReturnedEpochTests
         Assert.Null(unset.ConfiguredMaxIterations);
         Assert.Equal(100, unset.MaxIterations);
         Assert.Equal(7, new AdamOptions(new AdamOptions { MaxIterations = 7 }).ConfiguredMaxIterations);
+    }
+
+    /// <summary>Saving or cloning options does not turn a default length into one that was set; 100 can be set too.</summary>
+    [Theory]
+    [InlineData(null)]
+    [InlineData(100)]
+    [InlineData(7)]
+    public void SavedAndClonedOptions_KeepWhetherTheLengthWasSet(int? length)
+    {
+        var options = new AdamOptions();
+        if (length is int count) options.MaxIterations = count;
+
+        string json = Newtonsoft.Json.JsonConvert.SerializeObject(options);
+        Assert.Equal(length is not null, json.Contains("\"MaxIterations\""));
+        var loaded = Newtonsoft.Json.JsonConvert.DeserializeObject<AdamOptions>("{\"MaxIterations\":" + (length ?? 0) + "}")
+            ?? throw new InvalidOperationException("Nothing was loaded.");
+        if (length is not null) Assert.Equal(length, loaded.ConfiguredMaxIterations);
+
+        var clone = Assert.IsType<AdamOptions>(AiDotNet.Models.CloneEngine.CopyConfiguration(options));
+        Assert.Equal(length, clone.ConfiguredMaxIterations);
+        Assert.Equal(length ?? 100, clone.MaxIterations);
+    }
+
+    /// <summary>With the training loss as fitness, Adam returns the model as training left it: the last epoch.</summary>
+    [Fact(Timeout = 120000)]
+    public async Task TrainingLossAsFitness_ReportsTheLastEpoch()
+    {
+        await Task.Yield();
+        var network = new PlainNetwork(Optimizer(Epochs, diverges: true));
+        var options = new AdamOptions(Optimizer(Epochs, diverges: true).GetOptions() as AdamOptions
+            ?? throw new InvalidOperationException("Adam has its own options.")) { UseTrainingLossAsFitness = true };
+        var optimizer = new Adam(network, options);
+        var (x, y) = Data();
+        optimizer.Optimize(new OptimizationInputData<float, Tensor<float>, Tensor<float>>
+        {
+            XTrain = x, YTrain = y, XValidation = x, YValidation = y, XTest = x, YTest = y,
+        });
+        Assert.Equal(Epochs, optimizer.ReturnedEpoch);
     }
 
     [Fact]
@@ -364,6 +405,12 @@ public sealed class ReturnedEpochTests
         Assert.Equal(3 * stepsPerEpoch, epochs.CurrentStep);
         Assert.Empty(byEpochs.TrainingNotices);
         Assert.Null(epochs.GetOptions().ConfiguredMaxIterations);
+
+        // The best epoch is an earlier one, so its saved state is put back, the optimizer's options with it.
+        var diverging = new PaperDivergingNetwork(Optimizer(epochs: null, diverges: true));
+        var restored = await Build(new Builder().ConfigureModel(diverging), streaming);
+        Assert.InRange(restored.ReturnedEpoch ?? 0, 1, GoodEpochs);
+        Assert.Null(diverging.ResolveTrainingOptimizer().GetOptions().ConfiguredMaxIterations);
 
         var steps = Optimizer(epochs: null);
         var bySteps = await Build(new Builder().ConfigureModel(new PaperStepsNetwork(steps)), streaming);

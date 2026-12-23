@@ -22473,8 +22473,10 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         }
     }
 
+    // An optimizer configured for the base training step (in the model's constructor, or by an owner such as a GAN)
+    // is the model's choice as much as one its Train override passes.
     bool IOwnTrainingSetup<T>.DeclaresTrainingOptimizer
-        => TrainingOptimizer is not null || FirstOfSeveralOwnOptimizers() is not null;
+        => TrainingOptimizer is not null || FirstOfSeveralOwnOptimizers() is not null || BaseTrainOptimizerTakesPrecedence;
 
     // A GAN's loss against the discriminator, or its samples against a target, does not rank its epochs.
     bool IOwnTrainingSetup<T>.HasValidationScore

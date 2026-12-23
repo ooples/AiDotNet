@@ -312,6 +312,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
         // As the input/target path returns its best step's model: the epoch with the lowest held-out objective.
         if (bestState is not null && !lastEpochIsBest) RestoreModelState(model, bestState);
+        if (_returnedEpoch is null && trainLosses.Count > 0)
+            ReportLastEpoch(trainLosses.Count, "no epoch had a finite validation score.");
 
         var history = new Dictionary<string, List<double>> { ["train_loss"] = trainLosses };
         if (validationLosses.Count > 0) history["validation_loss"] = validationLosses;

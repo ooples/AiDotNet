@@ -4024,7 +4024,6 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     _startDistillationEpoch?.Invoke(epoch % generationEpochs);
                     streamingQat?.OnEpochStart(epoch % generationEpochs);
                     T epochLoss = numOps.Zero;
-                    long epochStartStep = globalStep;
                     int epochBatches = 0;
                     int batchInEpoch = 0;
                     long samplesInEpoch = (epoch == startEpoch && resumeSkipBatches == 0) ? resumeSkipSamples : 0L;
@@ -4512,6 +4511,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                             hasValidationLoss = true;
                         }
 
+                        // A checkpoint records the optimizer the network now steps with.
+                        if (_model is NeuralNetworks.NeuralNetworkBase<T> checkpointedNetwork) FollowModelOptimizer(checkpointedNetwork);
                         if (TryCoordinatedStreamingCheckpoint(
                             epoch,
                             batchInEpoch,
@@ -4676,10 +4677,10 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     streamingLastEpoch = epoch;
                     trainedEpoch = epoch + 1;
                     streamingLastLoss = avgEpochLoss;
-                    if (bestEpoch is not null && streamingOptions is { ValidationLoader: not null })
+                    if (streamingOptions is { ValidationLoader: not null })
                     {
                         // Each generation of born-again distillation trains a new student, so only its own epochs compete.
-                        if (epoch % generationEpochs == 0) bestEpoch = new BestEpoch();
+                        if (bestEpoch is not null && epoch % generationEpochs == 0) bestEpoch = new BestEpoch();
                         if (lastValidatedStep != globalStep)
                         {
                             lastValidatedStep = globalStep;
@@ -4688,7 +4689,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                             hasValidationLoss = true;
                         }
 
-                        if (lastValidationLoss is { } epochScore && _model is { } trained)
+                        if (bestEpoch is not null && lastValidationLoss is { } epochScore && _model is { } trained)
                         {
                             var averaged = _studentWeightAverage;
                             bestEpoch.Offer(trainedEpoch, numOps.ToDouble(AverageAcrossRanks(distBackend, epochScore)),
@@ -4725,22 +4726,15 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     }
 
                     // Check for early stopping if configured
-                    // Judge the validation loss when training computes one, otherwise the epoch's training loss, both
-                    // already at hand. An epoch that ran no validation has nothing new to judge.
-                    long validateEvery = streamingOptions?.ValidationLoader is null ? 0 : streamingOptions.ValidateEveryNSteps;
-                    bool localOptimizerEarlyStop = false;
-                    if (validateEvery <= 0 || globalStep / validateEvery != epochStartStep / validateEvery)
-                    {
-                        T monitoredLoss = validateEvery > 0 && hasValidationLoss && lastValidationLoss is { } heldOutLoss
-                            ? heldOutLoss
-                            : avgEpochLoss;
-                        // Every rank records the same mean, so a plateau learning-rate cut happens on all of them.
-                        localOptimizerEarlyStop = OptimizerBase<T, TInput, TOutput>.RecordLossAndCheckEarlyStopping(
-                            _optimizer,
-                            epoch % generationEpochs,
-                            () => AverageAcrossRanks(distBackend, monitoredLoss),
-                            DistillationEarlyStopping(_knowledgeDistillationOptions));
-                    }
+                    // Judge the validation loss the end of the epoch computed, or without validation data the epoch's
+                    // training loss.
+                    T monitoredLoss = hasValidationLoss && lastValidationLoss is { } heldOutLoss ? heldOutLoss : avgEpochLoss;
+                    // Every rank records the same mean, so a plateau learning-rate cut happens on all of them.
+                    bool localOptimizerEarlyStop = OptimizerBase<T, TInput, TOutput>.RecordLossAndCheckEarlyStopping(
+                        _optimizer,
+                        epoch % generationEpochs,
+                        () => AverageAcrossRanks(distBackend, monitoredLoss),
+                        DistillationEarlyStopping(_knowledgeDistillationOptions));
 
                     bool optimizerEarlyStop = SynchronizeDistributedStopSignal(distBackend, localOptimizerEarlyStop);
                     if (optimizerEarlyStop && generationStudent is not null && epoch / generationEpochs + 1 < distillationGenerations)
@@ -5161,8 +5155,27 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     private void InstallTrainingOptimizer(
         NeuralNetworks.NeuralNetworkBase<T> network, IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> optimizer)
     {
-        if (_trainsWithModelOptimizer && ReferenceEquals(network.ResolveTrainingOptimizer(), optimizer)) return;
+        if (_trainsWithModelOptimizer)
+        {
+            FollowModelOptimizer(network);
+            return;
+        }
+
         network.SetBaseTrainOptimizer(optimizer);
+    }
+
+    /// <summary>
+    /// Keeps an adopted optimizer the one the network steps with. After running out of memory the network may rebuild
+    /// its own optimizer smaller; reinstalling the old one would also mark it configured, so a second retry would fail.
+    /// </summary>
+    private void FollowModelOptimizer(NeuralNetworks.NeuralNetworkBase<T> network)
+    {
+        if (_trainsWithModelOptimizer && ReferenceEquals(_modelOptimizerOwner, network)
+            && network.ResolveTrainingOptimizer() is IOptimizer<T, TInput, TOutput> current
+            && !ReferenceEquals(current, _optimizer))
+        {
+            _optimizer = current;
+        }
     }
 
     private int ResolveConfiguredDirectBatchSize(int defaultBatchSize)
