@@ -57,6 +57,14 @@ public class BayesianRegressionPaperTests
             else model.Train(x, y);
 
             Close(c.GetProperty("interceptValue").GetDouble(), model.Intercept, name + ", intercept");
+            foreach (var (expected, actual) in new[]
+            {
+                (c.GetProperty("priorPrecision").GetDouble(), model.PriorPrecision), (c.GetProperty("noisePrecision").GetDouble(), model.NoisePrecision),
+            })
+            {
+                Assert.True(Math.Abs(expected - (actual ?? double.NaN)) <= 1e-6 * expected, $"{name}, precision: expected {expected:R}, got {actual:R}.");
+            }
+
             double[] coefficients = Numbers(c.GetProperty("coefficients"));
             Assert.Equal(coefficients.Length, model.Coefficients.Length);
             for (int j = 0; j < coefficients.Length; j++) Close(coefficients[j], model.Coefficients[j], $"{name}, coefficient {j}");
@@ -180,6 +188,9 @@ public class BayesianRegressionPaperTests
             Assert.Throws<ArgumentOutOfRangeException>(() => new BayesianRegression<double>(options).Train(x, y));
         }
 
-        Assert.Throws<InvalidOperationException>(() => new BayesianRegression<double>().PredictWithUncertainty(x));
+        var untrained = new BayesianRegression<double>();
+        Assert.Null(untrained.PriorPrecision);
+        Assert.Null(untrained.NoisePrecision);
+        Assert.Throws<InvalidOperationException>(() => untrained.PredictWithUncertainty(x));
     }
 }

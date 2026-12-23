@@ -11,6 +11,8 @@
    "prior": null,
    "noise": null,
    "iterations": 5,
+   "priorPrecision": 0.32851286507190564,
+   "noisePrecision": 0.9400220043784372,
    "coefficients": [
     0.4761910894183231,
     2.409474908018085
@@ -78,6 +80,8 @@
    "prior": 2.0,
    "noise": null,
    "iterations": 6,
+   "priorPrecision": 1.999999999999996,
+   "noisePrecision": 0.899197493557107,
    "coefficients": [
     0.47944557718295455,
     2.197712005372612
@@ -145,6 +149,8 @@
    "prior": null,
    "noise": 0.5,
    "iterations": 4,
+   "priorPrecision": 0.3362590212051697,
+   "noisePrecision": 0.5000000000000053,
    "coefficients": [
     0.4768061099124776,
     2.370110050028128
@@ -212,6 +218,8 @@
    "prior": 2.0,
    "noise": 0.5,
    "iterations": 2,
+   "priorPrecision": 1.9999999999999967,
+   "noisePrecision": 0.5000000000000046,
    "coefficients": [
     0.4819287115201272,
     2.0289306276674286
@@ -279,6 +287,8 @@
    "prior": null,
    "noise": null,
    "iterations": 8,
+   "priorPrecision": 0.28465433636383675,
+   "noisePrecision": 0.07318768912748039,
    "coefficients": [
     3.228377406147844e-05,
     2.5381918327927626
@@ -346,6 +356,8 @@
    "prior": 2.0,
    "noise": null,
    "iterations": 5,
+   "priorPrecision": 1.9999999999999996,
+   "noisePrecision": 0.061866260400683826,
    "coefficients": [
     3.175864971878717e-05,
     1.1449019639807945
@@ -413,6 +425,8 @@
    "prior": null,
    "noise": 0.5,
    "iterations": 4,
+   "priorPrecision": 0.22317624880117945,
+   "noisePrecision": 0.4999999999999336,
    "coefficients": [
     3.244907294605184e-05,
     2.9767767894924804
@@ -480,6 +494,8 @@
    "prior": 2.0,
    "noise": 0.5,
    "iterations": 2,
+   "priorPrecision": 1.9999999999999944,
+   "noisePrecision": 0.4999999999999324,
    "coefficients": [
     3.227926680037114e-05,
     2.5262328008272603
@@ -547,6 +563,8 @@
    "prior": null,
    "noise": null,
    "iterations": 5,
+   "priorPrecision": 0.4568910496504506,
+   "noisePrecision": 1.129257532688103,
    "coefficients": [
     0.4822003819626529,
     2.0216642850702966
@@ -614,6 +632,8 @@
    "prior": 2.0,
    "noise": null,
    "iterations": 5,
+   "priorPrecision": 1.9999999999999973,
+   "noisePrecision": 1.0979067176029838,
    "coefficients": [
     0.4828682082509001,
     1.8526781877919964
@@ -681,6 +701,8 @@
    "prior": null,
    "noise": 0.5,
    "iterations": 4,
+   "priorPrecision": 0.4797606327536524,
+   "noisePrecision": 0.5000000000000069,
    "coefficients": [
     0.4824873874709912,
     1.9519361973561635
@@ -748,6 +770,8 @@
    "prior": 2.0,
    "noise": 0.5,
    "iterations": 2,
+   "priorPrecision": 1.999999999999998,
+   "noisePrecision": 0.5000000000000063,
    "coefficients": [
     0.48354445139362096,
     1.6418006125264029
@@ -815,6 +839,8 @@
    "prior": null,
    "noise": null,
    "iterations": 16,
+   "priorPrecision": 0.8310690480845182,
+   "noisePrecision": 0.07660494559736136,
    "coefficients": [
     -5.2337873101069345e-05,
     1.3806262609358635
@@ -882,6 +908,8 @@
    "prior": 2.0,
    "noise": null,
    "iterations": 4,
+   "priorPrecision": 2.0,
+   "noisePrecision": 0.07279108891586339,
    "coefficients": [
     -9.906842325931234e-05,
     0.8423211238212327
@@ -949,6 +977,8 @@
    "prior": null,
    "noise": 0.5,
    "iterations": 4,
+   "priorPrecision": 0.3842304532586943,
+   "noisePrecision": 0.49999999999993316,
    "coefficients": [
     2.3469089621357727e-05,
     2.2538721997001434
@@ -1016,6 +1046,8 @@
    "prior": 2.0,
    "noise": 0.5,
    "iterations": 2,
+   "priorPrecision": 1.9999999999999976,
+   "noisePrecision": 0.49999999999993244,
    "coefficients": [
     -9.515929045810694e-06,
     1.8739066797939665
@@ -1083,6 +1115,8 @@
    "prior": null,
    "noise": null,
    "iterations": 4,
+   "priorPrecision": 0.17189764992215933,
+   "noisePrecision": 0.9519135312309287,
    "coefficients": [
     0.0,
     2.40083166978229
@@ -1150,6 +1184,8 @@
    "prior": 2.0,
    "noise": null,
    "iterations": 5,
+   "priorPrecision": 1.9999999999999958,
+   "noisePrecision": 0.9136021027916109,
    "coefficients": [
     0.0,
     2.1782853823197184
@@ -1217,6 +1253,8 @@
    "prior": null,
    "noise": 0.5,
    "iterations": 4,
+   "priorPrecision": 0.17335013066442762,
+   "noisePrecision": 0.5000000000000057,
    "coefficients": [
     0.0,
     2.3807153399102137
@@ -1284,6 +1322,8 @@
    "prior": 2.0,
    "noise": 0.5,
    "iterations": 2,
+   "priorPrecision": 1.9999999999999964,
+   "noisePrecision": 0.5000000000000049,
    "coefficients": [
     0.0,
     2.0102822250895294
@@ -1351,6 +1391,8 @@
    "prior": null,
    "noise": null,
    "iterations": 4,
+   "priorPrecision": 0.3284458914222137,
+   "noisePrecision": 0.9116259067105762,
    "coefficients": [
     0.6101502868213583,
     2.3790823386901225
@@ -1418,6 +1460,8 @@
    "prior": 2.0,
    "noise": null,
    "iterations": 5,
+   "priorPrecision": 1.999999999999996,
+   "noisePrecision": 0.8725631255435815,
    "coefficients": [
     0.6082190998131258,
     2.167967932709958
@@ -1485,6 +1529,8 @@
    "prior": null,
    "noise": 0.5,
    "iterations": 4,
+   "priorPrecision": 0.33550823389023454,
+   "noisePrecision": 0.5000000000000052,
    "coefficients": [
     0.6098381750906166,
     2.3423928374347875
@@ -1552,6 +1598,8 @@
    "prior": 2.0,
    "noise": 0.5,
    "iterations": 2,
+   "priorPrecision": 1.9999999999999964,
+   "noisePrecision": 0.5000000000000044,
    "coefficients": [
     0.6065287595753027,
     2.01025659913224
@@ -1619,6 +1667,8 @@
    "prior": null,
    "noise": null,
    "iterations": 4,
+   "priorPrecision": 0.23771164734834704,
+   "noisePrecision": 1.1539945668955025,
    "coefficients": [
     0.0,
     2.0372577277594743
@@ -1686,6 +1736,8 @@
    "prior": 2.0,
    "noise": null,
    "iterations": 5,
+   "priorPrecision": 1.999999999999997,
+   "noisePrecision": 1.123063894743279,
    "coefficients": [
     0.0,
     1.8479508324112246
@@ -1753,6 +1805,8 @@
    "prior": null,
    "noise": 0.5,
    "iterations": 4,
+   "priorPrecision": 0.24201128330449456,
+   "noisePrecision": 0.5000000000000073,
    "coefficients": [
     0.0,
     2.001067347333696
@@ -1820,6 +1874,8 @@
    "prior": 2.0,
    "noise": 0.5,
    "iterations": 2,
+   "priorPrecision": 1.9999999999999978,
+   "noisePrecision": 0.5000000000000068,
    "coefficients": [
     0.0,
     1.6339970333967242
@@ -1887,6 +1943,8 @@
    "prior": null,
    "noise": null,
    "iterations": 4,
+   "priorPrecision": 0.4525172118871035,
+   "noisePrecision": 1.1085683627961014,
    "coefficients": [
     0.5649959990373846,
     2.0102909405912954
@@ -1954,6 +2012,8 @@
    "prior": 2.0,
    "noise": null,
    "iterations": 5,
+   "priorPrecision": 1.9999999999999973,
+   "noisePrecision": 1.0770188717476175,
    "coefficients": [
     0.557762398623878,
     1.8375587563935432
@@ -2021,6 +2081,8 @@
    "prior": null,
    "noise": 0.5,
    "iterations": 4,
+   "priorPrecision": 0.4744844973206177,
+   "noisePrecision": 0.5000000000000068,
    "coefficients": [
     0.5621653296147935,
     1.9421795057517492
@@ -2088,6 +2150,8 @@
    "prior": 2.0,
    "noise": 0.5,
    "iterations": 2,
+   "priorPrecision": 1.999999999999998,
+   "noisePrecision": 0.5000000000000062,
    "coefficients": [
     0.5487857054528491,
     1.6299918031235143
@@ -2155,6 +2219,8 @@
    "prior": null,
    "noise": null,
    "iterations": 4,
+   "priorPrecision": 1.0820285004126575,
+   "noisePrecision": 0.07563112261121926,
    "coefficients": [
     0.5072446382298634,
     1.0144892764597362,
@@ -2223,6 +2289,8 @@
    "prior": 2.0,
    "noise": null,
    "iterations": 4,
+   "priorPrecision": 1.9999999999999996,
+   "noisePrecision": 0.07515543718883631,
    "coefficients": [
     0.45929928267847536,
     0.9185985653569559,
@@ -2291,6 +2359,8 @@
    "prior": null,
    "noise": 0.5,
    "iterations": 3,
+   "priorPrecision": 1.0936028217062972,
+   "noisePrecision": 0.49999999999993455,
    "coefficients": [
     0.5648849014413816,
     1.1297698028828271,
@@ -2359,6 +2429,8 @@
    "prior": 2.0,
    "noise": 0.5,
    "iterations": 2,
+   "priorPrecision": 1.9999999999999993,
+   "noisePrecision": 0.4999999999999345,
    "coefficients": [
     0.5554979603399711,
     1.1109959206799782,
@@ -2427,6 +2499,8 @@
    "prior": null,
    "noise": null,
    "iterations": 4,
+   "priorPrecision": 1.0822848838895,
+   "noisePrecision": 0.07562212455902126,
    "coefficients": [
     0.5071258888444412,
     1.0142517776888795,
@@ -2495,6 +2569,8 @@
    "prior": 2.0,
    "noise": null,
    "iterations": 4,
+   "priorPrecision": 1.9999999999999996,
+   "noisePrecision": 0.07514602081533657,
    "coefficients": [
     0.45921601861578254,
     0.9184320372315636,
@@ -2563,6 +2639,8 @@
    "prior": null,
    "noise": 0.5,
    "iterations": 3,
+   "priorPrecision": 1.0934797129333589,
+   "noisePrecision": 0.49999999999993455,
    "coefficients": [
     0.5647425677398779,
     1.1294851354797366,
@@ -2631,6 +2709,8 @@
    "prior": 2.0,
    "noise": 0.5,
    "iterations": 2,
+   "priorPrecision": 1.9999999999999993,
+   "noisePrecision": 0.4999999999999345,
    "coefficients": [
     0.5553636848157358,
     1.110727369631459,
@@ -2699,6 +2779,8 @@
    "prior": null,
    "noise": null,
    "iterations": 5,
+   "priorPrecision": 1.7486767378366854,
+   "noisePrecision": 0.08114435403643605,
    "coefficients": [
     0.36560474286071365,
     0.7312094857214267,
@@ -2767,6 +2849,8 @@
    "prior": 2.0,
    "noise": null,
    "iterations": 3,
+   "priorPrecision": 1.9999999999999998,
+   "noisePrecision": 0.08104015802527362,
    "coefficients": [
     0.3543829865354205,
     0.7087659730708404,
@@ -2835,6 +2919,8 @@
    "prior": null,
    "noise": 0.5,
    "iterations": 3,
+   "priorPrecision": 1.5357817072090167,
+   "noisePrecision": 0.4999999999999346,
    "coefficients": [
     0.4490586052260338,
     0.8981172104520623,
@@ -2903,6 +2989,8 @@
    "prior": 2.0,
    "noise": 0.5,
    "iterations": 2,
+   "priorPrecision": 1.9999999999999998,
+   "noisePrecision": 0.4999999999999346,
    "coefficients": [
     0.4440127807527784,
     0.8880255615055535,
@@ -2971,6 +3059,8 @@
    "prior": null,
    "noise": null,
    "iterations": 5,
+   "priorPrecision": 1.7790526580169446,
+   "noisePrecision": 0.081073743763348,
    "coefficients": [
     0.36389202248114255,
     0.7277840449622849,
@@ -3039,6 +3129,8 @@
    "prior": 2.0,
    "noise": null,
    "iterations": 3,
+   "priorPrecision": 1.9999999999999998,
+   "noisePrecision": 0.08099241976304386,
    "coefficients": [
     0.3545573278228278,
     0.7091146556456552,
@@ -3107,6 +3199,8 @@
    "prior": null,
    "noise": 0.5,
    "iterations": 3,
+   "priorPrecision": 1.5961670217895458,
+   "noisePrecision": 0.4999999999999345,
    "coefficients": [
     0.4425353861248919,
     0.8850707722497834,
@@ -3175,6 +3269,8 @@
    "prior": 2.0,
    "noise": 0.5,
    "iterations": 2,
+   "priorPrecision": 1.9999999999999998,
+   "noisePrecision": 0.49999999999993455,
    "coefficients": [
     0.43851485618939057,
     0.8770297123787819,
@@ -3243,6 +3339,8 @@
    "prior": null,
    "noise": null,
    "iterations": 7,
+   "priorPrecision": 1.535453650630525,
+   "noisePrecision": 500001.63037731225,
    "coefficients": [
     0.5442490468340145,
     0.5891133999882254,
@@ -3279,6 +3377,8 @@
    "prior": 2.0,
    "noise": null,
    "iterations": 8,
+   "priorPrecision": 1.9999999999999993,
+   "noisePrecision": 500001.14029207453,
    "coefficients": [
     0.5442490005427429,
     0.5891133872433738,
@@ -3315,6 +3415,8 @@
    "prior": null,
    "noise": 0.5,
    "iterations": 7,
+   "priorPrecision": 2.0847291733250923,
+   "noisePrecision": 0.5000000000000009,
    "coefficients": [
     0.36247086850944044,
     0.43077716482794065,
@@ -3351,6 +3453,8 @@
    "prior": 2.0,
    "noise": 0.5,
    "iterations": 2,
+   "priorPrecision": 2.0000000000000004,
+   "noisePrecision": 0.5000000000000009,
    "coefficients": [
     0.3676443691038054,
     0.4365354496248818,
@@ -3387,6 +3491,8 @@
    "prior": null,
    "noise": null,
    "iterations": 101,
+   "priorPrecision": 1.225717401244633,
+   "noisePrecision": 51.811029262084226,
    "coefficients": [
     0.9339620971017628,
     0.04394355101999148,
@@ -3423,6 +3529,8 @@
    "prior": 2.0,
    "noise": null,
    "iterations": 19,
+   "priorPrecision": 1.9999999999999998,
+   "noisePrecision": 0.7698680402422452,
    "coefficients": [
     0.42519946213113957,
     0.045653517149651046,
@@ -3459,6 +3567,8 @@
    "prior": null,
    "noise": 0.5,
    "iterations": 8,
+   "priorPrecision": 2.0758595817124523,
+   "noisePrecision": 0.5000000000000001,
    "coefficients": [
     0.31921073223208296,
     0.0363303858811006,
@@ -3495,6 +3605,8 @@
    "prior": 2.0,
    "noise": 0.5,
    "iterations": 2,
+   "priorPrecision": 2.0,
+   "noisePrecision": 0.5000000000000001,
    "coefficients": [
     0.3274804989321526,
     0.03736203694579443,
@@ -3531,6 +3643,8 @@
    "prior": null,
    "noise": null,
    "iterations": 6,
+   "priorPrecision": 1.0520166660363819,
+   "noisePrecision": 1125001.1024379788,
    "coefficients": [
     0.832739454044399,
     0.7871891096985085,
@@ -3567,6 +3681,8 @@
    "prior": 2.0,
    "noise": null,
    "iterations": 7,
+   "priorPrecision": 1.9999999999999987,
+   "noisePrecision": 1125000.919235274,
    "coefficients": [
     0.8327393590817894,
     0.7871890291343664,
@@ -3603,6 +3719,8 @@
    "prior": null,
    "noise": 0.5,
    "iterations": 5,
+   "priorPrecision": 1.2024617576407182,
+   "noisePrecision": 0.5000000000000013,
    "coefficients": [
     0.642754903775417,
     0.619687369655985,
@@ -3639,6 +3757,8 @@
    "prior": 2.0,
    "noise": 0.5,
    "iterations": 2,
+   "priorPrecision": 1.9999999999999996,
+   "noisePrecision": 0.5000000000000011,
    "coefficients": [
     0.5635524222014803,
     0.5468455963533556,
@@ -3675,6 +3795,8 @@
    "prior": null,
    "noise": null,
    "iterations": 9,
+   "priorPrecision": 0.854897776988074,
+   "noisePrecision": 625000.9069899445,
    "coefficients": [
     0.6253388312627945,
     0.36259986450429027,
@@ -3711,6 +3833,8 @@
    "prior": 2.0,
    "noise": null,
    "iterations": 16,
+   "priorPrecision": 1.9999999999999973,
+   "noisePrecision": 624998.976844195,
    "coefficients": [
     0.625338552827187,
     0.36259979032425527,
@@ -3747,6 +3871,8 @@
    "prior": null,
    "noise": 0.5,
    "iterations": 7,
+   "priorPrecision": 1.2747799842702157,
+   "noisePrecision": 0.5000000000000006,
    "coefficients": [
     0.40750401482660015,
     0.27974945427595344,
@@ -3783,6 +3909,8 @@
    "prior": 2.0,
    "noise": 0.5,
    "iterations": 2,
+   "priorPrecision": 1.9999999999999996,
+   "noisePrecision": 0.5000000000000002,
    "coefficients": [
     0.3431685510293415,
     0.24485258874931515,
@@ -3819,6 +3947,8 @@
    "prior": null,
    "noise": null,
    "iterations": 2,
+   "priorPrecision": 245875.75532091354,
+   "noisePrecision": 869340.1208491094,
    "coefficients": [
     0.0004760611196497451,
     0.0024177597065761346
@@ -3886,6 +4016,8 @@
    "prior": 2.0,
    "noise": null,
    "iterations": 2,
+   "priorPrecision": 2.000000000000001,
+   "noisePrecision": 869566.1747390071,
    "coefficients": [
     0.0004754973521751609,
     0.002453565606448803
@@ -3953,6 +4085,8 @@
    "prior": null,
    "noise": 0.5,
    "iterations": 3,
+   "priorPrecision": 173042.98702913782,
+   "noisePrecision": 0.5000000000000123,
    "coefficients": [
     1.950538886516968e-06,
     1.7123978602001227e-07
@@ -4020,6 +4154,8 @@
    "prior": 2.0,
    "noise": 0.5,
    "iterations": 2,
+   "priorPrecision": 2.000000000000001,
+   "noisePrecision": 0.5000000000000115,
    "coefficients": [
     0.0004819287115201271,
     0.0020289306276674328
@@ -4087,6 +4223,8 @@
    "prior": null,
    "noise": null,
    "iterations": 2,
+   "priorPrecision": 202375.70161645825,
+   "noisePrecision": 73196.68135616425,
    "coefficients": [
     3.2332136455508635e-08,
     0.0026665109235951296
@@ -4154,6 +4292,8 @@
    "prior": 2.0,
    "noise": null,
    "iterations": 2,
+   "priorPrecision": 2.000000000000001,
+   "noisePrecision": 73358.80852763746,
    "coefficients": [
     3.247477936408738e-08,
     0.003044983301403533
@@ -4221,6 +4361,8 @@
    "prior": null,
    "noise": 0.5,
    "iterations": 3,
+   "priorPrecision": 495137.2864817874,
+   "noisePrecision": 0.500000000000012,
    "coefficients": [
     3.102362022310253e-08,
     5.989527070580893e-08
@@ -4288,6 +4430,8 @@
    "prior": 2.0,
    "noise": 0.5,
    "iterations": 2,
+   "priorPrecision": 2.000000000000001,
+   "noisePrecision": 0.5000000000000115,
    "coefficients": [
     3.2279266800371e-08,
     0.0025262328008273265
@@ -4355,6 +4499,8 @@
    "prior": null,
    "noise": null,
    "iterations": 2,
+   "priorPrecision": 310543.59313734894,
+   "noisePrecision": 1036366.5110326812,
    "coefficients": [
     0.00048214204857294695,
     0.0020354162378876588
@@ -4422,6 +4568,8 @@
    "prior": 2.0,
    "noise": null,
    "iterations": 2,
+   "priorPrecision": 2.000000000000001,
+   "noisePrecision": 1036586.0631268828,
    "coefficients": [
     0.000481967944249495,
     0.002075732455248352
@@ -4489,6 +4637,8 @@
    "prior": null,
    "noise": 0.5,
    "iterations": 3,
+   "priorPrecision": 199700.60907087676,
+   "noisePrecision": 0.5000000000000133,
    "coefficients": [
     1.580766852376853e-06,
     8.975475171012325e-08
@@ -4556,6 +4706,8 @@
    "prior": 2.0,
    "noise": 0.5,
    "iterations": 2,
+   "priorPrecision": 2.000000000000001,
+   "noisePrecision": 0.5000000000000127,
    "coefficients": [
     0.0004835444513936211,
     0.001641800612526408
@@ -4623,6 +4775,8 @@
    "prior": null,
    "noise": null,
    "iterations": 2,
+   "priorPrecision": 315751.5588573218,
+   "noisePrecision": 78256.04123314618,
    "coefficients": [
     -9.811163518953201e-09,
     0.001870505774529636
@@ -4690,6 +4844,8 @@
    "prior": 2.0,
    "noise": null,
    "iterations": 2,
+   "priorPrecision": 2.000000000000001,
+   "noisePrecision": 78372.68336664092,
    "coefficients": [
     3.338100921952019e-08,
     0.002368050930357582
@@ -4757,6 +4913,8 @@
    "prior": null,
    "noise": 0.5,
    "iterations": 3,
+   "priorPrecision": 495501.0680989233,
+   "noisePrecision": 0.500000000000013,
    "coefficients": [
     -1.7064102743761827e-07,
     3.6260908984822616e-08
@@ -4824,6 +4982,8 @@
    "prior": 2.0,
    "noise": 0.5,
    "iterations": 2,
+   "priorPrecision": 2.000000000000001,
+   "noisePrecision": 0.5000000000000127,
    "coefficients": [
     -9.515929045805025e-09,
     0.001873906679794029
@@ -4891,6 +5051,8 @@
    "prior": null,
    "noise": null,
    "iterations": 3,
+   "priorPrecision": 476465.0239060029,
+   "noisePrecision": 0.07704068541903235,
    "coefficients": [
     0.0003035371628030587,
     1.573959295928656e-08
@@ -4958,6 +5120,8 @@
    "prior": 2.0,
    "noise": null,
    "iterations": 3,
+   "priorPrecision": 2.0000000000000004,
+   "noisePrecision": 0.07703081474333107,
    "coefficients": [
     0.0003044993081722589,
     0.0037182507775163592
@@ -5025,6 +5189,8 @@
    "prior": null,
    "noise": 0.5,
    "iterations": 3,
+   "priorPrecision": 477635.4843016345,
+   "noisePrecision": 0.4999999999999341,
    "coefficients": [
     0.0003043516294457593,
     1.0119818382223294e-07
@@ -5092,6 +5258,8 @@
    "prior": 2.0,
    "noise": 0.5,
    "iterations": 2,
+   "priorPrecision": 2.0000000000000004,
+   "noisePrecision": 0.4999999999999341,
    "coefficients": [
     0.00030449067902840293,
     0.02412196565686467
@@ -5159,6 +5327,8 @@
    "prior": null,
    "noise": null,
    "iterations": 3,
+   "priorPrecision": 476465.8738761703,
+   "noisePrecision": 0.07702310635343933,
    "coefficients": [
     0.00030352848252899843,
     1.5849276777598735e-08
@@ -5226,6 +5396,8 @@
    "prior": 2.0,
    "noise": null,
    "iterations": 3,
+   "priorPrecision": 2.0000000000000004,
+   "noisePrecision": 0.07701323737853653,
    "coefficients": [
     0.0003044908093552459,
     0.0037443878066133977
@@ -5293,6 +5465,8 @@
    "prior": null,
    "noise": 0.5,
    "iterations": 3,
+   "priorPrecision": 477636.71903850953,
+   "noisePrecision": 0.49999999999993405,
    "coefficients": [
     0.00030434314544360236,
     1.0193160269229465e-07
@@ -5360,6 +5534,8 @@
    "prior": 2.0,
    "noise": 0.5,
    "iterations": 2,
+   "priorPrecision": 2.0000000000000004,
+   "noisePrecision": 0.49999999999993405,
    "coefficients": [
     0.0003044821189192962,
     0.024297036576014015
@@ -5427,6 +5603,8 @@
    "prior": null,
    "noise": null,
    "iterations": 3,
+   "priorPrecision": 484611.2717618573,
+   "noisePrecision": 0.0820241632444228,
    "coefficients": [
     0.00023553947010641858,
     1.8775997117083678e-08
@@ -5494,6 +5672,8 @@
    "prior": 2.0,
    "noise": null,
    "iterations": 2,
+   "priorPrecision": 2.0000000000000004,
+   "noisePrecision": 0.08201218064504995,
    "coefficients": [
     0.00023645667990201955,
     0.00454474046232216
@@ -5561,6 +5741,8 @@
    "prior": null,
    "noise": 0.5,
    "iterations": 3,
+   "priorPrecision": 486112.3771698558,
+   "noisePrecision": 0.4999999999999338,
    "coefficients": [
     0.00023630550574596366,
     1.1402303811246712e-07
@@ -5628,6 +5810,8 @@
    "prior": 2.0,
    "noise": 0.5,
    "iterations": 2,
+   "priorPrecision": 2.0000000000000004,
+   "noisePrecision": 0.4999999999999338,
    "coefficients": [
     0.0002364551800395564,
     0.027694676728535254
@@ -5695,6 +5879,8 @@
    "prior": null,
    "noise": null,
    "iterations": 3,
+   "priorPrecision": 484882.56895942875,
+   "noisePrecision": 0.08200330136141795,
    "coefficients": [
     0.00023395930862570114,
     1.8379741935725555e-08
@@ -5762,6 +5948,8 @@
    "prior": 2.0,
    "noise": null,
    "iterations": 2,
+   "priorPrecision": 2.0000000000000004,
+   "noisePrecision": 0.08199190533391369,
    "coefficients": [
     0.00023482381338831373,
     0.004448541683902658
@@ -5829,6 +6017,8 @@
    "prior": null,
    "noise": 0.5,
    "iterations": 3,
+   "priorPrecision": 486308.61322415754,
+   "noisePrecision": 0.4999999999999338,
    "coefficients": [
     0.0002346815966235817,
     1.1160393547891564e-07
@@ -5896,6 +6086,8 @@
    "prior": 2.0,
    "noise": 0.5,
    "iterations": 2,
+   "priorPrecision": 2.0000000000000004,
+   "noisePrecision": 0.4999999999999338,
    "coefficients": [
     0.0002348212489864047,
     0.027114775869684915
