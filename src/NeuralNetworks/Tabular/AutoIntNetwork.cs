@@ -110,7 +110,7 @@ public partial class AutoIntNetwork<T> : TabularNeuralNetworkBase<T>
         AutoIntOptions<T>? options = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null)
-        : base(architecture, lossFunction ??= NeuralNetworkHelper<T>.GetDefaultLossFunction(architecture.TaskType), (options ??= new AutoIntOptions<T>()).MaxGradNorm)
+        : base(architecture, lossFunction ??= NeuralNetworkHelper<T>.GetDefaultLossFunction(architecture.TaskType), options ??= new AutoIntOptions<T>())
     {
         options.Validate(architecture.CalculatedInputSize);
         _options = options;
