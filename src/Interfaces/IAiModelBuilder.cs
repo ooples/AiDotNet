@@ -1984,8 +1984,7 @@ public interface IAiModelBuilder<T, TInput, TOutput>
     /// <param name="features">The training inputs.</param>
     /// <param name="labels">The training targets.</param>
     /// <param name="rowData">
-    /// The per-row data, in the row order of <paramref name="features"/>, or null for none. A third argument written as the
-    /// bare word <c>default</c> fits both overloads and does not compile; pass <c>null</c> or name the parameter.
+    /// The per-row data, in the row order of <paramref name="features"/>, or null for none.
     /// </param>
     /// <param name="cancellationToken">A token that cancels the build.</param>
     /// <returns>The built result.</returns>

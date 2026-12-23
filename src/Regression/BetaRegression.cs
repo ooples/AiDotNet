@@ -68,6 +68,8 @@ public partial class BetaRegression<T> : AsyncDecisionTreeRegressionBase<T>
 {
     private const double MuFloor = 1e-10;
     private const double MuCeiling = 1.0 - 1e-10;
+    // The standard normal quantile of MuFloor.
+    private const double ProbitFloor = -6.361340902404056;
     private const double PivotThreshold = 1e-10;
 
     /// <summary>
@@ -350,7 +352,8 @@ public partial class BetaRegression<T> : AsyncDecisionTreeRegressionBase<T>
         var oneMinusMu = Engine.Subtract(ones, mus);
         var alphas = Engine.Multiply(mus, phis);
         var betas = Engine.Multiply(oneMinusMu, phis);
-        var gPrime = LinkFunctionDerivative(mus);
+        var eta = LinkFunction(x, mus);
+        var gPrime = LinkFunctionDerivative(mus, eta);
         var ystar = Engine.Log(Engine.Divide(y, Engine.Subtract(ones, y)));
         var mustar = Engine.Subtract(Digamma(alphas), Digamma(betas));
         var v = Engine.Add(Trigamma(alphas), Trigamma(betas));
@@ -358,7 +361,6 @@ public partial class BetaRegression<T> : AsyncDecisionTreeRegressionBase<T>
         var weights = Engine.Divide(Engine.Multiply(phis, phiV), Engine.Multiply(gPrime, gPrime));
 
         // Working response
-        var eta = LinkFunction(mus);
         var z = Engine.Add(eta, Engine.Divide(Engine.Multiply(gPrime, Engine.Subtract(ystar, mustar)), phiV));
 
         // Weighted least squares
@@ -500,16 +502,19 @@ public partial class BetaRegression<T> : AsyncDecisionTreeRegressionBase<T>
     }
 
     /// <summary>
-    /// Applies the link function.
+    /// The link of the fitted means of <paramref name="x"/>: the linear predictor, within the means' bounds.
     /// </summary>
-    private Vector<T> LinkFunction(Vector<T> mu)
+    private Vector<T> LinkFunction(Matrix<T> x, Vector<T> mu)
     {
         mu = ClampMu(mu);
         var ones = Engine.Fill(mu.Length, NumOps.One);
         return _options.LinkFunction switch
         {
             BetaLinkFunction.Logit => Engine.Log(Engine.Divide(mu, Engine.Subtract(ones, mu))),
-            BetaLinkFunction.Probit => InverseStandardNormalCdf(mu),
+            // The predictor itself. The scoring step's fixed point is only the maximum of the likelihood when
+            // link(mu(eta)) = eta: an inverse normal with four digits moved the estimates by 1e-4.
+            BetaLinkFunction.Probit => Engine.Clamp(LinearPredictor(x, _meanCoefficients, _meanIntercept),
+                NumOps.FromDouble(ProbitFloor), NumOps.FromDouble(-ProbitFloor)),
             BetaLinkFunction.CLogLog => Engine.Log(Engine.Multiply(Engine.Log(Engine.Subtract(ones, mu)), NumOps.Negate(NumOps.One))),
             BetaLinkFunction.Log => Engine.Log(mu),
             _ => Engine.Log(Engine.Divide(mu, Engine.Subtract(ones, mu)))
@@ -534,16 +539,16 @@ public partial class BetaRegression<T> : AsyncDecisionTreeRegressionBase<T>
     }
 
     /// <summary>
-    /// Computes the derivative of the link function.
+    /// Computes the derivative of the link function at the means whose links are <paramref name="eta"/>.
     /// </summary>
-    private Vector<T> LinkFunctionDerivative(Vector<T> mu)
+    private Vector<T> LinkFunctionDerivative(Vector<T> mu, Vector<T> eta)
     {
         mu = ClampMu(mu);
         var oneMinusMu = Engine.Subtract(Engine.Fill(mu.Length, NumOps.One), mu);
         return _options.LinkFunction switch
         {
             BetaLinkFunction.Logit => Engine.Reciprocal(Engine.Multiply(mu, oneMinusMu)),
-            BetaLinkFunction.Probit => Engine.Reciprocal(StandardNormalPdf(InverseStandardNormalCdf(mu))),
+            BetaLinkFunction.Probit => Engine.Reciprocal(StandardNormalPdf(eta)),
             // 1 / ((1 - mu) * -log(1 - mu)), positive because log(1 - mu) is negative.
             BetaLinkFunction.CLogLog => Engine.Reciprocal(Engine.Multiply(
                 Engine.Multiply(oneMinusMu, Engine.Log(oneMinusMu)), NumOps.Negate(NumOps.One))),
@@ -563,14 +568,6 @@ public partial class BetaRegression<T> : AsyncDecisionTreeRegressionBase<T>
         // exp(-0.5 * z * z) / sqrt(2 pi)
         var exponent = Engine.Multiply(Engine.Multiply(z, NumOps.FromDouble(-0.5)), z);
         return Engine.Divide(Engine.Exp(exponent), NumOps.FromDouble(Math.Sqrt(2 * Math.PI)));
-    }
-
-    private Vector<T> InverseStandardNormalCdf(Vector<T> p)
-    {
-        // The link must be the exact inverse of the mean function: the scoring step's fixed point is only the maximum
-        // of the likelihood when link(mu(eta)) = eta. A four-digit approximation here moved the estimates by 1e-4.
-        var centred = Engine.Subtract(Engine.Multiply(p, NumOps.FromDouble(2)), Engine.Fill(p.Length, NumOps.One));
-        return Engine.Multiply(Engine.TensorErfinv(Tensor<T>.FromVector(centred)).ToVector(), NumOps.FromDouble(Math.Sqrt(2)));
     }
 
     private Vector<T> LogGamma(Vector<T> x)
