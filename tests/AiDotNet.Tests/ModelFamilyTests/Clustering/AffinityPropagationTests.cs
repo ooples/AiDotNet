@@ -11,8 +11,6 @@ public class AffinityPropagationTests : ClusteringModelTestBase
     protected override IFullModel<double, Matrix<double>, Vector<double>> CreateModel()
         => new AffinityPropagation<double>(new AffinityPropagationOptions<double>
         {
-            // No explicit preference — auto-computed from median similarity
-            // works better after normalization
             Damping = 0.9,
             MaxIterations = 500
         });
@@ -30,13 +28,13 @@ public class AffinityPropagationTests : ClusteringModelTestBase
         });
 
     // The median preference is data-dependent: with the uniform noise column, scikit-learn's AffinityPropagation
-    // (damping 0.9, on the standardized rows) finds 8 exemplars (ARI 0.4654) where it finds 3 without it, and AiDotNet
-    // matches that since the merge was removed (#2823). A fixed preference of -50 gives scikit-learn 3 exemplars
-    // and ARI 1.0 on both, so the check compares the same clustering with and without the irrelevant feature.
+    // (damping 0.9) finds more exemplars than without it, and AiDotNet matches that since the merge was removed (#2823).
+    // A low fixed preference gives 3 exemplars on both, so the check compares the same clustering with and without the
+    // irrelevant feature.
     protected override IFullModel<double, Matrix<double>, Vector<double>> CreateIrrelevantFeatureModel()
         => new AffinityPropagation<double>(new AffinityPropagationOptions<double>
         {
-            Preference = -50.0,
+            Preference = -3000.0,
             Damping = 0.9,
             MaxIterations = 500
         });

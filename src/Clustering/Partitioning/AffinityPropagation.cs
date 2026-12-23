@@ -4,6 +4,7 @@ using AiDotNet.Clustering.DistanceMetrics;
 using AiDotNet.Clustering.Interfaces;
 using AiDotNet.Clustering.Options;
 using AiDotNet.Enums;
+using AiDotNet.Extensions;
 using AiDotNet.Interfaces;
 
 namespace AiDotNet.Clustering.Partitioning;
@@ -38,10 +39,12 @@ namespace AiDotNet.Clustering.Partitioning;
 /// - Exemplars are actual data points
 /// - Works well with any similarity measure
 /// </para>
-/// <para><b>Privacy:</b> a saved file leaves the training rows out unless
-/// <see cref="ClusteringOptions{T}.SaveTrainingRows"/> is set. Without them, a loaded model labels a training row by its
-/// rule for new rows, which may differ from the row's label in <see cref="ClusteringBase{T}.Labels"/>. The
-/// exemplars, which are training rows, stay in the file. The similarity matrix is left out.</para>
+/// <para>
+/// The results are those of scikit-learn's AffinityPropagation. Columns with larger numbers count more, so scale them first
+/// (<c>ConfigurePreprocessing</c>) if they have different units.
+/// </para>
+/// <para><b>Privacy:</b> the exemplars are training rows and are part of a saved file. The similarity matrix is left out
+/// unless <see cref="ClusteringOptions{T}.SaveTrainingRows"/> is set.</para>
 /// </remarks>
 /// <example>
 /// <code>
@@ -60,7 +63,7 @@ namespace AiDotNet.Clustering.Partitioning;
 [ModelComplexity(ModelComplexity.Medium)]
 [ModelInput(typeof(Matrix<>), typeof(Vector<>))]
 [ResearchPaper("Clustering by Passing Messages Between Data Points", "https://doi.org/10.1126/science.1136800", Year = 2007, Authors = "Brendan J. Frey, Delbert Dueck")]
-public partial class AffinityPropagation<T> : ClusteringBase<T>
+public partial class AffinityPropagation<T> : ClusteringBase<T>, ITrainingNoticeSource
 {
     private readonly AffinityPropagationOptions<T> _options;
 
@@ -70,11 +73,10 @@ public partial class AffinityPropagation<T> : ClusteringBase<T>
     [AiDotNet.Attributes.Scratch] // declared in RegisterState, which leaves it out of shared files
     private Matrix<T>? _similarityMatrix;
 
-    // The standardization the similarities were computed under and the exemplars in that space: a new point joins
-    // its most similar exemplar (issue #2825)
-    private Vector<T>? _featureMeans;
-    private Vector<T>? _featureStds;
-    private Matrix<T>? _standardizedExemplars;
+    // A file without it is from a version that standardized the rows: its exemplars do not fit rows in their own units.
+    [AiDotNet.Attributes.RequiredState]
+    private int _numIterations;
+    private bool _notConverged;
 
     /// <summary>
     /// Initializes a new AffinityPropagation instance.
@@ -97,7 +99,20 @@ public partial class AffinityPropagation<T> : ClusteringBase<T>
     /// </summary>
     public Matrix<T>? SimilarityMatrix => _similarityMatrix;
 
-    /// <inheritdoc />
+    /// <summary>
+    /// Gets how often the messages were exchanged.
+    /// </summary>
+    public int NumIterations => _numIterations;
+
+    IReadOnlyList<string> ITrainingNoticeSource.TrainingNotices => !_notConverged
+        ? Array.Empty<string>()
+        : new[]
+        {
+            $"AffinityPropagation did not converge in {_numIterations} iterations. " + (NumClusters == 0
+                ? "It found no exemplars, so every label is -1. "
+                : "The exemplars and labels may be poor. ") +
+            "Increase MaxIterations or Damping, or change Preference."
+        };
 
     /// <inheritdoc />
     public override IFullModel<T, Matrix<T>, Vector<T>> WithParameters(Vector<T> parameters)
@@ -122,235 +137,261 @@ public partial class AffinityPropagation<T> : ClusteringBase<T>
     {
         x = TrainingColumns(x);
         int n = x.Rows;
+        ValidateFit(x);
+        var rows = HostDoubles.Of(x);
+        HostDoubles.RequireFinite(rows, "Input data contains NaN or Infinity values.");
         NumFeatures = x.Columns;
 
-        if (n < 2)
+        double[] similarity = Similarities(x, rows);
+        double[] preferences = Preferences(similarity, n);
+        for (int i = 0; i < n; i++) similarity[i * n + i] = preferences[i];
+        _similarityMatrix = HostDoubles.ToMatrix<T>(similarity, n, n);
+        var random = FitSeed.Start(_options.Seed, out int seed);
+        UsedSeed = seed;
+
+        int[] exemplars;
+        int[] labels;
+        _numIterations = 0;
+        _notConverged = false;
+        if (AllEqual(similarity, preferences, n))
         {
-            throw new ArgumentException("Need at least 2 samples.");
+            // Nothing tells the rows apart: each is its own cluster, or they are one.
+            bool each = n == 1 || preferences[0] > similarity[n - 1];
+            exemplars = each ? Enumerable.Range(0, n).ToArray() : new[] { 0 };
+            labels = each ? Enumerable.Range(0, n).ToArray() : new int[n];
         }
-
-        RetainLabelledTrainingRows(x);
-
-        // Skip normalization for precomputed similarity matrices — the input IS the similarity matrix
-        _featureMeans = null;
-        _featureStds = null;
-        Matrix<T> xForSimilarity = x;
-        if (_options.AffinityType != AffinityPropagationAffinityType.Precomputed)
+        else
         {
-            xForSimilarity = ClusteringTensorOps.StandardizeColumns(x, out var means, out var stds);
-            _featureMeans = means;
-            _featureStds = stds;
-        }
-
-        // Compute similarity matrix
-        var similarity = ComputeSimilarityMatrix(xForSimilarity, n);
-
-        // Set preferences (diagonal of similarity matrix)
-        T preference = _options.Preference.HasValue
-            ? NumOps.FromDouble(_options.Preference.Value)
-            : ComputeMedianSimilarity(similarity, n);
-        var eye = Engine.TensorEye<T>(n);
-        similarity = Engine.TensorWhere(eye, Engine.TensorFullLike(similarity, preference), similarity);
-        _similarityMatrix = similarity.ToMatrix();
-
-        // Initialize messages
-        var responsibility = Tensor<T>.CreateZeros(new[] { n, n });
-        var availability = Tensor<T>.CreateZeros(new[] { n, n });
-
-        // Message passing
-        T damping = NumOps.FromDouble(_options.Damping);
-        T oneMinusDamping = NumOps.Subtract(NumOps.One, damping);
-        int convergenceIterations = Math.Max(1, _options.ConvergenceIterations);
-        var history = new bool[convergenceIterations][];
-        bool[] isExemplar = new bool[n];
-        for (int iter = 0; iter < _options.MaxIterations; iter++)
-        {
-            // Update responsibilities
-            responsibility = UpdateResponsibilities(similarity, availability, responsibility, damping, oneMinusDamping);
-
-            // Update availabilities
-            availability = UpdateAvailabilities(eye, responsibility, availability, damping, oneMinusDamping);
-
-            // Exemplars: points whose self-responsibility plus self-availability is positive. Converged once every
-            // point has kept (or kept not having) that status for ConvergenceIterations iterations and at least one
-            // exemplar exists (Frey and Dueck 2007, as their reference code and scikit-learn decide it).
-            isExemplar = SelfEvidencePositive(eye, responsibility, availability);
-            history[iter % convergenceIterations] = isExemplar;
-            if (iter >= convergenceIterations && isExemplar.Any(e => e))
+            // Noise in the last digits, so that rows with equal similarities do not swap roles for ever.
+            for (int i = 0; i < similarity.Length; i++)
             {
-                bool stable = true;
-                for (int i = 0; i < n && stable; i++)
-                {
-                    int count = history.Count(h => h[i]);
-                    stable = count == 0 || count == convergenceIterations;
-                }
-
-                if (stable) break;
-            }
-        }
-
-        // Each point joins the exemplar it is most similar to; each cluster's exemplar is then the member with the
-        // largest total similarity to the other members, and the points are assigned once more
-        var exemplars = Enumerable.Range(0, n).Where(i => isExemplar[i]).ToArray();
-        var clusterIds = Enumerable.Repeat(-1, n).ToArray();
-        if (exemplars.Length > 0)
-        {
-            clusterIds = AssignToExemplars(similarity, exemplars);
-            for (int k = 0; k < exemplars.Length; k++)
-            {
-                var members = Enumerable.Range(0, n).Where(i => clusterIds[i] == k).ToArray();
-                var within = ClusteringTensorOps.SelectColumns(
-                    Tensor<T>.FromMatrix(ClusteringTensorOps.SelectRows(similarity.ToMatrix(), members)), members);
-                exemplars[k] = members[ClusteringTensorOps.ArgMax(Engine.ReduceSum(within, new[] { 0 }, false).ToVector())];
+                similarity[i] += (MachineEpsilon * similarity[i] + SmallestNormal * 100) * random.NextGaussian();
             }
 
-            clusterIds = AssignToExemplars(similarity, exemplars);
-
-            // Clusters numbered by exemplar index
-            var order = exemplars.Select((e, k) => (e, k)).OrderBy(p => p.e).ToArray();
-            var renumber = new int[exemplars.Length];
-            for (int r = 0; r < order.Length; r++) renumber[order[r].k] = r;
-            clusterIds = clusterIds.Select(c => renumber[c]).ToArray();
-            exemplars = order.Select(p => p.e).ToArray();
+            exemplars = PassMessages(similarity, n);
+            labels = exemplars.Length == 0 ? Enumerable.Repeat(-1, n).ToArray() : Refine(similarity, n, ref exemplars);
         }
 
+        // The exemplars are the clusters: their number follows from the preference (Frey and Dueck 2007).
         _exemplarIndices = exemplars;
         NumClusters = exemplars.Length;
-
-        Labels = ClusteringTensorOps.FromIntArray<T>(clusterIds);
-
-        // Set cluster centers as exemplar points. The exemplars are the clusters: affinity propagation chooses their
-        // number through the preference (Frey and Dueck 2007), so no merge follows (issue #2823).
-        ClusterCenters = ClusteringTensorOps.SelectRows(x, _exemplarIndices);
-        _standardizedExemplars = ClusteringTensorOps.SelectRows(xForSimilarity, _exemplarIndices);
-
+        Labels = ClusteringTensorOps.FromIntArray<T>(labels);
+        ClusterCenters = ClusteringTensorOps.SelectRows(x, exemplars);
         IsTrained = true;
     }
 
-    private Tensor<T> ComputeSimilarityMatrix(Matrix<T> x, int n)
+    private const double MachineEpsilon = 2.220446049250313e-16;
+    private const double SmallestNormal = 2.2250738585072014e-308;
+
+    private void ValidateFit(Matrix<T> x)
     {
-        if (_options.AffinityType == AffinityPropagationAffinityType.Precomputed)
+        if (x.Rows == 0 || x.Columns == 0) throw new ArgumentException("Affinity propagation needs at least one row and one column.");
+        if (!ColumnsAreFeatures && x.Rows != x.Columns)
         {
-            // X is already the similarity matrix
-            var precomputed = x.Columns == n ? x : x.GetSubMatrix(0, 0, n, n);
-            return Tensor<T>.FromMatrix(precomputed);
+            throw new ArgumentException($"A precomputed similarity matrix must be square, not {x.Rows}x{x.Columns}.");
         }
 
-        // Negative squared distance with a zero diagonal
-        var metric = _options.DistanceMetric ?? new EuclideanDistance<T>();
-        var distances = Tensor<T>.FromMatrix(metric.ComputePairwise(x));
-        return Engine.TensorNegate(Engine.TensorMultiply(distances, distances));
+        if (!(_options.Damping >= 0.5 && _options.Damping < 1))
+        {
+            throw new ArgumentException($"Damping must be at least 0.5 and below 1, not {_options.Damping}.");
+        }
+
+        if (_options.MaxIterations < 1) throw new ArgumentException($"MaxIterations must be at least 1, not {_options.MaxIterations}.");
+        if (_options.ConvergenceIterations < 1)
+        {
+            throw new ArgumentException($"ConvergenceIterations must be at least 1, not {_options.ConvergenceIterations}.");
+        }
+
+        if (_options.Preference is { } preference && (double.IsNaN(preference) || double.IsInfinity(preference)))
+        {
+            throw new ArgumentException($"Preference must be a finite number, not {preference}.");
+        }
+
+        if (_options.Preferences is not { } each) return;
+        if (_options.Preference is not null) throw new ArgumentException("Set Preference or Preferences, not both.");
+        if (each.Length != x.Rows) throw new ArgumentException($"Preferences has {each.Length} values for {x.Rows} rows.");
     }
 
-    private T ComputeMedianSimilarity(Tensor<T> similarity, int n)
+    // The given similarities, or minus the squared distance between each two rows.
+    private double[] Similarities(Matrix<T> x, double[] rows)
     {
-        // Median of the whole similarity matrix, diagonal included, as the Preference documentation and scikit-learn
-        // define it (mean of the two middle values for an even count)
-        var values = Engine.TensorMsort(Engine.Reshape(similarity, new[] { n * n })).ToVector();
-        int mid = values.Length / 2;
-        return values.Length % 2 == 0
-            ? NumOps.Divide(NumOps.Add(values[mid - 1], values[mid]), NumOps.FromDouble(2.0))
-            : values[mid];
+        if (!ColumnsAreFeatures) return (double[])rows.Clone();
+        var similarity = RowDistances.AllPairs(x, rows, _options.DistanceMetric);
+        for (int i = 0; i < similarity.Length; i++) similarity[i] = -(similarity[i] * similarity[i]);
+        return similarity;
     }
 
-    internal Tensor<T> UpdateResponsibilities(Tensor<T> similarity, Tensor<T> availability,
-        Tensor<T> responsibility, T damping, T oneMinusDamping)
+    private double[] Preferences(double[] similarity, int n)
     {
-        int n = similarity.Shape[0];
-        var shape = new[] { n, n };
+        if (_options.Preferences is { } given)
+        {
+            var values = HostDoubles.Of(given);
+            HostDoubles.RequireFinite(values, "Preferences contains NaN or Infinity values.");
+            return values;
+        }
 
-        // Largest and second largest (with multiplicity) of a(i,k') + s(i,k') per row
-        var sums = Engine.TensorAdd(availability, similarity);
-        var max1 = Engine.TensorBroadcastTo(Engine.ReduceMax(sums, new[] { 1 }, true), shape);
-        var first = Engine.TensorOneHot<T>(Engine.TensorArgMax(sums, 1), n);
-        var withoutFirst = Engine.TensorWhere(first, Engine.TensorFullLike(sums, NumOps.MinValue), sums);
-        var max2 = Engine.TensorBroadcastTo(Engine.ReduceMax(withoutFirst, new[] { 1 }, true), shape);
-
-        // Max over k' != k: the runner-up at the argmax position, the maximum everywhere else (with tied maxima
-        // the runner-up equals the maximum, so this is the exact exclusion of k the per-entry loop made)
-        var maxOther = Engine.TensorWhere(first, max2, max1);
-        var newResponsibility = Engine.TensorSubtract(similarity, maxOther);
-
-        // Apply damping
-        return Engine.TensorAdd(
-            Engine.TensorMultiplyScalar(responsibility, damping),
-            Engine.TensorMultiplyScalar(newResponsibility, oneMinusDamping));
+        if (_options.Preference is { } preference) return Enumerable.Repeat(preference, n).ToArray();
+        var sorted = (double[])similarity.Clone();
+        Array.Sort(sorted);
+        int middle = sorted.Length / 2;
+        double median = sorted.Length % 2 == 1 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2;
+        return Enumerable.Repeat(median, n).ToArray();
     }
 
-    private Tensor<T> UpdateAvailabilities(Tensor<T> eye, Tensor<T> responsibility, Tensor<T> availability, T damping, T oneMinusDamping)
+    private static bool AllEqual(double[] similarity, double[] preferences, int n)
     {
-        int n = responsibility.Shape[0];
-        var shape = new[] { n, n };
-        var offDiagonal = Engine.ScalarMinusTensor(NumOps.One, eye);
+        if (n == 1) return true;
+        double first = similarity[1];
+        for (int i = 0; i < n; i++)
+        {
+            if (preferences[i] != preferences[0]) return false;
+            for (int j = 0; j < n; j++)
+            {
+                if (i != j && similarity[i * n + j] != first) return false;
+            }
+        }
 
-        // Positive responsibilities r(i',k) for i' != k, and their column sums
-        var positive = Engine.TensorMultiply(Engine.TensorReLU(responsibility), offDiagonal);
-        var columnSums = Engine.TensorBroadcastTo(Engine.ReduceSum(positive, new[] { 0 }, true), shape);
-
-        // a(k,k) = sum_{i' != k} max(0, r(i',k))
-        // a(i,k) = min(0, r(k,k) + sum_{i' != i,k} max(0, r(i',k)))
-        var selfResponsibility = Engine.TensorBroadcastTo(
-            Engine.ReduceSum(Engine.TensorMultiply(responsibility, eye), new[] { 0 }, true), shape);
-        var others = Engine.TensorMin(
-            Engine.TensorSubtract(Engine.TensorAdd(selfResponsibility, columnSums), positive), NumOps.Zero);
-        var newAvailability = Engine.TensorWhere(eye, columnSums, others);
-
-        // Apply damping
-        return Engine.TensorAdd(
-            Engine.TensorMultiplyScalar(availability, damping),
-            Engine.TensorMultiplyScalar(newAvailability, oneMinusDamping));
+        return true;
     }
 
-    /// <summary>Whether r(k,k) + a(k,k) is positive for each point k.</summary>
-    private bool[] SelfEvidencePositive(Tensor<T> eye, Tensor<T> responsibility, Tensor<T> availability)
+    // Exchanges responsibilities and availabilities until the exemplars stay the same, and returns them.
+    private int[] PassMessages(double[] similarity, int n)
     {
-        var diagonal = Engine.ReduceSum(Engine.TensorMultiply(Engine.TensorAdd(responsibility, availability), eye), new[] { 0 }, false);
-        return ClusteringTensorOps.ToBoolArray(Engine.TensorGreaterThan(diagonal, NumOps.Zero).ToVector());
+        var responsibility = new double[n * n];
+        var availability = new double[n * n];
+        var support = new double[n];
+        var isExemplar = new bool[n];
+        var changed = new int[n];
+        double damping = _options.Damping;
+        _notConverged = true;
+        for (int iteration = 0; iteration < _options.MaxIterations && _notConverged; iteration++)
+        {
+            Parallel.For(0, n, i => UpdateResponsibilities(similarity, availability, responsibility, i, n, damping));
+
+            // What each candidate collects: the positive responsibilities of the others and its own responsibility.
+            Array.Clear(support, 0, n);
+            for (int i = 0; i < n; i++)
+            {
+                for (int k = 0; k < n; k++)
+                {
+                    double value = responsibility[i * n + k];
+                    support[k] += i == k ? value : Math.Max(value, 0);
+                }
+            }
+
+            Parallel.For(0, n, i =>
+            {
+                for (int k = i * n, column = 0; column < n; column++, k++)
+                {
+                    double own = responsibility[k];
+                    double fresh = column == i ? support[column] - own : Math.Min(0, support[column] - Math.Max(own, 0));
+                    availability[k] = damping * availability[k] + (1 - damping) * fresh;
+                }
+            });
+
+            // Converged once every row has kept its role for ConvergenceIterations iterations and an exemplar exists.
+            bool any = false, stable = true;
+            for (int i = 0; i < n; i++)
+            {
+                bool now = availability[i * n + i] + responsibility[i * n + i] > 0;
+                if (iteration == 0 || now != isExemplar[i]) changed[i] = iteration;
+                isExemplar[i] = now;
+                any |= now;
+                stable &= iteration - changed[i] + 1 >= _options.ConvergenceIterations;
+            }
+
+            _numIterations = iteration + 1;
+            _notConverged = !(stable && any && iteration >= _options.ConvergenceIterations);
+        }
+
+        return Enumerable.Range(0, n).Where(i => isExemplar[i]).ToArray();
     }
 
-    /// <summary>The most similar exemplar of every point; an exemplar is its own.</summary>
-    private int[] AssignToExemplars(Tensor<T> similarity, int[] exemplars)
+    // Row i: how well candidate k suits it, compared with the best other candidate.
+    internal static void UpdateResponsibilities(
+        double[] similarity, double[] availability, double[] responsibility, int i, int n, double damping)
     {
-        var assigned = Engine.TensorArgMax(ClusteringTensorOps.SelectColumns(similarity, exemplars), 1).ToArray();
+        double best = double.NegativeInfinity, second = double.NegativeInfinity;
+        int bestAt = -1, start = i * n;
+        for (int k = 0; k < n; k++)
+        {
+            double value = availability[start + k] + similarity[start + k];
+            if (value > best)
+            {
+                second = best;
+                best = value;
+                bestAt = k;
+            }
+            else if (value > second)
+            {
+                second = value;
+            }
+        }
+
+        for (int k = 0; k < n; k++)
+        {
+            double fresh = similarity[start + k] - (k == bestAt ? second : best);
+            responsibility[start + k] = damping * responsibility[start + k] + (1 - damping) * fresh;
+        }
+    }
+
+    // Each row joins its most similar exemplar, each cluster takes the member most similar to the others as its exemplar,
+    // and the rows are assigned once more. Clusters are numbered by the row of their exemplar.
+    private static int[] Refine(double[] similarity, int n, ref int[] exemplars)
+    {
+        var labels = Assign(similarity, n, exemplars);
+        for (int k = 0; k < exemplars.Length; k++)
+        {
+            var members = Enumerable.Range(0, n).Where(i => labels[i] == k).ToArray();
+            double best = double.NegativeInfinity;
+            foreach (int candidate in members)
+            {
+                double total = members.Sum(member => similarity[member * n + candidate]);
+                if (!(total > best)) continue;
+                best = total;
+                exemplars[k] = candidate;
+            }
+        }
+
+        labels = Assign(similarity, n, exemplars);
+        var rowOf = exemplars;
+        var sorted = exemplars.OrderBy(row => row).ToArray();
+        exemplars = sorted;
+        return labels.Select(k => Array.BinarySearch(sorted, rowOf[k])).ToArray();
+    }
+
+    private static int[] Assign(double[] similarity, int n, int[] exemplars)
+    {
+        var assigned = new int[n];
+        for (int i = 0; i < n; i++)
+        {
+            for (int k = 1; k < exemplars.Length; k++)
+            {
+                if (similarity[i * n + exemplars[k]] > similarity[i * n + exemplars[assigned[i]]]) assigned[i] = k;
+            }
+        }
+
         for (int k = 0; k < exemplars.Length; k++) assigned[exemplars[k]] = k;
         return assigned;
     }
 
-    /// <inheritdoc />
+    /// <summary>
+    /// Labels each row by its most similar exemplar. With precomputed similarities, <paramref name="x"/> holds the
+    /// similarity of each new row to every training row. Every label is -1 if training found no exemplars.
+    /// </summary>
     public override Vector<T> Predict(Matrix<T> x)
     {
         x = SelectedColumns(x);
         ValidateIsTrained();
-
-        if (_exemplarIndices is null || _exemplarIndices.Length == 0)
+        if (_exemplarIndices is not { Length: > 0 } exemplars || ClusterCenters is null)
         {
-            return new Vector<T>(x.Rows);
+            return ClusteringTensorOps.FromIntArray<T>(Enumerable.Repeat(-1, x.Rows).ToArray());
         }
 
-        // Training rows keep their labels; any other row joins its most similar exemplar
-        return PredictKeepingTrainingLabels(x, AssignToNearestExemplar);
-    }
-
-    /// <summary>
-    /// A new point joins the exemplar it is most similar to (scikit-learn's AffinityPropagation.predict): the nearest
-    /// exemplar in the standardized space the similarities were computed in, or, for a precomputed affinity, the
-    /// exemplar column of largest similarity.
-    /// </summary>
-    private int[] AssignToNearestExemplar(Matrix<T> x)
-    {
-        var exemplars = _exemplarIndices ?? Array.Empty<int>();
-        if (_options.AffinityType == AffinityPropagationAffinityType.Precomputed)
-        {
-            return Engine.TensorArgMax(ClusteringTensorOps.SelectColumns(Tensor<T>.FromMatrix(x), exemplars), 1).ToArray();
-        }
-
-        var rows = _featureMeans is not null && _featureStds is not null
-            ? ClusteringTensorOps.Standardize(x, _featureMeans, _featureStds)
-            : x;
-        var metric = _options.DistanceMetric ?? new EuclideanDistance<T>();
-        var standardizedExemplars = _standardizedExemplars
-            ?? throw new InvalidOperationException("The model has no exemplars; train it first.");
-        return ClusteringTensorOps.NearestCenters(metric, rows, standardizedExemplars);
+        int[] labels = ColumnsAreFeatures
+            ? ClusteringTensorOps.NearestCenters(_options.DistanceMetric ?? new EuclideanDistance<T>(), x, ClusterCenters)
+            : Engine.TensorArgMax(ClusteringTensorOps.SelectColumns(Tensor<T>.FromMatrix(x), exemplars), 1).ToArray();
+        return ClusteringTensorOps.FromIntArray<T>(labels);
     }
 
     /// <inheritdoc />
