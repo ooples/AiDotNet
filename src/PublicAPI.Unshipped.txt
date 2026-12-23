@@ -30749,4 +30749,3 @@ AiDotNet.NER.Options.SpanBasedNEROptions.NegativeSpansPerSentence.get -> int
 AiDotNet.NER.Options.SpanBasedNEROptions.NegativeSpansPerSentence.set -> void
 AiDotNet.NER.Options.SpanBasedNEROptions.UseNegativeSampling.get -> bool?
 AiDotNet.NER.Options.SpanBasedNEROptions.UseNegativeSampling.set -> void
-AiDotNet.Diffusion.StyleTransfer.UniVSTModel<T>.PropagateMask(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! frames, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! firstFrameMask) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
