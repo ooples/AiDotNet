@@ -191,6 +191,13 @@ internal sealed class TrainedStateCopy<T>
                 Values(layer, index++, target.Storage, checked((int)target.ScalarCount), target.CopyTo,
                     values => target.CopyFrom((ReadOnlySpan<T>)values));
             }
+
+            // Input-sized buffers are outside the flat parameter surface. Visit them
+            // separately so they cannot hide legacy parameters in the length check
+            // below. LiveTensor deduplicates aliases across the whole network.
+            foreach (var buffer in concrete.GetRegisteredBufferState())
+                if (buffer.StateRole == ParameterSlotRole.InputSizedState)
+                    LiveTensor(layer, index++, buffer.Tensor);
         }
 
         foreach (var child in concrete?.GetTrainedStateSubLayers() ?? layer.GetSubLayers())

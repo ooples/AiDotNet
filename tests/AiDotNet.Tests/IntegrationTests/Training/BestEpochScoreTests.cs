@@ -37,6 +37,138 @@ public sealed class BestEpochScoreTests
     private const int Classes = 3;
     private const int Rows = 30;
 
+    [Fact]
+    public void HeldOutRmse_PoolsSquaredErrorsAcrossUnevenChunks()
+    {
+        var loss = new RootMeanSquaredErrorLoss<float>();
+        using var network = Linear(1, NeuralNetworkTaskType.Regression, loss);
+        var x = new Tensor<float>(new[] { 257, Classes });
+        var y = new Tensor<float>(new[] { 257, 1 });
+        network.Predict(x);
+        network.SetParameters(new Vector<float>(new float[Classes + 1]));
+        y[256, 0] = 10;
+        var optimizer = Optimizer();
+        float whole = network.EvaluateHeldOutLoss(x, y, loss);
+        Assert.InRange(whole, 0.62f, 0.63f);
+        foreach (int chunk in new[] { 256, 128, 13 })
+            Assert.Equal(whole, optimizer.MeanHeldOutLoss(network, loss, x, y, 257, chunk), 5);
+    }
+
+    [Fact]
+    public void HeldOutCrossEntropy_WeightsSupervisedTargetsOnly()
+    {
+        var loss = new CrossEntropyWithLogitsLoss<float>();
+        using var network = Classifier();
+        var (x, y) = Labelled(indices: true);
+        network.Predict(x);
+        SetScale(network, 2);
+        for (int i = 1; i < Rows - 5; i++) y[i] = -1;
+        y[0] = 1;
+        var optimizer = Optimizer();
+        float whole = network.EvaluateHeldOutLoss(x, y, loss);
+        foreach (int chunk in new[] { 5, 7, 16 })
+            Assert.Equal(whole, optimizer.MeanHeldOutLoss(network, loss, x, y, Rows, chunk), 5);
+    }
+
+    private sealed class ObservedAdam(AdamOptions options) : Adam(null, options)
+    {
+        public void Observe(float metric) => OnFitnessObserved(metric);
+        public float Rate => CurrentLearningRate;
+        public bool Converged(double tolerance) => FitnessChangeBelow(0, 0, tolerance);
+    }
+
+    [Fact]
+    public void ScoreOverride_PreservesTheAdvancedRateAndStep()
+    {
+        var optimizer = new ObservedAdam(new AdamOptions { UseAdaptiveLearningRate = true });
+        var scheduler = Assert.IsType<AiDotNet.LearningRateSchedulers.AdaptiveFitnessScheduler>(optimizer.LearningRateScheduler);
+        optimizer.Observe(1);
+        var restore = optimizer.UseFitnessCalculator(new MeanSquaredErrorFitnessCalculator<float, Tensor<float>, Tensor<float>>());
+        optimizer.Observe(5);
+        optimizer.Observe(4);
+        double rate = optimizer.GetCurrentLearningRate();
+        restore();
+
+        Assert.Same(scheduler, optimizer.LearningRateScheduler);
+        Assert.Equal(3, scheduler.CurrentStep);
+        Assert.Equal(rate, scheduler.CurrentLearningRate);
+        Assert.Equal((float)rate, optimizer.Rate);
+        optimizer.Observe(2);
+        Assert.Equal(4, scheduler.CurrentStep);
+        Assert.True(optimizer.GetCurrentLearningRate() < rate);
+    }
+
+    [Fact]
+    public void UnchangedZeroLoss_RequiresAPositiveTolerance()
+    {
+        var optimizer = new ObservedAdam(new AdamOptions());
+        using var network = Classifier();
+        var (x, y) = Labelled(indices: true);
+        Score(network, optimizer, Splits(x, y), 1f);
+        Assert.True(optimizer.Converged(1e-5));
+        Assert.False(optimizer.Converged(0));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AntDeposits_RewardTheBetterSignedScore(bool higher)
+    {
+        var options = new AntColonyOptimizationOptions<float, Tensor<float>, Tensor<float>>();
+        if (!higher) options.FitnessCalculator = new MeanSquaredErrorFitnessCalculator<float, Tensor<float>, Tensor<float>>();
+        var ants = new AiDotNet.Optimizers.AntColonyOptimizer<float, Tensor<float>, Tensor<float>>(null, options);
+        var scores = new[] { -2f, -1f, 1f };
+        var amounts = scores.Select(score => ants.DepositAmount(score, scores)).ToArray();
+        Assert.All(amounts, a => Assert.InRange(a, 0.01f, 1f));
+        Assert.Equal(higher, amounts[2] > amounts[1]);
+        Assert.Equal(higher, amounts[1] > amounts[0]);
+    }
+
+    [Fact]
+    public void GeneticSearch_ScoresTheTestingSplitWhenRequested()
+    {
+        var calculator = new MeanSquaredErrorFitnessCalculator<double, Matrix<double>, Vector<double>>(DataSetType.Testing);
+        var algorithm = new AiDotNet.Genetics.StandardGeneticAlgorithm<double, Matrix<double>, Vector<double>>(
+            () => new AiDotNet.Regression.SimpleRegression<double>(), calculator);
+        var parameters = algorithm.GetGeneticParameters();
+        parameters.PopulationSize = 4;
+        algorithm.ConfigureGeneticParameters(parameters);
+        var x = new Matrix<double>(Rows, 2);
+        var y = new Vector<double>(Rows);
+        var test = new Vector<double>(Rows);
+        for (int row = 0; row < Rows; row++)
+        {
+            x[row, 0] = row;
+            x[row, 1] = row % 2;
+            y[row] = row * 0.5;
+            test[row] = 1000 + row;
+        }
+        algorithm.Evolve(0, new OptimizationInputData<double, Matrix<double>, Vector<double>>
+        {
+            XTrain = x, YTrain = y, XValidation = x, YValidation = y, XTest = x, YTest = test,
+        });
+        var best = algorithm.GetBestIndividual();
+        var prediction = algorithm.IndividualToModel(best).Predict(x);
+        double mse = Enumerable.Range(0, Rows).Average(i => Math.Pow(test[i] - prediction[i], 2));
+        Assert.InRange(Math.Abs(best.GetFitness() - mse), 0.0, 1e-6);
+    }
+
+    [Fact]
+    public void GeneticSearch_UsesTheExplicitScoreDirectionForTrials()
+    {
+        var options = new GeneticAlgorithmOptimizerOptions<float, Tensor<float>, Tensor<float>>
+        {
+            FitnessCalculator = new RSquaredFitnessCalculator<float, Tensor<float>, Tensor<float>>()
+        };
+        var calculator = new MeanSquaredErrorFitnessCalculator<float, Tensor<float>, Tensor<float>>();
+        var search = new AiDotNet.Optimizers.GeneticAlgorithmOptimizer<float, Tensor<float>, Tensor<float>>(
+            null, options, fitnessCalculator: calculator);
+        var result = new AiDotNet.Models.Results.OptimizationResult<float, Tensor<float>, Tensor<float>> { BestFitnessScore = 0.1f };
+        Assert.True(search.TryGetRunError(result, out float error));
+        Assert.Equal(0.1f, error);
+    }
+
+
     /// <summary>One linear layer that gives a score per class.</summary>
     private static NeuralNetwork<float> Linear(int outputs, NeuralNetworkTaskType task, ILossFunction<float> loss, Adam? own = null)
         => new(

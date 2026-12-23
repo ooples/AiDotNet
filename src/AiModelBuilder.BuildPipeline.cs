@@ -872,7 +872,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             throw;
         }
         bool stopsEarly = validatedKd.UseEarlyStopping && optimizer.GetOptions()?.UseEarlyStopping != false;
-        ReportUnusedFitnessCalculator("Distillation compares its epochs by the distillation loss on the held-out rows");
+        ReportUnusedFitnessCalculator("Distillation compares its epochs by the distillation loss on the held-out rows", optimizer.GetOptions());
         string? lastEpochReason = NoBestEpochReason(optimizer.GetOptions(), heldOut is not null && fullStudent is not null);
         var bestEpoch = lastEpochReason is null && fullStudent is not null ? new BestEpoch(fullStudent) : null;
         int trainedEpoch = 0;
@@ -3509,7 +3509,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 streamingOptions.MaxSteps = recipeSteps;
             }
 
-            ReportUnusedFitnessCalculator("Streaming training compares its epochs by the loss on the validation loader");
+            ReportUnusedFitnessCalculator("Streaming training compares its epochs by the loss on the validation loader", optimizerOptions);
             string? lastEpochReason = NoBestEpochReason(optimizerOptions, streamingOptions?.ValidationLoader is not null);
             var bestEpoch = lastEpochReason is null ? new BestEpoch(_model) : null;
             int gradientAccumulationSteps = Math.Max(1, streamingOptions?.GradientAccumulationSteps ?? 1);

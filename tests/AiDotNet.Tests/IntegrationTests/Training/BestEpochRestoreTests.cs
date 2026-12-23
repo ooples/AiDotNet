@@ -46,6 +46,29 @@ public sealed class BestEpochRestoreTests
         }
     }
 
+    private sealed class CarriedStateLayer(Tensor<float> weights, Tensor<float> bias) : GivenWeightsLayer(weights, bias)
+    {
+        public void Carry(Tensor<float> tensor)
+            => RegisterBuffer(tensor, "carry", stateRole: AiDotNet.Models.Parameters.ParameterSlotRole.InputSizedState);
+    }
+
+    [Fact]
+    public void Restore_WritesInputSizedStateIntoItsReplacement()
+    {
+        var layer = new CarriedStateLayer(Filled(1, 0.1, Hidden, Hidden), Filled(2, 0.1, Hidden));
+        using var network = Network(layer);
+        var carry = Filled(3, 1, 2, Hidden);
+        layer.Carry(carry);
+        var copy = new TrainedStateCopy<float>(network);
+        copy.Capture();
+        var replacement = Filled(4, 1, 2, Hidden);
+        layer.Carry(replacement);
+
+        copy.Restore();
+
+        Assert.Equal(carry.AsSpan().ToArray(), replacement.AsSpan().ToArray());
+    }
+
     /// <summary>A layer that reports a value it does not register, and refuses to take its values back.</summary>
     private sealed class ReadOnlyWeightsLayer(Tensor<float> weights, Tensor<float> bias) : GivenWeightsLayer(weights, bias)
     {

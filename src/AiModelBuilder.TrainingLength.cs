@@ -132,9 +132,10 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     }
 
     /// <summary>Says that a configured fitness calculator does not decide the best epoch, and what does.</summary>
-    private void ReportUnusedFitnessCalculator(string rule)
+    private void ReportUnusedFitnessCalculator(string rule, OptimizationAlgorithmOptions<T, TInput, TOutput>? options = null)
     {
-        if (_trainingCore.FitnessCalculator is { } calculator)
+        var calculator = _trainingCore.FitnessCalculator ?? (options ?? _optimizer?.GetOptions())?.FitnessCalculator;
+        if (calculator is not null && calculator is not FitnessCalculators.DefaultFitnessCalculator<T, TInput, TOutput>)
             _trainingNotices.Add($"The configured {calculator.GetType().Name.Split('`')[0]} was not used: {rule}.");
     }
 
@@ -198,7 +199,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             _epochBridge = epochBridge;
             _validationLoss = validationLoss;
             if (validationLoss is not null)
-                builder.ReportUnusedFitnessCalculator("this training compares its epochs by the loss on the held-out data");
+                builder.ReportUnusedFitnessCalculator("this training compares its epochs by the loss on the held-out data", optimizer?.GetOptions());
             _lastEpochReason = _optimizer is null
                 ? "its optimizer does not score epochs."
                 : builder.NoBestEpochReason(

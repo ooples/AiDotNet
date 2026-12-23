@@ -1011,19 +1011,36 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
     // The most rows of held-out data that fitted in memory at once.
     private int _heldOutRows = int.MaxValue;
 
-    private T MeanHeldOutLoss(
+    internal T MeanHeldOutLoss(
         NeuralNetworks.NeuralNetworkBase<T> network, ILossFunction<T> loss, Tensor<T> input, Tensor<T> target, int rows, int chunk)
     {
+        bool rootMeanSquare = loss is LossFunctions.RootMeanSquaredErrorLoss<T>;
         double sum = 0.0;
+        long weight = 0;
         for (int start = 0; start < rows; start += chunk)
         {
             int[] indices = Enumerable.Range(start, Math.Min(chunk, rows - start)).ToArray();
-            T part = network.EvaluateHeldOutLoss(
-                InputHelper<T, Tensor<T>>.GetBatch(input, indices), InputHelper<T, Tensor<T>>.GetBatch(target, indices), loss);
-            sum += NumOps.ToDouble(part) * indices.Length;
+            var batchTarget = InputHelper<T, Tensor<T>>.GetBatch(target, indices);
+            using var reduction = LossFunctions.MeanReductionCapture<T>.Begin();
+            T part = network.EvaluateHeldOutLoss(InputHelper<T, Tensor<T>>.GetBatch(input, indices), batchTarget, loss);
+
+            // Use the layout of this forward. An ignored target contributes neither
+            // a loss nor a unit to the denominator, even in an entirely masked chunk.
+            var record = reduction.Captured;
+            long count = record?.Loss.CountMeanReductionElements(batchTarget, record.Layout)
+                ?? (loss as LossFunctions.LossFunctionBase<T>)?.CountMeanReductionElements(batchTarget)
+                ?? indices.Length;
+            if (count == 0) continue;
+            double value = NumOps.ToDouble(part);
+            // RMSE applies its square root after the whole mean, including the
+            // small offset used by its training objective.
+            sum += (rootMeanSquare ? value * value : value) * count;
+            weight += count;
         }
 
-        return NumOps.FromDouble(sum / rows);
+        if (weight == 0) return NumOps.Zero;
+        double mean = sum / weight;
+        return NumOps.FromDouble(rootMeanSquare ? Math.Sqrt(mean) : mean);
     }
 
     /// <summary>Turns a loss into a score in the direction of the fitness calculator.</summary>
@@ -1061,11 +1078,12 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
     internal virtual Action UseFitnessCalculator(IFitnessCalculator<T, TInput, TOutput> calculator)
     {
         var previous = FitnessCalculator;
+        var previousOption = Options.FitnessCalculator;
         Options.FitnessCalculator = calculator;
         FitnessCalculator = calculator;
         return () =>
         {
-            Options.FitnessCalculator = previous;
+            Options.FitnessCalculator = previousOption;
             FitnessCalculator = previous;
         };
     }
@@ -2351,7 +2369,11 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
     {
         T threshold = NumOps.FromDouble(tolerance);
         if (_scoresLoss)
-            threshold = NumOps.Multiply(threshold, MathHelper.Max(NumOps.Abs(previous), NumOps.Abs(current)));
+        {
+            var scale = MathHelper.Max(NumOps.Abs(previous), NumOps.Abs(current));
+            if (NumOps.Equals(scale, NumOps.Zero)) return tolerance > 0;
+            threshold = NumOps.Multiply(threshold, scale);
+        }
         return NumOps.LessThan(NumOps.Abs(NumOps.Subtract(previous, current)), threshold);
     }
 

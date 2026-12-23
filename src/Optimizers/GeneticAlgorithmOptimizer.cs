@@ -99,6 +99,8 @@ public partial class GeneticAlgorithmOptimizer<T, TInput, TOutput> : OptimizerBa
             _geneticAlgorithm = geneticAlgorithm;
         }
 
+        // HPO and early stopping must interpret the same raw scores as evolution.
+        FitnessCalculator = _geneticAlgorithm.GetFitnessCalculator();
         InitializeAdaptiveParameters();
     }
 
@@ -182,12 +184,8 @@ public partial class GeneticAlgorithmOptimizer<T, TInput, TOutput> : OptimizerBa
 
         // Let the genetic algorithm handle the evolutionary process
         // MaxGenerations is the evolution's budget (MaxIterations, the generic optimizer cap, used to stand in for it).
-        var evolutionStats = _geneticAlgorithm.Evolve(
-            _geneticOptions.MaxGenerations,
-            inputData.XTrain,
-            inputData.YTrain,
-            inputData.XValidation,
-            inputData.YValidation);
+        FitnessCalculator = _geneticAlgorithm.GetFitnessCalculator();
+        var evolutionStats = _geneticAlgorithm.Evolve(_geneticOptions.MaxGenerations, inputData);
 
         // Convert the result to optimization result format
         var bestIndividual = _geneticAlgorithm.GetBestIndividual();

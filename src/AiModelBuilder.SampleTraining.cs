@@ -221,7 +221,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         }
         if (validation.Length > 0)
             ReportUnusedFitnessCalculator("this model compares its epochs by its own objective on the held-out samples");
-        bool lastEpochIsBest = true;
+        bool captured = false, lastEpochIsBest = true;
         int epochsWithoutImprovement = 0;
         bool earlyStop = false;
         string? stopReason = null;
@@ -276,7 +276,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     monitored = held / validation.Length;
                     validationLosses.Add(monitored);
 
-                    if (monitored < bestValidation)
+                    if (!double.IsInfinity(monitored) && monitored < bestValidation)
                     {
                         bestValidation = monitored;
                         epochsWithoutImprovement = 0;
@@ -284,6 +284,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                         if (bestState is not null)
                         {
                             bestState.Capture();
+                            captured = true;
                             _returnedEpoch = epoch + 1;
                         }
                     }
@@ -319,7 +320,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         }
 
         // As the input/target path returns its best step's model: the epoch with the lowest held-out objective.
-        if (!lastEpochIsBest) bestState?.Restore();
+        if (captured && !lastEpochIsBest) bestState?.Restore();
         if (_returnedEpoch is null && trainLosses.Count > 0)
             ReportLastEpoch(trainLosses.Count, "no epoch had a finite validation score.");
 

@@ -1633,15 +1633,18 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     {
         bool turns = calculator.IsHigherScoreBetter != FitnessCalculator.IsHigherScoreBetter;
         var restore = base.UseFitnessCalculator(calculator);
-        if (!turns || !_adaptiveSchedulerStepsOnFitness) return restore;
+        if (!turns || !_adaptiveSchedulerStepsOnFitness
+            || _learningRateScheduler is not LearningRateSchedulers.AdaptiveFitnessScheduler scheduler) return restore;
 
-        // The schedule was made for scores of the other direction and would read every improvement as a setback.
-        var previous = _learningRateScheduler;
-        _learningRateScheduler = CreateAdaptiveScheduler(GradientOptions);
+        var restoreDirection = scheduler.UseScoreDirection(calculator.IsHigherScoreBetter);
+        double previousMetric = _lastSchedulerMetric;
         return () =>
         {
             restore();
-            _learningRateScheduler = previous;
+            restoreDirection();
+            if (!ReferenceEquals(_learningRateScheduler, scheduler)) return;
+            _lastSchedulerMetric = previousMetric;
+            SetLearningRate(scheduler.CurrentLearningRate);
         };
     }
 
