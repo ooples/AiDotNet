@@ -5875,7 +5875,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
 
     /// <summary>
     /// Parameter groups whose gradients a custom-objective training step clips to <c>MaxGradNorm</c> separately, or
-    /// null to clip the layer-owned parameters as one group.
+    /// null to clip every trained parameter as one group.
     /// </summary>
     /// <remarks>Some papers clip parts of a model independently — Grad-TTS clips its encoder's and its decoder's
     /// gradients to norm 1 each. Each group's norm is computed over that group alone and only its gradients are scaled.</remarks>
@@ -6043,14 +6043,6 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     }
 
     /// <summary>
-    /// Narrows the selected training set to ordinary parameters owned by <see cref="Layers"/>.
-    /// </summary>
-    /// <remarks>
-    /// Global gradient clipping intentionally excludes model-owned extras. This matches the eager
-    /// tape path while leaving the complete selected set available for gradient publication and
-    /// optimizer updates.
-    /// </remarks>
-    /// <summary>
     /// The parameter order the fused compiled step's plan uses for this model (the order a fused optimizer checkpoint
     /// is indexed by): the same layers, extras and selection the fused step hands the compiler.
     /// </summary>
@@ -6062,7 +6054,15 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             trainableLayers, selected ?? CollectFusedExtraTrainableTensors(), selected?.ToArray());
     }
 
-    internal IReadOnlyList<Tensor<T>> CollectLayerOwnedTrainableTensorsForClipping(
+    /// <summary>
+    /// Narrows the selected training set to the parameters owned by <see cref="Layers"/> and the attached auxiliary
+    /// heads: the first part of the eager step's parameter order.
+    /// </summary>
+    /// <remarks>
+    /// Not the scope of the model's gradient clip: that is one norm over every trained parameter, as in the compiled plan
+    /// and in torch's <c>clip_grad_norm_(model.parameters())</c>.
+    /// </remarks>
+    internal IReadOnlyList<Tensor<T>> CollectLayerOwnedTrainableTensors(
         IReadOnlyList<Tensor<T>> selectedParameters)
     {
         var selectedSet = new HashSet<Tensor<T>>(
@@ -9321,7 +9321,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         {
             var singleGroup = accumClipGroups is { Count: 1 } && accumClipGroups[0] is { Count: > 0 }
                 ? accumClipGroups[0]
-                : CollectLayerOwnedTrainableTensorsForClipping(parameters);
+                : parameters;
             accumModelClip = g => ApplyGradientClipping(g, maxGradNorm, singleGroup);
         }
         Training.TapeTrainingStepper<T>.RegularizeAndClip(optimizer, parameters, gradients, OptimizerRegularizer(optimizer), accumModelClip);
@@ -10414,7 +10414,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
 
             var sourceSet = new HashSet<Tensor<T>>(sources, Helpers.TensorReferenceComparer<Tensor<T>>.Instance);
             var clipSet = new HashSet<Tensor<T>>(
-                CollectLayerOwnedTrainableTensorsForClipping(sources),
+                sources,
                 Helpers.TensorReferenceComparer<Tensor<T>>.Instance);
             bool needsNormPass = maxGradNorm > 0.0 || optimizerClipNorm > 0.0;
 
@@ -10863,15 +10863,15 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             // TrainWithGradientAccumulation step produced visibly different
             // updates whenever the gradient norm exceeded the clip threshold
             // (the Issue1296 GradientAccumulation_MatchesFullBatchGradient
-            // probe caught exactly this). Clips over the layer-collected
-            // params only — the same set TrainWithTape clips — using the
+            // probe caught exactly this). Clips over every trained
+            // parameter — the same set TrainWithTape clips — using the
             // deterministic list order for the norm reduction.
             // The optimizer's regularization goes on the side of the clips its RegularizationOrder chooses.
             double maxGradNorm = EffectiveMaxGradNormValue;
             Training.TapeTrainingStepper<T>.RegularizeAndClip(optimizer, paramsList, avgGrads,
                 OptimizerRegularizer(optimizer),
                 maxGradNorm > 0.0 && avgGrads.Count > 0
-                    ? g => ApplyGradientClipping(g, maxGradNorm, CollectLayerOwnedTrainableTensorsForClipping(paramsList))
+                    ? g => ApplyGradientClipping(g, maxGradNorm, paramsList)
                     : null);
             PublishParameterGradients(avgGrads);
             // Include extra trainable tensors in the optimizer's
@@ -17087,9 +17087,8 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     private double _fastClipEmaNorm = -1.0;
 
     /// <summary>
-    /// EMA of the global gradient norm over EVERY selected gradient (layer-owned and model-owned), used for the
-    /// optimizer's own clip bound in the adaptive streaming mode. <see cref="_fastClipEmaNorm"/> covers only the
-    /// layer-owned clip set, which the model bound applies to. Negative until the first finite step.
+    /// EMA of the global gradient norm over every selected gradient, used for the optimizer's own clip bound in the
+    /// adaptive streaming mode; <see cref="_fastClipEmaNorm"/> serves the model bound. Negative until the first finite step.
     /// </summary>
     private double _fastClipEmaNormAll = -1.0;
     private const double FastClipEmaBeta = 0.9;
@@ -17534,7 +17533,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
                     if (sources[i] is { } p) TensorScope.Detach(p);
                 var sourceSet = new HashSet<Tensor<T>>(sources, Helpers.TensorReferenceComparer<Tensor<T>>.Instance);
                 var clipSet = new HashSet<Tensor<T>>(
-                    CollectLayerOwnedTrainableTensorsForClipping(sources),
+                    sources,
                     Helpers.TensorReferenceComparer<Tensor<T>>.Instance);
 
                 T currentStepLoss = lossTensor.Length > 0 ? lossTensor[0] : NumOps.Zero;
@@ -17658,7 +17657,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
                         if (sources[i] is { } p) TensorScope.Detach(p);
                     sourceSet = new HashSet<Tensor<T>>(sources, Helpers.TensorReferenceComparer<Tensor<T>>.Instance);
                     clipSet = new HashSet<Tensor<T>>(
-                        CollectLayerOwnedTrainableTensorsForClipping(sources),
+                        sources,
                         Helpers.TensorReferenceComparer<Tensor<T>>.Instance);
 
                     LastLoss = pass1LossTensor.Length > 0 ? pass1LossTensor[0] : NumOps.Zero;
@@ -17869,7 +17868,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
                     if (sources[i] is { } p) TensorScope.Detach(p);
                 var sourceSet = new HashSet<Tensor<T>>(sources, Helpers.TensorReferenceComparer<Tensor<T>>.Instance);
                 var clipSet = new HashSet<Tensor<T>>(
-                    CollectLayerOwnedTrainableTensorsForClipping(sources),
+                    sources,
                     Helpers.TensorReferenceComparer<Tensor<T>>.Instance);
 
                 LastLoss = lossTensor.Length > 0 ? lossTensor[0] : NumOps.Zero;
@@ -17894,8 +17893,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
                 bool haveEma = emaNorm >= 0.0;
                 double emaAllNorm = _fastClipEmaNormAll;
                 bool haveEmaAll = emaAllNorm >= 0.0;
-                // Separate memberships: the model bound covers only the layer-owned clip set, while the optimizer's
-                // own bound covers every selected gradient, including model-owned extras outside the clip set.
+                // The model bound and the optimizer's own bound each take their own running norm.
                 double modelEmaScale = maxGradNorm > 0.0 && haveEma && emaNorm > maxGradNorm
                     ? maxGradNorm / (emaNorm + 1e-6)
                     : 1.0;
@@ -18337,7 +18335,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         // language-model layers).
         double effectiveModelClip = EffectiveMaxGradNormValue;
         var modelClipScope = effectiveModelClip > 0.0
-            ? CollectLayerOwnedTrainableTensorsForClipping(parameters)
+            ? CollectLayerOwnedTrainableTensors(parameters)
             : (IReadOnlyList<Tensor<T>>)Array.Empty<Tensor<T>>();
         int modelClipped = modelClipScope.Count;
 
@@ -18831,7 +18829,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             }
             else
             {
-                trainableParams = CollectLayerOwnedTrainableTensorsForClipping(selectedParameters);
+                trainableParams = CollectLayerOwnedTrainableTensors(selectedParameters);
                 if (trainableParams.Count == selectedParameters.Count)
                 {
                     extraTrainableTensors = Array.Empty<Tensor<T>>();
@@ -18851,8 +18849,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
                     extraTrainableTensors = extrasList;
                 }
             }
-            // Everything the step trains: the layers' parameters, then the ones the model owns outside Layers. The
-            // clip scope above is the only place the two differ.
+            // Everything the step trains: the layers' parameters, then the ones the model owns outside Layers.
             var stepParameters = extraTrainableTensors.Count == 0
                 ? trainableParams
                 : trainableParams.Concat(extraTrainableTensors).ToList();
@@ -19339,7 +19336,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             {
                 var singleGroup = clipGroups is { Count: 1 } && clipGroups[0] is { Count: > 0 }
                     ? clipGroups[0]
-                    : trainableParams;
+                    : stepParameters;
                 eagerModelClip = g => ApplyGradientClipping(g, maxGradNorm, singleGroup);
             }
             Training.TapeTrainingStepper<T>.RegularizeAndClip(opt, stepParameters, grads, OptimizerRegularizer(opt), eagerModelClip);
@@ -19665,7 +19662,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
 
     /// <summary>
     /// The distributed coordinator's clip of reduced (all-reduced, full) gradients: this network's global-norm clip over
-    /// its layer-owned parameters, the same call its one-process steps make. A model that clips each component by value
+    /// its trained parameters, the same call its one-process steps make. A model that clips each component by value
     /// instead keeps the coordinator's global-norm clip (false), as before.
     /// </summary>
     private bool ClipReducedGradients(
@@ -19675,7 +19672,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     {
         if (UsesElementWiseGradientClipping || maxNorm <= 0.0 || double.IsNaN(maxNorm) || double.IsInfinity(maxNorm))
             return false;
-        ApplyGradientClipping(gradients, maxNorm, CollectLayerOwnedTrainableTensorsForClipping(trainableParameters));
+        ApplyGradientClipping(gradients, maxNorm, trainableParameters);
         return true;
     }
 
@@ -20857,7 +20854,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         {
             // The eager step's order: the layers' parameters, then the model-owned ones.
             var selected = CollectModelTrainableTensors();
-            var layerOwned = CollectLayerOwnedTrainableTensorsForClipping(selected);
+            var layerOwned = CollectLayerOwnedTrainableTensors(selected);
             var owned = new HashSet<Tensor<T>>(layerOwned, Helpers.TensorReferenceComparer<Tensor<T>>.Instance);
             restoredEager.BindPendingTapeState(layerOwned.Concat(selected.Where(p => !owned.Contains(p))).ToList());
         }
@@ -21263,7 +21260,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
 
     /// <summary>
     /// Clips a custom objective's gradients the way the other entry points clip theirs: global norm at
-    /// <c>MaxGradNorm</c> over the layer-owned set (per <see cref="GradientClippingGroups"/> group when the model names
+    /// <c>MaxGradNorm</c> over every trained parameter (per <see cref="GradientClippingGroups"/> group when the model names
     /// groups), then each component to <see cref="GradientValueClip"/>.
     /// </summary>
     /// <remarks>This path used to skip clipping, so a model trained through its own objective (FastSpeech 2, AlignTTS,
@@ -21278,7 +21275,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             var groups = GradientClippingGroups(trainableParams);
             if (groups is null)
             {
-                ApplyGradientClipping(grads, maxGradNorm, CollectLayerOwnedTrainableTensorsForClipping(trainableParams));
+                ApplyGradientClipping(grads, maxGradNorm, trainableParams);
             }
             else
             {

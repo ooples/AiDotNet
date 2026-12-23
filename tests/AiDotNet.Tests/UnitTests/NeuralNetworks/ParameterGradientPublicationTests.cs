@@ -172,20 +172,20 @@ public class ParameterGradientPublicationTests
     }
 
     [Fact]
-    public void GradientClippingSelection_ExcludesExtraLayersAndRawTensors()
+    public void LayerOwnedSelection_ExcludesExtraLayersAndRawTensors()
     {
         using var network = new PublicationNetwork();
 
         var selected = network.TrainableTensors;
-        var clipped = network.LayerOwnedTensorsForClipping;
+        var layerOwned = network.LayerOwnedTensors;
 
-        Assert.NotEmpty(clipped);
-        Assert.True(clipped.Count < selected.Count);
-        Assert.All(clipped, parameter =>
+        Assert.NotEmpty(layerOwned);
+        Assert.True(layerOwned.Count < selected.Count);
+        Assert.All(layerOwned, parameter =>
             Assert.Contains(selected, candidate => ReferenceEquals(candidate, parameter)));
         Assert.All(network.ExtraLayerTensors, parameter =>
-            Assert.DoesNotContain(clipped, candidate => ReferenceEquals(candidate, parameter)));
-        Assert.DoesNotContain(clipped, candidate => ReferenceEquals(candidate, network.RawParameter));
+            Assert.DoesNotContain(layerOwned, candidate => ReferenceEquals(candidate, parameter)));
+        Assert.DoesNotContain(layerOwned, candidate => ReferenceEquals(candidate, network.RawParameter));
     }
 
     [Fact]
@@ -404,8 +404,8 @@ public class ParameterGradientPublicationTests
 
         public IReadOnlyList<Tensor<float>> TrainableTensors => CollectModelTrainableTensors();
 
-        public IReadOnlyList<Tensor<float>> LayerOwnedTensorsForClipping
-            => CollectLayerOwnedTrainableTensorsForClipping(TrainableTensors);
+        public IReadOnlyList<Tensor<float>> LayerOwnedTensors
+            => CollectLayerOwnedTrainableTensors(TrainableTensors);
 
         public IReadOnlyList<Tensor<float>> ExtraLayerTensors => _extraLayer.GetTrainableParameters();
 
