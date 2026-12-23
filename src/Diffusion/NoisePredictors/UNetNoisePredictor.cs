@@ -584,7 +584,7 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
         if (_timeConditionDim > 0)
         {
             _timeConditionProjection = new DenseLayer<T>(
-                _baseChannels, new IdentityActivation<T>(), InitializationStrategies<T>.Lazy, BiasMode.Never);
+                _baseChannels, (IActivationFunction<T>)new IdentityActivation<T>(), InitializationStrategies<T>.Lazy, BiasMode.Never);
             _timeConditionProjection.ResolveShapesOnly(new[] { _timeConditionDim });
         }
         if (_addEmbeddingInputDim > 0)
