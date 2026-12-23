@@ -89,7 +89,7 @@ public partial class AdaBoostR2Regression<T> : AsyncDecisionTreeRegressionBase<T
     /// <summary>
     /// Random number generator for creating diverse decision trees.
     /// </summary>
-    private Random _random;
+    private Random _random = null!;
 
     /// <summary>
     /// Gets the number of decision trees in the ensemble.
@@ -132,7 +132,6 @@ public partial class AdaBoostR2Regression<T> : AsyncDecisionTreeRegressionBase<T
     {
         _options = options;
         _ensemble = new List<(DecisionTreeRegression<T> Tree, T Weight)>();
-        _random = _options.Seed.HasValue ? RandomHelper.CreateSeededRandom(_options.Seed.Value) : RandomHelper.CreateSecureRandom();
     }
 
     /// <summary>
@@ -175,6 +174,8 @@ public partial class AdaBoostR2Regression<T> : AsyncDecisionTreeRegressionBase<T
     /// </remarks>
     public override async Task TrainAsync(Matrix<T> x, Vector<T> y)
     {
+        _random = AiDotNet.Helpers.FitSeed.Start(_options.Seed, out int usedSeed);
+        UsedSeed = usedSeed;
         _ensemble.Clear();
         var sampleWeights = Vector<T>.CreateDefault(y.Length, NumOps.One);
         int n = x.Rows;

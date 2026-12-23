@@ -28,8 +28,16 @@ namespace AiDotNet.Regression;
 /// </para>
 /// </remarks>
 /// <typeparam name="T">The numeric type used for calculations, typically float or double.</typeparam>
-public abstract partial class DecisionTreeRegressionBase<T> : ITreeBasedRegression<T>, IConfigurableModel<T>, IModelShape, IDirectFitModel
+public abstract partial class DecisionTreeRegressionBase<T> : IRecordsUsedSeed, ITreeBasedRegression<T>, IConfigurableModel<T>, IModelShape, IDirectFitModel
 {
+    /// <summary>
+    /// Gets the seed the last random draws came from, or null when nothing was drawn or no seed was recorded.
+    /// </summary>
+    /// <remarks>
+    /// With no seed set, a random one is drawn and kept here. Setting the seed to this value repeats the run. It is saved and loaded with the rest of the state.
+    /// </remarks>
+    public int? UsedSeed { get; private protected set; }
+
     /// <inheritdoc/>
     public virtual bool FitsInTrain => true;
 
@@ -49,6 +57,7 @@ public abstract partial class DecisionTreeRegressionBase<T> : ITreeBasedRegressi
     /// <param name="state">The registry to declare into.</param>
     protected virtual void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
     {
+        AiDotNet.Helpers.FitSeed.Declare(state, nameof(UsedSeed), () => UsedSeed, seed => UsedSeed = seed);
     }
     /// <summary>Generated state declarations for fields declared across this model's hierarchy.</summary>
     /// <param name="state">The registry to declare into.</param>
