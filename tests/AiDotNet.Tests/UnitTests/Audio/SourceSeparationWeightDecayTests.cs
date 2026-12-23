@@ -23,9 +23,9 @@ public class SourceSeparationWeightDecayTests
     private static object Create(string model) => model switch
     {
         nameof(BSRoFormer<double>) => new BSRoFormer<double>(Architecture(), new BSRoFormerOptions
-        { NumBands = 2, BandEmbeddingDim = 8, TransformerDim = 16, NumTransformerLayers = 1, NumAttentionHeads = 2, FeedForwardDim = 32, WeightDecay = Decay }),
+        { TransformerDim = 16, NumTransformerLayers = 1, NumAttentionHeads = 2, FeedForwardDim = 32, WeightDecay = Decay }),
         nameof(MelBandRoFormer<double>) => new MelBandRoFormer<double>(Architecture(), new MelBandRoFormerOptions
-        { NumMelBands = 2, BandEmbeddingDim = 8, TransformerDim = 16, NumTransformerLayers = 1, NumAttentionHeads = 2, FeedForwardDim = 32, WeightDecay = Decay }),
+        { NumMelBands = 2, TransformerDim = 16, NumTransformerLayers = 1, NumAttentionHeads = 2, FeedForwardDim = 32, WeightDecay = Decay }),
         _ => throw new System.ArgumentOutOfRangeException(nameof(model)),
     };
 

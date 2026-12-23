@@ -33,13 +33,16 @@ public class FRCRNOptions : ModelOptions, IConfigurationCopyCompletion
     #region Audio
 
     /// <summary>Gets or sets the expected audio sample rate in Hz.</summary>
+    [AiDotNet.Attributes.PaperDefault(16000, Source = "The released FRCRN_SE_16K configuration (modelscope/ClearerVoice-Studio).")]
     public int SampleRate { get; set; } = 16000;
 
     /// <summary>Gets or sets the FFT size.</summary>
+    [AiDotNet.Attributes.PaperDefault(640, Source = "The released FRCRN_SE_16K configuration (modelscope/ClearerVoice-Studio).")]
     public int FFTSize { get; set; } = 640;
 
     /// <summary>Gets or sets the hop length.</summary>
     [AiDotNet.Attributes.OptionBehaviourExempt("Only the training loss and enhancing a recording read it. FRCRNPaperTests.AudioOptions_ChangeTheEnhancement checks it.")]
+    [AiDotNet.Attributes.PaperDefault(320, Source = "The released FRCRN_SE_16K configuration (modelscope/ClearerVoice-Studio).")]
     public int HopLength { get; set; } = 320;
 
     #endregion
@@ -82,11 +85,8 @@ public class FRCRNOptions : ModelOptions, IConfigurationCopyCompletion
     #region Training
 
     /// <summary>Gets or sets the learning rate.</summary>
+    [AiDotNet.Attributes.PaperDefault(1e-3, Source = "The released FRCRN_SE_16K configuration (modelscope/ClearerVoice-Studio).")]
     public double LearningRate { get; set; } = 1e-3;
-
-    /// <summary>Gets or sets the dropout rate.</summary>
-    [Obsolete("FRCRN has no dropout. This value is ignored.")]
-    public double DropoutRate { get; set; } = 0.05;
 
     #endregion
 }

@@ -36,12 +36,15 @@ public class SpikingFullSubNetOptions : ModelOptions, IConfigurationCopyCompleti
     #region Audio
 
     /// <summary>Gets or sets the audio sample rate in Hz.</summary>
+    [AiDotNet.Attributes.PaperDefault(16000, Source = "The network the authors released (haoxiangsnr/spiking-fullsubnet).")]
     public int SampleRate { get; set; } = 16000;
 
     /// <summary>Gets or sets the FFT size.</summary>
+    [AiDotNet.Attributes.PaperDefault(512, Source = "The network the authors released (haoxiangsnr/spiking-fullsubnet).")]
     public int FftSize { get; set; } = 512;
 
     /// <summary>Gets or sets the number of samples between frames.</summary>
+    [AiDotNet.Attributes.PaperDefault(128, Source = "The network the authors released (haoxiangsnr/spiking-fullsubnet).")]
     public int HopLength { get; set; } = 128;
 
     /// <summary>Gets or sets the number of frequencies. It follows <see cref="FftSize"/> until it is set.</summary>
@@ -60,10 +63,6 @@ public class SpikingFullSubNetOptions : ModelOptions, IConfigurationCopyCompleti
 
     #region Architecture
 
-    /// <summary>Gets or sets a model variant that is not used.</summary>
-    [Obsolete("The sizes and the bands describe the network. This value is ignored.")]
-    public string Variant { get; set; } = "base";
-
     /// <summary>Gets or sets how many of the lowest frequencies the full-band model reads. Unless it is set, it is a quarter of them.</summary>
     /// <remarks>The model's output repeats over all frequencies but the highest, so this must divide their number.</remarks>
     public int FullBandInputSize
@@ -75,9 +74,11 @@ public class SpikingFullSubNetOptions : ModelOptions, IConfigurationCopyCompleti
     private int? _fullBandInputSize;
 
     /// <summary>Gets or sets the number of neurons in each full-band layer.</summary>
+    [AiDotNet.Attributes.PaperDefault(320, Source = "The network the authors released (haoxiangsnr/spiking-fullsubnet).")]
     public int FullBandHiddenSize { get; set; } = 320;
 
     /// <summary>Gets or sets the number of neurons in each sub-band layer.</summary>
+    [AiDotNet.Attributes.PaperDefault(224, Source = "The network the authors released (haoxiangsnr/spiking-fullsubnet).")]
     public int SubBandHiddenSize { get; set; } = 224;
 
     /// <summary>Gets or sets the number of full-band layers.</summary>
@@ -138,10 +139,6 @@ public class SpikingFullSubNetOptions : ModelOptions, IConfigurationCopyCompleti
     /// <summary>Gets or sets the potential at which a neuron fires.</summary>
     public double SpikingThreshold { get; set; } = 0.0;
 
-    /// <summary>Gets or sets a time constant that is not used.</summary>
-    [Obsolete("Every neuron learns a gate that decides how fast its potential leaks away. This value is ignored.")]
-    public double TimeConstant { get; set; } = 0.25;
-
     /// <summary>Gets or sets the enhancement strength (0.0-1.0).</summary>
     [AiDotNet.Attributes.OptionBehaviourExempt("Only enhancing a recording reads it. SpikingFullSubNetPaperTests.AudioOptions_ChangeTheEnhancement checks it.")]
     public double EnhancementStrength { get; set; } = 1.0;
@@ -161,15 +158,12 @@ public class SpikingFullSubNetOptions : ModelOptions, IConfigurationCopyCompleti
     #region Training
 
     /// <summary>Gets or sets the learning rate.</summary>
+    [AiDotNet.Attributes.PaperDefault(1e-3, Source = "The network the authors released (haoxiangsnr/spiking-fullsubnet).")]
     public double LearningRate { get; set; } = 1e-3;
 
     /// <summary>Gets or sets what each operation that a spike sets off adds to the training loss.</summary>
     /// <remarks>A larger value makes the neurons fire less, which saves energy.</remarks>
     public double SynapticOperationWeight { get; set; } = 1e-8;
-
-    /// <summary>Gets or sets a dropout rate that is not used.</summary>
-    [Obsolete("Spiking-FullSubNet has no dropout. This value is ignored.")]
-    public double DropoutRate { get; set; } = 0.0;
 
     #endregion
 

@@ -48,8 +48,6 @@ public class BandSplitRNNEnhancerOptions : ModelOptions, IConfigurationCopyCompl
         LearningRate = other.LearningRate;
         CopyFollowers(other);
 #pragma warning disable CS0618 // Copied for callers that still read them.
-        NumBands = other.NumBands;
-        DropoutRate = other.DropoutRate;
 #pragma warning restore CS0618
     }
 
@@ -116,10 +114,6 @@ public class BandSplitRNNEnhancerOptions : ModelOptions, IConfigurationCopyCompl
     internal int[] ResolvedBandWidths => BandWidths
         ?? SourceSeparation.BandSplitRNNNetworkLayer<double>.WidthsFor(new[] { (200, 20), (500, 6), (2000, 7) }, SampleRate, NumFreqBins);
 
-    /// <summary>Gets or sets a value the bands set.</summary>
-    [Obsolete("The bands differ in width; use BandWidths. This value is ignored.")]
-    public int NumBands { get; set; } = 24;
-
     /// <summary>Gets or sets the width of a band's vector (96 in the paper's 48 kHz model).</summary>
     public int FusionDim { get; set; } = 128;
 
@@ -127,6 +121,7 @@ public class BandSplitRNNEnhancerOptions : ModelOptions, IConfigurationCopyCompl
     public int BandRnnHiddenSize { get; set; } = 192;
 
     /// <summary>Gets or sets the number of LSTM pairs: one over the frames and one over the bands each.</summary>
+    [AiDotNet.Attributes.PaperDefault(6, Source = "ESPnet's BSRNN separator: six layers.")]
     public int NumRnnLayers { get; set; } = 6;
 
     /// <summary>Gets or sets the hidden width of the networks that write the masks and the added spectrogram.</summary>
@@ -148,10 +143,6 @@ public class BandSplitRNNEnhancerOptions : ModelOptions, IConfigurationCopyCompl
 
     /// <summary>Gets or sets the learning rate.</summary>
     public double LearningRate { get; set; } = 1e-3;
-
-    /// <summary>Gets or sets a value the published network does not have.</summary>
-    [Obsolete("Band-split RNN has no dropout. This value is ignored.")]
-    public double DropoutRate { get; set; } = 0.1;
 
     #endregion
 }

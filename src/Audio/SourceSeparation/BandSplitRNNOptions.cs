@@ -51,10 +51,6 @@ public class BandSplitRNNOptions : ModelOptions, IConfigurationCopyCompletion
         LearningRate = other.LearningRate;
         CopyFollowers(other);
 #pragma warning disable CS0618 // Copied for callers that still read them.
-        NumBands = other.NumBands;
-        NumSequenceRnnLayers = other.NumSequenceRnnLayers;
-        WeightDecay = other.WeightDecay;
-        DropoutRate = other.DropoutRate;
 #pragma warning restore CS0618
     }
 
@@ -80,10 +76,12 @@ public class BandSplitRNNOptions : ModelOptions, IConfigurationCopyCompletion
     public int AudioChannels { get; set; } = 2;
 
     /// <summary>Gets or sets the STFT window length in samples; the model rounds it up to a power of two.</summary>
+    [AiDotNet.Attributes.PaperDefault(2048, Source = "Luo and Yu 2022: 128 features per band, 12 band and sequence layers of 256 units, 3-second segments.")]
     public int FftSize { get; set; } = 2048;
 
     /// <summary>Gets or sets the number of samples between successive STFT frames.</summary>
     [AiDotNet.Attributes.OptionBehaviourExempt("Only separating a recording reads it; Predict and Train take spectrograms. BandSplitRNNPaperTests.AudioOptions_ChangeTheSeparation checks it.")]
+    [AiDotNet.Attributes.PaperDefault(512, Source = "Luo and Yu 2022: 128 features per band, 12 band and sequence layers of 256 units, 3-second segments.")]
     public int HopLength { get; set; } = 512;
 
     /// <summary>Gets or sets the number of frequency bins. Follows <see cref="FftSize"/> until it is set.</summary>
@@ -118,29 +116,24 @@ public class BandSplitRNNOptions : ModelOptions, IConfigurationCopyCompletion
         return BandSplitRNNNetworkLayer<double>.WidthsFor(scheme, SampleRate, NumFreqBins);
     }
 
-    /// <summary>Gets or sets a value the bands set.</summary>
-    [Obsolete("The bands differ in width and by source; use BandWidths. This value is ignored.")]
-    public int NumBands { get; set; } = 24;
-
     #endregion
 
     #region Network
 
     /// <summary>Gets or sets the width of a band's vector.</summary>
+    [AiDotNet.Attributes.PaperDefault(128, Source = "Luo and Yu 2022: 128 features per band, 12 band and sequence layers of 256 units, 3-second segments.")]
     public int FusionDim { get; set; } = 128;
 
     /// <summary>Gets or sets the number of LSTM pairs: one over the frames and one over the bands each.</summary>
+    [AiDotNet.Attributes.PaperDefault(12, Source = "Luo and Yu 2022: 128 features per band, 12 band and sequence layers of 256 units, 3-second segments.")]
     public int NumBandRnnLayers { get; set; } = 12;
 
     /// <summary>Gets or sets the units, in each direction, of the LSTMs over the bands.</summary>
+    [AiDotNet.Attributes.PaperDefault(256, Source = "Luo and Yu 2022: 128 features per band, 12 band and sequence layers of 256 units, 3-second segments.")]
     public int BandRnnHiddenSize { get; set; } = 256;
 
     /// <summary>Gets or sets the units, in each direction, of the LSTMs over the frames.</summary>
     public int SequenceRnnHiddenSize { get; set; } = 256;
-
-    /// <summary>Gets or sets a value <see cref="NumBandRnnLayers"/> sets.</summary>
-    [Obsolete("The LSTMs over the frames and over the bands alternate, so there are as many of each; use NumBandRnnLayers. This value is ignored.")]
-    public int NumSequenceRnnLayers { get; set; } = 6;
 
     /// <summary>Gets or sets the hidden width of the networks that write the masks. Four times <see cref="FusionDim"/> until it is set.</summary>
     public int MaskHiddenDim
@@ -163,6 +156,7 @@ public class BandSplitRNNOptions : ModelOptions, IConfigurationCopyCompletion
 
     /// <summary>Gets or sets the length, in seconds, of the pieces a recording is separated in.</summary>
     [AiDotNet.Attributes.OptionBehaviourExempt("Only separating a recording reads it; Predict and Train take spectrograms. BandSplitRNNPaperTests.AudioOptions_ChangeTheSeparation checks it.")]
+    [AiDotNet.Attributes.PaperDefault(3.0, Source = "Luo and Yu 2022: 128 features per band, 12 band and sequence layers of 256 units, 3-second segments.")]
     public double SegmentSeconds { get; set; } = 3;
 
     /// <summary>Gets or sets the share of a piece that the next one repeats, from 0 up to 1. Overlaps are averaged. The paper
@@ -185,15 +179,8 @@ public class BandSplitRNNOptions : ModelOptions, IConfigurationCopyCompletion
     #region Training
 
     /// <summary>Gets or sets the learning rate of the default optimizer.</summary>
+    [AiDotNet.Attributes.PaperDefault(1e-3, Source = "Luo and Yu 2022: 128 features per band, 12 band and sequence layers of 256 units, 3-second segments.")]
     public double LearningRate { get; set; } = 1e-3;
-
-    /// <summary>Gets or sets a value the published optimizer does not have.</summary>
-    [Obsolete("Band-split RNN trains with Adam and no weight decay. This value is ignored; pass an optimizer to use one.")]
-    public double WeightDecay { get; set; } = 1e-2;
-
-    /// <summary>Gets or sets a value the published network does not have.</summary>
-    [Obsolete("Band-split RNN has no dropout. This value is ignored.")]
-    public double DropoutRate { get; set; } = 0.0;
 
     #endregion
 }

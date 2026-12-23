@@ -52,7 +52,6 @@ public class MelBandRoFormerOptions : ModelOptions, IConfigurationCopyCompletion
         LossWindowSizes = (int[])other.LossWindowSizes.Clone();
         CopyFollowers(other);
 #pragma warning disable CS0618 // Copied for callers that still read them.
-        BandEmbeddingDim = other.BandEmbeddingDim;
 #pragma warning restore CS0618
     }
 
@@ -73,12 +72,14 @@ public class MelBandRoFormerOptions : ModelOptions, IConfigurationCopyCompletion
     #region Audio Preprocessing
 
     /// <summary>Gets or sets the sample rate, in Hz, that input audio is expected at.</summary>
+    [AiDotNet.Attributes.PaperDefault(44100, Source = "MelBandRoformer's defaults (lucidrains/BS-RoFormer).")]
     public int SampleRate { get; set; } = 44100;
 
     /// <summary>Gets or sets the number of audio channels the network reads and writes (2 for stereo).</summary>
     public int AudioChannels { get; set; } = 2;
 
     /// <summary>Gets or sets the STFT window length in samples; the model rounds it up to a power of two.</summary>
+    [AiDotNet.Attributes.PaperDefault(2048, Source = "MelBandRoformer's defaults (lucidrains/BS-RoFormer).")]
     public int FftSize { get; set; } = 2048;
 
     /// <summary>Gets or sets the number of samples between successive STFT frames: 441, or 10 ms.</summary>
@@ -99,11 +100,8 @@ public class MelBandRoFormerOptions : ModelOptions, IConfigurationCopyCompletion
     #region Bands
 
     /// <summary>Gets or sets the number of mel bands. Neighbors overlap by half.</summary>
+    [AiDotNet.Attributes.PaperDefault(60, Source = "MelBandRoformer's defaults (lucidrains/BS-RoFormer).")]
     public int NumMelBands { get; set; } = 60;
-
-    /// <summary>Gets or sets a value <see cref="TransformerDim"/> sets.</summary>
-    [Obsolete("A band's vector is as wide as the transformers; use TransformerDim. This value is ignored.")]
-    public int BandEmbeddingDim { get; set; } = 128;
 
     #endregion
 
@@ -116,6 +114,7 @@ public class MelBandRoFormerOptions : ModelOptions, IConfigurationCopyCompletion
     public int TransformerDim { get; set; } = 384;
 
     /// <summary>Gets or sets the number of heads in each attention layer.</summary>
+    [AiDotNet.Attributes.PaperDefault(8, Source = "MelBandRoformer's defaults (lucidrains/BS-RoFormer).")]
     public int NumAttentionHeads { get; set; } = 8;
 
     /// <summary>Gets or sets the width of an attention head. Until it is set, the heads share <see cref="TransformerDim"/>: 48.</summary>
@@ -140,6 +139,7 @@ public class MelBandRoFormerOptions : ModelOptions, IConfigurationCopyCompletion
     public bool UseRotaryEmbedding { get; set; } = true;
 
     /// <summary>Gets or sets the dropout rate in the transformers during training.</summary>
+    [AiDotNet.Attributes.PaperDefault(0.1, Source = "MelBandRoformer's defaults (lucidrains/BS-RoFormer).")]
     public double DropoutRate { get; set; } = 0.1;
 
     /// <summary>Gets or sets the hidden width of the networks that write the masks. Four times <see cref="TransformerDim"/> until it is set.</summary>
@@ -198,6 +198,7 @@ public class MelBandRoFormerOptions : ModelOptions, IConfigurationCopyCompletion
 
     /// <summary>Gets or sets the number of samples between the loss's windows.</summary>
     [AiDotNet.Attributes.OptionBehaviourExempt("The harness keeps the loss built from the original options (issue #3176). MelBandRoFormerPaperTests.LossOptions_ChangeTheLoss checks it.")]
+    [AiDotNet.Attributes.PaperDefault(147, Source = "MelBandRoformer's defaults (lucidrains/BS-RoFormer).")]
     public int LossHopLength { get; set; } = 147;
 
     #endregion

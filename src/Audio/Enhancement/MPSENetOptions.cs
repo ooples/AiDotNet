@@ -37,13 +37,16 @@ public class MPSENetOptions : ModelOptions, IConfigurationCopyCompletion
 
     /// <summary>Gets or sets the expected audio sample rate in Hz.</summary>
     [AiDotNet.Attributes.OptionBehaviourExempt("Only enhancing a recording reads it; Predict takes spectrograms. MPSENetPaperTests.AudioOptions_ChangeTheEnhancement checks it.")]
+    [AiDotNet.Attributes.PaperDefault(16000, Source = "The authors' config.json (yxlu-0102/MP-SENet).")]
     public int SampleRate { get; set; } = 16000;
 
     /// <summary>Gets or sets the FFT size for STFT computation.</summary>
+    [AiDotNet.Attributes.PaperDefault(400, Source = "The authors' config.json (yxlu-0102/MP-SENet).")]
     public int FFTSize { get; set; } = 400;
 
     /// <summary>Gets or sets the hop length for STFT computation.</summary>
     [AiDotNet.Attributes.OptionBehaviourExempt("Only the training loss and enhancing a recording read it. MPSENetPaperTests.AudioOptions_ChangeTheEnhancement checks it.")]
+    [AiDotNet.Attributes.PaperDefault(100, Source = "The authors' config.json (yxlu-0102/MP-SENet).")]
     public int HopLength { get; set; } = 100;
 
     /// <summary>
@@ -53,6 +56,7 @@ public class MPSENetOptions : ModelOptions, IConfigurationCopyCompletion
     /// <para><b>For Beginners:</b> A power below 1 brings loud and quiet sounds closer together, so the network does not neglect the quiet ones.</para>
     /// </remarks>
     [AiDotNet.Attributes.OptionBehaviourExempt("Only the training loss and enhancing a recording read it. MPSENetPaperTests.AudioOptions_ChangeTheEnhancement checks it.")]
+    [AiDotNet.Attributes.PaperDefault(0.3, Source = "The authors' config.json (yxlu-0102/MP-SENet).")]
     public double PowerLawCompressionExponent { get; set; } = 0.3;
 
     /// <summary>
@@ -74,11 +78,13 @@ public class MPSENetOptions : ModelOptions, IConfigurationCopyCompletion
     /// <summary>
     /// Gets or sets the channels of every hidden layer.
     /// </summary>
+    [AiDotNet.Attributes.PaperDefault(64, Source = "The authors' config.json (yxlu-0102/MP-SENet).")]
     public int HiddenDim { get; set; } = 64;
 
     /// <summary>
     /// Gets or sets the number of two-stage transformer blocks, each along time and along frequency.
     /// </summary>
+    [AiDotNet.Attributes.PaperDefault(4, Source = "The authors' config.json (yxlu-0102/MP-SENet).")]
     public int NumLayers { get; set; } = 4;
 
     /// <summary>Gets or sets the number of attention heads.</summary>
@@ -121,6 +127,7 @@ public class MPSENetOptions : ModelOptions, IConfigurationCopyCompletion
     #region Training
 
     /// <summary>Gets or sets the learning rate.</summary>
+    [AiDotNet.Attributes.PaperDefault(5e-4, Source = "The authors' config.json (yxlu-0102/MP-SENet).")]
     public double LearningRate { get; set; } = 5e-4;
 
     /// <summary>Gets or sets the dropout rate.</summary>

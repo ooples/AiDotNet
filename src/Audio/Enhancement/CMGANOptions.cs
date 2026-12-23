@@ -56,12 +56,14 @@ public class CMGANOptions : ModelOptions, IConfigurationCopyCompletion
     /// <summary>
     /// Gets or sets the FFT window size.
     /// </summary>
+    [AiDotNet.Attributes.PaperDefault(400, Source = "The authors' training script (ruizhecao96/CMGAN).")]
     public int FftSize { get; set; } = 400;
 
     /// <summary>
     /// Gets or sets the hop length between frames.
     /// </summary>
     [AiDotNet.Attributes.OptionBehaviourExempt("Only the training loss and enhancing a recording read it. CMGANPaperTests.AudioOptions_ChangeTheEnhancement checks it.")]
+    [AiDotNet.Attributes.PaperDefault(100, Source = "The authors' training script (ruizhecao96/CMGAN).")]
     public int HopLength { get; set; } = 100;
 
     /// <summary>
@@ -91,6 +93,7 @@ public class CMGANOptions : ModelOptions, IConfigurationCopyCompletion
     /// both, and the inverse is applied afterwards to restore the true levels.</para>
     /// </remarks>
     [AiDotNet.Attributes.OptionBehaviourExempt("Only the training loss and enhancing a recording read it. CMGANPaperTests.AudioOptions_ChangeTheEnhancement checks it.")]
+    [AiDotNet.Attributes.PaperDefault(0.3, Source = "The authors' training script (ruizhecao96/CMGAN).")]
     public double PowerLawCompressionExponent { get; set; } = 0.3;
 
     /// <summary>
@@ -127,6 +130,7 @@ public class CMGANOptions : ModelOptions, IConfigurationCopyCompletion
     /// width — which made the model both unfaithful to the paper and needlessly expensive:
     /// CMGAN was 54 s of training probes on the A-C shard largely because of this.</para>
     /// </remarks>
+    [AiDotNet.Attributes.PaperDefault(64, Source = "The authors' training script (ruizhecao96/CMGAN).")]
     public int ConformerDim { get; set; } = 64;
 
     /// <summary>
@@ -139,37 +143,9 @@ public class CMGANOptions : ModelOptions, IConfigurationCopyCompletion
     /// </summary>
     public int ConformerKernelSize { get; set; } = 31;
 
-    /// <summary>
-    /// Gets or sets the number of U-Net encoder channels.
-    /// </summary>
-    /// <remarks>
-    /// <para>CMGAN uses a U-Net structure where the encoder compresses the spectrogram and
-    /// the decoder reconstructs it, with skip connections preserving detail.</para>
-    /// </remarks>
-    [Obsolete("The encoder has ConformerDim channels throughout. This value is ignored.")]
-    public int[] EncoderChannels { get; set; } = [16, 32, 64, 128, 256];
-
-    /// <summary>
-    /// Gets or sets the decoder kernel size.
-    /// </summary>
-    [Obsolete("The decoders' kernels are the published ones. This value is ignored.")]
-    public int DecoderKernelSize { get; set; } = 5;
-
     #endregion
 
     #region Discriminator
-
-    /// <summary>
-    /// Gets or sets whether to use the metric discriminator during training.
-    /// </summary>
-    [Obsolete("The metric discriminator is not implemented. This value is ignored.")]
-    public bool UseDiscriminator { get; set; } = true;
-
-    /// <summary>
-    /// Gets or sets the discriminator learning rate.
-    /// </summary>
-    [Obsolete("The metric discriminator is not implemented. This value is ignored.")]
-    public double DiscriminatorLearningRate { get; set; } = 5e-4;
 
     #endregion
 
@@ -213,6 +189,7 @@ public class CMGANOptions : ModelOptions, IConfigurationCopyCompletion
     /// <summary>
     /// Gets or sets the generator learning rate.
     /// </summary>
+    [AiDotNet.Attributes.PaperDefault(5e-4, Source = "The authors' training script (ruizhecao96/CMGAN).")]
     public double LearningRate { get; set; } = 5e-4;
 
     /// <summary>

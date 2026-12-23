@@ -51,8 +51,6 @@ public class BSRoFormerOptions : ModelOptions, IConfigurationCopyCompletion
         LossWindowSizes = (int[])other.LossWindowSizes.Clone();
         CopyFollowers(other);
 #pragma warning disable CS0618 // Copied for callers that still read them.
-        BandEmbeddingDim = other.BandEmbeddingDim;
-        NumBands = other.NumBands;
 #pragma warning restore CS0618
     }
 
@@ -81,10 +79,12 @@ public class BSRoFormerOptions : ModelOptions, IConfigurationCopyCompletion
     public int AudioChannels { get; set; } = 2;
 
     /// <summary>Gets or sets the STFT window length in samples; the model rounds it up to a power of two.</summary>
+    [AiDotNet.Attributes.PaperDefault(2048, Source = "Lu et al. 2023: 12 transformer blocks of width 384 with 8 heads, a 2048-sample window every 10 ms.")]
     public int FftSize { get; set; } = 2048;
 
     /// <summary>Gets or sets the number of samples between successive STFT frames: 441, or 10 ms.</summary>
     [AiDotNet.Attributes.OptionBehaviourExempt("Only separating a recording reads it; Predict and Train take spectrograms. BSRoFormerPaperTests.AudioOptions_ChangeTheSeparation checks it.")]
+    [AiDotNet.Attributes.PaperDefault(441, Source = "Lu et al. 2023: 12 transformer blocks of width 384 with 8 heads, a 2048-sample window every 10 ms.")]
     public int HopLength { get; set; } = 441;
 
     /// <summary>Gets or sets the number of frequency bins. Follows <see cref="FftSize"/> until it is set.</summary>
@@ -126,25 +126,20 @@ public class BSRoFormerOptions : ModelOptions, IConfigurationCopyCompletion
         return widths.ToArray();
     }
 
-    /// <summary>Gets or sets a value <see cref="BandWidths"/> sets.</summary>
-    [Obsolete("BS-RoFormer's bands differ in width; use BandWidths. This value is ignored.")]
-    public int NumBands { get; set; } = 24;
-
-    /// <summary>Gets or sets a value <see cref="TransformerDim"/> sets.</summary>
-    [Obsolete("A band's vector is as wide as the transformers; use TransformerDim. This value is ignored.")]
-    public int BandEmbeddingDim { get; set; } = 128;
-
     #endregion
 
     #region Transformer Architecture
 
     /// <summary>Gets or sets the number of transformer pairs: one over the frames and one over the bands each.</summary>
+    [AiDotNet.Attributes.PaperDefault(12, Source = "Lu et al. 2023: 12 transformer blocks of width 384 with 8 heads, a 2048-sample window every 10 ms.")]
     public int NumTransformerLayers { get; set; } = 12;
 
     /// <summary>Gets or sets the width of the transformers and of a band's vector.</summary>
+    [AiDotNet.Attributes.PaperDefault(384, Source = "Lu et al. 2023: 12 transformer blocks of width 384 with 8 heads, a 2048-sample window every 10 ms.")]
     public int TransformerDim { get; set; } = 384;
 
     /// <summary>Gets or sets the number of heads in each attention layer.</summary>
+    [AiDotNet.Attributes.PaperDefault(8, Source = "Lu et al. 2023: 12 transformer blocks of width 384 with 8 heads, a 2048-sample window every 10 ms.")]
     public int NumAttentionHeads { get; set; } = 8;
 
     /// <summary>Gets or sets the width of an attention head. Until it is set, the heads share <see cref="TransformerDim"/>: 48.</summary>
@@ -169,6 +164,7 @@ public class BSRoFormerOptions : ModelOptions, IConfigurationCopyCompletion
     public bool UseRotaryEmbedding { get; set; } = true;
 
     /// <summary>Gets or sets the dropout rate in the transformers during training.</summary>
+    [AiDotNet.Attributes.PaperDefault(0.1, Source = "Lu et al. 2023: 12 transformer blocks of width 384 with 8 heads, a 2048-sample window every 10 ms.")]
     public double DropoutRate { get; set; } = 0.1;
 
     /// <summary>Gets or sets the hidden width of the networks that write the masks. Four times <see cref="TransformerDim"/> until it is set.</summary>
@@ -216,6 +212,7 @@ public class BSRoFormerOptions : ModelOptions, IConfigurationCopyCompletion
     #region Training
 
     /// <summary>Gets or sets the learning rate of the default optimizer.</summary>
+    [AiDotNet.Attributes.PaperDefault(5e-4, Source = "Lu et al. 2023: 12 transformer blocks of width 384 with 8 heads, a 2048-sample window every 10 ms.")]
     public double LearningRate { get; set; } = 5e-4;
 
     /// <summary>Gets or sets the weight decay of the default optimizer.</summary>

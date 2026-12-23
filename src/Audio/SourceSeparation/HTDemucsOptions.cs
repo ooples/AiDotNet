@@ -32,8 +32,10 @@ public class HTDemucsOptions : ModelOptions, IConfigurationCopyCompletion
 
     /// <summary>Gets or sets the sample rate, in Hz, that input audio is expected at.</summary>
     [AiDotNet.Attributes.OptionBehaviourExempt("Only separating a recording reads it; Predict and Train take whole pieces. HTDemucsPaperTests.Separation_JoinsPieces checks it.")]
+    [AiDotNet.Attributes.PaperDefault(44100, Source = "htdemucs.py's defaults (facebookresearch/demucs).")]
     public int SampleRate { get; set; } = 44100;
     /// <summary>Gets or sets the length of the spectrogram's frames in samples: a power of two.</summary>
+    [AiDotNet.Attributes.PaperDefault(4096, Source = "htdemucs.py's defaults (facebookresearch/demucs).")]
     public int FftSize { get; set; } = 4096;
     /// <summary>Gets or sets the number of samples between frames. HTDemucs needs a quarter of <see cref="FftSize"/>, which is the default.</summary>
     [AiDotNet.Attributes.OptionBehaviourExempt("Only a quarter of FftSize is valid. HTDemucsPaperTests.HopLength_IsAQuarterOfTheTransform checks it.")]
@@ -44,9 +46,6 @@ public class HTDemucsOptions : ModelOptions, IConfigurationCopyCompletion
     }
 
     private int? _hopLength;
-    /// <summary>Gets or sets the number of frequency bins per STFT frame (FftSize / 2 + 1).</summary>
-    [Obsolete("The number of frequencies follows from FftSize. This value is ignored.")]
-    public int NumFreqBins { get; set; } = 2049;
     /// <summary>Gets or sets the audio channels of a recording: 2 for stereo.</summary>
     public int NumChannels { get; set; } = 2;
 
@@ -62,21 +61,25 @@ public class HTDemucsOptions : ModelOptions, IConfigurationCopyCompletion
     /// <summary>
     /// Gets or sets the kernel size of the levels of both branches: samples of the recording, or frequencies.
     /// </summary>
+    [AiDotNet.Attributes.PaperDefault(8, Source = "htdemucs.py's defaults (facebookresearch/demucs).")]
     public int TemporalKernelSize { get; set; } = 8;
 
     /// <summary>
     /// Gets or sets the stride of those levels.
     /// </summary>
+    [AiDotNet.Attributes.PaperDefault(4, Source = "htdemucs.py's defaults (facebookresearch/demucs).")]
     public int TemporalStride { get; set; } = 4;
 
     /// <summary>
     /// Gets or sets how many times fewer channels the residual branches have inside.
     /// </summary>
+    [AiDotNet.Attributes.PaperDefault(8, Source = "htdemucs.py's defaults (facebookresearch/demucs).")]
     public int ResidualCompression { get; set; } = 8;
 
     /// <summary>
     /// Gets or sets the number of residual branches in a level.
     /// </summary>
+    [AiDotNet.Attributes.PaperDefault(2, Source = "htdemucs.py's defaults (facebookresearch/demucs).")]
     public int ResidualDepth { get; set; } = 2;
 
     /// <summary>
@@ -89,10 +92,12 @@ public class HTDemucsOptions : ModelOptions, IConfigurationCopyCompletion
     #region Transformer
 
     /// <summary>Gets or sets the number of transformer layers of each branch. Every second one attends to the other branch.</summary>
+    [AiDotNet.Attributes.PaperDefault(5, Source = "htdemucs.py's defaults (facebookresearch/demucs).")]
     public int NumTransformerLayers { get; set; } = 5;
     /// <summary>Gets or sets the width of the transformer. If it differs from the last encoder level, as in the released weights (512), linear layers convert between them.</summary>
     public int TransformerDim { get; set; } = 384;
     /// <summary>Gets or sets the number of heads in each attention layer.</summary>
+    [AiDotNet.Attributes.PaperDefault(8, Source = "htdemucs.py's defaults (facebookresearch/demucs).")]
     public int NumAttentionHeads { get; set; } = 8;
     /// <summary>Gets or sets the dropout probability of the native layers during training.</summary>
     public double DropoutRate { get; set; } = 0.0;
@@ -130,6 +135,7 @@ public class HTDemucsOptions : ModelOptions, IConfigurationCopyCompletion
     /// <summary>
     /// Gets or sets the learning rate. The paper trains with 3e-4 and fine-tunes with 1e-4.
     /// </summary>
+    [AiDotNet.Attributes.PaperDefault(3e-4, Source = "htdemucs.py's defaults (facebookresearch/demucs).")]
     public double LearningRate { get; set; } = 3e-4;
     /// <summary>Gets or sets the weight decay. The paper trains without.</summary>
     public double WeightDecay { get; set; } = 0.0;

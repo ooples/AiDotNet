@@ -59,11 +59,6 @@ public class SCNetOptions : ModelOptions, IConfigurationCopyCompletion
         LearningRate = other.LearningRate;
         WeightDecay = other.WeightDecay;
 #pragma warning disable CS0618 // Copied for callers that still read them.
-        NumClusters = other.NumClusters;
-        NumDecoderBlocks = other.NumDecoderBlocks;
-        NumAttentionHeads = other.NumAttentionHeads;
-        FeedForwardDim = other.FeedForwardDim;
-        DropoutRate = other.DropoutRate;
 #pragma warning restore CS0618
     }
 
@@ -79,6 +74,7 @@ public class SCNetOptions : ModelOptions, IConfigurationCopyCompletion
 
     /// <summary>Gets or sets the expected audio sample rate in Hz.</summary>
     [AiDotNet.Attributes.OptionBehaviourExempt("Only separating a recording reads it; Predict and Train take spectrograms. SCNetPaperTests.AudioOptions_ChangeTheSeparation checks it.")]
+    [AiDotNet.Attributes.PaperDefault(44100, Source = "Tong et al. 2024 and the authors' configuration (starrytong/SCNet).")]
     public int SampleRate { get; set; } = 44100;
 
     /// <summary>Gets or sets the audio channels: 2 for the paper's stereo music. A mono recording is copied to all of them.</summary>
@@ -86,10 +82,12 @@ public class SCNetOptions : ModelOptions, IConfigurationCopyCompletion
 
     /// <summary>Gets or sets the FFT window size (4096 in the paper).</summary>
     [AiDotNet.Attributes.OptionBehaviourExempt("Only separating a recording reads it; Predict and Train take spectrograms. SCNetPaperTests.AudioOptions_ChangeTheSeparation checks it.")]
+    [AiDotNet.Attributes.PaperDefault(4096, Source = "Tong et al. 2024 and the authors' configuration (starrytong/SCNet).")]
     public int FftSize { get; set; } = 4096;
 
     /// <summary>Gets or sets the hop length between frames (1024 in the paper).</summary>
     [AiDotNet.Attributes.OptionBehaviourExempt("Only separating a recording reads it; Predict and Train take spectrograms. SCNetPaperTests.AudioOptions_ChangeTheSeparation checks it.")]
+    [AiDotNet.Attributes.PaperDefault(1024, Source = "Tong et al. 2024 and the authors' configuration (starrytong/SCNet).")]
     public int HopLength { get; set; } = 1024;
 
     /// <summary>Gets or sets the number of frequency bins. Follows <see cref="FftSize"/> until it is set.</summary>
@@ -123,9 +121,11 @@ public class SCNetOptions : ModelOptions, IConfigurationCopyCompletion
     private int[]? _channels;
 
     /// <summary>Gets or sets the share of the frequencies in the low band, which keeps the most detail.</summary>
+    [AiDotNet.Attributes.PaperDefault(0.175, Source = "Tong et al. 2024 and the authors' configuration (starrytong/SCNet).")]
     public double LowBandRatio { get; set; } = 0.175;
 
     /// <summary>Gets or sets the share of the frequencies in the middle band. The high band has the rest.</summary>
+    [AiDotNet.Attributes.PaperDefault(0.392, Source = "Tong et al. 2024 and the authors' configuration (starrytong/SCNet).")]
     public double MidBandRatio { get; set; } = 0.392;
 
     /// <summary>Gets or sets how many times each block shrinks the low, middle and high bands.</summary>
@@ -138,12 +138,15 @@ public class SCNetOptions : ModelOptions, IConfigurationCopyCompletion
     public int[] BandDepths { get; set; } = [3, 2, 1];
 
     /// <summary>Gets or sets how many times narrower the convolution modules are inside.</summary>
+    [AiDotNet.Attributes.PaperDefault(4, Source = "Tong et al. 2024 and the authors' configuration (starrytong/SCNet).")]
     public int CompressionFactor { get; set; } = 4;
 
     /// <summary>Gets or sets the kernel size of the convolution modules.</summary>
+    [AiDotNet.Attributes.PaperDefault(3, Source = "Tong et al. 2024 and the authors' configuration (starrytong/SCNet).")]
     public int ConvKernelSize { get; set; } = 3;
 
     /// <summary>Gets or sets the number of dual-path LSTM layers. It must be even.</summary>
+    [AiDotNet.Attributes.PaperDefault(6, Source = "Tong et al. 2024 and the authors' configuration (starrytong/SCNet).")]
     public int NumDualPathLayers { get; set; } = 6;
 
     /// <summary>Gets or sets the LSTM units in each direction per channel.</summary>
@@ -152,26 +155,6 @@ public class SCNetOptions : ModelOptions, IConfigurationCopyCompletion
     #endregion
 
     #region Retired
-
-    /// <summary>Gets or sets a value SCNet does not have.</summary>
-    [Obsolete("SCNet compresses frequencies in three bands; use CompressionDim, LowBandRatio, MidBandRatio and BandStrides. This value is ignored.")]
-    public int NumClusters { get; set; } = 64;
-
-    /// <summary>Gets or sets a value <see cref="NumEncoderBlocks"/> sets.</summary>
-    [Obsolete("SCNet has a decoder block for each encoder block; use NumEncoderBlocks. This value is ignored.")]
-    public int NumDecoderBlocks { get; set; } = 6;
-
-    /// <summary>Gets or sets a value SCNet does not have.</summary>
-    [Obsolete("SCNet has LSTMs instead of attention. This value is ignored.")]
-    public int NumAttentionHeads { get; set; } = 8;
-
-    /// <summary>Gets or sets a value SCNet does not have.</summary>
-    [Obsolete("SCNet has no feed-forward layers. This value is ignored.")]
-    public int FeedForwardDim { get; set; } = 1024;
-
-    /// <summary>Gets or sets a value SCNet does not have.</summary>
-    [Obsolete("SCNet applies no dropout. This value is ignored.")]
-    public double DropoutRate { get; set; } = 0.0;
 
     #endregion
 
@@ -206,6 +189,7 @@ public class SCNetOptions : ModelOptions, IConfigurationCopyCompletion
     #region Training
 
     /// <summary>Gets or sets the Adam learning rate.</summary>
+    [AiDotNet.Attributes.PaperDefault(5e-4, Source = "Tong et al. 2024 and the authors' configuration (starrytong/SCNet).")]
     public double LearningRate { get; set; } = 5e-4;
 
     /// <summary>Gets or sets the optional weight decay for custom optimizers.</summary>

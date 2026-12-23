@@ -45,17 +45,20 @@ public class FullSubNetPlusOptions : ModelOptions, IConfigurationCopyCompletion
     /// <summary>
     /// Gets or sets the audio sample rate in Hz.
     /// </summary>
+    [AiDotNet.Attributes.PaperDefault(16000, Source = "The authors' train.toml (RookieJunChen/FullSubNet-plus).")]
     public int SampleRate { get; set; } = 16000;
 
     /// <summary>
     /// Gets or sets the FFT window size.
     /// </summary>
+    [AiDotNet.Attributes.PaperDefault(512, Source = "The authors' train.toml (RookieJunChen/FullSubNet-plus).")]
     public int FftSize { get; set; } = 512;
 
     /// <summary>
     /// Gets or sets the number of samples between frames.
     /// </summary>
     [AiDotNet.Attributes.OptionBehaviourExempt("Only enhancing a recording reads it. FullSubNetPlusPaperTests.AudioOptions_ChangeTheEnhancement checks it.")]
+    [AiDotNet.Attributes.PaperDefault(256, Source = "The authors' train.toml (RookieJunChen/FullSubNet-plus).")]
     public int HopLength { get; set; } = 256;
 
     /// <summary>
@@ -81,6 +84,7 @@ public class FullSubNetPlusOptions : ModelOptions, IConfigurationCopyCompletion
     /// <summary>
     /// Gets or sets the number of channels inside those blocks.
     /// </summary>
+    [AiDotNet.Attributes.PaperDefault(512, Source = "The authors' train.toml (RookieJunChen/FullSubNet-plus).")]
     public int FullBandHiddenSize { get; set; } = 512;
 
     /// <summary>
@@ -105,22 +109,19 @@ public class FullSubNetPlusOptions : ModelOptions, IConfigurationCopyCompletion
     /// <summary>
     /// Gets or sets the number of units in those LSTMs.
     /// </summary>
+    [AiDotNet.Attributes.PaperDefault(384, Source = "The authors' train.toml (RookieJunChen/FullSubNet-plus).")]
     public int SubBandHiddenSize { get; set; } = 384;
-
-    /// <summary>
-    /// Gets or sets a width that the published network does not have.
-    /// </summary>
-    [Obsolete("A sub-band is one frequency with its neighbors, which NumNeighborSubBands sets. This value is ignored.")]
-    public int SubBandWidth { get; set; } = 3;
 
     /// <summary>
     /// Gets or sets how many neighbors on each side the LSTMs see of a frequency.
     /// </summary>
+    [AiDotNet.Attributes.PaperDefault(15, Source = "The authors' train.toml (RookieJunChen/FullSubNet-plus).")]
     public int NumNeighborSubBands { get; set; } = 15;
 
     /// <summary>
     /// Gets or sets how many later frames the mask of a frame may depend on.
     /// </summary>
+    [AiDotNet.Attributes.PaperDefault(2, Source = "The authors' train.toml (RookieJunChen/FullSubNet-plus).")]
     public int LookAheadFrames { get; set; } = 2;
 
     /// <summary>
@@ -128,6 +129,7 @@ public class FullSubNetPlusOptions : ModelOptions, IConfigurationCopyCompletion
     /// </summary>
     /// <remarks>The recordings of a batch take turns, so that every frequency is trained. 1 trains on all of them.</remarks>
     [AiDotNet.Attributes.OptionBehaviourExempt("Only training on larger batches reads it. FullSubNetPlusPaperTests.TrainingBandGroups_ChangeLargeBatches checks it.")]
+    [AiDotNet.Attributes.PaperDefault(2, Source = "The authors' train.toml (RookieJunChen/FullSubNet-plus).")]
     public int TrainingBandGroups { get; set; } = 2;
 
     #endregion
@@ -139,12 +141,6 @@ public class FullSubNetPlusOptions : ModelOptions, IConfigurationCopyCompletion
     /// </summary>
     [AiDotNet.Attributes.OptionBehaviourExempt("Only enhancing a recording reads it. FullSubNetPlusPaperTests.AudioOptions_ChangeTheEnhancement checks it.")]
     public double EnhancementStrength { get; set; } = 1.0;
-
-    /// <summary>
-    /// Gets or sets a dropout rate that is not used.
-    /// </summary>
-    [Obsolete("FullSubNet+ has no dropout. This value is ignored.")]
-    public double DropoutRate { get; set; } = 0.0;
 
     /// <summary>
     /// Gets or sets whether the full-band extractors read the real and imaginary parts too, not only the magnitude.
@@ -172,6 +168,7 @@ public class FullSubNetPlusOptions : ModelOptions, IConfigurationCopyCompletion
     /// <summary>
     /// Gets or sets the initial learning rate.
     /// </summary>
+    [AiDotNet.Attributes.PaperDefault(1e-3, Source = "The authors' train.toml (RookieJunChen/FullSubNet-plus).")]
     public double LearningRate { get; set; } = 1e-3;
 
     /// <summary>

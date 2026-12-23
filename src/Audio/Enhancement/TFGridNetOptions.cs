@@ -78,22 +78,19 @@ public class TFGridNetOptions : ModelOptions, IConfigurationCopyCompletion
     /// <summary>
     /// Gets or sets the number of grid blocks. Each runs over the frequencies, over the frames, and compares whole frames.
     /// </summary>
+    [AiDotNet.Attributes.PaperDefault(6, Source = "ESPnet's TFGridNet separator, by the paper's authors.")]
     public int NumBlocks { get; set; } = 6;
-
-    /// <summary>
-    /// Gets or sets the hidden dimension for the grid network.
-    /// </summary>
-    [Obsolete("The blocks have separate sizes: IntraFrameHiddenSize, InterFrameHiddenSize and AttentionDim. This value is ignored.")]
-    public int HiddenDim { get; set; } = 192;
 
     /// <summary>
     /// Gets or sets the number of attention heads.
     /// </summary>
+    [AiDotNet.Attributes.PaperDefault(4, Source = "ESPnet's TFGridNet separator, by the paper's authors.")]
     public int NumAttentionHeads { get; set; } = 4;
 
     /// <summary>
     /// Gets or sets the LSTM hidden size for intra-frame (frequency) processing.
     /// </summary>
+    [AiDotNet.Attributes.PaperDefault(192, Source = "ESPnet's TFGridNet separator, by the paper's authors.")]
     public int IntraFrameHiddenSize { get; set; } = 192;
 
     /// <summary>
@@ -104,21 +101,25 @@ public class TFGridNetOptions : ModelOptions, IConfigurationCopyCompletion
     /// <summary>
     /// Gets or sets the embedding dimension for each T-F bin.
     /// </summary>
+    [AiDotNet.Attributes.PaperDefault(48, Source = "ESPnet's TFGridNet separator, by the paper's authors.")]
     public int EmbeddingDim { get; set; } = 48;
 
     /// <summary>
     /// Gets or sets the approximate width of an attention head's queries and keys. Every frequency gets its share, rounded up.
     /// </summary>
+    [AiDotNet.Attributes.PaperDefault(512, Source = "ESPnet's TFGridNet separator, by the paper's authors.")]
     public int AttentionDim { get; set; } = 512;
 
     /// <summary>
     /// Gets or sets how many neighboring frequencies, or frames, an LSTM reads at once.
     /// </summary>
+    [AiDotNet.Attributes.PaperDefault(4, Source = "ESPnet's TFGridNet separator, by the paper's authors.")]
     public int WindowSize { get; set; } = 4;
 
     /// <summary>
     /// Gets or sets how far apart the LSTMs' windows are. Larger strides are faster and less accurate.
     /// </summary>
+    [AiDotNet.Attributes.PaperDefault(1, Source = "ESPnet's TFGridNet separator, by the paper's authors.")]
     public int WindowStride { get; set; } = 1;
 
     #endregion
@@ -129,12 +130,6 @@ public class TFGridNetOptions : ModelOptions, IConfigurationCopyCompletion
     /// Gets or sets the enhancement strength (0.0 = no enhancement, 1.0 = maximum).
     /// </summary>
     public double EnhancementStrength { get; set; } = 1.0;
-
-    /// <summary>
-    /// Gets or sets the dropout rate.
-    /// </summary>
-    [Obsolete("TF-GridNet has no dropout. This value is ignored.")]
-    public double DropoutRate { get; set; } = 0.0;
 
     /// <summary>
     /// Gets or sets the number of sources (1 for enhancement, 2 to 6 for separation). Predictions hold the real and imaginary parts of each in turn; enhancing a recording returns the first.
