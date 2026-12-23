@@ -107,9 +107,14 @@ public partial class TRPOAgent<T> : DeepReinforcementLearningAgentBase<T>, IGrad
     }
 
     public TRPOAgent(TRPOOptions<T> options)
-        : base(options)
+        : base(new ReinforcementLearningOptions<T>
+        {
+            LearningRate = (options ?? throw new ArgumentNullException(nameof(options))).ValueLearningRate,
+            DiscountFactor = options.DiscountFactor,
+            LossFunction = options.ValueLossFunction,
+            Seed = options.Seed,
+        })
     {
-        Guard.NotNull(options);
         _options = options;
         Options = _options;
         _updateCount = 0;

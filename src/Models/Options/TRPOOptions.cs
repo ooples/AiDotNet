@@ -32,7 +32,7 @@ namespace AiDotNet.Models.Options;
 /// </para>
 /// </remarks>
 [AiDotNet.Attributes.PaperDefault(nameof(MaxKL), 0.01, Source = "Schulman et al. 2015, Sec. 8: delta = 0.01 for all experiments")]
-public class TRPOOptions<T> : ReinforcementLearningOptions<T>
+public class TRPOOptions<T> : RLAgentOptions<T>
 {
     /// <summary>Number of features in one observation of the environment state.</summary>
     public int StateSize { get; init; } = 1;
@@ -42,6 +42,9 @@ public class TRPOOptions<T> : ReinforcementLearningOptions<T>
     public bool IsContinuous { get; init; } = false;
     /// <summary>Adam learning rate of the value baseline. Default: 0.001.</summary>
     public T ValueLearningRate { get; init; }
+
+    /// <summary>The discount factor gamma: how much a reward one step later counts. Default: 0.99.</summary>
+    public T DiscountFactor { get; init; }
 
     /// <summary>GAE lambda of the advantage estimate. Default: 1, the paper's discounted return minus the baseline
     /// (single path, section 5.1).</summary>
@@ -86,6 +89,7 @@ public class TRPOOptions<T> : ReinforcementLearningOptions<T>
     {
         var numOps = MathHelper.GetNumericOperations<T>();
         ValueLearningRate = numOps.FromDouble(0.001);
+        DiscountFactor = numOps.FromDouble(0.99);
         GaeLambda = numOps.FromDouble(1.0);
         MaxKL = numOps.FromDouble(0.01);
     }
