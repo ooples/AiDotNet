@@ -23,6 +23,9 @@ public class SAMHQOptions : SegmentationModelOptions
         NumClasses = 1;
         DropRate = 0;       // SAM's ViT encoder and HQ-SAM's mask decoder apply no dropout
         ModelSize = SAMHQModelSize.ViTLarge;
+        // sam-hq's train/train.py steps Adam on the loss without clipping the gradients: 0 is off, a positive value clips
+        // the global gradient norm of the trained HQ parameters to it.
+        MaxGradNorm = 0;
     }
 
     /// <summary>Initializes a new instance by copying from another instance.</summary>
@@ -44,6 +47,7 @@ public class SAMHQOptions : SegmentationModelOptions
         EncoderDepth = other.EncoderDepth;
         EncoderHeads = other.EncoderHeads;
         GlobalAttentionBlocks = other.GlobalAttentionBlocks is null ? null : (int[])other.GlobalAttentionBlocks.Clone();
+        EncoderScale = other.EncoderScale;
         MaskFocalWeight = other.MaskFocalWeight;
         MaskDiceWeight = other.MaskDiceWeight;
         FocalGamma = other.FocalGamma;
@@ -63,17 +67,23 @@ public class SAMHQOptions : SegmentationModelOptions
     /// <see cref="ModelSize"/>'s.</summary>
     internal int[]? GlobalAttentionBlocks { get; set; }
 
-    /// <summary>The focal-loss weight of SAM's mask objective (20, SAM's focal:dice ratio of 20:1).</summary>
-    internal double MaskFocalWeight { get; set; } = 20.0;
+    /// <summary>The selected size's ViT scaled down in proportion (width and depth divisors, heads kept), before
+    /// <see cref="EncoderDim"/>, <see cref="EncoderDepth"/> and the encoder layer count apply; null builds it full size.</summary>
+    internal (int Width, int Depth)? EncoderScale { get; set; }
 
-    /// <summary>The dice-loss weight of SAM's mask objective (1).</summary>
+    /// <summary>The weight of the mask objective's focal term: 2, so that with <see cref="FocalGamma"/> 0 and
+    /// <see cref="FocalAlpha"/> 0.5 it is exactly the binary cross-entropy of sam-hq's <c>loss_masks</c>
+    /// (train/utils/loss_mask.py, <c>sigmoid_ce_loss</c> + <c>dice_loss</c>, summed 1:1 in train/train.py).</summary>
+    internal double MaskFocalWeight { get; set; } = 2.0;
+
+    /// <summary>The dice-loss weight of the mask objective (1).</summary>
     internal double MaskDiceWeight { get; set; } = 1.0;
 
-    /// <summary>The focal loss's focusing exponent γ (2).</summary>
-    internal double FocalGamma { get; set; } = 2.0;
+    /// <summary>The focal loss's focusing exponent γ (0: no focusing, the cross-entropy itself).</summary>
+    internal double FocalGamma { get; set; } = 0.0;
 
-    /// <summary>The focal loss's class balance α (0.25).</summary>
-    internal double FocalAlpha { get; set; } = 0.25;
+    /// <summary>The focal loss's class balance α (0.5: both classes alike).</summary>
+    internal double FocalAlpha { get; set; } = 0.5;
 
     /// <summary>
     /// Gets or sets which published size variant of the model to build.
@@ -99,8 +109,10 @@ public class SAMHQOptions : SegmentationModelOptions
     /// </summary>
     /// <exception cref="ArgumentException">
     /// Thrown when <see cref="SegmentationModelOptions.NumClasses"/> is not 1 (HQ-SAM predicts class-agnostic masks for a
-    /// prompt), when <see cref="SegmentationModelOptions.DropRate"/> is not 0 (HQ-SAM has no dropout), or an encoder or loss
-    /// setting is out of range.
+    /// prompt), when <see cref="SegmentationModelOptions.DropRate"/> is not 0 (HQ-SAM has no dropout), when
+    /// <c>EncoderLayerCount</c> (the ViT's block count; null takes <see cref="ModelSize"/>'s) is not positive, when
+    /// <c>MaxGradNorm</c> (default 0, no clipping, as sam-hq trains) is negative, or an encoder or loss setting is out of
+    /// range.
     /// </exception>
     public void Validate()
     {
@@ -111,6 +123,12 @@ public class SAMHQOptions : SegmentationModelOptions
             throw new ArgumentException("HQ-SAM's encoder and decoder apply no dropout: DropRate must be 0.", nameof(DropRate));
         if (EncoderDim is <= 0 || EncoderDepth is <= 0 || EncoderHeads is <= 0)
             throw new ArgumentException("EncoderDim, EncoderDepth and EncoderHeads must be positive.");
+        if (EncoderLayerCount is <= 0)
+            throw new ArgumentException("EncoderLayerCount, the ViT's block count, must be positive.", nameof(EncoderLayerCount));
+        if (EncoderScale is { } scale && (scale.Width <= 0 || scale.Depth <= 0))
+            throw new ArgumentException("The encoder scale divisors must be positive.", nameof(EncoderScale));
+        if (!Finite(MaxGradNorm) || MaxGradNorm < 0)
+            throw new ArgumentException("MaxGradNorm must be finite and non-negative (0 does not clip).", nameof(MaxGradNorm));
         if (GlobalAttentionBlocks is { Length: 0 })
             throw new ArgumentException("HQ-SAM reads the first global-attention block: GlobalAttentionBlocks needs one.", nameof(GlobalAttentionBlocks));
         if (!Finite(MaskFocalWeight) || !Finite(MaskDiceWeight) || MaskFocalWeight < 0 || MaskDiceWeight < 0 || MaskFocalWeight + MaskDiceWeight <= 0)

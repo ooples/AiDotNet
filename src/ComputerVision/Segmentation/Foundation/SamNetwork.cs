@@ -88,6 +88,28 @@ internal sealed record SamConfiguration
         SAMModelSize.ViTHuge => new SamConfiguration { EncoderDim = 1280, EncoderDepth = 32, EncoderHeads = 16, GlobalAttention = new[] { 7, 15, 23, 31 } },
         _ => throw new NotSupportedException($"SAM size {size} is not supported."),
     };
+
+    /// <summary>The ViT with <paramref name="depth"/> blocks, its global-attention blocks moved to the same relative depths
+    /// (block g of D to the last of the first (g + 1)·depth/D blocks), so the first global block, HQ-SAM's early feature,
+    /// stays.</summary>
+    public SamConfiguration WithEncoderDepth(int depth)
+    {
+        if (depth <= 0) throw new ArgumentOutOfRangeException(nameof(depth), "The ViT has at least one block.");
+        var global = GlobalAttention.Select(g => Math.Max(0, (g + 1) * depth / EncoderDepth - 1)).Distinct().ToArray();
+        return this with { EncoderDepth = depth, GlobalAttention = global };
+    }
+
+    /// <summary>The ViT <paramref name="width"/> times narrower (a multiple of its unchanged head count) and
+    /// <paramref name="depth"/> times shallower: the selected size's configuration in proportion, so the sizes stay distinct
+    /// in a small build.</summary>
+    public SamConfiguration WithEncoderScaledDown(int width, int depth)
+    {
+        if (width <= 0 || depth <= 0) throw new ArgumentOutOfRangeException(nameof(width), "The scale divisors are positive.");
+        return WithEncoderDepth(Math.Max(1, EncoderDepth / depth)) with
+        {
+            EncoderDim = Math.Max(1, EncoderDim / width / EncoderHeads) * EncoderHeads,
+        };
+    }
 }
 
 /// <summary>The prompt encoder and mask decoder variants built on SAM's design.</summary>
@@ -228,10 +250,33 @@ internal sealed class SamNetwork<T>
     internal sealed record HighQualityParts(BiasFreeLinearLayer<T> Token, DenseLayer<T>[] Mlp,
         TransposedConvolution2x2<T> Compress1, LayerNormalizationLayer<T> CompressNorm, TransposedConvolution2x2<T> Compress2,
         TransposedConvolution2x2<T> Embedding1, LayerNormalizationLayer<T> EmbeddingNorm, TransposedConvolution2x2<T> Embedding2,
-        ConvolutionalLayer<T> MaskFeature1, LayerNormalizationLayer<T> MaskFeatureNorm, ConvolutionalLayer<T> MaskFeature2);
+        ConvolutionalLayer<T> MaskFeature1, LayerNormalizationLayer<T> MaskFeatureNorm, ConvolutionalLayer<T> MaskFeature2)
+    {
+        /// <summary>The layers holding these parameters: everything sam-hq's training updates (<c>MaskDecoderHQ</c> sets
+        /// <c>requires_grad = False</c> on SAM's decoder, and SAM's encoders run under <c>no_grad</c>).</summary>
+        public IEnumerable<AiDotNet.Interfaces.ILayer<T>> Layers()
+        {
+            yield return Token;
+            foreach (var layer in Mlp) yield return layer;
+            foreach (var conv in new[] { Compress1, Compress2, Embedding1, Embedding2 })
+            {
+                yield return conv.Weight;
+                yield return conv.Bias;
+            }
+            yield return CompressNorm;
+            yield return EmbeddingNorm;
+            yield return MaskFeature1;
+            yield return MaskFeatureNorm;
+            yield return MaskFeature2;
+        }
+    }
 
     /// <summary>HQ-SAM's decoder additions, or null for SAM's decoder.</summary>
     public HighQualityParts? HighQuality { get; }
+
+    /// <summary>The parameters sam-hq's training updates: those of <see cref="HighQuality"/>'s layers (none without them).</summary>
+    public IReadOnlyList<Tensor<T>> HighQualityParameters()
+        => HighQuality is { } hq ? AiDotNet.Training.TapeTrainingStep<T>.CollectParameters(hq.Layers().ToList(), -1) : Array.Empty<Tensor<T>>();
 
     /// <summary>An attention block's projections (the cross-attentions project to half width) and head count.</summary>
     internal sealed record Attention(DenseLayer<T> Query, DenseLayer<T> Key, DenseLayer<T> Value, DenseLayer<T> Output, int Heads);
@@ -628,12 +673,13 @@ internal sealed class SamNetwork<T>
     /// The mask logits <c>[N, masks, 4·Grid, 4·Grid]</c> and IoU predictions <c>[N, masks]</c> for N prompts on one image
     /// embedding <c>[1, OutChannels, Grid, Grid]</c>: the three ambiguity-aware masks with
     /// <paramref name="multimask"/>, else the single one; every mask token's mask (the single one first) with
-    /// <paramref name="allMasks"/> (EdgeSAM's <c>num_multimask_outputs=4</c>).
+    /// <paramref name="allMasks"/> (EdgeSAM's <c>num_multimask_outputs=4</c>). HQ-SAM's decoder returns SAM's mask fused
+    /// with the HQ token's, or with <paramref name="highQualityTokenOnly"/> the HQ token's alone (<c>hq_token_only=True</c>).
     /// </summary>
     public (Tensor<T> Logits, Tensor<T> Iou) DecodeMasks(Tensor<T> embedding, Tensor<T> positional, Tensor<T> sparse, Tensor<T> dense, bool multimask,
-        Tensor<T>? sparseValidity = null, bool allMasks = false)
+        Tensor<T>? sparseValidity = null, bool allMasks = false, bool highQualityTokenOnly = false)
     {
-        var (logits, iou, _) = DecodeMasksAndTokens(embedding, positional, sparse, dense, multimask, sparseValidity, allMasks);
+        var (logits, iou, _) = DecodeMasksAndTokens(embedding, positional, sparse, dense, multimask, sparseValidity, allMasks, highQualityTokenOnly);
         return (logits, iou);
     }
 
@@ -642,7 +688,7 @@ internal sealed class SamNetwork<T>
     /// (the first is the IoU token, or Open-Vocabulary SAM's label token). Without an IoU head the IoU predictions are 0.
     /// </summary>
     public (Tensor<T> Logits, Tensor<T> Iou, Tensor<T> Tokens) DecodeMasksAndTokens(Tensor<T> embedding, Tensor<T> positional, Tensor<T> sparse,
-        Tensor<T> dense, bool multimask, Tensor<T>? sparseValidity = null, bool allMasks = false)
+        Tensor<T> dense, bool multimask, Tensor<T>? sparseValidity = null, bool allMasks = false, bool highQualityTokenOnly = false)
     {
         var c = Configuration;
         int n = sparse.Shape[0], p = c.PromptDim, g = c.Grid, hw = g * g, m = c.MaskTokens;
@@ -736,7 +782,7 @@ internal sealed class SamNetwork<T>
         if (IouHead.Length == 0) iou = new Tensor<T>(new[] { n, m });
         if (hq is not null && hqFeatures is not null)
         {
-            var (hqLogits, hqIou) = HighQualityMasks(hq, hqFeatures, queries, up, masks, iou, multimask);
+            var (hqLogits, hqIou) = HighQualityMasks(hq, hqFeatures, queries, up, masks, iou, multimask, highQualityTokenOnly);
             return (hqLogits, hqIou, queries);
         }
         int first = multimask && !allMasks ? 1 : 0, count = allMasks ? m : multimask ? m - 1 : 1;
@@ -748,10 +794,11 @@ internal sealed class SamNetwork<T>
     /// HQ-SAM's output (<c>MaskDecoderHQ.forward</c> with <c>hq_token_only=False</c>): the HQ token's MLP weights the
     /// refined mask features plus the fused early/final ViT features (<c>embedding_maskfeature(upscaled) +
     /// hq_features</c>); the HQ mask is added to SAM's mask, which is the first mask token's, or with
-    /// <paramref name="multimask"/> the multimask token of highest predicted IoU (whose IoU is reported).
+    /// <paramref name="multimask"/> the multimask token of highest predicted IoU (whose IoU is reported). With
+    /// <paramref name="tokenOnly"/> the HQ mask is returned alone (<c>hq_token_only=True</c>, what sam-hq trains).
     /// </summary>
     private (Tensor<T> Logits, Tensor<T> Iou) HighQualityMasks(HighQualityParts hq, Tensor<T> hqFeatures, Tensor<T> queries,
-        Tensor<T> upscaled, Tensor<T> masks, Tensor<T> iou, bool multimask)
+        Tensor<T> upscaled, Tensor<T> masks, Tensor<T> iou, bool multimask, bool tokenOnly)
     {
         int n = masks.Shape[0], m = Configuration.MaskTokens, p = Configuration.PromptDim, low = upscaled.Shape[1], side = upscaled.Shape[2];
         var refined = hq.MaskFeature2.Forward(Gelu(ChannelNorm(hq.MaskFeatureNorm, hq.MaskFeature1.Forward(upscaled))));
@@ -779,7 +826,7 @@ internal sealed class SamNetwork<T>
         }
         var sam = n == 1 ? samMasks[0] : _engine.TensorConcatenate(samMasks, 0);
         var quality = n == 1 ? samIou[0] : _engine.TensorConcatenate(samIou, 0);
-        return (_engine.TensorAdd(sam, hqMask), quality);
+        return (tokenOnly ? hqMask : _engine.TensorAdd(sam, hqMask), quality);
     }
 
     /// <summary>The official <c>Sam.postprocess_masks</c>: bilinear to the encoder size, crop to the unpadded input,

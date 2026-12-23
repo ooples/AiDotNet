@@ -7670,13 +7670,15 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             {
                 // HQ-SAM is SAM's ViT, prompt encoder and decoder plus the HQ token and global-local fusion; the
                 // fixture keeps every module (windowed and global attention, the early-feature tap, the fusion) and
-                // narrows only the ViT (production: ViT-L, 1024 wide over 24 blocks).
+                // scales only the selected size's ViT through the internal EncoderScale, 16x narrower and 3x shallower
+                // with its heads and relative global-block depths kept (production ViT-L: 1024 wide over 24 blocks; here
+                // 64 over 8), so ViT-B, ViT-L and ViT-H stay distinct and EncoderLayerCount sets the block count.
                 constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
                     "inputType: AiDotNet.Enums.InputType.ThreeDimensional, " +
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.ImageSegmentation, " +
                     "inputHeight: 64, inputWidth: 64, inputDepth: 3, outputSize: 1), " +
                     "options: new AiDotNet.ComputerVision.Segmentation.Foundation.SAMHQOptions { " +
-                    "EncoderDim = 24, EncoderDepth = 2, EncoderHeads = 2, GlobalAttentionBlocks = new[] { 1 } })";
+                    "EncoderScale = (16, 3) })";
             }
             else if (model.ClassName == "EoMT" && model.TypeParameterCount == 1)
             {

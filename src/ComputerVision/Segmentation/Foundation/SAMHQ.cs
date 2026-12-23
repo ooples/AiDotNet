@@ -31,7 +31,10 @@ namespace AiDotNet.ComputerVision.Segmentation.Foundation;
 ///   32 channels and added to the decoder's upscaled mask features refined by two 3×3 convolutions
 /// - The output is SAM's mask (the first mask token's, or with multimask output the one of highest predicted IoU) plus
 ///   the HQ mask (<c>hq_token_only=False</c>, the predictor's default)
-/// - Train is SAM's interactive training simulation (focal, dice and IoU losses) on that output
+/// - Train is sam-hq's training (train/train.py): SAM stays frozen and only the HQ token, its MLP and the fusion layers
+///   learn, from one box, ten-point or noisy-mask prompt per image, with binary cross-entropy plus dice on the HQ token's
+///   mask alone (<c>hq_token_only=True</c>); like train.py it does not clip the gradients unless MaxGradNorm is set
+/// - EncoderLayerCount, when set, is the ViT's number of blocks (the global-attention blocks kept at their relative depths)
 /// </para>
 /// <para>
 /// <b>Reference:</b> Ke et al., "Segment Anything in High Quality", NeurIPS 2023.
@@ -68,7 +71,7 @@ public partial class SAMHQ<T> : Common.PromptableSegmentationBase<T>, ISamFamily
     private SamNetwork<T>? _network;
     private SamPredictor<T>? _predictor;
 
-    /// <summary>Draws the prompts SAM's interactive training simulates.</summary>
+    /// <summary>Draws the prompts of sam-hq's training (the prompt kind, the box, points and mask noise).</summary>
     private Random _trainingRandom = Tensors.Helpers.RandomHelper.CreateSeededRandom(43);
 
     internal bool UseNativeMode => _useNativeMode;
@@ -88,7 +91,7 @@ public partial class SAMHQ<T> : Common.PromptableSegmentationBase<T>, ISamFamily
     /// <param name="architecture">The architecture; its input height and width set the encoder's square size (1024 by
     /// default).</param>
     /// <param name="optimizer">The optimizer.</param>
-    /// <param name="lossFunction">Reported by the base; training minimizes SAM's focal, dice and IoU losses.</param>
+    /// <param name="lossFunction">Reported by the base; training minimizes sam-hq's cross-entropy and dice losses.</param>
     /// <param name="options">Model options (default: HQ-SAM ViT-L).</param>
     public SAMHQ(NeuralNetworkArchitecture<T> architecture,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
@@ -98,6 +101,7 @@ public partial class SAMHQ<T> : Common.PromptableSegmentationBase<T>, ISamFamily
     {
         _options = options ?? new SAMHQOptions(); Options = _options;
         _options.Validate();
+        MaxGradNorm = NumOps.FromDouble(_options.MaxGradNorm);
         _height = architecture.InputHeight > 0 ? architecture.InputHeight : 1024;
         _width = architecture.InputWidth > 0 ? architecture.InputWidth : 1024;
         InitializeLayers();
@@ -145,14 +149,16 @@ public partial class SAMHQ<T> : Common.PromptableSegmentationBase<T>, ISamFamily
     /// <inheritdoc />
     public override bool SupportsMaskPrompts => _useNativeMode;
 
-    /// <summary>The loss the base reports: the paper's focal and dice terms on mask logits.</summary>
+    /// <summary>The loss the base reports: sam-hq's cross-entropy (the focal term with γ 0 and α 0.5, weighted 2) and dice
+    /// terms on mask logits.</summary>
     private static ILossFunction<T> MaskLoss(SAMHQOptions options) => new CompositeLossWithLogits<T>(
         (new FocalLoss<T>(gamma: options.FocalGamma, alpha: options.FocalAlpha), options.MaskFocalWeight),
         (new DiceLoss<T>(), options.MaskDiceWeight));
 
     /// <summary>
     /// The official configuration of the selected size (SAM's ViT and prompt encoder, HQ-SAM's mask decoder), its encoder
-    /// square sized to the architecture's longer side (rounded up to the 16-pixel patch).
+    /// square sized to the architecture's longer side (rounded up to the 16-pixel patch); the internal encoder scale narrows
+    /// and shortens that size's ViT in proportion, and EncoderLayerCount sets its block count.
     /// </summary>
     internal static SamConfiguration Configuration(SAMHQOptions options, int height, int width, int channels)
     {
@@ -164,6 +170,8 @@ public partial class SAMHQ<T> : Common.PromptableSegmentationBase<T>, ISamFamily
             SAMHQModelSize.ViTHuge => SAMModelSize.ViTHuge,
             _ => throw new NotSupportedException($"HQ-SAM size {options.ModelSize} is not supported."),
         });
+        if (options.EncoderScale is { } scale) preset = preset.WithEncoderScaledDown(scale.Width, scale.Depth);
+        if (options.EncoderLayerCount is { } blocks) preset = preset.WithEncoderDepth(blocks);
         return preset with
         {
             ImageSize = (longer + 15) / 16 * 16,
@@ -171,7 +179,7 @@ public partial class SAMHQ<T> : Common.PromptableSegmentationBase<T>, ISamFamily
             EncoderDim = options.EncoderDim ?? preset.EncoderDim,
             EncoderDepth = options.EncoderDepth ?? preset.EncoderDepth,
             EncoderHeads = options.EncoderHeads ?? preset.EncoderHeads,
-            GlobalAttention = options.GlobalAttentionBlocks is { } blocks ? (int[])blocks.Clone() : preset.GlobalAttention,
+            GlobalAttention = options.GlobalAttentionBlocks is { } global ? (int[])global.Clone() : preset.GlobalAttention,
             HighQuality = true,
         };
     }
@@ -275,9 +283,9 @@ public partial class SAMHQ<T> : Common.PromptableSegmentationBase<T>, ISamFamily
     public override Tensor<T> ForwardForTraining(Tensor<T> input) => _useNativeMode ? Forward(input) : PredictOnnx(input);
 
     /// <summary>
-    /// One step of SAM's training (Kirillov et al. 2023, Appendix A) on an image <c>[C,H,W]</c> (at most the encoder
-    /// size) and its ground-truth mask (<c>H·W</c> values), or on a batch <c>[B,C,H,W]</c> and one mask per image, each
-    /// image's objective averaged into one optimizer step: see <see cref="SamTraining{T}"/>.
+    /// One step of sam-hq's training (train/train.py) on an image <c>[C,H,W]</c> (at most the encoder size) and its
+    /// ground-truth mask (<c>H·W</c> values), or on a batch <c>[B,C,H,W]</c> and one mask per image, each image's objective
+    /// averaged into one optimizer step: only the HQ decoder's additions are trained; see <see cref="SamTraining{T}"/>.
     /// </summary>
     protected override IReadOnlyList<AiDotNet.Training.TrainingObjective<T>>? DefineTrainingObjectives(Tensor<T> input, Tensor<T> expectedOutput)
     {
@@ -287,9 +295,8 @@ public partial class SAMHQ<T> : Common.PromptableSegmentationBase<T>, ISamFamily
     }
 
     /// <summary>
-    /// The interactive objective draws each step's prompts on the host (the prompt kind, the rounds without a new point)
-    /// and samples corrective points from the step's own predictions, which a compiled training plan would replay as
-    /// constants, so this model trains on the eager tape.
+    /// The objective's prompts are drawn on the host each step (the prompt kind, the points, the noisy mask) and handed to
+    /// the step as data; this model trains on the eager tape.
     /// </summary>
     protected override bool SupportsFusedCompiledTraining => false;
 

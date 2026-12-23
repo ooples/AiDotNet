@@ -307,6 +307,55 @@ public class SamFamilyPaperConfigTests
         });
     }
 
+    /// <summary>sam-hq's train/train.py freezes SAM (its encoders under no_grad, its decoder's requires_grad False) and
+    /// trains the HQ token, its MLP and the fusion layers on the HQ token's own mask: a step must run and move only those.</summary>
+    [Fact(Timeout = 300000)]
+    public async Task SamHq_TrainingStep_UpdatesOnlyTheHqParameters()
+    {
+        await Task.Run(() =>
+        {
+            var model = new SAMHQ<double>(Architecture(32), options: TinySamHq());
+            var net = model.Network;
+            model.SetTrainingMode(false);
+            model.Predict(Picture(3, 32, 32));                                     // every layer shaped
+            var hq = net.HighQualityParameters();
+            Assert.Equal(HqAdditions(32), hq.Sum(t => (long)t.Length));
+            var all = net.OwnedLayers.SelectMany(layer => layer.GetTrainableParameters()).ToList();
+            var before = all.Select(t => t.ToArray()).ToList();
+            model.SetTrainingMode(true);
+            for (int step = 0; step < 3; step++) model.Train(Picture(3, 32, 32), Mask(32, 32));
+            bool hqMoved = false;
+            for (int i = 0; i < all.Count; i++)
+            {
+                var after = all[i].ToArray();
+                Assert.All(after, v => Assert.False(double.IsNaN(v) || double.IsInfinity(v)));
+                bool changed = Enumerable.Range(0, after.Length).Any(j => after[j] != before[i][j]);
+                if (hq.Any(t => ReferenceEquals(t, all[i]))) hqMoved |= changed;
+                else Assert.False(changed, "A frozen SAM parameter changed in an HQ-SAM training step.");
+            }
+            Assert.True(hqMoved, "No HQ parameter changed in an HQ-SAM training step.");
+        });
+    }
+
+    /// <summary>ModelSize selects the size's ViT under the proportional encoder scale, and EncoderLayerCount sets its
+    /// block count, keeping the first global block (HQ-SAM's early feature).</summary>
+    [Fact]
+    public void SamHq_EncoderScale_KeepsTheSizesDistinct_AndEncoderLayerCountSetsTheDepth()
+    {
+        SamConfiguration Of(SAMHQModelSize size, int? blocks = null)
+            => SAMHQ<double>.Configuration(new SAMHQOptions { ModelSize = size, EncoderScale = (16, 3), EncoderLayerCount = blocks }, 64, 64, 3);
+        var large = Of(SAMHQModelSize.ViTLarge);
+        Assert.Equal((64, 8, 16), (large.EncoderDim, large.EncoderDepth, large.EncoderHeads));
+        Assert.Equal(new[] { 1, 3, 5, 7 }, large.GlobalAttention);
+        Assert.Equal((48, 4), (Of(SAMHQModelSize.ViTBase).EncoderDim, Of(SAMHQModelSize.ViTBase).EncoderDepth));
+        Assert.Equal((80, 10), (Of(SAMHQModelSize.ViTHuge).EncoderDim, Of(SAMHQModelSize.ViTHuge).EncoderDepth));
+        var one = Of(SAMHQModelSize.ViTLarge, 1);
+        Assert.Equal(1, one.EncoderDepth);
+        Assert.Equal(new[] { 0 }, one.GlobalAttention);
+        Assert.Throws<ArgumentException>(() => new SAMHQOptions { EncoderLayerCount = 0 }.Validate());
+        Assert.Equal(0.0, new SAMHQOptions().MaxGradNorm);
+    }
+
     [Fact]
     public void SamHq_Options_RejectOtherClassCounts_AndNoGlobalBlock()
     {
