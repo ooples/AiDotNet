@@ -605,6 +605,39 @@ public class NuSupportVectorClassifierPaperTests
         Assert.True((double)model.NSupportVectors / x.Rows >= nu, $"{model.NSupportVectors} support vectors of {x.Rows} for nu {nu}.");
     }
 
+    [Theory]
+    [InlineData(KernelType.Linear)]
+    [InlineData(KernelType.RBF)]
+    [InlineData(KernelType.Polynomial)]
+    public void TheSmallestCache_GivesTheSameMachine(KernelType kernel)
+    {
+        // A step looks at a candidate of either sign and then at a partner. A cache of two rows would replace the row of the
+        // first candidate while the step still uses it.
+        var random = new Random(11);
+        var x = new Matrix<double>(80, 3);
+        var y = new Vector<double>(80);
+        for (int i = 0; i < x.Rows; i++)
+        {
+            for (int j = 0; j < x.Columns; j++) x[i, j] = 2.0 * random.NextDouble() - 1.0;
+            y[i] = x[i, 0] + x[i, 1] * x[i, 2] + 0.4 * random.NextDouble() > 0.2 ? 1.0 : 0.0;
+        }
+
+        NuSupportVectorClassifier<double> Trained(double cache)
+        {
+            var model = new NuSupportVectorClassifier<double>(
+                new SVMOptions<double> { Kernel = kernel, CacheSize = cache, Tolerance = 1e-6, MaxIterations = 200_000 }, 0.4);
+            model.Train(x, y);
+            return model;
+        }
+
+        var large = Trained(200.0);
+        var small = Trained(0.0);
+        Assert.True(large.Converged);
+        Assert.True(small.Converged);
+        Assert.Equal(large.IterationCount, small.IterationCount);
+        SvmReference.Close(large.DecisionFunction(x), small.DecisionFunction(x), 0.0);
+    }
+
     [Fact]
     public void OnlyTheRatiosOfTheWeightsMatter()
     {
