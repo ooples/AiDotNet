@@ -39,7 +39,7 @@ namespace AiDotNet.Audio.Classification;
 ///
 /// <b>Usage:</b>
 /// <code>
-/// var arch = new NeuralNetworkArchitecture&lt;float&gt;(inputFeatures: 768, outputSize: 527);
+/// var arch = new NeuralNetworkArchitecture&lt;float&gt;(inputFeatures: 128, outputSize: 527);
 /// var eat = new EAT&lt;float&gt;(arch, "eat_audioset.onnx");
 /// var result = eat.Detect(audioTensor);
 /// </code>
@@ -57,6 +57,8 @@ namespace AiDotNet.Audio.Classification;
 [ModelTask(ModelTask.FeatureExtraction)]
 [ModelComplexity(ModelComplexity.High)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
+[PreprocessesInput("The waveform becomes a one-channel [batch, 1, frames, mels] image of log-mel features before the network runs, so Layers[0] never sees the raw samples.")]
+[StackInputLayout(TensorAxis.Batch, TensorAxis.Channels, TensorAxis.Height, TensorAxis.Width)]
 [ResearchPaper("EAT: Self-Supervised Pre-Training with Efficient Audio Transformer", "https://arxiv.org/abs/2401.03497", Year = 2024, Authors = "Wenxi Chen, Yuzhe Liang, Ziyang Ma, Zhisheng Zheng, Xie Chen")]
 [PaperOptimizer(OptimizerKind.AdamW, LearningRate = 5e-4, Beta1 = 0.9, Beta2 = 0.95,
                 WeightDecay = 0.05, ReferenceBatchSize = 12, MinLearningRate = 1e-6,
@@ -77,10 +79,21 @@ namespace AiDotNet.Audio.Classification;
                         + "declared here is the one shared by three of the four datasets.")]
 public partial class EAT<T> : AudioClassifierBase<T>, IAudioEventDetector<T>
 {
+    /// <inheritdoc />
+    /// <remarks>The options set the mel bands and the events.</remarks>
+    protected override bool SizesLayersFromOptions => true;
+
+    /// <inheritdoc />
+    protected override int OutputFeatureWidth => 0;
+
+    // AudioSet's mean and standard deviation, by which the authors scale the filterbanks.
+    private const double FeatureMean = -4.268;
+    private const double FeatureDeviation = 4.569;
+
     #region Fields
 
     private readonly EATOptions _options;
-    private MelSpectrogram<T>? _melSpectrogram;
+    private readonly AiDotNet.Audio.Features.KaldiFbank<T> _fbank;
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
     private bool _useNativeMode;
     private bool _disposed;
@@ -94,17 +107,19 @@ public partial class EAT<T> : AudioClassifierBase<T>, IAudioEventDetector<T>
     /// Creates an EAT model for ONNX inference mode.
     /// </summary>
     public EAT(NeuralNetworkArchitecture<T> architecture, string modelPath, EATOptions? options = null)
-        : base(architecture)
+        : base(architecture, new SmoothedEventLoss<T>((options ?? new EATOptions()).LabelSmoothing))
     {
         if (string.IsNullOrWhiteSpace(modelPath))
             throw new ArgumentException("Model path cannot be null or empty.", nameof(modelPath));
         if (!File.Exists(modelPath))
             throw new FileNotFoundException($"ONNX model not found: {modelPath}", modelPath);
         _options = options ?? new EATOptions();
+        AudioEventDetectionOps.CheckWindowOverlap(_options.WindowOverlap);
         Options = _options;
         _useNativeMode = false;
         base.SampleRate = _options.SampleRate; base.NumMels = _options.NumMels;
-        _melSpectrogram = new MelSpectrogram<T>(_options.SampleRate, _options.NumMels, _options.FftSize, _options.HopLength, _options.FMin, _options.FMax, logMel: true);
+        _fbank = new AiDotNet.Audio.Features.KaldiFbank<T>(Engine, _options.SampleRate, _options.NumMels, AiDotNet.Audio.Features.WindowType.Hann,
+            frameShiftMilliseconds: (_options.HopLength + 0.5) * 1000 / _options.SampleRate, lowFrequency: _options.FMin, highFrequency: _options.FMax);
         _options.ModelPath = modelPath;
         OnnxEncoder = new OnnxModel<T>(modelPath, _options.OnnxOptions);
         ClassLabels = _options.CustomLabels ?? AudioSetLabels;
@@ -115,22 +130,24 @@ public partial class EAT<T> : AudioClassifierBase<T>, IAudioEventDetector<T>
     /// Creates an EAT model for native training mode.
     /// </summary>
     public EAT(NeuralNetworkArchitecture<T> architecture, EATOptions? options = null, IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null)
-        : base(architecture)
+        : base(architecture, new SmoothedEventLoss<T>((options ?? new EATOptions()).LabelSmoothing))
     {
         _options = options ?? new EATOptions();
+        AudioEventDetectionOps.CheckWindowOverlap(_options.WindowOverlap);
         Options = _options;
         _useNativeMode = true;
         // The rate this model publishes on its own options. Built bare, the optimizer
         // would use its own default instead and LearningRate would be configuration that
         // nothing reads — the defect that diverged MusicFlamingo's training.
         _optimizer = optimizer
-    ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this)
+            ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this, learningRateOverride: _options.LearningRate)
     ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this,
         new AiDotNet.Models.Options.AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
         { InitialLearningRate = _options.LearningRate });
         base.SampleRate = _options.SampleRate; base.NumMels = _options.NumMels;
         ClassLabels = _options.CustomLabels ?? AudioSetLabels;
-        _melSpectrogram = new MelSpectrogram<T>(_options.SampleRate, _options.NumMels, _options.FftSize, _options.HopLength, _options.FMin, _options.FMax, logMel: true);
+        _fbank = new AiDotNet.Audio.Features.KaldiFbank<T>(Engine, _options.SampleRate, _options.NumMels, AiDotNet.Audio.Features.WindowType.Hann,
+            frameShiftMilliseconds: (_options.HopLength + 0.5) * 1000 / _options.SampleRate, lowFrequency: _options.FMin, highFrequency: _options.FMax);
         InitializeLayers();
     }
 
@@ -144,7 +161,7 @@ public partial class EAT<T> : AudioClassifierBase<T>, IAudioEventDetector<T>
             modelPath = await downloader.DownloadAsync("eat", "eat_audioset.onnx", progress: progress, cancellationToken).ConfigureAwait(false);
             options.ModelPath = modelPath;
         }
-        var architecture = new NeuralNetworkArchitecture<T>(inputFeatures: options.EmbeddingDim, outputSize: (options.CustomLabels ?? AudioSetLabels).Length);
+        var architecture = new NeuralNetworkArchitecture<T>(inputFeatures: options.NumMels, outputSize: (options.CustomLabels ?? AudioSetLabels).Length);
         return new EAT<T>(architecture, modelPath, options);
     }
 
@@ -166,7 +183,7 @@ public partial class EAT<T> : AudioClassifierBase<T>, IAudioEventDetector<T>
     {
         ThrowIfDisposed(); double dur = audio.Length / (double)_options.SampleRate;
         var wins = SplitIntoWindows(audio); var all = new List<AudioEvent<T>>();
-        for (int w = 0; w < wins.Count; w++) { double st = w * TimeResolution; var mel = _melSpectrogram?.Forward(wins[w]) ?? throw new InvalidOperationException("MelSpectrogram not initialized."); var sc = ClassifyWindow(mel); foreach (int i in AudioEventDetectionOps.IndicesAtOrAbove(Engine, sc, ClassLabels.Count, threshold)) all.Add(new AudioEvent<T> { EventType = ClassLabels[i], Confidence = sc[i], StartTime = st, EndTime = Math.Min(st + _options.WindowSize, dur), PeakTime = st + _options.WindowSize / 2 }); }
+        for (int w = 0; w < wins.Count; w++) { double st = w * TimeResolution; var mel = Features(wins[w]); var sc = ClassifyWindow(mel); foreach (int i in AudioEventDetectionOps.IndicesAtOrAbove(Engine, sc, ClassLabels.Count, threshold)) all.Add(new AudioEvent<T> { EventType = ClassLabels[i], Confidence = sc[i], StartTime = st, EndTime = Math.Min(st + _options.WindowSize, dur), PeakTime = st + _options.WindowSize / 2 }); }
         var merged = MergeEvents(all);
         return new AudioEventResult<T> { Events = merged, TotalDuration = dur, DetectedEventTypes = merged.Select(e => e.EventType).Distinct().ToList(), EventStats = ComputeEventStatistics(merged) };
     }
@@ -189,7 +206,7 @@ public partial class EAT<T> : AudioClassifierBase<T>, IAudioEventDetector<T>
     public Tensor<T> GetEventProbabilities(Tensor<T> audio)
     {
         ThrowIfDisposed(); var wins = SplitIntoWindows(audio); var rows = new List<Tensor<T>>(wins.Count);
-        for (int w = 0; w < wins.Count; w++) { var mel = _melSpectrogram?.Forward(wins[w]) ?? throw new InvalidOperationException("MelSpectrogram not initialized."); rows.Add(AudioEventDetectionOps.ScoreRow(ClassifyWindow(mel), ClassLabels.Count)); }
+        for (int w = 0; w < wins.Count; w++) { var mel = Features(wins[w]); rows.Add(AudioEventDetectionOps.ScoreRow(ClassifyWindow(mel), ClassLabels.Count)); }
         return AudioEventDetectionOps.StackScoreRows(Engine, rows, ClassLabels.Count);
     }
 
@@ -208,10 +225,8 @@ public partial class EAT<T> : AudioClassifierBase<T>, IAudioEventDetector<T>
         if (Architecture.Layers is not null && Architecture.Layers.Count > 0) { Layers.AddRange(Architecture.Layers); }
         else
         {
-            Layers.AddRange(LayerHelper<T>.CreateDefaultEATLayers(
-                patchFeatureSize: _options.PatchSize * _options.PatchSize, embeddingDim: _options.EmbeddingDim,
-                numEncoderLayers: _options.NumEncoderLayers, numAttentionHeads: _options.NumAttentionHeads,
-                feedForwardDim: _options.FeedForwardDim, numClasses: ClassLabels.Count, dropoutRate: _options.DropoutRate));
+            Layers.AddRange(LayerHelper<T>.CreateEATLayers(_options.PatchSize, _options.PatchStride, _options.EmbeddingDim, _options.NumEncoderLayers,
+                _options.NumAttentionHeads, _options.FeedForwardDim, ClassLabels.Count, _options.DropoutRate, _options.AttentionDropoutRate, _options.DropPathRate));
         }
     }
 
@@ -219,10 +234,37 @@ public partial class EAT<T> : AudioClassifierBase<T>, IAudioEventDetector<T>
     protected override Tensor<T> PredictCore(Tensor<T> input)
     {
         ThrowIfDisposed();
-        if (IsOnnxMode && OnnxEncoder is not null) return OnnxEncoder.Run(input);
-        var current = input;
-        foreach (var layer in Layers) current = layer.Forward(current);
-        return current;
+        if (IsOnnxMode && OnnxEncoder is not null) return PostprocessOutput(OnnxEncoder.Run(input));
+        var scores = PostprocessOutput(base.PredictCore(Clips(input)));
+        return IsPublishedNetwork && input.Rank < 3 ? Engine.Reshape(scores, new[] { scores.Length }) : scores;
+    }
+
+    /// <inheritdoc />
+    /// <remarks>Every event's score in the clip, before the sigmoid.</remarks>
+    public override Tensor<T> ForwardForTraining(Tensor<T> input) => base.ForwardForTraining(Clips(input));
+
+    // Layers of the caller's own take and return what they like.
+    private bool IsPublishedNetwork => Layers.Count == 1 && Layers[0] is EatNetworkLayer<T>;
+
+    /// <summary>Clips <c>[B, 1, T, F]</c> of <c>[B, T, F]</c>, <c>[T, F]</c> or its values in a row.</summary>
+    private Tensor<T> Clips(Tensor<T> input)
+    {
+        if (!IsPublishedNetwork || input.Rank > 3 || input.Length == 0 || input.Length % _options.NumMels != 0) return input;
+        int batch = input.Rank == 3 ? input.Shape[0] : 1;
+        return Engine.Reshape(input, new[] { batch, 1, input.Length / batch / _options.NumMels, _options.NumMels });
+    }
+
+    /// <summary>
+    /// The network's input <c>[T, F]</c> for a recording: Kaldi's log mel filterbanks, scaled as for AudioSet. Like the authors' clips (1024
+    /// frames for 10 seconds, 512 for 5), it is filled up to a multiple of 8 patches.
+    /// </summary>
+    internal Tensor<T> Features(Tensor<T> audio)
+    {
+        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        var bands = _fbank.Forward(Engine.Reshape(audio, new[] { audio.Length }));
+        int unit = 8 * _options.PatchSize, missing = (unit - (bands.Shape[0] % unit)) % unit;
+        if (missing > 0) bands = Engine.TensorConcatenate(new[] { bands, new Tensor<T>(new[] { missing, _options.NumMels }) }, 0);
+        return Engine.TensorMultiplyScalar(Engine.TensorAddScalar(bands, NumOps.FromDouble(-FeatureMean)), NumOps.FromDouble(1 / (2 * FeatureDeviation)));
     }
 
     /// <inheritdoc />
@@ -231,7 +273,7 @@ public partial class EAT<T> : AudioClassifierBase<T>, IAudioEventDetector<T>
     /// repeated -- and cannot be applied to one surface and forgotten on another.</remarks>
     protected override bool SupportsParameterMutation => _useNativeMode;
     /// <inheritdoc />
-    protected override Tensor<T> PreprocessAudio(Tensor<T> rawAudio) => _melSpectrogram?.Forward(rawAudio) ?? throw new InvalidOperationException("MelSpectrogram not initialized.");
+    protected override Tensor<T> PreprocessAudio(Tensor<T> rawAudio) => Features(rawAudio);
 
     /// <inheritdoc />
     protected override Tensor<T> PostprocessOutput(Tensor<T> modelOutput) => AudioEventDetectionOps.SigmoidDetached(Engine, modelOutput);
@@ -256,10 +298,10 @@ public partial class EAT<T> : AudioClassifierBase<T>, IAudioEventDetector<T>
     private T[] ClassifyWindow(Tensor<T> melSpec)
     {
         Tensor<T> output;
-        if (IsOnnxMode && OnnxEncoder is not null) { output = OnnxEncoder.Run(Engine.Reshape(melSpec, [1, 1, melSpec.Shape[0], melSpec.Shape[1]])); }
+        if (IsOnnxMode && OnnxEncoder is not null) { output = Predict(Engine.Reshape(melSpec, [1, 1, melSpec.Shape[0], melSpec.Shape[1]])); }
         else if (_useNativeMode) { output = Predict(AudioEventDetectionOps.Flatten(Engine, melSpec)); }
         else { throw new InvalidOperationException("No model available for classification. Provide an ONNX model path or use native training mode."); }
-        return AudioEventDetectionOps.SigmoidScores(Engine, output, ClassLabels.Count);
+        return AudioEventDetectionOps.HeadScores(Engine, output, ClassLabels.Count);
     }
 
     private List<Tensor<T>> SplitIntoWindows(Tensor<T> audio) { int ws = (int)(_options.WindowSize * _options.SampleRate), hs = (int)(ws * (1 - _options.WindowOverlap)); if (hs <= 0) hs = 1; return AudioEventDetectionOps.SplitIntoWindows(Engine, audio, ws, hs, ws / 10); }
@@ -293,7 +335,7 @@ public partial class EAT<T> : AudioClassifierBase<T>, IAudioEventDetector<T>
             foreach (var l in det.ClassLabels) _state[l] = det.NumOps.Zero;
         }
 
-        public void FeedAudio(Tensor<T> chunk) { if (_disp) throw new ObjectDisposedException(nameof(EATStreamingSession)); List<AudioEvent<T>>? raise = null; lock (_lk) { if (_disp) throw new ObjectDisposedException(nameof(EATStreamingSession)); _buf.AddRange(chunk.ToArray()); while (_buf.Count >= _ws) { var w = new Tensor<T>(_buf.GetRange(0, _ws).ToArray(), [_ws]); var mel = _det._melSpectrogram?.Forward(w) ?? throw new InvalidOperationException("MelSpectrogram not initialized."); var scores = _det.ClassifyWindow(mel); int nc = Math.Min(scores.Length, _det.ClassLabels.Count); for (int i = 0; i < nc; i++) _state[_det.ClassLabels[i]] = scores[i]; foreach (int i in AudioEventDetectionOps.IndicesAtOrAbove(_det.Engine, scores, nc, _thr)) { var e = new AudioEvent<T> { EventType = _det.ClassLabels[i], Confidence = scores[i], StartTime = _pt, EndTime = _pt + _det._options.WindowSize, PeakTime = _pt + _det._options.WindowSize / 2 }; _new.Add(e); raise ??= []; raise.Add(e); } int hs = (int)(_ws * (1 - _det._options.WindowOverlap)); if (hs <= 0) hs = 1; _buf.RemoveRange(0, hs); _pt += hs / (double)_det._options.SampleRate; } } if (raise is not null) foreach (var e in raise) EventDetected?.Invoke(this, e); }
+        public void FeedAudio(Tensor<T> chunk) { if (_disp) throw new ObjectDisposedException(nameof(EATStreamingSession)); List<AudioEvent<T>>? raise = null; lock (_lk) { if (_disp) throw new ObjectDisposedException(nameof(EATStreamingSession)); _buf.AddRange(chunk.ToArray()); while (_buf.Count >= _ws) { var w = new Tensor<T>(_buf.GetRange(0, _ws).ToArray(), [_ws]); var mel = _det.Features(w); var scores = _det.ClassifyWindow(mel); int nc = Math.Min(scores.Length, _det.ClassLabels.Count); for (int i = 0; i < nc; i++) _state[_det.ClassLabels[i]] = scores[i]; foreach (int i in AudioEventDetectionOps.IndicesAtOrAbove(_det.Engine, scores, nc, _thr)) { var e = new AudioEvent<T> { EventType = _det.ClassLabels[i], Confidence = scores[i], StartTime = _pt, EndTime = _pt + _det._options.WindowSize, PeakTime = _pt + _det._options.WindowSize / 2 }; _new.Add(e); raise ??= []; raise.Add(e); } int hs = (int)(_ws * (1 - _det._options.WindowOverlap)); if (hs <= 0) hs = 1; _buf.RemoveRange(0, hs); _pt += hs / (double)_det._options.SampleRate; } } if (raise is not null) foreach (var e in raise) EventDetected?.Invoke(this, e); }
 
         public IReadOnlyList<AudioEvent<T>> GetNewEvents() { lock (_lk) { var e = _new.ToList(); _new.Clear(); return e; } }
         public IReadOnlyDictionary<string, T> GetCurrentState() { lock (_lk) { return new Dictionary<string, T>(_state); } }

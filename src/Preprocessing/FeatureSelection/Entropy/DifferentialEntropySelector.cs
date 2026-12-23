@@ -1,4 +1,10 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Enums;
 using AiDotNet.Attributes;
@@ -64,6 +70,16 @@ public class DifferentialEntropySelector<T> : TransformerBase<T, Matrix<T>, Matr
         if (n <= _kNeighbors)
             throw new ArgumentException($"Number of samples ({n}) must be greater than k ({_kNeighbors}).");
 
+        if (p > 0 &&
+            Engine.GetType() == typeof(CpuEngine) &&
+            !GraphMode.IsActive &&
+            GradientTape<T>.Current is null &&
+            (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            FitDirectCpu(data, n, p);
+            return;
+        }
+
         var engine = Engine;
         var X = Tensor<T>.FromMatrix(data);
 
@@ -110,6 +126,126 @@ public class DifferentialEntropySelector<T> : TransformerBase<T, Matrix<T>, Matr
 
         IsFitted = true;
     }
+
+    private void FitDirectCpu(Matrix<T> data, int n, int p)
+    {
+        bool isDouble = typeof(T) == typeof(double);
+        int k = _kNeighbors;
+        double offset = Math.Log(n - 1) - Digamma(k);
+        double invN = 1.0 / n;
+
+        var dataSpan = data.AsSpan();
+        ref double dData = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dataSpan));
+        ref float fData = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dataSpan));
+
+        double[] col = ArrayPool<double>.Shared.Rent(n);
+        double[] scores = ArrayPool<double>.Shared.Rent(p);
+
+        try
+        {
+            // Exact O(n log n + n * k) 1-D Kozachenko-Leonenko k-th nearest neighbor via sorted two-pointer scan
+            for (int j = 0; j < p; j++)
+            {
+                if (isDouble)
+                {
+                    for (int i = 0; i < n; i++)
+                        col[i] = Unsafe.Add(ref dData, i * p + j);
+                }
+                else
+                {
+                    for (int i = 0; i < n; i++)
+                        col[i] = Unsafe.Add(ref fData, i * p + j);
+                }
+
+                Array.Sort(col, 0, n);
+
+                double logSum = 0.0;
+                for (int pos = 0; pos < n; pos++)
+                {
+                    double x = col[pos];
+                    int lo = pos - 1;
+                    int hi = pos + 1;
+                    double kthDist = 0.0;
+                    for (int step = 0; step < k; step++)
+                    {
+                        if (lo < 0)
+                        {
+                            kthDist = col[hi++] - x;
+                        }
+                        else if (hi >= n)
+                        {
+                            kthDist = x - col[lo--];
+                        }
+                        else
+                        {
+                            double dl = x - col[lo];
+                            double dh = col[hi] - x;
+                            if (dl <= dh)
+                            {
+                                kthDist = dl;
+                                lo--;
+                            }
+                            else
+                            {
+                                kthDist = dh;
+                                hi++;
+                            }
+                        }
+                    }
+
+                    if (kthDist < 1e-10) kthDist = 1e-10;
+                    logSum += Math.Log(2.0 * kthDist);
+                }
+
+                scores[j] = logSum * invN + offset;
+            }
+
+            var scoreVec = new Vector<T>(p);
+            var scoreSpan = scoreVec.AsWritableSpan();
+            if (isDouble)
+            {
+                ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(scoreSpan));
+                for (int j = 0; j < p; j++)
+                    Unsafe.Add(ref dst, j) = scores[j];
+            }
+            else
+            {
+                ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(scoreSpan));
+                for (int j = 0; j < p; j++)
+                    Unsafe.Add(ref dst, j) = (float)scores[j];
+            }
+            _entropyValues = scoreVec;
+
+            int numToSelect = Math.Min(_nFeaturesToSelect, p);
+            int[] order = ArrayPool<int>.Shared.Rent(p);
+            try
+            {
+                for (int j = 0; j < p; j++) order[j] = j;
+                Array.Sort(order, 0, p, Comparer<int>.Create((aIdx, bIdx) =>
+                {
+                    int cmp = isDouble
+                        ? scores[bIdx].CompareTo(scores[aIdx])
+                        : ((float)scores[bIdx]).CompareTo((float)scores[aIdx]);
+                    return cmp != 0 ? cmp : aIdx.CompareTo(bIdx);
+                }));
+                var selected = new int[numToSelect];
+                Array.Copy(order, 0, selected, 0, numToSelect);
+                Array.Sort(selected);
+                _selectedIndices = selected;
+            }
+            finally
+            {
+                ArrayPool<int>.Shared.Return(order);
+            }
+
+            IsFitted = true;
+        }
+        finally
+        {
+            ArrayPool<double>.Shared.Return(col);
+            ArrayPool<double>.Shared.Return(scores);
+        }
+    }
     // Upper bound on the elements of one block of points against the whole column ([rows, n]).
     private const int DistanceBlockElements = 1 << 22;
 
@@ -135,6 +271,49 @@ public class DifferentialEntropySelector<T> : TransformerBase<T, Matrix<T>, Matr
     {
         if (_selectedIndices is null)
             throw new InvalidOperationException("DifferentialEntropySelector has not been fitted.");
+
+        if (Engine.GetType() == typeof(CpuEngine) &&
+            !GraphMode.IsActive &&
+            GradientTape<T>.Current is null &&
+            (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            int n = data.Rows;
+            int p = data.Columns;
+            int k = _selectedIndices.Length;
+            foreach (int index in _selectedIndices)
+            {
+                if ((uint)index >= (uint)p)
+                    throw new ArgumentOutOfRangeException(nameof(data), "A selected column is outside the input matrix.");
+            }
+            var result = new Matrix<T>(n, k);
+            var srcSpan = data.AsSpan();
+            var dstSpan = result.AsWritableSpan();
+            if (typeof(T) == typeof(double))
+            {
+                ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(srcSpan));
+                ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dstSpan));
+                for (int i = 0; i < n; i++)
+                {
+                    int sRow = i * p;
+                    int dRow = i * k;
+                    for (int c = 0; c < k; c++)
+                        Unsafe.Add(ref dst, dRow + c) = Unsafe.Add(ref src, sRow + _selectedIndices[c]);
+                }
+            }
+            else
+            {
+                ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(srcSpan));
+                ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dstSpan));
+                for (int i = 0; i < n; i++)
+                {
+                    int sRow = i * p;
+                    int dRow = i * k;
+                    for (int c = 0; c < k; c++)
+                        Unsafe.Add(ref dst, dRow + c) = Unsafe.Add(ref src, sRow + _selectedIndices[c]);
+                }
+            }
+            return result;
+        }
 
         return PreprocessingTensorOps.SelectColumns(data, _selectedIndices);
     }

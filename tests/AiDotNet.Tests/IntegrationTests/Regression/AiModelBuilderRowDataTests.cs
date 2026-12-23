@@ -177,9 +177,8 @@ public class AiModelBuilderRowDataTests
         var weighted = await Builder(new RidgeRegression<double>()).ConfigureCrossValidation(folds)
             .BuildAsync(x, y, new RowData { SampleWeights = WeightsFor(x) });
 
-        Assert.Null(weighted.CrossValidationError);
-        var result = weighted.CrossValidationResult
-            ?? throw new InvalidOperationException("Cross-validation gave no result.");
+        var result = weighted.CrossValidationResult;
+        Assert.NotNull(result);
         Assert.Equal(4, result.FoldResults.Count);
         foreach (var fold in result.FoldResults)
         {

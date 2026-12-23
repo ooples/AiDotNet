@@ -219,7 +219,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         int steps = 0;
 
         EpochProgressBridge? epochBridge = null;
-        if (_trainingCallbacks.Count > 0 || _trainingMonitor is not null)
+        _stoppingLossHistory.Clear();
+        if (_trainingCallbacks.Count > 0 || _trainingMonitor is not null || _configuredStoppingCriterion is not null)
         {
             epochBridge = new EpochProgressBridge(this, monitorSessionId: null, cancellationToken, options.Epochs, numOps.Zero);
             InvokeTrainingCallbacksBegin(options.Epochs);

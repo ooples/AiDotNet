@@ -1,4 +1,10 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.Helpers;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Enums;
@@ -80,6 +86,13 @@ public class WhaleOptimizationFS<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, 
 
         _nInputFeatures = data.Columns;
         int p = data.Columns;
+
+        if (Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)) && _fitnessFunc is null && data.Rows > 0 && p > 0)
+        {
+            FitCpuFast(data, target, data.Rows, p);
+            return;
+        }
 
         var random = _randomState.HasValue
             ? RandomHelper.CreateSeededRandom(_randomState.Value)
@@ -197,6 +210,255 @@ public class WhaleOptimizationFS<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, 
         IsFitted = true;
     }
 
+    private void FitCpuFast(Matrix<T> data, Vector<T> target, int n, int p)
+    {
+        bool isDouble = typeof(T) == typeof(double);
+        var random = _randomState.HasValue
+            ? RandomHelper.CreateSeededRandom(_randomState.Value)
+            : RandomHelper.CreateSecureRandom();
+
+        int popSize = _populationSize;
+        int minSel = Math.Min(_nFeaturesToSelect, p);
+        int maxSel = _nFeaturesToSelect + 3;
+
+        var absCorr = ArrayPool<double>.Shared.Rent(p);
+        var positions = ArrayPool<double>.Shared.Rent(popSize * p);
+        var fitnesses = ArrayPool<double>.Shared.Rent(popSize);
+        var bestPos = ArrayPool<double>.Shared.Rent(p);
+        var newPos = ArrayPool<double>.Shared.Rent(p);
+        var solMask = ArrayPool<bool>.Shared.Rent(p);
+        var idxBuf = ArrayPool<int>.Shared.Rent(p);
+        try
+        {
+            var dataSpan = data.AsSpan();
+            var targetSpan = target.AsSpan();
+            double invN = 1.0 / n;
+
+            if (isDouble)
+            {
+                ref double ySpan = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(targetSpan));
+                double yMean = 0.0;
+                for (int i = 0; i < n; i++) yMean += Unsafe.Add(ref ySpan, i);
+                yMean *= invN;
+                double syy = 0.0;
+                for (int i = 0; i < n; i++) { double dy = Unsafe.Add(ref ySpan, i) - yMean; syy += dy * dy; }
+                ref double dSpan = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dataSpan));
+                for (int j = 0; j < p; j++)
+                {
+                    double xMean = 0.0;
+                    for (int i = 0; i < n; i++) xMean += Unsafe.Add(ref dSpan, i * p + j);
+                    xMean *= invN;
+                    double sxx = 0.0, sxy = 0.0;
+                    for (int i = 0; i < n; i++)
+                    {
+                        double dx = Unsafe.Add(ref dSpan, i * p + j) - xMean;
+                        double dy = Unsafe.Add(ref ySpan, i) - yMean;
+                        sxx += dx * dx;
+                        sxy += dx * dy;
+                    }
+                    absCorr[j] = (sxx > 1e-10 && syy > 1e-10) ? Math.Abs(sxy / Math.Sqrt(sxx * syy)) : 0.0;
+                }
+            }
+            else
+            {
+                ref float ySpan = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(targetSpan));
+                double yMean = 0.0;
+                for (int i = 0; i < n; i++) yMean += Unsafe.Add(ref ySpan, i);
+                yMean *= invN;
+                double syy = 0.0;
+                for (int i = 0; i < n; i++) { double dy = Unsafe.Add(ref ySpan, i) - yMean; syy += dy * dy; }
+                ref float dSpan = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dataSpan));
+                for (int j = 0; j < p; j++)
+                {
+                    double xMean = 0.0;
+                    for (int i = 0; i < n; i++) xMean += Unsafe.Add(ref dSpan, i * p + j);
+                    xMean *= invN;
+                    double sxx = 0.0, sxy = 0.0;
+                    for (int i = 0; i < n; i++)
+                    {
+                        double dx = Unsafe.Add(ref dSpan, i * p + j) - xMean;
+                        double dy = Unsafe.Add(ref ySpan, i) - yMean;
+                        sxx += dx * dx;
+                        sxy += dx * dy;
+                    }
+                    absCorr[j] = (sxx > 1e-10 && syy > 1e-10) ? Math.Abs(sxy / Math.Sqrt(sxx * syy)) : 0.0;
+                }
+            }
+
+            int bestIdx = 0;
+            double bestFit = double.NegativeInfinity;
+            for (int i = 0; i < popSize; i++)
+            {
+                int off = i * p;
+                for (int j = 0; j < p; j++)
+                    positions[off + j] = random.NextDouble();
+                double fit = EvaluateWhaleCpu(positions, off, p, minSel, maxSel, absCorr, solMask, idxBuf);
+                fitnesses[i] = fit;
+                if (fit > bestFit)
+                {
+                    bestFit = fit;
+                    bestIdx = i;
+                }
+            }
+
+            _featureImportances = new double[p];
+            _bestFitness = bestFit;
+            Array.Copy(positions, bestIdx * p, bestPos, 0, p);
+
+            for (int iter = 0; iter < _nIterations; iter++)
+            {
+                double a = 2.0 - iter * (2.0 / _nIterations);
+                double a2 = -1.0 - iter * (1.0 / _nIterations);
+
+                for (int i = 0; i < popSize; i++)
+                {
+                    int offI = i * p;
+                    _ = random.NextDouble();
+                    double l = (a2 - 1.0) * random.NextDouble() + 1.0;
+                    double prob = random.NextDouble();
+                    double spiralFactor = prob >= 0.5 ? Math.Exp(l) * Math.Cos(2.0 * Math.PI * l) : 0.0;
+
+                    for (int j = 0; j < p; j++)
+                    {
+                        double aCoef = 2.0 * a * random.NextDouble() - a;
+                        double cCoef = 2.0 * random.NextDouble();
+                        double val;
+                        if (prob < 0.5)
+                        {
+                            if (Math.Abs(aCoef) < 1.0)
+                            {
+                                double d = Math.Abs(cCoef * bestPos[j] - positions[offI + j]);
+                                val = bestPos[j] - aCoef * d;
+                            }
+                            else
+                            {
+                                int randIdx = random.Next(popSize);
+                                double rVal = positions[randIdx * p + j];
+                                double d = Math.Abs(cCoef * rVal - positions[offI + j]);
+                                val = rVal - aCoef * d;
+                            }
+                        }
+                        else
+                        {
+                            double d = Math.Abs(bestPos[j] - positions[offI + j]);
+                            val = d * spiralFactor + bestPos[j];
+                        }
+
+                        if (val < 0.0) val = 0.0;
+                        else if (val > 1.0) val = 1.0;
+                        newPos[j] = val;
+                    }
+
+                    double newFit = EvaluateWhaleCpu(newPos, 0, p, minSel, maxSel, absCorr, solMask, idxBuf);
+                    for (int j = 0; j < p; j++)
+                    {
+                        if (solMask[j])
+                            _featureImportances[j] += newFit;
+                    }
+
+                    Array.Copy(newPos, 0, positions, offI, p);
+                    fitnesses[i] = newFit;
+
+                    if (newFit > _bestFitness)
+                    {
+                        _bestFitness = newFit;
+                        Array.Copy(newPos, 0, bestPos, 0, p);
+                    }
+                }
+            }
+
+            FillSolutionMaskCpu(bestPos, 0, p, minSel, maxSel, solMask, idxBuf);
+            int selCount = 0;
+            for (int j = 0; j < p; j++)
+                if (solMask[j]) idxBuf[selCount++] = j;
+
+            int[] finalSelected;
+            if (selCount > _nFeaturesToSelect)
+            {
+                var imps = _featureImportances;
+                Array.Sort(idxBuf, 0, selCount, Comparer<int>.Create((x1, x2) =>
+                {
+                    int cmp = imps[x2].CompareTo(imps[x1]);
+                    return cmp != 0 ? cmp : x1.CompareTo(x2);
+                }));
+                finalSelected = new int[_nFeaturesToSelect];
+                Array.Copy(idxBuf, 0, finalSelected, 0, _nFeaturesToSelect);
+                Array.Sort(finalSelected);
+            }
+            else if (selCount == 0)
+            {
+                var imps = _featureImportances;
+                for (int j = 0; j < p; j++) idxBuf[j] = j;
+                Array.Sort(idxBuf, 0, p, Comparer<int>.Create((x1, x2) =>
+                {
+                    int cmp = imps[x2].CompareTo(imps[x1]);
+                    return cmp != 0 ? cmp : x1.CompareTo(x2);
+                }));
+                finalSelected = new int[minSel];
+                Array.Copy(idxBuf, 0, finalSelected, 0, minSel);
+                Array.Sort(finalSelected);
+            }
+            else
+            {
+                finalSelected = new int[selCount];
+                Array.Copy(idxBuf, 0, finalSelected, 0, selCount);
+            }
+
+            _selectedIndices = finalSelected;
+            IsFitted = true;
+        }
+        finally
+        {
+            ArrayPool<double>.Shared.Return(absCorr);
+            ArrayPool<double>.Shared.Return(positions);
+            ArrayPool<double>.Shared.Return(fitnesses);
+            ArrayPool<double>.Shared.Return(bestPos);
+            ArrayPool<double>.Shared.Return(newPos);
+            ArrayPool<bool>.Shared.Return(solMask);
+            ArrayPool<int>.Shared.Return(idxBuf);
+        }
+    }
+
+    private void FillSolutionMaskCpu(double[] pos, int offset, int p, int minSel, int maxSel, bool[] solMask, int[] idxBuf)
+    {
+        Array.Clear(solMask, 0, p);
+        for (int j = 0; j < p; j++) idxBuf[j] = j;
+        Array.Sort(idxBuf, 0, p, Comparer<int>.Create((a, b) =>
+        {
+            int cmp = pos[offset + b].CompareTo(pos[offset + a]);
+            return cmp != 0 ? cmp : a.CompareTo(b);
+        }));
+        int count = 0;
+        for (int r = 0; r < p; r++)
+        {
+            int idx = idxBuf[r];
+            if (pos[offset + idx] > 0.5 || count < minSel)
+            {
+                solMask[idx] = true;
+                count++;
+            }
+            if (count >= maxSel) break;
+        }
+    }
+
+    private double EvaluateWhaleCpu(double[] pos, int offset, int p, int minSel, int maxSel, double[] absCorr, bool[] solMask, int[] idxBuf)
+    {
+        FillSolutionMaskCpu(pos, offset, p, minSel, maxSel, solMask, idxBuf);
+        double totalCorr = 0.0;
+        int nSel = 0;
+        for (int j = 0; j < p; j++)
+        {
+            if (solMask[j])
+            {
+                totalCorr += absCorr[j];
+                nSel++;
+            }
+        }
+        if (nSel == 0) return double.NegativeInfinity;
+        double penalty = nSel > _nFeaturesToSelect ? 0.1 * (nSel - _nFeaturesToSelect) : 0.0;
+        return totalCorr / nSel - penalty;
+    }
+
     private bool[] PositionToSolution(double[] position)
     {
         var solution = new bool[position.Length];
@@ -270,15 +532,40 @@ public class WhaleOptimizationFS<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, 
         if (_selectedIndices is null)
             throw new InvalidOperationException("WhaleOptimizationFS has not been fitted.");
 
+        if (Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            int n = data.Rows;
+            int p = data.Columns;
+            int k = _selectedIndices.Length;
+            foreach (int index in _selectedIndices)
+            {
+                if ((uint)index >= (uint)p)
+                    throw new ArgumentOutOfRangeException(
+                        nameof(data), "A selected column is outside the input matrix.");
+            }
+            var result = new Matrix<T>(n, k);
+            var src = data.AsSpan();
+            var dst = result.AsWritableSpan();
+            for (int i = 0; i < n; i++)
+            {
+                int sRow = i * p;
+                int dRow = i * k;
+                for (int j = 0; j < k; j++)
+                    dst[dRow + j] = src[sRow + _selectedIndices[j]];
+            }
+            return result;
+        }
+
         int numRows = data.Rows;
         int numCols = _selectedIndices.Length;
-        var result = new T[numRows, numCols];
+        var resultArr = new T[numRows, numCols];
 
         for (int i = 0; i < numRows; i++)
             for (int j = 0; j < numCols; j++)
-                result[i, j] = data[i, _selectedIndices[j]];
+                resultArr[i, j] = data[i, _selectedIndices[j]];
 
-        return new Matrix<T>(result);
+        return new Matrix<T>(resultArr);
     }
 
     /// <inheritdoc />

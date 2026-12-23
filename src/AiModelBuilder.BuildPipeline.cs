@@ -2751,7 +2751,6 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
         try
         {
-            RefuseAugmentation();
             result.CrossValidationResult = CrossValidators.CrossValidatorBase<T, TInput, TOutput>.Validate(
                 _crossValidator, untrained, x, y, CreateFoldOptimizer(untrained, optimizer), FoldPreparation(), rowData);
         }
@@ -4998,6 +4997,34 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         return nnResult;
     }
 
+    /// <summary>
+    /// Stops before training when a search optimizer would score a network that has a training objective of its own on its
+    /// plain predictions. Gradient-based optimizers check each step themselves. A fitness calculator the caller configured
+    /// is a chosen objective: it is used, and reported.
+    /// </summary>
+    private void RequireOptimizerTrainsObjective(
+        IOptimizer<T, TInput, TOutput> optimizer, IFullModel<T, TInput, TOutput> model, TInput xTrain, TOutput yTrain)
+    {
+        while (optimizer is DistributedTraining.IShardedOptimizer<T, TInput, TOutput> sharded) optimizer = sharded.WrappedOptimizer;
+        if (optimizer is Optimizers.GradientBasedOptimizerBase<T, TInput, TOutput> gradientBased)
+            gradientBased.CallerChoseModelLoss = _configuredLossFunction is not null;
+        if (optimizer is IGradientBasedOptimizer<T, TInput, TOutput>
+            || model is not NeuralNetworks.NeuralNetworkBase<T> network
+            || xTrain is not Tensor<T> || yTrain is not Tensor<T>
+            || InputHelper<T, TInput>.GetBatch(xTrain, new[] { 0 }) is not Tensor<T> input
+            || InputHelper<T, TOutput>.GetBatch(yTrain, new[] { 0 }) is not Tensor<T> target
+            || network.DescribeIgnoredObjective(input, target,
+                $"{optimizer.GetType().Name} compares predictions and takes no training step") is not { } refusal)
+        {
+            return;
+        }
+
+        if (_trainingCore.FitnessCalculator is not { } chosen) throw new NotSupportedException(refusal);
+        System.Diagnostics.Trace.TraceWarning(
+            $"{network.GetType().Name} has a training objective of its own. {optimizer.GetType().Name} selects it by "
+            + $"{chosen.GetType().Name} instead, the configured fitness calculator.");
+    }
+
     private bool ShouldUseDirectSupervisedNeuralTraining(IFullModel<T, TInput, TOutput> model)
     {
         // The direct loop (TrainTensorNeuralNetworkRows) calls the network's own Train on each batch. It runs:
@@ -5495,7 +5522,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // observability at all: a caller who configured ConfigureTrainingCallback saw no epochs and could not
         // stop training, even though the facade itself owns the loop and knows every epoch boundary.
         EpochProgressBridge? epochBridge = null;
-        if (_trainingCallbacks.Count > 0 || _trainingMonitor is not null)
+        _stoppingLossHistory.Clear();
+        if (_trainingCallbacks.Count > 0 || _trainingMonitor is not null || _configuredStoppingCriterion is not null)
         {
             epochBridge = new EpochProgressBridge(
                 this, monitorSessionId: null, cancellationToken, imageEpochs,
@@ -5524,6 +5552,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         {
             Model = _model,
             SegmentationVisualization = _segmentationVisualizationConfig,
+            EarlyStopTriggered = epochBridge?.EarlyStopTriggered ?? false,
+            StopReason = epochBridge?.StopReason,
         };
         return Task.FromResult(result);
     }
@@ -5555,10 +5585,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // ConfigureTrainingCallback / ConfigureTrainingMonitor for an image-space family. Without this the
         // callback contract — documented as "return false to request an early stop" — was unobservable here:
         // no epoch was ever reported and no veto could take effect, for every IImageTrainable model.
-        // Loss is not yet surfaced per epoch by TrainOnImageBatch, so zero is reported rather than a fabricated
-        // value; the epoch index, the total, and the elapsed time are real, and the veto is honoured.
+        // Each iteration reports the loss of its own ray batch, so a loss-based stopping criterion judges real values.
         var numOps = MathHelper.GetNumericOperations<T>();
-        var zeroLoss = numOps.Zero;
 
         // One iteration sees a random handful of rays, so its loss is too noisy to judge progress by. Early stopping
         // judges the mean over as many iterations as it takes to draw every pixel once: an epoch in the usual sense.
@@ -5575,10 +5603,11 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         for (int epoch = 0; epoch < epochs; epoch++)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            passLoss = AddLossScalars(passLoss, imageTrainable.TrainOnImageBatch(typedLoader, raysPerBatch, imgOpts));
+            T batchLoss = imageTrainable.TrainOnImageBatch(typedLoader, raysPerBatch, imgOpts);
+            passLoss = AddLossScalars(passLoss, batchLoss);
             passIterations++;
 
-            if (epochBridge is not null && !epochBridge.OnEpoch(epoch + 1, epochs, zeroLoss))
+            if (epochBridge is not null && !epochBridge.OnEpoch(epoch + 1, epochs, batchLoss))
             {
                 break;
             }
@@ -6657,6 +6686,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 });
         }
 
+        // Before the training, which a refusal at its end would waste.
+        if (_crossValidator is not null) RefuseAugmentation();
         KeepUntrainedModelForFolds();
 
         // ============================================================================
@@ -6706,6 +6737,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     }
 
                     // Train with current hyperparameters
+                    RequireOptimizerTrainsObjective(finalOptimizer, model, XTrain, yTrain);
 #pragma warning disable CS8604 // XVal/yVal/XTest/yTest assigned by DataSplitter.Split
                     OptimizationResult<T, TInput, TOutput> trialResult;
                     // Zero-alloc training scope (#1804): reuse Engine-op scratch across the trial's steps.
@@ -7337,6 +7369,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 // default training behaviour and timing are byte-for-byte unchanged.
                 else if (epochBridge is not null && finalOptimizer is OptimizerBase<T, TInput, TOutput> epochHookOptimizer)
                 {
+                    RequireOptimizerTrainsObjective(finalOptimizer, model, XTrain, yTrain);
                     epochHookOptimizer.SetEpochProgressCallback(epochBridge.OnEpoch);
                     try
                     {
@@ -7351,6 +7384,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 }
                 else
                 {
+                    RequireOptimizerTrainsObjective(finalOptimizer, model, XTrain, yTrain);
                     // Optimize the final model on the full training set
                     // Zero-alloc training scope (#1804): reuse Engine-op scratch across steps.
                     using var __trainArena = AiDotNet.Tensors.Helpers.TensorArena.Create();
