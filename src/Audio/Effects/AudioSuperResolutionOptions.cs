@@ -30,12 +30,12 @@ public class AudioSuperResolutionOptions : ModelOptions
     #region Audio
 
     /// <summary>Gets or sets the input sample rate in Hz (low resolution).</summary>
-    public int InputSampleRate { get; set; } = 8000;
+    public int InputSampleRate { get; set; } = 4000;
 
     /// <summary>Gets or sets the output sample rate in Hz (high resolution).</summary>
-    public int OutputSampleRate { get; set; } = 44100;
+    public int OutputSampleRate { get; set; } = 16000;
 
-    /// <summary>Gets or sets the upsampling factor (OutputSampleRate / InputSampleRate).</summary>
+    /// <summary>Gets or sets how many times more samples the output has than the input: <see cref="OutputSampleRate"/> over <see cref="InputSampleRate"/>.</summary>
     public int UpsampleFactor { get; set; } = 4;
 
     #endregion
@@ -45,20 +45,15 @@ public class AudioSuperResolutionOptions : ModelOptions
     /// <summary>Gets or sets the model variant ("small", "base", "large").</summary>
     public string Variant { get; set; } = "base";
 
-    /// <summary>Gets or sets the hidden dimension.</summary>
-    public int HiddenDim { get; set; } = 256;
-
-    /// <summary>Gets or sets the number of residual blocks.</summary>
+    /// <summary>Gets or sets the number of downsampling blocks, and of upsampling blocks. Each halves or doubles the length.</summary>
+    [AiDotNet.Attributes.PaperDefault(8, Source = "Kuleshov et al. 2017 and the authors' code: eight blocks each way, dropout 0.5, Adam at 1e-4.")]
     public int NumResBlocks { get; set; } = 8;
 
-    /// <summary>Gets or sets the number of attention heads.</summary>
-    public int NumHeads { get; set; } = 4;
+    /// <summary>Gets or sets the filters of the blocks, from the first downsampling block on. The last value counts for all blocks after it.</summary>
+    public int[] Filters { get; set; } = [128, 384, 512, 512, 512, 512, 512, 512];
 
-    /// <summary>Gets or sets the number of attention layers.</summary>
-    public int NumAttentionLayers { get; set; } = 2;
-
-    /// <summary>Gets or sets the number of mel bins for feature extraction.</summary>
-    public int NumMels { get; set; } = 128;
+    /// <summary>Gets or sets the kernel sizes of the blocks and then of the bottleneck. The last value counts for all after it.</summary>
+    public int[] KernelSizes { get; set; } = [65, 33, 17, 9, 9, 9, 9, 9, 9];
 
     #endregion
 
@@ -75,10 +70,12 @@ public class AudioSuperResolutionOptions : ModelOptions
     #region Training
 
     /// <summary>Gets or sets the learning rate.</summary>
+    [AiDotNet.Attributes.PaperDefault(1e-4, Source = "Kuleshov et al. 2017 and the authors' code: eight blocks each way, dropout 0.5, Adam at 1e-4.")]
     public double LearningRate { get; set; } = 1e-4;
 
-    /// <summary>Gets or sets the dropout rate.</summary>
-    public double DropoutRate { get; set; } = 0.0;
+    /// <summary>Gets or sets the dropout rate of the bottleneck and the upsampling blocks.</summary>
+    [AiDotNet.Attributes.PaperDefault(0.5, Source = "Kuleshov et al. 2017 and the authors' code: eight blocks each way, dropout 0.5, Adam at 1e-4.")]
+    public double DropoutRate { get; set; } = 0.5;
 
     #endregion
 }

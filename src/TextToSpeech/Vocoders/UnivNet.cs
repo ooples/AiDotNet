@@ -107,8 +107,9 @@ public partial class UnivNet<T> : GanVocoderBase<T>
             throw new ArgumentOutOfRangeException(nameof(o.WeightDecay));
         if (UpsampleFactor != o.HopSize)
             throw new ArgumentException($"The strides ({string.Join("x", o.UpsampleRates)}) must multiply to the hop ({o.HopSize}).");
-        _generator = new UnivNetGenerator<T>(Engine, o.MelChannels, o.NoiseDim, o.ChannelSize, o.UpsampleRates, o.Dilations,
-            o.LeakyReluSlope, o.KernelPredictorHidden, o.KernelPredictorConvSize);
+        _generator = VocoderOps.Seeded(AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(InitializationSeed + 7), () =>
+            new UnivNetGenerator<T>(Engine, o.MelChannels, o.NoiseDim, o.ChannelSize, o.UpsampleRates, o.Dilations,
+                o.LeakyReluSlope, o.KernelPredictorHidden, o.KernelPredictorConvSize));
         _features = new DifferentiableMel<T>(Engine, o.SampleRate, o.FftSize, o.HopSize, o.WindowSize, o.MelChannels, 0.0,
             o.MelMaxFrequency, singlePrecisionBasis: true);
         _stftLoss = new MultiResolutionStftLoss<T>(Engine, o.StftFftSizes, o.StftHopSizes, o.StftWindowSizes);
