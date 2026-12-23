@@ -1,4 +1,10 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Enums;
 using AiDotNet.Attributes;
@@ -68,6 +74,16 @@ public class KDESelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervi
         int n = data.Rows;
         int p = data.Columns;
 
+        if (n > 0 && p > 0 &&
+            Engine.GetType() == typeof(CpuEngine) &&
+            !GraphMode.IsActive &&
+            GradientTape<T>.Current is null &&
+            (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            FitDirectCpu(data, target, n, p);
+            return;
+        }
+
         var engine = Engine;
         var X = Tensor<T>.FromMatrix(data);
         PreprocessingTensorOps.ClassLabels(target, out var classes, out var classIndex);
@@ -114,6 +130,229 @@ public class KDESelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervi
         IsFitted = true;
     }
 
+    private void FitDirectCpu(Matrix<T> data, Vector<T> target, int n, int p)
+    {
+        bool isDouble = typeof(T) == typeof(double);
+        var dataSpan = data.AsSpan();
+        var targetSpan = target.AsSpan();
+        ref double dData = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dataSpan));
+        ref float fData = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dataSpan));
+        ref double dTarget = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(targetSpan));
+        ref float fTarget = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(targetSpan));
+
+        const int nEval = 50;
+        int[] rawLabels = ArrayPool<int>.Shared.Rent(n);
+        int[] uniqueBuf = ArrayPool<int>.Shared.Rent(n);
+        int[] classIndex = ArrayPool<int>.Shared.Rent(n);
+        double[] colBuf = ArrayPool<double>.Shared.Rent(n);
+        double[] scores = ArrayPool<double>.Shared.Rent(p);
+
+        try
+        {
+            Array.Clear(scores, 0, p);
+            for (int i = 0; i < n; i++)
+            {
+                double tv = isDouble ? Unsafe.Add(ref dTarget, i) : Unsafe.Add(ref fTarget, i);
+                int lbl = (int)Math.Round(tv);
+                rawLabels[i] = lbl;
+                uniqueBuf[i] = lbl;
+            }
+            Array.Sort(uniqueBuf, 0, n);
+            int k = 0;
+            for (int i = 0; i < n; i++)
+            {
+                if (i == 0 || uniqueBuf[i] != uniqueBuf[i - 1])
+                    uniqueBuf[k++] = uniqueBuf[i];
+            }
+
+            if (k >= 2)
+            {
+                int[] counts = ArrayPool<int>.Shared.Rent(k);
+                int[] classOffsets = ArrayPool<int>.Shared.Rent(k + 1);
+                int[] classCursor = ArrayPool<int>.Shared.Rent(k);
+                int[] groupedRows = ArrayPool<int>.Shared.Rent(n);
+                double[] evalPts = ArrayPool<double>.Shared.Rent(nEval);
+                double[] densities = ArrayPool<double>.Shared.Rent(k * nEval);
+                double[] normFactors = ArrayPool<double>.Shared.Rent(k);
+                try
+                {
+                    Array.Clear(counts, 0, k);
+                    for (int i = 0; i < n; i++)
+                    {
+                        int c = Array.BinarySearch(uniqueBuf, 0, k, rawLabels[i]);
+                        classIndex[i] = c;
+                        counts[c]++;
+                    }
+
+                    double sqrt2Pi = Math.Sqrt(2.0 * Math.PI);
+                    classOffsets[0] = 0;
+                    for (int c = 0; c < k; c++)
+                    {
+                        classCursor[c] = classOffsets[c];
+                        classOffsets[c + 1] = classOffsets[c] + counts[c];
+                        normFactors[c] = counts[c] > 0 ? 1.0 / (counts[c] * _bandwidth * sqrt2Pi) : 0.0;
+                    }
+                    for (int i = 0; i < n; i++)
+                    {
+                        int c = classIndex[i];
+                        groupedRows[classCursor[c]++] = i;
+                    }
+
+                    double invN = 1.0 / n;
+                    double invBw = 1.0 / _bandwidth;
+                    double invEvalMinus1 = 1.0 / (nEval - 1);
+                    double invPairs = 1.0 / (k * (k - 1) * 0.5);
+
+                    for (int j = 0; j < p; j++)
+                    {
+                        double mean = 0.0;
+                        if (isDouble)
+                        {
+                            for (int i = 0; i < n; i++)
+                            {
+                                double v = Unsafe.Add(ref dData, i * p + j);
+                                colBuf[i] = v;
+                                mean += v;
+                            }
+                        }
+                        else
+                        {
+                            for (int i = 0; i < n; i++)
+                            {
+                                double v = Unsafe.Add(ref fData, i * p + j);
+                                colBuf[i] = v;
+                                mean += v;
+                            }
+                        }
+                        mean *= invN;
+
+                        double varSum = 0.0;
+                        for (int i = 0; i < n; i++)
+                        {
+                            double diff = colBuf[i] - mean;
+                            varSum += diff * diff;
+                        }
+                        double std = Math.Sqrt(varSum * invN);
+                        if (std > 1e-10)
+                        {
+                            double invStd = 1.0 / std;
+                            for (int i = 0; i < n; i++)
+                                colBuf[i] = (colBuf[i] - mean) * invStd;
+                        }
+
+                        double minV = colBuf[0];
+                        double maxV = minV;
+                        for (int i = 1; i < n; i++)
+                        {
+                            double v = colBuf[i];
+                            if (v < minV) minV = v;
+                            if (v > maxV) maxV = v;
+                        }
+                        double step = (maxV - minV) * invEvalMinus1;
+                        for (int e = 0; e < nEval; e++)
+                            evalPts[e] = minV + e * step;
+
+                        for (int c = 0; c < k; c++)
+                        {
+                            int cStart = classOffsets[c];
+                            int cEnd = classOffsets[c + 1];
+                            double nf = normFactors[c];
+                            int dOff = c * nEval;
+                            for (int e = 0; e < nEval; e++)
+                            {
+                                double ep = evalPts[e];
+                                double sum = 0.0;
+                                for (int idx = cStart; idx < cEnd; idx++)
+                                {
+                                    double z = (ep - colBuf[groupedRows[idx]]) * invBw;
+                                    sum += Math.Exp(-0.5 * z * z);
+                                }
+                                densities[dOff + e] = sum * nf + 1e-10;
+                            }
+                        }
+
+                        double sepSum = 0.0;
+                        for (int ci = 0; ci < k; ci++)
+                        {
+                            int off1 = ci * nEval;
+                            for (int cj = ci + 1; cj < k; cj++)
+                            {
+                                int off2 = cj * nEval;
+                                double kl = 0.0;
+                                for (int e = 0; e < nEval; e++)
+                                {
+                                    double pVal = densities[off1 + e];
+                                    double qVal = densities[off2 + e];
+                                    if (pVal > 1e-10 && qVal > 1e-10)
+                                        kl += pVal * Math.Log(pVal / qVal) + qVal * Math.Log(qVal / pVal);
+                                }
+                                sepSum += 0.5 * kl;
+                            }
+                        }
+
+                        scores[j] = sepSum * invPairs;
+                    }
+                }
+                finally
+                {
+                    ArrayPool<int>.Shared.Return(counts);
+                    ArrayPool<int>.Shared.Return(classOffsets);
+                    ArrayPool<int>.Shared.Return(classCursor);
+                    ArrayPool<int>.Shared.Return(groupedRows);
+                    ArrayPool<double>.Shared.Return(evalPts);
+                    ArrayPool<double>.Shared.Return(densities);
+                    ArrayPool<double>.Shared.Return(normFactors);
+                }
+            }
+
+            var scoreVec = new Vector<T>(p);
+            var scoreSpan = scoreVec.AsWritableSpan();
+            if (isDouble)
+            {
+                ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(scoreSpan));
+                for (int j = 0; j < p; j++)
+                    Unsafe.Add(ref dst, j) = scores[j];
+            }
+            else
+            {
+                ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(scoreSpan));
+                for (int j = 0; j < p; j++)
+                    Unsafe.Add(ref dst, j) = (float)scores[j];
+            }
+            _separationScores = scoreVec;
+
+            int numToSelect = Math.Min(_nFeaturesToSelect, p);
+            int[] order = ArrayPool<int>.Shared.Rent(p);
+            try
+            {
+                for (int j = 0; j < p; j++) order[j] = j;
+                Array.Sort(order, 0, p, Comparer<int>.Create((aIdx, bIdx) =>
+                {
+                    int cmp = scores[bIdx].CompareTo(scores[aIdx]);
+                    return cmp != 0 ? cmp : aIdx.CompareTo(bIdx);
+                }));
+                var selected = new int[numToSelect];
+                Array.Copy(order, 0, selected, 0, numToSelect);
+                Array.Sort(selected);
+                _selectedIndices = selected;
+            }
+            finally
+            {
+                ArrayPool<int>.Shared.Return(order);
+            }
+
+            IsFitted = true;
+        }
+        finally
+        {
+            ArrayPool<int>.Shared.Return(rawLabels);
+            ArrayPool<int>.Shared.Return(uniqueBuf);
+            ArrayPool<int>.Shared.Return(classIndex);
+            ArrayPool<double>.Shared.Return(colBuf);
+            ArrayPool<double>.Shared.Return(scores);
+        }
+    }
+
     private Tensor<T> ComputeKDE(Tensor<T> data, Tensor<T> evalPoints)
     {
         var engine = Engine;
@@ -148,6 +387,50 @@ public class KDESelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervi
     {
         if (_selectedIndices is null)
             throw new InvalidOperationException("KDESelector has not been fitted.");
+
+        if (Engine.GetType() == typeof(CpuEngine) &&
+            !GraphMode.IsActive &&
+            GradientTape<T>.Current is null &&
+            (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            int n = data.Rows;
+            int p = data.Columns;
+            int k = _selectedIndices.Length;
+            foreach (int index in _selectedIndices)
+            {
+                if ((uint)index >= (uint)p)
+                    throw new ArgumentOutOfRangeException(
+                        nameof(data), "A selected column is outside the input matrix.");
+            }
+            var result = new Matrix<T>(n, k);
+            var srcSpan = data.AsSpan();
+            var dstSpan = result.AsWritableSpan();
+            if (typeof(T) == typeof(double))
+            {
+                ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(srcSpan));
+                ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dstSpan));
+                for (int i = 0; i < n; i++)
+                {
+                    int sRow = i * p;
+                    int dRow = i * k;
+                    for (int c = 0; c < k; c++)
+                        Unsafe.Add(ref dst, dRow + c) = Unsafe.Add(ref src, sRow + _selectedIndices[c]);
+                }
+            }
+            else
+            {
+                ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(srcSpan));
+                ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dstSpan));
+                for (int i = 0; i < n; i++)
+                {
+                    int sRow = i * p;
+                    int dRow = i * k;
+                    for (int c = 0; c < k; c++)
+                        Unsafe.Add(ref dst, dRow + c) = Unsafe.Add(ref src, sRow + _selectedIndices[c]);
+                }
+            }
+            return result;
+        }
 
         return PreprocessingTensorOps.SelectColumns(data, _selectedIndices);
     }
