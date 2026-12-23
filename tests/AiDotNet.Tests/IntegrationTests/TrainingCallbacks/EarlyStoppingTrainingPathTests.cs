@@ -88,7 +88,8 @@ public class EarlyStoppingTrainingPathTests
     // ---- Streaming ----
 
     // The whole set is one batch, so every epoch is one full-gradient step and its loss falls smoothly.
-    private static async Task<int> StreamingEpochs(bool earlyStopping, double minDelta, bool validation)
+    private static async Task<int> StreamingEpochs(
+        bool earlyStopping, double minDelta, bool validation, int validateEvery = 1)
     {
         var (x, y) = LinearRows();
         StreamingDataLoader<float, Tensor<float>, Tensor<float>> Loader() => new(
@@ -107,7 +108,7 @@ public class EarlyStoppingTrainingPathTests
             {
                 Seed = 7,
                 ValidationLoader = validation ? Loader() : null,
-                ValidateEveryNSteps = validation ? 1 : 0,
+                ValidateEveryNSteps = validation ? validateEvery : 0,
             })
             .ConfigureTrainingCallback(_ => { epochs++; return true; })
             .BuildAsync();
@@ -124,6 +125,17 @@ public class EarlyStoppingTrainingPathTests
         Assert.Equal(StoppedAt, await StreamingEpochs(earlyStopping: true, minDelta: 1e6, validation));
         Assert.Equal(Planned, await StreamingEpochs(earlyStopping: true, minDelta: 0.0, validation));
         Assert.Equal(Planned, await StreamingEpochs(earlyStopping: false, minDelta: 1e6, validation));
+    }
+
+    /// <summary>Every epoch is validated and judged, however rarely validation also runs between steps.</summary>
+    [Theory(Timeout = 120000)]
+    [InlineData(0)]
+    [InlineData(1000)]
+    public async Task Streaming_JudgesEveryEpoch_WhateverTheValidationInterval(int validateEvery)
+    {
+        await Task.Yield();
+        Assert.Equal(StoppedAt, await StreamingEpochs(earlyStopping: true, minDelta: 1e6, validation: true, validateEvery));
+        Assert.Equal(Planned, await StreamingEpochs(earlyStopping: true, minDelta: 0.0, validation: true, validateEvery));
     }
 
     // ---- Knowledge distillation ----
