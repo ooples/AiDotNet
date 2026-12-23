@@ -36,7 +36,7 @@ namespace AiDotNet.Diffusion.TextToImage;
 /// Key characteristics:
 /// - Three-stage cascade: Stage C (prior) → Stage B (decoder) → Stage A (VQGAN)
 /// - Extreme compression: 42:1 spatial ratio (vs 8:1 for SD 1.5)
-/// - Stage C operates in a very small 24×24 latent space (24 channels)
+/// - Stage C operates in a very small 24×24 latent space (16 channels)
 /// - Stage B: ~700M parameters, denoising diffusion
 /// - Stage A: VQGAN decoder (frozen, non-diffusion)
 /// - Text encoder: CLIP ViT-G/14 (1280-dim embeddings)
@@ -56,7 +56,7 @@ namespace AiDotNet.Diffusion.TextToImage;
 /// <para>
 /// Technical specifications:
 /// - Architecture: Three-stage cascaded latent diffusion
-/// - Stage C: Würstchen prior, 1B parameters, 24-channel 24×24 latent
+/// - Stage C: Würstchen prior, 1B parameters, 16-channel 24×24 latent
 /// - Stage B: Würstchen decoder, ~700M parameters, 4-channel latent at image size / VAE downsample factor
 ///   (128×128 at 1024×1024 with the default 8x VAE; the paper's 4x VQGAN gives 256×256)
 /// - Stage A: VQGAN (EfficientNet-based), frozen during training
@@ -116,8 +116,14 @@ public partial class StableCascadeModel<T> : LatentDiffusionModelBase<T>
     /// </summary>
     public const int DefaultHeight = 1024;
 
-    private const int CASCADE_LATENT_CHANNELS = 24;
+    // stabilityai/stable-cascade-prior prior/config.json: in_channels = out_channels = 16 (diffusers StableCascadeUNet;
+    // StableCascadePriorPipeline samples [batch, 16, ceil(h / 42.67), ceil(w / 42.67)]); the decoder reads it as
+    // effnet_in_channels 16 (stabilityai/stable-cascade decoder/config.json).
+    private const int CASCADE_LATENT_CHANNELS = 16;
     private const int CASCADE_STAGE_B_LATENT_CHANNELS = 4;
+
+    // Earlier versions sampled a 24-channel Stage C; DecodeFromLatent names that layout rather than handing it to the VAE.
+    private const int LEGACY_CASCADE_LATENT_CHANNELS = 24;
 
     /// <summary>
     /// Denoising steps of the Stage B decoder (diffusers' <c>StableCascadeDecoderPipeline</c> default).
@@ -202,7 +208,7 @@ public partial class StableCascadeModel<T> : LatentDiffusionModelBase<T>
     /// </param>
     /// <param name="decoderUnet">
     /// Custom Stage B decoder U-Net. If null, creates the standard ~700M parameter decoder.
-    /// It takes 28 input channels (the 4-channel Stage B latent with the 24-channel Stage C latent concatenated)
+    /// It takes 20 input channels (the 4-channel Stage B latent with the 16-channel Stage C latent concatenated)
     /// and predicts 4.
     /// </param>
     /// <param name="vae">
@@ -267,7 +273,7 @@ public partial class StableCascadeModel<T> : LatentDiffusionModelBase<T>
             seed: seed);
 
         // Stage C: Prior U-Net (~1B parameters)
-        // Generates the 24-channel Stage C latent from text conditioning, 24x24 at 1024x1024.
+        // Generates the 16-channel Stage C latent from text conditioning, 24x24 at 1024x1024.
         _priorUnet = priorUnet ?? new UNetNoisePredictor<T>(
             architecture: Architecture,
             inputChannels: CASCADE_LATENT_CHANNELS,
@@ -284,7 +290,7 @@ public partial class StableCascadeModel<T> : LatentDiffusionModelBase<T>
         // Stage B: Decoder U-Net (~700M parameters)
         // Denoises the 4-channel Stage B latent on the Stage B grid (DefaultHeight / VAE downsample factor),
         // conditioned on the Stage C latent resized to that grid and concatenated to its input channels
-        // (4 + 24 in, 4 out).
+        // (4 + 16 in, 4 out).
         _decoderUnet = decoderUnet ?? new UNetNoisePredictor<T>(
             architecture: Architecture,
             inputChannels: CASCADE_STAGE_B_LATENT_CHANNELS + CASCADE_LATENT_CHANNELS,
@@ -402,11 +408,14 @@ public partial class StableCascadeModel<T> : LatentDiffusionModelBase<T>
     }
 
     /// <summary>
-    /// Decodes a latent to pixels through the cascade: a Stage C latent (24 channels) first runs through the
+    /// Decodes a latent to pixels through the cascade: a Stage C latent (16 channels) first runs through the
     /// Stage B decoder, whose 4-channel latent the Stage A VAE decodes; a Stage B latent (4 channels) goes to
     /// the VAE directly.
     /// </summary>
-    /// <param name="latent">A Stage C latent [batch, 24, h, w] or a Stage B latent [batch, 4, h, w].</param>
+    /// <param name="latent">A Stage C latent [batch, 16, h, w] or a Stage B latent [batch, 4, h, w].</param>
+    /// <exception cref="ArgumentException">
+    /// A [batch, 24, h, w] latent: earlier versions' 24-channel Stage C, which the 16-channel prior no longer produces.
+    /// </exception>
     /// <returns>The decoded image.</returns>
     /// <remarks>
     /// The image size is the one the running <see cref="GenerateFromText"/> call asked for; otherwise it is the
@@ -420,6 +429,15 @@ public partial class StableCascadeModel<T> : LatentDiffusionModelBase<T>
     public override Tensor<T> DecodeFromLatent(Tensor<T> latent)
     {
         if (latent is null) throw new ArgumentNullException(nameof(latent));
+        if (latent.Rank == 4 && latent.Shape[1] == LEGACY_CASCADE_LATENT_CHANNELS)
+        {
+            throw new ArgumentException(
+                $"A {LEGACY_CASCADE_LATENT_CHANNELS}-channel latent is the Stage C layout of earlier versions; Stage C is "
+                + $"{CASCADE_LATENT_CHANNELS} channels, as stabilityai/stable-cascade-prior. Regenerate the latent with "
+                + "this version, or pass a 4-channel Stage B latent.",
+                nameof(latent));
+        }
+
         if (latent.Rank != 4 || latent.Shape[1] != CASCADE_LATENT_CHANNELS)
             return base.DecodeFromLatent(latent);
 

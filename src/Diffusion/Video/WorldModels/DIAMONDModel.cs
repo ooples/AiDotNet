@@ -113,7 +113,12 @@ public partial class DIAMONDModel<T> : VideoDiffusionModelBase<T>
                 BetaEnd = 0.02,
                 BetaSchedule = BetaSchedule.Linear
             },
-            scheduler ?? new FlowMatchingScheduler<T>(SchedulerConfig<T>.CreateDefault()),
+            // DIAMOND (Alonso et al. 2024) is an EDM denoiser (Karras et al. 2022 preconditioning, sigma_data 0.5),
+            // sampled with first-order Euler steps on sigma 0.002 to 5, rho 7 (eloialonso/diamond
+            // DiffusionSamplerConfig defaults and config/agent/default.yaml).
+            scheduler ?? new EDMDPMSolverMultistepScheduler<T>(
+                SchedulerConfig<T>.CreateDefault(),
+                sigmaMin: 0.002, sigmaMax: 5.0, sigmaData: 0.5, rho: 7.0, solverOrder: 1),
             defaultNumFrames,
             defaultFPS,
             architecture)
