@@ -11,7 +11,7 @@ namespace AiDotNet;
 public partial class AiModelBuilder<T, TInput, TOutput>
 {
     // The name under which Hyperband and ASHA pass how long a trial may train.
-    private const string TrialBudget = "resource";
+    private const string TrialLengthName = "resource";
 
     private IEnumerable<string> SearchedOptions
         => _hyperparameterOptimizer is null || _hyperparameterSearchSpace is not { } space
@@ -68,7 +68,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 Set(values);
                 restart();
                 int epochs = training.Epochs(GraphBatchSize);
-                if (values.TryGetValue(TrialBudget, out var budget) && !properties.ContainsKey(TrialBudget))
+                if (values.TryGetValue(TrialLengthName, out var budget) && !properties.ContainsKey(TrialLengthName))
                     epochs = Math.Max(1, Math.Min(epochs, Convert.ToInt32(budget, System.Globalization.CultureInfo.InvariantCulture)));
                 RunGraphEpochs(training, epochs, bridge: null, record: null);
                 T loss = training.ValidationLoss();
@@ -120,32 +120,6 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         restart();
         record.LogBest(result.BestTrial?.TrialNumber ?? 0, best.Where(value => properties.ContainsKey(value.Key)).ToDictionary(value => value.Key, value => value.Value));
         return result;
-    }
-
-    /// <summary>
-    /// Copies a result with every score negated. The search optimizer keeps its own trials as it ranked them.
-    /// </summary>
-    private static HyperparameterOptimizationResult<T> WithNegatedScores(HyperparameterOptimizationResult<T> result)
-    {
-        var ops = MathHelper.GetNumericOperations<T>();
-        var trials = result.AllTrials.ToDictionary(trial => trial, trial => trial.WithScores(ops.Negate));
-        var best = result.BestTrial is null ? null
-            : trials.TryGetValue(result.BestTrial, out var copy) ? copy : result.BestTrial.WithScores(ops.Negate);
-        return new HyperparameterOptimizationResult<T>
-        {
-            BestTrial = best,
-            AllTrials = result.AllTrials.Select(trial => trials[trial]).ToList(),
-            BestParameters = result.BestParameters,
-            BestObjectiveValue = best is null ? result.BestObjectiveValue : best.ObjectiveValue,
-            SearchSpace = result.SearchSpace,
-            TotalTrials = result.TotalTrials,
-            CompletedTrials = result.CompletedTrials,
-            PrunedTrials = result.PrunedTrials,
-            FailedTrials = result.FailedTrials,
-            TotalTime = result.TotalTime,
-            StartTime = result.StartTime,
-            EndTime = result.EndTime,
-        };
     }
 
     // The option a name of the search space sets. A name that sets nothing would make all trials of it equal.

@@ -25,6 +25,9 @@ public class GraphEdgeListTests
     private const int Nodes = 40;
     private const int FeatureCount = 4;
 
+    // A graph with more connections is kept as a dense matrix.
+    private const int LargestSparseCount = Nodes * Nodes / 8;
+
     private static NeuralNetworkArchitecture<double> Architecture() => new(
         InputType.OneDimensional, NeuralNetworkTaskType.MultiClassClassification, inputSize: FeatureCount, outputSize: 3);
 
@@ -57,12 +60,12 @@ public class GraphEdgeListTests
     }
 
     // Directed and weighted, with self-loops; the last two nodes have no neighbours.
-    private static List<(int Row, int Column, double Weight)> Entries(int seed)
+    private static List<(int Row, int Column, double Weight)> Entries(int seed, int count = 80)
     {
         var random = new Random(seed);
         var entries = new Dictionary<(int, int), double>();
-        for (int i = 0; i < 90; i++) entries[(random.Next(Nodes - 2), random.Next(Nodes - 2))] = 0.5 + random.NextDouble();
         entries[(3, 3)] = 0.75;
+        while (entries.Count < count) entries[(random.Next(Nodes - 2), random.Next(Nodes - 2))] = 0.5 + random.NextDouble();
         return entries.Select(entry => (entry.Key.Item1, entry.Key.Item2, entry.Value)).ToList();
     }
 
@@ -159,29 +162,41 @@ public class GraphEdgeListTests
             return results;
         }
 
-        var entries = Entries(1);
-        // An entry given twice counts as their sum.
-        var repeated = entries.Select(entry => (entry.Row, entry.Column, entry.Weight * 0.25))
-            .Concat(entries.Select(entry => (entry.Row, entry.Column, entry.Weight * 0.75))).ToList();
-        foreach (int batch in new[] { 1, 2 })
+        foreach (int count in new[] { 80, LargestSparseCount, LargestSparseCount + 1 }) Compare(Entries(1, count));
+
+        void Compare(List<(int Row, int Column, double Weight)> entries)
         {
-            var input = Random(5, batch, Nodes, FeatureCount);
-            // A graph for each item of the batch is always dense.
-            var dense = new Tensor<double>(
-                [batch, Nodes, Nodes], new Vector<double>(Enumerable.Repeat(Values(Dense(entries)), batch).SelectMany(x => x).ToArray()));
-            var expected = Run(dense, input);
-            foreach (var sparse in new[] { Sparse(entries), Sparse(repeated) })
+            // An entry given twice counts as their sum.
+            var repeated = entries.Select(entry => (entry.Row, entry.Column, entry.Weight * 0.25))
+                .Concat(entries.Select(entry => (entry.Row, entry.Column, entry.Weight * 0.75))).ToList();
+            foreach (int batch in new[] { 1, 2 })
             {
-                var actual = Run(sparse, input);
-                Assert.Equal(expected.Count, actual.Count);
-                for (int i = 0; i < expected.Count; i++)
+                var input = Random(5, batch, Nodes, FeatureCount);
+                // A graph for each item of the batch is always dense.
+                var dense = new Tensor<double>(
+                    [batch, Nodes, Nodes], new Vector<double>(Enumerable.Repeat(Values(Dense(entries)), batch).SelectMany(x => x).ToArray()));
+                var expected = Run(dense, input);
+                foreach (var sparse in new[] { Sparse(entries), Sparse(repeated) })
                 {
-                    if (expected[i].Length == 0 || actual[i].Length == 0)
-                        Assert.All(expected[i].Concat(actual[i]), value => Assert.Equal(0.0, value));
-                    else AssertClose(expected[i], actual[i]);
+                    var actual = Run(sparse, input);
+                    Assert.Equal(expected.Count, actual.Count);
+                    for (int i = 0; i < expected.Count; i++)
+                    {
+                        if (expected[i].Length == 0 || actual[i].Length == 0)
+                            Assert.All(expected[i].Concat(actual[i]), value => Assert.Equal(0.0, value));
+                        else AssertClose(expected[i], actual[i]);
+                    }
                 }
             }
         }
+    }
+
+    [Fact]
+    public void Graph_BecomesEdges_UpToOneConnectionInEightEntries()
+    {
+        Assert.IsType<SparseTensor<double>>(GraphEdges<double>.Compact(Dense(Entries(1, LargestSparseCount))));
+        var dense = Dense(Entries(1, LargestSparseCount + 1));
+        Assert.Same(dense, GraphEdges<double>.Compact(dense));
     }
 
     [Theory]
