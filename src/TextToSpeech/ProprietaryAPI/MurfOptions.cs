@@ -26,6 +26,7 @@ public class MurfOptions : CloudTtsOptions
     {
         VoiceId = "en-US-natalie";
         SampleRate = 24000;
+        MaxTextLength = 3000;
     }
 
     /// <summary>Gets or sets the voice style, or null for the voice's default.</summary>
