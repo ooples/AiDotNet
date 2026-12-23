@@ -279,7 +279,7 @@ public class FitnessDirectionRegressionTests
         schedule.UseDirection(higherIsBetter: false);
         Assert.Equal(0.00625, schedule.Step(2.0), 12);
         Assert.Equal(0.0125, schedule.Step(3.0), 12);
-        Assert.Equal(4, schedule.CurrentStep - 1);
+        Assert.Equal(5, schedule.CurrentStep);
     }
 
     [Fact]
