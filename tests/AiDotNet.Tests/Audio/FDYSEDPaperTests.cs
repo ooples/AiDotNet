@@ -303,4 +303,27 @@ public class FDYSEDPaperTests
         Assert.NotEqual(expected, Features(("FMin", 50)));
         Assert.NotEqual(expected, Features(("FMax", 400)));
     }
+
+    [Fact]
+    public void Events_TakeTheirConfidenceFromTheRecording()
+    {
+        // The third frame starts after the end.
+        var heard = Assert.Single(AudioEventDetectionOps.EventsInFrames<double>(
+            new[] { 0.9 }, new[] { 0.6, 0.6, 0.99 }, new[] { "dog" }, 0, 0.1, 0.15, 0.5, 1));
+        Assert.Equal((0.0, 0.15, 0.6), (heard.StartTime, heard.EndTime, heard.Confidence));
+    }
+
+    [Fact]
+    public void EventTimes_FollowTheBlocksThatPoolTime()
+    {
+        double[] Peaks(int poolings)
+        {
+            using var model = Create(("Seed", 3), ("CNNChannels", new[] { 8 }), ("NumTimePoolings", poolings), ("Threshold", 0.0));
+            return model.Detect(BandSplitRNNReference.Recording(8000)).Events.Select(e => e.PeakTime).ToArray();
+        }
+
+        // One block pools time once, however often it is asked to.
+        Assert.NotEmpty(Peaks(1));
+        Assert.Equal(Peaks(1), Peaks(2));
+    }
 }

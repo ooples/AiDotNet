@@ -30263,6 +30263,7 @@ AiDotNet.Models.Options.TimeSeriesFoundationModelOptions.TimeSeriesFoundationMod
 override AiDotNet.Models.Options.TESTOptions<T>.Validate() -> void
 virtual AiDotNet.Models.Options.TimeSeriesFoundationModelOptions.Validate() -> void
 override AiDotNet.Audio.VoiceActivity.MarbleNet<T>.PreprocessAudio(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! rawAudio) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Audio.VoiceActivity.MarbleNet<T>.ResetState() -> void
 AiDotNet.Audio.Speaker.TitaNetOptions.EpilogDim.get -> int
 AiDotNet.Audio.Speaker.TitaNetOptions.EpilogDim.set -> void
 override AiDotNet.Audio.MusicAnalysis.BasicPitch<T>.PreprocessAudio(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! rawAudio) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!

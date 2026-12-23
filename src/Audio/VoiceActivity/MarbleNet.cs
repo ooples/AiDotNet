@@ -245,7 +245,12 @@ public partial class MarbleNet<T> : AudioNeuralNetworkBase<T>, IVoiceActivityDet
     }
 
     /// <inheritdoc />
-    void IVoiceActivityDetector<T>.ResetState() => ResetVadState();
+    /// <remarks>Forgets the audio that <see cref="ProcessChunk"/> has kept.</remarks>
+    public override void ResetState()
+    {
+        base.ResetState();
+        ResetVadState();
+    }
 
     private void ResetVadState()
     {

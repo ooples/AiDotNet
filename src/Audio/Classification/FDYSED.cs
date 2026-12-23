@@ -400,7 +400,7 @@ public partial class FDYSED<T> : AudioClassifierBase<T>, IAudioEventDetector<T>
         var output = Scores(features);
         double[] clip = FrequencyDynamicNetworkLayer<T>.Clip(output).Present.Cast<double>().ToArray();
         double[] frames = Engine.Sigmoid(FrequencyDynamicNetworkLayer<T>.Frames(output)).Cast<double>().ToArray();
-        double step = (double)_options.HopLength * (1 << _options.NumTimePoolings) / _options.SampleRate;
+        double step = (double)_options.HopLength * (1 << Math.Min(_options.NumTimePoolings, _options.CNNChannels.Length)) / _options.SampleRate;
         return AudioEventDetectionOps.EventsInFrames<T>(clip, frames, ClassLabels, startTime, step, totalDuration, threshold, _options.MedianFilterFrames);
     }
 

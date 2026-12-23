@@ -31,7 +31,7 @@ internal sealed partial class EatBlockLayer<T> : LayerBase<T>, IShapeContract
     private readonly LayerNormalizationLayer<T>[] _norms;
     // Of the attention's shares, then of its output.
     private readonly DropoutLayer<T>[] _dropout;
-    private readonly Random _random;
+    private Random _random;
 
     /// <summary>Initializes the block.</summary>
     /// <param name="width">Features of a token.</param>
@@ -58,15 +58,38 @@ internal sealed partial class EatBlockLayer<T> : LayerBase<T>, IShapeContract
         _random = RandomSeed.HasValue
             ? AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(RandomSeed.Value)
             : AiDotNet.Tensors.Helpers.RandomHelper.CreateSecureRandom();
-        double Normal() => Math.Sqrt(-2 * Math.Log(1 - _random.NextDouble())) * Math.Cos(2 * Math.PI * _random.NextDouble());
-        _linear = new[] { (In: width, Out: 3 * width), (In: width, Out: width), (In: width, Out: hidden), (In: hidden, Out: width) }.Select(s =>
-        {
-            var layer = new DenseLayer<T>(s.Out, new IdentityActivation<T>() as IActivationFunction<T>, biasMode: BiasMode.Always);
-            TorchParameters.Linear(Engine, layer, s.In, s.Out, () => 0.02 * Normal(), () => 0);
-            return layer;
-        }).ToArray();
+        _linear = Sizes.Select(s => new DenseLayer<T>(s.Out, new IdentityActivation<T>() as IActivationFunction<T>, biasMode: BiasMode.Always)).ToArray();
+        Draw(_random);
         _norms = new[] { new LayerNormalizationLayer<T>(width, 1e-6), new LayerNormalizationLayer<T>(width, 1e-6) };
         _dropout = new[] { new DropoutLayer<T>(attentionDropoutRate), new DropoutLayer<T>(dropoutRate) };
+        NoteConstructorInitialization(Drawn);
+    }
+
+    private (int In, int Out)[] Sizes => [(_width, 3 * _width), (_width, _width), (_width, _hidden), (_hidden, _width)];
+
+    private Tensor<T>[] Drawn => _linear.SelectMany(layer => new[] { layer.GetWeights(), layer.GetBiases() }).ToArray();
+
+    private void Draw(Random random)
+    {
+        double Normal() => Math.Sqrt(-2 * Math.Log(1 - random.NextDouble())) * Math.Cos(2 * Math.PI * random.NextDouble());
+        var sizes = Sizes;
+        for (int i = 0; i < sizes.Length; i++) TorchParameters.Linear(Engine, _linear[i], sizes[i].In, sizes[i].Out, () => 0.02 * Normal(), () => 0);
+    }
+
+    /// <inheritdoc />
+    /// <remarks>A layer that a caller built before the model existed starts again from the model's seed.</remarks>
+    protected override void OnRandomSeedAssigned()
+    {
+        // The base constructor can assign a seed before there is anything to draw.
+        if (_linear is null || RandomSeed is not int seed) return;
+        var drawn = Drawn;
+        if (TryBeginSeededReinitialization(drawn, out var random))
+        {
+            Draw(random);
+            CompleteSeededReinitialization(drawn);
+        }
+        _random = random ?? AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(seed);
+        PropagateSeedToSubLayers();
     }
 
     internal IReadOnlyList<DenseLayer<T>> Linear => _linear;

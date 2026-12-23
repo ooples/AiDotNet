@@ -64,24 +64,57 @@ internal sealed partial class BeatsBlockLayer<T> : LayerBase<T>, IShapeContract
         var random = RandomSeed.HasValue
             ? AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(RandomSeed.Value)
             : AiDotNet.Tensors.Helpers.RandomHelper.CreateSecureRandom();
-        double Normal() => Math.Sqrt(-2 * Math.Log(1 - random.NextDouble())) * Math.Cos(2 * Math.PI * random.NextDouble());
-        // DeepNorm: Xavier, smaller for all that goes into the sums.
-        double small = Math.Pow(8 * blocks, -0.25);
-        var sizes = new (int In, int Out, double Gain)[]
-        {
-            (width, width, 1), (width, width, 1), (width, width, small), (width, width, small), (width / heads, GateValues, 0), (width, hidden, small), (hidden, width, small),
-        };
-        _linear = sizes.Select(s =>
-        {
-            var layer = new DenseLayer<T>(s.Out, new IdentityActivation<T>() as IActivationFunction<T>, biasMode: BiasMode.Always);
-            double deviation = s.Gain == 0 ? 0.02 : s.Gain * Math.Sqrt(2.0 / (s.In + s.Out));
-            TorchParameters.Linear(Engine, layer, s.In, s.Out, () => deviation * Normal(), () => 0);
-            return layer;
-        }).ToArray();
+        _linear = Sizes.Select(s => new DenseLayer<T>(s.Out, new IdentityActivation<T>() as IActivationFunction<T>, biasMode: BiasMode.Always)).ToArray();
+        Draw(random);
         _norms = new[] { new LayerNormalizationLayer<T>(width, 1e-5), new LayerNormalizationLayer<T>(width, 1e-5) };
         _dropout = new[] { new DropoutLayer<T>(attentionDropoutRate), new DropoutLayer<T>(dropoutRate), new DropoutLayer<T>(dropoutRate) };
         _gateScale = Tensor<T>.CreateDefault(new[] { heads }, NumOps.One);
         RegisterTrainableParameter(_gateScale, PersistentTensorRole.Weights);
+        NoteConstructorInitialization(Drawn);
+    }
+
+    private (int In, int Out, double Deviation)[] Sizes
+    {
+        get
+        {
+            // DeepNorm: Xavier, smaller for all that goes into the sums.
+            double small = Math.Pow(8 * _blocks, -0.25);
+            (int In, int Out, double Deviation) Xavier(int from, int to, double gain) => (from, to, gain * Math.Sqrt(2.0 / (from + to)));
+            return
+            [
+                Xavier(_width, _width, 1), Xavier(_width, _width, 1), Xavier(_width, _width, small), Xavier(_width, _width, small),
+                (_width / _heads, GateValues, 0.02), Xavier(_width, _hidden, small), Xavier(_hidden, _width, small),
+            ];
+        }
+    }
+
+    private Tensor<T>[] Drawn => _linear.SelectMany(layer => new[] { layer.GetWeights(), layer.GetBiases() }).ToArray();
+
+    private void Draw(Random random)
+    {
+        double Normal() => Math.Sqrt(-2 * Math.Log(1 - random.NextDouble())) * Math.Cos(2 * Math.PI * random.NextDouble());
+        var sizes = Sizes;
+        for (int i = 0; i < sizes.Length; i++)
+        {
+            double deviation = sizes[i].Deviation;
+            TorchParameters.Linear(Engine, _linear[i], sizes[i].In, sizes[i].Out, () => deviation * Normal(), () => 0);
+        }
+    }
+
+    /// <inheritdoc />
+    /// <remarks>A layer that a caller built before the model existed starts again from the model's seed.</remarks>
+    protected override void OnRandomSeedAssigned()
+    {
+        // The base constructor can assign a seed before there is anything to draw.
+        if (_linear is null) return;
+        var drawn = Drawn;
+        if (TryBeginSeededReinitialization(drawn, out var random))
+        {
+            Draw(random);
+            CompleteSeededReinitialization(drawn);
+        }
+
+        PropagateSeedToSubLayers();
     }
 
     internal IReadOnlyList<DenseLayer<T>> Linear => _linear;

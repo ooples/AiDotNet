@@ -243,4 +243,26 @@ public class Data2Vec2PaperTests
         var same = model.ExtractEmbeddings(louder).ToArray();
         for (int i = 0; i < same.Length; i++) Assert.InRange(same[i] - last.ToArray()[i], -2e-3, 2e-3);
     }
+
+    [Fact]
+    public void Teacher_WaitsWhenAStepIsSkipped()
+    {
+        using var model = new Data2Vec2<float>(new NeuralNetworkArchitecture<float>(inputFeatures: 1, outputSize: 16), new Data2Vec2Options
+        {
+            HiddenDim = 16, NumLayers = 2, NumHeads = 4, FeedForwardDim = 20, ConvChannels = new[] { 8, 8 }, ConvKernels = new[] { 10, 3 }, ConvStrides = new[] { 5, 2 },
+            NormalizeWaveform = false, MaskSpanLength = 2, MaskedCopies = 2, TopKLayers = 2, DropoutRate = 0, LayerDropRate = 0, Seed = 3,
+        });
+        var clips = new Tensor<float>(Clips().ToArray().Select(v => (float)v).ToArray(), new[] { 2, 128 });
+        model.Train(clips, clips);
+        Assert.Equal(1, model.TeacherUpdates);
+
+        // A scale that no gradient survives.
+        model.EnableMixedPrecision(new AiDotNet.MixedPrecision.MixedPrecisionConfig { InitialLossScale = 3e38, MaxLossScale = 3e38 });
+        model.Train(clips, clips);
+        Assert.Equal(1, model.TeacherUpdates);
+
+        model.DisableMixedPrecision();
+        model.Train(clips, clips);
+        Assert.Equal(2, model.TeacherUpdates);
+    }
 }

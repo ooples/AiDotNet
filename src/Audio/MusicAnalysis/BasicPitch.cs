@@ -209,11 +209,18 @@ public partial class BasicPitch<T> : AudioNeuralNetworkBase<T>, IMusicTranscribe
         }).ToList();
     }
 
-    // note_creation.py model_frames_to_time: a window's frames cover slightly more time than its samples.
     private double FrameTime(int frame)
     {
-        int perWindow = _options.SampleRate / _options.HopLength * WindowSeconds;
         double seconds = (double)_options.HopLength / _options.SampleRate;
+        if (_options.SampleRate != 22050 || _options.HopLength != 256)
+        {
+            // The frames that each window keeps cover slightly more time than the step to the next window.
+            int kept = (WindowSamples / _options.HopLength) + 1 - OverlapFrames, step = WindowSamples - (OverlapFrames * _options.HopLength);
+            return kept <= 0 ? frame * seconds : ((frame / kept * (double)step) + (frame % kept * (double)_options.HopLength)) / _options.SampleRate;
+        }
+
+        // note_creation.py model_frames_to_time, whose constants were measured on the released model.
+        int perWindow = _options.SampleRate / _options.HopLength * WindowSeconds;
         double drift = (seconds * (perWindow - ((double)WindowSamples / _options.HopLength))) + 0.0018;
         return (frame * seconds) - (drift * (frame / perWindow));
     }

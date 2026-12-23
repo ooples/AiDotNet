@@ -349,8 +349,10 @@ public partial class Data2Vec2<T> : AudioNeuralNetworkBase<T>, IAudioFoundationM
     {
         if (IsOnnxMode) throw new NotSupportedException("Training not supported in ONNX mode.");
         var masks = Masks(input, _random);
+        int skipped = _mixedPrecisionContext?.LossScaler.SkippedUpdates ?? 0;
         TrainWithCustomObjective(input, expected, (stepInput, _) => Pretraining.Loss(Waveforms(stepInput), masks, training: true, _random), _optimizer);
-        Pretraining.AfterUpdate();
+        // Gradients that overflowed in mixed precision leave the student as it was, and so the teacher too.
+        if ((_mixedPrecisionContext?.LossScaler.SkippedUpdates ?? 0) == skipped) Pretraining.AfterUpdate();
         return true;
     }
 

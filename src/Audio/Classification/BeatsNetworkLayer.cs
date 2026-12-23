@@ -52,7 +52,7 @@ internal sealed partial class BeatsNetworkLayer<T> : LayerBase<T>, IShapeContrac
     private readonly DenseLayer<T>[] _linear;
     private readonly BeatsBlockLayer<T>[] _blocks;
     private readonly DropoutLayer<T>[] _dropout;
-    private readonly Random _random;
+    private Random _random;
 
     /// <summary>Initializes the network.</summary>
     /// <param name="patch">Frames and mel bands of a patch.</param>
@@ -96,30 +96,57 @@ internal sealed partial class BeatsNetworkLayer<T> : LayerBase<T>, IShapeContrac
         _random = RandomSeed.HasValue
             ? AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(RandomSeed.Value)
             : AiDotNet.Tensors.Helpers.RandomHelper.CreateSecureRandom();
-        double Even() => (2 * _random.NextDouble()) - 1;
-        double Normal() => Math.Sqrt(-2 * Math.Log(1 - _random.NextDouble())) * Math.Cos(2 * Math.PI * _random.NextDouble());
-        Tensor<T> Filled(Func<double> draw, double scale, params int[] shape)
-        {
-            var values = new double[shape.Aggregate(1, (a, b) => a * b)];
-            for (int i = 0; i < values.Length; i++) values[i] = scale * draw();
-            return new Tensor<double>(values, shape).Cast<T>();
-        }
-
-        _patches = Filled(Even, 1.0 / patch, patchWidth, 1, patch, patch);
-        _positions = Filled(Normal, 0.02, PositionBuckets, heads);
+        _patches = new Tensor<T>(new[] { patchWidth, 1, patch, patch });
+        _positions = new Tensor<T>(new[] { PositionBuckets, heads });
         _positionConvolution = new[] { new Wav2Vec2PositionalConvLayer<T>(width, PositionKernel, PositionGroups) };
         _norms = new[] { new LayerNormalizationLayer<T>(patchWidth, 1e-5), new LayerNormalizationLayer<T>(width, 1e-5) };
-        _linear = new[] { (In: patchWidth, Out: width), (In: width, Out: classes) }.Select(s =>
-        {
-            var layer = new DenseLayer<T>(s.Out, new IdentityActivation<T>() as IActivationFunction<T>, biasMode: BiasMode.Always);
-            double bound = 1 / Math.Sqrt(s.In);
-            TorchParameters.Linear(Engine, layer, s.In, s.Out, () => bound * Even(), () => bound * Even());
-            return layer;
-        }).ToArray();
+        _linear = new[] { width, classes }.Select(outputs => new DenseLayer<T>(outputs, new IdentityActivation<T>() as IActivationFunction<T>, biasMode: BiasMode.Always)).ToArray();
+        Draw(_random);
         _blocks = Enumerable.Range(0, blocks).Select(_ => new BeatsBlockLayer<T>(width, heads, hidden, blocks, dropoutRate, attentionDropoutRate)).ToArray();
         _dropout = new[] { new DropoutLayer<T>(dropoutRate), new DropoutLayer<T>(dropoutRate) };
         RegisterTrainableParameter(_patches, PersistentTensorRole.Weights);
         RegisterTrainableParameter(_positions, PersistentTensorRole.Weights);
+        NoteConstructorInitialization(Drawn);
+    }
+
+    private Tensor<T>[] Drawn => new[] { _patches, _positions }.Concat(_linear.SelectMany(layer => new[] { layer.GetWeights(), layer.GetBiases() })).ToArray();
+
+    private void Draw(Random random)
+    {
+        double Even() => (2 * random.NextDouble()) - 1;
+        double Normal() => Math.Sqrt(-2 * Math.Log(1 - random.NextDouble())) * Math.Cos(2 * Math.PI * random.NextDouble());
+        void Fill(Tensor<T> tensor, Func<double> draw, double scale)
+        {
+            var values = new double[tensor.Length];
+            for (int i = 0; i < values.Length; i++) values[i] = scale * draw();
+            new Tensor<double>(values, tensor.Shape.ToArray()).Cast<T>().AsSpan().CopyTo(tensor.AsWritableSpan());
+            Engine.InvalidatePersistentTensor(tensor);
+        }
+
+        Fill(_patches, Even, 1.0 / _patch);
+        Fill(_positions, Normal, 0.02);
+        for (int i = 0; i < _linear.Length; i++)
+        {
+            int inputs = i == 0 ? _patchWidth : _width;
+            double bound = 1 / Math.Sqrt(inputs);
+            TorchParameters.Linear(Engine, _linear[i], inputs, i == 0 ? _width : _classes, () => bound * Even(), () => bound * Even());
+        }
+    }
+
+    /// <inheritdoc />
+    /// <remarks>A layer that a caller built before the model existed starts again from the model's seed.</remarks>
+    protected override void OnRandomSeedAssigned()
+    {
+        // The base constructor can assign a seed before there is anything to draw.
+        if (_linear is null || RandomSeed is not int seed) return;
+        var drawn = Drawn;
+        if (TryBeginSeededReinitialization(drawn, out var random))
+        {
+            Draw(random);
+            CompleteSeededReinitialization(drawn);
+        }
+        _random = random ?? AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(seed);
+        PropagateSeedToSubLayers();
     }
 
     internal Tensor<T> Patches => _patches;

@@ -79,27 +79,54 @@ internal sealed partial class EatNetworkLayer<T> : LayerBase<T>, IShapeContract
         var random = RandomSeed.HasValue
             ? AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(RandomSeed.Value)
             : AiDotNet.Tensors.Helpers.RandomHelper.CreateSecureRandom();
-        double Even() => (2 * random.NextDouble()) - 1;
-        double Normal() => Math.Sqrt(-2 * Math.Log(1 - random.NextDouble())) * Math.Cos(2 * Math.PI * random.NextDouble());
-        Tensor<T> Filled(Func<double> draw, double scale, params int[] shape)
-        {
-            var values = new double[shape.Aggregate(1, (a, b) => a * b)];
-            for (int i = 0; i < values.Length; i++) values[i] = scale * draw();
-            return new Tensor<double>(values, shape).Cast<T>();
-        }
-
-        _patches = Filled(Even, Math.Sqrt(6.0 / ((patch * patch) + width)), width, 1, patch, patch);
+        _patches = new Tensor<T>(new[] { width, 1, patch, patch });
         _patchBias = new Tensor<T>(new[] { width });
-        _summary = Filled(Normal, 0.02, 1, 1, width);
+        _summary = new Tensor<T>(new[] { 1, 1, width });
         _norms = new[] { new LayerNormalizationLayer<T>(width, 1e-6), new LayerNormalizationLayer<T>(width, 1e-5) };
         _blocks = Enumerable.Range(0, blocks).Select(i => new EatBlockLayer<T>(width, heads, hidden, dropoutRate, attentionDropoutRate,
             blocks == 1 ? dropPathRate : dropPathRate * i / (blocks - 1))).ToArray();
         _head = new[] { new DenseLayer<T>(classes, new IdentityActivation<T>() as IActivationFunction<T>, biasMode: BiasMode.Always) };
-        TorchParameters.Linear(Engine, _head[0], width, classes, () => 0.02 * Normal(), () => 0);
+        Draw(random);
         _dropout = new[] { new DropoutLayer<T>(dropoutRate) };
         RegisterTrainableParameter(_patches, PersistentTensorRole.Weights);
         RegisterTrainableParameter(_patchBias, PersistentTensorRole.Biases);
         RegisterTrainableParameter(_summary, PersistentTensorRole.Weights);
+        NoteConstructorInitialization(Drawn);
+    }
+
+    private Tensor<T>[] Drawn => [_patches, _patchBias, _summary, _head[0].GetWeights(), _head[0].GetBiases()];
+
+    private void Draw(Random random)
+    {
+        double Even() => (2 * random.NextDouble()) - 1;
+        double Normal() => Math.Sqrt(-2 * Math.Log(1 - random.NextDouble())) * Math.Cos(2 * Math.PI * random.NextDouble());
+        void Fill(Tensor<T> tensor, Func<double> draw, double scale)
+        {
+            var values = new double[tensor.Length];
+            for (int i = 0; i < values.Length; i++) values[i] = scale * draw();
+            new Tensor<double>(values, tensor.Shape.ToArray()).Cast<T>().AsSpan().CopyTo(tensor.AsWritableSpan());
+            Engine.InvalidatePersistentTensor(tensor);
+        }
+
+        Fill(_patches, Even, Math.Sqrt(6.0 / ((_patch * _patch) + _width)));
+        Fill(_summary, Normal, 0.02);
+        TorchParameters.Linear(Engine, _head[0], _width, _classes, () => 0.02 * Normal(), () => 0);
+    }
+
+    /// <inheritdoc />
+    /// <remarks>A layer that a caller built before the model existed starts again from the model's seed.</remarks>
+    protected override void OnRandomSeedAssigned()
+    {
+        // The base constructor can assign a seed before there is anything to draw.
+        if (_head is null) return;
+        var drawn = Drawn;
+        if (TryBeginSeededReinitialization(drawn, out var random))
+        {
+            Draw(random);
+            CompleteSeededReinitialization(drawn);
+        }
+
+        PropagateSeedToSubLayers();
     }
 
     internal Tensor<T> Patches => _patches;

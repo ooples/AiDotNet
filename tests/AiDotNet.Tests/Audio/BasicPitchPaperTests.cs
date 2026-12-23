@@ -323,4 +323,18 @@ public class BasicPitchPaperTests
         using var model = Model(o => o.HopLength = 200);
         Assert.Throws<ArgumentException>(() => model.GetFrameActivations(new Tensor<double>(new[] { 50000 })));
     }
+
+    [Fact]
+    public void NoteTimes_FollowTheJoinedWindows()
+    {
+        // 16 kHz: every window keeps 95 of its 125 frames and starts 24,064 samples after the one before.
+        const int Rows = 9600;
+        var notes = new double[Rows * 88];
+        var onsets = new double[Rows * 88];
+        for (int t = 9500; t < 9530; t++) notes[(t * 88) + 39] = 0.6;
+        onsets[(9500 * 88) + 39] = 0.8;
+        using var model = Model(o => o.SampleRate = 16000);
+        var note = Assert.Single(model.ExtractNotes(new Tensor<double>(notes, new[] { Rows, 88 }), new Tensor<double>(onsets, new[] { Rows, 88 })));
+        Assert.Equal(150.4, note.StartTime, 9);
+    }
 }

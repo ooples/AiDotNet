@@ -677,7 +677,8 @@ internal static class AudioEventDetectionOps
     internal static IEnumerable<AudioEvent<T>> EventsInFrames<T>(double[] clip, double[] frames, IReadOnlyList<string> labels, double startTime,
         double step, double totalDuration, double threshold, int medianFrames)
     {
-        int classes = clip.Length, count = frames.Length / classes;
+        // Frames that start after the end hold only the silence that fills up a window.
+        int classes = clip.Length, count = (int)Math.Max(0, Math.Min(frames.Length / classes, Math.Ceiling(((totalDuration - startTime) / step) - 1e-9)));
         var values = new Tensor<double>(frames, new[] { frames.Length }).Cast<T>().ToArray();
         for (int c = 0; c < classes; c++)
         {
@@ -691,7 +692,6 @@ internal static class AudioEventDetectionOps
                     if (frames[(end * classes) + c] > frames[(peak * classes) + c]) peak = end;
                 double from = Math.Min(totalDuration, startTime + (start * step)), to = Math.Min(totalDuration, startTime + (end * step));
                 start = end;
-                // Only the silence that fills up a window is after the end.
                 if (to <= from) continue;
                 yield return new AudioEvent<T>
                 {

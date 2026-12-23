@@ -173,4 +173,22 @@ public class MarbleNetPaperTests
         for (int i = 0; i < segment; i++) tail[i] = audio[audio.Length - segment + i];
         Assert.Equal(model.GetSpeechProbability(tail), last, 12);
     }
+
+    [Fact]
+    public void ResetState_ForgetsTheStream()
+    {
+        var model = Model(new MarbleNetOptions { InitialFilters = 8 });
+        Tensor<double> Chunk(double pitch)
+        {
+            var chunk = new Tensor<double>(new[] { 1600 });
+            for (int i = 0; i < 1600; i++) chunk[i] = Math.Sin(pitch * i);
+            return chunk;
+        }
+
+        double fresh = model.ProcessChunk(Chunk(0.03)).Probability;
+        model.ProcessChunk(Chunk(0.4));
+        Assert.NotEqual(fresh, model.ProcessChunk(Chunk(0.03)).Probability);
+        model.ResetState();
+        Assert.Equal(fresh, model.ProcessChunk(Chunk(0.03)).Probability);
+    }
 }

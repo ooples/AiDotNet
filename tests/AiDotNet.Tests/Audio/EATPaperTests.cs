@@ -179,4 +179,25 @@ public class EATPaperTests
         using var model = Create();
         Assert.Equal(new[] { 4, 3 }, model.GetEventProbabilities(BandSplitRNNReference.Recording(16000)).Shape.ToArray());
     }
+
+    [Fact]
+    public void LayersBuiltBeforehand_StartFromTheModelsSeed()
+    {
+        double[][] Start(int seed)
+        {
+            var built = new EatNetworkLayer<double>(4, 4, 16, 2, 4, 20, 3, 0.1, 0.1, 0.1);
+            built.RandomSeed = seed;
+            return Snapshot(built);
+        }
+
+        var (first, again, other) = (Start(5), Start(5), Start(6));
+        Assert.Equal(first, again);
+        Assert.Contains(first.Zip(other, (a, b) => (a, b)), pair => !pair.a.SequenceEqual(pair.b));
+        // What was loaded or trained stays.
+        var network = new EatNetworkLayer<double>(4, 4, 16, 2, 4, 20, 3, 0.1, 0.1, 0.1);
+        foreach (var weight in network.Blocks.SelectMany(b => b.Linear).Select(l => l.GetWeights()).Append(network.Patches).Append(network.Head.GetWeights())) weight[0] = 7;
+        var loaded = Snapshot(network);
+        network.RandomSeed = 5;
+        Assert.Equal(loaded, Snapshot(network));
+    }
 }
