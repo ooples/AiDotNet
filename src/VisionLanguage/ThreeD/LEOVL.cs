@@ -8,8 +8,6 @@ using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.Onnx;
 using AiDotNet.Optimizers;
-using AiDotNet.Tokenization;
-using AiDotNet.Tokenization.Interfaces;
 using AiDotNet.VisionLanguage.Interfaces;
 
 namespace AiDotNet.VisionLanguage.ThreeD;
@@ -24,6 +22,10 @@ namespace AiDotNet.VisionLanguage.ThreeD;
 /// It constructs 3D scene representations from multiple depth-camera views without requiring
 /// explicit 3D reconstruction, using a view aggregation module to fuse multi-view features
 /// into a coherent spatial representation for language-guided scene understanding and navigation.
+/// </para>
+/// <para>
+/// The published language model is not implemented yet: training, <c>Predict</c> and <c>EncodeImage</c> run a generic
+/// vision-language layer stack, and the methods that would give this model's answer throw <see cref="NotSupportedException"/>.
 /// </para>
 /// <para><b>References:</b>
 /// <list type="bullet"><item>Paper: "LEO-VL: Efficient 3D Scene Understanding via Multi-View RGB-D (Various, 2025)"</item></list></para>
@@ -40,8 +42,6 @@ namespace AiDotNet.VisionLanguage.ThreeD;
 ///     inputHeight: 224, inputWidth: 224, inputDepth: 3, outputSize: 512);
 ///
 /// var model = new LEOVL&lt;double&gt;(architecture, new LEOVLOptions());
-/// var pointCloud = Tensor&lt;double&gt;.CreateRandom(2048, 6);   // [points, XYZ + RGB]
-/// Tensor&lt;double&gt; answer = model.GenerateFrom3D(pointCloud, "What objects are on the table?");
 /// </code>
 /// </example>
 [ModelDomain(ModelDomain.Vision)]
@@ -77,7 +77,6 @@ public partial class LEOVL<T> : VisionLanguageModelBase<T>, IThreeDVisionLanguag
     private readonly LEOVLOptions _options;
 
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
-    private readonly ITokenizer? _tokenizer;
     private bool _useNativeMode;
     private bool _disposed;
     private int _encoderLayerEnd;
@@ -102,7 +101,6 @@ public partial class LEOVL<T> : VisionLanguageModelBase<T>, IThreeDVisionLanguag
             throw new FileNotFoundException($"ONNX model not found: {modelPath}", modelPath);
         _options.ModelPath = modelPath;
         OnnxModel = new OnnxModel<T>(modelPath, _options.OnnxOptions);
-        _tokenizer = ClipTokenizerFactory.CreateSimple(vocabSize: _options.VocabSize);
         InitializeLayers();
     }
 
@@ -123,7 +121,6 @@ public partial class LEOVL<T> : VisionLanguageModelBase<T>, IThreeDVisionLanguag
         base.ImageChannels = 3;
         base.EmbeddingDim = _options.DecoderDim;
         PromptVocabularySize = _options.VocabSize;
-        _tokenizer = ClipTokenizerFactory.CreateSimple(vocabSize: _options.VocabSize);
         InitializeLayers();
     }
 
@@ -153,202 +150,19 @@ public partial class LEOVL<T> : VisionLanguageModelBase<T>, IThreeDVisionLanguag
         return L2Normalize(c);
     }
 
-    /// <summary>
-    /// Generates from 2D image using LEO-VL's embodied multi-modal approach.
-    /// Per the paper (Huang et al., 2024), LEO processes visual observations
-    /// through object-centric 3D tokens. For a single 2D image, the vision
-    /// encoder extracts spatial features which are fused with text instruction
-    /// tokens via cross-attention before the LLM decoder generates the response.
-    /// </summary>
+    /// <inheritdoc />
+    /// <exception cref="NotSupportedException">In native mode, because this model's published language model is not
+    /// implemented; in ONNX mode when a prompt is given, because the graph receives only the image.</exception>
     public Tensor<T> GenerateFromImage(Tensor<T> image, string? prompt = null)
     {
         ThrowIfDisposed();
-        var p = PreprocessImage(image);
-        if (IsOnnxMode && OnnxModel is not null)
-            return OnnxModel.Run(p);
-        var encoderOut = p;
-        for (int i = 0; i < _encoderLayerEnd; i++)
-            encoderOut = Layers[i].Forward(encoderOut);
-
-        // Embed the prompt tokens and append them to the visual token sequence
-        Tensor<T> fusedInput;
-        if (prompt is not null)
-        {
-            var promptTokens = TokenizeText(prompt);
-            fusedInput = FusePromptTokens(encoderOut, promptTokens);
-        }
-        else
-        {
-            fusedInput = encoderOut;
-        }
-
-        var output = fusedInput;
-        for (int i = _encoderLayerEnd; i < Layers.Count; i++)
-            output = Layers[i].Forward(output);
-        return output;
+        return RunAnswerGraph(image, prompt);
     }
 
-    /// <summary>
-    /// Processes 3D point cloud using LEO-VL's embodied spatial reasoning approach.
-    /// Per the paper (Huang et al., 2024), LEO is an embodied multi-modal generalist
-    /// that represents 3D scenes through: (1) object-centric 3D tokens extracted by
-    /// segmenting the point cloud into objects, (2) spatial relationship encoding via
-    /// relative 3D position embeddings between objects, (3) ego-centric representation
-    /// where object features are encoded relative to the agent's viewpoint. The system
-    /// processes XYZ+RGB+normal (9-channel) point clouds and uses NumViews RGB-D
-    /// observations for multi-view scene understanding.
-    /// </summary>
-    public Tensor<T> GenerateFrom3D(Tensor<T> pointCloud, string prompt)
-    {
-        ThrowIfDisposed();
-        if (IsOnnxMode && OnnxModel is not null)
-            return OnnxModel.Run(pointCloud);
-
-        int totalValues = pointCloud.Length;
-        int channels = _options.PointChannels; // 9: XYZ+RGB+normals
-        int numPoints = Math.Min(totalValues / Math.Max(1, channels), _options.MaxPoints);
-        if (numPoints == 0)
-            numPoints = Math.Min(totalValues, _options.MaxPoints);
-        int encoderDim = _options.PointEncoderDim;
-
-        // Step 1: Object-centric segmentation via spatial clustering
-        // Group nearby points into object clusters using grid-based voxelization
-        var engine = Engine;
-        int maxObjects = 32;
-        double voxelSize = 0.5;
-        int visionDim = _options.VisionDim;
-
-        // Points p < numPoints with p * channels + 2 < totalValues are read (the scan stops at the
-        // first point that is not).
-        int readPoints = ReadablePointCount(numPoints, channels, totalValues);
-
-        Tensor<T> sceneTokens;
-        if (readPoints == 0)
-        {
-            sceneTokens = new Tensor<T>([visionDim]);
-        }
-        else if (encoderDim == 0)
-        {
-            if (channels > 0 || visionDim > 0)
-                throw new DivideByZeroException("Object features cannot be built with a zero point-encoder width.");
-            sceneTokens = new Tensor<T>([0]);
-        }
-        else
-        {
-            var coords = PointCoordinates(pointCloud, readPoints, channels);
-
-            // Hash-based voxel assignment → object cluster (integer arithmetic, as master):
-            // |trunc(x / s) * 73856093 ^ trunc(y / s) * 19349669 ^ trunc(z / s) * 83492791| % maxObjects.
-            var objectIds = HashPointCells(coords, 1.0 / voxelSize, 73856093, 19349669, 83492791, maxObjects);
-
-            // Accumulate point features (color + normals): value c of a point goes to feature c % encoderDim.
-            var objectSums = engine.ScatterAdd(
-                FoldedPointChannels(pointCloud, readPoints, channels, encoderDim),
-                engine.TensorBroadcastTo(objectIds.Reshape([readPoints, 1]), [readPoints, encoderDim]),
-                0,
-                maxObjects);
-
-            // Normalize centroids and features by the object point counts.
-            var objectCounts = engine.TensorBinCount(objectIds, maxObjects).Cast<T>().Reshape([maxObjects, 1]);
-            var safeCounts = engine.TensorMax(objectCounts, NumOps.One);
-            var active = engine.TensorGreaterThan(objectCounts, NumOps.Zero);
-            var objectCentroids = engine.TensorDivide(
-                engine.ScatterAdd(
-                    coords, engine.TensorBroadcastTo(objectIds.Reshape([readPoints, 1]), [readPoints, 3]), 0, maxObjects),
-                engine.TensorBroadcastTo(safeCounts, [maxObjects, 3]));
-            var objectFeatures = engine.TensorDivide(objectSums, engine.TensorBroadcastTo(safeCounts, [maxObjects, encoderDim]));
-
-            // Step 2: Spatial relationship encoding via relative 3D position embeddings
-            // Encode pairwise spatial relationships between active objects i != j:
-            // feature_i += sum_j exp(-dist_ij) * 0.1 * feature_j + sin(dx (d + 1)) cos(dy (d + 1)) * 0.01,
-            // with dx = centroid_j - centroid_i. Objects update in order, each reading the already
-            // updated earlier objects.
-            var objectIndex = engine.TensorArange<T>(0, maxObjects, 1);
-            var isSelf = engine.TensorEquals(
-                engine.TensorBroadcastTo(objectIndex.Reshape([maxObjects, 1]), [maxObjects, maxObjects]),
-                engine.TensorBroadcastTo(objectIndex.Reshape([1, maxObjects]), [maxObjects, maxObjects]));
-            var pairMask = engine.TensorMultiply(
-                engine.TensorMultiply(active, active.Reshape([1, maxObjects])),
-                engine.ScalarMinusTensor(NumOps.One, isSelf));
-            Tensor<T> Delta(int axis)
-            {
-                var column = engine.TensorSlice(objectCentroids, [0, axis], [maxObjects, 1]);
-                return engine.TensorSubtract(
-                    engine.TensorBroadcastTo(column.Reshape([1, maxObjects]), [maxObjects, maxObjects]),
-                    engine.TensorBroadcastTo(column, [maxObjects, maxObjects]));
-            }
-            var dx = Delta(0);
-            var dy = Delta(1);
-            var dz = Delta(2);
-            var dist = engine.TensorAddScalar(
-                engine.TensorSqrt(engine.TensorAdd(
-                    engine.TensorAdd(engine.TensorMultiply(dx, dx), engine.TensorMultiply(dy, dy)),
-                    engine.TensorMultiply(dz, dz))),
-                NumOps.FromDouble(1e-8));
-            // Spatial attention: closer objects have stronger influence
-            var spatialAttn = engine.TensorMultiplyScalar(engine.TensorExp(engine.TensorNegate(dist)), NumOps.FromDouble(0.1));
-            var frequency = engine.TensorArange<T>(1, encoderDim + 1, 1).Reshape([1, 1, encoderDim]);
-            var pairShape = new[] { maxObjects, maxObjects, encoderDim };
-            var relEmbed = engine.TensorMultiplyScalar(
-                engine.TensorMultiply(
-                    engine.TensorSin(engine.TensorMultiply(dx.Reshape([maxObjects, maxObjects, 1]), frequency)),
-                    engine.TensorCos(engine.TensorMultiply(dy.Reshape([maxObjects, maxObjects, 1]), frequency))),
-                NumOps.FromDouble(0.01));
-            var relSum = engine.ReduceSum(
-                engine.TensorWhere(
-                    engine.TensorBroadcastTo(pairMask.Reshape([maxObjects, maxObjects, 1]), pairShape),
-                    relEmbed,
-                    new Tensor<T>(pairShape)),
-                [1], false);
-
-            var objectRows = new List<Tensor<T>>(maxObjects);
-            for (int obj = 0; obj < maxObjects; obj++)
-                objectRows.Add(engine.TensorSlice(objectFeatures, [obj, 0], [1, encoderDim]).Reshape([encoderDim]));
-            var noTerms = new Tensor<T>([maxObjects, encoderDim]);
-            for (int i = 0; i < maxObjects; i++)
-            {
-                // Modulate features with spatial relationships
-                var current = StackLeading(objectRows, maxObjects, encoderDim);
-                var rowMask = engine.TensorBroadcastTo(
-                    engine.TensorSlice(pairMask, [i, 0], [1, maxObjects]).Reshape([maxObjects, 1]), [maxObjects, encoderDim]);
-                var rowAttn = engine.TensorBroadcastTo(
-                    engine.TensorSlice(spatialAttn, [i, 0], [1, maxObjects]).Reshape([maxObjects, 1]), [maxObjects, encoderDim]);
-                var attended = engine.ReduceSum(
-                    engine.TensorWhere(rowMask, engine.TensorMultiply(current, rowAttn), noTerms), [0], false);
-                objectRows[i] = engine.TensorAdd(
-                    objectRows[i],
-                    engine.TensorAdd(attended, engine.TensorSlice(relSum, [i, 0], [1, encoderDim]).Reshape([encoderDim])));
-            }
-
-            // Step 3: Aggregate object tokens into scene representation. The scene tokens must match the
-            // encoder input width (_options.VisionDim, wired in InitializeLayers), not the point-encoder
-            // width — so tile the aggregated PointEncoderDim object features into VisionDim (identity when
-            // the two dims match). Forwarding PointEncoderDim-wide tokens into the VisionDim encoder threw
-            // "embedding dimension does not match weight dimension" whenever the dims differed.
-            // Larger objects = more important: the scene is the point-count weighted mean of the active objects
-            // (the total weight is the number of read points).
-            var weighted = engine.TensorWhere(
-                engine.TensorBroadcastTo(active, [maxObjects, encoderDim]),
-                engine.TensorMultiply(
-                    StackLeading(objectRows, maxObjects, encoderDim), engine.TensorBroadcastTo(objectCounts, [maxObjects, encoderDim])),
-                noTerms);
-            var sceneMean = engine.TensorDivideScalar(engine.ReduceSum(weighted, [0], false), NumOps.FromDouble(readPoints));
-            sceneTokens = CyclicTake(sceneMean, visionDim);
-        }
-
-        // Step 4: Process through encoder and fuse with prompt
-        var encoded = sceneTokens;
-        for (int i = 0; i < _encoderLayerEnd && i < Layers.Count; i++)
-            encoded = Layers[i].Forward(encoded);
-
-        encoded = PromptGated(encoded, TokenizeText(prompt));
-
-        var output = encoded;
-        for (int i = _encoderLayerEnd; i < Layers.Count; i++)
-            output = Layers[i].Forward(output);
-
-        return output;
-    }
+    /// <inheritdoc />
+    /// <exception cref="NotSupportedException">Always, until the published architecture is implemented.</exception>
+    public Tensor<T> GenerateFrom3D(Tensor<T> pointCloud, string prompt) =>
+        throw NotImplementedToPaper(nameof(GenerateFrom3D));
 
     protected override void InitializeLayers()
     {
@@ -387,14 +201,6 @@ public partial class LEOVL<T> : VisionLanguageModelBase<T>, IThreeDVisionLanguag
         _encoderLayerEnd = _options.NumVisionLayers * lpb + 4;
     }
 
-    private Tensor<T> TokenizeText(string text)
-    {
-        if (_tokenizer is null)
-            throw new InvalidOperationException("Tokenizer not initialized.");
-        var encoding = _tokenizer.Encode(text);
-        int seqLen = Math.Min(encoding.TokenIds.Count, _options.MaxSequenceLength);
-        return TokenIdsToTensor(encoding.TokenIds, seqLen);
-    }
 
     /// <inheritdoc />
     protected override Tensor<T> PredictCore(Tensor<T> input)

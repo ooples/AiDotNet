@@ -18,13 +18,6 @@ namespace AiDotNet.TextToSpeech.Vocoders;
 [Newtonsoft.Json.JsonConverter(typeof(WaveNetOptionsConverter))]
 public class WaveNetOptions : VocoderOptions
 {
-    /// <summary>The channels in the actual residual stream.</summary>
-    public override int HiddenDim
-    {
-        get => ResidualChannels;
-        set => ResidualChannels = value > 0 ? value : throw new ArgumentOutOfRangeException(nameof(value));
-    }
-
     /// <summary>The product of the actual local-conditioning upsampling factors.</summary>
     public override int HopSize
     {
