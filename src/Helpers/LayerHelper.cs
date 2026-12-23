@@ -17515,50 +17515,27 @@ public static partial class LayerHelper<T>
     }
 
     /// <summary>
-    /// Creates default layers for an AutoInt (Automatic Feature Interaction) model.
+    /// Creates the layers of AutoInt: one layer from the table to the raw scores, and the activation of the task.
     /// </summary>
-    /// <param name="architecture">The neural network architecture configuration.</param>
-    /// <param name="numFeatures">Number of input features.</param>
-    /// <param name="embeddingDimension">Embedding dimension for features.</param>
-    /// <param name="numHeads">Number of attention heads.</param>
-    /// <param name="numLayers">Number of interacting layers.</param>
-    /// <param name="numClasses">Number of output classes.</param>
-    /// <param name="dropoutRate">Dropout rate for regularization.</param>
-    /// <returns>A collection of layers forming the AutoInt network.</returns>
+    /// <param name="architecture">The network architecture, which gives the number of columns, the outputs and the task.</param>
+    /// <param name="options">The settings, or null for the paper's defaults.</param>
+    /// <returns>The layers in order.</returns>
+    /// <remarks>
+    /// Song et al. 2019, "AutoInt: Automatic Feature Interaction Learning via Self-Attentive Neural Networks".
+    /// </remarks>
     public static IEnumerable<ILayer<T>> CreateDefaultAutoIntLayers(
-        NeuralNetworkArchitecture<T> architecture,
-        int numFeatures = 50,
-        int embeddingDimension = 16,
-        int numHeads = 2,
-        int numLayers = 3,
-        int numClasses = 2,
-        double dropoutRate = 0.0,
-        IVectorActivationFunction<T>? hiddenVectorActivation = null)
+        NeuralNetworkArchitecture<T> architecture, AiDotNet.Models.Options.AutoIntOptions<T>? options = null)
     {
-        // Feature tokenization: embed each feature into its own learnable vector,
-        // producing a real [features, embedding] token sequence. AutoInt (Song et al.
-        // 2019) models feature interactions with multi-head self-attention over these
-        // per-feature embeddings — the prior single-Dense projection collapsed all
-        // features into one vector (length-1 attention, no interactions).
-        yield return new FeatureTokenizerLayer<T>(numFeatures, embeddingDimension);
-
-        // Multi-head self-attention layers for feature interactions (residual + LN
-        // built in — keeps the attention stack trainable).
-        for (int i = 0; i < numLayers; i++)
-        {
-            yield return new TransformerEncoderLayer<T>(numHeads, embeddingDimension * 4);
-        }
-
-        // AutoInt (Song et al. 2019, Eq. 8) concatenates the interacting-layer outputs of all feature fields
-        // into one vector per row before the output layer; without it the head ran per feature token and the
-        // network returned [batch, features, outputs].
-        yield return new FlattenLayer<T>();
-
-        // MLP head (GELU readout; a ReLU head drives the output projection dead
-        // during training). Final activation is task-dependent.
-        yield return TabularHiddenDense(64, hiddenVectorActivation, new GELUActivation<T>());
-        yield return TabularHiddenDense(32, hiddenVectorActivation, new GELUActivation<T>());
-        yield return new DenseLayer<T>(numClasses, GetTabularOutputActivation(architecture));
+        options ??= new AiDotNet.Models.Options.AutoIntOptions<T>();
+        int columns = architecture.CalculatedInputSize;
+        options.Validate(columns);
+        yield return new AutoIntLayer<T>(columns, architecture.OutputSize, options.EmbeddingDimension, options.NumLayers,
+            options.NumHeads, options.AttentionDimension, options.CategoricalColumns, options.CategoricalCardinalities,
+            options.UseResidual, options.AttentionDropoutRate, options.EmbeddingDropoutRate, options.EmbeddingInitScale,
+            options.UseFirstOrderTerm, options.DeepHiddenDimensions, options.DeepDropoutRate,
+            options.UseDeepBatchNorm ? options.DeepBatchNormDecay : 0.0);
+        var activation = GetTabularOutputActivation(architecture);
+        if (activation is not IdentityActivation<T>) yield return new ActivationLayer<T>(activation);
     }
 
     /// <summary>

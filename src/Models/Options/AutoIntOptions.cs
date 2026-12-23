@@ -1,138 +1,136 @@
-using AiDotNet.ActivationFunctions;
-
 namespace AiDotNet.Models.Options;
 
 /// <summary>
-/// Configuration options for AutoInt (Automatic Feature Interaction Learning).
+/// Settings of AutoInt, a network that finds which combinations of columns matter by letting the columns attend to each other.
 /// </summary>
 /// <typeparam name="T">The numeric type.</typeparam>
 /// <remarks>
 /// <para>
-/// AutoInt uses multi-head self-attention to automatically learn high-order
-/// feature interactions without manual feature engineering.
+/// Reference: Song et al. 2019, "AutoInt: Automatic Feature Interaction Learning via Self-Attentive Neural Networks". The
+/// defaults are those of section 5.1.4; the optional parts default to those of the authors' code. The authors train with
+/// batches of 1024 rows and replace a number <c>z</c> above 2 by <c>log(z)^2</c> before training.
 /// </para>
 /// <para>
-/// <b>For Beginners:</b> AutoInt is designed to find interactions between features:
-///
-/// - **Feature embeddings**: Each feature is converted to a vector
-/// - **Self-attention layers**: Features attend to each other to learn interactions
-/// - **Explicit interactions**: The model learns "feature A combined with feature B"
-///
-/// Example use case: In click-through rate prediction, "age + product_category"
-/// might have a strong interaction that AutoInt can automatically discover.
-///
-/// Example:
+/// <b>For Beginners:</b> The defaults suit most tables. For small tables set <see cref="AttentionDropoutRate"/> or
+/// <see cref="EmbeddingDropoutRate"/> above 0. To add an ordinary network beside the attention (the paper's AutoInt+), set
+/// <see cref="DeepHiddenDimensions"/>:
 /// <code>
-/// var options = new AutoIntOptions&lt;double&gt;
-/// {
-///     EmbeddingDimension = 16,
-///     NumLayers = 3,
-///     NumHeads = 2
-/// };
-/// var model = new AutoIntClassifier&lt;double&gt;(numFeatures: 10, numClasses: 2, options);
+/// var options = new AutoIntOptions&lt;double&gt; { DeepHiddenDimensions = new[] { 400, 400 } };
 /// </code>
 /// </para>
-/// <para>
-/// Reference: "AutoInt: Automatic Feature Interaction Learning via Self-Attentive Neural Networks" (2018)
-/// </para>
 /// </remarks>
-public class AutoIntOptions<T> : RiskModelOptions<T>
+public class AutoIntOptions<T> : TabularNetworkOptions
 {
-    /// <summary>
-    /// Gets or sets the embedding dimension for features.
-    /// </summary>
-    /// <value>The embedding dimension, defaulting to 16.</value>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> Each feature is represented as a vector of this size.
-    /// Smaller values (8-16) work well for simpler datasets.
-    /// </para>
-    /// </remarks>
+    /// <summary>Initializes the settings with the paper's defaults.</summary>
+    public AutoIntOptions()
+    {
+        // The authors train without gradient clipping.
+        MaxGradNorm = 0.0;
+    }
+
+    /// <summary>Copies every setting of another instance.</summary>
+    /// <param name="other">The settings to copy.</param>
+    public AutoIntOptions(AutoIntOptions<T> other) : base(other)
+    {
+        EmbeddingDimension = other.EmbeddingDimension;
+        NumLayers = other.NumLayers;
+        NumHeads = other.NumHeads;
+        AttentionDimension = other.AttentionDimension;
+        UseResidual = other.UseResidual;
+        AttentionDropoutRate = other.AttentionDropoutRate;
+        EmbeddingDropoutRate = other.EmbeddingDropoutRate;
+        EmbeddingInitScale = other.EmbeddingInitScale;
+        UseFirstOrderTerm = other.UseFirstOrderTerm;
+        DeepHiddenDimensions = other.DeepHiddenDimensions?.ToArray();
+        DeepDropoutRate = other.DeepDropoutRate;
+        UseDeepBatchNorm = other.UseDeepBatchNorm;
+        DeepBatchNormDecay = other.DeepBatchNormDecay;
+        LearningRate = other.LearningRate;
+    }
+
+    /// <summary>Gets or sets the width of the vector each column becomes.</summary>
+    /// <value>Defaults to 16.</value>
     public int EmbeddingDimension { get; set; } = 16;
 
     /// <summary>
-    /// Gets or sets the number of interacting (self-attention) layers.
+    /// Gets or sets the number of interacting layers. One layer builds pairs of columns, each further layer combines the
+    /// results of the one before.
     /// </summary>
-    /// <value>The number of layers, defaulting to 3.</value>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> Each layer captures higher-order interactions:
-    /// - Layer 1: Pairwise interactions (A+B)
-    /// - Layer 2: Triple interactions (A+B+C)
-    /// - Layer 3: Quadruple interactions, and so on
-    /// </para>
-    /// </remarks>
+    /// <value>Defaults to 3.</value>
     public int NumLayers { get; set; } = 3;
 
-    /// <summary>
-    /// Gets or sets the number of attention heads per layer.
-    /// </summary>
-    /// <value>The number of heads, defaulting to 2.</value>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> Multiple heads let the model learn different
-    /// types of interactions simultaneously.
-    /// </para>
-    /// </remarks>
+    /// <summary>Gets or sets the number of attention heads, each of which can find another kind of combination.</summary>
+    /// <value>Defaults to 2.</value>
     public int NumHeads { get; set; } = 2;
 
-    /// <summary>
-    /// Gets or sets the attention dimension per head.
-    /// </summary>
-    /// <value>The attention dimension, defaulting to 32.</value>
+    /// <summary>Gets or sets the attention width of one head.</summary>
+    /// <value>Defaults to 32.</value>
     public int AttentionDimension { get; set; } = 32;
 
-    /// <summary>
-    /// Gets or sets the dropout rate.
-    /// </summary>
-    /// <value>The dropout rate, defaulting to 0.0.</value>
-    public double DropoutRate { get; set; } = 0.0;
-
-    /// <summary>
-    /// Gets or sets whether to use residual connections.
-    /// </summary>
-    /// <value>True to use residual connections; false otherwise. Defaults to true.</value>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> Residual connections add the original feature embeddings
-    /// back to the interaction outputs, preserving individual feature information.
-    /// </para>
-    /// </remarks>
+    /// <summary>Gets or sets whether each interacting layer adds its projected input, which keeps the simpler combinations.</summary>
+    /// <value>Defaults to true.</value>
     public bool UseResidual { get; set; } = true;
 
-    /// <summary>
-    /// Gets or sets the hidden dimensions for the MLP output layer.
-    /// </summary>
-    /// <value>Array of hidden dimensions, defaulting to [64, 32].</value>
-    public int[] MLPHiddenDimensions { get; set; } = [64, 32];
+    /// <summary>Gets or sets the dropout on the attention weights.</summary>
+    /// <value>Defaults to 0.</value>
+    public double AttentionDropoutRate { get; set; }
 
-    /// <summary>
-    /// Gets or sets the cardinalities of categorical features.
-    /// </summary>
-    /// <value>Array of cardinalities, or null if no categorical features.</value>
-    public int[]? CategoricalCardinalities { get; set; }
+    /// <summary>Gets or sets the dropout on the embedded columns.</summary>
+    /// <value>Defaults to 0.</value>
+    public double EmbeddingDropoutRate { get; set; }
 
-    /// <summary>
-    /// Gets or sets the initialization scale for embeddings.
-    /// </summary>
-    /// <value>The initialization scale, defaulting to 0.01.</value>
+    /// <summary>Gets or sets the standard deviation of the initial embeddings.</summary>
+    /// <value>Defaults to 0.01.</value>
     public double EmbeddingInitScale { get; set; } = 0.01;
 
-    /// <summary>
-    /// Gets or sets the hidden layer activation function.
-    /// </summary>
-    /// <value>The activation function, defaulting to ReLU.</value>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> The activation function adds non-linearity to the MLP layers.
-    /// ReLU is a good default that works well for most tabular problems.
-    /// </para>
-    /// </remarks>
-    public IActivationFunction<T>? HiddenActivation { get; set; } = new ReLUActivation<T>();
+    /// <summary>Gets or sets whether a linear term lets every column count on its own.</summary>
+    /// <value>Defaults to false.</value>
+    public bool UseFirstOrderTerm { get; set; }
 
     /// <summary>
-    /// Gets or sets the hidden layer vector activation function (alternative to scalar activation).
+    /// Gets or sets the hidden widths of a feed-forward network that runs beside the interacting layers (AutoInt+).
     /// </summary>
-    /// <value>The vector activation function, or null to use scalar activation.</value>
-    public IVectorActivationFunction<T>? HiddenVectorActivation { get; set; }
+    /// <value>Defaults to null, no such network.</value>
+    public int[]? DeepHiddenDimensions { get; set; }
+
+    /// <summary>Gets or sets the dropout after every hidden layer of the feed-forward network.</summary>
+    /// <value>Defaults to 0.5. It has no effect without <see cref="DeepHiddenDimensions"/>.</value>
+    public double DeepDropoutRate { get; set; } = 0.5;
+
+    /// <summary>Gets or sets whether the feed-forward network normalizes each hidden layer over the batch.</summary>
+    /// <value>Defaults to false. It needs <see cref="DeepHiddenDimensions"/>.</value>
+    public bool UseDeepBatchNorm { get; set; }
+
+    /// <summary>Gets or sets how much of its running statistics that batch norm keeps per step.</summary>
+    /// <value>Defaults to 0.995. It has no effect without <see cref="UseDeepBatchNorm"/>.</value>
+    public double DeepBatchNormDecay { get; set; } = 0.995;
+
+    /// <summary>Gets or sets the learning rate of the default Adam optimizer.</summary>
+    /// <value>Defaults to 0.001.</value>
+    public double LearningRate { get; set; } = 1e-3;
+
+    /// <inheritdoc/>
+    public override void Validate(int columnCount)
+    {
+        base.Validate(columnCount);
+        Require(EmbeddingDimension, nameof(EmbeddingDimension));
+        Require(NumLayers, nameof(NumLayers));
+        Require(NumHeads, nameof(NumHeads));
+        Require(AttentionDimension, nameof(AttentionDimension));
+        RequireRate(AttentionDropoutRate, nameof(AttentionDropoutRate));
+        RequireRate(EmbeddingDropoutRate, nameof(EmbeddingDropoutRate));
+        Require(EmbeddingInitScale, nameof(EmbeddingInitScale));
+        RequireRate(DeepDropoutRate, nameof(DeepDropoutRate));
+        Require(LearningRate, nameof(LearningRate));
+        foreach (int width in DeepHiddenDimensions ?? Array.Empty<int>())
+            Require(width, nameof(DeepHiddenDimensions));
+        if (UseDeepBatchNorm && DeepHiddenDimensions is not { Length: > 0 })
+            throw new ArgumentException("UseDeepBatchNorm needs DeepHiddenDimensions to be set.");
+        if (!(DeepBatchNormDecay > 0 && DeepBatchNormDecay < 1))
+            throw new ArgumentException($"DeepBatchNormDecay is {DeepBatchNormDecay}, but it must be between 0 and 1.");
+    }
+
+    /// <summary>Creates a copy of the settings.</summary>
+    /// <returns>A new instance with the same values.</returns>
+    public AutoIntOptions<T> Clone() => new(this);
 }

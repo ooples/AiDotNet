@@ -227,8 +227,7 @@ public class UnreadOptionsRatchetTests
     /// Deleted: <c>AttentionDropoutRate</c> and <c>ResidualDropoutRate</c> on FTTransformer and
     /// <c>AttentionDropoutRate</c> on SAINT -- all three route through TransformerEncoderLayer,
     /// which takes <c>(numHeads, feedForwardDim)</c> and implements no dropout at all, so there is
-    /// no stage to configure. <c>AutoIntOptions.UseLayerNorm</c> -- neither AutoIntNetwork nor
-    /// AutoIntBase constructs a LayerNormalizationLayer anywhere.
+    /// no stage to configure.
     /// </para>
     /// <para>
     /// Wiring TabDPT's UseLayerNorm into only the estimator path pushed

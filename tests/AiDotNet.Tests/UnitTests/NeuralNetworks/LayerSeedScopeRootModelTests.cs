@@ -209,7 +209,6 @@ public class LayerSeedScopeRootModelTests
     public static IEnumerable<object[]> TabularFamilies()
     {
         // Every tabular family outside NeuralNetworkBase, at its default options with a seed
-        yield return Family("AutoInt", seed => new AutoIntRegression<double>(3, options: new AutoIntOptions<double> { Seed = seed }).GetParameters());
         yield return Family("GANDALF", seed => new GANDALFRegression<double>(3, options: new GANDALFOptions<double> { Seed = seed }).GetParameters());
         yield return Family("Mambular", seed => new MambularRegression<double>(3, options: new MambularOptions<double> { Seed = seed }).GetParameters());
         yield return Family("NODE", seed => new NODERegression<double>(3, options: new NODEOptions<double> { Seed = seed }).GetParameters());

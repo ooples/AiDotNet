@@ -19,7 +19,7 @@ namespace AiDotNet.NeuralNetworks.Layers;
 /// The feature tokenizer of FT-Transformer (Gorishniy et al. 2021, section 3.3): a numeric column <c>j</c> gives
 /// <c>x[j] * W[j] + b[j]</c>, a categorical column the embedding of its category plus <c>b[j]</c>. The tokens are ordered
 /// as in the authors' <c>rtdl_revisiting_models</c> package: the optional [CLS] token, the numeric columns, the categorical
-/// columns. Every weight starts uniform in <c>[-1/sqrt(d), 1/sqrt(d)]</c>.
+/// columns. Every weight starts uniform in <c>[-1/sqrt(d), 1/sqrt(d)]</c> unless a normal distribution is chosen.
 /// </para>
 /// <para>
 /// <b>For Beginners:</b> A transformer works on a list of vectors. This layer makes one vector per column, so the network
@@ -45,6 +45,7 @@ public partial class TabularTokenizerLayer<T> : LayerBase<T>, IShapeContract
     private readonly bool _useNumericalBias;
     private readonly bool _useCategoricalBias;
     private readonly double _initializationScale;
+    private readonly bool _normalInitialization;
     private readonly TabularColumnLayout<T> _layout;
 
     [TrainableParameter]
@@ -66,7 +67,10 @@ public partial class TabularTokenizerLayer<T> : LayerBase<T>, IShapeContract
     /// <param name="prependClassToken">Whether a trainable [CLS] token comes first.</param>
     /// <param name="useNumericalBias">Whether a numeric column adds its own trainable vector.</param>
     /// <param name="useCategoricalBias">Whether a categorical column adds its own trainable vector.</param>
-    /// <param name="initializationScale">Multiplies the initial range <c>1/sqrt(embeddingDimension)</c>.</param>
+    /// <param name="initializationScale">
+    /// Multiplies the initial range <c>1/sqrt(embeddingDimension)</c>; the standard deviation with <paramref name="normalInitialization"/>.
+    /// </param>
+    /// <param name="normalInitialization">Whether the initial weights are normal around 0 instead of uniform.</param>
     public TabularTokenizerLayer(
         [LayerState] int columnCount,
         [LayerState] int embeddingDimension,
@@ -75,7 +79,8 @@ public partial class TabularTokenizerLayer<T> : LayerBase<T>, IShapeContract
         [LayerState] bool prependClassToken = false,
         [LayerState] bool useNumericalBias = true,
         [LayerState] bool useCategoricalBias = true,
-        [LayerState] double initializationScale = 1.0)
+        [LayerState] double initializationScale = 1.0,
+        [LayerState] bool normalInitialization = false)
         : base(new[] { columnCount }, new[] { columnCount + (prependClassToken ? 1 : 0), embeddingDimension })
     {
         if (embeddingDimension <= 0) throw new ArgumentOutOfRangeException(nameof(embeddingDimension));
@@ -90,6 +95,7 @@ public partial class TabularTokenizerLayer<T> : LayerBase<T>, IShapeContract
         _useNumericalBias = useNumericalBias;
         _useCategoricalBias = useCategoricalBias;
         _initializationScale = initializationScale;
+        _normalInitialization = normalInitialization;
 
         int numerical = _layout.NumericalColumns.Length, categorical = _layout.CategoricalColumns.Length;
         if (prependClassToken) _classToken = Allocate(1);
@@ -129,7 +135,10 @@ public partial class TabularTokenizerLayer<T> : LayerBase<T>, IShapeContract
         var random = RandomSeed.HasValue ? RandomHelper.CreateSeededRandom(RandomSeed.Value) : RandomHelper.CreateSecureRandom();
         double bound = _initializationScale / Math.Sqrt(_embeddingDimension);
         foreach (var parameter in Parameters())
-            Engine.TensorUniformInPlace(parameter, -bound, bound, random.Next());
+        {
+            if (_normalInitialization) Engine.TensorNormalInPlace(parameter, 0.0, _initializationScale, random.Next());
+            else Engine.TensorUniformInPlace(parameter, -bound, bound, random.Next());
+        }
     }
 
     /// <inheritdoc/>

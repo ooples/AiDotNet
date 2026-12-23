@@ -37,7 +37,6 @@ public class TabularFamilySurfaceTests
     /// <summary>Every Tabular family, built at the same small size.</summary>
     public static IEnumerable<object[]> Families()
     {
-        yield return Row("AutoInt", () => new AutoIntRegression<double>(4));
         yield return Row("GANDALF", () => new GANDALFRegression<double>(4));
         yield return Row("Mambular", () => new MambularRegression<double>(4));
         yield return Row("NODE", () => new NODERegression<double>(4));
@@ -58,7 +57,6 @@ public class TabularFamilySurfaceTests
     /// <summary>Regression/classification variants that share the same backbone configuration.</summary>
     public static IEnumerable<object[]> VariantPairs()
     {
-        yield return Pair("AutoInt", () => new AutoIntRegression<double>(4), () => new AutoIntClassifier<double>(4, 3));
         yield return Pair("GANDALF", () => new GANDALFRegression<double>(4), () => new GANDALFClassifier<double>(4, 3));
         yield return Pair("Mambular", () => new MambularRegression<double>(4), () => new MambularClassifier<double>(4, 3));
         yield return Pair("NODE", () => new NODERegression<double>(4), () => new NODEClassifier<double>(4, 3));
@@ -83,8 +81,6 @@ public class TabularFamilySurfaceTests
     /// <summary>Families whose declared dimensions are sufficient to run a first prediction.</summary>
     public static IEnumerable<object[]> FamiliesWithWarmup()
     {
-        yield return WarmupRow("AutoInt", () => new AutoIntRegression<double>(4),
-            model => _ = ((AutoIntRegression<double>)model).Predict(CreateNumericalFeatures()));
         yield return WarmupRow("GANDALF", () => new GANDALFRegression<double>(4),
             model => _ = ((GANDALFRegression<double>)model).Predict(CreateNumericalFeatures()));
         yield return WarmupRow("Mambular", () => new MambularRegression<double>(4),
@@ -230,7 +226,6 @@ public class TabularFamilySurfaceTests
 
         var classifiers = new IParameterSource<double>[]
         {
-            new AutoIntClassifier<double>(4, 3),
             new GANDALFClassifier<double>(4, 3),
             new MambularClassifier<double>(4, 3),
             new NODEClassifier<double>(4, 3),
@@ -323,8 +318,6 @@ public class TabularFamilySurfaceTests
     /// <summary>Every Tabular family, paired with a way to obtain one prediction from it.</summary>
     public static IEnumerable<object[]> FamiliesWithPredict()
     {
-        yield return PredictRow("AutoInt", () => new AutoIntRegression<double>(4),
-            model => ((AutoIntRegression<double>)model).Predict(CreateNumericalFeatures()));
         yield return PredictRow("GANDALF", () => new GANDALFRegression<double>(4),
             model => ((GANDALFRegression<double>)model).Predict(CreateNumericalFeatures()));
         yield return PredictRow("Mambular", () => new MambularRegression<double>(4),

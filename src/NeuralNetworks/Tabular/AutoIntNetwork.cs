@@ -1,58 +1,47 @@
-﻿using AiDotNet.Optimizers;
-using AiDotNet.LearningRateSchedulers;
+using AiDotNet.Optimizers;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
 using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks.Layers;
+using AiDotNet.Tensors.Engines.Autodiff;
 using AiDotNet.Tensors.LinearAlgebra;
 
 namespace AiDotNet.NeuralNetworks.Tabular;
 
 /// <summary>
-/// AutoInt (Automatic Feature Interaction Learning) neural network for tabular data.
+/// AutoInt: a network for tables that finds by attention which combinations of columns matter.
 /// </summary>
 /// <remarks>
 /// <para>
-/// AutoInt uses multi-head self-attention to automatically learn high-order
-/// feature interactions without manual feature engineering.
-/// This implementation follows the standard neural network architecture pattern with:
-/// - Proper inheritance from NeuralNetworkBase
-/// - Layer-based architecture using ILayer components
-/// - Engine-based tensor operations for CPU/GPU acceleration
-/// - Full autodiff and JIT compilation support
+/// Reference: Song et al. 2019, "AutoInt: Automatic Feature Interaction Learning via Self-Attentive Neural Networks" (CIKM
+/// 2019). Layers and initial weights follow the authors' code, the defaults section 5.1.4 of the paper.
 /// </para>
 /// <para>
-/// <b>For Beginners:</b> AutoInt discovers feature interactions automatically:
-///
-/// Architecture:
-/// 1. **Feature Embeddings**: Each feature gets a learned vector representation
-/// 2. **Self-Attention Layers**: Features attend to each other to learn interactions
-/// 3. **Residual Connections**: Preserve individual feature information
-/// 4. **MLP Head**: Final prediction from interaction-enhanced features
-///
-/// Key insight: Feature interactions (e.g., "age + income" or "city + job")
-/// are often important for predictions. AutoInt learns these automatically
-/// through attention, capturing which features should be combined.
-///
-/// Example: In click prediction, "user_age + product_category" might have
-/// a strong interaction that AutoInt discovers without manual feature engineering.
+/// <b>For Beginners:</b> Many results depend on combinations, such as "young and interested in games". AutoInt turns every
+/// column, number or category, into a vector and lets the columns look at each other in several layers, so you don't have to
+/// build such combinations by hand. <see cref="GetAttentionMaps"/> shows which columns it combined.
 /// </para>
 /// <para>
-/// Reference: "AutoInt: Automatic Feature Interaction Learning via Self-Attentive Neural Networks" (2018)
+/// The architecture's task decides the output and the loss: probabilities for binary, multi-class and multi-label
+/// classification, plain numbers for regression.
 /// </para>
 /// </remarks>
 /// <example>
 /// <code>
-/// var architecture = new NeuralNetworkArchitecture&lt;float&gt;(inputFeatures: 8, outputSize: 4);
-/// var options = new AutoIntOptions&lt;double&gt; { NumFeatures = 20, EmbeddingDimension = 16, NumHeads = 2, NumLayers = 3 };
-/// var input = Tensor&lt;float&gt;.CreateRandom(new[] { 1, 20 });
-/// var trainX = Tensor&lt;float&gt;.CreateRandom(4, 8);
-/// var trainY = Tensor&lt;float&gt;.CreateRandom(4, 2);
-/// var result = new AiModelBuilder&lt;float, Tensor&lt;float&gt;, Tensor&lt;float&gt;&gt;()
-///     .ConfigureModel(new AutoIntNetwork&lt;float&gt;(architecture))
-///     .Build(trainX, trainY);
-/// var output = result.Predict(input);
+/// // A table with columns age, color (3 colors) and income, and a yes/no answer.
+/// var architecture = new NeuralNetworkArchitecture&lt;float&gt;(
+///     InputType.OneDimensional, NeuralNetworkTaskType.BinaryClassification, inputSize: 3, outputSize: 1);
+/// var options = new AutoIntOptions&lt;float&gt;
+/// {
+///     CategoricalColumns = new[] { 1 },
+///     CategoricalCardinalities = new[] { 3 }
+/// };
+/// var result = await new AiModelBuilder&lt;float, Tensor&lt;float&gt;, Tensor&lt;float&gt;&gt;()
+///     .ConfigureModel(new AutoIntNetwork&lt;float&gt;(architecture, options))
+///     .ConfigureDataLoader(DataLoaders.FromTensors(trainX, trainY))
+///     .BuildAsync();
+/// var probabilities = result.Predict(testX);
 /// </code>
 /// </example>
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
@@ -68,9 +57,9 @@ namespace AiDotNet.NeuralNetworks.Tabular;
     Year = 2019,
     Authors = "Song, W., Shi, C., Xiao, Z., Duan, Z., Xu, Y., Zhang, M., & Tang, J.")]
 [PaperOptimizer(OptimizerKind.Adam,
-                Source = "Song et al. 2019, Sec. 4: Adam is used to optimize all deep neural "
-                        + "network-based models, AutoInt among them. No rate, batch or schedule is "
-                        + "stated.")]
+                LearningRate = 1e-3,
+                Source = "Song et al. 2019, Sec. 5.1.4: Adam for all deep models. The rate 1e-3 is the default of the "
+                        + "authors' train.py.")]
 public partial class AutoIntNetwork<T> : TabularNeuralNetworkBase<T>
 {
     private AutoIntOptions<T> _options;
@@ -99,10 +88,7 @@ public partial class AutoIntNetwork<T> : TabularNeuralNetworkBase<T>
     public int NumLayers => _options.NumLayers;
 
     /// <summary>
-    /// Initializes a new AutoInt network with the specified architecture.
-    /// </summary>
-    /// <summary>
-    /// Initializes a new instance with default architecture settings.
+    /// Initializes a regression network for ten numeric columns and ten outputs.
     /// </summary>
     public AutoIntNetwork()
         : this(new NeuralNetworkArchitecture<T>(
@@ -113,21 +99,33 @@ public partial class AutoIntNetwork<T> : TabularNeuralNetworkBase<T>
     {
     }
 
+    /// <summary>
+    /// Initializes the network for a table.
+    /// </summary>
+    /// <param name="architecture">The number of columns and outputs, and the task, which picks the output and the loss.</param>
+    /// <param name="options">The settings, or null for the paper's defaults.</param>
+    /// <param name="optimizer">The optimizer, or null for the authors' Adam.</param>
+    /// <param name="lossFunction">The loss, or null for the task's default.</param>
     public AutoIntNetwork(NeuralNetworkArchitecture<T> architecture,
         AutoIntOptions<T>? options = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null)
-        : base(architecture, lossFunction ?? NeuralNetworkHelper<T>.GetDefaultLossFunction(architecture.TaskType), (options ??= new AutoIntOptions<T>()).MaxGradNorm)
+        : base(architecture, lossFunction ??= NeuralNetworkHelper<T>.GetDefaultLossFunction(architecture.TaskType), (options ??= new AutoIntOptions<T>()).MaxGradNorm)
     {
+        options.Validate(architecture.CalculatedInputSize);
         _options = options;
         base.Options = _options;
-        // Reuse the same resolved instance that was passed to base(...)
-        _lossFunction = LossFunction;
-        _optimizer = optimizer
-    ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this)
-    ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this);
-
+        _lossFunction = lossFunction;
         InitializeLayers();
+        _optimizer = optimizer ?? PaperOptimizerFactory.VerifyHandBuilt(this,
+            new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this,
+                new AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
+                {
+                    InitialLearningRate = _options.LearningRate,
+                    UseAdaptiveLearningRate = false,
+                    UseAdaptiveBetas = false,
+                    EnableGradientClipping = false,
+                }));
     }
 
     /// <inheritdoc/>
@@ -140,22 +138,16 @@ public partial class AutoIntNetwork<T> : TabularNeuralNetworkBase<T>
         }
         else
         {
-            Layers.AddRange(LayerHelper<T>.CreateDefaultAutoIntLayers(
-                Architecture,
-                numFeatures: Architecture.CalculatedInputSize,
-                embeddingDimension: _options.EmbeddingDimension,
-                numHeads: _options.NumHeads,
-                numLayers: _options.NumLayers,
-                numClasses: Architecture.OutputSize,
-                dropoutRate: _options.DropoutRate,
-                hiddenVectorActivation: _options.HiddenVectorActivation));
+            Layers.AddRange(LayerHelper<T>.CreateDefaultAutoIntLayers(Architecture, _options));
         }
     }
+
+    private protected override bool HasOutdatedLayers
+        => Layers.Count > 1 && Layers[0] is FeatureTokenizerLayer<T> && Layers[1] is TransformerEncoderLayer<T>;
 
     /// <inheritdoc/>
     protected override Tensor<T> PredictCore(Tensor<T> input)
     {
-
         return Accelerate(input, () =>
         {
             Tensor<T> currentOutput = input;
@@ -168,21 +160,46 @@ public partial class AutoIntNetwork<T> : TabularNeuralNetworkBase<T>
         });
     }
 
-    // UpdateParameters re-sliced the flat vector across Layers by hand -- the base walks
-    // exactly the same enumeration, so this said nothing the base does not already say.
-    /// <inheritdoc/>
+    /// <summary>
+    /// Not available: AutoInt measures how columns combine, not how much one column matters.
+    /// </summary>
+    /// <exception cref="NotSupportedException">Always; use <see cref="GetAttentionMaps"/>.</exception>
     public override Dictionary<string, T> GetFeatureImportance()
+        => throw new NotSupportedException(
+            "AutoInt has no importance per column. Call GetAttentionMaps(rows) to see which columns it combines.");
+
+    /// <summary>
+    /// Gets how much the columns attend to each other in each interacting layer, averaged over the rows and heads.
+    /// </summary>
+    /// <param name="rows">The rows to average over, <c>[rows, columns]</c>.</param>
+    /// <returns>
+    /// One <c>[columns, columns]</c> map per interacting layer, in table order. Row <c>i</c> says how much column <c>i</c>
+    /// takes from every column and sums to 1.
+    /// </returns>
+    /// <remarks>
+    /// <para>Song et al. 2019, section 5.4, which reads combinations of columns from the attention weights.</para>
+    /// <para>
+    /// <b>For Beginners:</b> A high value at row "age", column "product" means that the network combined the two. Pass a
+    /// single row to see what mattered for that prediction.
+    /// </para>
+    /// </remarks>
+    /// <exception cref="InvalidOperationException">The network has custom layers.</exception>
+    public Tensor<T>[] GetAttentionMaps(Tensor<T> rows)
     {
-        var importance = new Dictionary<string, T>();
-        int numFeatures = Architecture.CalculatedInputSize;
-
-        var uniformValue = NumOps.FromDouble(1.0 / numFeatures);
-        for (int f = 0; f < numFeatures; f++)
+        if (rows is null) throw new ArgumentNullException(nameof(rows));
+        if (Layers.Count == 0 || Layers[0] is not AutoIntLayer<T> model)
+            throw new InvalidOperationException("The attention of custom layers can't be read.");
+        bool training = IsTrainingMode;
+        SetTrainingMode(false);
+        try
         {
-            importance[$"feature_{f}"] = uniformValue;
+            using var noGrad = new NoGradScope<T>();
+            return model.AttentionMaps(rows);
         }
-
-        return importance;
+        finally
+        {
+            SetTrainingMode(training);
+        }
     }
 
     /// <inheritdoc/>
@@ -199,17 +216,14 @@ public partial class AutoIntNetwork<T> : TabularNeuralNetworkBase<T>
                 { "NumHeads", _options.NumHeads },
                 { "NumLayers", _options.NumLayers },
                 { "AttentionDimension", _options.AttentionDimension },
+                { "CategoricalColumns", _options.CategoricalCardinalities?.Length ?? 0 },
                 { "UseResidual", _options.UseResidual },
+                { "UseFirstOrderTerm", _options.UseFirstOrderTerm },
+                { "DeepHiddenDimensions", _options.DeepHiddenDimensions?.ToArray() ?? Array.Empty<int>() },
                 { "LayerCount", Layers.Count },
                 { "LayerTypes", Layers.Select(l => l.GetType().Name).ToArray() }
             },
             ModelDataProvider = () => SerializeForMetadata()
         };
     }
-
-    /// <inheritdoc/>
-
-
-    /// <inheritdoc/>
-
 }

@@ -235,36 +235,19 @@ public partial class TabularTransformerBlockLayer<T> : LayerBase<T>, IShapeContr
 
     private Tensor<T> Attend(Tensor<T> queries, Tensor<T> x, out Tensor<T> attention)
     {
-        int rows = x.Shape[0], tokens = x.Shape[1], outputs = queries.Shape[1], headWidth = _embeddingDimension / _numHeads;
-        var query = SplitHeads(_query.Forward(queries));
+        var query = _query.Forward(queries);
         var key = _key.Forward(x);
         var value = _value.Forward(x);
         if (_keyCompression is not null)
         {
-            if (tokens != _tokenCount)
-                throw new ArgumentException($"The compressed attention was built for {_tokenCount} tokens per row; got {tokens}.", nameof(x));
+            if (x.Shape[1] != _tokenCount)
+                throw new ArgumentException($"The compressed attention was built for {_tokenCount} tokens per row; got {x.Shape[1]}.", nameof(x));
             key = Compress(_keyCompression, key);
             value = Compress(_valueCompression ?? _keyCompression, value);
         }
 
-        var scores = Engine.TensorMultiplyScalar(
-            Engine.BatchMatMul(query, Engine.TensorPermute(SplitHeads(key), new[] { 0, 2, 1 }).Contiguous()),
-            NumOps.FromDouble(1.0 / Math.Sqrt(headWidth)));
-        attention = Engine.TensorSoftmax(scores, 2);
-        var mixed = Engine.BatchMatMul(Drop(_attentionDropout, attention), SplitHeads(value));
-        var heads = Engine.Reshape(mixed, new[] { rows, _numHeads, outputs, headWidth });
-        var merged = Engine.Reshape(Engine.TensorPermute(heads, new[] { 0, 2, 1, 3 }).Contiguous(),
-            new[] { rows, outputs, _embeddingDimension });
+        var merged = TokenAttention.Attend(Engine, query, key, value, _numHeads, _attentionDropout, out attention);
         return _attentionOutput is null ? merged : _attentionOutput.Forward(merged);
-    }
-
-    // [rows, tokens, width] -> [rows * heads, tokens, width / heads].
-    private Tensor<T> SplitHeads(Tensor<T> x)
-    {
-        int rows = x.Shape[0], tokens = x.Shape[1], headWidth = _embeddingDimension / _numHeads;
-        if (_numHeads == 1) return x;
-        var split = Engine.Reshape(x, new[] { rows, tokens, _numHeads, headWidth });
-        return Engine.Reshape(Engine.TensorPermute(split, new[] { 0, 2, 1, 3 }).Contiguous(), new[] { rows * _numHeads, tokens, headWidth });
     }
 
     private Tensor<T> Compress(DenseLayer<T> projection, Tensor<T> x)
