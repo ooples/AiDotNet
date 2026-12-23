@@ -515,7 +515,28 @@ public static class ImageHelper<T>
         }
         RequireDecodableSize(info.Value.Width, info.Value.Height, filePath);
 
-        byte[] bytes = File.ReadAllBytes(filePath);
+        return DecodeEncoded(File.ReadAllBytes(filePath), normalize ? 255.0 : 1.0, $"file: {filePath}");
+    }
+
+    /// <summary>Decodes an image held in memory (PNG, JPEG, GIF, BMP, TGA, PSD or HDR) to RGB <c>[3, height, width]</c> with
+    /// values from 0 to 1; transparency is dropped.</summary>
+    /// <exception cref="NotSupportedException">The bytes are not in a format the decoder recognizes.</exception>
+    /// <exception cref="InvalidDataException">The format is recognized but the content cannot be decoded.</exception>
+    internal static Tensor<T> DecodeRgb(byte[] bytes)
+    {
+        if (bytes is null) throw new ArgumentNullException(nameof(bytes));
+        ImageInfo? info;
+        using (var header = new MemoryStream(bytes, writable: false)) info = ImageInfo.FromStream(header);
+        if (info is null)
+            throw new NotSupportedException("The bytes are not an image in a supported format (PNG, JPEG, GIF, BMP, TGA, PSD, HDR).");
+        RequireDecodableSize(info.Value.Width, info.Value.Height, "the image's bytes");
+        var batch = DecodeEncoded(bytes, 255.0, "bytes in memory");
+        return batch.Reshape(new[] { 3, batch.Shape[2], batch.Shape[3] });
+    }
+
+    // The pixels [1, 3, height, width] of an encoded image, divided by the scale.
+    private static Tensor<T> DecodeEncoded(byte[] bytes, double scale, string source)
+    {
         ImageResult image;
         try
         {
@@ -524,30 +545,29 @@ public static class ImageHelper<T>
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
             // stb reports a decode failure as a plain Exception carrying its failure reason.
-            throw new InvalidDataException($"Image file is corrupted or has invalid content: {filePath}", ex);
+            throw new InvalidDataException($"Image file is corrupted or has invalid content: {source}", ex);
         }
 
         int width = image.Width;
         int height = image.Height;
         var data = image.Data;
         if (width <= 0 || height <= 0 || data is null || data.Length < 4L * width * height)
-            throw new InvalidDataException($"Image file decoded to no pixel data: {filePath}");
+            throw new InvalidDataException($"Image file decoded to no pixel data: {source}");
         // Checked again on what was decoded: the loop below indexes with int arithmetic (3 * plane,
         // 4 * i + 2), which the bound keeps in range.
-        RequireDecodableSize(width, height, filePath);
+        RequireDecodableSize(width, height, source);
 
-        var normFactor = normalize ? 255.0 : 1.0;
         int plane = height * width;
-        var pixelData = new T[3 * plane];
+        var pixels = new double[3 * plane];
         for (int i = 0; i < plane; i++)
         {
             // RGBA rows, top to bottom; the alpha channel is dropped as before.
-            pixelData[i] = NumOps.FromDouble(data[4 * i] / normFactor);
-            pixelData[plane + i] = NumOps.FromDouble(data[4 * i + 1] / normFactor);
-            pixelData[2 * plane + i] = NumOps.FromDouble(data[4 * i + 2] / normFactor);
+            pixels[i] = data[4 * i] / scale;
+            pixels[plane + i] = data[4 * i + 1] / scale;
+            pixels[2 * plane + i] = data[4 * i + 2] / scale;
         }
 
-        return new Tensor<T>(pixelData, new[] { 1, 3, height, width });
+        return new Tensor<double>(pixels, new[] { 1, 3, height, width }).Cast<T>();
     }
 
     /// <summary>
