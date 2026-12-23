@@ -9,9 +9,9 @@ namespace AiDotNet.TextToSpeech.Vocoders;
 /// kernels 3, 7, 11 and 3 subblocks with dilations 1, 3, 5, 512 channels; the shared loss weights; HiFi-GAN's MPD and
 /// MSD with the least-squares GAN loss; batch 16 and 8,000-sample segments.
 /// </para>
-/// <para>What the paper leaves open follows yangai520/APNet: input and output convolutions with kernel 7; mel spectrograms
-/// from a centred STFT, Slaney bands 0–8 kHz, <c>ln(max(x, 1e-5))</c>; the feature-matching weight 2; 655 updates per
-/// epoch (10,480 training utterances at batch 16).</para>
+/// <para>What the paper leaves open follows its successor's code (redmist328/APNet2, MIT): input and output convolutions
+/// with kernel 7; mel spectrograms from a centred STFT, Slaney bands 0–8 kHz, <c>ln(max(x, 1e-5))</c>. The feature-matching
+/// weight 2 is HiFi-GAN's; 655 updates per epoch are the paper's 10,480 training utterances at batch 16.</para>
 /// <para><b>For Beginners:</b> These options configure the APNet model. Default values follow the original paper settings.</para>
 /// </remarks>
 public class APNetOptions : AmplitudePhaseVocoderOptions

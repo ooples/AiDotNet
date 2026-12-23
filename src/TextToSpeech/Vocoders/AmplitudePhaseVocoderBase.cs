@@ -66,7 +66,7 @@ public abstract partial class AmplitudePhaseVocoderBase<T> : GanVocoderBase<T>
     public override int UpsampleFactor => Settings.HopSize;
 
     /// <inheritdoc />
-    /// <remarks>The reference synthesizes with <c>torch.istft(center=True)</c>: T frames give <c>(T − 1) · hop</c> samples.</remarks>
+    /// <remarks>Synthesis is the centred inverse STFT, as APNet2's code calls it, <c>torch.istft(center=True)</c>: T frames give <c>(T − 1) · hop</c> samples.</remarks>
     protected override int WaveformLengthOffset => -UpsampleFactor;
 
     /// <inheritdoc />
@@ -93,8 +93,8 @@ public abstract partial class AmplitudePhaseVocoderBase<T> : GanVocoderBase<T>
     }
 
     /// <inheritdoc />
-    /// <remarks>The references' <c>mel_spectrogram</c>: a centred STFT, Slaney bands up to the mel maximum,
-    /// <c>ln(max(x, 1e-5))</c>.</remarks>
+    /// <remarks>APNet2's <c>mel_spectrogram</c> (redmist328/APNet2, MIT): a centred STFT with 1e-9 added to the power before
+    /// the square root, Slaney bands up to the mel maximum, <c>ln(max(x, 1e-5))</c>.</remarks>
     protected override Tensor<T> ComputeInputMel(Tensor<T> audio) => _features!.Forward(audio);
 
     /// <summary>The log amplitude and phase spectra <c>[1, bins, frames]</c> the ASP and PSP predict for a mel spectrogram
@@ -106,7 +106,7 @@ public abstract partial class AmplitudePhaseVocoderBase<T> : GanVocoderBase<T>
     }
 
     /// <summary>The natural log amplitude <c>ln(|S| + 1e-5)</c>, phase, real and imaginary parts <c>[1, bins, frames]</c>
-    /// of a waveform <c>[samples]</c> (reference <c>amp_pha_specturm</c>).</summary>
+    /// of a waveform <c>[samples]</c> (APNet2's <c>amp_pha_specturm</c>).</summary>
     public (Tensor<T> LogAmplitude, Tensor<T> Phase, Tensor<T> Re, Tensor<T> Im) AnalyzeSpectra(Tensor<T> audio)
     {
         using var _ = new NoGradScope<T>();
@@ -215,7 +215,7 @@ public abstract partial class AmplitudePhaseVocoderBase<T> : GanVocoderBase<T>
                 WeightDecay = o.WeightDecay,
                 LearningRateScheduler = scheduler,
                 SchedulerStepMode = AiDotNet.LearningRateSchedulers.SchedulerStepMode.StepPerBatch,
-                EnableGradientClipping = false,
+                EnableGradientClipping = false,   // the papers name no clipping and APNet2's trainer has none
             }));
     }
 }

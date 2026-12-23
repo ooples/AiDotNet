@@ -59,15 +59,14 @@ internal sealed class CenteredComplexStft<T>
 }
 
 /// <summary>
-/// APNet's frame-level spectrum predictor (Ai and Ling 2023, §III-A/B, Fig. 2–3; reference yangai520/APNet
-/// <c>models.py</c>): a weight-normalized input convolution, a residual convolution network of P parallel blocks — each
+/// APNet's frame-level spectrum predictor (Ai and Ling 2023, §III-A/B, Fig. 2–3): a weight-normalized input convolution, a residual convolution network of P parallel blocks — each
 /// Q subblocks of LReLU → dilated convolution → LReLU → convolution with a residual connection — whose outputs are
 /// averaged and passed through LReLU, and one or more weight-normalized output convolutions to the FFT bins.
 /// </summary>
 /// <remarks>The ASP has one output (the log amplitude spectrum); the PSP two (the pseudo real and imaginary parts
 /// whose two-argument arctangent is the phase, Eq. 5). The subblocks' slope is 0.1 and the slope after the average
-/// PyTorch's default 0.01 (reference); every convolution starts from PyTorch's default
-/// draw, because the reference's <c>init_weights</c> runs after <c>weight_norm</c> and so changes only a derived tensor.</remarks>
+/// PyTorch's default 0.01, both as in HiFi-GAN, whose residual blocks the paper adopts. The paper states no starting
+/// weights, so every convolution starts from PyTorch's documented default draw.</remarks>
 internal sealed class ApNetPredictor<T>
 {
     private const double SubblockSlope = 0.1;
@@ -124,8 +123,8 @@ internal sealed class ApNetPredictor<T>
     }
 }
 
-/// <summary>APNet's phase differences (§III-C, Eq. 13–21; reference <c>phase_loss</c>): along frequency (group delay)
-/// and along time (phase time difference), as the reference's difference matrices compute them —
+/// <summary>APNet's phase differences (§III-C, Eq. 13–21): along frequency (group delay)
+/// and along time (phase time difference), as the difference matrices compute them —
 /// <c>D[0] = −P[0]</c>, <c>D[j] = P[j − 1] − P[j]</c>.</summary>
 internal static class PhaseDifferences
 {
