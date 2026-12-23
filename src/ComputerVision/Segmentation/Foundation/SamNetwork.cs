@@ -1015,7 +1015,9 @@ internal sealed class SamNetwork<T>
     /// truncated N(0, 0.02²) with zero bias, EfficientSAM's two-way attention projections uniform in
     /// ±√(6/(dim + 3·inner)) with zero bias, N(0, 1) embeddings, and an N(0, 1) Fourier matrix.
     /// </summary>
-    public void InitializeLikeReference(Random random)
+    /// <param name="random">The draws' source.</param>
+    /// <param name="observe">Receives each stored tensor's PyTorch name, shape and starting values (for tests).</param>
+    public void InitializeLikeReference(Random random, Action<string, int[], double[]>? observe = null)
     {
         double Normal() => Math.Sqrt(-2.0 * Math.Log(1.0 - random.NextDouble())) * Math.Cos(2.0 * Math.PI * random.NextDouble());
         double TruncatedNormal(double std)
@@ -1031,6 +1033,13 @@ internal sealed class SamNetwork<T>
         bool tinyViT = c.Encoder == SamEncoderKind.TinyViT;
         int fanIn = 1;
         LoadTorchWeights((name, shape) =>
+        {
+            var start = Start(name, shape);
+            observe?.Invoke(name, shape, start);
+            return start;
+        });
+
+        double[] Start(string name, int[] shape)
         {
             int count = shape.Aggregate(1, (x, y) => x * y);
             var values = new double[count];
@@ -1093,6 +1102,6 @@ internal sealed class SamNetwork<T>
             double bound = 1.0 / Math.Sqrt(fanIn);
             for (int i = 0; i < count; i++) values[i] = (2 * random.NextDouble() - 1) * bound;
             return values;
-        });
+        }
     }
 }
