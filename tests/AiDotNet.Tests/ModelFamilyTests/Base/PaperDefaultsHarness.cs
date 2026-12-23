@@ -27,9 +27,9 @@ public static class PaperDefaultsHarness
     /// </summary>
     /// <param name="fixtureType">The generated test class, for the machine-readable result record.</param>
     /// <param name="optionsType">The closed options type to construct.</param>
-    /// <param name="test">The generated test method that checks these defaults.</param>
+    /// <param name="testMethod">Name of the generated test that invoked the check.</param>
     public static void AssertConstructorDefaultsMatchPaper(Type fixtureType, Type optionsType,
-        [System.Runtime.CompilerServices.CallerMemberName] string test = "")
+        [System.Runtime.CompilerServices.CallerMemberName] string testMethod = "")
     {
         if (fixtureType is null) throw new ArgumentNullException(nameof(fixtureType));
         if (optionsType is null) throw new ArgumentNullException(nameof(optionsType));
@@ -45,7 +45,7 @@ public static class PaperDefaultsHarness
         catch (Exception ex)
         {
             PaperFidelityResultLog.Record(PaperFidelityCheck.PaperDefaults, fixtureType, null, recordedName,
-                PaperFidelityResultLog.ErrorOutcome, $"{ex.GetType().Name}: {ex.Message}", test);
+                PaperFidelityResultLog.ErrorOutcome, $"{ex.GetType().Name}: {ex.Message}", testMethod);
             throw;
         }
 
@@ -64,7 +64,7 @@ public static class PaperDefaultsHarness
 
         PaperFidelityResultLog.Record(PaperFidelityCheck.PaperDefaults, fixtureType, null, recordedName,
             declared == 0 ? "NoDeclarations" : mismatches.Count == 0 ? "Matches" : "Mismatch",
-            declared == 0 ? "no [PaperDefault] declarations" : mismatches.Count == 0 ? null : string.Join("; ", mismatches), test);
+            declared == 0 ? "no [PaperDefault] declarations" : mismatches.Count == 0 ? null : string.Join("; ", mismatches), testMethod);
         Assert.True(declared > 0, $"{optionsType.Name} declares no [PaperDefault]; this test should not have been generated.");
         Assert.True(mismatches.Count == 0,
             $"{optionsType.Name} does not ship the values its paper states:\n  " + string.Join("\n  ", mismatches));

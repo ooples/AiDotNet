@@ -67,14 +67,18 @@ function Read-Evidence([string] $Directory) {
     return , $lines
 }
 
-# Test name without its arguments -> $true only when every row of it passed.
+# Keep each theory case as well as the method-level verdict for checks covering every row.
 function Read-TestResults([string] $Directory) {
     $results = [Collections.Generic.Dictionary[string, bool]]::new([StringComparer]::Ordinal)
     foreach ($file in (Get-ChildItem -LiteralPath $Directory -Recurse -File -Filter '*.trx')) {
         $xml = [xml] [IO.File]::ReadAllText($file.FullName)
         foreach ($row in $xml.GetElementsByTagName('UnitTestResult')) {
-            $name = $row.GetAttribute('testName').Split('(')[0]
+            $caseName = $row.GetAttribute('testName')
+            $name = $caseName.Split('(')[0]
             $passed = $row.GetAttribute('outcome') -ceq 'Passed'
+            if ($name -cne $caseName) {
+                $results[$caseName] = $passed -and (-not $results.ContainsKey($caseName) -or $results[$caseName])
+            }
             $results[$name] = $passed -and (-not $results.ContainsKey($name) -or $results[$name])
         }
     }
@@ -221,7 +225,7 @@ function Get-SpeedPoint([string] $Model) {
     $rules = Get-Content -Raw -LiteralPath (Join-Path $Repository 'tools/ModelDone/speed-sources.json') | ConvertFrom-Json -AsHashtable
     $patterns = @($rules.shared)
     if ($rules.models.ContainsKey($class)) { $patterns += $rules.models[$class] }
-    $files += @(& git -C $Repository ls-files -- @patterns)
+    $files += @(& git -C $Repository ls-files --error-unmatch -- @patterns)
     if ($LASTEXITCODE -ne 0) { throw "git ls-files exited $LASTEXITCODE" }
     $measured = @($receipt.sources.PSObject.Properties | ForEach-Object { $_.Name })
     $changed = @($files + $measured | Sort-Object -Unique | Where-Object {

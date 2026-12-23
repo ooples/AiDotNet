@@ -227,10 +227,9 @@ public static class OptionSensitivityHarness
     /// the options. Consulted only when <paramref name="probe"/> finds the option insensitive.
     /// </param>
     /// <param name="defaultsControlProbe">The option-independent form of <paramref name="defaultsProbe"/>.</param>
-    /// <param name="test">The test method that measures the option.</param>
     public static void AssertChangesObservableBehaviour<TModel>(Type fixtureType, string option, OptionSensitivityProbe<TModel> probe,
         OptionSensitivityProbe<TModel>? controlProbe = null, OptionSensitivityProbe<TModel>? defaultsProbe = null,
-        OptionSensitivityProbe<TModel>? defaultsControlProbe = null, [System.Runtime.CompilerServices.CallerMemberName] string test = "")
+        OptionSensitivityProbe<TModel>? defaultsControlProbe = null)
         where TModel : class
     {
         OptionSensitivityReport report;
@@ -241,12 +240,12 @@ public static class OptionSensitivityHarness
         catch (Exception ex)
         {
             PaperFidelityResultLog.Record(PaperFidelityCheck.OptionSensitivity, fixtureType, null, option,
-                PaperFidelityResultLog.ErrorOutcome, $"{Unwrap(ex).GetType().Name}: {Unwrap(ex).Message}", test);
+                PaperFidelityResultLog.ErrorOutcome, $"{Unwrap(ex).GetType().Name}: {Unwrap(ex).Message}");
             throw;
         }
 
         PaperFidelityResultLog.Record(PaperFidelityCheck.OptionSensitivity, fixtureType, report.ModelKey, report.Option,
-            report.Outcome.ToString(), report.Outcome == OptionSensitivityOutcome.Sensitive ? null : report.Detail, test);
+            report.Outcome.ToString(), report.Outcome == OptionSensitivityOutcome.Sensitive ? null : report.Detail);
         Enforce(report);
     }
 

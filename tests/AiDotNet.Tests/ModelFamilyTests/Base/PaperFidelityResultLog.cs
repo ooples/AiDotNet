@@ -74,19 +74,23 @@ public static class PaperFidelityResultLog
     /// <param name="property">The option, test or options-type name the case is about.</param>
     /// <param name="outcome">The measured verdict.</param>
     /// <param name="failure">What was observed when the outcome is not a pass; null otherwise.</param>
-    /// <param name="test">The test method, without its arguments.</param>
+    /// <param name="testMethod">The generated test method for a paper-defaults check.</param>
     public static void Record(PaperFidelityCheck check, Type fixtureType, string? modelKey, string property, string outcome, string? failure,
-        string? test = null)
+        string? testMethod = null)
     {
         if (fixtureType is null)
         {
             return;
         }
 
+        // A different row of the same xUnit theory cannot prove this option was measured.
+        if (check == PaperFidelityCheck.OptionSensitivity)
+            testMethod = $"Options_EachShouldChangeObservableBehaviour(option: \"{property}\")";
+        var fixture = fixtureType.FullName ?? fixtureType.Name;
         var line = new StringBuilder(256)
             .Append("{\"check\":").Append(Quote(check.ToString()))
-            .Append(",\"fixture\":").Append(Quote(fixtureType.FullName ?? fixtureType.Name))
-            .Append(",\"test\":").Append(test is null ? "null" : Quote((fixtureType.FullName ?? fixtureType.Name) + "." + test))
+            .Append(",\"fixture\":").Append(Quote(fixture))
+            .Append(",\"test\":").Append(testMethod is null ? "null" : Quote(fixture + "." + testMethod))
             .Append(",\"model\":").Append(modelKey is null ? "null" : Quote(modelKey))
             .Append(",\"property\":").Append(Quote(property))
             .Append(",\"outcome\":").Append(Quote(outcome))

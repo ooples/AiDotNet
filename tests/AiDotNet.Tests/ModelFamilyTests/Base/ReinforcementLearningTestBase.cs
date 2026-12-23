@@ -1327,8 +1327,7 @@ public abstract class ReinforcementLearningTestBase<T>
     /// observable behaviour. See <see cref="OptionSensitivityHarness"/>.
     /// </summary>
     /// <param name="option">The options property to perturb.</param>
-    /// <param name="test">The test method that measures the option.</param>
-    protected void AssertOptionChangesObservableBehaviour(string option, [System.Runtime.CompilerServices.CallerMemberName] string test = "")
+    protected void AssertOptionChangesObservableBehaviour(string option)
     {
         // No TensorArena: it pins every buffer until disposal, and this check builds, observes and trains a
         // control plus every candidate. Under one arena OpenSora held ~10 GB of attention tiles that gradient
@@ -1423,7 +1422,7 @@ public abstract class ReinforcementLearningTestBase<T>
                 // The EpsilonEnd probe also speeds up the decay, so its control must too and no other probe may reuse it.
                 : option == "EpsilonEnd" ? "rl-epsilon-floor"
                 : "rl-default");
-        OptionSensitivityHarness.AssertChangesObservableBehaviour(GetType(), option, probe, test: test);
+        OptionSensitivityHarness.AssertChangesObservableBehaviour(GetType(), option, probe);
     }
 
     /// <summary>
