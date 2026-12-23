@@ -178,7 +178,10 @@ public class NeuralNetworkAnomalyDetectionTests
     {
         var detector = new DevNetDetector<double>(epochs: 10);
         var data = CreateTestData();
-        detector.Fit(data);
+        // DevNet learns from labeled anomalies
+        var labels = new Vector<double>(data.Rows);
+        labels[OutlierIndex] = 1.0;
+        detector.Fit(data, labels);
         var scores = detector.ScoreAnomalies(data);
         Assert.Equal(data.Rows, scores.Length);
         AssertOutlierScoresHighest(scores, OutlierIndex);
@@ -189,7 +192,10 @@ public class NeuralNetworkAnomalyDetectionTests
     {
         var detector = new DevNetDetector<double>(epochs: 10);
         var data = CreateTestData();
-        detector.Fit(data);
+        // DevNet learns from labeled anomalies
+        var labels = new Vector<double>(data.Rows);
+        labels[OutlierIndex] = 1.0;
+        detector.Fit(data, labels);
         var predictions = detector.Predict(data);
         AssertPredictClassifiesCorrectly(predictions, OutlierIndex);
     }

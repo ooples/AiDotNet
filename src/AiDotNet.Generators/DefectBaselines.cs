@@ -63,7 +63,6 @@ internal static class DefectBaselines
             "global::AiDotNet.AnomalyDetection.Linear.RobustPCADetector<T>",
             "global::AiDotNet.AnomalyDetection.NeuralNetwork.AnoGANDetector<T>",
             "global::AiDotNet.AnomalyDetection.NeuralNetwork.AutoencoderDetector<T>",
-            "global::AiDotNet.AnomalyDetection.NeuralNetwork.DevNetDetector<T>",
             "global::AiDotNet.AnomalyDetection.NeuralNetwork.GANomalyDetector<T>",
             "global::AiDotNet.AnomalyDetection.Probabilistic.BayesianDetector<T>",
             "global::AiDotNet.AnomalyDetection.Probabilistic.COPODDetector<T>",

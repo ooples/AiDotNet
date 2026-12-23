@@ -324,6 +324,17 @@ internal sealed class DenseNetwork<T>
         }
     }
 
+    /// <summary>
+    /// The gradients in the order of <see cref="Parameters"/>, with zeros where there are none. After it no gradient is left.
+    /// </summary>
+    internal Vector<T> TakeGradients()
+    {
+        var gradients = Join(_parameters.Select((block, i) => block.Take(_blocks[i].Bias ? block.Length : 1)
+            .Select((p, j) => _gradients[i][j] ?? Scale(p, 0.0)).ToArray()));
+        foreach (var block in _gradients) Array.Clear(block, 0, block.Length);
+        return gradients;
+    }
+
     private Tensor<T>[][] Zeros() => _parameters.Select(b => b.Select(p => Scale(p, 0.0)).ToArray()).ToArray();
 
     private void Collect(int block, int parameter, Tensor<T> gradient)
