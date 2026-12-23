@@ -74,308 +74,139 @@ public class ClusteringAutoML<T> : UnsupervisedAutoMLBase<T>
     /// <returns>The best clustering result found.</returns>
     public ClusteringAutoMLResult<T> Fit(Matrix<T> data)
     {
+        var kRange = _options.KRange.Distinct().OrderBy(k => k).ToArray();
+        if ((_options.TryKMeans || _options.TryGaussianMixture || _options.TryFuzzyCMeans || _options.TryAutoK) && (kRange.Length == 0 || kRange[0] < 1))
+        {
+            throw new ArgumentException("KRange needs at least one number of clusters, all of them 1 or more.");
+        }
+
+        var rand = FitSeed.Start(_options.RandomSeed, out int seed);
+        var trials = Trials(data, kRange, seed, rand).ToList();
         var allResults = new List<ClusteringTrialResult<T>>();
-
-        // Try KMeans with different K values
-        if (_options.TryKMeans)
+        var warnings = new List<string>();
+        BestScore = double.NaN;
+        TrialsEvaluated = 0;
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        foreach (var (name, parameters, model) in trials)
         {
-            var kmeansResults = TryKMeans(data);
-            allResults.AddRange(kmeansResults);
+            if (TrialsEvaluated >= MaxTrials || watch.Elapsed >= TimeLimit)
+            {
+                string limit = TrialsEvaluated >= MaxTrials ? $"{nameof(MaxTrials)} ({MaxTrials})" : $"{nameof(TimeLimit)} ({TimeLimit})";
+                warnings.Add($"{limit} ended the search after {TrialsEvaluated} of {trials.Count} trials.");
+                break;
+            }
+
+            TrialsEvaluated++;
+            string description = $"{name} ({string.Join(", ", parameters.Select(parameter => $"{parameter.Key}={parameter.Value}"))})";
+            try
+            {
+                var labels = model.FitPredict(data);
+                var evaluation = _evaluator.EvaluateAll(data, labels);
+                if (name is "XMeans" or "GMeans") parameters["FinalClusters"] = evaluation.NumClusters;
+                if (evaluation.NumClusters < 2) warnings.Add($"{description}: {evaluation.NumClusters} clusters, so there is nothing to compare.");
+                else allResults.Add(new ClusteringTrialResult<T> { AlgorithmName = name, Parameters = parameters, Labels = labels, Evaluation = evaluation });
+            }
+            catch (Exception error) when (error is not OutOfMemoryException)
+            {
+                warnings.Add($"{description}: {error.Message}");
+            }
         }
 
-        // Try DBSCAN with different eps values
-        if (_options.TryDBSCAN)
-        {
-            var dbscanResults = TryDBSCAN(data);
-            allResults.AddRange(dbscanResults);
-        }
-
-        // Try Gaussian Mixture
-        if (_options.TryGaussianMixture)
-        {
-            var gmmResults = TryGaussianMixture(data);
-            allResults.AddRange(gmmResults);
-        }
-
-        // Try Fuzzy C-Means
-        if (_options.TryFuzzyCMeans)
-        {
-            var fcmResults = TryFuzzyCMeans(data);
-            allResults.AddRange(fcmResults);
-        }
-
-        // Try Auto-K algorithms (X-Means, G-Means)
-        if (_options.TryAutoK)
-        {
-            var autoKResults = TryAutoK(data);
-            allResults.AddRange(autoKResults);
-        }
+        // The metrics leave noise out, so a clustering that calls nearly everything noise would win. For the ranking, the noise is a
+        // cluster of its own, as in scikit-learn.
+        var scores = _evaluator.RankScores(allResults.Select(result => WithNoiseAsCluster(data, result)).ToList());
+        for (int i = 0; i < allResults.Count; i++) allResults[i].CompositeScore = scores[i];
 
         // Rank results by composite score
-        var rankedResults = allResults
-            .Where(r => r.Evaluation.NumClusters >= 2)
-            .OrderByDescending(r => r.CompositeScore)
-            .ToList();
-
+        var rankedResults = allResults.OrderByDescending(r => r.CompositeScore).ToList();
         var bestResult = rankedResults.FirstOrDefault();
+        if (bestResult is not null && bestResult.Evaluation.InternalMetrics.TryGetValue(PrimaryMetric, out double best)) BestScore = best;
 
         return new ClusteringAutoMLResult<T>
         {
             BestResult = bestResult,
             AllTrials = rankedResults,
-            TotalTrials = allResults.Count,
+            Warnings = warnings,
+            TotalTrials = TrialsEvaluated,
             SuccessfulTrials = rankedResults.Count
         };
     }
 
-    private List<ClusteringTrialResult<T>> TryKMeans(Matrix<T> data)
+    private Dictionary<string, double> WithNoiseAsCluster(Matrix<T> data, ClusteringTrialResult<T> result)
     {
-        var results = new List<ClusteringTrialResult<T>>();
+        var labels = ClusteringTensorOps.ToIntArray(result.Labels);
+        if (labels.All(label => label >= 0)) return result.Evaluation.InternalMetrics;
+        int noise = labels.Max() + 1;
+        return _evaluator.EvaluateInternal(data, ClusteringTensorOps.FromIntArray<T>(labels.Select(label => label < 0 ? noise : label).ToArray()));
+    }
 
-        foreach (int k in _options.KRange)
+    private IEnumerable<(string Name, Dictionary<string, object> Parameters, IClustering<T> Model)> Trials(
+        Matrix<T> data, int[] kRange, int seed, Random rand)
+    {
+        int iterations = _options.MaxIterationsPerTrial;
+        if (_options.TryKMeans)
         {
-            try
+            foreach (int k in kRange)
             {
-                var options = new KMeansOptions<T>
+                yield return ("KMeans", new() { ["K"] = k }, new KMeans<T>(new KMeansOptions<T>
                 {
-                    NumClusters = k,
-                    MaxIterations = _options.MaxIterationsPerTrial,
-                    NumInitializations = 10,
-                    Seed = _options.RandomSeed ?? 42
-                };
-
-                var kmeans = new KMeans<T>(options);
-                var labels = kmeans.FitPredict(data);
-                var evaluation = _evaluator.EvaluateAll(data, labels);
-
-                results.Add(new ClusteringTrialResult<T>
-                {
-                    AlgorithmName = "KMeans",
-                    Parameters = new Dictionary<string, object> { ["K"] = k },
-                    Labels = labels,
-                    Evaluation = evaluation,
-                    CompositeScore = ComputeCompositeScore(evaluation)
-                });
-            }
-            catch
-            {
-                // Skip failed trials
+                    NumClusters = k, MaxIterations = iterations, NumInitializations = 10, Seed = seed
+                }));
             }
         }
 
-        return results;
-    }
-
-    private List<ClusteringTrialResult<T>> TryDBSCAN(Matrix<T> data)
-    {
-        var results = new List<ClusteringTrialResult<T>>();
-
-        // Estimate eps range based on data
-        var epsValues = EstimateEpsRange(data);
-
-        foreach (double eps in epsValues)
+        if (_options.TryDBSCAN)
         {
-            foreach (int minPts in _options.MinPtsRange)
+            foreach (double eps in EstimateEpsRange(data, rand))
             {
-                try
+                foreach (int minPts in _options.MinPtsRange)
                 {
-                    var options = new DBSCANOptions<T>
-                    {
-                        Epsilon = eps,
-                        MinPoints = minPts
-                    };
-
-                    var dbscan = new DBSCAN<T>(options);
-                    var labels = dbscan.FitPredict(data);
-
-                    // Count unique clusters (excluding noise)
-                    int numClusters = CountClusters(labels);
-                    if (numClusters < 2) continue;
-
-                    var evaluation = _evaluator.EvaluateAll(data, labels);
-
-                    results.Add(new ClusteringTrialResult<T>
-                    {
-                        AlgorithmName = "DBSCAN",
-                        Parameters = new Dictionary<string, object>
-                        {
-                            ["Epsilon"] = eps,
-                            ["MinPoints"] = minPts
-                        },
-                        Labels = labels,
-                        Evaluation = evaluation,
-                        CompositeScore = ComputeCompositeScore(evaluation)
-                    });
-                }
-                catch
-                {
-                    // Skip failed trials
+                    yield return ("DBSCAN", new() { ["Epsilon"] = eps, ["MinPoints"] = minPts },
+                        new DBSCAN<T>(new DBSCANOptions<T> { Epsilon = eps, MinPoints = minPts }));
                 }
             }
         }
 
-        return results;
-    }
-
-    private List<ClusteringTrialResult<T>> TryGaussianMixture(Matrix<T> data)
-    {
-        var results = new List<ClusteringTrialResult<T>>();
-
-        foreach (int k in _options.KRange)
+        if (_options.TryGaussianMixture)
         {
-            try
+            foreach (int k in kRange)
             {
-                var options = new GMMOptions<T>
-                {
-                    NumComponents = k,
-                    MaxIterations = _options.MaxIterationsPerTrial,
-                    Seed = _options.RandomSeed
-                };
-
-                var gmm = new GaussianMixtureModel<T>(options);
-                var labels = gmm.FitPredict(data);
-                var evaluation = _evaluator.EvaluateAll(data, labels);
-
-                results.Add(new ClusteringTrialResult<T>
-                {
-                    AlgorithmName = "GaussianMixture",
-                    Parameters = new Dictionary<string, object> { ["NumComponents"] = k },
-                    Labels = labels,
-                    Evaluation = evaluation,
-                    CompositeScore = ComputeCompositeScore(evaluation)
-                });
-            }
-            catch
-            {
-                // Skip failed trials
+                yield return ("GaussianMixture", new() { ["NumComponents"] = k },
+                    new GaussianMixtureModel<T>(new GMMOptions<T> { NumComponents = k, MaxIterations = iterations, Seed = seed }));
             }
         }
 
-        return results;
-    }
-
-    private List<ClusteringTrialResult<T>> TryFuzzyCMeans(Matrix<T> data)
-    {
-        var results = new List<ClusteringTrialResult<T>>();
-
-        foreach (int k in _options.KRange)
+        if (_options.TryFuzzyCMeans)
         {
-            foreach (double m in _options.FuzzinessRange)
+            foreach (int k in kRange)
             {
-                try
+                foreach (double m in _options.FuzzinessRange)
                 {
-                    var options = new FuzzyCMeansOptions<T>
+                    yield return ("FuzzyCMeans", new() { ["NumClusters"] = k, ["Fuzziness"] = m }, new FuzzyCMeans<T>(new FuzzyCMeansOptions<T>
                     {
-                        NumClusters = k,
-                        Fuzziness = m,
-                        MaxIterations = _options.MaxIterationsPerTrial,
-                        Seed = _options.RandomSeed
-                    };
-
-                    var fcm = new FuzzyCMeans<T>(options);
-                    var labels = fcm.FitPredict(data);
-                    var evaluation = _evaluator.EvaluateAll(data, labels);
-
-                    results.Add(new ClusteringTrialResult<T>
-                    {
-                        AlgorithmName = "FuzzyCMeans",
-                        Parameters = new Dictionary<string, object>
-                        {
-                            ["NumClusters"] = k,
-                            ["Fuzziness"] = m
-                        },
-                        Labels = labels,
-                        Evaluation = evaluation,
-                        CompositeScore = ComputeCompositeScore(evaluation)
-                    });
-                }
-                catch
-                {
-                    // Skip failed trials
+                        NumClusters = k, Fuzziness = m, MaxIterations = iterations, Seed = seed
+                    }));
                 }
             }
         }
 
-        return results;
+        if (_options.TryAutoK)
+        {
+            int most = kRange[kRange.Length - 1];
+            yield return ("XMeans", new() { ["MaxClusters"] = most },
+                new XMeans<T>(new XMeansOptions<T> { MaxClusters = most, MaxIterations = iterations, Seed = seed }));
+            yield return ("GMeans", new() { ["MaxClusters"] = most },
+                new GMeans<T>(new GMeansOptions<T> { MaxClusters = most, MaxIterations = iterations, Seed = seed }));
+        }
     }
 
-    private List<ClusteringTrialResult<T>> TryAutoK(Matrix<T> data)
-    {
-        var results = new List<ClusteringTrialResult<T>>();
-
-        // Try X-Means
-        try
-        {
-            var xmeansOptions = new XMeansOptions<T>
-            {
-                MaxClusters = _options.KRange.Max(),
-                Seed = _options.RandomSeed
-            };
-
-            var xmeans = new XMeans<T>(xmeansOptions);
-            var labels = xmeans.FitPredict(data);
-            var evaluation = _evaluator.EvaluateAll(data, labels);
-
-            results.Add(new ClusteringTrialResult<T>
-            {
-                AlgorithmName = "XMeans",
-                Parameters = new Dictionary<string, object>
-                {
-                    ["MaxClusters"] = _options.KRange.Max(),
-                    ["FinalClusters"] = evaluation.NumClusters
-                },
-                Labels = labels,
-                Evaluation = evaluation,
-                CompositeScore = ComputeCompositeScore(evaluation)
-            });
-        }
-        catch
-        {
-            // Skip if fails
-        }
-
-        // Try G-Means
-        try
-        {
-            var gmeansOptions = new GMeansOptions<T>
-            {
-                MaxClusters = _options.KRange.Max(),
-                Seed = _options.RandomSeed
-            };
-
-            var gmeans = new GMeans<T>(gmeansOptions);
-            var labels = gmeans.FitPredict(data);
-            var evaluation = _evaluator.EvaluateAll(data, labels);
-
-            results.Add(new ClusteringTrialResult<T>
-            {
-                AlgorithmName = "GMeans",
-                Parameters = new Dictionary<string, object>
-                {
-                    ["MaxClusters"] = _options.KRange.Max(),
-                    ["FinalClusters"] = evaluation.NumClusters
-                },
-                Labels = labels,
-                Evaluation = evaluation,
-                CompositeScore = ComputeCompositeScore(evaluation)
-            });
-        }
-        catch
-        {
-            // Skip if fails
-        }
-
-        return results;
-    }
-
-    private double[] EstimateEpsRange(Matrix<T> data)
+    private double[] EstimateEpsRange(Matrix<T> data, Random random)
     {
         int n = data.Rows;
         int sampleSize = Math.Min(100, n);
 
         // Sample distances to estimate scale
         var distances = new List<double>();
-        var random = RandomHelper.CreateSeededRandom(_options.RandomSeed ?? 42);
 
         for (int i = 0; i < sampleSize; i++)
         {
@@ -384,7 +215,7 @@ public class ClusteringAutoML<T> : UnsupervisedAutoMLBase<T>
             if (idx1 == idx2) continue;
 
             double dist = ComputeDistance(data, idx1, idx2);
-            distances.Add(dist);
+            if (dist > 0) distances.Add(dist);
         }
 
         if (distances.Count == 0)
@@ -399,63 +230,12 @@ public class ClusteringAutoML<T> : UnsupervisedAutoMLBase<T>
         double p25 = distances[(int)(distances.Count * 0.25)];
         double p50 = distances[(int)(distances.Count * 0.5)];
 
-        return new[] { p10, p25, p50 };
+        return new[] { p10, p25, p50 }.Distinct().ToArray();
     }
 
     private double ComputeDistance(Matrix<T> data, int i, int j)
     {
         return NumOps.ToDouble(VectorHelper.EuclideanDistance(data.GetRow(i), data.GetRow(j)));
-    }
-
-    private int CountClusters(Vector<T> labels)
-    {
-        var unique = new HashSet<int>();
-        var labelsIds = ClusteringTensorOps.ToIntArray(labels);
-        for (int i = 0; i < labels.Length; i++)
-        {
-            int label = labelsIds[i];
-            if (label >= 0)
-            {
-                unique.Add(label);
-            }
-        }
-        return unique.Count;
-    }
-
-    private double ComputeCompositeScore(ClusteringEvaluationResult evaluation)
-    {
-        double score = 0;
-        int count = 0;
-
-        // Silhouette: -1 to 1, higher is better
-        if (evaluation.InternalMetrics.TryGetValue("Silhouette Score", out double silhouette) && !double.IsNaN(silhouette))
-        {
-            score += (silhouette + 1) / 2; // Normalize to 0-1
-            count++;
-        }
-
-        // Davies-Bouldin: 0+, lower is better
-        if (evaluation.InternalMetrics.TryGetValue("Davies-Bouldin Index", out double db) && !double.IsNaN(db))
-        {
-            score += 1 / (1 + db); // Invert and normalize
-            count++;
-        }
-
-        // Calinski-Harabasz: 0+, higher is better
-        if (evaluation.InternalMetrics.TryGetValue("Calinski-Harabasz Index", out double ch) && !double.IsNaN(ch))
-        {
-            score += Math.Min(ch / 1000, 1); // Cap at 1000 and normalize
-            count++;
-        }
-
-        // Dunn Index: 0+, higher is better
-        if (evaluation.InternalMetrics.TryGetValue("Dunn Index", out double dunn) && !double.IsNaN(dunn))
-        {
-            score += Math.Min(dunn, 1); // Cap at 1
-            count++;
-        }
-
-        return count > 0 ? score / count : 0;
     }
 }
 
@@ -562,6 +342,11 @@ public class ClusteringAutoMLResult<T>
     /// All successful trials, ranked by score.
     /// </summary>
     public List<ClusteringTrialResult<T>> AllTrials { get; set; } = new();
+
+    /// <summary>
+    /// Gets or sets why trials have no result: their errors, fewer than two clusters, or a limit that ended the search.
+    /// </summary>
+    public List<string> Warnings { get; set; } = new();
 
     /// <summary>
     /// Total number of trials attempted.
