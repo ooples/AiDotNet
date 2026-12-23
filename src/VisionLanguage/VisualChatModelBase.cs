@@ -50,6 +50,9 @@ public abstract partial class VisualChatModelBase<T> : VisionLanguageModelBase<T
     /// <summary>The decoder that reads the prompt and writes the text; an error where the model has none.</summary>
     private protected abstract LlamaNetwork<T> Decoder { get; }
 
+    /// <summary>Whether the model has its language model; false for one built for a training stage before it.</summary>
+    private protected virtual bool HasDecoder => true;
+
     /// <summary>The tokenizer from the model's options, or null.</summary>
     private protected abstract ITokenizer? ConfiguredTokenizer { get; }
 
@@ -577,7 +580,7 @@ public abstract partial class VisualChatModelBase<T> : VisionLanguageModelBase<T
     public override void SetTrainingMode(bool isTraining)
     {
         base.SetTrainingMode(isTraining);
-        if (!IsOnnxMode && Layers.Count > 0) Decoder.Training = isTraining;
+        if (!IsOnnxMode && Layers.Count > 0 && HasDecoder) Decoder.Training = isTraining;
     }
 
     /// <inheritdoc/>

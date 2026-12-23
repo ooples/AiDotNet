@@ -93,7 +93,7 @@ public partial class LEOVL<T> : VisualChatModelBase<T>, ISampleObjectiveModel<T,
         Options = _options;
         Validate(_options);
         base.EmbeddingDim = _options.DecoderDim;
-        _optimizer = optimizer ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this, warmupStepsOverride: _options.WarmupSteps,
+        _optimizer = optimizer ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this, warmupStepsOverride: _options.WarmupSteps == 0 ? -1 : _options.WarmupSteps,
             learningRateOverride: _options.LearningRate, weightDecayOverride: _options.WeightDecay);
         if (optimizer is null && _optimizer?.GetOptions() is GradientBasedOptimizerOptions<T, Tensor<T>, Tensor<T>> clipped)
             clipped.MaxGradientNorm = _options.MaxGradNorm;

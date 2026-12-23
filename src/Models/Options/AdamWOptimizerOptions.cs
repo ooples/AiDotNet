@@ -63,6 +63,8 @@ public class AdamWOptimizerOptions<T, TInput, TOutput> : GradientBasedOptimizerO
         Epsilon = other.Epsilon;
         WeightDecay = other.WeightDecay;
         WeightDecayMask = other.WeightDecayMask?.Clone();
+        ExcludeBiasFromWeightDecay = other.ExcludeBiasFromWeightDecay;
+        IsBias = other.IsBias;
         LearningRateMask = other.LearningRateMask?.Clone();
         MaskParameters = other.MaskParameters;
         UseAMSGrad = other.UseAMSGrad;
@@ -157,6 +159,9 @@ public class AdamWOptimizerOptions<T, TInput, TOutput> : GradientBasedOptimizerO
     /// <para><b>For Beginners:</b> Turn this on when a recipe says "no weight decay on biases and normalization layers".</para>
     /// </remarks>
     public bool ExcludeBiasFromWeightDecay { get; set; }
+
+    /// <summary>With <see cref="ExcludeBiasFromWeightDecay"/>, biases a model stores with more than one dimension.</summary>
+    internal Func<Tensor<T>, bool>? IsBias { get; set; }
 
     /// <summary>
     /// Gets or sets a per-parameter multiplier applied to the decay term, or <c>null</c> to decay

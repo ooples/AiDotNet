@@ -88,6 +88,14 @@ internal sealed class VisualPrompt<T>
         return this;
     }
 
+    /// <summary>Adds token ids of an answer, which training on a conversation scores.</summary>
+    public VisualPrompt<T> AnswerIds(IReadOnlyList<int> ids)
+    {
+        EndText();
+        for (int i = 0; i < ids.Count; i++) _scored.Add(_length + i);
+        return Ids(ids);
+    }
+
     /// <summary>Adds feature rows <c>[tokens, hidden]</c> that no token of the published prompt stands for.</summary>
     /// <param name="rows">The rows, on the gradient tape while training.</param>
     /// <param name="grid">Their height and width as a picture, for a decoder whose positions have three axes.</param>

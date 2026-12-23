@@ -119,21 +119,7 @@ internal sealed class PointLlmNetwork<T>
     /// </summary>
     public void InitializeLikeReference(Random random)
     {
-        double Normal() => Math.Sqrt(-2.0 * Math.Log(1.0 - random.NextDouble())) * Math.Cos(2.0 * Math.PI * random.NextDouble());
-        double bound = 0;
-        var source = AiDotNet.ModelLoading.TorchTensorSource.From((name, shape) =>
-        {
-            int count = shape.Aggregate(1, (a, s) => a * s);
-            var values = new double[count];
-            if (name.EndsWith("cls_token", StringComparison.Ordinal) || name.EndsWith("running_mean", StringComparison.Ordinal)) return values;
-            bool classPosition = name.EndsWith("cls_pos", StringComparison.Ordinal), bias = name.EndsWith(".bias", StringComparison.Ordinal);
-            if (!classPosition && (name.Contains("norm") || name.Contains("_conv.1.")))
-                return bias ? values : Enumerable.Repeat(1.0, count).ToArray();
-            // A bias is read right after its weight, whose fan-in it shares.
-            if (!bias && !classPosition) bound = 1.0 / Math.Sqrt(shape[1]);
-            for (int i = 0; i < count; i++) values[i] = classPosition ? Normal() : (2 * random.NextDouble() - 1) * bound;
-            return values;
-        });
+        var source = PointBertEncoder<T>.InitialWeights(random);
         Encoder.LoadTorchWeights(source.WithPrefix("point_encoder."));
         LoadProjector(source);
         Llm.InitializeLikeReference(random);

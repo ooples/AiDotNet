@@ -83,7 +83,8 @@ internal static class PaperOptimizerFactory
     /// </returns>
     /// <param name="model">The model whose declarations are read.</param>
     /// <param name="component">The declared component, for models that train parts separately.</param>
-    /// <param name="warmupStepsOverride">A warmup the model's own options configure, applied to the recipe.</param>
+    /// <param name="warmupStepsOverride">A warmup the model's own options configure, applied to the recipe; 0 keeps the
+    /// recipe's, and a negative number means none.</param>
     /// <param name="learningRateOverride">A peak learning rate explicitly configured by the model options.</param>
     /// <param name="weightDecayOverride">Weight decay explicitly configured by the model options.</param>
     /// <param name="modelDimensionOverride">The native Transformer width needed by dimension-scaled schedules.</param>
@@ -109,7 +110,7 @@ internal static class PaperOptimizerFactory
         // A model whose own options configure a warmup (S4Options.WarmupSteps) applies it to its paper
         // recipe here, so the declared optimizer and the model's configuration agree rather than the
         // configured warmup reaching only the fallback optimizer.
-        if (recipe is not null && (warmupStepsOverride > 0 || learningRateOverride.HasValue || weightDecayOverride.HasValue))
+        if (recipe is not null && (warmupStepsOverride != 0 || learningRateOverride.HasValue || weightDecayOverride.HasValue))
             recipe = Merge(new PaperOptimizerAttribute(OptimizerKind.Unspecified)
             {
                 Phase = recipe.Phase,
@@ -117,10 +118,11 @@ internal static class PaperOptimizerFactory
                 Component = recipe.Component,
                 Provenance = recipe.Provenance,
                 Source = recipe.Source,
-                WarmupSteps = warmupStepsOverride,
+                WarmupSteps = Math.Max(0, warmupStepsOverride),
                 LearningRate = learningRateOverride ?? double.NaN,
                 WeightDecay = weightDecayOverride ?? double.NaN,
             }, recipe);
+        if (recipe is not null && warmupStepsOverride < 0) recipe.WarmupSteps = 0;
         if (recipe is null)
         {
             // Record the absence too. "This model declares nothing" is a different statement from

@@ -210,32 +210,7 @@ public partial class PointLLM<T> : VisionLanguageModelBase<T>, IThreeDVisionLang
         if (clouds.Rank is not (2 or 3) || clouds.Shape[clouds.Rank - 1] != channels)
             throw new ArgumentException($"PointLLM reads a point cloud [points, {channels}] or [B, points, {channels}]; got "
                 + $"[{string.Join(", ", clouds.Shape.ToArray())}].", nameof(clouds));
-        int batch = clouds.Rank == 3 ? clouds.Shape[0] : 1, given = clouds.Shape[clouds.Rank - 2], kept = Math.Min(given, _options.MaxPoints);
-        var values = ConversionsHelper.ToDoubles<T>(clouds.ToArray());
-        var prepared = new double[batch * kept * channels];
-        for (int b = 0; b < batch; b++)
-        {
-            var cloud = new double[given * channels];
-            Array.Copy(values, b * cloud.Length, cloud, 0, cloud.Length);
-            var chosen = given > kept ? PointBertEncoder<T>.FarthestPoints(cloud, channels, kept) : Enumerable.Range(0, given).ToArray();
-            var centre = new double[3];
-            foreach (int p in chosen)
-                for (int axis = 0; axis < 3; axis++) centre[axis] += cloud[p * channels + axis] / kept;
-            double radius = 0;
-            foreach (int p in chosen)
-            {
-                double x = cloud[p * channels] - centre[0], y = cloud[p * channels + 1] - centre[1], z = cloud[p * channels + 2] - centre[2];
-                radius = Math.Max(radius, Math.Sqrt(x * x + y * y + z * z));
-            }
-            if (!(radius > 0)) radius = 1;   // every point in one place
-            for (int k = 0; k < kept; k++)
-            {
-                int to = (b * kept + k) * channels;
-                Array.Copy(cloud, chosen[k] * channels, prepared, to, channels);
-                for (int axis = 0; axis < 3; axis++) prepared[to + axis] = (prepared[to + axis] - centre[axis]) / radius;
-            }
-        }
-        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(prepared), new[] { batch, kept, channels });
+        return PointBertEncoder<T>.Prepare(clouds, _options.MaxPoints);
     }
 
     /// <summary>

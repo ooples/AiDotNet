@@ -77,7 +77,6 @@ public partial class ModelContractConformanceTests
         ["AiDotNet.VisionLanguage.Generative.GIT`1"] = 7,
         ["AiDotNet.VisionLanguage.Grounding.GLaMM`1"] = 7,
         ["AiDotNet.VisionLanguage.Document.GOTOCR2`1"] = 7,
-        ["AiDotNet.VisionLanguage.ThreeD.GPT4Point`1"] = 8,
         ["AiDotNet.VisionLanguage.Robotics.GR00TN1`1"] = 8,
         ["AiDotNet.VisionLanguage.InstructionTuned.Gemma3`1"] = 8,
         ["AiDotNet.VisionLanguage.RemoteSensing.GeoChat`1"] = 8,

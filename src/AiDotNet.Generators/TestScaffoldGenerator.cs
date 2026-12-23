@@ -272,16 +272,16 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
         // JanusProTests) run a reduced-scale config — same architecture shape,
         // ~8x smaller dims — that exercises every code path in seconds on CPU.
         "Janus", "JanusPro",
-        // Helix (Figure AI 2025) / GPT4Point (Qi et al. 2024): ~6.7B dual-system
-        // VLAs (DecoderDim=4096 × 32 layers). A single full-model Adam step at
+        // Helix (Figure AI 2025): a ~6.7B dual-system
+        // VLA (DecoderDim=4096 × 32 layers). A single full-model Adam step at
         // paper scale cannot complete in the 120s CI budget on CPU at any
         // precision (profiled >580s/step fp64, still >120s float) — the
         // memory-bounded streaming training path makes such a step possible where
-        // it would OOM, but not unit-test-fast. The manual HelixTests /
-        // GPT4PointTests run the same dual-system architecture at reduced float
+        // it would OOM, but not unit-test-fast. The manual HelixTests
+        // run the same dual-system architecture at reduced float
         // scale (Janus precedent), exercising every code path in seconds. See
-        // ModelFamilyTests/NeuralNetworks/{HelixTests,GPT4PointTests}.
-        "Helix", "GPT4Point",
+        // ModelFamilyTests/NeuralNetworks/HelixTests.
+        "Helix",
 
         // OmniGen2 (VisionLanguage.Unified): paper-faithful unified understanding +
         // generation VLM (VisionDim=1024, DecoderDim=4096, 24 vision + 32 decoder layers,
@@ -2498,7 +2498,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
         // precision rung; bound only generated-test repetition while retaining their public-option topology.
         "FTTransformerNetwork", "EdgeSAM", "Emu3", "DocOwl",
         "DenseNetNetwork", "Donut", "Emu", "ExtremeLearningMachine", "FastText",
-        "MCDropoutNeuralNetwork", "GPT4Point", "InternImage", "Janus",
+        "MCDropoutNeuralNetwork", "InternImage", "Janus",
         // InvestLM's 12-block decoder is floated for memory, but its generic
         // 100-step memorization probe still exceeds the per-test CPU timeout.
         // Keep the paper architecture and trim only repeated training probes.
@@ -5816,7 +5816,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
     /// shape-mismatch this contract prevents.
     /// </summary>
     private static bool IsTokenConsumingVisionLanguageModel(string className)
-        => className is "GPT4Point" or "Helix" or "Octo" or "ViLT"
+        => className is "Helix" or "Octo" or "ViLT"
             // KOSMOS-1/2 are NOT here: their rebuilt CLIP ViT reads raw [3, H, W] images (Huang et al. 2023; Peng et al. 2023).
             // Florence-2 is not here either: its rebuilt DaViT encoder reads raw [3, H, W] images (Xiao et al. 2024).
             // Encoder-decoder VLM family (AiDotNet.VisionLanguage.Generative.*) built from
@@ -5853,8 +5853,6 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             // post-embedding token tensors [batch, num_tokens, VisionDim] — the generic
             // [3, spatial, spatial] image branch makes the first attention throw
             // "Input embedding dimension (128) does not match weight dimension (512)".
-            // (GPT4Point/Helix are the same family but excluded from generation with manual
-            // reduced-float scaffolds; see the exclusion list.)
             or "ThreeDLLM";
 
     /// <summary>
@@ -5865,7 +5863,6 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
     private static int GetTokenConsumingVlmVisionDim(string className)
         => className switch
         {
-            "GPT4Point" => 512,
             "Helix" => 1024,
             // Octo built at CI-smoke VisionDim=16 (see the Octo constructor branch in
             // EmitGeneratedTestClass): its paper default is Octo-Base scale (VisionDim 384, DecoderDim
@@ -6599,6 +6596,19 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "PointEncoderLayers = 2, PointEncoderHeads = 4, ProjectorHiddenDims = new[] { 24, 40 }, " +
                     "LlmHidden = 32, LlmLayers = 2, LlmHeads = 4, LlmKeyValueHeads = 4, LlmIntermediate = 64, " +
                     "MaxSequenceLength = 256, MaxGenerationLength = 4 })";
+            }
+            else if (model.ClassName == "GPT4Point" && model.TypeParameterCount == 1)
+            {
+                // Both frozen parts and the querying transformer at fixture scale through the public options. Without a tokenizer
+                // the language model reads the queries alone.
+                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
+                    "inputType: AiDotNet.Enums.InputType.TwoDimensional, " +
+                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.TextGeneration, " +
+                    "inputHeight: 24, inputWidth: 6, outputSize: 40), " +
+                    "new AiDotNet.VisionLanguage.ThreeD.GPT4PointOptions { PointGroups = 6, PointGroupSize = 4, PointGroupDim = 16, " +
+                    "PointEncoderDim = 24, PointEncoderLayers = 2, PointEncoderHeads = 2, FeatureDim = 20, NumQueries = 4, QueryDim = 24, " +
+                    "QueryLayers = 2, QueryHeads = 2, QueryFeedForwardDim = 32, VocabSize = 40, DecoderDim = 32, NumDecoderLayers = 2, " +
+                    "NumHeads = 4, FeedForwardDim = 64, MaxSequenceLength = 64, MaxGenerationLength = 4, BeamCount = 2 })";
             }
             else if (model.ClassName == "LEOVL" && model.TypeParameterCount == 1)
             {
@@ -14621,7 +14631,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                 // Excluding forecasters here keeps the architecture (inputSize) and
                 // the InputShape (below) on the 1-D forecasting contract.
                 // VisionLanguage models that consume POST-PATCH-EMBEDDING tokens
-                // [batch, num_tokens, vision_dim] (GPT4Point/Helix/Octo/SigLIP2/ViLT/Florence2)
+                // [batch, num_tokens, vision_dim] (Helix/Octo/SigLIP2/ViLT/Florence2)
                 // carry the Vision domain but must NOT be built as raw-image 3D inputs: their
                 // InputShape override feeds [1, 4, vision_dim] and their architecture inputSize
                 // must equal vision_dim. Excluding them here drops them through to the generic 1D
@@ -14785,7 +14795,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
 
                     // VisionLanguage models that consume POST-PATCH-EMBEDDING tokens
                     // [batch, num_tokens, vision_dim] (see the [1, 4, vision_dim] InputShape override
-                    // for GPT4Point / Helix / Octo / SigLIP2 / ViLT / Florence2): the architecture's
+                    // for Helix / Octo / SigLIP2 / ViLT / Florence2): the architecture's
                     // inputSize MUST equal that vision_dim. Otherwise the lazy fusion LayerNorm /
                     // attention resolves to 128 during the architecture-driven warm-up and the real
                     // vision_dim forward throws a gamma/weight shape mismatch.
@@ -15682,6 +15692,12 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             sb.AppendLine("    protected override int[] InputShape => new[] { 4, 32 };");
             sb.AppendLine("    protected override int[] OutputShape => new[] { 4 };");
         }
+        else if (model.ClassName == "GPT4Point")
+        {
+            // 24 colored points in; the scores of the answer's first token out.
+            sb.AppendLine("    protected override int[] InputShape => new[] { 1, 24, 6 };");
+            sb.AppendLine("    protected override int[] OutputShape => new[] { 1, 40 };");
+        }
         else if (model.ClassName == "LEOVL")
         {
             // 24 points of 32 visual features, a mark and a position in; the scores of the answer's first token out.
@@ -16362,8 +16378,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
         }
         else if (isVisionModel && IsTokenConsumingVisionLanguageModel(model.ClassName))
         {
-            // These VisionLanguage models (GPT4Point — Qi et al. 2024;
-            // Helix — Figure AI 2025; Octo — Octo Model Team 2024;
+            // These VisionLanguage models (Helix — Figure AI 2025; Octo — Octo Model Team 2024;
             // SigLIP2 — Tschannen et al. 2025; ViLT — Kim et al. 2021)
             // begin their native layer chain with a LayerNormalization +
             // vision MultiHeadAttention(vision_dim) and therefore expect
@@ -16374,7 +16389,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             // hard-reject inside the first attention with `Input embedding
             // dimension (X) does not match weight dimension (Y)`. vision_dim
             // per each model's *Options.cs default:
-            //   GPT4Point.VisionDim = 512, Helix.VisionDim = 1024,
+            //   Helix.VisionDim = 1024,
             //   Octo.VisionDim = 384, SigLIP2.VisionEmbeddingDim = 768,
             //   ViLT.FusionDim = 768 (vision/text/fusion dims all 768, so
             //   the helper's projection layers collapse to identity and the

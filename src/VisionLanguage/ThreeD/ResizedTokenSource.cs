@@ -29,8 +29,9 @@ internal sealed class ResizedTokenSource : TorchTensorSource
         // What the published model lacks, its LoRA branches, is new too.
         if (!_published.Contains(name)) return _initial.ReadChunks(name, shape, sink);
         if (!_tables.Contains(name) || shape[0] == _publishedRows) return _published.ReadChunks(name, shape, sink);
-        long stored = _published.ReadChunks(name, new[] { _publishedRows, shape[1] }, sink);
-        return stored + _initial.ReadChunks(name, new[] { shape[0] - _publishedRows, shape[1] },
+        int[] Rows(int count) => new[] { count }.Concat(shape.Skip(1)).ToArray();
+        long stored = _published.ReadChunks(name, Rows(_publishedRows), sink);
+        return stored + _initial.ReadChunks(name, Rows(shape[0] - _publishedRows),
             (start, values) => sink(checked((int)stored) + start, values));
     }
 }

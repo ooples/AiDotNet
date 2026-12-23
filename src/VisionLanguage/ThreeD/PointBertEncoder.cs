@@ -61,6 +61,7 @@ internal sealed class PointBertEncoder<T>
         TLayer Add<TLayer>(TLayer layer) where TLayer : LayerBase<T>
         {
             layers.Add(layer);
+            _own.Add(layer);
             return layer;
         }
         DenseLayer<T> Linear(int outputs) => Add(new DenseLayer<T>(outputs, (IActivationFunction<T>)new IdentityActivation<T>()));
@@ -89,6 +90,11 @@ internal sealed class PointBertEncoder<T>
     }
 
     public PointBertConfiguration Configuration { get; }
+
+    /// <summary>Every layer of the encoder.</summary>
+    public IReadOnlyList<LayerBase<T>> OwnLayers => _own;
+
+    private readonly List<LayerBase<T>> _own = new();
 
     /// <summary>Output tokens per cloud: the class token and one per group.</summary>
     public int Tokens => Configuration.Groups + 1;
@@ -135,6 +141,38 @@ internal sealed class PointBertEncoder<T>
             chosen[k] = farthest;
         }
         return chosen;
+    }
+
+    /// <summary>One cloud <c>[points, channels]</c> or several <c>[B, points, channels]</c> as <c>[B, points, channels]</c>: of more
+    /// than <paramref name="most"/> points the most spread out, moved to their center and scaled into the unit sphere.</summary>
+    internal static Tensor<T> Prepare(Tensor<T> clouds, int most)
+    {
+        int channels = clouds.Shape[clouds.Rank - 1], batch = clouds.Rank == 3 ? clouds.Shape[0] : 1, given = clouds.Shape[clouds.Rank - 2], kept = Math.Min(given, most);
+        var values = ConversionsHelper.ToDoubles<T>(clouds.ToArray());
+        var prepared = new double[batch * kept * channels];
+        for (int b = 0; b < batch; b++)
+        {
+            var cloud = new double[given * channels];
+            Array.Copy(values, b * cloud.Length, cloud, 0, cloud.Length);
+            var chosen = given > kept ? FarthestPoints(cloud, channels, kept) : Enumerable.Range(0, given).ToArray();
+            var centre = new double[3];
+            foreach (int p in chosen)
+                for (int axis = 0; axis < 3; axis++) centre[axis] += cloud[p * channels + axis] / kept;
+            double radius = 0;
+            foreach (int p in chosen)
+            {
+                double x = cloud[p * channels] - centre[0], y = cloud[p * channels + 1] - centre[1], z = cloud[p * channels + 2] - centre[2];
+                radius = Math.Max(radius, Math.Sqrt(x * x + y * y + z * z));
+            }
+            if (!(radius > 0)) radius = 1;   // every point in one place
+            for (int k = 0; k < kept; k++)
+            {
+                int to = (b * kept + k) * channels;
+                Array.Copy(cloud, chosen[k] * channels, prepared, to, channels);
+                for (int axis = 0; axis < 3; axis++) prepared[to + axis] = (prepared[to + axis] - centre[axis]) / radius;
+            }
+        }
+        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(prepared), new[] { batch, kept, channels });
     }
 
     // Every group's points relative to its centre (only the position is relative), and the centres.
@@ -219,6 +257,27 @@ internal sealed class PointBertEncoder<T>
             new[] { 0, 2, 1, 3 }), new[] { b, n, c.Hidden });
         x = _engine.TensorAdd(x, Rows(block.Project, context));
         return _engine.TensorAdd(x, Rows(block.Fc2, ActivationHelper.ExactGelu(Rows(block.Fc1, Rows(block.Norm2, x)), _engine)));
+    }
+
+    /// <summary>PyTorch's defaults, which also suit the linear layers after the encoder: uniform in ±1/√fan-in for weights and biases,
+    /// unit norms, a zero class token and a standard normal class position.</summary>
+    internal static AiDotNet.ModelLoading.TorchTensorSource InitialWeights(Random random)
+    {
+        double Normal() => Math.Sqrt(-2.0 * Math.Log(1.0 - random.NextDouble())) * Math.Cos(2.0 * Math.PI * random.NextDouble());
+        double bound = 0;
+        return AiDotNet.ModelLoading.TorchTensorSource.From((name, shape) =>
+        {
+            int count = shape.Aggregate(1, (a, s) => a * s);
+            var values = new double[count];
+            if (name.EndsWith("cls_token", StringComparison.Ordinal) || name.EndsWith("running_mean", StringComparison.Ordinal)) return values;
+            bool classPosition = name.EndsWith("cls_pos", StringComparison.Ordinal), bias = name.EndsWith(".bias", StringComparison.Ordinal);
+            if (!classPosition && (name.Contains("norm") || name.Contains("_conv.1.")))
+                return bias ? values : Enumerable.Repeat(1.0, count).ToArray();
+            // A bias is read right after its weight, whose fan-in it shares.
+            if (!bias && !classPosition) bound = 1.0 / Math.Sqrt(shape[1]);
+            for (int i = 0; i < count; i++) values[i] = classPosition ? Normal() : (2 * random.NextDouble() - 1) * bound;
+            return values;
+        });
     }
 
     /// <summary>Loads the official <c>PointTransformer</c>'s state dict (without its classification head).</summary>

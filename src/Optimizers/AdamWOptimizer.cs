@@ -433,7 +433,7 @@ public partial class AdamWOptimizer<T, TInput, TOutput> : GradientBasedOptimizer
             double effectiveLr = uniformParameterMasks ? learningRateValue * paramRateMultiplier : learningRateValue;
             double effectiveWeightDecay = uniformParameterMasks ? _options.WeightDecay * paramDecayMultiplier : _options.WeightDecay;
             // Joined parameters have no shapes of their own, so all of them decay.
-            if (_options.ExcludeBiasFromWeightDecay && param.Rank <= 1 && !StepsJoinedParameters) effectiveWeightDecay = 0.0;
+            if (_options.ExcludeBiasFromWeightDecay && !StepsJoinedParameters && (param.Rank <= 1 || _options.IsBias?.Invoke(param) == true)) effectiveWeightDecay = 0.0;
             // Cheap presence check — defer sparse→dense materialization until after
             // the sparse fast path declines, so a sparse-only embedding param isn't
             // ToDense'd into a full [vocab, dim] tensor that the scatter path below
