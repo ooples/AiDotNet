@@ -21,8 +21,16 @@ namespace AiDotNet.HyperparameterOptimization;
 /// <typeparam name="T">The numeric data type used for calculations.</typeparam>
 /// <typeparam name="TInput">The input data type for models.</typeparam>
 /// <typeparam name="TOutput">The output data type for models.</typeparam>
-public abstract class HyperparameterOptimizerBase<T, TInput, TOutput> : IHyperparameterOptimizer<T, TInput, TOutput>
+public abstract class HyperparameterOptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IHyperparameterOptimizer<T, TInput, TOutput>
 {
+    /// <summary>
+    /// Gets the seed the last random draws came from, or null when nothing was drawn or no seed was recorded.
+    /// </summary>
+    /// <remarks>
+    /// With no seed set, a random one is drawn and kept here. Setting the seed to this value repeats the run.
+    /// </remarks>
+    public int? UsedSeed { get; private protected set; }
+
     /// <summary>
     /// Collection of all trials performed during optimization.
     /// </summary>

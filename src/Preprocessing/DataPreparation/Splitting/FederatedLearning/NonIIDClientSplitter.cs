@@ -44,14 +44,14 @@ public class NonIIDClientSplitter<T> : DataSplitterBase<T>
     /// <param name="testRatio">Ratio for global test set. Default is 0.1 (10%).</param>
     /// <param name="allowOverlap">Whether multiple clients can share the same class. Default is true.</param>
     /// <param name="shuffle">Whether to shuffle within classes. Default is true.</param>
-    /// <param name="randomSeed">Random seed for reproducibility. Default is 42.</param>
+    /// <param name="randomSeed">Seed for repeatable splits, or null (the default) to draw a random one, which <see cref="DataSplitterBase{T}.UsedSeed"/> reports.</param>
     public NonIIDClientSplitter(
         int numClients = 10,
         int classesPerClient = 2,
         double testRatio = 0.1,
         bool allowOverlap = true,
         bool shuffle = true,
-        int randomSeed = 42)
+        int? randomSeed = null)
         : base(shuffle, randomSeed)
     {
         if (numClients < 2)
@@ -190,6 +190,7 @@ public class NonIIDClientSplitter<T> : DataSplitterBase<T>
             // Each client randomly selects _classesPerClient classes
             for (int c = 0; c < _numClients; c++)
             {
+                UsedSeed = _randomSeed;
                 var shuffledClasses = classes.OrderBy(_ => _random.Next()).ToList();
                 clientClasses.Add(shuffledClasses.Take(_classesPerClient).ToList());
             }
