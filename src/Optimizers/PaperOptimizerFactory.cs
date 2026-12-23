@@ -1066,10 +1066,12 @@ internal static class PaperOptimizerFactory
                 warmupInitLr: FirstWarmupRate(baseRate, warmupSteps),
                 decayMode: LinearWarmupScheduler.DecayMode.Constant);
 
-        // These three already ramp; wrapping them would warm up twice.
+        // These already ramp; wrapping them would warm up twice.
         if (recipe.Schedule is LearningRateSchedulerType.LinearWarmup
                             or LearningRateSchedulerType.TriStage
-                            or LearningRateSchedulerType.Noam)
+                            or LearningRateSchedulerType.Noam
+                            or LearningRateSchedulerType.NoamHoldAnnealing
+                            or LearningRateSchedulerType.OneCycle)
         {
             return scheduler;
         }
@@ -1258,9 +1260,10 @@ internal static class PaperOptimizerFactory
                 LearningRateSchedulerType.Cyclic
                     when recipe.StepSize > 0 && !double.IsNaN(recipe.LearningRate)
                     => new CyclicLRScheduler(
-                           baseLearningRate: floor, maxLearningRate: recipe.LearningRate,
+                           baseLearningRate: floor, maxLearningRate: baseRate,
                            stepSizeUp: FittedHalfCycle(recipe.StepSize, totalSteps),
-                           mode: recipe.CyclicPolicy),
+                           mode: recipe.CyclicPolicy,
+                           gamma: double.IsNaN(recipe.DecayRate) ? 1.0 : recipe.DecayRate),
 
                 LearningRateSchedulerType.MultiStep
                     when recipe.MilestoneFractions.Length > 0 && totalSteps > 0
@@ -1280,16 +1283,21 @@ internal static class PaperOptimizerFactory
                 LearningRateSchedulerType.NoamHoldAnnealing
                     when warmupSteps > 0 && !double.IsNaN(recipe.LearningRate)
                     => new NoamHoldAnnealingScheduler(
-                           recipe.LearningRate, warmupSteps,
+                           baseRate, warmupSteps,
                            holdSteps: double.IsNaN(recipe.HoldFraction) || totalSteps <= 0
                                ? 0 : (int)Math.Round(totalSteps * recipe.HoldFraction),
                            decayRate: double.IsNaN(recipe.DecayRate) ? 0.5 : recipe.DecayRate),
 
+                // With a StepSize the factor is reached over that many steps, along a smooth curve: rate^(step / StepSize),
+                // as tf.train.exponential_decay does. A paper that decays in jumps declares Step instead.
                 LearningRateSchedulerType.Exponential when !double.IsNaN(recipe.DecayRate)
-                    => new ExponentialLRScheduler(baseRate, recipe.DecayRate, floor),
+                    => new ExponentialLRScheduler(
+                           baseRate,
+                           recipe.StepSize > 1 ? Math.Pow(recipe.DecayRate, 1.0 / recipe.StepSize) : recipe.DecayRate,
+                           floor),
 
                 LearningRateSchedulerType.Step when recipe.StepSize > 0 && !double.IsNaN(recipe.DecayRate)
-                    => new StepLRScheduler(baseRate, recipe.StepSize, recipe.DecayRate),
+                    => new StepLRScheduler(baseRate, recipe.StepSize, recipe.DecayRate, floor),
 
                 // "Divide the rate by 10 when the error plateaus" is how a whole generation of
                 // vision papers state their schedule, so leaving it unmapped would report the most
@@ -1311,7 +1319,9 @@ internal static class PaperOptimizerFactory
                            endLearningRate: floor),
 
                 LearningRateSchedulerType.OneCycle when totalSteps > 0
-                    => new OneCycleLRScheduler(baseRate, totalSteps),
+                    => warmupSteps > 0
+                        ? new OneCycleLRScheduler(baseRate, totalSteps, pctStart: (double)warmupSteps / totalSteps)
+                        : new OneCycleLRScheduler(baseRate, totalSteps),
 
                 // Reached only when an arm could not match because RUNTIME data is missing --
                 // no known run length, no discoverable model dimension. A malformed or
