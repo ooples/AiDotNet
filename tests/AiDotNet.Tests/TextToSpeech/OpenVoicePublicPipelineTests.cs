@@ -17,29 +17,34 @@ public sealed class OpenVoicePublicPipelineTests
             taskType: NeuralNetworkTaskType.Regression, inputSize: 32, outputSize: 1);
         var source = new Tensor<double>(new[] { 1024 });
         for (int i = 0; i < source.Length; i++) source[i] = Math.Sin(i * .071) * .07;
+        var tooShort = new Tensor<double>(new[] { 881 });                                  // 882 samples are 0.04 s
         var synthesizer = new RecordedBaseVoice(source);
         Tensor<double> embedding, converted;
         if (versionTwo)
         {
             using var model = new OpenVoiceV2<double>(architecture,
-                new OpenVoiceV2Options { HiddenDim = 4, DecoderDim = 4, SpeakerEmbeddingDim = 3 });
+                new OpenVoiceV2Options { HiddenDim = 4, DecoderDim = 4, SpeakerEmbeddingDim = 3, MinReferenceDurationSec = .04 });
             model.BaseSynthesizer = synthesizer;
             Assert.Equal(3, model.SpeakerEmbeddingDim);
             Assert.Same(source, model.Synthesize("separate base voice"));
             embedding = model.ExtractSpeakerEmbedding(source);
             converted = model.ConvertVoice(source, embedding, embedding, tau: 0);
             Assert.Equal(4, model.NumFlowSteps);
+            Assert.Throws<ArgumentException>(() => model.ExtractSpeakerEmbedding(tooShort));
+            Assert.Throws<ArgumentException>(() => model.SynthesizeWithVoice("text", tooShort));
         }
         else
         {
             using var model = new OpenVoice<double>(architecture,
-                new OpenVoiceOptions { HiddenDim = 4, InterChannels = 4, SpeakerEmbeddingDim = 3 });
+                new OpenVoiceOptions { HiddenDim = 4, InterChannels = 4, SpeakerEmbeddingDim = 3, MinReferenceDurationSec = .04 });
             model.BaseSynthesizer = synthesizer;
             Assert.Equal(3, model.SpeakerEmbeddingDim);
             Assert.Same(source, model.Synthesize("separate base voice"));
             embedding = model.ExtractSpeakerEmbedding(source);
             converted = model.ConvertVoice(source, embedding, embedding, tau: 0);
             Assert.Equal(4, model.NumFlowSteps);
+            Assert.Throws<ArgumentException>(() => model.ExtractSpeakerEmbedding(tooShort));
+            Assert.Throws<ArgumentException>(() => model.SynthesizeWithVoice("text", tooShort));
         }
         Assert.Equal("separate base voice", synthesizer.LastText);
         Assert.Equal(3, embedding.Length);
@@ -52,12 +57,14 @@ public sealed class OpenVoicePublicPipelineTests
     public void OpenVoiceOptions_CopyRetainsInheritedSpectrogramAndModelSettings()
     {
         var original = new OpenVoiceOptions { SampleRate = 22050, FftSize = 512, HopSize = 256,
-            HiddenDim = 24, InterChannels = 16, SpeakerEmbeddingDim = 12, LearningRate = .0007 };
+            HiddenDim = 24, InterChannels = 16, SpeakerEmbeddingDim = 12, LearningRate = .0007,
+            MinReferenceDurationSec = 2 };
         var copy = new OpenVoiceOptions(original);
         Assert.Equal(original.FftSize, copy.FftSize); Assert.Equal(original.HopSize, copy.HopSize);
         Assert.Equal(original.HiddenDim, copy.HiddenDim); Assert.Equal(original.InterChannels, copy.InterChannels);
         Assert.Equal(original.SpeakerEmbeddingDim, copy.SpeakerEmbeddingDim);
         Assert.Equal(original.LearningRate, copy.LearningRate);
+        Assert.Equal(2, copy.MinReferenceDurationSec); Assert.Equal(3, new OpenVoiceOptions().MinReferenceDurationSec);
     }
 
     private sealed class RecordedBaseVoice : ITtsModel<double>

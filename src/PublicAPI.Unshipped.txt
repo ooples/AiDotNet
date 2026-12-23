@@ -31530,3 +31530,5 @@ AiDotNet.TextToSpeech.CodecBased.VALLEXOptions.MinReferenceDurationSec.get -> do
 AiDotNet.TextToSpeech.CodecBased.VALLEXOptions.MinReferenceDurationSec.set -> void
 AiDotNet.TextToSpeech.CodecBased.VALLEXOptions.ReferenceText.get -> string!
 AiDotNet.TextToSpeech.CodecBased.VALLEXOptions.ReferenceText.set -> void
+AiDotNet.TextToSpeech.VoiceCloning.OpenVoiceOptions.MinReferenceDurationSec.get -> double
+AiDotNet.TextToSpeech.VoiceCloning.OpenVoiceOptions.MinReferenceDurationSec.set -> void

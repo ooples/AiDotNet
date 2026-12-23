@@ -19,6 +19,7 @@ public class OpenVoiceOptions : EndToEndTtsOptions
 
         SpeakerEmbeddingDim = other.SpeakerEmbeddingDim;
         NumToneColorLayers = other.NumToneColorLayers;
+        MinReferenceDurationSec = other.MinReferenceDurationSec;
         Training = new OpenVoiceTrainingOptions(other.Training);
     }
 
@@ -29,6 +30,16 @@ public class OpenVoiceOptions : EndToEndTtsOptions
         NumDecoderLayers = 4;
         NumHeads = 2;
         DropoutRate = 0.1;
+    }
+
+    private double _minReferenceDurationSec = 3.0;
+
+    /// <summary>Gets or sets the shortest reference recording, in seconds, that voice cloning accepts (3).</summary>
+    /// <exception cref="ArgumentOutOfRangeException">The value is negative or not finite.</exception>
+    public double MinReferenceDurationSec
+    {
+        get => _minReferenceDurationSec;
+        set => _minReferenceDurationSec = ReferenceRecording.MinimumSeconds(value, nameof(MinReferenceDurationSec));
     }
 
     /// <summary>Gets or sets the width of the speaker embedding.</summary>

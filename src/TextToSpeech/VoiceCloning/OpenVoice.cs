@@ -120,7 +120,7 @@ public partial class OpenVoice<T> : TtsModelBase<T>, IEndToEndTts<T>, IVoiceClon
     /// <inheritdoc/>
     public int NumFlowSteps => 4;
     /// <inheritdoc/>
-    public double MinReferenceDuration => 3.0;
+    public double MinReferenceDuration => _options.MinReferenceDurationSec;
     /// <inheritdoc />
     public int SpeakerEmbeddingDim => _options.SpeakerEmbeddingDim;
 
@@ -141,17 +141,21 @@ public partial class OpenVoice<T> : TtsModelBase<T>, IEndToEndTts<T>, IVoiceClon
     public Tensor<T> SynthesizeWithVoice(string text, Tensor<T> referenceAudio)
     {
         ThrowIfDisposed();
+        var target = ExtractSpeakerEmbedding(referenceAudio);
         var baseAudio = Synthesize(text);
-        return ConvertVoice(baseAudio, ExtractSpeakerEmbedding(baseAudio), ExtractSpeakerEmbedding(referenceAudio));
+        return ConvertVoice(baseAudio, Embedding(baseAudio), target);                      // the base voice may be shorter
     }
 
     /// <inheritdoc />
     public Tensor<T> ExtractSpeakerEmbedding(Tensor<T> referenceAudio)
     {
         ThrowIfDisposed();
-        if (_native is null) throw new InvalidOperationException("A native reference encoder is required.");
-        return _native.Embedding(referenceAudio);
+        ReferenceRecording.RequireDuration(referenceAudio, MinReferenceDuration, _options.SampleRate, "OpenVoice");
+        return Embedding(referenceAudio);
     }
+
+    private Tensor<T> Embedding(Tensor<T> audio)
+        => (_native ?? throw new InvalidOperationException("A native reference encoder is required.")).Embedding(audio);
 
     /// <inheritdoc />
     protected override Tensor<T> PostprocessAudio(Tensor<T> output) => output;

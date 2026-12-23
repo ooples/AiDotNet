@@ -1,4 +1,5 @@
 using AiDotNet.TextToSpeech.CodecBased;
+using AiDotNet.TextToSpeech.VoiceCloning;
 
 namespace AiDotNet.Tests.TextToSpeech;
 
@@ -12,6 +13,8 @@ internal static class VoiceCloningOptionFixture
         if (options is CosyVoiceFamilyOptions cosy) cosy.MinReferenceDurationSec = 0.1;
         if (options is SeedTTSOptions seed) seed.MinReferenceDurationSec = 0.1;
         if (options is VALLEXOptions vallEX) vallEX.MinReferenceDurationSec = 0.1;
+        if (options is OpenVoiceOptions openVoice) openVoice.MinReferenceDurationSec = 0.1;
+        if (options is OpenVoiceV2Options openVoice2) openVoice2.MinReferenceDurationSec = 0.1;
     }
 
     /// <summary>How many of five recordings between 0.06 and 0.21 seconds the model takes, or null for another model.</summary>
@@ -21,6 +24,8 @@ internal static class VoiceCloningOptionFixture
         {
             CosyVoiceBase<T> cosy => (((CosyVoiceFamilyOptions)cosy.GetOptions()).SampleRate, a => cosy.ExtractSpeakerEmbedding(a)),
             SeedTTS<T> seed => (((SeedTTSOptions)seed.GetOptions()).SampleRate, a => seed.ExtractSpeakerEmbedding(a)),
+            OpenVoice<T> openVoice => (((OpenVoiceOptions)openVoice.GetOptions()).SampleRate, a => openVoice.ExtractSpeakerEmbedding(a)),
+            OpenVoiceV2<T> openVoice2 => (((OpenVoiceV2Options)openVoice2.GetOptions()).SampleRate, a => openVoice2.ExtractSpeakerEmbedding(a)),
             // Without a transcript a long enough recording fails on the transcript instead.
             VALLEX<T> vallEX => (((VALLEXOptions)vallEX.GetOptions()).SampleRate, a => vallEX.SynthesizeWithVoice("hello", " ", a)),
             _ => (0, (Action<Tensor<T>>)(_ => { })),

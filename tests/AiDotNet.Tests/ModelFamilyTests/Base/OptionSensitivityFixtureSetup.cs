@@ -211,7 +211,8 @@ internal static class OptionSensitivityFixtureSetup
             : network is AiDotNet.VisionLanguage.Grounding.GroundedSAM2<T> && option is "MaskThreshold" or "SamDecoderHeads" ? "grounded-sam2-" + option
             : network is AiDotNet.TextToSpeech.CodecBased.CosyVoice<T> && option == "SpeechTokenizerHeads" ? "cosy-native-s3-heads"
             : network is AiDotNet.TextToSpeech.CodecBased.CosyVoiceBase<T> && option == "TopK" ? "cosy-top-k"
-            : network is AiDotNet.TextToSpeech.CodecBased.CosyVoiceBase<T> && VoiceCloningOptionFixture.Handles(option) ? "cosy-reference"
+            : network is AiDotNet.TextToSpeech.CodecBased.CosyVoiceBase<T> or AiDotNet.TextToSpeech.VoiceCloning.OpenVoice<T>
+                or AiDotNet.TextToSpeech.VoiceCloning.OpenVoiceV2<T> && VoiceCloningOptionFixture.Handles(option) ? "voice-cloning-reference"
             : network is AiDotNet.TextToSpeech.CodecBased.CosyVoiceBase<T> && IsCosyFlowOption(option) ? "cosy-flow"
             : network is AiDotNet.TextToSpeech.Classic.ForwardTacotron<T> ? option switch
             {

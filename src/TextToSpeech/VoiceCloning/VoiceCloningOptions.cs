@@ -29,6 +29,13 @@ public class VoiceCloningOptions : CodecTtsOptions
         DropoutRate = 0.1;
     }
 
-    /// <summary>Gets or sets the shortest reference clip, in seconds, the cloning recipe recommends. It is informational: shorter references are not rejected.</summary>
-    public double MinReferenceDurationSec { get; set; } = 3.0;
+    private double _minReferenceDurationSec = 3.0;
+
+    /// <summary>Gets or sets the shortest reference recording, in seconds, that voice cloning accepts (3).</summary>
+    /// <exception cref="ArgumentOutOfRangeException">The value is negative or not finite.</exception>
+    public double MinReferenceDurationSec
+    {
+        get => _minReferenceDurationSec;
+        set => _minReferenceDurationSec = ReferenceRecording.MinimumSeconds(value, nameof(MinReferenceDurationSec));
+    }
 }

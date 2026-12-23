@@ -3766,7 +3766,6 @@ public static class RuntimeFidelityBaseline
             { "AiDotNet.TextToSpeech.VoiceCloning.OpenVoiceV2`1::MaxCodecFrames", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.TextToSpeech.VoiceCloning.OpenVoiceV2`1::MaxMelLength", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.TextToSpeech.VoiceCloning.OpenVoiceV2`1::MaxTextLength", OptionSensitivityOutcome.Insensitive },
-            { "AiDotNet.TextToSpeech.VoiceCloning.OpenVoiceV2`1::MinReferenceDurationSec", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.TextToSpeech.VoiceCloning.OpenVoiceV2`1::NumCodebooks", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.TextToSpeech.VoiceCloning.OpenVoiceV2`1::NumDecoderLayers", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.TextToSpeech.VoiceCloning.OpenVoiceV2`1::NumLLMLayers", OptionSensitivityOutcome.Insensitive },
