@@ -795,6 +795,63 @@ public class SyntheticTabularGeneratorIntegrationTests
         ValidateGeneratedData(generated, GenSamples, TotalCols, "MisGAN");
     }
 
+    // These generators join the noise to every layer's input. A batch became one long row there: several rows of noise gave
+    // a single row back, and MisGAN's training step with several rows failed.
+    [Theory(Timeout = 120000)]
+    [InlineData("MisGAN", false)]
+    [InlineData("MisGAN", true)]
+    [InlineData("TableGAN", false)]
+    [InlineData("CausalGAN", false)]
+    public async Task Generator_PredictsABatchRowByRow(string name, bool fitted)
+    {
+        await Task.Yield();
+        const int rows = 4, embedding = 8;
+        var architecture = CreateArchitecture(TotalCols, TotalCols);
+        NeuralNetworkBase<double> generator = name switch
+        {
+            "MisGAN" => new MisGANGenerator<double>(architecture, new MisGANOptions<double>
+            {
+                Seed = Seed, EmbeddingDimension = embedding, HiddenDimensions = [16, 16], BatchSize = 50,
+            }),
+            "TableGAN" => new TableGANGenerator<double>(architecture, new TableGANOptions<double>
+            {
+                Seed = Seed, EmbeddingDimension = embedding, BatchSize = 50,
+            }),
+            _ => new CausalGANGenerator<double>(architecture, new CausalGANOptions<double>
+            {
+                Seed = Seed, EmbeddingDimension = embedding, HiddenDimensions = [16, 16], BatchSize = 50,
+            }),
+        };
+        if (fitted)
+        {
+            var (data, columns) = CreateTestData();
+            Assert.IsType<MisGANGenerator<double>>(generator).Fit(data, columns, FewEpochs);
+        }
+
+        var noise = new Tensor<double>(new[] { rows, embedding });
+        for (int i = 0; i < noise.Length; i++) noise[i] = Math.Sin(1.3 * i);
+        var batch = generator.Predict(noise);
+        int width = batch.Length / rows;
+        Assert.Equal(new[] { rows, width }, batch.Shape.ToArray());
+        for (int row = 0; row < rows; row++)
+        {
+            var one = new Tensor<double>(new[] { embedding });
+            for (int j = 0; j < embedding; j++) one[j] = noise[row, j];
+            var single = generator.Predict(one);
+            Assert.Equal(width, single.Length);
+            for (int j = 0; j < width; j++) Assert.Equal(single[j], batch[row, j], 10);
+        }
+
+        // The others learn from a table, through Fit.
+        if (generator is not MisGANGenerator<double>) return;
+        var target = new Tensor<double>(new[] { rows, width });
+        for (int i = 0; i < target.Length; i++) target[i] = 0.5 * Math.Cos(0.7 * i);
+        var before = generator.GetParameters().ToArray();
+        generator.Train(noise, target);
+        Assert.False(double.IsNaN(generator.GetLastLoss()) || double.IsInfinity(generator.GetLastLoss()));
+        Assert.NotEqual(before, generator.GetParameters().ToArray());
+    }
+
     [Fact(Timeout = 120000)]
     public async Task MisGANGenerator_SaveLoad_PreservesAuxiliaryNetworks()
     {
