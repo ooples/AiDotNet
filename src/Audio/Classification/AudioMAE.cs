@@ -79,6 +79,7 @@ public partial class AudioMAE<T> : AudioClassifierBase<T>, IAudioEventDetector<T
         if (!File.Exists(modelPath))
             throw new FileNotFoundException($"ONNX model not found: {modelPath}", modelPath);
         _options = options ?? new AudioMAEOptions();
+        AudioEventDetectionOps.CheckWindowOverlap(_options.WindowOverlap);
         Options = _options;
         _useNativeMode = false;
         base.SampleRate = _options.SampleRate; base.NumMels = _options.NumMels;
@@ -96,6 +97,7 @@ public partial class AudioMAE<T> : AudioClassifierBase<T>, IAudioEventDetector<T
         : base(architecture)
     {
         _options = options ?? new AudioMAEOptions();
+        AudioEventDetectionOps.CheckWindowOverlap(_options.WindowOverlap);
         Options = _options;
         _useNativeMode = true;
         // The rate this model publishes on its own options. Built bare, the optimizer

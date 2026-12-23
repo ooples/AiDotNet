@@ -166,10 +166,17 @@ public partial class ParallelWaveGAN<T> : GanVocoderBase<T>
 
     /// <inheritdoc />
     protected override T TrainOnSample(AiDotNet.TextToSpeech.TtsTrainingSample<T> sample)
+        => WithRecordingContext(() => base.TrainOnSample(sample));
+
+    /// <inheritdoc />
+    public override T EvaluateTrainingObjective(AiDotNet.TextToSpeech.TtsTrainingSample<T> sample)
+        => WithRecordingContext(() => base.EvaluateTrainingObjective(sample));
+
+    private T WithRecordingContext(Func<T> action)
     {
         bool previous = _recordingContext;
         _recordingContext = true;
-        try { return base.TrainOnSample(sample); }
+        try { return action(); }
         finally { _recordingContext = previous; }
     }
 

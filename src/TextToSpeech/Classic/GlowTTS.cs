@@ -296,6 +296,11 @@ public partial class GlowTTS<T> : TtsModelBase<T>, IAcousticModel<T>, ITrainingO
     }
 
     /// <inheritdoc />
+    // The condition under which the rule above takes the step.
+    private protected override bool LearningRuleTakesStep(Tensor<T> input, Tensor<T> expectedOutput)
+        => HasPaperLayers;
+
+    /// <inheritdoc />
     /// <remarks>Glow-TTS finds its own alignment (monotonic alignment search), so a token/mel pair is its whole supervision.</remarks>
     protected override T TrainOnSample(TtsTrainingSample<T> sample)
     {
