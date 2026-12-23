@@ -3038,6 +3038,8 @@ public abstract partial class NoisePredictorBase<T> : IRecordsUsedSeed, INoisePr
                         : $"Copy-on-write preflight rejected the clone because {shareMismatch}; "
                           + "the streaming fallback did not restore an identical manifest."));
             }
+
+            copy.UsedSeed = UsedSeed;
             return copy;
         }
     }

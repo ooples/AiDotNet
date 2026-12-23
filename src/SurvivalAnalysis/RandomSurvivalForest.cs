@@ -94,7 +94,7 @@ public partial class RandomSurvivalForest<T> : SurvivalModelBase<T>
     /// Random generator for reproducibility.
     /// </summary>
     private readonly int? _configuredSeed;
-    private Random _random = null!;
+    private Random _random = AiDotNet.Tensors.Helpers.RandomHelper.CreateSecureRandom();
 
     /// <summary>
     /// The survival trees.

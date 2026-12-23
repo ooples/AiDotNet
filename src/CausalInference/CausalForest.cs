@@ -126,7 +126,7 @@ public partial class CausalForest<T> : CausalModelBase<T>
     /// <summary>
     /// Random number generator for reproducibility.
     /// </summary>
-    private Random _random = null!;
+    private Random _random = AiDotNet.Tensors.Helpers.RandomHelper.CreateSecureRandom();
 
     /// <summary>
     /// The trained causal trees.

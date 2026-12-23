@@ -89,7 +89,7 @@ public partial class AdaBoostR2Regression<T> : AsyncDecisionTreeRegressionBase<T
     /// <summary>
     /// Random number generator for creating diverse decision trees.
     /// </summary>
-    private Random _random = null!;
+    private Random _random = AiDotNet.Tensors.Helpers.RandomHelper.CreateSecureRandom();
 
     /// <summary>
     /// Gets the number of decision trees in the ensemble.

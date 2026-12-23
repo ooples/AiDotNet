@@ -2472,6 +2472,8 @@ public abstract partial class DiffusionModelBase<T> : IRecordsUsedSeed, IDiffusi
                 copy.SetParameterChunks(GetParameterChunks());
 #endif
             }
+
+            copy.UsedSeed = UsedSeed;
             return copy;
         }
     }

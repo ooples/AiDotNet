@@ -163,7 +163,7 @@ public partial class GeneticAlgorithmOptimizer<T, TInput, TOutput> : OptimizerBa
         _geneticAlgorithm.ConfigureGeneticParameters(geneticParams);
 
         Random = StartRunSeed();
-        _geneticAlgorithm.UseSeed(UsedSeed!.Value);
+        if (UsedSeed is int runSeed) _geneticAlgorithm.UseSeed(runSeed);
 
         // Let the genetic algorithm handle the evolutionary process
         // MaxGenerations is the evolution's budget (MaxIterations, the generic optimizer cap, used to stand in for it).
