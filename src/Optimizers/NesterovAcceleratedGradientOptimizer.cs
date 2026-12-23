@@ -281,7 +281,7 @@ public partial class NesterovAcceleratedGradientOptimizer<T, TInput, TOutput> : 
                 continue;
 
             // No sparse fast path here, deliberately. TryApplySgdSparse applies CLASSICAL momentum
-            // (velocity = mu*v + lr*g; param -= v) and has no look-ahead term, so routing embedding
+            // (velocity = mu*v + g; param -= lr*v) and has no look-ahead term, so routing embedding
             // parameters through it would run a different algorithm from the dense parameters in the
             // same step — the silent-substitution failure this optimizer just stopped committing.
             // Densifying costs throughput on sparse embeddings; running the wrong optimizer costs

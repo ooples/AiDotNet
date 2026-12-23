@@ -71,7 +71,8 @@ internal static class StreamingOptimizerResolver<T>
             c.Beta1, c.Beta2, c.Epsilon, c.Decay, c.Rho, c.Momentum, c.WeightDecay,
             c.TrustCoefficient, c.FtrlAlpha, c.FtrlBeta, c.Lambda1, c.Lambda2, c.MaxTrustRatio,
             c.UseAMSGrad, c.UseNesterov, c.ClipTrustRatio, c.UseBiasCorrection, c.MemorySize,
-            c.BlockSize, c.UseBf16Moments, c.Min8BitSize, c.CoupledWeightDecay);
+            c.BlockSize, c.UseBf16Moments, c.Min8BitSize, c.CoupledWeightDecay,
+            c.EpsilonInsideRoot, c.VelocityIncludesLearningRate);
     }
 
     public static IStreamingOptimizer<T> Create(
@@ -142,9 +143,10 @@ internal static class StreamingOptimizerResolver<T>
             case StreamingKind.Adagrad:
                 return new StreamingAdagrad8Bit<T>(lr, c.Epsilon);
             case StreamingKind.RmsProp:
-                return new StreamingRmsProp8Bit<T>(lr, c.Decay, c.Epsilon);
+                return new StreamingRmsProp8Bit<T>(
+                    lr, c.Decay, c.Epsilon, c.Momentum, c.EpsilonInsideRoot, c.VelocityIncludesLearningRate);
             case StreamingKind.Momentum:
-                return new StreamingMomentum8Bit<T>(lr, c.Momentum);
+                return new StreamingMomentum8Bit<T>(lr, c.Momentum, c.VelocityIncludesLearningRate);
             case StreamingKind.Nesterov:
                 return new StreamingNesterov8Bit<T>(lr, c.Momentum);
             case StreamingKind.Sgd:
@@ -201,6 +203,8 @@ internal static class StreamingOptimizerResolver<T>
         // False (the default) applies weight decay decoupled, as the streaming Adam path always has; true adds it to
         // the gradient, for an Adam8Bit configured with UseDecoupledWeightDecay = false.
         public bool CoupledWeightDecay;
+        public bool EpsilonInsideRoot;
+        public bool VelocityIncludesLearningRate;
     }
 
     /// <summary>
@@ -348,15 +352,21 @@ internal static class StreamingOptimizerResolver<T>
                     throw new NotSupportedException(
                         "Streaming training's RMSProp is uncentered with a zero initial mean square; "
                         + "train centered RMSProp or a non-zero InitialMeanSquare without streaming.");
-                if (opt.UsePyTorchFormula && opt.Momentum != 0.0)
-                    throw new NotSupportedException(
-                        "Streaming training's RMSProp has no momentum; train UsePyTorchFormula with Momentum without streaming.");
-                return new StreamingConfig { Kind = StreamingKind.RmsProp, Decay = opt.Decay, Epsilon = opt.Epsilon };
+                return new StreamingConfig
+                {
+                    Kind = StreamingKind.RmsProp, Decay = opt.Decay, Epsilon = opt.Epsilon, Momentum = opt.Momentum,
+                    EpsilonInsideRoot = opt.EpsilonInsideRoot,
+                    VelocityIncludesLearningRate = opt.VelocityIncludesLearningRate
+                };
             }
             case MomentumOptimizer<T, Tensor<T>, Tensor<T>> o:
             {
                 var opt = (MomentumOptimizerOptions<T, Tensor<T>, Tensor<T>>)o.GetOptions();
-                return new StreamingConfig { Kind = StreamingKind.Momentum, Momentum = opt.InitialMomentum };
+                return new StreamingConfig
+                {
+                    Kind = StreamingKind.Momentum, Momentum = opt.InitialMomentum,
+                    VelocityIncludesLearningRate = opt.VelocityIncludesLearningRate
+                };
             }
             case NesterovAcceleratedGradientOptimizer<T, Tensor<T>, Tensor<T>> o:
             {

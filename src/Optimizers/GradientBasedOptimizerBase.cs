@@ -956,7 +956,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
 
         public void SetLearningRate(double learningRate)
         {
-            if (learningRate > 0.0 && !double.IsNaN(learningRate) && !double.IsInfinity(learningRate)
+            if (learningRate >= 0.0 && !double.IsNaN(learningRate) && !double.IsInfinity(learningRate)
                 && Math.Abs(_owner.GetCurrentLearningRate() - learningRate) > 1e-15)
             {
                 _owner.SetLearningRate(learningRate);
@@ -3554,14 +3554,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         for (int i = 0; i < checkpoint.Schedules.Length; i++)
             checkpoint.Schedules[i] = freshCheckpoint;
 
-        _pendingFusedPlanState = FusedPlanStateBuffer.Capture(output =>
-        {
-            using var writer = new BinaryWriter(output, System.Text.Encoding.UTF8, leaveOpen: true);
-            writer.Write(FusedOptimizerStateMagic);
-            writer.Write(FusedOptimizerStateVersion);
-            AiDotNet.Tensors.Engines.Compilation.Serialization.FusedOptimizerCheckpointSerializer.Write(writer, checkpoint);
-            return true;
-        });
+        _pendingFusedPlanState = WritePendingFusedPlanState(checkpoint);
     }
 
     /// <summary>
@@ -3577,7 +3570,9 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         IReadOnlyList<Tensor<T>> planParameters,
         IReadOnlyList<Tensor<T>>? eagerParameters = null)
     {
-        if (_pendingFusedPlanState is not { Length: > 8 } || planParameters is null)
+        if (planParameters is null) return;
+        AlignPendingFusedVelocityForm();
+        if (_pendingFusedPlanState is not { Length: > 8 })
             return;
         eagerParameters ??= planParameters;
 
@@ -3713,6 +3708,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     internal void BindPendingTapeState(IReadOnlyList<Tensor<T>> eagerParameters)
     {
         Guard.NotNull(eagerParameters);
+        ConvertPendingRateScaledVelocity();
         lock (_tapeStateSync)
         {
             if (_pendingTapeTensorStates.Count == 0 && !HasPendingMissedSteps)
@@ -4168,6 +4164,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
 
         // The eager path is consuming the restored eager moments, which is exactly what they are for.
         _restoredEagerStateAwaitingEagerPath = false;
+        ConvertPendingRateScaledVelocity();
 
         // A rank stepping the whole parameters it owns keeps the index of all parameters, set before the step.
         if (WholeShard is not null) return;
@@ -5316,7 +5313,11 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
             tableWriter.Write(tensorStateFields.Count);
             foreach (var field in tensorStateFields)
             {
-                tableWriter.Write(field.Name);
+                // A restored velocity no step has converted yet is saved again as it was read.
+                tableWriter.Write(_pendingVelocityIsRateScaled
+                    && RateScaledVelocityOfEarlierVersions is { } names && names.Field == field.Name
+                        ? names.SavedAs
+                        : field.Name);
                 WriteTapeTensorStateDictionary(tableWriter, field, elementWidth);
             }
             tableWriter.Flush();
@@ -5687,7 +5688,17 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         lock (_tapeStateSync)
         {
             foreach (var (fieldName, entries) in parsed.TensorStates)
-                _pendingTapeTensorStates[fieldName] = entries;
+            {
+                if (RateScaledVelocityOfEarlierVersions is { } names && fieldName == names.SavedAs)
+                {
+                    _pendingTapeTensorStates[names.Field] = entries;
+                    _pendingVelocityIsRateScaled = entries.Count > 0 && !VelocityCarriesLearningRate;
+                }
+                else
+                {
+                    _pendingTapeTensorStates[fieldName] = entries;
+                }
+            }
             if (parsed.StepCounts is { } counts) RestoreStepCounts(counts.MissedByIndex, counts.MissedByUnseen);
         }
 
@@ -6286,10 +6297,133 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         }
     }
 
+    /// <summary>
+    /// The velocity up to 0.236.1 saved with the learning rate inside it (v = μ·v + η·g) and the field that holds it now,
+    /// or null for an optimizer whose velocity never carried the rate.
+    /// </summary>
+    private protected virtual (string SavedAs, string Field)? RateScaledVelocityOfEarlierVersions => null;
+
+    /// <summary>Whether this optimizer's velocity carries the learning rate (v = μ·v + η·g; θ = θ − v).</summary>
+    private protected virtual bool VelocityCarriesLearningRate => false;
+
+    /// <summary>
+    /// True while a velocity restored from an earlier version still carries the learning rate that this optimizer applies
+    /// at the parameter write.
+    /// </summary>
+    private bool _pendingVelocityIsRateScaled;
+
+    /// <summary>
+    /// Divides a velocity restored from an earlier version by the learning rate of the step about to run, so that step is
+    /// exactly the one the earlier version would have taken: η·(μ·v/η + g) = μ·v + η·g. It waits for the step because a
+    /// rate set from outside (a warmup the caller runs) is not in the file.
+    /// </summary>
+    private void ConvertPendingRateScaledVelocity()
+    {
+        if (!_pendingVelocityIsRateScaled) return;
+        lock (_tapeStateSync)
+        {
+            if (!_pendingVelocityIsRateScaled) return;
+            if (RateScaledVelocityOfEarlierVersions is { } names
+                && _pendingTapeTensorStates.TryGetValue(names.Field, out var entries))
+            {
+                var scaled = new Dictionary<int, Tensor<T>>(entries.Count);
+                foreach (var entry in entries)
+                    scaled[entry.Key] = Engine.TensorMultiplyScalar(
+                        entry.Value, NumOps.FromDouble(VelocityRateFactor(toRateInVelocity: false, HasNonZero(entry.Value))));
+                _pendingTapeTensorStates[names.Field] = scaled;
+            }
+
+            _pendingVelocityIsRateScaled = false;
+        }
+    }
+
+    private bool HasNonZero(Tensor<T> velocity) => NumOps.ToDouble(Engine.TensorMaxValue(Engine.TensorAbs(velocity))) != 0.0;
+
+    /// <summary>The factor that moves a velocity between its two forms at the current learning rate.</summary>
+    private double VelocityRateFactor(bool toRateInVelocity, bool velocityIsNonZero)
+    {
+        double rate = NumOps.ToDouble(CurrentLearningRate);
+        if (toRateInVelocity) return rate;
+        if (rate > 0.0) return 1.0 / rate;
+        if (!velocityIsNonZero) return 1.0;
+        throw new InvalidOperationException(
+            $"{GetType().Name} was restored from a checkpoint whose velocity carries the learning rate, and the rate is now " +
+            "zero, so the velocity cannot be separated from it. Resume at a step whose learning rate is above zero, or set " +
+            "VelocityIncludesLearningRate to keep the velocity as it was saved.");
+    }
+
+    /// <summary>
+    /// Brings the velocity of a compiled-plan state that is waiting to be installed into the form this optimizer uses. Up
+    /// to 0.236.1 a plan with a learning-rate schedule kept the rate inside the velocity.
+    /// </summary>
+    internal void AlignPendingFusedVelocityForm()
+    {
+        if (RateScaledVelocityOfEarlierVersions is null || _pendingFusedPlanState is not { Length: > 8 }) return;
+
+        AiDotNet.Tensors.Engines.Compilation.FusedOptimizerCheckpoint? checkpoint;
+        using (var input = _pendingFusedPlanState.OpenRead())
+        using (var reader = new BinaryReader(input, System.Text.Encoding.UTF8, leaveOpen: true))
+        {
+            if (reader.ReadInt32() != FusedOptimizerStateMagic) return;
+            int version = reader.ReadInt32();
+            if (version < 3 || version > FusedOptimizerStateVersion) return;
+            checkpoint = AiDotNet.Tensors.Engines.Compilation.Serialization.FusedOptimizerCheckpointSerializer.Read(
+                reader,
+                doubleHyperparameters: version >= 4,
+                hasVelocityIncludesLearningRate: version >= 5,
+                hasEnrollmentMetadata: version >= FusedOptimizerStateVersion);
+        }
+
+        bool carriesRate = VelocityCarriesLearningRate;
+        if (checkpoint is null
+            || checkpoint.OptimizerType != AiDotNet.Tensors.Engines.Compilation.OptimizerType.SGDMomentum
+            || checkpoint.Extras.VelocityIncludesLearningRate == carriesRate)
+            return;
+        if (checkpoint.IsGrouped)
+        {
+            throw new InvalidOperationException(
+                $"{GetType().Name} was restored from a checkpoint with per-group learning rates whose velocity " +
+                (carriesRate ? "does not carry" : "carries") + " the learning rate. Resume it with VelocityIncludesLearningRate = " +
+                (carriesRate ? "false." : "true."));
+        }
+
+        bool nonZero = checkpoint.Parameters.Any(state =>
+            state.MFloat is { } single && single.Any(value => value != 0f)
+            || state.MDouble is { } wide && wide.Any(value => value != 0.0));
+        double factor = VelocityRateFactor(carriesRate, nonZero);
+        foreach (var state in checkpoint.Parameters)
+        {
+            if (state.MFloat is { } single)
+                state.MFloat = Engine.TensorMultiplyScalar(
+                    new Tensor<float>(new[] { single.Length }, new Vector<float>(single)), (float)factor).AsSpan().ToArray();
+            if (state.MDouble is { } wide)
+                state.MDouble = Engine.TensorMultiplyScalar(
+                    new Tensor<double>(new[] { wide.Length }, new Vector<double>(wide)), factor).AsSpan().ToArray();
+        }
+
+        checkpoint.Extras = new AiDotNet.Tensors.Engines.Compilation.FusedOptimizerExtras
+        {
+            VelocityIncludesLearningRate = carriesRate,
+        };
+        _pendingFusedPlanState = WritePendingFusedPlanState(checkpoint);
+    }
+
+    private static FusedPlanStateBuffer? WritePendingFusedPlanState(
+        AiDotNet.Tensors.Engines.Compilation.FusedOptimizerCheckpoint checkpoint)
+        => FusedPlanStateBuffer.Capture(output =>
+        {
+            using var writer = new BinaryWriter(output, System.Text.Encoding.UTF8, leaveOpen: true);
+            writer.Write(FusedOptimizerStateMagic);
+            writer.Write(FusedOptimizerStateVersion);
+            AiDotNet.Tensors.Engines.Compilation.Serialization.FusedOptimizerCheckpointSerializer.Write(writer, checkpoint);
+            return true;
+        });
+
     private void ClearSerializedTapeState()
     {
         lock (_tapeStateSync)
         {
+            _pendingVelocityIsRateScaled = false;
             _tapeParameterIndices.Clear();
             _tapeIndexedParameterCount = -1;
             _tapeIndexedParametersRef = null;

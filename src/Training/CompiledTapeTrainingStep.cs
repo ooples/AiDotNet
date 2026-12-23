@@ -2758,6 +2758,7 @@ public static partial class CompiledTapeTrainingStep<T>
             return null;
 
         AiDotNet.Optimizers.GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>>? imported = null;
+        optimizer.AlignPendingFusedVelocityForm();
         if (optimizer.PeekPendingFusedOptimizerState() is { } restored)
         {
             // Reconfigures the plan's optimizer from the checkpoint (hyperparameters, schedule position, step and

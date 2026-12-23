@@ -1,6 +1,7 @@
 using AiDotNet.LearningRateSchedulers;
 using AiDotNet.Models.Options;
 using AiDotNet.Optimizers;
+using AiDotNet.Training;
 using AiDotNet.Tensors.Engines.Autodiff;
 using AiDotNet.Tensors.LinearAlgebra;
 using Xunit;
@@ -135,9 +136,10 @@ public class RmsPropTapeUpdateTests
     }
 
     [Theory]
-    [InlineData(true, 0.0, "EpsilonInsideRoot")]
-    [InlineData(false, 0.9, "InitialMomentum")]
-    public async Task PyTorchFormula_RefusesSettingsPyTorchDoesNotHave(bool insideRoot, double initialMomentum, string setting)
+    [InlineData(true, 0.0, false, "EpsilonInsideRoot")]
+    [InlineData(false, 0.9, false, "InitialMomentum")]
+    [InlineData(false, 0.0, true, "VelocityIncludesLearningRate")]
+    public async Task PyTorchFormula_RefusesSettingsPyTorchDoesNotHave(bool insideRoot, double initialMomentum, bool classic, string setting)
     {
         await Task.Yield();
         var error = Assert.Throws<ArgumentException>(() =>
@@ -145,9 +147,37 @@ public class RmsPropTapeUpdateTests
                 new RootMeanSquarePropagationOptimizerOptions<double, Tensor<double>, Tensor<double>>
                 {
                     UsePyTorchFormula = true, EpsilonInsideRoot = insideRoot, InitialMomentum = initialMomentum,
+                    VelocityIncludesLearningRate = classic,
                 }));
         Assert.Contains("UsePyTorchFormula", error.Message);
         Assert.Contains(setting, error.Message);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void StreamingRmsProp_UsesTheConfiguredMomentumAndVelocityForm(bool classic)
+    {
+        var optimizer = new RootMeanSquarePropagationOptimizer<double, Tensor<double>, Tensor<double>>(null,
+            new RootMeanSquarePropagationOptimizerOptions<double, Tensor<double>, Tensor<double>>
+            {
+                InitialLearningRate = 0.1, Decay = 0.5, Epsilon = 0.01, Momentum = 0.9,
+                UsePyTorchFormula = !classic, VelocityIncludesLearningRate = classic, EpsilonInsideRoot = classic,
+            });
+        var actual = StreamingOptimizerResolver<double>.Create(optimizer, false, 0.1, 0.0);
+        var expected = new StreamingRmsProp8Bit<double>(0.1, 0.5, 0.01, 0.9, classic, classic);
+        var a = Tensor(1.0);
+        var b = Tensor(1.0);
+        foreach (double rate in new[] { 0.1, 0.05, 0.025 })
+        {
+            ((IStreamingOptimizerLearningRate)actual).SetLearningRate(rate);
+            ((IStreamingOptimizerLearningRate)expected).SetLearningRate(rate);
+            actual.BeginStep();
+            expected.BeginStep();
+            actual.Apply(a, Tensor(2.0));
+            expected.Apply(b, Tensor(2.0));
+            Assert.Equal(b[0], a[0], 12);
+        }
     }
 
     private static void Step(

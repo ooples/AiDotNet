@@ -34,7 +34,9 @@ public partial class MomentumOptimizer<T, TInput, TOutput> : GradientBasedOptimi
     /// <para>
     /// Maps onto the fused <c>SGDMomentum</c> kernel, which carries the momentum coefficient in
     /// <c>Beta1</c> — see <c>CompiledTrainingPlan</c>'s SGDMomentum case, which calls
-    /// <c>SgdMomentumUpdateSimd(param, grad, velocity, len, lr, b1, nesterov: false)</c>.
+    /// <c>SgdMomentumUpdateSimd(param, grad, velocity, len, lr, b1, nesterov: false)</c>, or its
+    /// learning-rate-in-velocity variant when
+    /// <see cref="MomentumOptimizerOptions{T, TInput, TOutput}.VelocityIncludesLearningRate"/> is set.
     /// </para>
     /// <para>
     /// Returns false when this instance adapts its learning rate OR its momentum during training. The
@@ -47,18 +49,17 @@ public partial class MomentumOptimizer<T, TInput, TOutput> : GradientBasedOptimi
         config = default;
         if (_options.UseAdaptiveLearningRate) return false;
         if (!TryGetFusedLrSchedule(out var schedule)) return false;
-        // The eager step accumulates lr_t * grad in the velocity; the classical kernel accumulates the raw gradient
-        // and applies lr_t at the parameter write. A constant rate factors out of the whole recurrence, so the two
-        // agree; under a schedule the classical form would re-scale the entire history by the CURRENT rate. The
-        // learning-rate-in-velocity form keeps each gradient at the rate it arrived with, as the eager step does.
-        // (ResNet, VGG, YOLOv9 and other paper-scheduled SGD-momentum models trained eagerly for want of it.)
+        // The kernel has both velocity forms. The plan runs the one the eager step runs, whether or not the rate changes:
+        // a velocity handed from one path to the other must mean the same thing in both.
         config = new Fused.FusedOptimizerConfig(
             Tensors.Engines.Compilation.OptimizerType.SGDMomentum,
             GetCurrentLearningRate(),
             Convert.ToDouble(CurrentMomentum),   // Beta1 carries the momentum coefficient
             0f, 0f, 0f, schedule)
         {
-            Extras = schedule is null ? null : new Tensors.Engines.Compilation.FusedOptimizerExtras { VelocityIncludesLearningRate = true },
+            Extras = _options.VelocityIncludesLearningRate
+                ? new Tensors.Engines.Compilation.FusedOptimizerExtras { VelocityIncludesLearningRate = true }
+                : null,
         };
         return true;
     }
@@ -189,7 +190,7 @@ public partial class MomentumOptimizer<T, TInput, TOutput> : GradientBasedOptimi
 
         // Clear the tape-side velocity so a reused optimizer instance starts a new
         // run with fresh momentum instead of bleeding the previous run's.
-        _tapeVelocity.Clear();
+        _tapeMomentum.Clear();
         InitializeAdaptiveParameters();
 
         for (int epoch = 0; epoch < _options.MaxIterations; epoch++)
@@ -258,8 +259,23 @@ public partial class MomentumOptimizer<T, TInput, TOutput> : GradientBasedOptimi
     }
 
 
-    // Per-parameter velocity for tape-based training
-    private readonly ConcurrentDictionary<Tensor<T>, Tensor<T>> _tapeVelocity = new(TensorReferenceComparer<Tensor<T>>.Instance);
+    // Per-parameter velocity for tape-based training. Named _tapeVelocity up to 0.236.1, when it always carried the
+    // learning rate; see RateScaledVelocityOfEarlierVersions.
+    private readonly ConcurrentDictionary<Tensor<T>, Tensor<T>> _tapeMomentum = new(TensorReferenceComparer<Tensor<T>>.Instance);
+
+    /// <inheritdoc />
+    private protected override (string SavedAs, string Field)? RateScaledVelocityOfEarlierVersions
+        => ("_tapeVelocity", nameof(_tapeMomentum));
+
+    /// <inheritdoc />
+    private protected override bool VelocityCarriesLearningRate => _options.VelocityIncludesLearningRate;
+
+    /// <inheritdoc />
+    protected override void ValidateRestoredOptions(OptimizationAlgorithmOptions<T, TInput, TOutput> options)
+    {
+        base.ValidateRestoredOptions(options);
+        if (options is MomentumOptimizerOptions<T, TInput, TOutput> restored) restored.KeepVelocityFormOf(_options);
+    }
 
     /// <inheritdoc />
     protected override void StepCore(TapeStepContext<T> context)
@@ -270,18 +286,16 @@ public partial class MomentumOptimizer<T, TInput, TOutput> : GradientBasedOptimi
             && AiDotNet.Tensors.Engines.AiDotNetEngine.Current is AiDotNet.Tensors.Engines.DirectGpuTensorEngine;
         double learningRate = NumOps.ToDouble(CurrentLearningRate);
         double momentum = NumOps.ToDouble(CurrentMomentum);
+        bool rateInVelocity = _options.VelocityIncludesLearningRate;
 
         foreach (var param in context.Parameters)
         {
-            // True sparse scatter SGD-momentum: velocity + param at touched indices.
-            if (!gpuAdam && SparseEmbeddingOptimizerHelpers.HasUnprocessedSparseEmbeddingGrad(context, param))
+            // Sparse scatter of the touched rows. Without momentum there is no velocity, so both forms are plain SGD;
+            // with momentum every row moves and the dense path below runs.
+            if (!gpuAdam && momentum == 0.0 && SparseEmbeddingOptimizerHelpers.HasUnprocessedSparseEmbeddingGrad(context, param))
             {
-                if (!_tapeVelocity.TryGetValue(param, out var velSp)) { velSp = new Tensor<T>(param._shape); _tapeVelocity[param] = velSp; }
                 if (SparseEmbeddingOptimizerHelpers.TryApplySgdSparse(
-                        param, velSp,
-                        learningRate,
-                        momentum,
-                        weightDecay: 0.0))
+                        param, velocity: null, learningRate, momentum: 0.0, weightDecay: 0.0))
                 {
                     continue;
                 }
@@ -290,29 +304,26 @@ public partial class MomentumOptimizer<T, TInput, TOutput> : GradientBasedOptimi
             if (!SparseEmbeddingOptimizerHelpers.TryGetEffectiveGradient(context, param, Engine, out var grad))
                 continue;
 
-            if (!_tapeVelocity.TryGetValue(param, out var vel)) { vel = CreateOptimizerStateTensor(param._shape, gpuAdam); _tapeVelocity[param] = vel; }
+            if (!_tapeMomentum.TryGetValue(param, out var vel)) { vel = CreateOptimizerStateTensor(param._shape, gpuAdam); _tapeMomentum[param] = vel; }
 
-            // The fused SGD kernel stores unscaled gradients; this optimizer's velocity
-            // includes the learning rate, so retain that representation across all engines.
             // Host fast path: velocity and parameter updated in one exact pass over the arrays (see TryFusedHostStep).
             if (TryFusedHostStep(param, grad, vel))
                 continue;
 
-            // velocity = momentum * velocity + lr * grad
-            var velNew = Engine.TensorAdd(Engine.TensorMultiplyScalar(vel, CurrentMomentum), Engine.TensorMultiplyScalar(grad, CurrentLearningRate));
+            // velocity = momentum * velocity + grad; param -= lr * velocity (the classic form scales grad by lr instead)
+            var added = rateInVelocity ? Engine.TensorMultiplyScalar(grad, CurrentLearningRate) : grad;
+            var velNew = Engine.TensorAdd(Engine.TensorMultiplyScalar(vel, CurrentMomentum), added);
             Engine.TensorCopy(velNew, vel);
-
-            // param -= velocity
-            Engine.TensorSubtractInPlace(param, vel);
+            Engine.TensorSubtractInPlace(param, rateInVelocity ? vel : Engine.TensorMultiplyScalar(vel, CurrentLearningRate));
         }
     }
 
     /// <summary>
-    /// One momentum step on a host parameter in a single pass: velocity = momentum * velocity + lr * grad, then
-    /// parameter -= velocity, both in place, chunked across the pool.
+    /// One momentum step on a host parameter in a single pass: velocity = momentum * velocity + grad, then
+    /// parameter -= lr * velocity (the classic form scales grad instead), both in place, chunked across the pool.
     /// </summary>
     /// <remarks>
-    /// The tensor-op path builds momentum * velocity, lr * grad and their sum as new tensors and copies the sum back:
+    /// The tensor-op path builds momentum * velocity, the sum and lr * velocity as new tensors and copies the sum back:
     /// three parameter-sized allocations per parameter per step, 680 MB over five FasterRCNN steps in an allocation
     /// trace. Same arithmetic, element for element. False (nothing done) for a GPU engine, an element type other than
     /// float or double, or a layout without zero-copy host arrays.
@@ -331,7 +342,7 @@ public partial class MomentumOptimizer<T, TInput, TOutput> : GradientBasedOptimi
             if (!CoversHostRange(p, pO, param.Length) || !CoversHostRange(v, vO, param.Length)
                 || !CoversHostRange(g, gO, param.Length)) return false;
             float momentum = (float)NumOps.ToDouble(CurrentMomentum), lr = (float)NumOps.ToDouble(CurrentLearningRate);
-            HostMomentumStep(p, pO, g, gO, v, vO, param.Length, momentum, lr);
+            HostMomentumStep(p, pO, g, gO, v, vO, param.Length, momentum, lr, _options.VelocityIncludesLearningRate);
         }
         else if (typeof(T) == typeof(double))
         {
@@ -340,7 +351,8 @@ public partial class MomentumOptimizer<T, TInput, TOutput> : GradientBasedOptimi
             var g = ((Tensor<double>)(object)grad).GetCpuBackingForStridedRead(out int gO);
             if (!CoversHostRange(p, pO, param.Length) || !CoversHostRange(v, vO, param.Length)
                 || !CoversHostRange(g, gO, param.Length)) return false;
-            HostMomentumStep(p, pO, g, gO, v, vO, param.Length, NumOps.ToDouble(CurrentMomentum), NumOps.ToDouble(CurrentLearningRate));
+            HostMomentumStep(p, pO, g, gO, v, vO, param.Length, NumOps.ToDouble(CurrentMomentum),
+                NumOps.ToDouble(CurrentLearningRate), _options.VelocityIncludesLearningRate);
         }
         else
         {
@@ -356,7 +368,7 @@ public partial class MomentumOptimizer<T, TInput, TOutput> : GradientBasedOptimi
     private const int HostMomentumChunk = 64 * 1024;
 
     private static void HostMomentumStep<TNum>(TNum[] param, int pOffset, TNum[] grad, int gOffset, TNum[] velocity,
-        int vOffset, int length, TNum momentum, TNum lr)
+        int vOffset, int length, TNum momentum, TNum lr, bool rateInVelocity)
         where TNum : struct
     {
         int chunks = (length + HostMomentumChunk - 1) / HostMomentumChunk;
@@ -372,10 +384,21 @@ public partial class MomentumOptimizer<T, TInput, TOutput> : GradientBasedOptimi
             var pv = System.Runtime.InteropServices.MemoryMarshal.Cast<TNum, System.Numerics.Vector<TNum>>(p);
             var gv = System.Runtime.InteropServices.MemoryMarshal.Cast<TNum, System.Numerics.Vector<TNum>>(g);
             var vv = System.Runtime.InteropServices.MemoryMarshal.Cast<TNum, System.Numerics.Vector<TNum>>(v);
-            for (int k = 0; k < vv.Length; k++)
+            if (rateInVelocity)
             {
-                vv[k] = (vMomentum * vv[k]) + (vLr * gv[k]);
-                pv[k] -= vv[k];
+                for (int k = 0; k < vv.Length; k++)
+                {
+                    vv[k] = (vMomentum * vv[k]) + (vLr * gv[k]);
+                    pv[k] -= vv[k];
+                }
+            }
+            else
+            {
+                for (int k = 0; k < vv.Length; k++)
+                {
+                    vv[k] = (vMomentum * vv[k]) + gv[k];
+                    pv[k] -= vLr * vv[k];
+                }
             }
 
             i = vv.Length * width;
@@ -385,9 +408,9 @@ public partial class MomentumOptimizer<T, TInput, TOutput> : GradientBasedOptimi
                 var tailV = new System.Numerics.Vector<TNum>(v[i]);
                 var tailG = new System.Numerics.Vector<TNum>(g[i]);
                 var tailP = new System.Numerics.Vector<TNum>(p[i]);
-                tailV = (vMomentum * tailV) + (vLr * tailG);
+                tailV = (vMomentum * tailV) + (rateInVelocity ? vLr * tailG : tailG);
                 v[i] = tailV[0];
-                p[i] = (tailP - tailV)[0];
+                p[i] = (tailP - (rateInVelocity ? tailV : vLr * tailV))[0];
             }
         }, deterministicSafe: true);
     }
@@ -402,7 +425,7 @@ public partial class MomentumOptimizer<T, TInput, TOutput> : GradientBasedOptimi
     public override void Reset()
     {
         base.Reset();
-        _tapeVelocity.Clear();
+        _tapeMomentum.Clear();
         InitializeAdaptiveParameters();
     }
 
