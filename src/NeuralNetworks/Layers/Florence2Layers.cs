@@ -163,76 +163,23 @@ public partial class DaViTLayer<T> : LayerBase<T>, IShapeContract
     }
 
     /// <summary>
-    /// One spatial or channel block: <c>x += dwconv(x); x += attn(LN(x)); x += dwconv(x); x += MLP(LN(x))</c>.
+    /// One spatial or channel block: <c>x += dwconv(x); x += attn(LN(x)); x += dwconv(x); x += MLP(LN(x))</c>
+    /// (<see cref="DaViTBlocks.Block{T}"/>, without stochastic depth).
     /// </summary>
     private Tensor<T> Block(int block, Tensor<T> x, int heads, bool spatial)
-    {
-        int c = x.Shape[1], h = x.Shape[2], w = x.Shape[3];
-        x = Engine.TensorAdd(x, _depthwise[2 * block].Forward(x));
-        var t = Tokens(x);
-        var normed = _norm[2 * block].Forward(t);
-        var attended = spatial ? WindowAttention(block, normed, h, w, heads) : ChannelAttention(block, normed, heads);
-        x = Map(Engine.TensorAdd(t, attended), c, h, w);
-        x = Engine.TensorAdd(x, _depthwise[(2 * block) + 1].Forward(x));
-        t = Tokens(x);
-        t = Engine.TensorAdd(t, _fc2[block].Forward(_fc1[block].Forward(_norm[(2 * block) + 1].Forward(t))));
-        return Map(t, c, h, w);
-    }
+        => DaViTBlocks.Block(Engine, x, _depthwise[2 * block], _norm[2 * block],
+            (normed, h, w) => spatial ? WindowAttention(block, normed, h, w, heads) : ChannelAttention(block, normed, heads),
+            _depthwise[(2 * block) + 1], _norm[(2 * block) + 1], t => _fc2[block].Forward(_fc1[block].Forward(t)), t => t);
 
     /// <summary>Spatial-block attention of block <paramref name="block"/> over row-major tokens <c>[h*w, C]</c>.</summary>
     internal Tensor<T> WindowAttention(int block, Tensor<T> t, int h, int w, int heads)
-    {
-        int c = t.Shape[1], ws = _windowSize, dh = c / heads, perWindow = ws * ws;
-        // Window order is (windowY, windowX, y, x), as in the reference's view/permute; see WindowPartition.
-        var (gather, inverse, windows) = WindowPartition.Indices(h, w, ws);
-        var windowed = WindowPartition.Partition(t, gather);                                      // [W*P, C]
-        var qkv = Engine.Reshape(_qkv[block].Forward(windowed), new[] { windows, perWindow, 3, heads, dh });
-        qkv = Engine.Reshape(Engine.TensorPermute(qkv, new[] { 2, 0, 3, 1, 4 }), new[] { 3, windows * heads, perWindow, dh });
-        Tensor<T> Part(int i) => Engine.Reshape(
-            Engine.TensorSlice(qkv, new[] { i, 0, 0, 0 }, new[] { 1, windows * heads, perWindow, dh }), new[] { windows * heads, perWindow, dh });
-        var q = Part(0);
-        var k = Part(1);
-        var v = Part(2);
-        var scores = Engine.TensorMultiplyScalar(
-            Engine.TensorBatchMatMul<T>(q, Engine.TensorPermute(k, new[] { 0, 2, 1 })), NumOps.FromDouble(Math.Pow(dh, -0.5)));
-        var context = Engine.TensorBatchMatMul<T>(Engine.TensorSoftmax(scores, 2), v);              // [W*H, P, dh]
-        context = Engine.TensorPermute(Engine.Reshape(context, new[] { windows, heads, perWindow, dh }), new[] { 0, 2, 1, 3 });
-        var projected = _proj[block].Forward(Engine.Reshape(context, new[] { windows * perWindow, c }));
-        return WindowPartition.Merge(projected, inverse);                                         // [N, C]
-    }
+        => DaViTBlocks.WindowAttention(Engine, _qkv[block], _proj[block], t, h, w, heads, _windowSize);
 
     /// <summary>Channel-block attention of block <paramref name="block"/> over tokens <c>[N, C]</c>.</summary>
     internal Tensor<T> ChannelAttention(int block, Tensor<T> t, int groups)
-    {
-        int n = t.Shape[0], c = t.Shape[1], cg = c / groups;
-        var qkv = Engine.Reshape(_qkv[block].Forward(t), new[] { n, 3, groups, cg });
-        qkv = Engine.TensorPermute(qkv, new[] { 1, 2, 3, 0 });                                    // [3, G, C/G, N]
-        Tensor<T> Part(int i) => Engine.Reshape(
-            Engine.TensorSlice(qkv, new[] { i, 0, 0, 0 }, new[] { 1, groups, cg, n }), new[] { groups, cg, n });
-        var q = Part(0);
-        var k = Part(1);
-        var v = Part(2);
-        var scores = Engine.TensorMultiplyScalar(
-            Engine.TensorBatchMatMul<T>(q, Engine.TensorPermute(k, new[] { 0, 2, 1 })), NumOps.FromDouble(Math.Pow(n, -0.5)));
-        var context = Engine.TensorBatchMatMul<T>(Engine.TensorSoftmax(scores, 2), v);              // [G, C/G, N]
-        var merged = Engine.Reshape(Engine.TensorPermute(context, new[] { 2, 0, 1 }), new[] { n, c });
-        return _proj[block].Forward(merged);
-    }
+        => DaViTBlocks.ChannelAttention(Engine, _qkv[block], _proj[block], t, groups);
 
-    private Tensor<T> ChannelNorm(LayerNormalizationLayer<T> norm, Tensor<T> x)
-    {
-        int c = x.Shape[1], h = x.Shape[2], w = x.Shape[3];
-        return Map(norm.Forward(Tokens(x)), c, h, w);
-    }
-
-    private Tensor<T> Tokens(Tensor<T> x)
-    {
-        int c = x.Shape[1], h = x.Shape[2], w = x.Shape[3];
-        return Engine.TensorPermute(Engine.Reshape(x, new[] { c, h * w }), new[] { 1, 0 });        // [HW, C]
-    }
-
-    private Tensor<T> Map(Tensor<T> t, int c, int h, int w) =>
-        Engine.Reshape(Engine.TensorPermute(t, new[] { 1, 0 }), new[] { 1, c, h, w });
+    private Tensor<T> ChannelNorm(LayerNormalizationLayer<T> norm, Tensor<T> x) => DaViTBlocks.ChannelNorm(Engine, norm, x);
 
     internal override Dictionary<string, string> GetMetadata()
     {
