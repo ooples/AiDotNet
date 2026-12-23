@@ -177,6 +177,8 @@ generated series and their components by statsmodels `seasonal_decompose` and `S
 
 `ssa.py` writes `ssa.json` beside it for `SSADecompositionTests`, with numpy 2.5.5 and pyts 0.14.2.
 `wavelets.py` writes `wavelets.json` for `WaveletDecompositionTests`, with numpy 2.5.5 and PyWavelets 1.10.0.
+`wavelet_functions.py` writes `wavelet_functions.json` for `WaveletFunctionReferenceTests`, with numpy 2.5.5, scipy 1.18.1 and
+PyWavelets 1.10.0.
 `emd.py` writes `emd.json` for `EMDDecompositionTests`, with numpy 2.5.5, scipy 1.18.1 and EMD-signal 1.10.16.
 
 ## Scalers saved by a published release

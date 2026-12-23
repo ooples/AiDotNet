@@ -2366,8 +2366,6 @@
 2	ADNELEM002|AiDotNet.TimeSeries.TemporalFusionTransformer<T>.TrainCore(AiDotNet.Tensors.LinearAlgebra.Matrix<T>, AiDotNet.Tensors.LinearAlgebra.Vector<T>)
 3	ADNELEM002|AiDotNet.TimeSeries.TimeSeriesModelBase<T>.ComputeGradients(AiDotNet.Tensors.LinearAlgebra.Matrix<T>, AiDotNet.Tensors.LinearAlgebra.Vector<T>, AiDotNet.Interfaces.ILossFunction<T>?)
 2	ADNELEM002|AiDotNet.TimeSeries.TimeSeriesModelBase<T>.Deserialize(byte[])
-1	ADNELEM002|AiDotNet.WaveletFunctions.CoifletWavelet<T>.CoifletWavelet(int)
-1	ADNELEM002|AiDotNet.WaveletFunctions.CoifletWavelet<T>.NormalizeAndConvert(double[])
 1	ADNELEM002|PowellOptimizer<T, TInput, TOutput>.Minimize(AiDotNet.Tensors.LinearAlgebra.Vector<T>, System.Func<AiDotNet.Tensors.LinearAlgebra.Vector<T>, T>, int, T)
 1	ADNELEM002|PowellOptimizer<T, TInput, TOutput>.PowellLineMinimize(AiDotNet.Optimizers.OptimizerBase<T, TInput, TOutput>.DerivativeFreeSearch, double[], double[], double, int)
 1	ADNELEM002|SimulatedAnnealingOptimizer<T, TInput, TOutput>.GenerateNeighborSolution(AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>)
