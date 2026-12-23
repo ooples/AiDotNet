@@ -418,6 +418,11 @@ public partial class ODISE<T> : ODISESegmentation<T>
             Engine.TensorMultiplyScalar(Engine.ScalarMinusTensor(NumOps.One, inVocabulary), beta));
     }
 
+    /// <summary>The optimizer Train steps: the one given to the constructor, else the paper recipe the
+    /// [PaperOptimizer] attribute declares (AdamW, learning rate 1e-4, weight decay 0.05).</summary>
+    /// <remarks>Kept only because the override shipped in the public API; it adds nothing to the base.</remarks>
+    protected override IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> GetOrCreateBaseOptimizer() => base.GetOrCreateBaseOptimizer();
+
     /// <summary>
     /// Runs a forward pass to produce per-pixel class probabilities.
     /// </summary>

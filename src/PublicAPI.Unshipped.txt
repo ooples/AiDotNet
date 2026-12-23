@@ -29811,7 +29811,6 @@ AiDotNet.Enums.DEVATrainingStage.TemporalPropagation = 1 -> AiDotNet.Enums.DEVAT
 *REMOVED*AiDotNet.Enums.ODISEModelSize
 *REMOVED*AiDotNet.Enums.ODISEModelSize.Base = 0 -> AiDotNet.Enums.ODISEModelSize
 *REMOVED*AiDotNet.Enums.ODISEModelSize.Large = 1 -> AiDotNet.Enums.ODISEModelSize
-*REMOVED*override AiDotNet.ComputerVision.Segmentation.Panoptic.ODISE<T>.GetOrCreateBaseOptimizer() -> AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
 *REMOVED*override AiDotNet.ComputerVision.Segmentation.Panoptic.ODISE<T>.InitializeLayers() -> void
 *REMOVED*override AiDotNet.ComputerVision.Segmentation.Panoptic.ODISE<T>.ResolveLazyLayerShapes() -> void
 *REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateODISEDecoderLayers(int[]! channelDims, int decoderDim, int numClasses) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
