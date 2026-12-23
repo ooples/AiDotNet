@@ -1,4 +1,5 @@
 using AiDotNet.Helpers;
+using AiDotNet.Interfaces;
 using AiDotNet.Models;
 
 namespace AiDotNet.HyperparameterOptimization;
@@ -18,18 +19,18 @@ namespace AiDotNet.HyperparameterOptimization;
 /// - Step: The training progress when the value was reported
 /// - Pruning: Terminating a trial that's unlikely to improve
 ///
-/// Trial pruning is especially useful with Bayesian optimization and Hyperband
-/// where many configurations are evaluated.
+/// Set it as <c>HyperparameterSearchOptions.Pruner</c> for grid, random and Bayesian search. ASHA and Hyperband stop weak
+/// trials by themselves.
 /// </remarks>
 /// <typeparam name="T">The numeric data type used for calculations.</typeparam>
-public class TrialPruner<T>
+public class TrialPruner<T> : ITrialPruner<T>
 {
     private readonly INumericOperations<T> _numOps;
     private readonly PruningStrategy _strategy;
     private readonly double _percentile;
     private readonly int _warmupSteps;
     private readonly int _checkInterval;
-    private readonly bool _maximize;
+    private readonly double? _threshold;
 
     // Track intermediate values from all trials
     private readonly Dictionary<string, List<(int step, double value)>> _trialHistory;
@@ -40,15 +41,22 @@ public class TrialPruner<T>
     /// </summary>
     /// <param name="maximize">Whether higher values are better (true) or lower (false).</param>
     /// <param name="strategy">Pruning strategy to use.</param>
-    /// <param name="percentile">Percentile threshold for pruning (0-100).</param>
-    /// <param name="warmupSteps">Minimum steps before pruning can occur.</param>
+    /// <param name="percentile">
+    /// The share of trials to keep with <see cref="PruningStrategy.PercentilePruning"/>, above 0 and up to 100.
+    /// </param>
+    /// <param name="warmupSteps">The first step at which a trial can be pruned.</param>
     /// <param name="checkInterval">Steps between pruning checks.</param>
+    /// <param name="threshold">
+    /// The value a trial must reach with <see cref="PruningStrategy.ThresholdPruning"/>, which needs one. No other strategy
+    /// takes it.
+    /// </param>
     public TrialPruner(
         bool maximize = true,
         PruningStrategy strategy = PruningStrategy.MedianPruning,
         double percentile = 50.0,
         int warmupSteps = 3,
-        int checkInterval = 1)
+        int checkInterval = 1,
+        double? threshold = null)
     {
         if (percentile <= 0 || percentile > 100)
             throw new ArgumentException("Percentile must be in (0, 100].", nameof(percentile));
@@ -56,15 +64,25 @@ public class TrialPruner<T>
             throw new ArgumentException("warmupSteps must be non-negative.", nameof(warmupSteps));
         if (checkInterval < 1)
             throw new ArgumentException("checkInterval must be at least 1.", nameof(checkInterval));
+        if (strategy == PruningStrategy.ThresholdPruning && (threshold is not { } limit || double.IsNaN(limit)))
+            throw new ArgumentException($"{nameof(PruningStrategy.ThresholdPruning)} needs a threshold.", nameof(threshold));
+        if (strategy != PruningStrategy.ThresholdPruning && threshold is not null)
+            throw new ArgumentException($"{strategy} does not use a threshold.", nameof(threshold));
 
         _numOps = MathHelper.GetNumericOperations<T>();
-        _maximize = maximize;
+        Maximize = maximize;
+        _threshold = threshold;
         _strategy = strategy;
         _percentile = percentile;
         _warmupSteps = warmupSteps;
         _checkInterval = checkInterval;
         _trialHistory = new Dictionary<string, List<(int, double)>>();
     }
+
+    /// <summary>
+    /// Gets whether higher values are better.
+    /// </summary>
+    public bool Maximize { get; }
 
     /// <summary>
     /// Reports an intermediate value and checks if the trial should be pruned.
@@ -119,18 +137,21 @@ public class TrialPruner<T>
     /// </summary>
     private bool ShouldPrune(string trialId, int step, double value)
     {
+        // Nothing good comes after a value that isn't a number.
+        if (double.IsNaN(value)) return true;
+
         return _strategy switch
         {
             PruningStrategy.MedianPruning => MedianPruningCheck(trialId, step, value),
             PruningStrategy.PercentilePruning => PercentilePruningCheck(trialId, step, value),
             PruningStrategy.SuccessiveHalving => SuccessiveHalvingCheck(trialId, step, value),
-            PruningStrategy.ThresholdPruning => false, // Requires explicit threshold
-            _ => MedianPruningCheck(trialId, step, value)
+            PruningStrategy.ThresholdPruning => _threshold is { } threshold && CheckThreshold(value, threshold),
+            _ => throw new NotSupportedException($"Unknown pruning strategy {_strategy}.")
         };
     }
 
     /// <summary>
-    /// Median pruning: prune if below median of completed trials at this step.
+    /// Median pruning: prune if worse than the median of the other trials at this step.
     /// </summary>
     private bool MedianPruningCheck(string trialId, int step, double value)
     {
@@ -141,11 +162,11 @@ public class TrialPruner<T>
 
         double median = GetPercentile(valuesAtStep, 50);
 
-        return _maximize ? value < median : value > median;
+        return Maximize ? value < median : value > median;
     }
 
     /// <summary>
-    /// Percentile pruning: prune if in bottom percentile.
+    /// Percentile pruning: prune unless among the best trials, whose share is the percentile.
     /// </summary>
     private bool PercentilePruningCheck(string trialId, int step, double value)
     {
@@ -154,9 +175,9 @@ public class TrialPruner<T>
         if (valuesAtStep.Count < 2)
             return false;
 
-        double threshold = GetPercentile(valuesAtStep, _maximize ? 100 - _percentile : _percentile);
+        double threshold = GetPercentile(valuesAtStep, Maximize ? 100 - _percentile : _percentile);
 
-        return _maximize ? value < threshold : value > threshold;
+        return Maximize ? value < threshold : value > threshold;
     }
 
     /// <summary>
@@ -170,18 +191,19 @@ public class TrialPruner<T>
             return false;
 
         // Get top half threshold
-        var sorted = _maximize
+        var sorted = Maximize
             ? valuesAtStep.OrderByDescending(v => v).ToList()
             : valuesAtStep.OrderBy(v => v).ToList();
 
         int topHalfCount = valuesAtStep.Count / 2;
         double threshold = sorted[topHalfCount];
 
-        return _maximize ? value < threshold : value > threshold;
+        return Maximize ? value < threshold : value > threshold;
     }
 
     /// <summary>
-    /// Gets values from other trials at the same step.
+    /// Gets the values other trials had at a step: the latest one reported by then. A trial that ended before the step does
+    /// not count, because a value from less training doesn't compare.
     /// </summary>
     private List<double> GetValuesAtStep(string excludeTrialId, int step)
     {
@@ -189,7 +211,7 @@ public class TrialPruner<T>
 
         foreach (var kvp in _trialHistory)
         {
-            if (kvp.Key == excludeTrialId)
+            if (kvp.Key == excludeTrialId || kvp.Value.All(h => h.step < step))
                 continue;
 
             // Find value at or near this step
@@ -199,7 +221,7 @@ public class TrialPruner<T>
                 .ToList();
 
             // Check if we found any matching values (handles step 0 with value 0.0 correctly)
-            if (matchingValues.Count > 0)
+            if (matchingValues.Count > 0 && !double.IsNaN(matchingValues[0].value))
             {
                 values.Add(matchingValues[0].value);
             }
@@ -237,19 +259,7 @@ public class TrialPruner<T>
     /// <returns>True if the trial should be pruned.</returns>
     public bool CheckThreshold(double value, double threshold)
     {
-        return _maximize ? value < threshold : value > threshold;
-    }
-
-    /// <summary>
-    /// Marks a trial as complete (called when trial finishes without pruning).
-    /// </summary>
-    public void MarkComplete(string trialId)
-    {
-        if (trialId == null)
-            throw new ArgumentNullException(nameof(trialId));
-
-        // Currently just stores the history; could be extended
-        // to track completion status for more advanced pruning
+        return Maximize ? value < threshold : value > threshold;
     }
 
     /// <summary>
@@ -288,12 +298,12 @@ public class TrialPruner<T>
 public enum PruningStrategy
 {
     /// <summary>
-    /// Prune trials performing below the median at each step.
+    /// Prune trials that are worse than the median of the others at a step.
     /// </summary>
     MedianPruning,
 
     /// <summary>
-    /// Prune trials in the bottom percentile at each step.
+    /// Keep the best trials at each step. The percentile is the share to keep.
     /// </summary>
     PercentilePruning,
 
@@ -303,7 +313,7 @@ public enum PruningStrategy
     SuccessiveHalving,
 
     /// <summary>
-    /// Prune based on explicit threshold (manual check required).
+    /// Prune trials that are worse than a fixed threshold.
     /// </summary>
     ThresholdPruning
 }

@@ -348,16 +348,6 @@ public class HyperparameterOptimizationIntegrationTests
     }
 
     [Fact(Timeout = 120000)]
-    public async Task TrialPruner_MarkComplete()
-    {
-        var pruner = new TrialPruner<double>();
-        pruner.ReportAndCheckPrune("trial1", 0, 0.5);
-
-        // Should not throw
-        pruner.MarkComplete("trial1");
-    }
-
-    [Fact(Timeout = 120000)]
     public async Task TrialPruner_Reset_ClearsHistory()
     {
         var pruner = new TrialPruner<double>();

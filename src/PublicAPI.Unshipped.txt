@@ -30948,3 +30948,13 @@ override AiDotNet.Regression.GeneralizedAdditiveModel<T>.IsFeatureUsed(int featu
 override AiDotNet.Regression.GeneralizedAdditiveModel<T>.GetActiveFeatureIndices() -> System.Collections.Generic.IEnumerable<int>!
 override AiDotNet.Regression.GeneralizedAdditiveModel<T>.SetActiveFeatureIndices(System.Collections.Generic.IEnumerable<int>! featureIndices) -> void
 override AiDotNet.Regression.GeneralizedAdditiveModel<T>.ComputeGradients(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! input, AiDotNet.Tensors.LinearAlgebra.Vector<T>! target, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+AiDotNet.Interfaces.ITrialPruner<T>
+AiDotNet.Interfaces.ITrialPruner<T>.Maximize.get -> bool
+AiDotNet.Interfaces.ITrialPruner<T>.ReportAndCheckPrune(AiDotNet.Models.HyperparameterTrial<T>! trial, int step, T value) -> bool
+AiDotNet.Interfaces.ITrialPruner<T>.Reset() -> void
+AiDotNet.Models.Options.HyperparameterSearchOptions<T, TInput, TOutput>.Pruner.get -> AiDotNet.Interfaces.ITrialPruner<T>?
+AiDotNet.Models.Options.HyperparameterSearchOptions<T, TInput, TOutput>.Pruner.set -> void
+AiDotNet.HyperparameterOptimization.TrialPruner<T>.Maximize.get -> bool
+*REMOVED*AiDotNet.HyperparameterOptimization.TrialPruner<T>.TrialPruner(bool maximize = true, AiDotNet.HyperparameterOptimization.PruningStrategy strategy = AiDotNet.HyperparameterOptimization.PruningStrategy.MedianPruning, double percentile = 50, int warmupSteps = 3, int checkInterval = 1) -> void
+AiDotNet.HyperparameterOptimization.TrialPruner<T>.TrialPruner(bool maximize = true, AiDotNet.HyperparameterOptimization.PruningStrategy strategy = AiDotNet.HyperparameterOptimization.PruningStrategy.MedianPruning, double percentile = 50, int warmupSteps = 3, int checkInterval = 1, double? threshold = null) -> void
+*REMOVED*AiDotNet.HyperparameterOptimization.TrialPruner<T>.MarkComplete(string! trialId) -> void

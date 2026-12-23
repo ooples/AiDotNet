@@ -82,9 +82,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         }
 
         var configured = (Model: _model, Optimizer: _optimizer);
-        var ops = MathHelper.GetNumericOperations<T>();
         var budget = TrialBudget.For(search, searchSpace);
-        if (budget is not null) RequireEpochs(model, optimizer, data);
+        if (budget is not null) RequireEpochs(model, optimizer, data, SharesEpochs);
         else if (options.RestartPromotedTrials)
         {
             throw new InvalidOperationException(
@@ -92,8 +91,17 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 $"Hyperband), and {search.GetType().Name} trains every trial once.");
         }
 
+        var pruner = options.Pruner;
+        if (pruner is not null)
+        {
+            RequirePrunableSearch(search, options, budget);
+            RequireEpochs(model, optimizer, data, ComparesEpochs);
+            pruner.Reset();
+        }
+
         ExceptionDispatchInfo? firstFailure = null;
         bool stopped = false;
+        bool pruned = false;
 
         T Objective(Dictionary<string, object> values)
         {
@@ -102,17 +110,18 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 trialStarted(values);
-                double score = budget is null
-                    ? ScoreTrial(install(values), options.CrossValidator, data, scoring)
-                    : ScoreBudgetedTrial(budget, values, install, options.CrossValidator, options.RestartPromotedTrials, data,
-                        scoring);
-                if (double.IsNaN(score) || double.IsInfinity(score))
-                {
-                    throw new InvalidOperationException($"The trial's score is {score}, so it cannot be ranked.");
-                }
-
-                // The search optimizer looks for the highest or the lowest value, whichever it was built for.
-                return ops.FromDouble(search.Maximize == scoring.HigherIsBetter ? score : -score);
+                double score = budget is not null
+                    ? ScoreBudgetedTrial(budget, values, install, options.CrossValidator, options.RestartPromotedTrials, data,
+                        scoring)
+                    : pruner is not null
+                        ? ScorePrunableTrial(pruner, search, install(values), data, scoring, cancellationToken)
+                        : ScoreTrial(install(values), options.CrossValidator, data, scoring);
+                return ScoreFor(search.Maximize, RequireRankable(score), scoring);
+            }
+            catch (HyperparameterOptimization.TrialPrunedException)
+            {
+                pruned = true;
+                throw;
             }
             catch (Exception ex)
             {
@@ -144,6 +153,12 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         {
             throw EveryTrialFailed(firstFailure.SourceException);
         }
+        catch (InvalidOperationException ex) when (pruned && !stopped)
+        {
+            throw new InvalidOperationException(
+                $"No hyperparameter trial finished, so there are no winning settings: {nameof(options.Pruner)} stopped them " +
+                "all. Give it a less strict threshold or more warm-up steps.", ex);
+        }
         catch (Exception) when (stopped && firstFailure is not null)
         {
             firstFailure.Throw();
@@ -159,6 +174,15 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         var (winner, winnerOptimizer) = install(result.BestParameters);
         return (result, winner, winnerOptimizer);
     }
+
+    private static double RequireRankable(double score)
+        => double.IsNaN(score) || double.IsInfinity(score)
+            ? throw new InvalidOperationException($"The trial's score is {score}, so it cannot be ranked.")
+            : score;
+
+    /// <summary>A score as someone sees it who looks for the highest or for the lowest value.</summary>
+    private static T ScoreFor(bool maximize, double score, TrialScoring scoring)
+        => MathHelper.GetNumericOperations<T>().FromDouble(maximize == scoring.HigherIsBetter ? score : -score);
 
     /// <summary>The optimizer options a search may change, or <c>null</c> when no optimizer trains the model.</summary>
     private object? OptimizerOptionsFor(IFullModel<T, TInput, TOutput> model, IOptimizer<T, TInput, TOutput> optimizer)

@@ -774,20 +774,18 @@ public class HyperparameterOptimizationDeepMathIntegrationTests
     // ========================================================================
 
     [Fact(Timeout = 120000)]
-    public async Task TrialPruner_ThresholdPruning_NeverAutoprunes()
+    public async Task TrialPruner_ThresholdPruning_StopsWhatMissesTheThreshold()
     {
-        // ThresholdPruning always returns false from ShouldPrune
-        // Must use CheckThreshold explicitly
         var pruner = new TrialPruner<double>(
             maximize: true,
             strategy: PruningStrategy.ThresholdPruning,
-            warmupSteps: 0);
+            warmupSteps: 2,
+            threshold: 0.5);
 
-        pruner.ReportAndCheckPrune("other", 1, 100.0);
-        pruner.ReportAndCheckPrune("other2", 1, 200.0);
-
-        bool shouldPrune = pruner.ReportAndCheckPrune("cur", 1, 0.0);
-        Assert.False(shouldPrune); // ThresholdPruning doesn't auto-prune
+        // The other trials don't matter, and the warm-up still holds.
+        Assert.False(pruner.ReportAndCheckPrune("cur", 1, 0.4));
+        Assert.True(pruner.ReportAndCheckPrune("cur", 2, 0.4));
+        Assert.False(pruner.ReportAndCheckPrune("cur", 3, 0.5));
     }
 
     [Fact(Timeout = 120000)]
