@@ -1,3 +1,5 @@
+using AiDotNet.Models.Inputs;
+
 namespace AiDotNet.Interfaces;
 
 /// <summary>
@@ -33,6 +35,10 @@ public interface ICrossValidator<T, TInput, TOutput>
     /// <param name="X">The input data containing the features.</param>
     /// <param name="y">The output data containing the targets.</param>
     /// <param name="optimizer">The optimizer to use for training the model on each fold.</param>
+    /// <param name="rowData">
+    /// Sample weights and other per-row training data, or null. Each fold trains on the entries of its own rows; the
+    /// fold scores are not weighted.
+    /// </param>
     /// <returns>A CrossValidationResult containing the results of the validation process.</returns>
     /// <remarks>
     /// <para>
@@ -61,5 +67,6 @@ public interface ICrossValidator<T, TInput, TOutput>
         IFullModel<T, TInput, TOutput> model,
         TInput X,
         TOutput y,
-        IOptimizer<T, TInput, TOutput> optimizer);
+        IOptimizer<T, TInput, TOutput> optimizer,
+        TrainingRowData<T, TInput, TOutput>? rowData = null);
 }

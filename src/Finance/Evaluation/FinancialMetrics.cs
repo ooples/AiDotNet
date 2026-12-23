@@ -214,6 +214,11 @@ public sealed class FinancialEvaluator<T>
         new InformationCoefficientMetric<T>(),
     ];
 
+    private readonly Dictionary<string, Exception> _failures = new(StringComparer.Ordinal);
+
+    /// <summary>The metrics that threw, by name. Their value is NaN.</summary>
+    internal IReadOnlyDictionary<string, Exception> Failures => _failures;
+
     /// <summary>Adds a metric to the default set (does not replace it).</summary>
     public void AddMetric(IFinancialMetric<T> metric)
     {
@@ -231,7 +236,12 @@ public sealed class FinancialEvaluator<T>
         {
             double v;
             try { v = m.Compute(predicted, actual); }
-            catch { v = double.NaN; }
+            catch (Exception ex)
+            {
+                v = double.NaN;
+                _failures[m.Name] = ex;
+            }
+
             results[m.Name] = v;
         }
 

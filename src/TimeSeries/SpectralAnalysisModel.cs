@@ -58,7 +58,7 @@ public partial class SpectralAnalysisModel<T> : TimeSeriesModelBase<T>
     /// <summary>
     /// The frequency values corresponding to each point in the periodogram.
     /// </summary>
-    [Buffer]
+    [AiDotNet.Attributes.FittedParameter(InputSized = true)]
     private Vector<T> _frequencies;
 
     /// <summary>

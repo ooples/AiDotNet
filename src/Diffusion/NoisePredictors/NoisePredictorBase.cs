@@ -29,12 +29,20 @@ namespace AiDotNet.Diffusion.NoisePredictors;
 /// extend this base class.
 /// </para>
 /// </remarks>
-public abstract partial class NoisePredictorBase<T> : INoisePredictor<T>, IModelShape,
+public abstract partial class NoisePredictorBase<T> : IRecordsUsedSeed, INoisePredictor<T>, IOwnTrainingSetup<T>, IModelShape,
     AiDotNet.Interfaces.IStreamingModelSerializer,
     AiDotNet.Models.Parameters.IParameterLayoutSource,
     AiDotNet.Models.Parameters.IParameterManifestProvider,
     AiDotNet.Models.Parameters.IParameterSurfaceLifecycle, IDisposable
 {
+    /// <summary>
+    /// Gets the seed the last random draws came from, or null when nothing was drawn or no seed was recorded.
+    /// </summary>
+    /// <remarks>
+    /// With no seed set, a random one is drawn and kept here. Setting the seed to this value repeats the run. It is saved and loaded with the rest of the state.
+    /// </remarks>
+    public int? UsedSeed { get; private protected set; }
+
     // --- declared state (ModelStateRegistry) ---
     // Identical in every model base because these bases are siblings over the same interfaces rather
     // than one hierarchy; the logic itself lives once in ModelStateRegistry/ModelStateEnvelope.
@@ -51,6 +59,7 @@ public abstract partial class NoisePredictorBase<T> : INoisePredictor<T>, IModel
     /// <param name="state">The registry to declare into.</param>
     protected virtual void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
     {
+        AiDotNet.Helpers.FitSeed.Declare(state, nameof(UsedSeed), () => UsedSeed, seed => UsedSeed = seed);
     }
     /// <summary>Generated state declarations for fields declared across this model's hierarchy.</summary>
     /// <param name="state">The registry to declare into.</param>
@@ -1240,11 +1249,12 @@ public abstract partial class NoisePredictorBase<T> : INoisePredictor<T>, IModel
         // Noise predictors are model roots but do not derive from NeuralNetworkBase, which normally
         // establishes the per-layer seed sequence. Reset here before any derived constructor builds
         // layers so an explicit predictor seed cannot fall through to the process-shared RNG.
-        LayerInitializationSeedScope.ResetForModelConstruction(seed);
+        // With no seed from anywhere, the predictor draws one and records it.
+        int usedSeed = AiDotNet.Helpers.FitSeed.Choose(seed ?? LayerInitializationSeedScope.AmbientFallbackSeed);
+        UsedSeed = usedSeed;
+        LayerInitializationSeedScope.ResetForModelConstruction(usedSeed);
         LossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
-        RandomGenerator = seed.HasValue
-            ? RandomHelper.CreateSeededRandom(seed.Value)
-            : RandomHelper.CreateSecureRandom();
+        RandomGenerator = RandomHelper.CreateSeededRandom(usedSeed);
         _compileHost = new AiDotNet.NeuralNetworks.CompiledModelHost<T>(
             shapeMode: AiDotNet.NeuralNetworks.SymbolicShapeMode.BatchDynamic,
             modelIdentity: GetType().FullName ?? GetType().Name);
@@ -2521,11 +2531,51 @@ public abstract partial class NoisePredictorBase<T> : INoisePredictor<T>, IModel
     public virtual void Train(Tensor<T> input, Tensor<T> expectedOutput)
     {
         ThrowIfDisposed();
-        // Compute gradients and apply them
+        // Unknown until this step reports it: the last step's loss, or zero, would pass for this one's.
+        _lastTrainingLoss = NumOps.FromDouble(double.NaN);
         var gradients = ComputeGradients(input, expectedOutput, LossFunction);
-        var learningRate = NumOps.FromDouble(1e-4);
-        ApplyGradients(gradients, learningRate);
+        SetParameters(AiDotNet.Optimizers.JoinedParameterStep<T>.Run(GetOrCreateTrainingOptimizer(), GetParameters(), gradients));
     }
+
+    private AiDotNet.Optimizers.AdamOptimizer<T, Tensor<T>, Tensor<T>>? _trainingOptimizer;
+
+    // Adam at a fixed 1e-4, as DDPM (Ho et al. 2020) trains its predictor.
+    private AiDotNet.Optimizers.AdamOptimizer<T, Tensor<T>, Tensor<T>> GetOrCreateTrainingOptimizer()
+        => _trainingOptimizer ??= new AiDotNet.Optimizers.AdamOptimizer<T, Tensor<T>, Tensor<T>>(
+            null,
+            new AiDotNet.Models.Options.AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
+            {
+                InitialLearningRate = 1e-4,
+                UseAdaptiveBetas = false,
+                UseAdaptiveLearningRate = false,
+                UseAMSGrad = false,
+            });
+
+    bool IOwnTrainingSetup<T>.DeclaresTrainingOptimizer => false;
+
+    // Predict needs a timestep, so a predictor on its own cannot be scored.
+    bool IOwnTrainingSetup<T>.HasValidationScore => false;
+
+    IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> IOwnTrainingSetup<T>.ResolveTrainingOptimizer()
+        => GetOrCreateTrainingOptimizer();
+
+    private T _lastTrainingLoss = MathHelper.GetNumericOperations<T>().Zero;
+
+    T IOwnTrainingSetup<T>.GetLastLoss() => _lastTrainingLoss;
+
+    /// <summary>
+    /// Reports the loss of the current training step, which training history, early stopping and learning-rate schedules read.
+    /// </summary>
+    /// <param name="loss">The value of the objective the gradients were taken of, averaged over the batch.</param>
+    /// <remarks>
+    /// Call it from <see cref="ComputeGradients"/> when that takes its gradients some other way than with
+    /// <see cref="ComputeGradientsWithTape"/>, which reports its loss itself. The loss of a step that reports none is NaN.
+    /// <para><b>For Beginners:</b> The loss says how far off the model still is. Reporting it lets the library show you
+    /// whether training is working.</para>
+    /// </remarks>
+    protected void ReportTrainingLoss(T loss) => _lastTrainingLoss = loss;
+
+    void IOwnTrainingSetup<T>.EndTrainingEpoch(T epochLoss) => _trainingOptimizer?.OnEpochEnd();
 
     /// <inheritdoc />
     /// <remarks>
@@ -2789,7 +2839,7 @@ public abstract partial class NoisePredictorBase<T> : INoisePredictor<T>, IModel
         using var writer = new BinaryWriter(stream, Encoding.UTF8, leaveOpen: true);
 
         // Save version for future compatibility
-        writer.Write(1); // Version 1
+        writer.Write(2); // Version 2 adds the recorded seed after the weights.
 
         // Save architecture info
         writer.Write(InputChannels);
@@ -2800,6 +2850,8 @@ public abstract partial class NoisePredictorBase<T> : INoisePredictor<T>, IModel
         // Per-tensor, not GetParameters(): the flat vector is a second resident copy of every weight and
         // cannot exist past int.MaxValue scalars. The reader below has accepted this block all along.
         AiDotNet.Models.Parameters.ChunkedParameterPayload<T>.Write(writer, GetParameterChunks());
+        writer.Write(UsedSeed.HasValue);
+        if (UsedSeed is int seed) writer.Write(seed);
         writer.Flush();
         stream.Flush();
     }
@@ -2820,7 +2872,7 @@ public abstract partial class NoisePredictorBase<T> : INoisePredictor<T>, IModel
 
         // Read version
         var version = reader.ReadInt32();
-        if (version != 1)
+        if (version is not (1 or 2))
             throw new InvalidOperationException($"Unsupported model version: {version}");
 
         // Read and validate architecture info
@@ -2838,6 +2890,9 @@ public abstract partial class NoisePredictorBase<T> : INoisePredictor<T>, IModel
         }
 
         AiDotNet.Models.Parameters.ChunkedParameterPayload<T>.Restore(reader, GetType(), SetParameterChunks, SetParameters, SavedArchitectureNote);
+
+        // Older direct checkpoints carry no seed. Never attribute loaded weights to the receiver's constructor.
+        UsedSeed = version >= 2 && reader.ReadBoolean() ? reader.ReadInt32() : null;
     }
 
     #endregion
@@ -3066,6 +3121,7 @@ public abstract partial class NoisePredictorBase<T> : INoisePredictor<T>, IModel
     /// requiring a Forward override.
     /// </param>
     /// <returns>Dictionary mapping each parameter tensor to its gradient.</returns>
+    /// <remarks>The loss is reported with <see cref="ReportTrainingLoss"/>.</remarks>
     public Dictionary<Tensor<T>, Tensor<T>> ComputeGradientsWithTape(
         Tensor<T> input,
         Tensor<T> target,
@@ -3074,7 +3130,7 @@ public abstract partial class NoisePredictorBase<T> : INoisePredictor<T>, IModel
         Func<Tensor<T>, Tensor<T>>? forwardBuilder = null)
     {
         var result = new Dictionary<Tensor<T>, Tensor<T>>();
-        AiDotNet.Training.TapeGradients<T>.Of(
+        T loss = AiDotNet.Training.TapeGradients<T>.Of(
             () =>
             {
                 var predicted = forwardBuilder is not null ? forwardBuilder(input) : Forward(input);
@@ -3096,6 +3152,7 @@ public abstract partial class NoisePredictorBase<T> : INoisePredictor<T>, IModel
                 foreach (var entry in gradients)
                     result[entry.Key] = new Tensor<T>(entry.Value.ToArray(), entry.Value.Shape.ToArray());
             });
+        ReportTrainingLoss(loss);
         return result;
     }
     /// <summary>
