@@ -57,21 +57,6 @@ internal sealed class TapeReachabilityProbe<T> : IDisposable
     /// <summary>The probe armed for the current async flow, or null when none is.</summary>
     internal static TapeReachabilityProbe<T>? Current => Scope.Value;
 
-    /// <summary>
-    /// Adds the armed probe's tensors to the ones a step differentiates, or null when no probe asks. An armed probe
-    /// only ever adds questions: its tensors are differentiated, never updated.
-    /// </summary>
-    internal static Func<IReadOnlyList<Tensor<T>>, IReadOnlyList<Tensor<T>>>? WidenSources
-        => Current is { Requested.Count: > 0 } probe
-            ? parameters =>
-            {
-                var widened = new List<Tensor<T>>(parameters.Count + probe.Requested.Count);
-                widened.AddRange(parameters);
-                widened.AddRange(probe.Requested);
-                return widened;
-            }
-            : null;
-
     /// <summary>The tensors whose reachability is being asked about.</summary>
     internal IReadOnlyList<Tensor<T>> Requested { get; }
 

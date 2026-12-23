@@ -21431,7 +21431,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
 
             RegularizeGradients = isDistributed ? OptimizerRegularizer(opt) : null,
             ModelGradientClip = isDistributed && clipCustomObjective ? MaxGradNormValue : 0.0,
-            GradientSources = TapeReachabilityProbe<T>.WidenSources,
+            GradientSources = Training.TapeTrainingStepper<T>.ReachabilitySources,
             OnTapeGradients = gradients =>
             {
                 probe?.Record(this, gradients);
