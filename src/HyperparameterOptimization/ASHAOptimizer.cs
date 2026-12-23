@@ -71,7 +71,8 @@ public class ASHAOptimizer<T, TInput, TOutput> : HyperparameterOptimizerBase<T, 
         if (promotionThreshold <= 0 || promotionThreshold > 1)
             throw new ArgumentException("promotionThreshold must be in (0, 1].", nameof(promotionThreshold));
 
-        _random = seed.HasValue ? RandomHelper.CreateSeededRandom(seed.Value) : RandomHelper.CreateSecureRandom();
+        _random = AiDotNet.Helpers.FitSeed.Start(seed, out int usedSeed);
+        UsedSeed = usedSeed;
         _numOps = MathHelper.GetNumericOperations<T>();
         _maxResource = maxResource;
         _reductionFactor = reductionFactor;

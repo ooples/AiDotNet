@@ -30,8 +30,16 @@ namespace AiDotNet.Genetics;
 /// </para>
 /// </remarks>
 public abstract partial class GeneticBase<T, TInput, TOutput> :
-    IGeneticAlgorithm<T, TInput, TOutput, ModelIndividual<T, TInput, TOutput, ModelParameterGene<T>>, ModelParameterGene<T>>
+    IRecordsUsedSeed, IGeneticAlgorithm<T, TInput, TOutput, ModelIndividual<T, TInput, TOutput, ModelParameterGene<T>>, ModelParameterGene<T>>
 {
+    /// <summary>
+    /// Gets the seed the last random draws came from, or null when nothing was drawn or no seed was recorded.
+    /// </summary>
+    /// <remarks>
+    /// With no seed set, a random one is drawn and kept here. Setting the seed to this value repeats the run. It is saved and loaded with the rest of the state.
+    /// </remarks>
+    public int? UsedSeed { get; private protected set; }
+
     // --- declared state (ModelStateRegistry) ---
     // Identical in every model base because these bases are siblings over the same interfaces rather
     // than one hierarchy; the logic itself lives once in ModelStateRegistry/ModelStateEnvelope.
@@ -48,6 +56,7 @@ public abstract partial class GeneticBase<T, TInput, TOutput> :
     /// <param name="state">The registry to declare into.</param>
     protected virtual void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
     {
+        AiDotNet.Helpers.FitSeed.Declare(state, nameof(UsedSeed), () => UsedSeed, seed => UsedSeed = seed);
     }
     /// <summary>Generated state declarations for fields declared across this model's hierarchy.</summary>
     /// <param name="state">The registry to declare into.</param>
@@ -107,6 +116,7 @@ public abstract partial class GeneticBase<T, TInput, TOutput> :
     internal void UseSeed(int seed)
     {
         Random = RandomHelper.CreateSeededRandom(seed);
+        UsedSeed = seed;
     }
 
     /// <summary>
@@ -147,7 +157,8 @@ public abstract partial class GeneticBase<T, TInput, TOutput> :
         FitnessCalculator = fitnessCalculator;
         Population = new List<ModelIndividual<T, TInput, TOutput, ModelParameterGene<T>>>();
         GeneticParams = new GeneticParameters();
-        Random = RandomHelper.CreateSecureRandom();
+        Random = AiDotNet.Helpers.FitSeed.Start(null, out int usedSeed);
+        UsedSeed = usedSeed;
         CrossoverOperators = new Dictionary<string, Func<ModelIndividual<T, TInput, TOutput, ModelParameterGene<T>>, ModelIndividual<T, TInput, TOutput, ModelParameterGene<T>>, double, ICollection<ModelIndividual<T, TInput, TOutput, ModelParameterGene<T>>>>>();
         MutationOperators = new Dictionary<string, Func<ModelIndividual<T, TInput, TOutput, ModelParameterGene<T>>, double, ModelIndividual<T, TInput, TOutput, ModelParameterGene<T>>>>();
         EvolutionStopwatch = new Stopwatch();
@@ -1536,7 +1547,7 @@ public abstract partial class GeneticBase<T, TInput, TOutput> :
             writer.Write(modelData.Length);
             writer.Write(modelData);
 
-            return ms.ToArray();
+            return AiDotNet.Models.ModelStateEnvelope.AppendOwned(DeclaredState, ms.ToArray());
         }
     }
 
