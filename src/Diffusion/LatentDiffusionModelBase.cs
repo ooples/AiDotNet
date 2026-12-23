@@ -949,6 +949,10 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
         // behavior when no inpainting mask is supplied. This matches the
         // UNet's channel expectation without fabricating false context.
         int unetChannels = NoisePredictor.InputChannels;
+        // Zeros in place of missing latent channels would hide a wrong input.
+        if (sample.Rank == 4 && sample.Shape[1] != LatentChannels && sample.Shape[1] != unetChannels)
+            throw new ArgumentException(
+                $"{GetType().Name.Split('`')[0]} denoises latents of {LatentChannels} channels; got [{string.Join(", ", sample._shape)}].", nameof(noisySample));
         if (sample.Rank == 4 && sample.Shape[1] < unetChannels)
         {
             int extraChannels = unetChannels - sample.Shape[1];

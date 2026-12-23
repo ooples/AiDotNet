@@ -21,7 +21,7 @@ namespace AiDotNet.Diffusion.StyleTransfer;
 /// <see cref="ContentQuery"/>, <see cref="StyleKey"/>, <see cref="StyleValue"/> and
 /// <see cref="TimestepFraction"/> before each UNet call. A reference left null means "nothing to
 /// blend against", and that projection passes through untouched rather than being blended against a
-/// stale tensor from the previous step.
+/// stale tensor from the previous step. A reference of another shape than the projection is refused.
 /// </para>
 /// <para>
 /// <b>No gradient tape.</b> UniVST is training-free — it steers a frozen model and never
@@ -69,7 +69,7 @@ public class UniVSTQkvTransform<T> : IQkvTransform<T>
     {
         if (query == null) throw new ArgumentNullException(nameof(query));
         var content = ContentQuery;
-        if (content == null || content.Length != query.Length) return query;
+        if (content == null) return query;
 
         return _stylization.BlendQuery(query, content);
     }
@@ -93,7 +93,7 @@ public class UniVSTQkvTransform<T> : IQkvTransform<T>
         // Outside the ramp window the paper applies no key/value alignment at all, so the projection
         // must pass through rather than being blended at the clamped end-point beta.
         if (!_stylization.IsKeyValueAdaInActive(TimestepFraction)) return projection;
-        if (reference == null || reference.Length != projection.Length) return projection;
+        if (reference == null) return projection;
 
         return _stylization.BlendKeyValue(projection, reference, TimestepFraction);
     }
