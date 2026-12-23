@@ -11,8 +11,6 @@ namespace AiDotNet.VisionLanguage.Interfaces;
 /// chain-of-thought supervision to decompose complex visual reasoning tasks.
 /// Architectures include:
 /// <list type="bullet">
-/// <item>QVQ/Kimi-VL: MoE language models with visual reasoning alignment</item>
-/// <item>Skywork R1V: Cross-modal transfer of text reasoning to vision</item>
 /// <item>LLaVA-CoT: Chain-of-thought fine-tuning on visual instruction data</item>
 /// </list>
 /// </para>

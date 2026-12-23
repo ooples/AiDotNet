@@ -1781,8 +1781,6 @@ internal static class OptionsFidelityBaselines
             "AiDotNet.VisionLanguage.Medical.PathVLMOptions",
             "AiDotNet.VisionLanguage.Medical.RadFMOptions",
             "AiDotNet.VisionLanguage.Reasoning.LLaVACoTOptions",
-            "AiDotNet.VisionLanguage.Reasoning.SkyworkR1V2Options",
-            "AiDotNet.VisionLanguage.Reasoning.SkyworkR1VOptions",
             "AiDotNet.VisionLanguage.RemoteSensing.GeoChatOptions",
             "AiDotNet.VisionLanguage.RemoteSensing.RSGPTOptions",
             "AiDotNet.VisionLanguage.RemoteSensing.SkyEyeGPTOptions",

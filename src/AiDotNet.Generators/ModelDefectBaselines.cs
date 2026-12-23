@@ -214,8 +214,6 @@ internal static class ModelDefectBaselines
             "AiDotNet.VisionLanguage.Medical.PathVLM<T>",
             "AiDotNet.VisionLanguage.Medical.RadFM<T>",
             "AiDotNet.VisionLanguage.Reasoning.LLaVACoT<T>",
-            "AiDotNet.VisionLanguage.Reasoning.SkyworkR1V<T>",
-            "AiDotNet.VisionLanguage.Reasoning.SkyworkR1V2<T>",
             "AiDotNet.VisionLanguage.RemoteSensing.GeoChat<T>",
             "AiDotNet.VisionLanguage.RemoteSensing.RSGPT<T>",
             "AiDotNet.VisionLanguage.RemoteSensing.SkyEyeGPT<T>",

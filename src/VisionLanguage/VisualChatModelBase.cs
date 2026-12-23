@@ -166,6 +166,12 @@ public abstract partial class VisualChatModelBase<T> : VisionLanguageModelBase<T
         return GeneratedTextBuilder.Text(sequence, Tokenizer, decoding.StopSequences, trim: true);
     }
 
+    /// <summary>The tokenizer with <see cref="OwnTokens"/>; overridden by a model whose own tokens follow its tokenizer's.</summary>
+    private protected virtual ITokenizer AddOwnTokens(ITokenizer tokenizer) =>
+        OwnTokens is { Count: > 0 } own && tokenizer is not ExtendedTokenizer
+            ? new ExtendedTokenizer(tokenizer, own, Vocabulary - own.Count)
+            : tokenizer;
+
     /// <summary>Answers a question that follows an earlier conversation. Unlike <see cref="GetResponseAsync"/> the conversation can
     /// hold everything the model reads, such as point clouds.</summary>
     /// <param name="conversation">The questions and answers so far, with what was shown with them.</param>
@@ -429,8 +435,7 @@ public abstract partial class VisualChatModelBase<T> : VisionLanguageModelBase<T
             ?? _savedTokenizer?.ToTokenizer()
             ?? (PretrainedSource is { } source ? PretrainedFiles.OpenTokenizer(source) : null)
             ?? throw new InvalidOperationException($"{ModelId} needs a tokenizer for text: set Pretrained or Tokenizer in its options.");
-        if (OwnTokens is { Count: > 0 } own && tokenizer is not ExtendedTokenizer)
-            tokenizer = new ExtendedTokenizer(tokenizer, own, Vocabulary - own.Count);
+        tokenizer = AddOwnTokens(tokenizer);
         if (tokenizer.VocabularySize > Vocabulary)
             throw new InvalidOperationException(
                 $"The tokenizer has {tokenizer.VocabularySize} tokens, but the model reads {Vocabulary}.");

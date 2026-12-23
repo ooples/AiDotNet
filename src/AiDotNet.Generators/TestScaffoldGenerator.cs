@@ -125,7 +125,6 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
         "Eagle", "Eagle25", "Mantis", "Maya",
         "MiniCPMo", "MiniCPMV", "Molmo", "Monkey", "Moondream",
         "NVLM", "Ovis", "VILA", "VILAU", "PathVLM", "RadFM",
-        "SkyworkR1V", "SkyworkR1V2",
         "GeoChat", "RSGPT", "SkyEyeGPT",
         // SmartEdit pairs a 7B MLLM with the full Stable Diffusion U-Net (320 base channels,
         // {1,2,4,4}), so its fixture built ~860M fp64 weights and both LatentDiffusion invariants
@@ -4815,7 +4814,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
         "LLaVA", "Ferret", "Groma", "Shikra", "AquilaVL", "Aria",
         "Cambrian", "Dragonfly", "Eagle", "Mantis", "Maya", "MiniCPM",
         "Molmo", "Monkey", "Moondream", "NVLM", "Ovis", "VILA",
-        "PathVLM", "RadFM", "QVQ", "SkyworkR1V", "GeoChat", "RSGPT", "SkyEyeGPT",
+        "PathVLM", "RadFM", "QVQ", "GeoChat", "RSGPT", "SkyEyeGPT",
         // InstructionTuned VLMs that also resolve a 14-patch SigLIP / ViT-L
         // encoder via ComputeVisualPatchSize (Gemma3: 896/sqrt(4096)=14,
         // DeepSeekVL/2: ViT-L/14, InternVL family: ViT-L/14, Llama32Vision:
@@ -12206,6 +12205,18 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "NumDecoderLayers = 2, KeyValueRank = 8, PositionFreeHeadDim = 4, RotaryHeadDim = 4, ValueHeadDim = 8, NumExperts = 4, " +
                     "NumSharedExperts = 1, ExpertFfnDim = 16, NumExpertsPerToken = 2, VocabSize = 32, MaxSequenceLength = 256, MaxVisualTokens = 8 })";
             }
+            else if (model.ClassName is "SkyworkR1V" or "SkyworkR1V2" && model.TypeParameterCount == 1)
+            {
+                // The published topology with small widths: tiles of 28 px in 7 px patches, an image of two tiles and the thumbnail.
+                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
+                    "inputType: AiDotNet.Enums.InputType.ThreeDimensional, " +
+                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.TextGeneration, " +
+                    "inputHeight: 28, inputWidth: 56, inputDepth: 3, outputSize: 32), " +
+                    $"new AiDotNet.VisionLanguage.Reasoning.{model.ClassName}Options {{ ImageSize = 28, PatchSize = 7, VisionDim = 16, VisionNumHeads = 2, " +
+                    "VisionFfnDim = 32, NumVisionLayers = 2, DecoderDim = 32, DecoderNumHeads = 4, DecoderNumKeyValueHeads = 2, DecoderFfnDim = 64, " +
+                    "NumDecoderLayers = 2, VocabSize = 32, MaxSequenceLength = 256, MaxVisualTokens = 12, " +
+                    "TrainedParts = AiDotNet.VisionLanguage.Reasoning.SkyworkTrainedParts.All, DropPathRate = 0 })";
+            }
             else if (model.ClassName == "LLaVANeXT" && model.TypeParameterCount == 1)
             {
                 // The published topology with small widths: tiles of 28 px in 7 px patches, an image of two tiles.
@@ -15491,7 +15502,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                 sb.AppendLine("    protected override int[] InputShape => new[] { 2, 3, 32, 32 };");
                 sb.AppendLine("    protected override int[] OutputShape => new[] { 4 };");
             }
-            else if (model.ClassName is "LLaVANeXT" or "Qwen2VL" or "QVQ72B" or "KimiVL" or "KimiVLThinking")
+            else if (model.ClassName is "LLaVANeXT" or "Qwen2VL" or "QVQ72B" or "KimiVL" or "KimiVLThinking" or "SkyworkR1V" or "SkyworkR1V2")
             {
                 sb.AppendLine("    protected override int[] InputShape => new[] { 3, 28, 56 };");
                 sb.AppendLine("    protected override int[] OutputShape => new[] { 1, 32 };");
