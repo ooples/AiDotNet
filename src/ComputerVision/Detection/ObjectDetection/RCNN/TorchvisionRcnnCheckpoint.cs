@@ -90,7 +90,8 @@ internal static class TorchvisionRcnnCheckpoint
     internal static IEnumerable<LayerBase<T>> FirstLayers<T>(ResNetTrunk<T> trunk, int count)
     {
         if (count < 1) return Array.Empty<LayerBase<T>>();
-        return new LayerBase<T>[] { trunk.StemConv, trunk.StemNorm }.Concat(trunk.Stages.Take(count - 1).SelectMany(stage => stage)
+        return new LayerBase<T>[] { trunk.StemConv, trunk.StemNorm }
+            .Concat(trunk.LaterStem.SelectMany(layer => new LayerBase<T>[] { layer.Conv, layer.Norm })).Concat(trunk.Stages.Take(count - 1).SelectMany(stage => stage)
             .SelectMany(block => new LayerBase<T>?[]
             {
                 block.Conv1, block.Norm1, block.Conv2, block.Norm2, block.Conv3, block.Norm3, block.DownsampleConv, block.DownsampleNorm,

@@ -30,6 +30,9 @@ public class ResNetBackboneOptions : DetectionBackboneOptions
     /// <summary>Whether a bottleneck block strides in its first 1x1 convolution (Detectron2) instead of its 3x3.</summary>
     internal bool DownsampleInFirstConvolution { get; set; }
 
+    /// <summary>The "vd" ResNet of RT-DETR: a stem of three 3x3 convolutions and average-pooled shortcuts.</summary>
+    internal bool DeepStem { get; set; }
+
     /// <summary>
     /// Throws when a value on this instance cannot produce a working backbone.
     /// </summary>

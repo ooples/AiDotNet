@@ -14,8 +14,10 @@ namespace AiDotNet.NeuralNetworks;
 /// paper and in torchvision's default).</param>
 /// <param name="StrideInFirstConvolution">A bottleneck block strides in its first 1×1 convolution (the paper's Caffe models,
 /// Detectron2's <c>STRIDE_IN_1X1</c>) instead of its 3×3. The weights keep their shapes.</param>
+/// <param name="DeepStem">The "vd" ResNet of PaddleDetection and RT-DETR (He et al. 2019, "Bag of Tricks"): three 3×3 stem
+/// convolutions, a 2×2 average-pool before a strided projection shortcut, and a projection in every stage's first block.</param>
 internal sealed record ResNetTrunkConfiguration(int[] BlockCounts, bool Bottleneck, int InputChannels = 3,
-    int[]? Widths = null, bool ZeroInitResidual = false, bool StrideInFirstConvolution = false)
+    int[]? Widths = null, bool ZeroInitResidual = false, bool StrideInFirstConvolution = false, bool DeepStem = false)
 {
     public int[] StageWidths { get; } = Widths ?? new[] { 64, 64, 128, 256, 512 };
 
@@ -70,8 +72,14 @@ internal sealed class ResNetTrunk<T>
             initializationStrategy: new Initialization.ZeroInitializationStrategy<T>(), biasMode: Enums.BiasMode.Never));
         BatchNormalizationLayer<T> Norm(int channels) => Own(new BatchNormalizationLayer<T>(channels, 1e-5, 0.9));
 
-        StemConv = Conv(c.InputChannels, c.StageWidths[0], 7, 2);
-        StemNorm = Norm(c.StageWidths[0]);
+        int stem = c.DeepStem ? c.StageWidths[0] / 2 : c.StageWidths[0];
+        StemConv = Conv(c.InputChannels, stem, c.DeepStem ? 3 : 7, 2);
+        StemNorm = Norm(stem);
+        if (c.DeepStem)
+        {
+            LaterStem.Add((Conv(stem, stem, 3, 1), Norm(stem)));
+            LaterStem.Add((Conv(stem, c.StageWidths[0], 3, 1), Norm(c.StageWidths[0])));
+        }
         int inputs = c.StageWidths[0];
         for (int s = 0; s < 4; s++)
         {
@@ -86,8 +94,8 @@ internal sealed class ResNetTrunk<T>
                         Conv(width, outputs, 1, 1), Norm(outputs), null, null)
                     : new Block(Conv(inputs, width, 3, stride), Norm(width), Conv(width, outputs, 3, 1), Norm(outputs),
                         null, null, null, null);
-                if (stride != 1 || inputs != outputs)
-                    block = block with { DownsampleConv = Conv(inputs, outputs, 1, stride), DownsampleNorm = Norm(outputs) };
+                if (stride != 1 || inputs != outputs || (c.DeepStem && b == 0))
+                    block = block with { DownsampleConv = Conv(inputs, outputs, 1, c.DeepStem ? 1 : stride), PoolShortcut = c.DeepStem && stride != 1, DownsampleNorm = Norm(outputs) };
                 stage.Add(block);
                 inputs = outputs;
             }
@@ -103,6 +111,9 @@ internal sealed class ResNetTrunk<T>
         ConvolutionalLayer<T>? DownsampleConv, BatchNormalizationLayer<T>? DownsampleNorm)
     {
         public BatchNormalizationLayer<T> LastNorm => Norm3 ?? Norm2;
+
+        /// <summary>Whether a 2×2 average-pool halves the shortcut before its projection.</summary>
+        public bool PoolShortcut { get; init; }
     }
 
     public ResNetTrunkConfiguration Configuration { get; }
@@ -113,12 +124,16 @@ internal sealed class ResNetTrunk<T>
     public IReadOnlyList<LayerBase<T>> OwnedLayers => _owned;
     public ConvolutionalLayer<T> StemConv { get; }
     public BatchNormalizationLayer<T> StemNorm { get; }
+
+    /// <summary>The second and third stem convolutions of a <see cref="ResNetTrunkConfiguration.DeepStem"/>.</summary>
+    public List<(ConvolutionalLayer<T> Conv, BatchNormalizationLayer<T> Norm)> LaterStem { get; } = new();
     public List<List<Block>> Stages { get; } = new();
 
     /// <summary>The stem: convolution, BatchNorm, ReLU and the padded max-pool, on <c>[B, C, H, W]</c>.</summary>
     public Tensor<T> Stem(Tensor<T> image)
     {
         var x = _engine.ReLU(StemNorm.Forward(StemConv.Forward(image)));
+        foreach (var (conv, norm) in LaterStem) x = _engine.ReLU(norm.Forward(conv.Forward(x)));
         return AiDotNet.ComputerVision.CvTensorOps<T>.MaxPoolPadded(x, kernelSize: 3, stride: 2, padding: 1);
     }
 
@@ -142,7 +157,8 @@ internal sealed class ResNetTrunk<T>
         if (block.Conv3 is not null && block.Norm3 is not null)
             y = block.Norm3.Forward(block.Conv3.Forward(_engine.ReLU(y)));
         var identity = block.DownsampleConv is not null && block.DownsampleNorm is not null
-            ? block.DownsampleNorm.Forward(block.DownsampleConv.Forward(input))
+            ? block.DownsampleNorm.Forward(block.DownsampleConv.Forward(
+                block.PoolShortcut ? AiDotNet.ComputerVision.CvTensorOps<T>.AveragePool2x2Ceil(input) : input))
             : input;
         return _engine.ReLU(_engine.TensorAdd(y, identity));
     }
@@ -150,6 +166,7 @@ internal sealed class ResNetTrunk<T>
     private IEnumerable<(string Name, ConvolutionalLayer<T> Conv, BatchNormalizationLayer<T> Norm)> Named()
     {
         yield return ("conv1", StemConv, StemNorm);
+        for (int i = 0; i < LaterStem.Count; i++) yield return ($"stem{i + 2}.conv1", LaterStem[i].Conv, LaterStem[i].Norm);
         for (int s = 0; s < Stages.Count; s++)
             for (int b = 0; b < Stages[s].Count; b++)
             {
@@ -177,8 +194,11 @@ internal sealed class ResNetTrunk<T>
         foreach (var (_, conv, norm) in Named())
         {
             int outputs = conv.OutputDepth, inputs = conv.InputDepth, k = conv.KernelSize;
-            conv.SetParameters(TextToSpeech.CodecBased.TorchParameters.Gaussian<T>(random, outputs * inputs * k * k,
-                Math.Sqrt(2.0 / ((double)outputs * k * k))));
+            // The authors of the deep-stem trunk leave PyTorch's default start: uniform within 1 / sqrt(fan-in).
+            conv.SetParameters(Configuration.DeepStem
+                ? Uniform(random, outputs * inputs * k * k, 1.0 / Math.Sqrt((double)inputs * k * k))
+                : TextToSpeech.CodecBased.TorchParameters.Gaussian<T>(random, outputs * inputs * k * k,
+                    Math.Sqrt(2.0 / ((double)outputs * k * k))));
             TextToSpeech.CodecBased.TorchParameters.BatchNorm(norm, Fill(norm, 1.0), new double[outputs], new double[outputs], Fill(norm, 1.0));
         }
         if (Configuration.ZeroInitResidual)
@@ -189,6 +209,13 @@ internal sealed class ResNetTrunk<T>
             }
         double[] Fill(BatchNormalizationLayer<T> norm, double value)
             => Enumerable.Repeat(value, norm.GetGamma().Length).ToArray();
+    }
+
+    private static Vector<T> Uniform(Random random, int count, double bound)
+    {
+        var values = new Tensor<T>(new[] { count });
+        AiDotNet.ComputerVision.CvTensorOps<T>.FillUniform(values, random, bound);
+        return new Vector<T>(values.ToArray());
     }
 
     /// <summary>Loads a torchvision ResNet state dict (<c>conv1</c>, <c>bn1</c>, <c>layerN.i.convK</c>,

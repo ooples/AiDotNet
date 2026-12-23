@@ -41,7 +41,11 @@ internal class Conv2D<T> : IParameterSource<T>, IParameterChunkSource<T>, IParam
     private readonly int _stride;
     private readonly int _padding;
 
-    public Conv2D(int inChannels, int outChannels, int kernelSize, int stride = 1, int padding = 0)
+    /// <param name="bias">
+    /// False for a convolution without a bias whose weights exist at once and start as PyTorch's do, uniform within
+    /// 1 / sqrt(fan-in).
+    /// </param>
+    public Conv2D(int inChannels, int outChannels, int kernelSize, int stride = 1, int padding = 0, bool bias = true)
     {
         if (inChannels <= 0) throw new ArgumentOutOfRangeException(nameof(inChannels));
         if (outChannels <= 0) throw new ArgumentOutOfRangeException(nameof(outChannels));
@@ -54,8 +58,16 @@ internal class Conv2D<T> : IParameterSource<T>, IParameterChunkSource<T>, IParam
         _kernelSize = kernelSize;
         _stride = stride;
         _padding = padding;
-        _layer = new ConvolutionalLayer<T>(outChannels, kernelSize, stride, padding,
-            (Interfaces.IActivationFunction<T>?)null);
+        if (bias)
+        {
+            _layer = new ConvolutionalLayer<T>(outChannels, kernelSize, stride, padding,
+                (Interfaces.IActivationFunction<T>?)null);
+            return;
+        }
+
+        _layer = ConvolutionalLayer<T>.WithInputDepth(inChannels, outChannels, kernelSize, stride, padding,
+            initializationStrategy: new Initialization.ZeroInitializationStrategy<T>(), biasMode: Enums.BiasMode.Never);
+        CvTensorOps<T>.FillUniform(_layer.GetFilters(), LayerInitializationSeedScope.NextRandom(), 1.0 / Math.Sqrt((double)inChannels * kernelSize * kernelSize));
     }
 
     public Tensor<T> Forward(Tensor<T> input)

@@ -712,6 +712,18 @@ internal static class CvTensorOps<T>
     public static Tensor<T> ConcatChannels(Tensor<T> first, Tensor<T> second)
         => Engine.TensorConcatenate(new[] { first, second }, 1);
 
+    /// <summary>
+    /// <c>AvgPool2d(2, 2, ceil_mode=True)</c>: a last row or column without a partner is averaged over the values it has.
+    /// </summary>
+    internal static Tensor<T> AveragePool2x2Ceil(Tensor<T> x)
+    {
+        // Repeating an unpaired edge leaves the mean of its window unchanged.
+        for (int axis = 2; axis < 4; axis++)
+            if (x.Shape[axis] % 2 != 0)
+                x = Engine.TensorConcatenate(new[] { x, Engine.TensorNarrow(x, axis, x.Shape[axis] - 1, 1) }, axis);
+        return Engine.AvgPool2D(x, new[] { 2, 2 }, new[] { 2, 2 });
+    }
+
     /// <summary>Fills a parameter tensor with draws from U(-<paramref name="bound"/>, <paramref name="bound"/>), in storage order.</summary>
     internal static void FillUniform(Tensor<T> tensor, Random random, double bound)
     {
