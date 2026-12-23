@@ -128,6 +128,8 @@ public partial class UniVS<T> : Common.VideoSegmentationBase<T>, AiDotNet.Interf
         : base(architecture, optimizer, lossFunction, Validated(options ??= new UniVSOptions()).NumClasses, maxTrackedObjects: 256)
     {
         _options = options; Options = _options;
+        // The network clips at the solver's full-model norm, so the step has one bound and not min(MaxGradNorm, 1).
+        MaxGradNorm = NumOps.FromDouble(_options.MaxGradNorm);
         _modelSize = _options.ModelSize;
         _lossFunction = lossFunction;
         _configuration = CreateConfiguration(_options, _height, _width, _channels);
@@ -199,8 +201,8 @@ public partial class UniVS<T> : Common.VideoSegmentationBase<T>, AiDotNet.Interf
 
     /// <summary>
     /// Builds the optimizer used when the constructor was given none: UniVS's detectron2 solver (configs/univs/Base.yaml:
-    /// AdamW at 5e-5 with weight decay 0.05, BACKBONE_MULTIPLIER 0.1, full-model gradient clipping at 0.01; detectron2's
-    /// WEIGHT_DECAY_NORM and WEIGHT_DECAY_EMBED of 0).
+    /// AdamW at 5e-5 with weight decay 0.05, BACKBONE_MULTIPLIER 0.1, full-model gradient clipping at <c>MaxGradNorm</c>
+    /// (0.01); detectron2's WEIGHT_DECAY_NORM and WEIGHT_DECAY_EMBED of 0).
     /// </summary>
     /// <remarks>
     /// The set-prediction loss uses Hungarian matching, so a small parameter change can flip an assignment and produce
@@ -209,7 +211,7 @@ public partial class UniVS<T> : Common.VideoSegmentationBase<T>, AiDotNet.Interf
     protected override IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> CreateDefaultOptimizer()
     {
         if (_network is null) return base.CreateDefaultOptimizer();
-        var solver = new Common.DetectronSolver(5e-5, 0.05, BackboneMultiplier: 0.1, ClipValue: 0.01, NoNormDecay: true, NoEmbeddingDecay: true);
+        var solver = new Common.DetectronSolver(5e-5, 0.05, BackboneMultiplier: 0.1, ClipValue: _options.MaxGradNorm, NoNormDecay: true, NoEmbeddingDecay: true);
         var spec = _network.Spec;
         var embeddings = new[] { spec.QueryFeaturesIndex, spec.QueryEmbedIndex, spec.LevelIndex }
             .Where(index => index >= 0).Select(index => _network.DecoderLayers[index]);

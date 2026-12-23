@@ -17,6 +17,7 @@ public class UniVSOptions : SegmentationModelOptions
         NumClasses = 80;
         DropRate = 0.1;
         ModelSize = UniVSModelSize.R50;
+        MaxGradNorm = 0.01;   // configs/univs/Base.yaml SOLVER.CLIP_GRADIENTS.CLIP_VALUE (full_model)
     }
 
     /// <summary>Initializes a new instance by copying from another instance.</summary>

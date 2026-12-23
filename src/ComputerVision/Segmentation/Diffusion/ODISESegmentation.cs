@@ -141,6 +141,7 @@ public partial class ODISESegmentation<T> : Common.PanopticSegmentationBase<T>, 
     {
         options.Validate();
         _options = options; Options = _options;
+        MaxGradNorm = NumOps.FromDouble(options.MaxGradNorm);
         _lossFunction = lossFunction;
         InitializeLayers();
     }
@@ -167,6 +168,7 @@ public partial class ODISESegmentation<T> : Common.PanopticSegmentationBase<T>, 
         _textEncoder = textEncoder ?? throw new ArgumentNullException(nameof(textEncoder));
         options.Validate();
         _options = options; Options = _options;
+        MaxGradNorm = NumOps.FromDouble(options.MaxGradNorm);
         _lossFunction = lossFunction;
         InitializeLayers();
     }
@@ -191,6 +193,7 @@ public partial class ODISESegmentation<T> : Common.PanopticSegmentationBase<T>, 
         _customLayerRole = customLayerRole;
         options.Validate();
         _options = options; Options = _options;
+        MaxGradNorm = NumOps.FromDouble(options.MaxGradNorm);
         _lossFunction = lossFunction;
         InitializeLayers();
     }
@@ -290,6 +293,13 @@ public partial class ODISESegmentation<T> : Common.PanopticSegmentationBase<T>, 
     /// <inheritdoc />
     /// <remarks>A loss configured after construction replaces the set-prediction objective, as the constructor's does.</remarks>
     private protected override void OnLossFunctionConfigured(ILossFunction<T> lossFunction) => _lossFunction = lossFunction;
+
+    /// <summary>
+    /// The default optimizer clips at the options' <c>MaxGradNorm</c>, the norm the network
+    /// clips at, so one value governs the step. ODISE's paper (Xu et al. 2023, Sec. 4.1 and Appendix A) states no
+    /// gradient clipping and its official code is under a non-commercial licence, so the value stays the library's 1.0.
+    /// </summary>
+    private protected override double DefaultGradientClipNorm => _options.MaxGradNorm;
 
     /// <summary>Trains with the Mask2Former set-prediction loss when no loss function was given to the constructor.</summary>
     protected override bool TryApplyLearningRule(Tensor<T> input, Tensor<T> expected)
