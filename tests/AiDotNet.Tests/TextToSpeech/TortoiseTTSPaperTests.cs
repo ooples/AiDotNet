@@ -3,6 +3,7 @@ using System.IO;
 using System.Linq;
 using AiDotNet.Enums;
 using AiDotNet.NeuralNetworks;
+using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.TextToSpeech;
 using AiDotNet.TextToSpeech.CodecBased;
@@ -284,6 +285,80 @@ public class TortoiseTTSPaperTests
 
         Assert.True(TtsPaperNumerics.IsFinite(loss));
         Assert.True(before.Zip(after, (a, b) => Math.Abs(a - b)).Any(delta => delta > 0));
+    }
+
+    private static object Autoregressive(TortoiseTTS<double> model)
+        => PrivateState.Required(typeof(TortoiseTTS<double>), "_autoregressive", model);
+
+    private static LayerBase<double> AutoregressiveLayer(TortoiseTTS<double> model, string name)
+    {
+        var part = Autoregressive(model);
+        return Assert.IsAssignableFrom<LayerBase<double>>(PrivateState.Required(part.GetType(), name, part));
+    }
+
+    [Fact]
+    public void AutoregressiveTraining_AlsoTrainsTheConditioningEncoder()
+    {
+        var model = Create();
+        var kernel = AutoregressiveLayer(model, "_conditioningInput").GetTrainableParameters()[0];
+        var before = kernel.ToArray();
+
+        model.Train(new TtsTrainingSample<double> { Text = "hi", Tokens = Ids(2, 3), Audio = Audio() });
+
+        Assert.NotEqual(before, AutoregressiveLayer(model, "_conditioningInput").GetTrainableParameters()[0].ToArray());
+    }
+
+    [Fact]
+    public void DiffusionTraining_DrawsAnotherTimestepAndNoiseEachStep_AndEvaluationTheSame()
+    {
+        var sample = new TtsTrainingSample<double> { Text = "hi", Tokens = Ids(2, 3), Audio = Audio(), CodecTokens = Ids(1, 2) };
+        var model = Create(SmallOptions(TortoiseTrainingComponent.Diffusion));
+        Assert.Equal(model.EvaluateTrainingObjective(sample), model.EvaluateTrainingObjective(sample));
+
+        var start = model.GetParameters();
+        double first = model.Train(sample);
+        model.SetParameters(start);
+        double second = model.Train(sample);
+
+        Assert.NotEqual(first, second);
+    }
+
+    [Fact]
+    public void ClvpTraining_NeedsABatchOfAtLeastTwo()
+    {
+        var model = Create(SmallOptions(TortoiseTrainingComponent.Clvp));
+        var first = new TtsTrainingSample<double> { Text = "hi", Tokens = Ids(2, 3), Audio = Audio(), CodecTokens = Ids(1, 2) };
+        var second = new TtsTrainingSample<double> { Text = "yo", Tokens = Ids(4, 5), Audio = Audio(phase: 1), CodecTokens = Ids(3, 4) };
+
+        var error = Assert.Throws<NotSupportedException>(() => model.Train(first));
+        Assert.Contains(nameof(model.TrainClvpBatch), error.Message);
+        Assert.Throws<ArgumentException>(() => model.TrainClvpBatch([first]));
+        Assert.True(model.TrainClvpBatch([first, second]) > 0);
+    }
+
+    [Fact]
+    public void AutoregressiveModel_StartsFromGpt2sWeights()
+    {
+        var options = SmallOptions();
+        options.LLMDim = 64;
+        options.AutoregressiveFeedForwardDim = 256;
+        options.NumLLMLayers = 2;
+        var model = Create(options);
+        model.EvaluateTrainingObjective(new TtsTrainingSample<double> { Text = "hi", Tokens = Ids(2, 3), Audio = Audio() });
+
+        static double Deviation(Tensor<double> t) => Math.Sqrt(t.ToArray().Average(v => v * v));
+        Assert.InRange(Deviation(AutoregressiveLayer(model, "_textEmbedding").GetTrainableParameters()[0]), 0.019, 0.021);
+        Assert.InRange(Deviation(AutoregressiveLayer(model, "_textPosition").GetTrainableParameters()[0]), 0.017, 0.023);
+        // The output heads keep PyTorch's default, uniform in ±1/√64, whose deviation is that bound over √3.
+        Assert.InRange(Deviation(AutoregressiveLayer(model, "_textHead").GetTrainableParameters()[0]), 0.070, 0.0745);
+
+        var part = Autoregressive(model);
+        var gpt = Assert.IsType<TortoiseTransformer<double>>(PrivateState.Required(part.GetType(), "_gpt", part));
+        var block = gpt.Blocks[0];
+        Assert.InRange(Deviation(block.Qkv.GetTrainableParameters()[0]), 0.019, 0.021);
+        // The projections back into the residual stream are divided by √(2 · layers) = 2.
+        Assert.InRange(Deviation(block.AttentionOut.GetTrainableParameters()[0]), 0.0094, 0.0106);
+        Assert.InRange(Deviation(block.FeedForwardOut.GetTrainableParameters()[0]), 0.0094, 0.0106);
     }
 
     [Fact]

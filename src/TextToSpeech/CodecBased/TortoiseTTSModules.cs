@@ -92,7 +92,7 @@ internal sealed class TortoiseTransformerLayer<T>
     private readonly int _heads;
     private readonly double _dropout;
 
-    internal TortoiseTransformerLayer(IEngine engine, List<LayerBase<T>> owner, int dim, int heads, int feedForward, double dropout)
+    internal TortoiseTransformerLayer(IEngine engine, List<LayerBase<T>> owner, int dim, int heads, int feedForward, double dropout, int depth)
     {
         _engine = engine;
         _dim = dim;
@@ -100,11 +100,14 @@ internal sealed class TortoiseTransformerLayer<T>
         _dropout = dropout;
         var identity = new IdentityActivation<T>() as IActivationFunction<T>;
         Norm1 = TortoiseOps<T>.Own(owner, new LayerNormalizationLayer<T>(dim));
-        Qkv = TortoiseOps<T>.Own(owner, new DenseLayer<T>(3 * dim, identity));
-        AttentionOut = TortoiseOps<T>.Own(owner, new DenseLayer<T>(dim, identity));
+        // GPT-2's start (Hugging Face _init_weights): N(0, 0.02), the residual projections divided by √(2 · layers).
+        var normal = TorchStart<T>.Normal(0.02);
+        var residual = TorchStart<T>.Normal(0.02 / Math.Sqrt(2.0 * depth));
+        Qkv = TortoiseOps<T>.Own(owner, new DenseLayer<T>(3 * dim, identity, normal));
+        AttentionOut = TortoiseOps<T>.Own(owner, new DenseLayer<T>(dim, identity, residual));
         Norm2 = TortoiseOps<T>.Own(owner, new LayerNormalizationLayer<T>(dim));
-        FeedForwardIn = TortoiseOps<T>.Own(owner, new DenseLayer<T>(feedForward, identity));
-        FeedForwardOut = TortoiseOps<T>.Own(owner, new DenseLayer<T>(dim, identity));
+        FeedForwardIn = TortoiseOps<T>.Own(owner, new DenseLayer<T>(feedForward, identity, normal));
+        FeedForwardOut = TortoiseOps<T>.Own(owner, new DenseLayer<T>(dim, identity, residual));
         // Sized now: a first training forward that sized them would read the traced input on the host.
         Qkv.ResolveFromShape(new[] { 1, dim });
         AttentionOut.ResolveFromShape(new[] { 1, dim });
@@ -168,7 +171,7 @@ internal sealed class TortoiseTransformer<T>
     {
         _engine = engine;
         for (int i = 0; i < depth; i++)
-            _layers.Add(new TortoiseTransformerLayer<T>(engine, owner, dim, heads, feedForward, dropout));
+            _layers.Add(new TortoiseTransformerLayer<T>(engine, owner, dim, heads, feedForward, dropout, depth));
         FinalNorm = TortoiseOps<T>.Own(owner, new LayerNormalizationLayer<T>(dim));
     }
 
@@ -252,18 +255,20 @@ internal sealed class TortoiseAutoregressive<T>
         _engine = engine;
         _options = options;
         var identity = new IdentityActivation<T>() as IActivationFunction<T>;
+        int first = owner.Count;
         _conditioningInput = TortoiseOps<T>.Own(owner, new Conv1DLayer<T>(options.AutoregressiveMelChannels, options.LLMDim, 1, 1, 1, 0));
         _conditioningEncoder = Enumerable.Range(0, options.NumEncoderLayers).Select(_ =>
             new XttsConditioningAttention<T>(engine, owner, options.LLMDim, options.NumHeads, normalizeResidual: false)).ToArray();
-        _textEmbedding = TortoiseOps<T>.Own(owner, new EmbeddingLayer<T>(options.VocabSize, options.LLMDim));
-        _speechEmbedding = TortoiseOps<T>.Own(owner, new EmbeddingLayer<T>(options.CodebookSize + 2, options.LLMDim));
-        _textPosition = TortoiseOps<T>.Own(owner, new LearnedPositionalEmbeddingLayer<T>(options.MaxTextLength + 2, options.LLMDim));
-        _speechPosition = TortoiseOps<T>.Own(owner, new LearnedPositionalEmbeddingLayer<T>(options.MaxCodecFrames + 2 + options.MaxConditioningInputs, options.LLMDim));
+        TorchStart<T>.Convolutions(owner.Skip(first).ToArray());
+        _textEmbedding = TortoiseOps<T>.Own(owner, TorchStart<T>.Table(new EmbeddingLayer<T>(options.VocabSize, options.LLMDim), 0.02));
+        _speechEmbedding = TortoiseOps<T>.Own(owner, TorchStart<T>.Table(new EmbeddingLayer<T>(options.CodebookSize + 2, options.LLMDim), 0.02));
+        _textPosition = TortoiseOps<T>.Own(owner, TorchStart<T>.Table(new LearnedPositionalEmbeddingLayer<T>(options.MaxTextLength + 2, options.LLMDim), 0.02));
+        _speechPosition = TortoiseOps<T>.Own(owner, TorchStart<T>.Table(new LearnedPositionalEmbeddingLayer<T>(options.MaxCodecFrames + 2 + options.MaxConditioningInputs, options.LLMDim), 0.02));
         _gpt = new TortoiseTransformer<T>(engine, owner, options.LLMDim, options.NumHeads,
             options.NumLLMLayers, options.AutoregressiveFeedForwardDim, options.DropoutRate);
         _finalNorm = TortoiseOps<T>.Own(owner, new LayerNormalizationLayer<T>(options.LLMDim, 1e-5));
-        _textHead = TortoiseOps<T>.Own(owner, new DenseLayer<T>(options.VocabSize, identity));
-        _speechHead = TortoiseOps<T>.Own(owner, new DenseLayer<T>(options.CodebookSize + 2, identity));
+        _textHead = TortoiseOps<T>.Own(owner, new DenseLayer<T>(options.VocabSize, identity, TorchStart<T>.Default));
+        _speechHead = TortoiseOps<T>.Own(owner, new DenseLayer<T>(options.CodebookSize + 2, identity, TorchStart<T>.Default));
         _textHead.ResolveFromShape(new[] { 1, options.LLMDim });
         _speechHead.ResolveFromShape(new[] { 1, options.LLMDim });
     }
