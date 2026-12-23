@@ -83,6 +83,27 @@ public class BatchNormalizationLayoutAndRecalibrationTests
     }
 
     [Fact]
+    public void Recalibration_LeavesAFrozenLayerAlone()
+    {
+        // Open-Vocabulary SAM trains against a frozen CLIP tower. Recalibrating the tower's statistics after training
+        // judged the trained weights on features they had never seen: a loss of 13.3 instead of 1.6.
+        var layer = new BatchNormalizationLayer<double>(4) { KeepsRunningStatistics = true };
+        var input = Ramp(3, 4, 5, 5);
+        layer.SetTrainingMode(false);
+        var before = layer.Forward(input).ToArray();
+
+        layer.SetTrainingMode(true);
+        layer.OverwriteRunningStatistics = true;
+        try { layer.Forward(input); }
+        finally { layer.OverwriteRunningStatistics = false; }
+        layer.Forward(input);
+
+        layer.SetTrainingMode(false);
+        Assert.Equal(before, layer.Forward(input).ToArray());
+        Assert.All(layer.GetRunningMean().ToArray(), mean => Assert.Equal(0.0, mean));
+    }
+
+    [Fact]
     public void Deserialization_RebuildsASizedLayer_WithItsDeclaredLayout()
     {
         // The metadata once held only epsilon and momentum: the rebuilt layer was lazy and Infer. A model restoring

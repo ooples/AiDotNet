@@ -1,3 +1,4 @@
+using AiDotNet.Helpers;
 using AiDotNet.ActivationFunctions;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
@@ -26,6 +27,8 @@ namespace AiDotNet.NeuralNetworks.Layers;
 [AutoParameters]
 public partial class GraFPrintGraphBlockLayer<T> : LayerBase<T>, ILayerSerializationExtras<T>, IShapeContract
 {
+    // BasicConv of the reference.
+    private const int ProjectionGroups = 4;
     private readonly int _channels;
     private readonly int _k;
     private readonly int _dilation;
@@ -97,6 +100,7 @@ public partial class GraFPrintGraphBlockLayer<T> : LayerBase<T>, ILayerSerializa
         : base([channels, -1, -1], [channels, -1, -1])
     {
         if (channels <= 0) throw new ArgumentOutOfRangeException(nameof(channels));
+        if (channels % 2 != 0) throw new ArgumentException($"The projection has {ProjectionGroups} groups, which do not divide {channels * 2} channels.", nameof(channels));
         if (k <= 0) throw new ArgumentOutOfRangeException(nameof(k));
         if (dilation <= 0) throw new ArgumentOutOfRangeException(nameof(dilation));
         if (dropPathRate < 0.0 || dropPathRate >= 1.0)
@@ -116,7 +120,7 @@ public partial class GraFPrintGraphBlockLayer<T> : LayerBase<T>, ILayerSerializa
             nonlinearityForInit: relu, biasMode: BiasMode.Always);
         _fc1Bn = new BatchNormalizationLayer<T>();
         _maxRelativeProjection = new ConvolutionalLayer<T>(channels * 2, 1, 1, 0, identity,
-            nonlinearityForInit: relu, biasMode: BiasMode.Always);
+            nonlinearityForInit: relu, groups: ProjectionGroups, biasMode: BiasMode.Always);
         _maxRelativeBn = new BatchNormalizationLayer<T>();
         _fc2 = new ConvolutionalLayer<T>(channels, 1, 1, 0, identity,
             nonlinearityForInit: relu, biasMode: BiasMode.Always);
@@ -144,6 +148,20 @@ public partial class GraFPrintGraphBlockLayer<T> : LayerBase<T>, ILayerSerializa
         // All trainable dimensions depend only on channels. Resolve at 1x1 now so clone and
         // deserialization know the exact parameter count before the first real spatial forward.
         ResolveSubLayers(height: 1, width: 1);
+    }
+
+    /// <summary>Loads the block's weights and statistics under the names of the authors' PyTorch modules.</summary>
+    internal void LoadTorchWeights(TorchStateDictLoader<T> loader, string prefix)
+    {
+        foreach (var (convolution, norm, name) in new[]
+        {
+            (_fc1, _fc1Bn, "0.fc1"), (_maxRelativeProjection, _maxRelativeBn, "0.graph_conv.gconv.nn"), (_fc2, _fc2Bn, "0.fc2"),
+            (_ffn1, _ffn1Bn, "1.fc1"), (_ffn2, _ffn2Bn, "1.fc2"),
+        })
+        {
+            loader.Conv2d(convolution, $"{prefix}.{name}.0");
+            loader.BatchNorm(norm, $"{prefix}.{name}.1");
+        }
     }
 
     /// <inheritdoc />
@@ -185,7 +203,11 @@ public partial class GraFPrintGraphBlockLayer<T> : LayerBase<T>, ILayerSerializa
         var nodes = SpatialToNodes(projected, batch, channels, height, width);
         var maxRelative = ComputeMaxRelative(nodes, batch, height * width, channels);
         var maxRelativeSpatial = NodesToSpatial(maxRelative, batch, channels, height, width);
-        var graphFeatures = Engine.Concat(new[] { projected, maxRelativeSpatial }, axis: 1);
+        // Each channel is followed by its largest difference, so every group of the projection sees both.
+        int[] stacked = [batch, channels, 1, height * width];
+        var graphFeatures = Engine.Reshape(
+            Engine.TensorConcatenate(new[] { Engine.Reshape(projected, stacked), Engine.Reshape(maxRelativeSpatial, stacked) }, axis: 2),
+            [batch, channels * 2, height, width]);
         var graphUpdated = _maxRelativeProjection.Forward(graphFeatures);
         graphUpdated = _maxRelativeBn.Forward(graphUpdated);
         graphUpdated = Engine.ReLU(graphUpdated);

@@ -84,7 +84,8 @@ public partial class MelGAN<T> : GanVocoderBase<T>
     protected override IReadOnlyList<LayerBase<T>> CreateGenerator()
     {
         var o = PaperOptions;
-        _generator = new MelGanGenerator<T>(Engine, o.MelChannels, o.Ngf * (1 << o.UpsampleRates.Length), o.UpsampleRates, o.ResidualLayers);
+        _generator = new MelGanGenerator<T>(Engine, o.MelChannels, o.Ngf * (1 << o.UpsampleRates.Length), o.UpsampleRates, o.ResidualLayers,
+            residualOutputKernel: o.ResidualOutputKernelSize);
         if (o.SegmentSize <= 0)
             throw new ArgumentOutOfRangeException(nameof(o.SegmentSize));
         if (double.IsNaN(o.WeightDecay) || double.IsInfinity(o.WeightDecay) || o.WeightDecay < 0)
@@ -94,10 +95,12 @@ public partial class MelGAN<T> : GanVocoderBase<T>
         return _generator.Layers;
     }
 
+    private static readonly int[] DownsampleChannels = { 64, 256, 1024, 1024 };
+
     /// <inheritdoc />
     protected override IReadOnlyList<LayerBase<T>> CreateDiscriminators()
     {
-        _discriminators = new MelGanDiscriminators<T>(Engine, PaperOptions.NumDiscriminators, new[] { 64, 256, 1024, 1024 }, PaperOptions.DiscriminatorWidthDivisor);
+        _discriminators = new MelGanDiscriminators<T>(Engine, PaperOptions.NumDiscriminators, DownsampleChannels, PaperOptions.DiscriminatorWidthDivisor);
         return _discriminators.Layers;
     }
 
@@ -134,7 +137,9 @@ public partial class MelGAN<T> : GanVocoderBase<T>
         using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>()) realOut = _discriminators.Forward(real);
         var adversarialTerm = Sum(fake.Select(f => HingeGenerator(f.Score)));
         var featureMatching = Sum(Enumerable.Range(0, fake.Count).Select(k => FeatureMatching(realOut[k].Features, fake[k].Features)));
-        return Engine.TensorAdd(adversarialTerm, Engine.TensorMultiplyScalar(featureMatching, NumOps.FromDouble(PaperOptions.FeatureMatchingWeight)));
+        // The reference averages over the discriminators and scales by 4 / (downsampling layers + 1).
+        double scale = 4.0 / (DownsampleChannels.Length + 1) / fake.Count;
+        return Engine.TensorAdd(adversarialTerm, Engine.TensorMultiplyScalar(featureMatching, NumOps.FromDouble(scale * PaperOptions.FeatureMatchingWeight)));
     }
 
     /// <inheritdoc />
