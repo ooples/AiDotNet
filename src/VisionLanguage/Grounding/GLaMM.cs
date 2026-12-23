@@ -223,11 +223,11 @@ public partial class GLaMM<T> : VisionLanguageModelBase<T>, IGroundedConversatio
     }
 
     /// <summary>CLIPImageProcessor: the shorter side resized to the CLIP side (bicubic), centre-cropped, normalized.</summary>
-    private Tensor<T> GlobalInput(Tensor<T> image)
+    internal Tensor<T> GlobalInput(Tensor<T> image)
     {
         int h = image.Shape[2], w = image.Shape[3], side = _options.ClipImageSize;
         int newH = h <= w ? side : (int)(side * (double)h / w), newW = h <= w ? (int)(side * (double)w / h) : side;
-        var resized = SpatialResampling.ResizeBicubicAntialias(Engine, image, newH, newW);
+        var resized = VisualPixels<T>.ResizeScaled(Engine, image, newH, newW);
         int top = (int)((newH - side) / 2.0), left = (int)((newW - side) / 2.0);
         var cropped = Engine.TensorSlice(resized, new[] { 0, 0, top, left }, new[] { image.Shape[0], 3, side, side });
         var mean = new Tensor<T>(new[] { 1, 3, 1, 1 }, Vector<T>.Wrap(ConversionsHelper.FromDoubles<T>(ClipMean)));

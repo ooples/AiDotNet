@@ -7,6 +7,7 @@ using AiDotNet.NeuralNetworks;
 using AiDotNet.Tensors.Helpers;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Tokenization.Models;
+using AiDotNet.NeuralNetworks.Generation;
 
 namespace AiDotNet.Models.Results;
 
@@ -296,52 +297,29 @@ public partial class AiModelResult<T, TInput, TOutput>
         int maxSteps,
         Func<int, Vector<T>, (int PickedTokenId, bool Continue)> onStep)
     {
+        using var reader = OpenCausalReader();
+        var running = new List<int>(promptIds.Count + maxSteps);
+        running.AddRange(promptIds);
+        for (int step = 0; step < maxSteps; step++)
+        {
+            var (picked, cont) = onStep(step, reader.LogitsAfter(running));
+            if (!cont || picked < 0)
+                break;
+            running.Add(picked);
+        }
+    }
+
+    // Reads token sequences with the model, through its key-value cache where it has one.
+    private CausalReader OpenCausalReader()
+    {
         if (Model == null)
             throw new InvalidOperationException("Model is not initialized.");
 
-        bool useKvCache = InferenceOptimizationConfig?.EnableKVCache ?? true;
-
-        if (useKvCache && Model is IIncrementalCausalLanguageModel<T> incrementalLm)
-        {
-            try
-            {
-                incrementalLm.ResetCache();
-                int lastPicked = -1;
-                for (int step = 0; step < maxSteps; step++)
-                {
-                    var logits = step == 0
-                        ? incrementalLm.StartSequence(promptIds)
-                        : incrementalLm.AppendToken(lastPicked);
-
-                    var (picked, cont) = onStep(step, logits);
-                    if (!cont || picked < 0)
-                        break;
-                    lastPicked = picked;
-                }
-            }
-            finally
-            {
-                incrementalLm.ResetCache();
-            }
-
-            return;
-        }
+        if ((InferenceOptimizationConfig?.EnableKVCache ?? true) && Model is IIncrementalCausalLanguageModel<T> incrementalLm)
+            return new CausalReader(incrementalLm.StartSequence, incrementalLm.AppendToken, incrementalLm.ResetCache);
 
         if (Model is ICausalLanguageModel<T> causalLm)
-        {
-            var running = new List<int>(promptIds.Count + maxSteps);
-            running.AddRange(promptIds);
-            for (int step = 0; step < maxSteps; step++)
-            {
-                var logits = causalLm.NextTokenLogits(running);
-                var (picked, cont) = onStep(step, logits);
-                if (!cont || picked < 0)
-                    break;
-                running.Add(picked);
-            }
-
-            return;
-        }
+            return new CausalReader(causalLm.NextTokenLogits, null, null);
 
         if (Model is NeuralNetworkBase<T> &&
             typeof(TInput) == typeof(Tensor<T>) &&
@@ -354,54 +332,153 @@ public partial class AiModelResult<T, TInput, TOutput>
                 AttentionMasking = AttentionMaskingMode.Causal
             };
 
-            using var sequence = new InferenceSequence(this, seqConfig, multiLoRATask: null);
-            var running = new List<int>(promptIds.Count + maxSteps);
-            running.AddRange(promptIds);
-
-            for (int step = 0; step < maxSteps; step++)
+            InferenceSequence? sequence = null;
+            Vector<T> Read(InferenceSequence open, IReadOnlyList<int> ids)
             {
-                // The whole sequence on the first step (or without a KV cache), otherwise just the newest token.
-                var stepTensor = step == 0 || !sequence.IsKvCacheActive
-                    ? TokenIdTensor(running)
-                    : TokenIdTensor(new[] { running[running.Count - 1] });
-
-                var rawOut = sequence.Predict((TInput)(object)stepTensor);
+                var rawOut = open.Predict((TInput)(object)TokenIdTensor(ids));
                 if (rawOut is not Tensor<T> outTensor)
-                {
                     throw new InvalidOperationException("The inference sequence did not return a logits tensor.");
-                }
-
-                var logits = ExtractLastPositionLogitsVector(outTensor);
-
-                var (picked, cont) = onStep(step, logits);
-                if (!cont || picked < 0)
-                    break;
-                running.Add(picked);
+                return ExtractLastPositionLogitsVector(outTensor);
             }
 
-            return;
+            return new CausalReader(
+                ids => Read(sequence = new InferenceSequence(this, seqConfig, multiLoRATask: null), ids),
+                id => sequence is { } open
+                    ? Read(open, new[] { id })
+                    : throw new InvalidOperationException("No sequence was started."),
+                () => { sequence?.Dispose(); sequence = null; },
+                () => sequence is { IsKvCacheActive: true });
         }
 
         if (Model is ILanguageModel<T> languageModel)
-        {
-            var running = new List<int>(promptIds.Count + maxSteps);
-            running.AddRange(promptIds);
-            for (int step = 0; step < maxSteps; step++)
-            {
-                var logitsTensor = languageModel.ForwardLogits(TokenIdTensor(running));
-                var logits = ExtractLastPositionLogitsVector(logitsTensor);
-                var (picked, cont) = onStep(step, logits);
-                if (!cont || picked < 0)
-                    break;
-                running.Add(picked);
-            }
-
-            return;
-        }
+            return new CausalReader(ids => ExtractLastPositionLogitsVector(languageModel.ForwardLogits(TokenIdTensor(ids))), null, null);
 
         throw new InvalidOperationException(
             $"Model of type '{Model.GetType().Name}' does not support causal token generation. " +
             "Configure a causal language model (e.g. PretrainedSource, Transformer<T>, or IIncrementalCausalLanguageModel<T>).");
+    }
+
+    // The scores after any token sequence. A sequence that continues the last one by a token costs one step when the model
+    // keeps a cache; any other is read from its start.
+    private sealed class CausalReader : IDisposable
+    {
+        private readonly Func<IReadOnlyList<int>, Vector<T>> _start;
+        private readonly Func<int, Vector<T>>? _append;
+        private readonly Action? _reset;
+        private readonly Func<bool>? _caches;
+        private int[] _read = Array.Empty<int>();
+
+        public CausalReader(Func<IReadOnlyList<int>, Vector<T>> start, Func<int, Vector<T>>? append, Action? reset, Func<bool>? caches = null)
+        {
+            _start = start;
+            _append = append;
+            _reset = reset;
+            _caches = caches;
+        }
+
+        public Vector<T> LogitsAfter(IReadOnlyList<int> ids)
+        {
+            bool continues = _append is not null && _read.Length > 0 && ids.Count == _read.Length + 1
+                && ids.Take(_read.Length).SequenceEqual(_read) && (_caches is null || _caches());
+            Vector<T> logits;
+            if (continues && _append is not null)
+            {
+                logits = _append(ids[ids.Count - 1]);
+            }
+            else
+            {
+                _reset?.Invoke();
+                logits = _start(ids.ToArray());
+            }
+            _read = ids.ToArray();
+            return logits;
+        }
+
+        public void Dispose() => _reset?.Invoke();
+    }
+
+    // Sequences side by side over a CausalReader.
+    private sealed class CausalDecodingState : IDecodingState
+    {
+        private readonly CausalReader _reader;
+        private readonly int[] _prompt;
+        private readonly double[] _promptLogits;
+        private List<int[]> _rows = new();
+
+        public CausalDecodingState(CausalReader reader, IReadOnlyList<int> prompt)
+        {
+            _reader = reader;
+            _prompt = prompt.ToArray();
+            _promptLogits = Read(_prompt);
+            Logits = Array.Empty<double[]>();
+            Restart();
+        }
+
+        public IReadOnlyList<double[]> Logits { get; private set; }
+
+        public void Restart()
+        {
+            _rows = new List<int[]> { _prompt };
+            Logits = new[] { _promptLogits };
+        }
+
+        public void Advance(IReadOnlyList<int> sources, IReadOnlyList<int> tokens)
+        {
+            _rows = sources.Select((source, i) => _rows[source].Append(tokens[i]).ToArray()).ToList();
+            Logits = _rows.Select(Read).ToArray();
+        }
+
+        private double[] Read(int[] ids) => Tensor<T>.FromVector(_reader.LogitsAfter(ids)).Cast<double>().ToArray();
+    }
+
+    /// <summary>
+    /// Continues <paramref name="prompt"/> with full control over length, sampling, beam search, repetition and stopping.
+    /// </summary>
+    /// <param name="prompt">The text to continue.</param>
+    /// <param name="options">How to write; settings left null take the likeliest token each time, for up to 64 tokens.</param>
+    /// <returns>The continuation, without the prompt.</returns>
+    /// <exception cref="ArgumentException">A setting is out of range, or has no effect next to the others.</exception>
+    public string GenerateText(string prompt, TextGenerationOptions options)
+    {
+        var (sequences, tokenizer, decoding) = Continue(prompt, options, 1, reportsTokens: false);
+        return GeneratedTextBuilder.Text(sequences[0], tokenizer, decoding.StopSequences, trim: false);
+    }
+
+    /// <summary>
+    /// Continues <paramref name="prompt"/> in several different ways, each with its probability and tokens.
+    /// </summary>
+    /// <param name="prompt">The text to continue.</param>
+    /// <param name="count">How many continuations.</param>
+    /// <param name="options">How to write. Needs sampling, or a beam count of at least <paramref name="count"/>.</param>
+    /// <returns>The continuations: best first with beam search, otherwise in the order drawn.</returns>
+    /// <exception cref="InvalidOperationException">Sampling did not find enough different texts.</exception>
+    public IReadOnlyList<GeneratedText> GenerateTextAlternatives(string prompt, int count, TextGenerationOptions options)
+    {
+        var (sequences, tokenizer, decoding) = Continue(prompt, options, count, reportsTokens: true);
+        return sequences.Select(s => GeneratedTextBuilder.Build(s, tokenizer, decoding.StopSequences, trim: false)).ToList();
+    }
+
+    // The settings of a model without published ones: those of GenerateText's other overload.
+    private static readonly TextGenerationOptions DefaultGeneration = new() { MaxNewTokens = 64, Sample = false };
+
+    private (IReadOnlyList<GeneratedSequence> Sequences, AiDotNet.Tokenization.Interfaces.ITokenizer Tokenizer, TextDecoding Decoding) Continue(
+        string prompt, TextGenerationOptions options, int count, bool reportsTokens)
+    {
+        if (prompt is null) throw new ArgumentNullException(nameof(prompt));
+        if (options is null) throw new ArgumentNullException(nameof(options));
+        var tokenizer = RequireConfiguredTokenizer(nameof(GenerateText));
+        var promptIds = EncodeCausalPrompt(tokenizer, prompt);
+        if (promptIds.Count == 0)
+            throw new ArgumentException("Prompt produced zero token IDs after tokenization.", nameof(prompt));
+
+        var ends = ResolveGenerationStopTokenIds(tokenizer, null);
+        var decoding = TextDecoding.Resolve(options, DefaultGeneration, ends, count, int.MaxValue, reportsTokens);
+        using var reader = OpenCausalReader();
+        var generator = new TextGenerator(new CausalDecodingState(reader, promptIds), decoding, promptIds, ends,
+            ids => tokenizer.Decode(ids.ToList(), skipSpecialTokens: true), TextGenerator.RandomFor(decoding.Seed));
+        var sequences = generator.Generate(count,
+            sequence => GeneratedTextBuilder.Text(sequence, tokenizer, decoding.StopSequences, trim: false));
+        return (sequences, tokenizer, decoding);
     }
 
     /// <summary>The token ids as a [1, count] tensor of <typeparamref name="T"/>.</summary>

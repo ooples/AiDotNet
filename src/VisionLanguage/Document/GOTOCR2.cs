@@ -1,15 +1,17 @@
-using AiDotNet.LearningRateSchedulers;
-using AiDotNet.Enums;
+using AiDotNet.Agentic.Models;
 using AiDotNet.Attributes;
-using AiDotNet.Extensions;
-using AiDotNet.Helpers;
+using AiDotNet.Enums;
 using AiDotNet.Interfaces;
-using AiDotNet.Models.Options;
+using AiDotNet.LearningRateSchedulers;
+using AiDotNet.ModelLoading.Pretrained;
+using AiDotNet.Models;
 using AiDotNet.NeuralNetworks;
+using AiDotNet.NeuralNetworks.Generation;
 using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Onnx;
 using AiDotNet.Optimizers;
-using AiDotNet.Tokenization;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Tokenization.Interfaces;
 using AiDotNet.VisionLanguage.Interfaces;
 
@@ -34,26 +36,24 @@ namespace AiDotNet.VisionLanguage.Document;
 /// </remarks>
 /// <example>
 /// <code>
-/// // Create a GOT-OCR2 model for unified end-to-end OCR
-/// // handling text, tables, charts, equations, and music scores
-/// var architecture = new NeuralNetworkArchitecture&lt;double&gt;(
+/// var architecture = new NeuralNetworkArchitecture&lt;float&gt;(
 ///     inputType: InputType.ThreeDimensional,
 ///     taskType: NeuralNetworkTaskType.TextGeneration,
 ///     inputHeight: 1024, inputWidth: 1024, inputDepth: 3, outputSize: 151860);
 ///
-/// // ONNX inference mode with pre-trained model
-/// var model = new GOTOCR2&lt;double&gt;(architecture, "gotocr2.onnx");
-///
-/// // Native SAM ViTDet + Qwen model; read a page
-/// var trainModel = new GOTOCR2&lt;double&gt;(architecture, new GOTOCR2Options());
-/// var pageImage = Tensor&lt;double&gt;.CreateRandom(new[] { 1, 3, 1024, 1024 });
-/// string text = trainModel.ReadText(pageImage);
+/// var model = new GOTOCR2&lt;float&gt;(architecture, new GOTOCR2Options
+/// {
+///     Pretrained = PretrainedSource.HuggingFace("stepfun-ai/GOT-OCR-2.0-hf"),
+/// });
+/// var page = Tensor&lt;float&gt;.CreateRandom(3, 1400, 1000);   // red, green and blue from 0 to 1
+/// string text = model.ReadText(page);
+/// string table = model.ReadText(page, new OcrRequest { FormatOutput = true, Region = new double[] { 100, 200, 900, 700 } });
 /// </code>
 /// </example>
 [ModelDomain(ModelDomain.Vision)]
 [ModelDomain(ModelDomain.Language)]
 [ModelCategory(ModelCategory.Transformer)]
-[ModelTask(ModelTask.FeatureExtraction)]
+[ModelTask(ModelTask.Generation)]
 [ModelTask(ModelTask.Classification)]
 [ModelComplexity(ModelComplexity.Medium)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
@@ -70,354 +70,213 @@ namespace AiDotNet.VisionLanguage.Document;
                 Source = "Wei et al. 2024, Sec. 3.3: the AdamW optimizer with a cosine annealing "
                         + "scheduler and a start learning rate of 1e-4, at a global batch size of 128 "
                         + "over 3 epochs of pre-training.")]
-public partial class GOTOCR2<T> : VisionLanguageModelBase<T>, IDocumentUnderstandingModel<T>
+public partial class GOTOCR2<T> : VisualChatModelBase<T>, IVisualEncoder<T>
 {
     private readonly GOTOCR2Options _options;
-
-    private const string SystemTurn = "system\nYou should follow the instructions carefully and explain your answers in detail.";
-
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
-    private readonly ITokenizer _tokenizer;
-    private bool _useNativeMode;
-    private bool _disposed;
-    private SamViTDetEncoderLayer<T>? _vision;
-    private GotOcr2ProjectorLayer<T>? _projector;
-    private QwenDecoderLayer<T>? _decoder;
+    private readonly bool _useNativeMode;
+    private GotOcr2Network<T>? _network;
 
-    /// <summary>Creates GOT-OCR2 backed by an ONNX export.</summary>
-    public GOTOCR2(
-        NeuralNetworkArchitecture<T> architecture,
-        string modelPath,
-        GOTOCR2Options? options = null,
-        ITokenizer? tokenizer = null
-    )
+    /// <summary>Runs an exported ONNX graph. It predicts; it does not answer in text.</summary>
+    /// <param name="architecture">The architecture.</param>
+    /// <param name="modelPath">The path of the ONNX file.</param>
+    /// <param name="options">The options; null for the defaults.</param>
+    public GOTOCR2(NeuralNetworkArchitecture<T> architecture, string modelPath, GOTOCR2Options? options = null)
         : base(architecture)
     {
-        _options = options ?? new GOTOCR2Options();
+        if (string.IsNullOrWhiteSpace(modelPath)) throw new ArgumentException("Model path cannot be null or empty.", nameof(modelPath));
+        if (!File.Exists(modelPath)) throw new FileNotFoundException($"ONNX model not found: {modelPath}", modelPath);
+        _options = new GOTOCR2Options(options ?? new GOTOCR2Options()) { ModelPath = modelPath };
         Options = _options;
         _options.Validate();
-        _useNativeMode = false;
         base.ImageSize = _options.ImageSize;
-        base.ImageChannels = 3;
         base.EmbeddingDim = _options.DecoderDim;
-        if (string.IsNullOrWhiteSpace(modelPath))
-            throw new ArgumentException("Model path cannot be null or empty.", nameof(modelPath));
-        if (!File.Exists(modelPath))
-            throw new FileNotFoundException($"ONNX model not found: {modelPath}", modelPath);
-        _options.ModelPath = modelPath;
         OnnxModel = new OnnxModel<T>(modelPath, _options.OnnxOptions);
-        _tokenizer = tokenizer ?? LanguageModelTokenizerFactory.CreateForBackbone(LanguageModelBackbone.Qwen);
-        InitializeLayers();
     }
 
-    /// <summary>
-    /// Creates a trainable GOT-OCR2. With no options it builds the published model: SAM ViTDet-B, the conv
-    /// projector, and Qwen-0.5B. The default tokenizer is the repository's Qwen-style BPE. Pass the checkpoint's
-    /// tokenizer for parity.
-    /// </summary>
-    public GOTOCR2(
-        NeuralNetworkArchitecture<T> architecture,
-        GOTOCR2Options? options = null,
-        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
-        ITokenizer? tokenizer = null
-    )
+    /// <summary>Builds the network from its options, with the published weights when <see cref="GOTOCR2Options.Pretrained"/>
+    /// names them.</summary>
+    /// <param name="architecture">The architecture.</param>
+    /// <param name="options">The options; null for the published model's sizes.</param>
+    /// <param name="optimizer">The optimizer; null for the paper's AdamW with a cosine schedule.</param>
+    public GOTOCR2(NeuralNetworkArchitecture<T> architecture, GOTOCR2Options? options = null,
+        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null)
         : base(architecture)
     {
         _options = options ?? new GOTOCR2Options();
         Options = _options;
-        if (architecture.InputType == InputType.ThreeDimensional && architecture.InputHeight > 0
-            && architecture.InputHeight == architecture.InputWidth)
-            _options.ImageSize = architecture.InputHeight;
         _options.Validate();
         _useNativeMode = true;
-        _optimizer = optimizer
-            ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this)
-            ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this);
         base.ImageSize = _options.ImageSize;
-        base.ImageChannels = 3;
         base.EmbeddingDim = _options.DecoderDim;
-        _tokenizer = tokenizer ?? LanguageModelTokenizerFactory.CreateForBackbone(LanguageModelBackbone.Qwen);
+        // The paper's own rate and decay come from the declaration above; other values in the options replace them.
+        var published = new GOTOCR2Options();
+        _optimizer = optimizer
+            ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this,
+                learningRateOverride: _options.LearningRate == published.LearningRate ? null : _options.LearningRate,
+                weightDecayOverride: _options.WeightDecay == published.WeightDecay ? null : _options.WeightDecay)
+            ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this);
         InitializeLayers();
     }
 
-    /// <inheritdoc/>
+    /// <summary>The width of the image tokens.</summary>
     public int EmbeddingDimension => _options.DecoderDim;
     int IVisualEncoder<T>.ImageSize => _options.ImageSize;
     int IVisualEncoder<T>.ImageChannels => 3;
 
-    /// <summary>Most tokens one generation produces.</summary>
+    /// <summary>The most tokens an answer has unless the caller sets another number.</summary>
     public int MaxGenerationLength => _options.MaxGenerationLength;
 
-    /// <summary>The decoder width, which the projected image tokens share.</summary>
-    public int DecoderEmbeddingDim => _options.DecoderDim;
-
-    /// <inheritdoc/>
-    public bool IsOcrFree => _options.IsOcrFree;
-
-    /// <summary>Number of image tokens: the patch grid reduced 4x per side by the projector.</summary>
+    /// <summary>The tokens the decoder reads for one image: a quarter of the patches per side.</summary>
     public int ImageTokenCount => (_options.ImageSize / _options.PatchSize / 4) * (_options.ImageSize / _options.PatchSize / 4);
 
-    private SamViTDetEncoderLayer<T> Vision => _vision ?? throw NotNative();
-    private GotOcr2ProjectorLayer<T> Projector => _projector ?? throw NotNative();
-    private QwenDecoderLayer<T> Decoder => _decoder ?? throw NotNative();
+    internal GotOcr2Network<T> Network => _network ?? throw new NotSupportedException("GOT-OCR2 has no native network in ONNX mode.");
 
-    private NotSupportedException NotNative() => new(_useNativeMode
-        ? "This GOT-OCR2 was built from custom layers, so it has no encoder/decoder graph to prompt."
-        : "GOT-OCR2 is in ONNX mode; the native model is not built.");
+    /// <inheritdoc/>
+    protected internal override IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? TrainingOptimizer => _optimizer;
 
-    /// <summary>The page's projected image tokens <c>[ImageTokenCount, DecoderDim]</c>.</summary>
+    private protected override LlamaNetwork<T> Decoder => Network.Llm;
+    private protected override ITokenizer? ConfiguredTokenizer => _options.Tokenizer;
+    private protected override PretrainedSource? PretrainedSource => _options.Pretrained;
+    private protected override int ContextLength => _options.MaxSequenceLength;
+    private protected override string EndToken => "<|im_end|>";
+    private protected override IReadOnlyCollection<int> EndTokenIds => new[] { TokenId(EndToken), TokenId("<|endoftext|>") };
+    private protected override string ImageQuestion => new OcrRequest().Query(_options.FormatOutput, 1, 1, pages: false);
+
+    private protected override TextGenerationOptions PublishedGeneration => new()
+    {
+        MaxNewTokens = _options.MaxGenerationLength, Sample = false, NoRepeatNGramSize = 20,
+    };
+
+    // The authors' code allows repetition when it reads several pages or squares.
+    private protected override TextGenerationOptions PublishedGenerationFor(int images) => images < 2
+        ? PublishedGeneration
+        : new TextGenerationOptions { MaxNewTokens = _options.MaxGenerationLength, Sample = false };
+
+    /// <summary>Reads the text in an image.</summary>
+    /// <param name="image">An RGB image <c>[3, height, width]</c> of any size, with values from 0 to 1.</param>
+    /// <param name="request">Which part to read and how to write it down; null for the plain text of the whole image.</param>
+    /// <param name="options">Length, search and stop settings; null for the published ones.</param>
+    public string ReadText(Tensor<T> image, OcrRequest? request = null, TextGenerationOptions? options = null)
+    {
+        RequireInput(image, nameof(image));
+        request ??= new OcrRequest();
+        string query = request.Query(_options.FormatOutput, image.Shape[1], image.Shape[2], pages: false);
+        IReadOnlyList<Tensor<T>> images = request.CutIntoSquares
+            ? Network.Cut(image, request.MinSquares, request.MaxSquares)
+            : new[] { image };
+        return Answer(images, query, options);
+    }
+
+    /// <summary>Reads several pages as one document, so that the text can go on from one page to the next.</summary>
+    /// <param name="pages">The pages in order, RGB images <c>[3, height, width]</c> with values from 0 to 1.</param>
+    /// <param name="request">How to write the text down; null for plain text.</param>
+    /// <param name="options">Length, search and stop settings; null for the published ones.</param>
+    public string ReadPages(IReadOnlyList<Tensor<T>> pages, OcrRequest? request = null, TextGenerationOptions? options = null)
+    {
+        if (pages is null) throw new ArgumentNullException(nameof(pages));
+        if (pages.Count == 0) throw new ArgumentException("At least one page is required.", nameof(pages));
+        return Answer(pages, (request ?? new OcrRequest()).Query(_options.FormatOutput, 1, 1, pages: true), options);
+    }
+
+    /// <summary>The tokens <c>[tokens, width]</c> the decoder reads for an image.</summary>
+    /// <param name="image">An RGB image <c>[3, height, width]</c> of any size, with values from 0 to 1.</param>
     public Tensor<T> EncodeImage(Tensor<T> image)
     {
         ThrowIfDisposed();
-        var p = PreprocessImage(image);
-        if (IsOnnxMode && OnnxModel is not null)
-            return OnnxModel.Run(p);
+        if (IsOnnxMode && OnnxModel is not null) return OnnxModel.Run(PreprocessImage(image));
+        RequireInput(image, nameof(image));
         SetTrainingMode(false);
-        using var _ = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
-        return ImageTokens(p);
+        using var _ = new NoGradScope<T>();
+        return Network.Encode(image);
     }
 
-    /// <summary>
-    /// Greedily reads the page and returns the generated token ids, ending with <c>&lt;|im_end|&gt;</c> when one
-    /// was produced. <paramref name="prompt"/> replaces the default query ("OCR: ", or "OCR with format: ").
-    /// </summary>
-    public Tensor<T> GenerateFromImage(Tensor<T> image, string? prompt = null)
+    // The conversation of the authors' code: no line break after <|im_end|>, and all images of a message in one <img> block.
+    private protected override void WritePrompt(VisualPrompt<T> prompt, IReadOnlyList<VisualChatTurn<T>> turns)
     {
-        ThrowIfDisposed();
-        var p = PreprocessImage(image);
-        if (IsOnnxMode && OnnxModel is not null)
-            return OnnxModel.Run(p);
-        SetTrainingMode(false);
-        using var _ = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
-        return TokenTensor(Generate(ImageTokens(p), prompt ?? DefaultQuery));
-    }
-
-    /// <summary>Reads the page under GOT-OCR2's OCR query and returns the generated token ids.</summary>
-    public Tensor<T> ExtractText(Tensor<T> documentImage)
-    {
-        ThrowIfDisposed();
-        return GenerateFromImage(documentImage);
-    }
-
-    /// <summary>Reads the page and decodes the answer to text.</summary>
-    public string ReadText(Tensor<T> documentImage, string? prompt = null)
-    {
-        int[] ids = Engine.TensorRound(GenerateFromImage(documentImage, prompt)).Cast<int>().ToArray();
-        var tokens = new List<int>();
-        for (int i = 0; i < ids.Length; i++)
+        if (_options.SystemPrompt.Length > 0 && turns.All(turn => turn.Role != ChatRole.System)) Message("system", _options.SystemPrompt);
+        foreach (var turn in turns)
         {
-            int id = ids[i];
-            if (id == _options.ImEndTokenId || id == _options.EndOfTextTokenId) break;
-            if (id < TextLimit) tokens.Add(id);
+            if (turn.Role != ChatRole.User && turn.Images.Count > 0)
+                throw new NotSupportedException("GOT-OCR2 reads images only in the user's messages.");
+            switch (turn.Role)
+            {
+                case ChatRole.System:
+                    Message("system", turn.Text);
+                    break;
+                case ChatRole.User:
+                    prompt.Text("<|im_start|>user\n");
+                    if (turn.Images.Count > 0)
+                    {
+                        prompt.Text("<img>");
+                        foreach (var image in turn.Images) prompt.Features(Network.Encode(image), "<imgpad>");
+                        prompt.Text("</img>\n");
+                    }
+                    prompt.Text((string.IsNullOrWhiteSpace(turn.Text) ? ImageQuestion : turn.Text) + "<|im_end|>");
+                    break;
+                case ChatRole.Assistant:
+                    Message("assistant", turn.Text);
+                    break;
+                default:
+                    throw new NotSupportedException($"GOT-OCR2 has no messages of role {turn.Role}.");
+            }
         }
-        return tokens.Count > 0 ? _tokenizer.Decode(tokens, skipSpecialTokens: true) : string.Empty;
-    }
-
-    /// <summary>
-    /// GOT-OCR2 is trained for reading, not question answering. The question replaces the OCR query in the user
-    /// turn, which is the closest faithful use.
-    /// </summary>
-    public Tensor<T> AnswerDocumentQuestion(Tensor<T> documentImage, string question)
-    {
-        ThrowIfDisposed();
-        if (string.IsNullOrWhiteSpace(question)) throw new ArgumentException("A question is required.", nameof(question));
-        return GenerateFromImage(documentImage, question);
-    }
-
-    /// <summary>
-    /// Teacher-forced logits <c>[T, vocab]</c>. Row t predicts the token after <c>answer[t - 1]</c>. Row 0 comes
-    /// from the prompt's last position and predicts the answer's first token.
-    /// </summary>
-    public Tensor<T> PredictTokens(Tensor<T> image, IReadOnlyList<int> answer, string? prompt = null)
-    {
-        ThrowIfDisposed();
-        if (answer is null) throw new ArgumentNullException(nameof(answer));
-        SetTrainingMode(false);
-        using var _ = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
-        return AnswerLogits(ImageTokens(PreprocessImage(image)), prompt ?? DefaultQuery, answer);
-    }
-
-    /// <summary>One teacher-forced step that teaches the model to read <paramref name="image"/> as <paramref name="answerIds"/>.</summary>
-    public void TrainOcr(Tensor<T> image, IReadOnlyList<int> answerIds, string? prompt = null)
-    {
-        if (answerIds is null) throw new ArgumentNullException(nameof(answerIds));
-        if (IsOnnxMode) throw new NotSupportedException("Training is not supported in ONNX mode.");
-        var target = TokenTensor(answerIds);
-        string query = prompt ?? DefaultQuery;
-        TrainWithCustomObjective(PreprocessImage(image), target, (pixels, labels) => Loss(pixels, labels, query), _optimizer);
+        prompt.Text("<|im_start|>assistant\n");
+        void Message(string role, string text) => prompt.Text($"<|im_start|>{role}\n{text}<|im_end|>");
     }
 
     /// <inheritdoc/>
     protected override void InitializeLayers()
     {
-        if (!_useNativeMode)
-            return;
-        if (Architecture.Layers is not null && Architecture.Layers.Count > 0)
-        {
-            Layers.AddRange(Architecture.Layers);
-            return;
-        }
-        var vision = new SamViTDetEncoderLayer<T>(_options.ImageSize, _options.PatchSize, _options.VisionDim,
-            _options.NumVisionLayers, _options.NumHeads, _options.VisionMlpDim, _options.WindowSize,
-            _options.GlobalAttentionEvery, _options.NeckChannels);
-        var projector = new GotOcr2ProjectorLayer<T>(_options.NeckChannels, _options.DecoderDim, vision.Grid);
-        var decoder = new QwenDecoderLayer<T>(_options.VocabSize, _options.DecoderDim, _options.DecoderHeads,
-            _options.DecoderKeyValueHeads, _options.DecoderFeedForwardDim, _options.NumDecoderLayers,
-            _options.MaxSequenceLength, _options.RopeTheta, _options.RmsNormEpsilon);
-        Layers.Add(LayerGraphContract.FromExternalInput(vision));
-        Layers.Add(projector);
-        // The image tokens enter the decoder through its <imgpad> slots, not as its sequential input.
-        Layers.Add(LayerGraphContract.FromDerivedInput(decoder, "text"));
-        _vision = vision;
-        _projector = projector;
-        _decoder = decoder;
+        if (_options is null || !_useNativeMode || _network is not null) return;
+        if (Architecture.Layers is { Count: > 0 })
+            throw new NotSupportedException("GOT-OCR2 builds the published network from its options; custom layers are not supported.");
+        var layers = new List<LayerBase<T>>();
+        var network = new GotOcr2Network<T>(Engine, layers, _options);
+        if (_options.Pretrained is { } source) Load(network, source);
+        else network.Initialize(Tensors.Helpers.RandomHelper.CreateSeededRandom(_options.Seed ?? 42));
+        _network = network;
+        Layers.AddRange(layers);
     }
 
-    private string DefaultQuery => _options.FormatOutput ? "OCR with format: " : "OCR: ";
-
-    /// <summary>Ordinary text ids stay below every special id, the image tokens included.</summary>
-    private int TextLimit => Math.Min(_options.ImageStartTokenId,
-        Math.Min(_options.EndOfTextTokenId, Math.Min(_options.ImStartTokenId, _options.ImEndTokenId)));
-
-    private IEnumerable<int> Text(string text) =>
-        _tokenizer.Encode(text).TokenIds.Select(id => Math.Min(Math.Max(id, 0), TextLimit - 1));
-
-    private Tensor<T> ImageTokens(Tensor<T> preprocessed)
+    private void Load(GotOcr2Network<T> network, PretrainedSource source)
     {
-        var image = preprocessed.Rank == 4 && preprocessed.Shape[0] == 1
-            ? Engine.Reshape(preprocessed, new[] { preprocessed.Shape[1], preprocessed.Shape[2], preprocessed.Shape[3] })
-            : preprocessed;
-        return Projector.Forward(Vision.Forward(image));
-    }
-
-    /// <summary>
-    /// The ChatML prompt the GOT-OCR2 processor builds, with one <c>&lt;imgpad&gt;</c> slot per image token:
-    /// <c>&lt;|im_start|&gt;system ...&lt;|im_end|&gt;&lt;|im_start|&gt;user\n&lt;img&gt;[pads]&lt;/img&gt;\n{query}&lt;|im_end|&gt;&lt;|im_start|&gt;assistant\n</c>.
-    /// </summary>
-    internal (List<int> Ids, int ImageStart) Prompt(string query)
-    {
-        var ids = new List<int> { _options.ImStartTokenId };
-        ids.AddRange(Text(SystemTurn));
-        ids.Add(_options.ImEndTokenId);
-        ids.Add(_options.ImStartTokenId);
-        ids.AddRange(Text("user\n"));
-        ids.Add(_options.ImageStartTokenId);
-        int imageStart = ids.Count;
-        for (int i = 0; i < ImageTokenCount; i++) ids.Add(_options.ImagePadTokenId);
-        ids.Add(_options.ImageEndTokenId);
-        ids.AddRange(Text("\n" + query));
-        ids.Add(_options.ImEndTokenId);
-        ids.Add(_options.ImStartTokenId);
-        ids.AddRange(Text("assistant\n"));
-        return (ids, imageStart);
-    }
-
-    /// <summary>Logits for the prompt followed by <paramref name="answer"/>, keeping the rows that predict the answer.</summary>
-    private Tensor<T> AnswerLogits(Tensor<T> imageTokens, string query, IReadOnlyList<int> answer)
-    {
-        var (ids, imageStart) = Prompt(query);
-        int promptLength = ids.Count;
-        if (answer.Count == 0) throw new ArgumentException("The answer needs at least one token.", nameof(answer));
-        // Row promptLength - 1 + t predicts answer[t], so the final answer token is never fed back in.
-        for (int t = 0; t < answer.Count - 1; t++) ids.Add(answer[t]);
-        if (ids.Count > Decoder.MaxPositions)
-            throw new ArgumentException($"The prompt and answer ({ids.Count} tokens) exceed MaxSequenceLength ({Decoder.MaxPositions}).", nameof(answer));
-        var logits = Decoder.Forward(ids, imageTokens, imageStart);
-        return Engine.TensorSlice(logits, new[] { promptLength - 1, 0 }, new[] { answer.Count, _options.VocabSize });
-    }
-
-    private List<int> Generate(Tensor<T> imageTokens, string query)
-    {
-        var decoder = Decoder;
-        var (ids, imageStart) = Prompt(query);
-        int limit = Math.Min(_options.MaxGenerationLength, decoder.MaxPositions - ids.Count);
-        return GreedyDecode(context => decoder.Forward(context, imageTokens, imageStart), ids, limit,
-            (token, _) => token == _options.ImEndTokenId || token == _options.EndOfTextTokenId);
-    }
-
-    /// <summary>
-    /// Cross-entropy against <paramref name="target"/>. A <c>[1, vocab]</c> target is a distribution over the
-    /// first answer token. Anything else is answer ids, trained with teacher forcing.
-    /// </summary>
-    private Tensor<T> Loss(Tensor<T> preprocessed, Tensor<T> target, string query)
-    {
-        var decoder = Decoder;
-        var imageTokens = ImageTokens(preprocessed);
-        if (target.Rank == 2 && target.Shape[0] == 1 && target.Shape[1] == _options.VocabSize)
-        {
-            var (ids, imageStart) = Prompt(query);
-            var logits = decoder.Forward(ids, imageTokens, imageStart);
-            return SoftTargetCrossEntropy(Engine.TensorSlice(logits, new[] { ids.Count - 1, 0 }, new[] { 1, _options.VocabSize }), target);
-        }
-
-        var labels = TokenIds(target, decoder.ClampToken);
-        if (labels.Length == 0) throw new ArgumentException("A GOT-OCR2 target needs at least one token.", nameof(target));
-        return TokenCrossEntropy(AnswerLogits(imageTokens, query, labels), labels);
-    }
-
-    /// <summary>Next-token logits <c>[1, vocab]</c> at the end of the OCR prompt: the answer's first token.</summary>
-    protected override Tensor<T> PredictCore(Tensor<T> input)
-    {
-        ThrowIfDisposed();
-        if (IsOnnxMode && OnnxModel is not null)
-            return OnnxModel.Run(input);
-        if (_decoder is null)
-        {
-            var c = input;
-            foreach (var l in Layers)
-                c = l.Forward(c);
-            return c;
-        }
-        SetTrainingMode(false);
-        var (ids, imageStart) = Prompt(DefaultQuery);
-        var logits = _decoder.Forward(ids, ImageTokens(PreprocessImage(input)), imageStart);
-        return Engine.TensorSlice(logits, new[] { ids.Count - 1, 0 }, new[] { 1, _options.VocabSize });
-    }
-
-    /// <summary>
-    /// The training-mode counterpart of <see cref="PredictCore"/>: next-token logits <c>[1, vocab]</c> at the end of
-    /// the OCR prompt for the preprocessed page.
-    /// </summary>
-    /// <remarks>
-    /// The base implementation walked <see cref="NeuralNetworkBase{T}.Layers"/> in sequence, handing the vision
-    /// encoder's continuous features to the Qwen decoder's token-index input ("requires token indices in [0, vocab)").
-    /// Without a decoder (or with an ONNX model) the layers are the whole network and the standard forward applies.
-    /// </remarks>
-    public override Tensor<T> ForwardForTraining(Tensor<T> input)
-    {
-        ThrowIfDisposed();
-        if (IsOnnxMode || _decoder is null)
-            return base.ForwardForTraining(PrepareInputForTraining(input));
-
-        EnsureLayerRandomSeedsWired();
-        var (ids, imageStart) = Prompt(DefaultQuery);
-        var logits = _decoder.Forward(ids, ImageTokens(PreprocessImage(input)), imageStart);
-        return Engine.TensorSlice(logits, new[] { ids.Count - 1, 0 }, new[] { 1, _options.VocabSize });
-    }
-
-    /// <inheritdoc/>
-    /// <remarks>
-    /// With its decoder, the model trains the OCR loss of the preprocessed page for the default query; without one, the
-    /// standard step trains the network.
-    /// </remarks>
-    protected override IReadOnlyList<Training.TrainingObjective<T>>? DefineTrainingObjectives(Tensor<T> input, Tensor<T> expected)
-    {
-        if (_decoder is null) return null;
-        string query = DefaultQuery;
-        return new[]
-        {
-            new Training.TrainingObjective<T>(
-                new[] { PreprocessImage(input), expected },
-                data => Loss(data[0], data[1], query)),
-        };
+        var files = new PretrainedFiles(source);
+        var config = files.ReadConfig();
+        string? type = (string?)config["model_type"];
+        if (type is not (null or "got_ocr2" or "GOT"))
+            throw new NotSupportedException($"{source} is a '{type}' model, not GOT-OCR2 (got_ocr2).");
+        // The authors' own file keeps the decoder's settings at the top and names no sizes of the encoder.
+        string text = type == "GOT" ? string.Empty : "text_config.";
+        RequireConfig(config, source,
+            (text + "num_attention_heads", _options.DecoderHeads, nameof(GOTOCR2Options.DecoderHeads)),
+            (text + "num_key_value_heads", _options.DecoderKeyValueHeads, nameof(GOTOCR2Options.DecoderKeyValueHeads)),
+            (text + "num_hidden_layers", _options.NumDecoderLayers, nameof(GOTOCR2Options.NumDecoderLayers)),
+            (text + "rope_theta", _options.RopeTheta, nameof(GOTOCR2Options.RopeTheta)),
+            (text + "rope_parameters.rope_theta", _options.RopeTheta, nameof(GOTOCR2Options.RopeTheta)),
+            (text + "rms_norm_eps", _options.RmsNormEpsilon, nameof(GOTOCR2Options.RmsNormEpsilon)),
+            ("vision_config.num_attention_heads", _options.NumHeads, nameof(GOTOCR2Options.NumHeads)),
+            ("vision_config.num_hidden_layers", _options.NumVisionLayers, nameof(GOTOCR2Options.NumVisionLayers)),
+            ("vision_config.image_size", _options.ImageSize, nameof(GOTOCR2Options.ImageSize)),
+            ("vision_config.window_size", _options.WindowSize, nameof(GOTOCR2Options.WindowSize)));
+        if (config.SelectToken("vision_config.global_attn_indexes") is Newtonsoft.Json.Linq.JArray global
+            && !global.Select(v => (int)v).SequenceEqual(Enumerable.Range(0, _options.NumVisionLayers).Where(i => (i + 1) % _options.GlobalAttentionEvery == 0)))
+            throw new ArgumentException($"{source} attends globally in the blocks {string.Join(", ", global)}, which does not fit "
+                + $"{nameof(GOTOCR2Options.GlobalAttentionEvery)} {_options.GlobalAttentionEvery}.");
+        if ((bool?)(config["tie_word_embeddings"] ?? config.SelectToken(text + "tie_word_embeddings")) == false)
+            throw new NotSupportedException($"{source} has an output layer of its own (tie_word_embeddings false); GOT-OCR2 scores tokens with its token table.");
+        // The authors' file repeats the token table as lm_head.weight.
+        using var opened = files.OpenWeights(PretrainedFiles.TransformersWeights, name => name != "lm_head.weight");
+        network.LoadTorchWeights(opened.Weights);
+        opened.RequireAllUsed();
     }
 
     /// <inheritdoc/>
     protected override bool SupportsParameterMutation => _useNativeMode;
 
-    /// <inheritdoc/>
-    protected override Tensor<T> PreprocessImage(Tensor<T> image) =>
-        NormalizeImage(image, _options.ImageMean, _options.ImageStd);
+    /// <summary>The image normalized with the options' mean and deviation, for an ONNX graph. The native network resizes and
+    /// normalizes images itself.</summary>
+    protected override Tensor<T> PreprocessImage(Tensor<T> image) => NormalizeImage(image, _options.ImageMean, _options.ImageStd);
 
     /// <inheritdoc/>
     protected override Tensor<T> PostprocessOutput(Tensor<T> output) => output;
@@ -428,34 +287,13 @@ public partial class GOTOCR2<T> : VisionLanguageModelBase<T>, IDocumentUnderstan
         var m = new ModelMetadata<T>
         {
             Name = _useNativeMode ? "GOT-OCR2-Native" : "GOT-OCR2-ONNX",
-            Description =
-                "GOT-OCR2: a SAM ViTDet encoder and a Qwen-0.5B decoder reading text, tables, charts, formulas and music.",
+            Description = "GOT-OCR2: a SAM ViTDet encoder and a Qwen-0.5B decoder reading text, tables, charts, formulas and music.",
             FeatureCount = _options.DecoderDim,
             Complexity = _options.NumVisionLayers + _options.NumDecoderLayers,
         };
         m.AdditionalInfo["Architecture"] = "GOT-OCR2 (SAM ViTDet-B + Qwen)";
-        m.AdditionalInfo["OcrFree"] = _options.IsOcrFree.ToString();
         m.AdditionalInfo["ImageTokens"] = ImageTokenCount.ToString(System.Globalization.CultureInfo.InvariantCulture);
         m.AdditionalInfo["FormatOutput"] = _options.FormatOutput.ToString();
         return m;
-    }
-
-    private void ThrowIfDisposed()
-    {
-        if (_disposed)
-            throw new ObjectDisposedException(GetType().FullName ?? nameof(GOTOCR2<T>));
-    }
-
-    /// <inheritdoc/>
-    protected override void Dispose(bool disposing)
-    {
-        if (_disposed)
-            return;
-        _disposed = true;
-        if (disposing)
-        {
-            OnnxModel?.Dispose();
-        }
-        base.Dispose(disposing);
     }
 }

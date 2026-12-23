@@ -38,6 +38,10 @@ namespace AiDotNet.Tokenization.Specialized
             _phonemeSet = phonemeSet;
         }
 
+        // What a saved model records to build the same tokenizer.
+        internal IReadOnlyDictionary<string, string> Rules => _g2pRules;
+        internal PhonemeSet Phonemes => _phonemeSet;
+
         /// <summary>
         /// Tokenizes text into phonemes.
         /// </summary>
