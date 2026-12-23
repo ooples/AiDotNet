@@ -4,6 +4,7 @@ using System.Linq;
 using System.Threading.Tasks;
 using AiDotNet.Audio.Generation;
 using AiDotNet.Enums;
+using AiDotNet.Interfaces;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Tests.ModelDone;
