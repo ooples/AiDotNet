@@ -135,12 +135,13 @@ public class SurvivalPredictionAndScoreTests
     }
 
     // scikit-survival 0.28.0, integrated_brier_score, with the curves of lifelines 0.30.3. Fitted on the first 300 rows and
-    // scored on the other 132; every third row is censored early, so that events and censorings share times.
+    // scored on the other 132; every third row is censored early, so that events and censorings share times. At week 30 the
+    // curves are read as steps: predict_survival_function(times) of lifelines draws a line from week 28 to 31.
     [Theory]
     [InlineData("KaplanMeier", false, 0.11205076661599096)]
     [InlineData("KaplanMeier", true, 0.1202270964281467)]
     [InlineData("Cox", false, 0.11118897832989673)]
-    [InlineData("Cox", true, 0.11884305428505143)]
+    [InlineData("Cox", true, 0.1188521206027009)]
     public void IntegratedBrierScore_MatchesScikitSurvival(string name, bool chosenTimes, double expected)
     {
         Assert.Equal(expected, Score<double>(name, chosenTimes), 6);
@@ -169,6 +170,103 @@ public class SurvivalPredictionAndScoreTests
         }
 
         Assert.Throws<ArgumentException>(() => model.CalculateIntegratedBrierScore(testX, testWeeks, events));
+    }
+
+    // scikit-survival 0.28.0, concordance_index_ipcw and the mean of cumulative_dynamic_auc, with the partial hazards of
+    // lifelines 0.30.3 on the same rows.
+    [Theory]
+    [InlineData(null, 0.5633805296299544)]
+    [InlineData(40.0, 0.5552352953264514)]
+    [InlineData(30.0, 0.5599666034836533)]
+    public void UnoConcordanceIndex_MatchesScikitSurvival(double? truncationTime, double expected)
+    {
+        var (x, weeks, events) = CensoredRossi<double>(0, 300);
+        var (testX, testWeeks, testEvents) = CensoredRossi<double>(300, 432);
+        var model = Fit("Cox", new SurvivalModelOptions(), x, weeks, events);
+
+        Assert.Equal(expected, model.CalculateUnoConcordanceIndex(testX, testWeeks, testEvents, truncationTime), 8);
+    }
+
+    [Theory]
+    [InlineData(new double[0], 0.5815860814598534)]
+    [InlineData(new[] { 10.0, 20.0, 30.0, 45.0 }, 0.5816870498035339)]
+    [InlineData(new[] { 30.0 }, 0.5732194266058928)]
+    public void TimeDependentAuc_MatchesScikitSurvival(double[] chosen, double expected)
+    {
+        var (x, weeks, events) = CensoredRossi<double>(0, 300);
+        var (testX, testWeeks, testEvents) = CensoredRossi<double>(300, 432);
+        var model = Fit("Cox", new SurvivalModelOptions(), x, weeks, events);
+        var times = chosen.Length == 0 ? null : new Vector<double>(chosen);
+
+        Assert.Equal(expected, model.CalculateTimeDependentAUC(testX, testWeeks, testEvents, times), 8);
+        if (times is null) return;
+
+        // The setting does the same as the argument.
+        var configured = new CoxProportionalHazards<double>(new CoxProportionalHazardsOptions { ScoringTimes = chosen });
+        configured.FitSurvival(x, weeks, events);
+        Assert.Equal(expected, configured.CalculateTimeDependentAUC(testX, testWeeks, testEvents), 8);
+    }
+
+    [Fact]
+    public void UnoConcordanceIndex_CutsOffAtTheLastTrainingTime_AndRefusesALaterChoice()
+    {
+        var x = new Matrix<double>(6, 1);
+        for (int i = 0; i < 6; i++) x[i, 0] = i % 3;
+        var model = new CoxProportionalHazards<double>();
+        model.FitSurvival(x, new Vector<double>(new[] { 1.0, 2, 3, 4, 5, 6 }), new Vector<int>(new[] { 1, 1, 0, 1, 0, 1 }));
+
+        var times = new Vector<double>(new[] { 2.0, 1, 4, 9, 8, 7 });
+        var events = new Vector<int>(new[] { 1, 1, 1, 0, 1, 1 });
+        Assert.Equal(model.CalculateUnoConcordanceIndex(x, times, events, 6.0), model.CalculateUnoConcordanceIndex(x, times, events));
+        Assert.Throws<ArgumentException>(() => model.CalculateUnoConcordanceIndex(x, times, events, 7.5));
+        Assert.Throws<ArgumentOutOfRangeException>(() => model.CalculateUnoConcordanceIndex(x, times, events, 0.0));
+    }
+
+    [Theory]
+    [InlineData("Weibull")]
+    [InlineData("LogNormal")]
+    [InlineData("KaplanMeier")]
+    [InlineData("Cox")]
+    public void PredictForAShare_IsWhereTheCurveComesDownToIt(string name)
+    {
+        var (x, weeks, events) = CensoredRossi<double>(0, 432);
+        var early = Fit(name, new SurvivalModelOptions { PredictionSurvivalShare = 0.9 }, x, weeks, events);
+        var late = Fit(name, new SurvivalModelOptions { PredictionSurvivalShare = 0.8 }, x, weeks, events);
+        double first = early.Predict(x)[1];
+        Assert.True(first < late.Predict(x)[1]);
+
+        // 90% are still without the event at that time; a curve with steps is at or below it, and above it just before.
+        double at = early.PredictSurvivalProbability(x, new Vector<double>(new[] { first }))[1, 0];
+        if (name is "Weibull" or "LogNormal") Assert.Equal(0.9, at, 9);
+        else
+        {
+            Assert.True(at <= 0.9);
+            Assert.True(early.PredictSurvivalProbability(x, new Vector<double>(new[] { first - 0.5 }))[1, 0] > 0.9);
+        }
+
+        Assert.Equal(early.PredictMedianSurvivalTime(x).ToArray(), late.PredictMedianSurvivalTime(x).ToArray());
+    }
+
+    [Fact]
+    public void ShareAndScoringSettingsOutOfRange_AreRefused()
+    {
+        foreach (double share in new[] { 0.0, 1.0, -0.5, double.NaN })
+        {
+            Assert.Throws<ArgumentOutOfRangeException>(() =>
+                new KaplanMeierEstimator<double>(new KaplanMeierEstimatorOptions { PredictionSurvivalShare = share }));
+        }
+
+        Assert.Throws<ArgumentException>(() => new KaplanMeierEstimator<double>(new KaplanMeierEstimatorOptions
+        {
+            PredictionType = SurvivalPredictionType.Risk,
+            PredictionSurvivalShare = 0.9
+        }));
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            new KaplanMeierEstimator<double>(new KaplanMeierEstimatorOptions { ScoringTruncationTime = -1.0 }));
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            new KaplanMeierEstimator<double>(new KaplanMeierEstimatorOptions { ScoringTimes = new[] { 1.0, double.NaN } }));
+        Assert.Throws<ArgumentException>(() =>
+            new KaplanMeierEstimator<double>(new KaplanMeierEstimatorOptions { ScoringTimes = Array.Empty<double>() }));
     }
 
     private static double Score<T>(string name, bool chosenTimes)
@@ -205,17 +303,18 @@ public class SurvivalPredictionAndScoreTests
     {
         SurvivalPredictionType type = settings.PredictionType;
         double? time = settings.PredictionTime;
+        double share = settings.PredictionSurvivalShare;
         SurvivalModelBase<T> model = name switch
         {
-            "Cox" => new CoxProportionalHazards<T>(new CoxProportionalHazardsOptions { PredictionType = type, PredictionTime = time }),
-            "Weibull" => new WeibullAFT<T>(new WeibullAFTOptions { PredictionType = type, PredictionTime = time }),
-            "LogNormal" => new LogNormalAFT<T>(new LogNormalAFTOptions { PredictionType = type, PredictionTime = time }),
+            "Cox" => new CoxProportionalHazards<T>(new CoxProportionalHazardsOptions { PredictionType = type, PredictionTime = time, PredictionSurvivalShare = share }),
+            "Weibull" => new WeibullAFT<T>(new WeibullAFTOptions { PredictionType = type, PredictionTime = time, PredictionSurvivalShare = share }),
+            "LogNormal" => new LogNormalAFT<T>(new LogNormalAFTOptions { PredictionType = type, PredictionTime = time, PredictionSurvivalShare = share }),
             "Forest" => new RandomSurvivalForest<T>(new RandomSurvivalForestOptions
             {
-                NumTrees = 20, Seed = 3, PredictionType = type, PredictionTime = time
+                NumTrees = 20, Seed = 3, PredictionType = type, PredictionTime = time, PredictionSurvivalShare = share
             }),
-            "KaplanMeier" => new KaplanMeierEstimator<T>(new KaplanMeierEstimatorOptions { PredictionType = type, PredictionTime = time }),
-            "NelsonAalen" => new NelsonAalenEstimator<T>(new NelsonAalenEstimatorOptions { PredictionType = type, PredictionTime = time }),
+            "KaplanMeier" => new KaplanMeierEstimator<T>(new KaplanMeierEstimatorOptions { PredictionType = type, PredictionTime = time, PredictionSurvivalShare = share }),
+            "NelsonAalen" => new NelsonAalenEstimator<T>(new NelsonAalenEstimatorOptions { PredictionType = type, PredictionTime = time, PredictionSurvivalShare = share }),
             _ => throw new ArgumentOutOfRangeException(nameof(name))
         };
         model.FitSurvival(x, times, events);

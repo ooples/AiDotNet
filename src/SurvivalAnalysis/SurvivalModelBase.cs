@@ -808,7 +808,7 @@ public abstract partial class SurvivalModelBase<T> : ISurvivalModel<T>, IConfigu
             return PredictSurvivalProbability(input, new Vector<T>(1) { [0] = NumOps.FromDouble(time) }).GetColumn(0);
         }
 
-        return SurvivalTimes(input, 0.5);
+        return SurvivalTimes(input, SurvivalOptions.PredictionSurvivalShare);
     }
 
     /// <summary>
@@ -826,7 +826,241 @@ public abstract partial class SurvivalModelBase<T> : ISurvivalModel<T>, IConfigu
         var hadEvent = engine.TensorGreaterThan(
             engine.TensorAbs(engine.TensorSlice(events.AsTensor().Cast<double>(), new[] { 0 }, new[] { n })), 0.0);
         var timesTensor = engine.TensorSlice(times.AsTensor().Cast<double>(), new[] { 0 }, new[] { n });
-        var riskTensor = riskScores.AsTensor().Cast<double>();
+        var (comparable, concordant) = CountPairs(
+            hadEvent, hadEvent, timesTensor, riskScores.AsTensor().Cast<double>());
+        return NumOps.FromDouble(comparable == 0 ? 0.5 : concordant / comparable);
+    }
+
+    /// <summary>
+    /// Calculates Uno's concordance index: how often the subject with the higher risk has the event first, weighted so that
+    /// the result doesn't depend on how many subjects were censored. Higher is better; 0.5 is chance.
+    /// </summary>
+    /// <param name="x">The subjects, in either layout that a prediction accepts.</param>
+    /// <param name="times">Their observed times.</param>
+    /// <param name="events">Their events: 0 for censored, anything else for an event.</param>
+    /// <param name="truncationTime">
+    /// Only events before this time count. Null takes <see cref="SurvivalModelOptions.ScoringTruncationTime"/>. If that is
+    /// null too, every event counts, except that events beyond the training data are cut off at the last training time.
+    /// </param>
+    /// <returns>The index, from 0 to 1.</returns>
+    /// <remarks>
+    /// <para>
+    /// The same as <c>concordance_index_ipcw</c> of scikit-survival (Uno et al., 2011), with the training data of this model
+    /// for the weights: every pair counts by the inverse squared probability of not being censored by the earlier event.
+    /// Two differences: without a truncation time, scikit-survival throws if an event has no weight, while this leaves the
+    /// event out; and risks count as equal within 1e-10 here and 1e-8 there.
+    /// </para>
+    /// <para>
+    /// <b>For Beginners:</b> With heavy censoring, <see cref="CalculateConcordanceIndex"/> mostly sees early events. This
+    /// index makes up for that.
+    /// </para>
+    /// </remarks>
+    /// <exception cref="ArgumentException">
+    /// The lengths differ, or the truncation time is not positive or allows events that the training data give no weight for.
+    /// </exception>
+    /// <exception cref="InvalidOperationException">
+    /// The model is not fitted, it was loaded from a file of an earlier version, or no two rows can be compared.
+    /// </exception>
+    public T CalculateUnoConcordanceIndex(
+        Matrix<T> x, Vector<T> times, Vector<int> events, double? truncationTime = null)
+    {
+        CheckScoredRows(x, times, events);
+        double? limit = truncationTime ?? SurvivalOptions.ScoringTruncationTime;
+        if (limit is double given && !(given > 0.0 && given <= double.MaxValue))
+        {
+            throw new ArgumentOutOfRangeException(nameof(truncationTime), given, "The truncation time must be positive and finite.");
+        }
+
+        var engine = AiDotNetEngine.Current;
+        var rowTimes = times.AsTensor().Cast<double>();
+        var hadEvent = HadEvent(events);
+        var counted = limit is double end ? engine.TensorMultiply(hadEvent, engine.TensorLessThan(rowTimes, end)) : hadEvent;
+
+        // Beyond the training data the chance of being censored is unknown.
+        var known = engine.TensorSubtract(engine.TensorOnesLike(rowTimes),
+            engine.TensorGreaterThan(rowTimes, NumOps.ToDouble(_lastTrainingTime)));
+        var weights = engine.TensorMultiply(engine.TensorMultiply(counted, known), CensoringWeights(times));
+        if (limit is not null
+            && engine.TensorSum(engine.TensorGreaterThan(weights, 0.0)) < engine.TensorSum(counted))
+        {
+            throw new ArgumentException(
+                $"The truncation time {limit} is too late: an event before it lies where the training data, which end at " +
+                $"{_lastTrainingTime}, leave no uncensored subject to weight it by. Choose an earlier time.",
+                nameof(truncationTime));
+        }
+
+        var (comparable, concordant) = CountPairs(
+            engine.TensorMultiply(weights, weights), hadEvent, rowTimes, RiskScores(x).AsTensor().Cast<double>());
+        if (comparable == 0)
+        {
+            throw new InvalidOperationException(
+                "No two rows can be compared: that needs an event with a weight, and a subject followed for longer.");
+        }
+
+        return NumOps.FromDouble(concordant / comparable);
+    }
+
+    /// <summary>
+    /// Calculates the time-dependent AUC: at each time, how often a subject that has had the event has a higher risk than one
+    /// that hasn't. Higher is better; 0.5 is chance.
+    /// </summary>
+    /// <param name="x">The subjects, in either layout that a prediction accepts.</param>
+    /// <param name="times">Their observed times.</param>
+    /// <param name="events">Their events: 0 for censored, anything else for an event.</param>
+    /// <param name="evaluationTimes">
+    /// The times to look at, not before the first of <paramref name="times"/> and before the last. Pass one time to get its
+    /// AUC. Null takes <see cref="SurvivalModelOptions.ScoringTimes"/>, or the event times of the training data in that range
+    /// if that is null too.
+    /// </param>
+    /// <returns>The mean of the AUC over the times, weighted by how many events happen up to each time.</returns>
+    /// <remarks>
+    /// <para>
+    /// The same as the mean AUC of <c>cumulative_dynamic_auc</c> in scikit-survival, with the training data of this model for
+    /// the censoring weights. The risk at each time is the predicted probability of having had the event by then. A time
+    /// before the first event of the scored rows doesn't count, where scikit-survival returns NaN.
+    /// </para>
+    /// <para>
+    /// <b>For Beginners:</b> Use it to see how well the model tells apart who has the event by a certain time, for example
+    /// within one year.
+    /// </para>
+    /// </remarks>
+    /// <exception cref="ArgumentException">The lengths differ, or the evaluation times are out of range.</exception>
+    /// <exception cref="InvalidOperationException">
+    /// The model is not fitted, it was loaded from a file of an earlier version, or no event of these rows has happened by
+    /// the evaluation times.
+    /// </exception>
+    public T CalculateTimeDependentAUC(
+        Matrix<T> x, Vector<T> times, Vector<int> events, Vector<T>? evaluationTimes = null)
+    {
+        CheckScoredRows(x, times, events);
+        var engine = AiDotNetEngine.Current;
+        var grid = ScoringGrid(times, evaluationTimes, 1);
+        double[] gridTimes = grid.AsTensor().Cast<double>().ToArray();
+        double[] rowTimes = times.AsTensor().Cast<double>().ToArray();
+        double[] weights = engine.TensorMultiply(HadEvent(events), CensoringWeights(times)).ToArray();
+
+        // The share of the scored rows without the event at each time: the mean gives a time the events since the last one.
+        var happened = HadEvent(events).Cast<int>().ToVector();
+        var steps = GetUniqueEventTimes(times, happened);
+        double[] eventFree = Enumerable.Repeat(1.0, gridTimes.Length).ToArray();
+        if (steps.Length > 0)
+        {
+            var (atRisk, deaths) = CountAtRiskAndEvents(times, happened, steps);
+            eventFree = EvaluateStepFunction(grid, steps, ProductLimit(atRisk, deaths), NumOps.One).Cast<double>().ToArray();
+        }
+
+        int n = x.Rows;
+        int blockSize = Math.Max(1, (1 << 22) / n);
+        double total = 0.0;
+        double totalWeight = 0.0;
+        double before = 1.0;
+        for (int start = 0; start < gridTimes.Length; start += blockSize)
+        {
+            int length = Math.Min(blockSize, gridTimes.Length - start);
+            var blockTimes = engine.TensorSlice(grid.AsTensor(), new[] { start }, new[] { length }).ToVector();
+            double[] survival = Tensor<T>.FromMatrix(PredictSurvivalProbability(x, blockTimes)).Cast<double>().ToArray();
+            for (int k = 0; k < length; k++)
+            {
+                double share = eventFree[start + k];
+                double weight = gridTimes.Length == 1 ? 1.0 : before - share;
+                before = share;
+                if (weight > 0.0 && AucAt(survival, k, length, rowTimes, weights, gridTimes[start + k]) is double auc)
+                {
+                    total += weight * auc;
+                    totalWeight += weight;
+                }
+            }
+        }
+
+        if (totalWeight == 0.0)
+        {
+            throw new InvalidOperationException(
+                "No event of these rows has happened by the evaluation times, so there is nothing to tell apart. Score more " +
+                "rows, or pass later evaluationTimes.");
+        }
+
+        return NumOps.FromDouble(total / totalWeight);
+    }
+
+    /// <summary>The AUC at one time from the survival probabilities in one column, or null if no event has a weight.</summary>
+    private static double? AucAt(
+        double[] survival, int column, int columns, double[] times, double[] weights, double time)
+    {
+        // Lowest survival probability, so highest risk, first.
+        var probabilities = new double[times.Length];
+        var rows = new int[times.Length];
+        for (int i = 0; i < rows.Length; i++)
+        {
+            probabilities[i] = survival[(i * columns) + column];
+            rows[i] = i;
+        }
+
+        Array.Sort(probabilities, rows);
+        double cases = 0.0;
+        double controls = 0.0;
+        double concordant = 0.0;
+        int position = 0;
+        while (position < rows.Length)
+        {
+            double tiedCases = 0.0;
+            double tiedControls = 0.0;
+            do
+            {
+                int row = rows[position];
+                if (times[row] > time) tiedControls++;
+                else tiedCases += weights[row];
+                position++;
+            }
+            while (position < rows.Length && probabilities[position] - probabilities[position - 1] < 1e-10);
+
+            concordant += tiedControls * (cases + (0.5 * tiedCases));
+            cases += tiedCases;
+            controls += tiedControls;
+        }
+
+        return cases > 0.0 && controls > 0.0 ? concordant / (cases * controls) : null;
+    }
+
+    private void CheckScoredRows(Matrix<T> x, Vector<T> times, Vector<int> events)
+    {
+        EnsureFitted();
+        if (x is null) throw new ArgumentNullException(nameof(x));
+        if (times is null) throw new ArgumentNullException(nameof(times));
+        if (events is null) throw new ArgumentNullException(nameof(events));
+        if (x.Rows == 0 || times.Length != x.Rows || events.Length != x.Rows)
+        {
+            throw new ArgumentException(
+                $"One time and one event per row are needed: {x.Rows} rows, {times.Length} times and {events.Length} events.",
+                nameof(times));
+        }
+    }
+
+    private static Tensor<double> HadEvent(Vector<int> events)
+    {
+        var engine = AiDotNetEngine.Current;
+        return engine.TensorGreaterThan(engine.TensorAbs(events.AsTensor().Cast<double>()), 0.0);
+    }
+
+    /// <summary>The Kaplan-Meier curve: the product of the shares that remain at each step.</summary>
+    private static Vector<T> ProductLimit(Tensor<double> atRisk, Tensor<double> happened)
+    {
+        var engine = AiDotNetEngine.Current;
+        var kept = engine.TensorDivide(engine.TensorSubtract(atRisk, happened), atRisk);
+        return engine.TensorCumProd(kept, 0).Cast<T>().ToVector();
+    }
+
+    /// <summary>
+    /// Adds up the weights of the comparable pairs and of the concordant ones.
+    /// </summary>
+    /// <param name="weights">What a pair counts for when this row has the earlier event; 0 leaves the row out.</param>
+    /// <param name="hadEvent">1 for an event, 0 for a censored row.</param>
+    /// <param name="timesTensor">The observed times.</param>
+    /// <param name="riskTensor">The risks: higher means an earlier event.</param>
+    private static (double Comparable, double Concordant) CountPairs(
+        Tensor<double> weights, Tensor<double> hadEvent, Tensor<double> timesTensor, Tensor<double> riskTensor)
+    {
+        var engine = AiDotNetEngine.Current;
+        int n = timesTensor.Length;
 
         // Rows are processed in blocks so the pairwise tensors stay at [blockSize, n] (about 4M entries)
         // instead of [n, n].
@@ -834,12 +1068,11 @@ public abstract partial class SurvivalModelBase<T> : ISurvivalModel<T>, IConfigu
         var blocks = new List<(double Comparable, double Concordant)>();
         for (int start = 0; start < n; start += blockSize)
         {
-            blocks.Add(ConcordanceBlock(hadEvent, timesTensor, riskTensor, start, Math.Min(blockSize, n - start)));
+            blocks.Add(ConcordanceBlock(weights, hadEvent, timesTensor, riskTensor, start, Math.Min(blockSize, n - start)));
         }
 
-        double comparable = engine.Sum(new Vector<double>(blocks.Select(block => block.Comparable)));
-        if (comparable == 0) return NumOps.FromDouble(0.5);
-        return NumOps.FromDouble(engine.Sum(new Vector<double>(blocks.Select(block => block.Concordant))) / comparable);
+        return (engine.Sum(new Vector<double>(blocks.Select(block => block.Comparable))),
+            engine.Sum(new Vector<double>(blocks.Select(block => block.Concordant))));
     }
 
     /// <summary>
@@ -851,7 +1084,8 @@ public abstract partial class SurvivalModelBase<T> : ISurvivalModel<T>, IConfigu
     /// <param name="events">Their events: 0 for censored, anything else for an event.</param>
     /// <param name="evaluationTimes">
     /// The times to compare the probabilities at. At least two, not before the first of <paramref name="times"/> and before
-    /// the last. Null takes the event times of the training data in that range.
+    /// the last. Null takes <see cref="SurvivalModelOptions.ScoringTimes"/>, or the event times of the training data in that
+    /// range if that is null too.
     /// </param>
     /// <returns>The score, 0 for perfect predictions. Always predicting 0.5 gives about 0.25.</returns>
     /// <remarks>
@@ -873,23 +1107,12 @@ public abstract partial class SurvivalModelBase<T> : ISurvivalModel<T>, IConfigu
     public T CalculateIntegratedBrierScore(
         Matrix<T> x, Vector<T> times, Vector<int> events, Vector<T>? evaluationTimes = null)
     {
-        EnsureFitted();
-        if (x is null) throw new ArgumentNullException(nameof(x));
-        if (times is null) throw new ArgumentNullException(nameof(times));
-        if (events is null) throw new ArgumentNullException(nameof(events));
-        if (x.Rows == 0 || times.Length != x.Rows || events.Length != x.Rows)
-        {
-            throw new ArgumentException(
-                $"One time and one event per row are needed: {x.Rows} rows, {times.Length} times and {events.Length} events.",
-                nameof(times));
-        }
-
+        CheckScoredRows(x, times, events);
         var engine = AiDotNetEngine.Current;
-        var grid = ScoringGrid(times, evaluationTimes);
+        var grid = ScoringGrid(times, evaluationTimes, 2);
         int n = x.Rows;
         var rowTimes = times.AsTensor().Cast<double>().Reshape(n, 1);
-        var hadEvent = engine.TensorGreaterThan(engine.TensorAbs(events.AsTensor().Cast<double>()), 0.0);
-        var caseWeights = engine.TensorMultiply(hadEvent, CensoringWeights(times)).Reshape(n, 1);
+        var caseWeights = engine.TensorMultiply(HadEvent(events), CensoringWeights(times)).Reshape(n, 1);
         var controlWeights = CensoringWeights(grid);
 
         // Times are processed in blocks so that the tensors stay at about 4M entries.
@@ -934,29 +1157,34 @@ public abstract partial class SurvivalModelBase<T> : ISurvivalModel<T>, IConfigu
     }
 
     /// <summary>The sorted times a score is calculated at, inside the follow-up of the scored rows and of the training data.</summary>
-    private Vector<T> ScoringGrid(Vector<T> times, Vector<T>? evaluationTimes)
+    private Vector<T> ScoringGrid(Vector<T> times, Vector<T>? evaluationTimes, int needed)
     {
         var engine = AiDotNetEngine.Current;
         double first = NumOps.ToDouble(engine.TensorMinValue(times.AsTensor()));
         double last = NumOps.ToDouble(engine.TensorMaxValue(times.AsTensor()));
-        if (evaluationTimes is null)
+        double[]? chosen = evaluationTimes is null
+            ? SurvivalOptions.ScoringTimes
+            : evaluationTimes.AsTensor().Cast<double>().ToArray();
+        if (chosen is null)
         {
             var trained = TrainedEventTimes ?? throw new InvalidOperationException("Model has no event times stored.");
             double[] inside = trained.AsTensor().Cast<double>().ToArray().Where(time => time >= first && time < last).ToArray();
-            if (inside.Length < 2)
+            if (inside.Length < needed)
             {
                 throw new InvalidOperationException(
-                    "Fewer than two event times of the training data lie in the follow-up of these rows, so there is no " +
-                    "time span to average over. Score more rows, or pass evaluationTimes.");
+                    $"This score needs {needed} or more event times of the training data in the follow-up of these rows, and " +
+                    $"there are {inside.Length}. Score more rows, or pass evaluationTimes.");
             }
 
             return new Tensor<double>(inside, new[] { inside.Length }).Cast<T>().ToVector();
         }
 
-        double[] grid = evaluationTimes.AsTensor().Cast<double>().ToArray().Distinct().OrderBy(time => time).ToArray();
-        if (grid.Length < 2)
+        double[] grid = chosen.Distinct().OrderBy(time => time).ToArray();
+        if (grid.Length < needed)
         {
-            throw new ArgumentException("At least two different evaluation times are needed.", nameof(evaluationTimes));
+            throw new ArgumentException(
+                $"This score needs {needed} or more different evaluation times, and there are {grid.Length}.",
+                nameof(evaluationTimes));
         }
 
         double final = grid[grid.Length - 1];
@@ -989,9 +1217,7 @@ public abstract partial class SurvivalModelBase<T> : ISurvivalModel<T>, IConfigu
 
         var (atRisk, censored) = CountAtRiskAndEvents(times, censorings, steps);
         var (_, happened) = CountAtRiskAndEvents(times, events, steps);
-        var kept = engine.TensorSubtract(Tensor<double>.CreateDefault(new[] { steps.Length }, 1.0),
-            engine.TensorDivide(censored, engine.TensorSubtract(atRisk, happened)));
-        _censoringSurvival = engine.TensorCumProd(kept, 0).Cast<T>().ToVector();
+        _censoringSurvival = ProductLimit(engine.TensorSubtract(atRisk, happened), censored);
     }
 
     /// <summary>The inverse of the probability of not being censored by each time, or 0 where that probability is 0.</summary>
@@ -1018,7 +1244,7 @@ public abstract partial class SurvivalModelBase<T> : ISurvivalModel<T>, IConfigu
     /// otherwise 1/2 when |r_i - r_j| &lt; 1e-10 (Harrell's C-index).
     /// </summary>
     private static (double Comparable, double Concordant) ConcordanceBlock(
-        Tensor<double> hadEvent, Tensor<double> times, Tensor<double> risk, int start, int length)
+        Tensor<double> weights, Tensor<double> hadEvent, Tensor<double> times, Tensor<double> risk, int start, int length)
     {
         var engine = AiDotNetEngine.Current;
         int n = times.Length;
@@ -1026,7 +1252,7 @@ public abstract partial class SurvivalModelBase<T> : ISurvivalModel<T>, IConfigu
         var anchorColumn = new[] { length, 1 };
         var otherRow = new[] { 1, n };
 
-        var anchorEvent = engine.TensorSlice(hadEvent, new[] { start }, new[] { length }).Reshape(anchorColumn);
+        var anchorWeight = engine.TensorSlice(weights, new[] { start }, new[] { length }).Reshape(anchorColumn);
         var anchorTimes = engine.TensorSlice(times, new[] { start }, new[] { length }).Reshape(anchorColumn);
         var anchorTimeGrid = engine.TensorBroadcastTo(anchorTimes, block);
         var otherTimeGrid = engine.TensorBroadcastTo(times.Reshape(otherRow), block);
@@ -1040,7 +1266,7 @@ public abstract partial class SurvivalModelBase<T> : ISurvivalModel<T>, IConfigu
             engine.TensorSubtract(engine.TensorOnesLike(hadEvent), hadEvent).Reshape(otherRow), block);
         var tiedWithCensored = engine.TensorMultiply(sameTime, otherCensored);
         var comparablePairs = engine.TensorMultiply(
-            engine.TensorBroadcastTo(anchorEvent, block), engine.TensorAdd(earlier, tiedWithCensored));
+            engine.TensorBroadcastTo(anchorWeight, block), engine.TensorAdd(earlier, tiedWithCensored));
 
         var anchorRisk = engine.TensorSlice(risk, new[] { start }, new[] { length }).Reshape(anchorColumn);
         var riskDiff = engine.TensorSubtract(

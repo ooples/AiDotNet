@@ -13,8 +13,8 @@ namespace AiDotNet.Enums;
 public enum SurvivalPredictionType
 {
     /// <summary>
-    /// The median survival time: when half of such subjects have had the event. Infinity if the curve never gets there.
-    /// A longer time means a lower risk.
+    /// A survival time: the median, when half of such subjects have had the event, or the time for another share, set with
+    /// <c>PredictionSurvivalShare</c>. Infinity if the curve never gets there. A longer time means a lower risk.
     /// </summary>
     SurvivalTime,
 

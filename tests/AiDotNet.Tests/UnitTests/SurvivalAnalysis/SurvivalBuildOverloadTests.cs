@@ -1,4 +1,6 @@
 using System;
+using AiDotNet.Enums;
+using AiDotNet.Models.Options;
 using AiDotNet.Regression;
 using AiDotNet.SurvivalAnalysis;
 using AiDotNet.Tensors.LinearAlgebra;
@@ -35,6 +37,16 @@ public class SurvivalBuildOverloadTests
         return m;
     }
 
+    // The survival after the first censored time and the hazard ratio show a change of the fit that a median can hide.
+    private static KaplanMeierEstimator<double> KaplanMeier() => new(new KaplanMeierEstimatorOptions
+    {
+        PredictionType = SurvivalPredictionType.SurvivalProbability,
+        PredictionTime = 15.0
+    });
+
+    private static CoxProportionalHazards<double> Cox() =>
+        new(new CoxProportionalHazardsOptions { PredictionType = SurvivalPredictionType.Risk });
+
     private static Vector<double> Times() =>
         new(new double[] { 5.0, 12.0, 3.0, 18.0, 9.0, 21.0, 7.0, 15.0 });
 
@@ -50,10 +62,10 @@ public class SurvivalBuildOverloadTests
         var features = Features();
 
         var viaBuilder = new AiModelBuilder<double, Matrix<double>, Vector<double>>()
-            .ConfigureModel(new KaplanMeierEstimator<double>())
+            .ConfigureModel(KaplanMeier())
             .Build(features, Times(), Events());
 
-        var direct = new KaplanMeierEstimator<double>();
+        var direct = KaplanMeier();
         direct.FitSurvival(features, Times(), Events());
 
         var a = viaBuilder.Predict(features);
@@ -77,7 +89,7 @@ public class SurvivalBuildOverloadTests
         var features = Features();
 
         var result = new AiModelBuilder<double, Matrix<double>, Vector<double>>()
-            .ConfigureModel(new KaplanMeierEstimator<double>())
+            .ConfigureModel(KaplanMeier())
             .Build(features, Times(), Events());
 
         var predictions = result.Predict(features);
@@ -95,11 +107,11 @@ public class SurvivalBuildOverloadTests
         var allObserved = new Vector<int>(new[] { 1, 1, 1, 1, 1, 1, 1, 1 });
 
         var censored = new AiModelBuilder<double, Matrix<double>, Vector<double>>()
-            .ConfigureModel(new KaplanMeierEstimator<double>())
+            .ConfigureModel(KaplanMeier())
             .Build(features, Times(), Events());
 
         var uncensored = new AiModelBuilder<double, Matrix<double>, Vector<double>>()
-            .ConfigureModel(new KaplanMeierEstimator<double>())
+            .ConfigureModel(KaplanMeier())
             .Build(features, Times(), allObserved);
 
         var a = censored.Predict(features);
@@ -128,10 +140,10 @@ public class SurvivalBuildOverloadTests
         var features = Features();
 
         var result = new AiModelBuilder<double, Matrix<double>, Vector<double>>()
-            .ConfigureModel(new CoxProportionalHazards<double>())
+            .ConfigureModel(Cox())
             .Build(features, Times(), Events());
 
-        var direct = new CoxProportionalHazards<double>();
+        var direct = Cox();
         direct.FitSurvival(features, Times(), Events());
 
         var a = result.Predict(features);
@@ -172,7 +184,7 @@ public class SurvivalBuildOverloadTests
 
         var ex = Assert.Throws<ArgumentException>(() =>
             new AiModelBuilder<double, Matrix<double>, Vector<double>>()
-                .ConfigureModel(new KaplanMeierEstimator<double>())
+                .ConfigureModel(KaplanMeier())
                 .Build(Features(), Times(), shortEvents));
 
         Assert.Contains("8 rows", ex.Message, StringComparison.Ordinal);
@@ -186,7 +198,7 @@ public class SurvivalBuildOverloadTests
 
         var ex = Assert.Throws<ArgumentException>(() =>
             new AiModelBuilder<double, Matrix<double>, Vector<double>>()
-                .ConfigureModel(new KaplanMeierEstimator<double>())
+                .ConfigureModel(KaplanMeier())
                 .Build(Features(), Times(), badEvents));
 
         Assert.Contains("found 2 at index 2", ex.Message, StringComparison.Ordinal);
@@ -216,9 +228,9 @@ public class SurvivalBuildOverloadTests
     {
         SurvivalModelBase<double> Build() => model switch
         {
-            "KaplanMeierEstimator" => new KaplanMeierEstimator<double>(),
+            "KaplanMeierEstimator" => KaplanMeier(),
             "NelsonAalenEstimator" => new NelsonAalenEstimator<double>(),
-            "CoxProportionalHazards" => new CoxProportionalHazards<double>(),
+            "CoxProportionalHazards" => Cox(),
             "WeibullAFT" => new WeibullAFT<double>(),
             "LogNormalAFT" => new LogNormalAFT<double>(),
             _ => throw new ArgumentOutOfRangeException(nameof(model))

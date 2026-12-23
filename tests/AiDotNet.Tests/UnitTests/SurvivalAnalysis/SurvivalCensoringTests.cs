@@ -1,4 +1,6 @@
 using System;
+using AiDotNet.Enums;
+using AiDotNet.Models.Options;
 using AiDotNet.SurvivalAnalysis;
 using AiDotNet.Tensors.LinearAlgebra;
 using Xunit;
@@ -39,6 +41,16 @@ public class SurvivalCensoringTests
         return m;
     }
 
+    // The survival after the first censored time and the hazard ratio show a change of the fit that a median can hide.
+    private static KaplanMeierEstimator<double> KaplanMeier() => new(new KaplanMeierEstimatorOptions
+    {
+        PredictionType = SurvivalPredictionType.SurvivalProbability,
+        PredictionTime = 15.0
+    });
+
+    private static CoxProportionalHazards<double> Cox() =>
+        new(new CoxProportionalHazardsOptions { PredictionType = SurvivalPredictionType.Risk });
+
     private static Vector<double> Times() =>
         new(new double[] { 5.0, 12.0, 3.0, 18.0, 9.0, 21.0, 7.0, 15.0 });
 
@@ -72,10 +84,10 @@ public class SurvivalCensoringTests
     {
         var events = Events();
 
-        var viaDesignMatrix = new KaplanMeierEstimator<double>();
+        var viaDesignMatrix = KaplanMeier();
         viaDesignMatrix.Train(Design(events), Times());
 
-        var viaExplicitCall = new KaplanMeierEstimator<double>();
+        var viaExplicitCall = KaplanMeier();
         viaExplicitCall.FitSurvival(Covariates(), Times(), events);
 
         var a = viaDesignMatrix.Predict(Covariates());
@@ -97,10 +109,10 @@ public class SurvivalCensoringTests
     {
         var allObserved = new Vector<int>(new[] { 1, 1, 1, 1, 1, 1, 1, 1 });
 
-        var withCensoring = new KaplanMeierEstimator<double>();
+        var withCensoring = KaplanMeier();
         withCensoring.Train(Design(Events()), Times());
 
-        var withoutCensoring = new KaplanMeierEstimator<double>();
+        var withoutCensoring = KaplanMeier();
         withoutCensoring.Train(Design(allObserved), Times());
 
         var a = withCensoring.Predict(Covariates());
@@ -132,10 +144,10 @@ public class SurvivalCensoringTests
     {
         var allObserved = new Vector<int>(new[] { 1, 1, 1, 1, 1, 1, 1, 1 });
 
-        var honest = new KaplanMeierEstimator<double>();
+        var honest = KaplanMeier();
         honest.Train(Design(Events()), Times());
 
-        var pessimistic = new KaplanMeierEstimator<double>();
+        var pessimistic = KaplanMeier();
         pessimistic.Train(Design(allObserved), Times());
 
         var honestCurve = honest.GetBaselineSurvival(Times());
@@ -161,7 +173,7 @@ public class SurvivalCensoringTests
         }
 
         var ex = Assert.Throws<ArgumentException>(
-            () => new KaplanMeierEstimator<double>().Train(eventsOnly, Times()));
+            () => KaplanMeier().Train(eventsOnly, Times()));
 
         Assert.Contains("event indicator", ex.Message, StringComparison.Ordinal);
         Assert.Contains("censored", ex.Message, StringComparison.Ordinal);
@@ -186,7 +198,7 @@ public class SurvivalCensoringTests
         }
 
         var ex = Assert.Throws<ArgumentException>(
-            () => new KaplanMeierEstimator<double>().Train(plainCovariates, Times()));
+            () => KaplanMeier().Train(plainCovariates, Times()));
 
         Assert.Contains("must hold 0 or 1", ex.Message, StringComparison.Ordinal);
         Assert.Contains("Set EventColumn", ex.Message, StringComparison.Ordinal);
@@ -198,7 +210,7 @@ public class SurvivalCensoringTests
         var shortTimes = new Vector<double>(new double[] { 5.0, 12.0 });
 
         var ex = Assert.Throws<ArgumentException>(
-            () => new KaplanMeierEstimator<double>().Train(Design(Events()), shortTimes));
+            () => KaplanMeier().Train(Design(Events()), shortTimes));
 
         Assert.Contains("Sample count mismatch", ex.Message, StringComparison.Ordinal);
     }
@@ -216,9 +228,9 @@ public class SurvivalCensoringTests
     {
         SurvivalModelBase<double> Build() => model switch
         {
-            "KaplanMeierEstimator" => new KaplanMeierEstimator<double>(),
+            "KaplanMeierEstimator" => KaplanMeier(),
             "NelsonAalenEstimator" => new NelsonAalenEstimator<double>(),
-            "CoxProportionalHazards" => new CoxProportionalHazards<double>(),
+            "CoxProportionalHazards" => Cox(),
             "WeibullAFT" => new WeibullAFT<double>(),
             "LogNormalAFT" => new LogNormalAFT<double>(),
             _ => throw new ArgumentOutOfRangeException(nameof(model))
@@ -278,9 +290,9 @@ public class SurvivalCensoringTests
     {
         SurvivalModelBase<double> Build() => model switch
         {
-            "KaplanMeierEstimator" => new KaplanMeierEstimator<double>(),
+            "KaplanMeierEstimator" => KaplanMeier(),
             "NelsonAalenEstimator" => new NelsonAalenEstimator<double>(),
-            "CoxProportionalHazards" => new CoxProportionalHazards<double>(),
+            "CoxProportionalHazards" => Cox(),
             "WeibullAFT" => new WeibullAFT<double>(),
             "LogNormalAFT" => new LogNormalAFT<double>(),
             "RandomSurvivalForest" => new RandomSurvivalForest<double>(),
@@ -312,7 +324,7 @@ public class SurvivalCensoringTests
     [Fact]
     public void AWidthThatIsNeitherLayout_SaysWhatWasExpected()
     {
-        var fitted = new CoxProportionalHazards<double>();
+        var fitted = Cox();
         fitted.Train(Design(Events()), Times());
 
         var ex = Assert.Throws<ArgumentException>(

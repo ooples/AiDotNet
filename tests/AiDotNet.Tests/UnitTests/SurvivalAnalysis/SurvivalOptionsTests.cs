@@ -42,8 +42,16 @@ public class SurvivalOptionsTests
 
     private static SurvivalModelBase<double> Create(string model) => model switch
     {
-        "Cox" => new CoxProportionalHazards<double>(new CoxProportionalHazardsOptions { L2Penalty = 0.1 }),
-        "KaplanMeier" => new KaplanMeierEstimator<double>(new KaplanMeierEstimatorOptions()),
+        "Cox" => new CoxProportionalHazards<double>(new CoxProportionalHazardsOptions
+        {
+            L2Penalty = 0.1,
+            PredictionType = SurvivalPredictionType.Risk
+        }),
+        "KaplanMeier" => new KaplanMeierEstimator<double>(new KaplanMeierEstimatorOptions
+        {
+            PredictionType = SurvivalPredictionType.SurvivalProbability,
+            PredictionTime = 14.0
+        }),
         "NelsonAalen" => new NelsonAalenEstimator<double>(new NelsonAalenEstimatorOptions()),
         "LogNormal" => new LogNormalAFT<double>(new LogNormalAFTOptions()),
         "Weibull" => new WeibullAFT<double>(new WeibullAFTOptions()),
