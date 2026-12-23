@@ -142,8 +142,9 @@ public class FoldPreparationTests
     public async Task AValidatorThatCannotPrepareFolds_StopsTheBuild()
     {
         var (x, y) = Data();
-        await Assert.ThrowsAsync<NotSupportedException>(
+        var refused = await Assert.ThrowsAsync<InvalidOperationException>(
             () => Builder().ConfigureCrossValidation(new OwnValidator()).BuildAsync(x, y));
+        Assert.IsType<NotSupportedException>(refused.InnerException);
 
         var plain = await new AiModelBuilder<double, Matrix<double>, Vector<double>>()
             .ConfigureModel(new RidgeRegression<double>())

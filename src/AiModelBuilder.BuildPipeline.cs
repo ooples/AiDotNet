@@ -2748,9 +2748,20 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             return;
         }
 
-<<<<<<< HEAD
-        result.CrossValidationResult = CrossValidators.CrossValidatorBase<T, TInput, TOutput>.Validate(
-            _crossValidator, untrained, x, y, CreateFoldOptimizer(untrained, optimizer), FoldPreparation());
+        try
+        {
+            result.CrossValidationResult = CrossValidators.CrossValidatorBase<T, TInput, TOutput>.Validate(
+                _crossValidator, untrained, x, y, CreateFoldOptimizer(untrained, optimizer), FoldPreparation());
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            string fold = (_crossValidator as CrossValidators.CrossValidatorBase<T, TInput, TOutput>)?.RunningFold is { } running
+                ? $" in {running}"
+                : string.Empty;
+            throw new InvalidOperationException(
+                $"Cross-validation with {ModelName(_crossValidator)} failed{fold}: {ex.Message} To build the model without " +
+                $"cross-validation scores, remove {nameof(ConfigureCrossValidation)}.", ex);
+        }
     }
 
     // The model as it was before a search or the final training, which see the rows that the folds are scored on. A model
@@ -2829,21 +2840,6 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         }
 
         return copy;
-=======
-        try
-        {
-            result.CrossValidationResult = _crossValidator.Validate(_model, preparedX, preparedY, optimizer);
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            string fold = (_crossValidator as CrossValidators.CrossValidatorBase<T, TInput, TOutput>)?.RunningFold is { } running
-                ? $" in {running}"
-                : string.Empty;
-            throw new InvalidOperationException(
-                $"Cross-validation with {ModelName(_crossValidator)} failed{fold}: {ex.Message} To build the model without " +
-                $"cross-validation scores, remove {nameof(ConfigureCrossValidation)}.", ex);
-        }
->>>>>>> fix/builder-epoch-followups
     }
 
     /// <summary>
