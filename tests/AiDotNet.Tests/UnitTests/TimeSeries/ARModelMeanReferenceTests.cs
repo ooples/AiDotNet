@@ -71,9 +71,9 @@ public class ARModelMeanReferenceTests
         var trained = new ARModel<double>(new ARModelOptions<double> { AROrder = 1 });
         trained.Train(x, new Vector<double>(constantSeries));
 
-        // Parameter surface is _arCoefficients (AROrder = 1) + _trainedSeries buffer (6);
-        // _intercept is [FittedParameter(InputSized = true)] so it adds 0 flat parameter slots.
-        int expectedParameterCount = 1 + constantSeries.Length;
+        // The parameter is the AR coefficient (AROrder = 1). The training series is state, not a parameter, and
+        // _intercept is [FittedParameter(InputSized = true)], so neither adds a slot.
+        const int expectedParameterCount = 1;
         Assert.Equal(expectedParameterCount, trained.ParameterCount);
         Assert.Equal(expectedParameterCount, trained.GetParameters().Length);
         var arCoeffs = (Vector<double>)trained.GetModelMetadata().AdditionalInfo["ARCoefficients"];
@@ -105,7 +105,7 @@ public class ARModelMeanReferenceTests
     public void NonConstantSeries_PreservesInterceptAcrossSerializeAndClone()
     {
         var trained = TrainAR1();
-        int expectedParameterCount = 1 + Series.Length;
+        const int expectedParameterCount = 1;
         Assert.Equal(expectedParameterCount, trained.ParameterCount);
 
         var reloaded = new ARModel<double>(new ARModelOptions<double> { AROrder = 1 });
