@@ -28,7 +28,8 @@ namespace AiDotNet.TextToSpeech.FromPapers;
 /// spans and weights the codebooks' cross-entropies by α, scoring every code except mask tokens and [empty]. Synthesis
 /// continues the <see cref="TtsModelBase{T}.Voice"/>'s recording (<see cref="TtsVoice{T}.ReferenceCodecTokens"/>, with its
 /// phones in <see cref="TtsVoice{T}.ReferenceTokens"/>) with the target phones, samples
-/// <see cref="VoiceCraftOptions.SpeechCandidates"/> utterances and keeps the shortest (§5.1).
+/// <see cref="VoiceCraftOptions.SpeechCandidates"/> utterances and keeps the shortest (§5.1). <see cref="EditAudio"/> and
+/// <see cref="EditCodes"/> change the words of a recording.
 /// </para>
 /// <para>
 /// While a span is generated, the tokens delayed stacking fixes are written rather than sampled: [empty] before a codebook's
@@ -290,6 +291,111 @@ public partial class VoiceCraft<T> : TtsModelBase<T>, ICodecTts<T>
             if (best is null || frames.Count < best.Count) best = frames;
         }
         return best ?? new List<int[]>();
+    }
+
+    /// <summary>
+    /// Edits a recording so that it says <paramref name="targetText"/> (§3.4, §5.1): the spans are widened by a margin, written
+    /// anew and spliced back; everything else keeps its codes. The codec must be set.
+    /// </summary>
+    /// <param name="recording">The recording, <c>[samples]</c>, at the codec's sample rate.</param>
+    /// <param name="targetText">The transcript of the whole recording after the edit, not only of the changed words.</param>
+    /// <param name="spans">The parts whose words change, in order and without overlap, from a word alignment of the original
+    /// transcript. A span of no length inserts.</param>
+    /// <returns>The edited recording.</returns>
+    /// <remarks><see cref="VoiceCraftOptions.EditMargins"/> sets the margins, one candidate each, and
+    /// <see cref="VoiceCraftOptions.EditDiscardLongest"/> how many of the longest candidates are dropped before one is picked.
+    /// The whole result is decoded from codes, so the unedited parts carry the codec's reconstruction error.</remarks>
+    /// <exception cref="ArgumentException">Thrown when a span is out of order, overlaps another or leaves the recording.</exception>
+    public Tensor<T> EditAudio(Tensor<T> recording, string targetText, IReadOnlyList<SpeechEditSpan> spans)
+    {
+        Guard.NotNull(recording);
+        Guard.NotNull(spans);
+        if (recording.Rank != 1 || recording.Length == 0)
+            throw new ArgumentException($"Expected a recording [samples], got [{string.Join(", ", recording.Shape)}].", nameof(recording));
+        CheckSeconds(spans, recording.Length / (double)Codec.SampleRate);
+        var codes = EncodeToTokens(recording);
+        return DecodeFromTokens(EditCodes(codes, targetText, ToFrames(spans, CodecFrameRate, codes.Shape[0])));
+    }
+
+    /// <summary>Edits a recording given as codec codes; see <see cref="EditAudio"/>. No codec is needed.</summary>
+    /// <param name="recordingCodes">The recording's codes, <c>[frames, codebooks]</c>.</param>
+    /// <param name="targetText">The transcript of the whole recording after the edit.</param>
+    /// <param name="spans">The frames whose words change, in order and without overlap. A span of no frames inserts.</param>
+    /// <returns>The edited codes, <c>[frames, codebooks]</c>.</returns>
+    /// <exception cref="ArgumentException">Thrown when a span is out of order, overlaps another or leaves the recording.</exception>
+    public Tensor<T> EditCodes(Tensor<T> recordingCodes, string targetText, IReadOnlyList<SpeechEditFrameSpan> spans)
+    {
+        Guard.NotNull(recordingCodes);
+        Guard.NotNull(spans);
+        var frames = Frames(recordingCodes, nameof(recordingCodes));
+        var checkedSpans = CheckFrames(spans, frames.Count);
+        var phones = Phones(PreprocessText(targetText));
+        SetTrainingMode(false);
+        return CodesTensor(Edit(phones, frames, checkedSpans));
+    }
+
+    private List<FrameSpan> CheckFrames(IReadOnlyList<SpeechEditFrameSpan> spans, int frames)
+    {
+        CheckCount(spans.Count);
+        var result = new List<FrameSpan>(spans.Count);
+        long end = 0;
+        for (int i = 0; i < spans.Count; i++)
+        {
+            int start = spans[i].StartFrame, count = spans[i].FrameCount;
+            if (start < 0 || count < 0)
+                throw new ArgumentException($"Span {i} starts at frame {start} with {count} frames; neither may be negative.", nameof(spans));
+            if ((long)start + count > frames)
+                throw new ArgumentException($"Span {i} ends at frame {(long)start + count}; the recording has {frames} frames.", nameof(spans));
+            if (i > 0 && start < end)
+                throw new ArgumentException($"Span {i} starts at frame {start}, before span {i - 1} ends at {end}; give the spans in order and without overlap.", nameof(spans));
+            end = (long)start + count;
+            result.Add(new FrameSpan(start, count));
+        }
+        return result;
+    }
+
+    private void CheckSeconds(IReadOnlyList<SpeechEditSpan> spans, double duration)
+    {
+        CheckCount(spans.Count);
+        for (int i = 0; i < spans.Count; i++)
+        {
+            double start = spans[i].StartSeconds, end = spans[i].EndSeconds;
+            if (!(start >= 0) || !(end >= start))
+                throw new ArgumentException($"Span {i} runs from {start} s to {end} s; it needs a start of at least 0 and an end that isn't before it.", nameof(spans));
+            if (end > duration)
+                throw new ArgumentException($"Span {i} ends at {end} s; the recording lasts {duration} s.", nameof(spans));
+            if (i > 0 && start < spans[i - 1].EndSeconds)
+                throw new ArgumentException($"Span {i} starts at {start} s, before span {i - 1} ends at {spans[i - 1].EndSeconds} s; give the spans in order and without overlap.", nameof(spans));
+        }
+    }
+
+    private void CheckCount(int count)
+    {
+        if (count == 0) throw new ArgumentException("An edit needs at least one span.", "spans");
+        if (count > _options.MaxSpans)
+            throw new ArgumentException($"The model has {_options.MaxSpans} mask tokens ({nameof(VoiceCraftOptions.MaxSpans)}); it can't edit {count} spans at once.", "spans");
+    }
+
+    /// <summary>Checked spans in frames: every frame a span touches, or for an insertion the nearest frame boundary. Where two
+    /// neighbouring spans touch the same frame, the first keeps it.</summary>
+    internal static List<SpeechEditFrameSpan> ToFrames(IReadOnlyList<SpeechEditSpan> spans, double frameRate, int frames)
+    {
+        // A time that is a frame boundary up to rounding, such as 0.14 s × 50, counts as that boundary.
+        const double tolerance = 1e-6;
+        var result = new List<SpeechEditFrameSpan>(spans.Count);
+        int previous = 0;
+        foreach (var span in spans)
+        {
+            double from = span.StartSeconds * frameRate, to = span.EndSeconds * frameRate;
+            bool inserts = span.EndSeconds <= span.StartSeconds;
+            int start = (int)(inserts ? Math.Round(from) : Math.Floor(from + tolerance));
+            int end = inserts ? start : (int)Math.Ceiling(to - tolerance);
+            start = Math.Min(frames, Math.Max(previous, start));
+            end = Math.Min(frames, Math.Max(start, end));
+            result.Add(new SpeechEditFrameSpan(start, end - start));
+            previous = end;
+        }
+        return result;
     }
 
     /// <summary>

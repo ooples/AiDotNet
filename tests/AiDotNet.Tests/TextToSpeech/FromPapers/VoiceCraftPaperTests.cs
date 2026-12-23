@@ -171,4 +171,63 @@ public class VoiceCraftPaperTests
         double after = model.EvaluateTrainingObjective(sample);
         Assert.True(after < 0.7 * before, $"objective {before} -> {after}");
     }
+
+    private static VoiceCraftOptions WithSymbols()
+    {
+        var o = Small();
+        o.TextSymbols = new[] { "a", "b", "c", "d", "e", "f" };
+        return o;
+    }
+
+    [Fact]
+    public void EditCodes_KeepsTheRest_ForReplacementAndInsertion()
+    {
+        var model = Create(WithSymbols());
+        var recording = Recording(12);
+        foreach (var span in new[] { new SpeechEditFrameSpan(5, 2), new SpeechEditFrameSpan(6, 0) })
+        {
+            var edited = model.EditCodes(Codes(recording), "a b c", new[] { span });
+            Assert.Equal(K, edited.Shape[1]);
+            int frames = edited.Shape[0];
+            for (int f = 0; f < 3; f++)
+                for (int c = 0; c < K; c++)
+                {
+                    Assert.Equal(recording[f][c], edited[f, c]);
+                    Assert.Equal(recording[11 - f][c], edited[frames - 1 - f, c]);
+                }
+        }
+    }
+
+    [Theory]
+    [InlineData(-1, 2, 5, 1)]     // before the recording
+    [InlineData(1, -2, 5, 1)]     // negative length
+    [InlineData(1, 2, 11, 2)]     // past the end
+    [InlineData(1, 5, 5, 1)]      // overlap
+    [InlineData(6, 1, 2, 1)]      // out of order
+    public void EditCodes_RejectsBadSpans(int start, int count, int start2, int count2)
+    {
+        var model = Create(WithSymbols());
+        Assert.Throws<ArgumentException>(() => model.EditCodes(Codes(Recording(12)), "a b",
+            new[] { new SpeechEditFrameSpan(start, count), new SpeechEditFrameSpan(start2, count2) }));
+    }
+
+    [Fact]
+    public void EditCodes_RejectsNoSpansAndTooMany()
+    {
+        var model = Create(WithSymbols());
+        Assert.Throws<ArgumentException>(() => model.EditCodes(Codes(Recording(12)), "a", Array.Empty<SpeechEditFrameSpan>()));
+        Assert.Throws<ArgumentException>(() => model.EditCodes(Codes(Recording(12)), "a",
+            Enumerable.Range(0, 4).Select(i => new SpeechEditFrameSpan(2 * i, 1)).ToArray()));
+    }
+
+    [Fact]
+    public void Seconds_BecomeEveryFrameTouched()
+    {
+        var frames = VoiceCraft<double>.ToFrames(new[]
+        {
+            new SpeechEditSpan(0.03, 0.05), new SpeechEditSpan(0.05, 0.14), new SpeechEditSpan(0.2, 0.2), new SpeechEditSpan(0.31, 0.5),
+        }, 50, 20);
+        // 0.03–0.05 s touches frames 1 and 2; the next starts within frame 2, which the first keeps; 0.14 s is boundary 7.
+        Assert.Equal(new[] { (1, 2), (3, 4), (10, 0), (15, 5) }, frames.Select(f => (f.StartFrame, f.FrameCount)).ToArray());
+    }
 }
