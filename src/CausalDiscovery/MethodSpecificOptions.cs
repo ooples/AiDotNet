@@ -7,7 +7,7 @@ namespace AiDotNet.CausalDiscovery;
 /// refuses options in which it is set, instead of ignoring it.
 /// </summary>
 [Flags]
-internal enum MethodSpecificOptions
+internal enum MethodSpecificOptions : long
 {
     None = 0,
     FalseDiscoveryRateMethod = 4,
