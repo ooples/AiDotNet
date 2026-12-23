@@ -8,43 +8,35 @@ namespace AiDotNet.ComputerVision.Detection.ObjectDetection;
 internal sealed class DetectorDefaults
 {
     /// <summary>
-    /// ultralytics 8.4.253's prediction defaults (cfg/default.yaml and engine/predictor.py: conf 0.25, iou 0.5,
-    /// max_det 1000, imgsz 640, LetterBox with auto=True), which serve every YOLO here.
-    /// </summary>
-    internal static readonly DetectorDefaults Yolo =
-        new(0.25, 0.5, 1000, 640, 640, ImageResizeMode.LetterboxMinimumRectangle);
-
-    /// <summary>
     /// torchvision 0.29's two-stage detectors (<c>FasterRCNN.__init__</c>: box_score_thresh 0.05, box_nms_thresh 0.5,
     /// box_detections_per_img 100, min_size 800, max_size 1333, ImageNet's mean and std).
     /// </summary>
     internal static readonly DetectorDefaults TorchvisionRcnn = new(0.05, 0.5, 100, 800, 1333, ImageResizeMode.ShortestEdge,
-        new[] { 0.485, 0.456, 0.406 }, new[] { 0.229, 0.224, 0.225 }, padsNormalizedImage: true);
+        new[] { 0.485, 0.456, 0.406 }, new[] { 0.229, 0.224, 0.225 });
 
     /// <summary>MMDetection's two-stage detectors (<c>configs/_base_</c>): torchvision's values, images resized by OpenCV.</summary>
     internal static readonly DetectorDefaults MMDetectionRcnn = new(0.05, 0.5, 100, 800, 1333, ImageResizeMode.ShortestEdge,
-        TorchvisionRcnn.Mean, TorchvisionRcnn.Std, padsNormalizedImage: true, PixelInterpolation.OpenCv);
+        TorchvisionRcnn.Mean, TorchvisionRcnn.Std, PixelInterpolation.OpenCv);
 
     /// <summary>Detectron2's two-stage detectors (<c>config/defaults.py</c>): the mean is subtracted from 0 to 255 pixels without
     /// scaling them, and images are resized by Pillow.</summary>
     internal static readonly DetectorDefaults Detectron2Rcnn = new(0.05, 0.5, 100, 800, 1333, ImageResizeMode.ShortestEdge,
-        TorchvisionRcnn.Mean, new[] { 1.0 / 255, 1.0 / 255, 1.0 / 255 }, padsNormalizedImage: true, PixelInterpolation.Pillow);
+        TorchvisionRcnn.Mean, new[] { 1.0 / 255, 1.0 / 255, 1.0 / 255 }, PixelInterpolation.Pillow);
 
     /// <summary>
     /// The authors' DETR (datasets/coco.py and notebooks/detr_demo.ipynb): shortest side 800, longest at most 1333, resized by
     /// Pillow, ImageNet's mean and std, scores above 0.7, no padding and one detection per query without suppression.
     /// </summary>
     internal static readonly DetectorDefaults Detr = new(0.7, 1.0, int.MaxValue, 800, 1333, ImageResizeMode.ShortestEdge,
-        TorchvisionRcnn.Mean, TorchvisionRcnn.Std, padsNormalizedImage: true, PixelInterpolation.PillowUnpadded);
+        TorchvisionRcnn.Mean, TorchvisionRcnn.Std, PixelInterpolation.PillowUnpadded);
 
     internal DetectorDefaults(double confidence, double nms, int maxDetections, int inputHeight, int inputWidth, ImageResizeMode resize,
-        double[]? mean = null, double[]? std = null, bool padsNormalizedImage = false,
+        double[]? mean = null, double[]? std = null,
         PixelInterpolation interpolation = PixelInterpolation.Exact)
     {
         Interpolation = interpolation;
         Mean = mean;
         Std = std;
-        PadsNormalizedImage = padsNormalizedImage;
         Confidence = confidence;
         Nms = nms;
         MaxDetections = maxDetections;
@@ -62,9 +54,6 @@ internal sealed class DetectorDefaults
     internal double[]? Mean { get; }
     internal double[]? Std { get; }
 
-    /// <summary>Whether the padding is zeros around the normalized image instead of pixels of the original one.</summary>
-    internal bool PadsNormalizedImage { get; }
-
     /// <summary>How <see cref="ImageResizeMode.ShortestEdge"/> resizes the image.</summary>
     internal PixelInterpolation Interpolation { get; }
 }
@@ -75,7 +64,7 @@ internal enum PixelInterpolation
     /// <summary>Floating-point interpolation (torchvision).</summary>
     Exact,
 
-    /// <summary><c>cv2.resize</c> of 8-bit images (ultralytics, MMDetection).</summary>
+    /// <summary><c>cv2.resize</c> of 8-bit images (MMDetection).</summary>
     OpenCv,
 
     /// <summary>Pillow's antialiased resize of 8-bit images (Detectron2).</summary>
@@ -120,8 +109,7 @@ internal readonly struct DetectionImageTransform
     }
 
     /// <summary>
-    /// The transform of an image into an input size, which is first rounded up to a multiple of the stride (ultralytics
-    /// <c>check_imgsz</c>). The letterboxes are ultralytics' <c>LetterBox</c>, whose rounding this follows;
+    /// The transform of an image into an input size, which <see cref="ImageResizeMode.Stretch"/> first rounds up to a multiple of the stride.
     /// <see cref="ImageResizeMode.ShortestEdge"/> is torchvision's <c>GeneralizedRCNNTransform</c>, which rounds the sides
     /// down, or with another <paramref name="interpolation"/> MMDetection's or Detectron2's resize, which round them.
     /// </summary>
@@ -153,29 +141,9 @@ internal readonly struct DetectionImageTransform
                 0, RoundUp(scaledHeight) - scaledHeight, 0, RoundUp(scaledWidth) - scaledWidth, interpolation);
         }
 
-        inputHeight = RoundUp(inputHeight);
-        inputWidth = RoundUp(inputWidth);
-        if (mode == ImageResizeMode.Stretch)
-            return new DetectionImageTransform(imageHeight, imageWidth, inputHeight, inputWidth, 0, 0, 0, 0);
-
-        double ratio = Math.Min((double)inputHeight / imageHeight, (double)inputWidth / imageWidth);
-        // Math.Round rounds halves to even, as Python's round does.
-        int width = Math.Max((int)Math.Round(imageWidth * ratio), 1);
-        int height = Math.Max((int)Math.Round(imageHeight * ratio), 1);
-        int freeWidth = inputWidth - width, freeHeight = inputHeight - height;
-        if (mode == ImageResizeMode.LetterboxMinimumRectangle)
-        {
-            freeWidth %= Stride;
-            freeHeight %= Stride;
-        }
-        else if (mode != ImageResizeMode.Letterbox)
-        {
+        if (mode != ImageResizeMode.Stretch)
             throw new ArgumentOutOfRangeException(nameof(mode), mode, "Unknown image resize mode.");
-        }
-        double padWidth = freeWidth / 2.0, padHeight = freeHeight / 2.0;
-        return new DetectionImageTransform(imageHeight, imageWidth, height, width,
-            top: (int)Math.Round(padHeight - 0.1), bottom: (int)Math.Round(padHeight + 0.1),
-            left: (int)Math.Round(padWidth - 0.1), right: (int)Math.Round(padWidth + 0.1));
+        return new DetectionImageTransform(imageHeight, imageWidth, RoundUp(inputHeight), RoundUp(inputWidth), 0, 0, 0, 0);
     }
 
     private static int RoundUp(int size) => checked((size + Stride - 1) / Stride * Stride);
@@ -196,7 +164,7 @@ internal readonly struct DetectionImageTransform
     /// <summary>Surrounds a resized image with a constant border.</summary>
     internal Tensor<T> Pad<T>(Tensor<T> image, double value) => CvTensorOps<T>.PadConstant(image, Top, Bottom, Left, Right, value);
 
-    /// <summary>Maps a box from network-input pixels to the image and clips it (ultralytics <c>scale_boxes</c>).</summary>
+    /// <summary>Maps a box from network-input pixels to the image and clips it.</summary>
     internal (double X1, double Y1, double X2, double Y2) ToImage(double x1, double y1, double x2, double y2)
     {
         double gainX = (double)ResizedWidth / _imageWidth, gainY = (double)ResizedHeight / _imageHeight;

@@ -134,8 +134,6 @@ public abstract partial class ObjectDetectorBase<T> : VisionTaskModelBase<T>
     protected ObjectDetectorBase(ObjectDetectionOptions<T> options)
     {
         Options = options;
-        if (options.Size == ModelSize.Balanced && this is not YOLO.YOLOv10<T>)
-            throw new ArgumentException("ModelSize.Balanced is published for YOLOv10 only.", nameof(options));
         // Arm the per-layer initialization seed scope before the derived constructor builds any layer
         // (the same root-model contract DiffusionModelBase follows). Every layer, the BackboneLayerShims
         // adapters' inner layers, and the necks and query tables that draw from the scope then take a
@@ -228,9 +226,6 @@ public abstract partial class ObjectDetectorBase<T> : VisionTaskModelBase<T>
         double confidenceThreshold,
         double nmsThreshold)
     {
-        // Each augmented pass has its own size and coordinates, so the images go through Detect one by one.
-        if (Options.UseMultiScale) return DetectEachImage(images, confidenceThreshold, nmsThreshold);
-
         var startTime = DateTime.UtcNow;
         var results = new List<DetectionResult<T>>();
 
@@ -401,7 +396,7 @@ public abstract partial class ObjectDetectorBase<T> : VisionTaskModelBase<T>
 
     /// <summary>
     /// Non-Maximum Suppression as configured by <see cref="ObjectDetectionOptions{T}.AgnosticNms"/>: per class by
-    /// default (torchvision <c>batched_nms</c>, ultralytics <c>agnostic=False</c>), across classes when asked.
+    /// default (torchvision <c>batched_nms</c>), across classes when asked.
     /// </summary>
     /// <param name="detections">Candidate detections of one image.</param>
     /// <param name="iouThreshold">IoU above which the lower-scored box is suppressed.</param>
@@ -493,14 +488,14 @@ public abstract partial class ObjectDetectorBase<T> : VisionTaskModelBase<T>
     private Tensor<T> PreprocessCore(Tensor<T> image)
     {
         var (targetHeight, targetWidth) = GetValidatedInputSize();
-        if (Options.UseMultiScale && !SupportsMultiScale)
-            throw new NotSupportedException($"{Name} has no published multi-scale inference; UseMultiScale is supported by YOLOv8, YOLOv9 and YOLOv11.");
+        if (Options.UseMultiScale)
+            throw new NotSupportedException($"{Name} does not implement multi-scale inference; leave UseMultiScale false.");
         if (MapsBoxesThroughTransform)
         {
             var transform = TransformFor(image.Shape[2], image.Shape[3]);
-            return Published.PadsNormalizedImage && Options.ConfiguredPaddingValue is null
-                ? transform.Pad(Normalize(transform.Resize(image)), 0.0)
-                : Normalize(transform.Apply(image, PaddingValue));
+            return Options.PaddingValue is { } padding
+                ? Normalize(transform.Apply(image, Finite(padding)))
+                : transform.Pad(Normalize(transform.Resize(image)), 0.0);
         }
         if (Options.ResizeMode is { } mode && mode != ImageResizeMode.Stretch)
             throw new NotSupportedException($"{Name} supports ResizeMode {ImageResizeMode.Stretch} only, not {mode}.");
@@ -519,9 +514,6 @@ public abstract partial class ObjectDetectorBase<T> : VisionTaskModelBase<T>
     // The values every detector had before each got its own.
     private static readonly DetectorDefaults Unspecified = new(0.25, 0.45, 300, 640, 640, ImageResizeMode.Stretch);
 
-    /// <summary>Whether <see cref="Detect(Tensor{T}, double, double)"/> implements <see cref="ObjectDetectionOptions{T}.UseMultiScale"/>.</summary>
-    private protected virtual bool SupportsMultiScale => false;
-
     /// <summary>
     /// Whether the detector decodes boxes in network-input pixels and maps them back with
     /// <see cref="SuppressAndMap"/>, which every <see cref="ImageResizeMode"/> needs.
@@ -536,7 +528,7 @@ public abstract partial class ObjectDetectorBase<T> : VisionTaskModelBase<T>
             Published.Interpolation);
     }
 
-    private double PaddingValue => Options.PaddingValue is var value && !double.IsNaN(value) && !double.IsInfinity(value)
+    private static double Finite(double value) => !double.IsNaN(value) && !double.IsInfinity(value)
         ? value
         : throw new ArgumentException("PaddingValue must be finite.", nameof(Options.PaddingValue));
 

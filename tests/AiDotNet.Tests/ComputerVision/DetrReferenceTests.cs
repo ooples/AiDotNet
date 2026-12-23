@@ -260,16 +260,16 @@ public class DetrReferenceTests
     public async Task PublishedDetr_DetectsWhatTheAuthorsCodeDetects()
     {
         var expected = Data.Value.GetProperty("published");
-        string checkpoint = await YoloCheckpointReferenceTests.CheckpointAsync(Release, "DETR_CHECKPOINTS",
+        string checkpoint = await PublishedDetectionCheckpoints.CheckpointAsync(Release, "DETR_CHECKPOINTS",
             expected.GetProperty("file").GetString() ?? string.Empty, expected.GetProperty("sha256").GetString() ?? string.Empty);
         // The classes are COCO category ids. Every other option stays at its default.
         using var model = new DETR<double>(new ObjectDetectionOptions<double> { NumClasses = 91 });
         await model.LoadWeightsAsync(checkpoint);
         model.SetTrainingMode(false);
 
-        var detections = model.Detect(YoloCheckpointReferenceTests.Photograph()).Detections;
+        var detections = model.Detect(PublishedDetectionCheckpoints.Photograph()).Detections;
 
-        YoloCheckpointReferenceTests.AssertDetections(expected.GetProperty("detections"), detections, "DETR");
+        PublishedDetectionCheckpoints.AssertDetections(expected.GetProperty("detections"), detections, "DETR");
         Assert.All(detections, d => Assert.Equal(model.ClassNames[d.ClassId], d.ClassName));
     }
 

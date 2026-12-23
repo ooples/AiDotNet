@@ -22,7 +22,7 @@ var options = new ObjectDetectionOptions<float>
     Size = ModelSize.Nano,
     NumClasses = 80,                 // COCO
     ConfidenceThreshold = 0.25,
-    NmsThreshold = 0.5,
+    NmsThreshold = 0.45,
     InputSize = new[] { inputSize, inputSize }
 };
 

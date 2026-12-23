@@ -192,7 +192,7 @@ public class WeightLoader
         }
         if (node is PickleParser.NewObjResult { State: { } state } && state.ContainsKey("_modules"))
         {
-            // A pickled nn.Module (torch.save(model), as ultralytics saves its checkpoints): its own parameters and
+            // A pickled nn.Module (torch.save(model)): its own parameters and
             // buffers, then its children, under the names state_dict() gives them.
             CollectTensors(state.TryGetValue("_parameters", out var parameters) ? parameters : null, prefix, tensors);
             CollectTensors(state.TryGetValue("_buffers", out var buffers) ? buffers : null, prefix, tensors);

@@ -109,7 +109,7 @@ var options = new ObjectDetectionOptions<float>
     Architecture = DetectionArchitecture.YOLOv8,
     Size = ModelSize.Medium,
     ConfidenceThreshold = 0.25,
-    NmsThreshold = 0.5,
+    NmsThreshold = 0.45,
     InputSize = new[] { 640, 640 }
 };
 

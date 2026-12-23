@@ -346,7 +346,7 @@ public class RcnnPresetReferenceTests
             _ => "https://dl.fbaipublicfiles.com/detectron2/COCO-InstanceSegmentation/mask_rcnn_R_50_FPN_1x/137260431/",
         };
         var expected = Data.Value.GetProperty("checkpoints").GetProperty(name);
-        return YoloCheckpointReferenceTests.CheckpointAsync(release, "RCNN_CHECKPOINTS",
+        return PublishedDetectionCheckpoints.CheckpointAsync(release, "RCNN_CHECKPOINTS",
             expected.GetProperty("file").GetString() ?? string.Empty, expected.GetProperty("sha256").GetString() ?? string.Empty);
     }
 
@@ -360,7 +360,7 @@ public class RcnnPresetReferenceTests
         using var model = new FasterRCNN<double>(new ObjectDetectionOptions<double> { NumClasses = 80, Rcnn = new RcnnOptions { Preset = preset } });
         await model.LoadWeightsAsync(await CheckpointAsync(name));
         model.SetTrainingMode(false);
-        var detections = model.Detect(YoloCheckpointReferenceTests.Photograph()).Detections;
+        var detections = model.Detect(PublishedDetectionCheckpoints.Photograph()).Detections;
         AssertDetections(Data.Value.GetProperty("checkpoints").GetProperty(name).GetProperty("detections"), detections, name);
         Assert.Equal("person", detections[0].ClassName);
     }
@@ -374,7 +374,7 @@ public class RcnnPresetReferenceTests
         var model = new MaskRCNN<double>(new InstanceSegmentationOptions<double> { NumClasses = 80, Rcnn = new RcnnOptions { Preset = preset } });
         await model.LoadWeightsAsync(await CheckpointAsync(name));
         AssertInstances(Data.Value.GetProperty("checkpoints").GetProperty(name).GetProperty("detections"), model,
-            YoloCheckpointReferenceTests.Photograph(), Data.Value.GetProperty("checkpoint_mask_stride").GetInt32(), name);
+            PublishedDetectionCheckpoints.Photograph(), Data.Value.GetProperty("checkpoint_mask_stride").GetInt32(), name);
     }
 
     [Fact]

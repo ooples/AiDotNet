@@ -8,64 +8,28 @@ using System.Text.Json;
 using System.Threading.Tasks;
 using AiDotNet.ComputerVision.Detection;
 using AiDotNet.ComputerVision.Detection.ObjectDetection;
-using AiDotNet.ComputerVision.Detection.ObjectDetection.YOLO;
-using AiDotNet.Models.Options;
 using AiDotNet.Tensors.LinearAlgebra;
 using Xunit;
 
 namespace AiDotNet.Tests.ComputerVision;
 
 /// <summary>
-/// The checkpoints ultralytics published for YOLOv8n, YOLOv9t, YOLOv10n and YOLO11n, loaded unchanged through the public
-/// <c>LoadWeightsAsync</c>, detect the same objects in a photograph as ultralytics 8.4.253
-/// (tools/reference-data/yolo_checkpoint_reference.py).
+/// What the tests of published detector checkpoints share: the files, pinned by SHA-256, the photograph they are run on
+/// (tools/reference-data/detection_shared_reference.py) and the comparison of the detections.
 /// </summary>
-/// <remarks>
-/// The files are pinned by SHA-256. They come from the directory <c>YOLO_CHECKPOINTS</c> names, or are downloaded once
-/// from ultralytics' release into the temporary folder.
-/// </remarks>
-public class YoloCheckpointReferenceTests
+internal static class PublishedDetectionCheckpoints
 {
-    // ultralytics' end-to-end path holds boxes in single precision.
     private const double Tolerance = 1e-4;
 
-    private const string Release = "https://github.com/ultralytics/assets/releases/download/v8.3.0/";
+    internal static readonly Lazy<JsonElement> Data = new(() =>
+        JsonDocument.Parse(File.ReadAllText(DataFile("detection_shared_reference.json"))).RootElement);
 
-    private static readonly Lazy<JsonElement> Data = new(() =>
+    internal static string DataFile(string name)
     {
-        string relative = Path.Combine("tests", "AiDotNet.Tests", "ComputerVision", "ReferenceData", "yolo_checkpoint_reference.json");
+        string relative = Path.Combine("tests", "AiDotNet.Tests", "ComputerVision", "ReferenceData", name);
         var dir = new DirectoryInfo(AppContext.BaseDirectory);
         while (dir is not null && !File.Exists(Path.Combine(dir.FullName, relative))) dir = dir.Parent;
-        string path = Path.Combine(dir?.FullName ?? throw new FileNotFoundException(relative), relative);
-        return JsonDocument.Parse(File.ReadAllText(path)).RootElement;
-    });
-
-    [Theory]
-    [InlineData("YOLOv8")]
-    [InlineData("YOLOv9")]
-    [InlineData("YOLOv10")]
-    [InlineData("YOLOv11")]
-    public async Task PublishedCheckpoint_DetectsWhatUltralyticsDetects(string name)
-    {
-        var expected = Data.Value.GetProperty("models").GetProperty(name);
-        string checkpoint = await CheckpointAsync(Release, "YOLO_CHECKPOINTS", expected.GetProperty("file").GetString() ?? string.Empty,
-            expected.GetProperty("sha256").GetString() ?? string.Empty);
-        // Everything but the size stays at its default.
-        var options = new ObjectDetectionOptions<double> { Size = ModelSize.Nano };
-        using ObjectDetectorBase<double> model = name switch
-        {
-            "YOLOv8" => new YOLOv8<double>(options),
-            "YOLOv9" => new YOLOv9<double>(options),
-            "YOLOv10" => new YOLOv10<double>(options),
-            _ => new YOLOv11<double>(options),
-        };
-        await model.LoadWeightsAsync(checkpoint);
-        model.SetTrainingMode(false);
-        var image = Photograph();
-
-        AssertDetections(expected.GetProperty("detections"), model.Detect(image).Detections, name);
-        AssertDetections(expected.GetProperty("low_confidence_detections"),
-            model.Detect(image, Data.Value.GetProperty("low_confidence").GetDouble(), model.NmsThreshold).Detections, name + " at low confidence");
+        return Path.Combine(dir?.FullName ?? throw new FileNotFoundException(name), relative);
     }
 
     internal static void AssertDetections(JsonElement expected, List<Detection<double>> actual, string what)

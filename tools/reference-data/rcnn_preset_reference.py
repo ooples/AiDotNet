@@ -9,7 +9,7 @@ losses and updates of two SGD steps. "custom" is MMDetection's Faster R-CNN with
 fills in changed. Detectron2 does not scale its pixels, so its first convolution is divided and its training batch multiplied by
 "pixel_scale", which keeps the activations of generated weights in a useful range. The sampling limits are raised so that no random draw is involved.
 
-"checkpoints" records what the published COCO checkpoints detect in the photograph of yolo_checkpoint_reference.json. They must
+"checkpoints" records what the published COCO checkpoints detect in the photograph of detection_shared_reference.json. They must
 be in the directory RCNN_CHECKPOINTS names. MMDetection's predate PyTorch's zip format and Detectron2's are pickles, so both are
 read with unpicklers that create tensors, arrays and basic types only:
   https://download.openmmlab.com/mmdetection/v2.0/faster_rcnn/faster_rcnn_r50_fpn_1x_coco/faster_rcnn_r50_fpn_1x_coco_20200130-047c8118.pth

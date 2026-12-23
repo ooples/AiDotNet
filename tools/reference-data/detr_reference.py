@@ -9,7 +9,7 @@ every state-dict tensor from the hash formula of yolo_seg_reference.py and recor
   clipped at 0.1), with dropout off because random draws differ between libraries;
 - the detections of a 50x90 image through the authors' resize, normalization and PostProcess;
 - the sizes their resize gives a few images;
-- what the published detr-r50 detects in the photograph of yolo_checkpoint_reference.json at a score above 0.7.
+- what the published detr-r50 detects in the photograph of detection_shared_reference.json at a score above 0.7.
 
 Set DETR_SOURCE to a checkout of the repository at that commit and DETR_CHECKPOINTS to a directory with
 detr-r50-e632da11.pth. Two things in the authors' code are replaced: the position code is computed in float64 instead of

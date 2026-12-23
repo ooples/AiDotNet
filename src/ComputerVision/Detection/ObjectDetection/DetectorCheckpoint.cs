@@ -8,7 +8,7 @@ namespace AiDotNet.ComputerVision.Detection.ObjectDetection;
 /// <summary>Recognizes and opens published PyTorch checkpoints (.pt, .pth, .safetensors) for the detectors.</summary>
 internal static class DetectorCheckpoint
 {
-    // Where a checkpoint keeps the network: ultralytics prefers the averaged copy ("ema") over "model"; others wrap the
+    // Where a checkpoint keeps the network: the averaged copy ("ema") is preferred over "model"; others wrap the
     // state dict or save it bare.
     private static readonly string[] Roots = { "ema.", "model.", "state_dict.", "model_state_dict.", "" };
 
@@ -21,7 +21,7 @@ internal static class DetectorCheckpoint
             && !pathOrUrl.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
             return pathOrUrl;
 
-        // The whole address names the cached file, so two releases' "yolov8n.pt" do not collide; the extension stays last.
+        // The whole address names the cached file, so two releases' files of one name do not collide; the extension stays last.
         var name = new string(pathOrUrl.Select(ch => char.IsLetterOrDigit(ch) || ch == '.' || ch == '-' ? ch : '_').ToArray());
         return await downloader.DownloadIfNeededAsync(pathOrUrl, name, cancellationToken: cancellationToken).ConfigureAwait(false);
     }

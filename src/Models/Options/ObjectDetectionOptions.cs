@@ -72,8 +72,7 @@ public class ObjectDetectionOptions<T> : ModelOptions
     public double? ConfidenceThreshold { get; set; }
 
     /// <summary>
-    /// IoU threshold for Non-Maximum Suppression (NMS), or null for the model's published value (YOLO: 0.5, the
-    /// prediction default of ultralytics 8.4.253).
+    /// IoU threshold for Non-Maximum Suppression (NMS), or null for the model's published value (YOLO: 0.45).
     /// </summary>
     /// <remarks>
     /// <para><b>For Beginners:</b> NMS removes duplicate detections of the same object.
@@ -86,7 +85,7 @@ public class ObjectDetectionOptions<T> : ModelOptions
     /// Whether Non-Maximum Suppression ignores the class labels.
     /// </summary>
     /// <remarks>
-    /// <para>False (the default, as in ultralytics <c>non_max_suppression(agnostic=False)</c> and torchvision's
+    /// <para>False (the default, as in torchvision's
     /// <c>batched_nms</c>) suppresses a box only by an overlapping box of the <b>same</b> class, so a rider and the
     /// horse under them are both kept. True suppresses across classes, which helps when the classes are
     /// near-synonyms and the model tends to fire two labels on one object.</para>
@@ -94,8 +93,7 @@ public class ObjectDetectionOptions<T> : ModelOptions
     public bool AgnosticNms { get; set; } = false;
 
     /// <summary>
-    /// Maximum number of detections to return per image, or null for the model's published value (YOLO: 1000, the
-    /// prediction default of ultralytics 8.4.253).
+    /// Maximum number of detections to return per image, or null for the model's published value (YOLO: 300).
     /// </summary>
     public int? MaxDetections { get; set; }
 
@@ -111,7 +109,7 @@ public class ObjectDetectionOptions<T> : ModelOptions
 
     /// <summary>
     /// How an image is fitted into <see cref="InputSize"/>, or null for the way the model was published with (YOLO:
-    /// <see cref="ImageResizeMode.LetterboxMinimumRectangle"/>).
+    /// <see cref="ImageResizeMode.Stretch"/>).
     /// </summary>
     /// <remarks>
     /// <para><b>For Beginners:</b> A detector works at its own image size. Stretching an image to that size distorts
@@ -121,13 +119,10 @@ public class ObjectDetectionOptions<T> : ModelOptions
     public ImageResizeMode? ResizeMode { get; set; }
 
     /// <summary>
-    /// The pixel value, on the 0 to 255 scale, of the border that padding adds around an image. Default: 114, the grey
-    /// ultralytics uses. Left unset, Faster R-CNN pads with zeros after normalization, as torchvision does.
+    /// The pixel value, on the 0 to 255 scale, of the border that padding adds around an image, or null to pad with
+    /// zeros after normalization, as the published detectors do.
     /// </summary>
-    public double PaddingValue { get => ConfiguredPaddingValue ?? 114.0; set => ConfiguredPaddingValue = value; }
-
-    /// <summary>The value given to <see cref="PaddingValue"/>, or null when it was left unset.</summary>
-    internal double? ConfiguredPaddingValue { get; private set; }
+    public double? PaddingValue { get; set; }
 
     /// <summary>
     /// Mean of each image channel on the 0 to 1 scale, subtracted before detection, or null for the values the model was
@@ -142,12 +137,10 @@ public class ObjectDetectionOptions<T> : ModelOptions
     public double[]? ImageStd { get; set; }
 
     /// <summary>
-    /// Whether to detect at several scales for better accuracy (ultralytics' <c>augment=True</c>).
+    /// Whether to detect at several scales for better accuracy. No detector here implements it yet.
     /// </summary>
     /// <remarks>
-    /// <para>YOLOv8, YOLOv9 and YOLOv11 then run the image at full size, mirrored at 0.83 and at 0.67 of its size, and
-    /// suppress duplicates over the three results together. The other detectors have no published multi-scale inference
-    /// and throw when asked to detect with it.</para>
+    /// <para>Detecting with it set throws, so that the setting is never ignored silently.</para>
     /// <para><b>For Beginners:</b> Multi-scale runs detection at multiple resolutions
     /// and combines results. More accurate but 2-3x slower.</para>
     /// </remarks>
@@ -274,9 +267,7 @@ public enum ModelSize
     /// <summary>Large - High accuracy model.</summary>
     Large,
     /// <summary>XLarge - Highest accuracy, largest model.</summary>
-    XLarge,
-    /// <summary>Balanced - Between Medium and Large; published for YOLOv10 only (YOLOv10-B).</summary>
-    Balanced
+    XLarge
 }
 
 /// <summary>
@@ -286,13 +277,6 @@ public enum ImageResizeMode
 {
     /// <summary>Resizes both sides to the input size, which changes the image's proportions.</summary>
     Stretch,
-    /// <summary>Keeps the proportions and pads the shorter side to the full input size.</summary>
-    Letterbox,
-    /// <summary>
-    /// Keeps the proportions and pads only to the next multiple of the network's stride, so a wide or tall image costs
-    /// less than the full input size.
-    /// </summary>
-    LetterboxMinimumRectangle,
     /// <summary>
     /// Keeps the proportions and resizes the shortest side to the first value of the input size, unless the longest
     /// would then exceed the second; pads the right and bottom to a multiple of the network's stride.

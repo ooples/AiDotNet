@@ -37,16 +37,16 @@ public class RcnnCheckpointReferenceTests
     public async Task PublishedFasterRcnn_DetectsWhatTorchvisionDetects()
     {
         var expected = Data.Value.GetProperty("models").GetProperty("FasterRCNN");
-        string checkpoint = await YoloCheckpointReferenceTests.CheckpointAsync(Release, "RCNN_CHECKPOINTS",
+        string checkpoint = await PublishedDetectionCheckpoints.CheckpointAsync(Release, "RCNN_CHECKPOINTS",
             expected.GetProperty("file").GetString() ?? string.Empty, expected.GetProperty("sha256").GetString() ?? string.Empty);
         // torchvision numbers the classes by COCO category id, 1 to 90. Every other option stays at its default.
         using var model = new FasterRCNN<double>(new ObjectDetectionOptions<double> { Size = ModelSize.Medium, NumClasses = 90 });
         await model.LoadWeightsAsync(checkpoint);
         model.SetTrainingMode(false);
 
-        var detections = model.Detect(YoloCheckpointReferenceTests.Photograph()).Detections;
+        var detections = model.Detect(PublishedDetectionCheckpoints.Photograph()).Detections;
 
-        YoloCheckpointReferenceTests.AssertDetections(expected.GetProperty("detections"), detections, "Faster R-CNN");
+        PublishedDetectionCheckpoints.AssertDetections(expected.GetProperty("detections"), detections, "Faster R-CNN");
         Assert.Equal("person", detections[0].ClassName);
     }
 
@@ -54,14 +54,14 @@ public class RcnnCheckpointReferenceTests
     public async Task PublishedMaskRcnn_MasksWhatTorchvisionMasks()
     {
         var expected = Data.Value.GetProperty("models").GetProperty("MaskRCNN");
-        string checkpoint = await YoloCheckpointReferenceTests.CheckpointAsync(Release, "RCNN_CHECKPOINTS",
+        string checkpoint = await PublishedDetectionCheckpoints.CheckpointAsync(Release, "RCNN_CHECKPOINTS",
             expected.GetProperty("file").GetString() ?? string.Empty, expected.GetProperty("sha256").GetString() ?? string.Empty);
         var model = new MaskRCNN<double>(new InstanceSegmentationOptions<double> { NumClasses = 90 });
         await model.LoadWeightsAsync(checkpoint);
 
-        var instances = model.Segment(YoloCheckpointReferenceTests.Photograph()).Instances;
+        var instances = model.Segment(PublishedDetectionCheckpoints.Photograph()).Instances;
 
-        YoloCheckpointReferenceTests.AssertDetections(expected.GetProperty("detections"),
+        PublishedDetectionCheckpoints.AssertDetections(expected.GetProperty("detections"),
             instances.Select(i => new Detection<double>(i.Box, i.ClassId, i.Confidence)).ToList(), "Mask R-CNN");
         Assert.Equal(expected.GetProperty("mask_pixels").EnumerateArray().Select(v => v.GetInt32()),
             instances.Select(i => (int)i.Mask.ToArray().Sum()));

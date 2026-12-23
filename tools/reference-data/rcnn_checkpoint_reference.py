@@ -1,7 +1,7 @@
 """Detections of torchvision's published two-stage checkpoints (RcnnCheckpointReferenceTests).
 
 Runs fasterrcnn_resnet50_fpn and maskrcnn_resnet50_fpn (COCO_V1) with torchvision's defaults, in float64 on the CPU, on the photograph stored in
-yolo_checkpoint_reference.json, which must exist.
+detection_shared_reference.json, which must exist.
 
 Needs both checkpoints in one directory. They predate PyTorch 1.6's zip format, which torch.load(weights_only=True) requires, so
 they are read here with the same restricted unpickler:
@@ -35,7 +35,7 @@ CHECKPOINTS = {"FasterRCNN": (FasterRCNN, "fasterrcnn_resnet50_fpn_coco-258fb6c6
 
 
 def photograph():
-    stored = _fixture.load(DATA + "yolo_checkpoint_reference.json")["image"]
+    stored = _fixture.load(DATA + "detection_shared_reference.json")["image"]
     pixels = np.frombuffer(base64.b64decode(stored["rgb"]), np.uint8).reshape(stored["height"], stored["width"], 3)
     return torch.from_numpy(pixels.copy()).permute(2, 0, 1).double() / 255
 

@@ -31391,7 +31391,7 @@ AiDotNet.Models.Options.ObjectDetectionOptions<T>.MaxDetections.get -> int?
 AiDotNet.Models.Options.ObjectDetectionOptions<T>.InputSize.get -> int[]?
 AiDotNet.Models.Options.ObjectDetectionOptions<T>.ResizeMode.get -> AiDotNet.Models.Options.ImageResizeMode?
 AiDotNet.Models.Options.ObjectDetectionOptions<T>.ResizeMode.set -> void
-AiDotNet.Models.Options.ObjectDetectionOptions<T>.PaddingValue.get -> double
+AiDotNet.Models.Options.ObjectDetectionOptions<T>.PaddingValue.get -> double?
 AiDotNet.Models.Options.ObjectDetectionOptions<T>.PaddingValue.set -> void
 AiDotNet.Models.Options.ObjectDetectionOptions<T>.ImageMean.get -> double[]?
 AiDotNet.Models.Options.ObjectDetectionOptions<T>.ImageMean.set -> void
@@ -31399,10 +31399,7 @@ AiDotNet.Models.Options.ObjectDetectionOptions<T>.ImageStd.get -> double[]?
 AiDotNet.Models.Options.ObjectDetectionOptions<T>.ImageStd.set -> void
 AiDotNet.Models.Options.ImageResizeMode
 AiDotNet.Models.Options.ImageResizeMode.Stretch = 0 -> AiDotNet.Models.Options.ImageResizeMode
-AiDotNet.Models.Options.ImageResizeMode.Letterbox = 1 -> AiDotNet.Models.Options.ImageResizeMode
-AiDotNet.Models.Options.ImageResizeMode.LetterboxMinimumRectangle = 2 -> AiDotNet.Models.Options.ImageResizeMode
-AiDotNet.Models.Options.ImageResizeMode.ShortestEdge = 3 -> AiDotNet.Models.Options.ImageResizeMode
-AiDotNet.Models.Options.ModelSize.Balanced = 5 -> AiDotNet.Models.Options.ModelSize
+AiDotNet.Models.Options.ImageResizeMode.ShortestEdge = 1 -> AiDotNet.Models.Options.ImageResizeMode
 *REMOVED*AiDotNet.Models.Options.NeckType
 *REMOVED*AiDotNet.Models.Options.NeckType.BiFPN = 2 -> AiDotNet.Models.Options.NeckType
 *REMOVED*AiDotNet.Models.Options.NeckType.FPN = 0 -> AiDotNet.Models.Options.NeckType
