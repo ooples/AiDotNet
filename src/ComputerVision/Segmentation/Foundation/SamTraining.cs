@@ -394,8 +394,8 @@ internal sealed class SamTraining<T>
         var points = _engine.Reshape(EncoderFramePrompt(Drawn(HqPointsAt, 2 * HqPoints), h, w)
             ?? throw new InvalidOperationException("The episode has no points."), new[] { 1, HqPoints, 2 });
         var foreground = _engine.TensorBroadcastTo(isPoint, new[] { 1, HqPoints });
-        var labels = _engine.Reshape(LabelWhere(foreground, foreground), new[] { 1, HqPoints, 1 });
-        var prompts = _engine.TensorConcatenate(new[] { points, labels }, 2);
+        var promptLabels = _engine.Reshape(LabelWhere(foreground, foreground), new[] { 1, HqPoints, 1 });
+        var prompts = _engine.TensorConcatenate(new[] { points, promptLabels }, 2);
         var noisy = _engine.Reshape(Drawn(HqMaskAt, side * side), new[] { 1, 1, side, side });
         var (sparse, withMask, validity) = Encode(prompts, box, isBox, episode, 0, noisy, isPoint);
         var (_, withoutMask, _) = Encode(prompts, box, isBox, episode, 0, null, isPoint);

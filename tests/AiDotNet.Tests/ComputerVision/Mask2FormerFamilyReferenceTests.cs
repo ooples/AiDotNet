@@ -923,7 +923,7 @@ public class Mask2FormerFamilyReferenceTests
         var optimizer = new AiDotNet.Optimizers.StochasticGradientDescentOptimizer<float, Tensor<float>, Tensor<float>>(model,
             new AiDotNet.Models.Options.StochasticGradientDescentOptimizerOptions<float, Tensor<float>, Tensor<float>> { InitialLearningRate = 1e-3 });
         var before = head.GetParameters().ToArray();
-        Assert.True(model.TryTrainStepWithOptimizer(FloatImage(3), PanopticTarget(), optimizer, out var declined), declined);
+        model.TrainStepWithOptimizer(FloatImage(3), PanopticTarget(), optimizer);
         var after = head.GetParameters().ToArray();
         Assert.All(after, v => Assert.True(!float.IsNaN(v) && !float.IsInfinity(v)));
         Assert.NotEqual(before, after);
@@ -1346,7 +1346,6 @@ public class Mask2FormerFamilyReferenceTests
 
         var wrong = TinyDeva(DEVATrainingStage.TemporalPropagation);
         Assert.Throws<ArgumentException>(() => wrong.Train(Image(3), masks));
-    }
     }
 
     // Two builds at the same seed start from the same weights, the propagation model's nested key and value encoders
