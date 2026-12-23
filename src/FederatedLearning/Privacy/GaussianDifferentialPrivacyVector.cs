@@ -10,8 +10,16 @@ namespace AiDotNet.FederatedLearning.Privacy;
 /// Implements Gaussian differential privacy for vector-based model updates.
 /// </summary>
 /// <remarks>
-/// <b>For Beginners:</b> This adds carefully calibrated random noise to a parameter vector so that
-/// individual data points cannot be inferred from the update, while the overall signal remains useful.
+/// <para>
+/// The update is clipped to L2 norm C and gets Gaussian noise for sensitivity 2C, the largest distance between two clipped
+/// updates, with the scale of the analytic Gaussian mechanism (Balle and Wang 2018). One call is
+/// (epsilon, delta)-differentially private for the whole update: replacing it by any other update barely changes the
+/// output distribution. Repeated calls add up; <see cref="GetPrivacyBudgetConsumed"/> is the sum of their epsilons.
+/// </para>
+/// <para>
+/// <b>For Beginners:</b> Pass a change (new parameters minus old ones), not the parameters themselves: clipping scales
+/// whatever you pass down to length C. A smaller epsilon adds more noise.
+/// </para>
 /// </remarks>
 /// <typeparam name="T">The numeric type for model parameters (e.g., double, float).</typeparam>
 [ComponentType(ComponentType.FederatedAggregator)]
@@ -25,9 +33,9 @@ public sealed class GaussianDifferentialPrivacyVector<T> : PrivacyMechanismBase<
 
     public GaussianDifferentialPrivacyVector(double clipNorm = 1.0, int? randomSeed = null)
     {
-        if (clipNorm <= 0.0)
+        if (!DifferentialPrivacyMath.IsPositiveFinite(clipNorm))
         {
-            throw new ArgumentException("Clip norm must be positive.", nameof(clipNorm));
+            throw new ArgumentException("Clip norm must be positive and finite.", nameof(clipNorm));
         }
 
         _clipNorm = clipNorm;
@@ -45,44 +53,23 @@ public sealed class GaussianDifferentialPrivacyVector<T> : PrivacyMechanismBase<
             throw new ArgumentNullException(nameof(model));
         }
 
-        if (epsilon <= 0.0)
-        {
-            throw new ArgumentException("Epsilon must be positive.", nameof(epsilon));
-        }
+        GaussianMechanism<T>.ValidateBudget(epsilon, delta);
 
-        if (delta <= 0.0 || delta >= 1.0)
-        {
-            throw new ArgumentException("Delta must be in (0, 1).", nameof(delta));
-        }
+        var clipped = GaussianMechanism<T>.Clip(model, _clipNorm);
+        return AddNoise(clipped, GaussianMechanism<T>.ReplacementSensitivity(_clipNorm), epsilon, delta);
+    }
 
-        var noisy = new Vector<T>(model.ToArray());
-
-        // Clip by L2 norm.
-        var l2Norm = VectorHelper.L2Norm(noisy);
-        var clipNormT = NumOps.FromDouble(_clipNorm);
-        if (NumOps.GreaterThan(l2Norm, clipNormT))
-        {
-            var scale = NumOps.Divide(clipNormT, l2Norm);
-            noisy = Engine.Multiply(noisy, scale);
-        }
-
-        // Gaussian noise sigma: (clipNorm/epsilon)*sqrt(2*ln(1.25/delta)).
-        double sigma = (_clipNorm / epsilon) * Math.Sqrt(2.0 * Math.Log(1.25 / delta));
+    /// <summary>
+    /// Adds noise to a query whose L2 sensitivity the caller has already bounded, such as a mean of clipped updates.
+    /// </summary>
+    internal Vector<T> AddNoise(Vector<T> values, double sensitivity, double epsilon, double delta)
+    {
         lock (_sync)
         {
-            var noise = new double[noisy.Length];
-            for (int i = 0; i < noise.Length; i++)
-            {
-                noise[i] = GenerateGaussianNoise(0.0, sigma);
-            }
-
-            var values = noisy.AsWritableSpan();
-            NumOps.Add(values, ConversionsHelper.FromDoubles<T>(noise), values);
-
+            var noisy = GaussianMechanism<T>.AddNoise(values, sensitivity, epsilon, delta, _random);
             _privacyBudgetConsumed += epsilon;
+            return noisy;
         }
-
-        return noisy;
     }
 
     /// <inheritdoc />
@@ -125,10 +112,5 @@ public sealed class GaussianDifferentialPrivacyVector<T> : PrivacyMechanismBase<
         {
             _privacyBudgetConsumed = 0.0;
         }
-    }
-
-    private double GenerateGaussianNoise(double mean, double stdDev)
-    {
-        return _random.NextGaussian(mean, stdDev);
     }
 }

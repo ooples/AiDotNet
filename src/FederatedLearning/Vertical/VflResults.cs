@@ -57,6 +57,7 @@ public class VflEpochResult<T>
     /// <summary>
     /// Gets or sets the average training loss for this epoch.
     /// </summary>
+    /// <value>NaN when a label protector is active: the exact loss would reveal the labels it protects.</value>
     public double AverageLoss { get; set; }
 
     /// <summary>

@@ -92,17 +92,4 @@ public class FederatedAdapterOptions : ModelOptions
     /// </summary>
     public int EmbeddingDimension { get; set; } = 768;
 
-    /// <summary>
-    /// Gets or sets whether to apply adapter-level differential privacy. Default: false.
-    /// </summary>
-    /// <remarks>
-    /// When enabled, DP noise is applied only to adapter parameters rather than the full model,
-    /// giving better privacy-utility tradeoffs for PEFT.
-    /// </remarks>
-    public bool AdapterLevelDP { get; set; } = false;
-
-    /// <summary>
-    /// Gets or sets the DP noise multiplier for adapter-level privacy. Default: 1.0.
-    /// </summary>
-    public double AdapterDPNoiseMultiplier { get; set; } = 1.0;
 }

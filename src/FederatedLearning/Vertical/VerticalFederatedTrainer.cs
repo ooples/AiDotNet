@@ -80,7 +80,7 @@ public class VerticalFederatedTrainer<T> : FederatedLearningComponentBase<T>, IV
         else if (_options.EnableLabelDifferentialPrivacy)
         {
             _labelProtector = new LabelDifferentialPrivacy<T>(
-                _options.LabelDpEpsilon, _options.LabelDpDelta, 1.0, _options.RandomSeed);
+                _options.LabelDpEpsilon, _options.LabelDpDelta, 1.0, _options.RandomSeed, _options.LabelDpTotalEpsilon);
         }
     }
 
@@ -332,7 +332,9 @@ public class VerticalFederatedTrainer<T> : FederatedLearningComponentBase<T>, IV
 
         var result = new VflEpochResult<T>
         {
-            AverageLoss = samplesProcessed > 0 ? epochLoss / samplesProcessed : 0.0,
+            // The loss is computed from the labels, so it is not released next to protected gradients.
+            AverageLoss = _labelProtector is not null ? double.NaN
+                : samplesProcessed > 0 ? epochLoss / samplesProcessed : 0.0,
             SamplesProcessed = samplesProcessed,
             BatchesProcessed = numBatches,
             EpochTime = stopwatch.Elapsed

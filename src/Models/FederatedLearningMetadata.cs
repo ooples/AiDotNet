@@ -154,18 +154,12 @@ public class FederatedLearningMetadata
     public double TotalCommunicationMB { get; set; }
 
     /// <summary>
-    /// Gets or sets the total privacy budget (epsilon) consumed.
+    /// Gets or sets the total epsilon spent by the trainer so far, including its earlier training calls.
     /// </summary>
     /// <remarks>
-    /// <b>For Beginners:</b> If differential privacy is used, this tracks how much privacy
-    /// budget has been spent. Privacy budget is finite - once exhausted, no more privacy
-    /// guarantees.
-    ///
-    /// For example:
-    /// - ε per round: 0.1
-    /// - 50 rounds completed
-    /// - Total consumed: 5.0
-    /// - If total budget is 10.0, have 5.0 remaining
+    /// <para>It holds together with <see cref="TotalPrivacyDeltaConsumed"/>. Infinity means no guarantee can be stated.</para>
+    /// <para><b>For Beginners:</b> Every round adds to it. See <see cref="ReportedEpsilonAtDelta"/> for the total at the
+    /// delta you chose.</para>
     /// </remarks>
     public double TotalPrivacyBudgetConsumed { get; set; }
 

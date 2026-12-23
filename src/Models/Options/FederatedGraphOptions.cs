@@ -83,11 +83,6 @@ public class FederatedGraphOptions
     public int PrototypesPerClass { get; set; } = 5;
 
     /// <summary>
-    /// Gets or sets the neighborhood privacy epsilon for LDP on topology queries. Default is 2.0.
-    /// </summary>
-    public double NeighborhoodPrivacyEpsilon { get; set; } = 2.0;
-
-    /// <summary>
     /// Gets or sets the number of target partitions when using graph partitioning. Default matches client count.
     /// </summary>
     public int? NumberOfPartitions { get; set; } = null;

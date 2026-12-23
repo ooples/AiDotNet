@@ -6,25 +6,25 @@ using AiDotNet.Tensors;
 namespace AiDotNet.FederatedLearning.Graph;
 
 /// <summary>
-/// Applies local differential privacy (LDP) to neighborhood queries to prevent topology leakage.
+/// Adds differential-privacy noise to what a client shares about its part of a graph: node embeddings, node degrees and
+/// single edges.
 /// </summary>
 /// <remarks>
-/// <para><b>For Beginners:</b> GNN embeddings encode information about a node's neighborhood structure.
-/// If shared naively, an adversary could reconstruct the local graph topology. This class adds
-/// calibrated noise to neighborhood aggregations before they leave a client, ensuring that
-/// individual edges cannot be inferred from the shared embeddings.</para>
-///
-/// <para><b>Mechanism:</b></para>
 /// <list type="bullet">
-/// <item><description><b>Degree perturbation:</b> Add Laplace noise to node degree reports.</description></item>
-/// <item><description><b>Embedding noise:</b> Add calibrated Gaussian noise to aggregated neighborhood
-/// embeddings before sharing (sensitivity based on max neighbor influence).</description></item>
-/// <item><description><b>Randomized response:</b> When reporting edge existence, flip the answer with
-/// probability calibrated by epsilon.</description></item>
+/// <item><description><b>Embeddings:</b> each node's vector is clipped to L2 norm S and gets Gaussian noise for sensitivity
+/// 2S. Each released vector is (epsilon, delta)-private whatever the node's neighborhood was.</description></item>
+/// <item><description><b>Degrees:</b> Laplace noise for one edge, which changes the degree of both its ends.</description></item>
+/// <item><description><b>Edges:</b> randomized response, which flips each answer with probability 1/(1 + e^epsilon).</description></item>
 /// </list>
-///
-/// <para><b>Privacy guarantee:</b> (epsilon, delta)-differential privacy for individual edges.
-/// Lower epsilon = stronger privacy but more noise.</para>
+/// <para>
+/// Epsilon is spent by every call, and the calls add up. An edge or node that influences several released vectors is
+/// protected with the sum of their epsilons: an edge whose two ends are both released costs 2 epsilon. This class keeps no
+/// total.
+/// </para>
+/// <para>
+/// <b>For Beginners:</b> Embeddings and degrees reveal who is connected to whom. The noise hides a single connection. The
+/// more you release, the weaker the protection.
+/// </para>
 /// </remarks>
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
 [ComponentType(ComponentType.FederatedAggregator)]
@@ -40,12 +40,12 @@ public class GraphNeighborhoodPrivacy<T> : FederatedLearningComponentBase<T>
     /// </summary>
     /// <param name="epsilon">Privacy budget epsilon. Default 2.0.</param>
     /// <param name="delta">Privacy failure probability. Default 1e-5.</param>
-    /// <param name="sensitivity">Maximum influence of a single edge on output. Default 1.0.</param>
+    /// <param name="sensitivity">The L2 norm S each node embedding is clipped to, and the change one edge makes to one degree. Default 1.0.</param>
     public GraphNeighborhoodPrivacy(double epsilon = 2.0, double delta = 1e-5, double sensitivity = 1.0)
     {
-        if (epsilon <= 0) throw new ArgumentOutOfRangeException(nameof(epsilon), "Epsilon must be positive.");
-        if (delta <= 0 || delta >= 1) throw new ArgumentOutOfRangeException(nameof(delta), "Delta must be in (0, 1).");
-        if (sensitivity <= 0) throw new ArgumentOutOfRangeException(nameof(sensitivity), "Sensitivity must be positive.");
+        Privacy.DifferentialPrivacyMath.ValidateEpsilon(epsilon, nameof(epsilon));
+        Privacy.DifferentialPrivacyMath.ValidateDelta(delta, nameof(delta));
+        if (!Privacy.DifferentialPrivacyMath.IsPositiveFinite(sensitivity)) throw new ArgumentOutOfRangeException(nameof(sensitivity), "Sensitivity must be positive and finite.");
 
         _epsilon = epsilon;
         _delta = delta;
@@ -73,14 +73,25 @@ public class GraphNeighborhoodPrivacy<T> : FederatedLearningComponentBase<T>
                 nameof(embeddings));
         }
 
-        // Gaussian mechanism: sigma = sensitivity * sqrt(2 * ln(1.25/delta)) / epsilon
-        double sigma = _sensitivity * Math.Sqrt(2 * Math.Log(1.25 / _delta)) / _epsilon;
-        var rng = AiDotNet.Tensors.Helpers.RandomHelper.CreateSecureRandom();
+        // Each node's vector is bounded before the noise, so the noise covers any neighborhood it could have had.
+        var values = embeddings.ToArray().AsSpan(0, totalElements);
+        var noisy = new T[totalElements];
+        for (int start = 0; start < totalElements; start += embeddingDim)
+        {
+            ClipAndNoise(new Vector<T>(values.Slice(start, embeddingDim).ToArray()), _sensitivity)
+                .AsSpan().CopyTo(noisy.AsSpan(start, embeddingDim));
+        }
 
-        // Noise comes from the cryptographically secure generator, then is added in one engine op.
-        var flat = Engine.TensorSlice(embeddings.Reshape(new[] { embeddings.Length }), new[] { 0 }, new[] { totalElements });
-        return Engine.TensorAdd(flat, SampleGaussianTensor(rng, totalElements, sigma));
+        return new Tensor<T>(noisy, new[] { totalElements });
     }
+
+    private Vector<T> ClipAndNoise(Vector<T> values, double clipNorm) =>
+        Privacy.GaussianMechanism<T>.AddNoise(
+            Privacy.GaussianMechanism<T>.Clip(values, clipNorm),
+            Privacy.GaussianMechanism<T>.ReplacementSensitivity(clipNorm),
+            _epsilon,
+            _delta,
+            AiDotNet.Tensors.Helpers.RandomHelper.CreateSecureRandom());
 
     /// <summary>
     /// Perturbs node degree information with Laplace noise.
@@ -91,8 +102,8 @@ public class GraphNeighborhoodPrivacy<T> : FederatedLearningComponentBase<T>
     {
         if (degrees is null) throw new ArgumentNullException(nameof(degrees));
 
-        // Laplace mechanism: scale = sensitivity / epsilon
-        double scale = _sensitivity / _epsilon;
+        // One edge changes the degree of both its ends, so the released list moves by twice the sensitivity.
+        double scale = 2.0 * _sensitivity / _epsilon;
         var rng = AiDotNet.Tensors.Helpers.RandomHelper.CreateSecureRandom();
         var perturbed = new double[degrees.Length];
 
@@ -139,41 +150,12 @@ public class GraphNeighborhoodPrivacy<T> : FederatedLearningComponentBase<T>
             return new Tensor<T>(new[] { 0 });
         }
 
-        var features = Engine.TensorSlice(aggregatedFeatures.Reshape(new[] { aggregatedFeatures.Length }), new[] { 0 }, new[] { dim });
-
-        // L2 norm as max|v| * ‖v / max|v|‖, the scaled sum of squares accumulated in double for narrow T: it
-        // reaches the entry count, which passes Half's 65504 and would make the norm infinite and the clip 0.
-        double norm = Infrastructure.FederatedTensorMath<T>.ScaledNorm(features.ToVector());
-
-        double clipFactor = norm > clipNorm ? clipNorm / norm : 1.0;
-
-        // Clip and add Gaussian noise
-        double sigma = clipNorm * Math.Sqrt(2 * Math.Log(1.25 / _delta)) / _epsilon;
-        var rng = AiDotNet.Tensors.Helpers.RandomHelper.CreateSecureRandom();
-
-        // (scaled in double for Half: a clip factor near 1e-8 rounds to zero as a Half scalar)
-        var clipped = Infrastructure.FederatedTensorMath<T>.Scale(features, clipFactor);
-        return Engine.TensorAdd(clipped, SampleGaussianTensor(rng, dim, sigma));
-    }
-
-    private static Tensor<T> SampleGaussianTensor(Random rng, int count, double stdDev)
-    {
-        var noise = new double[count];
-        for (int i = 0; i < count; i++)
+        if (!Privacy.DifferentialPrivacyMath.IsPositiveFinite(clipNorm))
         {
-            noise[i] = SampleGaussian(rng, 0, stdDev);
+            throw new ArgumentOutOfRangeException(nameof(clipNorm), "Clip norm must be positive and finite.");
         }
 
-        return new Tensor<double>(noise, new[] { count }).Cast<T>();
-    }
-
-    private static double SampleGaussian(Random rng, double mean, double stdDev)
-    {
-        // Box-Muller transform
-        double u1 = 1.0 - rng.NextDouble(); // Avoid log(0)
-        double u2 = rng.NextDouble();
-        double z = Math.Sqrt(-2.0 * Math.Log(u1)) * Math.Cos(2.0 * Math.PI * u2);
-        return mean + stdDev * z;
+        return ClipAndNoise(new Vector<T>(aggregatedFeatures.ToArray().AsSpan(0, dim).ToArray()), clipNorm).AsTensor();
     }
 
     private static double SampleLaplace(Random rng, double mean, double scale)

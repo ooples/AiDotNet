@@ -94,15 +94,30 @@ public class VerticalFederatedLearningOptions
     public bool EnableLabelDifferentialPrivacy { get; set; }
 
     /// <summary>
-    /// Gets or sets the differential privacy epsilon for label protection.
+    /// Gets or sets the differential privacy epsilon of each protected gradient batch.
     /// Smaller values provide stronger privacy but may reduce model accuracy.
     /// </summary>
+    /// <remarks>
+    /// <para>This is not the total: every batch spends it again. The epoch results report the total so far, and
+    /// <see cref="LabelDpTotalEpsilon"/> limits it.</para>
+    /// </remarks>
     public double LabelDpEpsilon { get; set; } = 1.0;
 
     /// <summary>
     /// Gets or sets the differential privacy delta for label protection.
     /// </summary>
     public double LabelDpDelta { get; set; } = 1e-5;
+
+    /// <summary>
+    /// Gets or sets the largest total epsilon label protection may spend, at <see cref="LabelDpDelta"/>.
+    /// </summary>
+    /// <value>Defaults to <c>null</c>: the total is reported but not limited.</value>
+    /// <remarks>
+    /// <para>The batch that would exceed the limit throws before its gradient is released.</para>
+    /// <para><b>For Beginners:</b> A small epsilon per batch still adds up over a long training. Set this to the total
+    /// you are willing to accept.</para>
+    /// </remarks>
+    public double? LabelDpTotalEpsilon { get; set; }
 
     /// <summary>
     /// Gets or sets the random seed for reproducible training.

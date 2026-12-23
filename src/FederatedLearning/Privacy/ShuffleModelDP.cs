@@ -4,36 +4,31 @@ using AiDotNet.Enums;
 namespace AiDotNet.FederatedLearning.Privacy;
 
 /// <summary>
-/// Implements Shuffle Model Differential Privacy for federated learning.
+/// Shuffle-model differential privacy: every client noises its own update and a trusted shuffler removes the link between
+/// updates and clients.
 /// </summary>
 /// <remarks>
-/// <para><b>For Beginners:</b> In standard local DP, each client adds a lot of noise to their
-/// update before sending it (because the server sees individual updates). In shuffle model DP,
-/// a trusted shuffler randomly permutes the updates before the server sees them. Because the
-/// server can't link updates to specific clients, each client needs to add much less noise —
-/// achieving central-DP-level accuracy with local-DP trust assumptions.</para>
-///
-/// <para>Privacy amplification by shuffling:</para>
+/// <para>
+/// Each update is clipped to norm C and noised for sensitivity 2C, the largest distance between two clipped updates:
+/// Gaussian noise with the scale of the analytic Gaussian mechanism (Balle and Wang 2018), or Laplace noise with an L1 clip
+/// when delta is 0. Each update alone is then differentially private with the local epsilon.
+/// </para>
+/// <para>
+/// Shuffling the updates of n clients proves a smaller epsilon for the server (Feldman, McMillan and Talwar 2021, "Hiding
+/// Among the Clones", Theorems 3.1 and 3.8):
+/// </para>
 /// <code>
-/// Local DP: epsilon_local per client
-/// After shuffling n clients:
-///   epsilon_central ≈ (1 - 1/n) * ln(1 + (e^epsilon_local - 1) / n) + epsilon_local / n
-/// (Balle-Bell-Gascon 2019 tighter bound)
-///
-/// For large n and moderate epsilon_local:
-///   epsilon_central ≈ epsilon_local * sqrt(ln(1/delta) / n)
+/// epsilon = ln(1 + (e^e0 - 1)/(e^e0 + 1) * (8 sqrt(e^e0 ln(4/delta)) / sqrt(n) + 8 e^e0 / n))
 /// </code>
-///
-/// <para>Protocol:</para>
-/// <list type="number">
-/// <item>Each client applies local DP noise (Gaussian mechanism) to their update</item>
-/// <item>The shuffler collects all noisy updates and randomly permutes them (Fisher-Yates)</item>
-/// <item>The server receives anonymized, shuffled updates — cannot link to clients</item>
-/// <item>Privacy amplification gives central-DP guarantees from local-DP noise levels</item>
-/// </list>
-///
-/// <para>Reference: Balle, B., Bell, J., &amp; Gascon, A. (2019). "The Privacy Blanket of the
-/// Shuffle Model." Crypto 2019.</para>
+/// <para>
+/// It needs a local epsilon e0 of at most ln(n / (16 ln(2/delta))). With fewer clients nothing is gained and the local
+/// epsilon is reported: at the default local epsilon of 8 that is every group below about 600,000 clients.
+/// </para>
+/// <para>
+/// <b>For Beginners:</b> Everyone adds noise to their answer, and the answers are mixed in a hat before anyone reads them.
+/// The mixing helps only when there are very many answers. It needs a shuffler that keeps the order secret; if the server
+/// can shuffle or see the order, only the local epsilon counts.
+/// </para>
 /// </remarks>
 /// <typeparam name="T">The numeric type for model parameters.</typeparam>
 [ComponentType(ComponentType.FederatedAggregator)]
@@ -49,15 +44,15 @@ public class ShuffleModelDP<T> : PrivacyMechanismBase<Dictionary<string, T[]>, T
     /// <summary>
     /// Creates a new Shuffle Model DP mechanism.
     /// </summary>
-    /// <param name="localEpsilon">Per-client local DP epsilon. Default: 8.0 (high local, amplified by shuffle).</param>
+    /// <param name="localEpsilon">Per-client local DP epsilon. Default: 8.0, which is weak on its own.</param>
     /// <param name="seed">Random seed. Default: 42.</param>
     /// <param name="clipNorm">Fixed sensitivity bound C: each update is clipped to L2 norm C (Gaussian) or
-    /// L1 norm C (Laplace) before noise calibrated to C is added. Default: 1.0.</param>
+    /// L1 norm C (Laplace) before noise for sensitivity 2C is added. Default: 1.0.</param>
     public ShuffleModelDP(double localEpsilon = 8.0, int seed = 42, double clipNorm = 1.0)
     {
-        if (localEpsilon <= 0)
+        if (!DifferentialPrivacyMath.IsPositiveFinite(localEpsilon))
         {
-            throw new ArgumentOutOfRangeException(nameof(localEpsilon), "Epsilon must be positive.");
+            throw new ArgumentOutOfRangeException(nameof(localEpsilon), "Epsilon must be positive and finite.");
         }
 
         if (double.IsNaN(clipNorm) || double.IsInfinity(clipNorm) || clipNorm <= 0)
@@ -73,56 +68,49 @@ public class ShuffleModelDP<T> : PrivacyMechanismBase<Dictionary<string, T[]>, T
 
     /// <inheritdoc/>
     /// <remarks>
-    /// Applies local DP noise to a single client's model update. This is the per-client step.
-    /// The noise scale is calibrated for the local epsilon, and the privacy amplification
-    /// comes from the shuffle step (see <see cref="ShuffleAndAnonymize"/>).
+    /// Clips and noises one client's update. The smaller of <paramref name="epsilon"/> and <see cref="LocalEpsilon"/> is
+    /// used, and the result is differentially private with that epsilon before any shuffling. A
+    /// <paramref name="delta"/> of 0 gives Laplace noise and pure epsilon-differential privacy.
     /// </remarks>
     public override Dictionary<string, T[]> ApplyPrivacy(
         Dictionary<string, T[]> model, double epsilon, double delta)
     {
         Guard.NotNull(model);
-        if (epsilon <= 0 || double.IsNaN(epsilon) || double.IsInfinity(epsilon))
-        {
-            throw new ArgumentOutOfRangeException(nameof(epsilon), "Epsilon must be a positive finite value.");
-        }
+        DifferentialPrivacyMath.ValidateEpsilon(epsilon, nameof(epsilon));
+        ValidateDelta(delta);
 
-        if (delta < 0 || delta >= 1 || double.IsNaN(delta))
+        double effectiveEpsilon = Math.Min(epsilon, _localEpsilon);
+        var privatized = Privatize(model, effectiveEpsilon, delta);
+        _totalBudgetConsumed += effectiveEpsilon;
+        return privatized;
+    }
+
+    private static void ValidateDelta(double delta)
+    {
+        if (!(delta >= 0.0 && delta < 1.0))
         {
             throw new ArgumentOutOfRangeException(nameof(delta), "Delta must be in [0, 1).");
         }
+    }
 
+    /// <summary>One client's clipped and noised update, without recording the spend.</summary>
+    private Dictionary<string, T[]> Privatize(Dictionary<string, T[]> model, double epsilon, double delta)
+    {
         var rng = RandomHelper.CreateSeededRandom(_seed + _roundCounter++);
-        double effectiveEpsilon = Math.Min(epsilon, _localEpsilon);
-
-        // Gaussian mechanism: sigma = sqrt(2 * ln(1.25/delta)) / epsilon.
-        // When delta == 0, Gaussian mechanism is not valid; use Laplace noise instead.
-        if (delta == 0)
-        {
-            // Laplace mechanism for pure epsilon-DP
-            return ApplyLaplaceNoise(model, effectiveEpsilon, rng);
-        }
-        double sigma = Math.Sqrt(2.0 * Math.Log(1.25 / delta)) / effectiveEpsilon;
-
-        // Clip the update to the fixed sensitivity bound C in L2 norm; the Gaussian noise is calibrated to C.
-        // (A data-dependent bound such as max(||x||, 1) would make the noise scale itself leak the update.)
-        var clipped = ClipToNorm(model, squaredNorm: true);
-        double noiseScale = sigma * _clipNorm;
+        double sensitivity = GaussianMechanism<T>.ReplacementSensitivity(_clipNorm);
+        var flat = Vector<T>.Wrap(model.Values.SelectMany(layer => layer).ToArray());
+        var noisy = delta == 0
+            ? AddLaplaceNoise(ClipToL1Norm(flat), sensitivity / epsilon, rng)
+            : GaussianMechanism<T>.AddNoise(GaussianMechanism<T>.Clip(flat, _clipNorm), sensitivity, epsilon, delta, rng);
 
         var privatized = new Dictionary<string, T[]>(model.Count);
-        foreach (var kvp in clipped)
+        int offset = 0;
+        foreach (var layer in model)
         {
-            var noise = new double[kvp.Value.Length];
-            for (int i = 0; i < noise.Length; i++)
-            {
-                noise[i] = noiseScale * SeededNoiseTensors.NextStandardNormal(rng);
-            }
-
-            var noisy = ConversionsHelper.FromDoubles<T>(noise);
-            NumOps.Add(kvp.Value, noisy, noisy);
-            privatized[kvp.Key] = noisy;
+            privatized[layer.Key] = noisy.AsSpan().Slice(offset, layer.Value.Length).ToArray();
+            offset += layer.Value.Length;
         }
 
-        _totalBudgetConsumed += effectiveEpsilon;
         return privatized;
     }
 
@@ -170,8 +158,10 @@ public class ShuffleModelDP<T> : PrivacyMechanismBase<Dictionary<string, T[]>, T
     /// <remarks>
     /// <para><b>For Beginners:</b> This method does both steps: (1) each client adds noise to
     /// their update for local DP protection, then (2) all the noisy updates are shuffled so
-    /// the server can't link them back to clients. The combination gives privacy amplification —
-    /// much better privacy than either step alone.</para>
+    /// the server can't link them back to clients.</para>
+    /// <para>The result is (<see cref="ComputeEffectiveEpsilon"/>, <paramref name="delta"/>)-differentially private when one
+    /// client's update is replaced by another. Each client noises with a much smaller local delta, chosen so that the total
+    /// stays at <paramref name="delta"/>. The spend grows by that central epsilon once per call.</para>
     /// </remarks>
     /// <param name="clientUpdates">Dictionary mapping client IDs to their raw (un-noised) updates.</param>
     /// <param name="delta">Target delta for the (epsilon, delta)-DP guarantee.</param>
@@ -186,17 +176,19 @@ public class ShuffleModelDP<T> : PrivacyMechanismBase<Dictionary<string, T[]>, T
             throw new ArgumentException("Client updates cannot be empty.", nameof(clientUpdates));
         }
 
-        if (delta < 0 || delta >= 1 || double.IsNaN(delta))
-        {
-            throw new ArgumentOutOfRangeException(nameof(delta), "Delta must be in [0, 1).");
-        }
+        ValidateDelta(delta);
 
-        // Step 1: Apply local DP noise to each client's update independently.
-        var noisedUpdates = new Dictionary<int, Dictionary<string, T[]>>(clientUpdates.Count);
+        // Step 1: noise each update. Half of delta pays for the shuffling bound, half for the clients' local deltas.
+        int n = clientUpdates.Count;
+        var (centralEpsilon, localDelta) = DifferentialPrivacyMath.ShuffledRound(_localEpsilon, n, delta);
+
+        var noisedUpdates = new Dictionary<int, Dictionary<string, T[]>>(n);
         foreach (var (clientId, update) in clientUpdates)
         {
-            noisedUpdates[clientId] = ApplyPrivacy(update, _localEpsilon, delta);
+            noisedUpdates[clientId] = Privatize(update, _localEpsilon, localDelta);
         }
+
+        _totalBudgetConsumed += centralEpsilon;
 
         // Step 2: Shuffle and anonymize.
         return ShuffleAndAnonymize(noisedUpdates);
@@ -253,21 +245,17 @@ public class ShuffleModelDP<T> : PrivacyMechanismBase<Dictionary<string, T[]>, T
     }
 
     /// <summary>
-    /// Computes the effective central epsilon after shuffling n clients using the
-    /// tight bound from Balle, Bell, and Gascon (2019).
+    /// The epsilon proven for the server's view after shuffling the updates of <paramref name="numClients"/> clients.
     /// </summary>
     /// <remarks>
-    /// <para><b>For Beginners:</b> This tells you the actual privacy level the server gets.
-    /// Even though each client uses epsilon_local (which might be large like 8.0), the shuffle
-    /// gives the server a much smaller effective epsilon (better privacy). More clients = more
-    /// amplification = better privacy.</para>
-    ///
-    /// <para>Tight bound: epsilon_central = (1 - 1/n) * ln(1 + (e^eps_local - 1)/n) + eps_local/n</para>
-    /// <para>Asymptotic: epsilon_central ~ epsilon_local * sqrt(ln(1/delta) / n) for large n</para>
+    /// <para>Uses Feldman, McMillan and Talwar 2021, Theorem 3.1, with half of <paramref name="delta"/>; the other half
+    /// covers the clients' local deltas. Outside the theorem's range, and for delta 0, this is the local epsilon.</para>
+    /// <para><b>For Beginners:</b> The privacy level you may state for one round of
+    /// <see cref="ApplyLocalDPAndShuffle"/>. Rounds add up.</para>
     /// </remarks>
     /// <param name="numClients">Number of clients participating in the round.</param>
-    /// <param name="delta">Target delta for DP guarantee.</param>
-    /// <returns>Effective central epsilon after shuffling.</returns>
+    /// <param name="delta">Target delta for the whole round.</param>
+    /// <returns>The central epsilon, never above <see cref="LocalEpsilon"/>.</returns>
     public double ComputeEffectiveEpsilon(int numClients, double delta)
     {
         if (numClients < 1)
@@ -275,60 +263,44 @@ public class ShuffleModelDP<T> : PrivacyMechanismBase<Dictionary<string, T[]>, T
             throw new ArgumentOutOfRangeException(nameof(numClients), "Must have at least 1 client.");
         }
 
-        if (delta < 0 || delta >= 1 || double.IsNaN(delta))
-        {
-            throw new ArgumentOutOfRangeException(nameof(delta), "Delta must be in [0, 1).");
-        }
-
-        if (numClients <= 1)
-        {
-            return _localEpsilon;
-        }
-
-        double n = numClients;
-
-        // Tight bound from Balle-Bell-Gascon 2019 (pure DP case).
-        double expEps = Math.Exp(_localEpsilon);
-        double tightBound = (1.0 - 1.0 / n) * Math.Log(1.0 + (expEps - 1.0) / n) + _localEpsilon / n;
-
-        // Asymptotic bound (approximate DP case, includes delta).
-        double asymptotic = delta > 0
-            ? _localEpsilon * Math.Sqrt(Math.Log(1.0 / delta) / n)
-            : tightBound;
-
-        // Return the tighter (smaller) of the two bounds.
-        return Math.Min(tightBound, asymptotic);
+        ValidateDelta(delta);
+        return DifferentialPrivacyMath.ShuffledRound(_localEpsilon, numClients, delta).CentralEpsilon;
     }
 
     /// <summary>
-    /// Computes the minimum number of clients needed to achieve a target central epsilon.
+    /// The smallest number of clients for which <see cref="ComputeEffectiveEpsilon"/> is at most the target.
     /// </summary>
     /// <param name="targetEpsilon">Desired central epsilon after amplification.</param>
-    /// <param name="delta">Target delta for DP guarantee.</param>
+    /// <param name="delta">Target delta for the whole round.</param>
     /// <returns>Minimum number of clients required.</returns>
+    /// <exception cref="InvalidOperationException">More than <see cref="int.MaxValue"/> clients would be needed.</exception>
     public int ComputeMinClientsNeeded(double targetEpsilon, double delta)
     {
-        if (targetEpsilon <= 0 || double.IsNaN(targetEpsilon) || double.IsInfinity(targetEpsilon))
+        DifferentialPrivacyMath.ValidateEpsilon(targetEpsilon, nameof(targetEpsilon));
+        DifferentialPrivacyMath.ValidateDelta(delta, nameof(delta));
+        if (targetEpsilon >= _localEpsilon) return 1;
+
+        if (ComputeEffectiveEpsilon(int.MaxValue, delta) > targetEpsilon)
         {
-            throw new ArgumentOutOfRangeException(nameof(targetEpsilon), "Target epsilon must be positive and finite.");
+            throw new InvalidOperationException(
+                $"No number of clients up to {int.MaxValue} brings a local epsilon of {_localEpsilon:R} down to {targetEpsilon:R}. " +
+                "Use a smaller local epsilon.");
         }
 
-        if (delta <= 0 || delta >= 1 || double.IsNaN(delta))
+        // The proven epsilon never grows with the number of clients.
+        int low = 1, high = int.MaxValue;
+        while (high - low > 1)
         {
-            throw new ArgumentOutOfRangeException(nameof(delta), "Delta must be in (0, 1).");
+            int middle = low + (high - low) / 2;
+            if (ComputeEffectiveEpsilon(middle, delta) > targetEpsilon) low = middle;
+            else high = middle;
         }
 
-        if (targetEpsilon >= _localEpsilon)
-        {
-            return 1;
-        }
-
-        // From asymptotic bound: n >= epsilon_local^2 * ln(1/delta) / target_epsilon^2.
-        double n = _localEpsilon * _localEpsilon * Math.Log(1.0 / delta) / (targetEpsilon * targetEpsilon);
-        return (int)Math.Ceiling(Math.Max(n, 2));
+        return high;
     }
 
     /// <inheritdoc/>
+    /// <remarks>The sum of the epsilons of all calls; the deltas add up as well.</remarks>
     public override double GetPrivacyBudgetConsumed() => _totalBudgetConsumed;
 
     /// <inheritdoc/>
@@ -337,53 +309,33 @@ public class ShuffleModelDP<T> : PrivacyMechanismBase<Dictionary<string, T[]>, T
     /// <summary>Gets the local epsilon value.</summary>
     public double LocalEpsilon => _localEpsilon;
 
-    private Dictionary<string, T[]> ApplyLaplaceNoise(Dictionary<string, T[]> model, double epsilon, Random rng)
+    private static Vector<T> AddLaplaceNoise(Vector<T> values, double scale, Random rng)
     {
-        // Laplace mechanism for pure epsilon-DP (delta = 0): clip to L1 norm C, noise scale b = C / epsilon.
-        var clipped = ClipToNorm(model, squaredNorm: false);
-        double scale = _clipNorm / epsilon;
-
-        var privatized = new Dictionary<string, T[]>(model.Count);
-        foreach (var kvp in clipped)
+        var noise = new double[values.Length];
+        for (int i = 0; i < noise.Length; i++)
         {
-            var noise = new double[kvp.Value.Length];
-            for (int i = 0; i < noise.Length; i++)
-            {
-                // Generate Laplace noise using inverse CDF: noise = -b * sign(u) * ln(1 - 2|u|) where u ~ Uniform(-0.5, 0.5)
-                double u = rng.NextDouble() - 0.5;
-                noise[i] = -scale * Math.Sign(u) * Math.Log(1.0 - 2.0 * Math.Abs(u));
-            }
-
-            var noisy = ConversionsHelper.FromDoubles<T>(noise);
-            NumOps.Add(kvp.Value, noisy, noisy);
-            privatized[kvp.Key] = noisy;
+            // Inverse CDF: -b sign(u) ln(1 - 2|u|), u uniform in (-0.5, 0.5).
+            double u = rng.NextDouble() - 0.5;
+            noise[i] = u <= -0.5 ? 0.0 : -scale * Math.Sign(u) * Math.Log(1.0 - 2.0 * Math.Abs(u));
         }
 
-        _totalBudgetConsumed += epsilon;
-        return privatized;
+        var noisy = values.Clone();
+        var target = noisy.AsWritableSpan();
+        NumOps.Add(target, ConversionsHelper.FromDoubles<T>(noise), target);
+        return noisy;
     }
 
-    /// <summary>
-    /// Scales every layer by min(1, C / ||model||), using the L2 norm (<paramref name="squaredNorm"/>) or the L1 norm.
-    /// </summary>
-    private Dictionary<string, T[]> ClipToNorm(Dictionary<string, T[]> model, bool squaredNorm)
+    private Vector<T> ClipToL1Norm(Vector<T> values)
     {
-        var flat = Vector<T>.Wrap(model.Values.SelectMany(layer => layer).ToArray());
-        double norm = squaredNorm
-            ? Math.Sqrt(AiDotNet.FederatedLearning.Infrastructure.FederatedReductions.SquaredNorm(flat))
-            : AiDotNet.FederatedLearning.Infrastructure.FederatedReductions.SumAbs(flat.AsTensor());
-        double factor = norm > _clipNorm ? _clipNorm / norm : 1.0;
-
-        var clipped = new Dictionary<string, T[]>(model.Count);
-        foreach (var kvp in model)
+        double norm = Infrastructure.FederatedReductions.SumAbs(values.AsTensor());
+        if (double.IsNaN(norm) || double.IsInfinity(norm))
         {
-            clipped[kvp.Key] = AiDotNet.FederatedLearning.Infrastructure.FederatedReductions.Scale(
-                Vector<T>.Wrap(kvp.Value), factor).ToArray();
+            throw new ArgumentException("The values must be finite: a NaN or infinite entry cannot be clipped.", nameof(values));
         }
 
-        return clipped;
+        return norm > _clipNorm ? Infrastructure.FederatedReductions.Scale(values, _clipNorm / norm) : values;
     }
 
-    /// <summary>Gets the fixed sensitivity bound C each update is clipped to.</summary>
+    /// <summary>Gets the norm C each update is clipped to.</summary>
     public double ClipNorm => _clipNorm;
 }

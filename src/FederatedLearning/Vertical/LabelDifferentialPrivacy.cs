@@ -8,22 +8,25 @@ using AiDotNet.Tensors;
 namespace AiDotNet.FederatedLearning.Vertical;
 
 /// <summary>
-/// Implements differential privacy protection for label holder gradients in VFL.
+/// Protects the labels in vertical federated learning by clipping and noising the label holder's gradients.
 /// </summary>
 /// <remarks>
-/// <para><b>For Beginners:</b> In VFL, the label holder (e.g., a hospital knowing patient outcomes)
-/// sends gradients back to feature parties (e.g., a bank knowing income). Without protection,
-/// the bank could analyze gradient patterns to figure out which patients had bad outcomes.</para>
-///
-/// <para>This class adds calibrated Gaussian noise to the gradients before they're shared.
-/// The noise is carefully sized so that even a sophisticated attacker cannot reliably distinguish
-/// whether a specific individual's data was used, providing differential privacy guarantees.</para>
-///
-/// <para><b>Privacy accounting:</b> Uses the Gaussian mechanism with Renyi Differential Privacy (RDP)
-/// composition to track cumulative privacy loss across epochs. When the budget is exhausted,
-/// training must stop.</para>
-///
-/// <para><b>Reference:</b> Abadi et al., "Deep Learning with Differential Privacy", ACM CCS 2016.</para>
+/// <para>
+/// Every gradient tensor (one batch) is clipped to L2 norm C and gets Gaussian noise for sensitivity 2C, the largest
+/// distance between two clipped tensors, with the scale of the analytic Gaussian mechanism (Balle and Wang 2018). A
+/// protected loss is limited to [-C, C] and gets Laplace noise of scale 2C / epsilon. Each call is therefore private for
+/// the labels of the whole batch.
+/// </para>
+/// <para>
+/// The calls are added up with Rényi accounting (Mironov 2017). <see cref="GetPrivacyBudgetSpent"/> reports the proven
+/// epsilon at the given delta. Give a total budget to refuse the call that would exceed it; without one, nothing stops
+/// training and the total keeps growing.
+/// </para>
+/// <para>
+/// <b>For Beginners:</b> The label holder (say a hospital that knows patient outcomes) sends gradients to parties that hold
+/// other features. Those gradients can reveal the outcomes. The noise limits that. It protects only what passes through
+/// this class: a loss or a prediction that is shared without it is not protected.
+/// </para>
 /// </remarks>
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
 [ComponentType(ComponentType.FederatedAggregator)]
@@ -32,44 +35,39 @@ public class LabelDifferentialPrivacy<T> : FederatedLearningComponentBase<T>, IL
 {
     private readonly double _epsilon;
     private readonly double _delta;
-    private readonly double _noiseMultiplier;
     private readonly double _maxGradientNorm;
     private readonly Random _random;
-    private double _totalEpsilonSpent;
-    private int _queriesAnswered;
+    private readonly double? _totalEpsilon;
+    private readonly Privacy.Accounting.RdpPrivacyAccountant _accountant = new();
 
     /// <summary>
     /// Initializes a new instance of <see cref="LabelDifferentialPrivacy{T}"/>.
     /// </summary>
-    /// <param name="epsilon">The per-round privacy budget (smaller = more private).</param>
-    /// <param name="delta">The privacy failure probability (typically 1e-5).</param>
+    /// <param name="epsilon">The epsilon of each call, not of the whole training (smaller = more private).</param>
+    /// <param name="delta">The delta of each gradient call, and the delta the total is reported at (typically 1e-5).</param>
     /// <param name="maxGradientNorm">The maximum gradient norm for clipping. Defaults to 1.0.</param>
     /// <param name="seed">Random seed for reproducibility. Null for cryptographic randomness.</param>
+    /// <param name="totalEpsilon">The largest total epsilon allowed at <paramref name="delta"/>. The call that would exceed it
+    /// throws before anything is released. Null for no limit.</param>
     public LabelDifferentialPrivacy(double epsilon = 1.0, double delta = 1e-5,
-        double maxGradientNorm = 1.0, int? seed = null)
+        double maxGradientNorm = 1.0, int? seed = null, double? totalEpsilon = null)
     {
-        if (epsilon <= 0)
+        Privacy.DifferentialPrivacyMath.ValidateEpsilon(epsilon, nameof(epsilon));
+        Privacy.DifferentialPrivacyMath.ValidateDelta(delta, nameof(delta));
+        if (!Privacy.DifferentialPrivacyMath.IsPositiveFinite(maxGradientNorm))
         {
-            throw new ArgumentOutOfRangeException(nameof(epsilon), "Epsilon must be positive.");
+            throw new ArgumentOutOfRangeException(nameof(maxGradientNorm), "Max gradient norm must be positive and finite.");
         }
 
-        if (delta <= 0 || delta >= 1)
+        if (totalEpsilon is { } total)
         {
-            throw new ArgumentOutOfRangeException(nameof(delta), "Delta must be in (0, 1).");
+            Privacy.DifferentialPrivacyMath.ValidateEpsilon(total, nameof(totalEpsilon));
         }
 
-        if (maxGradientNorm <= 0)
-        {
-            throw new ArgumentOutOfRangeException(nameof(maxGradientNorm), "Max gradient norm must be positive.");
-        }
-
+        _totalEpsilon = totalEpsilon;
         _epsilon = epsilon;
         _delta = delta;
         _maxGradientNorm = maxGradientNorm;
-
-        // Compute noise multiplier: sigma = sensitivity * sqrt(2 * ln(1.25/delta)) / epsilon
-        double sensitivity = maxGradientNorm;
-        _noiseMultiplier = sensitivity * Math.Sqrt(2.0 * Math.Log(1.25 / delta)) / epsilon;
 
         _random = seed.HasValue
             ? Tensors.Helpers.RandomHelper.CreateSeededRandom(seed.Value)
@@ -84,94 +82,47 @@ public class LabelDifferentialPrivacy<T> : FederatedLearningComponentBase<T>, IL
             throw new ArgumentNullException(nameof(gradients));
         }
 
-        // Step 1: Clip gradient norm
-        var clipped = ClipGradientNorm(gradients, _maxGradientNorm);
+        RequireBudget(_accountant.EpsilonAfter(1, _epsilon, _delta, _delta));
+        var values = Vector<T>.Wrap(gradients.ToArray());
+        var clipped = Privacy.GaussianMechanism<T>.Clip(values, _maxGradientNorm);
+        var noisy = Privacy.GaussianMechanism<T>.AddNoise(
+            clipped, Privacy.GaussianMechanism<T>.ReplacementSensitivity(_maxGradientNorm), _epsilon, _delta, _random);
+        _accountant.AddRound(_epsilon, _delta, samplingRate: 1.0);
+        return noisy.AsTensor().Reshape(gradients.Shape.ToArray());
+    }
 
-        // Step 2: Add calibrated Gaussian noise
-        var noisy = AddGaussianNoise(clipped, _noiseMultiplier);
-
-        // Step 3: Update privacy accounting
-        _queriesAnswered++;
-        // Simple composition: epsilon grows as sqrt(k) * epsilon_per_round for Gaussian mechanism
-        _totalEpsilonSpent = _epsilon * Math.Sqrt(_queriesAnswered);
-
-        return noisy;
+    private void RequireBudget(double epsilonAfter)
+    {
+        if (_totalEpsilon is { } total && epsilonAfter > total)
+        {
+            throw new InvalidOperationException(
+                $"The label privacy budget is used up: another call would bring the total epsilon to {epsilonAfter:G6}, above the limit of {total:G6}. " +
+                "Nothing was released. Stop training, or start again with fewer batches or a smaller epsilon per call.");
+        }
     }
 
     /// <inheritdoc/>
     public T ProtectLoss(T loss)
     {
-        // Add Laplace noise to the scalar loss value
-        double lossDouble = NumOps.ToDouble(loss);
-        double sensitivity = _maxGradientNorm;
-        double scale = sensitivity / _epsilon;
-        double noise = SampleLaplace(scale);
-        return NumOps.FromDouble(lossDouble + noise);
+        double value = NumOps.ToDouble(loss);
+        if (double.IsNaN(value))
+        {
+            throw new ArgumentException("The loss must be a number.", nameof(loss));
+        }
+
+        RequireBudget(_accountant.EpsilonAfterPure(_epsilon, _delta));
+
+        // The bound makes the noise sufficient: without it one label could move the loss by any amount.
+        double bounded = Math.Max(-_maxGradientNorm, Math.Min(_maxGradientNorm, value));
+        double noise = SampleLaplace(2.0 * _maxGradientNorm / _epsilon);
+        _accountant.AddPureRound(_epsilon);
+        return NumOps.FromDouble(bounded + noise);
     }
 
     /// <inheritdoc/>
     public (double Epsilon, double Delta) GetPrivacyBudgetSpent()
     {
-        return (_totalEpsilonSpent, _delta);
-    }
-
-    /// <summary>
-    /// Clips the gradient tensor so its L2 norm does not exceed the specified maximum.
-    /// </summary>
-    private Tensor<T> ClipGradientNorm(Tensor<T> gradients, double maxNorm)
-    {
-        // Reduced in double: in T the squares and their sum overflow (Half: above 65504).
-        var wide = gradients.Contiguous().Cast<double>();
-        double normSquared = Engine.TensorSum(Engine.TensorSquare(wide));
-
-        double norm = Math.Sqrt(normSquared);
-        if (norm <= maxNorm)
-        {
-            return gradients;
-        }
-
-        double scale = maxNorm / norm;
-        return Engine.TensorMultiplyScalar(wide, scale).Cast<T>();
-    }
-
-    /// <summary>
-    /// Adds Gaussian noise with the specified standard deviation to each element.
-    /// </summary>
-    private Tensor<T> AddGaussianNoise(Tensor<T> tensor, double stddev)
-    {
-        int totalElements = 1;
-        for (int d = 0; d < tensor.Rank; d++)
-        {
-            totalElements *= tensor.Shape[d];
-        }
-
-        var noisy = new Tensor<T>(tensor._shape);
-        var values = ConversionsHelper.ToDoubles<T>(tensor.ToArray().AsSpan(0, totalElements));
-        for (int i = 0; i < values.Length; i++)
-        {
-            values[i] += SampleGaussian(0.0, stddev);
-        }
-
-        ConversionsHelper.FromDoubles<T>(values, noisy.AsWritableSpan());
-
-        return noisy;
-    }
-
-    /// <summary>
-    /// Samples from a Gaussian distribution using the Box-Muller transform.
-    /// </summary>
-    private double SampleGaussian(double mean, double stddev)
-    {
-        double u1 = _random.NextDouble();
-        double u2 = _random.NextDouble();
-        // Avoid log(0)
-        if (u1 < 1e-15)
-        {
-            u1 = 1e-15;
-        }
-
-        double z = Math.Sqrt(-2.0 * Math.Log(u1)) * Math.Cos(2.0 * Math.PI * u2);
-        return mean + stddev * z;
+        return (_accountant.GetEpsilonAtDelta(_delta), _delta);
     }
 
     /// <summary>

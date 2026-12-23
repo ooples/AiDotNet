@@ -46,6 +46,8 @@ public sealed class InMemoryFederatedTrainer<T, TInput, TOutput> :
     private readonly IFederatedHeterogeneityCorrection<T>? _heterogeneityCorrectionOverride;
     private readonly IHomomorphicEncryptionProvider<T>? _homomorphicEncryptionProviderOverride;
     private readonly FederatedAdvancedCapabilities<T>? _advancedCapabilities;
+    // Kept across Train calls: the spend of all of them adds up, and so does the mechanism's noise stream.
+    private FederatedPrivacySession<T>? _privacySession;
     private readonly Dictionary<int, double> _clientPerformanceScores = new();
     private readonly Dictionary<int, double[]> _clientEmbeddings = new();
     private readonly ILogger _logger;
@@ -144,19 +146,11 @@ public sealed class InMemoryFederatedTrainer<T, TInput, TOutput> :
             throw new InvalidOperationException($"Secure aggregation is currently only supported with FedAvg/FedProx. Requested strategy: '{aggregationName}'.");
         }
 
-        var dpMode = flOptions?.DifferentialPrivacyMode ?? DifferentialPrivacyMode.None;
-        double dpEpsilon = flOptions?.PrivacyEpsilon ?? 0.0;
-        double dpDelta = flOptions?.PrivacyDelta ?? 0.0;
-        double dpClipNorm = flOptions?.DifferentialPrivacyClipNorm ?? 1.0;
-        FederatedPrivacyAccountant accountant = flOptions?.PrivacyAccountant ?? FederatedPrivacyAccountant.Rdp;
-
-        IPrivacyMechanism<Vector<T>>? dpMechanism = null;
-        IPrivacyAccountant? privacyAccountant = null;
-
-        if (useDifferentialPrivacy)
+        FederatedPrivacySession<T>? privacy = null;
+        if (useDifferentialPrivacy && flOptions is not null)
         {
-            dpMechanism = _differentialPrivacyMechanismOverride ?? new GaussianDifferentialPrivacyVector<T>(dpClipNorm, _randomSeed);
-            privacyAccountant = _privacyAccountantOverride ?? CreateDefaultPrivacyAccountant(accountant, dpClipNorm);
+            privacy = _privacySession ??= new FederatedPrivacySession<T>(
+                flOptions, _differentialPrivacyMechanismOverride, _privacyAccountantOverride, _randomSeed);
         }
 
         metadata.DifferentialPrivacyEnabled = useDifferentialPrivacy;
@@ -165,9 +159,9 @@ public sealed class InMemoryFederatedTrainer<T, TInput, TOutput> :
         metadata.SecureAggregationMinimumUploaderCountUsed = 0;
         metadata.SecureAggregationReconstructionThresholdUsed = 0;
         metadata.AggregationStrategyUsed = aggregationName;
-        if (privacyAccountant != null)
+        if (privacy is not null)
         {
-            metadata.PrivacyAccountantUsed = privacyAccountant.GetAccountantName();
+            metadata.PrivacyAccountantUsed = privacy.AccountantName;
         }
 
         var serverOptimizer = _serverOptimizerOverride ?? CreateDefaultServerOptimizer(flOptions?.ServerOptimizer);
@@ -262,6 +256,9 @@ public sealed class InMemoryFederatedTrainer<T, TInput, TOutput> :
                 throw new InvalidOperationException("Secure aggregation is currently not supported with asynchronous federated learning modes.");
             }
 
+            privacy?.RequireCompatible(
+                aggregationName, asynchronous: true, clusteredPersonalization: false, _advancedCapabilities?.AnyConfigured == true, heterogeneityCorrection);
+
             TrainAsyncInMemory(
                 clientData,
                 rounds,
@@ -272,12 +269,7 @@ public sealed class InMemoryFederatedTrainer<T, TInput, TOutput> :
                 previousGlobalParams,
                 aggregator,
                 serverOptimizer,
-                useDifferentialPrivacy,
-                dpMechanism,
-                privacyAccountant,
-                dpMode,
-                dpEpsilon,
-                dpDelta,
+                privacy,
                 asyncOptions,
                 compressionOptions,
                 compressionResiduals,
@@ -296,6 +288,8 @@ public sealed class InMemoryFederatedTrainer<T, TInput, TOutput> :
         var personalizationStrategy = effectivePersonalizationOptions?.Strategy ?? FederatedPersonalizationStrategy.None;
         bool isHeadSplitPersonalization = usePersonalization && IsHeadSplitPersonalization(personalizationStrategy);
         bool isClusteredPersonalization = usePersonalization && IsClusteredPersonalization(personalizationStrategy);
+        privacy?.RequireCompatible(
+            aggregationName, asynchronous: false, isClusteredPersonalization, _advancedCapabilities?.AnyConfigured == true, heterogeneityCorrection);
         var personalizedIndices = (isHeadSplitPersonalization || isClusteredPersonalization)
             ? ResolvePersonalizedIndices(metadata.PersonalizedParameterFraction, (int)InterfaceGuard.Parameterizable(GetGlobalModel()).ParameterCount)
             : Array.Empty<int>();
@@ -315,7 +309,22 @@ public sealed class InMemoryFederatedTrainer<T, TInput, TOutput> :
             var roundStart = DateTime.UtcNow;
             var globalBefore = GetGlobalModel();
             var globalBeforeParams = InterfaceGuard.Parameterizable(globalBefore).GetParameters();
-            var selectedClientIds = SelectClients(clientData, round, clientSelectionFraction);
+            var selectedClientIds = SelectClients(clientData, round, clientSelectionFraction, privacy);
+            int clientsInRound = selectedClientIds.Count(clientData.ContainsKey);
+            if (privacy is not null)
+            {
+                privacy.BeginRound();
+                if (!privacy.CanAfford(privacy.EventsPerRound, clientsInRound))
+                {
+                    if (round == 0)
+                    {
+                        throw new InvalidOperationException(privacy.BudgetMessage);
+                    }
+
+                    metadata.Notes = privacy.BudgetMessage;
+                    break;
+                }
+            }
 
             foreach (var id in selectedClientIds)
             {
@@ -340,7 +349,7 @@ public sealed class InMemoryFederatedTrainer<T, TInput, TOutput> :
                 var participants = selectedClientIds.Where(clientData.ContainsKey).ToList();
                 foreach (var id in participants)
                 {
-                    secureAggregationTotalWeight += Math.Max(1.0, clientData[id].SampleCount);
+                    secureAggregationTotalWeight += AggregationWeight(clientData[id], privacy);
                 }
 
                 secureAggregation = new SecureAggregation<T>(
@@ -353,8 +362,6 @@ public sealed class InMemoryFederatedTrainer<T, TInput, TOutput> :
                 metadata.SecureAggregationMinimumUploaderCountUsed = secureAggregation.Threshold;
                 metadata.SecureAggregationReconstructionThresholdUsed = secureAggregation.Threshold;
             }
-
-            int privacyEventsThisRound = 0;
 
             foreach (var clientId in selectedClientIds)
             {
@@ -389,7 +396,7 @@ public sealed class InMemoryFederatedTrainer<T, TInput, TOutput> :
                     trainedModel = TrainLocalModel(localModel, dataset, effectiveLocalEpochs, globalBeforeParams, proximalMu);
                 }
 
-                double weight = Math.Max(1.0, dataset.SampleCount);
+                double weight = AggregationWeight(dataset, privacy);
                 clientWeights[clientId] = weight;
 
                 var trainedParameters = InterfaceGuard.Parameterizable(trainedModel).GetParameters();
@@ -404,7 +411,10 @@ public sealed class InMemoryFederatedTrainer<T, TInput, TOutput> :
                         perClientPersonalState)
                     : trainedParameters;
 
-                UpdateClientEmbedding(clientId, globalBeforeParams, parameters);
+                if (privacy is null)
+                {
+                    UpdateClientEmbedding(clientId, globalBeforeParams, parameters);
+                }
 
                 if (heterogeneityCorrection != null)
                 {
@@ -432,10 +442,13 @@ public sealed class InMemoryFederatedTrainer<T, TInput, TOutput> :
                     uploadRatioCount++;
                 }
 
-                if (useDifferentialPrivacy && dpMechanism is not null &&
-                    (dpMode == DifferentialPrivacyMode.Local || dpMode == DifferentialPrivacyMode.LocalAndCentral))
+                if (privacy is not null)
                 {
-                    parameters = dpMechanism.ApplyPrivacy(parameters, dpEpsilon, dpDelta);
+                    parameters = privacy.ProtectClient(globalBeforeParams, parameters, clientsInRound);
+                    if (privacy.SingleUpdatesAreProtected)
+                    {
+                        UpdateClientEmbedding(clientId, globalBeforeParams, parameters);
+                    }
                 }
 
                 var parametersForAggregation = parameters;
@@ -467,15 +480,16 @@ public sealed class InMemoryFederatedTrainer<T, TInput, TOutput> :
                 }
                 else
                 {
-                    clientModels[clientId] = InterfaceGuard.Parameterizable(trainedModel).WithParameters(parametersForAggregation);
+                    // Under differential privacy only the protected parameters may leave the client, not the other state
+                    // its trained model holds.
+                    clientModels[clientId] = InterfaceGuard.Parameterizable(privacy is null ? trainedModel : globalBefore)
+                        .WithParameters(parametersForAggregation);
                 }
             }
 
-            if (useDifferentialPrivacy && privacyAccountant is not null &&
-                (dpMode == DifferentialPrivacyMode.Local || dpMode == DifferentialPrivacyMode.LocalAndCentral))
+            if (privacy is { NoisesClients: true })
             {
-                privacyAccountant.AddRound(dpEpsilon, dpDelta, samplingRate: (double)selectedClientIds.Count / GetNumberOfClientsOrThrow());
-                privacyEventsThisRound++;
+                privacy.RecordClientNoise(clientsInRound);
             }
 
             IFullModel<T, TInput, TOutput> newGlobalModel;
@@ -540,6 +554,19 @@ public sealed class InMemoryFederatedTrainer<T, TInput, TOutput> :
                 newGlobalModel = InterfaceGuard.Parameterizable(newGlobalModel).WithParameters(merged);
             }
 
+            if (privacy is { NoisesAggregate: true })
+            {
+                // Before every server-side step: what follows only processes the noisy aggregate.
+                var noisy = privacy.ProtectAggregate(
+                    globalBeforeParams,
+                    InterfaceGuard.Parameterizable(newGlobalModel).GetParameters(),
+                    clientShare: 1.0 / Math.Max(1, clientsInRound),
+                    roundingSensitivity: secureAggregation is null
+                        ? 0.0
+                        : Math.Sqrt(globalBeforeParams.Length) * Math.Pow(2.0, -secureAggregation.Encoding.FractionalBits));
+                newGlobalModel = InterfaceGuard.Parameterizable(globalBefore).WithParameters(noisy);
+            }
+
             if (usePersonalization && IsPFedMePersonalization(personalizationStrategy) &&
                 effectivePersonalizationOptions is { } pFedMeServerOptions)
             {
@@ -561,16 +588,6 @@ public sealed class InMemoryFederatedTrainer<T, TInput, TOutput> :
             {
                 var updatedParams = serverOptimizer.Step(globalBeforeParams, InterfaceGuard.Parameterizable(newGlobalModel).GetParameters());
                 newGlobalModel = InterfaceGuard.Parameterizable(newGlobalModel).WithParameters(updatedParams);
-            }
-
-            if (useDifferentialPrivacy && dpMechanism is not null && privacyAccountant is not null &&
-                (dpMode == DifferentialPrivacyMode.Central || dpMode == DifferentialPrivacyMode.LocalAndCentral))
-            {
-                var globalParams = InterfaceGuard.Parameterizable(newGlobalModel).GetParameters();
-                var privateGlobalParams = dpMechanism.ApplyPrivacy(globalParams, dpEpsilon, dpDelta);
-                privacyAccountant.AddRound(dpEpsilon, dpDelta, samplingRate: (double)selectedClientIds.Count / GetNumberOfClientsOrThrow());
-                privacyEventsThisRound++;
-                newGlobalModel = InterfaceGuard.Parameterizable(newGlobalModel).WithParameters(privateGlobalParams);
             }
 
             SetGlobalModel(newGlobalModel);
@@ -604,18 +621,15 @@ public sealed class InMemoryFederatedTrainer<T, TInput, TOutput> :
 
             metadata.RoundsCompleted = round + 1;
             metadata.TotalClientsParticipated = uniqueParticipants.Count;
-            if (privacyAccountant != null)
-            {
-                metadata.TotalPrivacyBudgetConsumed = privacyAccountant.GetTotalEpsilonConsumed();
-                metadata.TotalPrivacyDeltaConsumed = privacyAccountant.GetTotalDeltaConsumed();
-                metadata.ReportedDelta = dpDelta;
-                metadata.ReportedEpsilonAtDelta = privacyAccountant.GetEpsilonAtDelta(dpDelta);
-            }
+            privacy?.Report(metadata);
 
             var newParams = InterfaceGuard.Parameterizable(newGlobalModel).GetParameters();
             var deltaNorm = ComputeL2Distance(previousGlobalParams, newParams);
 
-            UpdateClientPerformanceScores(selectedClientIds, clientWeights);
+            if (privacy is null)
+            {
+                UpdateClientPerformanceScores(selectedClientIds, clientWeights);
+            }
 
             double averageUploadRatio = uploadRatioCount > 0 ? uploadRatioSum / uploadRatioCount : 1.0;
             double roundCommunicationMB = EstimateRoundCommunicationMB(selectedClientIds.Count, (int)InterfaceGuard.Parameterizable(globalBefore).ParameterCount, averageUploadRatio);
@@ -630,7 +644,7 @@ public sealed class InMemoryFederatedTrainer<T, TInput, TOutput> :
                 AverageLocalLoss = double.NaN,
                 CommunicationMB = roundCommunicationMB,
                 UploadCompressionRatio = averageUploadRatio,
-                PrivacyBudgetConsumed = useDifferentialPrivacy ? privacyEventsThisRound * dpEpsilon : 0.0
+                PrivacyBudgetConsumed = privacy?.RoundEpsilon ?? 0.0
             });
 
             previousGlobalParams = newParams;
@@ -718,12 +732,7 @@ public sealed class InMemoryFederatedTrainer<T, TInput, TOutput> :
         Vector<T> previousGlobalParams,
         IAggregationStrategy<IFullModel<T, TInput, TOutput>> aggregator,
         IFederatedServerOptimizer<T>? serverOptimizer,
-        bool useDifferentialPrivacy,
-        IPrivacyMechanism<Vector<T>>? dpMechanism,
-        IPrivacyAccountant? privacyAccountant,
-        DifferentialPrivacyMode dpMode,
-        double dpEpsilon,
-        double dpDelta,
+        FederatedPrivacySession<T>? privacy,
         AsyncFederatedLearningOptions? asyncOptions,
         FederatedCompressionOptions? compressionOptions,
         Dictionary<int, Vector<T>>? compressionResiduals,
@@ -739,13 +748,15 @@ public sealed class InMemoryFederatedTrainer<T, TInput, TOutput> :
         double mixingRate = asyncOptions?.FedAsyncMixingRate ?? 0.5;
 
         double proximalMu = ResolveProximalMu();
-        var pending = new List<(int ClientId, Vector<T> Parameters, double Weight, int StartStep, int ArrivalStep)>();
+        var pending = new List<(int ClientId, Vector<T> StartParameters, Vector<T> Parameters, double Weight, int StartStep, int ArrivalStep)>();
         var bufferModels = new Dictionary<int, IFullModel<T, TInput, TOutput>>();
         var bufferWeights = new Dictionary<int, double>();
         var bufferHeParameters = heProvider != null && heOptions?.Enabled == true && encryptedIndices.Length > 0
             ? new Dictionary<int, Vector<T>>()
             : null;
         int bufferedUpdateKey = 0;
+        var bufferClientIds = new List<int>();
+        bool budgetExhausted = false;
 
         bool useCompression = compressionOptions != null &&
                               compressionOptions.Strategy != FederatedCompressionStrategy.None;
@@ -769,7 +780,21 @@ public sealed class InMemoryFederatedTrainer<T, TInput, TOutput> :
         {
             var stepStart = DateTime.UtcNow;
             var globalAtStepStart = GetGlobalModel();
-            var selectedClientIds = SelectClients(clientData, step, clientSelectionFraction);
+            var selectedClientIds = SelectClients(clientData, step, clientSelectionFraction, privacy);
+            if (privacy is not null)
+            {
+                privacy.BeginRound();
+                if (!privacy.CanAfford(1, clientsInRound: 1))
+                {
+                    if (step == 0)
+                    {
+                        throw new InvalidOperationException(privacy.BudgetMessage);
+                    }
+
+                    metadata.Notes = privacy.BudgetMessage;
+                    break;
+                }
+            }
 
             foreach (var id in selectedClientIds)
             {
@@ -779,7 +804,6 @@ public sealed class InMemoryFederatedTrainer<T, TInput, TOutput> :
             var startedClientWeights = new Dictionary<int, double>();
             double uploadRatioSum = 0.0;
             int uploadRatioCount = 0;
-            int privacyEventsThisStep = 0;
 
             foreach (var clientId in selectedClientIds)
             {
@@ -796,11 +820,15 @@ public sealed class InMemoryFederatedTrainer<T, TInput, TOutput> :
                     InterfaceGuard.Parameterizable(globalAtStepStart).GetParameters(),
                     proximalMu);
 
-                double weight = Math.Max(1.0, dataset.SampleCount);
+                double weight = AggregationWeight(dataset, privacy);
                 startedClientWeights[clientId] = weight;
 
+                var startParameters = InterfaceGuard.Parameterizable(globalAtStepStart).GetParameters();
                 var parameters = InterfaceGuard.Parameterizable(trainedModel).GetParameters();
-                UpdateClientEmbedding(clientId, InterfaceGuard.Parameterizable(globalAtStepStart).GetParameters(), parameters);
+                if (privacy is null)
+                {
+                    UpdateClientEmbedding(clientId, startParameters, parameters);
+                }
 
                 if (heterogeneityCorrection != null)
                 {
@@ -828,10 +856,13 @@ public sealed class InMemoryFederatedTrainer<T, TInput, TOutput> :
                     uploadRatioCount++;
                 }
 
-                if (useDifferentialPrivacy && dpMechanism is not null &&
-                    (dpMode == DifferentialPrivacyMode.Local || dpMode == DifferentialPrivacyMode.LocalAndCentral))
+                if (privacy is not null)
                 {
-                    parameters = dpMechanism.ApplyPrivacy(parameters, dpEpsilon, dpDelta);
+                    parameters = privacy.ProtectClient(startParameters, parameters, clientsInRound: 1);
+                    if (privacy.SingleUpdatesAreProtected)
+                    {
+                        UpdateClientEmbedding(clientId, startParameters, parameters);
+                    }
                 }
 
                 int delay = 0;
@@ -841,14 +872,12 @@ public sealed class InMemoryFederatedTrainer<T, TInput, TOutput> :
                     delay = delayRandom.Next(0, maxDelay + 1);
                 }
 
-                pending.Add((clientId, parameters, weight, step, step + delay));
+                pending.Add((clientId, startParameters, parameters, weight, step, step + delay));
             }
 
-            if (useDifferentialPrivacy && privacyAccountant is not null &&
-                (dpMode == DifferentialPrivacyMode.Local || dpMode == DifferentialPrivacyMode.LocalAndCentral))
+            if (privacy is { NoisesClients: true })
             {
-                privacyAccountant.AddRound(dpEpsilon, dpDelta, samplingRate: (double)selectedClientIds.Count / GetNumberOfClientsOrThrow());
-                privacyEventsThisStep++;
+                privacy.RecordClientNoise(clientsInRound: 1);
             }
 
             var due = pending
@@ -871,6 +900,12 @@ public sealed class InMemoryFederatedTrainer<T, TInput, TOutput> :
                     int staleness = step - update.StartStep;
                     double stalenessWeight = ComputeStalenessWeight(staleness, asyncOptions);
                     double alpha = Clamp01(mixingRate * stalenessWeight);
+
+                    if (privacy is { NoisesAggregate: true } && !privacy.CanAfford(1, clientsInRound: 1))
+                    {
+                        budgetExhausted = true;
+                        break;
+                    }
 
                     var currentModel = GetGlobalModel();
 
@@ -895,6 +930,12 @@ public sealed class InMemoryFederatedTrainer<T, TInput, TOutput> :
                         targetParameters = ReplaceAt(maskedPlain, heAggregated, encryptedIndices, skipOutOfRange: false);
                     }
 
+                    if (privacy is { NoisesAggregate: true })
+                    {
+                        targetParameters = privacy.ProtectAggregate(
+                            update.StartParameters, targetParameters, clientShare: 1.0, roundingSensitivity: 0.0);
+                    }
+
                     var mixed = MixParameters(InterfaceGuard.Parameterizable(currentModel).GetParameters(), targetParameters, alpha);
                     var targetModel = InterfaceGuard.Parameterizable(currentModel).WithParameters(mixed);
 
@@ -902,16 +943,6 @@ public sealed class InMemoryFederatedTrainer<T, TInput, TOutput> :
                     {
                         var updatedParams = serverOptimizer.Step(InterfaceGuard.Parameterizable(currentModel).GetParameters(), InterfaceGuard.Parameterizable(targetModel).GetParameters());
                         targetModel = InterfaceGuard.Parameterizable(targetModel).WithParameters(updatedParams);
-                    }
-
-                    if (useDifferentialPrivacy && dpMechanism is not null && privacyAccountant is not null &&
-                        (dpMode == DifferentialPrivacyMode.Central || dpMode == DifferentialPrivacyMode.LocalAndCentral))
-                    {
-                        var globalParams = InterfaceGuard.Parameterizable(targetModel).GetParameters();
-                        var privateGlobalParams = dpMechanism.ApplyPrivacy(globalParams, dpEpsilon, dpDelta);
-                        privacyAccountant.AddRound(dpEpsilon, dpDelta, samplingRate: (double)selectedClientIds.Count / GetNumberOfClientsOrThrow());
-                        privacyEventsThisStep++;
-                        targetModel = InterfaceGuard.Parameterizable(targetModel).WithParameters(privateGlobalParams);
                     }
 
                     SetGlobalModel(targetModel);
@@ -927,6 +958,7 @@ public sealed class InMemoryFederatedTrainer<T, TInput, TOutput> :
 
                     bufferModels[bufferedUpdateKey] = InterfaceGuard.Parameterizable(globalAtStepStart).WithParameters(parametersForPlain);
                     bufferWeights[bufferedUpdateKey] = update.Weight;
+                    bufferClientIds.Add(update.ClientId);
                     if (useHomomorphicEncryption)
                     {
                         if (bufferHeParameters is null)
@@ -939,7 +971,12 @@ public sealed class InMemoryFederatedTrainer<T, TInput, TOutput> :
                     bufferedUpdateKey++;
                 }
 
-                if (bufferModels.Count >= bufferSize)
+                if (bufferModels.Count >= bufferSize &&
+                    privacy is { NoisesAggregate: true } && !privacy.CanAfford(1, clientsInRound: 1))
+                {
+                    budgetExhausted = true;
+                }
+                else if (bufferModels.Count >= bufferSize)
                 {
                     var aggregated = aggregator.Aggregate(bufferModels, bufferWeights);
                     var currentModel = GetGlobalModel();
@@ -964,25 +1001,29 @@ public sealed class InMemoryFederatedTrainer<T, TInput, TOutput> :
                         newGlobalModel = InterfaceGuard.Parameterizable(newGlobalModel).WithParameters(merged);
                     }
 
+                    if (privacy is { NoisesAggregate: true })
+                    {
+                        // A slow buffer can hold several updates of one client; they all count for that client.
+                        var currentParameters = InterfaceGuard.Parameterizable(currentModel).GetParameters();
+                        int mostPerClient = bufferClientIds.GroupBy(id => id).Max(group => group.Count());
+                        var noisy = privacy.ProtectAggregate(
+                            currentParameters,
+                            InterfaceGuard.Parameterizable(newGlobalModel).GetParameters(),
+                            clientShare: (double)mostPerClient / bufferClientIds.Count,
+                            roundingSensitivity: 0.0);
+                        newGlobalModel = InterfaceGuard.Parameterizable(currentModel).WithParameters(noisy);
+                    }
+
                     if (serverOptimizer != null)
                     {
                         var updatedParams = serverOptimizer.Step(InterfaceGuard.Parameterizable(currentModel).GetParameters(), InterfaceGuard.Parameterizable(newGlobalModel).GetParameters());
                         newGlobalModel = InterfaceGuard.Parameterizable(newGlobalModel).WithParameters(updatedParams);
                     }
 
-                    if (useDifferentialPrivacy && dpMechanism is not null && privacyAccountant is not null &&
-                        (dpMode == DifferentialPrivacyMode.Central || dpMode == DifferentialPrivacyMode.LocalAndCentral))
-                    {
-                        var globalParams = InterfaceGuard.Parameterizable(newGlobalModel).GetParameters();
-                        var privateGlobalParams = dpMechanism.ApplyPrivacy(globalParams, dpEpsilon, dpDelta);
-                        privacyAccountant.AddRound(dpEpsilon, dpDelta, samplingRate: (double)selectedClientIds.Count / GetNumberOfClientsOrThrow());
-                        privacyEventsThisStep++;
-                        newGlobalModel = InterfaceGuard.Parameterizable(newGlobalModel).WithParameters(privateGlobalParams);
-                    }
-
                     SetGlobalModel(newGlobalModel);
                     bufferModels.Clear();
                     bufferWeights.Clear();
+                    bufferClientIds.Clear();
                     bufferHeParameters?.Clear();
                 }
             }
@@ -993,18 +1034,15 @@ public sealed class InMemoryFederatedTrainer<T, TInput, TOutput> :
 
             metadata.RoundsCompleted = step + 1;
             metadata.TotalClientsParticipated = uniqueParticipants.Count;
-            if (privacyAccountant != null)
-            {
-                metadata.TotalPrivacyBudgetConsumed = privacyAccountant.GetTotalEpsilonConsumed();
-                metadata.TotalPrivacyDeltaConsumed = privacyAccountant.GetTotalDeltaConsumed();
-                metadata.ReportedDelta = dpDelta;
-                metadata.ReportedEpsilonAtDelta = privacyAccountant.GetEpsilonAtDelta(dpDelta);
-            }
+            privacy?.Report(metadata);
 
             var newParams = InterfaceGuard.Parameterizable(GetGlobalModel()).GetParameters();
             var deltaNorm = ComputeL2Distance(previousGlobalParams, newParams);
 
-            UpdateClientPerformanceScores(selectedClientIds, startedClientWeights);
+            if (privacy is null)
+            {
+                UpdateClientPerformanceScores(selectedClientIds, startedClientWeights);
+            }
 
             double averageUploadRatio = uploadRatioCount > 0 ? uploadRatioSum / uploadRatioCount : 1.0;
             double stepCommunicationMB = EstimateRoundCommunicationMB(selectedClientIds.Count, (int)InterfaceGuard.Parameterizable(globalAtStepStart).ParameterCount, averageUploadRatio);
@@ -1019,8 +1057,14 @@ public sealed class InMemoryFederatedTrainer<T, TInput, TOutput> :
                 AverageLocalLoss = double.NaN,
                 CommunicationMB = stepCommunicationMB,
                 UploadCompressionRatio = averageUploadRatio,
-                PrivacyBudgetConsumed = useDifferentialPrivacy ? privacyEventsThisStep * dpEpsilon : 0.0
+                PrivacyBudgetConsumed = privacy?.RoundEpsilon ?? 0.0
             });
+
+            if (budgetExhausted && privacy is not null)
+            {
+                metadata.Notes = privacy.BudgetMessage;
+                break;
+            }
 
             previousGlobalParams = newParams;
 
@@ -1190,25 +1234,18 @@ public sealed class InMemoryFederatedTrainer<T, TInput, TOutput> :
         }
     }
 
-    private static IPrivacyAccountant CreateDefaultPrivacyAccountant(FederatedPrivacyAccountant accountant, double clipNorm)
-    {
-        switch (accountant)
-        {
-            case FederatedPrivacyAccountant.Basic:
-                return new BasicCompositionPrivacyAccountant();
-
-            case FederatedPrivacyAccountant.Rdp:
-                return new RdpPrivacyAccountant(clipNorm);
-
-            default:
-                throw new InvalidOperationException($"Unknown privacy accountant '{accountant}'. Supported values: Basic, Rdp.");
-        }
-    }
+    /// <summary>
+    /// A client's weight in the aggregate: its sample count, or 1 under differential privacy. The exact count is private data
+    /// and would make the effect of one client on the average unbounded.
+    /// </summary>
+    private static double AggregationWeight(FederatedClientDataset<TInput, TOutput> dataset, FederatedPrivacySession<T>? privacy) =>
+        privacy is null ? Math.Max(1.0, dataset.SampleCount) : 1.0;
 
     private List<int> SelectClients(
         Dictionary<int, FederatedClientDataset<TInput, TOutput>> clientData,
         int roundNumber,
-        double fraction)
+        double fraction,
+        FederatedPrivacySession<T>? privacy)
     {
         var allClientIds = clientData.Keys.OrderBy(id => id).ToList();
         if (allClientIds.Count == 0)
@@ -1220,7 +1257,7 @@ public sealed class InMemoryFederatedTrainer<T, TInput, TOutput> :
         foreach (var clientId in allClientIds)
         {
             weights[clientId] = clientData.TryGetValue(clientId, out var dataset)
-                ? Math.Max(1.0, dataset.SampleCount)
+                ? AggregationWeight(dataset, privacy)
                 : 1.0;
         }
 
@@ -1244,6 +1281,7 @@ public sealed class InMemoryFederatedTrainer<T, TInput, TOutput> :
         };
 
         var strategy = _clientSelectionStrategyOverride ?? CreateBuiltInSelectionStrategy(strategyName, selectionOptions);
+        privacy?.RequireCompatible(strategy);
         return strategy.SelectClients(request);
     }
 

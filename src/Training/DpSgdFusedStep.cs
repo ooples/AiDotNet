@@ -201,7 +201,11 @@ public sealed class DpSgdFusedStep<T> : IDisposable
                     var perParamSum = Engine.ReduceSum(sq, axes: null, keepDims: false);
                     normSquared = Ops.Add(normSquared, perParamSum.Length > 0 ? perParamSum[0] : Ops.Zero);
                 }
-                double clipFactor = Math.Min(1.0, clipNorm / Math.Sqrt(Ops.ToDouble(normSquared) + 1e-12));
+                double squaredNorm = Ops.ToDouble(normSquared);
+                // A NaN or infinite gradient has no bounded version, so the example contributes nothing.
+                if (double.IsNaN(squaredNorm) || double.IsInfinity(squaredNorm)) continue;
+
+                double clipFactor = Math.Min(1.0, clipNorm / Math.Sqrt(squaredNorm + 1e-12));
                 var clipFactorT = Ops.FromDouble(clipFactor);
 
                 // Accumulate clipped per-example gradient into sums —

@@ -32,8 +32,8 @@ public enum DifferentialPrivacyMode
     LocalAndCentral = 3,
 
     /// <summary>
-    /// Shuffle model DP: clients add local noise, a shuffler permutes updates before the server
-    /// sees them, achieving central-DP-level accuracy with local-DP trust. (Balle et al., 2019)
+    /// Shuffle model: clients noise their updates and a trusted shuffler hides who sent which. The reported epsilon uses the
+    /// amplification bound of Feldman, McMillan and Talwar 2021, and equals the local one when too few clients take part.
     /// </summary>
     Shuffle = 4
 }

@@ -1,4 +1,9 @@
 #nullable enable
+AiDotNet.Models.Options.VerticalFederatedLearningOptions.LabelDpTotalEpsilon.get -> double?
+AiDotNet.Models.Options.VerticalFederatedLearningOptions.LabelDpTotalEpsilon.set -> void
+AiDotNet.Models.Options.FederatedLearningOptions.MaxPrivacyEpsilon.get -> double?
+AiDotNet.Models.Options.FederatedLearningOptions.MaxPrivacyEpsilon.set -> void
+AiDotNet.FederatedLearning.Vertical.LabelDifferentialPrivacy<T>.LabelDifferentialPrivacy(double epsilon = 1, double delta = 1E-05, double maxGradientNorm = 1, int? seed = null, double? totalEpsilon = null) -> void
 *REMOVED*AiDotNet.Models.Options.GANDALFOptions<T>.NumInternalNodes.get -> int
 *REMOVED*AiDotNet.Models.Options.GANDALFOptions<T>.NumLeaves.get -> int
 *REMOVED*AiDotNet.Models.Options.TabNetOptions<T>.HiddenDimension.get -> int
@@ -26374,6 +26379,7 @@ AiDotNet.Preprocessing.FeatureSelection.Wrapper.RFECV<T>.RFECV(System.Func<AiDot
 AiDotNet.Preprocessing.FeatureSelection.Wrapper.RandomizedSearch<T>.BestScore.get -> T
 *REMOVED*AiDotNet.Preprocessing.FeatureSelection.Stability.RandomizedLassoSelector<T>.RandomizedLassoSelector(int nFeaturesToSelect = 10, int nIterations = 100, double alpha = 0.01, double sampleFraction = 0.75, double weaknessRange = 0.5, int[]? columnIndices = null) -> void
 AiDotNet.Preprocessing.FeatureSelection.Stability.RandomizedLassoSelector<T>.RandomizedLassoSelector(int nFeaturesToSelect = 10, int nIterations = 100, double alpha = 0.01, double sampleFraction = 0.75, double weaknessRange = 0.5, int? randomState = null, int[]? columnIndices = null) -> void
+AiDotNet.Preprocessing.FeatureSelection.Privacy.DifferentialPrivacySelector<T>.PrivacySpent.get -> double
 *REMOVED*AiDotNet.Document.Interfaces.DocumentClassificationResult<T>.TopPredictions.get -> System.Collections.Generic.IList<(string! Category, double Score)>!
 AiDotNet.Document.Interfaces.DocumentClassificationResult<T>.TopPredictions.get -> System.Collections.Generic.IList<(string! Category, T Score)>!
 *REMOVED*override AiDotNet.Document.LayoutAware.LayoutLMv3<T>.CopyGeneratedTrainableTensorsTo(AiDotNet.NeuralNetworks.NeuralNetworkBase<T>! destination) -> void
@@ -30280,3 +30286,10 @@ AiDotNet.Models.Options.OptimizationAlgorithmOptions<T, TInput, TOutput>.EarlySt
 *REMOVED*AiDotNet.Models.Options.KnowledgeDistillationOptions<T, TInput, TOutput>.TeacherModelType.set -> void
 *REMOVED*AiDotNet.Models.Options.OptimizationAlgorithmOptions<T, TInput, TOutput>.BadFitPatience.get -> int
 *REMOVED*AiDotNet.Models.Options.OptimizationAlgorithmOptions<T, TInput, TOutput>.BadFitPatience.set -> void
+*REMOVED*AiDotNet.FederatedLearning.Vertical.LabelDifferentialPrivacy<T>.LabelDifferentialPrivacy(double epsilon = 1, double delta = 1E-05, double maxGradientNorm = 1, int? seed = null) -> void
+*REMOVED*AiDotNet.Models.Options.FederatedAdapterOptions.AdapterDPNoiseMultiplier.get -> double
+*REMOVED*AiDotNet.Models.Options.FederatedAdapterOptions.AdapterDPNoiseMultiplier.set -> void
+*REMOVED*AiDotNet.Models.Options.FederatedAdapterOptions.AdapterLevelDP.get -> bool
+*REMOVED*AiDotNet.Models.Options.FederatedAdapterOptions.AdapterLevelDP.set -> void
+*REMOVED*AiDotNet.Models.Options.FederatedGraphOptions.NeighborhoodPrivacyEpsilon.get -> double
+*REMOVED*AiDotNet.Models.Options.FederatedGraphOptions.NeighborhoodPrivacyEpsilon.set -> void

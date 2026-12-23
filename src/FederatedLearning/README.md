@@ -35,11 +35,10 @@ Federated Learning is a privacy-preserving distributed machine learning approach
 - **Location**: `Privacy/GaussianDifferentialPrivacy.cs`
 - **Description**: Implements (ε, δ)-differential privacy using the Gaussian mechanism
 - **Features**:
-  - Gradient clipping for sensitivity bounding
-  - Calibrated Gaussian noise addition
-  - Privacy budget tracking
-  - Configurable ε (privacy budget) and δ (failure probability)
-- **Reference**: Dwork & Roth (2014) - "The Algorithmic Foundations of Differential Privacy"
+  - Clipping each client's update, with noise for the distance between any two clipped updates
+  - Noise scale of the analytic Gaussian mechanism, valid for every ε
+  - Rényi or basic accounting of the total over rounds, with an optional limit
+- **Reference**: Dwork & Roth (2014) - "The Algorithmic Foundations of Differential Privacy"; Balle & Wang (2018) - "Improving the Gaussian Mechanism for Differential Privacy"
 
 #### 2. Secure Aggregation
 - **Location**: `Privacy/SecureAggregation.cs`, `Privacy/SecureAggregationClient.cs`, `Privacy/SecureAggregationServer.cs`
@@ -125,22 +124,22 @@ var globalModel = aggregator.Aggregate(clientModels, clientWeights);
 ```csharp
 using AiDotNet.FederatedLearning.Privacy;
 
-// Create differential privacy mechanism
-var dp = new GaussianDifferentialPrivacy<double>(
-    clipNorm: 1.0,
-    randomSeed: 42  // For reproducibility
+var dp = new GaussianDifferentialPrivacy<double>(clipNorm: 1.0);
+
+// Pass the change a client made to the model, not the model itself: it is clipped to length 1.
+var privateUpdate = dp.ApplyPrivacy(
+    model: clientUpdate,
+    epsilon: 1.0,    // of this one release
+    delta: 1e-5      // failure probability of this one release
 );
 
-// Apply privacy to model
-var privateModel = dp.ApplyPrivacy(
-    model: clientModel,
-    epsilon: 1.0,    // Privacy budget
-    delta: 1e-5      // Failure probability
-);
-
-// Check privacy budget consumed
-Console.WriteLine($"Privacy budget used: {dp.GetPrivacyBudgetConsumed()}");
+// The epsilons of all calls added up. Many calls: RdpPrivacyAccountant proves a smaller total.
+Console.WriteLine($"Epsilon spent: {dp.GetPrivacyBudgetConsumed()}");
 ```
+
+In a full training run, set `UseDifferentialPrivacy`, `PrivacyEpsilon` (per release) and `MaxPrivacyEpsilon` (total) in
+`FederatedLearningOptions`. The training metadata reports the total. The guarantee protects one client's contribution to the
+trained parameters. It doesn't cover preprocessing or metrics computed on the pooled data.
 
 ### Personalized Federated Learning
 
@@ -185,8 +184,9 @@ Key parameters in `FederatedLearningOptions`:
 | `LearningRate` | double | 0.01 | Learning rate for local training |
 | `BatchSize` | int | 32 | Batch size for local training |
 | `UseDifferentialPrivacy` | bool | false | Enable differential privacy |
-| `PrivacyEpsilon` | double | 1.0 | Privacy budget (ε) |
-| `PrivacyDelta` | double | 1e-5 | Privacy failure probability (δ) |
+| `PrivacyEpsilon` | double | 1.0 | ε of one noisy release (not the total) |
+| `MaxPrivacyEpsilon` | double? | null | Largest total ε; training stops before exceeding it |
+| `PrivacyDelta` | double | 1e-5 | δ of one noisy release |
 | `UseSecureAggregation` | bool | false | Enable secure aggregation |
 | `AggregationStrategy` | string | "FedAvg" | Aggregation algorithm to use |
 | `ProximalMu` | double | 0.01 | FedProx proximal term coefficient |

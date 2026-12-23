@@ -33,6 +33,11 @@ namespace AiDotNet.Preprocessing.FeatureSelection.Privacy;
 /// utility and taking the k largest has the same distribution (Durfee and Rogers 2019). Only the selected indices
 /// are released; the noisy utilities are not.
 /// </para>
+/// <para>
+/// The guarantee covers the choice of features only. The transformed data still holds the selected columns of the original
+/// records, without any noise. Fitting again spends epsilon again, see <see cref="PrivacySpent"/>. A NaN counts as 0, so
+/// that a single missing value can't decide the choice.
+/// </para>
 /// <para><b>For Beginners:</b> Differential privacy adds calibrated randomness to the feature choice so that
 /// whether any single individual is in the dataset barely changes which features get selected. Scale the
 /// features and target to known bounds (for example from their documented domains, not from the data itself)
@@ -52,12 +57,16 @@ public class DifferentialPrivacySelector<T> : TransformerBase<T, Matrix<T>, Matr
     private int[]? _selectedIndices;
     private int _nInputFeatures;
     private double _noiseScale;
+    private double _privacySpent;
 
     /// <inheritdoc />
     public int NFeaturesToSelect => _nFeaturesToSelect;
 
-    /// <summary>The total privacy budget of the selection.</summary>
+    /// <summary>The privacy budget of one fit.</summary>
     public double Epsilon => _epsilon;
+
+    /// <summary>The epsilon spent by all fits of this instance on the same records, by basic composition.</summary>
+    public double PrivacySpent => _privacySpent;
 
     /// <summary>Features are clipped to [-FeatureBound, FeatureBound] before the utilities are computed.</summary>
     public double FeatureBound => _featureBound;
@@ -122,6 +131,7 @@ public class DifferentialPrivacySelector<T> : TransformerBase<T, Matrix<T>, Matr
             : RandomHelper.CreateSecureRandom();
 
         int numToSelect = Math.Min(_nFeaturesToSelect, p);
+        _privacySpent += _epsilon;
         _noiseScale = NoiseScaleFor(_epsilon, numToSelect, n, _featureBound, _targetBound);
 
         if (Engine.GetType() == typeof(CpuEngine)
@@ -151,11 +161,15 @@ public class DifferentialPrivacySelector<T> : TransformerBase<T, Matrix<T>, Matr
         Matrix<T> data, Vector<T> target, int k, double scale, double featureBound, double targetBound, Random rand)
     {
         var utility = DifferentialPrivacySelector<double>.Utilities(
-            Tensor<T>.FromMatrix(data).Cast<double>().ToMatrix(),
-            Tensor<T>.FromVector(target).Cast<double>().ToVector(),
+            WithoutNaN(Tensor<T>.FromMatrix(data).Cast<double>()).ToMatrix(),
+            WithoutNaN(Tensor<T>.FromVector(target).Cast<double>()).ToVector(),
             featureBound, targetBound);
         return DifferentialPrivacySelector<double>.ExponentialMechanismTopK(utility, k, scale, rand);
     }
+
+    /// <summary><paramref name="values"/> with 0 for NaN. Each record is changed on its own, which keeps the guarantee.</summary>
+    private static Tensor<double> WithoutNaN(Tensor<double> values) =>
+        new Tensor<double>(Array.ConvertAll(values.ToArray(), v => double.IsNaN(v) ? 0.0 : v), values.Shape.ToArray());
 
     /// <summary>
     /// The utilities |cov(clip(x_j), clip(y))| of every feature, with features clipped to
@@ -263,6 +277,7 @@ public class DifferentialPrivacySelector<T> : TransformerBase<T, Matrix<T>, Matr
                     double yv = ySpan[i];
                     if (yv < negYBound) yv = negYBound;
                     else if (yv > yBound) yv = yBound;
+                    else if (double.IsNaN(yv)) yv = 0.0;
                     yClip[i] = yv;
                     sumY += yv;
                 }
@@ -275,6 +290,7 @@ public class DifferentialPrivacySelector<T> : TransformerBase<T, Matrix<T>, Matr
                     double yv = ySpan[i];
                     if (yv < negYBound) yv = negYBound;
                     else if (yv > yBound) yv = yBound;
+                    else if (double.IsNaN(yv)) yv = 0.0;
                     yClip[i] = yv;
                     sumY += yv;
                 }
@@ -296,6 +312,7 @@ public class DifferentialPrivacySelector<T> : TransformerBase<T, Matrix<T>, Matr
                         double xv = Unsafe.Add(ref srcRef, row + j);
                         if (xv < negXBound) xv = negXBound;
                         else if (xv > xBound) xv = xBound;
+                        else if (double.IsNaN(xv)) xv = 0.0;
                         sumX[j] += xv;
                         sumXY[j] += xv * yi;
                     }
@@ -314,6 +331,7 @@ public class DifferentialPrivacySelector<T> : TransformerBase<T, Matrix<T>, Matr
                         double xv = Unsafe.Add(ref srcRef, row + j);
                         if (xv < negXBound) xv = negXBound;
                         else if (xv > xBound) xv = xBound;
+                        else if (double.IsNaN(xv)) xv = 0.0;
                         sumX[j] += xv;
                         sumXY[j] += xv * yi;
                     }

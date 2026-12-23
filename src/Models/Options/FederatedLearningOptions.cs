@@ -21,7 +21,7 @@ namespace AiDotNet.Models.Options;
 /// - 100 total clients (e.g., hospitals)
 /// - Select 10 clients per round (10% participation)
 /// - Each client trains for 5 local epochs
-/// - Use privacy budget ε=1.0, δ=1e-5
+/// - Use ε=1.0, δ=1e-5 per round
 /// - Run for maximum 100 rounds or until convergence
 /// </remarks>
 public class FederatedLearningOptions : ModelOptions
@@ -142,38 +142,47 @@ public class FederatedLearningOptions : ModelOptions
     /// Gets or sets whether to use differential privacy.
     /// </summary>
     /// <remarks>
-    /// <b>For Beginners:</b> Differential privacy adds mathematical noise to protect individual
-    /// data points from being identified in the model updates.
-    ///
-    /// When enabled:
-    /// - Privacy guarantees are provided
-    /// - Some accuracy may be sacrificed
-    /// - Individual contributions are hidden
-    ///
-    /// Use cases requiring privacy:
-    /// - Healthcare data
-    /// - Financial records
-    /// - Personal communications
+    /// <para>
+    /// The guarantee is for one client: replacing everything a client contributes by any other contribution barely changes
+    /// the distribution of the trained parameters. Each client's change to the model is clipped to
+    /// <see cref="DifferentialPrivacyClipNorm"/> and Gaussian noise is added where <see cref="DifferentialPrivacyMode"/>
+    /// says. All clients then count equally, because their sample counts are private too.
+    /// </para>
+    /// <para>
+    /// It covers the federated training of the parameters only. A model or preprocessing step fitted on the pooled data
+    /// before training, metrics computed on that data afterwards, and the list of clients per round are not covered.
+    /// </para>
+    /// <para>
+    /// Settings that would carry private data around the noise throw: selection by sample count or performance, SCAFFOLD,
+    /// clustered personalization, and the advanced capabilities. So do aggregation strategies other than FedAvg and FedProx
+    /// in the Central and Shuffle modes.
+    /// </para>
+    /// <para>
+    /// <b>For Beginners:</b> Random noise hides what a single client contributed. The more clients take part in a round, the
+    /// less the noise hurts. With a handful of clients the model will hardly learn.
+    /// </para>
     /// </remarks>
     public bool UseDifferentialPrivacy { get; set; } = false;
 
     /// <summary>
-    /// Gets or sets where differential privacy is applied (local, central, or both).
+    /// Gets or sets where differential privacy is applied (local, central, both, or shuffled).
     /// </summary>
     /// <remarks>
-    /// <b>For Beginners:</b> This controls *when* noise is added:
-    /// - Local: noise is added on each device before it sends updates.
-    /// - Central: noise is added after the server combines updates.
-    /// - Both: adds noise in both places for extra protection.
+    /// <b>For Beginners:</b> This controls who has to be trusted:
+    /// - Local: every client noises its own update, so the server never sees an exact one. Needs the most noise.
+    /// - Central: the server sees the updates and noises their average. Needs the least noise.
+    /// - Both: noise in both places; the reported epsilon counts both.
+    /// - Shuffle: like Local, but a trusted shuffler hides who sent what. It needs thousands of clients per round and a small
+    ///   epsilon to report less than Local, and <see cref="PrivacyAccountant"/> set to Basic.
     /// </remarks>
     public DifferentialPrivacyMode DifferentialPrivacyMode { get; set; } = DifferentialPrivacyMode.Central;
 
     /// <summary>
-    /// Gets or sets the clipping norm used by differential privacy mechanisms.
+    /// Gets or sets the largest L2 norm of one client's change to the model; larger changes are scaled down to it.
     /// </summary>
     /// <remarks>
-    /// <b>For Beginners:</b> Clipping limits how big an update can be before adding noise.
-    /// This is required to make privacy guarantees meaningful.
+    /// <b>For Beginners:</b> The noise grows with this value. Too small slows learning, too large adds needless noise. Choose
+    /// it without looking at the private updates.
     /// </remarks>
     public double DifferentialPrivacyClipNorm { get; set; } = 1.0;
 
@@ -188,37 +197,44 @@ public class FederatedLearningOptions : ModelOptions
     public FederatedPrivacyAccountant PrivacyAccountant { get; set; } = FederatedPrivacyAccountant.Rdp;
 
     /// <summary>
-    /// Gets or sets the epsilon (ε) parameter for differential privacy (privacy budget).
+    /// Gets or sets the epsilon of one noisy release: one round in most modes, two releases per round with
+    /// <see cref="Options.DifferentialPrivacyMode.LocalAndCentral"/>.
     /// </summary>
     /// <remarks>
-    /// <b>For Beginners:</b> Epsilon controls the privacy-utility tradeoff. Lower values mean
-    /// stronger privacy but potentially less accurate models.
-    ///
-    /// Common values:
-    /// - ε = 0.1: Very strong privacy, significant accuracy loss
-    /// - ε = 1.0: Strong privacy, moderate accuracy loss (recommended)
-    /// - ε = 10.0: Weak privacy, minimal accuracy loss
-    ///
-    /// For example:
-    /// - With ε = 1.0, an adversary cannot distinguish whether any specific individual's
-    ///   data was used in training (within factor e^1 ≈ 2.7)
+    /// <para>
+    /// This is not the total of the training. The total is reported in the training metadata and grows with every round. Limit
+    /// it with <see cref="MaxPrivacyEpsilon"/>.
+    /// </para>
+    /// <para>
+    /// <b>For Beginners:</b> Lower values mean more noise, stronger privacy and a less accurate model. With epsilon 1 for a
+    /// release, one client changes the probability of any result by a factor of at most about 2.7, apart from the small
+    /// failure probability <see cref="PrivacyDelta"/>.
+    /// </para>
     /// </remarks>
     public double PrivacyEpsilon { get; set; } = 1.0;
 
     /// <summary>
-    /// Gets or sets the delta (δ) parameter for differential privacy (failure probability).
+    /// Gets or sets the largest total epsilon training may spend, over all rounds and all training calls of one trainer.
+    /// </summary>
+    /// <value>Defaults to <c>null</c>: the total is reported but not limited.</value>
+    /// <remarks>
+    /// <para>
+    /// The limit is checked before a round spends anything. Training stops early when the next round would exceed it, and
+    /// throws when not even one round fits. The total is taken at <see cref="PrivacyDelta"/> with the RDP accountant, and at
+    /// the summed delta with the Basic one.
+    /// </para>
+    /// <para>
+    /// <b>For Beginners:</b> Decide how much privacy you are willing to give up in total and set it here.
+    /// </para>
+    /// </remarks>
+    public double? MaxPrivacyEpsilon { get; set; }
+
+    /// <summary>
+    /// Gets or sets the delta (δ) of one noisy release, and the delta the RDP accountant reports the total at.
     /// </summary>
     /// <remarks>
-    /// <b>For Beginners:</b> Delta is the probability that the privacy guarantee fails.
-    /// It should be very small, typically much less than 1/number_of_data_points.
-    ///
-    /// Common values:
-    /// - δ = 1e-5 (0.00001): Standard choice
-    /// - δ = 1e-6: Stronger guarantee
-    ///
-    /// For example:
-    /// - δ = 1e-5 means there's a 0.001% chance privacy is compromised
-    /// - Should be smaller than 1/total_number_of_samples across all clients
+    /// <b>For Beginners:</b> A small probability that the epsilon guarantee doesn't hold. Keep it far below one divided by the
+    /// number of clients. The Basic accountant adds the deltas of all rounds.
     /// </remarks>
     public double PrivacyDelta { get; set; } = 1e-5;
 

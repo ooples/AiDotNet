@@ -134,6 +134,9 @@ internal static class DpSgdTrainingStep<T>
                 var sum = engine.ReduceSum(engine.TensorMultiply(gradient, gradient), null, keepDims: false);
                 normSquared += sum.Length > 0 ? NumOps.ToDouble(sum[0]) : 0.0;
             }
+            // A NaN or infinite gradient has no bounded version, so the example contributes nothing.
+            if (double.IsNaN(normSquared) || double.IsInfinity(normSquared)) continue;
+
             T clipFactor = NumOps.FromDouble(Math.Min(1.0, clipNorm / Math.Sqrt(normSquared + 1e-12)));
 
             foreach (var pair in clippedSums)

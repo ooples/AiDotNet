@@ -22,17 +22,10 @@ public sealed class BasicCompositionPrivacyAccountant : PrivacyAccountantBase
     /// <inheritdoc />
     public override void AddRound(double epsilon, double delta, double samplingRate)
     {
-        if (epsilon <= 0.0)
-        {
-            throw new ArgumentOutOfRangeException(nameof(epsilon), "Epsilon must be positive.");
-        }
+        DifferentialPrivacyMath.ValidateEpsilon(epsilon, nameof(epsilon));
+        DifferentialPrivacyMath.ValidateDelta(delta, nameof(delta));
 
-        if (delta <= 0.0 || delta >= 1.0)
-        {
-            throw new ArgumentOutOfRangeException(nameof(delta), "Delta must be in (0, 1).");
-        }
-
-        if (samplingRate <= 0.0 || samplingRate > 1.0)
+        if (!(samplingRate > 0.0 && samplingRate <= 1.0))
         {
             throw new ArgumentOutOfRangeException(nameof(samplingRate), "Sampling rate must be in (0, 1].");
         }
@@ -48,15 +41,24 @@ public sealed class BasicCompositionPrivacyAccountant : PrivacyAccountantBase
     public override double GetTotalDeltaConsumed() => _deltaTotal;
 
     /// <inheritdoc />
+    /// <remarks>Basic composition proves its epsilon only together with the delta already spent, so a smaller
+    /// <paramref name="targetDelta"/> throws.</remarks>
+    /// <exception cref="InvalidOperationException">More delta than <paramref name="targetDelta"/> has been spent.</exception>
     public override double GetEpsilonAtDelta(double targetDelta)
     {
-        if (targetDelta <= 0.0 || targetDelta >= 1.0)
+        DifferentialPrivacyMath.ValidateDelta(targetDelta, nameof(targetDelta));
+        if (targetDelta < _deltaTotal * (1.0 - 1e-12))
         {
-            throw new ArgumentOutOfRangeException(nameof(targetDelta), "Target delta must be in (0, 1).");
+            throw new InvalidOperationException(
+                $"Basic composition has spent delta {_deltaTotal:R}, so it proves no epsilon at delta {targetDelta:R}. " +
+                "Ask for at least the spent delta, or use the RDP accountant.");
         }
 
         return _epsilonTotal;
     }
+
+    /// <summary>The total epsilon after <paramref name="events"/> more rounds, without recording them.</summary>
+    internal double EpsilonAfter(int events, double epsilon) => _epsilonTotal + events * epsilon;
 
     /// <inheritdoc />
     public override string GetAccountantName() => "Basic";
