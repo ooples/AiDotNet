@@ -106,24 +106,16 @@ public class GARCHModelOptions<T> : TimeSeriesRegressionOptions<T>
     public double Tolerance { get; set; } = 1e-6;
 
     /// <summary>
-    /// Gets or sets the model used to predict the mean of the time series before modeling volatility.
+    /// Gets or sets the model of the mean, the level the variance equation measures shocks from.
     /// </summary>
-    /// <value>The mean model, defaulting to null (which uses a simple mean).</value>
+    /// <value>The mean model; null, the default, is a constant.</value>
     /// <remarks>
     /// <para>
-    /// GARCH models focus on modeling the variance (volatility) of a time series, but they typically need
-    /// a separate model to handle the mean prediction. This property allows you to specify a different time
-    /// series model (like ARIMA) to predict the mean values before the GARCH model analyzes the residuals
-    /// for volatility patterns.
+    /// A constant and an autoregressive ARIMA mean are fitted together with the variance equation. Any other model is fitted
+    /// first, and the variance equation then describes its errors.
     /// </para>
-    /// <para><b>For Beginners:</b> This setting lets you choose another model to predict the actual values
-    /// before GARCH predicts the volatility. By default (when null), the model uses a simple average. Think
-    /// of it like a two-step process: first, predict what value you expect (using this mean model), then
-    /// predict how far off that prediction might be (using GARCH). For example, you might use an ARIMA model
-    /// here to predict stock prices, and then GARCH to predict how volatile those prices will be. This combined
-    /// approach (often called ARIMA-GARCH) is common in financial forecasting because it handles both the
-    /// direction and the uncertainty of the forecast.</para>
-    /// <para>The default forecasts a flat line. For a series that keeps rising or falling, use a mean model with a drift:
+    /// <para><b>For Beginners:</b> With the default, forecasts of the value itself are flat: only their uncertainty moves. That
+    /// suits returns, such as daily changes of a price. For a series that keeps rising or falling, use a mean model with a drift:
     /// <c>new ARIMAModel&lt;double&gt;(new ARIMAOptions&lt;double&gt; { P = 1, D = 1, Q = 1, Trend = AutoRegressiveTrend.ConstantAndLinear })</c>.</para>
     /// </remarks>
     public ITimeSeriesModel<T>? MeanModel { get; set; }

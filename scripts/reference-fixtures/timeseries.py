@@ -19,6 +19,7 @@ import os
 import sys
 import warnings
 
+import arch
 import numpy as np
 import pandas as pd
 import scipy
@@ -28,6 +29,7 @@ import sklearn
 import statsmodels
 import statsmodels.api as sm
 import statsmodels.tsa.statespace.mlemodel
+from arch import arch_model
 from statsmodels.tsa.ar_model import AutoReg
 from statsmodels.tsa.arima.model import ARIMA
 from statsmodels.tsa.holtwinters import ExponentialSmoothing, SimpleExpSmoothing
@@ -37,7 +39,8 @@ from statsmodels.tsa.statespace.structural import UnobservedComponents
 from statsmodels.tsa.statespace.varmax import VARMAX
 from statsmodels.tsa.api import VAR
 
-PINNED = {"numpy": "2.5.5", "scipy": "1.18.1", "statsmodels": "0.15.0", "scikit-learn": "1.10.0", "pandas": "3.1.2"}
+PINNED = {"numpy": "2.5.5", "scipy": "1.18.1", "statsmodels": "0.15.0", "scikit-learn": "1.10.0", "pandas": "3.1.2",
+          "arch": "9.0.0"}
 FIXTURE = os.path.join("tests", "AiDotNet.Tests", "ModelFamilyTests", "TimeSeries", "ReferenceData",
                        "timeseries_reference.json")
 
@@ -298,60 +301,52 @@ PARAM_GARCH = {"kind": "standard_errors", "value": 0.005,
                          "leaves each coefficient within sqrt(2e-5) = 0.0045 of its standard errors of the maximiser"}
 
 
-def garch11_negloglik(x, e, presample):
-    """Gaussian GARCH(1,1) negative log-likelihood of the residuals e, conditional on the first one, with the
-    pre-sample variance at the residuals' sample variance: s2[0] = presample, s2[t] = omega + alpha e[t-1]^2 +
-    beta s2[t-1], -log L = 1/2 sum_{t>=1} (log s2[t] + e[t]^2 / s2[t]) (the 2 pi constant left out)."""
-    omega, a, b = x
+def garch11_negloglik(x, y, backcast):
+    """arch's Gaussian GARCH(1,1) negative log-likelihood with a constant mean: x = (mu, omega, alpha, beta),
+    s2[t] = omega + alpha e[t-1]^2 + beta s2[t-1], the shock and the variance before the first both at the backcast."""
+    mu, omega, a, b = x
+    e = y - mu
     s2 = np.empty(len(e))
-    s2[0] = presample
+    s2[0] = omega + (a + b) * backcast
     for t in range(1, len(e)):
         s2[t] = omega + a * e[t - 1] ** 2 + b * s2[t - 1]
-    if np.any(s2[1:] <= 0):
+    if np.any(s2 <= 0):
         return np.inf, s2
-    return 0.5 * float(np.sum(np.log(s2[1:]) + e[1:] ** 2 / s2[1:])), s2
+    return 0.5 * float(np.sum(math.log(2 * math.pi) + np.log(s2) + e ** 2 / s2)), s2
 
 
-def garch11_mle(e):
-    """The maximum of the GARCH(1,1) likelihood over omega > 0, alpha, beta >= 0, alpha + beta < 1: L-BFGS-B from a
-    grid of starts, each refined by Nelder-Mead (xatol 1e-12) and BFGS (gtol 1e-10), the best kept."""
-    presample = float(np.var(e, ddof=1))
+def garch11_mle(y):
+    """arch_model(mean="Constant", vol="GARCH", p=1, q=1), its optimum refined by Nelder-Mead and BFGS because arch's own
+    search stops at a coarse tolerance. arch evaluates the refined point too, which checks the likelihood above."""
+    model = arch_model(y, mean="Constant", vol="GARCH", p=1, q=1, rescale=False)
+    found = model.fit(disp="off", options={"ftol": 1e-12, "maxiter": 5000})
+    backcast = float(model.volatility.backcast(y - y.mean()))
 
     def f(x):
-        if x[0] <= 0 or x[1] < 0 or x[2] < 0 or x[1] + x[2] >= 1:
+        if x[1] <= 0 or x[2] < 0 or x[3] < 0 or x[2] + x[3] >= 1:
             return np.inf
-        return garch11_negloglik(x, e, presample)[0]
+        return garch11_negloglik(x, y, backcast)[0]
 
-    best = None
-    for a0 in (0.05, 0.1, 0.2, 0.3, 0.5):
-        for b0 in (0.1, 0.3, 0.6, 0.8, 0.9):
-            if a0 + b0 >= 0.99:
-                continue
-            x0 = np.array([presample * (1 - a0 - b0), a0, b0])
-            r = scipy.optimize.minimize(f, x0, method="L-BFGS-B", bounds=[(1e-8, None), (0, 1), (0, 1)])
-            r = scipy.optimize.minimize(f, r.x, method="Nelder-Mead",
-                                        options={"maxiter": 50000, "xatol": 1e-12, "fatol": 1e-14})
-            r2 = scipy.optimize.minimize(f, r.x, method="BFGS", options={"gtol": 1e-10, "maxiter": 10000})
-            if np.isfinite(r2.fun) and r2.fun <= r.fun:
-                r = r2
-            if best is None or r.fun < best.fun:
-                best = r
-    x = best.x
+    r = scipy.optimize.minimize(f, found.params.to_numpy(), method="Nelder-Mead",
+                                options={"maxiter": 50000, "xatol": 1e-12, "fatol": 1e-14})
+    r2 = scipy.optimize.minimize(f, r.x, method="BFGS", options={"gtol": 1e-10, "maxiter": 10000})
+    x = r2.x if np.isfinite(r2.fun) and r2.fun <= r.fun else r.x
+    assert abs(model.fix(x).loglikelihood + f(x)) < 1e-8 and -f(x) >= found.loglikelihood - 1e-9
     # Standard errors from the inverse of the numerical Hessian of -log L.
-    k, hess = 3, np.zeros((3, 3))
+    k = len(x)
+    hess = np.zeros((k, k))
     steps = 1e-4 * np.maximum(np.abs(x), 1e-2)
     for i in range(k):
         for j in range(k):
             ei, ej = np.eye(k)[i] * steps[i], np.eye(k)[j] * steps[j]
             hess[i, j] = (f(x + ei + ej) - f(x + ei - ej) - f(x - ei + ej) + f(x - ei - ej)) / (4 * steps[i] * steps[j])
-    cov = np.linalg.inv(hess)
-    return x, cov, presample, f
+    return x, np.linalg.inv(hess), backcast
 
 
-def garch11_variance_forecast(x, e, presample, steps):
-    omega, a, b = x
-    s2 = garch11_negloglik(x, e, presample)[1]
-    out, v = [], omega + a * e[-1] ** 2 + b * s2[-1]
+def garch11_variance_forecast(x, y, backcast, steps):
+    mu, omega, a, b = x
+    s2 = garch11_negloglik(x, y, backcast)[1]
+    out, v = [], omega + a * (y[-1] - mu) ** 2 + b * s2[-1]
     for _ in range(steps):
         out.append(v)
         v = omega + (a + b) * v
@@ -362,18 +357,17 @@ def garch_cases(cases):
     macro = sm.datasets.macrodata.load_pandas().data
     y = 100.0 * np.diff(np.log(macro["realinv"].to_numpy(float)))
     tr, ho = y[:190], y[190:]
-    e = tr - tr.mean()
-    x, cov, presample, f = garch11_mle(e)
+    x, cov, backcast = garch11_mle(tr)
     h = len(ho)
-    variance = garch11_variance_forecast(x, e, presample, h)
+    variance = garch11_variance_forecast(x, tr, backcast, h)
     # How far the variance forecast moves over the parameters an optimiser may stop at: those within 1e-5 of the
     # maximum log-likelihood, the ellipsoid (dx)' H (dx) <= 2e-5, along which a forecast with gradient g moves by at
     # most sqrt(2e-5 g' H^-1 g).
-    grads = np.zeros((h, 3))
-    for i in range(3):
-        d = np.eye(3)[i] * 1e-6 * max(abs(x[i]), 1e-2)
-        grads[:, i] = (garch11_variance_forecast(x + d, e, presample, h)
-                       - garch11_variance_forecast(x - d, e, presample, h)) / (2 * d[i])
+    grads = np.zeros((h, 4))
+    for i in range(4):
+        d = np.eye(4)[i] * 1e-6 * max(abs(x[i]), 1e-2)
+        grads[:, i] = (garch11_variance_forecast(x + d, tr, backcast, h)
+                       - garch11_variance_forecast(x - d, tr, backcast, h)) / (2 * d[i])
     spread = max(math.sqrt(2e-5 * float(g @ cov @ g)) for g in grads)
     sd = float(np.std(tr))
     tolerance = (float(f"{spread / sd:.2g}"),
@@ -384,13 +378,13 @@ def garch_cases(cases):
                  "Hessian)")
     case = series_case(tr, ho)
     case["dataset"] = ("US quarterly real investment growth (100 x diff log, statsmodels.datasets.macrodata), "
-                       "1959Q2-2006Q3 train, 2006Q4-2009Q3 holdout; constant mean (the training mean)")
-    se = {"omega": math.sqrt(cov[0, 0]), "alpha.L1": math.sqrt(cov[1, 1]), "beta.L1": math.sqrt(cov[2, 2])}
-    case["alternatives"] = [alt("Gaussian GARCH(1,1) maximum likelihood on the demeaned series (scipy L-BFGS-B, "
-                                "Nelder-Mead and BFGS from 22 starts; pre-sample variance = residual sample variance)",
-                                np.full(h, tr.mean()), {"omega": x[0], "alpha.L1": x[1], "beta.L1": x[2]}, tolerance,
-                                PARAM_GARCH, se, variance=variance)]
-    cases["GARCH(1,1) Gaussian maximum likelihood, constant mean (scipy.optimize)"] = case
+                       "1959Q2-2006Q3 train, 2006Q4-2009Q3 holdout; constant mean")
+    names = ("mu", "omega", "alpha.L1", "beta.L1")
+    se = {name: math.sqrt(cov[i, i]) for i, name in enumerate(names)}
+    case["alternatives"] = [alt("arch 9.0.0 arch_model(mean='Constant', vol='GARCH', p=1, q=1), its optimum refined by "
+                                "Nelder-Mead and BFGS",
+                                np.full(h, x[0]), dict(zip(names, x)), tolerance, PARAM_GARCH, se, variance=variance)]
+    cases["arch.arch_model(mean='Constant', vol='GARCH', p=1, q=1)"] = case
 
 
 def build():
@@ -775,7 +769,7 @@ def linear_window_cases(cases, sunspots):
 
 def versions():
     return {"python": sys.version.split()[0], "numpy": np.__version__, "scipy": scipy.__version__,
-            "statsmodels": statsmodels.__version__, "scikit-learn": sklearn.__version__, "pandas": pd.__version__}
+            "statsmodels": statsmodels.__version__, "scikit-learn": sklearn.__version__, "pandas": pd.__version__, "arch": arch.__version__}
 
 
 def round_floats(obj):

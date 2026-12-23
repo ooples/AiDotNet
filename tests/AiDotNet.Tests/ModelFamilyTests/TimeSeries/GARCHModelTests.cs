@@ -1,3 +1,6 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
 using AiDotNet.Interfaces;
 using AiDotNet.Models.Options;
 using AiDotNet.TimeSeries;
@@ -14,20 +17,11 @@ public class GARCHModelTests : TimeSeriesModelTestBase
     // The default mean is a constant, as in Python's arch_model: only the variance moves. A trend needs a MeanModel with one.
     protected override bool CanCaptureTrend => false;
 
-    public override string? Reference => "GARCH(1,1) Gaussian maximum likelihood, constant mean (scipy.optimize)";
+    public override string? Reference => "arch.arch_model(mean='Constant', vol='GARCH', p=1, q=1)";
 
-    // GARCH(1,1) on the residuals of a constant mean: the mean model is ARIMA(0,0,0) with an intercept and no
-    // seasonal part, whose fit is the training mean.
+    // The defaults: a constant mean and a GARCH(1,1) variance, fitted together.
     protected override IFullModel<double, Matrix<double>, Vector<double>> CreateReferenceModel(TimeSeriesReferenceFixture.ReferenceCase reference)
-        => new GARCHModel<double>(new GARCHModelOptions<double>
-        {
-            ARCHOrder = 1,
-            GARCHOrder = 1,
-            MeanModel = new ARIMAModel<double>(new ARIMAOptions<double>
-            {
-                P = 0, D = 0, Q = 0,
-            }),
-        });
+        => new GARCHModel<double>();
 
     protected override IReadOnlyDictionary<string, double[]> ReferenceOutputs(
         IFullModel<double, Matrix<double>, Vector<double>> model, TimeSeriesReferenceFixture.ReferenceCase reference)
@@ -48,6 +42,7 @@ public class GARCHModelTests : TimeSeriesModelTestBase
     protected override IReadOnlyDictionary<string, double> FittedParameters(IFullModel<double, Matrix<double>, Vector<double>> model)
         => new Dictionary<string, double>
         {
+            ["mu"] = ((GARCHModel<double>)model).Forecast(new Vector<double>(new[] { 0.0 }), 1)[0],
             ["omega"] = MetadataValues(model, "Omega")[0],
             ["alpha.L1"] = MetadataValues(model, "Alpha")[0],
             ["beta.L1"] = MetadataValues(model, "Beta")[0],
@@ -114,7 +109,7 @@ public class GARCHModelTests : TimeSeriesModelTestBase
     }
 
     // After SetParameters the variance cache is rebuilt with the restored coefficients:
-    // sigma2[0] = sample variance of the residuals, sigma2[t] = w + a e[t-1]^2 + b sigma2[t-1], and the one-step
+    // sigma2[t] = w + a e[t-1]^2 + b sigma2[t-1], shock and variance before the first both at the backcast, and the one-step
     // forecast is w + a e[n-1]^2 + b sigma2[n-1].
     [Xunit.Fact(Timeout = 120000)]
     public async System.Threading.Tasks.Task Restored_coefficients_rebuild_the_variance_cache()
@@ -140,85 +135,113 @@ public class GARCHModelTests : TimeSeriesModelTestBase
         var residuals = ((Vector<double>)typeof(GARCHModel<double>)
             .GetField("_residuals", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!
             .GetValue(model)!).ToArray();
-        double sigma2 = AiDotNet.Helpers.StatisticsHelper<double>.CalculateVariance(new Vector<double>(residuals));
+        double backcast = (double)typeof(GARCHModel<double>)
+            .GetField("_backcast", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!
+            .GetValue(model)!;
+        double sigma2 = w + (a + b) * backcast;
         for (int t = 1; t < residuals.Length; t++)
         {
-            sigma2 = Math.Max(1e-8, w + a * residuals[t - 1] * residuals[t - 1] + b * sigma2);
+            sigma2 = Math.Max(1e-8 * backcast, w + a * residuals[t - 1] * residuals[t - 1] + b * sigma2);
         }
 
         double expected = w + a * residuals[residuals.Length - 1] * residuals[residuals.Length - 1] + b * sigma2;
         Xunit.Assert.Equal(expected, model.ForecastVariance(1)[0], 1e-10);
     }
 
-    // A cancelled training stops the variance search before its first evaluation: nothing was fitted, so the
-    // search reports the cancellation instead of installing its starting values as estimates.
+    // A cancelled training stops the search before its first evaluation: nothing was fitted, so the search reports the
+    // cancellation instead of returning its starting values as estimates.
     [Xunit.Fact(Timeout = 120000)]
     public async System.Threading.Tasks.Task Cancellation_before_any_candidate_is_not_a_fit()
     {
         await System.Threading.Tasks.Task.Yield();
         var (_, y) = Returns(200);
-        var model = new GARCHModel<double>(ConstantMeanOptions());
         using var source = new System.Threading.CancellationTokenSource();
         source.Cancel();
-        typeof(TimeSeriesModelBase<double>)
-            .GetProperty("TrainingCancellationToken", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!
-            .SetValue(model, source.Token);
-        var estimate = typeof(GARCHModel<double>)
-            .GetMethod("EstimateParameters", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!;
-
-        var error = Xunit.Assert.Throws<System.Reflection.TargetInvocationException>(() => estimate.Invoke(model, new object[] { y }));
-        Xunit.Assert.IsAssignableFrom<OperationCanceledException>(error.InnerException);
-        Xunit.Assert.Throws<InvalidOperationException>(() => model.ForecastVariance(1));
+        Xunit.Assert.Throws<OperationCanceledException>(
+            () => GarchEstimation.Estimate(y.ToArray(), 0, true, 1, 1, 1e-8, 1000, 1e-6, source.Token));
     }
 
-    // MaxIterations bounds the whole multi-start search rather than each of its five starts. With a budget of one
-    // iteration, only the start with the lowest objective is refined, by one BFGS iteration, and the fit is that
-    // iterate: reproduced here from the model's own objective, starts and shared optimiser.
+    // MaxIterations bounds the whole search: one iteration improves on the best starting point but not to the maximum.
     [Xunit.Fact(Timeout = 120000)]
     public async System.Threading.Tasks.Task MaxIterations_bounds_the_whole_search()
     {
         await System.Threading.Tasks.Task.Yield();
-        const System.Reflection.BindingFlags Private = System.Reflection.BindingFlags.NonPublic
-            | System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Static;
         var (x, y) = Returns(300);
-        var model = new GARCHModel<double>(ConstantMeanOptions(maxIterations: 1));
+        double Reached(int iterations)
+        {
+            var model = new GARCHModel<double>(ConstantMeanOptions(maxIterations: iterations));
+            model.Train(x, y);
+            return (double)model.GetModelMetadata().AdditionalInfo["LogLikelihood"];
+        }
+
+        Xunit.Assert.True(Reached(1) < Reached(1000) - 1e-3, $"{Reached(1)} vs {Reached(1000)}");
+        Xunit.Assert.Equal(Reached(1000), Reached(100000), 1e-4);
+    }
+
+    // arch 9.0.0 on the same path, with its optimum refined as in scripts/reference-fixtures/timeseries.py:
+    // arch_model(y, mean, lags, vol='GARCH', p, q). Order: constant, AR coefficients, omega, alphas, betas.
+    // The variances are residual_variance, those of the shocks; arch's variance is that of the value, which an AR mean raises.
+    [Xunit.Theory(Timeout = 120000)]
+    [Xunit.MemberData(nameof(ArchFits))]
+    public async System.Threading.Tasks.Task Fits_the_mean_and_the_variance_together_as_arch_does(
+        int lags, bool constant, int p, int q, double[] expected, double logLikelihood, double[] variance)
+    {
+        await System.Threading.Tasks.Task.Yield();
+        var (x, y) = SkewedReturns();
+        var model = new GARCHModel<double>(new GARCHModelOptions<double>
+        {
+            ARCHOrder = p, GARCHOrder = q, Tolerance = 1e-10,
+            MeanModel = new ARIMAModel<double>(new ARIMAOptions<double>
+            {
+                P = lags, Trend = constant ? AiDotNet.Enums.AutoRegressiveTrend.Constant : AiDotNet.Enums.AutoRegressiveTrend.None,
+            }),
+        });
         model.Train(x, y);
 
-        var type = typeof(GARCHModel<double>);
-        double[] residuals = ((Vector<double>)type.GetField("_residuals", Private)!.GetValue(model)!).ToArray();
-        int n = residuals.Length;
-        double unconditional = AiDotNet.Helpers.StatisticsHelper<double>.CalculateVariance(new Vector<double>(residuals));
-        double floor = 1e-8 * unconditional;
-        var pack = type.GetMethod("Pack", Private)!;
-        var unpack = type.GetMethod("Unpack", Private)!;
-        var logLikelihood = type.GetMethod("CalculateLogLikelihoodDouble", Private)!;
-        double[] Coefficients(double[] u)
+        Xunit.Assert.Equal(logLikelihood, (double)model.GetModelMetadata().AdditionalInfo["LogLikelihood"], 1e-5);
+        double atZero = model.Forecast(new Vector<double>(new double[3]), 1)[0];
+        var fitted = new List<double> { atZero };
+        for (int lag = 1; lag <= lags; lag++)
         {
-            var args = new object?[] { u, 1, 1, floor, null, null, null };
-            unpack.Invoke(null, args);
-            return new[] { (double)args[4]!, ((double[])args[5]!)[0], ((double[])args[6]!)[0] };
+            var one = new double[3];
+            one[3 - lag] = 1.0;
+            fitted.Add(model.Forecast(new Vector<double>(one), 1)[0] - atZero);
         }
 
-        double Objective(double[] u)
+        fitted.AddRange(Field(model, "_omega").ToArray().Concat(Field(model, "_alpha").ToArray()).Concat(Field(model, "_beta").ToArray()));
+        for (int i = 0; i < expected.Length; i++) Xunit.Assert.Equal(expected[i], fitted[i], 1e-3);
+        for (int h = 0; h < 3; h++) Xunit.Assert.Equal(1.0, model.ForecastVariance(3)[h] / variance[h], 1e-3);
+    }
+
+    public static IEnumerable<object[]> ArchFits() => new[]
+    {
+        new object[] { 0, true, 1, 1, new[] { 0.2338764388, 0.1529631964, 0.4226519968, 0.4843420015 }, -771.98002473, new[] { 0.3953332696, 0.5115280992, 0.6169161123 } },
+        new object[] { 1, true, 1, 1, new[] { 0.1442102079, 0.237966893, 0.1112201049, 0.2756496241, 0.6274574465 }, -759.04778720, new[] { 0.3791296634, 0.4536147846, 0.5208828242 } },
+        new object[] { 2, true, 1, 1, new[] { 0.1140952004, 0.2275685951, 0.093580457, 0.0923640485, 0.2146374868, 0.6905389463 }, -755.70592686, new[] { 0.3714813879, 0.4286202462, 0.4803409941 } },
+        new object[] { 0, false, 1, 1, new[] { 0.0, 0.1099781807, 0.2889724686, 0.6195039054 }, -796.61522415, new[] { 0.5116482369, 0.5747985157, 0.6321690521 } },
+        new object[] { 0, true, 2, 1, new[] { 0.2338764441, 0.1529631974, 0.4226520077, 0.0, 0.4843419916 }, -771.98002473, new[] { 0.3953332645, 0.5115280961, 0.6169161111 } },
+        new object[] { 0, true, 1, 0, new[] { 0.242990185, 0.4786859125, 0.8020002008 }, -800.87923435, new[] { 0.5871690114, 0.9495955775, 1.2402617564 } },
+    };
+
+    // 600 values from the Lehmer generator s -> 16807 s mod (2^31 - 1): shocks skewed to the left, so that the mean fitted with
+    // the variance differs from the sample mean.
+    private static (Matrix<double> X, Vector<double> Y) SkewedReturns()
+    {
+        long state = 77;
+        double Uniform() => (state = state * 16807 % 2147483647) / 2147483647.0;
+        var x = new Matrix<double>(600, 1);
+        var y = new Vector<double>(600);
+        double variance = 1.0, shock = 0.0, before = 0.0;
+        for (int t = 0; t < 600; t++)
         {
-            double[] c = Coefficients(u);
-            double ll = (double)logLikelihood.Invoke(model, new object[] { residuals, unconditional, c[0], new[] { c[1] }, new[] { c[2] }, floor })!;
-            return -ll / n;
+            variance = 0.05 + (0.15 * shock * shock) + (0.8 * variance);
+            shock = Math.Sqrt(variance) * (Math.Log(Uniform()) + 1.0);
+            before = 0.1 + (0.3 * before) + shock;
+            x[t, 0] = t;
+            y[t] = before;
         }
 
-        double[]? bestStart = null;
-        double bestValue = double.PositiveInfinity;
-        foreach (var (a0, b0) in new[] { (0.05, 0.90), (0.10, 0.80), (0.20, 0.60), (0.30, 0.30), (0.50, 0.10) })
-        {
-            var u0 = (double[])pack.Invoke(null, new object[] { unconditional * (1 - a0 - b0), a0, b0, 1, 1, floor })!;
-            double f0 = Objective(u0);
-            if (f0 < bestValue) { bestValue = f0; bestStart = u0; }
-        }
-
-        var (u, _) = ArimaMaximumLikelihood.Minimize(Objective, bestStart!, bestValue, 1, 1e-6 / n);
-        double[] expected = Coefficients(u);
-        double[] fitted = { Field(model, "_omega")[0], Field(model, "_alpha")[0], Field(model, "_beta")[0] };
-        for (int i = 0; i < 3; i++) Xunit.Assert.Equal(expected[i], fitted[i], 12);
+        return (x, y);
     }
 
     // The next value is normal with the forecast variance; quantiles pair up around the forecast.
@@ -321,6 +344,28 @@ public class GARCHModelTests : TimeSeriesModelTestBase
 
         Xunit.Assert.True(Width(8.0) > 1.2 * Width(0.0), $"{Width(8.0)} vs {Width(0.0)}");
         Xunit.Assert.Equal(Width(8.0), Width(8.0));
+    }
+
+    // The default mean is flat; an ARIMA mean with a drift follows a trend, and its unknown first level is no shock.
+    [Xunit.Fact(Timeout = 120000)]
+    public async System.Threading.Tasks.Task A_mean_model_with_a_drift_follows_a_trend()
+    {
+        await System.Threading.Tasks.Task.Yield();
+        var (x, y) = Returns(300);
+        for (int t = 0; t < 300; t++) y[t] += 1000.0 + (0.5 * t);
+        var flat = new GARCHModel<double>();
+        var rising = new GARCHModel<double>(new GARCHModelOptions<double>
+        {
+            MeanModel = new ARIMAModel<double>(new ARIMAOptions<double>
+            {
+                P = 1, D = 1, Q = 1, Trend = AiDotNet.Enums.AutoRegressiveTrend.ConstantAndLinear,
+            }),
+        });
+        flat.Train(x, y);
+        rising.Train(x, y);
+        Xunit.Assert.Equal(flat.Forecast(y, 40)[0], flat.Forecast(y, 40)[39], 1e-9);
+        Xunit.Assert.InRange(rising.Forecast(y, 40)[39] - rising.Forecast(y, 40)[0], 17.0, 22.0);
+        Xunit.Assert.InRange(rising.ForecastVariance(1)[0], 0.1, 10.0);
     }
 
     // The variance floor used to be 1e-8 whatever the unit, which swallowed the variance of small returns.

@@ -221,6 +221,12 @@ public partial class GARCHModel<T> : TimeSeriesModelBase<T>
     private double _timeIndexStart;
     private double _timeIndexStep;
 
+    // The variance taken for the time before the first shock, how many training values have no shock (the mean needs them),
+    // and the log-likelihood.
+    private double _backcast;
+    private int _rowsWithoutShock;
+    private double _logLikelihood;
+
     /// <summary>
     /// Initializes a new instance of the <see cref="GARCHModel{T}"/> class with the specified options.
     /// </summary>
@@ -398,213 +404,8 @@ public partial class GARCHModel<T> : TimeSeriesModelBase<T>
         Engine.Fill(_beta.Length, NumOps.FromDouble(0.85)).CopyTo(_beta.AsWritableSpan());
     }
 
-    // The smallest variance the model allows: a hundred-millionth of the variance of the residuals (a hundred-thousandth in
-    // half precision), so it means the same whatever unit the series is in. A series without any variance gets the
-    // fraction itself.
-    private static double VarianceFloor(double sampleVariance)
-    {
-        double fraction = typeof(T) == typeof(Half) ? 1e-5 : 1e-8;
-        return sampleVariance > 0.0 ? fraction * sampleVariance : fraction;
-    }
-
-    private void EstimateParameters(Vector<T> y)
-    {
-        double[] yDouble = ArimaEstimation.ToDoubles(y);
-        foreach (double value in yDouble)
-        {
-            if (double.IsNaN(value) || double.IsInfinity(value))
-            {
-                throw new InvalidOperationException("Cannot estimate GARCH parameters from non-finite residuals.");
-            }
-        }
-
-        double sampleVariance = yDouble.Length > 1 ? StatisticsHelper<double>.CalculateVariance(new Vector<double>(yDouble)) : 0.0;
-        if (double.IsNaN(sampleVariance) || double.IsInfinity(sampleVariance))
-        {
-            throw new InvalidOperationException("GARCH unconditional variance is non-finite.");
-        }
-
-        double minOmega = VarianceFloor(sampleVariance);
-        double unconditionalVariance = Math.Max(sampleVariance, minOmega);
-
-        // Gaussian maximum likelihood (Bollerslev 1986), conditional on the first max(p, q) residuals with the
-        // pre-sample variances at the residuals' sample variance. The search runs over unconstrained coordinates
-        // that keep every iterate admissible: omega = floor + exp(u0), and (alpha, beta) = exp(u_k) / (1 + sum exp(u))
-        // on the open simplex alpha, beta > 0, sum alpha + sum beta < 1 (covariance stationarity). BFGS is run from
-        // several starting points (the likelihood of GARCH can have more than one local maximum, and a start near
-        // persistence 1 or near 0 can stall on a flat ridge) and the highest likelihood is kept.
-        int p = _alpha.Length, q = _beta.Length;
-        int n = yDouble.Length;
-        // The likelihood is conditional on the first max(p, q) residuals: with no residual after them there is
-        // nothing to fit, and the "estimates" would be the search's starting values.
-        if (n <= Math.Max(p, q))
-        {
-            throw new ArgumentException(
-                $"GARCH({p},{q}) needs more than max(ARCHOrder, GARCHOrder) = {Math.Max(p, q)} observations to fit " +
-                $"its variance equation, but got {n}.", nameof(y));
-        }
-
-        // A training deadline or a caller's cancellation stops an evaluation; the shared optimiser then keeps the
-        // last iterate whose evaluation completed.
-        var cancellation = TrainingCancellationToken;
-        Func<double[], double> objective = u =>
-        {
-            cancellation.ThrowIfCancellationRequested();
-            Unpack(u, p, q, minOmega, out double w, out double[] a, out double[] b);
-            double ll = CalculateLogLikelihoodDouble(yDouble, unconditionalVariance, w, a, b, minOmega);
-            return double.IsNaN(ll) || double.IsInfinity(ll) ? double.PositiveInfinity : -ll / Math.Max(1, n);
-        };
-
-        double tolerance = _garchOptions.Tolerance > 0 ? _garchOptions.Tolerance : 1e-8;
-        int maxIterations = Math.Max(1, _garchOptions.MaxIterations);
-        var starts = new List<(double[] U, double Value)>();
-        foreach (var (a0, b0) in new[] { (0.05, 0.90), (0.10, 0.80), (0.20, 0.60), (0.30, 0.30), (0.50, 0.10) })
-        {
-            double[] u0 = Pack(unconditionalVariance * (1 - a0 - b0), a0, b0, p, q, minOmega);
-            double f0;
-            try
-            {
-                f0 = objective(u0);
-            }
-            catch (OperationCanceledException)
-            {
-                break;
-            }
-
-            if (double.IsInfinity(f0) || double.IsNaN(f0)) continue;
-            starts.Add((u0, f0));
-        }
-
-        // MaxIterations bounds the whole search, not each start: the budget is shared evenly over the starts, the
-        // start with the lowest objective first taking any remainder. A start left without iterations (or reached
-        // after cancellation) is still a candidate at its starting point.
-        starts = starts.OrderBy(start => start.Value).ToList();
-        double[]? best = null;
-        double bestValue = double.PositiveInfinity;
-        for (int k = 0; k < starts.Count; k++)
-        {
-            var (u0, f0) = starts[k];
-            int budget = maxIterations / starts.Count + (k < maxIterations % starts.Count ? 1 : 0);
-            // Tolerance is an improvement of the log-likelihood; the objective is per residual.
-            var (u, value) = budget > 0 && !cancellation.IsCancellationRequested
-                ? ArimaMaximumLikelihood.Minimize(objective, u0, f0, budget, tolerance / Math.Max(1, n))
-                : (u0, f0);
-            if (value < bestValue)
-            {
-                bestValue = value;
-                best = u;
-            }
-        }
-
-        if (best is null)
-        {
-            // Cancelled before any candidate was evaluated: nothing was fitted, so the variance cache stays empty
-            // and the model rejects predictions rather than reporting the starting values as a fit.
-            cancellation.ThrowIfCancellationRequested();
-            throw new InvalidOperationException("Initial GARCH Gaussian log-likelihood is non-finite.");
-        }
-
-        Unpack(best, p, q, minOmega, out double omega, out double[] alpha, out double[] beta);
-        _omega[0] = NumOps.FromDouble(omega);
-        _alpha = ArimaEstimation.ToVector<T>(alpha);
-        _beta = ArimaEstimation.ToVector<T>(beta);
-        ConstrainParameters(minOmega);
-    }
-
-    private static double[] Pack(double omega, double alpha, double beta, int p, int q, double minOmega)
-    {
-        // Equal shares of alpha over the ARCH lags and of beta over the GARCH lags.
-        var u = new double[1 + p + q];
-        u[0] = Math.Log(Math.Max(omega - minOmega, 1e-12));
-        double rest = 1 - alpha - beta;
-        for (int i = 0; i < p; i++) u[1 + i] = Math.Log(alpha / p / rest);
-        for (int j = 0; j < q; j++) u[1 + p + j] = Math.Log(beta / q / rest);
-        return u;
-    }
-
-    private static void Unpack(double[] u, int p, int q, double minOmega, out double omega, out double[] alpha, out double[] beta)
-    {
-        omega = minOmega + Math.Exp(u[0]);
-        double max = 0;
-        for (int k = 1; k < u.Length; k++) max = Math.Max(max, u[k]);
-        double denominator = Math.Exp(-max);
-        var shares = new double[u.Length - 1];
-        for (int k = 1; k < u.Length; k++)
-        {
-            shares[k - 1] = Math.Exp(u[k] - max);
-            denominator += shares[k - 1];
-        }
-
-        alpha = new double[p];
-        beta = new double[q];
-        for (int i = 0; i < p; i++) alpha[i] = shares[i] / denominator;
-        for (int j = 0; j < q; j++) beta[j] = shares[p + j] / denominator;
-    }
-
-    /// <summary>
-    /// Evaluates the Gaussian log-likelihood <c>-0.5 · Σ (log σ²_t + y_t² / σ²_t)</c> in double precision
-    /// without clamping non-finite values to the variance floor.
-    /// </summary>
-    private double CalculateLogLikelihoodDouble(
-        double[] y,
-        double unconditionalVariance,
-        double omega,
-        double[] alpha,
-        double[] beta,
-        double minVariance)
-    {
-        if (double.IsNaN(omega) || double.IsInfinity(omega))
-        {
-            return double.NaN;
-        }
-
-        int n = y.Length;
-        int p = _garchOptions.ARCHOrder;
-        int q = _garchOptions.GARCHOrder;
-        int start = Math.Max(p, q);
-        if (n <= start)
-        {
-            return 0.0;
-        }
-
-        var sigma2 = new double[n];
-        for (int t = 0; t < start; t++)
-        {
-            sigma2[t] = unconditionalVariance;
-        }
-
-        for (int t = start; t < n; t++)
-        {
-            double variance = omega;
-            for (int i = 0; i < p; i++)
-            {
-                double r = y[t - i - 1];
-                variance += alpha[i] * (r * r);
-            }
-
-            for (int i = 0; i < q; i++)
-            {
-                variance += beta[i] * sigma2[t - i - 1];
-            }
-
-            if (double.IsNaN(variance) || double.IsInfinity(variance))
-            {
-                return double.NaN;
-            }
-
-            sigma2[t] = variance < minVariance ? minVariance : variance;
-        }
-
-        double sum = 0.0;
-        for (int t = start; t < n; t++)
-        {
-            double v = sigma2[t];
-            double r = y[t];
-            sum += Math.Log(v) + (r * r) / v;
-        }
-
-        return -0.5 * sum;
-    }
+    // The smallest omega, as a share of the variance of the shocks, so that it means the same whatever unit the series is in.
+    private static double FloorShare => typeof(T) == typeof(Half) ? 1e-5 : 1e-8;
 
     /// <summary>
     /// Constrains the GARCH parameters to ensure they remain within valid ranges.
@@ -695,85 +496,14 @@ public partial class GARCHModel<T> : TimeSeriesModelBase<T>
         return Engine.TensorWhere(Engine.TensorLessThan(t, NumOps.Zero), Engine.TensorZerosLike(t), t).ToVector();
     }
 
-    /// <summary>
-    /// Calculates the final residuals and conditional variances based on the trained model parameters.
-    /// </summary>
-    /// <param name="residuals">The residuals from the mean model.</param>
-    /// <remarks>
-    /// <para>
-    /// This method calculates the final residuals and conditional variances for the time series based on the
-    /// trained model parameters. These values are stored for use during forecasting and evaluation.
-    /// </para>
-    /// <para><b>For Beginners:</b> This computes the final volatility estimates based on the trained model.
-    /// 
-    /// After finding the best parameters (omega, alpha, beta), this method:
-    /// - Calculates the final volatility estimate for each time point in your data
-    /// - Stores these estimates for later use in forecasting
-    /// 
-    /// These volatility estimates show:
-    /// - Where volatility was high in your historical data
-    /// - Where volatility was low
-    /// - How volatility patterns changed over time
-    /// 
-    /// These patterns provide the foundation for forecasting future volatility.
-    /// </para>
-    /// </remarks>
-    private void CalculateResidualsAndVariances(Vector<T> residuals)
+    // The variances of the shocks under the current coefficients: the recursion of the likelihood.
+    private void CalculateVariances()
     {
-        double[] e = ArimaEstimation.ToDoubles(residuals);
-        int n = e.Length;
-        double sampleVariance = n > 1 ? StatisticsHelper<double>.CalculateVariance(new Vector<double>(e)) : 0.0;
-        double minVariance = VarianceFloor(sampleVariance);
-        double unconditionalVariance = Math.Max(sampleVariance, minVariance);
-
-        double omega = NumOps.ToDouble(_omega[0]);
-        double[] alpha = ArimaEstimation.ToDoubles(_alpha);
-        double[] beta = ArimaEstimation.ToDoubles(_beta);
-        int start = Math.Min(n, Math.Max(alpha.Length, beta.Length));
-        var s2 = new double[n];
-        for (int t = 0; t < start; t++)
-        {
-            s2[t] = unconditionalVariance;
-        }
-
-        // The same recursion (and floor) as the likelihood.
-        for (int t = start; t < n; t++)
-        {
-            double variance = omega;
-            for (int i = 0; i < alpha.Length; i++) variance += alpha[i] * e[t - i - 1] * e[t - i - 1];
-            for (int j = 0; j < beta.Length; j++) variance += beta[j] * s2[t - j - 1];
-            s2[t] = variance < minVariance ? minVariance : variance;
-        }
-
-        _conditionalVariances = ArimaEstimation.ToVector<T>(s2);
-    }
-
-    /// <summary>
-    /// Calculates the unconditional variance of the time series data.
-    /// </summary>
-    /// <param name="y">The residuals from the mean model.</param>
-    /// <returns>The unconditional variance of the time series.</returns>
-    /// <remarks>
-    /// <para>
-    /// This method calculates the unconditional variance of the time series, which represents the long-term average
-    /// level of volatility in the data. It is used for initializing the conditional variances at the beginning of the series.
-    /// </para>
-    /// <para><b>For Beginners:</b> This calculates the average long-term volatility in your data.
-    /// 
-    /// Unconditional variance:
-    /// - Is the average or baseline volatility in your data
-    /// - Doesn't change over time (unlike conditional variance)
-    /// - Serves as a starting point for variance calculations
-    /// 
-    /// Think of it as the "normal" level of variability in your data.
-    /// For example, a stock might have an unconditional variance corresponding to
-    /// about 1% daily price changes on average, but the conditional variance
-    /// might be higher during market stress or lower during calm periods.
-    /// </para>
-    /// </remarks>
-    private T CalculateUnconditionalVariance(Vector<T> y)
-    {
-        return StatisticsHelper<T>.CalculateVariance(y);
+        double[] shocks = ArimaEstimation.ToDoubles(_residuals).Skip(_rowsWithoutShock).ToArray();
+        double[] variances = GarchEstimation.Variances(
+            shocks, NumOps.ToDouble(_omega[0]), ArimaEstimation.ToDoubles(_alpha), ArimaEstimation.ToDoubles(_beta),
+            _backcast, FloorShare * _backcast);
+        _conditionalVariances = ArimaEstimation.ToVector<T>(Enumerable.Repeat(_backcast, _rowsWithoutShock).Concat(variances).ToArray());
     }
 
     /// <summary>
@@ -907,6 +637,9 @@ public partial class GARCHModel<T> : TimeSeriesModelBase<T>
         _conditionalVariances = new Vector<T>(0);
         _trainingSeries = new Vector<T>(0);
         _timeIndexKnown = false;
+        _backcast = 0.0;
+        _rowsWithoutShock = 0;
+        _logLikelihood = 0.0;
 
         // Initialize with reasonable default values
         InitializeParameters();
@@ -923,7 +656,7 @@ public partial class GARCHModel<T> : TimeSeriesModelBase<T>
         base.OnParametersRestored();
         if (_residuals.Length > 0 && _omega.Length == 1)
         {
-            CalculateResidualsAndVariances(_residuals);
+            CalculateVariances();
         }
     }
 
@@ -997,6 +730,7 @@ public partial class GARCHModel<T> : TimeSeriesModelBase<T>
                 { "ARCHOrder", _garchOptions.ARCHOrder },
                 { "GARCHOrder", _garchOptions.GARCHOrder },
                 { "UseMeanModel", _meanModel != null },
+                { "LogLikelihood", _logLikelihood },
             },
             ModelDataProvider = () => SerializeForMetadata()
         };
@@ -1030,32 +764,59 @@ public partial class GARCHModel<T> : TimeSeriesModelBase<T>
     /// </remarks>
     protected override void TrainCore(Matrix<T> x, Vector<T> y)
     {
-        // Step 1: Train the mean model
         _meanModel.Train(x, y);
-
-        // Step 2: Calculate residuals from the mean model
-        Vector<T> meanPredictions = _meanModel.Predict(x);
-        _residuals = (Vector<T>)Engine.Subtract(y, meanPredictions);
         _trainingSeries = y.Clone();
         _timeIndexKnown = ArimaEstimation.TryLearnTimeIndex(ArimaEstimation.FirstColumn(x), out _timeIndexStart, out _timeIndexStep);
 
-        // A mean with differencing does not know the level the series starts from: that is no shock to its variance.
-        int startUp = _meanModel is TimeSeriesModelBase<T> mean ? Math.Min(mean.StartUpRows, _residuals.Length) : 0;
-        _residuals.AsWritableSpan().Slice(0, startUp).Fill(NumOps.Zero);
-
-        // Step 3: Initialize GARCH parameters
-        InitializeParameters();
-
-        // Step 4: Estimate GARCH parameters using Maximum Likelihood Estimation
-        EstimateParameters(_residuals);
-
-        // Step 5: Calculate final residuals and conditional variances
-        CalculateResidualsAndVariances(_residuals);
+        double[] series = ArimaEstimation.ToDoubles(y);
+        GarchEstimation.Fit fit = FitWithMean(series, out double[] shocks) ?? FitAroundMean(x, series, out shocks);
+        _rowsWithoutShock = series.Length - shocks.Length;
+        _residuals = ArimaEstimation.ToVector<T>(new double[_rowsWithoutShock].Concat(shocks).ToArray());
+        _backcast = fit.Backcast;
+        _logLikelihood = fit.LogLikelihood;
+        _omega = ArimaEstimation.ToVector<T>(new[] { fit.Omega });
+        _alpha = ArimaEstimation.ToVector<T>(fit.Alpha);
+        _beta = ArimaEstimation.ToVector<T>(fit.Beta);
+        ConstrainParameters(FloorShare * fit.Backcast);
+        CalculateVariances();
 
         // Store learned GARCH parameters as ModelParameters for GetParameters() / serialization
         // Layout: [omega_0, alpha_0..alpha_p, beta_0..beta_q]
         ModelParameters = Vector<T>.Concatenate(_omega, _alpha, _beta);
     }
+
+    // A constant or autoregressive mean is fitted together with the variance equation, as in Python's arch: the turbulent
+    // stretches of the series then count less for the mean than the calm ones.
+    private GarchEstimation.Fit? FitWithMean(double[] series, out double[] shocks)
+    {
+        shocks = Array.Empty<double>();
+        if (_meanModel is not ARIMAModel<T> arima || arima.PlainAutoregression is not (int lags, bool constant)) return null;
+
+        GarchEstimation.Fit fit = Fitted(series, lags, constant);
+        double[] ar = fit.Autoregression;
+
+        // An explosive mean has no level to return to, which the mean model needs; the variance is then fitted around it.
+        if (!ArimaEstimation.IsInvertibleMa(Array.ConvertAll(ar, weight => -weight))) return null;
+
+        double variance = fit.Omega / Math.Max(1e-6, 1.0 - fit.Alpha.Sum() - fit.Beta.Sum());
+        arima.SetAutoregression(fit.Constant, ar, variance);
+        shocks = Enumerable.Range(lags, series.Length - lags)
+            .Select(t => series[t] - fit.Constant - ar.Select((weight, i) => weight * series[t - 1 - i]).Sum()).ToArray();
+        return fit;
+    }
+
+    // Any other mean model keeps its own fit, and the variance equation describes its one-step errors.
+    private GarchEstimation.Fit FitAroundMean(Matrix<T> x, double[] series, out double[] shocks)
+    {
+        double[] expected = ArimaEstimation.ToDoubles(_meanModel.Predict(x));
+        int startUp = _meanModel is TimeSeriesModelBase<T> model ? Math.Min(model.StartUpRows, series.Length) : 0;
+        shocks = Enumerable.Range(startUp, series.Length - startUp).Select(t => series[t] - expected[t]).ToArray();
+        return Fitted(shocks, 0, false);
+    }
+
+    private GarchEstimation.Fit Fitted(double[] series, int lags, bool constant) => GarchEstimation.Estimate(
+        series, lags, constant, _garchOptions.ARCHOrder, _garchOptions.GARCHOrder, FloorShare, _garchOptions.MaxIterations,
+        _garchOptions.Tolerance > 0 ? _garchOptions.Tolerance : 1e-8, TrainingCancellationToken);
 
     /// <summary>
     /// Forecasts the conditional mean <paramref name="steps"/> past the end of <paramref name="history"/>.

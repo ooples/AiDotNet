@@ -6,7 +6,8 @@
   "scipy": "1.18.1",
   "statsmodels": "0.15.0",
   "scikit-learn": "1.10.0",
-  "pandas": "3.1.2"
+  "pandas": "3.1.2",
+  "arch": "9.0.0"
  },
  "cases": {
   "statsmodels.tsa.ar_model.AutoReg(lags=2, trend='c')": {
@@ -6758,7 +6759,7 @@
     }
    ]
   },
-  "GARCH(1,1) Gaussian maximum likelihood, constant mean (scipy.optimize)": {
+  "arch.arch_model(mean='Constant', vol='GARCH', p=1, q=1)": {
    "kind": "univariate",
    "train": [
     8.02126812744,
@@ -6966,50 +6967,52 @@
     -6.75614696327,
     2.01972428142
    ],
-   "dataset": "US quarterly real investment growth (100 x diff log, statsmodels.datasets.macrodata), 1959Q2-2006Q3 train, 2006Q4-2009Q3 holdout; constant mean (the training mean)",
+   "dataset": "US quarterly real investment growth (100 x diff log, statsmodels.datasets.macrodata), 1959Q2-2006Q3 train, 2006Q4-2009Q3 holdout; constant mean",
    "alternatives": [
     {
-     "estimator": "Gaussian GARCH(1,1) maximum likelihood on the demeaned series (scipy L-BFGS-B, Nelder-Mead and BFGS from 22 starts; pre-sample variance = residual sample variance)",
+     "estimator": "arch 9.0.0 arch_model(mean='Constant', vol='GARCH', p=1, q=1), its optimum refined by Nelder-Mead and BFGS",
      "forecast": [
-      1.07919308976,
-      1.07919308976,
-      1.07919308976,
-      1.07919308976,
-      1.07919308976,
-      1.07919308976,
-      1.07919308976,
-      1.07919308976,
-      1.07919308976,
-      1.07919308976,
-      1.07919308976,
-      1.07919308976
+      1.37094857079,
+      1.37094857079,
+      1.37094857079,
+      1.37094857079,
+      1.37094857079,
+      1.37094857079,
+      1.37094857079,
+      1.37094857079,
+      1.37094857079,
+      1.37094857079,
+      1.37094857079,
+      1.37094857079
      ],
      "variance": [
-      9.59653279168,
-      10.7477786496,
-      11.7811426239,
-      12.7086952366,
-      13.5412710479,
-      14.2885952127,
-      14.9593970781,
-      15.5615121491,
-      16.101973614,
-      16.5870944971,
-      17.0225414004,
-      17.4134006938
+      9.57374029935,
+      10.6970002655,
+      11.7111215544,
+      12.6267083461,
+      13.4533344925,
+      14.1996436269,
+      14.8734395461,
+      15.4817678107,
+      16.0309894178,
+      16.5268473144,
+      16.9745264487,
+      17.3787079866
      ],
      "params": {
-      "omega": 2.13388336694,
-      "alpha.L1": 0.188860309464,
-      "beta.L1": 0.708744634913
+      "mu": 1.37094857079,
+      "omega": 2.05346791803,
+      "alpha.L1": 0.202320528009,
+      "beta.L1": 0.700517033612
      },
      "param_se": {
-      "omega": 1.48875333447,
-      "alpha.L1": 0.0866880637012,
-      "beta.L1": 0.127847380883
+      "mu": 0.313172961424,
+      "omega": 1.29625285879,
+      "alpha.L1": 0.102297526285,
+      "beta.L1": 0.125500860378
      },
      "tolerance": {
-      "relative_to_train_sd": 0.0052,
+      "relative_to_train_sd": 0.0054,
       "reason": "both sides maximise the same Gaussian likelihood with quasi-Newton searches (the model stops when a BFGS step gains less than its Tolerance, 1e-6, in log-likelihood; superlinear convergence leaves it within 1e-5 of the maximum); over the parameters within 1e-5 of the maximum log-likelihood the variance forecast moves by at most this many training standard deviations (its gradient against the inverse Hessian)"
      },
      "param_tolerance": {

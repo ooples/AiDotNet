@@ -161,6 +161,22 @@ public partial class ARIMAModel<T> : TimeSeriesModelBase<T>, IRegressionErrorMod
         _arCoefficients.Length + _maCoefficients.Length + _sarCoefficients.Length + _smaCoefficients.Length == 0
         && _fitD == 0 && _fitSeasonalD == 0 && !_fitLinear && _trainingRegressors.Columns == 0;
 
+    // The number of lags and whether there is a constant, for a fit that is nothing but an autoregression of the series itself.
+    internal (int Lags, bool Constant)? PlainAutoregression =>
+        _maCoefficients.Length + _sarCoefficients.Length + _smaCoefficients.Length == 0
+        && _fitD == 0 && _fitSeasonalD == 0 && !_fitLinear && _trainingRegressors.Columns == 0
+            ? (_arCoefficients.Length, _fitConstant)
+            : null;
+
+    // Replaces the coefficients of such a fit: y[t] = constant + sum ar[i] y[t-1-i] + error.
+    internal void SetAutoregression(double constant, double[] ar, double variance)
+    {
+        _arCoefficients = ArimaEstimation.ToVector<T>(ar);
+        if (_fitConstant) _regressionCoefficients = ArimaEstimation.ToVector<T>(new[] { constant / (1.0 - ar.Sum()) });
+        _innovationVariance = variance;
+        _trained = null;
+    }
+
     // Differencing gives up the first values: their level is unknown.
     internal override int StartUpRows => _fitD + (_fitSeasonalD * _fitPeriod);
 
