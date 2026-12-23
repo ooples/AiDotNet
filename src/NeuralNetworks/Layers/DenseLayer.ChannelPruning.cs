@@ -69,4 +69,21 @@ public partial class DenseLayer<T> : IChannelPrunableLayer<T>
         _weightsVelocity = null;
         _biasesVelocity = null;
     }
+
+    void IChannelPrunableLayer<T>.RestoreChannels(IChannelPrunableLayer<T> original)
+    {
+        var full = (DenseLayer<T>)original;
+        var weights = full._weights.Clone();
+        ReplaceTrainableParameter(_weights, weights, PersistentTensorRole.Weights);
+        _weights = weights;
+        if (UseBias)
+        {
+            var biases = full._biases.Clone();
+            ReplaceTrainableParameter(_biases, biases, PersistentTensorRole.Biases);
+            _biases = biases;
+        }
+        _outputSize = full._outputSize;
+        ForgetTrainingState();
+        RestoreDeclaredShapes(full);
+    }
 }
