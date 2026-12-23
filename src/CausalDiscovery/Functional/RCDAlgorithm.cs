@@ -248,7 +248,12 @@ public class RCDAlgorithm<T> : FunctionalBase<T>
         foreach (int unordered in remaining)
             predecessors[unordered] = ordering.ToArray();
 
-        var (raw, standardizedEffects) = EstimateDirectEffects(standardized, predecessors);
+        // The effects are estimated on the centered input data, so each edge weight is in the data's own units
+        // (as DirectLiNGAM and lingam's RCD report them); the threshold still compares the standardized effects.
+        // Centering does not change a slope, but it keeps a column with a large offset and small variation
+        // from looking constant relative to its magnitude.
+        var centeredData = CenterColumns(Tensor<T>.FromMatrix(data)).ToMatrix();
+        var (raw, standardizedEffects) = EstimateDirectEffects(centeredData, predecessors);
         return KeepStandardizedEffectsAbove(raw, standardizedEffects, _threshold);
     }
 
