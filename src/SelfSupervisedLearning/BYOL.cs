@@ -7,39 +7,13 @@ using AiDotNet.Validation;
 namespace AiDotNet.SelfSupervisedLearning;
 
 /// <summary>
-/// BYOL: Bootstrap Your Own Latent - Self-supervised learning without negative samples.
+/// BYOL (Grill et al. 2020): the student predicts what its slowly moving teacher says about the other view, without any wrong answers.
 /// </summary>
-/// <typeparam name="T">The numeric type used for computations.</typeparam>
+/// <typeparam name="T">The numeric type used for computations (typically float or double).</typeparam>
 /// <remarks>
-/// <para><b>For Beginners:</b> BYOL is a breakthrough method that learns representations
-/// without requiring negative samples. It uses an online network that learns to predict
-/// the output of a target network, which is updated as an exponential moving average (EMA)
-/// of the online network.</para>
-///
-/// <para><b>Key innovations:</b></para>
-/// <list type="bullet">
-/// <item><b>No negatives:</b> Unlike SimCLR or MoCo, BYOL doesn't need negative samples</item>
-/// <item><b>Asymmetric architecture:</b> Online has a predictor, target doesn't</item>
-/// <item><b>EMA target:</b> Target network is a slow-moving average of online network</item>
-/// <item><b>Symmetric loss:</b> Both views serve as online and target</item>
-/// </list>
-///
-/// <para><b>Architecture:</b></para>
-/// <code>
-/// Online: encoder → projector → predictor → p
-/// Target: encoder → projector → z (stop-gradient)
-/// Loss: MSE(normalize(p), normalize(z))
-/// </code>
-///
-/// <para><b>Why it doesn't collapse:</b> The combination of the predictor (asymmetry),
-/// EMA updates (target moves slowly), and batch normalization prevents trivial solutions.</para>
-///
-/// <para><b>Reference:</b> Grill et al., "Bootstrap Your Own Latent - A New Approach to
-/// Self-Supervised Learning" (NeurIPS 2020)</para>
-///
-/// <para><b>Best for:</b> Avoiding negative sample mining, asymmetric networks.</para>
-/// <para><b>Pros:</b> No negative samples needed, robust to batch size.</para>
-/// <para><b>Cons:</b> Requires careful design to prevent collapse.</para>
+/// <para>The published learning rate, weight decay and momentum depend on the number of epochs; the defaults follow the paper's
+/// settings for 40, 100, 300 and 1000 epochs.</para>
+/// <para><b>For Beginners:</b> It works with smaller batches than contrastive methods, because no image serves as a wrong answer.</para>
 /// </remarks>
 [ModelDomain(ModelDomain.Vision)]
 [ModelCategory(ModelCategory.NeuralNetwork)]
@@ -48,19 +22,50 @@ namespace AiDotNet.SelfSupervisedLearning;
 [ModelComplexity(ModelComplexity.High)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
 [ResearchPaper("Bootstrap Your Own Latent - A New Approach to Self-Supervised Learning", "https://arxiv.org/abs/2006.07733", Year = 2020, Authors = "Jean-Bastien Grill, Florian Strub, Florent Altché, Corentin Tallec, Pierre Richemond, Elena Buchatskaya, Carl Doersch, Bernardo Avila Pires, Zhaohan Guo, Mohammad Gheshlaghi Azar, Bilal Piot, Koray Kavukcuoglu, Rémi Munos, Michal Valko")]
-public partial class BYOL<T> : SelfSupervisedLearningMethodBase<T>
+public partial class BYOL<T> : TeacherStudentSSL<T>
 {
-    [FrozenParameter]
-    private readonly IMomentumEncoder<T> _targetEncoder;
+    [TrainableParameter]
+    private readonly IProjectorHead<T> _predictor;
 
-    [ParameterAlias(nameof(_projector))]
-    private readonly SymmetricProjector<T> _onlineProjector;
+    /// <summary>Creates BYOL with its published heads.</summary>
+    /// <param name="encoder">The network that learns; its output is <c>[samples, width]</c>.</param>
+    /// <param name="encoderOutputDimension">The width of the encoder's output.</param>
+    /// <param name="config">The settings, or null for the published ones.</param>
+    public BYOL(INeuralNetwork<T> encoder, int encoderOutputDimension, SelfSupervisedLearningConfig<T>? config = null)
+        : this(encoder,
+            Head(encoderOutputDimension, config?.ProjectorLayers ?? 2, config?.ProjectorHiddenDimension, config, 0),
+            Head(config?.ProjectorOutputDimension ?? 256, 2, config?.BYOL?.PredictorHiddenDimension, config, 1), config)
+    {
+    }
 
-    [FrozenParameter]
-    private readonly SymmetricProjector<T> _targetProjector;
-    private readonly BYOLLoss<T> _loss;
-    private readonly SelfSupervisedLearningAugmentationPolicies<T> _augmentation;
-    private readonly double _baseMomentum;
+    /// <summary>Creates BYOL with heads of your own.</summary>
+    /// <param name="encoder">The network that learns.</param>
+    /// <param name="projector">The projector.</param>
+    /// <param name="predictor">The predictor, as wide at its input and output as the projector's output.</param>
+    /// <param name="config">The settings, or null for the published ones.</param>
+    public BYOL(INeuralNetwork<T> encoder, IProjectorHead<T> projector, IProjectorHead<T> predictor, SelfSupervisedLearningConfig<T>? config = null)
+        : base(encoder, projector, config, config?.BYOL?.BaseMomentum ?? PublishedMomentum(config?.PretrainingEpochs ?? 1000),
+            config?.BYOL?.FinalMomentum ?? 1)
+    {
+        Guard.NotNull(predictor);
+        _predictor = predictor;
+    }
+
+    private static double PublishedMomentum(int epochs) => epochs <= 40 ? 0.97 : epochs <= 300 ? 0.99 : 0.996;
+
+    private static IProjectorHead<T> Head(int width, int layers, int? hidden, SelfSupervisedLearningConfig<T>? config, int part)
+        => new MLPProjector<T>(width, new ProjectionHeadOptions
+        {
+            Layers = layers,
+            HiddenDimension = hidden ?? 4096,
+            OutputDimension = config?.ProjectorOutputDimension ?? 256,
+            HiddenBias = true,
+            OutputBias = false,
+            HiddenNormalization = ProjectionHeadNormalization.BatchNorm,
+            OutputNormalization = ProjectionHeadNormalization.None,
+            Initialization = ProjectionHeadInitialization.TruncatedNormalByInputs,
+            Seed = config?.Seed is { } seed ? Mix(seed, part) : null,
+        });
 
     /// <inheritdoc />
     public override string Name => "BYOL";
@@ -69,132 +74,49 @@ public partial class BYOL<T> : SelfSupervisedLearningMethodBase<T>
     public override SelfSupervisedLearningMethodCategory Category => SelfSupervisedLearningMethodCategory.NonContrastive;
 
     /// <inheritdoc />
-    public override bool RequiresMemoryBank => false;
+    protected override ViewAugmentation FirstView => SelfSupervisedLearningAugmentationPolicies<T>.BYOLFirst;
 
     /// <inheritdoc />
-    public override bool UsesMomentumEncoder => true;
+    protected override ViewAugmentation SecondView => SelfSupervisedLearningAugmentationPolicies<T>.BYOLSecond;
 
-    /// <summary>
-    /// Initializes a new instance of the BYOL class.
-    /// </summary>
-    /// <param name="encoder">The online encoder network.</param>
-    /// <param name="targetEncoder">The target encoder (momentum-updated copy).</param>
-    /// <param name="onlineProjector">Symmetric projector with predictor for online network.</param>
-    /// <param name="targetProjector">Symmetric projector (no predictor) for target network.</param>
-    /// <param name="config">Optional SSL configuration.</param>
-    public BYOL(
-        INeuralNetwork<T> encoder,
-        IMomentumEncoder<T> targetEncoder,
-        SymmetricProjector<T> onlineProjector,
-        SymmetricProjector<T> targetProjector,
-        SelfSupervisedLearningConfig<T>? config = null)
-        : base(encoder, onlineProjector, config ?? new SelfSupervisedLearningConfig<T>())
+    /// <inheritdoc />
+    protected override SelfSupervisedLearningRecipe Recipe
     {
-        Guard.NotNull(targetEncoder);
-        _targetEncoder = targetEncoder;
-        Guard.NotNull(onlineProjector);
-        _onlineProjector = onlineProjector;
-        Guard.NotNull(targetProjector);
-        _targetProjector = targetProjector;
-
-        if (!_onlineProjector.HasPredictor)
-            throw new ArgumentException("Online projector must have a predictor head", nameof(onlineProjector));
-
-        var byolConfig = _config.BYOL ?? new BYOLConfig();
-        _baseMomentum = byolConfig.BaseMomentum ?? 0.996;
-
-        _loss = new BYOLLoss<T>();
-        _augmentation = new SelfSupervisedLearningAugmentationPolicies<T>(_config.Seed);
-    }
-
-    private void UpdateTargetProjector()
-    {
-        // The online head also contains a predictor; only its leading projector tensors belong to the target.
-        ProjectorParameterTransfer<T>.Update(_onlineProjector, _targetProjector, _targetEncoder.Momentum,
-            leadingProjectorOnly: true);
+        get
+        {
+            int epochs = _config.PretrainingEpochs ?? 1000;
+            return new SelfSupervisedLearningRecipe
+            {
+                Optimizer = SelfSupervisedLearningOptimizerType.LARS,
+                Epochs = 1000,
+                BatchSize = 4096,
+                LearningRate = epochs <= 100 ? 0.45 : epochs <= 300 ? 0.3 : 0.2,
+                WeightDecay = epochs <= 300 ? 1e-6 : 1.5e-6,
+                WarmupEpochs = 10,
+            };
+        }
     }
 
     /// <inheritdoc />
-    /// <remarks>
-    /// Grill et al. 2020, Eq. 2: the online network predicts the target network's projection of the other view,
-    /// L = ||normalize(q(z(v1))) - normalize(sg(z'(v2)))||^2, symmetrized by swapping the views. The target branch
-    /// (momentum encoder and target projector) receives no gradient; it follows by EMA after each step.
-    /// </remarks>
     protected override Tensor<T> ComputeObjective(Tensor<T> view1, Tensor<T> view2)
     {
-        var p1 = _onlineProjector.Predict(_onlineProjector.Project(EncodeForTraining(view1)));
-        var p2 = _onlineProjector.Predict(_onlineProjector.Project(EncodeForTraining(view2)));
-        var t1 = Engine.StopGradient(_targetProjector.Project(_targetEncoder.Encode(view1)));
-        var t2 = Engine.StopGradient(_targetProjector.Project(_targetEncoder.Encode(view2)));
-        return Engine.TensorAdd(_loss.ComputeLoss(p1, t2), _loss.ComputeLoss(p2, t1));
+        var prediction1 = _predictor.Project(Projector.Project(EncodeForTraining(view1)));
+        var prediction2 = _predictor.Project(Projector.Project(EncodeForTraining(view2)));
+        var loss = new BYOLLoss<T>();
+        return Engine.TensorAdd(
+            loss.ComputeLoss(prediction1, ForwardTeacher(view2)), loss.ComputeLoss(prediction2, ForwardTeacher(view1)));
     }
 
     /// <inheritdoc />
-    /// <remarks>The target network follows the online one by EMA at the scheduled momentum.</remarks>
-    protected override void AfterOptimizerStep()
-    {
-        _targetEncoder.UpdateFromMainEncoder(_encoder);
-        UpdateTargetProjector();
-    }
+    protected override IReadOnlyList<Tensor<T>> GetOnlineTrainableTensors()
+        => base.GetOnlineTrainableTensors().Concat(_predictor.GetTrainableTensors()).ToList();
+
+    private protected override IEnumerable<Tensor<T>> GetStateTensors() => base.GetStateTensors().Concat(_predictor.GetBuffers());
 
     /// <inheritdoc />
-    protected override (Tensor<T> View1, Tensor<T> View2) AugmentViews(
-        SelfSupervisedLearningAugmentationPolicies<T> policies, Tensor<T> batch) => _augmentation.ApplyBYOL(batch);
-
-    /// <inheritdoc />
-    /// <remarks>The paper trains with LARS (Sec. 3.3).</remarks>
-    protected override SelfSupervisedLearningOptimizerType DefaultOptimizerType => SelfSupervisedLearningOptimizerType.LARS;
-
-    /// <inheritdoc />
-    public override void OnEpochStart(int epochNumber)
+    public override void SetTrainingMode(bool isTraining)
     {
-        base.OnEpochStart(epochNumber);
-
-        // Update momentum schedule (cosine from base to 1.0)
-        var byolConfig = _config.BYOL ?? new BYOLConfig();
-        var totalEpochs = _config.PretrainingEpochs ?? 300;
-
-        var newMomentum = MomentumEncoder<T>.ScheduleMomentum(
-            _baseMomentum, 1.0, epochNumber, totalEpochs);
-
-        _targetEncoder.SetMomentum(newMomentum);
-    }
-
-    /// <summary>
-    /// Creates a BYOL instance with default configuration.
-    /// </summary>
-    /// <param name="encoder">The backbone encoder.</param>
-    /// <param name="createEncoderCopy">Function to create a copy of the encoder for target.</param>
-    /// <param name="encoderOutputDim">Output dimension of the encoder.</param>
-    /// <param name="projectionDim">Dimension of the projection space (default: 256).</param>
-    /// <param name="hiddenDim">Hidden dimension of the projector MLP (default: 4096).</param>
-    /// <returns>A configured BYOL instance.</returns>
-    public static BYOL<T> Create(
-        INeuralNetwork<T> encoder,
-        Func<INeuralNetwork<T>, INeuralNetwork<T>> createEncoderCopy,
-        int encoderOutputDim,
-        int projectionDim = 256,
-        int hiddenDim = 4096)
-    {
-        // Create projectors
-        var onlineProjector = new SymmetricProjector<T>(
-            encoderOutputDim, hiddenDim, projectionDim, predictorHiddenDim: hiddenDim);
-        var targetProjector = new SymmetricProjector<T>(
-            encoderOutputDim, hiddenDim, projectionDim, predictorHiddenDim: 0);
-
-        // Copy projector parameters (without predictor)
-        CopyProjectorToTarget(onlineProjector, targetProjector);
-
-        // Create target encoder
-        var encoderCopy = createEncoderCopy(encoder);
-        var targetEncoder = new MomentumEncoder<T>(encoderCopy, 0.996);
-
-        return new BYOL<T>(encoder, targetEncoder, onlineProjector, targetProjector);
-    }
-
-    private static void CopyProjectorToTarget(
-        SymmetricProjector<T> online, SymmetricProjector<T> target)
-    {
-        ProjectorParameterTransfer<T>.Copy(online, target, leadingProjectorOnly: true);
+        base.SetTrainingMode(isTraining);
+        _predictor.SetTrainingMode(isTraining);
     }
 }

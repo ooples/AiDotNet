@@ -1,69 +1,55 @@
-using AiDotNet.Helpers;
 using AiDotNet.Attributes;
+using AiDotNet.Enums;
 using AiDotNet.Interfaces;
+using AiDotNet.SelfSupervisedLearning.Losses;
 using AiDotNet.Validation;
 
 namespace AiDotNet.SelfSupervisedLearning;
 
 /// <summary>
-/// Base class for teacher-student self-supervised learning methods.
+/// Base class of the methods in which a slowly following copy of the encoder, the teacher, gives the targets.
 /// </summary>
-/// <typeparam name="T">The numeric type used for computations.</typeparam>
+/// <typeparam name="T">The numeric type used for computations (typically float or double).</typeparam>
 /// <remarks>
-/// <para><b>For Beginners:</b> Teacher-student SSL methods use two networks:
-/// a student that learns from gradients and a teacher that provides targets.
-/// The teacher is typically updated as an exponential moving average (EMA)
-/// of the student, providing stable learning targets.</para>
-///
-/// <para><b>Common components:</b></para>
-/// <list type="bullet">
-/// <item><b>Student network:</b> Trained with backpropagation</item>
-/// <item><b>Teacher network:</b> Updated with EMA (momentum encoder)</item>
-/// <item><b>Centering:</b> Prevents collapse by centering teacher outputs</item>
-/// <item><b>Multi-crop:</b> Uses multiple augmented views of different sizes</item>
-/// </list>
-///
-/// <para><b>Methods using this pattern:</b> DINO, iBOT, EsViT, DINOv2</para>
+/// <para>After every step the teacher's weights move towards the student's: <c>teacher = m * teacher + (1 - m) * student</c>.</para>
+/// <para><b>For Beginners:</b> The teacher is an average of the student's recent past, which makes its answers steadier.</para>
 /// </remarks>
 public abstract partial class TeacherStudentSSL<T> : SelfSupervisedLearningMethodBase<T>
 {
-    /// <summary>
-    /// The teacher encoder (momentum-updated copy of student).
-    /// </summary>
+    /// <summary>The teacher's encoder.</summary>
     [FrozenParameter]
     protected readonly IMomentumEncoder<T> TeacherEncoder;
 
-    /// <summary>
-    /// The teacher projection head.
-    /// </summary>
+    /// <summary>The teacher's projector.</summary>
     [FrozenParameter]
     protected readonly IProjectorHead<T> TeacherProjector;
 
-    /// <summary>
-    /// Centering mechanism to prevent collapse.
-    /// </summary>
-    [Buffer]
-    protected readonly CenteringMechanism<T> Centering;
-
-    /// <summary>
-    /// Base momentum value for teacher updates.
-    /// </summary>
+    /// <summary>The momentum at the start of training.</summary>
     protected readonly double BaseMomentum;
 
-    /// <summary>
-    /// Augmentation policies for creating views.
-    /// </summary>
-    protected readonly SelfSupervisedLearningAugmentationPolicies<T> Augmentation;
+    /// <summary>The momentum at the end of training, reached along a cosine.</summary>
+    protected readonly double FinalMomentum;
 
-    /// <summary>
-    /// Number of global crops (larger views used by both student and teacher).
-    /// </summary>
-    protected int NumGlobalCrops { get; set; } = 2;
-
-    /// <summary>
-    /// Number of local crops (smaller views used by student only).
-    /// </summary>
-    protected int NumLocalCrops { get; set; } = 0;
+    /// <summary>Creates the student and its teacher, a copy of it.</summary>
+    /// <param name="encoder">The student's encoder.</param>
+    /// <param name="projector">The student's projector.</param>
+    /// <param name="config">The settings, or null for the published ones.</param>
+    /// <param name="baseMomentum">The momentum at the start.</param>
+    /// <param name="finalMomentum">The momentum at the end.</param>
+    /// <param name="teacherProjector">The teacher's projector; null for a copy of the student's. Its tensors must be the first ones of
+    /// the student's.</param>
+    protected TeacherStudentSSL(INeuralNetwork<T> encoder, IProjectorHead<T> projector, SelfSupervisedLearningConfig<T>? config,
+        double baseMomentum, double finalMomentum, IProjectorHead<T>? teacherProjector = null)
+        : base(encoder, projector, config)
+    {
+        Guard.NotNull(projector);
+        if (!(finalMomentum >= 0 && finalMomentum <= 1))
+            throw new ArgumentOutOfRangeException(nameof(finalMomentum), finalMomentum, "The momentum must be from 0 to 1.");
+        TeacherEncoder = new MomentumEncoder<T>((INeuralNetwork<T>)encoder.DeepCopy(), baseMomentum);
+        TeacherProjector = teacherProjector ?? projector.Clone();
+        BaseMomentum = baseMomentum;
+        FinalMomentum = finalMomentum;
+    }
 
     /// <inheritdoc />
     public override bool UsesMomentumEncoder => true;
@@ -71,117 +57,40 @@ public abstract partial class TeacherStudentSSL<T> : SelfSupervisedLearningMetho
     /// <inheritdoc />
     public override bool RequiresMemoryBank => false;
 
-    /// <summary>
-    /// The local crops of the current training step, seen by the student only (empty without multi-crop, or when the
-    /// step's views were supplied precomputed).
-    /// </summary>
-    protected IReadOnlyList<Tensor<T>> LocalViews { get; private set; } = Array.Empty<Tensor<T>>();
+    /// <summary>Gets the teacher's momentum at the current step.</summary>
+    public double TeacherMomentum => BaseMomentum == FinalMomentum
+        ? BaseMomentum
+        : SelfSupervisedLearningRecipe.Cosine(BaseMomentum, FinalMomentum, Progress);
 
-    /// <inheritdoc />
-    protected override (Tensor<T> View1, Tensor<T> View2) CreateViews(
-        Tensor<T> batch, SelfSupervisedLearningAugmentationContext<T>? augmentationContext)
+    private protected override void OnEncoderInitialized(Tensor<T> view)
     {
-        LocalViews = Array.Empty<Tensor<T>>();
-        return base.CreateViews(batch, augmentationContext);
+        TeacherEncoder.Encoder.Predict(view);
+        TeacherEncoder.CopyFromMainEncoder(_encoder);
     }
 
-    /// <inheritdoc />
-    /// <remarks>
-    /// Multi-crop (Caron et al. 2021, Sec. 3.1): two global crops, which both networks see, and
-    /// <see cref="NumLocalCrops"/> local crops (5-50% of the image, resized to the input size the encoder takes), which
-    /// only the student sees; they are kept in <see cref="LocalViews"/>.
-    /// </remarks>
-    protected override (Tensor<T> View1, Tensor<T> View2) AugmentViews(
-        SelfSupervisedLearningAugmentationPolicies<T> policies, Tensor<T> batch)
-    {
-        var (globalViews, localViews) = Augmentation.ApplyDINO(batch, 2, NumLocalCrops);
-        LocalViews = localViews;
-        return (globalViews[0], globalViews[1]);
-    }
-
-    /// <inheritdoc />
-    /// <remarks>The teacher (encoder and projector) follows the student by EMA.</remarks>
-    protected override void AfterOptimizerStep() => UpdateTeacher();
-
-    /// <inheritdoc />
-    /// <remarks>The paper trains with AdamW (Sec. 4).</remarks>
-    protected override SelfSupervisedLearningOptimizerType DefaultOptimizerType => SelfSupervisedLearningOptimizerType.AdamW;
-
-    /// <inheritdoc />
-    protected override double DefaultLearningRate => 5e-4;
-
-    /// <summary>
-    /// Initializes a new instance of the TeacherStudentSSL class.
-    /// </summary>
-    /// <param name="studentEncoder">The student encoder network.</param>
-    /// <param name="teacherEncoder">The teacher encoder (momentum-updated).</param>
-    /// <param name="studentProjector">Projection head for student.</param>
-    /// <param name="teacherProjector">Projection head for teacher.</param>
-    /// <param name="outputDim">Output dimension for centering.</param>
-    /// <param name="config">Optional SSL configuration.</param>
-    protected TeacherStudentSSL(
-        INeuralNetwork<T> studentEncoder,
-        IMomentumEncoder<T> teacherEncoder,
-        IProjectorHead<T> studentProjector,
-        IProjectorHead<T> teacherProjector,
-        int outputDim,
-        SelfSupervisedLearningConfig<T>? config = null)
-        : base(studentEncoder, studentProjector, config ?? new SelfSupervisedLearningConfig<T>())
-    {
-        Guard.NotNull(teacherEncoder);
-        TeacherEncoder = teacherEncoder;
-        Guard.NotNull(teacherProjector);
-        TeacherProjector = teacherProjector;
-
-        BaseMomentum = teacherEncoder.Momentum;
-        Centering = new CenteringMechanism<T>(outputDim);
-        Augmentation = new SelfSupervisedLearningAugmentationPolicies<T>(_config.Seed);
-    }
-
-    /// <summary>
-    /// Performs forward pass through student network.
-    /// </summary>
-    protected virtual Tensor<T> ForwardStudent(Tensor<T> view)
-    {
-        var h = EncodeForTraining(view);
-        var projector = _projector ?? throw new InvalidOperationException("Projector has not been initialized.");
-        return projector.Project(h);
-    }
-
-    /// <summary>
-    /// Performs forward pass through teacher network (no gradients).
-    /// </summary>
+    /// <summary>Encodes and projects a view with the teacher, without gradients.</summary>
+    /// <param name="view">The view.</param>
     protected virtual Tensor<T> ForwardTeacher(Tensor<T> view)
     {
-        var h = TeacherEncoder.Encode(view);
-        var z = TeacherProjector.Project(h);
-        return StopGradient<T>.Detach(z);
+        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        return TeacherProjector.Project(TeacherEncoder.Encode(view));
     }
 
-    /// <summary>
-    /// Updates teacher network with EMA from student.
-    /// </summary>
+    /// <summary>Moves the teacher towards the student.</summary>
     protected virtual void UpdateTeacher()
     {
-        // Update teacher encoder
+        TeacherEncoder.SetMomentum(TeacherMomentum);
         TeacherEncoder.UpdateFromMainEncoder(_encoder);
-
-        ProjectorParameterTransfer<T>.Update(
-            _projector ?? throw new InvalidOperationException("Projector has not been initialized."),
-            TeacherProjector, TeacherEncoder.Momentum);
+        ProjectorParameterTransfer<T>.Update(Projector, TeacherProjector, TeacherMomentum, leadingProjectorOnly: true);
     }
 
     /// <inheritdoc />
-    public override void OnEpochStart(int epochNumber)
-    {
-        base.OnEpochStart(epochNumber);
+    protected override void AfterOptimizerStep() => UpdateTeacher();
 
-        // Update momentum schedule (cosine from base to 1.0)
-        var totalEpochs = _config.PretrainingEpochs ?? 300;
-        var newMomentum = MomentumEncoder<T>.ScheduleMomentum(
-            BaseMomentum, 1.0, epochNumber, totalEpochs);
+    internal INeuralNetwork<T> TeacherNetwork => TeacherEncoder.Encoder;
 
-        TeacherEncoder.SetMomentum(newMomentum);
-    }
+    internal IProjectorHead<T> TeacherHead => TeacherProjector;
 
+    private protected override IEnumerable<Tensor<T>> GetStateTensors()
+        => base.GetStateTensors().Concat(TeacherProjector.GetBuffers());
 }

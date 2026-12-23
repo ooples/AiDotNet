@@ -1,57 +1,40 @@
 namespace AiDotNet.SelfSupervisedLearning;
 
-/// <summary>
-/// BYOL-specific configuration settings.
-/// </summary>
+/// <summary>Settings of <see cref="BYOL{T}"/>. A value left at null takes the published one.</summary>
 /// <remarks>
-/// <para><b>For Beginners:</b> BYOL (Bootstrap Your Own Latent) learns without negative samples
-/// by using an asymmetric architecture with a predictor network.</para>
+/// <para><b>For Beginners:</b> The momentum says how slowly the teacher follows the student.</para>
 /// </remarks>
 public class BYOLConfig
 {
-    /// <summary>
-    /// Gets or sets the base momentum for the target encoder.
-    /// </summary>
-    /// <remarks>
-    /// <para>Default: <c>0.996</c></para>
-    /// <para>BYOL typically schedules momentum from 0.996 to 1.0 during training.</para>
-    /// </remarks>
+    /// <summary>Gets or sets the momentum at the start. Default: 0.996, 0.99 up to 300 epochs and 0.97 up to 40.</summary>
     public double? BaseMomentum { get; set; }
 
-    /// <summary>
-    /// Gets or sets the final momentum (for momentum scheduling).
-    /// </summary>
-    /// <remarks>
-    /// <para>Default: <c>1.0</c></para>
-    /// </remarks>
+    /// <summary>Gets or sets the momentum at the end, reached along a cosine. Default: 1.</summary>
     public double? FinalMomentum { get; set; }
 
-    /// <summary>
-    /// Gets or sets the hidden dimension of the predictor MLP.
-    /// </summary>
-    /// <remarks>
-    /// <para>Default: <c>4096</c></para>
-    /// </remarks>
+    /// <summary>Gets or sets the width of the predictor's hidden layer. Default: 4096.</summary>
     public int? PredictorHiddenDimension { get; set; }
 
-    /// <summary>
-    /// Gets or sets the output dimension of the predictor.
-    /// </summary>
-    /// <remarks>
-    /// <para>Default: <c>256</c></para>
-    /// </remarks>
-    public int? PredictorOutputDimension { get; set; }
-
-    /// <summary>
-    /// Gets the configuration as a dictionary.
-    /// </summary>
+    /// <summary>Gets the settings that were set, as a dictionary.</summary>
     public IDictionary<string, object> GetConfiguration()
     {
         var config = new Dictionary<string, object>();
         if (BaseMomentum.HasValue) config["baseMomentum"] = BaseMomentum.Value;
         if (FinalMomentum.HasValue) config["finalMomentum"] = FinalMomentum.Value;
         if (PredictorHiddenDimension.HasValue) config["predictorHiddenDimension"] = PredictorHiddenDimension.Value;
-        if (PredictorOutputDimension.HasValue) config["predictorOutputDimension"] = PredictorOutputDimension.Value;
         return config;
+    }
+
+    /// <summary>Creates a copy of these settings.</summary>
+    public BYOLConfig Clone() => (BYOLConfig)MemberwiseClone();
+
+    /// <summary>Throws when a value is outside its range.</summary>
+    public void Validate()
+    {
+        if (BaseMomentum is { } givenBaseMomentum && !(givenBaseMomentum >= 0 && givenBaseMomentum <= 1))
+            throw new ArgumentOutOfRangeException(nameof(BaseMomentum), givenBaseMomentum, "The value must be from 0 to 1.");
+        if (FinalMomentum is { } givenFinalMomentum && !(givenFinalMomentum >= 0 && givenFinalMomentum <= 1))
+            throw new ArgumentOutOfRangeException(nameof(FinalMomentum), givenFinalMomentum, "The value must be from 0 to 1.");
+        SelfSupervisedLearningConfig<double>.RequirePositive(PredictorHiddenDimension, nameof(PredictorHiddenDimension));
     }
 }

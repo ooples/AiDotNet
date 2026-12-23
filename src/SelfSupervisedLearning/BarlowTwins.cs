@@ -2,45 +2,17 @@ using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Interfaces;
 using AiDotNet.SelfSupervisedLearning.Losses;
+using AiDotNet.Validation;
 
 namespace AiDotNet.SelfSupervisedLearning;
 
 /// <summary>
-/// Barlow Twins: Self-Supervised Learning via Redundancy Reduction.
+/// Barlow Twins (Zbontar et al. 2021): the correlations between the outputs for two views should form the identity, so that every output
+/// agrees between the views and no two outputs say the same.
 /// </summary>
-/// <typeparam name="T">The numeric type used for computations.</typeparam>
+/// <typeparam name="T">The numeric type used for computations (typically float or double).</typeparam>
 /// <remarks>
-/// <para><b>For Beginners:</b> Barlow Twins learns representations by making the
-/// cross-correlation matrix between embeddings of two augmented views close to the
-/// identity matrix. This achieves both invariance (diagonal = 1) and reduces
-/// redundancy between features (off-diagonal = 0).</para>
-///
-/// <para><b>Key innovations:</b></para>
-/// <list type="bullet">
-/// <item><b>No negatives:</b> Unlike contrastive methods, doesn't need negative samples</item>
-/// <item><b>No momentum encoder:</b> Uses a simpler symmetric architecture</item>
-/// <item><b>Decorrelation:</b> Explicitly reduces redundancy between feature dimensions</item>
-/// <item><b>No asymmetry:</b> Both branches are identical (no predictor needed)</item>
-/// </list>
-///
-/// <para><b>Loss components:</b></para>
-/// <list type="bullet">
-/// <item><b>Invariance term:</b> Makes diagonal elements = 1 (same view features match)</item>
-/// <item><b>Redundancy reduction:</b> Makes off-diagonal elements = 0 (decorrelation)</item>
-/// </list>
-///
-/// <para><b>Cross-correlation matrix:</b></para>
-/// <code>
-/// C_ij = (1/N) * Σ_b z1[b,i] * z2[b,j]
-/// Loss = Σ_i (1 - C_ii)² + λ * Σ_i Σ_{j≠i} C_ij²
-/// </code>
-///
-/// <para><b>Reference:</b> Zbontar et al., "Barlow Twins: Self-Supervised Learning via
-/// Redundancy Reduction" (ICML 2021)</para>
-///
-/// <para><b>Best for:</b> Interpretable approach, avoiding collapse naturally.</para>
-/// <para><b>Pros:</b> Interpretable loss, naturally avoids collapse, no negative samples.</para>
-/// <para><b>Cons:</b> Requires careful scaling of loss terms.</para>
+/// <para><b>For Beginners:</b> It needs neither wrong answers nor a teacher, and profits from a very wide projector.</para>
 /// </remarks>
 [ModelDomain(ModelDomain.Vision)]
 [ModelCategory(ModelCategory.NeuralNetwork)]
@@ -51,8 +23,34 @@ namespace AiDotNet.SelfSupervisedLearning;
 [ResearchPaper("Barlow Twins: Self-Supervised Learning via Redundancy Reduction", "https://arxiv.org/abs/2103.03230", Year = 2021, Authors = "Jure Zbontar, Li Jing, Ishan Misra, Yann LeCun, Stéphane Deny")]
 public class BarlowTwins<T> : SelfSupervisedLearningMethodBase<T>
 {
-    private readonly BarlowTwinsLoss<T> _loss;
-    private readonly SelfSupervisedLearningAugmentationPolicies<T> _augmentation;
+    /// <summary>Creates Barlow Twins with its published projector.</summary>
+    /// <param name="encoder">The network that learns; its output is <c>[samples, width]</c>.</param>
+    /// <param name="encoderOutputDimension">The width of the encoder's output.</param>
+    /// <param name="config">The settings, or null for the published ones.</param>
+    public BarlowTwins(INeuralNetwork<T> encoder, int encoderOutputDimension, SelfSupervisedLearningConfig<T>? config = null)
+        : this(encoder, new MLPProjector<T>(encoderOutputDimension, new ProjectionHeadOptions
+        {
+            Layers = config?.ProjectorLayers ?? 3,
+            HiddenDimension = config?.ProjectorHiddenDimension ?? 8192,
+            OutputDimension = config?.ProjectorOutputDimension ?? 8192,
+            HiddenBias = false,
+            OutputBias = false,
+            HiddenNormalization = ProjectionHeadNormalization.BatchNorm,
+            OutputNormalization = ProjectionHeadNormalization.None,
+            Seed = config?.Seed,
+        }), config)
+    {
+    }
+
+    /// <summary>Creates Barlow Twins with a projector of your own.</summary>
+    /// <param name="encoder">The network that learns.</param>
+    /// <param name="projector">The projector.</param>
+    /// <param name="config">The settings, or null for the published ones.</param>
+    public BarlowTwins(INeuralNetwork<T> encoder, IProjectorHead<T> projector, SelfSupervisedLearningConfig<T>? config = null)
+        : base(encoder, projector, config)
+    {
+        Guard.NotNull(projector);
+    }
 
     /// <inheritdoc />
     public override string Name => "Barlow Twins";
@@ -66,74 +64,41 @@ public class BarlowTwins<T> : SelfSupervisedLearningMethodBase<T>
     /// <inheritdoc />
     public override bool UsesMomentumEncoder => false;
 
-    /// <summary>
-    /// Gets the lambda (redundancy reduction weight) used in the loss.
-    /// </summary>
-    public double Lambda => _loss.Lambda;
+    /// <inheritdoc />
+    protected override bool ObjectiveSpansWorkers => true;
 
-    /// <summary>
-    /// Initializes a new instance of the BarlowTwins class.
-    /// </summary>
-    /// <param name="encoder">The encoder network (shared between both branches).</param>
-    /// <param name="projector">Projection head (typically 3-layer MLP with 8192 output dim).</param>
-    /// <param name="config">Optional SSL configuration.</param>
-    public BarlowTwins(
-        INeuralNetwork<T> encoder,
-        IProjectorHead<T> projector,
-        SelfSupervisedLearningConfig<T>? config = null)
-        : base(encoder, projector, config ?? new SelfSupervisedLearningConfig<T>())
+    /// <inheritdoc />
+    protected override ViewAugmentation FirstView => SelfSupervisedLearningAugmentationPolicies<T>.BYOLFirst;
+
+    /// <inheritdoc />
+    protected override ViewAugmentation SecondView => SelfSupervisedLearningAugmentationPolicies<T>.BYOLSecond;
+
+    /// <inheritdoc />
+    protected override SelfSupervisedLearningRecipe Recipe => new()
     {
-        var btConfig = _config.BarlowTwins ?? new BarlowTwinsConfig();
-        var lambda = btConfig.Lambda ?? 0.0051; // Default from paper
+        Optimizer = SelfSupervisedLearningOptimizerType.LARS,
+        Epochs = 1000,
+        BatchSize = 2048,
+        LearningRate = 0.2,
+        BiasLearningRateFactor = 0.0048 / 0.2,
+        FinalLearningRateShare = 0.001,
+        WeightDecay = 1e-6,
+        WarmupEpochs = 10,
+    };
 
-        _loss = new BarlowTwinsLoss<T>(lambda);
-        _augmentation = new SelfSupervisedLearningAugmentationPolicies<T>(_config.Seed);
+    /// <inheritdoc />
+    protected override Tensor<T> ComputeObjective(Tensor<T> view1, Tensor<T> view2)
+    {
+        var first = Standardize(Projector.Project(EncodeForTraining(view1)));
+        var second = Standardize(Projector.Project(EncodeForTraining(view2)));
+        return new BarlowTwinsLoss<T>(_config.BarlowTwins?.Lambda ?? 0.0051, normalize: false)
+            .ComputeLoss(GatherRows(first), GatherRows(second));
     }
 
-    /// <inheritdoc />
-    /// <remarks>
-    /// Zbontar et al. 2021, Sec. 2: the cross-correlation of the two views' projections is driven to the identity
-    /// (invariance on the diagonal, redundancy reduction off it).
-    /// </remarks>
-    protected override Tensor<T> ComputeObjective(Tensor<T> view1, Tensor<T> view2) =>
-        _loss.ComputeLoss(Projector.Project(EncodeForTraining(view1)), Projector.Project(EncodeForTraining(view2)));
-
-    /// <inheritdoc />
-    /// <remarks>Barlow Twins uses BYOL's augmentation pipeline (Sec. 4).</remarks>
-    protected override (Tensor<T> View1, Tensor<T> View2) AugmentViews(
-        SelfSupervisedLearningAugmentationPolicies<T> policies, Tensor<T> batch) => _augmentation.ApplyBYOL(batch);
-
-    /// <inheritdoc />
-    /// <remarks>The paper trains with LARS (Sec. 4).</remarks>
-    protected override SelfSupervisedLearningOptimizerType DefaultOptimizerType => SelfSupervisedLearningOptimizerType.LARS;
-
-    /// <summary>
-    /// Creates a Barlow Twins instance with default configuration.
-    /// </summary>
-    /// <param name="encoder">The backbone encoder.</param>
-    /// <param name="encoderOutputDim">Output dimension of the encoder.</param>
-    /// <param name="projectionDim">Dimension of the projection space (default: 8192).</param>
-    /// <param name="hiddenDim">Hidden dimension of the projector MLP (default: 8192).</param>
-    /// <param name="lambda">Redundancy reduction weight (default: 0.0051).</param>
-    /// <returns>A configured Barlow Twins instance.</returns>
-    public static BarlowTwins<T> Create(
-        INeuralNetwork<T> encoder,
-        int encoderOutputDim,
-        int projectionDim = 8192,
-        int hiddenDim = 8192,
-        double lambda = 0.0051)
+    // Batch normalization without weights, as in the published loss.
+    private static Tensor<T> Standardize(Tensor<T> output)
     {
-        // Barlow Twins uses a 3-layer projector with large dimensions
-        var projector = new MLPProjector<T>(
-            encoderOutputDim, hiddenDim, projectionDim, useBatchNormOnOutput: true);
-
-        var config = new SelfSupervisedLearningConfig<T>
-        {
-            BarlowTwins = new BarlowTwinsConfig { Lambda = lambda }
-        };
-
-        return new BarlowTwins<T>(encoder, projector, config);
-    
-
-}
+        int width = output.Shape[1];
+        return Engine.BatchNorm(output, Tensor<T>.CreateDefault(new[] { width }, NumOps.One), new Tensor<T>(new[] { width }), 1e-5, out _, out _);
+    }
 }

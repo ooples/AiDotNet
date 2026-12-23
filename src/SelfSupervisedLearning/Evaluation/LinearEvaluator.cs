@@ -235,16 +235,25 @@ public class LinearEvaluator<T>
 
     private Tensor<T> ExtractBatch(Tensor<T> data, int startIdx, int batchSize)
     {
-        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
-        var dim = data.Shape[1];
-        return Engine.TensorSlice(data, new[] { startIdx, 0 }, new[] { batchSize, dim });
+        return SampleRows.Take(data, startIdx, batchSize);
     }
 
     private Tensor<T> ExtractFeatures(Tensor<T> input)
     {
-        // Encoder is frozen - use Predict for inference without gradients
-        return _encoder.Predict(input);
+        if (_dataIsEncoded) return input;
+        _encoder.SetTrainingMode(false);
+        var output = _encoder.Predict(input);
+        return output.Rank == 2 ? output : output.Contiguous().Reshape(output.Shape[0], output.Length / output.Shape[0]);
     }
+
+    // The data given to Train is the encoder's output already, which a frozen encoder needs to compute only once.
+    [AiDotNet.Attributes.Scratch]
+    private bool _dataIsEncoded;
+
+    internal static LinearEvalResult<T> TrainOnFeatures(INeuralNetwork<T> encoder, Tensor<T> training, int[] trainingLabels,
+        Tensor<T> validation, int[] validationLabels, int classes, int epochs)
+        => new LinearEvaluator<T>(encoder, training.Shape[1], classes, epochs: epochs) { _dataIsEncoded = true }
+            .Train(training, trainingLabels, validation, validationLabels);
 
     private Tensor<T> Forward(Tensor<T> representations)
     {

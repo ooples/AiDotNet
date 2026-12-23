@@ -46,4 +46,10 @@ public sealed class SelfSupervisedLearningPretrainingResult<T>
     /// linearly capture more of the target signal.
     /// </summary>
     public double? LinearProbeR2 { get; init; }
+
+    /// <summary>Gets the accuracy of a nearest-neighbour classifier on held-out samples; null without class labels.</summary>
+    public double? KNNAccuracy { get; init; }
+
+    /// <summary>Gets the accuracy of a linear classifier on held-out samples; null when that evaluation did not run.</summary>
+    public double? LinearAccuracy { get; init; }
 }

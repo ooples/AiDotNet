@@ -1533,18 +1533,13 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     private SelfSupervisedLearning.SelfSupervisedLearningPretrainingResult<T>? RunDefaultSelfSupervisedLearningPretraining(
         SelfSupervisedLearning.SelfSupervisedLearningConfig<T> config, TInput x, TOutput y)
     {
-        var method = config.Method;
-        if (method is null)
-        {
-            // Only settings were stored, for a pretraining step the caller runs.
-            return null;
-        }
-
         if (x is not Tensor<T> data)
         {
             throw new NotSupportedException(
                 $"default self-supervised pretraining requires Tensor inputs (got {typeof(TInput).Name}).");
         }
+
+        var method = config.Method ?? DefaultSelfSupervisedLearningMethod(config, data);
 
         // Targets feed the optional linear probe; only use them when they line up one-per-sample.
         Tensors.LinearAlgebra.Vector<T>? targets = null;
@@ -1558,10 +1553,23 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             ReportMissing("The linear probe of the self-supervised pretraining", ex);
         }
 
-        int epochs = config.PretrainingEpochs ?? 5;
-        int batchSize = config.BatchSize ?? 32;
-        return SelfSupervisedLearning.SelfSupervisedLearningPretrainer.Run(
-            method, data, targets, epochs, batchSize);
+        return SelfSupervisedLearning.SelfSupervisedLearningPretrainer.Run(method, data, targets, config);
+    }
+
+    /// <summary>SimCLR on the configured network, for settings that name no method.</summary>
+    private SelfSupervisedLearning.ISelfSupervisedLearningMethod<T> DefaultSelfSupervisedLearningMethod(
+        SelfSupervisedLearning.SelfSupervisedLearningConfig<T> config, Tensor<T> data)
+    {
+        if (_model is not NeuralNetworkBase<T> network)
+            throw new NotSupportedException(
+                $"{nameof(ConfigureSelfSupervisedLearning)} names no method, and the default one, SimCLR, pretrains a neural network; the " +
+                $"model is {_model?.GetType().Name ?? "not set"}. Set Method, or give a pretraining step of your own.");
+        var output = network.Predict(SelfSupervisedLearning.SampleRows.Take(data, new[] { 0 }));
+        if (output.Rank != 2)
+            throw new NotSupportedException(
+                $"{nameof(ConfigureSelfSupervisedLearning)} names no method, and the default one, SimCLR, needs one vector per sample; " +
+                $"{network.GetType().Name} returns [{string.Join(", ", output.Shape.ToArray())}]. Set Method to one for this network.");
+        return new SelfSupervisedLearning.SimCLR<T>(network, output.Shape[1], config);
     }
 
     /// <summary>
@@ -5870,8 +5878,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // method (SimCLR / MoCo / BYOL / DINO / MAE / Barlow Twins) over its
         // pretraining batches and returning the model that should feed into main
         // supervised training (typically the same model with its encoder updated).
-        // The single-argument overload (Action<SelfSupervisedLearningConfig<T>>) stores configuration
-        // without running any pretraining stage — that path is config-only.
+        // The single-argument overload (Action<SelfSupervisedLearningConfig<T>>) runs the method of the
+        // settings, or SimCLR on the configured network when they name none.
         // ============================================================================
         if (_selfSupervisedLearningPretrainAction is not null)
         {
@@ -5884,7 +5892,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     "ConfigureSelfSupervisedLearning's pretrainAction returned null. " +
                     "The hook must return a non-null IFullModel<T, TInput, TOutput> for main training to proceed.");
         }
-        else if (_selfSupervisedLearningConfig?.Method is not null)
+        else if (_selfSupervisedLearningConfig is not null)
         {
             // An SSL method configured without an explicit pretrain action still runs: a default loop
             // pretrains the method on the unlabeled inputs, watching for representation collapse and

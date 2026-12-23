@@ -44,7 +44,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 "task), and a stream has no index to revisit.");
         }
 
-        if (_selfSupervisedLearningPretrainAction is not null || _selfSupervisedLearningConfig?.Method is not null)
+        if (_selfSupervisedLearningPretrainAction is not null || _selfSupervisedLearningConfig is not null)
         {
             refused.Add(
                 $"{nameof(ConfigureSelfSupervisedLearning)}: pretraining makes its own passes over all the " +

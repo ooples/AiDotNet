@@ -309,7 +309,20 @@ public partial class KNNEvaluator<T> : ModelBase<T, Tensor<T>, Tensor<T>>
 
     private Tensor<T> ExtractFeatures(Tensor<T> input)
     {
-        return _encoder.Predict(input);
+        if (_dataIsEncoded) return input;
+        _encoder.SetTrainingMode(false);
+        return SampleRows.Encode(_encoder.Predict, input);
+    }
+
+    [AiDotNet.Attributes.Scratch]
+    private bool _dataIsEncoded;
+
+    internal static double EvaluateFeatures(INeuralNetwork<T> encoder, Tensor<T> training, int[] trainingLabels,
+        Tensor<T> validation, int[] validationLabels, int neighbors)
+    {
+        var evaluator = new KNNEvaluator<T>(encoder, neighbors) { _dataIsEncoded = true };
+        evaluator.Fit(training, trainingLabels);
+        return evaluator.Evaluate(validation, validationLabels);
     }
 
     private Tensor<T> L2Normalize(Tensor<T> tensor)

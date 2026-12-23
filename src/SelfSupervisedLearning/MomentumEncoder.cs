@@ -84,16 +84,38 @@ public class MomentumEncoder<T> : IMomentumEncoder<T>
         _encoder.SetTrainingMode(false);
     }
 
+    /// <summary>
+    /// Gets or sets whether batch normalization in this encoder uses the statistics of the current batch, as the published methods
+    /// do, instead of the running ones. Dropout and dropped paths stay off. Default: true.
+    /// </summary>
+    public bool UseBatchStatistics { get; set; } = true;
+
+    private static void TrainNormalization(IEnumerable<ILayer<T>> layers, bool isTraining)
+    {
+        foreach (var layer in layers)
+        {
+            if (layer is AiDotNet.NeuralNetworks.Layers.BatchNormalizationLayer<T>) layer.SetTrainingMode(isTraining);
+            else if (layer is AiDotNet.NeuralNetworks.Layers.LayerBase<T> parent) TrainNormalization(parent.GetSubLayers(), isTraining);
+        }
+    }
+
     /// <inheritdoc />
     public Tensor<T> Encode(Tensor<T> input)
     {
         if (input is null) throw new ArgumentNullException(nameof(input));
 
-        // Always use evaluation mode for momentum encoder
+        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
         _encoder.SetTrainingMode(false);
-
-        // Forward pass without storing gradients
-        return _encoder.Predict(input);
+        if (_encoder is not AiDotNet.NeuralNetworks.NeuralNetworkBase<T> network) return _encoder.Predict(input);
+        if (UseBatchStatistics) TrainNormalization(network.LayersReadOnly, true);
+        try
+        {
+            return network.ForwardForTraining(input);
+        }
+        finally
+        {
+            if (UseBatchStatistics) TrainNormalization(network.LayersReadOnly, false);
+        }
     }
 
     /// <inheritdoc />
@@ -207,25 +229,9 @@ public class MomentumEncoder<T> : IMomentumEncoder<T>
         _encoder.UpdateParameters(parameters);
     }
 
-    /// <summary>
-    /// Creates a momentum encoder from a main encoder by cloning.
-    /// </summary>
-    /// <typeparam name="TEncoder">The specific encoder type.</typeparam>
-    /// <param name="mainEncoder">The main encoder to clone.</param>
-    /// <param name="momentum">Initial momentum coefficient.</param>
-    /// <param name="cloneFunc">Function to clone the encoder.</param>
-    /// <returns>A new momentum encoder wrapping a cloned encoder.</returns>
-    public static MomentumEncoder<T> Create<TEncoder>(
-        TEncoder mainEncoder,
-        double momentum,
-        Func<TEncoder, TEncoder> cloneFunc) where TEncoder : INeuralNetwork<T>
-    {
-        if (mainEncoder is null) throw new ArgumentNullException(nameof(mainEncoder));
-        if (cloneFunc is null) throw new ArgumentNullException(nameof(cloneFunc));
-
-        var clonedEncoder = cloneFunc(mainEncoder);
-        return new MomentumEncoder<T>(clonedEncoder, momentum);
-    }
+    /// <inheritdoc />
+    public IMomentumEncoder<T> Clone()
+        => new MomentumEncoder<T>((INeuralNetwork<T>)_encoder.DeepCopy(), _momentum) { UseBatchStatistics = UseBatchStatistics };
 
     /// <summary>
     /// Computes the scheduled momentum value based on training progress.

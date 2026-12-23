@@ -113,15 +113,7 @@ public class TemperatureScheduler
 
     private double GetLinearWarmupTemperature(int step)
     {
-        if (step >= _warmupSteps)
-        {
-            // After warmup, use final temperature or decay
-            if (_warmupSteps >= _totalSteps)
-                return _finalTemperature;
-
-            var postWarmupProgress = (double)(step - _warmupSteps) / (_totalSteps - _warmupSteps);
-            return _initialTemperature + (_finalTemperature - _initialTemperature) * postWarmupProgress;
-        }
+        if (step >= _warmupSteps) return _finalTemperature;
 
         // During warmup: linear interpolation from initial to final
         var warmupProgress = (double)step / _warmupSteps;

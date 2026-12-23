@@ -857,14 +857,14 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
         {
             ["SimCLR"] = $"encoder: {SslParts}.Encoder(), projector: {SslParts}.Mlp(1), config: {SslParts}.Config()",
             ["BarlowTwins"] = $"encoder: {SslParts}.Encoder(), projector: {SslParts}.Mlp(1), config: {SslParts}.Config()",
-            ["SimSiam"] = $"encoder: {SslParts}.Encoder(), projector: {SslParts}.Symmetric(1, true), config: {SslParts}.Config()",
-            ["BYOL"] = $"encoder: {SslParts}.Encoder(), targetEncoder: {SslParts}.Momentum(), onlineProjector: {SslParts}.Symmetric(1, true), targetProjector: {SslParts}.Symmetric(2, false), config: {SslParts}.Config()",
-            ["MoCo"] = $"encoder: {SslParts}.Encoder(), momentumEncoder: {SslParts}.Momentum(), projector: {SslParts}.Mlp(1), momentumProjector: {SslParts}.Mlp(2), embeddingDim: 8, config: {SslParts}.Config()",
-            ["MoCoV2"] = $"encoder: {SslParts}.Encoder(), momentumEncoder: {SslParts}.Momentum(), projector: {SslParts}.Mlp(1), momentumProjector: {SslParts}.Mlp(2), embeddingDim: 8, config: {SslParts}.Config()",
-            ["MoCoV3"] = $"encoder: {SslParts}.Encoder(), momentumEncoder: {SslParts}.Momentum(), projector: {SslParts}.Mlp(1), momentumProjector: {SslParts}.Mlp(2), predictor: {SslParts}.Mlp(3), config: {SslParts}.Config()",
-            ["DINO"] = $"studentEncoder: {SslParts}.Encoder(), teacherEncoder: {SslParts}.Momentum(), studentProjector: {SslParts}.Mlp(1), teacherProjector: {SslParts}.Mlp(2), outputDim: 8, config: {SslParts}.Config()",
-            ["iBOT"] = $"studentEncoder: {SslParts}.Encoder(), teacherEncoder: {SslParts}.Momentum(), studentProjector: {SslParts}.Mlp(1), teacherProjector: {SslParts}.Mlp(2), outputDim: 8, config: {SslParts}.Config()",
-            ["MAE"] = $"encoder: {SslParts}.Encoder(4, 4), decoder: null, patchSize: 2, imageSize: 4, maskRatio: 0.75, config: {SslParts}.Config()",
+            ["SimSiam"] = $"encoder: {SslParts}.Encoder(), projector: {SslParts}.Mlp(1), predictor: {SslParts}.Mlp(2), config: {SslParts}.Config()",
+            ["BYOL"] = $"encoder: {SslParts}.Encoder(), projector: {SslParts}.Mlp(1), predictor: {SslParts}.Mlp(2), config: {SslParts}.Config()",
+            ["MoCoV3"] = $"encoder: {SslParts}.Encoder(), projector: {SslParts}.Mlp(1), predictor: {SslParts}.Mlp(2), config: {SslParts}.Config()",
+            ["MoCo"] = $"encoder: {SslParts}.Encoder(), projector: {SslParts}.Mlp(1), config: {SslParts}.Config()",
+            ["MoCoV2"] = $"encoder: {SslParts}.Encoder(), projector: {SslParts}.Mlp(1), config: {SslParts}.Config()",
+            ["DINO"] = $"encoder: {SslParts}.Encoder(), projector: {SslParts}.Mlp(1), config: {SslParts}.Config()",
+            ["iBOT"] = $"encoder: {SslParts}.PatchEncoder(), config: {SslParts}.Config()",
+            ["MAE"] = $"encoder: {SslParts}.PatchEncoder(), config: {SslParts}.Config()",
         };
     /// <summary>Overridable surface of <c>ShardedModelTestBase</c>; its factory is emitted per family, never filtered.</summary>
     private static readonly System.Collections.Generic.HashSet<string> ShardedModelTestBaseMembers =

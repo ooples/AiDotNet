@@ -1,43 +1,21 @@
 namespace AiDotNet.SelfSupervisedLearning;
 
-/// <summary>
-/// MoCo-specific configuration settings.
-/// </summary>
+/// <summary>Settings of the MoCo methods. A value left at null takes the published one.</summary>
 /// <remarks>
-/// <para><b>For Beginners:</b> MoCo (Momentum Contrast) uses a memory queue and momentum encoder
-/// to provide consistent negative samples without large batch sizes.</para>
+/// <para><b>For Beginners:</b> The queue holds the wrong answers; a longer one makes the task harder.</para>
 /// </remarks>
 public class MoCoConfig
 {
-    /// <summary>
-    /// Gets or sets the size of the memory queue.
-    /// </summary>
-    /// <remarks>
-    /// <para>Default: <c>65536</c></para>
-    /// <para>Larger queues provide more negative samples.</para>
-    /// </remarks>
+    /// <summary>Gets or sets the number of keys in the queue; MoCo v3 has none. Default: 65536.</summary>
     public int? QueueSize { get; set; }
 
-    /// <summary>
-    /// Gets or sets the momentum coefficient for the momentum encoder.
-    /// </summary>
-    /// <remarks>
-    /// <para>Default: <c>0.999</c></para>
-    /// <para>Higher momentum = slower updates = more stable negatives.</para>
-    /// </remarks>
+    /// <summary>Gets or sets the momentum of the key encoder, at the start of training for MoCo v3. Default: 0.999, and 0.99 in MoCo v3.</summary>
     public double? Momentum { get; set; }
 
-    /// <summary>
-    /// Gets or sets whether to use MLP projection head (MoCo v2+).
-    /// </summary>
-    /// <remarks>
-    /// <para>Default: <c>true</c></para>
-    /// </remarks>
+    /// <summary>Gets or sets whether the projector has two layers instead of one. Default: false in MoCo, true in MoCo v2.</summary>
     public bool? UseMLPProjector { get; set; }
 
-    /// <summary>
-    /// Gets the configuration as a dictionary.
-    /// </summary>
+    /// <summary>Gets the settings that were set, as a dictionary.</summary>
     public IDictionary<string, object> GetConfiguration()
     {
         var config = new Dictionary<string, object>();
@@ -45,5 +23,16 @@ public class MoCoConfig
         if (Momentum.HasValue) config["momentum"] = Momentum.Value;
         if (UseMLPProjector.HasValue) config["useMLPProjector"] = UseMLPProjector.Value;
         return config;
+    }
+
+    /// <summary>Creates a copy of these settings.</summary>
+    public MoCoConfig Clone() => (MoCoConfig)MemberwiseClone();
+
+    /// <summary>Throws when a value is outside its range.</summary>
+    public void Validate()
+    {
+        SelfSupervisedLearningConfig<double>.RequirePositive(QueueSize, nameof(QueueSize));
+        if (Momentum is { } givenMomentum && !(givenMomentum >= 0 && givenMomentum <= 1))
+            throw new ArgumentOutOfRangeException(nameof(Momentum), givenMomentum, "The value must be from 0 to 1.");
     }
 }

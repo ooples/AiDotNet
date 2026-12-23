@@ -1,69 +1,64 @@
-using AiDotNet.Enums;
 using AiDotNet.Attributes;
+using AiDotNet.Enums;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
 using AiDotNet.LossFunctions;
 using AiDotNet.Models;
-using AiDotNet.Tensors.LinearAlgebra;
+using AiDotNet.NeuralNetworks;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Training;
 using AiDotNet.Validation;
-using AiDotNet.SelfSupervisedLearning.Losses;
 
 namespace AiDotNet.SelfSupervisedLearning;
 
 /// <summary>
-/// Abstract base class for self-supervised learning methods.
-/// Extends <see cref="ModelBase{T, TInput, TOutput}"/> for unified model framework participation.
+/// Base class of the self-supervised methods: it makes the views, runs the training step with the method's published optimizer and
+/// schedules, and copies and saves everything a run needs to go on.
 /// </summary>
 /// <typeparam name="T">The numeric type used for computations (typically float or double).</typeparam>
 /// <remarks>
-/// <para><b>For Beginners:</b> This base class provides common functionality shared by all
-/// SSL methods, including parameter management, training mode control, and configuration handling.</para>
-///
-/// <para>Derived classes (SimCLR, MoCo, BYOL, etc.) implement the specific training logic
-/// in the <see cref="TrainStepCore"/> method.</para>
+/// <para><b>For Beginners:</b> A method of your own needs little more than <see cref="ComputeObjective"/>, which turns two changed
+/// copies of a batch into one number to make small, and <see cref="Recipe"/>, which says how it trains.</para>
 /// </remarks>
 public abstract partial class SelfSupervisedLearningMethodBase<T> : ModelBase<T, Tensor<T>, Tensor<T>>, ISelfSupervisedLearningMethod<T>
 {
-    // NumOps and Engine are inherited from ModelBase
-
-    /// <summary>
-    /// The main encoder neural network.
-    /// </summary>
+    /// <summary>The network that learns; it is what remains after pretraining.</summary>
     [TrainableParameter]
     protected readonly INeuralNetwork<T> _encoder;
 
-    /// <summary>
-    /// The projection head for SSL embeddings.
-    /// </summary>
+    /// <summary>The small network between the encoder and the loss.</summary>
     [TrainableParameter(Optional = true)]
     protected readonly IProjectorHead<T>? _projector;
 
-    /// <summary>
-    /// Gets the projector, throwing if not initialized.
-    /// </summary>
+    /// <summary>Gets the projector; throws when the method has none.</summary>
     [ParameterAlias(nameof(_projector))]
-    protected IProjectorHead<T> Projector => _projector ?? throw new InvalidOperationException(
-        $"{GetType().Name}: Projector head not initialized. Ensure a projector was provided during construction.");
+    protected IProjectorHead<T> Projector => _projector ?? throw new InvalidOperationException($"{Name} has no projector.");
 
-    /// <summary>
-    /// The SSL configuration.
-    /// </summary>
+    /// <summary>The settings, a copy of those given to the constructor.</summary>
     protected readonly SelfSupervisedLearningConfig<T> _config;
 
-    /// <summary>
-    /// Whether the method is in training mode.
-    /// </summary>
+    /// <summary>Whether the method is in training mode.</summary>
     protected bool _isTraining = true;
 
-    /// <summary>
-    /// Current training step counter.
-    /// </summary>
+    /// <summary>The number of finished training steps.</summary>
     protected int _currentStep;
 
-    /// <summary>
-    /// Current epoch counter.
-    /// </summary>
+    /// <summary>The current epoch, from 0.</summary>
     protected int _currentEpoch;
+
+    private int _stepInEpoch;
+    private int? _stepsPerEpoch;
+    private int? _sessionEpochs;
+    private int? _sessionBatchSize;
+
+    [Scratch]
+    private SelfSupervisedLearningUpdater<T> _updater = new();
+
+    [Scratch]
+    private SelfSupervisedLearningRecipe? _recipe;
+
+    [Scratch]
+    private Random? _stepRandom;
 
     /// <inheritdoc />
     public abstract string Name { get; }
@@ -77,171 +72,239 @@ public abstract partial class SelfSupervisedLearningMethodBase<T> : ModelBase<T,
     /// <inheritdoc />
     public abstract bool UsesMomentumEncoder { get; }
 
-    /// <summary>
-    /// Initializes a new instance of the SelfSupervisedLearningMethodBase class.
-    /// </summary>
-    /// <param name="encoder">The encoder neural network.</param>
-    /// <param name="projector">Optional projection head.</param>
-    /// <param name="config">SSL configuration.</param>
+    /// <summary>Creates the method.</summary>
+    /// <param name="encoder">The network that learns.</param>
+    /// <param name="projector">The network between encoder and loss, or null.</param>
+    /// <param name="config">The settings; the method keeps a copy. Null takes the published ones.</param>
     protected SelfSupervisedLearningMethodBase(
-        INeuralNetwork<T> encoder,
-        IProjectorHead<T>? projector,
-        SelfSupervisedLearningConfig<T>? config)
+        INeuralNetwork<T> encoder, IProjectorHead<T>? projector, SelfSupervisedLearningConfig<T>? config)
     {
         Guard.NotNull(encoder);
         _encoder = encoder;
         _projector = projector;
-        _config = config ?? new SelfSupervisedLearningConfig<T>();
+        _config = config?.Clone() ?? new SelfSupervisedLearningConfig<T>();
+        _config.Validate();
     }
+
+    /// <summary>Gets how the method was published to train. The settings override it.</summary>
+    protected virtual SelfSupervisedLearningRecipe Recipe => new();
+
+    private SelfSupervisedLearningRecipe Published => _recipe ??= Recipe;
 
     /// <inheritdoc />
     public INeuralNetwork<T> GetEncoder() => _encoder;
 
+    /// <summary>Gets the number of epochs the schedules are planned for.</summary>
+    public int PlannedEpochs => _sessionEpochs ?? _config.PretrainingEpochs ?? Published.Epochs;
+
+    /// <summary>Gets the number of samples per step of one worker.</summary>
+    public int BatchSize => _sessionBatchSize ?? _config.BatchSize ?? Published.BatchSize;
+
+    /// <summary>Gets the share of training that is done, from 0 to 1.</summary>
+    protected double Progress
+        => Math.Min(1, (_currentEpoch + (_stepsPerEpoch is { } steps ? (double)_stepInEpoch / steps : 0)) / PlannedEpochs);
+
+    /// <summary>Gets the random numbers of the current step. With a seed they depend only on the seed and the number of the step.</summary>
+    protected Random StepRandom => _stepRandom ??= RandomOf(_config.Seed);
+
+    private Random RandomOf(int? seed)
+        => seed is { } given ? RandomHelper.CreateSeededRandom(Mix(given, _currentStep)) : RandomHelper.CreateSecureRandom();
+
+    /// <summary>One seed from a seed and a counter.</summary>
+    internal static int Mix(int seed, int counter)
+    {
+        unchecked
+        {
+            uint value = (uint)seed * 2654435761u ^ ((uint)counter + 0x9E3779B9u) * 2246822519u;
+            value ^= value >> 15;
+            value *= 3266489917u;
+            return (int)((value ^ (value >> 13)) & 0x7FFFFFFF);
+        }
+    }
+
+    /// <summary>Tells the schedules how the session divides the training.</summary>
+    internal void PlanTraining(int epochs, int batchSize, int stepsPerEpoch)
+    {
+        _sessionEpochs = epochs;
+        _sessionBatchSize = batchSize;
+        _stepsPerEpoch = Math.Max(1, stepsPerEpoch);
+    }
+
+    /// <summary>The patches the caller of the current step hides; null lets the method draw them.</summary>
+    [Scratch]
+    private protected IReadOnlyList<int[]>? GivenHiddenPatches { get; private set; }
+
+    /// <summary>Checks the hidden patches the caller gave.</summary>
+    private protected static void CheckHiddenPatches(IReadOnlyList<int[]> hidden, int images, int patches)
+    {
+        if (hidden.Count != images)
+            throw new ArgumentException($"The step has {images} images, and patches are hidden for {hidden.Count}.", nameof(hidden));
+        foreach (int[] of in hidden)
+            if (of is null || of.Distinct().Count() != of.Length || of.Any(patch => patch < 0 || patch >= patches))
+                throw new ArgumentException($"Hidden patches must be different numbers from 0 to {patches - 1}.", nameof(hidden));
+    }
+
+    /// <summary>The tensors a step changes, in the order of the optimizer.</summary>
+    internal IReadOnlyList<Tensor<T>> TrainedTensors => GetOnlineTrainableTensors();
+
+    internal double CurrentTemperature => GetEffectiveTemperature();
+
+    /// <summary>The other workers of a distributed run.</summary>
+    [Scratch]
+    internal ICommunicationBackend<T>? Workers { get; set; }
+
+    /// <summary>
+    /// Gets whether <see cref="ComputeObjective"/> returns the loss over the samples of all workers (see <see cref="GatherRows"/>)
+    /// instead of its own. The gradients of the workers are then added, otherwise averaged.
+    /// </summary>
+    protected virtual bool ObjectiveSpansWorkers => false;
+
     /// <inheritdoc />
     public SelfSupervisedLearningStepResult<T> TrainStep(Tensor<T> batch, SelfSupervisedLearningAugmentationContext<T>? augmentationContext = null)
     {
-        if (batch is null)
-        {
-            throw new ArgumentNullException(nameof(batch));
-        }
-
+        Guard.NotNull(batch);
+        if (batch.Rank < 2 || batch.Length == 0)
+            throw new ArgumentException("A batch needs at least one sample and the shape [samples, ...].", nameof(batch));
+        SetTrainingMode(true);
+        _stepRandom = RandomOf(augmentationContext?.Seed ?? _config.Seed);
+        GivenHiddenPatches = augmentationContext?.HiddenPatches;
+        var result = TrainStepCore(batch, augmentationContext);
         _currentStep++;
-
-        // Set training mode
-        _encoder.SetTrainingMode(true);
-        _projector?.SetTrainingMode(true);
-
-        // Delegate to implementation-specific training step
-        return TrainStepCore(batch, augmentationContext);
+        _stepInEpoch++;
+        return result;
     }
 
-    /// <summary>
-    /// Implementation-specific training step logic.
-    /// </summary>
-    /// <param name="batch">The input batch tensor.</param>
-    /// <param name="augmentationContext">Optional augmentation context.</param>
-    /// <returns>The result of the training step.</returns>
-    /// <remarks>
-    /// <para>
-    /// One tape-based update: the two views are built once (outside the objective, so a re-evaluation replays the same
-    /// draws), the method's <see cref="ComputeObjective"/> is recorded on the gradient tape, the online network's
-    /// tensors (<see cref="GetOnlineTrainableTensors"/>) are stepped by the optimizer, and
-    /// <see cref="AfterOptimizerStep"/> updates whatever follows the online network (a momentum target, a queue, a
-    /// center).
-    /// </para>
-    /// <para>
-    /// This used to return a zero loss and change nothing: no method overrode it, so every self-supervised method,
-    /// and the pretraining session and pretrainer that call TrainStep, silently skipped training.
-    /// </para>
-    /// </remarks>
-    [Scratch]
-    private protected Tensor<T>? _lastStepView1;
-
-    [Scratch]
-    private protected Tensor<T>? _lastStepView2;
-
-    protected virtual SelfSupervisedLearningStepResult<T> TrainStepCore(Tensor<T> batch, SelfSupervisedLearningAugmentationContext<T>? augmentationContext)
+    /// <summary>Makes the views, computes the objective and its gradients, and updates the weights.</summary>
+    /// <param name="batch">The samples.</param>
+    /// <param name="augmentationContext">Views and seed for this step, or null.</param>
+    protected virtual SelfSupervisedLearningStepResult<T> TrainStepCore(
+        Tensor<T> batch, SelfSupervisedLearningAugmentationContext<T>? augmentationContext)
     {
         var (view1, view2) = CreateViews(batch, augmentationContext);
-        _lastStepView1 = view1;
-        _lastStepView2 = view2;
-        var optimizer = _trainingOptimizer ??= CreateOptimizer();
-        // The configured schedule (linear scaling, warmup, cosine decay) sets this step's rate.
-        double learningRate = GetEffectiveLearningRate();
-        if (optimizer is AiDotNet.Optimizers.GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>> scheduled)
-            scheduled.SetScheduledLearningRate(learningRate);
-
-        // SGD and Adam take weight decay as an L2 term in the gradient (torch.optim's weight_decay), which is the
-        // gradient of (wd / 2) * ||w||^2 added to the objective; the decoupled optimizers apply it themselves.
-        double coupledDecay = CoupledWeightDecay();
-        T penalty = NumOps.Zero;
-        if (coupledDecay > 0)
-        {
-            using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
-            {
-                var preStepL2 = L2Penalty(GetOnlineTrainableTensors(), coupledDecay);
-                penalty = preStepL2.Length > 0 ? preStepL2.GetFlat(0) : NumOps.Zero;
-            }
-        }
-
-        T loss = AiDotNet.Training.TapeTrainingStepper<T>.EagerObjectiveStep(
-            GetOnlineTrainableTensors,
-            () =>
-            {
-                var objective = ComputeObjective(view1, view2);
-                if (coupledDecay <= 0) return objective;
-                var l2 = L2Penalty(GetOnlineTrainableTensors(), coupledDecay);
-                return Engine.TensorAdd(objective, l2);
-            },
-            optimizer);
+        InitializeLazyLayers(view1);
+        BeforeForward();
+        var loss = TapeTrainingStepper<T>.EagerTapeStep(
+            () => ComputeObjective(view1, view2), GetOnlineTrainableTensors, Update, view1, view2,
+            (_, _) => throw new NotSupportedException("The optimizers of self-supervised learning evaluate a step once."),
+            (_, _) => throw new NotSupportedException("The optimizers of self-supervised learning evaluate a step once."));
+        var result = CreateStepResult(loss);
         AfterOptimizerStep();
-        // The reported loss is the method's objective, without the weight-decay term.
-        return CreateStepResult(NumOps.Subtract(loss, penalty));
+        return result;
     }
 
-    // The weight decay the objective carries: the configured decay for SGD and Adam, which have no decay of their own.
-    private double CoupledWeightDecay()
+    // A layer that takes its size from the first input has no weights before. The teacher must start from the same ones.
+    private void InitializeLazyLayers(Tensor<T> view)
     {
-        double wd = _config.WeightDecay ?? 0.0;
-        if (wd < 0 || double.IsNaN(wd)) throw new InvalidOperationException($"Weight decay must be non-negative; got {wd}.");
-        var type = _config.OptimizerType ?? DefaultOptimizerType;
-        return type == SelfSupervisedLearningOptimizerType.SGD || type == SelfSupervisedLearningOptimizerType.Adam ? wd : 0.0;
+        if (_encoder is not NeuralNetworkBase<T> network || !network.HasLazyUninitializedLayers()) return;
+        using (new NoGradScope<T>()) _encoder.Predict(view);
+        OnEncoderInitialized(view);
+        SetTrainingMode(true);
     }
 
-    // (wd / 2) * sum ||w||^2 over the given tensors, as a one-element tensor the tape records.
-    private Tensor<T> L2Penalty(IReadOnlyList<Tensor<T>> tensors, double weightDecay)
+    /// <summary>Called when the encoder got its first weights from the shape of the first batch.</summary>
+    /// <param name="view">The first view.</param>
+    private protected virtual void OnEncoderInitialized(Tensor<T> view)
     {
-        Tensor<T>? total = null;
-        foreach (var tensor in tensors)
+    }
+
+    /// <summary>Called before the objective of a step is computed.</summary>
+    protected virtual void BeforeForward()
+    {
+    }
+
+    /// <summary>Called after the weights of a step were updated.</summary>
+    protected virtual void AfterOptimizerStep()
+    {
+    }
+
+    private void Update(TapeStepContext<T> context)
+    {
+        var recipe = Published;
+        double scheduled = GetEffectiveLearningRate();
+        var reached = GetOnlineTrainableTensors().Where(tensor => context.Gradients.ContainsKey(tensor)).ToList();
+        var gradients = AcrossWorkers(reached.Select(tensor => context.Gradients[tensor]).ToList());
+        var updates = new List<(Tensor<T>, Tensor<T>, double)>();
+        for (int i = 0; i < reached.Count; i++)
         {
-            var sum = Engine.ReduceSum(Engine.TensorMultiply(tensor, tensor), Enumerable.Range(0, tensor.Rank).ToArray(), keepDims: false);
-            var flat = Engine.Reshape(sum, new[] { 1 });
-            total = total is null ? flat : Engine.TensorAdd(total, flat);
+            if (LearningRateFor(reached[i], scheduled) is { } rate)
+                updates.Add((reached[i], gradients[i], rate));
         }
-        return total is null
-            ? new Tensor<T>(new[] { 1 })
-            : Engine.TensorMultiplyScalar(total, NumOps.FromDouble(weightDecay / 2.0));
+
+        _updater.Step(updates, new SelfSupervisedLearningUpdater<T>.Settings(
+            _config.OptimizerType ?? recipe.Optimizer,
+            GetEffectiveWeightDecay(),
+            _config.ExcludeBiasAndNormalization ?? recipe.ExcludeBiasAndNormalization,
+            _config.Momentum ?? recipe.Momentum,
+            recipe.RateInsideMomentum,
+            _config.Beta1 ?? recipe.Beta1,
+            _config.Beta2 ?? recipe.Beta2,
+            _config.GradientClipNorm ?? recipe.GradientClipNorm,
+            _config.ClipPerParameter ?? recipe.ClipPerParameter));
+        if (_encoder is NeuralNetworkBase<T> network) network.InvalidateLayerWeightCaches();
     }
 
-    // Created on the first training step, so a method configured after construction still gets its settings.
-    [Scratch]
-    private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _trainingOptimizer;
-
-    /// <summary>The rate the training optimizer last stepped at (NaN before the first step).</summary>
-    internal double TrainingOptimizerLearningRate => _trainingOptimizer?.GetCurrentLearningRate() ?? double.NaN;
-
-    [Scratch]
-    private SelfSupervisedLearningAugmentationPolicies<T>? _viewPolicies;
+    private List<Tensor<T>> AcrossWorkers(List<Tensor<T>> gradients)
+    {
+        if (Workers is null || gradients.Count == 0) return gradients;
+        var all = ProjectorParameterTransfer<T>.Flatten(gradients);
+        Workers.AllReduce(all, ObjectiveSpansWorkers ? ReductionOperation.Sum : ReductionOperation.Average);
+        var result = gradients.Select(gradient => new Tensor<T>(gradient.Shape.ToArray())).ToList();
+        ProjectorParameterTransfer<T>.Unflatten(all, result);
+        return result;
+    }
 
     /// <summary>
-    /// The two views a training step compares. A context that supplies <see cref="SelfSupervisedLearningAugmentationContext{T}.PrecomputedView"/>
-    /// pairs the batch with it; otherwise the method's augmentation policy makes both views.
+    /// Joins the rows of all workers in the order of the workers. Only the own rows carry gradients; with
+    /// <see cref="ObjectiveSpansWorkers"/> the added gradients of all workers are those of the joined loss.
     /// </summary>
+    /// <param name="rows">The own rows, <c>[samples, width]</c>, as many on every worker.</param>
+    protected Tensor<T> GatherRows(Tensor<T> rows)
+    {
+        if (Workers is not { WorldSize: > 1 } workers) return rows;
+        int count = rows.Shape[0], width = rows.Shape[1];
+        Tensor<T> all;
+        using (new NoGradScope<T>())
+            all = workers.AllGather(ProjectorParameterTransfer<T>.Flatten(new[] { rows })).AsTensor().Reshape(count * workers.WorldSize, width);
+        var parts = new List<Tensor<T>>();
+        if (workers.Rank > 0) parts.Add(Engine.TensorSlice(all, new[] { 0, 0 }, new[] { workers.Rank * count, width }));
+        parts.Add(rows);
+        int behind = workers.WorldSize - 1 - workers.Rank;
+        if (behind > 0) parts.Add(Engine.TensorSlice(all, new[] { (workers.Rank + 1) * count, 0 }, new[] { behind * count, width }));
+        return Engine.TensorConcatenate(parts.ToArray(), 0);
+    }
+
+    /// <summary>
+    /// Gets the learning rate of one parameter in this step; null leaves the parameter unchanged.
+    /// </summary>
+    /// <param name="parameter">One of <see cref="GetOnlineTrainableTensors"/>.</param>
+    /// <param name="scheduled">The rate of the schedule.</param>
+    protected virtual double? LearningRateFor(Tensor<T> parameter, double scheduled)
+        => parameter.Rank <= 1 ? scheduled * Published.BiasLearningRateFactor : scheduled;
+
+    /// <summary>Gets the augmentation of the first view when the settings name none.</summary>
+    protected virtual ViewAugmentation FirstView => SelfSupervisedLearningAugmentationPolicies<T>.SimCLR;
+
+    /// <summary>Gets the augmentation of the second view when the settings name none.</summary>
+    protected virtual ViewAugmentation SecondView => FirstView;
+
+    /// <summary>Makes the two views of a batch.</summary>
+    /// <param name="batch">The samples.</param>
+    /// <param name="augmentationContext">A second view made by the caller, or null. The batch itself is the first view then.</param>
     protected virtual (Tensor<T> View1, Tensor<T> View2) CreateViews(
         Tensor<T> batch, SelfSupervisedLearningAugmentationContext<T>? augmentationContext)
     {
-        if (augmentationContext?.PrecomputedView is { } precomputed)
-            return (batch, precomputed);
-        var policies = _viewPolicies ??= new SelfSupervisedLearningAugmentationPolicies<T>(_config.Seed);
-        return AugmentViews(policies, batch);
+        if (augmentationContext?.PrecomputedView is { } precomputed) return (batch, precomputed);
+        var policies = new SelfSupervisedLearningAugmentationPolicies<T>(StepRandom);
+        return (policies.Apply(batch, _config.FirstViewAugmentation ?? FirstView), policies.Apply(batch, _config.SecondViewAugmentation ?? SecondView));
     }
 
-    /// <summary>The method's own augmentation pipeline (SimCLR's by default).</summary>
-    protected virtual (Tensor<T> View1, Tensor<T> View2) AugmentViews(
-        SelfSupervisedLearningAugmentationPolicies<T> policies, Tensor<T> batch) => policies.ApplySimCLR(batch);
+    /// <summary>Computes the loss of the two views, recorded for the gradients.</summary>
+    /// <param name="view1">The first view.</param>
+    /// <param name="view2">The second view.</param>
+    protected virtual Tensor<T> ComputeObjective(Tensor<T> view1, Tensor<T> view2)
+        => throw new NotSupportedException($"{Name} defines no training objective.");
 
-    /// <summary>
-    /// The method's training loss for two views of a batch, built from the live online parameters so the tape records
-    /// it. Each method states its paper's objective here.
-    /// </summary>
-    /// <exception cref="NotSupportedException">The method defines no training objective.</exception>
-    protected virtual Tensor<T> ComputeObjective(Tensor<T> view1, Tensor<T> view2) =>
-        throw new NotSupportedException($"{Name} defines no training objective.");
-
-    /// <summary>
-    /// The tensors the optimizer steps: the online encoder's and the projector's. A method with further online heads
-    /// (a predictor) adds them; momentum targets are never included, they follow by EMA in <see cref="AfterOptimizerStep"/>.
-    /// </summary>
+    /// <summary>Gets the tensors a step updates.</summary>
     protected virtual IReadOnlyList<Tensor<T>> GetOnlineTrainableTensors()
     {
         var tensors = new List<Tensor<T>>(EncoderTrainableTensors(_encoder));
@@ -249,65 +312,23 @@ public abstract partial class SelfSupervisedLearningMethodBase<T> : ModelBase<T,
         return tensors;
     }
 
-    /// <summary>
-    /// The encoder's training forward, recorded on the gradient tape (Predict runs without it, for inference).
-    /// </summary>
+    /// <summary>Encodes samples with gradients.</summary>
+    /// <param name="input">The samples.</param>
     protected Tensor<T> EncodeForTraining(Tensor<T> input) => EncodeForTraining(_encoder, input);
 
-    /// <summary>A network's training forward, recorded on the gradient tape.</summary>
-    protected static Tensor<T> EncodeForTraining(INeuralNetwork<T> network, Tensor<T> input) =>
-        network is AiDotNet.NeuralNetworks.NeuralNetworkBase<T> trainable
-            ? trainable.ForwardForTraining(input)
-            : network.ForwardWithMemory(input);
+    /// <summary>Runs a network with gradients.</summary>
+    /// <param name="network">The network.</param>
+    /// <param name="input">The samples.</param>
+    protected static Tensor<T> EncodeForTraining(INeuralNetwork<T> network, Tensor<T> input)
+        => network is NeuralNetworkBase<T> trainable ? trainable.ForwardForTraining(input) : network.ForwardWithMemory(input);
 
-    /// <summary>The trainable tensors of an encoder network, the live objects its forward reads.</summary>
-    /// <exception cref="NotSupportedException">The encoder is not a network whose tensors can be stepped.</exception>
-    protected static IReadOnlyList<Tensor<T>> EncoderTrainableTensors(INeuralNetwork<T> encoder) =>
-        encoder is AiDotNet.NeuralNetworks.NeuralNetworkBase<T> network
+    /// <summary>Gets the tensors of a network a step can update.</summary>
+    /// <param name="encoder">The network, derived from <see cref="NeuralNetworkBase{T}"/>.</param>
+    protected static IReadOnlyList<Tensor<T>> EncoderTrainableTensors(INeuralNetwork<T> encoder)
+        => encoder is NeuralNetworkBase<T> network
             ? network.CollectModelTrainableTensors()
             : throw new NotSupportedException(
                 $"A {encoder.GetType().Name} encoder exposes no trainable tensors; self-supervised training needs a NeuralNetworkBase encoder.");
-
-    /// <summary>Runs after the optimizer step: momentum targets, queues and centers update here.</summary>
-    protected virtual void AfterOptimizerStep()
-    {
-    }
-
-    /// <summary>The optimizer the paper trains this method with, unless the configuration names another.</summary>
-    protected virtual SelfSupervisedLearningOptimizerType DefaultOptimizerType => SelfSupervisedLearningOptimizerType.AdamW;
-
-    /// <summary>The learning rate when the configuration sets none.</summary>
-    protected virtual double DefaultLearningRate => 1e-3;
-
-    /// <summary>Creates the training optimizer from the configuration.</summary>
-    protected virtual IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> CreateOptimizer()
-    {
-        // The first step's rate; TrainStepCore sets each step's from GetEffectiveLearningRate. SGD and Adam take the
-        // weight decay through the objective (see TrainStepCore). The SGD, LARS and LAMB recipes these methods follow
-        // do not clip gradients, and LARS and LAMB already rescale each layer's step by its trust ratio; their
-        // options' default norm clip is turned off so the step is the recipe's. Adam and AdamW keep the clip they
-        // have always applied.
-        double lr = GetEffectiveLearningRate();
-        double wd = _config.WeightDecay ?? 0.0;
-        switch (_config.OptimizerType ?? DefaultOptimizerType)
-        {
-            case SelfSupervisedLearningOptimizerType.SGD:
-                return new AiDotNet.Optimizers.MomentumOptimizer<T, Tensor<T>, Tensor<T>>(null,
-                    new AiDotNet.Models.Options.MomentumOptimizerOptions<T, Tensor<T>, Tensor<T>> { InitialLearningRate = lr, EnableGradientClipping = false });
-            case SelfSupervisedLearningOptimizerType.Adam:
-                return new AiDotNet.Optimizers.AdamOptimizer<T, Tensor<T>, Tensor<T>>(null,
-                    new AiDotNet.Models.Options.AdamOptimizerOptions<T, Tensor<T>, Tensor<T>> { InitialLearningRate = lr });
-            case SelfSupervisedLearningOptimizerType.LARS:
-                return new AiDotNet.Optimizers.LARSOptimizer<T, Tensor<T>, Tensor<T>>(null,
-                    new AiDotNet.Models.Options.LARSOptimizerOptions<T, Tensor<T>, Tensor<T>> { InitialLearningRate = lr, WeightDecay = wd, EnableGradientClipping = false });
-            case SelfSupervisedLearningOptimizerType.LAMB:
-                return new AiDotNet.Optimizers.LAMBOptimizer<T, Tensor<T>, Tensor<T>>(null,
-                    new AiDotNet.Models.Options.LAMBOptimizerOptions<T, Tensor<T>, Tensor<T>> { InitialLearningRate = lr, WeightDecay = wd, EnableGradientClipping = false });
-            default:
-                return new AiDotNet.Optimizers.AdamWOptimizer<T, Tensor<T>, Tensor<T>>(null,
-                    new AiDotNet.Models.Options.AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>> { InitialLearningRate = lr, WeightDecay = wd });
-        }
-    }
 
     /// <inheritdoc />
     public override Tensor<T> Predict(Tensor<T> input) => Encode(input);
@@ -315,49 +336,22 @@ public abstract partial class SelfSupervisedLearningMethodBase<T> : ModelBase<T,
     /// <inheritdoc />
     public virtual Tensor<T> Encode(Tensor<T> input)
     {
-        if (input is null)
-        {
-            throw new ArgumentNullException(nameof(input));
-        }
-
-        // Set evaluation mode for encoding
+        Guard.NotNull(input);
         _encoder.SetTrainingMode(false);
-
-        // Get encoder output
-        var encoded = _encoder.Predict(input);
-
-        return encoded;
+        return _encoder.Predict(input);
     }
 
-    /// <summary>
-    /// Encodes input and projects it to the SSL embedding space.
-    /// </summary>
-    /// <param name="input">The input tensor.</param>
-    /// <returns>The projected embedding.</returns>
-    protected virtual Tensor<T> EncodeAndProject(Tensor<T> input)
-    {
-        var encoded = _encoder.ForwardWithMemory(input);
-
-        if (_projector is not null)
-        {
-            return _projector.Project(encoded);
-        }
-
-        return encoded;
-    }
-
-    /// <inheritdoc />
+    /// <summary>Forgets the progress of training: the schedules, the state of the optimizer and the state of the method. The weights stay.</summary>
     public virtual void Reset()
     {
         _currentStep = 0;
         _currentEpoch = 0;
-        _projector?.Reset();
+        _stepInEpoch = 0;
+        _updater = new SelfSupervisedLearningUpdater<T>();
     }
 
-    /// <summary>
-    /// Sets the training mode for the SSL method.
-    /// </summary>
-    /// <param name="isTraining">True for training mode, false for evaluation.</param>
+    /// <summary>Switches between training and evaluation mode.</summary>
+    /// <param name="isTraining">Whether to train.</param>
     public virtual void SetTrainingMode(bool isTraining)
     {
         _isTraining = isTraining;
@@ -365,194 +359,153 @@ public abstract partial class SelfSupervisedLearningMethodBase<T> : ModelBase<T,
         _projector?.SetTrainingMode(isTraining);
     }
 
-    /// <summary>
-    /// Signals the start of a new epoch.
-    /// </summary>
-    /// <param name="epochNumber">The current epoch number.</param>
+    /// <inheritdoc />
     public virtual void OnEpochStart(int epochNumber)
     {
         _currentEpoch = epochNumber;
+        _stepInEpoch = 0;
     }
 
-    /// <summary>
-    /// Signals the end of an epoch.
-    /// </summary>
-    /// <param name="epochNumber">The completed epoch number.</param>
+    /// <inheritdoc />
     public virtual void OnEpochEnd(int epochNumber)
     {
-        // Subclasses can override for epoch-end operations
     }
 
-    /// <summary>
-    /// Gets the effective temperature based on configuration and scheduling.
-    /// </summary>
-    /// <returns>The current temperature value.</returns>
+    /// <summary>Gets the temperature the method was published with.</summary>
+    protected virtual double DefaultTemperature => 0.1;
+
+    /// <summary>Gets the temperature of the current step.</summary>
     protected virtual double GetEffectiveTemperature()
     {
-        return _config.Temperature ?? 0.07;
+        double start = _config.Temperature ?? DefaultTemperature;
+        if (_config.FinalTemperature is not { } end) return start;
+
+        // The scheduler counts whole steps; a fine division keeps the schedule continuous.
+        const int Division = 1_000_000;
+        return new TemperatureScheduler(_config.TemperatureSchedule, start, end,
+            (int)((double)WarmupEpochs / PlannedEpochs * Division), Division).GetTemperature((int)(Progress * Division));
     }
 
-    /// <summary>
-    /// Gets the effective learning rate based on configuration and scheduling.
-    /// </summary>
-    /// <returns>The current learning rate.</returns>
+    private int WarmupEpochs => _config.WarmupEpochs ?? Published.WarmupEpochs;
+
+    /// <summary>Gets the learning rate of the schedule after its warmup.</summary>
+    protected double PeakLearningRate
+        => (_config.LearningRate ?? Published.LearningRate) * BatchSize * (Workers?.WorldSize ?? 1) / 256.0;
+
+    /// <summary>Gets the learning rate of the current step.</summary>
     public virtual double GetEffectiveLearningRate()
     {
-        // The base rate is per 256 samples (the linear scaling rule of the papers: SimCLR's 0.3, MoCo v3's 1.5e-4).
-        double baseLr = _config.LearningRate ?? DefaultLearningRate;
-        int batchSize = _config.BatchSize ?? 256;
-        double effectiveLr = baseLr * batchSize / 256.0;
+        var recipe = Published;
+        double peak = PeakLearningRate;
+        double end = _config.FinalLearningRate ?? (recipe.FinalLearningRateShare * peak ?? recipe.FinalLearningRate);
+        return recipe.RateAt(peak, _currentEpoch, _stepInEpoch, _stepsPerEpoch, PlannedEpochs, WarmupEpochs, end,
+            _config.UseCosineDecay ?? recipe.CosineDecay);
+    }
 
-        // Linear warmup over the first WarmupEpochs, by epoch: epoch k of W runs at (k + 1) / W of the rate, so no
-        // epoch trains at zero.
-        int warmupEpochs = Math.Max(0, _config.WarmupEpochs ?? 10);
-        if (_currentEpoch < warmupEpochs)
-            return effectiveLr * (_currentEpoch + 1) / warmupEpochs;
+    /// <summary>Gets the weight decay of the current step.</summary>
+    public double GetEffectiveWeightDecay()
+    {
+        double start = _config.WeightDecay ?? Published.WeightDecay;
+        double? end = _config.FinalWeightDecay ?? (_config.WeightDecay is null ? Published.FinalWeightDecay : null);
+        return end is { } final ? SelfSupervisedLearningRecipe.Cosine(start, final, Progress) : start;
+    }
 
-        // Then cosine decay to zero over the remaining epochs (MoCo v3's schedule).
-        if (_config.UseCosineDecay ?? true)
+    /// <summary>Creates the report of a step.</summary>
+    /// <param name="loss">The loss.</param>
+    protected SelfSupervisedLearningStepResult<T> CreateStepResult(T loss) => new()
+    {
+        Loss = loss,
+        CurrentLearningRate = GetEffectiveLearningRate(),
+        CurrentTemperature = GetEffectiveTemperature(),
+    };
+
+    /// <summary>Runs one training step; the targets are not used, because the method makes its own.</summary>
+    /// <param name="input">The samples.</param>
+    /// <param name="expectedOutput">Not used.</param>
+    public override void Train(Tensor<T> input, Tensor<T> expectedOutput) => TrainStep(input);
+
+    /// <inheritdoc />
+    public override ILossFunction<T> DefaultLossFunction => new MeanSquaredErrorLoss<T>();
+
+    /// <summary>Gets the tensors that training changes outside the optimizer: running statistics, centres and queues.</summary>
+    private protected virtual IEnumerable<Tensor<T>> GetStateTensors() => _projector?.GetBuffers() ?? [];
+
+    /// <summary>Writes state that is not made of tensors.</summary>
+    private protected virtual void WriteMethodState(BinaryWriter writer)
+    {
+    }
+
+    /// <summary>Reads what <see cref="WriteMethodState"/> wrote.</summary>
+    private protected virtual void ReadMethodState(BinaryReader reader)
+    {
+    }
+
+    /// <inheritdoc />
+    protected override void RegisterState(ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        state.DeclareByteVector("SelfSupervisedTraining", () => new Vector<byte>(WriteTrainingState()), saved =>
         {
-            int totalEpochs = _config.PretrainingEpochs ?? 100;
-            int decayEpochs = Math.Max(1, totalEpochs - warmupEpochs);
-            double progress = Math.Min(1.0, (double)(_currentEpoch - warmupEpochs) / decayEpochs);
-            effectiveLr *= 0.5 * (1.0 + Math.Cos(Math.PI * progress));
-        }
-
-        return effectiveLr;
+            if (saved is not null) ReadTrainingState(saved.ToArray());
+        });
     }
 
-    /// <summary>
-    /// Creates a default step result with common metrics.
-    /// </summary>
-    /// <param name="loss">The loss value.</param>
-    /// <returns>A step result with populated common fields.</returns>
-    protected SelfSupervisedLearningStepResult<T> CreateStepResult(T loss)
+    private byte[] WriteTrainingState()
     {
-        return new SelfSupervisedLearningStepResult<T>
-        {
-            Loss = loss,
-            CurrentLearningRate = GetEffectiveLearningRate(),
-            CurrentTemperature = GetEffectiveTemperature(),
-            Metrics = []
-        };
+        using var stream = new MemoryStream();
+        using var writer = new BinaryWriter(stream);
+        writer.Write(_currentStep);
+        writer.Write(_currentEpoch);
+        writer.Write(_stepInEpoch);
+        foreach (int? value in new[] { _stepsPerEpoch, _sessionEpochs, _sessionBatchSize }) writer.Write(value ?? -1);
+        var tensors = GetStateTensors().ToList();
+        writer.Write(tensors.Count);
+        foreach (var tensor in tensors) MethodState.Write(writer, tensor);
+        WriteMethodState(writer);
+        _updater.Write(writer, GetOnlineTrainableTensors());
+        writer.Flush();
+        return stream.ToArray();
     }
 
-    /// <summary>
-    /// Computes cosine similarity between two tensors.
-    /// </summary>
-    /// <param name="a">First tensor [batch, dim].</param>
-    /// <param name="b">Second tensor [batch, dim].</param>
-    /// <returns>Cosine similarity values [batch].</returns>
-    protected virtual Tensor<T> CosineSimilarity(Tensor<T> a, Tensor<T> b)
+    private void ReadTrainingState(byte[] saved)
     {
-        // Normalize both tensors
-        var aNorm = L2Normalize(a);
-        var bNorm = L2Normalize(b);
-
-        // Compute dot product along last dimension: element-wise multiply then ReduceSum along dim 1
-        var product = Engine.TensorMultiply(aNorm, bNorm);
-        return Engine.ReduceSum(product, [1], keepDims: false);
+        using var reader = new BinaryReader(new MemoryStream(saved));
+        _currentStep = reader.ReadInt32();
+        _currentEpoch = reader.ReadInt32();
+        _stepInEpoch = reader.ReadInt32();
+        int? Optional() => reader.ReadInt32() is var value && value >= 0 ? value : null;
+        _stepsPerEpoch = Optional();
+        _sessionEpochs = Optional();
+        _sessionBatchSize = Optional();
+        var tensors = GetStateTensors().ToList();
+        int count = reader.ReadInt32();
+        if (count != tensors.Count)
+            throw new InvalidDataException($"The state holds {count} buffers; {Name} has {tensors.Count} with these settings.");
+        foreach (var tensor in tensors) MethodState.Read(reader, tensor);
+        ReadMethodState(reader);
+        _updater.Read(reader, GetOnlineTrainableTensors());
     }
 
-    /// <summary>
-    /// L2-normalizes a tensor along the last dimension.
-    /// </summary>
-    /// <param name="tensor">The tensor to normalize [batch, dim].</param>
-    /// <returns>The normalized tensor.</returns>
-    protected virtual Tensor<T> L2Normalize(Tensor<T> tensor)
-    {
-        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
-        // x / sqrt(sum(x^2) + 1e-8) per row
-        var normSquared = Engine.ReduceSum(Engine.TensorSquare(tensor), new[] { 1 }, keepDims: true);
-        var norm = Engine.TensorSqrt(Engine.TensorAddScalar(normSquared, ObjectiveOps.Epsilon<T>(1e-8)));
-        return Engine.TensorDivide(tensor, norm);
-    }
-
-    /// <summary>
-    /// Computes matrix multiplication with engine-accelerated dot products.
-    /// </summary>
-    /// <param name="a">First matrix [M, K].</param>
-    /// <param name="b">Second matrix [K, N].</param>
-    /// <returns>Result matrix [M, N].</returns>
-    protected virtual Tensor<T> MatMul(Tensor<T> a, Tensor<T> b)
-    {
-        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
-        return Engine.TensorMatMul(a, b);
-    }
-
-    /// <summary>
-    /// Computes similarity matrix between two sets of embeddings.
-    /// </summary>
-    /// <param name="embeddings1">First set of embeddings [N, D].</param>
-    /// <param name="embeddings2">Second set of embeddings [M, D].</param>
-    /// <param name="normalize">Whether to L2-normalize before computing similarity.</param>
-    /// <returns>Similarity matrix [N, M].</returns>
-    protected virtual Tensor<T> ComputeSimilarityMatrix(
-        Tensor<T> embeddings1,
-        Tensor<T> embeddings2,
-        bool normalize = true)
-    {
-        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
-        var e1 = normalize ? L2Normalize(embeddings1) : embeddings1;
-        var e2 = normalize ? L2Normalize(embeddings2) : embeddings2;
-
-        // result[i, j] = e1_i . e2_j
-        return Engine.TensorMatMul(e1, Engine.TensorTranspose(e2));
-    }
-
-    /// <summary>
-    /// Computes the pairwise squared distances between embeddings.
-    /// </summary>
-    /// <param name="embeddings">Embeddings [N, D].</param>
-    /// <returns>Distance matrix [N, N].</returns>
-    protected virtual Tensor<T> ComputePairwiseDistances(Tensor<T> embeddings)
-    {
-        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
-        var n = embeddings.Shape[0];
-
-        // ||a - b||^2 = ||a||^2 + ||b||^2 - 2 * a.b
-        // First compute squared norms
-        var norms = Engine.ReduceSum(Engine.TensorSquare(embeddings), new[] { 1 }, keepDims: false);
-
-        // Compute similarity matrix
-        var similarity = ComputeSimilarityMatrix(embeddings, embeddings, normalize: false);
-
-        // Compute distances: ||a||^2 + ||b||^2 - 2 * a.b
-        var dist = Engine.TensorSubtract(
-            Engine.TensorAdd(norms.Reshape(n, 1), norms.Reshape(1, n)),
-            Engine.TensorMultiplyScalar(similarity, NumOps.FromDouble(2.0)));
-
-        // Clamp negative values due to floating point errors (a NaN distance also becomes zero)
-        return Engine.TensorWhere(
-            Engine.TensorGreaterThan(dist, NumOps.Zero), dist, new Tensor<T>(new[] { n, n }));
-    }
-
-    // === ModelBase abstract implementations ===
-
-    /// <summary>
-    /// Trains the SSL method. For self-supervised learning, expectedOutput is ignored
-    /// since learning is unsupervised (the model creates its own supervision).
-    /// </summary>
-    public override void Train(Tensor<T> input, Tensor<T> expectedOutput)
-    {
-        TrainStep(input);
-    }
-
-    /// <inheritdoc/>
-    public override ILossFunction<T> DefaultLossFunction =>
-        new MeanSquaredErrorLoss<T>();
-
-    /// <inheritdoc/>
+    /// <summary>Copies the method with its networks and the whole state of training; the two share nothing.</summary>
     public override IFullModel<T, Tensor<T>, Tensor<T>> DeepCopy()
     {
-        return (SelfSupervisedLearningMethodBase<T>)MemberwiseClone();
+        var copy = (SelfSupervisedLearningMethodBase<T>)MemberwiseClone();
+        copy.ResetBookkeepingAfterMemberwiseClone();
+        CloneEngine.CopyFittedFields(this, copy);
+        copy._recipe = null;
+        copy._stepRandom = null;
+        copy._updater = _encoder is NeuralNetworkBase<T>
+            ? _updater.CopyFor(GetOnlineTrainableTensors(), copy.GetOnlineTrainableTensors())
+            : new SelfSupervisedLearningUpdater<T>();
+        return copy;
     }
 
-    /// <inheritdoc/>
+    /// <summary>Copies the method and gives the copy other weights; this method keeps its own.</summary>
+    /// <param name="parameters">The weights, in the order of <c>GetParameters</c>.</param>
     public override IFullModel<T, Tensor<T>, Tensor<T>> WithParameters(Vector<T> parameters)
     {
-        var clone = DeepCopy();
-        ((IParameterizable<T, Tensor<T>, Tensor<T>>)clone).SetParameters(parameters);
-        return clone;
+        var copy = DeepCopy();
+        ((IParameterizable<T, Tensor<T>, Tensor<T>>)copy).SetParameters(parameters);
+        return copy;
     }
 }

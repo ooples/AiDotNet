@@ -7,37 +7,13 @@ using AiDotNet.Validation;
 namespace AiDotNet.SelfSupervisedLearning;
 
 /// <summary>
-/// MoCo: Momentum Contrast for Unsupervised Visual Representation Learning.
+/// MoCo (He et al. 2020): a view must find the other view of its image among the many keys of earlier batches, kept in a queue.
 /// </summary>
-/// <typeparam name="T">The numeric type used for computations.</typeparam>
+/// <typeparam name="T">The numeric type used for computations (typically float or double).</typeparam>
 /// <remarks>
-/// <para><b>For Beginners:</b> MoCo is a contrastive learning method that uses a momentum encoder
-/// and a memory queue to provide a large pool of consistent negative samples without requiring
-/// huge batch sizes.</para>
-///
-/// <para><b>Key innovations:</b></para>
-/// <list type="bullet">
-/// <item><b>Momentum Encoder:</b> A slowly-updating copy of the encoder for consistent keys</item>
-/// <item><b>Memory Queue:</b> Stores past embeddings as negative samples (65536 by default)</item>
-/// <item><b>Asymmetric design:</b> Query from main encoder, keys from momentum encoder</item>
-/// </list>
-///
-/// <para><b>How MoCo works:</b></para>
-/// <list type="number">
-/// <item>Pass query image through online encoder → query q</item>
-/// <item>Pass key image through momentum encoder → positive key k+</item>
-/// <item>Get negative keys k- from memory queue</item>
-/// <item>Compute InfoNCE loss: pull q closer to k+, push away from k-</item>
-/// <item>Update momentum encoder with EMA</item>
-/// <item>Enqueue new keys, dequeue oldest</item>
-/// </list>
-///
-/// <para><b>Reference:</b> He et al., "Momentum Contrast for Unsupervised Visual Representation
-/// Learning" (CVPR 2020)</para>
-///
-/// <para><b>Best for:</b> Limited GPU memory, consistent negative samples.</para>
-/// <para><b>Pros:</b> Memory efficient, consistent negative samples, good performance.</para>
-/// <para><b>Cons:</b> More complex than SimCLR, requires a momentum encoder.</para>
+/// <para>Follows the paper: a linear projector, a queue that starts with random directions, and keys from a slowly moving copy of the
+/// encoder. <see cref="MoCoV2{T}"/> and <see cref="MoCoV3{T}"/> are the later versions.</para>
+/// <para><b>For Beginners:</b> The queue replaces the huge batches other contrastive methods need.</para>
 /// </remarks>
 [ModelDomain(ModelDomain.Vision)]
 [ModelCategory(ModelCategory.NeuralNetwork)]
@@ -46,21 +22,49 @@ namespace AiDotNet.SelfSupervisedLearning;
 [ModelComplexity(ModelComplexity.High)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
 [ResearchPaper("Momentum Contrast for Unsupervised Visual Representation Learning", "https://arxiv.org/abs/1911.05722", Year = 2020, Authors = "Kaiming He, Haoqi Fan, Yuxin Wu, Saining Xie, Ross Girshick")]
-public partial class MoCo<T> : SelfSupervisedLearningMethodBase<T>
+public partial class MoCo<T> : TeacherStudentSSL<T>
 {
-    [FrozenParameter]
-    private readonly IMomentumEncoder<T> _momentumEncoder;
-    [FrozenParameter(Availability = AiDotNet.Models.Parameters.ParameterAvailability.Conditional)]
-    private readonly IProjectorHead<T>? _momentumProjector;
-    private readonly IMemoryBank<T> _memoryBank;
-    private readonly InfoNCELoss<T> _loss;
-    private readonly SelfSupervisedLearningAugmentationPolicies<T> _augmentation;
-    private readonly double _baseMomentum;
-    private readonly double _temperature;
+    private readonly MemoryBank<T> _memoryBank;
 
-    // The keys of the step in flight, enqueued once the optimizer has stepped.
     [Scratch]
     private Tensor<T>? _pendingKeys;
+
+    /// <summary>Creates MoCo with its published projector.</summary>
+    /// <param name="encoder">The network that learns; its output is <c>[samples, width]</c>.</param>
+    /// <param name="encoderOutputDimension">The width of the encoder's output.</param>
+    /// <param name="config">The settings, or null for the published ones.</param>
+    public MoCo(INeuralNetwork<T> encoder, int encoderOutputDimension, SelfSupervisedLearningConfig<T>? config = null)
+        : this(encoder, Head(encoderOutputDimension, config, config?.MoCo?.UseMLPProjector ?? false), config)
+    {
+    }
+
+    /// <summary>Creates MoCo with a projector of your own.</summary>
+    /// <param name="encoder">The network that learns.</param>
+    /// <param name="projector">The projector.</param>
+    /// <param name="config">The settings, or null for the published ones.</param>
+    public MoCo(INeuralNetwork<T> encoder, IProjectorHead<T> projector, SelfSupervisedLearningConfig<T>? config = null)
+        : base(encoder, projector, config, config?.MoCo?.Momentum ?? 0.999, config?.MoCo?.Momentum ?? 0.999)
+    {
+        _memoryBank = new MemoryBank<T>(_config.MoCo?.QueueSize ?? 65536, projector.OutputDimension, _config.Seed);
+        FillQueue();
+    }
+
+    private protected static IProjectorHead<T> Head(int width, SelfSupervisedLearningConfig<T>? config, bool twoLayers)
+        => new MLPProjector<T>(width, new ProjectionHeadOptions
+        {
+            Layers = config?.ProjectorLayers ?? (twoLayers ? 2 : 1),
+            HiddenDimension = config?.ProjectorHiddenDimension ?? width,
+            OutputDimension = config?.ProjectorOutputDimension ?? 128,
+            HiddenBias = true,
+            OutputBias = true,
+            HiddenNormalization = ProjectionHeadNormalization.None,
+            OutputNormalization = ProjectionHeadNormalization.None,
+            Seed = config?.Seed,
+        });
+
+    // The workers must start with the same queue, which a seed gives them.
+    private void FillQueue() => _memoryBank.FillWithRandomDirections(
+        _config.Seed is { } seed ? RandomHelper.CreateSeededRandom(Mix(seed, -1)) : RandomHelper.Shared);
 
     /// <inheritdoc />
     public override string Name => "MoCo";
@@ -71,162 +75,89 @@ public partial class MoCo<T> : SelfSupervisedLearningMethodBase<T>
     /// <inheritdoc />
     public override bool RequiresMemoryBank => true;
 
-    /// <inheritdoc />
-    public override bool UsesMomentumEncoder => true;
-
-    /// <summary>
-    /// Gets the memory bank used for negative samples.
-    /// </summary>
+    /// <summary>Gets the queue of keys.</summary>
     public IMemoryBank<T> MemoryBank => _memoryBank;
 
-    /// <summary>
-    /// Initializes a new instance of the MoCo class.
-    /// </summary>
-    /// <param name="encoder">The online encoder network.</param>
-    /// <param name="momentumEncoder">The momentum encoder (copy of main encoder).</param>
-    /// <param name="projector">Optional projection head for online encoder.</param>
-    /// <param name="momentumProjector">Optional projection head for momentum encoder.</param>
-    /// <param name="embeddingDim">Dimension of embeddings for memory bank.</param>
-    /// <param name="config">Optional SSL configuration.</param>
-    public MoCo(
-        INeuralNetwork<T> encoder,
-        IMomentumEncoder<T> momentumEncoder,
-        IProjectorHead<T>? projector = null,
-        IProjectorHead<T>? momentumProjector = null,
-        int embeddingDim = 128,
-        SelfSupervisedLearningConfig<T>? config = null)
-        : base(encoder, projector, config ?? new SelfSupervisedLearningConfig<T>())
-    {
-        Guard.NotNull(momentumEncoder);
-        _momentumEncoder = momentumEncoder;
-        _momentumProjector = momentumProjector;
-        // The momentum projector tracks the online one by EMA, element for element, so the two must match in size.
-        if (projector is not null && momentumProjector is not null && projector.ParameterCount != momentumProjector.ParameterCount)
-            throw new ArgumentException(
-                $"The momentum projector has {momentumProjector.ParameterCount} parameters; the projector it tracks has {projector.ParameterCount}.",
-                nameof(momentumProjector));
-
-        var mocoConfig = _config.MoCo ?? new MoCoConfig();
-        var queueSize = mocoConfig.QueueSize ?? 65536;
-        _baseMomentum = mocoConfig.Momentum ?? 0.999;
-
-        _memoryBank = new MemoryBank<T>(queueSize, embeddingDim, _config.Seed);
-
-        var temperature = _config.Temperature ?? 0.07;
-        _temperature = temperature;
-        _loss = new InfoNCELoss<T>(temperature);
-        _augmentation = new SelfSupervisedLearningAugmentationPolicies<T>(_config.Seed);
-    }
-
-    /// <summary>
-    /// Creates a MoCo instance with default configuration.
-    /// </summary>
-    /// <param name="encoder">The backbone encoder.</param>
-    /// <param name="createEncoderCopy">Function to create a copy of the encoder for momentum.</param>
-    /// <param name="encoderOutputDim">Output dimension of the encoder.</param>
-    /// <param name="projectionDim">Dimension of the projection space (default: 128).</param>
-    /// <param name="queueSize">Size of the memory queue (default: 65536).</param>
-    /// <returns>A configured MoCo instance.</returns>
-    public static MoCo<T> Create(
-        INeuralNetwork<T> encoder,
-        Func<INeuralNetwork<T>, INeuralNetwork<T>> createEncoderCopy,
-        int encoderOutputDim,
-        int projectionDim = 128,
-        int queueSize = 65536)
-    {
-        Guard.NotNull(encoder);
-        Guard.NotNull(createEncoderCopy);
-
-        var projector = new LinearProjector<T>(encoderOutputDim, projectionDim);
-        var momentumProjector = new LinearProjector<T>(encoderOutputDim, projectionDim);
-        ProjectorParameterTransfer<T>.Copy(projector, momentumProjector);
-
-        var encoderCopy = createEncoderCopy(encoder);
-        var momentumEncoder = new MomentumEncoder<T>(encoderCopy, 0.999);
-
-        var config = new SelfSupervisedLearningConfig<T>
-        {
-            MoCo = new MoCoConfig { QueueSize = queueSize }
-        };
-
-        return new MoCo<T>(encoder, momentumEncoder, projector, momentumProjector, projectionDim, config);
-    }
+    /// <inheritdoc />
+    protected override double DefaultTemperature => 0.07;
 
     /// <inheritdoc />
-    /// <remarks>
-    /// He et al. 2020, Eq. 1: a query from the online encoder is classified against its key (the momentum encoder's
-    /// view of the same image) among the queue's keys, l = -log exp(q.k+/t) / (exp(q.k+/t) + sum exp(q.k-/t)), with
-    /// both L2-normalized. Keys carry no gradient: the momentum branch follows the online one by EMA. Until the queue
-    /// holds keys, the batch's other keys are the negatives.
-    /// </remarks>
+    protected override ViewAugmentation FirstView => SelfSupervisedLearningAugmentationPolicies<T>.MoCo;
+
+    /// <inheritdoc />
+    protected override SelfSupervisedLearningRecipe Recipe => new()
+    {
+        Optimizer = SelfSupervisedLearningOptimizerType.SGD,
+        Epochs = 200,
+        BatchSize = 256,
+        LearningRate = 0.03,
+        LearningRatePerEpoch = true,
+        CosineDecay = false,
+        DecaySteps = [0.6, 0.8],
+        WeightDecay = 1e-4,
+        ExcludeBiasAndNormalization = false,
+    };
+
+    /// <summary>The key encoder follows before it encodes, as in the published code.</summary>
+    protected override void BeforeForward() => UpdateTeacher();
+
+    /// <inheritdoc />
     protected override Tensor<T> ComputeObjective(Tensor<T> view1, Tensor<T> view2)
     {
-        var queries = ObjectiveOps.L2NormalizeRows(ProjectOnline(EncodeForTraining(view1)));
-        var keys = Engine.StopGradient(ObjectiveOps.L2NormalizeRows(EncodeKeys(view2)));
+        var queries = ObjectiveOps.L2NormalizeRows(Projector.Project(EncodeForTraining(view1)));
+        var keys = Keys(view2);
         _pendingKeys = keys;
-
-        if (_memoryBank.CurrentSize == 0)
-            return _loss.ComputeLoss(queries, keys);
-
-        int n = queries.Shape[0];
-        var positive = Engine.ReduceSum(Engine.TensorMultiply(queries, keys), new[] { 1 }, keepDims: true); // [N, 1]
-        var negatives = Engine.TensorMatMul(queries, _memoryBank.GetAll().Transpose(new[] { 1, 0 }));     // [N, K]
-        var logits = Engine.TensorDivideScalar(Engine.Concat(new[] { positive, negatives }, 1), NumOps.FromDouble(_temperature));
-        var logProbs = ObjectiveOps.LogSoftmax(logits, axis: 1);
-        var positiveLogProb = Engine.TensorSlice(logProbs, new[] { 0, 0 }, new[] { n, 1 });
-        return Engine.TensorNegate(Engine.TensorDivideScalar(
-            Engine.ReduceSum(positiveLogProb, null, keepDims: false), NumOps.FromDouble(n)));
+        int count = queries.Shape[0];
+        var positive = Engine.ReduceSum(Engine.TensorMultiply(queries, keys), new[] { 1 }, keepDims: true);
+        var negative = Engine.TensorMatMul(queries, Engine.TensorTranspose(_memoryBank.GetAll()));
+        var logits = Engine.TensorDivideScalar(
+            Engine.TensorConcatenate(new[] { positive, negative }, 1), NumOps.FromDouble(GetEffectiveTemperature()));
+        var correct = Engine.TensorSlice(ObjectiveOps.LogSoftmax(logits, axis: 1), new[] { 0, 0 }, new[] { count, 1 });
+        return Engine.TensorMultiplyScalar(Engine.ReduceSum(correct, null, keepDims: false), NumOps.FromDouble(-1.0 / count));
     }
 
-    private Tensor<T> ProjectOnline(Tensor<T> features) => _projector is null ? features : _projector.Project(features);
-
-    /// <summary>The momentum branch's keys for a view: its encoder, then its projector when it has one.</summary>
-    protected Tensor<T> EncodeKeys(Tensor<T> view)
+    private Tensor<T> Keys(Tensor<T> view)
     {
-        var features = _momentumEncoder.Encode(view);
-        return _momentumProjector is null ? features : _momentumProjector.Project(features);
+        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        bool shuffle = Workers is { WorldSize: > 1 } && (_config.Distributed?.ShuffleBatchNormalization ?? true);
+        if (!shuffle || Workers is not { } workers) return ObjectiveOps.L2NormalizeRows(ForwardTeacher(view));
+
+        // Every worker encodes a random part of all keys and gets its own back.
+        int count = view.Shape[0], total = count * workers.WorldSize;
+        var seed = new Vector<T>(new[] { NumOps.FromDouble(StepRandom.Next(1 << 10)) });
+        var random = RandomHelper.CreateSeededRandom(Mix((int)NumOps.ToDouble(workers.Broadcast(seed, 0)[0]), _currentStep));
+        var order = Enumerable.Range(0, total).OrderBy(_ => random.Next()).ToArray();
+        var all = GatherRows(Engine.Reshape(view.Contiguous(), new[] { count, view.Length / count }));
+        var part = Engine.TensorIndexSelect(all, Indices(order.Skip(workers.Rank * count).Take(count)), 0);
+        var keys = GatherRows(ObjectiveOps.L2NormalizeRows(ForwardTeacher(Engine.Reshape(part, view.Shape.ToArray()))));
+        var places = new int[total];
+        for (int i = 0; i < total; i++) places[order[i]] = i;
+        return Engine.TensorIndexSelect(keys, Indices(places.Skip(workers.Rank * count).Take(count)), 0);
+    }
+
+    private static Tensor<int> Indices(IEnumerable<int> values)
+    {
+        var array = values.ToArray();
+        return new Tensor<int>(array, new[] { array.Length });
     }
 
     /// <inheritdoc />
-    /// <remarks>The momentum encoder and projector follow the online ones by EMA; the step's keys join the queue.</remarks>
     protected override void AfterOptimizerStep()
     {
-        _momentumEncoder.UpdateFromMainEncoder(_encoder);
-        if (_projector is not null && _momentumProjector is not null)
-        {
-            double m = _momentumEncoder.Momentum;
-            var online = _projector.GetParameters();
-            var target = _momentumProjector.GetParameters();
-            using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
-            var updated = Engine.TensorAdd(
-                Engine.TensorMultiplyScalar(target.AsTensor(), NumOps.FromDouble(m)),
-                Engine.TensorMultiplyScalar(online.AsTensor(), NumOps.FromDouble(1.0 - m)));
-            _momentumProjector.SetParameters(updated.AsVector());
-        }
-
-        if (_pendingKeys is { } keys)
-        {
-            _memoryBank.Enqueue(keys);
-            _pendingKeys = null;
-        }
+        if (_pendingKeys is not { } keys) return;
+        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        _memoryBank.Enqueue(_config.Distributed?.SharedMemoryQueue ?? true ? GatherRows(keys) : keys);
+        _pendingKeys = null;
     }
-
-    /// <inheritdoc />
-    protected override (Tensor<T> View1, Tensor<T> View2) AugmentViews(
-        SelfSupervisedLearningAugmentationPolicies<T> policies, Tensor<T> batch) => _augmentation.ApplyMoCoV2(batch);
-
-    /// <inheritdoc />
-    /// <remarks>The paper trains with SGD (momentum 0.9, learning rate 0.03, Sec. 4).</remarks>
-    protected override SelfSupervisedLearningOptimizerType DefaultOptimizerType => SelfSupervisedLearningOptimizerType.SGD;
-
-    /// <inheritdoc />
-    protected override double DefaultLearningRate => 0.03;
 
     /// <inheritdoc />
     public override void Reset()
     {
         base.Reset();
-        _memoryBank.Clear();
+        FillQueue();
     }
 
+    private protected override void WriteMethodState(BinaryWriter writer) => _memoryBank.Write(writer);
+
+    private protected override void ReadMethodState(BinaryReader reader) => _memoryBank.Read(reader);
 }

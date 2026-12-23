@@ -499,7 +499,7 @@ public sealed class ParameterComponentRegistry<T> : IParameterManifestProvider
             || source is AiDotNet.NeuralNetworks.Layers.LayerBase<T> layer && layer.CanRestoreParameterChunksInPlace()
             || source.GetType() == typeof(AiDotNet.SelfSupervisedLearning.LinearProjector<T>)
             || source.GetType() == typeof(AiDotNet.SelfSupervisedLearning.MLPProjector<T>)
-            || source.GetType() == typeof(AiDotNet.SelfSupervisedLearning.SymmetricProjector<T>);
+            || source.GetType() == typeof(AiDotNet.SelfSupervisedLearning.PrototypeHead<T>);
 
     /// <summary>Restores slices using the exact manifest snapshot used to validate the vector.</summary>
     public void SetParameters(Vector<T> parameters)
