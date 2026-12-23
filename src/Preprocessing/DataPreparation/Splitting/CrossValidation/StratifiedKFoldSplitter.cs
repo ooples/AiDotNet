@@ -39,8 +39,8 @@ public class StratifiedKFoldSplitter<T> : DataSplitterBase<T>
     /// </summary>
     /// <param name="k">Number of folds. Default is 5.</param>
     /// <param name="shuffle">Whether to shuffle within each class before splitting. Default is true.</param>
-    /// <param name="randomSeed">Random seed for reproducibility. Default is 42.</param>
-    public StratifiedKFoldSplitter(int k = 5, bool shuffle = true, int randomSeed = 42)
+    /// <param name="randomSeed">Seed for repeatable splits, or null (the default) to draw a random one, which <see cref="DataSplitterBase{T}.UsedSeed"/> reports.</param>
+    public StratifiedKFoldSplitter(int k = 5, bool shuffle = true, int? randomSeed = null)
         : base(shuffle, randomSeed)
     {
         if (k < 2)
