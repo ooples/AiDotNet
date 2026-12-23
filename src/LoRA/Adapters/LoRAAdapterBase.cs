@@ -268,6 +268,8 @@ public abstract partial class LoRAAdapterBase<T> : LayerBase<T>, ILoRAAdapter<T>
         (int[] Shape, bool IsAuthoritative) resolvedInput)
         : base(resolvedInput.Shape, baseLayer.GetOutputShape())
     {
+        // Read before anything below touches the wrapped layer.
+        bool wrappedLayerTraining = baseLayer is not LayerBase<T> wrappedLayer || wrappedLayer.InTrainingMode;
         _baseLayer = baseLayer;
         _freezeBaseLayer = freezeBaseLayer;
         _usesStandardLoRAParameters = usesStandardLoRAParameters;
@@ -318,6 +320,12 @@ public abstract partial class LoRAAdapterBase<T> : LayerBase<T>, ILoRAAdapter<T>
         {
             FreezeSubLayerParameters(_baseLayer);
         }
+
+        // The adapter replaces the wrapped layer in its network, so it takes over that layer's execution mode.
+        // A layer starts in training mode, so without this an adapter added to a network in eval mode ran its
+        // sub-layers in training mode (dropout on, two identical forwards differing) until the next
+        // SetTrainingMode call on the network.
+        SetTrainingMode(wrappedLayerTraining);
     }
 
     /// <summary>

@@ -169,6 +169,7 @@ public partial class AntColonyOptimizer<T, TInput, TOutput> : OptimizerBase<T, T
     /// </remarks>
     public override OptimizationResult<T, TInput, TOutput> Optimize(OptimizationInputData<T, TInput, TOutput> inputData)
     {
+        Random = StartRunSeed();
         int dimensions = InputHelper<T, TInput>.GetInputSize(inputData.XTrain);
         var pheromones = InitializePheromones(dimensions);
         var bestStepData = new OptimizationStepData<T, TInput, TOutput>();

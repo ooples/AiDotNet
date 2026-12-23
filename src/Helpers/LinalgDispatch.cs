@@ -47,7 +47,7 @@ internal static class LinalgDispatch<T>
         => Integral ? AiDotNet.Tensors.Engines.AiDotNetEngine.Current.TensorRound(value).Cast<T>() : value.Cast<T>();
 
     // A factorization's factors are fractional in general, so an integral T cannot carry them.
-    private static void RefuseIntegralFactors(string operation)
+    internal static void RefuseIntegralFactors(string operation)
     {
         if (Integral)
             throw new NotSupportedException(
