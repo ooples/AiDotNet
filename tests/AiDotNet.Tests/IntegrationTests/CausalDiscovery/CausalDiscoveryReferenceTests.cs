@@ -8,6 +8,7 @@ using AiDotNet.CausalDiscovery.ContinuousOptimization;
 using AiDotNet.CausalDiscovery.ScoreBased;
 using AiDotNet.CausalDiscovery.TimeSeries;
 using AiDotNet.Enums;
+using AiDotNet.Evaluation.Options;
 using AiDotNet.Models.Options;
 using AiDotNet.Tensors.LinearAlgebra;
 using Newtonsoft.Json.Linq;
@@ -263,7 +264,7 @@ public class CausalDiscoveryReferenceTests
     }
 
     [Theory]
-    [InlineData(nameof(CausalDiscoveryOptions.FalseDiscoveryRateMethod), CausalDiscoveryAlgorithmType.GrangerCausality, CausalDiscoveryAlgorithmType.CCM)]
+    [InlineData(nameof(CausalDiscoveryOptions.CorrectionMethod), CausalDiscoveryAlgorithmType.GrangerCausality, CausalDiscoveryAlgorithmType.CCM)]
     [InlineData(nameof(CausalDiscoveryOptions.EmbeddingDimension), CausalDiscoveryAlgorithmType.CCM)]
     [InlineData(nameof(CausalDiscoveryOptions.CrossMapSamples), CausalDiscoveryAlgorithmType.CCM)]
     [InlineData(nameof(CausalDiscoveryOptions.ConditionOnOtherSeries), CausalDiscoveryAlgorithmType.GrangerCausality)]
@@ -281,8 +282,8 @@ public class CausalDiscoveryReferenceTests
         var options = new CausalDiscoveryOptions();
         switch (option)
         {
-            case nameof(CausalDiscoveryOptions.FalseDiscoveryRateMethod):
-                options.FalseDiscoveryRateMethod = FalseDiscoveryRateMethod.BenjaminiHochberg;
+            case nameof(CausalDiscoveryOptions.CorrectionMethod):
+                options.CorrectionMethod = MultipleTestingCorrectionMethod.BenjaminiHochberg;
                 break;
             case nameof(CausalDiscoveryOptions.MaxPathLength): options.MaxPathLength = 5; break;
             case nameof(CausalDiscoveryOptions.LaggedSparsityPenalty): options.LaggedSparsityPenalty = 0.1; break;

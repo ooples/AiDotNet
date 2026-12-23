@@ -10,7 +10,7 @@ namespace AiDotNet.CausalDiscovery;
 internal enum MethodSpecificOptions : long
 {
     None = 0,
-    FalseDiscoveryRateMethod = 4,
+    CorrectionMethod = 4,
     MaxPathLength = 8,
     WeightDecay = 16,
     ColliderPriority = 32,
@@ -71,7 +71,7 @@ internal static class MethodSpecificOptionsExtensions
     public static void RejectOthers(this MethodSpecificOptions honoured, CausalDiscoveryOptions? options, string method)
     {
         if (options is null) return;
-        Check(MethodSpecificOptions.FalseDiscoveryRateMethod, options.FalseDiscoveryRateMethod.HasValue);
+        Check(MethodSpecificOptions.CorrectionMethod, options.CorrectionMethod.HasValue);
         Check(MethodSpecificOptions.MaxPathLength, options.MaxPathLength.HasValue);
         Check(MethodSpecificOptions.WeightDecay, options.WeightDecay.HasValue);
         Check(MethodSpecificOptions.ColliderPriority, options.ColliderPriority.HasValue);

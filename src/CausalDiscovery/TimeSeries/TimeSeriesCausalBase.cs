@@ -134,13 +134,12 @@ public abstract class TimeSeriesCausalBase<T> : CausalDiscoveryBase<T>
             : throw new ArgumentOutOfRangeException(nameof(options), "SignificanceLevel must be between 0 and 1.");
 
     /// <summary>The correction for the number of tests; none when unset.</summary>
-    private protected static Enums.FalseDiscoveryRateMethod CorrectionOf(Models.Options.CausalDiscoveryOptions? options)
+    private protected static Evaluation.Options.MultipleTestingCorrectionMethod CorrectionOf(Models.Options.CausalDiscoveryOptions? options)
     {
-        var correction = options?.FalseDiscoveryRateMethod ?? Enums.FalseDiscoveryRateMethod.None;
-        return correction is Enums.FalseDiscoveryRateMethod.None or Enums.FalseDiscoveryRateMethod.BenjaminiHochberg
-            or Enums.FalseDiscoveryRateMethod.BenjaminiYekutieli
+        var correction = options?.CorrectionMethod ?? Evaluation.Options.MultipleTestingCorrectionMethod.None;
+        return Enum.IsDefined(typeof(Evaluation.Options.MultipleTestingCorrectionMethod), correction)
             ? correction
-            : throw new ArgumentOutOfRangeException(nameof(options), $"Unknown FalseDiscoveryRateMethod: {correction}.");
+            : throw new ArgumentOutOfRangeException(nameof(options), $"Unknown CorrectionMethod: {correction}.");
     }
 
     /// <summary>

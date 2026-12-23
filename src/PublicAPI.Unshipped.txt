@@ -30182,16 +30182,12 @@ override AiDotNet.ComputerVision.Segmentation.OpenVocabulary.OpenVocabSAM<T>.Res
 override AiDotNet.NeuralNetworks.Layers.LearnedConstantInputLayer<T>.GetInputDomain(int[]? inputShape) -> AiDotNet.NeuralNetworks.Layers.LayerInputDomain
 *REMOVED*AiDotNet.CausalDiscovery.ContinuousOptimization.ContinuousOptimizationBase<T>.FallbackCorrelationGraph(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! data) -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>!
 *REMOVED*AiDotNet.CausalDiscovery.ContinuousOptimization.ContinuousOptimizationBase<T>.ThresholdWithFallback(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! W, double threshold, AiDotNet.Tensors.LinearAlgebra.Matrix<T>! data) -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>!
-AiDotNet.Enums.FalseDiscoveryRateMethod
-AiDotNet.Enums.FalseDiscoveryRateMethod.None = 0 -> AiDotNet.Enums.FalseDiscoveryRateMethod
-AiDotNet.Enums.FalseDiscoveryRateMethod.BenjaminiHochberg = 1 -> AiDotNet.Enums.FalseDiscoveryRateMethod
-AiDotNet.Enums.FalseDiscoveryRateMethod.BenjaminiYekutieli = 2 -> AiDotNet.Enums.FalseDiscoveryRateMethod
 AiDotNet.Models.Options.CausalDiscoveryOptions.MaxPathLength.get -> int?
 AiDotNet.Models.Options.CausalDiscoveryOptions.MaxPathLength.set -> void
 AiDotNet.Models.Options.CausalDiscoveryOptions.WeightDecay.get -> double?
 AiDotNet.Models.Options.CausalDiscoveryOptions.WeightDecay.set -> void
-AiDotNet.Models.Options.CausalDiscoveryOptions.FalseDiscoveryRateMethod.get -> AiDotNet.Enums.FalseDiscoveryRateMethod?
-AiDotNet.Models.Options.CausalDiscoveryOptions.FalseDiscoveryRateMethod.set -> void
+AiDotNet.Models.Options.CausalDiscoveryOptions.CorrectionMethod.get -> AiDotNet.Evaluation.Options.MultipleTestingCorrectionMethod?
+AiDotNet.Models.Options.CausalDiscoveryOptions.CorrectionMethod.set -> void
 AiDotNet.Enums.ColliderPriority
 AiDotNet.Enums.ColliderPriority.Overwrite = 0 -> AiDotNet.Enums.ColliderPriority
 AiDotNet.Enums.ColliderPriority.Bidirected = 1 -> AiDotNet.Enums.ColliderPriority

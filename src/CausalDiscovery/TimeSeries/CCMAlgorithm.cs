@@ -1,5 +1,6 @@
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
+using AiDotNet.Evaluation.Options;
 using AiDotNet.Helpers;
 using AiDotNet.Models.Options;
 
@@ -59,7 +60,7 @@ public class CCMAlgorithm<T> : TimeSeriesCausalBase<T>
     private readonly int? _dimension;
     private readonly int _samples;
     private readonly int _seed;
-    private readonly FalseDiscoveryRateMethod _correction;
+    private readonly MultipleTestingCorrectionMethod _correction;
 
     /// <inheritdoc/>
     public override string Name => "CCM";
@@ -68,7 +69,7 @@ public class CCMAlgorithm<T> : TimeSeriesCausalBase<T>
     public override bool SupportsNonlinear => true;
 
     private protected override MethodSpecificOptions HonouredOptions => MethodSpecificOptions.SeriesLengths
-        | MethodSpecificOptions.FalseDiscoveryRateMethod | MethodSpecificOptions.EmbeddingDimension
+        | MethodSpecificOptions.CorrectionMethod | MethodSpecificOptions.EmbeddingDimension
         | MethodSpecificOptions.CrossMapSamples;
 
     /// <summary>Initializes CCM with optional configuration.</summary>
@@ -79,7 +80,7 @@ public class CCMAlgorithm<T> : TimeSeriesCausalBase<T>
     /// 1 to <see cref="CausalDiscoveryOptions.MaxLag"/> + 1 (default 10). <see cref="CausalDiscoveryOptions.CorrelationThreshold"/>
     /// (default 0) is the smallest skill, <see cref="CausalDiscoveryOptions.EdgeThreshold"/> (default 0) the smallest gain in skill
     /// over the random sets, and <see cref="CausalDiscoveryOptions.DirectionalityAsymmetryThreshold"/> (default: off) removes the
-    /// weaker direction of a pair. <see cref="CausalDiscoveryOptions.FalseDiscoveryRateMethod"/> (default: none) corrects the
+    /// weaker direction of a pair. <see cref="CausalDiscoveryOptions.CorrectionMethod"/> (default: none) corrects the
     /// p-values, <see cref="CausalDiscoveryOptions.SeriesLengths"/> separates several recordings, and
     /// <see cref="CausalDiscoveryOptions.Seed"/> (default 42) fixes the random choices.
     /// </param>

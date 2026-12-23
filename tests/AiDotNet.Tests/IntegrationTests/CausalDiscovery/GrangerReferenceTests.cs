@@ -5,6 +5,7 @@ using System.Threading.Tasks;
 using AiDotNet.CausalDiscovery;
 using AiDotNet.CausalDiscovery.TimeSeries;
 using AiDotNet.Enums;
+using AiDotNet.Evaluation.Options;
 using AiDotNet.Models.Options;
 using AiDotNet.Tensors.LinearAlgebra;
 using Newtonsoft.Json.Linq;
@@ -110,7 +111,7 @@ public class GrangerReferenceTests
         var found = Links(new CausalDiscoveryOptions
         {
             MaxLag = maxLag,
-            FalseDiscoveryRateMethod = FalseDiscoveryRateMethod.BenjaminiHochberg,
+            CorrectionMethod = MultipleTestingCorrectionMethod.BenjaminiHochberg,
         }, data);
         foreach (int k in ordered)
             Assert.Equal(kept.Contains(k), Enumerable.Range(1, maxLag).Any(lag => found.HasLink(k / 4, k % 4, lag)));

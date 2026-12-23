@@ -1,4 +1,5 @@
 using AiDotNet.Enums;
+using AiDotNet.Evaluation.Options;
 
 namespace AiDotNet.Models.Options;
 
@@ -68,7 +69,7 @@ public class CausalDiscoveryOptions : ModelOptions
         DefaultKlWeight = other.DefaultKlWeight;
         MaxKlWeight = other.MaxKlWeight;
         UseKlWarmUp = other.UseKlWarmUp;
-        FalseDiscoveryRateMethod = other.FalseDiscoveryRateMethod;
+        CorrectionMethod = other.CorrectionMethod;
         MaxPathLength = other.MaxPathLength;
         WeightDecay = other.WeightDecay;
         ColliderPriority = other.ColliderPriority;
@@ -406,7 +407,7 @@ public class CausalDiscoveryOptions : ModelOptions
     /// <remarks>
     /// <para>Any other method throws when this is set.</para>
     /// </remarks>
-    public FalseDiscoveryRateMethod? FalseDiscoveryRateMethod { get; set; }
+    public MultipleTestingCorrectionMethod? CorrectionMethod { get; set; }
 
     /// <summary>
     /// Longest discriminating path, in edges, that orientation rule R4 of FCI uses. Default: null (no limit).

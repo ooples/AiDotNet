@@ -1,5 +1,6 @@
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
+using AiDotNet.Evaluation.Options;
 using AiDotNet.Helpers;
 using AiDotNet.Models.Options;
 
@@ -55,7 +56,7 @@ public class GrangerCausalityAlgorithm<T> : TimeSeriesCausalBase<T>
 {
     private readonly double _significanceLevel;
     private readonly bool _conditionOnOthers;
-    private readonly FalseDiscoveryRateMethod _correction;
+    private readonly MultipleTestingCorrectionMethod _correction;
 
     /// <inheritdoc/>
     public override string Name => "Granger Causality";
@@ -64,7 +65,7 @@ public class GrangerCausalityAlgorithm<T> : TimeSeriesCausalBase<T>
     public override bool SupportsNonlinear => false;
 
     private protected override MethodSpecificOptions HonouredOptions => MethodSpecificOptions.SeriesLengths
-        | MethodSpecificOptions.FalseDiscoveryRateMethod | MethodSpecificOptions.ConditionOnOtherSeries;
+        | MethodSpecificOptions.CorrectionMethod | MethodSpecificOptions.ConditionOnOtherSeries;
 
     /// <summary>
     /// Initializes Granger Causality with optional configuration.
@@ -72,7 +73,7 @@ public class GrangerCausalityAlgorithm<T> : TimeSeriesCausalBase<T>
     /// <param name="options">
     /// <see cref="CausalDiscoveryOptions.SignificanceLevel"/> (default 0.05) is the level of the tests and
     /// <see cref="CausalDiscoveryOptions.MaxLag"/> (default 3) the number of past values in the models.
-    /// <see cref="CausalDiscoveryOptions.FalseDiscoveryRateMethod"/> (default: none) corrects the p-values of the pairs for their
+    /// <see cref="CausalDiscoveryOptions.CorrectionMethod"/> (default: none) corrects the p-values of the pairs for their
     /// number, <see cref="CausalDiscoveryOptions.ConditionOnOtherSeries"/> (default: false) holds the other columns fixed, and
     /// <see cref="CausalDiscoveryOptions.SeriesLengths"/> separates several recordings.
     /// </param>
