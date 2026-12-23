@@ -31636,3 +31636,57 @@ AiDotNet.Models.Options.MultiwaveletBasis.Legendre = 0 -> AiDotNet.Models.Option
 AiDotNet.Models.Options.MultiwaveletBasis.Chebyshev = 1 -> AiDotNet.Models.Options.MultiwaveletBasis
 override AiDotNet.Finance.Forecasting.Transformers.FEDformer<T>.GetInputShapeConstraint() -> AiDotNet.NeuralNetworks.ModelInputShapeConstraint
 override AiDotNet.Finance.Base.ForecastingModelBase<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.Finance.Forecasting.Neural.DeepAR<T>.GetInputShapeConstraint() -> AiDotNet.NeuralNetworks.ModelInputShapeConstraint
+AiDotNet.Enums.ForecastTailKind
+AiDotNet.Enums.ForecastTailKind.Custom = 5 -> AiDotNet.Enums.ForecastTailKind
+AiDotNet.Enums.ForecastTailKind.Error = 4 -> AiDotNet.Enums.ForecastTailKind
+AiDotNet.Enums.ForecastTailKind.Flat = 3 -> AiDotNet.Enums.ForecastTailKind
+AiDotNet.Enums.ForecastTailKind.GeneralizedPareto = 2 -> AiDotNet.Enums.ForecastTailKind
+AiDotNet.Enums.ForecastTailKind.Normal = 0 -> AiDotNet.Enums.ForecastTailKind
+AiDotNet.Enums.ForecastTailKind.StudentT = 1 -> AiDotNet.Enums.ForecastTailKind
+AiDotNet.Enums.ForecastQuantileInterpolation
+AiDotNet.Enums.ForecastQuantileInterpolation.Linear = 1 -> AiDotNet.Enums.ForecastQuantileInterpolation
+AiDotNet.Enums.ForecastQuantileInterpolation.NormalScale = 0 -> AiDotNet.Enums.ForecastQuantileInterpolation
+AiDotNet.Interfaces.IForecastTail
+AiDotNet.Interfaces.IForecastTail.Quantile(double level, System.Collections.Generic.IReadOnlyList<double>! levels, System.Collections.Generic.IReadOnlyList<double>! values) -> double
+AiDotNet.Models.Options.ForecastSamplingOptions
+AiDotNet.Models.Options.ForecastSamplingOptions.ForecastSamplingOptions() -> void
+AiDotNet.Models.Options.ForecastSamplingOptions.ForecastSamplingOptions(AiDotNet.Models.Options.ForecastSamplingOptions! other) -> void
+AiDotNet.Models.Options.ForecastSamplingOptions.Interpolation.get -> AiDotNet.Enums.ForecastQuantileInterpolation?
+AiDotNet.Models.Options.ForecastSamplingOptions.Interpolation.set -> void
+AiDotNet.Models.Options.ForecastSamplingOptions.LowerTail.get -> AiDotNet.Models.Options.ForecastTailOptions?
+AiDotNet.Models.Options.ForecastSamplingOptions.LowerTail.set -> void
+AiDotNet.Models.Options.ForecastSamplingOptions.MaxPathsPerBatch.get -> int
+AiDotNet.Models.Options.ForecastSamplingOptions.MaxPathsPerBatch.set -> void
+AiDotNet.Models.Options.ForecastSamplingOptions.Samples.get -> int?
+AiDotNet.Models.Options.ForecastSamplingOptions.Samples.set -> void
+AiDotNet.Models.Options.ForecastSamplingOptions.Seed.get -> int?
+AiDotNet.Models.Options.ForecastSamplingOptions.Seed.set -> void
+AiDotNet.Models.Options.ForecastSamplingOptions.UpperTail.get -> AiDotNet.Models.Options.ForecastTailOptions?
+AiDotNet.Models.Options.ForecastSamplingOptions.UpperTail.set -> void
+AiDotNet.Models.Options.ForecastSamplingOptions.Validate() -> void
+AiDotNet.Models.Options.ForecastTailOptions
+AiDotNet.Models.Options.ForecastTailOptions.CustomTail.get -> AiDotNet.Interfaces.IForecastTail?
+AiDotNet.Models.Options.ForecastTailOptions.CustomTail.set -> void
+AiDotNet.Models.Options.ForecastTailOptions.DegreesOfFreedom.get -> double?
+AiDotNet.Models.Options.ForecastTailOptions.DegreesOfFreedom.set -> void
+AiDotNet.Models.Options.ForecastTailOptions.ForecastTailOptions() -> void
+AiDotNet.Models.Options.ForecastTailOptions.ForecastTailOptions(AiDotNet.Models.Options.ForecastTailOptions! other) -> void
+AiDotNet.Models.Options.ForecastTailOptions.Kind.get -> AiDotNet.Enums.ForecastTailKind
+AiDotNet.Models.Options.ForecastTailOptions.Kind.set -> void
+AiDotNet.Models.Options.ForecastTailOptions.Shape.get -> double?
+AiDotNet.Models.Options.ForecastTailOptions.Shape.set -> void
+AiDotNet.Models.Options.ForecastTailOptions.Validate() -> void
+AiDotNet.Interfaces.IQuantileTimeSeriesModel<T>
+AiDotNet.Interfaces.IQuantileTimeSeriesModel<T>.QuantileLevels.get -> System.Collections.Generic.IReadOnlyList<double>!
+AiDotNet.Interfaces.IQuantileTimeSeriesModel<T>.ForecastSampling.get -> AiDotNet.Models.Options.ForecastSamplingOptions!
+AiDotNet.Interfaces.IQuantileTimeSeriesModel<T>.ForecastSampling.set -> void
+AiDotNet.Interfaces.IQuantileTimeSeriesModel<T>.Forecast(AiDotNet.Tensors.LinearAlgebra.Vector<T>! history, int steps, AiDotNet.Tensors.LinearAlgebra.Matrix<T>? exogenousVariables = null) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+AiDotNet.Interfaces.IQuantileTimeSeriesModel<T>.PredictQuantiles(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! input, double[]? quantiles = null) -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>!
+AiDotNet.Interfaces.IQuantileTimeSeriesModel<T>.ForecastQuantiles(AiDotNet.Tensors.LinearAlgebra.Vector<T>! history, int steps, double[]? quantiles = null, AiDotNet.Models.Options.ForecastSamplingOptions? sampling = null, AiDotNet.Tensors.LinearAlgebra.Matrix<T>? exogenousVariables = null) -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>!
+AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>.ForecastQuantiles(AiDotNet.Tensors.LinearAlgebra.Vector<T>! history, int steps, double[]? quantiles = null, AiDotNet.Models.Options.ForecastSamplingOptions? sampling = null, AiDotNet.Tensors.LinearAlgebra.Matrix<T>? exogenousVariables = null) -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>!
+AiDotNet.Finance.Base.ForecastingModelBase<T>.AsTimeSeriesModel(AiDotNet.Models.Options.TimeSeriesRegressionOptions<T>? options = null) -> AiDotNet.Interfaces.IQuantileTimeSeriesModel<T>!
+AiDotNet.AiModelBuilder<T, TInput, TOutput>.ConfigureForecastSampling(AiDotNet.Models.Options.ForecastSamplingOptions! options) -> AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>!
+AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>.ConfigureForecastSampling(AiDotNet.Models.Options.ForecastSamplingOptions! options) -> AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>!
+AiDotNet.Configuration.YamlModelConfig.ForecastSampling.get -> AiDotNet.Models.Options.ForecastSamplingOptions?
+AiDotNet.Configuration.YamlModelConfig.ForecastSampling.set -> void

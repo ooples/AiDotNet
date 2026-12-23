@@ -1486,6 +1486,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             ThrowIfStreamingTrainingConfigured("BuildAsync without a streaming data loader");
         ResetTrainingReport();
         ResetPerBuildRobustnessState();
+        ApplyForecastSampling();
         ThrowIfRowDataNeverReachesTraining();
 
         // Propagate the builder's license key to ModelPersistenceGuard so it can
