@@ -643,10 +643,16 @@ public partial class STGNN<T> : ForecastingModelBase<T>
         // paper-faithful design with O(hiddenDim^2) parameters instead of the old
         // numNodes-wide flattened denses that OOM-crashed the optimizer. The
         // tape-aware Engine.Reshape keeps gradients flowing back to the input.
+        //
+        // A batch of B samples, each [numNodes, sequence, features], becomes B * numNodes node rows, and the graph
+        // convolution mixes each sample's own nodes only. Reading the whole batch as one sample, as this did, gave each
+        // node all B windows as its features: one forecast for the batch, and a first layer sized by the batch, which
+        // the next call with another batch size silently re-sized, so a forecast depended on the previous call.
+        int batch = SampleCount(input);
         int totalSize = input.Length;
-        int featuresPerNode = totalSize / _numNodes;
-        var current = featuresPerNode * _numNodes == totalSize
-            ? Engine.Reshape(input, new[] { _numNodes, featuresPerNode })
+        int featuresPerNode = totalSize / (batch * _numNodes);
+        var current = featuresPerNode * batch * _numNodes == totalSize
+            ? Engine.Reshape(input, new[] { batch * _numNodes, featuresPerNode })
             : FlattenInput(input);
 
         // Per-node temporal MLP stack (shared weights across nodes).
@@ -659,10 +665,34 @@ public partial class STGNN<T> : ForecastingModelBase<T>
         // (H' = A H), the spatial half of the spatio-temporal architecture.
         if (_adjacencyMatrix is not null && _useNativeMode)
         {
-            current = ApplyGraphConvolution(current);
+            if (batch == 1)
+                return ApplyGraphConvolution(current);
+
+            int width = current.Length / (batch * _numNodes);
+            var nodes = Engine.Reshape(current, new[] { batch * _numNodes, width });
+            var samples = new Tensor<T>[batch];
+            for (int b = 0; b < batch; b++)
+                samples[b] = ApplyGraphConvolution(Engine.TensorNarrow(nodes, 0, b * _numNodes, _numNodes));
+            current = Engine.TensorConcatenate(samples, 0);
         }
 
-        return current;
+        if (batch == 1)
+            return current;
+
+        int outputWidth = current.Length / (batch * _numNodes);
+        return Engine.Reshape(current, _numNodes == 1 ? new[] { batch, outputWidth } : new[] { batch, _numNodes, outputWidth });
+    }
+
+    /// <summary>
+    /// The number of samples in <paramref name="input"/>: its leading axis when that axis holds whole samples of
+    /// numNodes x sequenceLength x numFeatures values and there is more than one, otherwise 1.
+    /// </summary>
+    private int SampleCount(Tensor<T> input)
+    {
+        long perSample = (long)_numNodes * _sequenceLength * Math.Max(1, _numFeatures);
+        if (input.Rank < 2 || input.Shape[0] <= 1 || perSample <= 0)
+            return 1;
+        return input.Length == input.Shape[0] * perSample ? input.Shape[0] : 1;
     }
 
     /// <summary>

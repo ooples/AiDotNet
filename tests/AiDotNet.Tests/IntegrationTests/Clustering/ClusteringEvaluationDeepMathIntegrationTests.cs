@@ -160,7 +160,7 @@ public class ClusteringEvaluationDeepMathIntegrationTests
     }
 
     [Fact(Timeout = 120000)]
-    public async Task CalinskiHarabasz_SingleCluster_ReturnsZero()
+    public async Task CalinskiHarabasz_SingleCluster_IsNotDefined()
     {
         var data = MakeMatrix(new double[,] { { 0, 0 }, { 1, 0 }, { 2, 0 } });
         var labels = MakeLabels(0, 0, 0);
@@ -168,7 +168,7 @@ public class ClusteringEvaluationDeepMathIntegrationTests
         var ch = new CalinskiHarabaszIndex<double>();
         double result = ch.Compute(data, labels);
 
-        Assert.Equal(0.0, result);
+        Assert.True(double.IsNaN(result));
     }
 
     // ─── Davies-Bouldin Index Tests ──────────────────────────────────────────
@@ -342,7 +342,7 @@ public class ClusteringEvaluationDeepMathIntegrationTests
     }
 
     [Fact(Timeout = 120000)]
-    public async Task Silhouette_SingleCluster_ReturnsZero()
+    public async Task Silhouette_SingleCluster_IsNotDefined()
     {
         var data = MakeMatrix(new double[,] { { 0, 0 }, { 1, 0 }, { 2, 0 } });
         var labels = MakeLabels(0, 0, 0);
@@ -350,7 +350,7 @@ public class ClusteringEvaluationDeepMathIntegrationTests
         var silhouette = new SilhouetteScore<double>();
         double result = silhouette.Compute(data, labels);
 
-        Assert.Equal(0.0, result);
+        Assert.True(double.IsNaN(result));
     }
 
     // ─── Adjusted Rand Index Tests ───────────────────────────────────────────
