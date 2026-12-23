@@ -215,7 +215,7 @@ public sealed class ModelStateRegistryTests
         Assert.Contains(nameof(ArrayOptions.RowNumbers), notice);
         Assert.Contains(nameof(ArrayOptions.Marked), notice);
         Assert.Contains(nameof(ArrayOptions.Dates), notice);
-        Assert.DoesNotContain(nameof(ArrayOptions.Numbers), notice);
+        Assert.DoesNotContain(nameof(ArrayOptions.Counts), notice);
     }
 
     [Fact]
