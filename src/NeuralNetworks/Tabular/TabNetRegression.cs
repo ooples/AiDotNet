@@ -136,7 +136,7 @@ public class TabNetRegression<T> : TabNetBase<T>
     /// </remarks>
     public Tensor<T> Predict(Tensor<T> input)
     {
-        return Forward(input);
+        return ForwardInference(input);
     }
 
     /// <summary>
