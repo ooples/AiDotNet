@@ -69,7 +69,7 @@ public partial class ACLAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TInpu
 
     public ACLAlgorithm(ACLOptions<T, TInput, TOutput> options)
         : base((options ?? throw new ArgumentNullException(nameof(options))).MetaModel,
-               options.LossFunction ?? NeuralNetworkHelper<T>.GetDefaultLossFunction(NeuralNetworkTaskType.MultiClassClassification),
+               options.LossFunction ?? ClassificationLossFor(options.MetaModel),
                options, options.DataLoader, options.MetaOptimizer, options.InnerOptimizer,
                optimizerUse: MetaLearnerOptimizerUse.Outer)
     {

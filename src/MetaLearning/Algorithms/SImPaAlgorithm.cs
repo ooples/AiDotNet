@@ -143,7 +143,7 @@ public partial class SImPaAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TIn
     /// <param name="options">Configuration; defaults are the paper's where it states them.</param>
     public SImPaAlgorithm(SImPaOptions<T, TInput, TOutput> options)
         : base((options ?? throw new ArgumentNullException(nameof(options))).MetaModel,
-               options.LossFunction ?? NeuralNetworkHelper<T>.GetDefaultLossFunction(NeuralNetworkTaskType.MultiClassClassification),
+               options.LossFunction ?? ClassificationLossFor(options.MetaModel),
                options, options.DataLoader, options.MetaOptimizer, options.InnerOptimizer,
                optimizerUse: MetaLearnerOptimizerUse.None)
     {

@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Text;
 using AiDotNet.Helpers;
 
@@ -31,8 +32,8 @@ public sealed class RegexTokenConstraint : ITokenConstraint
     private readonly int _eosTokenId;
 
     // Lazy-DFA state = the epsilon-closed set of NFA states, represented canonically as a sorted int[].
-    // Cached so identical states share their computed allowed-token mask across steps and sequences.
-    private readonly Dictionary<StateKey, int[]> _allowedCache = new();
+    // Thread-safe so forked constraints from a cached prototype share computed allowed-token masks across requests.
+    private readonly ConcurrentDictionary<StateKey, int[]> _allowedCache;
     private int[] _current;
     private bool _finished;
 
@@ -54,8 +55,28 @@ public sealed class RegexTokenConstraint : ITokenConstraint
             _tokenText[i] = tokenText[i] ?? string.Empty;
         }
         _eosTokenId = eosTokenId;
+        _allowedCache = new ConcurrentDictionary<StateKey, int[]>();
         _current = _nfa.StartClosure();
     }
+
+    private RegexTokenConstraint(
+        RegexNfa nfa,
+        string[] tokenText,
+        int eosTokenId,
+        ConcurrentDictionary<StateKey, int[]> sharedAllowedCache)
+    {
+        _nfa = nfa;
+        _tokenText = tokenText;
+        _eosTokenId = eosTokenId;
+        _allowedCache = sharedAllowedCache;
+        _current = _nfa.StartClosure();
+    }
+
+    /// <summary>
+    /// Returns a fresh stateful cursor at the start state that shares the compiled NFA and
+    /// thread-safe lazy-DFA allowed-token cache with this prototype.
+    /// </summary>
+    internal RegexTokenConstraint Fork() => new RegexTokenConstraint(_nfa, _tokenText, _eosTokenId, _allowedCache);
 
     /// <inheritdoc/>
     public bool IsComplete => _finished || _nfa.IsAccepting(_current);

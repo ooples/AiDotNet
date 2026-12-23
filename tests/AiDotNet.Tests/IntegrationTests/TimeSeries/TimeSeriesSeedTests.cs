@@ -16,22 +16,24 @@ public class TimeSeriesSeedTests
         "DeepAR", "NBEATS", "NHiTS", "TFT", "Informer", "Autoformer", "TiDE",
     };
 
-    private static Vector<double> InitialParameters(string model, int? seed) => model switch
+    private static Vector<double> InitialParameters(string model, int? seed) => Create(model, seed).GetParameters();
+
+    private static TimeSeriesModelBase<double> Create(string model, int? seed) => model switch
     {
         "DeepAR" => new DeepARModel<double>(new DeepAROptions<double>
-            { LookbackWindow = 8, ForecastHorizon = 2, HiddenSize = 8, NumLayers = 1, Seed = seed }).GetParameters(),
+            { LookbackWindow = 8, ForecastHorizon = 2, HiddenSize = 8, NumLayers = 1, Seed = seed }),
         "NBEATS" => new NBEATSModel<double>(new NBEATSModelOptions<double>
-            { NumStacks = 2, NumBlocksPerStack = 1, LookbackWindow = 8, ForecastHorizon = 2, HiddenLayerSize = 8, NumHiddenLayers = 1, Seed = seed }).GetParameters(),
+            { NumStacks = 2, NumBlocksPerStack = 1, LookbackWindow = 8, ForecastHorizon = 2, HiddenLayerSize = 8, NumHiddenLayers = 1, Seed = seed }),
         "NHiTS" => new NHiTSModel<double>(new NHiTSOptions<double>
-            { LookbackWindow = 8, ForecastHorizon = 2, HiddenLayerSize = 8, Seed = seed }).GetParameters(),
+            { LookbackWindow = 8, ForecastHorizon = 2, HiddenLayerSize = 8, Seed = seed }),
         "TFT" => new TemporalFusionTransformer<double>(new TemporalFusionTransformerOptions<double>
-            { LookbackWindow = 8, ForecastHorizon = 2, HiddenSize = 8, NumAttentionHeads = 2, Seed = seed }).GetParameters(),
+            { LookbackWindow = 8, ForecastHorizon = 2, HiddenSize = 8, NumAttentionHeads = 2, Seed = seed }),
         "Informer" => new InformerModel<double>(new InformerOptions<double>
-            { LookbackWindow = 8, LabelLength = 4, ForecastHorizon = 2, EmbeddingDim = 8, FeedForwardDim = 16, NumAttentionHeads = 2, Seed = seed }).GetParameters(),
+            { LookbackWindow = 8, LabelLength = 4, ForecastHorizon = 2, EmbeddingDim = 8, FeedForwardDim = 16, NumAttentionHeads = 2, Seed = seed }),
         "Autoformer" => new AutoformerModel<double>(new AutoformerOptions<double>
-            { LookbackWindow = 8, LabelLength = 4, ForecastHorizon = 2, EmbeddingDim = 8, NumAttentionHeads = 2, Seed = seed }).GetParameters(),
+            { LookbackWindow = 8, LabelLength = 4, ForecastHorizon = 2, EmbeddingDim = 8, NumAttentionHeads = 2, Seed = seed }),
         "TiDE" => new TiDEModel<double>(new TiDEOptions<double>
-            { LookbackWindow = 8, ForecastHorizon = 2, HiddenSize = 8, Seed = seed }).GetParameters(),
+            { LookbackWindow = 8, ForecastHorizon = 2, HiddenSize = 8, Seed = seed }),
         _ => throw new ArgumentOutOfRangeException(nameof(model)),
     };
 
@@ -64,9 +66,12 @@ public class TimeSeriesSeedTests
 
     [Theory]
     [MemberData(nameof(Models))]
-    public void NoSeed_StaysReproducible(string model)
+    public void UnseededInitialization_ReplaysWithTheRecordedSeed(string model)
     {
-        Assert.True(Same(InitialParameters(model, null), InitialParameters(model, null)));
+        var first = Create(model, null);
+        var initial = first.GetParameters();
+        Assert.NotNull(first.UsedSeed);
+        Assert.True(Same(initial, InitialParameters(model, first.UsedSeed)), $"{model} cannot replay its own seed");
     }
 
     /// <summary>DLinear and NLinear start from the 1/L averaging weights by design; the seed drives their training

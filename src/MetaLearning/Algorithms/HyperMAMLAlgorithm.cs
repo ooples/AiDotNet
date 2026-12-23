@@ -105,7 +105,7 @@ public partial class HyperMAMLAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T,
     public HyperMAMLAlgorithm(HyperMAMLOptions<T, TInput, TOutput> options)
         : base(
             options.MetaModel,
-            options.LossFunction ?? NeuralNetworkHelper<T>.GetDefaultLossFunction(NeuralNetworkTaskType.MultiClassClassification),
+            options.LossFunction ?? ClassificationLossFor(options.MetaModel),
             options, options.DataLoader, options.MetaOptimizer, options.InnerOptimizer)
     {
         _hyperMAMLOptions = options;

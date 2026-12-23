@@ -262,6 +262,8 @@ public partial class Sonata<T> : Common.SemanticSegmentationBase<T>
                     {
                         // The same objective with everything the host decides computed up front, on a compiled plan.
                         var staged = StageStudentObjective(batch, settings, objectives, out string? unmatched);
+                        // A scene with an absent loss is another graph; it stays on the tape instead of adding a plan.
+                        if (unmatched is null) staged = OnGradientPlanWhenDeclined(staged, opt, ReachedStudentParameters);
                         MarkTrainMutationStarted();
                         loss = AiDotNet.Training.TapeTrainingStepper<T>.EagerObjectiveStep(
                             ReachedStudentParameters, staged, opt, modelGradientClip: _options.GradientClip,

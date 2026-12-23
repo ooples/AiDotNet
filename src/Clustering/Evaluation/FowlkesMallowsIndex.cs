@@ -61,100 +61,15 @@ public class FowlkesMallowsIndex<T> : IClusterMetric<T>, IExternalClusterMetric<
     /// <returns>FM Index between 0 and 1.</returns>
     public double ComputeWithTrueLabels(Matrix<T>? data, Vector<T> predictedLabels, Vector<T> trueLabels)
     {
-        var numOps = MathHelper.GetNumericOperations<T>();
-        int n = predictedLabels.Length;
-
-        if (n != trueLabels.Length)
-        {
-            throw new ArgumentException("Predicted and true labels must have the same length.");
-        }
-
-        // Build contingency table
-        var trueClasses = new Dictionary<int, int>();
-        var predClusters = new Dictionary<int, int>();
-
-        var trueLabelsIds = ClusteringTensorOps.ToIntArray(trueLabels);
-        var predictedLabelsIds = ClusteringTensorOps.ToIntArray(predictedLabels);
-        for (int i = 0; i < n; i++)
-        {
-            int trueLabel = trueLabelsIds[i];
-            int predLabel = predictedLabelsIds[i];
-
-            if (!trueClasses.ContainsKey(trueLabel))
-                trueClasses[trueLabel] = trueClasses.Count;
-            if (!predClusters.ContainsKey(predLabel))
-                predClusters[predLabel] = predClusters.Count;
-        }
-
-        int numClasses = trueClasses.Count;
-        int numClusters = predClusters.Count;
-
-        // Contingency matrix
-        var contingency = new long[numClusters, numClasses];
-
-        for (int i = 0; i < n; i++)
-        {
-            int trueIdx = trueClasses[trueLabelsIds[i]];
-            int predIdx = predClusters[predictedLabelsIds[i]];
-            contingency[predIdx, trueIdx]++;
-        }
-
-        // Compute TP, FP, FN using the contingency table
-        // TP = sum(n_ij choose 2) for all i,j
-        // Sum of same cluster = sum(a_i choose 2) where a_i = row sum
-        // Sum of same class = sum(b_j choose 2) where b_j = col sum
-
-        long sumNijC2 = 0; // sum of (n_ij choose 2)
-        var rowSums = new long[numClusters];
-        var colSums = new long[numClasses];
-
-        for (int k = 0; k < numClusters; k++)
-        {
-            for (int c = 0; c < numClasses; c++)
-            {
-                long nij = contingency[k, c];
-                sumNijC2 += nij * (nij - 1) / 2;
-                rowSums[k] += nij;
-                colSums[c] += nij;
-            }
-        }
-
-        long sumAiC2 = 0;
-        for (int k = 0; k < numClusters; k++)
-        {
-            sumAiC2 += rowSums[k] * (rowSums[k] - 1) / 2;
-        }
-
-        long sumBjC2 = 0;
-        for (int c = 0; c < numClasses; c++)
-        {
-            sumBjC2 += colSums[c] * (colSums[c] - 1) / 2;
-        }
-
-        // TP = sumNijC2
-        // TP + FP = sumAiC2 (pairs in same predicted cluster)
-        // TP + FN = sumBjC2 (pairs in same true class)
-
-        long tp = sumNijC2;
-        long tpPlusFp = sumAiC2;
-        long tpPlusFn = sumBjC2;
-
-        if (tpPlusFp == 0 || tpPlusFn == 0)
-        {
-            return 0;
-        }
-
-        double precision = (double)tp / tpPlusFp;
-        double recall = (double)tp / tpPlusFn;
-
-        return Math.Sqrt(precision * recall);
+        var (both, trueOnly, predictedOnly, _) = LabelAgreement.Of(trueLabels, predictedLabels).Pairs;
+        return both == 0 ? 0 : Math.Sqrt((double)both / (both + trueOnly)) * Math.Sqrt((double)both / (both + predictedOnly));
     }
 
     /// <inheritdoc />
     public double Compute(Matrix<T> data, Vector<T> labels)
     {
-        // FM Index requires true labels; without them, return 0
-        return 0;
+        throw new InvalidOperationException(
+            $"{Name} compares labels with the true labels. Call ComputeWithTrueLabels, or add it to the evaluator as an external metric.");
     }
 
     /// <inheritdoc />

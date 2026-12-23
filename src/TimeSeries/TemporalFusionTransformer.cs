@@ -65,7 +65,7 @@ public partial class TemporalFusionTransformer<T> : TimeSeriesModelBase<T>
     private Tensor<T> _inputEmbeddingBias;   // [hiddenSize]
 
     // Sinusoidal positional encoding [maxLen, hiddenSize] (replaces the LSTM scan).
-    [Buffer]
+    [AiDotNet.Attributes.FittedParameter(InputSized = true)]
     private Tensor<T> _positionalEncoding;
     // Host-side copy of the (constant) positional encoding. The forward assembles the per-batch PE from it
     // every step; indexing the tensor per element syncs the GPU batch*seq*dim times per forward.
@@ -93,6 +93,14 @@ public partial class TemporalFusionTransformer<T> : TimeSeriesModelBase<T>
     /// </summary>
     private protected override bool RequiresEveryParameterSlotOnRestore => true;
 
+    /// <inheritdoc/>
+    private protected override void ClearStateBeforeRestore()
+    {
+        base.ClearStateBeforeRestore();
+        // The checkpoint restores the encoding tensor this was copied from.
+        _positionalEncodingHost = null;
+    }
+
     // True while TrainCore runs: dropout applies only then.
     private bool _training;
     private long _dropoutCalls;
@@ -104,7 +112,7 @@ public partial class TemporalFusionTransformer<T> : TimeSeriesModelBase<T>
     private Tensor<T> _forecastBias;   // [forecastHorizon * numQuantiles]
 
     // Training state.
-    [Buffer]
+    [AiDotNet.Attributes.FittedParameter(InputSized = true)]
     private Vector<T> _trainingSeries = Vector<T>.Empty();
     private T _normMean;
     private T _normStd;

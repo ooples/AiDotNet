@@ -18,4 +18,16 @@ public class AudioPalmAsrInputContractTests
         Assert.Equal(0.25, transcript.DurationSeconds);
         Assert.False(double.IsNaN(transcript.Confidence) || double.IsInfinity(transcript.Confidence));
     }
+
+    [Fact]
+    public void BroadTokenizer_GivesTheGeneratedProbesDifferentAudioTokens()
+    {
+        // The two-tone recordings the generated different-inputs tests compare (CreateDistinctProbe at levels 0.1 and 0.9).
+        // Steady levels promise nothing here: the tokens are nearest centroids, and 0.1 and 0.9 can share theirs.
+        using var model = AudioPaLMFixture.AsrOverBroadAudio<double>();
+        var low = AudioPaLMFixture.Tones<double>(0.5, 200.0, 500.0);
+        var high = AudioPaLMFixture.Tones<double>(0.5, 360.0, 740.0);
+
+        Assert.NotEqual(model.Core.AudioTokensOf(low), model.Core.AudioTokensOf(high));
+    }
 }

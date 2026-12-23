@@ -71,7 +71,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             result.Deserialize(modelData);
         }
         // After the model is deserialized: the loss-attribution report measures it.
-        AttachDiagnostics(result);
+        AttachDiagnostics(result, trained: false);
 
         // Automatically reattach Graph RAG components if they were configured on this builder
         // Graph RAG components cannot be serialized (file handles, WAL, etc.), so we reattach
@@ -1358,7 +1358,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     /// // Configure knowledge distillation with default settings (good for most cases)
     /// var distillationOptions = new KnowledgeDistillationOptions&lt;Vector&lt;double&gt;, Vector&lt;double&gt;, double&gt;
     /// {
-    ///     TeacherModelType = TeacherModelType.NeuralNetwork,
+    ///     Teacher = teacher,      // the trained model to learn from
     ///     Strategy = null,        // null =&gt; response-based (standard Hinton) default
     ///     Temperature = 3.0,      // Soften predictions (2-5 typical)
     ///     Alpha = 0.3,            // 30% hard labels, 70% teacher knowledge

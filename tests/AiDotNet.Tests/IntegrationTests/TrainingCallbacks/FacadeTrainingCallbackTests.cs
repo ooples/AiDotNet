@@ -69,7 +69,8 @@ public class FacadeTrainingCallbackTests
         return (x, y);
     }
 
-    private static FeedForwardNeuralNetwork<float> BuildModel(AdamOptimizer<float, Tensor<float>, Tensor<float>> optimizer)
+    private static FeedForwardNeuralNetwork<float> BuildModel(
+        AdamOptimizer<float, Tensor<float>, Tensor<float>> optimizer, int? seed = null)
     {
         var layers = new List<ILayer<float>>
         {
@@ -82,7 +83,10 @@ public class FacadeTrainingCallbackTests
             taskType: NeuralNetworkTaskType.Regression,
             inputSize: InDim,
             outputSize: 1,
-            layers: layers);
+            layers: layers)
+        {
+            RandomSeed = seed,
+        };
         return new FeedForwardNeuralNetwork<float>(
             arch, optimizer: optimizer, lossFunction: new MeanSquaredErrorLoss<float>());
     }
@@ -240,6 +244,7 @@ public class FacadeTrainingCallbackTests
             UseAdaptiveLearningRate = false,
             UseEarlyStopping = true,
             EarlyStoppingPatience = patience,
+            Seed = 7,
             Tolerance = 0.0,
             MaxLearningRateReductionsOnPlateau = plateauReductions,
             PlateauLearningRateReductionFactor = 0.5,
@@ -257,7 +262,8 @@ public class FacadeTrainingCallbackTests
 
         // Unlearnable (noise) target → the model plateaus fast at the variance floor, so early stopping fires
         // well before maxEpochs. With plateau LR reductions enabled, each reduction grants a fresh patience
-        // window, so training must run STRICTLY MORE epochs before it finally gives up.
+        // window, so training must run STRICTLY MORE epochs before it finally gives up. Both runs share their seeds,
+        // so they are the same run up to the first plateau.
         var (x, y) = BuildData();
         var noise = AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(99);
         for (int i = 0; i < N; i++) y[i, 0] = (float)(noise.NextDouble() * 2 - 1);
@@ -265,7 +271,7 @@ public class FacadeTrainingCallbackTests
         int epochsBaseline = 0;
         var opt0 = BuildEarlyStopOptimizer(maxEpochs, 0.01, patience, plateauReductions: 0);
         await new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
-            .ConfigureModel(BuildModel(opt0))
+            .ConfigureModel(BuildModel(opt0, seed: 7))
             .ConfigureOptimizer(opt0)
             .ConfigureDataLoader(new InMemoryDataLoader<float, Tensor<float>, Tensor<float>>(x, y))
             .ConfigureTrainingCallback(_ => { epochsBaseline++; return true; })
@@ -274,7 +280,7 @@ public class FacadeTrainingCallbackTests
         int epochsWithReductions = 0;
         var opt3 = BuildEarlyStopOptimizer(maxEpochs, 0.01, patience, plateauReductions: 3);
         await new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
-            .ConfigureModel(BuildModel(opt3))
+            .ConfigureModel(BuildModel(opt3, seed: 7))
             .ConfigureOptimizer(opt3)
             .ConfigureDataLoader(new InMemoryDataLoader<float, Tensor<float>, Tensor<float>>(x, y))
             .ConfigureTrainingCallback(_ => { epochsWithReductions++; return true; })
@@ -284,6 +290,63 @@ public class FacadeTrainingCallbackTests
             $"baseline should early-stop on the plateau, not run all {maxEpochs} (ran {epochsBaseline})");
         Assert.True(epochsWithReductions > epochsBaseline,
             $"ReduceLROnPlateau should train longer before stopping ({epochsWithReductions} vs baseline {epochsBaseline})");
+    }
+
+    /// <summary>Epochs the facade runs when 12 are planned with patience 3, on one of its training paths.</summary>
+    private static async Task<int> EpochsRunWithPatienceThree(string path, bool useEarlyStopping, double minDelta)
+    {
+        var (x, y) = BuildData();
+        var optimizer = new AdamOptimizer<float, Tensor<float>, Tensor<float>>(null,
+            new AdamOptimizerOptions<float, Tensor<float>, Tensor<float>>
+            {
+                InitialLearningRate = 0.01,
+                MaxIterations = 12,
+                UseAdaptiveLearningRate = false,
+                UseEarlyStopping = useEarlyStopping,
+                EarlyStoppingPatience = 3,
+                EarlyStoppingMinDelta = minDelta,
+                Seed = 7,
+                Tolerance = 0.0,
+                FitnessCalculator = new MeanSquaredErrorFitnessCalculator<float, Tensor<float>, Tensor<float>>(DataSetType.Training)
+            });
+        int epochs = 0;
+        var builder = new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
+            .ConfigureModel(BuildModel(optimizer, seed: 7))
+            .ConfigureOptimizer(optimizer)
+            .ConfigureDataLoader(new InMemoryDataLoader<float, Tensor<float>, Tensor<float>>(x, y))
+            .ConfigureTrainingCallback(_ => { epochs++; return true; });
+        if (path == "memory") builder.ConfigureMemoryManagement(new AiDotNet.Training.Memory.TrainingMemoryConfig());
+        if (path == "mixed-precision")
+            builder.ConfigureMixedPrecision(new MixedPrecisionConfig
+            {
+                PrecisionType = MixedPrecisionType.FP16,
+                InitialLossScale = 256.0,
+                EnableDynamicScaling = false
+            });
+        await builder.BuildAsync();
+        return epochs;
+    }
+
+    [Theory(Timeout = 120000)]
+    [InlineData("standard")]
+    [InlineData("memory")]
+    [InlineData("mixed-precision")]
+    public async Task EarlyStopping_KeepsTrainingWhileTheFitnessImproves(string path)
+    {
+        await Task.Yield();
+        Assert.Equal(12, await EpochsRunWithPatienceThree(path, useEarlyStopping: true, minDelta: 0.0));
+    }
+
+    [Theory(Timeout = 120000)]
+    [InlineData("standard")]
+    [InlineData("memory")]
+    [InlineData("mixed-precision")]
+    public async Task EarlyStopping_StopsAfterPatienceEpochsWithoutEnoughImprovement(string path)
+    {
+        await Task.Yield();
+        // No change can reach the threshold: the first epoch sets the reference and the next three use up the patience.
+        Assert.Equal(4, await EpochsRunWithPatienceThree(path, useEarlyStopping: true, minDelta: 1e6));
+        Assert.Equal(12, await EpochsRunWithPatienceThree(path, useEarlyStopping: false, minDelta: 1e6));
     }
 
     // --- Learnable probe task: "most-frequent token in the window" ---------------------------

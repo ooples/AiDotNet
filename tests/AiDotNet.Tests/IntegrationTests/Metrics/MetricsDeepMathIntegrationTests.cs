@@ -915,12 +915,12 @@ public class MetricsDeepMathIntegrationTests
     }
 
     [Fact(Timeout = 120000)]
-    public async Task WER_CaseInsensitive()
+    public async Task WER_IsCaseSensitive()
     {
-        // WER should be case-insensitive (TokenizeWords uses ToLowerInvariant)
+        // jiwer's default transform only strips and splits; ToLowerCase is part of its opt-in wer_standardize.
         var wer = new WordErrorRate();
-        var result = wer.Compute("THE CAT SAT", "the cat sat");
-        Assert.Equal(0.0, result, Tolerance);
+        Assert.Equal(1.0, wer.Compute("THE CAT SAT", "the cat sat"), Tolerance);
+        Assert.Equal(0.0, wer.Compute("THE CAT SAT".ToLowerInvariant(), "the cat sat"), Tolerance);
     }
 
     [Fact(Timeout = 120000)]

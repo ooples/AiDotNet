@@ -89,7 +89,7 @@ public partial class NHiTSModel<T> : TimeSeriesModelBase<T>, ISupportsLossFuncti
     public void SetLossFunction(ILossFunction<T> lossFunction) => ApplyLossFunction(lossFunction);
 
     private readonly NHiTSOptions<T> _options;
-    [Buffer(Availability = ParameterAvailability.Fit)]
+    [AiDotNet.Attributes.FittedParameter(InputSized = true)]
     private Vector<T> _trainingSeries = Vector<T>.Empty();
     private readonly List<NHiTSStackTensor<T>> _stacks;
     private readonly Random _random;

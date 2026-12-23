@@ -97,6 +97,9 @@ internal sealed class SegmentationReferenceData
         double[] values = actual.Contiguous().ToArray();
         int stride = _root.GetProperty("sample_stride").GetInt32();
         double[] samples = Values(expected.GetProperty("samples"));
+        // Small outputs are recorded whole rather than at the file's stride.
+        if (samples.Length == values.Length) stride = 1;
+        Assert.Equal((values.Length + stride - 1) / stride, samples.Length);
         double scale = Math.Max(1.0, values.Max(v => Math.Abs(v)));
         for (int k = 0; k < samples.Length; k++)
             Assert.True(Math.Abs(samples[k] - values[k * stride]) <= tolerance * scale,
