@@ -7,6 +7,7 @@ using AiDotNet.Interfaces;
 using AiDotNet.LearningRateSchedulers;
 using AiDotNet.ModelLoading;
 using AiDotNet.ModelLoading.Pretrained;
+using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Generation;
 using AiDotNet.NeuralNetworks.Layers;
@@ -96,7 +97,10 @@ public partial class ThreeDGraphLLM<T> : VisualChatModelBase<T>
             learningRateOverride: _options.LearningRate, weightDecayOverride: _options.WeightDecay);
         // The released recipe decays no vectors: the biases of the projections and their normalization.
         if (optimizer is null && _optimizer?.GetOptions() is AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>> adamW)
+        {
             adamW.ExcludeBiasFromWeightDecay = true;
+            adamW.MaxGradientNorm = _options.MaxGradNorm;
+        }
         InitializeLayers();
     }
 

@@ -44,7 +44,8 @@ internal static class SceneVoxels
         return updated;
     }
 
-    private static SortedDictionary<(long X, long Y, long Z), List<int>> Cells(double[] points, int width, double size)
+    /// <summary>The points of every voxel that has some, in the order of the grid.</summary>
+    public static SortedDictionary<(long X, long Y, long Z), List<int>> Cells(double[] points, int width, double size)
     {
         var cells = new SortedDictionary<(long X, long Y, long Z), List<int>>();
         for (int i = 0; i < points.Length / width; i++)

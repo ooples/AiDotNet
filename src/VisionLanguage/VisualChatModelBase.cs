@@ -418,7 +418,7 @@ public abstract partial class VisualChatModelBase<T> : VisionLanguageModelBase<T
         return ConversationLoss(turns)[0];
     }
 
-    private List<VisualChatTurn<T>> TrainingTurns(VisualConversation<T> sample)
+    private protected List<VisualChatTurn<T>> TrainingTurns(VisualConversation<T> sample)
     {
         if (IsOnnxMode) throw new NotSupportedException($"{ModelId} trains only in native mode.");
         if (TextUnavailableReason is { } reason) throw new NotSupportedException(reason);
@@ -438,7 +438,11 @@ public abstract partial class VisualChatModelBase<T> : VisionLanguageModelBase<T
         }).ToList();
     }
 
-    private Tensor<T> ConversationLoss(IReadOnlyList<VisualChatTurn<T>> turns)
+    private Tensor<T> ConversationLoss(IReadOnlyList<VisualChatTurn<T>> turns) => AnswerLoss(turns).Loss;
+
+    /// <summary>The mean cross-entropy of a conversation's answer tokens, and how many there are: minus their product is the
+    /// answers' log-probability.</summary>
+    private protected (Tensor<T> Loss, int Tokens) AnswerLoss(IReadOnlyList<VisualChatTurn<T>> turns)
     {
         var prompt = new VisualPrompt<T>(Tokenizer, Decoder.Configuration.Hidden);
         WriteTrainingPrompt(prompt, turns);
@@ -454,7 +458,7 @@ public abstract partial class VisualChatModelBase<T> : VisionLanguageModelBase<T
         var targets = Enumerable.Range(1, length - 1).Where(i => scored[i]).ToArray();
         var rows = Engine.TensorIndexSelect(Engine.Reshape(logits, new[] { length - 1, logits.Shape[2] }),
             new Tensor<int>(targets.Select(i => i - 1).ToArray(), new[] { targets.Length }), 0);
-        return TokenCrossEntropy(rows, targets.Select(i => prompt.AllIds[i]).ToArray());
+        return (TokenCrossEntropy(rows, targets.Select(i => prompt.AllIds[i]).ToArray()), targets.Length);
     }
 
     private static int[,,]? CutAxes(int[,,]? axes, int length)

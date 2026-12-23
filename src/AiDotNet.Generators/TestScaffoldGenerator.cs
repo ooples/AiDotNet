@@ -5855,7 +5855,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             // "Input embedding dimension (128) does not match weight dimension (512)".
             // (GPT4Point/Helix are the same family but excluded from generation with manual
             // reduced-float scaffolds; see the exclusion list.)
-            or "LEOVL" or "ThreeDLLM";
+            or "ThreeDLLM";
 
     /// <summary>
     /// The post-patch-embedding vision_dim for a <see cref="IsTokenConsumingVisionLanguageModel"/>
@@ -5890,7 +5890,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             // branch in EmitGeneratedTestClass); the [1,4,128] token InputShape matches the
             // reduced VisionDim. Paper default (1024) with DecoderDim=4096 / 24+32 layers
             // OOMs on construction.
-            "LEOVL" or "ThreeDLLM" => 128,
+            "ThreeDLLM" => 128,
             _ => 768, // SigLIP2, ViLT
         };
 
@@ -6599,6 +6599,17 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "PointEncoderLayers = 2, PointEncoderHeads = 4, ProjectorHiddenDims = new[] { 24, 40 }, " +
                     "LlmHidden = 32, LlmLayers = 2, LlmHeads = 4, LlmKeyValueHeads = 4, LlmIntermediate = 64, " +
                     "MaxSequenceLength = 256, MaxGenerationLength = 4 })";
+            }
+            else if (model.ClassName == "LEOVL" && model.TypeParameterCount == 1)
+            {
+                // The paper's network at fixture scale through its public options: points of 32 visual features, a mark and a
+                // position, and a two-layer Qwen of width 32. Without a tokenizer it reads the scene alone.
+                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
+                    "inputType: AiDotNet.Enums.InputType.TwoDimensional, " +
+                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.TextGeneration, " +
+                    "inputHeight: 24, inputWidth: 36, outputSize: 40), " +
+                    "new AiDotNet.VisionLanguage.ThreeD.LEOVLOptions { VocabSize = 40, DecoderDim = 32, NumDecoderLayers = 2, NumHeads = 4, " +
+                    "NumKeyValueHeads = 2, FeedForwardDim = 64, MaxSequenceLength = 256, LoraRank = 2, MaxGenerationLength = 4, BeamCount = 2 })";
             }
             else if (model.ClassName == "SceneLLM" && model.TypeParameterCount == 1)
             {
@@ -13552,7 +13563,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "NumVisionLayers = 2, NumResamplerLayers = 1, NumDecoderLayers = 2, " +
                     "MaxVisualTokens = 4, NumHeads = 4, NumResamplerHeads = 4, DropoutRate = 0.0 })";
             }
-            else if ((model.ClassName is "LEOVL" or "ThreeDLLM")
+            else if ((model.ClassName == "ThreeDLLM")
                      && model.TypeParameterCount == 1
                      && typeName.StartsWith(
                          "AiDotNet.VisionLanguage.ThreeD.", System.StringComparison.Ordinal))
@@ -15670,6 +15681,12 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             // VisionDim=32), matching the generated-only constructor above.
             sb.AppendLine("    protected override int[] InputShape => new[] { 4, 32 };");
             sb.AppendLine("    protected override int[] OutputShape => new[] { 4 };");
+        }
+        else if (model.ClassName == "LEOVL")
+        {
+            // 24 points of 32 visual features, a mark and a position in; the scores of the answer's first token out.
+            sb.AppendLine("    protected override int[] InputShape => new[] { 1, 24, 36 };");
+            sb.AppendLine("    protected override int[] OutputShape => new[] { 1, 40 };");
         }
         else if (model.ClassName == "SceneLLM")
         {

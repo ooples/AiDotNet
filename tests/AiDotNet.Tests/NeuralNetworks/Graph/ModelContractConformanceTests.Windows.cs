@@ -102,7 +102,6 @@ public partial class ModelContractConformanceTests
         ["AiDotNet.VisionLanguage.Generative.KOSMOS2`1"] = 12,
         ["AiDotNet.VisionLanguage.Reasoning.KimiVLThinking`1"] = 13,
         ["AiDotNet.VisionLanguage.Reasoning.KimiVL`1"] = 13,
-        ["AiDotNet.VisionLanguage.ThreeD.LEOVL`1"] = 13,
         ["AiDotNet.VisionLanguage.Encoders.LLM2CLIP`1"] = 13,
         ["AiDotNet.VisionLanguage.InstructionTuned.LLaVA15`1"] = 13,
         ["AiDotNet.VisionLanguage.Reasoning.LLaVACoT`1"] = 14,

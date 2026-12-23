@@ -7,6 +7,7 @@ using AiDotNet.Interfaces;
 using AiDotNet.LearningRateSchedulers;
 using AiDotNet.ModelLoading;
 using AiDotNet.ModelLoading.Pretrained;
+using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Generation;
 using AiDotNet.NeuralNetworks.Layers;
@@ -97,6 +98,8 @@ public partial class SceneLLM<T> : VisualChatModelBase<T>
         _optimizer = optimizer ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this,
             phase: _options.TrainingStage == SceneLLMTrainingStage.FeatureAlignment ? TrainingPhase.PreTraining : TrainingPhase.FineTuning,
             learningRateOverride: _options.LearningRate, weightDecayOverride: _options.WeightDecay);
+        if (optimizer is null && _optimizer?.GetOptions() is GradientBasedOptimizerOptions<T, Tensor<T>, Tensor<T>> clipped)
+            clipped.MaxGradientNorm = _options.MaxGradNorm;
         InitializeLayers();
     }
 
@@ -138,28 +141,17 @@ public partial class SceneLLM<T> : VisualChatModelBase<T>
     /// <returns>The points <c>[points, SemanticFeatureDim + 6]</c>.</returns>
     public Tensor<T> Frame(Tensor<T> features, Tensor<T> image, Tensor<T> depth, Tensor<T> intrinsics)
     {
-        Require(depth, nameof(depth), -1, -1);
-        int height = depth.Shape[0], width = depth.Shape[1], count = height * width;
-        Require(features, nameof(features), _options.SemanticFeatureDim, height, width);
-        Require(image, nameof(image), 3, height, width);
-        Require(intrinsics, nameof(intrinsics), 3, 3);
-        double[] z = depth.Cast<double>().ToArray(), k = intrinsics.Cast<double>().ToArray();
-        if (k[0] == 0 || k[4] == 0) throw new ArgumentException("The camera matrix needs its focal lengths.", nameof(intrinsics));
-        var seen = Enumerable.Range(0, count).Where(i => z[i] > 0 && !double.IsInfinity(z[i])).ToArray();
-        if (seen.Length == 0) throw new ArgumentException("No pixel has a depth.", nameof(depth));
-        var positions = new double[seen.Length * 3];
-        for (int i = 0; i < seen.Length; i++)
+        PinholeCamera.Require(depth, nameof(depth), -1, -1);
+        int height = depth.Shape[0], width = depth.Shape[1];
+        PinholeCamera.Require(features, nameof(features), _options.SemanticFeatureDim, height, width);
+        PinholeCamera.Require(image, nameof(image), 3, height, width);
+        PinholeCamera.Require(intrinsics, nameof(intrinsics), 3, 3);
+        var (seen, positions) = PinholeCamera.Lift(depth, intrinsics, height, width);
+        return Engine.TensorConcatenate(new[]
         {
-            double d = z[seen[i]], v = seen[i] / width;
-            double y = (v - k[5]) / k[4];
-            positions[3 * i] = (seen[i] % width - k[2] - k[1] * y) / k[0] * d;
-            positions[3 * i + 1] = y * d;
-            positions[3 * i + 2] = d;
-        }
-        var rows = new Tensor<int>(seen, new[] { seen.Length });
-        Tensor<T> Pixels(Tensor<T> planes) =>
-            Engine.TensorIndexSelect(Engine.TensorPermute(Engine.Reshape(planes, new[] { planes.Shape[0], count }), new[] { 1, 0 }), rows, 0);
-        return Engine.TensorConcatenate(new[] { Pixels(features), Pixels(image), new Tensor<double>(positions, new[] { seen.Length, 3 }).Cast<T>() }, 1);
+            PinholeCamera.Rows(Engine, features, seen), PinholeCamera.Rows(Engine, image, seen),
+            new Tensor<double>(positions, new[] { seen.Length, 3 }).Cast<T>(),
+        }, 1);
     }
 
     /// <summary>Moves points from the camera's coordinates to the world's.</summary>
@@ -168,15 +160,8 @@ public partial class SceneLLM<T> : VisualChatModelBase<T>
     public Tensor<T> ToWorld(Tensor<T> points, Tensor<T> cameraToWorld)
     {
         RequireInput(points, nameof(points));
-        Require(cameraToWorld, nameof(cameraToWorld), 4, 4);
-        int n = points.Shape[0];
-        var turn = Engine.TensorPermute(Engine.TensorNarrow(Engine.TensorNarrow(cameraToWorld, 0, 0, 3), 1, 0, 3), new[] { 1, 0 });
-        var shift = Engine.TensorPermute(Engine.TensorNarrow(Engine.TensorNarrow(cameraToWorld, 0, 0, 3), 1, 3, 1), new[] { 1, 0 });
-        var moved = Engine.TensorMatMul(Engine.TensorNarrow(points, 1, PointWidth - 3, 3), turn);
-        return Engine.TensorConcatenate(new[]
-        {
-            Engine.TensorNarrow(points, 1, 0, PointWidth - 3), Engine.TensorAdd(moved, Engine.TensorBroadcastTo(shift, new[] { n, 3 })),
-        }, 1);
+        PinholeCamera.Require(cameraToWorld, nameof(cameraToWorld), 4, 4);
+        return PinholeCamera.Move(Engine, points, cameraToWorld);
     }
 
     /// <summary>
@@ -202,14 +187,6 @@ public partial class SceneLLM<T> : VisualChatModelBase<T>
         Rows(SceneVoxels.Update(Voxelize(scene).Cast<double>().ToArray(), Voxelize(frame).Cast<double>().ToArray(), PointWidth, _options.VoxelSize));
 
     private Tensor<T> Rows(double[] values) => new Tensor<double>(values, new[] { values.Length / PointWidth, PointWidth }).Cast<T>();
-
-    private static void Require(Tensor<T> tensor, string name, params int[] shape)
-    {
-        if (tensor is null) throw new ArgumentNullException(name);
-        if (tensor.Rank != shape.Length || tensor.Length == 0 || shape.Where((size, axis) => size >= 0 && tensor.Shape[axis] != size).Any())
-            throw new ArgumentException($"{name} must be [{string.Join(", ", shape.Select(s => s < 0 ? "any" : s.ToString()))}]; got "
-                + $"[{string.Join(", ", tensor.Shape.ToArray())}].", name);
-    }
 
     // ---- Planning ----
 
