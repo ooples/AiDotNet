@@ -22,14 +22,14 @@ public class SEARAFTOptions : VideoHyperparameterOptions
     /// changed in one place.
     /// </para>
     /// <para>
-    /// Carried over unchanged. Whether each matches the published paper is verified, and
-    /// corrected where it does not, in a later phase of issue #2090.
+    /// The published SEA-RAFT (S) values: width 128, two ConvNeXt refinement blocks and four refinements.
     /// </para>
     /// </remarks>
     public SEARAFTOptions()
     {
-        NumFeatures = 64;
-        NumLayers = 8;
+        NumFeatures = 128;
+        NumLayers = 2;
+        NumIterations = 4;
     }
 
 
