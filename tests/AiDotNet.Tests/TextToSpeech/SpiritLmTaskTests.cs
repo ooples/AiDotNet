@@ -10,9 +10,8 @@ using Xunit;
 namespace AiDotNet.Tests.TextToSpeech;
 
 /// <summary>
-/// SpiritLM's tasks on the tiny fixture: the release's tokenizer layout, prompts and forbidden ids, the arbitrary-output
-/// helpers against the release, the interleaved training sequences, each training objective, the vocoder's and the pitch
-/// VQ-VAE's training, and generation in every modality.
+/// SpiritLM's tasks on the tiny fixture: the release's tokenizer layout, training on written token sequences, the vocoder's,
+/// SpeechProp's and SONAR's training, and cloning. The steps that are not available are in <see cref="SpiritLMTests"/>.
 /// </summary>
 public class SpiritLmTaskTests
 {
@@ -39,79 +38,17 @@ public class SpiritLmTaskTests
         }
     }
 
-    [Fact(Timeout = 60000)]
-    public async Task ArbitraryOutputHelpers_MatchTheRelease()
-    {
-        await Task.Yield();
-        foreach (var c in SpiritLmFixture.TokenizerReference["helper_cases"]!)
-        {
-            string text = (string)c["text"]!;
-            Assert.Equal((bool)c["starts"]!, SpiritLmTokens.StartsWithSpeechToken(text));
-            Assert.Equal((bool)c["ends"]!, SpiritLmTokens.EndsWithSpeechToken(text));
-            Assert.Equal(c["last_start"]!.Type == Newtonsoft.Json.Linq.JTokenType.Null ? null : (int?)c["last_start"], SpiritLmTokens.LastSpeechStart(text));
-            var split = SpiritLmTokens.SplitSpeechAndText(text);
-            var expected = c["split"]!.Select(p => ((string)p[0]!, (string)p[1]! == "s")).ToList();
-            Assert.Equal(expected, split.Select(s => (s.Content, s.IsSpeech)).ToList());
-        }
-    }
-
-    [Fact(Timeout = 120000)]
-    public async Task Prompts_AndForbiddenIds_AreTheRelease()
-    {
-        await Task.Yield();
-        var model = SpiritLmFixture.Tts<double>();
-        var speech = SpiritLmContent<double>.FromSpeech(SpiritLmFixture.Tones<double>(0.5));
-        string speechTokens = model.SpeechString(speech.Audio!);
-        Assert.StartsWith("[Hu", speechTokens);
-        Assert.Equal("[Text]hello[Speech]" + speechTokens + "[Text]", model.Prompt(new[] { SpiritLmContent<double>.FromText("hello"), speech }, SpiritLmModality.Text));
-        Assert.Equal("[Speech]" + speechTokens, model.Prompt(new[] { speech }, SpiritLmModality.Speech));
-        Assert.Equal("[Text]a b", model.Prompt(new[] { SpiritLmContent<double>.FromText("a"), SpiritLmContent<double>.FromText(" b") }, SpiritLmModality.Arbitrary));
-        int text = (int)SpiritLmFixture.TokenizerReference["tiny_text_marker"]!;
-        var forSpeech = model.Forbidden(SpiritLmModality.Speech);
-        Assert.Equal(Enumerable.Range(0, text + 2).ToHashSet(), forSpeech.ToHashSet());
-        var forText = model.Forbidden(SpiritLmModality.Text);
-        Assert.Equal(new[] { text, text + 1 }.Concat(Enumerable.Range(text + 2, SpiritLmFixture.Units + 1)).ToHashSet(), forText.ToHashSet());
-        Assert.Empty(model.Forbidden(SpiritLmModality.Arbitrary));
-    }
-
-    [Fact(Timeout = 120000)]
-    public async Task InterleavedSequence_SwitchesAtWordBoundaries()
-    {
-        await Task.Yield();
-        var model = SpiritLmFixture.Tts<double>();
-        var audio = SpiritLmFixture.Tones<double>(1.2);
-        var words = SpiritLmFixture.Words("the cat sat on the mat today", 1.2);
-        string sequence = model.InterleavedSequence(audio, words, new Random(3));
-        var runs = SpiritLmTokens.SplitSpeechAndText(sequence);
-        Assert.Contains(runs, r => r.IsSpeech);
-        Assert.Contains(runs, r => !r.IsSpeech);
-        // Every word reaches the sequence exactly once, in order, as text or as the speech of its span.
-        string text = string.Join(" ", runs.Where(r => !r.IsSpeech).Select(r => r.Content.Trim()));
-        Assert.All(text.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries), w => Assert.Contains(w, words.Select(x => x.Text)));
-        Assert.True(sequence.StartsWith("[Text]", StringComparison.Ordinal) || sequence.StartsWith("[Speech]", StringComparison.Ordinal));
-    }
-
     [Fact(Timeout = 600000)]
     public async Task EachObjective_FallsWithTraining()
     {
         await Task.Yield();
-        var audio = SpiritLmFixture.Tones<double>(0.8);
-        var words = SpiritLmFixture.Words("the cat sat on the mat", 0.8);
         var model = SpiritLmFixture.Tts<double>();
-        foreach (var sequence in new[] { model.TextSequence("the cat sat"), model.SpeechSequence(audio), model.InterleavedSequence(audio, words, new Random(5)) })
+        foreach (var sequence in new[] { model.TextSequence("the cat sat"), "[Speech][Hu1][Hu7][Hu3]", "[Text]the cat [Speech][Hu1][Hu7][Text]the mat" })
         {
             double first = Convert.ToDouble(model.TrainSequence(sequence)), last = first;
             for (int i = 0; i < 8; i++) last = Convert.ToDouble(model.TrainSequence(sequence));
             Assert.True(last < first, $"{sequence}: {first} then {last}");
         }
-        var sample = new TtsTrainingSample<double>
-        {
-            Tokens = AiDotNet.TextToSpeech.Latest.IndexTtsOps.Ids<double>(model.TokenizeText("hello there")),
-            Audio = audio,
-        };
-        double before = model.EvaluateTrainingObjective(sample);
-        for (int i = 0; i < 6; i++) model.Train(sample);
-        Assert.True(model.EvaluateTrainingObjective(sample) < before);
     }
 
     [Theory(Timeout = 600000)]
@@ -137,34 +74,13 @@ public class SpiritLmTaskTests
     }
 
     [Fact(Timeout = 600000)]
-    public async Task PitchQuantizerTraining_LowersItsLoss_AndClonesKeepTheCodebook()
+    public async Task ClonesKeepThePitchCodebook()
     {
         await Task.Yield();
         var model = SpiritLmFixture.Tts<double>(SpiritLmFixture.Options(expressive: true));
         var speech = SpiritLmFixture.Tones<double>(1.0);
-        double first = Convert.ToDouble(model.TrainPitchQuantizer(speech)), last = first;
-        for (int i = 0; i < 8; i++) last = Convert.ToDouble(model.TrainPitchQuantizer(speech));
-        Assert.True(last < first, $"{first} then {last}");
         var clone = (SpiritLM<double>)model.Clone();
-        Assert.Equal(model.SpeechString(speech), clone.SpeechString(speech));
-    }
-
-    [Fact(Timeout = 600000)]
-    public async Task GenerationInEveryModality_Runs()
-    {
-        await Task.Yield();
-        var model = SpiritLmFixture.Tts<double>();
-        var speech = SpiritLmContent<double>.FromSpeech(SpiritLmFixture.Tones<double>(0.6));
-        var text = model.Generate(new[] { speech }, SpiritLmModality.Text);
-        Assert.Single(text);
-        Assert.NotNull(text[0].Text);
-        var spoken = model.Generate(new[] { SpiritLmContent<double>.FromText("hello there") }, SpiritLmModality.Speech);
-        Assert.Single(spoken);
-        Assert.All(spoken[0].Audio!.ToArray(), v => Assert.False(double.IsNaN(v)));
-        var any = model.Generate(new[] { speech }, SpiritLmModality.Arbitrary);
-        Assert.All(any, c => Assert.True(c.IsSpeech || c.Text is not null));
-        var synthesized = model.Synthesize("hello there");
-        Assert.Equal(synthesized.ToArray(), model.Synthesize("hello there").ToArray());
+        Assert.Equal(model.SpeechUnits(speech).Pitch, clone.SpeechUnits(speech).Pitch);
     }
 
     [Fact(Timeout = 600000)]
@@ -204,7 +120,7 @@ public class SpiritLmTaskTests
         Assert.All(styles, s => Assert.InRange(s, 0, 3));
         // The fitted centroids are model state: a clone tokenizes alike.
         var clone = (SpiritLM<double>)model.Clone();
-        Assert.Equal(model.SpeechString(recordings[1]), clone.SpeechString(recordings[1]));
+        Assert.Equal(model.SpeechUnits(recordings[1]).Style, clone.SpeechUnits(recordings[1]).Style);
     }
 
     [Fact(Timeout = 600000)]
@@ -223,22 +139,4 @@ public class SpiritLmTaskTests
         Assert.True(last < first, $"{first} then {last}");
     }
 
-    /// <summary>Expressive speech tokens carry pitch and style; voiced back, every frame has its conditioning. (The release's
-    /// decoder fails on an Expressive string without pitch tokens, and so does this one.)</summary>
-    [Fact(Timeout = 600000)]
-    public async Task ExpressiveSpeech_RoundTripsThroughTheVocoder()
-    {
-        await Task.Yield();
-        var model = SpiritLmFixture.Tts<double>(SpiritLmFixture.Options(expressive: true));
-        var audio = SpiritLmFixture.Tones<double>(1.2);
-        string tokens = model.SpeechString(audio);
-        Assert.Contains("[Pi", tokens);
-        Assert.Contains("[St", tokens);
-        var voiced = model.Speak(tokens);
-        Assert.True(voiced.Length > 0);
-        Assert.All(voiced.ToArray(), v => Assert.False(double.IsNaN(v)));
-        Assert.Throws<ArgumentException>(() => model.Speak("[Hu1][Hu2]"));
-        var text = model.Generate(new[] { SpiritLmContent<double>.FromSpeech(audio) }, SpiritLmModality.Text);
-        Assert.NotNull(text[0].Text);
-    }
 }

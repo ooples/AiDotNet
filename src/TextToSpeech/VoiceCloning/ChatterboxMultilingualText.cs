@@ -12,8 +12,8 @@ namespace AiDotNet.TextToSpeech.VoiceCloning;
 /// </summary>
 /// <remarks>
 /// The language steps: Chinese is segmented by pkuseg and each Han character written as its Cangjie code
-/// (<c>[cj_x]…[cj_.]</c>); Japanese kanji become their hiragana reading (pykakasi), katakana stays; Korean syllables are
-/// decomposed into conjoining jamo; Hebrew gets its niqqud (Dicta); Russian gets its stress marks.
+/// (<c>[cj_x]…[cj_.]</c>); Japanese kana stay (reading kanji as hiragana
+/// is not available in this version); Korean syllables are decomposed into conjoining jamo; Hebrew gets its niqqud (Dicta); Russian gets its stress marks.
 /// </remarks>
 internal sealed class ChatterboxMultilingualText
 {
@@ -103,26 +103,15 @@ internal sealed class ChatterboxMultilingualText
     }
 
     private static bool IsKanji(int c) => c >= 19968 && c <= 40959;
-    private static bool IsKatakana(int c) => c >= 12449 && c <= 12538;
 
-    // hiragana_normalize: a segment with kanji becomes its hiragana (spaced before a leading は or へ); an all-katakana
-    // segment stays; then NFKD.
+    // hiragana_normalize: kana, Latin letters and punctuation stay; then NFKD. Kanji would become hiragana.
     private static string Hiragana(string text)
     {
-        var output = new StringBuilder();
-        foreach (var (orig, _, hira) in Pykakasi.Default.Convert(text))
-        {
-            var codes = ChineseText.Codepoints(orig).Select(g => char.ConvertToUtf32(g, 0)).ToList();
-            if (codes.Any(IsKanji))
-            {
-                output.Append(hira.Length > 0 && (hira[0] == (char)0x306F || hira[0] == (char)0x3078) ? " " + hira : hira);
-            }
-            else
-            {
-                output.Append(orig);
-            }
-        }
-        return output.ToString().Normalize(NormalizationForm.FormKD);
+        foreach (char c in text)
+            if (IsKanji(c) || char.IsSurrogate(c) || c >= (char)0xE000)
+                throw UnavailableTextStep.Error($"Reading Japanese kanji and special symbols (here U+{(int)c:X4}) as hiragana",
+                    "Write the text in hiragana or katakana.");
+        return text.Normalize(NormalizationForm.FormKD);
     }
 
     // korean_normalize: each code point from U+AC00 to U+D7AF split by the Hangul formula into initial, medial and

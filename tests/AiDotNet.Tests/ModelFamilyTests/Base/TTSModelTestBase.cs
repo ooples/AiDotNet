@@ -1,3 +1,4 @@
+using System;
 using AiDotNet.Interfaces;
 using AiDotNet.Tensors;
 using Xunit;
@@ -393,6 +394,18 @@ public abstract class TTSModelTestBase<T> : NeuralNetworkModelTestBase<T>
     /// </summary>
     protected virtual string? SynthesisUnavailableReason => null;
 
+    /// <summary>Whether this fixture's model has no text conversion in this version, so that <c>Synthesize</c> must say so
+    /// with a <see cref="NotSupportedException"/>.</summary>
+    protected virtual bool SynthesisNeedsUnavailableText => false;
+
+    private bool SynthesisIsRefused(ITtsModel<T> tts)
+    {
+        if (!SynthesisNeedsUnavailableText) return false;
+        var error = Assert.Throws<NotSupportedException>(() => tts.Synthesize(SynthesisText));
+        Assert.Contains("is not available in this version", error.Message);
+        return true;
+    }
+
     private ITtsModel<T> RequireTtsModel(object network)
     {
         Skip.IfNot(network is ITtsModel<T>, "This fixture's model does not implement ITtsModel, so it has no Synthesize entry point.");
@@ -407,6 +420,7 @@ public abstract class TTSModelTestBase<T> : NeuralNetworkModelTestBase<T>
         await Task.Yield();
         using var _arena = TensorArena.Create();
         var tts = RequireTtsModel(CreateNetwork());
+        if (SynthesisIsRefused(tts)) return;
 
         var output = tts.Synthesize(SynthesisText);
 
@@ -424,6 +438,7 @@ public abstract class TTSModelTestBase<T> : NeuralNetworkModelTestBase<T>
         await Task.Yield();
         using var _arena = TensorArena.Create();
         var tts = RequireTtsModel(CreateNetwork());
+        if (SynthesisIsRefused(tts)) return;
 
         var first = tts.Synthesize(SynthesisText);
         var second = tts.Synthesize(SynthesisText);
@@ -439,6 +454,7 @@ public abstract class TTSModelTestBase<T> : NeuralNetworkModelTestBase<T>
         await Task.Yield();
         using var _arena = TensorArena.Create();
         var tts = RequireTtsModel(CreateNetwork());
+        if (SynthesisIsRefused(tts)) return;
 
         var a = tts.Synthesize(SynthesisText);
         var b = tts.Synthesize("a completely different sentence");

@@ -17005,6 +17005,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     // objective, which reads the text.
                     sb.AppendLine("    protected override int[] InputShape => new[] { 8 };");
                     sb.AppendLine("    protected override int[] OutputShape => new[] { 9600 };");
+                    sb.AppendLine("    protected override bool SynthesisNeedsUnavailableText => true;");
                     AppendObjectiveSensitivityProbes(sb, new[]
                     {
                         ("DifferentText_DifferentAudio", false, "constant"),
@@ -17020,6 +17021,8 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     // training objective, which reads the text.
                     sb.AppendLine("    protected override int[] InputShape => new[] { 8 };");
                     sb.AppendLine("    protected override int[] OutputShape => new[] { 1024 };");
+                    if (model.ClassName == "FishSpeech")
+                        sb.AppendLine("    protected override bool SynthesisNeedsUnavailableText => true;");
                     AppendObjectiveSensitivityProbes(sb, new[]
                     {
                         ("DifferentText_DifferentAudio", false, "constant"),

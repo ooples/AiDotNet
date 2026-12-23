@@ -191,10 +191,11 @@ public partial class FireRedTTS<T> : TtsModelBase<T>, ICodecTts<T>
     internal FireRedTtsAcousticLm<T> AcousticLm => _acousticLm ?? throw NotNative();
     internal MegaTtsMelDiscriminator<T> MelDiscriminator => _discriminator ?? throw NotNative();
 
-    /// <summary>The text tokenizer (the release's, with the paper's instruction tags when instruction tuning).</summary>
-    internal FireRedTtsTokenizer TextTokenizer => FireRedTtsTokenizer.Get(_options.InstructionTuning);
+    // The release's 57,184 ranks and 156 special tokens, then the paper's five paralinguistic tags the release lacks
+    // ([hic], [rep], [elong], [sss] and [tsk]).
+    private const int InstructionVocabularySize = 57345;
 
-    private int TextTokens => Math.Max(_options.VocabSize, _options.InstructionTuning ? TextTokenizer.Encoding.VocabularySize : 0);
+    private int TextTokens => Math.Max(_options.VocabSize, _options.InstructionTuning ? InstructionVocabularySize : 0);
 
     /// <inheritdoc />
     public override LayerInputDomain GetInputDomain(int[]? inputShape) =>
@@ -276,15 +277,28 @@ public partial class FireRedTTS<T> : TtsModelBase<T>, ICodecTts<T>
 
     // ---------------------------------------------------------------- text
 
+    private const string PassTokenIds = "Tokenize the text with the FireRedTTS release's own tokenizer and pass the ids to Predict "
+        + "(or, for training, in TtsTrainingSample.Tokens with Text left null).";
+
     /// <summary>The release's text pieces (<c>text_split</c>; its dropped last piece kept unless
     /// <see cref="FireRedTTSOptions.ReleaseTextSplit"/>).</summary>
-    public IReadOnlyList<string> SplitText(string text) =>
-        FireRedTtsTextSplitter.Split(text ?? throw new ArgumentNullException(nameof(text)), _options.ReleaseTextSplit);
+    /// <exception cref="NotSupportedException">Always: the text splitter is not available in this version.</exception>
+    public IReadOnlyList<string> SplitText(string text)
+    {
+        if (text is null) throw new ArgumentNullException(nameof(text));
+        throw UnavailableTextStep.Error($"FireRedTTS's text splitting (ReleaseTextSplit = {_options.ReleaseTextSplit})", PassTokenIds);
+    }
 
     /// <summary>The token ids of a text piece (normalized, language-tagged, tokenized; <c>VoiceBpeTokenizer.encode</c>).</summary>
+    /// <param name="text">The text piece.</param>
     /// <param name="language">"zh", "en" or "auto" (detected).</param>
-    public int[] TokenizeText(string text, string language = "auto") =>
-        TextTokenizer.Encode(text ?? throw new ArgumentNullException(nameof(text)), language);
+    /// <exception cref="NotSupportedException">Always: the normalizer and tokenizer are not available in this version.</exception>
+    public int[] TokenizeText(string text, string language = "auto")
+    {
+        if (text is null) throw new ArgumentNullException(nameof(text));
+        if (language is not ("zh" or "en" or "auto")) throw new ArgumentException("The language is zh, en or auto.", nameof(language));
+        throw UnavailableTextStep.Error("FireRedTTS's text normalization and tokenization", PassTokenIds);
+    }
 
     /// <inheritdoc />
     /// <remarks>The text's token ids (<see cref="TokenizeText"/>) as one piece.</remarks>
@@ -454,7 +468,8 @@ public partial class FireRedTTS<T> : TtsModelBase<T>, ICodecTts<T>
 
     /// <inheritdoc />
     /// <remarks>Speech at <see cref="FireRedTTSOptions.SampleRate"/> in the voice's speaker (the release's
-    /// <c>synthesize</c>).</remarks>
+    /// <c>synthesize</c>). The text steps it needs are not available in this version, so it throws a
+    /// <see cref="NotSupportedException"/>; pass token ids to <c>Predict</c> instead.</remarks>
     public override Tensor<T> Synthesize(string text)
     {
         ThrowIfDisposed();
@@ -472,15 +487,15 @@ public partial class FireRedTTS<T> : TtsModelBase<T>, ICodecTts<T>
     /// <c>@</c> for emphasis, <c>P</c>, <c>C</c>, <c>R</c> or <c>S</c> for a filled pause, confirmation, realization or
     /// surprise) in the given emotion.
     /// </summary>
+    /// <exception cref="NotSupportedException">Always, once the arguments are valid: the text steps it needs are not available
+    /// in this version.</exception>
     public Tensor<T> SynthesizeInstruction(string text, FireRedTtsEmotion emotion)
     {
         ThrowIfDisposed();
         if (text is null) throw new ArgumentNullException(nameof(text));
         if (!_options.InstructionTuning) throw new InvalidOperationException("Enable FireRedTTSOptions.InstructionTuning.");
         if (!HasPaperLayers) throw NotNative();
-        var pieces = SplitText(FireRedTtsInstruction.Strip(text));
-        var marked = FireRedTtsInstruction.Parse(text);
-        return Run(random => pieces.Select(piece => FireRedTtsInstruction.Encode(TextTokenizer, piece, marked)).ToList(), (int)emotion);
+        throw UnavailableTextStep.Error("FireRedTTS's text normalization and tokenization", PassTokenIds);
     }
 
     /// <inheritdoc />

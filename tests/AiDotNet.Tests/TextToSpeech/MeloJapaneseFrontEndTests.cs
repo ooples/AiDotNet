@@ -11,8 +11,8 @@ namespace AiDotNet.Tests.TextToSpeech;
 
 /// <summary>
 /// MeloTTS's Japanese front end against MeloTTS's own japanese.py (tools/reference-data/melo_japanese_reference.py):
-/// normalized text, bert-base-japanese-v3 word pieces, phones, tones and phones per piece of sentences; pykakasi's
-/// katakana for kanji, kana and long-vowel marks plus 400 kanwa entries; the number conversion; kata2phoneme.
+/// normalized text, bert-base-japanese-v3 word pieces, phones, tones and phones per piece of sentences; kata2phoneme; and
+/// the error for text with numbers, kanji or hiragana, whose reading as katakana is not available.
 /// </summary>
 public class MeloJapaneseFrontEndTests
 {
@@ -28,6 +28,10 @@ public class MeloJapaneseFrontEndTests
 
     private static string Join(JsonElement array) => string.Join(" ", array.EnumerateArray().Select(v => v.ToString()));
 
+    // Digits, hiragana or kanji after NFKC.
+    private static bool NeedsReading(string text) => text.Normalize(System.Text.NormalizationForm.FormKC)
+        .Any(c => c is >= '0' and <= '9' or >= '\u3040' and <= '\u309F' or >= '\u3400' and <= '\u4DBF' or >= '\u4E00' and <= '\u9FFF');
+
     [Fact(Timeout = 300000)]
     public async Task Sentences_MatchMeloTTS()
     {
@@ -36,8 +40,9 @@ public class MeloJapaneseFrontEndTests
         foreach (var s in Load().GetProperty("sentences").EnumerateArray())
         {
             string text = s.GetProperty("text").GetString()!;
-            string normalized = frontEnd.Normalize(text);
-            Assert.Equal(s.GetProperty("normalized").GetString(), normalized);
+            string normalized = s.GetProperty("normalized").GetString() ?? "";
+            if (NeedsReading(text)) Assert.Throws<NotSupportedException>(() => frontEnd.Normalize(text));
+            else Assert.Equal(normalized, frontEnd.Normalize(text));
             Assert.Equal(Join(s.GetProperty("pieces")), string.Join(" ", frontEnd.WordPieces(normalized)));
             if (s.TryGetProperty("fails", out _))
             {
@@ -53,23 +58,21 @@ public class MeloJapaneseFrontEndTests
     }
 
     [Fact(Timeout = 300000)]
-    public async Task Pykakasi_NumbersAndKana_MatchTheReference()
+    public async Task KatakanaMatchesTheReference_AndOtherTextIsRefused()
     {
         await Task.Yield();
         var reference = Load();
         var mismatches = new List<string>();
         foreach (var k in reference.GetProperty("kakasi").EnumerateArray())
         {
-            string text = k.GetProperty("text").GetString()!, expected = k.GetProperty("kana").GetString()!;
-            string actual = PykakasiKatakana.Default.Convert(text);
-            if (expected != actual) mismatches.Add($"kakasi {text}: {expected} vs {actual}");
+            string text = k.GetProperty("text").GetString() ?? "";
+            if (NeedsReading(text)) Assert.Throws<NotSupportedException>(() => MeloJapaneseFrontEnd.Default.Normalize(text));
         }
         foreach (var n in reference.GetProperty("numbers").EnumerateArray())
-        {
-            string text = n.GetProperty("text").GetString()!, expected = n.GetProperty("words").GetString()!;
-            string actual = MeloJapaneseFrontEnd.ConvertNumbers(text);
-            if (expected != actual) mismatches.Add($"number {text}: {expected} vs {actual}");
-        }
+            Assert.Throws<NotSupportedException>(() => MeloJapaneseFrontEnd.ConvertNumbers(n.GetProperty("text").GetString() ?? ""));
+        Assert.Equal("ラーメントコーヒー", MeloJapaneseFrontEnd.Default.Normalize("ラーメントコーヒー"));
+        var error = Assert.Throws<NotSupportedException>(() => MeloJapaneseFrontEnd.Default.Normalize("日本"));
+        Assert.Contains("katakana", error.Message);
         foreach (var k in reference.GetProperty("katakana").EnumerateArray())
         {
             string text = k.GetProperty("text").GetString()!, expected = Join(k.GetProperty("phonemes"));

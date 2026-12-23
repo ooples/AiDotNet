@@ -232,31 +232,11 @@ public partial class XTTSv2<T> : TtsModelBase<T>, ICodecTts<T>
         if (lang == "ja") return Cutlet.Default.Romanize(text);
         // The released Hindi branch uses basic_cleaners: lowercase and whitespace only, preserving quotes/digits.
         if (lang == "hi") return Regex.Replace(text.ToLowerInvariant(), @"\s+", " ");
-        string cleaned = text.Replace("\"", string.Empty);
-        if (lang == "tr") cleaned = cleaned.Replace('İ', 'i').Replace('Ö', 'ö').Replace('Ü', 'ü');
-        cleaned = cleaned.ToLowerInvariant();
         if (lang == "zh")
-            cleaned = XttsChineseText.Normalize(cleaned);
-        else if (lang == "en") cleaned = CleanEnglish(cleaned);
-        else if (lang == "fr") cleaned = XttsLatinCleaner.French(cleaned);
-        else if (lang == "es") cleaned = XttsLatinCleaner.Spanish(cleaned);
-        else if (lang == "de") cleaned = XttsLatinCleaner.German(cleaned);
-        else if (lang == "nl") cleaned = XttsLatinCleaner.Dutch(cleaned);
-        else if (lang == "ko") cleaned = XttsLatinCleaner.Korean(cleaned);
-        else if (lang == "pt") cleaned = XttsLatinCleaner.Portuguese(cleaned);
-        else if (lang == "it") cleaned = XttsLatinCleaner.Italian(cleaned);
-        else if (lang == "ru") cleaned = XttsLatinCleaner.Russian(cleaned);
-        else if (lang == "pl") cleaned = XttsLatinCleaner.Polish(cleaned);
-        else if (lang == "cs") cleaned = XttsLatinCleaner.Czech(cleaned);
-        else if (lang == "hu") cleaned = XttsLatinCleaner.Hungarian(cleaned);
-        else if (lang == "tr") cleaned = XttsLatinCleaner.Turkish(cleaned);
-        else if (lang == "ar") cleaned = XttsLatinCleaner.Arabic(cleaned);
-        else cleaned = XttsLatinCleaner.ApplyLexicalRules(cleaned, lang);
-        if (lang == "ko") cleaned = RomanizeKorean(cleaned);
-        return Regex.Replace(cleaned, @"\s+", " ");
+            return XttsChineseText.Normalize(text.Replace("\"", string.Empty).ToLowerInvariant());
+        throw UnavailableTextStep.Error($"XTTS-v2's text cleaning for '{lang}' (numbers, abbreviations and symbols read as words)",
+            "Clean and tokenize the text with the XTTS release's own tokenizer and pass the ids to SynthesizeTokens.");
     }
-
-    private static string CleanEnglish(string text) => XttsLatinCleaner.English(text);
 
     /// <summary>Computes the averaged 32×1024 conditioning sequence from six-second chunks.</summary>
     public Tensor<T> ExtractConditioningLatents(Tensor<T> referenceAudio)
@@ -551,7 +531,6 @@ public partial class XTTSv2<T> : TtsModelBase<T>, ICodecTts<T>
             throw new NotSupportedException($"XTTS-v2 does not support language '{language}'.");
         return value;
     }
-    private static string RomanizeKorean(string text) => HangulAcademicRomanizer.Romanize(text);
 
     private static void ValidateOptions(XTTSv2Options options)
     {

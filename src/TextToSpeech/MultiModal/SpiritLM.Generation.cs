@@ -1,5 +1,6 @@
 using AiDotNet.NeuralNetworks;
 using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.TextToSpeech.FrontEnd;
 using AiDotNet.TextToSpeech.Latest;
 
 namespace AiDotNet.TextToSpeech.MultiModal;
@@ -30,29 +31,12 @@ public partial class SpiritLM<T>
     /// The prompt of interleaved inputs (the release's <c>_build_prompt</c>): each run of a modality opened by its marker,
     /// speech as its token string, and the output modality's marker when the last input differs.
     /// </summary>
+    /// <exception cref="NotSupportedException">Always, once the arguments are valid: this step is not available in this
+    /// version.</exception>
     public string Prompt(IReadOnlyList<SpiritLmContent<T>> inputs, SpiritLmModality output)
     {
         if (inputs is null) throw new ArgumentNullException(nameof(inputs));
-        var sb = new System.Text.StringBuilder();
-        char previous = ' ';
-        foreach (var input in inputs)
-        {
-            if (input.IsSpeech)
-            {
-                if (previous != 's') sb.Append(SpiritLmTokens.SpeechPrefix);
-                sb.Append(input.SpeechTokens is { } storedSpeechTokens ? storedSpeechTokens : SpeechString(input.Audio!));
-                previous = 's';
-            }
-            else
-            {
-                if (previous != 't') sb.Append(SpiritLmTokens.TextPrefix);
-                sb.Append(input.Text ?? throw new ArgumentException("An input has neither text nor speech."));
-                previous = 't';
-            }
-        }
-        if (output == SpiritLmModality.Text && previous != 't') sb.Append(SpiritLmTokens.TextPrefix);
-        else if (output == SpiritLmModality.Speech && previous != 's') sb.Append(SpiritLmTokens.SpeechPrefix);
-        return sb.ToString();
+        throw UnavailableTextStep.Error("Writing a SpiritLM prompt of text and speech tokens", UseAnotherModel);
     }
 
     private Tensor<T> Row(Tensor<T> logits)
@@ -111,6 +95,8 @@ public partial class SpiritLM<T>
     /// prompt's last speech is voiced with that speech as context and the context's share of the audio cut, and speech runs
     /// of fewer than 25 units are dropped, as the release does.
     /// </summary>
+    /// <exception cref="NotSupportedException">Always, once the arguments are valid: generation needs speech-token steps that
+    /// are not available in this version.</exception>
     public IReadOnlyList<SpiritLmContent<T>> Generate(IReadOnlyList<SpiritLmContent<T>> inputs, SpiritLmModality output)
     {
         ThrowIfDisposed();
@@ -130,48 +116,13 @@ public partial class SpiritLM<T>
 
     private IReadOnlyList<SpiritLmContent<T>> GenerateFrom(string prompt, SpiritLmModality output, int maxNewTokens)
     {
-        var ids = GenerateIds(Encode(prompt), Forbidden(output), maxNewTokens, _samplingRandom!);
-        string generated = Decode(ids);
-        string fresh = generated.Trim();
-        if (output == SpiritLmModality.Text) return new[] { SpiritLmContent<T>.FromText(fresh) };
-        if (output == SpiritLmModality.Speech) return new[] { new SpiritLmContent<T> { SpeechTokens = fresh, Audio = Speak(fresh) } };
-
-        bool continuesSpeech = SpiritLmTokens.EndsWithSpeechToken(prompt) && SpiritLmTokens.StartsWithSpeechToken(fresh);
-        int contextStart = 0;
-        string content = fresh;
-        if (continuesSpeech)
-        {
-            contextStart = SpiritLmTokens.LastSpeechStart(prompt) ?? 0;
-            content = prompt.Substring(contextStart) + generated;
-        }
-        var results = new List<SpiritLmContent<T>>();
-        var chunks = SpiritLmTokens.SplitSpeechAndText(content);
-        for (int i = 0; i < chunks.Count; i++)
-        {
-            var (chunk, isSpeech) = chunks[i];
-            if (!isSpeech)
-            {
-                results.Add(SpiritLmContent<T>.FromText(chunk));
-                continue;
-            }
-            // The release counts split("[Hu") pieces: one more than the units.
-            int pieces = chunk.Split(new[] { "[Hu" }, StringSplitOptions.None).Length;
-            if (i == 0 && continuesSpeech)
-            {
-                int promptUnits = prompt.Substring(contextStart).Split(new[] { "[Hu" }, StringSplitOptions.None).Length - 1;
-                if (pieces - promptUnits < 25) continue;
-                var audio = Speak(chunk);
-                int cut = (int)Math.Ceiling(audio.Length * ((double)promptUnits / pieces));
-                var kept = new Tensor<T>(audio.ToArray().AsSpan(cut).ToArray(), new[] { audio.Length - cut });
-                results.Add(new SpiritLmContent<T> { SpeechTokens = chunk, Audio = kept });
-            }
-            else
-            {
-                if (i > 0 && pieces < 25) continue;
-                results.Add(new SpiritLmContent<T> { SpeechTokens = chunk, Audio = Speak(chunk) });
-            }
-        }
-        return results;
+        if (output == SpiritLmModality.Arbitrary)
+            throw UnavailableTextStep.Error("Splitting SpiritLM's output into text and speech", UseAnotherModel);
+        var ids = GenerateIds(Encode(prompt), Forbidden(output), maxNewTokens, SamplingRandom());
+        string fresh = Decode(ids).Trim();
+        return output == SpiritLmModality.Text
+            ? new[] { SpiritLmContent<T>.FromText(fresh) }
+            : new[] { new SpiritLmContent<T> { SpeechTokens = fresh, Audio = Speak(fresh) } };
     }
 
     // ---------------------------------------------------------------- TTS

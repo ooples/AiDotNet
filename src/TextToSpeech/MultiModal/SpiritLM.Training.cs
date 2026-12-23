@@ -4,6 +4,7 @@ using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Optimizers;
 using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.TextToSpeech.FrontEnd;
 using AiDotNet.TextToSpeech.Latest;
 using AiDotNet.TextToSpeech.Vocoders;
 
@@ -55,30 +56,16 @@ public partial class SpiritLM<T>
     // ---------------------------------------------------------------- sequences
 
     /// <summary>A text-only training sequence (§3.1): <c>[Text]{text}</c>.</summary>
-    public string TextSequence(string text) => SpiritLmTokens.TextPrefix + (text ?? throw new ArgumentNullException(nameof(text)));
+    public string TextSequence(string text) => TextMarker + (text ?? throw new ArgumentNullException(nameof(text)));
 
     /// <summary>A speech-only training sequence (§3.1): <c>[Speech]{speech tokens}</c>.</summary>
-    public string SpeechSequence(Tensor<T> recording) => SpiritLmTokens.SpeechPrefix + SpeechString(recording);
+    public string SpeechSequence(Tensor<T> recording) => SpeechMarker + SpeechString(recording);
 
-    /// <summary>
-    /// The time-stamped speech tokens of a recording, as <c>units_to_string</c> orders them: each stream's tokens at
-    /// <c>i / rate</c> seconds after its deduplication, merged by time.
-    /// </summary>
+    /// <summary>The time-stamped speech tokens of a recording.</summary>
     internal List<(string Token, double Time)> TimedSpeechTokens(Tensor<T> recording)
     {
-        var (hubert, pitch, style) = SpeechUnits(recording);
-        var rates = new SpiritLmTokens.Rates();
-        var tokens = new List<(string Token, double Time, int Order)>();
-        void Add(string prefix, int[] values, double rate, bool deduplicate)
-        {
-            for (int i = 0; i < values.Length; i++)
-                if (!deduplicate || i == 0 || values[i] != values[i - 1])
-                    tokens.Add(($"[{prefix}{values[i]}]", i / rate, tokens.Count));
-        }
-        if (style is not null) Add("St", style, rates.Style, rates.DeduplicateStyle);
-        if (pitch is not null) Add("Pi", pitch, rates.Pitch, rates.DeduplicatePitch);
-        Add("Hu", hubert, rates.Hubert, rates.DeduplicateHubert);
-        return tokens.OrderBy(t => t.Time).ThenBy(t => t.Order).Select(t => (t.Token, t.Time)).ToList();
+        if (recording is null) throw new ArgumentNullException(nameof(recording));
+        throw UnavailableTextStep.Error("Writing SpiritLM speech units as speech tokens", TrainOnOwnSequence);
     }
 
     /// <summary>
@@ -104,13 +91,13 @@ public partial class SpiritLM<T>
             if (speech)
             {
                 double from = words[at].Start, to = words[end - 1].End;
-                sb.Append(SpiritLmTokens.SpeechPrefix);
+                sb.Append(SpeechMarker);
                 foreach (var (token, time) in timed)
                     if (time >= from && time < to) sb.Append(token);
             }
             else
             {
-                sb.Append(SpiritLmTokens.TextPrefix);
+                sb.Append(TextMarker);
                 sb.Append(string.Join(" ", words.Skip(at).Take(end - at).Select(w => w.Text)));
                 if (end < words.Count) sb.Append(' ');
             }
@@ -128,7 +115,7 @@ public partial class SpiritLM<T>
         var audio = sample.Audio ?? throw new ArgumentException($"{GetType().Name} trains on the recording; set Audio.", nameof(sample));
         string speech = SpeechString(audio);
         if (speech.Length == 0) throw new ArgumentException("The recording gives no speech tokens.", nameof(sample));
-        return TextSequence(text) + SpiritLmTokens.SpeechPrefix + speech;
+        return TextSequence(text) + SpeechMarker + speech;
     }
 
     // ---------------------------------------------------------------- the language model
@@ -332,19 +319,21 @@ public partial class SpiritLM<T>
     /// cut to a multiple of 16 frames; the weighted L1 reconstruction and the commitment loss, the codebook moved by its
     /// moving averages. Returns the loss.
     /// </summary>
+    /// <exception cref="NotSupportedException">Always, once the arguments are valid: training the codebook is not available in
+    /// this version.</exception>
     public T TrainPitchQuantizer(Tensor<T> recording, SpiritLmPitchExtractor extractor = SpiritLmPitchExtractor.Yaapt)
     {
         ThrowIfDisposed();
         if (recording is null) throw new ArgumentNullException(nameof(recording));
         var quantizer = PitchQuantizer;
+        quantizer.RequireCodebookTraining();
         var (f0, voiced) = F0Of(Samples(recording), extractor);
         int multiple = 1 << quantizer.Configuration.Downsamplings, frames = f0.Length / multiple * multiple;
         if (frames == 0) throw new ArgumentException("The recording is too short for a pitch token.", nameof(recording));
         var normalized = NormalizeF0(f0, voiced).Take(frames).ToArray();
         var x = quantizer.Input(normalized, voiced.Take(frames).ToArray());
-        var random = TrainingRandom;
         _trainedGroup = "pitch";
-        return TrainWithCustomObjective(x, x, (_, _) => quantizer.TrainingLoss(x, random), SpeechOptimizer("pitch"));
+        return TrainWithCustomObjective(x, x, (_, _) => quantizer.TrainingLoss(x), SpeechOptimizer("pitch"));
     }
 
     private Tensor<T> Mean(Tensor<T> x) => Engine.ReduceMean(x, Enumerable.Range(0, x.Rank).ToArray(), keepDims: false);

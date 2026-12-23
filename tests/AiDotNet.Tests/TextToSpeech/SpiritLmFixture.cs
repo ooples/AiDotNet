@@ -99,12 +99,6 @@ internal static class SpiritLmFixture
             return Fingerprint(model.SpeechPropStyleFeatures(Tones<T>(0.25)));
         if (option == "SonarHeads")
             return Fingerprint(model.SonarEmbedding("the cat sat", "eng_Latn"));
-        if (option is "MinTextSpanWords" or "MaxTextSpanWords" or "MinSpeechSpanWords" or "MaxSpeechSpanWords")
-        {
-            var words = Enumerable.Range(0, 30).Select(i => new SpiritLmWord("word" + i, i / 30.0, (i + 1) / 30.0)).ToArray();
-            var sequence = model.InterleavedSequence(Tones<T>(1.0), words, new Random(1337));
-            return ModelFamilyTests.Base.OptionSensitivityHarness.Fingerprint(sequence.Select(c => (double)c));
-        }
         if (option is "MaxNewTextTokens" or "MaxNewSpeechTokensFromSpeech" or "MaxTextLength")
         {
             // Forbid EOS so the actual generation loop reaches its configured budget/context boundary.

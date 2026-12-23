@@ -7,206 +7,12 @@ using AiDotNet.Tokenization.Algorithms;
 namespace AiDotNet.TextToSpeech.FrontEnd;
 
 /// <summary>
-/// pykakasi 2.2.1's legacy converter as MeloTTS configures it (<c>setMode("J", "K")</c>, <c>setMode("H", "K")</c>,
-/// <c>getConverter().do(text)</c>): kanji runs read through KAKASI's kanwa dictionary (the first longest entry, its
-/// first reading, after variant kanji are normalized) and written in katakana, hiragana written in katakana, katakana
-/// and everything else kept. Its quirks are kept: a reading's characters outside the hiragana block are dropped, a
-/// long-vowel mark after hiragana repeats the previous kana, and one opening a katakana run becomes "-".
-/// </summary>
-internal sealed class PykakasiKatakana
-{
-    private static readonly Lazy<PykakasiKatakana> SharedInstance = new(() => new PykakasiKatakana(), isThreadSafe: true);
-    private readonly Dictionary<int, List<(int[] Key, string Reading)>> _kanwa = new();
-    private readonly Dictionary<int, int[]> _itaiji = new();
-
-    public static PykakasiKatakana Default => SharedInstance.Value;
-
-    private const int MaxLength = 32;
-    private const string LongSymbols = "ー―−ｰ";
-
-    private static int[] CodePoints(string s)
-    {
-        var result = new List<int>(s.Length);
-        for (int i = 0; i < s.Length; i++)
-        {
-            int c = char.ConvertToUtf32(s, i);
-            if (char.IsHighSurrogate(s[i])) i++;
-            result.Add(c);
-        }
-        return result.ToArray();
-    }
-
-    private static string Text(IEnumerable<int> codePoints) => string.Concat(codePoints.Select(char.ConvertFromUtf32));
-
-    private PykakasiKatakana()
-    {
-        foreach (var line in ChineseText.ReadLines("pykakasi221_kanwa.tsv.gz"))
-        {
-            int tab = line.IndexOf('\t');
-            var key = CodePoints(line.Substring(0, tab));
-            string reading = line.Substring(tab + 1).Split('\x1f')[0];
-            if (!_kanwa.TryGetValue(key[0], out var entries)) _kanwa[key[0]] = entries = new List<(int[], string)>();
-            entries.Add((key, reading));
-        }
-        foreach (var line in ChineseText.ReadLines("pykakasi221_itaiji.tsv.gz"))
-        {
-            int tab = line.IndexOf('\t');
-            _itaiji[int.Parse(line.Substring(0, tab), CultureInfo.InvariantCulture)] = CodePoints(line.Substring(tab + 1));
-        }
-    }
-
-    private bool IsKanji(int c) => (c >= 0x3400 && c < 0xE000) || _itaiji.ContainsKey(c);
-    private static bool IsHiragana(int c) => (c > 0x3040 && c < 0x3097) || (c >= 0x1B150 && c <= 0x1B152);
-    private static bool IsKatakana(int c) => (c > 0x30A0 && c < 0x30FD) || (c > 0xFF65 && c < 0xFF9F) || (c >= 0x1B164 && c <= 0x1B167);
-
-    // H2("K").convert_K: the leading run of hiragana, in katakana.
-    private static (List<int> Kana, int Length) HiraganaToKatakana(IReadOnlyList<int> text, int start, int end)
-    {
-        var kana = new List<int>();
-        int i = start;
-        for (; i < end; i++)
-        {
-            int c = text[i];
-            if (c > 0x3040 && c < 0x3097) kana.Add(c + (0x30A1 - 0x3041));
-            else if (c >= 0x1B150 && c <= 0x1B152) kana.Add(c + (0x1B164 - 0x1B150));
-            else break;
-        }
-        return (kana, i - start);
-    }
-
-    // JConv.convert: the reading of the longest kanwa key at the start of the text.
-    private (int[] Reading, int Length) KanjiReading(IReadOnlyList<int> itext)
-    {
-        var text = new List<int>(itext.Count);
-        foreach (int c in itext)
-        {
-            if (_itaiji.TryGetValue(c, out var replacement)) text.AddRange(replacement);
-            else text.Add(c);
-        }
-        int variationSelectors = itext.Count - text.Count;
-        if (!_kanwa.TryGetValue(text[0], out var table)) return (Array.Empty<int>(), 0);
-        int maxLength = 0;
-        string reading = "";
-        foreach (var (key, yomi) in table)
-        {
-            if (text.Count < key.Length || maxLength >= key.Length) continue;
-            bool prefix = true;
-            for (int k = 0; k < key.Length && prefix; k++) prefix = text[k] == key[k];
-            if (!prefix) continue;
-            reading = yomi;
-            maxLength = key.Length;
-        }
-        // Python indexing: [-1] is the last element; past the end raises.
-        static int At(IReadOnlyList<int> list, int index) => list[index < 0 ? list.Count + index : index];
-        for (int v = 0; v < variationSelectors; v++)
-        {
-            if (maxLength > itext.Count) break;
-            if (At(text, maxLength - 1) != At(itext, maxLength - 1)) maxLength++;
-            else if (maxLength < variationSelectors + text.Count && maxLength <= itext.Count && IsVariationSelector(At(itext, maxLength))) maxLength++;
-        }
-        return (CodePoints(reading), maxLength);
-    }
-
-    private static bool IsVariationSelector(int c) => (c >= 0x0E0100 && c <= 0x0E1EF) || (c >= 0xFE00 && c <= 0xFE02);
-
-    /// <summary><c>conv.do(text)</c>.</summary>
-    public string Convert(string input)
-    {
-        var text = CodePoints(input);
-        var output = new StringBuilder();
-        int i = 0;
-        while (i < text.Length)
-        {
-            int c = text[i];
-            if (IsKanji(c))
-            {
-                int w = Math.Min(i + MaxLength, text.Length);
-                var (reading, length) = KanjiReading(new ArraySegment<int>(text, i, w - i));
-                if (length > 0)
-                {
-                    // J2.convert_nonh: the reading through H2("K"), characters it cannot convert skipped.
-                    int m = 0;
-                    while (m < reading.Length)
-                    {
-                        var (kana, n) = HiraganaToKatakana(reading, m, reading.Length);
-                        if (n <= 0) m++;
-                        else
-                        {
-                            m += n;
-                            output.Append(Text(kana));
-                        }
-                    }
-                    i += length;
-                }
-                else
-                {
-                    output.Append(char.ConvertFromUtf32(c));
-                    i++;
-                }
-            }
-            else if (IsHiragana(c))
-            {
-                var chunk = new List<int>();
-                while (i < text.Length)
-                {
-                    int d = text[i];
-                    if (d <= 0xFFFF && LongSymbols.IndexOf((char)d) >= 0)
-                    {
-                        if (chunk.Count > 0)
-                        {
-                            chunk.Add(chunk[chunk.Count - 1]);
-                            i++;
-                        }
-                        else
-                        {
-                            chunk.Add('-');
-                            i++;
-                            break;
-                        }
-                    }
-                    else if (IsHiragana(d))
-                    {
-                        var (kana, n) = HiraganaToKatakana(text, i, Math.Min(i + MaxLength, text.Length));
-                        chunk.AddRange(kana);
-                        i += n;
-                    }
-                    else break;
-                }
-                output.Append(Text(chunk));
-            }
-            else if (IsKatakana(c))
-            {
-                var chunk = new List<int>();
-                while (i < text.Length)
-                {
-                    int d = text[i];
-                    if (d <= 0xFFFF && LongSymbols.IndexOf((char)d) >= 0)
-                    {
-                        chunk.Add(chunk.Count == 0 ? '-' : d);
-                        i++;
-                        break;
-                    }
-                    if (!IsKatakana(d)) break;
-                    chunk.Add(d);
-                    i++;
-                }
-                output.Append(Text(chunk));
-            }
-            else
-            {
-                output.Append(char.ConvertFromUtf32(c));
-                i++;
-            }
-        }
-        return output.ToString();
-    }
-}
-
-/// <summary>
 /// MeloTTS's Japanese front end (myshell-ai/MeloTTS <c>melo/text/japanese.py</c>): NFKC, numbers read by num2words,
-/// everything but kana and kanji dropped, pykakasi's katakana; then tohoku-nlp/bert-base-japanese-v3's word pieces
+/// everything but kana and kanji dropped, the text in katakana; then tohoku-nlp/bert-base-japanese-v3's word pieces
 /// (MeCab with unidic-lite, then WordPiece), each word's katakana read by MeloTTS's kana-to-phoneme table.
 /// </summary>
+/// <remarks>Reading numbers, kanji and hiragana as katakana is not available in this version: text written in katakana works,
+/// other text throws a <see cref="NotSupportedException"/>.</remarks>
 internal sealed class MeloJapaneseFrontEnd
 {
     private static readonly Lazy<MeloJapaneseFrontEnd> SharedInstance = new(() => new MeloJapaneseFrontEnd(), isThreadSafe: true);
@@ -245,7 +51,8 @@ internal sealed class MeloJapaneseFrontEnd
     {
         text = NumberWithSeparator.Replace(text, m => m.Value.Replace(",", ""));
         text = Currency.Replace(text, m => m.Groups[2].Value + (CurrencyNames.TryGetValue(m.Groups[1].Value, out var name) ? name : m.Groups[1].Value));
-        return Number.Replace(text, m => Num2WordsJapanese.Default.Convert(m.Value));
+        if (Number.IsMatch(text)) throw UnavailableTextStep.Error("Reading numbers aloud in Japanese", WriteKatakana);
+        return text;
     }
 
     private static bool IsJapaneseCharacter(int c) =>
@@ -263,7 +70,23 @@ internal sealed class MeloJapaneseFrontEnd
         var pattern = new Regex(string.Join("|", PunctuationMap.Select(p => Regex.Escape(p.From))), RegexOptions.CultureInvariant);
         res = pattern.Replace(res, m => PunctuationMap.First(p => p.From == m.Value).To);
         res = NonJapanese.Replace(res, "");
-        return PykakasiKatakana.Default.Convert(res);
+        RequireKatakana(res);
+        return res;
+    }
+
+    private const string WriteKatakana = "Write the whole text in katakana, numbers included.";
+
+    // Katakana, and a long-vowel mark after a katakana letter, are already what the phoneme table reads.
+    private static void RequireKatakana(string text)
+    {
+        bool afterLetter = false;
+        foreach (char c in text)
+        {
+            bool longVowel = c == 'ー';
+            if (c < '゠' || c > 'ヿ' || (longVowel && !afterLetter))
+                throw UnavailableTextStep.Error("Reading kanji and hiragana as katakana", WriteKatakana);
+            afterLetter = !longVowel && c is >= 'ァ' and <= '・';
+        }
     }
 
     // ------------------------------------------------------------------ G2P

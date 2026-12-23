@@ -9,6 +9,7 @@ using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Onnx;
 using AiDotNet.Tensors.Engines.Autodiff;
 using AiDotNet.TextToSpeech.CodecBased;
+using AiDotNet.TextToSpeech.FrontEnd;
 using AiDotNet.TextToSpeech.Latest;
 using AiDotNet.TextToSpeech.Vocoders;
 using AiDotNet.Tokenization.Algorithms;
@@ -315,11 +316,12 @@ public partial class SpiritLM<T> : TtsModelBase<T>
     internal HashSet<int> Forbidden(SpiritLmModality modality)
     {
         if (modality == SpiritLmModality.Arbitrary) return new HashSet<int>();
-        int text = Piece(SpiritLmTokens.TextPrefix);
-        var forbidden = SpiritLmTokens.ForbiddenTokens(modality == SpiritLmModality.Speech, modality == SpiritLmModality.Text, IsExpressive,
-            text, _options.Units + 1, _options.PitchTokens, _options.StyleTokens);
-        return forbidden;
+        throw UnavailableTextStep.Error("Restricting SpiritLM's output to text or speech", UseAnotherModel);
     }
+
+    private const string TextMarker = "[Text]", SpeechMarker = "[Speech]";
+    private const string UseAnotherModel = "Use another text-to-speech model, such as MeloTTS or Chatterbox.";
+    private const string TrainOnOwnSequence = "Write the token sequence yourself and pass it to TrainSequence.";
 
     // ---------------------------------------------------------------- speech tokens
 
@@ -363,7 +365,7 @@ public partial class SpiritLM<T> : TtsModelBase<T>
     {
         if (extractor == SpiritLmPitchExtractor.Fcpe)
             return (_fcpe ?? throw new InvalidOperationException("FCPE was not built: set PitchExtractor = Fcpe.")).SpiritLmF0(audio);
-        return YaaptPitchTracker.SpiritLmF0(audio);
+        throw UnavailableTextStep.Error("Reading SpiritLM's pitch with pYAAPT", "Set SpiritLMOptions.PitchExtractor to SpiritLmPitchExtractor.Fcpe.");
     }
 
     /// <summary><c>norm_f0_interp</c>: the mean of the voiced frames taken from the nonzero F0 (the release's
@@ -384,10 +386,12 @@ public partial class SpiritLM<T> : TtsModelBase<T>
     }
 
     /// <summary>The speech-token string of 16 kHz audio (the release's <c>encode_string</c>).</summary>
+    /// <exception cref="NotSupportedException">Always, once the arguments are valid: writing speech-token strings is not
+    /// available in this version.</exception>
     public string SpeechString(Tensor<T> recording)
     {
-        var (hubert, pitch, style) = SpeechUnits(recording);
-        return SpiritLmTokens.UnitsToString(hubert, pitch, style);
+        if (recording is null) throw new ArgumentNullException(nameof(recording));
+        throw UnavailableTextStep.Error("Writing SpiritLM speech units as speech tokens", TrainOnOwnSequence);
     }
 
     /// <summary>
@@ -395,12 +399,13 @@ public partial class SpiritLM<T> : TtsModelBase<T>
     /// voiced with duration prediction as <paramref name="speaker"/> (<see cref="SpiritLMOptions.Speaker"/> by default) and,
     /// for Base, <see cref="SpiritLMOptions.VocoderStyle"/>.
     /// </summary>
+    /// <exception cref="NotSupportedException">Always, once the arguments are valid: reading speech-token strings is not
+    /// available in this version.</exception>
     public Tensor<T> Speak(string speechTokens, int? speaker = null)
     {
         ThrowIfDisposed();
         if (speechTokens is null) throw new ArgumentNullException(nameof(speechTokens));
-        var (hubert, pitch, style) = SpiritLmTokens.StringToUnits(speechTokens, SamplingRandom(),
-            styleTokenCount: IsExpressive ? _options.StyleTokens : 100);
+        var (hubert, pitch, style) = UnitsOf(speechTokens);
         if (hubert.Length == 0) return new Tensor<T>(new[] { 0 });
         if (IsExpressive && (pitch is null || style is null))
             throw new ArgumentException("SpiritLM Expressive's vocoder reads pitch and style tokens; the string has none.", nameof(speechTokens));
@@ -408,6 +413,9 @@ public partial class SpiritLM<T> : TtsModelBase<T>
         return Vocoder.Forward(hubert, durationPrediction: true, speaker ?? _options.Speaker,
             IsExpressive || _options.VocoderStyles == 0 ? null : _options.VocoderStyle, IsExpressive ? pitch : null, IsExpressive ? style : null);
     }
+
+    private static (int[] Hubert, int[]? Pitch, int[]? Style) UnitsOf(string speechTokens) =>
+        throw UnavailableTextStep.Error($"Reading the {speechTokens.Length}-character SpiritLM speech-token string as speech units", UseAnotherModel);
 
     private Random SamplingRandom() => _samplingRandom ?? AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(SeedValue);
 }
