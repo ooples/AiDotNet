@@ -267,7 +267,7 @@ public class LayerLearningRateGroupTests
             var layer = new S4Layer<double>(length, width, 4, stateSpaceMaxLearningRate: Rate / 10);
             var network = new NeuralNetwork<double>(new NeuralNetworkArchitecture<double>(
                 InputType.TwoDimensional, NeuralNetworkTaskType.Regression, NetworkComplexity.Simple,
-                inputHeight: length, inputWidth: width, outputSize: width, layers: new List<ILayer<double>> { layer }) { RandomSeed = 7 },
+                inputHeight: length, inputWidth: width, outputSize: length * width, layers: new List<ILayer<double>> { layer }) { RandomSeed = 7 },
                 Optimizer<double>(optimizer, null), new MeanSquaredErrorLoss<double>());
             var x = Wave(3, length, width);
             var saved = TensorCodecOptions.Current;
