@@ -29,7 +29,7 @@ public sealed class GotOcr2ReferenceTests : IDisposable
 
     public void Dispose() => _reference.Dispose();
 
-    private static VisualChatReference.CharacterPieces Characters() => new(Pieces, "<|im_end|>");
+    private static VisualChatReference.CharacterPieces Characters() => new(Pieces, "<|im_end|>", "<|im_start|>", "<img>", "</img>", "<imgpad>");
 
     private static GOTOCR2Options Small(PretrainedSource? source = null, ITokenizer? tokenizer = null) => new()
     {

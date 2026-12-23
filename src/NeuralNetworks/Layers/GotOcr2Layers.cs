@@ -111,19 +111,19 @@ public partial class SamViTDetEncoderLayer<T> : LayerBase<T>, IShapeContract
         RegisterTrainableParameter(_relativeWindowWidth, PersistentTensorRole.Weights);
         RegisterTrainableParameter(_relativeGlobalHeight, PersistentTensorRole.Weights);
         RegisterTrainableParameter(_relativeGlobalWidth, PersistentTensorRole.Weights);
-        _patchEmbedding = new ConvolutionalLayer<T>(dim, patchSize, patchSize, 0, identity);
+        _patchEmbedding = ConvolutionalLayer<T>.WithInputDepth(3, dim, patchSize, patchSize, activationFunction: identity);
         for (int i = 0; i < numLayers; i++)
         {
             _norm1.Add(new LayerNormalizationLayer<T>(dim, 1e-6));
             _qkv.Add(new DenseLayer<T>(3 * dim, identity));
             _proj.Add(new DenseLayer<T>(dim, identity));
             _norm2.Add(new LayerNormalizationLayer<T>(dim, 1e-6));
-            _fc1.Add(new DenseLayer<T>(mlpDim, (IActivationFunction<T>)new GELUActivation<T>()));
+            _fc1.Add(new DenseLayer<T>(mlpDim, identity));
             _fc2.Add(new DenseLayer<T>(dim, identity));
         }
-        _neckConv1 = new ConvolutionalLayer<T>(neckChannels, 1, 1, 0, identity, biasMode: BiasMode.Never);
+        _neckConv1 = ConvolutionalLayer<T>.WithInputDepth(dim, neckChannels, 1, 1, activationFunction: identity, biasMode: BiasMode.Never);
         _neckNorm1 = new LayerNormalizationLayer<T>(neckChannels, 1e-6);
-        _neckConv2 = new ConvolutionalLayer<T>(neckChannels, 3, 1, 1, identity, biasMode: BiasMode.Never);
+        _neckConv2 = ConvolutionalLayer<T>.WithInputDepth(neckChannels, neckChannels, 3, 1, padding: 1, activationFunction: identity, biasMode: BiasMode.Never);
         _neckNorm2 = new LayerNormalizationLayer<T>(neckChannels, 1e-6);
         foreach (var layer in SubLayers()) RegisterSubLayer(layer);
     }
@@ -186,7 +186,7 @@ public partial class SamViTDetEncoderLayer<T> : LayerBase<T>, IShapeContract
         for (int i = 0; i < _numLayers; i++)
         {
             x = Engine.TensorAdd(x, Attention(i, _norm1[i].Forward(x)));
-            x = Engine.TensorAdd(x, _fc2[i].Forward(_fc1[i].Forward(_norm2[i].Forward(x))));
+            x = Engine.TensorAdd(x, _fc2[i].Forward(ActivationHelper.ExactGelu(_fc1[i].Forward(_norm2[i].Forward(x)), Engine)));
         }
         var map = Map(x, _dim);
         map = Map(_neckNorm1.Forward(Tokens(_neckConv1.Forward(map))), _neckChannels);
@@ -357,8 +357,8 @@ public partial class GotOcr2ProjectorLayer<T> : LayerBase<T>, IShapeContract
         _textDim = textDim;
         _grid = grid;
         var identity = (IActivationFunction<T>)new IdentityActivation<T>();
-        _down1 = new ConvolutionalLayer<T>(2 * visionChannels, 3, 2, 1, identity, biasMode: BiasMode.Never);
-        _down2 = new ConvolutionalLayer<T>(textDim, 3, 2, 1, identity, biasMode: BiasMode.Never);
+        _down1 = ConvolutionalLayer<T>.WithInputDepth(visionChannels, 2 * visionChannels, 3, 2, padding: 1, activationFunction: identity, biasMode: BiasMode.Never);
+        _down2 = ConvolutionalLayer<T>.WithInputDepth(2 * visionChannels, textDim, 3, 2, padding: 1, activationFunction: identity, biasMode: BiasMode.Never);
         _projection = new DenseLayer<T>(textDim, identity);
         RegisterSubLayer(_down1);
         RegisterSubLayer(_down2);

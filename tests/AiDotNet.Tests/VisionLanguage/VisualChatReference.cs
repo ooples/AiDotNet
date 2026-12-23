@@ -122,9 +122,10 @@ internal sealed class VisualChatReference : IDisposable
 
         /// <param name="whole">The tokens before the printable characters; the first stands for unknown text.</param>
         /// <param name="end">The end token.</param>
-        public CharacterPieces(string[] whole, string end) : base(
+        /// <param name="special">Further tokens that are left out of answers.</param>
+        public CharacterPieces(string[] whole, string end, params string[] special) : base(
             new Vocabulary(whole.Concat(Enumerable.Range(32, 95).Select(c => ((char)c).ToString())).Select((t, id) => (t, id)).ToDictionary(p => p.t, p => p.id), whole[0]),
-            new SpecialTokens { UnkToken = whole[0], BosToken = "", EosToken = end, PadToken = "", ClsToken = "", SepToken = "", MaskToken = "" }) => _whole = whole;
+            new SpecialTokens { UnkToken = whole[0], BosToken = "", EosToken = end, PadToken = "", ClsToken = "", SepToken = "", MaskToken = "", AdditionalSpecialTokens = special.ToList() }) => _whole = whole;
 
         public List<string> Texts { get; } = new();
 

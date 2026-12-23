@@ -40,7 +40,7 @@ internal sealed class LlamaDecodingState<T> : IDecodingState
         _promptCache = new LlamaCache<T>();
         using (new NoGradScope<T>())
         {
-            var (hidden, logits) = network.Forward(prompt, attentionMask: null, positionIds, _promptCache, lastLogitsOnly: true, axisPositions);
+            var (hidden, logits) = network.Forward(prompt, attentionMask: null, positionIds, _promptCache, lastLogitsOnly: true, axisPositions: axisPositions);
             _promptLogits = Rows(logits)[0];
             if (keepHidden) _promptHidden = Last(hidden);
         }
