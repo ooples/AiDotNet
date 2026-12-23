@@ -665,6 +665,27 @@ public abstract class TabNetBase<T>
     }
 
     /// <summary>
+    /// The forward pass in inference mode, the training mode restored afterwards. Predictions use the ghost batch norms'
+    /// running statistics, so a row's prediction does not depend on the rows it is batched with and predicting leaves
+    /// those statistics unchanged; pytorch-tabnet's <c>TabModel.predict</c> calls <c>network.eval()</c> first for the
+    /// same reason. A new model starts in training mode, and Predict used to run the batch-statistics forward and fold
+    /// the predicted batch into the running statistics.
+    /// </summary>
+    protected Tensor<T> ForwardInference(Tensor<T> input)
+    {
+        if (!_isTraining) return Forward(input);
+        SetTrainingMode(false);
+        try
+        {
+            return Forward(input);
+        }
+        finally
+        {
+            SetTrainingMode(true);
+        }
+    }
+
+    /// <summary>
     /// Sets training mode.
     /// </summary>
     public void SetTrainingMode(bool isTraining)

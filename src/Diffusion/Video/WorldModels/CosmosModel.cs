@@ -111,9 +111,11 @@ public partial class CosmosModel<T> : VideoDiffusionModelBase<T>
                 TrainTimesteps = 1000,
                 BetaStart = 0.0001,
                 BetaEnd = 0.02,
-                BetaSchedule = BetaSchedule.Linear
+                BetaSchedule = BetaSchedule.Linear,
+                PredictionType = DiffusionPredictionType.VPrediction
             },
-            scheduler ?? new FlowMatchingScheduler<T>(SchedulerConfig<T>.CreateDefault()),
+            // Cosmos-Predict2.5 is trained with flow matching on a velocity target.
+            scheduler ?? new FlowMatchingScheduler<T>(SchedulerConfig<T>.CreateRectifiedFlow()),
             defaultNumFrames,
             defaultFPS,
             architecture)

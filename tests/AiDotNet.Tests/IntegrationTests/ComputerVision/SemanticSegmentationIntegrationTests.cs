@@ -1,4 +1,4 @@
-using AiDotNet.ComputerVision.Segmentation.Semantic;
+﻿using AiDotNet.ComputerVision.Segmentation.Semantic;
 using AiDotNet.Enums;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.Tensors;
@@ -154,15 +154,16 @@ public class SemanticSegmentationIntegrationTests
     [Fact(Timeout = 120000)]
     public async Task DiffCut_Construction_Succeeds()
     {
-        var model = new DiffCut<double>(Arch());
+        var model = new DiffCut<double>(Arch(), options: new DiffCutOptions { ImageSize = 64, VaeBaseChannels = 32, BlockChannels = new[] { 32, 64 }, TransformerDepths = new[] { 0, 1 }, AttentionHeadDimension = 32, ContextDimension = 32, PooledTextDimension = 32, AddTimeDimension = 16, MaskSize = 16 });
         Assert.NotNull(model);
-        Assert.True(model.SupportsTraining);
+        // Training-free in the paper: it segments a frozen diffusion model and never learns from masks.
+        Assert.False(model.SupportsTraining);
     }
 
     [Fact(Timeout = 120000)]
     public async Task DiffCut_Predict_ReturnsOutput()
     {
-        var model = new DiffCut<double>(Arch());
+        var model = new DiffCut<double>(Arch(), options: new DiffCutOptions { ImageSize = 64, VaeBaseChannels = 32, BlockChannels = new[] { 32, 64 }, TransformerDepths = new[] { 0, 1 }, AttentionHeadDimension = 32, ContextDimension = 32, PooledTextDimension = 32, AddTimeDimension = 16, MaskSize = 16 });
         var output = model.Predict(Rand(1, 3, 32, 32));
         Assert.NotNull(output);
         Assert.True(output.Length > 0);
@@ -171,7 +172,7 @@ public class SemanticSegmentationIntegrationTests
     [Fact(Timeout = 120000)]
     public async Task DiffCut_Dispose_DoesNotThrow()
     {
-        var model = new DiffCut<double>(Arch());
+        var model = new DiffCut<double>(Arch(), options: new DiffCutOptions { ImageSize = 64, VaeBaseChannels = 32, BlockChannels = new[] { 32, 64 }, TransformerDepths = new[] { 0, 1 }, AttentionHeadDimension = 32, ContextDimension = 32, PooledTextDimension = 32, AddTimeDimension = 16, MaskSize = 16 });
         Assert.Null(Record.Exception(() => model.Dispose()));
     }
 
@@ -182,15 +183,16 @@ public class SemanticSegmentationIntegrationTests
     [Fact(Timeout = 120000)]
     public async Task DiffSeg_Construction_Succeeds()
     {
-        var model = new DiffSeg<double>(Arch());
+        var model = new DiffSeg<double>(Arch(), options: new DiffSegOptions { ImageSize = 64, VaeBaseChannels = 32, BaseChannels = 32, ChannelMultipliers = new[] { 1, 2 }, AttentionHeadCount = 2, ContextDimension = 32, AnchorsPerSide = 4 });
         Assert.NotNull(model);
-        Assert.True(model.SupportsTraining);
+        // Training-free in the paper: it merges a frozen diffusion model's self-attention and never learns from masks.
+        Assert.False(model.SupportsTraining);
     }
 
     [Fact(Timeout = 120000)]
     public async Task DiffSeg_Predict_ReturnsOutput()
     {
-        var model = new DiffSeg<double>(Arch());
+        var model = new DiffSeg<double>(Arch(), options: new DiffSegOptions { ImageSize = 64, VaeBaseChannels = 32, BaseChannels = 32, ChannelMultipliers = new[] { 1, 2 }, AttentionHeadCount = 2, ContextDimension = 32, AnchorsPerSide = 4 });
         var output = model.Predict(Rand(1, 3, 32, 32));
         Assert.NotNull(output);
         Assert.True(output.Length > 0);
@@ -199,7 +201,7 @@ public class SemanticSegmentationIntegrationTests
     [Fact(Timeout = 120000)]
     public async Task DiffSeg_Dispose_DoesNotThrow()
     {
-        var model = new DiffSeg<double>(Arch());
+        var model = new DiffSeg<double>(Arch(), options: new DiffSegOptions { ImageSize = 64, VaeBaseChannels = 32, BaseChannels = 32, ChannelMultipliers = new[] { 1, 2 }, AttentionHeadCount = 2, ContextDimension = 32, AnchorsPerSide = 4 });
         Assert.Null(Record.Exception(() => model.Dispose()));
     }
 

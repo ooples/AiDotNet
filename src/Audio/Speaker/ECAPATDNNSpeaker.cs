@@ -369,7 +369,9 @@ public partial class ECAPATDNNSpeaker<T> : SpeakerRecognitionBase<T>, ISpeakerVe
         try
         {
             if (wasTraining) SetTrainingMode(false);
-            _ = ForwardNative(new Tensor<T>(new[] { 8, _options.NumMels }));
+            // Reflection padding needs more frames than the widest dilated convolution pads.
+            int frames = Math.Max(8, EcapaTdnnBackbone<T>.MinimumFrames(_options.KernelSizes, _options.Dilations));
+            _ = ForwardNative(new Tensor<T>(new[] { frames, _options.NumMels }));
 
             // Only a probe that completed resolved the shapes; a failed one must run, and fail, again.
             _lazyShapesProbed = true;

@@ -29,8 +29,16 @@ namespace AiDotNet.OnlineLearning;
 /// - Standard IFullModel interface implementation
 /// </para>
 /// </remarks>
-public abstract partial class OnlineLearningModelBase<T> : IOnlineLearningModel<T>, IModelShape, IParameterManifestProvider, AiDotNet.Models.Parameters.IParameterChunkSource<T>
+public abstract partial class OnlineLearningModelBase<T> : IRecordsUsedSeed, IOnlineLearningModel<T>, IModelShape, IParameterManifestProvider, AiDotNet.Models.Parameters.IParameterChunkSource<T>
 {
+    /// <summary>
+    /// Gets the seed the last random draws came from, or null when nothing was drawn or no seed was recorded.
+    /// </summary>
+    /// <remarks>
+    /// With no seed set, a random one is drawn and kept here. Setting the seed to this value repeats the run. It is saved and loaded with the rest of the state.
+    /// </remarks>
+    public int? UsedSeed { get; private protected set; }
+
     /// <summary>Enumerates canonical persistent state without flattening tensor-backed components.</summary>
     public virtual IEnumerable<AiDotNet.Models.Parameters.ParameterChunk<T>> GetParameterStateChunks()
         => AiDotNet.Models.Parameters.ParameterChunkRestore<T>.Read(this, typeof(OnlineLearningModelBase<T>), Registry, GetParameters);
@@ -62,6 +70,7 @@ public abstract partial class OnlineLearningModelBase<T> : IOnlineLearningModel<
     /// <param name="state">The registry to declare into.</param>
     protected virtual void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
     {
+        AiDotNet.Helpers.FitSeed.Declare(state, nameof(UsedSeed), () => UsedSeed, seed => UsedSeed = seed);
     }
     /// <summary>Generated state declarations for fields declared across this model's hierarchy.</summary>
     /// <param name="state">The registry to declare into.</param>
