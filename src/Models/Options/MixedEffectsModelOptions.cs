@@ -1,3 +1,5 @@
+using AiDotNet.Attributes;
+
 namespace AiDotNet.Models.Options;
 
 /// <summary>
@@ -32,7 +34,7 @@ namespace AiDotNet.Models.Options;
 /// The model estimates both the population patterns AND how much groups vary from this pattern.
 /// </para>
 /// </remarks>
-public class MixedEffectsModelOptions
+public class MixedEffectsModelOptions : ModelOptions
 {
     /// <summary>
     /// Gets or sets the maximum number of iterations for optimization.
@@ -81,18 +83,19 @@ public class MixedEffectsModelOptions
     /// Gets or sets the covariance structure for random effects.
     /// </summary>
     /// <value>Default is Unstructured.</value>
+    [PaperDefault(MixedEffectsCovarianceStructure.Unstructured, Source = "Verbeke and Molenberghs 2000, Sec. 3.3: D is a general covariance matrix")]
     public MixedEffectsCovarianceStructure CovarianceStructure { get; set; } = MixedEffectsCovarianceStructure.Unstructured;
 
     /// <summary>
-    /// Gets or sets whether to use robust standard errors.
+    /// Gets or sets whether the fixed effects' standard errors are the robust ("sandwich") ones.
     /// </summary>
     /// <value>Default is false.</value>
+    /// <remarks>
+    /// The usual standard errors assume that the model's covariance structure is right. The robust ones are computed from
+    /// the groups' actual residuals (the rows', without groups) and need many groups to be reliable: about 40 or more.
+    /// The coefficients and predictions do not change. This is the EMPIRICAL option of SAS PROC MIXED.
+    /// </remarks>
     public bool UseRobustStandardErrors { get; set; } = false;
-
-    /// <summary>
-    /// Gets or sets the random seed for reproducibility.
-    /// </summary>
-    public int? Seed { get; set; }
 
     /// <summary>
     /// Gets or sets whether to center features before fitting.
