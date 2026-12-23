@@ -23660,6 +23660,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             // Read from disk on demand rather than through one array holding the whole file.
             StreamingModelPersistence.LoadFromFile(filePath, allowHeaderless: false,
                 StreamingModelPersistence.SelectReader(this, Deserialize));
+            Tokenization.ClipTokenIdNotice.AfterLoading(this, filePath);
         }
     }
 

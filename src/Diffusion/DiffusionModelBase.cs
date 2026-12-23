@@ -2243,6 +2243,7 @@ public abstract partial class DiffusionModelBase<T> : IDiffusionModel<T>, IConfi
         ModelPersistenceGuard.EnforceBeforeDeserialize();
         AiDotNet.Helpers.StreamingModelPersistence.LoadFromFile(filePath, allowHeaderless: false,
             AiDotNet.Helpers.StreamingModelPersistence.SelectReader(this, ReadSerializedPayload));
+        Tokenization.ClipTokenIdNotice.AfterLoading(this, filePath);
     }
 
     #endregion

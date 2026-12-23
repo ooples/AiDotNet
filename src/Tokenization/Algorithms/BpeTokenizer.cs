@@ -74,6 +74,9 @@ namespace AiDotNet.Tokenization.Algorithms
         // decoders) when the tokenizer was loaded from one; null keeps the plain behavior of the public constructor.
         private readonly BpePipelineOptions? _pipeline;
 
+        /// <summary>Whether the vocabulary marks the last symbol of a word, as CLIP's does with <c>&lt;/w&gt;</c>.</summary>
+        internal bool MarksWordEnds => _pipeline is { EndOfWordSuffix.Length: > 0 };
+
         /// <summary>
         /// Creates a new BPE tokenizer with the specified vocabulary and merge rules.
         /// </summary>

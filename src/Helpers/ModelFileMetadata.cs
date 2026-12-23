@@ -35,13 +35,15 @@ public sealed class ModelFileMetadata
 
     internal const string DefaultProducerName = "AiDotNet";
 
+    private const string ClipWordEndsKey = "clip_word_ends";
+
     private static readonly IReadOnlyList<string> NoStrings = Array.Empty<string>();
     private static readonly IReadOnlyDictionary<string, string> NoProperties =
         new Dictionary<string, string>(StringComparer.Ordinal);
 
     /// <summary>Metadata for a file written before envelope version 2, which carries none.</summary>
     internal static readonly ModelFileMetadata None = new(null, null, null, null, null, null, null, string.Empty,
-        string.Empty, null);
+        string.Empty, null, readsClipWordEnds: false);
 
     internal ModelFileMetadata(
         string? name,
@@ -53,8 +55,10 @@ public sealed class ModelFileMetadata
         IEnumerable<KeyValuePair<string, string>>? properties,
         string producerName,
         string producerVersion,
-        string? elementType)
+        string? elementType,
+        bool readsClipWordEnds = true)
     {
+        ReadsClipWordEnds = readsClipWordEnds;
         Name = name;
         Version = version;
         Description = description;
@@ -109,6 +113,10 @@ public sealed class ModelFileMetadata
     /// <c>float16</c>, <c>int32</c> and so on, as in ONNX and MLflow signatures), or null when it is not known.
     /// </summary>
     public string? ElementType { get; }
+
+    /// <summary>Whether the version that wrote the file reads the word ends in CLIP's vocabulary (see
+    /// <see cref="Tokenization.ClipTokenIdNotice"/>).</summary>
+    internal bool ReadsClipWordEnds { get; }
 
     /// <summary>The metadata every AIMF writer records: the producer, and nothing descriptive.</summary>
     internal static ModelFileMetadata ProducerOnly() =>
@@ -189,6 +197,7 @@ public sealed class ModelFileMetadata
         root["producer_name"] = ProducerName;
         root["producer_version"] = ProducerVersion;
         AddIfSet(root, "element_type", ElementType);
+        if (ReadsClipWordEnds) root[ClipWordEndsKey] = true;
 
         byte[] bytes = Encoding.UTF8.GetBytes(root.ToString(Formatting.None));
         if (bytes.Length > MaxSerializedBytes)
@@ -242,7 +251,9 @@ public sealed class ModelFileMetadata
             ReadProperties(root),
             ReadString(root, "producer_name") ?? string.Empty,
             ReadString(root, "producer_version") ?? string.Empty,
-            ReadString(root, "element_type"));
+            ReadString(root, "element_type"),
+            root.TryGetValue(ClipWordEndsKey, StringComparison.Ordinal, out JToken? wordEnds) && wordEnds.Type == JTokenType.Boolean
+                && wordEnds.Value<bool>());
     }
 
     private static void AddIfSet(JObject root, string key, string? value)
