@@ -30458,3 +30458,25 @@ AiDotNet.Models.Options.OptimizationAlgorithmOptions<T, TInput, TOutput>.EarlySt
 *REMOVED*AiDotNet.AnomalyDetection.NeuralNetwork.AutoencoderDetector<T>.EncodingDim.get -> int
 AiDotNet.AnomalyDetection.NeuralNetwork.AutoencoderDetector<T>.AutoencoderDetector(int[]? hiddenSizes = null, int epochs = 10, double learningRate = 0.001, int batchSize = 32, double contamination = 0.1, int randomSeed = 42, AiDotNet.Enums.ActivationFunction activation = AiDotNet.Enums.ActivationFunction.ReLU, bool batchNormalization = true, double dropoutRate = 0.2, double weightDecay = 1E-05, bool standardize = true) -> void
 AiDotNet.AnomalyDetection.NeuralNetwork.AutoencoderDetector<T>.HiddenSizes.get -> System.Collections.Generic.IReadOnlyList<int>!
+*REMOVED*AiDotNet.AnomalyDetection.NeuralNetwork.VAEDetector<T>.HiddenDim.get -> int
+*REMOVED*AiDotNet.AnomalyDetection.NeuralNetwork.VAEDetector<T>.VAEDetector(int latentDim = 10, int hiddenDim = 64, int epochs = 100, double learningRate = 0.001, double contamination = 0.1, int randomSeed = 42) -> void
+AiDotNet.AnomalyDetection.NeuralNetwork.VAEDetector<T>.Beta.get -> double?
+AiDotNet.AnomalyDetection.NeuralNetwork.VAEDetector<T>.Capacity.get -> double?
+AiDotNet.AnomalyDetection.NeuralNetwork.VAEDetector<T>.DecoderSizes.get -> System.Collections.Generic.IReadOnlyList<int>!
+AiDotNet.AnomalyDetection.NeuralNetwork.VAEDetector<T>.EncoderSizes.get -> System.Collections.Generic.IReadOnlyList<int>!
+AiDotNet.AnomalyDetection.NeuralNetwork.VAEDetector<T>.ScoreSamples.get -> int
+AiDotNet.AnomalyDetection.NeuralNetwork.VAEDetector<T>.VAEDetector(int latentDim = 2, int[]? encoderSizes = null, int[]? decoderSizes = null, int epochs = 30, double learningRate = 0.001, int batchSize = 32, double contamination = 0.1, int randomSeed = 42, double? beta = null, double? capacity = null, AiDotNet.Enums.ActivationFunction activation = AiDotNet.Enums.ActivationFunction.ReLU, AiDotNet.Enums.ActivationFunction outputActivation = AiDotNet.Enums.ActivationFunction.Identity, bool batchNormalization = false, double dropoutRate = 0.2, double weightDecay = 1E-05, bool standardize = true, int scoreSamples = 0) -> void
+*REMOVED*AiDotNet.AnomalyDetection.NeuralNetwork.DAGMMDetector<T>.DAGMMDetector(int latentDim = 4, int hiddenDim = 64, int numMixtures = 4, int epochs = 100, double learningRate = 0.0001, double contamination = 0.1, int randomSeed = 42) -> void
+AiDotNet.AnomalyDetection.NeuralNetwork.DAGMMDetector<T>.CovariancePenalty.get -> double
+AiDotNet.AnomalyDetection.NeuralNetwork.DAGMMDetector<T>.EnergyWeight.get -> double
+AiDotNet.AnomalyDetection.NeuralNetwork.DAGMMDetector<T>.EstimationSizes.get -> System.Collections.Generic.IReadOnlyList<int>!
+AiDotNet.AnomalyDetection.NeuralNetwork.DAGMMDetector<T>.HiddenSizes.get -> System.Collections.Generic.IReadOnlyList<int>!
+AiDotNet.AnomalyDetection.NeuralNetwork.DAGMMDetector<T>.DAGMMDetector(int latentDim = 1, int[]? hiddenSizes = null, int[]? estimationSizes = null, int numMixtures = 4, int epochs = 200, double learningRate = 0.0001, int batchSize = 1024, double contamination = 0.1, int randomSeed = 42, double energyWeight = 0.1, double covariancePenalty = 0.005, AiDotNet.Enums.ActivationFunction activation = AiDotNet.Enums.ActivationFunction.Tanh, double dropoutRate = 0.5, double weightDecay = 0, bool standardize = true, double covarianceRegularization = 1E-06) -> void
+*REMOVED*AiDotNet.AnomalyDetection.NeuralNetwork.DeepSVDDDetector<T>.DeepSVDDDetector(int hiddenDim = 64, int outputDim = 32, int epochs = 100, double learningRate = 0.001, double contamination = 0.1, int randomSeed = 42) -> void
+*REMOVED*AiDotNet.AnomalyDetection.NeuralNetwork.DeepSVDDDetector<T>.HiddenDim.get -> int
+*REMOVED*AiDotNet.AnomalyDetection.NeuralNetwork.DeepSVDDDetector<T>.OutputDim.get -> int
+AiDotNet.AnomalyDetection.NeuralNetwork.DeepSVDDDetector<T>.HiddenSizes.get -> System.Collections.Generic.IReadOnlyList<int>!
+AiDotNet.AnomalyDetection.NeuralNetwork.DeepSVDDDetector<T>.Nu.get -> double?
+AiDotNet.AnomalyDetection.NeuralNetwork.DeepSVDDDetector<T>.Radius.get -> double
+AiDotNet.AnomalyDetection.NeuralNetwork.DeepSVDDDetector<T>.UseAutoencoder.get -> bool
+AiDotNet.AnomalyDetection.NeuralNetwork.DeepSVDDDetector<T>.DeepSVDDDetector(int[]? hiddenSizes = null, int epochs = 100, double learningRate = 0.0001, int batchSize = 32, double contamination = 0.1, int randomSeed = 42, AiDotNet.Enums.ActivationFunction activation = AiDotNet.Enums.ActivationFunction.ReLU, AiDotNet.Enums.ActivationFunction outputActivation = AiDotNet.Enums.ActivationFunction.Sigmoid, bool useAutoencoder = false, double dropoutRate = 0.2, double weightDecay = 5E-07, double? nu = null, int warmUpEpochs = 10, int pretrainEpochs = 0, double[]? center = null, bool batchNormalization = false, AiDotNet.Enums.ActivationFunction? embeddingActivation = null, bool standardize = true) -> void

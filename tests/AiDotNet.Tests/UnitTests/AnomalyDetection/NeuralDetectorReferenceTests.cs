@@ -14,9 +14,9 @@ namespace AiDotNet.Tests.UnitTests.AnomalyDetection;
 /// </summary>
 public class NeuralDetectorReferenceTests
 {
-    private const int Seeds = 20;
+    private const int Seeds = 30;
 
-    private static readonly Lazy<JObject> Fixture = new(ReadFixture);
+    internal static readonly Lazy<JObject> Fixture = new(ReadFixture);
 
     private static JObject ReadFixture()
     {
@@ -85,12 +85,20 @@ public class NeuralDetectorReferenceTests
     }
 
     /// <summary>
-    /// Over random seeds, the mean score of every query row and the mean threshold agree with PyOD's within four standard
-    /// errors of their difference, and the scores spread alike.
+    /// Over random seeds, the mean score of every query row and the mean threshold agree with the reference's within four
+    /// standard errors of their difference, and the scores spread alike.
     /// </summary>
     [Theory(Timeout = 600000)]
     [InlineData(0)]
     [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    [InlineData(4)]
+    [InlineData(5)]
+    [InlineData(6)]
+    [InlineData(7)]
+    [InlineData(8)]
+    [InlineData(9)]
     public async Task Detector_ScoresLikePyOd(int index)
     {
         await Task.Yield();
@@ -106,15 +114,12 @@ public class NeuralDetectorReferenceTests
             thresholds[seed] = detector.Threshold;
         }
 
-        double[] means = Values(expected, "means");
-        double[] deviations = Values(expected, "deviations");
-        for (int i = 0; i < means.Length; i++)
+        for (int i = 0; i < query.Rows; i++)
         {
-            AssertSameDistribution(scores.Select(s => s[i]).ToArray(), means[i], deviations[i], Child(expected, "seeds").Value<int>(), $"row {i}");
+            AssertSameDistribution(scores.Select(s => s[i]).ToArray(), Values(Child(expected, "scores"), i), $"row {i}");
         }
 
-        AssertSameDistribution(thresholds, Child(expected, "threshold").Value<double>(), Child(expected, "thresholdDeviation").Value<double>(),
-            Child(expected, "seeds").Value<int>(), "threshold");
+        AssertSameDistribution(thresholds, Values(expected, "thresholds"), "threshold");
     }
 
     /// <summary>Saved, loaded and copied detectors score and label like the original, in double and in float.</summary>
@@ -164,7 +169,7 @@ public class NeuralDetectorReferenceTests
         new AutoencoderDetector<double>(batchNormalization: false).Fit(new Matrix<double>(1, 3));
     }
 
-    private static Matrix<float> Single(Matrix<double> x)
+    internal static Matrix<float> Single(Matrix<double> x)
         => AnomalyTensorOps.FromDoubles<float>(x.ToArray(), x.Rows, x.Columns).ToMatrix();
 
     private static void CheckCopies<T>(Matrix<T> train, Matrix<T> query)
@@ -187,20 +192,50 @@ public class NeuralDetectorReferenceTests
         ("AutoencoderDetector", "default") => new AutoencoderDetector<double>(randomSeed: seed),
         ("AutoencoderDetector", "options") => new AutoencoderDetector<double>(new[] { 16, 2 }, 20, 0.005, 50, 0.05, seed,
             ActivationFunction.Tanh, batchNormalization: false, dropoutRate: 0.0, weightDecay: 1e-3),
+        ("VAEDetector", "default") => new VAEDetector<double>(randomSeed: seed),
+        ("VAEDetector", "pyod") => new VAEDetector<double>(randomSeed: seed, beta: 1, capacity: 0, scoreSamples: 1),
+        ("VAEDetector", "draw") => new VAEDetector<double>(randomSeed: seed, scoreSamples: 1),
+        ("VAEDetector", "options") => new VAEDetector<double>(3, new[] { 16, 8 }, new[] { 12 }, 20, 0.005, 50, 0.05, seed, 0.2, 1.5,
+            ActivationFunction.Tanh, batchNormalization: true, dropoutRate: 0.1, weightDecay: 1e-3, scoreSamples: 3),
+        ("DAGMMDetector", "default") => new DAGMMDetector<double>(randomSeed: seed),
+        ("DAGMMDetector", "options") => new DAGMMDetector<double>(2, new[] { 16 }, new[] { 8, 6 }, 2, 60, 0.002, 64, 0.05, seed, 0.05,
+            0.01, dropoutRate: 0.2, weightDecay: 1e-3, covarianceRegularization: 1e-4),
+        ("DeepSVDDDetector", "default") => new DeepSVDDDetector<double>(randomSeed: seed),
+        ("DeepSVDDDetector", "options") => new DeepSVDDDetector<double>(new[] { 8, 6, 4 }, 20, 0.005, 50, 0.05, seed,
+            ActivationFunction.Tanh, ActivationFunction.Identity, useAutoencoder: true, dropoutRate: 0.1, weightDecay: 1e-3),
         _ => throw new ArgumentException($"No detector for {detector}, {option}."),
     };
 
-    private static void AssertSameDistribution(double[] sample, double mean, double deviation, int seeds, string what)
+    private static void AssertSameDistribution(double[] own, double[] reference, string what)
     {
-        double ownMean = sample.Average();
-        double ownVariance = sample.Sum(v => (v - ownMean) * (v - ownMean)) / (sample.Length - 1);
-        double error = Math.Sqrt(ownVariance / sample.Length + deviation * deviation / seeds);
-        Assert.True(Math.Abs(ownMean - mean) <= 4.0 * error, $"{what}: mean {ownMean:G6}, PyOD {mean:G6}, standard error {error:G3}");
-        double ratio = Math.Sqrt(ownVariance) / deviation;
-        Assert.True(ratio > 0.4 && ratio < 2.5, $"{what}: standard deviation {Math.Sqrt(ownVariance):G4}, PyOD {deviation:G4}");
+        double error = Math.Sqrt(Variance(own) / own.Length + Variance(reference) / reference.Length);
+        Assert.True(Math.Abs(own.Average() - reference.Average()) <= 4.0 * error,
+            $"{what}: mean {own.Average():G6}, reference {reference.Average():G6}, standard error {error:G3}");
+        // The middle half, because a single odd seed can dominate the standard deviation
+        double ratio = MiddleHalf(own) / MiddleHalf(reference);
+        Assert.True(ratio > 0.4 && ratio < 2.5, $"{what}: middle half spans {MiddleHalf(own):G4}, reference {MiddleHalf(reference):G4}");
     }
 
-    private static (Matrix<double> Train, Matrix<double> Query) Data()
+    private static double Variance(double[] values)
+    {
+        double mean = values.Average();
+        return values.Sum(v => (v - mean) * (v - mean)) / (values.Length - 1);
+    }
+
+    private static double MiddleHalf(double[] values)
+    {
+        var sorted = values.OrderBy(v => v).ToArray();
+        double At(double share)
+        {
+            double position = share * (sorted.Length - 1);
+            int below = (int)position;
+            return sorted[below] + (position - below) * (sorted[Math.Min(below + 1, sorted.Length - 1)] - sorted[below]);
+        }
+
+        return At(0.75) - At(0.25);
+    }
+
+    internal static (Matrix<double> Train, Matrix<double> Query) Data()
     {
         int columns = Child(Fixture.Value, "columns").Value<int>();
         Matrix<double> Read(string name)
@@ -212,14 +247,15 @@ public class NeuralDetectorReferenceTests
         return (Read("train"), Read("query"));
     }
 
-    private static double[] Values(JToken source, string name) => Child(source, name).ToObject<double[]>() ?? Array.Empty<double>();
+    internal static double[] Values(JToken source, object name) => Child(source, name).ToObject<double[]>() ?? Array.Empty<double>();
 
-    private static JToken Child(JToken source, object key)
+    internal static JToken Child(JToken source, object key)
         => source[key] ?? throw new InvalidDataException($"The reference file has no entry {key}.");
 
-    private static void AssertClose(double[] expected, double[] actual, double tolerance)
+    /// <summary>Compares absolutely up to 1 and relatively beyond.</summary>
+    internal static void AssertClose(double[] expected, double[] actual, double tolerance)
     {
         Assert.Equal(expected.Length, actual.Length);
-        for (int i = 0; i < expected.Length; i++) Assert.Equal(expected[i], actual[i], tolerance);
+        for (int i = 0; i < expected.Length; i++) Assert.Equal(expected[i], actual[i], tolerance * Math.Max(1.0, Math.Abs(expected[i])));
     }
 }

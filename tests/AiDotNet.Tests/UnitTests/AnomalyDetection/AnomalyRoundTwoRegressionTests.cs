@@ -172,7 +172,8 @@ public class AnomalyRoundTwoRegressionTests
     {
         await Task.Yield();
         var x = BlobData(200, 20, 6, 17);
-        var detector = new DeepSVDDDetector<double>(hiddenDim: 16, outputDim: 8, epochs: 300, learningRate: 0.01, randomSeed: 42);
+        var detector = new DeepSVDDDetector<double>(new[] { 16, 16, 8 }, 300, 0.01, pretrainEpochs: 100, batchNormalization: true,
+            dropoutRate: 0.0, activation: AiDotNet.Enums.ActivationFunction.LeakyReLU, embeddingActivation: AiDotNet.Enums.ActivationFunction.Identity);
         detector.Fit(x);
 
         // Bias-free layers: 6*16 + 16*16 + 16*8 trainable weights and nothing else (the fitted threshold and the
@@ -192,14 +193,14 @@ public class AnomalyRoundTwoRegressionTests
     public async Task DeepSVDD_Center_IsTheMeanOutput_LiftedAwayFromZero()
     {
         await Task.Yield();
-        // Deep-SVDD-PyTorch init_center_c: c = mean output; |c_i| < 0.1 becomes -0.1 when negative, +0.1 otherwise.
+        // init_center_c of the authors and PyOD: c = mean output; |c_i| < 0.1 becomes -0.1 or 0.1, and 0 stays.
         var outputs = new Tensor<double>(new[] { 2, 5 }, new Vector<double>(new[]
         {
             0.10, -0.02, 0.0, 0.4, -0.2,
             0.00, -0.06, 0.0, 0.6, -0.4,
         }));
-        var center = DeepSVDDDetector<double>.ComputeCenter(outputs);
-        double[] expected = { 0.1, -0.1, 0.1, 0.5, -0.3 };
+        var center = DeepSVDDDetector<double>.FindCenter(outputs);
+        double[] expected = { 0.1, -0.1, 0.0, 0.5, -0.3 };
         for (int i = 0; i < expected.Length; i++)
         {
             Assert.Equal(expected[i], center[i], 12);
