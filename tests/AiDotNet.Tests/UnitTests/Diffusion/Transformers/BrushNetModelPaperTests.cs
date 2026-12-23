@@ -55,8 +55,8 @@ public class BrushNetModelPaperTests
         var reference = Case(name);
         var unet = UNet(name);
         unet.LoadTorchWeights(Weights(1));
-        var branch = new BrushNetBranch<double>(unet);
-        var denoiser = new BrushNetNoisePredictor<double>(unet, branch, new BrushNetOptions<double>());
+        var denoiser = new BrushNetNoisePredictor<double>(unet, new BrushNetOptions<double>());
+        var branch = denoiser.GetSecondNetwork();
         Same(reference, "alone", unet.PredictNoise(Read(reference, "sample"), 501, Text(reference)));
         Assert.Equal(unet.PredictNoise(Read(reference, "sample"), 501, Text(reference)).ToArray(),
             denoiser.PredictNoise(Input(reference), 501, Text(reference)).ToArray());
@@ -207,15 +207,42 @@ public class BrushNetModelPaperTests
             attentionResolutions: [2], contextDim: 8, numHeads: 2, inputHeight: 8, seed: 1,
             transformerLayersPerBlock: [1, 2], addEmbeddingInputDim: 160);
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ACopyOfTheDenoiser_PredictsTheSame_AndIsIndependent(bool secondNetworkHasWeights)
+    {
+        const string name = "stable_diffusion";
+        var reference = Case(name);
+        var (unet, _, denoiser, options) = Networks(name);
+        if (!secondNetworkHasWeights) denoiser = new BrushNetNoisePredictor<double>(unet, options);
+        options.ConditioningScale = 0.5;
+
+        var copy = Assert.IsType<BrushNetNoisePredictor<double>>(denoiser.DeepCopy());
+        double[] Predict(BrushNetNoisePredictor<double> network) =>
+            network.PredictNoise(Input(reference), 501, Text(reference)).ToArray();
+        var expected = Predict(denoiser);
+        Assert.Equal(expected, Predict(copy));
+
+        // Its own options, U-Net and second network, and the second network speaks to the copy's U-Net.
+        options.ConditioningScale = 1.0;
+        Assert.Equal(expected, Predict(copy));
+        options.ConditioningScale = 0.5;
+        copy.GetSecondNetwork().LoadTorchWeights(Weights(5));
+        copy.GetTextToImageNetwork().LoadTorchWeights(Weights(7));
+        Assert.NotEqual(expected, Predict(copy));
+        Assert.Equal(expected, Predict(denoiser));
+    }
+
     private static (UNetNoisePredictor<double> UNet, BrushNetBranch<double> Branch, BrushNetNoisePredictor<double> Denoiser, BrushNetOptions<double> Options)
         Networks(string name)
     {
         var unet = UNet(name);
         unet.LoadTorchWeights(Weights(1));
-        var branch = new BrushNetBranch<double>(unet);
-        branch.LoadTorchWeights(Weights(3));
         var options = new BrushNetOptions<double>();
-        return (unet, branch, new BrushNetNoisePredictor<double>(unet, branch, options), options);
+        var denoiser = new BrushNetNoisePredictor<double>(unet, options);
+        denoiser.GetSecondNetwork().LoadTorchWeights(Weights(3));
+        return (unet, denoiser.GetSecondNetwork(), denoiser, options);
     }
 
     // The script's fill().

@@ -3,6 +3,7 @@ using AiDotNet.Diffusion.Control;
 using AiDotNet.Diffusion.ImageEditing;
 using AiDotNet.Enums;
 using AiDotNet.Interfaces;
+using AiDotNet.Models;
 using AiDotNet.NeuralNetworks.Layers;
 
 namespace AiDotNet.Diffusion.NoisePredictors;
@@ -20,22 +21,28 @@ namespace AiDotNet.Diffusion.NoisePredictors;
 [ModelComplexity(ModelComplexity.VeryHigh)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
 [ResearchPaper("BrushNet: A Plug-and-Play Image Inpainting Model with Decomposed Dual-Branch Diffusion", "https://arxiv.org/abs/2403.06976", Year = 2024, Authors = "Ju et al.")]
-internal sealed partial class BrushNetNoisePredictor<T> : NoisePredictorBase<T>
+internal sealed partial class BrushNetNoisePredictor<T> : NoisePredictorBase<T>, IConfigurationCopyCompletion
 {
     private readonly UNetNoisePredictor<T> _unet;
     private readonly BrushNetBranch<T> _branch;
     private readonly BrushNetOptions<T> _options;
 
-    internal BrushNetNoisePredictor(UNetNoisePredictor<T> unet, BrushNetBranch<T> branch, BrushNetOptions<T> options)
+    internal BrushNetNoisePredictor(UNetNoisePredictor<T> unet, BrushNetOptions<T> options)
         : base(null, null)
     {
         _unet = unet ?? throw new ArgumentNullException(nameof(unet));
-        _branch = branch ?? throw new ArgumentNullException(nameof(branch));
+        _branch = new BrushNetBranch<T>(unet);
         _options = options ?? throw new ArgumentNullException(nameof(options));
     }
 
     /// <summary>The text-to-image network, which training leaves as it is unless the options say otherwise.</summary>
     internal UNetNoisePredictor<T> GetTextToImageNetwork() => _unet;
+
+    /// <summary>The second network, which starts with the U-Net's weights when it is first used.</summary>
+    internal BrushNetBranch<T> GetSecondNetwork() => _branch;
+
+    /// <inheritdoc />
+    void IConfigurationCopyCompletion.CompleteConfigurationCopy(object source) => TakeInitialization((BrushNetNoisePredictor<T>)source);
 
     /// <summary>After a copy of <paramref name="source"/>'s weights: the second network has them exactly when the source's had.</summary>
     internal void TakeInitialization(BrushNetNoisePredictor<T> source) => _branch.IsInitialized = source._branch.IsInitialized;
@@ -166,14 +173,5 @@ internal sealed partial class BrushNetNoisePredictor<T> : NoisePredictorBase<T>
     {
         base.SetParameters(parameters);
         _branch.IsInitialized = true;
-    }
-
-    /// <inheritdoc />
-    public override IFullModel<T, Tensor<T>, Tensor<T>> DeepCopy()
-    {
-        var unet = (UNetNoisePredictor<T>)_unet.DeepCopy();
-        var branch = new BrushNetBranch<T>(unet);
-        branch.SetParameterChunks(_branch.GetParameterChunks());
-        return new BrushNetNoisePredictor<T>(unet, branch, new BrushNetOptions<T>(_options));
     }
 }
