@@ -43,13 +43,13 @@ public class QueryByCommitteeSplitter<T> : DataSplitterBase<T>
     /// <param name="subsampleRatio">Ratio of labeled data for each committee member. Default is 0.7 (70%).</param>
     /// <param name="initialLabeledRatio">Ratio of total data to start as labeled. Default is 0.1 (10%).</param>
     /// <param name="shuffle">Whether to shuffle before splitting. Default is true.</param>
-    /// <param name="randomSeed">Random seed for reproducibility. Default is 42.</param>
+    /// <param name="randomSeed">Seed for repeatable splits, or null (the default) to draw a random one, which <see cref="DataSplitterBase{T}.UsedSeed"/> reports.</param>
     public QueryByCommitteeSplitter(
         int committeeSize = 5,
         double subsampleRatio = 0.7,
         double initialLabeledRatio = 0.1,
         bool shuffle = true,
-        int randomSeed = 42)
+        int? randomSeed = null)
         : base(shuffle, randomSeed)
     {
         if (committeeSize < 2)
@@ -107,6 +107,7 @@ public class QueryByCommitteeSplitter<T> : DataSplitterBase<T>
         // Create subsets for each committee member
         int subsetSize = Math.Max(1, (int)(labeledPool.Length * _subsampleRatio));
 
+        UsedSeed = _randomSeed;
         for (int c = 0; c < _committeeSize; c++)
         {
             // Bootstrap subsample from labeled pool

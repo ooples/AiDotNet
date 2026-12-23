@@ -46,13 +46,13 @@ public class PrequentialSplitter<T> : DataSplitterBase<T>
     /// <param name="batchSize">Number of samples per evaluation batch. Default is 1 (true online).</param>
     /// <param name="forgetOldSamples">Whether to remove old samples (sliding window). Default is false.</param>
     /// <param name="maxTrainSize">Maximum training size when forgetting. Default is 1000.</param>
-    /// <param name="randomSeed">Random seed for reproducibility. Default is 42.</param>
+    /// <param name="randomSeed">Seed for repeatable splits, or null (the default) to draw a random one, which <see cref="DataSplitterBase{T}.UsedSeed"/> reports.</param>
     public PrequentialSplitter(
         int initialTrainSize = 100,
         int batchSize = 1,
         bool forgetOldSamples = false,
         int maxTrainSize = 1000,
-        int randomSeed = 42)
+        int? randomSeed = null)
         : base(shuffle: false, randomSeed) // No shuffle for streaming data
     {
         if (initialTrainSize < 1)

@@ -54,8 +54,10 @@ public class LeaveOneOutSplitter<T> : DataSplitterBase<T>
     /// No parameters needed - LOO always uses each sample as test once.
     /// Shuffle parameter doesn't apply since we iterate through all samples.
     /// </remarks>
-    public LeaveOneOutSplitter() : base(shuffle: false, randomSeed: 42)
+    public LeaveOneOutSplitter() : base(shuffle: false)
     {
+        // This split draws nothing, so there is no seed to report.
+        UsedSeed = null;
     }
 
     /// <inheritdoc/>

@@ -45,8 +45,8 @@ public class GroupKFoldSplitter<T> : DataSplitterBase<T>
     /// <param name="groups">Array indicating group membership for each sample.</param>
     /// <param name="k">Number of folds. If null, uses number of unique groups.</param>
     /// <param name="shuffle">Whether to shuffle groups before splitting. Default is true.</param>
-    /// <param name="randomSeed">Random seed for reproducibility. Default is 42.</param>
-    public GroupKFoldSplitter(int[] groups, int? k = null, bool shuffle = true, int randomSeed = 42)
+    /// <param name="randomSeed">Seed for repeatable splits, or null (the default) to draw a random one, which <see cref="DataSplitterBase{T}.UsedSeed"/> reports.</param>
+    public GroupKFoldSplitter(int[] groups, int? k = null, bool shuffle = true, int? randomSeed = null)
         : base(shuffle, randomSeed)
     {
         if (groups is null || groups.Length == 0)
