@@ -182,8 +182,9 @@ public class Mask2FormerFamilyReferenceTests
         foreach (var legacy in new[] { withoutBlock, withoutEntry })
         {
             var error = Assert.Throws<System.IO.InvalidDataException>(() => destination.Deserialize(legacy));
+            Assert.Contains("saved by AiDotNet 0.237.1 or earlier", error.Message);
             Assert.Contains("layout version 0", error.Message);
-            Assert.Contains("Retrain or re-export it", error.Message);
+            Assert.Contains("train the model again with this release", error.Message);
             Assert.Equal(layers, destination.Layers.Count);
             Assert.Equal(parameters, destination.GetParameters().ToArray());
             Assert.Equal(prediction.ToArray(), destination.Predict(image).ToArray());
