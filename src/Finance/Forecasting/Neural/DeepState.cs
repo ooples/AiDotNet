@@ -1048,13 +1048,15 @@ public partial class DeepState<T> : ForecastingModelBase<T>
         var (mean, variance) = ForecastDistribution(Engine.TensorDivide(rows, scale), known, _forecastHorizon, withVariance: true);
         if (variance is null)
             throw new InvalidOperationException("DeepState computed no forecast variance.");
-        var column = new[] { mean.Shape[0], _forecastHorizon, 1 };
+        int count = mean.Shape[0];
+        var grid = new[] { count, _forecastHorizon, quantiles.Length };
+        Tensor<T> OnGrid(Tensor<T> source, int steps) => Engine.TensorBroadcastTo(
+            Engine.Reshape(source.Contiguous(), new[] { count, steps, 1 }), grid);
         var normal = new Tensor<double>(
             quantiles.Select(StatisticalSpecialFunctions.InverseNormal).ToArray(), new[] { 1, 1, quantiles.Length }).Cast<T>();
-        var offsets = Engine.TensorBroadcastMultiply(Engine.Reshape(Engine.TensorSqrt(variance).Contiguous(), column), normal);
-        var values = Engine.TensorBroadcastMultiply(
-            Engine.TensorBroadcastAdd(offsets, Engine.Reshape(mean.Contiguous(), column)),
-            Engine.Reshape(scale.Contiguous(), new[] { mean.Shape[0], 1, 1 }));
+        var offsets = Engine.TensorMultiply(
+            OnGrid(Engine.TensorSqrt(variance), _forecastHorizon), Engine.TensorBroadcastTo(normal, grid));
+        var values = Engine.TensorMultiply(Engine.TensorAdd(offsets, OnGrid(mean, _forecastHorizon)), OnGrid(scale, 1));
 
         // [batch x features, horizon, levels] -> [batch, features, horizon, levels] -> [batch, horizon, features, levels].
         var stacked = Engine.Reshape(

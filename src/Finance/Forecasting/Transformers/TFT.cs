@@ -491,7 +491,7 @@ public partial class TFT<T> : ForecastingModelBase<T>, ITrainingObjectiveProvide
     private int StaticContextCount => _useVariableSelection ? 4 : 3;
 
     /// <summary>The number of layers <see cref="CreateLayers"/> adds.</summary>
-    private int LayerCount
+    private int ExpectedLayerCount
     {
         get
         {
@@ -521,9 +521,9 @@ public partial class TFT<T> : ForecastingModelBase<T>, ITrainingObjectiveProvide
     protected override void ValidateCustomLayers(List<ILayer<T>> layers)
     {
         base.ValidateCustomLayers(layers);
-        if (layers.Count != LayerCount)
+        if (layers.Count != ExpectedLayerCount)
             throw new ArgumentException(
-                $"TFT with these options needs {LayerCount} layers, got {layers.Count}. Supply them in the order in which a TFT "
+                $"TFT with these options needs {ExpectedLayerCount} layers, got {layers.Count}. Supply them in the order in which a TFT "
                 + "built without custom layers lists them.", nameof(layers));
     }
 
@@ -988,8 +988,9 @@ public partial class TFT<T> : ForecastingModelBase<T>, ITrainingObjectiveProvide
         Tensor<T>? selected = null;
         for (int i = 0; i < variables.Length; i++)
         {
-            var weighted = Engine.TensorBroadcastMultiply(
-                GatedResidual(variables[i], null, false, ref at), Engine.TensorNarrow(weights, 2, i, 1).Contiguous());
+            var encoded = GatedResidual(variables[i], null, false, ref at);
+            var weighted = Engine.TensorMultiply(
+                encoded, Engine.TensorBroadcastTo(Engine.TensorNarrow(weights, 2, i, 1).Contiguous(), encoded.Shape.ToArray()));
             selected = selected is null ? weighted : Engine.TensorAdd(selected, weighted);
         }
 
@@ -1005,7 +1006,7 @@ public partial class TFT<T> : ForecastingModelBase<T>, ITrainingObjectiveProvide
         var skip = project ? Layers[at++].Forward(input) : input;
         var inner = Layers[at++].Forward(input);
         if (context is not null)
-            inner = Engine.TensorBroadcastAdd(inner, Layers[at++].Forward(context));
+            inner = Engine.TensorAdd(inner, Engine.TensorBroadcastTo(Layers[at++].Forward(context), inner.Shape.ToArray()));
         inner = Layers[at++].Forward(Engine.ELU(inner, 1.0));
         return GateAndNormalize(inner, skip, true, ref at);
     }
@@ -1066,8 +1067,10 @@ public partial class TFT<T> : ForecastingModelBase<T>, ITrainingObjectiveProvide
         var scores = Engine.TensorMultiplyScalar(
             Engine.TensorBatchMatMul(query, Engine.TensorPermute(key, new[] { 0, 2, 1 }).Contiguous()),
             NumOps.FromDouble(1.0 / Math.Sqrt(width)));
-        var mask = Engine.Reshape(AiDotNet.ComputerVision.CvTensorOps<T>.CausalMask(steps, steps), new[] { 1, steps, steps });
-        var attended = Engine.TensorBatchMatMul(Engine.Softmax(Engine.TensorBroadcastAdd(scores, mask), 2), value);
+        var mask = Engine.TensorBroadcastTo(
+            Engine.Reshape(AiDotNet.ComputerVision.CvTensorOps<T>.CausalMask(steps, steps), new[] { 1, steps, steps }),
+            new[] { batch * heads, steps, steps });
+        var attended = Engine.TensorBatchMatMul(Engine.Softmax(Engine.TensorAdd(scores, mask), 2), value);
 
         var averaged = Engine.ReduceMean(
             Engine.Reshape(Layers[at++].Forward(attended), new[] { batch, heads, steps, width }), new[] { 1 }, keepDims: false);

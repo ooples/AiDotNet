@@ -751,12 +751,18 @@ public partial class TSMixer<T> : ForecastingModelBase<T>
 
         var normalized = ApplyRevIN(input, normalize: true);
         if (_revInGain is not null && _revInOffset is not null)
-            normalized = Engine.TensorBroadcastAdd(Engine.TensorBroadcastMultiply(normalized, _revInGain), _revInOffset);
+            normalized = Engine.TensorAdd(
+                Engine.TensorMultiply(normalized, EveryStep(_revInGain, normalized)), EveryStep(_revInOffset, normalized));
         var output = RunNetwork(normalized);
         if (_revInGain is not null && _revInOffset is not null)
-            output = Engine.TensorBroadcastDivide(Engine.TensorBroadcastSubtract(output, _revInOffset), _revInGain);
+            output = Engine.TensorDivide(
+                Engine.TensorSubtract(output, EveryStep(_revInOffset, output)), EveryStep(_revInGain, output));
         return ApplyRevIN(output, normalize: false);
     }
+
+    /// <summary>One value per feature, repeated for every window and step of <paramref name="series"/> [.., steps, features].</summary>
+    private Tensor<T> EveryStep(Tensor<T> perFeature, Tensor<T> series)
+        => Engine.TensorBroadcastTo(perFeature, series.Shape.ToArray());
 
     /// <summary>
     /// The mixer network on input already scaled: [batch, lookback, features] to [batch, horizon, features], or

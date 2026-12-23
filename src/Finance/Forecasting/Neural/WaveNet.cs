@@ -935,7 +935,9 @@ public partial class WaveNet<T> : ForecastingModelBase<T>, ITrainingObjectivePro
     {
         var logProbability = Engine.TensorLogSoftmax(Logits(previous), axis: -1);                       // [R, S, K]
         // One-hot rows from class numbers: 1 - |class - k| is 1 at the class and at most 0 everywhere else.
-        var distance = Engine.TensorAbs(Engine.TensorBroadcastSubtract(classes, ClassAxis(k => k)));
+        var shape = logProbability.Shape.ToArray();
+        var distance = Engine.TensorAbs(Engine.TensorSubtract(
+            Engine.TensorBroadcastTo(classes, shape), Engine.TensorBroadcastTo(ClassAxis(k => k), shape)));
         var oneHot = Engine.ReLU(Engine.TensorAddScalar(Engine.TensorNegate(distance), NumOps.One));
         var picked = Engine.ReduceSum(Engine.TensorMultiply(oneHot, logProbability), null, keepDims: false);
         return Engine.TensorNegate(Engine.TensorDivideScalar(picked, NumOps.FromDouble(classes.Length)));
@@ -1092,17 +1094,18 @@ public partial class WaveNet<T> : ForecastingModelBase<T>, ITrainingObjectivePro
     private Tensor<T> ExpectedPath(Tensor<T> input)
     {
         var (values, rows, window, center, scale, known) = SeriesRows(input, _forecastHorizon);
-        var amplitudes = ClassAxis(k => Expand(CompandedClass(k)));
-        var companded = ClassAxis(CompandedClass);
+        var oneStep = new[] { rows, 1, _muLawLevels };
+        var amplitudes = Engine.TensorBroadcastTo(ClassAxis(k => Expand(CompandedClass(k))), oneStep);
+        var companded = Engine.TensorBroadcastTo(ClassAxis(CompandedClass), oneStep);
         var (logits, history) = Encode(values, rows, center, scale, known);
 
         var steps = new Tensor<T>[_forecastHorizon];
         for (int h = 0; h < _forecastHorizon; h++)
         {
             var probabilities = Engine.Softmax(logits, axis: -1);
-            steps[h] = Engine.ReduceSum(Engine.TensorBroadcastMultiply(probabilities, amplitudes), new[] { 2 }, keepDims: true);
+            steps[h] = Engine.ReduceSum(Engine.TensorMultiply(probabilities, amplitudes), new[] { 2 }, keepDims: true);
             if (h == _forecastHorizon - 1) break;
-            var next = Engine.ReduceSum(Engine.TensorBroadcastMultiply(probabilities, companded), new[] { 2 }, keepDims: true);
+            var next = Engine.ReduceSum(Engine.TensorMultiply(probabilities, companded), new[] { 2 }, keepDims: true);
             if (_numKnown > 0)
             {
                 var covariates = new double[rows * _numKnown];
@@ -1117,9 +1120,9 @@ public partial class WaveNet<T> : ForecastingModelBase<T>, ITrainingObjectivePro
         }
 
         var path = Engine.Reshape(steps.Length == 1 ? steps[0] : Engine.TensorConcatenate(steps, 1), new[] { rows, _forecastHorizon });
-        var restored = Engine.TensorBroadcastAdd(
-            Engine.TensorBroadcastMultiply(path, new Tensor<double>(scale, new[] { rows, 1 }).Cast<T>()),
-            new Tensor<double>(center, new[] { rows, 1 }).Cast<T>());
+        Tensor<T> EveryStep(double[] perRow) => Engine.TensorBroadcastTo(
+            new Tensor<double>(perRow, new[] { rows, 1 }).Cast<T>(), new[] { rows, _forecastHorizon });
+        var restored = Engine.TensorAdd(Engine.TensorMultiply(path, EveryStep(scale)), EveryStep(center));
 
         int batch = rows / _numFeatures;
         var byStep = Engine.TensorPermute(
