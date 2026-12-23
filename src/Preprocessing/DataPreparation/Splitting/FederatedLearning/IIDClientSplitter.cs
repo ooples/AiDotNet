@@ -42,13 +42,13 @@ public class IIDClientSplitter<T> : DataSplitterBase<T>
     /// <param name="clientRatios">Optional specific ratios for each client. If null, equal distribution.</param>
     /// <param name="testRatio">Ratio of data to hold out as global test set. Default is 0.1 (10%).</param>
     /// <param name="shuffle">Whether to shuffle before splitting. Default is true.</param>
-    /// <param name="randomSeed">Random seed for reproducibility. Default is 42.</param>
+    /// <param name="randomSeed">Seed for repeatable splits, or null (the default) to draw a random one, which <see cref="DataSplitterBase{T}.UsedSeed"/> reports.</param>
     public IIDClientSplitter(
         int numClients = 10,
         double[]? clientRatios = null,
         double testRatio = 0.1,
         bool shuffle = true,
-        int randomSeed = 42)
+        int? randomSeed = null)
         : base(shuffle, randomSeed)
     {
         if (numClients < 2)

@@ -9227,6 +9227,11 @@ public static partial class LayerHelper<T>
         // sequence [B, N, numFeatures] back into a 2-D feature map [B, numFeatures, H/P,
         // W/P] before the DPT decoder below.
         yield return new PatchEmbeddingLayer<T>(patchSize, numFeatures);
+        // ViT/DINOv2 add a learned position embedding to the patch tokens (Dosovitskiy et al. 2021, Sec. 3.1;
+        // DINOv2 pos_embed). Without it the encoder is permutation-equivariant: four identical patches gave four
+        // identical tokens wherever they sat. One row per patch of the configured grid.
+        int gridPatches = System.Math.Max(1, (inputHeight / patchSize) * (inputWidth / patchSize));
+        yield return new LearnedPositionalEmbeddingLayer<T>(gridPatches, numFeatures);
         for (int i = 0; i < numEncoderBlocks; i++)
         {
             yield return new TransformerEncoderLayer<T>(numHeads, ffnDim);
@@ -9821,6 +9826,22 @@ public static partial class LayerHelper<T>
     /// <summary>
     /// Creates default layers for FastDVDNet video denoising.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// FastDVDnet (Tassano et al. 2020, Fig. 2; m-tassano/fastdvdnet <c>models.py</c>) is two identical denoising
+    /// blocks in cascade. The first block runs on each of the three overlapping triplets of the five input frames with
+    /// shared weights; the second block reads the three outputs. Each block is a small U-Net whose output is
+    /// subtracted from its center frame (<c>DenBlock.forward</c>: <c>x = in1 - x</c>). This returns the 31 layers of the
+    /// first block followed by the 31 layers of the second, in the reference's parameter order:
+    /// </para>
+    /// <list type="bullet">
+    /// <item>InputCvBlock: grouped 3x3 conv (3 groups, one per frame and its noise map, 30 channels each), BN, 3x3 conv, BN.</item>
+    /// <item>DownBlock x2: stride-2 3x3 conv, BN, then a CvBlock (conv, BN, conv, BN), doubling the width each time.</item>
+    /// <item>UpBlock x2: CvBlock, 3x3 conv to four times the output width, pixel shuffle x2.</item>
+    /// <item>OutputCvBlock: 3x3 conv, BN, 3x3 conv to the image channels.</item>
+    /// </list>
+    /// <para>Every convolution is bias-free and every BN is followed by ReLU (applied in <c>FastDVDNet</c>'s forward).</para>
+    /// </remarks>
     public static IEnumerable<ILayer<T>> CreateDefaultFastDVDNetLayers(
         int inputChannels = 3,
         int inputHeight = 480,
@@ -9828,24 +9849,58 @@ public static partial class LayerHelper<T>
         int numFeatures = 32,
         int numInputFrames = 5)
     {
-        int h = inputHeight;
-        int w = inputWidth;
+        foreach (var layer in CreateFastDVDNetDenBlockLayers(inputChannels, numFeatures, secondStage: false))
+            yield return layer;
+        foreach (var layer in CreateFastDVDNetDenBlockLayers(inputChannels, numFeatures, secondStage: true))
+            yield return layer;
+    }
 
-        // Stage 1: Multi-frame denoising blocks (process frames in pairs)
-        int stage1Input = inputChannels * 3 + 1; // 3 frames + noise map
-        yield return new ConvolutionalLayer<T>(numFeatures, 3, 1, 1, new ReLUActivation<T>() as IActivationFunction<T>);
-        yield return new ConvolutionalLayer<T>(numFeatures, 3, 1, 1, new ReLUActivation<T>() as IActivationFunction<T>);
-        yield return new ConvolutionalLayer<T>(numFeatures, 3, 1, 1, new ReLUActivation<T>() as IActivationFunction<T>);
-        yield return new ConvolutionalLayer<T>(numFeatures, 3, 1, 1, new ReLUActivation<T>() as IActivationFunction<T>);
-        yield return new ConvolutionalLayer<T>(inputChannels, 3, 1, 1);
+    private static IEnumerable<ILayer<T>> CreateFastDVDNetDenBlockLayers(int channels, int width0, bool secondStage)
+    {
+        // Reference widths: chs_lyr0 = 32, chs_lyr1 = 64, chs_lyr2 = 128; InputCvBlock.interm_ch = 30.
+        const int intermediatePerFrame = 30;
+        const int framesPerBlock = 3;
+        int width1 = width0 * 2, width2 = width0 * 4;
 
-        // Stage 2: Temporal fusion (combine stage 1 outputs)
-        int stage2Input = inputChannels * 3 + 1; // 3 denoised frames + noise map
-        yield return new ConvolutionalLayer<T>(numFeatures, 3, 1, 1, new ReLUActivation<T>() as IActivationFunction<T>);
-        yield return new ConvolutionalLayer<T>(numFeatures, 3, 1, 1, new ReLUActivation<T>() as IActivationFunction<T>);
-        yield return new ConvolutionalLayer<T>(numFeatures, 3, 1, 1, new ReLUActivation<T>() as IActivationFunction<T>);
-        yield return new ConvolutionalLayer<T>(numFeatures, 3, 1, 1, new ReLUActivation<T>() as IActivationFunction<T>);
-        yield return new ConvolutionalLayer<T>(inputChannels, 3, 1, 1);
+        ConvolutionalLayer<T> Conv(int inDepth, int outDepth, int stride = 1, int groups = 1)
+            => ConvolutionalLayer<T>.WithInputDepth(inDepth, outDepth, 3, stride, 1, activationFunction: null,
+                groups: groups, biasMode: BiasMode.Never);
+
+        // InputCvBlock reads cat(f0, noise, f1, noise, f2, noise): each frame with its own noise map.
+        var input = Conv(framesPerBlock * (channels + 1), framesPerBlock * intermediatePerFrame, groups: framesPerBlock);
+        // Neither stage reads the previous entry of this list: the first reads the stacked frame window and noise
+        // map, the second the three first-stage outputs.
+        yield return secondStage ? LayerGraphContract.FromDerivedInput(input, "stage1") : LayerGraphContract.FromExternalInput(input);
+        yield return new BatchNormalizationLayer<T>(framesPerBlock * intermediatePerFrame);
+        yield return Conv(framesPerBlock * intermediatePerFrame, width0);
+        yield return new BatchNormalizationLayer<T>(width0);
+
+        // DownBlock(32, 64) and DownBlock(64, 128).
+        foreach (var (inW, outW) in new[] { (width0, width1), (width1, width2) })
+        {
+            yield return Conv(inW, outW, stride: 2);
+            yield return new BatchNormalizationLayer<T>(outW);
+            yield return Conv(outW, outW);
+            yield return new BatchNormalizationLayer<T>(outW);
+            yield return Conv(outW, outW);
+            yield return new BatchNormalizationLayer<T>(outW);
+        }
+
+        // UpBlock(128, 64) and UpBlock(64, 32).
+        foreach (var (inW, outW) in new[] { (width2, width1), (width1, width0) })
+        {
+            yield return Conv(inW, inW);
+            yield return new BatchNormalizationLayer<T>(inW);
+            yield return Conv(inW, inW);
+            yield return new BatchNormalizationLayer<T>(inW);
+            yield return Conv(inW, outW * 4);
+            yield return new PixelShuffleLayer<T>(2);
+        }
+
+        // OutputCvBlock(32, 3).
+        yield return Conv(width0, width0);
+        yield return new BatchNormalizationLayer<T>(width0);
+        yield return Conv(width0, channels);
     }
 
 
@@ -10206,24 +10261,31 @@ public static partial class LayerHelper<T>
         // exploded and training diverged. Use real RESIDUAL blocks — out = x + Conv3x3(x) via
         // ResidualLayer — so the identity skip carries the signal and the gradient.
 
-        // ResNet stem: 7x7 conv /2 -> BN -> 3x3 max-pool /2.
+        // ResNet stem: 7x7 conv /2 -> BN -> ReLU -> 3x3 max-pool /2. Every BatchNorm below is followed by the
+        // ReLU ResNet places there (He et al. 2016); the convolutions themselves are linear. Without them the
+        // whole backbone was one affine map of the page.
         yield return new ConvolutionalLayer<T>(64, 7, 2, 3);
         yield return new BatchNormalizationLayer<T>();
+        yield return new ActivationLayer<T>((IActivationFunction<T>)new ReLUActivation<T>());
         yield return new MaxPoolingLayer<T>(3, 2);
 
         // Residual stage: ResNet basic blocks (identity skip, same 64 channels, stride 1).
         yield return new ResidualLayer<T>(new ConvolutionalLayer<T>(64, 3, 1, 1));
         yield return new BatchNormalizationLayer<T>();
+        yield return new ActivationLayer<T>((IActivationFunction<T>)new ReLUActivation<T>());
         yield return new ResidualLayer<T>(new ConvolutionalLayer<T>(64, 3, 1, 1));
         yield return new BatchNormalizationLayer<T>();
+        yield return new ActivationLayer<T>((IActivationFunction<T>)new ReLUActivation<T>());
 
         // Strided transition conv to the next stage width (/2).
         yield return new ConvolutionalLayer<T>(backboneChannels, 3, 2, 1);
         yield return new BatchNormalizationLayer<T>();
+        yield return new ActivationLayer<T>((IActivationFunction<T>)new ReLUActivation<T>());
 
         // Segmentation head: 3x3 conv -> BN, then a 1x1 conv to per-pixel class LOGITS (identity).
         yield return new ConvolutionalLayer<T>(hiddenDim, 3, 1, 1);
         yield return new BatchNormalizationLayer<T>();
+        yield return new ActivationLayer<T>((IActivationFunction<T>)new ReLUActivation<T>());
         yield return new ConvolutionalLayer<T>(numClasses, 1, 1, 0, (IActivationFunction<T>)new IdentityActivation<T>());
     }
 
@@ -10687,7 +10749,6 @@ public static partial class LayerHelper<T>
         int imageSize = 224,
         int numClasses = 16)
     {
-        IActivationFunction<T> geluActivation = new GELUActivation<T>();
         IActivationFunction<T> identityActivation = new IdentityActivation<T>();
         int intermediateSize = hiddenDim * 4;
         int numPatches = (imageSize / patchSize) * (imageSize / patchSize);
@@ -10708,14 +10769,14 @@ public static partial class LayerHelper<T>
         yield return new LayerNormalizationLayer<T>();
         yield return new DropoutLayer<T>(0.1);
 
-        // ViT transformer encoder
+        // BEiT encoder layers, which DiT is (Li et al. 2022; transformers BeitLayer): pre-norm residual blocks
+        // x + Attn(LN(x)), then x + MLP(LN(x)), with the exact (erf) GELU and LayerNorm eps 1e-12. The stack used to be
+        // MHA -> LN -> Dense -> Dense -> LN with no skip at all, so the page reached the logits only through attention.
         for (int i = 0; i < numLayers; i++)
         {
-            yield return new MultiHeadAttentionLayer<T>(numHeads, (hiddenDim) / (numHeads), identityActivation);
-            yield return new LayerNormalizationLayer<T>();
-            yield return new DenseLayer<T>(intermediateSize, geluActivation);
-            yield return new DenseLayer<T>(hiddenDim, identityActivation);
-            yield return new LayerNormalizationLayer<T>();
+            yield return new TransformerEncoderBlock<T>(hiddenDim, numHeads, intermediateSize, dropoutRate: 0.0,
+                ffnActivation: new ExactGELUActivation<T>(), normPlacement: TransformerNormPlacement.PreNorm,
+                layerNormEpsilon: 1e-12);
         }
 
         // Classification head (from CLS token)
@@ -10742,7 +10803,11 @@ public static partial class LayerHelper<T>
         int maxPosition2D = 1024,
         int channelShrinkRatio = 4)
     {
-        IActivationFunction<T> geluActivation = new GELUActivation<T>();
+        // Exact (erf) GELU: transformers LiltIntermediate uses hidden_act="gelu", which the released checkpoints
+        // were trained with; the tanh approximation differs by up to about 5e-4 per activation.
+        IActivationFunction<T> geluActivation = new ExactGELUActivation<T>();
+        // LayerNorm eps 1e-12 (LiltConfig.layer_norm_eps), not the library default 1e-5.
+        const double layerNormEps = 1e-12;
         IActivationFunction<T> identityActivation = new IdentityActivation<T>();
         int intermediateSize = hiddenDim * 4;
         int maxSequenceLength = 512;
@@ -10756,11 +10821,13 @@ public static partial class LayerHelper<T>
         // lets one pre-trained layout encoder pair with any language's text encoder -- so this stream
         // is fed a bare token sequence and never sees a box.
         yield return new LayoutEmbeddingLayer<T>(vocabSize, hiddenDim, maxSequenceLength, maxPosition2D);
+        // RoBERTa text embedding (transformers LiltTextEmbeddings): LayerNorm(word + position + token type).
+        yield return new LayerNormalizationLayer<T>(layerNormEps);
 
         // Layout embeddings stream (reference LiltLayoutEmbeddings): six coordinate tables of hidden / 6,
         // concatenated, a linear map to the layout width, a box position embedding, and LayerNorm.
         yield return LayerGraphContract.FromDerivedInput(
-            new LiltLayoutEmbeddingLayer<T>(hiddenDim, maxSequenceLength, maxPosition2D, channelShrinkRatio), "layout");
+            new LiltLayoutEmbeddingLayer<T>(hiddenDim, maxSequenceLength, maxPosition2D, channelShrinkRatio, layerNormEps), "layout");
 
         // Each block holds both flows. LiLT.RunDualStream wires them with BiACM: the text and layout attention
         // scores are shared, with the text scores detached in the layout flow. Each flow has its own
@@ -10772,19 +10839,19 @@ public static partial class LayerHelper<T>
             yield return LayerGraphContract.FromDerivedInput(new DenseLayer<T>(hiddenDim, identityActivation), "text");
             yield return LayerGraphContract.FromDerivedInput(new DenseLayer<T>(hiddenDim, identityActivation), "text");
             yield return new DenseLayer<T>(hiddenDim, identityActivation);
-            yield return new LayerNormalizationLayer<T>();
+            yield return new LayerNormalizationLayer<T>(layerNormEps);
             yield return new DenseLayer<T>(intermediateSize, geluActivation);
             yield return new DenseLayer<T>(hiddenDim, identityActivation);
-            yield return new LayerNormalizationLayer<T>();
+            yield return new LayerNormalizationLayer<T>(layerNormEps);
 
             yield return LayerGraphContract.FromDerivedInput(new DenseLayer<T>(layoutDim, identityActivation), "layout");
             yield return LayerGraphContract.FromDerivedInput(new DenseLayer<T>(layoutDim, identityActivation), "layout");
             yield return LayerGraphContract.FromDerivedInput(new DenseLayer<T>(layoutDim, identityActivation), "layout");
             yield return new DenseLayer<T>(layoutDim, identityActivation);
-            yield return new LayerNormalizationLayer<T>();
+            yield return new LayerNormalizationLayer<T>(layerNormEps);
             yield return new DenseLayer<T>(layoutIntermediate, geluActivation);
             yield return new DenseLayer<T>(layoutDim, identityActivation);
-            yield return new LayerNormalizationLayer<T>();
+            yield return new LayerNormalizationLayer<T>(layerNormEps);
         }
 
         // The token classifier reads the TEXT flow (reference LiltForTokenClassification: Linear(hidden_size)).
@@ -26026,58 +26093,6 @@ public static partial class LayerHelper<T>
         }
     }
 
-    /// <summary>
-    /// Creates the MLP decode head layers for SegFormer.
-    /// </summary>
-    /// <param name="encoderOutputChannels">Channel count from the encoder's final stage output.</param>
-    /// <param name="decoderDim">Decoder hidden dimension (default: 256, same for all SegFormer sizes).</param>
-    /// <param name="numClasses">Number of semantic classes to predict (default: 150 for ADE20K).</param>
-    /// <param name="featureHeight">Feature height of encoder output.</param>
-    /// <param name="featureWidth">Feature width of encoder output.</param>
-    /// <returns>Decoder layers forming the MLP decode head.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> The SegFormer decoder is intentionally simple — it uses only
-    /// MLPs (linear projections) instead of complex decoders. The encoder's final output
-    /// is projected to a hidden dimension, refined, and then classified into semantic classes.
-    /// </para>
-    /// <para>
-    /// <b>Technical Details:</b>
-    /// This simplified sequential decoder takes the encoder's final-stage output and applies:
-    /// - 1x1 conv projection: encoderOutputChannels → decoderDim
-    /// - 3x3 conv refinement: decoderDim → decoderDim (spatial context)
-    /// - 1x1 conv classifier: decoderDim → numClasses
-    /// </para>
-    /// </remarks>
-    public static IEnumerable<ILayer<T>> CreateSegFormerDecoderLayers(
-        int encoderOutputChannels,
-        int decoderDim = 256,
-        int numClasses = 150,
-        int featureHeight = 128,
-        int featureWidth = 128)
-    {
-        var relu = new ReLUActivation<T>() as IActivationFunction<T>;
-        var identity = new IdentityActivation<T>() as IActivationFunction<T>;
-
-        // Project encoder output to decoder hidden dimension
-        yield return new ConvolutionalLayer<T>(
-            decoderDim,
-            1, 1, 0,
-            relu);
-
-        // Spatial refinement with 3x3 conv
-        yield return new ConvolutionalLayer<T>(
-            decoderDim,
-            3, 1, 1,
-            relu);
-
-        // Final classifier: decoderDim → numClasses
-        yield return new ConvolutionalLayer<T>(
-            numClasses,
-            1, 1, 0,
-            identity);
-    }
-
     #endregion
 
     #region InternImage Layers
@@ -26171,47 +26186,6 @@ public static partial class LayerHelper<T>
         yield return new TransposeLayer<T>(new[] { 2, 0, 1 });
     }
 
-    /// <summary>
-    /// Creates the UPerNet decoder layers for InternImage.
-    /// </summary>
-    /// <param name="encoderOutputChannels">Channel count from the encoder's final stage.</param>
-    /// <param name="decoderDim">Decoder hidden dimension.</param>
-    /// <param name="numClasses">Number of semantic classes.</param>
-    /// <param name="featureHeight">Feature map height.</param>
-    /// <param name="featureWidth">Feature map width.</param>
-    /// <returns>Decoder layers for InternImage.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> InternImage uses UPerNet as its decoder, which applies Feature Pyramid
-    /// Network (FPN) principles to aggregate multi-scale features and produce dense predictions.
-    /// </para>
-    /// </remarks>
-    public static IEnumerable<ILayer<T>> CreateInternImageDecoderLayers(
-        int encoderOutputChannels,
-        int decoderDim = 512,
-        int numClasses = 150,
-        int featureHeight = 16,
-        int featureWidth = 16)
-    {
-        var relu = new ReLUActivation<T>() as IActivationFunction<T>;
-        var identity = new IdentityActivation<T>() as IActivationFunction<T>;
-
-        yield return new ConvolutionalLayer<T>(
-            decoderDim,
-            1, 1, 0,
-            relu);
-
-        yield return new ConvolutionalLayer<T>(
-            decoderDim,
-            3, 1, 1,
-            relu);
-
-        yield return new ConvolutionalLayer<T>(
-            numClasses,
-            1, 1, 0,
-            identity);
-    }
-
     #endregion
 
     #region ViTAdapter Layers
@@ -26300,633 +26274,6 @@ public static partial class LayerHelper<T>
         }
     }
 
-    /// <summary>
-    /// Creates the decoder layers for ViT-Adapter.
-    /// </summary>
-    /// <param name="encoderOutputChannels">Channel count from encoder's final stage.</param>
-    /// <param name="decoderDim">Decoder hidden dimension.</param>
-    /// <param name="numClasses">Number of semantic classes.</param>
-    /// <param name="featureHeight">Feature map height.</param>
-    /// <param name="featureWidth">Feature map width.</param>
-    /// <returns>Decoder layers for ViT-Adapter.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> The decoder takes the adapted ViT features and produces per-pixel
-    /// class predictions through projection and classification layers.
-    /// </para>
-    /// </remarks>
-    public static IEnumerable<ILayer<T>> CreateViTAdapterDecoderLayers(
-        int encoderOutputChannels,
-        int decoderDim = 512,
-        int numClasses = 150,
-        int featureHeight = 16,
-        int featureWidth = 16)
-    {
-        var relu = new ReLUActivation<T>() as IActivationFunction<T>;
-        var identity = new IdentityActivation<T>() as IActivationFunction<T>;
-
-        yield return new ConvolutionalLayer<T>(
-            decoderDim,
-            1, 1, 0,
-            relu);
-
-        yield return new ConvolutionalLayer<T>(
-            decoderDim,
-            3, 1, 1,
-            relu);
-
-        yield return new ConvolutionalLayer<T>(
-            numClasses,
-            1, 1, 0,
-            identity);
-    }
-
-    #endregion
-
-    #region ViTCoMer Layers
-
-    /// <summary>
-    /// Creates the complete native ViT-CoMer graph with parallel ViT/CNN branches,
-    /// MRFP refinement, bidirectional CTI, and the multi-scale segmentation decoder.
-    /// </summary>
-    public static IEnumerable<ILayer<T>> CreateViTCoMerLayers(
-        int inputChannels = 3,
-        int inputHeight = 512,
-        int inputWidth = 512,
-        int embedDim = 384,
-        int[]? cnnChannels = null,
-        int[]? depths = null,
-        int decoderDim = 256,
-        int numClasses = 150,
-        double dropRate = 0.1)
-    {
-        yield return new ViTCoMerSegmentationLayer<T>(
-            inputChannels, inputHeight, inputWidth, embedDim, cnnChannels, depths,
-            decoderDim, numClasses, dropRate);
-    }
-
-    /// <summary>
-    /// Creates the ViT-CoMer hybrid encoder layers combining CNN and transformer features.
-    /// </summary>
-    /// <param name="inputChannels">Number of input image channels.</param>
-    /// <param name="inputHeight">Input image height.</param>
-    /// <param name="inputWidth">Input image width.</param>
-    /// <param name="embedDim">Base embedding dimension.</param>
-    /// <param name="cnnChannels">CNN branch channel dimensions per stage.</param>
-    /// <param name="depths">Block depths per stage.</param>
-    /// <param name="dropRate">Dropout rate.</param>
-    /// <returns>Encoder layers for the ViT-CoMer hybrid architecture.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> ViT-CoMer bridges CNN and transformer features by running both
-    /// in parallel and fusing them. The CNN branch provides fine-grained local details while
-    /// the transformer branch captures global context, producing better boundary quality.
-    /// </para>
-    /// <para>
-    /// <b>Reference:</b> Xia et al., "ViT-CoMer: Vision Transformer with Convolutional
-    /// Multi-scale Feature Interaction for Dense Predictions", CVPR 2024.
-    /// </para>
-    /// </remarks>
-    public static IEnumerable<ILayer<T>> CreateViTCoMerEncoderLayers(
-        int inputChannels = 3,
-        int inputHeight = 512,
-        int inputWidth = 512,
-        int embedDim = 768,
-        int[]? cnnChannels = null,
-        int[]? depths = null,
-        double dropRate = 0.1)
-    {
-        cnnChannels ??= [64, 128, 320, 512];
-        depths ??= [2, 2, 6, 2];
-
-        int h = inputHeight;
-        int w = inputWidth;
-        int prevChannels = inputChannels;
-
-        int[] patchKernels = [7, 3, 3, 3];
-        int[] patchStrides = [4, 2, 2, 2];
-        int[] patchPaddings = [3, 1, 1, 1];
-
-        var relu = new ReLUActivation<T>() as IActivationFunction<T>;
-
-        for (int stage = 0; stage < 4; stage++)
-        {
-            int channels = cnnChannels[stage];
-
-            // Patch embedding / downsample
-            yield return new ConvolutionalLayer<T>(
-                channels,
-                patchKernels[stage],
-                patchStrides[stage],
-                patchPaddings[stage],
-                relu);
-
-            h = (h + 2 * patchPaddings[stage] - patchKernels[stage]) / patchStrides[stage] + 1;
-            w = (w + 2 * patchPaddings[stage] - patchKernels[stage]) / patchStrides[stage] + 1;
-
-            for (int block = 0; block < depths[stage]; block++)
-            {
-                // CNN branch: local feature extraction
-                yield return new ConvolutionalLayer<T>(
-                    channels,
-                    3, 1, 1,
-                    relu);
-
-                // Transformer branch approximation: self-attention via conv
-                yield return new ConvolutionalLayer<T>(
-                    channels,
-                    1, 1, 0,
-                    relu);
-
-                // FFN
-                int ffnDim = channels * 4;
-                yield return new ConvolutionalLayer<T>(
-                    ffnDim,
-                    1, 1, 0,
-                    relu);
-
-                yield return new ConvolutionalLayer<T>(
-                    channels,
-                    1, 1, 0,
-                    relu);
-            }
-
-            prevChannels = channels;
-        }
-    }
-
-    /// <summary>
-    /// Creates the decoder layers for ViT-CoMer.
-    /// </summary>
-    /// <param name="encoderOutputChannels">Channel count from encoder's final stage.</param>
-    /// <param name="decoderDim">Decoder hidden dimension.</param>
-    /// <param name="numClasses">Number of semantic classes.</param>
-    /// <param name="featureHeight">Feature map height.</param>
-    /// <param name="featureWidth">Feature map width.</param>
-    /// <returns>Decoder layers for ViT-CoMer.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> The decoder fuses the hybrid CNN-transformer features and produces
-    /// per-pixel class predictions with improved boundary quality.
-    /// </para>
-    /// </remarks>
-    public static IEnumerable<ILayer<T>> CreateViTCoMerDecoderLayers(
-        int encoderOutputChannels,
-        int decoderDim = 512,
-        int numClasses = 150,
-        int featureHeight = 16,
-        int featureWidth = 16)
-    {
-        var relu = new ReLUActivation<T>() as IActivationFunction<T>;
-        var identity = new IdentityActivation<T>() as IActivationFunction<T>;
-
-        yield return new ConvolutionalLayer<T>(
-            decoderDim,
-            1, 1, 0,
-            relu);
-
-        yield return new ConvolutionalLayer<T>(
-            decoderDim,
-            3, 1, 1,
-            relu);
-
-        yield return new ConvolutionalLayer<T>(
-            numClasses,
-            1, 1, 0,
-            identity);
-    }
-
-    #endregion
-
-    #region DiffCut Layers
-
-    /// <summary>
-    /// Creates the DiffCut encoder layers using diffusion UNet features.
-    /// </summary>
-    /// <param name="inputChannels">Number of input image channels.</param>
-    /// <param name="inputHeight">Input image height.</param>
-    /// <param name="inputWidth">Input image width.</param>
-    /// <param name="channelDims">Channel dimensions per stage.</param>
-    /// <param name="depths">Block depths per stage.</param>
-    /// <param name="dropRate">Dropout rate.</param>
-    /// <returns>Encoder layers for DiffCut.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> DiffCut extracts features from a diffusion model's UNet and applies
-    /// Normalized Cut (graph-based segmentation) to produce zero-shot semantic segmentation
-    /// without any training labels. The encoder captures diffusion features at multiple scales.
-    /// </para>
-    /// <para>
-    /// <b>Reference:</b> Couairon et al., "DiffCut: Catalyzing Zero-Shot Semantic Segmentation
-    /// with Diffusion Features and Recursive Normalized Cut", NeurIPS 2024.
-    /// </para>
-    /// </remarks>
-    public static IEnumerable<ILayer<T>> CreateDiffCutEncoderLayers(
-        int inputChannels = 3,
-        int inputHeight = 512,
-        int inputWidth = 512,
-        int[]? channelDims = null,
-        int[]? depths = null,
-        double dropRate = 0.1)
-    {
-        channelDims ??= [64, 128, 256, 512];
-        depths ??= [2, 2, 4, 2];
-
-        int h = inputHeight;
-        int w = inputWidth;
-        int prevChannels = inputChannels;
-
-        int[] patchKernels = [7, 3, 3, 3];
-        int[] patchStrides = [4, 2, 2, 2];
-        int[] patchPaddings = [3, 1, 1, 1];
-
-        var relu = new ReLUActivation<T>() as IActivationFunction<T>;
-
-        for (int stage = 0; stage < 4; stage++)
-        {
-            int channels = channelDims[stage];
-
-            yield return new ConvolutionalLayer<T>(
-                channels,
-                patchKernels[stage],
-                patchStrides[stage],
-                patchPaddings[stage],
-                relu);
-
-            h = (h + 2 * patchPaddings[stage] - patchKernels[stage]) / patchStrides[stage] + 1;
-            w = (w + 2 * patchPaddings[stage] - patchKernels[stage]) / patchStrides[stage] + 1;
-
-            for (int block = 0; block < depths[stage]; block++)
-            {
-                // UNet-style residual block approximation
-                yield return new ConvolutionalLayer<T>(
-                    channels,
-                    3, 1, 1,
-                    relu);
-
-                yield return new ConvolutionalLayer<T>(
-                    channels,
-                    3, 1, 1,
-                    relu);
-            }
-
-            prevChannels = channels;
-        }
-    }
-
-    /// <summary>
-    /// Creates the decoder layers for DiffCut.
-    /// </summary>
-    /// <param name="encoderOutputChannels">Channel count from encoder.</param>
-    /// <param name="decoderDim">Decoder hidden dimension.</param>
-    /// <param name="numClasses">Number of semantic classes.</param>
-    /// <param name="featureHeight">Feature map height.</param>
-    /// <param name="featureWidth">Feature map width.</param>
-    /// <returns>Decoder layers for DiffCut.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> The DiffCut decoder projects the diffusion features to semantic
-    /// class predictions using Normalized Cut graph partitioning for globally consistent segments.
-    /// </para>
-    /// </remarks>
-    public static IEnumerable<ILayer<T>> CreateDiffCutDecoderLayers(
-        int encoderOutputChannels,
-        int decoderDim = 256,
-        int numClasses = 150,
-        int featureHeight = 16,
-        int featureWidth = 16)
-    {
-        var relu = new ReLUActivation<T>() as IActivationFunction<T>;
-        var identity = new IdentityActivation<T>() as IActivationFunction<T>;
-
-        yield return new ConvolutionalLayer<T>(
-            decoderDim,
-            1, 1, 0,
-            relu);
-
-        yield return new ConvolutionalLayer<T>(
-            decoderDim,
-            3, 1, 1,
-            relu);
-
-        yield return new ConvolutionalLayer<T>(
-            numClasses,
-            1, 1, 0,
-            identity);
-    }
-
-    #endregion
-
-    #region DiffSeg Layers
-
-    /// <summary>
-    /// Creates the DiffSeg encoder layers using diffusion self-attention features.
-    /// </summary>
-    /// <param name="inputChannels">Number of input image channels.</param>
-    /// <param name="inputHeight">Input image height.</param>
-    /// <param name="inputWidth">Input image width.</param>
-    /// <param name="channelDims">Channel dimensions per stage.</param>
-    /// <param name="depths">Block depths per stage.</param>
-    /// <param name="dropRate">Dropout rate.</param>
-    /// <returns>Encoder layers for DiffSeg.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> DiffSeg produces unsupervised segmentation by merging self-attention
-    /// maps from a diffusion model. It doesn't need any training labels — the segmentation
-    /// emerges directly from the diffusion model's internal attention patterns.
-    /// </para>
-    /// <para>
-    /// <b>Reference:</b> Tian et al., "DiffSeg: A Segmentation Model for Skin Lesions Based
-    /// on Diffusion Difference", arXiv 2024.
-    /// </para>
-    /// </remarks>
-    public static IEnumerable<ILayer<T>> CreateDiffSegEncoderLayers(
-        int inputChannels = 3,
-        int inputHeight = 512,
-        int inputWidth = 512,
-        int[]? channelDims = null,
-        int[]? depths = null,
-        double dropRate = 0.1)
-    {
-        channelDims ??= [64, 128, 256, 512];
-        depths ??= [2, 2, 2, 2];
-
-        int h = inputHeight;
-        int w = inputWidth;
-        int prevChannels = inputChannels;
-
-        int[] patchKernels = [7, 3, 3, 3];
-        int[] patchStrides = [4, 2, 2, 2];
-        int[] patchPaddings = [3, 1, 1, 1];
-
-        var relu = new ReLUActivation<T>() as IActivationFunction<T>;
-
-        for (int stage = 0; stage < 4; stage++)
-        {
-            int channels = channelDims[stage];
-
-            yield return new ConvolutionalLayer<T>(
-                channels,
-                patchKernels[stage],
-                patchStrides[stage],
-                patchPaddings[stage],
-                relu);
-
-            h = (h + 2 * patchPaddings[stage] - patchKernels[stage]) / patchStrides[stage] + 1;
-            w = (w + 2 * patchPaddings[stage] - patchKernels[stage]) / patchStrides[stage] + 1;
-
-            for (int block = 0; block < depths[stage]; block++)
-            {
-                // Self-attention feature extraction (diffusion attention map merging)
-                yield return new ConvolutionalLayer<T>(
-                    channels,
-                    3, 1, 1,
-                    relu);
-
-                // FFN
-                int ffnDim = channels * 4;
-                yield return new ConvolutionalLayer<T>(
-                    ffnDim,
-                    1, 1, 0,
-                    relu);
-
-                yield return new ConvolutionalLayer<T>(
-                    channels,
-                    1, 1, 0,
-                    relu);
-            }
-
-            prevChannels = channels;
-        }
-    }
-
-    /// <summary>
-    /// Creates the decoder layers for DiffSeg.
-    /// </summary>
-    /// <param name="encoderOutputChannels">Channel count from encoder.</param>
-    /// <param name="decoderDim">Decoder hidden dimension.</param>
-    /// <param name="numClasses">Number of semantic classes.</param>
-    /// <param name="featureHeight">Feature map height.</param>
-    /// <param name="featureWidth">Feature map width.</param>
-    /// <returns>Decoder layers for DiffSeg.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> The DiffSeg decoder merges attention maps into coherent segments
-    /// and classifies them into semantic categories.
-    /// </para>
-    /// </remarks>
-    public static IEnumerable<ILayer<T>> CreateDiffSegDecoderLayers(
-        int encoderOutputChannels,
-        int decoderDim = 256,
-        int numClasses = 150,
-        int featureHeight = 16,
-        int featureWidth = 16)
-    {
-        var relu = new ReLUActivation<T>() as IActivationFunction<T>;
-        var identity = new IdentityActivation<T>() as IActivationFunction<T>;
-
-        yield return new ConvolutionalLayer<T>(
-            decoderDim,
-            1, 1, 0,
-            relu);
-
-        yield return new ConvolutionalLayer<T>(
-            decoderDim,
-            3, 1, 1,
-            relu);
-
-        yield return new ConvolutionalLayer<T>(
-            numClasses,
-            1, 1, 0,
-            identity);
-    }
-
-    #endregion
-
-    #region Mask2Former Layers
-
-    /// <summary>
-    /// Creates encoder layers for Mask2Former's backbone (Swin/ResNet + pixel decoder).
-    /// </summary>
-    /// <param name="inputChannels">Number of input image channels.</param>
-    /// <param name="inputHeight">Input image height.</param>
-    /// <param name="inputWidth">Input image width.</param>
-    /// <param name="channelDims">Channel dimensions per stage.</param>
-    /// <param name="depths">Block depths per stage.</param>
-    /// <param name="dropRate">Dropout rate.</param>
-    /// <returns>Encoder layers for Mask2Former.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> Mask2Former's encoder extracts multi-scale features using a
-    /// hierarchical backbone (Swin Transformer or ResNet), then refines them through a
-    /// pixel decoder with Multi-Scale Deformable Attention for rich spatial features.
-    /// </para>
-    /// <para>
-    /// <b>Reference:</b> Cheng et al., "Masked-attention Mask Transformer for Universal
-    /// Image Segmentation", CVPR 2022.
-    /// </para>
-    /// </remarks>
-    public static IEnumerable<ILayer<T>> CreateMask2FormerEncoderLayers(
-        int inputChannels = 3, int inputHeight = 512, int inputWidth = 512,
-        int[]? channelDims = null, int[]? depths = null, double dropRate = 0.1)
-    {
-        channelDims ??= [96, 192, 384, 768];
-        depths ??= [2, 2, 6, 2];
-
-        int h = inputHeight, w = inputWidth, prevChannels = inputChannels;
-        int[] patchKernels = [7, 3, 3, 3]; int[] patchStrides = [4, 2, 2, 2]; int[] patchPaddings = [3, 1, 1, 1];
-        var relu = new ReLUActivation<T>() as IActivationFunction<T>;
-
-        for (int stage = 0; stage < 4; stage++)
-        {
-            int channels = channelDims[stage];
-            yield return new ConvolutionalLayer<T>(channels, patchKernels[stage], patchStrides[stage], patchPaddings[stage], relu);
-            h = (h + 2 * patchPaddings[stage] - patchKernels[stage]) / patchStrides[stage] + 1;
-            w = (w + 2 * patchPaddings[stage] - patchKernels[stage]) / patchStrides[stage] + 1;
-
-            for (int block = 0; block < depths[stage]; block++)
-            {
-                // Window attention approximation
-                yield return new ConvolutionalLayer<T>(channels, 3, 1, 1, relu);
-                // FFN
-                int ffnDim = channels * 4;
-                yield return new ConvolutionalLayer<T>(ffnDim, 1, 1, 0, relu);
-                yield return new ConvolutionalLayer<T>(channels, 1, 1, 0, relu);
-            }
-            prevChannels = channels;
-        }
-    }
-
-    /// <summary>
-    /// Creates decoder layers for Mask2Former's transformer decoder with masked cross-attention.
-    /// </summary>
-    /// <param name="encoderOutputChannels">Channel count from encoder.</param>
-    /// <param name="decoderDim">Decoder hidden dimension.</param>
-    /// <param name="numClasses">Number of output classes.</param>
-    /// <param name="featureHeight">Feature map height.</param>
-    /// <param name="featureWidth">Feature map width.</param>
-    /// <returns>Decoder layers for Mask2Former.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> The decoder uses learned object queries with masked cross-attention
-    /// to predict class labels and binary masks for each segment.
-    /// </para>
-    /// </remarks>
-    public static IEnumerable<ILayer<T>> CreateMask2FormerDecoderLayers(
-        int encoderOutputChannels, int decoderDim = 256, int numClasses = 150,
-        int featureHeight = 16, int featureWidth = 16)
-    {
-        var relu = new ReLUActivation<T>() as IActivationFunction<T>;
-        var identity = new IdentityActivation<T>() as IActivationFunction<T>;
-
-        yield return new ConvolutionalLayer<T>(decoderDim, 1, 1, 0, relu);
-        yield return new ConvolutionalLayer<T>(decoderDim, 3, 1, 1, relu);
-        yield return new ConvolutionalLayer<T>(numClasses, 1, 1, 0, identity);
-    }
-
-    #endregion
-
-    #region OneFormer Layers
-
-    /// <summary>
-    /// Creates encoder layers for OneFormer's backbone with text-conditioned features.
-    /// </summary>
-    /// <param name="inputHeight">Input image height.</param>
-    /// <param name="inputWidth">Input image width.</param>
-    /// <param name="channelDims">Channel dimensions per stage.</param>
-    /// <param name="depths">Block depths per stage.</param>
-    /// <param name="dropPathRate">Maximum stochastic-depth (drop-path) rate. Applied with the
-    /// paper's linear schedule across all transformer blocks — 0 at the first block, rising to this
-    /// value at the last (Swin-L for OneFormer uses 0.3).</param>
-    /// <returns>Encoder layers for OneFormer.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> OneFormer builds on Mask2Former's encoder but adds text conditioning
-    /// that allows switching between semantic, instance, and panoptic tasks at inference time.
-    /// </para>
-    /// <para>
-    /// <b>Reference:</b> Jain et al., "OneFormer: One Transformer to Rule Universal Image
-    /// Segmentation", CVPR 2023.
-    /// </para>
-    /// </remarks>
-    // OneFormer (Cheng et al. 2022, "One Transformer to Rule Universal Image Segmentation") uses a
-    // Swin-L transformer backbone (embed 192, depths [2,2,18,2], heads [6,12,24,48]). Build the
-    // paper-faithful Swin backbone (patch embed → W-MSA/SW-MSA blocks with alternating shifted windows
-    // → patch merging), then a tokens→spatial adapter (reshape [B,L,C]→[B,fH,fW,C] then transpose to
-    // [B,C,fH,fW]) so OneFormer's conv-based decoder receives [B,C,H,W] features at the /32 stride.
-    // Replaces the earlier hand-rolled full-width-3×3 conv stack (1536→1536 3×3 = 21M-param convs).
-    public static IEnumerable<ILayer<T>> CreateOneFormerEncoderLayers(
-        int inputHeight = 512, int inputWidth = 512,
-        int[]? channelDims = null, int[]? depths = null, double dropPathRate = 0.3,
-        int[]? numHeads = null, int windowSize = 7, int patchSize = 4, int mlpRatio = 4)
-    {
-        channelDims ??= [192, 384, 768, 1536]; // Swin-L stage embed dims
-        depths ??= [2, 2, 18, 2];
-        int embedDim = channelDims[0];
-        numHeads ??= [6, 12, 24, 48];           // Swin-L heads per stage (embedDim/32)
-
-        // Stochastic depth: linearly increasing drop-path rate from 0 (first block) to dropPathRate
-        // (last block) across the whole backbone, exactly as the Swin reference does
-        // (torch.linspace(0, drop_path_rate, sum(depths))).
-        int totalBlocks = 0;
-        for (int i = 0; i < depths.Length; i++) totalBlocks += depths[i];
-
-        yield return new SwinPatchEmbeddingLayer<T>(patchSize, embedDim);
-        int currentDim = embedDim;
-        int blockIndex = 0;
-        // The real token grid of each stage, so a non-square input is not read with its sides swapped.
-        int gridH = inputHeight / patchSize;
-        int gridW = inputWidth / patchSize;
-        for (int stage = 0; stage < 4; stage++)
-        {
-            for (int block = 0; block < depths[stage]; block++)
-            {
-                int shiftSize = (block % 2 == 1) ? windowSize / 2 : 0; // alternate W-MSA / SW-MSA
-                double blockDropPath = totalBlocks > 1 ? dropPathRate * blockIndex / (totalBlocks - 1) : 0.0;
-                yield return new SwinTransformerBlockLayer<T>(currentDim, numHeads[stage], windowSize, shiftSize, mlpRatio, blockDropPath,
-                    inputHeight: gridH, inputWidth: gridW);
-                blockIndex++;
-            }
-            if (stage < 3) { yield return new SwinPatchMergingLayer<T>(currentDim, gridH, gridW); currentDim *= 2; gridH /= 2; gridW /= 2; }
-        }
-
-        // Adapter: the Swin backbone emits token features [B, L, C] (L = fH·fW at /32 stride); the
-        // OneFormer decoder is conv-based and expects [B, C, fH, fW]. Reshape tokens to spatial then
-        // move channels to the front. patchEmbed (/4) + 3 merges (/2³) = /32.
-        int totalStride = patchSize * 8;
-        int fH = System.Math.Max(1, inputHeight / totalStride);
-        int fW = System.Math.Max(1, inputWidth / totalStride);
-        yield return new ReshapeLayer<T>(new[] { fH, fW, currentDim }); // [B, L, C] -> [B, fH, fW, C]
-        yield return new TransposeLayer<T>(new[] { 2, 0, 1 });          // [B, fH, fW, C] -> [B, C, fH, fW]
-    }
-
-    /// <summary>
-    /// Creates decoder layers for OneFormer.
-    /// </summary>
-    /// <param name="encoderOutputChannels">Channel count from encoder.</param>
-    /// <param name="decoderDim">Decoder hidden dimension.</param>
-    /// <param name="numClasses">Number of output classes.</param>
-    /// <param name="featureHeight">Feature map height.</param>
-    /// <param name="featureWidth">Feature map width.</param>
-    /// <returns>Decoder layers for OneFormer.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> The decoder uses text-guided queries to produce task-specific
-    /// segmentation masks and class labels.
-    /// </para>
-    /// </remarks>
-    public static IEnumerable<ILayer<T>> CreateOneFormerDecoderLayers(
-        int encoderOutputChannels, int decoderDim = 256, int numClasses = 150,
-        int featureHeight = 16, int featureWidth = 16)
-    {
-        var relu = new ReLUActivation<T>() as IActivationFunction<T>;
-        var identity = new IdentityActivation<T>() as IActivationFunction<T>;
-
-        yield return new ConvolutionalLayer<T>(decoderDim, 1, 1, 0, relu);
-        yield return new ConvolutionalLayer<T>(decoderDim, 3, 1, 1, relu);
-        yield return new ConvolutionalLayer<T>(numClasses, 1, 1, 0, identity);
-    }
-
     #endregion
 
     #region SAMHQ Layers
@@ -26987,97 +26334,6 @@ public static partial class LayerHelper<T>
     public static IEnumerable<ILayer<T>> CreateMaskDINODecoderLayers(
         int encoderOutputChannels, int decoderDim, int numClasses,
         int featureHeight = 16, int featureWidth = 16)
-    {
-        var relu = new ReLUActivation<T>() as IActivationFunction<T>;
-        var identity = new IdentityActivation<T>() as IActivationFunction<T>;
-
-        yield return new ConvolutionalLayer<T>(decoderDim, 1, 1, 0, relu);
-        yield return new ConvolutionalLayer<T>(decoderDim, 3, 1, 1, relu);
-        yield return new ConvolutionalLayer<T>(numClasses, 1, 1, 0, identity);
-    }
-
-    #endregion
-
-    #region OMGSeg Layers
-
-    /// <summary>
-    /// Creates the shared backbone encoder layers for OMG-Seg.
-    /// </summary>
-    public static IEnumerable<ILayer<T>> CreateOMGSegEncoderLayers(
-        int inputChannels, int inputHeight, int inputWidth,
-        int[] channelDims, int[] depths, double dropRate)
-    {
-        var relu = new ReLUActivation<T>() as IActivationFunction<T>;
-        int h = inputHeight, w = inputWidth;
-
-        for (int stage = 0; stage < 4; stage++)
-        {
-            int inCh = stage == 0 ? inputChannels : channelDims[stage - 1];
-            int outCh = channelDims[stage];
-            int stride = stage == 0 ? 4 : 2;
-            int kernel = stage == 0 ? 7 : 3;
-            int pad = stage == 0 ? 3 : 1;
-
-            yield return new ConvolutionalLayer<T>(outCh, kernel, stride, pad, relu);
-            h = (h + 2 * pad - kernel) / stride + 1;
-            w = (w + 2 * pad - kernel) / stride + 1;
-
-            for (int d = 0; d < depths[stage]; d++)
-            {
-                yield return new BatchNormalizationLayer<T>();
-                yield return new ConvolutionalLayer<T>(outCh, 3, 1, 1, relu);
-            }
-        }
-    }
-
-    /// <summary>
-    /// Creates the task-query decoder layers for OMG-Seg.
-    /// </summary>
-    public static IEnumerable<ILayer<T>> CreateOMGSegDecoderLayers(
-        int encoderOutputChannels, int decoderDim, int numClasses,
-        int featureHeight = 16, int featureWidth = 16)
-    {
-        var relu = new ReLUActivation<T>() as IActivationFunction<T>;
-        var identity = new IdentityActivation<T>() as IActivationFunction<T>;
-
-        yield return new ConvolutionalLayer<T>(decoderDim, 1, 1, 0, relu);
-        yield return new ConvolutionalLayer<T>(decoderDim, 3, 1, 1, relu);
-        yield return new ConvolutionalLayer<T>(numClasses, 1, 1, 0, identity);
-    }
-
-    #endregion
-
-    #region EoMT Layers
-
-    /// <summary>
-    /// Creates the DINOv2 ViT encoder layers for EoMT (encoder-only architecture).
-    /// </summary>
-    public static IEnumerable<ILayer<T>> CreateEoMTEncoderLayers(
-        int inputChannels, int inputHeight, int inputWidth,
-        int embedDim, int[] depths, double dropRate)
-    {
-        var relu = new ReLUActivation<T>() as IActivationFunction<T>;
-
-        // Patch embedding: 16x16 patches
-        yield return new ConvolutionalLayer<T>(embedDim, 16, 16, 0, relu);
-
-        int patchH = inputHeight / 16;
-        int patchW = inputWidth / 16;
-
-        // ViT transformer blocks with embedded mask queries
-        for (int i = 0; i < depths[0]; i++)
-        {
-            yield return new BatchNormalizationLayer<T>();
-            yield return new ConvolutionalLayer<T>(embedDim, 1, 1, 0, relu);
-        }
-    }
-
-    /// <summary>
-    /// Creates the lightweight mask head layers for EoMT.
-    /// </summary>
-    public static IEnumerable<ILayer<T>> CreateEoMTDecoderLayers(
-        int embedDim, int decoderDim, int numClasses,
-        int featureHeight = 32, int featureWidth = 32)
     {
         var relu = new ReLUActivation<T>() as IActivationFunction<T>;
         var identity = new IdentityActivation<T>() as IActivationFunction<T>;
@@ -27195,239 +26451,13 @@ public static partial class LayerHelper<T>
 
     #endregion
 
-    #region XDecoder Layers
-
-    /// <summary>
-    /// Creates the Focal transformer encoder layers for X-Decoder.
-    /// </summary>
-    public static IEnumerable<ILayer<T>> CreateXDecoderEncoderLayers(
-        int inputChannels, int inputHeight, int inputWidth,
-        int[] channelDims, int[] depths, double dropRate)
-    {
-        var relu = new ReLUActivation<T>() as IActivationFunction<T>;
-        int h = inputHeight, w = inputWidth;
-
-        for (int stage = 0; stage < 4; stage++)
-        {
-            int inCh = stage == 0 ? inputChannels : channelDims[stage - 1];
-            int outCh = channelDims[stage];
-            int stride = stage == 0 ? 4 : 2;
-            int kernel = stage == 0 ? 7 : 3;
-            int pad = stage == 0 ? 3 : 1;
-
-            yield return new ConvolutionalLayer<T>(outCh, kernel, stride, pad, relu);
-            h = (h + 2 * pad - kernel) / stride + 1;
-            w = (w + 2 * pad - kernel) / stride + 1;
-
-            for (int d = 0; d < depths[stage]; d++)
-            {
-                yield return new BatchNormalizationLayer<T>();
-                yield return new ConvolutionalLayer<T>(outCh, 3, 1, 1, relu);
-            }
-        }
-    }
-
-    /// <summary>
-    /// Creates the dual-path decoder layers for X-Decoder (pixel + token paths).
-    /// </summary>
-    public static IEnumerable<ILayer<T>> CreateXDecoderDecoderLayers(
-        int encoderOutputChannels, int decoderDim, int numClasses,
-        int featureHeight = 16, int featureWidth = 16)
-    {
-        var relu = new ReLUActivation<T>() as IActivationFunction<T>;
-        var identity = new IdentityActivation<T>() as IActivationFunction<T>;
-
-        yield return new ConvolutionalLayer<T>(decoderDim, 1, 1, 0, relu);
-        yield return new ConvolutionalLayer<T>(decoderDim, 3, 1, 1, relu);
-        yield return new ConvolutionalLayer<T>(numClasses, 1, 1, 0, identity);
-    }
-
-    #endregion
-
-
     #region KMaXDeepLab Layers
 
     /// <summary>
     /// Creates encoder layers for the KMaXDeepLab model.
     /// </summary>
     // kMaX-DeepLab (Yu et al. 2022) uses a ResNet-50 backbone — paper-faithful ResNet bottleneck.
-    public static IEnumerable<ILayer<T>> CreateKMaXDeepLabEncoderLayers(
-        int inputChannels, int inputHeight, int inputWidth,
-        int[] channelDims, int[] depths, double dropRate)
-        => CreateResNetBottleneckEncoderLayers(inputChannels, inputHeight, inputWidth, channelDims, depths);
 
-    /// <summary>
-    /// Creates decoder layers for the KMaXDeepLab model.
-    /// </summary>
-    public static IEnumerable<ILayer<T>> CreateKMaXDeepLabDecoderLayers(
-        int encoderOutputChannels, int decoderDim, int numClasses,
-        int featureHeight, int featureWidth)
-    {
-        var relu = new ReLUActivation<T>() as IActivationFunction<T>;
-        var identity = new IdentityActivation<T>() as IActivationFunction<T>;
-
-        yield return new ConvolutionalLayer<T>(decoderDim, 1, 1, 0, relu);
-        yield return new ConvolutionalLayer<T>(decoderDim, 3, 1, 1, relu);
-        yield return new ConvolutionalLayer<T>(numClasses, 1, 1, 0, identity);
-    }
-
-    #endregion
-    #region ODISE Layers
-
-    /// <summary>
-    /// Creates encoder layers for the ODISE model.
-    /// </summary>
-    public static IEnumerable<ILayer<T>> CreateODISEEncoderLayers(
-        int inputChannels, int inputHeight, int inputWidth,
-        int[] channelDims, int[] depths, double dropRate)
-    {
-        // ODISE per Xu et al. 2023 §3 derives its encoder features from
-        // Stable Diffusion's U-Net, which uses GroupNormalization (Wu &
-        // He 2018) throughout — not BatchNorm. GroupNorm is also batch-
-        // size-independent, so a single-sample inference (B=1) still
-        // produces non-degenerate per-channel features. BatchNorm with
-        // B=1 collapses variance to ~0 and (after eps stabilisation)
-        // emits zero features that propagate as zero gradients via
-        // the chain rule — manifesting in tests as "Network produces
-        // identical output for inputs [0.1,...] and [0.9,...]" (zero
-        // L2 distance between distinct-input outputs).
-        // SD U-Net backbone: SiLU/Swish (SD's activation, not ReLU) + GroupNorm
-        // (batch-independent, non-degenerate at B=1) + identity residual skips on
-        // the same-resolution depth blocks (the SD ResBlock's defining element,
-        // which also carries gradient to the early encoder a plain conv stack can't).
-        var silu = new SiLUActivation<T>() as IActivationFunction<T>;
-        int h = inputHeight, w = inputWidth, inC = inputChannels;
-
-        for (int stage = 0; stage < channelDims.Length; stage++)
-        {
-            int outC = channelDims[stage];
-            int stride = stage == 0 ? 4 : 2;
-            int kernel = stage == 0 ? 7 : 3;
-            int pad = stage == 0 ? 3 : 1;
-
-            // Stage entry = strided downsample conv (changes channels, no skip):
-            // Conv -> GroupNorm -> SiLU. GN sees the raw linear projection before
-            // the nonlinearity (Wu & He 2018 §3).
-            yield return new ConvolutionalLayer<T>(outC, kernel, stride, pad, activationFunction: null);
-            h /= stride; w /= stride;
-            yield return new GroupNormalizationLayer<T>(ChooseGroupCount(outC), outC);
-            yield return new ActivationLayer<T>(silu);
-
-            // Same-resolution depth = SD residual blocks: SiLU(x + Conv(x)) → GroupNorm.
-            for (int d = 1; d < depths[stage]; d++)
-            {
-                yield return new ResidualLayer<T>(
-                    new ConvolutionalLayer<T>(outC, 3, 1, 1, activationFunction: null), silu);
-                yield return new GroupNormalizationLayer<T>(ChooseGroupCount(outC), outC);
-            }
-
-            inC = outC;
-        }
-    }
-
-    /// <summary>
-    /// Picks a GroupNormalization group count that evenly divides
-    /// <paramref name="numChannels"/>. Follows Wu &amp; He 2018 §3.1 which
-    /// recommends 32 groups by default, falling back to 16 / 8 / 4 / 2 / 1
-    /// when 32 isn't a divisor (small-channel stages early in a backbone).
-    /// </summary>
-    private static int ChooseGroupCount(int numChannels)
-    {
-        if (numChannels <= 0)
-        {
-            throw new ArgumentOutOfRangeException(
-                nameof(numChannels),
-                $"numChannels must be > 0; got {numChannels}. GroupNorm cannot use zero or negative group counts.");
-        }
-
-        foreach (int g in new[] { 32, 16, 8, 4, 2, 1 })
-        {
-            if (numChannels % g == 0) return g;
-        }
-        return 1;
-    }
-
-    /// <summary>
-    /// Number of layers emitted per decoder upsampling stage by
-    /// <see cref="CreateODISEDecoderLayers"/> (Deconv + GroupNorm + SiLU + Residual + GroupNorm).
-    /// ODISE.Forward consumes exactly this many layers per stage before inserting each U-Net
-    /// skip-concat, so the loop below and ODISE's skip-indexing MUST agree — both reference
-    /// this single constant (ODISE.DecoderStageLayerCount aliases it) rather than a literal.
-    /// </summary>
-    internal const int ODISEDecoderStageLayerCount = 5;
-
-    /// <summary>
-    /// Builds the ODISE decoder: an SD-U-Net-style transposed-conv upsampling ladder that
-    /// reverses the encoder's stride schedule to restore the spatial bottleneck back to full
-    /// input resolution for dense per-pixel prediction (Xu et al. 2023 §3).
-    /// </summary>
-    /// <param name="channelDims">Per-stage encoder channel widths; the decoder steps back down this pyramid.</param>
-    /// <param name="decoderDim">Channel width of the full-resolution decoder tail and dense head.</param>
-    /// <param name="numClasses">Number of output segmentation classes (final 1x1 conv width).</param>
-    /// <returns>
-    /// Decoder layers in forward order: <see cref="ODISEDecoderStageLayerCount"/> layers per
-    /// upsampling stage, then the stride-4 stem reversal, then the dense prediction head.
-    /// </returns>
-    /// <remarks>
-    /// Tightly coupled to ODISE.Forward, which consumes the output stage-by-stage and relies on
-    /// <see cref="ODISEDecoderStageLayerCount"/> to index its skip-connection concatenations.
-    /// </remarks>
-    public static IEnumerable<ILayer<T>> CreateODISEDecoderLayers(
-        int[] channelDims, int decoderDim, int numClasses)
-    {
-        // Per Xu et al. 2023 §3 ODISE produces a DENSE per-pixel class map, so the
-        // decoder must upsample the encoder's spatial bottleneck back to the input
-        // resolution. The previous decoder was three stride-1 convolutions that
-        // never upsampled — at the encoder's 32x downsample a 32x32 input collapses
-        // to a 1x1 bottleneck and the output stays spatially uniform, so the model
-        // cannot fit a per-pixel target (LossStrictlyDecreasesOnMemorizationTask).
-        //
-        // This decoder mirrors the SD U-Net decoder: a transposed-conv upsampling
-        // ladder that reverses the encoder's stride schedule (stem stride 4, then
-        // stride 2 per stage), each followed by GroupNorm + SiLU (SD's activation).
-        // The learned upsampling kernels recover spatial structure — a 1x1 input
-        // deconvolved with a KxK kernel directly produces a KxK spatial pattern, so
-        // the dense head can represent a per-pixel output the way the paper requires.
-        var silu = new SiLUActivation<T>() as IActivationFunction<T>;
-        var identity = new IdentityActivation<T>() as IActivationFunction<T>;
-
-        int n = channelDims.Length;
-
-        // Reverse stages n-1..1: each is a 2x transposed-conv upsample (kernel 4,
-        // stride 2, padding 1 doubles the spatial dims), stepping the channel count
-        // back down the encoder's pyramid (channelDims[stage] -> channelDims[stage-1]).
-        // Each upsampling stage mirrors an SD U-Net decoder block: a 2x transposed
-        // conv, then a RESIDUAL block (the defining ResBlock of the SD U-Net decoder).
-        // The residual skip is what keeps the gradient alive through the deep decoder
-        // — a plain Deconv->GN->SiLU ladder vanishes the gradient and the per-pixel
-        // loss barely moves; the residual identity path restores a trainable descent.
-        // NOTE: this stage emits exactly ODISEDecoderStageLayerCount layers; ODISE.Forward's
-        // skip-concat indexing reads the same constant, so the two stay in sync by construction.
-        for (int stage = n - 1; stage >= 1; stage--)
-        {
-            int outC = channelDims[stage - 1];
-            yield return new DeconvolutionalLayer<T>(outC, 4, 2, 1, activationFunction: new IdentityActivation<T>());
-            yield return new GroupNormalizationLayer<T>(ChooseGroupCount(outC), outC);
-            yield return new ActivationLayer<T>(silu);
-            yield return new ResidualLayer<T>(new ConvolutionalLayer<T>(outC, 3, 1, 1, activationFunction: null), silu);
-            yield return new GroupNormalizationLayer<T>(ChooseGroupCount(outC), outC);
-        }
-
-        // Reverse the stride-4 stem: a 4x transposed-conv upsample (kernel 4,
-        // stride 4, padding 0) restores the full input resolution, followed by a
-        // residual block (no skip-concat after the stem — handled by Forward's tail).
-        yield return new DeconvolutionalLayer<T>(decoderDim, 4, 4, 0, activationFunction: new IdentityActivation<T>());
-        yield return new GroupNormalizationLayer<T>(ChooseGroupCount(decoderDim), decoderDim);
-        yield return new ActivationLayer<T>(silu);
-        yield return new ResidualLayer<T>(new ConvolutionalLayer<T>(decoderDim, 3, 1, 1, activationFunction: null), silu);
-        yield return new GroupNormalizationLayer<T>(ChooseGroupCount(decoderDim), decoderDim);
-
-        // Dense prediction head at full resolution.
-        yield return new ConvolutionalLayer<T>(decoderDim, 3, 1, 1, activationFunction: null);
-        yield return new GroupNormalizationLayer<T>(ChooseGroupCount(decoderDim), decoderDim);
-        yield return new ActivationLayer<T>(silu);
-        yield return new ConvolutionalLayer<T>(numClasses, 1, 1, 0, identity);
-    }
 
     #endregion
     #region SegGPT Layers
@@ -27445,74 +26475,6 @@ public static partial class LayerHelper<T>
     /// Creates decoder layers for the SegGPT model.
     /// </summary>
     public static IEnumerable<ILayer<T>> CreateSegGPTDecoderLayers(
-        int encoderOutputChannels, int decoderDim, int numClasses,
-        int featureHeight, int featureWidth)
-    {
-        var relu = new ReLUActivation<T>() as IActivationFunction<T>;
-        var identity = new IdentityActivation<T>() as IActivationFunction<T>;
-
-        yield return new ConvolutionalLayer<T>(decoderDim, 1, 1, 0, relu);
-        yield return new ConvolutionalLayer<T>(decoderDim, 3, 1, 1, relu);
-        yield return new ConvolutionalLayer<T>(numClasses, 1, 1, 0, identity);
-    }
-
-    #endregion
-    #region DEVA Layers
-
-    /// <summary>
-    /// Creates encoder layers for the DEVA model.
-    /// </summary>
-    public static IEnumerable<ILayer<T>> CreateDEVAEncoderLayers(
-        int inputChannels, int inputHeight, int inputWidth,
-        int[] channelDims, int[] depths, double dropRate,
-        bool useGroupNormalization = false)
-    {
-        var relu = new ReLUActivation<T>() as IActivationFunction<T>;
-        int h = inputHeight, w = inputWidth, inC = inputChannels;
-
-        for (int stage = 0; stage < channelDims.Length; stage++)
-        {
-            int outC = channelDims[stage];
-            int stride = stage == 0 ? 4 : 2;
-            int kernel = stage == 0 ? 7 : 3;
-            int pad = stage == 0 ? 3 : 1;
-
-            yield return new ConvolutionalLayer<T>(outC, kernel, stride, pad,
-                useGroupNormalization ? null : relu);
-            h /= stride; w /= stride;
-            if (useGroupNormalization)
-            {
-                yield return new GroupNormalizationLayer<T>(ChooseGroupCount(outC), outC);
-                yield return new ActivationLayer<T>(relu);
-            }
-            else
-            {
-                yield return new BatchNormalizationLayer<T>();
-            }
-
-            for (int d = 1; d < depths[stage]; d++)
-            {
-                yield return new ConvolutionalLayer<T>(outC, 3, 1, 1,
-                    useGroupNormalization ? null : relu);
-                if (useGroupNormalization)
-                {
-                    yield return new GroupNormalizationLayer<T>(ChooseGroupCount(outC), outC);
-                    yield return new ActivationLayer<T>(relu);
-                }
-                else
-                {
-                    yield return new BatchNormalizationLayer<T>();
-                }
-            }
-
-            inC = outC;
-        }
-    }
-
-    /// <summary>
-    /// Creates decoder layers for the DEVA model.
-    /// </summary>
-    public static IEnumerable<ILayer<T>> CreateDEVADecoderLayers(
         int encoderOutputChannels, int decoderDim, int numClasses,
         int featureHeight, int featureWidth)
     {
@@ -27569,29 +26531,7 @@ public static partial class LayerHelper<T>
         }
     }
 
-    /// <summary>
-    /// Creates encoder layers for the UniVS model (Li et al. 2024) — a paper-faithful ResNet-50
-    /// backbone from the [256,512,1024,2048] / [3,4,6,3] defaults.
-    /// </summary>
-    public static IEnumerable<ILayer<T>> CreateUniVSEncoderLayers(
-        int inputChannels, int inputHeight, int inputWidth,
-        int[] channelDims, int[] depths, double dropRate)
-        => CreateResNetBottleneckEncoderLayers(inputChannels, inputHeight, inputWidth, channelDims, depths);
 
-    /// <summary>
-    /// Creates decoder layers for the UniVS model.
-    /// </summary>
-    public static IEnumerable<ILayer<T>> CreateUniVSDecoderLayers(
-        int encoderOutputChannels, int decoderDim, int numClasses,
-        int featureHeight, int featureWidth)
-    {
-        var relu = new ReLUActivation<T>() as IActivationFunction<T>;
-        var identity = new IdentityActivation<T>() as IActivationFunction<T>;
-
-        yield return new ConvolutionalLayer<T>(decoderDim, 1, 1, 0, relu);
-        yield return new ConvolutionalLayer<T>(decoderDim, 3, 1, 1, relu);
-        yield return new ConvolutionalLayer<T>(numClasses, 1, 1, 0, identity);
-    }
 
     #endregion
     #region PointTransformerV3 and Sonata Layers
@@ -27840,74 +26780,6 @@ public static partial class LayerHelper<T>
         }
 
         return 1;
-    }
-
-    #endregion
-    #region OMGLLaVA Layers
-
-    /// <summary>
-    /// Creates encoder layers for the OMGLLaVA model.
-    /// </summary>
-    public static IEnumerable<ILayer<T>> CreateOMGLLaVAEncoderLayers(
-        int inputChannels, int inputHeight, int inputWidth,
-        int[] channelDims, int[] depths, double dropRate)
-        => CreateReferringPyramidEncoderLayers(inputHeight, inputWidth, channelDims, depths);
-
-    /// <summary>
-    /// Creates decoder layers for the OMGLLaVA model.
-    /// </summary>
-    public static IEnumerable<ILayer<T>> CreateOMGLLaVADecoderLayers(
-        int encoderOutputChannels, int decoderDim, int numClasses,
-        int featureHeight, int featureWidth)
-        => CreateReferringBottleneckDecoderLayers(decoderDim, numClasses);
-
-    #endregion
-    #region ODISESegmentation Layers
-
-    /// <summary>
-    /// Creates encoder layers for the ODISESegmentation model.
-    /// </summary>
-    public static IEnumerable<ILayer<T>> CreateODISESegmentationEncoderLayers(
-        int inputChannels, int inputHeight, int inputWidth,
-        int[] channelDims, int[] depths, double dropRate)
-    {
-        var relu = new ReLUActivation<T>() as IActivationFunction<T>;
-        int h = inputHeight, w = inputWidth, inC = inputChannels;
-
-        for (int stage = 0; stage < channelDims.Length; stage++)
-        {
-            int outC = channelDims[stage];
-            int stride = stage == 0 ? 4 : 2;
-            int kernel = stage == 0 ? 7 : 3;
-            int pad = stage == 0 ? 3 : 1;
-
-            yield return new ConvolutionalLayer<T>(outC, kernel, stride, pad, relu);
-            h /= stride; w /= stride;
-            yield return new BatchNormalizationLayer<T>();
-
-            for (int d = 1; d < depths[stage]; d++)
-            {
-                yield return new ConvolutionalLayer<T>(outC, 3, 1, 1, relu);
-                yield return new BatchNormalizationLayer<T>();
-            }
-
-            inC = outC;
-        }
-    }
-
-    /// <summary>
-    /// Creates decoder layers for the ODISESegmentation model.
-    /// </summary>
-    public static IEnumerable<ILayer<T>> CreateODISESegmentationDecoderLayers(
-        int encoderOutputChannels, int decoderDim, int numClasses,
-        int featureHeight, int featureWidth)
-    {
-        var relu = new ReLUActivation<T>() as IActivationFunction<T>;
-        var identity = new IdentityActivation<T>() as IActivationFunction<T>;
-
-        yield return new ConvolutionalLayer<T>(decoderDim, 1, 1, 0, relu);
-        yield return new ConvolutionalLayer<T>(decoderDim, 3, 1, 1, relu);
-        yield return new ConvolutionalLayer<T>(numClasses, 1, 1, 0, identity);
     }
 
     #endregion
@@ -29615,19 +28487,22 @@ public static partial class LayerHelper<T>
             yield return new ConvolutionalLayer<T>(numFeatures, 3, 1, 1);
         }
 
-        // Upsampling layers
-        int numUpsample = scaleFactor == 4 ? 2 : 1;
-        int currentHeight = height;
-        int currentWidth = width;
-        for (int i = 0; i < numUpsample; i++)
+        // Upsampler (mmagic BasicVSRPlusPlus.upsample, Chan et al. 2022): upconv1 (mid -> 4 mid) and upconv2
+        // (mid -> 4 * 64), each followed by pixel shuffle x2 and LeakyReLU(0.1) (elementwise, so applying it before the
+        // shuffle is the same), then conv_hr (64 -> 64, LeakyReLU) and conv_last (64 -> channels). A x2 model has the
+        // second stage only. BasicVSRPlusPlus adds the bilinearly upsampled input frame to conv_last's output.
+        const int hrChannels = 64;
+        if (scaleFactor == 4)
         {
-            int[] inputShape = [1, numFeatures * 4, currentHeight, currentWidth];
+            yield return new ConvolutionalLayer<T>(numFeatures * 4, 3, 1, 1, (IActivationFunction<T>)new LeakyReLUActivation<T>(0.1));
             yield return new PixelShuffleLayer<T>(2);
-            currentHeight *= 2;
-            currentWidth *= 2;
         }
 
-        // Output conv
+        yield return new ConvolutionalLayer<T>(hrChannels * 4, 3, 1, 1, (IActivationFunction<T>)new LeakyReLUActivation<T>(0.1));
+        yield return new PixelShuffleLayer<T>(2);
+        yield return new ConvolutionalLayer<T>(hrChannels, 3, 1, 1, (IActivationFunction<T>)new LeakyReLUActivation<T>(0.1));
+
+        // conv_last
         yield return new ConvolutionalLayer<T>(channels, 3, 1, 1);
     }
 
@@ -29713,12 +28588,25 @@ public static partial class LayerHelper<T>
         int numCMSLevels = 4,
         int numRecurrentLayers = 3,
         int inContextLearningLevels = 5)
+        => CreateHopeNetworkLayers(hiddenDim, numCMSLevels, numRecurrentLayers, inContextLearningLevels, hiddenDim);
+
+    /// <summary>
+    /// Creates the HopeNetwork layers for an input of width <paramref name="inputDim"/>. The first CMS block reads
+    /// the network input directly, so it is declared at that width: a block declared at hiddenDim was silently
+    /// re-sized by its first forward, and a deserialized copy, built at hiddenDim, then rejected the saved weights.
+    /// </summary>
+    internal static IEnumerable<ILayer<T>> CreateHopeNetworkLayers(
+        int hiddenDim,
+        int numCMSLevels,
+        int numRecurrentLayers,
+        int inContextLearningLevels,
+        int inputDim)
     {
         // CMS blocks as sequential MLP chains (Equation 30 from paper)
         for (int i = 0; i < numCMSLevels; i++)
         {
             yield return new ContinuumMemorySystemLayer<T>(
-                inputShape: new[] { hiddenDim },
+                inputShape: new[] { i == 0 ? inputDim : hiddenDim },
                 hiddenDim: hiddenDim,
                 numFrequencyLevels: inContextLearningLevels);
         }
@@ -34684,23 +33572,5 @@ public static partial class LayerHelper<T>
     /// Creates the backbone encoder layers for QueryMeldNet.
     /// </summary>
     // QueryMeldNet uses a ResNet-50 backbone — paper-faithful ResNet bottleneck.
-    public static IEnumerable<ILayer<T>> CreateQueryMeldNetEncoderLayers(
-        int inputChannels, int inputHeight, int inputWidth,
-        int[] channelDims, int[] depths, double dropRate)
-        => CreateResNetBottleneckEncoderLayers(inputChannels, inputHeight, inputWidth, channelDims, depths);
 
-    /// <summary>
-    /// Creates the query-meld decoder layers for QueryMeldNet.
-    /// </summary>
-    public static IEnumerable<ILayer<T>> CreateQueryMeldNetDecoderLayers(
-        int encoderOutputChannels, int decoderDim, int numClasses,
-        int featureHeight = 16, int featureWidth = 16)
-    {
-        var relu = new ReLUActivation<T>() as IActivationFunction<T>;
-        var identity = new IdentityActivation<T>() as IActivationFunction<T>;
-
-        yield return new ConvolutionalLayer<T>(decoderDim, 1, 1, 0, relu);
-        yield return new ConvolutionalLayer<T>(decoderDim, 3, 1, 1, relu);
-        yield return new ConvolutionalLayer<T>(numClasses, 1, 1, 0, identity);
-    }
 }

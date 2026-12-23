@@ -244,9 +244,8 @@ public partial class GeneticAlgorithmRegression<T> : RegressionBase<T>
         // first 70% never covered the last 30% of the range.
         var order = new int[totalSamples];
         for (int i = 0; i < totalSamples; i++) order[i] = i;
-        var random = Options.Seed.HasValue
-            ? RandomHelper.CreateSeededRandom(Options.Seed.Value)
-            : RandomHelper.CreateSecureRandom();
+        var random = AiDotNet.Helpers.FitSeed.Start(Options.Seed, out int usedSeed);
+        UsedSeed = usedSeed;
         for (int i = totalSamples - 1; i > 0; i--)
         {
             int j = random.Next(i + 1);
@@ -264,7 +263,11 @@ public partial class GeneticAlgorithmRegression<T> : RegressionBase<T>
         // The candidate is a VectorModel over the standardized features. Its parameter vector is
         // [b_1 .. b_p, bias]: the bias is its own Intercept, added to every prediction, so no column of ones is needed.
         var standardizedModel = new VectorModel<T>(new Vector<T>(columns));
-        _optimizer = new GeneticAlgorithmOptimizer<T, Matrix<T>, Vector<T>>(standardizedModel, _gaOptions);
+        var runOptions = new GeneticAlgorithmOptimizerOptions<T, Matrix<T>, Vector<T>>(_gaOptions)
+        {
+            Seed = _gaOptions.Seed ?? AiDotNet.Helpers.FitSeed.Derive(usedSeed, "evolution")
+        };
+        _optimizer = new GeneticAlgorithmOptimizer<T, Matrix<T>, Vector<T>>(standardizedModel, runOptions);
 
         var result = _optimizer.Optimize(OptimizerHelper<T, Matrix<T>, Vector<T>>.CreateOptimizationInputData(xTrain, yTrain, xVal, yVal, xTest, yTest));
 

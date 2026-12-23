@@ -92,7 +92,7 @@ public partial class TimeSeriesIsolationForest<T> : TimeSeriesModelBase<T>
     {
         _options = options;
         Options = _options;
-        _random = RandomHelper.CreateSeededRandom(_options.Seed ?? 42);
+        _random = RandomHelper.CreateSeededRandom(RunSeed);
         _featureMean = _numOps.Zero;
         _featureStd = _numOps.One;
     }
