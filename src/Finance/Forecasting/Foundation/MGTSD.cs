@@ -658,6 +658,10 @@ public partial class MGTSD<T> : TimeSeriesFoundationModelBase<T>
         var conditioned = ApplyInstanceNormalization(input);
         bool addedBatchDim = false;
         if (conditioned.Rank == 1) { conditioned = conditioned.Reshape(new[] { 1, conditioned.Length }); addedBatchDim = true; }
+        // The projection reads the whole history, as in training. Reading it one value at a time gave the projection another
+        // input width, so it replaced its trained weights.
+        else if (conditioned.Rank == 3 && conditioned.Shape[2] == 1)
+            conditioned = conditioned.Reshape(new[] { conditioned.Shape[0], conditioned.Shape[1] });
 
         Tensor<T> condHidden;
         if (_inputProjection is not null)

@@ -299,7 +299,6 @@ public class DeclaredObjectiveFacadeTests
     [InlineData("BiLSTMCRF")]
     [InlineData("FastDVDNet")]
     [InlineData("MGTSD")]
-    [InlineData("DCRNN")]
     public async Task Builder_takes_the_models_own_step_in_memory(string name)
     {
         await Task.Yield();
@@ -327,6 +326,52 @@ public class DeclaredObjectiveFacadeTests
             direct.SetBaseTrainOptimizer(Optimizer(direct));
             for (int step = 0; step < optimizer.ModelOwnStepCount; step++) direct.Train(x, y);
             AssertSameTraining(start, direct, built);
+        });
+    }
+
+    // DCRNN reads one [nodes, steps, features] window per step and accepts no batch of windows, as the portfolio above.
+    [Fact(Timeout = 300000)]
+    public async Task An_optimizers_step_equals_a_Train_step_for_teacher_forcing()
+    {
+        await Task.Yield();
+        await OnCpu(() =>
+        {
+            var (built, inputShape, targetShape) = CreateWithOwnStep("DCRNN");
+            var (direct, _, _) = CreateWithOwnStep("DCRNN");
+            var x = Varied(inputShape[0], inputShape[1], 0.0).Reshape(inputShape);
+            var y = Varied(targetShape[0], targetShape[1], 0.4);
+            built.Predict(x);
+            direct.Predict(x);
+            var start = built.GetParameters();
+            direct.SetParameters(start);
+
+            var outer = Optimizer(built);
+            direct.SetBaseTrainOptimizer(Optimizer(direct));
+            for (int step = 0; step < 3; step++)
+            {
+                built.TrainStepWithOptimizer(x, y, outer);
+                direct.Train(x, y);
+            }
+
+            AssertSameTraining(start, direct, built);
+            return Task.CompletedTask;
+        });
+    }
+
+    // Training reads the history in one piece; forecasting read it value by value, which replaced the trained projection.
+    [Fact(Timeout = 300000)]
+    public async Task MGTSD_forecasts_with_the_weights_it_trained()
+    {
+        await Task.Yield();
+        await OnCpu(() =>
+        {
+            var (model, inputShape, targetShape) = CreateWithOwnStep("MGTSD");
+            var x = Example("MGTSD", 1, inputShape, input: true);
+            model.Train(x, Example("MGTSD", 1, targetShape, input: false));
+            var trained = model.GetParameters().ToArray();
+            model.Predict(x);
+            Assert.Equal(trained, model.GetParameters().ToArray());
+            return Task.CompletedTask;
         });
     }
 
@@ -358,7 +403,9 @@ public class DeclaredObjectiveFacadeTests
                     SequenceLength = 2, ForecastHorizon = 3, NumNodes = 2, NumFeatures = 1, HiddenDimension = 4,
                 }), new[] { 2, 2, 1 }, new[] { 2, 3 });
             default:
-                return (new FastDVDNet<double>(Seeded(Clip(5, 16))), new[] { 5, 3, 16, 16 }, new[] { 3, 16, 16 });
+                return (new FastDVDNet<double>(Seeded(new NeuralNetworkArchitecture<double>(InputType.ThreeDimensional,
+                    NeuralNetworkTaskType.Regression, inputHeight: 16, inputWidth: 16, inputDepth: 3, outputSize: 3))),
+                    new[] { 3, 16, 16 }, new[] { 3, 16, 16 });
         }
     }
 
