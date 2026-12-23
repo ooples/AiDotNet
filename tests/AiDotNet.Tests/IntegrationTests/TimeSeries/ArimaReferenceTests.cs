@@ -282,7 +282,7 @@ public class ArimaReferenceTests
         // Steps 1 to 10 are given out of order: each takes its own regressor. Without step 1 the rest cannot be reached.
         Matrix<double> future = Input(n, 10, driver, value => value), reversed = new(10, 2);
         for (int i = 0; i < 10; i++) reversed.SetRow(i, future.GetRow(9 - i));
-        Assert.Equal(model.Predict(future).ToArray().Reverse(), model.Predict(reversed).ToArray());
+        Assert.Equal(Enumerable.Reverse(model.Predict(future).ToArray()), model.Predict(reversed).ToArray());
         Assert.Throws<ArgumentException>(() => model.Predict(future.GetSubMatrix(1, 0, 9, 2)));
         Assert.Throws<ArgumentException>(() => model.Predict(Times(n, 3)));
         Assert.Throws<InvalidOperationException>(() => model.Forecast(new Vector<double>(y), 3));
