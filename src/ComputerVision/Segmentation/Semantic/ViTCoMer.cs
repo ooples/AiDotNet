@@ -221,11 +221,20 @@ public partial class ViTCoMer<T> : Common.SemanticSegmentationBase<T>
     {
         return modelSize switch
         {
-            ViTCoMerModelSize.Small => (384, [64, 128, 320, 512], [2, 2, 6, 2], 256),
+            // Traffic-X/ViT-CoMer segmentation/configs/ade20k/upernet_vit_comer_*: every UperNet head is mmseg's
+            // default 512 channels.
+            ViTCoMerModelSize.Small => (384, [64, 128, 320, 512], [2, 2, 6, 2], 512),
             ViTCoMerModelSize.Base => (768, [64, 128, 320, 512], [2, 2, 6, 2], 512),
-            ViTCoMerModelSize.Large => (1024, [96, 192, 384, 768], [2, 2, 6, 2], 768),
-            _ => (384, [64, 128, 320, 512], [2, 2, 6, 2], 256)
+            ViTCoMerModelSize.Large => (1024, [96, 192, 384, 768], [2, 2, 6, 2], 512),
+            _ => (384, [64, 128, 320, 512], [2, 2, 6, 2], 512)
         };
+    }
+
+    /// <summary>The pyramid widths and decode-head width of a size.</summary>
+    internal static (int[] CnnChannels, int DecoderDim) HeadConfig(ViTCoMerModelSize size)
+    {
+        var (_, channels, _, decoder) = GetModelConfig(size);
+        return (channels, decoder);
     }
 
     /// <inheritdoc />
@@ -308,7 +317,7 @@ public partial class ViTCoMer<T> : Common.SemanticSegmentationBase<T>
         }
         else
         {
-            Layers.AddRange(LayerHelper<T>.CreateViTCoMerLayers(
+            Layers.Add(new ViTCoMerSegmentationLayer<T>(
                 _channels, _height, _width, _embedDim, _cnnChannels, _depths,
                 _decoderDim, _numClasses, _dropRate));
             _encoderLayerEnd = Layers.Count;

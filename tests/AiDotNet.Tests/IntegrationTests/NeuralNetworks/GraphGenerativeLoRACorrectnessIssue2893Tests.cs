@@ -254,6 +254,34 @@ public class GraphGenerativeLoRACorrectnessIssue2893Tests
     }
 
     [Fact]
+    public void GraphAttentionNetwork_EnableLoRAFineTuning_InEvalMode_KeepsTheForwardDeterministicAndUnchanged()
+    {
+        // LoRA (Hu et al. 2021) starts with B = 0, so adding the adapters must not change the forward. A network in
+        // eval mode must stay in eval mode: the adapters used to start in training mode and put the wrapped GAT
+        // layers back into it, so attention dropout made two identical forwards differ.
+        const int n = 12, features = 16, classes = 3;
+        var network = new GraphAttentionNetwork<double>(new NeuralNetworkArchitecture<double>(InputType.OneDimensional,
+            NeuralNetworkTaskType.MultiClassClassification, inputSize: features, outputSize: classes));
+        var adjacency = new Tensor<double>([n, n]);
+        for (int i = 0; i < n; i++)
+        {
+            adjacency[i, i] = 1;
+            adjacency[i, (i + 1) % n] = 1;
+            adjacency[(i + 1) % n, i] = 1;
+        }
+        var x = Features(n, features);
+
+        network.SetTrainingMode(false);
+        var before = network.Forward(x, adjacency);
+        network.EnableLoRAFineTuning();
+        var first = network.Forward(x, adjacency);
+        var second = network.Forward(x, adjacency);
+
+        Assert.Equal(0.0, MaxAbsDiff(first, second));
+        Assert.Equal(0.0, MaxAbsDiff(before, first));
+    }
+
+    [Fact]
     public void GraphAttentionNetwork_EnableLoRAFineTuning_DefaultRank_Trains()
     {
         const int n = 12, features = 16, classes = 3;
