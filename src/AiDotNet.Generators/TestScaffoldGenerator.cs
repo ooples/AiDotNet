@@ -125,7 +125,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
         "Eagle", "Eagle25", "Mantis", "Maya",
         "MiniCPMo", "MiniCPMV", "Molmo", "Monkey", "Moondream",
         "NVLM", "Ovis", "VILA", "VILAU", "PathVLM", "RadFM",
-        "QVQ72B", "SkyworkR1V", "SkyworkR1V2",
+        "SkyworkR1V", "SkyworkR1V2",
         "GeoChat", "RSGPT", "SkyEyeGPT",
         // SmartEdit pairs a 7B MLLM with the full Stable Diffusion U-Net (320 base channels,
         // {1,2,4,4}), so its fixture built ~860M fp64 weights and both LatentDiffusion invariants
@@ -12190,14 +12190,14 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "QFormerDim = 32, NumQFormerLayers = 2, NumQueryTokens = 8, NumQFormerHeads = 4, " +
                     "VocabSize = 32, DropoutRate = 0.0 })";
             }
-            else if (model.ClassName == "Qwen2VL" && model.TypeParameterCount == 1)
+            else if (model.ClassName is "Qwen2VL" or "QVQ72B" && model.TypeParameterCount == 1)
             {
                 // The published topology with small widths: patches of 7 px, four joined into a token.
                 constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
                     "inputType: AiDotNet.Enums.InputType.ThreeDimensional, " +
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.TextGeneration, " +
                     "inputHeight: 28, inputWidth: 56, inputDepth: 3, outputSize: 32), " +
-                    "new AiDotNet.VisionLanguage.InstructionTuned.Qwen2VLOptions { PatchSize = 7, VisionDim = 16, VisionNumHeads = 2, " +
+                    $"new AiDotNet.VisionLanguage.{(model.ClassName == "QVQ72B" ? "Reasoning.QVQ72B" : "InstructionTuned.Qwen2VL")}Options {{ PatchSize = 7, VisionDim = 16, VisionNumHeads = 2, " +
                     "VisionFfnDim = 32, NumVisionLayers = 2, DecoderDim = 32, DecoderNumHeads = 4, DecoderNumKeyValueHeads = 2, " +
                     "DecoderFfnDim = 64, NumDecoderLayers = 2, RotarySections = new[] { 2, 1, 1 }, VocabSize = 32, " +
                     "MaxSequenceLength = 256, MinPixels = 196, MaxPixels = 1568 })";
@@ -15516,7 +15516,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                 sb.AppendLine("    protected override int[] InputShape => new[] { 2, 3, 32, 32 };");
                 sb.AppendLine("    protected override int[] OutputShape => new[] { 4 };");
             }
-            else if (model.ClassName is "LLaVANeXT" or "Qwen2VL")
+            else if (model.ClassName is "LLaVANeXT" or "Qwen2VL" or "QVQ72B")
             {
                 sb.AppendLine("    protected override int[] InputShape => new[] { 3, 28, 56 };");
                 sb.AppendLine("    protected override int[] OutputShape => new[] { 1, 32 };");

@@ -1,63 +1,37 @@
+using AiDotNet.VisionLanguage.InstructionTuned;
+
 namespace AiDotNet.VisionLanguage.Reasoning;
 
 /// <summary>
-/// Configuration options for QVQ-72B: first open-source multimodal reasoning model from Qwen.
+/// Options for QVQ-72B. The defaults are <c>Qwen/QVQ-72B-Preview</c>, which is Qwen2-VL-72B trained to reason: the options are
+/// Qwen2-VL's, with that model's sizes and prompt.
 /// </summary>
 /// <remarks>
-/// <para><b>For Beginners:</b> These options configure the QVQ72B model. Default values follow the original paper settings.</para>
+/// <para><b>For Beginners:</b> Set <see cref="Qwen2VLOptions.Pretrained"/> to
+/// <c>PretrainedSource.HuggingFace("Qwen/QVQ-72B-Preview")</c> and leave the rest. The model writes its reasoning before its
+/// result, so give it room with <see cref="Generative.GenerativeVLMOptions.MaxGenerationLength"/>.</para>
 /// </remarks>
-public class QVQ72BOptions : ReasoningVLMOptions
+public class QVQ72BOptions : Qwen2VLOptions
 {
     /// <summary>Initializes a new instance by copying from another instance.</summary>
     /// <param name="other">The options instance to copy from.</param>
     /// <exception cref="ArgumentNullException">Thrown when other is null.</exception>
-    public QVQ72BOptions(QVQ72BOptions other)
+    public QVQ72BOptions(QVQ72BOptions other) : base(other)
     {
-        if (other == null)
-            throw new ArgumentNullException(nameof(other));
-
-        Seed = other.Seed;
-        ImageSize = other.ImageSize;
-        VisionDim = other.VisionDim;
-        DecoderDim = other.DecoderDim;
-        NumVisionLayers = other.NumVisionLayers;
-        NumDecoderLayers = other.NumDecoderLayers;
-        NumHeads = other.NumHeads;
-        VocabSize = other.VocabSize;
-        MaxSequenceLength = other.MaxSequenceLength;
-        MaxGenerationLength = other.MaxGenerationLength;
-        DropoutRate = other.DropoutRate;
-        ArchitectureType = other.ArchitectureType;
-        ImageMean = other.ImageMean;
-        ImageStd = other.ImageStd;
-        ModelPath = other.ModelPath;
-        OnnxOptions = other.OnnxOptions;
-        LearningRate = other.LearningRate;
-        WeightDecay = other.WeightDecay;
-        InstructionArchitectureType = other.InstructionArchitectureType;
-        ProjectionDim = other.ProjectionDim;
-        LanguageModelName = other.LanguageModelName;
-        MaxVisualTokens = other.MaxVisualTokens;
-        SystemPrompt = other.SystemPrompt;
-        ReasoningApproach = other.ReasoningApproach;
-        EnableThinkingSteps = other.EnableThinkingSteps;
-        TotalParameters = other.TotalParameters;
     }
 
-    /// <summary>Initializes a new instance with default values.</summary>
+    /// <summary>Initializes a new instance with the published model's values.</summary>
     public QVQ72BOptions()
     {
-        VisionDim = 1152;
         DecoderDim = 8192;
-        NumVisionLayers = 27;
         NumDecoderLayers = 80;
-        NumHeads = 64;
-        ImageSize = 448;
-        VocabSize = 152064;
-        LanguageModelName = "Qwen2.5";
-        ReasoningApproach = "RL-Aligned";
+        DecoderNumHeads = 64;
+        DecoderNumKeyValueHeads = 8;
+        DecoderFfnDim = 29568;
+        MaxSequenceLength = 128000;
+        // max_new_tokens in the model card's example.
+        MaxGenerationLength = 8192;
+        LanguageModelName = "Qwen2-72B";
+        SystemPrompt = "You are a helpful and harmless assistant. You are Qwen developed by Alibaba. You should think step-by-step.";
     }
-
-    /// <summary>Gets or sets the total parameter count in billions.</summary>
-    public int TotalParameters { get; set; } = 72;
 }

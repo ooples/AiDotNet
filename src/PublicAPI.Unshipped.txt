@@ -32444,3 +32444,23 @@ override AiDotNet.VisionLanguage.ThreeD.SceneLLM<T>.GetGeneratedAdditionalLayerG
 override AiDotNet.VisionLanguage.ThreeD.SceneLLM<T>.GetExtraTrainableLayers() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.Layers.LayerBase<T>?>!
 override AiDotNet.VisionLanguage.ThreeD.SceneLLM<T>.RebindLayerAliases(System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! previousLayers, System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! replacementLayers) -> void
 override AiDotNet.VisionLanguage.ThreeD.SceneLLM<T>.CopyGeneratedLayerAliasesTo(AiDotNet.NeuralNetworks.NeuralNetworkBase<T>! destination) -> void
+*REMOVED*AiDotNet.VisionLanguage.Reasoning.QVQ72B<T>.Chat(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, System.Collections.Generic.IEnumerable<(string! Role, string! Content)>! conversationHistory, string! userMessage) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.VisionLanguage.Reasoning.QVQ72B<T>.DecoderEmbeddingDim.get -> int
+*REMOVED*AiDotNet.VisionLanguage.Reasoning.QVQ72B<T>.EmbeddingDimension.get -> int
+*REMOVED*AiDotNet.VisionLanguage.Reasoning.QVQ72B<T>.EncodeImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.VisionLanguage.Reasoning.QVQ72B<T>.GenerateFromImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, string? prompt = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.VisionLanguage.Reasoning.QVQ72B<T>.LanguageModelName.get -> string!
+*REMOVED*AiDotNet.VisionLanguage.Reasoning.QVQ72B<T>.MaxGenerationLength.get -> int
+*REMOVED*AiDotNet.VisionLanguage.Reasoning.QVQ72B<T>.ReasoningApproach.get -> string!
+*REMOVED*AiDotNet.VisionLanguage.Reasoning.QVQ72B<T>.ReasonWithChainOfThought(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, string! question) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.VisionLanguage.Reasoning.QVQ72BOptions.TotalParameters.get -> int
+*REMOVED*AiDotNet.VisionLanguage.Reasoning.QVQ72BOptions.TotalParameters.set -> void
+*REMOVED*override AiDotNet.VisionLanguage.Reasoning.QVQ72B<T>.Dispose(bool disposing) -> void
+*REMOVED*override AiDotNet.VisionLanguage.Reasoning.QVQ72B<T>.InitializeLayers() -> void
+*REMOVED*override AiDotNet.VisionLanguage.Reasoning.QVQ72B<T>.PostprocessOutput(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! output) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.VisionLanguage.Reasoning.QVQ72B<T>.PredictCore(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.VisionLanguage.Reasoning.QVQ72B<T>.PreprocessImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.VisionLanguage.Reasoning.QVQ72B<T>.SupportsParameterMutation.get -> bool
+*REMOVED*override AiDotNet.VisionLanguage.Reasoning.QVQ72B<T>.ThrowIfCannotTrain() -> void
+*REMOVED*override AiDotNet.VisionLanguage.Reasoning.QVQ72B<T>.TrainingOptimizer.get -> AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>?
+*REMOVED*override AiDotNet.VisionLanguage.Reasoning.QVQ72B<T>.TrainingUnavailableReason.get -> string?

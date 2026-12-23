@@ -1786,7 +1786,6 @@ internal static class OptionsFidelityBaselines
             "AiDotNet.VisionLanguage.Reasoning.KimiVLOptions",
             "AiDotNet.VisionLanguage.Reasoning.KimiVLThinkingOptions",
             "AiDotNet.VisionLanguage.Reasoning.LLaVACoTOptions",
-            "AiDotNet.VisionLanguage.Reasoning.QVQ72BOptions",
             "AiDotNet.VisionLanguage.Reasoning.SkyworkR1V2Options",
             "AiDotNet.VisionLanguage.Reasoning.SkyworkR1VOptions",
             "AiDotNet.VisionLanguage.RemoteSensing.GeoChatOptions",

@@ -155,7 +155,6 @@ public partial class ModelContractConformanceTests
         ["AiDotNet.VisionLanguage.InstructionTuned.PixtralLarge`1"] = 24,
         ["AiDotNet.VisionLanguage.InstructionTuned.Pixtral`1"] = 24,
         ["AiDotNet.VisionLanguage.ThreeD.PointLLM`1"] = 24,
-        ["AiDotNet.VisionLanguage.Reasoning.QVQ72B`1"] = 25,
         ["AiDotNet.VisionLanguage.InstructionTuned.Qwen25VL`1"] = 25,
         ["AiDotNet.VisionLanguage.InstructionTuned.Qwen2VL`1"] = 25,
         ["AiDotNet.VisionLanguage.InstructionTuned.Qwen3VL`1"] = 25,

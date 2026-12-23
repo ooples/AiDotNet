@@ -1600,7 +1600,6 @@ internal static class DefectBaselines
             "global::AiDotNet.VisionLanguage.Reasoning.KimiVL<T>",
             "global::AiDotNet.VisionLanguage.Reasoning.KimiVLThinking<T>",
             "global::AiDotNet.VisionLanguage.Reasoning.LLaVACoT<T>",
-            "global::AiDotNet.VisionLanguage.Reasoning.QVQ72B<T>",
             "global::AiDotNet.VisionLanguage.Reasoning.SkyworkR1V2<T>",
             "global::AiDotNet.VisionLanguage.Reasoning.SkyworkR1V<T>",
             "global::AiDotNet.VisionLanguage.RemoteSensing.GeoChat<T>",

@@ -1,49 +1,43 @@
 using AiDotNet.Attributes;
-using AiDotNet.Extensions;
-using AiDotNet.Helpers;
+using AiDotNet.Enums;
 using AiDotNet.Interfaces;
-using AiDotNet.Models.Options;
+using AiDotNet.Models;
 using AiDotNet.NeuralNetworks;
-using AiDotNet.Onnx;
-using AiDotNet.Optimizers;
-using AiDotNet.VisionLanguage.Interfaces;
+using AiDotNet.Tensors.LinearAlgebra;
+using AiDotNet.VisionLanguage.InstructionTuned;
 
 namespace AiDotNet.VisionLanguage.Reasoning;
 
 /// <summary>
-/// QVQ-72B: first open-source multimodal reasoning model from Qwen.
+/// QVQ-72B: answers questions about images by reasoning step by step in writing.
 /// </summary>
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
 /// <remarks>
 /// <para>
-/// QVQ-72B (Qwen Team, 2024) is the first open-source multimodal reasoning model, built
-/// on the Qwen architecture with 72 billion parameters. It features visual chain-of-thought
-/// reasoning where the model generates detailed step-by-step analysis of visual content
-/// before producing answers, achieving strong performance on mathematical and scientific
-/// visual reasoning benchmarks.
-/// </para>
-/// <para>
-/// The published language model is not implemented yet: training, <c>Predict</c> and <c>EncodeImage</c> run a generic
-/// vision-language layer stack, and the methods that would give this model's answer throw <see cref="NotSupportedException"/>.
+/// QVQ-72B-Preview (Qwen Team, 2024) is Qwen2-VL-72B trained further to reason. Its published network is Qwen2-VL's, so this
+/// class is <see cref="Qwen2VL{T}"/> with the published sizes and system prompt. The answer holds the reasoning, with the result at
+/// its end. Qwen published the weights and how to run them, but not how they were trained: training here follows Qwen2-VL's class,
+/// not a published recipe of QVQ's.
 /// </para>
 /// <para><b>References:</b>
-/// <list type="bullet"><item>Paper: "QVQ: To See the World with Wisdom" (Qwen Team, 2024)</item></list></para>
-/// <para><b>For Beginners:</b> QVQ-72B is a large open-source multimodal model with visual
-/// chain-of-thought reasoning capabilities. Default values follow the original paper
-/// settings.</para>
+/// <list type="bullet"><item>"QVQ: To See the World with Wisdom" (Qwen Team, 2024), https://qwenlm.github.io/blog/qvq-72b-preview/</item>
+/// <item>Model card and configuration: https://huggingface.co/Qwen/QVQ-72B-Preview</item></list></para>
+/// <para><b>For Beginners:</b> Show the model a picture with a hard question, such as a geometry problem. It thinks aloud first
+/// and ends with its answer. The full model needs about 150 GB of memory at 16 bits per weight.</para>
 /// </remarks>
 /// <example>
 /// <code>
-/// // Create a QVQ-72B model for open-source multimodal reasoning
-/// // based on the Qwen architecture with visual chain-of-thought
-/// var architecture = new NeuralNetworkArchitecture&lt;double&gt;(
-///     inputType: InputType.TwoDimensional,
-///     taskType: NeuralNetworkTaskType.ImageClassification,
-///     inputHeight: 224, inputWidth: 224, inputDepth: 3, outputSize: 512);
+/// var architecture = new NeuralNetworkArchitecture&lt;float&gt;(
+///     inputType: InputType.ThreeDimensional,
+///     taskType: NeuralNetworkTaskType.TextGeneration,
+///     inputHeight: 448, inputWidth: 448, inputDepth: 3, outputSize: 152064);
 ///
-/// var model = new QVQ72B&lt;double&gt;(architecture, new QVQ72BOptions());
-/// var image = Tensor&lt;double&gt;.CreateRandom(3, 224, 224);   // [3, H, W] RGB, the architecture's input size
-/// Tensor&lt;double&gt; features = model.EncodeImage(image);
+/// var model = new QVQ72B&lt;float&gt;(architecture, new QVQ72BOptions
+/// {
+///     Pretrained = PretrainedSource.HuggingFace("Qwen/QVQ-72B-Preview"),
+/// });
+/// var image = Tensor&lt;float&gt;.CreateRandom(3, 480, 640);   // red, green and blue from 0 to 1
+/// string reasoning = model.Answer(new[] { image }, "What is the value of the angle x?");
 /// </code>
 /// </example>
 [ModelDomain(ModelDomain.Vision)]
@@ -51,7 +45,7 @@ namespace AiDotNet.VisionLanguage.Reasoning;
 [ModelCategory(ModelCategory.Transformer)]
 [ModelCategory(ModelCategory.FoundationModel)]
 [ModelTask(ModelTask.Generation)]
-[ModelComplexity(ModelComplexity.High)]
+[ModelComplexity(ModelComplexity.VeryHigh)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
 [ResearchPaper(
     "QVQ: To See the World with Wisdom",
@@ -59,203 +53,34 @@ namespace AiDotNet.VisionLanguage.Reasoning;
     Year = 2024,
     Authors = "Qwen Team"
 )]
-public partial class QVQ72B<T> : VisionLanguageModelBase<T>, IReasoningVLM<T>
+public partial class QVQ72B<T> : Qwen2VL<T>
 {
-    private readonly QVQ72BOptions _options;
-
-    private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
-    private bool _useNativeMode;
-    private bool _disposed;
-    private int _encoderLayerEnd;
-
-    public QVQ72B(
-        NeuralNetworkArchitecture<T> architecture,
-        string modelPath,
-        QVQ72BOptions? options = null
-    )
-        : base(architecture)
+    /// <summary>Runs an exported ONNX graph. It predicts; it does not answer in text.</summary>
+    /// <param name="architecture">The architecture.</param>
+    /// <param name="modelPath">The path of the ONNX file.</param>
+    /// <param name="options">The options; null for the defaults.</param>
+    public QVQ72B(NeuralNetworkArchitecture<T> architecture, string modelPath, QVQ72BOptions? options = null)
+        : base(architecture, modelPath, options ?? new QVQ72BOptions())
     {
-        _options = options ?? new QVQ72BOptions();
-        Options = _options;
-        _useNativeMode = false;
-        base.ImageSize = _options.ImageSize;
-        base.ImageChannels = 3;
-        base.EmbeddingDim = _options.DecoderDim;
-        PromptVocabularySize = _options.VocabSize;
-        if (string.IsNullOrWhiteSpace(modelPath))
-            throw new ArgumentException("Model path cannot be null or empty.", nameof(modelPath));
-        if (!File.Exists(modelPath))
-            throw new FileNotFoundException($"ONNX model not found: {modelPath}", modelPath);
-        _options.ModelPath = modelPath;
-        OnnxModel = new OnnxModel<T>(modelPath, _options.OnnxOptions);
-        InitializeLayers();
     }
 
-    public QVQ72B(
-        NeuralNetworkArchitecture<T> architecture,
-        QVQ72BOptions? options = null,
-        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null
-    )
-        : base(architecture)
+    /// <summary>Builds the network from its options, with the published weights when they name them.</summary>
+    /// <param name="architecture">The architecture.</param>
+    /// <param name="options">The options; null for the published model's sizes.</param>
+    /// <param name="optimizer">The optimizer; null for AdamW with the options' learning rate and weight decay.</param>
+    public QVQ72B(NeuralNetworkArchitecture<T> architecture, QVQ72BOptions? options = null,
+        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null)
+        : base(architecture, options ?? new QVQ72BOptions(), optimizer)
     {
-        _options = options ?? new QVQ72BOptions();
-        Options = _options;
-        _useNativeMode = true;
-        _optimizer = optimizer ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this);
-        base.ImageSize = _options.ImageSize;
-        base.ImageChannels = 3;
-        base.EmbeddingDim = _options.DecoderDim;
-        PromptVocabularySize = _options.VocabSize;
-        InitializeLayers();
     }
 
-    /// <inheritdoc />
-    public int EmbeddingDimension => _options.DecoderDim;
-    int IVisualEncoder<T>.ImageSize => _options.ImageSize;
-    int IVisualEncoder<T>.ImageChannels => 3;
-    /// <inheritdoc />
-    public int MaxGenerationLength => _options.MaxGenerationLength;
-    /// <inheritdoc />
-    public int DecoderEmbeddingDim => _options.DecoderDim;
-    /// <inheritdoc />
-    public string LanguageModelName => _options.LanguageModelName;
-    /// <inheritdoc />
-    public string ReasoningApproach => _options.ReasoningApproach;
-
-    /// <inheritdoc />
-    public Tensor<T> EncodeImage(Tensor<T> image)
-    {
-        ThrowIfDisposed();
-        var p = PreprocessImage(image);
-        if (IsOnnxMode && OnnxModel is not null)
-            return L2Normalize(OnnxModel.Run(p));
-        var c = p;
-        for (int i = 0; i < _encoderLayerEnd; i++)
-            c = Layers[i].Forward(c);
-        return L2Normalize(c);
-    }
-
-    /// <inheritdoc />
-    /// <exception cref="NotSupportedException">In native mode, because this model's published language model is not
-    /// implemented; in ONNX mode when a prompt is given, because the graph receives only the image.</exception>
-    public Tensor<T> GenerateFromImage(Tensor<T> image, string? prompt = null)
-    {
-        ThrowIfDisposed();
-        return RunAnswerGraph(image, prompt);
-    }
-
-    /// <inheritdoc />
-    public Tensor<T> Chat(
-        Tensor<T> image,
-        IEnumerable<(string Role, string Content)> conversationHistory,
-        string userMessage
-    )
-    {
-        ThrowIfDisposed();
-        var sb = new System.Text.StringBuilder();
-        sb.Append(_options.SystemPrompt);
-        foreach (var (role, content) in conversationHistory)
-            sb.Append($"\n{role}: {content}");
-        sb.Append($"\nUser: {userMessage}\nAssistant:");
-        return RunAnswerGraph(image, sb.ToString());
-    }
-
-    /// <inheritdoc />
-    /// <exception cref="NotSupportedException">Always, until the published architecture is implemented.</exception>
-    public Tensor<T> ReasonWithChainOfThought(Tensor<T> image, string question) =>
-        throw NotImplementedToPaper(nameof(ReasonWithChainOfThought));
-
-    protected override void InitializeLayers()
-    {
-        if (!_useNativeMode)
-            return;
-        if (Architecture.Layers is not null && Architecture.Layers.Count > 0)
-        {
-            Layers.AddRange(Architecture.Layers);
-            _encoderLayerEnd = Layers.Count / 2;
-        }
-        else
-        {
-            Layers.AddRange(
-                LayerHelper<T>.CreateDefaultLLaVAMLPProjectorLayers(
-                    _options.VisionDim,
-                    _options.VisionDim * 4,
-                    _options.DecoderDim,
-                    _options.NumVisionLayers,
-                    _options.NumDecoderLayers,
-                    _options.NumHeads,
-                    _options.DropoutRate
-                )
-            );
-            ComputeEncoderDecoderBoundary();
-        }
-    }
-
-    private void ComputeEncoderDecoderBoundary()
-    {
-        int lpb = _options.DropoutRate > 0 ? 6 : 5;
-        // PatchEmbedding + LayerNorm, the vision blocks, then the connector (Dense, Dense, LayerNorm).
-        _encoderLayerEnd = 2 + _options.NumVisionLayers * lpb + 3;
-    }
-
-
-    /// <inheritdoc />
-    protected override Tensor<T> PredictCore(Tensor<T> input)
-    {
-        ThrowIfDisposed();
-        if (IsOnnxMode && OnnxModel is not null)
-            return OnnxModel.Run(input);
-        var c = input;
-        foreach (var l in Layers)
-            c = l.Forward(c);
-        return c;
-    }
-
-    /// <inheritdoc />
-    /// <remarks>In this mode the weights belong to the loaded graph. The base refuses the
-    /// write on every parameter surface, so the guard is stated once here instead of being
-    /// repeated -- and cannot be applied to one surface and forgotten on another.</remarks>
-    protected override bool SupportsParameterMutation => _useNativeMode;
-    /// <inheritdoc />
-    protected override Tensor<T> PreprocessImage(Tensor<T> image) =>
-        NormalizeImage(image, _options.ImageMean, _options.ImageStd);
-
-    /// <inheritdoc />
-    protected override Tensor<T> PostprocessOutput(Tensor<T> output) => output;
-
-    /// <inheritdoc />
+    /// <inheritdoc/>
     public override ModelMetadata<T> GetModelMetadata()
     {
-        var m = new ModelMetadata<T>
-        {
-            Name = _useNativeMode ? "QVQ-72B-Native" : "QVQ-72B-ONNX",
-            Description = "QVQ-72B: first open-source multimodal reasoning model from Qwen.",
-            FeatureCount = _options.DecoderDim,
-            Complexity = _options.NumVisionLayers + _options.NumDecoderLayers,
-        };
+        var m = base.GetModelMetadata();
+        m.Name = IsOnnxMode ? "QVQ-72B-ONNX" : "QVQ-72B-Native";
+        m.Description = "QVQ-72B: Qwen2-VL-72B trained to reason step by step (Qwen Team, 2024)";
         m.AdditionalInfo["Architecture"] = "QVQ-72B";
-        m.AdditionalInfo["ReasoningApproach"] = _options.ReasoningApproach;
-        m.AdditionalInfo["LanguageModel"] = _options.LanguageModelName;
-        m.AdditionalInfo["TotalParameters"] = _options.TotalParameters.ToString();
         return m;
-    }
-
-
-
-
-
-    private void ThrowIfDisposed()
-    {
-        if (_disposed)
-            throw new ObjectDisposedException(GetType().FullName ?? nameof(QVQ72B<T>));
-    }
-
-    /// <inheritdoc />
-    protected override void Dispose(bool disposing)
-    {
-        if (_disposed)
-            return;
-        _disposed = true;
-        base.Dispose(disposing);
     }
 }
