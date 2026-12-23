@@ -1171,7 +1171,7 @@ internal sealed class TapeTrainingStepper<T>
             restoreFp32Masters,
             syncFp32MastersFromWorking: null,
             regularizer,
-            ownerNet.MaxGradNormValue,
+            ownerNet.EffectiveMaxGradNormValue,
             ctx => OptimizerUpdate(optimizer)(new TapeStepContext<T>(
                 ctx.Parameters,
                 ctx.Gradients,

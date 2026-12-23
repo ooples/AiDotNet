@@ -93,9 +93,9 @@ namespace AiDotNet.PhysicsInformed.PINNs
         Direction = TensorLayoutDirection.Input, BatchOptional = true)]
     [TensorLayout(TensorAxis.Batch, TensorAxis.Features,
         Direction = TensorLayoutDirection.Output, BatchOptional = true)]
-    [PaperOptimizer(OptimizerKind.Adam, LearningRate = 0.001,
+    [PaperOptimizer(OptimizerKind.Adam, LearningRate = 0.001, MaxGradientNorm = 0,
                     Source = "Kharazmi et al. 2019, parameter table: the optimizer is Adam with a learning "
-                            + "rate of 1e-3.")]
+                            + "rate of 1e-3. The authors' code (github.com/ehsankharazmi/hp-VPINNs) does not clip.")]
     public partial class VariationalPINN<T> : NeuralNetworkBase<T>
     {
         private readonly VariationalPINNOptions _options;
@@ -148,7 +148,8 @@ namespace AiDotNet.PhysicsInformed.PINNs
             _weakFormResidual = weakFormResidual;
             _numTestFunctions = options.NumTestFunctions;
             _optimizer = PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this)
-                ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this);
+                ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(
+                    this, new AdamOptimizerOptions<T, Tensor<T>, Tensor<T>> { EnableGradientClipping = false });
             _usesDefaultOptimizer = true;
 
             InitializeLayers();

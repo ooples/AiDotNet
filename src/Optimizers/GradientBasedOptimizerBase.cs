@@ -472,9 +472,9 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     /// Read from the clipping options, which <see cref="Step"/> applies for every optimizer.
     /// </summary>
     internal double TapeStepGradientClipNorm =>
-        !GradientOptions.EnableGradientClipping ? 0.0
+        !ClipsGradients ? 0.0
         : GradientOptions.GradientClippingMethod == GradientClippingMethod.ByNorm
-            ? Math.Max(GradientOptions.MaxGradientNorm, 0.0)
+            ? Math.Max(GradientClipNorm, 0.0)
         : GradientOptions.GradientClippingMethod == GradientClippingMethod.ByValue ? double.NaN
         : 0.0;
 
@@ -484,10 +484,33 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     /// gradient by gradient, since a clamp needs no global norm.
     /// </summary>
     internal double TapeStepGradientClipValue =>
-        GradientOptions.EnableGradientClipping
+        ClipsGradients
             && GradientOptions.GradientClippingMethod == GradientClippingMethod.ByValue
             ? GradientOptions.MaxGradientValue
             : 0.0;
+
+    /// <summary>Whether the clipping options were set, rather than left at the library's defaults.</summary>
+    internal bool StatesGradientClipping => GradientOptions.GradientClippingStated;
+
+    /// <summary>
+    /// The clip norm of the stepped network when it decides: it states one and these options leave clipping at the
+    /// default. Null when the options decide.
+    /// </summary>
+    private double? NetworkGradientClipNorm =>
+        GradientOptions.GradientClippingStated || SteppedNetwork() is not { StatedMaxGradNorm: { } norm } network ? null
+        : network.ClipsOneGlobalNorm ? Math.Max(norm, 0.0)
+        // The network clips per element or per group. Its bound is not a global norm this optimizer could apply too.
+        : 0.0;
+
+    /// <summary>
+    /// Whether this optimizer clips the gradients it steps with. Optimizers read this and
+    /// <see cref="GradientClipNorm"/> instead of the options, whose defaults must not override a norm the network states.
+    /// </summary>
+    private protected bool ClipsGradients =>
+        GradientOptions.EnableGradientClipping && NetworkGradientClipNorm is not 0.0;
+
+    /// <summary>The global norm this optimizer clips to when it clips by norm.</summary>
+    private protected double GradientClipNorm => NetworkGradientClipNorm ?? GradientOptions.MaxGradientNorm;
 
     /// <summary>
     /// True when <see cref="StepCore"/> applies the clipping options itself (Adam reduces the global norm once for
@@ -1225,7 +1248,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     {
         if (_gradientsClippedAhead is not null && ReferenceEquals(_gradientsClippedAhead, gradients))
         {
-            if (GradientOptions.EnableGradientClipping && GradientOptions.GradientClippingMethod == GradientClippingMethod.ByValue)
+            if (ClipsGradients && GradientOptions.GradientClippingMethod == GradientClippingMethod.ByValue)
             {
                 LayerBase<T>.SnapshotPublishedGradientsBeforeInPlaceWrite(gradients.Values);
                 ApplyTapeValueGradientClipping(new TapeStepContext<T>(parameters, gradients, NumOps.Zero), GradientOptions.MaxGradientValue);
@@ -1237,14 +1260,14 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         _clippedAheadPreClipNormSq = null;
         TapeClipNormThreadCache.LastPreClipNormSq = null;
         // The clip scales the gradients in place; a layer that published one by reference keeps the unclipped values.
-        if (GradientOptions.EnableGradientClipping)
+        if (ClipsGradients)
             LayerBase<T>.SnapshotPublishedGradientsBeforeInPlaceWrite(gradients.Values);
         var context = new TapeStepContext<T>(parameters, gradients, NumOps.Zero);
         // A sparse embedding's rows join the dense dictionary first, so the norm counts them (as Adam's step does).
-        if (GradientOptions.EnableGradientClipping)
+        if (ClipsGradients)
             SparseEmbeddingOptimizerHelpers.MaterializeSparseIntoGradientsDict(context, Engine);
 
-        if (GradientOptions.EnableGradientClipping
+        if (ClipsGradients
             && GradientOptions.GradientClippingMethod == GradientClippingMethod.ByNorm)
         {
             TapeClipNormThreadCache.LastPostClipNormSq = null;
@@ -1253,7 +1276,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
                 // Without canReuseNormInStep the caller may change the gradients after this clip (regularization),
                 // so the device norm cannot stand in for the step's anomaly scan.
                 ApplyTapeGlobalNormGradientClippingDeferred(
-                    context, GradientOptions.MaxGradientNorm, normDescribesUpdate: canReuseNormInStep);
+                    context, GradientClipNorm, normDescribesUpdate: canReuseNormInStep);
                 _clippedAheadPreClipNormSq = TapeClipNormThreadCache.LastPreClipNormSq;
                 if (canReuseNormInStep)
                 {
@@ -1278,11 +1301,11 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     // through Optimize and unclipped through Train.
     private void ApplyConfiguredTapeGradientClipping(TapeStepContext<T> context)
     {
-        if (!GradientOptions.EnableGradientClipping) return;
+        if (!ClipsGradients) return;
         switch (GradientOptions.GradientClippingMethod)
         {
             case GradientClippingMethod.ByNorm:
-                ApplyTapeGlobalNormGradientClippingDeferred(context, GradientOptions.MaxGradientNorm);
+                ApplyTapeGlobalNormGradientClippingDeferred(context, GradientClipNorm);
                 break;
             case GradientClippingMethod.ByValue:
                 ApplyTapeValueGradientClipping(context, GradientOptions.MaxGradientValue);
@@ -2323,7 +2346,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     /// </remarks>
     protected virtual Vector<T> ApplyGradientClipping(Vector<T> gradient)
     {
-        if (!GradientOptions.EnableGradientClipping)
+        if (!ClipsGradients)
         {
             return gradient;
         }
@@ -2331,7 +2354,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         return GradientOptions.GradientClippingMethod switch
         {
             // PyTorch's coefficient, as the tape step and the fused plan apply it (see ClipByNormPyTorchCoefficient).
-            GradientClippingMethod.ByNorm => GradientClippingHelper.ClipByNormPyTorchCoefficient(gradient, GradientOptions.MaxGradientNorm),
+            GradientClippingMethod.ByNorm => GradientClippingHelper.ClipByNormPyTorchCoefficient(gradient, GradientClipNorm),
             GradientClippingMethod.ByValue => GradientClippingHelper.ClipByValue(gradient, GradientOptions.MaxGradientValue) ?? gradient,
             _ => gradient
         };
@@ -2931,24 +2954,32 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         if (FlatGradientsConsumed) return Decline("a wrapper synchronizes LastComputedGradients, which only the flat path produces");
         if (GradientOptions.LossFunctionExplicitlySet && !ReferenceEquals(LossFunction, network.DefaultLossFunction)) return Decline("explicit loss differs from the network's");
         if (ownObjective && CallerChoseModelLoss) return Decline("the configured loss replaces the network's own objective");
-        double optimizerClip = !GradientOptions.EnableGradientClipping ? 0.0
+        // The step is this network's, so a norm it states counts here as it does in its own Train.
+        NoteSteppingNetwork(network);
+        bool networkDecides = NetworkGradientClipNorm is not null;
+        double optimizerClip = networkDecides ? Math.Max(network.MaxGradNormValue, 0.0)
+            : !GradientOptions.EnableGradientClipping ? 0.0
             : GradientOptions.GradientClippingMethod == GradientClippingMethod.ByNorm ? GradientOptions.MaxGradientNorm
             : double.NaN;
         bool clipsByValue = double.IsNaN(optimizerClip);
         if (clipsByValue && !ownObjective) return Decline("by-value gradient clipping");
         if (Environment.GetEnvironmentVariable("AIDOTNET_FACADE_MODEL_STEP") == "0") return Decline("AIDOTNET_FACADE_MODEL_STEP=0");
 
-        // The optimizer's clip is the one public clip setting: the network's step runs with it (0 = no clipping).
+        // The network's step runs with this clip alone (0 = no clipping): the optimizer's, or the network's own when
+        // only the network states one.
         double effectiveClip = clipsByValue ? 0.0 : optimizerClip;
 
         bool savedOptEnableClip = GradientOptions.EnableGradientClipping;
         double savedOptMaxNorm = GradientOptions.MaxGradientNorm;
+        bool savedOptStatesClip = GradientOptions.GradientClippingStated;
         _suppressModelBatchEnd++;
         using var __netClipScope = network.ScopeMaxGradNormOverride(effectiveClip);
         try
         {
             // Clipping by value is applied by this optimizer's own Step, from its options as they are.
-            GradientOptions.EnableGradientClipping = clipsByValue || effectiveClip > 0.0;
+            // A per-element or per-group bound is the network's to apply; as a global norm it would clip again.
+            bool optimizerClipsToo = clipsByValue || (effectiveClip > 0.0 && (!networkDecides || network.ClipsOneGlobalNorm));
+            GradientOptions.EnableGradientClipping = optimizerClipsToo;
             if (effectiveClip > 0.0) GradientOptions.MaxGradientNorm = effectiveClip;
             using var __trainingSet = NeuralNetworks.NeuralNetworkBase<T>.ScopeTrainingSetExamples(_fitTrainingSetExamples, _fitToken, FitTrainingInput);
             _loopMomentumInStep = AppliesMomentumInLoop;
@@ -2959,6 +2990,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
             _loopMomentumInStep = false;
             GradientOptions.EnableGradientClipping = savedOptEnableClip;
             GradientOptions.MaxGradientNorm = savedOptMaxNorm;
+            GradientOptions.GradientClippingStated = savedOptStatesClip;
             _suppressModelBatchEnd--;
         }
         ModelOwnStepCount++;
@@ -4524,7 +4556,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
                 }
                 // The clip (here or in StepCore) scales the gradients in place; a layer that published one by reference
                 // keeps the unclipped values first.
-                if (!GradientsClippedAhead && GradientOptions.EnableGradientClipping)
+                if (!GradientsClippedAhead && ClipsGradients)
                     LayerBase<T>.SnapshotPublishedGradientsBeforeInPlaceWrite(context.Gradients.Values);
                 // Opt-in monitoring: reduce the norm now, before a by-value clip changes the gradients, when no clip by
                 // norm will reduce it during the step.
@@ -4596,12 +4628,14 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         _steppingNetwork = new WeakReference<AiDotNet.NeuralNetworks.NeuralNetworkBase<T>>(network);
     }
 
+    private AiDotNet.NeuralNetworks.NeuralNetworkBase<T>? SteppedNetwork()
+        => _steppingNetwork is not null && _steppingNetwork.TryGetTarget(out var stepping)
+            ? stepping
+            : Model as AiDotNet.NeuralNetworks.NeuralNetworkBase<T>;
+
     private List<(LayerBase<T> Layer, Vector<T> Before, double Factor, IReadOnlyList<(int Offset, int Length, double Factor)>? Segments)>? CaptureLearningRateGroups(TapeStepContext<T> context)
     {
-        AiDotNet.NeuralNetworks.NeuralNetworkBase<T>? network = null;
-        if (_steppingNetwork is not null && _steppingNetwork.TryGetTarget(out var stepping)) network = stepping;
-        network ??= Model as AiDotNet.NeuralNetworks.NeuralNetworkBase<T>;
-        if (network is null) return null;
+        if (SteppedNetwork() is not { } network) return null;
 
         long policyEpoch = LayerBase<T>.LearningRatePolicyEpoch;
         if (policyEpoch == 0)
@@ -8020,7 +8054,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     private void StepParameterGroups(
         TapeStepContext<T> context, List<(Tensor<T> Parameter, ParameterStepCount Count)> updated, FieldInfo counter, int step)
     {
-        if (ClipsGradientsInStepCore && !GradientsClippedAhead && GradientOptions.EnableGradientClipping)
+        if (ClipsGradientsInStepCore && !GradientsClippedAhead && ClipsGradients)
         {
             SparseEmbeddingOptimizerHelpers.MaterializeSparseIntoGradientsDict(context, Engine);
             ApplyConfiguredTapeGradientClipping(context);

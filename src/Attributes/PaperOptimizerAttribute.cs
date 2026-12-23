@@ -398,8 +398,9 @@ public sealed class PaperOptimizerAttribute : Attribute
 
     // ---- Gradient clipping ---------------------------------------------------------------
 
-    /// <summary>The paper's gradient-norm clip. Unset means the paper does not clip.</summary>
+    /// <summary>The paper's gradient-norm clip; 0 when the authors train without clipping.</summary>
     /// <remarks>
+    /// Unset means the paper says nothing about clipping, and the library's default clip (norm 1) stays.
     /// Frequently specified for transformers and recurrent models, and frequently the reason a
     /// reproduction is stable or not.
     /// </remarks>

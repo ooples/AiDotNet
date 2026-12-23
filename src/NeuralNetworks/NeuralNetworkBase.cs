@@ -726,11 +726,52 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     protected DirectGpuTensorEngine? GpuEngine => AiDotNetEngine.Current as DirectGpuTensorEngine;
 
     /// <summary>
-    /// Backing storage for the gradient-clip max norm. Subclasses may assign
-    /// to this in their constructor / init path; the public double-typed
-    /// accessor <see cref="MaxGradNormValue"/> reads through to it.
+    /// The gradient-clip max norm this network sets for itself. Subclasses may assign it in their constructor or
+    /// init path; the public double-typed accessor <see cref="MaxGradNormValue"/> reads through to it.
     /// </summary>
-    protected T MaxGradNorm;
+    /// <remarks>
+    /// Assigning any value, the default 1 included, states the network's own clip. A network that never states one
+    /// leaves clipping to an optimizer that does; see <see cref="MaxGradNormValue"/>.
+    /// </remarks>
+    protected T MaxGradNorm
+    {
+        get => _maxGradNorm;
+        set
+        {
+            _maxGradNorm = value;
+            _statesMaxGradNorm = true;
+        }
+    }
+
+    private const double DefaultMaxGradNorm = 1.0;
+
+    private T _maxGradNorm;
+
+    private bool _statesMaxGradNorm;
+
+    // The optimizer of the current or last step, whose own clip setting decides when the network states none.
+    private WeakReference<Optimizers.GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>>>? _clippingOptimizer;
+
+    /// <summary>
+    /// The clip norm this network states for itself, or null when it only has the library's default of 1. A norm of 1
+    /// that arrives through the constructor or the model's options can't be told from the default and counts as it.
+    /// </summary>
+    internal double? StatedMaxGradNorm
+    {
+        get
+        {
+            double norm = MaxGradNormValue;
+            return _statesMaxGradNorm || norm != DefaultMaxGradNorm || !ClipsOneGlobalNorm ? norm : null;
+        }
+    }
+
+    /// <summary>Whether this network's clip is one norm over all its gradients, not per element or per group.</summary>
+    internal bool ClipsOneGlobalNorm => !UsesElementWiseGradientClipping && !HasCustomGradientClippingGroups();
+
+    private bool ClipDecidedByOptimizer =>
+        StatedMaxGradNorm is null
+        && _clippingOptimizer is not null && _clippingOptimizer.TryGetTarget(out var optimizer)
+        && optimizer.StatesGradientClipping;
 
     /// <summary>
     /// Maximum allowed global L2 norm for gradients per training step,
@@ -778,9 +819,11 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         }
     }
 
-    // The optimizer's clip for the duration of a model step it drives (GradientBasedOptimizerBase.TryModelOwnStep): the
-    // optimizer's MaxGradientNorm is the one public clip setting, so the network clips by it while that step runs.
-    internal double EffectiveMaxGradNormValue => ScopedMaxGradNormOverrideValue ?? MaxGradNormValue;
+    // The optimizer's clip for the duration of a model step it drives (GradientBasedOptimizerBase.TryModelOwnStep), so
+    // the network clips by it while that step runs. Otherwise the network's own norm, except that its unstated default
+    // gives way to an optimizer that states whether and how it clips.
+    internal double EffectiveMaxGradNormValue =>
+        ScopedMaxGradNormOverrideValue ?? (ClipDecidedByOptimizer ? 0.0 : MaxGradNormValue);
 
     internal readonly struct ScopedMaxGradNormOverride : IDisposable
     {
@@ -808,6 +851,9 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// thread, otherwise <c>MaxGradNorm</c>.
     /// </summary>
     /// <remarks>
+    /// <para>The optimizer has a clip setting too. The one that was set decides: a default (norm 1) on either side
+    /// never overrides a setting on the other, switching clipping off included. When both are set, the smaller
+    /// positive norm applies.</para>
     /// <para><b>For Beginners:</b> Gradients whose overall size exceeds this value are scaled down to it before each
     /// update, which keeps a single bad batch from throwing the weights far off.</para>
     /// </remarks>
@@ -1150,7 +1196,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         }
         _layers = new List<ILayer<T>>();
         NumOps = MathHelper.GetNumericOperations<T>();
-        MaxGradNorm = NumOps.FromDouble(maxGradNorm);
+        _maxGradNorm = NumOps.FromDouble(maxGradNorm);
         LossFunction = lossFunction;
         _sensitiveFeatures = new Vector<int>(0);
         // Concrete subclass's type name threads through so disk-cached plans in
@@ -8950,7 +8996,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizerOverride,
         bool normalizeAndPrepareInputs)
     {
-        var resolvedOptimizer = ResolveAccumulatedOptimizer(learningRate, optimizerOverride);
+        var resolvedOptimizer = NoteSteppingNetwork(ResolveAccumulatedOptimizer(learningRate, optimizerOverride));
         var loss = LossFunction as LossFunctions.LossFunctionBase<T>
             ?? throw new InvalidOperationException(
                 "TrainWithTapeAccumulated requires a LossFunctionBase<T> for ComputeTapeLoss.");
@@ -10879,7 +10925,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             // optimizer's per-parameter state (Adam m/v) advances exactly
             // once for the logical full batch, matching PyTorch's grad-
             // accum pattern.
-            var optimizer = GetOrCreateBaseOptimizer();
+            var optimizer = NoteSteppingNetwork(GetOrCreateBaseOptimizer());
             var paramsList = CollectModelTrainableTensors();
 
             // Mirror TrainWithTape's pre-step global gradient-norm clipping
@@ -18347,7 +18393,16 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> NoteSteppingNetwork(IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> optimizer)
     {
         if (optimizer is Optimizers.GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>> gradientOptimizer)
+        {
             gradientOptimizer.NoteSteppingNetwork(this);
+            if (_clippingOptimizer is null || !_clippingOptimizer.TryGetTarget(out var noted) || !ReferenceEquals(noted, gradientOptimizer))
+                _clippingOptimizer = new(gradientOptimizer);
+        }
+        else
+        {
+            _clippingOptimizer = null;
+        }
+
         return optimizer;
     }
 
@@ -21430,7 +21485,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             ReportsRetainedOutputOutcome = Training.TapeTrainingStepper<T>.ReportsRetainedOutputOutcome(opt),
 
             RegularizeGradients = isDistributed ? OptimizerRegularizer(opt) : null,
-            ModelGradientClip = isDistributed && clipCustomObjective ? MaxGradNormValue : 0.0,
+            ModelGradientClip = isDistributed && clipCustomObjective ? EffectiveMaxGradNormValue : 0.0,
             // An armed probe only ever ADDS questions: its tensors are differentiated, never updated.
             GradientSources = probe is not null && probe.Requested.Count > 0
                 ? parameters =>
@@ -21866,7 +21921,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                 restoreFp32Masters: null,
                 syncFp32MastersFromWorking: null,
                 OptimizerRegularizer(opt),
-                MaxGradNormValue,
+                EffectiveMaxGradNormValue,
                 ctx => ExecuteDistributedOptimizerContextStep(ctx, opt, trainableParams),
                 InvalidateLayerWeightCaches);
 

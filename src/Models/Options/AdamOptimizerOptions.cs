@@ -17,9 +17,9 @@ namespace AiDotNet.Models.Options;
 public class AdamOptimizerOptions<T, TInput, TOutput> : GradientBasedOptimizerOptions<T, TInput, TOutput>
 {
     /// <summary>
-    /// Default ctor — overrides the base <see cref="GradientBasedOptimizerOptions{T,TInput,TOutput}.EnableGradientClipping"/>
-    /// default from <c>false</c> to <c>true</c> with <see cref="GradientBasedOptimizerOptions{T,TInput,TOutput}.MaxGradientNorm"/>
-    /// at the canonical PyTorch transformer-training value of <c>1.0</c>.
+    /// Default ctor. It keeps the base <see cref="GradientBasedOptimizerOptions{T,TInput,TOutput}.EnableGradientClipping"/>
+    /// default (on), with <see cref="GradientBasedOptimizerOptions{T,TInput,TOutput}.MaxGradientNorm"/> at the canonical
+    /// PyTorch transformer-training value of <c>1.0</c>.
     /// Without clipping, Adam's first-step bias correction (biasC1 ≈ 0.1,
     /// biasC2 ≈ 0.001) creates huge updates on randomly-initialised large
     /// models — Hawk's 135M-parameter LM diverges from loss 0.43 to 6.97
@@ -32,8 +32,6 @@ public class AdamOptimizerOptions<T, TInput, TOutput> : GradientBasedOptimizerOp
     /// </summary>
     public AdamOptimizerOptions()
     {
-        EnableGradientClipping = true;
-        MaxGradientNorm = 1.0;
     }
 
     /// <summary>

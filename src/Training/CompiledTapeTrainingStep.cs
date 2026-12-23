@@ -3097,7 +3097,7 @@ public static partial class CompiledTapeTrainingStep<T>
                 new TapeTrainingStepper<T>.EagerStepHooks
                 {
                     Owner = distNet,
-                    ModelGradientClip = distNet.MaxGradNormValue,
+                    ModelGradientClip = distNet.EffectiveMaxGradNormValue,
                 });
         }
 
@@ -3146,7 +3146,7 @@ public static partial class CompiledTapeTrainingStep<T>
                     restoreFp32Masters: null,
                     syncFp32MastersFromWorking: null,
                     regularizeGradients: null,
-                    distNet.MaxGradNormValue,
+                    distNet.EffectiveMaxGradNormValue,
                     ctx => ApplyCompiledSgdContextUpdate(ctx, learningRate, engine),
                     distNet.InvalidateLayerWeightCaches);
                 if (idleStepped)
@@ -3215,7 +3215,7 @@ public static partial class CompiledTapeTrainingStep<T>
                 restoreFp32Masters: null,
                 syncFp32MastersFromWorking: null,
                 regularizeGradients: null,
-                distNet.MaxGradNormValue,
+                distNet.EffectiveMaxGradNormValue,
                 ctx => ApplyCompiledSgdContextUpdate(ctx, learningRate, engine),
                 distNet.InvalidateLayerWeightCaches);
             if (stepped)

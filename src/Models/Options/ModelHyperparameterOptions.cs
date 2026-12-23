@@ -46,6 +46,9 @@ public abstract class ModelHyperparameterOptions : NeuralNetworkOptions
     /// <value>Defaults to 1.0, a library safeguard rather than a model-specific paper value.
     /// Zero or a negative value disables clipping.</value>
     /// <remarks>
+    /// <para>The optimizer has a clip setting too. The one that was set decides: a default on either side never
+    /// overrides a setting on the other. When both are set, the smaller positive norm applies. A norm of exactly 1 here
+    /// counts as the default, so an optimizer told to clip differently, or not at all, wins over it.</para>
     /// <para><b>For Beginners:</b> During training the model adjusts itself based on how wrong
     /// it was. Occasionally that correction is enormous and destabilises everything learned so
     /// far. Gradient clipping caps the size of a single correction. 1.0 is the usual choice.</para>

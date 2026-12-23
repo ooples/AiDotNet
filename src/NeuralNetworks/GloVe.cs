@@ -238,7 +238,13 @@ namespace AiDotNet.NeuralNetworks
             // SGD, or any other gradient-based optimizer.
             _optimizer = optimizer ?? new AdagradOptimizer<T, Tensor<T>, Tensor<T>>(
                 this,
-                new AdagradOptimizerOptions<T, Tensor<T>, Tensor<T>> { InitialLearningRate = 0.05 });
+                new AdagradOptimizerOptions<T, Tensor<T>, Tensor<T>>
+                {
+                    InitialLearningRate = 0.05,
+                    // The authors' code clamps each gradient component to [-100, 100] (glove.c, grad_clip_value).
+                    GradientClippingMethod = GradientClippingMethod.ByValue,
+                    MaxGradientValue = 100.0,
+                });
 
             InitializeLayersCore(false);
         }

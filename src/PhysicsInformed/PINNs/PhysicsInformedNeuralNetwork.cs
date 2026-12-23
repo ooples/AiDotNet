@@ -193,7 +193,7 @@ namespace AiDotNet.PhysicsInformed.PINNs
 
             if (optimizer == null)
             {
-                _optimizer = new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this);
+                _optimizer = CreateDefaultOptimizer(new AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>());
                 _usesDefaultOptimizer = true;
             }
             else
@@ -294,6 +294,16 @@ namespace AiDotNet.PhysicsInformed.PINNs
         /// </para>
         /// </remarks>
         /// <summary>
+        /// The default Adam. It does not clip: the authors' code (Raissi et al., github.com/maziarraissi/PINNs) minimizes the
+        /// loss with unclipped gradients.
+        /// </summary>
+        private AdamOptimizer<T, Tensor<T>, Tensor<T>> CreateDefaultOptimizer(AdamOptimizerOptions<T, Tensor<T>, Tensor<T>> options)
+        {
+            options.EnableGradientClipping = false;
+            return new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this, options);
+        }
+
+        /// <summary>
         /// Replaces the default Adam optimizer with one at <paramref name="learningRate"/>. A caller-supplied optimizer is
         /// kept unchanged.
         /// </summary>
@@ -306,8 +316,8 @@ namespace AiDotNet.PhysicsInformed.PINNs
 
             if (_usesDefaultOptimizer)
             {
-                _optimizer = new AdamOptimizer<T, Tensor<T>, Tensor<T>>(
-                    this, new AdamOptimizerOptions<T, Tensor<T>, Tensor<T>> { InitialLearningRate = learningRate });
+                _optimizer = CreateDefaultOptimizer(
+                    new AdamOptimizerOptions<T, Tensor<T>, Tensor<T>> { InitialLearningRate = learningRate });
             }
         }
 

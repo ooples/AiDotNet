@@ -31494,3 +31494,7 @@ AiDotNet.Models.Options.MomentumOptimizerOptions<T, TInput, TOutput>.VelocityInc
 AiDotNet.Models.Options.MomentumOptimizerOptions<T, TInput, TOutput>.VelocityIncludesLearningRate.set -> void
 AiDotNet.Models.Options.RootMeanSquarePropagationOptimizerOptions<T, TInput, TOutput>.VelocityIncludesLearningRate.get -> bool
 AiDotNet.Models.Options.RootMeanSquarePropagationOptimizerOptions<T, TInput, TOutput>.VelocityIncludesLearningRate.set -> void
+*REMOVED*AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.MaxGradNorm -> T
+AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.MaxGradNorm.get -> T
+AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.MaxGradNorm.set -> void
+override AiDotNet.PointCloud.Models.PointNet<T>.TrainingOptimizer.get -> AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>?

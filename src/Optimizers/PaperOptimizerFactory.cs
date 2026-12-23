@@ -554,7 +554,7 @@ internal static class PaperOptimizerFactory
             Compare(options, "Epsilon", recipe.Epsilon, "Epsilon", mismatches);
             Compare(options, "WeightDecay", recipe.WeightDecay, "WeightDecay", mismatches);
             CompareCoupledWeightDecay<T, TInput, TOutput>(options, recipe.WeightDecay, mismatches);
-            Compare(options, "MaxGradientNorm", recipe.MaxGradientNorm, "MaxGradientNorm", mismatches);
+            CompareClipping(options, recipe.MaxGradientNorm, mismatches);
         }
 
         Record(model, new TrainingRecipeReport
@@ -783,6 +783,19 @@ internal static class PaperOptimizerFactory
         if (Math.Abs(actual - declared) <= Math.Abs(declared) * 1e-9) return;
 
         mismatches.Add($"the paper states {label} {declared:G6} but this model builds {actual:G6}");
+    }
+
+    /// <summary>Reports a declared clip norm (0 for none) the options do not apply.</summary>
+    private static void CompareClipping(object options, double declared, List<string> mismatches)
+    {
+        if (double.IsNaN(declared)) return;
+        bool clips = options.GetType().GetProperty("EnableGradientClipping")?.GetValue(options) is not false;
+        if (declared > 0.0 && clips)
+            Compare(options, "MaxGradientNorm", declared, "MaxGradientNorm", mismatches);
+        else if (declared > 0.0)
+            mismatches.Add($"the paper states MaxGradientNorm {declared:G6} but this model trains without clipping");
+        else if (clips)
+            mismatches.Add("the authors train without gradient clipping but this model clips");
     }
 
     /// <summary>An options object's own weight-decay property, or null when it has none.</summary>
@@ -1185,8 +1198,9 @@ internal static class PaperOptimizerFactory
     {
         if (!double.IsNaN(recipe.MaxGradientNorm))
         {
-            SetBool(options, "EnableGradientClipping", true);
-            SetDouble(options, "MaxGradientNorm", recipe.MaxGradientNorm);
+            bool clips = recipe.MaxGradientNorm > 0.0;
+            SetBool(options, "EnableGradientClipping", clips);
+            if (clips) SetDouble(options, "MaxGradientNorm", recipe.MaxGradientNorm);
         }
 
         if (schedulerOverride is null && recipe.Schedule == LearningRateSchedulerType.Constant && recipe.WarmupSteps <= 0) return;
