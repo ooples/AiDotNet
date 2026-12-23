@@ -4733,6 +4733,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
 
     // before + factor * (after - before): the update is proportional to the rate, so this is the step at the
     // parameter's own rate (see CaptureLearningRateGroups).
+    [AiDotNet.Attributes.ScalarKernel("Convert one learning rate factor per parameter tensor. The engine handles all element-wise operations.")]
     private void RescaleParameterChanges(List<(Tensor<T> Parameter, Tensor<T> Before, double Factor)>? scaled)
     {
         if (scaled is null) return;
