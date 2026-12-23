@@ -37,6 +37,7 @@ that produce those values, so you can check them yourself or regenerate them.
 | `mandarin_g2p_resources.py` | `src/TextToSpeech/FrontEnd/Resources/jieba_*` and `pypinyin_*` (the Mandarin G2P's data, not a test fixture) | jieba 0.42.1 and pypinyin 0.55.0 |
 | `vocos_encodec_reference.py` | `TextToSpeech/ReferenceData/vocos_encodec_reference.json` | the vocos package's `VocosBackbone` and `ISTFTHead` (VALL-E 2's decoder) |
 | `t5_tokenizer_reference.py` | `Tokenization/ReferenceData/t5_tokenizer_reference.json` | sentencepiece with google-t5/t5-base's `spiece.model` (MusicGen's T5 tokenizer) |
+| `deepfactor_reference.py` | `UnitTests/Finance/ReferenceData/deepfactor_reference.json` | the DF-RNN network and training step of GluonTS 0.11 (MXNet), written out in PyTorch |
 | `dadapt_adam_reference.py` | `UnitTests/Optimizers/ReferenceData/dadapt_adam_reference.json` | audiocraft's `DAdaptAdam` (needs `--audiocraft`, a checkout of facebookresearch/audiocraft) |
 | `musicgen_reference.py` | `Audio/ReferenceData/musicgen_reference.json` | audiocraft's `LMModel` with the delay pattern, and a tiny Hugging Face T5 encoder (needs `--audiocraft`) |
 | `xvector_reference.py` | `TextToSpeech/ReferenceData/pyannote_xvector_reference.json` | pyannote.audio `XVectorSincNet` |

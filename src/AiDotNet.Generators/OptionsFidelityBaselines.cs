@@ -309,8 +309,6 @@ internal static class OptionsFidelityBaselines
             "AiDotNet.Models.Options.DARTClassifierOptions<T>.Verbose",
             "AiDotNet.Models.Options.DARTClassifierOptions<T>.VerboseEval",
             "AiDotNet.Models.Options.DCRNNOptions<T>.DropoutRate",
-            "AiDotNet.Models.Options.DeepFactorOptions<T>.BatchSize",
-            "AiDotNet.Models.Options.DeepFactorOptions<T>.Epochs",
             "AiDotNet.Models.Options.DeepStateOptions<T>.BatchSize",
             "AiDotNet.Models.Options.DeepStateOptions<T>.Epochs",
             "AiDotNet.Models.Options.ETSformerOptions<T>.FeedForwardDimension",
