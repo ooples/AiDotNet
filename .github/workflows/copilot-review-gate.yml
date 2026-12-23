@@ -16,7 +16,8 @@ permissions:
 jobs:
   select-runner:
     if: ${{ (github.event.pull_request.draft != true) && (!startsWith(github.head_ref, 'release-please--')) }}
-    runs-on: ubuntu-latest
+    # Our control runner while its lease holds, never for a fork or a bot: tools/TestImpact/Update-ControlLease.ps1.
+    runs-on: ${{ fromJSON((!github.event.pull_request || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.type != 'Bot')) && github.run_attempt == 1 && github.run_id < fromJSON(vars.CI_CONTROL_LEASE_UNTIL_RUN || '0') && '["self-hosted","linux","x64","aidotnet-control"]' || '"ubuntu-latest"') }}
     timeout-minutes: 2
     outputs:
       use_self_hosted: ${{ steps.probe.outputs.use_self_hosted }}

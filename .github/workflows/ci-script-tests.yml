@@ -1,14 +1,15 @@
 name: CI script tests
 
-# Tests of the scripts behind the PR title check, commitlint, the outdated-run sweep and the required GPU results,
-# whenever one of them or its workflow changes. They need no build and take seconds, so they run hosted: this executes the pull request's own code,
-# which for a fork must never reach a self-hosted runner.
+# Tests of the scripts behind the PR title check, commitlint, the outdated-run sweep, the control runner's lease and the
+# required GPU results, whenever one of them or its workflow changes. They need no build and take seconds, so they run
+# hosted: this executes the pull request's own code, which for a fork must never reach a self-hosted runner.
 on:
   pull_request:
     paths:
       - 'tools/CommitLint/**'
       - 'commitlint.config.mjs'
       - 'tools/TestImpact/Stop-OutdatedRuns.ps1'
+      - 'tools/TestImpact/Update-ControlLease.ps1'
       - 'tools/TestImpact/Resolve-CiValidationReuse.ps1'
       - 'tools/TestImpact/Assert-CiGate.ps1'
       - 'tools/TestImpact/Assert-RequiredGpuResults.ps1'
@@ -20,8 +21,10 @@ on:
       - '.github/workflows/ci-script-tests.yml'
       - '.github/workflows/commitlint.yml'
       - '.github/workflows/commitlint-fix.yml'
+      - '.github/workflows/copilot-review-gate.yml'
       - '.github/workflows/pr-title-lint.yml'
       - '.github/workflows/sonarcloud.yml'
+      - '.github/workflows/website-claims.yml'
   workflow_dispatch:
 
 permissions:
@@ -62,6 +65,11 @@ jobs:
         if: ${{ !cancelled() }}
         shell: pwsh
         run: ./tools/TestImpact/Stop-OutdatedRuns.ps1 -SelfTest
+
+      - name: Control runner lease self-test
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: ./tools/TestImpact/Update-ControlLease.ps1 -SelfTest
 
       - name: Master validation reuse self-test
         if: ${{ !cancelled() }}

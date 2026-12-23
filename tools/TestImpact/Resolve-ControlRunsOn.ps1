@@ -29,8 +29,11 @@ try {
     else {
         $labels = Get-ControlRoutingLabels -Config $Config
         $runners = Get-SelfHostedRunners -Repository $Repository -Token $Token
+        # The runner of this very job is free again before the jobs it routes start.
+        foreach ($runner in @($runners | Where-Object { $_ -and $env:RUNNER_NAME -and $_.name -ceq $env:RUNNER_NAME })) { $runner.busy = $false }
         $state = Get-SettledControlRouteState -ScanArguments @{ Repository = $Repository; Token = $Token
-            Labels = @($labels.Control, $labels.Cpu); RunId = $RunId; RoutingSteps = $routingSteps }
+            Labels = @($labels.Control, $labels.Cpu); RunId = $RunId; RoutingSteps = $routingSteps
+            OwnRunner = [string] $env:RUNNER_NAME }
         $routes = if ($Kind -ceq 'Build') {
             Get-BuildRunsOn -Config $Config -Runners $runners -Pending $state.Pending -Claimants $state.Claimants -Count $Outputs.Count
         }

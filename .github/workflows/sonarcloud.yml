@@ -120,12 +120,12 @@ jobs:
   # expensive validation job below falls back to running normally.
   validation-source:
     name: Resolve certified PR validation
-    # Always hosted: the first job of every run. It also decides, as its last step and from the live runner list and
-    # job queue, where select-shards runs (Resolve-ControlRunsOn.ps1); select-shards in turn routes the two builds. A job keeps the runner labels it was queued
-    # with, so that decision is made seconds before select-shards queues, never from state minutes old: routed by a
-    # repository variable a watchdog refreshed every 10 minutes (#2845), dozens of runs queued behind the one
-    # aidotnet-control runner while the hosted pool and other runners had room.
-    runs-on: ubuntu-latest
+    # The first job of every run: no earlier job can look for a free runner. It uses our control runner while that one's
+    # lease holds, never for a fork or a bot, and is hosted otherwise. The lease ends by itself, so a machine that is off
+    # or busy cannot collect waiting runs (tools/TestImpact/Update-ControlLease.ps1).
+    # Its last step decides, from the live runner list and job queue, where select-shards runs (Resolve-ControlRunsOn.ps1);
+    # select-shards in turn routes the two builds.
+    runs-on: ${{ fromJSON((!github.event.pull_request || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.type != 'Bot')) && github.run_attempt == 1 && github.run_id < fromJSON(vars.CI_CONTROL_LEASE_UNTIL_RUN || '0') && '["self-hosted","linux","x64","aidotnet-control"]' || '"ubuntu-latest"') }}
     # Artifact inspection may take time; pending evidence itself now defers without polling.
     timeout-minutes: 50
     permissions:
