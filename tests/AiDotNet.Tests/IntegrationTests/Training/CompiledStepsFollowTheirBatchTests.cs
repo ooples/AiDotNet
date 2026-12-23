@@ -258,7 +258,7 @@ public sealed class CompiledStepsFollowTheirBatchTests
             new DenseLayer<double>(Outputs, activationFunction: new IdentityActivation<double>()),
         };
         var network = new Probe(new NeuralNetworkArchitecture<double>(InputType.OneDimensional,
-            NeuralNetworkTaskType.Regression, inputSize: Features, outputSize: Outputs, layers: chain), optimizer, loss, compiled);
+            NeuralNetworkTaskType.Regression, inputSize: layers.Length > 0 ? Rows : Features, outputSize: Outputs, layers: chain), optimizer, loss, compiled);
         network.SetBaseTrainOptimizer(optimizer);
         return network;
     }
