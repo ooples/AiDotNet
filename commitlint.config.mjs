@@ -4,6 +4,9 @@ export default {
   // exempt an ordinary commit whose subject happens to start with "Merge".
   defaultIgnores: false,
   rules: {
+    // Only a warning for commits: pull requests are merged by squash only, so a commit header never reaches master.
+    // The pull request title does, and tools/CommitLint/pr-title.mjs holds it to 100 characters.
+    'header-max-length': [1, 'always', 100],
     // Allow longer body lines (default is 100, increase to 200 for detailed technical explanations)
     'body-max-line-length': [1, 'always', 200],
     // Match the body limit for footers. The conventional-commits parser classifies any
