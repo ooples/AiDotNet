@@ -12,6 +12,8 @@ public class DeepQNetworkOptions : ModelHyperparameterOptions
     /// </summary>
     public DeepQNetworkOptions()
     {
+        // Mnih et al. 2015 clip the error term of the loss to [-1, 1] and not the gradient's norm.
+        MaxGradNorm = 0.0;
     }
 
     /// <summary>Initializes a new instance by copying from another instance.</summary>
@@ -76,16 +78,6 @@ public class DeepQNetworkOptions : ModelHyperparameterOptions
     /// blow up when recent gradients have been tiny.</para>
     /// </remarks>
     public double MinSquaredGradient { get; set; } = 0.01;
-
-    /// <summary>Gets or sets the largest gradient norm of a training step; 0 does not limit it.</summary>
-    /// <remarks>
-    /// <para>
-    /// Default 0: Mnih et al. 2015 clip the error term of the loss to [-1, 1] and not the gradient's norm.
-    /// </para>
-    /// <para><b>For Beginners:</b> A limit scales an unusually large update down, so that a single batch cannot throw
-    /// the network far off.</para>
-    /// </remarks>
-    public double MaxGradNorm { get; set; }
 
     /// <summary>
     /// Validates the training settings, throwing on values the optimizer cannot use.
