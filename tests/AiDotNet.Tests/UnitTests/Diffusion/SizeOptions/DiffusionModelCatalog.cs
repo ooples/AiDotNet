@@ -381,8 +381,8 @@ internal static class DiffusionModelCatalog
         ["AiDotNet.Diffusion.TextToImage.EDiffIModel"] = 975123627L,
         // Unverified: reference config gated; the default build's count, not checked against a reference configuration.
         ["AiDotNet.Diffusion.TextToImage.Flux1Model"] = 12022664723L,
-        // Unverified: reference config gated; the default build's count, not checked against a reference configuration.
-        ["AiDotNet.Diffusion.TextToImage.Flux2Model"] = 12010862099L,
+        // The transformer has 32,223,281,152 parameters by the sizes of the official Flux2Params (the same formula gives klein 4B's published 3,875,544,576); the VAE's 84,046,115 are Stable Diffusion's layout with 32 latent channels.
+        ["AiDotNet.Diffusion.TextToImage.Flux2Model"] = 32307327267L,
         // Unverified: the default build's count; no reference config has been checked for this model.
         ["AiDotNet.Diffusion.TextToImage.HiDreamModel"] = 8129548307L,
         // Unverified: the default build's count; no reference config has been checked for this model.

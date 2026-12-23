@@ -519,7 +519,6 @@ internal static class DefectBaselines
             "global::AiDotNet.Diffusion.TextToImage.DallE3Model<T>",
             "global::AiDotNet.Diffusion.TextToImage.DeepFloydIFModel<T>",
             "global::AiDotNet.Diffusion.TextToImage.EDiffIModel<T>",
-            "global::AiDotNet.Diffusion.TextToImage.Flux2Model<T>",
             "global::AiDotNet.Diffusion.TextToImage.HiDreamModel<T>",
             "global::AiDotNet.Diffusion.TextToImage.HunyuanDiTModel<T>",
             "global::AiDotNet.Diffusion.TextToImage.Ideogram3Model<T>",
