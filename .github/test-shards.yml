@@ -2044,6 +2044,7 @@ shard:
       Category!=GPU&Category!=Stress&Category!=Sweep&(
       FullyQualifiedName~AiDotNet.Tests.ComputerVision.|
       FullyQualifiedName~AiDotNet.Tests.VisionLanguage.|
+      FullyQualifiedName~AiDotNet.Tests.ModelDone.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.ComputerVision.VGG16BackbonePaperTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.ComputerVision.MedicalSAM2PaperTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.PaperFidelity.AstOptionsRoutingTests.|

@@ -1248,6 +1248,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Test-impact end-to-end proof failed' }
           ./tools/TestImpact/Test-CiGateModes.ps1
           if ($LASTEXITCODE -ne 0) { throw 'CI Gate mode proof failed' }
+          ./tools/ModelDone/Test-CompareKnownProblems.ps1
+          if ($LASTEXITCODE -ne 0) { throw 'Known-problem list proof failed' }
+          ./tools/ModelDone/Test-UpdateModelRecords.ps1
+          if ($LASTEXITCODE -ne 0) { throw 'Model record proof failed' }
           ./tools/TestImpact/Test-CiWorkloads.ps1
           if ($LASTEXITCODE -ne 0) { throw 'Workload partition proof failed' }
           ./tools/TestImpact/Test-CiPolicyImpact.ps1
@@ -3227,6 +3231,111 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
+  # Rebuilds the "done" record of every recorded model from this run's results and compares it with the committed one
+  # (tools/ModelDone). The rules come from the base commit, so a pull request cannot loosen the check that judges it.
+  model-done:
+    name: Model records match the tests
+    runs-on: ubuntu-latest
+    needs: [build, validation-source, select-shards]
+    timeout-minutes: 180
+    permissions:
+      actions: read
+      contents: read
+    if: "${{ github.event_name == 'pull_request' && fromJSON(needs.validation-source.outputs.execute_validation) && fromJSON(needs.select-shards.outputs.requires_validation) && (github.event.pull_request.draft != true) && !startsWith(github.head_ref, 'release-please--') }}"
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+
+      - name: Free runner disk space before restoring packages
+        run: |
+          sudo rm -rf /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          sudo apt-get clean
+          df -h /
+
+
+      - name: Setup .NET 10.0
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Cache NuGet packages
+        # Hosted-runner cache archives store paths relative to the workspace (../../../../.nuget). On a
+        # self-hosted layout such as /opt/actions-runner/<name>/_work they resolve to a missing directory,
+        # tar fails on every file and the job dies. Self-hosted runners keep ~/.nuget on disk anyway.
+        if: runner.environment == 'github-hosted'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v4
+        with:
+          path: ~/.nuget/packages
+          key: nuget-${{ runner.os }}-${{ hashFiles('**/*.csproj', '**/Directory.Build.props') }}
+          restore-keys: |
+            nuget-${{ runner.os }}-
+
+      - name: Set up pinned Tensors validation feed
+        uses: ./.github/actions/setup-tensors-validation
+        with:
+          artifact-token: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && secrets.AUTOFIX_PAT || '' }}
+
+
+      - name: Download required build artifact
+        timeout-minutes: 25
+        shell: pwsh
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          ./tools/TestImpact/Receive-RequiredArtifact.ps1 `
+            -Repository '${{ github.repository }}' `
+            -ArtifactId '${{ needs.build.outputs.artifact_id }}' `
+            -ExpectedDigest '${{ needs.build.outputs.artifact_digest }}' `
+            -Destination '.' `
+            -RunId '${{ github.run_id }}' `
+            -JobIndex 0
+
+      - name: Restore dependencies
+        run: dotnet restore tests/AiDotNet.Tests/AiDotNetTests.csproj --disable-build-servers -m:2
+
+      - name: Run the tests the records rest on
+        id: tests
+        continue-on-error: true
+        shell: pwsh
+        env:
+          AIDOTNET_LICENSE_KEY: ${{ secrets.AIDOTNET_LICENSE_KEY }}
+        run: |
+          ./.github/scripts/harden-xunit-runner.ps1 -RunnerJson 'tests/AiDotNet.Tests/bin/Release/net10.0/xunit.runner.json'
+          ./tools/ModelDone/Invoke-ModelDoneTests.ps1 -ResultsDirectory artifacts/model-done -RecordDirectory 'verification/'
+          exit $LASTEXITCODE
+
+      - name: Compare the records with the results
+        shell: pwsh
+        env:
+          TESTS_OUTCOME: ${{ steps.tests.outcome }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $checker = Join-Path $env:RUNNER_TEMP 'Update-ModelRecords.ps1'
+          $rules = @(git show 'HEAD^1:tools/ModelDone/Update-ModelRecords.ps1' 2>$null)
+          if ($LASTEXITCODE -eq 0) { [IO.File]::WriteAllLines($checker, [string[]] $rules) }
+          else {
+            Write-Host 'The base commit has no checker yet; using this change''s own.'
+            Copy-Item -LiteralPath 'tools/ModelDone/Update-ModelRecords.ps1' -Destination $checker
+          }
+          & $checker -EvidenceDirectory artifacts/model-done -BaseCommit 'HEAD^1' -OutputDirectory artifacts/model-records -SummaryFile $env:GITHUB_STEP_SUMMARY
+          $exit = $LASTEXITCODE
+          if ($env:TESTS_OUTCOME -ne 'success') { Write-Host '::error title=Model records::a test the records rest on failed'; exit 1 }
+          exit $exit
+
+      - name: Upload the rebuilt records and the evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v4
+        with:
+          name: model-records
+          path: |
+            artifacts/model-records
+            artifacts/model-done
+          if-no-files-found: ignore
+          retention-days: 14
+
   # Aggregate every shard's TRX into one durable outcome ledger and one static status check.
   # Pull requests compare against the exact base SHA's master ledger. During rollout, when that
   # master run predates compact ledgers, the resolver downloads its legacy TRX artifacts once.
@@ -4835,6 +4944,7 @@ jobs:
       - size-check
       - paper-fidelity-plan
       - paper-fidelity
+      - model-done
       - required-gpu-contracts
 
     steps:
@@ -4864,6 +4974,8 @@ jobs:
             -PaperFidelityPlanResult '${{ needs.paper-fidelity-plan.result }}' `
             -PaperFidelityMode '${{ needs.paper-fidelity-plan.outputs.mode }}' `
             -PaperFidelityResult '${{ needs.paper-fidelity.result }}' `
+            -RequiresModelDone '${{ github.event_name == 'pull_request' }}' `
+            -ModelDoneResult '${{ needs.model-done.result }}' `
             -RequiresNet471Tests '${{ needs.select-shards.outputs.requires_shards == 'true' && needs.select-shards.outputs.requires_tests == 'true' }}' `
             -Net471TestsResult '${{ needs.test-net471.result }}' `
             -SummaryFile $env:GITHUB_STEP_SUMMARY
@@ -4984,6 +5096,35 @@ jobs:
   # always() means this runs even when a dependency failed -- that is the point, since a skipped
   # required check reads as unsatisfied and blocks the PR without ever saying why. Here the result
   # is decided explicitly below and printed, so a red gate names the job that caused it.
+  # A list of known problems may only get shorter. Runs on every pull request, whatever the change reaches, on a hosted
+  # runner. The rules come from the base commit, so a pull request cannot loosen the check that judges it.
+  known-problem-lists:
+    name: Known-problem lists only shrink
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    if: "${{ github.event_name == 'pull_request' && (github.event.pull_request.draft != true) && !startsWith(github.head_ref, 'release-please--') }}"
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout the merge commit and its parents
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Compare the lists with the base commit
+        shell: pwsh
+        run: |
+          $checker = Join-Path $env:RUNNER_TEMP 'Compare-KnownProblems.ps1'
+          $rules = @(git show 'HEAD^1:tools/ModelDone/Compare-KnownProblems.ps1' 2>$null)
+          if ($LASTEXITCODE -eq 0) { [IO.File]::WriteAllLines($checker, [string[]] $rules) }
+          else {
+            Write-Host 'The base commit has no checker yet; using this change''s own.'
+            Copy-Item -LiteralPath 'tools/ModelDone/Compare-KnownProblems.ps1' -Destination $checker
+          }
+          & $checker -BaseCommit 'HEAD^1' -HeadCommit 'HEAD' -SummaryFile $env:GITHUB_STEP_SUMMARY
+          exit $LASTEXITCODE
+
   ci-gate:
     name: CI Gate
     # Hosted: this gate queues long after any run-time routing decision (see cancel-after-build-failure).
@@ -5006,6 +5147,8 @@ jobs:
       - promote-ci-test-analysis
       - sonarcloud
       - required-gpu-contracts
+      - known-problem-lists
+      - model-done
 
 
     steps:
@@ -5028,6 +5171,8 @@ jobs:
             -SonarResult '${{ needs.sonarcloud.result }}' `
             -LastTestedSha '${{ needs.validation-source.outputs.last_tested_sha }}' `
             -LastTestedRunUrl '${{ needs.validation-source.outputs.last_tested_run_id && format('{0}/{1}/actions/runs/{2}', github.server_url, github.repository, needs.validation-source.outputs.last_tested_run_id) || '' }}' `
+            -RequiresKnownProblems '${{ github.event_name == 'pull_request' }}' `
+            -KnownProblemsResult '${{ needs.known-problem-lists.result }}' `
             -SummaryFile $env:GITHUB_STEP_SUMMARY
   # The aggregate analysis artifact proves that tests emitted data; it does not prove validation
   # passed. Publish a separate, run-bound certificate only after the required CI Gate succeeds.

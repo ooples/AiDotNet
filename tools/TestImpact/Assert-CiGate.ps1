@@ -35,6 +35,12 @@ param(
     # On a push: the newest earlier commit of the branch with test results, and its run.
     [string] $LastTestedSha = '',
     [string] $LastTestedRunUrl = '',
+    # The lists of known problems may only shrink (tools/ModelDone/Compare-KnownProblems.ps1). Compared on pull requests.
+    # The model records match this run's results (tools/ModelDone/Update-ModelRecords.ps1). Owed like paper fidelity.
+    [string] $RequiresModelDone = 'false',
+    [string] $ModelDoneResult = 'skipped',
+    [string] $RequiresKnownProblems = 'false',
+    [string] $KnownProblemsResult = 'skipped',
     [string] $SummaryFile = ''
 )
 
@@ -129,6 +135,11 @@ $verdictIsEnforced = ConvertTo-RequiredBoolean $VerdictEnforced 'VerdictEnforced
 $requiresPaperFidelityNow = ConvertTo-RequiredBoolean $RequiresPaperFidelity 'RequiresPaperFidelity'
 $requiresNet471TestsNow = ConvertTo-RequiredBoolean $RequiresNet471Tests 'RequiresNet471Tests'
 
+$requiresModelDoneNow = ConvertTo-RequiredBoolean $RequiresModelDone 'RequiresModelDone'
+$modelDone = ConvertTo-CiJobConclusion $ModelDoneResult 'model-done'
+$requiresKnownProblemsNow = ConvertTo-RequiredBoolean $RequiresKnownProblems 'RequiresKnownProblems'
+$knownProblems = ConvertTo-CiJobConclusion $KnownProblemsResult 'known-problem-lists'
+
 $source = ConvertTo-CiJobConclusion $SourceResult 'validation-source'
 $select = ConvertTo-CiJobConclusion $SelectResult 'select-shards'
 $build = ConvertTo-CiJobConclusion $BuildResult 'build'
@@ -166,6 +177,7 @@ if ($gateStage -eq [CiGateStage]::Validation) {
         if (-not $verdictIsEnforced -and ($requiresTestsNow -or $tests -ne [CiJobConclusion]::Skipped)) {
             Add-RequiredSuccess $requirements 'test-net10-sharded' $tests
         }
+        if ($requiresModelDoneNow) { Add-RequiredSuccess $requirements 'model-done' $modelDone }
         if ($requiresPaperFidelityNow) {
             Add-RequiredSuccess $requirements 'paper-fidelity-plan' $paperFidelityPlan
             # Only a plan that succeeded has a mode worth reading. A plan with nothing to run skips the
@@ -207,6 +219,11 @@ else {
             }
         }
     }
+}
+
+# Outside the reuse switch: reused test evidence says nothing about what this change added to a list.
+if ($gateStage -eq [CiGateStage]::Complete -and $requiresKnownProblemsNow) {
+    Add-RequiredSuccess $requirements 'known-problem-lists' $knownProblems
 }
 
 # Kept outside the reuse switch: neither FullReuse nor a diagnostic report can satisfy a GPU
