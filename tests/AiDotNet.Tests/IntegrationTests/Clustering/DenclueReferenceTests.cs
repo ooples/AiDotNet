@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
 using AiDotNet.Clustering.Density;
@@ -138,5 +139,32 @@ public class DenclueReferenceTests
         });
         model.Train(Matrix<T>(reference, "data"));
         return model;
+    }
+
+    /// <summary>
+    /// A file saved by 0.236.1, which standardized the rows: its attractors mean something else now, so it is refused with
+    /// what to do, and the model that was asked to load it stays as it was.
+    /// </summary>
+    [Fact(Timeout = 120000)]
+    public async Task AFileOfAnOlderRelease_IsRefusedAndLeavesTheModelAsItWas()
+    {
+        await Task.Yield();
+        var document = JObject.Parse(File.ReadAllText(Path.Combine(
+            AppContext.BaseDirectory, "IntegrationTests", "Clustering", "ReferenceData", "denclue_0.236.1.json")));
+        byte[] file = Convert.FromBase64String(document.Value<string>("file") ?? throw new InvalidDataException("No file."));
+        var data = new Matrix<double>(60, 3);
+        for (int i = 0; i < data.Rows; i++)
+        {
+            for (int j = 0; j < data.Columns; j++) data[i, j] = Math.Sin(0.37 * i + 1.3 * j) + 0.05 * i;
+        }
+
+        var model = new Denclue<double>();
+        model.Train(data);
+        var before = model.Predict(data).ToArray();
+
+        var refused = Assert.Throws<InvalidDataException>(() => model.Deserialize(file));
+
+        Assert.Contains("Refit the model and save it again", refused.Message);
+        Assert.Equal(before, model.Predict(data).ToArray());
     }
 }
