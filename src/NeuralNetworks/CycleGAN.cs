@@ -101,15 +101,21 @@ public partial class CycleGAN<T> : ImageTranslationModelLayoutBase<T>
     /// <summary>Gets the discriminator that judges images of domain B.</summary>
     public NeuralNetworkBase<T> DiscriminatorB { get; private set; }
 
+    /// <summary>Creates the published CycleGAN model and its default optimizers.</summary>
+    public CycleGAN() : this(null) { }
+
+    /// <summary>Creates the configured networks and their default Adam optimizers.</summary>
+    public CycleGAN(CycleGANOptions? options) : this(options, null, null) { }
+
     /// <summary>Creates CycleGAN with the networks that <paramref name="options"/> describe.</summary>
     /// <param name="options">The settings; the published ones when null. Domain A has the input channels, domain B the output channels.</param>
     /// <param name="generatorOptimizer">The optimizer of both generators; Adam with the configured rates when null.</param>
     /// <param name="discriminatorOptimizer">The optimizer of both discriminators; Adam with the configured rates when null.</param>
     /// <exception cref="ArgumentException">Thrown when a setting is out of its range or the settings do not fit together.</exception>
     public CycleGAN(
-        CycleGANOptions? options = null,
-        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? generatorOptimizer = null,
-        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? discriminatorOptimizer = null)
+        CycleGANOptions? options,
+        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? generatorOptimizer,
+        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? discriminatorOptimizer)
         : this(PublishedGenerator(options ??= new CycleGANOptions(), options.InputChannels, options.OutputChannels),
             PublishedGenerator(options, options.OutputChannels, options.InputChannels),
             ImageTranslationNetworks<T>.Discriminator(options, options.InputChannels),

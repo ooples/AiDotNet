@@ -1,3 +1,4 @@
+using AiDotNet.Attributes;
 using AiDotNet.Enums;
 
 namespace AiDotNet.NeuralNetworks.Options;
@@ -6,6 +7,7 @@ namespace AiDotNet.NeuralNetworks.Options;
 /// Settings of <see cref="Pix2Pix{T}"/>. The defaults are the published ones: a U-Net generator with dropout, a 70x70
 /// PatchGAN on the source and the judged image, batch normalization and an L1 weight of 100.
 /// </summary>
+[PaperDefault(nameof(L1Lambda), 100.0, Source = "Isola et al., Image-to-Image Translation with Conditional Adversarial Networks, section 4.2")]
 public class Pix2PixOptions : ImageTranslationGanOptions
 {
     /// <summary>Initializes the published settings.</summary>
