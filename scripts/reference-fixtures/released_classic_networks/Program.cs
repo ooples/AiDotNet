@@ -1,10 +1,11 @@
-// Writes a small trained CapsuleNetwork as the referenced AiDotNet release saves it, with that release's outputs.
+// Writes small trained networks as the referenced AiDotNet release saves them, with that release's outputs.
 // Run: dotnet run -c Release -p:ReleasedVersion=0.236.1 -- <output file>, and again with 0.237.1.
 using AiDotNet.ActivationFunctions;
 using AiDotNet.Enums;
 using AiDotNet.Interfaces;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
+using AiDotNet.NeuralNetworks.Options;
 using AiDotNet.Tensors.LinearAlgebra;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
@@ -32,13 +33,34 @@ var reconstruction = network.Predict(images).ToArray();
 Tensor<float> capsules = images;
 for (int i = 0; i < 3; i++) capsules = network.Layers[i].Forward(capsules);
 
-File.WriteAllText(args[0], new JObject
+var capsuleCase = new JObject
 {
-    ["release"] = typeof(CapsuleNetwork<float>).Assembly.GetName().Version?.ToString(),
     ["images"] = JArray.FromObject(images.ToArray()),
     ["capsules"] = JArray.FromObject(capsules.ToArray()),
     ["reconstruction"] = JArray.FromObject(reconstruction),
     ["useAuxiliaryLoss"] = network.UseAuxiliaryLoss,
     ["auxiliaryLossWeight"] = network.AuxiliaryLossWeight,
     ["saved"] = Convert.ToBase64String(network.Serialize()),
+};
+
+// An echo state network that takes one input of two values and gives one value.
+var echo = new EchoStateNetwork<double>(
+    new NeuralNetworkArchitecture<double>(InputType.OneDimensional, NeuralNetworkTaskType.Regression, inputSize: 2, outputSize: 1),
+    reservoirSize: 12, lossFunction: null, reservoirInputScalarActivation: null,
+    options: new EchoStateNetworkOptions { Seed = 5, Sparsity = 0.4, LeakingRate = 0.6 });
+double[][] inputs = [[0.5, -1.0], [1.5, 0.25], [-0.75, 2.0]];
+foreach (var row in inputs)
+    echo.Train(new Tensor<double>(new[] { 1, 2 }, new Vector<double>(row)), new Tensor<double>(new[] { 1, 1 }, new Vector<double>(new[] { row[0] - row[1] })));
+var echoCase = new JObject
+{
+    ["inputs"] = JArray.FromObject(inputs),
+    ["outputs"] = JArray.FromObject(inputs.Select(row => echo.Predict(new Tensor<double>(new[] { 1, 2 }, new Vector<double>(row)))[0]).ToArray()),
+    ["saved"] = Convert.ToBase64String(echo.Serialize()),
+};
+
+File.WriteAllText(args[0], new JObject
+{
+    ["release"] = typeof(CapsuleNetwork<float>).Assembly.GetName().Version?.ToString(),
+    ["capsuleNetwork"] = capsuleCase,
+    ["echoStateNetwork"] = echoCase,
 }.ToString(Formatting.None));

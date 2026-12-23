@@ -30466,3 +30466,6 @@ AiDotNet.NeuralNetworks.Options.CapsuleNetworkOptions.LearningRateDecaySteps.set
 AiDotNet.NeuralNetworks.Options.CapsuleNetworkOptions.MaxGradNorm.get -> double
 AiDotNet.NeuralNetworks.Options.CapsuleNetworkOptions.MaxGradNorm.set -> void
 AiDotNet.NeuralNetworks.Options.CapsuleNetworkOptions.Validate() -> void
+*REMOVED*override AiDotNet.NeuralNetworks.EchoStateNetwork<T>.ValidateCustomLayers(System.Collections.Generic.List<AiDotNet.Interfaces.ILayer<T>!>! layers) -> void
+override AiDotNet.NeuralNetworks.EchoStateNetwork<T>.OnMutableConstructorConfigurationRestored() -> void
+override AiDotNet.NeuralNetworks.EchoStateNetwork<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void

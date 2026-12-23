@@ -11,7 +11,7 @@ namespace AiDotNet.Tests.UnitTests.NeuralNetworks;
 /// <summary>
 /// Checks <see cref="CapsuleNetwork{T}"/> against Sabour et al. 2017 written out in PyTorch
 /// (tools/reference-data/capsule_network_reference.py), and files saved by earlier releases
-/// (scripts/reference-fixtures/released_capsule_network).
+/// (scripts/reference-fixtures/released_classic_networks).
 /// </summary>
 public class CapsuleNetworkPaperTests
 {
@@ -149,8 +149,9 @@ public class CapsuleNetworkPaperTests
     public async Task AFileFromAnEarlierRelease_LoadsWithItsSettings(string release)
     {
         await Task.Yield();
-        var saved = Fixture($"released_capsule_network_{release}.json");
-        Assert.Equal(release, string.Join(".", (saved.GetProperty("release").GetString() ?? string.Empty).Split('.').Take(3)));
+        var file = Fixture($"released_classic_networks_{release}.json");
+        var saved = file.GetProperty("capsuleNetwork");
+        Assert.Equal(release, string.Join(".", (file.GetProperty("release").GetString() ?? string.Empty).Split('.').Take(3)));
         var options = SmallOptions();
         options.LearningRate = 0.02;
         using var network = new CapsuleNetwork<float>(Architecture<float>(8, 2), options: options);

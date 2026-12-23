@@ -962,7 +962,6 @@ internal static class DefectBaselines
             "global::AiDotNet.NeuralNetworks.DenseNetNetwork<T>",
             "global::AiDotNet.NeuralNetworks.DifferentiableNeuralComputer<T>",
             "global::AiDotNet.NeuralNetworks.EagleLanguageModel<T>",
-            "global::AiDotNet.NeuralNetworks.EchoStateNetwork<T>",
             "global::AiDotNet.NeuralNetworks.EfficientNetNetwork<T>",
             "global::AiDotNet.NeuralNetworks.ExtremeLearningMachine<T>",
             "global::AiDotNet.NeuralNetworks.FalconMambaLanguageModel<T>",
