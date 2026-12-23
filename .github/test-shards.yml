@@ -1915,7 +1915,7 @@ shard:
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.FeedForwardCompiledMlpPredictTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.FlamingoOnnxContractTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.FlashAttentionLayerTransformerTrainingIssue1346Tests.|
-      FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.FTTransformerPaperTests.|
+      FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.FTTransformerNetworkPaperTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.Generation.TokenSamplerTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.Gpt4VisionWidthContractTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.ImageBindOnnxContractTests.|

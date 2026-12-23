@@ -18,7 +18,7 @@ namespace AiDotNet.Tests.UnitTests.NeuralNetworks;
 /// FTTransformerNetwork against the authors' rtdl_revisiting_models package: outputs, losses and weights over three AdamW
 /// steps. Fixture: tools/reference-data/ft_transformer_reference.py.
 /// </summary>
-public class FTTransformerPaperTests
+public class FTTransformerNetworkPaperTests
 {
     private static readonly Lazy<JsonElement> Fixture = new(() =>
     {

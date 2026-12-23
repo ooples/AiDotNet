@@ -17760,9 +17760,9 @@ public static partial class LayerHelper<T>
     /// <c>rtdl_revisiting_models</c> package.
     /// </remarks>
     public static IEnumerable<ILayer<T>> CreateDefaultFTTransformerLayers(
-        NeuralNetworkArchitecture<T> architecture, FTTransformerOptions<T>? options = null)
+        NeuralNetworkArchitecture<T> architecture, AiDotNet.Models.Options.FTTransformerOptions<T>? options = null)
     {
-        options ??= new FTTransformerOptions<T>();
+        options ??= new AiDotNet.Models.Options.FTTransformerOptions<T>();
         int columns = architecture.CalculatedInputSize, width = options.EmbeddingDimension, tokens = columns + 1;
         options.Validate(columns);
         int compressed = options.KeyValueCompressionRatio is double ratio ? Math.Max((int)(tokens * ratio), 1) : 0;
