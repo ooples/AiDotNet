@@ -21,7 +21,7 @@ import _fixture
 import _weight_start
 
 FIXTURE = "tests/AiDotNet.Tests/TransferLearning/ReferenceData/deep_coral_reference.json"
-SEED, FEATURES, HIDDEN, CLASSES, ROWS, TARGET_ROWS = 11, 3, 5, 3, 9, 7
+SEED, FEATURES, HIDDEN, CLASSES, ROWS, TARGET_ROWS = 11, 3, 5, 3, 10, 7
 CONFIG = dict(seed=SEED, hidden_units=HIDDEN, learning_rate=0.05, momentum=0.9, weight_decay=0.01, adaptation_weight=0.7,
               batch_size=4, max_iterations=5, hidden_dropout_rate=0.4, hidden_initial_deviation=0.6, output_initial_deviation=0.3,
               output_learning_rate_multiplier=3.0, bias_learning_rate_multiplier=2.0, learning_rate_decay_factor=0.5,

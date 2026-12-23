@@ -37,7 +37,7 @@ def write_json(path, data):
     temporary = f"{path}.{os.getpid()}.tmp"
     try:
         with open(temporary, "w", encoding="utf-8", newline="\n") as handle:
-            json.dump(data, handle)
+            json.dump(data, handle, allow_nan=False)  # a reference value that is not a number compares with nothing
         os.replace(temporary, path)
     except BaseException:
         if os.path.exists(temporary):
