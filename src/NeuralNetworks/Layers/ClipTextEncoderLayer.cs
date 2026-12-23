@@ -179,9 +179,11 @@ internal sealed partial class ClipTextEncoderLayer<T> : LayerBase<T>, IShapeCont
     /// <summary>
     /// The normalized final hidden states of <paramref name="ids"/>. <paramref name="attentionMask"/> (<c>[B, S]</c>,
     /// zero = padding) hides positions; <paramref name="hiddenStates"/>, when given, receives the embeddings and then
-    /// each block's output <c>[B, S, hidden]</c>, Hugging Face's <c>hidden_states</c>.
+    /// each block's output <c>[B, S, hidden]</c>, Hugging Face's <c>hidden_states</c>; <paramref name="branch"/>, when
+    /// given, is applied to both residual branches <c>[B · S, hidden]</c> of block i before they are added (stochastic depth).
     /// </summary>
-    internal Tensor<T> Encode(Tensor<T> ids, Tensor<T>? attentionMask, List<Tensor<T>>? hiddenStates)
+    internal Tensor<T> Encode(Tensor<T> ids, Tensor<T>? attentionMask, List<Tensor<T>>? hiddenStates,
+        Func<int, Tensor<T>, Tensor<T>>? branch = null)
     {
         if (ids.Rank is not (1 or 2))
             throw new ArgumentException($"CLIP's text encoder reads token ids [S] or [B, S]; got rank {ids.Rank}.", nameof(ids));
@@ -215,10 +217,12 @@ internal sealed partial class ClipTextEncoderLayer<T> : LayerBase<T>, IShapeCont
             var normed = _norm1[i].Forward(x);
             var attended = TextEncoderMath<T>.Attend(Engine, _query[i].Forward(normed), _key[i].Forward(normed), _value[i].Forward(normed),
                 batch, length, _numHeads, headWidth, 1.0 / Math.Sqrt(headWidth), bias, dropout, Random);
-            x = Engine.TensorAdd(x, _output[i].Forward(attended));
+            var residual = _output[i].Forward(attended);
+            x = Engine.TensorAdd(x, branch is null ? residual : branch(i, residual));
             var h = _fc1[i].Forward(_norm2[i].Forward(x));
             h = _quickGelu ? MultiHeadAttentionMath<T>.QuickGelu(h) : _siglip ? Engine.GELU(h) : _gelu.Activate(h);
-            x = Engine.TensorAdd(x, _fc2[i].Forward(h));
+            residual = _fc2[i].Forward(h);
+            x = Engine.TensorAdd(x, branch is null ? residual : branch(i, residual));
             hiddenStates?.Add(State(x));
         }
         x = _finalNorm.Forward(x);

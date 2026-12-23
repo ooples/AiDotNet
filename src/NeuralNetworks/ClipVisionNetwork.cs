@@ -99,7 +99,12 @@ internal sealed class ClipVisionNetwork<T>
     /// Every hidden state <c>[B, 1 + Patches, Hidden]</c> of normalized images <c>[B, Channels, ImageSize, ImageSize]</c>:
     /// entry 0 is the embeddings after the first LayerNorm, entry i the output of layer i.
     /// </summary>
-    public List<Tensor<T>> Forward(Tensor<T> images)
+    /// <param name="images">The normalized images.</param>
+    /// <param name="tokens">Chooses among the embedded tokens <c>[B, 1 + Patches, Hidden]</c> before the first LayerNorm
+    /// (OWLv2's token dropping); null keeps them all.</param>
+    /// <param name="branch">Applied to every residual branch of layer i before it is added (stochastic depth); null
+    /// leaves them as they are.</param>
+    public List<Tensor<T>> Forward(Tensor<T> images, Func<Tensor<T>, Tensor<T>>? tokens = null, Func<int, Tensor<T>, Tensor<T>>? branch = null)
     {
         var c = Configuration;
         int b = images.Shape[0], p = c.PatchSize;
@@ -110,17 +115,19 @@ internal sealed class ClipVisionNetwork<T>
         var cls = _engine.TensorBroadcastTo(_engine.Reshape(Value(ClassEmbedding), new[] { 1, 1, c.Hidden }), new[] { b, 1, c.Hidden });
         var x = _engine.TensorConcatenate(new[] { cls, patches }, 1);
         var positions = _engine.Reshape(Value(PositionEmbedding), new[] { 1, Patches + 1, c.Hidden });
-        x = Rows(PreNorm, _engine.TensorAdd(x, _engine.TensorBroadcastTo(positions, x._shape)));
+        x = _engine.TensorAdd(x, _engine.TensorBroadcastTo(positions, x._shape));
+        if (tokens is not null) x = tokens(x);
+        x = Rows(PreNorm, x);
         var states = new List<Tensor<T>> { x };
-        foreach (var layer in Layers)
+        for (int i = 0; i < Layers.Count; i++)
         {
-            x = Run(layer, x);
+            x = Run(Layers[i], x, i, branch);
             states.Add(x);
         }
         return states;
     }
 
-    private Tensor<T> Run(Layer layer, Tensor<T> x)
+    private Tensor<T> Run(Layer layer, Tensor<T> x, int index, Func<int, Tensor<T>, Tensor<T>>? branch)
     {
         var c = Configuration;
         int b = x.Shape[0], n = x.Shape[1], hd = c.Hidden / c.Heads;
@@ -134,11 +141,12 @@ internal sealed class ClipVisionNetwork<T>
         var probabilities = _engine.Softmax(_engine.BatchMatMul(q, _engine.TensorPermute(k, new[] { 0, 2, 1 })), axis: 2);
         var context = _engine.Reshape(_engine.TensorPermute(_engine.Reshape(_engine.BatchMatMul(probabilities, v), new[] { b, c.Heads, n, hd }),
             new[] { 0, 2, 1, 3 }), new[] { b, n, c.Hidden });
-        x = _engine.TensorAdd(x, Rows(layer.Output, context));
+        Tensor<T> Branch(Tensor<T> y) => branch is null ? y : branch(index, y);
+        x = _engine.TensorAdd(x, Branch(Rows(layer.Output, context)));
         var hidden = Rows(layer.Fc1, Rows(layer.Norm2, x));
         // quick_gelu: x · sigmoid(1.702 x).
         hidden = _engine.TensorMultiply(hidden, _engine.Sigmoid(_engine.TensorMultiplyScalar(hidden, NumOps.FromDouble(1.702))));
-        return _engine.TensorAdd(x, Rows(layer.Fc2, hidden));
+        return _engine.TensorAdd(x, Branch(Rows(layer.Fc2, hidden)));
     }
 
     /// <summary>Loads a Hugging Face <c>CLIPVisionModel</c> state dict (names after <paramref name="prefix"/>).</summary>

@@ -150,18 +150,7 @@ internal sealed class GroundingDinoLoss<T>
                 focalAlpha, focalGamma, boxCost, classCost, giouCost, dst));
 
         var scored = CvSelect(_engine.Reshape(logits, new[] { b * queries * width }), indices.ToArray());
-        var notY = _engine.TensorAddScalar(_engine.TensorNegate(y), NumOps.One);
-        // Binary cross-entropy with logits: log p = -softplus(-x), log(1 - p) = -softplus(x).
-        var crossEntropy = _engine.TensorAdd(_engine.TensorMultiply(y, _engine.Softplus(_engine.TensorNegate(scored))),
-            _engine.TensorMultiply(notY, _engine.Softplus(scored)));
-        var probability = _engine.Sigmoid(scored);
-        // 1 - p_t = p (1 - y) + (1 - p) y.
-        var oneMinusPt = _engine.TensorAdd(_engine.TensorMultiply(probability, notY),
-            _engine.TensorMultiply(_engine.TensorAddScalar(_engine.TensorNegate(probability), NumOps.One), y));
-        var alpha = _engine.TensorAddScalar(
-            _engine.TensorMultiplyScalar(y, NumOps.FromDouble((2.0 * FocalAlpha) - 1.0)),
-            NumOps.FromDouble(1.0 - FocalAlpha));
-        var focal = _engine.TensorMultiply(alpha, _engine.TensorMultiply(crossEntropy, _engine.TensorPower(oneMinusPt, NumOps.FromDouble(FocalGamma))));
+        var focal = SigmoidFocal(_engine, scored, y, FocalAlpha, FocalGamma);
         var classLoss = _engine.TensorMultiplyScalar(_engine.ReduceSum(focal, null), NumOps.FromDouble(1.0 / boxCount));
 
         // L1 and GIoU on the matched boxes.
@@ -184,7 +173,7 @@ internal sealed class GroundingDinoLoss<T>
             var actual = new Tensor<double>(gold.ToArray(), new[] { totalBoxes, 4 }).Cast<T>();
             boxLoss = _engine.TensorMultiplyScalar(_engine.ReduceSum(_engine.TensorAbs(_engine.TensorSubtract(matched, actual)), null),
                 NumOps.FromDouble(1.0 / boxCount));
-            giouLoss = _engine.TensorMultiplyScalar(_engine.ReduceSum(OneMinusGeneralizedIoU(Corners(matched), Corners(actual)), null),
+            giouLoss = _engine.TensorMultiplyScalar(_engine.ReduceSum(OneMinusGeneralizedIoU(_engine, Corners(_engine, matched), Corners(_engine, actual)), null),
                 NumOps.FromDouble(1.0 / boxCount));
         }
         if (terms is not null)
@@ -307,30 +296,50 @@ internal sealed class GroundingDinoLoss<T>
 
     /// <summary>1 − GIoU of corner boxes <c>[N, 4]</c>, on the tape, as the reference computes it (no epsilon; the
     /// engine's GIoU loss adds 1e-7 to the union and the hull).</summary>
-    private Tensor<T> OneMinusGeneralizedIoU(Tensor<T> a, Tensor<T> b)
+    internal static Tensor<T> OneMinusGeneralizedIoU(IEngine engine, Tensor<T> a, Tensor<T> b)
     {
         int n = a.Shape[0];
-        Tensor<T> Column(Tensor<T> x, int k) => _engine.TensorSlice(x, new[] { 0, k }, new[] { n, 1 });
-        Tensor<T> Min(Tensor<T> x, Tensor<T> y) => _engine.TensorNegate(_engine.TensorMax(_engine.TensorNegate(x), _engine.TensorNegate(y)));
+        Tensor<T> Column(Tensor<T> x, int k) => engine.TensorSlice(x, new[] { 0, k }, new[] { n, 1 });
+        Tensor<T> Min(Tensor<T> x, Tensor<T> y) => engine.TensorNegate(engine.TensorMax(engine.TensorNegate(x), engine.TensorNegate(y)));
         var (ax1, ay1, ax2, ay2) = (Column(a, 0), Column(a, 1), Column(a, 2), Column(a, 3));
         var (bx1, by1, bx2, by2) = (Column(b, 0), Column(b, 1), Column(b, 2), Column(b, 3));
-        var inter = _engine.TensorMultiply(_engine.ReLU(_engine.TensorSubtract(Min(ax2, bx2), _engine.TensorMax(ax1, bx1))),
-            _engine.ReLU(_engine.TensorSubtract(Min(ay2, by2), _engine.TensorMax(ay1, by1))));
-        var areaA = _engine.TensorMultiply(_engine.TensorSubtract(ax2, ax1), _engine.TensorSubtract(ay2, ay1));
-        var areaB = _engine.TensorMultiply(_engine.TensorSubtract(bx2, bx1), _engine.TensorSubtract(by2, by1));
-        var union = _engine.TensorSubtract(_engine.TensorAdd(areaA, areaB), inter);
-        var hull = _engine.TensorMultiply(_engine.TensorSubtract(_engine.TensorMax(ax2, bx2), Min(ax1, bx1)),
-            _engine.TensorSubtract(_engine.TensorMax(ay2, by2), Min(ay1, by1)));
-        var giou = _engine.TensorSubtract(_engine.TensorDivide(inter, union), _engine.TensorDivide(_engine.TensorSubtract(hull, union), hull));
-        return _engine.Reshape(_engine.ScalarMinusTensor(NumOps.One, giou), new[] { n });
+        var inter = engine.TensorMultiply(engine.ReLU(engine.TensorSubtract(Min(ax2, bx2), engine.TensorMax(ax1, bx1))),
+            engine.ReLU(engine.TensorSubtract(Min(ay2, by2), engine.TensorMax(ay1, by1))));
+        var areaA = engine.TensorMultiply(engine.TensorSubtract(ax2, ax1), engine.TensorSubtract(ay2, ay1));
+        var areaB = engine.TensorMultiply(engine.TensorSubtract(bx2, bx1), engine.TensorSubtract(by2, by1));
+        var union = engine.TensorSubtract(engine.TensorAdd(areaA, areaB), inter);
+        var hull = engine.TensorMultiply(engine.TensorSubtract(engine.TensorMax(ax2, bx2), Min(ax1, bx1)),
+            engine.TensorSubtract(engine.TensorMax(ay2, by2), Min(ay1, by1)));
+        var giou = engine.TensorSubtract(engine.TensorDivide(inter, union), engine.TensorDivide(engine.TensorSubtract(hull, union), hull));
+        return engine.Reshape(engine.ScalarMinusTensor(NumOps.One, giou), new[] { n });
     }
 
-    private Tensor<T> Corners(Tensor<T> boxes)
+    /// <summary>Boxes (cx, cy, w, h) <c>[N, 4]</c> as corners (x1, y1, x2, y2), on the tape.</summary>
+    internal static Tensor<T> Corners(IEngine engine, Tensor<T> boxes)
     {
         int count = boxes.Shape[0];
-        var centers = _engine.TensorSlice(boxes, new[] { 0, 0 }, new[] { count, 2 });
-        var half = _engine.TensorMultiplyScalar(_engine.TensorSlice(boxes, new[] { 0, 2 }, new[] { count, 2 }), NumOps.FromDouble(0.5));
-        return _engine.TensorConcatenate(new[] { _engine.TensorSubtract(centers, half), _engine.TensorAdd(centers, half) }, 1);
+        var centers = engine.TensorSlice(boxes, new[] { 0, 0 }, new[] { count, 2 });
+        var half = engine.TensorMultiplyScalar(engine.TensorSlice(boxes, new[] { 0, 2 }, new[] { count, 2 }), NumOps.FromDouble(0.5));
+        return engine.TensorConcatenate(new[] { engine.TensorSubtract(centers, half), engine.TensorAdd(centers, half) }, 1);
+    }
+
+    /// <summary>
+    /// The elementwise sigmoid focal loss (Lin et al. 2017) of <paramref name="logits"/> against targets
+    /// <paramref name="y"/> in 0..1, on the tape: alpha_t · (1 - p_t)^gamma · binary cross-entropy.
+    /// </summary>
+    internal static Tensor<T> SigmoidFocal(IEngine engine, Tensor<T> logits, Tensor<T> y, double focalAlpha, double focalGamma)
+    {
+        var notY = engine.TensorAddScalar(engine.TensorNegate(y), NumOps.One);
+        // Binary cross-entropy with logits: log p = -softplus(-x), log(1 - p) = -softplus(x).
+        var crossEntropy = engine.TensorAdd(engine.TensorMultiply(y, engine.Softplus(engine.TensorNegate(logits))),
+            engine.TensorMultiply(notY, engine.Softplus(logits)));
+        var probability = engine.Sigmoid(logits);
+        // 1 - p_t = p (1 - y) + (1 - p) y.
+        var oneMinusPt = engine.TensorAdd(engine.TensorMultiply(probability, notY),
+            engine.TensorMultiply(engine.TensorAddScalar(engine.TensorNegate(probability), NumOps.One), y));
+        var alpha = engine.TensorAddScalar(engine.TensorMultiplyScalar(y, NumOps.FromDouble((2.0 * focalAlpha) - 1.0)),
+            NumOps.FromDouble(1.0 - focalAlpha));
+        return engine.TensorMultiply(alpha, engine.TensorMultiply(crossEntropy, engine.TensorPower(oneMinusPt, NumOps.FromDouble(focalGamma))));
     }
 
     private static Tensor<T> CvSelect(Tensor<T> source, int[] rows) => AiDotNet.ComputerVision.CvTensorOps<T>.Select(source, rows, 0);
