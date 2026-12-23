@@ -41,6 +41,7 @@ public class ModelStartupService : IHostedService
     private readonly IModelRepository _modelRepository;
     private readonly ILogger<ModelStartupService> _logger;
     private readonly ServingOptions _options;
+    private readonly ITokenizerRegistry? _tokenizerRegistry;
 
     /// <summary>
     /// Initializes a new instance of the ModelStartupService.
@@ -48,10 +49,12 @@ public class ModelStartupService : IHostedService
     /// <param name="modelRepository">The model repository to register loaded models.</param>
     /// <param name="logger">Logger for diagnostics.</param>
     /// <param name="options">Serving options containing startup model configuration.</param>
+    /// <param name="tokenizerRegistry">Optional tokenizer registry for registering startup model tokenizers.</param>
     public ModelStartupService(
         IModelRepository modelRepository,
         ILogger<ModelStartupService> logger,
-        IOptions<ServingOptions> options)
+        IOptions<ServingOptions> options,
+        ITokenizerRegistry? tokenizerRegistry = null)
     {
         Guard.NotNull(modelRepository);
         _modelRepository = modelRepository;
@@ -60,6 +63,7 @@ public class ModelStartupService : IHostedService
         Guard.NotNull(options);
         Guard.NotNull(options.Value);
         _options = options.Value;
+        _tokenizerRegistry = tokenizerRegistry;
     }
 
     /// <summary>
@@ -231,12 +235,12 @@ public class ModelStartupService : IHostedService
     {
         if (modelConfig.EnableTextGeneration)
         {
-            LoadGenerativeModel<T>(modelConfig.Name, path, modelConfig.QuantizeKvCacheWeights,
-                modelConfig.EnablePagedKvCache, modelConfig.PagedKvCacheBlockSize);
+            LoadGenerativeModel<T>(modelConfig, path);
             return;
         }
 
         PredictionModelFile.Register<T>(_modelRepository, modelConfig.Name, path, _logger);
+        TryRegisterStartupTokenizer(modelConfig);
     }
 
     /// <summary>
@@ -244,8 +248,7 @@ public class ModelStartupService : IHostedService
     /// the KV-cached incremental generation path enabled (paged KV cache, per-request session
     /// isolation, and prompt-prefix sharing).
     /// </summary>
-    private void LoadGenerativeModel<T>(string name, string path, bool quantizeKvCacheWeights,
-        bool enablePagedKvCache, int pagedKvCacheBlockSize)
+    private void LoadGenerativeModel<T>(StartupModel modelConfig, string path)
     {
         using var _ = Helpers.ModelPersistenceGuard.InternalOperation();
 
@@ -255,30 +258,80 @@ public class ModelStartupService : IHostedService
         // ServableModelWrapper.BuildIncrementalModel).
         var servingConfig = new AiDotNet.Configuration.InferenceOptimizationConfig
         {
-            EnablePagedKVCache = enablePagedKvCache,
-            PagedKVCacheBlockSize = pagedKvCacheBlockSize,
+            EnablePagedKVCache = modelConfig.EnablePagedKvCache,
+            PagedKVCacheBlockSize = modelConfig.PagedKvCacheBlockSize,
         };
 
         var servableModel = ServableModelWrapper<T>.LoadServable(
             path,
-            name,
+            modelConfig.Name,
             enableBatching: true,
             enableSpeculativeDecoding: false,
             licenseKey: null,
             decryptionToken: null,
             enableTextGeneration: true,
-            quantizeKvCacheWeights: quantizeKvCacheWeights,
+            quantizeKvCacheWeights: modelConfig.QuantizeKvCacheWeights,
             servingInferenceConfig: servingConfig);
 
-        var success = _modelRepository.LoadModel(name, servableModel, path);
+        var success = _modelRepository.LoadModel(modelConfig.Name, servableModel, path);
         if (!success)
         {
-            throw new InvalidOperationException($"A model with name '{name}' already exists");
+            throw new InvalidOperationException($"A model with name '{modelConfig.Name}' already exists");
         }
+
+        TryRegisterStartupTokenizer(modelConfig);
 
         _logger.LogDebug(
             "Generative model '{Name}' registered (incremental generation: {Incremental}, quantized KV: {Quantized}, paged KV: {Paged}, block size: {BlockSize})",
-            name, servableModel.SupportsIncrementalGeneration, quantizeKvCacheWeights, enablePagedKvCache, pagedKvCacheBlockSize);
+            modelConfig.Name, servableModel.SupportsIncrementalGeneration, modelConfig.QuantizeKvCacheWeights,
+            modelConfig.EnablePagedKvCache, modelConfig.PagedKvCacheBlockSize);
+    }
+
+    private void TryRegisterStartupTokenizer(StartupModel modelConfig)
+    {
+        if (_tokenizerRegistry is null || string.IsNullOrWhiteSpace(modelConfig.TokenizerPath))
+        {
+            return;
+        }
+
+        try
+        {
+            var modelsRoot = Path.GetFullPath(_options.ModelDirectory);
+            if (!modelsRoot.EndsWith(Path.DirectorySeparatorChar.ToString()) &&
+                !modelsRoot.EndsWith(Path.AltDirectorySeparatorChar.ToString()))
+            {
+                modelsRoot += Path.DirectorySeparatorChar;
+            }
+
+            var resolved = Path.IsPathRooted(modelConfig.TokenizerPath)
+                ? Path.GetFullPath(modelConfig.TokenizerPath)
+                : Path.GetFullPath(Path.Combine(modelsRoot, modelConfig.TokenizerPath));
+
+            var comparison = System.Runtime.InteropServices.RuntimeInformation.IsOSPlatform(
+                System.Runtime.InteropServices.OSPlatform.Windows)
+                ? StringComparison.OrdinalIgnoreCase
+                : StringComparison.Ordinal;
+
+            if (!resolved.StartsWith(modelsRoot, comparison))
+            {
+                _logger.LogWarning(
+                    "Startup tokenizer path '{TokenizerPath}' for model '{Name}' resolves outside the allowed model directory; skipping tokenizer registration.",
+                    modelConfig.TokenizerPath, modelConfig.Name);
+                return;
+            }
+
+            _tokenizerRegistry.LoadAndRegister(modelConfig.Name, resolved);
+            _logger.LogInformation(
+                "Registered startup tokenizer for model '{Name}' from '{TokenizerPath}'",
+                modelConfig.Name, resolved);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(
+                ex,
+                "Failed to load startup tokenizer for model '{Name}' from '{TokenizerPath}'; model remains usable via token-ID endpoints.",
+                modelConfig.Name, modelConfig.TokenizerPath);
+        }
     }
 
     private static string ComputeFileSha256Hex(string path)
