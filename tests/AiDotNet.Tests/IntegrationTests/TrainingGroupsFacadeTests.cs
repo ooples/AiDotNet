@@ -10,15 +10,15 @@ using AiDotNet.NeuralNetworks;
 using AiDotNet.Optimizers;
 using AiDotNet.Tensors.LinearAlgebra;
 using Xunit;
+using RowData = AiDotNet.Models.Inputs.TrainingRowData<
+    double, AiDotNet.Tensors.LinearAlgebra.Tensor<double>, AiDotNet.Tensors.LinearAlgebra.Tensor<double>>;
 
 namespace AiDotNet.Tests.IntegrationTests;
 
 /// <summary>
-/// ConfigureTrainingGroups end-to-end: the facade's supervised path runs one model.Train call per
-/// query group per epoch instead of a single pooled fit — the shape learning-to-rank consumers need
-/// (one coherent cross-section, e.g. one trading date, per Train call). These tests prove (a) the
-/// grouped loop genuinely trains the network with row/target alignment preserved through the group
-/// slicing, and (b) malformed group indices fail loudly with an actionable message.
+/// Query groups end to end: a network trains once per query group per epoch instead of on pooled rows, which is what
+/// learning to rank needs (one coherent cross-section, such as one trading date, per Train call). The rows keep their
+/// targets, whole groups are held out in order, and unusable groups are an error.
 /// </summary>
 [Collection("NonParallelIntegration")]
 public sealed class TrainingGroupsFacadeTests
@@ -69,18 +69,8 @@ public sealed class TrainingGroupsFacadeTests
         return new NeuralNetwork<double>(architecture);
     }
 
-    private static IReadOnlyList<IReadOnlyList<int>> PartitionTrainingRows(int groupSize)
-    {
-        // Partition the TRAINING rows (post-split indices 0..TrainRows-1) into contiguous groups —
-        // each standing in for one date's cross-section.
-        var groups = new List<IReadOnlyList<int>>();
-        for (int start = 0; start < TrainRows; start += groupSize)
-        {
-            groups.Add(Enumerable.Range(start, Math.Min(groupSize, TrainRows - start)).ToArray());
-        }
-
-        return groups;
-    }
+    private static RowData Groups(int groupSize)
+        => new() { QueryGroups = Enumerable.Range(0, N).Select(row => row / groupSize).ToArray() };
 
     [Fact]
     public async Task Grouped_training_learns_with_row_target_alignment_preserved()
@@ -89,11 +79,10 @@ public sealed class TrainingGroupsFacadeTests
 
         var result = await new AiModelBuilder<double, Tensor<double>, Tensor<double>>()
             .ConfigureModel(BuildNet())
-            .ConfigureDataLoader(DataLoaders.FromTensors(x, y))
+            .ConfigureDataLoader(new InMemoryDataLoader<double, Tensor<double>, Tensor<double>>(x, y, Groups(groupSize: 10)))
             .ConfigureOptimizer(new AdamOptimizer<double, Tensor<double>, Tensor<double>>(
                 model: null,
                 options: new AdamOptimizerOptions<double, Tensor<double>, Tensor<double>> { MaxIterations = 60 }))
-            .ConfigureTrainingGroups(PartitionTrainingRows(groupSize: 10))
             .BuildAsync();
 
         // Probe across the input range: a trained net must be (1) non-constant and (2) monotonic
@@ -147,11 +136,10 @@ public sealed class TrainingGroupsFacadeTests
 
         var result = await new AiModelBuilder<double, Tensor<double>, Tensor<double>>()
             .ConfigureModel(BuildNet())
-            .ConfigureDataLoader(DataLoaders.FromTensors(xT, yT))
+            .ConfigureDataLoader(new InMemoryDataLoader<double, Tensor<double>, Tensor<double>>(xT, yT, Groups(groupSize: 10)))
             .ConfigureOptimizer(new AdamOptimizer<double, Tensor<double>, Tensor<double>>(
                 model: null,
                 options: new AdamOptimizerOptions<double, Tensor<double>, Tensor<double>> { MaxIterations = 250 }))
-            .ConfigureTrainingGroups(PartitionTrainingRows(groupSize: 10))
             .BuildAsync();
 
         // Probe within the training block's input range [0, 0.7): the function must be increasing
@@ -176,30 +164,26 @@ public sealed class TrainingGroupsFacadeTests
             $"preds=[{string.Join(", ", preds.Select(v => v.ToString("F3")))}]");
     }
 
-    [Fact]
-    public async Task Out_of_range_group_index_throws_actionable_error()
+    [Theory]
+    [InlineData(99)]
+    [InlineData(0)]
+    public async Task Unusable_groups_are_rejected(int entries)
     {
         var (x, y) = BuildLinearData();
+        var builder = new AiModelBuilder<double, Tensor<double>, Tensor<double>>().ConfigureModel(BuildNet());
 
-        // Index N is valid in the ORIGINAL data frame of reference but not in the post-split
-        // training set — exactly the mistake the message must explain.
-        var badGroups = new IReadOnlyList<int>[] { new[] { 0, 1, N } };
-
-        var ex = await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() =>
-            new AiModelBuilder<double, Tensor<double>, Tensor<double>>()
-                .ConfigureModel(BuildNet())
-                .ConfigureDataLoader(DataLoaders.FromTensors(x, y))
-                .ConfigureTrainingGroups(badGroups)
-                .BuildAsync());
-
-        Assert.Contains("training partition", ex.Message, StringComparison.Ordinal);
+        await Assert.ThrowsAsync<ArgumentException>(
+            () => builder.BuildAsync(x, y, new RowData { QueryGroups = new int[entries] }));
     }
 
     [Fact]
-    public void Empty_group_list_is_rejected_at_configuration_time()
+    public async Task A_split_needs_a_group_for_every_part()
     {
-        Assert.Throws<ArgumentException>(() =>
-            new AiModelBuilder<double, Tensor<double>, Tensor<double>>()
-                .ConfigureTrainingGroups(Array.Empty<IReadOnlyList<int>>()));
+        var (x, y) = BuildLinearData();
+        var builder = new AiModelBuilder<double, Tensor<double>, Tensor<double>>().ConfigureModel(BuildNet());
+
+        var error = await Assert.ThrowsAsync<ArgumentException>(() => builder.BuildAsync(x, y, Groups(groupSize: 50)));
+
+        Assert.Contains("3 query groups", error.Message, StringComparison.Ordinal);
     }
 }
