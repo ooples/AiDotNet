@@ -30497,14 +30497,9 @@ AiDotNet.Models.Options.TimeSeriesFoundationModelOptions.TimeSeriesFoundationMod
 AiDotNet.Models.Options.TimeSeriesFoundationModelOptions.TimeSeriesFoundationModelOptions(AiDotNet.Models.Options.TimeSeriesFoundationModelOptions! other) -> void
 override AiDotNet.Models.Options.TESTOptions<T>.Validate() -> void
 virtual AiDotNet.Models.Options.TimeSeriesFoundationModelOptions.Validate() -> void
-override AiDotNet.Clustering.Density.DBSCAN<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
-override AiDotNet.Clustering.Density.HDBSCAN<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
-override AiDotNet.Clustering.Density.OPTICS<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 override AiDotNet.Clustering.Hierarchical.AgglomerativeClustering<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 override AiDotNet.Clustering.Partitioning.AffinityPropagation<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 override AiDotNet.Clustering.Partitioning.FuzzyCMeans<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
-override AiDotNet.Clustering.Partitioning.KMeans<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
-override AiDotNet.Clustering.Partitioning.MiniBatchKMeans<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 override AiDotNet.Clustering.Spectral.SpectralClustering<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 AiDotNet.Clustering.Options.HierarchicalOptions<T>.ConnectivityPairs.get -> System.Collections.Generic.IReadOnlyList<(int Row1, int Row2)>?
 AiDotNet.Clustering.Options.HierarchicalOptions<T>.ConnectivityPairs.set -> void
@@ -30533,3 +30528,28 @@ override AiDotNet.Clustering.Hierarchical.BIRCH<T>.RegisterState(AiDotNet.Models
 *REMOVED*AiDotNet.Clustering.Hierarchical.BIRCH<T>.CFNode.IsLeaf.set -> void
 *REMOVED*AiDotNet.Clustering.Options.BIRCHOptions<T>.Copy.get -> bool
 *REMOVED*AiDotNet.Clustering.Options.BIRCHOptions<T>.Copy.set -> void
+AiDotNet.Clustering.Options.CUREOptions<T>.PartitionReduction.get -> double
+AiDotNet.Clustering.Options.CUREOptions<T>.PartitionReduction.set -> void
+AiDotNet.Clustering.Options.CUREOptions<T>.RemoveOutliers.get -> bool
+AiDotNet.Clustering.Options.CUREOptions<T>.RemoveOutliers.set -> void
+AiDotNet.Clustering.Options.CUREOptions<T>.MaxOutlierGroupSize.get -> int
+AiDotNet.Clustering.Options.CUREOptions<T>.MaxOutlierGroupSize.set -> void
+AiDotNet.Interfaces.IPartialFitModel<TInput>
+AiDotNet.Interfaces.IPartialFitModel<TInput>.PartialFit(TInput x) -> void
+AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>.PartialFit(TInput newData) -> void
+AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>.SupportsPartialFit.get -> bool
+AiDotNet.Clustering.Streaming.OnlineKMeans<T>.PartialFit(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x) -> void
+AiDotNet.Clustering.Options.BisectingKMeansOptions<T>.InitMethod.get -> AiDotNet.Clustering.Options.KMeansInitMethod
+AiDotNet.Clustering.Options.BisectingKMeansOptions<T>.InitMethod.set -> void
+AiDotNet.Clustering.Hierarchical.BisectingKMeans<T>.SupportsSampleWeights.get -> bool
+AiDotNet.Clustering.Hierarchical.BisectingKMeans<T>.Train(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y, AiDotNet.Tensors.LinearAlgebra.Vector<T>! sampleWeights) -> void
+AiDotNet.Clustering.Hierarchical.BisectionNode.Label.get -> int?
+AiDotNet.Clustering.Hierarchical.BisectionNode.Label.set -> void
+*REMOVED*AiDotNet.Clustering.Options.BisectingKMeansOptions<T>.NumBisectionTrials.get -> int
+*REMOVED*AiDotNet.Clustering.Options.BisectingKMeansOptions<T>.NumBisectionTrials.set -> void
+AiDotNet.Clustering.Options.MeanShiftOptions<T>.Seeds.get -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>?
+AiDotNet.Clustering.Options.MeanShiftOptions<T>.Seeds.set -> void
+AiDotNet.Clustering.Options.MeanShiftOptions<T>.MaxIterations.get -> int
+AiDotNet.Clustering.Options.MeanShiftOptions<T>.MaxIterations.set -> void
+AiDotNet.Clustering.Options.MeanShiftOptions<T>.Tolerance.get -> double
+AiDotNet.Clustering.Options.MeanShiftOptions<T>.Tolerance.set -> void

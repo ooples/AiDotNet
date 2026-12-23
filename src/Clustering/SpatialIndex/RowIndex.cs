@@ -191,7 +191,7 @@ internal sealed class RowIndex
     /// Threads for a job count: positive as given, -1 every processor, -2 all but one, and so on (joblib's rule). A scan
     /// of every row uses every processor when left at 1, as scikit-learn's brute-force search does.
     /// </summary>
-    private int Threads(int jobs)
+    public int Threads(int jobs)
     {
         if (jobs == 0) throw new ArgumentOutOfRangeException(nameof(jobs), jobs, "The number of jobs cannot be 0.");
         if (_metric.IsCustom) return 1;
