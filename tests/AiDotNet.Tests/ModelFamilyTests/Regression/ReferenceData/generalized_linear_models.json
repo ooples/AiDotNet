@@ -1,0 +1,2837 @@
+{
+ "versions": {
+  "sklearn": "1.10.0",
+  "statsmodels": "0.15.0",
+  "numpy": "2.5.5"
+ },
+ "x": [
+  [
+   2.062739,
+   16.621689,
+   0.000285
+  ],
+  [
+   2.743035,
+   21.015693,
+   0.012569
+  ],
+  [
+   2.439214,
+   17.683462,
+   0.01586
+  ],
+  [
+   1.063018,
+   20.636342,
+   0.01026
+  ],
+  [
+   1.250416,
+   14.064027,
+   0.014517
+  ],
+  [
+   2.683884,
+   17.103492,
+   0.004528
+  ],
+  [
+   0.513163,
+   19.01902,
+   0.00397
+  ],
+  [
+   2.553071,
+   24.493819,
+   0.007263
+  ],
+  [
+   2.492674,
+   25.72611,
+   0.003588
+  ],
+  [
+   1.669837,
+   13.382361,
+   0.006921
+  ],
+  [
+   1.257581,
+   16.026788,
+   0.018962
+  ],
+  [
+   1.196064,
+   23.234517,
+   0.011467
+  ],
+  [
+   1.137174,
+   10.037901,
+   0.006801
+  ],
+  [
+   1.612691,
+   17.684151,
+   0.00543
+  ],
+  [
+   1.761371,
+   19.513565,
+   0.019041
+  ],
+  [
+   1.883743,
+   26.285075,
+   0.00889
+  ],
+  [
+   2.988751,
+   23.44702,
+   0.019608
+  ],
+  [
+   2.481655,
+   18.363933,
+   0.01031
+  ],
+  [
+   2.055448,
+   18.157121,
+   0.010423
+  ],
+  [
+   2.9724,
+   18.749023,
+   0.017931
+  ],
+  [
+   1.038272,
+   27.617647,
+   0.014855
+  ],
+  [
+   0.90053,
+   17.859875,
+   0.011613
+  ],
+  [
+   2.031349,
+   18.481598,
+   0.008533
+  ],
+  [
+   0.609855,
+   21.762945,
+   0.017564
+  ],
+  [
+   0.589201,
+   19.396148,
+   0.008233
+  ],
+  [
+   1.787222,
+   19.013579,
+   0.018455
+  ],
+  [
+   1.665515,
+   14.429664,
+   0.001374
+  ],
+  [
+   2.792919,
+   19.942393,
+   0.0086
+  ],
+  [
+   2.073066,
+   17.782094,
+   0.01039
+  ],
+  [
+   1.785294,
+   25.830639,
+   0.019019
+  ],
+  [
+   1.742184,
+   23.265443,
+   0.00502
+  ],
+  [
+   1.118787,
+   19.879282,
+   0.016121
+  ],
+  [
+   0.529485,
+   23.341905,
+   0.013529
+  ],
+  [
+   0.981005,
+   18.300652,
+   0.014342
+  ],
+  [
+   2.23008,
+   25.260632,
+   0.012592
+  ],
+  [
+   1.001517,
+   19.973002,
+   0.019431
+  ],
+  [
+   1.423841,
+   22.916912,
+   0.006654
+  ],
+  [
+   0.509336,
+   13.545534,
+   0.007966
+  ],
+  [
+   2.575119,
+   21.7334,
+   0.004058
+  ],
+  [
+   0.886153,
+   11.558979,
+   0.001014
+  ],
+  [
+   1.168998,
+   9.823355,
+   0.004258
+  ],
+  [
+   2.70083,
+   18.477616,
+   0.018309
+  ],
+  [
+   1.774477,
+   15.500362,
+   0.016803
+  ],
+  [
+   2.617876,
+   20.820264,
+   0.002248
+  ],
+  [
+   2.099293,
+   31.223783,
+   0.012076
+  ],
+  [
+   2.354427,
+   15.841384,
+   0.009584
+  ],
+  [
+   0.728739,
+   16.880282,
+   0.011894
+  ],
+  [
+   1.85286,
+   21.02702,
+   0.013186
+  ],
+  [
+   1.769431,
+   22.465066,
+   0.006133
+  ],
+  [
+   2.678348,
+   19.11797,
+   0.019227
+  ],
+  [
+   1.40316,
+   18.970348,
+   0.009317
+  ],
+  [
+   1.99546,
+   23.512315,
+   0.012562
+  ],
+  [
+   0.648129,
+   22.599538,
+   0.012705
+  ],
+  [
+   1.46908,
+   14.831621,
+   0.003678
+  ],
+  [
+   1.307591,
+   19.604093,
+   0.001237
+  ],
+  [
+   0.875499,
+   20.176434,
+   0.00823
+  ],
+  [
+   2.540845,
+   14.727577,
+   0.015281
+  ],
+  [
+   1.448615,
+   21.299196,
+   0.016304
+  ],
+  [
+   2.94687,
+   15.710218,
+   0.0146
+  ],
+  [
+   1.974979,
+   24.860334,
+   0.002264
+  ]
+ ],
+ "weights": [
+  3.5,
+  0.0,
+  3.5,
+  1.0,
+  0.5,
+  1.0,
+  0.0,
+  1.0,
+  2.0,
+  0.5,
+  3.5,
+  2.0,
+  0.5,
+  0.5,
+  2.0,
+  0.5,
+  3.5,
+  1.0,
+  2.0,
+  3.5,
+  3.5,
+  0.5,
+  1.0,
+  2.0,
+  1.0,
+  0.5,
+  2.0,
+  3.5,
+  1.0,
+  0.5,
+  2.0,
+  1.0,
+  0.5,
+  3.5,
+  2.0,
+  2.0,
+  3.5,
+  0.0,
+  3.5,
+  0.0,
+  0.0,
+  3.5,
+  0.5,
+  0.0,
+  2.0,
+  0.5,
+  1.0,
+  3.5,
+  1.0,
+  0.0,
+  2.0,
+  0.0,
+  0.5,
+  0.5,
+  3.5,
+  0.0,
+  1.0,
+  1.0,
+  1.0,
+  1.0
+ ],
+ "repeats": [
+  0,
+  1,
+  2,
+  3,
+  0,
+  1,
+  2,
+  3,
+  0,
+  1,
+  2,
+  3,
+  0,
+  1,
+  2,
+  3,
+  0,
+  1,
+  2,
+  3,
+  0,
+  1,
+  2,
+  3,
+  0,
+  1,
+  2,
+  3,
+  0,
+  1,
+  2,
+  3,
+  0,
+  1,
+  2,
+  3,
+  0,
+  1,
+  2,
+  3,
+  0,
+  1,
+  2,
+  3,
+  0,
+  1,
+  2,
+  3,
+  0,
+  1,
+  2,
+  3,
+  0,
+  1,
+  2,
+  3,
+  0,
+  1,
+  2,
+  3
+ ],
+ "targets": {
+  "counts": [
+   5.0,
+   1.0,
+   2.0,
+   1.0,
+   2.0,
+   0.0,
+   2.0,
+   4.0,
+   0.0,
+   3.0,
+   2.0,
+   3.0,
+   1.0,
+   3.0,
+   2.0,
+   4.0,
+   4.0,
+   4.0,
+   3.0,
+   5.0,
+   1.0,
+   1.0,
+   1.0,
+   2.0,
+   0.0,
+   2.0,
+   1.0,
+   5.0,
+   4.0,
+   5.0,
+   2.0,
+   3.0,
+   0.0,
+   2.0,
+   7.0,
+   4.0,
+   1.0,
+   2.0,
+   5.0,
+   0.0,
+   2.0,
+   4.0,
+   2.0,
+   3.0,
+   3.0,
+   1.0,
+   1.0,
+   2.0,
+   4.0,
+   2.0,
+   1.0,
+   3.0,
+   1.0,
+   2.0,
+   2.0,
+   2.0,
+   4.0,
+   3.0,
+   4.0,
+   1.0
+  ],
+  "spread": [
+   9.0,
+   8.0,
+   11.0,
+   32.0,
+   6.0,
+   4.0,
+   6.0,
+   5.0,
+   3.0,
+   1.0,
+   8.0,
+   9.0,
+   3.0,
+   10.0,
+   1.0,
+   3.0,
+   4.0,
+   10.0,
+   7.0,
+   8.0,
+   4.0,
+   8.0,
+   20.0,
+   13.0,
+   3.0,
+   13.0,
+   3.0,
+   7.0,
+   4.0,
+   13.0,
+   8.0,
+   5.0,
+   7.0,
+   2.0,
+   5.0,
+   5.0,
+   16.0,
+   2.0,
+   0.0,
+   3.0,
+   5.0,
+   2.0,
+   10.0,
+   4.0,
+   4.0,
+   26.0,
+   4.0,
+   3.0,
+   15.0,
+   27.0,
+   6.0,
+   7.0,
+   5.0,
+   0.0,
+   7.0,
+   3.0,
+   4.0,
+   4.0,
+   10.0,
+   4.0
+  ],
+  "positive": [
+   0.718192,
+   3.396368,
+   3.900463,
+   2.254216,
+   2.34313,
+   8.94681,
+   0.918484,
+   3.8527199999999997,
+   1.7241630000000001,
+   1.307701,
+   2.033991,
+   0.751692,
+   2.1218389999999996,
+   0.6535650000000001,
+   4.442314,
+   1.956582,
+   6.309978,
+   1.601914,
+   5.265319,
+   8.310842,
+   2.662241,
+   1.627743,
+   3.635281,
+   1.665273,
+   2.4241949999999997,
+   1.027969,
+   1.906188,
+   6.110767,
+   4.046309,
+   4.07808,
+   2.6581249999999996,
+   2.2939499999999997,
+   0.858525,
+   2.4716489999999998,
+   2.1059759999999996,
+   1.922282,
+   1.584628,
+   1.463168,
+   1.468089,
+   2.014108,
+   2.035377,
+   7.50159,
+   7.561019,
+   3.587906,
+   2.334174,
+   1.418832,
+   1.6554470000000001,
+   2.7981879999999997,
+   2.2284279999999996,
+   4.480041,
+   1.485129,
+   3.8845609999999997,
+   1.622526,
+   3.0500619999999996,
+   0.997416,
+   1.766429,
+   7.092359,
+   4.151901,
+   2.4145969999999997,
+   1.696512
+  ],
+  "amounts": [
+   0.0,
+   3.396368,
+   3.900463,
+   2.254216,
+   0.0,
+   8.94681,
+   0.918484,
+   0.0,
+   0.0,
+   0.0,
+   2.033991,
+   0.751692,
+   2.1218389999999996,
+   0.0,
+   4.442314,
+   0.0,
+   6.309978,
+   1.601914,
+   5.265319,
+   8.310842,
+   2.662241,
+   0.0,
+   3.635281,
+   0.0,
+   2.4241949999999997,
+   1.027969,
+   1.906188,
+   6.110767,
+   0.0,
+   4.07808,
+   2.6581249999999996,
+   2.2939499999999997,
+   0.858525,
+   0.0,
+   0.0,
+   1.922282,
+   0.0,
+   1.463168,
+   1.468089,
+   2.014108,
+   2.035377,
+   7.50159,
+   0.0,
+   3.587906,
+   0.0,
+   1.418832,
+   1.6554470000000001,
+   2.7981879999999997,
+   2.2284279999999996,
+   0.0,
+   1.485129,
+   0.0,
+   0.0,
+   0.0,
+   0.997416,
+   1.766429,
+   0.0,
+   0.0,
+   0.0,
+   0.0
+  ],
+  "mild": [
+   1.192263,
+   1.035159,
+   1.034916,
+   1.285109,
+   1.437348,
+   1.248944,
+   1.328877,
+   1.132914,
+   1.165836,
+   1.109064,
+   1.426645,
+   1.178187,
+   1.292424,
+   1.676821,
+   1.090177,
+   1.14715,
+   1.005572,
+   1.315702,
+   1.200486,
+   0.965712,
+   0.976861,
+   1.288432,
+   1.504905,
+   1.177363,
+   1.588861,
+   1.1124,
+   1.174644,
+   0.912614,
+   1.215274,
+   1.184464,
+   1.227086,
+   1.037758,
+   1.245453,
+   1.370337,
+   1.086845,
+   1.335507,
+   1.56165,
+   1.313735,
+   1.521703,
+   1.380045,
+   1.477452,
+   1.129237,
+   1.366482,
+   1.154966,
+   1.121077,
+   1.221719,
+   1.460123,
+   1.269664,
+   1.237518,
+   1.23636,
+   1.496812,
+   1.106115,
+   1.249902,
+   1.293074,
+   1.261066,
+   1.270654,
+   1.205799,
+   1.32908,
+   1.083566,
+   1.268851
+  ]
+ },
+ "cases": [
+  {
+   "source": "sklearn",
+   "model": "Poisson",
+   "target": "counts",
+   "power": 1.0,
+   "link": "Log",
+   "l1": 0.0,
+   "l2": 0.6,
+   "weighted": false,
+   "intercept": true,
+   "alpha": null,
+   "coefficients": [
+    0.4007968378984607,
+    0.020486677614051037,
+    0.13472781441685044
+   ],
+   "interceptValue": -0.2509712016026217,
+   "dispersion": null
+  },
+  {
+   "source": "sklearn",
+   "model": "Gamma",
+   "target": "positive",
+   "power": 2.0,
+   "link": "Log",
+   "l1": 0.0,
+   "l2": 0.6,
+   "weighted": false,
+   "intercept": true,
+   "alpha": null,
+   "coefficients": [
+    0.5210572401612836,
+    -0.017614546715219885,
+    0.11208614660903386
+   ],
+   "interceptValue": 0.43717776162857247,
+   "dispersion": null
+  },
+  {
+   "source": "sklearn",
+   "model": "InverseGaussian",
+   "target": "positive",
+   "power": 3.0,
+   "link": "Log",
+   "l1": 0.0,
+   "l2": 0.6,
+   "weighted": false,
+   "intercept": true,
+   "alpha": null,
+   "coefficients": [
+    0.48735917473809437,
+    -0.013408840529157173,
+    0.04030736212071032
+   ],
+   "interceptValue": 0.4059550098405403,
+   "dispersion": null
+  },
+  {
+   "source": "sklearn",
+   "model": "Tweedie",
+   "target": "amounts",
+   "power": 1.5,
+   "link": "Log",
+   "l1": 0.0,
+   "l2": 0.6,
+   "weighted": false,
+   "intercept": true,
+   "alpha": null,
+   "coefficients": [
+    0.5818128873346297,
+    -0.03201191225589201,
+    0.1165476187617966
+   ],
+   "interceptValue": 0.1351516326513274,
+   "dispersion": null
+  },
+  {
+   "source": "sklearn",
+   "model": "Tweedie",
+   "target": "amounts",
+   "power": 0.0,
+   "link": "Log",
+   "l1": 0.0,
+   "l2": 0.6,
+   "weighted": false,
+   "intercept": true,
+   "alpha": null,
+   "coefficients": [
+    0.887738225583406,
+    -0.02190475695817362,
+    0.23233499498190313
+   ],
+   "interceptValue": -0.7294671382394023,
+   "dispersion": null
+  },
+  {
+   "source": "sklearn",
+   "model": "Poisson",
+   "target": "counts",
+   "power": 1.0,
+   "link": "Log",
+   "l1": 0.0,
+   "l2": 60.0,
+   "weighted": false,
+   "intercept": true,
+   "alpha": null,
+   "coefficients": [
+    0.22064566261040638,
+    0.023400871749900545,
+    0.0014970719514307033
+   ],
+   "interceptValue": 0.032849503423403724,
+   "dispersion": null
+  },
+  {
+   "source": "sklearn",
+   "model": "Gamma",
+   "target": "positive",
+   "power": 2.0,
+   "link": "Log",
+   "l1": 0.0,
+   "l2": 60.0,
+   "weighted": false,
+   "intercept": true,
+   "alpha": null,
+   "coefficients": [
+    0.18336619946480054,
+    -0.011504489968631269,
+    0.001264180949980993
+   ],
+   "interceptValue": 0.9334479058919045,
+   "dispersion": null
+  },
+  {
+   "source": "sklearn",
+   "model": "InverseGaussian",
+   "target": "positive",
+   "power": 3.0,
+   "link": "Log",
+   "l1": 0.0,
+   "l2": 60.0,
+   "weighted": false,
+   "intercept": true,
+   "alpha": null,
+   "coefficients": [
+    0.08355087253111944,
+    -0.009175580910831602,
+    0.00045925550210523325
+   ],
+   "interceptValue": 1.0612626208819205,
+   "dispersion": null
+  },
+  {
+   "source": "sklearn",
+   "model": "Tweedie",
+   "target": "amounts",
+   "power": 1.5,
+   "link": "Log",
+   "l1": 0.0,
+   "l2": 60.0,
+   "weighted": false,
+   "intercept": true,
+   "alpha": null,
+   "coefficients": [
+    0.2505874142600115,
+    -0.02257332553151613,
+    0.0014011596431903622
+   ],
+   "interceptValue": 0.5743483798153262,
+   "dispersion": null
+  },
+  {
+   "source": "sklearn",
+   "model": "Tweedie",
+   "target": "amounts",
+   "power": 0.0,
+   "link": "Log",
+   "l1": 0.0,
+   "l2": 60.0,
+   "weighted": false,
+   "intercept": true,
+   "alpha": null,
+   "coefficients": [
+    0.48187510618179685,
+    -0.02012273179535966,
+    0.003824772804987981
+   ],
+   "interceptValue": 0.16101295746648173,
+   "dispersion": null
+  },
+  {
+   "source": "statsmodels",
+   "model": "Poisson",
+   "target": "counts",
+   "power": 1.0,
+   "link": "Log",
+   "l1": 0.0,
+   "l2": 0.0,
+   "weighted": false,
+   "intercept": true,
+   "alpha": null,
+   "coefficients": [
+    0.38976427195809316,
+    0.01887456363766498,
+    17.95427648702166
+   ],
+   "interceptValue": -0.3952908131994503,
+   "dispersion": null
+  },
+  {
+   "source": "statsmodels",
+   "model": "Gamma",
+   "target": "positive",
+   "power": 2.0,
+   "link": "Log",
+   "l1": 0.0,
+   "l2": 0.0,
+   "weighted": false,
+   "intercept": true,
+   "alpha": null,
+   "coefficients": [
+    0.5106366456689748,
+    -0.02745441638945933,
+    39.0798973122198
+   ],
+   "interceptValue": 0.21094042405280797,
+   "dispersion": 0.1920293891319071
+  },
+  {
+   "source": "statsmodels",
+   "model": "Gamma",
+   "target": "positive",
+   "power": 2.0,
+   "link": "Inverse",
+   "l1": 0.0,
+   "l2": 0.0,
+   "weighted": false,
+   "intercept": true,
+   "alpha": null,
+   "coefficients": [
+    -0.1606633614220009,
+    0.007491739443156811,
+    -10.189036066603919
+   ],
+   "interceptValue": 0.6416766583361784,
+   "dispersion": 0.2180447910442544
+  },
+  {
+   "source": "statsmodels",
+   "model": "Gamma",
+   "target": "positive",
+   "power": 2.0,
+   "link": "Identity",
+   "l1": 0.0,
+   "l2": 0.0,
+   "weighted": false,
+   "intercept": true,
+   "alpha": null,
+   "coefficients": [
+    1.1846547831046812,
+    -0.07938832445488045,
+    103.0799125281959
+   ],
+   "interceptValue": 1.2643927857980461,
+   "dispersion": 0.20779055442331737
+  },
+  {
+   "source": "statsmodels",
+   "model": "InverseGaussian",
+   "target": "positive",
+   "power": 3.0,
+   "link": "Log",
+   "l1": 0.0,
+   "l2": 0.0,
+   "weighted": false,
+   "intercept": true,
+   "alpha": null,
+   "coefficients": [
+    0.49698340899014115,
+    -0.029016410803832778,
+    41.009851601078104
+   ],
+   "interceptValue": 0.24378920511569785,
+   "dispersion": 0.07123765630881926
+  },
+  {
+   "source": "statsmodels",
+   "model": "InverseGaussian",
+   "target": "mild",
+   "power": 3.0,
+   "link": "InverseSquared",
+   "l1": 0.0,
+   "l2": 0.0,
+   "weighted": false,
+   "intercept": true,
+   "alpha": null,
+   "coefficients": [
+    -0.04714065004074623,
+    -0.0038935840292837684,
+    -3.3895296748441863
+   ],
+   "interceptValue": -0.1341521617071274,
+   "dispersion": 0.010030235594925257
+  },
+  {
+   "source": "statsmodels",
+   "model": "InverseGaussian",
+   "target": "mild",
+   "power": 3.0,
+   "link": "Inverse",
+   "l1": 0.0,
+   "l2": 0.0,
+   "weighted": false,
+   "intercept": true,
+   "alpha": null,
+   "coefficients": [
+    0.05996685569739475,
+    0.0052729455992592544,
+    4.479329315602738
+   ],
+   "interceptValue": 0.5534345384073145,
+   "dispersion": 0.009845523846319487
+  },
+  {
+   "source": "statsmodels",
+   "model": "InverseGaussian",
+   "target": "positive",
+   "power": 3.0,
+   "link": "Identity",
+   "l1": 0.0,
+   "l2": 0.0,
+   "weighted": false,
+   "intercept": true,
+   "alpha": null,
+   "coefficients": [
+    1.0630377235776693,
+    -0.0775695390867214,
+    98.80729228252034
+   ],
+   "interceptValue": 1.4144702992693665,
+   "dispersion": 0.07748207416064132
+  },
+  {
+   "source": "statsmodels",
+   "model": "Tweedie",
+   "target": "amounts",
+   "power": 1.5,
+   "link": "Log",
+   "l1": 0.0,
+   "l2": 0.0,
+   "weighted": false,
+   "intercept": true,
+   "alpha": null,
+   "coefficients": [
+    0.5618417607750402,
+    -0.04252814774997733,
+    28.848065096102236
+   ],
+   "interceptValue": 0.05597848830185309,
+   "dispersion": 1.2877870715479685
+  },
+  {
+   "source": "statsmodels",
+   "model": "Tweedie",
+   "target": "amounts",
+   "power": 1.5,
+   "link": "Power",
+   "l1": 0.0,
+   "l2": 0.0,
+   "weighted": false,
+   "intercept": true,
+   "alpha": null,
+   "coefficients": [
+    -0.22242470597123384,
+    0.0116491053162328,
+    -8.268206919878619
+   ],
+   "interceptValue": 1.0433963098577914,
+   "dispersion": 1.2606562768877847
+  },
+  {
+   "source": "statsmodels",
+   "model": "Tweedie",
+   "target": "amounts",
+   "power": 1.5,
+   "link": "Identity",
+   "l1": 0.0,
+   "l2": 0.0,
+   "weighted": false,
+   "intercept": true,
+   "alpha": null,
+   "coefficients": [
+    0.7100963057066745,
+    -0.08994028498932152,
+    62.32084713049294
+   ],
+   "interceptValue": 1.6842857366794743,
+   "dispersion": 1.4076211782224701
+  },
+  {
+   "source": "statsmodels",
+   "model": "Tweedie",
+   "target": "counts",
+   "power": 1.0,
+   "link": "Power",
+   "l1": 0.0,
+   "l2": 0.0,
+   "weighted": false,
+   "intercept": true,
+   "alpha": null,
+   "coefficients": [
+    0.38976427195809316,
+    0.01887456363766498,
+    17.95427648702166
+   ],
+   "interceptValue": -0.3952908131994503,
+   "dispersion": 0.739539874290232
+  },
+  {
+   "source": "statsmodels",
+   "model": "Tweedie",
+   "target": "positive",
+   "power": 2.0,
+   "link": "Power",
+   "l1": 0.0,
+   "l2": 0.0,
+   "weighted": false,
+   "intercept": true,
+   "alpha": null,
+   "coefficients": [
+    -0.1606633614220009,
+    0.007491739443156811,
+    -10.189036066603919
+   ],
+   "interceptValue": 0.6416766583361784,
+   "dispersion": 0.2180447910442544
+  },
+  {
+   "source": "statsmodels",
+   "model": "Tweedie",
+   "target": "amounts",
+   "power": 0.0,
+   "link": "Identity",
+   "l1": 0.0,
+   "l2": 0.0,
+   "weighted": false,
+   "intercept": true,
+   "alpha": null,
+   "coefficients": [
+    1.1556510363293915,
+    -0.06792884350906521,
+    61.436316892398196
+   ],
+   "interceptValue": 0.5172554357594987,
+   "dispersion": 4.206082512857903
+  },
+  {
+   "source": "statsmodels",
+   "model": "NegativeBinomial",
+   "target": "spread",
+   "power": 1.0,
+   "link": "Log",
+   "l1": 0.0,
+   "l2": 0.0,
+   "weighted": false,
+   "intercept": true,
+   "alpha": 0.3,
+   "coefficients": [
+    0.10020283781048415,
+    0.0054855540434210134,
+    25.166909753258125
+   ],
+   "interceptValue": 1.42951204169288,
+   "dispersion": 0.3
+  },
+  {
+   "source": "statsmodels",
+   "model": "NegativeBinomial",
+   "target": "spread",
+   "power": 1.0,
+   "link": "Log",
+   "l1": 0.0,
+   "l2": 0.0,
+   "weighted": false,
+   "intercept": true,
+   "alpha": 1.0,
+   "coefficients": [
+    0.10230217278469286,
+    0.007289020474656127,
+    25.43372871112193
+   ],
+   "interceptValue": 1.3875756337656449,
+   "dispersion": 1.0
+  },
+  {
+   "source": "sklearn",
+   "model": "Poisson",
+   "target": "counts",
+   "power": 1.0,
+   "link": "Log",
+   "l1": 0.0,
+   "l2": 0.6,
+   "weighted": false,
+   "intercept": false,
+   "alpha": null,
+   "coefficients": [
+    0.37383375429377874,
+    0.010940226993085436,
+    0.11942573538871665
+   ],
+   "interceptValue": 0.0,
+   "dispersion": null
+  },
+  {
+   "source": "sklearn",
+   "model": "Gamma",
+   "target": "positive",
+   "power": 2.0,
+   "link": "Log",
+   "l1": 0.0,
+   "l2": 0.6,
+   "weighted": false,
+   "intercept": false,
+   "alpha": null,
+   "coefficients": [
+    0.5627953473612259,
+    0.00042460923008853503,
+    0.12118922092256947
+   ],
+   "interceptValue": 0.0,
+   "dispersion": null
+  },
+  {
+   "source": "sklearn",
+   "model": "InverseGaussian",
+   "target": "positive",
+   "power": 3.0,
+   "link": "Log",
+   "l1": 0.0,
+   "l2": 0.6,
+   "weighted": false,
+   "intercept": false,
+   "alpha": null,
+   "coefficients": [
+    0.5268687247716615,
+    0.003981101239424574,
+    0.04219053530976756
+   ],
+   "interceptValue": 0.0,
+   "dispersion": null
+  },
+  {
+   "source": "sklearn",
+   "model": "Tweedie",
+   "target": "amounts",
+   "power": 1.5,
+   "link": "Log",
+   "l1": 0.0,
+   "l2": 0.6,
+   "weighted": false,
+   "intercept": false,
+   "alpha": null,
+   "coefficients": [
+    0.593265881743705,
+    -0.026377665917003235,
+    0.11805336069485789
+   ],
+   "interceptValue": 0.0,
+   "dispersion": null
+  },
+  {
+   "source": "sklearn",
+   "model": "Tweedie",
+   "target": "amounts",
+   "power": 0.0,
+   "link": "Log",
+   "l1": 0.0,
+   "l2": 0.6,
+   "weighted": false,
+   "intercept": false,
+   "alpha": null,
+   "coefficients": [
+    0.7307287417362789,
+    -0.03976145006759567,
+    0.1759960499035047
+   ],
+   "interceptValue": 0.0,
+   "dispersion": null
+  },
+  {
+   "source": "sklearn",
+   "model": "Poisson",
+   "target": "counts",
+   "power": 1.0,
+   "link": "Log",
+   "l1": 0.0,
+   "l2": 60.0,
+   "weighted": false,
+   "intercept": false,
+   "alpha": null,
+   "coefficients": [
+    0.22268128994891526,
+    0.024790328580181844,
+    0.0015208437179366385
+   ],
+   "interceptValue": 0.0,
+   "dispersion": null
+  },
+  {
+   "source": "sklearn",
+   "model": "Gamma",
+   "target": "positive",
+   "power": 2.0,
+   "link": "Log",
+   "l1": 0.0,
+   "l2": 60.0,
+   "weighted": false,
+   "intercept": false,
+   "alpha": null,
+   "coefficients": [
+    0.22198936060578783,
+    0.03142777406534515,
+    0.0015378389477859794
+   ],
+   "interceptValue": 0.0,
+   "dispersion": null
+  },
+  {
+   "source": "sklearn",
+   "model": "InverseGaussian",
+   "target": "positive",
+   "power": 3.0,
+   "link": "Log",
+   "l1": 0.0,
+   "l2": 60.0,
+   "weighted": false,
+   "intercept": false,
+   "alpha": null,
+   "coefficients": [
+    0.10566637534494405,
+    0.043461716188199516,
+    0.0005795921892617411
+   ],
+   "interceptValue": 0.0,
+   "dispersion": null
+  },
+  {
+   "source": "sklearn",
+   "model": "Tweedie",
+   "target": "amounts",
+   "power": 1.5,
+   "link": "Log",
+   "l1": 0.0,
+   "l2": 60.0,
+   "weighted": false,
+   "intercept": false,
+   "alpha": null,
+   "coefficients": [
+    0.2739218688986746,
+    0.0036859998879458563,
+    0.0015020523650644626
+   ],
+   "interceptValue": 0.0,
+   "dispersion": null
+  },
+  {
+   "source": "sklearn",
+   "model": "Tweedie",
+   "target": "amounts",
+   "power": 0.0,
+   "link": "Log",
+   "l1": 0.0,
+   "l2": 60.0,
+   "weighted": false,
+   "intercept": false,
+   "alpha": null,
+   "coefficients": [
+    0.5017786044794048,
+    -0.014272699229507649,
+    0.004162702808316571
+   ],
+   "interceptValue": 0.0,
+   "dispersion": null
+  },
+  {
+   "source": "statsmodels",
+   "model": "Poisson",
+   "target": "counts",
+   "power": 1.0,
+   "link": "Log",
+   "l1": 0.0,
+   "l2": 0.0,
+   "weighted": false,
+   "intercept": false,
+   "alpha": null,
+   "coefficients": [
+    0.3528199521038065,
+    0.004975799748033657,
+    14.837965009888938
+   ],
+   "interceptValue": 0.0,
+   "dispersion": null
+  },
+  {
+   "source": "statsmodels",
+   "model": "Gamma",
+   "target": "positive",
+   "power": 2.0,
+   "link": "Log",
+   "l1": 0.0,
+   "l2": 0.0,
+   "weighted": false,
+   "intercept": false,
+   "alpha": null,
+   "coefficients": [
+    0.5299394529273072,
+    -0.019465267090974382,
+    40.4429607983942
+   ],
+   "interceptValue": 0.0,
+   "dispersion": 0.1958567449864175
+  },
+  {
+   "source": "statsmodels",
+   "model": "Gamma",
+   "target": "positive",
+   "power": 2.0,
+   "link": "Inverse",
+   "l1": 0.0,
+   "l2": 0.0,
+   "weighted": false,
+   "intercept": false,
+   "alpha": null,
+   "coefficients": [
+    -0.10094520612748806,
+    0.0326085722641998,
+    -7.189242329223141
+   ],
+   "interceptValue": 0.0,
+   "dispersion": 0.3023962300506287
+  },
+  {
+   "source": "statsmodels",
+   "model": "Gamma",
+   "target": "positive",
+   "power": 2.0,
+   "link": "Identity",
+   "l1": 0.0,
+   "l2": 0.0,
+   "weighted": false,
+   "intercept": false,
+   "alpha": null,
+   "coefficients": [
+    1.277683696429769,
+    -0.015409877755029574,
+    93.32320095972881
+   ],
+   "interceptValue": 0.0,
+   "dispersion": 0.22462450240359666
+  },
+  {
+   "source": "statsmodels",
+   "model": "InverseGaussian",
+   "target": "positive",
+   "power": 3.0,
+   "link": "Log",
+   "l1": 0.0,
+   "l2": 0.0,
+   "weighted": false,
+   "intercept": false,
+   "alpha": null,
+   "coefficients": [
+    0.519154110096922,
+    -0.019066137027235915,
+    41.865882343488224
+   ],
+   "interceptValue": 0.0,
+   "dispersion": 0.07399341676748997
+  },
+  {
+   "source": "statsmodels",
+   "model": "InverseGaussian",
+   "target": "mild",
+   "power": 3.0,
+   "link": "InverseSquared",
+   "l1": 0.0,
+   "l2": 0.0,
+   "weighted": false,
+   "intercept": false,
+   "alpha": null,
+   "coefficients": [
+    -0.059499753810667994,
+    -0.00935344075120393,
+    -4.072836003194618
+   ],
+   "interceptValue": 0.0,
+   "dispersion": 0.011248421632489004
+  },
+  {
+   "source": "statsmodels",
+   "model": "InverseGaussian",
+   "target": "mild",
+   "power": 3.0,
+   "link": "Inverse",
+   "l1": 0.0,
+   "l2": 0.0,
+   "weighted": false,
+   "intercept": false,
+   "alpha": null,
+   "coefficients": [
+    0.10796422270774715,
+    0.02635533336354836,
+    8.704687654494816
+   ],
+   "interceptValue": 0.0,
+   "dispersion": 0.02086740610427754
+  },
+  {
+   "source": "statsmodels",
+   "model": "InverseGaussian",
+   "target": "positive",
+   "power": 3.0,
+   "link": "Identity",
+   "l1": 0.0,
+   "l2": 0.0,
+   "weighted": false,
+   "intercept": false,
+   "alpha": null,
+   "coefficients": [
+    1.2277421018733385,
+    -0.0012753778396033845,
+    75.48482802887608
+   ],
+   "interceptValue": 0.0,
+   "dispersion": 0.0823994215624778
+  },
+  {
+   "source": "statsmodels",
+   "model": "Tweedie",
+   "target": "amounts",
+   "power": 1.5,
+   "link": "Log",
+   "l1": 0.0,
+   "l2": 0.0,
+   "weighted": false,
+   "intercept": false,
+   "alpha": null,
+   "coefficients": [
+    0.5664625337537399,
+    -0.04025904385504345,
+    28.99496724269565
+   ],
+   "interceptValue": 0.0,
+   "dispersion": 1.2660110404264824
+  },
+  {
+   "source": "statsmodels",
+   "model": "Tweedie",
+   "target": "amounts",
+   "power": 1.5,
+   "link": "Power",
+   "l1": 0.0,
+   "l2": 0.0,
+   "weighted": false,
+   "intercept": false,
+   "alpha": null,
+   "coefficients": [
+    -0.12689828103323214,
+    0.05483231312737988,
+    -4.492439524994244
+   ],
+   "interceptValue": 0.0,
+   "dispersion": 2.0240214443328655
+  },
+  {
+   "source": "statsmodels",
+   "model": "Tweedie",
+   "target": "amounts",
+   "power": 1.5,
+   "link": "Identity",
+   "l1": 0.0,
+   "l2": 0.0,
+   "weighted": false,
+   "intercept": false,
+   "alpha": null,
+   "coefficients": [
+    0.8542872087517883,
+    -0.0015535394542520627,
+    36.79653269510371
+   ],
+   "interceptValue": 0.0,
+   "dispersion": 1.3597410998637656
+  },
+  {
+   "source": "statsmodels",
+   "model": "Tweedie",
+   "target": "counts",
+   "power": 1.0,
+   "link": "Power",
+   "l1": 0.0,
+   "l2": 0.0,
+   "weighted": false,
+   "intercept": false,
+   "alpha": null,
+   "coefficients": [
+    0.3528199521038065,
+    0.004975799748033657,
+    14.837965009888938
+   ],
+   "interceptValue": 0.0,
+   "dispersion": 0.7303194941558061
+  },
+  {
+   "source": "statsmodels",
+   "model": "Tweedie",
+   "target": "positive",
+   "power": 2.0,
+   "link": "Power",
+   "l1": 0.0,
+   "l2": 0.0,
+   "weighted": false,
+   "intercept": false,
+   "alpha": null,
+   "coefficients": [
+    -0.10094520612748806,
+    0.0326085722641998,
+    -7.189242329223141
+   ],
+   "interceptValue": 0.0,
+   "dispersion": 0.3023962300506287
+  },
+  {
+   "source": "statsmodels",
+   "model": "Tweedie",
+   "target": "amounts",
+   "power": 0.0,
+   "link": "Identity",
+   "l1": 0.0,
+   "l2": 0.0,
+   "weighted": false,
+   "intercept": false,
+   "alpha": null,
+   "coefficients": [
+    1.201712969633425,
+    -0.04854034411879096,
+    65.22641699688113
+   ],
+   "interceptValue": 0.0,
+   "dispersion": 4.142786883101866
+  },
+  {
+   "source": "statsmodels",
+   "model": "NegativeBinomial",
+   "target": "spread",
+   "power": 1.0,
+   "link": "Log",
+   "l1": 0.0,
+   "l2": 0.0,
+   "weighted": false,
+   "intercept": false,
+   "alpha": 0.3,
+   "coefficients": [
+    0.23603881735616014,
+    0.06009118898605571,
+    33.714484959681386
+   ],
+   "interceptValue": 0.0,
+   "dispersion": 0.3
+  },
+  {
+   "source": "statsmodels",
+   "model": "NegativeBinomial",
+   "target": "spread",
+   "power": 1.0,
+   "link": "Log",
+   "l1": 0.0,
+   "l2": 0.0,
+   "weighted": false,
+   "intercept": false,
+   "alpha": 1.0,
+   "coefficients": [
+    0.23902440392007163,
+    0.06135481113335055,
+    32.43930963324296
+   ],
+   "interceptValue": 0.0,
+   "dispersion": 1.0
+  },
+  {
+   "source": "sklearn",
+   "model": "Poisson",
+   "target": "counts",
+   "power": 1.0,
+   "link": "Log",
+   "l1": 0.0,
+   "l2": 0.88,
+   "weighted": true,
+   "intercept": true,
+   "alpha": null,
+   "coefficients": [
+    0.4886508701015602,
+    0.0007823314184536343,
+    0.06297774440490406
+   ],
+   "interceptValue": 0.031015396733539168,
+   "dispersion": null
+  },
+  {
+   "source": "sklearn",
+   "model": "Gamma",
+   "target": "positive",
+   "power": 2.0,
+   "link": "Log",
+   "l1": 0.0,
+   "l2": 0.88,
+   "weighted": true,
+   "intercept": true,
+   "alpha": null,
+   "coefficients": [
+    0.5492048922819415,
+    -0.016793158546715033,
+    0.1640301108817732
+   ],
+   "interceptValue": 0.38061164217641064,
+   "dispersion": null
+  },
+  {
+   "source": "sklearn",
+   "model": "InverseGaussian",
+   "target": "positive",
+   "power": 3.0,
+   "link": "Log",
+   "l1": 0.0,
+   "l2": 0.88,
+   "weighted": true,
+   "intercept": true,
+   "alpha": null,
+   "coefficients": [
+    0.47525645552880036,
+    -0.01037609133895846,
+    0.05505507600342122
+   ],
+   "interceptValue": 0.37662383389229975,
+   "dispersion": null
+  },
+  {
+   "source": "sklearn",
+   "model": "Tweedie",
+   "target": "amounts",
+   "power": 1.5,
+   "link": "Log",
+   "l1": 0.0,
+   "l2": 0.88,
+   "weighted": true,
+   "intercept": true,
+   "alpha": null,
+   "coefficients": [
+    0.8024840950818452,
+    -0.03313642915967038,
+    0.30975147792398783
+   ],
+   "interceptValue": -0.11115936662720172,
+   "dispersion": null
+  },
+  {
+   "source": "sklearn",
+   "model": "Tweedie",
+   "target": "amounts",
+   "power": 0.0,
+   "link": "Log",
+   "l1": 0.0,
+   "l2": 0.88,
+   "weighted": true,
+   "intercept": true,
+   "alpha": null,
+   "coefficients": [
+    1.1931564609906706,
+    -0.03559806233967121,
+    1.090026903352051
+   ],
+   "interceptValue": -1.0072503969007816,
+   "dispersion": null
+  },
+  {
+   "source": "sklearn",
+   "model": "Poisson",
+   "target": "counts",
+   "power": 1.0,
+   "link": "Log",
+   "l1": 0.0,
+   "l2": 88.0,
+   "weighted": true,
+   "intercept": true,
+   "alpha": null,
+   "coefficients": [
+    0.27826250783021,
+    0.00025127201786146033,
+    0.0009200788003624722
+   ],
+   "interceptValue": 0.47425456177623404,
+   "dispersion": null
+  },
+  {
+   "source": "sklearn",
+   "model": "Gamma",
+   "target": "positive",
+   "power": 2.0,
+   "link": "Log",
+   "l1": 0.0,
+   "l2": 88.0,
+   "weighted": true,
+   "intercept": true,
+   "alpha": null,
+   "coefficients": [
+    0.19777258332448056,
+    -0.02233787843137556,
+    0.0017941569595060704
+   ],
+   "interceptValue": 1.1875722840707825,
+   "dispersion": null
+  },
+  {
+   "source": "sklearn",
+   "model": "InverseGaussian",
+   "target": "positive",
+   "power": 3.0,
+   "link": "Log",
+   "l1": 0.0,
+   "l2": 88.0,
+   "weighted": true,
+   "intercept": true,
+   "alpha": null,
+   "coefficients": [
+    0.08323102786037533,
+    -0.021610531935134,
+    0.0005962422026556316
+   ],
+   "interceptValue": 1.3902459070954074,
+   "dispersion": null
+  },
+  {
+   "source": "sklearn",
+   "model": "Tweedie",
+   "target": "amounts",
+   "power": 1.5,
+   "link": "Log",
+   "l1": 0.0,
+   "l2": 88.0,
+   "weighted": true,
+   "intercept": true,
+   "alpha": null,
+   "coefficients": [
+    0.3533302983698261,
+    -0.039213903741780506,
+    0.0035792830498999595
+   ],
+   "interceptValue": 0.9434767421925333,
+   "dispersion": null
+  },
+  {
+   "source": "sklearn",
+   "model": "Tweedie",
+   "target": "amounts",
+   "power": 0.0,
+   "link": "Log",
+   "l1": 0.0,
+   "l2": 88.0,
+   "weighted": true,
+   "intercept": true,
+   "alpha": null,
+   "coefficients": [
+    0.7507477666525092,
+    -0.033683762837268705,
+    0.016554398637575213
+   ],
+   "interceptValue": 0.0926301583002353,
+   "dispersion": null
+  },
+  {
+   "source": "statsmodels",
+   "model": "Poisson",
+   "target": "counts",
+   "power": 1.0,
+   "link": "Log",
+   "l1": 0.0,
+   "l2": 0.0,
+   "weighted": true,
+   "intercept": true,
+   "alpha": null,
+   "coefficients": [
+    0.4843344068301404,
+    0.0008502402479809851,
+    6.333861754876107
+   ],
+   "interceptValue": -0.034202205584858564,
+   "dispersion": null
+  },
+  {
+   "source": "statsmodels",
+   "model": "Gamma",
+   "target": "positive",
+   "power": 2.0,
+   "link": "Log",
+   "l1": 0.0,
+   "l2": 0.0,
+   "weighted": true,
+   "intercept": true,
+   "alpha": null,
+   "coefficients": [
+    0.537719147337027,
+    -0.019104287228272347,
+    54.07488279885614
+   ],
+   "interceptValue": -0.20768874204870813,
+   "dispersion": 0.18359939963873176
+  },
+  {
+   "source": "statsmodels",
+   "model": "Gamma",
+   "target": "positive",
+   "power": 2.0,
+   "link": "Inverse",
+   "l1": 0.0,
+   "l2": 0.0,
+   "weighted": true,
+   "intercept": true,
+   "alpha": null,
+   "coefficients": [
+    -0.37975067232422854,
+    -0.02237271004291978,
+    -24.60701494619763
+   ],
+   "interceptValue": 1.9139044724373626,
+   "dispersion": 0.828056112498333
+  },
+  {
+   "source": "statsmodels",
+   "model": "Gamma",
+   "target": "positive",
+   "power": 2.0,
+   "link": "Identity",
+   "l1": 0.0,
+   "l2": 0.0,
+   "weighted": true,
+   "intercept": true,
+   "alpha": null,
+   "coefficients": [
+    1.2716292394669515,
+    -0.06213854448823411,
+    147.94898257720672
+   ],
+   "interceptValue": 0.2921328796226851,
+   "dispersion": 0.19800359514885907
+  },
+  {
+   "source": "statsmodels",
+   "model": "InverseGaussian",
+   "target": "positive",
+   "power": 3.0,
+   "link": "Log",
+   "l1": 0.0,
+   "l2": 0.0,
+   "weighted": true,
+   "intercept": true,
+   "alpha": null,
+   "coefficients": [
+    0.494641344574341,
+    -0.017374719372974797,
+    59.67464573084
+   ],
+   "interceptValue": -0.22567197962080698,
+   "dispersion": 0.07926369497327586
+  },
+  {
+   "source": "statsmodels",
+   "model": "InverseGaussian",
+   "target": "mild",
+   "power": 3.0,
+   "link": "InverseSquared",
+   "l1": 0.0,
+   "l2": 0.0,
+   "weighted": true,
+   "intercept": true,
+   "alpha": null,
+   "coefficients": [
+    -0.06674405253043397,
+    -0.004810281419079758,
+    -4.860538145379952
+   ],
+   "interceptValue": -0.0651777051353398,
+   "dispersion": 0.012768944375541063
+  },
+  {
+   "source": "statsmodels",
+   "model": "InverseGaussian",
+   "target": "mild",
+   "power": 3.0,
+   "link": "Inverse",
+   "l1": 0.0,
+   "l2": 0.0,
+   "weighted": true,
+   "intercept": true,
+   "alpha": null,
+   "coefficients": [
+    0.08184765071478431,
+    0.006298769936504382,
+    6.359517692615075
+   ],
+   "interceptValue": 0.47214099043969315,
+   "dispersion": 0.012451803835357997
+  },
+  {
+   "source": "statsmodels",
+   "model": "InverseGaussian",
+   "target": "positive",
+   "power": 3.0,
+   "link": "Identity",
+   "l1": 0.0,
+   "l2": 0.0,
+   "weighted": true,
+   "intercept": true,
+   "alpha": null,
+   "coefficients": [
+    1.01728721104698,
+    -0.05420554992118991,
+    146.15850277876967
+   ],
+   "interceptValue": 0.5204774188433519,
+   "dispersion": 0.0798012701321599
+  },
+  {
+   "source": "statsmodels",
+   "model": "Tweedie",
+   "target": "amounts",
+   "power": 1.5,
+   "link": "Log",
+   "l1": 0.0,
+   "l2": 0.0,
+   "weighted": true,
+   "intercept": true,
+   "alpha": null,
+   "coefficients": [
+    0.7303451489921117,
+    -0.04105117747547517,
+    63.573159187491726
+   ],
+   "interceptValue": -0.5973328719274753,
+   "dispersion": 1.0519404634711644
+  },
+  {
+   "source": "statsmodels",
+   "model": "Tweedie",
+   "target": "amounts",
+   "power": 1.5,
+   "link": "Power",
+   "l1": 0.0,
+   "l2": 0.0,
+   "weighted": true,
+   "intercept": true,
+   "alpha": null,
+   "coefficients": [
+    -0.23668470077890313,
+    0.013197512222699229,
+    -17.875903162855153
+   ],
+   "interceptValue": 1.1287857775347017,
+   "dispersion": 1.0383460652461343
+  },
+  {
+   "source": "statsmodels",
+   "model": "Tweedie",
+   "target": "counts",
+   "power": 1.0,
+   "link": "Power",
+   "l1": 0.0,
+   "l2": 0.0,
+   "weighted": true,
+   "intercept": true,
+   "alpha": null,
+   "coefficients": [
+    0.4843344068301404,
+    0.0008502402479809851,
+    6.333861754876107
+   ],
+   "interceptValue": -0.034202205584858564,
+   "dispersion": 0.6770105766718584
+  },
+  {
+   "source": "statsmodels",
+   "model": "Tweedie",
+   "target": "positive",
+   "power": 2.0,
+   "link": "Power",
+   "l1": 0.0,
+   "l2": 0.0,
+   "weighted": true,
+   "intercept": true,
+   "alpha": null,
+   "coefficients": [
+    -0.37975067232422854,
+    -0.02237271004291978,
+    -24.60701494619763
+   ],
+   "interceptValue": 1.9139044724373626,
+   "dispersion": 0.828056112498333
+  },
+  {
+   "source": "statsmodels",
+   "model": "Tweedie",
+   "target": "amounts",
+   "power": 0.0,
+   "link": "Identity",
+   "l1": 0.0,
+   "l2": 0.0,
+   "weighted": true,
+   "intercept": true,
+   "alpha": null,
+   "coefficients": [
+    2.031699898060828,
+    -0.09028754863375485,
+    167.58682887170409
+   ],
+   "interceptValue": -1.4257200450110843,
+   "dispersion": 3.5828372692230266
+  },
+  {
+   "source": "statsmodels",
+   "model": "NegativeBinomial",
+   "target": "spread",
+   "power": 1.0,
+   "link": "Log",
+   "l1": 0.0,
+   "l2": 0.0,
+   "weighted": true,
+   "intercept": true,
+   "alpha": 0.3,
+   "coefficients": [
+    -0.15905927228938616,
+    -0.01940829970090727,
+    -7.8676610890190375
+   ],
+   "interceptValue": 2.671930081219724,
+   "dispersion": 0.3
+  },
+  {
+   "source": "statsmodels",
+   "model": "NegativeBinomial",
+   "target": "spread",
+   "power": 1.0,
+   "link": "Log",
+   "l1": 0.0,
+   "l2": 0.0,
+   "weighted": true,
+   "intercept": true,
+   "alpha": 1.0,
+   "coefficients": [
+    -0.1636518986756504,
+    -0.0215597727938028,
+    -7.835445453711166
+   ],
+   "interceptValue": 2.72354998317748,
+   "dispersion": 1.0
+  },
+  {
+   "source": "sklearn",
+   "model": "Poisson",
+   "target": "counts",
+   "power": 1.0,
+   "link": "Log",
+   "l1": 0.0,
+   "l2": 0.88,
+   "weighted": true,
+   "intercept": false,
+   "alpha": null,
+   "coefficients": [
+    0.4920548996338738,
+    0.0019179499847765753,
+    0.06475586909774171
+   ],
+   "interceptValue": 0.0,
+   "dispersion": null
+  },
+  {
+   "source": "sklearn",
+   "model": "Gamma",
+   "target": "positive",
+   "power": 2.0,
+   "link": "Log",
+   "l1": 0.0,
+   "l2": 0.88,
+   "weighted": true,
+   "intercept": false,
+   "alpha": null,
+   "coefficients": [
+    0.5863808284546471,
+    -0.0018874684206755246,
+    0.1748547761066322
+   ],
+   "interceptValue": 0.0,
+   "dispersion": null
+  },
+  {
+   "source": "sklearn",
+   "model": "InverseGaussian",
+   "target": "positive",
+   "power": 3.0,
+   "link": "Log",
+   "l1": 0.0,
+   "l2": 0.88,
+   "weighted": true,
+   "intercept": false,
+   "alpha": null,
+   "coefficients": [
+    0.5117264241248907,
+    0.004822180014967804,
+    0.05939136053353547
+   ],
+   "interceptValue": 0.0,
+   "dispersion": null
+  },
+  {
+   "source": "sklearn",
+   "model": "Tweedie",
+   "target": "amounts",
+   "power": 1.5,
+   "link": "Log",
+   "l1": 0.0,
+   "l2": 0.88,
+   "weighted": true,
+   "intercept": false,
+   "alpha": null,
+   "coefficients": [
+    0.7915325905066563,
+    -0.03742290940636772,
+    0.3072637228073852
+   ],
+   "interceptValue": 0.0,
+   "dispersion": null
+  },
+  {
+   "source": "sklearn",
+   "model": "Tweedie",
+   "target": "amounts",
+   "power": 0.0,
+   "link": "Log",
+   "l1": 0.0,
+   "l2": 0.88,
+   "weighted": true,
+   "intercept": false,
+   "alpha": null,
+   "coefficients": [
+    0.9705911032955977,
+    -0.05702078072090815,
+    1.171645385515923
+   ],
+   "interceptValue": 0.0,
+   "dispersion": null
+  },
+  {
+   "source": "sklearn",
+   "model": "Poisson",
+   "target": "counts",
+   "power": 1.0,
+   "link": "Log",
+   "l1": 0.0,
+   "l2": 88.0,
+   "weighted": true,
+   "intercept": false,
+   "alpha": null,
+   "coefficients": [
+    0.3108821825084469,
+    0.019566889528869733,
+    0.001296749540635179
+   ],
+   "interceptValue": 0.0,
+   "dispersion": null
+  },
+  {
+   "source": "sklearn",
+   "model": "Gamma",
+   "target": "positive",
+   "power": 2.0,
+   "link": "Log",
+   "l1": 0.0,
+   "l2": 88.0,
+   "weighted": true,
+   "intercept": false,
+   "alpha": null,
+   "coefficients": [
+    0.249751893374333,
+    0.029993708976341602,
+    0.0022119291430331193
+   ],
+   "interceptValue": 0.0,
+   "dispersion": null
+  },
+  {
+   "source": "sklearn",
+   "model": "InverseGaussian",
+   "target": "positive",
+   "power": 3.0,
+   "link": "Log",
+   "l1": 0.0,
+   "l2": 88.0,
+   "weighted": true,
+   "intercept": false,
+   "alpha": null,
+   "coefficients": [
+    0.11275613840203343,
+    0.04436002630863533,
+    0.0007790685312673923
+   ],
+   "interceptValue": 0.0,
+   "dispersion": null
+  },
+  {
+   "source": "sklearn",
+   "model": "Tweedie",
+   "target": "amounts",
+   "power": 1.5,
+   "link": "Log",
+   "l1": 0.0,
+   "l2": 88.0,
+   "weighted": true,
+   "intercept": false,
+   "alpha": null,
+   "coefficients": [
+    0.40085413909535095,
+    0.0016784155711211488,
+    0.0039045263065121097
+   ],
+   "interceptValue": 0.0,
+   "dispersion": null
+  },
+  {
+   "source": "sklearn",
+   "model": "Tweedie",
+   "target": "amounts",
+   "power": 0.0,
+   "link": "Log",
+   "l1": 0.0,
+   "l2": 88.0,
+   "weighted": true,
+   "intercept": false,
+   "alpha": null,
+   "coefficients": [
+    0.7638207566267808,
+    -0.03067697083970365,
+    0.016688194806573374
+   ],
+   "interceptValue": 0.0,
+   "dispersion": null
+  },
+  {
+   "source": "statsmodels",
+   "model": "Poisson",
+   "target": "counts",
+   "power": 1.0,
+   "link": "Log",
+   "l1": 0.0,
+   "l2": 0.0,
+   "weighted": true,
+   "intercept": false,
+   "alpha": null,
+   "coefficients": [
+    0.4810560555609844,
+    -0.0003415728713340935,
+    6.136575689784802
+   ],
+   "interceptValue": 0.0,
+   "dispersion": null
+  },
+  {
+   "source": "statsmodels",
+   "model": "Gamma",
+   "target": "positive",
+   "power": 2.0,
+   "link": "Log",
+   "l1": 0.0,
+   "l2": 0.0,
+   "weighted": true,
+   "intercept": false,
+   "alpha": null,
+   "coefficients": [
+    0.5174128330779079,
+    -0.026407142105856714,
+    52.67795512877633
+   ],
+   "interceptValue": 0.0,
+   "dispersion": 0.17691935864839795
+  },
+  {
+   "source": "statsmodels",
+   "model": "Gamma",
+   "target": "positive",
+   "power": 2.0,
+   "link": "Inverse",
+   "l1": 0.0,
+   "l2": 0.0,
+   "weighted": true,
+   "intercept": false,
+   "alpha": null,
+   "coefficients": [
+    -0.10387353636862272,
+    0.0331516192218035,
+    -9.278870821660401
+   ],
+   "interceptValue": 0.0,
+   "dispersion": 0.2535382145599078
+  },
+  {
+   "source": "statsmodels",
+   "model": "Gamma",
+   "target": "positive",
+   "power": 2.0,
+   "link": "Identity",
+   "l1": 0.0,
+   "l2": 0.0,
+   "weighted": true,
+   "intercept": false,
+   "alpha": null,
+   "coefficients": [
+    1.2934710362389112,
+    -0.0494293996272638,
+    147.52597964014197
+   ],
+   "interceptValue": 0.0,
+   "dispersion": 0.19856722629667395
+  },
+  {
+   "source": "statsmodels",
+   "model": "InverseGaussian",
+   "target": "positive",
+   "power": 3.0,
+   "link": "Log",
+   "l1": 0.0,
+   "l2": 0.0,
+   "weighted": true,
+   "intercept": false,
+   "alpha": null,
+   "coefficients": [
+    0.46919062674517525,
+    -0.025391040188369785,
+    58.47106940306434
+   ],
+   "interceptValue": 0.0,
+   "dispersion": 0.07545686004409437
+  },
+  {
+   "source": "statsmodels",
+   "model": "InverseGaussian",
+   "target": "mild",
+   "power": 3.0,
+   "link": "InverseSquared",
+   "l1": 0.0,
+   "l2": 0.0,
+   "weighted": true,
+   "intercept": false,
+   "alpha": null,
+   "coefficients": [
+    -0.07320380829915998,
+    -0.00723480150559178,
+    -5.244281132970225
+   ],
+   "interceptValue": 0.0,
+   "dispersion": 0.012796954333222803
+  },
+  {
+   "source": "statsmodels",
+   "model": "InverseGaussian",
+   "target": "mild",
+   "power": 3.0,
+   "link": "Inverse",
+   "l1": 0.0,
+   "l2": 0.0,
+   "weighted": true,
+   "intercept": false,
+   "alpha": null,
+   "coefficients": [
+    0.12356092474004338,
+    0.02331656032764978,
+    10.021786774420235
+   ],
+   "interceptValue": 0.0,
+   "dispersion": 0.017632127134758032
+  },
+  {
+   "source": "statsmodels",
+   "model": "InverseGaussian",
+   "target": "positive",
+   "power": 3.0,
+   "link": "Identity",
+   "l1": 0.0,
+   "l2": 0.0,
+   "weighted": true,
+   "intercept": false,
+   "alpha": null,
+   "coefficients": [
+    1.05495599257559,
+    -0.03084955349145714,
+    144.90066279991132
+   ],
+   "interceptValue": 0.0,
+   "dispersion": 0.08179586096216776
+  },
+  {
+   "source": "statsmodels",
+   "model": "Tweedie",
+   "target": "amounts",
+   "power": 1.5,
+   "link": "Log",
+   "l1": 0.0,
+   "l2": 0.0,
+   "weighted": true,
+   "intercept": false,
+   "alpha": null,
+   "coefficients": [
+    0.6772156617663883,
+    -0.06317389097854935,
+    60.996403949125664
+   ],
+   "interceptValue": 0.0,
+   "dispersion": 1.0307044988738459
+  },
+  {
+   "source": "statsmodels",
+   "model": "Tweedie",
+   "target": "amounts",
+   "power": 1.5,
+   "link": "Power",
+   "l1": 0.0,
+   "l2": 0.0,
+   "weighted": true,
+   "intercept": false,
+   "alpha": null,
+   "coefficients": [
+    -0.14659032856473214,
+    0.05647090959694043,
+    -11.714131289062278
+   ],
+   "interceptValue": 0.0,
+   "dispersion": 1.4540486858930946
+  },
+  {
+   "source": "statsmodels",
+   "model": "Tweedie",
+   "target": "counts",
+   "power": 1.0,
+   "link": "Power",
+   "l1": 0.0,
+   "l2": 0.0,
+   "weighted": true,
+   "intercept": false,
+   "alpha": null,
+   "coefficients": [
+    0.4810560555609844,
+    -0.0003415728713340935,
+    6.136575689784802
+   ],
+   "interceptValue": 0.0,
+   "dispersion": 0.6686536595056444
+  },
+  {
+   "source": "statsmodels",
+   "model": "Tweedie",
+   "target": "positive",
+   "power": 2.0,
+   "link": "Power",
+   "l1": 0.0,
+   "l2": 0.0,
+   "weighted": true,
+   "intercept": false,
+   "alpha": null,
+   "coefficients": [
+    -0.10387353636862272,
+    0.0331516192218035,
+    -9.278870821660401
+   ],
+   "interceptValue": 0.0,
+   "dispersion": 0.2535382145599078
+  },
+  {
+   "source": "statsmodels",
+   "model": "Tweedie",
+   "target": "amounts",
+   "power": 0.0,
+   "link": "Identity",
+   "l1": 0.0,
+   "l2": 0.0,
+   "weighted": true,
+   "intercept": false,
+   "alpha": null,
+   "coefficients": [
+    1.8987299714999604,
+    -0.14096613810696815,
+    157.7167119113189
+   ],
+   "interceptValue": 0.0,
+   "dispersion": 3.5911474299700417
+  },
+  {
+   "source": "statsmodels",
+   "model": "NegativeBinomial",
+   "target": "spread",
+   "power": 1.0,
+   "link": "Log",
+   "l1": 0.0,
+   "l2": 0.0,
+   "weighted": true,
+   "intercept": false,
+   "alpha": 0.3,
+   "coefficients": [
+    0.0994531384254856,
+    0.0783601457609516,
+    8.390575145533028
+   ],
+   "interceptValue": 0.0,
+   "dispersion": 0.3
+  },
+  {
+   "source": "statsmodels",
+   "model": "NegativeBinomial",
+   "target": "spread",
+   "power": 1.0,
+   "link": "Log",
+   "l1": 0.0,
+   "l2": 0.0,
+   "weighted": true,
+   "intercept": false,
+   "alpha": 1.0,
+   "coefficients": [
+    0.10503363084121813,
+    0.07921640069315675,
+    7.790449851978053
+   ],
+   "interceptValue": 0.0,
+   "dispersion": 1.0
+  },
+  {
+   "source": "statsmodels",
+   "model": "NegativeBinomial",
+   "target": "spread",
+   "power": 1.0,
+   "link": "Log",
+   "l1": 0.0,
+   "l2": 0.0,
+   "weighted": false,
+   "intercept": true,
+   "alpha": null,
+   "coefficients": [
+    0.10081837768988947,
+    0.006074276003164179,
+    25.257382978798102
+   ],
+   "interceptValue": 1.4159074051596057,
+   "dispersion": 0.4196281488595365
+  },
+  {
+   "source": "statsmodels",
+   "model": "NegativeBinomial",
+   "target": "spread",
+   "power": 1.0,
+   "link": "Log",
+   "l1": 0.0,
+   "l2": 0.0,
+   "weighted": false,
+   "intercept": false,
+   "alpha": null,
+   "coefficients": [
+    0.23729825392201284,
+    0.06070702832991375,
+    33.117980239450446
+   ],
+   "interceptValue": 0.0,
+   "dispersion": 0.4786547004850986
+  },
+  {
+   "source": "statsmodels",
+   "model": "NegativeBinomial",
+   "target": "spread",
+   "power": 1.0,
+   "link": "Log",
+   "l1": 0.0,
+   "l2": 0.0,
+   "weighted": true,
+   "intercept": true,
+   "alpha": null,
+   "coefficients": [
+    -0.029990710365617606,
+    -0.0004642274036462307,
+    38.92436279231499
+   ],
+   "interceptValue": 1.6414037794019305,
+   "dispersion": 0.41156283729754944
+  },
+  {
+   "source": "statsmodels",
+   "model": "NegativeBinomial",
+   "target": "spread",
+   "power": 1.0,
+   "link": "Log",
+   "l1": 0.0,
+   "l2": 0.0,
+   "weighted": true,
+   "intercept": false,
+   "alpha": null,
+   "coefficients": [
+    0.07473843712671335,
+    0.06639288941429378,
+    49.44396645284864
+   ],
+   "interceptValue": 0.0,
+   "dispersion": 0.4635752623359332
+  },
+  {
+   "source": "statsmodels",
+   "model": "Poisson",
+   "target": "counts",
+   "power": 1.0,
+   "link": "Log",
+   "l1": 3.0,
+   "l2": 0.0,
+   "weighted": false,
+   "intercept": true,
+   "alpha": null,
+   "coefficients": [
+    0.36288903033158154,
+    0.0199992982197227,
+    0.0
+   ],
+   "interceptValue": -0.16675010668928064,
+   "dispersion": null
+  },
+  {
+   "source": "statsmodels",
+   "model": "Poisson",
+   "target": "counts",
+   "power": 1.0,
+   "link": "Log",
+   "l1": 18.0,
+   "l2": 0.0,
+   "weighted": false,
+   "intercept": true,
+   "alpha": null,
+   "coefficients": [
+    0.17408011607899793,
+    0.0,
+    0.0
+   ],
+   "interceptValue": 0.5813130457768981,
+   "dispersion": null
+  },
+  {
+   "source": "statsmodels",
+   "model": "Poisson",
+   "target": "counts",
+   "power": 1.0,
+   "link": "Log",
+   "l1": 1.5,
+   "l2": 1.5,
+   "weighted": false,
+   "intercept": true,
+   "alpha": null,
+   "coefficients": [
+    0.375635549913401,
+    0.020351363368634214,
+    0.0
+   ],
+   "interceptValue": -0.19826252630061428,
+   "dispersion": null
+  },
+  {
+   "source": "statsmodels",
+   "model": "Poisson",
+   "target": "counts",
+   "power": 1.0,
+   "link": "Log",
+   "l1": 9.0,
+   "l2": 9.0,
+   "weighted": false,
+   "intercept": true,
+   "alpha": null,
+   "coefficients": [
+    0.2501128041764249,
+    0.019740813409249533,
+    0.0
+   ],
+   "interceptValue": 0.05138321075732292,
+   "dispersion": null
+  }
+ ]
+}

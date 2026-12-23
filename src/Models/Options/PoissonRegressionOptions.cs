@@ -81,35 +81,11 @@ public class PoissonRegressionOptions<T> : RegressionOptions<T>
     /// <value>The convergence tolerance, defaulting to 1e-6 (0.000001).</value>
     /// <remarks>
     /// <para>
-    /// This parameter determines how precise the solution needs to be before the algorithm considers the model
-    /// to have converged. Specifically, it defines the threshold for the change in model parameters or log-likelihood
-    /// between consecutive iterations. When the change falls below this tolerance level, the iterative process
-    /// terminates, as further improvements would be negligible. A smaller tolerance value requires more precision
-    /// and potentially more iterations, while a larger value allows for earlier termination with a less precise solution.
-    /// The optimal setting depends on the specific application's requirements for precision versus computational efficiency.
+    /// Training stops when a step changes the linear predictor by less than this, relative to its own size (for the log
+    /// link: in absolute terms, which is a relative change of the predicted mean).
     /// </para>
-    /// <para><b>For Beginners:</b> This setting determines how precise the model solution needs to be before the algorithm stops refining it.
-    /// 
-    /// The default value of 0.000001 (1e-6) means:
-    /// - The algorithm will stop when changes between iterations become very small (less than one millionth)
-    /// - It's considered "close enough" to the perfect solution at this point
-    /// - Further refinements would make negligible difference to predictions
-    /// 
-    /// Think of it like adjusting the focus on a camera:
-    /// - At first, turning the focus ring makes a big difference to clarity
-    /// - As you get closer to perfect focus, small adjustments make less noticeable improvements
-    /// - Eventually, you reach a point where further adjustments don't visibly improve the image
-    /// - Tolerance is like deciding "this is sharp enough" and stopping
-    /// 
-    /// You might want a smaller tolerance (like 1e-8 or 1e-10):
-    /// - For applications requiring extremely precise results
-    /// - When using the model for scientific research or critical decisions
-    /// - If you have the computational resources to support more iterations
-    /// 
-    /// You might want a larger tolerance (like 1e-4 or 1e-3):
-    /// - When approximate solutions are sufficient
-    /// - To speed up model training, especially with large datasets
-    /// - For preliminary analysis or when building many models
+    /// <para><b>For Beginners:</b> A smaller value gives more exact coefficients and needs a few more steps. The default
+    /// of one millionth is exact enough for almost every use.
     /// </para>
     /// </remarks>
     public double Tolerance { get; set; } = 1e-6;
@@ -120,12 +96,13 @@ public class PoissonRegressionOptions<T> : RegressionOptions<T>
     /// <value>The matrix decomposition type, defaulting to QR decomposition.</value>
     /// <remarks>
     /// <para>
-    /// The decomposition type determines how the system of linear equations is solved during each iteration
-    /// of the IRLS algorithm. QR decomposition is a numerically stable choice suitable for most problems.
+    /// QR, the default, factorizes the weighted features themselves, which keeps the most digits. Every other choice
+    /// factorizes the normal equations, which is faster on many rows but squares the condition number. With an L2 penalty
+    /// QR stands for the Cholesky solver of ridge regression, and an L1 penalty is solved by coordinate descent whatever
+    /// is set here.
     /// </para>
-    /// <para><b>For Beginners:</b> This setting controls the mathematical method used to solve equations
-    /// during model fitting. The default QR method works well for most cases - you typically don't need
-    /// to change this unless you have specific performance or numerical stability requirements.
+    /// <para><b>For Beginners:</b> This is the mathematical method that solves the equations of each step. The default works
+    /// well; you rarely need to change it.
     /// </para>
     /// </remarks>
     public MatrixDecompositionType DecompositionType { get; set; } = MatrixDecompositionType.Qr;
