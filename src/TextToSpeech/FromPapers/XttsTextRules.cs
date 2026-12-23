@@ -9,7 +9,7 @@ namespace AiDotNet.TextToSpeech.FromPapers;
 /// <para>From Unicode CLDR 49: decimal and group separators, the word for "&amp;" (the "and" of a list of two; Korean and
 /// Japanese use their own), the names of percent and degrees with their plural forms, the month names, the words for
 /// millions and up, and the home currencies.</para>
-/// <para>Ours: which abbreviations are in the lists (each language's usual ones, spelled as its orthography writes them), how the
+/// <para>Ours: the abbreviations marked so in the lists, where an abbreviation counts as one (before a number, a name), how the
 /// other symbols are read aloud (CLDR names the character, "plus sign"; speech wants "plus"), the names of minor units, and
 /// leaving out marks that are only markup (* _ ~ | \ ^ `).</para>
 /// </remarks>
@@ -301,96 +301,114 @@ internal sealed class XttsTextRules
         foreach (string sign in signs.Split('|')) Currencies[sign] = units;
     }
 
-    /// <summary>Lists are "short=long" pairs separated by "|"; a space in a short form may be missing in the text.</summary>
+    /// <summary>
+    /// Lists are "short=long" pairs separated by "|"; a space in a short form may be missing in the text. The source named for a
+    /// language has the first list's short forms; for those in <c>ours</c> no source was found, so they are our own choice.
+    /// </summary>
     private void AddAbbreviations(string language)
     {
         switch (language)
         {
             case "en":
-                Add(Place.BeforeNumber, "No.=number|Nos.=numbers|p.=page|pp.=pages|vol.=volume|ch.=chapter|fig.=figure|#=number");
+                // U.S. GPO Style Manual 2016, ch. 9.
+                Add(Place.BeforeNumber, "No.=number|Nos.=numbers|p.=page|pp.=pages|vol.=volume|ch.=chapter|fig.=figure", ours: "#=number");
                 Add(Place.BeforeName, "St.=Saint");
-                Add(Place.EndsSentence, "etc.=et cetera|a.m.=a m|p.m.=p m|Jr.=junior|Sr.=senior|Inc.=incorporated|Ltd.=limited|Co.=company|Corp.=corporation");
-                Add(Place.Anywhere, "Mr.=mister|Mr=mister|Mrs.=missus|Mrs=missus|Ms.=miz|Ms=miz|Dr.=doctor|Dr=doctor|Prof.=professor|St.=street|Ave.=avenue|Rd.=road|Gen.=general|Col.=colonel|Capt.=captain|Lt.=lieutenant|Sgt.=sergeant|Gov.=governor|Rev.=reverend|Hon.=honorable|Mt.=mount|vs.=versus|e.g.=for example|i.e.=that is|approx.=approximately|dept.=department");
+                Add(Place.EndsSentence, "etc.=et cetera|a.m.=a m|p.m.=p m|Jr.=junior|Sr.=senior|Ltd.=limited|Co.=company|Corp.=corporation", ours: "Inc.=incorporated");
+                Add(Place.Anywhere, "Mr.=mister|Dr.=doctor|Prof.=professor|St.=street|Ave.=avenue|Rd.=road|Gen.=general|Col.=colonel|Capt.=captain|Lt.=lieutenant|Gov.=governor|Rev.=reverend|Hon.=honorable|vs.=versus|e.g.=for example|i.e.=that is|approx.=approximately", ours: "Mr=mister|Mrs.=missus|Mrs=missus|Ms.=miz|Ms=miz|Dr=doctor|Sgt.=sergeant|Mt.=mount|dept.=department");
                 break;
             case "es":
-                Add(Place.BeforeNumber, "n.º=número|nº=número|núm.=número|pág.=página|págs.=páginas|p.=página|vol.=volumen|cap.=capítulo|art.=artículo|tel.=teléfono");
-                Add(Place.BeforeName, "D.=don|D.ª=doña|Dña.=doña|Sto.=santo|Sta.=santa");
-                Add(Place.EndsSentence, "etc.=etcétera|EE. UU.=Estados Unidos|EE.UU.=Estados Unidos");
-                Add(Place.Anywhere, "Sr.=señor|Sra.=señora|Sr.ª=señora|Srta.=señorita|Sres.=señores|Sras.=señoras|Dr.=doctor|Dra.=doctora|Prof.=profesor|Prof.ª=profesora|Lic.=licenciado|Ing.=ingeniero|Ud.=usted|Uds.=ustedes|Vd.=usted|Vds.=ustedes|Avda.=avenida|Av.=avenida|p. ej.=por ejemplo|aprox.=aproximadamente");
+                // RAE and ASALE, Ortografía básica, list of abbreviations.
+                Add(Place.BeforeNumber, "n.º=número|núm.=número|pág.=página|p.=página|vol.=volumen|cap.=capítulo|art.=artículo|tel.=teléfono", ours: "nº=número|págs.=páginas");
+                Add(Place.BeforeName, "D.=don|D.ª=doña|Dña.=doña|Sto.=santo", ours: "Sta.=santa");
+                Add(Place.EndsSentence, "etc.=etcétera|EE. UU.=Estados Unidos", ours: "EE.UU.=Estados Unidos");
+                Add(Place.Anywhere, "Sr.=señor|Sra.=señora|Sr.ª=señora|Srta.=señorita|Dr.=doctor|Dra.=doctora|Prof.=profesor|Prof.ª=profesora|Lic.=licenciado|Ing.=ingeniero|Ud.=usted|Avda.=avenida|Av.=avenida|p. ej.=por ejemplo|aprox.=aproximadamente", ours: "Sres.=señores|Sras.=señoras|Uds.=ustedes|Vd.=usted|Vds.=ustedes");
                 break;
             case "fr":
-                Add(Place.BeforeNumber, "n°=numéro|nº=numéro|p.=page|pp.=pages|vol.=volume|chap.=chapitre|art.=article|tél.=téléphone");
-                Add(Place.BeforeName, "M.=monsieur|MM.=messieurs|Me=maître|Pr=professeur|St=saint|Ste=sainte");
+                // Bureau de la traduction (Canada), Le guide du rédacteur, ch. 1.
+                Add(Place.BeforeNumber, "nº=numéro|p.=page|vol.=volume|chap.=chapitre", ours: "n°=numéro|pp.=pages|art.=article|tél.=téléphone");
+                Add(Place.BeforeName, "M.=monsieur|MM.=messieurs|Me=maître|Pr=professeur", ours: "St=saint|Ste=sainte");
                 Add(Place.EndsSentence, "etc.=et cetera");
-                Add(Place.Anywhere, "Mme=madame|Mmes=mesdames|Mlle=mademoiselle|Mlles=mesdemoiselles|Dr=docteur|Dr.=docteur|av.=avenue|bd=boulevard|c.-à-d.=c'est-à-dire|p. ex.=par exemple|env.=environ");
+                Add(Place.Anywhere, "Mme=madame|Mmes=mesdames|Mlle=mademoiselle|Mlles=mesdemoiselles|Dr=docteur|bd=boulevard|p. ex.=par exemple", ours: "Dr.=docteur|av.=avenue|c.-à-d.=c'est-à-dire|env.=environ");
                 break;
             case "de":
-                Add(Place.BeforeNumber, "Nr.=Nummer|Nrn.=Nummern|S.=Seite|Bd.=Band|Kap.=Kapitel|Abb.=Abbildung|Art.=Artikel|Abs.=Absatz|Tel.=Telefon");
-                Add(Place.BeforeName, "Hr.=Herr|Fr.=Frau|St.=Sankt");
-                Add(Place.EndsSentence, "usw.=und so weiter|etc.=et cetera|u. a.=unter anderem|u. Ä.=und Ähnliches|v. Chr.=vor Christus|n. Chr.=nach Christus");
-                Add(Place.Anywhere, "Dr.=Doktor|Prof.=Professor|Dipl.-Ing.=Diplomingenieur|z. B.=zum Beispiel|d. h.=das heißt|bzw.=beziehungsweise|ca.=circa|ggf.=gegebenenfalls|evtl.=eventuell|inkl.=inklusive|vgl.=vergleiche|z. T.=zum Teil|Str.=Straße|Mio.=Millionen|Mrd.=Milliarden");
+                // Amtliches Regelwerk der deutschen Rechtschreibung 2024.
+                Add(Place.BeforeNumber, "Nr.=Nummer|Bd.=Band|Abb.=Abbildung", ours: "Nrn.=Nummern|S.=Seite|Kap.=Kapitel|Art.=Artikel|Abs.=Absatz|Tel.=Telefon");
+                Add(Place.BeforeName, "St.=Sankt", ours: "Hr.=Herr|Fr.=Frau");
+                Add(Place.EndsSentence, "usw.=und so weiter|etc.=et cetera|u. a.=unter anderem", ours: "u. Ä.=und Ähnliches|v. Chr.=vor Christus|n. Chr.=nach Christus");
+                Add(Place.Anywhere, "Dipl.-Ing.=Diplomingenieur|z. B.=zum Beispiel|bzw.=beziehungsweise|ca.=circa|vgl.=vergleiche|z. T.=zum Teil", ours: "Dr.=Doktor|Prof.=Professor|d. h.=das heißt|ggf.=gegebenenfalls|evtl.=eventuell|inkl.=inklusive|Str.=Straße|Mio.=Millionen|Mrd.=Milliarden");
                 break;
             case "pt":
-                Add(Place.BeforeNumber, "n.º=número|nº=número|núm.=número|pág.=página|págs.=páginas|p.=página|vol.=volume|cap.=capítulo|art.=artigo|tel.=telefone");
-                Add(Place.BeforeName, "S.ta=santa|Sto.=santo|Sta.=santa");
+                // Academia Brasileira de Letras, Reduções.
+                Add(Place.BeforeNumber, "núm.=número|pág.=página|págs.=páginas|p.=página|vol.=volume|cap.=capítulo|art.=artigo|tel.=telefone", ours: "n.º=número|nº=número");
+                Add(Place.BeforeName, "S.ta=santa|Sto.=santo", ours: "Sta.=santa");
                 Add(Place.EndsSentence, "etc.=et cetera|Ltda.=limitada");
-                Add(Place.Anywhere, "Sr.=senhor|Sra.=senhora|Sr.ª=senhora|Srta.=senhorita|Srs.=senhores|Dr.=doutor|Dra.=doutora|Dr.ª=doutora|Prof.=professor|Profa.=professora|Prof.ª=professora|Eng.=engenheiro|Av.=avenida|R.=rua|p. ex.=por exemplo|aprox.=aproximadamente");
+                Add(Place.Anywhere, "Sr.=senhor|Dr.=doutor|Dra.=doutora|Prof.=professor|Prof.ª=professora|Av.=avenida|p. ex.=por exemplo|aprox.=aproximadamente", ours: "Sra.=senhora|Sr.ª=senhora|Srta.=senhorita|Srs.=senhores|Dr.ª=doutora|Profa.=professora|Eng.=engenheiro|R.=rua");
                 break;
             case "it":
-                Add(Place.BeforeNumber, "n.=numero|n°=numero|nº=numero|pag.=pagina|pagg.=pagine|p.=pagina|vol.=volume|cap.=capitolo|art.=articolo|tel.=telefono");
+                // Wikizionario, Appendice:Abbreviazioni; no official list found.
+                Add(Place.BeforeNumber, "n.=numero|pag.=pagina|pagg.=pagine|p.=pagina|vol.=volume|cap.=capitolo|art.=articolo|tel.=telefono", ours: "n°=numero|nº=numero");
                 Add(Place.EndsSentence, "ecc.=eccetera|a.C.=avanti Cristo|d.C.=dopo Cristo");
-                Add(Place.Anywhere, "sig.=signor|sig.ra=signora|sig.na=signorina|sigg.=signori|dott.=dottor|dott.ssa=dottoressa|dr.=dottor|prof.=professor|prof.ssa=professoressa|ing.=ingegner|avv.=avvocato|geom.=geometra|on.=onorevole|p. es.=per esempio|ca.=circa");
+                Add(Place.Anywhere, "sig.=signor|sig.ra=signora|sig.na=signorina|sigg.=signori|dott.=dottor|dr.=dottor|ing.=ingegner|geom.=geometra|ca.=circa", ours: "dott.ssa=dottoressa|prof.=professor|prof.ssa=professoressa|avv.=avvocato|on.=onorevole|p. es.=per esempio");
                 break;
             case "pl":
-                Add(Place.BeforeNumber, "nr=numer|s.=strona|str.=strona|t.=tom|rozdz.=rozdział|art.=artykuł|ok.=około|tel.=telefon");
-                Add(Place.AfterNumber, "r.=roku|w.=wiek|tys.=tysięcy|mln=milionów|mld=miliardów|godz.=godzin|min=minut");
-                Add(Place.BeforeName, "ul.=ulica|al.=aleja|pl.=plac|św.=święty|ks.=ksiądz");
-                Add(Place.EndsSentence, "itd.=i tak dalej|itp.=i tym podobne|m.in.=między innymi");
-                Add(Place.Anywhere, "dr=doktor|prof.=profesor|mgr=magister|inż.=inżynier|np.=na przykład|tzw.=tak zwany|tzn.=to znaczy|tj.=to jest|godz.=godzina");
+                // Polish Wikipedia, Skrót; no official list opened.
+                Add(Place.BeforeNumber, "", ours: "nr=numer|s.=strona|str.=strona|t.=tom|rozdz.=rozdział|art.=artykuł|ok.=około|tel.=telefon");
+                Add(Place.AfterNumber, "", ours: "r.=roku|w.=wiek|tys.=tysięcy|mln=milionów|mld=miliardów|godz.=godzin|min=minut");
+                Add(Place.BeforeName, "", ours: "ul.=ulica|al.=aleja|pl.=plac|św.=święty|ks.=ksiądz");
+                Add(Place.EndsSentence, "itd.=i tak dalej|itp.=i tym podobne", ours: "m.in.=między innymi");
+                Add(Place.Anywhere, "dr=doktor|np.=na przykład", ours: "prof.=profesor|mgr=magister|inż.=inżynier|tzw.=tak zwany|tzn.=to znaczy|tj.=to jest|godz.=godzina");
                 break;
             case "tr":
-                Add(Place.BeforeNumber, "No.=numara|No:=numara|s.=sayfa|c.=cilt|tel.=telefon");
+                // TDK, Kısaltmalar Dizini.
+                Add(Place.BeforeNumber, "No.=numara|s.=sayfa|tel.=telefon", ours: "No:=numara|c.=cilt");
                 Add(Place.EndsSentence, "vb.=ve benzeri|vs.=vesaire|vd.=ve diğerleri");
-                Add(Place.Anywhere, "Dr.=doktor|Prof.=profesör|Doç.=doçent|Av.=avukat|Cad.=caddesi|Sok.=sokağı|Mah.=mahallesi|Apt.=apartmanı|örn.=örneğin|bkz.=bakınız|yy.=yüzyıl");
+                Add(Place.Anywhere, "Dr.=doktor|Prof.=profesör|Av.=avukat|Cad.=caddesi|Mah.=mahallesi|Apt.=apartmanı", ours: "Doç.=doçent|Sok.=sokağı|örn.=örneğin|bkz.=bakınız|yy.=yüzyıl");
                 break;
             case "ru":
-                Add(Place.BeforeNumber, "№=номер|стр.=страница|с.=страница|гл.=глава|рис.=рисунок|ст.=статья|тел.=телефон");
-                Add(Place.AfterNumber, "г.=года|гг.=годов|в.=век|вв.=века|тыс.=тысяч|млн=миллионов|млрд=миллиардов|коп.=копеек|мин.=минут|ч.=часов");
-                Add(Place.BeforeName, "г.=город|ул.=улица|пр.=проспект|пл.=площадь|им.=имени|св.=святой");
-                Add(Place.EndsSentence, "и т. д.=и так далее|и т. п.=и тому подобное|и др.=и другие|и пр.=и прочее");
-                Add(Place.Anywhere, "т. е.=то есть|т. к.=так как|т. н.=так называемый|напр.=например|проф.=профессор|акад.=академик|д-р=доктор|г-н=господин|г-жа=госпожа|н. э.=нашей эры");
+                // Мильчин, Чельцова, Справочник издателя и автора (orfogrammka.ru), not an official list; it uses these without explaining them.
+                Add(Place.BeforeNumber, "№=номер", ours: "стр.=страница|с.=страница|гл.=глава|рис.=рисунок|ст.=статья|тел.=телефон");
+                Add(Place.AfterNumber, "млрд=миллиардов", ours: "г.=года|гг.=годов|в.=век|вв.=века|тыс.=тысяч|млн=миллионов|коп.=копеек|мин.=минут|ч.=часов");
+                Add(Place.BeforeName, "", ours: "г.=город|ул.=улица|пр.=проспект|пл.=площадь|им.=имени|св.=святой");
+                Add(Place.EndsSentence, "и т. д.=и так далее|и т. п.=и тому подобное", ours: "и др.=и другие|и пр.=и прочее");
+                Add(Place.Anywhere, "т. е.=то есть", ours: "т. к.=так как|т. н.=так называемый|напр.=например|проф.=профессор|акад.=академик|д-р=доктор|г-н=господин|г-жа=госпожа|н. э.=нашей эры");
                 break;
             case "nl":
-                Add(Place.BeforeNumber, "nr.=nummer|nrs.=nummers|blz.=bladzijde|p.=pagina|hfst.=hoofdstuk|art.=artikel|tel.=telefoon");
-                Add(Place.BeforeName, "St.=sint");
-                Add(Place.EndsSentence, "enz.=enzovoort|etc.=et cetera|e.d.=en dergelijke|v. Chr.=voor Christus|n. Chr.=na Christus");
-                Add(Place.Anywhere, "dhr.=de heer|mevr.=mevrouw|mw.=mevrouw|dr.=doctor|drs.=doctorandus|prof.=professor|ir.=ingenieur|ing.=ingenieur|mr.=meester|bijv.=bijvoorbeeld|bv.=bijvoorbeeld|d.w.z.=dat wil zeggen|m.a.w.=met andere woorden|o.a.=onder andere|ca.=circa|a.u.b.=alstublieft|t.o.v.=ten opzichte van|i.p.v.=in plaats van");
+                // Besluit bekendmaking spellingvoorschriften 2005, rule 17.1.
+                Add(Place.BeforeNumber, "blz.=bladzijde|p.=pagina", ours: "nr.=nummer|nrs.=nummers|hfst.=hoofdstuk|art.=artikel|tel.=telefoon");
+                Add(Place.BeforeName, "", ours: "St.=sint");
+                Add(Place.EndsSentence, "", ours: "enz.=enzovoort|etc.=et cetera|e.d.=en dergelijke|v. Chr.=voor Christus|n. Chr.=na Christus");
+                Add(Place.Anywhere, "mr.=meester|bijv.=bijvoorbeeld|bv.=bijvoorbeeld|m.a.w.=met andere woorden", ours: "dhr.=de heer|mevr.=mevrouw|mw.=mevrouw|dr.=doctor|drs.=doctorandus|prof.=professor|ir.=ingenieur|ing.=ingenieur|d.w.z.=dat wil zeggen|o.a.=onder andere|ca.=circa|a.u.b.=alstublieft|t.o.v.=ten opzichte van|i.p.v.=in plaats van");
                 break;
             case "cs":
-                Add(Place.BeforeNumber, "č.=číslo|str.=strana|s.=strana|kap.=kapitola|obr.=obrázek|tel.=telefon|cca=cirka");
-                Add(Place.AfterNumber, "tis.=tisíc|mil.=milionů|mld.=miliard|hod.=hodin|min.=minut");
-                Add(Place.BeforeName, "ul.=ulice|nám.=náměstí|sv.=svatý|p.=pan");
+                // ÚJČ, Internetová jazyková příručka, Zkratky čistě grafické.
+                Add(Place.BeforeNumber, "č.=číslo|str.=strana|s.=strana|cca=cirka", ours: "kap.=kapitola|obr.=obrázek|tel.=telefon");
+                Add(Place.AfterNumber, "mil.=milionů|mld.=miliard", ours: "tis.=tisíc|hod.=hodin|min.=minut");
+                Add(Place.BeforeName, "p.=pan", ours: "ul.=ulice|nám.=náměstí|sv.=svatý");
                 Add(Place.EndsSentence, "atd.=a tak dále|apod.=a podobně|aj.=a jiné|př. n. l.=před naším letopočtem|n. l.=našeho letopočtu");
-                Add(Place.Anywhere, "např.=například|tzv.=takzvaný|tj.=to jest|tzn.=to znamená|pí=paní|prof.=profesor|doc.=docent|Dr.=doktor|Ing.=inženýr|MUDr.=doktor medicíny|Mgr.=magistr|Bc.=bakalář|popř.=popřípadě|resp.=respektive");
+                Add(Place.Anywhere, "např.=například|tzv.=takzvaný|tj.=to jest|tzn.=to znamená|pí=paní|popř.=popřípadě", ours: "prof.=profesor|doc.=docent|Dr.=doktor|Ing.=inženýr|MUDr.=doktor medicíny|Mgr.=magistr|Bc.=bakalář|resp.=respektive");
                 break;
             case "ar":
-                Add(Place.BeforeNumber, "ص.=صفحة|ت.=هاتف");
+                // Diwan al-Arab, article on abbreviations; no academy list found.
+                Add(Place.BeforeNumber, "", ours: "ص.=صفحة");
                 Add(Place.AfterNumber, "م.=ميلادي|هـ=هجري");
-                Add(Place.EndsSentence, "إلخ.=إلى آخره|إلخ=إلى آخره|الخ=إلى آخره");
-                Add(Place.Anywhere, "د.=دكتور|أ.د.=أستاذ دكتور|أ.=أستاذ|م.=مهندس");
+                Add(Place.EndsSentence, "إلخ=إلى آخره", ours: "إلخ.=إلى آخره|الخ=إلى آخره");
+                Add(Place.Anywhere, "د.=دكتور|أ.د.=أستاذ دكتور", ours: "أ.=أستاذ|م.=مهندس");
                 break;
             case "hu":
+                // AkH. 12, § 284 and the list of abbreviations.
                 Add(Place.BeforeNumber, "tel.=telefon|de.=délelőtt|du.=délután");
                 Add(Place.EndsSentence, "stb.=satöbbi|Kft.=korlátolt felelősségű társaság|Zrt.=zártkörűen működő részvénytársaság");
                 Add(Place.Anywhere, "pl.=például|ún.=úgynevezett|ill.=illetve|dr.=doktor|prof.=professzor|id.=idősebb|ifj.=ifjabb|özv.=özvegy|kb.=körülbelül|vö.=vesd össze|u.=utca|old.=oldal");
                 break;
             case "ko":
-                Add(Place.BeforeNumber, "No.=넘버|p.=페이지");
+                // no public list found.
+                Add(Place.BeforeNumber, "", ours: "No.=넘버|p.=페이지");
                 break;
             case "hi":
-                Add(Place.BeforeNumber, "क्र.=क्रमांक|पृ.=पृष्ठ|नं.=नंबर");
-                Add(Place.EndsSentence, "इ.=इत्यादि");
-                Add(Place.Anywhere, "डॉ.=डॉक्टर|डा.=डॉक्टर|प्रो.=प्रोफ़ेसर|श्री.=श्री|कु.=कुमारी|पं.=पंडित|कि.मी.=किलोमीटर");
+                // no public list found.
+                Add(Place.BeforeNumber, "", ours: "क्र.=क्रमांक|पृ.=पृष्ठ|नं.=नंबर");
+                Add(Place.EndsSentence, "", ours: "इ.=इत्यादि");
+                Add(Place.Anywhere, "", ours: "डॉ.=डॉक्टर|डा.=डॉक्टर|प्रो.=प्रोफ़ेसर|श्री.=श्री|कु.=कुमारी|पं.=पंडित|कि.मी.=किलोमीटर");
                 break;
         }
     }
@@ -402,12 +420,13 @@ internal sealed class XttsTextRules
         return place == Place.BeforeName ? key.ToString() : key.ToString().ToLowerInvariant();
     }
 
-    private void Add(Place place, string list)
+    private void Add(Place place, string list, string ours = "")
     {
         var words = new Dictionary<string, string>(StringComparer.Ordinal);
         var shortForms = new List<string>();
-        foreach (string pair in list.Split('|'))
+        foreach (string pair in (list + "|" + ours).Split('|'))
         {
+            if (pair.Length == 0) continue;
             int cut = pair.IndexOf('=');
             string shortForm = pair.Substring(0, cut);
             shortForms.Add(shortForm);

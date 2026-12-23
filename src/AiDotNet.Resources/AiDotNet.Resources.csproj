@@ -72,6 +72,7 @@
     <EmbeddedResource Include="..\TextToSpeech\FrontEnd\Resources\unidic_readings.gz" LogicalName="AiDotNet.TextToSpeech.FrontEnd.unidic_readings.gz" />
     <EmbeddedResource Include="..\TextToSpeech\FrontEnd\Resources\cldr_numbers.txt.gz" LogicalName="AiDotNet.TextToSpeech.FrontEnd.cldr_numbers.txt.gz" />
     <EmbeddedResource Include="..\TextToSpeech\FrontEnd\Resources\ascii_folding.txt.gz" LogicalName="AiDotNet.TextToSpeech.FrontEnd.ascii_folding.txt.gz" />
+    <EmbeddedResource Include="..\TextToSpeech\FrontEnd\Resources\mandarin_syllables.txt.gz" LogicalName="AiDotNet.TextToSpeech.FrontEnd.mandarin_syllables.txt.gz" />
     <EmbeddedResource Include="..\TextToSpeech\FrontEnd\Resources\text-conversion-licenses.txt" LogicalName="AiDotNet.TextToSpeech.FrontEnd.text-conversion-licenses.txt" />
     <EmbeddedResource Include="..\TextToSpeech\FrontEnd\Resources\cutlet_unidic.json.gz" LogicalName="AiDotNet.TextToSpeech.FrontEnd.cutlet_unidic.json.gz" />
     <EmbeddedResource Include="..\TextToSpeech\FrontEnd\Resources\unidecode.json.gz" LogicalName="AiDotNet.TextToSpeech.FrontEnd.unidecode.json.gz" />

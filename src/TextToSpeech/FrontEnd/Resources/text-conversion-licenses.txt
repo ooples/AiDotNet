@@ -2,6 +2,7 @@ Data for text conversion in this package and its sources
 
 ascii_folding.txt.gz    Unicode CLDR 49, Unicode Character Database 17.0 and Unihan 17.0 (Unicode License V3)
 cldr_numbers.txt.gz     Unicode CLDR 49 (Unicode License V3)
+mandarin_syllables.txt.gz  Unihan 17.0 (Unicode License V3)
 unidic_readings.gz      UniDic 2.1.2, from unidic-lite 1.0.8 (BSD 3-Clause License)
 
 ================================================================================

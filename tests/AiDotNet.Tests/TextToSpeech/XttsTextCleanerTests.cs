@@ -191,13 +191,16 @@ public sealed class XttsTextCleanerTests
     [InlineData("डॉ. शर्मा & राम", "डॉक्टर शर्मा और राम")]
     public void Hindi(string text, string expected) => Check("hi", text, expected);
 
-    // Paper, Sec. 2. Pinyin without tones.
+    // Paper, Sec. 2. Pinyin of Unihan's kMandarin with tone digits, 0 for the neutral tone (our notation).
     [Theory]
-    [InlineData("你好", "ni hao")]
-    [InlineData("25%", "bai fen zhi er shi wu")]
-    [InlineData("2024年", "er ling er si nian")]
-    [InlineData("¥5", "wu yuan")]
-    [InlineData("2个", "liang ge")]
+    [InlineData("你好", "ni3 hao3")]
+    [InlineData("你好，世界。", "ni3 hao3, shi4 jie4.")]
+    [InlineData("妈妈骂马吗", "ma1 ma1 ma4 ma3 ma0")]
+    [InlineData("女", "nv3")]
+    [InlineData("25%", "bai3 fen1 zhi1 er4 shi2 wu3")]
+    [InlineData("2024年", "er4 ling2 er4 si4 nian2")]
+    [InlineData("¥5", "wu3 yuan2")]
+    [InlineData("2个", "liang3 ge4")]
     public void Chinese(string text, string expected) => Check("zh", text, expected);
 
     // Paper, Sec. 2. Hepburn, long vowels as in kana.
@@ -214,7 +217,7 @@ public sealed class XttsTextCleanerTests
         foreach (string language in Cleaner.Languages)
         {
             string words = Cleaner.Clean("A 1 2.5 3,5 1,234 1.234 05 12:30 1.2.2024 -7 50% $5 5€ 9° 12345678901234567890123 *a* & @", language);
-            Assert.DoesNotContain(words, c => char.IsDigit(c) || c is '%' or '$' or '€' or '°' or '*' or '&' or '@');
+            Assert.DoesNotContain(words, c => char.IsDigit(c) && language != "zh" || c is '%' or '$' or '€' or '°' or '*' or '&' or '@');
             Assert.Equal("", Cleaner.Clean(" \t\n", language));
         }
     }

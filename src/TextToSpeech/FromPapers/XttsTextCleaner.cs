@@ -14,7 +14,7 @@ namespace AiDotNet.TextToSpeech.FromPapers;
 /// describe any other cleaning, so the wording here follows Unicode CLDR and the spelling rules of each language, and the
 /// remarks of <see cref="XttsTextRules"/> and <see cref="XttsNumberReader"/> name the choices that are ours.</para>
 /// <para>Romanized text is plain ASCII: Korean by the Revised Romanization, Japanese by Hepburn with long vowels written as
-/// in kana (toukyou), Chinese as pinyin without tones.</para>
+/// in kana (toukyou), Chinese as pinyin with tone digits (see <see cref="XttsPinyin"/>).</para>
 /// <para>Instances keep no state between calls and can be shared between threads.</para>
 /// </remarks>
 internal sealed class XttsTextCleaner
@@ -45,7 +45,8 @@ internal sealed class XttsTextCleaner
         string words = _pipelines.GetOrAdd(language, code => new Lazy<Pipeline>(() => new Pipeline(code), isThreadSafe: true)).Value.Run(text);
         words = language switch
         {
-            "ko" or "zh" => _folding.Convert(words),
+            "ko" => _folding.Convert(words),
+            "zh" => new XttsPinyin(_folding).Convert(words),
             "ja" => Romaji(words),
             _ => words,
         };
