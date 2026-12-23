@@ -262,7 +262,7 @@ public partial class RealBasicVSR<T> : VideoSuperResolutionBase<T>
 
     /// <inheritdoc />
     // Prediction uses the average of the trained weights.
-    private protected override bool StepHooksChangeTraining => true;
+    private protected override bool StepHooksChangeTraining => !_usingCustomLayers && _average is not null;
 
     /// <inheritdoc />
     protected override IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> GetOrCreateBaseOptimizer()

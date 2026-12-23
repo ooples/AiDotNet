@@ -299,7 +299,6 @@ public class DeclaredObjectiveFacadeTests
     [InlineData("BiLSTMCRF")]
     [InlineData("FastDVDNet")]
     [InlineData("MGTSD")]
-    [InlineData("DCRNN")]
     public async Task Builder_takes_the_models_own_step_in_memory(string name)
     {
         await Task.Yield();
@@ -327,6 +326,52 @@ public class DeclaredObjectiveFacadeTests
             direct.SetBaseTrainOptimizer(Optimizer(direct));
             for (int step = 0; step < optimizer.ModelOwnStepCount; step++) direct.Train(x, y);
             AssertSameTraining(start, direct, built);
+        });
+    }
+
+    // DCRNN reads one [nodes, steps, features] window per step and accepts no batch of windows, as the portfolio above.
+    [Fact(Timeout = 300000)]
+    public async Task An_optimizers_step_equals_a_Train_step_for_teacher_forcing()
+    {
+        await Task.Yield();
+        await OnCpu(() =>
+        {
+            var (built, inputShape, targetShape) = CreateWithOwnStep("DCRNN");
+            var (direct, _, _) = CreateWithOwnStep("DCRNN");
+            var x = Varied(inputShape[0], inputShape[1], 0.0).Reshape(inputShape);
+            var y = Varied(targetShape[0], targetShape[1], 0.4);
+            built.Predict(x);
+            direct.Predict(x);
+            var start = built.GetParameters();
+            direct.SetParameters(start);
+
+            var outer = Optimizer(built);
+            direct.SetBaseTrainOptimizer(Optimizer(direct));
+            for (int step = 0; step < 3; step++)
+            {
+                built.TrainStepWithOptimizer(x, y, outer);
+                direct.Train(x, y);
+            }
+
+            AssertSameTraining(start, direct, built);
+            return Task.CompletedTask;
+        });
+    }
+
+    // Training reads the history in one piece; forecasting read it value by value, which replaced the trained projection.
+    [Fact(Timeout = 300000)]
+    public async Task MGTSD_forecasts_with_the_weights_it_trained()
+    {
+        await Task.Yield();
+        await OnCpu(() =>
+        {
+            var (model, inputShape, targetShape) = CreateWithOwnStep("MGTSD");
+            var x = Example("MGTSD", 1, inputShape, input: true);
+            model.Train(x, Example("MGTSD", 1, targetShape, input: false));
+            var trained = model.GetParameters().ToArray();
+            model.Predict(x);
+            Assert.Equal(trained, model.GetParameters().ToArray());
+            return Task.CompletedTask;
         });
     }
 
@@ -358,7 +403,9 @@ public class DeclaredObjectiveFacadeTests
                     SequenceLength = 2, ForecastHorizon = 3, NumNodes = 2, NumFeatures = 1, HiddenDimension = 4,
                 }), new[] { 2, 2, 1 }, new[] { 2, 3 });
             default:
-                return (new FastDVDNet<double>(Seeded(Clip(5, 16))), new[] { 5, 3, 16, 16 }, new[] { 3, 16, 16 });
+                return (new FastDVDNet<double>(Seeded(new NeuralNetworkArchitecture<double>(InputType.ThreeDimensional,
+                    NeuralNetworkTaskType.Regression, inputHeight: 16, inputWidth: 16, inputDepth: 3, outputSize: 3))),
+                    new[] { 3, 16, 16 }, new[] { 3, 16, 16 });
         }
     }
 
@@ -517,6 +564,63 @@ public class DeclaredObjectiveFacadeTests
         });
     }
 
+    // Settings that switch a model's extra work off leave it the standard step, which every setting may train.
+    [Fact(Timeout = 120000)]
+    public async Task A_model_whose_extra_work_is_off_has_no_step_of_its_own()
+    {
+        await Task.Yield();
+        await OnCpu(() =>
+        {
+            string? Own(double fraction, int rows)
+            {
+                // One output: value at risk alone, without the shortfall head and its joint objective.
+                var architecture = new NeuralNetworkArchitecture<double>(InputType.OneDimensional, NeuralNetworkTaskType.Regression,
+                    inputSize: 6, outputSize: 1, layers: new System.Collections.Generic.List<ILayer<double>>
+                    {
+                        new AiDotNet.NeuralNetworks.Layers.DenseLayer<double>(1,
+                            new AiDotNet.ActivationFunctions.IdentityActivation<double>() as IActivationFunction<double>),
+                    });
+                var model = new AiDotNet.Finance.Risk.NeuralVaR<double>(architecture, new NeuralVaROptions<double>
+                {
+                    NumFeatures = 6, ValidationFraction = fraction,
+                });
+                model.Predict(Varied(rows, 6, 0.0));
+                return model.DescribeOwnTrainingStep(Varied(rows, 6, 0.0), Varied(rows, 1, 0.4));
+            }
+
+            // A tenth of five rows is no row to hold out; of ten rows it is one.
+            Assert.Null(Own(0.0, 5));
+            Assert.Null(Own(0.1, 5));
+            Assert.NotNull(Own(0.1, 10));
+            return Task.CompletedTask;
+        });
+    }
+
+    // Reset drops the momentum of the training before it, and with it the reference to that network's weights.
+    [Fact(Timeout = 120000)]
+    public async Task Reset_forgets_the_momentum_of_a_networks_own_steps()
+    {
+        await Task.Yield();
+        await OnCpu(() =>
+        {
+            var (model, _) = Regression(declared: true, null);
+            var x = Varied(4, 4, 0.0);
+            var y = Varied(4, 2, 0.4);
+            var optimizer = Assert.IsType<StochasticGradientDescentOptimizer<double, Tensor<double>, Tensor<double>>>(CreateOptimizer(model, "SGD"));
+            optimizer.Optimize(new AiDotNet.Models.Inputs.OptimizationInputData<double, Tensor<double>, Tensor<double>>
+            {
+                XTrain = x, YTrain = y, XValidation = x, YValidation = y, XTest = x, YTest = y,
+            });
+            var field = typeof(GradientBasedOptimizerBase<double, Tensor<double>, Tensor<double>>)
+                .GetField("_loopVelocities", BindingFlags.Instance | BindingFlags.NonPublic);
+            var velocities = Assert.IsAssignableFrom<System.Collections.IDictionary>(field?.GetValue(optimizer));
+            Assert.NotEmpty(velocities);
+            optimizer.Reset();
+            Assert.Empty(velocities);
+            return Task.CompletedTask;
+        });
+    }
+
     // A rule without gradients has no use for the configured optimizer, and says so.
     [Fact(Timeout = 120000)]
     public async Task A_rule_that_ignores_the_optimizer_is_reported()
@@ -565,8 +669,10 @@ public class DeclaredObjectiveFacadeTests
         });
     }
 
-    [Fact(Timeout = 120000)]
-    public async Task Builder_trains_on_an_explicitly_chosen_loss_and_reports_it()
+    [Theory(Timeout = 120000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Builder_trains_on_an_explicitly_chosen_loss_and_reports_it(bool onTheBuilder)
     {
         await Task.Yield();
         await OnCpu(async () =>
@@ -579,7 +685,15 @@ public class DeclaredObjectiveFacadeTests
             System.Diagnostics.Trace.Listeners.Add(listener);
             try
             {
-                await TrainAsync(model, CreateOptimizer(model, "Loss"), input, target);
+                if (onTheBuilder)
+                    await new AiModelBuilder<double, Tensor<double>, Tensor<double>>()
+                        .ConfigureModel(model)
+                        .ConfigureOptimizer(Optimizer(model))
+                        .ConfigureLossFunction(new AiDotNet.LossFunctions.MeanAbsoluteErrorLoss<double>())
+                        .ConfigureDataLoader(DataLoaders.FromTensors(Repeated(3, input, 0.0), Repeated(3, target, 0.4)))
+                        .BuildAsync();
+                else
+                    await TrainAsync(model, CreateOptimizer(model, "Loss"), input, target);
                 listener.Flush();
             }
             finally

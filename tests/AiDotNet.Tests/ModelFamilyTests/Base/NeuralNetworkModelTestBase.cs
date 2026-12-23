@@ -1665,7 +1665,9 @@ public abstract class NeuralNetworkModelTestBase<T> : IAsyncLifetime
             for (int i = 0; i < expected[tensor].Length; i++)
             {
                 double wanted = expected[tensor][i], got = actual[tensor][i];
-                if (wanted.Equals(got) || Math.Abs(wanted - got) <= tolerance * Math.Max(1.0, Math.Abs(wanted))) continue;
+                if (wanted.Equals(got)) continue;
+                if (IsFinite(wanted) && IsFinite(got)
+                    && Math.Abs(wanted - got) <= tolerance * Math.Max(1.0, Math.Abs(wanted))) continue;
                 return $"tensor {tensor}, value {i}: {wanted:G9} against {got:G9}";
             }
         }

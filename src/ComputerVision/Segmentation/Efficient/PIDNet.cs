@@ -262,7 +262,7 @@ public partial class PIDNet<T> : Common.SemanticSegmentationBase<T>
     private protected override bool LearningRuleTakesStep(Tensor<T> input, Tensor<T> expectedOutput)
         => ReferenceEquals(LossFunction, _constructedLoss)
             ? _paperObjective
-            : Common.IgnoreIndexMaskedLoss<T>.Apply(LossFunction, _options.IgnoreIndex, 2) is not null;
+            : !ReferenceEquals(Common.IgnoreIndexMaskedLoss<T>.Apply(LossFunction, _options.IgnoreIndex, 2), LossFunction);
 
     /// <inheritdoc />
     /// <remarks>Every layer is sized at construction and <see cref="NeuralNetworkBase{T}.Layers"/> is not a chain.</remarks>
