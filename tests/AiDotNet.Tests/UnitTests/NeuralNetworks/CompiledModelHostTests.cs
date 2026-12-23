@@ -475,6 +475,124 @@ public class CompiledModelHostTests
     }
 
     /// <summary>
+    /// A model that reads its input outside the recorded graph (as an embedding reads token numbers) and has one weight of
+    /// the input's shape. The weight must not be taken for the input: it keeps its values, and every call gets the
+    /// result of its own input.
+    /// </summary>
+    [Theory(Timeout = 60000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_weight_of_the_inputs_shape_is_not_taken_for_the_input(bool asynchronous)
+    {
+        using var host = new CompiledModelHost<float>();
+        var weight = Filled(3f, 2, 4);
+        Tensor<float> Forward(Tensor<float> x) => AiDotNetEngine.Current.TensorMultiplyScalar(weight, x.GetFlat(0));
+
+        TensorCodecOptions.SetCurrent(new TensorCodecOptions { EnableCompilation = true });
+        try
+        {
+            foreach (float value in new[] { 2f, 5f, 7f, 2f })
+            {
+                var input = Filled(value, 2, 4);
+                var result = asynchronous ? await host.PredictAsync(input, 0, Forward) : host.Predict(input, 0, Forward);
+
+                Assert.All(weight.ToArray(), number => Assert.Equal(3f, number));
+                Assert.All(result.ToArray(), number => Assert.Equal(3f * value, number));
+            }
+        }
+        finally
+        {
+            TensorCodecOptions.SetCurrent(null);
+        }
+    }
+
+    /// <summary>
+    /// A model that does read its input in the graph runs from a plan also when a weight has the input's shape, and the
+    /// caller's tensors are only read.
+    /// </summary>
+    [Theory(Timeout = 60000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_model_with_a_weight_of_the_inputs_shape_runs_from_a_plan(bool asynchronous)
+    {
+        using var host = new CompiledModelHost<float>();
+        var weight = Filled(3f, 2, 4);
+        int forwards = 0;
+        Tensor<float> Forward(Tensor<float> x)
+        {
+            forwards++;
+            return AiDotNetEngine.Current.TensorAdd(AiDotNetEngine.Current.TensorMultiply(x, x), weight);
+        }
+
+        TensorCodecOptions.SetCurrent(new TensorCodecOptions { EnableCompilation = true });
+        try
+        {
+            var first = Filled(2f, 2, 4);
+            foreach (var (input, value) in new[] { (first, 2f), (Filled(5f, 2, 4), 5f), (Filled(7f, 2, 4), 7f) })
+            {
+                var result = asynchronous ? await host.PredictAsync(input, 0, Forward) : host.Predict(input, 0, Forward);
+                Assert.All(result.ToArray(), number => Assert.Equal(value * value + 3f, number));
+            }
+
+            Assert.Equal(1, forwards); // the later calls ran the plan
+            Assert.All(first.ToArray(), number => Assert.Equal(2f, number));
+            Assert.All(weight.ToArray(), number => Assert.Equal(3f, number));
+        }
+        finally
+        {
+            TensorCodecOptions.SetCurrent(null);
+        }
+    }
+
+    /// <summary>The same two models as a single layer that local training runs as a compiled block.</summary>
+    [Theory(Timeout = 60000)]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_compiled_block_with_a_weight_of_the_inputs_shape_uses_each_input(bool readsOutsideTheGraph)
+    {
+        await Task.Yield();
+        var layer = new WeightOfInputShapeLayer(readsOutsideTheGraph);
+        foreach (float value in new[] { 2f, 5f, 7f })
+        {
+            var result = AiDotNet.NeuralNetworks.CreditAssignment.SegmentedBlockGraphCache<float>
+                .ForwardDetachedBlock(layer, Filled(value, 2, 4));
+
+            float expected = readsOutsideTheGraph ? 3f * value : value * value + 3f;
+            Assert.All(result.ToArray(), number => Assert.Equal(expected, number));
+            Assert.All(layer.Weight.ToArray(), number => Assert.Equal(3f, number));
+        }
+
+        if (!readsOutsideTheGraph) Assert.Equal(1, layer.Forwards); // the later calls ran the plan
+    }
+
+    [AiDotNet.Attributes.ElementWiseShape]
+    private sealed class WeightOfInputShapeLayer : AiDotNet.NeuralNetworks.Layers.LayerBase<float>
+    {
+        private readonly bool _readsOutsideTheGraph;
+
+        internal WeightOfInputShapeLayer(bool readsOutsideTheGraph) : base([4], [4]) =>
+            _readsOutsideTheGraph = readsOutsideTheGraph;
+
+        internal Tensor<float> Weight { get; } = Filled(3f, 2, 4);
+
+        internal int Forwards { get; private set; }
+
+        protected override Tensor<float> ForwardTraced(Tensor<float> input)
+        {
+            Forwards++;
+            return _readsOutsideTheGraph
+                ? Engine.TensorMultiplyScalar(Weight, input.GetFlat(0))
+                : Engine.TensorAdd(Engine.TensorMultiply(input, input), Weight);
+        }
+
+        public override bool SupportsTraining => false;
+
+        public override void ResetState()
+        {
+        }
+    }
+
+    /// <summary>
     /// Null eagerForward must throw ArgumentNullException immediately — no silent
     /// deferral to the compile path where the error would be obscured.
     /// </summary>
