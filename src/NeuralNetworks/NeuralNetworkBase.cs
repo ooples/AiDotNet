@@ -13307,7 +13307,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     /// on for its own duration turned it on for every model running CONCURRENTLY: xUnit runs test
     /// classes in parallel, so while AcceleratedInferenceTests held it on, another class training a
     /// model routed through the auto-compiled inference path and did not learn.
-    /// FTTransformerClassifierTests.Train_ReducesCrossEntropy then reported cross-entropy pinned at
+    /// An FT-Transformer training test then reported cross-entropy pinned at
     /// 1.0986 -- ln(3), the uniform three-class prediction -- with no training having happened. It
     /// passed alone every time and failed two to three runs in six of the full suite, and was
     /// written off as an unexplained flake for a long time.

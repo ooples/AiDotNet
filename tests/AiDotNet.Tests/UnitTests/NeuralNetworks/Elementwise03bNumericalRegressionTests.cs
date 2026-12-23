@@ -38,45 +38,6 @@ public class Elementwise03bNumericalRegressionTests
     }
 
     [Fact]
-    public void HalfMacroF1_LargeConfusionCountsMatchTheIntegerReference()
-    {
-        const int count = 120000;
-        var predicted = new int[count];
-        var targets = Enumerable.Range(0, count).Select(index => index < 90000 ? 0 : 1).ToArray();
-        var method = typeof(FTTransformerClassifier<Half>).GetMethod("ComputeMacroF1",
-            BindingFlags.Static | BindingFlags.NonPublic)!;
-        var result = (Half)method.Invoke(null, new object[] { predicted, targets, 2 })!;
-        // Class 0: 2*90000/(120000+90000)=6/7. Class 1: 0. Macro mean: 3/7.
-        Assert.Equal((Half)(3.0 / 7), result);
-    }
-
-    [Fact]
-    public void HalfMape_MoreThan2048KeptTargetsDividesByTheExactCount()
-    {
-        const int rows = 5000;
-        var options = new FTTransformerOptions<Half>
-        {
-            EmbeddingDimension = 8, NumHeads = 2, NumLayers = 1, DropoutRate = 0
-        };
-        var model = new FTTransformerRegression<Half>(1, 1, options);
-        var headField = model.GetType().GetField("_regressionHead", PrivateInstance);
-        Assert.NotNull(headField);
-        var head = Assert.IsType<FullyConnectedLayer<Half>>(headField?.GetValue(model));
-
-        // Zero weights and a unit bias: every prediction is exactly 1.
-        var headParameters = new Vector<Half>(checked((int)head.ParameterCount));
-        headParameters[headParameters.Length - 1] = (Half)1;
-        head.SetParameters(headParameters);
-
-        // 4900 targets of 1 (APE 0) and 100 of 2 (APE 0.5): total 50 over 5000 kept targets.
-        var targets = new Tensor<Half>(new[] { rows, 1 });
-        for (int i = 0; i < rows; i++) targets.SetFlat(i, (Half)(i < 4900 ? 1 : 2));
-        var mape = model.ComputeMAPE(new Tensor<Half>(new[] { rows, 1 }), targets);
-
-        Assert.Equal((Half)(50.0 / rows), mape);
-    }
-
-    [Fact]
     public void HalfGandalfTraining_WrongExtremeLogitsHaveFiniteLossAndGradients()
     {
         var options = new GANDALFOptions<Half>

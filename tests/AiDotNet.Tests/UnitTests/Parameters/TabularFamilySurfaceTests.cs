@@ -50,7 +50,6 @@ public class TabularFamilySurfaceTests
         yield return Row("TabTransformer", () => new TabTransformerRegression<double>(
             4, 1, new TabTransformerOptions<double> { CategoricalCardinalities = [5, 3] }));
         yield return Row("TabR", () => new TabRRegression<double>(4));
-        yield return Row("FTTransformer", () => new FTTransformerRegression<double>(4));
     }
 
     private static object[] Row(string name, Func<IParameterSource<double>> factory)
@@ -73,7 +72,6 @@ public class TabularFamilySurfaceTests
                 new TabTransformerOptions<double> { CategoricalCardinalities = [5, 3] }),
             () => new TabTransformerClassifier<double>(4, 3,
                 new TabTransformerOptions<double> { CategoricalCardinalities = [5, 3] }));
-        yield return Pair("FTTransformer", () => new FTTransformerRegression<double>(4), () => new FTTransformerClassifier<double>(4, 3));
     }
 
     private static object[] Pair(
@@ -113,8 +111,6 @@ public class TabularFamilySurfaceTests
                 new TabTransformerOptions<double> { CategoricalCardinalities = [5, 3] }),
             model => _ = ((TabTransformerRegression<double>)model).Predict(
                 CreateNumericalFeatures(), CreateCategoricalIndices()));
-        yield return WarmupRow("FTTransformer", () => new FTTransformerRegression<double>(4),
-            model => _ = ((FTTransformerRegression<double>)model).Predict(CreateNumericalFeatures()));
     }
 
     private static object[] WarmupRow(
@@ -355,8 +351,6 @@ public class TabularFamilySurfaceTests
                 new TabTransformerOptions<double> { CategoricalCardinalities = [5, 3] }),
             model => ((TabTransformerRegression<double>)model).Predict(
                 CreateNumericalFeatures(), CreateCategoricalIndices()));
-        yield return PredictRow("FTTransformer", () => new FTTransformerRegression<double>(4),
-            model => ((FTTransformerRegression<double>)model).Predict(CreateNumericalFeatures()));
     }
 
     private static object[] PredictRow(

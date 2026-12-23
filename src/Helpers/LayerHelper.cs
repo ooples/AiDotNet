@@ -17749,50 +17749,43 @@ public static partial class LayerHelper<T>
     }
 
     /// <summary>
-    /// Creates default layers for an FT-Transformer (Feature Tokenizer + Transformer) model.
+    /// Creates the layers of an FT-Transformer: the feature tokenizer with its [CLS] token, the transformer blocks, and the
+    /// norm, ReLU and linear head that reads the [CLS] token.
     /// </summary>
-    /// <param name="architecture">The neural network architecture configuration.</param>
-    /// <param name="numFeatures">Number of input features.</param>
-    /// <param name="embeddingDimension">Embedding dimension for feature tokens.</param>
-    /// <param name="numHeads">Number of attention heads.</param>
-    /// <param name="numLayers">Number of transformer layers.</param>
-    /// <param name="numClasses">Number of output classes.</param>
-    /// <param name="dropoutRate">Dropout rate for regularization.</param>
-    /// <returns>A collection of layers forming the FT-Transformer network.</returns>
+    /// <param name="architecture">The network architecture, which gives the number of columns, the outputs and the task.</param>
+    /// <param name="options">The settings, or null for the authors' defaults.</param>
+    /// <returns>The layers in order.</returns>
+    /// <remarks>
+    /// Gorishniy et al. 2021, "Revisiting Deep Learning Models for Tabular Data", as in the authors'
+    /// <c>rtdl_revisiting_models</c> package.
+    /// </remarks>
     public static IEnumerable<ILayer<T>> CreateDefaultFTTransformerLayers(
-        NeuralNetworkArchitecture<T> architecture,
-        int numFeatures = 50,
-        int embeddingDimension = 192,
-        int numHeads = 8,
-        int numLayers = 3,
-        int numClasses = 2,
-        double dropoutRate = 0.1)
+        NeuralNetworkArchitecture<T> architecture, FTTransformerOptions<T>? options = null)
     {
-        // Feature tokenization: embed each feature into its OWN learnable vector,
-        // producing a real [features, embedding] token sequence (FT-Transformer,
-        // Gorishniy et al. 2021). Replaces the prior single-Dense projection that
-        // collapsed all features to one vector (length-1 attention, no real
-        // tokenization).
-        yield return new FeatureTokenizerLayer<T>(numFeatures, embeddingDimension);
+        options ??= new FTTransformerOptions<T>();
+        int columns = architecture.CalculatedInputSize, width = options.EmbeddingDimension, tokens = columns + 1;
+        options.Validate(columns);
+        int compressed = options.KeyValueCompressionRatio is double ratio ? Math.Max((int)(tokens * ratio), 1) : 0;
 
-        // FT-Transformer appends a [CLS] token and predicts from its final representation (Gorishniy et
-        // al. 2021, section 3.3). The token order carries no meaning (no positional embedding), so the
-        // token is prepended and read back from the first position.
-        yield return new PrependCLSTokenLayer<T>(embeddingDimension);
+        yield return new TabularTokenizerLayer<T>(columns, width, options.CategoricalColumns, options.CategoricalCardinalities,
+            prependClassToken: true, options.UseNumericalBias, options.UseCategoricalBias, options.EmbeddingInitScale);
 
-        // Transformer encoder blocks over the feature tokens (residual + layer norm
-        // built in — the ViT/BERT encoder block).
-        for (int i = 0; i < numLayers; i++)
+        for (int i = 0; i < options.NumLayers; i++)
         {
-            yield return new TransformerEncoderLayer<T>(numHeads, embeddingDimension * 4);
+            yield return new TabularTransformerBlockLayer<T>(width, options.NumHeads, options.FeedForwardDimension,
+                options.FeedForwardActivation, normalizeAttentionInput: i > 0 || !options.UsePreLayerNorm,
+                options.AttentionDropoutRate, options.FeedForwardDropoutRate, options.ResidualDropoutRate,
+                options.LayerNormEpsilon, compressed > 0 ? tokens : 0, compressed, options.ShareKeyValueCompression,
+                options.UsePreLayerNorm, firstTokenOnly: i == options.NumLayers - 1);
         }
 
         yield return new SequenceTokenSliceLayer<T>(SequenceTokenSliceLayer<T>.Position.First);
-
-        // GELU readout head (ViT/BERT-style; a ReLU + dropout head drives the output
-        // projection dead during training). Final activation is task-dependent.
-        yield return new DenseLayer<T>(embeddingDimension / 2, (IActivationFunction<T>)new GELUActivation<T>());
-        yield return new DenseLayer<T>(numClasses, GetTabularOutputActivation(architecture));
+        if (options.UsePreLayerNorm) yield return new LayerNormalizationLayer<T>(width, options.LayerNormEpsilon);
+        yield return new ActivationLayer<T>((IActivationFunction<T>)new ReLUActivation<T>());
+        var head = new DenseLayer<T>(architecture.OutputSize, GetTabularOutputActivation(architecture),
+            new TorchDefaultInitializationStrategy<T>(), BiasMode.Always);
+        head.ResolveFromShape(new[] { width });
+        yield return head;
     }
 
     /// <summary>

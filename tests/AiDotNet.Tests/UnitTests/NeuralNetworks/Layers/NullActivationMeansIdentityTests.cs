@@ -12,7 +12,7 @@ namespace AiDotNet.Tests.UnitTests.NeuralNetworks.Layers;
 /// <remarks>
 /// DenseLayer, GraphConvolutionalLayer and MultiHeadAttentionLayer read null as identity, but
 /// FullyConnectedLayer and FeedForwardLayer read it as ReLU. Around fifty call sites pass an explicit
-/// null meaning "none", so heads such as FTTransformerClassifier's clamped their logits at zero. The
+/// null meaning "none", so heads such as a tabular classifier's clamped their logits at zero. The
 /// layers now agree, and a caller that wants ReLU says so.
 /// </remarks>
 public class NullActivationMeansIdentityTests

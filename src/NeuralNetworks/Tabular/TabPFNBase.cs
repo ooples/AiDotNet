@@ -112,7 +112,7 @@ public abstract partial class TabPFNBase<T> : IParameterSource<T>
     /// <para>
     /// Declaring the head here means the subclass states WHAT it adds and the traversal below decides
     /// where it goes, so count, vector and restore cannot disagree about it. Mirrors
-    /// <c>FTTransformerBase.GetExtraTrainableLayers</c> and <c>NeuralNetworkBase</c>'s hook of the
+    /// <c>NeuralNetworkBase</c>'s hook of the
     /// same name.
     /// </para>
     /// </remarks>

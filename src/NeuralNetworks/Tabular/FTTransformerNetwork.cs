@@ -1,59 +1,49 @@
 using AiDotNet.Optimizers;
-using AiDotNet.LearningRateSchedulers;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
 using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks.Layers;
+using AiDotNet.Tensors.Engines.Autodiff;
 using AiDotNet.Tensors.LinearAlgebra;
 
 namespace AiDotNet.NeuralNetworks.Tabular;
 
 /// <summary>
-/// FT-Transformer (Feature Tokenizer + Transformer) neural network for tabular data.
+/// FT-Transformer (Feature Tokenizer + Transformer): a transformer that treats every column of a table as a token.
 /// </summary>
 /// <remarks>
 /// <para>
-/// FT-Transformer applies the transformer architecture to tabular data by treating each feature
-/// as a token. It tokenizes numerical and categorical features into embeddings and processes
-/// them with standard transformer encoder layers.
-/// This implementation follows the standard neural network architecture pattern with:
-/// - Proper inheritance from NeuralNetworkBase
-/// - Layer-based architecture using ILayer components
-/// - Engine-based tensor operations for CPU/GPU acceleration
-/// - Full autodiff and JIT compilation support
+/// Reference: Gorishniy et al. 2021, "Revisiting Deep Learning Models for Tabular Data" (NeurIPS 2021). Layers, defaults,
+/// initial weights and optimizer follow the authors' <c>rtdl_revisiting_models</c> package.
 /// </para>
 /// <para>
-/// <b>For Beginners:</b> FT-Transformer brings NLP's Transformer to tables:
-///
-/// Architecture:
-/// 1. **Feature Tokenization**: Each column becomes a "token" (like words in text)
-/// 2. **[CLS] Token**: Special token to aggregate information for prediction
-/// 3. **Transformer Encoder**: Self-attention learns feature relationships
-/// 4. **Classification Head**: MLP on [CLS] token for final prediction
-///
-/// Key insight: Just as transformers revolutionized NLP by learning word relationships,
-/// FT-Transformer learns feature relationships through attention. Each feature can
-/// "attend" to other features to capture complex interactions.
-///
-/// This often outperforms gradient boosting on larger datasets and automatically
-/// learns which feature combinations matter.
-/// </para>
-/// <para>
-/// Reference: "Revisiting Deep Learning Models for Tabular Data" (Gorishniy et al., NeurIPS 2021)
+/// <b>For Beginners:</b> The network works in four steps:
+/// <list type="number">
+/// <item><description>Each column, number or category, becomes a vector (a token).</description></item>
+/// <item><description>An extra token, [CLS], is added to collect what matters for the prediction.</description></item>
+/// <item><description>Transformer blocks let the tokens look at each other.</description></item>
+/// <item><description>A small head turns the [CLS] token into the prediction.</description></item>
+/// </list>
+/// The architecture's task decides the last step and the loss: probabilities for binary, multi-class and multi-label
+/// classification, plain numbers for regression. Scale numeric columns to about mean 0 and deviation 1 first.
 /// </para>
 /// </remarks>
 /// <example>
 /// <code>
-/// var architecture = new NeuralNetworkArchitecture&lt;float&gt;(inputFeatures: 8, outputSize: 4);
-/// var options = new FTTransformerOptions&lt;double&gt; { NumFeatures = 20, EmbeddingDimension = 192, NumHeads = 8, NumLayers = 3 };
-/// var input = Tensor&lt;float&gt;.CreateRandom(new[] { 1, 20 });
-/// var trainX = Tensor&lt;float&gt;.CreateRandom(4, 8);
-/// var trainY = Tensor&lt;float&gt;.CreateRandom(4, 2);
-/// var result = new AiModelBuilder&lt;float, Tensor&lt;float&gt;, Tensor&lt;float&gt;&gt;()
-///     .ConfigureModel(new FTTransformerNetwork&lt;float&gt;(architecture))
-///     .Build(trainX, trainY);
-/// var output = result.Predict(input);
+/// // A table with columns age, color (3 colors) and income, and two classes.
+/// var architecture = new NeuralNetworkArchitecture&lt;float&gt;(
+///     InputType.OneDimensional, NeuralNetworkTaskType.MultiClassClassification, inputSize: 3, outputSize: 2);
+/// var options = new FTTransformerOptions&lt;float&gt;
+/// {
+///     CategoricalColumns = new[] { 1 },
+///     CategoricalCardinalities = new[] { 3 }
+/// };
+/// var result = await new AiModelBuilder&lt;float, Tensor&lt;float&gt;, Tensor&lt;float&gt;&gt;()
+///     .ConfigureModel(new FTTransformerNetwork&lt;float&gt;(architecture, options))
+///     .ConfigureDataLoader(DataLoaders.FromTensors(trainX, trainY))
+///     .BuildAsync();
+/// var probabilities = result.Predict(testX);
 /// </code>
 /// </example>
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
@@ -69,10 +59,10 @@ namespace AiDotNet.NeuralNetworks.Tabular;
     Year = 2021,
     Authors = "Gorishniy, Y., Rubachev, I., Khrulkov, V., & Babenko, A.")]
 [PaperOptimizer(OptimizerKind.AdamW,
-                Source = "Gorishniy et al. 2021, Sec. 4: the AdamW optimizer. No rate or batch is "
-                        + "declared: the paper's tables give search spaces rather than values, and the "
-                        + "Adam it names alongside belongs to the TabNet and GrowNet baselines it "
-                        + "reproduces, not to this model.")]
+                LearningRate = 1e-4,
+                Source = "Gorishniy et al. 2021, Sec. 4, and make_default_optimizer of the authors' "
+                        + "rtdl_revisiting_models package: AdamW, rate 1e-4, weight decay 1e-5, none on the "
+                        + "tokens, the biases and the norms of the blocks.")]
 public partial class FTTransformerNetwork<T> : TabularNeuralNetworkBase<T>
 {
     private FTTransformerOptions<T> _options;
@@ -101,10 +91,7 @@ public partial class FTTransformerNetwork<T> : TabularNeuralNetworkBase<T>
     public int NumLayers => _options.NumLayers;
 
     /// <summary>
-    /// Initializes a new FT-Transformer network with the specified architecture.
-    /// </summary>
-    /// <summary>
-    /// Initializes a new instance with default architecture settings.
+    /// Initializes a regression network for ten numeric columns and ten outputs.
     /// </summary>
     public FTTransformerNetwork()
         : this(new NeuralNetworkArchitecture<T>(
@@ -115,46 +102,35 @@ public partial class FTTransformerNetwork<T> : TabularNeuralNetworkBase<T>
     {
     }
 
+    /// <summary>
+    /// Initializes the network for a table.
+    /// </summary>
+    /// <param name="architecture">The number of columns and outputs, and the task, which picks the head and the loss.</param>
+    /// <param name="options">The settings, or null for the authors' defaults.</param>
+    /// <param name="optimizer">The optimizer, or null for the authors' AdamW.</param>
+    /// <param name="lossFunction">The loss, or null for the task's default.</param>
     public FTTransformerNetwork(NeuralNetworkArchitecture<T> architecture,
         FTTransformerOptions<T>? options = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null)
         : base(architecture, lossFunction ??= NeuralNetworkHelper<T>.GetDefaultLossFunction(architecture.TaskType), (options ??= new FTTransformerOptions<T>()).MaxGradNorm)
     {
+        options.Validate(architecture.CalculatedInputSize);
         _options = options;
         base.Options = _options;
         _lossFunction = lossFunction;
-        // FT-Transformer (Gorishniy et al., 2021 — arXiv:2106.11959) is trained with
-        // AdamW at a LOW learning rate: the paper's default is lr=1e-4 with weight
-        // decay 1e-5 and NO learning-rate schedule. The generic default optimizer is
-        // plain Adam at lr=1e-3 — 10x the paper's rate — which lets training overshoot
-        // the minimum of the tiny tabular objective and drift back UP once it has
-        // converged (MoreData_ShouldNotDegrade: the 200-iteration loss came out higher
-        // than the 50-iteration loss). Matching the paper's AdamW@1e-4 (together with
-        // the PreNorm transformer blocks that are already the default and the model's
-        // MaxGradNorm clipping) keeps the loss decreasing monotonically with more
-        // training. WeightDecay is threaded from the options so callers can still tune it.
+        InitializeLayers();
         _optimizer = optimizer ?? PaperOptimizerFactory.VerifyHandBuilt(this,
             new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this,
                 new AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
                 {
-                    InitialLearningRate = 1e-4,
+                    InitialLearningRate = _options.LearningRate,
                     WeightDecay = _options.WeightDecay,
+                    WeightDecayMask = DecayMask(),
+                    UseAdaptiveLearningRate = false,
+                    UseAdaptiveBetas = false,
+                    EnableGradientClipping = false,
                 }));
-
-        if (_options.NumHeads <= 0)
-        {
-            throw new ArgumentException(
-                $"NumHeads ({_options.NumHeads}) must be positive.");
-        }
-
-        if (_options.EmbeddingDimension % _options.NumHeads != 0)
-        {
-            throw new ArgumentException(
-                $"EmbeddingDimension ({_options.EmbeddingDimension}) must be divisible by NumHeads ({_options.NumHeads})");
-        }
-
-        InitializeLayers();
     }
 
     /// <inheritdoc/>
@@ -167,15 +143,25 @@ public partial class FTTransformerNetwork<T> : TabularNeuralNetworkBase<T>
         }
         else
         {
-            Layers.AddRange(LayerHelper<T>.CreateDefaultFTTransformerLayers(
-                Architecture,
-                numFeatures: Architecture.CalculatedInputSize,
-                embeddingDimension: _options.EmbeddingDimension,
-                numHeads: _options.NumHeads,
-                numLayers: _options.NumLayers,
-                numClasses: Architecture.OutputSize,
-                dropoutRate: _options.DropoutRate));
+            Layers.AddRange(LayerHelper<T>.CreateDefaultFTTransformerLayers(Architecture, _options));
         }
+    }
+
+    // One entry per weight, in the order the optimizer steps them, as the authors' make_parameter_groups: 0 for the
+    // tokens, the biases and the norms of the blocks, 1 for the matrices and for the scale of the head's norm, which the
+    // authors leave in the decayed group. Custom layers have no known roles, so every weight of theirs decays.
+    private Vector<T>? DecayMask()
+    {
+        if (Layers.Count == 0 || Layers[0] is not TabularTokenizerLayer<T>) return null;
+        foreach (var layer in Layers.OfType<LayerBase<T>>()) layer.MaterializeParameters();
+        var tokens = new HashSet<Tensor<T>>(ParametersOf(new[] { Layers[0] }));
+        var headScale = ParametersOf(Layers.Where(layer => layer is LayerNormalizationLayer<T>)).FirstOrDefault();
+        T decayed = NumOps.One, exempt = NumOps.Zero;
+        return new Vector<T>(ParametersOf(Layers).SelectMany(p =>
+            Enumerable.Repeat((p.Rank > 1 && !tokens.Contains(p)) || ReferenceEquals(p, headScale) ? decayed : exempt, p.Length)));
+
+        static IReadOnlyList<Tensor<T>> ParametersOf(IEnumerable<ILayer<T>> layers)
+            => Training.TapeTrainingStep<T>.CollectParameters(layers, -1);
     }
 
     /// <inheritdoc/>
@@ -194,27 +180,64 @@ public partial class FTTransformerNetwork<T> : TabularNeuralNetworkBase<T>
         });
     }
 
-    // UpdateParameters re-sliced the flat vector across Layers by hand -- the base walks
-    // exactly the same enumeration, so this said nothing the base does not already say.
-    /// <inheritdoc/>
+    /// <summary>
+    /// Not available without data: the importance of a column comes from the attention it gets on given rows.
+    /// </summary>
+    /// <exception cref="NotSupportedException">Always; use <see cref="GetAttentionFeatureImportance"/>.</exception>
     public override Dictionary<string, T> GetFeatureImportance()
+        => throw new NotSupportedException(
+            "FT-Transformer measures the importance of columns on data. Call GetAttentionFeatureImportance(rows) instead.");
+
+    /// <summary>
+    /// Gets how much the [CLS] token attends to each column, averaged over the rows, blocks and heads.
+    /// </summary>
+    /// <param name="rows">The rows to average over, <c>[rows, columns]</c>.</param>
+    /// <returns>One non-negative value per column, in table order. With the share of [CLS] itself they sum to 1.</returns>
+    /// <remarks>
+    /// <para>Gorishniy et al. 2021, section 5.3 ("Obtaining feature importances from attention maps").</para>
+    /// <para>
+    /// <b>For Beginners:</b> The [CLS] token collects the information for the prediction. A column it looks at more counts as
+    /// more important.
+    /// </para>
+    /// </remarks>
+    /// <exception cref="InvalidOperationException">
+    /// The network has custom layers, or its attention is compressed and no longer belongs to single columns.
+    /// </exception>
+    public Vector<T> GetAttentionFeatureImportance(Tensor<T> rows)
     {
-        var importance = new Dictionary<string, T>();
-        int numFeatures = Architecture.CalculatedInputSize;
+        if (rows is null) throw new ArgumentNullException(nameof(rows));
+        if (Layers.Count == 0 || Layers[0] is not TabularTokenizerLayer<T> tokenizer)
+            throw new InvalidOperationException("The attention of custom layers can't be read as column importance.");
+        var blocks = Layers.OfType<TabularTransformerBlockLayer<T>>().ToList();
+        if (blocks.Any(block => !block.AttendsToSingleTokens))
+            throw new InvalidOperationException("With KeyValueCompressionRatio set, attention no longer belongs to single columns.");
 
-        if (numFeatures == 0)
+        bool training = IsTrainingMode;
+        SetTrainingMode(false);
+        try
         {
-            return importance;
-        }
+            using var noGrad = new NoGradScope<T>();
+            var x = tokenizer.Forward(rows);
+            int tokens = x.Shape[1];
+            Tensor<T>? total = null;
+            foreach (var block in blocks)
+            {
+                x = block.ForwardWithAttention(x, out var attention);
+                var fromClassToken = Engine.TensorSlice(attention, new[] { 0, 0, 1 }, new[] { attention.Shape[0], 1, tokens - 1 });
+                var mean = Engine.ReduceMean(fromClassToken, new[] { 0, 1 }, keepDims: false);
+                total = total is null ? mean : Engine.TensorAdd(total, mean);
+            }
 
-        // For FT-Transformer, importance could be derived from attention weights
-        var uniformValue = NumOps.FromDouble(1.0 / numFeatures);
-        for (int f = 0; f < numFeatures; f++)
+            var byToken = Engine.TensorDivideScalar(total ?? new Tensor<T>(new[] { tokens - 1 }), NumOps.FromDouble(blocks.Count));
+            // Tokens list the numeric columns first; bring them back into table order.
+            var order = tokenizer.TokenColumns;
+            var position = Enumerable.Range(0, order.Length).OrderBy(token => order[token]).ToArray();
+            return Engine.TensorIndexSelect(byToken, new Tensor<int>(new[] { position.Length }, new Vector<int>(position)), 0).ToVector();
+        }
+        finally
         {
-            importance[$"feature_{f}"] = uniformValue;
+            SetTrainingMode(training);
         }
-
-        return importance;
     }
 
     /// <inheritdoc/>
@@ -230,19 +253,14 @@ public partial class FTTransformerNetwork<T> : TabularNeuralNetworkBase<T>
                 { "EmbeddingDimension", _options.EmbeddingDimension },
                 { "NumHeads", _options.NumHeads },
                 { "NumLayers", _options.NumLayers },
-                { "FeedForwardMultiplier", _options.FeedForwardMultiplier },
+                { "CategoricalColumns", _options.CategoricalCardinalities?.Length ?? 0 },
+                { "FeedForwardDimension", _options.FeedForwardDimension },
+                { "FeedForwardActivation", _options.FeedForwardActivation.ToString() },
                 { "UsePreLayerNorm", _options.UsePreLayerNorm },
-                { "UseReGLU", _options.UseReGLU },
                 { "LayerCount", Layers.Count },
                 { "LayerTypes", Layers.Select(l => l.GetType().Name).ToArray() }
             },
             ModelDataProvider = () => SerializeForMetadata()
         };
     }
-
-    /// <inheritdoc/>
-
-
-    /// <inheritdoc/>
-
 }
