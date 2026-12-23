@@ -18,6 +18,12 @@ public class PCAScikitLearnTests
 {
     public static IEnumerable<object[]> Cases => Names("pca");
 
+    /// <summary>
+    /// One deliberate difference from scikit-learn 1.10.0: for PCA(whiten=True) its get_covariance scales the components
+    /// twice, so with every component kept it does not return np.cov(X), and its precision and scores follow from that.
+    /// Whitening changes the output of Transform, not the covariance of the data, so the covariance, precision and scores
+    /// of a whitened case are compared with scikit-learn's model without whitening.
+    /// </summary>
     [Theory(Timeout = 120000)]
     [MemberData(nameof(Cases))]
     public async Task EverySolver_MatchesScikitLearn_Double(string name)
@@ -79,6 +85,30 @@ public class PCAScikitLearnTests
             Assert.Throws<InvalidOperationException>(() => pca.ScoreSamples(data));
             Assert.Throws<InvalidOperationException>(() => pca.Score(data));
         }
+    }
+
+    /// <summary>With every component kept the covariance is the sample covariance, whitened or not.</summary>
+    [Theory(Timeout = 120000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Covariance_OfAllComponents_IsTheSampleCovariance(bool whiten)
+    {
+        await Task.Yield();
+        var data = Matrix<double>(Case("pca", "tall-auto"), "data");
+        int n = data.Rows, p = data.Columns;
+        var mean = Enumerable.Range(0, p).Select(j => Enumerable.Range(0, n).Average(i => data[i, j])).ToArray();
+        var expected = new Matrix<double>(p, p);
+        for (int a = 0; a < p; a++)
+        {
+            for (int b = 0; b < p; b++)
+            {
+                expected[a, b] = Enumerable.Range(0, n).Sum(i => (data[i, a] - mean[a]) * (data[i, b] - mean[b])) / (n - 1);
+            }
+        }
+
+        var pca = new PCA<double>(whiten: whiten);
+        pca.Fit(data);
+        AssertClose(expected, pca.GetCovariance(), 1e-10, "covariance");
     }
 
     [Theory(Timeout = 120000)]

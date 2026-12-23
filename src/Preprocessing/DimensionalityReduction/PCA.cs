@@ -236,12 +236,8 @@ public class PCA<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         _singularValues = ToVector(keptVariances.Select(v => Math.Sqrt(v * (n - 1))));
 
         var signed = DimensionalityReductionOps.AlignColumnSigns(
-            DimensionalityReductionOps.FirstColumns(directions, kept)).ToMatrix();
-        _components = new Matrix<T>(kept, p);
-        for (int c = 0; c < kept; c++)
-        {
-            for (int j = 0; j < p; j++) _components[c, j] = NumOps.FromDouble(signed[j, c]);
-        }
+            DimensionalityReductionOps.FirstColumns(directions, kept));
+        _components = Engine.TensorTranspose(signed).Cast<T>().ToMatrix();
     }
 
     /// <summary>scikit-learn's svd_solver='auto' rule.</summary>
@@ -256,15 +252,13 @@ public class PCA<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
     private (Tensor<double> Centered, double[] Mean) Center(Matrix<T> data)
     {
         int n = data.Rows, p = data.Columns;
-        var values = new double[checked(n * p)];
+        var values = FiniteValues(data);
         var mean = new double[p];
         for (int i = 0; i < n; i++)
         {
             for (int j = 0; j < p; j++)
             {
-                double value = ToFinite(data[i, j]);
-                values[i * p + j] = value;
-                mean[j] += value;
+                mean[j] += values[i * p + j];
             }
         }
 
@@ -277,18 +271,14 @@ public class PCA<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         return (new Tensor<double>(values, new[] { n, p }), mean);
     }
 
-    private double ToFinite(T value)
+    private static double[] FiniteValues(Matrix<T> data)
     {
-        double number = NumOps.ToDouble(value);
-        if (double.IsNaN(number) || double.IsInfinity(number))
-        {
-            throw new ArgumentException("PCA does not accept NaN or infinite values.");
-        }
-
-        return number;
+        var values = HostDoubles.Of(data);
+        HostDoubles.RequireFinite(values, "PCA does not accept NaN or infinite values.");
+        return values;
     }
 
-    private Vector<T> ToVector(IEnumerable<double> values) => Vector<T>.FromEnumerable(values.Select(NumOps.FromDouble));
+    private Vector<T> ToVector(IEnumerable<double> values) => HostDoubles.ToVector<T>(values.ToArray());
 
     private static (Tensor<double> Directions, double[] Variances) EigenDirections(Tensor<double> centered)
     {
@@ -365,10 +355,7 @@ public class PCA<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
     {
         var (mean, components, variance) = Fitted();
         RequireColumns(data, mean.Length, "features");
-        for (int i = 0; i < data.Rows; i++)
-        {
-            for (int j = 0; j < data.Columns; j++) ToFinite(data[i, j]);
-        }
+        FiniteValues(data);
 
         var centered = DimensionalityReductionOps.SubtractRow(Tensor<T>.FromMatrix(data), Tensor<T>.FromVector(mean));
         var projected = DimensionalityReductionOps.MatMulTranspose(centered, Tensor<T>.FromMatrix(components));
@@ -378,7 +365,7 @@ public class PCA<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
             // As scikit-learn, a deviation below the precision of T is raised to it, so a component without variance
             // does not divide by zero.
             double least = Precision();
-            var deviations = ToVector(variance.Select(v => Math.Max(Math.Sqrt(NumOps.ToDouble(v)), least)));
+            var deviations = ToVector(HostDoubles.Of(variance).Select(v => Math.Max(Math.Sqrt(v), least)));
             projected = Engine.TensorDivide(projected, DimensionalityReductionOps.AsRow(Tensor<T>.FromVector(deviations)));
         }
 
@@ -404,7 +391,7 @@ public class PCA<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
 
         if (_whiten)
         {
-            var deviations = ToVector(variance.Select(v => Math.Sqrt(NumOps.ToDouble(v))));
+            var deviations = ToVector(HostDoubles.Of(variance).Select(v => Math.Sqrt(v)));
             scores = DimensionalityReductionOps.ScaleColumns(scores, Tensor<T>.FromVector(deviations));
         }
 
@@ -466,11 +453,9 @@ public class PCA<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         RequireInvertible();
 
         int p = mean.Length, k = components.Rows;
-        var rows = new double[checked(data.Rows * p)];
-        for (int i = 0; i < data.Rows; i++)
-        {
-            for (int j = 0; j < p; j++) rows[i * p + j] = ToFinite(data[i, j]) - NumOps.ToDouble(mean[j]);
-        }
+        var rows = FiniteValues(data);
+        var center = HostDoubles.Of(mean);
+        for (int i = 0; i < rows.Length; i++) rows[i] -= center[i % p];
 
         var centered = new Tensor<double>(rows, new[] { data.Rows, p });
         var directions = InDouble(components);
@@ -478,11 +463,11 @@ public class PCA<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         var along = scores.ToArray();
         var outside = Engine.TensorSubtract(centered, Engine.TensorMatMul(scores, directions)).ToArray();
 
-        var spread = new double[k];
+        var spread = HostDoubles.Of(variance);
         double constant = p * Math.Log(2.0 * Math.PI) + (k < p ? (p - k) * Math.Log(_noiseVariance) : 0.0);
         for (int c = 0; c < k; c++)
         {
-            spread[c] = Math.Max(NumOps.ToDouble(variance[c]), _noiseVariance);
+            spread[c] = Math.Max(spread[c], _noiseVariance);
             constant += Math.Log(spread[c]);
         }
 
@@ -508,29 +493,16 @@ public class PCA<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         var (_, components, variance) = Fitted();
         int p = components.Columns;
         var directions = InDouble(components);
-        var weights = variance.Select(v => along(NumOps.ToDouble(v)) - elsewhere).ToArray();
+        var weights = HostDoubles.Of(variance).Select(v => along(v) - elsewhere).ToArray();
         var product = DimensionalityReductionOps.TransposeMatMul(
             directions,
             DimensionalityReductionOps.ScaleRows(directions, new Tensor<double>(weights, new[] { weights.Length }))).ToArray();
-        var result = new Matrix<T>(p, p);
-        for (int i = 0; i < p; i++)
-        {
-            for (int j = 0; j < p; j++) result[i, j] = NumOps.FromDouble(product[i * p + j] + (i == j ? elsewhere : 0.0));
-        }
-
-        return result;
+        for (int i = 0; i < p; i++) product[i * p + i] += elsewhere;
+        return HostDoubles.ToMatrix<T>(product, p, p);
     }
 
     private Tensor<double> InDouble(Matrix<T> matrix)
-    {
-        var values = new double[matrix.Rows * matrix.Columns];
-        for (int i = 0; i < matrix.Rows; i++)
-        {
-            for (int j = 0; j < matrix.Columns; j++) values[i * matrix.Columns + j] = NumOps.ToDouble(matrix[i, j]);
-        }
-
-        return new Tensor<double>(values, new[] { matrix.Rows, matrix.Columns });
-    }
+        => new(HostDoubles.Of(matrix), new[] { matrix.Rows, matrix.Columns });
 
     private void RequireInvertible()
     {

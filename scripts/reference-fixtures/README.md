@@ -35,12 +35,13 @@ The script exits if any installed version differs from its `PINNED` table. Notes
 Each case's reference string must equal the `Reference` property of its `{Model}Tests` class;
 `ClusteringModelTestBase.Labels_MatchReferenceLibrary` checks this.
 
-## KMeans, DBSCAN and PCA
+## KMeans, DBSCAN, Gaussian mixtures and PCA
 
 `classical_unsupervised.py` writes
 `tests/AiDotNet.Tests/IntegrationTests/Clustering/ReferenceData/classical_unsupervised_reference.json`: scikit-learn's
 exact results option by option (given centers for k-means, every metric for DBSCAN, every deterministic solver for
-PCA), and the inertias of 1000 k-means seeds. It needs scikit-learn, scipy and numpy at the versions above.
+PCA, both weight priors of the Bayesian mixture), and the inertias of 1000 k-means seeds. It needs scikit-learn, scipy and
+numpy at the versions above.
 
 ## Classification
 
