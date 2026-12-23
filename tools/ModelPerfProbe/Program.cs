@@ -328,12 +328,13 @@ internal static class Program
                 ? prior.Workload
                 : ReferenceEquals(source, baseline) && priorWorkloads is not null
                     && priorWorkloads.TryGetValue(record.Fixture, out string? recorded) ? recorded : "";
-            if (priorWorkload.Length > 0 && record.Workload.Length > 0
-                && !string.Equals(priorWorkload, record.Workload, StringComparison.Ordinal))
+            bool workloadChanged = priorWorkload.Length > 0 && record.Workload.Length > 0
+                && !string.Equals(priorWorkload, record.Workload, StringComparison.Ordinal);
+            if (workloadChanged)
             {
                 diagnostics.Add(Diagnostic.Warning(record.Fixture, "workload",
                     $"workload changed ({priorWorkload} -> {record.Workload}); not compared with the prior baseline"));
-                continue;
+                // A return to a previously held workload still has its own reference.
             }
 
             // Does this fixture's allocation confirm that it is genuinely doing more work?
@@ -357,7 +358,18 @@ internal static class Program
                 // Utilization ratios are diagnostic direction signals, not monotonic costs: a
                 // higher CPU/wall ratio generally means the engine used the machine better.
                 if (metric.EndsWith("Ratio", StringComparison.Ordinal)) continue;
-                if (!prior.Metrics.TryGetValue(metric, out double previous) || previous <= 0.0) continue;
+                var holdKey = (record.Fixture, SeriesKey(record.Environment, ClassifyMetric(metric), record.PeakSource), metric, record.Workload);
+                if (!openHolds.TryGetValue(holdKey, out var held) && !workloadChanged)
+                {
+                    holdKey.Item4 = "";
+                    openHolds.TryGetValue(holdKey, out held);
+                }
+                if (workloadChanged && held is null) continue;
+                if (!prior.Metrics.TryGetValue(metric, out double previous) || previous <= 0.0)
+                {
+                    if (held is null) continue;
+                    previous = held.Reference;
+                }
 
                 MetricStability stability = ClassifyMetric(metric);
                 if (stability is MetricStability.Derived or MetricStability.RunnerScoped) continue;
@@ -416,9 +428,8 @@ internal static class Program
                 // the regressed level was the baseline and the same cost passed unseen: XLSTMLanguageModel went from
                 // 46 to 511 tape entries and would have failed once. The run that fails therefore records the level it
                 // failed against, and every later run is judged against that until the cost is back or accepted.
-                openHolds.TryGetValue(seriesKey, out HeldRegression? held);
-                if (held is not null && held.Workload.Length > 0 && record.Workload.Length > 0
-                    && !string.Equals(held.Workload, record.Workload, StringComparison.Ordinal)) held = null;
+                // This run now decides the hold for this workload only.
+                openHolds.Remove(holdKey);
 
                 PerfIntent? accepted = AcceptedLevel(intents, record.Fixture, metric, current, limit, noiseFloor);
                 if (accepted is not null)
@@ -592,6 +603,9 @@ internal static class Program
             }
         }
 
+        foreach (var pending in openHolds.Values)
+            if (pending is not null) holds?.Add(pending);
+
         foreach ((string environment, int missingCount) in missingByEnvironment)
         {
             diagnostics.Add(Diagnostic.Warning("<census>", "baseline",
@@ -604,21 +618,24 @@ internal static class Program
     /// The regressions still open in the latest run that measured each fixture metric on comparable machines.
     /// </summary>
     /// <remarks>The newest measurement decides, held or not, so a hold that a later run released stays released.</remarks>
-    private static Dictionary<(string Fixture, string EnvironmentKey, string Metric), HeldRegression?> IndexHolds(
+    private static Dictionary<(string Fixture, string EnvironmentKey, string Metric, string Workload), HeldRegression?> IndexHolds(
         BaselineDocument baseline, IReadOnlyList<BaselineDocument> history)
     {
-        var index = new Dictionary<(string Fixture, string EnvironmentKey, string Metric), HeldRegression?>();
+        var index = new Dictionary<(string Fixture, string EnvironmentKey, string Metric, string Workload), HeldRegression?>();
         foreach (BaselineDocument document in new[] { baseline }.Concat(history
             .Where(document => Array.IndexOf(ComparableBaselineSchemaVersions, document.SchemaVersion) >= 0)
             .OrderByDescending(document => document.GeneratedUtc)))
         {
             foreach (BaselineEntry entry in document.Entries)
             {
+                foreach (var hold in entry.Held ?? Array.Empty<HeldRegression>())
+                    index.TryAdd((entry.Fixture, SeriesKey(entry.Environment, ClassifyMetric(hold.Metric), entry.PeakSource),
+                        hold.Metric, hold.Workload), hold);
                 foreach (string metric in entry.Metrics.Keys)
                 {
-                    var key = (entry.Fixture, SeriesKey(entry.Environment, ClassifyMetric(metric), entry.PeakSource), metric);
-                    index.TryAdd(key, entry.Held?.FirstOrDefault(hold =>
-                        string.Equals(hold.Metric, metric, StringComparison.Ordinal)));
+                    // Only a measurement of the same workload can release an older hold.
+                    index.TryAdd((entry.Fixture, SeriesKey(entry.Environment, ClassifyMetric(metric), entry.PeakSource),
+                        metric, entry.Workload ?? ""), null);
                 }
             }
         }
@@ -1047,6 +1064,17 @@ internal static class Program
             nights.Add(Published(day, 511, open));
         }
 
+        var carried = new List<HeldRegression>();
+        comparisonDiagnostics.Clear();
+        CompareBaseline([CountedRun(Larger, 900)], nights.Last(), new Options(), comparisonDiagnostics, nights, holds: carried);
+        if (carried.Count != 1 || carried[0].Workload != Smaller)
+            return Fail("a different workload must preserve the open hold");
+        var otherWorkload = BuildBaseline([CountedRun(Larger, 900)], "night011", carried);
+        comparisonDiagnostics.Clear();
+        CompareBaseline([CountedRun(Smaller, 511)], otherWorkload, new Options(), comparisonDiagnostics, []);
+        if (!comparisonDiagnostics.Any(d => d.Severity == "error" && d.Metric == Entries))
+            return Fail("a returning workload must still be compared with its held reference");
+
         // Back at the old level, the hold is released.
         var released = new List<HeldRegression>();
         comparisonDiagnostics.Clear();
@@ -1295,7 +1323,7 @@ internal static class Program
     {
         foreach (PerfIntent intent in intents)
         {
-            if (!intent.Covers(fixture, metric)) continue;
+            if (intent.Value > 0.0 || !intent.Covers(fixture, metric)) continue;
             if (string.IsNullOrEmpty(intent.Commit)) continue;
             if (Same(step.ToCommit, intent.Commit) || Same(step.FromCommit, intent.Commit))
             {
@@ -1330,7 +1358,7 @@ internal static class Program
     {
         foreach (PerfIntent intent in intents)
         {
-            if (intent.Covers(fixture, metric) && Same(baselineCommit, intent.Commit)) return intent;
+            if (intent.Value == 0.0 && intent.Covers(fixture, metric) && Same(baselineCommit, intent.Commit)) return intent;
         }
 
         return null;

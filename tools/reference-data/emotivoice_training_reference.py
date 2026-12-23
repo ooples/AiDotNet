@@ -218,6 +218,7 @@ def compare(check, stored, again):
     for key in ("start_losses", "losses"):
         check.floats(key, stored[key], again[key], 1e-9, float)
     pairs = [("gradients", stored["gradients"], again["gradients"])]
+    check.exact("update count", len(stored["updates"]), len(again["updates"]))
     pairs += [(f"update {i + 1}", a, b) for i, (a, b) in enumerate(zip(stored["updates"], again["updates"]))]
     for what, a, b in pairs:
         check.exact(what + " tensors", sorted(a), sorted(b))

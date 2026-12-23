@@ -1346,7 +1346,8 @@ public abstract class RegressionModelTestBase<T> : System.IDisposable
     /// regressor's parameters or its held-out predictions after fitting.
     /// </summary>
     /// <param name="option">The options property to perturb.</param>
-    protected void AssertOptionChangesObservableBehaviour(string option)
+    /// <param name="test">The test method that measures the option.</param>
+    protected void AssertOptionChangesObservableBehaviour(string option, [System.Runtime.CompilerServices.CallerMemberName] string test = "")
     {
         // No TensorArena: it pins every buffer until disposal, and this check builds, observes and trains a
         // control plus every candidate. Under one arena OpenSora held ~10 GB of attention tiles that gradient
@@ -1362,7 +1363,7 @@ public abstract class RegressionModelTestBase<T> : System.IDisposable
             CreateModel,
             model => ObserveRegressor(model, probeX),
             model => model.Train(x, y));
-        OptionSensitivityHarness.AssertChangesObservableBehaviour(GetType(), option, probe);
+        OptionSensitivityHarness.AssertChangesObservableBehaviour(GetType(), option, probe, test: test);
     }
 
     /// <summary>

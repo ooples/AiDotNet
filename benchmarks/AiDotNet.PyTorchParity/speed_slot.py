@@ -44,14 +44,20 @@ MODEL_MINUTES = 30
 
 def text_hash(path):
     """SHA-256 of the text with LF line endings, so every checkout gives the same value."""
-    return hashlib.sha256(path.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
+    return hashlib.sha256(path.read_text(encoding="utf-8-sig").replace("\r\n", "\n").encode("utf-8")).hexdigest()
 
 
 def sources(model):
-    """The files that define MODEL's class. A receipt counts only while they are unchanged."""
+    """Include shared runtime and benchmark inputs as well as the model declaration."""
     name = model.rsplit(".", 1)[1].split("`")[0]
-    found = subprocess.check_output(["git", "-C", str(REPOSITORY), "grep", "-lE", rf"\bclass {name}<", "--", "src/*.cs"], text=True)
-    return {path: text_hash(REPOSITORY / path) for path in sorted(found.split())}
+    git = ["git", "-C", str(REPOSITORY)]
+    found = subprocess.check_output(git + ["grep", "-lE", rf"\bclass {name}<", "--", "src/*.cs"], text=True)
+    manifest = REPOSITORY / "tools/ModelDone/speed-sources.json"
+    rules = json.loads(manifest.read_text(encoding="utf-8-sig"))
+    patterns = rules["shared"] + rules["models"].get(name, [])
+    helpers = subprocess.check_output(git + ["ls-files", "--", *patterns], text=True)
+    paths = set(found.splitlines()) | set(helpers.splitlines())
+    return {path: text_hash(REPOSITORY / path) for path in sorted(paths)}
 
 
 def peak_memory(directory, row, configuration):

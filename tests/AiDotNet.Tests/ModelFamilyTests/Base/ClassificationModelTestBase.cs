@@ -1050,7 +1050,8 @@ public abstract class ClassificationModelTestBase<T> : System.IDisposable
     /// classifier's parameters or its held-out predictions after fitting.
     /// </summary>
     /// <param name="option">The options property to perturb.</param>
-    protected void AssertOptionChangesObservableBehaviour(string option)
+    /// <param name="test">The test method that measures the option.</param>
+    protected void AssertOptionChangesObservableBehaviour(string option, [System.Runtime.CompilerServices.CallerMemberName] string test = "")
     {
         // No TensorArena: it pins every buffer until disposal, and this check builds, observes and trains a
         // control plus every candidate. Under one arena OpenSora held ~10 GB of attention tiles that gradient
@@ -1080,8 +1081,17 @@ public abstract class ClassificationModelTestBase<T> : System.IDisposable
                 if (model is AiDotNet.TransferLearning.DomainAdaptation.IDomainAdaptiveClassifier<T> adaptive)
                     adaptive.SetTargetDomainData(targetX);
                 model.Train(x, y);
-            });
-        OptionSensitivityHarness.AssertChangesObservableBehaviour(GetType(), option, probe);
+            },
+            prepareOptions: options =>
+            {
+                if (option == "ClassWeights" && options is IClassWeightOptions weights)
+                {
+                    weights.ClassWeightMode = AiDotNet.Enums.ClassWeightMode.Custom;
+                    weights.ClassWeights = new Dictionary<double, double> { [0] = 3.0, [1] = 1.0 };
+                }
+            },
+            controlGroup: option == "ClassWeights" ? option : null);
+        OptionSensitivityHarness.AssertChangesObservableBehaviour(GetType(), option, probe, test: test);
     }
 
     /// <summary>

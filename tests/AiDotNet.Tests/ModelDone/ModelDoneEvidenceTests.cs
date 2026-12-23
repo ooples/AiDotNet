@@ -27,6 +27,8 @@ public class ModelDoneEvidenceTests
     [InlineData(double.NaN, 1.0)]
     [InlineData(double.NaN, double.NaN)]
     [InlineData(1.0, double.PositiveInfinity)]
+    [InlineData(double.PositiveInfinity, 1.0)]
+    [InlineData(double.NegativeInfinity, 1.0)]
     public void Compare_RejectsADifferentValue(double expected, double actual)
     {
         var evidence = Evidence();

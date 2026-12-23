@@ -42,12 +42,12 @@ public abstract class FinancialNLPTestBase<T> : FinancialModelTestBase<T>
     protected override int MoreDataLongIterations => 2;
     protected override double MoreDataTolerance => 0.5;
 
-    protected override void AssertOptionChangesObservableBehaviour(string option)
+    protected override void AssertOptionChangesObservableBehaviour(string option, [System.Runtime.CompilerServices.CallerMemberName] string test = "")
     {
         bool customEncoder = option == nameof(FinancialLanguageModelOptions<T>.UseDefaultClassificationHead);
         if (!customEncoder && option != nameof(FinancialBertEncoderOptions<T>.UsePretrainedWeights))
         {
-            base.AssertOptionChangesObservableBehaviour(option);
+            base.AssertOptionChangesObservableBehaviour(option, test);
             return;
         }
 
@@ -101,7 +101,7 @@ public abstract class FinancialNLPTestBase<T> : FinancialModelTestBase<T>
                         ((FinancialBertEncoderOptions<T>)options).PretrainedModelPath = checkpoint;
                 },
                 controlGroup: option);
-            OptionSensitivityHarness.AssertChangesObservableBehaviour(GetType(), option, probe);
+            OptionSensitivityHarness.AssertChangesObservableBehaviour(GetType(), option, probe, test: test);
         }
         finally
         {

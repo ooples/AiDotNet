@@ -1,0 +1,19 @@
+{
+  "shared": [
+    "tools/ModelDone/speed-sources.json",
+    "Directory.Packages.props",
+    "src/NeuralNetworks/NeuralNetworkBase*.cs",
+    "src/NeuralNetworks/Layers/*.cs",
+    "src/Training/*.cs",
+    "src/Optimizers/*.cs",
+    "benchmarks/AiDotNet.PyTorchParity/*.cs",
+    "benchmarks/AiDotNet.PyTorchParity/*.py"
+  ],
+  "models": {
+    "HiFiGAN": ["src/TextToSpeech/Vocoders/HiFiGan*.cs"],
+    "WhisperModel": ["src/Audio/Whisper/*.cs"],
+    "Wav2Vec2Model": ["src/Audio/SpeechRecognition/*.cs", "src/Audio/Foundations/*.cs"],
+    "DDPMModel": ["src/Diffusion/*.cs"],
+    "FasterRCNN": ["src/ComputerVision/Detection/*.cs"]
+  }
+}

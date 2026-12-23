@@ -8168,7 +8168,8 @@ public abstract class NeuralNetworkModelTestBase<T> : IAsyncLifetime
     /// network's observable behaviour. See <see cref="OptionSensitivityHarness"/>.
     /// </summary>
     /// <param name="option">The options property to perturb.</param>
-    protected virtual void AssertOptionChangesObservableBehaviour(string option)
+    /// <param name="test">The test method that measures the option.</param>
+    protected virtual void AssertOptionChangesObservableBehaviour(string option, [System.Runtime.CompilerServices.CallerMemberName] string test = "")
     {
         // No TensorArena: it pins every buffer until disposal, and this check builds, observes and trains a
         // control plus every candidate. Under one arena OpenSora held ~10 GB of attention tiles that gradient
@@ -8316,7 +8317,7 @@ public abstract class NeuralNetworkModelTestBase<T> : IAsyncLifetime
         var defaultsControlProbe = hasReplaceableDefaults && controlGroup.Length == 0
             ? BuildProbe(string.Empty, string.Empty, constructorDefaults: true) : null;
         OptionSensitivityHarness.AssertChangesObservableBehaviour(GetType(), option, probe, controlProbe,
-            defaultsProbe, defaultsControlProbe);
+            defaultsProbe, defaultsControlProbe, test);
     }
 
     private INeuralNetworkModel<T> CreateOptionSensitivityNetwork(string option, bool constructorDefaults)

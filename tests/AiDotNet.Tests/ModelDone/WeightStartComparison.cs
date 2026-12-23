@@ -122,10 +122,15 @@ internal sealed class WeightStartComparison
         if (_wrong.Count > 0) return;
 
         var groups = _official.Where(o => o.Rule is not null).GroupBy(o => o.Rule ?? "").ToDictionary(g => g.Key, _ => new Statistics());
+        if (groups.Count > 0 && maximumSeeds < 2)
+        {
+            _wrong.Add("Drawn weights need at least two seeds to check for repeated values.");
+            return;
+        }
         for (int seed = 1; seed <= maximumSeeds && _wrong.Count == 0; seed++)
         {
             Read(build(seed), places, groups, seed);
-            if (groups.All(g => ScaleError(g.Value.Count, KurtosisOf(g.Key)) <= ScaleLimit)) break;
+            if (groups.Count == 0 || (seed >= 2 && groups.All(g => ScaleError(g.Value.Count, KurtosisOf(g.Key)) <= ScaleLimit))) break;
         }
 
         if (_wrong.Count > 0) return;

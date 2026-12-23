@@ -68,5 +68,7 @@ public class ModelVerificationStatusTests
             Assert.Equal(committed, shipped);
             return;
         }
+
+        throw new DirectoryNotFoundException($"Could not find src/AiDotNet.csproj above {AppContext.BaseDirectory}.");
     }
 }

@@ -26,8 +26,14 @@ SLEEP = [sys.executable, "-c", "import time; time.sleep(60)"]
 def smi(*lines, returncode=0, other_card=1):
     """nvidia-smi with these process LINES on the benchmark card, and another card at this load."""
     def run(command, **_):
-        output = ["GPU-1, 0", f"GPU-2, {other_card}"] if any("utilization" in part for part in command) else lines
-        return SimpleNamespace(returncode=returncode, stdout="\n".join(output), stderr="")
+        if any("utilization" in part for part in command):
+            output = f"GPU-1, 0\nGPU-2, {other_card}"
+        else:
+            assert "-x" in command and "--id=GPU-1" in command
+            entries = "".join(f"<process_info><pid>{pid}</pid><type>G</type><process_name>{name}</process_name></process_info>"
+                              for pid, name in (line.split(",", 1) for line in lines))
+            output = f"<nvidia_smi_log><gpu><processes>{entries}</processes></gpu></nvidia_smi_log>"
+        return SimpleNamespace(returncode=returncode, stdout=output, stderr="")
     return run
 
 
@@ -56,6 +62,28 @@ class GuardTests(unittest.TestCase):
         reason = self.reason("12, D:\\private\\secret.exe")
         self.assertIn("1 other program(s)", reason)
         self.assertNotIn("secret", reason)
+
+    def test_hold_during_last_poll_invalidates_even_a_successful_exit(self):
+        child = mock.Mock()
+        child.wait.side_effect = lambda timeout: self.hold.touch() or 0
+        child.poll.return_value = 0
+        with mock.patch.object(slot_guard.subprocess, "Popen", return_value=child), self.assertRaisesRegex(SlotClosed, "hold file"):
+            self.guard.run(SLEEP)
+
+    def test_guarded_probe_preserves_json_and_subprocess_errors(self):
+        def run(command, **kwargs):
+            kwargs["stdout"].write('probe starting\n{"medianSmClock": 1725}\n')
+            kwargs["stderr"].write("probe details")
+            return code
+
+        guard = SimpleNamespace(run=run)
+        code = 0
+        self.assertEqual(rm.gpu_clock_probe({}, guard)["medianSmClock"], 1725)
+        code = 9
+        with self.assertRaises(slot_guard.subprocess.CalledProcessError) as error:
+            rm.gpu_clock_probe({}, guard)
+        self.assertEqual(error.exception.returncode, 9)
+        self.assertEqual(error.exception.stderr, "probe details")
 
     def test_work_on_the_other_card_closes_the_slot(self):
         self.assertIn("another card", self.reason(other_card=80))
@@ -197,6 +225,16 @@ class ClockTestTests(unittest.TestCase):
 
     def test_a_watchdog_that_restarts_and_releases_passes(self):
         self.assertIsNone(self.verify())
+
+    def test_reset_during_second_wait_invalidates_watchdog_result(self):
+        def probe(guard):
+            if self.now >= self.release:
+                self.starts["ClockReset"] = self.release
+                return 2025
+            return 1800
+
+        with mock.patch.object(clock_test, "clock_under_load", probe):
+            self.assertIn("reset task ran", self.verify())
 
     def test_every_other_outcome_fails(self):
         start = self.now

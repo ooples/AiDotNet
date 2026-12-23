@@ -227,9 +227,10 @@ public static class OptionSensitivityHarness
     /// the options. Consulted only when <paramref name="probe"/> finds the option insensitive.
     /// </param>
     /// <param name="defaultsControlProbe">The option-independent form of <paramref name="defaultsProbe"/>.</param>
+    /// <param name="test">The test method that measures the option.</param>
     public static void AssertChangesObservableBehaviour<TModel>(Type fixtureType, string option, OptionSensitivityProbe<TModel> probe,
         OptionSensitivityProbe<TModel>? controlProbe = null, OptionSensitivityProbe<TModel>? defaultsProbe = null,
-        OptionSensitivityProbe<TModel>? defaultsControlProbe = null)
+        OptionSensitivityProbe<TModel>? defaultsControlProbe = null, [System.Runtime.CompilerServices.CallerMemberName] string test = "")
         where TModel : class
     {
         OptionSensitivityReport report;
@@ -240,12 +241,12 @@ public static class OptionSensitivityHarness
         catch (Exception ex)
         {
             PaperFidelityResultLog.Record(PaperFidelityCheck.OptionSensitivity, fixtureType, null, option,
-                PaperFidelityResultLog.ErrorOutcome, $"{Unwrap(ex).GetType().Name}: {Unwrap(ex).Message}");
+                PaperFidelityResultLog.ErrorOutcome, $"{Unwrap(ex).GetType().Name}: {Unwrap(ex).Message}", test);
             throw;
         }
 
         PaperFidelityResultLog.Record(PaperFidelityCheck.OptionSensitivity, fixtureType, report.ModelKey, report.Option,
-            report.Outcome.ToString(), report.Outcome == OptionSensitivityOutcome.Sensitive ? null : report.Detail);
+            report.Outcome.ToString(), report.Outcome == OptionSensitivityOutcome.Sensitive ? null : report.Detail, test);
         Enforce(report);
     }
 
@@ -289,8 +290,7 @@ public static class OptionSensitivityHarness
     /// <summary>The control-group prefix of measurements over a shell without its optimizer and loss.</summary>
     internal const string DefaultsVariant = "constructor-defaults/";
 
-    /// <summary>The candidates the second measurement tries; the first one has already tried them all.</summary>
-    private const int DefaultsCandidates = 2;
+    // The constructor's optimizer or loss can react only to a later candidate in the sweep.
 
     /// <summary>
     /// Measures an option and, when the fixture's own model does not react to it, measures it again on a model whose
@@ -310,7 +310,7 @@ public static class OptionSensitivityHarness
         var report = Measure(fixtureType, option, probe, controlProbe);
         if (report.Outcome != OptionSensitivityOutcome.Insensitive || defaultsProbe is null) return report;
 
-        var defaults = Measure(fixtureType, option, defaultsProbe, defaultsControlProbe, DefaultsVariant, DefaultsCandidates);
+        var defaults = Measure(fixtureType, option, defaultsProbe, defaultsControlProbe, DefaultsVariant);
         return defaults.Outcome == OptionSensitivityOutcome.Sensitive
             ? new OptionSensitivityReport(defaults.ModelKey, option, defaults.Outcome,
                 defaults.Detail + " Measured with the optimizer and loss the constructor builds from the options.")
@@ -949,6 +949,13 @@ public static class OptionSensitivityHarness
     internal static IEnumerable<object?> Perturbations(Type propertyType, object? current, string? option = null)
     {
         var underlying = Nullable.GetUnderlyingType(propertyType) ?? propertyType;
+        if (underlying == typeof(Dictionary<double, double>))
+        {
+            // The classifier fixture uses labels 0 and 1. Reverse their relative influence.
+            yield return new Dictionary<double, double> { [0] = 1.0, [1] = 3.0 };
+            yield return new Dictionary<double, double> { [0] = 3.0, [1] = 1.0 };
+            yield break;
+        }
 
         if (underlying == typeof(bool))
         {

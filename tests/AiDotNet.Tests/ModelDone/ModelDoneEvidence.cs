@@ -133,8 +133,9 @@ public sealed class ModelDoneEvidence
 
         for (int i = 0; i < expected.Count; i++)
         {
-            // Written so that a NaN on either side fails.
-            if (!(Math.Abs(expected[i] - actual[i]) <= Tolerance * Math.Max(1.0, Math.Abs(expected[i]))))
+            if (double.IsNaN(expected[i]) || double.IsInfinity(expected[i])
+                || double.IsNaN(actual[i]) || double.IsInfinity(actual[i])
+                || Math.Abs(expected[i] - actual[i]) > Tolerance * Math.Max(1.0, Math.Abs(expected[i])))
             {
                 _failures.Add(string.Format(CultureInfo.InvariantCulture, "{0}[{1}]: reference {2:R}, model {3:R}",
                     quantity, i, expected[i], actual[i]));

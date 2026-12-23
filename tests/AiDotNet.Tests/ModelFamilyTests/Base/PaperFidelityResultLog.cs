@@ -74,7 +74,9 @@ public static class PaperFidelityResultLog
     /// <param name="property">The option, test or options-type name the case is about.</param>
     /// <param name="outcome">The measured verdict.</param>
     /// <param name="failure">What was observed when the outcome is not a pass; null otherwise.</param>
-    public static void Record(PaperFidelityCheck check, Type fixtureType, string? modelKey, string property, string outcome, string? failure)
+    /// <param name="test">The test method, without its arguments.</param>
+    public static void Record(PaperFidelityCheck check, Type fixtureType, string? modelKey, string property, string outcome, string? failure,
+        string? test = null)
     {
         if (fixtureType is null)
         {
@@ -84,6 +86,7 @@ public static class PaperFidelityResultLog
         var line = new StringBuilder(256)
             .Append("{\"check\":").Append(Quote(check.ToString()))
             .Append(",\"fixture\":").Append(Quote(fixtureType.FullName ?? fixtureType.Name))
+            .Append(",\"test\":").Append(test is null ? "null" : Quote((fixtureType.FullName ?? fixtureType.Name) + "." + test))
             .Append(",\"model\":").Append(modelKey is null ? "null" : Quote(modelKey))
             .Append(",\"property\":").Append(Quote(property))
             .Append(",\"outcome\":").Append(Quote(outcome))

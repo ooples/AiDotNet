@@ -10,7 +10,7 @@ $ErrorActionPreference = 'Stop'
 $script = Join-Path $PSScriptRoot 'Update-ModelRecords.ps1'
 $root = Join-Path ([IO.Path]::GetTempPath()) "model-records-$([guid]::NewGuid().ToString('N'))"
 $failures = [Collections.Generic.List[string]]::new()
-$pwshPath = (Get-Process -Id $PID).Path
+$pwshPath = (Get-Command pwsh -CommandType Application | Select-Object -First 1).Source
 $model = 'N.A.Foo`1'
 $recordPath = 'repo/verification/N.A.Foo-1.json'
 
@@ -33,13 +33,13 @@ function New-Evidence {
         @{ check = 'ModelDone'; model = $model; outcome = 'Passed'; point = 'builder'; test = 'N.T.Builder'; quantities = @('train', 'predict', 'saveLoad', 'clone', 'trainAfterLoad') },
         @{ check = 'ModelDoneInventory'; model = $model; test = 'N.T.Inventory'; optionsType = 'N.A.FooOptions'; optionBases = @('N.A.BaseOptions`1')
             options = @(@{ name = 'Rate'; exempt = $false }, @{ name = 'Seed'; exempt = $true }); members = @(@{ name = 'Predict'; tests = @('N.T.Feature') }) },
-        @{ check = 'OptionSensitivity'; model = $model; property = 'Rate'; outcome = 'Sensitive' },
-        @{ check = 'PaperDefaults'; model = $null; property = 'N.A.FooOptions'; outcome = 'Matches' },
+        @{ check = 'OptionSensitivity'; model = $model; property = 'Rate'; outcome = 'Sensitive'; test = 'N.T.Options' },
+        @{ check = 'PaperDefaults'; model = $null; property = 'N.A.FooOptions'; outcome = 'Matches'; test = 'N.T.Defaults' },
         ($reference + @{ point = 'start'; test = 'N.T.Start'; quantities = @('weights'); startSource = 'official' }))
 }
 function Write-Run([object[]] $Evidence, [hashtable] $Outcomes = @{}) {
     Write-File 'run/a/results.jsonl' ((($Evidence | ForEach-Object { ConvertTo-Json -InputObject $_ -Compress -Depth 6 }) -join "`n") + "`n")
-    $rows = foreach ($test in 'Output', 'Step', 'Builder', 'Inventory', 'Feature', 'Start') {
+    $rows = foreach ($test in 'Output', 'Step', 'Builder', 'Inventory', 'Feature', 'Start', 'Options', 'Defaults') {
         $outcome = if ($Outcomes.ContainsKey($test)) { $Outcomes[$test] } else { 'Passed' }
         if ($outcome) { "<UnitTestResult testName=`"N.T.$test`" outcome=`"$outcome`" />" }
     }
@@ -78,7 +78,7 @@ function Write-Start([string] $Source, [string] $Kind, [string] $Claimed = $Sour
 # Stands in for the GitHub CLI: a signature is good when the file next to it says so.
 function Write-Speed([hashtable] $Change = @{}, [string] $Signature = 'good', [double] $Milliseconds = 1.0) {
     $receipt = @{
-        schema = 1; model = $model; gpu = 'NVIDIA GeForce RTX 3090 Ti'; sources = @{ 'src/Foo.cs' = (Get-Hash $sourceText) }
+        schema = 1; model = $model; gpu = 'NVIDIA GeForce RTX 3090 Ti'; sources = @{ 'src/Foo.cs' = (Get-Hash $sourceText); 'src/Helper.cs' = (Get-Hash 'class Helper {}') }
         measurements = @(
             @{ row = 'foo'; operation = 'train'; batch = 64; aiDotNetMs = $Milliseconds; pytorchMs = 2.0 },
             @{ row = 'foo'; operation = 'inference'; batch = 1; aiDotNetMs = 2.0; pytorchMs = 2.0 })
@@ -114,6 +114,8 @@ try {
     Write-File 'bin/gh.ps1' 'if ([IO.File]::ReadAllText($args[$args.IndexOf("--bundle") + 1]) -cne "good" -or "--deny-self-hosted-runners" -notin $args -or $args[$args.IndexOf("--source-ref") + 1] -cne "refs/heads/master") { exit 1 }; exit 0'
     $env:PATH = (Join-Path $root 'bin') + [IO.Path]::PathSeparator + $env:PATH
     Write-File 'repo/src/Foo.cs' $sourceText
+    Write-File 'repo/src/Helper.cs' 'class Helper {}'
+    Write-File 'repo/tools/ModelDone/speed-sources.json' '{"shared":[],"models":{"Foo":["src/Helper.cs"]}}'
     Write-File 'repo/tests/foo.json' $fixtureText
     Write-File 'repo/src/DefectBaselines.cs' "class D {`n  // `"global::N.A.Foo<T>`"`n  `"global::N.A.FooBar<T>`",`n}`n"
     Invoke-TestGit add -A
@@ -143,6 +145,10 @@ try {
     Assert-Lost 'a step without gradients is not a training step' 'trainingStep' { Edit-Evidence { param($e) $e[1].quantities = @('loss', 'weights') } }
     Assert-Lost 'an unknown reference kind is not a reference' 'output' { Edit-Evidence { param($e) $e[0].referenceKind = 'ours' } }
     Assert-Lost 'a dead option is a fault' 'options' { Edit-Evidence { param($e) $e[4].outcome = 'Insensitive' } }
+    Assert-Lost 'sensitivity test failed' 'options' { Write-Run (New-Evidence) @{ Options = 'Failed' } }
+    Assert-Lost 'defaults test missing' 'options' { Write-Run (New-Evidence) @{ Defaults = '' } }
+    Assert-Lost 'sensitivity has no test identity' 'options' { Edit-Evidence { param($e) $e[4].Remove('test') } }
+    Assert-Lost 'defaults have no test identity' 'options' { Edit-Evidence { param($e) $e[5].Remove('test') } }
     Assert-Lost 'an option nobody measured is a fault' 'options' { Edit-Evidence { param($e) $e[3].options += @{ name = 'Depth'; exempt = $false } } }
     Assert-Lost 'a default that differs from the paper is a fault' 'options' { Edit-Evidence { param($e) $e[5].outcome = 'Mismatch' } }
     Assert-Lost 'a public member without a test is a fault' 'features' { Edit-Evidence { param($e) $e[3].members += @{ name = 'Export'; tests = @() } } }
@@ -167,6 +173,8 @@ try {
     Assert-Speed 'the receipt of another model proves nothing' $false { Write-Speed @{ model = 'N.A.Bar`1' } } 'not a receipt for this model'
     Assert-Speed 'another graphics card proves nothing' $false { Write-Speed @{ gpu = 'NVIDIA GeForce RTX 3080' } } 'measured on'
     Assert-Speed 'a receipt without inference is incomplete' $false { Write-Speed @{ measurements = @(@{ row = 'foo'; operation = 'train'; batch = 1; aiDotNetMs = 1.0; pytorchMs = 2.0 }) } } 'not both measured'
+    Assert-Speed 'a changed runtime helper invalidates the receipt' $false { Write-Speed; Write-File 'repo/src/Helper.cs' 'class Helper { int x; }' } 'src/Helper.cs'
+    Write-File 'repo/src/Helper.cs' 'class Helper {}'
     Assert-Speed 'a changed model must be measured again' $false { Write-Speed; Write-File 'repo/src/Foo.cs' "class Foo<T> { int x; }`n" } 'changed since the measurement'
     Assert-Speed 'a new part of the model must be measured' $false { Write-Speed; Write-File 'repo/src/Foo.More.cs' "partial class Foo<T> { }`n"; Invoke-TestGit add -A } 'src/Foo.More.cs'
 }

@@ -35,13 +35,18 @@ public class NetworkModelDoneTests
         {
             Tokens = Ids(3, 7, 11, 4, 9, 2, 5, 8), Audio = Tone(512, 16000), SpeakerId = 1, Description = Ids(2, 5, 8, 4), Transcript = Ids(3, 6, 2),
         };
-        EmotiVoice<double> Create() => new(Sequence(), new EmotiVoiceOptions
+        EmotiVoice<double> Create()
         {
-            HopSize = 16, FftSize = 64, WindowLength = 64, MelChannels = 10, HiddenDim = 16, SpeakerCount = 4, Heads = 2,
-            EncoderLayers = 2, DecoderLayers = 2, VarianceChannels = 16, UpsampleRates = new[] { 4, 4 }, UpsampleKernels = new[] { 8, 8 },
-            UpsampleInitialChannels = 16, SegmentFrames = 8, DiscriminatorWidthDivisor = 16,
-            StyleBertHidden = 8, StyleBertLayers = 1, StyleBertHeads = 2, StyleBertIntermediate = 16,
-        });
+            var model = new EmotiVoice<double>(Sequence(), new EmotiVoiceOptions
+            {
+                HopSize = 16, FftSize = 64, WindowLength = 64, MelChannels = 10, HiddenDim = 16, SpeakerCount = 4, Heads = 2,
+                EncoderLayers = 2, DecoderLayers = 2, VarianceChannels = 16, UpsampleRates = new[] { 4, 4 }, UpsampleKernels = new[] { 8, 8 },
+                UpsampleInitialChannels = 16, SegmentFrames = 8, DiscriminatorWidthDivisor = 16,
+                StyleBertHidden = 8, StyleBertLayers = 1, StyleBertHeads = 2, StyleBertIntermediate = 16,
+            });
+            model.Voice = model.CreateVoice(1, "happy");
+            return model;
+        }
         RoundTrip(typeof(EmotiVoice<>), Create, m => Samples(m, sample), m => ((EmotiVoice<double>)m).Train(sample), sample.Tokens, nameof(EmotiVoice_Builder));
     }
 
@@ -53,18 +58,23 @@ public class NetworkModelDoneTests
         for (int f = 0; f < 6; f++)
             for (int q = 0; q < 3; q++) codes[f, q] = (3 * f + 5 * q) % 16;
         var sample = new TtsTrainingSample<double> { Tokens = Ids(3, 7, 11, 4, 9), CodecTokens = codes, SpeakerReference = Tone(8000, 16000) };
-        Pheme<double> Create() => new(Sequence(), new PhemeOptions
+        Pheme<double> Create()
         {
-            HiddenDim = 16, TextModelDim = 16, TextFeedForwardDim = 32, TextKeyValueDim = 8, NumHeads = 2, NumEncoderLayers = 1, NumDecoderLayers = 1,
-            AcousticLayers = 1, AcousticHeads = 2, AcousticHeadDim = 8, AcousticCodebooks = 2, CodebookSize = 16, SemanticCodes = 16,
-            MaxNewSemanticTokens = 6, TopK = 8, MaskGitSteps = 3, LearningRate = 3e-3, TextWarmupSteps = 0, AcousticWarmupSteps = 0,
-            UseSpeakerEmbedding = false,
-            SpeechTokenizer = new SpeechTokenizerOptions
+            var model = new Pheme<double>(Sequence(), new PhemeOptions
             {
-                Filters = 4, Dimension = 8, SemanticDimension = 6, LstmLayers = 1, NumQuantizers = 3, CodebookSize = 16,
-                TargetBandwidthKbps = 3 * 50 * Math.Log(16, 2) / 1000.0,
-            },
-        });
+                HiddenDim = 16, TextModelDim = 16, TextFeedForwardDim = 32, TextKeyValueDim = 8, NumHeads = 2, NumEncoderLayers = 1, NumDecoderLayers = 1,
+                AcousticLayers = 1, AcousticHeads = 2, AcousticHeadDim = 8, AcousticCodebooks = 2, CodebookSize = 16, SemanticCodes = 16,
+                MaxNewSemanticTokens = 6, TopK = 8, MaskGitSteps = 3, LearningRate = 3e-3, TextWarmupSteps = 0, AcousticWarmupSteps = 0,
+                UseSpeakerEmbedding = false,
+                SpeechTokenizer = new SpeechTokenizerOptions
+                {
+                    Filters = 4, Dimension = 8, SemanticDimension = 6, LstmLayers = 1, NumQuantizers = 3, CodebookSize = 16,
+                    TargetBandwidthKbps = 3 * 50 * Math.Log(16, 2) / 1000.0,
+                },
+            });
+            model.Voice = model.CreateVoice(sample.SpeakerReference!, "a prompt");
+            return model;
+        }
         RoundTrip(typeof(Pheme<>), Create, m => Samples(m, sample), m => ((Pheme<double>)m).Train(sample), sample.Tokens, nameof(Pheme_Builder));
     }
 
@@ -80,7 +90,9 @@ public class NetworkModelDoneTests
             options.WarmupSteps = 0;
             options.MinNewTokens = 4;
             options.ConstrainToContentStyleTokens = true;
-            return new(Sequence(), options);
+            var model = new Vevo<double>(Sequence(), options);
+            model.Voice = model.CreateVoice(sample.Audio!, options.SampleRate, "hi", "en");
+            return model;
         }
 
         RoundTrip(typeof(Vevo<>), Create, m => Samples(m, sample), m => ((Vevo<double>)m).Train(sample), sample.Tokens, nameof(Vevo_Builder));

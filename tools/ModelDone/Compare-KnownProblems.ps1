@@ -73,6 +73,7 @@ function Get-Entries([string] $Commit, [string] $Path) {
     }
 
     $text = (@($lines | Where-Object { $_ -notmatch '^\s*//' }) -join "`n")
+    if ($text -match '=\s*(?:\{|\[)\s*"|=>\s*\[\s*"') { throw "${Path}: unsupported string initializer" }
     $claimed = 0
     foreach ($head in [regex]::Matches($text, '(?<name>\w+)\s*=\s*new\b[^;{]*\{')) {
         $end = $text.IndexOf('};', $head.Index + $head.Length, [StringComparison]::Ordinal)
@@ -166,14 +167,14 @@ try {
     $before = @{}
     foreach ($path in (Get-ListFiles $base)) {
         $lists = Get-Entries $base $path
-        foreach ($name in $lists.Keys) { $before["$([IO.Path]::GetFileName($path))|$name"] = $lists[$name] }
+        foreach ($name in $lists.Keys) { $before["$path|$name"] = $lists[$name] }
     }
     if ($before.Count -eq 0) { throw "no known-problem list found at $base" }
 
     $after = @{}
     foreach ($path in (Get-ListFiles $head)) {
         $lists = Get-Entries $head $path
-        foreach ($name in $lists.Keys) { $after["$([IO.Path]::GetFileName($path))|$name"] = $lists[$name] }
+        foreach ($name in $lists.Keys) { $after["$path|$name"] = $lists[$name] }
     }
 
     foreach ($id in ($after.Keys | Sort-Object)) {
@@ -209,7 +210,7 @@ try {
     }
 
     # Without this file CI has nothing to compare with when no merged run is available, and then reports no regression.
-    $failingTests = "$([IO.Path]::GetFileName($failingTestsPath))|failures"
+    $failingTests = "$failingTestsPath|failures"
     if ($before.ContainsKey($failingTests) -and -not $after.ContainsKey($failingTests)) { $grown.Add("${failingTestsPath}: deleted. Empty its lists instead.") }
 
     # Only files that differ can add an exemption, or be where a moved one came from.

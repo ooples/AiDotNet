@@ -145,11 +145,19 @@ function Get-OptionPoint($Inventory, [object[]] $Evidence) {
     $missing = [Collections.Generic.List[string]]::new()
     foreach ($option in @($Inventory.options)) {
         if ($option.exempt) { continue }
-        $outcomes = @($Evidence | Where-Object { $_.check -ceq 'OptionSensitivity' -and $_.property -ceq $option.name } | ForEach-Object { $_.outcome } | Sort-Object -Unique)
+        $rows = @($Evidence | Where-Object { $_.check -ceq 'OptionSensitivity' -and $_.property -ceq $option.name })
+        foreach ($row in $rows) {
+            if (-not (Test-Passed (Get-Field $row 'test'))) { $missing.Add("$($option.name): sensitivity test missing or did not pass") }
+        }
+        $outcomes = @($rows | ForEach-Object { $_.outcome } | Sort-Object -Unique)
         if ($outcomes.Count -eq 0) { $missing.Add("$($option.name): not measured") }
         elseif ($outcomes.Count -ne 1 -or $outcomes[0] -cne 'Sensitive') { $missing.Add("$($option.name): $($outcomes -join ', ')") }
     }
-    $defaults = @($allEvidence | Where-Object { $_.check -ceq 'PaperDefaults' -and $_.property -ceq $Inventory.optionsType } | ForEach-Object { $_.outcome } | Sort-Object -Unique)
+    $rows = @($allEvidence | Where-Object { $_.check -ceq 'PaperDefaults' -and $_.property -ceq $Inventory.optionsType })
+    foreach ($row in $rows) {
+        if (-not (Test-Passed (Get-Field $row 'test'))) { $missing.Add('defaults: test missing or did not pass') }
+    }
+    $defaults = @($rows | ForEach-Object { $_.outcome } | Sort-Object -Unique)
     if ($defaults.Count -ne 1 -or $defaults[0] -cne 'Matches') { $missing.Add('defaults: not shown to match the paper') }
     $point = New-Point $missing.ToArray()
     $exempt = @($Inventory.options | Where-Object { $_.exempt } | ForEach-Object { $_.name } | Sort-Object)
@@ -209,6 +217,12 @@ function Get-SpeedPoint([string] $Model) {
     $class = $Model.Split('.')[-1].Split('`')[0]
     $files = @(& git -C $Repository grep -lE "\bclass $class<" -- ':(glob)src/**/*.cs')
     if ($LASTEXITCODE -gt 1) { throw "git grep exited $LASTEXITCODE" }
+    if ($files.Count -eq 0) { return New-Point @("no declaration for $class") }
+    $rules = Get-Content -Raw -LiteralPath (Join-Path $Repository 'tools/ModelDone/speed-sources.json') | ConvertFrom-Json -AsHashtable
+    $patterns = @($rules.shared)
+    if ($rules.models.ContainsKey($class)) { $patterns += $rules.models[$class] }
+    $files += @(& git -C $Repository ls-files -- @patterns)
+    if ($LASTEXITCODE -ne 0) { throw "git ls-files exited $LASTEXITCODE" }
     $measured = @($receipt.sources.PSObject.Properties | ForEach-Object { $_.Name })
     $changed = @($files + $measured | Sort-Object -Unique | Where-Object {
         $_ -cnotin $files -or $_ -cnotin $measured -or (Get-TextHash (Join-Path $Repository $_)) -cne $receipt.sources.$_ })

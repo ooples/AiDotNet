@@ -2392,13 +2392,22 @@ def _run(args: argparse.Namespace) -> dict[str, object]:
                     return fixture.numeric(original, model, args.lstm_numerics)
             else:
                 model = torch.compile(model, **compile_options)
+        criterion = None
+        if args.loss_impl == "triton":
+            if device.type != "cuda" or any(hasattr(original, a) for a in ("train_step", "training_loss")) or \
+                    getattr(original, "loss_from_forward", False) or getattr(original, "regression", False):
+                raise SystemExit(f"{name} on {device.type} does not train with cross-entropy on CUDA; --loss-impl triton does not apply")
+            import triton_loss
+
+            triton_loss.verify(device)
+            criterion = triton_loss.cross_entropy
         if dataset is not None:
             adamw_options = {"fused": True} if args.optimizer_impl == "fused" else {}
             optimizer = torch.optim.AdamW(model.parameters(), **optimizer_settings, **adamw_options)
             scale = scale_data.train(model, shape, dataset, device, args.epochs, args.batch_size, args.seed, optimizer,
                                      cuda_graphs, synchronize, begin_step,
                                      lambda: ResourceMonitor(track_gpu=device.type == "cuda",
-                                                             gpu_id=cuda_smi_id(device), torch_device=device))
+                                                             gpu_id=cuda_smi_id(device), torch_device=device), criterion=criterion)
             if args.compile:
                 total = torch._dynamo.utils.counters["stats"]["unique_graphs"]
                 compiled_graphs[name] = total - sum(compiled_graphs.values())
@@ -2413,15 +2422,6 @@ def _run(args: argparse.Namespace) -> dict[str, object]:
 
         mark_phase(name, "construction-complete")
         mark_phase(name, "training-prepare")
-        criterion = None
-        if args.loss_impl == "triton":
-            if device.type != "cuda" or any(hasattr(original, a) for a in ("train_step", "training_loss")) or \
-                    getattr(original, "loss_from_forward", False) or getattr(original, "regression", False):
-                raise SystemExit(f"{name} on {device.type} does not train with cross-entropy on CUDA; --loss-impl triton does not apply")
-            import triton_loss
-
-            triton_loss.verify(device)
-            criterion = triton_loss.cross_entropy
         training = benchmark_training(model, shape, device, args.epochs, args.train_batches, args.batch_size, args.breakdown,
                                       args.optimizer_impl, cuda_graphs, model_name=name, criterion=criterion)
         mark_phase(name, "training-complete")

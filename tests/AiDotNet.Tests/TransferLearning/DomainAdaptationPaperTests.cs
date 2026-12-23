@@ -338,7 +338,7 @@ public class DeepCoralClassifierTests : ClassificationModelTestBase
     [InlineData("LearningRate")]
     [InlineData("Momentum")]
     [InlineData("Seed")]
-    [InlineData("UseClassWeights")]
+    [InlineData("ClassWeightMode")]
     [InlineData("WeightDecay")]
     public async Task Options_EachShouldChangeObservableBehaviour(string option)
     {

@@ -3,6 +3,7 @@ process, as soon as anyone else needs the GPU or the processor."""
 import os
 import subprocess
 import time
+from xml.etree import ElementTree
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -38,16 +39,25 @@ class SlotGuard:
 
     def foreign_gpu_processes(self, own):
         """How many other programs use the GPU. Only the number: names and paths would end up in public logs."""
-        done = subprocess.run(["nvidia-smi", f"--id={self.gpu_id}", "--query-compute-apps=pid,process_name", "--format=csv,noheader"],
-                              text=True, capture_output=True)
+        # The XML process table includes graphics (G), compute (C) and mixed (C+G) clients.
+        done = subprocess.run(["nvidia-smi", f"--id={self.gpu_id}", "-q", "-x"], text=True, capture_output=True)
         if done.returncode != 0:
             raise SlotClosed("nvidia-smi could not list the GPU's processes")
-        count = 0
-        for line in done.stdout.splitlines():
-            pid, _, name = line.partition(",")
-            if pid.strip().isdigit() and int(pid) not in own and name.strip().replace("\\", "/").rsplit("/", 1)[-1].lower() not in IDLE_PROGRAMS:
-                count += 1
-        return count
+        try:
+            processes = ElementTree.fromstring(done.stdout).find("./gpu/processes")
+        except ElementTree.ParseError:
+            raise SlotClosed("nvidia-smi returned an invalid GPU report") from None
+        if processes is None or (processes.text or "").strip():
+            raise SlotClosed("nvidia-smi did not provide the GPU process list")
+        foreign = set()
+        for entry in processes.findall("process_info"):
+            pid = entry.findtext("pid", "").strip()
+            name = entry.findtext("process_name", "").strip().replace("\\", "/").rsplit("/", 1)[-1].lower()
+            if not pid.isdigit():
+                raise SlotClosed("nvidia-smi did not identify a GPU process")
+            if int(pid) not in own and name not in IDLE_PROGRAMS:
+                foreign.add(int(pid))
+        return len(foreign)
 
     def other_gpus_busy(self):
         """Whether another card computes. Desktop programs keep a context there, so its load decides, not its process list."""
@@ -80,7 +90,10 @@ class SlotGuard:
             previous = time.monotonic(), psutil.cpu_times(), 0.0
             while True:
                 try:
-                    return child.wait(POLL_SECONDS)
+                    code = child.wait(POLL_SECONDS)
+                    if reason := self.closed():
+                        raise SlotClosed(reason)
+                    return code
                 except subprocess.TimeoutExpired:
                     pass
                 tree = _tree(os.getpid())

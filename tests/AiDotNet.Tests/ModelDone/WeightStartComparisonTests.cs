@@ -66,6 +66,24 @@ public class WeightStartComparisonTests
     public void TheOfficialStart_Passes() => Assert.Empty(Failures());
 
     [Fact]
+    public void APreciseFirstBuildStillChecksForRepeatedDraws()
+    {
+        var fixture = Official();
+        fixture["weights"] = new JObject { ["wide"] = Drawn("wide normal", 3.0, 30000) };
+        fixture.Remove("pretrained");
+        var comparison = new WeightStartComparison(fixture);
+        var fixedDraw = Normal(RandomHelper.CreateSeededRandom(7), 30000, Std);
+        int builds = 0;
+        comparison.Run(_ =>
+        {
+            builds++;
+            return Tensors(new[] { fixedDraw });
+        }, tags => Tensors(new[] { tags("wide")! }));
+        Assert.Equal(2, builds);
+        Assert.Contains(comparison.Failures, failure => failure.Contains("same values for two seeds"));
+    }
+
+    [Fact]
     public void AnotherLayoutOfTheSameWeights_Passes() => Assert.Empty(Failures(layout: values => new Dictionary<string, double[]>(values)
     {
         ["linear.weight"] = Enumerable.Range(0, 1000).Select(i => values["linear.weight"][i % 50 * 20 + i / 50]).ToArray(),
