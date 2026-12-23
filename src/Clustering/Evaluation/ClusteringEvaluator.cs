@@ -92,20 +92,7 @@ public class ClusteringEvaluator<T>
     public Dictionary<string, double> EvaluateInternal(Matrix<T> data, Vector<T> labels)
     {
         var results = new Dictionary<string, double>();
-
-        foreach (var metric in _internalMetrics)
-        {
-            try
-            {
-                double value = metric.Compute(data, labels);
-                results[metric.Name] = value;
-            }
-            catch (Exception)
-            {
-                results[metric.Name] = double.NaN;
-            }
-        }
-
+        foreach (var metric in _internalMetrics) results[metric.Name] = ValueOf(metric.Name, () => metric.Compute(data, labels));
         return results;
     }
 
@@ -118,18 +105,9 @@ public class ClusteringEvaluator<T>
     public Dictionary<string, double> EvaluateExternal(Vector<T> trueLabels, Vector<T> predictedLabels)
     {
         var results = new Dictionary<string, double>();
-
         foreach (var metric in _externalMetrics)
         {
-            try
-            {
-                double value = metric.Compute(trueLabels, predictedLabels);
-                results[GetMetricName(metric)] = value;
-            }
-            catch (Exception)
-            {
-                results[GetMetricName(metric)] = double.NaN;
-            }
+            results[GetMetricName(metric)] = ValueOf(GetMetricName(metric), () => metric.Compute(trueLabels, predictedLabels));
         }
 
         return results;
@@ -157,7 +135,7 @@ public class ClusteringEvaluator<T>
         // Compute summary statistics
         result.NumClusters = CountUniqueClusters(predictedLabels);
         result.NumPoints = predictedLabels.Length;
-        result.ClusterSizes = ComputeClusterSizes(predictedLabels, result.NumClusters);
+        result.ClusterSizes = ComputeClusterSizes(predictedLabels);
 
         return result;
     }
@@ -188,11 +166,11 @@ public class ClusteringEvaluator<T>
                 Evaluation = eval
             };
 
-            // Compute a composite score (higher is better)
-            comparison.CompositeScore = ComputeCompositeScore(eval);
-
             results.Add(comparison);
         }
+
+        var scores = RankScores(results.Select(result => result.Evaluation.InternalMetrics).ToList());
+        for (int i = 0; i < results.Count; i++) results[i].CompositeScore = scores[i];
 
         // Rank by composite score
         return results.OrderByDescending(r => r.CompositeScore).ToList();
@@ -217,30 +195,40 @@ public class ClusteringEvaluator<T>
             Recommendations = new Dictionary<string, int>()
         };
 
+        if (kRange.min < 1 || kRange.max < kRange.min)
+        {
+            throw new ArgumentException($"The range {kRange.min} to {kRange.max} is not a valid range of cluster numbers.", nameof(kRange));
+        }
+
+        // The metrics compare clusters, so one cluster has values but cannot be recommended.
+        var candidates = new List<int>();
         for (int k = kRange.min; k <= kRange.max; k++)
         {
             var labels = clusteringFunction(k);
-            var metrics = EvaluateInternal(data, labels);
-            analysis.Results[k] = metrics;
+            analysis.Results[k] = EvaluateInternal(data, labels);
+            if (CountUniqueClusters(labels) >= 2) candidates.Add(k);
         }
 
-        // Recommend K for each metric
-        foreach (var metricName in analysis.Results[kRange.min].Keys)
+        foreach (var metric in _internalMetrics)
         {
-            var metric = _internalMetrics.FirstOrDefault(m => m.Name == metricName);
-            bool higherIsBetter = metric is IClusterMetric<T> m && m is DunnIndex<T> or SilhouetteScore<T> or CalinskiHarabaszIndex<T>;
-
-            int bestK = higherIsBetter
-                ? analysis.Results.OrderByDescending(kv => kv.Value[metricName]).First().Key
-                : analysis.Results.OrderBy(kv => kv.Value[metricName]).First().Key;
-
-            analysis.Recommendations[metricName] = bestK;
+            var defined = candidates.Where(k => !double.IsNaN(analysis.Results[k][metric.Name])).ToList();
+            if (defined.Count == 0) continue;
+            analysis.Recommendations[metric.Name] = metric.HigherIsBetter
+                ? defined.OrderByDescending(k => analysis.Results[k][metric.Name]).First()
+                : defined.OrderBy(k => analysis.Results[k][metric.Name]).First();
         }
 
-        // Consensus recommendation (most common K)
+        if (analysis.Recommendations.Count == 0)
+        {
+            throw new InvalidOperationException(
+                $"No clustering with {kRange.min} to {kRange.max} clusters has two clusters or more, so there is nothing to compare.");
+        }
+
+        // Consensus recommendation: the most common K, and the smallest of those on ties
         analysis.ConsensusK = analysis.Recommendations.Values
             .GroupBy(k => k)
             .OrderByDescending(g => g.Count())
+            .ThenBy(g => g.Key)
             .First()
             .Key;
 
@@ -262,55 +250,48 @@ public class ClusteringEvaluator<T>
         return unique.Count;
     }
 
-    private int[] ComputeClusterSizes(Vector<T> labels, int numClusters)
+    private int[] ComputeClusterSizes(Vector<T> labels)
     {
-        var sizes = new int[numClusters];
-        var labelsIds = ClusteringTensorOps.ToIntArray(labels);
-        for (int i = 0; i < labels.Length; i++)
-        {
-            int label = labelsIds[i];
-            if (label >= 0 && label < numClusters)
-            {
-                sizes[label]++;
-            }
-        }
-        return sizes;
+        return ClusteringTensorOps.ToIntArray(labels).Where(label => label >= 0).GroupBy(label => label).OrderBy(group => group.Key).Select(group => group.Count()).ToArray();
     }
 
-    private double ComputeCompositeScore(ClusteringEvaluationResult eval)
+    /// <summary>
+    /// Scores several clusterings of the same data from 0 to 1 by their ranks: for each metric, the fraction of the other
+    /// clusterings that one is better than (half for equal ones), averaged over the metrics. The metrics have different scales, so
+    /// their values cannot be averaged.
+    /// </summary>
+    internal double[] RankScores(IReadOnlyList<Dictionary<string, double>> evaluations)
     {
-        double score = 0;
-        int count = 0;
+        var metrics = _internalMetrics.Where(metric => evaluations.All(values => values.ContainsKey(metric.Name))).ToList();
+        if (evaluations.Count < 2 || metrics.Count == 0) return Enumerable.Repeat(1.0, evaluations.Count).ToArray();
 
-        // Silhouette: -1 to 1, higher is better
-        if (eval.InternalMetrics.TryGetValue("Silhouette Score", out double silhouette) && !double.IsNaN(silhouette))
+        // An undefined value is worse than every other.
+        double Value(IClusterMetric<T> metric, int i)
         {
-            score += (silhouette + 1) / 2; // Normalize to 0-1
-            count++;
+            double value = evaluations[i][metric.Name];
+            return double.IsNaN(value) ? double.NegativeInfinity : metric.HigherIsBetter ? value : -value;
         }
 
-        // Davies-Bouldin: 0+, lower is better
-        if (eval.InternalMetrics.TryGetValue("Davies-Bouldin Index", out double db) && !double.IsNaN(db))
+        return Enumerable.Range(0, evaluations.Count).Select(i => metrics.Average(metric =>
         {
-            score += 1 / (1 + db); // Invert and normalize
-            count++;
-        }
+            double own = Value(metric, i);
+            return Enumerable.Range(0, evaluations.Count).Where(j => j != i)
+                .Average(j => own > Value(metric, j) ? 1.0 : own == Value(metric, j) ? 0.5 : 0);
+        })).ToArray();
+    }
 
-        // Calinski-Harabasz: 0+, higher is better
-        if (eval.InternalMetrics.TryGetValue("Calinski-Harabasz Index", out double ch) && !double.IsNaN(ch))
+    // One metric that fails does not cost the others.
+    private static double ValueOf(string name, Func<double> compute)
+    {
+        try
         {
-            score += Math.Min(ch / 1000, 1); // Cap at 1000 and normalize
-            count++;
+            return compute();
         }
-
-        // Dunn Index: 0+, higher is better
-        if (eval.InternalMetrics.TryGetValue("Dunn Index", out double dunn) && !double.IsNaN(dunn))
+        catch (Exception error) when (error is not OutOfMemoryException)
         {
-            score += Math.Min(dunn, 1); // Cap at 1
-            count++;
+            System.Diagnostics.Trace.TraceWarning($"{name} could not be computed: {error.Message}");
+            return double.NaN;
         }
-
-        return count > 0 ? score / count : 0;
     }
 
     private string GetMetricName(IExternalClusterMetric<T> metric)
