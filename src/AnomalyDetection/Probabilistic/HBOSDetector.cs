@@ -96,18 +96,35 @@ public partial class HBOSDetector<T> : AnomalyDetectorBase<T>
         var values = AnomalyTensorOps.ToFiniteDoubles(AnomalyTensorOps.ToTensor(X), nameof(X));
         var edges = new double[d][];
         var scores = new double[d][];
-        CpuParallelSettings.ParallelForOrSerial(0, d, (long)n * d * 32, j =>
+        CpuParallelSettings.ParallelForOrSerial(0, d, (long)n * d * (_nBins > 0 ? 4 : 32), j =>
         {
             var column = new double[n];
+            double low = double.PositiveInfinity;
+            double high = double.NegativeInfinity;
             for (int i = 0; i < n; i++)
             {
-                column[i] = values[i * d + j];
+                double value = values[i * d + j];
+                column[i] = value;
+                if (value < low) low = value;
+                if (value > high) high = value;
             }
 
-            Array.Sort(column);
-            int bins = _nBins > 0 ? _nBins : ChooseBins(column);
-            edges[j] = Edges(column, bins);
-            var counts = Histogram(column, edges[j]);
+            int bins = _nBins;
+            int[] counts;
+            if (bins > 0)
+            {
+                edges[j] = Edges(low, high, bins);
+                counts = Histogram(column, edges[j]);
+            }
+            else
+            {
+                // Sorting costs more than one count, but makes each of the many counts of the search cheap
+                Array.Sort(column);
+                bins = ChooseBins(column);
+                edges[j] = Edges(low, high, bins);
+                counts = SortedHistogram(column, edges[j]);
+            }
+
             scores[j] = new double[bins];
             for (int b = 0; b < bins; b++)
             {
@@ -195,10 +212,8 @@ public partial class HBOSDetector<T> : AnomalyDetectorBase<T>
     }
 
     // numpy.histogram_bin_edges for a number of bins: a constant column gets a range of 1 around its value.
-    private static double[] Edges(double[] sorted, int bins)
+    private static double[] Edges(double low, double high, int bins)
     {
-        double low = sorted[0];
-        double high = sorted[sorted.Length - 1];
         if (low == high)
         {
             low -= 0.5;
@@ -221,9 +236,27 @@ public partial class HBOSDetector<T> : AnomalyDetectorBase<T>
         return edges;
     }
 
-    // numpy.histogram: bin b holds edges[b] <= value < edges[b + 1], and the last bin also its right edge. The column is
-    // sorted, so a binary search per edge replaces a look at every value.
-    private static int[] Histogram(double[] sorted, double[] edges)
+    // numpy.histogram: bin b holds edges[b] <= value < edges[b + 1], and the last bin also its right edge.
+    private static int[] Histogram(double[] column, double[] edges)
+    {
+        int last = edges.Length - 2;
+        var counts = new int[last + 1];
+        double low = edges[0];
+        double binsPerUnit = counts.Length / (edges[last + 1] - low);
+        foreach (double value in column)
+        {
+            // Bins are equally wide, so the bin follows from the value up to rounding, which the edges then correct
+            int bin = Math.Max(0, Math.Min(last, (int)((value - low) * binsPerUnit)));
+            while (value < edges[bin]) bin--;
+            while (bin < last && value >= edges[bin + 1]) bin++;
+            counts[bin]++;
+        }
+
+        return counts;
+    }
+
+    // The same for a sorted column, where a binary search per edge replaces a look at every value.
+    private static int[] SortedHistogram(double[] sorted, double[] edges)
     {
         var counts = new int[edges.Length - 1];
         int start = 0;
@@ -258,7 +291,7 @@ public partial class HBOSDetector<T> : AnomalyDetectorBase<T>
         {
             double penalty = bins - 1 + Math.Pow(Math.Log(bins), 2.5);
             double value = 0.0;
-            foreach (int count in Histogram(sorted, Edges(sorted, bins)))
+            foreach (int count in SortedHistogram(sorted, Edges(sorted[0], sorted[n - 1], bins)))
             {
                 value += count * Math.Log((double)bins * count / n + 1.0) - penalty;
             }
