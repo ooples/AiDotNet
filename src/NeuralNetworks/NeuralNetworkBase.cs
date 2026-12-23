@@ -9309,14 +9309,10 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         }
     }
 
-    private void CompleteAccumulatedUpdate(
+    private void RegularizeAndClipAccumulated(
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> optimizer,
         IReadOnlyList<Tensor<T>> parameters,
-        Dictionary<Tensor<T>, Tensor<T>> gradients,
-        T meanLoss,
-        bool skipUpdate = false,
-        Func<TapeStepContext<T>>? createContext = null,
-        Action<TapeStepContext<T>>? update = null)
+        Dictionary<Tensor<T>, Tensor<T>> gradients)
     {
         double maxGradNorm = EffectiveMaxGradNormValue;
         double accumGroupClipNorm = EffectiveGlobalGradNormClip(optimizer, maxGradNorm);
@@ -9353,6 +9349,18 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             accumModelClip = g => ApplyGradientClipping(g, maxGradNorm, singleGroup);
         }
         Training.TapeTrainingStepper<T>.RegularizeAndClip(optimizer, parameters, gradients, OptimizerRegularizer(optimizer), accumModelClip);
+    }
+
+    private void CompleteAccumulatedUpdate(
+        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> optimizer,
+        IReadOnlyList<Tensor<T>> parameters,
+        Dictionary<Tensor<T>, Tensor<T>> gradients,
+        T meanLoss,
+        bool skipUpdate = false,
+        Func<TapeStepContext<T>>? createContext = null,
+        Action<TapeStepContext<T>>? update = null)
+    {
+        RegularizeAndClipAccumulated(optimizer, parameters, gradients);
         PublishParameterGradients(gradients, sourcesOutliveStep: false);
         if (skipUpdate) return;
         var context = createContext?.Invoke() ?? new TapeStepContext<T>(parameters, gradients, meanLoss);
@@ -10891,15 +10899,9 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             // TrainWithGradientAccumulation step produced visibly different
             // updates whenever the gradient norm exceeded the clip threshold
             // (the Issue1296 GradientAccumulation_MatchesFullBatchGradient
-            // probe caught exactly this). Include standalone tensors in the
-            // same deterministic order as the full-batch step.
-            // The optimizer's regularization goes on the side of the clips its RegularizationOrder chooses.
-            double maxGradNorm = EffectiveMaxGradNormValue;
-            Training.TapeTrainingStepper<T>.RegularizeAndClip(optimizer, paramsList, avgGrads,
-                OptimizerRegularizer(optimizer),
-                maxGradNorm > 0.0 && avgGrads.Count > 0
-                    ? g => ApplyGradientClipping(g, maxGradNorm, paramsList)
-                    : null);
+            // probe caught exactly this). Both accumulation routes use
+            // all selected parameters unless the model specifies groups.
+            RegularizeAndClipAccumulated(optimizer, paramsList, avgGrads);
             PublishParameterGradients(avgGrads);
             // Include extra trainable tensors in the optimizer's
             // parameter list too, so its update step (and any per-

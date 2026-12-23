@@ -34,6 +34,32 @@ public class DistributedSearchTests : IDisposable
 
     public void Dispose() => AiDotNetEngine.Current = _savedEngine;
 
+    [Fact]
+    public void DisconnectingATrial_LeavesFinalTrainingConnected()
+    {
+        var backend = new InMemoryCommunicationBackend<double>(0, 1, Guid.NewGuid().ToString("N"));
+        backend.Initialize();
+        try
+        {
+            using var model = Network(1);
+            var final = new AdamOptimizer<double, Tensor<double>, Tensor<double>>(model, Options(1));
+            var trial = new AdamOptimizer<double, Tensor<double>, Tensor<double>>(model, Options(1));
+            using (var run = new DataParallelRun<double, Tensor<double>, Tensor<double>>(backend, DistributedStrategy.DDP, null))
+            {
+                run.Connect(final);
+                run.Connect(trial);
+                run.Disconnect(trial);
+                Assert.Null(trial.DataParallel);
+                Assert.Same(run, final.DataParallel);
+            }
+            Assert.Null(final.DataParallel);
+        }
+        finally
+        {
+            backend.Shutdown();
+        }
+    }
+
     [Theory]
     [InlineData(2.0)]
     [InlineData(1.0)]

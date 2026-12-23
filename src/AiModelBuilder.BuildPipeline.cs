@@ -6751,7 +6751,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                             {
                                 if (trialOptimizer is OptimizerBase<T, TInput, TOutput> own)
                                     own.DataParallel?.Disconnect(own);
-                                (trialOptimizer as IDisposable)?.Dispose();
+                                if (trialOptimizer is IDisposable disposable) disposable.Dispose();
+                                else if (trialOptimizer is IGradientBasedOptimizer<T, TInput, TOutput> gradient)
+                                    gradient.DisposeGpuState();
                             }
                         }
                         finally
