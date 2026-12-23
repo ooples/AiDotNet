@@ -16,13 +16,13 @@ namespace AiDotNet.Tests.UnitTests.AnomalyDetection;
 public class AnomalyRoundTwoRegressionTests
 {
     // Inliers from three Gaussian blobs plus uniform outliers, like the issue's probe data.
-    private static Matrix<double> BlobData(int inliers, int outliers, int features, int seed)
+    private static Matrix<double> BlobData(int inliers, int outliers, int features, int seed, int blobs = 3)
     {
         var rng = new Random(seed);
         var x = new Matrix<double>(inliers + outliers, features);
         for (int i = 0; i < inliers; i++)
         {
-            int blob = i % 3;
+            int blob = i % blobs;
             for (int j = 0; j < features; j++)
             {
                 double u1 = 1.0 - rng.NextDouble();
@@ -171,22 +171,29 @@ public class AnomalyRoundTwoRegressionTests
     public async Task DeepSVDD_IsBiasFree_AndDoesNotCollapseWithLongTraining()
     {
         await Task.Yield();
-        var x = BlobData(200, 20, 6, 17);
-        var detector = new DeepSVDDDetector<double>(new[] { 16, 16, 8 }, 300, 0.01, pretrainEpochs: 100, batchNormalization: true,
-            dropoutRate: 0.0, activation: AiDotNet.Enums.ActivationFunction.LeakyReLU, embeddingActivation: AiDotNet.Enums.ActivationFunction.Identity);
+        // One normal cluster, as the method assumes. The settings were chosen from PyOD 3.6.10 alone, over 10 seeds of
+        // this kind of data: its defaults give AUC 0.952 to 0.992 and a largest score of 0.3 to 4.7. With 300 epochs at
+        // rate 0.01 its AUC is 0.876 to 0.995, so only the scores are checked there (largest 0.31 to 0.7).
+        var x = BlobData(200, 20, 6, 17, blobs: 1);
+        var detector = new DeepSVDDDetector<double>();
         detector.Fit(x);
 
-        // Bias-free layers: 6*16 + 16*16 + 16*8 trainable weights and nothing else (the fitted threshold and the
-        // center are learned state, not trainable slots)
+        // Bias-free layers: 6*64 + 64*32 trainable weights and nothing else (the fitted threshold and the center are
+        // learned state, not trainable slots)
         long trainableCount = detector.ParameterLayout.Slots
             .Where(slot => slot.Role == AiDotNet.Models.Parameters.ParameterSlotRole.Trainable)
             .Sum(slot => slot.ParameterCount.GetValueOrDefault());
-        Assert.Equal(6L * 16 + 16 * 16 + 16 * 8, trainableCount);
+        Assert.Equal(6L * 64 + 64 * 32, trainableCount);
 
         var scores = detector.ScoreAnomalies(x);
         Assert.True(Auc(scores, 200) > 0.9, $"AUC {Auc(scores, 200)}");
-        double maxScore = scores.ToArray().Max();
-        Assert.True(maxScore > 0.05, $"scores collapsed toward the center (max {maxScore}).");
+
+        var longTrained = new DeepSVDDDetector<double>(epochs: 300, learningRate: 0.01);
+        longTrained.Fit(x);
+        foreach (double maxScore in new[] { scores.ToArray().Max(), longTrained.ScoreAnomalies(x).ToArray().Max() })
+        {
+            Assert.True(maxScore > 0.05, $"scores collapsed toward the center (max {maxScore}).");
+        }
     }
 
     [Fact(Timeout = 60000)]

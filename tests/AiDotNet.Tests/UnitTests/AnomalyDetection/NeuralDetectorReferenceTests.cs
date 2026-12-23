@@ -119,12 +119,11 @@ public class NeuralDetectorReferenceTests
             thresholds[seed] = detector.Threshold;
         }
 
-        for (int i = 0; i < query.Rows; i++)
-        {
-            AssertSameDistribution(scores.Select(s => s[i]).ToArray(), Values(Child(expected, "scores"), i), $"row {i}");
-        }
-
-        AssertSameDistribution(thresholds, Values(expected, "thresholds"), "threshold");
+        // The rows, then the threshold
+        AssertSameDistributions(
+            Enumerable.Range(0, query.Rows).Select(i => scores.Select(s => s[i]).ToArray()).Concat(new[] { thresholds }).ToArray(),
+            Enumerable.Range(0, query.Rows).Select(i => Values(Child(expected, "scores"), i)).Concat(new[] { Values(expected, "thresholds") }).ToArray(),
+            $"{Child(expected, "detector")}, {Child(expected, "option")}");
     }
 
     /// <summary>Saved, loaded and copied detectors score and label like the original, in double and in float.</summary>
@@ -218,14 +217,96 @@ public class NeuralDetectorReferenceTests
         _ => throw new ArgumentException($"No detector for {detector}, {option}."),
     };
 
-    internal static void AssertSameDistribution(double[] own, double[] reference, string what)
+    /// <summary>
+    /// Compares the values of runs with different random seeds, one array of seeds for every value.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The means may differ by four standard errors. Shape and spread are compared by a permutation test over all values at once: its
+    /// statistic is the largest Kolmogorov-Smirnov distance between the two programs, of a value itself or of its distance from the
+    /// program's median. Which program a seed belongs to is then drawn at random 999 times. The test fails if none of these gives so
+    /// large a statistic, which happens once in 1000 times when the programs are the same, whatever the distributions are.
+    /// </para>
+    /// <para>
+    /// Values are rounded to 32 bits, in which the references are computed: what is 0 there can be 1E-90 here.
+    /// </para>
+    /// <para>
+    /// Measured in Python on groups of 30 and 40 seeds drawn from the 40 of each neural reference, 6 trials for each of the 15 cases:
+    /// none of 90 was rejected with both groups from one program, 62 with one group shifted by a standard deviation, 25 with its
+    /// spread doubled and 62 with it tripled. So this comparison often misses a doubled spread; the step by step comparisons with
+    /// PyTorch are the ones that find small faults. An earlier rule, a ratio of the middle halves between 0.4 and 2.5, rejected one and
+    /// the same reference program in 3% to 36% of trials, and in 60% to 100% for the Anomaly Transformer's 50 rows.
+    /// </para>
+    /// </remarks>
+    internal static void AssertSameDistributions(double[][] own, double[][] reference, string what)
     {
-        double error = Math.Sqrt(Variance(own) / own.Length + Variance(reference) / reference.Length);
-        Assert.True(Math.Abs(own.Average() - reference.Average()) <= 4.0 * error,
-            $"{what}: mean {own.Average():G6}, reference {reference.Average():G6}, standard error {error:G3}");
-        // The middle half, because a single odd seed can dominate the standard deviation
-        double ratio = MiddleHalf(own) / MiddleHalf(reference);
-        Assert.True(ratio > 0.4 && ratio < 2.5, $"{what}: middle half spans {MiddleHalf(own):G4}, reference {MiddleHalf(reference):G4}");
+        const int permutations = 999;
+        Assert.Equal(reference.Length, own.Length);
+        for (int i = 0; i < own.Length; i++)
+        {
+            double error = Math.Sqrt(Variance(own[i]) / own[i].Length + Variance(reference[i]) / reference[i].Length);
+            Assert.True(Math.Abs(own[i].Average() - reference[i].Average()) <= 4.0 * error,
+                $"{what}, value {i}: mean {own[i].Average():G6}, reference {reference[i].Average():G6}, standard error {error:G3}");
+        }
+
+        var pooled = own.Select((values, i) => values.Concat(reference[i]).Select(v => (double)(float)v).ToArray()).ToArray();
+        bool[] isOwn = Enumerable.Range(0, pooled[0].Length).Select(s => s < own[0].Length).ToArray();
+        var (statistic, worst) = LargestDistance(pooled, isOwn);
+        var random = new Random(1);
+        for (int p = 0; p < permutations; p++)
+        {
+            for (int k = isOwn.Length - 1; k > 0; k--)
+            {
+                int other = random.Next(k + 1);
+                (isOwn[k], isOwn[other]) = (isOwn[other], isOwn[k]);
+            }
+
+            if (LargestDistance(pooled, isOwn).Distance >= statistic - 1e-12) return;
+        }
+
+        Assert.Fail($"{what}: the seeds of the two programs are distributed differently, most of all for value {worst}: distance " +
+            $"{statistic:G3}, own {string.Join(" ", own[worst].OrderBy(v => v).Select(v => v.ToString("G3")))}, reference " +
+            string.Join(" ", reference[worst].OrderBy(v => v).Select(v => v.ToString("G3"))));
+    }
+
+    private static (double Distance, int Index) LargestDistance(double[][] pooled, bool[] isOwn)
+    {
+        double largest = -1.0;
+        int index = 0;
+        for (int i = 0; i < pooled.Length; i++)
+        {
+            double[] values = pooled[i];
+            double ownMedian = Median(values.Where((_, s) => isOwn[s]));
+            double referenceMedian = Median(values.Where((_, s) => !isOwn[s]));
+            double[] spread = values.Select((v, s) => Math.Abs(v - (isOwn[s] ? ownMedian : referenceMedian))).ToArray();
+            double distance = Math.Max(KolmogorovSmirnov(values, isOwn), KolmogorovSmirnov(spread, isOwn));
+            if (distance > largest) (largest, index) = (distance, i);
+        }
+
+        return (largest, index);
+    }
+
+    private static double KolmogorovSmirnov(double[] values, bool[] isOwn)
+    {
+        var sorted = (double[])values.Clone();
+        var labels = (bool[])isOwn.Clone();
+        Array.Sort(sorted, labels);
+        int own = labels.Count(l => l);
+        double difference = 0.0, largest = 0.0;
+        for (int k = 0; k < sorted.Length; k++)
+        {
+            difference += labels[k] ? 1.0 / own : -1.0 / (labels.Length - own);
+            // Equal values belong together
+            if (k == sorted.Length - 1 || sorted[k + 1] != sorted[k]) largest = Math.Max(largest, Math.Abs(difference));
+        }
+
+        return largest;
+    }
+
+    private static double Median(IEnumerable<double> values)
+    {
+        double[] sorted = values.OrderBy(v => v).ToArray();
+        return 0.5 * (sorted[(sorted.Length - 1) / 2] + sorted[sorted.Length / 2]);
     }
 
     private static double Variance(double[] values)
@@ -234,17 +315,17 @@ public class NeuralDetectorReferenceTests
         return values.Sum(v => (v - mean) * (v - mean)) / (values.Length - 1);
     }
 
-    private static double MiddleHalf(double[] values)
+    /// <summary>The comparison of seeds accepts two halves of one program's seeds and rejects a shifted and a wider one.</summary>
+    [Fact(Timeout = 120000)]
+    public async Task SeedComparison_TellsProgramsApart()
     {
-        var sorted = values.OrderBy(v => v).ToArray();
-        double At(double share)
-        {
-            double position = share * (sorted.Length - 1);
-            int below = (int)position;
-            return sorted[below] + (position - below) * (sorted[Math.Min(below + 1, sorted.Length - 1)] - sorted[below]);
-        }
-
-        return At(0.75) - At(0.25);
+        await Task.Yield();
+        var random = new Random(4);
+        double[][] Draw(int seeds, double shift, double scale) => Enumerable.Range(0, 5)
+            .Select(_ => Enumerable.Range(0, seeds).Select(_ => shift + scale * Math.Tan(3.0 * (random.NextDouble() - 0.5))).ToArray()).ToArray();
+        AssertSameDistributions(Draw(Seeds, 0.0, 1.0), Draw(40, 0.0, 1.0), "same");
+        Assert.ThrowsAny<Xunit.Sdk.XunitException>(() => AssertSameDistributions(Draw(Seeds, 3.0, 1.0), Draw(40, 0.0, 1.0), "shifted"));
+        Assert.ThrowsAny<Xunit.Sdk.XunitException>(() => AssertSameDistributions(Draw(Seeds, 0.0, 6.0), Draw(40, 0.0, 1.0), "wider"));
     }
 
     internal static (Matrix<double> Train, Matrix<double> Query) Data()

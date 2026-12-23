@@ -70,6 +70,11 @@ public class AnomalyTransformerDetectorPaperTests
     }
 
     /// <summary>Over random seeds, the scores and thresholds of whole runs are distributed like the reference's.</summary>
+    /// <remarks>
+    /// Of 6 trials each in Python, the comparison noticed a shift of one standard deviation 3 times for the paper's version and 4 times
+    /// for PyOD's, and a tripled spread every time. For the authors' code and the options case it noticed neither: a few seeds there
+    /// score far above all others, and most scores are nearly 0. Those two are mainly tested step by step, by the test above.
+    /// </remarks>
     [Theory(Timeout = 600000)]
     [InlineData(0)]
     [InlineData(1)]
@@ -99,12 +104,11 @@ public class AnomalyTransformerDetectorPaperTests
             thresholds[seed] = detector.Threshold;
         }
 
-        for (int i = 0; i < query.Rows; i++)
-        {
-            AssertSameDistribution(scores.Select(s => s[i]).ToArray(), Values(Child(expected, "scores"), i), $"{option} row {i}");
-        }
-
-        AssertSameDistribution(thresholds, Values(expected, "thresholds"), option + " threshold");
+        // The rows, then the threshold
+        AssertSameDistributions(
+            Enumerable.Range(0, query.Rows).Select(i => scores.Select(s => s[i]).ToArray()).Concat(new[] { thresholds }).ToArray(),
+            Enumerable.Range(0, query.Rows).Select(i => Values(Child(expected, "scores"), i)).Concat(new[] { Values(expected, "thresholds") }).ToArray(),
+            option);
     }
 
     [Fact(Timeout = 120000)]

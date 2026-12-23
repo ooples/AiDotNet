@@ -34,8 +34,8 @@ public class GANomalyDetectorPaperTests
         for (int step = 0; step < losses.Length / 2; step++)
         {
             var batch = AnomalyTensorOps.FromDoubles<double>(rows.Skip(32 * (step % 2)).Take(32).ToArray(), 8, 4);
-            var (generator, discriminator) = network.Train(batch, new Random(0), weights[0], weights[1], weights[2], 0.01,
-                Child(expected, "firstDecay").Value<double>(), false);
+            var (generator, discriminator) = network.Train(batch, new Random(0), weights[0], weights[1], weights[2],
+                Child(expected, "learningRate").Value<double>(), Child(expected, "firstDecay").Value<double>(), false);
             AssertClose(new[] { losses[2 * step], losses[2 * step + 1] }, new[] { generator, discriminator }, 1e-9);
         }
 

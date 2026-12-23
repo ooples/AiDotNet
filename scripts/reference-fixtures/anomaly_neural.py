@@ -400,12 +400,14 @@ class Ganomaly:
             return (z - self.parts[2](self.parts[1](z))).numpy()
 
 
-def reencoding_case(norm, loss_weights, first_decay):
+def reencoding_case(norm, loss_weights, first_decay, rate):
+    """With normalization the settings are gentle: Adam amplifies rounding in the biases before it, whose gradient is 0. A change of
+    1e-15 in the starting weights moves these results by 2e-9 at most, but by 1e-7 with the weights (1, 50, 1) and rate 0.01."""
     torch.manual_seed(19)
-    model = Ganomaly(4, [6, 5], 3, 0.01, loss_weights, first_decay, norm)
+    model = Ganomaly(4, [6, 5], 3, rate, loss_weights, first_decay, norm)
     x = torch.from_numpy(np.random.default_rng(23).normal(size=(16, 4)).round(6))
-    case = {"batchNormalization": norm, "lossWeights": numbers(loss_weights), "firstDecay": first_decay, "rows": numbers(x),
-            "weights": model.flat()[0]}
+    case = {"batchNormalization": norm, "lossWeights": numbers(loss_weights), "firstDecay": first_decay, "learningRate": rate,
+            "rows": numbers(x), "weights": model.flat()[0]}
     losses = [model.step(x[8 * (i % 2):8 * (i % 2) + 8]) for i in range(6)]
     weight, statistic = model.flat()
     return {**case, "losses": numbers(losses), "trainedWeights": weight, "statistics": statistic, "differences": numbers(model.differences(x))}
@@ -536,7 +538,7 @@ def build(detectors):
         "mixture": [mixture_case(0.1, 0.005, 3, 1e-6), mixture_case(2.0, 0.0, 1, 1e-3), mixture_case(0.0, 0.05, 4, 1e-2)],
         "sphere": [sphere_case(False, None), sphere_case(True, None), sphere_case(False, 0.3)],
         "adversarial": [adversarial_case(0.0, 1, 0.9, 0.9), adversarial_case(0.4, 2, 1.0, 0.5)],
-        "reencoding": [reencoding_case(True, (1, 50, 1), 0.5), reencoding_case(False, (3, 5, 2), 0.9)],
+        "reencoding": [reencoding_case(True, (1, 5, 1), 0.5, 0.001), reencoding_case(False, (3, 5, 2), 0.9, 0.01)],
         "columns": x.shape[1], "train": numbers(x), "query": numbers(q),
         "detectors": detectors,
     }
