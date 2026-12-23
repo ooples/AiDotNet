@@ -50,6 +50,7 @@ public class AutoIntOptions<T> : TabularNetworkOptions
 
     /// <summary>Gets or sets the width of the vector each column becomes.</summary>
     /// <value>Defaults to 16.</value>
+    [AiDotNet.Attributes.PaperDefault(16, Source = "Song et al. 2019, Sec. 5: embedding size 16, three layers, two heads, 32 hidden units; Adam at 0.001 in the authors' code")]
     public int EmbeddingDimension { get; set; } = 16;
 
     /// <summary>
@@ -57,18 +58,22 @@ public class AutoIntOptions<T> : TabularNetworkOptions
     /// results of the one before.
     /// </summary>
     /// <value>Defaults to 3.</value>
+    [AiDotNet.Attributes.PaperDefault(3, Source = "Song et al. 2019, Sec. 5: embedding size 16, three layers, two heads, 32 hidden units; Adam at 0.001 in the authors' code")]
     public int NumLayers { get; set; } = 3;
 
     /// <summary>Gets or sets the number of attention heads, each of which can find another kind of combination.</summary>
     /// <value>Defaults to 2.</value>
+    [AiDotNet.Attributes.PaperDefault(2, Source = "Song et al. 2019, Sec. 5: embedding size 16, three layers, two heads, 32 hidden units; Adam at 0.001 in the authors' code")]
     public int NumHeads { get; set; } = 2;
 
     /// <summary>Gets or sets the attention width of one head.</summary>
     /// <value>Defaults to 32.</value>
+    [AiDotNet.Attributes.PaperDefault(32, Source = "Song et al. 2019, Sec. 5: embedding size 16, three layers, two heads, 32 hidden units; Adam at 0.001 in the authors' code")]
     public int AttentionDimension { get; set; } = 32;
 
     /// <summary>Gets or sets whether each interacting layer adds its projected input, which keeps the simpler combinations.</summary>
     /// <value>Defaults to true.</value>
+    [AiDotNet.Attributes.PaperDefault(true, Source = "Song et al. 2019, Sec. 5: embedding size 16, three layers, two heads, 32 hidden units; Adam at 0.001 in the authors' code")]
     public bool UseResidual { get; set; } = true;
 
     /// <summary>Gets or sets the dropout on the attention weights.</summary>
@@ -107,6 +112,7 @@ public class AutoIntOptions<T> : TabularNetworkOptions
 
     /// <summary>Gets or sets the learning rate of the default Adam optimizer.</summary>
     /// <value>Defaults to 0.001.</value>
+    [AiDotNet.Attributes.PaperDefault(1e-3, Source = "Song et al. 2019, Sec. 5: embedding size 16, three layers, two heads, 32 hidden units; Adam at 0.001 in the authors' code")]
     public double LearningRate { get; set; } = 1e-3;
 
     /// <inheritdoc/>

@@ -65,19 +65,7 @@ public abstract class TabularNeuralNetworkBase<T> : NeuralNetworkBase<T>, IShape
         {
             for (int epoch = 0; epoch < losses.Length; epoch++)
             {
-                int seen = 0;
-                foreach (var batch in batches(rows))
-                {
-                    var average = TrainDeclaredObjective(new Training.TrainingObjective<T>(batch, loss)
-                    {
-                        Optimizer = optimizer,
-                        Parameters = () => parameters,
-                    });
-                    int count = batch[0].Shape[0];
-                    losses[epoch] += NumOps.ToDouble(average) * count;
-                    seen += count;
-                }
-                losses[epoch] /= seen;
+                losses[epoch] = TrainEpoch();
             }
         }
         finally
@@ -86,6 +74,25 @@ public abstract class TabularNeuralNetworkBase<T> : NeuralNetworkBase<T>, IShape
             InvalidateWeightCachesAfterSuccessfulWeightUpdate();
         }
         return losses;
+
+        // The mean loss per row.
+        double TrainEpoch()
+        {
+            double total = 0;
+            int seen = 0;
+            foreach (var batch in batches(rows))
+            {
+                var average = TrainDeclaredObjective(new Training.TrainingObjective<T>(batch, loss)
+                {
+                    Optimizer = optimizer,
+                    Parameters = () => parameters,
+                });
+                int count = batch[0].Shape[0];
+                total += NumOps.ToDouble(average) * count;
+                seen += count;
+            }
+            return total / seen;
+        }
     }
 
     /// <inheritdoc/>

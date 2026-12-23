@@ -61,14 +61,17 @@ public class SAINTOptions<T> : TabularNetworkOptions
 
     /// <summary>Gets or sets what the cells of the table look at.</summary>
     /// <value><see cref="TabularAttention.ColumnsAndRows"/> by default. With <see cref="TabularAttention.Columns"/> each row is predicted on its own.</value>
+    [AiDotNet.Attributes.PaperDefault(TabularAttention.ColumnsAndRows, Source = "Somepalli et al. 2021, Sec. 4 and the authors' training script")]
     public TabularAttention Attention { get; set; } = TabularAttention.ColumnsAndRows;
 
     /// <summary>Gets or sets the length of the vector that stands for a cell.</summary>
     /// <value>The width, 32 by default. The paper uses 8 or less for tables with very many columns.</value>
+    [AiDotNet.Attributes.PaperDefault(32, Source = "Somepalli et al. 2021, Sec. 4 and the authors' training script")]
     public int EmbeddingDimension { get; set; } = 32;
 
     /// <summary>Gets or sets the number of attention heads.</summary>
     /// <value>The heads, 8 by default. The authors' code takes 4 as soon as rows look at each other.</value>
+    [AiDotNet.Attributes.PaperDefault(8, Source = "Somepalli et al. 2021, Sec. 4 and the authors' training script")]
     public int NumHeads { get; set; } = 8;
 
     /// <summary>Gets or sets the number of stages.</summary>
@@ -77,10 +80,12 @@ public class SAINTOptions<T> : TabularNetworkOptions
 
     /// <summary>Gets or sets the width of each head of the attention between columns.</summary>
     /// <value>16 by default.</value>
+    [AiDotNet.Attributes.PaperDefault(16, Source = "Somepalli et al. 2021, Sec. 4 and the authors' training script")]
     public int HeadDimension { get; set; } = 16;
 
     /// <summary>Gets or sets the width of each head of the attention between rows.</summary>
     /// <value>64 by default.</value>
+    [AiDotNet.Attributes.PaperDefault(64, Source = "Somepalli et al. 2021, Sec. 4 and the authors' training script")]
     public int RowHeadDimension { get; set; } = 64;
 
     /// <summary>Gets or sets the width of the feed-forward parts as a multiple of what they refine.</summary>
@@ -101,6 +106,7 @@ public class SAINTOptions<T> : TabularNetworkOptions
 
     /// <summary>Gets or sets the dropout on the attention weights.</summary>
     /// <value>0.1 by default, the paper's value. The authors' code declares it but never applies it; set 0 to match that.</value>
+    [AiDotNet.Attributes.PaperDefault(0.1, Source = "Somepalli et al. 2021, Sec. 4 and the authors' training script")]
     public double AttentionDropoutRate { get; set; } = 0.1;
 
     /// <summary>Gets or sets the dropout after the feed-forward activation.</summary>
@@ -129,35 +135,42 @@ public class SAINTOptions<T> : TabularNetworkOptions
 
     /// <summary>Gets or sets the learning rate.</summary>
     /// <value>1e-4 by default.</value>
+    [AiDotNet.Attributes.PaperDefault(1e-4, Source = "Somepalli et al. 2021, Sec. 4 and the authors' training script")]
     public double LearningRate { get; set; } = 1e-4;
 
     /// <summary>Gets or sets the weight decay of AdamW.</summary>
     /// <value>0.01 by default.</value>
+    [AiDotNet.Attributes.PaperDefault(0.01, Source = "Somepalli et al. 2021, Sec. 4 and the authors' training script")]
     public double WeightDecay { get; set; } = 0.01;
 
     /// <summary>Gets or sets how often pre-training goes through the rows.</summary>
     /// <value>50 by default.</value>
     [AiDotNet.Attributes.OptionBehaviourExempt("The generated test trains with answers; this setting belongs to SAINTNetwork.Pretrain, which SAINTNetworkPaperTests covers.")]
+    [AiDotNet.Attributes.PaperDefault(50, Source = "Somepalli et al. 2021, Sec. 4 and the authors' training script")]
     public int PretrainingEpochs { get; set; } = 50;
 
     /// <summary>Gets or sets the number of rows in one pre-training step.</summary>
     /// <value>256 by default. The contrastive part compares each row with the others of its batch, so more rows make it harder.</value>
     [AiDotNet.Attributes.OptionBehaviourExempt("The generated test trains with answers; this setting belongs to SAINTNetwork.Pretrain, which SAINTNetworkPaperTests covers.")]
+    [AiDotNet.Attributes.PaperDefault(256, Source = "Somepalli et al. 2021, Sec. 4 and the authors' training script")]
     public int PretrainingBatchSize { get; set; } = 256;
 
     /// <summary>Gets or sets the share of cells that pre-training replaces with the same column of another row (CutMix).</summary>
     /// <value>0.3 by default.</value>
     [AiDotNet.Attributes.OptionBehaviourExempt("The generated test trains with answers; this setting belongs to SAINTNetwork.Pretrain, which SAINTNetworkPaperTests covers.")]
+    [AiDotNet.Attributes.PaperDefault(0.3, Source = "Somepalli et al. 2021, Sec. 4 and the authors' training script")]
     public double PretrainingReplacementRate { get; set; } = 0.3;
 
     /// <summary>Gets or sets the weight of a row in its mixture with another row (mixup). The other row gets the rest.</summary>
     /// <value>0.2 by default. 1 mixes nothing.</value>
     [AiDotNet.Attributes.OptionBehaviourExempt("The generated test trains with answers; this setting belongs to SAINTNetwork.Pretrain, which SAINTNetworkPaperTests covers.")]
+    [AiDotNet.Attributes.PaperDefault(0.2, Source = "Somepalli et al. 2021, Sec. 4 and the authors' training script")]
     public double PretrainingMixupWeight { get; set; } = 0.2;
 
     /// <summary>Gets or sets what the similarities of the contrastive loss are divided by.</summary>
     /// <value>0.7 by default.</value>
     [AiDotNet.Attributes.OptionBehaviourExempt("The generated test trains with answers; this setting belongs to SAINTNetwork.Pretrain, which SAINTNetworkPaperTests covers.")]
+    [AiDotNet.Attributes.PaperDefault(0.7, Source = "Somepalli et al. 2021, Sec. 4 and the authors' training script")]
     public double PretrainingTemperature { get; set; } = 0.7;
 
     /// <summary>Gets or sets the projections of the two views in the contrastive loss.</summary>
@@ -168,16 +181,19 @@ public class SAINTOptions<T> : TabularNetworkOptions
     /// <summary>Gets or sets the weight of the contrastive loss.</summary>
     /// <value>0.5 by default, as in the authors' code. 0 leaves it out.</value>
     [AiDotNet.Attributes.OptionBehaviourExempt("The generated test trains with answers; this setting belongs to SAINTNetwork.Pretrain, which SAINTNetworkPaperTests covers.")]
+    [AiDotNet.Attributes.PaperDefault(0.5, Source = "Somepalli et al. 2021, Sec. 4 and the authors' training script")]
     public double PretrainingContrastiveWeight { get; set; } = 0.5;
 
     /// <summary>Gets or sets the weight of recovering the original categories.</summary>
     /// <value>1 by default, as in the authors' code. 0 leaves it out.</value>
     [AiDotNet.Attributes.OptionBehaviourExempt("The generated test trains with answers; this setting belongs to SAINTNetwork.Pretrain, which SAINTNetworkPaperTests covers.")]
+    [AiDotNet.Attributes.PaperDefault(1.0, Source = "Somepalli et al. 2021, Sec. 4 and the authors' training script")]
     public double PretrainingCategoryWeight { get; set; } = 1.0;
 
     /// <summary>Gets or sets the weight of recovering the original numbers.</summary>
     /// <value>10 by default, as in the paper and the authors' code. 0 leaves it out.</value>
     [AiDotNet.Attributes.OptionBehaviourExempt("The generated test trains with answers; this setting belongs to SAINTNetwork.Pretrain, which SAINTNetworkPaperTests covers.")]
+    [AiDotNet.Attributes.PaperDefault(10.0, Source = "Somepalli et al. 2021, Sec. 4 and the authors' training script")]
     public double PretrainingNumberWeight { get; set; } = 10.0;
 
     internal int EffectiveNumLayers => NumLayers ?? (Attention == TabularAttention.Columns ? 6 : 1);
