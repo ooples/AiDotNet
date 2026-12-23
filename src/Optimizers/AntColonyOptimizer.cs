@@ -353,7 +353,7 @@ public partial class AntColonyOptimizer<T, TInput, TOutput> : OptimizerBase<T, T
         {
             var parameters = InterfaceGuard.Parameterizable(solutions[k]).GetParameters();
             int paramLimit = Math.Min(pheromoneSize, parameters.Length);
-            var scaled = (Vector<T>)engine.Multiply(engine.Abs(parameters), DepositAmount(LossOrScore(FitnessList[k])));
+            var scaled = (Vector<T>)engine.Multiply(engine.Abs(parameters), DepositAmount(FitnessList[k]));
 
             var source = new Vector<T>(pheromoneSize);
             scaled.AsSpan().Slice(0, paramLimit).CopyTo(source.AsWritableSpan());
@@ -371,9 +371,17 @@ public partial class AntColonyOptimizer<T, TInput, TOutput> : OptimizerBase<T, T
         engine.MatrixAdd(evaporated, deposits).AsSpan().CopyTo(pheromones.AsWritableSpan());
     }
 
-    /// <summary>The pheromone deposited by a solution: intensity / (1 + fitness).</summary>
+    /// <summary>
+    /// The pheromone deposited by a solution, always positive and more for a better one: intensity / (1 + cost), or
+    /// intensity * (1 - cost) for a negative cost. The cost is the score, negated when higher scores are better.
+    /// </summary>
     private T DepositAmount(T fitness)
-        => NumOps.Divide(_currentPheromoneIntensity, NumOps.Add(NumOps.One, fitness));
+    {
+        T cost = FitnessCalculator.IsHigherScoreBetter ? NumOps.Negate(fitness) : fitness;
+        return NumOps.LessThan(cost, NumOps.Zero)
+            ? NumOps.Multiply(_currentPheromoneIntensity, NumOps.Subtract(NumOps.One, cost))
+            : NumOps.Divide(_currentPheromoneIntensity, NumOps.Add(NumOps.One, cost));
+    }
 
 
     /// <summary>

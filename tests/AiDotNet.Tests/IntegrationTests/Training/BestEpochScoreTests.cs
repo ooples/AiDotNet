@@ -120,6 +120,46 @@ public sealed class BestEpochScoreTests
         Assert.Equal((1, 4), Score(Classifier(), Optimizer(patience: 2), Splits(x, y), 0.01f, 8f, 4f, 2f, 1f));
     }
 
+    /// <summary>
+    /// Validation data is scored in parts of 256 rows. The first epoch is nearly right in the first part and wrong in the
+    /// one row of the second. A mean of the parts by rows hid that error; the loss of the whole set shows it.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void TheLossOfPartsIsThatOfTheWholeSet(bool ignoresTargets)
+    {
+        const int rows = 257;
+        var x = new Tensor<float>(new[] { rows, Classes });
+        var y = new Tensor<float>(new[] { rows, Classes });
+        for (int r = 0; r < rows; r++) x[r, r < rows - 1 ? 0 : 1] = 1f;
+        if (ignoresTargets)
+        {
+            // Only the first and the last row have a class.
+            y[0, 0] = 1f;
+            y[rows - 1, 1] = 1f;
+        }
+
+        ILossFunction<float> loss = ignoresTargets ? new CrossEntropyWithLogitsLoss<float>() : new RootMeanSquaredErrorLoss<float>();
+        var task = ignoresTargets ? NeuralNetworkTaskType.MultiClassClassification : NeuralNetworkTaskType.Regression;
+        using var network = Linear(Classes, task, loss);
+        network.Predict(x);
+        var optimizer = Optimizer();
+        int best = -1;
+        var epochs = ignoresTargets ? new[] { (8f, -4f), (0f, 0f) } : new[] { (0f, 10f), (0.1f, 0.1f) };
+        for (int epoch = 0; epoch < epochs.Length; epoch++)
+        {
+            var parameters = new float[Classes * Classes + Classes];
+            parameters[0] = epochs[epoch].Item1;
+            parameters[Classes + 1] = epochs[epoch].Item2;
+            network.SetParameters(new Vector<float>(parameters));
+            int current = epoch;
+            optimizer.RecordEpochAndCheckEarlyStopping(epoch, network, Splits(x, y), () => best = current);
+        }
+
+        Assert.Equal(1, best);
+    }
+
     [Fact]
     public void AChosenCalculatorWins_WithItsOwnDirection()
     {

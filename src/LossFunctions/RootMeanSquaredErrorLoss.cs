@@ -82,6 +82,12 @@ public class RootMeanSquaredErrorLoss<T> : LossFunctionBase<T>
         return Engine.TensorSqrt(Engine.TensorAddScalar(mse, NumOps.FromDouble(1e-12)));
     }
 
+    /// <inheritdoc />
+    internal override double ToAveragedValue(double loss) => loss * loss;
+
+    /// <inheritdoc />
+    internal override double FromAveragedValue(double mean) => Math.Sqrt(mean);
+
     private bool CanUseDirectCpu()
     {
         return Engine.GetType() == typeof(CpuEngine)

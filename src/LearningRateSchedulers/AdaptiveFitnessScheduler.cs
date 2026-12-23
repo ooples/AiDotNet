@@ -29,7 +29,7 @@ public class AdaptiveFitnessScheduler : LearningRateSchedulerBase
 {
     private readonly double _decay;
     private readonly double _maxLearningRate;
-    private readonly bool _higherIsBetter;
+    private bool _higherIsBetter;
     private double _bestMetric;
 
     /// <summary>
@@ -89,6 +89,17 @@ public class AdaptiveFitnessScheduler : LearningRateSchedulerBase
 
         _decay = decay;
         _maxLearningRate = maxLearningRate;
+        _higherIsBetter = higherIsBetter;
+        _bestMetric = higherIsBetter ? double.NegativeInfinity : double.PositiveInfinity;
+    }
+
+    /// <summary>
+    /// Reads later metrics in the given direction. The learning rate and the step stay; the best metric starts anew when
+    /// the direction changes, because values of two directions can't be compared.
+    /// </summary>
+    internal void UseDirection(bool higherIsBetter)
+    {
+        if (higherIsBetter == _higherIsBetter) return;
         _higherIsBetter = higherIsBetter;
         _bestMetric = higherIsBetter ? double.NegativeInfinity : double.PositiveInfinity;
     }

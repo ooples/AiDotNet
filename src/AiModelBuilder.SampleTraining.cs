@@ -319,7 +319,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         }
 
         // As the input/target path returns its best step's model: the epoch with the lowest held-out objective.
-        if (!lastEpochIsBest) bestState?.Restore();
+        // Without a finite held-out objective no epoch was kept, and the last one is returned.
+        if (!lastEpochIsBest && _returnedEpoch is not null) bestState?.Restore();
         if (_returnedEpoch is null && trainLosses.Count > 0)
             ReportLastEpoch(trainLosses.Count, "no epoch had a finite validation score.");
 

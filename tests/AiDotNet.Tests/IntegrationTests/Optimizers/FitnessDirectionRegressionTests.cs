@@ -199,6 +199,89 @@ public class FitnessDirectionRegressionTests
         Assert.Equal(higherIsBetter, after > 0.1);
     }
 
+    /// <summary>A better solution leaves more pheromone, also where the score or the loss is negative.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Ants_leave_more_pheromone_on_better_solutions(bool higherIsBetter)
+    {
+        var type = typeof(AntColonyOptimizer<double, Matrix<double>, Vector<double>>);
+        var optimizer = new AntColonyOptimizer<double, Matrix<double>, Vector<double>>(
+            null, new AntColonyOptimizationOptions<double, Matrix<double>, Vector<double>> { FitnessCalculator = Calculator(higherIsBetter) });
+        var intensity = type.GetField("_currentPheromoneIntensity", Hidden);
+        var deposit = type.GetMethod("DepositAmount", Hidden);
+        Assert.NotNull(intensity);
+        Assert.NotNull(deposit);
+        intensity.SetValue(optimizer, 1.0);
+
+        var amounts = new[] { -3.0, -1.0, -0.5, 0.0, 0.5, 1.0, 3.0 }
+            .Select(score => Assert.IsType<double>(deposit.Invoke(optimizer, new object[] { score }))).ToArray();
+        Assert.All(amounts, amount => Assert.True(amount > 0 && !double.IsInfinity(amount), $"deposit {amount}"));
+        Assert.Equal(higherIsBetter ? amounts.OrderBy(a => a) : amounts.OrderByDescending(a => a), amounts);
+    }
+
+    /// <summary>The genetic algorithm's own calculator decides how its scores are read, not the one on the options.</summary>
+    [Fact]
+    public void Genetic_scores_are_read_in_the_direction_of_the_calculator_that_made_them()
+    {
+        var optimizer = new GeneticAlgorithmOptimizer<double, Matrix<double>, Vector<double>>(
+            null, new GeneticAlgorithmOptimizerOptions<double, Matrix<double>, Vector<double>> { FitnessCalculator = Calculator(true) },
+            fitnessCalculator: Calculator(false));
+
+        Assert.True(optimizer.TryGetRunError(
+            new OptimizationResult<double, Matrix<double>, Vector<double>> { BestFitnessScore = 0.3 }, out double error));
+        Assert.Equal(0.3, error);
+    }
+
+    /// <summary>A calculator for the testing data got an empty set, so every individual scored the same.</summary>
+    [Fact]
+    public void Genetic_search_scores_on_the_testing_data_when_its_calculator_asks_for_it()
+    {
+        var x = new Matrix<double>(20, 2);
+        var y = new Vector<double>(20);
+        var other = new Vector<double>(20);
+        for (int i = 0; i < 20; i++)
+        {
+            x[i, 0] = Math.Sin(1.3 * i);
+            x[i, 1] = Math.Cos(2.1 * i);
+            y[i] = 2.0 * x[i, 0] - x[i, 1];
+            other[i] = 30.0 + y[i];
+        }
+
+        var optimizer = new GeneticAlgorithmOptimizer<double, Matrix<double>, Vector<double>>(
+            new MultipleRegression<double>(), new GeneticAlgorithmOptimizerOptions<double, Matrix<double>, Vector<double>>
+            {
+                MaxGenerations = 3, PopulationSize = 10, MinimumFeatures = 2, MaximumFeatures = 2, Seed = 7,
+                FitnessCalculator = new MeanSquaredErrorFitnessCalculator<double, Matrix<double>, Vector<double>>(DataSetType.Testing),
+            });
+        var result = optimizer.Optimize(new OptimizationInputData<double, Matrix<double>, Vector<double>>
+        {
+            XTrain = x, YTrain = y, XValidation = x, YValidation = y, XTest = x, YTest = other,
+        });
+
+        Assert.NotNull(result.BestSolution);
+        var predicted = result.BestSolution.Predict(x);
+        double expected = Enumerable.Range(0, 20).Average(i => Math.Pow(predicted[i] - other[i], 2));
+        Assert.True(expected > 0);
+        Assert.Equal(expected, result.BestFitnessScore, 6);
+    }
+
+    /// <summary>A build that scores in the other direction keeps the progress of the adaptive learning rate.</summary>
+    [Fact]
+    public void The_adaptive_learning_rate_keeps_its_progress_when_the_direction_turns()
+    {
+        var schedule = new AiDotNet.LearningRateSchedulers.AdaptiveFitnessScheduler(0.1, decay: 0.5);
+        Assert.Equal(0.05, schedule.Step(1.0), 12);
+        schedule.UseDirection(higherIsBetter: true);
+        Assert.Equal(0.05, schedule.CurrentLearningRate, 12);
+        Assert.Equal(0.025, schedule.Step(1.0), 12);
+        Assert.Equal(0.0125, schedule.Step(2.0), 12);
+        schedule.UseDirection(higherIsBetter: false);
+        Assert.Equal(0.00625, schedule.Step(2.0), 12);
+        Assert.Equal(0.0125, schedule.Step(3.0), 12);
+        Assert.Equal(4, schedule.CurrentStep - 1);
+    }
+
     [Fact]
     public async Task Facade_optimizer_returns_an_improved_iterate_not_the_baseline()
     {

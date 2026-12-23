@@ -131,10 +131,11 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         return optimizer as OptimizerBase<T, TInput, TOutput>;
     }
 
-    /// <summary>Says that a configured fitness calculator does not decide the best epoch, and what does.</summary>
+    /// <summary>Says that the fitness calculator the user chose, on the builder or the optimizer, does not decide the best epoch, and what does.</summary>
     private void ReportUnusedFitnessCalculator(string rule)
     {
-        if (_trainingCore.FitnessCalculator is { } calculator)
+        var calculator = _trainingCore.FitnessCalculator ?? UnwrapOptimizer(_optimizer)?.GetOptions().FitnessCalculator;
+        if (calculator is not null and not DefaultFitnessCalculator<T, TInput, TOutput>)
             _trainingNotices.Add($"The configured {calculator.GetType().Name.Split('`')[0]} was not used: {rule}.");
     }
 

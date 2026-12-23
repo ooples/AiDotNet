@@ -26,6 +26,15 @@ public abstract class LossFunctionBase<T> : ILossFunction<T>
         => CountMeanReductionElements(target);
 
     /// <summary>
+    /// The value whose mean over the parts of a data set is that of the whole set: the loss itself, unless something is
+    /// applied after its mean, as the square root of a root mean squared error is.
+    /// </summary>
+    internal virtual double ToAveragedValue(double loss) => loss;
+
+    /// <summary>The loss that belongs to a mean of <see cref="ToAveragedValue"/>.</summary>
+    internal virtual double FromAveragedValue(double mean) => mean;
+
+    /// <summary>
     /// Provides operations for the numeric type T.
     /// </summary>
     protected readonly INumericOperations<T> NumOps;

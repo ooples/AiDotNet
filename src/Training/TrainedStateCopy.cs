@@ -46,6 +46,8 @@ internal sealed class TrainedStateCopy<T>
     private Dictionary<(object Owner, int Index), T[]> _values = new(OwnerComparer.Instance);
     private Dictionary<(object Owner, int Index), T[]> _reusable = new(OwnerComparer.Instance);
     private readonly Dictionary<ModelStateRegistry<T>.LiveState, object> _declared = new(EntryComparer.Instance);
+    private readonly Dictionary<object, IReadOnlyList<(string Name, int[] Shape, T[] Values)>> _inputSized
+        = new(TensorReferenceComparer<object>.Instance);
     private bool _captured;
 
     // Of the pass that is running.
@@ -65,6 +67,7 @@ internal sealed class TrainedStateCopy<T>
         _reusable = _values;
         _values = new Dictionary<(object Owner, int Index), T[]>(OwnerComparer.Instance);
         _declared.Clear();
+        _inputSized.Clear();
         Run(Pass.Capture);
         _reusable = new Dictionary<(object Owner, int Index), T[]>(OwnerComparer.Instance);
         _captured = true;
@@ -191,6 +194,9 @@ internal sealed class TrainedStateCopy<T>
                 Values(layer, index++, target.Storage, checked((int)target.ScalarCount), target.CopyTo,
                     values => target.CopyFrom((ReadOnlySpan<T>)values));
             }
+
+            if (_pass == Pass.Capture) _inputSized[layer] = concrete.CopyInputSizedBuffers();
+            else if (_pass == Pass.Restore && _inputSized.TryGetValue(layer, out var buffers)) concrete.RestoreInputSizedBuffers(buffers);
         }
 
         foreach (var child in concrete?.GetTrainedStateSubLayers() ?? layer.GetSubLayers())

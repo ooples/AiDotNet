@@ -105,6 +105,25 @@ public class SampleObjectiveFacadeTrainingTests
         Assert.Contains("no epoch had a finite validation score", Assert.Single(result.TrainingNotices));
     }
 
+    /// <summary>A calculator set on the optimizer's options is reported as unused, like one given to the builder.</summary>
+    [Fact(Timeout = 180000)]
+    public async Task Build_ReportsAnUnusedCalculatorOfTheOptimizerOptions()
+    {
+        await Task.Yield();
+        var optimizer = new AiDotNet.Optimizers.AdamOptimizer<double, Tensor<double>, Tensor<double>>(
+            null, new AdamOptimizerOptions<double, Tensor<double>, Tensor<double>>
+            {
+                FitnessCalculator = new AiDotNet.FitnessCalculators.MeanSquaredErrorFitnessCalculator<double, Tensor<double>, Tensor<double>>(),
+            });
+        var result = await new AiModelBuilder<double, Tensor<double>, Tensor<double>>()
+            .ConfigureModel(new ScriptedObjectiveFastSpeech2(new[] { 2.0, 1.0 }))
+            .ConfigureOptimizer(optimizer)
+            .ConfigureSampleObjectiveTraining(new SampleObjectiveTrainingOptions { Epochs = 2, EarlyStoppingPatience = 0 })
+            .BuildAsync(Enumerable.Range(0, 10).Select(Sample).ToList());
+
+        Assert.Contains(result.TrainingNotices, notice => notice.Contains("MeanSquaredErrorFitnessCalculator was not used"));
+    }
+
     [Theory(Timeout = 180000)]
     [InlineData(true)]
     [InlineData(false)]

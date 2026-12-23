@@ -99,6 +99,10 @@ public partial class GeneticAlgorithmOptimizer<T, TInput, TOutput> : OptimizerBa
             _geneticAlgorithm = geneticAlgorithm;
         }
 
+        // The run's scores are those of the genetic algorithm, so they are read in the direction of its calculator.
+        if (geneticAlgorithm is not null || fitnessCalculator is not null)
+            FitnessCalculator = _geneticAlgorithm.GetFitnessCalculator();
+
         InitializeAdaptiveParameters();
     }
 
@@ -182,12 +186,22 @@ public partial class GeneticAlgorithmOptimizer<T, TInput, TOutput> : OptimizerBa
 
         // Let the genetic algorithm handle the evolutionary process
         // MaxGenerations is the evolution's budget (MaxIterations, the generic optimizer cap, used to stand in for it).
-        var evolutionStats = _geneticAlgorithm.Evolve(
-            _geneticOptions.MaxGenerations,
-            inputData.XTrain,
-            inputData.YTrain,
-            inputData.XValidation,
-            inputData.YValidation);
+        var evolution = _geneticAlgorithm as GeneticBase<T, TInput, TOutput>;
+        EvolutionStats<T, TInput, TOutput> evolutionStats;
+        if (evolution is not null) evolution.TestingData = (inputData.XTest, inputData.YTest);
+        try
+        {
+            evolutionStats = _geneticAlgorithm.Evolve(
+                _geneticOptions.MaxGenerations,
+                inputData.XTrain,
+                inputData.YTrain,
+                inputData.XValidation,
+                inputData.YValidation);
+        }
+        finally
+        {
+            if (evolution is not null) evolution.TestingData = null;
+        }
 
         // Convert the result to optimization result format
         var bestIndividual = _geneticAlgorithm.GetBestIndividual();

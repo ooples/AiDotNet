@@ -104,6 +104,9 @@ public abstract partial class GeneticBase<T, TInput, TOutput> :
     /// </summary>
     protected IFitnessCalculator<T, TInput, TOutput> FitnessCalculator { get; set; }
 
+    /// <summary>The testing data of the running evolution, for a fitness calculator that scores on it.</summary>
+    internal (TInput Input, TOutput Output)? TestingData { get; set; }
+
     /// <summary>
     /// The random number generator used for stochastic operations.
     /// </summary>
@@ -491,11 +494,19 @@ public abstract partial class GeneticBase<T, TInput, TOutput> :
                 model, inputData.XValidation, inputData.YValidation, predictionType);
         }
 
+        DataSetStats<T, TInput, TOutput>? testSet = null;
+        if (TestingData is { Input: not null, Output: not null } testing
+            && FitnessCalculator is IPreferredDataSetFitnessCalculator<T, TInput, TOutput> { PreferredDataSetType: DataSetType.Testing }
+            && InputHelper<T, TInput>.GetInputSize(testing.Input) > 0)
+        {
+            testSet = CalculateDataSetStatsForGenetics(model, testing.Input, testing.Output, predictionType);
+        }
+
         return new ModelEvaluationData<T, TInput, TOutput>
         {
             TrainingSet = trainingSet,
             ValidationSet = validationSet ?? new DataSetStats<T, TInput, TOutput>(),
-            TestSet = new DataSetStats<T, TInput, TOutput>(),
+            TestSet = testSet ?? new DataSetStats<T, TInput, TOutput>(),
             ModelStats = ModelStats<T, TInput, TOutput>.Empty()
         };
     }

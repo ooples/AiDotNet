@@ -1014,16 +1014,30 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
     private T MeanHeldOutLoss(
         NeuralNetworks.NeuralNetworkBase<T> network, ILossFunction<T> loss, Tensor<T> input, Tensor<T> target, int rows, int chunk)
     {
-        double sum = 0.0;
+        // Each part counts as often as its own mean divided by: its rows, or fewer where the loss ignores targets.
+        var known = loss as LossFunctions.LossFunctionBase<T>;
+        double sum = 0.0, byRows = 0.0, counted = 0.0;
+        bool counts = known is not null;
         for (int start = 0; start < rows; start += chunk)
         {
             int[] indices = Enumerable.Range(start, Math.Min(chunk, rows - start)).ToArray();
-            T part = network.EvaluateHeldOutLoss(
-                InputHelper<T, Tensor<T>>.GetBatch(input, indices), InputHelper<T, Tensor<T>>.GetBatch(target, indices), loss);
-            sum += NumOps.ToDouble(part) * indices.Length;
+            var targets = InputHelper<T, Tensor<T>>.GetBatch(target, indices);
+            double part = NumOps.ToDouble(network.EvaluateHeldOutLoss(InputHelper<T, Tensor<T>>.GetBatch(input, indices), targets, loss));
+            if (known is not null) part = known.ToAveragedValue(part);
+            byRows += part * indices.Length;
+            if (known?.CountMeanReductionElements(targets) is { } count)
+            {
+                sum += part * count;
+                counted += count;
+            }
+            else
+            {
+                counts = false;
+            }
         }
 
-        return NumOps.FromDouble(sum / rows);
+        double mean = !counts ? byRows / rows : counted > 0 ? sum / counted : 0.0;
+        return NumOps.FromDouble(known?.FromAveragedValue(mean) ?? mean);
     }
 
     /// <summary>Turns a loss into a score in the direction of the fitness calculator.</summary>
