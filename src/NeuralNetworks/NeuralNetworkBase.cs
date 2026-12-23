@@ -22498,12 +22498,16 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             + "its learning rate and other settings have no effect. Set them in the model's options or constructor.");
     }
 
-    // Whether this type overrides DefineTrainingObjectives. The override may still return null for a configuration.
-    private bool DeclaresTrainingObjectives()
+    // Whether this type overrides DefineTrainingObjectives. The override may still return null for a configuration; a model
+    // that knows it does then overrides this too, so its standard steps are not asked batch by batch.
+    private protected virtual bool DeclaresTrainingObjectives()
         => _declaresTrainingObjectives ??= IsOverridden(
             new Func<Tensor<T>, Tensor<T>, IReadOnlyList<Training.TrainingObjective<T>>?>(DefineTrainingObjectives));
 
     private bool? _declaresTrainingObjectives;
+
+    /// <summary>For a model whose objective depends on a setting that has just changed.</summary>
+    private protected void ReconsiderTrainingObjectives() => _mayTrainOwnObjective = null;
 
     private static bool IsOverridden(Delegate method)
         => method.Method.DeclaringType is not { IsGenericType: true } declaring
@@ -27003,7 +27007,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// Only fires when element counts match and the extra dimension is exactly 1, so integer
     /// class-index targets against [B, C&gt;1] logits are never touched (the loss one-hots those).
     /// </summary>
-    private Tensor<T> AlignTargetToOutputShape(Tensor<T> output, Tensor<T> expected)
+    private protected Tensor<T> AlignTargetToOutputShape(Tensor<T> output, Tensor<T> expected)
     {
         if (output.Rank == expected.Rank || output.Length != expected.Length)
         {

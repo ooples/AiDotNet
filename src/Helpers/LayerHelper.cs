@@ -1995,6 +1995,7 @@ public static partial class LayerHelper<T>
     /// Creates a default Transformer neural network with pre-configured encoder and decoder layers.
     /// </summary>
     /// <param name="architecture">The transformer architecture configuration.</param>
+    /// <param name="options">The variant to build; null for the defaults.</param>
     /// <returns>A collection of layers forming a Transformer neural network.</returns>
     /// <remarks>
     /// <para>
@@ -2013,8 +2014,10 @@ public static partial class LayerHelper<T>
     /// </para>
     /// </remarks>
     public static IEnumerable<ILayer<T>> CreateDefaultTransformerLayers(
-        TransformerArchitecture<T> architecture)
+        TransformerArchitecture<T> architecture, NeuralNetworks.Options.TransformerOptions? options = null)
     {
+        options ??= new NeuralNetworks.Options.TransformerOptions();
+        options.Validate(architecture);
         int modelDimension = architecture.ModelDimension;
         int feedForwardDimension = architecture.FeedForwardDimension;
         int numEncoderLayers = architecture.NumEncoderLayers;
@@ -2026,7 +2029,8 @@ public static partial class LayerHelper<T>
         bool usePositionalEncoding = architecture.UsePositionalEncoding;
         int outputSize = architecture.OutputSize;
         NeuralNetworkTaskType taskType = architecture.TaskType;
-        double temperature = architecture.Temperature;
+        bool pairs = architecture.IsEncoderDecoder;
+        bool writesTokens = architecture.WritesTokens;
 
         // Layer-level seed plumbing (industry-standard pattern). When the
         // architecture specifies a deterministic random seed, derive per-
@@ -2083,17 +2087,33 @@ public static partial class LayerHelper<T>
             return layer;
         }
 
+        // EmbeddingLayer is an index-only lookup; continuous feature inputs use a DenseLayer.
+        EmbeddingLayer<T> Embed(int tokens) => new(tokens, modelDimension)
+        {
+            // Vaswani §3.4: scale embeddings by sqrt(d_model) when positional encoding
+            // is added next, so the (small) token embeddings aren't drowned out by the
+            // fixed-magnitude sinusoidal positional signal.
+            ScaleBySqrtDimension = usePositionalEncoding,
+        };
+
+        // The projection of continuous features, sized now: a later shape walk runs through the layers in order, but the
+        // target's projection does not read what the layer before it returns.
+        DenseLayer<T> Project(int features)
+        {
+            var projection = new DenseLayer<T>(modelDimension, new IdentityActivation<T>() as IActivationFunction<T>);
+            if (seedRng is not null) projection.RandomSeed = seedRng.Next();
+            projection.ResolveFromShape(new[] { features });
+            return projection;
+        }
+
+        // The table the output layer can share.
+        EmbeddingLayer<T>? embedding = null;
+
         // Add embedding layer for text input
         if (vocabularySize > 0)
         {
-            // EmbeddingLayer is an index-only lookup; continuous feature inputs use DenseLayer below.
-            yield return Wire(new EmbeddingLayer<T>(vocabularySize, modelDimension)
-            {
-                // Vaswani §3.4: scale embeddings by sqrt(d_model) when positional encoding
-                // is added next, so the (small) token embeddings aren't drowned out by the
-                // fixed-magnitude sinusoidal positional signal.
-                ScaleBySqrtDimension = usePositionalEncoding,
-            });
+            embedding = Embed(vocabularySize);
+            yield return Wire(embedding);
         }
         else
         {
@@ -2125,57 +2145,61 @@ public static partial class LayerHelper<T>
             yield return Wire(new DropoutLayer<T>(dropoutRate));
         }
 
-        // Add encoder layers. Each is a canonical Pre-LN transformer block
-        // (residual/FFN design Vaswani 2017 §3.1): self-attention and FFN sublayers
-        // EACH wrapped in a residual connection, with LayerNorm applied to the sublayer
-        // INPUT (Pre-LN) — y = x + SelfAttn(LayerNorm(x)), z = y + FFN(LayerNorm(y)).
-        // The residuals were missing from the prior flat MHA→Norm→FFN→Norm
-        // sequence, which let each block's output replace (rather than refine)
-        // the hidden state — washing out the input signal ~60× per layer and
-        // mode-collapsing the network to input-independent output (root cause of
-        // issue #1380). TransformerEncoderBlock restores them; Pre-LN ordering
-        // trains stably without LR warmup (the modern GPT-2/LLaMA standard).
+        // Add encoder layers: self-attention and feed-forward, each with a residual connection (without which every block
+        // replaced the hidden state instead of refining it, issue #1380) and a LayerNorm where the options put it.
         //
         // Text generation trains next-token prediction on ONE token stream, so every attention in the stack (the
         // encoder blocks', the decoder self-attention, and the decoder cross-attention, whose memory is this same
         // stream) must be causal: position t may only read positions <= t. Bidirectional attention lets position t
         // read the input at t + 1, which IS its target, so training learns to copy the next input and the last
-        // position (the only one generation uses) stays at chance.
+        // position (the only one generation uses) stays at chance. An encoder-decoder's source is known in full; there
+        // only the decoder's self-attention is causal.
         bool causal = taskType == NeuralNetworkTaskType.TextGeneration;
-        for (int i = 0; i < numEncoderLayers; i++)
+        Func<IActivationFunction<T>> activation = () => ActivationFunctionFactory<T>.CreateActivationFunction(options.FeedForwardActivation);
+        void Configure(LayerBase<T> attention, bool isCausal)
         {
-            var encoderBlock = new TransformerEncoderBlock<T>(
-                hiddenSize: modelDimension,
-                numHeads: numHeads,
-                ffnDim: feedForwardDimension,
-                dropoutRate: dropoutRate);
-            if (causal && encoderBlock.AttentionLayer is MultiHeadAttentionLayer<T> encoderAttention)
-                encoderAttention.UseCausalMask = true;
-            yield return Wire(encoderBlock);
+            if (attention is not MultiHeadAttentionLayer<T> heads) return;
+            if (isCausal) heads.UseCausalMask = true;
+            if (options.UseAttentionBias) heads.ConfigureProjectionBiases(query: true, value: true);
         }
 
-        // Add decoder layers if needed. Each is a Pre-LN decoder block (self-attention,
-        // cross-attention, FFN — each residual + LayerNorm). Like the encoder, the
-        // residual connections were missing from the prior flat sequence, contributing
-        // to the #1380 signal washout; TransformerDecoderBlock restores them.
-        if (numDecoderLayers > 0)
+        for (int i = 0; i < numEncoderLayers; i++)
         {
-            for (int i = 0; i < numDecoderLayers; i++)
-            {
-                var decoderBlock = new TransformerDecoderBlock<T>(
-                    hiddenSize: modelDimension,
-                    numHeads: numHeads,
-                    ffnDim: feedForwardDimension,
-                    dropoutRate: dropoutRate);
-                if (causal)
-                {
-                    if (decoderBlock.SelfAttentionLayer is MultiHeadAttentionLayer<T> decoderSelfAttention)
-                        decoderSelfAttention.UseCausalMask = true;
-                    decoderBlock.CrossAttentionLayer.UseCausalMask = true;
-                }
-                yield return Wire(decoderBlock);
-            }
+            var encoderBlock = new TransformerEncoderBlock<T>(modelDimension, numHeads, feedForwardDimension, dropoutRate,
+                activation(), options.NormPlacement, options.LayerNormEpsilon);
+            Configure(encoderBlock.AttentionLayer, causal);
+            yield return Wire(encoderBlock);
         }
+        if (numEncoderLayers > 0 && options.HasFinalNorm)
+            yield return Wire(new LayerNormalizationLayer<T>(modelDimension, options.LayerNormEpsilon));
+
+        // The decoder of an encoder-decoder reads a sequence of its own: the target so far.
+        if (pairs)
+        {
+            bool shared = writesTokens && embedding is not null && (options.ShareEmbeddings ?? vocabularySize == outputSize);
+            if (writesTokens && !shared)
+            {
+                embedding = Embed(outputSize);
+                yield return Wire(embedding);
+            }
+            else if (!writesTokens)
+            {
+                yield return Project(outputSize);
+            }
+            if (usePositionalEncoding) yield return Wire(new PositionalEncodingLayer<T>(maxSequenceLength, modelDimension));
+            if (dropoutRate > 0) yield return Wire(new DropoutLayer<T>(dropoutRate));
+        }
+
+        for (int i = 0; i < numDecoderLayers; i++)
+        {
+            var decoderBlock = new TransformerDecoderBlock<T>(modelDimension, numHeads, feedForwardDimension, dropoutRate,
+                activation(), options.NormPlacement, options.LayerNormEpsilon);
+            Configure(decoderBlock.SelfAttentionLayer, causal || pairs);
+            Configure(decoderBlock.CrossAttentionLayer, causal);
+            yield return Wire(decoderBlock);
+        }
+        if (numDecoderLayers > 0 && options.HasFinalNorm)
+            yield return Wire(new LayerNormalizationLayer<T>(modelDimension, options.LayerNormEpsilon));
 
         // For classification tasks, collapse 3D [batch, seq, dim] to 2D
         // [batch, dim] before the classification head. Pooling strategy
@@ -2222,45 +2246,25 @@ public static partial class LayerHelper<T>
         }
 
         // Add the final projection layer
-        yield return Wire(new DenseLayer<T>(outputSize, new IdentityActivation<T>() as IActivationFunction<T>));
+        if (embedding is not null && (options.TieOutputWeights ?? pairs))
+            yield return new TiedEmbeddingHeadLayer<T>(embedding);
+        else
+            yield return Wire(new DenseLayer<T>(outputSize, new IdentityActivation<T>() as IActivationFunction<T>));
 
-        // Add the final activation layer based on task type
-        switch (taskType)
+        // The final activation gives what the task's default loss expects.
+        if (architecture.WritesIndependentLabels)
         {
-            case NeuralNetworkTaskType.BinaryClassification:
-            case NeuralNetworkTaskType.MultiClassClassification:
-            case NeuralNetworkTaskType.MultiLabelClassification:
-            case NeuralNetworkTaskType.SequenceClassification:
-            case NeuralNetworkTaskType.ImageClassification:
-                yield return new ActivationLayer<T>(new SoftmaxActivation<T>() as IVectorActivationFunction<T>);
-                break;
-
-            case NeuralNetworkTaskType.Regression:
-            case NeuralNetworkTaskType.Embedding:
-                yield return new ActivationLayer<T>(new IdentityActivation<T>() as IActivationFunction<T>);
-                break;
-
-            case NeuralNetworkTaskType.TextGeneration:
-                if (temperature != 1.0)
-                {
-                    yield return new LambdaLayer<T>(
-                        [outputSize],
-                        [outputSize],
-                        input => input.Scale(NumOps.FromDouble(1.0 / temperature)),
-                        (input, gradient) => gradient.Scale(NumOps.FromDouble(temperature)),
-                        new IdentityActivation<T>() as IActivationFunction<T>);
-                }
-
-                yield return new ActivationLayer<T>(new SoftmaxActivation<T>() as IVectorActivationFunction<T>);
-                break;
-
-            case NeuralNetworkTaskType.Translation:
-                yield return new ActivationLayer<T>(new SoftmaxActivation<T>() as IVectorActivationFunction<T>);
-                break;
-
-            default:
-                yield return new ActivationLayer<T>(new SoftmaxActivation<T>() as IVectorActivationFunction<T>);
-                break;
+            // Independent labels, or the probability of the one class: a softmax would make them compete, and is always 1
+            // for a single output.
+            yield return new ActivationLayer<T>(new SigmoidActivation<T>() as IActivationFunction<T>);
+        }
+        else if (architecture.WritesDistribution)
+        {
+            yield return new ActivationLayer<T>(new SoftmaxActivation<T>() as IVectorActivationFunction<T>);
+        }
+        else
+        {
+            yield return new ActivationLayer<T>(new IdentityActivation<T>() as IActivationFunction<T>);
         }
     }
 

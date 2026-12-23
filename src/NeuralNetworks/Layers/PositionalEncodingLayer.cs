@@ -358,6 +358,13 @@ public partial class PositionalEncodingLayer<T> : LayerBase<T>, IShapeContract
         return result;
     }
 
+    /// <summary>Adds the encoding of <paramref name="position"/> to one position of a sequence, <c>[batch, 1, embed]</c>.</summary>
+    internal Tensor<T> ForwardAt(Tensor<T> input, int position)
+    {
+        int width = input.Shape[input.Shape.Length - 1];
+        return Engine.TensorAdd(input, Engine.Reshape(BuildSinusoidRows(position, 1, width), new[] { 1, 1, width }));
+    }
+
     /// <summary>
     /// Its forward caches serve only the next backward and are rewritten by every forward. Only this exact type has been
     /// checked: a derived layer may keep more, so it counts as keeping a result.

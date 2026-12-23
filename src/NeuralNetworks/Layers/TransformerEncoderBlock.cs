@@ -258,7 +258,7 @@ public partial class TransformerEncoderBlock<T> : LayerBase<T>, IShapeContract
     /// transformation goes through a registered sublayer's Forward, so the gradient tape records
     /// the residual additions and sublayer outputs (no custom Backward is needed).
     /// </summary>
-    protected override Tensor<T> ForwardTraced(Tensor<T> input) => ForwardCore(input, null);
+    protected override Tensor<T> ForwardTraced(Tensor<T> input) => ForwardCore(input, null, null);
 
     /// <summary>
     /// <c>Forward(input)</c>, or <c>Forward(input, keyPaddingMask)</c> with a <c>[batch, seq]</c> (or <c>[seq]</c>)
@@ -270,10 +270,21 @@ public partial class TransformerEncoderBlock<T> : LayerBase<T>, IShapeContract
     {
         if (inputs is null || inputs.Length == 0 || inputs.Length > 2)
             throw new ArgumentException("TransformerEncoderBlock takes the input and an optional key-padding mask.", nameof(inputs));
-        return ForwardCore(inputs[0], inputs.Length == 2 ? inputs[1] : null);
+        return ForwardCore(inputs[0], inputs.Length == 2 ? inputs[1] : null, null);
     }
 
-    private Tensor<T> ForwardCore(Tensor<T> input, Tensor<T>? keyPaddingMask)
+    /// <summary>The forward pass with a key-padding mask <c>[batch, seq]</c> and a term added to every attention score.</summary>
+    internal Tensor<T> ForwardMasked(Tensor<T> input, Tensor<T>? keyPaddingMask, Tensor<T>? scoreBias) =>
+        ForwardCore(input, keyPaddingMask, scoreBias);
+
+    /// <summary>Attention with an optional key-padding mask and an optional score bias.</summary>
+    internal static Tensor<T> Attend(MultiHeadAttentionLayer<T> attention, Tensor<T> query, Tensor<T> source, Tensor<T>? keyMask, Tensor<T>? scoreBias) =>
+        scoreBias is not null
+            ? attention.Forward(query, source, source, keyMask ?? Tensor<T>.CreateDefault(new[] { source.Shape[0], source.Shape[1] }, MathHelper.GetNumericOperations<T>().One), scoreBias)
+        : keyMask is not null ? attention.Forward(query, source, source, keyMask)
+        : attention.Forward(query, source);
+
+    private Tensor<T> ForwardCore(Tensor<T> input, Tensor<T>? keyPaddingMask, Tensor<T>? scoreBias)
     {
         // Sublayer 1: self-attention with a PRE-norm residual — afterAttn = x + Attn(Norm(x)).
         // Pre-LN (Xiong et al. 2020) keeps the residual path un-normalized so gradients flow
@@ -284,13 +295,13 @@ public partial class TransformerEncoderBlock<T> : LayerBase<T>, IShapeContract
         bool postNorm = _normPlacement == TransformerNormPlacement.PostNorm;
         var attnIn = postNorm ? input : _norm1.Forward(input);
         Tensor<T> attnOut;
-        if (keyPaddingMask is null)
+        if (keyPaddingMask is null && scoreBias is null)
             attnOut = _attention.Forward(attnIn);
         else if (_attention is MultiHeadAttentionLayer<T> mha)
-            attnOut = mha.Forward(attnIn, attnIn, attnIn, keyPaddingMask);
+            attnOut = Attend(mha, attnIn, attnIn, keyPaddingMask, scoreBias);
         else
             throw new NotSupportedException(
-                $"A key-padding mask needs a MultiHeadAttentionLayer; this block's attention is {_attention.GetType().Name}.");
+                $"An attention mask needs a MultiHeadAttentionLayer; this block's attention is {_attention.GetType().Name}.");
         if (_attnDropout is not null) attnOut = _attnDropout.Forward(attnOut);
         var afterAttn = Engine.TensorAdd(input, attnOut);
         if (postNorm) afterAttn = _norm1.Forward(afterAttn);

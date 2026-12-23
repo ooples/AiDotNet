@@ -149,10 +149,25 @@ public partial class Transformer<T> : TokenLanguageModelLayoutBase<T>, IAuxiliar
     /// Gets or sets the attention mask used in the Transformer.
     /// </summary>
     /// <remarks>
-    /// This mask is used to control which positions are attended to in the self-attention layers.
-    /// It's particularly useful for tasks like sequence generation where future tokens should be masked.
+    /// <para>
+    /// 1 lets a position be read and 0 hides it, from every attention layer, in training and in prediction. A mask of
+    /// <c>[steps]</c> or <c>[batch, steps]</c> hides padding. A mask of
+    /// <c>[batch or 1, reader, read]</c> says for each pair which position may read which; an encoder-decoder does not take it.
+    /// For an encoder-decoder the mask is that of the source. Text generation hides future tokens without a mask.
+    /// </para>
     /// </remarks>
-    public Tensor<T>? AttentionMask { get; set; }
+    public Tensor<T>? AttentionMask
+    {
+        get => _attentionMask;
+        set
+        {
+            _attentionMask = value;
+            // A masked step trains an objective that carries the mask with the batch.
+            ReconsiderTrainingObjectives();
+        }
+    }
+
+    private Tensor<T>? _attentionMask;
 
     /// <summary>
     /// Each Predict frees its GPU intermediates as it ends, provided no layer keeps a tensor between calls
@@ -237,6 +252,8 @@ public partial class Transformer<T> : TokenLanguageModelLayoutBase<T>, IAuxiliar
                     modelDimension: _transformerArchitecture.ModelDimension,
                     warmupSteps: _transformerArchitecture.WarmupSteps),
                 SchedulerStepMode = SchedulerStepMode.StepPerBatch,
+                // The official setup trains without clipping; TransformerOptions.MaxGradNorm turns it on, in the network.
+                EnableGradientClipping = false,
             });
     }
 
@@ -253,7 +270,8 @@ public partial class Transformer<T> : TokenLanguageModelLayoutBase<T>, IAuxiliar
     private static ILossFunction<T> ResolveDefaultLoss(TransformerArchitecture<T> architecture)
     {
         var defaultLoss = NeuralNetworkHelper<T>.GetDefaultLossFunction(architecture.TaskType);
-        return defaultLoss is CategoricalCrossEntropyLoss<T>
+        // A sequence-to-sequence model over a vocabulary chooses tokens, for which the task's squared error does not fit.
+        return defaultLoss is CategoricalCrossEntropyLoss<T> || architecture.IsEncoderDecoder && architecture.WritesTokens
             ? new CategoricalCrossEntropyLoss<T>(labelSmoothing: 0.1)
             : defaultLoss;
     }
@@ -283,9 +301,10 @@ public partial class Transformer<T> : TokenLanguageModelLayoutBase<T>, IAuxiliar
     /// </remarks>
     public Transformer(TransformerArchitecture<T> architecture, ILossFunction<T>? lossFunction = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null, TransformerOptions? options = null) :
-        base(architecture, lossFunction ?? ResolveDefaultLoss(architecture))
+        base(architecture, lossFunction ?? ResolveDefaultLoss(architecture), options?.MaxGradNorm ?? 0)
     {
         _options = options ?? new TransformerOptions();
+        _options.Validate(architecture);
         Options = _options;
         _transformerArchitecture = architecture;
         // Default optimizer for Transformer is Adam, not vanilla GradientDescent.
@@ -384,7 +403,7 @@ public partial class Transformer<T> : TokenLanguageModelLayoutBase<T>, IAuxiliar
         else
         {
             // Use default transformer layer configuration if no layers are provided
-            Layers.AddRange(LayerHelper<T>.CreateDefaultTransformerLayers(_transformerArchitecture));
+            Layers.AddRange(LayerHelper<T>.CreateDefaultTransformerLayers(_transformerArchitecture, _options));
 
             // OPT-IN log-softmax-cross-entropy head (numerically-stable training on LOGITS).
             // When the caller supplies CrossEntropyWithLogitsLoss — which fuses a stable
@@ -396,7 +415,9 @@ public partial class Transformer<T> : TokenLanguageModelLayoutBase<T>, IAuxiliar
             // callers, LAMBADA/held-out eval, and Probabilities()/LogProbabilities() are UNCHANGED.
             // Purely opt-in: any other loss (the default CategoricalCrossEntropy included) leaves
             // the softmax head in place, so the default output path is byte-for-byte identical.
-            if (LossFunction is LossFunctions.CrossEntropyWithLogitsLoss<T>
+            // Independent labels have the same pair: a sigmoid head, and a loss that applies the sigmoid itself.
+            if ((LossFunction is LossFunctions.CrossEntropyWithLogitsLoss<T>
+                    || LossFunction is LossFunctions.BinaryCrossEntropyWithLogitsLoss<T> && _transformerArchitecture.WritesIndependentLabels)
                 && Layers.Count > 0
                 && Layers[Layers.Count - 1] is Layers.ActivationLayer<T>)
             {
@@ -678,10 +699,30 @@ public partial class Transformer<T> : TokenLanguageModelLayoutBase<T>, IAuxiliar
     /// </summary>
     protected override Tensor<T> PredictCore(Tensor<T> input)
     {
-        var output = base.PredictCore(input);
+        if (IsEncoderDecoder) return PredictTarget(input);
+        RejectDecoderInput();
+        Tensor<T> output;
+        if (AttentionMask is null)
+        {
+            output = base.PredictCore(input);
+        }
+        else
+        {
+            // Past the compiled plans, which were traced without the mask.
+            output = RunLayerWalk(BatchedSource(input, out bool single));
+            if (single && output.Rank > 1 && output.Shape[0] == 1) output = Engine.Reshape(output, output.Shape.ToArray().Skip(1).ToArray());
+        }
+
+        int classes = output.Rank - 1;
+        double sharpness = 1.0 / _transformerArchitecture.Temperature;
         if (_headEmitsLogits)
-            output = Engine.Softmax(output, output.Shape.Length - 1);
-        return output;
+        {
+            if (_transformerArchitecture.WritesIndependentLabels) return Engine.Sigmoid(output);
+            return Engine.Softmax(sharpness == 1.0 ? output : Engine.TensorMultiplyScalar(output, NumOps.FromDouble(sharpness)), classes);
+        }
+        // softmax(scores / T) from the probabilities: they are softmax(scores), so their logarithm is the scores up to a constant.
+        return sharpness == 1.0 ? output
+            : Engine.Softmax(Engine.TensorMultiplyScalar(Engine.TensorLog(Engine.TensorAddScalar(output, NumOps.FromDouble(1e-30))), NumOps.FromDouble(sharpness)), classes);
     }
 
     /// <summary>
@@ -698,12 +739,14 @@ public partial class Transformer<T> : TokenLanguageModelLayoutBase<T>, IAuxiliar
     /// the single-input <c>Forward</c> the generic walk would call degenerates their
     /// cross-attention to a second self-attention, silently discarding the encoder.
     /// </remarks>
-    private Tensor<T> RunLayerWalk(Tensor<T> input)
+    private Tensor<T> RunLayerWalk(Tensor<T> input, Tensor<T>? attentionMask = null)
     {
         Tensor<T> output = input;
         Tensor<T>? encoderOutput = null;
         bool seenDecoder = false;
-        Tensor<T> mask = AttentionMask ?? Tensor<T>.CreateDefault(input._shape, NumOps.One); // Default to all ones if no mask is provided
+        attentionMask ??= AttentionMask;
+        Tensor<T> mask = attentionMask ?? Tensor<T>.CreateDefault(input._shape, NumOps.One); // Default to all ones if no mask is provided
+        var (keyMask, scoreBias) = BlockMasks(attentionMask, input);
 
         // #1824: under the inference recycle arena this walk Resets the arena between layers to
         // bound the forward's peak to ~one block (see NeuralNetworkBase.Predict). `mask` is read
@@ -711,7 +754,12 @@ public partial class Transformer<T> : TokenLanguageModelLayoutBase<T>, IAuxiliar
         // front. (No-op on the training / non-arena paths — RunLayerWalk is shared with
         // ForwardForTraining, where _inferenceRecycleArena is null and recycling never fires.)
         bool recycle = InferenceRecycleActive;
-        if (recycle) mask = DetachFromArena(mask);
+        if (recycle)
+        {
+            mask = DetachFromArena(mask);
+            if (keyMask is not null) keyMask = DetachFromArena(keyMask);
+            if (scoreBias is not null) scoreBias = DetachFromArena(scoreBias);
+        }
         int lastLayer = Layers.Count - 1;
 
         // Process all layers sequentially
@@ -731,7 +779,12 @@ public partial class Transformer<T> : TokenLanguageModelLayoutBase<T>, IAuxiliar
                 // cross-attention context (Q from the decoder stream, K/V from the
                 // encoder — Vaswani §3.2.3). Falls back to the running stream for
                 // decoder-only stacks with no upstream encoder.
-                output = decoderBlock.Forward(output, encoderOutput ?? output);
+                output = keyMask is null && scoreBias is null ? decoderBlock.Forward(output, encoderOutput ?? output)
+                    : decoderBlock.ForwardMasked(output, encoderOutput, keyMask, keyMask, scoreBias);
+            }
+            else if (Layers[i] is TransformerEncoderBlock<T> encoderBlock && (keyMask is not null || scoreBias is not null))
+            {
+                output = encoderBlock.ForwardMasked(output, keyMask, scoreBias);
             }
             else if (Layers[i] is AttentionLayer<T> attentionLayer)
             {
@@ -762,7 +815,7 @@ public partial class Transformer<T> : TokenLanguageModelLayoutBase<T>, IAuxiliar
             // TransformerEncoderBlock layout (the default factory) and the
             // discrete MultiHeadAttention layout (custom layer lists).
             if (!seenDecoder
-                && (Layers[i] is MultiHeadAttentionLayer<T> || Layers[i] is TransformerEncoderBlock<T>))
+                && EndsEncoder(i))
             {
                 // Only capture if there's a decoder downstream — otherwise
                 // there's no consumer for this state and we'd be retaining
@@ -801,6 +854,20 @@ public partial class Transformer<T> : TokenLanguageModelLayoutBase<T>, IAuxiliar
     /// </remarks>
     public override Tensor<T> ForwardForTraining(Tensor<T> input)
     {
+        if (IsEncoderDecoder)
+        {
+            if (AuxiliaryInput is null)
+                throw new InvalidOperationException(
+                    "The training forward of an encoder-decoder needs the decoder's input besides the source. Train(source, target) derives it from the target.");
+            return TrainingOutput(TeacherForced(BatchedSource(input, out _), AuxiliaryInput));
+        }
+        RejectDecoderInput();
+        return ForwardForTraining(input, null);
+    }
+
+    private Tensor<T> ForwardForTraining(Tensor<T> input, Tensor<T>? attentionMask)
+    {
+        attentionMask ??= AttentionMask;
         bool hasDecoder = false;
         for (int i = 0; i < Layers.Count; i++)
         {
@@ -811,13 +878,25 @@ public partial class Transformer<T> : TokenLanguageModelLayoutBase<T>, IAuxiliar
             }
         }
 
-        if (!hasDecoder)
+        if (!hasDecoder && attentionMask is null)
             return base.ForwardForTraining(input);
 
         // Mirror the base method's reproducibility contract (dropout masks derive from
         // the wired per-layer seeds) before running the decoder-aware walk.
         EnsureLayerRandomSeedsWired();
 
+        int segmentSize = TrainingSegmentSize(input);
+        if (segmentSize > 0 && Layers.Count > segmentSize && CanUseGradientCheckpointingForCurrentLayerGraph())
+        {
+            return RunCheckpointedLayerWalk(input, segmentSize, attentionMask);
+        }
+
+        return RunLayerWalk(input, attentionMask);
+    }
+
+    // The layers in one checkpoint segment, or 0 for no checkpointing.
+    private int TrainingSegmentSize(Tensor<T> input)
+    {
         // Mirror the base method's checkpointing opt-in resolution: the builder-set
         // segment size wins; the memory-manager fallback preserves behavior for users
         // who configured via EnableMemoryManagement directly (same sqrt(N) heuristic).
@@ -831,13 +910,37 @@ public partial class Transformer<T> : TokenLanguageModelLayoutBase<T>, IAuxiliar
             // Neither set: the step decides, as the base forward does.
             segmentSize = AutomaticCheckpointSegmentSizeFor(input);
         }
-        if (segmentSize > 0 && Layers.Count > segmentSize && CanUseGradientCheckpointingForCurrentLayerGraph())
-        {
-            return RunCheckpointedLayerWalk(input, segmentSize);
-        }
-
-        return RunLayerWalk(input);
+        return segmentSize;
     }
+
+    /// <summary>Whether the encoder's output is final behind layer <paramref name="index"/>, unless another encoder layer follows.</summary>
+    private bool EndsEncoder(int index) => Layers[index] is MultiHeadAttentionLayer<T> or TransformerEncoderBlock<T>
+        || Layers[index] is LayerNormalizationLayer<T> && index > 0 && Layers[index - 1] is TransformerEncoderBlock<T>;
+
+    // The mask as the transformer blocks take it: per position [batch, steps], or per pair as a term [batch, heads, reader, read]
+    // of the attention scores.
+    private (Tensor<T>? Keys, Tensor<T>? Scores) BlockMasks(Tensor<T>? mask, Tensor<T> input)
+    {
+        if (mask is null || !Layers.Any(layer => layer is TransformerEncoderBlock<T> or TransformerDecoderBlock<T>)) return (null, null);
+        int batch = input.Shape[0], steps = input.Rank > 1 ? input.Shape[1] : 1;
+        if (mask.Rank <= 2) return (PositionMask(mask, batch, steps), null);
+        if (mask.Rank != 3 || mask.Shape[1] != steps || mask.Shape[2] != steps || mask.Shape[0] != 1 && mask.Shape[0] != batch)
+            throw MaskDoesNotFit(mask, batch, steps);
+        var bias = Engine.TensorMultiplyScalar(Engine.TensorAddScalar(mask, NumOps.FromDouble(-1.0)), NumOps.FromDouble(1e9));
+        return (null, Engine.TensorBroadcastTo(Engine.Reshape(bias, new[] { mask.Shape[0], 1, steps, steps }),
+            new[] { batch, _transformerArchitecture.NumHeads, steps, steps }));
+    }
+
+    private Tensor<T> PositionMask(Tensor<T> mask, int batch, int steps)
+    {
+        if (mask.Rank == 2 && mask.Shape[0] == batch && mask.Shape[1] == steps) return mask;
+        if (mask.Length == steps && (mask.Rank == 1 || mask.Rank == 2 && mask.Shape[0] == 1))
+            return Engine.TensorBroadcastTo(Engine.Reshape(mask, new[] { 1, steps }), new[] { batch, steps });
+        throw MaskDoesNotFit(mask, batch, steps);
+    }
+
+    private static InvalidOperationException MaskDoesNotFit(Tensor<T> mask, int batch, int steps) => new(
+        $"The attention mask [{Describe(mask)}] does not fit an input of {batch} sequences of {steps} steps: use [{steps}], [{batch}, {steps}] or [{batch}, {steps}, {steps}].");
 
     /// <summary>
     /// Mutable cell that carries the frozen encoder output into decoder layer-forward
@@ -886,9 +989,11 @@ public partial class Transformer<T> : TokenLanguageModelLayoutBase<T>, IAuxiliar
     /// with a never-set holder), which is always recorded on the recompute tape.
     /// </para>
     /// </remarks>
-    private Tensor<T> RunCheckpointedLayerWalk(Tensor<T> input, int segmentSize)
+    private Tensor<T> RunCheckpointedLayerWalk(Tensor<T> input, int segmentSize, Tensor<T>? attentionMask)
     {
-        Tensor<T> mask = AttentionMask ?? Tensor<T>.CreateDefault(input._shape, NumOps.One);
+        var (keyMask, scoreBias) = BlockMasks(attentionMask, input);
+        bool masked = keyMask is not null || scoreBias is not null;
+        Tensor<T> mask = attentionMask ?? Tensor<T>.CreateDefault(input._shape, NumOps.One);
         var holder = new EncoderContextHolder();
 
         int firstDecoderIdx = -1, lastDecoderIdx = -1;
@@ -906,7 +1011,7 @@ public partial class Transformer<T> : TokenLanguageModelLayoutBase<T>, IAuxiliar
         int captureIdx = -1;
         for (int i = 0; i < firstDecoderIdx; i++)
         {
-            if (Layers[i] is MultiHeadAttentionLayer<T> || Layers[i] is TransformerEncoderBlock<T>)
+            if (EndsEncoder(i))
                 captureIdx = i;
         }
 
@@ -916,7 +1021,10 @@ public partial class Transformer<T> : TokenLanguageModelLayoutBase<T>, IAuxiliar
             if (layer is DecoderLayer<T> decoderLayer)
                 return x => decoderLayer.Forward(x, holder.Context ?? x, mask);
             if (layer is TransformerDecoderBlock<T> decoderBlock)
-                return x => decoderBlock.Forward(x, holder.Context ?? x);
+                return x => masked ? decoderBlock.ForwardMasked(x, holder.Context, keyMask, keyMask, scoreBias)
+                    : decoderBlock.Forward(x, holder.Context ?? x);
+            if (masked && layer is TransformerEncoderBlock<T> encoderBlock)
+                return x => encoderBlock.ForwardMasked(x, keyMask, scoreBias);
             if (layer is AttentionLayer<T> attentionLayer)
                 return x => attentionLayer.Forward(x, mask);
             return layer.Forward;

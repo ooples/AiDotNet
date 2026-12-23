@@ -22981,7 +22981,37 @@ override AiDotNet.NeuralNetworks.Layers.WhisperConvStemLayer<T>.ResetState() -> 
 AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.TrainableParameterCount.get -> long
 AiDotNet.NeuralNetworks.Layers.LayerBase<T>.TrainableParameterCount.get -> long
 AiDotNet.Models.ModelBase<T, TInput, TOutput>.TrainableParameterCount.get -> long
-AiDotNet.NeuralNetworks.Layers.TransformerDecoderBlock<T>.TransformerDecoderBlock(int hiddenSize, int numHeads, int ffnDim, double dropoutRate = 0, AiDotNet.Interfaces.IActivationFunction<T>? ffnActivation = null) -> void
+AiDotNet.NeuralNetworks.Layers.TransformerDecoderBlock<T>.TransformerDecoderBlock(int hiddenSize, int numHeads, int ffnDim, double dropoutRate = 0, AiDotNet.Interfaces.IActivationFunction<T>? ffnActivation = null, AiDotNet.Enums.TransformerNormPlacement normPlacement = AiDotNet.Enums.TransformerNormPlacement.PreNorm, double layerNormEpsilon = 1E-05) -> void
+AiDotNet.NeuralNetworks.Layers.TransformerDecoderBlock<T>.NormPlacement.get -> AiDotNet.Enums.TransformerNormPlacement
+AiDotNet.NeuralNetworks.Layers.TransformerDecoderBlock<T>.LayerNormEpsilon.get -> double
+AiDotNet.NeuralNetworks.Transformer<T>.GenerateTokens(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! source, AiDotNet.NeuralNetworks.Generation.TextGenerationOptions? options = null) -> System.Collections.Generic.IReadOnlyList<int[]!>!
+AiDotNet.NeuralNetworks.Options.TransformerOptions.TransformerOptions(AiDotNet.NeuralNetworks.Options.TransformerOptions! other) -> void
+AiDotNet.NeuralNetworks.Options.TransformerOptions.NormPlacement.get -> AiDotNet.Enums.TransformerNormPlacement
+AiDotNet.NeuralNetworks.Options.TransformerOptions.NormPlacement.set -> void
+AiDotNet.NeuralNetworks.Options.TransformerOptions.UseFinalNorm.get -> bool?
+AiDotNet.NeuralNetworks.Options.TransformerOptions.UseFinalNorm.set -> void
+AiDotNet.NeuralNetworks.Options.TransformerOptions.UseAttentionBias.get -> bool
+AiDotNet.NeuralNetworks.Options.TransformerOptions.UseAttentionBias.set -> void
+AiDotNet.NeuralNetworks.Options.TransformerOptions.FeedForwardActivation.get -> AiDotNet.Enums.ActivationFunction
+AiDotNet.NeuralNetworks.Options.TransformerOptions.FeedForwardActivation.set -> void
+AiDotNet.NeuralNetworks.Options.TransformerOptions.LayerNormEpsilon.get -> double
+AiDotNet.NeuralNetworks.Options.TransformerOptions.LayerNormEpsilon.set -> void
+AiDotNet.NeuralNetworks.Options.TransformerOptions.ShareEmbeddings.get -> bool?
+AiDotNet.NeuralNetworks.Options.TransformerOptions.ShareEmbeddings.set -> void
+AiDotNet.NeuralNetworks.Options.TransformerOptions.TieOutputWeights.get -> bool?
+AiDotNet.NeuralNetworks.Options.TransformerOptions.TieOutputWeights.set -> void
+AiDotNet.NeuralNetworks.Options.TransformerOptions.PadTokenId.get -> int?
+AiDotNet.NeuralNetworks.Options.TransformerOptions.PadTokenId.set -> void
+AiDotNet.NeuralNetworks.Options.TransformerOptions.DecoderStartTokenId.get -> int
+AiDotNet.NeuralNetworks.Options.TransformerOptions.DecoderStartTokenId.set -> void
+AiDotNet.NeuralNetworks.Options.TransformerOptions.EndTokenId.get -> int?
+AiDotNet.NeuralNetworks.Options.TransformerOptions.EndTokenId.set -> void
+AiDotNet.NeuralNetworks.Options.TransformerOptions.MaxTargetLength.get -> int?
+AiDotNet.NeuralNetworks.Options.TransformerOptions.MaxTargetLength.set -> void
+AiDotNet.NeuralNetworks.Options.TransformerOptions.MaxGradNorm.get -> double
+AiDotNet.NeuralNetworks.Options.TransformerOptions.MaxGradNorm.set -> void
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultTransformerLayers(AiDotNet.NeuralNetworks.TransformerArchitecture<T>! architecture) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultTransformerLayers(AiDotNet.NeuralNetworks.TransformerArchitecture<T>! architecture, AiDotNet.NeuralNetworks.Options.TransformerOptions? options = null) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
 *REMOVED*AiDotNet.NeuralNetworks.Layers.TransformerDecoderBlock<T>.TransformerDecoderBlock(int hiddenSize, int numHeads, int ffnDim, double dropoutRate = 0) -> void
 AiDotNet.NeuralNetworks.Layers.MultiHeadAttentionLayer<T>.ConfigureProjectionBiases(bool query, bool value) -> AiDotNet.NeuralNetworks.Layers.MultiHeadAttentionLayer<T>!
 AiDotNet.NeuralNetworks.Layers.MultiHeadAttentionLayer<T>.HasProjectionBiases.get -> bool

@@ -2998,7 +2998,7 @@ public static class DeserializationHelper
         }
         else if (genericDef.Name == "TransformerDecoderBlock`1")
         {
-            // Pre-LN decoder block (ctor: hiddenSize, numHeads, ffnDim, dropoutRate).
+            // Decoder block, rebuilt through its widest constructor.
             int hsTdb = TryGetInt(additionalParams, "HiddenSize")
                 ?? (inputShape.Length > 0 ? inputShape[inputShape.Length - 1] : throw new InvalidOperationException(
                     $"{genericDef.Name} requires 'HiddenSize' metadata or a rank>=1 inputShape."));
@@ -3007,6 +3007,15 @@ public static class DeserializationHelper
             int ffTdb = TryGetInt(additionalParams, "FfnDim")
                 ?? throw new InvalidOperationException($"{genericDef.Name} requires 'FfnDim' metadata.");
             double drTdb = TryGetDouble(additionalParams, "DropoutRate") ?? 0.0;
+            // A block saved before these were persisted has the constructor's defaults.
+            double epsTdb = TryGetDouble(additionalParams, "LayerNormEpsilon") ?? NumericalStabilityHelper.LargeEpsilon;
+            var placementTdb = AiDotNet.Enums.TransformerNormPlacement.PreNorm;
+            string? placementTextTdb = TryGetString(additionalParams, "NormPlacement");
+            if (placementTextTdb is not null
+                && (!Enum.TryParse(placementTextTdb, ignoreCase: false, out placementTdb)
+                    || !Enum.IsDefined(typeof(AiDotNet.Enums.TransformerNormPlacement), placementTdb)))
+                throw new InvalidOperationException(
+                    $"{genericDef.Name} metadata is corrupt: NormPlacement '{placementTextTdb}' is not a TransformerNormPlacement.");
             // Validate positivity before the modulo (numHeads==0 would throw DivideByZeroException;
             // a negative value would slip past % and yield a negative per-head dimension).
             if (hsTdb <= 0 || nhTdb <= 0 || ffTdb <= 0)
@@ -3035,6 +3044,8 @@ public static class DeserializationHelper
                     (Type t, _) when t == typeof(double) && n == "dropoutrate" => drTdb,
                     (_, "ffnactivation") => TryCreateActivationInstance(additionalParams, "FfnActivationType",
                         typeof(IActivationFunction<>).MakeGenericType(typeof(T))),
+                    (_, "normplacement") => placementTdb,
+                    (Type t, _) when t == typeof(double) && n == "layernormepsilon" => epsTdb,
                     _ => p.HasDefaultValue ? p.DefaultValue : null,
                 };
             }

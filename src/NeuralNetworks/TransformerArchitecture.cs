@@ -303,6 +303,27 @@ public class TransformerArchitecture<T> : NeuralNetworkArchitecture<T>
     public SequencePoolingMode SequencePooling { get; }
 
     /// <summary>
+    /// Whether the default layers form an encoder-decoder, which reads one sequence and writes another: both stacks, and a
+    /// task that maps sequences to sequences. For every other task the decoder layers continue the single stream.
+    /// </summary>
+    internal bool IsEncoderDecoder => NumEncoderLayers > 0 && NumDecoderLayers > 0 && Layers is not { Count: > 0 }
+        && TaskType is NeuralNetworkTaskType.SequenceToSequence or NeuralNetworkTaskType.Translation
+            or NeuralNetworkTaskType.SpeechRecognition or NeuralNetworkTaskType.TimeSeriesForecasting;
+
+    /// <summary>Whether a sequence model's output is a choice among <c>OutputSize</c> tokens rather than numbers.</summary>
+    internal bool WritesTokens => TaskType is NeuralNetworkTaskType.Translation or NeuralNetworkTaskType.SpeechRecognition
+        || TaskType == NeuralNetworkTaskType.SequenceToSequence && VocabularySize > 0;
+
+    /// <summary>Whether the outputs are independent probabilities: several labels at once, or the one class of two.</summary>
+    internal bool WritesIndependentLabels => TaskType == NeuralNetworkTaskType.MultiLabelClassification
+        || TaskType == NeuralNetworkTaskType.BinaryClassification && OutputSize == 1;
+
+    /// <summary>Whether the outputs are probabilities that add up to one, which <c>Temperature</c> applies to.</summary>
+    internal bool WritesDistribution => !WritesIndependentLabels
+        && (WritesTokens || TaskType == NeuralNetworkTaskType.BinaryClassification
+            || NeuralNetworkHelper<T>.GetDefaultLossFunction(TaskType) is LossFunctions.CategoricalCrossEntropyLoss<T>);
+
+    /// <summary>
     /// Initializes a new instance of the <see cref="TransformerArchitecture{T}"/> class with the specified parameters.
     /// </summary>
     /// <param name="inputType">The type of input the network will process (e.g., text, image).</param>

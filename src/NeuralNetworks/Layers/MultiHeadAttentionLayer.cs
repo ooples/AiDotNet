@@ -2154,6 +2154,50 @@ public partial class MultiHeadAttentionLayer<T> : LayerBase<T>, IAuxiliaryLossLa
     }
 
     /// <summary>
+    /// Whether <see cref="ProjectKeysAndValues"/> and <see cref="Attend"/> compute what the forward pass computes: plain
+    /// scaled dot-product attention, without a positional bias, grouping, a query/key/value hook or a score mask.
+    /// </summary>
+    internal bool SupportsSteps => _ropeLayer is null && _alibiLayer is null && _attentionGroupSize <= 1 && QkvTransform is null
+        && AdditiveAttentionMask is null && DeStationaryTau is null && DeStationaryDelta is null && AdditiveLogitBias is null;
+
+    /// <summary>The keys and values <c>[batch, heads, seq, headDim]</c> of <paramref name="source"/> <c>[batch, seq, dim]</c>.</summary>
+    internal (Tensor<T> Keys, Tensor<T> Values) ProjectKeysAndValues(Tensor<T> source)
+    {
+        EnsureInitializedFromInput(source);
+        return (SplitHeads(source, _keyWeights, null), SplitHeads(source, _valueWeights, _valueBias));
+    }
+
+    /// <summary>
+    /// Attends from <paramref name="query"/> <c>[batch, seq, dim]</c> to keys and values projected before, every one of
+    /// them visible except where <paramref name="keyMask"/> <c>[batch, keys]</c> is 0. For generation, one position at a time.
+    /// </summary>
+    internal Tensor<T> Attend(Tensor<T> query, (Tensor<T> Keys, Tensor<T> Values) memory, Tensor<T>? keyMask)
+    {
+        EnsureInitializedFromInput(query);
+        int batch = query.Shape[0], positions = query.Shape[1], keys = memory.Keys.Shape[2], headDim = InnerHeadDimension;
+        int rows = batch * _headCount;
+        var q = Engine.Reshape(SplitHeads(query, _queryWeights, _queryBias), [rows, positions, headDim]);
+        var kT = Engine.Reshape(Engine.TensorPermute(memory.Keys, new[] { 0, 1, 3, 2 }), [rows, headDim, keys]);
+        var scores = Engine.TensorMultiplyScalar(Engine.BatchMatMul(q, kT), NumOps.FromDouble(1.0 / Math.Sqrt(headDim)));
+        if (keyMask is not null) scores = Engine.TensorAdd(scores, KeyPaddingBias(keyMask, batch, keys, positions));
+        var heads = Engine.BatchMatMul(Engine.Softmax(scores, 2), Engine.Reshape(memory.Values, [rows, keys, headDim]));
+        var merged = Engine.Reshape(
+            Engine.TensorPermute(Engine.Reshape(heads, [batch, _headCount, positions, headDim]), new[] { 0, 2, 1, 3 }),
+            [batch * positions, _headCount * headDim]);
+        var output = Engine.FusedLinear(merged, _outputWeights, _outputBias, FusedActivationType.None);
+        return ApplyActivation(Engine.Reshape(output, [batch, positions, query.Shape[2]]));
+    }
+
+    private Tensor<T> SplitHeads(Tensor<T> source, Tensor<T> weights, Tensor<T>? bias)
+    {
+        int batch = source.Shape[0], positions = source.Shape[1], headDim = InnerHeadDimension;
+        var projected = Engine.TensorMatMul(Engine.Reshape(source, [batch * positions, source.Shape[2]]), weights);
+        if (bias is not null)
+            projected = Engine.TensorAdd(projected, Engine.TensorBroadcastTo(Engine.Reshape(bias, [1, _headCount * headDim]), projected._shape));
+        return Engine.TensorPermute(Engine.Reshape(projected, [batch, positions, _headCount, headDim]), new[] { 0, 2, 1, 3 });
+    }
+
+    /// <summary>
     /// Output projection of the merged-head context <paramref name="context_flat"/> ([batch * seqQ, embedding]) and
     /// the reshape back to the caller's batch dimensions.
     /// </summary>
