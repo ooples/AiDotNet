@@ -4,25 +4,27 @@ namespace AiDotNet.KnowledgeDistillation.Strategies;
 
 /// <summary>
 /// Settings of <see cref="PromptInTheLoopDistillationStrategy{T}"/>, EdgeSAM's prompt-in-the-loop distillation. The
-/// defaults are the paper's second training phase (<c>rep_vit_m1_fuse_enc_dec_4m_ft_bp_iter2b_sa_distill.yaml</c>).
+/// defaults decode one box prompt once per step. Mixing box and point prompts, and further passes with new points where
+/// the masks disagree, are not available in this version; training with such settings throws a
+/// <see cref="System.NotSupportedException"/>.
 /// </summary>
 /// <remarks>
 /// <para><b>For Beginners:</b> the student and the teacher are both asked to segment the same thing from the same prompt
-/// (a box or a point). Where the student's mask disagrees with the teacher's, a new point is placed in the disagreement
-/// and both are asked again, so training concentrates on the student's mistakes.</para>
+/// (a box or a point), and the student learns to give the teacher's mask.</para>
 /// </remarks>
 public sealed class PromptInTheLoopDistillationOptions
 {
     /// <summary>Whether prompts may be boxes (the box around the ground-truth mask). Default: true.</summary>
     public bool UseBoxPrompts { get; set; } = true;
 
-    /// <summary>Whether prompts may be points (a point inside the ground-truth mask). Default: true. With both kinds
-    /// allowed, each step uses one of them with equal probability.</summary>
-    public bool UsePointPrompts { get; set; } = true;
+    /// <summary>Whether prompts may be points (a point inside the ground-truth mask). Default: false. Set
+    /// <see cref="UseBoxPrompts"/> to false when setting this: this version uses one kind of prompt.</summary>
+    public bool UsePointPrompts { get; set; }
 
     /// <summary>How many times the decoders run per step, each time after the first adding points where the student
-    /// and the teacher disagree (<c>DECODE_ITERS</c>). Default: 2.</summary>
-    public int DecodeIterations { get; set; } = 2;
+    /// and the teacher disagree (<c>DECODE_ITERS</c>). Default: 1, the only value this version runs for prompts that are
+    /// refined.</summary>
+    public int DecodeIterations { get; set; } = 1;
 
     /// <summary>New points per refinement (<c>POINTS_PER_REFINE_ITER</c>). Default: 1.</summary>
     public int PointsPerRefinement { get; set; } = 1;

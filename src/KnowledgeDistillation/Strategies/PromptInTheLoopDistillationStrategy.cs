@@ -7,12 +7,11 @@ namespace AiDotNet.KnowledgeDistillation.Strategies;
 /// <summary>
 /// EdgeSAM's prompt-in-the-loop distillation (Zhou et al., 2023) of a SAM-family student from a SAM-family teacher:
 /// both decode the same box or point prompt from their own image embeddings, the student matches the teacher's masks
-/// (binary cross-entropy and Dice), and each further pass adds points where the two masks disagree.
+/// (binary cross-entropy and Dice).
 /// </summary>
 /// <remarks>
-/// <para>This version decodes one kind of prompt once per step: set <c>UseBoxPrompts</c> or <c>UsePointPrompts</c> to
-/// false and <c>DecodeIterations</c> to 1. Training with other settings, the defaults included, throws a
-/// <see cref="NotSupportedException"/>.</para>
+/// <para>This version decodes one kind of prompt once per step. Training with both <c>UseBoxPrompts</c> and
+/// <c>UsePointPrompts</c>, or with <c>DecodeIterations</c> above 1, throws a <see cref="NotSupportedException"/>.</para>
 /// <para>
 /// Configure it as <c>KnowledgeDistillationOptions.Strategy</c> with a SAM-family <c>TeacherModel</c> (SAM, MobileSAM,
 /// EdgeSAM, SlimSAM, EfficientSAM or MedSAM) and a SAM-family student, and pass ground-truth masks as the training
@@ -22,7 +21,7 @@ namespace AiDotNet.KnowledgeDistillation.Strategies;
 /// <see cref="HybridDistillationStrategy{T}"/> rejects it as a child, where no prompt loop would run.
 /// </para>
 /// <para><b>For Beginners:</b> rather than copying the teacher's answers everywhere, the student is quizzed with the
-/// same prompts as the teacher and re-quizzed where it got the answer wrong.</para>
+/// same prompts as the teacher.</para>
 /// </remarks>
 /// <typeparam name="T">The numeric type.</typeparam>
 [ResearchPaper("EdgeSAM: Prompt-In-the-Loop Distillation for On-Device Deployment of SAM", "https://arxiv.org/abs/2312.06660",
@@ -30,7 +29,7 @@ namespace AiDotNet.KnowledgeDistillation.Strategies;
 public sealed class PromptInTheLoopDistillationStrategy<T> : DistillationStrategyBase<T>
 {
     /// <summary>Creates the strategy.</summary>
-    /// <param name="options">The settings; null for the paper's.</param>
+    /// <param name="options">The settings; null for the defaults.</param>
     /// <exception cref="ArgumentException">A setting is out of range.</exception>
     public PromptInTheLoopDistillationStrategy(PromptInTheLoopDistillationOptions? options = null)
     {

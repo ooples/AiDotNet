@@ -321,7 +321,7 @@ public class FeatureDistillationTests
         var before = buffers.Select(t => t.ToArray()).ToList();
 
         var objective = new PromptInTheLoopObjective<float>(student, teacher,
-            new PromptInTheLoopDistillationOptions { UsePointPrompts = false, DecodeIterations = 1, Seed = 3 });
+            new PromptInTheLoopDistillationOptions { Seed = 3 });
         objective.BeginStep(x, y);
         try
         {
@@ -436,7 +436,7 @@ public class FeatureDistillationTests
         {
             TeacherModel = teacher,
             Strategy = new PromptInTheLoopDistillationStrategy<float>(
-                new PromptInTheLoopDistillationOptions { UsePointPrompts = false, DecodeIterations = 1, Seed = 7 }),
+                new PromptInTheLoopDistillationOptions { Seed = 7 }),
             BatchSize = 2,
             Epochs = Epochs,
             FreezeTeacher = true,
@@ -481,7 +481,7 @@ public class FeatureDistillationTests
         var student = new EdgeSAM<float>(ImageArchitecture(), options: new EdgeSAMOptions { NumClasses = 1 });
         var (x, y) = Masks(2);
         var objective = new PromptInTheLoopObjective<float>(student, teacher,
-            new PromptInTheLoopDistillationOptions { UseBoxPrompts = false, DecodeIterations = 1, Seed = 5 });
+            new PromptInTheLoopDistillationOptions { UseBoxPrompts = false, UsePointPrompts = true, Seed = 5 });
         objective.BeginStep(x, y);
         try
         {
@@ -625,7 +625,7 @@ public class FeatureDistillationTests
         var before = ImageEmbedding(teacher, x).ToArray();
         teacher.SetTrainingMode(true);
         var objective = new PromptInTheLoopObjective<float>(student, teacher,
-            new PromptInTheLoopDistillationOptions { UsePointPrompts = false, DecodeIterations = 1, Seed = 7 });
+            new PromptInTheLoopDistillationOptions { Seed = 7 });
         objective.BeginStep(x, y);
         objective.EndStep();
         Assert.True(teacher.IsTrainingMode);
