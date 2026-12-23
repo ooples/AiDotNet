@@ -398,6 +398,520 @@ GPT-2B-001 tokenizer (CC-BY-4.0, NVIDIA)
   Data: src/Tokenization/Resources/megatron-gpt-256k.model.gz; gzip-compressed, otherwise
   unchanged. License: https://creativecommons.org/licenses/by/4.0/
 
+Other models, algorithms and data
+
+3D-Speaker (Apache-2.0, Alibaba, ModelScope)
+  https://github.com/modelscope/3D-Speaker
+  CamPlusPlusEncoder.cs and ERes2NetV2Encoder.cs follow it.
+
+4KAgent (Apache-2.0)
+  https://github.com/taco-group/4KAgent
+  Followed by src/Video/Enhancement/Upscale4KAgent.cs, FourKAgentBlocks.cs.
+
+ABME (MIT, Copyright (c) 2021 Junheum Park)
+  https://github.com/JunHeum/ABME
+  Followed by src/Video/FrameInterpolation/ABME.cs.
+
+AMFM_decompy (MIT, Copyright (c) 2014 bjbschmitt)
+  https://github.com/bjbschmitt/AMFM_decompy
+  YaaptPitchTracker.cs follows its pYAAPT.
+
+BasicSR (Apache-2.0, Copyright 2018-2022 BasicSR Authors)
+  https://github.com/XPixelGroup/BasicSR
+  Followed by src/Video/Enhancement/RealEsrganTrainingBlocks.cs, MgldVsrBlocks.cs,
+  MgldVsrDecoder.cs, Niqe.cs and others.
+
+BERT (Apache-2.0, Copyright 2018 The Google AI Language Team Authors)
+  https://github.com/google-research/bert
+  Data: src/Tokenization/Resources/bert-base-*-vocab for English, Chinese and
+  multilingual text.
+
+BERT Japanese (Apache-2.0, Tohoku NLP Group)
+  https://github.com/cl-tohoku/bert-japanese
+  Data: the Japanese BERT vocabulary in src/Tokenization/Resources.
+
+BETO, Spanish BERT (CC-BY-4.0, José Cañete, Gabriel Chaperon, Rodrigo Fuentes, Jou-Hui
+  Ho, Hojin Kang and Jorge Pérez, DCC, Universidad de Chile)
+  https://github.com/dccuchile/beto
+  Data: the uncased vocabulary,
+  src/Tokenization/Resources/bert-base-spanish-wwm-uncased-vocab.txt.gz;
+  gzip-compressed, otherwise unchanged. License:
+  https://creativecommons.org/licenses/by/4.0/
+
+BigVGAN (MIT, Copyright (c) 2024 NVIDIA CORPORATION)
+  https://github.com/NVIDIA/BigVGAN
+  The Snake activations and BigVGAN vocoders follow it.
+
+BiomedParse (Apache-2.0)
+  https://github.com/microsoft/BiomedParse
+  Followed by src/ComputerVision/Segmentation/Medical/BiomedParse.cs, SeemNetwork.cs.
+
+ByteTrack (MIT, Copyright (c) 2021 Yifu Zhang)
+  https://github.com/ifzhang/ByteTrack
+  Followed by src/ComputerVision/Tracking/TrackingAssociation.cs.
+
+CAT-Seg (MIT, Copyright (c) 2023 KU-CVLAB)
+  https://github.com/KU-CVLAB/CAT-Seg
+  Followed by src/ComputerVision/Segmentation/OpenVocabulary/CatSegNetwork.cs,
+  CostAggregation.cs, CATSeg.cs.
+
+CLIP (MIT, Copyright (c) 2021 OpenAI)
+  https://github.com/openai/CLIP
+  Its ImageNet prompt templates are in
+  src/ComputerVision/Segmentation/OpenVocabulary/OpenVocabNetworkParts.cs.
+
+CosyVoice (Apache-2.0, FunAudioLLM)
+  https://github.com/FunAudioLLM/CosyVoice
+  Data: src/Tokenization/Resources/cosyvoice3-merges.
+
+CRAFT-pytorch (MIT, Copyright (c) 2019-present NAVER Corp)
+  https://github.com/clovaai/CRAFT-pytorch
+  Followed by src/ComputerVision/Detection/TextDetection/CRAFT.cs, VGG16BNBackbone.cs.
+
+CRFsuite (BSD-3-Clause, Copyright (c) 2007-2010, Naoaki Okazaki)
+  https://github.com/chokkan/crfsuite
+  CrfSuiteTagger.cs follows its tagging.
+
+cups (Apache-2.0, Copyright 2025 Oliver Hahn, Christoph Reich, Nikita Araslanov, Daniel
+  Cremers, Christian Rupprecht, Stefan Roth)
+  https://github.com/visinf/cups
+  Followed by src/ComputerVision/Segmentation/Panoptic/CUPSNetwork.cs, CUPS.cs.
+
+dbmdz BERT (MIT, Copyright (c) 2020 Open Source at the Bayerische Staatsbibliothek)
+  https://github.com/dbmdz/berts
+  Data: src/Tokenization/Resources/bert-base-french-europeana-cased-vocab.txt.gz.
+
+deeplab2 (Apache-2.0)
+  https://github.com/google-research/deeplab2
+  Followed by src/ComputerVision/Segmentation/Common/PanopticDeepLabSemanticDecoder.cs,
+  QueryTransformerDecoders.cs, MaskSetPredictionLoss.cs.
+
+detectron2 (Apache-2.0)
+  https://github.com/facebookresearch/detectron2
+  Followed by src/ComputerVision/Segmentation/Panoptic/CUPSNetwork.cs,
+  CascadeMaskRCNNHead.cs.
+
+dictabert-large-char-menaked (CC-BY-4.0, Dicta)
+  https://huggingface.co/dicta-il/dictabert-large-char-menaked
+  DictaDiacritizer.cs follows its prediction steps, rewritten in C#; the weights are not
+  included. License: https://creativecommons.org/licenses/by/4.0/
+
+DiffCut (MIT, Copyright (c) 2024 PaulCouairon)
+  https://github.com/PaulCouairon/DiffCut
+  Followed by src/ComputerVision/Segmentation/Diffusion/DiffCutNetwork.cs,
+  DiffCutSegmentation.cs, DiffCut.cs.
+
+diffseg (Apache-2.0, Copyright 2023 Google LLC)
+  https://github.com/google/diffseg
+  Followed by src/ComputerVision/Segmentation/Common/DiffSegNetwork.cs.
+
+diffusers (Apache-2.0)
+  https://github.com/huggingface/diffusers
+  Followed by src/Diffusion/Attention/DiffusionAttention.cs, UNetTransformer2DLayer.cs,
+  VAEModelBase.cs, SvdUNet.cs and others.
+
+DOVE (Apache-2.0, Copyright 2025 DOVE Authors)
+  https://github.com/zhengchen1999/DOVE
+  Followed by src/Video/Enhancement/DOVE.cs, DoveBlocks.cs.
+
+ECCV2022-RIFE (MIT, Copyright (c) Megvii Inc)
+  https://github.com/hzwer/ECCV2022-RIFE
+  Followed by src/Video/FrameInterpolation/RIFE.cs, IacNetwork.cs.
+
+EfficientSAM (Apache-2.0)
+  https://github.com/yformer/EfficientSAM
+  Followed by src/ComputerVision/Segmentation/Efficient/EfficientSAM.cs,
+  SamPredictor.cs.
+
+EMA-VFI (Apache-2.0)
+  https://github.com/MCG-NJU/EMA-VFI
+  Followed by src/Video/FrameInterpolation/EMAVFI.cs.
+
+fastdvdnet (MIT, Copyright 2024 Matias Tassano)
+  https://github.com/m-tassano/fastdvdnet
+  Followed by src/Video/Denoising/FastDVDNet.cs, LiteDVDNet.cs.
+
+FCPE (MIT, Copyright (c) 2023 CN_ChiTu)
+  https://github.com/CNChTu/FCPE
+  FcpePitchEstimator.cs follows it.
+
+FlashVSR (Apache-2.0)
+  https://github.com/OpenImagingLab/FlashVSR
+  Followed by src/Video/Enhancement/FlashVsrBlocks.cs.
+
+FLAVR (Apache-2.0)
+  https://github.com/tarun005/FLAVR
+  Followed by src/Video/FrameInterpolation/FLAVR.cs.
+
+Granite 3 (Apache-2.0, IBM)
+  https://huggingface.co/ibm-granite
+  Data: src/Tokenization/Resources/granite3-tokenizer.
+
+GroundingDINO (Apache-2.0, Copyright 2023 - present, IDEA Research)
+  https://github.com/IDEA-Research/GroundingDINO
+  Followed by src/VisionLanguage/Grounding/GroundingDinoNetwork.cs, GroundingDINO.cs.
+
+groundingLMM (Apache-2.0)
+  https://github.com/mbzuai-oryx/groundingLMM
+  Followed by src/VisionLanguage/Grounding/GlammNetwork.cs, GLaMM.cs, GlammTokenizer.cs.
+
+guided-diffusion (MIT, Copyright (c) 2021 OpenAI)
+  https://github.com/openai/guided-diffusion
+  Followed by src/Video/Enhancement/MgldVsrBlocks.cs.
+
+hangul-romanize (BSD-2-Clause, Copyright (c) 2015, Jeong YunWon)
+  https://github.com/youknowone/hangul-romanize
+  HangulAcademicRomanizer.cs follows it.
+
+hdbscan (BSD-3-Clause, Copyright (c) 2015, Leland McInnes)
+  https://github.com/scikit-learn-contrib/hdbscan
+  The HDBSCAN clustering and detector follow it.
+
+HiFi-GAN (MIT, Copyright (c) 2020 Jungil Kong)
+  https://github.com/jik876/hifi-gan
+  The HiFi-GAN vocoder layers follow it.
+
+IART (MIT, Copyright (c) 2024 Kai Xu)
+  https://github.com/kai422/IART
+  Followed by src/Video/Enhancement/IART.cs, IartImplicitWarp.cs.
+
+icefall (Apache-2.0, k2-fsa)
+  https://github.com/k2-fsa/icefall
+  ScaledAdamOptimizer.cs follows its ScaledAdam.
+
+IFRNet (MIT, Copyright (c) 2022 Lingtong Kong)
+  https://github.com/ltkong218/IFRNet
+  Followed by src/Video/FrameInterpolation/IfrNetNetwork.cs, IFRNet.cs, AmtNetworks.cs.
+
+InterpAny-Clearer (MIT, Copyright (c) 2023 Zhihang Zhong)
+  https://github.com/zzh-tech/InterpAny-Clearer
+  Followed by src/Video/FrameInterpolation/IacNetwork.cs, InterpAnyClearer.cs.
+
+k-diffusion (MIT, Copyright (c) 2022 Katherine Crowson)
+  https://github.com/crowsonkb/k-diffusion
+  Followed by src/Diffusion/Schedulers/DPMSolverSDEScheduler.cs,
+  LMSDiscreteScheduler.cs.
+
+kmax-deeplab (Apache-2.0)
+  https://github.com/bytedance/kmax-deeplab
+  Followed by src/ComputerVision/Segmentation/Common/QueryTransformerDecoders.cs,
+  MaskSetPredictionLoss.cs, KMaXDeepLab.cs.
+
+LIBSVM (BSD-3-Clause, Copyright (c) 2000-2023 Chih-Chung Chang and Chih-Jen Lin)
+  https://github.com/cjlin1/libsvm
+  The support vector solvers follow its Solver.
+
+LISA (Apache-2.0)
+  https://github.com/dvlab-research/LISA
+  Followed by src/ComputerVision/Segmentation/Referring/LisaNetwork.cs, LISA.cs.
+
+LLaVA (Apache-2.0)
+  https://github.com/haotian-liu/LLaVA
+  Followed by src/VisionLanguage/Grounding/GlammTokenizer.cs.
+
+LMkor (Apache-2.0, Kiyoung Kim)
+  https://github.com/kiyoungkim1/LMkor
+  Data: the Korean BERT vocabulary in src/Tokenization/Resources.
+
+Mask2Former (MIT, Copyright (c) 2022 Meta, Inc)
+  https://github.com/facebookresearch/Mask2Former
+  Followed by src/ComputerVision/Segmentation/Common/QueryTransformerDecoders.cs,
+  MaskClassificationOps.cs, MaskSetPredictionLoss.cs.
+
+MaskAdapter (Apache-2.0)
+  https://github.com/hustvl/MaskAdapter
+  Followed by src/ComputerVision/Segmentation/OpenVocabulary/MaskAdapterNetwork.cs,
+  MaskAdapter.cs.
+
+MedNeXt (Apache-2.0, Copyright 2019 Division of Medical Image Computing, German Cancer
+  Research Center (DKFZ), Heidelberg, Germany)
+  https://github.com/MIC-DKFZ/MedNeXt
+  Followed by src/ComputerVision/Segmentation/Medical/MedNeXtNetwork.cs, MedNeXt.cs.
+
+MedSAM (Apache-2.0)
+  https://github.com/bowang-lab/MedSAM
+  Followed by src/ComputerVision/Segmentation/Medical/MedSAM.cs, SamPredictor.cs.
+
+MedSAM2 (Apache-2.0)
+  https://github.com/bowang-lab/MedSAM2
+  Followed by src/ComputerVision/Segmentation/Medical/MedSAM2.cs.
+
+MedSegDiff (MIT, Copyright (c) 2023 Kids with Tokens)
+  https://github.com/KidsWithTokens/MedSegDiff
+  Followed by src/ComputerVision/Segmentation/Medical/MedSegDiffV2Diffusion.cs,
+  MedSegDiffV2Network.cs, MedSegDiffV2.cs.
+
+mmagic (Apache-2.0, Copyright (c) OpenMMLab)
+  https://github.com/open-mmlab/mmagic
+  Followed by src/Video/Enhancement/BasicVsrBlocks.cs, BasicVSR.cs,
+  RealEsrganTrainingBlocks.cs.
+
+mmsegmentation (Apache-2.0, Copyright 2020 The MMSegmentation Authors)
+  https://github.com/open-mmlab/mmsegmentation
+  Followed by src/ComputerVision/Segmentation/Common/MultiScaleDecodeHeads.cs,
+  SegNeXtNetwork.Graph.cs, VimSegmentationNetwork.cs.
+
+MobileSAM (Apache-2.0)
+  https://github.com/ChaoningZhang/MobileSAM
+  Followed by src/ComputerVision/Segmentation/Foundation/SamImageEncoders.cs,
+  MobileSAM.cs.
+
+MONAI (Apache-2.0)
+  https://github.com/Project-MONAI/MONAI
+  Followed by src/ComputerVision/Segmentation/Medical/SwinUNETRNetwork.cs, SwinUNETR.cs,
+  SwinUNETRDiceCrossEntropyLoss.cs.
+
+MT19937 (BSD-3-Clause, Copyright (C) 1997 - 2002, Makoto Matsumoto and Takuji Nishimura)
+  http://www.math.sci.hiroshima-u.ac.jp/~m-mat/MT/emt.html
+  src/Helpers/PythonRandom.cs follows it, and CPython's random module (Python Software
+  Foundation License Version 2, Copyright (c) 2001 Python Software Foundation) for
+  seeding and drawing.
+
+NIQE Software Release (University of Texas notice below, Copyright (c) 2011 The
+  University of Texas at Austin)
+  http://live.ece.utexas.edu/research/quality/niqe.zip
+  Data: the pristine model in src/Video/Enhancement/NiqePristineModel.cs. Mittal,
+  Soundararajan and Bovik, "NIQE Software Release", 2012.
+
+numpy-hilbert-curve (MIT, Copyright (c) 2020 Princeton Laboratory for Intelligent
+  Probabilistic Systems)
+  https://github.com/PrincetonLIPS/numpy-hilbert-curve
+  Followed by src/ComputerVision/Segmentation/PointCloud/HilbertCurve.cs.
+
+ONNX (Apache-2.0, ONNX Project Contributors)
+  https://github.com/onnx/onnx
+  Its onnx.proto3 1.17.0 is src/Onnx/Protobuf/onnx.proto3.
+
+open_clip (MIT, Copyright (c) 2012-2021 Gabriel Ilharco, Mitchell Wortsman, Nicholas
+  Carlini, Rohan Taori, Achal Dave, Vaishaal Shankar, John Miller, Hongseok Namkoong,
+  Hannaneh Hajishirzi, Ali Farhadi, Ludwig Schmidt)
+  https://github.com/mlfoundations/open_clip
+  Followed by src/ComputerVision/Segmentation/OpenVocabulary/ClipConvNeXt.cs,
+  ClipVisionTransformer.cs.
+
+OuteTTS (Apache-2.0, OuteAI)
+  https://github.com/edwko/OuteTTS
+  Its prompt format and speaker data are used by src/TextToSpeech/Latest/OuteTTS*.cs.
+
+PerceptualSimilarity (BSD-2-Clause, Copyright (c) 2018, Richard Zhang, Phillip Isola,
+  Alexei A. Efros, Eli Shechtman, Oliver Wang)
+  https://github.com/richzhang/PerceptualSimilarity
+  Followed by src/Video/Enhancement/StreamDiffVSR.cs, VAEModelBase.cs.
+
+Phi-4 (MIT, Copyright (c) Microsoft Corporation)
+  https://huggingface.co/microsoft/phi-4
+  Data: src/Tokenization/Resources/phi4-tokenizer.
+
+PIDNet (MIT, Copyright (c) 2022 Jiacong Xu)
+  https://github.com/XuJiacong/PIDNet
+  Followed by src/ComputerVision/Segmentation/Efficient/PIDNetNetwork.cs,
+  PIDNetObjective.cs, PIDNet.cs.
+
+PixelLM (Apache-2.0)
+  https://github.com/MaverickRen/PixelLM
+  Followed by src/ComputerVision/Segmentation/Referring/PixelLMNetwork.cs, PixelLM.cs,
+  LlmPromptTokenizer.cs.
+
+Pointcept (MIT, Copyright (c) 2023 Pointcept)
+  https://github.com/Pointcept/Pointcept
+  Followed by src/ComputerVision/Segmentation/PointCloud/PointSerialization.cs,
+  PointTransformerV3Encoder.cs, PointTransformerV3Block.cs, PointTransformerV3Modules.cs
+  and others.
+
+PyCWT (BSD-3-Clause, Copyright (c) 2023 Sebastian Krieger, Nabil Freij, and
+  contributors)
+  https://github.com/regeirk/pycwt
+  PitchWaveletTransform.cs follows its transform.
+
+pytorch-image-models (Apache-2.0, Copyright 2019 Ross Wightman)
+  https://github.com/huggingface/pytorch-image-models
+  Followed by src/ComputerVision/Detection/Backbones/EfficientNet.cs, ClipConvNeXt.cs.
+
+PyWavelets (MIT, Copyright (c) 2006-2012 Filip Wasilewski, (c) 2012- The PyWavelets
+  Developers)
+  https://github.com/PyWavelets/pywt
+  Data: filter coefficients in src/WaveletFunctions.
+
+Qwen2.5 (Apache-2.0, Alibaba Cloud)
+  https://github.com/QwenLM/Qwen2.5
+  Data: src/Tokenization/Resources/qwen2-*.
+
+RAFT (BSD-3-Clause, Copyright (c) 2020, princeton-vl)
+  https://github.com/princeton-vl/RAFT
+  Followed by src/Video/Motion/FlowMatching.cs, SKFlow.cs, MgldVsrDecoder.cs,
+  AmtNetworks.cs.
+
+Real-ESRGAN (BSD-3-Clause, Copyright (c) 2021, Xintao Wang)
+  https://github.com/xinntao/Real-ESRGAN
+  Followed by src/Video/Enhancement/RealEsrganTrainingBlocks.cs.
+
+RealBasicVSR (Apache-2.0, Copyright 2021 Kelvin C.K. Chan)
+  https://github.com/ckkelvinchan/RealBasicVSR
+  Followed by src/Video/Enhancement/RealBasicVsrCore.cs, RealBasicVSR.cs.
+
+RealViformer (MIT, Copyright (c) 2024 Yuehan Zhang)
+  https://github.com/Yuehan717/RealViformer
+  Followed by src/Video/Enhancement/RealViformerBackbone.cs, RealViformerBlocks.cs.
+
+RepViT (Apache-2.0)
+  https://github.com/THU-MIG/RepViT
+  Followed by src/ComputerVision/Segmentation/Foundation/SamImageEncoders.cs.
+
+Restormer (MIT, Copyright (c) 2022 Syed Waqas Zamir and contributors)
+  https://github.com/swz30/Restormer
+  Followed by src/Video/Enhancement/RealViformerBlocks.cs.
+
+RT-DETR (Apache-2.0)
+  https://github.com/lyuwenyu/RT-DETR
+  Followed by
+  src/ComputerVision/Detection/ObjectDetection/DETR/RTDETRDecoderTransformer.cs,
+  RTDETRHybridEncoder.cs.
+
+S3Tokenizer (Apache-2.0, Xingchen Song)
+  https://github.com/xingchensong/S3Tokenizer
+  src/TextToSpeech/CodecBased/S3Tokenizer.cs follows it.
+
+sam2 (Apache-2.0)
+  https://github.com/facebookresearch/sam2
+  Followed by src/ComputerVision/Segmentation/Foundation/Sam2Network.cs,
+  Sam2Network.Decoder.cs, Sam2Network.Memory.cs, Sam2VideoTracker.cs and others.
+
+SAN (MIT, Copyright (c) 2023 MendelXu)
+  https://github.com/MendelXu/SAN
+  Followed by src/ComputerVision/Segmentation/OpenVocabulary/SanNetwork.cs.
+
+SciPy (BSD-3-Clause, Copyright (c) 2001-2002 Enthought, Inc. 2003, SciPy Developers)
+  https://github.com/scipy/scipy
+  BrentMinimizer.cs follows its bracketing and Brent search.
+
+SED (Apache-2.0, Copyright (c) 2023 Megvii Inc)
+  https://github.com/xb534/SED
+  Followed by src/ComputerVision/Segmentation/OpenVocabulary/SedNetwork.cs, SED.cs.
+
+SeedVR (Apache-2.0, Copyright 2025 seed)
+  https://github.com/ByteDance-Seed/SeedVR
+  Followed by src/Video/Enhancement/SeedVR.cs, SeedVrBlocks.cs, SeedVrVideoVAEBlocks.cs.
+
+segment-anything (Apache-2.0)
+  https://github.com/facebookresearch/segment-anything
+  Followed by src/ComputerVision/Segmentation/Foundation/SamNetwork.cs,
+  SamImageEncoders.cs, TwoWayTransformer.cs, SAM.cs.
+
+Segment-Everything-Everywhere-All-At-Once (Apache-2.0)
+  https://github.com/UX-Decoder/Segment-Everything-Everywhere-All-At-Once
+  Followed by src/ComputerVision/Segmentation/Common/SeemNetwork.cs,
+  FocalNetBackbone.cs, SEEM.cs.
+
+SilentCipher (MIT, Copyright (c) 2024 Sony Research Inc.)
+  https://github.com/sony/silentcipher
+  src/Safety/Watermarking/SilentCipher*.cs follow it.
+
+SimBERT (Apache-2.0, ZhuiyiTechnology)
+  https://github.com/ZhuiyiTechnology/simbert
+  Data: the SimBERT vocabulary in src/Tokenization/Resources.
+
+SlimSAM (Apache-2.0)
+  https://github.com/czg1225/SlimSAM
+  Followed by src/ComputerVision/Segmentation/Foundation/SamViTImageEncoder.Slimming.cs,
+  SlimSAM.cs.
+
+SNAC (MIT, Copyright (c) 2023 Descript, 2024 Hubert Siuzdak)
+  https://github.com/hubertsiuzdak/snac
+  The SNAC codec of OrpheusTTS follows it.
+
+spaCy (MIT, Copyright (C) 2016-2024 ExplosionAI GmbH, 2016 spaCy GmbH, 2015 Matthew
+  Honnibal)
+  https://github.com/explosion/spaCy
+  src/TextToSpeech/FrontEnd/Spacy*.cs run its Russian pipeline.
+
+Spark-TTS (Apache-2.0, SparkAudio)
+  https://github.com/SparkAudio/Spark-TTS
+  Data: src/TextToSpeech/FrontEnd/Resources/spark_added_tokens.json.gz.
+
+SpeechBrain (Apache-2.0, SpeechBrain)
+  https://github.com/speechbrain/speechbrain
+  EcapaTdnnBackbone.cs follows its ECAPA-TDNN.
+
+SpeechT5 (MIT, Copyright (c) Microsoft Corporation)
+  https://github.com/microsoft/SpeechT5
+  Data: src/TextToSpeech/MultiModal/Resources/speecht5_spm_char.model.gz.
+
+StegaStamp (MIT, Copyright (c) 2019 Matthew Tancik, Ben Mildenhall, Ren Ng)
+  https://github.com/tancik/StegaStamp
+  src/Safety/Watermarking/StegaStamp*.cs follow it.
+
+Stream-DiffVSR (Apache-2.0, Copyright 2025 Hau-Shiang Shiu)
+  https://github.com/jamichss/Stream-DiffVSR
+  Followed by src/Video/Enhancement/StreamDiffVsrBlocks.cs, StreamDiffVSR.cs.
+
+torch-em (MIT, Copyright (c) 2021 Constantin Pape)
+  https://github.com/constantinpape/torch-em
+  Followed by src/ComputerVision/Segmentation/Mamba/ViMUNetNetwork.cs, ViMUNet.cs.
+
+TransUNet (Apache-2.0)
+  https://github.com/Beckschen/TransUNet
+  Followed by src/ComputerVision/Segmentation/Medical/TransUNetNetwork.cs, TransUNet.cs,
+  TransUNetDiceCrossEntropyLoss.cs.
+
+TTVSR (MIT, Copyright (c) 2022 Multimedia Research)
+  https://github.com/researchmm/TTVSR
+  Followed by src/Video/Enhancement/TTVSR.cs, TtvsrBlocks.cs.
+
+U-Mamba (Apache-2.0)
+  https://github.com/bowang-lab/U-Mamba
+  Followed by src/ComputerVision/Segmentation/Medical/UMambaNetwork.cs, UMamba.cs.
+
+U-ViT (MIT, Copyright (c) 2022 Fan Bao)
+  https://github.com/baofff/U-ViT
+  Followed by src/Diffusion/NoisePredictors/UViTNoisePredictor.cs.
+
+unimatch (MIT, Copyright (c) 2022 autonomousvision)
+  https://github.com/autonomousvision/unimatch
+  Followed by src/Video/Motion/FlowMatching.cs, GMFlow.cs, UniMatch.cs.
+
+UniverSeg (Apache-2.0)
+  https://github.com/JJGO/UniverSeg
+  Followed by src/ComputerVision/Segmentation/Medical/UniverSeg.cs.
+
+VFIformer (MIT, Copyright (c) 2024 DV Lab)
+  https://github.com/dvlab-research/VFIformer
+  Followed by src/Video/FrameInterpolation/VfiformerNetwork.cs, VFIformer.cs.
+
+VideoLISA (Apache-2.0)
+  https://github.com/showlab/VideoLISA
+  Followed by src/ComputerVision/Segmentation/Referring/VideoLISA.cs.
+
+Vim (Apache-2.0, Copyright 2023 Tri Dao, Albert Gu)
+  https://github.com/hustvl/Vim
+  Followed by src/ComputerVision/Segmentation/Mamba/VimSegmentationNetwork.cs,
+  VisionMamba.cs.
+
+VMamba (MIT, Copyright (c) 2024 MzeroMiko)
+  https://github.com/MzeroMiko/VMamba
+  Followed by src/ComputerVision/Segmentation/Mamba/VMambaNetwork.cs, VMamba.cs.
+
+Wan2.1 (Apache-2.0)
+  https://github.com/Wan-Video/Wan2.1
+  Followed by src/Diffusion/VAE/WanVideoVAEBlocks.cs.
+
+WORLD (BSD-3-Clause, Copyright (c) 2010 M. Morise)
+  https://github.com/mmorise/World
+  WorldPitchDetector.cs follows DIO and StoneMask.
+
+X-Decoder (Apache-2.0)
+  https://github.com/microsoft/X-Decoder
+  Followed by src/ComputerVision/Segmentation/Common/SeemNetwork.cs,
+  QueryTransformerDecoders.cs.
+
+XMem (MIT, Copyright (c) 2024 Ho Kei Cheng)
+  https://github.com/hkchengrex/XMem
+  Followed by src/ComputerVision/Segmentation/Common/VideoTrackingOps.cs, XMem.cs.
+
+zlib (zlib license, Copyright (C) 1995-2026 Jean-loup Gailly and Mark Adler)
+  https://github.com/madler/zlib
+  src/Helpers/ZlibDeflate.cs is an altered version: its deflate.c and trees.c, level 6
+  only, rewritten in C#.
+
 The texts of the MIT, BSD and Apache licenses named above follow.
 
 For a complete list of dependencies and their licenses, see the project
@@ -563,6 +1077,110 @@ DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
 THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+--------------------------------------------------------------------------------
+BSD 3-CLAUSE LICENSE (for each component under "Other models, algorithms and data"
+marked BSD-3-Clause, with the copyright line given there)
+--------------------------------------------------------------------------------
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice, this
+   list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright notice,
+   this list of conditions and the following disclaimer in the documentation
+   and/or other materials provided with the distribution.
+
+3. Neither the name of the copyright holder nor the names of its contributors
+   may be used to endorse or promote products derived from this software without
+   specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+--------------------------------------------------------------------------------
+BSD 2-CLAUSE LICENSE (for each component under "Other models, algorithms and data"
+marked BSD-2-Clause, with the copyright line given there)
+--------------------------------------------------------------------------------
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice, this
+   list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright notice,
+   this list of conditions and the following disclaimer in the documentation
+   and/or other materials provided with the distribution.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+--------------------------------------------------------------------------------
+NIQE SOFTWARE RELEASE
+--------------------------------------------------------------------------------
+
+Copyright (c) 2011 The University of Texas at Austin
+All rights reserved.
+
+Permission is hereby granted, without written agreement and without license or royalty fees, to use, copy,
+modify, and distribute this code (the source files) and its documentation for
+any purpose, provided that the copyright notice in its entirety appear in all copies of this code, and the
+original source of this code, Laboratory for Image and Video Engineering (LIVE, http://live.ece.utexas.edu)
+and Center for Perceptual Systems (CPS, http://www.cps.utexas.edu) at the University of Texas at Austin (UT Austin,
+http://www.utexas.edu), is acknowledged in any publication that reports research using this code. The research
+is to be cited in the bibliography as:
+
+1) A. Mittal, R. Soundararajan and A. C. Bovik, "NIQE Software Release",
+URL: http://live.ece.utexas.edu/research/quality/niqe.zip, 2012.
+
+2) A. Mittal, R. Soundararajan and A. C. Bovik, "Making a Completely Blind Image Quality Analyzer", submitted to IEEE Signal Processing Letters, 2012.
+
+IN NO EVENT SHALL THE UNIVERSITY OF TEXAS AT AUSTIN BE LIABLE TO ANY PARTY FOR DIRECT, INDIRECT, SPECIAL, INCIDENTAL,
+OR CONSEQUENTIAL DAMAGES ARISING OUT OF THE USE OF THIS DATABASE AND ITS DOCUMENTATION, EVEN IF THE UNIVERSITY OF TEXAS
+AT AUSTIN HAS BEEN ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+THE UNIVERSITY OF TEXAS AT AUSTIN SPECIFICALLY DISCLAIMS ANY WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE. THE DATABASE PROVIDED HEREUNDER IS ON AN "AS IS" BASIS,
+AND THE UNIVERSITY OF TEXAS AT AUSTIN HAS NO OBLIGATION TO PROVIDE MAINTENANCE, SUPPORT, UPDATES, ENHANCEMENTS, OR MODIFICATIONS.
+
+--------------------------------------------------------------------------------
+ZLIB LICENSE
+--------------------------------------------------------------------------------
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
 
 --------------------------------------------------------------------------------
 APACHE LICENSE 2.0 (for each component marked Apache-2.0)
