@@ -11107,7 +11107,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// The seed this model's weight initialisation and stochastic layers derive from: the architecture's
     /// explicit seed if it has one, otherwise the options seed, otherwise the architecture's fallback.
     /// </summary>
-    private int? EffectiveRandomSeed =>
+    private protected int? EffectiveRandomSeed =>
         Architecture is { HasExplicitRandomSeed: true }
             ? Architecture.RandomSeed
             : _optionsSeed ?? OwnOptionsSeed ?? _runSeed ?? Architecture?.RandomSeed ?? _drawnSeed;

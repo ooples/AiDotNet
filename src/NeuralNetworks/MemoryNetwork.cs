@@ -217,7 +217,10 @@ public partial class MemoryNetwork<T> : SequenceModelLayoutBase<T>
         // which was the source of the scaledinput_shouldchangeoutput and
         // differentinputs_shouldproducedifferentoutputs failures. Use a small
         // Xavier-scale so downstream layers see a reasonable magnitude.
-        var memRand = AiDotNet.Tensors.Helpers.RandomHelper.CreateSecureRandom();
+        // The memory is part of the model's initial weights, so a seed has to reproduce it like the layers' weights.
+        var memRand = EffectiveRandomSeed is int memorySeed
+            ? AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(memorySeed)
+            : AiDotNet.Tensors.Helpers.RandomHelper.CreateSecureRandom();
         double memScale = Math.Sqrt(2.0 / (_memorySize + _embeddingSize));
         _memory = Engine.TensorRandomUniformRange<T>(
             new[] { _memorySize, _embeddingSize }, NumOps.FromDouble(-memScale), NumOps.FromDouble(memScale), memRand.Next())
