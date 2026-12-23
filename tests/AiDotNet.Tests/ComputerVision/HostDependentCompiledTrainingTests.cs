@@ -247,18 +247,47 @@ public class HostDependentCompiledTrainingTests
         Assert.Equal(0, eager.FusedSteps);
         Assert.True(compiled.FusedSteps == Steps,
             $"{model} ran {compiled.FusedSteps} of {Steps} steps on a compiled plan; last miss: {compiled.Miss}");
+        RequireSameTraining(model, start, eager.Losses, eager.Parameters, compiled.Losses, compiled.Parameters);
+    }
+
+    /// <summary>
+    /// Accumulated micro-batches score the model's output with its loss function rather than through its own step.
+    /// </summary>
+    [Theory(Timeout = 600000)]
+    [InlineData("CATSeg")]
+    [InlineData("MaskAdapter")]
+    public async Task CompiledAccumulation_MatchesEagerOnEveryBatch(string model)
+    {
+        await Task.Yield();
+        var accumulated = Of(model) with
+        {
+            Train = (m, step) => m.TrainWithTapeAccumulated(new[]
+            {
+                (Image(step, 32), Labels(step, 32, 4)), (Image((step + 1) % Steps, 32), Labels((step + 1) % Steps, 32, 4)),
+            }),
+        };
+        double[]? initial = null;
+        var eager = Train(accumulated, compile: false, ref initial);
+        var compiled = Train(accumulated, compile: true, ref initial);
+        double[] start = initial ?? throw new InvalidOperationException("The eager run recorded no weights.");
+        RequireSameTraining(model, start, eager.Losses, eager.Parameters, compiled.Losses, compiled.Parameters);
+    }
+
+    private static void RequireSameTraining(string model, double[] start, IReadOnlyList<double> eagerLosses,
+        IReadOnlyList<double[]> eagerParameters, IReadOnlyList<double> compiledLosses, IReadOnlyList<double[]> compiledParameters)
+    {
         for (int step = 0; step < Steps; step++)
         {
-            Assert.False(double.IsNaN(eager.Losses[step]) || double.IsInfinity(eager.Losses[step]), $"{model} step {step}: the loss is not finite.");
-            double lossScale = Math.Max(1.0, Math.Abs(eager.Losses[step]));
+            Assert.False(double.IsNaN(eagerLosses[step]) || double.IsInfinity(eagerLosses[step]), $"{model} step {step}: the loss is not finite.");
+            double lossScale = Math.Max(1.0, Math.Abs(eagerLosses[step]));
             // The weights of the steps before agree only to UpdateTolerance of an update, which a loss may magnify.
             double tolerance = step == 0 ? LossTolerance : UpdateTolerance;
-            Assert.True(Math.Abs(compiled.Losses[step] - eager.Losses[step]) <= tolerance * lossScale,
-                $"{model} step {step}: compiled loss {compiled.Losses[step]:R}, eager {eager.Losses[step]:R}");
+            Assert.True(Math.Abs(compiledLosses[step] - eagerLosses[step]) <= tolerance * lossScale,
+                $"{model} step {step}: compiled loss {compiledLosses[step]:R}, eager {eagerLosses[step]:R}");
 
-            double[] eagerFrom = step == 0 ? start : eager.Parameters[step - 1];
-            double[] compiledFrom = step == 0 ? start : compiled.Parameters[step - 1];
-            double[] eagerTo = eager.Parameters[step], compiledTo = compiled.Parameters[step];
+            double[] eagerFrom = step == 0 ? start : eagerParameters[step - 1];
+            double[] compiledFrom = step == 0 ? start : compiledParameters[step - 1];
+            double[] eagerTo = eagerParameters[step], compiledTo = compiledParameters[step];
             Assert.Equal(eagerTo.Length, compiledTo.Length);
             double scale = 0, worst = 0;
             for (int i = 0; i < eagerTo.Length; i++)
