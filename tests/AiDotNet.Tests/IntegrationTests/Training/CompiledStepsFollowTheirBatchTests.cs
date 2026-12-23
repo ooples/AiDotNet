@@ -3,6 +3,10 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
 using AiDotNet.ActivationFunctions;
+using AiDotNet.Audio.Enhancement;
+using AiDotNet.Audio.MusicAnalysis;
+using AiDotNet.Audio.SourceSeparation;
+using AiDotNet.Audio.Speaker;
 using AiDotNet.ComputerVision.Segmentation.Common;
 using AiDotNet.ComputerVision.Segmentation.Medical;
 using AiDotNet.ComputerVision.Segmentation.OpenVocabulary;
@@ -67,8 +71,29 @@ public sealed class CompiledStepsFollowTheirBatchTests
 
     private static double Wave(int i, int batch) => 0.6 * Math.Sin(1.9 * i + 1.3 * batch + 0.4);
 
+    // A four-point real FFT gives three bins. Each example has real and imaginary parts and five frames.
+    private static Setup[] Spectrum(Func<LossFunctionBase<double>> loss)
+        => new[] { new Setup("spectrum", loss, 30, new[] { 2, 3, 5 }, batch => Fill(new[] { Rows, 2, 3, 5 }, i => Wave(i, batch))) };
+
+    private static Setup[] Notes(Func<LossFunctionBase<double>> loss)
+        => new[] { new Setup("notes", loss, Outputs, Array.Empty<int>(), batch => Target(Layout.OneHot, batch)) };
+
     private static readonly Dictionary<string, Setup[]> OwnSetups = new(StringComparer.Ordinal)
     {
+        ["CMGANLoss`1"] = Spectrum(() => new CMGANLoss<double>(4, 2, 0.3)),
+        ["MPSENetLoss`1"] = Spectrum(() => new MPSENetLoss<double>(4, 2, 0.3)),
+        ["FRCRNLoss`1"] = Spectrum(() => new FRCRNLoss<double>(4, 2)),
+        ["SpikingFullSubNetLoss`1"] = Spectrum(() => new SpikingFullSubNetLoss<double>(4, 2)),
+        ["SourceRatioLoss`1"] = Spectrum(() => new SourceRatioLoss<double>(4, 2, 2)),
+        ["BandRoFormerLoss`1"] = Spectrum(() => new BandRoFormerLoss<double>(4, 2, new[] { 4 }, 2)),
+        ["BandSplitRNNEnhancerLoss`1"] = Spectrum(() => new BandSplitRNNEnhancerLoss<double>(4, 2, 4, 200)),
+        ["BasicPitchLoss`1"] = Notes(() => new BasicPitchLoss<double>(1, 2)),
+        ["OnsetsAndFramesLoss`1"] = Notes(() => new OnsetsAndFramesLoss<double>(2)),
+        ["PowersetDiarizationLoss`1"] = new[]
+        {
+            new Setup("speaker sets", () => new PowersetDiarizationLoss<double>(new SpeakerPowerset(2)),
+                Outputs, Array.Empty<int>(), batch => Target(Layout.OneHot, batch)),
+        },
         ["APNet2GeneratorLoss`1"] = new[]
         {
             // [frames, 3 * bins]: log amplitude, real and imaginary part of the 5 bins of an 8-point transform.
@@ -169,10 +194,12 @@ public sealed class CompiledStepsFollowTheirBatchTests
         return estimator;
     }
 
-    private static LossFunctionBase<double> Perceptual()
+    private static LossFunctionBase<double> Perceptual() => Perceptual(out _);
+
+    private static PerceptualLoss<double> Perceptual(out FeedForwardNeuralNetwork<double> features)
     {
         var loss = new PerceptualLoss<double>(_ => new Vector<Vector<double>>(0), new Vector<double>(0));
-        var features = new FeedForwardNeuralNetwork<double>(new NeuralNetworkArchitecture<double>(InputType.OneDimensional,
+        features = new FeedForwardNeuralNetwork<double>(new NeuralNetworkArchitecture<double>(InputType.OneDimensional,
             NeuralNetworkTaskType.Regression, inputSize: Outputs, outputSize: 3, layers: new List<ILayer<double>>
             {
                 new InputLayer<double>(Outputs),
@@ -183,6 +210,20 @@ public sealed class CompiledStepsFollowTheirBatchTests
         return loss;
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void PerceptualLoss_RestoresFeatureNetworkMode(bool training)
+    {
+        var loss = Perceptual(out var features);
+        using (features)
+        {
+            features.SetTrainingMode(training);
+            loss.ComputeTapeLoss(Target(Layout.Values, 0), Target(Layout.Values, 1));
+            Assert.Equal(training, features.IsTrainingMode);
+        }
+    }
+
     // Their gradient does not contain the targets: the mean of (target - output), losses of the outputs alone, and one
     // that adds a term of the noise scores.
     private static readonly HashSet<string> GradientIgnoresTargets = new(StringComparer.Ordinal)
@@ -190,12 +231,48 @@ public sealed class CompiledStepsFollowTheirBatchTests
         "MeanBiasErrorLoss`1", "TripletLoss`1", "AdversarialLoss`1", "NoiseContrastiveEstimationLoss`1",
     };
 
+    // Select layouts before training so an exception in a supported case always fails the test.
+    private static IEnumerable<Layout> Layouts(Type type)
+    {
+        if (type.Name == "SparseCategoricalCrossEntropyLoss`1")
+        {
+            yield return Layout.ClassIndex;
+            yield break;
+        }
+
+        yield return Layout.Values;
+        yield return Layout.Distribution;
+        yield return Layout.OneHot;
+        if (type.Name == "MarginLoss`1") yield break; // Margin targets must be in [0, 1].
+        yield return Layout.Signs;
+        yield return Layout.Boxes;
+
+        switch (type.Name)
+        {
+            case "BinaryCrossEntropyLoss`1":
+            case "CategoricalCrossEntropyLoss`1":
+            case "ChannelwiseDiceLoss`1":
+            case "CrossEntropyLoss`1":
+            case "FocalLoss`1":
+            case "WeightedCrossEntropyLoss`1":
+                yield return Layout.ClassIndex;
+                break;
+            case "CrossEntropyWithLogitsLoss`1":
+            case "MaskedRowLoss`1":
+            case "MultiResolutionStftLoss`1":
+            case "TripletLoss`1":
+                yield return Layout.ClassIndex;
+                yield return Layout.ClassIndexSomeIgnored;
+                break;
+        }
+    }
+
     [Theory]
     [MemberData(nameof(Losses))]
     public void CompiledSteps_TrainOnEachBatchsOwnTargets(string lossName)
     {
         var type = LossTypes().Single(t => t.FullName == lossName).MakeGenericType(typeof(double));
-        bool ran = false, readsTargets = false;
+        bool readsTargets = false;
         if (OwnSetups.TryGetValue(type.Name, out var setups))
         {
             foreach (var setup in setups)
@@ -209,36 +286,13 @@ public sealed class CompiledStepsFollowTheirBatchTests
             return;
         }
 
-        var refusals = new List<string>();
-        foreach (Layout layout in Enum.GetValues(typeof(Layout)))
+        foreach (Layout layout in Layouts(type))
         foreach (bool accumulated in new[] { false, true })
         {
             double[] Run(bool compiled, bool repeatFirst) => Train(CreateLoss(type), layout, compiled, accumulated, repeatFirst);
-            double[] eager, stale;
-            try
-            {
-                eager = Run(false, false);
-                stale = Run(false, true);
-            }
-            catch (Exception refusal) when (refusal is not OutOfMemoryException)
-            {
-                // This loss does not take targets of this layout.
-                refusals.Add($"{layout}: {refusal.GetType().Name} {refusal.Message}");
-                continue;
-            }
-
-            if (eager.Any(v => double.IsNaN(v) || double.IsInfinity(v)))
-            {
-                refusals.Add($"{layout}: the uncompiled step is not finite");
-                continue;
-            }
-
-            ran = true;
-            readsTargets |= RequireSameSteps(type, layout.ToString(), accumulated, eager, stale, () => Run(true, false));
+            readsTargets |= RequireSameSteps(type, layout.ToString(), accumulated, Run(false, false), Run(false, true), () => Run(true, false));
         }
 
-        Assert.True(ran, $"{type.Name} trained with none of the target layouts, so nothing checked it. Give it an entry in "
-            + $"{nameof(OwnSetups)}. " + string.Join("; ", refusals));
         // Only a step that depends on the targets can show a stale one.
         Assert.Equal(!GradientIgnoresTargets.Contains(type.Name), readsTargets);
     }
@@ -373,22 +427,13 @@ public sealed class CompiledStepsFollowTheirBatchTests
         var cases = OwnSetups.TryGetValue(type.Name, out var setups)
             ? setups.Select(setup => (setup.Name, Run: (Func<bool, (double Loss, double Moved)>)(compiled => OneStep(
                 SetupNetwork(setup.Loss(), setup, compiled), Input(0, setup.Samples), setup.Target(0))))).ToArray()
-            : Enum.GetValues(typeof(Layout)).Cast<Layout>().Select(layout => (Name: layout.ToString(),
+            : Layouts(type).Select(layout => (Name: layout.ToString(),
                 Run: (Func<bool, (double Loss, double Moved)>)(compiled => OneStep(
                     Network(CreateLoss(type), compiled), Input(0), Target(layout, 0))))).ToArray();
         int trained = 0;
         foreach (var (name, run) in cases)
         {
-            (double Loss, double Moved) eager;
-            try
-            {
-                eager = run(false);
-            }
-            catch (Exception refusal) when (setups is null && refusal is not OutOfMemoryException)
-            {
-                continue;   // This loss does not take targets of this layout.
-            }
-
+            var eager = run(false);
             if (double.IsNaN(eager.Loss) || double.IsInfinity(eager.Loss) || eager.Loss == 0.0) continue;
             trained++;
             Assert.True(eager.Moved > 0.0, $"{type.Name} with {name} targets: the loss is {eager.Loss:G4}, but no weight changed");

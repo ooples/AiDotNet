@@ -172,7 +172,15 @@ public partial class PerceptualLoss<T> : LossFunctionBase<T>
     private static Tensor<T> Features(INeuralNetwork<T> network, Tensor<T> images)
     {
         if (network is not NeuralNetworks.NeuralNetworkBase<T> recorded) return network.Predict(images);
-        recorded.SetTrainingMode(false);
-        return recorded.ForwardForTraining(images);
+        bool wasTraining = recorded.IsTrainingMode;
+        try
+        {
+            if (wasTraining) recorded.SetTrainingMode(false);
+            return recorded.ForwardForTraining(images);
+        }
+        finally
+        {
+            if (wasTraining) recorded.SetTrainingMode(true);
+        }
     }
 }

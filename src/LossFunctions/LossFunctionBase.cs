@@ -508,7 +508,10 @@ public abstract class LossFunctionBase<T> : ILossFunction<T>
     /// step's pool, which hands its buffer out again once the step is over.
     /// </summary>
     private protected static Tensor<T> Owned(Tensor<T> table)
-        => new(table.Shape.ToArray(), new Vector<T>(table.ToArray()));
+    {
+        using var suspended = AiDotNet.Tensors.Engines.Compilation.GraphMode.SuspendRecording();
+        return new(table.Shape.ToArray(), new Vector<T>(table.ToArray()));
+    }
 }
 
 /// <summary>
