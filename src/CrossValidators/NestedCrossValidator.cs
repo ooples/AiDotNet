@@ -152,6 +152,7 @@ public class NestedCrossValidator<T, TInput, TOutput> : CrossValidatorBase<T, TI
             var innerResult = _innerValidator.Validate(model, outerTrainX, outerTrainY, optimizer, outerTrainRowData);
             var bestModel = _modelSelector(innerResult);
 
+            List<int>? selectedFeatures = null;
             if (fitsItself)
             {
                 TrainingRows.Train(bestModel, outerTrainX, outerTrainY, outerTrainRowData);
@@ -187,6 +188,7 @@ public class NestedCrossValidator<T, TInput, TOutput> : CrossValidatorBase<T, TI
                     }
 
                     AiDotNet.Models.Parameters.ParameterTransfer.Copy(InterfaceGuard.Parameterizable(optimizationResult.BestSolution), InterfaceGuard.Parameterizable(bestModel));
+                    selectedFeatures = optimizationResult.SelectedFeatureIndices;
                 }
             }
 
@@ -198,14 +200,14 @@ public class NestedCrossValidator<T, TInput, TOutput> : CrossValidatorBase<T, TI
             // tensors went through one Predict call each, OOM-prone on NN
             // models. NeuralBatchHelper dispatches NN -> PredictInBatches,
             // everything else -> Predict unchanged.
-            var validationPredictions = NeuralBatchHelper.PredictMaybeBatched(bestModel, outerValidationX);
+            var validationPredictions = NeuralBatchHelper.PredictMaybeBatched(bestModel, SelectedColumns(outerValidationX, selectedFeatures));
 
             // Get feature importance from the best model
             var featureImportance = bestModel.GetModelMetadata().FeatureImportance;
 
             // Convert predictions to Vector<T> for metrics calculation
             var trainingPredictionsVector = ConversionsHelper.ConvertToVector<T, TOutput>(
-                NeuralBatchHelper.PredictMaybeBatched(bestModel, outerTrainX));
+                NeuralBatchHelper.PredictMaybeBatched(bestModel, SelectedColumns(outerTrainX, selectedFeatures)));
             var trainingActualVector = ConversionsHelper.ConvertToVector<T, TOutput>(outerTrainY);
             var validationPredictionsVector = ConversionsHelper.ConvertToVector<T, TOutput>(validationPredictions);
 

@@ -159,6 +159,7 @@ public abstract class CrossValidatorBase<T, TInput, TOutput> : ICrossValidator<T
             var yValidation = InputHelper<T, TOutput>.GetBatch(y, validationIndices);
 
             var trainingTimer = Stopwatch.StartNew();
+            List<int>? selectedFeatures = null;
 
             if (fitsItself)
             {
@@ -220,6 +221,7 @@ public abstract class CrossValidatorBase<T, TInput, TOutput> : ICrossValidator<T
                     }
 
                     AiDotNet.Models.Parameters.ParameterTransfer.Copy(InterfaceGuard.Parameterizable(optimizationResult.BestSolution), InterfaceGuard.Parameterizable(foldModel));
+                    selectedFeatures = optimizationResult.SelectedFeatureIndices;
                 }
             }
 
@@ -234,8 +236,8 @@ public abstract class CrossValidatorBase<T, TInput, TOutput> : ICrossValidator<T
             // NeuralNetworkBase.PredictInBatches when the model is a tensor
             // NN and falls through to the unchunked Predict for closed-form
             // / tree / linear models.
-            var trainingPredictions = NeuralBatchHelper.PredictMaybeBatched(foldModel, XTrain);
-            var validationPredictions = NeuralBatchHelper.PredictMaybeBatched(foldModel, XValidation);
+            var trainingPredictions = NeuralBatchHelper.PredictMaybeBatched(foldModel, SelectedColumns(XTrain, selectedFeatures));
+            var validationPredictions = NeuralBatchHelper.PredictMaybeBatched(foldModel, SelectedColumns(XValidation, selectedFeatures));
             evaluationTimer.Stop();
             var evaluationTime = evaluationTimer.Elapsed;
 
@@ -285,6 +287,15 @@ public abstract class CrossValidatorBase<T, TInput, TOutput> : ICrossValidator<T
             && (optimizer is IGradientBasedOptimizer<T, TInput, TOutput>
                 || (optimizer is NormalOptimizer<T, TInput, TOutput> normal
                     && !normal.SearchesFeatures(InputHelper<T, TInput>.GetInputSize(x))));
+
+    /// <summary>
+    /// The columns a feature search kept, which are the only ones its solution was trained on; all of them without one.
+    /// </summary>
+    internal static TInput SelectedColumns(TInput x, List<int>? selected)
+        => selected is null || selected.Count == 0
+            || (selected.Count == InputHelper<T, TInput>.GetInputSize(x) && selected.SequenceEqual(Enumerable.Range(0, selected.Count)))
+            ? x
+            : OptimizerHelper<T, TInput, TOutput>.SelectFeatures(x, selected);
 
     /// <summary>Rejects row data that would not reach the training of every fold, before any fold is trained.</summary>
     private protected static void RequireUsableRowData(
