@@ -20,7 +20,7 @@ internal sealed class ReplaySample<T>
         Actions = RLTensorOps.Batch(entries.Select(entry => entry.Action), actionSize);
         NextStates = RLTensorOps.Batch(entries.Select(entry => entry.NextState), stateSize);
         Rewards = Vector<T>.FromEnumerable(entries.Select(entry => entry.Reward));
-        var powers = RLTensorOps.DiscountPowers(gamma, entries.Max(entry => entry.Steps) + 1);
+        var powers = RLTensorOps.DiscountPowers(gamma, entries.Max(entry => entry.Steps) + 1).ToArray();
         T zero = MathHelper.GetNumericOperations<T>().Zero;
         Discounts = Vector<T>.FromEnumerable(entries.Select(entry => entry.Done ? zero : powers[entry.Steps]));
     }

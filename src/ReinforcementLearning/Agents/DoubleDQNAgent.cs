@@ -64,10 +64,13 @@ public partial class DoubleDQNAgent<T> : DeepQAgentBase<T>
     /// <summary>Initializes an agent.</summary>
     /// <param name="options">The network sizes and training settings; the defaults are the paper's.</param>
     public DoubleDQNAgent(DoubleDQNOptions<T> options)
-        : base(options, agent => agent.CreateMlp(
-            options.StateSize, options.HiddenLayers, options.ActionSize, new IdentityActivation<T>(), agent.CreateOptimizer(options)))
+        : base(options, agent => ((DoubleDQNAgent<T>)agent).CreateActionValueNetwork(options))
     {
     }
+
+    private NeuralNetwork<T> CreateActionValueNetwork(DoubleDQNOptions<T> options)
+        => CreateMlp(
+            options.StateSize, options.HiddenLayers, options.ActionSize, new IdentityActivation<T>(), CreateOptimizer(options));
 
     /// <inheritdoc/>
     private protected override bool UsesDoubleQ => true;

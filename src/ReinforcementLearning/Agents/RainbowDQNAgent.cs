@@ -61,6 +61,9 @@ namespace AiDotNet.ReinforcementLearning.Agents.Rainbow;
                         + "learning rate, selected among {a/2, a/4, a/6}, giving 6.25e-5, with 1.5e-4 "
                         + "for Adam's epsilon. The RMSprop the paper mentions belongs to the original "
                         + "DQN setup it builds on, not to Rainbow.")]
+[System.Diagnostics.CodeAnalysis.SuppressMessage("ApiDesign", "RS0022", Justification =
+    "DeepQAgentBase can only be constructed by the library's own agents, as for DQN, Double DQN and Dueling DQN; the agents " +
+    "themselves stay open for inheritance.")]
 public partial class RainbowDQNAgent<T> : DeepQAgentBase<T>
 {
     private readonly RainbowDQNOptions<T> _options;

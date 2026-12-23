@@ -398,6 +398,7 @@ public partial class DuelingCombinationLayer<T> : LayerBase<T>, IShapeContract
         var aCentered = Engine.TensorSubtract(a, aMeanTiled);
 
         // Q(s, a, z) = V(s, z) + A_centered. Tile V across actionSize first.
+        int width = _actionSize * _numAtoms;
         var vTiled = Engine.TensorTile(v, [1, _actionSize, 1]);
         var q = Engine.Reshape(Engine.TensorAdd(vTiled, aCentered), [batchSize, width]);
 

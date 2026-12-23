@@ -23,12 +23,8 @@ internal sealed partial class StateThenActionLayer<T> : LayerBase<T>, IShapeCont
     public override bool SupportsTraining => true;
 
     /// <summary>Initializes the layer.</summary>
-    public StateThenActionLayer(int stateSize, int actionSize, int hidden)
-        : this(stateSize, actionSize, hidden, null)
-    {
-    }
-
-    internal StateThenActionLayer(int stateSize, int actionSize, int hidden, IInitializationStrategy<T>? initialization)
+    public StateThenActionLayer(
+        int stateSize, int actionSize, int hidden, IInitializationStrategy<T>? initializationStrategy = null)
         : base(new[] { stateSize + actionSize }, new[] { hidden + actionSize })
     {
         if (stateSize <= 0) throw new ArgumentOutOfRangeException(nameof(stateSize));
@@ -37,7 +33,8 @@ internal sealed partial class StateThenActionLayer<T> : LayerBase<T>, IShapeCont
         _stateSize = stateSize;
         _actionSize = actionSize;
         _hidden = hidden;
-        _state = new DenseLayer<T>(hidden, (IActivationFunction<T>)new ReLUActivation<T>(), initialization);
+        InitializationStrategy = initializationStrategy;
+        _state = new DenseLayer<T>(hidden, (IActivationFunction<T>)new ReLUActivation<T>(), initializationStrategy);
         RegisterSubLayer(_state);
     }
 

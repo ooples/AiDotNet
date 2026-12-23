@@ -63,8 +63,11 @@ public partial class DQNAgent<T> : DeepQAgentBase<T>
     /// <summary>Initializes an agent.</summary>
     /// <param name="options">The network sizes and training settings; the defaults are the paper's.</param>
     public DQNAgent(DQNOptions<T> options)
-        : base(options, agent => agent.CreateMlp(
-            options.StateSize, options.HiddenLayers, options.ActionSize, new IdentityActivation<T>(), agent.CreateOptimizer(options)))
+        : base(options, agent => ((DQNAgent<T>)agent).CreateActionValueNetwork(options))
     {
     }
+
+    private NeuralNetwork<T> CreateActionValueNetwork(DQNOptions<T> options)
+        => CreateMlp(
+            options.StateSize, options.HiddenLayers, options.ActionSize, new IdentityActivation<T>(), CreateOptimizer(options));
 }

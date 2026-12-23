@@ -45,6 +45,11 @@ internal sealed class RLTrainingLoop<T>
     private readonly RunningMoments _returns = new();
     private readonly ObservationNormalizer<T>? _normalizer;
     private double _discountedReturn;
+    private readonly LearningSchedule _schedule;
+    private int _collected;
+    private double _curiositySum;
+    private long _curiosityCount;
+    private bool _stopped;
 
     private readonly List<double> _rewards = new();
     private readonly List<double> _recentLosses = new();
@@ -104,6 +109,7 @@ internal sealed class RLTrainingLoop<T>
 
         if (_ownAgent is not null) _ownAgent.ApplyTrainingOptions(options);
         else ReinforcementLearningAgentBase<T>.RejectAgentTrainingOptions(options, agent.GetType().Name);
+        _schedule = _ownAgent?.Learning ?? LearningSchedule.EveryStep;
     }
 
     /// <summary>Trains for <paramref name="episodes"/> episodes, or until early stopping ends the run.</summary>
@@ -117,103 +123,7 @@ internal sealed class RLTrainingLoop<T>
         _options.OnTrainingStart?.Invoke();
         _log?.Invoke($"Training {_agent.GetType().Name} in {_environment.GetType().Name} for {episodes} episodes.");
 
-        var schedule = _ownAgent?.Learning ?? LearningSchedule.EveryStep;
-        int collected = 0;
-        double curiositySum = 0.0;
-        long curiosityCount = 0;
-        bool stopped = false;
-
-        while (_episode < episodes && !stopped)
-        {
-            var raw = _environment.Reset();
-            _agent.ResetEpisode();
-            _exploration?.StartEpisode();
-            _curiosity?.Reset();
-            _discountedReturn = 0.0;
-            var state = Observe(raw, learn: true);
-            double episodeReward = 0.0;
-            int steps = 0;
-            bool done = false;
-
-            while (!done && steps < _options.MaxStepsPerEpisode)
-            {
-                var action = ChooseAction(state);
-                var (rawNext, reward, ended, info) = _environment.Step(action);
-                steps++;
-                _steps++;
-                done = ended;
-
-                // An environment's time limit, or the step cap, cuts an episode off in a state that still has a value.
-                bool truncated = EnvironmentInfoKeys.IsTruncated(info) || (!ended && steps >= _options.MaxStepsPerEpisode);
-                bool terminated = ended && !truncated;
-                _exploration?.ObserveReward(action, reward);
-
-                var next = Observe(rawNext, learn: true);
-                double learned = LearnedReward(_numOps.ToDouble(reward));
-                if (_curiosity is not null)
-                {
-                    double bonus = _numOps.ToDouble(_curiosity.ComputeIntrinsicReward(next));
-                    _curiosity.Update(next);
-                    curiositySum += bonus;
-                    curiosityCount++;
-                    learned += _curiosityWeight * bonus;
-                }
-
-                T stored = _numOps.FromDouble(learned);
-                if (_shaper is not null) stored = _shaper.ShapeTransition(stored, state, next, terminated);
-                _agent.StoreExperience(state, action, stored, next, terminated, truncated);
-                collected++;
-
-                T loss = _numOps.Zero;
-                bool trained = false;
-                if (schedule.IsDue(collected, terminated || truncated))
-                {
-                    collected = 0;
-                    (loss, trained) = Learn();
-                    if (trained) RecordLoss(_numOps.ToDouble(loss));
-                }
-
-                _exploration?.Update();
-                state = next;
-                episodeReward += _numOps.ToDouble(reward);
-                _options.OnStepComplete?.Invoke(new RLStepMetrics<T>
-                {
-                    Episode = _episode + 1,
-                    Step = steps,
-                    TotalSteps = _steps,
-                    Reward = reward,
-                    Loss = trained ? loss : default,
-                    DidTrain = trained,
-                });
-            }
-
-            _episode++;
-            _rewards.Add(episodeReward);
-            double recent = RecentMean(_rewards);
-            double? evaluated = _options.EvaluationConfig is { } evaluation && _episode % evaluation.EvaluateEveryEpisodes == 0
-                ? Evaluate(evaluation)
-                : null;
-            if (_options.LogFrequency > 0 && _episode % _options.LogFrequency == 0)
-                _log?.Invoke(FormattableString.Invariant(
-                    $"Episode {_episode}/{episodes} | average reward {recent:F2} | average loss {RecentMean(_recentLosses):F6} | steps {steps}")
-                    + (evaluated is double score ? FormattableString.Invariant($" | evaluation {score:F2}") : string.Empty));
-
-            // Improvement is judged on the evaluation reward when there is one, else on the recent average.
-            bool improved = Improves(evaluated ?? (_options.EvaluationConfig is null ? recent : null));
-            stopped = ShouldStop(evaluated ?? recent);
-            SaveCheckpoints(recent, improved, last: stopped || _episode >= episodes);
-            _options.OnEpisodeComplete?.Invoke(new RLEpisodeMetrics<T>
-            {
-                Episode = _episode,
-                TotalReward = _numOps.FromDouble(episodeReward),
-                Steps = steps,
-                AverageLoss = _numOps.FromDouble(RecentMean(_recentLosses)),
-                TerminatedNaturally = done,
-                AverageRewardRecent = _numOps.FromDouble(recent),
-                ElapsedTime = clock.Elapsed,
-                EvaluationReward = evaluated,
-            });
-        }
+        while (_episode < episodes && !_stopped) FinishEpisode(PlayEpisode(), episodes, clock);
 
         clock.Stop();
         var summary = new RLTrainingSummary<T>
@@ -225,12 +135,122 @@ internal sealed class RLTrainingLoop<T>
             FinalAverageReward = _numOps.FromDouble(RecentMean(_rewards)),
             AverageLoss = _numOps.FromDouble(_lossCount > 0 ? _lossSum / _lossCount : 0.0),
             TotalTime = clock.Elapsed,
-            EarlyStopTriggered = stopped,
+            EarlyStopTriggered = _stopped,
         };
         _log?.Invoke(FormattableString.Invariant(
             $"Training finished after {_episode} episodes; average reward of the last {Math.Min(RecentWindow, _rewards.Count)}: {RecentMean(_rewards):F2}."));
         _options.OnTrainingComplete?.Invoke(summary);
-        return new RLTrainingResult<T>(summary, _normalizer, curiosityCount > 0 ? curiositySum / curiosityCount : null);
+        return new RLTrainingResult<T>(summary, _normalizer, _curiosityCount > 0 ? _curiositySum / _curiosityCount : null);
+    }
+
+    /// <summary>An episode while it is played.</summary>
+    private sealed class Episode
+    {
+        internal Episode(Vector<T> state) => State = state;
+
+        internal Vector<T> State { get; set; }
+
+        internal double Reward { get; set; }
+
+        internal int Steps { get; set; }
+
+        internal bool Done { get; set; }
+    }
+
+    /// <summary>Plays one episode and lets the agent learn whenever it is due.</summary>
+    private Episode PlayEpisode()
+    {
+        var raw = _environment.Reset();
+        _agent.ResetEpisode();
+        _exploration?.StartEpisode();
+        _curiosity?.Reset();
+        _discountedReturn = 0.0;
+        var played = new Episode(Observe(raw, learn: true));
+        while (!played.Done && played.Steps < _options.MaxStepsPerEpisode) TakeStep(played);
+        return played;
+    }
+
+    private void TakeStep(Episode played)
+    {
+        var action = ChooseAction(played.State);
+        var (rawNext, reward, ended, info) = _environment.Step(action);
+        played.Steps++;
+        _steps++;
+        played.Done = ended;
+
+        // An environment's time limit, or the step cap, cuts an episode off in a state that still has a value.
+        bool truncated = EnvironmentInfoKeys.IsTruncated(info) || (!ended && played.Steps >= _options.MaxStepsPerEpisode);
+        bool terminated = ended && !truncated;
+        _exploration?.ObserveReward(action, reward);
+
+        var next = Observe(rawNext, learn: true);
+        double learned = LearnedReward(_numOps.ToDouble(reward));
+        if (_curiosity is not null)
+        {
+            double bonus = _numOps.ToDouble(_curiosity.ComputeIntrinsicReward(next));
+            _curiosity.Update(next);
+            _curiositySum += bonus;
+            _curiosityCount++;
+            learned += _curiosityWeight * bonus;
+        }
+
+        T stored = _numOps.FromDouble(learned);
+        if (_shaper is not null) stored = _shaper.ShapeTransition(stored, played.State, next, terminated);
+        _agent.StoreExperience(played.State, action, stored, next, terminated, truncated);
+        _collected++;
+
+        T loss = _numOps.Zero;
+        bool trained = false;
+        if (_schedule.IsDue(_collected, terminated || truncated))
+        {
+            _collected = 0;
+            (loss, trained) = Learn();
+            if (trained) RecordLoss(_numOps.ToDouble(loss));
+        }
+
+        _exploration?.Update();
+        played.State = next;
+        played.Reward += _numOps.ToDouble(reward);
+        _options.OnStepComplete?.Invoke(new RLStepMetrics<T>
+        {
+            Episode = _episode + 1,
+            Step = played.Steps,
+            TotalSteps = _steps,
+            Reward = reward,
+            Loss = trained ? loss : default,
+            DidTrain = trained,
+        });
+    }
+
+    /// <summary>Everything that follows an episode: metrics, evaluation, early stopping and checkpoints.</summary>
+    private void FinishEpisode(Episode played, int episodes, System.Diagnostics.Stopwatch clock)
+    {
+        _episode++;
+        _rewards.Add(played.Reward);
+        double recent = RecentMean(_rewards);
+        double? evaluated = _options.EvaluationConfig is { } evaluation && _episode % evaluation.EvaluateEveryEpisodes == 0
+            ? Evaluate(evaluation)
+            : null;
+        if (_options.LogFrequency > 0 && _episode % _options.LogFrequency == 0)
+            _log?.Invoke(FormattableString.Invariant(
+                $"Episode {_episode}/{episodes} | average reward {recent:F2} | average loss {RecentMean(_recentLosses):F6} | steps {played.Steps}")
+                + (evaluated is double score ? FormattableString.Invariant($" | evaluation {score:F2}") : string.Empty));
+
+        // Improvement is judged on the evaluation reward when there is one, else on the recent average.
+        bool improved = Improves(evaluated ?? (_options.EvaluationConfig is null ? recent : null));
+        _stopped = ShouldStop(evaluated ?? recent);
+        SaveCheckpoints(recent, improved, last: _stopped || _episode >= episodes);
+        _options.OnEpisodeComplete?.Invoke(new RLEpisodeMetrics<T>
+        {
+            Episode = _episode,
+            TotalReward = _numOps.FromDouble(played.Reward),
+            Steps = played.Steps,
+            AverageLoss = _numOps.FromDouble(RecentMean(_recentLosses)),
+            TerminatedNaturally = played.Done,
+            AverageRewardRecent = _numOps.FromDouble(recent),
+            ElapsedTime = clock.Elapsed,
+            EvaluationReward = evaluated,
+        });
     }
 
     private Vector<T> ChooseAction(Vector<T> state)
@@ -334,7 +354,7 @@ internal sealed class RLTrainingLoop<T>
         // Keep the best ones and the newest; files from other runs are not touched.
         var rewards = _checkpoints.ListCheckpoints()
             .Where(saved => saved.Metrics.ContainsKey(RewardMetric))
-            .ToDictionary(saved => saved.CheckpointId, saved => _numOps.ToDouble(saved.Metrics[RewardMetric]));
+            .ToDictionary(saved => saved.CheckpointId, SavedReward);
         string newest = _savedHere[_savedHere.Count - 1];
         var surplus = _savedHere.Where(rewards.ContainsKey).OrderByDescending(id => rewards[id])
             .Skip(config.KeepBestN).Where(id => id != newest).ToList();
@@ -344,6 +364,8 @@ internal sealed class RLTrainingLoop<T>
             _savedHere.Remove(id);
         }
     }
+
+    private double SavedReward(CheckpointMetadata<T> saved) => _numOps.ToDouble(saved.Metrics[RewardMetric]);
 
     private void WriteTrainingState(Stream stream)
     {

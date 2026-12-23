@@ -50,6 +50,9 @@ internal static class ReplayBufferPersistence
         int width = 2 * states + actions + Scalars + 2 * legal;
         var rows = new Tensor<T>([entries.Count, width]);
         var target = rows.AsWritableSpan();
+        var counts = new Tensor<double>(
+            [entries.Count, 2], new Vector<double>(entries.SelectMany(entry => new[] { entry.Steps, entry.Priority }).ToArray())).Cast<T>().AsSpan();
+        T one = ops.One, zero = ops.Zero;
         for (int i = 0; i < entries.Count; i++)
         {
             var entry = entries[i];
@@ -61,15 +64,14 @@ internal static class ReplayBufferPersistence
             entry.NextState.AsSpan().CopyTo(row.Slice(states + actions));
             var rest = row.Slice(2 * states + actions);
             rest[0] = entry.Reward;
-            rest[1] = entry.Done ? ops.One : ops.Zero;
-            rest[2] = entry.Truncated ? ops.One : ops.Zero;
-            rest[3] = ops.FromDouble(entry.Steps);
-            rest[4] = ops.FromDouble(entry.Priority);
+            rest[1] = entry.Done ? one : zero;
+            rest[2] = entry.Truncated ? one : zero;
+            counts.Slice(2 * i, 2).CopyTo(rest.Slice(3));
             if (entry.NextLegalActions is not { } mask) continue;
             for (int a = 0; a < mask.Length; a++)
             {
-                rest[Scalars + a] = mask[a] ? ops.One : ops.Zero;
-                rest[Scalars + legal + a] = ops.One;
+                rest[Scalars + a] = mask[a] ? one : zero;
+                rest[Scalars + legal + a] = one;
             }
         }
 
@@ -80,26 +82,27 @@ internal static class ReplayBufferPersistence
     {
         var entries = new List<Experience<T, Vector<T>, Vector<T>>>();
         if (rows is null || layout.Length != 4 || layout[1] == 0) return entries;
-        var ops = MathHelper.GetNumericOperations<T>();
         int states = layout[1], actions = layout[2], legal = layout[3];
         int width = 2 * states + actions + Scalars + 2 * legal;
         if (rows.Rank != 2 || rows.Shape[1] != width)
             throw new InvalidDataException($"The saved replay buffer has rows of {rows.Length} values in total; {width} per row were expected.");
         var flat = rows.ToVector();
+        T[] values = flat.ToArray();
+        double[] numbers = rows.Cast<double>().ToVector().ToArray();
         for (int i = 0; i < rows.Shape[0]; i++)
         {
             int at = i * width, rest = at + 2 * states + actions;
-            int marks = Enumerable.Range(0, legal).Count(a => ops.Equals(flat[rest + Scalars + legal + a], ops.One));
+            int marks = Enumerable.Range(0, legal).Count(a => numbers[rest + Scalars + legal + a] != 0.0);
             entries.Add(new Experience<T, Vector<T>, Vector<T>>(
-                flat.GetSubVector(at, states), flat.GetSubVector(at + states, actions), flat[rest],
-                flat.GetSubVector(at + states + actions, states), ops.Equals(flat[rest + 1], ops.One))
+                flat.GetSubVector(at, states), flat.GetSubVector(at + states, actions), values[rest],
+                flat.GetSubVector(at + states + actions, states), numbers[rest + 1] != 0.0)
             {
-                Truncated = ops.Equals(flat[rest + 2], ops.One),
-                Steps = (int)ops.ToDouble(flat[rest + 3]),
-                Priority = ops.ToDouble(flat[rest + 4]),
+                Truncated = numbers[rest + 2] != 0.0,
+                Steps = (int)numbers[rest + 3],
+                Priority = numbers[rest + 4],
                 NextLegalActions = marks == 0
                     ? null
-                    : Enumerable.Range(0, marks).Select(a => ops.Equals(flat[rest + Scalars + a], ops.One)).ToArray(),
+                    : Enumerable.Range(0, marks).Select(a => numbers[rest + Scalars + a] != 0.0).ToArray(),
             });
         }
 

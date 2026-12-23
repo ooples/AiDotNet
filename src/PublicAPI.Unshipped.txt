@@ -21088,8 +21088,6 @@ AiDotNet.Safety.WatermarkConfig.ImageWatermarkKey.set -> void
 AiDotNet.Models.Options.A3COptions<T>.OptimizerFactory.get -> System.Func<AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!>?
 AiDotNet.Models.Options.A3COptions<T>.OptimizerFactory.init -> void
 AiDotNet.Models.Options.CQLOptions<T>.TargetEntropy.get -> double?
-AiDotNet.Models.Options.DQNOptions<T>.OptimizerFactory.get -> System.Func<AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!>?
-AiDotNet.Models.Options.DQNOptions<T>.OptimizerFactory.set -> void
 AiDotNet.Models.Options.DreamerOptions<T>.ActorLearningRate.get -> T
 AiDotNet.Models.Options.DreamerOptions<T>.ActorLearningRate.init -> void
 AiDotNet.Models.Options.DreamerOptions<T>.FreeNats.get -> double
@@ -21106,8 +21104,6 @@ AiDotNet.Models.Options.MuZeroOptions<T>.OptimizerFactory.get -> System.Func<AiD
 AiDotNet.Models.Options.MuZeroOptions<T>.OptimizerFactory.init -> void
 AiDotNet.Models.Options.MuZeroOptions<T>.VisitTemperature.get -> double
 AiDotNet.Models.Options.MuZeroOptions<T>.VisitTemperature.init -> void
-AiDotNet.Models.Options.RainbowDQNOptions<T>.OptimizerFactory.get -> System.Func<AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!>?
-AiDotNet.Models.Options.RainbowDQNOptions<T>.OptimizerFactory.init -> void
 AiDotNet.Models.Options.SACOptions<T>.TargetEntropy.get -> double?
 AiDotNet.Models.Options.WorldModelsOptions<T>.ControllerEvaluationRollouts.get -> int
 AiDotNet.Models.Options.WorldModelsOptions<T>.ControllerEvaluationRollouts.init -> void
@@ -21117,7 +21113,6 @@ AiDotNet.Models.Options.WorldModelsOptions<T>.OptimizerFactory.get -> System.Fun
 AiDotNet.Models.Options.WorldModelsOptions<T>.OptimizerFactory.init -> void
 AiDotNet.Models.Options.WorldModelsOptions<T>.RNNSequenceLength.get -> int
 AiDotNet.Models.Options.WorldModelsOptions<T>.RNNSequenceLength.init -> void
-AiDotNet.NeuralNetworks.Layers.DuelingCombinationLayer<T>.DuelingCombinationLayer(int featureDim, int actionSize, int numAtoms = 1, int[]? valueHiddenWidths = null, int[]? advantageHiddenWidths = null, int? seed = null) -> void
 AiDotNet.NeuralNetworks.Layers.MultiHeadAttentionLayer<T>.AttentionDropoutRate.get -> double
 AiDotNet.NeuralNetworks.Layers.MultiHeadAttentionLayer<T>.ConfigureAttentionDropout(double dropoutRate) -> AiDotNet.NeuralNetworks.Layers.MultiHeadAttentionLayer<T>!
 AiDotNet.Optimizers.CMAESGeneration<T>
@@ -22067,7 +22062,6 @@ AiDotNet.ReinforcementLearning.Policies.DeterministicPolicy<T>.DeterministicPoli
 AiDotNet.ReinforcementLearning.Policies.DiscretePolicy<T>.DiscretePolicy(AiDotNet.Interfaces.INeuralNetwork<T>! policyNetwork, AiDotNet.ReinforcementLearning.Policies.DiscretePolicyOptions<T>! options) -> void
 AiDotNet.ReinforcementLearning.Policies.MixedPolicy<T>.MixedPolicy(AiDotNet.Interfaces.INeuralNetwork<T>! discreteNetwork, AiDotNet.Interfaces.INeuralNetwork<T>! continuousNetwork, AiDotNet.ReinforcementLearning.Policies.MixedPolicyOptions<T>! options) -> void
 AiDotNet.ReinforcementLearning.Policies.MultiModalPolicy<T>.MultiModalPolicy(AiDotNet.Interfaces.INeuralNetwork<T>! policyNetwork, AiDotNet.ReinforcementLearning.Policies.MultiModalPolicyOptions<T>! options) -> void
-AiDotNet.ReinforcementLearning.ReplayBuffers.PrioritizedReplayBuffer<T>.PrioritizedReplayBuffer(int capacity, int? seed = null) -> void
 override AiDotNet.Models.Options.AMSGradOptimizerOptions<T, TInput, TOutput>.MaxLearningRate.get -> double
 override AiDotNet.Models.Options.AMSGradOptimizerOptions<T, TInput, TOutput>.MaxLearningRate.set -> void
 override AiDotNet.Models.Options.AMSGradOptimizerOptions<T, TInput, TOutput>.MinLearningRate.get -> double
@@ -30280,3 +30274,468 @@ AiDotNet.Models.Options.OptimizationAlgorithmOptions<T, TInput, TOutput>.EarlySt
 *REMOVED*AiDotNet.Models.Options.KnowledgeDistillationOptions<T, TInput, TOutput>.TeacherModelType.set -> void
 *REMOVED*AiDotNet.Models.Options.OptimizationAlgorithmOptions<T, TInput, TOutput>.BadFitPatience.get -> int
 *REMOVED*AiDotNet.Models.Options.OptimizationAlgorithmOptions<T, TInput, TOutput>.BadFitPatience.set -> void
+*REMOVED*AiDotNet.Configuration.RLEarlyStoppingConfig<T>.RewardThreshold.get -> T?
+*REMOVED*AiDotNet.Configuration.RLTrainingOptions<T>.BatchSize.get -> int
+*REMOVED*AiDotNet.Configuration.RLTrainingOptions<T>.GradientSteps.get -> int
+*REMOVED*AiDotNet.Configuration.RLTrainingOptions<T>.TrainFrequency.get -> int
+*REMOVED*AiDotNet.Configuration.RLTrainingOptions<T>.WarmupSteps.get -> int
+*REMOVED*AiDotNet.Models.Options.CQLOptions<T>.ActionSize.get -> int
+*REMOVED*AiDotNet.Models.Options.CQLOptions<T>.ActionSize.set -> void
+*REMOVED*AiDotNet.Models.Options.CQLOptions<T>.BatchSize.get -> int
+*REMOVED*AiDotNet.Models.Options.CQLOptions<T>.BatchSize.set -> void
+*REMOVED*AiDotNet.Models.Options.CQLOptions<T>.BufferSize.get -> int
+*REMOVED*AiDotNet.Models.Options.CQLOptions<T>.BufferSize.set -> void
+*REMOVED*AiDotNet.Models.Options.CQLOptions<T>.DiscountFactor.get -> T
+*REMOVED*AiDotNet.Models.Options.CQLOptions<T>.DiscountFactor.set -> void
+*REMOVED*AiDotNet.Models.Options.CQLOptions<T>.GradientSteps.get -> int
+*REMOVED*AiDotNet.Models.Options.CQLOptions<T>.GradientSteps.set -> void
+*REMOVED*AiDotNet.Models.Options.CQLOptions<T>.StateSize.get -> int
+*REMOVED*AiDotNet.Models.Options.CQLOptions<T>.StateSize.set -> void
+*REMOVED*AiDotNet.Models.Options.CQLOptions<T>.TargetUpdateTau.get -> T
+*REMOVED*AiDotNet.Models.Options.CQLOptions<T>.TargetUpdateTau.set -> void
+*REMOVED*AiDotNet.Models.Options.DDPGOptions<T>.ActionSize.get -> int
+*REMOVED*AiDotNet.Models.Options.DDPGOptions<T>.ActionSize.set -> void
+*REMOVED*AiDotNet.Models.Options.DDPGOptions<T>.BatchSize.get -> int
+*REMOVED*AiDotNet.Models.Options.DDPGOptions<T>.BatchSize.set -> void
+*REMOVED*AiDotNet.Models.Options.DDPGOptions<T>.DiscountFactor.get -> T
+*REMOVED*AiDotNet.Models.Options.DDPGOptions<T>.DiscountFactor.set -> void
+*REMOVED*AiDotNet.Models.Options.DDPGOptions<T>.ReplayBufferSize.get -> int
+*REMOVED*AiDotNet.Models.Options.DDPGOptions<T>.ReplayBufferSize.set -> void
+*REMOVED*AiDotNet.Models.Options.DDPGOptions<T>.StateSize.get -> int
+*REMOVED*AiDotNet.Models.Options.DDPGOptions<T>.StateSize.set -> void
+*REMOVED*AiDotNet.Models.Options.DDPGOptions<T>.TargetUpdateTau.get -> T
+*REMOVED*AiDotNet.Models.Options.DDPGOptions<T>.TargetUpdateTau.set -> void
+*REMOVED*AiDotNet.Models.Options.DDPGOptions<T>.WarmupSteps.get -> int
+*REMOVED*AiDotNet.Models.Options.DDPGOptions<T>.WarmupSteps.set -> void
+*REMOVED*AiDotNet.Models.Options.DQNOptions<T>.ActionSize.get -> int
+*REMOVED*AiDotNet.Models.Options.DQNOptions<T>.ActionSize.set -> void
+*REMOVED*AiDotNet.Models.Options.DQNOptions<T>.BatchSize.get -> int
+*REMOVED*AiDotNet.Models.Options.DQNOptions<T>.BatchSize.set -> void
+*REMOVED*AiDotNet.Models.Options.DQNOptions<T>.DiscountFactor.get -> T
+*REMOVED*AiDotNet.Models.Options.DQNOptions<T>.DiscountFactor.set -> void
+*REMOVED*AiDotNet.Models.Options.DQNOptions<T>.EpsilonDecay.get -> double
+*REMOVED*AiDotNet.Models.Options.DQNOptions<T>.EpsilonDecay.set -> void
+*REMOVED*AiDotNet.Models.Options.DQNOptions<T>.EpsilonEnd.get -> double
+*REMOVED*AiDotNet.Models.Options.DQNOptions<T>.EpsilonEnd.set -> void
+*REMOVED*AiDotNet.Models.Options.DQNOptions<T>.EpsilonStart.get -> double
+*REMOVED*AiDotNet.Models.Options.DQNOptions<T>.EpsilonStart.set -> void
+*REMOVED*AiDotNet.Models.Options.DQNOptions<T>.LearningRate.get -> T
+*REMOVED*AiDotNet.Models.Options.DQNOptions<T>.LearningRate.set -> void
+*REMOVED*AiDotNet.Models.Options.DQNOptions<T>.LossFunction.get -> AiDotNet.Interfaces.ILossFunction<T>!
+*REMOVED*AiDotNet.Models.Options.DQNOptions<T>.LossFunction.set -> void
+*REMOVED*AiDotNet.Models.Options.DQNOptions<T>.ReplayBufferSize.get -> int
+*REMOVED*AiDotNet.Models.Options.DQNOptions<T>.ReplayBufferSize.set -> void
+*REMOVED*AiDotNet.Models.Options.DQNOptions<T>.StateSize.get -> int
+*REMOVED*AiDotNet.Models.Options.DQNOptions<T>.StateSize.set -> void
+*REMOVED*AiDotNet.Models.Options.DQNOptions<T>.TargetUpdateFrequency.get -> int
+*REMOVED*AiDotNet.Models.Options.DQNOptions<T>.TargetUpdateFrequency.set -> void
+*REMOVED*AiDotNet.Models.Options.DQNOptions<T>.WarmupSteps.get -> int
+*REMOVED*AiDotNet.Models.Options.DQNOptions<T>.WarmupSteps.set -> void
+*REMOVED*AiDotNet.Models.Options.DoubleDQNOptions<T>.ActionSize.get -> int
+*REMOVED*AiDotNet.Models.Options.DoubleDQNOptions<T>.ActionSize.set -> void
+*REMOVED*AiDotNet.Models.Options.DoubleDQNOptions<T>.BatchSize.get -> int
+*REMOVED*AiDotNet.Models.Options.DoubleDQNOptions<T>.BatchSize.set -> void
+*REMOVED*AiDotNet.Models.Options.DoubleDQNOptions<T>.DiscountFactor.get -> T
+*REMOVED*AiDotNet.Models.Options.DoubleDQNOptions<T>.DiscountFactor.set -> void
+*REMOVED*AiDotNet.Models.Options.DoubleDQNOptions<T>.EpsilonDecay.get -> double
+*REMOVED*AiDotNet.Models.Options.DoubleDQNOptions<T>.EpsilonDecay.set -> void
+*REMOVED*AiDotNet.Models.Options.DoubleDQNOptions<T>.EpsilonEnd.get -> double
+*REMOVED*AiDotNet.Models.Options.DoubleDQNOptions<T>.EpsilonEnd.set -> void
+*REMOVED*AiDotNet.Models.Options.DoubleDQNOptions<T>.EpsilonStart.get -> double
+*REMOVED*AiDotNet.Models.Options.DoubleDQNOptions<T>.EpsilonStart.set -> void
+*REMOVED*AiDotNet.Models.Options.DoubleDQNOptions<T>.LearningRate.get -> T
+*REMOVED*AiDotNet.Models.Options.DoubleDQNOptions<T>.LearningRate.set -> void
+*REMOVED*AiDotNet.Models.Options.DoubleDQNOptions<T>.LossFunction.get -> AiDotNet.Interfaces.ILossFunction<T>!
+*REMOVED*AiDotNet.Models.Options.DoubleDQNOptions<T>.LossFunction.set -> void
+*REMOVED*AiDotNet.Models.Options.DoubleDQNOptions<T>.ReplayBufferSize.get -> int
+*REMOVED*AiDotNet.Models.Options.DoubleDQNOptions<T>.ReplayBufferSize.set -> void
+*REMOVED*AiDotNet.Models.Options.DoubleDQNOptions<T>.StateSize.get -> int
+*REMOVED*AiDotNet.Models.Options.DoubleDQNOptions<T>.StateSize.set -> void
+*REMOVED*AiDotNet.Models.Options.DoubleDQNOptions<T>.TargetUpdateFrequency.get -> int
+*REMOVED*AiDotNet.Models.Options.DoubleDQNOptions<T>.TargetUpdateFrequency.set -> void
+*REMOVED*AiDotNet.Models.Options.DoubleDQNOptions<T>.WarmupSteps.get -> int
+*REMOVED*AiDotNet.Models.Options.DoubleDQNOptions<T>.WarmupSteps.set -> void
+*REMOVED*AiDotNet.Models.Options.DuelingDQNOptions<T>.ActionSize.get -> int
+*REMOVED*AiDotNet.Models.Options.DuelingDQNOptions<T>.ActionSize.set -> void
+*REMOVED*AiDotNet.Models.Options.DuelingDQNOptions<T>.BatchSize.get -> int
+*REMOVED*AiDotNet.Models.Options.DuelingDQNOptions<T>.BatchSize.set -> void
+*REMOVED*AiDotNet.Models.Options.DuelingDQNOptions<T>.DiscountFactor.get -> T
+*REMOVED*AiDotNet.Models.Options.DuelingDQNOptions<T>.DiscountFactor.set -> void
+*REMOVED*AiDotNet.Models.Options.DuelingDQNOptions<T>.EpsilonDecay.get -> double
+*REMOVED*AiDotNet.Models.Options.DuelingDQNOptions<T>.EpsilonDecay.set -> void
+*REMOVED*AiDotNet.Models.Options.DuelingDQNOptions<T>.EpsilonEnd.get -> double
+*REMOVED*AiDotNet.Models.Options.DuelingDQNOptions<T>.EpsilonEnd.set -> void
+*REMOVED*AiDotNet.Models.Options.DuelingDQNOptions<T>.EpsilonStart.get -> double
+*REMOVED*AiDotNet.Models.Options.DuelingDQNOptions<T>.EpsilonStart.set -> void
+*REMOVED*AiDotNet.Models.Options.DuelingDQNOptions<T>.LearningRate.get -> T
+*REMOVED*AiDotNet.Models.Options.DuelingDQNOptions<T>.LearningRate.set -> void
+*REMOVED*AiDotNet.Models.Options.DuelingDQNOptions<T>.LossFunction.get -> AiDotNet.Interfaces.ILossFunction<T>!
+*REMOVED*AiDotNet.Models.Options.DuelingDQNOptions<T>.LossFunction.set -> void
+*REMOVED*AiDotNet.Models.Options.DuelingDQNOptions<T>.ReplayBufferSize.get -> int
+*REMOVED*AiDotNet.Models.Options.DuelingDQNOptions<T>.ReplayBufferSize.set -> void
+*REMOVED*AiDotNet.Models.Options.DuelingDQNOptions<T>.StateSize.get -> int
+*REMOVED*AiDotNet.Models.Options.DuelingDQNOptions<T>.StateSize.set -> void
+*REMOVED*AiDotNet.Models.Options.DuelingDQNOptions<T>.TargetUpdateFrequency.get -> int
+*REMOVED*AiDotNet.Models.Options.DuelingDQNOptions<T>.TargetUpdateFrequency.set -> void
+*REMOVED*AiDotNet.Models.Options.DuelingDQNOptions<T>.WarmupSteps.get -> int
+*REMOVED*AiDotNet.Models.Options.DuelingDQNOptions<T>.WarmupSteps.set -> void
+*REMOVED*AiDotNet.Models.Options.IQLOptions<T>.ActionSize.get -> int
+*REMOVED*AiDotNet.Models.Options.IQLOptions<T>.ActionSize.set -> void
+*REMOVED*AiDotNet.Models.Options.IQLOptions<T>.BatchSize.get -> int
+*REMOVED*AiDotNet.Models.Options.IQLOptions<T>.BatchSize.set -> void
+*REMOVED*AiDotNet.Models.Options.IQLOptions<T>.BufferSize.get -> int
+*REMOVED*AiDotNet.Models.Options.IQLOptions<T>.BufferSize.set -> void
+*REMOVED*AiDotNet.Models.Options.IQLOptions<T>.DiscountFactor.get -> T
+*REMOVED*AiDotNet.Models.Options.IQLOptions<T>.DiscountFactor.set -> void
+*REMOVED*AiDotNet.Models.Options.IQLOptions<T>.StateSize.get -> int
+*REMOVED*AiDotNet.Models.Options.IQLOptions<T>.StateSize.set -> void
+*REMOVED*AiDotNet.Models.Options.IQLOptions<T>.TargetUpdateTau.get -> T
+*REMOVED*AiDotNet.Models.Options.IQLOptions<T>.TargetUpdateTau.set -> void
+*REMOVED*AiDotNet.Models.Options.IQLOptions<T>.Validate() -> void
+*REMOVED*AiDotNet.Models.Options.RainbowDQNOptions<T>.ActionSize.get -> int
+*REMOVED*AiDotNet.Models.Options.RainbowDQNOptions<T>.ActionSize.init -> void
+*REMOVED*AiDotNet.Models.Options.RainbowDQNOptions<T>.AdvantageStreamLayers.init -> void
+*REMOVED*AiDotNet.Models.Options.RainbowDQNOptions<T>.NSteps.init -> void
+*REMOVED*AiDotNet.Models.Options.RainbowDQNOptions<T>.NoisyNetSigma.init -> void
+*REMOVED*AiDotNet.Models.Options.RainbowDQNOptions<T>.NumAtoms.init -> void
+*REMOVED*AiDotNet.Models.Options.RainbowDQNOptions<T>.PriorityAlpha.get -> double
+*REMOVED*AiDotNet.Models.Options.RainbowDQNOptions<T>.PriorityAlpha.init -> void
+*REMOVED*AiDotNet.Models.Options.RainbowDQNOptions<T>.PriorityBeta.get -> double
+*REMOVED*AiDotNet.Models.Options.RainbowDQNOptions<T>.PriorityBeta.init -> void
+*REMOVED*AiDotNet.Models.Options.RainbowDQNOptions<T>.PriorityBetaIncrement.get -> double
+*REMOVED*AiDotNet.Models.Options.RainbowDQNOptions<T>.PriorityBetaIncrement.init -> void
+*REMOVED*AiDotNet.Models.Options.RainbowDQNOptions<T>.PriorityEpsilon.get -> double
+*REMOVED*AiDotNet.Models.Options.RainbowDQNOptions<T>.PriorityEpsilon.init -> void
+*REMOVED*AiDotNet.Models.Options.RainbowDQNOptions<T>.SharedLayers.init -> void
+*REMOVED*AiDotNet.Models.Options.RainbowDQNOptions<T>.StateSize.get -> int
+*REMOVED*AiDotNet.Models.Options.RainbowDQNOptions<T>.StateSize.init -> void
+*REMOVED*AiDotNet.Models.Options.RainbowDQNOptions<T>.UseDistributional.init -> void
+*REMOVED*AiDotNet.Models.Options.RainbowDQNOptions<T>.UseNoisyNetworks.init -> void
+*REMOVED*AiDotNet.Models.Options.RainbowDQNOptions<T>.VMax.init -> void
+*REMOVED*AiDotNet.Models.Options.RainbowDQNOptions<T>.VMin.init -> void
+*REMOVED*AiDotNet.Models.Options.RainbowDQNOptions<T>.ValueStreamLayers.init -> void
+*REMOVED*AiDotNet.Models.Options.SACOptions<T>.ActionSize.get -> int
+*REMOVED*AiDotNet.Models.Options.SACOptions<T>.ActionSize.set -> void
+*REMOVED*AiDotNet.Models.Options.SACOptions<T>.BatchSize.get -> int
+*REMOVED*AiDotNet.Models.Options.SACOptions<T>.BatchSize.set -> void
+*REMOVED*AiDotNet.Models.Options.SACOptions<T>.DiscountFactor.get -> T
+*REMOVED*AiDotNet.Models.Options.SACOptions<T>.DiscountFactor.set -> void
+*REMOVED*AiDotNet.Models.Options.SACOptions<T>.GradientSteps.get -> int
+*REMOVED*AiDotNet.Models.Options.SACOptions<T>.GradientSteps.set -> void
+*REMOVED*AiDotNet.Models.Options.SACOptions<T>.ReplayBufferSize.get -> int
+*REMOVED*AiDotNet.Models.Options.SACOptions<T>.ReplayBufferSize.set -> void
+*REMOVED*AiDotNet.Models.Options.SACOptions<T>.StateSize.get -> int
+*REMOVED*AiDotNet.Models.Options.SACOptions<T>.StateSize.set -> void
+*REMOVED*AiDotNet.Models.Options.SACOptions<T>.TargetUpdateTau.get -> T
+*REMOVED*AiDotNet.Models.Options.SACOptions<T>.TargetUpdateTau.set -> void
+*REMOVED*AiDotNet.Models.Options.SACOptions<T>.WarmupSteps.get -> int
+*REMOVED*AiDotNet.Models.Options.SACOptions<T>.WarmupSteps.set -> void
+*REMOVED*AiDotNet.Models.Options.TD3Options<T>.ActionSize.get -> int
+*REMOVED*AiDotNet.Models.Options.TD3Options<T>.ActionSize.init -> void
+*REMOVED*AiDotNet.Models.Options.TD3Options<T>.ActorHiddenLayers.init -> void
+*REMOVED*AiDotNet.Models.Options.TD3Options<T>.ActorLearningRate.init -> void
+*REMOVED*AiDotNet.Models.Options.TD3Options<T>.CriticHiddenLayers.init -> void
+*REMOVED*AiDotNet.Models.Options.TD3Options<T>.CriticLearningRate.init -> void
+*REMOVED*AiDotNet.Models.Options.TD3Options<T>.CriticLossFunction.init -> void
+*REMOVED*AiDotNet.Models.Options.TD3Options<T>.ExplorationNoise.init -> void
+*REMOVED*AiDotNet.Models.Options.TD3Options<T>.PolicyUpdateFrequency.init -> void
+*REMOVED*AiDotNet.Models.Options.TD3Options<T>.StateSize.get -> int
+*REMOVED*AiDotNet.Models.Options.TD3Options<T>.StateSize.init -> void
+*REMOVED*AiDotNet.Models.Options.TD3Options<T>.TargetNoiseClip.init -> void
+*REMOVED*AiDotNet.Models.Options.TD3Options<T>.TargetPolicyNoise.init -> void
+*REMOVED*AiDotNet.Models.Options.TD3Options<T>.TargetUpdateTau.get -> T
+*REMOVED*AiDotNet.Models.Options.TD3Options<T>.TargetUpdateTau.init -> void
+*REMOVED*AiDotNet.ReinforcementLearning.Agents.CQL.CQLAgent<T>.ComputeGradients(AiDotNet.Tensors.LinearAlgebra.Vector<T>! input, AiDotNet.Tensors.LinearAlgebra.Vector<T>! target, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+*REMOVED*AiDotNet.ReinforcementLearning.Agents.CQL.CQLAgent<T>.PredictAsync(AiDotNet.Tensors.LinearAlgebra.Vector<T>! input) -> System.Threading.Tasks.Task<AiDotNet.Tensors.LinearAlgebra.Vector<T>!>!
+*REMOVED*AiDotNet.ReinforcementLearning.Agents.CQL.CQLAgent<T>.TrainAsync() -> System.Threading.Tasks.Task!
+*REMOVED*AiDotNet.ReinforcementLearning.Agents.DDPG.DDPGAgent<T>.ComputeGradients(AiDotNet.Tensors.LinearAlgebra.Vector<T>! input, AiDotNet.Tensors.LinearAlgebra.Vector<T>! target, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+*REMOVED*AiDotNet.ReinforcementLearning.Agents.DQN.DQNAgent<T>.ComputeGradients(AiDotNet.Tensors.LinearAlgebra.Vector<T>! input, AiDotNet.Tensors.LinearAlgebra.Vector<T>! target, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+*REMOVED*AiDotNet.ReinforcementLearning.Agents.DoubleDQN.DoubleDQNAgent<T>.ComputeGradients(AiDotNet.Tensors.LinearAlgebra.Vector<T>! input, AiDotNet.Tensors.LinearAlgebra.Vector<T>! target, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+*REMOVED*AiDotNet.ReinforcementLearning.Agents.IQL.IQLAgent<T>.ComputeGradients(AiDotNet.Tensors.LinearAlgebra.Vector<T>! input, AiDotNet.Tensors.LinearAlgebra.Vector<T>! target, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+*REMOVED*AiDotNet.ReinforcementLearning.Agents.IQL.IQLAgent<T>.PredictAsync(AiDotNet.Tensors.LinearAlgebra.Vector<T>! input) -> System.Threading.Tasks.Task<AiDotNet.Tensors.LinearAlgebra.Vector<T>!>!
+*REMOVED*AiDotNet.ReinforcementLearning.Agents.IQL.IQLAgent<T>.TrainAsync() -> System.Threading.Tasks.Task!
+*REMOVED*AiDotNet.ReinforcementLearning.Agents.Rainbow.RainbowDQNAgent<T>.ComputeGradients(AiDotNet.Tensors.LinearAlgebra.Vector<T>! input, AiDotNet.Tensors.LinearAlgebra.Vector<T>! target, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+*REMOVED*AiDotNet.ReinforcementLearning.Agents.SAC.SACAgent<T>.ComputeGradients(AiDotNet.Tensors.LinearAlgebra.Vector<T>! input, AiDotNet.Tensors.LinearAlgebra.Vector<T>! target, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+*REMOVED*AiDotNet.ReinforcementLearning.Agents.TD3.TD3Agent<T>.ComputeGradients(AiDotNet.Tensors.LinearAlgebra.Vector<T>! input, AiDotNet.Tensors.LinearAlgebra.Vector<T>! target, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+*REMOVED*AiDotNet.ReinforcementLearning.Agents.TD3.TD3Agent<T>.PredictAsync(AiDotNet.Tensors.LinearAlgebra.Vector<T>! input) -> System.Threading.Tasks.Task<AiDotNet.Tensors.LinearAlgebra.Vector<T>!>!
+*REMOVED*AiDotNet.ReinforcementLearning.Agents.TD3.TD3Agent<T>.TrainAsync() -> System.Threading.Tasks.Task!
+*REMOVED*AiDotNet.ReinforcementLearning.Environments.DeterministicBanditEnvironment<T>.DeterministicBanditEnvironment(int actionSpaceSize = 10, int observationSpaceDimension = 1, int maxSteps = 100, int seed = 42) -> void
+*REMOVED*AiDotNet.ReinforcementLearning.Policies.Exploration.BoltzmannExploration<T>.BoltzmannExploration(double temperatureStart = 1, double temperatureEnd = 0.01, double temperatureDecay = 0.995) -> void
+*REMOVED*AiDotNet.ReinforcementLearning.ReplayBuffers.PrioritizedReplayBuffer<T>.Sample(int batchSize, double alpha, double beta) -> (System.Collections.Generic.List<(AiDotNet.Tensors.LinearAlgebra.Vector<T>! state, AiDotNet.Tensors.LinearAlgebra.Vector<T>! action, T reward, AiDotNet.Tensors.LinearAlgebra.Vector<T>! nextState, bool done)>! batch, System.Collections.Generic.List<int>! indices, System.Collections.Generic.List<double>! weights)
+*REMOVED*AiDotNet.ReinforcementLearning.ReplayBuffers.ReplayBuffer<T>
+*REMOVED*AiDotNet.ReinforcementLearning.ReplayBuffers.ReplayBuffer<T>.Add(AiDotNet.ReinforcementLearning.ReplayBuffers.Experience<T>! experience) -> void
+*REMOVED*AiDotNet.ReinforcementLearning.ReplayBuffers.ReplayBuffer<T>.Clear() -> void
+*REMOVED*AiDotNet.ReinforcementLearning.ReplayBuffers.ReplayBuffer<T>.Count.get -> int
+*REMOVED*AiDotNet.ReinforcementLearning.ReplayBuffers.ReplayBuffer<T>.ReplayBuffer() -> void
+*REMOVED*AiDotNet.ReinforcementLearning.ReplayBuffers.ReplayBuffer<T>.ReplayBuffer(int capacity, int? seed = null) -> void
+*REMOVED*AiDotNet.ReinforcementLearning.ReplayBuffers.ReplayBuffer<T>.Sample(int batchSize) -> System.Collections.Generic.List<AiDotNet.ReinforcementLearning.ReplayBuffers.Experience<T>!>!
+*REMOVED*AiDotNet.ReinforcementLearning.ReplayBuffers.UniformReplayBuffer<T, TState, TAction>.UniformReplayBuffer(int capacity, int? seed = null) -> void
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.CQL.CQLAgent<T>.ApplyGradients(AiDotNet.Tensors.LinearAlgebra.Vector<T>! gradients, T learningRate) -> void
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.CQL.CQLAgent<T>.FeatureCount.get -> int
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.CQL.CQLAgent<T>.GetModelMetadata() -> AiDotNet.Models.ModelMetadata<T>!
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.CQL.CQLAgent<T>.GetOptions() -> AiDotNet.Models.Options.ModelOptions!
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.CQL.CQLAgent<T>.LoadModel(string! filepath) -> void
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.CQL.CQLAgent<T>.Predict(AiDotNet.Tensors.LinearAlgebra.Vector<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.CQL.CQLAgent<T>.RegisterGeneratedParameterComponents(AiDotNet.Models.Parameters.ParameterComponentRegistry<T>! registry) -> void
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.CQL.CQLAgent<T>.ResetEpisode() -> void
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.CQL.CQLAgent<T>.SaveModel(string! filepath) -> void
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.CQL.CQLAgent<T>.StoreExperience(AiDotNet.Tensors.LinearAlgebra.Vector<T>! state, AiDotNet.Tensors.LinearAlgebra.Vector<T>! action, T reward, AiDotNet.Tensors.LinearAlgebra.Vector<T>! nextState, bool done) -> void
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.CQL.CQLAgent<T>.Train() -> T
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.DDPG.DDPGAgent<T>.ApplyGradients(AiDotNet.Tensors.LinearAlgebra.Vector<T>! gradients, T learningRate) -> void
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.DDPG.DDPGAgent<T>.FeatureCount.get -> int
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.DDPG.DDPGAgent<T>.GetMetrics() -> System.Collections.Generic.Dictionary<string!, T>!
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.DDPG.DDPGAgent<T>.GetModelMetadata() -> AiDotNet.Models.ModelMetadata<T>!
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.DDPG.DDPGAgent<T>.GetOptions() -> AiDotNet.Models.Options.ModelOptions!
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.DDPG.DDPGAgent<T>.LoadModel(string! filepath) -> void
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.DDPG.DDPGAgent<T>.RegisterGeneratedParameterComponents(AiDotNet.Models.Parameters.ParameterComponentRegistry<T>! registry) -> void
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.DDPG.DDPGAgent<T>.SaveModel(string! filepath) -> void
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.DDPG.DDPGAgent<T>.StoreExperience(AiDotNet.Tensors.LinearAlgebra.Vector<T>! state, AiDotNet.Tensors.LinearAlgebra.Vector<T>! action, T reward, AiDotNet.Tensors.LinearAlgebra.Vector<T>! nextState, bool done) -> void
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.DDPG.DDPGAgent<T>.Train() -> T
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.DDPG.DDPGAgent<T>.Train(AiDotNet.Tensors.LinearAlgebra.Vector<T>! state, AiDotNet.Tensors.LinearAlgebra.Vector<T>! target) -> void
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.DQN.DQNAgent<T>.ApplyGradients(AiDotNet.Tensors.LinearAlgebra.Vector<T>! gradients, T learningRate) -> void
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.DQN.DQNAgent<T>.FeatureCount.get -> int
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.DQN.DQNAgent<T>.GetMetrics() -> System.Collections.Generic.Dictionary<string!, T>!
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.DQN.DQNAgent<T>.GetModelMetadata() -> AiDotNet.Models.ModelMetadata<T>!
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.DQN.DQNAgent<T>.GetOptions() -> AiDotNet.Models.Options.ModelOptions!
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.DQN.DQNAgent<T>.LoadModel(string! filepath) -> void
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.DQN.DQNAgent<T>.OnParametersRestored() -> void
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.DQN.DQNAgent<T>.RegisterComponents() -> void
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.DQN.DQNAgent<T>.RegisterGeneratedParameterComponents(AiDotNet.Models.Parameters.ParameterComponentRegistry<T>! registry) -> void
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.DQN.DQNAgent<T>.SaveModel(string! filepath) -> void
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.DQN.DQNAgent<T>.SelectAction(AiDotNet.Tensors.LinearAlgebra.Vector<T>! state, bool training = true) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.DQN.DQNAgent<T>.StoreExperience(AiDotNet.Tensors.LinearAlgebra.Vector<T>! state, AiDotNet.Tensors.LinearAlgebra.Vector<T>! action, T reward, AiDotNet.Tensors.LinearAlgebra.Vector<T>! nextState, bool done) -> void
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.DQN.DQNAgent<T>.Train() -> T
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.DoubleDQN.DoubleDQNAgent<T>.ApplyGradients(AiDotNet.Tensors.LinearAlgebra.Vector<T>! gradients, T learningRate) -> void
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.DoubleDQN.DoubleDQNAgent<T>.FeatureCount.get -> int
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.DoubleDQN.DoubleDQNAgent<T>.GetMetrics() -> System.Collections.Generic.Dictionary<string!, T>!
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.DoubleDQN.DoubleDQNAgent<T>.GetModelMetadata() -> AiDotNet.Models.ModelMetadata<T>!
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.DoubleDQN.DoubleDQNAgent<T>.GetOptions() -> AiDotNet.Models.Options.ModelOptions!
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.DoubleDQN.DoubleDQNAgent<T>.LoadModel(string! filepath) -> void
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.DoubleDQN.DoubleDQNAgent<T>.OnParametersRestored() -> void
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.DoubleDQN.DoubleDQNAgent<T>.RegisterComponents() -> void
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.DoubleDQN.DoubleDQNAgent<T>.RegisterGeneratedParameterComponents(AiDotNet.Models.Parameters.ParameterComponentRegistry<T>! registry) -> void
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.DoubleDQN.DoubleDQNAgent<T>.SaveModel(string! filepath) -> void
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.DoubleDQN.DoubleDQNAgent<T>.SelectAction(AiDotNet.Tensors.LinearAlgebra.Vector<T>! state, bool training = true) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.DoubleDQN.DoubleDQNAgent<T>.StoreExperience(AiDotNet.Tensors.LinearAlgebra.Vector<T>! state, AiDotNet.Tensors.LinearAlgebra.Vector<T>! action, T reward, AiDotNet.Tensors.LinearAlgebra.Vector<T>! nextState, bool done) -> void
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.DoubleDQN.DoubleDQNAgent<T>.Train() -> T
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.DuelingDQN.DuelingDQNAgent<T>.Dispose() -> void
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.DuelingDQN.DuelingDQNAgent<T>.FeatureCount.get -> int
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.DuelingDQN.DuelingDQNAgent<T>.GetMetrics() -> System.Collections.Generic.Dictionary<string!, T>!
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.DuelingDQN.DuelingDQNAgent<T>.GetModelMetadata() -> AiDotNet.Models.ModelMetadata<T>!
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.DuelingDQN.DuelingDQNAgent<T>.GetOptions() -> AiDotNet.Models.Options.ModelOptions!
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.DuelingDQN.DuelingDQNAgent<T>.LoadModel(string! filepath) -> void
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.DuelingDQN.DuelingDQNAgent<T>.RegisterComponents() -> void
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.DuelingDQN.DuelingDQNAgent<T>.RegisterGeneratedParameterComponents(AiDotNet.Models.Parameters.ParameterComponentRegistry<T>! registry) -> void
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.DuelingDQN.DuelingDQNAgent<T>.SaveModel(string! filepath) -> void
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.DuelingDQN.DuelingDQNAgent<T>.SelectAction(AiDotNet.Tensors.LinearAlgebra.Vector<T>! state, bool training = true) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.DuelingDQN.DuelingDQNAgent<T>.StoreExperience(AiDotNet.Tensors.LinearAlgebra.Vector<T>! state, AiDotNet.Tensors.LinearAlgebra.Vector<T>! action, T reward, AiDotNet.Tensors.LinearAlgebra.Vector<T>! nextState, bool done) -> void
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.DuelingDQN.DuelingDQNAgent<T>.Train() -> T
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.IQL.IQLAgent<T>.ApplyGradients(AiDotNet.Tensors.LinearAlgebra.Vector<T>! gradients, T learningRate) -> void
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.IQL.IQLAgent<T>.FeatureCount.get -> int
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.IQL.IQLAgent<T>.GetMetrics() -> System.Collections.Generic.Dictionary<string!, T>!
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.IQL.IQLAgent<T>.GetModelMetadata() -> AiDotNet.Models.ModelMetadata<T>!
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.IQL.IQLAgent<T>.GetOptions() -> AiDotNet.Models.Options.ModelOptions!
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.IQL.IQLAgent<T>.LoadModel(string! filepath) -> void
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.IQL.IQLAgent<T>.Predict(AiDotNet.Tensors.LinearAlgebra.Vector<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.IQL.IQLAgent<T>.RegisterGeneratedParameterComponents(AiDotNet.Models.Parameters.ParameterComponentRegistry<T>! registry) -> void
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.IQL.IQLAgent<T>.ResetEpisode() -> void
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.IQL.IQLAgent<T>.SaveModel(string! filepath) -> void
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.IQL.IQLAgent<T>.StoreExperience(AiDotNet.Tensors.LinearAlgebra.Vector<T>! state, AiDotNet.Tensors.LinearAlgebra.Vector<T>! action, T reward, AiDotNet.Tensors.LinearAlgebra.Vector<T>! nextState, bool done) -> void
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.IQL.IQLAgent<T>.Train() -> T
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.Rainbow.RainbowDQNAgent<T>.ApplyGradients(AiDotNet.Tensors.LinearAlgebra.Vector<T>! gradients, T learningRate) -> void
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.Rainbow.RainbowDQNAgent<T>.FeatureCount.get -> int
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.Rainbow.RainbowDQNAgent<T>.GetMetrics() -> System.Collections.Generic.Dictionary<string!, T>!
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.Rainbow.RainbowDQNAgent<T>.GetModelMetadata() -> AiDotNet.Models.ModelMetadata<T>!
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.Rainbow.RainbowDQNAgent<T>.LoadModel(string! filepath) -> void
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.Rainbow.RainbowDQNAgent<T>.OnParametersRestored() -> void
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.Rainbow.RainbowDQNAgent<T>.RegisterComponents() -> void
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.Rainbow.RainbowDQNAgent<T>.RegisterGeneratedParameterComponents(AiDotNet.Models.Parameters.ParameterComponentRegistry<T>! registry) -> void
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.Rainbow.RainbowDQNAgent<T>.SaveModel(string! filepath) -> void
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.Rainbow.RainbowDQNAgent<T>.SelectAction(AiDotNet.Tensors.LinearAlgebra.Vector<T>! state, bool training = true) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.Rainbow.RainbowDQNAgent<T>.StoreExperience(AiDotNet.Tensors.LinearAlgebra.Vector<T>! state, AiDotNet.Tensors.LinearAlgebra.Vector<T>! action, T reward, AiDotNet.Tensors.LinearAlgebra.Vector<T>! nextState, bool done) -> void
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.Rainbow.RainbowDQNAgent<T>.Train() -> T
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.SAC.SACAgent<T>.ApplyGradients(AiDotNet.Tensors.LinearAlgebra.Vector<T>! gradients, T learningRate) -> void
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.SAC.SACAgent<T>.FeatureCount.get -> int
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.SAC.SACAgent<T>.GetModelMetadata() -> AiDotNet.Models.ModelMetadata<T>!
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.SAC.SACAgent<T>.GetOptions() -> AiDotNet.Models.Options.ModelOptions!
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.SAC.SACAgent<T>.LoadModel(string! filepath) -> void
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.SAC.SACAgent<T>.RegisterGeneratedParameterComponents(AiDotNet.Models.Parameters.ParameterComponentRegistry<T>! registry) -> void
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.SAC.SACAgent<T>.SaveModel(string! filepath) -> void
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.SAC.SACAgent<T>.StoreExperience(AiDotNet.Tensors.LinearAlgebra.Vector<T>! state, AiDotNet.Tensors.LinearAlgebra.Vector<T>! action, T reward, AiDotNet.Tensors.LinearAlgebra.Vector<T>! nextState, bool done) -> void
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.SAC.SACAgent<T>.Train() -> T
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.TD3.TD3Agent<T>.ApplyGradients(AiDotNet.Tensors.LinearAlgebra.Vector<T>! gradients, T learningRate) -> void
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.TD3.TD3Agent<T>.FeatureCount.get -> int
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.TD3.TD3Agent<T>.GetMetrics() -> System.Collections.Generic.Dictionary<string!, T>!
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.TD3.TD3Agent<T>.GetModelMetadata() -> AiDotNet.Models.ModelMetadata<T>!
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.TD3.TD3Agent<T>.LoadModel(string! filepath) -> void
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.TD3.TD3Agent<T>.Predict(AiDotNet.Tensors.LinearAlgebra.Vector<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.TD3.TD3Agent<T>.ResetEpisode() -> void
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.TD3.TD3Agent<T>.SaveModel(string! filepath) -> void
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.TD3.TD3Agent<T>.StoreExperience(AiDotNet.Tensors.LinearAlgebra.Vector<T>! state, AiDotNet.Tensors.LinearAlgebra.Vector<T>! action, T reward, AiDotNet.Tensors.LinearAlgebra.Vector<T>! nextState, bool done) -> void
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.TD3.TD3Agent<T>.Train() -> T
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.TD3.TD3Agent<T>.Train(AiDotNet.Tensors.LinearAlgebra.Vector<T>! state, AiDotNet.Tensors.LinearAlgebra.Vector<T>! target) -> void
+AiDotNet.Configuration.RLCheckpointConfig.ResumeFromLatest.get -> bool
+AiDotNet.Configuration.RLCheckpointConfig.ResumeFromLatest.set -> void
+AiDotNet.Configuration.RLEarlyStoppingConfig<T>.RewardThreshold.get -> double?
+AiDotNet.Configuration.RLEpisodeMetrics<T>.EvaluationReward.get -> double?
+AiDotNet.Configuration.RLEpisodeMetrics<T>.EvaluationReward.init -> void
+AiDotNet.Configuration.RLTrainingOptions<T>.BatchSize.get -> int?
+AiDotNet.Configuration.RLTrainingOptions<T>.GradientSteps.get -> int?
+AiDotNet.Configuration.RLTrainingOptions<T>.TrainFrequency.get -> int?
+AiDotNet.Configuration.RLTrainingOptions<T>.WarmupSteps.get -> int?
+AiDotNet.Models.Options.CQLOptions<T>.BehaviorCloningSteps.get -> int
+AiDotNet.Models.Options.CQLOptions<T>.BehaviorCloningSteps.set -> void
+AiDotNet.Models.Options.CQLOptions<T>.CQLOptions(AiDotNet.Models.Options.CQLOptions<T>! other) -> void
+AiDotNet.Models.Options.DDPGOptions<T>.CriticWeightDecay.get -> double
+AiDotNet.Models.Options.DDPGOptions<T>.CriticWeightDecay.set -> void
+AiDotNet.Models.Options.DDPGOptions<T>.DDPGOptions(AiDotNet.Models.Options.DDPGOptions<T>! other) -> void
+AiDotNet.Models.Options.DDPGOptions<T>.ExplorationNoiseTheta.get -> double
+AiDotNet.Models.Options.DDPGOptions<T>.ExplorationNoiseTheta.set -> void
+AiDotNet.Models.Options.DDPGOptions<T>.ExplorationNoiseTimeStep.get -> double
+AiDotNet.Models.Options.DDPGOptions<T>.ExplorationNoiseTimeStep.set -> void
+AiDotNet.Models.Options.DDPGOptions<T>.OutputWeightRange.get -> double
+AiDotNet.Models.Options.DDPGOptions<T>.OutputWeightRange.set -> void
+AiDotNet.Models.Options.DeepQOptions<T>
+AiDotNet.Models.Options.DeepQOptions<T>.DeepQOptions() -> void
+AiDotNet.Models.Options.DeepQOptions<T>.DeepQOptions(AiDotNet.Models.Options.DeepQOptions<T>! other) -> void
+AiDotNet.Models.Options.DeepQOptions<T>.EpsilonDecay.get -> double?
+AiDotNet.Models.Options.DeepQOptions<T>.EpsilonDecay.set -> void
+AiDotNet.Models.Options.DeepQOptions<T>.EpsilonDecaySteps.get -> int
+AiDotNet.Models.Options.DeepQOptions<T>.EpsilonDecaySteps.set -> void
+AiDotNet.Models.Options.DeepQOptions<T>.EpsilonDecayType.get -> AiDotNet.Configuration.ExplorationDecayType
+AiDotNet.Models.Options.DeepQOptions<T>.EpsilonDecayType.set -> void
+AiDotNet.Models.Options.DeepQOptions<T>.EpsilonEnd.get -> double
+AiDotNet.Models.Options.DeepQOptions<T>.EpsilonEnd.set -> void
+AiDotNet.Models.Options.DeepQOptions<T>.EpsilonStart.get -> double
+AiDotNet.Models.Options.DeepQOptions<T>.EpsilonStart.set -> void
+AiDotNet.Models.Options.DeepQOptions<T>.LearningRate.get -> T
+AiDotNet.Models.Options.DeepQOptions<T>.LearningRate.set -> void
+AiDotNet.Models.Options.DeepQOptions<T>.LossFunction.get -> AiDotNet.Interfaces.ILossFunction<T>!
+AiDotNet.Models.Options.DeepQOptions<T>.LossFunction.set -> void
+AiDotNet.Models.Options.DeepQOptions<T>.MaxGradientNorm.get -> double
+AiDotNet.Models.Options.DeepQOptions<T>.MaxGradientNorm.set -> void
+AiDotNet.Models.Options.DeepQOptions<T>.OptimizerFactory.get -> System.Func<AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!>?
+AiDotNet.Models.Options.DeepQOptions<T>.OptimizerFactory.set -> void
+AiDotNet.Models.Options.DeepQOptions<T>.SumLossOverBatch.get -> bool
+AiDotNet.Models.Options.DeepQOptions<T>.SumLossOverBatch.set -> void
+AiDotNet.Models.Options.DeepQOptions<T>.TargetUpdateFrequency.get -> int
+AiDotNet.Models.Options.DeepQOptions<T>.TargetUpdateFrequency.set -> void
+AiDotNet.Models.Options.DoubleDQNOptions<T>.DoubleDQNOptions(AiDotNet.Models.Options.DoubleDQNOptions<T>! other) -> void
+AiDotNet.Models.Options.DuelingDQNOptions<T>.DuelingDQNOptions(AiDotNet.Models.Options.DuelingDQNOptions<T>! other) -> void
+AiDotNet.Models.Options.DuelingDQNOptions<T>.SharedGradientScale.get -> double
+AiDotNet.Models.Options.DuelingDQNOptions<T>.SharedGradientScale.set -> void
+AiDotNet.Models.Options.IQLOptions<T>.IQLOptions(AiDotNet.Models.Options.IQLOptions<T>! other) -> void
+AiDotNet.Models.Options.IQLOptions<T>.MaxAdvantageWeight.get -> double
+AiDotNet.Models.Options.IQLOptions<T>.MaxAdvantageWeight.set -> void
+AiDotNet.Models.Options.IQLOptions<T>.PolicyDecaySteps.get -> int
+AiDotNet.Models.Options.IQLOptions<T>.PolicyDecaySteps.set -> void
+AiDotNet.Models.Options.OffPolicyAgentOptions<T>
+AiDotNet.Models.Options.OffPolicyAgentOptions<T>.ActionSize.get -> int
+AiDotNet.Models.Options.OffPolicyAgentOptions<T>.ActionSize.set -> void
+AiDotNet.Models.Options.OffPolicyAgentOptions<T>.BatchSize.get -> int
+AiDotNet.Models.Options.OffPolicyAgentOptions<T>.BatchSize.set -> void
+AiDotNet.Models.Options.OffPolicyAgentOptions<T>.DiscountFactor.get -> T
+AiDotNet.Models.Options.OffPolicyAgentOptions<T>.DiscountFactor.set -> void
+AiDotNet.Models.Options.OffPolicyAgentOptions<T>.GradientSteps.get -> int
+AiDotNet.Models.Options.OffPolicyAgentOptions<T>.GradientSteps.set -> void
+AiDotNet.Models.Options.OffPolicyAgentOptions<T>.OffPolicyAgentOptions() -> void
+AiDotNet.Models.Options.OffPolicyAgentOptions<T>.OffPolicyAgentOptions(AiDotNet.Models.Options.OffPolicyAgentOptions<T>! other) -> void
+AiDotNet.Models.Options.OffPolicyAgentOptions<T>.PriorityAlpha.get -> double
+AiDotNet.Models.Options.OffPolicyAgentOptions<T>.PriorityAlpha.set -> void
+AiDotNet.Models.Options.OffPolicyAgentOptions<T>.PriorityBeta.get -> double
+AiDotNet.Models.Options.OffPolicyAgentOptions<T>.PriorityBeta.set -> void
+AiDotNet.Models.Options.OffPolicyAgentOptions<T>.PriorityBetaFinal.get -> double
+AiDotNet.Models.Options.OffPolicyAgentOptions<T>.PriorityBetaFinal.set -> void
+AiDotNet.Models.Options.OffPolicyAgentOptions<T>.PriorityBetaSteps.get -> int
+AiDotNet.Models.Options.OffPolicyAgentOptions<T>.PriorityBetaSteps.set -> void
+AiDotNet.Models.Options.OffPolicyAgentOptions<T>.PriorityEpsilon.get -> double
+AiDotNet.Models.Options.OffPolicyAgentOptions<T>.PriorityEpsilon.set -> void
+AiDotNet.Models.Options.OffPolicyAgentOptions<T>.RandomWarmupActions.get -> bool
+AiDotNet.Models.Options.OffPolicyAgentOptions<T>.RandomWarmupActions.set -> void
+AiDotNet.Models.Options.OffPolicyAgentOptions<T>.ReplayBufferSize.get -> int
+AiDotNet.Models.Options.OffPolicyAgentOptions<T>.ReplayBufferSize.set -> void
+AiDotNet.Models.Options.OffPolicyAgentOptions<T>.SampleWithReplacement.get -> bool
+AiDotNet.Models.Options.OffPolicyAgentOptions<T>.SampleWithReplacement.set -> void
+AiDotNet.Models.Options.OffPolicyAgentOptions<T>.SaveReplayBuffer.get -> bool
+AiDotNet.Models.Options.OffPolicyAgentOptions<T>.SaveReplayBuffer.set -> void
+AiDotNet.Models.Options.OffPolicyAgentOptions<T>.StateSize.get -> int
+AiDotNet.Models.Options.OffPolicyAgentOptions<T>.StateSize.set -> void
+AiDotNet.Models.Options.OffPolicyAgentOptions<T>.TargetUpdateTau.get -> T
+AiDotNet.Models.Options.OffPolicyAgentOptions<T>.TargetUpdateTau.set -> void
+AiDotNet.Models.Options.OffPolicyAgentOptions<T>.TrainFrequency.get -> int
+AiDotNet.Models.Options.OffPolicyAgentOptions<T>.TrainFrequency.set -> void
+AiDotNet.Models.Options.OffPolicyAgentOptions<T>.UsePrioritizedReplay.get -> bool
+AiDotNet.Models.Options.OffPolicyAgentOptions<T>.UsePrioritizedReplay.set -> void
+AiDotNet.Models.Options.OffPolicyAgentOptions<T>.WarmupSteps.get -> int
+AiDotNet.Models.Options.OffPolicyAgentOptions<T>.WarmupSteps.set -> void
+AiDotNet.Models.Options.RainbowDQNOptions<T>.AdvantageStreamLayers.set -> void
+AiDotNet.Models.Options.RainbowDQNOptions<T>.NSteps.set -> void
+AiDotNet.Models.Options.RainbowDQNOptions<T>.NoisyNetSigma.set -> void
+AiDotNet.Models.Options.RainbowDQNOptions<T>.NumAtoms.set -> void
+AiDotNet.Models.Options.RainbowDQNOptions<T>.RainbowDQNOptions(AiDotNet.Models.Options.RainbowDQNOptions<T>! other) -> void
+AiDotNet.Models.Options.RainbowDQNOptions<T>.SharedGradientScale.get -> double
+AiDotNet.Models.Options.RainbowDQNOptions<T>.SharedGradientScale.set -> void
+AiDotNet.Models.Options.RainbowDQNOptions<T>.SharedLayers.set -> void
+AiDotNet.Models.Options.RainbowDQNOptions<T>.UseDistributional.set -> void
+AiDotNet.Models.Options.RainbowDQNOptions<T>.UseNoisyNetworks.set -> void
+AiDotNet.Models.Options.RainbowDQNOptions<T>.VMax.set -> void
+AiDotNet.Models.Options.RainbowDQNOptions<T>.VMin.set -> void
+AiDotNet.Models.Options.RainbowDQNOptions<T>.ValueStreamLayers.set -> void
+AiDotNet.Models.Options.SACOptions<T>.SACOptions(AiDotNet.Models.Options.SACOptions<T>! other) -> void
+AiDotNet.Models.Options.TD3Options<T>.ActorHiddenLayers.set -> void
+AiDotNet.Models.Options.TD3Options<T>.ActorLearningRate.set -> void
+AiDotNet.Models.Options.TD3Options<T>.CriticHiddenLayers.set -> void
+AiDotNet.Models.Options.TD3Options<T>.CriticLearningRate.set -> void
+AiDotNet.Models.Options.TD3Options<T>.CriticLossFunction.set -> void
+AiDotNet.Models.Options.TD3Options<T>.ExplorationNoise.set -> void
+AiDotNet.Models.Options.TD3Options<T>.PolicyUpdateFrequency.set -> void
+AiDotNet.Models.Options.TD3Options<T>.TD3Options(AiDotNet.Models.Options.TD3Options<T>! other) -> void
+AiDotNet.Models.Options.TD3Options<T>.TargetNoiseClip.set -> void
+AiDotNet.Models.Options.TD3Options<T>.TargetPolicyNoise.set -> void
+AiDotNet.NeuralNetworks.Layers.DuelingCombinationLayer<T>.DuelingCombinationLayer(int featureDim, int actionSize, int numAtoms = 1, int[]? valueHiddenWidths = null, int[]? advantageHiddenWidths = null, int? seed = null, double? noisySigma = null, double sharedGradientScale = 1) -> void
+AiDotNet.ReinforcementLearning.Agents.ContinuousOffPolicyAgentBase<T>
+AiDotNet.ReinforcementLearning.Agents.DeepQAgentBase<T>
+AiDotNet.ReinforcementLearning.Agents.OffPolicyAgentBase<T>
+AiDotNet.ReinforcementLearning.Environments.DeterministicBanditEnvironment<T>.DeterministicBanditEnvironment(int actionSpaceSize = 10, int observationSpaceDimension = 1, int maxSteps = 100) -> void
+AiDotNet.ReinforcementLearning.Policies.Exploration.BoltzmannExploration<T>.BoltzmannExploration(double temperatureStart = 1, double temperatureEnd = 0.01, double temperatureDecay = 0.995, bool continuousActions = false) -> void
+AiDotNet.ReinforcementLearning.Policies.Exploration.IExplorationStrategy<T>.ObserveReward(AiDotNet.Tensors.LinearAlgebra.Vector<T>! action, T reward) -> void
+AiDotNet.ReinforcementLearning.Policies.Exploration.IExplorationStrategy<T>.StartEpisode() -> void
+AiDotNet.ReinforcementLearning.Policies.Exploration.IExplorationStrategy<T>.UsesActionValues.get -> bool
+AiDotNet.ReinforcementLearning.ReplayBuffers.Experience<T, TState, TAction>.Steps.get -> int
+AiDotNet.ReinforcementLearning.ReplayBuffers.Experience<T, TState, TAction>.Steps.init -> void
+AiDotNet.ReinforcementLearning.ReplayBuffers.Experience<T, TState, TAction>.Truncated.get -> bool
+AiDotNet.ReinforcementLearning.ReplayBuffers.Experience<T, TState, TAction>.Truncated.init -> void
+AiDotNet.ReinforcementLearning.ReplayBuffers.PrioritizedReplayBuffer<T>.Add(AiDotNet.ReinforcementLearning.ReplayBuffers.Experience<T, AiDotNet.Tensors.LinearAlgebra.Vector<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>! experience) -> void
+AiDotNet.ReinforcementLearning.ReplayBuffers.PrioritizedReplayBuffer<T>.CanSample(int batchSize) -> bool
+AiDotNet.ReinforcementLearning.ReplayBuffers.PrioritizedReplayBuffer<T>.Capacity.get -> int
+AiDotNet.ReinforcementLearning.ReplayBuffers.PrioritizedReplayBuffer<T>.Clear() -> void
+AiDotNet.ReinforcementLearning.ReplayBuffers.PrioritizedReplayBuffer<T>.PrioritizedReplayBuffer(int capacity, int? seed = null, double alpha = 0.6) -> void
+AiDotNet.ReinforcementLearning.ReplayBuffers.PrioritizedReplayBuffer<T>.Sample(int batchSize) -> System.Collections.Generic.List<AiDotNet.ReinforcementLearning.ReplayBuffers.Experience<T, AiDotNet.Tensors.LinearAlgebra.Vector<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>!>!
+AiDotNet.ReinforcementLearning.ReplayBuffers.PrioritizedReplayBuffer<T>.Sample(int batchSize, double alpha, double beta) -> (System.Collections.Generic.List<AiDotNet.ReinforcementLearning.ReplayBuffers.Experience<T, AiDotNet.Tensors.LinearAlgebra.Vector<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>!>! Batch, System.Collections.Generic.List<int>! Indices, System.Collections.Generic.List<double>! Weights)
+AiDotNet.ReinforcementLearning.ReplayBuffers.UniformReplayBuffer<T, TState, TAction>.UniformReplayBuffer(int capacity, int? seed = null, bool sampleWithReplacement = false) -> void
+override AiDotNet.ReinforcementLearning.Agents.CQL.CQLAgent<T>.OnParametersRestored() -> void
+override AiDotNet.ReinforcementLearning.Agents.ContinuousOffPolicyAgentBase<T>.ApplyGradients(AiDotNet.Tensors.LinearAlgebra.Vector<T>! gradients, T learningRate) -> void
+override AiDotNet.ReinforcementLearning.Agents.ContinuousOffPolicyAgentBase<T>.Train(AiDotNet.Tensors.LinearAlgebra.Vector<T>! state, AiDotNet.Tensors.LinearAlgebra.Vector<T>! target) -> void
+override AiDotNet.ReinforcementLearning.Agents.DDPG.DDPGAgent<T>.ResetEpisode() -> void
+override AiDotNet.ReinforcementLearning.Agents.DeepQAgentBase<T>.GetMetrics() -> System.Collections.Generic.Dictionary<string!, T>!
+override AiDotNet.ReinforcementLearning.Agents.DeepQAgentBase<T>.SelectAction(AiDotNet.Tensors.LinearAlgebra.Vector<T>! state, bool training = true) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+override AiDotNet.ReinforcementLearning.Agents.DeepQAgentBase<T>.Train() -> T
+override AiDotNet.ReinforcementLearning.Agents.IQL.IQLAgent<T>.OnParametersRestored() -> void
+override AiDotNet.ReinforcementLearning.Agents.MADDPG.MADDPGAgent<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.ReinforcementLearning.Agents.OffPolicyAgentBase<T>.FeatureCount.get -> int
+override AiDotNet.ReinforcementLearning.Agents.OffPolicyAgentBase<T>.GetMetrics() -> System.Collections.Generic.Dictionary<string!, T>!
+override AiDotNet.ReinforcementLearning.Agents.OffPolicyAgentBase<T>.GetModelMetadata() -> AiDotNet.Models.ModelMetadata<T>!
+override AiDotNet.ReinforcementLearning.Agents.OffPolicyAgentBase<T>.GetOptions() -> AiDotNet.Models.Options.ModelOptions!
+override AiDotNet.ReinforcementLearning.Agents.OffPolicyAgentBase<T>.StoreExperience(AiDotNet.Tensors.LinearAlgebra.Vector<T>! state, AiDotNet.Tensors.LinearAlgebra.Vector<T>! action, T reward, AiDotNet.Tensors.LinearAlgebra.Vector<T>! nextState, bool done) -> void
+override AiDotNet.ReinforcementLearning.Agents.OffPolicyAgentBase<T>.StoreExperience(AiDotNet.Tensors.LinearAlgebra.Vector<T>! state, AiDotNet.Tensors.LinearAlgebra.Vector<T>! action, T reward, AiDotNet.Tensors.LinearAlgebra.Vector<T>! nextState, bool terminated, bool truncated) -> void
+override AiDotNet.ReinforcementLearning.Agents.OffPolicyAgentBase<T>.Train() -> T
+override AiDotNet.ReinforcementLearning.Agents.QMIX.QMIXAgent<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.ReinforcementLearning.Agents.TD3.TD3Agent<T>.OnParametersRestored() -> void
+override AiDotNet.ReinforcementLearning.Policies.Exploration.BoltzmannExploration<T>.UsesActionValues.get -> bool
+override AiDotNet.ReinforcementLearning.Policies.Exploration.OrnsteinUhlenbeckNoise<T>.StartEpisode() -> void
+override AiDotNet.ReinforcementLearning.Policies.Exploration.ThompsonSamplingExploration<T>.ObserveReward(AiDotNet.Tensors.LinearAlgebra.Vector<T>! action, T reward) -> void
+override AiDotNet.ReinforcementLearning.Policies.Exploration.UpperConfidenceBoundExploration<T>.UsesActionValues.get -> bool
+virtual AiDotNet.ReinforcementLearning.Agents.DeepQAgentBase<T>.ComputeGradients(AiDotNet.Tensors.LinearAlgebra.Vector<T>! input, AiDotNet.Tensors.LinearAlgebra.Vector<T>! target, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+virtual AiDotNet.ReinforcementLearning.Policies.Exploration.ExplorationStrategyBase<T>.ObserveReward(AiDotNet.Tensors.LinearAlgebra.Vector<T>! action, T reward) -> void
+virtual AiDotNet.ReinforcementLearning.Policies.Exploration.ExplorationStrategyBase<T>.StartEpisode() -> void
+virtual AiDotNet.ReinforcementLearning.Policies.Exploration.ExplorationStrategyBase<T>.UsesActionValues.get -> bool
