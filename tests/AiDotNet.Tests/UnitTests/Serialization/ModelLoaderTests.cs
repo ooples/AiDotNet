@@ -301,6 +301,10 @@ public class ModelLoaderTests
     [InlineData("FTTransformerClassifier`1", "FTTransformerNetwork")]
     [InlineData("AutoIntRegression`1", "AutoIntNetwork")]
     [InlineData("GANDALFClassifier`1", "GANDALFNetwork")]
+    [InlineData("SAINTClassifier`1", "SAINTNetwork")]
+    [InlineData("TabTransformerBase`1", "TabTransformerNetwork")]
+    [InlineData("TabTransformerClassifier`1", "TabTransformerNetwork")]
+    [InlineData("TabTransformerRegression`1", "TabTransformerNetwork")]
     public void ARemovedModel_IsNamedWithItsReplacement(string savedName, string replacement)
     {
         string? advice = RemovedModels.Advice(savedName);
