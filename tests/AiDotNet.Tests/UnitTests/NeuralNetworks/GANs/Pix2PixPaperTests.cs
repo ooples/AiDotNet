@@ -4,6 +4,7 @@ using System.Linq;
 using System.Threading.Tasks;
 using AiDotNet.Enums;
 using AiDotNet.Models.Options;
+using AiDotNet.Models.Results;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Options;
 using AiDotNet.Optimizers;
@@ -174,7 +175,7 @@ public class Pix2PixPaperTests
         try
         {
             result.SaveModel(path);
-            var loaded = new AiModelBuilder<double, Tensor<double>, Tensor<double>>().LoadModel(path);
+            var loaded = AiModelResult<double, Tensor<double>, Tensor<double>>.LoadModel(path, _ => new Pix2Pix<double>(options));
             Assert.Equal(expected, loaded.Predict(image).ToArray());
         }
         finally
