@@ -650,16 +650,17 @@ internal sealed class CompiledNeuralPredictor<T>
         }
         catch (Exception ex) when (!_config.ThrowOnFailure)
         {
-            System.Diagnostics.Trace.TraceWarning(
-                $"JIT fallback for {_model.GetType().FullName} with input shape [{string.Join(", ", input.Shape)}]: " +
-                $"{ex.GetType().Name}: {ex.Message}");
-            // A plan that fails twice fails every time: building it again on each call made a prediction several times
-            // slower than the eager forward that then answered it. The shape is tried again once the model changes.
-            if (Interlocked.Increment(ref slot.Failures) >= 2 && stability.TryMarkPermanentlyDisabled())
+            // One retry, because a failure can be passing. A plan that fails twice is not built again until the model changes:
+            // building it on each call made a prediction several times slower than the eager forward that then answered it.
+            string shape = string.Join(", ", input.Shape);
+            int failures = Interlocked.Increment(ref slot.Failures);
+            AiDotNet.Helpers.InferenceDiagnostics.RecordException(
+                area: "CompiledNeuralPredictor", feature: "CompiledPlan", ex: ex, reason: $"PlanFailed({failures}) at shape [{shape}]");
+            if (failures >= 2 && stability.TryMarkPermanentlyDisabled())
             {
                 System.Diagnostics.Trace.TraceWarning(
-                    $"JIT disabled for {_model.GetType().FullName} with input shape [{string.Join(", ", input.Shape)}]: " +
-                    "the compiled plan failed twice. Falling back to eager inference for this shape.");
+                    $"JIT disabled for {_model.GetType().FullName} with input shape [{shape}]: the compiled plan failed twice, so " +
+                    $"predictions of this shape run without one. {ex.GetType().Name}: {ex.Message}");
             }
 
             return new[] { EagerPredict(_model, input) };

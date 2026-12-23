@@ -169,9 +169,9 @@ public class Bucket2_AccelerationTests : ConfigureMethodTestBase
         AssertFacadePredictNonDegenerate(predicted, "ConfigureQuantization(INT8)");
 
         Assert.Equal(AiDotNet.Configuration.InferenceQuantizationMode.WeightOnlyInt8,
-            quantResult.InferenceOptimizationConfig?.InferenceQuantization);
+            quantResult.GetInferenceOptimizationConfigForServing()?.InferenceQuantization);
         Assert.Equal(AiDotNet.Configuration.InferenceQuantizationMode.None,
-            baselineResult.InferenceOptimizationConfig?.InferenceQuantization);
+            baselineResult.GetInferenceOptimizationConfigForServing()?.InferenceQuantization);
         var onQuantizerGrid = quantResult.Model?.Predict(probe) ?? throw new InvalidOperationException("The result has no model.");
         for (int i = 0; i < predicted.Length; i++) Assert.Equal(onQuantizerGrid.GetFlat(i), predicted.GetFlat(i), 1e-5f);
     }
