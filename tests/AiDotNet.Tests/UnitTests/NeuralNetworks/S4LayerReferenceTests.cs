@@ -176,6 +176,90 @@ public class S4LayerReferenceTests
                 $"index {i}: expected {expected[i]:R}, got {actual[i]:R}");
     }
 
+    // tools/reference-data/s4_second_order_reference.py (torch 2.9.1, float64): dL/dx for x in (A_N, B, C, log dt, P, u), and
+    // the gradient of the sum over x of <v_x, dL/dx>.
+    private static readonly Dictionary<S4Discretization, (double[] First, double[] Second)> TorchDerivatives = new()
+    {
+        [S4Discretization.Bilinear] = (new[]
+        {
+            -0.03733163217686198, 0.0019568047046964895, 0.02336066378272965, 0.00643098011093321, 0.003057849090643306,
+            -0.0034697555045470705, 0.009113523476571673, 0.003230507016528552, -0.22415438391919904, 0.15510648903255078,
+            0.09586295657450722, -0.14002236762357434, -0.2677163427916843, -0.0073206811538238875, 0.16296916766197905,
+            -0.024958416430686345, -0.0843825733611754, -0.048960142845502375, -0.02453193858274077, 0.010715533302446059,
+            -0.002473266169357491, -0.0022948266403424993, 0.1048182336730539, 0.028124319267522804, -0.003076552538461841,
+            0.09267007266596018, 0.10359951967024489, -0.01408570357465254, -0.006871295269441788, 0.05983025902577724,
+            0.02751965943973069, -0.03984788920122759,
+        }, new[]
+        {
+            0.1832574611403549, 0.07740315324755984, 0.04306064813413294, -0.08849148777224031, -0.012750014353796524,
+            0.015422736691696606, 0.016198470116901245, -0.026967875962760644, 1.144968514365111, -0.1287996236209379,
+            -0.46008604261757213, 0.07870929331819013, 0.8604985129036141, 0.6902187242580371, -0.28060389743332176,
+            -0.368649971994349, 0.2801665957060332, 0.0844822157367098, 0.10889773918113045, 0.01613388673458962,
+            0.015751809269339265, -0.005213699817976175, -0.020099379540557905, 0.0834800569855234, 0.08304232950644995,
+            -0.0986667562816008, -0.1323468906332029, 0.021168641995578184, 0.0044166345570318954, -0.023414935747972234,
+            -0.014788414796611079, 0.0065625673400139806,
+        }),
+        [S4Discretization.ZOH] = (new[]
+        {
+            -0.0367784634796091, 0.00036754660030911064, 0.026892078815322892, 0.00747068113166003, 0.004267379050595257,
+            -0.004177804702086634, 0.009625197707594511, 0.003907995817507894, -0.22625490937793433, 0.15303072770559176,
+            0.09614030550471647, -0.1403462220304399, -0.26915615715495195, -0.005677936993908062, 0.1633857674766861,
+            -0.02505372782798588, -0.08705862257517762, -0.04936454329555056, -0.023909435630311386, 0.01165967537397118,
+            -0.0034274953274975855, -0.0022306340974336237, 0.10549510286891434, 0.027841197767863368, -0.004210860044395762,
+            0.09300118018614723, 0.10480369900780401, -0.014113587957796494, -0.006856512626005798, 0.06001187430171749,
+            0.02758241451549201, -0.039963674958729024,
+        }, new[]
+        {
+            0.1899442041549388, 0.08960971166745982, 0.02095691660034573, -0.09925119349806245, -0.013605461538396046,
+            0.01628241409258978, 0.010977953713425314, -0.028365755534320476, 1.1559686754618377, -0.09969030624941833,
+            -0.4655594889631833, 0.07658450623415058, 0.8706181756921454, 0.6755851806011441, -0.28293512151223693,
+            -0.3659735691599411, 0.30152520838325864, 0.09027189551378063, 0.11095470801480647, 0.008379177853963152,
+            0.01646079558252193, -0.0021502902463477374, -0.025463482330987885, 0.08470200294952622, 0.09392639848209416,
+            -0.09644527933187251, -0.1391757455651423, 0.02226862989889269, 0.005439682223839105, -0.025379687897827307,
+            -0.016249171714775842, 0.00777116310732835,
+        }),
+    };
+
+    /// <summary>
+    /// Training takes the single-entry operations. A backward pass that is itself recorded must still give the exact second
+    /// derivative, also when the tape is asked for it only after the forward pass and an ordinary backward pass.
+    /// </summary>
+    [Theory]
+    [InlineData(S4Discretization.Bilinear, false)]
+    [InlineData(S4Discretization.Bilinear, true)]
+    [InlineData(S4Discretization.ZOH, false)]
+    [InlineData(S4Discretization.ZOH, true)]
+    public void FirstAndSecondDerivatives_MatchTorch(S4Discretization discretization, bool ordinaryBackwardFirst)
+    {
+        const int h = 2, n = 2, length = 5;
+        static Tensor<double> Wave(int[] shape, double shift, double scale) => new(
+            Enumerable.Range(0, shape.Aggregate(1, (a, b) => a * b)).Select(i => scale * Math.Sin(1.7 * i + shift)).ToArray(), shape);
+        var engine = AiDotNetEngine.Current;
+        Tensor<double> Dot(Tensor<double> a, Tensor<double> b)
+            => engine.ReduceSum(engine.TensorMultiply(a, b), Enumerable.Range(0, a.Rank).ToArray(), false);
+
+        using var layer = new S4Layer<double>(length, h, n, discretizationMethod: discretization);
+        var signal = new Tensor<double>(new[] { 1, h, length });
+        var lowRank = layer.LowRankP ?? throw new InvalidOperationException("P is missing.");
+        Tensor<double>[] inputs = { layer.NormalA, layer.InputMatrix, layer.OutputMatrix, layer.LogStep, lowRank, signal };
+        for (int i = 0; i < inputs.Length; i++) Load(inputs[i], Wave(inputs[i].Shape.ToArray(), 0.3 + i, 0.4).ToArray());
+        var (first, second) = TorchDerivatives[discretization];
+        double[] Flat(IReadOnlyDictionary<Tensor<double>, Tensor<double>> gradients) => inputs.SelectMany(x => gradients[x].ToArray()).ToArray();
+
+        using var tape = new GradientTape<double>(new GradientTapeOptions { Persistent = true });
+        var output = layer.CausalConvolution(signal, layer.ComputeKernel(length));
+        if (engine.GetType() == typeof(CpuEngine)) Assert.Equal(2, tape.EntryCount);
+        var loss = Dot(output, Wave(new[] { 1, h, length }, 0.9, 1.0));
+        if (ordinaryBackwardFirst) AssertClose(first, Flat(tape.ComputeGradients(loss, inputs)), 1e-10);
+
+        var recorded = tape.ComputeGradients(loss, inputs, createGraph: true);
+        AssertClose(first, Flat(recorded), 1e-10);
+        var sum = Dot(recorded[inputs[0]], Wave(inputs[0].Shape.ToArray(), 2.1, 1.0));
+        for (int i = 1; i < inputs.Length; i++)
+            sum = engine.TensorAdd(sum, Dot(recorded[inputs[i]], Wave(inputs[i].Shape.ToArray(), 2.1 + i, 1.0)));
+        AssertClose(second, Flat(tape.ComputeGradients(sum, inputs)), 1e-9);
+    }
+
     [Theory]
     [MemberData(nameof(Cases))]
     public void Kernel_MatchesOfficialKrylovOfDiscretizedSystem(string name)

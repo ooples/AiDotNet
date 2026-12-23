@@ -38,8 +38,10 @@ internal static class S4CpuOperations
     /// <param name="logStep">log(dt), [H].</param>
     /// <param name="discretization">Bilinear or zero-order hold.</param>
     /// <param name="length">The number of kernel values L.</param>
+    /// <param name="withEngine">The same kernel from the same tensors in engine operations, which a backward pass that must
+    /// itself be differentiable goes through.</param>
     public static Tensor<T> Compute<T>(Tensor<T> normal, Tensor<T>? lowRank, Tensor<T> input, Tensor<T> output,
-        Tensor<T> logStep, S4Discretization discretization, int length)
+        Tensor<T> logStep, S4Discretization discretization, int length, Func<Tensor<T>> withEngine)
     {
         var plan = new Plan(input.Shape[0], input.Shape[1], lowRank?.Shape[1] ?? 0, length, discretization);
         Tensor<T>[] inputs = lowRank is null ? [normal, input, output, logStep] : [normal, input, output, logStep, lowRank];
@@ -51,6 +53,7 @@ internal static class S4CpuOperations
 
         DifferentiableOps.RecordIfActive("S4Kernel", result, inputs, (gradOutput, sources, _, _, engine, grads) =>
         {
+            if (BackwardFunctions<T>.TryCompositeBackward(gradOutput, sources, engine, grads, _ => withEngine())) return;
             var gradients = Array.ConvertAll(sources, source => new double[source.Length]);
             plan.Run(Read(sources), kernel: null, ToDoubles(gradOutput), gradients);
             for (int i = 0; i < sources.Length; i++)
@@ -83,7 +86,10 @@ internal static class S4CpuOperations
     /// <param name="signal">u, [B, H, L].</param>
     /// <param name="kernel">K, [H, L].</param>
     /// <param name="size">The transform length, at least 2L - 1 so that the circular convolution does not wrap.</param>
-    public static Tensor<T> CausalConvolution<T>(IEngine engine, Tensor<T> signal, Tensor<T> kernel, int size)
+    /// <param name="withEngine">The same convolution of the same tensors in engine operations, which a backward pass that
+    /// must itself be differentiable goes through.</param>
+    public static Tensor<T> CausalConvolution<T>(IEngine engine, Tensor<T> signal, Tensor<T> kernel, int size,
+        Func<Tensor<T>> withEngine)
     {
         int batch = signal.Shape[0], channels = signal.Shape[1], length = signal.Shape[2];
         int width = 2 * (size / 2 + 1);                                                       // interleaved bins
@@ -102,6 +108,7 @@ internal static class S4CpuOperations
 
         DifferentiableOps.RecordIfActive("S4CausalConvolution", result, [signal, kernel], (gradOutput, inputs, _, _, eng, grads) =>
         {
+            if (BackwardFunctions<T>.TryCompositeBackward(gradOutput, inputs, eng, grads, _ => withEngine())) return;
             var spectrum = Spectrum(eng, gradOutput, size);
             var signalGradient = new double[spectrum.Length];
             var kernelGradient = new double[channels * width];

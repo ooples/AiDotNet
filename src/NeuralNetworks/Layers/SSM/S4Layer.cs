@@ -448,10 +448,10 @@ public partial class S4Layer<T> : LayerBase<T>, IShapeContract
         return Engine.Reshape(output, (int[])input._shape.Clone());
     }
 
-    // The CPU shortcuts materialize arrays. A tape may later request higher-order derivatives, which
-    // need the full dependence of each gradient on the other inputs in the engine operations.
-    private bool UsesCpuOperations => Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive
-        && AiDotNet.Tensors.Engines.Autodiff.GradientTape<T>.Current is null;
+    // On the CPU the kernel and the convolution are single tape entries. Their backward pass materializes arrays, which a
+    // further derivative would take for constants, so a backward pass that is itself recorded (createGraph) differentiates
+    // the engine operations instead. That is decided when it runs: a tape may ask for higher orders after the forward pass.
+    private bool UsesCpuOperations => Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive;
 
     // Zero-padding both sides to a power of two of at least 2L - 1 keeps the circular convolution of the transform from
     // wrapping into the first L outputs.
@@ -467,7 +467,8 @@ public partial class S4Layer<T> : LayerBase<T>, IShapeContract
     /// </summary>
     internal Tensor<T> CausalConvolution(Tensor<T> signal, Tensor<T> kernel)
         => UsesCpuOperations
-            ? S4CpuOperations.CausalConvolution(Engine, signal, kernel, TransformSize(signal.Shape[2]))
+            ? S4CpuOperations.CausalConvolution(Engine, signal, kernel, TransformSize(signal.Shape[2]),
+                () => CausalConvolutionWithEngine(signal, kernel))
             : CausalConvolutionWithEngine(signal, kernel);
 
     /// <summary>
@@ -503,8 +504,12 @@ public partial class S4Layer<T> : LayerBase<T>, IShapeContract
     internal Tensor<T> ComputeKernel(int length)
     {
         if (length <= 0) throw new ArgumentOutOfRangeException(nameof(length));
+        // The backward pass must read the tensors of this forward pass, even if the layer has been given others since.
+        Tensor<T> normalA = _normalA, input = _inputMatrix, output = _outputMatrix, logStep = _logStep;
+        var lowRankP = _lowRankP;
         return UsesCpuOperations
-            ? S4CpuOperations.Compute(_normalA, _lowRankP, _inputMatrix, _outputMatrix, _logStep, _discretizationMethod, length)
+            ? S4CpuOperations.Compute(normalA, lowRankP, input, output, logStep, _discretizationMethod, length,
+                () => ComputeKernelWithEngine(normalA, lowRankP, input, output, logStep, length))
             : ComputeKernelWithEngine(length);
     }
 
@@ -512,15 +517,19 @@ public partial class S4Layer<T> : LayerBase<T>, IShapeContract
     /// <see cref="ComputeKernel"/> through batched engine operations.
     /// </summary>
     internal Tensor<T> ComputeKernelWithEngine(int length)
+        => ComputeKernelWithEngine(_normalA, _lowRankP, _inputMatrix, _outputMatrix, _logStep, length);
+
+    private Tensor<T> ComputeKernelWithEngine(Tensor<T> normalA, Tensor<T>? lowRankP, Tensor<T> inputMatrix,
+        Tensor<T> outputMatrix, Tensor<T> logStep, int length)
     {
         int h = _modelDimension, n = _stateDimension;
 
-        var a = _normalA;
-        if (_lowRankP is { } p)
+        var a = normalA;
+        if (lowRankP is { } p)
             a = Engine.TensorSubtract(a, Engine.BatchMatMul(Engine.TensorPermute(p, [0, 2, 1]), p));   // A_N - P^T P
 
-        var step = Engine.Reshape(Engine.TensorExp(_logStep), [h, 1, 1]);
-        var b = Engine.Reshape(_inputMatrix, [h, n, 1]);
+        var step = Engine.Reshape(Engine.TensorExp(logStep), [h, 1, 1]);
+        var b = Engine.Reshape(inputMatrix, [h, n, 1]);
         var (discreteA, discreteB) = _discretizationMethod == S4Discretization.ZOH
             ? DiscretizeZeroOrderHold(a, b, step)
             : DiscretizeBilinear(a, b, step);
@@ -539,7 +548,7 @@ public partial class S4Layer<T> : LayerBase<T>, IShapeContract
             if (2 * have < columns || rows > 1) power = Engine.BatchMatMul(power, power);
         }
 
-        var left = Engine.Reshape(_outputMatrix, [h, 1, n]);                             // [H, rows, N]
+        var left = Engine.Reshape(outputMatrix, [h, 1, n]);                             // [H, rows, N]
         for (int have = 1; have < rows; have *= 2)
         {
             int take = Math.Min(have, rows - have);
