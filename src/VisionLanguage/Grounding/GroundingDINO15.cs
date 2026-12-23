@@ -16,7 +16,7 @@ namespace AiDotNet.VisionLanguage.Grounding;
 /// cross-modality decoder. Its Edge model replaces the image backbone by EfficientViT-L1 and the feature enhancer by an
 /// efficient one: the text is fused with the coarsest image level (P5) only, that level's tokens use plain instead of
 /// deformable self-attention, and RT-DETR's cross-scale fusion then brings in the finer levels (P3 and P4). Its Pro model
-/// has an EVA-02 ViT-L backbone, which this library does not have; choosing it throws a clear error.
+/// has an EVA-02 ViT-L backbone, which this library does not have: this class is the Edge model.
 /// </para>
 /// <para>
 /// <b>Built from the paper:</b> neither code nor weights were released. The backbone is checked against timm's port of the
@@ -70,7 +70,6 @@ public partial class GroundingDINO15<T> : GroundingDetectorBase<T>
     /// <param name="architecture">The input and output shape.</param>
     /// <param name="options">The options; the Edge model's when omitted.</param>
     /// <param name="optimizer">The optimizer; Grounding DINO's AdamW when omitted.</param>
-    /// <exception cref="NotSupportedException">The options ask for the Pro model, whose backbone is not available.</exception>
     public GroundingDINO15(
         NeuralNetworkArchitecture<T> architecture,
         GroundingDINO15Options? options = null,
@@ -98,7 +97,7 @@ public partial class GroundingDINO15<T> : GroundingDetectorBase<T>
             Complexity = _options.NumVisionLayers + _options.NumDecoderLayers,
         };
         m.AdditionalInfo["Architecture"] = "GroundingDINO-1.5";
-        m.AdditionalInfo["Variant"] = _options.Variant.ToString();
+        m.AdditionalInfo["Variant"] = "Edge";
         m.AdditionalInfo["NumQueryPositions"] = _options.NumQueryPositions.ToString();
         return m;
     }
