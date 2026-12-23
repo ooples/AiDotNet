@@ -13650,7 +13650,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                 // about a minute of the D-F shard. Exercise the same normalization, hypersphere,
                 // backpropagation, scoring, and clone paths through the public constructor at a
                 // deterministic CI-smoke scale.
-                constructorExpr = $"new {typeName}<double>(hiddenDim: 16, outputDim: 8, epochs: 10, " +
+                constructorExpr = $"new {typeName}<double>(hiddenSizes: new[] {{ 16, 8 }}, epochs: 10, " +
                     "learningRate: 0.001, contamination: 0.1, randomSeed: 42)";
             }
             else if (model.ClassName is "DKM" or "FlowDiffuser"
