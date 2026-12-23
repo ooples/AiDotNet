@@ -200,7 +200,9 @@ public partial class NHiTSModel<T> : TimeSeriesModelBase<T>, ISupportsLossFuncti
             // least one knot, so a kernel longer than the horizon still forecasts (a constant).
             // ceil(H / k) as 1 + (H - 1) / k: the same value for positive H and k, without the H + k - 1 that
             // overflows for a kernel near int.MaxValue. Always at least one knot.
-            int numKnots = NHiTSStackTensor<T>.CeilDiv(_horizon, poolingSize);
+            int numKnots = _options.FrequencyDownsampling is { } steps
+                ? Math.Max(1, _horizon / steps[i])
+                : NHiTSStackTensor<T>.CeilDiv(_horizon, poolingSize);
 
             var stack = new NHiTSStackTensor<T>(
                 _lookback,

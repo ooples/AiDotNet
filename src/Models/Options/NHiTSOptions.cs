@@ -76,7 +76,8 @@ public class NHiTSOptions<T> : TimeSeriesRegressionOptions<T>
         LearningRate = other.LearningRate;
         Epochs = other.Epochs;
         BatchSize = other.BatchSize;
-        PoolingKernelSizes = other.PoolingKernelSizes != null ? (int[])other.PoolingKernelSizes.Clone() : new int[] { 2, 4, 8 };
+        PoolingKernelSizes = other.PoolingKernelSizes != null ? (int[])other.PoolingKernelSizes.Clone() : new int[] { 8, 4, 1 };
+        FrequencyDownsampling = (int[]?)other.FrequencyDownsampling?.Clone();
         DropoutRate = other.DropoutRate;
     }
 
@@ -175,6 +176,19 @@ public class NHiTSOptions<T> : TimeSeriesRegressionOptions<T>
     /// </para>
     /// </remarks>
     public int[] PoolingKernelSizes { get; set; } = new int[] { 8, 4, 1 };
+
+    /// <summary>
+    /// Gets or sets how many forecast steps one interpolation knot of each stack covers (the reference's
+    /// <c>n_freq_downsample</c>).
+    /// </summary>
+    /// <value>One number per stack, or null (the default) to use <see cref="PoolingKernelSizes"/>.</value>
+    /// <remarks>
+    /// A stack forecasts <c>max(ForecastHorizon / value, 1)</c> knots and interpolates between them.
+    /// <para><b>For Beginners:</b> A large number makes a stack draw a smooth, slow curve from a few points; 1 lets it set
+    /// every step itself. Set it to separate that smoothness from how coarsely the stack reads the past. For hourly data the
+    /// paper's experiments use values such as 168, 24, 1 (a week, a day, an hour).</para>
+    /// </remarks>
+    public int[]? FrequencyDownsampling { get; set; }
 
     /// <summary>
     /// Gets or sets the dropout rate for regularization.

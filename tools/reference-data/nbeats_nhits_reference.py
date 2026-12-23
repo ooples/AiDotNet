@@ -82,10 +82,11 @@ class NBeats(nn.Module):
 
 
 class NHiTS(nn.Module):
-    def __init__(self, lookback, horizon, kernels, blocks, pooling, interpolation):
+    def __init__(self, lookback, horizon, kernels, blocks, pooling, interpolation, downsampling=None):
         super().__init__()
         self.horizon, self.kernels, self.pooling, self.interpolation, self.per_stack = horizon, kernels, pooling, interpolation, blocks
-        self.blocks = nn.ModuleList(Block(-(-lookback // k), lookback, max(horizon // k, 1)) for k in kernels for _ in range(blocks))
+        self.blocks = nn.ModuleList(Block(-(-lookback // k), lookback, max(horizon // steps, 1))
+                                    for k, steps in zip(kernels, downsampling or kernels) for _ in range(blocks))
 
     def forward(self, x):
         residual, forecast = x, x[:, -1:]
@@ -113,6 +114,8 @@ CASES = {
                                 pooling=["MaxPool", "AvgPool", "MaxPool"], interpolation=["Linear", "Cubic", "Linear"]),
     "nhits_long_kernel": dict(kind="nhits", lookback=6, horizon=8, kernels=[9, 2], blocks=2,
                               pooling=["AvgPool", "MaxPool"], interpolation=["Cubic", "Linear"]),
+    "nhits_downsampling": dict(kind="nhits", lookback=9, horizon=7, kernels=[4, 1], blocks=1, pooling=["MaxPool", "MaxPool"],
+                               interpolation=["Linear", "Linear"], downsampling=[3, 2]),
 }
 
 

@@ -33,6 +33,7 @@ public class NBeatsNHiTSReferenceTests
         new object[] { "nbeats_generic" }, new object[] { "nbeats_generic_shared" },
         new object[] { "nbeats_interpretable" }, new object[] { "nbeats_interpretable_shared" },
         new object[] { "nhits_uneven_window" }, new object[] { "nhits_long_kernel" },
+        new object[] { "nhits_downsampling" },
     };
 
     private static JsonElement Fixture(string name)
@@ -70,6 +71,7 @@ public class NBeatsNHiTSReferenceTests
         {
             LookbackWindow = I("lookback"), ForecastHorizon = I("horizon"), NumStacks = kernels.Length, NumBlocksPerStack = I("blocks"),
             HiddenLayerSize = 6, NumHiddenLayers = 2, DropoutRate = 0, PoolingKernelSizes = kernels,
+            FrequencyDownsampling = o.TryGetProperty("downsampling", out var d) ? d.EnumerateArray().Select(k => k.GetInt32()).ToArray() : null,
             PoolingModes = Modes<NHiTSPoolingMode>("pooling"), InterpolationModes = Modes<NHiTSInterpolationMode>("interpolation"),
             LossFunction = loss,
         }, optimizer);

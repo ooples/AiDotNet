@@ -13188,7 +13188,6 @@ public static partial class LayerHelper<T>
     /// Creates layers for N-HiTS (Neural Hierarchical Interpolation for Time Series) model.
     /// </summary>
     /// <typeparam name="T">The numeric type for calculations.</typeparam>
-    /// <param name="architecture">The neural network architecture.</param>
     /// <param name="lookbackWindow">Historical context window length. Default: 48.</param>
     /// <param name="forecastHorizon">Number of future steps to predict. Default: 24.</param>
     /// <param name="numStacks">Number of stacks in the architecture. Default: 3.</param>
@@ -13196,8 +13195,10 @@ public static partial class LayerHelper<T>
     /// <param name="hiddenSize">Size of hidden layers in blocks. Default: 512.</param>
     /// <param name="numHiddenLayers">Number of hidden layers per block. Default: 2.</param>
     /// <param name="dropout">Dropout rate for regularization. Default: 0.1.</param>
-    /// <param name="poolingKernelSizes">Each stack's pooling kernel, which also sets its knot count
-    /// (forecastHorizon / kernel); null uses {8, 4, 1}, the NHiTSOptions default. Stacks past the list use 1.</param>
+    /// <param name="poolingKernelSizes">Each stack's pooling kernel; null uses {8, 4, 1}, the NHiTSOptions default. Stacks past
+    /// the list use 1.</param>
+    /// <param name="frequencyDownsampling">The forecast steps each stack's knots cover (forecastHorizon / value knots); null
+    /// uses the pooling kernels. Stacks past the list use 1.</param>
     /// <returns>Sequence of layers implementing the N-HiTS architecture.</returns>
     /// <remarks>
     /// <para>
@@ -13216,7 +13217,6 @@ public static partial class LayerHelper<T>
     /// </para>
     /// </remarks>
     public static IEnumerable<ILayer<T>> CreateDefaultNHiTSLayers(
-        NeuralNetworkArchitecture<T> architecture,
         int lookbackWindow = 48,
         int forecastHorizon = 24,
         int numStacks = 3,
@@ -13224,25 +13224,25 @@ public static partial class LayerHelper<T>
         int hiddenSize = 512,
         int numHiddenLayers = 2,
         double dropout = 0.1,
-        int[]? poolingKernelSizes = null)
+        int[]? poolingKernelSizes = null,
+        int[]? frequencyDownsampling = null)
     {
-        Guard.NotNull(architecture);
         if (lookbackWindow < 1)
             throw new ArgumentOutOfRangeException(nameof(lookbackWindow), "Lookback window must be at least 1.");
         if (forecastHorizon < 1)
             throw new ArgumentOutOfRangeException(nameof(forecastHorizon), "Forecast horizon must be at least 1.");
         if (poolingKernelSizes is not null && poolingKernelSizes.Any(k => k < 1))
             throw new ArgumentOutOfRangeException(nameof(poolingKernelSizes), "Pooling kernel sizes must be at least 1.");
+        if (frequencyDownsampling is not null && frequencyDownsampling.Any(k => k < 1))
+            throw new ArgumentOutOfRangeException(nameof(frequencyDownsampling), "Frequency downsampling must be at least 1.");
         if (numStacks < 1)
             throw new ArgumentOutOfRangeException(nameof(numStacks), "Number of stacks must be at least 1.");
 
-        // N-HiTS pools each stack with its own kernel and sizes its knots from it (the stack's expressiveness ratio);
-        // NHiTSOptions.PoolingKernelSizes' default {8, 4, 1} when none is given, and 1 for stacks past the list.
-        int[] defaultKernelSizes = poolingKernelSizes is { Length: > 0 } ? poolingKernelSizes : new[] { 8, 4, 1 };
+        int[] downsampling = frequencyDownsampling ?? (poolingKernelSizes is { Length: > 0 } ? poolingKernelSizes : new[] { 8, 4, 1 });
 
         for (int stack = 0; stack < numStacks; stack++)
         {
-            int kernelSize = stack < defaultKernelSizes.Length ? defaultKernelSizes[stack] : 1;
+            int stepsPerKnot = stack < downsampling.Length ? downsampling[stack] : 1;
 
             for (int block = 0; block < numBlocksPerStack; block++)
             {
@@ -13263,7 +13263,7 @@ public static partial class LayerHelper<T>
                     outputSize: lookbackWindow,
                     activationFunction: null);
                 yield return new DenseLayer<T>(
-                    outputSize: Math.Max(1, forecastHorizon / kernelSize),
+                    outputSize: Math.Max(1, forecastHorizon / stepsPerKnot),
                     activationFunction: null);
             }
         }

@@ -146,6 +146,11 @@ public partial class NHiTSFinance<T> : ForecastingModelBase<T>
     private int[] _poolingKernelSizes;
 
     /// <summary>
+    /// The forecast steps one knot of each stack covers, or null to use the pooling kernels.
+    /// </summary>
+    private int[]? _frequencyDownsampling;
+
+    /// <summary>
     /// Pooling modes for each stack.
     /// </summary>
     private NHiTSPoolingMode[] _poolingModes;
@@ -225,7 +230,7 @@ public partial class NHiTSFinance<T> : ForecastingModelBase<T>
         OnnxModelPath = onnxModelPath;
 
         _optimizer = optimizer ?? CreateDefaultOptimizer(options);
-        _lossFunction = lossFunction ?? options?.LossFunction ?? new MeanSquaredErrorLoss<T>();
+        _lossFunction = lossFunction ?? options.LossFunction ?? new MeanSquaredErrorLoss<T>();
 
         _lookbackWindow = options.LookbackWindow;
         _forecastHorizon = options.ForecastHorizon;
@@ -234,6 +239,7 @@ public partial class NHiTSFinance<T> : ForecastingModelBase<T>
         _hiddenSize = options.HiddenLayerSize;
         _numHiddenLayers = options.NumHiddenLayers;
         _poolingKernelSizes = options.PoolingKernelSizes;
+        _frequencyDownsampling = options.FrequencyDownsampling;
         _poolingModes = options.PoolingModes;
         _interpolationModes = options.InterpolationModes;
         _dropout = options.DropoutRate;
@@ -272,7 +278,7 @@ public partial class NHiTSFinance<T> : ForecastingModelBase<T>
         OnnxModelPath = null;
 
         _optimizer = optimizer ?? CreateDefaultOptimizer(options);
-        _lossFunction = lossFunction ?? options?.LossFunction ?? new MeanSquaredErrorLoss<T>();
+        _lossFunction = lossFunction ?? options.LossFunction ?? new MeanSquaredErrorLoss<T>();
 
         _lookbackWindow = options.LookbackWindow;
         _forecastHorizon = options.ForecastHorizon;
@@ -281,6 +287,7 @@ public partial class NHiTSFinance<T> : ForecastingModelBase<T>
         _hiddenSize = options.HiddenLayerSize;
         _numHiddenLayers = options.NumHiddenLayers;
         _poolingKernelSizes = options.PoolingKernelSizes;
+        _frequencyDownsampling = options.FrequencyDownsampling;
         _poolingModes = options.PoolingModes;
         _interpolationModes = options.InterpolationModes;
         _dropout = options.DropoutRate;
@@ -331,8 +338,8 @@ public partial class NHiTSFinance<T> : ForecastingModelBase<T>
         else if (_useNativeMode)
         {
             Layers.AddRange(LayerHelper<T>.CreateDefaultNHiTSLayers(
-                Architecture, _lookbackWindow, _forecastHorizon, _numStacks,
-                _numBlocksPerStack, _hiddenSize, _numHiddenLayers, _dropout, _poolingKernelSizes));
+                _lookbackWindow, _forecastHorizon, _numStacks, _numBlocksPerStack, _hiddenSize, _numHiddenLayers, _dropout,
+                _poolingKernelSizes, _frequencyDownsampling));
 
             ExtractLayerReferences();
             InitializeLikeReference();
@@ -345,7 +352,7 @@ public partial class NHiTSFinance<T> : ForecastingModelBase<T>
         var random = RandomHelper.CreateSeededRandom(_options.Seed ?? 42);
         for (int stack = 0; stack < _stackBlocks.Count; stack++)
         {
-            int kernel = _poolingKernelSizes[stack];
+            int kernel = _poolingKernelSizes[stack], stepsPerKnot = _frequencyDownsampling?[stack] ?? kernel;
             foreach (var block in _stackBlocks[stack])
             {
                 int inputs = 1 + (_lookbackWindow - 1) / kernel;
@@ -357,7 +364,7 @@ public partial class NHiTSFinance<T> : ForecastingModelBase<T>
                 }
 
                 InitializeLikeTorchLinear(block[block.Count - 2], inputs, _lookbackWindow, random);
-                InitializeLikeTorchLinear(block[block.Count - 1], inputs, Math.Max(1, _forecastHorizon / kernel), random);
+                InitializeLikeTorchLinear(block[block.Count - 1], inputs, Math.Max(1, _forecastHorizon / stepsPerKnot), random);
             }
         }
     }
@@ -442,6 +449,8 @@ public partial class NHiTSFinance<T> : ForecastingModelBase<T>
         if (options.PoolingKernelSizes is null || options.PoolingKernelSizes.Length < options.NumStacks
             || options.PoolingKernelSizes.Any(k => k < 1))
             errors.Add("PoolingKernelSizes must hold a size of at least 1 for each stack.");
+        if (options.FrequencyDownsampling is { } downsampling && (downsampling.Length < options.NumStacks || downsampling.Any(k => k < 1)))
+            errors.Add("FrequencyDownsampling must hold a number of at least 1 for each stack, or be null.");
         if (options.PoolingModes is null || options.PoolingModes.Length < options.NumStacks
             || options.PoolingModes.Any(m => !Enum.IsDefined(typeof(NHiTSPoolingMode), m)))
             errors.Add("PoolingModes must hold a defined mode for each stack.");
