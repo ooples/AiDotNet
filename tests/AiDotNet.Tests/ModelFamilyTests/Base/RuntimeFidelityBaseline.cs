@@ -1673,7 +1673,6 @@ public static class RuntimeFidelityBaseline
             { "AiDotNet.Finance.Forecasting.Neural.NBEATSFinance`1::ModelType", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Finance.Forecasting.Neural.NBEATSFinance`1::NumFeatures", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Finance.Forecasting.Neural.NBEATSFinance`1::SeasonalPeriod", OptionSensitivityOutcome.Insensitive },
-            { "AiDotNet.Finance.Forecasting.Neural.NBEATSFinance`1::ShareWeightsInStack", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Finance.Forecasting.Neural.NBEATSFinance`1::UseEarlyStopping", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Finance.Forecasting.Neural.NBEATSFinance`1::UseIntercept", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Finance.Forecasting.Neural.NHiTSFinance`1::AutocorrelationCorrection", OptionSensitivityOutcome.Insensitive },

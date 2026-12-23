@@ -162,8 +162,8 @@ public class ForecasterRevInIssue3099Tests
     public void NHiTS_Pooling_HonoursTheStacksMode()
     {
         var x = new Tensor<double>(new[] { 2, 8 }, new Vector<double>(Enumerable.Range(0, 16).Select(i => Math.Sin(0.3 + 0.75 * i)).ToArray()));
-        var max = ((Tensor<double>)NHiTSCall("ApplyPoolingTape", x, 2, NHiTSPoolingMode.MaxPool)).ToArray();
-        var avg = ((Tensor<double>)NHiTSCall("ApplyPoolingTape", x, 2, NHiTSPoolingMode.AvgPool)).ToArray();
+        var max = ((Tensor<double>)NHiTSCall("Pool", x, 2, NHiTSPoolingMode.MaxPool)).ToArray();
+        var avg = ((Tensor<double>)NHiTSCall("Pool", x, 2, NHiTSPoolingMode.AvgPool)).ToArray();
         for (int j = 0; j < 8; j++)
         {
             Assert.Equal(Math.Max(x[j / 4, 2 * (j % 4)], x[j / 4, 2 * (j % 4) + 1]), max[j], 15);

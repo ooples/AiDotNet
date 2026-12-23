@@ -9,10 +9,8 @@ using Xunit;
 namespace AiDotNet.Tests.UnitTests.Finance;
 
 /// <summary>
-/// Regression tests for the N-HiTS training-path (tape) pooling. It documented trimming the
-/// incomplete trailing window like the inference pooling does, but instead collected the trimmed
-/// slices into a list that was never used and then threw, so any lookback window that is not a
-/// multiple of every stack's pooling kernel could be predicted with but never trained.
+/// A lookback window that is not a multiple of every stack's pooling kernel trains and forecasts. The values it pools are
+/// checked in <see cref="NBeatsNHiTSReferenceTests"/>.
 /// </summary>
 public class NHiTSFinancePoolingCollectionTests
 {
@@ -32,8 +30,7 @@ public class NHiTSFinancePoolingCollectionTests
             HiddenLayerSize = 8,
             NumHiddenLayers = 2,
             DropoutRate = 0.0,
-            // 12 is not a multiple of the first stack's kernel (8): the tape path must pool the
-            // first 8 steps and drop the trailing 4, exactly as the inference pooling does.
+            // 12 is not a multiple of the first stack's kernel (8): the 4 oldest values make a window of their own.
             PoolingKernelSizes = new[] { 8, 4, 1 }
         };
 

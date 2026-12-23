@@ -8,6 +8,7 @@ using AiDotNet.Finance.Interfaces;
 using AiDotNet.LossFunctions;
 using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
+using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Tensors;
 using AiDotNet.Finance.Base;
 
@@ -991,6 +992,18 @@ public abstract class ForecastingModelBase<T> : FinancialModelBase<T>, IForecast
         }
 
         return optimizer;
+    }
+
+    /// <summary>
+    /// Fills a dense layer with PyTorch's <c>nn.Linear</c> default, which the reference forecasters train from: weights
+    /// and biases uniform in ±1/√<paramref name="inputs"/>. Any other layer keeps its own initialization.
+    /// </summary>
+    private protected void InitializeLikeTorchLinear(ILayer<T> layer, int inputs, int outputs, Random random)
+    {
+        if (layer is not DenseLayer<T> dense) return;
+        double bound = 1.0 / Math.Sqrt(inputs);
+        double Draw() => (2 * random.NextDouble() - 1) * bound;
+        AiDotNet.TextToSpeech.CodecBased.TorchParameters.Linear(Engine, dense, inputs, outputs, Draw, Draw);
     }
 
     private string ModelDisplayName

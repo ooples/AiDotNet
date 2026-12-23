@@ -280,7 +280,6 @@ internal static class ModelDefectBaselines
             "AiDotNet.FederatedLearning.Vertical.SplitNeuralNetwork<T>._lastTopInput",
             "AiDotNet.Finance.Forecasting.Foundation.TFC<T>._revinMeanTensor",
             "AiDotNet.Finance.Forecasting.Foundation.TFC<T>._revinStdTensor",
-            "AiDotNet.Finance.Forecasting.Neural.NBEATSFinance<T>._cachedBlockHiddenOutputs",
             "AiDotNet.Finance.Trading.Agents.RecurrentPolicyAgent<T>._c",
             "AiDotNet.Finance.Trading.Agents.RecurrentPolicyAgent<T>._h",
             "AiDotNet.Finance.Trading.Factors.FactorVAE<T>._lastKlDivergence",

@@ -13169,11 +13169,6 @@ public static partial class LayerHelper<T>
                     activationFunction: null);
             }
         }
-
-        // Final output projection to aggregate forecasts
-        yield return new DenseLayer<T>(
-            outputSize: forecastHorizon,
-            activationFunction: null);
     }
 
     /// <summary>Builds the same layers as the overload without <paramref name="architecture"/>, which this
@@ -13231,7 +13226,7 @@ public static partial class LayerHelper<T>
         double dropout = 0.1,
         int[]? poolingKernelSizes = null)
     {
-        // Validate parameters
+        Guard.NotNull(architecture);
         if (lookbackWindow < 1)
             throw new ArgumentOutOfRangeException(nameof(lookbackWindow), "Lookback window must be at least 1.");
         if (forecastHorizon < 1)
@@ -13248,49 +13243,30 @@ public static partial class LayerHelper<T>
         for (int stack = 0; stack < numStacks; stack++)
         {
             int kernelSize = stack < defaultKernelSizes.Length ? defaultKernelSizes[stack] : 1;
-            int pooledLookback = lookbackWindow / kernelSize;
-            pooledLookback = Math.Max(1, pooledLookback);
 
             for (int block = 0; block < numBlocksPerStack; block++)
             {
-                // Input projection for block
-                yield return new DenseLayer<T>(
-                    outputSize: hiddenSize,
-                    activationFunction: new ReLUActivation<T>());
-
-                // Hidden layers within block
-                for (int layer = 0; layer < numHiddenLayers - 1; layer++)
+                for (int layer = 0; layer < numHiddenLayers; layer++)
                 {
                     yield return new DenseLayer<T>(
                         outputSize: hiddenSize,
                         activationFunction: new ReLUActivation<T>());
 
-                    // Dropout between layers
                     if (dropout > 0)
                     {
                         yield return new DropoutLayer<T>(dropout);
                     }
                 }
 
-                // Expression coefficients for interpolation
-                int numCoeffs = Math.Max(1, forecastHorizon / kernelSize);
-
-                // Backcast coefficients
+                // The backcast is the whole window; only the forecast is interpolated, from its knots.
                 yield return new DenseLayer<T>(
-                    outputSize: numCoeffs,
+                    outputSize: lookbackWindow,
                     activationFunction: null);
-
-                // Forecast coefficients
                 yield return new DenseLayer<T>(
-                    outputSize: numCoeffs,
+                    outputSize: Math.Max(1, forecastHorizon / kernelSize),
                     activationFunction: null);
             }
         }
-
-        // Final output projection
-        yield return new DenseLayer<T>(
-            outputSize: architecture.OutputSize > 0 ? architecture.OutputSize : forecastHorizon,
-            activationFunction: null);
     }
 
     #endregion

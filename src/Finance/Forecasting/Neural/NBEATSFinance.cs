@@ -100,21 +100,7 @@ public partial class NBEATSFinance<T> : ForecastingModelBase<T>
     private readonly List<List<ILayer<T>>> _blocks = [];
 
     /// <summary>
-    /// Cached per-block hidden layer outputs from Forward pass for proper gradient routing.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> To properly backpropagate gradients through the N-BEATS
-    /// architecture, we need to remember the intermediate values computed during Forward.
-    /// This list stores the hidden layer output for each block before it branches to
-    /// backcast and forecast heads.
-    /// </para>
-    /// </remarks>
-    [Scratch]
-    private List<Tensor<T>> _cachedBlockHiddenOutputs = [];
-
-    /// <summary>
-    /// Final output projection layer.
+    /// A layer applied to the summed forecast: only for custom layers that end with one more than the blocks need.
     /// </summary>
     private ILayer<T>? _outputProjection;
 
@@ -372,7 +358,7 @@ public partial class NBEATSFinance<T> : ForecastingModelBase<T>
                 ? CreateInterpretableLayers()
                 : LayerHelper<T>.CreateDefaultNBEATSLayers(
                     _lookbackWindow, _forecastHorizon, _numStacks,
-                    _numBlocksPerStack, _hiddenSize, _numHiddenLayers));
+                    BuiltBlocksPerStack, _hiddenSize, _numHiddenLayers));
 
             ExtractLayerReferences();
             InitializeLikeReference();
@@ -392,30 +378,21 @@ public partial class NBEATSFinance<T> : ForecastingModelBase<T>
     private void InitializeLikeReference()
     {
         var random = RandomHelper.CreateSeededRandom(_options.Seed ?? 42);
-        void Uniform(ILayer<T> layer, int inputs, int outputs)
-        {
-            if (layer is not DenseLayer<T> dense) return;
-            double bound = 1.0 / Math.Sqrt(inputs);
-            var weight = new double[outputs * inputs];
-            var bias = new double[outputs];
-            for (int i = 0; i < weight.Length; i++) weight[i] = (2 * random.NextDouble() - 1) * bound;
-            for (int i = 0; i < bias.Length; i++) bias[i] = (2 * random.NextDouble() - 1) * bound;
-            AiDotNet.TextToSpeech.CodecBased.TorchParameters.Linear(Engine, dense, inputs, outputs, weight, bias);
-        }
 
         // A block is its hidden stack (the first layer reads the lookback window), then the backcast and forecast heads.
+        // Blocks that share weights are one block, initialized once.
         for (int blockIndex = 0; blockIndex < _blocks.Count; blockIndex++)
         {
+            if (_shareWeightsInStack && blockIndex % _numBlocksPerStack != 0) continue;
             var block = _blocks[blockIndex];
             int hidden = block.Count - 2;
             for (int i = 0; i < block.Count; i++)
             {
                 int inputs = i == 0 ? _lookbackWindow : _hiddenSize;
                 int outputs = i < hidden ? _hiddenSize : HeadSize(blockIndex, backcast: i == hidden);
-                Uniform(block[i], inputs, outputs);
+                InitializeLikeTorchLinear(block[i], inputs, outputs, random);
             }
         }
-        if (_outputProjection is not null) Uniform(_outputProjection, _forecastHorizon, _forecastHorizon);
     }
 
     /// <summary>
@@ -431,46 +408,48 @@ public partial class NBEATSFinance<T> : ForecastingModelBase<T>
     {
         int idx = 0;
         int layersPerBlock = _numHiddenLayers + 2; // hidden layers + backcast + forecast
-        // The interpretable layout ends with the last seasonality block: its forecast is the sum of the stacks'
-        // components, with no output projection mixing them (Oreshkin et al. 2020, Sec. 3.3).
+        // The forecast is the sum of the blocks' forecasts, with no layer mixing them (Oreshkin et al. 2020, Sec. 3.2).
         bool interpretable = UsesInterpretableLayout;
-        int blockLayerEnd = interpretable ? Layers.Count : Layers.Count - 1;
 
         _blocks.Clear();
         _blockBases.Clear();
-        _outputProjection = null;
 
         for (int stack = 0; stack < _numStacks; stack++)
         {
             for (int block = 0; block < _numBlocksPerStack; block++)
             {
-                var blockLayers = new List<ILayer<T>>();
-                for (int i = 0; i < layersPerBlock && idx < blockLayerEnd; i++)
+                // Every block of a stack that shares its weights is the stack's first block.
+                if (block < BuiltBlocksPerStack)
                 {
-                    blockLayers.Add(Layers[idx++]);
+                    _blocks.Add(Layers.Skip(idx).Take(layersPerBlock).ToList());
+                    idx += layersPerBlock;
                 }
-                _blocks.Add(blockLayers);
+                else
+                {
+                    _blocks.Add(_blocks[_blocks.Count - 1]);
+                }
+
                 _blockBases.Add(interpretable ? BlockBasis(stack) : null);
             }
         }
 
-        // Final output projection
-        if (!interpretable && idx < Layers.Count)
-            _outputProjection = Layers[idx];
+        _outputProjection = idx < Layers.Count ? Layers[idx] : null;
     }
+
+    /// <summary>The blocks of a stack that have layers of their own: one when the stack shares its weights.</summary>
+    private int BuiltBlocksPerStack => _shareWeightsInStack ? 1 : _numBlocksPerStack;
 
     /// <summary>
     /// Expands a block's theta heads through its fixed basis (theta [batch, p] times basis [p, steps]); a generic block's
     /// heads are already the backcast and forecast.
     /// </summary>
-    private (Tensor<T>? Backcast, Tensor<T>? Forecast) ExpandBasis(int blockIndex, Tensor<T>? backcastTheta, Tensor<T>? forecastTheta)
+    private (Tensor<T> Backcast, Tensor<T> Forecast) ExpandBasis(int blockIndex, Tensor<T> backcastTheta, Tensor<T> forecastTheta)
     {
-        if (blockIndex < 0 || blockIndex >= _blockBases.Count || _blockBases[blockIndex] is not { } basis)
+        if (_blockBases[blockIndex] is not { } basis)
             return (backcastTheta, forecastTheta);
 
-        Tensor<T>? Expand(Tensor<T>? theta, Tensor<T> fixedBasis)
+        Tensor<T> Expand(Tensor<T> theta, Tensor<T> fixedBasis)
         {
-            if (theta is null) return null;
             int p = fixedBasis.Shape[0];
             var rows = Engine.Reshape(theta, new[] { theta.Length / p, p });
             return Engine.TensorMatMul(rows, fixedBasis);
@@ -523,7 +502,7 @@ public partial class NBEATSFinance<T> : ForecastingModelBase<T>
         for (int stack = 0; stack < _numStacks; stack++)
         {
             int thetaSize = ThetaSize(stack);
-            for (int block = 0; block < _numBlocksPerStack; block++)
+            for (int block = 0; block < BuiltBlocksPerStack; block++)
             {
                 for (int layer = 0; layer < _numHiddenLayers; layer++)
                 {
@@ -607,17 +586,19 @@ public partial class NBEATSFinance<T> : ForecastingModelBase<T>
     /// <param name="layers">The list of custom layers to validate.</param>
     /// <remarks>
     /// <para>
-    /// <b>For Beginners:</b> N-BEATS requires at least one block with hidden layers
-    /// and backcast/forecast outputs.
+    /// <b>For Beginners:</b> Your layers are dealt out to the blocks in order, so there have to be exactly as many
+    /// as the blocks need.
     /// </para>
     /// </remarks>
     protected override void ValidateCustomLayers(List<ILayer<T>> layers)
     {
         base.ValidateCustomLayers(layers);
-        if (layers.Count < 3)
+        int needed = _numStacks * BuiltBlocksPerStack * (_numHiddenLayers + 2);
+        if (layers.Count != needed && layers.Count != needed + 1)
         {
             throw new ArgumentException(
-                "N-BEATS requires at least 3 layers: hidden, backcast, and forecast.",
+                $"N-BEATS with {_numStacks} stacks of {BuiltBlocksPerStack} blocks takes {needed} layers ({_numHiddenLayers} hidden, " +
+                $"a backcast and a forecast layer per block), and optionally one more applied to the forecast; got {layers.Count}.",
                 nameof(layers));
         }
     }
@@ -677,11 +658,11 @@ public partial class NBEATSFinance<T> : ForecastingModelBase<T>
     }
 
     /// <summary>
-    /// Training-mode forward that keeps the residual subtraction and forecast
-    /// accumulation connected to the autodiff tape. The inference path uses
-    /// span-based helpers for those operations, which intentionally avoid tape
-    /// allocation but cannot be used while training.
+    /// The forward pass of training and forecasting: every block explains what the blocks before it left of the
+    /// window, and the forecast is the last observed value plus the sum of the blocks' forecasts, as in the reference.
     /// </summary>
+    /// <param name="input">The windows: [lookback], [batch, lookback] or [batch, lookback, 1].</param>
+    /// <returns>The forecasts, [batch, horizon].</returns>
     protected override Tensor<T> ForwardNativeForTraining(Tensor<T> input)
     {
         if (input.Rank < 1)
@@ -719,58 +700,26 @@ public partial class NBEATSFinance<T> : ForecastingModelBase<T>
                 $"Expected lookback window of {_lookbackWindow}, but got {normalizedInput.Shape[1]}.",
                 nameof(input));
 
-        _cachedBlockHiddenOutputs.Clear();
         var residual = normalizedInput;
-        Tensor<T>? totalForecast = null;
+        // The level: each block forecasts a departure from the last observed value.
+        var totalForecast = Engine.TensorTile(
+            Engine.TensorNarrow(normalizedInput, 1, _lookbackWindow - 1, 1), new[] { 1, _forecastHorizon });
 
         int blockIndex = -1;
         foreach (var blockLayers in _blocks)
         {
             blockIndex++;
-            if (blockLayers.Count == 0)
-            {
-                _cachedBlockHiddenOutputs.Add(new Tensor<T>(new[] { 1 }));
-                continue;
-            }
-
             var current = residual;
             int numHidden = blockLayers.Count - 2;
-            for (int i = 0; i < numHidden && i < blockLayers.Count; i++)
+            for (int i = 0; i < numHidden; i++)
                 current = blockLayers[i].Forward(current);
 
-            _cachedBlockHiddenOutputs.Add(current);
-            Tensor<T>? backcast = numHidden < blockLayers.Count
-                ? blockLayers[numHidden].Forward(current)
-                : null;
-            Tensor<T>? forecast = numHidden + 1 < blockLayers.Count
-                ? blockLayers[numHidden + 1].Forward(current)
-                : null;
-
-            (backcast, forecast) = ExpandBasis(blockIndex, backcast, forecast);
-
-            if (backcast is not null)
-            {
-                if (!residual._shape.SequenceEqual(backcast._shape) && residual.Length == backcast.Length)
-                    backcast = Engine.Reshape(backcast, residual._shape);
-                residual = Engine.TensorSubtract(residual, backcast);
-            }
-
-            if (forecast is not null)
-            {
-                if (totalForecast is null)
-                {
-                    totalForecast = forecast;
-                }
-                else
-                {
-                    if (!totalForecast._shape.SequenceEqual(forecast._shape) && totalForecast.Length == forecast.Length)
-                        forecast = Engine.Reshape(forecast, totalForecast._shape);
-                    totalForecast = Engine.TensorAdd(totalForecast, forecast);
-                }
-            }
+            var (backcast, forecast) = ExpandBasis(
+                blockIndex, blockLayers[numHidden].Forward(current), blockLayers[numHidden + 1].Forward(current));
+            residual = Engine.TensorSubtract(residual, backcast);
+            totalForecast = Engine.TensorAdd(totalForecast, forecast);
         }
 
-        totalForecast ??= new Tensor<T>(new[] { normalizedInput.Shape[0], _forecastHorizon });
         if (_outputProjection is not null)
             totalForecast = _outputProjection.Forward(totalForecast);
         return totalForecast;
@@ -940,139 +889,6 @@ public partial class NBEATSFinance<T> : ForecastingModelBase<T>
     #region Forward/Backward Pass
 
     /// <summary>
-    /// Performs the forward pass through the N-BEATS network.
-    /// </summary>
-    /// <param name="input">Input tensor. Supports multiple ranks:
-    /// - 1D: [lookback_window] - treated as batch size 1
-    /// - 2D: [batch, lookback_window] - standard format
-    /// - 3D: [batch, lookback_window, 1] - univariate time series (last dim squeezed)
-    /// </param>
-    /// <returns>Output tensor of shape [batch, forecast_horizon].</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> The N-BEATS forward pass is unique:
-    /// 1. Each block processes the residual from the previous block
-    /// 2. Each block outputs a backcast (explanation of past) and forecast (prediction)
-    /// 3. The residual = input - backcast is passed to the next block
-    /// 4. All forecasts are summed to get the final prediction
-    /// </para>
-    /// </remarks>
-    private Tensor<T> Forward(Tensor<T> input)
-    {
-        if (input.Rank < 1)
-            throw new ArgumentException("Input tensor cannot be empty.", nameof(input));
-
-        var normalizedInput = input;
-
-        // Normalize input to 2D [batch, lookback_window]
-        // N-BEATS is designed for univariate time series, so we need to handle different input ranks
-        if (input.Rank == 1)
-        {
-            // 1D [lookback_window] -> [1, lookback_window]
-            normalizedInput = input.Reshape(1, input.Shape[0]);
-        }
-        else if (input.Rank == 3 && input.Shape[2] == 1)
-        {
-            // 3D [batch, lookback_window, 1] -> [batch, lookback_window]
-            // This is common for univariate time series data
-            normalizedInput = input.Reshape(input.Shape[0], input.Shape[1]);
-        }
-        else if (input.Rank == 3)
-        {
-            // N-BEATS in this implementation is univariate only
-            throw new ArgumentException(
-                $"Expected univariate input with feature dimension 1, but got {input.Shape[2]}.",
-                nameof(input));
-        }
-        else if (input.Rank > 3)
-        {
-            // Higher dimensional input: flatten all but first dimension
-            if (input.Shape[0] == 0)
-                throw new ArgumentException("Input tensor cannot have zero batch size.", nameof(input));
-            int flattenedDim = input.Length / input.Shape[0];
-            normalizedInput = input.Reshape(input.Shape[0], flattenedDim);
-        }
-        // Rank == 2 is already in correct format
-
-        // Validate normalized input dimensions
-        if (normalizedInput.Length == 0 || normalizedInput.Shape[0] == 0)
-            throw new ArgumentException("Input tensor cannot be empty.", nameof(input));
-
-        if (normalizedInput.Shape[1] != _lookbackWindow)
-            throw new ArgumentException(
-                $"Expected lookback window of {_lookbackWindow}, but got {normalizedInput.Shape[1]}.",
-                nameof(input));
-
-        // Clear cached outputs from previous forward pass
-        _cachedBlockHiddenOutputs.Clear();
-
-        // Initialize residual as normalized 2D input
-        var residual = normalizedInput;
-        int batchSize = normalizedInput.Shape[0];
-        var totalForecast = new Tensor<T>(new[] { batchSize, _forecastHorizon });
-
-        // Process each block
-        int blockIndex = -1;
-        foreach (var blockLayers in _blocks)
-        {
-            blockIndex++;
-            if (blockLayers.Count == 0)
-            {
-                _cachedBlockHiddenOutputs.Add(new Tensor<T>(new[] { 1 }));
-                continue;
-            }
-
-            // Forward through hidden layers
-            var current = residual;
-            int numHidden = blockLayers.Count - 2; // Exclude backcast and forecast layers
-
-            for (int i = 0; i < numHidden && i < blockLayers.Count; i++)
-            {
-                current = blockLayers[i].Forward(current);
-            }
-
-            // Cache the hidden layer output for proper gradient routing in Backward
-            _cachedBlockHiddenOutputs.Add(current);
-
-            // Get backcast
-            Tensor<T>? backcast = null;
-            if (numHidden < blockLayers.Count)
-            {
-                backcast = blockLayers[numHidden].Forward(current);
-            }
-
-            // Get forecast
-            Tensor<T>? forecast = null;
-            if (numHidden + 1 < blockLayers.Count)
-            {
-                forecast = blockLayers[numHidden + 1].Forward(current);
-            }
-
-            (backcast, forecast) = ExpandBasis(blockIndex, backcast, forecast);
-
-            // Update residual (subtract backcast)
-            if (backcast is not null)
-            {
-                residual = SubtractTensors(residual, backcast);
-            }
-
-            // Accumulate forecast
-            if (forecast is not null)
-            {
-                totalForecast = AddTensors(totalForecast, forecast);
-            }
-        }
-
-        // Final output projection
-        if (_outputProjection is not null)
-        {
-            totalForecast = _outputProjection.Forward(totalForecast);
-        }
-
-        return totalForecast;
-    }
-
-    /// <summary>
     /// Performs native mode forecasting.
     /// </summary>
     /// <param name="input">Input historical data.</param>
@@ -1086,7 +902,7 @@ public partial class NBEATSFinance<T> : ForecastingModelBase<T>
     {
         // No training-mode switch here: Forecast, PredictCore and the sampling loops run this in inference mode,
         // and a training forward that reaches it must keep dropout and batch normalization in training mode.
-        return Forward(input);
+        return ForwardNativeForTraining(input);
     }
 
     /// <summary>
@@ -1124,60 +940,6 @@ public partial class NBEATSFinance<T> : ForecastingModelBase<T>
         NumOps.FromFloatSpan(outputTensor.ToDenseTensor().Buffer.Span.Slice(0, (int)outputTensor.Length), outputData.AsSpan(0, (int)outputTensor.Length));
 
         return new Tensor<T>(outputShape, new Vector<T>(outputData));
-    }
-
-    #endregion
-
-    #region Helper Methods
-
-    /// <summary>
-    /// Subtracts two tensors element-wise.
-    /// </summary>
-    /// <param name="a">First tensor.</param>
-    /// <param name="b">Second tensor (subtracted from first).</param>
-    /// <returns>Result tensor.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> This computes a - b for each element.
-    /// Used to compute residuals in the N-BEATS architecture.
-    /// </para>
-    /// </remarks>
-    private Tensor<T> SubtractTensors(Tensor<T> a, Tensor<T> b)
-    {
-        // Validate shapes match to avoid silent data corruption
-        if (a.Length != b.Length)
-        {
-            throw new ArgumentException(
-                $"Tensor shape mismatch in SubtractTensors: a.Length={a.Length}, b.Length={b.Length}. " +
-                "This may indicate a bug in the N-BEATS block architecture.");
-        }
-
-        return Engine.TensorSubtract(a, b);
-    }
-
-    /// <summary>
-    /// Adds two tensors element-wise.
-    /// </summary>
-    /// <param name="a">First tensor.</param>
-    /// <param name="b">Second tensor.</param>
-    /// <returns>Result tensor.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> This computes a + b for each element.
-    /// Used to accumulate forecasts from all blocks.
-    /// </para>
-    /// </remarks>
-    private Tensor<T> AddTensors(Tensor<T> a, Tensor<T> b)
-    {
-        // Validate shapes match to avoid silent data corruption
-        if (a.Length != b.Length)
-        {
-            throw new ArgumentException(
-                $"Tensor shape mismatch in AddTensors: a.Length={a.Length}, b.Length={b.Length}. " +
-                "This may indicate a bug in the N-BEATS block architecture.");
-        }
-
-        return Engine.TensorAdd(a, b);
     }
 
     #endregion
