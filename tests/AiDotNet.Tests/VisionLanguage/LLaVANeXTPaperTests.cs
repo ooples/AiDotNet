@@ -64,6 +64,8 @@ public sealed class LLaVANeXTPaperTests : IDisposable
         options.MaxVisualTokens = 52;
         using var exact = Create(options);
         Assert.Equal((28, 56), exact.Network.Resolution(28, 56));
+        // The published settings fit the largest tiling: 576 overview patches and 48 rows of 48 patches and a row end.
+        Assert.Equal(576 + 48 * 49, new LLaVANeXTOptions().MaxVisualTokens);
     }
 
     [Fact(Timeout = 600000)]

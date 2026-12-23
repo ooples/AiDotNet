@@ -69,7 +69,8 @@ public class LLaVANeXTOptions : InstructionTunedVLMOptions
         MaxGenerationLength = 512;
         MaxSequenceLength = 32768;
         LanguageModelName = "Mistral-7B-Instruct-v0.2";
-        MaxVisualTokens = 2880;
+        // An overview of 24 x 24 patches and a picture of 48 x 48 with a row end after each row.
+        MaxVisualTokens = 2928;
         // The published prompt has no system message of its own.
         SystemPrompt = string.Empty;
         DropoutRate = 0.0;
