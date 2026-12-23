@@ -1,3 +1,4 @@
+using AiDotNet.Attributes;
 using AiDotNet.Clustering.Interfaces;
 
 namespace AiDotNet.Clustering.Options;
@@ -44,6 +45,13 @@ public class FuzzyCMeansOptions<T> : IterativeClusteringOptions<T>
     /// <value>Number of clusters. Default is 3.</value>
     public int NumClusters { get; set; } = 3;
 
+    /// <summary>
+    /// Gets or sets the memberships to start with, one row per training row and one column per cluster.
+    /// </summary>
+    /// <value>Default is null: random memberships, <see cref="IterativeClusteringOptions{T}.NumInitializations"/> times (10 if unset).</value>
+    [Newtonsoft.Json.JsonIgnore]
+    public Matrix<T>? InitialMemberships { get; set; }
+
     private double _fuzziness = 2.0;
 
     /// <summary>
@@ -59,12 +67,13 @@ public class FuzzyCMeansOptions<T> : IterativeClusteringOptions<T>
     /// </para>
     /// </remarks>
     /// <exception cref="ArgumentOutOfRangeException">Thrown if value is not greater than 1.</exception>
+    [PaperDefault(2.0, Source = "Dunn 1973: the memberships are squared")]
     public double Fuzziness
     {
         get => _fuzziness;
         set
         {
-            if (value <= 1.0)
+            if (!(value > 1.0))
             {
                 throw new ArgumentOutOfRangeException(nameof(value), "Fuzziness must be greater than 1.");
             }

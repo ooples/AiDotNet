@@ -58,7 +58,7 @@ namespace AiDotNet.Clustering.Partitioning;
 [ModelComplexity(ModelComplexity.Medium)]
 [ModelInput(typeof(Matrix<>), typeof(Vector<>))]
 [ResearchPaper("FCM: The Fuzzy c-Means Clustering Algorithm", "https://doi.org/10.1016/0098-3004(84)90020-7", Year = 1984, Authors = "James C. Bezdek, Robert Ehrlich, William Full")]
-public partial class FuzzyCMeans<T> : ClusteringBase<T>
+public partial class FuzzyCMeans<T> : ClusteringBase<T>, ITrainingNoticeSource
 {
     private readonly FuzzyCMeansOptions<T> _options;
 
@@ -67,16 +67,23 @@ public partial class FuzzyCMeans<T> : ClusteringBase<T>
     [AiDotNet.Attributes.FittedParameter]
     [AiDotNet.Attributes.Scratch] // declared in RegisterState, which leaves it out of shared files
     private Matrix<T> _membershipMatrix = new Matrix<T>(0, 0);
+    private int _numIterations;
+    private bool _notConverged;
+    private double _partitionCoefficient;
 
     /// <summary>
     /// Initializes a new FuzzyCMeans instance.
     /// </summary>
     /// <param name="options">The FCM options.</param>
     public FuzzyCMeans(FuzzyCMeansOptions<T>? options = null)
-        : base(options ??= new FuzzyCMeansOptions<T>())
+        : base(options ?? new FuzzyCMeansOptions<T>())
     {
-        _options = options;
+        _options = (FuzzyCMeansOptions<T>)Options;
+        OptionsGiven = options is not null;
     }
+
+    /// <inheritdoc/>
+    private protected override string OptionsNeededAfterLoading => "Fuzziness";
 
     /// <summary>
     /// Gets the membership matrix (n_samples x n_clusters).
@@ -89,7 +96,20 @@ public partial class FuzzyCMeans<T> : ClusteringBase<T>
     /// </remarks>
     public Matrix<T> MembershipMatrix => _membershipMatrix.Clone();
 
-    /// <inheritdoc />
+    /// <summary>
+    /// Gets how often the kept start updated the centers.
+    /// </summary>
+    public int NumIterations => _numIterations;
+
+    /// <summary>
+    /// Gets the mean over the training rows of their squared memberships, added up over the clusters. It is 1 for clusters
+    /// without overlap and 1/k if every row belongs equally to all k clusters.
+    /// </summary>
+    public double PartitionCoefficient => _partitionCoefficient;
+
+    IReadOnlyList<string> ITrainingNoticeSource.TrainingNotices => _notConverged
+        ? new[] { $"FuzzyCMeans did not converge in {_numIterations} iterations. Increase MaxIterations or Tolerance." }
+        : Array.Empty<string>();
 
     /// <inheritdoc />
     public override IFullModel<T, Matrix<T>, Vector<T>> WithParameters(Vector<T> parameters)
@@ -111,158 +131,155 @@ public partial class FuzzyCMeans<T> : ClusteringBase<T>
     public override void Train(Matrix<T> x, Vector<T> y)
     {
         x = TrainingColumns(x);
-        int n = x.Rows;
-        int d = x.Columns;
-        int k = _options.NumClusters;
-        double m = _options.Fuzziness;
+        int n = x.Rows, d = x.Columns, k = _options.NumClusters;
+        ValidateFit(n, d);
+        var rows = HostDoubles.Of(x);
+        HostDoubles.RequireFinite(rows, "Input data contains NaN or Infinity values.");
         NumFeatures = d;
         NumClusters = k;
+        var random = FitSeed.Start(_options.Seed, out int seed);
+        UsedSeed = seed;
 
-        if (m <= 1)
-        {
-            throw new ArgumentException("Fuzziness must be greater than 1.");
-        }
-
-        var rand = Options.Seed.HasValue
-            ? RandomHelper.CreateSeededRandom(Options.Seed.Value)
-            : RandomHelper.CreateSecureRandom();
-
-        var metric = _options.DistanceMetric ?? new EuclideanDistance<T>();
-
-        // Fuzzy c-means converges to a local minimum of J_m = sum_i sum_c u_ic^m d(x_i, c_c)^2 that depends on the
-        // random initial memberships. As k-means does with n_init, NumInitializations starts are run and the one with
-        // the lowest objective is kept (issue #2884: a single start could settle with two centers on one group).
-        Matrix<T>? bestMemberships = null;
-        var centers = new Matrix<T>(k, d);
-        double bestObjective = double.PositiveInfinity;
-        int starts = Math.Max(1, _options.NumInitializations ?? 10);
+        // The objective sum_i sum_c u_ic^m d(x_i, c_c)^2 has several minima, and the random initial memberships decide which
+        // one is found. The start with the lowest objective is kept (issue #2884).
+        int starts = _options.InitialMemberships is null ? _options.NumInitializations ?? 10 : 1;
+        double least = double.PositiveInfinity;
+        double[]? memberships = null, centers = null;
         for (int start = 0; start < starts; start++)
         {
-            _membershipMatrix = new Matrix<T>(n, k);
-            InitializeMembership(n, k, rand);
-            var startCenters = new Matrix<T>(k, d);
-            for (int iter = 0; iter < _options.MaxIterations; iter++)
-            {
-                startCenters = UpdateCenters(x, m);
-                T maxChange = UpdateMemberships(x, startCenters, m, metric);
-                if (IsBelowTolerance(maxChange))
-                {
-                    break;
-                }
-            }
+            var fit = Fit(rows, InitialMemberships(n, k, random), n, d);
+            if (memberships is not null && !(fit.Objective < least)) continue;
+            (memberships, centers, least) = (fit.Memberships, fit.Centers, fit.Objective);
+            _numIterations = fit.Iterations;
+            _notConverged = !fit.Converged;
+        }
 
-            double objective = Objective(x, startCenters, m, metric);
-            if (bestMemberships is null || objective < bestObjective)
+        if (memberships is null || centers is null) throw new InvalidOperationException("No start was run.");
+        _membershipMatrix = HostDoubles.ToMatrix<T>(memberships, n, k);
+        _partitionCoefficient = memberships.Sum(membership => membership * membership) / n;
+        ClusterCenters = HostDoubles.ToMatrix<T>(centers, k, d);
+
+        // Assign hard labels based on maximum membership (first one on ties)
+        var labels = new int[n];
+        for (int i = 0; i < n; i++)
+        {
+            for (int c = 1; c < k; c++)
             {
-                bestObjective = objective;
-                bestMemberships = _membershipMatrix;
-                centers = startCenters;
+                if (memberships[i * k + c] > memberships[i * k + labels[i]]) labels[i] = c;
             }
         }
 
-        _membershipMatrix = bestMemberships ?? new Matrix<T>(n, k);
-        ClusterCenters = centers;
-
-        // Assign hard labels based on maximum membership (first one on ties)
-        Labels = ClusteringTensorOps.FromIntArray<T>(
-            Engine.TensorArgMax(Tensor<T>.FromMatrix(_membershipMatrix), 1).ToArray());
-
         // The algorithm's own clusters are kept: no distance rule merges them afterwards (issue #2884).
+        Labels = ClusteringTensorOps.FromIntArray<T>(labels);
         IsTrained = true;
     }
 
-    /// <summary>The fuzzy c-means objective J_m = sum_i sum_c u_ic^m d(x_i, c_c)^2 of the current memberships.</summary>
-    private double Objective(Matrix<T> x, Matrix<T> centers, double m, IDistanceMetric<T> metric)
+    private const double MachineEpsilon = 2.220446049250313e-16;
+
+    private void ValidateFit(int n, int d)
     {
-        var weights = Engine.TensorPower(Tensor<T>.FromMatrix(_membershipMatrix), NumOps.FromDouble(m));
-        var squared = Engine.TensorSquare(Tensor<T>.FromMatrix(metric.ComputePairwise(x, centers)));
-        double objective = NumOps.ToDouble(Engine.TensorSum(Engine.TensorMultiply(weights, squared)));
-        return double.IsNaN(objective) ? double.PositiveInfinity : objective;
+        int k = _options.NumClusters;
+        if (n == 0 || d == 0) throw new ArgumentException("Fuzzy c-means needs at least one row and one column.");
+        if (k < 1 || k > n) throw new ArgumentException($"NumClusters must be between 1 and the number of rows ({n}), not {k}.");
+        if (_options.MaxIterations < 1) throw new ArgumentException($"MaxIterations must be at least 1, not {_options.MaxIterations}.");
+        if (!(_options.Tolerance >= 0)) throw new ArgumentException($"Tolerance must be zero or more, not {_options.Tolerance}.");
+        if (_options.NumInitializations is < 1)
+        {
+            throw new ArgumentException($"NumInitializations must be at least 1, not {_options.NumInitializations}.");
+        }
+
+        if (_options.InitialMemberships is { } given && (given.Rows != n || given.Columns != k))
+        {
+            throw new ArgumentException($"InitialMemberships must have {n} rows and {k} columns, not {given.Rows}x{given.Columns}.");
+        }
     }
 
-    /// <summary>True when the largest membership change is below the tolerance.</summary>
-    private bool IsBelowTolerance(T maxChange) => NumOps.LessThan(maxChange, NumOps.FromDouble(_options.Tolerance));
-
-    private void InitializeMembership(int n, int k, Random rand)
+    private double[] InitialMemberships(int n, int k, Random random)
     {
-        for (int i = 0; i < n; i++)
+        if (_options.InitialMemberships is { } given)
         {
-            T sum = NumOps.Zero;
-            for (int c = 0; c < k; c++)
+            var values = HostDoubles.Of(given);
+            HostDoubles.RequireFinite(values, "InitialMemberships contains NaN or Infinity values.");
+            if (values.Any(value => value < 0)) throw new ArgumentException("InitialMemberships must not be negative.");
+            return values;
+        }
+
+        var memberships = new double[n * k];
+        for (int i = 0; i < memberships.Length; i++) memberships[i] = random.NextDouble();
+        return memberships;
+    }
+
+    // The steps are those of scikit-fuzzy's cmeans, which keeps every membership and distance above zero.
+    private (double[] Memberships, double[] Centers, double Objective, int Iterations, bool Converged) Fit(
+        double[] rows, double[] memberships, int n, int d)
+    {
+        int k = _options.NumClusters;
+        double m = _options.Fuzziness;
+        var distance = RowDistances.Between(_options.DistanceMetric, d);
+        var centers = new double[k * d];
+        var weights = new double[n * k];
+        var distances = new double[n * k];
+        for (int iteration = 1; ; iteration++)
+        {
+            for (int i = 0; i < n; i++)
             {
-                _membershipMatrix[i, c] = NumOps.FromDouble(rand.NextDouble());
-                sum = NumOps.Add(sum, _membershipMatrix[i, c]);
+                double sum = 0;
+                for (int c = 0; c < k; c++) sum += memberships[i * k + c] = Math.Max(memberships[i * k + c], MachineEpsilon);
+                for (int c = 0; c < k; c++)
+                {
+                    double membership = memberships[i * k + c] = Math.Max(memberships[i * k + c] / sum, MachineEpsilon);
+                    weights[i * k + c] = m == 2 ? membership * membership : Math.Pow(membership, m);
+                }
             }
 
-            // Normalize to sum to 1
-            for (int c = 0; c < k; c++)
+            Array.Clear(centers, 0, centers.Length);
+            Parallel.For(0, k, c =>
             {
-                _membershipMatrix[i, c] = NumOps.Divide(_membershipMatrix[i, c], sum);
+                double total = 0;
+                var center = new double[d];
+                for (int i = 0; i < n; i++)
+                {
+                    double weight = weights[i * k + c];
+                    total += weight;
+                    for (int f = 0; f < d; f++) center[f] += weight * rows[i * d + f];
+                }
+
+                for (int f = 0; f < d; f++) centers[c * d + f] = center[f] / total;
+            });
+
+            var updated = new double[n * k];
+            Parallel.For(0, n, i =>
+            {
+                for (int c = 0; c < k; c++) distances[i * k + c] = Math.Max(distance(rows, i * d, centers, c * d), MachineEpsilon);
+                Memberships(distances, updated, i * k, k, m);
+            });
+
+            double objective = 0, change = 0;
+            for (int i = 0; i < updated.Length; i++)
+            {
+                objective += weights[i] * distances[i] * distances[i];
+                double difference = updated[i] - memberships[i];
+                change += difference * difference;
             }
+
+            memberships = updated;
+            bool converged = Math.Sqrt(change) < _options.Tolerance;
+            if (converged || iteration == _options.MaxIterations) return (memberships, centers, objective, iteration, converged);
         }
     }
 
-    private Matrix<T> UpdateCenters(Matrix<T> x, double m)
+    // u_c = d_c^(-2 / (m - 1)), scaled to a sum of 1 for the row.
+    private static void Memberships(double[] distances, double[] memberships, int start, int k, double m)
     {
-        // c_k = sum_i u_ik^m x_i / sum_i u_ik^m (zero when the weights vanish)
-        var weights = Engine.TensorPower(Tensor<T>.FromMatrix(_membershipMatrix), NumOps.FromDouble(m));
-        var numerator = Engine.TensorMatMul(Engine.TensorTranspose(weights), Tensor<T>.FromMatrix(x)).ToMatrix();
-        var denominator = Engine.ReduceSum(weights, new[] { 0 }, false).ToVector();
-        var positive = Engine.TensorGreaterThan(denominator.AsTensor(), NumOps.Zero);
-        var safe = Engine.TensorWhere(positive, denominator.AsTensor(), Engine.TensorOnesLike(denominator.AsTensor()));
-        var divisor = Engine.TensorBroadcastTo(
-            Engine.Reshape(safe, new[] { numerator.Rows, 1 }), new[] { numerator.Rows, numerator.Columns });
-        var centers = Engine.TensorDivide(Tensor<T>.FromMatrix(numerator), divisor).ToMatrix();
-        return ClusteringTensorOps.RowsWherePositive(denominator, centers, new Matrix<T>(centers.Rows, centers.Columns));
-    }
-
-    private T UpdateMemberships(Matrix<T> x, Matrix<T> centers, double m, IDistanceMetric<T> metric)
-    {
-        var oldMemberships = Tensor<T>.FromMatrix(_membershipMatrix);
-        var newMemberships = Tensor<T>.FromMatrix(MembershipsFromDistances(metric.ComputePairwise(x, centers), m));
-        _membershipMatrix = newMemberships.ToMatrix();
-
-        // Largest absolute membership change (zero when there are no memberships)
-        if (newMemberships.Length == 0)
+        double least = double.PositiveInfinity, sum = 0;
+        for (int c = 0; c < k; c++) least = Math.Min(least, distances[start + c]);
+        for (int c = 0; c < k; c++)
         {
-            return NumOps.Zero;
+            double ratio = least / distances[start + c];
+            sum += memberships[start + c] = m == 2 ? ratio * ratio : Math.Pow(ratio, 2 / (m - 1));
         }
 
-        return Engine.TensorMaxValue(Engine.TensorAbs(Engine.TensorSubtract(newMemberships, oldMemberships)));
-    }
-
-    /// <summary>
-    /// u_ic = 1 / sum_j (d_ic / d_ij)^(2 / (m - 1)); a point closer than 1e-10 to a center belongs fully to the
-    /// last such center.
-    /// </summary>
-    private Matrix<T> MembershipsFromDistances(Matrix<T> distances, double m)
-    {
-        int n = distances.Rows;
-        int k = distances.Columns;
-        if (n == 0 || k == 0)
-        {
-            return new Matrix<T>(n, k);
-        }
-
-        var dist = Tensor<T>.FromMatrix(distances);
-        var nearZero = Engine.TensorLessThan(dist, NumericTolerance.Of<T>(1e-10));
-
-        // Rows with a (near) zero distance: one-hot at the last such center
-        var position = Engine.TensorBroadcastTo(
-            Engine.Reshape(Engine.TensorArange<T>(1, k + 1, 1), new[] { 1, k }), new[] { n, k });
-        var lastZero = Engine.TensorArgMax(Engine.TensorMultiply(nearZero, position), 1);
-        var oneHot = Engine.TensorOneHot<T>(lastZero, k);
-        var hasZero = Engine.TensorBroadcastTo(
-            Engine.Reshape(Engine.ReduceMax(nearZero, new[] { 1 }, false), new[] { n, 1 }), new[] { n, k });
-
-        // Standard update on the other rows (near-zero entries only occur in rows that take the one-hot)
-        var safe = Engine.TensorWhere(nearZero, Engine.TensorOnesLike(dist), dist);
-        var numerators = Engine.TensorBroadcastTo(Engine.Reshape(safe, new[] { n, k, 1 }), new[] { n, k, k });
-        var denominators = Engine.TensorBroadcastTo(Engine.Reshape(safe, new[] { n, 1, k }), new[] { n, k, k });
-        var ratios = Engine.TensorPower(Engine.TensorDivide(numerators, denominators), NumOps.FromDouble(2.0 / (m - 1)));
-        var standard = Engine.TensorReciprocal(Engine.ReduceSum(ratios, new[] { 2 }, false));
-
-        return Engine.TensorWhere(hasZero, oneHot, standard).ToMatrix();
+        for (int c = 0; c < k; c++) memberships[start + c] /= sum;
     }
 
     /// <inheritdoc />
@@ -293,22 +310,18 @@ public partial class FuzzyCMeans<T> : ClusteringBase<T>
         x = SelectedColumns(x);
         ValidateIsTrained();
 
-        int n = x.Rows;
-        int k = NumClusters;
-        double m = _options.Fuzziness;
-        var metric = _options.DistanceMetric ?? new EuclideanDistance<T>();
-
-        if (ClusterCenters is null)
+        if (ClusterCenters is null) throw new InvalidOperationException("The model has no cluster centers. Train it first.");
+        int n = x.Rows, d = x.Columns, k = ClusterCenters.Rows;
+        double[] rows = HostDoubles.Of(x), centers = HostDoubles.Of(ClusterCenters);
+        var distance = RowDistances.Between(_options.DistanceMetric, d);
+        var distances = new double[n * k];
+        var memberships = new double[n * k];
+        Parallel.For(0, n, i =>
         {
-            // No centers: every ratio is 0 / 0
-            var undefined = new Matrix<T>(n, k);
-            return n * k == 0
-                ? undefined
-                : Engine.TensorFullLike(Tensor<T>.FromMatrix(undefined), NumOps.FromDouble(double.NaN)).ToMatrix();
-        }
-
-        var centers = ClusterCenters.Rows == k ? ClusterCenters : ClusterCenters.GetSubMatrix(0, 0, k, ClusterCenters.Columns);
-        return MembershipsFromDistances(metric.ComputePairwise(x, centers), m);
+            for (int c = 0; c < k; c++) distances[i * k + c] = Math.Max(distance(rows, i * d, centers, c * d), MachineEpsilon);
+            Memberships(distances, memberships, i * k, k, _options.Fuzziness);
+        });
+        return HostDoubles.ToMatrix<T>(memberships, n, k);
     }
 
     /// <inheritdoc />
