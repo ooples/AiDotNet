@@ -117,6 +117,36 @@ public sealed class HuggingFaceIntegrityTests : IDisposable
     }
 
     [Fact]
+    public void PretrainedFiles_CachesAFolderForOfflineUse_AndNamesWhatItCannotFetch()
+    {
+        var config = Encoding.UTF8.GetBytes("{\"hidden_size\": 8}");
+        var source = PretrainedSource.HuggingFace("org/pipeline").WithCacheDirectory(_root);
+        var online = new PretrainedFiles(source, handler: new Handler((request, _) => Task.FromResult(
+            request.RequestUri is { } uri && uri.AbsolutePath.Contains("/resolve/")
+                ? Data(config) : Listing(Entry("unet/config.json", false, config))))).Folder("unet");
+        Assert.Equal(8, (int?)online.ReadConfig()["hidden_size"]);
+        // The hub lists the folder without weights.
+        Assert.Throws<FileNotFoundException>(() => online.OpenWeights(PretrainedFiles.DiffusersWeights, _ => true));
+
+        var offline = new PretrainedFiles(source, handler: new Handler((_, _) => throw new HttpRequestException("no network"))).Folder("unet");
+        Assert.Equal(8, (int?)offline.ReadConfig()["hidden_size"]);
+        var error = Assert.Throws<InvalidOperationException>(() => offline.OpenWeights(PretrainedFiles.DiffusersWeights, _ => true));
+        Assert.Contains("org/pipeline/unet", error.Message);
+        Assert.Contains(offline.Directory, error.Message);
+        Assert.Contains("no network", error.Message);
+    }
+
+    [Fact]
+    public void PretrainedFiles_RefusesContentThatDoesNotMatchTheHubsDigest()
+    {
+        var files = new PretrainedFiles(PretrainedSource.HuggingFace("org/model").WithCacheDirectory(_root), handler: new Handler((request, _) =>
+            Task.FromResult(request.RequestUri is { } uri && uri.AbsolutePath.Contains("/resolve/")
+                ? Data(new byte[Payload.Length]) : Listing(Entry(Weights, true)))));
+        Assert.Throws<InvalidDataException>(() => files.OpenWeights(PretrainedFiles.TransformersWeights, _ => true));
+        Assert.False(File.Exists(Path.Combine(files.Directory, Weights)));
+    }
+
+    [Fact]
     public async Task InvalidResponseDoesNotReplacePriorBytesOrLeaveTemporaryFiles()
     {
         using var loader = Loader((request, _) => Task.FromResult(request.Method == HttpMethod.Post

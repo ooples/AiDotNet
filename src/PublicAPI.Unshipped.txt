@@ -30427,3 +30427,165 @@ AiDotNet.VisionLanguage.Grounding.GroundingDINO15Options.FusionDropPathRate.set 
 *REMOVED*AiDotNet.VisionLanguage.Grounding.GroundingDINO15<T>.GroundingDINO15(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, string! modelPath, AiDotNet.VisionLanguage.Grounding.GroundingDINO15Options? options = null) -> void
 *REMOVED*AiDotNet.VisionLanguage.Grounding.GroundingDINO15Options.BackboneType.get -> string!
 *REMOVED*AiDotNet.VisionLanguage.Grounding.GroundingDINO15Options.BackboneType.set -> void
+*REMOVED*AiDotNet.Diffusion.Conditioning.CLIPTextConditioner<T>.CLIPTextConditioner(AiDotNet.Tokenization.Interfaces.ITokenizer! tokenizer, AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>? architecture = null, AiDotNet.Diffusion.Conditioning.CLIPTextConditionerOptions? options = null) -> void
+*REMOVED*AiDotNet.Diffusion.Conditioning.DistilledT5TextConditioner<T>.DistilledT5TextConditioner(AiDotNet.Tokenization.Interfaces.ITokenizer! tokenizer, AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>? architecture = null, AiDotNet.Diffusion.Conditioning.DistilledT5TextConditionerOptions? options = null) -> void
+*REMOVED*AiDotNet.Diffusion.Conditioning.SigLIP2TextConditioner<T>.SigLIP2TextConditioner(AiDotNet.Tokenization.Interfaces.ITokenizer! tokenizer, AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>? architecture = null, AiDotNet.Diffusion.Conditioning.SigLIP2TextConditionerOptions? options = null) -> void
+*REMOVED*AiDotNet.Diffusion.Conditioning.SigLIPTextConditioner<T>.SigLIPTextConditioner(AiDotNet.Tokenization.Interfaces.ITokenizer! tokenizer, AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>? architecture = null, AiDotNet.Diffusion.Conditioning.SigLIPTextConditionerOptions? options = null) -> void
+*REMOVED*AiDotNet.Diffusion.Conditioning.T5TextConditioner<T>.T5TextConditioner(AiDotNet.Tokenization.Interfaces.ITokenizer! tokenizer, AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>? architecture = null, AiDotNet.Diffusion.Conditioning.T5TextConditionerOptions? options = null) -> void
+*REMOVED*AiDotNet.NeuralNetworks.Layers.T5EncoderStack<T>
+*REMOVED*AiDotNet.NeuralNetworks.Layers.T5EncoderStack<T>.Blocks.get -> System.Collections.Generic.IReadOnlyList<AiDotNet.NeuralNetworks.Layers.PreLNTransformerBlock<T>!>!
+*REMOVED*AiDotNet.NeuralNetworks.Layers.T5EncoderStack<T>.GetRelativeBiasTable() -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.NeuralNetworks.Layers.T5EncoderStack<T>.OutputAxesFor(int inputRank) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.OutputAxisContract>?
+*REMOVED*AiDotNet.NeuralNetworks.Layers.T5EncoderStack<T>.SharesRelativeBias.get -> bool
+*REMOVED*AiDotNet.NeuralNetworks.Layers.T5EncoderStack<T>.T5EncoderStack(int hiddenSize, int numLayers, int numHeads, int numBuckets = 32, int maxDistance = 128, bool shareRelativeBias = true, int? seed = null) -> void
+*REMOVED*override AiDotNet.NeuralNetworks.Layers.T5EncoderStack<T>.AppendDeclaredParameterComponents(System.Collections.Generic.List<AiDotNet.NeuralNetworks.Layers.LayerBase<T>.DeclaredParameterComponent>! components) -> void
+*REMOVED*override AiDotNet.NeuralNetworks.Layers.T5EncoderStack<T>.DeclaredParameterTensors() -> System.Collections.Generic.IReadOnlyList<(AiDotNet.Tensors.LinearAlgebra.Tensor<T>? Tensor, AiDotNet.Tensors.Engines.PersistentTensorRole Role)>!
+*REMOVED*override AiDotNet.NeuralNetworks.Layers.T5EncoderStack<T>.EnsureInitialized() -> void
+*REMOVED*override AiDotNet.NeuralNetworks.Layers.T5EncoderStack<T>.ForwardTraced(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.NeuralNetworks.Layers.T5EncoderStack<T>.GetSubLayers() -> System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*override AiDotNet.NeuralNetworks.Layers.T5EncoderStack<T>.GetTrainableParameters() -> System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+*REMOVED*override AiDotNet.NeuralNetworks.Layers.T5EncoderStack<T>.GetTrainableParametersUnmaterialized() -> System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+*REMOVED*override AiDotNet.NeuralNetworks.Layers.T5EncoderStack<T>.HasCompleteConstructionObjectState.get -> bool
+*REMOVED*override AiDotNet.NeuralNetworks.Layers.T5EncoderStack<T>.HasDeclaredSubLayerStructure.get -> bool
+*REMOVED*override AiDotNet.NeuralNetworks.Layers.T5EncoderStack<T>.OnFirstForward(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> void
+*REMOVED*override AiDotNet.NeuralNetworks.Layers.T5EncoderStack<T>.OutputShapeRelation.get -> AiDotNet.NeuralNetworks.Layers.ShapeRelationKind
+*REMOVED*override AiDotNet.NeuralNetworks.Layers.T5EncoderStack<T>.ResetState() -> void
+*REMOVED*override AiDotNet.NeuralNetworks.Layers.T5EncoderStack<T>.ReturnPooledParameters() -> void
+*REMOVED*override AiDotNet.NeuralNetworks.Layers.T5EncoderStack<T>.SetTrainableParameters(System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! parameters) -> void
+*REMOVED*override AiDotNet.NeuralNetworks.Layers.T5EncoderStack<T>.SupportsTraining.get -> bool
+*REMOVED*override AiDotNet.NeuralNetworks.Layers.T5EncoderStack<T>.WriteConstructionObjects(System.Collections.Generic.Dictionary<string!, object!>! __values) -> void
+*REMOVED*override AiDotNet.NeuralNetworks.Layers.T5EncoderStack<T>.WriteConstructionState(System.Collections.Generic.Dictionary<string!, string!>! __metadata) -> void
+*REMOVED*override AiDotNet.NeuralNetworks.Layers.T5EncoderStack<T>.ZeroGrad() -> void
+*REMOVED*static AiDotNet.Diffusion.Conditioning.CLIPTextConditioner<T>.FromPretrained(AiDotNet.Enums.CLIPVariant variant = AiDotNet.Enums.CLIPVariant.ViTL14, string! huggingFaceModelName = "openai/clip-vit-large-patch14", string? cacheDir = null) -> AiDotNet.Diffusion.Conditioning.CLIPTextConditioner<T>!
+*REMOVED*static AiDotNet.Diffusion.Conditioning.DistilledT5TextConditioner<T>.FromPretrained(AiDotNet.Enums.DistilledT5Variant variant = AiDotNet.Enums.DistilledT5Variant.Base, string! huggingFaceModelName = "google/t5-v1_1-base", string? cacheDir = null) -> AiDotNet.Diffusion.Conditioning.DistilledT5TextConditioner<T>!
+*REMOVED*static AiDotNet.Diffusion.Conditioning.DualTextConditioner<T>.FromPretrained(AiDotNet.Enums.CLIPVariant clipVariant = AiDotNet.Enums.CLIPVariant.ViTL14, AiDotNet.Enums.T5Variant t5Variant = AiDotNet.Enums.T5Variant.XXL, string? cacheDir = null) -> AiDotNet.Diffusion.Conditioning.DualTextConditioner<T>!
+*REMOVED*static AiDotNet.Diffusion.Conditioning.SigLIP2TextConditioner<T>.FromPretrained(AiDotNet.Enums.SigLIP2Variant variant = AiDotNet.Enums.SigLIP2Variant.Base, string! huggingFaceModelName = "google/siglip2-base-patch16-224", string? cacheDir = null) -> AiDotNet.Diffusion.Conditioning.SigLIP2TextConditioner<T>!
+*REMOVED*static AiDotNet.Diffusion.Conditioning.SigLIPTextConditioner<T>.FromPretrained(AiDotNet.Enums.SigLIPVariant variant = AiDotNet.Enums.SigLIPVariant.Base, string! huggingFaceModelName = "google/siglip-base-patch16-224", string? cacheDir = null) -> AiDotNet.Diffusion.Conditioning.SigLIPTextConditioner<T>!
+*REMOVED*static AiDotNet.Diffusion.Conditioning.T5TextConditioner<T>.FromPretrained(AiDotNet.Enums.T5Variant variant = AiDotNet.Enums.T5Variant.Base, string? huggingFaceModelName = null, string? cacheDir = null) -> AiDotNet.Diffusion.Conditioning.T5TextConditioner<T>!
+*REMOVED*static AiDotNet.Diffusion.Conditioning.TripleTextConditioner<T>.FromPretrained(AiDotNet.Enums.CLIPVariant clipLVariant = AiDotNet.Enums.CLIPVariant.ViTL14, AiDotNet.Enums.CLIPVariant clipGVariant = AiDotNet.Enums.CLIPVariant.ViTBigG14, AiDotNet.Enums.T5Variant t5Variant = AiDotNet.Enums.T5Variant.XXL, string? cacheDir = null) -> AiDotNet.Diffusion.Conditioning.TripleTextConditioner<T>!
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultCLIPTextLayers(int vocabSize, int maxSeqLen, int hiddenSize, int numLayers, int numHeads) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultDistilledT5TextLayers(int vocabSize, int hiddenSize, int numLayers, int numHeads, int numRelativePositionBuckets = 32, int relativePositionMaxDistance = 128) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultSigLIP2TextLayers(int vocabSize, int maxSeqLen, int hiddenSize, int numLayers, int numHeads) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultSigLIPTextLayers(int vocabSize, int maxSeqLen, int hiddenSize, int numLayers, int numHeads) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultT5TextLayers(int vocabSize, int hiddenSize, int numLayers, int numHeads, int numRelativePositionBuckets = 32, int relativePositionMaxDistance = 128) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*virtual AiDotNet.NeuralNetworks.Layers.T5EncoderStack<T>.GetParameterRoles() -> System.Collections.Generic.Dictionary<string!, string!>!
+AiDotNet.Diffusion.Conditioning.CLIPTextConditioner<T>.CLIPTextConditioner(AiDotNet.Tokenization.Interfaces.ITokenizer? tokenizer = null, AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>? architecture = null, AiDotNet.Diffusion.Conditioning.CLIPTextConditionerOptions? options = null) -> void
+AiDotNet.Diffusion.Conditioning.DistilledT5TextConditioner<T>.DistilledT5TextConditioner(AiDotNet.Tokenization.Interfaces.ITokenizer? tokenizer = null, AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>? architecture = null, AiDotNet.Diffusion.Conditioning.DistilledT5TextConditionerOptions? options = null) -> void
+AiDotNet.Diffusion.Conditioning.SigLIP2TextConditioner<T>.SigLIP2TextConditioner(AiDotNet.Tokenization.Interfaces.ITokenizer? tokenizer = null, AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>? architecture = null, AiDotNet.Diffusion.Conditioning.SigLIP2TextConditionerOptions? options = null) -> void
+AiDotNet.Diffusion.Conditioning.SigLIPTextConditioner<T>.SigLIPTextConditioner(AiDotNet.Tokenization.Interfaces.ITokenizer? tokenizer = null, AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>? architecture = null, AiDotNet.Diffusion.Conditioning.SigLIPTextConditionerOptions? options = null) -> void
+AiDotNet.Diffusion.Conditioning.T5TextConditioner<T>.T5TextConditioner(AiDotNet.Tokenization.Interfaces.ITokenizer? tokenizer = null, AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>? architecture = null, AiDotNet.Diffusion.Conditioning.T5TextConditionerOptions? options = null) -> void
+AiDotNet.Diffusion.Conditioning.CLIPTextConditioner<T>.GetPooledEmbedding(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! sequenceEmbeddings, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! tokenIds) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Diffusion.Conditioning.SigLIPTextConditioner<T>.CopyGeneratedLayerAliasesTo(AiDotNet.NeuralNetworks.NeuralNetworkBase<T>! destination) -> void
+override AiDotNet.Diffusion.Conditioning.SigLIPTextConditioner<T>.GetExtraTrainableLayers() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.Layers.LayerBase<T>?>!
+override AiDotNet.Diffusion.Conditioning.SigLIPTextConditioner<T>.GetGeneratedAdditionalLayerGroups() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.GeneratedAdditionalLayerGroup!>!
+override AiDotNet.Diffusion.Conditioning.SigLIPTextConditioner<T>.GetPooledEmbedding(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! sequenceEmbeddings) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Diffusion.Conditioning.SigLIPTextConditioner<T>.RebindLayerAliases(System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! previousLayers, System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! replacementLayers) -> void
+override AiDotNet.Diffusion.Conditioning.SigLIP2TextConditioner<T>.CopyGeneratedLayerAliasesTo(AiDotNet.NeuralNetworks.NeuralNetworkBase<T>! destination) -> void
+override AiDotNet.Diffusion.Conditioning.SigLIP2TextConditioner<T>.GetExtraTrainableLayers() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.Layers.LayerBase<T>?>!
+override AiDotNet.Diffusion.Conditioning.SigLIP2TextConditioner<T>.GetGeneratedAdditionalLayerGroups() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.GeneratedAdditionalLayerGroup!>!
+override AiDotNet.Diffusion.Conditioning.SigLIP2TextConditioner<T>.GetPooledEmbedding(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! sequenceEmbeddings) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Diffusion.Conditioning.SigLIP2TextConditioner<T>.RebindLayerAliases(System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! previousLayers, System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! replacementLayers) -> void
+AiDotNet.Diffusion.Conditioning.CLIPTextConditionerOptions.Pretrained.get -> AiDotNet.ModelLoading.Pretrained.PretrainedSource?
+AiDotNet.Diffusion.Conditioning.CLIPTextConditionerOptions.Pretrained.set -> void
+AiDotNet.Diffusion.Conditioning.CLIPTextConditionerOptions.IntermediateSize.get -> int?
+AiDotNet.Diffusion.Conditioning.CLIPTextConditionerOptions.IntermediateSize.set -> void
+AiDotNet.Diffusion.Conditioning.CLIPTextConditionerOptions.ProjectionSize.get -> int?
+AiDotNet.Diffusion.Conditioning.CLIPTextConditionerOptions.ProjectionSize.set -> void
+AiDotNet.Diffusion.Conditioning.CLIPTextConditionerOptions.VocabularySize.get -> int?
+AiDotNet.Diffusion.Conditioning.CLIPTextConditionerOptions.VocabularySize.set -> void
+AiDotNet.Diffusion.Conditioning.CLIPTextConditionerOptions.MaxSequenceLength.get -> int?
+AiDotNet.Diffusion.Conditioning.CLIPTextConditionerOptions.MaxSequenceLength.set -> void
+AiDotNet.Diffusion.Conditioning.CLIPTextConditionerOptions.LayerNormEpsilon.get -> double?
+AiDotNet.Diffusion.Conditioning.CLIPTextConditionerOptions.LayerNormEpsilon.set -> void
+AiDotNet.Diffusion.Conditioning.CLIPTextConditionerOptions.AttentionDropout.get -> double?
+AiDotNet.Diffusion.Conditioning.CLIPTextConditionerOptions.AttentionDropout.set -> void
+AiDotNet.Diffusion.Conditioning.SigLIPTextConditionerOptions.Pretrained.get -> AiDotNet.ModelLoading.Pretrained.PretrainedSource?
+AiDotNet.Diffusion.Conditioning.SigLIPTextConditionerOptions.Pretrained.set -> void
+AiDotNet.Diffusion.Conditioning.SigLIPTextConditionerOptions.IntermediateSize.get -> int?
+AiDotNet.Diffusion.Conditioning.SigLIPTextConditionerOptions.IntermediateSize.set -> void
+AiDotNet.Diffusion.Conditioning.SigLIPTextConditionerOptions.ProjectionSize.get -> int?
+AiDotNet.Diffusion.Conditioning.SigLIPTextConditionerOptions.ProjectionSize.set -> void
+AiDotNet.Diffusion.Conditioning.SigLIPTextConditionerOptions.VocabularySize.get -> int?
+AiDotNet.Diffusion.Conditioning.SigLIPTextConditionerOptions.VocabularySize.set -> void
+AiDotNet.Diffusion.Conditioning.SigLIPTextConditionerOptions.MaxSequenceLength.get -> int?
+AiDotNet.Diffusion.Conditioning.SigLIPTextConditionerOptions.MaxSequenceLength.set -> void
+AiDotNet.Diffusion.Conditioning.SigLIPTextConditionerOptions.LayerNormEpsilon.get -> double?
+AiDotNet.Diffusion.Conditioning.SigLIPTextConditionerOptions.LayerNormEpsilon.set -> void
+AiDotNet.Diffusion.Conditioning.SigLIPTextConditionerOptions.AttentionDropout.get -> double?
+AiDotNet.Diffusion.Conditioning.SigLIPTextConditionerOptions.AttentionDropout.set -> void
+AiDotNet.Diffusion.Conditioning.SigLIP2TextConditionerOptions.Pretrained.get -> AiDotNet.ModelLoading.Pretrained.PretrainedSource?
+AiDotNet.Diffusion.Conditioning.SigLIP2TextConditionerOptions.Pretrained.set -> void
+AiDotNet.Diffusion.Conditioning.SigLIP2TextConditionerOptions.IntermediateSize.get -> int?
+AiDotNet.Diffusion.Conditioning.SigLIP2TextConditionerOptions.IntermediateSize.set -> void
+AiDotNet.Diffusion.Conditioning.SigLIP2TextConditionerOptions.ProjectionSize.get -> int?
+AiDotNet.Diffusion.Conditioning.SigLIP2TextConditionerOptions.ProjectionSize.set -> void
+AiDotNet.Diffusion.Conditioning.SigLIP2TextConditionerOptions.VocabularySize.get -> int?
+AiDotNet.Diffusion.Conditioning.SigLIP2TextConditionerOptions.VocabularySize.set -> void
+AiDotNet.Diffusion.Conditioning.SigLIP2TextConditionerOptions.MaxSequenceLength.get -> int?
+AiDotNet.Diffusion.Conditioning.SigLIP2TextConditionerOptions.MaxSequenceLength.set -> void
+AiDotNet.Diffusion.Conditioning.SigLIP2TextConditionerOptions.LayerNormEpsilon.get -> double?
+AiDotNet.Diffusion.Conditioning.SigLIP2TextConditionerOptions.LayerNormEpsilon.set -> void
+AiDotNet.Diffusion.Conditioning.SigLIP2TextConditionerOptions.AttentionDropout.get -> double?
+AiDotNet.Diffusion.Conditioning.SigLIP2TextConditionerOptions.AttentionDropout.set -> void
+AiDotNet.Diffusion.Conditioning.T5TextConditionerOptions.Pretrained.get -> AiDotNet.ModelLoading.Pretrained.PretrainedSource?
+AiDotNet.Diffusion.Conditioning.T5TextConditionerOptions.Pretrained.set -> void
+AiDotNet.Diffusion.Conditioning.T5TextConditionerOptions.FeedForwardSize.get -> int?
+AiDotNet.Diffusion.Conditioning.T5TextConditionerOptions.FeedForwardSize.set -> void
+AiDotNet.Diffusion.Conditioning.T5TextConditionerOptions.KeyValueSize.get -> int?
+AiDotNet.Diffusion.Conditioning.T5TextConditionerOptions.KeyValueSize.set -> void
+AiDotNet.Diffusion.Conditioning.T5TextConditionerOptions.VocabularySize.get -> int?
+AiDotNet.Diffusion.Conditioning.T5TextConditionerOptions.VocabularySize.set -> void
+AiDotNet.Diffusion.Conditioning.T5TextConditionerOptions.MaxSequenceLength.get -> int
+AiDotNet.Diffusion.Conditioning.T5TextConditionerOptions.MaxSequenceLength.set -> void
+AiDotNet.Diffusion.Conditioning.T5TextConditionerOptions.RelativeAttentionBuckets.get -> int?
+AiDotNet.Diffusion.Conditioning.T5TextConditionerOptions.RelativeAttentionBuckets.set -> void
+AiDotNet.Diffusion.Conditioning.T5TextConditionerOptions.RelativeAttentionMaxDistance.get -> int?
+AiDotNet.Diffusion.Conditioning.T5TextConditionerOptions.RelativeAttentionMaxDistance.set -> void
+AiDotNet.Diffusion.Conditioning.T5TextConditionerOptions.LayerNormEpsilon.get -> double?
+AiDotNet.Diffusion.Conditioning.T5TextConditionerOptions.LayerNormEpsilon.set -> void
+AiDotNet.Diffusion.Conditioning.T5TextConditionerOptions.DropoutRate.get -> double?
+AiDotNet.Diffusion.Conditioning.T5TextConditionerOptions.DropoutRate.set -> void
+AiDotNet.Diffusion.Conditioning.DistilledT5TextConditionerOptions.Pretrained.get -> AiDotNet.ModelLoading.Pretrained.PretrainedSource?
+AiDotNet.Diffusion.Conditioning.DistilledT5TextConditionerOptions.Pretrained.set -> void
+AiDotNet.Diffusion.Conditioning.DistilledT5TextConditionerOptions.FeedForwardSize.get -> int?
+AiDotNet.Diffusion.Conditioning.DistilledT5TextConditionerOptions.FeedForwardSize.set -> void
+AiDotNet.Diffusion.Conditioning.DistilledT5TextConditionerOptions.KeyValueSize.get -> int?
+AiDotNet.Diffusion.Conditioning.DistilledT5TextConditionerOptions.KeyValueSize.set -> void
+AiDotNet.Diffusion.Conditioning.DistilledT5TextConditionerOptions.VocabularySize.get -> int?
+AiDotNet.Diffusion.Conditioning.DistilledT5TextConditionerOptions.VocabularySize.set -> void
+AiDotNet.Diffusion.Conditioning.DistilledT5TextConditionerOptions.MaxSequenceLength.get -> int
+AiDotNet.Diffusion.Conditioning.DistilledT5TextConditionerOptions.MaxSequenceLength.set -> void
+AiDotNet.Diffusion.Conditioning.DistilledT5TextConditionerOptions.RelativeAttentionBuckets.get -> int?
+AiDotNet.Diffusion.Conditioning.DistilledT5TextConditionerOptions.RelativeAttentionBuckets.set -> void
+AiDotNet.Diffusion.Conditioning.DistilledT5TextConditionerOptions.RelativeAttentionMaxDistance.get -> int?
+AiDotNet.Diffusion.Conditioning.DistilledT5TextConditionerOptions.RelativeAttentionMaxDistance.set -> void
+AiDotNet.Diffusion.Conditioning.DistilledT5TextConditionerOptions.LayerNormEpsilon.get -> double?
+AiDotNet.Diffusion.Conditioning.DistilledT5TextConditionerOptions.LayerNormEpsilon.set -> void
+AiDotNet.Diffusion.Conditioning.DistilledT5TextConditionerOptions.DropoutRate.get -> double?
+AiDotNet.Diffusion.Conditioning.DistilledT5TextConditionerOptions.DropoutRate.set -> void
+AiDotNet.Diffusion.Conditioning.DistilledT5TextConditionerOptions.TeacherLayers.get -> int[]?
+AiDotNet.Diffusion.Conditioning.DistilledT5TextConditionerOptions.TeacherLayers.set -> void
+*REMOVED*AiDotNet.Diffusion.TextToImage.SDXLRefiner<T>.SDXLRefiner(AiDotNet.Diffusion.NoisePredictors.UNetNoisePredictor<T>! refinerUNet, AiDotNet.Interfaces.IVAEModel<T>! vae, AiDotNet.Interfaces.INoiseScheduler<T>! scheduler, AiDotNet.Interfaces.IConditioningModule<T>? conditioner = null, int? seed = null) -> void
+AiDotNet.Diffusion.TextToImage.SDXLRefiner<T>.SDXLRefiner(AiDotNet.Diffusion.NoisePredictors.UNetNoisePredictor<T>! refinerUNet, AiDotNet.Interfaces.IVAEModel<T>! vae, AiDotNet.Interfaces.INoiseScheduler<T>! scheduler, AiDotNet.Interfaces.IConditioningModule<T>? conditioner = null, int? seed = null, AiDotNet.Diffusion.TextToImage.SDXLRefinerOptions? options = null) -> void
+*REMOVED*AiDotNet.Diffusion.Conditioning.TripleTextConditioner<T>.TripleTextConditioner(AiDotNet.Diffusion.Conditioning.CLIPTextConditioner<T>! clipLEncoder, AiDotNet.Diffusion.Conditioning.CLIPTextConditioner<T>! clipGEncoder, AiDotNet.Diffusion.Conditioning.T5TextConditioner<T>! t5Encoder) -> void
+AiDotNet.Diffusion.Conditioning.TripleTextConditioner<T>.TripleTextConditioner(AiDotNet.Interfaces.IConditioningModule<T>? clipLEncoder, AiDotNet.Interfaces.IConditioningModule<T>? clipGEncoder, AiDotNet.Interfaces.IConditioningModule<T>? t5Encoder) -> void
+AiDotNet.Diffusion.TextToImage.SDXLOptions<T>
+AiDotNet.Diffusion.TextToImage.SDXLOptions<T>.SDXLOptions() -> void
+AiDotNet.Diffusion.TextToImage.SDXLOptions<T>.SDXLOptions(AiDotNet.Models.Options.DiffusionModelOptions<T>! other) -> void
+AiDotNet.Diffusion.TextToImage.SDXLRefinerOptions
+AiDotNet.Diffusion.TextToImage.SDXLRefinerOptions.SDXLRefinerOptions() -> void
+AiDotNet.Diffusion.TextToImage.StableDiffusion3Options<T>
+AiDotNet.Diffusion.TextToImage.StableDiffusion3Options<T>.StableDiffusion3Options() -> void
+AiDotNet.Diffusion.TextToImage.StableDiffusion3Options<T>.StableDiffusion3Options(AiDotNet.Models.Options.DiffusionModelOptions<T>! other) -> void
+AiDotNet.Diffusion.TextToImage.SDXLOptions<T>.ForceZerosForEmptyPrompt.get -> bool
+AiDotNet.Diffusion.TextToImage.SDXLOptions<T>.ForceZerosForEmptyPrompt.set -> void
+AiDotNet.Diffusion.TextToImage.SDXLRefinerOptions.ForceZerosForEmptyPrompt.get -> bool
+AiDotNet.Diffusion.TextToImage.SDXLRefinerOptions.ForceZerosForEmptyPrompt.set -> void
+AiDotNet.Diffusion.TextToImage.StableDiffusion3Options<T>.UseClipL.get -> bool
+AiDotNet.Diffusion.TextToImage.StableDiffusion3Options<T>.UseClipL.set -> void
+AiDotNet.Diffusion.TextToImage.StableDiffusion3Options<T>.UseClipG.get -> bool
+AiDotNet.Diffusion.TextToImage.StableDiffusion3Options<T>.UseClipG.set -> void
+AiDotNet.Diffusion.TextToImage.StableDiffusion3Options<T>.UseT5.get -> bool
+AiDotNet.Diffusion.TextToImage.StableDiffusion3Options<T>.UseT5.set -> void
+AiDotNet.Diffusion.TextToImage.StableDiffusion3Options<T>.T5SequenceLength.get -> int
+AiDotNet.Diffusion.TextToImage.StableDiffusion3Options<T>.T5SequenceLength.set -> void

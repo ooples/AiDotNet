@@ -1939,7 +1939,6 @@ shard:
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.Layers.SSM.SSMHelperEstimatePrecisionTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.Layers.SSM.VisionMambaModelTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.Layers.SwinDropPathTests.|
-      FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.Layers.T5EncoderStackTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.Layers.TemporalShiftDirectionTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.LazyShape.LayerShapeResolutionTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.LazyShape.RecurrentTransformerLazyShapeTests.|

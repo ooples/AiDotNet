@@ -47,5 +47,6 @@ public class NeuralNetworkOptions : ModelOptions
     [AiDotNet.Attributes.OptionBehaviourExempt("Medical SAM 2's Hiera image encoder depth is MedicalSAM2Options.HieraStageDepths (or the ModelSize preset).", ModelType = typeof(AiDotNet.ComputerVision.Segmentation.Medical.MedicalSAM2<>))]
     [AiDotNet.Attributes.OptionBehaviourExempt("DualX-VSR is a recurrent dual-axial spatial-temporal transformer with an upsampler, not an encoder/decoder stack; its custom-layer path runs the supplied layers in sequence, so no layer index marks an encoder end.", ModelType = typeof(AiDotNet.Video.Enhancement.DualXVSR<>))]
     [AiDotNet.Attributes.OptionBehaviourExempt("Upscale-A-Video's native graph is its own latent diffusion model (U-Net, VAE and propagation modules), not a layer list; its custom-layer path runs the supplied layers in sequence, so no layer index marks an encoder end.", ModelType = typeof(AiDotNet.Video.Enhancement.StableVideoSR<>))]
+    [AiDotNet.Attributes.OptionBehaviourExempt("A diffusion text encoder has no decoder, so no layer index marks where the encoder ends; its depth is TextConditionerOptions.NumLayers.", ModelType = typeof(AiDotNet.Diffusion.Conditioning.TextConditioningBase<>))]
     public int? EncoderLayerCount { get; set; }
 }

@@ -6,33 +6,29 @@ using AiDotNet.Enums;
 namespace AiDotNet.Diffusion.Conditioning;
 
 /// <summary>
-/// Triple text encoder conditioning module combining two CLIP encoders and a T5 encoder.
+/// Stable Diffusion 3's text conditioning: two CLIP encoders and a T5 encoder, combined as diffusers'
+/// <c>StableDiffusion3Pipeline.encode_prompt</c> combines them.
 /// </summary>
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
 /// <remarks>
 /// <para>
-/// Stable Diffusion 3 uses three text encoders to achieve the highest quality text understanding:
-/// two CLIP encoders for visual-semantic alignment (with pooled embeddings) and a T5 encoder
-/// for detailed language understanding (with cross-attention sequence embeddings).
+/// The transformer reads one sequence. Its first tokens are the two CLIP encoders' second-to-last hidden states side by
+/// side, padded with zeros to T5's width; T5's states follow. The pooled text is the two CLIP embeddings side by side.
 /// </para>
 /// <para>
-/// <b>For Beginners:</b> This uses THREE text encoders together for the best possible results.
+/// <see cref="Tokenize"/> returns the ids of all three encoders in one row (CLIP-L, CLIP-G, T5), which
+/// <see cref="EncodeText"/> splits again, so the conditioner works wherever one text encoder does.
+/// </para>
+/// <para>
+/// <b>For Beginners:</b> This uses three text encoders together:
+/// - CLIP ViT-L/14 (768 values per token) and OpenCLIP ViT-bigG/14 (1280) know what images look like
+/// - T5-XXL (4096) understands long, detailed prompts
 ///
-/// Why three encoders?
-/// - CLIP ViT-L/14 (768-dim): Fast, general visual understanding of your prompt
-/// - OpenCLIP ViT-bigG/14 (1280-dim): Larger, more detailed visual understanding
-/// - T5-XXL (4096-dim): Deep language understanding for complex prompts
-///
-/// How they work together:
-/// 1. Both CLIP encoders produce "pooled" embeddings (one vector each summarizing the prompt)
-///    → These are concatenated into a combined 2048-dim (768+1280) vector
-///    → Used for the global conditioning vector fed to the MMDiT timestep embedder
-/// 2. T5 produces "sequence" embeddings (one vector per token, 4096-dim each)
-///    → Used for cross-attention, giving fine-grained control over details
-///
-/// Used by:
-/// - Stable Diffusion 3 (SD3): All three encoders
-/// - SD3 Turbo: All three encoders with fewer steps
+/// T5 gets 256 tokens, as published for Stable Diffusion 3, whatever its own maximum is.
+/// </para>
+/// <para>
+/// Any two encoders may be left out: pass null. Zeros take the place of a missing encoder's states and pooled text, as when
+/// the model was trained (Esser et al. 2024, B.3).
 /// </para>
 /// <para>
 /// <b>Reference:</b> Esser et al., "Scaling Rectified Flow Transformers for High-Resolution Image Synthesis", ICML 2024
@@ -42,25 +38,39 @@ namespace AiDotNet.Diffusion.Conditioning;
 [PipelineStage(PipelineStage.Preprocessing)]
 public class TripleTextConditioner<T> : CompositeConditioningBase<T>
 {
-    /// <summary>
-    /// The first CLIP text encoder (ViT-L/14, 768-dim).
-    /// </summary>
-    private readonly CLIPTextConditioner<T> _clipLEncoder;
+    /// <summary>Stable Diffusion 3's widths, used in place of a missing encoder's.</summary>
+    internal sealed class Widths
+    {
+        public static readonly Widths Published = new(768, 768, 1280, 1280, 4096);
+
+        public Widths(int clipL, int clipLPooled, int clipG, int clipGPooled, int t5)
+        {
+            ClipL = clipL;
+            ClipLPooled = clipLPooled;
+            ClipG = clipG;
+            ClipGPooled = clipGPooled;
+            T5 = t5;
+        }
+
+        public int ClipL { get; }
+        public int ClipLPooled { get; }
+        public int ClipG { get; }
+        public int ClipGPooled { get; }
+        public int T5 { get; }
+    }
+
+    private const int PublishedT5Length = 256, PublishedClipLength = 77;
+
+    private readonly IConditioningModule<T>? _clipLEncoder;
+    private readonly IConditioningModule<T>? _clipGEncoder;
+    private readonly IConditioningModule<T>? _t5Encoder;
+    private readonly Widths _widths;
+    private readonly int _t5Length;
 
     /// <summary>
-    /// The second CLIP/OpenCLIP text encoder (ViT-bigG/14, 1280-dim).
+    /// Gets the width of the text states: T5's (4096 for T5-XXL).
     /// </summary>
-    private readonly CLIPTextConditioner<T> _clipGEncoder;
-
-    /// <summary>
-    /// The T5 text encoder providing high-dimensional sequence embeddings.
-    /// </summary>
-    private readonly T5TextConditioner<T> _t5Encoder;
-
-    /// <summary>
-    /// Gets the T5 context dimension for cross-attention (4096 for T5-XXL).
-    /// </summary>
-    public override int EmbeddingDimension => _t5Encoder.EmbeddingDimension;
+    public override int EmbeddingDimension => _widths.T5;
 
     /// <inheritdoc />
     public override ConditioningType ConditioningType => ConditioningType.MultiModal;
@@ -73,130 +83,188 @@ public class TripleTextConditioner<T> : CompositeConditioningBase<T>
     /// <summary>
     /// Gets the maximum sequence length (uses T5's longer sequence length).
     /// </summary>
-    public override int MaxSequenceLength => _t5Encoder.MaxSequenceLength;
+    public override int MaxSequenceLength => _t5Length;
 
     /// <summary>
     /// Gets the first CLIP encoder's embedding dimension (768 for ViT-L/14).
     /// </summary>
-    public int CLIPLEmbeddingDimension => _clipLEncoder.EmbeddingDimension;
+    public int CLIPLEmbeddingDimension => _widths.ClipL;
 
     /// <summary>
     /// Gets the second CLIP/OpenCLIP encoder's embedding dimension (1280 for ViT-bigG/14).
     /// </summary>
-    public int CLIPGEmbeddingDimension => _clipGEncoder.EmbeddingDimension;
+    public int CLIPGEmbeddingDimension => _widths.ClipG;
 
     /// <summary>
     /// Gets the T5 encoder's embedding dimension (4096 for T5-XXL).
     /// </summary>
-    public int T5EmbeddingDimension => _t5Encoder.EmbeddingDimension;
+    public int T5EmbeddingDimension => _widths.T5;
 
     /// <summary>
     /// Gets the combined pooled embedding dimension (CLIP-L + CLIP-G = 768 + 1280 = 2048).
     /// </summary>
-    public int CombinedPooledDimension => _clipLEncoder.EmbeddingDimension + _clipGEncoder.EmbeddingDimension;
+    public int CombinedPooledDimension => _widths.ClipLPooled + _widths.ClipGPooled;
 
     /// <summary>
-    /// Initializes a new triple text encoder conditioning module for SD3.
+    /// Initializes the conditioning module from its encoders. Null leaves an encoder out; at least one is needed.
     /// </summary>
-    /// <param name="clipLVariant">First CLIP variant. Default: "ViT-L/14" (768-dim).</param>
-    /// <param name="clipGVariant">Second CLIP/OpenCLIP variant. Default: "ViT-bigG/14" (1280-dim).</param>
-    /// <param name="t5Variant">T5 variant. Default: "T5-XXL" (4096-dim).</param>
-    /// <param name="t5MaxSequenceLength">T5 maximum sequence length. Default: 256.</param>
-    /// <param name="seed">Optional random seed for reproducibility.</param>
+    /// <remarks>
+    /// Any text encoder can take a built-in one's place. The first two must return a pooled text and read the same number of
+    /// tokens, and their widths together may not exceed the third's. An own third encoder keeps its own token length.
+    /// </remarks>
+    /// <param name="clipLEncoder">The first encoder (<see cref="CLIPTextConditioner{T}"/> ViT-L/14 in Stable Diffusion 3).</param>
+    /// <param name="clipGEncoder">The second encoder (OpenCLIP ViT-bigG/14).</param>
+    /// <param name="t5Encoder">The third encoder (<see cref="T5TextConditioner{T}"/> XXL).</param>
     /// <example>
     /// <code>
-    /// // SD3 / SDXL: CLIP-L and CLIP-G together with a T5
-    /// var tokenizer = CharacterTokenizer.CreateAscii();
     /// var conditioner = new TripleTextConditioner&lt;float&gt;(
-    ///     new CLIPTextConditioner&lt;float&gt;(tokenizer, options: new CLIPTextConditionerOptions { Variant = CLIPVariant.ViTL14 }),
-    ///     new CLIPTextConditioner&lt;float&gt;(tokenizer, options: new CLIPTextConditionerOptions { Variant = CLIPVariant.ViTL14 }),
-    ///     new T5TextConditioner&lt;float&gt;(tokenizer, options: new T5TextConditionerOptions { Variant = T5Variant.Base }));
+    ///     new CLIPTextConditioner&lt;float&gt;(clipTokenizer, options: new CLIPTextConditionerOptions { Variant = CLIPVariant.ViTL14 }),
+    ///     new CLIPTextConditioner&lt;float&gt;(clipTokenizer, options: new CLIPTextConditionerOptions { Variant = CLIPVariant.ViTBigG14 }),
+    ///     new T5TextConditioner&lt;float&gt;(t5Tokenizer, options: new T5TextConditionerOptions { Variant = T5Variant.XXL }));
     /// </code>
     /// </example>
+    /// <exception cref="ArgumentException">All three encoders are null, or one of the first two has no pooled text.</exception>
     public TripleTextConditioner(
-        CLIPTextConditioner<T> clipLEncoder,
-        CLIPTextConditioner<T> clipGEncoder,
-        T5TextConditioner<T> t5Encoder)
+        IConditioningModule<T>? clipLEncoder,
+        IConditioningModule<T>? clipGEncoder,
+        IConditioningModule<T>? t5Encoder)
+        : this(clipLEncoder, clipGEncoder, t5Encoder, Widths.Published, PublishedT5Length)
     {
-        _clipLEncoder = clipLEncoder ?? throw new ArgumentNullException(nameof(clipLEncoder));
-        _clipGEncoder = clipGEncoder ?? throw new ArgumentNullException(nameof(clipGEncoder));
-        _t5Encoder = t5Encoder ?? throw new ArgumentNullException(nameof(t5Encoder));
     }
 
     /// <summary>
-    /// Loads a paper-canonical SDXL-style triple encoder with its real
-    /// pretrained tokenizers from HuggingFace (CLIP-L + CLIP-G + T5).
+    /// The conditioning from any text encoders. <paramref name="missing"/> gives the widths of those left out.
     /// </summary>
-    public static TripleTextConditioner<T> FromPretrained(
-        CLIPVariant clipLVariant = CLIPVariant.ViTL14,
-        CLIPVariant clipGVariant = CLIPVariant.ViTBigG14,
-        T5Variant t5Variant = T5Variant.XXL,
-        string? cacheDir = null) =>
-        new TripleTextConditioner<T>(
-            clipLEncoder: CLIPTextConditioner<T>.FromPretrained(clipLVariant, cacheDir: cacheDir),
-            clipGEncoder: CLIPTextConditioner<T>.FromPretrained(clipGVariant, cacheDir: cacheDir),
-            t5Encoder: T5TextConditioner<T>.FromPretrained(t5Variant, cacheDir: cacheDir));
-
-    /// <inheritdoc />
-    public override Tensor<T> Encode(Tensor<T> input)
+    internal TripleTextConditioner(IConditioningModule<T>? clipLEncoder, IConditioningModule<T>? clipGEncoder,
+        IConditioningModule<T>? t5Encoder, Widths missing, int t5Length)
     {
-        // Default: use T5 for cross-attention embeddings
-        return _t5Encoder.Encode(input);
+        if (clipLEncoder is null && clipGEncoder is null && t5Encoder is null)
+            throw new ArgumentException("Stable Diffusion 3 needs at least one of its three text encoders.", nameof(t5Encoder));
+        RequirePooled(clipLEncoder, nameof(clipLEncoder));
+        RequirePooled(clipGEncoder, nameof(clipGEncoder));
+        _clipLEncoder = clipLEncoder;
+        _clipGEncoder = clipGEncoder;
+        _t5Encoder = t5Encoder;
+        _widths = new Widths(
+            clipLEncoder?.EmbeddingDimension ?? missing.ClipL, PooledWidth(clipLEncoder) ?? missing.ClipLPooled,
+            clipGEncoder?.EmbeddingDimension ?? missing.ClipG, PooledWidth(clipGEncoder) ?? missing.ClipGPooled,
+            t5Encoder?.EmbeddingDimension ?? missing.T5);
+        // Only T5's length can be chosen here: its positions are relative, so any length works.
+        _t5Length = t5Encoder is null or T5TextConditioner<T> ? t5Length : t5Encoder.MaxSequenceLength;
     }
 
+    private static void RequirePooled(IConditioningModule<T>? encoder, string name)
+    {
+        if (encoder is { ProducesPooledOutput: false })
+            throw new ArgumentException("This encoder has no pooled text, which Stable Diffusion 3 needs from its first two.", name);
+    }
+
+    private static int? PooledWidth(IConditioningModule<T>? encoder) =>
+        encoder is TextConditioningBase<T> text ? text.PooledEmbeddingDimension : encoder?.EmbeddingDimension;
+
+    /// <summary>The same encoders without those switched off, at another T5 length.</summary>
+    internal TripleTextConditioner<T> With(bool useClipL, bool useClipG, bool useT5, int t5Length) =>
+        new(useClipL ? _clipLEncoder : null, useClipG ? _clipGEncoder : null, useT5 ? _t5Encoder : null, _widths, t5Length);
+
     /// <inheritdoc />
+    public override Tensor<T> Encode(Tensor<T> input) => EncodeText(input);
+
+    /// <inheritdoc />
+    /// <param name="tokenIds">The ids <see cref="Tokenize"/> returns: CLIP-L's, CLIP-G's and T5's in each row.</param>
+    /// <param name="attentionMask">Null, or a mask that hides nothing: Stable Diffusion 3 encodes the padding too.</param>
+    /// <returns>The joint sequence <c>[batch, CLIP length + T5 length, T5 width]</c>.</returns>
     public override Tensor<T> EncodeText(Tensor<T> tokenIds, Tensor<T>? attentionMask = null)
     {
-        // Use T5 for the primary cross-attention embeddings
-        return _t5Encoder.EncodeText(tokenIds, attentionMask);
+        Guard.NotNull(tokenIds);
+        if (attentionMask is not null && TextEncoderMath<T>.HidesAny(attentionMask))
+            throw new NotSupportedException("Stable Diffusion 3 has no text mask: its transformer reads the padding tokens too. Pass no mask.");
+        int first = _clipLEncoder?.MaxSequenceLength ?? 0, second = _clipGEncoder?.MaxSequenceLength ?? 0;
+        int third = _t5Encoder is null ? 0 : _t5Length;
+        var ids = tokenIds.Rank == 1 ? Engine.Reshape(tokenIds, new[] { 1, tokenIds.Length }) : tokenIds;
+        if (ids.Rank != 2 || ids.Shape[1] != first + second + third)
+            throw new ArgumentException(
+                $"EncodeText needs the {first} CLIP-L, {second} CLIP-G and {third} T5 token ids of Tokenize in each row; got " +
+                $"[{string.Join(", ", tokenIds.Shape.ToArray())}].", nameof(tokenIds));
+        return Join(ids.Shape[0], Part(ids, 0, first), Part(ids, first, second), Part(ids, first + second, third)).Sequence;
     }
 
+    private Tensor<T>? Part(Tensor<T> ids, int start, int length) => length == 0 ? null : Engine.TensorNarrow(ids, 1, start, length);
+
+    // Each argument holds the token ids of one encoder, null when it is left out.
+    private (Tensor<T> Sequence, Tensor<T> Pooled) Join(int batch, Tensor<T>? clipLIds, Tensor<T>? clipGIds, Tensor<T>? t5Ids)
+    {
+        int clipWidth = _widths.ClipL + _widths.ClipG;
+        if (clipWidth > _widths.T5)
+            throw new InvalidOperationException(
+                $"The first two encoders are {clipWidth} wide together, more than the {_widths.T5} of the T5 encoder they are padded to.");
+
+        var clipL = EncodeClip(_clipLEncoder, clipLIds);
+        var clipG = EncodeClip(_clipGEncoder, clipGIds);
+        int clipLength = clipL?.Sequence.Shape[1] ?? clipG?.Sequence.Shape[1] ?? PublishedClipLength;
+        if (clipG is { } other && other.Sequence.Shape[1] != clipLength)
+            throw new InvalidOperationException(
+                $"The first two encoders read {clipLength} and {other.Sequence.Shape[1]} tokens; their states can only be joined at one length.");
+
+        var parts = new List<Tensor<T>>
+        {
+            clipL?.Sequence ?? new Tensor<T>(new[] { batch, clipLength, _widths.ClipL }),
+            clipG?.Sequence ?? new Tensor<T>(new[] { batch, clipLength, _widths.ClipG }),
+        };
+        if (clipWidth < _widths.T5) parts.Add(new Tensor<T>(new[] { batch, clipLength, _widths.T5 - clipWidth }));
+        var clip = Engine.TensorConcatenate(parts.ToArray(), axis: 2);
+        var t5 = _t5Encoder is not null && t5Ids is not null
+            ? _t5Encoder.EncodeText(t5Ids)
+            : new Tensor<T>(new[] { batch, _t5Length, _widths.T5 });
+        var sequence = Engine.TensorConcatenate(new[] { clip, t5 }, axis: 1);
+        var pooled = Engine.TensorConcatenate(new[]
+        {
+            clipL?.Pooled ?? new Tensor<T>(new[] { batch, _widths.ClipLPooled }),
+            clipG?.Pooled ?? new Tensor<T>(new[] { batch, _widths.ClipGPooled }),
+        }, axis: 1);
+        PooledText<T>.Attach(sequence, pooled);
+        return (sequence, pooled);
+    }
+
+    // CLIP's second-to-last hidden states go to the transformer and its final ones are pooled. Another encoder's own states
+    // serve as both.
+    private static (Tensor<T> Sequence, Tensor<T> Pooled)? EncodeClip(IConditioningModule<T>? encoder, Tensor<T>? ids)
+    {
+        if (encoder is null || ids is null) return null;
+        var (sequence, encoded) = SdxlTextEncoding<T>.Encode(encoder, ids);
+        return (sequence, Pool(encoder, encoded, ids));
+    }
+
+    private static Tensor<T> Pool(IConditioningModule<T> encoder, Tensor<T> encoded, Tensor<T> ids) =>
+        encoder is CLIPTextConditioner<T> clip ? clip.GetPooledEmbedding(encoded, ids) : encoder.GetPooledEmbedding(encoded);
+
+    private Tensor<T>? TokenizeT5(string[] texts) =>
+        _t5Encoder is T5TextConditioner<T> t5 ? t5.TokenizeBatch(texts, _t5Length) : _t5Encoder?.TokenizeBatch(texts);
+
+    private (Tensor<T> Sequence, Tensor<T> Pooled) EncodeTexts(string[] texts) =>
+        Join(texts.Length, _clipLEncoder?.TokenizeBatch(texts), _clipGEncoder?.TokenizeBatch(texts), TokenizeT5(texts));
+
     /// <summary>
-    /// Encodes text using all three encoders (CLIP-L, CLIP-G/OpenCLIP, and T5).
+    /// Encodes a prompt with all three encoders.
     /// </summary>
     /// <param name="text">The text prompt to encode.</param>
     /// <returns>
-    /// A tuple of:
-    /// - SequenceEmbeddings: T5 sequence embeddings [batchSize, seqLen, 4096] for cross-attention
-    /// - CombinedPooledEmbedding: Concatenated CLIP-L + CLIP-G pooled [batchSize, 2048] for timestep conditioning
+    /// The joint sequence <c>[1, CLIP length + T5 length, T5 width]</c> the transformer attends to, and the pooled text
+    /// <c>[1, 2048]</c> of the two CLIP encoders.
     /// </returns>
-    /// <remarks>
-    /// <para>
-    /// In SD3's MMDiT architecture:
-    /// - The combined pooled embedding (2048-dim) is added to the timestep embedding
-    ///   and used as the global conditioning signal
-    /// - The T5 sequence embeddings (4096-dim per token) are used in cross-attention
-    ///   for fine-grained text-to-image alignment
-    /// </para>
-    /// </remarks>
-    public (Tensor<T> SequenceEmbeddings, Tensor<T> CombinedPooledEmbedding) EncodeTriple(string text)
-    {
-        // Tokenize for each encoder
-        var clipLTokens = _clipLEncoder.Tokenize(text);
-        var clipGTokens = _clipGEncoder.Tokenize(text);
-        var t5Tokens = _t5Encoder.Tokenize(text);
+    public (Tensor<T> SequenceEmbeddings, Tensor<T> CombinedPooledEmbedding) EncodeTriple(string text) =>
+        EncodeTexts(new[] { text });
 
-        // Encode with each
-        var clipLEmbeddings = _clipLEncoder.EncodeText(clipLTokens);
-        var clipGEmbeddings = _clipGEncoder.EncodeText(clipGTokens);
-        var t5Embeddings = _t5Encoder.EncodeText(t5Tokens);
-
-        // Get pooled embeddings from both CLIP encoders
-        var clipLPooled = _clipLEncoder.GetPooledEmbedding(clipLEmbeddings);
-        var clipGPooled = _clipGEncoder.GetPooledEmbedding(clipGEmbeddings);
-
-        // Concatenate pooled embeddings: [batchSize, clipL_dim + clipG_dim]
-        var combinedPooled = ConcatenatePooledEmbeddings(clipLPooled, clipGPooled);
-
-        return (t5Embeddings, combinedPooled);
-    }
-
-    /// <inheritdoc />
+    /// <summary>The two CLIP encoders' pooled text for a sequence this conditioner returned.</summary>
+    /// <param name="sequenceEmbeddings">The result of <see cref="EncodeText"/>, not a copy of it: the joint sequence holds
+    /// no final CLIP states to pool.</param>
+    /// <returns>The pooled text <c>[batch, 2048]</c>.</returns>
     public override Tensor<T> GetPooledEmbedding(Tensor<T> sequenceEmbeddings)
     {
-        // For the standard interface, get pooled from the first CLIP encoder
-        // For the full combined pooled, use EncodeTriple() instead
-        return _clipLEncoder.GetPooledEmbedding(sequenceEmbeddings);
+        Guard.NotNull(sequenceEmbeddings);
+        return PooledText<T>.For(sequenceEmbeddings)
+            ?? throw new ArgumentException(
+                "Only a sequence returned by this conditioner has a pooled text. Use EncodeTriple or GetCombinedPooledEmbedding.",
+                nameof(sequenceEmbeddings));
     }
 
     /// <summary>
@@ -206,76 +274,40 @@ public class TripleTextConditioner<T> : CompositeConditioningBase<T>
     /// <returns>Combined pooled embedding [batchSize, 2048].</returns>
     public Tensor<T> GetCombinedPooledEmbedding(string text)
     {
-        var clipLTokens = _clipLEncoder.Tokenize(text);
-        var clipGTokens = _clipGEncoder.Tokenize(text);
-
-        var clipLEmbeddings = _clipLEncoder.EncodeText(clipLTokens);
-        var clipGEmbeddings = _clipGEncoder.EncodeText(clipGTokens);
-
-        var clipLPooled = _clipLEncoder.GetPooledEmbedding(clipLEmbeddings);
-        var clipGPooled = _clipGEncoder.GetPooledEmbedding(clipGEmbeddings);
-
-        return ConcatenatePooledEmbeddings(clipLPooled, clipGPooled);
+        Tensor<T> PoolText(IConditioningModule<T>? encoder, int width)
+        {
+            if (encoder is null) return new Tensor<T>(new[] { 1, width });
+            var ids = encoder.Tokenize(text);
+            return Pool(encoder, encoder.EncodeText(ids), ids);
+        }
+        return Engine.TensorConcatenate(
+            new[] { PoolText(_clipLEncoder, _widths.ClipLPooled), PoolText(_clipGEncoder, _widths.ClipGPooled) }, axis: 1);
     }
 
     /// <inheritdoc />
-    public override Tensor<T> GetUnconditionalEmbedding(int batchSize)
-    {
-        // Use T5 unconditional for cross-attention
-        return _t5Encoder.GetUnconditionalEmbedding(batchSize);
-    }
+    public override Tensor<T> GetUnconditionalEmbedding(int batchSize) => GetUnconditionalTriple(batchSize).SequenceEmbeddings;
 
     /// <summary>
-    /// Gets unconditional embeddings from all three encoders.
+    /// Encodes the empty prompt with all three encoders, as diffusers does without a negative prompt.
     /// </summary>
     /// <param name="batchSize">The batch size.</param>
-    /// <returns>
-    /// A tuple of:
-    /// - SequenceEmbeddings: T5 unconditional sequence [batchSize, seqLen, 4096]
-    /// - CombinedPooledEmbedding: Concatenated CLIP-L + CLIP-G unconditional pooled [batchSize, 2048]
-    /// </returns>
+    /// <returns>The joint sequence and the pooled text, as <see cref="EncodeTriple"/> returns them.</returns>
     public (Tensor<T> SequenceEmbeddings, Tensor<T> CombinedPooledEmbedding) GetUnconditionalTriple(int batchSize)
     {
-        // Get unconditional from each encoder
-        var clipLUncond = _clipLEncoder.GetUnconditionalEmbedding(batchSize);
-        var clipGUncond = _clipGEncoder.GetUnconditionalEmbedding(batchSize);
-        var t5Uncond = _t5Encoder.GetUnconditionalEmbedding(batchSize);
-
-        // Get pooled from both CLIP encoders
-        var clipLPooled = _clipLEncoder.GetPooledEmbedding(clipLUncond);
-        var clipGPooled = _clipGEncoder.GetPooledEmbedding(clipGUncond);
-
-        var combinedPooled = ConcatenatePooledEmbeddings(clipLPooled, clipGPooled);
-
-        return (t5Uncond, combinedPooled);
+        var texts = new string[batchSize];
+        for (int i = 0; i < batchSize; i++) texts[i] = string.Empty;
+        return EncodeTexts(texts);
     }
 
     /// <inheritdoc />
-    public override Tensor<T> Tokenize(string text)
-    {
-        // Default to T5 tokenization (longer sequences)
-        return _t5Encoder.Tokenize(text);
-    }
+    public override Tensor<T> Tokenize(string text) => TokenizeBatch(new[] { text });
 
     /// <inheritdoc />
     public override Tensor<T> TokenizeBatch(string[] texts)
     {
-        return _t5Encoder.TokenizeBatch(texts);
-    }
-
-    /// <summary>
-    /// Concatenates pooled embeddings from CLIP-L and CLIP-G along the feature dimension.
-    /// </summary>
-    /// <param name="clipLPooled">CLIP ViT-L/14 pooled embedding [batchSize, 768].</param>
-    /// <param name="clipGPooled">CLIP ViT-bigG/14 pooled embedding [batchSize, 1280].</param>
-    /// <returns>Combined pooled embedding [batchSize, 2048].</returns>
-    private Tensor<T> ConcatenatePooledEmbeddings(Tensor<T> clipLPooled, Tensor<T> clipGPooled)
-    {
-        // SD3 paper: concat CLIP-L and CLIP-G pooled embeddings along the feature axis
-        // (last axis), regardless of input rank. We dispatch through the protected
-        // base-class Engine accessor (CompositeConditioningBase.Engine) so that
-        // future per-instance engine overrides become a single-point change.
-        int axis = clipLPooled.Rank - 1;
-        return Engine.TensorConcatenate<T>(new[] { clipLPooled, clipGPooled }, axis: axis);
+        var rows = new List<Tensor<T>>();
+        foreach (var ids in new[] { _clipLEncoder?.TokenizeBatch(texts), _clipGEncoder?.TokenizeBatch(texts), TokenizeT5(texts) })
+            if (ids is not null) rows.Add(ids);
+        return Engine.TensorConcatenate(rows.ToArray(), axis: 1);
     }
 }

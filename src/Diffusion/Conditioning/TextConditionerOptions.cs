@@ -23,8 +23,27 @@ namespace AiDotNet.Diffusion.Conditioning;
 /// example, <c>HiddenSize = 256</c> and <c>NumLayers = 2</c> to build a much smaller text
 /// encoder.</para>
 /// </remarks>
-public abstract class TextConditionerOptions : ModelHyperparameterOptions
+public abstract class TextConditionerOptions : ModelHyperparameterOptions, AiDotNet.Models.IConfigurationCopyCompletion
 {
+    /// <summary>The <c>config.json</c> of the <c>Pretrained</c> checkpoint, read when the conditioner is built. It travels with the
+    /// options so that a copy of the conditioner is built at the same sizes.</summary>
+    internal Newtonsoft.Json.Linq.JObject? CheckpointConfig { get; set; }
+
+    /// <summary>Whether the loaded checkpoint has no projection, so that pooling returns the hidden state itself.</summary>
+    internal bool WithoutProjection { get; set; }
+
+    internal bool HasCheckpoint => CheckpointConfig is not null;
+
+    /// <summary>A copy that later changes to these options do not reach.</summary>
+    internal TOptions Snapshot<TOptions>() where TOptions : TextConditionerOptions => (TOptions)MemberwiseClone();
+
+    void AiDotNet.Models.IConfigurationCopyCompletion.CompleteConfigurationCopy(object source)
+    {
+        var from = (TextConditionerOptions)source;
+        CheckpointConfig = from.CheckpointConfig;
+        WithoutProjection = from.WithoutProjection;
+    }
+
     /// <summary>Transformer width; the conditioner's embedding dimension follows it. Null keeps the variant's value.</summary>
     public int? HiddenSize { get; set; }
 

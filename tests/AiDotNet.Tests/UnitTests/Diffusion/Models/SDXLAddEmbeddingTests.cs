@@ -1,4 +1,5 @@
 using AiDotNet.Diffusion.NoisePredictors;
+using AiDotNet.Diffusion.Schedulers;
 using AiDotNet.Diffusion.TextToImage;
 using AiDotNet.Diffusion.VAE;
 using Xunit;
@@ -181,6 +182,116 @@ public class SDXLAddEmbeddingTests
     public void UNet_AddedTimeEmbedding_AcceptsSharedAndPerItemRows(int[] shape, int batch)
     {
         UNetNoisePredictor<double>.ValidateAddedTimeEmbedding(new Tensor<double>(shape), 32, batch);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void PoolTextEmbedding_ReadsTheEndOfTextToken(bool dual)
+    {
+        AiDotNet.Diffusion.Conditioning.CLIPTextConditioner<double> Clip() => new(
+            AiDotNet.Tokenization.ClipTokenizerFactory.CreateSimple(),
+            options: new AiDotNet.Diffusion.Conditioning.CLIPTextConditionerOptions
+            {
+                HiddenSize = 12, NumLayers = 1, NumHeads = 3, IntermediateSize = 16, ProjectionSize = 12, MaxSequenceLength = 9,
+            });
+        var second = Clip();
+        var model = new SDXLModel<double>(
+            unet: SmallUNet(),
+            vae: new StandardVAE<double>(
+                inputChannels: 3, latentChannels: 4,
+                baseChannels: 32, channelMultipliers: [1, 2],
+                numResBlocksPerLevel: 1, latentScaleFactor: 0.18215, seed: 3),
+            conditioner1: dual ? Clip() : second,
+            conditioner2: dual ? second : null,
+            useDualEncoder: dual,
+            crossAttentionDim: dual ? 24 : 12,
+            seed: 3);
+
+        var states = model.EncodeTextDual("a cat");
+        var pooled = model.PoolTextEmbedding(states).ToArray();
+        // The U-Net reads each encoder's second-to-last hidden state, not the encoding that is pooled.
+        var penultimate = second.EncodeWithPenultimate(second.Tokenize("a cat")).Penultimate;
+        Assert.Equal(new[] { 1, 9, dual ? 24 : 12 }, states.Shape.ToArray());
+        for (int s = 0; s < 9; s++)
+            for (int i = 0; i < 12; i++) Assert.Equal(penultimate[0, s, i], states[0, s, (dual ? 12 : 0) + i]);
+
+        var ids = second.Tokenize("a cat");
+        var own = second.EncodeText(ids);
+        Assert.Equal(second.GetPooledEmbedding(own.Clone(), ids).ToArray(), pooled);
+        // The last position holds padding, which is what a slice of the dual encoding used to be pooled at.
+        Assert.NotEqual(second.GetPooledEmbedding(own.Clone()).ToArray(), pooled);
+    }
+
+    [Fact]
+    public void NegativeStates_WithoutANegativePrompt_AreZeros()
+    {
+        // diffusers' encode_prompt with force_zeros_for_empty_prompt, which SDXL base publishes as true: a missing negative
+        // prompt gives zero states and a zero pooled text, while an empty one is encoded.
+        var clip = new AiDotNet.Diffusion.Conditioning.CLIPTextConditioner<double>(
+            AiDotNet.Tokenization.ClipTokenizerFactory.CreateSimple(),
+            options: new AiDotNet.Diffusion.Conditioning.CLIPTextConditionerOptions
+            {
+                HiddenSize = 12, NumLayers = 1, NumHeads = 3, IntermediateSize = 16, ProjectionSize = 12, MaxSequenceLength = 9,
+            });
+        SDXLModel<double> Create(SDXLOptions<double>? options) => new SDXLModel<double>(
+            options: options,
+            unet: SmallUNet(),
+            vae: new StandardVAE<double>(
+                inputChannels: 3, latentChannels: 4,
+                baseChannels: 32, channelMultipliers: [1, 2],
+                numResBlocksPerLevel: 1, latentScaleFactor: 0.18215, seed: 3),
+            conditioner1: clip,
+            useDualEncoder: false,
+            crossAttentionDim: 12,
+            seed: 3);
+        var model = Create(null);
+        var prompt = model.EncodeTextDual("a cat");
+
+        var missing = model.EncodeNegative(null, prompt);
+        Assert.Equal(prompt.Shape.ToArray(), missing.Shape.ToArray());
+        Assert.All(missing.ToArray(), value => Assert.Equal(0.0, value));
+        Assert.All(model.PoolTextEmbedding(missing).ToArray(), value => Assert.Equal(0.0, value));
+
+        var encoded = model.EncodeTextDual(string.Empty).ToArray();
+        Assert.Contains(encoded, value => value != 0.0);
+        Assert.Equal(encoded, model.EncodeNegative(string.Empty, prompt).ToArray());
+
+        var encoding = Create(new SDXLOptions<double> { ForceZerosForEmptyPrompt = false });
+        Assert.Equal(encoding.EncodeTextDual(string.Empty).ToArray(), encoding.EncodeNegative(null, prompt).ToArray());
+        Assert.Contains(encoding.EncodeNegative(null, prompt).ToArray(), value => value != 0.0);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void RefinerNegativeStates_FollowTheOption(bool forceZeros)
+    {
+        var clip = new AiDotNet.Diffusion.Conditioning.CLIPTextConditioner<double>(
+            AiDotNet.Tokenization.ClipTokenizerFactory.CreateSimple(),
+            options: new AiDotNet.Diffusion.Conditioning.CLIPTextConditionerOptions
+            {
+                HiddenSize = 12, NumLayers = 1, NumHeads = 3, IntermediateSize = 16, ProjectionSize = 12, MaxSequenceLength = 9,
+            });
+        // The refiner has five size and crop conditions where the base has six.
+        var unet = new UNetNoisePredictor<double>(
+            inputChannels: 4, outputChannels: 4, baseChannels: 32, channelMultipliers: [1, 2], numResBlocks: 1,
+            attentionResolutions: [1], contextDim: 0, numHeads: 2, inputHeight: 8, seed: 3,
+            addEmbeddingInputDim: 12 + (5 * SDXLModel<double>.AdditionTimeEmbedDim(128)));
+        var vae = new StandardVAE<double>(
+            inputChannels: 3, latentChannels: 4, baseChannels: 32, channelMultipliers: [1, 2],
+            numResBlocksPerLevel: 1, latentScaleFactor: 0.18215, seed: 3);
+        var refiner = new SDXLRefiner<double>(
+            unet, vae, new DDIMScheduler<double>(SchedulerConfig<double>.CreateStableDiffusion()), clip,
+            options: forceZeros ? new SDXLRefinerOptions { ForceZerosForEmptyPrompt = true } : null);
+        var prompt = clip.EncodeText(clip.Tokenize("a cat"));
+
+        var (sequence, encoded) = refiner.EncodeNegative(clip, null, prompt);
+        Assert.Equal(!forceZeros, sequence.ToArray().Any(value => value != 0.0));
+        var added = refiner.RefinerAddConditions(encoded, 64, 64, 2.5);
+        Assert.NotNull(added);
+        Assert.Equal(!forceZeros, added?.ToArray().Take(12).Any(value => value != 0.0));
+        Assert.Contains(refiner.EncodeNegative(clip, string.Empty, prompt).Sequence.ToArray(), value => value != 0.0);
     }
 
     [Fact]

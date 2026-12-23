@@ -31,184 +31,189 @@ namespace AiDotNet.Diffusion.Conditioning;
     Authors = "Alec Radford, Jong Wook Kim, Chris Hallacy, Aditya Ramesh, Gabriel Goh, Sandhini Agarwal, Girish Sastry, Amanda Askell, Pamela Mishkin, Jack Clark, Gretchen Krueger, Ilya Sutskever")]
 public partial class CLIPTextConditioner<T> : TextConditioningBase<T>
 {
-    private readonly CLIPVariant _variant;
-    /// <summary>Explicit transformer dimensions; null means the variant's paper value.</summary>
-    private readonly int? _hiddenSizeOverride;
-    private readonly int? _numLayersOverride;
-    private readonly int? _numHeadsOverride;
+    /// <summary>The sizes the encoder is built with: the variant's published ones or the checkpoint's, then the options'.</summary>
+    private readonly ClipTextConfiguration _configuration;
 
     /// <summary>
-    /// CLIP text_projection: a separate learnable hidden→embedding linear
-    /// projection applied ONLY to the EOS-pooled output (Radford 2021 §3.1),
-    /// NOT to every sequence position. Kept outside the layer stack so the
-    /// per-token attention path runs over hidden-dim representations and the
-    /// pooled output gets projected to the shared image-text space.
+    /// CLIP's <c>text_projection</c>: a bias-free linear map from the hidden width to the shared image-text space, applied to
+    /// the end-of-text state only (Radford et al. 2021, Sec. 3.1), so it is not part of the layer stack.
     /// </summary>
     private readonly DenseLayer<T> _textProjection;
+
+    /// <summary>
+    /// The end-of-text positions of every encoding this conditioner returned. Pooling reads them, and the hidden states alone
+    /// do not show them. Weakly keyed, so it keeps no encoding alive.
+    /// </summary>
+    [Scratch]
+    private readonly System.Runtime.CompilerServices.ConditionalWeakTable<Tensor<T>, int[]> _endPositions = new();
 
     /// <inheritdoc />
     public override bool ProducesPooledOutput => true;
 
-    /// <summary>
-    /// Constructs a CLIP text conditioner with an explicit paper-canonical
-    /// tokenizer. PyTorch-style: model construction and tokenizer loading
-    /// are separate concerns — no silent test-vocab default. Use
-    /// <see cref="FromPretrained"/> for the production convenience path
-    /// that loads the canonical HuggingFace CLIP tokenizer.
-    /// </summary>
-    /// <param name="tokenizer">The paper-canonical CLIP tokenizer (byte-level BPE).</param>
-    /// <param name="architecture">Optional architecture override; pass user-supplied
-    /// <see cref="NeuralNetworkArchitecture{T}.Layers"/> to bypass the default factory.</param>
-    /// <param name="options">The variant and optional transformer dimensions; each unset dimension
-    /// keeps the variant's paper value, and the embedding dimension follows the hidden size.</param>
-    public CLIPTextConditioner(ITokenizer tokenizer,
+    /// <summary>Creates the encoder, with random weights unless the options name a <c>Pretrained</c> checkpoint.</summary>
+    /// <param name="tokenizer">The encoder's tokenizer. Null reads the one published with the <c>Pretrained</c> checkpoint.</param>
+    /// <param name="architecture">Optional architecture; its <see cref="NeuralNetworkArchitecture{T}.Layers"/> replace the
+    /// default encoder.</param>
+    /// <param name="options">The variant, the checkpoint and the sizes to change. The conditioner keeps its own copy.</param>
+    /// <exception cref="ArgumentNullException">There is neither a tokenizer nor a checkpoint to read one from.</exception>
+    /// <exception cref="FileNotFoundException">The checkpoint has no configuration, weights or tokenizer.</exception>
+    /// <exception cref="InvalidDataException">The checkpoint lacks a tensor of the encoder, or stores another shape.</exception>
+    public CLIPTextConditioner(ITokenizer? tokenizer = null,
         NeuralNetworkArchitecture<T>? architecture = null,
         CLIPTextConditionerOptions? options = null)
         : base(
-            architecture: architecture ?? BuildDefaultArchitecture((options ??= new CLIPTextConditionerOptions()).Variant),
-            tokenizer: tokenizer,
-            maxSequenceLength: 77,
-            embeddingDimension: (options ??= new CLIPTextConditionerOptions()).HiddenSize ?? GetEmbeddingDim(options.Variant),
+            architecture: architecture ?? BuildDefaultArchitecture(),
+            tokenizer: tokenizer = TextEncoderCheckpoint.Tokenizer(tokenizer, options = TextEncoderCheckpoint.Prepare(options)),
+            maxSequenceLength: ResolveConfiguration(options, tokenizer).MaxPositions,
+            embeddingDimension: ResolveConfiguration(options, tokenizer).HiddenSize,
             options: options)
     {
-        Guard.NotNull(tokenizer);
-        options.Validate();
-        _variant = options.Variant;
-        // Copied into readonly fields so later edits to the caller's object cannot resize this one.
-        _hiddenSizeOverride = options.HiddenSize;
-        _numLayersOverride = options.NumLayers;
-        _numHeadsOverride = options.NumHeads;
-        int effectiveHidden = _hiddenSizeOverride ?? GetHiddenSize(_variant);
-        int effectiveHeads = _numHeadsOverride ?? GetNumHeads(_variant);
-        if (effectiveHidden % effectiveHeads != 0)
-            throw new ArgumentException(
-                $"HiddenSize ({effectiveHidden}) must be divisible by NumHeads ({effectiveHeads}).",
-                nameof(options));
-        _textProjection = new DenseLayer<T>(
-            outputSize: GetProjectionDim(options.Variant),
-            activationFunction: new IdentityActivation<T>());
+        _configuration = ResolveConfiguration(options, tokenizer);
+        // CLIPTextModelWithProjection._init_weights: N(0, 1/hidden).
+        _textProjection = TextEncoderMath<T>.Dense(_configuration.HiddenSize, _configuration.ProjectionSize,
+            Math.Pow(_configuration.HiddenSize, -0.5), bias: false);
 
-        // Build the layer stack here, where this subclass's own fields are set. The base cannot do
-        // it: CreateDefaultLayers is abstract and reads subclass state (CLIP reads _variant), so a
-        // call from the base constructor would run before those fields exist - which is why the
-        // stack was previously deferred to the first forward instead.
-        //
-        // Deferring it made ParameterCount, GetParameters, named activations, serialization and
-        // clone all see a model with no layers at all until someone ran a forward (#2151). The
-        // saving that deferral was protecting is unaffected: AiDotNet's layers are weight-lazy
-        // (InputShape[0] = -1 until resolved), so constructing the layer OBJECTS allocates no
-        // weights, and a T5-XXL variant still pays for its parameters only at first forward.
+        // The stack is built here because CreateDefaultLayers reads this class's fields. Its weights are allocated when
+        // first used, so a large variant costs nothing yet.
         InitializeLayers();
+        using var checkpoint = TextEncoderCheckpoint.OpenWeights(options, name => name.StartsWith("text_model.", StringComparison.Ordinal) || name.StartsWith("text_projection.", StringComparison.Ordinal));
+        if (checkpoint is not null) LoadTorchWeights(checkpoint.Weights);
     }
 
-    /// <summary>
-    /// Loads a paper-canonical CLIP text conditioner with its real pretrained
-    /// HuggingFace tokenizer. Network I/O happens here (the tokenizer is
-    /// downloaded and cached on first call to <see cref="AutoTokenizer.FromPretrained(string, string?)"/>),
-    /// so construction is explicit about its cost rather than hiding it
-    /// inside a default constructor.
-    /// </summary>
-    /// <param name="huggingFaceModelName">HuggingFace model ID (default: <c>openai/clip-vit-large-patch14</c>).</param>
-    /// <param name="cacheDir">Optional cache directory for downloaded tokenizer files.</param>
-    public static CLIPTextConditioner<T> FromPretrained(
-        CLIPVariant variant = CLIPVariant.ViTL14,
-        string huggingFaceModelName = "openai/clip-vit-large-patch14",
-        string? cacheDir = null)
+    /// <summary>Whether pooling applies the projection. Hugging Face's <c>CLIPTextModel</c>, which Stable Diffusion 1.x ships,
+    /// has none and pools the end-of-text state itself.</summary>
+    private bool UsesProjection => (Options as CLIPTextConditionerOptions)?.WithoutProjection != true;
+
+    /// <summary>Loads a Hugging Face CLIP state dict: a text model, with or without a projection, or a whole CLIP.</summary>
+    internal void LoadTorchWeights(ModelLoading.TorchTensorSource source)
     {
-        var tokenizer = AutoTokenizer.FromPretrained(huggingFaceModelName, cacheDir);
-        return new CLIPTextConditioner<T>(tokenizer, options: new CLIPTextConditionerOptions { Variant = variant });
+        Encoder("A published CLIP checkpoint").LoadTorchWeights(
+            source.Contains("text_model.final_layer_norm.weight") ? source.WithPrefix("text_model.") : source);
+        bool projected = source.Contains("text_projection.weight");
+        if (projected)
+            TextEncoderMath<T>.LoadLinear(Engine, _textProjection, _configuration.HiddenSize, _configuration.ProjectionSize, source, "text_projection");
+        if (Options is CLIPTextConditionerOptions options) options.WithoutProjection = !projected;
+        InvalidateConditionerCompiledPlans();
+    }
+
+    private static ClipTextConfiguration ResolveConfiguration(CLIPTextConditionerOptions options, ITokenizer tokenizer)
+    {
+        options.Validate();
+        var published = options.CheckpointConfig is { } config
+            ? ClipTextConfiguration.FromJson(config)
+            : ClipTextConfiguration.Published(options.Variant);
+        return published.With(options, tokenizer);
     }
 
     /// <inheritdoc />
-    protected override IEnumerable<ILayer<T>> CreateDefaultLayers() =>
-        LayerHelper<T>.CreateDefaultCLIPTextLayers(
-            vocabSize: VocabSize,
-            maxSeqLen: MaxSequenceLength,
-            hiddenSize: _hiddenSizeOverride ?? GetHiddenSize(_variant),
-            numLayers: _numLayersOverride ?? GetNumLayers(_variant),
-            numHeads: _numHeadsOverride ?? GetNumHeads(_variant));
+    protected override IEnumerable<ILayer<T>> CreateDefaultLayers()
+    {
+        yield return _configuration.CreateLayer<T>();
+    }
+
+    /// <inheritdoc />
+    private protected override Tensor<T> EncodeMasked(Tensor<T> tokenIds, Tensor<T> attentionMask) =>
+        Encoder("An attention mask").Encode(tokenIds, attentionMask, null);
+
+    /// <summary>Whether this conditioner runs CLIP's encoder rather than the layers of a custom architecture.</summary>
+    internal bool RunsDefaultEncoder => Layers.Count == 1 && Layers[0] is ClipTextEncoderLayer<T>;
+
+    /// <summary>The second-to-last block's output (Hugging Face's <c>hidden_states[-2]</c>, without the final norm) and the
+    /// final encoding, which pools like the result of <see cref="TextConditioningBase{T}.EncodeText"/>.</summary>
+    internal (Tensor<T> Penultimate, Tensor<T> Encoded) EncodeWithPenultimate(Tensor<T> tokenIds)
+    {
+        Guard.NotNull(tokenIds);
+        var states = new List<Tensor<T>>();
+        var encoded = Encoder("Reading a hidden state").Encode(tokenIds, null, states);
+        return (states[states.Count - 2], OnEncoded(encoded, tokenIds));
+    }
+
+    private ClipTextEncoderLayer<T> Encoder(string use) => Layers.Count == 1 && Layers[0] is ClipTextEncoderLayer<T> encoder
+        ? encoder
+        : throw new NotSupportedException($"{use} needs the default encoder; this conditioner runs a custom layer list.");
+
+    /// <inheritdoc />
+    private protected override Tensor<T> OnEncoded(Tensor<T> encoded, Tensor<T> tokenIds)
+    {
+        _endPositions.Remove(encoded);
+        _endPositions.Add(encoded, EndPositions(tokenIds));
+        return encoded;
+    }
+
+    /// <summary>Where each sequence ends, as transformers finds it: the first end-of-text token, or under the legacy
+    /// <c>eos_token_id</c> 2 the first occurrence of the largest id. A sequence without one yields position 0.</summary>
+    private int[] EndPositions(Tensor<T> tokenIds)
+    {
+        int length = tokenIds.Shape[tokenIds.Rank - 1];
+        var ids = tokenIds.Cast<double>().ToArray();
+        var positions = new int[length == 0 ? 0 : ids.Length / length];
+        for (int b = 0; b < positions.Length; b++)
+        {
+            double best = double.NegativeInfinity;
+            for (int i = 0; i < length; i++)
+            {
+                double id = ids[b * length + i];
+                double score = _configuration.EndTokenId == ClipTextConfiguration.LegacyEndTokenId ? id : id == _configuration.EndTokenId ? 1 : 0;
+                if (score <= best) continue;
+                best = score;
+                positions[b] = i;
+            }
+        }
+        return positions;
+    }
 
     /// <summary>
-    /// CLIP pools by extracting the embedding at the EOS token position
-    /// (Radford 2021 §3.1) and then applying <see cref="_textProjection"/>
-    /// to map hidden-dim → embedding-dim. Diffusion pipelines pad to fixed
-    /// length so the canonical EOS placement is the last sequence position.
+    /// CLIP's pooled embedding: the hidden state at each sequence's end-of-text token, through the text projection.
     /// </summary>
+    /// <param name="sequenceEmbeddings">An encoding <c>[batch, length, hidden]</c> of this conditioner.</param>
+    /// <remarks>
+    /// Embeddings from elsewhere (a reshaped copy, a slice of a dual encoding) do not show where the text ends. Their last
+    /// position is read, which is the end of text only for a prompt encoded without padding; pass the token ids to
+    /// <see cref="GetPooledEmbedding(Tensor{T}, Tensor{T})"/> for any other.
+    /// </remarks>
     public override Tensor<T> GetPooledEmbedding(Tensor<T> sequenceEmbeddings)
     {
-        int rank = sequenceEmbeddings.Shape.Length;
-        if (rank != 3)
+        Guard.NotNull(sequenceEmbeddings);
+        return PoolAt(sequenceEmbeddings, _endPositions.TryGetValue(sequenceEmbeddings, out var positions) ? positions : null);
+    }
+
+    /// <summary>
+    /// CLIP's pooled embedding: the hidden state at each sequence's end-of-text token, through the text projection.
+    /// </summary>
+    /// <param name="sequenceEmbeddings">The encoding <c>[batch, length, hidden]</c> of <paramref name="tokenIds"/>.</param>
+    /// <param name="tokenIds">The token ids <c>[batch, length]</c>, which show where each text ends.</param>
+    public Tensor<T> GetPooledEmbedding(Tensor<T> sequenceEmbeddings, Tensor<T> tokenIds)
+    {
+        Guard.NotNull(sequenceEmbeddings);
+        Guard.NotNull(tokenIds);
+        if (sequenceEmbeddings.Rank != 3 || tokenIds.Length != sequenceEmbeddings.Shape[0] * sequenceEmbeddings.Shape[1]
+            || tokenIds.Shape[tokenIds.Rank - 1] != sequenceEmbeddings.Shape[1])
             throw new ArgumentException(
-                $"GetPooledEmbedding expects rank-3 [B, S, D]; got rank {rank}.");
-        int batch = sequenceEmbeddings.Shape[0];
-        int seqLen = sequenceEmbeddings.Shape[1];
-        int dim = sequenceEmbeddings.Shape[2];
+                $"The token ids [{string.Join(", ", tokenIds.Shape.ToArray())}] do not belong to embeddings of shape " +
+                $"[{string.Join(", ", sequenceEmbeddings.Shape.ToArray())}].", nameof(tokenIds));
+        return PoolAt(sequenceEmbeddings, EndPositions(tokenIds));
+    }
 
-        // Gather the EOS-position embedding into a [B, hiddenSize] tensor.
-        Tensor<T> eosTensor;
-        using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
-        {
-            var engine = AiDotNetEngine.Current;
-            eosTensor = engine.Reshape(engine.TensorNarrow(sequenceEmbeddings, 1, seqLen - 1, 1), new[] { batch, dim }).Clone();
-        }
-
-        // Project to the shared image-text embedding space.
-        return _textProjection.Forward(eosTensor);
+    private Tensor<T> PoolAt(Tensor<T> sequenceEmbeddings, int[]? positions)
+    {
+        if (sequenceEmbeddings.Rank != 3)
+            throw new ArgumentException($"GetPooledEmbedding expects rank-3 [B, S, D]; got rank {sequenceEmbeddings.Rank}.", nameof(sequenceEmbeddings));
+        int batch = sequenceEmbeddings.Shape[0], length = sequenceEmbeddings.Shape[1], width = sequenceEmbeddings.Shape[2];
+        var rows = new int[batch];
+        for (int b = 0; b < batch; b++) rows[b] = b * length + (positions is null ? length - 1 : positions[b]);
+        var pooled = Engine.TensorIndexSelect(Engine.Reshape(sequenceEmbeddings, new[] { batch * length, width }),
+            new Tensor<int>(rows, new[] { batch }), 0);
+        return UsesProjection ? _textProjection.Forward(pooled) : pooled;
     }
 
     /// <inheritdoc />
-    /// <remarks>The text projection's output width, e.g. 512 for the 1024-wide x4-upscaler encoder.</remarks>
-    internal override int PooledEmbeddingDimension => GetProjectionDim(_variant);
+    /// <remarks>The text projection's output width, or the hidden width for a checkpoint without a projection.</remarks>
+    internal override int PooledEmbeddingDimension => UsesProjection ? _configuration.ProjectionSize : _configuration.HiddenSize;
 
-    // UpdateParameters restated a fold the base now derives from generated component registration.
-    // Removed under AIDN082.
-    /// <summary>
-    /// PyTorch-style lazy architecture: token-ID inputs are rank-2
-    /// <c>[batch, seqLen]</c>. We use <see cref="InputType.TwoDimensional"/>
-    /// with <c>inputSize=1</c> (inferred to <c>[1, 1]</c>) so the architecture
-    /// validator's "InputSize &gt; 0 for OneDimensional" gate is satisfied
-    /// AND <see cref="NeuralNetworkBase{T}"/>'s auto-batch-promote /
-    /// squeeze logic (which resolves an unbatched rank from <c>InputSize</c>)
-    /// does NOT strip the rank-3 layer-stack output back to rank-2 — the
-    /// expectedUnbatchedRank becomes 3, so our rank-2 token input never
-    /// triggers promotion.
-    /// </summary>
-    private static NeuralNetworkArchitecture<T> BuildDefaultArchitecture(CLIPVariant variant) =>
+    private static NeuralNetworkArchitecture<T> BuildDefaultArchitecture() =>
         new NeuralNetworkArchitecture<T>(
             inputType: InputType.TwoDimensional,
             taskType: NeuralNetworkTaskType.Custom,
             complexity: NetworkComplexity.Deep,
             inputSize: 1);
-
-    private static int GetEmbeddingDim(CLIPVariant variant) => variant switch
-    {
-        CLIPVariant.ViTL14 => 768,
-        CLIPVariant.ViTH14 => 1024,
-        CLIPVariant.StableDiffusionX4Upscaler => 1024,
-        CLIPVariant.ViTBigG14 => 1280,
-        _ => 768,
-    };
-    private static int GetHiddenSize(CLIPVariant variant) => GetEmbeddingDim(variant);
-    private static int GetNumLayers(CLIPVariant variant) => variant switch
-    {
-        CLIPVariant.ViTL14 => 12,
-        CLIPVariant.ViTH14 => 24,
-        CLIPVariant.StableDiffusionX4Upscaler => 23,
-        CLIPVariant.ViTBigG14 => 32,
-        _ => 12,
-    };
-    private static int GetNumHeads(CLIPVariant variant) => variant switch
-    {
-        CLIPVariant.ViTL14 => 12,
-        CLIPVariant.ViTH14 => 16,
-        CLIPVariant.StableDiffusionX4Upscaler => 16,
-        CLIPVariant.ViTBigG14 => 20,
-        _ => 12,
-    };
-
-    private static int GetProjectionDim(CLIPVariant variant) => variant switch
-    {
-        CLIPVariant.StableDiffusionX4Upscaler => 512,
-        _ => GetEmbeddingDim(variant),
-    };
 }

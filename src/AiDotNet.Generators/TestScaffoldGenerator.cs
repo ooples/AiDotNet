@@ -6005,7 +6005,9 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     + "AiDotNet.Tokenization.ClipTokenizerFactory.CreateShapeCompatibleForTesting(), "
                     + $"options: new AiDotNet.Diffusion.Conditioning.{model.ClassName}Options "
                     + "{ HiddenSize = 16, NumLayers = 1, NumHeads = 2"
-                    + (groupedQuery ? ", NumKvHeads = 2" : string.Empty) + " })";
+                    + (groupedQuery ? ", NumKvHeads = 2" : string.Empty)
+                    // The published T5 trains with dropout 0.1; the invariants compare deterministic objectives.
+                    + (model.ClassName is "T5TextConditioner" or "DistilledT5TextConditioner" ? ", DropoutRate = 0.0" : string.Empty) + " })";
             }
             else if (model.ClassName == "FastText" && model.TypeParameterCount == 1)
             {
