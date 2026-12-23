@@ -31535,11 +31535,8 @@ AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>.GenerateText(string! p
 AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>.GenerateTextAlternatives(string! prompt, int count, AiDotNet.NeuralNetworks.Generation.TextGenerationOptions! options) -> System.Collections.Generic.IReadOnlyList<AiDotNet.NeuralNetworks.Generation.GeneratedText!>!
 AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>.AsChatClient() -> AiDotNet.Agentic.Models.IChatClient<T>!
 AiDotNet.VisionLanguage.VisualChatModelBase<T>
-AiDotNet.VisionLanguage.VisualChatModelBase<T>.VisualChatModelBase(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null, double maxGradNorm = 1) -> void
 AiDotNet.VisionLanguage.VisualChatModelBase<T>.Answer(System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! images, string! question, AiDotNet.NeuralNetworks.Generation.TextGenerationOptions? options = null) -> string!
 AiDotNet.VisionLanguage.VisualChatModelBase<T>.AnswerAlternatives(System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! images, string! question, int count, AiDotNet.NeuralNetworks.Generation.TextGenerationOptions? options = null) -> System.Collections.Generic.IReadOnlyList<AiDotNet.NeuralNetworks.Generation.GeneratedText!>!
-AiDotNet.VisionLanguage.VisualChatModelBase<T>.GetResponseAsync(System.Collections.Generic.IReadOnlyList<AiDotNet.Agentic.Models.ChatMessage!>! messages, AiDotNet.Agentic.Models.ChatOptions? options = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<AiDotNet.Agentic.Models.ChatResponse!>!
-AiDotNet.VisionLanguage.VisualChatModelBase<T>.GetStreamingResponseAsync(System.Collections.Generic.IReadOnlyList<AiDotNet.Agentic.Models.ChatMessage!>! messages, AiDotNet.Agentic.Models.ChatOptions? options = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Collections.Generic.IAsyncEnumerable<AiDotNet.Agentic.Models.ChatResponseUpdate!>!
 virtual AiDotNet.VisionLanguage.VisualChatModelBase<T>.ModelId.get -> string!
 override AiDotNet.VisionLanguage.VisualChatModelBase<T>.PredictCore(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 override AiDotNet.VisionLanguage.VisualChatModelBase<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
@@ -31922,11 +31919,6 @@ AiDotNet.VisionLanguage.ThreeD.PointLLMTrainingStage.FeatureAlignment = 0 -> AiD
 AiDotNet.VisionLanguage.ThreeD.PointLLMTrainingStage.InstructionTuning = 1 -> AiDotNet.VisionLanguage.ThreeD.PointLLMTrainingStage
 AiDotNet.VisionLanguage.ThreeD.PointLLM<T>.EncodePoints(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! pointCloud) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 override AiDotNet.VisionLanguage.ThreeD.PointLLM<T>.SetTrainingMode(bool isTraining) -> void
-override AiDotNet.VisionLanguage.ThreeD.PointLLM<T>.SelectTrainableParametersForTraining(System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! candidates) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
-override AiDotNet.VisionLanguage.ThreeD.PointLLM<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
-override AiDotNet.VisionLanguage.ThreeD.PointLLM<T>.TryApplyLearningRule(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! expected) -> bool
-override AiDotNet.VisionLanguage.ThreeD.PointLLM<T>.ResolveLazyLayerShapes() -> void
-override AiDotNet.VisionLanguage.ThreeD.PointLLM<T>.GetNamedLayerActivations(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> System.Collections.Generic.Dictionary<string!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
 *REMOVED*AiDotNet.VisionLanguage.ThreeD.PointLLM<T>.EncodeImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 *REMOVED*AiDotNet.VisionLanguage.ThreeD.PointLLM<T>.GenerateFromImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, string? prompt = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 *REMOVED*AiDotNet.VisionLanguage.ThreeD.PointLLM<T>.PointLLM(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, string! modelPath, AiDotNet.VisionLanguage.ThreeD.PointLLMOptions? options = null) -> void
@@ -31959,16 +31951,501 @@ static AiDotNet.VisionLanguage.VisualConversation<T>.operator ==(AiDotNet.Vision
 static AiDotNet.VisionLanguage.VisualConversation<T>.operator !=(AiDotNet.VisionLanguage.VisualConversation<T>? left, AiDotNet.VisionLanguage.VisualConversation<T>? right) -> bool
 AiDotNet.VisionLanguage.VisualConversation<T>.Turns.get -> System.Collections.Generic.IReadOnlyList<AiDotNet.VisionLanguage.VisualConversationTurn<T>!>!
 AiDotNet.VisionLanguage.VisualConversation<T>.Turns.init -> void
-AiDotNet.VisionLanguage.ThreeD.PointLLM<T>.Chat(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! pointCloud, string! question, int? maxNewTokens = null, System.Collections.Generic.IReadOnlyList<AiDotNet.VisionLanguage.VisualConversationTurn<T>!>? history = null) -> string!
-AiDotNet.VisionLanguage.ThreeD.PointLLM<T>.Train(AiDotNet.VisionLanguage.VisualConversation<T>! sample) -> T
-AiDotNet.VisionLanguage.ThreeD.PointLLM<T>.EvaluateTrainingObjective(AiDotNet.VisionLanguage.VisualConversation<T>! sample) -> T
 AiDotNet.VisionLanguage.ThreeD.PointLLMOptions.Tokenizer.get -> AiDotNet.Tokenization.Interfaces.ITokenizer?
 AiDotNet.VisionLanguage.ThreeD.PointLLMOptions.Tokenizer.set -> void
 AiDotNet.VisionLanguage.ThreeD.PointLLMOptions.VocabSize.get -> int
 AiDotNet.VisionLanguage.ThreeD.PointLLMOptions.VocabSize.set -> void
-override AiDotNet.VisionLanguage.ThreeD.PointLLM<T>.GetGeneratedAdditionalLayerGroups() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.GeneratedAdditionalLayerGroup!>!
-override AiDotNet.VisionLanguage.ThreeD.PointLLM<T>.GetExtraTrainableLayers() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.Layers.LayerBase<T>?>!
-override AiDotNet.VisionLanguage.ThreeD.PointLLM<T>.RebindLayerAliases(System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! previousLayers, System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! replacementLayers) -> void
-override AiDotNet.VisionLanguage.ThreeD.PointLLM<T>.CopyGeneratedLayerAliasesTo(AiDotNet.NeuralNetworks.NeuralNetworkBase<T>! destination) -> void
 override AiDotNet.ComputerVision.Segmentation.Semantic.DiffCut<T>.OnMutableConstructorConfigurationRestored() -> void
 override AiDotNet.ComputerVision.Segmentation.Semantic.DiffSeg<T>.OnMutableConstructorConfigurationRestored() -> void
+*REMOVED*AiDotNet.VisionLanguage.Interfaces.IThreeDVisionLanguageModel<T>
+*REMOVED*AiDotNet.VisionLanguage.Interfaces.IThreeDVisionLanguageModel<T>.GenerateFrom3D(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! pointCloud, string! prompt) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.VisionLanguage.Interfaces.IThreeDVisionLanguageModel<T>.MaxPoints.get -> int
+*REMOVED*AiDotNet.VisionLanguage.Interfaces.IThreeDVisionLanguageModel<T>.PointChannels.get -> int
+*REMOVED*AiDotNet.VisionLanguage.ThreeD.GPT4Point<T>.DecoderEmbeddingDim.get -> int
+*REMOVED*AiDotNet.VisionLanguage.ThreeD.GPT4Point<T>.EmbeddingDimension.get -> int
+*REMOVED*AiDotNet.VisionLanguage.ThreeD.GPT4Point<T>.EncodeImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.VisionLanguage.ThreeD.GPT4Point<T>.GenerateFrom3D(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! pointCloud, string! prompt) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.VisionLanguage.ThreeD.GPT4Point<T>.GenerateFromImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, string? prompt = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.VisionLanguage.ThreeD.GPT4Point<T>.GPT4Point(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, string! modelPath, AiDotNet.VisionLanguage.ThreeD.GPT4PointOptions? options = null) -> void
+*REMOVED*AiDotNet.VisionLanguage.ThreeD.GPT4Point<T>.MaxGenerationLength.get -> int
+*REMOVED*AiDotNet.VisionLanguage.ThreeD.GPT4Point<T>.MaxPoints.get -> int
+*REMOVED*AiDotNet.VisionLanguage.ThreeD.GPT4Point<T>.PointChannels.get -> int
+*REMOVED*AiDotNet.VisionLanguage.ThreeD.GPT4PointOptions.SupportsPointGeneration.get -> bool
+*REMOVED*AiDotNet.VisionLanguage.ThreeD.GPT4PointOptions.SupportsPointGeneration.set -> void
+*REMOVED*AiDotNet.VisionLanguage.ThreeD.LEOVL<T>.DecoderEmbeddingDim.get -> int
+*REMOVED*AiDotNet.VisionLanguage.ThreeD.LEOVL<T>.EmbeddingDimension.get -> int
+*REMOVED*AiDotNet.VisionLanguage.ThreeD.LEOVL<T>.EncodeImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.VisionLanguage.ThreeD.LEOVL<T>.GenerateFrom3D(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! pointCloud, string! prompt) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.VisionLanguage.ThreeD.LEOVL<T>.GenerateFromImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, string? prompt = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.VisionLanguage.ThreeD.LEOVL<T>.LEOVL(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, string! modelPath, AiDotNet.VisionLanguage.ThreeD.LEOVLOptions? options = null) -> void
+*REMOVED*AiDotNet.VisionLanguage.ThreeD.LEOVL<T>.MaxGenerationLength.get -> int
+*REMOVED*AiDotNet.VisionLanguage.ThreeD.LEOVL<T>.MaxPoints.get -> int
+*REMOVED*AiDotNet.VisionLanguage.ThreeD.LEOVL<T>.PointChannels.get -> int
+*REMOVED*AiDotNet.VisionLanguage.ThreeD.LEOVLOptions.NumViews.get -> int
+*REMOVED*AiDotNet.VisionLanguage.ThreeD.LEOVLOptions.NumViews.set -> void
+*REMOVED*AiDotNet.VisionLanguage.ThreeD.PointLLM<T>.DecoderEmbeddingDim.get -> int
+*REMOVED*AiDotNet.VisionLanguage.ThreeD.PointLLM<T>.EmbeddingDimension.get -> int
+*REMOVED*AiDotNet.VisionLanguage.ThreeD.PointLLM<T>.GenerateFrom3D(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! pointCloud, string! prompt) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.VisionLanguage.ThreeD.PointLLM<T>.MaxGenerationLength.get -> int
+*REMOVED*AiDotNet.VisionLanguage.ThreeD.PointLLM<T>.MaxPoints.get -> int
+*REMOVED*AiDotNet.VisionLanguage.ThreeD.PointLLM<T>.PointChannels.get -> int
+*REMOVED*AiDotNet.VisionLanguage.ThreeD.SceneLLM<T>.DecoderEmbeddingDim.get -> int
+*REMOVED*AiDotNet.VisionLanguage.ThreeD.SceneLLM<T>.EmbeddingDimension.get -> int
+*REMOVED*AiDotNet.VisionLanguage.ThreeD.SceneLLM<T>.EncodeImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.VisionLanguage.ThreeD.SceneLLM<T>.GenerateFrom3D(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! pointCloud, string! prompt) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.VisionLanguage.ThreeD.SceneLLM<T>.GenerateFromImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, string? prompt = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.VisionLanguage.ThreeD.SceneLLM<T>.MaxGenerationLength.get -> int
+*REMOVED*AiDotNet.VisionLanguage.ThreeD.SceneLLM<T>.MaxPoints.get -> int
+*REMOVED*AiDotNet.VisionLanguage.ThreeD.SceneLLM<T>.PointChannels.get -> int
+*REMOVED*AiDotNet.VisionLanguage.ThreeD.SceneLLM<T>.SceneLLM(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, string! modelPath, AiDotNet.VisionLanguage.ThreeD.SceneLLMOptions? options = null) -> void
+*REMOVED*AiDotNet.VisionLanguage.ThreeD.ThreeDGraphLLM<T>.DecoderEmbeddingDim.get -> int
+*REMOVED*AiDotNet.VisionLanguage.ThreeD.ThreeDGraphLLM<T>.EmbeddingDimension.get -> int
+*REMOVED*AiDotNet.VisionLanguage.ThreeD.ThreeDGraphLLM<T>.EncodeImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.VisionLanguage.ThreeD.ThreeDGraphLLM<T>.GenerateFrom3D(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! pointCloud, string! prompt) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.VisionLanguage.ThreeD.ThreeDGraphLLM<T>.GenerateFromImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, string? prompt = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.VisionLanguage.ThreeD.ThreeDGraphLLM<T>.MaxGenerationLength.get -> int
+*REMOVED*AiDotNet.VisionLanguage.ThreeD.ThreeDGraphLLM<T>.MaxPoints.get -> int
+*REMOVED*AiDotNet.VisionLanguage.ThreeD.ThreeDGraphLLM<T>.PointChannels.get -> int
+*REMOVED*AiDotNet.VisionLanguage.ThreeD.ThreeDGraphLLM<T>.ThreeDGraphLLM(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, string! modelPath, AiDotNet.VisionLanguage.ThreeD.ThreeDGraphLLMOptions? options = null) -> void
+*REMOVED*AiDotNet.VisionLanguage.ThreeD.ThreeDLLM<T>.DecoderEmbeddingDim.get -> int
+*REMOVED*AiDotNet.VisionLanguage.ThreeD.ThreeDLLM<T>.EmbeddingDimension.get -> int
+*REMOVED*AiDotNet.VisionLanguage.ThreeD.ThreeDLLM<T>.EncodeImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.VisionLanguage.ThreeD.ThreeDLLM<T>.GenerateFrom3D(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! pointCloud, string! prompt) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.VisionLanguage.ThreeD.ThreeDLLM<T>.GenerateFromImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, string? prompt = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.VisionLanguage.ThreeD.ThreeDLLM<T>.MaxGenerationLength.get -> int
+*REMOVED*AiDotNet.VisionLanguage.ThreeD.ThreeDLLM<T>.MaxPoints.get -> int
+*REMOVED*AiDotNet.VisionLanguage.ThreeD.ThreeDLLM<T>.PointChannels.get -> int
+*REMOVED*AiDotNet.VisionLanguage.ThreeD.ThreeDLLM<T>.ThreeDLLM(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, string! modelPath, AiDotNet.VisionLanguage.ThreeD.ThreeDLLMOptions? options = null) -> void
+*REMOVED*AiDotNet.VisionLanguage.ThreeD.ThreeDVLMOptions
+*REMOVED*AiDotNet.VisionLanguage.ThreeD.ThreeDVLMOptions.LanguageModelName.get -> string!
+*REMOVED*AiDotNet.VisionLanguage.ThreeD.ThreeDVLMOptions.LanguageModelName.set -> void
+*REMOVED*AiDotNet.VisionLanguage.ThreeD.ThreeDVLMOptions.MaxPoints.get -> int
+*REMOVED*AiDotNet.VisionLanguage.ThreeD.ThreeDVLMOptions.MaxPoints.set -> void
+*REMOVED*AiDotNet.VisionLanguage.ThreeD.ThreeDVLMOptions.PointChannels.get -> int
+*REMOVED*AiDotNet.VisionLanguage.ThreeD.ThreeDVLMOptions.PointChannels.set -> void
+*REMOVED*AiDotNet.VisionLanguage.ThreeD.ThreeDVLMOptions.PointEncoderDim.get -> int
+*REMOVED*AiDotNet.VisionLanguage.ThreeD.ThreeDVLMOptions.PointEncoderDim.set -> void
+*REMOVED*AiDotNet.VisionLanguage.ThreeD.ThreeDVLMOptions.ThreeDVLMOptions() -> void
+*REMOVED*AiDotNet.VisionLanguage.ThreeD.ThreeDVLMOptions.ThreeDVLMOptions(AiDotNet.VisionLanguage.ThreeD.ThreeDVLMOptions! other) -> void
+*REMOVED*override AiDotNet.VisionLanguage.ThreeD.GPT4Point<T>.Dispose(bool disposing) -> void
+*REMOVED*override AiDotNet.VisionLanguage.ThreeD.GPT4Point<T>.ThrowIfCannotTrain() -> void
+*REMOVED*override AiDotNet.VisionLanguage.ThreeD.GPT4Point<T>.TrainingUnavailableReason.get -> string?
+*REMOVED*override AiDotNet.VisionLanguage.ThreeD.LEOVL<T>.Dispose(bool disposing) -> void
+*REMOVED*override AiDotNet.VisionLanguage.ThreeD.LEOVL<T>.PredictCore(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.VisionLanguage.ThreeD.LEOVL<T>.ThrowIfCannotTrain() -> void
+*REMOVED*override AiDotNet.VisionLanguage.ThreeD.LEOVL<T>.TrainingUnavailableReason.get -> string?
+*REMOVED*override AiDotNet.VisionLanguage.ThreeD.PointLLM<T>.Dispose(bool disposing) -> void
+*REMOVED*override AiDotNet.VisionLanguage.ThreeD.PointLLM<T>.PredictCore(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.VisionLanguage.ThreeD.PointLLM<T>.ThrowIfCannotTrain() -> void
+*REMOVED*override AiDotNet.VisionLanguage.ThreeD.SceneLLM<T>.Dispose(bool disposing) -> void
+*REMOVED*override AiDotNet.VisionLanguage.ThreeD.SceneLLM<T>.PredictCore(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.VisionLanguage.ThreeD.SceneLLM<T>.ThrowIfCannotTrain() -> void
+*REMOVED*override AiDotNet.VisionLanguage.ThreeD.SceneLLM<T>.TrainingUnavailableReason.get -> string?
+*REMOVED*override AiDotNet.VisionLanguage.ThreeD.ThreeDGraphLLM<T>.Dispose(bool disposing) -> void
+*REMOVED*override AiDotNet.VisionLanguage.ThreeD.ThreeDGraphLLM<T>.PredictCore(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.VisionLanguage.ThreeD.ThreeDGraphLLM<T>.ThrowIfCannotTrain() -> void
+*REMOVED*override AiDotNet.VisionLanguage.ThreeD.ThreeDGraphLLM<T>.TrainingUnavailableReason.get -> string?
+*REMOVED*override AiDotNet.VisionLanguage.ThreeD.ThreeDLLM<T>.Dispose(bool disposing) -> void
+*REMOVED*override AiDotNet.VisionLanguage.ThreeD.ThreeDLLM<T>.PredictCore(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.VisionLanguage.ThreeD.ThreeDLLM<T>.ThrowIfCannotTrain() -> void
+*REMOVED*override AiDotNet.VisionLanguage.ThreeD.ThreeDLLM<T>.TrainingUnavailableReason.get -> string?
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultPointCloudVLMLayers(int pointEncoderDim = 512, int decoderDim = 4096, int numEncoderLayers = 6, int numDecoderLayers = 32, int numHeads = 12, double dropoutRate = 0.1) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+override AiDotNet.VisionLanguage.ThreeD.GPT4Point<T>.ModelId.get -> string!
+AiDotNet.VisionLanguage.ThreeD.GPT4Point<T>.Caption(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! pointCloud, AiDotNet.NeuralNetworks.Generation.TextGenerationOptions? options = null) -> string!
+AiDotNet.VisionLanguage.ThreeD.GPT4Point<T>.EmbedPoints(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! pointCloud) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.VisionLanguage.ThreeD.GPT4Point<T>.EmbedText(string! text) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.VisionLanguage.ThreeD.GPT4Point<T>.MatchProbability(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! pointCloud, string! text) -> double
+AiDotNet.VisionLanguage.ThreeD.GPT4Point<T>.Classify(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! pointCloud, System.Collections.Generic.IReadOnlyList<string!>! names) -> System.Collections.Generic.IReadOnlyList<double>!
+AiDotNet.VisionLanguage.ThreeD.GPT4Point<T>.RetrieveTexts(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! pointCloud, System.Collections.Generic.IReadOnlyList<string!>! texts, int candidates) -> System.Collections.Generic.IReadOnlyList<(int Index, double Probability)>!
+AiDotNet.VisionLanguage.ThreeD.GPT4Point<T>.RetrievePoints(string! text, System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! pointClouds, int candidates) -> System.Collections.Generic.IReadOnlyList<(int Index, double Probability)>!
+AiDotNet.VisionLanguage.ThreeD.GPT4Point<T>.Train(AiDotNet.VisionLanguage.ThreeD.PointTextBatch<T>! sample) -> T
+AiDotNet.VisionLanguage.ThreeD.GPT4Point<T>.EvaluateTrainingObjective(AiDotNet.VisionLanguage.ThreeD.PointTextBatch<T>! sample) -> T
+AiDotNet.VisionLanguage.ThreeD.GPT4Point<T>.LoadAlignment(AiDotNet.VisionLanguage.ThreeD.GPT4Point<T>! aligned) -> void
+override AiDotNet.VisionLanguage.ThreeD.GPT4Point<T>.SetTrainingMode(bool isTraining) -> void
+override AiDotNet.VisionLanguage.ThreeD.GPT4Point<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.VisionLanguage.ThreeD.GPT4Point<T>.DefineTrainingObjectives(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! expected) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Training.TrainingObjective<T>!>?
+AiDotNet.VisionLanguage.ThreeD.GPT4PointOptions.Stage.get -> AiDotNet.VisionLanguage.ThreeD.GPT4PointStage
+AiDotNet.VisionLanguage.ThreeD.GPT4PointOptions.Stage.set -> void
+AiDotNet.VisionLanguage.ThreeD.GPT4PointOptions.Pretrained.get -> AiDotNet.ModelLoading.Pretrained.PretrainedSource?
+AiDotNet.VisionLanguage.ThreeD.GPT4PointOptions.Pretrained.set -> void
+AiDotNet.VisionLanguage.ThreeD.GPT4PointOptions.PointEncoder.get -> AiDotNet.ModelLoading.Pretrained.PretrainedSource?
+AiDotNet.VisionLanguage.ThreeD.GPT4PointOptions.PointEncoder.set -> void
+AiDotNet.VisionLanguage.ThreeD.GPT4PointOptions.TextModel.get -> AiDotNet.ModelLoading.Pretrained.PretrainedSource?
+AiDotNet.VisionLanguage.ThreeD.GPT4PointOptions.TextModel.set -> void
+AiDotNet.VisionLanguage.ThreeD.GPT4PointOptions.Tokenizer.get -> AiDotNet.Tokenization.Interfaces.ITokenizer?
+AiDotNet.VisionLanguage.ThreeD.GPT4PointOptions.Tokenizer.set -> void
+AiDotNet.VisionLanguage.ThreeD.GPT4PointOptions.EncodeColor.get -> bool
+AiDotNet.VisionLanguage.ThreeD.GPT4PointOptions.EncodeColor.set -> void
+AiDotNet.VisionLanguage.ThreeD.GPT4PointOptions.MaxPoints.get -> int
+AiDotNet.VisionLanguage.ThreeD.GPT4PointOptions.MaxPoints.set -> void
+AiDotNet.VisionLanguage.ThreeD.GPT4PointOptions.PointGroups.get -> int
+AiDotNet.VisionLanguage.ThreeD.GPT4PointOptions.PointGroups.set -> void
+AiDotNet.VisionLanguage.ThreeD.GPT4PointOptions.PointGroupSize.get -> int
+AiDotNet.VisionLanguage.ThreeD.GPT4PointOptions.PointGroupSize.set -> void
+AiDotNet.VisionLanguage.ThreeD.GPT4PointOptions.PointGroupDim.get -> int
+AiDotNet.VisionLanguage.ThreeD.GPT4PointOptions.PointGroupDim.set -> void
+AiDotNet.VisionLanguage.ThreeD.GPT4PointOptions.PointEncoderDim.get -> int
+AiDotNet.VisionLanguage.ThreeD.GPT4PointOptions.PointEncoderDim.set -> void
+AiDotNet.VisionLanguage.ThreeD.GPT4PointOptions.PointEncoderLayers.get -> int
+AiDotNet.VisionLanguage.ThreeD.GPT4PointOptions.PointEncoderLayers.set -> void
+AiDotNet.VisionLanguage.ThreeD.GPT4PointOptions.PointEncoderHeads.get -> int
+AiDotNet.VisionLanguage.ThreeD.GPT4PointOptions.PointEncoderHeads.set -> void
+AiDotNet.VisionLanguage.ThreeD.GPT4PointOptions.FeatureDim.get -> int
+AiDotNet.VisionLanguage.ThreeD.GPT4PointOptions.FeatureDim.set -> void
+AiDotNet.VisionLanguage.ThreeD.GPT4PointOptions.NumQueries.get -> int
+AiDotNet.VisionLanguage.ThreeD.GPT4PointOptions.NumQueries.set -> void
+AiDotNet.VisionLanguage.ThreeD.GPT4PointOptions.QueryDim.get -> int
+AiDotNet.VisionLanguage.ThreeD.GPT4PointOptions.QueryDim.set -> void
+AiDotNet.VisionLanguage.ThreeD.GPT4PointOptions.QueryLayers.get -> int
+AiDotNet.VisionLanguage.ThreeD.GPT4PointOptions.QueryLayers.set -> void
+AiDotNet.VisionLanguage.ThreeD.GPT4PointOptions.QueryHeads.get -> int
+AiDotNet.VisionLanguage.ThreeD.GPT4PointOptions.QueryHeads.set -> void
+AiDotNet.VisionLanguage.ThreeD.GPT4PointOptions.QueryFeedForwardDim.get -> int
+AiDotNet.VisionLanguage.ThreeD.GPT4PointOptions.QueryFeedForwardDim.set -> void
+AiDotNet.VisionLanguage.ThreeD.GPT4PointOptions.CrossAttentionFrequency.get -> int
+AiDotNet.VisionLanguage.ThreeD.GPT4PointOptions.CrossAttentionFrequency.set -> void
+AiDotNet.VisionLanguage.ThreeD.GPT4PointOptions.QueryDropoutRate.get -> double
+AiDotNet.VisionLanguage.ThreeD.GPT4PointOptions.QueryDropoutRate.set -> void
+AiDotNet.VisionLanguage.ThreeD.GPT4PointOptions.TextVocabSize.get -> int
+AiDotNet.VisionLanguage.ThreeD.GPT4PointOptions.TextVocabSize.set -> void
+AiDotNet.VisionLanguage.ThreeD.GPT4PointOptions.EmbeddingDim.get -> int
+AiDotNet.VisionLanguage.ThreeD.GPT4PointOptions.EmbeddingDim.set -> void
+AiDotNet.VisionLanguage.ThreeD.GPT4PointOptions.VocabSize.get -> int
+AiDotNet.VisionLanguage.ThreeD.GPT4PointOptions.VocabSize.set -> void
+AiDotNet.VisionLanguage.ThreeD.GPT4PointOptions.DecoderDim.get -> int
+AiDotNet.VisionLanguage.ThreeD.GPT4PointOptions.DecoderDim.set -> void
+AiDotNet.VisionLanguage.ThreeD.GPT4PointOptions.NumDecoderLayers.get -> int
+AiDotNet.VisionLanguage.ThreeD.GPT4PointOptions.NumDecoderLayers.set -> void
+AiDotNet.VisionLanguage.ThreeD.GPT4PointOptions.NumHeads.get -> int
+AiDotNet.VisionLanguage.ThreeD.GPT4PointOptions.NumHeads.set -> void
+AiDotNet.VisionLanguage.ThreeD.GPT4PointOptions.FeedForwardDim.get -> int
+AiDotNet.VisionLanguage.ThreeD.GPT4PointOptions.FeedForwardDim.set -> void
+AiDotNet.VisionLanguage.ThreeD.GPT4PointOptions.MaxSequenceLength.get -> int
+AiDotNet.VisionLanguage.ThreeD.GPT4PointOptions.MaxSequenceLength.set -> void
+AiDotNet.VisionLanguage.ThreeD.GPT4PointOptions.DropoutRate.get -> double
+AiDotNet.VisionLanguage.ThreeD.GPT4PointOptions.DropoutRate.set -> void
+AiDotNet.VisionLanguage.ThreeD.GPT4PointOptions.MaxTextLength.get -> int
+AiDotNet.VisionLanguage.ThreeD.GPT4PointOptions.MaxTextLength.set -> void
+AiDotNet.VisionLanguage.ThreeD.GPT4PointOptions.LearningRate.get -> double
+AiDotNet.VisionLanguage.ThreeD.GPT4PointOptions.LearningRate.set -> void
+AiDotNet.VisionLanguage.ThreeD.GPT4PointOptions.WeightDecay.get -> double
+AiDotNet.VisionLanguage.ThreeD.GPT4PointOptions.WeightDecay.set -> void
+AiDotNet.VisionLanguage.ThreeD.GPT4PointOptions.WarmupSteps.get -> int?
+AiDotNet.VisionLanguage.ThreeD.GPT4PointOptions.WarmupSteps.set -> void
+AiDotNet.VisionLanguage.ThreeD.GPT4PointOptions.MaxGradNorm.get -> double
+AiDotNet.VisionLanguage.ThreeD.GPT4PointOptions.MaxGradNorm.set -> void
+AiDotNet.VisionLanguage.ThreeD.GPT4PointOptions.MaxGenerationLength.get -> int
+AiDotNet.VisionLanguage.ThreeD.GPT4PointOptions.MaxGenerationLength.set -> void
+AiDotNet.VisionLanguage.ThreeD.GPT4PointOptions.MinGenerationLength.get -> int
+AiDotNet.VisionLanguage.ThreeD.GPT4PointOptions.MinGenerationLength.set -> void
+AiDotNet.VisionLanguage.ThreeD.GPT4PointOptions.BeamCount.get -> int
+AiDotNet.VisionLanguage.ThreeD.GPT4PointOptions.BeamCount.set -> void
+AiDotNet.VisionLanguage.ThreeD.GPT4PointStage
+AiDotNet.VisionLanguage.ThreeD.GPT4PointStage.Alignment = 0 -> AiDotNet.VisionLanguage.ThreeD.GPT4PointStage
+AiDotNet.VisionLanguage.ThreeD.GPT4PointStage.Understanding = 1 -> AiDotNet.VisionLanguage.ThreeD.GPT4PointStage
+override AiDotNet.VisionLanguage.ThreeD.LEOVL<T>.ModelId.get -> string!
+AiDotNet.VisionLanguage.ThreeD.LEOVL<T>.Points(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! features, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! depth, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! intrinsics, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! cameraToWorld) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.VisionLanguage.ThreeD.LEOVL<T>.Refer(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! scene, AiDotNet.Tensors.LinearAlgebra.Vector<T>! center, AiDotNet.Tensors.LinearAlgebra.Vector<T>! size) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.VisionLanguage.ThreeD.LEOVL<T>.EncodeScene(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! scene) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.VisionLanguage.ThreeD.LEOVL<T>.StartPostTraining() -> void
+AiDotNet.VisionLanguage.ThreeD.LEOVL<T>.Train(AiDotNet.VisionLanguage.ThreeD.LEOVLPreference<T>! sample) -> T
+AiDotNet.VisionLanguage.ThreeD.LEOVL<T>.EvaluateTrainingObjective(AiDotNet.VisionLanguage.ThreeD.LEOVLPreference<T>! sample) -> T
+AiDotNet.VisionLanguage.ThreeD.LEOVLOptions.Pretrained.get -> AiDotNet.ModelLoading.Pretrained.PretrainedSource?
+AiDotNet.VisionLanguage.ThreeD.LEOVLOptions.Pretrained.set -> void
+AiDotNet.VisionLanguage.ThreeD.LEOVLOptions.Tokenizer.get -> AiDotNet.Tokenization.Interfaces.ITokenizer?
+AiDotNet.VisionLanguage.ThreeD.LEOVLOptions.Tokenizer.set -> void
+AiDotNet.VisionLanguage.ThreeD.LEOVLOptions.VoxelSize.get -> double
+AiDotNet.VisionLanguage.ThreeD.LEOVLOptions.VoxelSize.set -> void
+AiDotNet.VisionLanguage.ThreeD.LEOVLOptions.MaxSceneTokens.get -> int
+AiDotNet.VisionLanguage.ThreeD.LEOVLOptions.MaxSceneTokens.set -> void
+AiDotNet.VisionLanguage.ThreeD.LEOVLOptions.VocabSize.get -> int
+AiDotNet.VisionLanguage.ThreeD.LEOVLOptions.VocabSize.set -> void
+AiDotNet.VisionLanguage.ThreeD.LEOVLOptions.DecoderDim.get -> int
+AiDotNet.VisionLanguage.ThreeD.LEOVLOptions.DecoderDim.set -> void
+AiDotNet.VisionLanguage.ThreeD.LEOVLOptions.NumDecoderLayers.get -> int
+AiDotNet.VisionLanguage.ThreeD.LEOVLOptions.NumDecoderLayers.set -> void
+AiDotNet.VisionLanguage.ThreeD.LEOVLOptions.NumHeads.get -> int
+AiDotNet.VisionLanguage.ThreeD.LEOVLOptions.NumHeads.set -> void
+AiDotNet.VisionLanguage.ThreeD.LEOVLOptions.NumKeyValueHeads.get -> int
+AiDotNet.VisionLanguage.ThreeD.LEOVLOptions.NumKeyValueHeads.set -> void
+AiDotNet.VisionLanguage.ThreeD.LEOVLOptions.FeedForwardDim.get -> int
+AiDotNet.VisionLanguage.ThreeD.LEOVLOptions.FeedForwardDim.set -> void
+AiDotNet.VisionLanguage.ThreeD.LEOVLOptions.MaxSequenceLength.get -> int
+AiDotNet.VisionLanguage.ThreeD.LEOVLOptions.MaxSequenceLength.set -> void
+AiDotNet.VisionLanguage.ThreeD.LEOVLOptions.LoraRank.get -> int
+AiDotNet.VisionLanguage.ThreeD.LEOVLOptions.LoraRank.set -> void
+AiDotNet.VisionLanguage.ThreeD.LEOVLOptions.LoraAlpha.get -> double
+AiDotNet.VisionLanguage.ThreeD.LEOVLOptions.LoraAlpha.set -> void
+AiDotNet.VisionLanguage.ThreeD.LEOVLOptions.LoraDropoutRate.get -> double
+AiDotNet.VisionLanguage.ThreeD.LEOVLOptions.LoraDropoutRate.set -> void
+AiDotNet.VisionLanguage.ThreeD.LEOVLOptions.LearningRate.get -> double
+AiDotNet.VisionLanguage.ThreeD.LEOVLOptions.LearningRate.set -> void
+AiDotNet.VisionLanguage.ThreeD.LEOVLOptions.WeightDecay.get -> double
+AiDotNet.VisionLanguage.ThreeD.LEOVLOptions.WeightDecay.set -> void
+AiDotNet.VisionLanguage.ThreeD.LEOVLOptions.WarmupSteps.get -> int
+AiDotNet.VisionLanguage.ThreeD.LEOVLOptions.WarmupSteps.set -> void
+AiDotNet.VisionLanguage.ThreeD.LEOVLOptions.MaxGradNorm.get -> double
+AiDotNet.VisionLanguage.ThreeD.LEOVLOptions.MaxGradNorm.set -> void
+AiDotNet.VisionLanguage.ThreeD.LEOVLOptions.AnswerPreferenceWeight.get -> double
+AiDotNet.VisionLanguage.ThreeD.LEOVLOptions.AnswerPreferenceWeight.set -> void
+AiDotNet.VisionLanguage.ThreeD.LEOVLOptions.ScenePreferenceWeight.get -> double
+AiDotNet.VisionLanguage.ThreeD.LEOVLOptions.ScenePreferenceWeight.set -> void
+AiDotNet.VisionLanguage.ThreeD.LEOVLOptions.AnswerPreferenceBeta.get -> double
+AiDotNet.VisionLanguage.ThreeD.LEOVLOptions.AnswerPreferenceBeta.set -> void
+AiDotNet.VisionLanguage.ThreeD.LEOVLOptions.ScenePreferenceBeta.get -> double
+AiDotNet.VisionLanguage.ThreeD.LEOVLOptions.ScenePreferenceBeta.set -> void
+AiDotNet.VisionLanguage.ThreeD.LEOVLOptions.SystemPrompt.get -> string!
+AiDotNet.VisionLanguage.ThreeD.LEOVLOptions.SystemPrompt.set -> void
+AiDotNet.VisionLanguage.ThreeD.LEOVLOptions.MaxGenerationLength.get -> int
+AiDotNet.VisionLanguage.ThreeD.LEOVLOptions.MaxGenerationLength.set -> void
+AiDotNet.VisionLanguage.ThreeD.LEOVLOptions.BeamCount.get -> int
+AiDotNet.VisionLanguage.ThreeD.LEOVLOptions.BeamCount.set -> void
+AiDotNet.VisionLanguage.ThreeD.LEOVLOptions.RepetitionPenalty.get -> double
+AiDotNet.VisionLanguage.ThreeD.LEOVLOptions.RepetitionPenalty.set -> void
+AiDotNet.VisionLanguage.ThreeD.LEOVLPreference<T>
+AiDotNet.VisionLanguage.ThreeD.LEOVLPreference<T>.LEOVLPreference(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! Scene, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! NegativeScene, string! Question, string! Answer, string! NegativeAnswer) -> void
+AiDotNet.VisionLanguage.ThreeD.LEOVLPreference<T>.<Clone>$() -> AiDotNet.VisionLanguage.ThreeD.LEOVLPreference<T>!
+AiDotNet.VisionLanguage.ThreeD.LEOVLPreference<T>.Deconstruct(out AiDotNet.Tensors.LinearAlgebra.Tensor<T>! Scene, out AiDotNet.Tensors.LinearAlgebra.Tensor<T>! NegativeScene, out string! Question, out string! Answer, out string! NegativeAnswer) -> void
+AiDotNet.VisionLanguage.ThreeD.LEOVLPreference<T>.Equals(AiDotNet.VisionLanguage.ThreeD.LEOVLPreference<T>? other) -> bool
+override AiDotNet.VisionLanguage.ThreeD.LEOVLPreference<T>.Equals(object? obj) -> bool
+override AiDotNet.VisionLanguage.ThreeD.LEOVLPreference<T>.GetHashCode() -> int
+override AiDotNet.VisionLanguage.ThreeD.LEOVLPreference<T>.ToString() -> string!
+static AiDotNet.VisionLanguage.ThreeD.LEOVLPreference<T>.operator !=(AiDotNet.VisionLanguage.ThreeD.LEOVLPreference<T>? left, AiDotNet.VisionLanguage.ThreeD.LEOVLPreference<T>? right) -> bool
+static AiDotNet.VisionLanguage.ThreeD.LEOVLPreference<T>.operator ==(AiDotNet.VisionLanguage.ThreeD.LEOVLPreference<T>? left, AiDotNet.VisionLanguage.ThreeD.LEOVLPreference<T>? right) -> bool
+AiDotNet.VisionLanguage.ThreeD.LEOVLPreference<T>.Scene.get -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.VisionLanguage.ThreeD.LEOVLPreference<T>.Scene.init -> void
+AiDotNet.VisionLanguage.ThreeD.LEOVLPreference<T>.NegativeScene.get -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.VisionLanguage.ThreeD.LEOVLPreference<T>.NegativeScene.init -> void
+AiDotNet.VisionLanguage.ThreeD.LEOVLPreference<T>.Question.get -> string!
+AiDotNet.VisionLanguage.ThreeD.LEOVLPreference<T>.Question.init -> void
+AiDotNet.VisionLanguage.ThreeD.LEOVLPreference<T>.Answer.get -> string!
+AiDotNet.VisionLanguage.ThreeD.LEOVLPreference<T>.Answer.init -> void
+AiDotNet.VisionLanguage.ThreeD.LEOVLPreference<T>.NegativeAnswer.get -> string!
+AiDotNet.VisionLanguage.ThreeD.LEOVLPreference<T>.NegativeAnswer.init -> void
+override AiDotNet.VisionLanguage.ThreeD.PointLLM<T>.ModelId.get -> string!
+override AiDotNet.VisionLanguage.ThreeD.PointLLM<T>.Train(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! expectedOutput) -> void
+AiDotNet.VisionLanguage.ThreeD.PointLLMOptions.Pretrained.get -> AiDotNet.ModelLoading.Pretrained.PretrainedSource?
+AiDotNet.VisionLanguage.ThreeD.PointLLMOptions.Pretrained.set -> void
+AiDotNet.VisionLanguage.ThreeD.PointLLMOptions.PointEncoder.get -> AiDotNet.ModelLoading.Pretrained.PretrainedSource?
+AiDotNet.VisionLanguage.ThreeD.PointLLMOptions.PointEncoder.set -> void
+AiDotNet.VisionLanguage.ThreeD.PointLLMOptions.RmsNormEpsilon.get -> double
+AiDotNet.VisionLanguage.ThreeD.PointLLMOptions.RmsNormEpsilon.set -> void
+AiDotNet.VisionLanguage.ThreeD.PointTextBatch<T>
+AiDotNet.VisionLanguage.ThreeD.PointTextBatch<T>.PointTextBatch(System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! PointClouds, System.Collections.Generic.IReadOnlyList<string!>! Captions) -> void
+AiDotNet.VisionLanguage.ThreeD.PointTextBatch<T>.<Clone>$() -> AiDotNet.VisionLanguage.ThreeD.PointTextBatch<T>!
+AiDotNet.VisionLanguage.ThreeD.PointTextBatch<T>.Deconstruct(out System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! PointClouds, out System.Collections.Generic.IReadOnlyList<string!>! Captions) -> void
+AiDotNet.VisionLanguage.ThreeD.PointTextBatch<T>.Equals(AiDotNet.VisionLanguage.ThreeD.PointTextBatch<T>? other) -> bool
+override AiDotNet.VisionLanguage.ThreeD.PointTextBatch<T>.Equals(object? obj) -> bool
+override AiDotNet.VisionLanguage.ThreeD.PointTextBatch<T>.GetHashCode() -> int
+override AiDotNet.VisionLanguage.ThreeD.PointTextBatch<T>.ToString() -> string!
+static AiDotNet.VisionLanguage.ThreeD.PointTextBatch<T>.operator !=(AiDotNet.VisionLanguage.ThreeD.PointTextBatch<T>? left, AiDotNet.VisionLanguage.ThreeD.PointTextBatch<T>? right) -> bool
+static AiDotNet.VisionLanguage.ThreeD.PointTextBatch<T>.operator ==(AiDotNet.VisionLanguage.ThreeD.PointTextBatch<T>? left, AiDotNet.VisionLanguage.ThreeD.PointTextBatch<T>? right) -> bool
+AiDotNet.VisionLanguage.ThreeD.PointTextBatch<T>.PointClouds.get -> System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+AiDotNet.VisionLanguage.ThreeD.PointTextBatch<T>.PointClouds.init -> void
+AiDotNet.VisionLanguage.ThreeD.PointTextBatch<T>.Captions.get -> System.Collections.Generic.IReadOnlyList<string!>!
+AiDotNet.VisionLanguage.ThreeD.PointTextBatch<T>.Captions.init -> void
+override AiDotNet.VisionLanguage.ThreeD.SceneLLM<T>.ModelId.get -> string!
+AiDotNet.VisionLanguage.ThreeD.SceneLLM<T>.Frame(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! features, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! depth, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! intrinsics) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.VisionLanguage.ThreeD.SceneLLM<T>.ToWorld(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! points, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! cameraToWorld) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.VisionLanguage.ThreeD.SceneLLM<T>.Voxelize(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! points) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.VisionLanguage.ThreeD.SceneLLM<T>.UpdateScene(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! scene, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! frame) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.VisionLanguage.ThreeD.SceneLLM<T>.PlanNextStep(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! scene, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! frame, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! cameraToWorld, string! task, System.Collections.Generic.IReadOnlyList<string!>? completedSteps = null, AiDotNet.NeuralNetworks.Generation.TextGenerationOptions? options = null) -> AiDotNet.VisionLanguage.ThreeD.SceneLLMPlan<T>!
+AiDotNet.VisionLanguage.ThreeD.SceneLLM<T>.DescribeFrame(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! frame, AiDotNet.NeuralNetworks.Generation.TextGenerationOptions? options = null) -> string!
+AiDotNet.VisionLanguage.ThreeD.SceneLLMTrainingStage
+AiDotNet.VisionLanguage.ThreeD.SceneLLMTrainingStage.FeatureAlignment = 0 -> AiDotNet.VisionLanguage.ThreeD.SceneLLMTrainingStage
+AiDotNet.VisionLanguage.ThreeD.SceneLLMTrainingStage.Finetuning = 1 -> AiDotNet.VisionLanguage.ThreeD.SceneLLMTrainingStage
+AiDotNet.VisionLanguage.ThreeD.SceneLLMOptions.Pretrained.get -> AiDotNet.ModelLoading.Pretrained.PretrainedSource?
+AiDotNet.VisionLanguage.ThreeD.SceneLLMOptions.Pretrained.set -> void
+AiDotNet.VisionLanguage.ThreeD.SceneLLMOptions.Tokenizer.get -> AiDotNet.Tokenization.Interfaces.ITokenizer?
+AiDotNet.VisionLanguage.ThreeD.SceneLLMOptions.Tokenizer.set -> void
+AiDotNet.VisionLanguage.ThreeD.SceneLLMOptions.TrainingStage.get -> AiDotNet.VisionLanguage.ThreeD.SceneLLMTrainingStage
+AiDotNet.VisionLanguage.ThreeD.SceneLLMOptions.TrainingStage.set -> void
+AiDotNet.VisionLanguage.ThreeD.SceneLLMOptions.SemanticFeatureDim.get -> int
+AiDotNet.VisionLanguage.ThreeD.SceneLLMOptions.SemanticFeatureDim.set -> void
+AiDotNet.VisionLanguage.ThreeD.SceneLLMOptions.VoxelSize.get -> double
+AiDotNet.VisionLanguage.ThreeD.SceneLLMOptions.VoxelSize.set -> void
+AiDotNet.VisionLanguage.ThreeD.SceneLLMOptions.ClusterNeighbors.get -> int
+AiDotNet.VisionLanguage.ThreeD.SceneLLMOptions.ClusterNeighbors.set -> void
+AiDotNet.VisionLanguage.ThreeD.SceneLLMOptions.ProjectorHiddenDim.get -> int
+AiDotNet.VisionLanguage.ThreeD.SceneLLMOptions.ProjectorHiddenDim.set -> void
+AiDotNet.VisionLanguage.ThreeD.SceneLLMOptions.VocabSize.get -> int
+AiDotNet.VisionLanguage.ThreeD.SceneLLMOptions.VocabSize.set -> void
+AiDotNet.VisionLanguage.ThreeD.SceneLLMOptions.DecoderDim.get -> int
+AiDotNet.VisionLanguage.ThreeD.SceneLLMOptions.DecoderDim.set -> void
+AiDotNet.VisionLanguage.ThreeD.SceneLLMOptions.NumDecoderLayers.get -> int
+AiDotNet.VisionLanguage.ThreeD.SceneLLMOptions.NumDecoderLayers.set -> void
+AiDotNet.VisionLanguage.ThreeD.SceneLLMOptions.NumHeads.get -> int
+AiDotNet.VisionLanguage.ThreeD.SceneLLMOptions.NumHeads.set -> void
+AiDotNet.VisionLanguage.ThreeD.SceneLLMOptions.NumKeyValueHeads.get -> int
+AiDotNet.VisionLanguage.ThreeD.SceneLLMOptions.NumKeyValueHeads.set -> void
+AiDotNet.VisionLanguage.ThreeD.SceneLLMOptions.FeedForwardDim.get -> int
+AiDotNet.VisionLanguage.ThreeD.SceneLLMOptions.FeedForwardDim.set -> void
+AiDotNet.VisionLanguage.ThreeD.SceneLLMOptions.MaxSequenceLength.get -> int
+AiDotNet.VisionLanguage.ThreeD.SceneLLMOptions.MaxSequenceLength.set -> void
+AiDotNet.VisionLanguage.ThreeD.SceneLLMOptions.MaxGenerationLength.get -> int
+AiDotNet.VisionLanguage.ThreeD.SceneLLMOptions.MaxGenerationLength.set -> void
+AiDotNet.VisionLanguage.ThreeD.SceneLLMOptions.LearningRate.get -> double?
+AiDotNet.VisionLanguage.ThreeD.SceneLLMOptions.LearningRate.set -> void
+AiDotNet.VisionLanguage.ThreeD.SceneLLMOptions.WeightDecay.get -> double
+AiDotNet.VisionLanguage.ThreeD.SceneLLMOptions.WeightDecay.set -> void
+AiDotNet.VisionLanguage.ThreeD.SceneLLMOptions.MaxGradNorm.get -> double
+AiDotNet.VisionLanguage.ThreeD.SceneLLMOptions.MaxGradNorm.set -> void
+AiDotNet.VisionLanguage.ThreeD.SceneLLMPlan<T>
+AiDotNet.VisionLanguage.ThreeD.SceneLLMPlan<T>.SceneLLMPlan(string! nextStep, string! observation, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! scene) -> void
+AiDotNet.VisionLanguage.ThreeD.SceneLLMPlan<T>.NextStep.get -> string!
+AiDotNet.VisionLanguage.ThreeD.SceneLLMPlan<T>.Observation.get -> string!
+AiDotNet.VisionLanguage.ThreeD.SceneLLMPlan<T>.Scene.get -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.VisionLanguage.ThreeD.ThreeDGraphLLM<T>.ModelId.get -> string!
+static AiDotNet.VisionLanguage.ThreeD.ThreeDGraphLLM<T>.ObjectName(int index) -> string!
+AiDotNet.VisionLanguage.ThreeD.ThreeDGraphLLM<T>.Scene(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! pointFeatures, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! imageFeatures, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! boxes, AiDotNet.Tensors.LinearAlgebra.Tensor<T>? relationFeatures = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.VisionLanguage.ThreeD.ThreeDGraphLLM<T>.Neighbors(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! boxes) -> System.Collections.Generic.IReadOnlyList<System.Collections.Generic.IReadOnlyList<int>!>!
+override AiDotNet.VisionLanguage.ThreeD.ThreeDGraphLLM<T>.SetTrainingMode(bool isTraining) -> void
+AiDotNet.VisionLanguage.ThreeD.ThreeDGraphLLMOptions.Pretrained.get -> AiDotNet.ModelLoading.Pretrained.PretrainedSource?
+AiDotNet.VisionLanguage.ThreeD.ThreeDGraphLLMOptions.Pretrained.set -> void
+AiDotNet.VisionLanguage.ThreeD.ThreeDGraphLLMOptions.Checkpoint.get -> AiDotNet.ModelLoading.Pretrained.PretrainedSource?
+AiDotNet.VisionLanguage.ThreeD.ThreeDGraphLLMOptions.Checkpoint.set -> void
+AiDotNet.VisionLanguage.ThreeD.ThreeDGraphLLMOptions.Tokenizer.get -> AiDotNet.Tokenization.Interfaces.ITokenizer?
+AiDotNet.VisionLanguage.ThreeD.ThreeDGraphLLMOptions.Tokenizer.set -> void
+AiDotNet.VisionLanguage.ThreeD.ThreeDGraphLLMOptions.PointFeatureDim.get -> int
+AiDotNet.VisionLanguage.ThreeD.ThreeDGraphLLMOptions.PointFeatureDim.set -> void
+AiDotNet.VisionLanguage.ThreeD.ThreeDGraphLLMOptions.ImageFeatureDim.get -> int
+AiDotNet.VisionLanguage.ThreeD.ThreeDGraphLLMOptions.ImageFeatureDim.set -> void
+AiDotNet.VisionLanguage.ThreeD.ThreeDGraphLLMOptions.RelationFeatureDim.get -> int
+AiDotNet.VisionLanguage.ThreeD.ThreeDGraphLLMOptions.RelationFeatureDim.set -> void
+AiDotNet.VisionLanguage.ThreeD.ThreeDGraphLLMOptions.MaxObjects.get -> int
+AiDotNet.VisionLanguage.ThreeD.ThreeDGraphLLMOptions.MaxObjects.set -> void
+AiDotNet.VisionLanguage.ThreeD.ThreeDGraphLLMOptions.NumNeighbors.get -> int
+AiDotNet.VisionLanguage.ThreeD.ThreeDGraphLLMOptions.NumNeighbors.set -> void
+AiDotNet.VisionLanguage.ThreeD.ThreeDGraphLLMOptions.DuplicateIoU.get -> double
+AiDotNet.VisionLanguage.ThreeD.ThreeDGraphLLMOptions.DuplicateIoU.set -> void
+AiDotNet.VisionLanguage.ThreeD.ThreeDGraphLLMOptions.MinNeighborDistance.get -> double
+AiDotNet.VisionLanguage.ThreeD.ThreeDGraphLLMOptions.MinNeighborDistance.set -> void
+AiDotNet.VisionLanguage.ThreeD.ThreeDGraphLLMOptions.VocabSize.get -> int
+AiDotNet.VisionLanguage.ThreeD.ThreeDGraphLLMOptions.VocabSize.set -> void
+AiDotNet.VisionLanguage.ThreeD.ThreeDGraphLLMOptions.DecoderDim.get -> int
+AiDotNet.VisionLanguage.ThreeD.ThreeDGraphLLMOptions.DecoderDim.set -> void
+AiDotNet.VisionLanguage.ThreeD.ThreeDGraphLLMOptions.NumDecoderLayers.get -> int
+AiDotNet.VisionLanguage.ThreeD.ThreeDGraphLLMOptions.NumDecoderLayers.set -> void
+AiDotNet.VisionLanguage.ThreeD.ThreeDGraphLLMOptions.NumHeads.get -> int
+AiDotNet.VisionLanguage.ThreeD.ThreeDGraphLLMOptions.NumHeads.set -> void
+AiDotNet.VisionLanguage.ThreeD.ThreeDGraphLLMOptions.NumKeyValueHeads.get -> int
+AiDotNet.VisionLanguage.ThreeD.ThreeDGraphLLMOptions.NumKeyValueHeads.set -> void
+AiDotNet.VisionLanguage.ThreeD.ThreeDGraphLLMOptions.FeedForwardDim.get -> int
+AiDotNet.VisionLanguage.ThreeD.ThreeDGraphLLMOptions.FeedForwardDim.set -> void
+AiDotNet.VisionLanguage.ThreeD.ThreeDGraphLLMOptions.RoPETheta.get -> double
+AiDotNet.VisionLanguage.ThreeD.ThreeDGraphLLMOptions.RoPETheta.set -> void
+AiDotNet.VisionLanguage.ThreeD.ThreeDGraphLLMOptions.MaxSequenceLength.get -> int
+AiDotNet.VisionLanguage.ThreeD.ThreeDGraphLLMOptions.MaxSequenceLength.set -> void
+AiDotNet.VisionLanguage.ThreeD.ThreeDGraphLLMOptions.LoraRank.get -> int
+AiDotNet.VisionLanguage.ThreeD.ThreeDGraphLLMOptions.LoraRank.set -> void
+AiDotNet.VisionLanguage.ThreeD.ThreeDGraphLLMOptions.LoraAlpha.get -> double
+AiDotNet.VisionLanguage.ThreeD.ThreeDGraphLLMOptions.LoraAlpha.set -> void
+AiDotNet.VisionLanguage.ThreeD.ThreeDGraphLLMOptions.LoraDropoutRate.get -> double
+AiDotNet.VisionLanguage.ThreeD.ThreeDGraphLLMOptions.LoraDropoutRate.set -> void
+AiDotNet.VisionLanguage.ThreeD.ThreeDGraphLLMOptions.RelationDropoutRate.get -> double
+AiDotNet.VisionLanguage.ThreeD.ThreeDGraphLLMOptions.RelationDropoutRate.set -> void
+AiDotNet.VisionLanguage.ThreeD.ThreeDGraphLLMOptions.ShuffleObjects.get -> bool
+AiDotNet.VisionLanguage.ThreeD.ThreeDGraphLLMOptions.ShuffleObjects.set -> void
+AiDotNet.VisionLanguage.ThreeD.ThreeDGraphLLMOptions.LearningRate.get -> double
+AiDotNet.VisionLanguage.ThreeD.ThreeDGraphLLMOptions.LearningRate.set -> void
+AiDotNet.VisionLanguage.ThreeD.ThreeDGraphLLMOptions.WeightDecay.get -> double
+AiDotNet.VisionLanguage.ThreeD.ThreeDGraphLLMOptions.WeightDecay.set -> void
+AiDotNet.VisionLanguage.ThreeD.ThreeDGraphLLMOptions.MaxGradNorm.get -> double
+AiDotNet.VisionLanguage.ThreeD.ThreeDGraphLLMOptions.MaxGradNorm.set -> void
+AiDotNet.VisionLanguage.ThreeD.ThreeDGraphLLMOptions.SystemPrompt.get -> string!
+AiDotNet.VisionLanguage.ThreeD.ThreeDGraphLLMOptions.SystemPrompt.set -> void
+AiDotNet.VisionLanguage.ThreeD.ThreeDGraphLLMOptions.MaxGenerationLength.get -> int
+AiDotNet.VisionLanguage.ThreeD.ThreeDGraphLLMOptions.MaxGenerationLength.set -> void
+AiDotNet.VisionLanguage.ThreeD.ThreeDGraphLLMOptions.BeamCount.get -> int
+AiDotNet.VisionLanguage.ThreeD.ThreeDGraphLLMOptions.BeamCount.set -> void
+AiDotNet.VisionLanguage.ThreeD.ThreeDGraphLLMOptions.RepetitionPenalty.get -> double
+AiDotNet.VisionLanguage.ThreeD.ThreeDGraphLLMOptions.RepetitionPenalty.set -> void
+override AiDotNet.VisionLanguage.ThreeD.ThreeDLLM<T>.ModelId.get -> string!
+AiDotNet.VisionLanguage.ThreeD.ThreeDLLM<T>.Scene(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! places, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! features) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.VisionLanguage.ThreeD.ThreeDLLM<T>.SetTrainingMode(bool isTraining) -> void
+AiDotNet.VisionLanguage.ThreeD.ThreeDLLMOptions.Pretrained.get -> AiDotNet.ModelLoading.Pretrained.PretrainedSource?
+AiDotNet.VisionLanguage.ThreeD.ThreeDLLMOptions.Pretrained.set -> void
+AiDotNet.VisionLanguage.ThreeD.ThreeDLLMOptions.WeightsFile.get -> string?
+AiDotNet.VisionLanguage.ThreeD.ThreeDLLMOptions.WeightsFile.set -> void
+AiDotNet.VisionLanguage.ThreeD.ThreeDLLMOptions.TextModel.get -> AiDotNet.ModelLoading.Pretrained.PretrainedSource?
+AiDotNet.VisionLanguage.ThreeD.ThreeDLLMOptions.TextModel.set -> void
+AiDotNet.VisionLanguage.ThreeD.ThreeDLLMOptions.Tokenizer.get -> AiDotNet.Tokenization.Interfaces.ITokenizer?
+AiDotNet.VisionLanguage.ThreeD.ThreeDLLMOptions.Tokenizer.set -> void
+AiDotNet.VisionLanguage.ThreeD.ThreeDLLMOptions.MaxPoints.get -> int
+AiDotNet.VisionLanguage.ThreeD.ThreeDLLMOptions.MaxPoints.set -> void
+AiDotNet.VisionLanguage.ThreeD.ThreeDLLMOptions.GridSize.get -> int
+AiDotNet.VisionLanguage.ThreeD.ThreeDLLMOptions.GridSize.set -> void
+AiDotNet.VisionLanguage.ThreeD.ThreeDLLMOptions.PositionScale.get -> double
+AiDotNet.VisionLanguage.ThreeD.ThreeDLLMOptions.PositionScale.set -> void
+AiDotNet.VisionLanguage.ThreeD.ThreeDLLMOptions.FeatureDim.get -> int
+AiDotNet.VisionLanguage.ThreeD.ThreeDLLMOptions.FeatureDim.set -> void
+AiDotNet.VisionLanguage.ThreeD.ThreeDLLMOptions.NumQueries.get -> int
+AiDotNet.VisionLanguage.ThreeD.ThreeDLLMOptions.NumQueries.set -> void
+AiDotNet.VisionLanguage.ThreeD.ThreeDLLMOptions.QueryDim.get -> int
+AiDotNet.VisionLanguage.ThreeD.ThreeDLLMOptions.QueryDim.set -> void
+AiDotNet.VisionLanguage.ThreeD.ThreeDLLMOptions.QueryLayers.get -> int
+AiDotNet.VisionLanguage.ThreeD.ThreeDLLMOptions.QueryLayers.set -> void
+AiDotNet.VisionLanguage.ThreeD.ThreeDLLMOptions.QueryHeads.get -> int
+AiDotNet.VisionLanguage.ThreeD.ThreeDLLMOptions.QueryHeads.set -> void
+AiDotNet.VisionLanguage.ThreeD.ThreeDLLMOptions.QueryFeedForwardDim.get -> int
+AiDotNet.VisionLanguage.ThreeD.ThreeDLLMOptions.QueryFeedForwardDim.set -> void
+AiDotNet.VisionLanguage.ThreeD.ThreeDLLMOptions.CrossAttentionFrequency.get -> int
+AiDotNet.VisionLanguage.ThreeD.ThreeDLLMOptions.CrossAttentionFrequency.set -> void
+AiDotNet.VisionLanguage.ThreeD.ThreeDLLMOptions.QueryDropoutRate.get -> double
+AiDotNet.VisionLanguage.ThreeD.ThreeDLLMOptions.QueryDropoutRate.set -> void
+AiDotNet.VisionLanguage.ThreeD.ThreeDLLMOptions.LocationTokens.get -> int
+AiDotNet.VisionLanguage.ThreeD.ThreeDLLMOptions.LocationTokens.set -> void
+AiDotNet.VisionLanguage.ThreeD.ThreeDLLMOptions.VocabSize.get -> int
+AiDotNet.VisionLanguage.ThreeD.ThreeDLLMOptions.VocabSize.set -> void
+AiDotNet.VisionLanguage.ThreeD.ThreeDLLMOptions.DecoderDim.get -> int
+AiDotNet.VisionLanguage.ThreeD.ThreeDLLMOptions.DecoderDim.set -> void
+AiDotNet.VisionLanguage.ThreeD.ThreeDLLMOptions.KeyValueDim.get -> int
+AiDotNet.VisionLanguage.ThreeD.ThreeDLLMOptions.KeyValueDim.set -> void
+AiDotNet.VisionLanguage.ThreeD.ThreeDLLMOptions.NumHeads.get -> int
+AiDotNet.VisionLanguage.ThreeD.ThreeDLLMOptions.NumHeads.set -> void
+AiDotNet.VisionLanguage.ThreeD.ThreeDLLMOptions.FeedForwardDim.get -> int
+AiDotNet.VisionLanguage.ThreeD.ThreeDLLMOptions.FeedForwardDim.set -> void
+AiDotNet.VisionLanguage.ThreeD.ThreeDLLMOptions.NumEncoderLayers.get -> int
+AiDotNet.VisionLanguage.ThreeD.ThreeDLLMOptions.NumEncoderLayers.set -> void
+AiDotNet.VisionLanguage.ThreeD.ThreeDLLMOptions.NumDecoderLayers.get -> int
+AiDotNet.VisionLanguage.ThreeD.ThreeDLLMOptions.NumDecoderLayers.set -> void
+AiDotNet.VisionLanguage.ThreeD.ThreeDLLMOptions.DropoutRate.get -> double
+AiDotNet.VisionLanguage.ThreeD.ThreeDLLMOptions.DropoutRate.set -> void
+AiDotNet.VisionLanguage.ThreeD.ThreeDLLMOptions.MaxQuestionWords.get -> int
+AiDotNet.VisionLanguage.ThreeD.ThreeDLLMOptions.MaxQuestionWords.set -> void
+AiDotNet.VisionLanguage.ThreeD.ThreeDLLMOptions.MaxQuestionTokens.get -> int
+AiDotNet.VisionLanguage.ThreeD.ThreeDLLMOptions.MaxQuestionTokens.set -> void
+AiDotNet.VisionLanguage.ThreeD.ThreeDLLMOptions.MaxAnswerTokens.get -> int
+AiDotNet.VisionLanguage.ThreeD.ThreeDLLMOptions.MaxAnswerTokens.set -> void
+AiDotNet.VisionLanguage.ThreeD.ThreeDLLMOptions.LearningRate.get -> double
+AiDotNet.VisionLanguage.ThreeD.ThreeDLLMOptions.LearningRate.set -> void
+AiDotNet.VisionLanguage.ThreeD.ThreeDLLMOptions.WeightDecay.get -> double
+AiDotNet.VisionLanguage.ThreeD.ThreeDLLMOptions.WeightDecay.set -> void
+AiDotNet.VisionLanguage.ThreeD.ThreeDLLMOptions.WarmupSteps.get -> int
+AiDotNet.VisionLanguage.ThreeD.ThreeDLLMOptions.WarmupSteps.set -> void
+AiDotNet.VisionLanguage.ThreeD.ThreeDLLMOptions.MaxGradNorm.get -> double
+AiDotNet.VisionLanguage.ThreeD.ThreeDLLMOptions.MaxGradNorm.set -> void
+AiDotNet.VisionLanguage.ThreeD.ThreeDLLMOptions.MaxGenerationLength.get -> int
+AiDotNet.VisionLanguage.ThreeD.ThreeDLLMOptions.MaxGenerationLength.set -> void
+AiDotNet.VisionLanguage.ThreeD.ThreeDLLMOptions.RepetitionPenalty.get -> double
+AiDotNet.VisionLanguage.ThreeD.ThreeDLLMOptions.RepetitionPenalty.set -> void
+AiDotNet.VisionLanguage.ThreeD.ThreeDLLMOptions.BeamCount.get -> int
+AiDotNet.VisionLanguage.ThreeD.ThreeDLLMOptions.BeamCount.set -> void
+AiDotNet.VisionLanguage.EncoderDecoderChatModelBase<T>
+AiDotNet.VisionLanguage.VisualChatModelBase<T>.Continue(AiDotNet.VisionLanguage.VisualConversation<T>! conversation, string! question, AiDotNet.NeuralNetworks.Generation.TextGenerationOptions? options = null) -> string!
+AiDotNet.VisionLanguage.VisualChatModelBase<T>.Train(AiDotNet.VisionLanguage.VisualConversation<T>! sample) -> T
+AiDotNet.VisionLanguage.VisualChatModelBase<T>.EvaluateTrainingObjective(AiDotNet.VisionLanguage.VisualConversation<T>! sample) -> T
+AiDotNet.Models.Options.AdamWOptimizerOptions<T, TInput, TOutput>.ExcludeBiasFromWeightDecay.get -> bool
+AiDotNet.Models.Options.AdamWOptimizerOptions<T, TInput, TOutput>.ExcludeBiasFromWeightDecay.set -> void
+AiDotNet.VisionLanguage.EncoderDecoderChatModelBase<T>.EncoderDecoderChatModelBase(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, double maxGradNorm = 1) -> void
+AiDotNet.VisionLanguage.VisualChatModelBase<T>.VisualChatModelBase(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null, double maxGradNorm = 1) -> void
+AiDotNet.VisionLanguage.VisualChatModelBase<T>.GetResponseAsync(System.Collections.Generic.IReadOnlyList<AiDotNet.Agentic.Models.ChatMessage!>! messages, AiDotNet.Agentic.Models.ChatOptions? options = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<AiDotNet.Agentic.Models.ChatResponse!>!
+AiDotNet.VisionLanguage.VisualChatModelBase<T>.GetStreamingResponseAsync(System.Collections.Generic.IReadOnlyList<AiDotNet.Agentic.Models.ChatMessage!>! messages, AiDotNet.Agentic.Models.ChatOptions? options = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Collections.Generic.IAsyncEnumerable<AiDotNet.Agentic.Models.ChatResponseUpdate!>!
+override AiDotNet.VisionLanguage.ThreeD.LEOVL<T>.GetGeneratedAdditionalLayerGroups() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.GeneratedAdditionalLayerGroup!>!
+override AiDotNet.VisionLanguage.ThreeD.LEOVL<T>.GetExtraTrainableLayers() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.Layers.LayerBase<T>?>!
+override AiDotNet.VisionLanguage.ThreeD.LEOVL<T>.RebindLayerAliases(System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! previousLayers, System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! replacementLayers) -> void
+override AiDotNet.VisionLanguage.ThreeD.LEOVL<T>.CopyGeneratedLayerAliasesTo(AiDotNet.NeuralNetworks.NeuralNetworkBase<T>! destination) -> void
+override AiDotNet.VisionLanguage.ThreeD.SceneLLM<T>.GetGeneratedAdditionalLayerGroups() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.GeneratedAdditionalLayerGroup!>!
+override AiDotNet.VisionLanguage.ThreeD.SceneLLM<T>.GetExtraTrainableLayers() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.Layers.LayerBase<T>?>!
+override AiDotNet.VisionLanguage.ThreeD.SceneLLM<T>.RebindLayerAliases(System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! previousLayers, System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! replacementLayers) -> void
+override AiDotNet.VisionLanguage.ThreeD.SceneLLM<T>.CopyGeneratedLayerAliasesTo(AiDotNet.NeuralNetworks.NeuralNetworkBase<T>! destination) -> void

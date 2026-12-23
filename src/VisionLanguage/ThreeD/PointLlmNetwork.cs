@@ -3,7 +3,6 @@ using AiDotNet.Helpers;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.TextToSpeech.CodecBased;
-using AiDotNet.VisionLanguage.Grounding;
 
 namespace AiDotNet.VisionLanguage.ThreeD;
 
@@ -61,45 +60,13 @@ internal sealed class PointLlmNetwork<T>
         return _engine.Reshape(x, new[] { b, n, x.Shape[1] });
     }
 
-    /// <summary>
-    /// The input embeddings <c>[1, L', width]</c> of ids holding one visual placeholder, which the point tokens
-    /// <c>[n, width]</c> replace, and the labels stretched to match (the point tokens are not scored).
-    /// </summary>
-    public (Tensor<T> Embeddings, int[,]? Labels) Sequence(IReadOnlyList<int> ids, IReadOnlyList<int>? labels, Tensor<T> pointTokens)
+    /// <summary>Loads Point-BERT by its official names, the projector as <c>projector.{0, 2, …}</c>, and LLaMA by Hugging Face's
+    /// names.</summary>
+    public void Load(AiDotNet.ModelLoading.TorchTensorSource encoder, AiDotNet.ModelLoading.TorchTensorSource projector, AiDotNet.ModelLoading.TorchTensorSource language)
     {
-        int at = -1;
-        for (int i = 0; i < ids.Count; i++)
-            if (ids[i] == GlammTokenizer.ImageTokenIndex)
-                at = at < 0 ? i : throw new ArgumentException("A conversation is about one point cloud.", nameof(ids));
-        if (at < 0) throw new ArgumentException("The sequence has no place for the point cloud.", nameof(ids));
-        int width = Llm.Configuration.Hidden, count = pointTokens.Shape[0];
-        Tensor<T> Embed(int start, int length)
-        {
-            var row = new int[1, length];
-            for (int i = 0; i < length; i++) row[0, i] = ids[start + i];
-            return _engine.Reshape(Llm.Embed(row), new[] { length, width });
-        }
-        var parts = new List<Tensor<T>>();
-        if (at > 0) parts.Add(Embed(0, at));
-        parts.Add(pointTokens);
-        if (at + 1 < ids.Count) parts.Add(Embed(at + 1, ids.Count - at - 1));
-        int total = ids.Count - 1 + count;
-        var embeddings = _engine.Reshape(_engine.TensorConcatenate(parts.ToArray(), 0), new[] { 1, total, width });
-        if (labels is null) return (embeddings, null);
-        if (labels.Count != ids.Count) throw new ArgumentException("One label per id.", nameof(labels));
-        var stretched = new int[1, total];
-        for (int i = 0; i < total; i++)
-            stretched[0, i] = i < at ? labels[i] : i < at + count ? GlammTokenizer.IgnoreIndex : labels[i - count + 1];
-        return (embeddings, stretched);
-    }
-
-    /// <summary>Loads weights by this library's names: Point-BERT's own after <c>point_encoder.</c>, the projector as
-    /// <c>projector.{0, 2, …}</c>, and Hugging Face's LLaMA names.</summary>
-    public void LoadTorchWeights(AiDotNet.ModelLoading.TorchTensorSource source)
-    {
-        Encoder.LoadTorchWeights(source.WithPrefix("point_encoder."));
-        LoadProjector(source);
-        Llm.LoadTorchWeights(source);
+        Encoder.LoadTorchWeights(encoder);
+        LoadProjector(projector);
+        Llm.LoadTorchWeights(language);
     }
 
     private void LoadProjector(AiDotNet.ModelLoading.TorchTensorSource source)
@@ -111,17 +78,5 @@ internal sealed class PointLlmNetwork<T>
             TorchParameters.Linear(_engine, Projector[i], inputs, outputs, source, $"projector.{2 * i}.weight", $"projector.{2 * i}.bias");
             inputs = outputs;
         }
-    }
-
-    /// <summary>
-    /// PyTorch's defaults for Point-BERT and the projector (uniform in ±1/√fan-in for weights and biases, unit norms, a zero
-    /// class token and a standard normal class position), and Hugging Face's initialization for the language model.
-    /// </summary>
-    public void InitializeLikeReference(Random random)
-    {
-        var source = PointBertEncoder<T>.InitialWeights(random);
-        Encoder.LoadTorchWeights(source.WithPrefix("point_encoder."));
-        LoadProjector(source);
-        Llm.InitializeLikeReference(random);
     }
 }

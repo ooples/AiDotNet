@@ -1466,9 +1466,9 @@ internal static class OptionSensitivityFixtureSetup
         }
         if (network is AiDotNet.VisionLanguage.ThreeD.PointLLM<T> pointLlm && option == "MaxGenerationLength")
         {
-            // Predict encodes the cloud; the length limit acts on the written answer.
-            var ops = AiDotNet.Tensors.Helpers.MathHelper.GetNumericOperations<T>();
-            var answer = pointLlm.GenerateFrom3D(input, "What is this?").Select(ops.ToDouble).ToList();
+            // Predict scores the answer's first token; the length limit acts on the written answer.
+            var cloud = input.Rank == 3 ? AiDotNet.Tensors.Engines.AiDotNetEngine.Current.Reshape(input, new[] { input.Shape[1], input.Shape[2] }) : input;
+            var answer = pointLlm.AnswerAlternatives(new[] { cloud }, "What is this?", 1)[0].Tokens.Select(token => (double)token.Id).ToList();
             return OptionSensitivityHarness.Combine(fingerprint, OptionSensitivityHarness.Fingerprint(answer.Append(answer.Count)));
         }
         if (network is not AiDotNet.VisionLanguage.Grounding.GLaMM<T> glamm || option != "RegionGroupNormGroups")

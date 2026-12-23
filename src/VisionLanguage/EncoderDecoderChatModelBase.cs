@@ -1,6 +1,7 @@
 using AiDotNet.Interfaces;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Generation;
+using AiDotNet.TextToSpeech;
 using AiDotNet.TextToSpeech.CodecBased;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Tokenization.Models;

@@ -166,6 +166,21 @@ public abstract partial class VisualChatModelBase<T> : VisionLanguageModelBase<T
         return GeneratedTextBuilder.Text(sequence, Tokenizer, decoding.StopSequences, trim: true);
     }
 
+    /// <summary>Answers a question that follows an earlier conversation. Unlike <see cref="GetResponseAsync"/> the conversation can
+    /// hold everything the model reads, such as point clouds.</summary>
+    /// <param name="conversation">The questions and answers so far, with what was shown with them.</param>
+    /// <param name="question">The next question.</param>
+    /// <param name="options">Length, sampling and stop settings; null for the published ones.</param>
+    /// <returns>The answer.</returns>
+    public string Continue(VisualConversation<T> conversation, string question, TextGenerationOptions? options = null)
+    {
+        RequireText();
+        var turns = Turns(conversation ?? throw new ArgumentNullException(nameof(conversation)), nameof(conversation));
+        turns.Add(Question(Array.Empty<Tensor<T>>(), question));
+        var (sequence, decoding) = Run(turns, options, 1, reportsTokens: false)[0];
+        return GeneratedTextBuilder.Text(sequence, Tokenizer, decoding.StopSequences, trim: true);
+    }
+
     /// <inheritdoc/>
     public IReadOnlyList<GeneratedText> AnswerAlternatives(
         IReadOnlyList<Tensor<T>> images, string question, int count, TextGenerationOptions? options = null) =>
@@ -274,11 +289,16 @@ public abstract partial class VisualChatModelBase<T> : VisionLanguageModelBase<T
     private TextDecoding Resolve(TextGenerationOptions? options, VisualPrompt<T> prompt, int count, bool reportsTokens) =>
         TextDecoding.Resolve(options, PublishedGenerationFor(prompt.Images), EndTokenIds, count, RoomAfter(prompt), reportsTokens);
 
-    private VisualPrompt<T> Prompt(IReadOnlyList<VisualChatTurn<T>> turns)
+    private void RequireText()
     {
         ThrowIfDisposed();
         if (IsOnnxMode) throw new NotSupportedException($"{ModelId} answers in text only in native mode.");
         if (TextUnavailableReason is { } reason) throw new NotSupportedException(reason);
+    }
+
+    private VisualPrompt<T> Prompt(IReadOnlyList<VisualChatTurn<T>> turns)
+    {
+        RequireText();
         SetTrainingMode(false);
         using var _ = new NoGradScope<T>();
         var prompt = new VisualPrompt<T>(Tokenizer, LanguageWidth);
@@ -459,13 +479,18 @@ public abstract partial class VisualChatModelBase<T> : VisionLanguageModelBase<T
     {
         if (IsOnnxMode) throw new NotSupportedException($"{ModelId} trains only in native mode.");
         if (TextUnavailableReason is { } reason) throw new NotSupportedException(reason);
-        if (sample.Turns is null || sample.Turns.Count == 0)
-            throw new ArgumentException("A sample needs at least one question and answer.", nameof(sample));
-        return sample.Turns.SelectMany(turn =>
+        return Turns(sample, nameof(sample));
+    }
+
+    private List<VisualChatTurn<T>> Turns(VisualConversation<T> conversation, string parameter)
+    {
+        if (conversation.Turns is null || conversation.Turns.Count == 0)
+            throw new ArgumentException("A conversation needs at least one question and answer.", parameter);
+        return conversation.Turns.SelectMany(turn =>
         {
-            if (string.IsNullOrEmpty(turn.Answer)) throw new ArgumentException("Every question of a sample needs its answer.", nameof(sample));
+            if (string.IsNullOrEmpty(turn.Answer)) throw new ArgumentException("Every question of a conversation needs its answer.", parameter);
             var inputs = turn.Inputs ?? Array.Empty<Tensor<T>>();
-            foreach (var input in inputs) RequireInput(input, nameof(sample));
+            foreach (var input in inputs) RequireInput(input, parameter);
             return new[]
             {
                 new VisualChatTurn<T>(ChatRole.User, inputs.Select(input => new VisualChatPart<T>(null, input))

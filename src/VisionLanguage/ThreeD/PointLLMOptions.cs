@@ -1,4 +1,5 @@
 using AiDotNet.Attributes;
+using AiDotNet.ModelLoading.Pretrained;
 using AiDotNet.Models.Options;
 using AiDotNet.Tokenization.Interfaces;
 
@@ -20,9 +21,10 @@ public enum PointLLMTrainingStage
 /// <remarks>
 /// <para>The defaults are the paper's 7B model: 8192 points of position and colour, Point-BERT with 513 output tokens of width
 /// 384, a projector with hidden widths 1024 and 2048, and Vicuna-7B.</para>
-/// <para>PointLLM reads Vicuna's tokenizer, which is not shipped: set <see cref="Tokenizer"/>.</para>
+/// <para>Set <see cref="Pretrained"/> to Vicuna and <see cref="PointEncoder"/> to a trained Point-BERT, as the paper starts.
+/// Without them the model starts from random weights and still needs a <see cref="Tokenizer"/> for text.</para>
 /// <para><b>For Beginners:</b> These options set the sizes of the part that reads the points and of the part that writes the
-/// answer. For the paper's model you only need to supply the tokenizer.</para>
+/// answer. For the paper's model, name the two published parts it is built from.</para>
 /// </remarks>
 [DimensionDivisibility(nameof(PointEncoderDim), nameof(PointEncoderHeads))]
 [DimensionDivisibility(nameof(LlmHidden), nameof(LlmHeads))]
@@ -45,6 +47,8 @@ public class PointLLMOptions : ModelOptions
             throw new ArgumentNullException(nameof(other));
 
         Seed = other.Seed;
+        Pretrained = other.Pretrained;
+        PointEncoder = other.PointEncoder;
         Tokenizer = other.Tokenizer;
         VocabSize = other.VocabSize;
         TrainingStage = other.TrainingStage;
@@ -62,16 +66,29 @@ public class PointLLMOptions : ModelOptions
         LlmHeads = other.LlmHeads;
         LlmKeyValueHeads = other.LlmKeyValueHeads;
         LlmIntermediate = other.LlmIntermediate;
+        RmsNormEpsilon = other.RmsNormEpsilon;
         MaxSequenceLength = other.MaxSequenceLength;
         MaxGenerationLength = other.MaxGenerationLength;
     }
 
     /// <summary>
-    /// Gets or sets Vicuna's tokenizer, such as <c>AutoTokenizer.FromPretrained(directory)</c> for a directory with its
-    /// <c>tokenizer.model</c>. Default: null; then the model encodes point clouds, but conversations need it.
+    /// Gets or sets the language model to start with, in Hugging Face's format: <c>PretrainedSource.HuggingFace("lmsys/vicuna-7b-v1.1")</c>
+    /// is the paper's, or a local copy. It gives the tokenizer too. Vicuna v1.1 has a licence of its own, which does not allow
+    /// commercial use. Default: null, random weights.
     /// </summary>
-    /// <remarks>PointLLM adds its three tokens itself. A saved model does not contain the tokenizer: set it again in the options of the
-    /// model you load into.</remarks>
+    public PretrainedSource? Pretrained { get; set; }
+
+    /// <summary>Gets or sets where a trained Point-BERT is, by the names of its official code and with
+    /// <see cref="PointChannels"/> values per point: a folder or repository with <c>point_encoder_pointbert_wcolor.pth</c>,
+    /// <c>model.safetensors</c> or <c>pytorch_model.bin</c>. The encoder never trains here, so without it the point tokens say little
+    /// about the cloud. Default: null, random weights.</summary>
+    public PretrainedSource? PointEncoder { get; set; }
+
+    /// <summary>
+    /// Gets or sets Vicuna's tokenizer, used instead of the one of <see cref="Pretrained"/>, such as
+    /// <c>AutoTokenizer.FromPretrained(directory)</c> for a directory with its <c>tokenizer.model</c>. Default: null.
+    /// </summary>
+    /// <remarks>PointLLM adds its three tokens itself. A saved model contains the tokenizer.</remarks>
     public ITokenizer? Tokenizer { get; set; }
 
     /// <summary>Gets or sets the tokens the language model embeds (32003): the tokenizer's, then padding,
@@ -129,6 +146,9 @@ public class PointLLMOptions : ModelOptions
 
     /// <summary>Gets or sets the language model's SwiGLU width (11008; 13824 for the 13B model).</summary>
     public int LlmIntermediate { get; set; } = 11008;
+
+    /// <summary>Gets or sets the epsilon of the language model's normalization (1e-6, the published Vicuna v1.1's).</summary>
+    public double RmsNormEpsilon { get; set; } = 1e-6;
 
     /// <summary>Gets or sets the longest sequence of text and point tokens (2048, LLaMA's context); a longer training
     /// conversation is cut there.</summary>

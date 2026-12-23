@@ -177,7 +177,7 @@ def build(pieces):
     projector = torch.nn.Sequential(*layers[:-1]).double()
     glamm_reference.assign(projector, "projector.")
     llm = LlamaForCausalLM(LlamaConfig(vocab_size=pieces + len(ADDED), hidden_size=LLM_HIDDEN, intermediate_size=64, num_hidden_layers=2,
-                                       num_attention_heads=4, num_key_value_heads=4, rms_norm_eps=1e-5, rope_theta=10000.0,
+                                       num_attention_heads=4, num_key_value_heads=4, rms_norm_eps=1e-6, rope_theta=10000.0,
                                        max_position_embeddings=512, tie_word_embeddings=False, attn_implementation="eager")).double()
     with torch.no_grad():
         for name, p in llm.named_parameters():

@@ -6,6 +6,7 @@ using System.Text.Json;
 using System.Threading.Tasks;
 using AiDotNet.Enums;
 using AiDotNet.NeuralNetworks;
+using AiDotNet.NeuralNetworks.Generation;
 using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Tensors.Engines;
 using AiDotNet.Tensors.Engines.Autodiff;
@@ -84,13 +85,17 @@ public class PointLLMPaperTests
         var k = Fixture();
         using var model = Loaded();
         string conversation = k.GetProperty("conversation").GetString() ?? "";
-        var ids = model.Tokenizer.EncodeWithImage(conversation);
+        var ids = model.PromptTokenizer.EncodeWithImage(conversation);
         Assert.Equal(k.GetProperty("ids").EnumerateArray().Select(v => v.GetInt32()), ids);
-        Assert.Equal(k.GetProperty("labels").EnumerateArray().Select(v => v.GetInt32()), model.Tokenizer.MaskInstructions(conversation, ids));
+        Assert.Equal(k.GetProperty("labels").EnumerateArray().Select(v => v.GetInt32()), model.PromptTokenizer.MaskInstructions(conversation, ids));
         Close(Numbers(k.GetProperty("tokens")), model.EncodePoints(Cloud()).ToArray(), "point token");
         Close(k.GetProperty("loss").GetDouble(), model.EvaluateTrainingObjective(Sample()), "loss");
-        Assert.Equal(Numbers(k.GetProperty("answer")), model.GenerateFrom3D(Cloud(), "What is this?").ToArray());
-        Assert.False(string.IsNullOrEmpty(model.Chat(Cloud(), "What is this?")));
+        double[] answer = Numbers(k.GetProperty("answer"));
+        Assert.Equal(answer, model.AnswerAlternatives(new[] { Cloud() }, "What is this?", 1)[0].Tokens.Select(t => (double)t.Id).Take(answer.Length));
+        Assert.Equal(answer[0], (double)Array.IndexOf(model.Predict(Cloud()).ToArray(), model.Predict(Cloud()).ToArray().Max()));
+        // A later question is answered with the conversation before it: the same as asking it all at once.
+        string next = model.Continue(new VisualConversation<double>(Sample().Turns.Take(1).ToArray()), "Is a dog on it?");
+        Assert.Equal(next, model.Continue(new VisualConversation<double>(Sample().Turns.Take(1).ToArray()), "Is a dog on it?", new TextGenerationOptions { MaxNewTokens = 6 }));
     }
 
     [Theory(Timeout = 600000)]
@@ -114,9 +119,9 @@ public class PointLLMPaperTests
         using (var tape = new GradientTape<double>())
         {
             var tokens = model.Network.EncodePoints(prepared);
-            var (embeddings, stretched) = model.Network.Sequence(ids, labels, engine.Reshape(tokens, new[] { tokens.Shape[1], tokens.Shape[2] }));
+            var (embeddings, stretched) = Sequence(model.Network.Llm, ids, labels, tokens);
             var (_, logits) = model.Network.Llm.ForwardWithLogits(embeddings);
-            var loss = model.Network.Llm.CausalLmLoss(logits, stretched ?? throw new InvalidOperationException("No labels."));
+            var loss = model.Network.Llm.CausalLmLoss(logits, stretched);
             Close(k.GetProperty("loss").GetDouble(), loss[0], "loss");
             gradients = tape.ComputeGradients(loss, sources: parameters);
         }
@@ -129,6 +134,18 @@ public class PointLLMPaperTests
             engine.InvalidatePersistentTensor(p);
         }
         Close(k.GetProperty(expected).GetDouble(), model.EvaluateTrainingObjective(Sample()), "loss after the step");
+    }
+
+    // The input embeddings with the point tokens [1, n, width] in place of the placeholder, and the labels stretched to match.
+    private static (Tensor<double> Embeddings, int[,] Labels) Sequence(LlamaNetwork<double> llm, List<int> ids, int[] labels, Tensor<double> tokens)
+    {
+        int at = ids.IndexOf(AiDotNet.VisionLanguage.Grounding.GlammTokenizer.ImageTokenIndex), count = tokens.Shape[1];
+        var embeddings = AiDotNetEngine.Current.TensorConcatenate(new[]
+        {
+            llm.Embed(VisualPrompt<double>.Row(ids.Take(at).ToArray())), tokens, llm.Embed(VisualPrompt<double>.Row(ids.Skip(at + 1).ToArray())),
+        }, 1);
+        var stretched = labels.Take(at).Concat(Enumerable.Repeat(-100, count)).Concat(labels.Skip(at + 1)).ToArray();
+        return (embeddings, VisualPrompt<double>.Row(stretched));
     }
 
     // The fixture's cloud as Point-BERT normalizes it: centred, scaled to the unit sphere, colours unchanged.
@@ -187,13 +204,26 @@ public class PointLLMPaperTests
             Assert.True(changed > languageBefore.Length / 2, $"{changed} of {languageBefore.Length} language weights moved");
         }
 
-        using var loaded = new PointLLM<double>(Architecture(), Small(stage));
+        // Training on token ids keeps the same rows.
+        if (stage == PointLLMTrainingStage.FeatureAlignment)
+        {
+            model.Train(Cloud(), new Tensor<double>(new[] { 1, 2 }, new Vector<double>(new double[] { 5, 6 })));
+            Assert.Equal(tableBefore.Take(tableBefore.Length - 64), table.Weights.ToArray().Take(tableBefore.Length - 64));
+            after = model.EvaluateTrainingObjective(Sample());
+        }
+
+        // The file holds the tokenizer: the loaded model's options name none.
+        var bare = Small(stage);
+        bare.Tokenizer = null;
+        using var loaded = new PointLLM<double>(Architecture(), bare);
         loaded.Deserialize(model.Serialize());
         using var clone = (PointLLM<double>)model.DeepCopy();
         Assert.Equal(after, loaded.EvaluateTrainingObjective(Sample()), 10);
         Assert.Equal(after, clone.EvaluateTrainingObjective(Sample()), 10);
         Assert.Equal(model.Predict(Cloud()).ToArray(), loaded.Predict(Cloud()).ToArray());
-        Assert.Equal(model.Chat(Cloud(), "What is this?"), clone.Chat(Cloud(), "What is this?"));
+        string said = model.Answer(new[] { Cloud() }, "What is this?");
+        Assert.Equal(said, clone.Answer(new[] { Cloud() }, "What is this?"));
+        Assert.Equal(said, loaded.Answer(new[] { Cloud() }, "What is this?"));
     }
 
     [Fact]
@@ -223,19 +253,19 @@ public class PointLLMPaperTests
         using var model = new PointLLM<double>(Architecture(), Small());
         Assert.Throws<ArgumentException>(() => model.EncodePoints(new Tensor<double>(new[] { Points, 3 })));
         Assert.Throws<ArgumentException>(() => model.EncodePoints(Cloud(6)));
-        Assert.Throws<ArgumentException>(() => model.Chat(Cloud(), " "));
-        Assert.Throws<NotSupportedException>(() => ((AiDotNet.VisionLanguage.Interfaces.IVisualEncoder<double>)model).EncodeImage(Cloud()));
-        Assert.Throws<NotSupportedException>(() => model.Train(Cloud(), Cloud()));
+        Assert.Throws<ArgumentException>(() => model.Answer(new[] { Cloud() }, " "));
+        Assert.Throws<ArgumentException>(() => model.Answer(new[] { Cloud(), Cloud() }, "What is this?"));
+        Assert.Throws<ArgumentException>(() => model.Answer(new[] { Cloud() }, "What is <image>?"));
         var later = new VisualConversationTurn<double>("And this?", "A dog.", new[] { Cloud() });
         Assert.Throws<ArgumentException>(() => model.Train(new VisualConversation<double>(Sample().Turns.Append(later).ToArray())));
         Assert.Throws<ArgumentException>(() => model.Train(new VisualConversation<double>(Sample().Turns.Skip(1).ToArray())));
-        Assert.Throws<ArgumentException>(() => model.Chat(Cloud(), "What is this?", history: new[] { later }));
+        Assert.Throws<ArgumentException>(() => model.Continue(new VisualConversation<double>(Sample().Turns.Append(later).ToArray()), "What is this?"));
         var options = Small();
         options.VocabSize++;
         Assert.Contains("VocabSize", Assert.Throws<InvalidOperationException>(() => new PointLLM<double>(Architecture(), options)).Message);
         options.Tokenizer = null;
         using var mute = new PointLLM<double>(Architecture(), options);
-        Assert.Contains("PointLLMOptions.Tokenizer", Assert.Throws<InvalidOperationException>(() => mute.Chat(Cloud(), "What is this?")).Message);
+        Assert.Contains("Tokenizer", Assert.Throws<InvalidOperationException>(() => mute.Answer(new[] { Cloud() }, "What is this?")).Message);
     }
 
     [Fact]
@@ -244,7 +274,7 @@ public class PointLLMPaperTests
         var o = new PointLLMOptions();
         Assert.Equal((8192, 6, 512, 384), (o.MaxPoints, o.PointChannels, o.PointGroups, o.PointEncoderDim));
         Assert.Equal(new[] { 1024, 2048 }, o.ProjectorHiddenDims);
-        Assert.Equal((4096, 32, 32003), (o.LlmHidden, o.LlmLayers, o.VocabSize));
+        Assert.Equal((4096, 32, 32003, 1e-6), (o.LlmHidden, o.LlmLayers, o.VocabSize, o.RmsNormEpsilon));
     }
 
     [Fact]

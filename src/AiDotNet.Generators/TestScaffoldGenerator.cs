@@ -15708,10 +15708,10 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
         }
         else if (model.ClassName == "PointLLM")
         {
-            // A coloured cloud of 40 points in; a class token and 8 group tokens of the language model's width out. Every
-            // invariant's step trains on a synthetic conversation (VisionLanguageTestBase).
+            // A coloured cloud of 40 points in; the scores of the answer's first token over the fixture tokenizer's vocabulary
+            // out. Every invariant's step trains on a synthetic conversation (VisionLanguageTestBase).
             sb.AppendLine("    protected override int[] InputShape => new[] { 1, 40, 6 };");
-            sb.AppendLine("    protected override int[] OutputShape => new[] { 1, 9, 32 };");
+            sb.AppendLine("    protected override int[] OutputShape => new[] { 1, AiDotNet.Tests.VisionLanguage.GlammTokenizerReferenceTests.TestTokenizer().Model.Count + 3 };");
         }
         else if (isVisionModel && GroundingNetworkModels.Contains(model.ClassName))
         {
