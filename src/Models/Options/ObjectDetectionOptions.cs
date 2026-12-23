@@ -225,14 +225,20 @@ public class ObjectDetectionOptions<T> : ModelOptions
 
     /// <summary>
     /// How many of the ResNet's five layers (the stem and four residual stages) train, counted from the output: 0 to 5.
-    /// Null for the published recipe: 3 once published weights are loaded, all otherwise.
+    /// Null for the published recipe once published weights are loaded: 3, for RT-DETR 4 with ResNet-50 or deeper and 5 below. All otherwise.
     /// </summary>
     /// <remarks>
-    /// <para>Faster R-CNN and DETR read it; any other detector throws a <see cref="NotSupportedException"/> when built with it.</para>
+    /// <para>Faster R-CNN, DETR and RT-DETR read it; any other detector throws a <see cref="NotSupportedException"/> when built with it.</para>
     /// <para><b>For Beginners:</b> early layers detect edges and colours, which are the same for most pictures. Keeping them as
     /// loaded makes fine-tuning faster and safer on a small dataset; train more layers when you have many images.</para>
     /// </remarks>
     public int? TrainableBackboneLayers { get; set; }
+
+    /// <summary>
+    /// The moving average of the weights kept while training. Null for the published recipe: on with
+    /// <see cref="WeightAveragingOptions"/>' defaults for the YOLO models and RT-DETR, off for the other detectors.
+    /// </summary>
+    public WeightAveragingOptions? WeightAveraging { get; set; }
 }
 
 /// <summary>

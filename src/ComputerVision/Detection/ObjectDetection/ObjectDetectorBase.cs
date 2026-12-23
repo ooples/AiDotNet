@@ -381,6 +381,10 @@ public abstract partial class ObjectDetectorBase<T> : VisionTaskModelBase<T>
         SetHeadTrainingMode(training);
     }
 
+    /// <inheritdoc/>
+    private protected override WeightAveragingOptions? WeightAveraging
+        => Options.WeightAveraging ?? (Published.AveragesWeights ? new WeightAveragingOptions() : null);
+
     /// <summary>Whether the backbone's batch norms use their stored statistics while the detector trains.</summary>
     private protected virtual bool KeepsBackboneStatistics => false;
 

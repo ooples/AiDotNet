@@ -1,4 +1,4 @@
-﻿using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines;
 using System.IO;
 using AiDotNet.Augmentation.Image;
 using AiDotNet.ComputerVision.Detection.Backbones;
@@ -170,6 +170,7 @@ public partial class YOLOv11<T> : ObjectDetectorBase<T>, IDetectionTrainingModel
     /// <inheritdoc/>
     public override async Task LoadWeightsAsync(string pathOrUrl, CancellationToken cancellationToken = default)
     {
+        RestartWeightAveraging();
         string path = await ResolveWeightsFileAsync(pathOrUrl, cancellationToken).ConfigureAwait(false);
         // A fresh instance sizes its shape-deferred head/neck weights on the probe first, as Deserialize does,
         // so the values read below land in the layers the first prediction uses.

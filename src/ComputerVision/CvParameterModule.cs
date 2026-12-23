@@ -201,6 +201,34 @@ internal abstract class CvParameterModule<T> : IParameterSource<T>, IParameterCh
         }
     }
 
+    /// <summary>Writes every weight and running statistic as doubles.</summary>
+    internal void WriteState(System.IO.BinaryWriter writer)
+    {
+        var tensors = GetParameterStateChunks().Select(chunk => chunk.Tensor).ToList();
+        writer.Write(checked((int)tensors.Sum(tensor => (long)tensor.Length)));
+        foreach (var tensor in tensors)
+            foreach (double value in ConversionsHelper.ToDoubles<T>(tensor.AsSpan())) writer.Write(value);
+    }
+
+    /// <summary>Reads what <see cref="WriteState"/> wrote; a file that does not fit or ends early changes nothing.</summary>
+    /// <exception cref="System.IO.InvalidDataException">The file holds another number of values.</exception>
+    internal void ReadState(System.IO.BinaryReader reader)
+    {
+        var tensors = GetParameterStateChunks().Select(chunk => chunk.IsWritableInPlace ? chunk.Tensor
+            : throw new InvalidOperationException($"{GetType().Name} exposes {chunk.StableId} only as a copy.")).ToList();
+        long expected = tensors.Sum(tensor => (long)tensor.Length);
+        int count = reader.ReadInt32();
+        if (count != expected)
+            throw new System.IO.InvalidDataException($"The weight file holds {count} values for {GetType().Name}; the model has {expected}.");
+        var values = tensors.Select(tensor =>
+        {
+            var part = new double[tensor.Length];
+            for (int i = 0; i < part.Length; i++) part[i] = reader.ReadDouble();
+            return new Tensor<double>(part, tensor.Shape.ToArray()).Cast<T>();
+        }).ToList();
+        for (int i = 0; i < tensors.Count; i++) AiDotNet.Training.TensorCheckpoint<T>.CopyValues(values[i], tensors[i]);
+    }
+
     private IEnumerable<IParameterSource<T>> Children()
     {
         foreach (var child in ParameterChildren())

@@ -464,6 +464,7 @@ public partial class CascadeRCNN<T> : ObjectDetectorBase<T>, IDetectionTrainingM
     /// <inheritdoc/>
     public override Task LoadWeightsAsync(string pathOrUrl, CancellationToken cancellationToken = default)
     {
+        RestartWeightAveraging();
         cancellationToken.ThrowIfCancellationRequested();
         // A fresh instance sizes its shape-deferred head/neck weights on the probe first, as Deserialize does,
         // so the values read below land in the layers the first prediction uses.
