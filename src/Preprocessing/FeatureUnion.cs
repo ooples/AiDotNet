@@ -29,7 +29,7 @@ namespace AiDotNet.Preprocessing;
 /// <typeparam name="T">The numeric type for calculations (e.g., float, double).</typeparam>
 [ComponentType(ComponentType.Encoder)]
 [PipelineStage(PipelineStage.Preprocessing)]
-public class FeatureUnion<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
+public class FeatureUnion<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, INestedTransformers
 {
     private readonly List<(string Name, IDataTransformer<T, Matrix<T>, Matrix<T>> Transformer)> _transformers;
 
@@ -50,6 +50,15 @@ public class FeatureUnion<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         : base(null)
     {
         _transformers = new List<(string, IDataTransformer<T, Matrix<T>, Matrix<T>>)>();
+    }
+
+    void INestedTransformers.CopyNestedTransformers()
+    {
+        for (int i = 0; i < _transformers.Count; i++)
+        {
+            var (name, transformer) = _transformers[i];
+            _transformers[i] = (name, TransformerCopy.Of(transformer));
+        }
     }
 
     /// <summary>

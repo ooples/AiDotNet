@@ -50,6 +50,7 @@ public class VMeasure<T> : IClusterMetric<T>, IExternalClusterMetric<T>
     /// <param name="beta">Weight for completeness vs homogeneity. Default is 1.0 (equal weight).</param>
     public VMeasure(double beta = 1.0)
     {
+        if (!(beta >= 0)) throw new ArgumentOutOfRangeException(nameof(beta), "Beta must be zero or more.");
         _beta = beta;
     }
 
@@ -68,131 +69,18 @@ public class VMeasure<T> : IClusterMetric<T>, IExternalClusterMetric<T>
     /// <returns>V-Measure score between 0 and 1.</returns>
     public double ComputeWithTrueLabels(Matrix<T>? data, Vector<T> predictedLabels, Vector<T> trueLabels)
     {
-        var numOps = MathHelper.GetNumericOperations<T>();
-        int n = predictedLabels.Length;
-
-        if (n != trueLabels.Length)
-        {
-            throw new ArgumentException("Predicted and true labels must have the same length.");
-        }
-
-        // Build contingency table
-        var trueClasses = new Dictionary<int, int>();
-        var predClusters = new Dictionary<int, int>();
-
-        var trueLabelsIds = ClusteringTensorOps.ToIntArray(trueLabels);
-        var predictedLabelsIds = ClusteringTensorOps.ToIntArray(predictedLabels);
-        for (int i = 0; i < n; i++)
-        {
-            int trueLabel = trueLabelsIds[i];
-            int predLabel = predictedLabelsIds[i];
-
-            if (!trueClasses.ContainsKey(trueLabel))
-                trueClasses[trueLabel] = trueClasses.Count;
-            if (!predClusters.ContainsKey(predLabel))
-                predClusters[predLabel] = predClusters.Count;
-        }
-
-        int numClasses = trueClasses.Count;
-        int numClusters = predClusters.Count;
-
-        // Contingency matrix: contingency[cluster][class] = count
-        var contingency = new int[numClusters, numClasses];
-        var clusterSizes = new int[numClusters];
-        var classSizes = new int[numClasses];
-
-        for (int i = 0; i < n; i++)
-        {
-            int trueIdx = trueClasses[trueLabelsIds[i]];
-            int predIdx = predClusters[predictedLabelsIds[i]];
-
-            contingency[predIdx, trueIdx]++;
-            clusterSizes[predIdx]++;
-            classSizes[trueIdx]++;
-        }
-
-        // Compute entropy of classes H(C)
-        double entropyC = 0;
-        for (int c = 0; c < numClasses; c++)
-        {
-            if (classSizes[c] > 0)
-            {
-                double p = (double)classSizes[c] / n;
-                entropyC -= p * Math.Log(p);
-            }
-        }
-
-        // Compute entropy of clusters H(K)
-        double entropyK = 0;
-        for (int k = 0; k < numClusters; k++)
-        {
-            if (clusterSizes[k] > 0)
-            {
-                double p = (double)clusterSizes[k] / n;
-                entropyK -= p * Math.Log(p);
-            }
-        }
-
-        // Compute conditional entropy H(C|K)
-        double entropyCGivenK = 0;
-        for (int k = 0; k < numClusters; k++)
-        {
-            if (clusterSizes[k] > 0)
-            {
-                for (int c = 0; c < numClasses; c++)
-                {
-                    if (contingency[k, c] > 0)
-                    {
-                        double p = (double)contingency[k, c] / clusterSizes[k];
-                        entropyCGivenK -= ((double)clusterSizes[k] / n) * p * Math.Log(p);
-                    }
-                }
-            }
-        }
-
-        // Compute conditional entropy H(K|C)
-        double entropyKGivenC = 0;
-        for (int c = 0; c < numClasses; c++)
-        {
-            if (classSizes[c] > 0)
-            {
-                for (int k = 0; k < numClusters; k++)
-                {
-                    if (contingency[k, c] > 0)
-                    {
-                        double p = (double)contingency[k, c] / classSizes[c];
-                        entropyKGivenC -= ((double)classSizes[c] / n) * p * Math.Log(p);
-                    }
-                }
-            }
-        }
-
-        // Compute homogeneity: h = 1 - H(C|K) / H(C)
-        double homogeneity = entropyC > 0 ? 1 - entropyCGivenK / entropyC : 1.0;
-
-        // Compute completeness: c = 1 - H(K|C) / H(K)
-        double completeness = entropyK > 0 ? 1 - entropyKGivenC / entropyK : 1.0;
-
-        // Compute V-Measure
-        double vMeasure;
-        if (homogeneity + completeness == 0)
-        {
-            vMeasure = 0;
-        }
-        else
-        {
-            vMeasure = (1 + _beta) * homogeneity * completeness /
-                       (_beta * homogeneity + completeness);
-        }
-
-        return vMeasure;
+        var agreement = LabelAgreement.Of(trueLabels, predictedLabels);
+        double homogeneity = agreement.Homogeneity, completeness = agreement.Completeness;
+        return homogeneity + completeness == 0
+            ? 0
+            : (1 + _beta) * homogeneity * completeness / (_beta * homogeneity + completeness);
     }
 
     /// <inheritdoc />
     public double Compute(Matrix<T> data, Vector<T> labels)
     {
-        // V-Measure requires true labels; without them, return 0
-        return 0;
+        throw new InvalidOperationException(
+            $"{Name} compares labels with the true labels. Call ComputeWithTrueLabels, or add it to the evaluator as an external metric.");
     }
 
     /// <inheritdoc />
@@ -206,69 +94,7 @@ public class VMeasure<T> : IClusterMetric<T>, IExternalClusterMetric<T>
     /// </summary>
     public double ComputeHomogeneity(Vector<T> predictedLabels, Vector<T> trueLabels)
     {
-        var numOps = MathHelper.GetNumericOperations<T>();
-        int n = predictedLabels.Length;
-
-        var trueClasses = new Dictionary<int, int>();
-        var predClusters = new Dictionary<int, int>();
-
-        var trueLabelsIds = ClusteringTensorOps.ToIntArray(trueLabels);
-        var predictedLabelsIds = ClusteringTensorOps.ToIntArray(predictedLabels);
-        for (int i = 0; i < n; i++)
-        {
-            int trueLabel = trueLabelsIds[i];
-            int predLabel = predictedLabelsIds[i];
-
-            if (!trueClasses.ContainsKey(trueLabel))
-                trueClasses[trueLabel] = trueClasses.Count;
-            if (!predClusters.ContainsKey(predLabel))
-                predClusters[predLabel] = predClusters.Count;
-        }
-
-        int numClasses = trueClasses.Count;
-        int numClusters = predClusters.Count;
-
-        var contingency = new int[numClusters, numClasses];
-        var clusterSizes = new int[numClusters];
-        var classSizes = new int[numClasses];
-
-        for (int i = 0; i < n; i++)
-        {
-            int trueIdx = trueClasses[trueLabelsIds[i]];
-            int predIdx = predClusters[predictedLabelsIds[i]];
-
-            contingency[predIdx, trueIdx]++;
-            clusterSizes[predIdx]++;
-            classSizes[trueIdx]++;
-        }
-
-        double entropyC = 0;
-        for (int c = 0; c < numClasses; c++)
-        {
-            if (classSizes[c] > 0)
-            {
-                double p = (double)classSizes[c] / n;
-                entropyC -= p * Math.Log(p);
-            }
-        }
-
-        double entropyCGivenK = 0;
-        for (int k = 0; k < numClusters; k++)
-        {
-            if (clusterSizes[k] > 0)
-            {
-                for (int c = 0; c < numClasses; c++)
-                {
-                    if (contingency[k, c] > 0)
-                    {
-                        double p = (double)contingency[k, c] / clusterSizes[k];
-                        entropyCGivenK -= ((double)clusterSizes[k] / n) * p * Math.Log(p);
-                    }
-                }
-            }
-        }
-
-        return entropyC > 0 ? 1 - entropyCGivenK / entropyC : 1.0;
+        return LabelAgreement.Of(trueLabels, predictedLabels).Homogeneity;
     }
 
     /// <summary>
@@ -276,68 +102,6 @@ public class VMeasure<T> : IClusterMetric<T>, IExternalClusterMetric<T>
     /// </summary>
     public double ComputeCompleteness(Vector<T> predictedLabels, Vector<T> trueLabels)
     {
-        var numOps = MathHelper.GetNumericOperations<T>();
-        int n = predictedLabels.Length;
-
-        var trueClasses = new Dictionary<int, int>();
-        var predClusters = new Dictionary<int, int>();
-
-        var trueLabelsIds = ClusteringTensorOps.ToIntArray(trueLabels);
-        var predictedLabelsIds = ClusteringTensorOps.ToIntArray(predictedLabels);
-        for (int i = 0; i < n; i++)
-        {
-            int trueLabel = trueLabelsIds[i];
-            int predLabel = predictedLabelsIds[i];
-
-            if (!trueClasses.ContainsKey(trueLabel))
-                trueClasses[trueLabel] = trueClasses.Count;
-            if (!predClusters.ContainsKey(predLabel))
-                predClusters[predLabel] = predClusters.Count;
-        }
-
-        int numClasses = trueClasses.Count;
-        int numClusters = predClusters.Count;
-
-        var contingency = new int[numClusters, numClasses];
-        var clusterSizes = new int[numClusters];
-        var classSizes = new int[numClasses];
-
-        for (int i = 0; i < n; i++)
-        {
-            int trueIdx = trueClasses[trueLabelsIds[i]];
-            int predIdx = predClusters[predictedLabelsIds[i]];
-
-            contingency[predIdx, trueIdx]++;
-            clusterSizes[predIdx]++;
-            classSizes[trueIdx]++;
-        }
-
-        double entropyK = 0;
-        for (int k = 0; k < numClusters; k++)
-        {
-            if (clusterSizes[k] > 0)
-            {
-                double p = (double)clusterSizes[k] / n;
-                entropyK -= p * Math.Log(p);
-            }
-        }
-
-        double entropyKGivenC = 0;
-        for (int c = 0; c < numClasses; c++)
-        {
-            if (classSizes[c] > 0)
-            {
-                for (int k = 0; k < numClusters; k++)
-                {
-                    if (contingency[k, c] > 0)
-                    {
-                        double p = (double)contingency[k, c] / classSizes[c];
-                        entropyKGivenC -= ((double)classSizes[c] / n) * p * Math.Log(p);
-                    }
-                }
-            }
-        }
-
-        return entropyK > 0 ? 1 - entropyKGivenC / entropyK : 1.0;
+        return LabelAgreement.Of(trueLabels, predictedLabels).Completeness;
     }
 }
