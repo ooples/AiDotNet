@@ -41,14 +41,14 @@ public class DiffWaveNativeOptionsTests
     public void PublishedPresets_KeepAllThreeRealTasksAndTheirActualWidths()
     {
         var vocoder = new DiffWaveOptions();
-        Assert.Equal((64, 64, 30, 10, 50, 22050, 256),
-            (vocoder.HiddenDim, vocoder.ResChannels, vocoder.NumResLayers, vocoder.DilationCycle,
+        Assert.Equal((64, 30, 10, 50, 22050, 256),
+            (vocoder.ResChannels, vocoder.NumResLayers, vocoder.DilationCycle,
                 vocoder.NoiseSchedule.Length, vocoder.SampleRate, vocoder.HopSize));
         foreach (var o in new[] { DiffWaveOptions.Unconditional(), DiffWaveOptions.ClassConditional(10) })
         {
-            Assert.Equal((256, 256, 36, 12, 200, 16000, 16000),
-                (o.HiddenDim, o.ResChannels, o.NumResLayers, o.DilationCycle, o.NoiseSchedule.Length, o.SampleRate, o.UtteranceSamples));
-            Assert.Equal(.02, o.NoiseSchedule[^1]); Assert.Equal(0, o.DropoutRate);
+            Assert.Equal((256, 36, 12, 200, 16000, 16000),
+                (o.ResChannels, o.NumResLayers, o.DilationCycle, o.NoiseSchedule.Length, o.SampleRate, o.UtteranceSamples));
+            Assert.Equal(.02, o.NoiseSchedule[^1]);
         }
         Assert.Equal(10, DiffWaveOptions.ClassConditional(10).NumClasses);
         Assert.Equal(128, DiffWaveNetwork<double>.LabelDimension);
@@ -62,7 +62,7 @@ public class DiffWaveNativeOptionsTests
     [InlineData(64)]
     public void SharedHop_ReconfiguresBothActualMelUpsamplingStages_AndTrains(int hop)
     {
-        var o = DiffWavePaperTests.Options(fast: true); TtsModelOptions shared = o; shared.HopSize = hop;
+        var o = DiffWavePaperTests.Options(fast: true); VocoderOptions shared = o; shared.HopSize = hop;
         Assert.Equal(2, o.UpsampleStrides.Length);
         Assert.All(o.UpsampleStrides, s => Assert.True(s >= 2 && s % 2 == 0));
         Assert.Equal(hop, o.UpsampleStrides.Aggregate(1, (a, b) => a * b));
@@ -81,29 +81,27 @@ public class DiffWaveNativeOptionsTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public void SavedNativeWidthAndStrides_WinOverLegacyAliases_InEitherOrder(bool nativeFirst)
+    public void SavedStrides_WinOverASavedHop_InEitherOrder(bool nativeFirst)
     {
         const string native = "\"ResChannels\":8,\"UpsampleStrides\":[4,4]";
-        const string aliases = "\"HiddenDim\":256,\"HopSize\":256";
+        const string aliases = "\"HopSize\":256";
         string json = "{" + (nativeFirst ? native + "," + aliases : aliases + "," + native) + "}";
         foreach (var type in new[] { typeof(DiffWaveOptions), typeof(DerivedOptions) })
         {
             var o = (DiffWaveOptions)JsonConvert.DeserializeObject(json, type)!;
-            Assert.Equal((8, 8, 16), (o.ResChannels, o.HiddenDim, o.HopSize));
+            Assert.Equal((8, 16), (o.ResChannels, o.HopSize));
         }
-        var legacy = JsonConvert.DeserializeObject<DiffWaveOptions>("{\"HiddenDim\":12,\"HopSize\":128}")!;
-        Assert.Equal((12, 128), (legacy.ResChannels, legacy.HopSize));
+        Assert.Equal(128, JsonConvert.DeserializeObject<DiffWaveOptions>("{\"HopSize\":128}")!.HopSize);
     }
 
     [Theory]
     [InlineData(DiffWaveConditioner.MelSpectrogram)]
     [InlineData(DiffWaveConditioner.Unconditional)]
     [InlineData(DiffWaveConditioner.ClassLabel)]
-    public void SharedWidth_IsTheRealResidualWidth_InEveryPublishedTask(DiffWaveConditioner conditioner)
+    public void ResidualWidth_SizesTheNetwork_InEveryPublishedTask(DiffWaveConditioner conditioner)
     {
-        var a = Task(conditioner); var b = new DiffWaveOptions(a); b.HiddenDim = 12;
-        Assert.Equal(12, b.ResChannels);
-        Assert.Equal(12, new DiffWaveOptions(b).HiddenDim);
+        var a = Task(conditioner); var b = new DiffWaveOptions(a); b.ResChannels = 12;
+        Assert.Equal(12, new DiffWaveOptions(b).ResChannels);
         using var control = Create(a); using var wider = Create(b);
         Assert.True(wider.GetParameters().Length > control.GetParameters().Length);
         Assert.True(TtsPaperNumerics.IsFinite(wider.Train(Sample(conditioner == DiffWaveConditioner.ClassLabel ? 0 : null))));
@@ -119,20 +117,6 @@ public class DiffWaveNativeOptionsTests
     {
         var o = new DiffWaveOptions(); Assert.Throws<ArgumentOutOfRangeException>(() => o.HopSize = hop);
         Assert.Equal(new[] { 16, 16 }, o.UpsampleStrides);
-        Assert.Throws<ArgumentOutOfRangeException>(() => o.HiddenDim = 0);
-    }
-
-    [Theory]
-    [InlineData(.1)]
-    [InlineData(-.1)]
-    [InlineData(double.NaN)]
-    public void NonpaperDropout_IsRejectedByTheActualNetworkConstructor(double dropout)
-    {
-        foreach (var task in new[] { DiffWaveConditioner.MelSpectrogram, DiffWaveConditioner.Unconditional, DiffWaveConditioner.ClassLabel })
-        {
-            var o = Task(task); o.DropoutRate = dropout;
-            Assert.Equal("DropoutRate", Assert.Throws<ArgumentException>(() => Create(o)).ParamName);
-        }
     }
 
     [Theory]
