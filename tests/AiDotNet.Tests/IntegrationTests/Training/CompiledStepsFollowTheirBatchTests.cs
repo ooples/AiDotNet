@@ -3,8 +3,12 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
 using AiDotNet.ActivationFunctions;
+using AiDotNet.ComputerVision.Segmentation.Common;
+using AiDotNet.ComputerVision.Segmentation.Medical;
+using AiDotNet.ComputerVision.Segmentation.OpenVocabulary;
 using AiDotNet.Enums;
 using AiDotNet.Interfaces;
+using AiDotNet.KnowledgeDistillation;
 using AiDotNet.LossFunctions;
 using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
@@ -12,6 +16,9 @@ using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.NeuralNetworks.Options;
 using AiDotNet.Optimizers;
 using AiDotNet.Tensors.LinearAlgebra;
+using AiDotNet.Video;
+using AiDotNet.Video.Motion;
+using AiDotNet.Video.Options;
 using Xunit;
 
 namespace AiDotNet.Tests.IntegrationTests.Training;
@@ -46,20 +53,141 @@ public sealed class CompiledStepsFollowTheirBatchTests
         return false;
     }
 
-    // Losses whose step needs an input this test does not build yet: images, spectra, padded sequences, or a network of
-    // their own. A loss missing here and not trainable below fails the test, and so does one listed without need.
-    private static readonly HashSet<string> NeedsItsOwnInputs = new(StringComparer.Ordinal)
+    /// <summary>What one loss trains on when none of the layouts fits it: images, spectra, sequences or a network.</summary>
+    private sealed record Setup(string Name, Func<LossFunctionBase<double>> Loss, int Width, int[] OutputShape,
+        Func<int, Tensor<double>> Target, int Samples = Rows);
+
+    private static readonly int[] Image = { 2, 2, 2 };   // [classes, height, width]
+
+    private static Tensor<double> LabelMap(int batch, bool ignoreSome)
+        => Fill(new[] { Rows, 2, 2 }, i => ignoreSome && (i + batch) % 5 == 0 ? 255 : (i * i + batch * (i + 1)) % 2);
+
+    private static Setup Segmentation(string name, Func<LossFunctionBase<double>> loss, bool ignoreSome = false)
+        => new(name, loss, 8, Image, batch => LabelMap(batch, ignoreSome));
+
+    private static double Wave(int i, int batch) => 0.6 * Math.Sin(1.9 * i + 1.3 * batch + 0.4);
+
+    private static readonly Dictionary<string, Setup[]> OwnSetups = new(StringComparer.Ordinal)
     {
-        "APNet2GeneratorLoss`1", "AdversarialLoss`1", "CTCLoss`1", "DistillationLossAdapter`1", "FactorVAEObjective`1",
-        "FlowLoss`1", "IgnoreIndexCrossEntropyLoss`1", "NnUNetDiceCrossEntropyLoss`1",
-        "NoiseContrastiveEstimationLoss`1", "OpenVocabularyPaperLoss`1", "ParaformerObjective`1", "PerceptualLoss`1",
-        "SwinUNETRDiceCrossEntropyLoss`1", "TransUNetDiceCrossEntropyLoss`1", "UniverSegSoftDiceLoss`1",
+        ["APNet2GeneratorLoss`1"] = new[]
+        {
+            // [frames, 3 * bins]: log amplitude, real and imaginary part of the 5 bins of an 8-point transform.
+            new Setup("spectrum", () => new APNet2GeneratorLoss<double>(fftSize: 8, hopSize: 2, sampleRate: 8000, melChannels: 3),
+                15, Array.Empty<int>(), batch => Fill(new[] { Rows, 15 }, i => Wave(i, batch))),
+        },
+        ["AdversarialLoss`1"] = new[]
+        {
+            new Setup("logits", () => new AdversarialLoss<double>(Discriminator()), Outputs, Array.Empty<int>(),
+                batch => Target(Layout.Values, batch)),
+        },
+        ["CTCLoss`1"] = new[]
+        {
+            // Two sequences of three steps; the targets are [batch, length, labels..., length, labels...].
+            new Setup("sequences", () => new CTCLoss<double>(Outputs), Outputs, Array.Empty<int>(), batch =>
+            {
+                double[] encoded = { 2, 2, 1 + batch, 1 + (batch + 1) % 3, 1, 1 + (batch + 2) % 3 };
+                return Fill(new[] { encoded.Length }, i => encoded[i]);
+            }),
+        },
+        ["DistillationLossAdapter`1"] = new[]
+        {
+            new Setup("teacher outputs", () => new DistillationLossAdapter<double>(new DistillationLoss<double>()), Outputs,
+                Array.Empty<int>(), batch => Target(Layout.Values, batch)),
+        },
+        ["FactorVAEObjective`1"] = new[]
+        {
+            new Setup("values", () => new FactorVAEObjective<double>(new MeanSquaredErrorLoss<double>(),
+                () => Fill(new[] { 1 }, _ => 0.3), klWeight: 0.5), Outputs, Array.Empty<int>(),
+                batch => Target(Layout.Values, batch)),
+        },
+        ["FlowLoss`1"] = new[]
+        {
+            new Setup("frames", () => new FlowLoss<double>(FlowEstimator()), 3 * 16 * 16, new[] { 3, 16, 16 },
+                batch => Fill(new[] { 2, 3, 16, 16 }, i => 0.5 + Wave(i, batch)), Samples: 2),
+        },
+        ["IgnoreIndexCrossEntropyLoss`1"] = new[]
+        {
+            Segmentation("some ignored", () => new IgnoreIndexCrossEntropyLoss<double>(2, 255), ignoreSome: true),
+        },
+        ["NnUNetDiceCrossEntropyLoss`1"] = new[]
+        {
+            Segmentation("all labelled", () => new NnUNetDiceCrossEntropyLoss<double>(2, 2)),
+            Segmentation("some ignored", () => new NnUNetDiceCrossEntropyLoss<double>(2, 2, ignoreIndex: 255), ignoreSome: true),
+        },
+        ["NoiseContrastiveEstimationLoss`1"] = new[]
+        {
+            new Setup("noise scores", () => new NoiseContrastiveEstimationLoss<double>(3), 1, Array.Empty<int>(),
+                batch => Fill(new[] { Rows, 3 }, i => Wave(i, batch))),
+        },
+        ["OpenVocabularyPaperLoss`1"] = new[]
+        {
+            Segmentation("logits", () => new OpenVocabularyPaperLoss<double>(2, null, outputsScores: false)),
+            Segmentation("logits, some ignored", () => new OpenVocabularyPaperLoss<double>(2, 255, outputsScores: false), ignoreSome: true),
+            Segmentation("scores", () => new OpenVocabularyPaperLoss<double>(2, null, outputsScores: true)),
+            Segmentation("scores, some ignored", () => new OpenVocabularyPaperLoss<double>(2, 255, outputsScores: true), ignoreSome: true),
+        },
+        ["ParaformerObjective`1"] = new[]
+        {
+            new Setup("tokens", () => new ParaformerObjective<double>(new CrossEntropyWithLogitsLoss<double>(),
+                () => Fill(new[] { Rows }, i => i)), Outputs, Array.Empty<int>(), batch => Target(Layout.OneHot, batch)),
+        },
+        ["PerceptualLoss`1"] = new[]
+        {
+            new Setup("features", Perceptual, Outputs, Array.Empty<int>(), batch => Target(Layout.Values, batch)),
+        },
+        ["SwinUNETRDiceCrossEntropyLoss`1"] = new[]
+        {
+            Segmentation("all labelled", () => new SwinUNETRDiceCrossEntropyLoss<double>(2, 2)),
+            Segmentation("some ignored", () => new SwinUNETRDiceCrossEntropyLoss<double>(2, 2, 255), ignoreSome: true),
+        },
+        ["TransUNetDiceCrossEntropyLoss`1"] = new[]
+        {
+            Segmentation("all labelled", () => new TransUNetDiceCrossEntropyLoss<double>(2)),
+            Segmentation("some ignored", () => new TransUNetDiceCrossEntropyLoss<double>(2, 255), ignoreSome: true),
+        },
+        ["UniverSegSoftDiceLoss`1"] = new[]
+        {
+            new Setup("masks", () => new UniverSegSoftDiceLoss<double>(), 8, Image,
+                batch => Fill(new[] { Rows, 2, 2, 2 }, i => (i * i + batch * (i + 1)) % 3 == 0 ? 1 : 0)),
+        },
     };
 
-    // Their gradient does not contain the targets: the mean of (target - output), and a loss of the outputs alone.
+    private static DenseLayer<double> Discriminator()
+    {
+        var layer = new DenseLayer<double>(1, activationFunction: new IdentityActivation<double>());
+        layer.Forward(new Tensor<double>(new[] { 1, Outputs }));
+        layer.SetParameters(new Vector<double>(Enumerable.Range(0, Outputs + 1).Select(i => 0.3 * (i + 1)).ToArray()));
+        return layer;
+    }
+
+    private static OpticalFlowBase<double> FlowEstimator()
+    {
+        var estimator = new RPKNet<double>(new NeuralNetworkArchitecture<double>(InputType.ThreeDimensional,
+                NeuralNetworkTaskType.Regression, inputHeight: 16, inputWidth: 16, inputDepth: 6, outputSize: 2),
+            options: new RPKNetOptions { NumFeatures = 8, NumLayers = 2, Seed = 5 });
+        estimator.EstimateFlow(new Tensor<double>(new[] { 3, 16, 16 }), new Tensor<double>(new[] { 3, 16, 16 }));
+        return estimator;
+    }
+
+    private static LossFunctionBase<double> Perceptual()
+    {
+        var loss = new PerceptualLoss<double>(_ => new Vector<Vector<double>>(0), new Vector<double>(0));
+        var features = new FeedForwardNeuralNetwork<double>(new NeuralNetworkArchitecture<double>(InputType.OneDimensional,
+            NeuralNetworkTaskType.Regression, inputSize: Outputs, outputSize: 3, layers: new List<ILayer<double>>
+            {
+                new InputLayer<double>(Outputs),
+                new DenseLayer<double>(3, activationFunction: new TanhActivation<double>()),
+            }), options: new FeedForwardNeuralNetworkOptions { Seed = 23 });
+        features.Predict(new Tensor<double>(new[] { 1, Outputs }));
+        loss.SetFeatureExtractorNetwork(features);
+        return loss;
+    }
+
+    // Their gradient does not contain the targets: the mean of (target - output), losses of the outputs alone, and one
+    // that adds a term of the noise scores.
     private static readonly HashSet<string> GradientIgnoresTargets = new(StringComparer.Ordinal)
     {
-        "MeanBiasErrorLoss`1", "TripletLoss`1",
+        "MeanBiasErrorLoss`1", "TripletLoss`1", "AdversarialLoss`1", "NoiseContrastiveEstimationLoss`1",
     };
 
     [Theory]
@@ -68,47 +196,65 @@ public sealed class CompiledStepsFollowTheirBatchTests
     {
         var type = LossTypes().Single(t => t.FullName == lossName).MakeGenericType(typeof(double));
         bool ran = false, readsTargets = false;
-        var refusals = new List<string>();
-        foreach (Layout layout in Enum.GetValues(typeof(Layout)))
+        if (OwnSetups.TryGetValue(type.Name, out var setups))
         {
+            foreach (var setup in setups)
             foreach (bool accumulated in new[] { false, true })
             {
-                double[] eager, stale;
-                try
-                {
-                    eager = Train(CreateLoss(type), layout, compiled: false, accumulated, repeatFirstTargets: false);
-                    stale = Train(CreateLoss(type), layout, compiled: false, accumulated, repeatFirstTargets: true);
-                }
-                catch (Exception refusal) when (refusal is not OutOfMemoryException)
-                {
-                    // This loss does not take targets of this layout.
-                    refusals.Add($"{layout}: {refusal.GetType().Name} {refusal.Message}");
-                    continue;
-                }
-
-                if (eager.Any(v => double.IsNaN(v) || double.IsInfinity(v)))
-                {
-                    refusals.Add($"{layout}: the uncompiled step is not finite");
-                    continue;
-                }
-
-                ran = true;
-                double tolerance = 1e-9 * Math.Max(1.0, eager.Max(Math.Abs));
-                readsTargets |= Largest(eager, stale) > tolerance;
-                var compiled = Train(CreateLoss(type), layout, compiled: true, accumulated, repeatFirstTargets: false);
-                double difference = Largest(eager, compiled);
-                Assert.True(difference <= tolerance,
-                    $"{type.Name} with {layout} targets, {(accumulated ? "accumulated" : "ordinary")} steps: the compiled weights "
-                    + $"differ from the uncompiled ones by {difference:G3} (training on the first batch's targets throughout "
-                    + $"would give {Largest(compiled, stale):G3} from here)");
+                double[] Run(bool compiled, bool repeatFirst) => Train(setup.Loss(), setup, compiled, accumulated, repeatFirst);
+                readsTargets |= RequireSameSteps(type, setup.Name, accumulated, Run(false, false), Run(false, true), () => Run(true, false));
             }
+
+            Assert.Equal(!GradientIgnoresTargets.Contains(type.Name), readsTargets);
+            return;
         }
 
-        Assert.True(ran != NeedsItsOwnInputs.Contains(type.Name), ran
-            ? $"{type.Name} is checked here; take it off the list of losses that are not."
-            : $"{type.Name} trained with none of the target layouts, so nothing checked it: " + string.Join("; ", refusals));
+        var refusals = new List<string>();
+        foreach (Layout layout in Enum.GetValues(typeof(Layout)))
+        foreach (bool accumulated in new[] { false, true })
+        {
+            double[] Run(bool compiled, bool repeatFirst) => Train(CreateLoss(type), layout, compiled, accumulated, repeatFirst);
+            double[] eager, stale;
+            try
+            {
+                eager = Run(false, false);
+                stale = Run(false, true);
+            }
+            catch (Exception refusal) when (refusal is not OutOfMemoryException)
+            {
+                // This loss does not take targets of this layout.
+                refusals.Add($"{layout}: {refusal.GetType().Name} {refusal.Message}");
+                continue;
+            }
+
+            if (eager.Any(v => double.IsNaN(v) || double.IsInfinity(v)))
+            {
+                refusals.Add($"{layout}: the uncompiled step is not finite");
+                continue;
+            }
+
+            ran = true;
+            readsTargets |= RequireSameSteps(type, layout.ToString(), accumulated, eager, stale, () => Run(true, false));
+        }
+
+        Assert.True(ran, $"{type.Name} trained with none of the target layouts, so nothing checked it. Give it an entry in "
+            + $"{nameof(OwnSetups)}. " + string.Join("; ", refusals));
         // Only a step that depends on the targets can show a stale one.
-        Assert.Equal(ran && !GradientIgnoresTargets.Contains(type.Name), readsTargets);
+        Assert.Equal(!GradientIgnoresTargets.Contains(type.Name), readsTargets);
+    }
+
+    // Whether the uncompiled steps depend on the targets; fails when the compiled ones end elsewhere.
+    private static bool RequireSameSteps(Type loss, string targets, bool accumulated, double[] eager, double[] stale, Func<double[]> compile)
+    {
+        Assert.All(eager, v => Assert.False(double.IsNaN(v) || double.IsInfinity(v), $"{loss.Name}, {targets}: the uncompiled step is not finite"));
+        double tolerance = 1e-9 * Math.Max(1.0, eager.Max(Math.Abs));
+        var compiled = compile();
+        double difference = Largest(eager, compiled);
+        Assert.True(difference <= tolerance,
+            $"{loss.Name} with {targets} targets, {(accumulated ? "accumulated" : "ordinary")} steps: the compiled weights "
+            + $"differ from the uncompiled ones by {difference:G3} (training on the first batch's targets throughout "
+            + $"would give {Largest(compiled, stale):G3} from here)");
+        return Largest(eager, stale) > tolerance;
     }
 
     [Fact]
@@ -148,6 +294,34 @@ public sealed class CompiledStepsFollowTheirBatchTests
         double[] eager = Run(compiled: false, repeatFirst: false), compiled = Run(compiled: true, repeatFirst: false);
         Assert.True(Largest(eager, Run(compiled: false, repeatFirst: true)) > 1e-6, "the step does not depend on the labels");
         Assert.True(Largest(eager, compiled) < 1e-9, $"compiled and uncompiled weights differ by {Largest(eager, compiled):G3}");
+    }
+
+    /// <summary>Networks that start from token ids took other compiled steps than uncompiled ones up to 0.237.</summary>
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void TokenNetworks_TrainLikeUncompiled(bool accumulated, bool normalized)
+    {
+        double[] Run(bool compiled)
+        {
+            var layers = new List<ILayer<double>> { new EmbeddingLayer<double>(Outputs, Features) };
+            if (normalized) layers.Add(new LayerNormalizationLayer<double>());
+            layers.Add(new DenseLayer<double>(7, activationFunction: new TanhActivation<double>()));
+            layers.Add(new DenseLayer<double>(Outputs, activationFunction: new IdentityActivation<double>()));
+            var network = Network(new CrossEntropyWithLogitsLoss<double>(), compiled, layers.ToArray());
+            var batches = Enumerable.Range(0, Batches)
+                .Select(b => (Target(Layout.ClassIndex, b + 1), Target(Layout.OneHot, b))).ToList();
+            network.Predict(batches[0].Item1);
+            if (accumulated) network.TrainWithTapeAccumulated(batches);
+            else foreach (var (input, target) in batches) network.Train(input, target);
+            return network.GetParameters().ToArray();
+        }
+
+        double[] eager = Run(compiled: false), compiled = Run(compiled: true);
+        double tolerance = 1e-9 * Math.Max(1.0, eager.Max(Math.Abs));
+        Assert.True(Largest(eager, compiled) <= tolerance, $"compiled and uncompiled weights differ by {Largest(eager, compiled):G3}");
     }
 
     [Theory]
@@ -208,8 +382,26 @@ public sealed class CompiledStepsFollowTheirBatchTests
         return network.GetParameters().ToArray();
     }
 
-    private static Tensor<double> Input(int batch)
-        => Fill(new[] { Rows, Features }, i => Math.Sin(1.7 * (i + batch * Rows * Features) + 0.3));
+    private static double[] Train(LossFunctionBase<double> loss, Setup setup, bool compiled, bool accumulated, bool repeatFirstTargets)
+    {
+        var layers = new List<ILayer<double>>
+        {
+            new InputLayer<double>(Features),
+            new DenseLayer<double>(7, activationFunction: new TanhActivation<double>()),
+            new DenseLayer<double>(setup.Width, activationFunction: new IdentityActivation<double>()),
+        };
+        if (setup.OutputShape.Length > 0) layers.Add(new ReshapeLayer<double>(setup.OutputShape));
+        var network = Network(loss, compiled, Features, setup.Width, layers);
+        var batches = Enumerable.Range(0, Batches)
+            .Select(b => (Input: Input(b, setup.Samples), Target: setup.Target(repeatFirstTargets ? 0 : b))).ToList();
+        network.Predict(batches[0].Input);
+        if (accumulated) network.TrainWithTapeAccumulated(batches);
+        else foreach (var (input, target) in batches) network.Train(input, target);
+        return network.GetParameters().ToArray();
+    }
+
+    private static Tensor<double> Input(int batch, int samples = Rows)
+        => Fill(new[] { samples, Features }, i => Math.Sin(1.7 * (i + batch * Rows * Features) + 0.3));
 
     private static Tensor<double> Target(Layout layout, int batch)
     {
@@ -243,6 +435,14 @@ public sealed class CompiledStepsFollowTheirBatchTests
     }
 
     private static Probe Network(LossFunctionBase<double> loss, bool compiled, params ILayer<double>[] layers)
+        => layers.Length > 0 ? Network(loss, compiled, Rows, Outputs, layers.ToList()) : Network(loss, compiled, Features, Outputs, new List<ILayer<double>>
+        {
+            new InputLayer<double>(Features),
+            new DenseLayer<double>(7, activationFunction: new TanhActivation<double>()),
+            new DenseLayer<double>(Outputs, activationFunction: new IdentityActivation<double>()),
+        });
+
+    private static Probe Network(LossFunctionBase<double> loss, bool compiled, int inputSize, int outputSize, List<ILayer<double>> layers)
     {
         var optimizer = new StochasticGradientDescentOptimizer<double, Tensor<double>, Tensor<double>>(null,
             new StochasticGradientDescentOptimizerOptions<double, Tensor<double>, Tensor<double>>
@@ -251,14 +451,8 @@ public sealed class CompiledStepsFollowTheirBatchTests
                 UseAdaptiveLearningRate = false,
                 EnableGradientClipping = false,
             });
-        var chain = layers.Length > 0 ? layers.ToList() : new List<ILayer<double>>
-        {
-            new InputLayer<double>(Features),
-            new DenseLayer<double>(7, activationFunction: new TanhActivation<double>()),
-            new DenseLayer<double>(Outputs, activationFunction: new IdentityActivation<double>()),
-        };
         var network = new Probe(new NeuralNetworkArchitecture<double>(InputType.OneDimensional,
-            NeuralNetworkTaskType.Regression, inputSize: layers.Length > 0 ? Rows : Features, outputSize: Outputs, layers: chain), optimizer, loss, compiled);
+            NeuralNetworkTaskType.Regression, inputSize: inputSize, outputSize: outputSize, layers: layers), optimizer, loss, compiled);
         network.SetBaseTrainOptimizer(optimizer);
         return network;
     }

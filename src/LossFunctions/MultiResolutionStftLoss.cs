@@ -323,11 +323,6 @@ public sealed class MultiResolutionStftLoss<T> : LossFunctionBase<T>
         return (Owned(window), Owned(cos), Owned(sin));
     }
 
-    // A copy with storage of its own. An engine result comes from the running step's pool, which hands its buffer out
-    // again once the step is over: a table kept from the first micro-batch held other values by the next one.
-    private static Tensor<T> Owned(Tensor<T> table)
-        => new(table.Shape.ToArray(), new Vector<T>(table.ToArray()));
-
     /// <inheritdoc />
     public override T CalculateLoss(Vector<T> predicted, Vector<T> actual)
     {
