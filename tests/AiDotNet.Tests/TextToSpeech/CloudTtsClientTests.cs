@@ -175,7 +175,7 @@ public class CloudTtsClientTests
     {
         var response = new JObject { ["audioContent"] = Convert.ToBase64String(Wav(24000, 16384, 0)) };
         var handler = new FakeHandler().Respond(HttpStatusCode.OK, Encoding.UTF8.GetBytes(response.ToString()), "application/json");
-        using var client = new GoogleCloudTTS<double>(new GoogleCloudTTSOptions { ApiKey = "g", Pitch = 2 }, new HttpClient(handler));
+        using var client = new GoogleCloudTTS<double>(new GoogleCloudTTSOptions { ApiKey = "g", Pitch = 2, SpeakingRate = 0 }, new HttpClient(handler));
         var wave = await client.SynthesizeAsync("Hello");
         var (request, body) = handler.Requests.Single();
         Assert.Equal("https://texttospeech.googleapis.com/v1/text:synthesize", request.RequestUri!.ToString());
@@ -187,6 +187,7 @@ public class CloudTtsClientTests
         Assert.Equal("LINEAR16", (string?)json["audioConfig"]!["audioEncoding"]);
         Assert.Equal(24000, (int)json["audioConfig"]!["sampleRateHertz"]!);
         Assert.Equal(2.0, (double)json["audioConfig"]!["pitch"]!);
+        Assert.Equal(0.0, (double)json["audioConfig"]!["speakingRate"]!);
         Assert.Equal(new[] { 0.5, 0.0 }, wave.ToVector().ToArray());
     }
 

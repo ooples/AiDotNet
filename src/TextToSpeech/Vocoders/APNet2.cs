@@ -165,6 +165,7 @@ public partial class APNet2<T> : AmplitudePhaseVocoderBase<T>
     private Tensor<T> WeightedTerms(IReadOnlyList<Tensor<T>> terms)
     {
         int periods = PaperOptions.DiscriminatorPeriods.Length;
+        if (periods == terms.Count) return Sum(terms);
         var resolutions = Engine.TensorMultiplyScalar(Sum(terms.Skip(periods)), NumOps.FromDouble(PaperOptions.ResolutionAdversarialWeight));
         return periods == 0 ? resolutions : Engine.TensorAdd(Sum(terms.Take(periods)), resolutions);
     }

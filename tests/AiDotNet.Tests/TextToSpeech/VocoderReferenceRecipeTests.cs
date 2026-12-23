@@ -46,7 +46,21 @@ public class VocoderReferenceRecipeTests
     private static void Load(IReadOnlyList<LayerBase<double>> layers, JsonElement weights)
     {
         Assert.Equal(weights.GetArrayLength(), layers.Count);
-        for (int i = 0; i < layers.Count; i++) layers[i].SetParameters(new Vector<double>(Values(weights[i])));
+        for (int i = 0; i < layers.Count; i++)
+        {
+            // The reference stores the direction, gain and bias. Spectral normalization's
+            // persistent power-iteration buffers are outside that trainable parameter list.
+            var data = Values(weights[i]);
+            int offset = 0;
+            var tensors = new List<Tensor<double>>();
+            foreach (var parameter in layers[i].GetTrainableParameters())
+            {
+                tensors.Add(new Tensor<double>(data.AsSpan(offset, parameter.Length).ToArray(), parameter.Shape.ToArray()));
+                offset += parameter.Length;
+            }
+            Assert.Equal(data.Length, offset);
+            layers[i].CopyTrainableParametersFrom(tensors);
+        }
     }
 
     private static NeuralNetworkArchitecture<double> Architecture() => new(InputType.OneDimensional, NeuralNetworkTaskType.Regression,
@@ -155,7 +169,7 @@ public class VocoderReferenceRecipeTests
         using var model = new MelGAN<double>(Architecture(), options);
         // Per stage: the upsampler, then three residual blocks of a dilated, an output and a shortcut convolution.
         var second = Assert.IsType<NormedConv1DLayer<double>>(model.GeneratorLayers[3]);
-        Assert.Equal(kernel, second.GetTrainableParameters()[0].Shape[2]);
+        Assert.Equal(kernel, second.GetTrainableParameters()[0].Shape[3]);
         Assert.Equal(kernel, new MelGANOptions(options).ResidualOutputKernelSize);
     }
 
@@ -235,6 +249,51 @@ public class VocoderReferenceRecipeTests
         Assert.True(objective > 0 && objective < 1e6, $"The objective is {objective}.");
         Assert.Equal(objective, first.EvaluateTrainingObjective(sample));
         Assert.Equal(objective, second.EvaluateTrainingObjective(sample));
+    }
+
+    [Theory]
+    [InlineData(typeof(DiffWaveOptions), "ResChannels")]
+    [InlineData(typeof(PriorGradOptions), "ResChannels")]
+    [InlineData(typeof(WaveNetOptions), "ResidualChannels")]
+    [InlineData(typeof(WaveRNNOptions), "RnnDim")]
+    public void LegacyWidthIsUsedOnlyWhenNativeWidthIsAbsent(Type type, string native)
+    {
+        int Read(string json) => (int)type.GetProperty(native)!.GetValue(
+            Newtonsoft.Json.JsonConvert.DeserializeObject(json, type))!;
+        Assert.Equal(29, Read("{'hiddenDim':29}"));
+        Assert.Equal(17, Read($"{{'HiddenDim':29,'{native}':17}}"));
+        Assert.Equal(17, Read($"{{'{native.ToLowerInvariant()}':17,'HiddenDim':29}}"));
+    }
+
+    private sealed class FloatProbe : DiffWave<float>
+    {
+        public FloatProbe() : base(new NeuralNetworkArchitecture<float>(InputType.OneDimensional,
+            NeuralNetworkTaskType.Regression, inputSize: 8, outputSize: 16), DiffWavePaperTests.Options()) { }
+
+        public Tensor<float> Normalize(Tensor<float> audio) => NormalizeRecording(audio);
+    }
+
+    [Fact]
+    public void QuietRecording_NormalizesEvenWhenTheGainExceedsFloatRange()
+    {
+        using var model = new FloatProbe();
+        var audio = new Tensor<float>(new[] { 16 });
+        audio[0] = 1e-40f;
+        var normalized = model.Normalize(audio);
+        Assert.Equal(0.95f, normalized[0], 5);
+        Assert.Equal(0f, normalized[1]);
+    }
+
+    [Fact]
+    public void ParallelWaveGan_RecordingObjectiveAccountsForConditioningContext()
+    {
+        var options = ParallelWaveGANPaperTests.Options();
+        options.AuxContextWindow = 2;
+        using var model = new ParallelWaveGAN<double>(Architecture(), options);
+        var sample = new TtsTrainingSample<double> { Tokens = new Tensor<double>(new[] { 1 }), Audio = Recording(1024) };
+        double objective = model.EvaluateTrainingObjective(sample);
+        Assert.True(double.IsFinite(objective));
+        Assert.Equal(objective, model.EvaluateTrainingObjective(sample));
     }
 
     [Fact]

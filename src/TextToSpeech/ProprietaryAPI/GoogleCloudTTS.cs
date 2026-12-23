@@ -41,8 +41,8 @@ public class GoogleCloudTTS<T> : CloudTtsClientBase<T>
             throw new InvalidOperationException("Google Cloud Text-to-Speech needs an ApiKey or an AccessToken.");
         if (o.SampleRate < 8000 || o.SampleRate > 48000)
             throw new InvalidOperationException($"Google Cloud Text-to-Speech resamples to 8–48 kHz; {o.SampleRate} Hz is outside it.");
-        if (o.SpeakingRate is { } rate && !(rate >= 0.25 && rate <= 2))
-            throw new InvalidOperationException($"Google Cloud Text-to-Speech speaks at 0.25 to 2 times the normal rate; got {rate}.");
+        if (o.SpeakingRate is { } rate && rate != 0 && !(rate >= 0.25 && rate <= 2))
+            throw new InvalidOperationException($"Google Cloud Text-to-Speech accepts zero for native speed or 0.25 to 2 times the normal rate. Received {rate}.");
         if (o.Pitch is { } pitch && !(pitch >= -20 && pitch <= 20))
             throw new InvalidOperationException($"Google Cloud Text-to-Speech shifts the pitch by -20 to 20 semitones; got {pitch}.");
     }

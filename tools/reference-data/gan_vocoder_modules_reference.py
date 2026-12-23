@@ -85,7 +85,14 @@ def vocos():
                  List=List, Optional=Optional, Tuple=Tuple)
     discriminator = official("vocos/discriminators.py", ["DiscriminatorR"], space)[0]
     matching = official("vocos/loss.py", ["FeatureMatchingLoss"], space)[0]()
-    model = discriminator(window_length=32, channels=2).double()
+    # Spectrogram constructs the Hann window eagerly. Casting the resulting float32
+    # window to double leaves rounded coefficients in an otherwise float64 reference.
+    previous = torch.get_default_dtype()
+    try:
+        torch.set_default_dtype(torch.float64)
+        model = discriminator(window_length=32, channels=2)
+    finally:
+        torch.set_default_dtype(previous)
     weights = fill(model, 7)
     time = torch.arange(96, dtype=torch.float64)
     real, fake = 0.3 + 0.4 * torch.sin(time * 0.37), 0.2 * torch.cos(time * 0.9) - 0.1

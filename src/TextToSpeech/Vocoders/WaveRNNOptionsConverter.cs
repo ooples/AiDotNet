@@ -13,6 +13,12 @@ internal sealed class WaveRNNOptionsConverter : JsonConverter
     {
         if (reader.TokenType == JsonToken.Null) return null;
         var data = JObject.Load(reader);
+        // Old configurations stored this width under HiddenDim. A native value wins in either JSON order.
+        if (data.GetValue("HiddenDim", StringComparison.OrdinalIgnoreCase) is { } legacyWidth
+            && data.GetValue("RnnDim", StringComparison.OrdinalIgnoreCase) is null)
+            data["RnnDim"] = legacyWidth;
+        foreach (var alias in data.Properties().Where(p => p.Name.Equals("HiddenDim", StringComparison.OrdinalIgnoreCase)).ToArray())
+            alias.Remove();
         foreach (var pair in new[] { ("UpsampleScales", "HopSize") })
             if (data.GetValue(pair.Item1, StringComparison.OrdinalIgnoreCase) is not null)
                 foreach (var alias in data.Properties().Where(p => p.Name.Equals(pair.Item2, StringComparison.OrdinalIgnoreCase)).ToArray())

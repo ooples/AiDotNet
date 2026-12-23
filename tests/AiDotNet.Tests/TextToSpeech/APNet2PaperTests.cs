@@ -37,11 +37,28 @@ public class APNet2PaperTests
         {
         }
 
+        public void CheckPeriodOnlyLoss(Tensor<double> real, Tensor<double> generated)
+        {
+            Assert.True(double.IsFinite(DiscriminatorLoss(real, generated)[0]));
+            Assert.True(double.IsFinite(AdversarialTerms(generated, real)[0]));
+        }
+
         public Tensor<double> AntiWrapping(Tensor<double> difference) => PhaseError(difference);
     }
 
     // The constant Adam rate the probes measure learning at; built outside the model type, which carries the paper recipe.
     private static Probe CreateProbe() => new(Options(), new AiDotNet.Optimizers.AdamOptimizer<double, Tensor<double>, Tensor<double>>(null));
+
+    [Fact]
+    public void PeriodDiscriminatorsCanRunWithoutResolutionDiscriminators()
+    {
+        var options = Options();
+        options.ResolutionFftSizes = [];
+        options.ResolutionHopSizes = [];
+        options.ResolutionWindowSizes = [];
+        using var model = new Probe(options, new AiDotNet.Optimizers.AdamOptimizer<double, Tensor<double>, Tensor<double>>(null));
+        model.CheckPeriodOnlyLoss(Audio(), Audio());
+    }
 
     private static Tensor<double> Audio()
     {

@@ -114,7 +114,9 @@ public abstract partial class DiffusionVocoderBase<T> : SegmentVocoderBase<T>
         double scale = peak >= 2.2250738585072014e-308 ? .95 / peak : .95;
         int samples = flat.Length - flat.Length % UpsampleFactor;
         if (samples == 0) throw new ArgumentException("The recording must contain at least one complete hop.", nameof(audio));
-        return Engine.TensorMultiplyScalar(Engine.TensorSlice(flat, new[] { 0 }, new[] { samples }), NumOps.FromDouble(scale));
+        // A tiny peak can require a gain larger than T can hold, even though every output is in [-.95, .95].
+        var trimmed = Engine.TensorSlice(flat, new[] { 0 }, new[] { samples });
+        return Engine.TensorMultiplyScalar(trimmed.Cast<double>(), scale).Cast<T>();
     }
 
     /// <summary>The waveform length synthesized for a conditioning tensor; the default is the spectrogram's frames times
