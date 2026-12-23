@@ -26927,6 +26927,8 @@ public static partial class LayerHelper<T>
         yield return new ConvolutionalLayer<T>(numClasses, 1, 1, 0, identity);
     }
 
+    #endregion
+
     #region MaskDINO Layers
 
     /// <summary>
