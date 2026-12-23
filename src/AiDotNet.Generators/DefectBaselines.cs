@@ -1019,7 +1019,6 @@ internal static class DefectBaselines
             "global::AiDotNet.NeuralNetworks.SyntheticData.TableGANGenerator<T>",
             "global::AiDotNet.NeuralNetworks.SyntheticData.TimeGANGenerator<T>",
             "global::AiDotNet.NeuralNetworks.Tabular.MambularNetwork<T>",
-            "global::AiDotNet.NeuralNetworks.Tabular.NODENetwork<T>",
             "global::AiDotNet.NeuralNetworks.Tabular.TabDPTNetwork<T>",
             "global::AiDotNet.NeuralNetworks.Tabular.TabMNetwork<T>",
             "global::AiDotNet.NeuralNetworks.Tabular.TabPFNNetwork<T>",

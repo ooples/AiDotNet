@@ -1,176 +1,186 @@
-using AiDotNet.ActivationFunctions;
+using AiDotNet.Enums;
+using AiDotNet.NeuralNetworks.Layers;
 
 namespace AiDotNet.Models.Options;
 
 /// <summary>
-/// Configuration options for NODE (Neural Oblivious Decision Ensembles).
+/// Settings of NODE, an ensemble of decision trees that is trained like a neural network.
 /// </summary>
 /// <typeparam name="T">The numeric type.</typeparam>
 /// <remarks>
 /// <para>
-/// NODE combines differentiable oblivious decision trees with neural network training:
-/// 1. Oblivious trees: All nodes at the same depth use the same splitting feature
-/// 2. Soft splits: Differentiable split decisions using entmax for sparse attention
-/// 3. Ensemble: Multiple trees aggregated for the final prediction
+/// Reference: Popov, Morozov and Babenko 2019, "Neural Oblivious Decision Ensembles for Deep Learning on Tabular Data". The
+/// defaults are the paper's default architecture, one layer of 2048 trees of depth six, and the settings of the authors' code.
+/// They train with batches of 1024 rows and stop when the validation error no longer falls.
 /// </para>
 /// <para>
-/// <b>For Beginners:</b> NODE brings the interpretability of decision trees to deep learning:
-///
-/// - **Oblivious trees**: Simpler trees that are faster to evaluate
-/// - **Soft splits**: Instead of hard left/right decisions, gradual transitions
-/// - **End-to-end training**: Trees are trained with gradient descent like neural networks
-///
-/// This makes NODE both interpretable AND trainable with standard deep learning tools.
-///
-/// Example:
-/// <code>
-/// var options = new NODEOptions&lt;double&gt;
-/// {
-///     NumTrees = 20,
-///     TreeDepth = 6,
-///     OutputDimension = 1
-/// };
-/// var model = new NODERegression&lt;double&gt;(numFeatures: 10, options);
-/// </code>
-/// </para>
-/// <para>
-/// Reference: "Neural Oblivious Decision Ensembles for Deep Learning on Tabular Data" (2019)
+/// <b>For Beginners:</b> The defaults work for most tables when the columns have a similar scale; the authors transform every
+/// column to a normal distribution first (<c>QuantileTransformer</c>). For more accuracy try <see cref="NumLayers"/> from 2 to 8
+/// with the same total number of trees.
 /// </para>
 /// </remarks>
-public class NODEOptions<T> : RiskModelOptions<T>
+public class NODEOptions<T> : TabularNetworkOptions
 {
-    /// <summary>
-    /// Gets or sets the number of trees in the ensemble.
-    /// </summary>
-    /// <value>The number of trees, defaulting to 20.</value>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> More trees generally mean better accuracy but slower training.
-    /// Start with 20-50 trees for most tasks.
-    /// </para>
-    /// </remarks>
-    public int NumTrees { get; set; } = 20;
+    /// <summary>Initializes the settings with the paper's defaults.</summary>
+    public NODEOptions()
+    {
+        // The authors train without gradient clipping.
+        MaxGradNorm = 0.0;
+    }
 
-    /// <summary>
-    /// Gets or sets the depth of each tree.
-    /// </summary>
-    /// <value>The tree depth, defaulting to 6.</value>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> Depth determines how many splits each tree can make:
-    /// - Depth 6 = 2^6 = 64 possible leaf nodes
-    /// - Deeper trees can model more complex patterns but may overfit
-    /// </para>
-    /// </remarks>
+    /// <summary>Copies every setting of another instance.</summary>
+    /// <param name="other">The settings to copy.</param>
+    public NODEOptions(NODEOptions<T> other) : base(other)
+    {
+        CategoricalEmbeddingDimensions = other.CategoricalEmbeddingDimensions?.ToArray();
+        NumLayers = other.NumLayers;
+        NumTrees = other.NumTrees;
+        TreeDepth = other.TreeDepth;
+        TreeOutputDimension = other.TreeOutputDimension;
+        MaxFeatures = other.MaxFeatures;
+        InputDropoutRate = other.InputDropoutRate;
+        ChoiceFunction = other.ChoiceFunction;
+        ThresholdInitBeta = other.ThresholdInitBeta;
+        ThresholdInitCutoff = other.ThresholdInitCutoff;
+        LearningRate = other.LearningRate;
+        Beta1 = other.Beta1;
+        Beta2 = other.Beta2;
+        Nu1 = other.Nu1;
+        Nu2 = other.Nu2;
+        CheckpointInterval = other.CheckpointInterval;
+        AveragedCheckpoints = other.AveragedCheckpoints;
+    }
+
+    /// <summary>Gets or sets the length of the vector each categorical column becomes.</summary>
+    /// <value>
+    /// One length per categorical column, or null (the default) for half its number of categories rounded up, at most 50. The
+    /// authors replace categories by the average target of their rows before training instead.
+    /// </value>
+    public int[]? CategoricalEmbeddingDimensions { get; set; }
+
+    /// <summary>Gets or sets the number of tree layers. Each also sees what the layers before it returned.</summary>
+    /// <value>Defaults to 1.</value>
+    public int NumLayers { get; set; } = 1;
+
+    /// <summary>Gets or sets the number of trees of each layer.</summary>
+    /// <value>Defaults to 2048.</value>
+    public int NumTrees { get; set; } = 2048;
+
+    /// <summary>Gets or sets the number of splits of a tree, which has 2^depth leaves.</summary>
+    /// <value>Defaults to 6.</value>
     public int TreeDepth { get; set; } = 6;
 
     /// <summary>
-    /// Gets or sets the output dimension for each tree.
+    /// Gets or sets the number of values of a leaf. The first ones are averaged into the prediction, one per output; the next
+    /// layer uses all of them.
     /// </summary>
-    /// <value>The output dimension, defaulting to 3.</value>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> Each leaf stores a vector of this size.
-    /// Larger values give more expressiveness but cost more memory.
-    /// </para>
-    /// </remarks>
-    public int TreeOutputDimension { get; set; } = 3;
-
-    // FeatureSelectionDimension was declared here and never read. NODE's feature selection is a
-    // direct [TreeDepth, NumFeatures] weight matrix that entmax is taken over
-    // (NODEBase._featureSelectionWeights) -- exactly as in Popov et al. 2019. There is no hidden
-    // projection in that path for a hidden dimension to describe.
+    /// <value>
+    /// Defaults to null, the authors' choice: two more than the outputs for regression or a single output, one more otherwise.
+    /// </value>
+    public int? TreeOutputDimension { get; set; }
 
     /// <summary>
-    /// Gets or sets the entmax alpha parameter for sparse attention.
+    /// Gets or sets the most features a layer sees: the table's own, and the newest outputs of the layers before it.
     /// </summary>
-    /// <value>The alpha parameter, defaulting to 1.5.</value>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> Controls the sparsity of feature selection:
-    /// - 1.0 = softmax (dense, no sparsity)
-    /// - 1.5 = sparsemax-like (some features get exactly zero weight)
-    /// - 2.0 = very sparse (fewer features selected)
-    /// </para>
-    /// </remarks>
-    public double EntmaxAlpha { get; set; } = 1.5;
+    /// <value>Defaults to null, no limit. It has no effect with a single layer.</value>
+    public int? MaxFeatures { get; set; }
+
+    /// <summary>Gets or sets the dropout on the features of every layer.</summary>
+    /// <value>Defaults to 0.</value>
+    public double InputDropoutRate { get; set; }
+
+    /// <summary>Gets or sets what picks the feature and the side of a split.</summary>
+    /// <value>Defaults to <see cref="ObliviousTreeChoiceFunction.Entmax15"/>, as in the paper.</value>
+    public ObliviousTreeChoiceFunction ChoiceFunction { get; set; } = ObliviousTreeChoiceFunction.Entmax15;
 
     /// <summary>
-    /// Gets or sets the temperature for soft tree splits.
+    /// Gets or sets where the split points start: at percentiles of the data drawn from a beta distribution with this value for
+    /// both parameters. Above 1 they gather around the median, below 1 at the extremes.
     /// </summary>
-    /// <value>The temperature, defaulting to 1.0.</value>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> Controls how "hard" the split decisions are:
-    /// - Lower temperature → sharper, more discrete splits
-    /// - Higher temperature → softer, more gradual splits
-    /// </para>
-    /// </remarks>
-    public double Temperature { get; set; } = 1.0;
+    /// <value>Defaults to 1, every percentile equally likely.</value>
+    [AiDotNet.Attributes.OptionBehaviourExempt("The generated test trains on a single row, which has only one percentile; ThresholdInitBeta_GathersTheSplitPoints of NODENetworkPaperTests cover it.")]
+    public double ThresholdInitBeta { get; set; } = 1.0;
 
     /// <summary>
-    /// Gets or sets the dropout rate.
+    /// Gets or sets the share of the rows that start on both sides of a split at once. Above 1 all do, and by a margin.
     /// </summary>
-    /// <value>The dropout rate, defaulting to 0.0.</value>
-    public double DropoutRate { get; set; } = 0.0;
+    /// <value>Defaults to 1.</value>
+    [AiDotNet.Attributes.OptionBehaviourExempt("The generated test trains on a single row, which has only one percentile; the reference values of NODENetworkPaperTests cover it.")]
+    public double ThresholdInitCutoff { get; set; } = 1.0;
+
+    /// <summary>Gets or sets the learning rate of the default optimizer, quasi-hyperbolic Adam.</summary>
+    /// <value>Defaults to 0.001.</value>
+    public double LearningRate { get; set; } = 1e-3;
+
+    /// <summary>Gets or sets how much of the average gradient the default optimizer keeps in each step.</summary>
+    /// <value>Defaults to 0.95.</value>
+    public double Beta1 { get; set; } = 0.95;
+
+    /// <summary>Gets or sets how much of the average squared gradient the default optimizer keeps in each step.</summary>
+    /// <value>Defaults to 0.998.</value>
+    public double Beta2 { get; set; } = 0.998;
 
     /// <summary>
-    /// Gets or sets whether to use batch normalization on inputs.
+    /// Gets or sets the weight of the average gradient in the default optimizer's step; the rest is the current gradient.
     /// </summary>
-    /// <value>True to use batch normalization; false otherwise. Defaults to true.</value>
-    public bool UseBatchNorm { get; set; } = true;
+    /// <value>Defaults to 0.7. With 1 for both, the optimizer is Adam.</value>
+    public double Nu1 { get; set; } = 0.7;
 
     /// <summary>
-    /// Gets or sets the initialization scale for tree parameters.
+    /// Gets or sets the weight of the average squared gradient in the default optimizer's step; the rest is the current one.
     /// </summary>
-    /// <value>The initialization scale, defaulting to 0.01.</value>
-    public double InitScale { get; set; } = 0.01;
+    /// <value>Defaults to 1.</value>
+    public double Nu2 { get; set; } = 1.0;
 
     /// <summary>
-    /// Gets or sets whether to use feature preprocessing before trees.
+    /// Gets or sets after how many training steps the network keeps a copy of its weights for <c>AverageCheckpoints()</c>.
     /// </summary>
-    /// <value>True to use preprocessing; false otherwise. Defaults to true.</value>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> Preprocessing transforms raw features before the trees,
-    /// which can help with features that have different scales or distributions.
-    /// </para>
-    /// </remarks>
-    public bool UseFeaturePreprocessing { get; set; } = true;
+    /// <value>Defaults to 100, as in the authors' notebooks. 0 keeps none.</value>
+    [AiDotNet.Attributes.OptionBehaviourExempt("It only changes AverageCheckpoints(), which the generated test doesn't call; AverageCheckpoints_SetsTheMeanOfTheLastOnes covers it.")]
+    public int CheckpointInterval { get; set; } = 100;
 
-    // MLPHiddenDimensions was declared here and never read. Both heads are a single linear
-    // projection from TreeOutputDimension -- NODEClassifier._classificationHead and the regression
-    // equivalent -- so there is no multi-layer head for hidden dimensions to describe, and the
-    // property's own default (empty, "direct output from trees") is what the model always does.
-    //
-    // The unblock, if a head is wanted later: NODEBase already has the mechanism for it.
-    // GetExtraTrainableLayers discovers a subclass's parameter-bearing fields automatically, so a
-    // List<FullyConnectedLayer<T>> on each subclass would be registered, counted and checkpointed
-    // without touching the base. What makes it more than a wiring is that the head has to be
-    // threaded through both subclasses AND their dual XNetwork implementations, and through the
-    // manual parameter-update path rather than a tape.
+    /// <summary>Gets or sets how many of the last copies <c>AverageCheckpoints()</c> averages.</summary>
+    /// <value>Defaults to 5.</value>
+    [AiDotNet.Attributes.OptionBehaviourExempt("It only changes AverageCheckpoints(), which the generated test doesn't call; AverageCheckpoints_SetsTheMeanOfTheLastOnes covers it.")]
+    public int AveragedCheckpoints { get; set; } = 5;
 
-    /// <summary>
-    /// Gets the number of leaf nodes per tree.
-    /// </summary>
-    public int NumLeaves => 1 << TreeDepth;  // 2^depth
+    /// <summary>The number of values of a leaf for a network with this many outputs.</summary>
+    internal int ResolveTreeOutputDimension(int outputs, bool regression)
+        => TreeOutputDimension ?? checked(outputs + (regression || outputs == 1 ? 2 : 1));
 
-    /// <summary>
-    /// Gets or sets the hidden layer activation function for the MLP head.
-    /// </summary>
-    /// <value>The activation function, defaulting to ReLU.</value>
-    public IActivationFunction<T>? HiddenActivation { get; set; } = new ReLUActivation<T>();
+    /// <inheritdoc/>
+    public override void Validate(int columnCount)
+    {
+        base.Validate(columnCount);
+        int features = columnCount - (CategoricalCardinalities?.Length ?? 0)
+            + TabularFeatureEncoderLayer<T>.ResolveEmbeddingDimensions(CategoricalCardinalities, CategoricalEmbeddingDimensions).Sum();
+        Require(NumLayers, nameof(NumLayers));
+        Require(NumTrees, nameof(NumTrees));
+        Require(TreeDepth, nameof(TreeDepth));
+        if (TreeDepth > 20) throw new ArgumentException($"TreeDepth is {TreeDepth}, but a tree can have at most 20 levels.");
+        if (TreeOutputDimension is int values) Require(values, nameof(TreeOutputDimension));
+        if (MaxFeatures is int limit && limit < features)
+            throw new ArgumentException($"MaxFeatures is {limit}, but the table alone has {features} features.");
+        RequireRate(InputDropoutRate, nameof(InputDropoutRate));
+        if (!Enum.IsDefined(typeof(ObliviousTreeChoiceFunction), ChoiceFunction))
+            throw new ArgumentException($"{ChoiceFunction} is not a known choice function.");
+        Require(ThresholdInitBeta, nameof(ThresholdInitBeta));
+        Require(ThresholdInitCutoff, nameof(ThresholdInitCutoff));
+        Require(LearningRate, nameof(LearningRate));
+        RequireRate(Beta1, nameof(Beta1));
+        RequireRate(Beta2, nameof(Beta2));
+        RequireShare(Nu1, nameof(Nu1));
+        RequireShare(Nu2, nameof(Nu2));
+        RequireNonNegative(CheckpointInterval, nameof(CheckpointInterval));
+        Require(AveragedCheckpoints, nameof(AveragedCheckpoints));
+    }
 
-    /// <summary>
-    /// Gets or sets the hidden layer vector activation function (alternative to scalar activation).
-    /// </summary>
-    /// <value>The vector activation function, or null to use <see cref="HiddenActivation"/>.</value>
-    /// <remarks>
-    /// Applies to the optional feature-preprocessing layer NODEBase builds when
-    /// <see cref="UseFeaturePreprocessing"/> is set. This was briefly deleted on the grounds that
-    /// NODE is a tree ensemble with no hidden activation -- true of the LayerHelper path, and false
-    /// of NODEBase.
-    /// </remarks>
-    public IVectorActivationFunction<T>? HiddenVectorActivation { get; set; }
+    private static void RequireShare(double value, string name)
+    {
+        if (!(value >= 0 && value <= 1)) throw new ArgumentException($"{name} is {value}, but it must be from 0 to 1.");
+    }
 
+    /// <summary>Creates a copy of the settings.</summary>
+    /// <returns>A new instance with the same values.</returns>
+    public NODEOptions<T> Clone() => new(this);
 }

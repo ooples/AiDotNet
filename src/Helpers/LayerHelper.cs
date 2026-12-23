@@ -17286,37 +17286,31 @@ public static partial class LayerHelper<T>
     }
 
     /// <summary>
-    /// Creates default layers for a NODE (Neural Oblivious Decision Ensembles) model.
+    /// Creates the layers of <see cref="NeuralNetworks.Tabular.NODENetwork{T}"/>: the vectors of the categories if there are
+    /// any, the trees, and the task's output activation.
     /// </summary>
-    /// <param name="architecture">The neural network architecture configuration.</param>
-    /// <param name="numFeatures">Number of input features.</param>
-    /// <param name="numTrees">Number of oblivious decision trees.</param>
-    /// <param name="treeDepth">Depth of each tree.</param>
-    /// <param name="treeOutputDim">Output dimension per tree.</param>
-    /// <param name="outputSize">Final output size.</param>
-    /// <param name="useBatchNorm">Whether to use batch normalization.</param>
-    /// <param name="dropoutRate">Dropout rate for regularization.</param>
-    /// <returns>A collection of layers forming the NODE network.</returns>
+    /// <param name="architecture">The number of columns and outputs, and the task.</param>
+    /// <param name="options">The settings, or null for the defaults.</param>
+    /// <returns>The layers.</returns>
     public static IEnumerable<ILayer<T>> CreateDefaultNODELayers(
-        NeuralNetworkArchitecture<T> architecture,
-        int numFeatures = 50,
-        int numTrees = 20,
-        int treeDepth = 6,
-        int treeOutputDim = 3,
-        int outputSize = 1,
-        bool useBatchNorm = true,
-        double dropoutRate = 0.0)
+        NeuralNetworkArchitecture<T> architecture, AiDotNet.Models.Options.NODEOptions<T>? options = null)
     {
-        // NODE (Popov et al. 2019) is a PARALLEL ensemble of differentiable oblivious decision
-        // trees: every tree sees the full feature vector and their outputs are concatenated, then a
-        // linear head maps to the prediction. NodeEnsembleLayer encapsulates the parallel ensemble.
-        // (The previous design stacked SoftTreeLayers SEQUENTIALLY — each tree consumed the prior
-        // tree's [treeOutputDim] output as its input, a feature-dimension mismatch and not an
-        // ensemble at all.)
-        yield return new NodeEnsembleLayer<T>(numFeatures, numTrees, treeDepth, treeOutputDim);
-
-        // Linear prediction head (task-dependent output activation; linear for regression).
-        yield return new DenseLayer<T>(outputSize, GetTabularOutputActivation(architecture));
+        options ??= new AiDotNet.Models.Options.NODEOptions<T>();
+        int features = architecture.CalculatedInputSize;
+        options.Validate(features);
+        if (options.CategoricalCardinalities is { Length: > 0 })
+        {
+            var encoder = new TabularFeatureEncoderLayer<T>(features, options.CategoricalColumns, options.CategoricalCardinalities,
+                options.CategoricalEmbeddingDimensions, normalizeNumbers: false);
+            features = encoder.FeatureColumns.Length;
+            yield return encoder;
+        }
+        yield return new ObliviousTreeBlockLayer<T>(features, architecture.OutputSize, options.NumTrees, options.TreeDepth,
+            options.ResolveTreeOutputDimension(architecture.OutputSize, architecture.TaskType == NeuralNetworkTaskType.Regression),
+            options.NumLayers, options.MaxFeatures ?? 0, options.InputDropoutRate, options.ChoiceFunction,
+            options.ThresholdInitBeta, options.ThresholdInitCutoff);
+        var activation = GetTabularOutputActivation(architecture);
+        if (activation is not IdentityActivation<T>) yield return new ActivationLayer<T>(activation);
     }
 
     /// <summary>

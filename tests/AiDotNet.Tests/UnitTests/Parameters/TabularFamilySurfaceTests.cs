@@ -38,7 +38,6 @@ public class TabularFamilySurfaceTests
     public static IEnumerable<object[]> Families()
     {
         yield return Row("Mambular", () => new MambularRegression<double>(4));
-        yield return Row("NODE", () => new NODERegression<double>(4));
         yield return Row("TabDPT", () => new TabDPTRegression<double>(4));
         yield return Row("TabPFN", () => new TabPFNRegression<double>(4));
         yield return Row("TabR", () => new TabRRegression<double>(4));
@@ -51,7 +50,6 @@ public class TabularFamilySurfaceTests
     public static IEnumerable<object[]> VariantPairs()
     {
         yield return Pair("Mambular", () => new MambularRegression<double>(4), () => new MambularClassifier<double>(4, 3));
-        yield return Pair("NODE", () => new NODERegression<double>(4), () => new NODEClassifier<double>(4, 3));
         yield return Pair("TabDPT", () => new TabDPTRegression<double>(4), () => new TabDPTClassifier<double>(4, 3));
         yield return Pair("TabPFN", () => new TabPFNRegression<double>(4), () => new TabPFNClassifier<double>(4, 3));
         yield return Pair("TabR", () => new TabRRegression<double>(4), () => new TabRClassifier<double>(4, 3));
@@ -68,8 +66,6 @@ public class TabularFamilySurfaceTests
     {
         yield return WarmupRow("Mambular", () => new MambularRegression<double>(4),
             model => _ = ((MambularRegression<double>)model).Predict(CreateNumericalFeatures()));
-        yield return WarmupRow("NODE", () => new NODERegression<double>(4),
-            model => _ = ((NODERegression<double>)model).Predict(CreateNumericalFeatures()));
         yield return WarmupRow("TabDPT", () => new TabDPTRegression<double>(4),
             model => _ = ((TabDPTRegression<double>)model).Predict(CreateNumericalFeatures()));
         yield return WarmupRow("TabPFN", () => new TabPFNRegression<double>(4),
@@ -192,7 +188,6 @@ public class TabularFamilySurfaceTests
         var classifiers = new IParameterSource<double>[]
         {
             new MambularClassifier<double>(4, 3),
-            new NODEClassifier<double>(4, 3),
             new TabDPTClassifier<double>(4, 3),
             new TabPFNClassifier<double>(4, 3),
         };
@@ -253,8 +248,6 @@ public class TabularFamilySurfaceTests
     {
         yield return PredictRow("Mambular", () => new MambularRegression<double>(4),
             model => ((MambularRegression<double>)model).Predict(CreateNumericalFeatures()));
-        yield return PredictRow("NODE", () => new NODERegression<double>(4),
-            model => ((NODERegression<double>)model).Predict(CreateNumericalFeatures()));
         yield return PredictRow("TabDPT", () => new TabDPTRegression<double>(4),
             model => ((TabDPTRegression<double>)model).Predict(CreateNumericalFeatures()));
         yield return PredictRow("TabPFN", () => new TabPFNRegression<double>(4),

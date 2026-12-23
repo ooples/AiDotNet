@@ -248,6 +248,7 @@ public class JoinedParameterStepTests
             "NAG" => new NesterovAcceleratedGradientOptimizer<double, Matrix<double>, Vector<double>>(model),
             "PGD" => new ProximalGradientDescentOptimizer<double, Matrix<double>, Vector<double>>(model),
             "RAdam" => new RAdamOptimizer<double, Matrix<double>, Vector<double>>(model),
+            "QHAdam" => new QHAdamOptimizer<double, Matrix<double>, Vector<double>>(model),
             "RMSProp" => new RootMeanSquarePropagationOptimizer<double, Matrix<double>, Vector<double>>(model),
             "Rprop" => new RpropOptimizer<double, Matrix<double>, Vector<double>>(model),
             "SGD" => new StochasticGradientDescentOptimizer<double, Matrix<double>, Vector<double>>(model),
@@ -280,6 +281,7 @@ public class JoinedParameterStepTests
     [InlineData("NAG")]
     [InlineData("PGD")]
     [InlineData("RAdam")]
+    [InlineData("QHAdam")]
     [InlineData("RMSProp")]
     [InlineData("Rprop")]
     [InlineData("SGD")]

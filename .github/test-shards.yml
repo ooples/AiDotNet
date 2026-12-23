@@ -1772,7 +1772,6 @@ shard:
       FullyQualifiedName~AiDotNetTests.UnitTests.NeuralNetworks.Layers.GraphLayerTests.|
       FullyQualifiedName~AiDotNetTests.UnitTests.NeuralNetworks.Layers.TransformerShapeCompatibilityTests.|
       FullyQualifiedName~AiDotNetTests.UnitTests.NeuralNetworks.NeuralNetworkBaseResolveShapesTests.|
-      FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.NODEEntmaxTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.NeuralNetworkSweepAdversarialTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.LayerSeedScopeRootModelTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.RetrievalModuleTests.|
@@ -2003,6 +2002,7 @@ shard:
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.TabTransformerNetworkPaperTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.SAINTNetworkPaperTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.TabNetNetworkPaperTests.|
+      FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.NODENetworkPaperTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.Layers.Elementwise02bNumericalRegressionTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.Layers.MixtureOfExpertsNoisyGatingTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.Layers.ObliviousDecisionTreeChoiceFunctionTests.|

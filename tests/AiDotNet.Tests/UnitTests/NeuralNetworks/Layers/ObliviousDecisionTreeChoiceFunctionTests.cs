@@ -145,7 +145,7 @@ public sealed class ObliviousDecisionTreeChoiceFunctionTests
     [Fact]
     public void Constructors_RejectUndefinedChoiceFunction()
     {
-        var undefined = (ObliviousTreeChoiceFunction)2;
+        var undefined = (ObliviousTreeChoiceFunction)3;
         Assert.Throws<ArgumentOutOfRangeException>(() =>
             new ObliviousDecisionTreeLayer<double>(3, 2, 1, 0.01, undefined));
         Assert.Throws<ArgumentOutOfRangeException>(() =>

@@ -1,7 +1,7 @@
 namespace AiDotNet.Enums;
 
 /// <summary>
-/// The functions an <see cref="AiDotNet.NeuralNetworks.Layers.ObliviousDecisionTreeLayer{T}"/> uses to
+/// The functions a differentiable decision tree uses to
 /// choose a feature per level and to make each soft split decision.
 /// </summary>
 /// <remarks>
@@ -21,4 +21,10 @@ public enum ObliviousTreeChoiceFunction
 
     /// <summary>Softmax feature selection and sigmoid splits, the layer's earlier behaviour.</summary>
     SoftmaxSigmoid = 1,
+
+    /// <summary>
+    /// Sparsemax feature selection and splits that rise in a straight line from -1 to 1, the default of the authors' tree layer.
+    /// Only <see cref="AiDotNet.NeuralNetworks.Layers.ObliviousTreeBlockLayer{T}"/> supports it.
+    /// </summary>
+    Sparsemax = 2,
 }

@@ -27,6 +27,16 @@ public class OptimizerOptionsCopyTests
     }
 
     [Fact]
+    public void QHAdamCopyConstructor_CopiesEverySettablePropertyAndRejectsNull()
+    {
+        var source = Populate(new QHAdamOptimizerOptions<double, Matrix<double>, Vector<double>>(), out var unmutated);
+
+        AssertCompleteCopy(source, new QHAdamOptimizerOptions<double, Matrix<double>, Vector<double>>(source), unmutated);
+        Assert.Throws<ArgumentNullException>(() =>
+            new QHAdamOptimizerOptions<double, Matrix<double>, Vector<double>>(global::AiDotNet.Tests.TestNull.Of<AiDotNet.Models.Options.QHAdamOptimizerOptions<double, AiDotNet.Tensors.LinearAlgebra.Matrix<double>, AiDotNet.Tensors.LinearAlgebra.Vector<double>>>()));
+    }
+
+    [Fact]
     public void RpropCopyConstructor_CopiesEverySettablePropertyAndRejectsNull()
     {
         var source = Populate(new RpropOptimizerOptions<double, Matrix<double>, Vector<double>>(), out var unmutated);

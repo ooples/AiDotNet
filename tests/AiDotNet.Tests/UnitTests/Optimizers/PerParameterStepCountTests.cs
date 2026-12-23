@@ -86,7 +86,7 @@ public class PerParameterStepCountTests
     }
 
     public static IEnumerable<object[]> Optimizers()
-        => new[] { "Adam", "AdamW", "Adam8Bit", "AMSGrad", "AdaMax", "Nadam", "RAdam", "Muon", "ASGD", "Adafactor" }
+        => new[] { "Adam", "AdamW", "Adam8Bit", "AMSGrad", "AdaMax", "Nadam", "RAdam", "QHAdam", "Muon", "ASGD", "Adafactor" }
             .Select(name => new object[] { name });
 
     /// <summary>
@@ -941,6 +941,7 @@ public class PerParameterStepCountTests
             "AdaMax" => new AdaMaxOptimizer<double, Tensor<double>, Tensor<double>>(null),
             "Nadam" => new NadamOptimizer<double, Tensor<double>, Tensor<double>>(null),
             "RAdam" => new RAdamOptimizer<double, Tensor<double>, Tensor<double>>(null),
+            "QHAdam" => new QHAdamOptimizer<double, Tensor<double>, Tensor<double>>(null),
             "LAMB" => new LAMBOptimizer<double, Tensor<double>, Tensor<double>>(null),
             "LARS" => new LARSOptimizer<double, Tensor<double>, Tensor<double>>(null),
             "Muon" => new MuonOptimizer<double, Tensor<double>, Tensor<double>>(),

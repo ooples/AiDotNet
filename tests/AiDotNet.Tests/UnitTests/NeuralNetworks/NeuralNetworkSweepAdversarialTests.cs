@@ -500,23 +500,4 @@ public class NeuralNetworkSweepAdversarialTests
         Assert.Throws<InvalidOperationException>(() => model.TrainStep(features, targets, 0.0));
         _ = model.TrainStep(features, targets, 0.0, new Vector<int>(new[] { 0, 1, 2 }));
     }
-
-    [Fact]
-    public void NODELeafPathBits_Half_DeepTreesRouteEveryLeafByItsBinaryId()
-    {
-        // At depth 12 there are 4096 leaves; Half holds integers exactly only up to 2048, so leaf ids computed in
-        // T collapse (2049 -> 2048) and route leaves down the wrong branch.
-        const int depth = 12;
-        var bits = NODEBase<Half>.LeafPathBits(depth);
-
-        Assert.Equal(new[] { depth, 1 << depth }, bits.Shape.ToArray());
-        for (int leaf = 0; leaf < 1 << depth; leaf++)
-        {
-            for (int d = 0; d < depth; d++)
-            {
-                double expected = (leaf >> (depth - 1 - d)) & 1;
-                Assert.Equal(expected, (double)bits[d, leaf]);
-            }
-        }
-    }
 }

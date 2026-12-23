@@ -2170,6 +2170,15 @@ internal static class OptionSensitivityFixtureSetup
             SetOption(options, "KeyValueCompressionRatio", 0.5);
         if (options is AiDotNet.Models.Options.GANDALFOptions<double> or AiDotNet.Models.Options.GANDALFOptions<float>)
             SetOption(options, "CategoricalEmbeddingDimensions", new[] { 2, 2 });
+        if (options is AiDotNet.Models.Options.NODEOptions<double> or AiDotNet.Models.Options.NODEOptions<float>)
+        {
+            // A limit needs a second layer to have an effect; the table has at most ten columns.
+            SetOption(options, "NumTrees", 8);
+            SetOption(options, "NumLayers", 2);
+            SetOption(options, "CategoricalEmbeddingDimensions", new[] { 2, 2 });
+            SetOption(options, "TreeOutputDimension", 14);
+            SetOption(options, "MaxFeatures", 40);
+        }
         if (options is AiDotNet.Models.Options.TabNetOptions<double> or AiDotNet.Models.Options.TabNetOptions<float>)
         {
             SetOption(options, "CategoricalEmbeddingDimensions", new[] { 2, 2 });

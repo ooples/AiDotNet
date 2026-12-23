@@ -1107,7 +1107,6 @@ internal static class OptionsFidelityBaselines
             "AiDotNet.Models.Options.NGBoostRegressionOptions<T>",
             "AiDotNet.Models.Options.NHiTSOptions<T>",
             "AiDotNet.Models.Options.NLinearOptions<T>",
-            "AiDotNet.Models.Options.NODEOptions<T>",
             "AiDotNet.Models.Options.NStepQLearningOptions<T>",
             "AiDotNet.Models.Options.NStepSARSAOptions<T>",
             "AiDotNet.Models.Options.NaiveBayesOptions<T>",

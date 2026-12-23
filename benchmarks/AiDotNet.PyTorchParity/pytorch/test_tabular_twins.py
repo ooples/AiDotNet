@@ -20,6 +20,23 @@ def flat(tensors):
     return torch.cat([t.detach().reshape(-1) for t in tensors])
 
 
+class QuasiHyperbolicAdam:
+    """Ma and Yarats 2019, algorithm 2, with NODE's settings."""
+
+    def __init__(self, parameters, rate, beta1=0.95, beta2=0.998, nu1=0.7):
+        self.parameters, self.rate, self.beta1, self.beta2, self.nu1, self.steps = parameters, rate, beta1, beta2, nu1, 0
+        self.averages = [(torch.zeros_like(p), torch.zeros_like(p)) for p in parameters]
+
+    def step(self, loss):
+        self.steps += 1
+        with torch.no_grad():
+            for p, g, (m, v) in zip(self.parameters, torch.autograd.grad(loss, self.parameters), self.averages):
+                m.lerp_(g, 1 - self.beta1)
+                v.lerp_(g * g, 1 - self.beta2)
+                direction = (1 - self.nu1) * g + self.nu1 * m / (1 - self.beta1 ** self.steps)
+                p -= self.rate * direction / ((v / (1 - self.beta2 ** self.steps)).sqrt() + 1e-8)
+
+
 class TabularTwinTests(unittest.TestCase):
     def check(self, fixture, wanted, build):
         data = json.loads((DATA / fixture).read_text(encoding="utf-8"))
@@ -99,6 +116,34 @@ class TabularTwinTests(unittest.TestCase):
                    lambda c, table: tabular.TabNet(**table, outputs=c["outputs"], decision=c["decision"], attention=c["attention"],
                                                    steps=c["steps"], shared=c["shared"], own=c["independent"], ghost=c["ghost"],
                                                    momentum=0.01, epsilon=1e-15, sparsity=0.05))
+
+    def test_node(self):
+        data = json.loads((DATA / "node_reference.json").read_text(encoding="utf-8"))
+        cases = [case for case in data["cases"] if case["choice"] == "entmax"]
+        self.assertEqual(len(cases), 2)
+        for case in cases:
+            with self.subTest(case["name"]):
+                model = tabular.Node(case["columns"], case["categoricalColumns"], case["cardinalities"], case["outputs"], case["trees"],
+                                     case["depth"], case["channels"], case["layers"], case["maxFeatures"], case["embeddingDimensions"]).double()
+                started = torch.tensor(case["started"], dtype=torch.float64)
+                position = 0
+                with torch.no_grad():
+                    for tensor in model.library_order():
+                        tensor.copy_(started[position:position + tensor.numel()].reshape(tensor.shape))
+                        position += tensor.numel()
+                self.assertEqual(position, started.numel())
+                x = torch.tensor(case["x"], dtype=torch.float64).reshape(data["rows"], -1)
+                target = torch.tensor(case["target"], dtype=torch.float64).reshape(data["rows"], -1)
+                scores = model.scores(x)
+                classes = case["task"] == "classes"
+                torch.testing.assert_close(flat([scores.softmax(-1) if classes else scores]), torch.tensor(case["output"], dtype=torch.float64),
+                                           rtol=0, atol=1e-10)
+                optimizer = QuasiHyperbolicAdam(list(model.library_order()), data["rate"])
+                for expected in case["losses"]:
+                    loss = (F.cross_entropy if classes else F.mse_loss)(model.scores(x), target)
+                    self.assertAlmostEqual(float(loss.detach()), expected, delta=1e-9)
+                    optimizer.step(loss)
+                torch.testing.assert_close(flat(model.library_order()), torch.tensor(case["after"], dtype=torch.float64), rtol=0, atol=1e-8)
 
     def test_rows_train_and_return_probabilities(self):
         for name in tabular.TABULAR_MODELS:

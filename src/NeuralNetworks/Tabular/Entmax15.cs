@@ -72,6 +72,8 @@ internal static class Entmax15<T>
 
             // support = #{k : tau_k <= sorted_k}; tau* = tau_(support).
             var inSupport = engine.ScalarMinusTensor(NumOps.One, engine.TensorGreaterThan(candidates, sorted));
+            // tau >= max - 1, so nothing at or below max - 1 belongs to it. Rounding could claim such entries when there are thousands.
+            inSupport = engine.TensorMultiply(inSupport, engine.TensorGreaterThan(sorted, NumOps.FromDouble(-1.0)));
             var supportSize = engine.ReduceSum(inSupport, new[] { axis }, true);
             var pick = engine.TensorEquals(rho, engine.TensorBroadcastTo(supportSize, shape));
             var tauShifted = engine.ReduceSum(engine.TensorMultiply(candidates, pick), new[] { axis }, true);
@@ -95,9 +97,10 @@ internal static class Entmax15<T>
     /// </summary>
     public static Tensor<T> Entmoid(IEngine engine, Tensor<T> logits)
     {
-        int rank = logits.Rank;
-        var pair = engine.TensorStack(new[] { logits, new Tensor<T>(logits._shape) }, rank);
-        var probabilities = Forward(engine, pair);
-        return engine.Reshape(engine.TensorNarrow(probabilities, rank, 0, 1), logits._shape);
+        // The closed form of the first of two probabilities: 1/2 + x sqrt(8 - x^2) / 8 between -2 and 2, constant outside.
+        var x = engine.TensorClamp(logits, NumOps.FromDouble(-2.0), NumOps.FromDouble(2.0));
+        var root = engine.TensorSqrt(engine.ScalarMinusTensor(NumOps.FromDouble(8.0), engine.TensorSquare(x)));
+        return engine.TensorAddScalar(
+            engine.TensorMultiplyScalar(engine.TensorMultiply(x, root), NumOps.FromDouble(0.125)), NumOps.FromDouble(0.5));
     }
 }

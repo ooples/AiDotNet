@@ -57,6 +57,7 @@ public static class OptimizerFactory<T, TInput, TOutput>
         Register(OptimizerType.AMSGrad, typeof(AMSGradOptimizer<T, TInput, TOutput>));
         Register(OptimizerType.Nadam, typeof(NadamOptimizer<T, TInput, TOutput>));
         Register(OptimizerType.RAdam, typeof(RAdamOptimizer<T, TInput, TOutput>));
+        Register(OptimizerType.QHAdam, typeof(QHAdamOptimizer<T, TInput, TOutput>));
         Register(OptimizerType.AdaMax, typeof(AdaMaxOptimizer<T, TInput, TOutput>), OptimizerType.Adamax);
 
         // Other adaptive methods.

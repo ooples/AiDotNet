@@ -26590,8 +26590,6 @@ override AiDotNet.NeuralNetworks.Tabular.GhostBatchNormalization<T>.ResetState()
 override AiDotNet.NeuralNetworks.Tabular.GhostBatchNormalization<T>.WriteConstructionState(System.Collections.Generic.Dictionary<string!, string!>! __metadata) -> void
 override AiDotNet.NeuralNetworks.Tabular.GhostBatchNormalization<T>.HasCompleteConstructionObjectState.get -> bool
 override AiDotNet.NeuralNetworks.Tabular.GhostBatchNormalization<T>.WriteConstructionObjects(System.Collections.Generic.Dictionary<string!, object!>! __values) -> void
-AiDotNet.NeuralNetworks.Tabular.NODEBase<T>.GetTrainableTensors() -> System.Collections.Generic.IEnumerable<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
-AiDotNet.NeuralNetworks.Tabular.NODEBase<T>.TrainWithTape(System.Func<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! objective, T learningRate) -> T
 AiDotNet.NeuralNetworks.Tabular.GhostBatchNormalization<T>.OutputAxesFor(int inputRank) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.OutputAxisContract>?
 override AiDotNet.NeuralNetworks.Tabular.GhostBatchNormalization<T>.IsShapePreserving.get -> bool
 override AiDotNet.NeuralNetworks.Tabular.GhostBatchNormalization<T>.AppendDeclaredParameterComponents(System.Collections.Generic.List<AiDotNet.NeuralNetworks.Layers.LayerBase<T>.DeclaredParameterComponent>! components) -> void
@@ -32261,3 +32259,153 @@ override AiDotNet.NeuralNetworks.Layers.TabNetAttentiveEncoderLayer<T>.ResetStat
 override AiDotNet.NeuralNetworks.Layers.TabNetAttentiveEncoderLayer<T>.SupportsTraining.get -> bool
 override AiDotNet.NeuralNetworks.Layers.TabNetAttentiveEncoderLayer<T>.WriteConstructionObjects(System.Collections.Generic.Dictionary<string!, object!>! __values) -> void
 override AiDotNet.NeuralNetworks.Layers.TabNetAttentiveEncoderLayer<T>.WriteConstructionState(System.Collections.Generic.Dictionary<string!, string!>! __metadata) -> void
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.NODEBase<T>
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.NODEBase<T>.Engine.get -> AiDotNet.Tensors.Engines.IEngine!
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.NODEBase<T>.ForwardBackbone(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! features) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.NODEBase<T>.GetFeatureImportance() -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.NODEBase<T>.NODEBase(int numFeatures, AiDotNet.Models.Options.NODEOptions<T>? options = null) -> void
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.NODEBase<T>.TreeOutputDimension.get -> int
+*REMOVED*readonly AiDotNet.NeuralNetworks.Tabular.NODEBase<T>.NumFeatures -> int
+*REMOVED*readonly AiDotNet.NeuralNetworks.Tabular.NODEBase<T>.Options -> AiDotNet.Models.Options.NODEOptions<T>!
+*REMOVED*static readonly AiDotNet.NeuralNetworks.Tabular.NODEBase<T>.NumOps -> AiDotNet.Tensors.Interfaces.INumericOperations<T>!
+*REMOVED*virtual AiDotNet.NeuralNetworks.Tabular.NODEBase<T>.GetExtraTrainableLayers() -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.IParameterSource<T>!>!
+*REMOVED*virtual AiDotNet.NeuralNetworks.Tabular.NODEBase<T>.GetParameters() -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+*REMOVED*virtual AiDotNet.NeuralNetworks.Tabular.NODEBase<T>.ParameterCount.get -> long
+*REMOVED*virtual AiDotNet.NeuralNetworks.Tabular.NODEBase<T>.ResetState() -> void
+*REMOVED*virtual AiDotNet.NeuralNetworks.Tabular.NODEBase<T>.SetParameters(AiDotNet.Tensors.LinearAlgebra.Vector<T>! parameters) -> void
+*REMOVED*virtual AiDotNet.NeuralNetworks.Tabular.NODEBase<T>.UpdateParameters(T learningRate) -> void
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.NODEClassifier<T>
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.NODEClassifier<T>.ComputeAccuracy(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! features, AiDotNet.Tensors.LinearAlgebra.Vector<int>! targets) -> T
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.NODEClassifier<T>.ComputeCrossEntropyLoss(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! probabilities, AiDotNet.Tensors.LinearAlgebra.Vector<int>! targets) -> T
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.NODEClassifier<T>.Forward(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! features) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.NODEClassifier<T>.NODEClassifier(int numFeatures, int numClasses, AiDotNet.Models.Options.NODEOptions<T>? options = null) -> void
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.NODEClassifier<T>.NumClasses.get -> int
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.NODEClassifier<T>.Predict(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! features) -> AiDotNet.Tensors.LinearAlgebra.Vector<int>!
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.NODEClassifier<T>.PredictProbabilities(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! features) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.NODEClassifier<T>.TrainStep(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! features, AiDotNet.Tensors.LinearAlgebra.Vector<int>! targets, T learningRate) -> T
+*REMOVED*override AiDotNet.NeuralNetworks.Tabular.NODEClassifier<T>.ResetState() -> void
+*REMOVED*override AiDotNet.NeuralNetworks.Tabular.NODEClassifier<T>.UpdateParameters(T learningRate) -> void
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.NODERegression<T>
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.NODERegression<T>.ComputeMAELoss(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! predictions, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! targets) -> T
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.NODERegression<T>.ComputeMSELoss(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! predictions, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! targets) -> T
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.NODERegression<T>.ComputeR2Score(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! features, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! targets) -> T
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.NODERegression<T>.ComputeRMSE(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! features, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! targets) -> T
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.NODERegression<T>.Forward(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! features) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.NODERegression<T>.NODERegression(int numFeatures, int outputDimension = 1, AiDotNet.Models.Options.NODEOptions<T>? options = null) -> void
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.NODERegression<T>.OutputDimension.get -> int
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.NODERegression<T>.Predict(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! features) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.NODERegression<T>.TrainStep(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! features, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! targets, T learningRate) -> T
+*REMOVED*override AiDotNet.NeuralNetworks.Tabular.NODERegression<T>.ResetState() -> void
+*REMOVED*override AiDotNet.NeuralNetworks.Tabular.NODERegression<T>.UpdateParameters(T learningRate) -> void
+*REMOVED*AiDotNet.Models.Options.NODEOptions<T>.DropoutRate.get -> double
+*REMOVED*AiDotNet.Models.Options.NODEOptions<T>.DropoutRate.set -> void
+*REMOVED*AiDotNet.Models.Options.NODEOptions<T>.EntmaxAlpha.get -> double
+*REMOVED*AiDotNet.Models.Options.NODEOptions<T>.EntmaxAlpha.set -> void
+*REMOVED*AiDotNet.Models.Options.NODEOptions<T>.HiddenActivation.get -> AiDotNet.Interfaces.IActivationFunction<T>?
+*REMOVED*AiDotNet.Models.Options.NODEOptions<T>.HiddenActivation.set -> void
+*REMOVED*AiDotNet.Models.Options.NODEOptions<T>.HiddenVectorActivation.get -> AiDotNet.Interfaces.IVectorActivationFunction<T>?
+*REMOVED*AiDotNet.Models.Options.NODEOptions<T>.HiddenVectorActivation.set -> void
+*REMOVED*AiDotNet.Models.Options.NODEOptions<T>.InitScale.get -> double
+*REMOVED*AiDotNet.Models.Options.NODEOptions<T>.InitScale.set -> void
+*REMOVED*AiDotNet.Models.Options.NODEOptions<T>.NumLeaves.get -> int
+*REMOVED*AiDotNet.Models.Options.NODEOptions<T>.Temperature.get -> double
+*REMOVED*AiDotNet.Models.Options.NODEOptions<T>.Temperature.set -> void
+*REMOVED*AiDotNet.Models.Options.NODEOptions<T>.TreeOutputDimension.get -> int
+*REMOVED*AiDotNet.Models.Options.NODEOptions<T>.UseBatchNorm.get -> bool
+*REMOVED*AiDotNet.Models.Options.NODEOptions<T>.UseBatchNorm.set -> void
+*REMOVED*AiDotNet.Models.Options.NODEOptions<T>.UseFeaturePreprocessing.get -> bool
+*REMOVED*AiDotNet.Models.Options.NODEOptions<T>.UseFeaturePreprocessing.set -> void
+AiDotNet.Models.Options.NODEOptions<T>.AveragedCheckpoints.get -> int
+AiDotNet.Models.Options.NODEOptions<T>.AveragedCheckpoints.set -> void
+AiDotNet.Models.Options.NODEOptions<T>.Beta1.get -> double
+AiDotNet.Models.Options.NODEOptions<T>.Beta1.set -> void
+AiDotNet.Models.Options.NODEOptions<T>.Beta2.get -> double
+AiDotNet.Models.Options.NODEOptions<T>.Beta2.set -> void
+AiDotNet.Models.Options.NODEOptions<T>.CategoricalEmbeddingDimensions.get -> int[]?
+AiDotNet.Models.Options.NODEOptions<T>.CategoricalEmbeddingDimensions.set -> void
+AiDotNet.Models.Options.NODEOptions<T>.CheckpointInterval.get -> int
+AiDotNet.Models.Options.NODEOptions<T>.CheckpointInterval.set -> void
+AiDotNet.Models.Options.NODEOptions<T>.ChoiceFunction.get -> AiDotNet.Enums.ObliviousTreeChoiceFunction
+AiDotNet.Models.Options.NODEOptions<T>.ChoiceFunction.set -> void
+AiDotNet.Models.Options.NODEOptions<T>.Clone() -> AiDotNet.Models.Options.NODEOptions<T>!
+AiDotNet.Models.Options.NODEOptions<T>.InputDropoutRate.get -> double
+AiDotNet.Models.Options.NODEOptions<T>.InputDropoutRate.set -> void
+AiDotNet.Models.Options.NODEOptions<T>.LearningRate.get -> double
+AiDotNet.Models.Options.NODEOptions<T>.LearningRate.set -> void
+AiDotNet.Models.Options.NODEOptions<T>.MaxFeatures.get -> int?
+AiDotNet.Models.Options.NODEOptions<T>.MaxFeatures.set -> void
+AiDotNet.Models.Options.NODEOptions<T>.NODEOptions(AiDotNet.Models.Options.NODEOptions<T>! other) -> void
+AiDotNet.Models.Options.NODEOptions<T>.Nu1.get -> double
+AiDotNet.Models.Options.NODEOptions<T>.Nu1.set -> void
+AiDotNet.Models.Options.NODEOptions<T>.Nu2.get -> double
+AiDotNet.Models.Options.NODEOptions<T>.Nu2.set -> void
+AiDotNet.Models.Options.NODEOptions<T>.NumLayers.get -> int
+AiDotNet.Models.Options.NODEOptions<T>.NumLayers.set -> void
+AiDotNet.Models.Options.NODEOptions<T>.ThresholdInitBeta.get -> double
+AiDotNet.Models.Options.NODEOptions<T>.ThresholdInitBeta.set -> void
+AiDotNet.Models.Options.NODEOptions<T>.ThresholdInitCutoff.get -> double
+AiDotNet.Models.Options.NODEOptions<T>.ThresholdInitCutoff.set -> void
+AiDotNet.Models.Options.NODEOptions<T>.TreeOutputDimension.get -> int?
+override AiDotNet.Models.Options.NODEOptions<T>.Validate(int columnCount) -> void
+AiDotNet.Enums.ObliviousTreeChoiceFunction.Sparsemax = 2 -> AiDotNet.Enums.ObliviousTreeChoiceFunction
+AiDotNet.Enums.OptimizerKind.QHAdam = 19 -> AiDotNet.Enums.OptimizerKind
+AiDotNet.Enums.OptimizerType.QHAdam = 54 -> AiDotNet.Enums.OptimizerType
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.NODENetwork<T>.NumLeaves.get -> int
+AiDotNet.NeuralNetworks.Tabular.NODENetwork<T>.InitializeFrom(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! rows) -> void
+AiDotNet.NeuralNetworks.Tabular.NODENetwork<T>.AverageCheckpoints() -> int
+override AiDotNet.NeuralNetworks.Tabular.NODENetwork<T>.OnTrainingStepStarting(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! target) -> void
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultNODELayers(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, int numFeatures = 50, int numTrees = 20, int treeDepth = 6, int treeOutputDim = 3, int outputSize = 1, bool useBatchNorm = true, double dropoutRate = 0) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultNODELayers(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.Models.Options.NODEOptions<T>? options = null) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+AiDotNet.NeuralNetworks.Layers.ObliviousTreeBlockLayer<T>
+AiDotNet.NeuralNetworks.Layers.ObliviousTreeBlockLayer<T>.ObliviousTreeBlockLayer(int featureCount, int outputCount = 1, int treeCount = 2048, int depth = 6, int treeOutputDimension = 3, int layerCount = 1, int maxFeatures = 0, double inputDropoutRate = 0, AiDotNet.Enums.ObliviousTreeChoiceFunction choiceFunction = AiDotNet.Enums.ObliviousTreeChoiceFunction.Entmax15, double thresholdInitBeta = 1, double thresholdInitCutoff = 1) -> void
+override AiDotNet.NeuralNetworks.Layers.ObliviousTreeBlockLayer<T>.CanRestoreBufferField(string! name) -> bool
+override AiDotNet.NeuralNetworks.Layers.ObliviousTreeBlockLayer<T>.GetRegisteredBuffers() -> System.Collections.Generic.IReadOnlyList<(string! Name, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! Tensor)>!
+override AiDotNet.NeuralNetworks.Layers.ObliviousTreeBlockLayer<T>.TryRestoreBufferField(string! name, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! tensor) -> bool
+AiDotNet.NeuralNetworks.Layers.ObliviousTreeBlockLayer<T>.OutputAxesFor(int inputRank) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.OutputAxisContract>?
+override AiDotNet.NeuralNetworks.Layers.ObliviousTreeBlockLayer<T>.AppendDeclaredParameterComponents(System.Collections.Generic.List<AiDotNet.NeuralNetworks.Layers.LayerBase<T>.DeclaredParameterComponent>! components) -> void
+override AiDotNet.NeuralNetworks.Layers.ObliviousTreeBlockLayer<T>.DeclaredSubLayerShapes() -> System.Collections.Generic.IReadOnlyList<(AiDotNet.NeuralNetworks.Layers.LayerBase<T>? Child, AiDotNet.Tensors.LinearAlgebra.TensorShape InputShape)>!
+override AiDotNet.NeuralNetworks.Layers.ObliviousTreeBlockLayer<T>.EnsureInitialized() -> void
+override AiDotNet.NeuralNetworks.Layers.ObliviousTreeBlockLayer<T>.ForwardTraced(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.NeuralNetworks.Layers.ObliviousTreeBlockLayer<T>.GetSubLayers() -> System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>!
+override AiDotNet.NeuralNetworks.Layers.ObliviousTreeBlockLayer<T>.HasCompleteConstructionObjectState.get -> bool
+override AiDotNet.NeuralNetworks.Layers.ObliviousTreeBlockLayer<T>.HasDeclaredSubLayerStructure.get -> bool
+override AiDotNet.NeuralNetworks.Layers.ObliviousTreeBlockLayer<T>.ResetState() -> void
+override AiDotNet.NeuralNetworks.Layers.ObliviousTreeBlockLayer<T>.SupportsTraining.get -> bool
+override AiDotNet.NeuralNetworks.Layers.ObliviousTreeBlockLayer<T>.WriteConstructionObjects(System.Collections.Generic.Dictionary<string!, object!>! __values) -> void
+override AiDotNet.NeuralNetworks.Layers.ObliviousTreeBlockLayer<T>.WriteConstructionState(System.Collections.Generic.Dictionary<string!, string!>! __metadata) -> void
+AiDotNet.Models.Options.QHAdamOptimizerOptions<T, TInput, TOutput>
+AiDotNet.Models.Options.QHAdamOptimizerOptions<T, TInput, TOutput>.BatchSize.get -> int
+AiDotNet.Models.Options.QHAdamOptimizerOptions<T, TInput, TOutput>.BatchSize.set -> void
+AiDotNet.Models.Options.QHAdamOptimizerOptions<T, TInput, TOutput>.Beta1.get -> double
+AiDotNet.Models.Options.QHAdamOptimizerOptions<T, TInput, TOutput>.Beta1.set -> void
+AiDotNet.Models.Options.QHAdamOptimizerOptions<T, TInput, TOutput>.Beta2.get -> double
+AiDotNet.Models.Options.QHAdamOptimizerOptions<T, TInput, TOutput>.Beta2.set -> void
+AiDotNet.Models.Options.QHAdamOptimizerOptions<T, TInput, TOutput>.Epsilon.get -> double
+AiDotNet.Models.Options.QHAdamOptimizerOptions<T, TInput, TOutput>.Epsilon.set -> void
+AiDotNet.Models.Options.QHAdamOptimizerOptions<T, TInput, TOutput>.LearningRateDecreaseFactor.get -> double
+AiDotNet.Models.Options.QHAdamOptimizerOptions<T, TInput, TOutput>.LearningRateDecreaseFactor.set -> void
+AiDotNet.Models.Options.QHAdamOptimizerOptions<T, TInput, TOutput>.LearningRateIncreaseFactor.get -> double
+AiDotNet.Models.Options.QHAdamOptimizerOptions<T, TInput, TOutput>.LearningRateIncreaseFactor.set -> void
+AiDotNet.Models.Options.QHAdamOptimizerOptions<T, TInput, TOutput>.QHAdamOptimizerOptions() -> void
+AiDotNet.Models.Options.QHAdamOptimizerOptions<T, TInput, TOutput>.QHAdamOptimizerOptions(AiDotNet.Models.Options.QHAdamOptimizerOptions<T, TInput, TOutput>! other) -> void
+AiDotNet.Optimizers.QHAdamOptimizer<T, TInput, TOutput>
+AiDotNet.Optimizers.QHAdamOptimizer<T, TInput, TOutput>.QHAdamOptimizer(AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>? model, AiDotNet.Models.Options.QHAdamOptimizerOptions<T, TInput, TOutput>? options = null) -> void
+override AiDotNet.Models.Options.QHAdamOptimizerOptions<T, TInput, TOutput>.InitialLearningRate.get -> double
+override AiDotNet.Models.Options.QHAdamOptimizerOptions<T, TInput, TOutput>.InitialLearningRate.set -> void
+override AiDotNet.Models.Options.QHAdamOptimizerOptions<T, TInput, TOutput>.MaxLearningRate.get -> double
+override AiDotNet.Models.Options.QHAdamOptimizerOptions<T, TInput, TOutput>.MaxLearningRate.set -> void
+override AiDotNet.Models.Options.QHAdamOptimizerOptions<T, TInput, TOutput>.MinLearningRate.get -> double
+override AiDotNet.Models.Options.QHAdamOptimizerOptions<T, TInput, TOutput>.MinLearningRate.set -> void
+override AiDotNet.Optimizers.QHAdamOptimizer<T, TInput, TOutput>.GenerateGradientCacheKey(AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>! model, TInput X, TOutput y) -> string!
+override AiDotNet.Optimizers.QHAdamOptimizer<T, TInput, TOutput>.GetOptions() -> AiDotNet.Models.Options.OptimizationAlgorithmOptions<T, TInput, TOutput>!
+override AiDotNet.Optimizers.QHAdamOptimizer<T, TInput, TOutput>.InitializeAdaptiveParameters() -> void
+override AiDotNet.Optimizers.QHAdamOptimizer<T, TInput, TOutput>.Optimize(AiDotNet.Models.Inputs.OptimizationInputData<T, TInput, TOutput>! inputData) -> AiDotNet.Models.Results.OptimizationResult<T, TInput, TOutput>!
+override AiDotNet.Optimizers.QHAdamOptimizer<T, TInput, TOutput>.RegisterGeneratedState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.Optimizers.QHAdamOptimizer<T, TInput, TOutput>.StepCore(AiDotNet.Tensors.Engines.Autodiff.TapeStepContext<T>! context) -> void
+override AiDotNet.Optimizers.QHAdamOptimizer<T, TInput, TOutput>.SupportsModelOwnStep.get -> bool
+override AiDotNet.Optimizers.QHAdamOptimizer<T, TInput, TOutput>.UpdateAdaptiveParameters(AiDotNet.Models.OptimizationStepData<T, TInput, TOutput>! currentStepData, AiDotNet.Models.OptimizationStepData<T, TInput, TOutput>! previousStepData) -> void
+override AiDotNet.Optimizers.QHAdamOptimizer<T, TInput, TOutput>.UpdateSolution(AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>! currentSolution, AiDotNet.Tensors.LinearAlgebra.Vector<T>! gradient) -> AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>!
+AiDotNet.Models.Options.QHAdamOptimizerOptions<T, TInput, TOutput>.Nu1.get -> double
+AiDotNet.Models.Options.QHAdamOptimizerOptions<T, TInput, TOutput>.Nu1.set -> void
+AiDotNet.Models.Options.QHAdamOptimizerOptions<T, TInput, TOutput>.Nu2.get -> double
+AiDotNet.Models.Options.QHAdamOptimizerOptions<T, TInput, TOutput>.Nu2.set -> void

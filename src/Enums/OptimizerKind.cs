@@ -92,4 +92,8 @@ public enum OptimizerKind
     /// <summary>ScaledAdam: Adam scaled by each tensor's rms, learning each tensor's scale (k2-fsa icefall).</summary>
     /// <remarks>GPT-SoVITS trains its text-to-semantic model with it (AR/modules/optim.py).</remarks>
     ScaledAdam,
+
+    /// <summary>Quasi-hyperbolic Adam, which mixes the average gradient with the current one (Ma and Yarats 2019).</summary>
+    /// <remarks>NODE trains with it (Popov et al. 2019, section 3.4).</remarks>
+    QHAdam,
 }

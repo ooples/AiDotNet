@@ -12,10 +12,11 @@ internal enum TabularFamily
     TabTransformer,
     Saint,
     TabNet,
+    Node,
 }
 
 /// <summary>
-/// The "ft-transformer", "autoint", "gandalf", "tab-transformer", "saint" and "tabnet" rows: the shipped tabular networks at their papers' settings on a table
+/// The "ft-transformer", "autoint", "gandalf", "tab-transformer", "saint", "tabnet" and "node" rows: the shipped tabular networks at their papers' settings on a table
 /// shaped like the Adult data set, six numeric columns and then eight categorical ones, two classes. pytorch/tabular.py
 /// holds the twins, which test_tabular_twins.py checks against the reference values the networks' own tests use.
 /// </summary>
@@ -53,6 +54,8 @@ internal sealed class AiDotNetTabularModel(int seed, TabularFamily family) : AiD
                 new SAINTOptions<float> { CategoricalCardinalities = Categories, MaxGradNorm = 1.0 }),
             TabularFamily.TabNet => new TabNetNetwork<float>(architecture,
                 new TabNetOptions<float> { CategoricalCardinalities = Categories, MaxGradNorm = 1.0 }),
+            TabularFamily.Node => new NODENetwork<float>(architecture,
+                new NODEOptions<float> { CategoricalCardinalities = Categories, MaxGradNorm = 1.0, CheckpointInterval = 0 }),
             _ => throw new ArgumentOutOfRangeException(nameof(family), family, null),
         };
     }

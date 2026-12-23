@@ -444,5 +444,69 @@ class TabNet(TableModel):
             yield self.head.bias
 
 
+
+class Entmax15(torch.autograd.Function):
+    """1.5-entmax over the last dimension (Peters et al. 2019) with its published gradient."""
+
+    @staticmethod
+    def forward(ctx, scores):
+        z = (scores - scores.amax(-1, keepdim=True)) / 2
+        ordered = z.sort(dim=-1, descending=True).values
+        ranks = torch.arange(1, z.shape[-1] + 1, device=z.device, dtype=z.dtype)
+        mean = ordered.cumsum(-1) / ranks
+        spread = ranks * (ordered.square().cumsum(-1) / ranks - mean.square())
+        threshold = mean - ((1 - spread) / ranks).clamp(min=0).sqrt()
+        size = (threshold <= ordered).sum(-1, keepdim=True)
+        root = (z - threshold.gather(-1, size - 1)).clamp(min=0)
+        ctx.save_for_backward(root)
+        return root.square()
+
+    @staticmethod
+    def backward(ctx, gradient):
+        root, = ctx.saved_tensors
+        scaled = gradient * root
+        return scaled - root * scaled.sum(-1, keepdim=True) / root.sum(-1, keepdim=True)
+
+
+class Node(TableModel):
+    """NODE (Popov et al. 2019) with the paper's default architecture: one layer of 2048 trees of depth six. The authors' own
+    layer writes the leaf shares as one product over all levels; this doubles them level by level, which is less work."""
+
+    def __init__(self, columns=14, categorical=tuple(range(6, 14)), cardinalities=ADULT_CATEGORIES, outputs=2, trees=2048, depth=6,
+                 channels=3, layers=1, max_features=None, widths=None) -> None:
+        super().__init__(columns, categorical, cardinalities)
+        widths = widths if widths is not None else [min(50, (count + 1) // 2) for count in self.cardinalities]
+        self.tables = nn.ModuleList(nn.Embedding(count, width) for count, width in zip(self.cardinalities, widths))
+        self.own = columns - len(self.cardinalities) + sum(widths)
+        self.outputs, self.trees, self.depth, self.channels = outputs, trees, depth, channels
+        self.inputs = [min(self.own + i * trees * channels, max_features or 1 << 60) for i in range(layers)]
+        self.choices = nn.ParameterList(torch.rand(trees * depth, count) for count in self.inputs)
+        self.thresholds = nn.ParameterList(torch.zeros(1, trees * depth) for _ in self.inputs)
+        self.temperatures = nn.ParameterList(torch.zeros(1, trees * depth) for _ in self.inputs)
+        self.leaves = nn.ParameterList(torch.randn(trees, 1 << depth, channels) for _ in self.inputs)
+
+    def scores(self, x: torch.Tensor) -> torch.Tensor:
+        numbers, codes = self.split(x)
+        rows = torch.cat([numbers, *(table(codes[:, i]) for i, table in enumerate(self.tables))], 1)
+        earlier, total = rows[:, :0], 0.0
+        for count, choice, threshold, temperature, leaves in zip(self.inputs, self.choices, self.thresholds, self.temperatures, self.leaves):
+            features = torch.cat([rows, earlier[:, earlier.shape[1] - (count - self.own):]], 1)
+            distance = ((features @ Entmax15.apply(choice).T - threshold) * (-temperature).exp()).clamp(-2, 2)
+            over = (0.5 + distance * (8 - distance.square()).sqrt() / 8).view(-1, self.trees, self.depth).transpose(0, 1)
+            shares = torch.stack([over[..., 0], 1 - over[..., 0]], -1)
+            for level in range(1, self.depth):
+                upper = shares * over[..., level:level + 1]
+                shares = torch.cat([upper, shares - upper], -1)
+            trees = shares @ leaves
+            total = total + trees[..., :self.outputs].sum(0)
+            earlier = torch.cat([earlier, trees.transpose(0, 1).flatten(1)], 1)
+        return total / (self.trees * len(self.inputs))
+
+    def library_order(self):
+        yield from (table.weight for table in self.tables)
+        for parts in zip(self.choices, self.thresholds, self.temperatures, self.leaves):
+            yield from parts
+
+
 TABULAR_MODELS = {"ft-transformer": FTTransformer, "autoint": AutoInt, "gandalf": Gandalf, "tab-transformer": TabTransformer, "saint": Saint,
-                  "tabnet": TabNet}
+                  "tabnet": TabNet, "node": Node}

@@ -777,4 +777,15 @@ public enum OptimizerType
     /// </para>
     /// </remarks>
     Muon,
+
+    /// <summary>
+    /// Quasi-hyperbolic Adam, whose step mixes the average gradient with the current one.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// <b>For Beginners:</b> Adam follows the average of the recent gradients. QHAdam also listens to the newest one, so it
+    /// reacts faster when the slope changes.
+    /// </para>
+    /// </remarks>
+    QHAdam
 }

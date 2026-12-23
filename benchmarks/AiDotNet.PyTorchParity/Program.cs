@@ -703,6 +703,7 @@ internal sealed class AiDotNetTensorBackend(int seed, HifiBenchmarkFixture? hifi
         "tab-transformer" => new AiDotNetTabularModel(seed, TabularFamily.TabTransformer),
         "saint" => new AiDotNetTabularModel(seed, TabularFamily.Saint),
         "tabnet" => new AiDotNetTabularModel(seed, TabularFamily.TabNet),
+        "node" => new AiDotNetTabularModel(seed, TabularFamily.Node),
         _ => throw new ArgumentException($"Unknown model '{model}'.")
     };
 }
