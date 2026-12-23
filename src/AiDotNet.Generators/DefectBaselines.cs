@@ -1511,7 +1511,6 @@ internal static class DefectBaselines
             "global::AiDotNet.Video.Understanding.InternVideo2<T>",
             "global::AiDotNet.Video.Understanding.VideoCLIP<T>",
             "global::AiDotNet.VisionLanguage.Document.DocPedia<T>",
-            "global::AiDotNet.VisionLanguage.Document.GOTOCR2<T>",
             "global::AiDotNet.VisionLanguage.Document.MPLUGDocOwl15<T>",
             "global::AiDotNet.VisionLanguage.Document.MPLUGDocOwl2<T>",
             "global::AiDotNet.VisionLanguage.Document.MPLUGDocOwl<T>",

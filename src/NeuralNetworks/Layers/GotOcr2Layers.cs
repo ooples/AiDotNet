@@ -5,6 +5,7 @@ using AiDotNet.Enums;
 using AiDotNet.Interfaces;
 using AiDotNet.Tensors.Engines;
 using AiDotNet.Tensors.LinearAlgebra;
+using AiDotNet.TextToSpeech.CodecBased;
 
 namespace AiDotNet.NeuralNetworks.Layers;
 
@@ -84,7 +85,7 @@ public partial class SamViTDetEncoderLayer<T> : LayerBase<T>, IShapeContract
         if (numLayers <= 0) throw new ArgumentOutOfRangeException(nameof(numLayers));
         if (mlpDim <= 0) throw new ArgumentOutOfRangeException(nameof(mlpDim));
         if (windowSize <= 0) throw new ArgumentOutOfRangeException(nameof(windowSize));
-        if (globalEvery < 2 || globalEvery > numLayers)
+        if (globalEvery < 2 || globalEvery > numLayers) throw new ArgumentOutOfRangeException(nameof(globalEvery));
         if (neckChannels <= 0) throw new ArgumentOutOfRangeException(nameof(neckChannels));
         _imageSize = imageSize;
         _patchSize = patchSize;
@@ -129,11 +130,14 @@ public partial class SamViTDetEncoderLayer<T> : LayerBase<T>, IShapeContract
 
     private bool IsGlobal(int layer) => (layer + 1) % _globalEvery == 0;
 
+    // The block's row in the tables of its kind.
+    private int Slot(int layer) => IsGlobal(layer) ? ((layer + 1) / _globalEvery) - 1 : layer - ((layer + 1) / _globalEvery);
+
     /// <summary>Block <paramref name="layer"/>'s height or width table <c>[2S - 1, headDim]</c>.</summary>
     private Tensor<T> RelativeTable(int layer, bool height)
     {
         bool global = IsGlobal(layer);
-        int slot = global ? ((layer + 1) / _globalEvery) - 1 : layer - ((layer + 1) / _globalEvery);
+        int slot = Slot(layer);
         var table = global ? (height ? _relativeGlobalHeight : _relativeGlobalWidth) : (height ? _relativeWindowHeight : _relativeWindowWidth);
         int rows = table.Shape[1], hd = table.Shape[2];
         return Engine.Reshape(Engine.TensorSlice(table, new[] { slot, 0, 0 }, new[] { 1, rows, hd }), new[] { rows, hd });
@@ -281,6 +285,39 @@ public partial class SamViTDetEncoderLayer<T> : LayerBase<T>, IShapeContract
         return metadata;
     }
 
+    /// <summary>Loads the encoder's tensors, named as in Hugging Face's <c>GotOcr2VisionEncoder</c>.</summary>
+    internal void LoadTorchWeights(AiDotNet.ModelLoading.TorchTensorSource source)
+    {
+        int headDim = _dim / _numHeads;
+        void Dense(DenseLayer<T> layer, string name, int inputs, int outputs) =>
+            TorchParameters.Linear(Engine, layer, inputs, outputs, source, name + ".weight", name + ".bias");
+        void Norm(LayerNormalizationLayer<T> layer, string name) =>
+            TorchParameters.LayerNorm(Engine, layer, source, name + ".weight", name + ".bias");
+        TorchParameters.Conv2d(_patchEmbedding, source, "patch_embed.projection.weight", new[] { _dim, 3, _patchSize, _patchSize },
+            "patch_embed.projection.bias");
+        source.CopyTo("pos_embed", new[] { 1, _grid, _grid, _dim }, _absolutePositions);
+        for (int i = 0; i < _numLayers; i++)
+        {
+            string name = $"layers.{i}.";
+            Norm(_norm1[i], name + "layer_norm1");
+            Dense(_qkv[i], name + "attn.qkv", _dim, 3 * _dim);
+            Dense(_proj[i], name + "attn.proj", _dim, _dim);
+            bool global = IsGlobal(i);
+            int rows = (2 * (global ? _grid : _windowSize)) - 1, slot = Slot(i);
+            source.CopyTo(name + "attn.rel_pos_h", new[] { rows, headDim }, global ? _relativeGlobalHeight : _relativeWindowHeight, slot * rows * headDim);
+            source.CopyTo(name + "attn.rel_pos_w", new[] { rows, headDim }, global ? _relativeGlobalWidth : _relativeWindowWidth, slot * rows * headDim);
+            Norm(_norm2[i], name + "layer_norm2");
+            Dense(_fc1[i], name + "mlp.lin1", _dim, _mlpDim);
+            Dense(_fc2[i], name + "mlp.lin2", _mlpDim, _dim);
+        }
+        TorchParameters.Conv2d(_neckConv1, source, "neck.conv1.weight", new[] { _neckChannels, _dim, 1, 1 }, null);
+        Norm(_neckNorm1, "neck.layer_norm1");
+        TorchParameters.Conv2d(_neckConv2, source, "neck.conv2.weight", new[] { _neckChannels, _neckChannels, 3, 3 }, null);
+        Norm(_neckNorm2, "neck.layer_norm2");
+        foreach (var table in new[] { _absolutePositions, _relativeWindowHeight, _relativeWindowWidth, _relativeGlobalHeight, _relativeGlobalWidth })
+            Engine.InvalidatePersistentTensor(table);
+    }
+
     /// <inheritdoc />
     public override void ResetState() { foreach (var layer in SubLayers()) layer.ResetState(); }
 }
@@ -363,173 +400,19 @@ public partial class GotOcr2ProjectorLayer<T> : LayerBase<T>, IShapeContract
         return metadata;
     }
 
+    /// <summary>Loads the projector's tensors, named as in Hugging Face's <c>GotOcr2MultiModalProjector</c>.</summary>
+    internal void LoadTorchWeights(AiDotNet.ModelLoading.TorchTensorSource source)
+    {
+        TorchParameters.Conv2d(_down1, source, "conv_upsampler1.weight", new[] { 2 * _visionChannels, _visionChannels, 3, 3 }, null);
+        TorchParameters.Conv2d(_down2, source, "conv_upsampler2.weight", new[] { _textDim, 2 * _visionChannels, 3, 3 }, null);
+        TorchParameters.Linear(Engine, _projection, _textDim, _textDim, source, "multimodal_projector.weight", "multimodal_projector.bias");
+    }
+
     /// <inheritdoc />
     public override void ResetState()
     {
         _down1.ResetState();
         _down2.ResetState();
         _projection.ResetState();
-    }
-}
-
-/// <summary>
-/// A Qwen-family causal decoder (Bai et al. 2023), the language model of GOT-OCR2: Qwen-0.5B. It reuses the
-/// repository's LLaMA-style pre-RMSNorm blocks (<see cref="PreLNTransformerBlock{T}"/>), with rotary
-/// grouped-query attention (biased q/k/v, as Qwen) and a SiLU-gated feed-forward. The head is tied to the
-/// token embedding.
-/// </summary>
-/// <remarks>
-/// Image embeddings can be spliced into the token sequence at a given offset. GOT-OCR2's prompt reserves
-/// <c>&lt;imgpad&gt;</c> slots for them, and the reference fills them with <c>masked_scatter</c>.
-/// </remarks>
-[LayerCategory(LayerCategory.Attention)]
-[LayerTask(LayerTask.SequenceModeling)]
-[LayerProperty(IsTrainable = true, ChangesShape = true, ExpectedInputRank = 1, Cost = ComputeCost.High, TestInputShape = "5", TestConstructorArgs = "20, 8, 2, 2, 16, 1, 16, 10000.0, 1e-6")]
-[TensorPort("input", TensorPortDirection.Input, LayerInputDomainKind.IntegerIndices, Role = TensorPortRole.TokenIds, MaxExclusiveMember = "_vocabSize")]
-[TensorPort("output", TensorPortDirection.Output, LayerInputDomainKind.Continuous, Role = TensorPortRole.Features)]
-[TensorLayout(TensorAxis.Time, Direction = TensorLayoutDirection.Input, Note = "Token ids.")]
-[TensorLayout(TensorAxis.Time, TensorAxis.Features, Direction = TensorLayoutDirection.Output, Note = "Next-token logits.")]
-[AutoParameters]
-public partial class QwenDecoderLayer<T> : LayerBase<T>, IShapeContract
-{
-    private readonly int _vocabSize;
-    private readonly int _dim;
-    private readonly int _numHeads;
-    private readonly int _numKeyValueHeads;
-    private readonly int _ffnDim;
-    private readonly int _numLayers;
-    private readonly int _maxPositions;
-    private readonly double _ropeTheta;
-    private readonly double _rmsNormEpsilon;
-
-    [TrainableParameter(Role = PersistentTensorRole.Weights)]
-    private Tensor<T> _embedTokens;
-
-    private readonly List<PreLNTransformerBlock<T>> _blocks = new();
-    [SubLayerInput("_dim")] private readonly RMSNormalizationLayer<T> _finalNorm;
-
-    /// <inheritdoc />
-    public override bool SupportsTraining => true;
-
-    public QwenDecoderLayer([LayerState] int vocabSize, [LayerState] int dim, [LayerState] int numHeads,
-        [LayerState] int numKeyValueHeads, [LayerState] int ffnDim, [LayerState] int numLayers,
-        [LayerState] int maxPositions, [LayerState] double ropeTheta, [LayerState] double rmsNormEpsilon)
-        : base(new[] { -1 }, new[] { -1, vocabSize })
-    {
-        if (vocabSize <= 0) throw new ArgumentOutOfRangeException(nameof(vocabSize));
-        if (dim <= 0 || numHeads <= 0 || dim % numHeads != 0 || (dim / numHeads) % 2 != 0)
-            throw new ArgumentException($"dim ({dim}) must split into an even head width over numHeads ({numHeads}).", nameof(numHeads));
-        if (numKeyValueHeads <= 0 || numHeads % numKeyValueHeads != 0)
-            throw new ArgumentException($"numHeads ({numHeads}) must be a multiple of numKeyValueHeads ({numKeyValueHeads}).", nameof(numKeyValueHeads));
-        if (ffnDim <= 0) throw new ArgumentOutOfRangeException(nameof(ffnDim));
-        if (numLayers <= 0) throw new ArgumentOutOfRangeException(nameof(numLayers));
-        if (maxPositions <= 0) throw new ArgumentOutOfRangeException(nameof(maxPositions));
-        if (ropeTheta <= 0) throw new ArgumentOutOfRangeException(nameof(ropeTheta));
-        if (rmsNormEpsilon <= 0) throw new ArgumentOutOfRangeException(nameof(rmsNormEpsilon));
-        _vocabSize = vocabSize;
-        _dim = dim;
-        _numHeads = numHeads;
-        _numKeyValueHeads = numKeyValueHeads;
-        _ffnDim = ffnDim;
-        _numLayers = numLayers;
-        _maxPositions = maxPositions;
-        _ropeTheta = ropeTheta;
-        _rmsNormEpsilon = rmsNormEpsilon;
-
-        // Qwen2PreTrainedModel._init_weights: N(0, initializer_range = 0.02).
-        var random = LayerInitializationSeedScope.NextRandom();
-        _embedTokens = NormalTensor(new[] { vocabSize, dim }, 0.02, random);
-        RegisterTrainableParameter(_embedTokens, PersistentTensorRole.Weights);
-
-        var qwen = AiDotNet.ModelLoading.Pretrained.DecoderOptions<T>.Qwen2;
-        for (int i = 0; i < numLayers; i++)
-        {
-            var attention = new GroupedQueryAttentionLayer<T>(
-                sequenceLength: maxPositions, embeddingDimension: dim, numHeads: numHeads, numKVHeads: numKeyValueHeads,
-                useProjectionBias: qwen.UseAttentionQkvBias, useCausalMask: true);
-            attention.ConfigurePositionalEncoding(PositionalEncodingType.Rotary, ropeTheta, maxPositions);
-            _blocks.Add(new PreLNTransformerBlock<T>(hiddenSize: dim, ffnDim: ffnDim, attention: attention,
-                ffnActivation: qwen.FfnActivation, gated: true));
-        }
-        _finalNorm = new RMSNormalizationLayer<T>(dim, rmsNormEpsilon);
-        foreach (var block in _blocks) RegisterSubLayer(block);
-        RegisterSubLayer(_finalNorm);
-    }
-
-    public int VocabSize => _vocabSize;
-
-    public int Dim => _dim;
-
-    /// <summary>Longest sequence the rotary tables and attention cover.</summary>
-    public int MaxPositions => _maxPositions;
-
-    /// <inheritdoc />
-    public IReadOnlyList<OutputAxisContract>? OutputAxesFor(int inputRank) => inputRank == 1
-        ? new[]
-        {
-            new OutputAxisContract(TensorAxis.Time, AxisRelation.Same(TensorAxis.Time)),
-            new OutputAxisContract(TensorAxis.Features, AxisRelation.Fixed(_vocabSize)),
-        }
-        : null;
-
-    /// <inheritdoc />
-    protected override Tensor<T> ForwardTraced(Tensor<T> input)
-    {
-        if (input.Rank != 1)
-            throw new ArgumentException($"QwenDecoderLayer expects token ids of shape [S]; got rank {input.Rank}.", nameof(input));
-        var ids = new int[input.Shape[0]];
-        for (int i = 0; i < ids.Length; i++) ids[i] = (int)Math.Round(NumOps.ToDouble(input[i]));
-        return Forward(ids, null, 0);
-    }
-
-    internal int ClampToken(int id) => Math.Min(Math.Max(id, 0), _vocabSize - 1);
-
-    /// <summary>
-    /// Logits <c>[S, vocab]</c> for <paramref name="ids"/>. When <paramref name="imageEmbeddings"/> is given,
-    /// its rows replace the embeddings of positions <c>imageStart .. imageStart + K - 1</c>.
-    /// </summary>
-    internal Tensor<T> Forward(IReadOnlyList<int> ids, Tensor<T>? imageEmbeddings, int imageStart)
-    {
-        int s = ids.Count;
-        if (s == 0 || s > _maxPositions)
-            throw new ArgumentException($"The sequence ({s} tokens) must be within 1..{_maxPositions}.", nameof(ids));
-        var x = CvTensorOps<T>.Select(_embedTokens, ids.Select(ClampToken).ToArray(), 0);              // [S, d]
-        if (imageEmbeddings is not null)
-        {
-            int k = imageEmbeddings.Shape[0];
-            if (imageStart < 0 || imageStart + k > s || imageEmbeddings.Shape[1] != _dim)
-                throw new ArgumentException($"{k} image embeddings of width {imageEmbeddings.Shape[1]} do not fit at {imageStart} of a {s}-token, {_dim}-wide sequence.", nameof(imageEmbeddings));
-            var parts = new List<Tensor<T>>();
-            if (imageStart > 0) parts.Add(Engine.TensorSlice(x, new[] { 0, 0 }, new[] { imageStart, _dim }));
-            parts.Add(imageEmbeddings);
-            if (imageStart + k < s) parts.Add(Engine.TensorSlice(x, new[] { imageStart + k, 0 }, new[] { s - imageStart - k, _dim }));
-            x = Engine.TensorConcatenate(parts.ToArray(), 0);
-        }
-        var h = Engine.Reshape(x, new[] { 1, s, _dim });
-        foreach (var block in _blocks) h = block.Forward(h);
-        h = _finalNorm.Forward(Engine.Reshape(h, new[] { s, _dim }));
-        return Engine.TensorMatMul(h, Engine.TensorTranspose(_embedTokens));
-    }
-
-    internal override Dictionary<string, string> GetMetadata()
-    {
-        var metadata = base.GetMetadata();
-        metadata["VocabSize"] = _vocabSize.ToString(System.Globalization.CultureInfo.InvariantCulture);
-        metadata["Dim"] = _dim.ToString(System.Globalization.CultureInfo.InvariantCulture);
-        metadata["NumHeads"] = _numHeads.ToString(System.Globalization.CultureInfo.InvariantCulture);
-        metadata["NumKeyValueHeads"] = _numKeyValueHeads.ToString(System.Globalization.CultureInfo.InvariantCulture);
-        metadata["FfnDim"] = _ffnDim.ToString(System.Globalization.CultureInfo.InvariantCulture);
-        metadata["NumLayers"] = _numLayers.ToString(System.Globalization.CultureInfo.InvariantCulture);
-        metadata["MaxPositions"] = _maxPositions.ToString(System.Globalization.CultureInfo.InvariantCulture);
-        metadata["RopeTheta"] = _ropeTheta.ToString("R", System.Globalization.CultureInfo.InvariantCulture);
-        metadata["RmsNormEpsilon"] = _rmsNormEpsilon.ToString("R", System.Globalization.CultureInfo.InvariantCulture);
-        return metadata;
-    }
-
-    /// <inheritdoc />
-    public override void ResetState()
-    {
-        foreach (var block in _blocks) block.ResetState();
-        _finalNorm.ResetState();
     }
 }

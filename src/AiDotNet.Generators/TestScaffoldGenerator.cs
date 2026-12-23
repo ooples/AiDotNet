@@ -13251,7 +13251,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                 // GOT-OCR2 (Wei et al. 2024): SAM ViTDet-B (windowed + global blocks, decomposed relative positions,
                 // conv neck) -> two stride-2 convs -> a Qwen decoder whose ChatML prompt holds one <imgpad> slot per
                 // image token. The IDENTICAL architecture at CI-smoke size: a 128 px page, patch 16 (an 8x8 grid, 4x4
-                // windows, every 2nd block global) and 4 image tokens. The special ids sit just below the image tokens.
+                // windows, every 2nd block global) and 4 image tokens.
                 constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
                     "inputType: AiDotNet.Enums.InputType.ThreeDimensional, " +
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.TextGeneration, " +
@@ -13259,7 +13259,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "new AiDotNet.VisionLanguage.Document.GOTOCR2Options { ImageSize = 128, PatchSize = 16, VisionDim = 16, " +
                     "NumVisionLayers = 2, NumHeads = 2, VisionMlpDim = 32, WindowSize = 4, GlobalAttentionEvery = 2, NeckChannels = 8, " +
                     "DecoderDim = 16, NumDecoderLayers = 1, DecoderHeads = 2, DecoderKeyValueHeads = 1, DecoderFeedForwardDim = 32, " +
-                    "VocabSize = 64, EndOfTextTokenId = 58, ImStartTokenId = 59, ImEndTokenId = 60, MaxSequenceLength = 160, " +
+                    "VocabSize = 64, MaxSequenceLength = 160, " +
                     "MaxGenerationLength = 4, DropoutRate = 0.0 })";
             }
             else if ((model.ClassName is "Surya" or "MPLUGDocOwl" or "MPLUGDocOwl15"

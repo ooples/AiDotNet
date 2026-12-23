@@ -1786,7 +1786,6 @@ internal static class OptionsFidelityBaselines
             "AiDotNet.Video.Options.XMemOptions",
             "AiDotNet.Video.Options.XVFIOptions",
             "AiDotNet.VisionLanguage.Document.DocPediaOptions",
-            "AiDotNet.VisionLanguage.Document.GOTOCR2Options",
             "AiDotNet.VisionLanguage.Document.MPLUGDocOwl15Options",
             "AiDotNet.VisionLanguage.Document.MPLUGDocOwl2Options",
             "AiDotNet.VisionLanguage.Document.MPLUGDocOwlOptions",

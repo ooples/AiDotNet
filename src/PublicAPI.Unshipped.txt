@@ -22179,7 +22179,6 @@ AiDotNet.Classification.Boosting.HistGradientBoostingClassifier<T>.NJobs.set -> 
 override AiDotNet.Classification.Ensemble.RandomForestClassifier<T>.PredictProbabilities(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>!
 override AiDotNet.Audio.Fingerprinting.CLAPModel<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 override AiDotNet.NeuralNetworks.WGANGP<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
-override AiDotNet.VisionLanguage.Document.GOTOCR2<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 AiDotNet.Safety.Watermarking.TreeRingWatermarker<T>
 AiDotNet.Safety.Watermarking.TreeRingWatermarker<T>.Channel.get -> int
 AiDotNet.Safety.Watermarking.TreeRingWatermarker<T>.Detect(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image) -> AiDotNet.Safety.Watermarking.WatermarkResult!
@@ -30568,6 +30567,8 @@ AiDotNet.VisionLanguage.InstructionTuned.Qwen2VLOptions.VisionNumHeads.set -> vo
 override AiDotNet.VisionLanguage.InstructionTuned.Qwen2VL<T>.SupportsParameterMutation.get -> bool
 override AiDotNet.VisionLanguage.VisualChatModelBase<T>.GetNamedLayerActivations(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> System.Collections.Generic.Dictionary<string!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
 override AiDotNet.VisionLanguage.VisualChatModelBase<T>.Deserialize(System.IO.Stream! source) -> void
+override AiDotNet.VisionLanguage.VisualChatModelBase<T>.DeserializeNetworkSpecificData(System.IO.BinaryReader! reader) -> void
+override AiDotNet.VisionLanguage.VisualChatModelBase<T>.SerializeNetworkSpecificData(System.IO.BinaryWriter! writer) -> void
 override AiDotNet.VisionLanguage.VisualChatModelBase<T>.ResolveLazyLayerShapes() -> void
 *REMOVED*AiDotNet.VisionLanguage.InstructionTuned.LLaVANeXT<T>.Chat(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, System.Collections.Generic.IEnumerable<(string! Role, string! Content)>! conversationHistory, string! userMessage) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 *REMOVED*AiDotNet.VisionLanguage.InstructionTuned.LLaVANeXT<T>.DecoderEmbeddingDim.get -> int
@@ -30595,3 +30596,79 @@ override AiDotNet.VisionLanguage.VisualChatModelBase<T>.ResolveLazyLayerShapes()
 *REMOVED*AiDotNet.VisionLanguage.InstructionTuned.Qwen2VLOptions.NumResamplerLayers.set -> void
 *REMOVED*AiDotNet.VisionLanguage.InstructionTuned.Qwen2VLOptions.ResamplerDim.get -> int
 *REMOVED*AiDotNet.VisionLanguage.InstructionTuned.Qwen2VLOptions.ResamplerDim.set -> void
+AiDotNet.VisionLanguage.Document.OcrRequest
+AiDotNet.VisionLanguage.Document.OcrRequest.OcrRequest() -> void
+AiDotNet.VisionLanguage.Document.OcrRequest.Color.get -> string?
+AiDotNet.VisionLanguage.Document.OcrRequest.Color.set -> void
+AiDotNet.VisionLanguage.Document.OcrRequest.CutIntoSquares.get -> bool
+AiDotNet.VisionLanguage.Document.OcrRequest.CutIntoSquares.set -> void
+AiDotNet.VisionLanguage.Document.OcrRequest.FormatOutput.get -> bool?
+AiDotNet.VisionLanguage.Document.OcrRequest.FormatOutput.set -> void
+AiDotNet.VisionLanguage.Document.OcrRequest.MaxSquares.get -> int
+AiDotNet.VisionLanguage.Document.OcrRequest.MaxSquares.set -> void
+AiDotNet.VisionLanguage.Document.OcrRequest.MinSquares.get -> int
+AiDotNet.VisionLanguage.Document.OcrRequest.MinSquares.set -> void
+AiDotNet.VisionLanguage.Document.OcrRequest.Prompt.get -> string?
+AiDotNet.VisionLanguage.Document.OcrRequest.Prompt.set -> void
+AiDotNet.VisionLanguage.Document.OcrRequest.Region.get -> System.Collections.Generic.IReadOnlyList<double>?
+AiDotNet.VisionLanguage.Document.OcrRequest.Region.set -> void
+AiDotNet.VisionLanguage.Document.GOTOCR2<T>.ReadText(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, AiDotNet.VisionLanguage.Document.OcrRequest? request = null, AiDotNet.NeuralNetworks.Generation.TextGenerationOptions? options = null) -> string!
+AiDotNet.VisionLanguage.Document.GOTOCR2<T>.ReadPages(System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! pages, AiDotNet.VisionLanguage.Document.OcrRequest? request = null, AiDotNet.NeuralNetworks.Generation.TextGenerationOptions? options = null) -> string!
+AiDotNet.VisionLanguage.Document.GOTOCR2Options.Pretrained.get -> AiDotNet.ModelLoading.Pretrained.PretrainedSource?
+AiDotNet.VisionLanguage.Document.GOTOCR2Options.Pretrained.set -> void
+AiDotNet.VisionLanguage.Document.GOTOCR2Options.SystemPrompt.get -> string!
+AiDotNet.VisionLanguage.Document.GOTOCR2Options.SystemPrompt.set -> void
+AiDotNet.VisionLanguage.Document.GOTOCR2Options.Tokenizer.get -> AiDotNet.Tokenization.Interfaces.ITokenizer?
+AiDotNet.VisionLanguage.Document.GOTOCR2Options.Tokenizer.set -> void
+*REMOVED*AiDotNet.NeuralNetworks.Layers.QwenDecoderLayer<T>
+*REMOVED*AiDotNet.NeuralNetworks.Layers.QwenDecoderLayer<T>.Dim.get -> int
+*REMOVED*AiDotNet.NeuralNetworks.Layers.QwenDecoderLayer<T>.MaxPositions.get -> int
+*REMOVED*AiDotNet.NeuralNetworks.Layers.QwenDecoderLayer<T>.OutputAxesFor(int inputRank) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.OutputAxisContract>?
+*REMOVED*AiDotNet.NeuralNetworks.Layers.QwenDecoderLayer<T>.QwenDecoderLayer(int vocabSize, int dim, int numHeads, int numKeyValueHeads, int ffnDim, int numLayers, int maxPositions, double ropeTheta, double rmsNormEpsilon) -> void
+*REMOVED*AiDotNet.NeuralNetworks.Layers.QwenDecoderLayer<T>.VocabSize.get -> int
+*REMOVED*AiDotNet.VisionLanguage.Document.GOTOCR2<T>.AnswerDocumentQuestion(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! documentImage, string! question) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.VisionLanguage.Document.GOTOCR2<T>.DecoderEmbeddingDim.get -> int
+*REMOVED*AiDotNet.VisionLanguage.Document.GOTOCR2<T>.ExtractText(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! documentImage) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.VisionLanguage.Document.GOTOCR2<T>.GenerateFromImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, string? prompt = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.VisionLanguage.Document.GOTOCR2<T>.IsOcrFree.get -> bool
+*REMOVED*AiDotNet.VisionLanguage.Document.GOTOCR2<T>.PredictTokens(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, System.Collections.Generic.IReadOnlyList<int>! answer, string? prompt = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.VisionLanguage.Document.GOTOCR2<T>.ReadText(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! documentImage, string? prompt = null) -> string!
+*REMOVED*AiDotNet.VisionLanguage.Document.GOTOCR2<T>.TrainOcr(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, System.Collections.Generic.IReadOnlyList<int>! answerIds, string? prompt = null) -> void
+*REMOVED*AiDotNet.VisionLanguage.Document.GOTOCR2Options.EndOfTextTokenId.get -> int
+*REMOVED*AiDotNet.VisionLanguage.Document.GOTOCR2Options.EndOfTextTokenId.set -> void
+*REMOVED*AiDotNet.VisionLanguage.Document.GOTOCR2Options.ImageEndTokenId.get -> int
+*REMOVED*AiDotNet.VisionLanguage.Document.GOTOCR2Options.ImagePadTokenId.get -> int
+*REMOVED*AiDotNet.VisionLanguage.Document.GOTOCR2Options.ImageStartTokenId.get -> int
+*REMOVED*AiDotNet.VisionLanguage.Document.GOTOCR2Options.ImEndTokenId.get -> int
+*REMOVED*AiDotNet.VisionLanguage.Document.GOTOCR2Options.ImEndTokenId.set -> void
+*REMOVED*AiDotNet.VisionLanguage.Document.GOTOCR2Options.ImStartTokenId.get -> int
+*REMOVED*AiDotNet.VisionLanguage.Document.GOTOCR2Options.ImStartTokenId.set -> void
+*REMOVED*override AiDotNet.NeuralNetworks.Layers.QwenDecoderLayer<T>.AppendDeclaredParameterComponents(System.Collections.Generic.List<AiDotNet.NeuralNetworks.Layers.LayerBase<T>.DeclaredParameterComponent>! components) -> void
+*REMOVED*override AiDotNet.NeuralNetworks.Layers.QwenDecoderLayer<T>.DeclaredParameterTensors() -> System.Collections.Generic.IReadOnlyList<(AiDotNet.Tensors.LinearAlgebra.Tensor<T>? Tensor, AiDotNet.Tensors.Engines.PersistentTensorRole Role)>!
+*REMOVED*override AiDotNet.NeuralNetworks.Layers.QwenDecoderLayer<T>.DeclaredSubLayerShapes() -> System.Collections.Generic.IReadOnlyList<(AiDotNet.NeuralNetworks.Layers.LayerBase<T>? Child, AiDotNet.Tensors.LinearAlgebra.TensorShape InputShape)>!
+*REMOVED*override AiDotNet.NeuralNetworks.Layers.QwenDecoderLayer<T>.EnsureInitialized() -> void
+*REMOVED*override AiDotNet.NeuralNetworks.Layers.QwenDecoderLayer<T>.ForwardTraced(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.NeuralNetworks.Layers.QwenDecoderLayer<T>.GetInputDomain(int[]? inputShape) -> AiDotNet.NeuralNetworks.Layers.LayerInputDomain
+*REMOVED*override AiDotNet.NeuralNetworks.Layers.QwenDecoderLayer<T>.GetSubLayers() -> System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*override AiDotNet.NeuralNetworks.Layers.QwenDecoderLayer<T>.GetTrainableParameters() -> System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+*REMOVED*override AiDotNet.NeuralNetworks.Layers.QwenDecoderLayer<T>.GetTrainableParametersUnmaterialized() -> System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+*REMOVED*override AiDotNet.NeuralNetworks.Layers.QwenDecoderLayer<T>.HasCompleteConstructionObjectState.get -> bool
+*REMOVED*override AiDotNet.NeuralNetworks.Layers.QwenDecoderLayer<T>.HasDeclaredSubLayerStructure.get -> bool
+*REMOVED*override AiDotNet.NeuralNetworks.Layers.QwenDecoderLayer<T>.InputPorts.get -> System.Collections.Generic.IReadOnlyList<AiDotNet.NeuralNetworks.Layers.LayerPort!>!
+*REMOVED*override AiDotNet.NeuralNetworks.Layers.QwenDecoderLayer<T>.OutputPorts.get -> System.Collections.Generic.IReadOnlyList<AiDotNet.NeuralNetworks.Layers.LayerPort!>!
+*REMOVED*override AiDotNet.NeuralNetworks.Layers.QwenDecoderLayer<T>.ResetState() -> void
+*REMOVED*override AiDotNet.NeuralNetworks.Layers.QwenDecoderLayer<T>.ReturnPooledParameters() -> void
+*REMOVED*override AiDotNet.NeuralNetworks.Layers.QwenDecoderLayer<T>.SetTrainableParameters(System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! parameters) -> void
+*REMOVED*override AiDotNet.NeuralNetworks.Layers.QwenDecoderLayer<T>.SupportsTraining.get -> bool
+*REMOVED*override AiDotNet.NeuralNetworks.Layers.QwenDecoderLayer<T>.WriteConstructionObjects(System.Collections.Generic.Dictionary<string!, object!>! __values) -> void
+*REMOVED*override AiDotNet.NeuralNetworks.Layers.QwenDecoderLayer<T>.WriteConstructionState(System.Collections.Generic.Dictionary<string!, string!>! __metadata) -> void
+*REMOVED*override AiDotNet.NeuralNetworks.Layers.QwenDecoderLayer<T>.ZeroGrad() -> void
+*REMOVED*override AiDotNet.VisionLanguage.Document.GOTOCR2<T>.CopyGeneratedLayerAliasesTo(AiDotNet.NeuralNetworks.NeuralNetworkBase<T>! destination) -> void
+*REMOVED*override AiDotNet.VisionLanguage.Document.GOTOCR2<T>.DefineTrainingObjectives(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! expected) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Training.TrainingObjective<T>!>?
+*REMOVED*override AiDotNet.VisionLanguage.Document.GOTOCR2<T>.Dispose(bool disposing) -> void
+*REMOVED*override AiDotNet.VisionLanguage.Document.GOTOCR2<T>.GetExtraTrainableLayers() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.Layers.LayerBase<T>?>!
+*REMOVED*override AiDotNet.VisionLanguage.Document.GOTOCR2<T>.GetGeneratedAdditionalLayerGroups() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.GeneratedAdditionalLayerGroup!>!
+*REMOVED*override AiDotNet.VisionLanguage.Document.GOTOCR2<T>.PredictCore(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.VisionLanguage.Document.GOTOCR2<T>.PrepareInputForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.VisionLanguage.Document.GOTOCR2<T>.RebindLayerAliases(System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! previousLayers, System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! replacementLayers) -> void
+*REMOVED*virtual AiDotNet.NeuralNetworks.Layers.QwenDecoderLayer<T>.GetParameterRoles() -> System.Collections.Generic.Dictionary<string!, string!>!
