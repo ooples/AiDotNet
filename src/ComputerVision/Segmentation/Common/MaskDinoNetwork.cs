@@ -238,7 +238,7 @@ internal sealed class MaskDinoNetwork<T>
         TrainingRandom = random;
         Backbone = suppliedBackbone ?? MultiScaleBackbones.Create(engine, layers, configuration.Pixel.Backbone, random);
         _builtBackboneLayers = layers.GetRange(backboneStart, layers.Count - backboneStart);
-        PixelDecoder = new MSDeformAttnPixelDecoder<T>(engine, layers, Backbone.Channels, configuration.Pixel);
+        PixelDecoder = new MSDeformAttnPixelDecoder<T>(engine, layers, Backbone.Channels, configuration.Pixel, configuration.Dropout);
         if (configuration.Uninext is { } u)
         {
             if (configuration.Pixel.MaskFeaturePyramid)
@@ -274,7 +274,8 @@ internal sealed class MaskDinoNetwork<T>
         InitializeHeads(random);
         for (int i = 0; i < configuration.DecoderLayers; i++)
             DecoderLayers.Add(new DeformableDecoderLayer<T>(d, configuration.DecoderFeedForward, configuration.Levels,
-                configuration.DecoderHeads, configuration.DecoderPoints));
+                configuration.DecoderHeads, configuration.DecoderPoints, dropout: configuration.Dropout));
+        SetDropoutTraining(false);
     }
 
     public MaskDinoNetworkConfiguration Configuration { get; }
@@ -345,32 +346,15 @@ internal sealed class MaskDinoNetwork<T>
     /// <summary>The decoder's deformable layers (parameter modules).</summary>
     public List<DeformableDecoderLayer<T>> DecoderLayers { get; } = new();
 
-    /// <summary>
-    /// Applies <see cref="MaskDinoNetworkConfiguration.Dropout"/> in the pixel decoder's encoder layers and the decoder
-    /// layers, the masks drawn from <paramref name="random"/>, until the returned scope is disposed: a training forward
-    /// runs inside it, inference outside. With a rate of 0 nothing is drawn.
-    /// </summary>
-    internal TrainingDropoutScope EnterTrainingDropout(Random random)
-        => new(this, Configuration.Dropout > 0 ? new DetrDropout(random ?? throw new ArgumentNullException(nameof(random)), Configuration.Dropout) : null);
+    /// <summary>The dropout layers (<see cref="MaskDinoNetworkConfiguration.Dropout"/>) of the pixel decoder's encoder
+    /// layers and the decoder layers; none at a rate of 0. Each draws its masks from the seed it took at construction.</summary>
+    internal IEnumerable<LayerBase<T>> Dropouts()
+        => PixelDecoder.EncoderLayers.SelectMany(layer => layer.Dropouts()).Concat(DecoderLayers.SelectMany(layer => layer.Dropouts()));
 
-    /// <summary>The scope <see cref="EnterTrainingDropout"/> returns; disposing it turns the dropout off again.</summary>
-    internal sealed class TrainingDropoutScope : IDisposable
+    /// <summary>Turns the dropout on for a training forward, or off (the state outside training) for inference.</summary>
+    internal void SetDropoutTraining(bool training)
     {
-        private readonly MaskDinoNetwork<T> _network;
-
-        internal TrainingDropoutScope(MaskDinoNetwork<T> network, DetrDropout? dropout)
-        {
-            _network = network;
-            Set(dropout);
-        }
-
-        public void Dispose() => Set(null);
-
-        private void Set(DetrDropout? dropout)
-        {
-            foreach (var layer in _network.PixelDecoder.EncoderLayers) layer.Dropout = dropout;
-            foreach (var layer in _network.DecoderLayers) layer.Dropout = dropout;
-        }
+        foreach (var dropout in Dropouts()) dropout.SetTrainingMode(training);
     }
 
     /// <summary>The mask logits' grid for mask features <paramref name="maskFeatures"/>: theirs, or (UNINEXT, whose mask

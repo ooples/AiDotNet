@@ -221,6 +221,59 @@ public class MaskQueryTransformerArchitectureTests
         AssertCountShapeAndTraining(model, configuration.ParameterCount() + configuration.BatchNormStatistics());
     }
 
+    // The deformable encoder and decoder layers' dropout layers take their seeds from the model's construction scope, so
+    // two models built with the same seed draw the same masks: their training-step losses are identical. A model with the
+    // same seed and a negligible rate builds the same weights (the dropout layers draw the same seeds) and gives another
+    // loss, so the masks are applied.
+    [Theory]
+    [InlineData("MaskDINO")]
+    [InlineData("UNINEXT")]
+    [InlineData("MixedQueryTransformer")]
+    public void DropRate_SameSeed_GivesIdenticalTrainingLosses(string name)
+    {
+        double Loss(double dropRate)
+        {
+            var x = Image(3);
+            var y = Target();
+            switch (name)
+            {
+                case "MaskDINO":
+                {
+                    var model = new MaskDINO<double>(Arch(), options: new MaskDINOOptions
+                    {
+                        NumClasses = Classes, ArchitectureOverride = TinyMaskDino(TinyResNet(), 6, 0, false), Seed = 7, DropRate = dropRate,
+                    });
+                    model.SetTrainingMode(true);
+                    return model.SetPredictionLoss(x, y).ToArray()[0];
+                }
+                case "UNINEXT":
+                {
+                    var model = new UNINEXT<double>(Arch(), options: new UNINEXTOptions
+                    {
+                        NumClasses = Classes, ArchitectureOverride = TinyUninext(), Seed = 7, DropRate = dropRate,
+                    });
+                    model.SetTrainingMode(true);
+                    return model.SetPredictionLoss(x, y).ToArray()[0];
+                }
+                default:
+                {
+                    var model = new MixedQueryTransformer<double>(Arch(), options: new MixedQueryTransformerOptions
+                    {
+                        NumClasses = Classes, ArchitectureOverride = TinyMaskDino(TinySwin(), 4, 2, false) with { TextDim = 12 }, Seed = 7,
+                        DropRate = dropRate,
+                    });
+                    model.SetTrainingMode(true);
+                    return model.SetPredictionLoss(x, y).ToArray()[0];
+                }
+            }
+        }
+
+        double first = Loss(0.3), second = Loss(0.3), negligible = Loss(1e-12);
+        Assert.False(double.IsNaN(first) || double.IsInfinity(first));
+        Assert.Equal(first, second);
+        Assert.NotEqual(first, negligible);
+    }
+
     [Fact]
     public void UNINEXT_TextEncoderPrompts_TrainAndSegmentFromExpression()
     {

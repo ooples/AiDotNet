@@ -85,31 +85,38 @@ internal static class MaskDinoSetLoss
     /// <see cref="MaskDinoNetwork{T}.TrainingRandom"/>, and the decoder runs with the encoder output and the denoising
     /// queries. UNINEXT's network retrieves by <paramref name="prompts"/> <c>[B, L, Dl]</c> (one per class, or the tokens of
     /// the class-name caption laid out by <paramref name="layout"/>), fused with the image first. With
-    /// <paramref name="training"/>, the encoder and decoder layers apply the configuration's dropout, its masks drawn from
-    /// the same generator.
+    /// <paramref name="training"/>, the encoder and decoder layers apply the configuration's dropout, each dropout layer
+    /// drawing its masks from its own construction seed; it is off again when the loss returns.
     /// </summary>
     internal static Tensor<T> Loss<T>(MaskDinoNetwork<T> network, Tensor<T> image, Tensor<T> target, int classes, int? ignoreIndex,
         MaskDinoLossWeights weights, Tensor<T>? prompts = null, PromptTokens<T>? layout = null, bool training = false)
     {
         var random = network.TrainingRandom;
-        using var dropout = training ? network.EnterTrainingDropout(random) : null;
-        // Training reads the token logits (the class map scores classes in inference only): loss_labelsVL's
-        // token_sigmoid_binary_focal_loss against the positive map (uninext/models/deformable_detr/deformable_detr.py
-        // loss_labelsVL, segmentation.py token_sigmoid_binary_focal_loss).
-        var tokenLayout = layout is { ClassMap: not null } ? TokenTargets.Create(layout) : null;
-        var decodeLayout = tokenLayout is null ? layout : new PromptTokens<T>(layout?.Mask ?? throw new InvalidOperationException(), null);
-        var (maskFeatures, levels, fused) = network.Encode(image, prompts, random, decodeLayout);
-        var (maskHeight, maskWidth) = network.MaskLogitSize(maskFeatures);
-        var truth = Targets<T>.Create(target, classes, maskFeatures.Shape[0], maskHeight, maskWidth, ignoreIndex, weights);
-        var c = network.Configuration;
-        var labels = truth.Segments.Select(s => s.Classes).ToArray();
-        var denoising = c.DenoisingQueries <= 0 ? null
-            : c.Uninext is not null
-                ? MaskDinoDenoising.CreateContrastive(labels, truth.Boxes, c.DenoisingQueries, UninextBoxNoiseScale, random.NextDouble, random.Next)
-                : MaskDinoDenoising.Create(labels, truth.Boxes, c.Classes, c.DenoisingQueries, MaskDinoDenoising.DefaultNoiseScale,
-                    random.NextDouble, random.Next);
-        return Loss(network.Decode(maskFeatures, levels, encoderOutput: true, denoising, fused, image.Shape[2], image.Shape[3], prompts, decodeLayout), truth,
-            weights, denoising, random.NextDouble, tokenLayout);
+        network.SetDropoutTraining(training);
+        try
+        {
+            // Training reads the token logits (the class map scores classes in inference only): loss_labelsVL's
+            // token_sigmoid_binary_focal_loss against the positive map (uninext/models/deformable_detr/deformable_detr.py
+            // loss_labelsVL, segmentation.py token_sigmoid_binary_focal_loss).
+            var tokenLayout = layout is { ClassMap: not null } ? TokenTargets.Create(layout) : null;
+            var decodeLayout = tokenLayout is null ? layout : new PromptTokens<T>(layout?.Mask ?? throw new InvalidOperationException(), null);
+            var (maskFeatures, levels, fused) = network.Encode(image, prompts, random, decodeLayout);
+            var (maskHeight, maskWidth) = network.MaskLogitSize(maskFeatures);
+            var truth = Targets<T>.Create(target, classes, maskFeatures.Shape[0], maskHeight, maskWidth, ignoreIndex, weights);
+            var c = network.Configuration;
+            var labels = truth.Segments.Select(s => s.Classes).ToArray();
+            var denoising = c.DenoisingQueries <= 0 ? null
+                : c.Uninext is not null
+                    ? MaskDinoDenoising.CreateContrastive(labels, truth.Boxes, c.DenoisingQueries, UninextBoxNoiseScale, random.NextDouble, random.Next)
+                    : MaskDinoDenoising.Create(labels, truth.Boxes, c.Classes, c.DenoisingQueries, MaskDinoDenoising.DefaultNoiseScale,
+                        random.NextDouble, random.Next);
+            return Loss(network.Decode(maskFeatures, levels, encoderOutput: true, denoising, fused, image.Shape[2], image.Shape[3], prompts, decodeLayout), truth,
+                weights, denoising, random.NextDouble, tokenLayout);
+        }
+        finally
+        {
+            network.SetDropoutTraining(false);
+        }
     }
 
     /// <summary>The summed loss over <paramref name="predictions"/> against a semantic <paramref name="target"/>; the
