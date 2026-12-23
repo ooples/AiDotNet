@@ -30389,3 +30389,6 @@ override AiDotNet.Regression.LassoRegression<T>.SupportsSampleWeights.get -> boo
 override AiDotNet.Regression.LassoRegression<T>.TrainWeighted(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y, AiDotNet.Tensors.LinearAlgebra.Vector<T>? sampleWeights) -> void
 override AiDotNet.Regression.ElasticNetRegression<T>.SupportsSampleWeights.get -> bool
 override AiDotNet.Regression.ElasticNetRegression<T>.TrainWeighted(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y, AiDotNet.Tensors.LinearAlgebra.Vector<T>? sampleWeights) -> void
+*REMOVED*AiDotNet.Models.Options.MixedEffectsModelOptions.Seed.get -> int?
+*REMOVED*AiDotNet.Models.Options.MixedEffectsModelOptions.Seed.set -> void
+override AiDotNet.Regression.MixedEffectsModel<T>.GetOptions() -> AiDotNet.Models.Options.ModelOptions!
