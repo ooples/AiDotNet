@@ -1007,6 +1007,7 @@ internal sealed class FusedTrainingSession<T>
         out Optimizers.Fused.FusedOptimizerConfig config)
     {
         config = default;
+        if (optimizer is Optimizers.GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>> { RequiresEagerStep: true }) return false;
         return optimizer is Optimizers.Fused.IFusedOptimizerSpec spec
             && spec.TryGetFusedOptimizerConfig(out config);
     }
