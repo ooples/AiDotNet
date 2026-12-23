@@ -9713,20 +9713,20 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             }
             else if (model.ClassName == "AnoGANDetector" && model.TypeParameterCount == 1)
             {
-                // AnoGAN (Schlegl et al. 2017) trains a DCGAN for 100 epochs by default, which the
+                // AnoGAN (Schlegl et al. 2017) trains two networks for 500 epochs by default, which the
                 // parameterless fixture inherited: Clone_ShouldProduceSameScores and
                 // Parameters_ShouldBeNonEmpty each blew the 60 s per-test gate while every
-                // assertion was on track to pass. The public constructor exposes latent width,
-                // hidden width and the training budget, so exercise a real adversarial fit at
-                // smoke scale. Production defaults (64 / 128 / 100) are untouched.
-                constructorExpr = $"new {typeName}<double>(latentDim: 8, hiddenDim: 16, epochs: 3, " +
+                // assertion was on track to pass. The public constructor exposes the sizes,
+                // the training budget and the search for a row's code, so exercise a real adversarial
+                // fit at smoke scale. Production defaults are untouched.
+                constructorExpr = $"new {typeName}<double>(latentDim: 8, generatorSizes: new[] {{ 16 }}, discriminatorSizes: new[] {{ 16 }}, epochs: 3, inferenceSteps: 10, restarts: 2, " +
                     "learningRate: 0.0002, contamination: 0.1, randomSeed: 42)";
             }
             else if (model.ClassName == "GANomalyDetector" && model.TypeParameterCount == 1)
             {
                 // Same 100-epoch default as its AnoGAN sibling (Akcay et al. 2018), bounded the
-                // same way and for the same reason. Production defaults (32 / 64 / 100) untouched.
-                constructorExpr = $"new {typeName}<double>(latentDim: 8, hiddenDim: 16, epochs: 3, " +
+                // same way and for the same reason. Production defaults are untouched.
+                constructorExpr = $"new {typeName}<double>(latentDim: 8, hiddenSizes: new[] {{ 16 }}, epochs: 3, " +
                     "learningRate: 0.0002, contamination: 0.1, randomSeed: 42)";
             }
             else if (model.ClassName == "NBEATSDetector" && model.TypeParameterCount == 1)
@@ -13844,7 +13844,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                 // about a minute of the D-F shard. Exercise the same normalization, hypersphere,
                 // backpropagation, scoring, and clone paths through the public constructor at a
                 // deterministic CI-smoke scale.
-                constructorExpr = $"new {typeName}<double>(hiddenDim: 16, outputDim: 8, epochs: 10, " +
+                constructorExpr = $"new {typeName}<double>(hiddenSizes: new[] {{ 16, 8 }}, epochs: 10, " +
                     "learningRate: 0.001, contamination: 0.1, randomSeed: 42)";
             }
             else if (model.ClassName is "DKM" or "FlowDiffuser"
