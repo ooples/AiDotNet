@@ -416,7 +416,7 @@ public partial class TCN<T> : ForecastingModelBase<T>
     /// </remarks>
     protected override void ValidateCustomLayers(List<ILayer<T>> layers)
     {
-        base.ValidateCustomLayers(layers);
+        // The layers branch and change axes between them, so the base check of a plain chain does not apply.
         int expected = 2 + _numLayers * (_dropout > 0 ? 4 : 2);
         if (layers.Count > expected)
         {

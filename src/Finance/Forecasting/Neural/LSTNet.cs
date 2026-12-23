@@ -469,7 +469,7 @@ public partial class LSTNet<T> : ForecastingModelBase<T>
     /// </remarks>
     protected override void ValidateCustomLayers(List<ILayer<T>> layers)
     {
-        base.ValidateCustomLayers(layers);
+        // The layers branch and change axes between them, so the base check of a plain chain does not apply.
         bool hasSkip = (_lookbackWindow - _convolutionKernelSize) / _skipPeriod > 0;
         var roles = new List<string> { "convolution" };
         if (_dropout > 0) roles.Add("dropout");
