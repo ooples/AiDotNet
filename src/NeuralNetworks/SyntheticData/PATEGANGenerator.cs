@@ -115,27 +115,46 @@ public partial class PATEGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
     /// </para>
     /// <para>
     /// ε̂ is computed from the teachers' votes and so depends on the private data itself. It is therefore not saved: a
-    /// loaded model reports its budget <see cref="PATEGANOptions{T}.Epsilon"/>, which bounds it. Publish the budget too.
+    /// loaded model reports the public budget <see cref="PATEGANOptions{T}.Epsilon"/> used by the successful
+    /// fit. Changing the options after fitting cannot change the bound in the checkpoint.
     /// </para>
     /// <para>
     /// <b>For Beginners:</b> How much of the privacy budget training used. It never exceeds the budget.
     /// </para>
     /// </remarks>
     /// <exception cref="InvalidOperationException">
-    /// The last fit read a column's domain from the data, so its output is not differentially private.
+    /// A domain was inferred from private data, or the checkpoint lacks the fitted budget.
     /// </exception>
     public double PrivacySpent => _domainFromData
         ? throw new InvalidOperationException(
             "PATE-GAN: the output is not differentially private, because a column's range or categories were read from the "
             + "private data (AllowNonPrivateTraining). No epsilon can be stated for it.")
-        : _privacySpent ?? (IsFitted ? _fittedEpsilon : 0.0);
+        : _privacySpent ?? (!IsFitted ? 0.0 : _fittedEpsilon >= 0.0
+            ? _fittedEpsilon
+            : throw new InvalidOperationException("This PATE-GAN checkpoint did not record its fitted privacy budget."));
 
     // Whether the last fit took a column's range or categories from the private data.
     private bool _domainFromData;
     // Only the public upper bound belongs in the checkpoint. The exact spend depends on private votes.
-    private double _fittedEpsilon;
+    private double _fittedEpsilon = -1.0;
     [Scratch]
     private double? _privacySpent;
+
+    /// <inheritdoc />
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        // A checkpoint predating the budget field cannot inherit the destination's existing fit.
+        state.ResetWhenAbsent("PATEGANGenerator._fittedEpsilon", () => _fittedEpsilon = -1.0);
+    }
+
+    /// <inheritdoc />
+    private protected override void OnDeserialized()
+    {
+        base.OnDeserialized();
+        // Scratch fields are absent from the payload. Invalidate any accountant left by an earlier fit here.
+        _privacySpent = null;
+    }
 
     /// <summary>The number of generator iterations the last <see cref="Fit"/> ran before ε was spent.</summary>
     public int IterationsTrained { get; private set; }
@@ -284,6 +303,7 @@ public partial class PATEGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
     {
         if (data is null) throw new ArgumentNullException(nameof(data));
         if (columns is null) throw new ArgumentNullException(nameof(columns));
+        double budget = _options.Epsilon;
         int maxIterations = epochs ?? _options.Epochs;
         if (maxIterations < 0) throw new ArgumentOutOfRangeException(nameof(epochs), "Iterations cannot be negative.");
         int k = _options.NumTeachers;
@@ -294,8 +314,8 @@ public partial class PATEGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
         PrivateDomain.Require("PATE-GAN", columns, lower, upper, _options.AllowNonPrivateTraining);
         int batch = Math.Max(1, _options.BatchSize);
         // Before the data is touched: not even unanimous teachers would leave enough budget for one step.
-        if (maxIterations > 0 && _options.StudentSteps > 0 && EpsilonFor(batch, unanimous: true) > _options.Epsilon)
-            throw new InvalidOperationException(BudgetError(maxIterations, batch));
+        if (maxIterations > 0 && _options.StudentSteps > 0 && EpsilonFor(batch, unanimous: true) > budget)
+            throw new InvalidOperationException(BudgetError(maxIterations, batch, budget));
         _domainFromData = !PrivateDomain.IsDeclared(columns, lower, upper);
         IsFitted = false;
         _columns = columns.ToList();
@@ -336,7 +356,7 @@ public partial class PATEGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
                 int studentSteps = 0;
                 while (budgetLeft && studentSteps < _options.StudentSteps)
                 {
-                    budgetLeft = TryTrainStudent(n);
+                    budgetLeft = TryTrainStudent(n, budget);
                     if (budgetLeft) studentSteps++;
                 }
                 if (!budgetLeft && studentSteps == 0) break;
@@ -346,7 +366,7 @@ public partial class PATEGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
 
             if (maxIterations > 0 && IterationsTrained == 0)
             {
-                throw new InvalidOperationException(BudgetError(maxIterations, n));
+                throw new InvalidOperationException(BudgetError(maxIterations, n, budget));
             }
         }
         finally
@@ -354,7 +374,7 @@ public partial class PATEGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
             SetTrainingMode(false);
         }
 
-        _fittedEpsilon = _options.Epsilon;
+        _fittedEpsilon = budget;
         IsFitted = true;
     }
 
@@ -404,7 +424,7 @@ public partial class PATEGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
     /// Lines 12-21: label generated rows with PATE_λ, update the moments accountant for each label, and train the
     /// student on the labelled rows (Eq. 7). Returns false, with nothing labelled or spent, when the step would take ε̂ past ε.
     /// </summary>
-    private bool TryTrainStudent(int n)
+    private bool TryTrainStudent(int n, double budget)
     {
         var fake = GenerateDetached(n);
         var votes = new int[n];
@@ -430,7 +450,7 @@ public partial class PATEGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
             for (int l = 1; l <= moments.Length; l++) moments[l - 1] += MomentBound(gamma, Math.Abs(k - 2 * n1), l);
         }
         double spent = EpsilonOf(moments);
-        if (!(spent <= _options.Epsilon)) return false;
+        if (!(spent <= budget)) return false;
         _moments = moments;
         _privacySpent = spent;
 
@@ -491,17 +511,20 @@ public partial class PATEGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
 
     /// <summary>The largest number of student steps the budget pays for, at least (evenly split) or at most (unanimous).</summary>
     internal double AffordableStudentSteps(int batch, bool unanimous)
-        => VoteCost(unanimous).Select((cost, i) => Math.Max(0.0,
-            Math.Floor((_options.Epsilon * (i + 1) - Math.Log(1.0 / _options.Delta)) / (batch * cost)))).Max();
+        => AffordableStudentSteps(batch, unanimous, _options.Epsilon);
 
-    private string BudgetError(int maxIterations, int batch)
+    private double AffordableStudentSteps(int batch, bool unanimous, double budget)
+        => VoteCost(unanimous).Select((cost, i) => Math.Max(0.0,
+            Math.Floor((budget * (i + 1) - Math.Log(1.0 / _options.Delta)) / (batch * cost)))).Max();
+
+    private string BudgetError(int maxIterations, int batch, double budget)
     {
         double planned = (double)maxIterations * _options.StudentSteps;
         // Rounded up, so that a named epsilon really pays for what the message says.
         string Number(double value) => (Math.Ceiling(value * 1e4) / 1e4).ToString("0.####", System.Globalization.CultureInfo.InvariantCulture);
-        return $"PATE-GAN: the privacy budget Epsilon = {Number(_options.Epsilon)} does not pay for one student step. It pays for "
-            + $"{Number(AffordableStudentSteps(batch, unanimous: false))} steps if the teachers split evenly and for "
-            + $"{Number(AffordableStudentSteps(batch, unanimous: true))} if they always agree. The {Number(planned)} planned steps "
+        return $"PATE-GAN: the privacy budget Epsilon = {Number(budget)} does not pay for one student step. It pays for "
+            + $"{Number(AffordableStudentSteps(batch, unanimous: false, budget: budget))} steps if the teachers split evenly and for "
+            + $"{Number(AffordableStudentSteps(batch, unanimous: true, budget: budget))} if they always agree. The {Number(planned)} planned steps "
             + $"({maxIterations} iterations of {_options.StudentSteps}, {batch} votes each) always fit in Epsilon = "
             + $"{Number(EpsilonFor(planned * batch, unanimous: false))} and need at least "
             + $"{Number(EpsilonFor(planned * batch, unanimous: true))}. A larger LaplaceScale, more teachers or a smaller "

@@ -155,12 +155,23 @@ public class GeneratorPrivacyClaimTests
 
         options.DomainUpperBounds = new Vector<double>(new[] { -2.0, 0.0 });
         Assert.Throws<ArgumentException>(() => generator.Fit(Data(), Columns(), epochs: 0));
-        foreach (var (lo, hi) in new[] { (double.NaN, 1.0), (0.0, double.PositiveInfinity), (-double.MaxValue, double.MaxValue) })
+        foreach (var (lo, hi) in new[]
+        {
+            (double.NaN, 1.0), (0.0, double.NaN), (double.NegativeInfinity, 1.0),
+            (0.0, double.PositiveInfinity), (-double.MaxValue, double.MaxValue),
+        })
         {
             options.DomainLowerBounds = new Vector<double>(new[] { lo, 0.0 });
             options.DomainUpperBounds = new Vector<double>(new[] { hi, 0.0 });
-            Assert.Throws<ArgumentException>(() => generator.Fit(Data(), Columns(), epochs: 0));
+            var error = Assert.Throws<ArgumentException>(() => generator.Fit(Data(), Columns(), epochs: 0));
+            Assert.Contains("finite", error.Message);
         }
+
+        // Only the continuous first column uses numeric bounds.
+        options.DomainLowerBounds = new Vector<double>(new[] { 0.0, double.NaN });
+        options.DomainUpperBounds = new Vector<double>(new[] { 1.0, double.PositiveInfinity });
+        generator.Fit(Data(), Columns(), epochs: 0);
+        Assert.True(generator.IsFitted);
         options.AllowNonPrivateTraining = true;
         options.DomainUpperBounds = null;
         Assert.Throws<ArgumentException>(() => generator.Fit(Data(), Columns(), epochs: 0));
@@ -192,13 +203,21 @@ public class GeneratorPrivacyClaimTests
         restoredOpen.Deserialize(open.Serialize());
         Assert.Throws<InvalidOperationException>(() => restoredOpen.PrivacySpent);
         AssertNoClaim(restoredOpen.GetModelMetadata().AdditionalInfo);
-        var restored = new PATEGANGenerator<double>(Architecture(), options);
-        restored.Deserialize(generator.Serialize());
         double fittedBudget = options.Epsilon;
+        options.Epsilon = 0.25;
+        var checkpoint = generator.Serialize();
+        var restored = new PATEGANGenerator<double>(Architecture(), options);
+        restored.Deserialize(checkpoint);
         Assert.Equal(fittedBudget, restored.PrivacySpent);
         restored.Options.Epsilon = 0.1;
         Assert.Equal(fittedBudget, restored.PrivacySpent);
         Assert.Equal(0, restored.TeacherCount);
+
+        // The destination's live accountant belongs to its own fit, even when the object is reused.
+        generator.Fit(Data(), Columns(), epochs: 0);
+        Assert.Equal(0.0, generator.PrivacySpent);
+        generator.Deserialize(checkpoint);
+        Assert.Equal(fittedBudget, generator.PrivacySpent);
 
         // A budget below the cost of one student step trains nothing, so the generator says so instead of overspending.
         options.Epsilon = 0.1;

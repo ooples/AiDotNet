@@ -138,12 +138,14 @@ public class FoldPreparationTests
         var rows = new TrainingRowData<double, Matrix<double>, Vector<double>>
         {
             ValidationFeatures = Select(x, new[] { 7 }),
-            ValidationLabels = Select(y, new[] { 7 })
+            ValidationLabels = Select(y, new[] { 7 }),
+            ValidationRowData = new() { SampleWeights = new Vector<double>(new[] { 0.5 }) },
         };
         var selected = CrossValidatorBase<double, Matrix<double>, Vector<double>>.SelectFoldRows(rows, training, prepared)
             ?? throw new InvalidOperationException("No validation rows.");
         Assert.Equal(features.Transform(Select(x, new[] { 7 }))[0, 0], selected.ValidationFeatures![0, 0], 10);
         Assert.Equal(targets.Transform(Select(y, new[] { 7 }))[0], selected.ValidationLabels![0], 10);
+        Assert.Same(rows.ValidationRowData, selected.ValidationRowData);
         Assert.Equal(x[7, 0], rows.ValidationFeatures[0, 0]);
         Assert.Equal(y[7], rows.ValidationLabels[0]);
     }
@@ -151,6 +153,11 @@ public class FoldPreparationTests
     private sealed class CustomScaler : StandardScaler<double>
     {
         public CustomScaler() { }
+
+        // Application transformers can be copied by configuration without supporting JSON persistence.
+        [System.Runtime.Serialization.OnSerializing]
+        private void OnSerializing(System.Runtime.Serialization.StreamingContext context)
+            => throw new InvalidOperationException("This transformer does not support JSON persistence.");
     }
 
     [Theory]
@@ -168,6 +175,7 @@ public class FoldPreparationTests
         copy.FitTransform(Data().X);
         Assert.True(copy.IsFitted);
         Assert.False(scaler.IsFitted);
+        Assert.False(nested.IsFitted);
     }
 
     [Fact(Timeout = 120000)]
