@@ -76,6 +76,29 @@ public abstract class NaiveBayesPaperTestBase
         Assert.Throws<ArgumentException>(() => model.PredictLogProbabilities(many));
     }
 
+    [Fact]
+    public void ManyRows_TrainLikeWeightedRows_AndABadValueLeavesTheModelAsItWas()
+    {
+        var entry = Cases().First();
+        var (x, y, _, query) = Data(entry);
+        int copies = 300_000 / (x.Rows * x.Columns) + 1;
+        int[] rows = Enumerable.Range(0, copies * x.Rows).Select(i => i % x.Rows).ToArray();
+        var many = x.GetRows(rows);
+        var labels = new Vector<double>(Array.ConvertAll(rows, i => y[i]));
+        var weighted = Model(entry);
+        weighted.Train(x, y, new Vector<double>(Enumerable.Repeat((double)copies, x.Rows).ToArray()));
+        double[] expected = NeighborReference.Flat(weighted.PredictLogProbabilities(query));
+        var model = Model(entry);
+        model.Train(many, labels);
+        NeighborReference.Close(expected, NeighborReference.Flat(model.PredictLogProbabilities(query)), 1e-9);
+
+        double[] before = NeighborReference.Flat(model.PredictLogProbabilities(query));
+        many[many.Rows - 1, 0] = double.NaN;
+        labels[0] = 100.0;
+        Assert.Throws<ArgumentException>(() => model.Train(many, labels));
+        Assert.Equal(before, NeighborReference.Flat(model.PredictLogProbabilities(query)));
+    }
+
     private NaiveBayesBase<double> Model(JsonElement entry)
     {
         var given = entry.GetProperty("options");

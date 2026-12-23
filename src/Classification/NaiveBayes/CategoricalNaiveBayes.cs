@@ -86,7 +86,7 @@ public partial class CategoricalNaiveBayes<T> : NaiveBayesBase<T>
     /// <exception cref="ArgumentException">A category number is negative.</exception>
     protected override void ComputeClassParameters(Matrix<T> x, Vector<T> y)
     {
-        double[] values = NonNegative(RowValues, nameof(x));
+        double[] values = NonNegative(SVM.SvmTrainingRows.Finite(x, nameof(x)), nameof(x));
         int[] atLeast = Options.MinCategories ?? new[] { 1 };
         if (atLeast.Length != 1 && atLeast.Length != NumFeatures)
         {

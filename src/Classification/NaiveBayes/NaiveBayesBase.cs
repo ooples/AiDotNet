@@ -68,9 +68,6 @@ public abstract partial class NaiveBayesBase<T> : ProbabilisticClassifierBase<T>
 
     // What the training in progress works on; empty at any other time.
     [Scratch]
-    private double[] _rowValues = Array.Empty<double>();
-
-    [Scratch]
     private double[] _rowWeights = Array.Empty<double>();
 
     [Scratch]
@@ -78,9 +75,6 @@ public abstract partial class NaiveBayesBase<T> : ProbabilisticClassifierBase<T>
 
     [Scratch]
     private int[] _rowClasses = Array.Empty<int>();
-
-    /// <summary>The training rows, row-major, during training. A model may overwrite them.</summary>
-    private protected double[] RowValues => _rowValues;
 
     /// <summary>The weight of every training row, during training.</summary>
     private protected double[] RowWeights => _rowWeights;
@@ -135,7 +129,8 @@ public abstract partial class NaiveBayesBase<T> : ProbabilisticClassifierBase<T>
         if (sampleWeights is not null && !SupportsSampleWeights) throw TrainingWeights.NotSupported(this);
         ValidationHelper<T>.ValidateInputData(x, y);
         if (x.Rows == 0 || x.Columns == 0) throw new ArgumentException("Training data must have at least one row and one feature.", nameof(x));
-        double[] values = SVM.SvmTrainingRows.Finite(x, nameof(x));
+        // The models of this library check the values while they read them.
+        if (!LearnsFromRowWeights) SVM.SvmTrainingRows.RequireFinite(x, nameof(x));
         _ = SVM.SvmTrainingRows.Finite(y.AsTensor().Reshape(y.Length, 1).ToMatrix(), nameof(y));
         Options.Validate();
         if (Options.FeatureAlphas is { } alphas && alphas.Length != x.Columns)
@@ -149,13 +144,13 @@ public abstract partial class NaiveBayesBase<T> : ProbabilisticClassifierBase<T>
             throw new InvalidOperationException($"ClassPriors has {priors.Length} entries for {labels.Length} classes.");
         }
 
+        var before = (NumFeatures, ClassLabels, NumClasses, TaskType, ClassCounts, LogPriors);
         NumFeatures = x.Columns;
         ClassLabels = labels;
         NumClasses = labels.Length;
         TaskType = InferTaskType(y);
         try
         {
-            _rowValues = values;
             _rowClasses = GetClassIndexTensor(y).ToArray();
             _rowWeights = sampleWeights is null ? Enumerable.Repeat(1.0, x.Rows).ToArray() : DoubleArrays.From(sampleWeights);
             _classWeights = new double[NumClasses];
@@ -170,9 +165,15 @@ public abstract partial class NaiveBayesBase<T> : ProbabilisticClassifierBase<T>
             ComputeLogPriors(y.Length);
             ComputeClassParameters(x, y);
         }
+        catch
+        {
+            // Refused data leaves an earlier fit as it was.
+            (NumFeatures, ClassLabels, NumClasses, TaskType, ClassCounts, LogPriors) = before;
+            throw;
+        }
         finally
         {
-            _rowValues = _rowWeights = _classWeights = Array.Empty<double>();
+            _rowWeights = _classWeights = Array.Empty<double>();
             _rowClasses = Array.Empty<int>();
         }
     }
@@ -259,19 +260,12 @@ public abstract partial class NaiveBayesBase<T> : ProbabilisticClassifierBase<T>
         int size = Math.Max(1, (1 << 16) / NumFeatures), blocks = (input.Rows + size - 1) / size;
         if (blocks <= 1) return ComputeLogLikelihoods(SVM.SvmTrainingRows.Finite(input, nameof(input)), input.Rows);
         var scores = new double[input.Rows * NumClasses];
-        try
+        InParallel(blocks, block =>
         {
-            Parallel.For(0, blocks, block =>
-            {
-                int start = block * size, rows = Math.Min(size, input.Rows - start);
-                double[] values = SVM.SvmTrainingRows.Finite(input, nameof(input), start, rows);
-                ComputeLogLikelihoods(values, rows).CopyTo(scores, start * NumClasses);
-            });
-        }
-        catch (AggregateException error)
-        {
-            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(error.InnerExceptions[0]).Throw();
-        }
+            int start = block * size, rows = Math.Min(size, input.Rows - start);
+            double[] values = SVM.SvmTrainingRows.Finite(input, nameof(input), start, rows);
+            ComputeLogLikelihoods(values, rows).CopyTo(scores, start * NumClasses);
+        });
 
         return scores;
     }
@@ -335,15 +329,33 @@ public abstract partial class NaiveBayesBase<T> : ProbabilisticClassifierBase<T>
         });
     }
 
-    /// <summary>The weighted sum of every feature in every class, <c>[classes, features]</c> row-major.</summary>
-    private protected double[] FeatureSums(double[] values)
+    /// <summary>
+    /// The weighted sum of every feature in every class, <c>[classes, features]</c> row-major. The rows are read in small
+    /// pieces, because a copy of the whole input takes longer than adding it up.
+    /// </summary>
+    /// <param name="x">The training rows.</param>
+    /// <param name="prepare">Checks or changes a piece, given its values and its first row.</param>
+    private protected double[] FeatureSums(Matrix<T> x, Action<double[], int> prepare)
     {
-        int rows = _rowClasses.Length, length = NumClasses * NumFeatures;
+        int length = NumClasses * NumFeatures;
 
         // Every block has its own sums, added in order, so the result does not depend on the number of processors.
-        int size = Math.Max(1, Math.Max(1 << 17, 4 * length) / NumFeatures), blocks = (rows + size - 1) / size;
+        int size = Math.Max(1, Math.Max(1 << 17, 4 * length) / NumFeatures), blocks = (x.Rows + size - 1) / size;
+        int piece = Math.Max(1, (1 << 13) / NumFeatures);
         var parts = new double[blocks][];
-        Parallel.For(0, blocks, block => parts[block] = PartialSums(values, block * size, Math.Min(rows, (block + 1) * size)));
+        InParallel(blocks, block =>
+        {
+            var part = new double[length];
+            int last = Math.Min(x.Rows, (block + 1) * size);
+            for (int first = block * size; first < last; first += piece)
+            {
+                double[] values = SVM.SvmTrainingRows.Finite(x, nameof(x), first, Math.Min(piece, last - first));
+                prepare(values, first);
+                AddRows(values, first, part);
+            }
+
+            parts[block] = part;
+        });
         double[] sums = parts[0];
         for (int block = 1; block < blocks; block++)
         {
@@ -353,13 +365,12 @@ public abstract partial class NaiveBayesBase<T> : ProbabilisticClassifierBase<T>
         return sums;
     }
 
-    private double[] PartialSums(double[] values, int first, int last)
+    private void AddRows(double[] values, int firstRow, double[] sums)
     {
-        var sums = new double[NumClasses * NumFeatures];
         int width = System.Numerics.Vector<double>.Count;
-        for (int row = first; row < last; row++)
+        for (int a = 0, row = firstRow; a < values.Length; row++)
         {
-            int a = row * NumFeatures, b = _rowClasses[row] * NumFeatures, end = a + NumFeatures;
+            int b = _rowClasses[row] * NumFeatures, end = a + NumFeatures;
             double weight = _rowWeights[row];
             var weights = new System.Numerics.Vector<double>(weight);
             for (; a <= end - width; a += width, b += width)
@@ -369,21 +380,41 @@ public abstract partial class NaiveBayesBase<T> : ProbabilisticClassifierBase<T>
 
             for (; a < end; a++, b++) sums[b] += weight * values[a];
         }
+    }
 
-        return sums;
+    // Runs the blocks in parallel; an exception comes out as it was thrown.
+    private static void InParallel(int blocks, Action<int> action)
+    {
+        try
+        {
+            Parallel.For(0, blocks, action);
+        }
+        catch (AggregateException error)
+        {
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(error.InnerExceptions[0]).Throw();
+        }
     }
 
     /// <summary>log(part / whole), and minus infinity when there is no part.</summary>
     private protected static double LogRatio(double part, double whole) => part > 0.0 ? Math.Log(part / whole) : double.NegativeInfinity;
 
     /// <summary>Returns the values when none is negative.</summary>
-    private protected double[] NonNegative(double[] values, string name)
+    /// <param name="values">Some rows, row-major.</param>
+    /// <param name="name">The name of the argument they come from.</param>
+    /// <param name="firstRow">The number of the first of them, for the message.</param>
+    private protected double[] NonNegative(double[] values, string name, int firstRow = 0)
     {
-        int at = 0;
+        int at = 0, width = System.Numerics.Vector<double>.Count;
+        while (at <= values.Length - width
+            && System.Numerics.Vector.GreaterThanOrEqualAll(new System.Numerics.Vector<double>(values, at), System.Numerics.Vector<double>.Zero))
+        {
+            at += width;
+        }
+
         while (at < values.Length && values[at] >= 0.0) at++;
         if (at == values.Length) return values;
         throw new ArgumentException(
-            $"{TrainingWeights.NameOf(this)} needs values of zero or more, but row {at / NumFeatures}, feature {at % NumFeatures} is {values[at]}.",
+            $"{TrainingWeights.NameOf(this)} needs values of zero or more, but row {firstRow + at / NumFeatures}, feature {at % NumFeatures} is {values[at]}.",
             name);
     }
 

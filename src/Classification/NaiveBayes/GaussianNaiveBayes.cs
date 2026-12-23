@@ -105,7 +105,7 @@ public partial class GaussianNaiveBayes<T> : NaiveBayesBase<T>
             throw new InvalidOperationException($"ClassPriors must sum to 1, but sum to {priors.Sum()}.");
         }
 
-        double[] values = RowValues;
+        double[] values = SVM.SvmTrainingRows.Finite(x, nameof(x));
         double largest = LargestVariance(values, x.Rows), smoothing = Options.VarianceSmoothing * largest;
         // Every feature is constant, so any width will do: the classes differ only in their priors.
         if (largest == 0.0) smoothing = Options.VarianceSmoothing;

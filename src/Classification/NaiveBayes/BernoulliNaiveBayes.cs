@@ -105,7 +105,7 @@ public partial class BernoulliNaiveBayes<T> : NaiveBayesBase<T>
     protected override void ComputeClassParameters(Matrix<T> x, Vector<T> y)
     {
         RefuseUnused(nameof(Options.MinCategories), Options.MinCategories is not null);
-        double[] present = FeatureSums(Binarized(RowValues)), absent = new double[present.Length];
+        double[] present = FeatureSums(x, (values, _) => Binarized(values)), absent = new double[present.Length];
         for (int k = 0; k < present.Length; k++)
         {
             double alpha = Options.AlphaOf(k % NumFeatures), rows = ClassWeights[k / NumFeatures], have = present[k];

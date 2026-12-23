@@ -103,7 +103,7 @@ public partial class ComplementNaiveBayes<T> : NaiveBayesBase<T>
     protected override void ComputeClassParameters(Matrix<T> x, Vector<T> y)
     {
         RefuseUnused(nameof(Options.MinCategories), Options.MinCategories is not null);
-        double[] sums = FeatureSums(NonNegative(RowValues, nameof(x)));
+        double[] sums = FeatureSums(x, (values, row) => NonNegative(values, nameof(x), row));
         var logs = new double[sums.Length];
         // With one class there is nothing outside it, and nothing to compare.
         for (int c = 0; c < NumClasses && NumClasses > 1; c++)

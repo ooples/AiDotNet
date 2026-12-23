@@ -96,7 +96,7 @@ public partial class MultinomialNaiveBayes<T> : NaiveBayesBase<T>
     protected override void ComputeClassParameters(Matrix<T> x, Vector<T> y)
     {
         RefuseUnused(nameof(Options.MinCategories), Options.MinCategories is not null);
-        double[] sums = FeatureSums(NonNegative(RowValues, nameof(x)));
+        double[] sums = FeatureSums(x, (values, row) => NonNegative(values, nameof(x), row));
         for (int c = 0; c < NumClasses; c++)
         {
             double total = 0.0;
