@@ -145,14 +145,14 @@ public partial class CLIPTextConditioner<T> : TextConditioningBase<T>
     private int[] EndPositions(Tensor<T> tokenIds)
     {
         int length = tokenIds.Shape[tokenIds.Rank - 1];
-        var ids = tokenIds.ToArray();
+        var ids = tokenIds.Cast<double>().ToArray();
         var positions = new int[length == 0 ? 0 : ids.Length / length];
         for (int b = 0; b < positions.Length; b++)
         {
             double best = double.NegativeInfinity;
             for (int i = 0; i < length; i++)
             {
-                double id = NumOps.ToDouble(ids[b * length + i]);
+                double id = ids[b * length + i];
                 double score = _configuration.EndTokenId == ClipTextConfiguration.LegacyEndTokenId ? id : id == _configuration.EndTokenId ? 1 : 0;
                 if (score <= best) continue;
                 best = score;

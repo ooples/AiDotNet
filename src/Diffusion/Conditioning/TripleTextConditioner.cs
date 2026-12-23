@@ -176,7 +176,7 @@ public class TripleTextConditioner<T> : CompositeConditioningBase<T>
     public override Tensor<T> EncodeText(Tensor<T> tokenIds, Tensor<T>? attentionMask = null)
     {
         Guard.NotNull(tokenIds);
-        if (attentionMask is not null && attentionMask.ToArray().Any(value => NumOps.Equals(value, NumOps.Zero)))
+        if (attentionMask is not null && TextEncoderMath<T>.HidesAny(attentionMask))
             throw new NotSupportedException("Stable Diffusion 3 has no text mask: its transformer reads the padding tokens too. Pass no mask.");
         int first = _clipLEncoder?.MaxSequenceLength ?? 0, second = _clipGEncoder?.MaxSequenceLength ?? 0;
         int third = _t5Encoder is null ? 0 : _t5Length;
