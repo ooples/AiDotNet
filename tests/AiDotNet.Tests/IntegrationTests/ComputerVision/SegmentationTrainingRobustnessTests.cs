@@ -1696,7 +1696,11 @@ public class SegmentationTransUNetDiagnosticTests
             + $"autotuner={Read("BackgroundAutotuner", "Enabled")} | {State()}");
         System.Threading.ThreadPool.GetMinThreads(out int minWorkers, out _);
         System.Threading.ThreadPool.GetMaxThreads(out int maxWorkers, out _);
+#if NET5_0_OR_GREATER
         Log($"  threadPool min={minWorkers} max={maxWorkers} count={System.Threading.ThreadPool.ThreadCount}");
+#else
+        Log($"  threadPool min={minWorkers} max={maxWorkers}");
+#endif
         var variables = Environment.GetEnvironmentVariables().Keys.Cast<object>().Select(k => k.ToString() ?? string.Empty)
             .Where(k => k.StartsWith("AIDOTNET", StringComparison.OrdinalIgnoreCase) || k.StartsWith("DOTNET_", StringComparison.OrdinalIgnoreCase)
                 || k.StartsWith("OMP_", StringComparison.OrdinalIgnoreCase) || k.StartsWith("MKL", StringComparison.OrdinalIgnoreCase))
