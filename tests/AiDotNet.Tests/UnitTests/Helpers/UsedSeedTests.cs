@@ -29,16 +29,21 @@ public class UsedSeedTests : IDisposable
     private readonly int? _savedDefault = NeuralNetworkArchitecture<double>.DefaultRandomSeedOverride;
     private readonly int? _savedAmbient = LayerInitializationSeedScope.AmbientFallbackSeed;
 
+    // The test project switches deterministic mode on, in which a run without a seed always uses seed 0.
+    private readonly bool _savedDeterministic = AiDotNet.Tensors.Engines.AiDotNetEngine.DeterministicMode;
+
     public UsedSeedTests()
     {
         NeuralNetworkArchitecture<double>.DefaultRandomSeedOverride = null;
         LayerInitializationSeedScope.AmbientFallbackSeed = null;
+        AiDotNet.Tensors.Engines.AiDotNetEngine.SetDeterministicMode(false);
     }
 
     public void Dispose()
     {
         NeuralNetworkArchitecture<double>.DefaultRandomSeedOverride = _savedDefault;
         LayerInitializationSeedScope.AmbientFallbackSeed = _savedAmbient;
+        AiDotNet.Tensors.Engines.AiDotNetEngine.SetDeterministicMode(_savedDeterministic);
     }
 
     private static FeedForwardNeuralNetwork<double> Network(int? architectureSeed = null, int? optionsSeed = null)
