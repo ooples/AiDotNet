@@ -107,8 +107,8 @@ internal sealed class DiffCutNetwork<T> : ILayerAliasOwner<T>
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
     private readonly IEngine _engine;
     private readonly List<(DenseLayer<T> Layer, int Inputs, int Outputs)> _linears = new();
-    private readonly double _signalScale;
-    private readonly double _noiseScale;
+    private double _signalScale;
+    private double _noiseScale;
     private Tensor<T>? _noise;
 
     internal sealed record DownBlock(List<DiffusionResBlock<T>> Resnets, List<UNetTransformer2DLayer<T>> Attentions, ConvolutionalLayer<T>? Downsample);
@@ -160,18 +160,45 @@ internal sealed class DiffCutNetwork<T> : ILayerAliasOwner<T>
         }
         NullPrompt = new Tensor<T>(new[] { 1, c.ContextTokens * c.ContextDim + c.PooledDim });
 
-        // DDPMScheduler/DDIMScheduler's scaled-linear betas: alpha_bar_t = prod_{i <= t} (1 - beta_i).
+        (_signalScale, _noiseScale) = ScheduleScales(c.Timestep);
+    }
+
+    public DiffCutConfiguration Configuration { get; private set; }
+
+    /// <summary>
+    /// Applies a restored configuration to this network: the timestep (and its schedule scales), the cut settings, the
+    /// mask size and the noise seed take the new values, while the layers and their weights stay as they are.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">The configuration describes a different network shape.</exception>
+    public void Reconfigure(DiffCutConfiguration configuration)
+    {
+        Validate(configuration);
+        var c = Configuration;
+        if (configuration.ImageSize != c.ImageSize || configuration.VaeBase != c.VaeBase || configuration.LatentChannels != c.LatentChannels
+            || !configuration.VaeMultipliers.SequenceEqual(c.VaeMultipliers) || !configuration.BlockChannels.SequenceEqual(c.BlockChannels)
+            || !configuration.TransformerDepths.SequenceEqual(c.TransformerDepths) || configuration.HeadDim != c.HeadDim
+            || configuration.LayersPerBlock != c.LayersPerBlock || configuration.ContextDim != c.ContextDim
+            || configuration.ContextTokens != c.ContextTokens || configuration.PooledDim != c.PooledDim || configuration.AddTimeDim != c.AddTimeDim)
+            throw new InvalidOperationException("The restored DiffCut configuration describes a different network shape than this instance's layers.");
+        if (configuration.NoiseSeed != c.NoiseSeed) _noise = null;
+        Configuration = configuration;
+        (_signalScale, _noiseScale) = ScheduleScales(configuration.Timestep);
+    }
+
+    /// <summary>
+    /// sqrt(alpha_bar_t) and sqrt(1 - alpha_bar_t) of DDPMScheduler/DDIMScheduler's scaled-linear betas
+    /// (0.00085 to 0.012 over 1000 steps): alpha_bar_t = prod_{i &lt;= t} (1 - beta_i).
+    /// </summary>
+    private static (double Signal, double Noise) ScheduleScales(int timestep)
+    {
         double alphaBar = 1;
-        for (int i = 0; i <= c.Timestep; i++)
+        for (int i = 0; i <= timestep; i++)
         {
             double root = Math.Sqrt(0.00085) + (Math.Sqrt(0.012) - Math.Sqrt(0.00085)) * i / 999.0;
             alphaBar *= 1 - root * root;
         }
-        _signalScale = Math.Sqrt(alphaBar);
-        _noiseScale = Math.Sqrt(1 - alphaBar);
+        return (Math.Sqrt(alphaBar), Math.Sqrt(1 - alphaBar));
     }
-
-    public DiffCutConfiguration Configuration { get; }
 
     public VAEEncoder<T> Vae { get; }
 
