@@ -81,6 +81,7 @@ public class CrossValidationOptions
     /// <summary>
     /// Group labels array for group-aware CV. Alternative to GroupColumnIndex.
     /// </summary>
+    [AiDotNet.Attributes.NotSavedWithModel]
     public int[]? GroupLabels { get; set; }
 
     /// <summary>

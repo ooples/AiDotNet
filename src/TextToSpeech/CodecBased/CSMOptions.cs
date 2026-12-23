@@ -155,7 +155,9 @@ public class CSMOptions : TtsModelOptions
     public string? WatermarkModelPath { get; set; }
 
     /// <summary>The watermark's five bytes (the release's public key, [212, 211, 146, 56, 201], which marks audio as made by
-    /// CSM 1B; the release asks other applications to use a private key of their own).</summary>
+    /// CSM 1B; the release asks other applications to use a private key of their own). It is not saved with the model: after loading a
+    /// model that had its own key, set it again, or generating refuses.</summary>
+    [AiDotNet.Attributes.NotSavedWithModel]
     public int[] WatermarkKey { get; set; } = { 212, 211, 146, 56, 201 };
 
     /// <summary>The watermark's level below the audio in dB (36).</summary>

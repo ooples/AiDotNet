@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using AiDotNet.Attributes;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
 using AiDotNet.LinearAlgebra;
@@ -2666,7 +2667,9 @@ public sealed class ModelStateRegistry<T>
     /// the same contract.
     /// </para>
     /// <para>
-    /// SCALARS ONLY, DELIBERATELY. Settings that are objects -- a regularization strategy, a kernel,
+    /// SCALARS AND ARRAYS OF SCALARS ONLY, DELIBERATELY. Arrays of numbers, switches, enums and strings travel, with null
+    /// kept apart from empty. A setting marked <see cref="NotSavedWithModelAttribute"/> and an array of another element type
+    /// stay out; the file then carries the name, and loading reports it. Settings that are objects -- a regularization strategy, a kernel,
     /// a delegate -- are reproduced by the constructor that built them, and writing them here would
     /// mean a second, weaker copy of what the clone plan already does properly. Restricting the scope
     /// is not the same as dropping state silently: the boundary is a property's type, it is the same
@@ -2682,13 +2685,15 @@ public sealed class ModelStateRegistry<T>
                 var options = get();
                 if (options is null) { w.Write(-1); return; }
 
-                var properties = ScalarOptionProperties(options.GetType());
+                var properties = SavedOptionProperties(options.GetType());
                 w.Write(NamedOptionsFormat);
                 w.Write(properties.Count);
                 foreach (var property in properties)
                 {
                     w.Write(property.Name);
-                    WriteScalarOption(w, property.GetValue(options));
+                    var value = property.GetValue(options);
+                    if (value is not null && !MaySave(property)) w.Write(OptionLeftOut);
+                    else WriteOption(w, value);
                 }
             },
             r =>
@@ -2701,20 +2706,27 @@ public sealed class ModelStateRegistry<T>
                 // or every later declaration reads from the wrong offset.
                 var properties = options is null
                     ? new List<System.Reflection.PropertyInfo>()
-                    : ScalarOptionProperties(options.GetType());
+                    : SavedOptionProperties(options.GetType());
                 var assignments = new List<(System.Reflection.PropertyInfo Property, object? Value)>();
+                var notRestored = new List<string>();
 
                 if (marker == NamedOptionsFormat)
                 {
                     int count = r.ReadInt32();
                     var byName = properties.ToDictionary(property => property.Name, StringComparer.Ordinal);
+                    var named = new HashSet<string>(StringComparer.Ordinal);
                     for (int i = 0; i < count; i++)
                     {
                         string propertyName = r.ReadString();
+                        named.Add(propertyName);
                         byName.TryGetValue(propertyName, out var target);
-                        var value = ReadScalarOption(r, target?.PropertyType);
-                        if (options is not null && target is not null) assignments.Add((target, value));
+                        var value = ReadOption(r, target?.PropertyType);
+                        if (ReferenceEquals(value, LeftOut)) notRestored.Add(propertyName);
+                        else if (options is not null && target is not null) assignments.Add((target, value));
                     }
+
+                    // Files written before arrays were saved do not name them.
+                    notRestored.AddRange(properties.Where(p => p.PropertyType.IsArray && !named.Contains(p.Name)).Select(p => p.Name));
                 }
                 else
                 {
@@ -2727,15 +2739,28 @@ public sealed class ModelStateRegistry<T>
                             $"An options payload carries an unknown format marker {marker}.");
                     }
 
+                    var scalars = properties.Where(p => !p.PropertyType.IsArray).ToList();
                     for (int i = 0; i < marker; i++)
                     {
-                        var target = i < properties.Count ? properties[i] : null;
-                        var value = ReadScalarOption(r, target?.PropertyType);
+                        var target = i < scalars.Count ? scalars[i] : null;
+                        var value = ReadOption(r, target?.PropertyType);
                         if (options is not null && target is not null) assignments.Add((target, value));
                     }
+
+                    notRestored.AddRange(properties.Where(p => p.PropertyType.IsArray).Select(p => p.Name));
                 }
 
-                if (options is null || assignments.Count == 0) return NoOp;
+                if (options is null) return NoOp;
+                if (notRestored.Count > 0)
+                {
+                    string type = options.GetType().Name, names = string.Join(", ", notRestored);
+                    assignments.RemoveAll(assignment => notRestored.Contains(assignment.Property.Name));
+                    if (assignments.Count == 0) return () => ReportNotRestored(type, names);
+                }
+                else if (assignments.Count == 0)
+                {
+                    return NoOp;
+                }
 
                 // Dry-run every setter on a shallow copy, so a setter that validates rejects the checkpoint NOW, while
                 // nothing is installed. The commit replays the same values through the same deterministic setters.
@@ -2751,12 +2776,13 @@ public sealed class ModelStateRegistry<T>
                 {
                     var live = get() ?? options;   // re-fetched: an earlier entry may have replaced the options object
                     foreach (var (property, value) in assignments) property.SetValue(live, value);
+                    if (notRestored.Count > 0) ReportNotRestored(live.GetType().Name, string.Join(", ", notRestored));
                 };
 
                 bool aliased = false;
                 for (int i = 0; i < properties.Count; i++)
                 {
-                    if (!Equals(properties[i].GetValue(options), liveBefore[i])) { aliased = true; break; }
+                    if (!SameOption(properties[i].GetValue(options), liveBefore[i])) { aliased = true; break; }
                 }
 
                 if (!aliased) return commit;
@@ -2764,17 +2790,20 @@ public sealed class ModelStateRegistry<T>
                 return new FallibleCommit(commit).Run;
             });
 
-    /// <summary>The settable scalar settings of an options type, in a stable order.</summary>
+    /// <summary>The settable scalar and array settings of an options type, in a stable order.</summary>
     /// <param name="type">The options type.</param>
     /// <returns>The properties carried by <see cref="DeclareOptions"/>.</returns>
     /// <remarks>
     /// Ordered by name so the reader walks what the writer wrote. Reflection order is not specified
     /// and can differ between runtimes, which would silently pair one setting's bytes with another's.
     /// </remarks>
-    private static List<System.Reflection.PropertyInfo> ScalarOptionProperties(Type type)
+    private static List<System.Reflection.PropertyInfo> SavedOptionProperties(Type type)
         => type.GetProperties(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance)
             .Where(p => p.CanRead && p.CanWrite && p.GetIndexParameters().Length == 0)
-            .Where(p => IsCarriedScalar(p.PropertyType))
+            .Where(p => IsCarriedScalar(p.PropertyType) || p.PropertyType.IsArray)
+            // A property that hides one of another type is listed twice; the most derived one is the setting.
+            .GroupBy(p => p.Name, StringComparer.Ordinal)
+            .Select(same => same.Aggregate((a, b) => a.DeclaringType is { } declaring && b.DeclaringType?.IsAssignableFrom(declaring) == true ? a : b))
             .OrderBy(p => p.Name, StringComparer.Ordinal)
             .ToList();
 
@@ -2785,6 +2814,28 @@ public sealed class ModelStateRegistry<T>
             || bare == typeof(int) || bare == typeof(long) || bare == typeof(double)
             || bare == typeof(float) || bare == typeof(bool) || bare == typeof(string);
     }
+
+    private static bool IsCarriedArray(Type type)
+        => type.IsArray && type.GetArrayRank() == 1 && type.GetElementType() is { } element
+            && (IsCarriedScalar(element) || IsCarriedArray(element));
+
+    private static bool MaySave(System.Reflection.PropertyInfo property)
+        => !Attribute.IsDefined(property, typeof(NotSavedWithModelAttribute))
+            && (IsCarriedScalar(property.PropertyType) || IsCarriedArray(property.PropertyType));
+
+    private static bool SameOption(object? a, object? b)
+        => a is Array first && b is Array second
+            ? ReferenceEquals(a, b) || (first.Length == second.Length
+                && first.Cast<object?>().Zip(second.Cast<object?>(), SameOption).All(same => same))
+            : Equals(a, b);
+
+    private static void ReportNotRestored(string type, string names)
+        => System.Diagnostics.Trace.TraceWarning(
+            $"The file does not contain these settings of {type}: {names}. They keep the values the loading model has; set them "
+            + "again if the saved model used others.");
+
+    // Stands for a setting the writer named but did not save.
+    private static readonly object LeftOut = new();
 
     // Each value is TAGGED with its own type. The reader must be able to consume a value it has
     // nowhere to put -- an options object that is null, or a setting that no longer exists -- and
@@ -2801,11 +2852,18 @@ public sealed class ModelStateRegistry<T>
     private const byte OptionFloat = 5;
     private const byte OptionString = 6;
     private const byte OptionEnum = 7;
+    private const byte OptionArray = 8;
+    private const byte OptionLeftOut = 9;
 
-    private static void WriteScalarOption(BinaryWriter w, object? value)
+    private static void WriteOption(BinaryWriter w, object? value)
     {
         switch (value)
         {
+            case Array items:
+                w.Write(OptionArray);
+                w.Write(items.Length);
+                foreach (object? item in items) WriteOption(w, item);
+                break;
             case null: w.Write(OptionNull); break;
             case bool v: w.Write(OptionBool); w.Write(v); break;
             case int v: w.Write(OptionInt); w.Write(v); break;
@@ -2821,9 +2879,25 @@ public sealed class ModelStateRegistry<T>
         }
     }
 
-    private static object? ReadScalarOption(BinaryReader r, Type? target)
+    private static object? ReadOption(BinaryReader r, Type? target)
     {
         byte tag = r.ReadByte();
+        if (tag == OptionLeftOut) return LeftOut;
+        if (tag == OptionArray)
+        {
+            int length = r.ReadInt32();
+            if (length < 0) throw new InvalidOperationException($"An options payload carries an array of length {length}.");
+            var element = target is not null && IsCarriedArray(target) ? target.GetElementType() : null;
+
+            // Grown item by item, so a damaged length runs into the end of the payload instead of a huge allocation.
+            var items = new List<object?>();
+            for (int i = 0; i < length; i++) items.Add(ReadOption(r, element));
+            if (element is null) return target is null ? null : LeftOut;
+            var array = Array.CreateInstance(element, length);
+            for (int i = 0; i < length; i++) array.SetValue(items[i], i);
+            return array;
+        }
+
         object? value = tag switch
         {
             OptionNull => null,

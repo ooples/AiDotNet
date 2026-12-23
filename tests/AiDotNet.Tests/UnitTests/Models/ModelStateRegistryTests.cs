@@ -161,6 +161,131 @@ public sealed class ModelStateRegistryTests
         Assert.Equal("checkpoint", restored.Label);
     }
 
+    [Fact]
+    public void Options_WithArrays_RoundTripAsCopies()
+    {
+        var source = new ArrayOptions
+        {
+            Numbers = new[] { 1.5, -2.0 }, Counts = new[] { 3, 4 }, Switches = new[] { true, false },
+            Days = new[] { DayOfWeek.Friday, DayOfWeek.Monday }, Names = new[] { "a", string.Empty },
+            Nested = new[] { new[] { 1 }, Array.Empty<int>() },
+        };
+        var restored = RoundTripOptions(source, new ArrayOptions(), out var commit, out bool hasFallibleCommit);
+        commit();
+
+        Assert.False(hasFallibleCommit);
+        Assert.Equal(source.Numbers, restored.Numbers);
+        Assert.NotSame(source.Numbers, restored.Numbers);
+        Assert.Equal(source.Counts, restored.Counts);
+        Assert.Equal(source.Switches, restored.Switches);
+        Assert.Equal(source.Days, restored.Days);
+        Assert.Equal(source.Names, restored.Names);
+        Assert.Equal(source.Nested, restored.Nested);
+    }
+
+    [Fact]
+    public void Options_KeepANullArrayApartFromAnEmptyOne()
+    {
+        var live = new ArrayOptions { Numbers = new[] { 9.0 }, Names = new[] { "live" } };
+        var restored = RoundTripOptions(new ArrayOptions { Numbers = null, Names = Array.Empty<string>() }, live, out var commit, out _);
+        commit();
+        Assert.Null(restored.Numbers);
+        Assert.Empty(Assert.IsType<string[]>(restored.Names));
+    }
+
+    [Fact]
+    public void Options_OfAFileWithoutArrays_KeepTheLiveArraysAndSaySo()
+    {
+        var live = new ArrayOptions { Numbers = new[] { 9.0 } };
+        string notice = NoticeOf(() => RoundTrip(new PlainOptions { Label = "checkpoint" }, live));
+        Assert.Equal("checkpoint", live.Label);
+        Assert.Equal(new[] { 9.0 }, live.Numbers);
+        Assert.Contains(nameof(ArrayOptions.Numbers), notice);
+    }
+
+    [Fact]
+    public void Options_LeaveOutMarkedSettings_AndNameThem()
+    {
+        var source = new ArrayOptions { RowNumbers = new[] { 5 }, Marked = "saved model", Dates = new[] { DateTime.MinValue } };
+        var live = new ArrayOptions { RowNumbers = new[] { 1 } };
+        string notice = NoticeOf(() => RoundTrip(source, live));
+        Assert.Equal(new[] { 1 }, live.RowNumbers);
+        Assert.Null(live.Marked);
+        Assert.Null(live.Dates);
+        Assert.Contains(nameof(ArrayOptions.RowNumbers), notice);
+        Assert.Contains(nameof(ArrayOptions.Marked), notice);
+        Assert.Contains(nameof(ArrayOptions.Dates), notice);
+        Assert.DoesNotContain(nameof(ArrayOptions.Numbers), notice);
+    }
+
+    [Fact]
+    public void Options_DeclaredTwice_RestoreTheSharedArrayOnce()
+    {
+        var source = new ArrayOptions { Numbers = new[] { 2.0, 3.0 } };
+        var live = new ArrayOptions { Numbers = new[] { 1.0 } };
+        ModelStateRegistry<double> Registry(ArrayOptions options)
+        {
+            var registry = new ModelStateRegistry<double>();
+            registry.DeclareOptions("base", () => options);
+            registry.DeclareOptions("own", () => options);
+            return registry;
+        }
+
+        using var payload = Write(Registry(source));
+        using var reader = new BinaryReader(payload, System.Text.Encoding.UTF8, leaveOpen: true);
+        Registry(live).ReadAll(reader);
+        Assert.Equal(source.Numbers, live.Numbers);
+        Assert.Equal(payload.Length, payload.Position);
+    }
+
+    private static void RoundTrip<TSource, TLive>(TSource source, TLive live)
+        where TSource : class where TLive : class
+    {
+        var writing = new ModelStateRegistry<double>();
+        writing.DeclareOptions("options", () => source);
+        using var payload = Write(writing);
+        var reading = new ModelStateRegistry<double>();
+        reading.DeclareOptions("options", () => live);
+        using var reader = new BinaryReader(payload, System.Text.Encoding.UTF8, leaveOpen: true);
+        reading.ReadAll(reader);
+    }
+
+    private static string NoticeOf(Action action)
+    {
+        using var text = new StringWriter();
+        using var listener = new System.Diagnostics.TextWriterTraceListener(text);
+        System.Diagnostics.Trace.Listeners.Add(listener);
+        try
+        {
+            action();
+            listener.Flush();
+        }
+        finally
+        {
+            System.Diagnostics.Trace.Listeners.Remove(listener);
+        }
+
+        return text.ToString();
+    }
+
+    public sealed class ArrayOptions
+    {
+        public string Label { get; set; } = string.Empty;
+        public double[]? Numbers { get; set; }
+        public int[]? Counts { get; set; }
+        public bool[]? Switches { get; set; }
+        public DayOfWeek[]? Days { get; set; }
+        public string[]? Names { get; set; }
+        public int[][]? Nested { get; set; }
+        public DateTime[]? Dates { get; set; }
+
+        [AiDotNet.Attributes.NotSavedWithModel]
+        public int[]? RowNumbers { get; set; }
+
+        [AiDotNet.Attributes.NotSavedWithModel]
+        public string? Marked { get; set; }
+    }
+
     private static TOptions RoundTripOptions<TOptions>(
         TOptions source, TOptions destination, out Action commit, out bool hasFallibleCommit)
         where TOptions : class

@@ -146,6 +146,7 @@ public class InfluenceAnalysisOptions
     /// <summary>
     /// Prediction indices to analyze influence for. Default: null.
     /// </summary>
+    [AiDotNet.Attributes.NotSavedWithModel]
     public int[]? PredictionIndicesToAnalyze { get; set; }
 
     /// <summary>
@@ -161,6 +162,7 @@ public class InfluenceAnalysisOptions
     /// <summary>
     /// Subset of points for exact LOO (indices). Default: null (all influential points).
     /// </summary>
+    [AiDotNet.Attributes.NotSavedWithModel]
     public int[]? ExactLOOSubset { get; set; }
 
     /// <summary>
