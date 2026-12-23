@@ -1847,7 +1847,6 @@ internal static class OptionsFidelityBaselines
             "AiDotNet.VisionLanguage.Generative.PaLI3Options",
             "AiDotNet.VisionLanguage.Generative.PaLIOptions",
             "AiDotNet.VisionLanguage.Generative.PaLIXOptions",
-            "AiDotNet.VisionLanguage.Grounding.DINOXOptions",
             "AiDotNet.VisionLanguage.Grounding.FerretOptions",
             "AiDotNet.VisionLanguage.Grounding.FerretV2Options",
             "AiDotNet.VisionLanguage.Grounding.GLaMMOptions",

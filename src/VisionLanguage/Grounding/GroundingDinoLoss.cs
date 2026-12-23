@@ -82,10 +82,16 @@ internal sealed class GroundingDinoLoss<T>
     public Tensor<T> Compute(GroundingDinoOutput<T> output, int[,] inputIds, bool[,] tokenMask, IReadOnlyList<GroundingTarget> targets,
         IDictionary<string, double>? terms = null)
     {
-        int b = inputIds.GetLength(0);
+        return Compute(output, PhraseMaps(inputIds, output.Logits[^1].Shape[2]), tokenMask, targets, terms);
+    }
+
+    /// <summary>The same with each image's phrases given as token maps.</summary>
+    public Tensor<T> Compute(GroundingDinoOutput<T> output, List<double[]>[] maps, bool[,] tokenMask, IReadOnlyList<GroundingTarget> targets,
+        IDictionary<string, double>? terms = null)
+    {
+        int b = maps.Length;
         if (targets.Count != b) throw new ArgumentException("One target per image.", nameof(targets));
         int width = output.Logits[^1].Shape[2];
-        var maps = PhraseMaps(inputIds, width);
         for (int i = 0; i < b; i++)
         {
             var t = targets[i];
@@ -109,6 +115,24 @@ internal sealed class GroundingDinoLoss<T>
             total = _engine.TensorAdd(total, Terms(output.Logits[layer], output.Boxes[layer], maps, valid, targets, boxCount, $"_{layer}", terms));
         return _engine.TensorAdd(total, Terms(output.EncoderLogits, output.EncoderBoxes, maps, valid, targets, boxCount, "_enc", terms));
     }
+
+    /// <summary>The query of the last decoder layer matched to each box, as float row numbers <c>[boxes]</c> into the batch's
+    /// queries: the matching <see cref="Compute(GroundingDinoOutput{T}, List{double[]}[], bool[,], IReadOnlyList{GroundingTarget}, IDictionary{string, double})"/>
+    /// uses, for further losses on the matched queries.</summary>
+    public Tensor<T> Match(GroundingDinoOutput<T> output, List<double[]>[] maps, IReadOnlyList<GroundingTarget> targets)
+    {
+        var logits = output.Logits[^1];
+        int b = logits.Shape[0], queries = logits.Shape[1], width = logits.Shape[2];
+        double alpha = FocalAlpha, gamma = FocalGamma, box = BoxCost, label = ClassCost, giou = GIoUCost;
+        return MatchedRows(logits, output.Boxes[^1], PackSupervision(b, width, maps, new bool[b, width], targets), targets.Sum(t => t.Boxes.Length),
+            b, queries, width, alpha, gamma, box, label, giou);
+    }
+
+    // Its own method, so that what a compiled step replays holds only these values.
+    private static Tensor<T> MatchedRows(Tensor<T> logits, Tensor<T> boxes, Tensor<T> supervision, int count, int b, int queries, int width,
+        double alpha, double gamma, double box, double label, double giou)
+        => AiDotNet.Training.CompiledStepHostValue<T>.Compute("GroundingDinoMatch", new[] { logits, boxes, supervision }, new[] { count },
+            (inputs, dst) => FillMatchedQueryIndices(inputs[0], inputs[1], inputs[2], b, queries, width, alpha, gamma, box, label, giou, dst));
 
     private Tensor<T> Terms(Tensor<T> logits, Tensor<T> boxes, List<double[]>[] maps, bool[,] valid, IReadOnlyList<GroundingTarget> targets,
         double boxCount, string suffix, IDictionary<string, double>? terms)

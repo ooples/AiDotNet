@@ -22,11 +22,40 @@ internal interface IGroundingDetectorOptions
     int MaxDetections { get; }
 }
 
+/// <summary>What <see cref="GroundingDetectorBase{T}"/> runs: a detector over the model's layers.</summary>
+internal interface IGroundingDetector<T>
+{
+    /// <summary>Whether dropout, stochastic depth and batch statistics are active.</summary>
+    bool Training { get; set; }
+
+    /// <summary>Images in 0..1 as the backbone reads them.</summary>
+    Tensor<T> Normalize(Tensor<T> images);
+
+    /// <summary>The image tokens before they meet the prompts, <c>[B, tokens, Dim]</c>.</summary>
+    Tensor<T> ImageTokens(Tensor<T> images);
+
+    /// <summary>The regions of one image (a batch of one) that a caption's phrases name.</summary>
+    List<GroundingDetection<T>> Ground(Tensor<T> image, string caption);
+
+    /// <summary>The category a detection's phrase stands for, or -1.</summary>
+    int ClassOf(string phrase, IReadOnlyList<string> categories);
+
+    /// <summary>The training loss as a function of the sample's image (a batch of one).</summary>
+    /// <param name="sample">The sample; what cannot be trained on is refused here.</param>
+    /// <param name="training">Whether the loss is of a training step, whose choices may be random, or of an evaluation.</param>
+    Func<Tensor<T>, Tensor<T>> Objective(GroundingSample<T> sample, bool training);
+
+    /// <summary>The parts the configured stage trains, or null for all.</summary>
+    IReadOnlyList<LayerBase<T>>? TrainedLayers { get; }
+
+    void LoadTorchWeights(AiDotNet.ModelLoading.TorchTensorSource source);
+}
+
 /// <summary>
 /// Grounding DINO as a detector a model runs: the network its options describe, the official image normalization,
 /// detection (<c>predict</c>), and the paper's loss on grounded phrases. Grounding DINO, Grounding DINO 1.5 and Grounded SAM 2 run it.
 /// </summary>
-internal sealed class GroundingDinoDetector<T>
+internal sealed class GroundingDinoDetector<T> : IGroundingDetector<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
     private readonly IEngine _engine;
@@ -34,7 +63,7 @@ internal sealed class GroundingDinoDetector<T>
     public GroundingDinoDetector(IEngine engine, List<LayerBase<T>> layers, IGroundingDetectorOptions options, int seed)
     {
         var configuration = options.NetworkConfiguration;
-        if (configuration.Text.VocabSize < 30522)
+        if (configuration.Text is not { VocabSize: >= 30522 })
             throw new ArgumentException("Grounding DINO reads BERT-base-uncased token ids; VocabSize must be at least 30522.", nameof(options));
         if (options.ImageMean is not { Length: 3 } mean || options.ImageStd is not { Length: 3 } deviation)
             throw new ArgumentException("ImageMean and ImageStd must each hold three values: red, green and blue.", nameof(options));
@@ -48,12 +77,40 @@ internal sealed class GroundingDinoDetector<T>
         Network.Training = false;   // the normalization layers start in training mode; a training step switches it on
     }
 
-    /// <summary>Runs <paramref name="run"/> with dropout off, batch statistics frozen and nothing recorded, whatever mode the
-    /// network is in, and then puts that mode back.</summary>
-    public TResult Evaluate<TResult>(Func<TResult> run)
+    /// <inheritdoc/>
+    public bool Training
     {
-        bool training = Network.Training;
-        if (training) Network.Training = false;
+        get => Network.Training;
+        set => Network.Training = value;
+    }
+
+    /// <inheritdoc/>
+    public int ClassOf(string phrase, IReadOnlyList<string> categories) => GroundingDinoPrompt.ClassOf(phrase, categories);
+
+    /// <inheritdoc/>
+    public IReadOnlyList<LayerBase<T>>? TrainedLayers => null;
+
+    /// <inheritdoc/>
+    public void LoadTorchWeights(AiDotNet.ModelLoading.TorchTensorSource source) => Network.LoadTorchWeights(source);
+
+    /// <inheritdoc/>
+    public Func<Tensor<T>, Tensor<T>> Objective(GroundingSample<T> sample, bool training)
+    {
+        if (sample.Masks is not null || sample.Keypoints is not null)
+            throw new NotSupportedException("Grounding DINO has no mask or keypoint head: leave out the sample's Masks and Keypoints, or train DINOX.");
+        var (prompt, target) = Supervision(sample.Caption, sample.Boxes);
+        return x => Loss(x, prompt, target);
+    }
+
+    /// <inheritdoc cref="Evaluate{TResult}(IGroundingDetector{T}, Func{TResult})"/>
+    public TResult Evaluate<TResult>(Func<TResult> run) => Evaluate(this, run);
+
+    /// <summary>Runs <paramref name="run"/> with dropout off, batch statistics frozen and nothing recorded, whatever mode the
+    /// detector is in, and then puts that mode back.</summary>
+    internal static TResult Evaluate<TResult>(IGroundingDetector<T> detector, Func<TResult> run)
+    {
+        bool training = detector.Training;
+        if (training) detector.Training = false;
         try
         {
             using var _ = new Tensors.Engines.Autodiff.NoGradScope<T>();
@@ -61,7 +118,7 @@ internal sealed class GroundingDinoDetector<T>
         }
         finally
         {
-            if (training) Network.Training = true;
+            if (training) detector.Training = true;
         }
     }
 

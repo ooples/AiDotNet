@@ -1566,7 +1566,6 @@ internal static class DefectBaselines
             "global::AiDotNet.VisionLanguage.Generative.PaLI3<T>",
             "global::AiDotNet.VisionLanguage.Generative.PaLI<T>",
             "global::AiDotNet.VisionLanguage.Generative.PaLIX<T>",
-            "global::AiDotNet.VisionLanguage.Grounding.DINOX<T>",
             "global::AiDotNet.VisionLanguage.Grounding.Ferret<T>",
             "global::AiDotNet.VisionLanguage.Grounding.FerretV2<T>",
             "global::AiDotNet.VisionLanguage.Grounding.GLaMM<T>",

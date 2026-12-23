@@ -1,4 +1,4 @@
-﻿using System.Collections.Generic;
+using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.Linq;
 using System.Text;
@@ -113,7 +113,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
     /// routed by VisionLanguageTestBase), so they take neither the grounding token input nor its iteration settings.
     /// </summary>
     private static readonly System.Collections.Generic.HashSet<string> GroundingNetworkModels =
-        new System.Collections.Generic.HashSet<string>(System.StringComparer.Ordinal) { "GroundingDINO", "GroundingDINO15", "GroundedSAM2", "GLaMM", "OWLViT", "OWLv2" };
+        new System.Collections.Generic.HashSet<string>(System.StringComparer.Ordinal) { "GroundingDINO", "GroundingDINO15", "DINOX", "GroundedSAM2", "GLaMM", "OWLViT", "OWLv2" };
 
     private static readonly System.Collections.Generic.HashSet<string> FoundationScaleVisionLanguageModels =
         new System.Collections.Generic.HashSet<string>(System.StringComparer.Ordinal)
@@ -2469,7 +2469,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
         "VinVL",
         // NOTE: GLaMM and the other VisionLanguage.Grounding.* models are NOT listed here —
         // the grounding InputShape branch (see EmitGeneratedTestClass) now emits the smoke-iteration
-        // override for the WHOLE grounding family (they share CreateDefaultGroundingDetectionLayers, a
+        // override for the WHOLE grounding family (each a
         // paper-scale ViT encoder + fusion + detection decoder). Listing them here too would
         // double-define TrainingIterations / MemorizationTaskIterations.
         // NOTE: PANNs / PANNsModel / MPSENet are NOT listed here — they are in Fp32TestClassNames, and
@@ -4904,7 +4904,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
          : className == "Florence2" ? 64
          // Grounding DINO's fixture: a 64 px image gives the Swin levels 8x8, 4x4 and 2x2 and the extra level 1x1.
          // Grounding DINO 1.5's: EfficientViT's 8x8, 4x4 and 2x2.
-         : className is "GroundingDINO" or "GroundingDINO15" or "GroundedSAM2" or "OWLViT" or "OWLv2" ? 64
+         : className is "GroundingDINO" or "GroundingDINO15" or "DINOX" or "GroundedSAM2" or "OWLViT" or "OWLv2" ? 64
          // GLaMM's fixture: CLIP reads 28 px (a 4x4 grid of 7 px patches).
          : className == "GLaMM" ? 28
          // SAM, SAM21, SlimSAM, MaskAdapter and Mask2Former are deliberately NOT in this list.
@@ -5899,14 +5899,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
     /// (per-paper *Options.VisionDim). Single source of truth for both the grounding InputShape branch
     /// and the token-consistent constructor-architecture branch so they never drift.
     /// </summary>
-    private static int GetGroundingVisionDim(string className)
-        => className switch
-        {
-            // Liu 2023 — DETR-style transformer decoder dim.
-            "DINOX" => 256,
-            // Ferret / FerretV2 / GLaMM / Groma / Shikra — ViT-L/14 hidden dim.
-            _ => 1024,
-        };
+    private const int GroundingVisionDim = 1024;   // Ferret / FerretV2 / Groma / Shikra: ViT-L/14's hidden dim
 
     /// <summary>
     /// Emits a generated test class for a model that has no manual test
@@ -6730,6 +6723,24 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "BackboneDepths = new[] { 1, 1, 1, 1, 1 }, BackboneHeadDim = 8, " +
                     "TextHiddenSize = 32, TextLayers = 2, TextHeads = 2, TextIntermediateSize = 64, DecoderDim = 32, " +
                     "NumVisionLayers = 1, NumDecoderLayers = 1, NumHeads = 4, FeedForwardDim = 64, NumSamplingPoints = 2, " +
+                    "NumQueryPositions = 10, MaxSequenceLength = 16, MaxDetections = 10, FusionDropPathRate = 0.0 })";
+            }
+            else if (model.ClassName == "DINOX" && model.TypeParameterCount == 1
+                     && typeName.StartsWith("AiDotNet.VisionLanguage.Grounding.", System.StringComparison.Ordinal))
+            {
+                // DINO-X Edge at fixture scale through its public options: Grounding DINO 1.5 Edge's fixture sizes, a CLIP
+                // text encoder of width 32, and one layer in the prompt encoder and keypoint heads. Production keeps
+                // EfficientViT-L2, CLIP-B and the papers' depths.
+                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
+                    "inputType: AiDotNet.Enums.InputType.ThreeDimensional, " +
+                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.ObjectDetection, " +
+                    "inputHeight: 64, inputWidth: 64, inputDepth: 3, outputSize: 32), " +
+                    "new AiDotNet.VisionLanguage.Grounding.DINOXOptions { ImageSize = 64, VisionDim = 2, " +
+                    "BackboneDepths = new[] { 1, 1, 1, 1, 1 }, BackboneHeadDim = 8, " +
+                    "TextHiddenSize = 32, TextLayers = 1, TextHeads = 2, TextIntermediateSize = 64, TextProjectionSize = 16, " +
+                    "VocabSize = 64, MaxPhraseLength = 8, DecoderDim = 32, " +
+                    "NumVisionLayers = 1, NumDecoderLayers = 1, NumHeads = 4, FeedForwardDim = 64, NumSamplingPoints = 2, " +
+                    "VisualPromptLayers = 1, VisualPromptFeedForwardDim = 32, NumKeypointLayers = 1, MaskLossPoints = 16, " +
                     "NumQueryPositions = 10, MaxSequenceLength = 16, MaxDetections = 10, FusionDropPathRate = 0.0 })";
             }
             else if (model.ClassName == "GroundedSAM2" && model.TypeParameterCount == 1
@@ -14592,7 +14603,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     // lazy leading LayerNorm resolves gamma to VisionDim rather than 128.
                     if (isGrounding)
                     {
-                        inputSize1D = GetGroundingVisionDim(model.ClassName);
+                        inputSize1D = GroundingVisionDim;
                     }
 
                     inputTypeExpr = "AiDotNet.Enums.InputType.OneDimensional";
@@ -15497,7 +15508,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                 "GroundedSAM2" => "    protected override int[] OutputShape => new[] { 1, 32, 4, 4 };",
                 "GLaMM" => "    protected override int[] OutputShape => new[] { 1, 16, 32 };",
                 // Grounding DINO 1.5 Edge has no extra level: 64 + 16 + 4 tokens.
-                "GroundingDINO15" => "    protected override int[] OutputShape => new[] { 1, 84, 32 };",
+                "GroundingDINO15" or "DINOX" => "    protected override int[] OutputShape => new[] { 1, 84, 32 };",
                 "OWLViT" or "OWLv2" => "    protected override int[] OutputShape => new[] { 1, 16, 32 };",
                 _ => "    protected override int[] OutputShape => new[] { 1, 85, 32 };",
             });
@@ -15513,7 +15524,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                  && !FoundationScaleVisionLanguageModels.Contains(model.ClassName))
         {
             // Vision-Language grounding models (GroundingDINO — Liu et al. 2023, GroundingDINO15, GLaMM,
-            // Ferret, FerretV2, Groma, GroundedSAM2, DINOX, Shikra) all
+            // Ferret, FerretV2, Groma, GroundedSAM2, Shikra) all
             // extend VisionLanguageModelBase and start their layer chain with
             // `LayerNormalizationLayer + Vision MultiHeadAttention(visionDim)`
             // — they expect POST-PATCH-EMBEDDING token tensors of shape
@@ -15523,8 +15534,6 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             // `Input embedding dimension (X) does not match weight dimension (Y)`.
             //
             // VisionDim defaults vary per paper (see each model's *Options.cs):
-            //   - GroundingDINO / GroundingDINO15 / GroundedSAM2 / DINOX → 256
-            //     (Liu 2023 — DETR-style transformer decoder dim)
             //   - Ferret / FerretV2 / GLaMM / Groma / Shikra → 1024
             //     (ViT-L/14 hidden dim used by LLaVA-class adapters)
             //
@@ -15532,12 +15541,12 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             // stay bounded; batch=1 since these are per-image detection models.
             // Single source of truth (shared with the token-consistent constructor-architecture branch)
             // so the InputShape vision_dim and the architecture inputSize can never drift apart.
-            int groundingVisionDim = GetGroundingVisionDim(model.ClassName);
+            int groundingVisionDim = GroundingVisionDim;
             sb.AppendLine($"    protected override int[] InputShape => new[] {{ 1, 4, {groundingVisionDim} }};");
             sb.AppendLine($"    protected override int[] OutputShape => new[] {{ 1, 4, {groundingVisionDim} }};");
 
             // These grounding models are paper-scale VL detection transformers sharing
-            // CreateDefaultGroundingDetectionLayers: a ViT image encoder (VisionDim 768–1024,
+            // These models have a ViT image encoder (VisionDim 768–1024,
             // NumVisionLayers 12–24) + a cross-modal fusion stack + a detection decoder — 24–36
             // residual transformer blocks in total. A single Adam step walks the entire stack, so the
             // default many-iteration training invariants (Training 10, MoreData 50/200, memorization

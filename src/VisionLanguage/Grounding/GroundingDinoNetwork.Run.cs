@@ -32,8 +32,23 @@ internal sealed partial class GroundingDinoNetwork<T>
         Record("bert", bert);
         var text = Rows(TextProjection, bert);                                                                    // [B, L, D]
         Record("text_projected", text);
+        return Detect(ProjectImage(images), text, mask, self, pos);
+    }
 
-        var maps = ProjectImage(images);
+    /// <summary>
+    /// The detector behind the encoders, on the projected image levels of <see cref="ProjectImage"/> and prompt tokens
+    /// <c>[B, L, Dim]</c>.
+    /// </summary>
+    /// <param name="maps">The image levels.</param>
+    /// <param name="text">The prompt tokens.</param>
+    /// <param name="mask">Which tokens are real (false for padding), <c>[B, L]</c>.</param>
+    /// <param name="self">Which tokens see each other in the enhancer's prompt self-attention, <c>[B, L, L]</c>.</param>
+    /// <param name="pos">Each token's position within its phrase, <c>[B, L]</c>.</param>
+    public GroundingDinoOutput<T> Detect(List<Tensor<T>> maps, Tensor<T> text, bool[,] mask, bool[,,] self, int[,] pos)
+    {
+        var c = Configuration;
+        int b = text.Shape[0], l = text.Shape[1];
+        maps = maps.ToList();
 
         // Flatten the levels, with each level's sine position plus its learned level embedding.
         var shapes = maps.Select(m => (m.Shape[2], m.Shape[3])).ToArray();
@@ -198,18 +213,30 @@ internal sealed partial class GroundingDinoNetwork<T>
         }
         if (Trace is not null)
             Record("intermediate", _engine.TensorStack(intermediate.ToArray(), 1));
-        return new GroundingDinoOutput<T>(logits, boxes, encoderLogits, encoderBoxes, mask);
+        return new GroundingDinoOutput<T>(logits, boxes, encoderLogits, encoderBoxes, mask)
+        {
+            Queries = intermediate[^1], Memory = vision, LevelShapes = shapes, LevelStarts = starts,
+        };
     }
 
     /// <summary>
     /// The image side alone: the backbone's levels and the stride-2 extra levels, each projected to the model width and
     /// group-normalized, <c>[B, Dim, h, w]</c> per level. This is what the feature enhancer fuses with the text.
     /// </summary>
-    public List<Tensor<T>> ProjectImage(Tensor<T> images)
+    public List<Tensor<T>> ProjectImage(Tensor<T> images) => ProjectImage(images, out _);
+
+    /// <summary>The same, with the backbone's stride-4 map where the configuration asks for it.</summary>
+    public List<Tensor<T>> ProjectImage(Tensor<T> images, out Tensor<T>? strideFour)
     {
         var c = Configuration;
         int b = images.Shape[0];
         var features = Backbone.Forward(images);
+        strideFour = null;
+        if (c.StrideFour)
+        {
+            strideFour = features[0];
+            features = features.GetRange(1, features.Count - 1);
+        }
         for (int j = 0; j < features.Count; j++) Record($"swin{j}", features[j]);
         var maps = new List<Tensor<T>>();
         for (int level = 0; level < c.Levels; level++)

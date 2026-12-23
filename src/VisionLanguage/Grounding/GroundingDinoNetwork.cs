@@ -9,6 +9,9 @@ internal sealed record GroundingDinoConfiguration
     /// <summary>Swin-T, with the official backbone's stochastic depth (0.2, SwinTransformer's default, which build_swin_transformer keeps).</summary>
     public SwinConfiguration Backbone { get; init; } = new() { DropPathRate = 0.2 };
 
+    /// <summary>Whether the backbone also returns its stride-4 map, which DINO-X's mask head reads and the detector does not.</summary>
+    public bool StrideFour { get; init; }
+
     /// <summary>An EfficientViT backbone instead of the Swin one (Grounding DINO 1.5 Edge).</summary>
     public EfficientVitConfiguration? EfficientVit { get; init; }
 
@@ -19,7 +22,8 @@ internal sealed record GroundingDinoConfiguration
     /// </summary>
     public bool EfficientEnhancer { get; init; }
 
-    public BertConfiguration Text { get; init; } = new();
+    /// <summary>BERT, or null for a detector whose prompts are encoded outside this network (<see cref="GroundingDinoNetwork{T}.Detect"/>).</summary>
+    public BertConfiguration? Text { get; init; } = new();
 
     public int Dim { get; init; } = 256;
 
@@ -111,12 +115,13 @@ internal sealed partial class GroundingDinoNetwork<T>
         Deformable Sample(int heads, int points)
             => new(Linear(heads * c.Levels * points * 2), Linear(heads * c.Levels * points), Linear(c.Dim), Linear(c.Dim), heads, points);
 
+        int before = layers.Count;
         Backbone = c.EfficientVit is null
             ? new SwinNetwork<T>(engine, layers, c.Backbone)
             : new EfficientVitNetwork<T>(engine, layers, c.EfficientVit);
-        Text = new BertNetwork<T>(engine, layers, c.Text);
-        TextProjection = Linear(c.Dim);
-        var outChannels = Backbone.OutChannels;
+        BackboneLayers = layers.GetRange(before, layers.Count - before);
+        if (c.Text is not null) _text = (new BertNetwork<T>(engine, layers, c.Text), Linear(c.Dim));
+        var outChannels = LevelChannels;
         for (int l = 0; l < c.Levels; l++)
         {
             bool fromBackbone = l < outChannels.Length;
@@ -154,9 +159,20 @@ internal sealed partial class GroundingDinoNetwork<T>
 
     public IImagePyramid<T> Backbone { get; }
 
-    public BertNetwork<T> Text { get; }
+    /// <summary>The backbone's layers.</summary>
+    public IReadOnlyList<LayerBase<T>> BackboneLayers { get; }
 
-    public DenseLayer<T> TextProjection { get; }
+    /// <summary>Channels of the backbone maps the detector reads.</summary>
+    private int[] LevelChannels => Configuration.StrideFour ? Backbone.OutChannels.Skip(1).ToArray() : Backbone.OutChannels;
+
+    private readonly (BertNetwork<T> Bert, DenseLayer<T> Projection)? _text;
+
+    public BertNetwork<T> Text => TextEncoder.Bert;
+
+    public DenseLayer<T> TextProjection => TextEncoder.Projection;
+
+    private (BertNetwork<T> Bert, DenseLayer<T> Projection) TextEncoder
+        => _text ?? throw new InvalidOperationException("This detector has no BERT: its prompts are encoded outside it.");
 
     /// <summary>Per level: a 1x1 (backbone levels) or 3x3 stride-2 (extra levels) convolution as a linear layer over
     /// its patches, then GroupNorm.</summary>
@@ -198,7 +214,7 @@ internal sealed partial class GroundingDinoNetwork<T>
         {
             _training = value;
             Backbone.Training = value;
-            Text.Training = value;
+            if (_text is not null) Text.Training = value;
             if (ScaleFusion is not null) ScaleFusion.Training = value;
         }
     }

@@ -20,12 +20,21 @@ public abstract partial class GroundingDetectorBase<T> : VisionLanguageModelBase
     private readonly GroundingVLMOptions _detectorOptions;
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
     private bool _disposed;
-    private GroundingDinoDetector<T>? _detector;
+    private IGroundingDetector<T>? _detector;
+    private HashSet<Tensor<T>>? _trained;
 
-    private GroundingDinoDetector<T> Detector => _detector ?? throw new InvalidOperationException("The network is not initialized.");
+    private protected IGroundingDetector<T> Detector => _detector ?? throw new InvalidOperationException("The network is not initialized.");
 
-    /// <summary>The network.</summary>
-    internal GroundingDinoNetwork<T> Network => Detector.Network;
+    /// <summary>The Grounding DINO network.</summary>
+    internal virtual GroundingDinoNetwork<T> Network => Detector is GroundingDinoDetector<T> detector
+        ? detector.Network
+        : throw new InvalidOperationException("This model runs another detector.");
+
+    /// <summary>Builds the detector and its layers. It runs inside this class's constructor, before a derived class's.</summary>
+    private protected virtual IGroundingDetector<T> CreateDetector(List<LayerBase<T>> layers, GroundingVLMOptions options, int seed)
+        => new GroundingDinoDetector<T>(Engine, layers, (IGroundingDetectorOptions)options, seed);
+
+    private protected TResult Evaluate<TResult>(Func<TResult> run) => GroundingDinoDetector<T>.Evaluate(Detector, run);
 
     private protected GroundingDetectorBase(NeuralNetworkArchitecture<T> architecture, GroundingVLMOptions options,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer)
@@ -34,7 +43,8 @@ public abstract partial class GroundingDetectorBase<T> : VisionLanguageModelBase
         _detectorOptions = options;
         Options = options;
         _optimizer = optimizer
-            ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this)
+            ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this, learningRateOverride: options.LearningRate,
+                weightDecayOverride: options.WeightDecay)
             ?? throw new InvalidOperationException($"{GetType().Name} declares its paper recipe.");
         base.ImageSize = options.ImageSize;
         base.ImageChannels = 3;
@@ -59,21 +69,30 @@ public abstract partial class GroundingDetectorBase<T> : VisionLanguageModelBase
         if (Architecture.Layers is { Count: > 0 })
             throw new NotSupportedException($"{GetType().Name.Split('`')[0]} builds the paper's network; custom layers are not supported.");
         var layers = new List<LayerBase<T>>();
-        _detector = new GroundingDinoDetector<T>(Engine, layers, (IGroundingDetectorOptions)_detectorOptions, _detectorOptions.Seed ?? 42);
+        _detector = CreateDetector(layers, _detectorOptions, _detectorOptions.Seed ?? 42);
         Layers.AddRange(layers);
     }
 
     /// <summary>Loads an official checkpoint's state dict (Hugging Face names).</summary>
-    internal void LoadTorchWeights(Func<string, int[], double[]> read) => Network.LoadTorchWeights(read);
+    internal void LoadTorchWeights(Func<string, int[], double[]> read)
+        => Detector.LoadTorchWeights(AiDotNet.ModelLoading.TorchTensorSource.From(read));
 
     /// <summary>The same, straight from <paramref name="source"/> into the layers.</summary>
-    internal void LoadTorchWeights(AiDotNet.ModelLoading.TorchTensorSource source) => Network.LoadTorchWeights(source);
+    internal void LoadTorchWeights(AiDotNet.ModelLoading.TorchTensorSource source) => Detector.LoadTorchWeights(source);
 
     /// <inheritdoc />
     public override void SetTrainingMode(bool isTraining)
     {
         base.SetTrainingMode(isTraining);
-        if (_detector is not null) _detector.Network.Training = isTraining;
+        if (_detector is not null) _detector.Training = isTraining;
+    }
+
+    /// <summary>The parts the detector's stage trains.</summary>
+    protected override IReadOnlyList<Tensor<T>> SelectTrainableParametersForTraining(IReadOnlyList<Tensor<T>> candidates)
+    {
+        if (Detector.TrainedLayers is not { } trained) return candidates;
+        _trained ??= new HashSet<Tensor<T>>(AiDotNet.Training.TapeTrainingStep<T>.CollectParameters(trained), TensorReferenceComparer<Tensor<T>>.Instance);
+        return candidates.Where(_trained.Contains).ToList();
     }
 
     /// <summary>
@@ -84,7 +103,7 @@ public abstract partial class GroundingDetectorBase<T> : VisionLanguageModelBase
     public Tensor<T> EncodeImage(Tensor<T> image)
     {
         ThrowIfDisposed();
-        return Detector.Evaluate(() => Tokens(image));
+        return Evaluate(() => Tokens(image));
     }
 
     private Tensor<T> Tokens(Tensor<T> image)
@@ -117,7 +136,7 @@ public abstract partial class GroundingDetectorBase<T> : VisionLanguageModelBase
     /// <see cref="MaxDetections"/> in query order.
     /// </summary>
     public Tensor<T> GroundText(Tensor<T> image, string textQuery)
-        => GroundingRows<T>.Boxes(Detector.Strongest(Ground(image, textQuery)));
+        => GroundingRows<T>.Boxes(GroundingDinoDetector<T>.Strongest(Ground(image, textQuery), MaxDetections));
 
     /// <summary>
     /// The official <c>predict_with_classes</c>: the categories joined as "a. b" into one caption, and each detection's
@@ -127,7 +146,8 @@ public abstract partial class GroundingDetectorBase<T> : VisionLanguageModelBase
     public Tensor<T> DetectObjects(Tensor<T> image, IReadOnlyList<string> categories)
     {
         if (categories is null || categories.Count == 0) throw new ArgumentException("Name at least one category.", nameof(categories));
-        return GroundingRows<T>.Classified(Detector.Strongest(Ground(image, string.Join(". ", categories))), categories);
+        return GroundingRows<T>.Classified(
+            GroundingDinoDetector<T>.Strongest(Ground(image, string.Join(". ", categories)), MaxDetections), categories, Detector.ClassOf);
     }
 
     /// <summary>
@@ -137,14 +157,15 @@ public abstract partial class GroundingDetectorBase<T> : VisionLanguageModelBase
     /// <param name="image">One RGB image <c>[3, H, W]</c> with values in 0..1.</param>
     /// <param name="caption">Period-separated phrases, such as "cat . remote control .".</param>
     /// <param name="boxes">The boxes, each naming one of the caption's phrases.</param>
-    public void TrainGrounding(Tensor<T> image, string caption, IReadOnlyList<GroundingBox> boxes) => Step(image, caption, boxes);
+    public void TrainGrounding(Tensor<T> image, string caption, IReadOnlyList<GroundingBox> boxes)
+        => Train(new GroundingSample<T>(image, caption, boxes));
 
-    private T Step(Tensor<T> image, string caption, IReadOnlyList<GroundingBox> boxes)
+    private T Step(GroundingSample<T> sample)
     {
         ThrowIfDisposed();
-        var batch = GroundingDinoDetector<T>.Batched(Engine, image);
-        var (prompt, target) = GroundingDinoDetector<T>.Supervision(caption, boxes);
-        return TrainWithCustomObjective(batch, batch, (x, _) => Detector.Loss(x, prompt, target), _optimizer);
+        var batch = GroundingDinoDetector<T>.Batched(Engine, sample.Image);
+        var objective = Detector.Objective(sample, training: true);
+        return TrainWithCustomObjective(batch, batch, (x, _) => objective(x), _optimizer);
     }
 
     /// <summary><see cref="TrainGrounding"/> on a sample, which is how <c>AiModelBuilder.Build(samples)</c> trains these models.</summary>
@@ -152,24 +173,22 @@ public abstract partial class GroundingDetectorBase<T> : VisionLanguageModelBase
     public T Train(GroundingSample<T> sample)
     {
         if (sample is null) throw new ArgumentNullException(nameof(sample));
-        return Step(sample.Image, sample.Caption, sample.Boxes);
+        return Step(sample);
     }
 
     /// <summary><see cref="EvaluateGroundingLoss"/> on a sample.</summary>
     public T EvaluateTrainingObjective(GroundingSample<T> sample)
     {
         if (sample is null) throw new ArgumentNullException(nameof(sample));
-        return EvaluateGroundingLoss(sample.Image, sample.Caption, sample.Boxes);
+        ThrowIfDisposed();
+        var batch = GroundingDinoDetector<T>.Batched(Engine, sample.Image);
+        var objective = Detector.Objective(sample, training: false);
+        return Evaluate(() => objective(batch)[0]);
     }
 
     /// <summary>The paper's loss on an image, its caption and boxes, without training (dropout off).</summary>
     public T EvaluateGroundingLoss(Tensor<T> image, string caption, IReadOnlyList<GroundingBox> boxes)
-    {
-        ThrowIfDisposed();
-        var batch = GroundingDinoDetector<T>.Batched(Engine, image);
-        var (prompt, target) = GroundingDinoDetector<T>.Supervision(caption, boxes);
-        return Detector.Evaluate(() => Detector.Loss(batch, prompt, target)[0]);
-    }
+        => EvaluateTrainingObjective(new GroundingSample<T>(image, caption, boxes));
 
     /// <summary>These detectors train on grounded phrases, which a tensor target cannot carry.</summary>
     /// <exception cref="NotSupportedException">Always: use <see cref="TrainGrounding"/>.</exception>
@@ -195,7 +214,7 @@ public abstract partial class GroundingDetectorBase<T> : VisionLanguageModelBase
     /// <inheritdoc />
     protected override Tensor<T> PostprocessOutput(Tensor<T> output) => output;
 
-    private void ThrowIfDisposed()
+    private protected void ThrowIfDisposed()
     {
         if (_disposed)
             throw new ObjectDisposedException(GetType().FullName ?? nameof(GroundingDetectorBase<T>));

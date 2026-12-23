@@ -170,7 +170,6 @@ internal static class ModelDefectBaselines
             "AiDotNet.VisionLanguage.Generative.PaLI<T>",
             "AiDotNet.VisionLanguage.Generative.PaLI3<T>",
             "AiDotNet.VisionLanguage.Generative.PaLIX<T>",
-            "AiDotNet.VisionLanguage.Grounding.DINOX<T>",
             "AiDotNet.VisionLanguage.Grounding.Ferret<T>",
             "AiDotNet.VisionLanguage.Grounding.FerretV2<T>",
             "AiDotNet.VisionLanguage.Grounding.Groma<T>",

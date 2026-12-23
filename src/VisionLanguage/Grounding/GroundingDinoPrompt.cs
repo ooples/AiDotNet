@@ -18,7 +18,22 @@ public sealed record GroundingBox(string Phrase, double X1, double Y1, double X2
 /// <param name="Image">One RGB image <c>[3, H, W]</c> with values in 0..1.</param>
 /// <param name="Caption">Period-separated phrases, such as "cat . remote control .".</param>
 /// <param name="Boxes">The boxes, each naming one of the caption's phrases.</param>
-public sealed record GroundingSample<T>(Tensor<T> Image, string Caption, IReadOnlyList<GroundingBox> Boxes);
+public sealed record GroundingSample<T>(Tensor<T> Image, string Caption, IReadOnlyList<GroundingBox> Boxes)
+{
+    /// <summary>The object's mask per box, <c>[boxes, h, w]</c> of 0 and 1 over the whole image at any resolution; null for
+    /// none. Only a model with a mask head, <see cref="DINOX{T}"/>, trains on it.</summary>
+    public Tensor<T>? Masks { get; init; }
+
+    /// <summary>The object's keypoints per box, in the order of the keypoint head being trained; null for none. Only
+    /// <see cref="DINOX{T}"/> trains on them.</summary>
+    public IReadOnlyList<IReadOnlyList<GroundingKeypoint>>? Keypoints { get; init; }
+}
+
+/// <summary>A keypoint of an object, such as a person's left elbow.</summary>
+/// <param name="X">Horizontal position, as a fraction of the image width.</param>
+/// <param name="Y">Vertical position, as a fraction of the image height.</param>
+/// <param name="Visible">In a training sample, whether the point is visible: a point that is not trains the visibility only.</param>
+public sealed record GroundingKeypoint(double X, double Y, bool Visible = true);
 
 /// <summary>A region a grounding model found for a caption.</summary>
 /// <typeparam name="T">The numeric type of the model that found it.</typeparam>
@@ -209,9 +224,10 @@ internal static class GroundingRows<T>
         => Rows(detections, 5, d => new[] { d.X1, d.Y1, d.X2, d.Y2, d.Score });
 
     /// <summary>Rows <c>[n, 6]</c> of (x1, y1, x2, y2, class, score), the class by the official <c>phrases2classes</c>.</summary>
-    public static Tensor<T> Classified(IReadOnlyList<GroundingDetection<T>> detections, IReadOnlyList<string> categories)
+    public static Tensor<T> Classified(IReadOnlyList<GroundingDetection<T>> detections, IReadOnlyList<string> categories,
+        Func<string, IReadOnlyList<string>, int>? classOf = null)
     {
-        var classes = detections.Select(d => GroundingDinoPrompt.ClassOf(d.Phrase, categories)).ToArray();
+        var classes = detections.Select(d => (classOf ?? GroundingDinoPrompt.ClassOf)(d.Phrase, categories)).ToArray();
         var classValues = AiDotNetEngine.Current.TensorArange<T>(-1, Math.Max(categories.Count, 1), 1).ToArray();
         // classValues[c + 1] is the class index c as T (from -1).
         return Rows(detections.Select((d, i) => (d, Class: classValues[classes[i] + 1])).ToList(), 6,

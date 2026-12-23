@@ -7,7 +7,18 @@ namespace AiDotNet.VisionLanguage.Grounding;
 /// <param name="EncoderLogits">The selected encoder tokens' scores against the encoded text <c>[B, Q, MaxTextLength]</c> (the encoder's auxiliary output).</param>
 /// <param name="EncoderBoxes">The selected tokens' boxes <c>[B, Q, 4]</c>, on the tape (the encoder's auxiliary output; the decoder starts from them detached).</param>
 /// <param name="TokenMask">The prompt tokens the logits score (after truncation to MaxTextLength).</param>
-internal sealed record GroundingDinoOutput<T>(Tensor<T>[] Logits, Tensor<T>[] Boxes, Tensor<T> EncoderLogits, Tensor<T> EncoderBoxes, bool[,] TokenMask);
+internal sealed record GroundingDinoOutput<T>(Tensor<T>[] Logits, Tensor<T>[] Boxes, Tensor<T> EncoderLogits, Tensor<T> EncoderBoxes, bool[,] TokenMask)
+{
+    /// <summary>The last decoder layer's normalized queries <c>[B, N, Dim]</c>.</summary>
+    public Tensor<T>? Queries { get; init; }
+
+    /// <summary>The enhanced image tokens of every level <c>[B, S, Dim]</c>, with each level's size and first token.</summary>
+    public Tensor<T>? Memory { get; init; }
+
+    public (int H, int W)[] LevelShapes { get; init; } = Array.Empty<(int, int)>();
+
+    public int[] LevelStarts { get; init; } = Array.Empty<int>();
+}
 
 internal sealed partial class GroundingDinoNetwork<T>
 {
@@ -63,7 +74,7 @@ internal sealed partial class GroundingDinoNetwork<T>
         return (mask, positions);
     }
 
-    private Tensor<T> Rows(LayerBase<T> layer, Tensor<T> x)
+    internal Tensor<T> Rows(LayerBase<T> layer, Tensor<T> x)
     {
         var shape = x.Shape.ToArray();
         int last = shape[^1], rows = x.Length / last;
@@ -72,10 +83,10 @@ internal sealed partial class GroundingDinoNetwork<T>
         return _engine.Reshape(y, shape);
     }
 
-    private Tensor<T> Value(BiasFreeLinearLayer<T> holder)
+    internal Tensor<T> Value(BiasFreeLinearLayer<T> holder)
         => holder.Forward(new Tensor<T>(new[] { 1, 1 }, new Vector<T>(new[] { NumOps.One })));
 
-    private Tensor<T> Mlp(DenseLayer<T>[] layers, Tensor<T> x)
+    internal Tensor<T> Mlp(DenseLayer<T>[] layers, Tensor<T> x)
     {
         for (int i = 0; i < layers.Length; i++)
         {
@@ -108,7 +119,7 @@ internal sealed partial class GroundingDinoNetwork<T>
 
     /// <summary>The reference's <c>encode_sinusoidal_position_embedding</c> of <c>[..., coords]</c> values: per coordinate,
     /// <paramref name="features"/> interleaved sin/cos of value·2π/10000^(2⌊i/2⌋/features); x and y swap places.</summary>
-    private static double[] SineFeatures(double[] coordinates, int features)
+    internal static double[] SineFeatures(double[] coordinates, int features)
     {
         int n = coordinates.Length;
         var output = new double[n * features];
@@ -131,7 +142,7 @@ internal sealed partial class GroundingDinoNetwork<T>
     /// <see cref="SineFeatures(double[], int)"/> of every box of <c>[B, Q, n]</c> on the engine, <c>[B, Q, n·features]</c>:
     /// the same slot order (the first two coordinates swapped) and the same arithmetic, angle = (v·2π) / 10000^(2·pair/features).
     /// </summary>
-    private Tensor<T> SineFeatures(Tensor<T> boxes, int features)
+    internal Tensor<T> SineFeatures(Tensor<T> boxes, int features)
     {
         int b = boxes.Shape[0], q = boxes.Shape[1], n = boxes.Shape[2];
         var order = Enumerable.Range(0, n).ToArray();
@@ -181,7 +192,7 @@ internal sealed partial class GroundingDinoNetwork<T>
     }
 
     /// <summary>Multi-head attention <c>softmax(QKᵀ/√d + mask)V</c> over <c>[B, N, D]</c> queries and <c>[B, M, D]</c> keys.</summary>
-    private Tensor<T> Attend(Attention a, Tensor<T> queries, Tensor<T> keys, Tensor<T> values, Tensor<T>? mask)
+    internal Tensor<T> Attend(Attention a, Tensor<T> queries, Tensor<T> keys, Tensor<T> values, Tensor<T>? mask)
     {
         int b = queries.Shape[0], n = queries.Shape[1], m = keys.Shape[1], d = queries.Shape[2], heads = a.Heads, hd = d / heads;
         Tensor<T> Heads(DenseLayer<T> projection, Tensor<T> x, int len) => _engine.Reshape(
@@ -216,7 +227,7 @@ internal sealed partial class GroundingDinoNetwork<T>
     /// references, by half the box over the point count for boxes) and a softmax weight, sampled bilinearly
     /// (zero padding, align_corners false).
     /// </summary>
-    private Tensor<T> Sample(Deformable a, Tensor<T> queries, Tensor<T> memory, Tensor<T> reference, (int H, int W)[] shapes, int[] starts)
+    internal Tensor<T> Sample(Deformable a, Tensor<T> queries, Tensor<T> memory, Tensor<T> reference, (int H, int W)[] shapes, int[] starts)
     {
         var c = Configuration;
         int b = queries.Shape[0], n = queries.Shape[1], s = memory.Shape[1], heads = a.Heads, levels = c.Levels, points = a.Points, hd = c.Dim / heads;
@@ -291,7 +302,7 @@ internal sealed partial class GroundingDinoNetwork<T>
         return _engine.TensorConcatenate(new[] { scores, pad }, 2);
     }
 
-    private static Tensor<T> Logit(IEngine engine, Tensor<T> p)
+    internal static Tensor<T> Logit(IEngine engine, Tensor<T> p)
     {
         // torch.special.logit(x, eps=1e-5): x clamped to [eps, 1 - eps], then log(x / (1 - x)).
         var clamped = engine.TensorClamp(p, NumOps.FromDouble(1e-5), NumOps.FromDouble(1 - 1e-5));

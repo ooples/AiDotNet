@@ -42,9 +42,12 @@ internal sealed partial class GroundingDinoNetwork<T>
         }
 
         Backbone.LoadTorchWeights(source, "model.backbone.conv_encoder.model.");
-        Text.LoadTorchWeights(source, "model.text_backbone.");
-        Linear(TextProjection, "model.text_projection", c.Text.Hidden, d);
-        var outChannels = Backbone.OutChannels;
+        if (c.Text is not null)
+        {
+            Text.LoadTorchWeights(source, "model.text_backbone.");
+            Linear(TextProjection, "model.text_projection", c.Text.Hidden, d);
+        }
+        var outChannels = LevelChannels;
         for (int level = 0; level < c.Levels; level++)
         {
             int k = InputKernel[level];
@@ -151,7 +154,7 @@ internal sealed partial class GroundingDinoNetwork<T>
                 return Enumerable.Repeat(1e-4, count).ToArray();
             if (name == "model.level_embed") return Enumerable.Range(0, count).Select(_ => Normal()).ToArray();
             if (name.Contains("sampling_offsets"))
-                return weight ? values : RayBias(shape[0]);
+                return weight ? values : Rays(shape[0]);
             if (name.Contains(".attention_weights")) return values;
             if (name.Contains("value_proj") || name.Contains("output_proj") || name.Contains("fusion_layer.attn.") || Regex(name, "input_proj_vision.", ".0."))
                 return weight ? Xavier(shape) : values;
@@ -162,29 +165,30 @@ internal sealed partial class GroundingDinoNetwork<T>
             return values;
         });
 
-        double[] RayBias(int length)
-        {
-            int perHead = length / 1;
-            var bias = new double[length];
-            // sampling_offsets bias [heads, levels, points, 2]: head m on the ray at angle 2πm/heads, normalized to the
-            // unit square's edge, point p at (p + 1) times that.
-            int heads = c.EncoderHeads, points = c.EncoderPoints;
-            if (length != heads * c.Levels * points * 2) { heads = c.DecoderHeads; points = c.DecoderPoints; }
-            for (int m = 0; m < heads; m++)
-            {
-                double theta = m * (2.0 * Math.PI / heads), cx = Math.Cos(theta), cy = Math.Sin(theta);
-                double scale = Math.Max(Math.Abs(cx), Math.Abs(cy));
-                for (int l = 0; l < c.Levels; l++)
-                    for (int p = 0; p < points; p++)
-                    {
-                        int at = ((m * c.Levels + l) * points + p) * 2;
-                        bias[at] = cx / scale * (p + 1);
-                        bias[at + 1] = cy / scale * (p + 1);
-                    }
-            }
-            return bias;
-        }
+        double[] Rays(int length) => length == c.EncoderHeads * c.Levels * c.EncoderPoints * 2
+            ? RayBias(c.EncoderHeads, c.Levels, c.EncoderPoints)
+            : RayBias(c.DecoderHeads, c.Levels, c.DecoderPoints);
 
         static bool Regex(string name, string prefix, string part) => name.Contains(prefix) && name.Substring(name.IndexOf(prefix, StringComparison.Ordinal) + prefix.Length).Contains(part);
+    }
+
+    /// <summary>The start of a deformable attention's sampling-offset bias [heads, levels, points, 2]: head m on the ray at angle
+    /// 2πm/heads, normalized to the unit square's edge, point p at (p + 1) times that.</summary>
+    internal static double[] RayBias(int heads, int levels, int points)
+    {
+        var bias = new double[heads * levels * points * 2];
+        for (int m = 0; m < heads; m++)
+        {
+            double theta = m * (2.0 * Math.PI / heads), cx = Math.Cos(theta), cy = Math.Sin(theta);
+            double scale = Math.Max(Math.Abs(cx), Math.Abs(cy));
+            for (int l = 0; l < levels; l++)
+                for (int p = 0; p < points; p++)
+                {
+                    int at = ((m * levels + l) * points + p) * 2;
+                    bias[at] = cx / scale * (p + 1);
+                    bias[at + 1] = cy / scale * (p + 1);
+                }
+        }
+        return bias;
     }
 }

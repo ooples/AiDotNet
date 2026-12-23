@@ -54,7 +54,6 @@ public partial class ModelContractConformanceTests
         ["AiDotNet.VisionLanguage.InstructionTuned.CogVLM2`1"] = 2,
         ["AiDotNet.VisionLanguage.InstructionTuned.CogVLM`1"] = 2,
         ["AiDotNet.VisionLanguage.Encoders.DFNCLIP`1"] = 2,
-        ["AiDotNet.VisionLanguage.Grounding.DINOX`1"] = 3,
         ["AiDotNet.VisionLanguage.Encoders.DINOv2`1"] = 3,
         ["AiDotNet.VisionLanguage.Encoders.DINOv3`1"] = 3,
         ["AiDotNet.VisionLanguage.Encoders.DeCLIP`1"] = 3,

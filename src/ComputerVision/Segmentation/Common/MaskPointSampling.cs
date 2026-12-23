@@ -35,7 +35,7 @@ internal static class MaskPointSampling
     /// their weights (zero for a corner outside the mask, whose index is then clamped to its row's first pixel).
     /// </summary>
     [AiDotNet.Attributes.ScalarKernel("Host bilinear corner indices and weights of the sampled points.")]
-    private static (int[][] Index, double[][] Weight) Corners(int rows, int height, int width, double[] coords, int points, bool shared)
+    internal static (int[][] Index, double[][] Weight) Corners(int rows, int height, int width, double[] coords, int points, bool shared)
     {
         var index = new int[4][];
         var weight = new double[4][];
