@@ -456,12 +456,13 @@ public partial class LiLT<T> : DocumentNeuralNetworkBase<T>, ILayoutDetector<T>,
 
     // ── Faithful LiLT dual-stream forward with BiACM (Wang et al. 2022, §3.2) ──────────────────────────
     // Layer layout from CreateDefaultLiLTLayers: [0] = text LayoutEmbeddingLayer (word + learned 1D position,
-    // no layout terms), [1] = LiltLayoutEmbeddingLayer (the reference coordinate tables + LayerNorm), then
+    // no layout terms), [1] = its LayerNorm (transformers LiltTextEmbeddings), [2] = LiltLayoutEmbeddingLayer
+    // (the reference coordinate tables + LayerNorm), then
     // numLayers blocks of 16 layers:
     //   text:   [q, k, v, o, attnLN, ffn1, ffn2, ffnLN]   width hidden
     //   layout: [q, k, v, o, attnLN, ffn1, ffn2, ffnLN]   width hidden / channel_shrink_ratio (reference LiltLayer)
     // and finally [Dropout, Dense(head)] on the text flow.
-    private const int LiLTPrefixLayers = 2;
+    private const int LiLTPrefixLayers = 3;
     private const int LiLTBlockLayers = 16;
     private const int LiLTChannelShrinkRatio = 4;
     private int HeadDim => _hiddenDim / _numHeads;
@@ -474,11 +475,11 @@ public partial class LiLT<T> : DocumentNeuralNetworkBase<T>, ILayoutDetector<T>,
     // by the layout branch's gradient.
     private Tensor<T> RunDualStream(Tensor<T> textTokens, Tensor<T>? layoutBoxes)
     {
-        var text = Layers[0].Forward(textTokens);
+        var text = Layers[1].Forward(Layers[0].Forward(textTokens));
 
         // No boxes means text-only operation (graceful degradation the reference model lacks). BiACM then
         // reduces to a standard text self-attention transformer.
-        Tensor<T>? layout = layoutBoxes is null ? null : Layers[1].Forward(layoutBoxes);
+        Tensor<T>? layout = layoutBoxes is null ? null : Layers[2].Forward(layoutBoxes);
 
         int numBlocks = (Layers.Count - LiLTPrefixLayers - 2) / LiLTBlockLayers;
         for (int b = 0; b < numBlocks; b++)
@@ -599,7 +600,7 @@ public partial class LiLT<T> : DocumentNeuralNetworkBase<T>, ILayoutDetector<T>,
     /// <remarks>
     /// <para>
     /// The base implementation walks <c>Layers</c> as a chain, feeding each layer the previous one's
-    /// output. LiLT is not a chain: <c>Layers[0]</c> embeds text, <c>Layers[1..2]</c> embed layout
+    /// output. LiLT is not a chain: <c>Layers[0..1]</c> embed text, <c>Layers[2]</c> embeds layout
     /// from bounding boxes, and the blocks after them consume BOTH. Walking it linearly handed the
     /// layout embedding a text activation, which the old <c>Dense(box-&gt;hidden)</c> silently accepted
     /// and multiplied -- so the reported "activations" were arithmetic on mismatched tensors that
@@ -630,12 +631,12 @@ public partial class LiLT<T> : DocumentNeuralNetworkBase<T>, ILayoutDetector<T>,
 
         var activations = new Dictionary<string, Tensor<T>>
         {
-            ["text_embedding"] = Layers[0].Forward(tokens),
+            ["text_embedding"] = Layers[1].Forward(Layers[0].Forward(tokens)),
         };
 
         if (boxes is not null)
         {
-            activations["layout_embedding"] = Layers[1].Forward(boxes);
+            activations["layout_embedding"] = Layers[2].Forward(boxes);
         }
 
         activations["output"] = RunDualStream(tokens, boxes);
