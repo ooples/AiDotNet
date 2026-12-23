@@ -1,0 +1,168 @@
+using System;
+using System.Linq;
+using System.Text.Json;
+using System.Threading.Tasks;
+using AiDotNet.Enums;
+using AiDotNet.LossFunctions;
+using AiDotNet.NeuralNetworks;
+using AiDotNet.NeuralNetworks.Options;
+using AiDotNet.Tensors.LinearAlgebra;
+using Xunit;
+using static AiDotNet.Tests.UnitTests.NeuralNetworks.GANs.ImageTranslationReference;
+
+namespace AiDotNet.Tests.UnitTests.NeuralNetworks.GANs;
+
+/// <summary>
+/// DCGAN against the authors' face model in double precision: losses, weights and images over two training iterations for
+/// three configurations, and what the options and the training aids of the GAN base class promise.
+/// </summary>
+[Collection("NonParallelIntegration")]
+public class DCGANPaperTests
+{
+    private static DCGANOptions Small() => new()
+    {
+        LatentSize = 6, ImageHeight = 16, ImageWidth = 16, GeneratorChannels = 2, DiscriminatorChannels = 2,
+    };
+
+    private static Tensor<double> Tensor(JsonElement values, params int[] shape) => new(shape, new Vector<double>(Values(values)));
+
+    [Theory(Timeout = 300000)]
+    [InlineData("authors")]
+    [InlineData("kernel4_wide")]
+    [InlineData("mnist28_kernel3")]
+    public async Task TrainingAndGeneration_MatchTheAuthorsModel(string configuration)
+    {
+        await Task.Yield();
+        var reference = Load("dcgan_reference.json", configuration);
+        var c = reference.GetProperty("options");
+        int Whole(string name) => c.GetProperty(name).GetInt32();
+        var options = new DCGANOptions
+        {
+            LatentSize = Whole("latent"), ImageChannels = Whole("channels"), ImageHeight = Whole("height"), ImageWidth = Whole("width"),
+            GeneratorChannels = Whole("ngf"), DiscriminatorChannels = Whole("ndf"), KernelSize = Whole("kernel"),
+            LeakySlope = c.GetProperty("slope").GetDouble(), Beta1 = c.GetProperty("beta1").GetDouble(), Beta2 = c.GetProperty("beta2").GetDouble(),
+            WeightDecay = c.GetProperty("decay").GetDouble(), InitialLearningRate = c.GetProperty("rate").GetDouble(),
+            EvaluationMode = false,
+        };
+        var model = new DCGAN<double>(options);
+        SetWeights(model.Generator, reference.GetProperty("beforeG"));
+        SetWeights(model.Discriminator, reference.GetProperty("beforeD"));
+
+        int batch = Whole("batch");
+        foreach (var step in reference.GetProperty("steps").EnumerateArray())
+        {
+            var (discriminatorLoss, generatorLoss) = model.TrainStep(
+                Tensor(step.GetProperty("x"), batch, options.ImageChannels, options.ImageHeight, options.ImageWidth),
+                Tensor(step.GetProperty("z"), batch, options.LatentSize));
+            Assert.Equal(step.GetProperty("lossD").GetDouble(), discriminatorLoss, 7);
+            Assert.Equal(step.GetProperty("lossG").GetDouble(), generatorLoss, 7);
+            AssertClose(Values(step.GetProperty("afterD")), model.Discriminator.GetParameters().ToArray(), "discriminator weights", 1e-7);
+            AssertClose(Values(step.GetProperty("afterG")), model.Generator.GetParameters().ToArray(), "generator weights", 1e-7);
+        }
+
+        AssertClose(Values(reference.GetProperty("images")), model.Predict(Tensor(reference.GetProperty("z"), 4, options.LatentSize)).ToArray(),
+            "generated images", 1e-7);
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task Defaults_AreTheAuthorsFaceModel()
+    {
+        await Task.Yield();
+        var model = new DCGAN<float>();
+        // ngf = ndf = 128, nz = 100, 5x5 kernels, no biases, 64x64 RGB.
+        Assert.Equal(18_885_760, model.Generator.GetParameterCount());
+        Assert.Equal(17_232_768, model.Discriminator.GetParameterCount());
+
+        var weights = model.Discriminator.GetParameters().ToArray();
+        double deviation = Math.Sqrt(weights.Take(9600).Average(w => (double)w * w));
+        Assert.InRange(deviation, 0.019, 0.021);
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task Noise_FollowsTheChosenDistribution()
+    {
+        await Task.Yield();
+        var uniform = new DCGAN<double>(Small()).GenerateRandomNoiseTensor(400, 25).ToArray();
+        Assert.All(uniform, v => Assert.InRange(v, -1.0, 1.0));
+        Assert.InRange(uniform.Average(v => v * v), 0.31, 0.36);
+
+        var options = Small();
+        options.LatentDistribution = GanLatentDistribution.Normal;
+        var normal = new DCGAN<double>(options).GenerateRandomNoiseTensor(400, 25).ToArray();
+        Assert.InRange(normal.Average(v => v * v), 0.93, 1.07);
+        Assert.Contains(normal, v => Math.Abs(v) > 1.5);
+    }
+
+    [Fact(Timeout = 300000)]
+    public async Task SavedLoadedAndClonedModels_GenerateTheSame()
+    {
+        await Task.Yield();
+        var model = new DCGAN<double>(Small());
+        model.TrainStep(Random(1, 4, 3, 16, 16), Random(2, 4, 6));
+        var noise = Random(3, 3, 6);
+        var expected = model.Predict(noise).ToArray();
+        Assert.Equal(expected, model.Predict(noise).ToArray());
+        Assert.Equal(expected, model.Clone().Predict(noise).ToArray());
+
+        var loaded = new DCGAN<double>(Small());
+        loaded.Deserialize(model.Serialize());
+        Assert.Equal(expected, loaded.Predict(noise).ToArray());
+        // A row alone gives the same image as in the batch, since the gathered statistics are used.
+        AssertClose(expected.Take(3 * 16 * 16).ToArray(), model.Predict(Random(3, 1, 6)).ToArray(), "first image alone", 1e-12);
+    }
+
+    private static double[] TrainedDiscriminator(Action<DCGAN<double>> change, DCGANOptions? options = null, ILossFunction<double>? loss = null,
+        bool generator = false)
+    {
+        var model = new DCGAN<double>(options ?? Small(), lossFunction: loss);
+        int seed = 5;
+        foreach (var network in new[] { model.Generator, model.Discriminator })
+        {
+            network.MaterializeParameters();
+            var random = new Random(seed++);
+            network.SetParameters(new Vector<double>(Enumerable.Range(0, network.GetParameters().Length).Select(_ => random.NextDouble() - 0.4).ToArray()));
+        }
+
+        change(model);
+        model.TrainStep(Random(8, 4, 3, 16, 16), Random(9, 4, 6));
+        return (generator ? model.Generator : model.Discriminator).GetParameters().ToArray();
+    }
+
+    [Fact(Timeout = 300000)]
+    public async Task TrainingAids_ChangeTheNetworkTheyAreFor()
+    {
+        await Task.Yield();
+        var plain = TrainedDiscriminator(_ => { });
+        var plainGenerator = TrainedDiscriminator(_ => { }, generator: true);
+        Assert.Equal(plain, TrainedDiscriminator(_ => { }));
+
+        Assert.NotEqual(plain, TrainedDiscriminator(m => m.EnableGradientPenalty(true, 5.0)));
+        Assert.Equal(plain, TrainedDiscriminator(m => m.EnableFeatureMatching()));
+        Assert.NotEqual(plainGenerator, TrainedDiscriminator(m => m.EnableFeatureMatching(), generator: true));
+        Assert.NotEqual(plain, TrainedDiscriminator(_ => { }, loss: new MeanSquaredErrorLoss<double>()));
+        // Switched off as a group.
+        Assert.Equal(plain, TrainedDiscriminator(m => { m.EnableGradientPenalty(); m.UseAuxiliaryLoss = false; }));
+
+        var twoSteps = Small();
+        twoSteps.CriticIterations = 2;
+        Assert.NotEqual(plain, TrainedDiscriminator(_ => { }, twoSteps));
+        var clipped = Small();
+        clipped.MaxGradNorm = 1e-9;
+        Assert.NotEqual(plain, TrainedDiscriminator(_ => { }, clipped));
+    }
+
+    [Fact]
+    public void SettingsOutOfRange_AreRefused()
+    {
+        foreach (Action<DCGANOptions> change in new Action<DCGANOptions>[]
+        {
+            o => o.ImageHeight = 4, o => o.ImageWidth = 18, o => o.KernelSize = 2, o => o.CriticIterations = 0, o => o.Beta1 = 1,
+            o => o.WeightDecay = -1, o => o.LatentSize = 0, o => o.LeakySlope = -1, o => o.InitializationDeviation = 0, o => o.MaxGradNorm = -1,
+        })
+        {
+            var options = Small();
+            change(options);
+            Assert.ThrowsAny<ArgumentException>(() => new DCGAN<double>(options));
+        }
+    }
+}

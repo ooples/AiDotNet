@@ -1430,35 +1430,36 @@ DCGAN_LATENT, DCGAN_IMAGE = 100, 64
 
 
 class DCGAN64(nn.Module):
-    """The "dcgan" row: Radford et al.'s 64x64 DCGAN as AiDotNet's DCGAN builds it. Generator: Linear(100, 512*4*4) +
-    reshape, transposed convolutions 4x4/2 512 -> 256 -> 128 -> 64 with BatchNorm + ReLU, -> 3 with tanh.
+    """The "dcgan" row: Radford et al.'s 64x64 DCGAN as AiDotNet's DCGAN builds it. Generator: Linear(100, 512*4*4) with
+    BatchNorm + ReLU, transposed convolutions 4x4/2 512 -> 256 -> 128 -> 64 with BatchNorm + ReLU, -> 3 with tanh.
     Discriminator: 4x4/2 convolutions 3 -> 64 (LeakyReLU 0.2) -> 128 -> 256 -> 512 (BatchNorm + LeakyReLU 0.2), then a
-    4x4 convolution to one logit. Layers carry biases and N(0, 0.02) weights, as AiDotNet's do; unlike the paper (and
-    pytorch/examples), AiDotNet's generator has no BatchNorm + ReLU after the projection, so this twin has none either.
-    6,350,852 parameters (generator 3,584,323, discriminator 2,766,529). A training step is AiDotNet's adversarial
-    iteration: the discriminator on the concatenated [real; generated] batch with BCE-with-logits, then the generator
-    through the frozen eval-mode discriminator with the non-saturating loss softplus(-D(G(z))), each under Adam
-    (lr 2e-4, betas 0.5 / 0.999) with the global-norm clip at 1. The reported loss is the discriminator's."""
+    linear layer to one logit. As in the authors' code no layer has a bias and the weights start at N(0, 0.02).
+    6,357,632 parameters (generator 3,592,064, discriminator 2,765,568). A training step is AiDotNet's adversarial
+    iteration: the discriminator on the real and on the generated images with BCE-with-logits, then the generator
+    through the discriminator with the non-saturating loss softplus(-D(G(z))), each under Adam (lr 2e-4,
+    betas 0.5 / 0.999, L2 1e-5). The reported loss is the discriminator's."""
 
     def __init__(self) -> None:
         super().__init__()
 
         def up(inputs: int, outputs: int) -> list[nn.Module]:
-            return [nn.ConvTranspose2d(inputs, outputs, 4, 2, 1), nn.BatchNorm2d(outputs), nn.ReLU(True)]
+            return [nn.ConvTranspose2d(inputs, outputs, 4, 2, 1, bias=False), nn.BatchNorm2d(outputs), nn.ReLU(True)]
 
         def down(inputs: int, outputs: int) -> list[nn.Module]:
-            return [nn.Conv2d(inputs, outputs, 4, 2, 1), nn.BatchNorm2d(outputs), nn.LeakyReLU(0.2, True)]
+            return [nn.Conv2d(inputs, outputs, 4, 2, 1, bias=False), nn.BatchNorm2d(outputs), nn.LeakyReLU(0.2, True)]
 
         self.generator = nn.Sequential(
-            nn.Linear(DCGAN_LATENT, 512 * 4 * 4), nn.Unflatten(1, (512, 4, 4)),
-            *up(512, 256), *up(256, 128), *up(128, 64), nn.ConvTranspose2d(64, 3, 4, 2, 1), nn.Tanh())
+            nn.Linear(DCGAN_LATENT, 512 * 4 * 4, bias=False), nn.BatchNorm1d(512 * 4 * 4), nn.ReLU(True),
+            nn.Unflatten(1, (512, 4, 4)),
+            *up(512, 256), *up(256, 128), *up(128, 64), nn.ConvTranspose2d(64, 3, 4, 2, 1, bias=False), nn.Tanh())
         self.discriminator = nn.Sequential(
-            nn.Conv2d(3, 64, 4, 2, 1), nn.LeakyReLU(0.2, True), *down(64, 128), *down(128, 256), *down(256, 512),
-            nn.Conv2d(512, 1, 4, 1, 0), nn.Flatten())
+            nn.Conv2d(3, 64, 4, 2, 1, bias=False), nn.LeakyReLU(0.2, True), *down(64, 128), *down(128, 256), *down(256, 512),
+            nn.Flatten(), nn.Linear(512 * 4 * 4, 1, bias=False))
         for module in self.modules():
             if isinstance(module, (nn.Linear, nn.Conv2d, nn.ConvTranspose2d)):
                 nn.init.normal_(module.weight, 0.0, 0.02)
-                nn.init.zeros_(module.bias)
+            elif isinstance(module, (nn.BatchNorm1d, nn.BatchNorm2d)):
+                nn.init.normal_(module.weight, 1.0, 0.02)
         self._optimizers: tuple[torch.optim.Optimizer, torch.optim.Optimizer] | None = None
 
     def forward(self, z: torch.Tensor) -> torch.Tensor:
@@ -1471,22 +1472,18 @@ class DCGAN64(nn.Module):
 
     def train_step(self, z: torch.Tensor, real: torch.Tensor) -> torch.Tensor:
         if self._optimizers is None:
-            self._optimizers = (torch.optim.Adam(self.generator.parameters(), lr=2e-4, betas=(0.5, 0.999)),
-                                torch.optim.Adam(self.discriminator.parameters(), lr=2e-4, betas=(0.5, 0.999)))
+            self._optimizers = (torch.optim.Adam(self.generator.parameters(), lr=2e-4, betas=(0.5, 0.999), weight_decay=1e-5),
+                                torch.optim.Adam(self.discriminator.parameters(), lr=2e-4, betas=(0.5, 0.999), weight_decay=1e-5))
         generator_optimizer, discriminator_optimizer = self._optimizers
-        batch = z.shape[0]
 
-        labels = torch.cat([torch.ones(batch, 1, device=z.device), torch.zeros(batch, 1, device=z.device)])
         with autocast_region(z.device):
             with torch.no_grad():
                 fake = self.generator(z)
-            discriminator_loss = F.binary_cross_entropy_with_logits(self.discriminator(torch.cat([real, fake])), labels)
+            discriminator_loss = F.softplus(-self.discriminator(real)).mean() + F.softplus(self.discriminator(fake)).mean()
         discriminator_optimizer.zero_grad(set_to_none=True)
         discriminator_loss.backward()
-        torch.nn.utils.clip_grad_norm_(self.discriminator.parameters(), 1.0)
         discriminator_optimizer.step()
 
-        self.discriminator.eval()
         self.discriminator.requires_grad_(False)
         try:
             # A new region: the discriminator's weights changed in the update above.
@@ -1494,11 +1491,9 @@ class DCGAN64(nn.Module):
                 generator_loss = F.softplus(-self.discriminator(self.generator(z))).mean()
             generator_optimizer.zero_grad(set_to_none=True)
             generator_loss.backward()
-            torch.nn.utils.clip_grad_norm_(self.generator.parameters(), 1.0)
             generator_optimizer.step()
         finally:
             self.discriminator.requires_grad_(True)
-            self.discriminator.train()
         return discriminator_loss.detach()
 
     @staticmethod

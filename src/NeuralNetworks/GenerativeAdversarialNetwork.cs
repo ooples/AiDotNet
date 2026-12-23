@@ -2,7 +2,9 @@
 using AiDotNet.Enums;
 using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks.Options;
+using AiDotNet.LossFunctions;
 using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Training;
 
 using System.Linq;
 
@@ -146,7 +148,10 @@ public partial class GenerativeAdversarialNetwork<T> : ImageGeneratorModelLayout
     /// </remarks>
     public NeuralNetworkBase<T> Discriminator { get; private set; }
 
-    private ILossFunction<T> _lossFunction;
+    // The loss function the caller chose for the scores, or null for binary cross-entropy.
+    private readonly ILossFunction<T>? _adversarialLoss;
+
+    private readonly int _discriminatorSteps;
 
     /// <summary>
     /// The optimizer used for updating generator parameters during training.
@@ -520,12 +525,15 @@ public partial class GenerativeAdversarialNetwork<T> : ImageGeneratorModelLayout
         AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>? defaultGeneratorOptimizerOptions,
         AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>? defaultDiscriminatorOptimizerOptions)
         : base(CreateGANArchitecture(generatorArchitecture, discriminatorArchitecture, inputType),
-            lossFunction ?? NeuralNetworkHelper<T>.GetDefaultLossFunction(generatorArchitecture.TaskType))
+            lossFunction ?? NeuralNetworkHelper<T>.GetDefaultLossFunction(generatorArchitecture.TaskType),
+            (options ??= new GenerativeAdversarialNetworkOptions()).MaxGradNorm)
     {
-        _options = options ?? new GenerativeAdversarialNetworkOptions();
+        _options = options;
+        _options.Validate();
+        _discriminatorSteps = _options.DiscriminatorSteps;
         Options = _options;
         // Initialize auxiliary loss fields
-        AuxiliaryLossWeight = NumOps.FromDouble(10.0);
+        AuxiliaryLossWeight = NumOps.One;
         _lastGradientPenalty = NumOps.Zero;
         _lastFeatureMatchingLoss = NumOps.Zero;
         _discriminatorLossValue = NumOps.Zero;
@@ -556,10 +564,8 @@ public partial class GenerativeAdversarialNetwork<T> : ImageGeneratorModelLayout
         // though every other piece of plumbing in this file is wired
         // correctly. Pass the user-supplied loss to the Discriminator's
         // CNN ctor so its TrainWithTape sees the right criterion.
-        Generator = CreateNetworkForInputType(generatorArchitecture,
-            generatorArchitecture.InputType, lossFunction: null);
-        Discriminator = CreateNetworkForInputType(discriminatorArchitecture,
-            discriminatorArchitecture.InputType, lossFunction: lossFunction);
+        Generator = CreateNetworkForInputType(generatorArchitecture, null, _options.MaxGradNorm);
+        Discriminator = CreateNetworkForInputType(discriminatorArchitecture, lossFunction, _options.MaxGradNorm);
 
         // The generator is a subgraph of the adversarial generator update (TrainCustomTapeStep runs the frozen
         // discriminator on its tape), so it never trains standalone. The discriminator update IS a standalone
@@ -569,13 +575,14 @@ public partial class GenerativeAdversarialNetwork<T> : ImageGeneratorModelLayout
         // kept every discriminator update on the eager tape, with host syncs for gradient accumulation and the batch
         // norm running statistics (the larger share of a DCGAN step on CUDA).
         Generator.DisableStandaloneFusedTraining();
-        _lossFunction = lossFunction ?? NeuralNetworkHelper<T>.GetDefaultLossFunction(generatorArchitecture.TaskType);
+        // Binary cross-entropy has a form of its own that reads logits and probabilities alike.
+        _adversarialLoss = lossFunction is BinaryCrossEntropyLoss<T> or BinaryCrossEntropyWithLogitsLoss<T> ? null : lossFunction;
 
         // Initialize optimizers (default to GAN-standard Adam if not provided). Derived GANs can
         // pass separate paper-faithful settings for generator/discriminator without relying on
         // virtual dispatch from this base constructor.
-        _generatorOptimizer = generatorOptimizer ?? CreateDefaultOptimizer(Generator, defaultGeneratorOptimizerOptions);
-        _discriminatorOptimizer = discriminatorOptimizer ?? CreateDefaultOptimizer(Discriminator, defaultDiscriminatorOptimizerOptions);
+        _generatorOptimizer = generatorOptimizer ?? CreateDefaultOptimizer(Generator, defaultGeneratorOptimizerOptions, _options.MaxGradNorm);
+        _discriminatorOptimizer = discriminatorOptimizer ?? CreateDefaultOptimizer(Discriminator, defaultDiscriminatorOptimizerOptions, _options.MaxGradNorm);
 
         // The GAN's optimizers are the ones both updates step with: the discriminator's Train and the generator's
         // adversarial tape step both resolve each network's configured train optimizer. Without this they fell back
@@ -621,34 +628,26 @@ public partial class GenerativeAdversarialNetwork<T> : ImageGeneratorModelLayout
     /// </summary>
     private static IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> CreateDefaultOptimizer(
         NeuralNetworkBase<T> network,
-        AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>? options)
+        AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>? options,
+        double maxGradNorm)
     {
         var optimizerOptions = options is null
             ? CreateAdamOptimizerOptions()
             : new AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>(options);
+        optimizerOptions.EnableGradientClipping = maxGradNorm > 0.0;
+        optimizerOptions.MaxGradientNorm = maxGradNorm;
 
         return new AdamOptimizer<T, Tensor<T>, Tensor<T>>(network, optimizerOptions);
     }
 
-    /// <summary>
-    /// Creates the appropriate neural network type based on the input type.
-    /// </summary>
-    /// <param name="architecture">The network architecture configuration.</param>
-    /// <param name="inputType">The type of input data (OneDimensional, TwoDimensional, or ThreeDimensional).</param>
-    /// <returns>A neural network appropriate for the input type.</returns>
+    /// <summary>The network for an architecture's input: convolutional for images, fully connected otherwise.</summary>
     private static NeuralNetworkBase<T> CreateNetworkForInputType(
-        NeuralNetworkArchitecture<T> architecture,
-        InputType inputType,
-        ILossFunction<T>? lossFunction)
-    {
-        return inputType switch
-        {
-            InputType.OneDimensional => new FeedForwardNeuralNetwork<T>(architecture, lossFunction: lossFunction),
-            InputType.TwoDimensional => new FeedForwardNeuralNetwork<T>(architecture, lossFunction: lossFunction),
-            InputType.ThreeDimensional => new ConvolutionalNeuralNetwork<T>(architecture, lossFunction: lossFunction),
-            _ => new FeedForwardNeuralNetwork<T>(architecture, lossFunction: lossFunction)
-        };
-    }
+        NeuralNetworkArchitecture<T> architecture, ILossFunction<T>? lossFunction, double maxGradNorm)
+        => architecture.InputType == InputType.ThreeDimensional
+            ? new ConvolutionalNeuralNetwork<T>(architecture, lossFunction: lossFunction,
+                options: new ConvolutionalNeuralNetworkOptions { MaxGradNorm = maxGradNorm })
+            : new FeedForwardNeuralNetwork<T>(architecture, lossFunction: lossFunction,
+                options: new FeedForwardNeuralNetworkOptions { MaxGradNorm = maxGradNorm });
 
     /// <summary>
     /// Performs one step of training for both the generator and discriminator using tensor batches.
@@ -685,43 +684,8 @@ public partial class GenerativeAdversarialNetwork<T> : ImageGeneratorModelLayout
         return (_lastDiscriminatorLoss, _lastGeneratorLoss);
     }
 
-    // The generator step's loss reads only the discriminator's score; a fused step still takes a target.
-    private static readonly Tensor<T> GeneratorStepTarget = new Tensor<T>(new[] { 1 });
-
-    /// <summary>
-    /// Creates a tensor filled with a specified value, typically used for labels.
-    /// </summary>
-    /// <param name="batchSize">The batch size (first dimension of the tensor).</param>
-    /// <param name="value">The value to fill the tensor with.</param>
-    /// <returns>A tensor filled with the specified value.</returns>
-    /// <remarks>
-    /// <para>
-    /// This utility method creates a tensor with shape [batchSize, 1] filled with a single value.
-    /// In the context of GANs, it's typically used to create label tensors where 1 represents "real"
-    /// and 0 represents "fake". These label tensors are used as targets during the training process.
-    /// </para>
-    /// <para><b>For Beginners:</b> This creates batches of training labels efficiently.
-    /// 
-    /// Think of this method as:
-    /// - Creating a list of "correct answers" for training
-    /// - For real images, the correct answer is usually 1 ("real")
-    /// - For fake images, the correct answer is usually 0 ("fake")
-    /// - This method creates these answers for multiple images at once
-    /// 
-    /// This tensor-based approach is more efficient than creating individual labels.
-    /// </para>
-    /// </remarks>
-    private Tensor<T> CreateLabelTensor(int batchSize, T value)
-    {
-        // Create a tensor of shape [batchSize, 1] filled with the specified value
-        var shape = new int[] { batchSize, 1 };
-        var tensor = new Tensor<T>(shape);
-
-        // === Vectorized tensor fill using IEngine (Phase B: US-GPU-015) ===
-        Engine.TensorFill(tensor, value);
-
-        return tensor;
-    }
+    // The steps' losses read only what goes into the step; a compiled step still takes a target.
+    private static readonly Tensor<T> StepTarget = new Tensor<T>(new[] { 1 });
 
     /// <summary>
     /// Evaluates the GAN by generating a batch of images and calculating metrics for their quality.
@@ -949,387 +913,193 @@ public partial class GenerativeAdversarialNetwork<T> : ImageGeneratorModelLayout
     }
 
     /// <summary>
-    /// One discriminator step on <c>[real; fake]</c> labelled <c>[1; 0]</c>.
+    /// Takes one discriminator step on real images and on images generated from <paramref name="noise"/>.
     /// </summary>
     /// <remarks>
-    /// Train the discriminator on real and fake samples in a SINGLE
-    /// forward+backward+optimizer-step instead of two sequential Train
-    /// calls. The BCE loss over a concatenated [real; fake] batch with
-    /// labels [1; 0] is mathematically equivalent to the average of the
-    /// two separate-step losses, but at half the disc compute per
-    /// iteration (one tape, one forward, one backward, one optimizer
-    /// step instead of two of each).
-    /// Secondary effect: BN now sees batch=2 instead of batch=1, so the
-    /// training-mode forward goes through the actual Engine.BatchNorm
-    /// path (computes real batch stats and updates running mean/variance)
-    /// instead of falling through the batch=1 inference fallback that
-    /// leaves running stats at defaults forever. That fixes a latent
-    /// bug where DCGAN's BN layers never accumulated useful running
-    /// statistics during training. (Pre-fix the batch=1 routing was the
-    /// only safe option because variance over one sample is 0 and the
-    /// gradient was pathological; at batch=2 variance is well-defined
-    /// and gradients flow normally per Ioffe and Szegedy 2015.)
+    /// The discriminator reads the two halves in separate passes, so batch normalization never mixes real and generated
+    /// statistics, and its loss is the sum of both halves (Goodfellow et al. 2014, algorithm 1; the DCGAN authors' code).
+    /// The generated images come from a training-mode pass that records nothing. Its memory, and the batch built from it,
+    /// is freed as soon as the step returns.
     /// </remarks>
-    /// <param name="insideGeneratorArena">The batch is built in the generator forward's arena
-    /// (<see cref="NeuralNetworkBase{T}.ForwardForTrainingDetached(Tensor{T}, Action{Tensor{T}})"/>): the
-    /// discriminator's step must not allocate what it keeps from that arena.</param>
-    private void TrainDiscriminatorOnCombinedBatch(Tensor<T> realImages, Tensor<T> fakeImages, int batchSize,
-        bool insideGeneratorArena)
+    private void TrainDiscriminator(Tensor<T> realImages, Tensor<T> noise)
     {
-        var combinedImages = Engine.TensorConcatenate(new[] { realImages, fakeImages }, axis: 0);
-        var combinedLabels = new Tensor<T>(new[] { batchSize * 2, 1 });
-        var lblSpan = combinedLabels.Data.Span;
-        for (int i = 0; i < batchSize; i++) lblSpan[i] = NumOps.One;
-        for (int i = batchSize; i < batchSize * 2; i++) lblSpan[i] = NumOps.Zero;
-        // What the discriminator's step keeps (its loss, its compiled plan's buffers) is its own: no caller's scope may
-        // free it, and the generator forward's arena must not hand its memory back to the pool.
-        using (AiDotNet.Tensors.Engines.TensorScope.Suspend())
-        using (insideGeneratorArena ? AiDotNet.Tensors.Helpers.TensorArena.Suspend() : null)
-            Discriminator.Train(combinedImages, combinedLabels);
+        int batchSize = realImages.Shape[0];
+        using var scope = AiDotNet.Tensors.Engines.TensorScope.Begin();
+        Generator.ForwardForTrainingDetached(noise, generated =>
+        {
+            if (generated.Length != realImages.Length)
+                throw new ArgumentException(
+                    $"The generator makes images of shape [{string.Join(", ", generated._shape)}], the real ones are "
+                    + $"[{string.Join(", ", realImages._shape)}].", nameof(realImages));
+            var fakeImages = generated.Rank == realImages.Rank ? generated : Engine.Reshape(generated, realImages._shape);
+            var both = Engine.TensorConcatenate(new[] { realImages, fakeImages }, axis: 0);
+            // What the step keeps (its loss, its compiled plan's buffers) is its own: the scope must not free it, and the
+            // generator pass must not take its memory back.
+            using (AiDotNet.Tensors.Engines.TensorScope.Suspend())
+            using (AiDotNet.Tensors.Helpers.TensorArena.Suspend())
+            {
+                if (HasAuxiliaryTerm)
+                {
+                    _lastRealBatch = realImages.Clone();
+                    _lastFakeBatch = fakeImages.Clone();
+                }
+
+                var deferred = Discriminator.TrainCustomTapeStepDeferred(
+                    both,
+                    StepTarget,
+                    images => DiscriminatorLoss(
+                        Engine.TensorNarrow(images, 0, 0, batchSize), Engine.TensorNarrow(images, 0, batchSize, batchSize)),
+                    static (loss, _) => loss,
+                    out T loss);
+                _lastDiscriminatorLoss = loss;
+                // The compiled step reuses its loss tensor, so an unread loss is kept as a copy.
+                if (deferred is not null)
+                {
+                    using var noGradient = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+                    _discriminatorLossCopy = Engine.TensorAddScalar(deferred, NumOps.Zero);
+                }
+            }
+        });
+    }
+
+    private bool HasAuxiliaryTerm => UseAuxiliaryLoss && (_useGradientPenalty || UseFeatureMatching);
+
+    private Tensor<T> DiscriminatorLoss(Tensor<T> realImages, Tensor<T> fakeImages)
+    {
+        var loss = Engine.TensorAdd(
+            AdversarialLoss(Discriminator.ForwardForTraining(realImages), targetIsReal: true),
+            AdversarialLoss(Discriminator.ForwardForTraining(fakeImages), targetIsReal: false));
+        if (!UseAuxiliaryLoss || !_useGradientPenalty) return loss;
+        var penalty = WassersteinCriticStep<T>.GradientPenalty(Engine, realImages, fakeImages, Discriminator.ForwardForTraining, Random);
+        return Engine.TensorAdd(loss, Engine.TensorMultiplyScalar(penalty,
+            NumOps.Multiply(AuxiliaryLossWeight, NumOps.FromDouble(_gradientPenaltyLambda))));
     }
 
     /// <summary>
-    /// Trains both the generator and discriminator using tensor-based operations throughout.
+    /// The loss of the discriminator's scores against "all real" or "all generated": the model's own loss function when it
+    /// was given one, binary cross-entropy otherwise.
     /// </summary>
-    /// <param name="input">The noise input for the generator (for batch training).</param>
-    /// <param name="expectedOutput">The real images used to train the discriminator.</param>
-    /// <remarks>
-    /// <para>
-    /// This tensor-native implementation trains both networks efficiently by processing
-    /// entire batches at once through tensor operations. It eliminates the vector conversion
-    /// overhead from the previous implementation.
-    /// </para>
-    /// <para><b>For Beginners:</b> This trains both networks efficiently with multiple examples.
-    /// 
-    /// The fully tensor-based training process:
-    /// 1. Processes entire batches of data in parallel
-    /// 2. Trains the discriminator on both real and fake images
-    /// 3. Trains the generator to create more convincing fake images
-    /// 4. Updates the networks using batch operations for better performance
-    /// </para>
-    /// </remarks>
-    protected override bool TryApplyLearningRule(Tensor<T> input, Tensor<T> expectedOutput)
+    private Tensor<T> AdversarialLoss(Tensor<T> scores, bool targetIsReal)
     {
+        if (_adversarialLoss is null) return Discriminator.BinaryCrossEntropyOnTape(scores, targetIsReal);
+        var target = new Tensor<T>(scores._shape);
+        if (targetIsReal) Engine.TensorFill(target, NumOps.One);
+        return _adversarialLoss.ComputeTapeLoss(scores, target);
+    }
 
-        // Promote single-sample inputs to batched form before reading the
-        // batch axis. DCGAN-style consumers (and the auto-generated tests)
-        // pass a rank-1 latent [latentDim] and a rank-3 image [C, H, W],
-        // neither of which carries an explicit batch dim — `input.Shape[0]`
-        // would then read the latent dim (e.g. 100) as the batch count.
-        // The downstream label-tensor sizing and Discriminator.Predict shape
-        // both diverge from each other (labels [latentDim] vs predictions
-        // [channels]) and `LossFunction.CalculateLoss` throws
-        // "Predicted and actual vectors must have the same length". Reshape
-        // to [1, ...] so batchSize=1 is consistent through the whole
-        // forward+backward+loss path.
-        //
-        // Promote unbatched single-sample inputs to a [1, …] tensor based
-        // on the architecture's expected unbatched rank instead of the
-        // previous hardcoded `Rank == 1` / `Rank == 3` pair — DCGAN ships
-        // [C,H,W] images (rank 3) but other GAN variants ship 1D outputs
-        // (rank 1) for the discriminator, and 2D outputs (e.g. sequence-
-        // GAN). The architecture-driven promotion handles all of them
-        // uniformly without silently bypassing the batch dimension on
-        // unfamiliar shapes.
-        int expectedGenRank = Generator.Architecture.InputType switch
+    /// <summary>
+    /// Takes one generator step: its images should pass for real with the discriminator, whose weights stay fixed but which
+    /// runs in training mode as in its own step.
+    /// </summary>
+    private void TrainGenerator(Tensor<T> realImages, Tensor<T> noise)
+    {
+        bool matchFeatures = UseAuxiliaryLoss && UseFeatureMatching;
+        int[] noiseShape = noise._shape, realShape = realImages._shape;
+        var deferred = Generator.TrainCustomTapeStepDeferred(
+            matchFeatures ? StepInputPacking<T>.Pack(noise, realImages) : noise,
+            StepTarget,
+            data => matchFeatures
+                ? GeneratorLoss(StepInputPacking<T>.Slice(data, 0, noiseShape), StepInputPacking<T>.Slice(data, noise.Length, realShape))
+                : GeneratorLoss(data, null),
+            static (loss, _) => loss,
+            out T loss);
+        _lastGeneratorLoss = loss;
+        _pendingGeneratorLoss = deferred;
+        if (deferred is null || deferred.Length != 1)
         {
-            InputType.OneDimensional => 1,
-            InputType.TwoDimensional => 2,
-            InputType.ThreeDimensional => 3,
-            _ => 1
-        };
-        if (input.Rank == expectedGenRank)
-        {
-            var batched = new int[input.Rank + 1];
-            batched[0] = 1;
-            for (int i = 0; i < input.Rank; i++) batched[i + 1] = input.Shape[i];
-            input = input.Reshape(batched);
-        }
-
-        int expectedDiscRank = Discriminator.Architecture.InputType switch
-        {
-            InputType.OneDimensional => 1,
-            InputType.TwoDimensional => 2,
-            InputType.ThreeDimensional => 3,
-            _ => 1
-        };
-        if (expectedOutput.Rank == expectedDiscRank)
-        {
-            var batched = new int[expectedOutput.Rank + 1];
-            batched[0] = 1;
-            for (int i = 0; i < expectedOutput.Rank; i++) batched[i + 1] = expectedOutput.Shape[i];
-            expectedOutput = expectedOutput.Reshape(batched);
-        }
-
-        // Mismatched latent/real batch sizes would let the discriminator
-        // train against the wrong labels and the loss compute against
-        // shapes that diverge several layers in. Surface it here with an
-        // actionable message instead of a deep shape error.
-        if (input.Shape[0] != expectedOutput.Shape[0])
-            throw new ArgumentException(
-                $"GAN.Train: input batch size {input.Shape[0]} does not match expected " +
-                $"output batch size {expectedOutput.Shape[0]}. Latent and real batches " +
-                "must be aligned.");
-
-        // Get batch size from the input tensor
-        int batchSize = input.Shape[0];
-
-        // Set both networks to training mode
-        Generator.SetTrainingMode(true);
-        Discriminator.SetTrainingMode(true);
-
-        // ------------ Train Discriminator ------------
-
-        // The discriminator's generated samples come from a training-mode generator forward that records nothing and
-        // leaves the generator's running statistics untouched: the same values the generator step's own forward
-        // computes below (same weights, same batch statistics), with the statistics still advancing once per
-        // iteration, in that step. That step runs on the generator's fused session, so it needs a forward of its own;
-        // sharing one taped forward between the two steps (#1390) kept the generator step eager.
-        //
-        // The fake batch, the concatenated batch and the generator forward's intermediates are dead once the
-        // discriminator step returns: this scope frees their device memory then, as PyTorch frees them at their last
-        // use, instead of leaving them to the garbage collector (which let DCGAN's footprint climb by ~1.5 GB of dead
-        // batches between collections). The discriminator step itself runs with the scope suspended: what it keeps
-        // (its loss, its compiled plan's buffers) is its own.
-        var trainableGen = Generator;
-        var dStepScope = AiDotNet.Tensors.Engines.TensorScope.Begin();
-        try
-        {
-            // Cache real / fake batches only when an auxiliary loss path needs
-            // them. Previously this clone ran unconditionally for UseFeatureMatching;
-            // the WGAN-GP gradient-penalty path silently saw null batches and the
-            // penalty contributed nothing (EnableGradientPenalty looked like a
-            // working toggle but never applied a real penalty signal during
-            // training). Both paths now share the same gated cache.
-            if (UseFeatureMatching || _useGradientPenalty)
-            {
-                var fakeImages = trainableGen.ForwardForTrainingDetached(input);
-                _lastRealBatch = dStepScope.Keep(expectedOutput.Clone());
-                _lastFakeBatch = dStepScope.Keep(fakeImages.Clone());
-                TrainDiscriminatorOnCombinedBatch(expectedOutput, fakeImages, batchSize, insideGeneratorArena: false);
-            }
-            else
-            {
-                // Nothing keeps the generated samples past this step, so the step trains on the generator forward's
-                // own output: the combined batch is built in that forward's arena and returned to its pool with it.
-                trainableGen.ForwardForTrainingDetached(input,
-                    fakeImages => TrainDiscriminatorOnCombinedBatch(expectedOutput, fakeImages, batchSize, insideGeneratorArena: true));
-            }
-        }
-        finally
-        {
-            dStepScope.Dispose();
-        }
-        // The gradient-penalty step below trains the discriminator again and replaces its last loss, so that path
-        // reads this step's loss now; otherwise it stays on the device until something asks for it.
-        bool readDiscriminatorLossNow = _useGradientPenalty && _lastRealBatch is not null && _lastFakeBatch is not null;
-        T combinedDiscLoss;
-        Tensor<T>? combinedDiscLossCopy = null;
-        if (readDiscriminatorLossNow) combinedDiscLoss = Discriminator.GetLastLoss();
-        else Discriminator.CaptureLastLoss(out combinedDiscLoss, out combinedDiscLossCopy);
-
-        // WGAN-GP penalty step (Gulrajani et al. 2017 §4): if gradient
-        // penalty is enabled, run a separate discriminator optimizer step
-        // whose loss is λ · E_x̂[(||∇_x̂ D(x̂)|| − 1)²] where x̂ is a random
-        // interpolation between real and fake. Wiring it as a separate step
-        // (vs folding into the BCE loss in a single backward pass) keeps
-        // the change local to this method; the practical effect on training
-        // dynamics is the same since both gradients land on the
-        // discriminator's parameters before the generator step below.
-        if (_useGradientPenalty && _lastRealBatch is not null && _lastFakeBatch is not null)
-        {
-            var trainableDisc = Discriminator;
-            try
-            {
-                // Build the GP loss inline INSIDE the TrainWithCustomLoss
-                // closure so it participates in the active discriminator tape.
-                // The prior call to ComputeGradientPenalty(...) returned a
-                // bare scalar T wrapped in a fresh Tensor<T>([1]) — that
-                // wrapper had no recorded GradFn chain, so the outer tape
-                // couldn't backprop the penalty signal into discriminator
-                // parameters. Enabling _useGradientPenalty silently produced
-                // a no-op disc update step. Pattern mirrors
-                // CausalGANGenerator.ComputeGradientPenalty + the
-                // TableGAN / DPCTGAN inline GP closures.
-                var lambdaCaptured = _gradientPenaltyLambda;
-                var realCaptured = _lastRealBatch;
-                var fakeCaptured = _lastFakeBatch;
-                trainableDisc.TrainWithCustomLoss(realCaptured, _ =>
-                    BuildTapeTrackedGradientPenalty(realCaptured, fakeCaptured, lambdaCaptured));
-            }
-            catch (Exception ex)
-            {
-                // Surface penalty-step failures via Trace so a malformed
-                // batch (e.g. real/fake shape mismatch) doesn't silently
-                // disable the toggle for the rest of training.
-                System.Diagnostics.Trace.TraceWarning(
-                    "GAN.Train: gradient-penalty discriminator update failed — " + ex.Message);
-            }
-        }
-
-        // Discriminator loss for monitoring: the combined-batch BCE loss
-        // captured during the single Discriminator.Train call above. The
-        // pre-perf-fix code did two extra discriminator forwards here just
-        // to recompute the same scalar that Train had already stored in
-        // LastLoss; we now read it directly. Combined BCE over [real; fake]
-        // with labels [1; 0] is the average of the per-half losses, so the
-        // monitoring value is comparable to the old two-step formulation.
-        _lastDiscriminatorLoss = combinedDiscLoss;
-        _discriminatorLossCopy = combinedDiscLossCopy;
-
-        // Train generator to fool discriminator (adversarial objective).
-        // The non-saturating BCE-with-logits generator term below is
-        // formulated directly on discriminator logits and doesn't need a
-        // pre-built "all real" label tensor — that's implicit in the
-        // -log σ(disc(fake)) form.
-        // The discriminator must be in EVAL mode for the generator step (its
-        // BatchNorm running stats / Dropout masks are frozen relative to the
-        // generator update — Goodfellow 2014 §3 "fix the discriminator to its
-        // current iterate when computing generator gradients"), but its
-        // forward pass MUST stay on the tape so gradients flow back through
-        // it to the generator's parameters. Discriminator.Predict() suspends
-        // the tape via NoGradScope, which detached the discriminator forward
-        // from the chain — the generator's TrainWithCustomLoss backward then
-        // had no path to its own weights and the optimizer step left them
-        // unchanged (the exact "Parameters did not change after training" /
-        // "No parameters changed after training — gradients may all be zero"
-        // failure on DCGANTests.Training_ShouldChangeParameters and
-        // GradientFlow_ShouldBeNonZeroAndFinite). Walk the discriminator's
-        // layer chain manually in eval mode WITHOUT NoGradScope so each
-        // layer's Forward is tape-recorded.
-        var prevDiscriminatorTrainingMode = Discriminator.IsTrainingMode;
-        Discriminator.SetTrainingMode(false);
-        T generatorLoss;
-        Tensor<T>? generatorLossTensor;
-        try
-        {
-            // One step on the generator's fused session: the generator forward, the frozen discriminator's score and
-            // the non-saturating loss -mean log D(G(z)) (Goodfellow 2014 §3), compiled with the backward and the
-            // update. BinaryCrossEntropyOnTape reads the discriminator's output as it is: -log p for a probability
-            // (a Sigmoid head) and softplus(-z) = -log σ(z) for a logit. Taking softplus of a probability was neither
-            // the loss nor its gradient. The discriminator is read, never stepped: only the generator's parameters
-            // are trained. The target is unused.
-            var discriminator = Discriminator;
-            generatorLossTensor = trainableGen.TrainCustomTapeStepDeferred(
-                input,
-                GeneratorStepTarget,
-                z => discriminator.ForwardFrozenOnTape(trainableGen.ForwardForTraining(z)),
-                (discScore, _) => discriminator.BinaryCrossEntropyOnTape(discScore, targetIsReal: true),
-                out generatorLoss);
-        }
-        finally
-        {
-            Discriminator.SetTrainingMode(prevDiscriminatorTrainingMode);
-        }
-        _lastGeneratorLoss = generatorLoss;
-        _pendingGeneratorLoss = generatorLossTensor;
-
-        // ComputeAuxiliaryLoss adds a term only for the gradient penalty or feature matching; UseAuxiliaryLoss alone
-        // (on by default) contributes zero, and must not force a host read of the device loss.
-        bool hasAuxiliaryTerm = UseAuxiliaryLoss && (_useGradientPenalty || UseFeatureMatching);
-        if (hasAuxiliaryTerm || generatorLossTensor is null || generatorLossTensor.Length != 1)
-        {
-            // Combine generator loss with auxiliary losses (a host value either way).
-            T auxiliaryLoss = NumOps.Zero;
-            if (hasAuxiliaryTerm)
-            {
-                var auxLoss = ComputeAuxiliaryLoss();
-                auxiliaryLoss = NumOps.Multiply(auxLoss, AuxiliaryLossWeight);
-            }
-            var totalGeneratorLoss = NumOps.Add(_lastGeneratorLoss, auxiliaryLoss);
-            _generatorLosses.Add(totalGeneratorLoss);
-            LastLoss = totalGeneratorLoss;
+            _generatorLosses.Add(_lastGeneratorLoss);
+            LastLoss = _lastGeneratorLoss;
         }
         else
         {
-            // No auxiliary term: the generator loss is the total, and it stays on the device until read.
-            _generatorLosses.AddDeferred(Engine, generatorLossTensor);
-            SetLastLossDeferred(generatorLossTensor);
+            _generatorLosses.AddDeferred(Engine, deferred);
+            SetLastLossDeferred(deferred);
         }
-
-        return true;
     }
 
-    /// <summary>
-    /// Calculates the loss for a batch of predictions and target values.
-    /// </summary>
-    /// <param name="predictions">The tensor containing predicted values.</param>
-    /// <param name="targets">The tensor containing target values.</param>
-    /// <returns>The batch loss value.</returns>
-    /// <remarks>
-    /// <para>
-    /// This method calculates binary cross-entropy loss for the GAN, measuring how well
-    /// the discriminator is classifying real vs. fake images or how well the generator
-    /// is fooling the discriminator.
-    /// </para>
-    /// <para><b>For Beginners:</b> This measures how accurate the predictions are.
-    /// 
-    /// The calculation:
-    /// - Compares the predicted classifications with the expected ones
-    /// - Returns a single value representing the overall error
-    /// - Lower values mean more accurate predictions
-    /// - This handles all calculations efficiently across the batch
-    /// </para>
-    /// </remarks>
-    private T CalculateBatchLoss(Tensor<T> predictions, Tensor<T> targets)
+    // The non-saturating loss -mean log D(G(z)) (Goodfellow et al. 2014, section 3), with the distance between the mean
+    // features of real and generated images when that is switched on (Salimans et al. 2016, section 3.1).
+    private Tensor<T> GeneratorLoss(Tensor<T> noise, Tensor<T>? realImages)
     {
-        // Implement binary cross-entropy loss for classification
-        int batchSize = predictions.Shape[0];
-        T totalLoss = NumOps.Zero;
-        T epsilon = NumOps.FromDouble(1e-10); // Small value to prevent log(0)
+        var generated = Generator.ForwardForTraining(noise);
+        if (realImages is null) return AdversarialLoss(Discriminator.ForwardForTraining(generated), targetIsReal: true);
 
-        if (batchSize > 0)
+        var layers = FeatureLayers();
+        if (generated.Rank != realImages.Rank) generated = Engine.Reshape(generated, realImages._shape);
+        var (scores, fakeFeatures) = DiscriminatorFeatures(generated, layers);
+        var (_, realFeatures) = DiscriminatorFeatures(realImages, layers);
+        return Engine.TensorAdd(AdversarialLoss(scores, targetIsReal: true), Engine.TensorMultiplyScalar(
+            FeatureDistance(realFeatures, fakeFeatures),
+            NumOps.Multiply(AuxiliaryLossWeight, NumOps.FromDouble(FeatureMatchingWeight))));
+    }
+
+    private (Tensor<T> Scores, List<Tensor<T>> Features) DiscriminatorFeatures(Tensor<T> images, int[] layers)
+    {
+        var features = new List<Tensor<T>>();
+        var current = images;
+        for (int i = 0; i < Discriminator.Layers.Count; i++)
         {
-            // Binary cross-entropy on column 0: -target * log(prediction) - (1-target) * log(1-prediction)
-            var prediction = Engine.TensorSlice(predictions, [0, 0], [batchSize, 1]);
-            var target = Engine.TensorSlice(targets, [0, 0], [batchSize, 1]);
-            var ones = new Tensor<T>([batchSize, 1]);
-            ones.Fill(NumOps.One);
-            var logP = Engine.TensorLog(Engine.TensorAddScalar(prediction, epsilon));
-            var logOneMinusP = Engine.TensorLog(Engine.TensorAddScalar(Engine.TensorSubtract(ones, prediction), epsilon));
-            var termOne = Engine.TensorMultiply(target, logP);
-            var termTwo = Engine.TensorMultiply(Engine.TensorSubtract(ones, target), logOneMinusP);
-            totalLoss = Engine.TensorSum(Engine.TensorNegate(Engine.TensorAdd(termOne, termTwo)));
+            current = Discriminator.Layers[i].Forward(current);
+            if (Array.IndexOf(layers, i) >= 0) features.Add(current);
         }
 
-        // Average the loss across the batch
-        return NumOps.Divide(totalLoss, NumOps.FromDouble(batchSize));
+        return (current, features);
+    }
+
+    // The mean over the layers of the mean squared distance between the batches' mean features.
+    private Tensor<T> FeatureDistance(List<Tensor<T>> real, List<Tensor<T>> fake)
+    {
+        var distances = real.Zip(fake, (realLayer, fakeLayer) =>
+        {
+            var difference = Engine.TensorSubtract(
+                Engine.ReduceMean(realLayer, new[] { 0 }, keepDims: false), Engine.ReduceMean(fakeLayer, new[] { 0 }, keepDims: false));
+            return Engine.ReduceMean(Engine.TensorMultiply(difference, difference),
+                Enumerable.Range(0, difference.Rank).ToArray(), keepDims: false);
+        }).ToList();
+        return Engine.TensorMultiplyScalar(distances.Aggregate((sum, next) => Engine.TensorAdd(sum, next)), NumOps.FromDouble(1.0 / distances.Count));
+    }
+
+    private int[] FeatureLayers()
+    {
+        int count = Discriminator.Layers.Count;
+        if (FeatureMatchingLayers is not { Length: > 0 } chosen)
+            return new[] { count / 4, count / 2, count * 3 / 4 }.Distinct().ToArray();
+        var layers = chosen.Select(layer => layer < 0 ? count + layer : layer).Distinct().ToArray();
+        if (layers.Any(layer => layer < 0 || layer >= count))
+            throw new InvalidOperationException(
+                $"FeatureMatchingLayers names a layer the discriminator does not have; it has {count} layers.");
+        return layers;
     }
 
     /// <summary>
-    /// Calculates gradients for backpropagation from predictions and targets.
+    /// Runs one adversarial iteration (Goodfellow et al. 2014, algorithm 1): the discriminator steps, then one generator step.
     /// </summary>
-    /// <param name="predictions">The tensor containing predicted values.</param>
-    /// <param name="targets">The tensor containing target values.</param>
-    /// <returns>A tensor of gradients for backpropagation.</returns>
-    /// <remarks>
-    /// <para>
-    /// This method calculates gradients for binary cross-entropy loss, which are used
-    /// during backpropagation to update the network weights in the direction that
-    /// reduces the loss.
-    /// </para>
-    /// <para><b>For Beginners:</b> This calculates how to adjust the network to improve.
-    /// 
-    /// The gradient calculation:
-    /// - Determines the direction and amount to adjust each parameter
-    /// - Is based on how wrong each prediction was
-    /// - Shows whether values should increase or decrease
-    /// - Handles all calculations efficiently across the batch
-    /// </para>
-    /// </remarks>
-    private Tensor<T> CalculateBatchGradients(Tensor<T> predictions, Tensor<T> targets)
+    /// <param name="input">The noise the generator starts from.</param>
+    /// <param name="expectedOutput">As many real images.</param>
+    /// <returns>Always true: the iteration is this model's training step.</returns>
+    /// <exception cref="ArgumentException">Thrown when the two batches differ in size.</exception>
+    protected override bool TryApplyLearningRule(Tensor<T> input, Tensor<T> expectedOutput)
     {
-        // Calculate gradients for binary cross-entropy: (prediction - target)
-        int batchSize = predictions.Shape[0];
-        if (batchSize == 0) return new Tensor<T>(predictions._shape);
+        // A sample without a batch axis becomes a batch of one.
+        var noise = WithBatchAxis(input, Generator.Architecture.InputType);
+        var realImages = WithBatchAxis(expectedOutput, Discriminator.Architecture.InputType);
+        if (noise.Shape[0] != realImages.Shape[0])
+            throw new ArgumentException(
+                $"GAN.Train: input batch size {noise.Shape[0]} does not match expected output batch size "
+                + $"{realImages.Shape[0]}. Latent and real batches must be aligned.");
 
-        // For binary cross-entropy, the gradient simplifies to (prediction - target), in column 0 only
-        var column = Engine.TensorSubtract(
-            Engine.TensorSlice(predictions, [0, 0], [batchSize, 1]), Engine.TensorSlice(targets, [0, 0], [batchSize, 1]));
-        int width = predictions.Shape[1];
-        return width == 1
-            ? column
-            : Engine.TensorConcatenate(new[] { column, new Tensor<T>([batchSize, width - 1]) }, 1);
+        Generator.SetTrainingMode(true);
+        Discriminator.SetTrainingMode(true);
+        for (int step = 0; step < _discriminatorSteps; step++)
+        {
+            // Every further discriminator step of the iteration judges images from noise of its own.
+            TrainDiscriminator(realImages, step == 0
+                ? noise
+                : Engine.Reshape(GenerateRandomNoiseTensor(noise.Shape[0], noise.Length / noise.Shape[0]), noise._shape));
+        }
+
+        TrainGenerator(realImages, noise);
+        return true;
     }
 
     /// <summary>
@@ -1353,11 +1123,8 @@ public partial class GenerativeAdversarialNetwork<T> : ImageGeneratorModelLayout
     /// </remarks>
     public Tensor<T> GenerateImages(Tensor<T> noise)
     {
-        // Set generator to inference mode
         Generator.SetTrainingMode(false);
-
-        // Generate images using tensor operations
-        return Generator.Predict(noise);
+        return Predict(noise);
     }
 
     /// <summary>
@@ -1409,7 +1176,7 @@ public partial class GenerativeAdversarialNetwork<T> : ImageGeneratorModelLayout
     /// - Efficient batch processing for better performance
     /// </para>
     /// </remarks>
-    public Tensor<T> GenerateRandomNoiseTensor(int batchSize, int noiseSize)
+    public virtual Tensor<T> GenerateRandomNoiseTensor(int batchSize, int noiseSize)
     {
         if (batchSize <= 0)
         {
@@ -1898,69 +1665,6 @@ public partial class GenerativeAdversarialNetwork<T> : ImageGeneratorModelLayout
     /// </summary>
     private const int GanSerializationVersion = 1;
 
-
-
-    /// <summary>
-    /// Deserializes GAN-specific data from a binary reader.
-    /// </summary>
-    /// <param name="reader">The binary reader to read from.</param>
-    /// <remarks>
-    /// <para>
-    /// This method loads the state of a previously saved GAN from a binary stream. It restores both the generator
-    /// and discriminator networks, as well as optimizer parameters like momentum and learning rate settings.
-    /// This allows training to resume from exactly where it left off, maintaining all networks and parameters.
-    /// </para>
-    /// <para><b>For Beginners:</b> This loads a complete GAN from a saved file.
-    /// 
-    /// When loading the GAN:
-    /// - Both the generator and discriminator networks are restored
-    /// - The optimizer state (momentum, learning rates, etc.) is recovered
-    /// - Recent training history is loaded
-    /// - All parameters resume their previous values
-    /// 
-    /// This lets you continue working with a model exactly where you left off,
-    /// or use a model that someone else has trained.
-    /// </para>
-    /// </remarks>
-
-
-    private static void EnsureMaterialized(NeuralNetworkBase<T> subnet)
-    {
-        var archShape = subnet.Architecture?.GetInputShape();
-        if (archShape is null || archShape.Length == 0 || !System.Array.TrueForAll(archShape, d => d > 0))
-            return;
-
-        // Walk the layer chain forward, calling ResolveFromShape on each lazy
-        // layer with the running output-shape so weights actually allocate.
-        // Mirrors NeuralNetworkBase.ResolveLazyLayerShapes but uses
-        // ResolveFromShape (weight-allocating) instead of ResolveShapesOnly
-        // (shape-only). Swallow per-layer failures so a single uncooperative
-        // layer (e.g. an attention block that wants richer shape metadata)
-        // doesn't kill the whole walk — the test's first Train call will pick
-        // them up via the regular OnFirstForward path.
-        int[] currentShape = archShape;
-        foreach (var layer in subnet.Layers)
-        {
-            if (layer is null) continue;
-            try
-            {
-                if (layer is AiDotNet.NeuralNetworks.Layers.LayerBase<T> lb && !lb.IsShapeResolved)
-                {
-                    lb.ResolveFromShape(currentShape);
-                }
-                var outShape = layer.GetOutputShape();
-                if (outShape is { Length: > 0 } && System.Array.TrueForAll(outShape, d => d > 0))
-                    currentShape = outShape;
-                else
-                    break;
-            }
-            catch
-            {
-                break;
-            }
-        }
-    }
-
     /// <summary>
     /// Gets named layer activations from the generator network.
     /// </summary>
@@ -2008,545 +1712,67 @@ public partial class GenerativeAdversarialNetwork<T> : ImageGeneratorModelLayout
         return activations;
     }
 
-    // UpdateParameters split the vector between Generator and Discriminator. GetExtraTrainableLayers
-    // above yields those two in the SAME order, so the base reproduces the split exactly -- its own
-    // remark records that this was measured before converting.
-    //
-    // Deleting it also removes a defect. The override finished with:
-    //     if (parameters.L2Norm() > 10) ResetOptimizerState();
-    // described as "the magnitude of parameter changes". It is not a change -- nothing here holds a
-    // previous vector. It is the norm of the incoming parameter VALUES, which for any network above
-    // a handful of weights exceeds 10 permanently, so every single update reset both Adam optimizers
-    // and discarded their moment estimates. Removed under AIDN082.
     /// <summary>
-    /// Resets the optimizer state to its initial values.
+    /// The gradient penalty of WGAN-GP (Gulrajani et al. 2017, equation 3): <paramref name="lambda"/> times the mean squared
+    /// deviation from 1 of the norm of the discriminator's input gradient, at random points between real and generated images.
     /// </summary>
+    /// <param name="realSamples">The real images.</param>
+    /// <param name="fakeSamples">As many generated images.</param>
+    /// <param name="lambda">The weight of the penalty; 10 in the paper.</param>
+    /// <returns>The weighted penalty.</returns>
     /// <remarks>
-    /// <para>
-    /// This method resets the Adam optimizer's state variables to their initial values.
-    /// It's called when exceptionally large parameter changes are detected, which might
-    /// indicate instability in the training process.
-    /// </para>
-    /// <para><b>For Beginners:</b> This resets some internal values to stabilize training.
-    /// 
-    /// When called:
-    /// - It resets momentum-related values to their starting points
-    /// - This can help recover from unstable training situations
-    /// - It's a way to "start fresh" with optimization without losing learned parameters
-    /// 
-    /// This reset can help the GAN recover if training becomes unstable.
-    /// </para>
+    /// The discriminator's own step includes this term after <see cref="EnableGradientPenalty(bool, double)"/>; this method
+    /// only reports it, for the discriminator as it is now.
+    /// <para><b>For Beginners:</b> It measures how abruptly the discriminator changes its mind between a real and a generated
+    /// image. Keeping that change even makes training steadier.</para>
     /// </remarks>
-    private void ResetOptimizerState()
-    {
-        // Reset both optimizers to their initial state
-        _generatorOptimizer.Reset();
-        _discriminatorOptimizer.Reset();
-    }
-
-    /// <summary>
-    /// Computes the gradient penalty for WGAN-GP (Wasserstein GAN with Gradient Penalty).
-    /// </summary>
-    /// <param name="realSamples">Batch of real samples.</param>
-    /// <param name="fakeSamples">Batch of generated (fake) samples.</param>
-    /// <param name="lambda">Weight for the gradient penalty term (default: 10.0).</param>
-    /// <returns>The gradient penalty loss value.</returns>
-    /// <remarks>
-    /// <para>
-    /// This method implements the gradient penalty from Gulrajani et al. (2017) "Improved Training
-    /// of Wasserstein GANs". The gradient penalty enforces the Lipschitz constraint by penalizing
-    /// the discriminator when gradients deviate from unit norm at interpolated points between
-    /// real and fake samples.
-    /// </para>
-    /// <para>
-    /// The penalty is computed as: λ * E[(||∇_x D(x)|| - 1)²] where x is sampled uniformly
-    /// along straight lines between real and fake samples. This replaces weight clipping
-    /// and leads to more stable training and higher quality results.
-    /// </para>
-    /// <para>
-    /// This implementation uses symbolic differentiation (autodiff) to compute
-    /// gradients with respect to the input. This is more accurate and efficient than
-    /// numerical differentiation and is the standard approach in modern WGAN-GP implementations.
-    /// </para>
-    /// <para><b>For Beginners:</b> This helps stabilize WGAN training by constraining gradients.
-    ///
-    /// How it works:
-    /// 1. Create interpolated samples between real and fake images (mix them randomly)
-    /// 2. Compute how the discriminator output changes with respect to input (gradient)
-    /// 3. Measure how far the gradient norm is from 1.0
-    /// 4. Penalize the discriminator if gradients are too large or too small
-    ///
-    /// Why this helps:
-    /// - Enforces the mathematical constraint needed for Wasserstein distance
-    /// - Prevents discriminator gradients from exploding or vanishing
-    /// - More stable than weight clipping (older WGAN approach)
-    /// - Results in higher quality generated images
-    ///
-    /// <b>Important:</b> This method computes the gradient penalty but does not automatically
-    /// integrate it into training. To use WGAN-GP, you must:
-    /// 1. Call this method during discriminator training
-    /// 2. Add the returned penalty to the discriminator loss
-    /// 3. Use the combined loss to update discriminator parameters
-    ///
-    /// The base Train() method does not automatically include gradient penalty.
-    /// Typical lambda values are 10.0 for images.
-    /// </para>
-    /// </remarks>
-    /// <summary>
-    /// Tape-connected variant of <see cref="ComputeGradientPenalty(Tensor{T}, Tensor{T}, double)"/>
-    /// that returns a <see cref="Tensor{T}"/> whose computation graph is
-    /// recorded on the active (outer) <see cref="AiDotNet.Tensors.Engines.Autodiff.GradientTape{T}"/>.
-    /// Required for use inside <c>TrainWithCustomLoss</c> closures so the
-    /// outer discriminator-training tape can backprop the λ·GP signal into
-    /// discriminator parameters. The scalar-T overload above can't be used
-    /// for that — wrapping its return into a fresh tensor produces a
-    /// detached loss that yields no parameter update.
-    ///
-    /// <para>Mirrors the inline GP pattern in
-    /// <see cref="SyntheticData.CausalGANGenerator{T}"/> et al.: sample
-    /// interpolates, get d(D(interp))/d(interp) via a nested tape, then
-    /// build the squared-deviation-from-1 mean as outer-tape-tracked engine
-    /// ops so the outer tape sees the full graph.</para>
-    /// </summary>
-    private Tensor<T> BuildTapeTrackedGradientPenalty(Tensor<T> realSamples, Tensor<T> fakeSamples, double lambda)
-    {
-        int batchSize = Math.Max(1, realSamples.Shape[0]);
-        int elementsPerSample = Math.Max(1, realSamples.Length / batchSize);
-
-        var epsilon = Engine.TensorRandomUniformRange<T>([batchSize, 1], NumOps.Zero, NumOps.One, Random.Next());
-        var epsilonBroadcast = Engine.TensorTile(epsilon, [1, elementsPerSample]).Reshape([realSamples.Length]);
-        var onesFlat = new Tensor<T>([realSamples.Length]);
-        Engine.TensorFill(onesFlat, NumOps.One);
-        var oneMinusEpsilon = Engine.TensorSubtract(onesFlat, epsilonBroadcast);
-
-        var realFlat = realSamples.Reshape([realSamples.Length]);
-        var fakeFlat = fakeSamples.Reshape([fakeSamples.Length]);
-        var interpolatedFlat = Engine.TensorAdd(
-            Engine.TensorMultiply(epsilonBroadcast, realFlat),
-            Engine.TensorMultiply(oneMinusEpsilon, fakeFlat));
-        var interpolated = interpolatedFlat.Reshape(realSamples._shape);
-
-        Tensor<T> inputGradients;
-        using (var nestedTape = new AiDotNet.Tensors.Engines.Autodiff.GradientTape<T>())
-        {
-            // Forward through the discriminator on the NESTED tape so we
-            // can extract d(D(interp))/d(interp). Walking the layer list
-            // directly keeps the recording on this nested tape (and out of
-            // the outer disc-training tape that wraps the whole closure).
-            Tensor<T> score = interpolated;
-            foreach (var layer in Discriminator.Layers) score = layer.Forward(score);
-            var scoreAxes = Enumerable.Range(0, score.Shape.Length).ToArray();
-            var summedScore = Engine.ReduceSum(score, scoreAxes, keepDims: false);
-            var grads = nestedTape.ComputeGradients(summedScore, [interpolated]);
-            inputGradients = grads.TryGetValue(interpolated, out var g) ? g : new Tensor<T>(interpolated._shape);
-        }
-
-        var gradientsReshaped = inputGradients.Reshape([batchSize, elementsPerSample]);
-        var gradientSquared = Engine.TensorMultiply(gradientsReshaped, gradientsReshaped);
-        var gradientNormSquared = Engine.ReduceSum(gradientSquared, [1], keepDims: false);
-        var gradientNorm = Engine.TensorSqrt(Engine.TensorAddScalar(gradientNormSquared, NumOps.FromDouble(1e-12)));
-        var targetNorm = new Tensor<T>(gradientNorm._shape);
-        Engine.TensorFill(targetNorm, NumOps.One);
-        var deviation = Engine.TensorSubtract(gradientNorm, targetNorm);
-        var penalty = Engine.TensorMultiply(deviation, deviation);
-        var penaltyAxes = Enumerable.Range(0, penalty.Shape.Length).ToArray();
-        var meanPenalty = Engine.ReduceMean(penalty, penaltyAxes, keepDims: false);
-        return Engine.TensorMultiplyScalar(meanPenalty, NumOps.FromDouble(lambda));
-    }
-
+    /// <exception cref="ArgumentNullException">Thrown when an argument is null.</exception>
+    /// <exception cref="ArgumentException">Thrown when the batches differ in size.</exception>
     public T ComputeGradientPenalty(Tensor<T> realSamples, Tensor<T> fakeSamples, double lambda = 10.0)
     {
-        if (realSamples == null || fakeSamples == null)
-        {
-            return NumOps.Zero;
-        }
-
-        int batchSize = realSamples.Shape[0];
-        if (batchSize != fakeSamples.Shape[0])
-        {
-            throw new ArgumentException("Real and fake samples must have the same batch size.");
-        }
-
-        // Generate random interpolation coefficients (epsilon) for each sample in batch
-        int elementsPerSample = realSamples.Length / batchSize;
-
-        // Create epsilon tensor [batchSize, 1] for broadcasting across elementsPerSample
-        var epsilonData = new T[batchSize];
-        for (int i = 0; i < batchSize; i++)
-        {
-            epsilonData[i] = NumOps.FromDouble(Random.NextDouble());
-        }
-
-        // Vectorized interpolation: x_hat = epsilon * real + (1 - epsilon) * fake
-        // Tile epsilon to match sample dimensions [batchSize, elementsPerSample]
-        var epsilonTensor = new Tensor<T>(epsilonData, [batchSize, 1]);
-        var epsilonBroadcast = Engine.TensorTile(epsilonTensor, [1, elementsPerSample]);
-        epsilonBroadcast = epsilonBroadcast.Reshape([realSamples.Length]);
-
-        // Create ones tensor for (1 - epsilon) computation
-        var onesTensor = new Tensor<T>([realSamples.Length]);
-        Engine.TensorFill(onesTensor, NumOps.One);
-        var oneMinusEpsilon = Engine.TensorSubtract(onesTensor, epsilonBroadcast);
-
-        // Flatten samples for element-wise operations
-        var realFlat = realSamples.Reshape([realSamples.Length]);
-        var fakeFlat = fakeSamples.Reshape([fakeSamples.Length]);
-
-        // Compute interpolation: eps * real + (1 - eps) * fake
-        var realPart = Engine.TensorMultiply(epsilonBroadcast, realFlat);
-        var fakePart = Engine.TensorMultiply(oneMinusEpsilon, fakeFlat);
-        var interpolatedFlat = Engine.TensorAdd(realPart, fakePart);
-        var interpolated = interpolatedFlat.Reshape(realSamples._shape);
-
-        // Compute gradients using symbolic differentiation (autodiff)
-        var gradients = ComputeSymbolicGradient(interpolated);
-
-        // Vectorized gradient penalty computation
-        // Reshape gradients to [batchSize, elementsPerSample]
-        var gradientsTensor = new Tensor<T>(gradients.ToArray(), [batchSize, elementsPerSample]);
-
-        // Compute squared gradients
-        var gradientsSquared = Engine.TensorMultiply(gradientsTensor, gradientsTensor);
-
-        // Sum along axis 1 to get gradient norm squared per sample
-        var gradientNormSquared = Engine.ReduceSum(gradientsSquared, [1], keepDims: false);
-
-        // Compute gradient norms
-        var gradientNorm = Engine.TensorSqrt(gradientNormSquared);
-
-        // Compute deviation from 1: (||gradient|| - 1)^2
-        var onesTensorBatch = new Tensor<T>([batchSize]);
-        Engine.TensorFill(onesTensorBatch, NumOps.One);
-        var deviation = Engine.TensorSubtract(gradientNorm, onesTensorBatch);
-        var penaltyPerSample = Engine.TensorMultiply(deviation, deviation);
-
-        // Compute mean penalty across batch
-        T totalPenalty = Engine.TensorSum(penaltyPerSample);
-        totalPenalty = NumOps.Divide(totalPenalty, NumOps.FromDouble(batchSize));
-
-        // Apply lambda weight
-        totalPenalty = NumOps.Multiply(totalPenalty, NumOps.FromDouble(lambda));
-
-        return totalPenalty;
+        if (realSamples is null) throw new ArgumentNullException(nameof(realSamples));
+        if (fakeSamples is null) throw new ArgumentNullException(nameof(fakeSamples));
+        if (realSamples.Shape[0] != fakeSamples.Shape[0] || realSamples.Length != fakeSamples.Length)
+            throw new ArgumentException("Real and fake samples must have the same batch size and shape.");
+        return InInferenceMode(() => NumOps.Multiply(NumOps.FromDouble(lambda), WassersteinCriticStep<T>.GradientPenalty(
+            Engine, realSamples, fakeSamples, Discriminator.ForwardFrozenOnTape, Random)[0]));
     }
 
     /// <summary>
-    /// Computes gradients of discriminator output with respect to input using symbolic differentiation.
+    /// The feature-matching loss of the last training batch: the mean squared distance between the discriminator's mean
+    /// features of the real and the generated images, times <see cref="FeatureMatchingWeight"/>.
     /// </summary>
-    /// <param name="input">The input tensor to compute gradients for.</param>
-    /// <returns>A tensor containing the gradients with respect to the input.</returns>
+    /// <returns>The loss, or zero before the first training step with feature matching.</returns>
     /// <remarks>
-    /// <para>
-    /// This method uses automatic differentiation (autodiff) to compute exact gradients by
-    /// running a backward pass through the discriminator network. This is more accurate and
-    /// efficient than numerical differentiation, and is the industry-standard approach used
-    /// in frameworks like TensorFlow and PyTorch.
-    /// </para>
-    /// <para>
-    /// The process:
-    /// 1. Run forward pass through discriminator to get output
-    /// 2. Create gradient signal with respect to output (typically all ones)
-    /// 3. Backpropagate through all layers to compute gradient with respect to input
-    /// 4. Return the accumulated input gradients
-    /// </para>
-    /// <para><b>For Beginners:</b> This computes how the output changes when the input changes, using calculus.
-    ///
-    /// Unlike numerical differentiation which approximates gradients by trying tiny changes,
-    /// symbolic differentiation uses the mathematical rules of calculus to compute exact derivatives.
-    ///
-    /// The process:
-    /// 1. Run the input through the discriminator to get an output
-    /// 2. Start with "how much we care about the output" (gradient = 1.0)
-    /// 3. Work backwards through each layer, computing how much each input affects the output
-    /// 4. This gives us the exact gradient without approximations
-    ///
-    /// Benefits over numerical differentiation:
-    /// - More accurate (no approximation error)
-    /// - Faster (only requires one forward and one backward pass)
-    /// - Uses less memory (doesn't need to perturb each input element)
-    /// - Industry standard approach used in modern deep learning frameworks
-    /// </para>
-    /// </remarks>
-    private Tensor<T> ComputeSymbolicGradient(Tensor<T> input)
-    {
-        // Store original training mode
-        bool originalMode = Discriminator.IsTrainingMode;
-        Discriminator.SetTrainingMode(false); // Use inference mode for stable gradients
-
-        // Reset layer states to ensure clean forward pass
-        Discriminator.ResetState();
-
-        // Compute input gradients using tape-based autodiff. Use the inherited
-        // protected Engine from NeuralNetworkBase rather than the static
-        // singleton so this GAN respects whatever engine the surrounding model
-        // composition was built under.
-        var eng = Engine;
-        Tensor<T> inputGradient;
-        using (var tape = new AiDotNet.Tensors.Engines.Autodiff.GradientTape<T>())
-        {
-            var output = Discriminator.Predict(input);
-            var allAxes = Enumerable.Range(0, output.Shape.Length).ToArray();
-            var sumOutput = eng.ReduceSum(output, allAxes, keepDims: false);
-            var grads = tape.ComputeGradients(sumOutput, [input]);
-            inputGradient = grads.TryGetValue(input, out var g) ? g : new Tensor<T>(input._shape);
-        }
-
-        // Restore original training mode
-        Discriminator.SetTrainingMode(originalMode);
-
-        return inputGradient;
-    }
-
-    /// <summary>
-    /// Computes numerical gradients of discriminator output with respect to input using finite differences.
-    /// </summary>
-    /// <param name="input">The input tensor to compute gradients for.</param>
-    /// <returns>A tensor containing the numerical gradients.</returns>
-    /// <remarks>
-    /// <para>
-    /// This method uses the finite difference method to approximate gradients:
-    /// ∂f/∂x ≈ (f(x + h) - f(x - h)) / (2h) where h is a small step size (epsilon).
-    /// </para>
-    /// <para>
-    /// Central differences are more accurate than forward differences and are
-    /// suitable for computing gradient penalties in WGAN-GP. The epsilon value
-    /// is chosen to balance numerical accuracy and precision (1e-4 works well for
-    /// typical neural network outputs).
-    /// </para>
-    /// <para>
-    /// NOTE: This method is kept for backward compatibility and as a fallback.
-    /// For production use, prefer ComputeSymbolicGradient() which is more accurate
-    /// and efficient.
-    /// </para>
-    /// <para><b>For Beginners:</b> This computes how the output changes when the input changes.
-    ///
-    /// The process:
-    /// 1. For each input value, make a tiny change (+epsilon and -epsilon)
-    /// 2. See how much the discriminator output changes
-    /// 3. The gradient is the rate of change (output change / input change)
-    ///
-    /// This is called "numerical differentiation" - we approximate the derivative
-    /// by actually trying tiny changes rather than using calculus formulas.
-    /// It's accurate but slower than symbolic differentiation.
-    /// </para>
-    /// </remarks>
-    private Tensor<T> ComputeNumericalGradient(Tensor<T> input)
-    {
-        var gradients = new Tensor<T>(input._shape);
-        T epsilon = NumOps.FromDouble(1e-4); // Small perturbation for numerical gradient
-
-        // Store original discriminator training mode
-        bool originalMode = Discriminator.IsTrainingMode;
-        Discriminator.SetTrainingMode(false); // Use inference mode for gradient computation
-
-        // Work on a copy to avoid modifying the input tensor
-        var inputCopy = new Tensor<T>(input._shape);
-        input.CopyTo(inputCopy.AsWritableSpan());
-        var originalValues = inputCopy.ToVector().ToArray();
-        var plusValues = Engine.TensorAddScalar(inputCopy, epsilon).ToVector().ToArray();
-        var minusValues = Engine.TensorSubtractScalar(inputCopy, epsilon).ToVector().ToArray();
-        var plusOutputs = new T[inputCopy.Length];
-        var minusOutputs = new T[inputCopy.Length];
-
-        // Compute gradient for each input element using central differences (one perturbation at a time)
-        for (int i = 0; i < inputCopy.Length; i++)
-        {
-            // Compute f(x + epsilon)
-            inputCopy.AsWritableSpan()[i] = plusValues[i];
-            var outputPlus = Discriminator.Predict(inputCopy);
-
-            // Compute f(x - epsilon)
-            inputCopy.AsWritableSpan()[i] = minusValues[i];
-            var outputMinus = Discriminator.Predict(inputCopy);
-
-            // Restore original value
-            inputCopy.AsWritableSpan()[i] = originalValues[i];
-
-            // For discriminator, we use the first output element (real/fake score); [0, 0] of a 2D
-            // output and [0] of a 1D output are both its first element
-            plusOutputs[i] = outputPlus.GetFlat(0);
-            minusOutputs[i] = outputMinus.GetFlat(0);
-        }
-
-        // Central difference: (f(x+h) - f(x-h)) / (2h)
-        if (inputCopy.Length > 0)
-        {
-            T twoEpsilon = NumOps.Multiply(epsilon, NumOps.FromDouble(2.0));
-            Engine.TensorDivideScalar(
-                Engine.TensorSubtract(new Tensor<T>(plusOutputs, [plusOutputs.Length]), new Tensor<T>(minusOutputs, [minusOutputs.Length])),
-                twoEpsilon).CopyTo(gradients.AsWritableSpan());
-        }
-
-        // Restore original training mode
-        Discriminator.SetTrainingMode(originalMode);
-
-        return gradients;
-    }
-
-    /// <summary>
-    /// Computes the feature matching loss between real and generated data.
-    /// </summary>
-    /// <returns>The feature matching loss value.</returns>
-    /// <remarks>
-    /// <para>
-    /// This method implements feature matching loss from Salimans et al. (2016). Instead of training
-    /// the generator to maximize discriminator confusion directly, it trains the generator to match
-    /// the statistics (mean activations) of real data at intermediate layers of the discriminator.
-    /// This approach helps stabilize training and prevent mode collapse.
-    /// </para>
-    /// <para>
-    /// The loss is computed as the L2 distance between the mean feature activations of real and
-    /// generated samples across specified discriminator layers. If no layers are specified via
-    /// FeatureMatchingLayers, the method automatically selects middle layers of the discriminator.
-    /// </para>
-    /// <para><b>For Beginners:</b> This measures how well generated images match real images internally.
-    ///
-    /// How it works:
-    /// 1. Pass real images through the discriminator and extract internal features
-    /// 2. Pass fake images through the discriminator and extract the same features
-    /// 3. Compare the average features from real vs. fake images
-    /// 4. Return a score showing how different they are
-    ///
-    /// Why this helps:
-    /// - Forces the generator to match internal patterns, not just fool the discriminator
-    /// - Helps create more diverse outputs (prevents mode collapse)
-    /// - Makes training more stable
-    /// - Results in more realistic generated images
-    ///
-    /// The loss should be minimized during generator training, typically weighted and
-    /// combined with the standard adversarial loss.
-    /// </para>
+    /// The generator's own step includes this term when <see cref="UseFeatureMatching"/> is on; this method only reports it,
+    /// for the discriminator as it is now.
+    /// <para><b>For Beginners:</b> It tells you how far the "typical" generated image still is from the typical real one,
+    /// seen through the discriminator's eyes.</para>
     /// </remarks>
     public T ComputeFeatureMatchingLoss()
     {
-        // Check if we have stored batches
-        if (_lastRealBatch == null || _lastFakeBatch == null)
+        if (_lastRealBatch is not { } real || _lastFakeBatch is not { } fake) return NumOps.Zero;
+        return InInferenceMode(() =>
         {
-            return NumOps.Zero;
-        }
-
-        // Determine which layers to use for feature extraction
-        int[] layerIndices;
-        if (FeatureMatchingLayers != null && FeatureMatchingLayers.Length > 0)
-        {
-            layerIndices = FeatureMatchingLayers;
-        }
-        else
-        {
-            // Use middle layers by default (25%, 50%, 75% through the network)
-            // Adjust based on actual discriminator depth to avoid invalid indices
-            int discriminatorLayerCount = Discriminator.LayerCount;
-            if (discriminatorLayerCount <= 2)
-            {
-                // Very shallow network - just use available layers
-                layerIndices = discriminatorLayerCount == 1 ? new int[] { 0 } : new int[] { 0, 1 };
-            }
-            else if (discriminatorLayerCount <= 4)
-            {
-                // Small network - use first, middle, last
-                layerIndices = new int[] { 0, discriminatorLayerCount / 2, discriminatorLayerCount - 1 };
-            }
-            else
-            {
-                // Standard network - use 25%, 50%, 75% positions
-                int idx25 = discriminatorLayerCount / 4;
-                int idx50 = discriminatorLayerCount / 2;
-                int idx75 = (discriminatorLayerCount * 3) / 4;
-                layerIndices = new int[] { idx25, idx50, idx75 };
-            }
-        }
-
-        // Set discriminator to inference mode (no training during feature extraction)
-        bool originalTrainingMode = Discriminator.IsTrainingMode;
-        Discriminator.SetTrainingMode(false);
-
-        // Extract features from real batch
-        var (_, realFeatures) = Discriminator.ForwardWithFeatures(_lastRealBatch, layerIndices);
-
-        // Extract features from fake batch
-        var (_, fakeFeatures) = Discriminator.ForwardWithFeatures(_lastFakeBatch, layerIndices);
-
-        // Restore original training mode
-        Discriminator.SetTrainingMode(originalTrainingMode);
-
-        // Compute L2 distance between feature statistics
-        T totalLoss = NumOps.Zero;
-        int featureCount = 0;
-
-        foreach (int layerIdx in layerIndices)
-        {
-            if (!realFeatures.TryGetValue(layerIdx, out var realLayerFeatures) ||
-                !fakeFeatures.TryGetValue(layerIdx, out var fakeLayerFeatures))
-            {
-                continue;
-            }
-
-            // Compute mean features across batch dimension
-            var realMean = ComputeBatchMean(realLayerFeatures);
-            var fakeMean = ComputeBatchMean(fakeLayerFeatures);
-
-            // Vectorized L2 distance between means
-            var diff = Engine.TensorSubtract(realMean, fakeMean);
-            var squaredDiff = Engine.TensorMultiply(diff, diff);
-            T layerLoss = Engine.TensorSum(squaredDiff);
-
-            // Normalize by number of features
-            int elementCount = Math.Min(realMean.Length, fakeMean.Length);
-            if (elementCount > 0)
-            {
-                layerLoss = NumOps.Divide(layerLoss, NumOps.FromDouble(elementCount));
-            }
-
-            totalLoss = NumOps.Add(totalLoss, layerLoss);
-            featureCount++;
-        }
-
-        // Average across layers
-        if (featureCount > 0)
-        {
-            totalLoss = NumOps.Divide(totalLoss, NumOps.FromDouble(featureCount));
-        }
-
-        // Apply feature matching weight
-        totalLoss = NumOps.Multiply(totalLoss, NumOps.FromDouble(FeatureMatchingWeight));
-
-        return totalLoss;
+            using var noGradient = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+            var layers = FeatureLayers();
+            var distance = FeatureDistance(DiscriminatorFeatures(real, layers).Features, DiscriminatorFeatures(fake, layers).Features);
+            return NumOps.Multiply(distance[0], NumOps.FromDouble(FeatureMatchingWeight));
+        });
     }
 
-    /// <summary>
-    /// Computes the mean of a tensor across the batch dimension.
-    /// </summary>
-    /// <param name="tensor">The input tensor with batch as first dimension.</param>
-    /// <returns>A 1D tensor containing the mean values.</returns>
-    /// <remarks>
-    /// <para>
-    /// This helper method computes the mean of tensor values across the batch dimension,
-    /// reducing a [batch, ...] tensor to a flattened mean representation. This is used
-    /// for computing feature statistics in feature matching.
-    /// </para>
-    /// <para><b>For Beginners:</b> This calculates average values across multiple examples.
-    ///
-    /// The process:
-    /// - Takes features from multiple images in a batch
-    /// - Averages each feature value across all images
-    /// - Returns a single "typical" feature representation
-    ///
-    /// For example, if you have 32 images and each has 256 features,
-    /// this computes 256 average values (one for each feature).
-    /// </para>
-    /// </remarks>
-    private Tensor<T> ComputeBatchMean(Tensor<T> tensor)
+    private T InInferenceMode(Func<T> read)
     {
-        if (tensor.Rank == 0 || tensor.Length == 0)
+        bool wasTraining = Discriminator.IsTrainingMode;
+        Discriminator.SetTrainingMode(false);
+        try
         {
-            return new Tensor<T>(new int[] { 0 });
+            return read();
         }
-
-        int batchSize = tensor.Shape[0];
-
-        // Vectorized: sum across batch dimension (axis 0), then divide by batch size
-        var sum = Engine.ReduceSum(tensor, [0], keepDims: false);
-        T batchSizeT = NumOps.FromDouble(batchSize);
-        return Engine.TensorDivideScalar(sum, batchSizeT);
+        finally
+        {
+            Discriminator.SetTrainingMode(wasTraining);
+        }
     }
+
 }

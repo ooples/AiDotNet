@@ -1401,7 +1401,6 @@ internal static class OptionsFidelityBaselines
             "AiDotNet.NeuralNetworks.Options.FlamingoOptions",
             "AiDotNet.NeuralNetworks.Options.GLAOptions",
             "AiDotNet.NeuralNetworks.Options.GRUOptions",
-            "AiDotNet.NeuralNetworks.Options.GenerativeAdversarialNetworkOptions",
             "AiDotNet.NeuralNetworks.Options.Gpt4VisionOptions",
             "AiDotNet.NeuralNetworks.Options.GraphGenerationModelOptions",
             "AiDotNet.NeuralNetworks.Options.GraphIsomorphismNetworkOptions",

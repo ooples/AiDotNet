@@ -1853,7 +1853,6 @@
 1	ADNELEM002|AiDotNet.NeuralNetworks.FlamingoNeuralNetwork<T>.RetrieveImages(string, System.Collections.Generic.IEnumerable<AiDotNet.Tensors.LinearAlgebra.Vector<T>>, int)
 1	ADNELEM002|AiDotNet.NeuralNetworks.FlamingoNeuralNetwork<T>.RetrieveTexts(AiDotNet.Tensors.LinearAlgebra.Tensor<T>, System.Collections.Generic.IEnumerable<string>, int)
 2	ADNELEM002|AiDotNet.NeuralNetworks.FlamingoNeuralNetwork<T>.ZeroShotClassify(AiDotNet.Tensors.LinearAlgebra.Tensor<T>, System.Collections.Generic.IEnumerable<string>)
-1	ADNELEM002|AiDotNet.NeuralNetworks.GenerativeAdversarialNetwork<T>.ComputeGradientPenalty(AiDotNet.Tensors.LinearAlgebra.Tensor<T>, AiDotNet.Tensors.LinearAlgebra.Tensor<T>, double)
 2	ADNELEM002|AiDotNet.NeuralNetworks.Genome<T>.Activate(AiDotNet.Tensors.LinearAlgebra.Vector<T>)
 1	ADNELEM002|AiDotNet.NeuralNetworks.GloVe<T>.Embed(string)
 1	ADNELEM002|AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.ConvertToTensor(double[])

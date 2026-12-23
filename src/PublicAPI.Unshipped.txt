@@ -30511,3 +30511,39 @@ AiDotNet.Enums.AdversarialLossType.LeastSquares = 1 -> AiDotNet.Enums.Adversaria
 AiDotNet.Enums.AdversarialLossType.Wasserstein = 2 -> AiDotNet.Enums.AdversarialLossType
 AiDotNet.NeuralNetworks.Options.ImageTranslationGanOptions.ImageTranslationGanOptions() -> void
 AiDotNet.NeuralNetworks.Options.ImageTranslationGanOptions.ImageTranslationGanOptions(AiDotNet.NeuralNetworks.Options.ImageTranslationGanOptions! other) -> void
+*REMOVED*AiDotNet.NeuralNetworks.DCGAN<T>.DCGAN(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.NeuralNetworks.Options.DCGANOptions? options = null) -> void
+*REMOVED*AiDotNet.NeuralNetworks.DCGAN<T>.DCGAN(int latentSize, int imageChannels, int imageHeight, int imageWidth, AiDotNet.NeuralNetworks.Options.DCGANOptions? options = null, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null) -> void
+*REMOVED*AiDotNet.NeuralNetworks.GenerativeAdversarialNetwork<T>.GenerateRandomNoiseTensor(int batchSize, int noiseSize) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.NeuralNetworks.DCGAN<T>.DCGAN(AiDotNet.NeuralNetworks.Options.DCGANOptions? options = null, AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>? generatorOptimizer = null, AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>? discriminatorOptimizer = null, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null) -> void
+virtual AiDotNet.NeuralNetworks.GenerativeAdversarialNetwork<T>.GenerateRandomNoiseTensor(int batchSize, int noiseSize) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.NeuralNetworks.DCGAN<T>.GenerateRandomNoiseTensor(int batchSize, int noiseSize) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.NeuralNetworks.DCGAN<T>.PredictCore(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.Enums.GanLatentDistribution
+AiDotNet.Enums.GanLatentDistribution.Uniform = 0 -> AiDotNet.Enums.GanLatentDistribution
+AiDotNet.Enums.GanLatentDistribution.Normal = 1 -> AiDotNet.Enums.GanLatentDistribution
+AiDotNet.NeuralNetworks.Options.GenerativeAdversarialNetworkOptions.GenerativeAdversarialNetworkOptions(AiDotNet.NeuralNetworks.Options.GenerativeAdversarialNetworkOptions! other) -> void
+AiDotNet.NeuralNetworks.Options.GenerativeAdversarialNetworkOptions.Validate() -> void
+AiDotNet.NeuralNetworks.Options.DCGANOptions.ImageHeight.get -> int
+AiDotNet.NeuralNetworks.Options.DCGANOptions.ImageHeight.set -> void
+AiDotNet.NeuralNetworks.Options.DCGANOptions.ImageWidth.get -> int
+AiDotNet.NeuralNetworks.Options.DCGANOptions.ImageWidth.set -> void
+AiDotNet.NeuralNetworks.Options.DCGANOptions.KernelSize.get -> int
+AiDotNet.NeuralNetworks.Options.DCGANOptions.KernelSize.set -> void
+AiDotNet.NeuralNetworks.Options.DCGANOptions.LeakySlope.get -> double
+AiDotNet.NeuralNetworks.Options.DCGANOptions.LeakySlope.set -> void
+AiDotNet.NeuralNetworks.Options.DCGANOptions.InitializationDeviation.get -> double
+AiDotNet.NeuralNetworks.Options.DCGANOptions.InitializationDeviation.set -> void
+AiDotNet.NeuralNetworks.Options.DCGANOptions.Beta1.get -> double
+AiDotNet.NeuralNetworks.Options.DCGANOptions.Beta1.set -> void
+AiDotNet.NeuralNetworks.Options.DCGANOptions.Beta2.get -> double
+AiDotNet.NeuralNetworks.Options.DCGANOptions.Beta2.set -> void
+AiDotNet.NeuralNetworks.Options.DCGANOptions.WeightDecay.get -> double
+AiDotNet.NeuralNetworks.Options.DCGANOptions.WeightDecay.set -> void
+AiDotNet.NeuralNetworks.Options.DCGANOptions.LatentDistribution.get -> AiDotNet.Enums.GanLatentDistribution
+AiDotNet.NeuralNetworks.Options.DCGANOptions.LatentDistribution.set -> void
+AiDotNet.NeuralNetworks.Options.DCGANOptions.EvaluationMode.get -> bool
+AiDotNet.NeuralNetworks.Options.DCGANOptions.EvaluationMode.set -> void
+AiDotNet.NeuralNetworks.Options.GenerativeAdversarialNetworkOptions.MaxGradNorm.get -> double
+AiDotNet.NeuralNetworks.Options.GenerativeAdversarialNetworkOptions.MaxGradNorm.set -> void
+AiDotNet.NeuralNetworks.Options.GenerativeAdversarialNetworkOptions.DiscriminatorSteps.get -> int
+AiDotNet.NeuralNetworks.Options.GenerativeAdversarialNetworkOptions.DiscriminatorSteps.set -> void

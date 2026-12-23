@@ -1702,12 +1702,10 @@ public class AdvancedNeuralNetworkModelsIntegrationTests
     public async Task DCGAN_Predict_ProducesOutput()
     {
         // Arrange - small image size for testing
-        var dcgan = new DCGAN<float>(
-            latentSize: 16,
-            imageChannels: 1,
-            imageHeight: 8,
-            imageWidth: 8,
-            options: new DCGANOptions { GeneratorChannels = 8, DiscriminatorChannels = 8 });
+        var dcgan = new DCGAN<float>(new DCGANOptions
+        {
+            LatentSize = 16, ImageChannels = 1, ImageHeight = 8, ImageWidth = 8, GeneratorChannels = 8, DiscriminatorChannels = 8,
+        });
 
         // Per Radford et al. 2015 §3, DCGAN's generator input is the latent
         // noise vector of size `latentSize`. The generator's first Dense layer
@@ -1730,12 +1728,10 @@ public class AdvancedNeuralNetworkModelsIntegrationTests
     public async Task DCGAN_GetParameterCount_ReturnsPositiveValue()
     {
         // Arrange
-        var dcgan = new DCGAN<float>(
-            latentSize: 16,
-            imageChannels: 1,
-            imageHeight: 8,
-            imageWidth: 8,
-            options: new DCGANOptions { GeneratorChannels = 8, DiscriminatorChannels = 8 });
+        var dcgan = new DCGAN<float>(new DCGANOptions
+        {
+            LatentSize = 16, ImageChannels = 1, ImageHeight = 8, ImageWidth = 8, GeneratorChannels = 8, DiscriminatorChannels = 8,
+        });
 
         // Act
         var generatorParams = dcgan.Generator.GetParameterCount();

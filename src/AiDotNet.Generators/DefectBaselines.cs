@@ -955,7 +955,6 @@ internal static class DefectBaselines
             "global::AiDotNet.NeuralNetworks.ColBERT<T>",
             "global::AiDotNet.NeuralNetworks.ConditionalGAN<T>",
             "global::AiDotNet.NeuralNetworks.ConvolutionalNeuralNetwork<T>",
-            "global::AiDotNet.NeuralNetworks.DCGAN<T>",
             "global::AiDotNet.NeuralNetworks.DeepBeliefNetwork<T>",
             "global::AiDotNet.NeuralNetworks.DeepBoltzmannMachine<T>",
             "global::AiDotNet.NeuralNetworks.DeepQNetwork<T>",

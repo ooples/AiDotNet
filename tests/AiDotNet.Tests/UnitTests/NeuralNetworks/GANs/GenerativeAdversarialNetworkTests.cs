@@ -149,11 +149,7 @@ public class GenerativeAdversarialNetworkTests
     public async Task DCGAN_Constructor_WithValidParameters_InitializesCorrectly()
     {
         // Arrange & Act
-        var dcgan = new DCGAN<double>(
-            latentSize: 100,
-            imageChannels: 3,
-            imageHeight: 64,
-            imageWidth: 64);
+        var dcgan = new DCGAN<double>();
 
         // Assert
         Assert.NotNull(dcgan);
@@ -165,7 +161,7 @@ public class GenerativeAdversarialNetworkTests
     public async Task DCGAN_Constructor_WithCustomFeatureMaps_InitializesCorrectly()
     {
         // Arrange & Act
-        var dcgan = new DCGAN<double>(latentSize: 128, imageChannels: 1, imageHeight: 32, imageWidth: 32, options: new DCGANOptions { GeneratorChannels = 128, DiscriminatorChannels = 128 });
+        var dcgan = new DCGAN<double>(new DCGANOptions { LatentSize = 128, ImageChannels = 1, ImageHeight = 32, ImageWidth = 32, GeneratorChannels = 32, DiscriminatorChannels = 16 });
 
         // Assert
         Assert.NotNull(dcgan);
@@ -177,7 +173,7 @@ public class GenerativeAdversarialNetworkTests
     public async Task DCGAN_GenerateRandomNoiseTensor_ReturnsCorrectShape()
     {
         // Arrange
-        var dcgan = new DCGAN<double>(100, 3, 32, 32);
+        var dcgan = new DCGAN<double>(new DCGANOptions { ImageHeight = 32, ImageWidth = 32 });
 
         // Act
         var noise = dcgan.GenerateRandomNoiseTensor(8, 100);
@@ -192,7 +188,7 @@ public class GenerativeAdversarialNetworkTests
     public async Task DCGAN_GetModelMetadata_ReturnsValidMetadata()
     {
         // Arrange
-        var dcgan = new DCGAN<double>(100, 3, 32, 32);
+        var dcgan = new DCGAN<double>(new DCGANOptions { ImageHeight = 32, ImageWidth = 32 });
 
         // Act
         var metadata = dcgan.GetModelMetadata();
@@ -1008,7 +1004,7 @@ public class GenerativeAdversarialNetworkTests
     public async Task DCGAN_WithFloatType_InitializesCorrectly()
     {
         // Arrange & Act
-        var dcgan = new DCGAN<float>(100, 3, 32, 32);
+        var dcgan = new DCGAN<float>(new DCGANOptions { ImageHeight = 32, ImageWidth = 32 });
 
         // Assert
         Assert.NotNull(dcgan);

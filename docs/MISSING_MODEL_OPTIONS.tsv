@@ -21,7 +21,7 @@ ConditionalGANOptions	NumClasses	src/NeuralNetworks/ConditionalGAN.cs	1	construc
 ConvolutionalNeuralNetworkOptions	InputChannels	src/NeuralNetworks/ConvolutionalNeuralNetwork.cs	1	architecture	NeuralNetworkArchitecture.InputDepth
 ConvolutionalNeuralNetworkOptions	InputHeight	src/NeuralNetworks/ConvolutionalNeuralNetwork.cs	1	architecture	NeuralNetworkArchitecture.InputHeight
 ConvolutionalNeuralNetworkOptions	InputWidth	src/NeuralNetworks/ConvolutionalNeuralNetwork.cs	1	architecture	NeuralNetworkArchitecture.InputWidth
-DCGANOptions	ImageSize	src/NeuralNetworks/DCGAN.cs	1	constructor	imageHeight, imageWidth
+DCGANOptions	ImageSize	src/NeuralNetworks/DCGAN.cs	1	exists	DCGANOptions.ImageHeight, DCGANOptions.ImageWidth
 DCGANOptions	LatentSize	src/NeuralNetworks/DCGAN.cs	1	exists	DCGANOptions.LatentSize, read by DCGAN; paper default declared ([PaperDefault], Fig. 1 caption (100))
 DeepBeliefNetworkOptions	HiddenLayers	src/NeuralNetworks/DeepBeliefNetwork.cs	1	implemented	DeepBeliefNetworkOptions.HiddenLayers = 500-500-2000 (Hinton, Osindero & Teh 2006); model size: kept at its test-scale default; the paper value is #2090's
 DeepBeliefNetworkOptions	InputSize	src/NeuralNetworks/DeepBeliefNetwork.cs	1	architecture	NeuralNetworkArchitecture input shape
