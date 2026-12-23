@@ -46,7 +46,7 @@ public sealed class GeneratedHeavyFixtureRuntimeTests
         var options = Assert.IsType<MemFlowOptions>(model.GetOptions());
         Assert.Equal(numFeatures, options.NumFeatures);
         Assert.Equal(numIterations, options.NumIterations);
-        Assert.Equal(2 * numFeatures, Assert.IsType<ConvolutionalLayer<float>>(model.Layers[4]).OutputDepth);
+        Assert.Equal(2 * numFeatures, Assert.IsType<ConvolutionalLayer<float>>(model.Layers[15]).OutputDepth);
     }
 
     [Fact]

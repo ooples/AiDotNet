@@ -3,6 +3,7 @@ using System.IO;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
+using AiDotNet.Initialization;
 using AiDotNet.Interfaces;
 using AiDotNet.LossFunctions;
 using AiDotNet.NeuralNetworks;
@@ -119,21 +120,22 @@ public partial class VideoFlow<T> : OpticalFlowBase<T>
         _frameChannels = depth % 2 == 0 ? depth / 2 : depth;
 
         var linear = (IActivationFunction<T>)new IdentityActivation<T>();
+        var init = new TorchDefaultInitializationStrategy<T>(); // nn.Conv2d's own, as the reference decoder
         _featureEncoder = new TwinsFlowImageEncoder<T>(_numFeatures);
         _contextEncoder = new TwinsFlowImageEncoder<T>(_numFeatures);
         int corrPlanes = CorrelationLevels * (2 * CorrelationRadius + 1) * (2 * CorrelationRadius + 1);
-        _attentionQueryKey = new ConvolutionalLayer<T>(2 * _numFeatures, 1, 1, 0, linear, biasMode: BiasMode.Never);
+        _attentionQueryKey = new ConvolutionalLayer<T>(2 * _numFeatures, 1, 1, 0, linear, init, biasMode: BiasMode.Never);
         _corr1 = new SuperKernelBlock<T>(corrPlanes, 128, SuperKernels);
         _corr2 = new SuperKernelBlock<T>(256, 192, SuperKernels);
-        _flow1 = new ConvolutionalLayer<T>(128, 1, 1, 0, linear);
+        _flow1 = new ConvolutionalLayer<T>(128, 1, 1, 0, linear, init);
         _flow2 = new SuperKernelBlock<T>(128, 64, SuperKernels);
         _motion = new SuperKernelBlock<T>(64 + 192, MotionDim - 4, SuperKernels);
-        _aggregateValue = new ConvolutionalLayer<T>(MotionDim, 1, 1, 0, linear, biasMode: BiasMode.Never);
+        _aggregateValue = new ConvolutionalLayer<T>(MotionDim, 1, 1, 0, linear, init, biasMode: BiasMode.Never);
         _aggregateGamma = FlowMatching<T>.ScalarHolder();
         _updater = new SuperKernelBlock<T>(_numFeatures + _numFeatures + MotionDim + MotionDim, _numFeatures, UpdaterKernels);
         _flowHead = new SuperKernelBlock<T>(_numFeatures, 4, SuperKernels);
-        _maskHidden = new ConvolutionalLayer<T>(256, 3, 1, 1, (IActivationFunction<T>)new ReLUActivation<T>());
-        _maskOut = new ConvolutionalLayer<T>(2 * UpsampleFactor * UpsampleFactor * 9, 1, 1, 0, linear);
+        _maskHidden = new ConvolutionalLayer<T>(256, 3, 1, 1, (IActivationFunction<T>)new ReLUActivation<T>(), init);
+        _maskOut = new ConvolutionalLayer<T>(2 * UpsampleFactor * UpsampleFactor * 9, 1, 1, 0, linear, init);
 
         InitializeLayers();
     }

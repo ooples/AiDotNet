@@ -47,7 +47,9 @@ public class VideoFlowPaperTests
     public async System.Threading.Tasks.Task VideoFlow_SeesBeyondItsLocalNeighborhood()
     {
         await System.Threading.Tasks.Task.Yield();
-        AssertSeesBeyondNeighborhood(new VideoFlow<double>(Architecture(32, 32), new VideoFlowOptions { NumFeatures = 8, NumIterations = 2 }));
+        AssertSeesBeyondNeighborhood(new VideoFlow<double>(Architecture(32, 32), new VideoFlowOptions { NumFeatures = 8, NumIterations = 2 }),
+            // PyTorch's default initialization keeps an untrained network's response small; a local network's is exactly 0.
+            minimum: 1e-9);
     }
 }
 

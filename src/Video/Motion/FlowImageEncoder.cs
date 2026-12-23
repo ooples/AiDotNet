@@ -21,9 +21,11 @@ internal abstract class FlowImageEncoder<T>
         return layer;
     }
 
+    /// <summary>Both references draw convolution weights from N(0, 2 / fan-out) and start biases at zero.</summary>
     protected ConvolutionalLayer<T> Conv(int dim, int kernel, int stride, int padding, int groups = 1)
         => Register(new ConvolutionalLayer<T>(dim, kernel, stride, padding,
-            (IActivationFunction<T>)new IdentityActivation<T>(), new TorchDefaultInitializationStrategy<T>(), groups: groups));
+            (IActivationFunction<T>)new IdentityActivation<T>(),
+            new NormalInitializationStrategy<T>(0.0, Math.Sqrt(2.0 / (kernel * kernel * (dim / groups)))), groups: groups));
 
     internal abstract Tensor<T> Forward(Tensor<T> images);
 }
@@ -103,7 +105,7 @@ internal sealed class TwinsFlowImageEncoder<T> : FlowImageEncoder<T>
             int heads = 4 << i;
             while (dim % heads != 0) heads /= 2;
             LayerNormalizationLayer<T> Norm(double epsilon = 1e-6) => Register(new LayerNormalizationLayer<T>(dim, epsilon));
-            DenseLayer<T> Linear(int size) => Register(FlowMatching<T>.Linear(size, true, new TorchDefaultInitializationStrategy<T>()));
+            DenseLayer<T> Linear(int size) => Register(FlowMatching<T>.Linear(size, true, new NormalInitializationStrategy<T>(0.0, 0.02)));
             FeedForward Mlp() => new(Norm(), Linear(4 * dim), Linear(dim));
 
             _stages.Add(new Stage(heads, reduction, Conv(dim, patch, patch, 0), Norm(1e-5),
