@@ -21,7 +21,7 @@ namespace AiDotNet.Tests.UnitTests.Finance;
 /// <summary>
 /// The risk models that predict a value at risk with a network for tables (QuantileRiskModelBase), on TabTransformer.
 /// </summary>
-public class QuantileRiskModelTests
+public class TabTransformerPaperTests
 {
     private static NeuralNetworkArchitecture<double> Architecture(int columns = 2)
         => new(InputType.OneDimensional, NeuralNetworkTaskType.Regression, inputSize: columns, outputSize: 1);
