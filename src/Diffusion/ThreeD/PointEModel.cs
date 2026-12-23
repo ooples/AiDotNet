@@ -292,7 +292,6 @@ public partial class PointEModel<T> : ThreeDDiffusionModelBase<T>
     [MemberNotNull(nameof(_pointCloudPredictor))]
     private void InitializeLayers(DiTNoisePredictor<T>? pointCloudPredictor, int? seed)
     {
-        // Zero start of point-e's transformer.py: output_proj.
         _pointCloudPredictor = pointCloudPredictor ?? new DiTNoisePredictor<T>(
             inputChannels: POINTE_LATENT_CHANNELS,
             hiddenSize: PredictorSize.HiddenSize ?? POINTE_HIDDEN_SIZE,
@@ -300,7 +299,7 @@ public partial class PointEModel<T> : ThreeDDiffusionModelBase<T>
             numHeads: PredictorSize.NumHeads ?? POINTE_NUM_HEADS,
             patchSize: 1,
             contextDim: POINTE_CONTEXT_DIM,
-            seed: seed) { ZeroStart = DiTZeroStart.Output };
+            seed: seed);
 
         _imageVAE = new StandardVAE<T>(
             inputChannels: 3,

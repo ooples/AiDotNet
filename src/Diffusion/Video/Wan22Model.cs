@@ -138,7 +138,6 @@ public partial class Wan22Model<T> : VideoDiffusionModelBase<T>
         TemporalVAE<T>? temporalVAE,
         int? seed)
     {
-        // Zero start of Wan2.2's modules/model.py: init_weights.
         _predictor = predictor ?? new DiTNoisePredictor<T>(
             inputChannels: LATENT_CHANNELS,
             hiddenSize: PredictorSize.HiddenSize ?? 3072,
@@ -146,7 +145,7 @@ public partial class Wan22Model<T> : VideoDiffusionModelBase<T>
             numHeads: PredictorSize.NumHeads ?? 24,
             patchSize: 2,
             contextDim: CONTEXT_DIM,
-            seed: seed) { ZeroStart = DiTZeroStart.Output };
+            seed: seed);
 
         _temporalVAE = temporalVAE ?? new TemporalVAE<T>(
             inputChannels: 3,

@@ -169,7 +169,6 @@ public partial class PixArtSigmaModel<T> : LatentDiffusionModelBase<T>
         int? seed)
     {
         // DiT-XL/2: 28 layers, 1152 hidden, 16 heads
-        // Zero start of PixArt-sigma's PixArtMS.py: initialize.
         _dit = dit ?? new DiTNoisePredictor<T>(
             inputChannels: LATENT_CHANNELS,
             hiddenSize: PredictorSize.HiddenSize ?? 1152,
@@ -177,7 +176,7 @@ public partial class PixArtSigmaModel<T> : LatentDiffusionModelBase<T>
             numHeads: PredictorSize.NumHeads ?? 16,
             patchSize: 2,
             contextDim: CROSS_ATTENTION_DIM,
-            seed: seed) { ZeroStart = DiTZeroStart.Output | DiTZeroStart.CrossAttention };
+            seed: seed);
 
         _vae = vae ?? new StandardVAE<T>(
             inputChannels: 3,

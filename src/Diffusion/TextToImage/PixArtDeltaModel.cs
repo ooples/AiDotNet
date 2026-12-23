@@ -167,7 +167,6 @@ public partial class PixArtDeltaModel<T> : LatentDiffusionModelBase<T>
         StandardVAE<T>? vae,
         int? seed)
     {
-        // Zero start of PixArt-alpha's PixArt.py, the network PixArt-delta distills.
         _dit = dit ?? new DiTNoisePredictor<T>(
             inputChannels: LATENT_CHANNELS,
             hiddenSize: PredictorSize.HiddenSize ?? 1152,
@@ -175,7 +174,7 @@ public partial class PixArtDeltaModel<T> : LatentDiffusionModelBase<T>
             numHeads: PredictorSize.NumHeads ?? 16,
             patchSize: 2,
             contextDim: CROSS_ATTENTION_DIM,
-            seed: seed) { ZeroStart = DiTZeroStart.Output | DiTZeroStart.CrossAttention };
+            seed: seed);
 
         _vae = vae ?? new StandardVAE<T>(
             inputChannels: 3,

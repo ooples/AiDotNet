@@ -247,7 +247,6 @@ public partial class OmniGenModel<T> : LatentDiffusionModelBase<T>
     [MemberNotNull(nameof(_dit), nameof(_vae))]
     private void InitializeLayers(DiTNoisePredictor<T>? dit, StandardVAE<T>? vae, int? seed)
     {
-        // Zero start of OmniGen's model.py: initialize_weights.
         _dit = dit ?? new DiTNoisePredictor<T>(
             architecture: Architecture,
             inputChannels: LATENT_CHANNELS,
@@ -256,7 +255,7 @@ public partial class OmniGenModel<T> : LatentDiffusionModelBase<T>
             numHeads: PredictorSize.NumHeads ?? 16,
             patchSize: 2,
             contextDim: CROSS_ATTENTION_DIM,
-            seed: seed) { ZeroStart = DiTZeroStart.Output | DiTZeroStart.FinalModulation };
+            seed: seed);
 
         _vae = vae ?? new StandardVAE<T>(
             inputChannels: 3,

@@ -123,14 +123,13 @@ public partial class CogVideoX15Model<T> : VideoDiffusionModelBase<T>
         TemporalVAE<T>? temporalVAE,
         int? seed)
     {
-        // Zero start of CogVideo's sat/dit_video_concat.py: reinit.
         _predictor = predictor ?? new DiTNoisePredictor<T>(
             inputChannels: LATENT_CHANNELS,
             hiddenSize: PredictorSize.HiddenSize ?? 2560,
             numLayers: PredictorSize.NumLayers ?? 36,
             numHeads: PredictorSize.NumHeads ?? 20,
             patchSize: 2,
-            contextDim: CONTEXT_DIM) { ZeroStart = DiTZeroStart.BlockModulation };
+            contextDim: CONTEXT_DIM);
 
         _temporalVAE = temporalVAE ?? new TemporalVAE<T>(
             inputChannels: 3,
