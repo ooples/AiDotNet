@@ -32,7 +32,8 @@ internal sealed record WordVectorSettings
     public bool HierarchicalSoftmax { get; init; }
     public double SubsamplingThreshold { get; init; } = 1e-3;
     public double NoisePower { get; init; } = 0.75;
-    public bool RedrawNegatives { get; init; }
+    /// <summary>True for fastText's reading of a skip-gram pair and its redraw of a negative example that hits the target.</summary>
+    public bool FastTextConvention { get; init; }
     public int Epochs { get; init; } = 5;
     public double LearningRate { get; init; } = 0.025;
 
@@ -212,12 +213,12 @@ internal sealed class WordVectorTrainer
         private void TrainSkipGram(int[] sentence, int position, int first, int last, double rate, Random random)
         {
             // word2vec.c reads the pair as "context predicts center", fastText as "center's subwords predict context".
-            bool subwords = _settings.RedrawNegatives;
+            bool fastText = _settings.FastTextConvention;
             for (int c = first; c <= last; c++)
             {
                 if (c == position) continue;
-                int source = subwords ? sentence[position] : sentence[c];
-                int target = subwords ? sentence[c] : sentence[position];
+                int source = fastText ? sentence[position] : sentence[c];
+                int target = fastText ? sentence[c] : sentence[position];
                 Array.Clear(_hidden, 0, _hidden.Length);
                 int rows = AddWord(source);
                 Scale(_hidden, 1.0 / rows);
@@ -298,7 +299,7 @@ internal sealed class WordVectorTrainer
                 Classify(_owner.Output, target, 1.0, rate);
                 for (int n = 0; n < _settings.NegativeSamples; n++)
                 {
-                    int negative = _owner._sampling.Negative(target, _settings.RedrawNegatives, random);
+                    int negative = _owner._sampling.Negative(target, _settings.FastTextConvention, random);
                     if (negative >= 0) Classify(_owner.Output, negative, 0.0, rate);
                 }
             }

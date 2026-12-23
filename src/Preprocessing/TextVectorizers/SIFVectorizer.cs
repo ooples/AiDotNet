@@ -36,10 +36,10 @@ public class SIFVectorizer<T> : TextVectorizerBase<T>
     private readonly bool _removePrincipalComponent;
     private readonly int _nPrincipalComponents;
 
-    private Dictionary<string, double[]>? _wordVectors;
+    private readonly Dictionary<string, double[]> _wordVectors;
     private Dictionary<string, double>? _wordFrequencies;
-    private double[][]? _principalComponents;
-    private int _vectorSize;
+    private double[][] _principalComponents = [];
+    private readonly int _vectorSize;
 
     /// <summary>
     /// Gets the vector dimensionality.
@@ -75,6 +75,11 @@ public class SIFVectorizer<T> : TextVectorizerBase<T>
         _vectorSize = wordVectors.Values.First().Length;
         if (wordVectors.Values.Any(v => v.Length != _vectorSize))
             throw new ArgumentException("All word vectors must have the same dimensionality.", nameof(wordVectors));
+        if (!(alpha > 0))
+            throw new ArgumentException("Alpha must be positive.", nameof(alpha));
+        if (nPrincipalComponents < 1)
+            throw new ArgumentException("Remove at least 1 component, or set removePrincipalComponent to false.", nameof(nPrincipalComponents));
+
         _alpha = alpha;
         _removePrincipalComponent = removePrincipalComponent;
         _nPrincipalComponents = nPrincipalComponents;
@@ -92,220 +97,133 @@ public class SIFVectorizer<T> : TextVectorizerBase<T>
     /// <param name="documents">The text documents to fit on.</param>
     public override void Fit(IEnumerable<string> documents)
     {
-        var docList = documents.ToList();
-        _nDocs = docList.Count;
-
-        // Compute word frequencies
-        _wordFrequencies = new Dictionary<string, double>();
-        int totalWords = 0;
-
-        foreach (string doc in docList)
+        var list = documents.ToList();
+        var frequencies = new Dictionary<string, double>(StringComparer.Ordinal);
+        double total = 0;
+        foreach (string token in list.SelectMany(Tokenize))
         {
-            var tokens = Tokenize(doc);
-            foreach (string token in tokens)
-            {
-                _wordFrequencies.TryGetValue(token, out double count);
-                _wordFrequencies[token] = count + 1;
-                totalWords++;
-            }
+            frequencies.TryGetValue(token, out double count);
+            frequencies[token] = count + 1;
+            total++;
         }
 
-        // Guard against empty corpus (all documents tokenize to empty)
-        if (totalWords == 0)
-        {
-            _wordFrequencies = new Dictionary<string, double>();
-            _vocabulary = new Dictionary<string, int>();
-            _featureNames = Enumerable.Range(0, _vectorSize).Select(i => $"sif_dim_{i}").ToArray();
-            return;
-        }
+        foreach (string word in frequencies.Keys.ToList()) frequencies[word] /= total;
+        SetFitted(frequencies, [], list.Count);
 
-        // Normalize to probabilities
-        foreach (var key in _wordFrequencies.Keys.ToList())
-        {
-            _wordFrequencies[key] /= totalWords;
-        }
-
-        _vocabulary = (_wordVectors ?? throw new InvalidOperationException("Word vectors not loaded.")).Keys
-            .Where(k => _wordFrequencies.ContainsKey(k))
-            .Select((k, i) => (k, i))
-            .ToDictionary(x => x.k, x => x.i);
-        _featureNames = Enumerable.Range(0, _vectorSize).Select(i => $"sif_dim_{i}").ToArray();
-
-        if (_removePrincipalComponent && docList.Count > _nPrincipalComponents)
-        {
-            // Compute sentence embeddings first (without PC removal)
-            var embeddings = ComputeEmbeddings(docList, removePC: false);
-
-            // Compute principal components
-            _principalComponents = ComputePrincipalComponents(embeddings, _nPrincipalComponents);
-        }
+        // With no more documents than components, removing them would erase every document.
+        if (_removePrincipalComponent && list.Count > _nPrincipalComponents)
+            _principalComponents = SingularVectors(WeightedAverages(list), _vectorSize, _nPrincipalComponents);
     }
 
-    private double[,] ComputeEmbeddings(List<string> documents, bool removePC)
+    private void SetFitted(Dictionary<string, double> frequencies, double[][] principalComponents, int documents)
     {
-        int nDocs = documents.Count;
-        var embeddings = new double[nDocs, _vectorSize];
+        _nDocs = documents;
+        _wordFrequencies = frequencies;
+        _principalComponents = principalComponents;
+        _vocabulary = WordVectorDocuments.IndexOf(_wordVectors.Keys.Where(frequencies.ContainsKey).ToArray());
+        _featureNames = Enumerable.Range(0, _vectorSize).Select(i => $"sif_dim_{i}").ToArray();
+    }
 
-        for (int d = 0; d < nDocs; d++)
+    /// <summary>The frequency-weighted averages, one row per document.</summary>
+    private double[] WeightedAverages(IReadOnlyList<string> documents)
+    {
+        var averages = new double[checked(documents.Count * _vectorSize)];
+        for (int d = 0; d < documents.Count; d++)
         {
-            var tokens = Tokenize(documents[d]).ToList();
-            if (tokens.Count == 0) continue;
-
-            // Compute weighted average
+            var row = averages.AsSpan(d * _vectorSize, _vectorSize);
             int count = 0;
-            foreach (string token in tokens)
+            foreach (string token in Tokenize(documents[d]))
             {
-                if (!(_wordVectors ?? throw new InvalidOperationException("Word vectors not loaded.")).TryGetValue(token, out var wordVec)) continue;
-                if (!(_wordFrequencies ?? throw new InvalidOperationException("Word frequencies not computed.")).TryGetValue(token, out double freq)) continue;
+                if (!_wordVectors.TryGetValue(token, out var vector))
+                    continue;
 
-                double weight = _alpha / (_alpha + freq);
-
-                for (int i = 0; i < _vectorSize; i++)
-                {
-                    embeddings[d, i] += weight * wordVec[i];
-                }
+                // A word the fit never saw has frequency 0 and so the full weight 1.
+                double frequency = _wordFrequencies is not null && _wordFrequencies.TryGetValue(token, out double p) ? p : 0;
+                double weight = _alpha / (_alpha + frequency);
+                for (int i = 0; i < row.Length; i++) row[i] += weight * vector[i];
                 count++;
             }
 
             if (count > 0)
             {
-                for (int i = 0; i < _vectorSize; i++)
-                {
-                    embeddings[d, i] /= count;
-                }
+                for (int i = 0; i < row.Length; i++) row[i] /= count;
             }
         }
 
-        // Remove principal components
-        if (removePC && _principalComponents is not null)
-        {
-            for (int d = 0; d < nDocs; d++)
-            {
-                foreach (var pc in _principalComponents)
-                {
-                    // Project onto PC
-                    double projection = 0;
-                    for (int i = 0; i < _vectorSize; i++)
-                    {
-                        projection += embeddings[d, i] * pc[i];
-                    }
-
-                    // Subtract projection
-                    for (int i = 0; i < _vectorSize; i++)
-                    {
-                        embeddings[d, i] -= projection * pc[i];
-                    }
-                }
-            }
-        }
-
-        return embeddings;
+        return averages;
     }
 
-    private double[][] ComputePrincipalComponents(double[,] embeddings, int nComponents)
+    /// <summary>
+    /// The first right singular vectors of the averages. The data is not centered: the common direction to remove is
+    /// mostly their mean (Arora et al. 2017, Algorithm 1).
+    /// </summary>
+    private static double[][] SingularVectors(double[] averages, int width, int count)
     {
-        int nDocs = embeddings.GetLength(0);
-        int dim = embeddings.GetLength(1);
-
-        // Center the data
-        var mean = new double[dim];
-        for (int d = 0; d < nDocs; d++)
+        int rows = averages.Length / width;
+        var gram = new double[checked(width * width)];
+        for (int r = 0; r < rows; r++)
         {
-            for (int i = 0; i < dim; i++)
+            var row = averages.AsSpan(r * width, width);
+            for (int i = 0; i < width; i++)
             {
-                mean[i] += embeddings[d, i];
-            }
-        }
-        for (int i = 0; i < dim; i++)
-        {
-            mean[i] /= nDocs;
-        }
-
-        var centered = new double[nDocs, dim];
-        for (int d = 0; d < nDocs; d++)
-        {
-            for (int i = 0; i < dim; i++)
-            {
-                centered[d, i] = embeddings[d, i] - mean[i];
+                double value = row[i];
+                if (value == 0) continue;
+                for (int j = 0; j < width; j++) gram[i * width + j] += value * row[j];
             }
         }
 
-        // Power iteration to find principal components
-        var pcs = new List<double[]>();
-        var random = RandomHelper.CreateSeededRandom(42);
-
-        for (int comp = 0; comp < nComponents; comp++)
+        var found = new List<double[]>();
+        var random = RandomHelper.CreateSeededRandom(0);
+        for (int c = 0; c < Math.Min(count, width); c++)
         {
-            // Initialize random vector
-            var v = new double[dim];
-            double norm = 0;
-            for (int i = 0; i < dim; i++)
+            var vector = new double[width];
+            for (int i = 0; i < width; i++) vector[i] = random.NextDouble() - 0.5;
+            if (!Orthonormalize(vector, found)) break;
+
+            bool inRange = true;
+            for (int iteration = 0; iteration < 10000; iteration++)
             {
-                v[i] = random.NextDouble() - 0.5;
-                norm += v[i] * v[i];
-            }
-            norm = Math.Sqrt(norm);
-            for (int i = 0; i < dim; i++)
-            {
-                v[i] /= norm;
-            }
-
-            // Power iteration
-            for (int iter = 0; iter < 20; iter++)
-            {
-                // v = X^T * X * v
-                var Xv = new double[nDocs];
-                for (int d = 0; d < nDocs; d++)
-                {
-                    for (int i = 0; i < dim; i++)
-                    {
-                        Xv[d] += centered[d, i] * v[i];
-                    }
-                }
-
-                var newV = new double[dim];
-                for (int i = 0; i < dim; i++)
-                {
-                    for (int d = 0; d < nDocs; d++)
-                    {
-                        newV[i] += centered[d, i] * Xv[d];
-                    }
-                }
-
-                // Remove projections onto previous PCs
-                foreach (var prevPc in pcs)
-                {
-                    double dot = 0;
-                    for (int i = 0; i < dim; i++)
-                    {
-                        dot += newV[i] * prevPc[i];
-                    }
-                    for (int i = 0; i < dim; i++)
-                    {
-                        newV[i] -= dot * prevPc[i];
-                    }
-                }
-
-                // Normalize
-                norm = 0;
-                for (int i = 0; i < dim; i++)
-                {
-                    norm += newV[i] * newV[i];
-                }
-                norm = Math.Sqrt(norm);
-                if (norm > 1e-10)
-                {
-                    for (int i = 0; i < dim; i++)
-                    {
-                        v[i] = newV[i] / norm;
-                    }
-                }
+                var next = new double[width];
+                for (int i = 0; i < width; i++) next[i] = Dot(gram.AsSpan(i * width, width), vector);
+                inRange = Orthonormalize(next, found);
+                if (!inRange) break;
+                double change = 0;
+                for (int i = 0; i < width; i++) change = Math.Max(change, Math.Abs(next[i] - vector[i]));
+                vector = next;
+                if (change < 1e-13) break;
             }
 
-            pcs.Add(v);
+            // The remaining data is zero in every other direction, so there is nothing left to remove.
+            if (!inRange) break;
+            found.Add(vector);
         }
 
-        return pcs.ToArray();
+        return found.ToArray();
+    }
+
+    private static bool Orthonormalize(double[] vector, List<double[]> basis)
+    {
+        double before = Math.Sqrt(Dot(vector, vector));
+        for (int pass = 0; pass < 2; pass++)
+        {
+            foreach (var other in basis)
+            {
+                double projection = Dot(vector, other);
+                for (int i = 0; i < vector.Length; i++) vector[i] -= projection * other[i];
+            }
+        }
+
+        double norm = Math.Sqrt(Dot(vector, vector));
+        if (!(norm > 1e-12 * before)) return false;
+        for (int i = 0; i < vector.Length; i++) vector[i] /= norm;
+        return true;
+    }
+
+    private static double Dot(ReadOnlySpan<double> a, ReadOnlySpan<double> b)
+    {
+        double sum = 0;
+        for (int i = 0; i < a.Length; i++) sum += a[i] * b[i];
+        return sum;
     }
 
     /// <summary>
@@ -315,25 +233,65 @@ public class SIFVectorizer<T> : TextVectorizerBase<T>
     /// <returns>Matrix where each row is a document's SIF embedding.</returns>
     public override Matrix<T> Transform(IEnumerable<string> documents)
     {
-        if (_wordFrequencies is null || _wordVectors is null)
-        {
+        if (_wordFrequencies is null)
             throw new InvalidOperationException("SIFVectorizer has not been fitted. Call Fit() or FitTransform() first.");
-        }
 
-        var docList = documents.ToList();
-        var embeddings = ComputeEmbeddings(docList, removePC: _removePrincipalComponent);
-
-        // Convert to output type
-        int nDocs = docList.Count;
-        var output = new T[nDocs, _vectorSize];
-        for (int i = 0; i < nDocs; i++)
+        var list = documents.ToList();
+        var result = WeightedAverages(list);
+        for (int d = 0; d < list.Count; d++)
         {
-            for (int j = 0; j < _vectorSize; j++)
+            var row = result.AsSpan(d * _vectorSize, _vectorSize);
+            foreach (var component in _principalComponents)
             {
-                output[i, j] = NumOps.FromDouble(embeddings[i, j]);
+                double projection = Dot(row, component);
+                for (int i = 0; i < row.Length; i++) row[i] -= projection * component[i];
             }
         }
 
-        return new Matrix<T>(output);
+        return WordVectorDocuments.ToMatrix<T>(result, list.Count, _vectorSize);
+    }
+
+    /// <summary>The options and fitted values, or null when it is not fitted or uses a tokenizer that cannot be saved.</summary>
+    internal SIFVectorizerState? ToState()
+    {
+        if (_wordFrequencies is null || _tokenizer is not null || _advancedTokenizer is not null)
+            return null;
+        var words = _wordVectors.Keys.OrderBy(word => word, StringComparer.Ordinal).ToArray();
+        var counted = _wordFrequencies.Keys.OrderBy(word => word, StringComparer.Ordinal).ToArray();
+        return new SIFVectorizerState
+        {
+            Alpha = _alpha,
+            RemovePrincipalComponent = _removePrincipalComponent,
+            PrincipalComponentCount = _nPrincipalComponents,
+            VectorSize = _vectorSize,
+            Words = words,
+            Vectors = words.Select(word => _wordVectors[word]).ToArray(),
+            CountedWords = counted,
+            Frequencies = counted.Select(word => _wordFrequencies[word]).ToArray(),
+            PrincipalComponents = _principalComponents,
+            Documents = _nDocs,
+            Lowercase = _lowercase,
+            StopWords = _stopWords?.OrderBy(word => word, StringComparer.Ordinal).ToArray(),
+        };
+    }
+
+    /// <summary>Restores a fitted vectorizer. Throws <see cref="ArgumentException"/> when the values don't fit together.</summary>
+    internal static SIFVectorizer<T> FromState(SIFVectorizerState state)
+    {
+        if (state is null) throw new ArgumentNullException(nameof(state));
+        WordVectorDocuments.RequireWordTable(state.Words, state.Vectors, state.VectorSize);
+        if (state.CountedWords is null || state.CountedWords.Any(word => word is null)
+            || state.CountedWords.Distinct().Count() != state.CountedWords.Length)
+            throw new ArgumentException("The saved word frequencies are missing or hold a repeated word.");
+        WordVectorDocuments.RequireNumbers(state.Frequencies, state.CountedWords.Length, "word frequencies");
+        WordVectorDocuments.RequireRows(state.PrincipalComponents, state.PrincipalComponents?.Length ?? 0, state.VectorSize,
+            "principal components");
+        var vectorizer = new SIFVectorizer<T>(WordVectorDocuments.VectorsByWord(state.Words, state.Vectors), state.Alpha,
+            state.RemovePrincipalComponent, state.PrincipalComponentCount, state.Lowercase,
+            stopWords: state.StopWords is null ? null : new HashSet<string>(state.StopWords));
+        var frequencies = new Dictionary<string, double>(StringComparer.Ordinal);
+        for (int i = 0; i < state.CountedWords.Length; i++) frequencies[state.CountedWords[i]] = state.Frequencies[i];
+        vectorizer.SetFitted(frequencies, state.PrincipalComponents, state.Documents);
+        return vectorizer;
     }
 }

@@ -1,5 +1,6 @@
 using AiDotNet.Interfaces;
 using AiDotNet.LinearAlgebra;
+using AiDotNet.NeuralNetworks.WordVectors;
 using AiDotNet.Tokenization.Interfaces;
 using AiDotNet.Enums;
 using AiDotNet.Attributes;
@@ -13,7 +14,7 @@ namespace AiDotNet.Preprocessing.TextVectorizers;
 /// <para>
 /// Doc2Vec extends Word2Vec to learn fixed-length representations for documents.
 /// Two architectures are supported:
-/// - PV-DM (Distributed Memory): Uses document vector with context words to predict target
+/// - PV-DM (Distributed Memory): Uses document vector with context words to predict target, averaged or side by side
 /// - PV-DBOW (Distributed Bag of Words): Uses document vector alone to predict words
 /// </para>
 /// <para>
@@ -40,13 +41,21 @@ public class Doc2VecVectorizer<T> : TextVectorizerBase<T>
     private readonly int _negativeSamples;
     private readonly Doc2VecArchitecture _architecture;
     private readonly int? _randomState;
+    private readonly int _inferenceEpochs;
+    private readonly double _subsamplingThreshold;
+    private readonly bool _useHierarchicalSoftmax;
+    private readonly bool _useDynamicWindow;
 
     private Dictionary<string, double[]>? _wordVectors;
     private Dictionary<int, double[]>? _docVectors;
-    private string[]? _trainedDocIds;
+    private double[] _counts = [];
+    private double[] _input = [];
+    private double[] _output = [];
+    private double[] _nodeOutput = [];
+    private int _fittedSeed;
 
     /// <summary>
-    /// Gets the learned word vectors.
+    /// Gets the learned word vectors. PV-DBOW has no input word vectors, so its softmax weights are returned.
     /// </summary>
     public Dictionary<string, double[]>? WordVectors => _wordVectors;
 
@@ -64,17 +73,24 @@ public class Doc2VecVectorizer<T> : TextVectorizerBase<T>
     /// Creates a new instance of <see cref="Doc2VecVectorizer{T}"/>.
     /// </summary>
     /// <param name="vectorSize">Dimensionality of document vectors. Defaults to 100.</param>
-    /// <param name="windowSize">Context window size. Defaults to 5.</param>
+    /// <param name="windowSize">Largest distance between a word and its context. Defaults to 5.</param>
     /// <param name="minCount">Minimum word frequency to include. Defaults to 5.</param>
     /// <param name="epochs">Number of training epochs. Defaults to 10.</param>
-    /// <param name="learningRate">Initial learning rate. Defaults to 0.025.</param>
-    /// <param name="negativeSamples">Number of negative samples. Defaults to 5.</param>
+    /// <param name="learningRate">Initial learning rate, which falls linearly to nearly 0. Defaults to 0.025.</param>
+    /// <param name="negativeSamples">Number of negative samples; 0 turns negative sampling off. Defaults to 5.</param>
     /// <param name="architecture">Doc2Vec architecture. Defaults to PV_DM.</param>
     /// <param name="lowercase">Convert all text to lowercase. Defaults to true.</param>
     /// <param name="randomState">Random seed for reproducibility. Null for random.</param>
     /// <param name="tokenizer">Custom tokenizer function. Null for default.</param>
     /// <param name="stopWords">Words to exclude. Null for no filtering.</param>
     /// <param name="advancedTokenizer">Optional ITokenizer for subword tokenization.</param>
+    /// <param name="inferenceEpochs">Number of passes when a new document's vector is inferred. Null for
+    /// <paramref name="epochs"/>.</param>
+    /// <param name="subsamplingThreshold">Frequent words are skipped at random above this share of the corpus; 0 (default)
+    /// keeps every word, as the paper does.</param>
+    /// <param name="useHierarchicalSoftmax">Also train with hierarchical softmax, the paper's method. Defaults to false.</param>
+    /// <param name="useDynamicWindow">Draw each window's size between 1 and <paramref name="windowSize"/>. Concatenation
+    /// always reads the full window. Defaults to false, as in the paper.</param>
     public Doc2VecVectorizer(
         int vectorSize = 100,
         int windowSize = 5,
@@ -87,19 +103,17 @@ public class Doc2VecVectorizer<T> : TextVectorizerBase<T>
         int? randomState = null,
         Func<string, IEnumerable<string>>? tokenizer = null,
         HashSet<string>? stopWords = null,
-        ITokenizer? advancedTokenizer = null)
+        ITokenizer? advancedTokenizer = null,
+        int? inferenceEpochs = null,
+        double subsamplingThreshold = 0,
+        bool useHierarchicalSoftmax = false,
+        bool useDynamicWindow = false)
         : base(minCount, 1.0, null, (1, 1), lowercase, tokenizer, stopWords, advancedTokenizer)
     {
-        if (vectorSize < 1)
-            throw new ArgumentException("Vector size must be at least 1.", nameof(vectorSize));
-        if (windowSize < 0)
-            throw new ArgumentException("Window size must be non-negative.", nameof(windowSize));
-        if (epochs < 1)
-            throw new ArgumentException("Epochs must be at least 1.", nameof(epochs));
-        if (learningRate <= 0)
-            throw new ArgumentException("Learning rate must be positive.", nameof(learningRate));
-        if (negativeSamples < 0)
-            throw new ArgumentException("Negative samples must be non-negative.", nameof(negativeSamples));
+        WordVectorDocuments.RequireTrainingOptions(vectorSize, windowSize, epochs, learningRate);
+        WordVectorDocuments.RequireSamplingOptions(negativeSamples, useHierarchicalSoftmax, subsamplingThreshold);
+        if (inferenceEpochs is < 1)
+            throw new ArgumentException("Inference epochs must be at least 1.", nameof(inferenceEpochs));
 
         _vectorSize = vectorSize;
         _windowSize = windowSize;
@@ -109,382 +123,162 @@ public class Doc2VecVectorizer<T> : TextVectorizerBase<T>
         _negativeSamples = negativeSamples;
         _architecture = architecture;
         _randomState = randomState;
+        _inferenceEpochs = inferenceEpochs ?? epochs;
+        _subsamplingThreshold = subsamplingThreshold;
+        _useHierarchicalSoftmax = useHierarchicalSoftmax;
+        _useDynamicWindow = useDynamicWindow;
     }
 
     /// <inheritdoc/>
-    public override bool IsFitted => _wordVectors is not null && _docVectors is not null;
+    public override bool IsFitted => _wordVectors is not null;
 
     /// <inheritdoc/>
     public override int FeatureCount => _vectorSize;
 
+    private WordVectorSettings Settings(int seed, int epochs) => new()
+    {
+        Objective = _architecture switch
+        {
+            Doc2VecArchitecture.PV_DBOW => WordVectorObjective.DocumentBagOfWords,
+            Doc2VecArchitecture.PV_DM_Concatenation => WordVectorObjective.DocumentConcatenation,
+            _ => WordVectorObjective.DocumentMean,
+        },
+        Dimension = _vectorSize,
+        Window = _windowSize,
+        DynamicWindow = _useDynamicWindow,
+        NegativeSamples = _negativeSamples,
+        HierarchicalSoftmax = _useHierarchicalSoftmax,
+        SubsamplingThreshold = _subsamplingThreshold,
+        Epochs = epochs,
+        LearningRate = _learningRate,
+        Seed = seed,
+    };
+
     /// <summary>
-    /// Trains Doc2Vec embeddings on the corpus.
+    /// Trains Doc2Vec on the corpus.
     /// </summary>
     /// <param name="documents">The text documents to train on.</param>
     public override void Fit(IEnumerable<string> documents)
     {
-        var docList = documents.ToList();
-        _nDocs = docList.Count;
+        var tokens = documents.Select(document => Tokenize(document).ToList()).ToList();
+        var (words, counts, index) = WordVectorDocuments.Vocabulary(tokens, _minCount);
+        int seed = _randomState ?? RandomHelper.CreateSecureRandom().Next();
+        var settings = Settings(seed, _epochs);
+        var start = RandomHelper.CreateSeededRandom(unchecked(seed + 1));
 
-        // Tokenize all documents
-        var allTokens = new List<List<string>>();
-        var wordCounts = new Dictionary<string, int>();
+        // One extra row pads the windows of the concatenation at the ends of a document.
+        var input = WordVectorTrainer.UniformRows(words.Length + 1, _vectorSize, settings.InitialRange, start);
+        var vectors = WordVectorTrainer.UniformRows(tokens.Count, _vectorSize, settings.InitialRange, start);
+        var trainer = new WordVectorTrainer(settings, counts, null, input);
+        trainer.Train(tokens.Select(document => WordVectorDocuments.Ids(document, index)).ToList(), vectors);
 
-        foreach (string doc in docList)
-        {
-            var tokens = Tokenize(doc).ToList();
-            allTokens.Add(tokens);
+        SetFitted(words, counts, trainer.Input, trainer.Output, trainer.NodeOutput, seed, tokens.Count);
+        _docVectors = Enumerable.Range(0, tokens.Count)
+            .ToDictionary(d => d, d => vectors.AsSpan(d * _vectorSize, _vectorSize).ToArray());
+    }
 
-            foreach (string token in tokens)
-            {
-                wordCounts.TryGetValue(token, out int count);
-                wordCounts[token] = count + 1;
-            }
-        }
-
-        // Filter by minimum count
-        var vocab = wordCounts
-            .Where(kvp => kvp.Value >= _minCount)
-            .ToDictionary(kvp => kvp.Key, kvp => kvp.Value);
-
-        var vocabArray = vocab.Keys.ToArray();
-        int vocabSize = vocabArray.Length;
-
-        _vocabulary = vocabArray.Select((k, i) => (k, i)).ToDictionary(x => x.k, x => x.i);
+    private void SetFitted(string[] words, double[] counts, double[] input, double[] output, double[] nodeOutput, int seed,
+        int documents)
+    {
+        _nDocs = documents;
+        _vocabulary = WordVectorDocuments.IndexOf(words);
         _featureNames = Enumerable.Range(0, _vectorSize).Select(i => $"doc2vec_dim_{i}").ToArray();
-
-        if (vocabSize == 0)
-        {
-            _wordVectors = new Dictionary<string, double[]>();
-            _docVectors = new Dictionary<int, double[]>();
-            return;
-        }
-
-        var wordToIndex = _vocabulary;
-
-        // Initialize vectors
-        var random = _randomState.HasValue ? RandomHelper.CreateSeededRandom(_randomState.Value) : RandomHelper.CreateSecureRandom();
-        var inputVectors = new double[vocabSize, _vectorSize];
-        var outputVectors = new double[vocabSize, _vectorSize];
-        var docVectorArray = new double[_nDocs, _vectorSize];
-
-        double initRange = 0.5 / _vectorSize;
-        for (int i = 0; i < vocabSize; i++)
-        {
-            for (int j = 0; j < _vectorSize; j++)
-            {
-                inputVectors[i, j] = (random.NextDouble() - 0.5) * initRange;
-                outputVectors[i, j] = 0;
-            }
-        }
-        for (int i = 0; i < _nDocs; i++)
-        {
-            for (int j = 0; j < _vectorSize; j++)
-            {
-                docVectorArray[i, j] = (random.NextDouble() - 0.5) * initRange;
-            }
-        }
-
-        // Build sampling table
-        var samplingTable = BuildSamplingTable(vocab, vocabArray);
-
-        // Training
-        double lr = _learningRate;
-
-        for (int epoch = 0; epoch < _epochs; epoch++)
-        {
-            for (int docIdx = 0; docIdx < _nDocs; docIdx++)
-            {
-                var tokens = allTokens[docIdx].Where(t => wordToIndex.ContainsKey(t)).ToList();
-
-                if (_architecture == Doc2VecArchitecture.PV_DBOW)
-                {
-                    TrainPVDBOW(docVectorArray, outputVectors, wordToIndex, tokens,
-                               docIdx, samplingTable, random, lr, vocabSize);
-                }
-                else
-                {
-                    TrainPVDM(docVectorArray, inputVectors, outputVectors, wordToIndex, tokens,
-                             docIdx, samplingTable, random, lr, vocabSize);
-                }
-            }
-
-            // Decay learning rate
-            lr = _learningRate * (1 - (double)(epoch + 1) / _epochs);
-            lr = Math.Max(lr, _learningRate * 0.0001);
-        }
-
-        // Store final vectors
-        // For PV-DBOW, inputVectors are never updated, so use outputVectors for word vectors
-        var sourceVectors = _architecture == Doc2VecArchitecture.PV_DBOW ? outputVectors : inputVectors;
-        _wordVectors = new Dictionary<string, double[]>();
-        for (int i = 0; i < vocabSize; i++)
-        {
-            var vector = new double[_vectorSize];
-            for (int j = 0; j < _vectorSize; j++)
-            {
-                vector[j] = sourceVectors[i, j];
-            }
-            _wordVectors[vocabArray[i]] = vector;
-        }
-
-        _docVectors = new Dictionary<int, double[]>();
-        for (int i = 0; i < _nDocs; i++)
-        {
-            var vector = new double[_vectorSize];
-            for (int j = 0; j < _vectorSize; j++)
-            {
-                vector[j] = docVectorArray[i, j];
-            }
-            _docVectors[i] = vector;
-        }
-
-        _trainedDocIds = Enumerable.Range(0, _nDocs).Select(i => $"doc_{i}").ToArray();
-    }
-
-    private int[] BuildSamplingTable(Dictionary<string, int> vocab, string[] vocabArray)
-    {
-        const int tableSize = 100000;
-        var table = new int[tableSize];
-
-        double totalPow = vocab.Values.Sum(c => Math.Pow(c, 0.75));
-        int idx = 0;
-        double cumulative = Math.Pow(vocab[vocabArray[0]], 0.75) / totalPow;
-
-        for (int i = 0; i < tableSize; i++)
-        {
-            table[i] = idx;
-            if ((double)i / tableSize > cumulative && idx < vocabArray.Length - 1)
-            {
-                idx++;
-                cumulative += Math.Pow(vocab[vocabArray[idx]], 0.75) / totalPow;
-            }
-        }
-
-        return table;
-    }
-
-    private void TrainPVDBOW(double[,] docVectors, double[,] outputVectors,
-                            Dictionary<string, int> wordToIndex, List<string> tokens,
-                            int docIdx, int[] samplingTable, Random random, double lr, int vocabSize)
-    {
-        // PV-DBOW: Use document vector to predict random words in document
-        if (tokens.Count == 0) return;
-
-        foreach (string word in tokens)
-        {
-            int wordIdx = wordToIndex[word];
-            var gradDoc = new double[_vectorSize];
-
-            // Positive sample
-            double dot = 0;
-            for (int i = 0; i < _vectorSize; i++)
-            {
-                dot += docVectors[docIdx, i] * outputVectors[wordIdx, i];
-            }
-            double sigmoid = 1.0 / (1.0 + Math.Exp(-dot));
-            double grad = (1 - sigmoid) * lr;
-
-            for (int i = 0; i < _vectorSize; i++)
-            {
-                gradDoc[i] += grad * outputVectors[wordIdx, i];
-                outputVectors[wordIdx, i] += grad * docVectors[docIdx, i];
-            }
-
-            // Negative samples
-            for (int n = 0; n < _negativeSamples; n++)
-            {
-                int negIdx = samplingTable[random.Next(samplingTable.Length)];
-                if (negIdx == wordIdx) continue;
-
-                dot = 0;
-                for (int i = 0; i < _vectorSize; i++)
-                {
-                    dot += docVectors[docIdx, i] * outputVectors[negIdx, i];
-                }
-                sigmoid = 1.0 / (1.0 + Math.Exp(-dot));
-                grad = -sigmoid * lr;
-
-                for (int i = 0; i < _vectorSize; i++)
-                {
-                    gradDoc[i] += grad * outputVectors[negIdx, i];
-                    outputVectors[negIdx, i] += grad * docVectors[docIdx, i];
-                }
-            }
-
-            // Update doc vector
-            for (int i = 0; i < _vectorSize; i++)
-            {
-                docVectors[docIdx, i] += gradDoc[i];
-            }
-        }
-    }
-
-    private void TrainPVDM(double[,] docVectors, double[,] inputVectors, double[,] outputVectors,
-                          Dictionary<string, int> wordToIndex, List<string> tokens,
-                          int docIdx, int[] samplingTable, Random random, double lr, int vocabSize)
-    {
-        // PV-DM: Use document vector + context words to predict target
-        for (int pos = 0; pos < tokens.Count; pos++)
-        {
-            int targetIdx = wordToIndex[tokens[pos]];
-
-            int windowStart = Math.Max(0, pos - _windowSize);
-            int windowEnd = Math.Min(tokens.Count - 1, pos + _windowSize);
-
-            // Compute context vector (average of doc vector + context word vectors)
-            var contextVector = new double[_vectorSize];
-            int contextCount = 1; // Start with 1 for doc vector
-
-            // Add document vector
-            for (int i = 0; i < _vectorSize; i++)
-            {
-                contextVector[i] = docVectors[docIdx, i];
-            }
-
-            // Add context word vectors
-            for (int ctxPos = windowStart; ctxPos <= windowEnd; ctxPos++)
-            {
-                if (ctxPos == pos) continue;
-                int ctxIdx = wordToIndex[tokens[ctxPos]];
-                for (int i = 0; i < _vectorSize; i++)
-                {
-                    contextVector[i] += inputVectors[ctxIdx, i];
-                }
-                contextCount++;
-            }
-
-            // Average
-            for (int i = 0; i < _vectorSize; i++)
-            {
-                contextVector[i] /= contextCount;
-            }
-
-            var gradContext = new double[_vectorSize];
-
-            // Positive sample
-            double dot = 0;
-            for (int i = 0; i < _vectorSize; i++)
-            {
-                dot += contextVector[i] * outputVectors[targetIdx, i];
-            }
-            double sigmoid = 1.0 / (1.0 + Math.Exp(-dot));
-            double grad = (1 - sigmoid) * lr;
-
-            for (int i = 0; i < _vectorSize; i++)
-            {
-                gradContext[i] += grad * outputVectors[targetIdx, i];
-                outputVectors[targetIdx, i] += grad * contextVector[i];
-            }
-
-            // Negative samples
-            for (int n = 0; n < _negativeSamples; n++)
-            {
-                int negIdx = samplingTable[random.Next(samplingTable.Length)];
-                if (negIdx == targetIdx) continue;
-
-                dot = 0;
-                for (int i = 0; i < _vectorSize; i++)
-                {
-                    dot += contextVector[i] * outputVectors[negIdx, i];
-                }
-                sigmoid = 1.0 / (1.0 + Math.Exp(-dot));
-                grad = -sigmoid * lr;
-
-                for (int i = 0; i < _vectorSize; i++)
-                {
-                    gradContext[i] += grad * outputVectors[negIdx, i];
-                    outputVectors[negIdx, i] += grad * contextVector[i];
-                }
-            }
-
-            // Update doc vector
-            for (int i = 0; i < _vectorSize; i++)
-            {
-                docVectors[docIdx, i] += gradContext[i] / contextCount;
-            }
-
-            // Update context word vectors
-            for (int ctxPos = windowStart; ctxPos <= windowEnd; ctxPos++)
-            {
-                if (ctxPos == pos) continue;
-                int ctxIdx = wordToIndex[tokens[ctxPos]];
-                for (int i = 0; i < _vectorSize; i++)
-                {
-                    inputVectors[ctxIdx, i] += gradContext[i] / contextCount;
-                }
-            }
-        }
+        _counts = counts;
+        _input = input;
+        _output = output;
+        _nodeOutput = nodeOutput;
+        _fittedSeed = seed;
+        var source = _architecture == Doc2VecArchitecture.PV_DBOW && output.Length > 0 ? output : input;
+        _wordVectors = WordVectorDocuments.VectorsByWord(words, Enumerable.Range(0, words.Length)
+            .Select(word => source.AsSpan(word * _vectorSize, _vectorSize).ToArray()).ToArray());
     }
 
     /// <summary>
-    /// Transforms documents to dense vectors by inferring document vectors.
+    /// Infers a vector for each document by gradient descent on that vector alone, with every trained weight fixed
+    /// (Le and Mikolov 2014, Sec. 2.2).
     /// </summary>
     /// <param name="documents">The documents to transform.</param>
-    /// <returns>Matrix where each row is a document's inferred vector.</returns>
+    /// <returns>One row per document; a document without known words gives a zero row. The same document always gets the
+    /// same vector.</returns>
     public override Matrix<T> Transform(IEnumerable<string> documents)
     {
-        if (_wordVectors is null)
-        {
+        if (_wordVectors is null || _vocabulary is null)
             throw new InvalidOperationException("Doc2VecVectorizer has not been fitted. Call Fit() or FitTransform() first.");
-        }
 
-        var docList = documents.ToList();
-        int nDocs = docList.Count;
-        var result = new double[nDocs, _vectorSize];
-
-        var random = _randomState.HasValue ? RandomHelper.CreateSeededRandom(_randomState.Value + 1) : RandomHelper.CreateSecureRandom();
-
-        for (int d = 0; d < nDocs; d++)
+        var list = documents.ToList();
+        var result = new double[checked(list.Count * _vectorSize)];
+        var settings = Settings(_fittedSeed, _inferenceEpochs);
+        var trainer = new WordVectorTrainer(settings, _counts, null, _input, _output, _nodeOutput);
+        for (int d = 0; d < list.Count; d++)
         {
-            var tokens = Tokenize(docList[d])
-                .Where(t => _vocabulary?.ContainsKey(t) == true)
-                .ToList();
-
-            // Empty documents get zero vectors for deterministic output
-            if (tokens.Count == 0)
+            var ids = WordVectorDocuments.Ids(Tokenize(list[d]), _vocabulary);
+            if (ids.Length == 0)
                 continue;
-
-            // Initialize document vector with small random values
-            var docVector = new double[_vectorSize];
-            for (int i = 0; i < _vectorSize; i++)
-            {
-                docVector[i] = (random.NextDouble() - 0.5) * 0.5 / _vectorSize;
-            }
-
-            // Infer document vector through gradient descent
-            double lr = _learningRate;
-            for (int iter = 0; iter < 10; iter++)
-            {
-                foreach (string token in tokens)
-                {
-                    if (!_wordVectors.TryGetValue(token, out var wordVec)) continue;
-
-                    // Simple inference: push doc vector towards word vector
-                    for (int i = 0; i < _vectorSize; i++)
-                    {
-                        docVector[i] += lr * (wordVec[i] - docVector[i]) * 0.1;
-                    }
-                }
-                lr *= 0.9;
-            }
-
-            for (int i = 0; i < _vectorSize; i++)
-            {
-                result[d, i] = docVector[i];
-            }
+            var vector = WordVectorTrainer.UniformRows(1, _vectorSize, settings.InitialRange,
+                RandomHelper.CreateSeededRandom(unchecked(_fittedSeed + 2)));
+            trainer.Train(new[] { ids }, vector, freezeWords: true);
+            vector.CopyTo(result, d * _vectorSize);
         }
 
-        // Convert to output type
-        var output = new T[nDocs, _vectorSize];
-        for (int i = 0; i < nDocs; i++)
+        return WordVectorDocuments.ToMatrix<T>(result, list.Count, _vectorSize);
+    }
+
+    /// <summary>The options and fitted values, or null when it is not fitted or uses a tokenizer that cannot be saved.</summary>
+    internal Doc2VecVectorizerState? ToState()
+    {
+        if (_wordVectors is null || _vocabulary is null || _tokenizer is not null || _advancedTokenizer is not null)
+            return null;
+        return new Doc2VecVectorizerState
         {
-            for (int j = 0; j < _vectorSize; j++)
-            {
-                output[i, j] = NumOps.FromDouble(result[i, j]);
-            }
-        }
+            VectorSize = _vectorSize,
+            WindowSize = _windowSize,
+            MinCount = _minCount,
+            Epochs = _epochs,
+            LearningRate = _learningRate,
+            NegativeSamples = _negativeSamples,
+            Architecture = _architecture,
+            RandomState = _randomState,
+            InferenceEpochs = _inferenceEpochs,
+            SubsamplingThreshold = _subsamplingThreshold,
+            UseHierarchicalSoftmax = _useHierarchicalSoftmax,
+            UseDynamicWindow = _useDynamicWindow,
+            Words = _vocabulary.OrderBy(entry => entry.Value).Select(entry => entry.Key).ToArray(),
+            Counts = _counts,
+            InputWeights = _input,
+            OutputWeights = _output,
+            NodeWeights = _nodeOutput,
+            FittedSeed = _fittedSeed,
+            Documents = _nDocs,
+            Lowercase = _lowercase,
+            StopWords = _stopWords?.OrderBy(word => word, StringComparer.Ordinal).ToArray(),
+        };
+    }
 
-        return new Matrix<T>(output);
+    /// <summary>
+    /// Restores a fitted vectorizer. The training documents' own vectors are not part of the state, so
+    /// <see cref="DocVectors"/> is null. Throws <see cref="ArgumentException"/> when the values don't fit together.
+    /// </summary>
+    internal static Doc2VecVectorizer<T> FromState(Doc2VecVectorizerState state)
+    {
+        if (state is null) throw new ArgumentNullException(nameof(state));
+        var vectorizer = new Doc2VecVectorizer<T>(state.VectorSize, state.WindowSize, state.MinCount, state.Epochs,
+            state.LearningRate, state.NegativeSamples, state.Architecture, state.Lowercase, state.RandomState,
+            stopWords: state.StopWords is null ? null : new HashSet<string>(state.StopWords),
+            inferenceEpochs: state.InferenceEpochs, subsamplingThreshold: state.SubsamplingThreshold,
+            useHierarchicalSoftmax: state.UseHierarchicalSoftmax, useDynamicWindow: state.UseDynamicWindow);
+        if (state.Words is null || state.Words.Any(word => word is null) || state.Words.Distinct().Count() != state.Words.Length)
+            throw new ArgumentException("The saved vocabulary is missing or holds an empty or repeated word.");
+        long hidden = state.Architecture == Doc2VecArchitecture.PV_DM_Concatenation
+            ? state.VectorSize * (2L * state.WindowSize + 1)
+            : state.VectorSize;
+        long words = state.Words.Length;
+        WordVectorDocuments.RequireNumbers(state.Counts, words, "word counts");
+        WordVectorDocuments.RequireNumbers(state.InputWeights, (words + 1) * state.VectorSize, "word vectors");
+        WordVectorDocuments.RequireNumbers(state.OutputWeights, state.NegativeSamples > 0 ? words * hidden : 0, "output weights");
+        WordVectorDocuments.RequireNumbers(state.NodeWeights,
+            state.UseHierarchicalSoftmax ? Math.Max(0, words - 1) * hidden : 0, "hierarchical softmax weights");
+        vectorizer.SetFitted(state.Words, state.Counts, state.InputWeights, state.OutputWeights, state.NodeWeights,
+            state.FittedSeed, state.Documents);
+        return vectorizer;
     }
 }

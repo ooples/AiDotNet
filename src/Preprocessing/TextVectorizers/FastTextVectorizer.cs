@@ -1,5 +1,6 @@
 using AiDotNet.Interfaces;
 using AiDotNet.LinearAlgebra;
+using AiDotNet.NeuralNetworks.WordVectors;
 using AiDotNet.Tokenization.Interfaces;
 using AiDotNet.Enums;
 using AiDotNet.Attributes;
@@ -33,6 +34,9 @@ namespace AiDotNet.Preprocessing.TextVectorizers;
 [PipelineStage(PipelineStage.Preprocessing)]
 public class FastTextVectorizer<T> : TextVectorizerBase<T>
 {
+    // fastText draws its input vectors from (-1/dimension, 1/dimension).
+    private const double InitialRange = 1.0;
+
     private readonly int _vectorSize;
     private readonly int _windowSize;
     private readonly int _minCount;
@@ -43,9 +47,14 @@ public class FastTextVectorizer<T> : TextVectorizerBase<T>
     private readonly int _buckets;
     private readonly Word2VecAggregation _aggregation;
     private readonly int? _randomState;
+    private readonly Word2VecType _architecture;
+    private readonly double _subsamplingThreshold;
+    private readonly bool _useHierarchicalSoftmax;
+    private readonly bool _useDynamicWindow;
 
     private Dictionary<string, double[]>? _wordVectors;
-    private double[,]? _subwordVectors; // Hash bucket vectors
+    private Dictionary<int, double[]> _bucketVectors = new();
+    private int _fittedSeed;
 
     /// <summary>
     /// Gets the learned word vectors for known words.
@@ -61,19 +70,26 @@ public class FastTextVectorizer<T> : TextVectorizerBase<T>
     /// Creates a new instance of <see cref="FastTextVectorizer{T}"/>.
     /// </summary>
     /// <param name="vectorSize">Dimensionality of word vectors. Defaults to 100.</param>
-    /// <param name="windowSize">Context window size. Defaults to 5.</param>
+    /// <param name="windowSize">Largest distance between a word and its context. Defaults to 5.</param>
     /// <param name="minCount">Minimum word frequency to include. Defaults to 5.</param>
     /// <param name="epochs">Number of training epochs. Defaults to 5.</param>
-    /// <param name="learningRate">Initial learning rate. Defaults to 0.05.</param>
-    /// <param name="negativeSamples">Number of negative samples. Defaults to 5.</param>
-    /// <param name="subwordNGramRange">Character n-gram range for subwords. Defaults to (3, 6).</param>
-    /// <param name="buckets">Number of hash buckets for subwords. Defaults to 2000000.</param>
+    /// <param name="learningRate">Initial learning rate, which falls linearly to nearly 0. Defaults to 0.05.</param>
+    /// <param name="negativeSamples">Number of negative samples; 0 turns negative sampling off. Defaults to 5.</param>
+    /// <param name="subwordNGramRange">Character n-gram range for subwords. Defaults to (3, 6); a maximum of 0 turns
+    /// subwords off.</param>
+    /// <param name="buckets">Number of hash buckets for subwords. Defaults to 2000000. Only buckets that occur take memory.</param>
     /// <param name="aggregation">How to combine word vectors into document vectors. Defaults to Mean.</param>
     /// <param name="lowercase">Convert all text to lowercase. Defaults to true.</param>
     /// <param name="randomState">Random seed for reproducibility. Null for random.</param>
     /// <param name="tokenizer">Custom tokenizer function. Null for default.</param>
     /// <param name="stopWords">Words to exclude. Null for no filtering.</param>
     /// <param name="advancedTokenizer">Optional ITokenizer for subword tokenization.</param>
+    /// <param name="architecture">Skip-gram (default) or CBOW.</param>
+    /// <param name="subsamplingThreshold">Frequent words are skipped at random above this share of the corpus; 0 keeps
+    /// every word. Defaults to 1e-4.</param>
+    /// <param name="useHierarchicalSoftmax">Also train with hierarchical softmax. Defaults to false.</param>
+    /// <param name="useDynamicWindow">Draw each window's size between 1 and <paramref name="windowSize"/>, so near words
+    /// count more. Defaults to true.</param>
     public FastTextVectorizer(
         int vectorSize = 100,
         int windowSize = 5,
@@ -88,13 +104,22 @@ public class FastTextVectorizer<T> : TextVectorizerBase<T>
         int? randomState = null,
         Func<string, IEnumerable<string>>? tokenizer = null,
         HashSet<string>? stopWords = null,
-        ITokenizer? advancedTokenizer = null)
+        ITokenizer? advancedTokenizer = null,
+        Word2VecType architecture = Word2VecType.SkipGram,
+        double subsamplingThreshold = 1e-4,
+        bool useHierarchicalSoftmax = false,
+        bool useDynamicWindow = true)
         : base(minCount, 1.0, null, (1, 1), lowercase, tokenizer, stopWords, advancedTokenizer)
     {
-        if (vectorSize < 1)
-            throw new ArgumentException("Vector size must be at least 1.", nameof(vectorSize));
+        WordVectorDocuments.RequireTrainingOptions(vectorSize, windowSize, epochs, learningRate);
+        WordVectorDocuments.RequireSamplingOptions(negativeSamples, useHierarchicalSoftmax, subsamplingThreshold);
         if (buckets < 1)
             throw new ArgumentOutOfRangeException(nameof(buckets), "Buckets must be at least 1.");
+        var range = subwordNGramRange ?? (3, 6);
+        if (range.Item2 != 0 && (range.Item1 < 1 || range.Item2 < range.Item1))
+            throw new ArgumentException("The subword range needs 1 <= Min <= Max, or Max = 0 for no subwords.", nameof(subwordNGramRange));
+        if (aggregation == Word2VecAggregation.TfidfWeighted)
+            throw new NotSupportedException("TfidfWeighted aggregation is not supported by FastTextVectorizer.");
 
         _vectorSize = vectorSize;
         _windowSize = windowSize;
@@ -102,395 +127,199 @@ public class FastTextVectorizer<T> : TextVectorizerBase<T>
         _epochs = epochs;
         _learningRate = learningRate;
         _negativeSamples = negativeSamples;
-        _subwordNGramRange = subwordNGramRange ?? (3, 6);
+        _subwordNGramRange = range;
         _buckets = buckets;
-        if (aggregation == Word2VecAggregation.TfidfWeighted)
-            throw new NotSupportedException("TfidfWeighted aggregation is not supported by FastTextVectorizer.");
         _aggregation = aggregation;
         _randomState = randomState;
+        _architecture = architecture;
+        _subsamplingThreshold = subsamplingThreshold;
+        _useHierarchicalSoftmax = useHierarchicalSoftmax;
+        _useDynamicWindow = useDynamicWindow;
     }
 
     /// <inheritdoc/>
-    public override bool IsFitted => _wordVectors is not null && _subwordVectors is not null;
+    public override bool IsFitted => _wordVectors is not null;
 
     /// <inheritdoc/>
     public override int FeatureCount => _vectorSize;
 
     /// <summary>
-    /// Gets the character n-grams for a word.
-    /// </summary>
-    private List<string> GetSubwords(string word)
-    {
-        var ngrams = new List<string>();
-        string paddedWord = $"<{word}>";
-
-        for (int n = _subwordNGramRange.Min; n <= _subwordNGramRange.Max; n++)
-        {
-            for (int i = 0; i <= paddedWord.Length - n; i++)
-            {
-                ngrams.Add(paddedWord.Substring(i, n));
-            }
-        }
-
-        return ngrams;
-    }
-
-    /// <summary>
-    /// Gets the hash bucket index for a subword.
-    /// </summary>
-    private int GetSubwordHash(string subword)
-    {
-        unchecked
-        {
-            uint hash = 2166136261;
-            foreach (char c in subword)
-            {
-                hash ^= c;
-                hash *= 16777619;
-            }
-            return (int)(hash % (uint)_buckets);
-        }
-    }
-
-    /// <summary>
-    /// Trains FastText embeddings on the corpus.
+    /// Trains FastText embeddings on the corpus. Each document is one sentence: windows don't cross documents.
     /// </summary>
     /// <param name="documents">The text documents to train on.</param>
     public override void Fit(IEnumerable<string> documents)
     {
-        var docList = documents.ToList();
-        _nDocs = docList.Count;
+        var tokens = documents.Select(document => Tokenize(document).ToList()).ToList();
+        var (words, counts, index) = WordVectorDocuments.Vocabulary(tokens, _minCount);
+        int seed = _randomState ?? RandomHelper.CreateSecureRandom().Next();
 
-        // Tokenize all documents
-        var allTokens = new List<List<string>>();
-        var wordCounts = new Dictionary<string, int>();
-
-        foreach (string doc in docList)
+        // A word's rows are its own vector and one row per n-gram. Buckets no word uses would only hold their random
+        // start, so they get no row; StartOfBucket gives the same start again when an unknown word needs one.
+        var rowOfBucket = new Dictionary<int, int>();
+        var bucketOrder = new List<int>();
+        var features = new int[words.Length][];
+        for (int word = 0; word < words.Length; word++)
         {
-            var tokens = Tokenize(doc).ToList();
-            allTokens.Add(tokens);
-
-            foreach (string token in tokens)
+            var rows = new List<int> { word };
+            foreach (int bucket in Buckets(words[word]))
             {
-                wordCounts.TryGetValue(token, out int count);
-                wordCounts[token] = count + 1;
+                if (!rowOfBucket.TryGetValue(bucket, out int row))
+                {
+                    row = words.Length + bucketOrder.Count;
+                    rowOfBucket[bucket] = row;
+                    bucketOrder.Add(bucket);
+                }
+
+                rows.Add(row);
             }
+
+            features[word] = rows.ToArray();
         }
 
-        // Filter by minimum count
-        var vocab = wordCounts
-            .Where(kvp => kvp.Value >= _minCount)
-            .ToDictionary(kvp => kvp.Key, kvp => kvp.Value);
+        var input = new double[checked((words.Length + bucketOrder.Count) * _vectorSize)];
+        WordVectorTrainer.FillUniform(input.AsSpan(0, words.Length * _vectorSize), _vectorSize, InitialRange,
+            RandomHelper.CreateSeededRandom(unchecked(seed + 1)));
+        for (int b = 0; b < bucketOrder.Count; b++)
+            StartOfBucket(seed, bucketOrder[b]).CopyTo(input, (words.Length + b) * _vectorSize);
 
-        var vocabArray = vocab.Keys.ToArray();
-        int vocabSize = vocabArray.Length;
+        var trainer = new WordVectorTrainer(new WordVectorSettings
+        {
+            Objective = _architecture == Word2VecType.CBOW ? WordVectorObjective.ContinuousBagOfWords : WordVectorObjective.SkipGram,
+            Dimension = _vectorSize,
+            Window = _windowSize,
+            DynamicWindow = _useDynamicWindow,
+            NegativeSamples = _negativeSamples,
+            HierarchicalSoftmax = _useHierarchicalSoftmax,
+            SubsamplingThreshold = _subsamplingThreshold,
+            NoisePower = 0.5,
+            FastTextConvention = true,
+            Epochs = _epochs,
+            LearningRate = _learningRate,
+            InitialRange = InitialRange,
+            Seed = seed,
+        }, counts, features, input);
+        trainer.Train(tokens.Select(document => WordVectorDocuments.Ids(document, index)).ToList());
 
-        _vocabulary = vocabArray.Select((k, i) => (k, i)).ToDictionary(x => x.k, x => x.i);
+        double[] Row(int row) => trainer.Input.AsSpan(row * _vectorSize, _vectorSize).ToArray();
+        var vectors = features.Select(rows => Mean(rows.Select(Row).ToList())).ToArray();
+        var buckets = bucketOrder.ToDictionary(bucket => bucket, bucket => Row(rowOfBucket[bucket]));
+        SetFitted(words, vectors, buckets, seed, tokens.Count);
+    }
+
+    private void SetFitted(string[] words, double[][] vectors, Dictionary<int, double[]> buckets, int seed, int documents)
+    {
+        _nDocs = documents;
+        _vocabulary = WordVectorDocuments.IndexOf(words);
         _featureNames = Enumerable.Range(0, _vectorSize).Select(i => $"fasttext_dim_{i}").ToArray();
-
-        if (vocabSize == 0)
-        {
-            _wordVectors = new Dictionary<string, double[]>();
-            _subwordVectors = new double[_buckets, _vectorSize];
-            return;
-        }
-
-        // Initialize vectors
-        var random = _randomState.HasValue ? RandomHelper.CreateSeededRandom(_randomState.Value) : RandomHelper.CreateSecureRandom();
-        _subwordVectors = new double[_buckets, _vectorSize];
-        var outputVectors = new double[vocabSize, _vectorSize];
-
-        double initRange = 0.5 / _vectorSize;
-        for (int i = 0; i < _buckets; i++)
-        {
-            for (int j = 0; j < _vectorSize; j++)
-            {
-                _subwordVectors[i, j] = (random.NextDouble() - 0.5) * initRange;
-            }
-        }
-        for (int i = 0; i < vocabSize; i++)
-        {
-            for (int j = 0; j < _vectorSize; j++)
-            {
-                outputVectors[i, j] = 0;
-            }
-        }
-
-        // Precompute subword hashes for each word
-        var wordSubwords = new Dictionary<string, List<int>>();
-        foreach (string word in vocabArray)
-        {
-            var subwords = GetSubwords(word);
-            wordSubwords[word] = subwords.Select(GetSubwordHash).ToList();
-        }
-
-        // Build sampling table
-        var samplingTable = BuildSamplingTable(vocab, vocabArray);
-
-        // Training (Skip-gram style)
-        double lr = _learningRate;
-
-        for (int epoch = 0; epoch < _epochs; epoch++)
-        {
-            foreach (var tokens in allTokens)
-            {
-                var filteredTokens = tokens.Where(t => _vocabulary.ContainsKey(t)).ToList();
-
-                for (int pos = 0; pos < filteredTokens.Count; pos++)
-                {
-                    string targetWord = filteredTokens[pos];
-                    int targetIdx = _vocabulary[targetWord];
-                    var targetSubwords = wordSubwords[targetWord];
-
-                    int windowStart = Math.Max(0, pos - _windowSize);
-                    int windowEnd = Math.Min(filteredTokens.Count - 1, pos + _windowSize);
-
-                    for (int ctxPos = windowStart; ctxPos <= windowEnd; ctxPos++)
-                    {
-                        if (ctxPos == pos) continue;
-
-                        string contextWord = filteredTokens[ctxPos];
-                        int contextIdx = _vocabulary[contextWord];
-
-                        TrainSkipGram(targetSubwords, outputVectors, contextIdx,
-                                     samplingTable, random, lr, vocabSize);
-                    }
-                }
-            }
-
-            lr = _learningRate * (1 - (double)(epoch + 1) / _epochs);
-            lr = Math.Max(lr, _learningRate * 0.0001);
-        }
-
-        // Compute final word vectors from subword vectors
-        _wordVectors = new Dictionary<string, double[]>();
-        foreach (string word in vocabArray)
-        {
-            var subwordHashes = wordSubwords[word];
-            var vector = new double[_vectorSize];
-
-            foreach (int hash in subwordHashes)
-            {
-                for (int i = 0; i < _vectorSize; i++)
-                {
-                    vector[i] += _subwordVectors[hash, i];
-                }
-            }
-
-            // Average
-            if (subwordHashes.Count > 0)
-            {
-                for (int i = 0; i < _vectorSize; i++)
-                {
-                    vector[i] /= subwordHashes.Count;
-                }
-            }
-
-            _wordVectors[word] = vector;
-        }
+        _wordVectors = WordVectorDocuments.VectorsByWord(words, vectors);
+        _bucketVectors = buckets;
+        _fittedSeed = seed;
     }
 
-    private int[] BuildSamplingTable(Dictionary<string, int> vocab, string[] vocabArray)
+    private int[] Buckets(string word) => WordSubwords.Buckets(word, _subwordNGramRange.Min, _subwordNGramRange.Max, _buckets);
+
+    private double[] StartOfBucket(int seed, int bucket)
+        => WordVectorTrainer.UniformRows(1, _vectorSize, InitialRange,
+            RandomHelper.CreateSeededRandom(StableHash.Seed($"{seed}/{bucket}")));
+
+    private double[] Mean(IReadOnlyList<double[]> vectors)
     {
-        const int tableSize = 100000;
-        var table = new int[tableSize];
-
-        double totalPow = vocab.Values.Sum(c => Math.Pow(c, 0.75));
-        int idx = 0;
-        double cumulative = Math.Pow(vocab[vocabArray[0]], 0.75) / totalPow;
-
-        for (int i = 0; i < tableSize; i++)
-        {
-            table[i] = idx;
-            if ((double)i / tableSize > cumulative && idx < vocabArray.Length - 1)
-            {
-                idx++;
-                cumulative += Math.Pow(vocab[vocabArray[idx]], 0.75) / totalPow;
-            }
-        }
-
-        return table;
-    }
-
-    private void TrainSkipGram(List<int> targetSubwords, double[,] outputVectors,
-                              int contextIdx, int[] samplingTable, Random random,
-                              double lr, int vocabSize)
-    {
-        if (_subwordVectors is null) return;
-
-        // Compute input vector (sum of subword vectors)
-        var inputVector = new double[_vectorSize];
-        foreach (int hash in targetSubwords)
-        {
-            for (int i = 0; i < _vectorSize; i++)
-            {
-                inputVector[i] += _subwordVectors[hash, i];
-            }
-        }
-
-        var gradInput = new double[_vectorSize];
-
-        // Positive sample
-        double dot = 0;
-        for (int i = 0; i < _vectorSize; i++)
-        {
-            dot += inputVector[i] * outputVectors[contextIdx, i];
-        }
-        double sigmoid = 1.0 / (1.0 + Math.Exp(-dot));
-        double grad = (1 - sigmoid) * lr;
-
-        for (int i = 0; i < _vectorSize; i++)
-        {
-            gradInput[i] += grad * outputVectors[contextIdx, i];
-            outputVectors[contextIdx, i] += grad * inputVector[i];
-        }
-
-        // Negative samples
-        for (int n = 0; n < _negativeSamples; n++)
-        {
-            int negIdx = samplingTable[random.Next(samplingTable.Length)];
-            if (negIdx == contextIdx) continue;
-
-            dot = 0;
-            for (int i = 0; i < _vectorSize; i++)
-            {
-                dot += inputVector[i] * outputVectors[negIdx, i];
-            }
-            sigmoid = 1.0 / (1.0 + Math.Exp(-dot));
-            grad = -sigmoid * lr;
-
-            for (int i = 0; i < _vectorSize; i++)
-            {
-                gradInput[i] += grad * outputVectors[negIdx, i];
-                outputVectors[negIdx, i] += grad * inputVector[i];
-            }
-        }
-
-        // Update subword vectors
-        foreach (int hash in targetSubwords)
-        {
-            for (int i = 0; i < _vectorSize; i++)
-            {
-                _subwordVectors[hash, i] += gradInput[i] / targetSubwords.Count;
-            }
-        }
+        var mean = new double[_vectorSize];
+        WordVectorDocuments.Combine(vectors, null, Word2VecAggregation.Mean, mean);
+        return mean;
     }
 
     /// <summary>
-    /// Gets the vector for a word, computing from subwords if unknown.
+    /// Gets the vector for any word: a known word's learned vector, or the mean of an unknown word's n-gram vectors.
     /// </summary>
+    /// <param name="word">The word to look up.</param>
+    /// <returns>The word vector; zeros for an unknown word without n-grams.</returns>
     public double[] GetWordVector(string word)
     {
-        if (_wordVectors is null || _subwordVectors is null)
+        if (_wordVectors is null)
             throw new InvalidOperationException("FastTextVectorizer has not been fitted.");
 
-        string processedWord = _lowercase ? word.ToLowerInvariant() : word;
-
-        // Return cached vector if known
-        if (_wordVectors.TryGetValue(processedWord, out var cachedVector))
-        {
-            return cachedVector;
-        }
-
-        // Compute from subwords for OOV words
-        var subwordHashes = GetSubwords(processedWord).Select(GetSubwordHash).ToList();
-        var vector = new double[_vectorSize];
-
-        if (subwordHashes.Count == 0)
-        {
-            return vector;
-        }
-
-        foreach (int hash in subwordHashes)
-        {
-            for (int i = 0; i < _vectorSize; i++)
-            {
-                vector[i] += _subwordVectors[hash, i];
-            }
-        }
-
-        for (int i = 0; i < _vectorSize; i++)
-        {
-            vector[i] /= subwordHashes.Count;
-        }
-
-        return vector;
+        string key = _lowercase ? word.ToLowerInvariant() : word;
+        return _wordVectors.TryGetValue(key, out var known)
+            ? known
+            : Mean(Buckets(key).Select(bucket =>
+                _bucketVectors.TryGetValue(bucket, out var vector) ? vector : StartOfBucket(_fittedSeed, bucket)).ToList());
     }
 
     /// <summary>
-    /// Transforms documents to dense vectors by aggregating word vectors.
+    /// Transforms documents to dense vectors by combining their word vectors, unknown words included.
     /// </summary>
     /// <param name="documents">The documents to transform.</param>
-    /// <returns>Matrix where each row is a document's dense vector representation.</returns>
+    /// <returns>One row per document; an empty document gives a zero row.</returns>
     public override Matrix<T> Transform(IEnumerable<string> documents)
     {
-        if (_wordVectors is null || _subwordVectors is null)
-        {
+        if (_wordVectors is null)
             throw new InvalidOperationException("FastTextVectorizer has not been fitted. Call Fit() or FitTransform() first.");
-        }
 
-        var docList = documents.ToList();
-        int nDocs = docList.Count;
-        var result = new double[nDocs, _vectorSize];
-
-        for (int d = 0; d < nDocs; d++)
+        var list = documents.ToList();
+        var result = new double[checked(list.Count * _vectorSize)];
+        for (int d = 0; d < list.Count; d++)
         {
-            var tokens = Tokenize(docList[d]).ToList();
-
-            if (tokens.Count == 0) continue;
-
-            var vectors = tokens.Select(GetWordVector).ToList();
-
-            if (_aggregation == Word2VecAggregation.Mean)
-            {
-                foreach (var vec in vectors)
-                {
-                    for (int i = 0; i < _vectorSize; i++)
-                    {
-                        result[d, i] += vec[i];
-                    }
-                }
-                for (int i = 0; i < _vectorSize; i++)
-                {
-                    result[d, i] /= vectors.Count;
-                }
-            }
-            else if (_aggregation == Word2VecAggregation.Sum)
-            {
-                foreach (var vec in vectors)
-                {
-                    for (int i = 0; i < _vectorSize; i++)
-                    {
-                        result[d, i] += vec[i];
-                    }
-                }
-            }
-            else if (_aggregation == Word2VecAggregation.Max)
-            {
-                for (int i = 0; i < _vectorSize; i++)
-                {
-                    result[d, i] = double.MinValue;
-                }
-                foreach (var vec in vectors)
-                {
-                    for (int i = 0; i < _vectorSize; i++)
-                    {
-                        result[d, i] = Math.Max(result[d, i], vec[i]);
-                    }
-                }
-            }
+            WordVectorDocuments.Combine(Tokenize(list[d]).Select(GetWordVector).ToList(), null, _aggregation,
+                result.AsSpan(d * _vectorSize, _vectorSize));
         }
 
-        // Convert to output type
-        var output = new T[nDocs, _vectorSize];
-        for (int i = 0; i < nDocs; i++)
+        return WordVectorDocuments.ToMatrix<T>(result, list.Count, _vectorSize);
+    }
+
+    /// <summary>The options and fitted values, or null when it is not fitted or uses a tokenizer that cannot be saved.</summary>
+    internal FastTextVectorizerState? ToState()
+    {
+        if (_wordVectors is null || _vocabulary is null || _tokenizer is not null || _advancedTokenizer is not null)
+            return null;
+        var words = _vocabulary.OrderBy(entry => entry.Value).Select(entry => entry.Key).ToArray();
+        var buckets = _bucketVectors.Keys.OrderBy(bucket => bucket).ToArray();
+        return new FastTextVectorizerState
         {
-            for (int j = 0; j < _vectorSize; j++)
-            {
-                output[i, j] = NumOps.FromDouble(result[i, j]);
-            }
-        }
+            VectorSize = _vectorSize,
+            WindowSize = _windowSize,
+            MinCount = _minCount,
+            Epochs = _epochs,
+            LearningRate = _learningRate,
+            NegativeSamples = _negativeSamples,
+            MinSubwordLength = _subwordNGramRange.Min,
+            MaxSubwordLength = _subwordNGramRange.Max,
+            BucketCount = _buckets,
+            Aggregation = _aggregation,
+            RandomState = _randomState,
+            Architecture = _architecture,
+            SubsamplingThreshold = _subsamplingThreshold,
+            UseHierarchicalSoftmax = _useHierarchicalSoftmax,
+            UseDynamicWindow = _useDynamicWindow,
+            Words = words,
+            Vectors = words.Select(word => _wordVectors[word]).ToArray(),
+            Buckets = buckets,
+            BucketVectors = buckets.Select(bucket => _bucketVectors[bucket]).ToArray(),
+            FittedSeed = _fittedSeed,
+            Documents = _nDocs,
+            Lowercase = _lowercase,
+            StopWords = _stopWords?.OrderBy(word => word, StringComparer.Ordinal).ToArray(),
+        };
+    }
 
-        return new Matrix<T>(output);
+    /// <summary>Restores a fitted vectorizer. Throws <see cref="ArgumentException"/> when the values don't fit together.</summary>
+    internal static FastTextVectorizer<T> FromState(FastTextVectorizerState state)
+    {
+        if (state is null) throw new ArgumentNullException(nameof(state));
+        var vectorizer = new FastTextVectorizer<T>(state.VectorSize, state.WindowSize, state.MinCount, state.Epochs,
+            state.LearningRate, state.NegativeSamples, (state.MinSubwordLength, state.MaxSubwordLength), state.BucketCount,
+            state.Aggregation, state.Lowercase, state.RandomState,
+            stopWords: state.StopWords is null ? null : new HashSet<string>(state.StopWords),
+            architecture: state.Architecture, subsamplingThreshold: state.SubsamplingThreshold,
+            useHierarchicalSoftmax: state.UseHierarchicalSoftmax, useDynamicWindow: state.UseDynamicWindow);
+        WordVectorDocuments.RequireWordTable(state.Words, state.Vectors, state.VectorSize);
+        if (state.Buckets is null || state.Buckets.Distinct().Count() != state.Buckets.Length
+            || state.Buckets.Any(bucket => bucket < 0 || bucket >= state.BucketCount))
+            throw new ArgumentException("The saved subword buckets are missing, repeated or out of range.");
+        WordVectorDocuments.RequireRows(state.BucketVectors, state.Buckets.Length, state.VectorSize, "subword vectors");
+        var buckets = new Dictionary<int, double[]>();
+        for (int i = 0; i < state.Buckets.Length; i++) buckets[state.Buckets[i]] = state.BucketVectors[i];
+        vectorizer.SetFitted(state.Words, state.Vectors, buckets, state.FittedSeed, state.Documents);
+        return vectorizer;
     }
 }

@@ -17,5 +17,11 @@ public enum Doc2VecArchitecture
     /// Uses only document vector to predict words in the document.
     /// Faster training, works well with short documents.
     /// </summary>
-    PV_DBOW
+    PV_DBOW,
+
+    /// <summary>
+    /// Distributed Memory with the document and context vectors side by side instead of averaged, so word order counts
+    /// (Le and Mikolov 2014 use it in their experiments).
+    /// </summary>
+    PV_DM_Concatenation
 }

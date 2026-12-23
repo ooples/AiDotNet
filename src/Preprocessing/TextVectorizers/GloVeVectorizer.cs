@@ -1,6 +1,7 @@
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
 using AiDotNet.LinearAlgebra;
+using AiDotNet.NeuralNetworks.WordVectors;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Tokenization.Interfaces;
 using AiDotNet.Enums;
@@ -45,10 +46,11 @@ public class GloVeVectorizer<T> : TextVectorizerBase<T>
     private readonly double _alpha;
     private readonly Word2VecAggregation _aggregation;
     private readonly int? _randomState;
+    private readonly bool _symmetric;
+    private readonly double _gradientClip;
 
     private Dictionary<string, double[]>? _wordVectors;
-    private Dictionary<string, int>? _wordCounts;
-    private Dictionary<string, int>? _documentFrequency;
+    private int[] _documentFrequency = [];
 
     /// <summary>
     /// Gets the learned word vectors.
@@ -76,6 +78,8 @@ public class GloVeVectorizer<T> : TextVectorizerBase<T>
     /// <param name="tokenizer">Custom tokenizer function. Null for default.</param>
     /// <param name="stopWords">Words to exclude. Null for no filtering.</param>
     /// <param name="advancedTokenizer">Optional ITokenizer for subword tokenization.</param>
+    /// <param name="symmetric">Count the words on both sides (default) or only those to the left.</param>
+    /// <param name="gradientClip">Largest size of one gradient value. Defaults to 100, as in the official program.</param>
     public GloVeVectorizer(
         int vectorSize = 100,
         int windowSize = 10,
@@ -89,11 +93,15 @@ public class GloVeVectorizer<T> : TextVectorizerBase<T>
         int? randomState = null,
         Func<string, IEnumerable<string>>? tokenizer = null,
         HashSet<string>? stopWords = null,
-        ITokenizer? advancedTokenizer = null)
+        ITokenizer? advancedTokenizer = null,
+        bool symmetric = true,
+        double gradientClip = 100)
         : base(minCount, 1.0, null, (1, 1), lowercase, tokenizer, stopWords, advancedTokenizer)
     {
-        if (vectorSize < 1)
-            throw new ArgumentException("Vector size must be at least 1.", nameof(vectorSize));
+        WordVectorDocuments.RequireTrainingOptions(vectorSize, windowSize, epochs, learningRate);
+        if (!(xMax > 0)) throw new ArgumentException("xMax must be positive.", nameof(xMax));
+        if (!(alpha >= 0)) throw new ArgumentException("Alpha must be 0 or positive.", nameof(alpha));
+        if (!(gradientClip > 0)) throw new ArgumentException("The gradient clip must be positive.", nameof(gradientClip));
 
         _vectorSize = vectorSize;
         _windowSize = windowSize;
@@ -104,6 +112,8 @@ public class GloVeVectorizer<T> : TextVectorizerBase<T>
         _alpha = alpha;
         _aggregation = aggregation;
         _randomState = randomState;
+        _symmetric = symmetric;
+        _gradientClip = gradientClip;
     }
 
     /// <inheritdoc/>
@@ -113,339 +123,123 @@ public class GloVeVectorizer<T> : TextVectorizerBase<T>
     public override int FeatureCount => _vectorSize;
 
     /// <summary>
-    /// Trains GloVe embeddings on the corpus.
+    /// Trains GloVe embeddings on the corpus. Windows don't cross documents.
     /// </summary>
     /// <param name="documents">The text documents to train on.</param>
     public override void Fit(IEnumerable<string> documents)
     {
-        var docList = documents.ToList();
-        _nDocs = docList.Count;
-
-        // Tokenize all documents
-        var allTokens = new List<List<string>>();
-        _wordCounts = new Dictionary<string, int>();
-        _documentFrequency = new Dictionary<string, int>();
-
-        foreach (string doc in docList)
+        var tokens = documents.Select(document => Tokenize(document).ToList()).ToList();
+        var (words, _, index) = WordVectorDocuments.Vocabulary(tokens, _minCount);
+        var trainer = new GloVeTrainer(new GloVeSettings
         {
-            var tokens = Tokenize(doc).ToList();
-            allTokens.Add(tokens);
+            Dimension = _vectorSize,
+            Window = _windowSize,
+            Symmetric = _symmetric,
+            Epochs = _epochs,
+            LearningRate = _learningRate,
+            XMax = _xMax,
+            Alpha = _alpha,
+            GradientClip = _gradientClip,
+            Seed = _randomState ?? RandomHelper.CreateSecureRandom().Next(),
+        }, words.Length);
+        trainer.Train(GloVeTrainer.Count(tokens.Select(document => WordVectorDocuments.Ids(document, index)), words.Length,
+            _windowSize, _symmetric));
+        SetFitted(words, Enumerable.Range(0, words.Length).Select(trainer.Vector).ToArray(),
+            WordVectorDocuments.DocumentFrequency(tokens, index), tokens.Count);
+    }
 
-            // Track unique tokens in this document for document frequency
-            var uniqueTokens = new HashSet<string>(tokens);
-            foreach (string token in uniqueTokens)
-            {
-                _documentFrequency.TryGetValue(token, out int df);
-                _documentFrequency[token] = df + 1;
-            }
-
-            foreach (string token in tokens)
-            {
-                _wordCounts.TryGetValue(token, out int count);
-                _wordCounts[token] = count + 1;
-            }
-        }
-
-        // Filter by minimum count
-        var vocab = _wordCounts
-            .Where(kvp => kvp.Value >= _minCount)
-            .ToDictionary(kvp => kvp.Key, kvp => kvp.Value);
-
-        var vocabArray = vocab.Keys.ToArray();
-        int vocabSize = vocabArray.Length;
-
-        _vocabulary = vocabArray.Select((k, i) => (k, i)).ToDictionary(x => x.k, x => x.i);
+    private void SetFitted(string[] words, double[][] vectors, int[] documentFrequency, int documents)
+    {
+        _nDocs = documents;
+        _vocabulary = WordVectorDocuments.IndexOf(words);
         _featureNames = Enumerable.Range(0, _vectorSize).Select(i => $"glove_dim_{i}").ToArray();
-
-        if (vocabSize == 0)
-        {
-            _wordVectors = new Dictionary<string, double[]>();
-            return;
-        }
-
-        // Build co-occurrence matrix
-        var cooccurrence = new Dictionary<(int, int), double>();
-
-        foreach (var tokens in allTokens)
-        {
-            var filteredTokens = tokens.Where(t => _vocabulary.ContainsKey(t)).ToList();
-
-            for (int i = 0; i < filteredTokens.Count; i++)
-            {
-                int wordI = _vocabulary[filteredTokens[i]];
-
-                for (int j = Math.Max(0, i - _windowSize); j < i; j++)
-                {
-                    int wordJ = _vocabulary[filteredTokens[j]];
-                    double distance = i - j;
-                    double weight = 1.0 / distance; // Distance-weighted co-occurrence
-
-                    var key1 = (wordI, wordJ);
-                    var key2 = (wordJ, wordI);
-
-                    cooccurrence.TryGetValue(key1, out double val1);
-                    cooccurrence[key1] = val1 + weight;
-
-                    cooccurrence.TryGetValue(key2, out double val2);
-                    cooccurrence[key2] = val2 + weight;
-                }
-            }
-        }
-
-        // Initialize vectors and biases
-        var random = _randomState.HasValue ? RandomHelper.CreateSeededRandom(_randomState.Value) : RandomHelper.CreateSecureRandom();
-        var W = new double[vocabSize, _vectorSize]; // Main word vectors
-        var W_tilde = new double[vocabSize, _vectorSize]; // Context word vectors
-        var b = new double[vocabSize]; // Main biases
-        var b_tilde = new double[vocabSize]; // Context biases
-
-        // AdaGrad accumulators
-        var gradSqW = new double[vocabSize, _vectorSize];
-        var gradSqW_tilde = new double[vocabSize, _vectorSize];
-        var gradSqB = new double[vocabSize];
-        var gradSqB_tilde = new double[vocabSize];
-
-        double initRange = 0.5 / _vectorSize;
-        for (int i = 0; i < vocabSize; i++)
-        {
-            for (int j = 0; j < _vectorSize; j++)
-            {
-                W[i, j] = (random.NextDouble() - 0.5) * initRange;
-                W_tilde[i, j] = (random.NextDouble() - 0.5) * initRange;
-                gradSqW[i, j] = 1; // Initialize to 1 to avoid divide by zero
-                gradSqW_tilde[i, j] = 1;
-            }
-            b[i] = 0;
-            b_tilde[i] = 0;
-            gradSqB[i] = 1;
-            gradSqB_tilde[i] = 1;
-        }
-
-        // Convert co-occurrence to list for iteration
-        var cooccurrenceList = cooccurrence.ToList();
-
-        // Training with AdaGrad
-        for (int epoch = 0; epoch < _epochs; epoch++)
-        {
-            // Shuffle for SGD
-            for (int i = cooccurrenceList.Count - 1; i > 0; i--)
-            {
-                int j = random.Next(i + 1);
-                (cooccurrenceList[i], cooccurrenceList[j]) = (cooccurrenceList[j], cooccurrenceList[i]);
-            }
-
-            foreach (var kvp in cooccurrenceList)
-            {
-                int wordI = kvp.Key.Item1;
-                int wordJ = kvp.Key.Item2;
-                double Xij = kvp.Value;
-
-                if (Xij == 0) continue;
-
-                // Weighting function
-                double weight = Xij < _xMax ? Math.Pow(Xij / _xMax, _alpha) : 1.0;
-
-                // Compute inner product
-                double innerProduct = 0;
-                for (int k = 0; k < _vectorSize; k++)
-                {
-                    innerProduct += W[wordI, k] * W_tilde[wordJ, k];
-                }
-                innerProduct += b[wordI] + b_tilde[wordJ];
-
-                // Cost and gradient
-                double diff = innerProduct - Math.Log(Xij);
-                double fdiff = weight * diff;
-
-                // Update with AdaGrad
-                for (int k = 0; k < _vectorSize; k++)
-                {
-                    double gradW = fdiff * W_tilde[wordJ, k];
-                    double gradW_tilde = fdiff * W[wordI, k];
-
-                    gradSqW[wordI, k] += gradW * gradW;
-                    gradSqW_tilde[wordJ, k] += gradW_tilde * gradW_tilde;
-
-                    W[wordI, k] -= _learningRate * gradW / Math.Sqrt(gradSqW[wordI, k]);
-                    W_tilde[wordJ, k] -= _learningRate * gradW_tilde / Math.Sqrt(gradSqW_tilde[wordJ, k]);
-                }
-
-                // Update biases
-                gradSqB[wordI] += fdiff * fdiff;
-                gradSqB_tilde[wordJ] += fdiff * fdiff;
-                b[wordI] -= _learningRate * fdiff / Math.Sqrt(gradSqB[wordI]);
-                b_tilde[wordJ] -= _learningRate * fdiff / Math.Sqrt(gradSqB_tilde[wordJ]);
-            }
-        }
-
-        // Final word vectors are sum of W and W_tilde
-        _wordVectors = new Dictionary<string, double[]>();
-        for (int i = 0; i < vocabSize; i++)
-        {
-            var vector = new double[_vectorSize];
-            for (int j = 0; j < _vectorSize; j++)
-            {
-                vector[j] = W[i, j] + W_tilde[i, j];
-            }
-            _wordVectors[vocabArray[i]] = vector;
-        }
+        _wordVectors = WordVectorDocuments.VectorsByWord(words, vectors);
+        _documentFrequency = documentFrequency;
     }
 
     /// <summary>
-    /// Transforms documents to dense vectors by aggregating word vectors.
+    /// Transforms documents to dense vectors by combining their word vectors.
     /// </summary>
     /// <param name="documents">The documents to transform.</param>
-    /// <returns>Matrix where each row is a document's dense vector representation.</returns>
+    /// <returns>One row per document; a document without known words gives a zero row.</returns>
     public override Matrix<T> Transform(IEnumerable<string> documents)
     {
-        if (_wordVectors is null)
-        {
+        if (_wordVectors is null || _vocabulary is null)
             throw new InvalidOperationException("GloVeVectorizer has not been fitted. Call Fit() or FitTransform() first.");
-        }
 
-        var docList = documents.ToList();
-        int nDocs = docList.Count;
-        var result = new double[nDocs, _vectorSize];
-
-        for (int d = 0; d < nDocs; d++)
+        var list = documents.ToList();
+        var result = new double[checked(list.Count * _vectorSize)];
+        for (int d = 0; d < list.Count; d++)
         {
-            var tokens = Tokenize(docList[d]).ToList();
-            var validTokens = tokens.Where(t => _wordVectors.ContainsKey(t)).ToList();
-
-            if (validTokens.Count == 0) continue;
-
-            if (_aggregation == Word2VecAggregation.Mean)
-            {
-                foreach (string token in validTokens)
-                {
-                    var vec = _wordVectors[token];
-                    for (int i = 0; i < _vectorSize; i++)
-                    {
-                        result[d, i] += vec[i];
-                    }
-                }
-                for (int i = 0; i < _vectorSize; i++)
-                {
-                    result[d, i] /= validTokens.Count;
-                }
-            }
-            else if (_aggregation == Word2VecAggregation.Sum)
-            {
-                foreach (string token in validTokens)
-                {
-                    var vec = _wordVectors[token];
-                    for (int i = 0; i < _vectorSize; i++)
-                    {
-                        result[d, i] += vec[i];
-                    }
-                }
-            }
-            else if (_aggregation == Word2VecAggregation.Max)
-            {
-                for (int i = 0; i < _vectorSize; i++)
-                {
-                    result[d, i] = double.MinValue;
-                }
-                foreach (string token in validTokens)
-                {
-                    var vec = _wordVectors[token];
-                    for (int i = 0; i < _vectorSize; i++)
-                    {
-                        result[d, i] = Math.Max(result[d, i], vec[i]);
-                    }
-                }
-            }
-            else if (_aggregation == Word2VecAggregation.TfidfWeighted && _documentFrequency is not null)
-            {
-                double totalDocs = _nDocs;
-                double totalWeight = 0;
-
-                foreach (string token in validTokens)
-                {
-                    // Use document frequency (number of docs containing the word) for proper IDF calculation
-                    double idf = Math.Log(totalDocs / (_documentFrequency.GetValueOrDefault(token, 1) + 1));
-                    var vec = _wordVectors[token];
-                    for (int i = 0; i < _vectorSize; i++)
-                    {
-                        result[d, i] += vec[i] * idf;
-                    }
-                    totalWeight += idf;
-                }
-
-                if (totalWeight > 0)
-                {
-                    for (int i = 0; i < _vectorSize; i++)
-                    {
-                        result[d, i] /= totalWeight;
-                    }
-                }
-            }
+            var known = Tokenize(list[d]).Where(_wordVectors.ContainsKey).ToList();
+            WordVectorDocuments.Combine(known.Select(token => _wordVectors[token]).ToList(),
+                known.Select(token => WordVectorDocuments.InverseDocumentFrequency(_nDocs, _documentFrequency[_vocabulary[token]])).ToList(),
+                _aggregation, result.AsSpan(d * _vectorSize, _vectorSize));
         }
 
-        // Convert to output type
-        var output = new T[nDocs, _vectorSize];
-        for (int i = 0; i < nDocs; i++)
-        {
-            for (int j = 0; j < _vectorSize; j++)
-            {
-                output[i, j] = NumOps.FromDouble(result[i, j]);
-            }
-        }
-
-        return new Matrix<T>(output);
+        return WordVectorDocuments.ToMatrix<T>(result, list.Count, _vectorSize);
     }
 
     /// <summary>
     /// Gets the vector for a specific word.
     /// </summary>
-    /// <param name="word">The word to get the vector for.</param>
-    /// <returns>The word's vector, or null if not in vocabulary.</returns>
+    /// <param name="word">The word to look up.</param>
+    /// <returns>The word vector, or null if not in vocabulary.</returns>
     public double[]? GetWordVector(string word)
-    {
-        if (_wordVectors is null) return null;
-        return _wordVectors.GetValueOrDefault(_lowercase ? word.ToLowerInvariant() : word);
-    }
+        => _wordVectors is not null && _wordVectors.TryGetValue(_lowercase ? word.ToLowerInvariant() : word, out var vector)
+            ? vector
+            : null;
 
     /// <summary>
     /// Finds the most similar words to a given word.
     /// </summary>
     /// <param name="word">The target word.</param>
     /// <param name="topN">Number of similar words to return.</param>
-    /// <returns>List of (word, similarity) pairs.</returns>
+    /// <returns>List of (word, similarity) tuples.</returns>
     public List<(string Word, double Similarity)> MostSimilar(string word, int topN = 10)
+        => WordVectorDocuments.MostSimilar(
+            _wordVectors ?? throw new InvalidOperationException("GloVeVectorizer has not been fitted."),
+            _lowercase ? word.ToLowerInvariant() : word, topN);
+
+    /// <summary>The options and fitted values, or null when it is not fitted or uses a tokenizer that cannot be saved.</summary>
+    internal GloVeVectorizerState? ToState()
     {
-        if (_wordVectors is null)
-            throw new InvalidOperationException("GloVeVectorizer has not been fitted.");
-
-        var normalizedWord = _lowercase ? word.ToLowerInvariant() : word;
-        var targetVector = _wordVectors.GetValueOrDefault(normalizedWord);
-        if (targetVector is null)
-            return new List<(string, double)>();
-
-        var similarities = new List<(string Word, double Similarity)>();
-
-        double normA = 0;
-        for (int i = 0; i < targetVector.Length; i++)
+        if (_wordVectors is null || _vocabulary is null || _tokenizer is not null || _advancedTokenizer is not null)
+            return null;
+        var words = _vocabulary.OrderBy(entry => entry.Value).Select(entry => entry.Key).ToArray();
+        return new GloVeVectorizerState
         {
-            normA += targetVector[i] * targetVector[i];
-        }
-        double sqrtNormA = Math.Sqrt(normA);
+            VectorSize = _vectorSize,
+            WindowSize = _windowSize,
+            MinCount = _minCount,
+            Epochs = _epochs,
+            LearningRate = _learningRate,
+            XMax = _xMax,
+            Alpha = _alpha,
+            Aggregation = _aggregation,
+            RandomState = _randomState,
+            Symmetric = _symmetric,
+            GradientClip = _gradientClip,
+            Words = words,
+            Vectors = words.Select(word => _wordVectors[word]).ToArray(),
+            DocumentFrequency = _documentFrequency,
+            Documents = _nDocs,
+            Lowercase = _lowercase,
+            StopWords = _stopWords?.OrderBy(word => word, StringComparer.Ordinal).ToArray(),
+        };
+    }
 
-        foreach (var kvp in _wordVectors)
-        {
-            if (kvp.Key == normalizedWord) continue;
-
-            double dot = 0, normB = 0;
-            for (int i = 0; i < targetVector.Length; i++)
-            {
-                dot += targetVector[i] * kvp.Value[i];
-                normB += kvp.Value[i] * kvp.Value[i];
-            }
-            double denomSim = sqrtNormA * Math.Sqrt(normB);
-            double similarity = denomSim > 1e-10 ? dot / denomSim : 0;
-            similarities.Add((kvp.Key, similarity));
-        }
-
-        return similarities.OrderByDescending(s => s.Similarity).Take(topN).ToList();
+    /// <summary>Restores a fitted vectorizer. Throws <see cref="ArgumentException"/> when the values don't fit together.</summary>
+    internal static GloVeVectorizer<T> FromState(GloVeVectorizerState state)
+    {
+        if (state is null) throw new ArgumentNullException(nameof(state));
+        var vectorizer = new GloVeVectorizer<T>(state.VectorSize, state.WindowSize, state.MinCount, state.Epochs,
+            state.LearningRate, state.XMax, state.Alpha, state.Aggregation, state.Lowercase, state.RandomState,
+            stopWords: state.StopWords is null ? null : new HashSet<string>(state.StopWords),
+            symmetric: state.Symmetric, gradientClip: state.GradientClip);
+        WordVectorDocuments.RequireWordTable(state.Words, state.Vectors, state.VectorSize);
+        WordVectorDocuments.RequireCounts(state.DocumentFrequency, state.Words.Length, "document frequencies");
+        vectorizer.SetFitted(state.Words, state.Vectors, state.DocumentFrequency, state.Documents);
+        return vectorizer;
     }
 }
