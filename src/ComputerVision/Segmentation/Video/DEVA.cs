@@ -1,4 +1,5 @@
-﻿using AiDotNet.LearningRateSchedulers;
+﻿using AiDotNet.Interfaces;
+using AiDotNet.LearningRateSchedulers;
 using System.IO;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
@@ -38,6 +39,16 @@ namespace AiDotNet.ComputerVision.Segmentation.Video;
 /// <para>
 /// <b>Reference:</b> Cheng et al., "Tracking Anything with Decoupled Video Segmentation", ICCV 2023.
 /// </para>
+/// <para>
+/// <b>Implementation:</b> the image-level model is Mask2Former on the shared network (R50 for
+/// <see cref="DEVAModelSize.Base"/>, R101 for <see cref="DEVAModelSize.Large"/>; a Swin backbone when
+/// <see cref="DEVAOptions.ChannelDimensions"/> is set). The temporal propagation model follows
+/// hkchengrex/Tracking-Anything-with-DEVA (built on XMem): a ResNet-50 key encoder to <c>layer3</c> with the key
+/// projection (key 64, shrinkage, selection), a ResNet-18 value encoder on image, mask and other objects fused with the
+/// 1/16 key features by a CBAM fusion block (value 512), the 64-channel sensory memory, the mask decoder, and memory
+/// reading with the anisotropic L2 affinity (top-k 30 at inference). <see cref="DEVAOptions.UseGroupNormalization"/>
+/// replaces the one BatchNorm outside the ResNets (CBAM's spatial attention) with GroupNorm.
+/// </para>
 /// </remarks>
 /// <example>
 /// <code>
@@ -74,60 +85,58 @@ namespace AiDotNet.ComputerVision.Segmentation.Video;
                 Phase = TrainingPhase.FineTuning,
                 Source = "Cheng et al. 2023, Sec. 4: main training uses a learning rate of 1e-5 for "
                         + "150,000 iterations.")]
-public partial class DEVA<T> : Common.VideoSegmentationBase<T>
+public partial class DEVA<T> : Common.VideoSegmentationBase<T>, ITrainingObjectiveProvider<T>, ITrainingInputContract
 {
     private readonly DEVAOptions _options;
 
-    #region Fields
     // Only DEVA's OWN configuration lives here. _height, _width, _channels, _numClasses,
     // _useNativeMode, _onnxModelPath, _onnxSession, _optimizer, _disposed and _encoderLayerEnd all
     // come from VideoSegmentationBase -> SegmentationModelBase.
-    private readonly DEVAModelSize _modelSize;
-    private readonly int[] _channelDims;
-    private readonly int _decoderDim;
-    private readonly int[] _depths;
-    private readonly double _dropRate;
-    #endregion
+    // The caller's loss argument, kept verbatim (including null) so the clone plan replays null rather than
+    // NeuralNetworkBase.LossFunction's resolved default: a clone then still trains the set-prediction loss.
+    private ILossFunction<T>? _lossFunction;
+    private Common.Mask2FormerNetwork<T>? _image;
 
-    #region Properties
-    // SupportsTraining, NumClasses, MaxTrackedObjects and SupportsStreaming are all inherited:
-    // SegmentationModelBase supplies the first two, and VideoSegmentationBase supplies the tracking
-    // limit (128, passed to its constructor below) and the streaming flag, which already defaults
-    // to true - exactly what the explicit interface implementations used to return.
+    // Draws the set-prediction loss's sampled points. The network shares this instance; as the model's own field it is part
+    // of the model's state, so a clone or a restored checkpoint continues the stream.
+    private Random? _trainingRandom;
+    private DEVAPropagationNetwork<T>? _propagation;
+    private bool _lazyShapesResolved;
+
     internal bool UseNativeMode => _useNativeMode;
-    internal DEVAModelSize ModelSize => _modelSize;
-    #endregion
+    internal DEVAModelSize ModelSize => _options.ModelSize;
 
-    #region Constructors
+    /// <summary>The image-level network, or null for custom layers or ONNX.</summary>
+    internal Common.Mask2FormerNetwork<T>? ImageNetwork => _image;
+
+    /// <summary>The temporal propagation network, or null for custom layers or ONNX.</summary>
+    internal DEVAPropagationNetwork<T>? PropagationNetwork => _propagation;
+
     /// <summary>
     /// Initializes DEVA in native (trainable) mode.
     /// </summary>
     /// <param name="architecture">Neural network architecture defining input dimensions.</param>
     /// <param name="optimizer">Gradient-based optimizer (default: AdamW).</param>
-    /// <param name="lossFunction">Loss function (default: <see cref="BinaryCrossEntropyWithLogitsLoss{T}"/> when <paramref name="numClasses"/> == 1; otherwise <see cref="CrossEntropyWithLogitsLoss{T}"/>).</param>
+    /// <param name="lossFunction">Loss function. When omitted the image-level model trains with the Mask2Former
+    /// set-prediction loss.</param>
     /// <param name="options">Optional model options.</param>
     /// <remarks>
     /// <para>
-    /// <b>For Beginners:</b> Creates a trainable DEVA model.
+    /// <b>For Beginners:</b> Creates a trainable DEVA model: an image segmentation model and a temporal propagation
+    /// model that carries its segments through a video.
     /// </para>
     /// </remarks>
     public DEVA(NeuralNetworkArchitecture<T> architecture,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null,
         DEVAOptions? options = null)
-        // DEVA's own loss default is preserved verbatim - the base would otherwise substitute plain
-        // CrossEntropyWithLogitsLoss, which is wrong for the single-mask (numClasses == 1) case.
-        // `optimizer` is passed straight through INCLUDING null; the base's CreateDefaultOptimizer()
-        // builds the same `new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this)` this used to inline,
-        // but lazily, which is the one thing a base-constructor argument cannot do.
         : base(architecture, optimizer, lossFunction ?? ((options ??= new DEVAOptions()).NumClasses == 1
             ? (ILossFunction<T>)new BinaryCrossEntropyWithLogitsLoss<T>()
             : new CrossEntropyWithLogitsLoss<T>()), (options ??= new DEVAOptions()).NumClasses, maxTrackedObjects: 128)
     {
         _options = options; Options = _options;
         _options.Validate();
-        _modelSize = _options.ModelSize; _dropRate = _options.DropRate;
-        (_channelDims, _depths, _decoderDim) = GetModelConfig(_options.ModelSize, _options);
+        _lossFunction = lossFunction;
         InitializeLayers();
     }
 
@@ -137,11 +146,6 @@ public partial class DEVA<T> : Common.VideoSegmentationBase<T>
     /// <param name="architecture">Neural network architecture defining input dimensions.</param>
     /// <param name="onnxModelPath">Path to the pre-trained ONNX model file.</param>
     /// <param name="options">Optional model options.</param>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> Loads a pre-trained DEVA from ONNX for inference.
-    /// </para>
-    /// </remarks>
     /// <exception cref="ArgumentException">Thrown if the ONNX model path is null or empty.</exception>
     /// <exception cref="FileNotFoundException">Thrown if the ONNX model file is not found.</exception>
     /// <exception cref="InvalidOperationException">Thrown if the ONNX runtime fails to load the model.</exception>
@@ -152,77 +156,191 @@ public partial class DEVA<T> : Common.VideoSegmentationBase<T>
     {
         _options = options; Options = _options;
         _options.Validate();
-        _modelSize = _options.ModelSize; _dropRate = _options.DropRate;
-        (_channelDims, _depths, _decoderDim) = GetModelConfig(_options.ModelSize, _options);
         InitializeLayers();
     }
-    #endregion
 
-    #region Public Methods
-    /// <summary>
-    /// Runs a forward pass to produce segmentation logits.
-    /// </summary>
-    /// <param name="input">The input tensor [C, H, W] or [B, C, H, W].</param>
-    /// <returns>Segmentation logits tensor.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> Pass an image to get a per-pixel class prediction map.
-    /// </para>
-    /// </remarks>
+    /// <inheritdoc />
     protected override Tensor<T> PredictCore(Tensor<T> input) => _useNativeMode ? Forward(input) : PredictOnnx(input);
 
-    /// <summary>
-    /// Performs one training step.
-    /// </summary>
-    /// <param name="input">The input tensor.</param>
-    /// <param name="expectedOutput">Ground-truth segmentation tensor.</param>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> Trains the model. Only available in native mode.
-    /// </para>
-    /// </remarks>
+    /// <summary>The native optimizer.</summary>
     /// <exception cref="InvalidOperationException">Thrown when called on an ONNX-mode model.</exception>
     protected override IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> GetOrCreateBaseOptimizer()
         => Optimizer ?? throw new InvalidOperationException("A native DEVA optimizer is not available in ONNX mode.");
 
-    #endregion
-
-    #region Private Methods
-    private static (int[] ChannelDims, int[] Depths, int DecoderDim) GetModelConfig(
-        DEVAModelSize modelSize,
-        DEVAOptions options)
+    /// <summary>
+    /// The paper configuration: Mask2Former (R50 for <see cref="DEVAModelSize.Base"/>, R101 for
+    /// <see cref="DEVAModelSize.Large"/>, 100 queries) as the image-level model, and DEVA's propagation model.
+    /// </summary>
+    internal static DEVAConfiguration PaperConfiguration(DEVAModelSize size, int classes, int channels = 3) => new()
     {
-        var defaults = modelSize switch
+        Image = new Common.Mask2FormerNetworkConfiguration
         {
-            DEVAModelSize.Base => (ChannelDims: new[] { 64, 128, 256, 512 }, Depths: new[] { 2, 2, 4, 2 }, DecoderDim: 256),
-            DEVAModelSize.Large => (ChannelDims: new[] { 128, 256, 512, 1024 }, Depths: new[] { 3, 4, 6, 3 }, DecoderDim: 256),
-            _ => (ChannelDims: new[] { 64, 128, 256, 512 }, Depths: new[] { 2, 2, 4, 2 }, DecoderDim: 256)
+            Backbone = Common.MultiScaleBackboneConfiguration.ResNet(size == DEVAModelSize.Large ? new[] { 3, 4, 23, 3 } : new[] { 3, 4, 6, 3 }, channels),
+            Classes = classes,
+        },
+        Propagation = new DEVAPropagationConfiguration { ImageChannels = channels },
+    };
+
+    /// <summary>
+    /// The configuration the options select: the paper configuration, with a Swin image backbone of
+    /// <see cref="DEVAOptions.ChannelDimensions"/> and <see cref="DEVAOptions.StageDepths"/> when given (heads of 32
+    /// channels, window 7) and the image model's width from <see cref="DEVAOptions.DecoderDimension"/>.
+    /// </summary>
+    private DEVAConfiguration Configuration()
+    {
+        // An override (reduced widths for tests) replaces the paper configuration; the options still apply on top.
+        var configuration = _options.ArchitectureOverride ?? PaperConfiguration(_options.ModelSize, _numClasses, _channels);
+        var image = configuration.Image with { Classes = _numClasses };
+        if (_options.ChannelDimensions is not null || _options.StageDepths is not null)
+        {
+            var channels = _options.ChannelDimensions?.ToArray() ?? new[] { 96, 192, 384, 768 };
+            var depths = _options.StageDepths?.ToArray() ?? new[] { 2, 2, 6, 2 };
+            if (channels.Length != 4 || channels.Any(v => v <= 0) || depths.Length != 4 || depths.Any(v => v <= 0))
+                throw new ArgumentException("DEVA ChannelDimensions and StageDepths must contain four positive values.");
+            for (int s = 1; s < 4; s++)
+                if (channels[s] != 2 * channels[s - 1])
+                    throw new ArgumentException("Each DEVA channel dimension must be twice the preceding stage (a Swin backbone).");
+            image = image with
+            {
+                Backbone = Common.MultiScaleBackboneConfiguration.Swin(channels[0], depths,
+                    channels.Select(c => Math.Max(1, c / 32)).ToArray(), 7, _height, _width, _options.DropRate, _channels),
+            };
+        }
+        if (_options.DecoderDimension is int dim)
+        {
+            if (dim <= 0 || dim % 8 != 0)
+                throw new ArgumentException("DEVA DecoderDimension must be a positive multiple of the 8 attention heads.");
+            image = image with { Dim = dim };
+        }
+        return configuration with
+        {
+            Image = image,
+            Propagation = configuration.Propagation with { GroupNormalization = _options.UseGroupNormalization, ImageChannels = _channels },
         };
-
-        int[] channelDims = options.ChannelDimensions?.ToArray() ?? defaults.ChannelDims;
-        int[] depths = options.StageDepths?.ToArray() ?? defaults.Depths;
-        int decoderDim = options.DecoderDimension ?? defaults.DecoderDim;
-
-        if (channelDims.Length != 4 || channelDims.Any(value => value <= 0))
-            throw new ArgumentException("DEVA ChannelDimensions must contain four positive values.", nameof(options));
-        if (depths.Length != 4 || depths.Any(value => value <= 0))
-            throw new ArgumentException("DEVA StageDepths must contain four positive values.", nameof(options));
-        if (decoderDim <= 0)
-            throw new ArgumentException("DEVA DecoderDimension must be positive.", nameof(options));
-
-        return (channelDims, depths, decoderDim);
     }
 
     /// <inheritdoc />
     protected override Tensor<T> Forward(Tensor<T> input)
     {
-        // The image-level segmentation network. (An earlier version added 1e-3 times the input's channel
-        // mean to the logits; that residual is not in Cheng et al. 2023 and is gone.)
         bool hasBatch = input.Rank == 4; if (!hasBatch) input = AddBatchDimension(input);
-        var features = input;
-        for (int i = 0; i < _encoderLayerEnd; i++) features = Layers[i].Forward(features);
-        for (int i = _encoderLayerEnd; i < Layers.Count; i++) features = Layers[i].Forward(features);
-        if (!hasBatch) features = RemoveBatchDimension(features); return features;
+        Tensor<T> output;
+        if (_image is null)
+        {
+            output = input;
+            foreach (var layer in Layers) output = layer.Forward(output);
+        }
+        else
+        {
+            var predictions = _image.Forward(input);
+            output = Common.Mask2FormerNetwork<T>.SemanticInference(Engine, predictions[predictions.Count - 1], input.Shape[2], input.Shape[3]);
+        }
+        if (!hasBatch) output = RemoveBatchDimension(output);
+        return output;
+    }
+
+    /// <inheritdoc />
+    public override Tensor<T> ForwardForTraining(Tensor<T> input) => Forward(input);
+
+    /// <inheritdoc />
+    /// <remarks>A loss configured after construction replaces the set-prediction objective, as the constructor's does.</remarks>
+    private protected override void OnLossFunctionConfigured(ILossFunction<T> lossFunction) => _lossFunction = lossFunction;
+
+    /// <summary>Trains the stage <see cref="DEVAOptions.TrainingStage"/> selects: the temporal propagation model on a
+    /// frame pair, or the image-level model with the Mask2Former set-prediction loss when no loss function was given.</summary>
+    protected override bool TryApplyLearningRule(Tensor<T> input, Tensor<T> expected)
+    {
+        if (TrainsPropagation)
+        {
+            TrainWithCustomObjective(input, expected, PropagationObjective, Optimizer);
+            return true;
+        }
+        if (!TrainsSetPredictionLoss) return false;
+        if (!_useNativeMode) throw new NotSupportedException("Training is not supported in ONNX inference mode.");
+        TrainWithCustomObjective(input, expected, SetPredictionLoss, Optimizer);
+        return true;
+    }
+
+    /// <summary>Whether Train runs the set-prediction loss (no loss function was given and the native network exists)
+    /// rather than the standard step on the configured loss.</summary>
+    private bool TrainsSetPredictionLoss => _lossFunction is null && _image is not null;
+
+    /// <summary>Whether Train updates the temporal propagation model (<see cref="DEVATrainingStage.TemporalPropagation"/>).</summary>
+    private bool TrainsPropagation => _options.TrainingStage == DEVATrainingStage.TemporalPropagation && _useNativeMode;
+
+    /// <summary>One frame pair: two frames <c>[2, C, H, W]</c> and their object masks <c>[2, O, H, W]</c>.</summary>
+    private void ValidateFramePair(Tensor<T> frames, Tensor<T> masks)
+    {
+        if (frames.Rank != 4 || frames.Shape[0] != 2 || frames.Shape[1] != _channels)
+            throw new ArgumentException($"Propagation training takes a frame pair [2, {_channels}, H, W]; got [{string.Join(", ", frames.Shape.ToArray())}].", nameof(frames));
+        if (masks.Rank != 4 || masks.Shape[0] != 2 || masks.Shape[1] < 1 || masks.Shape[2] != frames.Shape[2] || masks.Shape[3] != frames.Shape[3])
+            throw new ArgumentException($"Propagation training takes the objects' masks [2, O, {frames.Shape[2]}, {frames.Shape[3]}] with O >= 1; got [{string.Join(", ", masks.Shape.ToArray())}].", nameof(masks));
+    }
+
+    /// <summary>The model trains a supervised objective: the set-prediction loss against the semantic target.</summary>
+    TrainingObjectiveKind ITrainingObjectiveProvider<T>.TrainingObjectiveKind => TrainingObjectiveKind.Supervised;
+
+    /// <summary>The temporal propagation stage trains on frame pairs <c>[N, 2, C, H, W]</c>, which Predict (single
+    /// frames) does not take; the optimizer then scores it by the propagation objective.</summary>
+    bool ITrainingInputContract.TrainsOnPredictInputs => !TrainsPropagation;
+
+    /// <inheritdoc/>
+    Tensor<T> ITrainingObjectiveProvider<T>.ResolveTrainingTarget(Tensor<T> input, Tensor<T> proposedTarget) => proposedTarget;
+
+    /// <summary>The objective Train descends: the set-prediction loss, or the standard objective of the loss function
+    /// given to the constructor.</summary>
+    T ITrainingObjectiveProvider<T>.EvaluateTrainingObjective(Tensor<T> input, Tensor<T> target)
+        => Common.Mask2FormerNetwork<T>.EvaluateTrainingObjective(this, TrainsPropagation ? PropagationObjective : TrainsSetPredictionLoss ? SetPredictionLoss : null, input, target);
+
+    /// <summary>The propagation model's loss: of one frame pair <c>[2, C, H, W]</c> / <c>[2, O, H, W]</c>, or the mean
+    /// over a batch of pairs <c>[N, 2, C, H, W]</c> / <c>[N, 2, O, H, W]</c>.</summary>
+    private Tensor<T> PropagationObjective(Tensor<T> frames, Tensor<T> masks)
+    {
+        var propagation = _propagation ?? throw new InvalidOperationException("The native network is not initialized.");
+        if (frames.Rank == 4)
+        {
+            ValidateFramePair(frames, masks);
+            return propagation.PropagationLoss(frames, masks);
+        }
+        if (frames.Rank != 5 || masks.Rank != 5 || frames.Shape[0] != masks.Shape[0] || frames.Shape[0] < 1)
+            throw new ArgumentException($"Propagation training takes frame pairs [N, 2, C, H, W] with masks [N, 2, O, H, W]; got [{string.Join(", ", frames.Shape.ToArray())}] and [{string.Join(", ", masks.Shape.ToArray())}].", nameof(frames));
+        int n = frames.Shape[0];
+        var pairShape = frames.Shape.ToArray().Skip(1).ToArray();
+        var maskShape = masks.Shape.ToArray().Skip(1).ToArray();
+        Tensor<T>? total = null;
+        for (int i = 0; i < n; i++)
+        {
+            var pair = Engine.Reshape(Engine.TensorSlice(frames, new[] { i, 0, 0, 0, 0 }, new[] { 1 }.Concat(pairShape).ToArray()), pairShape);
+            var pairMasks = Engine.Reshape(Engine.TensorSlice(masks, new[] { i, 0, 0, 0, 0 }, new[] { 1 }.Concat(maskShape).ToArray()), maskShape);
+            ValidateFramePair(pair, pairMasks);
+            var loss = propagation.PropagationLoss(pair, pairMasks);
+            total = total is null ? loss : Engine.TensorAdd(total, loss);
+        }
+        if (total is null) throw new InvalidOperationException("No frame pair.");
+        return n == 1 ? total : Engine.TensorMultiplyScalar(total, NumOps.FromDouble(1.0 / n));
+    }
+
+    /// <summary>The image-level model's set-prediction loss of one training batch.</summary>
+    internal Tensor<T> SetPredictionLoss(Tensor<T> input, Tensor<T> expected)
+    {
+        var network = _image ?? throw new InvalidOperationException("The native network is not initialized.");
+        bool hasBatch = input.Rank == 4;
+        var batched = hasBatch ? input : AddBatchDimension(input);
+        var target = hasBatch ? expected : Engine.Reshape(expected, new[] { 1 }.Concat(expected.Shape.ToArray()).ToArray());
+        return Common.Mask2FormerNetwork<T>.SetPredictionLoss(Engine, network.Forward(batched), target, _numClasses, _options.IgnoreIndex,
+            network.TrainingRandom);
+    }
+
+    /// <summary>
+    /// One training step of the temporal propagation model on a frame pair: <paramref name="frames"/> <c>[2, C, H, W]</c>
+    /// and their object masks <paramref name="masks"/> <c>[2, O, H, W]</c>; frame 0's masks are propagated to frame 1.
+    /// </summary>
+    internal void TrainPropagation(Tensor<T> frames, Tensor<T> masks)
+    {
+        var propagation = _propagation ?? throw new InvalidOperationException("The native network is not initialized.");
+        ValidateFramePair(frames, masks);
+        SetTrainingMode(true);
+        TrainWithCustomObjective(frames, masks, propagation.PropagationLoss, Optimizer);
+        SetTrainingMode(false);
     }
 
     /// <inheritdoc />
@@ -243,49 +361,74 @@ public partial class DEVA<T> : Common.VideoSegmentationBase<T>
         if (!hasBatch) result = RemoveBatchDimension(result); return result;
     }
 
-    #endregion
-
-    #region Abstract Implementation
-    /// <summary>
-    /// Initializes the encoder and decoder layers.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> In native mode, builds the neural network layers.
-    /// In ONNX mode, no layers are created.
-    /// </para>
-    /// </remarks>
+    /// <summary>Builds the image-level model and the temporal propagation model.</summary>
     protected override void InitializeLayers()
     {
+        if (_options is null || _image is not null) return;
         if (!_useNativeMode) { ClearLayers(); return; }
+        Common.IMultiScaleBackbone<T>? supplied = null;
         if (Architecture.Layers != null && Architecture.Layers.Count > 0)
-        { Layers.AddRange(Architecture.Layers); _encoderLayerEnd = Architecture.Layers.Count / 2; }
-        else
         {
-            var encoderLayers = LayerHelper<T>.CreateDEVAEncoderLayers(
-                _channels, _height, _width, _channelDims, _depths, _dropRate,
-                _options.UseGroupNormalization).ToList();
-            _encoderLayerEnd = encoderLayers.Count; Layers.AddRange(encoderLayers);
-            int fH = _height / 32, fW = _width / 32;
-            var decoderLayers = LayerHelper<T>.CreateDEVADecoderLayers(_channelDims[^1], _decoderDim, _numClasses, fH, fW);
-            Layers.AddRange(decoderLayers);
+            if (Layers.Count > 0) return;
+            Layers.AddRange(Architecture.Layers);
+            if (!SuppliesBackbone(_options.CustomLayerRole))
+            {
+                _encoderLayerEnd = Architecture.Layers.Count / 2;
+                return;
+            }
+
+            supplied = SuppliedBackbone();
         }
+
+        var configuration = Configuration();
+        var layers = new List<LayerBase<T>>();
+        var trainingRandom = _trainingRandom = Tensors.Helpers.RandomHelper.CreateSeededRandom(_options.Seed ?? 42);
+        _image = new Common.Mask2FormerNetwork<T>(Engine, layers, configuration.Image, trainingRandom, supplied);
+        _encoderLayerEnd = Layers.Count + layers.Count;
+        _propagation = new DEVAPropagationNetwork<T>(Engine, layers, configuration.Propagation, trainingRandom);
+        Layers.AddRange(layers);
     }
 
-    // UpdateParameters re-sliced the flat vector across Layers by hand -- the base walks
-    // exactly the same enumeration, so this said nothing the base does not already say.
+    /// <summary>Registers the image model's deformable encoder layers, which are parameter modules rather than layers.</summary>
+    protected override void RegisterComponents()
+    {
+        base.RegisterComponents();
+        RegisterParameterComponent("deva-image-pixel-decoder-encoder", new DelegatingCvParameterModule<T>(EncoderParameterSources));
+    }
+
+    private IEnumerable<AiDotNet.Interfaces.IParameterSource<T>?> EncoderParameterSources()
+        => _image is null ? Enumerable.Empty<AiDotNet.Interfaces.IParameterSource<T>?>() : _image.PixelDecoder.EncoderLayers;
+
+    /// <summary>Resolves the lazy layers through real forwards of both networks: neither is a sequential layer chain.</summary>
+    protected override void ResolveLazyLayerShapes()
+    {
+        if (_lazyShapesResolved) return;
+        if (_image is null || _propagation is null) { base.ResolveLazyLayerShapes(); return; }
+        using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
+        using (InferenceMode.Enter())
+        {
+            var image = new Tensor<T>(new[] { 1, _channels, _height, _width });
+            _image.Forward(image);
+            var frame = _propagation.EncodeKey(image);
+            var c = _propagation.Configuration;
+            var hidden = new Tensor<T>(new[] { 1, c.HiddenDim, frame.Height, frame.Width });
+            var (values, reinforced) = _propagation.EncodeValue(frame, new Tensor<T>(new[] { 1, _height, _width }), hidden);
+            _propagation.Decode(frame, values, reinforced);
+        }
+        _lazyShapesResolved = true;
+    }
+
+    /// <inheritdoc />
+    public override Dictionary<string, Tensor<T>> GetNamedLayerActivations(Tensor<T> input)
+        => _image is null ? base.GetNamedLayerActivations(input) : ObservedLayerActivations(input.Rank == 4 ? input : AddBatchDimension(input));
+
     /// <summary>
     /// Collects metadata describing this model's configuration.
     /// </summary>
     /// <returns>Model metadata.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> Returns a summary for saving or display.
-    /// </para>
-    /// </remarks>
     public override ModelMetadata<T> GetModelMetadata() => new()
     {
-        AdditionalInfo = new Dictionary<string, object> { { "ModelName", "DEVA" }, { "InputHeight", _height }, { "InputWidth", _width }, { "NumClasses", _numClasses }, { "ModelSize", _modelSize.ToString() }, { "UseNativeMode", _useNativeMode }, { "NumLayers", Layers.Count } },
+        AdditionalInfo = new Dictionary<string, object> { { "ModelName", "DEVA" }, { "InputHeight", _height }, { "InputWidth", _width }, { "NumClasses", _numClasses }, { "ModelSize", _options.ModelSize.ToString() }, { "UseNativeMode", _useNativeMode }, { "NumLayers", Layers.Count } },
         ModelDataProvider = () => SerializeForMetadata()
     };
 
@@ -306,19 +449,22 @@ public partial class DEVA<T> : Common.VideoSegmentationBase<T>
         return null;
     }
 
-    #endregion
-
     #region IVideoSegmentation Implementation
-    // DEVA (Cheng et al. 2023) decouples the task: the network above is the image-level segmentation model,
-    // and a class-agnostic temporal propagation (XMem-style memory reading) carries the tracked segments from
-    // frame to frame. Every MergeEvery frames the two are integrated: propagated and new segments are
-    // associated by IoU, matched pairs merge, new segments start new objects, and segments unmatched for
-    // MaxMissedMerges integrations are deleted. The frame counter, tracked-id list and initialized flag live
-    // on VideoSegmentationBase.
+    // DEVA (Cheng et al. 2023) decouples the task: the image-level model segments each frame, and the class-agnostic
+    // temporal propagation model (XMem-style memory reading with the anisotropic L2 affinity, a sensory memory and a
+    // mask decoder) carries the tracked segments from frame to frame. Every MergeEvery frames the two are integrated:
+    // propagated and new segments are associated by IoU, matched pairs merge, new segments start new objects, and
+    // segments unmatched for MaxMissedMerges integrations are deleted. The frame counter, tracked-id list and
+    // initialized flag live on VideoSegmentationBase. In ONNX mode the exported network's output stands in for both
+    // models: its features are the memory key and the masks themselves are the memory values.
     [Scratch]
     private readonly List<Tensor<T>> _memoryKeys = [];
     [Scratch]
+    private readonly List<Tensor<T>> _memoryShrinkage = [];
+    [Scratch]
     private readonly List<Tensor<T>> _memoryValues = [];
+    [Scratch]
+    private Tensor<T>? _hidden;
     private List<int> _objectIds = [];
     private List<int> _missedMerges = [];
     private int _nextObjectId = 1;
@@ -327,33 +473,32 @@ public partial class DEVA<T> : Common.VideoSegmentationBase<T>
     [Scratch]
     private readonly Dictionary<int, Tensor<T>> _corrections = [];
 
+    /// <summary>Memory value rows per object: the propagation model's value width, or 1 in ONNX mode.</summary>
+    private int ValueRows => _propagation?.Configuration.ValueDim ?? 1;
+
     /// <summary>
-    /// Runs the network once on <paramref name="frame"/>, returning the memory key (the encoder features,
-    /// <c>[Ck, h*w]</c>, or the ONNX output) and the image-level logits <c>[K, h, w]</c>.
+    /// Runs both models once on <paramref name="frame"/>: the propagation model's key-encoder features (null in ONNX
+    /// mode), the memory key <c>[Ck, h*w]</c> and the image-level scores <c>[K, H, W]</c>.
     /// </summary>
-    private (Tensor<T> Key, Tensor<T> Logits, int Height, int Width) EncodeFrame(Tensor<T> frame)
+    private (DEVAFrameFeatures<T>? Features, Tensor<T> Key, Tensor<T> Logits, int Height, int Width) EncodeFrame(Tensor<T> frame)
     {
         if (frame is null) throw new ArgumentNullException(nameof(frame));
         var batched = frame.Rank == 4 ? frame : AddBatchDimension(frame);
         using var noGrad = new NoGradScope<T>();
-        Tensor<T> key, logits;
-        if (_useNativeMode)
+        if (_useNativeMode && _image is not null && _propagation is not null)
         {
-            var features = batched;
-            for (int i = 0; i < _encoderLayerEnd; i++) features = Layers[i].Forward(features);
-            key = features;
-            for (int i = _encoderLayerEnd; i < Layers.Count; i++) features = Layers[i].Forward(features);
-            logits = features;
-        }
-        else
-        {
-            logits = PredictOnnx(batched);
-            key = logits;
+            var scores = Forward(batched);
+            var features = _propagation.EncodeKey(batched);
+            int h = features.Height, w = features.Width;
+            var key = Engine.Reshape(features.Key, new[] { features.Key.Shape[1], h * w });
+            return (features, key, Engine.Reshape(scores, new[] { scores.Shape[1], scores.Shape[2], scores.Shape[3] }), h, w);
         }
 
-        int ck = key.Shape[1], h = key.Shape[2], w = key.Shape[3];
-        var unbatchedLogits = Engine.Reshape(logits, new[] { logits.Shape[1], logits.Shape[2], logits.Shape[3] });
-        return (Engine.Reshape(key, new[] { ck, h * w }), unbatchedLogits, h, w);
+        var logits = _useNativeMode ? Forward(batched) : PredictOnnx(batched);
+        if (logits.Rank == 3) logits = AddBatchDimension(logits);
+        int ck = logits.Shape[1], kh = logits.Shape[2], kw = logits.Shape[3];
+        var unbatched = Engine.Reshape(logits, new[] { ck, kh, kw });
+        return (null, Engine.Reshape(logits, new[] { ck, kh * kw }), unbatched, kh, kw);
     }
 
     /// <inheritdoc/>
@@ -365,34 +510,63 @@ public partial class DEVA<T> : Common.VideoSegmentationBase<T>
             throw new ArgumentException($"Give one mask per object ({objectIds.Length}).", nameof(masks));
         _maskHeight = objectMasks.Shape[1];
         _maskWidth = objectMasks.Shape[2];
-        var (key, _, h, w) = EncodeFrame(frame);
+        var encoded = EncodeFrame(frame);
         _memoryKeys.Clear();
+        _memoryShrinkage.Clear();
         _memoryValues.Clear();
         _corrections.Clear();
+        _hidden = null;
         _objectIds = objectIds.ToList();
         _missedMerges = objectIds.Select(_ => 0).ToList();
         _nextObjectId = objectIds.Length == 0 ? 1 : objectIds.Max() + 1;
-        AddToMemory(key, objectMasks, h, w);
+        AddToMemory(encoded.Features, encoded.Key, objectMasks, encoded.Height, encoded.Width);
     }
 
-    /// <summary>Stores a frame's key and its object masks, downsampled to the key grid, in the working memory.</summary>
-    private void AddToMemory(Tensor<T> key, Tensor<T> objectMasks, int h, int w)
+    /// <summary>
+    /// Stores a frame in the working memory: its key, shrinkage and the value encoder's values of the object masks
+    /// (which also reinforce the sensory memory); in ONNX mode the masks downsampled to the key grid.
+    /// </summary>
+    private void AddToMemory(DEVAFrameFeatures<T>? features, Tensor<T> key, Tensor<T> objectMasks, int h, int w)
     {
         int o = objectMasks.Shape[0];
-        var values = Common.VideoTrackingOps.Resize(objectMasks, h, w, InterpolateMode.Area);
-        _memoryKeys.Add(key);
-        _memoryValues.Add(Engine.Reshape(values, new[] { o, h * w }));
+        using var noGrad = new NoGradScope<T>();
+        if (features is not null && _propagation is not null)
+        {
+            var c = _propagation.Configuration;
+            _hidden ??= new Tensor<T>(new[] { o, c.HiddenDim, h, w });
+            Tensor<T> values;
+            if (o > 0)
+            {
+                var masks = Common.VideoTrackingOps.Resize(objectMasks, features.Image.Shape[2], features.Image.Shape[3], InterpolateMode.Bilinear);
+                (values, _hidden) = _propagation.EncodeValue(features, masks, _hidden);
+                values = Engine.Reshape(values, new[] { o * c.ValueDim, h * w });
+            }
+            else
+            {
+                values = new Tensor<T>(new[] { 0, h * w });
+            }
+            _memoryKeys.Add(key);
+            _memoryShrinkage.Add(Engine.Reshape(features.Shrinkage, new[] { 1, h * w }));
+            _memoryValues.Add(values);
+        }
+        else
+        {
+            var values = Common.VideoTrackingOps.Resize(objectMasks, h, w, InterpolateMode.Area);
+            _memoryKeys.Add(key);
+            _memoryValues.Add(Engine.Reshape(values, new[] { o, h * w }));
+        }
+
         // T_max frames at most; the first frame (the user's annotation) is never dropped.
         if (_memoryKeys.Count > _options.MaxMemoryFrames && _memoryKeys.Count > 1)
         {
             _memoryKeys.RemoveAt(1);
             _memoryValues.RemoveAt(1);
+            if (_memoryShrinkage.Count > 1) _memoryShrinkage.RemoveAt(1);
         }
     }
 
     /// <summary>
-    /// XMem memory reading (see <see cref="Common.VideoTrackingOps.ReadMemory{T}"/>): the top-k softmax over the
-    /// negative squared L2 key distances, read out through the memory values.
+    /// Plain-L2 memory reading (see <see cref="Common.VideoTrackingOps.ReadMemory{T}"/>), the ONNX-mode readout.
     /// </summary>
     /// <returns>Object probabilities <c>[O, h*w]</c> read from the memory values.</returns>
     internal static Tensor<T> ReadMemory(Tensor<T> memoryKeys, Tensor<T> memoryValues, Tensor<T> queryKey, int topK)
@@ -423,20 +597,37 @@ public partial class DEVA<T> : Common.VideoSegmentationBase<T>
     protected override VideoSegmentationResult<T> PropagateToFrameInternal(Tensor<T> frame, int frameIndex)
     {
         _options.Validate();
-        var (key, logits, h, w) = EncodeFrame(frame);
+        var (features, key, logits, h, w) = EncodeFrame(frame);
         int hm = _maskHeight, wm = _maskWidth;
         int o = _objectIds.Count;
         using var noGrad = new NoGradScope<T>();
 
-        // Temporal propagation: memory reading, soft aggregation, upsampling to the mask grid.
+        // Temporal propagation: memory reading, (the mask decoder,) soft aggregation, resizing to the mask grid.
         Tensor<T> probabilities;
+        Tensor<T>? nextHidden = null;
         if (o > 0)
         {
-            var read = ReadMemory(
-                Engine.TensorConcatenate(_memoryKeys.ToArray(), 1), Engine.TensorConcatenate(_memoryValues.ToArray(), 1),
-                key, _options.MemoryTopK);
-            var aggregated = Common.VideoTrackingOps.Resize(AggregateLogits(read, h, w), hm, wm, InterpolateMode.Bilinear);
-            var softmax = Engine.TensorSoftmax(aggregated, 0);
+            Tensor<T> aggregated;
+            if (features is not null && _propagation is not null && _hidden is not null)
+            {
+                var c = _propagation.Configuration;
+                var read = _propagation.ReadMemory(Engine.TensorConcatenate(_memoryKeys.ToArray(), 1),
+                    Engine.TensorConcatenate(_memoryShrinkage.ToArray(), 1), Engine.TensorConcatenate(_memoryValues.ToArray(), 1),
+                    features, _options.MemoryTopK);
+                var (objectLogits, hidden) = _propagation.Decode(features, Engine.Reshape(read, new[] { o, c.ValueDim, h, w }), _hidden);
+                // Committed only once the frame's corrections are validated, so a rejected call leaves the state as it was.
+                nextHidden = hidden;
+                int height = objectLogits.Shape[1], width = objectLogits.Shape[2];
+                aggregated = AggregateLogits(Engine.Reshape(Engine.Sigmoid(objectLogits), new[] { o, height * width }), height, width);
+            }
+            else
+            {
+                var read = ReadMemory(
+                    Engine.TensorConcatenate(_memoryKeys.ToArray(), 1), Engine.TensorConcatenate(_memoryValues.ToArray(), 1),
+                    key, _options.MemoryTopK);
+                aggregated = AggregateLogits(read, h, w);
+            }
+            var softmax = Engine.TensorSoftmax(Common.VideoTrackingOps.Resize(aggregated, hm, wm, InterpolateMode.Bilinear), 0);
             probabilities = Engine.TensorSlice(softmax, new[] { 1, 0, 0 }, new[] { o, hm, wm });
         }
         else
@@ -446,6 +637,7 @@ public partial class DEVA<T> : Common.VideoSegmentationBase<T>
 
         bool merge = _options.MergeEvery > 0 && frameIndex % _options.MergeEvery == 0;
         var corrected = ApplyCorrections(ref probabilities);
+        if (nextHidden is not null) _hidden = nextHidden;
         if (merge)
         {
             probabilities = Integrate(probabilities, logits, corrected);
@@ -454,7 +646,7 @@ public partial class DEVA<T> : Common.VideoSegmentationBase<T>
         if (merge || corrected.Count > 0)
         {
             RemapMemory();
-            AddToMemory(key, probabilities, h, w);
+            AddToMemory(features, key, probabilities, h, w);
         }
 
         _trackedObjectIds = [.. _objectIds];
@@ -504,27 +696,39 @@ public partial class DEVA<T> : Common.VideoSegmentationBase<T>
     // Row of each current object in the memory values: its previous row, or -1 for a new object.
     private int[] _memoryRows = Array.Empty<int>();
 
-    /// <summary>Rewrites every memory frame's values for the current object list (new objects read zeros).</summary>
+    /// <summary>
+    /// Rewrites every memory frame's values, and the sensory memory, for the current object list (new objects read
+    /// zeros). Each object owns <see cref="ValueRows"/> consecutive value rows.
+    /// </summary>
     private void RemapMemory()
     {
-        if (_memoryRows.Length == 0 && _memoryValues.Count > 0 && _memoryValues[0].Shape[0] == _objectIds.Count) return;
-        int o = _objectIds.Count;
+        int o = _objectIds.Count, group = ValueRows;
+        if (_memoryRows.Length == 0 && _memoryValues.Count > 0 && _memoryValues[0].Shape[0] == o * group) return;
         for (int f = 0; f < _memoryValues.Count; f++)
+            _memoryValues[f] = RemapRows(_memoryValues[f], group);
+        if (_hidden is not null)
         {
-            var values = _memoryValues[f];
-            int m = values.Shape[1];
-            var rows = new Tensor<T>[o];
-            for (int i = 0; i < o; i++)
-            {
-                rows[i] = i < _memoryRows.Length && _memoryRows[i] >= 0
-                    ? Engine.TensorSlice(values, new[] { _memoryRows[i], 0 }, new[] { 1, m })
-                    : new Tensor<T>(new[] { 1, m });
-            }
-
-            _memoryValues[f] = o == 0 ? new Tensor<T>(new[] { 0, m }) : Engine.TensorConcatenate(rows, 0);
+            int d = _hidden.Shape[1], h = _hidden.Shape[2], w = _hidden.Shape[3];
+            var flat = RemapRows(Engine.Reshape(_hidden, new[] { _hidden.Shape[0], d * h * w }), 1);
+            _hidden = Engine.Reshape(flat, new[] { o, d, h, w });
         }
 
         _memoryRows = Array.Empty<int>();
+    }
+
+    /// <summary>The rows of <paramref name="values"/> <c>[O * group, M]</c> for the current objects, zeros for new ones.</summary>
+    private Tensor<T> RemapRows(Tensor<T> values, int group)
+    {
+        int o = _objectIds.Count, m = values.Shape[1];
+        if (o == 0) return new Tensor<T>(new[] { 0, m });
+        var rows = new Tensor<T>[o];
+        for (int i = 0; i < o; i++)
+        {
+            rows[i] = i < _memoryRows.Length && _memoryRows[i] >= 0
+                ? Engine.TensorSlice(values, new[] { _memoryRows[i] * group, 0 }, new[] { group, m })
+                : new Tensor<T>(new[] { group, m });
+        }
+        return Engine.TensorConcatenate(rows, 0);
     }
 
     /// <summary>
@@ -644,7 +848,8 @@ public partial class DEVA<T> : Common.VideoSegmentationBase<T>
         Tensor<int> candidates;
         if (k == 1)
         {
-            candidates = Engine.TensorGreaterThan(flat, NumOps.Zero).Cast<int>();
+            // Native scores are probabilities (semantic inference); ONNX outputs are logits.
+            candidates = Engine.TensorGreaterThan(flat, _image is null ? NumOps.Zero : NumOps.FromDouble(0.5)).Cast<int>();
         }
         else
         {
@@ -722,7 +927,9 @@ public partial class DEVA<T> : Common.VideoSegmentationBase<T>
     protected override void ResetTrackingInternal()
     {
         _memoryKeys.Clear();
+        _memoryShrinkage.Clear();
         _memoryValues.Clear();
+        _hidden = null;
         _objectIds = [];
         _missedMerges = [];
         _memoryRows = Array.Empty<int>();
@@ -730,4 +937,385 @@ public partial class DEVA<T> : Common.VideoSegmentationBase<T>
         _corrections.Clear();
     }
     #endregion
+}
+
+/// <summary>
+/// DEVA's configuration: the image-level model (Mask2Former on the shared network) and the class-agnostic temporal
+/// propagation model.
+/// </summary>
+internal sealed record DEVAConfiguration
+{
+    public Common.Mask2FormerNetworkConfiguration Image { get; init; } = new();
+
+    public DEVAPropagationConfiguration Propagation { get; init; } = new();
+
+    public long ParameterCount() => Image.ParameterCount() + Propagation.ParameterCount();
+
+    public long BatchNormStatistics() => Image.BatchNormStatistics() + Propagation.BatchNormStatistics();
+}
+
+/// <summary>
+/// DEVA's temporal propagation model (hkchengrex/Tracking-Anything-with-DEVA, <c>deva/model/network.py</c>, built on
+/// XMem): a ResNet-50 key encoder up to <c>layer3</c> (f4, f8, f16), the key projection (key, shrinkage, selection), a
+/// ResNet-18 value encoder on image + mask + other objects (5 channels) up to <c>layer3</c> fused with f16 (CBAM
+/// fusion block), the sensory memory (64 channels, GRU-style updates) and the mask decoder (fusion block, two
+/// upsampling blocks, 3x3 prediction). Key 64, value 512.
+/// </summary>
+internal sealed record DEVAPropagationConfiguration
+{
+    public ResNetVariant KeyEncoder { get; init; } = ResNetVariant.ResNet50;
+
+    public ResNetVariant ValueEncoder { get; init; } = ResNetVariant.ResNet18;
+
+    /// <summary>The image's channel count: the key encoder reads the image, the value encoder the image and two mask
+    /// channels (the object's mask and the other objects' combined mask).</summary>
+    public int ImageChannels { get; init; } = 3;
+
+    public int KeyDim { get; init; } = 64;
+
+    public int ValueDim { get; init; } = 512;
+
+    /// <summary>GroupNorm instead of CBAM's spatial-attention BatchNorm (<see cref="DEVAOptions.UseGroupNormalization"/>),
+    /// for single-frame training batches; the reference uses BatchNorm.</summary>
+    public bool GroupNormalization { get; init; }
+
+    public int HiddenDim { get; init; } = 64;
+
+    /// <summary>The decoder's fusion width at 1/16 (XMem: 512).</summary>
+    public int DecoderDim { get; init; } = 512;
+
+    /// <summary>The upsampling blocks' width (XMem: 256).</summary>
+    public int UpDim { get; init; } = 256;
+
+    /// <summary>The key encoder's f4, f8 and f16 widths.</summary>
+    public int[] KeyChannels => Truncated(KeyEncoder).Channels;
+
+    /// <summary>The value encoder's <c>layer3</c> width.</summary>
+    public int ValueChannels => Truncated(ValueEncoder).Channels[2];
+
+    public long ParameterCount()
+    {
+        int[] f = KeyChannels;
+        long total = Truncated(KeyEncoder).Parameters(ImageChannels) + Truncated(ValueEncoder).Parameters(ImageChannels + 2);
+        total += 2 * Conv(f[2], KeyDim, 3) + Conv(f[2], 1, 3);                                        // key projection
+        total += FusionBlock(f[2], ValueChannels, ValueDim, ValueDim) + Conv(ValueDim + HiddenDim, 3 * HiddenDim, 3); // value encoder
+        total += FusionBlock(f[2], ValueDim + HiddenDim, DecoderDim, DecoderDim);                     // decoder
+        total += Conv(DecoderDim, UpDim, 1) + Conv(UpDim, UpDim, 1) + Conv(UpDim + 1, UpDim, 1) + Conv(UpDim + HiddenDim, 3 * HiddenDim, 3);
+        total += Conv(f[1], DecoderDim, 3) + ResBlock(DecoderDim, UpDim) + Conv(f[0], UpDim, 3) + ResBlock(UpDim, UpDim);
+        return total + Conv(UpDim, 1, 3);
+    }
+
+    /// <summary>BatchNorm running statistics (PyTorch buffers, in the library layers' parameter vector).</summary>
+    public long BatchNormStatistics()
+        => Truncated(KeyEncoder).BatchNormStatistics + Truncated(ValueEncoder).BatchNormStatistics + (GroupNormalization ? 0 : 2 * 2);
+
+    internal static long Conv(long input, long output, int kernel, bool bias = true) => input * output * kernel * kernel + (bias ? output : 0);
+
+    internal static long ResBlock(long input, long output)
+        => Conv(input, output, 3) + Conv(output, output, 3) + (input == output ? 0 : Conv(input, output, 3));
+
+    internal static long Cbam(long c)
+    {
+        long r = Math.Max(1, c / 16);
+        return (c * r + r) + (r * c + c) + 2 * 49 + 2;
+    }
+
+    internal static long FusionBlock(long x, long g, long mid, long output) => ResBlock(x + g, mid) + Cbam(mid) + ResBlock(mid, output);
+
+    private static (int[] Channels, Func<int, long> Parameters, long BatchNormStatistics) Truncated(ResNetVariant variant)
+    {
+        var blocks = ResNetTrunkConfiguration.BlockCountsOf(variant);
+        bool bottleneck = variant is not (ResNetVariant.ResNet18 or ResNetVariant.ResNet34);
+        int expansion = bottleneck ? 4 : 1;
+        var widths = new[] { 64, 128, 256 };
+        long layers = 0, norms = 64, inputs = 64;
+        for (int s = 0; s < 3; s++)
+        {
+            long w = widths[s], o = expansion * w;
+            for (int b = 0; b < blocks[s]; b++)
+            {
+                layers += bottleneck ? inputs * w + 9 * w * w + w * o : 9 * inputs * w + 9 * w * o;
+                norms += bottleneck ? 2 * w + o : w + o;
+                if (b == 0 && (s > 0 || inputs != o))
+                {
+                    layers += inputs * o;
+                    norms += o;
+                }
+                inputs = o;
+            }
+        }
+        long body = layers + 2 * norms;
+        return (widths.Select(w => w * expansion).ToArray(), channels => channels * 64L * 49 + body, 2 * norms);
+    }
+}
+
+/// <summary>One frame through the propagation model's key encoder: its features, key, shrinkage and selection.</summary>
+internal sealed record DEVAFrameFeatures<T>(Tensor<T> Image, Tensor<T> F4, Tensor<T> F8, Tensor<T> F16,
+    Tensor<T> Key, Tensor<T> Shrinkage, Tensor<T> Selection)
+{
+    public int Height => F16.Shape[2];
+
+    public int Width => F16.Shape[3];
+}
+
+/// <summary>DEVA's temporal propagation network (see <see cref="DEVAPropagationConfiguration"/>).</summary>
+internal sealed class DEVAPropagationNetwork<T>
+{
+    private readonly IEngine _engine;
+    private readonly AiDotNet.ComputerVision.Detection.Backbones.ResNet<T> _keyEncoder;
+    private readonly AiDotNet.ComputerVision.Detection.Backbones.ResNet<T> _valueEncoder;
+    private readonly ConvolutionalLayer<T> _keyProjection;
+    private readonly ConvolutionalLayer<T> _shrinkageProjection;
+    private readonly ConvolutionalLayer<T> _selectionProjection;
+    private readonly FusionBlock _valueFuser;
+    private readonly ConvolutionalLayer<T> _hiddenReinforce;
+    private readonly FusionBlock _decoderFuser;
+    private readonly ConvolutionalLayer<T> _g16;
+    private readonly ConvolutionalLayer<T> _g8;
+    private readonly ConvolutionalLayer<T> _g4;
+    private readonly ConvolutionalLayer<T> _hiddenUpdate;
+    private readonly ConvolutionalLayer<T> _skip8;
+    private readonly ResBlock _up8;
+    private readonly ConvolutionalLayer<T> _skip4;
+    private readonly ResBlock _up4;
+    private readonly ConvolutionalLayer<T> _prediction;
+
+    /// <param name="random">The owner's seeded stream, which seeds the key and value encoders' initialization.</param>
+    public DEVAPropagationNetwork(IEngine engine, List<LayerBase<T>> layers, DEVAPropagationConfiguration c, Random random)
+    {
+        _engine = engine;
+        Configuration = c;
+        TLayer Own<TLayer>(TLayer layer) where TLayer : LayerBase<T>
+        {
+            layers.Add(layer);
+            return layer;
+        }
+        ConvolutionalLayer<T> Conv(int input, int output, int kernel, bool bias = true)
+            => Own(ConvolutionalLayer<T>.WithInputDepth(input, output, kernel, 1, kernel / 2,
+                biasMode: bias ? Enums.BiasMode.Auto : Enums.BiasMode.Never));
+        ResBlock Res(int input, int output)
+            => new(Conv(input, output, 3), Conv(output, output, 3), input == output ? null : Conv(input, output, 3));
+        FusionBlock Fusion(int x, int g, int mid, int output)
+        {
+            var block1 = Res(x + g, mid);
+            int r = Math.Max(1, mid / 16);
+            var gate1 = Own(new DenseLayer<T>(r, (IActivationFunction<T>)new AiDotNet.ActivationFunctions.ReLUActivation<T>()));
+            var gate2 = Own(new DenseLayer<T>(mid));
+            var spatial = Conv(2, 1, 7, bias: false);
+            LayerBase<T> spatialNorm = c.GroupNormalization
+                ? Own(new GroupNormalizationLayer<T>(1, 1, 1e-5))
+                : Own(new BatchNormalizationLayer<T>(1, 1e-5, 0.99));
+            return new FusionBlock(block1, gate1, gate2, spatial, spatialNorm, Res(mid, output));
+        }
+
+        // The encoders are nested models: left unseeded, their construction initialized the trunks (and reset the
+        // layer seed scope the convolutions after them draw from) from an unseeded generator, so two builds of a
+        // seeded DEVA differed. They draw their seeds from the owner's seeded stream, as the image model's backbone does.
+        _keyEncoder = new AiDotNet.ComputerVision.Detection.Backbones.ResNet<T>(
+            new AiDotNet.ComputerVision.Detection.Backbones.ResNetBackboneOptions { Variant = c.KeyEncoder, InChannels = c.ImageChannels, Seed = random.Next() });
+        layers.AddRange(_keyEncoder.Trunk.LayersThrough(3));
+        _valueEncoder = new AiDotNet.ComputerVision.Detection.Backbones.ResNet<T>(
+            new AiDotNet.ComputerVision.Detection.Backbones.ResNetBackboneOptions { Variant = c.ValueEncoder, InChannels = c.ImageChannels + 2, Seed = random.Next() });
+        layers.AddRange(_valueEncoder.Trunk.LayersThrough(3));
+
+        int[] f = c.KeyChannels;
+        _keyProjection = Conv(f[2], c.KeyDim, 3);
+        _shrinkageProjection = Conv(f[2], 1, 3);
+        _selectionProjection = Conv(f[2], c.KeyDim, 3);
+        _valueFuser = Fusion(f[2], c.ValueChannels, c.ValueDim, c.ValueDim);
+        _hiddenReinforce = Conv(c.ValueDim + c.HiddenDim, 3 * c.HiddenDim, 3);
+        _decoderFuser = Fusion(f[2], c.ValueDim + c.HiddenDim, c.DecoderDim, c.DecoderDim);
+        _g16 = Conv(c.DecoderDim, c.UpDim, 1);
+        _g8 = Conv(c.UpDim, c.UpDim, 1);
+        _g4 = Conv(c.UpDim + 1, c.UpDim, 1);
+        _hiddenUpdate = Conv(c.UpDim + c.HiddenDim, 3 * c.HiddenDim, 3);
+        _skip8 = Conv(f[1], c.DecoderDim, 3);
+        _up8 = Res(c.DecoderDim, c.UpDim);
+        _skip4 = Conv(f[0], c.UpDim, 3);
+        _up4 = Res(c.UpDim, c.UpDim);
+        _prediction = Conv(c.UpDim, 1, 3);
+    }
+
+    public DEVAPropagationConfiguration Configuration { get; }
+
+    /// <summary>The key encoder and key projection on a frame <c>[1, C, H, W]</c>.</summary>
+    public DEVAFrameFeatures<T> EncodeKey(Tensor<T> image)
+    {
+        var features = _keyEncoder.Trunk.Forward(image, 3);
+        var f16 = features[2];
+        var shrinkage = _engine.TensorAddScalar(_engine.TensorSquare(_shrinkageProjection.Forward(f16)), MathHelper.GetNumericOperations<T>().One);
+        var selection = _engine.Sigmoid(_selectionProjection.Forward(f16));
+        return new DEVAFrameFeatures<T>(image, features[0], features[1], f16, _keyProjection.Forward(f16), shrinkage, selection);
+    }
+
+    /// <summary>
+    /// The value encoder on the frame and its object masks <c>[O, H, W]</c> (at the frame's size): the memory values
+    /// <c>[O, Cv, h, w]</c> and the reinforced sensory memory <c>[O, Ch, h, w]</c>.
+    /// </summary>
+    public (Tensor<T> Values, Tensor<T> Hidden) EncodeValue(DEVAFrameFeatures<T> frame, Tensor<T> masks, Tensor<T> hidden)
+    {
+        int o = masks.Shape[0], height = masks.Shape[1], width = masks.Shape[2];
+        var mask = _engine.Reshape(masks, new[] { o, 1, height, width });
+        var all = _engine.TensorBroadcastTo(_engine.ReduceSum(mask, new[] { 0 }, true), mask.Shape.ToArray());
+        var others = _engine.TensorSubtract(all, mask);
+        var input = _engine.TensorConcatenate(new[] { PerObject(frame.Image, o), mask, others }, 1);    // [O, C + 2, H, W]
+        var g = _valueEncoder.Trunk.Forward(input, 3)[2];
+        g = _valueFuser.Forward(this, frame.F16, g);
+        return (g, Gate(_hiddenReinforce.Forward(_engine.TensorConcatenate(new[] { g, hidden }, 1)), hidden));
+    }
+
+    /// <summary>
+    /// The mask decoder: per-object logits <c>[O, H, W]</c> at the frame's size and the updated sensory memory, from
+    /// the memory readout <c>[O, Cv, h, w]</c>.
+    /// </summary>
+    public (Tensor<T> Logits, Tensor<T> Hidden) Decode(DEVAFrameFeatures<T> frame, Tensor<T> readout, Tensor<T> hidden)
+    {
+        int o = readout.Shape[0];
+        var g16 = _decoderFuser.Forward(this, frame.F16, _engine.TensorConcatenate(new[] { readout, hidden }, 1));
+        var g8 = _up8.Forward(this, Upsample(PerObject(_skip8.Forward(frame.F8), o), g16));
+        var g4 = _up4.Forward(this, Upsample(PerObject(_skip4.Forward(frame.F4), o), g8));
+        var logits = _prediction.Forward(_engine.ReLU(g4));                                                // [O, 1, h4, w4]
+        int h = g16.Shape[2], w = g16.Shape[3];
+        var area = AiDotNet.Tensors.Engines.InterpolateMode.Area;
+        var update = _engine.TensorAdd(_engine.TensorAdd(_g16.Forward(g16),
+            _g8.Forward(_engine.Interpolate(g8, new[] { h, w }, area, false))),
+            _g4.Forward(_engine.Interpolate(_engine.TensorConcatenate(new[] { g4, logits }, 1), new[] { h, w }, area, false)));
+        var newHidden = Gate(_hiddenUpdate.Forward(_engine.TensorConcatenate(new[] { update, hidden }, 1)), hidden);
+        var upsampled = _engine.Interpolate(logits, new[] { frame.Image.Shape[2], frame.Image.Shape[3] },
+            AiDotNet.Tensors.Engines.InterpolateMode.Bilinear, false);
+        return (_engine.Reshape(upsampled, new[] { o, frame.Image.Shape[2], frame.Image.Shape[3] }), newHidden);
+    }
+
+    /// <summary>
+    /// XMem's memory reading with the anisotropic L2 affinity: <c>S_ij = -s_i sum_c e_cj (k_ci - q_cj)^2 / sqrt(Ck)</c>
+    /// (memory shrinkage <c>s</c>, query selection <c>e</c>), softmax over the memory (over the top <paramref name="topK"/>
+    /// at inference, all of it in training), read out through the values <c>[O * Cv, N]</c>.
+    /// </summary>
+    /// <returns>The readout <c>[O * Cv, h * w]</c>.</returns>
+    public Tensor<T> ReadMemory(Tensor<T> memoryKeys, Tensor<T> memoryShrinkage, Tensor<T> memoryValues,
+        DEVAFrameFeatures<T> query, int? topK)
+    {
+        var ops = MathHelper.GetNumericOperations<T>();
+        int ck = memoryKeys.Shape[0], n = memoryKeys.Shape[1], m = query.Height * query.Width, rows = memoryValues.Shape[0];
+        var qk = _engine.Reshape(query.Key, new[] { ck, m });
+        var qe = _engine.Reshape(query.Selection, new[] { ck, m });
+        var keysByPixel = _engine.TensorTranspose(memoryKeys);                                             // [N, Ck]
+        var squaredKeys = _engine.TensorSquare(keysByPixel);
+        var shrinkage = _engine.Reshape(memoryShrinkage, new[] { n, 1 });
+        var valuesByPixel = _engine.TensorTranspose(memoryValues);                                         // [N, O*Cv]
+        var scale = ops.FromDouble(1.0 / Math.Sqrt(ck));
+        int block = (int)Math.Max(1, Math.Min(m, Common.VideoTrackingOps.AffinityBlockElements / Math.Max(1, n)));
+        var reads = new List<Tensor<T>>();
+        for (int start = 0; start < m; start += block)
+        {
+            int width = Math.Min(block, m - start);
+            var k = _engine.TensorSlice(qk, new[] { 0, start }, new[] { ck, width });
+            var e = _engine.TensorSlice(qe, new[] { 0, start }, new[] { ck, width });
+            var aSq = _engine.TensorMatMul(squaredKeys, e);                                                // [N, B]
+            var twoAb = _engine.TensorMultiplyScalar(_engine.TensorMatMul(keysByPixel, _engine.TensorMultiply(k, e)), ops.FromDouble(2.0));
+            var bSq = _engine.ReduceSum(_engine.TensorMultiply(e, _engine.TensorSquare(k)), new[] { 0 }, true); // [1, B]
+            var similarity = _engine.TensorSubtract(_engine.TensorSubtract(twoAb, aSq), _engine.TensorBroadcastTo(bSq, new[] { n, width }));
+            similarity = _engine.TensorMultiplyScalar(
+                _engine.TensorMultiply(similarity, _engine.TensorBroadcastTo(shrinkage, new[] { n, width })), scale);
+            if (topK is int kTop && kTop < n)
+            {
+                var top = _engine.TensorTopK(similarity, kTop, 0, out Tensor<int> selected);                // [k, B]
+                var weights = _engine.TensorSoftmax(top, 0);
+                var gathered = _engine.Reshape(
+                    _engine.TensorIndexSelect(valuesByPixel, _engine.Reshape(selected, new[] { kTop * width }), 0),
+                    new[] { kTop, width, rows });
+                reads.Add(_engine.ReduceSum(_engine.TensorMultiply(gathered,
+                    _engine.TensorBroadcastTo(_engine.Reshape(weights, new[] { kTop, width, 1 }), new[] { kTop, width, rows })),
+                    new[] { 0 }, false));                                                                     // [B, O*Cv]
+            }
+            else
+            {
+                var weights = _engine.TensorSoftmax(similarity, 0);                                         // [N, B]
+                reads.Add(_engine.TensorMatMul(_engine.TensorTranspose(weights), valuesByPixel));          // [B, O*Cv]
+            }
+        }
+        var read = reads.Count == 1 ? reads[0] : _engine.TensorConcatenate(reads.ToArray(), 0);
+        return _engine.TensorTranspose(read);
+    }
+
+    /// <summary>The per-object loss of propagating frame 0's masks to frame 1 (cross-entropy over the soft-aggregated
+    /// background and objects), XMem's training objective without the bootstrapping.</summary>
+    public Tensor<T> PropagationLoss(Tensor<T> frames, Tensor<T> masks)
+    {
+        var ops = MathHelper.GetNumericOperations<T>();
+        int o = masks.Shape[1], height = masks.Shape[2], width = masks.Shape[3], hw = height * width;
+        var c = Configuration;
+        var first = EncodeKey(_engine.TensorSlice(frames, new[] { 0, 0, 0, 0 }, new[] { 1, frames.Shape[1], height, width }));
+        var second = EncodeKey(_engine.TensorSlice(frames, new[] { 1, 0, 0, 0 }, new[] { 1, frames.Shape[1], height, width }));
+        var firstMasks = _engine.Reshape(_engine.TensorSlice(masks, new[] { 0, 0, 0, 0 }, new[] { 1, o, height, width }), new[] { o, height, width });
+        var hidden = new Tensor<T>(new[] { o, c.HiddenDim, first.Height, first.Width });
+        var (values, reinforced) = EncodeValue(first, firstMasks, hidden);
+        int h = first.Height, w = first.Width;
+        var read = ReadMemory(_engine.Reshape(first.Key, new[] { c.KeyDim, h * w }), _engine.Reshape(first.Shrinkage, new[] { 1, h * w }),
+            _engine.Reshape(values, new[] { o * c.ValueDim, h * w }), second, null);
+        var (logits, _) = Decode(second, _engine.Reshape(read, new[] { o, c.ValueDim, h, w }), reinforced);
+        var aggregated = DEVA<T>.AggregateLogits(_engine.Reshape(_engine.Sigmoid(logits), new[] { o, hw }), height, width);
+        var logProbabilities = _engine.TensorLog(_engine.TensorClamp(_engine.TensorSoftmax(_engine.Reshape(aggregated, new[] { o + 1, hw }), 0),
+            Common.MaskClassificationOps.PositiveTolerance<T>(1e-7), ops.One));
+        var target = _engine.Reshape(_engine.TensorSlice(masks, new[] { 1, 0, 0, 0 }, new[] { 1, o, height, width }), new[] { o, hw });
+        var background = _engine.ScalarMinusTensor(ops.One,
+            _engine.TensorClamp(_engine.ReduceSum(target, new[] { 0 }, true), ops.Zero, ops.One));
+        var oneHot = _engine.TensorConcatenate(new[] { background, target }, 0);                               // [O + 1, HW]
+        return _engine.TensorMultiplyScalar(_engine.ReduceSum(_engine.TensorMultiply(oneHot, logProbabilities), new[] { 0, 1 }, false),
+            ops.FromDouble(-1.0 / hw));
+    }
+
+    private Tensor<T> PerObject(Tensor<T> x, int o)
+    {
+        if (o == 1) return x;
+        return _engine.TensorBroadcastTo(x, new[] { o, x.Shape[1], x.Shape[2], x.Shape[3] });
+    }
+
+    private Tensor<T> Upsample(Tensor<T> skip, Tensor<T> g)
+        => _engine.TensorAdd(skip, _engine.Interpolate(g, new[] { skip.Shape[2], skip.Shape[3] }, AiDotNet.Tensors.Engines.InterpolateMode.Bilinear, false));
+
+    /// <summary>XMem's sensory update: forget, update and candidate gates over <paramref name="values"/> <c>[O, 3 Ch, h, w]</c>.</summary>
+    private Tensor<T> Gate(Tensor<T> values, Tensor<T> hidden)
+    {
+        var ops = MathHelper.GetNumericOperations<T>();
+        int o = values.Shape[0], d = Configuration.HiddenDim, h = values.Shape[2], w = values.Shape[3];
+        Tensor<T> Part(int i) => _engine.TensorSlice(values, new[] { 0, i * d, 0, 0 }, new[] { o, d, h, w });
+        var forget = _engine.Sigmoid(Part(0));
+        var update = _engine.Sigmoid(Part(1));
+        var candidate = _engine.Tanh(Part(2));
+        return _engine.TensorAdd(
+            _engine.TensorMultiply(_engine.TensorMultiply(forget, hidden), _engine.ScalarMinusTensor(ops.One, update)),
+            _engine.TensorMultiply(update, candidate));
+    }
+
+    /// <summary>XMem's <c>GroupResBlock</c>: two 3x3 convolutions on ReLU inputs plus the (projected) input.</summary>
+    private sealed record ResBlock(ConvolutionalLayer<T> Conv1, ConvolutionalLayer<T> Conv2, ConvolutionalLayer<T>? Downsample)
+    {
+        public Tensor<T> Forward(DEVAPropagationNetwork<T> n, Tensor<T> g)
+        {
+            var r = Conv2.Forward(n._engine.ReLU(Conv1.Forward(n._engine.ReLU(g))));
+            return n._engine.TensorAdd(r, Downsample is null ? g : Downsample.Forward(g));
+        }
+    }
+
+    /// <summary>XMem's <c>FeatureFusionBlock</c>: the 1/16 image features joined to each object's features, a residual
+    /// block, CBAM (channel then spatial attention) added back, and a second residual block.</summary>
+    private sealed record FusionBlock(ResBlock Block1, DenseLayer<T> Gate1, DenseLayer<T> Gate2,
+        ConvolutionalLayer<T> Spatial, LayerBase<T> SpatialNorm, ResBlock Block2)
+    {
+        public Tensor<T> Forward(DEVAPropagationNetwork<T> n, Tensor<T> x, Tensor<T> g)
+        {
+            var e = n._engine;
+            int o = g.Shape[0];
+            g = Block1.Forward(n, e.TensorConcatenate(new[] { n.PerObject(x, o), g }, 1));
+            int c = g.Shape[1];
+            var channel = e.TensorAdd(Gate2.Forward(Gate1.Forward(e.ReduceMean(g, new[] { 2, 3 }, false))),
+                Gate2.Forward(Gate1.Forward(e.ReduceMax(g, new[] { 2, 3 }, false))));                       // [O, C]
+            var r = e.TensorMultiply(g, e.TensorBroadcastTo(e.Reshape(e.Sigmoid(channel), new[] { o, c, 1, 1 }), g.Shape.ToArray()));
+            var pooled = e.TensorConcatenate(new[] { e.ReduceMax(r, new[] { 1 }, true), e.ReduceMean(r, new[] { 1 }, true) }, 1);
+            var spatial = e.Sigmoid(SpatialNorm.Forward(Spatial.Forward(pooled)));
+            r = e.TensorMultiply(r, e.TensorBroadcastTo(spatial, r.Shape.ToArray()));
+            return Block2.Forward(n, e.TensorAdd(g, r));
+        }
+    }
 }
