@@ -2521,6 +2521,8 @@ public abstract partial class NoisePredictorBase<T> : INoisePredictor<T>, IOwnTr
     public virtual void Train(Tensor<T> input, Tensor<T> expectedOutput)
     {
         ThrowIfDisposed();
+        // Unknown until this step reports it: the last step's loss, or zero, would pass for this one's.
+        _lastTrainingLoss = NumOps.FromDouble(double.NaN);
         var gradients = ComputeGradients(input, expectedOutput, LossFunction);
         SetParameters(AiDotNet.Optimizers.JoinedParameterStep<T>.Run(GetOrCreateTrainingOptimizer(), GetParameters(), gradients));
     }
@@ -2547,8 +2549,21 @@ public abstract partial class NoisePredictorBase<T> : INoisePredictor<T>, IOwnTr
     IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> IOwnTrainingSetup<T>.ResolveTrainingOptimizer()
         => GetOrCreateTrainingOptimizer();
 
-    // ComputeGradients returns no loss.
-    T IOwnTrainingSetup<T>.GetLastLoss() => NumOps.Zero;
+    private T _lastTrainingLoss = MathHelper.GetNumericOperations<T>().Zero;
+
+    T IOwnTrainingSetup<T>.GetLastLoss() => _lastTrainingLoss;
+
+    /// <summary>
+    /// Reports the loss of the current training step, which training history, early stopping and learning-rate schedules read.
+    /// </summary>
+    /// <param name="loss">The value of the objective the gradients were taken of, averaged over the batch.</param>
+    /// <remarks>
+    /// Call it from <see cref="ComputeGradients"/> when that takes its gradients some other way than with
+    /// <see cref="ComputeGradientsWithTape"/>, which reports its loss itself. The loss of a step that reports none is NaN.
+    /// <para><b>For Beginners:</b> The loss says how far off the model still is. Reporting it lets the library show you
+    /// whether training is working.</para>
+    /// </remarks>
+    protected void ReportTrainingLoss(T loss) => _lastTrainingLoss = loss;
 
     void IOwnTrainingSetup<T>.EndTrainingEpoch(T epochLoss) => _trainingOptimizer?.OnEpochEnd();
 
@@ -3116,6 +3131,7 @@ public abstract partial class NoisePredictorBase<T> : INoisePredictor<T>, IOwnTr
     /// requiring a Forward override.
     /// </param>
     /// <returns>Dictionary mapping each parameter tensor to its gradient.</returns>
+    /// <remarks>The loss is reported with <see cref="ReportTrainingLoss"/>.</remarks>
     public Dictionary<Tensor<T>, Tensor<T>> ComputeGradientsWithTape(
         Tensor<T> input,
         Tensor<T> target,
@@ -3124,7 +3140,7 @@ public abstract partial class NoisePredictorBase<T> : INoisePredictor<T>, IOwnTr
         Func<Tensor<T>, Tensor<T>>? forwardBuilder = null)
     {
         var result = new Dictionary<Tensor<T>, Tensor<T>>();
-        AiDotNet.Training.TapeGradients<T>.Of(
+        T loss = AiDotNet.Training.TapeGradients<T>.Of(
             () =>
             {
                 var predicted = forwardBuilder is not null ? forwardBuilder(input) : Forward(input);
@@ -3146,6 +3162,7 @@ public abstract partial class NoisePredictorBase<T> : INoisePredictor<T>, IOwnTr
                 foreach (var entry in gradients)
                     result[entry.Key] = new Tensor<T>(entry.Value.ToArray(), entry.Value.Shape.ToArray());
             });
+        ReportTrainingLoss(loss);
         return result;
     }
     /// <summary>

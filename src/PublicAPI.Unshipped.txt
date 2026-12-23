@@ -29144,6 +29144,7 @@ AiDotNet.Diffusion.Conditioning.TextConditioningBase<T>.EncodeCompiledAsync(AiDo
 AiDotNet.Diffusion.NoisePredictors.NoisePredictorBase<T>.PredictCompiled(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, System.Func<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! eagerFallback) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 AiDotNet.Diffusion.NoisePredictors.NoisePredictorBase<T>.PredictCompiledAsync(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, System.Func<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! eagerFallback, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>
 AiDotNet.Diffusion.NoisePredictors.NoisePredictorBase<T>.PredictCompiledMulti(AiDotNet.Tensors.LinearAlgebra.Tensor<T>![]! inputs, System.Func<System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! eagerFallback) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.Diffusion.NoisePredictors.NoisePredictorBase<T>.ReportTrainingLoss(T loss) -> void
 AiDotNet.Enums.FlowMatchingDynamicShiftRule
 AiDotNet.Enums.FlowMatchingDynamicShiftRule.Flux2Empirical = 1 -> AiDotNet.Enums.FlowMatchingDynamicShiftRule
 AiDotNet.Enums.FlowMatchingDynamicShiftRule.Linear = 0 -> AiDotNet.Enums.FlowMatchingDynamicShiftRule
