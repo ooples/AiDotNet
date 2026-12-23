@@ -34,6 +34,10 @@ namespace AiDotNet.Diffusion.Video;
 /// - Default: 256 frames at 16 FPS
 /// - Supports I2V: Yes | T2V: Yes | V2V: Yes
 /// </para>
+/// <para>
+/// The starting weights are an assumption: they follow the start that the DiT paper describes,
+/// because no official code was found for Movie Gen.
+/// </para>
 /// </remarks>
 /// <example>
 /// <code>

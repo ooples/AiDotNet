@@ -56,6 +56,10 @@ namespace AiDotNet.Diffusion.TextToImage;
 /// Reference: Li et al., "Hunyuan-DiT: A Powerful Multi-Resolution Diffusion Transformer
 /// with Fine-Grained Chinese Understanding", 2024
 /// </para>
+/// <para>
+/// The starting weights are an assumption: they follow the start that the DiT paper describes,
+/// because Hunyuan-DiT's paper states none and its code licence does not allow using it here.
+/// </para>
 /// </remarks>
 /// <example>
 /// <code>

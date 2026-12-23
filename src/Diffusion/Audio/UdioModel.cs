@@ -81,6 +81,10 @@ namespace AiDotNet.Diffusion.Audio;
 ///
 /// Reference: Conceptual representation of Udio/Suno-class music generation, 2024
 /// </para>
+/// <para>
+/// This is an approximation: Udio's network has not been published. Its starting weights are an assumption too: they
+/// follow the start that the DiT paper describes.
+/// </para>
 /// </remarks>
 /// <example>
 /// <code>

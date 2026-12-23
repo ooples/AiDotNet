@@ -33,6 +33,10 @@ namespace AiDotNet.Diffusion.Video.WorldModels;
 /// - Default: 60 frames at 30 FPS
 /// - Supports I2V: Yes | T2V: Yes | V2V: No
 /// </para>
+/// <para>
+/// This is an approximation: Genie 2's network has not been published. Its starting weights are an assumption too: they
+/// follow the start that the DiT paper describes.
+/// </para>
 /// </remarks>
 /// <example>
 /// <code>

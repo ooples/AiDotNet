@@ -33,6 +33,10 @@ namespace AiDotNet.Diffusion.Video;
 /// - Default: 120 frames at 24 FPS
 /// - Supports I2V: Yes | T2V: Yes | V2V: No
 /// </para>
+/// <para>
+/// This is an approximation: Luma Ray 2's network has not been published. Its starting weights are an assumption too: they
+/// follow the start that the DiT paper describes.
+/// </para>
 /// </remarks>
 /// <example>
 /// <code>

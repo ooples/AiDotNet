@@ -34,6 +34,10 @@ namespace AiDotNet.Diffusion.Video;
 /// - Default: 65 frames at 24 FPS
 /// - Supports I2V: Yes | T2V: Yes | V2V: No
 /// </para>
+/// <para>
+/// The starting weights are an assumption: they follow the start that the DiT paper describes,
+/// because MAGI-1's official code states none.
+/// </para>
 /// </remarks>
 /// <example>
 /// <code>

@@ -34,6 +34,10 @@ namespace AiDotNet.Diffusion.Video;
 /// - Default: 163 frames at 30 FPS
 /// - Supports I2V: Yes | T2V: Yes | V2V: No
 /// </para>
+/// <para>
+/// The starting weights are an assumption: they follow the start that the DiT paper describes,
+/// because no official network code is available for Mochi 1 Preview.
+/// </para>
 /// </remarks>
 /// <example>
 /// <code>

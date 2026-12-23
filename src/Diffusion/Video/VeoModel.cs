@@ -79,6 +79,10 @@ namespace AiDotNet.Diffusion.Video;
 ///
 /// Reference: Google DeepMind, "Veo: High-Fidelity Video Generation", 2024
 /// </para>
+/// <para>
+/// This is an approximation: Veo's network has not been published. Its starting weights are an assumption too: they
+/// follow the start that the DiT paper describes.
+/// </para>
 /// </remarks>
 /// <example>
 /// <code>

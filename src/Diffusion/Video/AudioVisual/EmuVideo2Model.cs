@@ -33,6 +33,10 @@ namespace AiDotNet.Diffusion.Video.AudioVisual;
 /// - Default: 32 frames at 16 FPS
 /// - Supports I2V: Yes | T2V: Yes | V2V: No
 /// </para>
+/// <para>
+/// The starting weights are an assumption: they follow the start that the DiT paper describes,
+/// because no official code was found for Emu Video 2.
+/// </para>
 /// </remarks>
 /// <example>
 /// <code>

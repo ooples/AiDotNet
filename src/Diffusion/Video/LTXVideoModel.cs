@@ -78,6 +78,10 @@ namespace AiDotNet.Diffusion.Video;
 ///
 /// Reference: Lightricks, "LTX-Video: Realtime Video Latent Diffusion", 2024
 /// </para>
+/// <para>
+/// The starting weights are an assumption: they follow the start that the DiT paper describes,
+/// because LTX-Video's official code states none.
+/// </para>
 /// </remarks>
 /// <example>
 /// <code>

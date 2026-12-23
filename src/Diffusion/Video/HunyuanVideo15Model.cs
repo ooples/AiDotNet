@@ -34,6 +34,10 @@ namespace AiDotNet.Diffusion.Video;
 /// - Default: 49 frames at 24 FPS
 /// - Supports I2V: Yes | T2V: Yes | V2V: No
 /// </para>
+/// <para>
+/// The starting weights are an assumption: they follow the start that the DiT paper describes,
+/// because HunyuanVideo 1.5's paper states none and its code licence does not allow using it here.
+/// </para>
 /// </remarks>
 /// <example>
 /// <code>

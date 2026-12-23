@@ -66,6 +66,10 @@ namespace AiDotNet.Diffusion.Video;
 ///
 /// Reference: Kuaishou, "Kling: A Text-to-Video Generation Model", 2024
 /// </para>
+/// <para>
+/// This is an approximation: Kling's network has not been published. Its starting weights are an assumption too: they
+/// follow the start that the DiT paper describes.
+/// </para>
 /// </remarks>
 /// <example>
 /// <code>

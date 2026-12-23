@@ -78,6 +78,10 @@ namespace AiDotNet.Diffusion.Video;
 ///
 /// Reference: Kong et al., "HunyuanVideo: A Systematic Framework For Large Video Generative Models", 2024
 /// </para>
+/// <para>
+/// The starting weights are an assumption: they follow the start that the DiT paper describes,
+/// because HunyuanVideo's paper states none and its code licence does not allow using it here.
+/// </para>
 /// </remarks>
 /// <example>
 /// <code>

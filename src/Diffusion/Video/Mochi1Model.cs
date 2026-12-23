@@ -80,6 +80,10 @@ namespace AiDotNet.Diffusion.Video;
 ///
 /// Reference: Genmo, "Mochi 1: A New SOTA in Open-Source Video Generation", 2024
 /// </para>
+/// <para>
+/// The starting weights are an assumption: they follow the start that the DiT paper describes,
+/// because no official network code is available for Mochi 1.
+/// </para>
 /// </remarks>
 /// <example>
 /// <code>
