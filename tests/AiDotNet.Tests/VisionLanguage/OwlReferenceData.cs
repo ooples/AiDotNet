@@ -58,7 +58,7 @@ internal static class OwlReferenceData
             VocabSize = 60, QueryLength = Length, TextHidden = 32, TextIntermediate = 48, TextLayers = 2, TextHeads = 4, ProjectionDim = 32,
             Objectness = objectness, VisionLayerDrop = 0, TextLayerDrop = 0,
         }, seed: 1);
-        net.LoadTorchWeights(ModelLoading.TorchTensorSource.From(GlammReferenceTests.Synthetic));
+        net.LoadTorchWeights(AiDotNet.ModelLoading.TorchTensorSource.From(GlammReferenceTests.Synthetic));
         var images = new Tensor<double>(EastReferenceTests.Uniforms("image", 3 * Size * Size), new[] { 1, 3, Size, Size });
         var words = fixture.GetProperty("ids").EnumerateArray().Select(q => q.EnumerateArray().Select(v => v.GetInt32()).ToArray()).ToArray();
         var ids = new Tensor<double>(new[] { words.Length, Length });

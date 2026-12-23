@@ -71,9 +71,12 @@ public abstract partial class OpenVocabularyDetectorBase<T> : VisionLanguageMode
         if (Architecture.Layers is { Count: > 0 })
             throw new NotSupportedException($"{GetType().Name.Split('`')[0]} builds the paper's network; custom layers are not supported.");
         var layers = new List<LayerBase<T>>();
-        _network = new OwlNetwork<T>(Engine, layers, _detectorOptions.NetworkConfiguration, _detectorOptions.Seed ?? 42);
+        _network = new OwlNetwork<T>(Engine, layers, Configure(_detectorOptions.NetworkConfiguration, _detectorOptions), _detectorOptions.Seed ?? 42);
         Layers.AddRange(layers);
     }
+
+    // What a model adds to the settings that all of these detectors share. The base constructor calls it.
+    private protected virtual OwlConfiguration Configure(OwlConfiguration shared, OpenVocabularyDetectorOptions options) => shared;
 
     /// <summary>Loads an official checkpoint's state dict (Hugging Face names).</summary>
     internal void LoadTorchWeights(AiDotNet.ModelLoading.TorchTensorSource source) => Network.LoadTorchWeights(source);

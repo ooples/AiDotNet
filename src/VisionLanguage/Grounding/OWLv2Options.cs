@@ -75,7 +75,4 @@ public class OWLv2Options : OpenVocabularyDetectorOptions
     /// <summary>Gets or sets the most words of such a query (10).</summary>
     [PaperDefault(10, Source = "Minderer et al. 2023, appendix A.2: max_ngram_len = 10")]
     public int MaxPseudoQueryWords { get; set; } = 10;
-
-    private protected override OwlConfiguration Configure(OwlConfiguration shared)
-        => shared with { Objectness = true, TokenDropRate = TokenDropRate, InstanceTopK = InstanceTopK };
 }

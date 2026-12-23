@@ -1024,4 +1024,30 @@ public class GroundingHeadPaperTests
         Assert.Equal(new[] { 0.0, 0.0, 1.0, 0.98, 0.7 },
             GroundingDetections<double>.Ranked(Engine, overlapping, tied, 0.3, 2, 0.5).ToArray());
     }
+
+    private static SigLIP2<double> SmallSigLIP2() => new(
+        new NeuralNetworkArchitecture<double>(inputType: InputType.ThreeDimensional,
+            taskType: NeuralNetworkTaskType.ImageClassification, inputHeight: 32, inputWidth: 32, inputDepth: 3,
+            outputSize: 16),
+        new SigLIP2Options
+        {
+            ImageSize = 32,
+            PatchSize = 16,
+            VisionEmbeddingDim = 16,
+            TextEmbeddingDim = 16,
+            ProjectionDim = 16,
+            NumVisionLayers = 1,
+            NumTextLayers = 1,
+            NumVisionHeads = 2,
+            NumTextHeads = 2,
+            CaptioningDecoderDim = 16,
+            NumCaptioningDecoderLayers = 1,
+            NumCaptioningDecoderHeads = 2,
+            MimDecoderDim = 16,
+            NumMimDecoderLayers = 1,
+            VocabSize = 40,
+            MaxSequenceLength = 8,
+            MaxCaptionLength = 3,
+            DropoutRate = 0.0
+        });
 }

@@ -86,6 +86,11 @@ public partial class OWLv2<T> : OpenVocabularyDetectorBase<T>
             })));
     }
 
+    private protected override OwlConfiguration Configure(OwlConfiguration shared, OpenVocabularyDetectorOptions options)
+        => options is OWLv2Options own
+            ? shared with { Objectness = true, TokenDropRate = own.TokenDropRate, InstanceTopK = own.InstanceTopK }
+            : throw new ArgumentException("OWLv2 needs OWLv2Options.", nameof(options));
+
     // A linear warmup times 1 / sqrt(1 + steps after it / timescale).
     private static Func<int, double> InverseSquareRoot(int warmup, int timescale)
         => step => Math.Min(1.0, (step + 1.0) / Math.Max(1, warmup)) / Math.Sqrt(1.0 + Math.Max(0, step - warmup) / (double)timescale);
@@ -105,11 +110,12 @@ public partial class OWLv2<T> : OpenVocabularyDetectorBase<T>
         var queries = OwlQueries.Distinct(OwlCaptionQueries.Of(caption, _options.MaxPseudoQueries, _options.MaxPseudoQueryWords));
         if (queries.Count == 0) return null;
         var found = annotator.Find(image, queries, _options.PseudoLabelThreshold, int.MaxValue);
-        if (!found.Any(d => NumOps.ToDouble(d.Score) >= _options.PseudoLabelImageThreshold)) return null;
+        // Score, left, top, right and bottom of each box.
+        var values = ConversionsHelper.ToDoubles<T>(found.SelectMany(d => new[] { d.Score, d.X1, d.Y1, d.X2, d.Y2 }).ToArray());
+        if (!Enumerable.Range(0, found.Count).Any(i => values[5 * i] >= _options.PseudoLabelImageThreshold)) return null;
         static double Inside(double v) => Math.Min(1.0, Math.Max(0.0, v));
         var boxes = found
-            .Select(d => new GroundingBox(d.Phrase, Inside(NumOps.ToDouble(d.X1)), Inside(NumOps.ToDouble(d.Y1)),
-                Inside(NumOps.ToDouble(d.X2)), Inside(NumOps.ToDouble(d.Y2))))
+            .Select((d, i) => new GroundingBox(d.Phrase, Inside(values[5 * i + 1]), Inside(values[5 * i + 2]), Inside(values[5 * i + 3]), Inside(values[5 * i + 4])))
             .Where(b => b.X1 < b.X2 && b.Y1 < b.Y2).ToList();
         return boxes.Count == 0 ? null : new GroundingSample<T>(image, string.Join(" . ", queries), boxes);
     }

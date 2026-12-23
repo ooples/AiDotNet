@@ -32047,12 +32047,9 @@ AiDotNet.VisionLanguage.Grounding.OWLv2Options.MaxPseudoQueries.set -> void
 AiDotNet.VisionLanguage.Grounding.OWLv2Options.MaxPseudoQueryWords.get -> int
 AiDotNet.VisionLanguage.Grounding.OWLv2Options.MaxPseudoQueryWords.set -> void
 AiDotNet.VisionLanguage.Grounding.OpenVocabularyDetectorBase<T>
-override AiDotNet.VisionLanguage.Grounding.OpenVocabularyDetectorBase<T>.TrainingOptimizer.get -> AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>?
 AiDotNet.VisionLanguage.Grounding.OpenVocabularyDetectorBase<T>.EmbeddingDimension.get -> int
 AiDotNet.VisionLanguage.Grounding.OpenVocabularyDetectorBase<T>.MaxDetections.get -> int
-override AiDotNet.VisionLanguage.Grounding.OpenVocabularyDetectorBase<T>.InitializeLayers() -> void
 AiDotNet.VisionLanguage.Grounding.OpenVocabularyDetectorBase<T>.EncodeImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
-override AiDotNet.VisionLanguage.Grounding.OpenVocabularyDetectorBase<T>.PredictCore(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 override AiDotNet.VisionLanguage.Grounding.OpenVocabularyDetectorBase<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 AiDotNet.VisionLanguage.Grounding.OpenVocabularyDetectorBase<T>.Ground(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, string! caption) -> System.Collections.Generic.IReadOnlyList<AiDotNet.VisionLanguage.Grounding.GroundingDetection<T>!>!
 AiDotNet.VisionLanguage.Grounding.OpenVocabularyDetectorBase<T>.FindLike(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! example, AiDotNet.VisionLanguage.Grounding.GroundingBox? exampleBox = null) -> System.Collections.Generic.IReadOnlyList<AiDotNet.VisionLanguage.Grounding.GroundingDetection<T>!>!
@@ -32062,14 +32059,8 @@ AiDotNet.VisionLanguage.Grounding.OpenVocabularyDetectorBase<T>.TrainGrounding(A
 AiDotNet.VisionLanguage.Grounding.OpenVocabularyDetectorBase<T>.Train(AiDotNet.VisionLanguage.Grounding.GroundingSample<T>! sample) -> T
 AiDotNet.VisionLanguage.Grounding.OpenVocabularyDetectorBase<T>.EvaluateTrainingObjective(AiDotNet.VisionLanguage.Grounding.GroundingSample<T>! sample) -> T
 AiDotNet.VisionLanguage.Grounding.OpenVocabularyDetectorBase<T>.EvaluateGroundingLoss(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, string! caption, System.Collections.Generic.IReadOnlyList<AiDotNet.VisionLanguage.Grounding.GroundingBox!>! boxes) -> T
-override AiDotNet.VisionLanguage.Grounding.OpenVocabularyDetectorBase<T>.TryApplyLearningRule(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! expected) -> bool
-override AiDotNet.VisionLanguage.Grounding.OpenVocabularyDetectorBase<T>.ResolveLazyLayerShapes() -> void
 override AiDotNet.VisionLanguage.Grounding.OpenVocabularyDetectorBase<T>.GetNamedLayerActivations(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> System.Collections.Generic.Dictionary<string!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
-override AiDotNet.VisionLanguage.Grounding.OpenVocabularyDetectorBase<T>.SupportsParameterMutation.get -> bool
 override AiDotNet.VisionLanguage.Grounding.OpenVocabularyDetectorBase<T>.GetModelMetadata() -> AiDotNet.Models.ModelMetadata<T>!
-override AiDotNet.VisionLanguage.Grounding.OpenVocabularyDetectorBase<T>.PreprocessImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
-override AiDotNet.VisionLanguage.Grounding.OpenVocabularyDetectorBase<T>.PostprocessOutput(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! output) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
-override AiDotNet.VisionLanguage.Grounding.OpenVocabularyDetectorBase<T>.Dispose(bool disposing) -> void
 AiDotNet.VisionLanguage.Grounding.OpenVocabularyDetectorOptions
 AiDotNet.VisionLanguage.Grounding.OpenVocabularyDetectorOptions.Tokenizer.get -> AiDotNet.Tokenization.Interfaces.ITokenizer?
 AiDotNet.VisionLanguage.Grounding.OpenVocabularyDetectorOptions.Tokenizer.set -> void
@@ -32196,5 +32187,8 @@ AiDotNet.VisionLanguage.Grounding.GroundingKeypoint.Visible.get -> bool
 AiDotNet.VisionLanguage.Grounding.GroundingKeypoint.Visible.init -> void
 AiDotNet.Models.Options.AdafactorOptimizerOptions<T, TInput, TOutput>.MaxBeta2.get -> double
 AiDotNet.Models.Options.AdafactorOptimizerOptions<T, TInput, TOutput>.MaxBeta2.set -> void
-override AiDotNet.VisionLanguage.Grounding.GroundingDetectorBase<T>.SelectTrainableParametersForTraining(System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! candidates) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
 override AiDotNet.VisionLanguage.Grounding.GroundingDetectorBase<T>.Deserialize(System.IO.Stream! source) -> void
+AiDotNet.VisionLanguage.Grounding.GroundingSample<T>.Masks.get -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>?
+AiDotNet.VisionLanguage.Grounding.GroundingSample<T>.Masks.init -> void
+AiDotNet.VisionLanguage.Grounding.GroundingSample<T>.Keypoints.get -> System.Collections.Generic.IReadOnlyList<System.Collections.Generic.IReadOnlyList<AiDotNet.VisionLanguage.Grounding.GroundingKeypoint!>!>?
+AiDotNet.VisionLanguage.Grounding.GroundingSample<T>.Keypoints.init -> void

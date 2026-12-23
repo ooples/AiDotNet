@@ -164,10 +164,8 @@ public abstract class OpenVocabularyDetectorOptions : ModelOptions
     [PaperDefault(0.1, Source = OwlViT + ": droplayer rate .2/.1 for image and text encoder")]
     public double TextLayerDropRate { get; set; } = 0.1;
 
-    private protected virtual OwlConfiguration Configure(OwlConfiguration shared) => shared;
-
-    /// <summary>The network these options describe.</summary>
-    internal OwlConfiguration NetworkConfiguration => Configure(new OwlConfiguration
+    /// <summary>The network these options describe, without what only one of the models has.</summary>
+    internal OwlConfiguration NetworkConfiguration => new OwlConfiguration
     {
         Vision = new NeuralNetworks.ClipVisionConfiguration
         {
@@ -177,5 +175,5 @@ public abstract class OpenVocabularyDetectorOptions : ModelOptions
         VocabSize = VocabSize, QueryLength = MaxQueryLength, TextHidden = TextDim, TextIntermediate = TextIntermediateSize,
         TextLayers = TextLayers, TextHeads = TextHeads, ProjectionDim = ProjectionDim, VisionLayerDrop = VisionLayerDropRate,
         TextLayerDrop = TextLayerDropRate, ImageMean = (double[])ImageMean.Clone(), ImageStd = (double[])ImageStd.Clone(),
-    });
+    };
 }

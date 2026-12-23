@@ -49,7 +49,7 @@ public class DINOXPaperTests
             VocabSize = 60, TextLength = 6, TextHidden = 32, TextIntermediate = 48, TextLayers = 1, TextHeads = 4, ProjectionDim = 16,
             PromptLayers = 3, PromptFfn = 48, KeypointLayers = keypointLayers, CustomPrompts = 1,
         }, seed: 1);
-        net.LoadTorchWeights(ModelLoading.TorchTensorSource.From(GlammReferenceTests.Synthetic));
+        net.LoadTorchWeights(AiDotNet.ModelLoading.TorchTensorSource.From(GlammReferenceTests.Synthetic));
         return net;
     }
 
