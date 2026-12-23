@@ -202,8 +202,8 @@ public partial class Ovis<T> : VisionLanguageModelBase<T>, IInstructionTunedVLM<
     }
 
     /// <inheritdoc />
-    private protected override (int Layer, int Width)? ConnectorHidden =>
-        Architecture.Layers is { Count: > 0 } ? null : (_encoderLayerEnd - 3, _options.ProjectionDim);
+    private protected override (int Layer, InstructionTunedVLMOptions Options)? Connector =>
+        Architecture.Layers is { Count: > 0 } ? null : (_encoderLayerEnd - 3, _options);
 
     private void ComputeEncoderDecoderBoundary()
     {

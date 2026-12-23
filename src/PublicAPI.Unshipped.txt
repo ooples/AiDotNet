@@ -30292,3 +30292,5 @@ AiDotNet.Models.Options.OptimizationAlgorithmOptions<T, TInput, TOutput>.EarlySt
 *REMOVED*AiDotNet.VisionLanguage.Unified.ShowOOptions.DiffusionSteps.set -> void
 *REMOVED*AiDotNet.VisionLanguage.Unified.ShowOOptions.ImageTokenCount.get -> int
 *REMOVED*AiDotNet.VisionLanguage.Unified.ShowOOptions.ImageTokenCount.set -> void
+override AiDotNet.VisionLanguage.VisionLanguageModelBase<T>.DeserializeNetworkSpecificData(System.IO.BinaryReader! reader) -> void
+override AiDotNet.VisionLanguage.VisionLanguageModelBase<T>.Deserialize(System.IO.Stream! source) -> void

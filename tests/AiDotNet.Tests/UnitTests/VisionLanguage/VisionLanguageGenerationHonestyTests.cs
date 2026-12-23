@@ -132,9 +132,9 @@ public class VisionLanguageGenerationHonestyTests
         saved.ProjectionDim = option;
         byte[] file = source.Serialize();
 
-        var other = (NeuralNetworkBase<double>)Create(typeName, option);
-        using var _1 = other;
-        var error = Assert.Throws<InvalidDataException>(() => other.Deserialize(file));
+        var unaware = (NeuralNetworkBase<double>)Create(typeName, option);
+        using var _1 = unaware;
+        var error = Assert.Throws<InvalidDataException>(() => unaware.Deserialize(file));
         Assert.Contains($"ProjectionDim = {oldWidth}", error.Message);
 
         // The way out the message names.
@@ -142,5 +142,11 @@ public class VisionLanguageGenerationHonestyTests
         using var _2 = matching;
         matching.Deserialize(file);
         Assert.Equal(expected, matching.Predict(image).ToArray());
+
+        // Saved again, the file states the width it has and loads into a model created with any other.
+        var other = (NeuralNetworkBase<double>)Create(typeName, option);
+        using var _3 = other;
+        other.Deserialize(matching.Serialize());
+        Assert.Equal(expected, other.Predict(image).ToArray());
     }
 }
