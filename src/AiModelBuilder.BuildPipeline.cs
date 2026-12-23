@@ -4430,6 +4430,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                             hasValidationLoss = true;
                         }
 
+                        // A checkpoint records the optimizer the network now steps with.
+                        if (_model is NeuralNetworks.NeuralNetworkBase<T> checkpointedNetwork) FollowModelOptimizer(checkpointedNetwork);
                         if (TryCoordinatedStreamingCheckpoint(
                             epoch,
                             batchInEpoch,
@@ -5072,8 +5074,27 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     private void InstallTrainingOptimizer(
         NeuralNetworks.NeuralNetworkBase<T> network, IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> optimizer)
     {
-        if (_trainsWithModelOptimizer && ReferenceEquals(network.ResolveTrainingOptimizer(), optimizer)) return;
+        if (_trainsWithModelOptimizer)
+        {
+            FollowModelOptimizer(network);
+            return;
+        }
+
         network.SetBaseTrainOptimizer(optimizer);
+    }
+
+    /// <summary>
+    /// Keeps an adopted optimizer the one the network steps with. After running out of memory the network may rebuild
+    /// its own optimizer smaller; reinstalling the old one would also mark it configured, so a second retry would fail.
+    /// </summary>
+    private void FollowModelOptimizer(NeuralNetworks.NeuralNetworkBase<T> network)
+    {
+        if (_trainsWithModelOptimizer && ReferenceEquals(_modelOptimizerOwner, network)
+            && network.ResolveTrainingOptimizer() is IOptimizer<T, TInput, TOutput> current
+            && !ReferenceEquals(current, _optimizer))
+        {
+            _optimizer = current;
+        }
     }
 
     private int ResolveConfiguredDirectBatchSize(int defaultBatchSize)
