@@ -43,6 +43,37 @@ public class DiTAdaptiveZeroStartModelTests
         ["LuminaT2XModel"] = (Dit | TransformerZeroStart.FinalModulation, "Alpha-VLLM/Lumina-T2X"),
     };
 
+    /// <summary>The models that keep the DiT paper's start as an assumption, by the reason their own is unknown.</summary>
+    private static readonly Dictionary<string, string[]> Assumed = new()
+    {
+        ["the official network code states no start"] = new[]
+        {
+            "LTXVideoModel", "MAGI1Model", "StepVideoModel", "AllegroModel"
+        },
+        ["the official repository is gone or holds no network code"] = new[]
+        {
+            "Mochi1Model", "Mochi1PreviewModel", "OasisModel", "SkyReelsV1Model", "GameGenXModel", "SnapVideoModel",
+            "LoongModel"
+        },
+        ["the paper states no start, and the official code's licence doesn't allow using it here"] = new[]
+        {
+            "HunyuanDiTModel", "HunyuanVideoModel", "HunyuanVideo15Model"
+        },
+        ["no official code found"] = new[]
+        {
+            "SoraModel", "Sora2Model", "KlingModel", "Kling26Model", "LumaRay2Model", "LumaRay3Model", "VeoModel",
+            "Veo3Model", "Pika21Model", "RunwayGen4Model", "MovieGenModel", "MinimaxVideoModel", "Seedance1Model",
+            "VideoPoetModel", "EmuVideoModel", "EmuVideo2Model", "Genie2Model", "UniSimModel", "UdioModel"
+        },
+    };
+
+    public static TheoryData<string> AssumedModels()
+    {
+        var rows = new TheoryData<string>();
+        foreach (var name in Assumed.Values.SelectMany(names => names)) rows.Add(name);
+        return rows;
+    }
+
     public static TheoryData<string> Models()
     {
         var rows = new TheoryData<string>();
@@ -54,10 +85,32 @@ public class DiTAdaptiveZeroStartModelTests
     [MemberData(nameof(Models))]
     public void Model_StartsLikeItsOfficialCode(string name)
     {
-        var type = DiffusionModelCatalog.ModelTypes.Single(t => t.Name == name + "`1");
-        var model = Assert.IsAssignableFrom<LatentDiffusionModelBase<float>>(DiffusionModelCatalog.Build(type, options: null));
-        var predictor = Assert.IsType<DiTNoisePredictor<float>>(model.NoisePredictor);
+        var predictor = PredictorOf(name);
         var (start, source) = Published[name];
         Assert.True(start == predictor.ZeroStart, $"{name} starts with {predictor.ZeroStart}; {source} starts with {start}.");
+    }
+
+    [Theory]
+    [MemberData(nameof(AssumedModels))]
+    public void Model_WithoutAKnownStart_StartsLikeDiT(string name) => Assert.Equal(Dit, PredictorOf(name).ZeroStart);
+
+    /// <summary>A new model on the shared transformer must be entered above, with its source or the reason it has none.</summary>
+    [Fact]
+    public void EveryModelOnTheSharedTransformer_IsListed()
+    {
+        var listed = new HashSet<string>(Published.Keys.Concat(Assumed.Values.SelectMany(names => names)));
+        var missing = DiffusionModelCatalog.ModelTypes
+            .Where(t => t.GetConstructors().SelectMany(c => c.GetParameters()).Any(p =>
+                p.ParameterType.IsGenericType && p.ParameterType.GetGenericTypeDefinition() == typeof(DiTNoisePredictor<>)))
+            .Select(t => t.Name.Split('`')[0])
+            .Where(name => !listed.Contains(name));
+        Assert.Empty(missing);
+    }
+
+    private static DiTNoisePredictor<float> PredictorOf(string name)
+    {
+        var type = DiffusionModelCatalog.ModelTypes.Single(t => t.Name == name + "`1");
+        var model = Assert.IsAssignableFrom<LatentDiffusionModelBase<float>>(DiffusionModelCatalog.Build(type, options: null));
+        return Assert.IsType<DiTNoisePredictor<float>>(model.NoisePredictor);
     }
 }
