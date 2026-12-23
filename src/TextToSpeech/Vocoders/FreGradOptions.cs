@@ -119,4 +119,10 @@ public class FreGradOptions : PriorGradOptions
         for (int i = 1; i < n; i++) result[i] = 1 - shifted[i] / shifted[i - 1];
         return result;
     }
+
+    private protected override void UseSettingsOfOlderRelease(ICollection<string> savedNames)
+    {
+        FilterPrior = false;
+        FilterSubBands = false;
+    }
 }

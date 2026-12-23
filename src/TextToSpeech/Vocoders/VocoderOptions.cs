@@ -8,7 +8,7 @@ namespace AiDotNet.TextToSpeech.Vocoders;
 /// <para><b>For Beginners:</b> A vocoder turns a mel spectrogram into a waveform. These settings describe the spectrogram
 /// it reads and how it learns; the settings of one architecture are on that model's own options class.</para>
 /// </remarks>
-public class VocoderOptions : ModelOptions
+public class VocoderOptions : ModelOptions, AiDotNet.Models.ISavedOptionsUpgrade
 {
     /// <summary>Initializes a new instance with default values.</summary>
     public VocoderOptions() { }
@@ -50,4 +50,22 @@ public class VocoderOptions : ModelOptions
 
     /// <summary>Gets or sets the ONNX runtime options.</summary>
     public OnnxModelOptions OnnxOptions { get; set; } = new();
+
+    /// <summary>The options added after release 0.236 that decide the layers, as one text, so loading can tell whether the
+    /// layers built before still fit the restored options.</summary>
+    internal virtual string AddedNetworkSettings => string.Empty;
+
+    // Every vocoder's options held NumDiffusionSteps up to release 0.236, and none has held it since.
+    void AiDotNet.Models.ISavedOptionsUpgrade.UpgradeSaved(ICollection<string> savedNames)
+    {
+        if (savedNames is null) throw new ArgumentNullException(nameof(savedNames));
+        if (savedNames.Any(n => n.Equals("NumDiffusionSteps", StringComparison.OrdinalIgnoreCase)))
+            UseSettingsOfOlderRelease(savedNames);
+    }
+
+    /// <summary>Sets the options added after release 0.236 to what that release did.</summary>
+    /// <param name="savedNames">The settings the file holds.</param>
+    private protected virtual void UseSettingsOfOlderRelease(ICollection<string> savedNames)
+    {
+    }
 }

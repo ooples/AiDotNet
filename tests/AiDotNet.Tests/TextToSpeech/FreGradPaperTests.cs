@@ -59,7 +59,9 @@ public class FreGradPaperTests
     public async Task HaarSubBands_HalveTheLength_AndReconstructTheWaveformExactly()
     {
         await Task.Yield();
-        var model = CreateProbe(Options());
+        var options = Options();
+        options.FilterSubBands = false;   // the transform itself, without the low-pass filter the official code adds
+        var model = CreateProbe(options);
         var wave = new Tensor<double>(new[] { 1, 1, 64 });
         for (int i = 0; i < 64; i++) wave[0, 0, i] = Math.Sin(i * 0.7) + (i % 3) * 0.1;
         var bands = model.Bands(wave);
@@ -102,7 +104,9 @@ public class FreGradPaperTests
     public async Task Priors_ComeFromTheLowerAndUpperMelBandsSeparately()
     {
         await Task.Yield();
-        var model = CreateProbe(Options());
+        var options = Options();
+        options.FilterPrior = false;   // the formula itself, without the low-pass filter the official code adds
+        var model = CreateProbe(options);
         var mel = new Tensor<double>(new[] { 1, 8, 2 });
         for (int m = 0; m < 8; m++)
             for (int f = 0; f < 2; f++) mel[0, m, f] = m < 4 ? Math.Log(1.0) : Math.Log(1e-5);

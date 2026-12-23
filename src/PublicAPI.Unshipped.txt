@@ -6894,7 +6894,15 @@ override AiDotNet.TextToSpeech.Vocoders.GanVocoderBase<T>.SelectTrainableParamet
 override AiDotNet.TextToSpeech.Vocoders.GanVocoderBase<T>.OnMutableConstructorConfigurationRestored() -> void
 override AiDotNet.TextToSpeech.Vocoders.GanVocoderBase<T>.SupportsParameterMutation.get -> bool
 AiDotNet.TextToSpeech.Vocoders.GanVocoderBase<T>.ThrowIfDisposed() -> void
+override AiDotNet.TextToSpeech.Vocoders.GanVocoderBase<T>.Deserialize(System.IO.Stream! source) -> void
 override AiDotNet.TextToSpeech.Vocoders.GanVocoderBase<T>.Dispose(bool disposing) -> void
+override AiDotNet.TextToSpeech.Vocoders.BigVGAN<T>.RecordingPair(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! audio, System.Random! random) -> (AiDotNet.Tensors.LinearAlgebra.Tensor<T>! Mel, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! Audio)
+override AiDotNet.TextToSpeech.Vocoders.FreGrad<T>.RecordingPair(AiDotNet.TextToSpeech.TtsTrainingSample<T>! sample, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! audio, System.Random! random) -> (AiDotNet.Tensors.LinearAlgebra.Tensor<T>! Condition, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! Audio)
+override AiDotNet.TextToSpeech.Vocoders.GanVocoderBase<T>.EvaluateTrainingObjective(AiDotNet.TextToSpeech.TtsTrainingSample<T>! sample) -> T
+override AiDotNet.TextToSpeech.Vocoders.ISTFTNet<T>.RecordingPair(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! audio, System.Random! random) -> (AiDotNet.Tensors.LinearAlgebra.Tensor<T>! Mel, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! Audio)
+override AiDotNet.TextToSpeech.Vocoders.MultiBandMelGAN<T>.DiscriminatorStepFirst.get -> bool
+override AiDotNet.TextToSpeech.Vocoders.SegmentVocoderBase<T>.EvaluateTrainingObjective(AiDotNet.TextToSpeech.TtsTrainingSample<T>! sample) -> T
+override AiDotNet.TextToSpeech.Vocoders.GanVocoderBase<T>.EnsureParametersReady() -> void
 override AiDotNet.TextToSpeech.Vocoders.GanVocoderBase<T>.GetExtraTrainableLayers() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.Layers.LayerBase<T>?>!
 override AiDotNet.TextToSpeech.Vocoders.FreGrad<T>.NoiseLoss(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! noise, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! predicted, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! mel) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 override AiDotNet.TextToSpeech.Vocoders.GanVocoderBase<T>.RebindLayerAliases(System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! previousLayers, System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! replacementLayers) -> void

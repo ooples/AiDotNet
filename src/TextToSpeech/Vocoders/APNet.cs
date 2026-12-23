@@ -15,7 +15,8 @@ namespace AiDotNet.TextToSpeech.Vocoders;
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
 /// <remarks>
 /// <para><b>References:</b> "APNet: An All-Frame-Level Neural Vocoder Incorporating Direct Prediction of Amplitude and
-/// Phase Spectra" (Ai and Ling, IEEE/ACM TASLP 2023) and yangai520/APNet for what the paper leaves unstated.</para>
+/// Phase Spectra" (Ai and Ling, IEEE/ACM TASLP 2023). What it leaves unstated follows its successor's code
+/// (redmist328/APNet2, MIT), HiFi-GAN (jik876/hifi-gan, MIT) and PyTorch's defaults.</para>
 /// <para>
 /// The ASP and PSP are residual convolution networks (§III-A/B, Fig. 3); the phase losses use the negative cosine as the
 /// anti-wrapping function (Eq. 11, 17, 22); L_W is HiFi-GAN's least-squares GAN loss against the MPD and MSD, twice the
@@ -51,7 +52,7 @@ namespace AiDotNet.TextToSpeech.Vocoders;
 [PaperOptimizer(OptimizerKind.AdamW, LearningRate = 2e-4, Beta1 = 0.8, Beta2 = 0.99, WeightDecay = 0.01, DecayRate = 0.999,
                 ReferenceBatchSize = 16,
                 Source = "Ai and Ling 2023, Sec. IV-A: AdamW with beta1 0.8 and beta2 0.99, an initial learning rate of 0.0002 decayed "
-                        + "by 0.999 every epoch, batch 16 (weight decay: torch.optim.AdamW's default in the reference).")]
+                        + "by 0.999 every epoch, batch 16 (weight decay: torch.optim.AdamW's default).")]
 public partial class APNet<T> : AmplitudePhaseVocoderBase<T>
 {
     private ApNetPredictor<T>? _amplitude;
@@ -105,7 +106,7 @@ public partial class APNet<T> : AmplitudePhaseVocoderBase<T>
     }
 
     /// <inheritdoc />
-    /// <remarks>Σ_k (D_k(x) − 1)² + D_k(x̂)² over the MPD and MSD (reference <c>discriminator_loss</c>).</remarks>
+    /// <remarks>Σ_k (D_k(x) − 1)² + D_k(x̂)² over the MPD and MSD (§III-C4, HiFi-GAN's loss).</remarks>
     protected override Tensor<T> DiscriminatorLoss(Tensor<T> real, Tensor<T> generated)
     {
         var realScores = _discriminators!.Forward(real);
@@ -114,10 +115,11 @@ public partial class APNet<T> : AmplitudePhaseVocoderBase<T>
     }
 
     /// <inheritdoc />
-    /// <remarks>Σ_k (D_k(x̂) − 1)² + 2 L_FM (reference <c>generator_loss</c>, <c>feature_loss</c>).</remarks>
+    /// <remarks>Σ_k (D_k(x̂) − 1)² + 2 L_FM (§III-C4, HiFi-GAN's losses).</remarks>
     protected override Tensor<T> AdversarialTerms(Tensor<T> generated, Tensor<T> real)
     {
-        // The real audio first, as the reference: spectral normalization advances its state on every pass.
+        // The real audio first, as HiFi-GAN's discriminators (which the paper adopts) run: spectral normalization advances
+        // its state on every pass.
         List<(Tensor<T> Score, List<Tensor<T>> Features)> realOut;
         using (new NoGradScope<T>()) realOut = _discriminators!.Forward(real);
         var fake = _discriminators.Forward(generated);
