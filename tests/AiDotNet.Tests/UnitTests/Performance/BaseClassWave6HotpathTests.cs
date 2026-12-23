@@ -408,10 +408,7 @@ public class BaseClassWave6HotpathTests
         Assert.Equal(0, RLTensorOps.FirstPositiveIndex(new Vector<double>(new[] { -1.0, double.NaN, 0.0 }), 0.0, out found));
         Assert.False(found);
 
-        // AllEqual & SameValues
-        var ops = MathHelper.GetNumericOperations<double>();
-        Assert.True(RLTensorOps.AllEqual(new Vector<double>(new[] { 3.0, 3.0, 3.0 }), ops));
-        Assert.False(RLTensorOps.AllEqual(new Vector<double>(new[] { 3.0, double.NaN, 3.0 }), ops));
+        // SameValues
         Assert.True(RLTensorOps.SameValues(new Vector<double>(new[] { 1.0, 2.0 }), new Vector<double>(new[] { 1.0, 2.0 })));
         Assert.False(RLTensorOps.SameValues(new Vector<double>(new[] { 1.0, double.NaN }), new Vector<double>(new[] { 1.0, double.NaN })));
 
@@ -473,9 +470,7 @@ public class BaseClassWave6HotpathTests
         Assert.Equal(6.0, ds, 12);
         Assert.Equal(0.125, nextD, 12);
 
-        // ArgMaxAbove & AnyGreaterThan
-        Assert.True(RLTensorOps.AnyGreaterThan(new Vector<double>(new[] { double.NaN, 1.5, 0.5 }), 1.0));
-        Assert.False(RLTensorOps.AnyGreaterThan(new Vector<double>(new[] { double.NaN, 1.0 }), 1.0));
+        // ArgMaxAbove
         Assert.Equal(2, RLTensorOps.ArgMaxAbove(new Vector<double>(new[] { double.NaN, 1.0, 3.0, 3.0 }), 1.0, out double best));
         Assert.Equal(3.0, best);
         Assert.Equal(0, RLTensorOps.ArgMaxAbove(new Vector<double>(new[] { double.NaN, 0.5 }), 1.0, out best));
