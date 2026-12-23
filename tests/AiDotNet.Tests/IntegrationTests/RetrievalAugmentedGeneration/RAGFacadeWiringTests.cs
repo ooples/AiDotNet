@@ -63,11 +63,13 @@ public class RAGFacadeWiringTests
     public async Task ConfigureRAG_DocumentStoreWithoutKnowledgeGraph_BuildsRetriever()
     {
         // The documentStore-dropped bug: a store supplied without a knowledge graph used to be silently
-        // discarded. Now it must both surface as DocumentStore and drive a default vector retriever.
+        // discarded. Now it must both surface as DocumentStore and drive a vector retriever, also when the
+        // embedding model is configured after it.
         var store = new InMemoryDocumentStore<double>(vectorDimension: 16);
 
         var result = await NewBuilder()
             .ConfigureRetrievalAugmentedGeneration(documentStore: store)
+            .ConfigureEmbeddingModel(new StubEmbeddingModel<double>(embeddingDimension: 16))
             .BuildAsync();
 
         Assert.Same(store, result.DocumentStore);
@@ -75,16 +77,13 @@ public class RAGFacadeWiringTests
     }
 
     [Fact(Timeout = 120000)]
-    public async Task ConfigureVectorStore_Alone_YieldsNonNullRetriever()
+    public async Task ConfigureVectorStore_WithoutAnEmbeddingModel_SaysHowToSetOne()
     {
-        var store = new InMemoryDocumentStore<double>(vectorDimension: 16);
+        var builder = NewBuilder().ConfigureVectorStore(new InMemoryDocumentStore<double>(vectorDimension: 16));
 
-        var result = await NewBuilder()
-            .ConfigureVectorStore(store)
-            .BuildAsync();
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => builder.BuildAsync());
 
-        Assert.NotNull(result.RagRetriever);
-        Assert.Same(store, result.DocumentStore);
+        Assert.Contains("ConfigureEmbeddingModel", error.Message);
     }
 
     [Fact(Timeout = 120000)]
@@ -110,6 +109,7 @@ public class RAGFacadeWiringTests
     public async Task ConfigureVectorIndex_BuildsRetrieverAndStore(VectorIndexKind kind)
     {
         var result = await NewBuilder()
+            .ConfigureEmbeddingModel(new StubEmbeddingModel<double>(embeddingDimension: 16))
             .ConfigureVectorIndex(kind, vectorDimension: 16, metric: new CosineSimilarityMetric<double>())
             .BuildAsync();
 

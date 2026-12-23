@@ -15743,6 +15743,31 @@ override AiDotNet.ComputerVision.Segmentation.InstanceSegmentation.YOLOv9Seg<T>.
 *REMOVED*AiDotNet.SpeechRecognition.LLMIntegrated.AudioPaLMOptions.ModelPath.get -> string?
 *REMOVED*AiDotNet.SpeechRecognition.LLMIntegrated.AudioPaLMOptions.ModelPath.set -> void
 *REMOVED*AiDotNet.SpeechRecognition.LLMIntegrated.AudioPaLMOptions.NumAttentionHeads.get -> int
+AiDotNet.RetrievalAugmentedGeneration.Embeddings.StaticWordEmbeddingModel<T>.StaticWordEmbeddingModel(System.Collections.Generic.Dictionary<string!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>! wordVectors, int dimension) -> void
+AiDotNet.RetrievalAugmentedGeneration.Embeddings.StaticWordEmbeddingModel<T>.StaticWordEmbeddingModel(string! filePath) -> void
+AiDotNet.RetrievalAugmentedGeneration.Embeddings.StaticWordEmbeddingModel<T>.StaticWordEmbeddingModel(string! filePath, int vocabLimit) -> void
+*REMOVED*AiDotNet.RetrievalAugmentedGeneration.EmbeddingModels.LocalTransformerEmbedding<T>
+*REMOVED*AiDotNet.RetrievalAugmentedGeneration.EmbeddingModels.LocalTransformerEmbedding<T>.LocalTransformerEmbedding(string! modelPath, int dimension = 384, int maxTokens = 512) -> void
+*REMOVED*AiDotNet.RetrievalAugmentedGeneration.EmbeddingModels.MultiModalEmbeddingModel<T>
+*REMOVED*AiDotNet.RetrievalAugmentedGeneration.EmbeddingModels.MultiModalEmbeddingModel<T>.EmbedImage(string! imagePath) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+*REMOVED*AiDotNet.RetrievalAugmentedGeneration.EmbeddingModels.MultiModalEmbeddingModel<T>.EmbedImageBatch(System.Collections.Generic.IEnumerable<string!>! imagePaths) -> System.Collections.Generic.IEnumerable<AiDotNet.Tensors.LinearAlgebra.Vector<T>!>!
+*REMOVED*AiDotNet.RetrievalAugmentedGeneration.EmbeddingModels.MultiModalEmbeddingModel<T>.MultiModalEmbeddingModel(string! modelPath, bool normalizeEmbeddings, int dimension) -> void
+*REMOVED*AiDotNet.RetrievalAugmentedGeneration.EmbeddingModels.SentenceTransformersFineTuner<T>
+*REMOVED*AiDotNet.RetrievalAugmentedGeneration.EmbeddingModels.SentenceTransformersFineTuner<T>.FineTune(System.Collections.Generic.IEnumerable<(string! anchor, string! positive, string! negative)>! trainingPairs) -> void
+*REMOVED*AiDotNet.RetrievalAugmentedGeneration.EmbeddingModels.SentenceTransformersFineTuner<T>.SentenceTransformersFineTuner(string! baseModelPath, string! outputModelPath, int epochs, T learningRate, int dimension) -> void
+*REMOVED*AiDotNet.RetrievalAugmentedGeneration.Embeddings.StaticWordEmbeddingModel<T>.StaticWordEmbeddingModel(System.Collections.Generic.Dictionary<string!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>! wordVectors, int dimension, bool ignoreUnknown = true) -> void
+*REMOVED*override AiDotNet.RetrievalAugmentedGeneration.EmbeddingModels.LocalTransformerEmbedding<T>.Dispose(bool disposing) -> void
+*REMOVED*override AiDotNet.RetrievalAugmentedGeneration.EmbeddingModels.LocalTransformerEmbedding<T>.EmbedCore(string! text) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+*REMOVED*override AiDotNet.RetrievalAugmentedGeneration.EmbeddingModels.LocalTransformerEmbedding<T>.EmbeddingDimension.get -> int
+*REMOVED*override AiDotNet.RetrievalAugmentedGeneration.EmbeddingModels.LocalTransformerEmbedding<T>.MaxTokens.get -> int
+*REMOVED*override AiDotNet.RetrievalAugmentedGeneration.EmbeddingModels.MultiModalEmbeddingModel<T>.EmbedCore(string! text) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+*REMOVED*override AiDotNet.RetrievalAugmentedGeneration.EmbeddingModels.MultiModalEmbeddingModel<T>.EmbeddingDimension.get -> int
+*REMOVED*override AiDotNet.RetrievalAugmentedGeneration.EmbeddingModels.MultiModalEmbeddingModel<T>.MaxTokens.get -> int
+*REMOVED*override AiDotNet.RetrievalAugmentedGeneration.EmbeddingModels.SentenceTransformersFineTuner<T>.Dispose(bool disposing) -> void
+*REMOVED*override AiDotNet.RetrievalAugmentedGeneration.EmbeddingModels.SentenceTransformersFineTuner<T>.EmbedCore(string! text) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+*REMOVED*override AiDotNet.RetrievalAugmentedGeneration.EmbeddingModels.SentenceTransformersFineTuner<T>.EmbeddingDimension.get -> int
+*REMOVED*override AiDotNet.RetrievalAugmentedGeneration.EmbeddingModels.SentenceTransformersFineTuner<T>.MaxTokens.get -> int
+*REMOVED*static AiDotNet.RetrievalAugmentedGeneration.Embeddings.StaticWordEmbeddingModel<T>.LoadFromTextFile(string! filePath, int? vocabLimit = null) -> AiDotNet.RetrievalAugmentedGeneration.Embeddings.StaticWordEmbeddingModel<T>!
 *REMOVED*AiDotNet.SpeechRecognition.LLMIntegrated.AudioPaLMOptions.NumAttentionHeads.set -> void
 *REMOVED*AiDotNet.SpeechRecognition.LLMIntegrated.AudioPaLMOptions.NumEncoderLayers.get -> int
 *REMOVED*AiDotNet.SpeechRecognition.LLMIntegrated.AudioPaLMOptions.NumEncoderLayers.set -> void
