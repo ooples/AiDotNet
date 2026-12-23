@@ -30907,3 +30907,44 @@ override AiDotNet.Regression.NegativeBinomialRegression<T>.SupportsSampleWeights
 override AiDotNet.Regression.NegativeBinomialRegression<T>.TrainWeighted(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y, AiDotNet.Tensors.LinearAlgebra.Vector<T>? sampleWeights) -> void
 override AiDotNet.Regression.NegativeBinomialRegression<T>.Predict(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
 override AiDotNet.Regression.NegativeBinomialRegression<T>.Train(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> void
+AiDotNet.Enums.AdditiveModelDistribution
+AiDotNet.Enums.AdditiveModelDistribution.Normal = 0 -> AiDotNet.Enums.AdditiveModelDistribution
+AiDotNet.Enums.AdditiveModelDistribution.Poisson = 1 -> AiDotNet.Enums.AdditiveModelDistribution
+AiDotNet.Enums.AdditiveModelDistribution.Gamma = 2 -> AiDotNet.Enums.AdditiveModelDistribution
+AiDotNet.Enums.AdditiveModelDistribution.InverseGaussian = 3 -> AiDotNet.Enums.AdditiveModelDistribution
+AiDotNet.Enums.AdditiveModelDistribution.Binomial = 4 -> AiDotNet.Enums.AdditiveModelDistribution
+AiDotNet.Enums.AdditiveModelLink
+AiDotNet.Enums.AdditiveModelLink.Automatic = 0 -> AiDotNet.Enums.AdditiveModelLink
+AiDotNet.Enums.AdditiveModelLink.Identity = 1 -> AiDotNet.Enums.AdditiveModelLink
+AiDotNet.Enums.AdditiveModelLink.Log = 2 -> AiDotNet.Enums.AdditiveModelLink
+AiDotNet.Enums.AdditiveModelLink.Logit = 3 -> AiDotNet.Enums.AdditiveModelLink
+AiDotNet.Enums.AdditiveModelLink.Inverse = 4 -> AiDotNet.Enums.AdditiveModelLink
+AiDotNet.Models.Options.GeneralizedAdditiveModelOptions<T>.Smoothing.get -> double?
+AiDotNet.Models.Options.GeneralizedAdditiveModelOptions<T>.Smoothing.set -> void
+AiDotNet.Models.Options.GeneralizedAdditiveModelOptions<T>.SmoothingCandidates.get -> double[]!
+AiDotNet.Models.Options.GeneralizedAdditiveModelOptions<T>.SmoothingCandidates.set -> void
+AiDotNet.Models.Options.GeneralizedAdditiveModelOptions<T>.SelectionPenalty.get -> double
+AiDotNet.Models.Options.GeneralizedAdditiveModelOptions<T>.SelectionPenalty.set -> void
+AiDotNet.Models.Options.GeneralizedAdditiveModelOptions<T>.PenaltyOrder.get -> int
+AiDotNet.Models.Options.GeneralizedAdditiveModelOptions<T>.PenaltyOrder.set -> void
+AiDotNet.Models.Options.GeneralizedAdditiveModelOptions<T>.Distribution.get -> AiDotNet.Enums.AdditiveModelDistribution
+AiDotNet.Models.Options.GeneralizedAdditiveModelOptions<T>.Distribution.set -> void
+AiDotNet.Models.Options.GeneralizedAdditiveModelOptions<T>.Link.get -> AiDotNet.Enums.AdditiveModelLink
+AiDotNet.Models.Options.GeneralizedAdditiveModelOptions<T>.Link.set -> void
+AiDotNet.Models.Options.GeneralizedAdditiveModelOptions<T>.MaxIterations.get -> int
+AiDotNet.Models.Options.GeneralizedAdditiveModelOptions<T>.MaxIterations.set -> void
+AiDotNet.Models.Options.GeneralizedAdditiveModelOptions<T>.Tolerance.get -> double
+AiDotNet.Models.Options.GeneralizedAdditiveModelOptions<T>.Tolerance.set -> void
+AiDotNet.Models.Options.GeneralizedAdditiveModelOptions<T>.Validate() -> void
+AiDotNet.Regression.GeneralizedAdditiveModel<T>.Dispersion.get -> T
+AiDotNet.Regression.GeneralizedAdditiveModel<T>.Smoothing.get -> T
+AiDotNet.Regression.GeneralizedAdditiveModel<T>.EffectiveDegreesOfFreedom.get -> T
+AiDotNet.Regression.GeneralizedAdditiveModel<T>.PartialEffect(int featureIndex, AiDotNet.Tensors.LinearAlgebra.Vector<T>! values) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+AiDotNet.Regression.GeneralizedAdditiveModel<T>.PredictMeanInterval(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! input, double confidenceLevel = 0.95) -> (AiDotNet.Tensors.LinearAlgebra.Vector<T>! Lower, AiDotNet.Tensors.LinearAlgebra.Vector<T>! Upper)
+override AiDotNet.Regression.GeneralizedAdditiveModel<T>.SupportsSampleWeights.get -> bool
+override AiDotNet.Regression.GeneralizedAdditiveModel<T>.TrainWeighted(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y, AiDotNet.Tensors.LinearAlgebra.Vector<T>? sampleWeights) -> void
+override AiDotNet.Regression.GeneralizedAdditiveModel<T>.GetInputShape() -> int[]!
+override AiDotNet.Regression.GeneralizedAdditiveModel<T>.IsFeatureUsed(int featureIndex) -> bool
+override AiDotNet.Regression.GeneralizedAdditiveModel<T>.GetActiveFeatureIndices() -> System.Collections.Generic.IEnumerable<int>!
+override AiDotNet.Regression.GeneralizedAdditiveModel<T>.SetActiveFeatureIndices(System.Collections.Generic.IEnumerable<int>! featureIndices) -> void
+override AiDotNet.Regression.GeneralizedAdditiveModel<T>.ComputeGradients(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! input, AiDotNet.Tensors.LinearAlgebra.Vector<T>! target, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
