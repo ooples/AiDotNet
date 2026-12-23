@@ -284,9 +284,10 @@ public partial class PSENet<T> : DocumentNeuralNetworkBase<T>, ITextDetector<T>
     }
 
     /// <inheritdoc/>
+    /// <exception cref="NotSupportedException">Always: the model keeps no map between calls; pass the page to <see cref="GetProbabilityMap"/>.</exception>
     public Tensor<T> GetHeatmap()
     {
-        return Tensor<T>.CreateDefault([ImageSize, ImageSize], NumOps.Zero);
+        throw new NotSupportedException("PSENet keeps no map between calls. Pass the page to GetProbabilityMap.");
     }
 
     /// <inheritdoc/>

@@ -304,71 +304,10 @@ public partial class LayoutXLM<T> : DocumentNeuralNetworkBase<T>, ILayoutDetecto
     }
 
     /// <inheritdoc/>
-    /// <remarks>
-    /// Extractive: the answer is the best start/end span (BERT-style decoding), which involves no sampling, so
-    /// <paramref name="temperature"/> does not apply. <paramref name="maxAnswerLength"/> bounds the span.
-    /// </remarks>
+    /// <exception cref="NotSupportedException">Always: this network has no input for the question.</exception>
     public DocumentQAResult<T> AnswerQuestion(Tensor<T> documentImage, string question, int maxAnswerLength, double temperature = 0.0)
     {
-        ValidateImageShape(documentImage);
-        var startTime = DateTime.UtcNow;
-
-        var preprocessed = PreprocessDocument(documentImage);
-        var output = _useNativeMode ? Forward(preprocessed) : RunOnnxInference(preprocessed);
-
-        // Extract answer using start/end logits from model output
-        var (answer, confidence) = ExtractAnswer(output, maxAnswerLength);
-
-        return new DocumentQAResult<T>
-        {
-            Answer = answer,
-            Confidence = confidence,
-            Question = question,
-            ProcessingTimeMs = (DateTime.UtcNow - startTime).TotalMilliseconds
-        };
-    }
-
-    /// <summary>
-    /// Extracts answer from model output using extractive QA approach.
-    /// </summary>
-    /// <remarks>
-    /// LayoutXLM outputs token-level predictions. For QA, we find the span
-    /// with highest start and end logits within the max answer length.
-    /// </remarks>
-    private (string answer, T confidence) ExtractAnswer(Tensor<T> output, int maxAnswerLength)
-    {
-        // The first and second hidden values are the start/end logits; the span's greedy tokens are the answer.
-        int hiddenDim = output.Shape.Length > 1 ? output.Shape[1] : _hiddenDim;
-        var (tokens, confidence) = DocumentTensorOps.SpanAnswer(Engine, output, hiddenDim, _vocabSize, maxAnswerLength);
-        string answer = DecodeTokensToText(tokens);
-        return (string.IsNullOrEmpty(answer) ? "[No answer found]" : answer, confidence);
-    }
-
-    /// <summary>
-    /// Decodes token IDs to text using BERT-style vocabulary.
-    /// </summary>
-    private static string DecodeTokensToText(List<int> tokens)
-    {
-        if (tokens.Count == 0) return string.Empty;
-
-        var sb = new System.Text.StringBuilder();
-        foreach (int token in tokens)
-        {
-            // BERT vocabulary mapping (simplified)
-            char c = token switch
-            {
-                >= 1000 and <= 1031 => (char)(token - 1000 + 32),  // Space, punctuation
-                >= 1032 and <= 1057 => (char)(token - 1032 + 65),  // A-Z
-                >= 1058 and <= 1083 => (char)(token - 1058 + 97),  // a-z
-                >= 103 and <= 125 => (char)(token - 103 + 48),     // Digits
-                >= 126 and <= 151 => (char)(token - 126 + 65),     // A-Z
-                >= 152 and <= 177 => (char)(token - 152 + 97),     // a-z
-                _ => (char)((token % 95) + 32) // Fallback to printable ASCII
-            };
-            sb.Append(c);
-        }
-
-        return sb.ToString();
+        throw QuestionsNotRead(nameof(LayoutXLM<T>));
     }
 
     /// <inheritdoc/>

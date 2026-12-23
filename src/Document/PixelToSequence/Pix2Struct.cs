@@ -273,26 +273,10 @@ public partial class Pix2Struct<T> : DocumentNeuralNetworkBase<T>, IDocumentQA<T
     }
 
     /// <inheritdoc/>
+    /// <exception cref="NotSupportedException">Always: this network has no input for the question.</exception>
     public DocumentQAResult<T> AnswerQuestion(Tensor<T> documentImage, string question, int maxAnswerLength, double temperature = 0.0)
     {
-        ValidateImageShape(documentImage);
-        var startTime = DateTime.UtcNow;
-
-        var preprocessed = PreprocessDocument(documentImage);
-        var output = _useNativeMode
-            ? ForwardAfterNativeInitialization(preprocessed)
-            : RunOnnxInference(preprocessed);
-
-        // Decode output to text
-        var (answer, confidence) = DecodeOutput(output, maxAnswerLength, temperature);
-
-        return new DocumentQAResult<T>
-        {
-            Answer = answer,
-            Confidence = confidence,
-            Question = question,
-            ProcessingTimeMs = (DateTime.UtcNow - startTime).TotalMilliseconds
-        };
+        throw QuestionsNotRead(nameof(Pix2Struct<T>));
     }
 
     /// <inheritdoc/>
@@ -309,55 +293,6 @@ public partial class Pix2Struct<T> : DocumentNeuralNetworkBase<T>, IDocumentQA<T
         foreach (var field in fieldPrompts)
             results[field] = AnswerQuestion(documentImage, $"Extract: {field}");
         return results;
-    }
-
-    /// <summary>
-    /// Decodes the answer rows: greedy at temperature 0, sampled otherwise. The confidence is the mean softmax
-    /// probability of the tokens kept in the answer (0 when none is).
-    /// </summary>
-    private (string Text, T Confidence) DecodeOutput(Tensor<T> output, int maxLength, double temperature)
-    {
-        var tokens = new List<int>();
-        var probabilities = new List<T>();
-        var (steps, stepProbabilities) = DocumentTensorOps.DecodeRows(Engine, output, maxLength, temperature, RandomHelper.Shared.Next());
-        for (int step = 0; step < steps.Length; step++)
-        {
-            int maxIdx = steps[step];
-            // Special tokens: 0=PAD, 1=EOS
-            if (maxIdx == 1) break; // EOS token
-            if (maxIdx == 0) continue; // Skip PAD
-            tokens.Add(maxIdx);
-            probabilities.Add(stepProbabilities[step]);
-        }
-
-        return (DecodeTokensToText(tokens), DocumentTensorOps.Mean(Engine, probabilities.ToArray()));
-    }
-
-    /// <summary>
-    /// Converts token IDs to text using T5-style SentencePiece decoding.
-    /// </summary>
-    private static string DecodeTokensToText(List<int> tokens)
-    {
-        if (tokens.Count == 0) return string.Empty;
-
-        var sb = new System.Text.StringBuilder();
-        foreach (int token in tokens)
-        {
-            // T5/SentencePiece vocabulary mapping (simplified)
-            char c = token switch
-            {
-                // Common ASCII characters (offset by 2 for PAD/EOS)
-                >= 2 and <= 33 => (char)(token - 2 + 32),    // Space, punctuation, digits
-                >= 34 and <= 59 => (char)(token - 34 + 65),  // A-Z
-                >= 60 and <= 85 => (char)(token - 60 + 97),  // a-z
-                >= 86 and <= 213 => (char)(token - 86 + 128), // Extended ASCII
-                // For larger vocab tokens, use modular mapping
-                _ => (char)((token % 95) + 32) // Map to printable ASCII
-            };
-            sb.Append(c);
-        }
-
-        return sb.ToString();
     }
 
     /// <summary>

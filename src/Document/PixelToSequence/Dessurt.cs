@@ -80,8 +80,6 @@ public partial class Dessurt<T> : DocumentNeuralNetworkBase<T>, IDocumentQA<T>
     private readonly int _vocabSize;
 
     // Native mode layers
-    private readonly List<ILayer<T>> _encoderLayersList = [];
-    private readonly List<ILayer<T>> _decoderLayersList = [];
     private bool _nativeLayersInitialized;
 
     // Learnable embeddings
@@ -244,8 +242,6 @@ public partial class Dessurt<T> : DocumentNeuralNetworkBase<T>, IDocumentQA<T>
             numHeads: _numHeads,
             vocabSize: _vocabSize);
 
-        _encoderLayersList.AddRange(encoderLayers);
-        _decoderLayersList.AddRange(decoderLayers);
         Layers.AddRange(encoderLayers);
         Layers.AddRange(decoderLayers);
     }
@@ -282,26 +278,10 @@ public partial class Dessurt<T> : DocumentNeuralNetworkBase<T>, IDocumentQA<T>
     }
 
     /// <inheritdoc/>
+    /// <exception cref="NotSupportedException">Always: this network has no input for the question.</exception>
     public DocumentQAResult<T> AnswerQuestion(Tensor<T> documentImage, string question, int maxAnswerLength, double temperature = 0.0)
     {
-        ValidateImageShape(documentImage);
-        var startTime = DateTime.UtcNow;
-
-        var preprocessed = PreprocessDocument(documentImage);
-        var output = _useNativeMode
-            ? ForwardAfterNativeInitialization(preprocessed)
-            : RunOnnxInference(preprocessed);
-
-        // Decode output to text
-        var (answer, confidence) = DecodeOutput(output, maxAnswerLength, temperature);
-
-        return new DocumentQAResult<T>
-        {
-            Answer = answer,
-            Confidence = confidence,
-            Question = question,
-            ProcessingTimeMs = (DateTime.UtcNow - startTime).TotalMilliseconds
-        };
+        throw QuestionsNotRead(nameof(Dessurt<T>));
     }
 
     /// <inheritdoc/>
@@ -318,61 +298,6 @@ public partial class Dessurt<T> : DocumentNeuralNetworkBase<T>, IDocumentQA<T>
         foreach (var field in fieldPrompts)
             results[field] = AnswerQuestion(documentImage, $"What is the {field}?");
         return results;
-    }
-
-    /// <summary>
-    /// Decodes the answer rows: greedy at temperature 0, sampled otherwise. The confidence is the mean softmax
-    /// probability of the tokens kept in the answer (0 when none is).
-    /// </summary>
-    private (string Text, T Confidence) DecodeOutput(Tensor<T> output, int maxLength, double temperature)
-    {
-        var tokens = new List<int>();
-        var probabilities = new List<T>();
-        var (steps, stepProbabilities) = DocumentTensorOps.DecodeRows(Engine, output, maxLength, temperature, RandomHelper.Shared.Next());
-        for (int step = 0; step < steps.Length; step++)
-        {
-            int maxIdx = steps[step];
-            // Special tokens: 0=PAD, 1=BOS, 2=EOS
-            if (maxIdx == 2) break; // EOS token
-            if (maxIdx <= 2) continue; // Skip special tokens
-            tokens.Add(maxIdx);
-            probabilities.Add(stepProbabilities[step]);
-        }
-
-        return (DecodeTokensToText(tokens), DocumentTensorOps.Mean(Engine, probabilities.ToArray()));
-    }
-
-    /// <summary>
-    /// Converts token IDs to text using character-level decoding.
-    /// </summary>
-    /// <remarks>
-    /// Token mapping:
-    /// 0-2: Special tokens (PAD, BOS, EOS)
-    /// 3-34: Digits and punctuation (offset by 3 from ASCII 32)
-    /// 35-60: Uppercase letters (A-Z, offset from ASCII 65)
-    /// 61-86: Lowercase letters (a-z, offset from ASCII 97)
-    /// 87+: Extended characters
-    /// </remarks>
-    private static string DecodeTokensToText(List<int> tokens)
-    {
-        if (tokens.Count == 0) return string.Empty;
-
-        var sb = new System.Text.StringBuilder();
-        foreach (int token in tokens)
-        {
-            // Map token ID to character
-            char c = token switch
-            {
-                >= 3 and <= 34 => (char)(token - 3 + 32),   // Space, punctuation, digits
-                >= 35 and <= 60 => (char)(token - 35 + 65), // A-Z
-                >= 61 and <= 86 => (char)(token - 61 + 97), // a-z
-                >= 87 and <= 214 => (char)(token - 87 + 128), // Extended ASCII
-                _ => '?' // Unknown token
-            };
-            sb.Append(c);
-        }
-
-        return sb.ToString();
     }
 
     #endregion

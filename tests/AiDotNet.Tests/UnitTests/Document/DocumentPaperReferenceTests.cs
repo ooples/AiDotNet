@@ -332,35 +332,6 @@ public sealed class DocumentPaperReferenceTests
     }
 
     [Fact]
-    public void Trie_DecodesFieldTextByArgmaxOverTheCharacterLogits()
-    {
-        // TRIE's text reading emits per-step logits over its character vocabulary (PAD 0, BOS 1, EOS 2, then
-        // the characters): the key "Ab" (tokens 35, 62) and value "7" (token 26) each end at EOS. The old
-        // parser read one column per character and multiplied it by 255.
-        const int vocabulary = 215, types = 4, keySteps = 32, valueSteps = 64;
-        using var model = new AiDotNet.Document.GraphBased.TRIE<double>(new NeuralNetworkArchitecture<double>(
-            inputType: InputType.ThreeDimensional, taskType: NeuralNetworkTaskType.MultiClassClassification,
-            inputHeight: 64, inputWidth: 64, inputDepth: 3, outputSize: types),
-            options: new TRIEOptions { ImageSize = 64, VisualDim = 16, TextDim = 16, GraphDim = 16, NumEntityTypes = types, MaxEntities = 8 });
-        int width = 1 + types + ((keySteps + valueSteps) * vocabulary) + 4;
-        var row = new double[width];
-        row[0] = 0.9;
-        row[1 + 1] = 2.0; // entity type 1 ("name")
-        void Step(int start, int step, int token) => row[start + (step * vocabulary) + token] = 5.0;
-        int key = 1 + types, value = key + (keySteps * vocabulary);
-        Step(key, 0, 35); Step(key, 1, 62); Step(key, 2, 2); Step(key, 3, 40);
-        Step(value, 0, 26); Step(value, 1, 2);
-        var fields = model.ParseFormFields(new Tensor<double>(new[] { 1, width }, new Vector<double>(row)), 0.5);
-
-        var field = Assert.Single(fields);
-        Assert.Equal("Ab", field.FieldName);
-        Assert.Equal("7", field.FieldValue);
-        Assert.Equal("name", field.FieldType);
-        Assert.Equal(0.9, field.Confidence, 12);
-        Assert.Equal(0.9, field.ConfidenceValue, 12);
-    }
-
-    [Fact]
     public void Trie_RejectsRowsWithoutTheTextReadingLayout_AndLocatesTextRegionsByTheirBox()
     {
         const int vocabulary = 215, types = 4, keySteps = 32, valueSteps = 64;
@@ -371,7 +342,6 @@ public sealed class DocumentPaperReferenceTests
 
         // The native head's rows are the entity-type scores alone: no text reading, no box.
         var typeScores = new Tensor<double>(new[] { 2, types }, new Vector<double>(new[] { 0.9, 2.0, 0, 0, 0.8, 0, 2.0, 0 }));
-        Assert.Throws<NotSupportedException>(() => model.ParseFormFields(typeScores, 0.5));
         Assert.Throws<NotSupportedException>(() => model.ParseTextRegions(typeScores, 0.5));
 
         // A full row: confidence 0.9 and the normalized box [0.1, 0.2, 0.5, 0.6] in its last four values.
@@ -588,17 +558,96 @@ public sealed class DocumentPaperReferenceTests
     }
 
     [Fact]
-    public void Trie_ReportsNoCheckboxesOrSignaturesBecauseItHasNoSuchHead()
+    public void Trie_RefusesWhatItHasNoHeadFor()
     {
-        // TRIE has no checkbox or signature head. It used to return one fabricated "Sample checkbox" (0.8) and one
-        // signature result (0.7) for every page.
+        // The network ends in entity-type scores: no text recognition, checkbox, signature or pixel head. An empty
+        // list of checkboxes or a map of zeros would claim that the page was checked.
         using var model = new AiDotNet.Document.GraphBased.TRIE<double>(new NeuralNetworkArchitecture<double>(
             inputType: InputType.ThreeDimensional, taskType: NeuralNetworkTaskType.MultiClassClassification,
             inputHeight: 64, inputWidth: 64, inputDepth: 3, outputSize: 4),
             options: new TRIEOptions { ImageSize = 64, VisualDim = 16, TextDim = 16, GraphDim = 16, NumEntityTypes = 4, MaxEntities = 8 });
         var page = ConstantPage(64, 0.5);
-        Assert.Empty(model.DetectCheckboxes(page));
-        Assert.Empty(model.DetectSignatures(page));
+        Assert.Throws<NotSupportedException>(() => model.ExtractFormFields(page));
+        Assert.Throws<NotSupportedException>(() => model.ExtractKeyValuePairs(page));
+        Assert.Throws<NotSupportedException>(() => model.DetectCheckboxes(page));
+        Assert.Throws<NotSupportedException>(() => model.DetectSignatures(page));
+        Assert.Throws<NotSupportedException>(() => model.GetHeatmap());
+        Assert.Throws<NotSupportedException>(() => model.GetProbabilityMap(page));
+    }
+
+    private static AiDotNet.Document.DocumentNeuralNetworkBase<double> SmallModel(string name)
+    {
+        var arch = new NeuralNetworkArchitecture<double>(
+            inputType: InputType.ThreeDimensional, taskType: NeuralNetworkTaskType.MultiClassClassification,
+            inputHeight: 32, inputWidth: 32, inputDepth: 3, outputSize: 4);
+        var tokenizer = AiDotNet.Tokenization.Algorithms.WordPieceTokenizer.BertBaseUncased();
+        return name switch
+        {
+            "Dessurt" => new AiDotNet.Document.PixelToSequence.Dessurt<double>(arch, options: new DessurtOptions { ImageSize = 32, MaxSequenceLength = 8, EncoderDim = 32, DecoderDim = 32, EncoderLayers = 1, DecoderLayers = 1, NumHeads = 2, VocabSize = 64 }),
+            "MATCHA" => new AiDotNet.Document.PixelToSequence.MATCHA<double>(arch, options: new MATCHAOptions { ImageSize = 32, MaxSequenceLength = 8, EncoderDim = 32, DecoderDim = 32, EncoderLayers = 1, DecoderLayers = 1, NumHeads = 2, VocabSize = 64, MaxPatchesPerImage = 4 }),
+            "Pix2Struct" => new AiDotNet.Document.PixelToSequence.Pix2Struct<double>(arch, tokenizer: tokenizer, options: new Pix2StructOptions { ImageSize = 32, PatchSize = 16, MaxPatches = 4, MaxSequenceLength = 8, HiddenDim = 32, NumEncoderLayers = 1, NumDecoderLayers = 1, NumHeads = 2, VocabSize = 64 }),
+            "DocOwl" => new DocOwl<double>(arch, options: new DocOwlOptions { ImageSize = 28, MaxSequenceLength = 8, VisionDim = 32, LanguageDim = 32, VisionLayers = 1, LanguageLayers = 1, NumHeads = 2, VisionNumHeads = 2, VocabSize = 64 }),
+            "InfographicVQA" => new InfographicVQA<double>(arch, options: new InfographicVQAOptions { ImageSize = 32, MaxSequenceLength = 8, VisionDim = 32, TextDim = 32, FusionDim = 32, VisionLayers = 1, FusionLayers = 1, NumHeads = 2, VocabSize = 64 }),
+            "LayoutLMv2" => new LayoutLMv2<double>(arch, tokenizer: tokenizer, options: new LayoutLMv2Options { ImageSize = 32, MaxSequenceLength = 8, HiddenDim = 64, NumLayers = 1, NumHeads = 2, VocabSize = 64, NumClasses = 4 }),
+            "LayoutLMv3" => new LayoutLMv3<double>(arch, tokenizer: tokenizer, options: new LayoutLMv3Options { ImageSize = 32, PatchSize = 16, MaxSequenceLength = 8, HiddenDim = 64, NumLayers = 1, NumHeads = 2, VocabSize = 64, NumClasses = 4 }),
+            "LayoutXLM" => new LayoutXLM<double>(arch, tokenizer: tokenizer, options: new LayoutXLMOptions { ImageSize = 32, MaxSequenceLength = 8, HiddenDim = 64, NumLayers = 1, NumHeads = 2, VocabSize = 64, NumClasses = 4 }),
+            "LiLT" => new LiLT<double>(arch, tokenizer: tokenizer, options: new LiLTOptions { ImageSize = 32, MaxSequenceLength = 8, HiddenDim = 64, NumLayers = 1, NumHeads = 2, VocabSize = 64, NumClasses = 4 }),
+            _ => throw new ArgumentOutOfRangeException(nameof(name), name, null),
+        };
+    }
+
+    [Theory]
+    [InlineData("Dessurt")]
+    [InlineData("MATCHA")]
+    [InlineData("Pix2Struct")]
+    [InlineData("DocOwl")]
+    [InlineData("InfographicVQA")]
+    [InlineData("LayoutLMv2")]
+    [InlineData("LayoutLMv3")]
+    [InlineData("LayoutXLM")]
+    [InlineData("LiLT")]
+    public void ANetworkThatNeverSeesTheQuestion_RefusesToAnswerIt(string name)
+    {
+        // These networks have no input for the question. They used to return one answer whatever was asked, most of them
+        // spelled from token ids by a made-up table of characters.
+        using var model = SmallModel(name);
+        var questions = Assert.IsAssignableFrom<AiDotNet.Document.Interfaces.IDocumentQA<double>>(model);
+        var page = ConstantPage(32, 0.5);
+        Assert.Contains(name, Assert.Throws<NotSupportedException>(() => questions.AnswerQuestion(page, "What is the total?")).Message);
+        Assert.Throws<NotSupportedException>(() => questions.AnswerQuestions(page, new[] { "What is the total?" }).ToList());
+        Assert.Throws<NotSupportedException>(() => questions.ExtractFields(page, new[] { "total" }));
+    }
+
+    [Theory]
+    [InlineData("LayoutLMv3")]
+    [InlineData("LiLT")]
+    [InlineData("DocOwl")]
+    public void ANetworkWithoutBoxes_RefusesToLocateRegions(string name)
+    {
+        // LayoutLMv3 read its last four class scores as a box, LiLT laid its tokens out on a made-up grid, and DocOwl took
+        // a vocabulary score for the confidence of a text region.
+        using var model = SmallModel(name);
+        var detector = Assert.IsAssignableFrom<AiDotNet.Document.Interfaces.ILayoutDetector<double>>(model);
+        Assert.Contains(name, Assert.Throws<NotSupportedException>(() => detector.DetectLayout(ConstantPage(32, 0.5))).Message);
+    }
+
+    [Fact]
+    public void Matcha_RefusesToReadTables()
+    {
+        // It used to report the whole page as one table with a constant confidence of 0.9.
+        using var model = Assert.IsType<AiDotNet.Document.PixelToSequence.MATCHA<double>>(SmallModel("MATCHA"));
+        var page = ConstantPage(32, 0.5);
+        Assert.Throws<NotSupportedException>(() => model.DetectTables(page));
+        Assert.Throws<NotSupportedException>(() => model.RecognizeStructure(page));
+        Assert.Throws<NotSupportedException>(() => model.ExtractTableContent(page));
+        Assert.Throws<NotSupportedException>(() => model.ExportTables(page, TableExportFormat.CSV));
+    }
+
+    [Fact]
+    public void PseNet_RefusesAMapWithoutAPage()
+    {
+        using var model = SmallPseNet(2);
+        Assert.Throws<NotSupportedException>(() => model.GetHeatmap());
     }
 
     private sealed class Tolerance : System.Collections.Generic.IEqualityComparer<double>
