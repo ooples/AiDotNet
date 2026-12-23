@@ -31651,7 +31651,6 @@ override AiDotNet.NeuralNetworks.GraphAttentionNetwork<T>.PredictEager(AiDotNet.
 override AiDotNet.NeuralNetworks.GraphAttentionNetwork<T>.OnTrainingStepStarting(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! target) -> void
 override AiDotNet.NeuralNetworks.GraphIsomorphismNetwork<T>.PredictEager(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 override AiDotNet.NeuralNetworks.GraphNeuralNetwork<T>.PredictEager(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
-override AiDotNet.NeuralNetworks.GraphSAGENetwork<T>.PredictEager(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 override AiDotNet.NeuralNetworks.GraphIsomorphismNetwork<T>.ResolveLazyLayerShapes() -> void
 AiDotNet.Models.Options.GraphTrainingOptions.Sampler.get -> AiDotNet.Enums.GraphSamplerType?
 AiDotNet.Models.Options.GraphTrainingOptions.Sampler.set -> void
@@ -31712,3 +31711,7 @@ AiDotNet.Interfaces.IGraphSampler
 AiDotNet.Interfaces.IGraphSampler.SampleEpoch(AiDotNet.Data.Structures.GraphTopology! graph, System.Collections.Generic.IReadOnlyList<int>! trainingNodes, int epoch, System.Random! random) -> System.Collections.Generic.IEnumerable<AiDotNet.Data.Structures.GraphSample!>!
 AiDotNet.Interfaces.IGraphClusterer
 AiDotNet.Interfaces.IGraphClusterer.AssignClusters(AiDotNet.Data.Structures.GraphTopology! graph, int clusterCount, System.Random! random) -> System.Collections.Generic.IReadOnlyList<int>!
+AiDotNet.Clustering.Options.ClusteringOptions<T>.SaveTrainingRows.get -> bool
+AiDotNet.Clustering.Options.ClusteringOptions<T>.SaveTrainingRows.set -> void
+AiDotNet.Models.Options.ModelSaveOptions.MaxRowsForDynamicTimeWarping.get -> int
+AiDotNet.Models.Options.ModelSaveOptions.MaxRowsForDynamicTimeWarping.set -> void

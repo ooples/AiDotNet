@@ -276,7 +276,7 @@ public static partial class CloneEngine
     private static bool IsOptimizer(Type type) =>
         type.GetInterfaces().Any(i => i.IsGenericType && i.Name.StartsWith("IOptimizer", StringComparison.Ordinal));
 
-    private static object RebuildOptimizer(object optimizer, object model)
+    internal static object RebuildOptimizer(object optimizer, object model)
     {
         var type = optimizer.GetType();
         object? options = type.GetMethod("GetOptions", BindingFlags.Instance | BindingFlags.Public, null, Type.EmptyTypes, null)
