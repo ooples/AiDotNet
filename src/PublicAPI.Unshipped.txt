@@ -4,6 +4,7 @@
 *REMOVED*AiDotNet.Models.Options.TabNetOptions<T>.HiddenDimension.get -> int
 *REMOVED*AiDotNet.Models.Options.TabNetOptions<T>.HiddenDimension.set -> void
 *REMOVED*AiDotNet.LossFunctions.CTCLoss<T>.CTCLoss(int numClasses = 29, int blankIndex = 0, bool inputsAreLogProbs = true) -> void
+*REMOVED*readonly AiDotNet.MetaLearning.MetaLearnerBase<T, TInput, TOutput>.LossFunction -> AiDotNet.Interfaces.ILossFunction<T>!
 AiDotNet.Interpretability.CounterfactualExplanation<T>.IsValid.get -> bool
 AiDotNet.Interpretability.CounterfactualExplanation<T>.IsValid.set -> void
 AiDotNet.LossFunctions.CTCLoss<T>.CTCLoss(int numClasses = 29, int blankIndex = 0, bool inputsAreLogProbs = true, bool zeroInfinity = false) -> void
@@ -29970,6 +29971,7 @@ override AiDotNet.Diffusion.ThreeD.PointEModel<T>.DecodeFromLatent(AiDotNet.Tens
 override AiDotNet.Diffusion.ThreeD.ShapEModel<T>.DecodeFromLatent(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! latent) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 AiDotNet.Diffusion.NoisePredictors.UNetNoisePredictor<T>.UNetNoisePredictor(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>? architecture = null, int inputChannels = 4, int? outputChannels = null, int baseChannels = 320, int[]? channelMultipliers = null, int numResBlocks = 2, int[]? attentionResolutions = null, int contextDim = 768, int numHeads = 8, int inputHeight = 64, System.Collections.Generic.List<AiDotNet.Diffusion.NoisePredictors.UNetNoisePredictor<T>.UNetBlock!>? encoderBlocks = null, System.Collections.Generic.List<AiDotNet.Diffusion.NoisePredictors.UNetNoisePredictor<T>.UNetBlock!>? middleBlocks = null, System.Collections.Generic.List<AiDotNet.Diffusion.NoisePredictors.UNetNoisePredictor<T>.UNetBlock!>? decoderBlocks = null, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null, int? seed = null, int[]? transformerLayersPerBlock = null, int addEmbeddingInputDim = 0, int encoderHidDim = 0, int[]? attentionContextDims = null, int classEmbeddingInputDim = 0, bool concatenateClassEmbedding = false, int numClassEmbeds = 0, int classLabel = 0, bool[]? onlyCrossAttention = null) -> void
 override AiDotNet.NeuralNetworks.HopfieldNetwork<T>.RegisterGeneratedParameterComponents(AiDotNet.Models.Parameters.ParameterComponentRegistry<T>! registry) -> void
+AiDotNet.MetaLearning.MetaLearnerBase<T, TInput, TOutput>.LossFunction -> AiDotNet.Interfaces.ILossFunction<T>!
 *REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateSANEncoderLayers(int inputChannels, int inputHeight, int inputWidth, int[]! channelDims, int[]! depths, double dropRate) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
 *REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateSANDecoderLayers(int encoderOutputChannels, int decoderDim, int numClasses, int featureHeight, int featureWidth) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
 *REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateCATSegEncoderLayers(int inputChannels, int inputHeight, int inputWidth, int[]! channelDims, int[]! depths, double dropRate) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
@@ -30260,6 +30262,21 @@ override AiDotNet.ComputerVision.Segmentation.Common.ReferringSegmentationBase<T
 override AiDotNet.ComputerVision.Segmentation.OpenVocabulary.OpenVocabSAM<T>.SelectTrainableParametersForTraining(System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! parameters) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
 override AiDotNet.ComputerVision.Segmentation.OpenVocabulary.OpenVocabSAM<T>.ResolveLayerParameterRole(int layerIndex, AiDotNet.Models.Parameters.ParameterSlotRole declared) -> AiDotNet.Models.Parameters.ParameterSlotRole
 override AiDotNet.NeuralNetworks.Layers.LearnedConstantInputLayer<T>.GetInputDomain(int[]? inputShape) -> AiDotNet.NeuralNetworks.Layers.LayerInputDomain
+*REMOVED*AiDotNet.MetaLearning.Options.NPBMLOptions<T, TInput, TOutput>.KLWeight.get -> double
+*REMOVED*AiDotNet.MetaLearning.Options.NPBMLOptions<T, TInput, TOutput>.KLWeight.set -> void
+*REMOVED*AiDotNet.MetaLearning.Options.NPBMLOptions<T, TInput, TOutput>.LatentDim.get -> int
+*REMOVED*AiDotNet.MetaLearning.Options.NPBMLOptions<T, TInput, TOutput>.LatentDim.set -> void
+*REMOVED*AiDotNet.MetaLearning.Options.NPBMLOptions<T, TInput, TOutput>.NumSamples.get -> int
+*REMOVED*AiDotNet.MetaLearning.Options.NPBMLOptions<T, TInput, TOutput>.NumSamples.set -> void
+AiDotNet.MetaLearning.Options.NPBMLOptions<T, TInput, TOutput>.InnerMomentum.get -> double
+AiDotNet.MetaLearning.Options.NPBMLOptions<T, TInput, TOutput>.InnerMomentum.set -> void
+AiDotNet.MetaLearning.Options.NPBMLOptions<T, TInput, TOutput>.InnerWeightDecay.get -> double
+AiDotNet.MetaLearning.Options.NPBMLOptions<T, TInput, TOutput>.InnerWeightDecay.set -> void
+AiDotNet.MetaLearning.Options.NPBMLOptions<T, TInput, TOutput>.LossNetworkHiddenSize.get -> int
+AiDotNet.MetaLearning.Options.NPBMLOptions<T, TInput, TOutput>.LossNetworkHiddenSize.set -> void
+AiDotNet.MetaLearning.Options.NPBMLOptions<T, TInput, TOutput>.TaskEncoder.get -> AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>?
+AiDotNet.MetaLearning.Options.NPBMLOptions<T, TInput, TOutput>.TaskEncoder.set -> void
+AiDotNet.MetaLearning.Options.NPBMLOptions<T, TInput, TOutput>.Validate() -> void
 AiDotNet.Deployment.Optimization.Quantization.QuantizationConfiguration.EnableRetentionDiagnostics.get -> bool
 AiDotNet.Deployment.Optimization.Quantization.QuantizationConfiguration.EnableRetentionDiagnostics.set -> void
 AiDotNet.Diagnostics.GroupRetentionAttribution
