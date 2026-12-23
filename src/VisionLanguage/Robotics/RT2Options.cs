@@ -39,7 +39,6 @@ public class RT2Options : VisionLanguageActionOptions
         ActionDimension = other.ActionDimension;
         LanguageModelName = other.LanguageModelName;
         PredictionHorizon = other.PredictionHorizon;
-        ObservationHistory = other.ObservationHistory;
     }
 
     /// <summary>Initializes a new instance with default values.</summary>

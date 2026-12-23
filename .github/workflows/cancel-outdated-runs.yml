@@ -61,3 +61,16 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
         run: ./tools/TestImpact/Stop-OutdatedRuns.ps1 -Repository $env:GITHUB_REPOSITORY -DryRun:($env:DRY_RUN -ceq 'true')
+
+      # Whether first jobs may use the control runner: see tools/TestImpact/Update-ControlLease.ps1. The control lane renews
+      # the lease, which also proves that the machine works; the hosted lane acts when that machine is offline.
+      - name: Update the control runner's lease
+        if: ${{ !cancelled() && !(github.event_name == 'workflow_dispatch' && inputs.dry_run) }}
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUNNER_TOKEN: ${{ secrets.SELF_HOSTED_RUNNER_TOKEN }}
+          LANE: ${{ matrix.lane }}
+        run: |
+          if ($env:LANE -ceq 'control') { ./tools/TestImpact/Update-ControlLease.ps1 -Renew -Repository $env:GITHUB_REPOSITORY -RunId $env:GITHUB_RUN_ID }
+          else { ./tools/TestImpact/Update-ControlLease.ps1 -Rescue -Repository $env:GITHUB_REPOSITORY }

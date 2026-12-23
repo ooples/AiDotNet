@@ -19531,8 +19531,22 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             {
                 var singleGroup = clipGroups is { Count: 1 } && clipGroups[0] is { Count: > 0 }
                     ? clipGroups[0]
-                    : trainableParams;
-                eagerModelClip = g => ApplyGradientClipping(g, maxGradNorm, singleGroup);
+                    : selectedParameters;
+                eagerModelClip = g =>
+                {
+                    if (extraTrainableTensors.Count == 0)
+                    {
+                        ApplyGradientClipping(g, maxGradNorm, singleGroup);
+                        return;
+                    }
+
+                    // The fused plan clips the full selection together. The eager optimizer
+                    // owns only layer gradients, so include standalone trainable tensors here
+                    // before their separate update. Regularization may have replaced entries.
+                    foreach (var entry in g)
+                        allGrads[entry.Key] = entry.Value;
+                    ApplyGradientClipping(allGrads, maxGradNorm, singleGroup);
+                };
             }
             Training.TapeTrainingStepper<T>.RegularizeAndClip(opt, trainableParams, grads, OptimizerRegularizer(opt), eagerModelClip);
 
