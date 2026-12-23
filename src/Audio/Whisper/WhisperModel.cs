@@ -762,6 +762,10 @@ public partial class WhisperModel<T> : AudioNeuralNetworkBase<T>, ISpeechRecogni
         return rows == 1 ? total : Engine.TensorMultiplyScalar(total, NumOps.FromDouble(1.0 / rows));
     }
 
+    /// <inheritdoc />
+    // The tokens the decoder is given.
+    private protected override bool StepHooksChangeTraining => true;
+
     /// <summary>The multilingual vocabulary; large-v3 has one more token, for its hundredth language.</summary>
     private const int WhisperVocabSize = 51865;
 
