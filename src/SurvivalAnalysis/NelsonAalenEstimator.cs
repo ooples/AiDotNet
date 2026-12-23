@@ -134,6 +134,11 @@ public partial class NelsonAalenEstimator<T> : SurvivalModelBase<T>
         var varianceIncrement = engine.TensorMultiply(hasRisk,
             engine.TensorDivide(eventsAtTime, engine.TensorMultiply(safeRisk, safeRisk)));
 
+        if (_options.Ties == NelsonAalenTieMethod.OneAfterAnother)
+        {
+            (hazardIncrement, varianceIncrement) = OneAfterAnother(atRisk.ToArray(), eventsAtTime.ToArray());
+        }
+
         var cumulativeHazard = engine.TensorCumSum(hazardIncrement, 0);
         _cumulativeHazard = cumulativeHazard.Cast<T>().ToVector();
         _variance = engine.TensorCumSum(varianceIncrement, 0).Cast<T>().ToVector();
@@ -169,6 +174,62 @@ public partial class NelsonAalenEstimator<T> : SurvivalModelBase<T>
             CumulativeHazardAt(times).Reshape(new[] { 1, times.Length }),
             new[] { numSubjects, times.Length }).ToMatrix();
     }
+
+    /// <summary>The terms 1/n + 1/(n-1) + ... and 1/n^2 + 1/(n-1)^2 + ... for the events at each time.</summary>
+    private static (Tensor<double> Hazard, Tensor<double> Variance) OneAfterAnother(double[] atRisk, double[] events)
+    {
+        var hazard = new double[atRisk.Length];
+        var variance = new double[atRisk.Length];
+        for (int i = 0; i < hazard.Length; i++)
+        {
+            for (int k = 0; k < events[i]; k++)
+            {
+                double left = atRisk[i] - k;
+                hazard[i] += 1.0 / left;
+                variance[i] += 1.0 / (left * left);
+            }
+        }
+
+        int[] shape = { hazard.Length };
+        return (new Tensor<double>(hazard, shape), new Tensor<double>(variance, shape));
+    }
+
+    /// <summary>
+    /// Gets the confidence limits of the cumulative hazard at the given times.
+    /// </summary>
+    /// <param name="times">The times to read the limits at.</param>
+    /// <returns>The lower and the upper limit of the cumulative hazard at each time.</returns>
+    /// <remarks>
+    /// <para>
+    /// <see cref="NelsonAalenEstimatorOptions.ConfidenceLevel"/> and
+    /// <see cref="NelsonAalenEstimatorOptions.ConfidenceIntervalType"/> choose the level and the formula. The variance is
+    /// <see cref="Variance"/>. Before the first event both limits are 0.
+    /// </para>
+    /// <para>
+    /// <b>For Beginners:</b> The cumulative hazard is the risk added up so far. The limits show the range in which its true
+    /// value plausibly lies.
+    /// </para>
+    /// </remarks>
+    /// <exception cref="InvalidOperationException">The model isn't trained.</exception>
+    public (Vector<T> Lower, Vector<T> Upper) GetCumulativeHazardConfidenceInterval(Vector<T> times)
+    {
+        if (times is null) throw new ArgumentNullException(nameof(times));
+
+        EnsureFitted();
+        SurvivalOptions.Validate();
+        if (TrainedEventTimes is null || _cumulativeHazard is null || _variance is null)
+        {
+            throw new InvalidOperationException("The model holds no cumulative hazard and variance. Fit it to get them.");
+        }
+
+        var (lower, upper) = SurvivalConfidenceLimits.CumulativeHazard(_cumulativeHazard.AsTensor().Cast<double>().ToArray(),
+            _variance.AsTensor().Cast<double>().ToArray(), _options.ConfidenceLevel, _options.ConfidenceIntervalType);
+        return (AtTimes(lower, times), AtTimes(upper, times));
+    }
+
+    private Vector<T> AtTimes(double[] limits, Vector<T> times)
+        => EvaluateStepFunction(times, TrainedEventTimes ?? new Vector<T>(0),
+            new Tensor<double>(limits, new[] { limits.Length }).Cast<T>().ToVector(), NumOps.Zero).ToVector();
 
     /// <summary>
     /// Evaluates the cumulative hazard step function at each query time.

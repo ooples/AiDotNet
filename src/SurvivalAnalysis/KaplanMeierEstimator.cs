@@ -285,6 +285,99 @@ public partial class KaplanMeierEstimator<T> : SurvivalModelBase<T>
     public Vector<T>? GetSurvivalProbabilities()
         => _survivalProbabilities ?? (TrainedEventTimes is { Length: 0 } ? new Vector<T>(0) : null); // no events, no steps
 
+    /// <summary>
+    /// Gets the confidence limits of the survival curve at the given times.
+    /// </summary>
+    /// <param name="times">The times to read the limits at.</param>
+    /// <returns>The lower and the upper limit of the survival probability at each time.</returns>
+    /// <remarks>
+    /// <para>
+    /// <see cref="KaplanMeierEstimatorOptions.ConfidenceLevel"/> and
+    /// <see cref="KaplanMeierEstimatorOptions.ConfidenceIntervalType"/> choose the level and the formula. The variance is
+    /// Greenwood's. Before the first event both limits are 1.
+    /// </para>
+    /// <para>
+    /// If the curve comes down to 0, the formulas have no value there. The lower limit is then 0 and the upper limit stays
+    /// where it was before, because the true curve can't rise. lifelines gives 0 for both, which looks more certain than
+    /// the data are, and R gives no limits.
+    /// </para>
+    /// <para>
+    /// <b>For Beginners:</b> A curve from few subjects could easily have come out differently. The limits show the range in
+    /// which the true curve plausibly lies.
+    /// </para>
+    /// </remarks>
+    /// <exception cref="InvalidOperationException">The model isn't trained, or only its parameters were set.</exception>
+    public (Vector<T> Lower, Vector<T> Upper) GetSurvivalConfidenceInterval(Vector<T> times)
+    {
+        if (times is null) throw new ArgumentNullException(nameof(times));
+
+        var (steps, lower, upper) = ConfidenceCurves();
+        return (EvaluateStepFunction(times, steps, ToVector(lower), NumOps.One).ToVector(),
+            EvaluateStepFunction(times, steps, ToVector(upper), NumOps.One).ToVector());
+    }
+
+    /// <summary>
+    /// Gets the confidence limits of the median survival time, or of the time at which another share is left.
+    /// </summary>
+    /// <param name="share">The share still without the event at that time: 0.5 for the median. Above 0 and below 1.</param>
+    /// <returns>
+    /// The first event times at which the lower and the upper limit of the curve are at or below the share. Infinity means
+    /// that the limit never comes down that far, so the data don't bound the time.
+    /// </returns>
+    /// <remarks>
+    /// <para>
+    /// This is the method of Brookmeyer and Crowley (1982), as in R <c>survival::survfit</c> and lifelines
+    /// <c>median_survival_times</c>.
+    /// </para>
+    /// <para>
+    /// <b>For Beginners:</b> A median of 10 months with limits of 7 and 15 says that the true median plausibly lies between
+    /// 7 and 15 months.
+    /// </para>
+    /// </remarks>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="share"/> isn't above 0 and below 1.</exception>
+    /// <exception cref="InvalidOperationException">
+    /// The model isn't trained, only its parameters were set, or a limit is infinite and <typeparamref name="T"/> has no infinity.
+    /// </exception>
+    public (T Lower, T Upper) GetSurvivalTimeConfidenceInterval(double share = 0.5)
+    {
+        if (!(share > 0.0 && share < 1.0))
+        {
+            throw new ArgumentOutOfRangeException(nameof(share), share, "The share must be above 0 and below 1.");
+        }
+
+        var (steps, lower, upper) = ConfidenceCurves();
+        return (FirstAtOrBelow(steps, lower, share), FirstAtOrBelow(steps, upper, share));
+    }
+
+    private T FirstAtOrBelow(Vector<T> steps, double[] limits, double share)
+    {
+        // The same tolerance as for the predicted survival time, for a limit that is the share up to rounding.
+        int step = Array.FindIndex(limits, limit => limit <= share + 1e-9);
+        return step < 0 ? NeverReached(share) : steps[step];
+    }
+
+    private (Vector<T> Steps, double[] Lower, double[] Upper) ConfidenceCurves()
+    {
+        EnsureFitted();
+        SurvivalOptions.Validate();
+        if (TrainedEventTimes is null || _numberAtRisk is null || _numberEvents is null
+            || GetSurvivalProbabilities() is not Vector<T> probabilities)
+        {
+            throw new InvalidOperationException(
+                "The confidence limits need the numbers of subjects and events from the training. This model only holds a " +
+                "curve that was set as parameters. Fit it to get them.");
+        }
+
+        double[] variance = SurvivalConfidenceLimits.Greenwood(
+            _numberAtRisk.AsTensor().Cast<double>().ToArray(), _numberEvents.AsTensor().Cast<double>().ToArray());
+        var (lower, upper) = SurvivalConfidenceLimits.Survival(probabilities.AsTensor().Cast<double>().ToArray(), variance,
+            _options.ConfidenceLevel, _options.ConfidenceIntervalType);
+        return (TrainedEventTimes, lower, upper);
+    }
+
+    private static Vector<T> ToVector(double[] values)
+        => new Tensor<double>(values, new[] { values.Length }).Cast<T>().ToVector();
+
     #region IFullModel Implementation
 
     /// <summary>

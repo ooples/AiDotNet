@@ -244,6 +244,22 @@ public class SurvivalModelOptions : ModelOptions
         }
     }
 
+    private protected static void RequireConfidenceLevel(double level, string setting)
+    {
+        if (!(level > 0.0 && level < 1.0))
+        {
+            throw new ArgumentOutOfRangeException(setting, level, $"{setting} must be above 0 and below 1, such as 0.95.");
+        }
+    }
+
+    private protected static void RequirePenalty(double penalty, string setting)
+    {
+        if (double.IsNaN(penalty) || double.IsInfinity(penalty) || penalty < 0.0)
+        {
+            throw new ArgumentOutOfRangeException(setting, penalty, $"{setting} must be 0 or a positive number.");
+        }
+    }
+
     private static void RequirePositiveTime(double time, string setting)
     {
         if (double.IsNaN(time) || double.IsInfinity(time) || time <= 0.0)

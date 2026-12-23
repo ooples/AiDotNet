@@ -30407,3 +30407,49 @@ AiDotNet.Statistics.SurvivalStats.UnoConcordanceIndex.get -> double?
 AiDotNet.Statistics.SurvivalStats.TimeDependentAUC.get -> double?
 AiDotNet.Models.Results.CrossValidationResult<T, TInput, TOutput>.UnoConcordanceIndexStats.get -> AiDotNet.Statistics.BasicStats<T>?
 AiDotNet.Models.Results.CrossValidationResult<T, TInput, TOutput>.TimeDependentAUCStats.get -> AiDotNet.Statistics.BasicStats<T>?
+AiDotNet.Enums.HazardIntervalType
+AiDotNet.Enums.HazardIntervalType.Log = 0 -> AiDotNet.Enums.HazardIntervalType
+AiDotNet.Enums.HazardIntervalType.ArcSine = 1 -> AiDotNet.Enums.HazardIntervalType
+AiDotNet.Enums.HazardIntervalType.Plain = 2 -> AiDotNet.Enums.HazardIntervalType
+AiDotNet.Enums.NelsonAalenTieMethod
+AiDotNet.Enums.NelsonAalenTieMethod.AllAtOnce = 0 -> AiDotNet.Enums.NelsonAalenTieMethod
+AiDotNet.Enums.NelsonAalenTieMethod.OneAfterAnother = 1 -> AiDotNet.Enums.NelsonAalenTieMethod
+AiDotNet.Enums.SurvivalIntervalType
+AiDotNet.Enums.SurvivalIntervalType.LogLog = 0 -> AiDotNet.Enums.SurvivalIntervalType
+AiDotNet.Enums.SurvivalIntervalType.Log = 1 -> AiDotNet.Enums.SurvivalIntervalType
+AiDotNet.Enums.SurvivalIntervalType.Logit = 2 -> AiDotNet.Enums.SurvivalIntervalType
+AiDotNet.Enums.SurvivalIntervalType.ArcSine = 3 -> AiDotNet.Enums.SurvivalIntervalType
+AiDotNet.Enums.SurvivalIntervalType.Plain = 4 -> AiDotNet.Enums.SurvivalIntervalType
+AiDotNet.Models.Options.KaplanMeierEstimatorOptions.ConfidenceLevel.get -> double
+AiDotNet.Models.Options.KaplanMeierEstimatorOptions.ConfidenceLevel.set -> void
+AiDotNet.Models.Options.KaplanMeierEstimatorOptions.ConfidenceIntervalType.get -> AiDotNet.Enums.SurvivalIntervalType
+AiDotNet.Models.Options.KaplanMeierEstimatorOptions.ConfidenceIntervalType.set -> void
+AiDotNet.Models.Options.NelsonAalenEstimatorOptions.Ties.get -> AiDotNet.Enums.NelsonAalenTieMethod
+AiDotNet.Models.Options.NelsonAalenEstimatorOptions.Ties.set -> void
+AiDotNet.Models.Options.NelsonAalenEstimatorOptions.ConfidenceLevel.get -> double
+AiDotNet.Models.Options.NelsonAalenEstimatorOptions.ConfidenceLevel.set -> void
+AiDotNet.Models.Options.NelsonAalenEstimatorOptions.ConfidenceIntervalType.get -> AiDotNet.Enums.HazardIntervalType
+AiDotNet.Models.Options.NelsonAalenEstimatorOptions.ConfidenceIntervalType.set -> void
+AiDotNet.Models.Options.WeibullAFTOptions.L1Penalty.get -> double
+AiDotNet.Models.Options.WeibullAFTOptions.L1Penalty.set -> void
+AiDotNet.Models.Options.WeibullAFTOptions.L2Penalty.get -> double
+AiDotNet.Models.Options.WeibullAFTOptions.L2Penalty.set -> void
+AiDotNet.Models.Options.LogNormalAFTOptions.L1Penalty.get -> double
+AiDotNet.Models.Options.LogNormalAFTOptions.L1Penalty.set -> void
+AiDotNet.Models.Options.LogNormalAFTOptions.L2Penalty.get -> double
+AiDotNet.Models.Options.LogNormalAFTOptions.L2Penalty.set -> void
+AiDotNet.Models.Options.CoxProportionalHazardsOptions.L1Penalty.get -> double
+AiDotNet.Models.Options.CoxProportionalHazardsOptions.L1Penalty.set -> void
+AiDotNet.Models.Options.RandomSurvivalForestOptions.MinSamplesSplit.get -> int
+AiDotNet.Models.Options.RandomSurvivalForestOptions.MinSamplesSplit.set -> void
+AiDotNet.Models.Options.RandomSurvivalForestOptions.SampleFraction.get -> double
+AiDotNet.Models.Options.RandomSurvivalForestOptions.SampleFraction.set -> void
+AiDotNet.Models.Options.RandomSurvivalForestOptions.ComputeOutOfBagScore.get -> bool
+AiDotNet.Models.Options.RandomSurvivalForestOptions.ComputeOutOfBagScore.set -> void
+override AiDotNet.Models.Options.KaplanMeierEstimatorOptions.Validate() -> void
+override AiDotNet.Models.Options.NelsonAalenEstimatorOptions.Validate() -> void
+AiDotNet.SurvivalAnalysis.KaplanMeierEstimator<T>.GetSurvivalConfidenceInterval(AiDotNet.Tensors.LinearAlgebra.Vector<T>! times) -> (AiDotNet.Tensors.LinearAlgebra.Vector<T>! Lower, AiDotNet.Tensors.LinearAlgebra.Vector<T>! Upper)
+AiDotNet.SurvivalAnalysis.KaplanMeierEstimator<T>.GetSurvivalTimeConfidenceInterval(double share = 0.5) -> (T Lower, T Upper)
+AiDotNet.SurvivalAnalysis.NelsonAalenEstimator<T>.GetCumulativeHazardConfidenceInterval(AiDotNet.Tensors.LinearAlgebra.Vector<T>! times) -> (AiDotNet.Tensors.LinearAlgebra.Vector<T>! Lower, AiDotNet.Tensors.LinearAlgebra.Vector<T>! Upper)
+AiDotNet.SurvivalAnalysis.RandomSurvivalForest<T>.OutOfBagScore.get -> double?
+AiDotNet.SurvivalAnalysis.RandomSurvivalForest<T>.OutOfBagRiskScores.get -> System.Collections.Generic.IReadOnlyList<double>?

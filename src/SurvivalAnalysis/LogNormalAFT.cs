@@ -149,8 +149,9 @@ public partial class LogNormalAFT<T> : SurvivalModelBase<T>
         var logTimes = engine.TensorLog(engine.TensorClampMin(times.AsTensor(), NumOps.FromDouble(1e-10)))
             .Cast<double>().ToArray();
         var likelihood = new AftLogLikelihood(Tensor<T>.FromMatrix(x).Cast<double>().ToArray(), n, p, logTimes,
-            events.ToArray(), AftErrorDistribution.Normal);
-        var theta = SurvivalMaximumLikelihood.Maximize(likelihood.Evaluate, likelihood.Start(), MaxIterations, Tolerance);
+            events.ToArray(), AftErrorDistribution.Normal, _options.L2Penalty);
+        var theta = SurvivalMaximumLikelihood.MaximizeWithL1(likelihood.Evaluate, likelihood.Start(), MaxIterations, Tolerance,
+            Enumerable.Range(0, p + 2).Select(j => j >= 1 && j <= p ? _options.L1Penalty : 0.0).ToArray());
 
         // Validate the scale in the model's own numeric type before storing anything: prediction divides by it.
         var fittedScale = NumOps.FromDouble(Math.Exp(theta[p + 1]));

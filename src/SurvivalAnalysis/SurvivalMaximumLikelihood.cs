@@ -232,6 +232,227 @@ internal static class SurvivalMaximumLikelihood
         return theta;
     }
 
+    /// <summary>The number of parameters up to which <see cref="MaximizeWithL1"/> uses the Hessian.</summary>
+    internal const int DenseL1Limit = 1024;
+
+    /// <summary>
+    /// Maximizes logLikelihood(theta) - sum_j l1[j] |theta_j|, where the L1 penalty sets coefficients to exactly 0.
+    /// </summary>
+    /// <param name="logLikelihood">The log-likelihood, with any L2 penalty already in it.</param>
+    /// <param name="start">The starting point.</param>
+    /// <param name="maxIterations">The most outer steps.</param>
+    /// <param name="tolerance">The convergence tolerance, in the units of <see cref="Maximize"/>.</param>
+    /// <param name="l1">The penalty of each parameter; 0 for one that isn't penalized.</param>
+    /// <param name="denseLimit">The number of parameters up to which the Hessian is used.</param>
+    /// <remarks>
+    /// Proximal Newton, as in glmnet: each step maximizes the quadratic model minus the penalty by coordinate ascent, and is
+    /// halved until the penalized objective doesn't fall. Above <paramref name="denseLimit"/> parameters, where a Hessian
+    /// costs too much, accelerated proximal gradient steps (Beck and Teboulle 2009) with restarts replace it.
+    /// </remarks>
+    internal static double[] MaximizeWithL1(SurvivalLogLikelihood logLikelihood, double[] start, int maxIterations,
+        double tolerance, double[] l1, int denseLimit = DenseL1Limit)
+    {
+        if (Array.TrueForAll(l1, penalty => penalty == 0.0))
+        {
+            return Maximize(logLikelihood, start, maxIterations, tolerance);
+        }
+
+        int k = start.Length;
+        if (k > denseLimit)
+        {
+            return MaximizeProximalGradient(logLikelihood, start, maxIterations, tolerance, l1);
+        }
+
+        var theta = (double[])start.Clone();
+        var gradient = new double[k];
+        var hessian = new double[k, k];
+        double value = logLikelihood(theta, gradient, hessian) - AbsolutePenalty(theta, l1);
+        var candidate = new double[k];
+        for (int iteration = 0; iteration < maxIterations && IsFinite(value); iteration++)
+        {
+            if (Information(gradient, hessian) is not double[,] information)
+            {
+                break;
+            }
+
+            var target = PenalizedQuadraticMaximum(theta, gradient, information, l1);
+            double step = 1.0;
+            bool accepted = false;
+            for (int halving = 0; halving < 60 && !accepted; halving++, step *= 0.5)
+            {
+                for (int j = 0; j < k; j++)
+                {
+                    candidate[j] = halving == 0 ? target[j] : theta[j] + (step * (target[j] - theta[j]));
+                }
+
+                double candidateValue = logLikelihood(candidate, null, null) - AbsolutePenalty(candidate, l1);
+                accepted = IsFinite(candidateValue) && candidateValue >= value - (1e-12 * (1.0 + Math.Abs(value)));
+            }
+
+            if (!accepted)
+            {
+                break;
+            }
+
+            double largestChange = 0.0;
+            for (int j = 0; j < k; j++)
+            {
+                largestChange = Math.Max(largestChange, Math.Abs(candidate[j] - theta[j]) * Math.Sqrt(information[j, j]));
+                theta[j] = candidate[j];
+            }
+
+            value = logLikelihood(theta, gradient, hessian) - AbsolutePenalty(theta, l1);
+            if (largestChange < tolerance || largestChange == 0.0)
+            {
+                break;
+            }
+        }
+
+        return theta;
+    }
+
+    /// <summary>
+    /// The maximum over u of g'(u - theta) - (u - theta)' A (u - theta) / 2 - sum_j l1[j] |u_j|, by cyclic coordinate ascent.
+    /// </summary>
+    private static double[] PenalizedQuadraticMaximum(double[] theta, double[] gradient, double[,] information, double[] l1)
+    {
+        int k = theta.Length;
+        var u = (double[])theta.Clone();
+        var residual = (double[])gradient.Clone(); // g - A (u - theta), kept up to date
+        for (int sweep = 0; sweep < 10000; sweep++)
+        {
+            double largestChange = 0.0;
+            for (int j = 0; j < k; j++)
+            {
+                double curvature = information[j, j];
+                double next = SoftThreshold((curvature * u[j]) + residual[j], l1[j]) / curvature;
+                double change = next - u[j];
+                if (change == 0.0)
+                {
+                    continue;
+                }
+
+                u[j] = next;
+                for (int r = 0; r < k; r++) residual[r] -= information[r, j] * change;
+                largestChange = Math.Max(largestChange, Math.Abs(change) * Math.Sqrt(curvature));
+            }
+
+            if (largestChange < 1e-13)
+            {
+                break;
+            }
+        }
+
+        return u;
+    }
+
+    private static double[] MaximizeProximalGradient(SurvivalLogLikelihood logLikelihood, double[] start, int maxIterations,
+        double tolerance, double[] l1)
+    {
+        int k = start.Length;
+        var theta = (double[])start.Clone();
+        var point = (double[])start.Clone();
+        var next = new double[k];
+        var gradient = new double[k];
+        double value = logLikelihood(point, gradient, null);
+        double step = 1.0 / Math.Max(1.0, Math.Sqrt(Dot(gradient, gradient)));
+        double momentum = 1.0;
+        long budget = 100L * maxIterations;
+        for (long iteration = 0; iteration < budget && IsFinite(value); iteration++)
+        {
+            // Halve the step until the quadratic bound that the method rests on holds.
+            bool accepted = false;
+            for (int halving = 0; halving < 100 && !accepted; halving++)
+            {
+                double linear = 0.0, squares = 0.0;
+                for (int j = 0; j < k; j++)
+                {
+                    next[j] = SoftThreshold(point[j] + (step * gradient[j]), step * l1[j]);
+                    double change = next[j] - point[j];
+                    linear += gradient[j] * change;
+                    squares += change * change;
+                }
+
+                double reached = logLikelihood(next, null, null);
+                accepted = IsFinite(reached)
+                    && reached >= value + linear - (squares / (2.0 * step)) - (1e-12 * (1.0 + Math.Abs(value)));
+                if (!accepted) step *= 0.5;
+            }
+
+            if (!accepted)
+            {
+                break;
+            }
+
+            // The momentum points the wrong way once the step from the extrapolated point turns against it: start it again.
+            double turn = 0.0, largestChange = 0.0;
+            for (int j = 0; j < k; j++)
+            {
+                turn += (point[j] - next[j]) * (next[j] - theta[j]);
+                largestChange = Math.Max(largestChange, Math.Abs(next[j] - point[j]));
+            }
+
+            double newMomentum = turn > 0.0 ? 1.0 : 0.5 * (1.0 + Math.Sqrt(1.0 + (4.0 * momentum * momentum)));
+            double carry = turn > 0.0 ? 0.0 : (momentum - 1.0) / newMomentum;
+            for (int j = 0; j < k; j++)
+            {
+                point[j] = next[j] + (carry * (next[j] - theta[j]));
+                theta[j] = next[j];
+            }
+
+            momentum = newMomentum;
+            if (largestChange / Math.Sqrt(step) <= tolerance)
+            {
+                break;
+            }
+
+            value = logLikelihood(point, gradient, null);
+            step *= 1.1;
+        }
+
+        return theta;
+    }
+
+    private static double SoftThreshold(double value, double threshold)
+        => value > threshold ? value - threshold : value < -threshold ? value + threshold : 0.0;
+
+    private static double AbsolutePenalty(double[] theta, double[] l1)
+    {
+        double sum = 0.0;
+        for (int j = 0; j < theta.Length; j++) sum += l1[j] * Math.Abs(theta[j]);
+        return sum;
+    }
+
+    /// <summary>The negative Hessian, with enough added to its diagonal to make it positive definite.</summary>
+    private static double[,]? Information(double[] gradient, double[,] hessian)
+    {
+        int k = gradient.Length;
+        double scale = 1.0;
+        for (int j = 0; j < k; j++)
+        {
+            if (!IsFinite(gradient[j])) return null;
+            scale = Math.Max(scale, Math.Abs(hessian[j, j]));
+        }
+
+        var information = new double[k, k];
+        double shift = 0.0;
+        for (int attempt = 0; attempt < 40; attempt++)
+        {
+            for (int r = 0; r < k; r++)
+            {
+                for (int column = 0; column < k; column++)
+                {
+                    information[r, column] = -hessian[r, column] + (r == column ? shift : 0.0);
+                }
+            }
+
+            if (CholeskySolve(information, gradient) is not null) return information;
+            shift = shift == 0.0 ? 1e-8 * scale : shift * 10.0;
+        }
+
+        return null;
+    }
+
     private static double Dot(double[] a, double[] b)
     {
         double sum = 0.0;
@@ -245,40 +466,10 @@ internal static class SurvivalMaximumLikelihood
     /// </summary>
     private static double[]? NewtonDirection(double[] gradient, double[,] hessian)
     {
-        int k = gradient.Length;
-        double scale = 1.0;
-        for (int j = 0; j < k; j++)
-        {
-            if (!IsFinite(gradient[j]))
-            {
-                return null;
-            }
+        if (!Array.TrueForAll(gradient, IsFinite)) return null;
 
-            scale = Math.Max(scale, Math.Abs(hessian[j, j]));
-        }
-
-        var information = new double[k, k];
-        double shift = 0.0;
-        for (int attempt = 0; attempt < 40; attempt++)
-        {
-            for (int r = 0; r < k; r++)
-            {
-                for (int c = 0; c < k; c++)
-                {
-                    information[r, c] = -hessian[r, c] + (r == c ? shift : 0.0);
-                }
-            }
-
-            var solution = CholeskySolve(information, gradient);
-            if (solution is not null)
-            {
-                return solution;
-            }
-
-            shift = shift == 0.0 ? 1e-8 * scale : shift * 10.0;
-        }
-
-        return (double[])gradient.Clone();
+        return (Information(gradient, hessian) is double[,] information ? CholeskySolve(information, gradient) : null)
+            ?? (double[])gradient.Clone();
     }
 
     /// <summary>Solves A x = b for symmetric positive definite A; null when A is not positive definite.</summary>
@@ -430,9 +621,21 @@ internal sealed class AftLogLikelihood
     private readonly int _columns;
     private readonly AftErrorDistribution _distribution;
 
+    private readonly double _l2Penalty;
+
+    /// <param name="design">Row-major covariates.</param>
+    /// <param name="rows">Number of subjects.</param>
+    /// <param name="columns">Number of covariates.</param>
+    /// <param name="logTimes">The logarithm of every subject's time.</param>
+    /// <param name="events">1 for an event.</param>
+    /// <param name="distribution">The error distribution.</param>
+    /// <param name="l2Penalty">
+    /// Ridge penalty: l2Penalty / 2 * |coefficients|^2 is taken off. The intercept and log sigma aren't penalized.
+    /// </param>
     internal AftLogLikelihood(double[] design, int rows, int columns, double[] logTimes, int[] events,
-        AftErrorDistribution distribution)
+        AftErrorDistribution distribution, double l2Penalty)
     {
+        _l2Penalty = l2Penalty;
         _design = design;
         _rows = rows;
         _columns = columns;
@@ -546,6 +749,13 @@ internal sealed class AftLogLikelihood
             }
 
             hessian[last, last] += dLogScaleLogScale;
+        }
+
+        for (int r = 1; r < last; r++)
+        {
+            total -= 0.5 * _l2Penalty * theta[r] * theta[r];
+            if (gradient is not null) gradient[r] -= _l2Penalty * theta[r];
+            if (hessian is not null) hessian[r, r] -= _l2Penalty;
         }
 
         if (gradient is not null && hessian is not null)

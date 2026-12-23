@@ -155,20 +155,17 @@ public partial class RandomSurvivalForest<T> : SurvivalModelBase<T>
         var leafHazards = new List<Tensor<T>>();
         var leafSurvival = new List<Tensor<T>>();
 
+        var outOfBag = _options.ComputeOutOfBagScore && TrainedEventTimes.Length > 0 ? new OutOfBagRisk(n) : null;
         for (int t = 0; t < NumTrees; t++)
         {
             var sampleX = features;
             var sampleTimes = timeTensor;
             var sampleEvents = eventTensor;
 
-            if (Bootstrap)
+            var drawn = DrawRows(n);
+            if (drawn is not null)
             {
-                // Bootstrap sample
-                var bootstrapIndices = new int[n];
-                for (int i = 0; i < n; i++)
-                    bootstrapIndices[i] = _random.Next(n);
-
-                var rows = new Tensor<int>(bootstrapIndices, new[] { n });
+                var rows = new Tensor<int>(drawn, new[] { drawn.Length });
                 sampleX = engine.TensorIndexSelect(features, rows, 0);
                 sampleTimes = engine.TensorIndexSelect(timeTensor, rows, 0);
                 sampleEvents = engine.TensorIndexSelect(eventTensor, rows, 0);
@@ -177,6 +174,7 @@ public partial class RandomSurvivalForest<T> : SurvivalModelBase<T>
             // Build tree
             var tree = BuildTree(engine, sampleX, sampleTimes, sampleEvents, 0, leafHazards, leafSurvival);
             _trees.Add(tree);
+            if (drawn is not null) outOfBag?.Add(engine, this, tree, features, drawn, leafHazards);
         }
 
         if (TrainedEventTimes.Length > 0)
@@ -194,6 +192,112 @@ public partial class RandomSurvivalForest<T> : SurvivalModelBase<T>
             _leafCumulativeHazards = null;
             _leafSurvival = null;
         }
+
+        _outOfBagRisk = outOfBag?.Average();
+        _outOfBagScore = _outOfBagRisk is null ? NotScored : ScoreOutOfBag(_outOfBagRisk, times, events);
+    }
+
+    /// <summary>The rows one tree is grown on, or null for all of them in their order.</summary>
+    private int[]? DrawRows(int n)
+    {
+        int count = Math.Max(1, (int)Math.Round(_options.SampleFraction * n));
+        if (Bootstrap)
+        {
+            var withReplacement = new int[count];
+            for (int i = 0; i < count; i++) withReplacement[i] = _random.Next(n);
+            return withReplacement;
+        }
+
+        if (count == n) return null;
+
+        // The first steps of a Fisher-Yates shuffle draw without replacement.
+        int[] rows = Enumerable.Range(0, n).ToArray();
+        for (int i = 0; i < count; i++)
+        {
+            int other = i + _random.Next(n - i);
+            (rows[i], rows[other]) = (rows[other], rows[i]);
+        }
+
+        Array.Resize(ref rows, count);
+        return rows;
+    }
+
+    private const double NotScored = -1.0;
+    [FittedParameter(InputSized = true)]
+    private double[]? _outOfBagRisk;
+    private double _outOfBagScore = NotScored;
+
+    /// <summary>
+    /// Gets the concordance index of the training rows, each predicted only by the trees that didn't see it.
+    /// </summary>
+    /// <value>
+    /// From 0 to 1: 0.5 is guessing and 1 is a perfect order. Null unless
+    /// <see cref="RandomSurvivalForestOptions.ComputeOutOfBagScore"/> was set in training, and if no two rows could be compared.
+    /// </value>
+    /// <remarks>
+    /// Rows that every tree saw are left out. That only happens with few trees.
+    /// </remarks>
+    public double? OutOfBagScore => _outOfBagScore == NotScored ? null : _outOfBagScore;
+
+    /// <summary>
+    /// Gets the risk of each training row, predicted only by the trees that didn't see it.
+    /// </summary>
+    /// <value>
+    /// In the order of the training rows and on the scale of <see cref="PredictHazardRatio"/>; NaN for a row that every tree
+    /// saw. Null unless <see cref="RandomSurvivalForestOptions.ComputeOutOfBagScore"/> was set in training.
+    /// </value>
+    public IReadOnlyList<double>? OutOfBagRiskScores => _outOfBagRisk;
+
+    /// <summary>For every training row, the summed risk of the trees that didn't see it, and how many there are.</summary>
+    private sealed class OutOfBagRisk
+    {
+        private readonly bool[] _seen;
+        private readonly double[] _sums;
+        private readonly int[] _trees;
+
+        public OutOfBagRisk(int rows)
+        {
+            _seen = new bool[rows];
+            _sums = new double[rows];
+            _trees = new int[rows];
+        }
+
+        public double[] Average() => _sums.Zip(_trees, (sum, trees) => trees > 0 ? sum / trees : double.NaN).ToArray();
+
+        public void Add(IEngine engine, RandomSurvivalForest<T> forest, SurvivalTree tree, Tensor<T> features, int[] drawn,
+            List<Tensor<T>> leafHazards)
+        {
+            Array.Clear(_seen, 0, _seen.Length);
+            foreach (int row in drawn) _seen[row] = true;
+            int[] unseen = Enumerable.Range(0, _seen.Length).Where(row => !_seen[row]).ToArray();
+            if (unseen.Length == 0) return;
+
+            var parts = new List<(Tensor<int> Rows, int Leaf)>();
+            forest.Route(engine, tree, features, new Tensor<int>(unseen, new[] { unseen.Length }), parts);
+            foreach (var (rows, leaf) in parts)
+            {
+                double risk = engine.TensorSum(leafHazards[leaf].Cast<double>());
+                foreach (int row in rows.ToArray())
+                {
+                    _sums[row] += risk;
+                    _trees[row]++;
+                }
+            }
+        }
+    }
+
+    private static double ScoreOutOfBag(double[] risk, Vector<T> times, Vector<int> events)
+    {
+        int[] scored = Enumerable.Range(0, risk.Length).Where(row => !double.IsNaN(risk[row])).ToArray();
+        if (scored.Length < 2) return NotScored;
+
+        var engine = AiDotNetEngine.Current;
+        var rows = new Tensor<int>(scored, new[] { scored.Length });
+        var (comparable, concordant) = CountPairs(
+            engine.TensorIndexSelect(times.AsTensor().Cast<double>(), rows, 0),
+            engine.TensorIndexSelect(events.AsTensor().Cast<double>(), rows, 0),
+            engine.TensorIndexSelect(new Tensor<double>(risk, new[] { risk.Length }), rows, 0));
+        return comparable > 0.0 ? concordant / comparable : NotScored;
     }
 
     /// <summary>
@@ -211,7 +315,7 @@ public partial class RandomSurvivalForest<T> : SurvivalModelBase<T>
         int n = x.Shape[0];
 
         // Check stopping conditions
-        if (depth >= MaxDepth || n < 2 * MinSamplesLeaf)
+        if (depth >= MaxDepth || n < _options.MinSamplesSplit || n / 2 < MinSamplesLeaf)
             return CreateLeafNode(engine, times, events, leafHazards, leafSurvival);
 
         // A node without events cannot be split by the log-rank statistic

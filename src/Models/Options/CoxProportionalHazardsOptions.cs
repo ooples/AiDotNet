@@ -28,6 +28,7 @@ public class CoxProportionalHazardsOptions : SurvivalModelOptions
     {
         MaxIterations = other.MaxIterations;
         Tolerance = other.Tolerance;
+        L1Penalty = other.L1Penalty;
         L2Penalty = other.L2Penalty;
         Ties = other.Ties;
     }
@@ -47,6 +48,27 @@ public class CoxProportionalHazardsOptions : SurvivalModelOptions
     /// step improves the fit any more.
     /// </remarks>
     public double Tolerance { get; set; } = 1e-6;
+
+    /// <summary>
+    /// Gets or sets how strongly coefficients are pulled to exactly 0.
+    /// </summary>
+    /// <value>0 by default: no penalty.</value>
+    /// <remarks>
+    /// <para>
+    /// The fit maximizes the partial log-likelihood minus <c>L1Penalty</c> times the sum of the absolute coefficients. With
+    /// <see cref="L2Penalty"/> as well, this is the elastic net.
+    /// </para>
+    /// <para>
+    /// The penalty acts on the coefficients as they are, so a feature in small units, whose coefficient is large, is held back
+    /// more. Bring the features to the same scale first. lifelines and
+    /// scikit-survival divide the likelihood by the number of rows, so their penalties have another size.
+    /// </para>
+    /// <para>
+    /// <b>For Beginners:</b> A coefficient of exactly 0 means that the model ignores the feature. Raise this to keep only the
+    /// features that matter most.
+    /// </para>
+    /// </remarks>
+    public double L1Penalty { get; set; }
 
     /// <summary>
     /// Gets or sets how strongly large coefficients are held back.
@@ -82,6 +104,7 @@ public class CoxProportionalHazardsOptions : SurvivalModelOptions
             throw new ArgumentOutOfRangeException(nameof(Tolerance), Tolerance, "Tolerance must be 0 or a positive number.");
         }
 
+        RequirePenalty(L1Penalty, nameof(L1Penalty));
         if (double.IsNaN(L2Penalty) || double.IsInfinity(L2Penalty) || L2Penalty < 0)
         {
             throw new ArgumentOutOfRangeException(nameof(L2Penalty), L2Penalty, "L2Penalty must be 0 or a positive number.");

@@ -206,7 +206,8 @@ public partial class CoxProportionalHazards<T> : SurvivalModelBase<T>
 
         var partialLikelihood = new CoxPartialLogLikelihood(
             design.ToArray(), sortedEvents, groupEnds.ToArray(), x.Rows, p, _options.L2Penalty, _options.Ties);
-        var beta = SurvivalMaximumLikelihood.Maximize(partialLikelihood.Evaluate, new double[p], _options.MaxIterations, _options.Tolerance);
+        var beta = SurvivalMaximumLikelihood.MaximizeWithL1(partialLikelihood.Evaluate, new double[p], _options.MaxIterations,
+            _options.Tolerance, Enumerable.Repeat(_options.L1Penalty, p).ToArray());
         var wideCoefficients = new Tensor<double>(new[] { p }, new Vector<double>(beta));
         _coefficients = wideCoefficients.Cast<T>().ToVector();
 

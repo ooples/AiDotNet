@@ -27,6 +27,8 @@ public class LogNormalAFTOptions : SurvivalModelOptions
     {
         MaxIterations = other.MaxIterations;
         Tolerance = other.Tolerance;
+        L1Penalty = other.L1Penalty;
+        L2Penalty = other.L2Penalty;
     }
 
     /// <summary>
@@ -45,6 +47,43 @@ public class LogNormalAFTOptions : SurvivalModelOptions
     /// </remarks>
     public double Tolerance { get; set; } = 1e-6;
 
+    /// <summary>
+    /// Gets or sets how strongly coefficients are pulled to exactly 0.
+    /// </summary>
+    /// <value>0 by default: no penalty.</value>
+    /// <remarks>
+    /// <para>
+    /// The fit maximizes the log-likelihood minus <c>L1Penalty</c> times the sum of the absolute coefficients. The
+    /// intercept and the scale aren't penalized. With
+    /// <see cref="L2Penalty"/> as well, this is the elastic net.
+    /// </para>
+    /// <para>
+    /// The penalty acts on the coefficients as they are, so a feature in small units, whose coefficient is large, is held back
+    /// more. Bring the features to the same scale first. lifelines scales
+    /// them itself and divides the likelihood by the number of rows, so its penalizer has another size.
+    /// </para>
+    /// <para>
+    /// <b>For Beginners:</b> A coefficient of exactly 0 means that the model ignores the feature. Raise this to keep only the
+    /// features that matter most.
+    /// </para>
+    /// </remarks>
+    public double L1Penalty { get; set; }
+
+    /// <summary>
+    /// Gets or sets how strongly large coefficients are held back.
+    /// </summary>
+    /// <value>0 by default: no penalty.</value>
+    /// <remarks>
+    /// <para>
+    /// The fit maximizes the log-likelihood minus <c>L2Penalty / 2</c> times the sum of the squared coefficients, as in
+    /// <see cref="CoxProportionalHazardsOptions.L2Penalty"/>. The intercept and the scale aren't penalized.
+    /// </para>
+    /// <para>
+    /// <b>For Beginners:</b> With many features and few events, coefficients can become far too large. This keeps them small.
+    /// </para>
+    /// </remarks>
+    public double L2Penalty { get; set; }
+
     /// <inheritdoc/>
     public override void Validate()
     {
@@ -59,5 +98,8 @@ public class LogNormalAFTOptions : SurvivalModelOptions
         {
             throw new ArgumentOutOfRangeException(nameof(Tolerance), Tolerance, "Tolerance must be 0 or a positive number.");
         }
+
+        RequirePenalty(L1Penalty, nameof(L1Penalty));
+        RequirePenalty(L2Penalty, nameof(L2Penalty));
     }
 }

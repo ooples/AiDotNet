@@ -546,7 +546,7 @@ public abstract partial class SurvivalModelBase<T> : ISurvivalModel<T>, IConfigu
     /// <summary>
     /// The time of an event that the survival curve never reaches: infinity.
     /// </summary>
-    private T NeverReached(double share)
+    private protected T NeverReached(double share)
     {
         try
         {
@@ -845,6 +845,10 @@ public abstract partial class SurvivalModelBase<T> : ISurvivalModel<T>, IConfigu
         return CountPairs(
             hadEvent, hadEvent, timesTensor, riskScores.AsTensor().Cast<double>());
     }
+
+    /// <summary>The comparable and the concordant pairs of Harrell's concordance index, for risks already computed.</summary>
+    private protected static (double Comparable, double Concordant) CountPairs(
+        Tensor<double> times, Tensor<double> hadEvent, Tensor<double> risks) => CountPairs(hadEvent, hadEvent, times, risks);
 
     /// <summary>
     /// Scores rows as they are passed to <see cref="Train"/>: with the event column, if the model was trained with one.
