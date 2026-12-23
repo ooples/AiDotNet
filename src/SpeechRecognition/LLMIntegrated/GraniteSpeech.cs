@@ -268,6 +268,11 @@ public partial class GraniteSpeech<T> : AudioNeuralNetworkBase<T>, ISpeechRecogn
     }
 
     /// <inheritdoc />
+    // The condition under which the rule above takes the step.
+    private protected override bool LearningRuleTakesStep(Tensor<T> input, Tensor<T> target)
+        => _network is not null;
+
+    /// <inheritdoc />
     /// <remarks>The encoder for <see cref="GraniteSpeechTrainingStage.EncoderCtc"/>; the projector and the LoRA adapters
     /// for <see cref="GraniteSpeechTrainingStage.ProjectorAndLora"/>; otherwise every parameter.</remarks>
     protected override IReadOnlyList<Tensor<T>> SelectTrainableParametersForTraining(IReadOnlyList<Tensor<T>> parameters)

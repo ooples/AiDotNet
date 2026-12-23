@@ -58,6 +58,7 @@ public partial class Vocos<T> : GanVocoderBase<T>
     private VocosGenerator<T>? _generator;
     private HiFiGanDiscriminators<T>? _periods;
     private MultiResolutionSpectrogramDiscriminators<T>? _resolutions;
+    private MultiBandSpectrogramDiscriminators<T>? _bands;
     private CenteredLogMel<T>? _features;
 
     /// <summary>Creates a Vocos that runs an exported ONNX graph.</summary>
@@ -90,8 +91,6 @@ public partial class Vocos<T> : GanVocoderBase<T>
     protected override IReadOnlyList<LayerBase<T>> CreateGenerator()
     {
         var o = PaperOptions;
-        if (o.DropoutRate != 0)
-            throw new ArgumentException("Vocos's published ConvNeXt backbone has no dropout.", nameof(o.DropoutRate));
         if (o.HopSize <= 0) throw new ArgumentOutOfRangeException(nameof(o.HopSize));
         if (o.SegmentSize < o.HopSize || o.SegmentSize % o.HopSize != 0)
             throw new ArgumentException("Vocos training segments must contain a positive whole number of STFT hops.", nameof(o.SegmentSize));
@@ -109,8 +108,15 @@ public partial class Vocos<T> : GanVocoderBase<T>
         // Seeded from the vocoder's seeds like the generator, each group on a stream of its own.
         _periods = new HiFiGanDiscriminators<T>(Engine, o.DiscriminatorPeriods, 0, useScaleDiscriminator: false, widthDivisor: o.DiscriminatorWidthDivisor,
             initialization: AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(InitializationSeed + 13));
+        var random = AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(InitializationSeed + 17);
+        if (o.MultiBandResolutionDiscriminators)
+        {
+            _bands = VocoderOps.Seeded(random, () => new MultiBandSpectrogramDiscriminators<T>(Engine, o.ResolutionFftSizes, o.ResolutionHopSizes,
+                o.ResolutionWindowSizes, o.ResolutionDiscriminatorChannels));
+            return _periods.Layers.Concat(_bands.Layers).ToList();
+        }
         _resolutions = MultiResolutionSpectrogramDiscriminators<T>.CreateSeeded(Engine, o.ResolutionFftSizes, o.ResolutionHopSizes, o.ResolutionWindowSizes,
-            o.ResolutionDiscriminatorChannels, 0.2, AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(InitializationSeed + 17));
+            o.ResolutionDiscriminatorChannels, 0.2, random);
         return _periods.Layers.Concat(_resolutions.Layers).ToList();
     }
 
@@ -173,14 +179,18 @@ public partial class Vocos<T> : GanVocoderBase<T>
     private Tensor<T> Hinge(Tensor<T> x, double sign)
         => Mean(Engine.ReLU(Engine.TensorAddScalar(Engine.TensorMultiplyScalar(x, NumOps.FromDouble(sign)), NumOps.One)));
 
-    // Section 3.3 averages over both discriminator k and feature layer l. The released trainer sums over l;
-    // retain the primary paper's 1/L here, independently of the outer family's 1/K.
-    internal Tensor<T> MeanFeatureMatching(IReadOnlyList<Tensor<T>> real, IReadOnlyList<Tensor<T>> fake)
+    // The sum over the layers (official), or their mean (the paper's 1/L); the family's 1/K is applied by the caller.
+    internal Tensor<T> LayerFeatureMatching(IReadOnlyList<Tensor<T>> real, IReadOnlyList<Tensor<T>> fake)
     {
         if (fake.Count == 0 || real.Count != fake.Count)
             throw new ArgumentException("Vocos feature matching needs equal nonempty feature lists.");
-        return Engine.TensorMultiplyScalar(FeatureMatching(real, fake), NumOps.FromDouble(1.0 / fake.Count));
+        var sum = FeatureMatching(real, fake);
+        return PaperOptions.AverageFeatureLayers ? Engine.TensorMultiplyScalar(sum, NumOps.FromDouble(1.0 / fake.Count)) : sum;
     }
+
+    private List<(Tensor<T> Score, List<Tensor<T>> Features)> Resolutions(Tensor<T> audio)
+        => _bands is not null ? _bands.Forward(audio)
+            : (_resolutions ?? throw new InvalidOperationException("The resolution discriminators have not been built.")).Forward(audio);
 
     /// <inheritdoc />
     protected override Tensor<T> DiscriminatorLoss(Tensor<T> real, Tensor<T> generated)
@@ -189,7 +199,7 @@ public partial class Vocos<T> : GanVocoderBase<T>
             => Engine.TensorMultiplyScalar(Sum(Enumerable.Range(0, r.Count).Select(k => Engine.TensorAdd(Hinge(r[k].Score, -1), Hinge(g[k].Score, 1)))),
                 NumOps.FromDouble(1.0 / r.Count));
         var periodic = Family(_periods!.Forward(real), _periods.Forward(generated));
-        var resolution = Family(_resolutions!.Forward(real), _resolutions.Forward(generated));
+        var resolution = Family(Resolutions(real), Resolutions(generated));
         return Engine.TensorAdd(periodic, Engine.TensorMultiplyScalar(resolution, NumOps.FromDouble(PaperOptions.ResolutionLossWeight)));
     }
 
@@ -214,7 +224,7 @@ public partial class Vocos<T> : GanVocoderBase<T>
         {
             var adversarialTerm = Engine.TensorMultiplyScalar(Sum(fake.Select(f => Hinge(f.Score, -1))), NumOps.FromDouble(1.0 / fake.Count));
             var matching = Engine.TensorMultiplyScalar(Sum(Enumerable.Range(0, fake.Count).Select(k =>
-                    MeanFeatureMatching(realOut[k].Features.Skip(skip).ToList(), fake[k].Features.Skip(skip).ToList()))),
+                    LayerFeatureMatching(realOut[k].Features.Skip(skip).ToList(), fake[k].Features.Skip(skip).ToList()))),
                 NumOps.FromDouble(1.0 / fake.Count));
             return (adversarialTerm, matching);
         }
@@ -222,11 +232,11 @@ public partial class Vocos<T> : GanVocoderBase<T>
         using (new NoGradScope<T>())
         {
             realPeriods = _periods!.Forward(target);
-            realResolutions = _resolutions!.Forward(target);
+            realResolutions = Resolutions(target);
         }
         // The reference's period discriminators leave their first layer out of the feature maps.
         var (periodAdversarial, periodMatching) = Family(_periods!.Forward(generated), realPeriods, 1);
-        var (resolutionAdversarial, resolutionMatching) = Family(_resolutions!.Forward(generated), realResolutions, 0);
+        var (resolutionAdversarial, resolutionMatching) = Family(Resolutions(generated), realResolutions, 0);
         var weight = NumOps.FromDouble(o.ResolutionLossWeight);
         return Sum(new[]
         {
