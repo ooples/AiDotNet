@@ -10,6 +10,7 @@ that produce those values, so you can check them yourself or regenerate them.
 | `dac_reference.py` | `Audio/Codecs/ReferenceData/dac_official_layout_reference.json` | Hugging Face `transformers` `DacModel` |
 | `encodec_reference.py` | `Audio/Codecs/ReferenceData/encodec_official_layout_reference.json` | Hugging Face `transformers` `EncodecModel` |
 | `speechtokenizer_reference.py` | `Audio/Codecs/ReferenceData/speechtokenizer_official_layout_reference.json` | the authors' `speechtokenizer` package |
+| `smartedit_reference.py` | `ComputerVision/ReferenceData/smartedit_reference.json` | the official TencentARC/SmartEdit QFormer and interaction module (`--repo`), with Hugging Face CLIP and LLaMA |
 | `pitch_reference.py` | `Audio/Pitch/ReferenceData/pyworld_dio_stonemask.json` and `natspeech_pitch_cwt.json` | PyWorld, and NATSpeech's `cwt.py` (vendored unchanged in `natspeech_cwt.py`) |
 | `tacotron_mel_reference.py` | `TextToSpeech/ReferenceData/librosa_tacotron_mel.json` | librosa |
 | `t5_reference.py` | `TextToSpeech/ReferenceData/t5_reference.json` | Hugging Face `transformers` `T5ForConditionalGeneration` (Pheme's text-to-semantic model) |

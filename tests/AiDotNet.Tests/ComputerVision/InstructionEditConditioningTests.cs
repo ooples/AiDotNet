@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.VisionLanguage.Editing;
 using Xunit;
@@ -49,11 +50,13 @@ public class InstructionEditConditioningTests
         VaeNumResBlocksPerLevel = 1, ImageSize = 16, OutputImageSize = 16, NumDiffusionSteps = 2, VocabSize = 512, MaxSequenceLength = 32,
     };
 
+    // One image patch of 14 pixels; the conversation of about 600 byte tokens is the smallest the default tokenizer gives.
     private static SmartEditOptions<double> SmartOptions(int crossAttentionDim) => new()
     {
         UNetBaseChannels = 32, UNetChannelMultipliers = new[] { 1, 1 }, UNetNumResBlocks = 1, UNetAttentionResolutions = new[] { 1 },
-        CrossAttentionDim = crossAttentionDim, NumHeads = 2, EditHeadLayers = 1, VaeBaseChannels = 32, VaeChannelMultipliers = new[] { 1, 1 },
-        VaeNumResBlocksPerLevel = 1, ImageSize = 16, OutputImageSize = 16, NumDiffusionSteps = 2, VocabSize = 512, MaxSequenceLength = 32,
+        CrossAttentionDim = crossAttentionDim, VaeBaseChannels = 32, VaeChannelMultipliers = new[] { 1, 1 }, VaeNumResBlocksPerLevel = 1,
+        ImageSize = 14, VisionDim = 16, NumVisionLayers = 2, DecoderDim = 16, NumHeads = 2, NumDecoderLayers = 1, EditHeadLayers = 1,
+        LoraRank = 2, OutputImageSize = 16, NumDiffusionSteps = 2, VocabSize = 512, MaxGenerationLength = 3,
     };
 
     [Theory(Timeout = 600000)]
@@ -97,38 +100,65 @@ public class InstructionEditConditioningTests
             .GetField("_guidance", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!
             .GetValue(model) ?? throw new InvalidOperationException("_guidance"));
 
+    private static SmartEditNetwork<double> LanguagePath(SmartEdit<double> model) =>
+        model.GetType().GetField("_network", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)?.GetValue(model)
+            as SmartEditNetwork<double> ?? throw new InvalidOperationException("_network");
+
     [Fact(Timeout = 120000)]
     public async System.Threading.Tasks.Task DefaultTokenizer_KeepsDigitsDistinct()
     {
         await System.Threading.Tasks.Task.Yield();
-        var guidance = Guidance(new SmartEdit<double>(options: SmartOptions(8), seed: 3));
+        var guidance = Guidance(new EmuEdit<double>(options: EmuOptions(8), seed: 3));
         Assert.NotEqual(guidance.Tokenize("make the digit 1"), guidance.Tokenize("make the digit 2"));
         Assert.NotEqual(guidance.Tokenize("make the sky red"), guidance.Tokenize("make the sky blue"));
+        var network = LanguagePath(new SmartEdit<double>(options: SmartOptions(8), seed: 3));
+        Assert.NotEqual(SmartEditConversation.Create("make the digit 1", 0, null, network).After,
+            SmartEditConversation.Create("make the digit 2", 0, null, network).After);
     }
 
-    [Theory(Timeout = 600000)]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async System.Threading.Tasks.Task TrainEdit_TrainsTheInstructionPath(bool emu)
+    [Fact(Timeout = 600000)]
+    public async System.Threading.Tasks.Task EmuEdit_TrainEdit_TrainsTheInstructionPath()
     {
         await System.Threading.Tasks.Task.Yield();
-        object model = emu
-            ? new EmuEdit<double>(options: EmuOptions(8), seed: 3)
-            : new SmartEdit<double>(options: SmartOptions(8), seed: 3);
+        var model = new EmuEdit<double>(options: EmuOptions(8), seed: 3);
         var guidance = Guidance(model);
         var tokens = guidance.TokenEmbedding.GetParameters().ToArray();
         var block = guidance.Blocks[0].GetParameters().ToArray();
 
         // The U-Net's output convolution starts at zero, so the first step's gradient stops there; later steps reach
         // the instruction path.
-        for (int step = 0; step < 3; step++)
-        {
-            if (emu) ((EmuEdit<double>)model).TrainEdit(Image(1), "make the sky red", Image(2));
-            else ((SmartEdit<double>)model).TrainEdit(Image(1), "make the sky red", Image(2));
-        }
+        for (int step = 0; step < 3; step++) model.TrainEdit(Image(1), "make the sky red", Image(2));
 
         Assert.NotEqual(tokens, guidance.TokenEmbedding.GetParameters().ToArray());
         Assert.NotEqual(block, guidance.Blocks[0].GetParameters().ToArray());
+    }
+
+    [Fact(Timeout = 600000)]
+    public async System.Threading.Tasks.Task SmartEdit_TrainEdit_TrainsTheSecondStagesPartsOnly()
+    {
+        await System.Threading.Tasks.Task.Yield();
+        var options = SmartOptions(8);
+        // No example drops its instruction, so every step reaches the language path.
+        options.ConditionDropoutProbability = 0;
+        var model = new SmartEdit<double>(options: options, seed: 3);
+        PerturbUNet(model.NoisePredictor);
+        // The weights are allocated at first use.
+        model.EditImage(Image(1), "make the sky red");
+        var network = LanguagePath(model);
+        double[][] Values(System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.Layers.LayerBase<double>> layers) =>
+            layers.Select(layer => layer.GetParameters().ToArray()).Where(values => values.Length > 0).ToArray();
+        var frozen = Values(network.FrozenLayers);
+        var trainable = Values(network.TrainableLayers);
+        var denoiser = model.NoisePredictor.GetParameters().ToArray();
+
+        // The interaction module's outputs start at zero, so what lies behind them moves from the second step on.
+        for (int step = 0; step < 3; step++) model.TrainEdit(Image(1), "make the sky red", Image(2));
+
+        Assert.Equal(frozen, Values(network.FrozenLayers));
+        Assert.NotEqual(denoiser, model.NoisePredictor.GetParameters().ToArray());
+        var after = Values(network.TrainableLayers);
+        Assert.Equal(trainable.Length, after.Length);
+        for (int i = 0; i < after.Length; i++) Assert.NotEqual(trainable[i], after[i]);
     }
 
     // A word-level vocabulary distinct from the byte ids: "1" and "2" are their own tokens, everything else unknown.
@@ -144,38 +174,43 @@ public class InstructionEditConditioningTests
             AiDotNet.Tokenization.Models.SpecialTokens.Bert());
     }
 
-    [Theory(Timeout = 600000)]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async System.Threading.Tasks.Task CustomInstructionTokenizer_SurvivesSaveAndLoad(bool emu)
+    [Fact(Timeout = 600000)]
+    public async System.Threading.Tasks.Task EmuEdit_CustomInstructionTokenizer_SurvivesSaveAndLoad()
     {
         await System.Threading.Tasks.Task.Yield();
-        AiDotNet.Diffusion.LatentDiffusionModelBase<double> Build() => emu
-            ? new EmuEdit<double>(options: EmuOptions(8), seed: 3)
-            : new SmartEdit<double>(options: SmartOptions(8), seed: 3);
-        void SetTokenizer(object m, AiDotNet.Tokenization.Interfaces.ITokenizer t)
-        {
-            if (m is EmuEdit<double> e) e.InstructionTokenizer = t;
-            else ((SmartEdit<double>)m).InstructionTokenizer = t;
-        }
-        AiDotNet.Tokenization.Interfaces.ITokenizer? GetTokenizer(object m) =>
-            m is EmuEdit<double> e ? e.InstructionTokenizer : ((SmartEdit<double>)m).InstructionTokenizer;
-        Tensor<double> Edit(object m) => m is EmuEdit<double> e
-            ? e.EditImage(Image(1), "make the digit 1")
-            : ((SmartEdit<double>)m).EditImage(Image(1), "make the digit 1");
-
+        EmuEdit<double> Build() => new(options: EmuOptions(8), seed: 3);
         var model = Build();
-        SetTokenizer(model, CustomTokenizer());
+        model.InstructionTokenizer = CustomTokenizer();
         var expectedIds = Guidance(model).Tokenize("make the digit 1");
         Assert.NotEqual(Guidance(Build()).Tokenize("make the digit 1"), expectedIds);
-        var expectedEdit = Edit(model);
+        var expectedEdit = model.EditImage(Image(1), "make the digit 1");
 
         var restored = Build();
         restored.Deserialize(model.Serialize());
 
-        Assert.NotNull(GetTokenizer(restored));
+        Assert.NotNull(restored.InstructionTokenizer);
         Assert.Equal(expectedIds, Guidance(restored).Tokenize("make the digit 1"));
-        Assert.Equal(0.0, MaxAbsDiff(expectedEdit, Edit(restored)));
+        Assert.Equal(0.0, MaxAbsDiff(expectedEdit, restored.EditImage(Image(1), "make the digit 1")));
+    }
+
+    [Fact(Timeout = 600000)]
+    public async System.Threading.Tasks.Task SmartEdit_CustomInstructionTokenizer_SurvivesSaveLoadAndClone()
+    {
+        await System.Threading.Tasks.Task.Yield();
+        var model = new SmartEdit<double>(options: SmartOptions(8), seed: 3);
+        PerturbUNet(model.NoisePredictor);
+        var withBytes = model.EditImage(Image(1), "make the digit 1");
+        model.InstructionTokenizer = CustomTokenizer();
+        var expected = model.EditImage(Image(1), "make the digit 1");
+        Assert.True(MaxAbsDiff(withBytes, expected) > 0, "the tokenizer must change the conversation");
+
+        var restored = new SmartEdit<double>(options: SmartOptions(8), seed: 4);
+        restored.Deserialize(model.Serialize());
+        Assert.NotNull(restored.InstructionTokenizer);
+        Assert.Equal(0.0, MaxAbsDiff(expected, restored.EditImage(Image(1), "make the digit 1")));
+
+        var copy = Assert.IsType<SmartEdit<double>>(model.Clone());
+        Assert.Equal(0.0, MaxAbsDiff(expected, copy.EditImage(Image(1), "make the digit 1")));
     }
 
     [Fact(Timeout = 60000)]
@@ -244,7 +279,8 @@ public class InstructionEditConditioningTests
         foreach (var options in new AiDotNet.Models.Options.DiffusionModelOptions<double>[]
                  { new EmuEditOptions<double>(), new SmartEditOptions<double>(), new MGIEOptions<double>() })
         {
-            Assert.Equal(1e-4, options.LearningRate);
+            // SmartEdit's second stage trains at 1e-5 without weight decay (scripts/SmartEdit_7b.sh).
+            Assert.Equal(options is SmartEditOptions<double> ? 1e-5 : 1e-4, options.LearningRate);
             Assert.Equal(1000, options.TrainTimesteps);
             Assert.Equal(0.00085, options.BetaStart);
             Assert.Equal(0.012, options.BetaEnd);
@@ -252,7 +288,7 @@ public class InstructionEditConditioningTests
         }
 
         Assert.Equal(0.01, new EmuEditOptions<double>().WeightDecay);
-        Assert.Equal(0.01, new SmartEditOptions<double>().WeightDecay);
+        Assert.Equal(0.0, new SmartEditOptions<double>().WeightDecay);
         Assert.Equal(0.01, new MGIEOptions<double>().WeightDecay);
     }
 

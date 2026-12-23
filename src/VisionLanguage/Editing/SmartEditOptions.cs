@@ -1,3 +1,4 @@
+using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Models.Options;
 
@@ -74,6 +75,7 @@ public class SmartEditOptions<T> : DiffusionModelOptions<T>
     /// Gets or sets the edge length of the image the vision encoder reads, in pixels: a multiple of its 14-pixel patches.
     /// The default is LLaVA-1.1's 224. Images of other sizes are resized.
     /// </summary>
+    [TestScaleValue(28)]
     public int ImageSize { get; set; } = 224;
 
     /// <summary>
@@ -92,6 +94,7 @@ public class SmartEditOptions<T> : DiffusionModelOptions<T>
     public int NumDecoderLayers { get; set; } = 32;
 
     /// <summary>Gets or sets the number of blocks of the bidirectional interaction module.</summary>
+    [PaperDefault(2, Source = "Huang et al., arXiv:2312.06739; official model/DS_SmartEdit_model.py, init_BIM_module")]
     public int EditHeadLayers { get; set; } = 2;
 
     /// <summary>Gets or sets the number of attention heads of the language model. The default is LLaMA-7B.</summary>
@@ -124,17 +127,21 @@ public class SmartEditOptions<T> : DiffusionModelOptions<T>
     public double[] ImageStd { get; set; } = [0.26862954, 0.26130258, 0.27577711];
 
     /// <summary>Gets or sets the edge length of the edited image, in pixels.</summary>
+    [PaperDefault(256, Source = "Huang et al., arXiv:2312.06739; official test/DS_SmartEdit_test.py, resize_resolution")]
     public int OutputImageSize { get; set; } = 256;
 
     /// <summary>Gets or sets the number of denoising steps of an edit.</summary>
+    [PaperDefault(100, Source = "Huang et al., arXiv:2312.06739; official test/DS_SmartEdit_test.py, num_inference_steps")]
     public int NumDiffusionSteps { get; set; } = 100;
 
     /// <summary>Gets or sets how strongly the instruction steers the edit (classifier-free guidance).</summary>
+    [PaperDefault(7.5, Source = "Huang et al., arXiv:2312.06739; official test/DS_SmartEdit_test.py, text_guidance_scale")]
     public double GuidanceScale { get; set; } = 7.5;
 
     /// <summary>
     /// Gets or sets the weight decay of the default optimizer, AdamW. An OptimizerFactory brings its own setting.
     /// </summary>
+    [PaperDefault(0.0, Source = "Huang et al., arXiv:2312.06739; official scripts/SmartEdit_7b.sh")]
     public double WeightDecay { get; set; }
 
     /// <summary>
@@ -144,12 +151,14 @@ public class SmartEditOptions<T> : DiffusionModelOptions<T>
     public bool EnableComplexReasoning { get; set; } = true;
 
     /// <summary>Gets or sets how strongly the source image steers the edit.</summary>
+    [PaperDefault(1.5, Source = "Huang et al., arXiv:2312.06739; official test/DS_SmartEdit_test.py, image_guidance_scale")]
     public double ImageGuidanceScale { get; set; } = 1.5;
 
     /// <summary>Gets or sets the sampling temperature of the answer; 0 always takes the likeliest token.</summary>
     public double GenerationTemperature { get; set; } = 0.7;
 
     /// <summary>Gets or sets the share of training examples without the instruction, without the image, and without both.</summary>
+    [PaperDefault(0.05, Source = "Huang et al., arXiv:2312.06739; official model/DS_SmartEdit_model.py, InstructPix2Pix_dropout_prob")]
     public double ConditionDropoutProbability { get; set; } = 0.05;
 
     /// <summary>Gets or sets the rank of the language model's LoRA branches.</summary>

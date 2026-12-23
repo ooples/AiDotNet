@@ -564,7 +564,11 @@ internal static class DiffusionModelCatalog
         ["AiDotNet.VisionLanguage.Editing.EmuEdit"] = 996793267L,
         // Unverified: the default build's count; no reference config has been checked for this model.
         ["AiDotNet.VisionLanguage.Editing.MGIE"] = 8014761391L,
-        // Unverified: the default build's count; no reference config has been checked for this model.
-        ["AiDotNet.VisionLanguage.Editing.SmartEdit"] = 996497835L,
+        // The official 7B model by its parts: CLIP ViT-L/14 at 224 pixels (303,179,776), LLaVA's projector (4,198,400), LLaMA-7B
+        // (6,738,415,616), rank-16 LoRA on its query and value projections (8,388,608), 35 added tokens in both tables (286,720),
+        // the six-layer QFormer with 77 queries (65,015,040), the interaction module (29,210,624: transformer 27,308,544, input
+        // 787,456, outputs 328,000 and 787,200, position table 1,024), the empty prompt's states (59,136), plus the
+        // timbrooks/instruct-pix2pix UNet2DConditionModel (859,532,484) and the Stable Diffusion 1.5 AutoencoderKL (83,653,863).
+        ["AiDotNet.VisionLanguage.Editing.SmartEdit"] = 8091941867L,
     };
 }

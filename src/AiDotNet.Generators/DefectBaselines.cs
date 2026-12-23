@@ -1525,7 +1525,6 @@ internal static class DefectBaselines
             "global::AiDotNet.VisionLanguage.Document.UReader<T>",
             "global::AiDotNet.VisionLanguage.Editing.EmuEdit<T>",
             "global::AiDotNet.VisionLanguage.Editing.MGIE<T>",
-            "global::AiDotNet.VisionLanguage.Editing.SmartEdit<T>",
             "global::AiDotNet.VisionLanguage.Encoders.ALIGN<T>",
             "global::AiDotNet.VisionLanguage.Encoders.BASIC<T>",
             "global::AiDotNet.VisionLanguage.Encoders.BiomedCLIP<T>",
