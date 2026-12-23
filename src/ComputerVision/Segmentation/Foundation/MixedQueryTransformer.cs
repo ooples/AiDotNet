@@ -77,7 +77,7 @@ namespace AiDotNet.ComputerVision.Segmentation.Foundation;
     Year = 2024,
     Authors = "Pei Wang, Zhaowei Cai, Hao Yang, Ashwin Swaminathan, R. Manmatha, Stefano Soatto")]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
-[PaperOptimizer(OptimizerKind.AdamW, WeightDecay = 0.05, WarmupSteps = 10,
+[PaperOptimizer(OptimizerKind.AdamW, WeightDecay = 0.05, WarmupSteps = 10, MaxGradientNorm = 0.01,
                 DecayRate = 0.1, MilestoneFractions = [0.9, 0.95],
                 Schedule = LearningRateSchedulerType.MultiStep,
                 Source = "Xu et al. 2024, Sec. 4: AdamW with a weight decay of 0.05, 10 warmup "
@@ -85,7 +85,9 @@ namespace AiDotNet.ComputerVision.Segmentation.Foundation;
                         + "single learning rate is declared because the paper gives a base rate of 2e-4 "
                         + "for the segmentation encoder and decoder and 2e-5 for the backbone, and this "
                         + "model builds one optimizer over both. The decay factor is not stated, so the "
-                        + "library default of 0.1 applies and is declared explicitly.")]
+                        + "library default of 0.1 applies and is declared explicitly. The paper states no "
+                        + "gradient clipping and has no official code, so the full-model clip at 0.01 is "
+                        + "Mask DINO's (Base-COCO-InstanceSegmentation.yaml SOLVER.CLIP_GRADIENTS), the recipe it builds on.")]
 public partial class MixedQueryTransformer<T> : Common.PanopticSegmentationBase<T>, AiDotNet.Interfaces.ITrainingObjectiveProvider<T>
 {
     private readonly MixedQueryTransformerOptions _options;
@@ -195,6 +197,8 @@ public partial class MixedQueryTransformer<T> : Common.PanopticSegmentationBase<
         options.Validate();
         _options = options;
         Options = _options;
+        // The network clips at the solver's full-model norm, so the step has one bound and not min(MaxGradNorm, 1).
+        MaxGradNorm = NumOps.FromDouble(options.MaxGradNorm);
         _numQueries = options.NumQueries;
         _modelSize = options.ModelSize;
 
@@ -363,7 +367,7 @@ public partial class MixedQueryTransformer<T> : Common.PanopticSegmentationBase<
         if (_network is null)
         {
             // Supplied layers have no backbone or embedding groups to tell apart; the configured rate still applies.
-            return PaperOptimizerFactory.VerifyHandBuilt(this, CreateAdamWOptimizer(_options.LearningRate, 0.05));
+            return PaperOptimizerFactory.VerifyHandBuilt(this, WithDefaultGradientClip(CreateAdamWOptimizer(_options.LearningRate, 0.05)));
         }
 
         var solver = new Common.DetectronSolver(_options.LearningRate, 0.05, BackboneMultiplier: 0.1, ClipValue: _options.MaxGradNorm, NoNormDecay: true, NoEmbeddingDecay: true);
@@ -374,6 +378,10 @@ public partial class MixedQueryTransformer<T> : Common.PanopticSegmentationBase<
     /// <inheritdoc />
     /// <remarks>A loss configured after construction replaces the set-prediction objective, as the constructor's does.</remarks>
     private protected override void OnLossFunctionConfigured(ILossFunction<T> lossFunction) => _lossFunction = lossFunction;
+
+    /// <inheritdoc />
+    /// <remarks>The optimizer built on supplied layers clips at <c>MaxGradNorm</c> too, the network's norm.</remarks>
+    private protected override double DefaultGradientClipNorm => _options.MaxGradNorm;
 
     /// <summary>
     /// Trains with MQ-Former's (Mask DINO's criterion) Hungarian set-prediction loss (focal class, mask and Dice, box L1 and GIoU over the encoder

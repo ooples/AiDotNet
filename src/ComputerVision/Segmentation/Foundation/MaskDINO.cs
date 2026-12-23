@@ -153,6 +153,8 @@ public partial class MaskDINO<T> : Common.PanopticSegmentationBase<T>, AiDotNet.
         options.Validate();
         _options = options;
         Options = _options;
+        // The network clips at the solver's full-model norm, so the step has one bound and not min(MaxGradNorm, 1).
+        MaxGradNorm = NumOps.FromDouble(options.MaxGradNorm);
         // Mask DINO's own detection-scale defaults, which differ from the base's 512x512.
         _height = architecture.InputHeight > 0 ? architecture.InputHeight : 800;
         _width = architecture.InputWidth > 0 ? architecture.InputWidth : 1333;
@@ -304,6 +306,10 @@ public partial class MaskDINO<T> : Common.PanopticSegmentationBase<T>, AiDotNet.
     /// <inheritdoc />
     /// <remarks>A loss configured after construction replaces the set-prediction objective, as the constructor's does.</remarks>
     private protected override void OnLossFunctionConfigured(ILossFunction<T> lossFunction) => _lossFunction = lossFunction;
+
+    /// <inheritdoc />
+    /// <remarks>The optimizer built on supplied layers clips at <c>MaxGradNorm</c> too, the network's norm.</remarks>
+    private protected override double DefaultGradientClipNorm => _options.MaxGradNorm;
 
     /// <summary>
     /// Trains with Mask DINO's Hungarian set-prediction loss (focal class, mask and Dice, box L1 and GIoU over the encoder
