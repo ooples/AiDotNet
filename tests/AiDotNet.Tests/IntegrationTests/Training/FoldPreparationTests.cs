@@ -98,7 +98,7 @@ public class FoldPreparationTests
         var result = await builder.BuildAsync(x, y);
 
         var folds = result.CrossValidationResult?.FoldResults
-            ?? throw new InvalidOperationException("No folds.", result.CrossValidationError);
+            ?? throw new InvalidOperationException("No folds.");
         Assert.Equal(4, folds.Count);
         CheckFolds(folds, x, y, scaleTargets);
     }
@@ -116,7 +116,7 @@ public class FoldPreparationTests
             .ConfigureCrossValidation(KFold(4)).BuildAsync(x, y);
 
         var folds = result.CrossValidationResult?.FoldResults
-            ?? throw new InvalidOperationException("No folds.", result.CrossValidationError);
+            ?? throw new InvalidOperationException("No folds.");
         Assert.Equal(4, folds.Count);
         CheckFolds(folds, x, y, scaledTargets: false);
     }
@@ -131,22 +131,20 @@ public class FoldPreparationTests
         var result = await Builder().ConfigureCrossValidation(nested).BuildAsync(x, y);
 
         var folds = result.CrossValidationResult?.FoldResults
-            ?? throw new InvalidOperationException("No folds.", result.CrossValidationError);
+            ?? throw new InvalidOperationException("No folds.");
         Assert.Equal(3, folds.Count);
         CheckFolds(folds, x, y, scaledTargets: false);
     }
 
     [Fact(Timeout = 120000)]
-    public async Task Augmentation_IsReportedInsteadOfLeftOut()
+    public async Task Augmentation_StopsTheBuildInsteadOfBeingLeftOut()
     {
         var (x, y) = Data();
         var augmentation = new AugmentationConfig();
         augmentation.SetCustomAugmenter(new FeatureNoise<double>());
-        var result = await Builder().ConfigureAugmentation(augmentation)
-            .ConfigureCrossValidation(KFold(4)).BuildAsync(x, y);
+        var refused = await Assert.ThrowsAsync<NotSupportedException>(() => Builder().ConfigureAugmentation(augmentation)
+            .ConfigureCrossValidation(KFold(4)).BuildAsync(x, y));
 
-        Assert.Null(result.CrossValidationResult);
-        var refused = Assert.IsType<NotSupportedException>(result.CrossValidationError);
         Assert.Contains("ConfigureAugmentation", refused.Message);
     }
 
@@ -159,12 +157,12 @@ public class FoldPreparationTests
     }
 
     [Fact(Timeout = 120000)]
-    public async Task AValidatorThatCannotPrepareFolds_ReportsIt()
+    public async Task AValidatorThatCannotPrepareFolds_StopsTheBuild()
     {
         var (x, y) = Data();
-        var refused = await Builder().ConfigureCrossValidation(new OwnValidator()).BuildAsync(x, y);
-        Assert.Null(refused.CrossValidationResult);
-        Assert.IsType<NotSupportedException>(refused.CrossValidationError);
+        var refused = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => Builder().ConfigureCrossValidation(new OwnValidator()).BuildAsync(x, y));
+        Assert.IsType<NotSupportedException>(refused.InnerException);
 
         var plain = await new AiModelBuilder<double, Matrix<double>, Vector<double>>()
             .ConfigureModel(new RidgeRegression<double>())
