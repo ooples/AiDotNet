@@ -4,6 +4,7 @@ using System.Linq;
 using System.Threading.Tasks;
 using AiDotNet;
 using AiDotNet.ActivationFunctions;
+using AiDotNet.CrossValidators;
 using AiDotNet.Data.Loaders;
 using AiDotNet.Deployment.Optimization.Quantization;
 using AiDotNet.Enums;
@@ -27,7 +28,7 @@ namespace AiDotNetTests.IntegrationTests.Training;
 
 /// <summary>
 /// What <see cref="AiModelBuilder{T, TInput, TOutput}"/> does when a configured step fails: a step that changes the
-/// model or its scores fails the build with its own exception, a report that fails is named in
+/// model or its scores fails the build with its own exception (as the inner one for cross-validation), a report that fails is named in
 /// <see cref="AiModelResult{T, TInput, TOutput}.TrainingNotices"/>, and a cancellation always passes through.
 /// </summary>
 public partial class BuilderFailedStepTests
@@ -160,7 +161,7 @@ public partial class BuilderFailedStepTests
     }
 
     [Fact(Timeout = 120000)]
-    public async Task FailedCrossValidation_FailsTheBuildWithItsOwnException()
+    public async Task FailedCrossValidation_FailsTheBuildAndSaysHowToGoOnWithoutIt()
     {
         var failure = new InvalidOperationException(Reason);
         var validator = new Mock<ICrossValidator<double, Matrix<double>, Vector<double>>>();
@@ -176,7 +177,52 @@ public partial class BuilderFailedStepTests
             .ConfigureCrossValidation(validator.Object)
             .BuildAsync());
 
-        Assert.Same(failure, thrown);
+        Assert.Same(failure, thrown.InnerException);
+        Assert.Contains(Reason, thrown.Message);
+        Assert.Contains("remove ConfigureCrossValidation", thrown.Message);
+    }
+
+    // Two folds, the second training on a row that does not exist.
+    private sealed class BrokenSecondFold : CrossValidatorBase<double, Matrix<double>, Vector<double>>
+    {
+        public BrokenSecondFold() : base(new CrossValidationOptions()) { }
+
+        public override CrossValidationResult<double, Matrix<double>, Vector<double>> Validate(
+            IFullModel<double, Matrix<double>, Vector<double>> model, Matrix<double> X, Vector<double> y,
+            IOptimizer<double, Matrix<double>, Vector<double>> optimizer)
+        {
+            int held = X.Rows / 3;
+            return PerformCrossValidation(model, X, y, new[]
+            {
+                (Enumerable.Range(held, X.Rows - held).ToArray(), Enumerable.Range(0, held).ToArray()),
+                (new[] { -1 }, Enumerable.Range(0, held).ToArray()),
+            }, optimizer);
+        }
+    }
+
+    [Theory(Timeout = 120000)]
+    [InlineData(false, "BrokenSecondFold failed in fold 2:")]
+    [InlineData(true, "NestedCrossValidator failed in outer fold 1, inner fold 2:")]
+    public async Task FailedFold_IsNamed(bool nested, string expected)
+    {
+        ICrossValidator<double, Matrix<double>, Vector<double>> validator = new BrokenSecondFold();
+        if (nested)
+        {
+            validator = new NestedCrossValidator<double, Matrix<double>, Vector<double>>(
+                new KFoldCrossValidator<double, Matrix<double>, Vector<double>>(new CrossValidationOptions { NumberOfFolds = 2 }),
+                validator,
+                inner => inner.FoldResults[0].Model ?? throw new InvalidOperationException("No model."));
+        }
+
+        var model = new RidgeRegression<double>();
+        var thrown = await Assert.ThrowsAsync<InvalidOperationException>(() => Builder()
+            .ConfigureModel(model)
+            .ConfigureOptimizer(new NormalOptimizer<double, Matrix<double>, Vector<double>>(model))
+            .ConfigureCrossValidation(validator)
+            .BuildAsync());
+
+        Assert.Contains(expected, thrown.Message);
+        Assert.NotNull(thrown.InnerException);
     }
 
     [Fact(Timeout = 120000)]

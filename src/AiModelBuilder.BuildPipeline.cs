@@ -2732,8 +2732,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     /// than replacing it.
     /// </para>
     /// <para>
-    /// A cross-validator that fails fails the build with its own exception: its scores were asked for, and a null
-    /// result reads as "not performed".
+    /// A cross-validator that fails fails the build, with its own exception as the inner one: its scores were asked for,
+    /// and a null result reads as "not performed".
     /// </para>
     /// </remarks>
     private void RunConfiguredCrossValidation(
@@ -2746,7 +2746,19 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             return;
         }
 
-        result.CrossValidationResult = _crossValidator.Validate(_model, preparedX, preparedY, optimizer);
+        try
+        {
+            result.CrossValidationResult = _crossValidator.Validate(_model, preparedX, preparedY, optimizer);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            string fold = (_crossValidator as CrossValidators.CrossValidatorBase<T, TInput, TOutput>)?.RunningFold is { } running
+                ? $" in {running}"
+                : string.Empty;
+            throw new InvalidOperationException(
+                $"Cross-validation with {ModelName(_crossValidator)} failed{fold}: {ex.Message} To build the model without " +
+                $"cross-validation scores, remove {nameof(ConfigureCrossValidation)}.", ex);
+        }
     }
 
     /// <summary>
