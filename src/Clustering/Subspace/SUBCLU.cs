@@ -68,6 +68,8 @@ public partial class SUBCLU<T> : ClusteringBase<T>
 
     /// <inheritdoc/>
     public override ModelOptions GetOptions() => _options;
+
+    private protected override bool UsesDistanceMetric => false;
     private List<SubspaceClusterInfo>? _subspaceClusterInfos;
     [AiDotNet.Attributes.FittedParameter]
     private Matrix<T>? _trainingData;

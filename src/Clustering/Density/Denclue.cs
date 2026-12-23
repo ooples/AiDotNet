@@ -69,6 +69,8 @@ public partial class Denclue<T> : ClusteringBase<T>
 
     /// <inheritdoc/>
     public override ModelOptions GetOptions() => _options;
+
+    private protected override bool UsesDistanceMetric => false;
     private T[][]? _attractors;
     private T[]? _attractorDensities;
     [AiDotNet.Attributes.FittedParameter]

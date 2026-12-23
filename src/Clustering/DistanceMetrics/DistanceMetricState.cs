@@ -18,11 +18,27 @@ internal static class DistanceMetricState
     private const char Separator = '|';
 
     /// <summary>Declares the metric of <paramref name="options"/>.</summary>
-    public static void Declare<T>(ModelStateRegistry<T> state, Func<ClusteringOptions<T>> options)
-        => state.DeclareString(
+    /// <param name="state">The registry to declare into.</param>
+    /// <param name="options">The options that hold the metric.</param>
+    /// <param name="warn">
+    /// Told when a file has no entry for the metric and the instance has none set either. Most clusterers left it out
+    /// before; which metric they were trained with is then unknown. Null if the model does not use a metric.
+    /// </param>
+    public static void Declare<T>(ModelStateRegistry<T> state, Func<ClusteringOptions<T>> options, Action<string>? warn = null)
+    {
+        state.DeclareString(
             "DistanceMetric",
             () => Describe(options().DistanceMetric),
             description => options().DistanceMetric = Restore(description, options().DistanceMetric));
+        if (warn is null) return;
+        state.ResetWhenAbsent("DistanceMetric", () =>
+        {
+            if (options().DistanceMetric is not null) return;
+            warn("This file does not say which distance metric the model was trained with, so it predicts with the Euclidean " +
+                "distance. If it was trained with another one, create the model with that DistanceMetric in its options before " +
+                "loading, or train it again.");
+        });
+    }
 
     internal static string? Describe<T>(IDistanceMetric<T>? metric)
     {

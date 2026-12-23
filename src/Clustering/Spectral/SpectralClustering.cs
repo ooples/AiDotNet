@@ -110,7 +110,6 @@ public partial class SpectralClustering<T> : ClusteringBase<T>
         base.RegisterState(state);
         state.Declare("SpectralClustering._embedding", () => WritesTrainingRows ? _embedding : null, value => _embedding = value);
         state.Declare("SpectralClustering._affinityMatrix", () => WritesTrainingRows ? AffinityMatrix : null, value => _affinityMatrix = value);
-        DistanceMetricState.Declare(state, () => _options);
     }
 
     /// <inheritdoc />

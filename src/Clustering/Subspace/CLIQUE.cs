@@ -60,6 +60,8 @@ public partial class CLIQUE<T> : ClusteringBase<T>
 
     /// <inheritdoc/>
     public override ModelOptions GetOptions() => _options;
+
+    private protected override bool UsesDistanceMetric => false;
     private List<SubspaceClusterInternal>? _subspaceClustersInternal;
     private int _labelDimensions;
     private int[]? _clusterLabels;

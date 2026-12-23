@@ -92,13 +92,6 @@ public partial class KMeans<T> : ClusteringBase<T>, ISampleWeightedModel<T, Matr
         NumClusters = _options.NumClusters;
     }
 
-    /// <inheritdoc />
-    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
-    {
-        base.RegisterState(state);
-        DistanceMetricState.Declare(state, () => _options);
-    }
-
     /// <summary>
     /// Centers are everything a k-means prediction needs, so a model given them (<see cref="WithParameters"/>) is
     /// trained. The labels and inertia of an earlier fit described its own centers and are dropped.
@@ -397,6 +390,8 @@ public partial class KMeans<T> : ClusteringBase<T>, ISampleWeightedModel<T, Matr
     private T AbsoluteTolerance(Matrix<T> x)
     {
         if (x.Rows == 0 || x.Columns == 0) return NumOps.Zero;
+
+        if (_options.ToleranceIsAbsolute) return NumOps.FromDouble(_options.Tolerance);
 
         // Mean over all entries of the squared deviation from the column mean = mean of the per-feature variances.
         var deviations = ClusteringTensorOps.SubtractRow(x, ClusteringTensorOps.ColumnMeans(x));

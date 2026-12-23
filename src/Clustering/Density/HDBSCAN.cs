@@ -108,13 +108,6 @@ public partial class HDBSCAN<T> : ClusteringBase<T>
     public T[]? Probabilities => _probabilities;
 
     /// <inheritdoc />
-    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
-    {
-        base.RegisterState(state);
-        DistanceMetricState.Declare(state, () => _options);
-    }
-
-    /// <inheritdoc />
     public override bool SupportsParameterInitialization => false;
 
     /// <inheritdoc />

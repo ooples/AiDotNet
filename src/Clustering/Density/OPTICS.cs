@@ -98,13 +98,6 @@ public partial class OPTICS<T> : ClusteringBase<T>
         _options = options;
     }
 
-    /// <inheritdoc />
-    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
-    {
-        base.RegisterState(state);
-        DistanceMetricState.Declare(state, () => _options);
-    }
-
     /// <summary>
     /// Gets the reachability distances in ordering.
     /// </summary>

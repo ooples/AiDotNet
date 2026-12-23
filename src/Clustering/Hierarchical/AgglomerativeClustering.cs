@@ -122,7 +122,6 @@ public partial class AgglomerativeClustering<T> : ClusteringBase<T>
         base.RegisterState(state);
         state.DeclareObject<List<(int Cluster1, int Cluster2, T Distance, int Size)>>(
             "AgglomerativeClustering._dendrogram", () => WritesTrainingRows ? _dendrogram : null, value => _dendrogram = value);
-        DistanceMetricState.Declare(state, () => _options);
         FitSeed.Declare(state, nameof(ConnectedComponents), () => ConnectedComponents, count => ConnectedComponents = count);
     }
 

@@ -121,13 +121,6 @@ public partial class DBSCAN<T> : ClusteringBase<T>, ISampleWeightedModel<T, Matr
         }
     }
 
-    /// <inheritdoc />
-    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
-    {
-        base.RegisterState(state);
-        DistanceMetricState.Declare(state, () => _options);
-    }
-
     /// <summary>
     /// Gets the epsilon neighborhood radius.
     /// </summary>

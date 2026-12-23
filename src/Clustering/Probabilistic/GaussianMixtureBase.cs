@@ -20,6 +20,8 @@ namespace AiDotNet.Clustering.Probabilistic;
 /// </remarks>
 public abstract partial class GaussianMixtureBase<T> : ClusteringBase<T>
 {
+    private protected override bool UsesDistanceMetric => false;
+
     private readonly GaussianMixtureOptions<T> _options;
 
     [AiDotNet.Attributes.FittedParameter]

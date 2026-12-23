@@ -71,6 +71,8 @@ public partial class ConsensusClustering<T> : ClusteringBase<T>
 
     /// <inheritdoc/>
     public override ModelOptions GetOptions() => _options;
+
+    private protected override bool UsesDistanceMetric => false;
     [AiDotNet.Attributes.FittedParameter]
     private Matrix<T>? _coAssociationMatrix;
     private readonly INumericOperations<T> _numOps;

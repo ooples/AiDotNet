@@ -1,3 +1,4 @@
+using AiDotNet.Clustering.DistanceMetrics;
 using System.Text;
 using AiDotNet.Clustering.Interfaces;
 using AiDotNet.Clustering.Options;
@@ -55,6 +56,9 @@ public abstract partial class ClusteringBase<T> : IClustering<T>, IConfigurableM
     protected virtual void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
     {
     }
+    /// <summary>Whether <see cref="ClusteringOptions{T}.DistanceMetric"/> has an effect on this model.</summary>
+    private protected virtual bool UsesDistanceMetric => true;
+
     /// <summary>Generated state declarations for fields declared across this model's hierarchy.</summary>
     /// <param name="state">The registry to declare into.</param>
     /// <remarks>
@@ -66,6 +70,9 @@ public abstract partial class ClusteringBase<T> : IClustering<T>, IConfigurableM
     {
         RegisterGeneratedStateCore(state);
         FitSeed.Declare(state, nameof(UsedSeed), () => UsedSeed, seed => UsedSeed = seed);
+        DistanceMetricState.Declare(state, () => Options, UsesDistanceMetric
+            ? notice => Console.WriteLine($"[AiDotNet] Warning: {GetType().Name.Split('`')[0]}: {notice}")
+            : null);
         state.Declare(
             $"{nameof(ClusteringBase<T>)}.{nameof(TrainingDataRef)}",
             () => WritesTrainingRows || PredictsFromTrainingRows ? TrainingDataRef : null,
