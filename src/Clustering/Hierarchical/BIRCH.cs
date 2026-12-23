@@ -63,7 +63,7 @@ namespace AiDotNet.Clustering.Hierarchical;
 [ModelComplexity(ModelComplexity.Medium)]
 [ModelInput(typeof(Matrix<>), typeof(Vector<>))]
 [ResearchPaper("BIRCH: An Efficient Data Clustering Method for Very Large Databases", "https://doi.org/10.1145/233269.233324", Year = 1996, Authors = "Tian Zhang, Raghu Ramakrishnan, Miron Livny")]
-public partial class BIRCH<T> : ClusteringBase<T>
+public partial class BIRCH<T> : ClusteringBase<T>, IPartialFitModel<Matrix<T>>
 {
     private readonly BIRCHOptions<T> _options;
 
@@ -136,12 +136,14 @@ public partial class BIRCH<T> : ClusteringBase<T>
                 "This model was saved by a release that left out the tree, so training cannot continue. Call Train with all rows.");
         }
 
-        x = _tree is null ? TrainingColumns(x) : SelectedColumns(x);
-        if (_tree is not null && x.Columns != NumFeatures)
+        // A changed feature selection discards the fit, and the old tree with it.
+        if (!IsTrained) _tree = null;
+        if (_tree is not null && SelectedColumns(x).Columns != NumFeatures)
         {
             throw new ArgumentException($"The tree has {NumFeatures} columns, the new rows {x.Columns}.", nameof(x));
         }
 
+        x = TrainingColumns(x, continues: _tree is not null);
         Insert(x);
     }
 

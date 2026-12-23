@@ -71,6 +71,28 @@ public class BirchScikitLearnTests
     }
 
     [Fact(Timeout = 120000)]
+    public async Task PartialFit_WithOtherFeaturesThanBefore_StartsAgain()
+    {
+        await Task.Yield();
+        var data = Matrix<double>(Case("birch", "defaults"), "data");
+        var model = new BIRCH<double>();
+        model.PartialFit(data);
+        model.SetActiveFeatureIndices(new[] { 0, 2 });
+        model.PartialFit(data);
+
+        var expected = new BIRCH<double>();
+        expected.Train(Columns(data, 0, 2));
+        Assert.Equal(Centers(expected), Centers(model));
+    }
+
+    private static Matrix<double> Columns(Matrix<double> data, params int[] columns)
+    {
+        var selected = new Matrix<double>(data.Rows, columns.Length);
+        for (int c = 0; c < columns.Length; c++) selected.SetColumn(c, data.GetColumn(columns[c]));
+        return selected;
+    }
+
+    [Fact(Timeout = 120000)]
     public async Task ComputeLabels_False_LeavesThemOut_AndFitPredictStillReturnsThem()
     {
         await Task.Yield();

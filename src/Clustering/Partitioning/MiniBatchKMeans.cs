@@ -63,7 +63,8 @@ namespace AiDotNet.Clustering.Partitioning;
 [ModelComplexity(ModelComplexity.Low)]
 [ModelInput(typeof(Matrix<>), typeof(Vector<>))]
 [ResearchPaper("Web-Scale K-Means Clustering", "https://doi.org/10.1145/1772690.1772862", Year = 2010, Authors = "David Sculley")]
-public partial class MiniBatchKMeans<T> : ClusteringBase<T>, ISampleWeightedModel<T, Matrix<T>, Vector<T>>
+public partial class MiniBatchKMeans<T> : ClusteringBase<T>, ISampleWeightedModel<T, Matrix<T>, Vector<T>>,
+    IPartialFitModel<Matrix<T>>
 {
     private const int RowsPerBlock = 1024;
 
@@ -97,13 +98,6 @@ public partial class MiniBatchKMeans<T> : ClusteringBase<T>, ISampleWeightedMode
     /// Gets the number of passes over the data that training drew, rounded up (scikit-learn's <c>n_iter_</c>).
     /// </summary>
     public int NumIterations => _numIterations;
-
-    /// <inheritdoc />
-    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
-    {
-        base.RegisterState(state);
-        DistanceMetricState.Declare(state, () => _options);
-    }
 
     /// <inheritdoc />
     protected override void OnParametersRestored()

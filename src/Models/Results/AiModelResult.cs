@@ -2789,66 +2789,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
         // Re-assert the builder's determinism policy on this thread.
         AiDotNet.Tensors.Engines.AiDotNetEngine.SetDeterministicMode(!AllowNondeterminism);
 
-        // Apply input preprocessing FIRST (when configured) so transformers such as
-        // SimpleImputer can replace NaN / missing values before the safety finiteness
-        // check runs. Otherwise a configured imputer never sees the NaN it exists to fix,
-        // and Predict throws "Safety validation failed: InvalidValue:Critical" on exactly
-        // the input the pipeline was meant to repair. Safety then validates the data the
-        // model actually receives. With no preprocessing configured this is a no-op
-        // (preprocessedInput == newData), so non-pipeline behaviour is unchanged.
-        var preprocessedInput = PreprocessingInfo?.IsFitted == true
-            ? PreprocessingInfo.TransformFeatures(newData)
-            : newData;
-
-        var dataForPrediction = preprocessedInput;
-        if (SafetyFilter != null && preprocessedInput is Vector<T> vectorInput && typeof(TInput) == typeof(Vector<T>))
-        {
-            // Fast path for the default numeric SafetyFilter — single-call analog of the
-            // ValidateAndSanitizeMatrix fast path (#1447 / #1458). SafetyFilter<T>.ValidateInput
-            // builds a ConvertToText string over every element THREE times (directly + inside
-            // DetectJailbreak + IdentifyHarmfulContent) then runs English-phrase jailbreak/
-            // harmful-content regexes that can never match numeric stringifications. The only
-            // verdicts that apply to a numeric input vector are input-length and finiteness;
-            // when the vector is within MaxInputLength and all-finite, ValidateInput returns
-            // IsValid with no sanitization (the default filter never sets SanitizedInput), so
-            // the per-call text scan is pure cost. Skip it for clean data; any violation falls
-            // through to the full ValidateInput so the exact diagnostic/throw is preserved.
-            // Custom ISafetyFilter implementations always take the per-call path below.
-            if (!(SafetyFilter is SafetyFilter<T> defaultInputFilter
-                  && !defaultInputFilter.HasContentClassifier
-                  && IsCleanForDefaultVectorInputFilter(vectorInput, defaultInputFilter)))
-            {
-                var validation = SafetyFilter.ValidateInput(vectorInput);
-                if (!validation.IsValid)
-                {
-                    var issues = validation.Issues.Count > 0
-                        ? string.Join("; ", validation.Issues.Select(i => $"{i.Type}:{i.Severity}"))
-                        : "Unknown safety validation failure.";
-                    throw new InvalidOperationException($"Safety validation failed: {issues}");
-                }
-
-                if (validation.SanitizedInput != null)
-                {
-                    var sanitized = validation.SanitizedInput;
-                    dataForPrediction = Unsafe.As<Vector<T>, TInput>(ref sanitized);
-                }
-            }
-        }
-        else if (SafetyFilter != null && preprocessedInput is Matrix<T> matrixInput && typeof(TInput) == typeof(Matrix<T>))
-        {
-            var sanitizedMatrix = ValidateAndSanitizeMatrix(matrixInput);
-            dataForPrediction = Unsafe.As<Matrix<T>, TInput>(ref sanitizedMatrix);
-        }
-
-        // Input preprocessing was already applied above (before the safety check) so a
-        // configured imputer can repair NaN/missing values; feed the (possibly safety-
-        // sanitized) preprocessed data straight to feature selection + inference.
-        var normalizedNewData = dataForPrediction;
-
-        // Apply feature selection if the optimizer selected a subset of features during training.
-        // Without this, the model receives all columns but was trained on a subset, causing
-        // dimension mismatch errors (e.g., "Number of columns must equal length of vector").
-        normalizedNewData = ApplySelectedFeaturesForPrediction(normalizedNewData);
+        var normalizedNewData = PrepareFeatures(newData);
 
         // Inference-mode handling: NeuralNetworkBase.Predict() already
         // saves the current training-mode flag, switches to eval, runs
@@ -3053,6 +2994,71 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
         if (Model is null)
             throw new System.InvalidOperationException("AiModelResult.Model is null; cannot dispatch Predict.");
         return Model.Predict(normalizedNewData);
+    }
+
+    /// <summary>
+    /// Makes caller data what the model was trained on: fitted preprocessing, safety filter, selected features.
+    /// </summary>
+    private TInput PrepareFeatures(TInput newData)
+    {
+        // Apply input preprocessing FIRST (when configured) so transformers such as
+        // SimpleImputer can replace NaN / missing values before the safety finiteness
+        // check runs. Otherwise a configured imputer never sees the NaN it exists to fix,
+        // and Predict throws "Safety validation failed: InvalidValue:Critical" on exactly
+        // the input the pipeline was meant to repair. Safety then validates the data the
+        // model actually receives. With no preprocessing configured this is a no-op
+        // (preprocessedInput == newData), so non-pipeline behaviour is unchanged.
+        var preprocessedInput = PreprocessingInfo?.IsFitted == true
+            ? PreprocessingInfo.TransformFeatures(newData)
+            : newData;
+
+        var dataForPrediction = preprocessedInput;
+        if (SafetyFilter != null && preprocessedInput is Vector<T> vectorInput && typeof(TInput) == typeof(Vector<T>))
+        {
+            // Fast path for the default numeric SafetyFilter — single-call analog of the
+            // ValidateAndSanitizeMatrix fast path (#1447 / #1458). SafetyFilter<T>.ValidateInput
+            // builds a ConvertToText string over every element THREE times (directly + inside
+            // DetectJailbreak + IdentifyHarmfulContent) then runs English-phrase jailbreak/
+            // harmful-content regexes that can never match numeric stringifications. The only
+            // verdicts that apply to a numeric input vector are input-length and finiteness;
+            // when the vector is within MaxInputLength and all-finite, ValidateInput returns
+            // IsValid with no sanitization (the default filter never sets SanitizedInput), so
+            // the per-call text scan is pure cost. Skip it for clean data; any violation falls
+            // through to the full ValidateInput so the exact diagnostic/throw is preserved.
+            // Custom ISafetyFilter implementations always take the per-call path below.
+            if (!(SafetyFilter is SafetyFilter<T> defaultInputFilter
+                  && !defaultInputFilter.HasContentClassifier
+                  && IsCleanForDefaultVectorInputFilter(vectorInput, defaultInputFilter)))
+            {
+                var validation = SafetyFilter.ValidateInput(vectorInput);
+                if (!validation.IsValid)
+                {
+                    var issues = validation.Issues.Count > 0
+                        ? string.Join("; ", validation.Issues.Select(i => $"{i.Type}:{i.Severity}"))
+                        : "Unknown safety validation failure.";
+                    throw new InvalidOperationException($"Safety validation failed: {issues}");
+                }
+
+                if (validation.SanitizedInput != null)
+                {
+                    var sanitized = validation.SanitizedInput;
+                    dataForPrediction = Unsafe.As<Vector<T>, TInput>(ref sanitized);
+                }
+            }
+        }
+        else if (SafetyFilter != null && preprocessedInput is Matrix<T> matrixInput && typeof(TInput) == typeof(Matrix<T>))
+        {
+            var sanitizedMatrix = ValidateAndSanitizeMatrix(matrixInput);
+            dataForPrediction = Unsafe.As<Matrix<T>, TInput>(ref sanitizedMatrix);
+        }
+
+        // Input preprocessing was already applied above (before the safety check) so a
+        // configured imputer can repair NaN/missing values; feed the (possibly safety-
+        // sanitized) preprocessed data straight to feature selection + inference.
+        // Apply feature selection if the optimizer selected a subset of features during training.
+        // Without this, the model receives all columns but was trained on a subset, causing
+        // dimension mismatch errors (e.g., "Number of columns must equal length of vector").
+        return ApplySelectedFeaturesForPrediction(dataForPrediction);
     }
 
     /// <summary>
@@ -3916,6 +3922,39 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
             "AiModelResult represents an already-trained model and cannot be retrained. " +
             "The OptimizationResult and metadata reflect the original training process. " +
             "To train a new model, use AiModelBuilder.Build() instead.");
+    }
+
+    /// <summary>
+    /// Gets whether <see cref="PartialFit"/> can add rows to this model.
+    /// </summary>
+    [JsonIgnore]
+    public bool SupportsPartialFit => Model is IPartialFitModel<TInput>;
+
+    /// <summary>
+    /// Adds new rows to the trained model, without training it again on the old ones.
+    /// </summary>
+    /// <param name="newData">The new rows, in the same form as the ones given to Predict.</param>
+    /// <exception cref="NotSupportedException">The model cannot add rows; see <see cref="SupportsPartialFit"/>.</exception>
+    /// <remarks>
+    /// <para>
+    /// The rows go through the preprocessing as the build fitted it; it is not fitted again. Predictions and saved files use
+    /// the extended model. <see cref="OptimizationResult"/> and the other scores keep describing the original build.
+    /// </para>
+    /// <para><b>For Beginners:</b> Use this when more data arrives after the model was built, for example new customers each
+    /// day. BIRCH, MiniBatchKMeans and OnlineKMeans support it.
+    /// </para>
+    /// </remarks>
+    public void PartialFit(TInput newData)
+    {
+        if (Model is null) throw new InvalidOperationException("Model is not initialized.");
+        if (Model is not IPartialFitModel<TInput> model)
+        {
+            throw new NotSupportedException(
+                $"{Model.GetType().Name} cannot add rows to a finished fit. BIRCH, MiniBatchKMeans and OnlineKMeans can; " +
+                "build any other model again with all rows.");
+        }
+
+        model.PartialFit(PrepareFeatures(newData));
     }
 
     /// <summary>

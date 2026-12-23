@@ -63,12 +63,14 @@ namespace AiDotNet.Clustering.Streaming;
 [ModelComplexity(ModelComplexity.Low)]
 [ModelInput(typeof(Matrix<>), typeof(Vector<>))]
 [ResearchPaper("Mini-Batch K-Means Clustering", "https://www.eecs.tufts.edu/~dsculley/papers/fastkmeans.pdf")]
-public partial class OnlineKMeans<T> : ClusteringBase<T>
+public partial class OnlineKMeans<T> : ClusteringBase<T>, IPartialFitModel<Matrix<T>>
 {
     private readonly OnlineKMeansOptions<T> _options;
 
     /// <inheritdoc/>
     public override ModelOptions GetOptions() => _options;
+
+    private protected override bool UsesDistanceMetric => false;
     private Matrix<T> _centers = new Matrix<T>(0, 0);
     private int[] _clusterCounts = Array.Empty<int>();
     private long _totalPointsSeen;
@@ -102,8 +104,37 @@ public partial class OnlineKMeans<T> : ClusteringBase<T>
     }
 
     /// <inheritdoc />
-    public override void Train(Matrix<T> x, Vector<T> y)
+    public override void Train(Matrix<T> x, Vector<T> y) => Fit(x, Math.Max(1, _options.MaxIterations));
+
+    /// <summary>
+    /// Moves the centers by each new row, in the order given. The first call chooses the centers from its rows.
+    /// </summary>
+    /// <param name="x">The new rows. The first call needs at least one.</param>
+    /// <remarks>
+    /// Unlike Train, it goes through the rows once, also with a higher MaxIterations. The labels are those of the new rows.
+    /// </remarks>
+    public void PartialFit(Matrix<T> x)
     {
+        // A changed feature selection discards the fit, and the old centers with it.
+        if (_centers.Rows == 0 || !IsTrained)
+        {
+            Fit(x, 1);
+            return;
+        }
+
+        if (SelectedColumns(x).Columns != _centers.Columns)
+        {
+            throw new ArgumentException($"The model has {_centers.Columns} columns, the new rows {x.Columns}.", nameof(x));
+        }
+
+        x = TrainingColumns(x, continues: true);
+        for (int i = 0; i < x.Rows; i++) AddPoint(x.GetRow(i));
+        FinishFit(x);
+    }
+
+    private void Fit(Matrix<T> x, int numPasses)
+    {
+        if (x.Rows == 0) throw new ArgumentException("Online k-means needs at least one row to choose its centers.", nameof(x));
         x = TrainingColumns(x);
         int n = x.Rows;
         int d = x.Columns;
@@ -120,12 +151,7 @@ public partial class OnlineKMeans<T> : ClusteringBase<T>
         _totalPointsSeen = 0;
         InitializeCenters(x, k, d, rand);
 
-        var labels = new int[n];
         CurrentLearningRate = _options.LearningRate ?? 1.0;
-
-        // Multi-pass: when MaxIterations > 1, iterate through the data multiple times
-        // for better convergence. This is standard for batch online KMeans.
-        int numPasses = Math.Max(1, _options.MaxIterations);
 
         for (int pass = 0; pass < numPasses; pass++)
         {
@@ -136,19 +162,23 @@ public partial class OnlineKMeans<T> : ClusteringBase<T>
 
                 // Find nearest center
                 int nearest = FindNearestCenter(point, k);
-                labels[i] = nearest;
 
                 // Update center
                 Absorb(point, nearest);
             }
         }
 
+        FinishFit(x);
+    }
+
+    private void FinishFit(Matrix<T> x)
+    {
         // Set results — clone internal centers to base class property (avoid aliasing)
         ClusterCenters = _centers.Clone();
 
         // A point's label is its nearest final center (as Predict gives it), not the center it was moved to during
         // the last pass: later updates in that pass can move centers past it
-        labels = ClusteringTensorOps.ArgMinRows(ClusteringTensorOps.SquaredDistances(x, _centers));
+        var labels = ClusteringTensorOps.ArgMinRows(ClusteringTensorOps.SquaredDistances(x, _centers));
         Labels = ClusteringTensorOps.FromIntArray<T>(labels);
 
         // The algorithm's own clusters are kept: no distance rule merges them afterwards (issue #2884).
@@ -237,8 +267,13 @@ public partial class OnlineKMeans<T> : ClusteringBase<T>
                 "Call Train with initial data first, or use InitializeWithRandom.");
         }
 
-        point = TrainingColumns(ClusteringTensorOps.TileRow(point, 1).ToMatrix(), continues: true).GetRow(0);
+        int nearest = AddPoint(TrainingColumns(ClusteringTensorOps.TileRow(point, 1).ToMatrix(), continues: true).GetRow(0));
+        ClusterCenters = _centers.Clone();
+        return nearest;
+    }
 
+    private int AddPoint(Vector<T> point)
+    {
         if (_totalPointsSeen == 0 && _options.LearningRate is double rate)
         {
             CurrentLearningRate = rate;
