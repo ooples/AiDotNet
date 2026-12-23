@@ -1,5 +1,18 @@
 namespace AiDotNet.Interfaces;
 
+/// <summary>Objectives which compare samples within a batch, including at validation time.
+/// A minimum of one keeps the ordinary single-sample path.</summary>
+internal interface ISampleBatchObjectiveModel<T, in TSample>
+{
+    int MinimumBatchSize { get; }
+
+    /// <summary>The samples of one training step, as the model's options set them.</summary>
+    int BatchSize { get; }
+
+    T TrainBatch(IReadOnlyList<TSample> samples);
+    T EvaluateBatch(IReadOnlyList<TSample> samples);
+}
+
 /// <summary>
 /// A model that its paper trains on typed samples carrying more supervision than an input/target pair, so that
 /// <see cref="AiModelBuilder{T, TInput, TOutput}"/> can drive its training from those samples.
@@ -32,18 +45,4 @@ public interface ISampleObjectiveModel<T, in TSample>
     /// <param name="sample">One sample, typically held out from training.</param>
     /// <returns>The objective's value; lower is better.</returns>
     T EvaluateTrainingObjective(TSample sample);
-}
-
-/// <summary>A sample-trained model whose objective compares samples with each other, such as an in-batch contrastive loss, so
-/// that a step takes several of them.</summary>
-internal interface ISampleBatchObjective<T, in TSample>
-{
-    /// <summary>The samples of one step; 1 while the model trains on single samples.</summary>
-    int SamplesPerStep { get; }
-
-    /// <summary>Runs one training step on <paramref name="samples"/> and returns its loss.</summary>
-    T TrainBatch(IReadOnlyList<TSample> samples);
-
-    /// <summary>Evaluates the objective on <paramref name="samples"/> without updating the model.</summary>
-    T EvaluateTrainingObjective(IReadOnlyList<TSample> samples);
 }

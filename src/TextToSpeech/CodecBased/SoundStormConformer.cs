@@ -93,12 +93,12 @@ internal static class TorchParameters
         var w = layer.GetWeights();                                                                       // [in, out]
         WriteTransposed(weight, inputs, outputs, w.AsWritableSpan());
         engine.InvalidatePersistentTensor(w);
-        var b = layer.GetBiases();
-        if (b.Length == 0)
+        if (!layer.UseBias)
         {
             if (bias is not null) throw new ArgumentException("The layer has no bias to load.", nameof(bias));
             return;
         }
+        var b = layer.GetBiases();
         var biasSpan = b.AsWritableSpan().Slice(0, outputs);
         if (bias is null) biasSpan.Fill(MathHelper.GetNumericOperations<T>().FromDouble(0.0));
         else ConversionsHelper.FromDoubles<T>(new ReadOnlySpan<double>(bias, 0, outputs), biasSpan);

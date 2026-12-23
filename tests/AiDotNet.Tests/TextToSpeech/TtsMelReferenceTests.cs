@@ -121,6 +121,19 @@ public class TtsMelReferenceTests
     }
 
     [Fact]
+    public void MelOffsetsAndFailedFilterRebuilds_NeverSilentlyProduceInvalidTargets()
+    {
+        foreach (double offset in new[] { 0, -1, double.NaN, double.PositiveInfinity, double.NegativeInfinity })
+            Assert.Throws<ArgumentOutOfRangeException>(() => new NonAttentiveTacotronOptions { MelLogOffset = offset });
+
+        var options = new StyleTTSOptions();
+        var frontEnd = new StyleTtsFrontEnd<double>(AiDotNetEngine.Current, options);
+        frontEnd.ComputeMel(Recording());
+        options.MelFilterSampleRate = 0;
+        for (int i = 0; i < 2; i++) Assert.ThrowsAny<ArgumentException>(() => frontEnd.ComputeMel(Recording()));
+    }
+
+    [Fact]
     public void StyleTts_UsesTheReleasedFilters()
     {
         AssertMatches("StyleTTS", new StyleTtsFrontEnd<double>(AiDotNetEngine.Current, new StyleTTSOptions()).ComputeMel(Recording()), melsFirst: true);

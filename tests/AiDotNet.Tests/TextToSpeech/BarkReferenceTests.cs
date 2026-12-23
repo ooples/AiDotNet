@@ -88,6 +88,24 @@ public class BarkReferenceTests
     }
 
     [Fact]
+    public void FineStage_PaddingRowsAreInputsOnly_AndHeadsFollowTheGivenCodebooks()
+    {
+        var stage = new BarkTransformerStageLayer<double>(new BarkStageOptions
+        {
+            InputVocabularySize = 12, OutputVocabularySize = 10, HiddenSize = 8, NumberOfLayers = 1, NumberOfHeads = 2, BlockSize = 8,
+        }, inputStreams: 4, outputHeads: 2);
+        var tables = stage.GetSubLayers().OfType<TiedEmbeddingLayer<double>>().ToArray();
+        Assert.All(tables, table => Assert.Equal(12, table.Table.Shape[0]));
+        // Head zero predicts codebook two, whose tied projection is now identically zero.
+        tables[1].Table.AsWritableSpan().Clear();
+        var codes = new int[,] { { 1, 2 }, { 3, 4 }, { 10, 10 }, { 10, 10 } };
+        var logits = stage.ForwardCodebooks(codes, 0);
+        Assert.Equal(10, logits.Shape[^1]);
+        Assert.All(logits.ToArray(), value => Assert.Equal(0.0, value));
+        Assert.Contains(stage.ForwardCodebooks(codes, 1).ToArray(), value => Math.Abs(value) > 1e-8);
+    }
+
+    [Fact]
     public void FineStage_SharesEachHeadWithAnEmbedding_AndGivesTheOfficialLogits()
     {
         var stage = new BarkTransformerStageLayer<double>(new BarkStageOptions

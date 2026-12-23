@@ -159,7 +159,7 @@ class-embedding table.
 | `tts_mel_reference.py` | `tts_mel_reference.json` | the official mel spectrograms of F5-TTS, Matcha-TTS, BigVGAN and StyleTTS, and librosa for Non-Attentive Tacotron |
 | `bark_reference.py` | `TextToSpeech/ReferenceData/bark_reference.json` | suno-ai/bark's `GPT` and `FineGPT` at a small size: the semantic prompt with its text and history embeddings added, and the fine stage's heads (pass a checkout with `--official`) |
 | `prodiff_reference.py` | `TextToSpeech/ReferenceData/prodiff_reference.json` | Rongjiehuang/ProDiff's noise schedules, `GaussianDiffusion` of teacher and student (training loss, distillation target, sampling) and mel losses, with its `DiffNet`, around a fixed stand-in for FastSpeech 2's output (pass a checkout with `--official`) |
-| `speech_models_saved_by_0.236.1.cs` | `TextToSpeech/ReferenceData/speech_models_saved_by_0.236.1.json` | AiDotNet 0.236.1 itself: a small ProDiff with the mel spectrogram it made, and a small Bark, saved by that release (run it in a console project that references that package) |
+| `speech_models_saved_by_0.236.1.cs` | `TextToSpeech/ReferenceData/speech_models_saved_by_0.236.1.json` | Run the generator in a console project referencing NuGet AiDotNet 0.236.1. It saves a small ProDiff with its mel spectrogram and a small Bark. The JSON `package` field records the release DLL’s assembly version, 0.204.0.0. |
 
 ```
 python -I tools/reference-data/pidnet_vmamba_reference.py          # verify; add --write to regenerate

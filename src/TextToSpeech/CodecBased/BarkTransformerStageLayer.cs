@@ -36,7 +36,7 @@ internal partial class BarkTransformerStageLayer<T> : LayerBase<T>, IShapeContra
     private readonly int _inputStreams;
     private readonly int _outputHeads;
     private readonly EmbeddingLayer<T> _tokenEmbedding;
-    // The fine stage's embeddings of codebooks 1 and up. Entry h is also the output head h, one weight for both, as released.
+    // Fine codebooks 1 and up. Each predicted codebook shares its embedding with its own output head.
     private readonly TiedEmbeddingLayer<T>[] _codebookEmbeddings;
     private readonly EmbeddingLayer<T> _positionEmbeddings;
     private readonly TransformerEncoderBlock<T>[] _blocks;
@@ -115,11 +115,11 @@ internal partial class BarkTransformerStageLayer<T> : LayerBase<T>, IShapeContra
         _codebookEmbeddings = new TiedEmbeddingLayer<T>[inputStreams - 1];
         for (int stream = 0; stream < _codebookEmbeddings.Length; stream++)
         {
-            _codebookEmbeddings[stream] = new TiedEmbeddingLayer<T>(_options.OutputVocabularySize, _options.HiddenSize);
+            _codebookEmbeddings[stream] = new TiedEmbeddingLayer<T>(TiedVocabularySize, _options.HiddenSize);
             // The shared weight is the head's, so it starts as a linear layer does: uniform in ±1/√width.
-            if (stream < outputHeads)
+            if (stream >= TiedTableIndex(0))
                 TorchStart<T>.Seeded(new AiDotNet.Initialization.TorchDefaultInitializationStrategy<T>(), _codebookEmbeddings[stream])
-                    .InitializeWeights(_codebookEmbeddings[stream].Table, _options.HiddenSize, _options.OutputVocabularySize);
+                    .InitializeWeights(_codebookEmbeddings[stream].Table, _options.HiddenSize, TiedVocabularySize);
             RegisterSubLayer(_codebookEmbeddings[stream]);
         }
 
@@ -177,6 +177,12 @@ internal partial class BarkTransformerStageLayer<T> : LayerBase<T>, IShapeContra
     private int InputStreams => _inputStreams;
     private int OutputHeads => _outputHeads;
 
+    private int TiedVocabularySize => Math.Max(_options.InputVocabularySize, _options.OutputVocabularySize);
+
+    // The first predicted codebook follows all supplied streams. Codebook zero
+    // has a separate token embedding and is absent from _codebookEmbeddings.
+    private int TiedTableIndex(int outputHead) => outputHead + (_inputStreams - _outputHeads) - 1;
+
     internal BarkStageOptions Options => _options.Copy();
 
     internal bool IsCausal => _options.IsCausal;
@@ -219,7 +225,7 @@ internal partial class BarkTransformerStageLayer<T> : LayerBase<T>, IShapeContra
                 + hidden;
             return checked(
                 (long)_options.InputVocabularySize * hidden
-                + (long)(_inputStreams - 1) * _options.OutputVocabularySize * hidden
+                + (long)(_inputStreams - 1) * TiedVocabularySize * hidden
                 + (long)_options.BlockSize * hidden
                 + (long)_options.NumberOfLayers * perBlock
                 + 2L * hidden
@@ -407,8 +413,9 @@ internal partial class BarkTransformerStageLayer<T> : LayerBase<T>, IShapeContra
     private Tensor<T> ProjectHidden(Tensor<T> hidden, int batch, int sequence, int outputHead)
     {
         var flat = Engine.Reshape(hidden, [checked(batch * sequence), _options.HiddenSize]);
-        // The official code ties head i to embedding i + 1 for any number of given codebooks; index 0 here is embedding 1.
-        var logits = _languageModelHead is { } head ? head.Forward(flat) : _codebookEmbeddings[outputHead].Logits(flat);
+        var logits = _languageModelHead is { } head ? head.Forward(flat) : _codebookEmbeddings[TiedTableIndex(outputHead)].Logits(flat);
+        if (logits.Shape[1] > _options.OutputVocabularySize)
+            logits = Engine.TensorSlice(logits, [0, 0], [flat.Shape[0], _options.OutputVocabularySize]);
         return Engine.Reshape(logits, [batch, sequence, _options.OutputVocabularySize]);
     }
 

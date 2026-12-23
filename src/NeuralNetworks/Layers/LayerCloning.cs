@@ -133,6 +133,8 @@ public static class LayerCloning
     private static void CopyStartingDistributions<T>(LayerBase<T> source, LayerBase<T> clone)
     {
         if (source is EmbeddingLayer<T> table && clone is EmbeddingLayer<T> tableClone) tableClone.TableStart = table.TableStart;
+        else if (source is LearnedPositionalEmbeddingLayer<T> positions && clone is LearnedPositionalEmbeddingLayer<T> positionsClone)
+            positionsClone.PositionTable.TableStart = positions.PositionTable.TableStart;
         else if (source is LSTMLayer<T> lstm && clone is LSTMLayer<T> lstmClone) lstmClone.CellStart = lstm.CellStart;
         else if (source is GRULayer<T> gru && clone is GRULayer<T> gruClone) gruClone.CellStart = gru.CellStart;
         else if (source is MultiHeadAttentionLayer<T> attention && clone is MultiHeadAttentionLayer<T> attentionClone)
