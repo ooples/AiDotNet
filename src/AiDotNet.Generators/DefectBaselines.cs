@@ -1114,7 +1114,6 @@ internal static class DefectBaselines
             "global::AiDotNet.Regression.NGBoostRegression<T>",
             "global::AiDotNet.Regression.NegativeBinomialRegression<T>",
             "global::AiDotNet.Regression.NeuralNetworkRegression<T>",
-            "global::AiDotNet.Regression.OrthogonalRegression<T>",
             "global::AiDotNet.Regression.PartialLeastSquaresRegression<T>",
             "global::AiDotNet.Regression.PoissonRegression<T>",
             "global::AiDotNet.Regression.PolynomialRegression<T>",
