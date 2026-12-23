@@ -150,8 +150,8 @@ public class ModelGradientClipScopeTests
 
         private Tensor<float> Run(Tensor<float> input)
         {
-            var once = Engine.TensorBroadcastAdd(_shared.Forward(input), _offset);
-            return _head.Forward(Engine.TensorBroadcastAdd(_shared.Forward(once), _offset));
+            var once = Engine.TensorAdd(_shared.Forward(input), _offset);
+            return _head.Forward(Engine.TensorAdd(_shared.Forward(once), _offset));
         }
 
         protected override Tensor<float> PredictCore(Tensor<float> input) => Run(input);

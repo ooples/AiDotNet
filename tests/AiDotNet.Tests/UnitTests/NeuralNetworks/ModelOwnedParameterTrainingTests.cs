@@ -38,8 +38,8 @@ public class ModelOwnedParameterTrainingTests
             imageHeight: 16, imageWidth: 16, channels: 3, patchSize: 8, numClasses: 5,
             options: new VisionTransformerOptions { HiddenDim = 16, NumLayers = 1, NumHeads = 2, MlpDim = 32, Seed = 11 }),
         "Flamingo" => new FlamingoNeuralNetwork<T>(
-            new NeuralNetworkArchitecture<T>(InputType.TwoDimensional, NeuralNetworkTaskType.MultiClassClassification,
-                NetworkComplexity.Simple, inputSize: 256, outputSize: 10) { RandomSeed = 11 },
+            new NeuralNetworkArchitecture<T>(InputType.ThreeDimensional, NeuralNetworkTaskType.MultiClassClassification,
+                inputHeight: 16, inputWidth: 16, inputDepth: 3, outputSize: 10) { RandomSeed = 11 },
             options: new FlamingoOptions
             {
                 EmbeddingDimension = 32, MaxSequenceLength = 16, ImageSize = 16, PatchSize = 8, Channels = 3,
@@ -78,8 +78,10 @@ public class ModelOwnedParameterTrainingTests
             CompiledTapeTrainingStep<T>.Invalidate();
             CompiledTapeTrainingStep<T>.ResetFusedStepCount();
             using var network = Build<T>(model);
+            // Flamingo encodes one [channels, height, width] image at a time.
+            var image = model == "Flamingo" ? new[] { 3, 16, 16 } : new[] { 1, 3, 16, 16 };
             // Sizes the lazy layers, so the parameter vector is complete.
-            var output = network.Predict(Wave<T>(new[] { 1, 3, 16, 16 }, 0));
+            var output = network.Predict(Wave<T>(image, 0));
             network.SetBaseTrainOptimizer(Optimizer<T>(adam));
             var before = new Dictionary<string, double[]>[Steps];
             var after = new Dictionary<string, double[]>[Steps];
@@ -91,7 +93,7 @@ public class ModelOwnedParameterTrainingTests
                 before[step] = Read(network, names);
                 var target = model == "Flamingo" ? Wave<T>(output.Shape.ToArray(), 1.0 + step) : new Tensor<T>(output.Shape.ToArray());
                 if (model != "Flamingo") target[step] = (T)Convert.ChangeType(1.0, typeof(T));
-                network.Train(Wave<T>(new[] { 1, 3, 16, 16 }, step), target);
+                network.Train(Wave<T>(image, step), target);
                 after[step] = Read(network, names);
             }
             return new Run<T>(before, after, used, CompiledTapeTrainingStep<T>.GetFusedStepCount());
