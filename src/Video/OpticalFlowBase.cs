@@ -212,6 +212,52 @@ public abstract partial class OpticalFlowBase<T> : VideoNeuralNetworkBase<T>, IS
     public abstract Tensor<T> EstimateFlow(Tensor<T> frame0, Tensor<T> frame1);
 
     /// <summary>
+    /// The reference InputPadder around a flow network whose feature maps need sides divisible by
+    /// <paramref name="divisor"/>: both frames are padded by edge replication, centered, to the next multiple, the flow is
+    /// estimated, and the field is cropped back to the input's height and width. Divisible sizes pass through unchanged.
+    /// </summary>
+    /// <param name="frame0">The first frame, <c>[C, H, W]</c> or <c>[B, C, H, W]</c>.</param>
+    /// <param name="frame1">The second frame, the same shape.</param>
+    /// <param name="divisor">The multiple the network's sides must be.</param>
+    /// <param name="estimate">The network on batched, divisible frames, returning <c>[B, 2, H', W']</c>.</param>
+    private protected Tensor<T> EstimatePaddedFlow(Tensor<T> frame0, Tensor<T> frame1, int divisor,
+        Func<Tensor<T>, Tensor<T>, Tensor<T>> estimate)
+    {
+        if (frame0 is null) throw new ArgumentNullException(nameof(frame0));
+        if (frame1 is null) throw new ArgumentNullException(nameof(frame1));
+        if (estimate is null) throw new ArgumentNullException(nameof(estimate));
+        bool unbatched = frame0.Rank == 3;
+        if (unbatched)
+        {
+            frame0 = Engine.Reshape(frame0, [1, frame0.Shape[0], frame0.Shape[1], frame0.Shape[2]]);
+            frame1 = Engine.Reshape(frame1, [1, frame1.Shape[0], frame1.Shape[1], frame1.Shape[2]]);
+        }
+
+        if (frame0.Rank != 4 || frame1.Rank != 4)
+            throw new ArgumentException($"Frames must be [C, H, W] or [B, C, H, W]; got rank {frame0.Rank} and {frame1.Rank}.", nameof(frame0));
+
+        int height = frame0.Shape[2], width = frame0.Shape[3];
+        int padH = (divisor - (height % divisor)) % divisor;
+        int padW = (divisor - (width % divisor)) % divisor;
+        Tensor<T> flow;
+        if (padH == 0 && padW == 0)
+        {
+            flow = estimate(frame0, frame1);
+        }
+        else
+        {
+            int left = padW / 2, top = padH / 2;
+            var pad = new[] { left, padW - left, top, padH - top };
+            var padded = estimate(
+                Engine.PadNd(frame0, pad, AiDotNet.Tensors.Engines.PadMode.Replicate, NumOps.Zero),
+                Engine.PadNd(frame1, pad, AiDotNet.Tensors.Engines.PadMode.Replicate, NumOps.Zero));
+            flow = Engine.TensorSlice(padded, [0, 0, top, left], [padded.Shape[0], padded.Shape[1], height, width]);
+        }
+
+        return unbatched ? Engine.Reshape(flow, [flow.Shape[1], flow.Shape[2], flow.Shape[3]]) : flow;
+    }
+
+    /// <summary>
     /// Gets whether <see cref="EstimateFlow"/> accepts a BATCHED frame pair
     /// (<c>[batch, channels, height, width]</c>) and returns <c>[batch, 2, height, width]</c>.
     /// </summary>
@@ -453,6 +499,27 @@ public abstract partial class OpticalFlowBase<T> : VideoNeuralNetworkBase<T>, IS
             return Engine.Reshape(flow, [1, flow.Shape[0], flow.Shape[1], flow.Shape[2]]);
         }
         return flow;
+    }
+
+    /// <summary>
+    /// Training forward for flow models whose graph is not a sequential chain of <c>Layers</c>: splits the stacked
+    /// pair ([2C, H, W] or [B, 2C, H, W]) and runs <see cref="EstimateFlow"/> on it, so training differentiates the
+    /// same graph inference runs.
+    /// </summary>
+    protected Tensor<T> EstimateFlowFromStackedPair(Tensor<T> input)
+    {
+        bool unbatched = input.Rank == 3;
+        if (unbatched)
+            input = Engine.Reshape(input, [1, input.Shape[0], input.Shape[1], input.Shape[2]]);
+        if (input.Rank != 4 || input.Shape[1] % 2 != 0)
+            throw new ArgumentException(
+                "Expected a stacked frame pair [2*channels, height, width] or [batch, 2*channels, height, width].",
+                nameof(input));
+        int channels = input.Shape[1] / 2;
+        var flow = EstimateFlow(Engine.TensorNarrow(input, 1, 0, channels), Engine.TensorNarrow(input, 1, channels, channels));
+        if (flow.Rank == 3)
+            flow = Engine.Reshape(flow, [1, flow.Shape[0], flow.Shape[1], flow.Shape[2]]);
+        return unbatched ? Engine.Reshape(flow, [flow.Shape[1], flow.Shape[2], flow.Shape[3]]) : flow;
     }
 
     /// <summary>
