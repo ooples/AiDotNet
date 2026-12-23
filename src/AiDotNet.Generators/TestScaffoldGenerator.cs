@@ -1,4 +1,4 @@
-﻿using System.Collections.Generic;
+using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.Linq;
 using System.Text;
@@ -10471,7 +10471,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                 // its 320-sample hop. An untrained model rarely writes a speech token, which the release skips, so the
                 // fixture restricts sampling to the speech tokens (ConstrainToSpeechTokens) and stops at 80 tokens in all.
                 // The chat date is pinned so the prompt does not change with the day.
-                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
+                constructorExpr = $"AiDotNet.Tests.TextToSpeech.SmallLlamaTokenizer.Load(new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
                     "inputType: AiDotNet.Enums.InputType.OneDimensional, " +
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
                     "inputSize: 1, outputSize: 1), " +
@@ -10479,7 +10479,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "HiddenDim = 16, Layers = 1, Heads = 2, KeyValueHeads = 1, HeadDim = 8, Intermediate = 32, MaxLength = 80, " +
                     "ChatDate = \"26 Jul 2024\", ConstrainToSpeechTokens = true, CodecEncoderDim = 2, CodecAcousticDim = 32, " +
                     "CodecSemanticDim = 32, CodecDecoderDim = 32, CodecDecoderDepth = 1, CodecDecoderHeads = 4, " +
-                    "SemanticHiddenSize = 32, SemanticHeads = 4, SemanticIntermediateSize = 64, SemanticLayer = 2 })";
+                    "SemanticHiddenSize = 32, SemanticHeads = 4, SemanticIntermediateSize = 64, SemanticLayer = 2 }))";
             }
             else if (model.ClassName == "OrpheusTTS" && model.TypeParameterCount == 1)
             {
@@ -10488,13 +10488,13 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                 // never writes a well-formed seven-token frame (each token must fall in its slot's 4096 of 156,940), which the
                 // release drops, so the fixture restricts each sampled token to its slot (ConstrainToAudioTokens) and writes
                 // five frames (35 tokens).
-                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
+                constructorExpr = $"AiDotNet.Tests.TextToSpeech.SmallLlamaTokenizer.Load(new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
                     "inputType: AiDotNet.Enums.InputType.OneDimensional, " +
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
                     "inputSize: 1, outputSize: 1), " +
                     "new AiDotNet.TextToSpeech.CodecBased.OrpheusTTSOptions { " +
                     "HiddenDim = 16, Layers = 1, Heads = 2, KeyValueHeads = 1, HeadDim = 8, Intermediate = 32, MaxNewTokens = 35, " +
-                    "ConstrainToAudioTokens = true, CodecEncoderDim = 2, CodecDecoderDim = 32, CodecCodebookDim = 2 })";
+                    "ConstrainToAudioTokens = true, CodecEncoderDim = 2, CodecDecoderDim = 32, CodecCodebookDim = 2 }))";
             }
             else if (model.ClassName == "ParlerTTS" && model.TypeParameterCount == 1)
             {
@@ -12193,7 +12193,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                 // decode, so sampling is restricted to Mimi's (ConstrainToCodebook), and generation stops after 400 ms (15
                 // frames). The SilentCipher watermark needs the release's weights, which CI does not have, so it is off;
                 // SilentCipherReferenceTests and CsmReferenceTests cover it.
-                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
+                constructorExpr = $"AiDotNet.Tests.TextToSpeech.SmallLlamaTokenizer.Load(new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
                     "inputType: AiDotNet.Enums.InputType.OneDimensional, " +
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
                     "inputSize: 1, outputSize: 1), " +
@@ -12202,7 +12202,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "DecoderHidden = 16, DecoderLayers = 1, DecoderHeads = 2, DecoderKeyValueHeads = 1, DecoderIntermediate = 32, " +
                     "AudioCodebooks = 4, AudioVocabSize = 19, MimiCodebookSize = 16, MimiCodebookDim = 8, MimiDimension = 16, " +
                     "MimiFilters = 2, MimiRatios = [4, 4, 4, 5], MimiTransformerLayers = 1, MimiHeads = 2, MimiFeedForward = 32, " +
-                    "MaxAudioLengthMs = 400, ConstrainToCodebook = true, Watermark = false })";
+                    "MaxAudioLengthMs = 400, ConstrainToCodebook = true, Watermark = false }))";
             }
             else if (model.ClassName == "Dia" && model.TypeParameterCount == 1)
             {

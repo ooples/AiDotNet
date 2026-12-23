@@ -56,7 +56,9 @@ public class OuteTTSTokenizerTests
     [InlineData("<|energy_0|><|energy_1000|><|spectral_centroid_1000|><|pitch_1000|>", new[] { 130306, 131306, 132307, 133308 })]
     public void LlamaReleaseTokenizer_MatchesPublishedTokenIds(string text, int[] expected)
     {
-        var tokenizer = OuteTTSTokenizers.Llama;
+        // The release's file, where AIDOTNET_TOKENIZER_DIR has it as outetts-llama/tokenizer.json.
+        if (SmallLlamaTokenizer.ReleaseFile("outetts-llama/tokenizer.json") is not { } path) return;
+        var tokenizer = OuteTTSTokenizers.FromFile(path);
         Assert.Equal(expected, tokenizer.Encode(text));
         Assert.Equal(text, tokenizer.Decode(expected));
     }

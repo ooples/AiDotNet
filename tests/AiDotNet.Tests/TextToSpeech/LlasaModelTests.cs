@@ -13,6 +13,7 @@ using AiDotNet.Optimizers;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.TextToSpeech;
 using AiDotNet.TextToSpeech.CodecBased;
+using AiDotNet.Tokenization.Algorithms;
 using Xunit;
 
 namespace AiDotNet.Tests.TextToSpeech;
@@ -35,14 +36,54 @@ public class LlasaModelTests
 
     private static int[] Ints(JsonElement e) => e.EnumerateArray().Select(v => v.GetInt32()).ToArray();
 
+    // HKUSTAudio/Llasa-1B's tokenizer.json, where AIDOTNET_TOKENIZER_DIR has it as llasa/tokenizer.json.
+    private static ByteLevelBpeTokenizer? ReleaseTokenizer() =>
+        SmallLlamaTokenizer.ReleaseFile("llasa/tokenizer.json") is { } path ? ByteLevelBpeTokenizer.FromJson(File.ReadAllText(path)) : null;
+
+    [Fact(Timeout = 120000)]
+    public async Task PromptAndTrainingRow_WrapTheTextInTheChat()
+    {
+        await Task.Yield();
+        var tokenizer = SmallLlamaTokenizer.LlasaTokenizer;
+        const string chat = "<|begin_of_text|><|start_header_id|>system<|end_header_id|>\n\nCutting Knowledge Date: December 2023\n"
+            + "Today Date: 26 Jul 2024\n\n<|eot_id|><|start_header_id|>user<|end_header_id|>\n\nConvert the text to speech:"
+            + "<|TEXT_UNDERSTANDING_START|>Hello there.<|TEXT_UNDERSTANDING_END|><|eot_id|><|start_header_id|>assistant<|end_header_id|>\n\n"
+            + "<|SPEECH_GENERATION_START|>";
+        var prompt = LlasaTokens.Prompt(tokenizer, "Hello there.", "26 Jul 2024", new[] { 5, 9 });
+        Assert.Equal(chat + "<|s_5|><|s_9|>", tokenizer.Decode(prompt));
+        Assert.Equal(LlasaTokens.SpeechGenerationStart, prompt[prompt.Length - 3]);
+
+        var row = LlasaTokens.TrainingRow(tokenizer, "Hello there.", "26 Jul 2024", new[] { 5, 9 }, 2048);
+        Assert.Equal(prompt.Concat(new[] { LlasaTokens.SpeechGenerationEnd, LlasaTokens.EndOfTurn }), row.Ids);
+        int start = prompt.Length - 3;
+        Assert.Equal(row.Ids.Select((id, i) => i >= start && id != LlasaTokens.EndOfTurn ? id : -100), row.Labels);
+        Assert.Equal(row.Ids.Select(id => id != LlasaTokens.EndOfTurn), row.Mask);
+    }
+
+    [Fact(Timeout = 300000)]
+    public async Task WithoutATokenizer_TextAndTokenIdsGiveAClearError()
+    {
+        await Task.Yield();
+        using var model = new Llasa<double>(new NeuralNetworkArchitecture<double>(InputType.OneDimensional, NeuralNetworkTaskType.Regression,
+            inputSize: 1, outputSize: 1), TinyOptions());
+        foreach (var act in new Action[] { () => model.Synthesize("Hello."), () => model.Predict(new Tensor<double>(new[] { 1 }, new Vector<double>(new[] { 5.0 }))) })
+        {
+            string message = Assert.Throws<InvalidOperationException>(act).Message;
+            Assert.Contains("LoadTokenizer", message);
+            Assert.Contains("tokenizer.json of HKUSTAudio/Llasa-1B", message);
+        }
+        Assert.Throws<InvalidDataException>(() => model.LoadTokenizer(SmallLlamaTokenizer.CsmPath));
+    }
+
     [Fact(Timeout = 120000)]
     public async Task Tokenizer_MatchesLlasa()
     {
         await Task.Yield();
         var reference = Load("llasa_reference.json");
         Assert.Equal(reference.GetProperty("base").GetInt32(), LlasaTokens.FirstSpeechToken);
+        if (ReleaseTokenizer() is not { } tokenizer) return;
         foreach (var c in reference.GetProperty("encodings").EnumerateArray())
-            Assert.Equal(Ints(c.GetProperty("ids")), LlasaTokens.Tokenizer.Encode(c.GetProperty("text").GetString() ?? ""));
+            Assert.Equal(Ints(c.GetProperty("ids")), tokenizer.Encode(c.GetProperty("text").GetString() ?? ""));
     }
 
     [Fact(Timeout = 120000)]
@@ -50,10 +91,11 @@ public class LlasaModelTests
     {
         await Task.Yield();
         var reference = Load("llasa_reference.json");
+        if (ReleaseTokenizer() is not { } tokenizer) return;
         string date = reference.GetProperty("date").GetString()!;
         foreach (var c in reference.GetProperty("prompts").EnumerateArray())
             Assert.Equal(Ints(c.GetProperty("ids")),
-                LlasaTokens.Prompt(LlasaTokens.Tokenizer, c.GetProperty("text").GetString() ?? "", date, Ints(c.GetProperty("prefix"))));
+                LlasaTokens.Prompt(tokenizer, c.GetProperty("text").GetString() ?? "", date, Ints(c.GetProperty("prefix"))));
     }
 
     [Fact(Timeout = 120000)]
@@ -61,10 +103,11 @@ public class LlasaModelTests
     {
         await Task.Yield();
         var reference = Load("llasa_reference.json");
+        if (ReleaseTokenizer() is not { } tokenizer) return;
         string date = reference.GetProperty("date").GetString()!;
         foreach (var c in reference.GetProperty("training").EnumerateArray())
         {
-            var row = LlasaTokens.TrainingRow(LlasaTokens.Tokenizer, c.GetProperty("text").GetString() ?? "", date, Ints(c.GetProperty("codes")), 2048);
+            var row = LlasaTokens.TrainingRow(tokenizer, c.GetProperty("text").GetString() ?? "", date, Ints(c.GetProperty("codes")), 2048);
             Assert.Equal(Ints(c.GetProperty("ids")), row.Ids);
             Assert.Equal(Ints(c.GetProperty("labels")), row.Labels);
             Assert.Equal(Ints(c.GetProperty("mask")).Select(v => v == 1).ToArray(), row.Mask);
@@ -83,7 +126,7 @@ public class LlasaModelTests
     public async Task TrainingRow_CropsToTheMaximumLength()
     {
         await Task.Yield();
-        var row = LlasaTokens.TrainingRow(LlasaTokens.Tokenizer, "Hello.", "26 Jul 2024", Enumerable.Range(0, 100).ToArray(), 64);
+        var row = LlasaTokens.TrainingRow(SmallLlamaTokenizer.LlasaTokenizer, "Hello.", "26 Jul 2024", Enumerable.Range(0, 100).ToArray(), 64);
         Assert.Equal(64, row.Ids.Length);
         Assert.InRange(row.Ids[63], LlasaTokens.FirstSpeechToken, LlasaTokens.FirstSpeechToken + LlasaTokens.CodebookSize - 1);
         Assert.DoesNotContain(LlasaTokens.SpeechGenerationEnd, row.Ids);
@@ -180,10 +223,10 @@ public class LlasaModelTests
         SemanticLayer = 2, LearningRate = 1e-3,
     };
 
-    private static Llasa<double> CreateModel(LlasaOptions? options = null) => new(
+    private static Llasa<double> CreateModel(LlasaOptions? options = null) => SmallLlamaTokenizer.Load(new Llasa<double>(
         new NeuralNetworkArchitecture<double>(InputType.OneDimensional, NeuralNetworkTaskType.Regression, inputSize: 1, outputSize: 1)
         { RandomSeed = 3 },
-        options ?? TinyOptions());
+        options ?? TinyOptions()));
 
     private static Tensor<double> Recording(int n) =>
         new(new[] { n }, new Vector<double>(Enumerable.Range(0, n).Select(i => 0.3 * Math.Sin(0.02 * i) + 0.1 * Math.Sin(0.11 * i)).ToArray()));

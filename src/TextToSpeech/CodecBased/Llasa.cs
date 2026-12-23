@@ -80,6 +80,8 @@ public partial class Llasa<T> : TtsModelBase<T>, ICodecTts<T>
     private LlamaNetwork<T>? _lm;
     private XCodec2<T>? _codec;
     private ByteLevelBpeTokenizer? _tokenizer;
+    // The loaded tokenizer.json, saved with the model.
+    private string? _tokenizerJson;
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
 
     private readonly List<LayerBase<T>> _lmLayers = new();
@@ -166,22 +168,32 @@ public partial class Llasa<T> : TtsModelBase<T>, ICodecTts<T>
     internal IReadOnlyList<LayerBase<T>> LanguageModelLayers => _lmLayers;
     internal IReadOnlyList<LayerBase<T>> CodecLayers => _codecLayers;
 
-    /// <summary>The language model's tokenizer: Llama 3's with Llasa's markers and speech tokens, or one read by
-    /// <see cref="LoadTokenizer"/>.</summary>
-    internal ByteLevelBpeTokenizer Tokenizer => _tokenizer ??= LlasaTokens.Tokenizer;
+    /// <summary>The language model's tokenizer, read by <see cref="LoadTokenizer"/>.</summary>
+    internal ByteLevelBpeTokenizer Tokenizer
+    {
+        get
+        {
+            if (_tokenizerJson is null) throw Llama3Tokenizers.NotLoaded("Llasa", "HKUSTAudio/Llasa-1B");
+            // A restored model holds the text only; it is read on first use.
+            return _tokenizer is not null && ReferenceEquals(_tokenizer.Json, _tokenizerJson) ? _tokenizer : _tokenizer = ByteLevelBpeTokenizer.FromJson(_tokenizerJson);
+        }
+    }
 
     /// <summary>The date the chat template writes (<see cref="LlasaOptions.ChatDate"/>, or today's).</summary>
     internal string ChatDate => _options.ChatDate ?? DateTime.Now.ToString("dd MMM yyyy", System.Globalization.CultureInfo.InvariantCulture);
 
-    /// <summary>Reads the language model's tokenizer from a Hugging Face <c>tokenizer.json</c> (a fine-tune's own).</summary>
+    /// <summary>Reads the language model's tokenizer from the release's Hugging Face <c>tokenizer.json</c>. It is saved and
+    /// cloned with the model.</summary>
     public void LoadTokenizer(string path)
     {
         var tokenizer = ByteLevelBpeTokenizer.FromJson(File.ReadAllText(path));
         if (tokenizer.VocabularySize > _options.VocabSize)
             throw new InvalidDataException($"The tokenizer has {tokenizer.VocabularySize} tokens; the model's vocabulary is {_options.VocabSize}.");
-        if (tokenizer.TokenId("<|SPEECH_GENERATION_START|>") != LlasaTokens.SpeechGenerationStart || tokenizer.TokenId("<|s_0|>") != LlasaTokens.FirstSpeechToken
-            || tokenizer.TokenId("<|begin_of_text|>") != Llama3Tokenizers.BeginOfText)
+        if (!Llama3Tokenizers.Places(tokenizer, "<|SPEECH_GENERATION_START|>", LlasaTokens.SpeechGenerationStart)
+            || !Llama3Tokenizers.Places(tokenizer, "<|s_0|>", LlasaTokens.FirstSpeechToken)
+            || !Llama3Tokenizers.Places(tokenizer, "<|begin_of_text|>", Llama3Tokenizers.BeginOfText))
             throw new InvalidDataException("The tokenizer does not place Llasa's tokens where the model expects them.");
+        _tokenizerJson = tokenizer.Json;
         _tokenizer = tokenizer;
     }
 
@@ -604,19 +616,6 @@ internal static class LlasaTokens
 
     /// <summary>The tokenizer's size, 193,800.</summary>
     public const int VocabularySize = FirstSpeechToken + CodebookSize;
-
-    private static readonly string[] Markers =
-    {
-        "<|TEXT_GENERATION_START|>", "<|TEXT_GENERATION_END|>", "<|TEXT_UNDERSTANDING_START|>", "<|TEXT_UNDERSTANDING_END|>",
-        "<|SPEECH_GENERATION_START|>", "<|SPEECH_GENERATION_END|>", "<|SPEECH_UNDERSTANDING_START|>", "<|SPEECH_UNDERSTANDING_END|>",
-    };
-
-    private static readonly Lazy<ByteLevelBpeTokenizer> TokenizerInstance = new(() => Llama3Tokenizers.Create(
-        Markers.Select((m, i) => (m, Llama3Tokenizers.FirstAddedId + i, false))
-            .Concat(Enumerable.Range(0, CodebookSize).Select(k => ($"<|s_{k}|>", FirstSpeechToken + k, false)))), isThreadSafe: true);
-
-    /// <summary>Llasa's tokenizer.</summary>
-    public static ByteLevelBpeTokenizer Tokenizer => TokenizerInstance.Value;
 
     // Llama 3.2's chat template up to the assistant's content: the system header (its knowledge-cutoff and current dates,
     // no system message) and the user's turn.

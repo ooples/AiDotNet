@@ -578,8 +578,8 @@ internal sealed class PypinyinReader
     /// <summary>pypinyin's BOPOMOFO style (VALL-E X's front end).</summary>
     public static PypinyinReader Bopomofo => BopomofoInstance.Value;
 
-    /// <summary>pypinyin's TONE3 style with the neutral tone as 5, with pypinyin-dict's CC-CEDICT phrases loaded
-    /// (EmotiVoice's front end; <c>tools/reference-data/emotivoice_frontend_reference.py</c>).</summary>
+    /// <summary>pypinyin's TONE3 style with the neutral tone as 5, over pypinyin's own phrases
+    /// (EmotiVoice's front end, whose release adds pypinyin-dict's phrases; <c>tools/reference-data/emotivoice_frontend_reference.py</c>).</summary>
     public static PypinyinReader EmotiVoiceTone3 => EmotiVoiceInstance.Value;
     /// <summary>XTTS's complete TONE3 syllables, with the neutral tone written as five, segmented as the pypinyin
     /// 0.50.0 that Coqui's reference was generated with.</summary>

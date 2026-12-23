@@ -61,8 +61,9 @@ namespace AiDotNet.SpeechRecognition.NeMo;
 [AiDotNet.Attributes.StackInputLayout(AiDotNet.Enums.TensorAxis.Batch, AiDotNet.Enums.TensorAxis.Channels, AiDotNet.Enums.TensorAxis.Height, AiDotNet.Enums.TensorAxis.Width)]
 public partial class NemotronSpeech<T> : AudioNeuralNetworkBase<T>, ISpeechRecognizer<T>, ITrainingObjectiveProvider<T>
 {
-    private const string TokenizerResource = "AiDotNet.Tokenization.nemotron-speech-1024.model.gz";
-    private static readonly Lazy<SentencePieceModel> ReleaseText = new(LoadTokenizer);
+    // The loaded tokenizer.model (base64), saved with the model, and the tokenizer read from it.
+    private string? _tokenizerModel;
+    private (string Source, SentencePieceModel Model)? _tokenizer;
 
     /// <inheritdoc />
     /// <remarks>The output vocabulary, blank (0) included.</remarks>
@@ -114,14 +115,31 @@ public partial class NemotronSpeech<T> : AudioNeuralNetworkBase<T>, ISpeechRecog
         SchedulerStepMode = SchedulerStepMode.StepPerBatch,
     });
 
-    /// <summary>The release's SentencePiece tokenizer (1,024 pieces; output id <c>p + 1</c> is piece <c>p</c>).</summary>
-    public static SentencePieceModel Tokenizer => ReleaseText.Value;
-
-    private static SentencePieceModel LoadTokenizer()
+    /// <summary>The release's SentencePiece tokenizer (1,024 pieces; output id <c>p + 1</c> is piece <c>p</c>), read by
+    /// <see cref="LoadTokenizer"/>.</summary>
+    public SentencePieceModel Tokenizer
     {
-        using var stream = EmbeddedData.Open(TokenizerResource)
-            ?? throw new InvalidDataException($"The embedded resource {TokenizerResource} is missing.");
-        return SentencePieceModel.FromGzip(stream);
+        get
+        {
+            string source = _tokenizerModel ?? throw new InvalidOperationException(
+                "NemotronSpeech needs its tokenizer to write text. Call LoadTokenizer with the tokenizer.model of nvidia/nemotron-speech-streaming-en-0.6b, or read token scores from Predict.");
+            if (_tokenizer is { } read && ReferenceEquals(read.Source, source)) return read.Model;
+            var model = new SentencePieceModel(Convert.FromBase64String(source));
+            _tokenizer = (source, model);
+            return model;
+        }
+    }
+
+    /// <summary>Reads the release's SentencePiece <c>tokenizer.model</c>. It is saved and cloned with the model.</summary>
+    public void LoadTokenizer(string path)
+    {
+        var bytes = File.ReadAllBytes(path);
+        var model = new SentencePieceModel(bytes);
+        if (model.Count + 1 != _options.VocabSize)
+            throw new InvalidDataException($"The tokenizer has {model.Count} pieces; the model's vocabulary of {_options.VocabSize} needs {_options.VocabSize - 1}.");
+        string source = Convert.ToBase64String(bytes);
+        _tokenizerModel = source;
+        _tokenizer = (source, model);
     }
 
     /// <summary>Transcribes audio: the encoder and the transducer with greedy decoding.</summary>
@@ -129,6 +147,7 @@ public partial class NemotronSpeech<T> : AudioNeuralNetworkBase<T>, ISpeechRecog
     {
         ThrowIfDisposed();
         if (ResolveReturnTimestamps(includeTimestamps)) throw new NotSupportedException("Word-level timestamps are not supported for NemotronSpeech.");
+        if (WritesReleasePieces) _ = Tokenizer;         // refuses before any work when the tokenizer is missing
         var waveform = PreprocessAudio(audio);
         List<int> tokens;
         if (_network is null) tokens = ConformerAsrNetwork<T>.GreedyCtc(Logits(waveform, training: false));
@@ -155,13 +174,16 @@ public partial class NemotronSpeech<T> : AudioNeuralNetworkBase<T>, ISpeechRecog
     /// <inheritdoc/>
     public IStreamingTranscriptionSession<T> StartStreamingSession(string? language = null) => throw new NotSupportedException("NemotronSpeech does not support streaming sessions.");
 
+    // The release's vocabulary size, or a loaded tokenizer (whose size LoadTokenizer checked).
+    private bool WritesReleasePieces => _options.Vocabulary is null && (_tokenizerModel is not null || _options.VocabSize == 1025);
+
     // A supplied vocabulary names each id; otherwise the release's pieces (id - 1) when the vocabulary is the release's,
     // and Unicode code points for any other size.
     private string Text(List<int> tokens)
     {
         if (_options.Vocabulary is { } vocabulary)
             return string.Concat(tokens.Where(t => t < vocabulary.Length).Select(t => vocabulary[t])).Trim();
-        if (_options.VocabSize == Tokenizer.Count + 1) return Tokenizer.Decode(tokens.Select(t => t - 1)).Trim();
+        if (WritesReleasePieces) return Tokenizer.Decode(tokens.Select(t => t - 1)).Trim();
         var sb = new System.Text.StringBuilder();
         foreach (int t in tokens) if (t <= 0x10FFFF) sb.Append(char.ConvertFromUtf32(t));
         return sb.ToString().Trim();

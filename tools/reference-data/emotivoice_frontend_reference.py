@@ -8,7 +8,7 @@ LibriSpeech's lexicon or, for words it lacks, by g2p_en. The phonemes index the 
 
 Exports, from the pinned packages and an EmotiVoice checkout (--emotivoice):
 - src/TextToSpeech/FrontEnd/Resources/emotivoice_pinyin_chars.tsv.gz and emotivoice_pinyin_phrases.tsv.gz: pypinyin
-  0.55.0's first readings with pypinyin-dict 0.9.0's CC-CEDICT phrases loaded, in TONE3 style with the neutral tone as
+  0.55.0's own first readings (without the CC-CEDICT phrases the release adds from pypinyin-dict), in TONE3 style with the neutral tone as
   5, computed by pypinyin's own converter: "text<TAB>reading reading ..." (MIT).
 - src/TextToSpeech/FrontEnd/Resources/emotivoice_lexicon.tsv.gz: lexicon/librispeech-lexicon.txt as read_lexicon reads
   it (lower-cased words, the first pronunciation of each): "word<TAB>phone phone ...".
@@ -90,7 +90,8 @@ def load(root):
     return frontend, lexicon, g2p
 
 
-def resources(root, lexicon):
+def readings():
+    # Before the release is imported: it loads pypinyin-dict's phrases into pypinyin.
     from pypinyin import Style
     from pypinyin.constants import PHRASES_DICT, PINYIN_DICT
     from pypinyin.converter import UltimateConverter
@@ -106,6 +107,11 @@ def resources(root, lexicon):
     files[OUT + "emotivoice_pinyin_chars.tsv.gz"] = gz("\n".join(chars) + "\n")
     phrases = [f"{phrase}\t{reading(phrase)}" for phrase in sorted(PHRASES_DICT)]
     files[OUT + "emotivoice_pinyin_phrases.tsv.gz"] = gz("\n".join(phrases) + "\n")
+    return files
+
+
+def resources(root, lexicon):
+    files = {}
     files[OUT + "emotivoice_lexicon.tsv.gz"] = gz("".join(f"{w}\t{' '.join(p)}\n" for w, p in lexicon.items()))
     for name, source in (("emotivoice_tokens.txt.gz", "tokenlist"), ("emotivoice_speakers.txt.gz", "speaker2")):
         with open(os.path.join(root, "data", "youdao", "text", source), encoding="utf-8") as handle:
@@ -127,8 +133,9 @@ def main():
     args = parser.parse_args()
     check_versions()
     root = os.path.abspath(args.emotivoice)
+    files = readings()
     frontend, lexicon, g2p = load(root)
-    files = resources(root, lexicon)
+    files.update(resources(root, lexicon))
     data = run(frontend, lexicon, g2p)
     if args.write:
         for relative, blob in files.items():
