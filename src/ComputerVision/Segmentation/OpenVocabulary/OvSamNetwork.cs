@@ -396,8 +396,8 @@ internal sealed class OvSamImageEncoder<T> : SamImageEncoder<T>
 /// <para><b>CLIP2SAM.</b> An FPN (mmdet <c>FPN</c>: 1×1 lateral and 3×3 output convolutions, nearest top-down) on the CLIP
 /// stages; the mask's bounding box (<c>gen_box</c>: the box of <c>sigmoid &gt; 0.5</c> on the stride-4 logits, times 4)
 /// is RoI-aligned (12×12, the level chosen by mmdet's <c>SingleRoIExtractor</c> rule) on that FPN, projected by a bias-free
-/// 1×1 convolution and ReLU to the CLIP embedding and averaged: the query embedding. The label token's MLP is computed and,
-/// as in the reference (<c>roi_feats + 0 * cls_embed</c>), contributes nothing but a zero term.</para>
+/// 1×1 convolution and ReLU to the CLIP embedding and averaged: the query embedding. The label token's MLP
+/// holds the release's weights but takes no part in the result.</para>
 /// <para><b>Open-vocabulary inference</b> (<c>open_voc_inference</c>): the prompt box is RoI-aligned on the CLIP stage-4
 /// features and classified by CLIP's attention pool; both embeddings are scored against the class text embeddings
 /// (cosine × exp(4.6052) ≈ 100.003) with a zero-embedding background class, and fused by the geometric ensemble
@@ -577,9 +577,7 @@ internal sealed class OvSamNetwork<T> : ILayerAliasOwner<T>
         {
             var embedding = _engine.TensorSlice(embeddings, new[] { i, 0, 0, 0 }, new[] { 1, p, g, g });
             var (sparse, dense) = Sam.EncodePrompts(null, null, promptBox, null);
-            var (logits, _, tokens) = Sam.DecodeMasksAndTokens(embedding, positional, sparse, dense, multimask: false);   // [1, 1, 4g, 4g]
-            var labelToken = _engine.Reshape(_engine.TensorSlice(tokens, new[] { 0, 0, 0 }, new[] { 1, 1, p }), new[] { 1, p });
-            var label = LabelMlp[2].Forward(_engine.ReLU(LabelMlp[1].Forward(_engine.ReLU(LabelMlp[0].Forward(labelToken)))));
+            var (logits, _, _) = Sam.DecodeMasksAndTokens(embedding, positional, sparse, dense, multimask: false);   // [1, 1, 4g, 4g]
 
             // The mask's box, the FPN level it is read from and whether it covers a CLIP cell come from this step's mask,
             // so a compiled plan computes them again on every replay.
@@ -602,7 +600,7 @@ internal sealed class OvSamNetwork<T> : ILayerAliasOwner<T>
             }
             if (roi is null) throw new InvalidOperationException("CLIP2SAM's feature pyramid has no level.");
             var query = _engine.ReduceMean(_engine.ReLU(RoiConv.Forward(roi)), new[] { 2, 3 }, false);               // [1, E]
-            queries[i] = _engine.TensorAdd(query, _engine.TensorMultiplyScalar(label, NumOps.Zero));
+            queries[i] = query;
 
             var clipRoi = _engine.RoIAlign(_engine.TensorSlice(top, new[] { i, 0, 0, 0 }, new[] { 1, top.Shape[1], top.Shape[2], top.Shape[3] }),
                 Rois(new double[] { 0, 0, w, h }), r, r, (float)(1.0 / 32), 0, true);

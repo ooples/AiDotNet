@@ -1,4 +1,3 @@
-using AiDotNet.Audio.Resampling;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
 using AiDotNet.LearningRateSchedulers;
@@ -78,7 +77,7 @@ public partial class MaskGCT<T>
     {
         if (_tokenCache.TryGetValue(audio, out var cached) && (!acoustic || cached.Acoustic.Length > 0)) return cached;
         var samples = Doubles(audio);
-        var semantic = cached.Semantic ?? SemanticTokens(SoxrResampler.LibrosaResample(samples, _options.SampleRate, _options.SemanticSampleRate));
+        var semantic = cached.Semantic ?? SemanticTokens(AudioHelper<double>.ResampleSamples(samples, _options.SampleRate, _options.SemanticSampleRate));
         var codes = acoustic ? AcousticCodec.Encode(samples) : new int[0, 0];
         if (_tokenCache.Count > 64) _tokenCache.Clear();
         return _tokenCache[audio] = (semantic, codes);

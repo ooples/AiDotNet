@@ -18,9 +18,9 @@ public class OrpheusNativeOptionsTests
         CodecEncoderDim = 2, CodecDecoderDim = 32, CodecCodebookDim = 2, LearningRate = 1e-3,
     };
 
-    private static OrpheusTTS<double> Create(OrpheusTTSOptions options) => new(
+    private static OrpheusTTS<double> Create(OrpheusTTSOptions options) => SmallLlamaTokenizer.Load(new OrpheusTTS<double>(
         new NeuralNetworkArchitecture<double>(InputType.OneDimensional, NeuralNetworkTaskType.Regression,
-            inputSize: 1, outputSize: 1) { RandomSeed = 3 }, options);
+            inputSize: 1, outputSize: 1) { RandomSeed = 3 }, options));
 
     [Fact]
     public void DefaultsDescribeTheReleasedDecoderOnlyLlama()

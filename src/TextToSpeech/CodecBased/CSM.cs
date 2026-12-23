@@ -101,6 +101,9 @@ public partial class CSM<T> : TtsModelBase<T>, ICodecTts<T>
     private BiasFreeLinearLayer<T>[] _audioHeads = Array.Empty<BiasFreeLinearLayer<T>>();
     private Mimi<T>? _mimi;
     private SilentCipherNetwork<T>? _watermarker;
+    private ByteLevelBpeTokenizer? _tokenizer;
+    // The loaded tokenizer.json, saved with the model.
+    private string? _tokenizerJson;
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
 
     private readonly List<LayerBase<T>> _modelLayers = new();
@@ -196,8 +199,30 @@ public partial class CSM<T> : TtsModelBase<T>, ICodecTts<T>
     internal IReadOnlyList<LayerBase<T>> ModelLayers => _modelLayers;
     internal IReadOnlyList<LayerBase<T>> CodecLayers => _codecLayers;
 
-    /// <summary>Llama 3's tokenizer, as the release loads it (<c>meta-llama/Llama-3.2-1B</c>).</summary>
-    internal static ByteLevelBpeTokenizer Tokenizer => Llama3Tokenizers.Base;
+    /// <summary>Llama 3's tokenizer (<c>meta-llama/Llama-3.2-1B</c>), read by <see cref="LoadTokenizer"/>.</summary>
+    internal ByteLevelBpeTokenizer Tokenizer
+    {
+        get
+        {
+            if (_tokenizerJson is null) throw Llama3Tokenizers.NotLoaded("CSM", "meta-llama/Llama-3.2-1B", ", or pass the text's token ids to Predict");
+            // A restored model holds the text only; it is read on first use.
+            return _tokenizer is not null && ReferenceEquals(_tokenizer.Json, _tokenizerJson) ? _tokenizer : _tokenizer = ByteLevelBpeTokenizer.FromJson(_tokenizerJson);
+        }
+    }
+
+    /// <summary>Reads the language model's tokenizer from the release's Hugging Face <c>tokenizer.json</c>. It is saved and
+    /// cloned with the model.</summary>
+    public void LoadTokenizer(string path)
+    {
+        var tokenizer = ByteLevelBpeTokenizer.FromJson(File.ReadAllText(path));
+        if (tokenizer.VocabularySize > _options.VocabSize)
+            throw new InvalidDataException($"The tokenizer has {tokenizer.VocabularySize} tokens; the model's vocabulary is {_options.VocabSize}.");
+        if (!Llama3Tokenizers.Places(tokenizer, "<|begin_of_text|>", BeginOfText)
+            || !Llama3Tokenizers.Places(tokenizer, "<|end_of_text|>", EndOfText))
+            throw new InvalidDataException("The tokenizer does not place CSM's tokens where the model expects them.");
+        _tokenizerJson = tokenizer.Json;
+        _tokenizer = tokenizer;
+    }
 
     internal MimiConfiguration MimiConfiguration() => new()
     {
@@ -286,8 +311,19 @@ public partial class CSM<T> : TtsModelBase<T>, ICodecTts<T>
 
     /// <summary>The text frames of a turn: "[speaker]text" between Llama 3's begin and end of text (the release's
     /// <c>TemplateProcessing</c>), one token a frame.</summary>
-    internal static List<CsmFrame> TextFrames(string text, int speaker) =>
+    internal List<CsmFrame> TextFrames(string text, int speaker) =>
         new[] { BeginOfText }.Concat(Tokenizer.Encode($"[{speaker}]{text}")).Append(EndOfText).Select(id => new CsmFrame(id, null)).ToList();
+
+    /// <summary>The text frames of a turn given as token ids. With a tokenizer their text is encoded behind its "[speaker]" tag;
+    /// without one the ids follow the tag's own three tokens as they are.</summary>
+    internal List<CsmFrame> TextFrames(IReadOnlyList<int> ids, int speaker)
+    {
+        if (_tokenizerJson is not null) return TextFrames(Tokenizer.Decode(ids, skipSpecial: true), speaker);
+        // Llama 3's ids of single printable ASCII characters are their codes less 33; a longer number is not made of digits.
+        if (speaker is < 0 or > 9)
+            throw Llama3Tokenizers.NotLoaded("CSM", "meta-llama/Llama-3.2-1B", $" to speak as speaker {speaker}, or use a speaker from 0 to 9 with token ids");
+        return new[] { BeginOfText, '[' - 33, '0' + speaker - 33, ']' - 33 }.Concat(ids).Append(EndOfText).Select(id => new CsmFrame(id, null)).ToList();
+    }
 
     /// <summary>The audio frames of codes <c>[frames, codebooks]</c> and the frame of zeros that ends them.</summary>
     internal static List<CsmFrame> AudioFrames(int[,] codes)

@@ -109,6 +109,44 @@ public class CsmReferenceTests
         Assert.True(Math.Abs(loss - expected) <= 1e-6 * expected, $"loss {loss} vs {expected}");
     }
 
+    [Fact(Timeout = 300000)]
+    public async Task WithoutATokenizer_TextGivesAClearError_AndTokenIdsWork()
+    {
+        await Task.Yield();
+        var options = TinyOptions(Load("csm_reference.json"), 3);
+        options.VocabSize = 128256;
+        options.ConstrainToCodebook = true;
+        var architecture = new NeuralNetworkArchitecture<double>(InputType.OneDimensional, NeuralNetworkTaskType.Regression, inputSize: 1, outputSize: 1) { RandomSeed = 3 };
+        using var model = new CSM<double>(architecture, options);
+        string message = Assert.Throws<InvalidOperationException>(() => model.Synthesize("Hello.")).Message;
+        Assert.Contains("LoadTokenizer", message);
+        Assert.Contains("tokenizer.json of meta-llama/Llama-3.2-1B", message);
+
+        using var loaded = SmallLlamaTokenizer.Load(new CSM<double>(architecture, options));
+        var ids = loaded.Tokenizer.Encode(" Hello there.");
+        Assert.Equal(loaded.TextFrames(" Hello there.", 7).Select(f => f.Text), model.TextFrames(ids, 7).Select(f => f.Text));
+        Assert.Contains("speaker 12", Assert.Throws<InvalidOperationException>(() => model.TextFrames(ids, 12)).Message);
+        var input = new Tensor<double>(new[] { ids.Length }, new Vector<double>(ids.Select(id => (double)id).ToArray()));
+        var audio = model.Predict(input).ToArray();
+        Assert.NotEmpty(audio);
+        Assert.Equal(loaded.Synthesize(" Hello there.").ToArray(), audio);
+        // A clone keeps the tokenizer.
+        using var clone = Assert.IsType<CSM<double>>(loaded.Clone());
+        Assert.Equal(audio, clone.Synthesize(" Hello there.").ToArray());
+    }
+
+    // An id's place in the file is what a model relies on; a file of another vocabulary is refused.
+    [Fact(Timeout = 120000)]
+    public async Task LoadTokenizer_RefusesATokenizerLargerThanTheVocabulary()
+    {
+        await Task.Yield();
+        var options = TinyOptions(Load("csm_reference.json"), 3);
+        options.VocabSize = 128256;
+        using var model = new CSM<double>(new NeuralNetworkArchitecture<double>(InputType.OneDimensional, NeuralNetworkTaskType.Regression,
+            inputSize: 1, outputSize: 1), options);
+        Assert.Throws<InvalidDataException>(() => model.LoadTokenizer(SmallLlamaTokenizer.OrpheusPath));
+    }
+
     // The fixture's conversion to transformers' names (its to_hf): torchtune modules renamed, query and key rows reordered
     // from interleaved pairs to halves, and the decoder's code table tied to the backbone's.
     private static Dictionary<string, double[]> TransformersState(Dictionary<string, int[]> shapes, int headDim)
@@ -192,7 +230,7 @@ public class CsmReferenceTests
         options.WatermarkModelPath = dir;
         var architecture = new NeuralNetworkArchitecture<double>(InputType.OneDimensional, NeuralNetworkTaskType.Regression, inputSize: 1, outputSize: 1);
         var model = new CSM<double>(architecture, options);
-        var frames = model.GenerateFrames(CSM<double>.TextFrames("Watermarked speech.", 0));
+        var frames = model.GenerateFrames(model.TextFrames(new[] { 9906, 1917 }, 0));
         Assert.True(frames.Count >= 60, $"only {frames.Count} frames were generated");
         var codes = new int[frames.Count, options.AudioCodebooks];
         for (int f = 0; f < frames.Count; f++)
@@ -238,10 +276,14 @@ public class CsmReferenceTests
             + "for the exam we had recently to be fair that was a more of a last minute scenario "
             + "but like yeah I'm trying to like yeah I noticed this yesterday that like Mondays I "
             + "sort of start the day with this not like a panic but like a";
-        var contextText = CSM<double>.TextFrames(Context, 0);
-        var targetText = CSM<double>.TextFrames("Hey how are you doing?", 0);
-        Assert.Equal(Ints(reference.GetProperty("context_text")), contextText.Select(f => f.Text).ToArray());
-        Assert.Equal(Ints(reference.GetProperty("target_text")), targetText.Select(f => f.Text).ToArray());
+        var contextText = Ints(reference.GetProperty("context_text")).Select(id => new CsmFrame(id, null)).ToList();
+        var targetText = Ints(reference.GetProperty("target_text")).Select(id => new CsmFrame(id, null)).ToList();
+        if (SmallLlamaTokenizer.ReleaseFile("csm/tokenizer.json") is { } tokenizer)
+        {
+            model.LoadTokenizer(tokenizer);
+            Assert.Equal(contextText.Select(f => f.Text), model.TextFrames(Context, 0).Select(f => f.Text));
+            Assert.Equal(targetText.Select(f => f.Text), model.TextFrames("Hey how are you doing?", 0).Select(f => f.Text));
+        }
 
         var codeRows = reference.GetProperty("codes").EnumerateArray().Select(Ints).ToArray();
         var codes = new int[codeRows.Length, options.AudioCodebooks];
@@ -256,6 +298,7 @@ public class CsmReferenceTests
         Close(Doubles(reference.GetProperty("logits0")), logits.Skip(logits.Length - vocab).ToArray(), 1e-9, "codebook-0 logits");
 
         var observed = new List<double[]>();
+        model.SampledLogits = observed.Add;
         var frames = model.GenerateFrames(prompt);
         model.SampledLogits = null;
         Assert.Equal(generated.Length, frames.Count);

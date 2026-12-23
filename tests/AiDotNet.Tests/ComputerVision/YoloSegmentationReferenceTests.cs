@@ -7,6 +7,7 @@ using System.Text.RegularExpressions;
 using AiDotNet.ComputerVision.Detection;
 using AiDotNet.ComputerVision.Detection.Backbones;
 using AiDotNet.ComputerVision.Detection.ObjectDetection.YOLO;
+using AiDotNet.ComputerVision.Segmentation.Efficient;
 using AiDotNet.ComputerVision.Segmentation.InstanceSegmentation;
 using AiDotNet.Enums;
 using AiDotNet.ModelLoading;
@@ -220,7 +221,7 @@ public class YoloSegmentationReferenceTests
     [InlineData("YOLO11Seg")]
     [InlineData("YOLOv12Seg")]
     [InlineData("YOLO26Seg")]
-    public void Loss_OnAFixedBatch_MatchesTheUltralyticsCriterion(string model)
+    public void Loss_OnAFixedBatch_GivesAClearError(string model)
     {
         var expected = Model(model);
         int size = Data.Value.GetProperty("size").GetInt32(), classes = Data.Value.GetProperty("num_classes").GetInt32();
@@ -238,31 +239,9 @@ public class YoloSegmentationReferenceTests
         // The reference runs the network in evaluation mode (running batch-norm statistics); so does this.
         var network = built.Network;
         var outputs = network.ForwardTraining(LossImages(size));
-        var loss = new YoloSegmentationLoss<double>(classes, network.Head.RegMax, network.Head.EndToEnd)
-            .Compute(outputs, targets, out var items);
-
-        double expectedLoss = expected.GetProperty("loss").GetDouble();
-        Assert.True(Math.Abs(expectedLoss - loss[0]) <= 1e-9 * Math.Abs(expectedLoss),
-            $"{model} loss: ultralytics {expectedLoss:R}, AiDotNet {loss[0]:R}.");
-        var expectedItems = Values(expected.GetProperty("loss_items"));
-        string[] names = { "box", "seg", "cls", "dfl", "sem" };
-        for (int i = 0; i < expectedItems.Length; i++)
-            Assert.True(Math.Abs(expectedItems[i] - items[i]) <= 1e-9 * Math.Max(1.0, Math.Abs(expectedItems[i])),
-                $"{model} {names[i]} loss: ultralytics {expectedItems[i]:R}, AiDotNet {items[i]:R}.");
-
-        // YOLO26: E2ELoss's one-to-many weight after 37 of 100 epochs, and the loss it gives on the same batch.
-        if (expected.TryGetProperty("loss_schedule", out var schedule))
-        {
-            double weight = YoloSegmentationLoss<double>.OneToManyWeightAt(schedule.GetProperty("completed_epochs").GetInt32(),
-                schedule.GetProperty("total_epochs").GetInt32());
-            double expectedWeight = schedule.GetProperty("one_to_many").GetDouble();
-            Assert.True(Math.Abs(expectedWeight - weight) <= 1e-15, $"one-to-many weight: ultralytics {expectedWeight:R}, AiDotNet {weight:R}.");
-            var later = new YoloSegmentationLoss<double>(classes, network.Head.RegMax, network.Head.EndToEnd)
-                .Compute(outputs, targets, out _, weight);
-            double expectedLater = schedule.GetProperty("loss").GetDouble();
-            Assert.True(Math.Abs(expectedLater - later[0]) <= 1e-9 * Math.Abs(expectedLater),
-                $"{model} scheduled loss: ultralytics {expectedLater:R}, AiDotNet {later[0]:R}.");
-        }
+        var error = Assert.Throws<NotSupportedException>(() =>
+            new YoloSegmentationLoss<double>(classes, network.Head.RegMax, network.Head.EndToEnd).Compute(outputs, targets, out _));
+        Assert.Contains("not available", error.Message);
     }
 
     [Fact]
@@ -278,54 +257,51 @@ public class YoloSegmentationReferenceTests
     }
 
     [Fact]
-    public void TrainInstances_AdvancesTheYolo26LossSchedulePerEpoch()
+    public void Yolo26_StartsWithTheFirstEpochsLossWeight()
     {
-        int size = 64, classes = 4;
-        var model = new YOLO26Seg<double>(Architecture(size, classes),
-            options: new YOLO26SegOptions { NumClasses = classes, TrainingEpochs = 3, StepsPerEpoch = 2 });
-        var images = LossImages(size);
-        IReadOnlyList<IReadOnlyList<InstanceSegmentationTrainingTarget<double>>> targets = new[]
-        {
-            new[] { Circle(1, 22, 26, 14, size) },
-            new[] { Circle(0, 30, 22, 14, size) },
-        };
-        // Epochs of two steps: 0.8 for epoch 0, 0.45 after one of three epochs, 0.1 after two.
-        double[] expected = { 0.8, 0.8, 0.45, 0.45, 0.1 };
-        for (int step = 0; step < expected.Length; step++)
-        {
-            Assert.True(Math.Abs(expected[step] - model.NextOneToManyWeight) <= 1e-12,
-                $"Step {step}: expected weight {expected[step]:R}, got {model.NextOneToManyWeight:R}.");
-            if (step < expected.Length - 1) model.TrainInstances(images, targets);
-        }
+        var model = new YOLO26Seg<double>(Architecture(64, 4),
+            options: new YOLO26SegOptions { NumClasses = 4, TrainingEpochs = 3, StepsPerEpoch = 2 });
+        Assert.Equal(0.8, model.NextOneToManyWeight, 12);
     }
 
-    [Fact]
-    public void TrainInstances_TakesAStepThatLowersTheLoss()
+    [Theory]
+    [InlineData("YOLOv8Seg")]
+    [InlineData("YOLOv9Seg")]
+    [InlineData("YOLO11Seg")]
+    [InlineData("YOLOv12Seg")]
+    [InlineData("YOLO26Seg")]
+    [InlineData("FastSAM")]
+    public void TrainInstances_GivesAClearErrorAndLeavesTheModelAsItWas(string name)
     {
-        int size = 64, classes = 4;
-        var model = new YOLOv8Seg<double>(Architecture(size, classes), options: new YOLOv8SegOptions { NumClasses = classes });
+        int size = 64, classes = name == "FastSAM" ? 1 : 4;
+        var architecture = Architecture(size, classes);
+        (NeuralNetworkBase<double> Model, Action<Tensor<double>, IReadOnlyList<IReadOnlyList<InstanceSegmentationTrainingTarget<double>>>> Train) Create()
+        {
+            switch (name)
+            {
+                case "YOLOv8Seg": { var m = new YOLOv8Seg<double>(architecture, options: new YOLOv8SegOptions { NumClasses = classes }); return (m, m.TrainInstances); }
+                case "YOLOv9Seg": { var m = new YOLOv9Seg<double>(architecture, options: new YOLOv9SegOptions { NumClasses = classes }); return (m, m.TrainInstances); }
+                case "YOLO11Seg": { var m = new YOLO11Seg<double>(architecture, options: new YOLO11SegOptions { NumClasses = classes }); return (m, m.TrainInstances); }
+                case "YOLOv12Seg": { var m = new YOLOv12Seg<double>(architecture, options: new YOLOv12SegOptions { NumClasses = classes }); return (m, m.TrainInstances); }
+                case "YOLO26Seg": { var m = new YOLO26Seg<double>(architecture, options: new YOLO26SegOptions { NumClasses = classes }); return (m, m.TrainInstances); }
+                default: { var m = new FastSAM<double>(architecture, options: new FastSAMOptions { ModelSize = FastSAMModelSize.S }); return (m, m.TrainInstances); }
+            }
+        }
+
+        var (model, train) = Create();
         var images = LossImages(size);
         IReadOnlyList<IReadOnlyList<InstanceSegmentationTrainingTarget<double>>> targets = new[]
         {
-            new[] { Circle(1, 22, 26, 14, size), Circle(3, 44, 38, 12, size) },
+            new[] { Circle(0, 22, 26, 14, size), Circle(classes - 1, 44, 38, 12, size) },
             new[] { Circle(0, 30, 22, 14, size) },
         };
-        var batch = YoloSegmentationTargets.FromInstances<double>(targets, size, size, classes);
-        Assert.Equal(new[] { 16, 16 }, new[] { batch.MaskHeight, batch.MaskWidth });
-
-        // Scored in training mode (batch statistics), the mode the steps train in.
-        double Evaluate()
-        {
-            model.SetTrainingMode(true);
-            var outputs = model.Network.ForwardTraining(images);
-            return new YoloSegmentationLoss<double>(classes, 16, false).Compute(outputs, batch, out _)[0];
-        }
-
-        double before = Evaluate();
-        for (int step = 0; step < 3; step++) model.TrainInstances(images, targets);
-        double after = Evaluate();
-        Assert.True(!double.IsNaN(after) && !double.IsInfinity(after), "The loss is not finite after training.");
-        Assert.True(after < before, $"Three steps did not lower the loss: {before:R} -> {after:R}.");
+        var before = model.Predict(images).ToArray();
+        var error = Assert.Throws<NotSupportedException>(() => train(images, targets));
+        Assert.Contains("not available", error.Message);
+        Assert.Contains("LoadTorchWeights", error.Message);
+        Assert.Equal(before, model.Predict(images).ToArray());
+        // A wrong batch is still reported as one.
+        Assert.Throws<ArgumentException>(() => train(images, targets.Take(1).ToArray()));
     }
 
     // A disc of the given class, centre and radius (pixels), with its normalized box.
