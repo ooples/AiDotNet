@@ -28,6 +28,7 @@ public class FoundationGradientClippingTests
     [InlineData(typeof(CCDM<double>), 0.0)]
     [InlineData(typeof(TOTEM<double>), 0.0)]
     [InlineData(typeof(VisionTS<double>), 0.0)]
+    [InlineData(typeof(TOTO<double>), 0.0)]
     [InlineData(typeof(TSDiff<double>), 0.5)]
     [InlineData(typeof(MOMENT<double>), 5.0)]
     [InlineData(typeof(FlowState<double>), 5.0)]
