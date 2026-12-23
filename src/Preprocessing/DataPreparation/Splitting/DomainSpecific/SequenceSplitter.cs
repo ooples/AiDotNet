@@ -37,12 +37,12 @@ public class SequenceSplitter<T> : DataSplitterBase<T>
     /// <param name="testSize">Proportion for test set. Default is 0.2 (20%).</param>
     /// <param name="sequenceColumn">Column index containing sequence IDs. Default is 0.</param>
     /// <param name="shuffle">Whether to shuffle sequences before splitting. Default is true.</param>
-    /// <param name="randomSeed">Random seed for reproducibility. Default is 42.</param>
+    /// <param name="randomSeed">Seed for repeatable splits, or null (the default) to draw a random one, which <see cref="DataSplitterBase{T}.UsedSeed"/> reports.</param>
     public SequenceSplitter(
         double testSize = 0.2,
         int sequenceColumn = 0,
         bool shuffle = true,
-        int randomSeed = 42)
+        int? randomSeed = null)
         : base(shuffle, randomSeed)
     {
         if (testSize <= 0 || testSize >= 1)

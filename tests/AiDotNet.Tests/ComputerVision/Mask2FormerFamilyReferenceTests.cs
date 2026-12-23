@@ -183,6 +183,39 @@ public class Mask2FormerFamilyReferenceTests
     }
 
     [Fact]
+    public void Mask2Former_EvaluatingTheObjectiveBetweenSteps_LeavesTheTrainingUnchanged()
+    {
+        // Swin with drop path 0.3: every training forward draws per-sample masks (the blocks' draw counters) and the
+        // set-prediction loss samples its mask points from the model's seeded generator. Evaluating the objective
+        // between steps draws both too, and must put them back, so the same seed trains to the same weights.
+        var configuration = Tiny(MultiScaleBackboneConfiguration.Swin(8, new[] { 1, 1, 2, 1 }, new[] { 1, 2, 2, 4 }, 2, Size, Size, 0.3));
+        Mask2Former<double> Build() => new Mask2Former<double>(Architecture(), options: new Mask2FormerOptions
+        {
+            NumClasses = Classes,
+            NumQueries = configuration.Queries,
+            ArchitectureOverride = configuration,
+            Seed = 7,
+        });
+        const int Steps = 3;
+        var plain = Build();
+        var evaluated = Build();
+        var objective = (AiDotNet.Interfaces.ITrainingObjectiveProvider<double>)evaluated;
+        var x = Image(3);
+        var y = Target();
+        for (int step = 0; step < Steps; step++)
+        {
+            plain.SetTrainingMode(true);
+            plain.Train(x, y);
+            evaluated.SetTrainingMode(true);
+            double value = objective.EvaluateTrainingObjective(x, y);
+            Assert.False(double.IsNaN(value) || double.IsInfinity(value), $"The objective at step {step} is {value}.");
+            evaluated.Train(x, y);
+        }
+
+        Assert.Equal(plain.GetParameters().ToArray(), evaluated.GetParameters().ToArray());
+    }
+
+    [Fact]
     public void Mask2Former_DeclaredObjective_WithAGivenLossFunction_IsTheStandardObjective()
     {
         var configuration = Tiny(TinySwin());
@@ -1313,6 +1346,21 @@ public class Mask2FormerFamilyReferenceTests
 
         var wrong = TinyDeva(DEVATrainingStage.TemporalPropagation);
         Assert.Throws<ArgumentException>(() => wrong.Train(Image(3), masks));
+    }
+    }
+
+    // Two builds at the same seed start from the same weights, the propagation model's nested key and value encoders
+    // included, and take the same propagation step.
+    [Fact]
+    public void DEVA_SameSeed_BuildsAndTrainsThePropagationModelIdentically()
+    {
+        var (frames, masks) = FramePair();
+        var first = TinyDeva(DEVATrainingStage.TemporalPropagation);
+        var second = TinyDeva(DEVATrainingStage.TemporalPropagation);
+        Assert.Equal(first.GetParameters().ToArray(), second.GetParameters().ToArray());
+        first.TrainPropagation(frames, masks);
+        second.TrainPropagation(frames, masks);
+        Assert.Equal(first.GetParameters().ToArray(), second.GetParameters().ToArray());
     }
 
     // Through the facade: the builder trains DEVA's propagation model on batched frame pairs [N, 2, C, H, W].
