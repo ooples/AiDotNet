@@ -61,7 +61,7 @@ public partial class SpectralClustering<T> : ClusteringBase<T>
 
     /// <inheritdoc/>
     public override ModelOptions GetOptions() => _options;
-    [AiDotNet.Attributes.Scratch] // declared in RegisterState, which leaves it out of shared files
+    [AiDotNet.Attributes.TrainingRows]
     private Matrix<T>? _embedding;
     [AiDotNet.Attributes.Scratch] // declared in RegisterState, which leaves it out of shared files
     private Matrix<T>? _affinityMatrix;
@@ -108,7 +108,6 @@ public partial class SpectralClustering<T> : ClusteringBase<T>
     protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
     {
         base.RegisterState(state);
-        state.Declare("SpectralClustering._embedding", () => WritesTrainingRows ? _embedding : null, value => _embedding = value);
         state.Declare("SpectralClustering._affinityMatrix", () => WritesTrainingRows ? AffinityMatrix : null, value => _affinityMatrix = value);
     }
 
@@ -350,6 +349,6 @@ public partial class SpectralClustering<T> : ClusteringBase<T>
         ValidateIsTrained();
 
         return (_embedding ?? throw new InvalidOperationException(
-            "The model has no embedding. Saved files leave it out unless SaveTrainingRows is set in the options before saving.")).Clone();
+            "The model has no embedding. Saved files leave it out unless SaveTrainingRows in the model's options, or ModelSaveOptions.IncludeTrainingData for a saved result, was set.")).Clone();
     }
 }

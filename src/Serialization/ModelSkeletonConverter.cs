@@ -66,8 +66,8 @@ internal sealed class ModelSkeletonConverter : JsonConverter
 
             return contract;
         }
-
-        private static bool IsFullModel(Type type) => type.GetInterfaces()
-            .Any(contract => contract.IsGenericType && contract.GetGenericTypeDefinition() == typeof(IFullModel<,,>));
     }
+
+    internal static bool IsFullModel(Type type) => type.GetInterfaces()
+        .Any(contract => contract.IsGenericType && contract.GetGenericTypeDefinition() == typeof(IFullModel<,,>));
 }

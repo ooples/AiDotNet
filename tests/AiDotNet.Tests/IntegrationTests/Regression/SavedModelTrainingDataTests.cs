@@ -1,9 +1,11 @@
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using AiDotNet.Clustering.Options;
 using AiDotNet.Clustering.Partitioning;
@@ -406,12 +408,18 @@ public class SavedModelTrainingDataTests
         return x;
     }
 
+    // The smallest, largest and middle target and the ends of the percentile intervals are values of single rows by
+    // definition, and the saved statistics keep them, so those entries are passed over.
     private static int[] TargetsFoundIn(string file)
     {
         var found = new System.Collections.Generic.List<int>();
+        var numbers = new HashSet<double>(JObject.Parse(file).Descendants().OfType<JValue>()
+            .Where(value => value.Type is JTokenType.Float or JTokenType.Integer
+                && !Regex.IsMatch(value.Path, @"\.(Min|Max|Median|FirstQuartile|ThirdQuartile)$|Interval"))
+            .Select(value => value.Value<double>()));
         for (int i = 0; i < Samples; i++)
         {
-            if (file.Contains(((long)TargetOf(i)).ToString(System.Globalization.CultureInfo.InvariantCulture)))
+            if (numbers.Contains(TargetOf(i)))
             {
                 found.Add(i);
             }

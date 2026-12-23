@@ -65,7 +65,7 @@ public partial class FuzzyCMeans<T> : ClusteringBase<T>, ITrainingNoticeSource
     /// <inheritdoc/>
     public override ModelOptions GetOptions() => _options;
     [AiDotNet.Attributes.FittedParameter]
-    [AiDotNet.Attributes.Scratch] // declared in RegisterState, which leaves it out of shared files
+    [AiDotNet.Attributes.TrainingRows]
     private Matrix<T> _membershipMatrix = new Matrix<T>(0, 0);
     private int _numIterations;
     private bool _notConverged;
@@ -90,11 +90,16 @@ public partial class FuzzyCMeans<T> : ClusteringBase<T>, ITrainingNoticeSource
     /// </summary>
     /// <remarks>
     /// Each row sums to 1. membershipMatrix[i, k] is the degree to which
-    /// point i belongs to cluster k. It is empty after loading from a file unless
+    /// point i belongs to cluster k. Reading it after loading from a file throws unless
     /// <see cref="ClusteringOptions{T}.SaveTrainingRows"/> was set, because rows can be worked out from their memberships and
     /// the centers; <see cref="PredictMembership"/> computes it again from the rows.
     /// </remarks>
-    public Matrix<T> MembershipMatrix => _membershipMatrix.Clone();
+    /// <exception cref="InvalidOperationException">The model was loaded from a file that leaves the memberships out.</exception>
+    public Matrix<T> MembershipMatrix => IsTrained && _membershipMatrix.Rows == 0
+        ? throw new InvalidOperationException(
+            "The model has no memberships. Saved files leave them out unless SaveTrainingRows in the model's options, or " +
+            "ModelSaveOptions.IncludeTrainingData for a saved result, was set. PredictMembership computes them for given rows.")
+        : _membershipMatrix.Clone();
 
     /// <summary>
     /// Gets how often the kept start updated the centers.
@@ -117,14 +122,6 @@ public partial class FuzzyCMeans<T> : ClusteringBase<T>, ITrainingNoticeSource
         var newInstance = (FuzzyCMeans<T>)CreateNewInstance();
         newInstance.SetParameters(parameters);
         return newInstance;
-    }
-
-    /// <inheritdoc />
-    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
-    {
-        base.RegisterState(state);
-        state.Declare(
-            "FuzzyCMeans._membershipMatrix", () => WritesTrainingRows ? _membershipMatrix : null, value => _membershipMatrix = value ?? new Matrix<T>(0, 0));
     }
 
     /// <inheritdoc />

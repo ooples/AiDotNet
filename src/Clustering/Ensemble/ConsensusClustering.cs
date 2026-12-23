@@ -44,8 +44,8 @@ namespace AiDotNet.Clustering.Ensemble;
 /// - Less sensitive to initialization
 /// - Can combine different algorithms
 /// </para>
-/// <para><b>Privacy:</b> a saved file leaves the training rows out unless
-/// <see cref="ClusteringOptions{T}.SaveTrainingRows"/> is set. Without them, a loaded model labels a training row by its
+/// <para><b>Privacy:</b> a saved file leaves the training rows out, unless a result
+/// is saved with <see cref="AiDotNet.Models.Options.ModelSaveOptions.IncludeTrainingData"/>. Without them, a loaded model labels a training row by its
 /// rule for new rows, which may differ from the row's label in <see cref="ClusteringBase{T}.Labels"/>. The center of a cluster with one row is that row.</para>
 /// </remarks>
 /// <example>

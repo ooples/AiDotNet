@@ -36,6 +36,9 @@ namespace AiDotNet.AnomalyDetection.DistanceBased;
 /// - Contamination: 0.1 (10%)
 /// </para>
 /// <para>
+/// A saved file contains the support vectors, which are training rows, because predictions compare new rows with them.
+/// </para>
+/// <para>
 /// Reference: Schölkopf, B., et al. (2001). "Estimating the Support of a High-Dimensional Distribution."
 /// </para>
 /// </remarks>

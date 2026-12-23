@@ -436,6 +436,51 @@ public sealed class ModelStateRegistry<T>
         // instance's previous value for state the checkpoint does not carry. Runs before every other commit of the
         // phase that restores the entry, so migrations see the payload's state rather than the instance's.
         public Action? ResetWhenAbsent;
+        // Training rows can be read from it: written only when the caller asks for the training data.
+        public bool HoldsTrainingRows;
+
+        // Whether the current write leaves the entry out.
+        public bool IsLeftOut => ReadOnly || (HoldsTrainingRows && !AiDotNet.Helpers.SavedTrainingRows.Included);
+    }
+
+    /// <summary>
+    /// Whether the current write leaves out the training rows of a slot in the parameter vector.
+    /// </summary>
+    /// <param name="stableId">The slot's identity: the declaring type's full name, "::" and the member.</param>
+    internal bool LeavesOutParameterSlot(string stableId)
+    {
+        int separator = stableId.IndexOf("::", StringComparison.Ordinal);
+        if (separator < 0) return false;
+
+        // Entries are named "Type.member", without the namespace and type arguments and without a slot's inner path.
+        string type = stableId.Substring(0, separator);
+        int arguments = type.IndexOf('<');
+        if (arguments >= 0) type = type.Substring(0, arguments);
+        string member = stableId.Substring(separator + 2);
+        int inner = member.IndexOf('/');
+        if (inner >= 0) member = member.Substring(0, inner);
+        string name = type.Substring(type.LastIndexOf('.') + 1) + "." + member;
+
+        return _entries.Exists(entry => entry.HoldsTrainingRows && entry.IsLeftOut
+            && string.Equals(entry.Name, name, StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// Writes an already-declared entry only when the training data is asked for, because training rows can be read
+    /// from it. Payloads that carry it keep restoring it. Emitted by the state generator for members marked
+    /// <see cref="AiDotNet.Attributes.TrainingRowsAttribute"/>.
+    /// </summary>
+    /// <param name="name">The name the entry was declared under.</param>
+    internal void LeaveOutOfFiles(string name)
+    {
+        foreach (var entry in _entries)
+        {
+            if (!string.Equals(entry.Name, name, StringComparison.Ordinal)) continue;
+            entry.HoldsTrainingRows = true;
+            return;
+        }
+
+        throw new ArgumentException($"State '{name}' is not declared on this model.", nameof(name));
     }
 
     /// <summary>
@@ -3221,13 +3266,13 @@ public sealed class ModelStateRegistry<T>
         int written = 0;
         foreach (var entry in _entries)
         {
-            if (!entry.ReadOnly) written++;
+            if (!entry.IsLeftOut) written++;
         }
         writer.Write(written);
 
         foreach (var entry in _entries)
         {
-            if (entry.ReadOnly) continue;
+            if (entry.IsLeftOut) continue;
             writer.Write(entry.Name);
 
             using var buffer = new MemoryStream();
@@ -3373,7 +3418,7 @@ public sealed class ModelStateRegistry<T>
         }
 
         hasFallibleCommit = commits.Exists(commit => commit.Target is FallibleCommit);
-        isComplete = _entries.TrueForAll(entry => entry.ReadOnly || present.Contains(entry.Name));
+        isComplete = _entries.TrueForAll(entry => entry.ReadOnly || entry.HoldsTrainingRows || present.Contains(entry.Name));
         return () =>
         {
             foreach (var commit in commits) commit();

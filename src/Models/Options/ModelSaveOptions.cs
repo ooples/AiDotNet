@@ -44,6 +44,7 @@ public class ModelSaveOptions : ModelOptions
         : base(other ?? throw new ArgumentNullException(nameof(other)))
     {
         IncludeTrainingData = other.IncludeTrainingData;
+        MaxRowsForDynamicTimeWarping = other.MaxRowsForDynamicTimeWarping;
     }
 
     /// <summary>
@@ -69,4 +70,32 @@ public class ModelSaveOptions : ModelOptions
     /// training run later and look at exactly what it was trained and tested on.</para>
     /// </remarks>
     public bool IncludeTrainingData { get; set; }
+
+    private int _maxRowsForDynamicTimeWarping = AiDotNet.Statistics.PairwiseStatisticLimit.Default;
+
+    /// <summary>
+    /// Gets or sets up to how many rows a save calculates the dynamic time warping distance between the targets and the
+    /// predictions, if nobody has read it before.
+    /// </summary>
+    /// <value>
+    /// The default is 2000 rows per dataset. 0 saves the distance only if it was read before; <see cref="int.MaxValue"/>
+    /// always calculates it.
+    /// </value>
+    /// <remarks>
+    /// <para>
+    /// This distance is the only statistic whose cost grows with the square of the number of rows: 100,000 rows take
+    /// 2,500 times as long as 2,000. When a file does not have it, reading it from the loaded result throws an
+    /// <see cref="InvalidOperationException"/> that names this setting. All other statistics are always saved.
+    /// </para>
+    /// <para><b>For Beginners:</b> Leave this as it is unless you want this one statistic from a saved result with
+    /// many rows, and can wait longer for the save.</para>
+    /// </remarks>
+    /// <exception cref="ArgumentOutOfRangeException">The value is negative.</exception>
+    public int MaxRowsForDynamicTimeWarping
+    {
+        get => _maxRowsForDynamicTimeWarping;
+        set => _maxRowsForDynamicTimeWarping = value >= 0
+            ? value
+            : throw new ArgumentOutOfRangeException(nameof(value), value, "The number of rows cannot be negative.");
+    }
 }

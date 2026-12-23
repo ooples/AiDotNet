@@ -69,7 +69,7 @@ public partial class AgglomerativeClustering<T> : ClusteringBase<T>
 
     /// <inheritdoc/>
     public override ModelOptions GetOptions() => _options;
-    [AiDotNet.Attributes.Scratch] // declared in RegisterState, which leaves it out of shared files
+    [AiDotNet.Attributes.TrainingRows]
     private List<(int Cluster1, int Cluster2, T Distance, int Size)>? _dendrogram;
 
     /// <summary>
@@ -115,8 +115,6 @@ public partial class AgglomerativeClustering<T> : ClusteringBase<T>
     protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
     {
         base.RegisterState(state);
-        state.DeclareObject<List<(int Cluster1, int Cluster2, T Distance, int Size)>>(
-            "AgglomerativeClustering._dendrogram", () => WritesTrainingRows ? _dendrogram : null, value => _dendrogram = value);
         FitSeed.Declare(state, nameof(ConnectedComponents), () => ConnectedComponents, count => ConnectedComponents = count);
     }
 
@@ -337,7 +335,7 @@ public partial class AgglomerativeClustering<T> : ClusteringBase<T>
         if (_dendrogram is null || Labels is null)
         {
             throw new InvalidOperationException(
-                "The model has no dendrogram. Saved files leave it out unless SaveTrainingRows is set in the options before saving.");
+                "The model has no dendrogram. Saved files leave it out unless SaveTrainingRows in the model's options, or ModelSaveOptions.IncludeTrainingData for a saved result, was set.");
         }
 
         int n = Labels.Length;

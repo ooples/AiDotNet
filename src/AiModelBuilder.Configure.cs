@@ -1501,11 +1501,32 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         }
     }
 
+    // The built model could not repeat the loader's transform on new rows, so its predictions would be wrong.
+    private void RefuseTransformedDataLoader()
+    {
+        if (_dataLoader is not Data.Loaders.TransformedDataLoader<T>) return;
+        throw new NotSupportedException(
+            "BuildAsync does not support a TransformedDataLoader, because the built model would not apply its transform to " +
+            $"new rows. Pass the loader it wraps to {nameof(ConfigureDataLoader)} and configure the preparation with " +
+            $"{nameof(ConfigurePreprocessing)}: that applies to the training rows and to every new row in Predict.");
+    }
+
+    // No error: a caller may already transform new images.
+    private void NoteTransformedImages(AiModelResult<T, TInput, TOutput> result)
+    {
+        if (_dataLoader is not Data.Vision.ImageClassificationDataset<T> { HasTransform: true }) return;
+        const string notice = "The model was trained on images that the transform of the ImageClassificationDataset changed. " +
+            "Predict does not apply it: give new images the same transform first.";
+        result.GetModelMetadata().SetProperty("NewInputsNotice", notice);
+        Console.WriteLine($"[AiDotNet] Warning: {notice}");
+    }
+
     private async Task<AiModelResult<T, TInput, TOutput>> BuildCoreAsync(CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (_dataLoader is not IStreamingDataLoader<T, TInput, TOutput>)
             ThrowIfStreamingTrainingConfigured("BuildAsync without a streaming data loader");
+        RefuseTransformedDataLoader();
         ResetPerBuildRobustnessState();
 
         // Propagate the builder's license key to ModelPersistenceGuard so it can
@@ -1584,6 +1605,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         if (_model is Interfaces.ISelfSupervisedModel)
         {
             result = await BuildSelfSupervisedInternalAsync(cancellationToken).ConfigureAwait(false);
+            NoteTransformedImages(result);
             await RunBenchmarksIfConfiguredAsync(result).ConfigureAwait(false);
             return result;
         }
@@ -1605,6 +1627,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
             // Delegate to the internal supervised training method
             result = await BuildSupervisedInternalAsync(features, labels, cancellationToken).ConfigureAwait(false);
+            NoteTransformedImages(result);
             await RunBenchmarksIfConfiguredAsync(result).ConfigureAwait(false);
             return result;
         }

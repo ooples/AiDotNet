@@ -463,6 +463,22 @@ public class ModelStateGenerator : IIncrementalGenerator
                 call = $"{call} state.RequiredInPayload(\"{type.Name}.{member.Name}\");";
             }
 
+            // [TrainingRows]: written only when the caller asks for the training data. Loading a file without it into a
+            // fitted instance clears the member, so the instance never keeps the rows of another fit.
+            if (member.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == "AiDotNet.Attributes.TrainingRowsAttribute"))
+            {
+                call = $"{call} state.LeaveOutOfFiles(\"{type.Name}.{member.Name}\");";
+                if (memberType.IsReferenceType && memberType.NullableAnnotation == NullableAnnotation.Annotated)
+                {
+                    call = $"{call} state.ResetWhenAbsent(\"{type.Name}.{member.Name}\", () => {member.Name} = null);";
+                }
+                else if (member is not IFieldSymbol { IsReadOnly: true }
+                    && memberType is INamedTypeSymbol { Name: "Matrix" or "Vector", TypeArguments.Length: 1 })
+                {
+                    call = $"{call} state.ResetWhenAbsent(\"{type.Name}.{member.Name}\", () => {member.Name} = {memberType.ToDisplayString()}.Empty());";
+                }
+            }
+
             members.Add((member.Name, call));
             hasExplicitState |= annotated;
         }

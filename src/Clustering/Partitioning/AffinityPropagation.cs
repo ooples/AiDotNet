@@ -70,7 +70,7 @@ public partial class AffinityPropagation<T> : ClusteringBase<T>, ITrainingNotice
     /// <inheritdoc/>
     public override ModelOptions GetOptions() => _options;
     private int[]? _exemplarIndices;
-    [AiDotNet.Attributes.Scratch] // declared in RegisterState, which leaves it out of shared files
+    [AiDotNet.Attributes.TrainingRows]
     private Matrix<T>? _similarityMatrix;
 
     // A file without it is from a version that standardized the rows: its exemplars do not fit rows in their own units.
@@ -124,13 +124,6 @@ public partial class AffinityPropagation<T> : ClusteringBase<T>, ITrainingNotice
 
     /// <inheritdoc />
     private protected override bool ColumnsAreFeatures => _options.AffinityType != AffinityPropagationAffinityType.Precomputed;
-
-    /// <inheritdoc />
-    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
-    {
-        base.RegisterState(state);
-        state.Declare("AffinityPropagation._similarityMatrix", () => WritesTrainingRows ? _similarityMatrix : null, value => _similarityMatrix = value);
-    }
 
     /// <inheritdoc />
     public override void Train(Matrix<T> x, Vector<T> y)

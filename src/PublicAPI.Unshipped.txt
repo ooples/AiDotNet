@@ -30599,6 +30599,8 @@ AiDotNet.Clustering.Options.SOMOptions<T>.NumClusters.get -> int?
 AiDotNet.Clustering.Options.SOMOptions<T>.NumClusters.set -> void
 AiDotNet.Clustering.Partitioning.FuzzyCMeans<T>.NumIterations.get -> int
 AiDotNet.Clustering.Partitioning.FuzzyCMeans<T>.PartitionCoefficient.get -> double
+AiDotNet.Models.Options.ModelSaveOptions.MaxRowsForDynamicTimeWarping.get -> int
+AiDotNet.Models.Options.ModelSaveOptions.MaxRowsForDynamicTimeWarping.set -> void
 AiDotNet.Models.Options.KnowledgeDistillationOptions<T, TInput, TOutput>.AttentionWeightSchedule.get -> AiDotNet.LearningRateSchedulers.ILearningRateScheduler?
 AiDotNet.Models.Options.KnowledgeDistillationOptions<T, TInput, TOutput>.AttentionWeightSchedule.set -> void
 AiDotNet.Models.Options.OptimizationAlgorithmOptions<T, TInput, TOutput>.EarlyStoppingMinDelta.get -> double

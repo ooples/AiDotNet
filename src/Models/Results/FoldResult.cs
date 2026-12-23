@@ -151,6 +151,11 @@ public class FoldResult<T, TInput, TOutput>
         _validationIndices = SavedRows<int[]?>.LeftOut(null);
     }
 
+    /// <summary>What the fold learned to prepare its rows with. <see cref="Model"/> expects features prepared by it.</summary>
+    /// <remarks>It holds the fold's training rows, so it is never saved, and <see cref="WithoutRows"/> leaves it out.</remarks>
+    [JsonIgnore]
+    internal AiDotNet.CrossValidators.PreparedFold<T, TInput, TOutput>? Preparation { get; set; }
+
     /// <summary>
     /// Gets the clustering quality metrics for this fold, if applicable.
     /// </summary>

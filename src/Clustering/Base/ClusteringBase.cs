@@ -381,7 +381,10 @@ public abstract partial class ClusteringBase<T> : IClustering<T>, IConfigurableM
         var modelMetadata = GetModelMetadata();
         modelMetadata.ModelData = Encoding.UTF8.GetBytes(JsonConvert.SerializeObject(modelData));
 
-        return AiDotNet.Models.ModelStateEnvelope.AppendOwned(DeclaredState, Encoding.UTF8.GetBytes(JsonConvert.SerializeObject(modelMetadata)));
+        using (SavedTrainingRows.Include(Options.SaveTrainingRows))
+        {
+            return AiDotNet.Models.ModelStateEnvelope.AppendOwned(DeclaredState, Encoding.UTF8.GetBytes(JsonConvert.SerializeObject(modelMetadata)));
+        }
     }
 
     /// <inheritdoc/>
