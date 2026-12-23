@@ -314,6 +314,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     {
         _trainingCore.ConfigureModel(model);
         _model = _trainingCore.Model;
+        _unusedModel = _model;
         // A hand-supplied model has no config; stop ids from an earlier ConfigureModel(PretrainedSource) don't apply.
         _generationStopTokenIds = Array.Empty<int>();
         return this;
@@ -1465,6 +1466,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     /// </remarks>
     public Task<AiModelResult<T, TInput, TOutput>> BuildAsync(CancellationToken cancellationToken)
     {
+        _unusedModel = null;
         // The build applies its compilation settings to the threads it runs on. The calling thread gets back what it
         // had once the build hands back its task (the part of the build that runs on it has finished by then), so a
         // later, unrelated model on this thread is not left with this build's settings. The built model keeps them.
@@ -3081,6 +3083,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     /// <b>For Beginners:</b> This method lets you load a model that you previously saved using the SaveModel method.
     /// Once loaded, you can immediately use the model to make predictions without having to train it again.
     ///
+    /// A network is built again the way it was constructed. When it was given something a file cannot hold, build it in
+    /// code and pass it to <c>ConfigureModel</c> first: a configured model of the saved type is restored in place.
+    ///
     /// <b>Design Note:</b> SaveModel requires the model to implement <c>IModelSerializer</c> for encrypted saves,
     /// while LoadModel auto-detects the model type from the AIMF header via <c>ModelTypeRegistry</c>.
     /// This asymmetry is intentional: the save path needs the serializer to produce bytes,
@@ -3147,12 +3152,15 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         }
 
         byte[] data = File.ReadAllBytes(filePath);
+        // A model configured for this load supplies what a file cannot hold (a custom loss, a tokenizer, an encoder).
+        var configured = _unusedModel as IModelSerializer;
+        _unusedModel = null;
         IModelSerializer model;
         using (ModelPersistenceGuard.InternalOperation())
         {
             try
             {
-                model = ModelLoader.LoadFromBytes<T>(data, resolvedKey, decryptionToken);
+                model = ModelLoader.LoadFromBytes<T>(data, resolvedKey, decryptionToken, configured);
             }
             catch (System.Security.Cryptography.CryptographicException) when (resolvedKey is not null)
             {
@@ -3161,7 +3169,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 string trialKey = GenerateTrialEncryptionKey();
                 if (trialKey != resolvedKey)
                 {
-                    model = ModelLoader.LoadFromBytes<T>(data, trialKey);
+                    model = ModelLoader.LoadFromBytes<T>(data, trialKey, decryptionToken: null, configured);
                 }
                 else
                 {

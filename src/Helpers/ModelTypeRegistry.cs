@@ -228,6 +228,31 @@ internal static class ModelTypeRegistry
     }
 
     /// <summary>
+    /// Creates the instance a saved payload is restored into: a network the way its file says it was constructed,
+    /// anything else as <see cref="CreateInstance{T}(Type)"/> does.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">The network was built with something a file cannot hold.</exception>
+    public static IModelSerializer CreateInstance<T>(Type openGenericType, Stream payload)
+    {
+        if (openGenericType is null) throw new ArgumentNullException(nameof(openGenericType));
+        if (payload is null) throw new ArgumentNullException(nameof(payload));
+
+        var type = openGenericType.IsGenericTypeDefinition && openGenericType.GetGenericArguments().Length == 1
+            ? openGenericType.MakeGenericType(typeof(T))
+            : openGenericType;
+        if (!typeof(AiDotNet.NeuralNetworks.NeuralNetworkBase<T>).IsAssignableFrom(type)
+            || Factories.ContainsKey(openGenericType.Name)
+            || AiDotNet.Models.ModelStateEnvelope.FindEntry(payload, AiDotNet.Models.ModelStateEnvelope.ConstructionEntry) is not { } record)
+        {
+            return CreateInstance<T>(openGenericType);
+        }
+
+        using var buffer = new MemoryStream(record);
+        using var reader = new BinaryReader(buffer);
+        return (IModelSerializer?)AiDotNet.Models.CloneEngine.ReadConstruction(reader, type) ?? CreateInstance<T>(openGenericType);
+    }
+
+    /// <summary>
     /// Creates an instance of the given model type, closing the generic with the specified numeric type T.
     /// </summary>
     /// <typeparam name="T">The numeric type to use (e.g., double, float).</typeparam>

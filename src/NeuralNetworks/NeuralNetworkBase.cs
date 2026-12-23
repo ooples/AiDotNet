@@ -102,6 +102,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                 _declaredStateRegistered = true;
                 RegisterGeneratedState(_declaredState);
                 RegisterState(_declaredState);
+                _declaredState.DeclareConstruction(this);
             }
             return _declaredState;
         }

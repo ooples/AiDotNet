@@ -2,6 +2,7 @@ using System;
 using System.Linq;
 using System.Threading.Tasks;
 using AiDotNet.Models.Options;
+using AiDotNet.Models.Results;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.Optimizers;
 using AiDotNet.Tensors.LinearAlgebra;
@@ -52,7 +53,8 @@ public class AudioModelsThroughTheBuilderTests
         var y = name == "PyAnnote"
             ? Filled(new[] { clips, untrained.Shape[1], 3 }, i => i % 3 == 0 ? 1 : 0)
             : Filled(untrained.Shape.ToArray(), i => i % 2);
-        var result = await new AiModelBuilder<double, Tensor<double>, Tensor<double>>()
+        var builder = new AiModelBuilder<double, Tensor<double>, Tensor<double>>();
+        var result = await builder
             .ConfigureModel(model)
             .ConfigureDataLoader(AiDotNet.Data.Loaders.DataLoaders.FromTensors(x, y))
             .ConfigureOptimizer(new AdamWOptimizer<double, Tensor<double>, Tensor<double>>(model,
@@ -72,5 +74,39 @@ public class AudioModelsThroughTheBuilderTests
         Assert.Equal(direct.ToArray(), restored.Predict(x).ToArray());
         using var clone = (NeuralNetworkBase<double>)built.DeepCopy();
         Assert.Equal(direct.ToArray(), clone.Predict(x).ToArray());
+
+        string path = System.IO.Path.Combine(System.IO.Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".aimodel");
+        try
+        {
+            result.SaveModel(path);
+            var fromFactory = AiModelResult<double, Tensor<double>, Tensor<double>>.LoadModel(path, _ => Create(name, 9));
+            AssertSame(trained, fromFactory.Predict(x));
+
+            var alone = new AiModelResult<double, Tensor<double>, Tensor<double>>();
+            alone.LoadFromFile(path);
+            Assert.IsType(built.GetType(), alone.Model);
+            AssertSame(trained, alone.Predict(x));
+
+            new AiModelBuilder<double, Tensor<double>, Tensor<double>>().SaveModel(result, path);
+            AssertSame(direct, new AiModelBuilder<double, Tensor<double>, Tensor<double>>().LoadModel(path).Predict(x));
+
+            // The builder that trained the model must not restore the file over it: the result still predicts with it.
+            Assert.NotSame(built, builder.LoadModel(path).Model);
+
+            using var configured = Create(name, 9);
+            var intoConfigured = new AiModelBuilder<double, Tensor<double>, Tensor<double>>().ConfigureModel(configured).LoadModel(path);
+            Assert.Same(configured, intoConfigured.Model);
+            AssertSame(direct, intoConfigured.Predict(x));
+        }
+        finally
+        {
+            System.IO.File.Delete(path);
+        }
+    }
+
+    private static void AssertSame(Tensor<double> expected, Tensor<double> actual)
+    {
+        Assert.Equal(expected.Shape.ToArray(), actual.Shape.ToArray());
+        for (int i = 0; i < expected.Length; i++) Assert.Equal(expected.GetFlat(i), actual.GetFlat(i), 10);
     }
 }
