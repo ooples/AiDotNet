@@ -164,6 +164,7 @@ class-embedding table.
 | `maddpg_reference.py` | `ReinforcementLearning/ReferenceData/maddpg_reference.json` | four MADDPG updates of three agents, with continuous and with Gumbel-softmax actions, written from the paper and the authors' settings in PyTorch |
 | `decision_transformer_reference.py` | `ReinforcementLearning/ReferenceData/decision_transformer_reference.json` | four updates and an evaluation episode of transformers 4.52.1's `DecisionTransformerModel`, with continuous and with discrete actions |
 | `dreamer_reference.py` | `ReinforcementLearning/ReferenceData/dreamer_reference.json` | three Dreamer updates and two acted episodes, with and without the discount model, written from the paper in PyTorch |
+| `world_models_reference.py` | `ReinforcementLearning/ReferenceData/world_models_reference.json` | World Models: updates of V and M, dreams and an acted episode, with dense and with convolutional layers, written from the paper in PyTorch |
 
 ```
 python -I tools/reference-data/pidnet_vmamba_reference.py          # verify; add --write to regenerate

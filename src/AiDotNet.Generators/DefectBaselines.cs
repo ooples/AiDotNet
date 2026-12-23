@@ -1152,7 +1152,6 @@ internal static class DefectBaselines
             "global::AiDotNet.ReinforcementLearning.Agents.SAC.SACAgent<T>",
             "global::AiDotNet.ReinforcementLearning.Agents.TD3.TD3Agent<T>",
             "global::AiDotNet.ReinforcementLearning.Agents.TRPO.TRPOAgent<T>",
-            "global::AiDotNet.ReinforcementLearning.Agents.WorldModels.WorldModelsAgent<T>",
             "global::AiDotNet.Safety.Adversarial.AdversarialImageEvaluator<T>",
             "global::AiDotNet.Safety.Audio.AcousticToxicityDetector<T>",
             "global::AiDotNet.Safety.Audio.MaskingVoiceProtector<T>",

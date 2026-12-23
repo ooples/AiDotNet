@@ -1204,7 +1204,6 @@ internal static class OptionsFidelityBaselines
             "AiDotNet.Models.Options.Wav2Vec2ModelOptions",
             "AiDotNet.Models.Options.WaveNetOptions<T>",
             "AiDotNet.Models.Options.WeightedRegressionOptions<T>",
-            "AiDotNet.Models.Options.WorldModelsOptions<T>",
             "AiDotNet.Models.Options.YingLongOptions<T>",
             "AiDotNet.NER.Options.BiLSTMCRFOptions",
             "AiDotNet.NER.Options.CNNBiLSTMCRFOptions",

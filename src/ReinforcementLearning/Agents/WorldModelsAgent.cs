@@ -2,6 +2,9 @@ using AiDotNet.ActivationFunctions;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
+using AiDotNet.Initialization;
+using AiDotNet.Interfaces;
+using AiDotNet.LearningRateSchedulers;
 using AiDotNet.LinearAlgebra;
 using AiDotNet.LossFunctions;
 using AiDotNet.Models;
@@ -43,7 +46,8 @@ public sealed class WorldModelsTrainingCycle
     /// <summary>Gets or sets whether the current stage's epoch order has been drawn.</summary>
     public bool StagePrepared { get; set; }
 
-    /// <summary>Gets or sets the shuffled replay slots (Vision) or window starts (Memory) of the current epoch.</summary>
+    /// <summary>Gets or sets the replay slots of the current epoch, shuffled (Vision), or of its window starts (Memory), or of the
+    /// states dreams start from (Controller).</summary>
     public List<int> EpochOrder { get; set; } = new List<int>();
 
     /// <summary>Gets or sets the position in <see cref="EpochOrder"/> of the next batch.</summary>
@@ -64,7 +68,9 @@ public sealed class WorldModelsTrainingCycle
 /// <remarks>
 /// <para>
 /// V encodes an observation x into q(z|x) = N(mu, diag(exp(logvar))) and decodes z back, trained on
-/// ||x - D(z)||^2 + VAEBeta * KL(q(z|x) || N(0, I)) (appendix, "Variational Autoencoder"). M is an LSTM stack
+/// ||x - D(z)||^2 + VAEBeta * max(KL(q(z|x) || N(0, I)), VAEFreeNats * LatentSize) (appendix, "Variational
+/// Autoencoder"). For images V is the paper's convolutional network; for other observations it has dense layers
+/// (<see cref="WorldModelsOptions{T}.VisionNetwork"/>). M is an LSTM stack
 /// whose output parameterises, for every latent dimension, a mixture of NumMixtures Gaussians over z_{t+1}, plus
 /// the reward and the episode-end flag: P(z_{t+1}, r_{t+1}, d_{t+1} | a_t, z_t, h_t) (sections "MDN-RNN (M) Model"
 /// and "Iterative Training Procedure"). C is a_t = tanh(W_c [z_t h_t] + b_c), optionally with hidden tanh layers
@@ -81,14 +87,17 @@ public sealed class WorldModelsTrainingCycle
 /// Memory.</description></item>
 /// <item><description><b>Memory</b>: one optimizer step of M (BPTT through the LSTM) on the next BatchSize sequence
 /// windows of the current epoch, each at most RNNSequenceLength long and never crossing an episode end; inputs
-/// are z sampled afresh from V's posterior on every step, as the paper does to avoid overfitting a single sample.
+/// are z sampled afresh from V's posterior on every step, as the paper does to avoid overfitting a single sample, and
+/// each step's target is the very z that is the next step's input.
 /// After RNNEpochs passes, the stage moves to Controller.</description></item>
 /// <item><description><b>Controller</b>: one CMA-ES generation of ControllerPopulationSize candidates, each scored
 /// by the mean cumulative predicted reward of ControllerEvaluationRollouts dream rollouts of up to RolloutLength
-/// steps, started from V's encodings of stored observations; the controller becomes the search distribution's
+/// steps, started from V's encodings of the first states of stored episodes; the controller becomes the search distribution's
 /// mean. No external environment is needed. The search state persists across calls (and through Clone and
 /// serialization); after ControllerGenerations generations the cycle restarts at Vision.</description></item>
 /// </list>
+/// Until the controller has evolved once, training actions are random, the paper's way of collecting the first data,
+/// unless <see cref="OffPolicyAgentOptions{T}.RandomWarmupActions"/> is off.
 /// The returned value is the loss of the unit just run: the VAE loss, the MDN-RNN loss, or the negated mean dream
 /// return of the generation's candidates.
 /// </para>
@@ -109,7 +118,7 @@ public sealed class WorldModelsTrainingCycle
 /// // Create a World Models agent that learns in its own dreams
 /// var options = new WorldModelsOptions&lt;double&gt;
 /// {
-///     ObservationWidth = 8, ObservationHeight = 1, ObservationChannels = 1,
+///     VisionNetwork = WorldModelsVisionNetwork.Dense, StateSize = 8,
 ///     ActionSize = 2, LatentSize = 4, RNNHiddenSize = 16
 /// };
 /// var agent = new WorldModelsAgent&lt;double&gt;(options);
@@ -128,411 +137,386 @@ public sealed class WorldModelsTrainingCycle
     "https://arxiv.org/abs/1803.10122",
     Year = 2018,
     Authors = "Ha, D. & Schmidhuber, J.")]
-public partial class WorldModelsAgent<T> : DeepReinforcementLearningAgentBase<T>
+public partial class WorldModelsAgent<T> : OffPolicyAgentBase<T>
 {
+    // How many observations V encodes at a time when it encodes a whole data set.
+    private const int EncodingBatch = 256;
 
-    /// <inheritdoc />
-    /// <remarks>Every network this agent owns, in the order Networks yields them: V's encoder, V's decoder,
-    /// M.</remarks>
-    protected override void RegisterComponents()
-    {
-        foreach (var network in Networks) RegisterParameterComponent(network);
-    }
     private readonly WorldModelsOptions<T> _options;
 
-    // V: VAE for spatial compression
+    // V: observation -> (mean, log variance) of z, and z -> observation.
     private readonly NeuralNetwork<T> _vaeEncoder;
     private readonly NeuralNetwork<T> _vaeDecoder;
 
-    // M: MDN-RNN — the LSTM stack and its mixture-density head, also kept individually so a dream can step them
-    // one time step at a time from a carried (h, c) state.
+    // M: the LSTM stack and its mixture head, also kept one by one because a dream steps them through time.
     private readonly NeuralNetwork<T> _mdnRnn;
     private readonly List<LSTMLayer<T>> _lstmLayers;
     private readonly DenseLayer<T> _mdnHead;
 
-    // M's recurrent state while acting in the real environment, one (h, c) pair per LSTM layer, and the top
-    // layer's h that C reads.
-    [AiDotNet.Attributes.Scratch]
-    private Tensor<T>?[] _hiddenStates;
-    [AiDotNet.Attributes.Scratch]
-    private Tensor<T>?[] _cellStates;
-    [AiDotNet.Attributes.Scratch]
-    private Tensor<T> _controllerMemory;
-
-    // C: the controller's weights and biases, flattened layer by layer (W row-major [in, out], then b).
-    [AiDotNet.Attributes.FittedParameter]
+    // C: the weights and biases, layer after layer (W row-major [in, out], then b).
+    [FittedParameter]
     private Vector<T> _controllerParameters;
     private readonly int[] _controllerLayerSizes;
+    private bool _controllerReady;
 
-    private UniformReplayBuffer<T, Vector<T>, Vector<T>> _replayBuffer;
-    private int _updateCount;
+    // The running episode: M's state before the last step (h and c of every layer), and that step's z and action.
+    [Buffer]
+    private Vector<T> _memory;
+    [Buffer]
+    private Vector<T> _latent;
+    [Buffer]
+    private Vector<T> _previousAction;
+    private bool _episodeActive;
 
-    // Where the V -> M -> C cycle stands, including the Controller stage's CMA-ES search; carried through Clone and
-    // serialization so a copy resumes the cycle (and the search) exactly where the original was.
+    // Where the V -> M -> C cycle stands, including the running CMA-ES search.
     private WorldModelsTrainingCycle _cycle;
     private T _lastDreamReturn;
 
-    // Deterministic base seeds for each sub-network's lazy weight init, so a
-    // Clone()'d agent reproduces the original's policy (the networks resolve
-    // their weights on first forward and would otherwise draw from the shared
-    // non-deterministic RNG). Distinct bases keep the networks' inits
-    // independent.
-    private const int EncoderSeedBase = 7001;
-    private const int DecoderSeedBase = 7101;
-    private const int RNNSeedBase = 7201;
-    private const int ControllerSeedBase = 7301;
+    // V's output [mean, log variance] for stored observations, which stays the same until V trains again.
+    [Scratch]
+    private readonly Dictionary<Vector<T>, Vector<T>> _encoded = new(TensorReferenceComparer<Vector<T>>.Instance);
 
-    private int ObservationSize => _options.ObservationWidth * _options.ObservationHeight * _options.ObservationChannels;
-
-    // M's head width: per latent dimension NumMixtures logits, means and log standard deviations, then reward and
-    // the done logit.
+    // M's head for each latent value: NumMixtures logits, means and log standard deviations; then the reward and the done logit.
     private int MixtureBlock => _options.LatentSize * _options.NumMixtures;
     private int MdnOutputSize => 3 * MixtureBlock + 2;
 
-    /// <summary>
-    /// Initializes a new instance with default settings.
-    /// </summary>
+    /// <summary>Creates an agent for the paper's 64x64 colour images and two actions.</summary>
     public WorldModelsAgent()
-        : this(new WorldModelsOptions<T> { ActionSize = 2 })
+        : this(new WorldModelsOptions<T>())
     {
     }
 
-    /// <summary>
-    /// Initializes a new World Models agent.
-    /// </summary>
-    /// <param name="options">The agent's configuration.</param>
-    /// <exception cref="ArgumentOutOfRangeException">An option is outside its valid range.</exception>
-    public WorldModelsAgent(WorldModelsOptions<T> options) : base(options)
+    /// <summary>Creates an agent.</summary>
+    /// <param name="options">The agent's settings.</param>
+    /// <exception cref="ArgumentOutOfRangeException">A setting is outside its valid range.</exception>
+    public WorldModelsAgent(WorldModelsOptions<T> options)
+        : base(options, Checked(options).VAELearningRate, new MeanSquaredErrorLoss<T>())
     {
-        Guard.NotNull(options);
-        ValidateOptions(options);
         _options = options;
-        Options = _options;
-        _updateCount = 0;
+        int latent = options.LatentSize, memoryInput = latent + options.ActionSize;
+        IInitializationStrategy<T> glorot = new GlorotUniformInitializationStrategy<T>(Random);
 
-        // V: observation -> (mu, logvar); z -> reconstruction.
-        _vaeEncoder = CreateEncoderNetwork(ObservationSize, _options.LatentSize * 2);
-        _vaeDecoder = CreateDecoderNetwork(_options.LatentSize, ObservationSize);
+        (_vaeEncoder, _vaeDecoder) = options.VisionNetwork == WorldModelsVisionNetwork.Convolutional
+            ? CreateConvolutionalVision(glorot)
+            : CreateDenseVision(glorot);
 
-        // M: [z_t, a_t] sequences -> mixture parameters over z_{t+1}, reward and done.
-        _lstmLayers = new List<LSTMLayer<T>>();
-        for (int i = 0; i < _options.RNNLayers; i++) _lstmLayers.Add(new LSTMLayer<T>(_options.RNNHiddenSize));
-        _mdnHead = new DenseLayer<T>(MdnOutputSize, (IActivationFunction<T>)new IdentityActivation<T>());
-        _mdnRnn = CreateMdnRnnNetwork();
+        _lstmLayers = Enumerable.Range(0, options.RNNLayers)
+            .Select(_ => new LSTMLayer<T>(options.RNNHiddenSize) { RandomSeed = Random.Next() }).ToList();
+        _mdnHead = new DenseLayer<T>(MdnOutputSize, (IActivationFunction<T>)new IdentityActivation<T>(), glorot);
+        _mdnRnn = CreateNetwork(
+            new NeuralNetworkArchitecture<T>(
+                inputType: InputType.TwoDimensional,
+                taskType: NeuralNetworkTaskType.Regression,
+                complexity: NetworkComplexity.Medium,
+                inputHeight: options.RNNSequenceLength,
+                inputWidth: memoryInput,
+                outputSize: MdnOutputSize,
+                layers: [.. _lstmLayers, _mdnHead])
+            {
+                RandomSeed = NextNetworkInitializationSeed(),
+            },
+            MemoryOptimizer());
+        Networks.AddRange([_vaeEncoder, _vaeDecoder, _mdnRnn]);
+        foreach (var network in Networks) SaveOptimizerOf(network);
 
-        // Resolve every network's lazy weights now, from their fixed seeds, so the parameter layout is complete and
-        // stable from construction: M is otherwise first forwarded only once training reaches the Memory stage, and
-        // a parameter vector whose length changes mid-training cannot be compared or restored. M resolves its time
-        // axis from this first forward, so it is resolved at the RNNSequenceLength every training batch is padded to;
-        // the dream and SelectAction step the layers directly, one time step at a time.
-        _vaeEncoder.Predict(new Tensor<T>(new[] { 1, ObservationSize }));
-        _vaeDecoder.Predict(new Tensor<T>(new[] { 1, _options.LatentSize }));
-        _mdnRnn.Predict(new Tensor<T>(new[] { 1, _options.RNNSequenceLength, _options.LatentSize + _options.ActionSize }));
+        // Every weight exists from the start, so the number of parameters does not change when a stage first runs.
+        _vaeEncoder.Predict(new Tensor<T>([1, options.StateSize]));
+        _vaeDecoder.Predict(new Tensor<T>([1, latent]));
+        _mdnRnn.Predict(new Tensor<T>([1, options.RNNSequenceLength, memoryInput]));
 
-        // C: [z, h] -> (hidden tanh layers) -> tanh action.
-        var sizes = new List<int> { _options.LatentSize + _options.RNNHiddenSize };
-        sizes.AddRange(_options.ControllerLayers);
-        sizes.Add(_options.ActionSize);
-        _controllerLayerSizes = sizes.ToArray();
-        _controllerParameters = InitializeControllerParameters();
+        // A draw from the distribution the controller's search starts with.
+        _controllerLayerSizes = [latent + options.RNNHiddenSize, .. options.ControllerLayers, options.ActionSize];
+        int count = Enumerable.Range(1, _controllerLayerSizes.Length - 1)
+            .Sum(i => (_controllerLayerSizes[i - 1] + 1) * _controllerLayerSizes[i]);
+        _controllerParameters = Engine.Multiply(
+            RLTensorOps.StandardNormal<T>(Random, count), NumOps.FromDouble(options.ControllerInitialStepSize));
 
-        _hiddenStates = new Tensor<T>?[_options.RNNLayers];
-        _cellStates = new Tensor<T>?[_options.RNNLayers];
-        _controllerMemory = new Tensor<T>(new[] { 1, _options.RNNHiddenSize });
-
-        _replayBuffer = new UniformReplayBuffer<T, Vector<T>, Vector<T>>(_options.ReplayBufferSize);
-
+        _memory = new Vector<T>(2 * options.RNNLayers * options.RNNHiddenSize);
+        _latent = new Vector<T>(latent);
+        _previousAction = new Vector<T>(options.ActionSize);
         _cycle = new WorldModelsTrainingCycle();
         _lastDreamReturn = NumOps.Zero;
-
-        Networks.Add(_vaeEncoder);
-        Networks.Add(_vaeDecoder);
-        Networks.Add(_mdnRnn);
     }
 
-    private static void ValidateOptions(WorldModelsOptions<T> options)
+    private static WorldModelsOptions<T> Checked(WorldModelsOptions<T> options)
     {
-        static void Positive(int value, string name)
+        if (options is null) throw new ArgumentNullException(nameof(options));
+        foreach (var (name, value) in new[]
         {
-            if (value <= 0) throw new ArgumentOutOfRangeException(name, value, $"{name} must be positive.");
-        }
-
-        Positive(options.ObservationWidth, nameof(options.ObservationWidth));
-        Positive(options.ObservationHeight, nameof(options.ObservationHeight));
-        Positive(options.ObservationChannels, nameof(options.ObservationChannels));
-        Positive(options.ActionSize, nameof(options.ActionSize));
-        Positive(options.LatentSize, nameof(options.LatentSize));
-        Positive(options.RNNHiddenSize, nameof(options.RNNHiddenSize));
-        Positive(options.RNNLayers, nameof(options.RNNLayers));
-        Positive(options.NumMixtures, nameof(options.NumMixtures));
-        Positive(options.VAEEpochs, nameof(options.VAEEpochs));
-        Positive(options.RNNEpochs, nameof(options.RNNEpochs));
-        Positive(options.RNNSequenceLength, nameof(options.RNNSequenceLength));
-        Positive(options.ControllerGenerations, nameof(options.ControllerGenerations));
-        Positive(options.ControllerEvaluationRollouts, nameof(options.ControllerEvaluationRollouts));
-        Positive(options.RolloutLength, nameof(options.RolloutLength));
-        Positive(options.BatchSize, nameof(options.BatchSize));
-        Positive(options.ReplayBufferSize, nameof(options.ReplayBufferSize));
-
+            (nameof(options.StateSize), options.StateSize), (nameof(options.ObservationChannels), options.ObservationChannels),
+            (nameof(options.LatentSize), options.LatentSize), (nameof(options.RNNHiddenSize), options.RNNHiddenSize),
+            (nameof(options.RNNLayers), options.RNNLayers), (nameof(options.NumMixtures), options.NumMixtures),
+            (nameof(options.VAEEpochs), options.VAEEpochs), (nameof(options.RNNEpochs), options.RNNEpochs),
+            (nameof(options.RNNSequenceLength), options.RNNSequenceLength),
+            (nameof(options.ControllerGenerations), options.ControllerGenerations),
+            (nameof(options.ControllerEvaluationRollouts), options.ControllerEvaluationRollouts),
+            (nameof(options.RolloutLength), options.RolloutLength),
+        })
+            Positive(value, name);
+        foreach (int width in options.VAEEncoderChannels ?? throw new ArgumentNullException(nameof(options.VAEEncoderChannels)))
+            Positive(width, nameof(options.VAEEncoderChannels));
+        foreach (int width in options.ControllerLayers ?? throw new ArgumentNullException(nameof(options.ControllerLayers)))
+            Positive(width, nameof(options.ControllerLayers));
         if (options.ControllerPopulationSize < 4)
+            throw new ArgumentOutOfRangeException(nameof(options), options.ControllerPopulationSize, "ControllerPopulationSize must be at least 4.");
+
+        var ops = MathHelper.GetNumericOperations<T>();
+        foreach (var (name, value) in new[]
         {
-            throw new ArgumentOutOfRangeException(nameof(options.ControllerPopulationSize),
-                options.ControllerPopulationSize, "CMA-ES needs a population of at least 4.");
-        }
-
-        if (double.IsNaN(options.VAEBeta) || double.IsInfinity(options.VAEBeta) || options.VAEBeta < 0.0)
+            (nameof(options.VAELearningRate), ops.ToDouble(options.VAELearningRate)),
+            (nameof(options.RNNLearningRate), ops.ToDouble(options.RNNLearningRate)),
+            (nameof(options.ObservationScale), options.ObservationScale), (nameof(options.Temperature), options.Temperature),
+            (nameof(options.ControllerInitialStepSize), options.ControllerInitialStepSize),
+        })
+            if (!(value > 0.0) || double.IsInfinity(value)) throw new ArgumentOutOfRangeException(nameof(options), value, $"{name} must be positive and finite.");
+        foreach (var (name, value) in new[]
         {
-            throw new ArgumentOutOfRangeException(nameof(options.VAEBeta), options.VAEBeta,
-                "VAEBeta must be non-negative and finite.");
-        }
-
-        if (double.IsNaN(options.Temperature) || double.IsInfinity(options.Temperature) || options.Temperature <= 0.0)
-        {
-            throw new ArgumentOutOfRangeException(nameof(options.Temperature), options.Temperature,
-                "Temperature must be positive and finite.");
-        }
-
-        if (double.IsNaN(options.ControllerInitialStepSize) || double.IsInfinity(options.ControllerInitialStepSize)
-            || options.ControllerInitialStepSize <= 0.0)
-        {
-            throw new ArgumentOutOfRangeException(nameof(options.ControllerInitialStepSize),
-                options.ControllerInitialStepSize, "ControllerInitialStepSize must be positive and finite.");
-        }
-
-        if (options.VAEEncoderChannels is null)
-            throw new ArgumentNullException(nameof(options.VAEEncoderChannels));
-        foreach (var width in options.VAEEncoderChannels) Positive(width, nameof(options.VAEEncoderChannels));
-
-        if (options.ControllerLayers is null)
-            throw new ArgumentNullException(nameof(options.ControllerLayers));
-        foreach (var width in options.ControllerLayers) Positive(width, nameof(options.ControllerLayers));
+            (nameof(options.VAEBeta), options.VAEBeta), (nameof(options.VAEFreeNats), options.VAEFreeNats),
+            (nameof(options.RNNMinimumLearningRate), options.RNNMinimumLearningRate),
+            (nameof(options.RNNMaxGradientValue), options.RNNMaxGradientValue),
+            (nameof(options.ControllerWeightPenalty), options.ControllerWeightPenalty),
+        })
+            if (!(value >= 0.0) || double.IsInfinity(value)) throw new ArgumentOutOfRangeException(nameof(options), value, $"{name} must be finite and at least 0.");
+        if (!(options.RNNLearningRateDecay > 0.0 && options.RNNLearningRateDecay <= 1.0))
+            throw new ArgumentOutOfRangeException(nameof(options), options.RNNLearningRateDecay, "RNNLearningRateDecay must be above 0 and at most 1.");
+        double discount = ops.ToDouble(options.DiscountFactor);
+        if (!(discount >= 0.0 && discount <= 1.0))
+            throw new ArgumentOutOfRangeException(nameof(options), discount, "DiscountFactor must be from 0 to 1.");
+        double tau = ops.ToDouble(options.TargetUpdateTau);
+        if (tau != 1.0) throw new ArgumentOutOfRangeException(nameof(options), tau, "World Models has no target network, so TargetUpdateTau must stay 1.");
+        if (options.UsePrioritizedReplay || !options.SampleWithReplacement)
+            throw new ArgumentException(
+                "World Models trains on every stored transition in each epoch, so UsePrioritizedReplay must stay false and SampleWithReplacement true.",
+                nameof(options));
+        return options;
     }
 
-    private NeuralNetwork<T> CreateEncoderNetwork(int inputSize, int outputSize)
+    private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> VisionOptimizer()
+        => _options.OptimizerFactory?.Invoke() ?? CreateNetworkOptimizer(_options.VAELearningRate);
+
+    private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> MemoryOptimizer()
     {
-        // Build the layer list explicitly and hand it to the architecture so
-        // NeuralNetwork.InitializeLayers uses EXACTLY these layers. Passing an
-        // architecture with no layers makes InitializeLayers fall back to
-        // CreateDefaultNeuralNetworkLayers, which sizes a hidden layer to ~2x
-        // the (image-flattened) input — for a 64x64x3 = 12,288-wide observation
-        // that alone is a single 12,288x24,576 weight (~2.4 GB at FP64).
-        var layers = new List<ILayer<T>>();
-        foreach (var channels in _options.VAEEncoderChannels)
+        if (_options.OptimizerFactory is { } factory) return factory();
+        double rate = NumOps.ToDouble(_options.RNNLearningRate);
+        return new AdamOptimizer<T, Tensor<T>, Tensor<T>>(null, new AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
         {
-            layers.Add(new DenseLayer<T>(channels, (IActivationFunction<T>)new ReLUActivation<T>()));
-        }
-        layers.Add(new DenseLayer<T>(outputSize, (IActivationFunction<T>)new IdentityActivation<T>()));
-
-        // Pin a deterministic per-layer RandomSeed so the lazy weight
-        // initialization (DenseLayer resolves its weights on first forward) is
-        // reproducible. NeuralNetwork.InitializeLayers does NOT wire explicitly
-        // supplied custom layers, so without this they would fall back to the
-        // shared non-deterministic RNG and a Clone()'d agent would initialize a
-        // DIFFERENT policy than the original (Clone_ShouldProduceSamePolicy).
-        AssignDeterministicSeeds(layers, EncoderSeedBase);
-
-        var architecture = new NeuralNetworkArchitecture<T>(
-            inputType: InputType.OneDimensional,
-            taskType: NeuralNetworkTaskType.Regression,
-            complexity: NetworkComplexity.Medium,
-            inputSize: inputSize,
-            outputSize: outputSize,
-            layers: layers);
-        return new NeuralNetwork<T>(architecture, _options.OptimizerFactory?.Invoke() ?? CreateNetworkOptimizer(LearningRate), new MeanSquaredErrorLoss<T>());
+            InitialLearningRate = rate,
+            Beta1 = 0.9,
+            Beta2 = 0.999,
+            Epsilon = 1e-8,
+            UseAdaptiveLearningRate = false,
+            UseAMSGrad = false,
+            LearningRateScheduler = _options.RNNLearningRateDecay == 1.0
+                ? null
+                : new ExponentialLRScheduler(rate, _options.RNNLearningRateDecay, Math.Min(rate, _options.RNNMinimumLearningRate)),
+            SchedulerStepMode = SchedulerStepMode.StepPerBatch,
+            EnableGradientClipping = _options.RNNMaxGradientValue > 0.0,
+            GradientClippingMethod = GradientClippingMethod.ByValue,
+            MaxGradientValue = _options.RNNMaxGradientValue,
+        });
     }
 
     /// <summary>
-    /// Assigns a deterministic, reproducible <see cref="LayerBase{T}.RandomSeed"/>
-    /// to each layer (base seed + index) so lazy weight initialization is
-    /// identical across agent instances built from the same options — required
-    /// for Clone() to reproduce the original's policy.
+    /// The paper's V: convolutions with kernel 4 and stride 2, then a dense layer; and a dense layer, then transposed convolutions with
+    /// stride 2 back to the image. Their kernels are 6 where the image side is even and 5 where it is odd, which gives the paper's 5, 5,
+    /// 6, 6 for 64x64.
     /// </summary>
-    private void AssignDeterministicSeeds(List<ILayer<T>> layers, int baseSeed)
+    private (NeuralNetwork<T> Encoder, NeuralNetwork<T> Decoder) CreateConvolutionalVision(IInitializationStrategy<T> initialization)
     {
-        int seed = SeededBase(baseSeed);
-        for (int i = 0; i < layers.Count; i++)
+        int colours = _options.ObservationChannels, latent = _options.LatentSize, observation = _options.StateSize;
+        int image = (int)Math.Round(Math.Sqrt(observation / (double)colours));
+        if (image * image * colours != observation)
+            throw new ArgumentOutOfRangeException(nameof(WorldModelsOptions<T>.StateSize), observation,
+                $"{observation} values are not a square image with {colours} channels. Set VisionNetwork to Dense for other observations.");
+        var channels = _options.VAEEncoderChannels;
+        var kernels = new int[channels.Count];
+        int encoded = image, decoded = image;
+        for (int i = kernels.Length - 1; i >= 0; i--)
         {
-            if (layers[i] is LayerBase<T> layer)
+            kernels[i] = decoded % 2 == 0 ? 6 : 5;
+            encoded = encoded < 4 ? 0 : (encoded - 4) / 2 + 1;
+            decoded = decoded < kernels[i] ? 0 : (decoded - kernels[i]) / 2 + 1;
+        }
+
+        if (kernels.Length == 0 || encoded == 0 || decoded == 0)
+            throw new ArgumentOutOfRangeException(nameof(WorldModelsOptions<T>.VAEEncoderChannels), channels.Count,
+                $"An image of {image}x{image} cannot pass {channels.Count} convolutions. Change VAEEncoderChannels, or set VisionNetwork to Dense.");
+
+        IActivationFunction<T> relu = new ReLUActivation<T>(), linear = new IdentityActivation<T>(), sigmoid = new SigmoidActivation<T>();
+        List<ILayer<T>> encoder = [new ReshapeLayer<T>([colours, image, image])];
+        encoder.AddRange(channels.Select(count => new ConvolutionalLayer<T>(count, 4, 2, 0, relu, initialization)));
+        encoder.Add(new FlattenLayer<T>());
+        encoder.Add(new DenseLayer<T>(2 * latent, linear, initialization));
+
+        int wide = 4 * channels[channels.Count - 1];
+        List<ILayer<T>> decoder =
+        [
+            new DenseLayer<T>(wide * decoded * decoded, linear, initialization),
+            new ReshapeLayer<T>([wide, decoded, decoded]),
+        ];
+        for (int i = 0; i < kernels.Length; i++)
+        {
+            bool last = i == kernels.Length - 1;
+            decoder.Add(new DeconvolutionalLayer<T>(last ? colours : channels[channels.Count - 2 - i], kernels[i], 2, 0, last ? sigmoid : relu)
             {
-                layer.RandomSeed = unchecked(seed + i);
-            }
+                InitializationStrategy = initialization,
+            });
         }
+
+        return (CreateNetwork(observation, 2 * latent, encoder, VisionOptimizer()), CreateNetwork(latent, observation, decoder, VisionOptimizer()));
     }
 
-    /// <summary>
-    /// A component's base seed: the fixed constant for an agent without a Seed (so Clone still reproduces it), mixed
-    /// with the options' Seed otherwise, so the Seed selects the initial weights as it does for every other agent.
-    /// </summary>
-    private int SeededBase(int baseSeed) => _options.Seed is int seed ? unchecked(seed * 31 + baseSeed * 1009) : baseSeed;
-
-    private NeuralNetwork<T> CreateDecoderNetwork(int inputSize, int outputSize)
+    /// <summary>V for observations that are not images: dense ReLU layers, mirrored in the decoder, whose output has no bounds.</summary>
+    private (NeuralNetwork<T> Encoder, NeuralNetwork<T> Decoder) CreateDenseVision(IInitializationStrategy<T> initialization)
     {
-        // Explicit layers (mirror of the encoder, reversed) — see
-        // CreateEncoderNetwork for why we must not let the architecture
-        // auto-generate default layers. The sigmoid output matches the paper's
-        // pixel intensities in [0, 1].
-        var reversedChannels = new List<int>(_options.VAEEncoderChannels);
-        reversedChannels.Reverse();
-
-        var layers = new List<ILayer<T>>();
-        foreach (var channels in reversedChannels)
+        IActivationFunction<T> relu = new ReLUActivation<T>(), linear = new IdentityActivation<T>();
+        NeuralNetwork<T> Network(int inputs, IEnumerable<int> widths, int outputs)
         {
-            layers.Add(new DenseLayer<T>(channels, (IActivationFunction<T>)new ReLUActivation<T>()));
+            var layers = widths.Select(width => (ILayer<T>)new DenseLayer<T>(width, relu, initialization)).ToList();
+            layers.Add(new DenseLayer<T>(outputs, linear, initialization));
+            return CreateNetwork(inputs, outputs, layers, VisionOptimizer());
         }
-        layers.Add(new DenseLayer<T>(outputSize, (IActivationFunction<T>)new SigmoidActivation<T>()));
 
-        AssignDeterministicSeeds(layers, DecoderSeedBase);
-
-        var architecture = new NeuralNetworkArchitecture<T>(
-            inputType: InputType.OneDimensional,
-            taskType: NeuralNetworkTaskType.Regression,
-            complexity: NetworkComplexity.Medium,
-            inputSize: inputSize,
-            outputSize: outputSize,
-            layers: layers);
-        return new NeuralNetwork<T>(architecture, _options.OptimizerFactory?.Invoke() ?? CreateNetworkOptimizer(LearningRate), new MeanSquaredErrorLoss<T>());
+        var channels = _options.VAEEncoderChannels;
+        return (Network(_options.StateSize, channels, 2 * _options.LatentSize),
+            Network(_options.LatentSize, channels.AsEnumerable().Reverse(), _options.StateSize));
     }
 
-    private NeuralNetwork<T> CreateMdnRnnNetwork()
+    /// <inheritdoc/>
+    protected override void RegisterComponents()
     {
-        // [B, T, z + a] -> LSTM x RNNLayers -> [B, T, H] -> linear MDN head -> [B, T, 3 * L * K + 2].
-        var layers = new List<ILayer<T>>();
-        foreach (var lstm in _lstmLayers) layers.Add(lstm);
-        layers.Add(_mdnHead);
-
-        AssignDeterministicSeeds(layers, RNNSeedBase);
-
-        // Declared per sample as [time, features] with the time axis at RNNSequenceLength, the length every training
-        // batch is padded to, so the layer shapes the network infers match what training actually feeds it.
-        var architecture = new NeuralNetworkArchitecture<T>(
-            inputType: InputType.TwoDimensional,
-            taskType: NeuralNetworkTaskType.Regression,
-            complexity: NetworkComplexity.Medium,
-            inputHeight: _options.RNNSequenceLength,
-            inputWidth: _options.LatentSize + _options.ActionSize,
-            outputSize: MdnOutputSize,
-            layers: layers);
-        return new NeuralNetwork<T>(architecture, _options.OptimizerFactory?.Invoke() ?? CreateNetworkOptimizer(LearningRate), new MeanSquaredErrorLoss<T>());
+        foreach (var network in Networks) RegisterParameterComponent(network);
     }
 
-    private Vector<T> InitializeControllerParameters()
+    /// <inheritdoc/>
+    protected override void OnParametersRestored()
     {
-        // Small uniform weights from a fixed seed, so two agents built from the same options start from the same
-        // controller (Clone reproduces the policy) while different inputs still give different actions.
-        var random = RandomHelper.CreateSeededRandom(SeededBase(ControllerSeedBase));
-        int count = ControllerParameterCount(_controllerLayerSizes);
-        var draws = Vector<double>.FromEnumerable(
-            Enumerable.Range(0, count).Select(_ => (random.NextDouble() - 0.5) * 0.1).ToList());
-        return count == 0 ? new Vector<T>(0) : draws.AsTensor().Cast<T>().ToVector();
+        base.OnParametersRestored();
+        _encoded.Clear();
+        if (RestoringSavedState) return;
+        // Weights given from outside replace the controller, so a search for another one ends.
+        _controllerReady = true;
+        if (_cycle is null) return;
+        _cycle.ControllerSearch = null;
+        if (_cycle.Stage == WorldModelsTrainingStage.Controller) _cycle.StagePrepared = false;
     }
 
-    private static int ControllerParameterCount(int[] sizes)
+    /// <inheritdoc/>
+    internal override void ApplyTrainingOptions(Configuration.RLTrainingOptions<T> options)
     {
-        int count = 0;
-        for (int i = 0; i + 1 < sizes.Length; i++) count += sizes[i] * sizes[i + 1] + sizes[i + 1];
-        return count;
+        RejectTrainingOption(options.UsePrioritizedReplay, nameof(options.UsePrioritizedReplay));
+        base.ApplyTrainingOptions(options);
     }
 
-    /// <summary>The number of controller parameters (867 for the paper's Car Racing configuration).</summary>
+    /// <inheritdoc/>
+    private protected override void ApplyTargetUpdateFrequency(int frequency)
+        => RejectTrainingOption(true, nameof(Configuration.RLTrainingOptions<T>.TargetNetworkConfig));
+
     internal int ControllerParameterLength => _controllerParameters.Length;
 
-    /// <summary>The stage the next <see cref="Train"/> call runs.</summary>
     internal WorldModelsTrainingStage CurrentStage => _cycle.Stage;
 
-    /// <summary>A copy of the controller's flattened parameters.</summary>
     internal Vector<T> GetControllerParameters() => _controllerParameters.Clone();
 
-    /// <summary>Replaces the controller's flattened parameters.</summary>
-    internal void SetControllerParameters(Vector<T> parameters)
+    #region Acting
+
+    /// <summary>Chooses the next action of the running episode and remembers the step.</summary>
+    /// <param name="state">The observation.</param>
+    /// <param name="training">
+    /// Whether to explore: z is a draw from V's posterior instead of its mean, and actions are random while the first data are
+    /// collected.
+    /// </param>
+    /// <returns>The action, each value from -1 to 1.</returns>
+    public override Vector<T> SelectAction(Vector<T> state, bool training = true)
     {
-        Guard.NotNull(parameters);
-        if (parameters.Length != _controllerParameters.Length)
-            throw new ArgumentException($"Expected {_controllerParameters.Length} controller parameters, got {parameters.Length}.", nameof(parameters));
-        _controllerParameters = parameters.Clone();
-    }
-
-    // ===== Acting =====
-
-    /// <inheritdoc />
-    /// <remarks>
-    /// Encodes the observation with V (a posterior sample when <paramref name="training"/>, the mean otherwise),
-    /// computes a_t = C([z_t, h_t]), then advances M by one step on [z_t, a_t] so the next call sees h_{t+1}.
-    /// </remarks>
-    public override Vector<T> SelectAction(Vector<T> observation, bool training = true)
-    {
-        Guard.NotNull(observation);
-        if (observation.Length != ObservationSize)
-            throw new ArgumentException($"Observation length must be {ObservationSize}, got {observation.Length}.", nameof(observation));
-
-        // The carried (h, c) and controller memory this step produces are read by the next call, after Train's tapes
-        // have rewound any active arena, so they must not come from it.
-        using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
-        var batch = new Tensor<T>(new[] { 1, ObservationSize }, observation.Clone());
-        var (mean, logVar) = Encode(batch);
-        var z = training ? SampleLatent(mean, logVar) : mean;
-
-        var action = ControllerForward(BuildController(_controllerParameters), z, _controllerMemory);
-        _controllerMemory = StepMemory(z, action, _hiddenStates, _cellStates);
-
-        return action.ToVector().GetSubVector(0, _options.ActionSize);
-    }
-
-    /// <inheritdoc />
-    public override void StoreExperience(Vector<T> observation, Vector<T> action, T reward, Vector<T> nextObservation, bool done)
-    {
-        // Validate transition shapes at this public input boundary so a malformed experience can't
-        // enter the replay buffer and later overflow the batches built in Train().
-        if (observation.Length != ObservationSize)
-            throw new ArgumentException($"Observation length must be {ObservationSize}, got {observation.Length}.", nameof(observation));
-        if (nextObservation.Length != ObservationSize)
-            throw new ArgumentException($"Next observation length must be {ObservationSize}, got {nextObservation.Length}.", nameof(nextObservation));
-        if (action.Length != _options.ActionSize)
-            throw new ArgumentException($"Action length must be {_options.ActionSize}, got {action.Length}.", nameof(action));
-
-        _replayBuffer.Add(new Experience<T, Vector<T>, Vector<T>>(observation, action, reward, nextObservation, done));
-
-        if (done) ResetMemory();
-    }
-
-    private void ResetMemory()
-    {
-        // Carried across calls, so never arena scratch (see SelectAction).
-        using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
-        _hiddenStates = new Tensor<T>?[_options.RNNLayers];
-        _cellStates = new Tensor<T>?[_options.RNNLayers];
-        _controllerMemory = new Tensor<T>(new[] { 1, _options.RNNHiddenSize });
-    }
-
-    // ===== Training =====
-
-    /// <inheritdoc />
-    /// <remarks>Advances the V → M → C cycle by one unit; see the class remarks for exactly what each stage does
-    /// per call.</remarks>
-    public override T Train()
-    {
-        // OUTSIDE THE STEP ARENA. A stage step runs several tapes (the dream alone runs one per imagined step), and
-        // every top-level tape rewinds the active arena when it is disposed; the batches, latents and carried LSTM
-        // state outlive the tape that made them. Same rule as CreditAssignmentGradientComputer.
-        using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
-        int batchSize = _options.BatchSize;
-        if (batchSize <= 0 || _replayBuffer.Count < batchSize)
+        // What this step remembers outlives the arena of any running training step.
+        using var noArena = TensorArena.Suspend();
+        var memory = new MemoryState(_options.RNNLayers, 1, _options.RNNHiddenSize);
+        if (_episodeActive)
         {
-            return NumOps.Zero;
+            Unpack(_memory, memory);
+            StepMemory(Row(_latent), Row(_previousAction), memory);
         }
 
-        // A cycle restored into an agent whose replay buffer holds fewer transitions than it was drawn over (a clone
-        // refilled from scratch) cannot index its epoch order, so that stage's epochs start again over what is stored.
-        if (!_cycle.StagePrepared || !EpochOrderFitsBuffer()) PrepareStage();
+        var (z, action) = Act(state, memory, training);
+        if (training && _options.RandomWarmupActions && (EnvironmentSteps < WarmupSteps || !_controllerReady))
+            action = Engine.TensorAddScalar(Engine.TensorMultiplyScalar(UniformTensor(1, _options.ActionSize), NumOps.FromDouble(2.0)), NumOps.FromDouble(-1.0));
+        _memory = Pack(memory);
+        _latent = z.ToVector();
+        _previousAction = action.ToVector();
+        _episodeActive = true;
+        return _previousAction.Clone();
+    }
+
+    /// <summary>The action for an observation on its own, as the first step of an episode; the running episode does not change.</summary>
+    /// <param name="input">The observation.</param>
+    /// <returns>The action.</returns>
+    public override Vector<T> Predict(Vector<T> input)
+    {
+        using var noArena = TensorArena.Suspend();
+        return Act(input, new MemoryState(_options.RNNLayers, 1, _options.RNNHiddenSize), sample: false).Action.ToVector();
+    }
+
+    private (Tensor<T> Latent, Tensor<T> Action) Act(Vector<T> observation, MemoryState memory, bool sample)
+    {
+        ExpectObservation(observation, nameof(observation));
+        var (mean, logVar) = Encode(Observations([observation]));
+        var z = sample ? Reparameterize(mean, logVar) : mean;
+        return (z, ControllerForward(BuildControllers([_controllerParameters]), z, memory.Top));
+    }
+
+    /// <inheritdoc/>
+    public override void StoreExperience(
+        Vector<T> state, Vector<T> action, T reward, Vector<T> nextState, bool terminated, bool truncated)
+    {
+        ExpectObservation(state, nameof(state));
+        ExpectObservation(nextState, nameof(nextState));
+        Expect(action, _options.ActionSize, nameof(action));
+        base.StoreExperience(state, action, reward, nextState, terminated, truncated);
+        // M reads the action that was taken, which an exploration strategy may have changed.
+        _previousAction = action.Clone();
+        if (terminated || truncated) _episodeActive = false;
+    }
+
+    private void ExpectObservation(Vector<T> observation, string name)
+    {
+        Expect(observation, _options.StateSize, name);
+        if (_options.VisionNetwork != WorldModelsVisionNetwork.Convolutional) return;
+        double scale = _options.ObservationScale;
+        double low = -NumOps.ToDouble(RLTensorOps.Max(Engine.Negate(observation))) * scale, high = NumOps.ToDouble(RLTensorOps.Max(observation)) * scale;
+        if (!(low >= 0.0 && high <= 1.0 + 1e-6))
+            throw new ArgumentOutOfRangeException(name,
+                $"Pixels must be from 0 to 1 after ObservationScale, but are from {low} to {high}. For bytes set ObservationScale to 1/255.");
+    }
+
+    /// <inheritdoc/>
+    public override void ResetEpisode()
+    {
+        base.ResetEpisode();
+        _episodeActive = false;
+    }
+
+    #endregion
+
+    #region Training
+
+    /// <summary>Runs one unit of the V -> M -> C cycle and returns its loss (see the class remarks).</summary>
+    private protected override T Update(ReplaySample<T> sample)
+    {
+        // Several tapes run below, and each rewinds the active arena when it closes; the batches outlive them.
+        using var noArena = TensorArena.Suspend();
+        if (!_cycle.StagePrepared || !NextSlots(sample.Count).TrueForAll(slot => slot < Replay.Count)) PrepareStage();
 
         T loss;
         switch (_cycle.Stage)
         {
             case WorldModelsTrainingStage.Vision:
-                loss = TrainVisionStep(NextBatch(batchSize));
+                var entries = SequentialReplay.Entries;
+                loss = TrainVision(TakeBatch(sample.Count).Select(slot => entries[slot].State).ToList());
                 if (_cycle.EpochsCompleted >= _options.VAEEpochs) EnterStage(WorldModelsTrainingStage.Memory);
                 break;
             case WorldModelsTrainingStage.Memory:
-                loss = TrainMemoryStep(NextBatch(batchSize));
+                loss = TrainMemory(TakeBatch(sample.Count).Select(slot => StoredSequence(slot, _options.RNNSequenceLength)).ToList());
                 if (_cycle.EpochsCompleted >= _options.RNNEpochs) EnterStage(WorldModelsTrainingStage.Controller);
                 break;
             default:
@@ -540,17 +524,7 @@ public partial class WorldModelsAgent<T> : DeepReinforcementLearningAgentBase<T>
                 break;
         }
 
-        _updateCount++;
         return loss;
-    }
-
-    private bool EpochOrderFitsBuffer()
-    {
-        foreach (int slot in _cycle.EpochOrder)
-        {
-            if (slot >= _replayBuffer.Count) return false;
-        }
-        return true;
     }
 
     private void EnterStage(WorldModelsTrainingStage stage)
@@ -559,56 +533,49 @@ public partial class WorldModelsAgent<T> : DeepReinforcementLearningAgentBase<T>
         _cycle.StagePrepared = false;
     }
 
-    /// <summary>
-    /// Fixes the data a stage's epochs run over: every stored transition for V, the episode-respecting sequence
-    /// windows for M (identified by their first slot).
-    /// </summary>
     private void PrepareStage()
     {
         _cycle.EpochOrder = _cycle.Stage switch
         {
-            WorldModelsTrainingStage.Vision => Enumerable.Range(0, _replayBuffer.Count).ToList(),
-            WorldModelsTrainingStage.Memory => SequenceWindowStarts(),
-            _ => new List<int>(),
+            WorldModelsTrainingStage.Vision => Enumerable.Range(0, Replay.Count).ToList(),
+            WorldModelsTrainingStage.Memory => WindowStarts(_options.RNNSequenceLength),
+            _ => WindowStarts(int.MaxValue),
         };
-        Shuffle(_cycle.EpochOrder);
+        if (_cycle.Stage != WorldModelsTrainingStage.Controller) Shuffle(_cycle.EpochOrder);
         _cycle.EpochCursor = 0;
         _cycle.EpochsCompleted = 0;
         _cycle.StagePrepared = true;
     }
 
-    /// <summary>Cuts the stored timeline, oldest first, into windows of at most RNNSequenceLength that end at an
-    /// episode end, and returns the physical slot each window starts at.</summary>
-    private List<int> SequenceWindowStarts()
+    /// <summary>
+    /// The slots, oldest first, at which the stored episodes start when they are cut into windows of at most
+    /// <paramref name="length"/> transitions.
+    /// </summary>
+    private List<int> WindowStarts(int length)
     {
         var starts = new List<int>();
-        int count = _replayBuffer.Count;
-        bool wrapped = count >= _replayBuffer.Capacity;
-        int oldest = wrapped ? _replayBuffer.NextWriteSlot : 0;
-        int logical = 0;
-        while (logical < count)
-        {
-            int physical = (oldest + logical) % _replayBuffer.Capacity;
-            starts.Add(physical);
-            int length = _replayBuffer.SequenceFromSlot(physical, _options.RNNSequenceLength).Count;
-            logical += Math.Max(1, length);
-        }
+        var buffer = SequentialReplay;
+        int count = buffer.Entries.Count;
+        for (int position = 0; position < count; position += StoredSequence(starts[starts.Count - 1], length).Count)
+            starts.Add((buffer.Cursor + position) % count);
         return starts;
     }
 
-    /// <summary>The next items of the current epoch; reaching the end of the epoch counts it and reshuffles.</summary>
-    private List<int> NextBatch(int batchSize)
+    private List<int> NextSlots(int batchSize)
+        => _cycle.EpochOrder.GetRange(_cycle.EpochCursor, Math.Min(batchSize, _cycle.EpochOrder.Count - _cycle.EpochCursor));
+
+    /// <summary>The epoch's next slots; the last batch of an epoch may be smaller, and the next epoch has a new order.</summary>
+    private List<int> TakeBatch(int batchSize)
     {
-        var batch = new List<int>(batchSize);
-        int take = Math.Min(batchSize, _cycle.EpochOrder.Count - _cycle.EpochCursor);
-        for (int i = 0; i < take; i++) batch.Add(_cycle.EpochOrder[_cycle.EpochCursor + i]);
-        _cycle.EpochCursor += take;
+        var batch = NextSlots(batchSize);
+        _cycle.EpochCursor += batch.Count;
         if (_cycle.EpochCursor >= _cycle.EpochOrder.Count)
         {
             _cycle.EpochsCompleted++;
             Shuffle(_cycle.EpochOrder);
             _cycle.EpochCursor = 0;
         }
+
         return batch;
     }
 
@@ -621,577 +588,391 @@ public partial class WorldModelsAgent<T> : DeepReinforcementLearningAgentBase<T>
         }
     }
 
+    /// <summary>One step of V on <paramref name="frames"/>.</summary>
+    internal T TrainVision(IReadOnlyList<Vector<T>> frames)
+    {
+        _encoded.Clear();
+        var observations = Observations(frames);
+        using var tape = new GradientTape<T>();
+        var (mean, logVar) = Split(_vaeEncoder.ForwardForTraining(observations));
+        var loss = VaeObjective(_vaeDecoder.ForwardForTraining(Reparameterize(mean, logVar)), observations, mean, logVar);
+        return NeuralNetworkBase<T>.StepOnTape(tape, loss, [(_vaeEncoder, null), (_vaeDecoder, null)]);
+    }
+
     /// <summary>
-    /// One step of V on the ELBO: loss = mean over the batch of ||x - D(mu + sigma * eps)||^2
-    /// + VAEBeta * KL(N(mu, sigma^2) || N(0, I)).
+    /// The mean over the observations of ||x - reconstruction||^2 + VAEBeta * max(KL(N(mu, sigma^2) || N(0, 1)), VAEFreeNats * LatentSize).
     /// </summary>
-    /// <remarks>
-    /// Encoder and decoder each step their own optimizer on the gradient of this one loss at the same noise eps
-    /// and the same pre-step weights: the encoder's step differentiates through the decoder (reparameterisation),
-    /// and the decoder's step sees the z that pre-step encoder produced, which is the decoder's exact gradient of the
-    /// joint loss because the KL term does not depend on the decoder.
-    /// </remarks>
-    private T TrainVisionStep(List<int> slots)
+    internal Tensor<T> VaeObjective(Tensor<T> reconstruction, Tensor<T> observations, Tensor<T> mean, Tensor<T> logVar)
     {
-        int n = slots.Count;
-        int obsSize = ObservationSize;
-        int latent = _options.LatentSize;
-
-        var observations = RLTensorOps.Batch(
-            slots.Select(slot => _replayBuffer.SequenceFromSlot(slot, 1)[0].State).ToList(), obsSize);
-
-        var noise = GaussianTensor(new[] { n, latent });
-        var (mean, logVar) = Encode(observations);
-        var z = Reparameterize(mean, logVar, noise);
-
-        T beta = NumOps.FromDouble(_options.VAEBeta);
-        T inverseBatch = NumOps.FromDouble(1.0 / n);
-        var decoder = _vaeDecoder;
-
-        T loss = _vaeEncoder.TrainWithCustomLoss(observations, encoded =>
-        {
-            var mu = Engine.TensorNarrow(encoded, 1, 0, latent);
-            var lv = Engine.TensorNarrow(encoded, 1, latent, latent);
-            var std = Engine.TensorExp(Engine.TensorMultiplyScalar(lv, NumOps.FromDouble(0.5)));
-            var sample = Engine.TensorAdd(mu, Engine.TensorMultiply(std, noise));
-            var reconstruction = decoder.ForwardForTraining(sample);
-            return VaeObjective(reconstruction, observations, mu, lv, beta, inverseBatch);
-        });
-
-        _vaeDecoder.TrainWithCustomLoss(z, reconstruction =>
-            ReconstructionTerm(reconstruction, observations, inverseBatch));
-
-        return loss;
-    }
-
-    private Tensor<T> ReconstructionTerm(Tensor<T> reconstruction, Tensor<T> observations, T inverseBatch)
-    {
-        var error = Engine.TensorSquare(Engine.TensorSubtract(reconstruction, observations));
-        return Engine.TensorMultiplyScalar(Engine.ReduceSum(error, null, keepDims: false), inverseBatch);
-    }
-
-    /// <summary>The VAE loss of the paper: L2 reconstruction plus beta times the KL to the unit Gaussian,
-    /// averaged over the batch.</summary>
-    internal Tensor<T> VaeObjective(Tensor<T> reconstruction, Tensor<T> observations, Tensor<T> mu, Tensor<T> logVar,
-        T beta, T inverseBatch)
-    {
-        var reconstructionTerm = ReconstructionTerm(reconstruction, observations, inverseBatch);
-
-        // KL(N(mu, sigma^2) || N(0, 1)) = -1/2 * sum(1 + logvar - mu^2 - exp(logvar)).
+        var error = Engine.TensorSubtract(Engine.Reshape(reconstruction, observations.Shape.ToArray()), observations);
+        var reconstructionTerm = Engine.ReduceSum(Engine.TensorSquare(error), [1], keepDims: false);
+        // KL = -1/2 * sum(1 + logvar - mu^2 - exp(logvar)).
         var inner = Engine.TensorSubtract(
-            Engine.TensorSubtract(Engine.TensorAddScalar(logVar, NumOps.One), Engine.TensorSquare(mu)),
-            Engine.TensorExp(logVar));
-        var kl = Engine.TensorMultiplyScalar(Engine.ReduceSum(inner, null, keepDims: false),
-            NumOps.Multiply(NumOps.FromDouble(-0.5), inverseBatch));
+            Engine.TensorSubtract(Engine.TensorAddScalar(logVar, NumOps.One), Engine.TensorSquare(mean)), Engine.TensorExp(logVar));
+        var divergence = Engine.TensorMultiplyScalar(Engine.ReduceSum(inner, [1], keepDims: false), NumOps.FromDouble(-0.5));
+        if (_options.VAEFreeNats > 0.0)
+            divergence = Engine.TensorMax(divergence, NumOps.FromDouble(_options.VAEFreeNats * _options.LatentSize));
+        return Engine.ReduceMean(
+            Engine.TensorAdd(reconstructionTerm, Engine.TensorMultiplyScalar(divergence, NumOps.FromDouble(_options.VAEBeta))), [0], keepDims: false);
+    }
 
-        return Engine.TensorAdd(reconstructionTerm, Engine.TensorMultiplyScalar(kl, beta));
+    /// <summary>One step of M, by backpropagation through time, on <paramref name="windows"/> of consecutive transitions.</summary>
+    /// <remarks>
+    /// Windows are padded to RNNSequenceLength; the padding has no weight in the loss, and because the LSTM is causal it does not reach the
+    /// steps before it.
+    /// </remarks>
+    internal T TrainMemory(IReadOnlyList<List<Experience<T, Vector<T>, Vector<T>>>> windows)
+    {
+        int steps = _options.RNNSequenceLength, latent = _options.LatentSize, actionSize = _options.ActionSize;
+
+        // A window of n transitions has n + 1 frames. Each frame gets one draw of z, the target of one step and the input of the next.
+        var frames = windows.SelectMany(window => window.Select(step => step.State).Append(window[window.Count - 1].NextState)).ToList();
+        var (mean, logVar) = EncodeStored(frames);
+        var z = Reparameterize(mean, logVar);
+
+        // Padding reads the row of zeros after the last frame.
+        var inputRows = Enumerable.Repeat(frames.Count, windows.Count * steps).ToArray();
+        var targetRows = (int[])inputRows.Clone();
+        var transitions = new Experience<T, Vector<T>, Vector<T>>?[inputRows.Length];
+        int frame = 0;
+        for (int w = 0; w < windows.Count; w++, frame++)
+            for (int t = 0; t < windows[w].Count; t++)
+            {
+                transitions[w * steps + t] = windows[w][t];
+                inputRows[w * steps + t] = frame++;
+                targetRows[w * steps + t] = frame;
+            }
+
+        var padded = Engine.TensorConcatenate([z, new Tensor<T>([1, latent])], 0);
+        Tensor<T> Pick(int[] rows) => Engine.TensorGather(padded, new Tensor<int>(rows, [rows.Length]), 0);
+        var none = new Vector<T>(actionSize);
+        var actions = RLTensorOps.Batch(transitions.Select(step => step?.Action ?? none), actionSize);
+        var outcomes = RLTensorOps.StackRows(transitions.Select(step => step is null
+            ? new Vector<T>(3)
+            : new Vector<T>([step.Reward, step.Done ? NumOps.One : NumOps.Zero, NumOps.One])).ToList());
+
+        var inputs = Engine.Reshape(Engine.TensorConcatenate([Pick(inputRows), actions], 1), [windows.Count, steps, latent + actionSize]);
+        var targets = Engine.Reshape(Engine.TensorConcatenate([Pick(targetRows), outcomes], 1), [windows.Count, steps, latent + 3]);
+        return _mdnRnn.TrainCustomTapeStep(inputs, targets, _mdnRnn.ForwardForTraining, MdnObjective);
     }
 
     /// <summary>
-    /// One BPTT step of M on the next batch of sequence windows: the mixture negative log-likelihood of z_{t+1}
-    /// (averaged over latent dimensions), plus the squared reward error and the done cross-entropy, averaged over
-    /// the valid steps.
+    /// M's loss, averaged over the steps that count: the negative log-likelihood of the next z under the mixtures, averaged over its values,
+    /// plus the squared reward error, plus the logistic loss of the done flag.
     /// </summary>
-    private T TrainMemoryStep(List<int> windowStarts)
+    /// <param name="output">[batch, steps, 3 * LatentSize * NumMixtures + 2]: logits, means and log standard deviations; reward; done logit.</param>
+    /// <param name="target">[batch, steps, LatentSize + 3]: the next z, the reward, 1 where the episode ended, 1 where the step counts.</param>
+    internal Tensor<T> MdnObjective(Tensor<T> output, Tensor<T> target)
     {
-        var windows = new List<List<Experience<T, Vector<T>, Vector<T>>>>();
-        foreach (var start in windowStarts)
-        {
-            var window = _replayBuffer.SequenceFromSlot(start, _options.RNNSequenceLength);
-            if (window.Count > 0) windows.Add(window);
-        }
-        if (windows.Count == 0) return NumOps.Zero;
-
-        int n = windows.Count;
-        // Every batch is padded to RNNSequenceLength (the shape M was resolved at); the mask drops padded steps, and
-        // because the LSTM is causal the padding after a window's end never reaches its valid outputs.
-        int steps = _options.RNNSequenceLength;
-        int latent = _options.LatentSize;
-        int actionSize = _options.ActionSize;
-        int obsSize = ObservationSize;
-        int total = windows.Sum(w => w.Count);
-
-        // Encode every state and next state once, then draw z from V's posterior (fresh noise on every step,
-        // as the paper resamples z from the stored mu and sigma for each batch).
-        var experiences = windows.SelectMany(window => window).ToList();
-        var states = RLTensorOps.Batch(experiences.Select(experience => experience.State), obsSize);
-        var nextStates = RLTensorOps.Batch(experiences.Select(experience => experience.NextState), obsSize);
-
-        var (stateMean, stateLogVar) = Encode(states);
-        var (nextMean, nextLogVar) = Encode(nextStates);
-        var z = SampleLatent(stateMean, stateLogVar);
-        var zNext = SampleLatent(nextMean, nextLogVar);
-
-        // Cell b * steps + t holds window b's step t; cells past a window's end are padding (zero, masked out).
-        // Each cell reads its row of the flattened windows, padding reads an appended zero row.
-        var rowStarts = new List<int>(n);
-        int rowStart = 0;
-        foreach (var window in windows)
-        {
-            rowStarts.Add(rowStart);
-            rowStart += window.Count;
-        }
-        var cells = Enumerable.Range(0, n * steps)
-            .Select(cell => cell % steps < windows[cell / steps].Count ? windows[cell / steps][cell % steps] : null)
-            .ToList();
-        var cellRows = Enumerable.Range(0, n * steps)
-            .Select(cell => cell % steps < windows[cell / steps].Count ? rowStarts[cell / steps] + cell % steps : total)
-            .ToArray();
-        var rowIndex = new Tensor<int>(cellRows, new[] { cellRows.Length });
-        var zCells = Engine.TensorGather(
-            Engine.TensorConcatenate(new[] { Engine.Reshape(z, new[] { total, latent }), new Tensor<T>(new[] { 1, latent }) }, 0),
-            rowIndex, 0);
-        var zNextCells = Engine.TensorGather(
-            Engine.TensorConcatenate(new[] { Engine.Reshape(zNext, new[] { total, latent }), new Tensor<T>(new[] { 1, latent }) }, 0),
-            rowIndex, 0);
-        var actionCells = RLTensorOps.Batch(
-            cells.Select(experience => experience is null ? new Vector<T>(actionSize) : experience.Action), actionSize);
-
-        var inputs = Engine.Reshape(Engine.TensorConcatenate(new[] { zCells, actionCells }, 1), new[] { n, steps, latent + actionSize });
-        var zTarget = Engine.Reshape(zNextCells, new[] { n, steps, latent });
-        var rewardTarget = new Tensor<T>(new[] { n, steps, 1 }, Vector<T>.FromEnumerable(
-            cells.Select(experience => experience is null ? NumOps.Zero : experience.Reward).ToList()));
-        var doneTarget = new Tensor<T>(new[] { n, steps, 1 }, Vector<T>.FromEnumerable(
-            cells.Select(experience => experience is not null && experience.Done ? NumOps.One : NumOps.Zero).ToList()));
-        var mask = new Tensor<T>(new[] { n, steps, 1 }, Vector<T>.FromEnumerable(
-            cells.Select(experience => experience is null ? NumOps.Zero : NumOps.One).ToList()));
-
-        T inverseValid = NumOps.FromDouble(1.0 / total);
-        return _mdnRnn.TrainWithCustomLoss(inputs, output =>
-            MdnObjective(output, zTarget, rewardTarget, doneTarget, mask, inverseValid));
-    }
-
-    /// <summary>
-    /// M's loss on head output <c>[B, T, 3LK + 2]</c>: per step, the mean over latent dimensions of
-    /// -log sum_k pi_k N(z_{t+1}; mu_k, sigma_k), plus (r_hat - r)^2, plus the logistic loss of the done flag; masked
-    /// and averaged over the valid steps.
-    /// </summary>
-    internal Tensor<T> MdnObjective(Tensor<T> output, Tensor<T> zTarget, Tensor<T> rewardTarget, Tensor<T> doneTarget,
-        Tensor<T> mask, T inverseValid)
-    {
-        int b = output.Shape[0];
-        int steps = output.Shape[1];
-        int latent = _options.LatentSize;
-        int mixtures = _options.NumMixtures;
-        int block = MixtureBlock;
-        var mixtureShape = new[] { b, steps, latent, mixtures };
-
-        var logits = Engine.Reshape(Engine.TensorNarrow(output, 2, 0, block), mixtureShape);
-        var means = Engine.Reshape(Engine.TensorNarrow(output, 2, block, block), mixtureShape);
-        var logSigma = Engine.Reshape(Engine.TensorNarrow(output, 2, 2 * block, block), mixtureShape);
-        var rewardPrediction = Engine.TensorNarrow(output, 2, 3 * block, 1);
-        var doneLogit = Engine.TensorNarrow(output, 2, 3 * block + 1, 1);
+        int batch = output.Shape[0], steps = output.Shape[1], latent = _options.LatentSize, block = MixtureBlock;
+        int[] shape = [batch, steps, latent, _options.NumMixtures];
+        Tensor<T> Part(int i) => Engine.Reshape(Engine.TensorNarrow(output, 2, i * block, block), shape);
+        Tensor<T> Column(Tensor<T> of, int i) => Engine.TensorNarrow(of, 2, i, 1);
+        var logits = Part(0);
+        var logSigma = Part(2);
 
         // log N(z; mu, sigma) = -1/2 ((z - mu) / sigma)^2 - log sigma - 1/2 log(2 pi).
-        var target = Engine.TensorBroadcastTo(Engine.Reshape(zTarget, new[] { b, steps, latent, 1 }), mixtureShape);
-        var standardized = Engine.TensorMultiply(Engine.TensorSubtract(target, means),
-            Engine.TensorExp(Engine.TensorNegate(logSigma)));
+        var z = Engine.TensorBroadcastTo(Engine.Reshape(Engine.TensorNarrow(target, 2, 0, latent), [batch, steps, latent, 1]), shape);
+        var standardized = Engine.TensorMultiply(Engine.TensorSubtract(z, Part(1)), Engine.TensorExp(Engine.TensorNegate(logSigma)));
         var logDensity = Engine.TensorAddScalar(
             Engine.TensorSubtract(Engine.TensorMultiplyScalar(Engine.TensorSquare(standardized), NumOps.FromDouble(-0.5)), logSigma),
             NumOps.FromDouble(-0.5 * Math.Log(2.0 * Math.PI)));
-
         // -log sum_k softmax(logits)_k N_k = LSE(logits) - LSE(logits + log N).
-        var negativeLogLikelihood = Engine.TensorSubtract(
-            LogSumExpLastAxis(logits),
-            LogSumExpLastAxis(Engine.TensorAdd(logits, logDensity)));
-        var latentTerm = Engine.TensorMultiplyScalar(
-            Engine.ReduceSum(negativeLogLikelihood, new[] { 2 }, keepDims: true),
-            NumOps.FromDouble(1.0 / latent));
+        var negativeLogLikelihood = Engine.TensorSubtract(LogSumExpLastAxis(logits), LogSumExpLastAxis(Engine.TensorAdd(logits, logDensity)));
+        var latentTerm = Engine.ReduceMean(negativeLogLikelihood, [2], keepDims: true);
 
-        var rewardTerm = Engine.TensorSquare(Engine.TensorSubtract(rewardPrediction, rewardTarget));
+        var rewardTerm = Engine.TensorSquare(Engine.TensorSubtract(Column(output, 3 * block), Column(target, latent)));
 
-        // Logistic loss: log(1 + e^l) - y l, with log(1 + e^l) as the stable softplus: the literal form overflows
-        // to +inf once e^l does (l > ~88 in float), and the loss and every gradient then go to NaN.
-        var doneTerm = Engine.TensorSubtract(
-            Engine.Softplus(doneLogit),
-            Engine.TensorMultiply(doneTarget, doneLogit));
+        // log(1 + e^l) - y l, with the stable softplus.
+        var doneLogit = Column(output, 3 * block + 1);
+        var doneTerm = Engine.TensorSubtract(Engine.Softplus(doneLogit), Engine.TensorMultiply(Column(target, latent + 1), doneLogit));
 
-        var perStep = Engine.TensorMultiply(Engine.TensorAdd(Engine.TensorAdd(latentTerm, rewardTerm), doneTerm), mask);
-        return Engine.TensorMultiplyScalar(Engine.ReduceSum(perStep, null, keepDims: false), inverseValid);
+        var counts = Column(target, latent + 2);
+        var perStep = Engine.TensorMultiply(Engine.TensorAdd(Engine.TensorAdd(latentTerm, rewardTerm), doneTerm), counts);
+        return Engine.TensorDivide(Engine.ReduceSum(perStep, [0, 1, 2], keepDims: false), Engine.ReduceSum(counts, [0, 1, 2], keepDims: false));
     }
 
-    /// <summary>Tape-tracked, numerically stable log-sum-exp over the last axis (removed from the shape).</summary>
     private Tensor<T> LogSumExpLastAxis(Tensor<T> x)
     {
         int axis = x.Shape.Length - 1;
-        var max = Engine.ReduceMax(x, new[] { axis }, keepDims: true, out _);
-        var shifted = Engine.TensorSubtract(x, Engine.TensorBroadcastTo(max, x.Shape.ToArray()));
-        var sum = Engine.ReduceSum(Engine.TensorExp(shifted), new[] { axis }, keepDims: true);
-        var result = Engine.TensorAdd(Engine.TensorLog(sum), max);
-        var outShape = new int[axis];
-        for (int i = 0; i < axis; i++) outShape[i] = x.Shape[i];
-        return Engine.Reshape(result, outShape);
+        var max = Engine.ReduceMax(x, [axis], keepDims: true, out _);
+        var sum = Engine.ReduceSum(
+            Engine.TensorExp(Engine.TensorSubtract(x, Engine.TensorBroadcastTo(max, x.Shape.ToArray()))), [axis], keepDims: true);
+        return Engine.Reshape(Engine.TensorAdd(Engine.TensorLog(sum), max), x.Shape.ToArray().Take(axis).ToArray());
     }
 
-    // ===== Controller evolution in the dream =====
+    #endregion
+
+    #region The dream
 
     /// <summary>
-    /// Runs one CMA-ES generation (the library's Hansen implementation, through its ask/tell interface) in the dream:
-    /// samples ControllerPopulationSize controllers around the current search distribution, scores each by its mean
-    /// dream return, updates the distribution, and installs the distribution's mean as the controller. The search
-    /// state is kept between calls, so successive Controller-stage calls continue one search; it starts from the
-    /// current controller at the stage's first generation.
+    /// One CMA-ES generation, every candidate scored in the dream; returns whether the search ended. The controller becomes the search
+    /// distribution's mean.
     /// </summary>
-    /// <returns><c>true</c> once ControllerGenerations generations have run (or the search's step size has
-    /// collapsed), ending the stage.</returns>
     private bool EvolveControllerGeneration(out T loss)
     {
-        var cma = CMAESOptimizer<T, Vector<T>, Vector<T>>.CreateForFunction(
-            new CMAESOptimizerOptions<T, Vector<T>, Vector<T>>
-            {
-                PopulationSize = _options.ControllerPopulationSize,
-                InitialStepSize = _options.ControllerInitialStepSize,
-            });
+        var cma = CMAESOptimizer<T, Vector<T>, Vector<T>>.CreateForFunction(new CMAESOptimizerOptions<T, Vector<T>, Vector<T>>
+        {
+            PopulationSize = _options.ControllerPopulationSize,
+            InitialStepSize = _options.ControllerInitialStepSize,
+        });
 
-        var search = _cycle.ControllerSearch ?? cma.CreateSearchState(_controllerParameters);
-        _cycle.ControllerSearch = search;
-
+        // The first search starts from zero, a later one from the controller there is.
+        var search = _cycle.ControllerSearch ??= cma.CreateSearchState(
+            _controllerReady ? _controllerParameters : new Vector<T>(_controllerParameters.Length));
         var generation = cma.Ask(search, Random);
-        // Each candidate is dreamed in order (the rollouts draw from the agent's generator).
-        var dreamReturns = Vector<T>.FromEnumerable(generation.Points.Select(DreamReturn).ToList());
-        T totalReturn = dreamReturns.Length == 0 ? NumOps.Zero : Engine.Sum(dreamReturns);
-        // CMA-ES minimises; the paper's fitness is the cumulative reward, so its negation is minimised.
-        var fitness = Engine.Negate(dreamReturns).ToArray();
-        cma.Tell(search, generation, fitness);
+        var returns = DreamReturns(generation.Points);
 
-        // The controller is the distribution's mean, the estimate CMA-ES itself recommends under a noisy fitness.
-        _controllerParameters = search.Dimension == 0
-            ? new Vector<T>(0)
-            : RLTensorOps.Head(Vector<double>.FromArray(search.Mean), search.Dimension).AsTensor().Cast<T>().ToVector();
+        // CMA-ES minimises: the negated return, plus a penalty on large weights.
+        var weights = RLTensorOps.StackRows(generation.Points);
+        var penalty = Engine.TensorMultiplyScalar(
+            Engine.ReduceMean(Engine.TensorSquare(weights), [1], keepDims: false), NumOps.FromDouble(_options.ControllerWeightPenalty)).ToVector();
+        cma.Tell(search, generation, Engine.Subtract(penalty, returns).ToArray());
+        _controllerParameters = Vector<double>.FromArray(search.Mean).AsTensor().Cast<T>().ToVector();
+        _controllerReady = true;
 
-        _lastDreamReturn = NumOps.Divide(totalReturn, NumOps.FromDouble(fitness.Length));
+        _lastDreamReturn = NumOps.Divide(Engine.Sum(returns), NumOps.FromDouble(returns.Length));
         loss = NumOps.Negate(_lastDreamReturn);
-
         bool finished = search.Generation >= _options.ControllerGenerations || search.IsDegenerate;
         if (finished) _cycle.ControllerSearch = null;
         return finished;
     }
 
+    internal T DreamReturn(Vector<T> controllerParameters) => DreamReturns([controllerParameters])[0];
+
     /// <summary>
-    /// The mean cumulative reward of ControllerEvaluationRollouts dream rollouts of the given controller. Each starts
-    /// from z sampled from V's posterior of a random stored observation with M's state at zero, and runs for up to
-    /// RolloutLength steps: a_t = C([z_t, h_t]); M steps on [z_t, a_t]; z_{t+1} is sampled from the mixture at
-    /// temperature tau; the predicted reward is accumulated; the rollout ends once M predicts done with
-    /// probability above 50% (appendix, "MDN-RNN").
+    /// Each controller's mean return over ControllerEvaluationRollouts dreams. All dreams of all controllers run as one batch. A dream starts
+    /// at the first state of a stored episode, collects the predicted rewards, and ends after RolloutLength steps or when M predicts an ending
+    /// as the likelier outcome.
     /// </summary>
-    internal T DreamReturn(Vector<T> controllerParameters)
+    internal Vector<T> DreamReturns(IReadOnlyList<Vector<T>> controllers)
     {
-        int rollouts = _options.ControllerEvaluationRollouts;
-        var z = SampleDreamStartLatents(rollouts);
+        int rollouts = _options.ControllerEvaluationRollouts, rows = controllers.Count * rollouts;
+        var starts = _cycle.Stage == WorldModelsTrainingStage.Controller && _cycle.StagePrepared ? _cycle.EpochOrder : WindowStarts(int.MaxValue);
+        if (starts.Count == 0) throw new InvalidOperationException("A dream starts at a stored state, and none is stored.");
+        var entries = SequentialReplay.Entries;
+        var (mean, logVar) = EncodeStored(Enumerable.Range(0, rows).Select(_ => entries[starts[Random.Next(starts.Count)]].State).ToList());
+        var z = Reparameterize(mean, logVar);
 
-        var controller = BuildController(controllerParameters);
-        var hidden = new Tensor<T>?[_options.RNNLayers];
-        var cell = new Tensor<T>?[_options.RNNLayers];
-        var memory = new Tensor<T>(new[] { rollouts, _options.RNNHiddenSize });
-        var alive = Enumerable.Repeat(true, rollouts).ToArray();
-        var returns = Enumerable.Repeat(NumOps.Zero, rollouts).ToArray();
-        int remaining = rollouts;
-
-        var weights = new double[_options.NumMixtures];
-        for (int step = 0; step < _options.RolloutLength && remaining > 0; step++)
+        var layers = BuildControllers(controllers);
+        var memory = new MemoryState(_options.RNNLayers, rows, _options.RNNHiddenSize);
+        var total = new Tensor<T>([rows, 1]);
+        // 0 once a dream has ended, otherwise the discount of the step.
+        var weight = new Tensor<T>([rows, 1], Vector<T>.CreateDefault(rows, NumOps.One));
+        for (int step = 0; step < _options.RolloutLength; step++)
         {
-            var action = ControllerForward(controller, z, memory);
-            var top = StepMemory(z, action, hidden, cell);
-            memory = top;
-            var output = _mdnHead.Forward(Engine.Reshape(top, new[] { rollouts, 1, _options.RNNHiddenSize }));
-
-            z = SampleNextLatents(output, rollouts, weights);
-            remaining -= AccrueDreamStep(output, alive, returns);
-            DreamStepsSimulated += rollouts;
+            var action = ControllerForward(layers, z, memory.Top);
+            var output = Engine.Reshape(_mdnHead.Forward(StepMemory(z, action, memory)), [rows, MdnOutputSize]);
+            total = Engine.TensorAdd(total, Engine.TensorMultiply(weight, Engine.TensorNarrow(output, 1, 3 * MixtureBlock, 1)));
+            var ended = Engine.TensorGreaterThan(Engine.TensorNarrow(output, 1, 3 * MixtureBlock + 1, 1), NumOps.Zero);
+            weight = Engine.TensorMultiplyScalar(Engine.TensorSubtract(weight, Engine.TensorMultiply(weight, ended)), DiscountFactor);
+            DreamStepsSimulated += rows;
+            if (!NumOps.GreaterThan(Engine.TensorSum(weight), NumOps.Zero)) break;
+            z = SampleNextLatents(output);
         }
 
-        DreamEvaluations++;
-        return NumOps.Divide(returns.Aggregate(NumOps.Zero, NumOps.Add), NumOps.FromDouble(rollouts));
+        DreamEvaluations += controllers.Count;
+        return Engine.ReduceMean(Engine.Reshape(total, [controllers.Count, rollouts]), [1], keepDims: false).ToVector();
     }
 
-    /// <summary>
-    /// z_0 for each dream rollout: V's posterior sample for a random stored observation.
-    /// </summary>
-    private Tensor<T> SampleDreamStartLatents(int rollouts)
-    {
-        int obsSize = ObservationSize;
-        // One uniformly drawn replay state per rollout, in order.
-        var starts = RLTensorOps.Batch(
-            Enumerable.Range(0, rollouts).Select(_ => _replayBuffer.SequenceFromSlot(Random.Next(_replayBuffer.Count), 1)[0].State).ToList(),
-            obsSize);
-        var (mean, logVar) = Encode(starts);
-        return SampleLatent(mean, logVar);
-    }
-
-    /// <summary>
-    /// z_{t+1} for every rollout, sampled from M's mixture output. Finished rollouts are sampled too, so the random
-    /// stream does not depend on which rollouts are still running.
-    /// </summary>
-    private Tensor<T> SampleNextLatents(Tensor<T> output, int rollouts, double[] weights)
-    {
-        int latent = _options.LatentSize;
-        int outputSize = MdnOutputSize;
-        // Row-major (rollout, dimension) order, the order the mixture draws consume the generator.
-        var samples = Enumerable.Range(0, rollouts * latent)
-            .Select(i => SampleMixtureLatent(output, (i / latent) * outputSize, i % latent, weights)).ToList();
-        return new Tensor<T>(new[] { rollouts, latent }, Vector<T>.FromEnumerable(samples));
-    }
-
-    /// <summary>
-    /// Adds M's predicted reward to each running rollout's return and ends the rollouts M predicts done; returns how
-    /// many ended at this step.
-    /// </summary>
-    private int AccrueDreamStep(Tensor<T> output, bool[] alive, T[] returns)
-    {
-        // Live rollouts add their predicted reward; a live rollout whose done logit is > 0 (sigmoid > 0.5) ends.
-        int block = MixtureBlock;
-        int n = alive.Length;
-        var table = Engine.Reshape(output, new[] { n, MdnOutputSize });
-        var rewards = Engine.Reshape(Engine.TensorSlice(table, new[] { 0, 3 * block }, new[] { n, 1 }), new[] { n });
-        var doneLogits = Engine.Reshape(Engine.TensorSlice(table, new[] { 0, 3 * block + 1 }, new[] { n, 1 }), new[] { n });
-        var current = new Tensor<T>(new[] { n }, Vector<T>.FromArray(returns));
-        var accrued = Engine.TensorWhere(alive, Engine.TensorAdd(current, rewards), current);
-        accrued.AsSpan().CopyTo(returns);
-
-        var terminal = Engine.TensorGreaterThan(doneLogits, NumOps.Zero).Cast<double>().ToVector().ToArray();
-        var ending = Enumerable.Range(0, n).Where(b => alive[b] && terminal[b] > 0.0).ToList();
-        foreach (int b in ending) alive[b] = false;
-        return ending.Count;
-    }
-
-    /// <summary>The number of controllers scored in the dream so far.</summary>
+    /// <summary>Dreamed controller evaluations so far.</summary>
     internal int DreamEvaluations { get; private set; }
 
-    /// <summary>The number of single-rollout dream steps simulated so far.</summary>
+    /// <summary>Dream time steps simulated so far, summed over rollouts.</summary>
     internal long DreamStepsSimulated { get; private set; }
 
     /// <summary>
-    /// Samples latent dimension <paramref name="dimension"/> of z_{t+1} from M's mixture output (the row starting at
-    /// <paramref name="offset"/>) at temperature tau: a component k ~ softmax(logits / tau), then
-    /// z = mu_k + sigma_k * sqrt(tau) * eps.
+    /// Draws z_{t+1} from the mixtures of every row of M's output: the mixture logits are divided by the temperature and the variances
+    /// multiplied by it.
     /// </summary>
-    /// <remarks>
-    /// This is the authors' reference implementation (hardmaru/WorldModelsExperiments). carracing/rnn/rnn.py,
-    /// <c>sample_sequence</c>: <c>logmix2 = np.copy(logmix)/temperature</c>, then
-    /// <c>rand_gaussian = np.random.randn(OUTWIDTH)*np.sqrt(temperature)</c> and
-    /// <c>next_x = chosen_mean+np.exp(chosen_logstd)*rand_gaussian</c>. doomrnn/doomrnn.py, <c>DoomCoverRNNEnv._step</c>,
-    /// does the same (<c>logmix2 = np.copy(logmix)/temperature</c>;
-    /// <c>rand_gaussian = self.np_random.randn(OUTWIDTH)*np.sqrt(temperature)</c>;
-    /// <c>next_z = chosen_mean+np.exp(chosen_logstd)*rand_gaussian</c>) and ends the dream when
-    /// <c>logrestart[0] &gt; 0</c>, i.e. P(done) &gt; 0.5, as <see cref="DreamReturn"/> does.
-    /// </remarks>
-    internal T SampleMixtureLatent(Tensor<T> output, int offset, int dimension, double[]? weights = null)
+    internal Tensor<T> SampleNextLatents(Tensor<T> output)
     {
-        int mixtures = _options.NumMixtures;
-        int block = MixtureBlock;
+        int rows = output.Shape[0], latent = _options.LatentSize, mixtures = _options.NumMixtures;
+        Tensor<T> Part(int i) => Engine.Reshape(Engine.TensorNarrow(output, 1, i * MixtureBlock, MixtureBlock), [rows, latent, mixtures]);
         double temperature = _options.Temperature;
-        weights ??= new double[mixtures];
-        int component = SampleComponent(output, offset + dimension * mixtures, mixtures, temperature, weights);
-        T mu = output[offset + block + dimension * mixtures + component];
-        T sigma = NumOps.Exp(output[offset + 2 * block + dimension * mixtures + component]);
-        T scale = NumOps.Multiply(sigma, NumOps.FromDouble(Math.Sqrt(temperature)));
-        return NumOps.Add(mu, NumOps.Multiply(scale, NumOps.FromDouble(NextGaussian())));
+        var probabilities = Engine.Softmax(Engine.TensorMultiplyScalar(Part(0), NumOps.FromDouble(1.0 / temperature)), 2);
+        var means = Part(1);
+        var deviations = Engine.TensorMultiplyScalar(Engine.TensorExp(Part(2)), NumOps.FromDouble(Math.Sqrt(temperature)));
+        var uniform = Engine.Reshape(UniformTensor(rows, latent), [rows, latent, 1]);
+        var normal = Engine.Reshape(StandardNormalTensor(rows, latent), [rows, latent, 1]);
+
+        // Component k is drawn where the uniform number is below the running sum up to k, and not below the one before it.
+        var z = new Tensor<T>([rows, latent, 1]);
+        var running = new Tensor<T>([rows, latent, 1]);
+        var below = new Tensor<T>([rows, latent, 1]);
+        for (int k = 0; k < mixtures; k++)
+        {
+            Tensor<T> Component(Tensor<T> of) => Engine.TensorNarrow(of, 2, k, 1);
+            running = Engine.TensorAdd(running, Component(probabilities));
+            var within = k == mixtures - 1
+                ? new Tensor<T>([rows, latent, 1], Vector<T>.CreateDefault(rows * latent, NumOps.One))
+                : Engine.TensorGreaterThan(running, uniform);
+            var draw = Engine.TensorAdd(Component(means), Engine.TensorMultiply(Component(deviations), normal));
+            z = Engine.TensorAdd(z, Engine.TensorMultiply(Engine.TensorSubtract(within, below), draw));
+            below = within;
+        }
+
+        return Engine.Reshape(z, [rows, latent]);
     }
 
-    /// <summary>Samples a mixture component from softmax(logits / tau).</summary>
-    private int SampleComponent(Tensor<T> output, int offset, int mixtures, double temperature, double[] weights)
+    #endregion
+
+    #region V, M and C
+
+    private Tensor<T> Observations(IReadOnlyList<Vector<T>> frames)
     {
-        var logits = Engine.TensorSlice(Engine.Reshape(output, new[] { output.Length }), new[] { offset }, new[] { mixtures })
-            .Cast<double>().ToVector().ToArray();
-        double max = double.NegativeInfinity;
-        for (int k = 0; k < mixtures; k++)
-        {
-            weights[k] = logits[k] / temperature;
-            if (weights[k] > max) max = weights[k];
-        }
-        double total = 0.0;
-        for (int k = 0; k < mixtures; k++)
-        {
-            weights[k] = Math.Exp(weights[k] - max);
-            total += weights[k];
-        }
-        double u = Random.NextDouble() * total;
-        for (int k = 0; k < mixtures - 1; k++)
-        {
-            u -= weights[k];
-            if (u < 0.0) return k;
-        }
-        return mixtures - 1;
+        var batch = RLTensorOps.Batch(frames, _options.StateSize);
+        return _options.ObservationScale == 1.0 ? batch : Engine.TensorMultiplyScalar(batch, NumOps.FromDouble(_options.ObservationScale));
     }
 
-    // ===== Shared pieces =====
-
-    /// <summary>Encodes <c>[N, obs]</c> observations into V's posterior mean and log-variance, each <c>[N, L]</c>.</summary>
+    /// <summary>V's posterior for scaled observations: the mean and the log variance of z.</summary>
     internal (Tensor<T> Mean, Tensor<T> LogVar) Encode(Tensor<T> observations)
+        => Split(Engine.Reshape(_vaeEncoder.Predict(observations), [observations.Shape[0], 2 * _options.LatentSize]));
+
+    /// <summary>V's posterior for stored observations, each encoded once until V changes.</summary>
+    private (Tensor<T> Mean, Tensor<T> LogVar) EncodeStored(IReadOnlyList<Vector<T>> frames)
     {
-        int n = observations.Shape[0];
-        int latent = _options.LatentSize;
-        // Each encoder row is [mean (latent), log variance (latent)].
-        var encoded = Engine.Reshape(_vaeEncoder.Predict(observations), new[] { n, 2 * latent });
-        var mean = Engine.TensorSlice(encoded, new[] { 0, 0 }, new[] { n, latent });
-        var logVar = Engine.TensorSlice(encoded, new[] { 0, latent }, new[] { n, latent });
-        return (mean, logVar);
+        var missing = frames.Where(frame => !_encoded.ContainsKey(frame)).Distinct(TensorReferenceComparer<Vector<T>>.Instance).ToList();
+        for (int start = 0; start < missing.Count; start += EncodingBatch)
+        {
+            var part = missing.GetRange(start, Math.Min(EncodingBatch, missing.Count - start));
+            var rows = RLTensorOps.Rows(Engine.Reshape(_vaeEncoder.Predict(Observations(part)), [part.Count, 2 * _options.LatentSize]), part.Count);
+            for (int i = 0; i < part.Count; i++) _encoded[part[i]] = rows[i];
+        }
+
+        return Split(RLTensorOps.StackRows(frames.Select(frame => _encoded[frame]).ToList()));
     }
 
-    private Tensor<T> SampleLatent(Tensor<T> mean, Tensor<T> logVar)
-        => Reparameterize(mean, logVar, GaussianTensor(mean.Shape.ToArray()));
+    private (Tensor<T> Mean, Tensor<T> LogVar) Split(Tensor<T> encoded)
+        => (Engine.TensorNarrow(encoded, 1, 0, _options.LatentSize), Engine.TensorNarrow(encoded, 1, _options.LatentSize, _options.LatentSize));
 
-    private Tensor<T> Reparameterize(Tensor<T> mean, Tensor<T> logVar, Tensor<T> noise)
+    /// <summary>A draw z = mean + exp(logVar / 2) * noise.</summary>
+    private Tensor<T> Reparameterize(Tensor<T> mean, Tensor<T> logVar) => Engine.TensorAdd(mean, Engine.TensorMultiply(
+        Engine.TensorExp(Engine.TensorMultiplyScalar(logVar, NumOps.FromDouble(0.5))), StandardNormalTensor(mean.Shape[0], mean.Shape[1])));
+
+    /// <summary>
+    /// Lays the parameters of P controllers out as layers, each with weights [P, inputs, outputs] and biases [P, 1, outputs].
+    /// </summary>
+    private List<(Tensor<T> Weights, Tensor<T> Bias)> BuildControllers(IReadOnlyList<Vector<T>> controllers)
     {
-        // z = mean + exp(logVar / 2) * noise
-        var std = Engine.TensorExp(Engine.TensorMultiplyScalar(logVar, NumOps.FromDouble(0.5)));
-        return Engine.TensorAdd(mean, Engine.TensorMultiply(std, noise));
-    }
-
-    private Tensor<T> GaussianTensor(int[] shape)
-    {
-        // One NextGaussian draw per element, in row-major order.
-        int count = shape.Aggregate(1, (product, size) => product * size);
-        var draws = Vector<double>.FromEnumerable(Enumerable.Range(0, count).Select(_ => NextGaussian()).ToList());
-        return new Tensor<T>(shape, count == 0 ? new Vector<T>(0) : draws.AsTensor().Cast<T>().ToVector());
-    }
-
-    /// <summary>A standard normal draw from the agent's (seedable) generator, by Box-Muller.</summary>
-    private double NextGaussian()
-    {
-        double u1 = 1.0 - Random.NextDouble();
-        double u2 = Random.NextDouble();
-        return Math.Sqrt(-2.0 * Math.Log(u1)) * Math.Cos(2.0 * Math.PI * u2);
-    }
-
-    /// <summary>Unflattens controller parameters into per-layer weight <c>[in, out]</c> and bias <c>[1, out]</c>.</summary>
-    private List<(Tensor<T> Weights, Tensor<T> Bias)> BuildController(Vector<T> parameters)
-    {
-        if (parameters.Length != ControllerParameterCount(_controllerLayerSizes))
-            throw new ArgumentException("The controller parameter vector has the wrong length.", nameof(parameters));
-
+        foreach (var parameters in controllers) Expect(parameters, _controllerParameters.Length, nameof(controllers));
+        var all = RLTensorOps.StackRows(controllers);
         var layers = new List<(Tensor<T>, Tensor<T>)>();
         int offset = 0;
-        for (int l = 0; l + 1 < _controllerLayerSizes.Length; l++)
+        Tensor<T> Take(int rows, int columns)
         {
-            int input = _controllerLayerSizes[l];
-            int output = _controllerLayerSizes[l + 1];
-            // W [input, output] row-major, then the [1, output] bias.
-            var weights = new Tensor<T>(new[] { input, output }, parameters.GetSubVector(offset, input * output));
-            offset += input * output;
-            var bias = new Tensor<T>(new[] { 1, output }, parameters.GetSubVector(offset, output));
-            offset += output;
-            layers.Add((weights, bias));
+            var part = Engine.Reshape(Engine.TensorNarrow(all, 1, offset, rows * columns), [controllers.Count, rows, columns]);
+            offset += rows * columns;
+            return part;
         }
+
+        for (int l = 1; l < _controllerLayerSizes.Length; l++)
+            layers.Add((Take(_controllerLayerSizes[l - 1], _controllerLayerSizes[l]), Take(1, _controllerLayerSizes[l])));
         return layers;
     }
 
-    /// <summary>C: a = tanh(... tanh([z, h] W_1 + b_1) ... W_n + b_n), on <c>[B, L]</c> and <c>[B, H]</c>.</summary>
-    private Tensor<T> ControllerForward(List<(Tensor<T> Weights, Tensor<T> Bias)> controller, Tensor<T> z, Tensor<T> memory)
+    /// <summary>a = tanh(W [z h] + b) for every row, the rows divided evenly among the controllers in order.</summary>
+    private Tensor<T> ControllerForward(List<(Tensor<T> Weights, Tensor<T> Bias)> layers, Tensor<T> z, Tensor<T> memory)
     {
-        var x = Engine.TensorConcatenate(new[] { z, memory }, axis: 1);
-        foreach (var (weights, bias) in controller)
+        int rows = z.Shape[0], controllers = layers[0].Weights.Shape[0];
+        var x = Engine.Reshape(Engine.TensorConcatenate([z, memory], axis: 1), [controllers, rows / controllers, _controllerLayerSizes[0]]);
+        foreach (var (weights, bias) in layers)
         {
             var linear = Engine.TensorMatMul(x, weights);
-            linear = Engine.TensorAdd(linear, Engine.TensorBroadcastTo(bias, linear.Shape.ToArray()));
-            x = Engine.TensorTanh(linear);
+            x = Engine.TensorTanh(Engine.TensorAdd(linear, Engine.TensorBroadcastTo(bias, linear.Shape.ToArray())));
         }
-        return x;
+
+        return Engine.Reshape(x, [rows, _options.ActionSize]);
     }
 
-    /// <summary>
-    /// Steps M's LSTM stack once on <c>[z, a]</c> from the carried per-layer (h, c), updating them in place, and
-    /// returns the top layer's new h, <c>[B, H]</c>.
-    /// </summary>
-    private Tensor<T> StepMemory(Tensor<T> z, Tensor<T> action, Tensor<T>?[] hidden, Tensor<T>?[] cell)
+    /// <summary>Steps the LSTM stack on [z, a], moving <paramref name="memory"/> on; returns the top layer's output [rows, 1, hidden].</summary>
+    private Tensor<T> StepMemory(Tensor<T> z, Tensor<T> action, MemoryState memory)
     {
-        int b = z.Shape[0];
-        var x = Engine.Reshape(Engine.TensorConcatenate(new[] { z, action }, axis: 1),
-            new[] { b, 1, _options.LatentSize + _options.ActionSize });
+        var x = Engine.Reshape(Engine.TensorConcatenate([z, action], axis: 1), [z.Shape[0], 1, _options.LatentSize + _options.ActionSize]);
         for (int i = 0; i < _lstmLayers.Count; i++)
-        {
-            x = _lstmLayers[i].ForwardFromState(x, hidden[i], cell[i], out var finalHidden, out var finalCell);
-            hidden[i] = finalHidden;
-            cell[i] = finalCell;
-        }
-        return Engine.Reshape(x, new[] { b, _options.RNNHiddenSize });
+            x = _lstmLayers[i].ForwardFromState(x, memory.Hidden[i], memory.Cell[i], out memory.Hidden[i], out memory.Cell[i]);
+        return Engine.Reshape(x, [z.Shape[0], 1, _options.RNNHiddenSize]);
     }
 
-    /// <summary>M's mixture-density head.</summary>
+    /// <summary>The LSTM stack's states, each [rows, hidden], zero at the start of an episode.</summary>
+    private sealed class MemoryState
+    {
+        internal readonly Tensor<T>[] Hidden;
+        internal readonly Tensor<T>[] Cell;
+
+        internal MemoryState(int layers, int rows, int size)
+        {
+            Tensor<T>[] Zeros() => Enumerable.Range(0, layers).Select(_ => new Tensor<T>([rows, size])).ToArray();
+            Hidden = Zeros();
+            Cell = Zeros();
+        }
+
+        /// <summary>The h that the controller reads.</summary>
+        internal Tensor<T> Top => Hidden[Hidden.Length - 1];
+    }
+
+    private Vector<T> Pack(MemoryState memory)
+        => Engine.TensorConcatenate([.. memory.Hidden, .. memory.Cell], axis: 1).ToVector();
+
+    private void Unpack(Vector<T> packed, MemoryState memory)
+    {
+        int layers = _options.RNNLayers, size = _options.RNNHiddenSize;
+        for (int i = 0; i < layers; i++)
+        {
+            memory.Hidden[i] = Row(packed.GetSubVector(i * size, size));
+            memory.Cell[i] = Row(packed.GetSubVector((layers + i) * size, size));
+        }
+    }
+
+    private static Tensor<T> Row(Vector<T> vector) => new([1, vector.Length], vector.Clone());
+
+    private Tensor<T> StandardNormalTensor(int rows, int columns) => new([rows, columns], RLTensorOps.StandardNormal<T>(Random, rows * columns));
+
+    private Tensor<T> UniformTensor(int rows, int columns)
+        => new([rows, columns], new Vector<double>(Enumerable.Range(0, rows * columns).Select(_ => Random.NextDouble())).AsTensor().Cast<T>().ToVector());
+
+    #endregion
+
+    /// <summary>M's mixture-density head, whose weights and biases determine every dreamed z, reward and ending.</summary>
     internal DenseLayer<T> MixtureHead => _mdnHead;
 
     /// <summary>M's LSTM layers, bottom first.</summary>
     internal IReadOnlyList<LSTMLayer<T>> MemoryLayers => _lstmLayers;
 
-    /// <summary>The Controller stage's CMA-ES search, or null outside the stage.</summary>
+    /// <summary>The running CMA-ES search, or null outside the Controller stage.</summary>
     internal CMAESSearchState? ControllerSearch => _cycle.ControllerSearch;
 
-    /// <summary>The number of sequence windows M's epochs currently run over.</summary>
-    internal int SequenceWindowCount => SequenceWindowStarts().Count;
+    /// <summary>How many windows of RNNSequenceLength the stored episodes make.</summary>
+    internal int SequenceWindowCount => WindowStarts(_options.RNNSequenceLength).Count;
 
-    /// <inheritdoc />
+    /// <inheritdoc/>
     public override Dictionary<string, T> GetMetrics()
     {
-        return new Dictionary<string, T>
-        {
-            ["updates"] = NumOps.FromDouble(_updateCount),
-            ["buffer_size"] = NumOps.FromDouble(_replayBuffer.Count),
-            ["stage"] = NumOps.FromDouble((int)_cycle.Stage),
-            ["dream_return"] = _lastDreamReturn
-        };
+        var metrics = base.GetMetrics();
+        metrics["Stage"] = NumOps.FromDouble((int)_cycle.Stage);
+        metrics["DreamReturn"] = _lastDreamReturn;
+        return metrics;
     }
 
-    /// <inheritdoc />
-    public override void ResetEpisode()
-    {
-        ResetMemory();
-    }
-
-    /// <inheritdoc />
-    public override Vector<T> Predict(Vector<T> input)
-    {
-        // Predict is the pure inference contract and MUST be side-effect free:
-        // SelectAction advances M's recurrent state for sequential rollout, so
-        // snapshot it before and restore it after, keeping repeated Predict
-        // calls deterministic (Policy_ShouldBeDeterministic) and independent of
-        // prior inference calls.
-        var savedHidden = (Tensor<T>?[])_hiddenStates.Clone();
-        var savedCell = (Tensor<T>?[])_cellStates.Clone();
-        var savedMemory = _controllerMemory;
-
-        var action = SelectAction(input, training: false);
-
-        _hiddenStates = savedHidden;
-        _cellStates = savedCell;
-        _controllerMemory = savedMemory;
-        return action;
-    }
-
-    /// <summary>Asynchronously predicts the deterministic action for an observation.</summary>
-    public Task<Vector<T>> PredictAsync(Vector<T> input)
-    {
-        return Task.FromResult(Predict(input));
-    }
-
-    /// <summary>Asynchronously runs one <see cref="Train"/> call.</summary>
-    public Task TrainAsync()
-    {
-        Train();
-        return Task.CompletedTask;
-    }
-
-    /// <inheritdoc />
+    /// <inheritdoc/>
     public override ModelMetadata<T> GetModelMetadata()
     {
         return new ModelMetadata<T>
         {
+            Name = "World Models",
+            FeatureCount = _options.StateSize,
+            Complexity = ParameterCount,
+            AdditionalInfo = new Dictionary<string, object>
+            {
+                ["StateSize"] = _options.StateSize,
+                ["ActionSize"] = _options.ActionSize,
+                ["VisionNetwork"] = _options.VisionNetwork.ToString(),
+                ["LatentSize"] = _options.LatentSize,
+                ["RNNHiddenSize"] = _options.RNNHiddenSize,
+                ["RNNLayers"] = _options.RNNLayers,
+                ["NumMixtures"] = _options.NumMixtures,
+                ["Stage"] = _cycle.Stage.ToString(),
+            },
         };
-    }
-
-    /// <inheritdoc />
-    public override int FeatureCount => ObservationSize;
-
-    /// <inheritdoc />
-    public override void SaveModel(string filepath)
-    {
-        var data = Serialize();
-        System.IO.File.WriteAllBytes(filepath, data);
-    }
-
-    /// <inheritdoc />
-    public override void LoadModel(string filepath)
-    {
-        var data = System.IO.File.ReadAllBytes(filepath);
-        Deserialize(data);
     }
 }

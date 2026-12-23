@@ -496,18 +496,18 @@ public class DeepAgentsIntegrationTests
 
         var worldModels = new WorldModelsAgent<double>(new WorldModelsOptions<double>
         {
-            ObservationWidth = 2,
-            ObservationHeight = 2,
-            ObservationChannels = 1,
+            VisionNetwork = WorldModelsVisionNetwork.Dense,
+            StateSize = 4,
+            WarmupSteps = 0,
             ActionSize = ContinuousActionSize,
             LatentSize = 2,
             RNNHiddenSize = 2,
             VAEEncoderChannels = new List<int> { 2 },
             BatchSize = 1,
             ReplayBufferSize = 4,
-            LearningRate = LearningRate,
+            VAELearningRate = LearningRate,
+            RNNLearningRate = LearningRate,
             DiscountFactor = DiscountFactor,
-            LossFunction = CreateLoss(),
             Seed = 131
         });
 

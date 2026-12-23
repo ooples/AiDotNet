@@ -208,7 +208,10 @@ public partial class DreamerAgent<T> : OffPolicyAgentBase<T>
             throw new ArgumentOutOfRangeException(nameof(options), options.Lambda, "Lambda must be from 0 to 1.");
         double tau = ops.ToDouble(options.TargetUpdateTau);
         if (tau != 1.0) throw new ArgumentOutOfRangeException(nameof(options), tau, "Dreamer has no target network, so TargetUpdateTau must stay 1.");
-        if (options.UsePrioritizedReplay) throw new ArgumentException("Dreamer draws whole sequences, so UsePrioritizedReplay must stay false.", nameof(options));
+        if (options.UsePrioritizedReplay || !options.SampleWithReplacement)
+            throw new ArgumentException(
+                "Dreamer draws whole sequences, each start equally likely, so UsePrioritizedReplay must stay false and SampleWithReplacement true.",
+                nameof(options));
         return options;
     }
 
@@ -322,12 +325,6 @@ public partial class DreamerAgent<T> : OffPolicyAgentBase<T>
     public override void StoreExperience(
         Vector<T> state, Vector<T> action, T reward, Vector<T> nextState, bool terminated, bool truncated)
     {
-        static void Expect(Vector<T> vector, int length, string name)
-        {
-            if (vector is null) throw new ArgumentNullException(name);
-            if (vector.Length != length) throw new ArgumentException($"{length} values are needed, not {vector.Length}.", name);
-        }
-
         Expect(state, _options.StateSize, nameof(state));
         Expect(nextState, _options.StateSize, nameof(nextState));
         Expect(action, _options.ActionSize, nameof(action));

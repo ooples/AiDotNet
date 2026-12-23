@@ -381,16 +381,24 @@ public abstract partial class OffPolicyAgentBase<T> : DeepReinforcementLearningA
     private protected NeuralNetwork<T> CreateNetwork(
         int inputSize, int outputSize, List<ILayer<T>> layers, IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> optimizer)
     {
-        var architecture = new NeuralNetworkArchitecture<T>(
-            inputType: InputType.OneDimensional,
-            taskType: NeuralNetworkTaskType.Regression,
-            complexity: NetworkComplexity.Medium,
-            inputSize: inputSize,
-            outputSize: outputSize,
-            layers: layers)
-        {
-            RandomSeed = NextNetworkInitializationSeed(),
-        };
+        return CreateNetwork(
+            new NeuralNetworkArchitecture<T>(
+                inputType: InputType.OneDimensional,
+                taskType: NeuralNetworkTaskType.Regression,
+                complexity: NetworkComplexity.Medium,
+                inputSize: inputSize,
+                outputSize: outputSize,
+                layers: layers)
+            {
+                RandomSeed = NextNetworkInitializationSeed(),
+            },
+            optimizer);
+    }
+
+    /// <summary>A network of <paramref name="architecture"/> that <paramref name="optimizer"/> trains.</summary>
+    private protected NeuralNetwork<T> CreateNetwork(
+        NeuralNetworkArchitecture<T> architecture, IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> optimizer)
+    {
         // A network clips gradients to a norm of 1 unless told otherwise; here only the optimizer's own bound applies.
         var network = new NeuralNetwork<T>(
             architecture, optimizer: optimizer, lossFunction: LossFunction,
@@ -418,6 +426,12 @@ public abstract partial class OffPolicyAgentBase<T> : DeepReinforcementLearningA
     }
 
     private static int Setting(int? value, int current, string name) => value is { } set ? Positive(set, name) : current;
+
+    private protected static void Expect(Vector<T> vector, int length, string name)
+    {
+        if (vector is null) throw new ArgumentNullException(name);
+        if (vector.Length != length) throw new ArgumentException($"{length} values are needed, not {vector.Length}.", name);
+    }
 
     private protected static int Positive(int value, string name)
         => value > 0 ? value : throw new ArgumentOutOfRangeException(name, value, $"{name} must be positive.");

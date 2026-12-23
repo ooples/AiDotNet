@@ -1,4 +1,4 @@
-﻿using System.Collections.Generic;
+using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.Linq;
 using System.Text;
@@ -12997,7 +12997,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                 // the real-loop invariants reach M and C within their step budget
                 // instead of running the paper's 1800 generations x 64 x 16 x 1000.
                 constructorExpr = $"new {typeName}<double>(new AiDotNet.Models.Options.WorldModelsOptions<double> {{ " +
-                    "ObservationWidth = 4, ObservationHeight = 1, ObservationChannels = 1, " +
+                    "VisionNetwork = AiDotNet.Models.Options.WorldModelsVisionNetwork.Dense, StateSize = 4, " +
                     "ActionSize = 4, LatentSize = 4, RNNHiddenSize = 8, BatchSize = 8, " +
                     "VAEEncoderChannels = new System.Collections.Generic.List<int> { 8 }, " +
                     "ControllerLayers = new System.Collections.Generic.List<int> { 8 }, " +

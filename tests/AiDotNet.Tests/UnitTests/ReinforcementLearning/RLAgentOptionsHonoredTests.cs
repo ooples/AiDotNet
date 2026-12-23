@@ -529,9 +529,9 @@ public class RLAgentOptionsHonoredTests
         {
             var agent = new WorldModelsAgent<double>(new WorldModelsOptions<double>
             {
-                ObservationWidth = StateSize,
-                ObservationHeight = 1,
-                ObservationChannels = 1,
+                VisionNetwork = WorldModelsVisionNetwork.Dense,
+                StateSize = StateSize,
+                WarmupSteps = 0,
                 ActionSize = 2,
                 LatentSize = 4,
                 RNNHiddenSize = 4,
@@ -622,15 +622,15 @@ public class RLAgentOptionsHonoredTests
         {
             var agent = new WorldModelsAgent<double>(new WorldModelsOptions<double>
             {
-                ObservationWidth = StateSize,
-                ObservationHeight = 1,
-                ObservationChannels = 1,
+                VisionNetwork = WorldModelsVisionNetwork.Dense,
+                StateSize = StateSize,
+                WarmupSteps = 0,
                 ActionSize = 2,
                 LatentSize = 4,
                 RNNHiddenSize = 4,
                 BatchSize = 8,
                 ReplayBufferSize = 64,
-                LearningRate = rate,
+                VAELearningRate = rate,
             });
             return SecondUpdateDisplacement(agent, Feed(agent, 8, 2, seed: 59));
         });
@@ -739,9 +739,9 @@ public class RLAgentOptionsHonoredTests
         var factory = new CountingFactory();
         var agent = new WorldModelsAgent<double>(new WorldModelsOptions<double>
         {
-            ObservationWidth = StateSize,
-            ObservationHeight = 1,
-            ObservationChannels = 1,
+            VisionNetwork = WorldModelsVisionNetwork.Dense,
+            StateSize = StateSize,
+            WarmupSteps = 0,
             ActionSize = 2,
             LatentSize = 4,
             RNNHiddenSize = 4,

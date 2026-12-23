@@ -26,6 +26,7 @@ public class WorldModelsPaperTests
         int rnnLayers = 1,
         double temperature = 1.0,
         double vaeBeta = 1.0,
+        double freeNats = 0.0,
         int vaeEpochs = 1,
         int rnnEpochs = 1,
         int sequenceLength = 1000,
@@ -37,9 +38,9 @@ public class WorldModelsPaperTests
         double learningRate = 0.001,
         int seed = 17) => new WorldModelsOptions<double>
         {
-            ObservationWidth = ObservationSize,
-            ObservationHeight = 1,
-            ObservationChannels = 1,
+            VisionNetwork = WorldModelsVisionNetwork.Dense,
+            StateSize = ObservationSize,
+            WarmupSteps = 0,
             ActionSize = ActionSize,
             LatentSize = latent,
             RNNHiddenSize = hidden,
@@ -57,7 +58,11 @@ public class WorldModelsPaperTests
             RolloutLength = rolloutLength,
             BatchSize = batchSize,
             ReplayBufferSize = 256,
-            LearningRate = learningRate,
+            VAELearningRate = learningRate,
+            RNNLearningRate = learningRate,
+            RNNLearningRateDecay = 1.0,
+            VAEFreeNats = freeNats,
+            ControllerWeightPenalty = 0.0,
             Seed = seed,
         };
 
@@ -104,7 +109,7 @@ public class WorldModelsPaperTests
     {
         // Section "Controller (C) Model": a_t = W_c [z_t h_t] + b_c with z in R^32, h in R^256 and a 3-d action,
         // which the paper counts as 867 parameters.
-        var agent = new WorldModelsAgent<double>(new WorldModelsOptions<double> { ActionSize = 3 });
+        var agent = new WorldModelsAgent<double>(new WorldModelsOptions<double>());
         Assert.Equal(867, agent.ControllerParameterLength);
     }
 
@@ -124,7 +129,6 @@ public class WorldModelsPaperTests
     [Fact]
     public void VaeObjective_IsReconstructionPlusBetaTimesKl()
     {
-        var agent = new WorldModelsAgent<double>(Small(latent: 1));
         var reconstruction = new Tensor<double>(new[] { 1, 2 }); reconstruction[0] = 0.2; reconstruction[1] = 0.7;
         var observation = new Tensor<double>(new[] { 1, 2 }); observation[0] = 0.0; observation[1] = 1.0;
         var mu = new Tensor<double>(new[] { 1, 1 }); mu[0] = 0.5;
@@ -134,10 +138,12 @@ public class WorldModelsPaperTests
         double kl = -0.5 * (1.0 + 0.3 - 0.25 - Math.Exp(0.3));
 
         foreach (double beta in new[] { 0.0, 1.0, 2.5 })
-        {
-            double value = agent.VaeObjective(reconstruction, observation, mu, logVar, beta, 1.0)[0];
-            Assert.Equal(l2 + beta * kl, value, 10);
-        }
+            foreach (double freeNats in new[] { 0.0, 0.01, 0.5 })
+            {
+                var agent = new WorldModelsAgent<double>(Small(latent: 1, vaeBeta: beta, freeNats: freeNats));
+                double value = agent.VaeObjective(reconstruction, observation, mu, logVar)[0];
+                Assert.Equal(l2 + beta * Math.Max(kl, freeNats), value, 10);
+            }
     }
 
     [Fact]
@@ -176,10 +182,8 @@ public class WorldModelsPaperTests
         double[] step = { 0.0, 1.0, 0.5, -1.0, 0.0, Math.Log(0.5), 0.3, 0.2 };
         var output = new Tensor<double>(new[] { 1, 2, 8 });
         for (int j = 0; j < 8; j++) { output[j] = step[j]; output[8 + j] = 7.0 * (j + 1); }
-        var z = new Tensor<double>(new[] { 1, 2, 1 }); z[0] = 0.2; z[1] = 5.0;
-        var reward = new Tensor<double>(new[] { 1, 2, 1 }); reward[0] = 1.0; reward[1] = -3.0;
-        var done = new Tensor<double>(new[] { 1, 2, 1 }); done[0] = 1.0; done[1] = 0.0;
-        var mask = new Tensor<double>(new[] { 1, 2, 1 }); mask[0] = 1.0; mask[1] = 0.0;
+        // z, reward, done, and whether the step counts.
+        var target = new Tensor<double>(new[] { 1, 2, 4 }, new Vector<double>(new[] { 0.2, 1.0, 1.0, 1.0, 5.0, -3.0, 0.0, 0.0 }));
 
         double Density(double x, double m, double s) => Math.Exp(-0.5 * ((x - m) / s) * ((x - m) / s)) / (s * Math.Sqrt(2 * Math.PI));
         double p0 = 1.0 / (1.0 + Math.E), p1 = Math.E / (1.0 + Math.E);
@@ -187,7 +191,7 @@ public class WorldModelsPaperTests
         double rewardLoss = (0.3 - 1.0) * (0.3 - 1.0);
         double doneLoss = Math.Log(1.0 + Math.Exp(0.2)) - 0.2;
 
-        double value = agent.MdnObjective(output, z, reward, done, mask, 1.0)[0];
+        double value = agent.MdnObjective(output, target)[0];
         Assert.Equal(nll + rewardLoss + doneLoss, value, 9);
     }
 
@@ -202,17 +206,14 @@ public class WorldModelsPaperTests
         double[] step = { 0.0, 1.0, 0.5, -1.0, 0.0, Math.Log(0.5), 0.3, 800.0 };
         var output = new Tensor<double>(new[] { 1, 1, 8 });
         for (int j = 0; j < 8; j++) output[j] = step[j];
-        var z = new Tensor<double>(new[] { 1, 1, 1 }); z[0] = 0.2;
-        var reward = new Tensor<double>(new[] { 1, 1, 1 }); reward[0] = 1.0;
-        var done = new Tensor<double>(new[] { 1, 1, 1 }); done[0] = 1.0;
-        var mask = new Tensor<double>(new[] { 1, 1, 1 }); mask[0] = 1.0;
+        var target = new Tensor<double>(new[] { 1, 1, 4 }, new Vector<double>(new[] { 0.2, 1.0, 1.0, 1.0 }));
 
         double Density(double x, double m, double s) => Math.Exp(-0.5 * ((x - m) / s) * ((x - m) / s)) / (s * Math.Sqrt(2 * Math.PI));
         double p0 = 1.0 / (1.0 + Math.E), p1 = Math.E / (1.0 + Math.E);
         double nll = -Math.Log(p0 * Density(0.2, 0.5, 1.0) + p1 * Density(0.2, -1.0, 0.5));
         double rewardLoss = (0.3 - 1.0) * (0.3 - 1.0);
 
-        double value = agent.MdnObjective(output, z, reward, done, mask, 1.0)[0];
+        double value = agent.MdnObjective(output, target)[0];
         Assert.Equal(nll + rewardLoss, value, 9);
     }
 
@@ -224,12 +225,9 @@ public class WorldModelsPaperTests
         double PositiveFraction(double tau)
         {
             var agent = new WorldModelsAgent<double>(Small(latent: 1, mixtures: 2, temperature: tau));
-            var output = new Tensor<double>(new[] { 8 });
-            output[0] = 0.0; output[1] = 1.0; output[2] = -10.0; output[3] = 10.0;
-            output[4] = Math.Log(0.01); output[5] = Math.Log(0.01);
-            int positive = 0;
-            for (int i = 0; i < 4000; i++) if (agent.SampleMixtureLatent(output, 0, 0) > 0) positive++;
-            return positive / 4000.0;
+            var row = new[] { 0.0, 1.0, -10.0, 10.0, Math.Log(0.01), Math.Log(0.01), 0.0, 0.0 };
+            var output = new Tensor<double>(new[] { 4000, 8 }, new Vector<double>(Enumerable.Range(0, 4000).SelectMany(_ => row)));
+            return agent.SampleNextLatents(output).ToVector().ToArray().Count(z => z > 0) / 4000.0;
         }
 
         Assert.InRange(PositiveFraction(0.25), Math.Exp(4.0) / (1.0 + Math.Exp(4.0)) - 0.02,
@@ -241,8 +239,7 @@ public class WorldModelsPaperTests
         double Variance(double tau)
         {
             var agent = new WorldModelsAgent<double>(Small(latent: 1, mixtures: 1, temperature: tau));
-            var output = new Tensor<double>(new[] { 5 });
-            var samples = Enumerable.Range(0, 4000).Select(_ => agent.SampleMixtureLatent(output, 0, 0)).ToArray();
+            var samples = agent.SampleNextLatents(new Tensor<double>(new[] { 4000, 5 })).ToVector().ToArray();
             double m = samples.Average();
             return samples.Sum(s => (s - m) * (s - m)) / samples.Length;
         }
@@ -490,9 +487,8 @@ public class WorldModelsPaperTests
         Assert.Equal(WorldModelsTrainingStage.Controller, agent.CurrentStage);
         PinActionRewardedDream(agent, latent, mixtures, hidden);
 
-        // The initial controller is near zero, so a_0 is near zero and so is its reward.
-        var initial = agent.GetControllerParameters();
-        double before = agent.DreamReturn(initial);
+        // A controller of zeros, where the search starts, takes a_0 = 0, which earns nothing.
+        double before = agent.DreamReturn(ConstantActionController(agent, new[] { 0.0, 0.0 }));
 
         for (int g = 0; g < generations; g++) agent.Train();
         Assert.Equal(WorldModelsTrainingStage.Vision, agent.CurrentStage);

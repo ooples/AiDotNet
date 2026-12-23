@@ -1,9 +1,17 @@
+using AiDotNet.Attributes;
 using AiDotNet.Interfaces;
-using AiDotNet.LinearAlgebra;
-using AiDotNet.LossFunctions;
-using AiDotNet.ReinforcementLearning.Agents;
 
 namespace AiDotNet.Models.Options;
+
+/// <summary>The layers of V in World Models.</summary>
+public enum WorldModelsVisionNetwork
+{
+    /// <summary>The paper's convolutions and transposed convolutions, for square images with pixels from 0 to 1.</summary>
+    Convolutional,
+
+    /// <summary>Dense layers with an unbounded output, for observations of any kind.</summary>
+    Dense,
+}
 
 /// <summary>
 /// Configuration options for World Models agents (Ha &amp; Schmidhuber 2018, "Recurrent World Models Facilitate
@@ -33,250 +41,212 @@ namespace AiDotNet.Models.Options;
 /// compressed predictions (controller).
 /// </para>
 /// </remarks>
-public class WorldModelsOptions<T> : ReinforcementLearningOptions<T>
+[PaperDefault(nameof(ActionSize), 3, Source = "Ha & Schmidhuber 2018, Car Racing: steering, acceleration and brake")]
+[PaperDefault(nameof(DiscountFactor), 1.0, Source = "Ha & Schmidhuber 2018, Controller (C) Model: the expected cumulative reward")]
+public class WorldModelsOptions<T> : OffPolicyAgentOptions<T>
 {
-    /// <summary>
-    /// Gets the observation width.
-    /// </summary>
+    /// <summary>Creates the settings of the paper's Car Racing experiment.</summary>
     /// <remarks>
-    /// <para>The paper resizes every frame to 64x64 before V sees it (appendix, "Variational Autoencoder").</para>
-    /// <para><b>For Beginners:</b> Observations are flattened vectors of Width x Height x Channels numbers.</para>
+    /// The paper first collects 10,000 random episodes of up to 1000 steps. That many images do not fit into memory, so <c>WarmupSteps</c>
+    /// is 10,000 steps here; raise it, and <c>ReplayBufferSize</c>, as far as your memory allows.
     /// </remarks>
-    /// <value>The observation width; defaults to 64.</value>
-    public int ObservationWidth { get; init; } = 64;
+    public WorldModelsOptions()
+    {
+        var numOps = MathHelper.GetNumericOperations<T>();
+        StateSize = 3 * 64 * 64;
+        ActionSize = 3;
+        DiscountFactor = numOps.One;
+        BatchSize = 100;
+        WarmupSteps = 10_000;
+        RandomWarmupActions = true;
+        VAELearningRate = numOps.FromDouble(1e-4);
+        RNNLearningRate = numOps.FromDouble(1e-3);
+    }
+
+    /// <summary>Copies <paramref name="other"/>.</summary>
+    /// <param name="other">The options to copy.</param>
+    public WorldModelsOptions(WorldModelsOptions<T> other) : base(other)
+    {
+        VisionNetwork = other.VisionNetwork;
+        ObservationChannels = other.ObservationChannels;
+        ObservationScale = other.ObservationScale;
+        LatentSize = other.LatentSize;
+        VAEEncoderChannels = [.. other.VAEEncoderChannels];
+        VAEBeta = other.VAEBeta;
+        VAEFreeNats = other.VAEFreeNats;
+        VAELearningRate = other.VAELearningRate;
+        VAEEpochs = other.VAEEpochs;
+        RNNHiddenSize = other.RNNHiddenSize;
+        RNNLayers = other.RNNLayers;
+        NumMixtures = other.NumMixtures;
+        RNNLearningRate = other.RNNLearningRate;
+        RNNLearningRateDecay = other.RNNLearningRateDecay;
+        RNNMinimumLearningRate = other.RNNMinimumLearningRate;
+        RNNMaxGradientValue = other.RNNMaxGradientValue;
+        RNNEpochs = other.RNNEpochs;
+        RNNSequenceLength = other.RNNSequenceLength;
+        Temperature = other.Temperature;
+        RolloutLength = other.RolloutLength;
+        ControllerLayers = [.. other.ControllerLayers];
+        ControllerGenerations = other.ControllerGenerations;
+        ControllerPopulationSize = other.ControllerPopulationSize;
+        ControllerEvaluationRollouts = other.ControllerEvaluationRollouts;
+        ControllerInitialStepSize = other.ControllerInitialStepSize;
+        ControllerWeightPenalty = other.ControllerWeightPenalty;
+        OptimizerFactory = other.OptimizerFactory;
+    }
 
     /// <summary>
-    /// Gets the observation height.
+    /// V's layers: the paper's convolutions for square images, or dense layers for any other observation.
     /// </summary>
-    /// <remarks>
-    /// <para>The paper resizes every frame to 64x64 before V sees it (appendix, "Variational Autoencoder").</para>
-    /// <para><b>For Beginners:</b> Observations are flattened vectors of Width x Height x Channels numbers.</para>
-    /// </remarks>
-    /// <value>The observation height; defaults to 64.</value>
-    public int ObservationHeight { get; init; } = 64;
+    [PaperDefault(WorldModelsVisionNetwork.Convolutional, Source = "Ha & Schmidhuber 2018, appendix, Variational Autoencoder")]
+    public WorldModelsVisionNetwork VisionNetwork { get; set; } = WorldModelsVisionNetwork.Convolutional;
 
     /// <summary>
-    /// Gets the number of observation channels.
+    /// The colour channels of an image (3). <c>StateSize</c> is channels x side x side, and an observation holds one channel after
+    /// the other, each row by row. Dense layers do not use it.
     /// </summary>
-    /// <remarks>
-    /// <para>The paper's frames are RGB, three channels.</para>
-    /// <para><b>For Beginners:</b> 3 for colour images, 1 for grayscale or plain feature vectors.</para>
-    /// </remarks>
-    /// <value>The channel count; defaults to 3.</value>
-    public int ObservationChannels { get; init; } = 3;
+    [PaperDefault(3, Source = "Ha & Schmidhuber 2018, appendix, Variational Autoencoder")]
+    public int ObservationChannels { get; set; } = 3;
 
     /// <summary>
-    /// Gets the dimension of the continuous action.
+    /// What observations are multiplied by before V reads them (1). The convolutional V needs pixels from 0 to 1, so set 1/255 for
+    /// images of bytes.
     /// </summary>
-    /// <remarks>
-    /// <para>Car Racing's action has three components (steering, gas, brake). The controller's tanh bounds every
-    /// component to [-1, 1] (appendix, "Controller").</para>
-    /// <para><b>For Beginners:</b> How many numbers make up one action.</para>
-    /// </remarks>
-    /// <value>The action dimension; must be set (the parameterless agent constructor uses 2).</value>
-    public int ActionSize { get; init; }
+    public double ObservationScale { get; set; } = 1.0;
 
     /// <summary>
-    /// Gets the size of V's latent code z.
+    /// The number of values in the latent code z: 32 for Car Racing, 64 for VizDoom.
     /// </summary>
-    /// <remarks>
-    /// <para>N_z is 32 in Car Racing and 64 in Doom (appendix, "Variational Autoencoder").</para>
-    /// <para><b>For Beginners:</b> How many numbers the VAE squeezes each observation into.</para>
-    /// </remarks>
-    /// <value>The latent size; defaults to 32.</value>
-    public int LatentSize { get; init; } = 32;
+    [PaperDefault(32, Source = "Ha & Schmidhuber 2018, appendix, Variational Autoencoder: Car Racing")]
+    public int LatentSize { get; set; } = 32;
 
     /// <summary>
-    /// Gets the widths of V's hidden encoder layers (mirrored, reversed, in the decoder).
+    /// The channels of V's convolutions, 32, 64, 128 and 256 in the paper, or the widths of its dense layers. The decoder mirrors
+    /// them.
     /// </summary>
-    /// <remarks>
-    /// <para>The paper's encoder is four stride-2 convolutions with 32, 64, 128 and 256 channels (appendix, "Variational Autoencoder").
-    /// This agent takes flattened observations, so each entry is the width of a ReLU dense layer instead.</para>
-    /// <para><b>For Beginners:</b> The sizes of the layers that progressively compress an observation.</para>
-    /// </remarks>
-    /// <value>The hidden widths; defaults to 32, 64, 128, 256.</value>
-    public List<int> VAEEncoderChannels { get; init; } = new List<int> { 32, 64, 128, 256 };
+    public List<int> VAEEncoderChannels { get; set; } = [32, 64, 128, 256];
 
     /// <summary>
-    /// Gets the weight of the KL term in V's loss.
+    /// The weight of the KL divergence in V's loss (1).
     /// </summary>
-    /// <remarks>
-    /// <para>V is trained on the L2 reconstruction error plus the KL divergence of q(z|x) from N(0, I)
-    /// (appendix, "Variational Autoencoder"): loss = ||x - D(z)||^2 + VAEBeta * KL. The paper's plain VAE is VAEBeta = 1; a larger value
-    /// pulls the codes harder towards the unit Gaussian prior (the beta-VAE trade-off).</para>
-    /// <para><b>For Beginners:</b> How strongly the compressed codes are kept "tidy" versus exact. Zero turns the
-    /// VAE into a plain autoencoder.</para>
-    /// </remarks>
-    /// <value>The KL weight; defaults to 1.0. Must be non-negative and finite.</value>
-    public double VAEBeta { get; init; } = 1.0;
+    [PaperDefault(1.0, Source = "Ha & Schmidhuber 2018, appendix, Variational Autoencoder")]
+    public double VAEBeta { get; set; } = 1.0;
 
     /// <summary>
-    /// Gets the number of hidden units in each of M's LSTM layers.
+    /// The KL divergence for each latent value, in nats, below which it is not trained (0.5, as in the authors' code; the paper does
+    /// not mention it). 0 turns it off.
     /// </summary>
-    /// <remarks>
-    /// <para>256 in Car Racing, 512 in Doom (appendix, "MDN-RNN").</para>
-    /// <para><b>For Beginners:</b> The size of the world model's memory, h, which the controller also reads.</para>
-    /// </remarks>
-    /// <value>The hidden size; defaults to 256.</value>
-    public int RNNHiddenSize { get; init; } = 256;
+    public double VAEFreeNats { get; set; } = 0.5;
 
     /// <summary>
-    /// Gets the number of stacked LSTM layers in M.
+    /// V's Adam step size (1e-4, as in the authors' code; the paper does not give it).
     /// </summary>
-    /// <remarks>
-    /// <para>The paper uses one LSTM layer. With more, each layer feeds the next and the controller reads the top
-    /// layer's hidden state.</para>
-    /// <para><b>For Beginners:</b> How many memory layers are stacked in the world model.</para>
-    /// </remarks>
-    /// <value>The layer count; defaults to 1.</value>
-    public int RNNLayers { get; init; } = 1;
+    public T VAELearningRate { get; set; }
 
     /// <summary>
-    /// Gets the number of Gaussian components in M's mixture density output.
+    /// How often V goes through the stored observations in one cycle (1).
     /// </summary>
-    /// <remarks>
-    /// <para>"In both tasks, we used 5 Gaussian mixtures" with a factored (diagonal) Gaussian per latent dimension
-    /// (appendix, "MDN-RNN").</para>
-    /// <para><b>For Beginners:</b> How many alternative futures M can predict for each number of z.</para>
-    /// </remarks>
-    /// <value>The mixture count; defaults to 5.</value>
-    public int NumMixtures { get; init; } = 5;
+    [PaperDefault(1, Source = "Ha & Schmidhuber 2018, appendix, Variational Autoencoder")]
+    public int VAEEpochs { get; set; } = 1;
 
     /// <summary>
-    /// Gets the sampling temperature tau used when M generates the next latent in a dream.
+    /// The LSTM's hidden units: 256 for Car Racing, 512 for VizDoom.
     /// </summary>
-    /// <remarks>
-    /// <para>Section "Cheating the World Model": raising tau makes the dream more uncertain and harder to
-    /// exploit. As in the authors' reference implementation, the mixture logits are divided by tau and each
-    /// component's standard deviation is multiplied by sqrt(tau). The Doom agent was trained at tau = 1.15.</para>
-    /// <para><b>For Beginners:</b> Higher values make imagined futures noisier, which stops the controller from
-    /// learning tricks that only work in an over-confident dream.</para>
-    /// </remarks>
-    /// <value>The temperature; defaults to 1.0. Must be positive and finite.</value>
-    public double Temperature { get; init; } = 1.0;
+    [PaperDefault(256, Source = "Ha & Schmidhuber 2018, appendix, Mixture Density Network + Recurrent Neural Network: Car Racing")]
+    public int RNNHiddenSize { get; set; } = 256;
 
     /// <summary>
-    /// Gets the widths of the controller's hidden tanh layers.
+    /// The number of LSTM layers on top of each other (1).
     /// </summary>
-    /// <remarks>
-    /// <para>The paper's full controller is a single linear layer, a_t = tanh(W_c [z_t h_t] + b_c), with 867
-    /// parameters in Car Racing (section "Controller (C) Model"). Its ablation adds one hidden layer of 40 tanh units (appendix, "Evolution Strategies").
-    /// Empty means the paper's linear controller.</para>
-    /// <para><b>For Beginners:</b> Leave empty for the paper's tiny linear policy; add widths for a small neural
-    /// policy.</para>
-    /// </remarks>
-    /// <value>The hidden widths; defaults to empty (linear).</value>
-    public List<int> ControllerLayers { get; init; } = new List<int>();
+    [PaperDefault(1, Source = "Ha & Schmidhuber 2018, appendix, Mixture Density Network + Recurrent Neural Network")]
+    public int RNNLayers { get; set; } = 1;
 
     /// <summary>
-    /// Gets the number of passes over the stored observations V trains for in each training cycle.
+    /// The Gaussians in the mixture that M predicts for each latent value (5).
     /// </summary>
-    /// <remarks>
-    /// <para>"We trained the model for 1 epoch over the data collected from a random policy" (appendix, "Variational Autoencoder").</para>
-    /// <para><b>For Beginners:</b> How many times the VAE studies every stored observation before M is trained.</para>
-    /// </remarks>
-    /// <value>The epoch count; defaults to 1.</value>
-    public int VAEEpochs { get; init; } = 1;
+    [PaperDefault(5, Source = "Ha & Schmidhuber 2018, appendix, Mixture Density Network + Recurrent Neural Network")]
+    public int NumMixtures { get; set; } = 5;
 
     /// <summary>
-    /// Gets the number of passes over the stored sequences M trains for in each training cycle.
+    /// M's first Adam step size (1e-3, as in the authors' code; the paper does not give it).
     /// </summary>
-    /// <remarks>
-    /// <para>"The MDN-RNNs were trained for 20 epochs on the data collected from a random policy agent"
-    /// (appendix, "MDN-RNN").</para>
-    /// <para><b>For Beginners:</b> How many times the world model studies every stored sequence.</para>
-    /// </remarks>
-    /// <value>The epoch count; defaults to 20.</value>
-    public int RNNEpochs { get; init; } = 20;
+    public T RNNLearningRate { get; set; }
 
     /// <summary>
-    /// Gets the maximum length of the sequences M is trained on.
+    /// What M's step size is multiplied by after every step (0.9999, as in the authors' code); 1 keeps it constant.
     /// </summary>
-    /// <remarks>
-    /// <para>The paper trains M on whole episodes; 1000 is the Car Racing episode length. The stored transitions
-    /// are cut into consecutive windows of at most this length that never cross an episode end; each training batch
-    /// is padded to this length and the padded steps are masked out of the loss, so a value far above the typical
-    /// episode length spends compute on padding.</para>
-    /// <para><b>For Beginners:</b> How many consecutive steps M sees at once while learning.</para>
-    /// </remarks>
-    /// <value>The window length; defaults to 1000.</value>
-    public int RNNSequenceLength { get; init; } = 1000;
+    public double RNNLearningRateDecay { get; set; } = 0.9999;
 
     /// <summary>
-    /// Gets the number of CMA-ES generations the controller is evolved for in each training cycle.
+    /// The value M's step size does not fall below (1e-5, as in the authors' code).
     /// </summary>
-    /// <remarks>
-    /// <para>"After 1800 generations, an agent was able to achieve an average score of 900.46" (appendix, "Evolution Strategies").
-    /// Each Controller-stage <c>Train()</c> call runs one generation, so the stage lasts this many calls.</para>
-    /// <para><b>For Beginners:</b> How many rounds of "try a population of controllers, keep the best ideas" run.</para>
-    /// </remarks>
-    /// <value>The generation count; defaults to 1800.</value>
-    public int ControllerGenerations { get; init; } = 1800;
+    public double RNNMinimumLearningRate { get; set; } = 1e-5;
 
     /// <summary>
-    /// Gets the number of candidate controllers CMA-ES samples per generation.
+    /// The bound on each value of M's gradient (1, as in the authors' code); 0 means no bound.
     /// </summary>
-    /// <remarks>
-    /// <para>"We used a population size of 64" (appendix, "Evolution Strategies"). CMA-ES needs at least 4.</para>
-    /// <para><b>For Beginners:</b> How many slightly different controllers are tried each round.</para>
-    /// </remarks>
-    /// <value>The population size; defaults to 64.</value>
-    public int ControllerPopulationSize { get; init; } = 64;
+    public double RNNMaxGradientValue { get; set; } = 1.0;
 
     /// <summary>
-    /// Gets the number of dream rollouts each candidate controller's fitness is averaged over.
+    /// How often M goes through the stored episodes in one cycle (20).
     /// </summary>
-    /// <remarks>
-    /// <para>Each agent performed "the task 16 times with different initial random seeds"; the fitness is the
-    /// average cumulative reward (appendix, "Evolution Strategies").</para>
-    /// <para><b>For Beginners:</b> Each candidate is judged on several imagined episodes so one lucky dream does
-    /// not decide.</para>
-    /// </remarks>
-    /// <value>The rollout count; defaults to 16.</value>
-    public int ControllerEvaluationRollouts { get; init; } = 16;
+    [PaperDefault(20, Source = "Ha & Schmidhuber 2018, appendix, Mixture Density Network + Recurrent Neural Network")]
+    public int RNNEpochs { get; set; } = 20;
 
     /// <summary>
-    /// Gets the initial CMA-ES step size (the standard deviation of the first generation around the current
-    /// controller).
+    /// The most steps M is trained through at once; longer episodes are cut into windows (1000, the length of the paper's
+    /// episodes).
     /// </summary>
-    /// <remarks>
-    /// <para>The paper does not state it; 0.1 suits a controller whose weights start near zero.</para>
-    /// <para><b>For Beginners:</b> How far the first candidates may stray from the current controller.</para>
-    /// </remarks>
-    /// <value>The step size; defaults to 0.1. Must be positive and finite.</value>
-    public double ControllerInitialStepSize { get; init; } = 0.1;
+    public int RNNSequenceLength { get; set; } = 1000;
 
     /// <summary>
-    /// Gets the maximum number of steps of each dream rollout used to score a controller.
+    /// The temperature of dreams (1). Above 1 the next z is more random, which keeps the controller from exploiting M's mistakes; the
+    /// paper gets its best VizDoom result with 1.15.
     /// </summary>
-    /// <remarks>
-    /// <para>Car Racing episodes last 1000 steps; a dream rollout also ends early once M predicts the episode is
-    /// done with probability above 50% (appendix, "MDN-RNN").</para>
-    /// <para><b>For Beginners:</b> How long each imagined episode may run.</para>
-    /// </remarks>
-    /// <value>The rollout length; defaults to 1000.</value>
-    public int RolloutLength { get; init; } = 1000;
+    public double Temperature { get; set; } = 1.0;
 
     /// <summary>
-    /// Gets or sets a factory for the optimizer each of this agent's networks trains with.
+    /// The most steps of a dream (1000).
     /// </summary>
-    /// <remarks>
-    /// <para>
-    /// When this is <c>null</c>, each network trains with Adam (β1 0.9, β2 0.999, ε 1e-8) at the agent's
-    /// <c>LearningRate</c>.
-    /// </para>
-    /// <para>
-    /// The agent invokes the factory once for every network it builds, so the factory must create a new
-    /// optimizer instance on each call. A shared instance would share its step counter, and Adam's bias
-    /// correction would then advance on every network's step instead of only on that network's own.
-    /// </para>
-    /// <para><b>For Beginners:</b> The optimizer is the rule that turns each network's gradients into weight
-    /// changes. Leave this unset to get Adam at the learning rate above; supply a factory such as
-    /// <c>() =&gt; new AdamOptimizer&lt;T, Tensor&lt;T&gt;, Tensor&lt;T&gt;&gt;(null, myOptions)</c> to choose a
-    /// different optimizer or its settings. Return a new optimizer from every call.
-    /// </para>
-    /// </remarks>
-    /// <value>A delegate that returns a new optimizer on each call, or <c>null</c> (the default) for Adam at the
-    /// agent's <c>LearningRate</c>.</value>
-    public Func<IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>>? OptimizerFactory { get; init; }
+    public int RolloutLength { get; set; } = 1000;
+
+    /// <summary>
+    /// The widths of hidden tanh layers in the controller. The paper's controller has none.
+    /// </summary>
+    public List<int> ControllerLayers { get; set; } = [];
+
+    /// <summary>
+    /// The CMA-ES generations in one cycle (1800).
+    /// </summary>
+    [PaperDefault(1800, Source = "Ha & Schmidhuber 2018, Controller experiment: Car Racing")]
+    public int ControllerGenerations { get; set; } = 1800;
+
+    /// <summary>
+    /// The controllers in a CMA-ES generation (64), at least 4.
+    /// </summary>
+    [PaperDefault(64, Source = "Ha & Schmidhuber 2018, appendix, Evolution Strategies")]
+    public int ControllerPopulationSize { get; set; } = 64;
+
+    /// <summary>
+    /// The dreams over which a controller's return is averaged (16).
+    /// </summary>
+    [PaperDefault(16, Source = "Ha & Schmidhuber 2018, appendix, Evolution Strategies")]
+    public int ControllerEvaluationRollouts { get; set; } = 16;
+
+    /// <summary>
+    /// CMA-ES's first standard deviation (0.1, as in the authors' code).
+    /// </summary>
+    public double ControllerInitialStepSize { get; set; } = 0.1;
+
+    /// <summary>
+    /// What is taken off a controller's return for each unit of its mean squared weight (0.01, as in the authors' code).
+    /// </summary>
+    public double ControllerWeightPenalty { get; set; } = 0.01;
+
+    /// <summary>
+    /// Makes one optimizer for each of the encoder, the decoder and M; null means Adam with the rates above. The controller is evolved, not
+    /// trained by gradients.
+    /// </summary>
+    public Func<IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>>? OptimizerFactory { get; set; }
 }

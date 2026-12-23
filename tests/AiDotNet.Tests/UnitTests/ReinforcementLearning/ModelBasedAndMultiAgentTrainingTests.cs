@@ -116,9 +116,9 @@ public class ModelBasedAndMultiAgentTrainingTests
         const int obs = 4, actionDim = 2, batch = 8;
         var agent = new WorldModelsAgent<double>(new WorldModelsOptions<double>
         {
-            ObservationWidth = obs,
-            ObservationHeight = 1,
-            ObservationChannels = 1,
+            VisionNetwork = WorldModelsVisionNetwork.Dense,
+            StateSize = obs,
+            WarmupSteps = 0,
             ActionSize = actionDim,
             LatentSize = 8,
             RNNHiddenSize = 8,
