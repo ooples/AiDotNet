@@ -313,8 +313,18 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // every rank.
         T sampleCount = numOps.FromDouble(accumulatedSamples);
         Vector<T> meanGradient = RegularizeStreamingGradient(gradientSum.Divide(sampleCount));
-        InterfaceGuard.GradientComputable(model).ApplyGradients(
-            meanGradient, numOps.FromDouble(ResolveStreamingGradientModelLearningRate()));
+        if (_trainsWithModelOptimizer && _optimizer is IGradientBasedOptimizer<T, TInput, TOutput> own)
+        {
+            // A model that trains with its own optimizer (a diffusion model or a VAE) steps the accumulated gradient
+            // with it, as its Train steps a single batch's; a plain gradient step would replace its optimizer by SGD.
+            var parameterized = InterfaceGuard.Parameterizable(model);
+            parameterized.SetParameters(Optimizers.JoinedParameterStep<T>.Run(own, parameterized.GetParameters(), meanGradient));
+        }
+        else
+        {
+            InterfaceGuard.GradientComputable(model).ApplyGradients(
+                meanGradient, numOps.FromDouble(ResolveStreamingGradientModelLearningRate()));
+        }
         EndStreamingGradientModelBatch();
         return numOps.Divide(lossSum, sampleCount);
     }
@@ -364,22 +374,31 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     }
 
     /// <summary>
-    /// Ends a streaming epoch, so a learning-rate scheduler stepping per epoch advances.
+    /// Ends a streamed epoch, so a scheduler stepping per epoch advances: on the optimizer that steps a neural network,
+    /// or on the configured one for a model the streaming loop updates itself.
     /// </summary>
-    /// <remarks>
-    /// This covers neural networks too. A network ends its batches inside its own optimizer step, but nothing in
-    /// that step marks an epoch, so without this a per-epoch schedule (cosine annealing over epochs, step decay)
-    /// stayed at its initial rate for the whole streaming run. Distillation trains at a fixed rate.
-    /// </remarks>
-    /// <param name="epochLoss">The epoch's mean training loss, which a metric-driven schedule (reduce-on-plateau) steps
-    /// on; null when the epoch trained no batch. Step- and epoch-count schedules ignore it.</param>
-    private void EndStreamingGradientModelEpoch(double? epochLoss)
+    /// <param name="epochLoss">The epoch's loss, the same on every rank, for a schedule that follows a metric.</param>
+    /// <remarks>A distilled model that is not a neural network trains at a fixed rate.</remarks>
+    private void EndStreamingEpoch(T epochLoss)
     {
-        if (_knowledgeDistillationOptions is null
+        if (_model is NeuralNetworks.NeuralNetworkBase<T> network)
+        {
+            // A distillation step hands the network its optimizer, so the network does not know it.
+            if (_knowledgeDistillationOptions is null)
+            {
+                network.EndTrainingEpoch(epochLoss);
+            }
+            else if (_optimizer is Optimizers.GradientBasedOptimizerBase<T, TInput, TOutput> distilling)
+            {
+                distilling.OnEpochEnd(MathHelper.GetNumericOperations<T>().ToDouble(epochLoss));
+            }
+        }
+        else if (_knowledgeDistillationOptions is null
+            && _model is not INeuralNetwork<T>
             && _optimizer is Optimizers.GradientBasedOptimizerBase<T, TInput, TOutput> gradientOptimizer)
         {
-            if (epochLoss is double metric) gradientOptimizer.OnEpochEnd(metric);
-            else gradientOptimizer.OnEpochEnd();
+            // The epoch's loss, so a schedule that follows a metric (reduce on plateau) sees it rather than NaN.
+            gradientOptimizer.OnEpochEnd(MathHelper.GetNumericOperations<T>().ToDouble(epochLoss));
         }
     }
 
