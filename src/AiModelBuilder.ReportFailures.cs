@@ -134,7 +134,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     }
 
     /// <summary>
-    /// Not every kind of training makes every report: the streaming loop, for one, computes no drift report. Whoever
+    /// Not every kind of training makes every report: a streaming build, for one, doesn't evaluate clusters. Whoever
     /// configured it is told.
     /// </summary>
     private void ReportWhatWasNotMade(AiModelResult<T, TInput, TOutput> result)

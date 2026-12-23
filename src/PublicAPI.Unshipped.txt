@@ -30343,3 +30343,7 @@ AiDotNet.Exceptions.ReportFailedException<T, TInput, TOutput>.Result.get -> AiDo
 AiDotNet.Exceptions.ReportFailedException<T, TInput, TOutput>.TrainingCompleted.get -> bool
 AiDotNet.Exceptions.ReportFailedException<T, TInput, TOutput>.HandlerException.get -> System.Exception?
 AiDotNet.Exceptions.ReportFailedException<T, TInput, TOutput>.FailedRank.get -> int?
+AiDotNet.Models.Options.StreamingTrainingOptions<T, TInput, TOutput>.ReportSamples.get -> int
+AiDotNet.Models.Options.StreamingTrainingOptions<T, TInput, TOutput>.ReportSamples.set -> void
+AiDotNet.Models.Options.StreamingTrainingOptions<T, TInput, TOutput>.ReportSamplesPerReport.get -> System.Collections.Generic.Dictionary<AiDotNet.Enums.BuildReport, int>!
+AiDotNet.Models.Options.StreamingTrainingOptions<T, TInput, TOutput>.ReportSamplesPerReport.set -> void

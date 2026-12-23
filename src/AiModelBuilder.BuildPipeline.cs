@@ -1749,7 +1749,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
                 // The audit measures the model the result predicts with: the defended model when adversarial training
                 // replaced it at build.
-                var auditedModel = result.Model ?? optimizationResult.BestSolution;
+                var auditedModel = _streamingReportModel ?? result.Model ?? optimizationResult.BestSolution;
                 if (auditedModel is not IFullModel<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>, AiDotNet.Tensors.LinearAlgebra.Vector<T>> tabularModel
                     || dataMatrix is null || labelVector is null || dataMatrix.Rows == 0
                     || labelVector.Length != dataMatrix.Rows)
@@ -1976,7 +1976,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     throw new ReportNotCoveredException($"the data isn't tabular ({ex.Message})", ex);
                 }
 
-                var certifiedModel = result.Model ?? optimizationResult.BestSolution;
+                var certifiedModel = _streamingReportModel ?? result.Model ?? optimizationResult.BestSolution;
                 if (certifiedModel is not IFullModel<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>, AiDotNet.Tensors.LinearAlgebra.Vector<T>> tabularModel
                     || dataMatrix is null || labelVector is null || dataMatrix.Rows == 0
                     || labelVector.Length != dataMatrix.Rows)
@@ -3437,6 +3437,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // exported model no longer carries that QAT.
         bool postTrainingStageRanAfterQat = false;
         List<TInput>? streamingCalibrationSamples = null;
+        var reportRows = StartStreamingReportSample(distBackend);
         AiDotNet.Pruning.NetworkPruningSchedule<T>? streamingPruning = null;
 
         try
@@ -3988,6 +3989,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                         }
 
                         CollectStreamingCalibrationSamples(streamingCalibrationSamples, processedInputs);
+                        reportRows?.Add(processedInputs, processedOutputs);
                         if (generationStudent is not null && _generationSample is null
                             && FirstRow(processedInputs, distCoordinator) is { } sampleBatch)
                         {
@@ -4865,6 +4867,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         ProcessKnowledgeGraphOptions(nnResult);
         AttachSafetyPipeline(nnResult);
         AttachAdversarialRobustness(nnResult);
+        await MakeStreamingReportsAsync(nnResult, resultModel, rawLoader, reportRows, distBackend, cancellationToken)
+            .ConfigureAwait(false);
         return nnResult;
     }
 

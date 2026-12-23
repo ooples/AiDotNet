@@ -1,3 +1,4 @@
+using AiDotNet.Enums;
 using AiDotNet.Interfaces;
 
 namespace AiDotNet.Models.Options;
@@ -55,6 +56,8 @@ public class StreamingTrainingOptions<T, TInput, TOutput> : ModelOptions
         MonitorResourceIntervalSeconds = other.MonitorResourceIntervalSeconds;
         DataParallelUpdateInCompiledPlan = other.DataParallelUpdateInCompiledPlan;
         RankInvariantGradients = other.RankInvariantGradients;
+        ReportSamples = other.ReportSamples;
+        ReportSamplesPerReport = other.ReportSamplesPerReport is { } perReport ? new Dictionary<BuildReport, int>(perReport) : new();
     }
 
     /// <summary>
@@ -223,6 +226,40 @@ public class StreamingTrainingOptions<T, TInput, TOutput> : ModelOptions
     /// you do not need those charts. It never changes how the model trains.</para>
     /// </remarks>
     public double MonitorResourceIntervalSeconds { get; set; } = 30.0;
+
+    /// <summary>
+    /// Gets or sets how many rows the reports after a streaming build look at: the configured metrics, the financial evaluation,
+    /// drift, active learning, explanations, robustness, model compression and time-series decomposition.
+    /// </summary>
+    /// <value>The number of rows; defaults to <c>1000</c>. <c>0</c> turns these reports off, with a notice for each.</value>
+    /// <remarks>
+    /// <para>The rows are the first ones of the <see cref="ValidationLoader"/>. Without one they are training rows, and a notice
+    /// says so: a random sample of the rows the training saw or, for the financial evaluation, the first ones in the loader's
+    /// order. Drift compares the validation rows with a random sample of training rows, and a time series is decomposed from
+    /// consecutive validation rows, so those two need a <see cref="ValidationLoader"/>. In a distributed run the first process
+    /// makes the reports.</para>
+    /// <para><b>For Beginners:</b> A stream may be far too large to check the trained model on all of it, so the reports use this
+    /// many rows. More rows give steadier numbers and take longer and more memory.</para>
+    /// </remarks>
+    public int ReportSamples { get; set; } = 1000;
+
+    /// <summary>
+    /// Gets or sets the number of rows for single reports, where it should differ from <see cref="ReportSamples"/>.
+    /// </summary>
+    /// <value>Rows by report; empty by default. <c>0</c> turns that report off, with a notice.</value>
+    /// <remarks>
+    /// <para>A number given here also counts when <see cref="ReportSamples"/> is <c>0</c>, so a build can make one report only.
+    /// The reports share one sample, which is as large as the largest number.</para>
+    /// <para><b>For Beginners:</b> Use it when one report is slow, such as the robustness check, or needs more rows than the
+    /// others.</para>
+    /// </remarks>
+    public Dictionary<BuildReport, int> ReportSamplesPerReport { get; set; } = new();
+
+    /// <summary>The reports a streaming build makes from a sample of rows.</summary>
+    internal const BuildReport SampledReports = BuildReport.Metrics | BuildReport.FinancialEvaluation | BuildReport.Drift
+        | BuildReport.ActiveLearning | BuildReport.Explanation | BuildReport.AdversarialRobustness
+        | BuildReport.CertifiedRobustness | BuildReport.ModelCompression | BuildReport.TimeSeriesDecomposition;
+
     /// <summary>
     /// Validates the option values.
     /// </summary>
@@ -248,5 +285,21 @@ public class StreamingTrainingOptions<T, TInput, TOutput> : ModelOptions
             throw new ArgumentException(
                 "MonitorResourceIntervalSeconds must be a finite, non-negative number of seconds (0 turns resource reporting off).",
                 nameof(MonitorResourceIntervalSeconds));
+        if (ReportSamples < 0)
+            throw new ArgumentException("ReportSamples cannot be negative; 0 turns the reports off.", nameof(ReportSamples));
+        if (ReportSamplesPerReport is null)
+            throw new ArgumentException("ReportSamplesPerReport cannot be null; leave it empty.", nameof(ReportSamplesPerReport));
+        foreach (var entry in ReportSamplesPerReport)
+        {
+            bool single = entry.Key != BuildReport.None && (entry.Key & (entry.Key - 1)) == 0;
+            if (!single || (entry.Key & SampledReports) != entry.Key)
+                throw new ArgumentException(
+                    $"ReportSamplesPerReport names {entry.Key}, which isn't one report made from a sample. Possible: {SampledReports}.",
+                    nameof(ReportSamplesPerReport));
+            if (entry.Value < 0)
+                throw new ArgumentException(
+                    $"ReportSamplesPerReport asks for {entry.Value} rows for {entry.Key}; 0 turns the report off.",
+                    nameof(ReportSamplesPerReport));
+        }
     }
 }
