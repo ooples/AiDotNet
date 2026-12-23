@@ -115,10 +115,6 @@ public abstract partial class DecisionTreeRegressionBase<T> : ITreeBasedRegressi
     /// </remarks>
     protected DecisionTreeOptions Options { get; private set; }
 
-    // This tree's soft-prediction settings, copied from the options at construction (see UseSoftTree).
-    private bool _useSoftTree;
-    private double _softTreeTemperature;
-
     /// <inheritdoc/>
     public virtual ModelOptions GetOptions() => Options;
 
@@ -256,12 +252,11 @@ public abstract partial class DecisionTreeRegressionBase<T> : ITreeBasedRegressi
     protected DecisionTreeRegressionBase(DecisionTreeOptions? options, IRegularization<T, Matrix<T>, Vector<T>>? regularization, ILossFunction<T>? lossFunction = null)
     {
         Options = options ?? new();
-        _useSoftTree = Options.UseSoftTree;
-        _softTreeTemperature = Options.SoftTreeTemperature;
         NumOps = MathHelper.GetNumericOperations<T>();
         FeatureImportances = new Vector<T>(0);
         Regularization = regularization ?? new NoRegularization<T, Matrix<T>, Vector<T>>();
         _defaultLossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
+        SoftTreeTemperature = NumOps.One; // Default temperature = 1.0
     }
 
     /// <summary>
@@ -594,9 +589,8 @@ public abstract partial class DecisionTreeRegressionBase<T> : ITreeBasedRegressi
     /// <inheritdoc />
     public virtual IFullModel<T, Matrix<T>, Vector<T>> WithParameters(Vector<T> parameters)
     {
-        // Create a new instance with the same options, and this tree's own soft-prediction settings
+        // Create a new instance with the same options
         var newModel = CreateNewInstance();
-        CopySoftSettingsTo(newModel);
 
         // If the parameter vector is empty or invalid, return the empty model
         if (parameters.Length < 1)
@@ -801,9 +795,8 @@ public abstract partial class DecisionTreeRegressionBase<T> : ITreeBasedRegressi
     /// </remarks>
     public virtual IFullModel<T, Matrix<T>, Vector<T>> Clone()
     {
-        // Create a new instance with the same options, and this tree's own soft-prediction settings
+        // Create a new instance with the same options
         var clone = CreateNewInstance();
-        CopySoftSettingsTo(clone);
 
         // Deep copy the tree structure
         if (Root != null)
@@ -1247,13 +1240,7 @@ public abstract partial class DecisionTreeRegressionBase<T> : ITreeBasedRegressi
     /// <item><description>Higher temperature = softer (more averaged) decisions</description></item>
     /// </list>
     /// </remarks>
-    public bool UseSoftTree
-    {
-        // Starts from DecisionTreeOptions.UseSoftTree (which ensembles copy into their member trees) and is this tree's
-        // own from then on: the options object may be shared with other trees, which must not change mode with it.
-        get => _useSoftTree;
-        set => _useSoftTree = value;
-    }
+    public bool UseSoftTree { get; set; } = false;
 
     /// <summary>
     /// Gets or sets the temperature parameter for soft decision tree mode.
@@ -1262,52 +1249,7 @@ public abstract partial class DecisionTreeRegressionBase<T> : ITreeBasedRegressi
     /// The temperature for sigmoid gating. Lower values produce sharper decisions.
     /// Default is 1.0.
     /// </value>
-    public T SoftTreeTemperature
-    {
-        get => NumOps.FromDouble(_softTreeTemperature);
-        set => _softTreeTemperature = NumOps.ToDouble(value);
-    }
-
-    // A copy predicts as this tree does, though its options object holds the settings the tree was built with.
-    private void CopySoftSettingsTo(IFullModel<T, Matrix<T>, Vector<T>> copy)
-    {
-        if (copy is DecisionTreeRegressionBase<T> tree)
-        {
-            tree._useSoftTree = _useSoftTree;
-            tree._softTreeTemperature = _softTreeTemperature;
-        }
-    }
-
-    /// <summary>
-    /// The soft-tree prediction of one row: at every split the row goes left with weight
-    /// <c>sigma((threshold - x[feature]) / temperature)</c> and right with the rest, so the output is the leaf values
-    /// weighted by the products of the gates on their paths.
-    /// </summary>
-    [AiDotNet.Attributes.ScalarKernel("A soft tree walk visits every node once per row and blends the two children by a scalar gate.")]
-    private protected T SoftPredict(DecisionTreeNode<T>? node, ReadOnlySpan<T> features)
-    {
-        if (node == null)
-        {
-            return NumOps.Zero;
-        }
-
-        if (node.IsLeaf)
-        {
-            return node.Prediction;
-        }
-
-        double x = NumOps.ToDouble(features[node.FeatureIndex]);
-        if (double.IsNaN(x))
-        {
-            // A missing value goes right, as the hard split sends it (a NaN comparison is false).
-            return SoftPredict(node.Right, features);
-        }
-
-        double left = SoftSplit.LeftWeight(NumOps.ToDouble(node.SplitValue), x, _softTreeTemperature);
-        double blended = left * NumOps.ToDouble(SoftPredict(node.Left, features))
-            + (1.0 - left) * NumOps.ToDouble(SoftPredict(node.Right, features));
-        return NumOps.FromDouble(blended);
-    }
+    public T SoftTreeTemperature { get; set; }
 
     // --- IDisposable (issue #1136 plan part 3) ---
 
@@ -1327,40 +1269,4 @@ public abstract partial class DecisionTreeRegressionBase<T> : ITreeBasedRegressi
         _disposed = true;
     }
 
-}
-
-/// <summary>
-/// The sigmoid gate of a soft split (Irsoy et al. 2012; Frosst and Hinton 2017), shared by every tree model that
-/// honors <see cref="DecisionTreeOptions.UseSoftTree"/>: a row goes left with weight
-/// <c>sigma((threshold - x) / temperature)</c> and right with the rest. As the temperature goes to 0 the gate becomes
-/// the hard split's step (left below the threshold, right above it).
-/// </summary>
-internal static class SoftSplit
-{
-    /// <summary>The weight with which a row whose split feature is <paramref name="x"/> goes left.</summary>
-    /// <param name="threshold">The split threshold.</param>
-    /// <param name="x">The row's value of the split feature. A missing value (NaN) goes right, as in a hard split.</param>
-    /// <param name="temperature">The gate's temperature; must be positive.</param>
-    /// <exception cref="InvalidOperationException">The temperature is not positive.</exception>
-    internal static double LeftWeight(double threshold, double x, double temperature)
-    {
-        ValidateTemperature(temperature);
-        if (double.IsNaN(x))
-        {
-            return 0.0;
-        }
-
-        double z = (threshold - x) / temperature;
-        return z >= 0 ? 1.0 / (1.0 + Math.Exp(-z)) : Math.Exp(z) / (1.0 + Math.Exp(z));
-    }
-
-    /// <summary>Throws unless <paramref name="temperature"/> is positive.</summary>
-    /// <exception cref="InvalidOperationException">The temperature is not positive.</exception>
-    internal static void ValidateTemperature(double temperature)
-    {
-        if (!(temperature > 0))
-        {
-            throw new InvalidOperationException($"SoftTreeTemperature must be positive (got {temperature}).");
-        }
-    }
 }

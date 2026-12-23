@@ -168,7 +168,7 @@ public partial class GAMLSSRegression<T> : AsyncDecisionTreeRegressionBase<T>
 
 
     /// <inheritdoc />
-    protected override async Task TrainCoreAsync(Matrix<T> x, Vector<T> y)
+    public override async Task TrainAsync(Matrix<T> x, Vector<T> y)
     {
         _numFeatures = x.Columns;
         int n = x.Rows;

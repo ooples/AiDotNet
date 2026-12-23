@@ -104,13 +104,6 @@ public partial class GradientBoostingRegression<T> : AsyncDecisionTreeRegression
     /// </remarks>
     public override int NumberOfTrees => _trees.Count;
 
-    /// <summary>Member trees are DecisionTreeRegression built from these options, so they predict as soft trees when
-    /// UseSoftTree is set.</summary>
-    protected override bool SupportsSoftTree => true;
-
-    /// <inheritdoc/>
-    private protected override IEnumerable<DecisionTreeRegression<T>> FittedMemberTrees => _trees;
-
     /// <summary>
     /// Initializes a new instance of the <see cref="GradientBoostingRegression{T}"/> class.
     /// </summary>
@@ -186,7 +179,7 @@ public partial class GradientBoostingRegression<T> : AsyncDecisionTreeRegression
     /// ```
     /// </para>
     /// </remarks>
-    protected override async Task TrainCoreAsync(Matrix<T> x, Vector<T> y)
+    public override async Task TrainAsync(Matrix<T> x, Vector<T> y)
     {
         // Note: Tree-based methods handle regularization through tree structure parameters
         // (MaxDepth, MinSamplesSplit, etc.), not through data transformation

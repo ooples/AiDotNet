@@ -105,13 +105,6 @@ public partial class NGBoostRegression<T> : AsyncDecisionTreeRegressionBase<T>
     /// <inheritdoc/>
     public override int NumberOfTrees => _trees.Count * _numParams;
 
-    /// <summary>Member trees are DecisionTreeRegression built from these options, so they predict as soft trees when
-    /// UseSoftTree is set.</summary>
-    protected override bool SupportsSoftTree => true;
-
-    /// <inheritdoc/>
-    private protected override IEnumerable<DecisionTreeRegression<T>> FittedMemberTrees => _trees.SelectMany(parameterTrees => parameterTrees);
-
     /// <summary>
     /// Gets the distribution type used by this model.
     /// </summary>
@@ -139,7 +132,7 @@ public partial class NGBoostRegression<T> : AsyncDecisionTreeRegressionBase<T>
     /// <summary>
     /// Trains the NGBoost model using natural gradient boosting.
     /// </summary>
-    protected override async Task TrainCoreAsync(Matrix<T> x, Vector<T> y)
+    public override async Task TrainAsync(Matrix<T> x, Vector<T> y)
     {
         if (x.Rows != y.Length)
         {

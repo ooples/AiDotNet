@@ -200,25 +200,7 @@ public abstract partial class AsyncDecisionTreeRegressionBase<T> : IAsyncTreeBas
     /// After training, the model will have learned how to use the features to predict the target values.
     /// </para>
     /// </remarks>
-    /// <exception cref="NotSupportedException"><see cref="UseSoftTree"/> is set on a model that cannot blend its
-    /// predictions by sigmoid gates.</exception>
-    public Task TrainAsync(Matrix<T> x, Vector<T> y)
-    {
-        // Every training route (Train, TrainAsync, the model builder) passes through here, so an option preset in the
-        // options object is checked too. The check runs after construction, so it can ask SupportsSoftTree without a
-        // virtual call from a constructor.
-        ThrowIfSoftTreeUnsupported(Options.UseSoftTree);
-        return TrainCoreAsync(x, y);
-    }
-
-    /// <summary>
-    /// Trains the model on <paramref name="x"/> and <paramref name="y"/>. Called by <see cref="TrainAsync"/> after
-    /// it has validated the options.
-    /// </summary>
-    /// <param name="x">The input features matrix.</param>
-    /// <param name="y">The target values vector.</param>
-    /// <returns>A task representing the asynchronous operation.</returns>
-    protected abstract Task TrainCoreAsync(Matrix<T> x, Vector<T> y);
+    public abstract Task TrainAsync(Matrix<T> x, Vector<T> y);
 
     /// <summary>
     /// Asynchronously makes predictions using the trained model.
@@ -1164,41 +1146,7 @@ public abstract partial class AsyncDecisionTreeRegressionBase<T> : IAsyncTreeBas
     public bool UseSoftTree
     {
         get => Options.UseSoftTree;
-        set
-        {
-            ThrowIfSoftTreeUnsupported(value);
-            Options.UseSoftTree = value;
-
-            // Fitted members copied the setting when they were built; they predict with their own copy.
-            foreach (var tree in FittedMemberTrees)
-            {
-                tree.UseSoftTree = value;
-            }
-        }
-    }
-
-    /// <summary>
-    /// The fitted member trees, which predict from their own copies of <see cref="UseSoftTree"/> and
-    /// <see cref="SoftTreeTemperature"/>; changing either here passes it on to them. Empty for a model without member
-    /// trees.
-    /// </summary>
-    private protected virtual IEnumerable<DecisionTreeRegression<T>> FittedMemberTrees => Array.Empty<DecisionTreeRegression<T>>();
-
-    /// <summary>
-    /// Whether this model predicts with soft trees when <see cref="UseSoftTree"/> is set. Models whose trees cannot
-    /// blend their leaves by sigmoid gates (leaf-membership quantiles, model trees, non-tree models that share this
-    /// base) return false and refuse the option rather than silently ignore it.
-    /// </summary>
-    protected virtual bool SupportsSoftTree => false;
-
-    private protected void ThrowIfSoftTreeUnsupported(bool useSoftTree)
-    {
-        if (useSoftTree && !SupportsSoftTree)
-        {
-            throw new NotSupportedException(
-                $"{GetType().Name} does not support UseSoftTree: its predictions do not come from trees whose leaves can be "
-                + "blended by sigmoid gates. Leave UseSoftTree false.");
-        }
+        set => Options.UseSoftTree = value;
     }
 
     /// <summary>
@@ -1221,14 +1169,7 @@ public abstract partial class AsyncDecisionTreeRegressionBase<T> : IAsyncTreeBas
     public T SoftTreeTemperature
     {
         get => NumOps.FromDouble(Options.SoftTreeTemperature);
-        set
-        {
-            Options.SoftTreeTemperature = Convert.ToDouble(value);
-            foreach (var tree in FittedMemberTrees)
-            {
-                tree.SoftTreeTemperature = value;
-            }
-        }
+        set => Options.SoftTreeTemperature = Convert.ToDouble(value);
     }
 
     #endregion

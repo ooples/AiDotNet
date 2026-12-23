@@ -135,11 +135,8 @@ public class ExplainableBoostingMachineRegressionFitTests
         var model = new ExplainableBoostingMachineRegression<double>(new ExplainableBoostingMachineOptions
         {
             NumberOfOuterIterations = 2000,
-            LearningRate = 0.01,
-            SubsampleRatio = 0.5,
             DetectInteractions = false,
             RegularizationStrength = 0.0,
-            EarlyStoppingRounds = null,
             Seed = 1
         });
         model.Train(trainX, new Vector<double>(trainY));
@@ -205,7 +202,6 @@ public class ExplainableBoostingMachineRegressionFitTests
             MinSamplesPerBin = 1,
             DetectInteractions = false,
             RegularizationStrength = 0.0,
-            EarlyStoppingRounds = null,
             Seed = 1
         });
         model.Train(x, new Vector<double>(new[] { -1e-7, 1e-7 }));
@@ -232,82 +228,11 @@ public class ExplainableBoostingMachineRegressionFitTests
             MinSamplesPerBin = 2,
             DetectInteractions = false,
             RegularizationStrength = 0.0,
-            EarlyStoppingRounds = null,
             Seed = 1
         });
         model.Train(x, new Vector<double>(new double[] { -1, -1, 1, 1 }));
 
         foreach (double p in Predict(model, x)) Assert.Equal(0.0, p, 12);
     }
-
-    /// <summary>
-    /// The bag intercepts are averaged without first summing them: fourteen bags whose intercept is near the largest
-    /// double sum to infinity, and every prediction became infinite.
-    /// </summary>
-    [Fact]
-    [Trait("category", "unit")]
-    public void BagIntercepts_near_the_largest_double_average_to_a_finite_value()
-    {
-        var model = new ExplainableBoostingMachineRegression<double>(new ExplainableBoostingMachineOptions
-        {
-            Seed = 1,
-            OuterBags = 14,
-            CyclicTraining = false,
-            NumberOfOuterIterations = 5,
-            DetectInteractions = false
-        });
-        model.Train(new Matrix<double>(new double[,] { { 0 } }), new Vector<double>(new[] { 1e308 }));
-
-        double prediction = Predict(model, new Matrix<double>(new double[,] { { 0 } }))[0];
-        Assert.False(double.IsInfinity(prediction) || double.IsNaN(prediction), $"prediction {prediction}");
-        Assert.Equal(1.0, prediction / 1e308, 9);
-    }
-
-    /// <summary>
-    /// With no validation split, a cyclic feature order and no row subsampling, every outer bag is the same fit, so the
-    /// model fits it once: the predictions equal those of a single bag.
-    /// </summary>
-    [Fact]
-    [Trait("category", "unit")]
-    public void Identical_outer_bags_give_the_single_bag_fit()
-    {
-        var (x, y) = Smooth(new ReferenceLcg(17), 200);
-        ExplainableBoostingMachineRegression<double> Fit(int bags)
-        {
-            var model = new ExplainableBoostingMachineRegression<double>(new ExplainableBoostingMachineOptions
-            {
-                Seed = 3,
-                OuterBags = bags,
-                EarlyStoppingRounds = null,
-                CyclicTraining = true,
-                SubsampleRatio = 1.0,
-                NumberOfOuterIterations = 50
-            });
-            model.Train(x, new Vector<double>(y));
-            return model;
-        }
-
-        Assert.Equal(Predict(Fit(1), x), Predict(Fit(14), x));
-    }
-    /// <summary>
-    /// The pairs are chosen as InterpretML 0.7.8's EBMModel.fit merges its bags' FAST rankings: per-bag ranks
-    /// (strongest first) averaged over the bags, lowest mean rank kept. The expected values come from running that
-    /// merge code (sort(reverse=True), the running-mean update, heapq.nsmallest on (mean rank, indices)) on these
-    /// gains. Summing the gains instead would keep (0, 1), whose 100 in one bag outweighs two bags where it ranks last.
-    /// </summary>
-    [Fact]
-    [Trait("category", "unit")]
-    public void Interaction_pairs_are_the_lowest_mean_rank_over_the_bags_as_in_interpret()
-    {
-        var candidates = new[] { (0, 1), (0, 2), (1, 2) };
-        var gains = new[] { new[] { 100.0, 1, 2 }, new[] { 0.1, 0.3, 0.2 }, new[] { 0.1, 0.3, 0.2 } };
-
-        Assert.Equal(new[] { (0, 2) },
-            ExplainableBoostingMachineRegression<double>.PoolPairRanks(candidates, gains, 1).ToArray());
-        Assert.Equal(new[] { (0, 2), (1, 2) },
-            ExplainableBoostingMachineRegression<double>.PoolPairRanks(candidates, gains, 2).ToArray());
-        // Equal strengths: Python's reverse tuple sort ranks the larger indices first.
-        Assert.Equal(new[] { (1, 2), (0, 2) },
-            ExplainableBoostingMachineRegression<double>.PoolPairRanks(candidates, new[] { new double[3] }, 2).ToArray());
-    }
 }
+

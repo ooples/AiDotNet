@@ -33,11 +33,6 @@ public class ScikitLearnDefaultsParityTests
     private const double GradientBoostingClassifierIrisAccuracy = 0.9667;
     private const double GradientBoostingRegressorDiabetesR2 = 0.4505;
 
-    // interpret 0.7.8: ExplainableBoostingRegressor(random_state=0).fit(train).predict(test), r2_score = 0.4998
-    // (0.4975 to 0.5092 over random_state 0-4). Its defaults: outer_bags=14, validation_size=0.15,
-    // early_stopping_rounds=100.
-    private const double ExplainableBoostingRegressorDiabetesR2 = 0.4998;
-
     private readonly ITestOutputHelper _output;
 
     public ScikitLearnDefaultsParityTests(ITestOutputHelper output)
@@ -125,26 +120,6 @@ public class ScikitLearnDefaultsParityTests
 
         Assert.True(r2 >= GradientBoostingRegressorDiabetesR2 - ScoreTolerance,
             $"R2 {r2:F4} is below the scikit-learn reference {GradientBoostingRegressorDiabetesR2:F4} minus {ScoreTolerance}.");
-    }
-
-    /// <summary>
-    /// Issue #2970: with no early stopping and a single boosting run by default, the shape functions kept fitting the
-    /// training rows for all 5000 rounds (held-out R2 -0.07). Built with only a seed, the model must score as well as
-    /// InterpretML's ExplainableBoostingRegressor with its defaults.
-    /// </summary>
-    [Fact(Timeout = 300000)]
-    public async Task ExplainableBoostingMachineRegression_Defaults_MatchInterpretOnDiabetes()
-    {
-        await Task.Yield();
-        var data = ReferenceDataset.Load("diabetes.csv");
-        var model = new ExplainableBoostingMachineRegression<double>(new AiDotNet.Models.Options.ExplainableBoostingMachineOptions { Seed = 1 });
-        model.Train(data.TrainX, data.TrainY);
-
-        double r2 = RSquared(data.TestY, model.Predict(data.TestX));
-        _output.WriteLine($"ExplainableBoostingMachineRegression Diabetes R2 {r2:F4} (interpret {ExplainableBoostingRegressorDiabetesR2:F4})");
-
-        Assert.True(r2 >= ExplainableBoostingRegressorDiabetesR2 - ScoreTolerance,
-            $"R2 {r2:F4} is below the interpret reference {ExplainableBoostingRegressorDiabetesR2:F4} minus {ScoreTolerance}.");
     }
 
     private static double Accuracy(Vector<double> expected, Vector<double> predicted)

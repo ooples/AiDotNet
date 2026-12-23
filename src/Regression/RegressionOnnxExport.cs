@@ -48,23 +48,6 @@ public partial class DecisionTreeRegression<T> : IOnnxExportableModel
     /// <summary>The fitted tree's root, for the ensembles that export their member trees.</summary>
     internal DecisionTreeNode<T>? RootNode => Root;
 
-    /// <summary>
-    /// Throws when any of the trees predicts as a soft tree: the ONNX tree ensemble takes hard splits, so exporting a
-    /// soft tree would give a file that predicts something else.
-    /// </summary>
-    /// <param name="modelName">The model being exported.</param>
-    /// <param name="trees">The fitted trees whose prediction the export writes.</param>
-    internal static void ThrowIfAnySoft(string modelName, IEnumerable<DecisionTreeRegression<T>> trees)
-    {
-        if (trees.Any(tree => tree.UseSoftTree))
-        {
-            throw new OnnxExportUnsupportedException(
-                modelName,
-                "UseSoftTree blends the leaves by sigmoid gates, which the ONNX tree ensemble cannot express. Set "
-                + "UseSoftTree to false to export the hard-split trees.");
-        }
-    }
-
     /// <inheritdoc/>
     public int OnnxInputFeatureCount => Root is null ? 0 : FeatureImportances.Length;
 
@@ -73,7 +56,6 @@ public partial class DecisionTreeRegression<T> : IOnnxExportableModel
     {
         if (builder is null) throw new ArgumentNullException(nameof(builder));
         if (inputs is null) throw new ArgumentNullException(nameof(inputs));
-        ThrowIfAnySoft(GetType().Name, new[] { this });
         var trees = new OnnxTreeEnsemble();
         trees.Add(Root, 1.0);
         return new OnnxLayerOutputs(OnnxClassicalModelWriter.TreeEnsemble(builder, inputs.Primary, OnnxInputFeatureCount, trees, 0.0));
@@ -90,8 +72,6 @@ public partial class RandomForestRegression<T> : IOnnxExportableModel
     {
         if (builder is null) throw new ArgumentNullException(nameof(builder));
         if (inputs is null) throw new ArgumentNullException(nameof(inputs));
-
-        DecisionTreeRegression<T>.ThrowIfAnySoft(GetType().Name, _trees);
 
         // The forest predicts the mean of its trees: each leaf carries its share of that mean.
         var trees = new OnnxTreeEnsemble();
@@ -110,7 +90,6 @@ public partial class ExtremelyRandomizedTreesRegression<T> : IOnnxExportableMode
     {
         if (builder is null) throw new ArgumentNullException(nameof(builder));
         if (inputs is null) throw new ArgumentNullException(nameof(inputs));
-        DecisionTreeRegression<T>.ThrowIfAnySoft(GetType().Name, _trees);
         var trees = new OnnxTreeEnsemble();
         foreach (var tree in _trees) trees.Add(tree.RootNode, 1.0 / _trees.Count);
         return new OnnxLayerOutputs(OnnxClassicalModelWriter.TreeEnsemble(builder, inputs.Primary, OnnxInputFeatureCount, trees, 0.0));
@@ -127,8 +106,6 @@ public partial class GradientBoostingRegression<T> : IOnnxExportableModel
     {
         if (builder is null) throw new ArgumentNullException(nameof(builder));
         if (inputs is null) throw new ArgumentNullException(nameof(inputs));
-
-        DecisionTreeRegression<T>.ThrowIfAnySoft(GetType().Name, _trees);
 
         // initial prediction + learning rate × Σ tree(x)
         var trees = new OnnxTreeEnsemble();

@@ -29885,15 +29885,6 @@ override AiDotNet.Diffusion.ThreeD.PointEModel<T>.DecodeFromLatent(AiDotNet.Tens
 override AiDotNet.Diffusion.ThreeD.ShapEModel<T>.DecodeFromLatent(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! latent) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 AiDotNet.Diffusion.NoisePredictors.UNetNoisePredictor<T>.UNetNoisePredictor(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>? architecture = null, int inputChannels = 4, int? outputChannels = null, int baseChannels = 320, int[]? channelMultipliers = null, int numResBlocks = 2, int[]? attentionResolutions = null, int contextDim = 768, int numHeads = 8, int inputHeight = 64, System.Collections.Generic.List<AiDotNet.Diffusion.NoisePredictors.UNetNoisePredictor<T>.UNetBlock!>? encoderBlocks = null, System.Collections.Generic.List<AiDotNet.Diffusion.NoisePredictors.UNetNoisePredictor<T>.UNetBlock!>? middleBlocks = null, System.Collections.Generic.List<AiDotNet.Diffusion.NoisePredictors.UNetNoisePredictor<T>.UNetBlock!>? decoderBlocks = null, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null, int? seed = null, int[]? transformerLayersPerBlock = null, int addEmbeddingInputDim = 0, int encoderHidDim = 0, int[]? attentionContextDims = null, int classEmbeddingInputDim = 0, bool concatenateClassEmbedding = false, int numClassEmbeds = 0, int classLabel = 0, bool[]? onlyCrossAttention = null) -> void
 override AiDotNet.NeuralNetworks.HopfieldNetwork<T>.RegisterGeneratedParameterComponents(AiDotNet.Models.Parameters.ParameterComponentRegistry<T>! registry) -> void
-AiDotNet.Models.Options.ExplainableBoostingMachineOptions.OuterBags.get -> int
-AiDotNet.Models.Options.ExplainableBoostingMachineOptions.OuterBags.set -> void
-virtual AiDotNet.Regression.AsyncDecisionTreeRegressionBase<T>.SupportsSoftTree.get -> bool
-override AiDotNet.Regression.AdaBoostR2Regression<T>.SupportsSoftTree.get -> bool
-override AiDotNet.Regression.ConditionalInferenceTreeRegression<T>.SupportsSoftTree.get -> bool
-override AiDotNet.Regression.ExtremelyRandomizedTreesRegression<T>.SupportsSoftTree.get -> bool
-override AiDotNet.Regression.GradientBoostingRegression<T>.SupportsSoftTree.get -> bool
-override AiDotNet.Regression.NGBoostRegression<T>.SupportsSoftTree.get -> bool
-override AiDotNet.Regression.RandomForestRegression<T>.SupportsSoftTree.get -> bool
 AiDotNet.MetaLearning.MetaLearnerBase<T, TInput, TOutput>.LossFunction -> AiDotNet.Interfaces.ILossFunction<T>!
 *REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateSANEncoderLayers(int inputChannels, int inputHeight, int inputWidth, int[]! channelDims, int[]! depths, double dropRate) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
 *REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateSANDecoderLayers(int encoderOutputChannels, int decoderDim, int numClasses, int featureHeight, int featureWidth) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
@@ -30185,43 +30176,6 @@ override AiDotNet.ComputerVision.Segmentation.Common.ReferringSegmentationBase<T
 override AiDotNet.ComputerVision.Segmentation.OpenVocabulary.OpenVocabSAM<T>.SelectTrainableParametersForTraining(System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! parameters) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
 override AiDotNet.ComputerVision.Segmentation.OpenVocabulary.OpenVocabSAM<T>.ResolveLayerParameterRole(int layerIndex, AiDotNet.Models.Parameters.ParameterSlotRole declared) -> AiDotNet.Models.Parameters.ParameterSlotRole
 override AiDotNet.NeuralNetworks.Layers.LearnedConstantInputLayer<T>.GetInputDomain(int[]? inputShape) -> AiDotNet.NeuralNetworks.Layers.LayerInputDomain
-*REMOVED*abstract AiDotNet.Regression.AsyncDecisionTreeRegressionBase<T>.TrainAsync(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> System.Threading.Tasks.Task!
-AiDotNet.Regression.AsyncDecisionTreeRegressionBase<T>.TrainAsync(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> System.Threading.Tasks.Task!
-abstract AiDotNet.Regression.AsyncDecisionTreeRegressionBase<T>.TrainCoreAsync(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> System.Threading.Tasks.Task!
-*REMOVED*override AiDotNet.Regression.AdaBoostR2Regression<T>.TrainAsync(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> System.Threading.Tasks.Task!
-override AiDotNet.Regression.AdaBoostR2Regression<T>.TrainCoreAsync(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> System.Threading.Tasks.Task!
-*REMOVED*override AiDotNet.Regression.BetaRegression<T>.TrainAsync(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> System.Threading.Tasks.Task!
-override AiDotNet.Regression.BetaRegression<T>.TrainCoreAsync(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> System.Threading.Tasks.Task!
-*REMOVED*override AiDotNet.Regression.ConditionalInferenceTreeRegression<T>.TrainAsync(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> System.Threading.Tasks.Task!
-override AiDotNet.Regression.ConditionalInferenceTreeRegression<T>.TrainCoreAsync(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> System.Threading.Tasks.Task!
-*REMOVED*override AiDotNet.Regression.DARTRegression<T>.TrainAsync(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> System.Threading.Tasks.Task!
-override AiDotNet.Regression.DARTRegression<T>.TrainCoreAsync(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> System.Threading.Tasks.Task!
-*REMOVED*override AiDotNet.Regression.DeepHit<T>.TrainAsync(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> System.Threading.Tasks.Task!
-override AiDotNet.Regression.DeepHit<T>.TrainCoreAsync(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> System.Threading.Tasks.Task!
-*REMOVED*override AiDotNet.Regression.DeepSurv<T>.TrainAsync(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> System.Threading.Tasks.Task!
-override AiDotNet.Regression.DeepSurv<T>.TrainCoreAsync(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> System.Threading.Tasks.Task!
-*REMOVED*override AiDotNet.Regression.ExplainableBoostingMachineRegression<T>.TrainAsync(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> System.Threading.Tasks.Task!
-override AiDotNet.Regression.ExplainableBoostingMachineRegression<T>.TrainCoreAsync(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> System.Threading.Tasks.Task!
-*REMOVED*override AiDotNet.Regression.ExtremelyRandomizedTreesRegression<T>.TrainAsync(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> System.Threading.Tasks.Task!
-override AiDotNet.Regression.ExtremelyRandomizedTreesRegression<T>.TrainCoreAsync(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> System.Threading.Tasks.Task!
-*REMOVED*override AiDotNet.Regression.GAMLSSRegression<T>.TrainAsync(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> System.Threading.Tasks.Task!
-override AiDotNet.Regression.GAMLSSRegression<T>.TrainCoreAsync(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> System.Threading.Tasks.Task!
-*REMOVED*override AiDotNet.Regression.GradientBoostingRegression<T>.TrainAsync(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> System.Threading.Tasks.Task!
-override AiDotNet.Regression.GradientBoostingRegression<T>.TrainCoreAsync(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> System.Threading.Tasks.Task!
-*REMOVED*override AiDotNet.Regression.M5ModelTree<T>.TrainAsync(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> System.Threading.Tasks.Task!
-override AiDotNet.Regression.M5ModelTree<T>.TrainCoreAsync(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> System.Threading.Tasks.Task!
-*REMOVED*override AiDotNet.Regression.NGBoostRegression<T>.TrainAsync(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> System.Threading.Tasks.Task!
-override AiDotNet.Regression.NGBoostRegression<T>.TrainCoreAsync(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> System.Threading.Tasks.Task!
-*REMOVED*override AiDotNet.Regression.QuantileRegressionForests<T>.TrainAsync(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> System.Threading.Tasks.Task!
-override AiDotNet.Regression.QuantileRegressionForests<T>.TrainCoreAsync(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> System.Threading.Tasks.Task!
-*REMOVED*override AiDotNet.Regression.RandomForestRegression<T>.TrainAsync(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> System.Threading.Tasks.Task!
-override AiDotNet.Regression.RandomForestRegression<T>.TrainCoreAsync(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> System.Threading.Tasks.Task!
-*REMOVED*override AiDotNet.Regression.ZeroInflatedRegression<T>.TrainAsync(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> System.Threading.Tasks.Task!
-override AiDotNet.Regression.ZeroInflatedRegression<T>.TrainCoreAsync(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> System.Threading.Tasks.Task!
-override AiDotNet.Regression.QuantileRegressionForests<T>.SupportsSoftTree.get -> bool
-override AiDotNet.Regression.M5ModelTree<T>.SupportsSoftTree.get -> bool
-override AiDotNet.Regression.DARTRegression<T>.SupportsSoftTree.get -> bool
-override AiDotNet.Regression.ExplainableBoostingMachineRegression<T>.SupportsSoftTree.get -> bool
 *REMOVED*AiDotNet.MetaLearning.Options.NPBMLOptions<T, TInput, TOutput>.KLWeight.get -> double
 *REMOVED*AiDotNet.MetaLearning.Options.NPBMLOptions<T, TInput, TOutput>.KLWeight.set -> void
 *REMOVED*AiDotNet.MetaLearning.Options.NPBMLOptions<T, TInput, TOutput>.LatentDim.get -> int

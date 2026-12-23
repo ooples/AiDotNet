@@ -110,13 +110,6 @@ public partial class ExtremelyRandomizedTreesRegression<T> : AsyncDecisionTreeRe
     /// </remarks>
     public override int NumberOfTrees => _options.NumberOfTrees;
 
-    /// <summary>Member trees are DecisionTreeRegression built from these options, so they predict as soft trees when
-    /// UseSoftTree is set.</summary>
-    protected override bool SupportsSoftTree => true;
-
-    /// <inheritdoc/>
-    private protected override IEnumerable<DecisionTreeRegression<T>> FittedMemberTrees => _trees;
-
     /// <summary>
     /// Gets the maximum depth of the decision trees in the ensemble.
     /// </summary>
@@ -210,7 +203,7 @@ public partial class ExtremelyRandomizedTreesRegression<T> : AsyncDecisionTreeRe
     /// ```
     /// </para>
     /// </remarks>
-    protected override async Task TrainCoreAsync(Matrix<T> x, Vector<T> y)
+    public override async Task TrainAsync(Matrix<T> x, Vector<T> y)
     {
         _trees.Clear();
         // System.Random is not thread-safe and the trees are grown in parallel: each tree's seed is drawn here, in

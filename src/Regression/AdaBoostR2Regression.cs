@@ -96,13 +96,6 @@ public partial class AdaBoostR2Regression<T> : AsyncDecisionTreeRegressionBase<T
     /// </summary>
     public override int NumberOfTrees => _options.NumberOfEstimators;
 
-    /// <summary>Member trees are DecisionTreeRegression built from these options, so they predict as soft trees when
-    /// UseSoftTree is set.</summary>
-    protected override bool SupportsSoftTree => true;
-
-    /// <inheritdoc/>
-    private protected override IEnumerable<DecisionTreeRegression<T>> FittedMemberTrees => _ensemble.Select(member => member.Tree);
-
     /// <summary>
     /// Gets the maximum depth of each decision tree in the ensemble.
     /// </summary>
@@ -180,7 +173,7 @@ public partial class AdaBoostR2Regression<T> : AsyncDecisionTreeRegressionBase<T
     /// with each tree specializing in different aspects of the problem.
     /// </para>
     /// </remarks>
-    protected override async Task TrainCoreAsync(Matrix<T> x, Vector<T> y)
+    public override async Task TrainAsync(Matrix<T> x, Vector<T> y)
     {
         _ensemble.Clear();
         var sampleWeights = Vector<T>.CreateDefault(y.Length, NumOps.One);
