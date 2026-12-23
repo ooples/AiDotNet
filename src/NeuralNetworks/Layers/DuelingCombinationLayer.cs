@@ -107,6 +107,8 @@ public partial class DuelingCombinationLayer<T> : LayerBase<T>, IShapeContract
     private readonly Random _rng;
     private readonly object _rngLock = new();
 
+    internal Random NoiseRandom => _rng;
+
     private readonly int _numAtoms;
     private readonly int[] _valueHiddenWidths;
     private readonly int[] _advantageHiddenWidths;
@@ -270,8 +272,11 @@ public partial class DuelingCombinationLayer<T> : LayerBase<T>, IShapeContract
         return Engine.TensorAdd(Engine.TensorMatMul(features, weights), Engine.Reshape(bias, [1, bias.Length]));
     }
 
-    // f(x) = sgn(x) * sqrt(|x|) of standard normal draws.
+    // f(x) = sgn(x) * sqrt(|x|) of standard normal draws, which a compiled step draws again every time it runs.
     private Tensor<T> SignedRootNoise(int count)
+        => AiDotNet.Training.CompiledStepRandom<T>.Draw([count], noise => Engine.TensorCopy(DrawSignedRoots(count), noise));
+
+    private Tensor<T> DrawSignedRoots(int count)
     {
         double[] draws;
         lock (_rngLock)

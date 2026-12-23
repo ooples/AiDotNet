@@ -32,16 +32,31 @@ internal static class ReplayBufferPersistence
         state.DeclareRandom($"{name}.random", () => Owned()?.Random);
     }
 
-    private static int[] Layout<T>(IReplayBufferState<T, Vector<T>, Vector<T>> owned)
+    /// <summary>Saves the transitions of <paramref name="entries"/>, which are not in a replay buffer yet.</summary>
+    internal static void Declare<T>(ModelStateRegistry<T> state, string name, List<Experience<T, Vector<T>, Vector<T>>> entries)
     {
-        if (owned.Entries.Count == 0) return [owned.Cursor, 0, 0, 0];
-        var first = owned.Entries[0];
-        return
-        [
-            owned.Cursor, first.State.Length, first.Action.Length,
-            owned.Entries.Max(entry => entry.NextLegalActions?.Length ?? 0),
-        ];
+        int[] layout = [];
+        state.Declare($"{name}.layout", () => Layout(entries, 0), value => layout = value ?? []);
+        state.Declare(
+            $"{name}.rows",
+            () => entries.Count > 0 ? Pack(entries, Layout(entries, 0)) : null,
+            value =>
+            {
+                entries.Clear();
+                entries.AddRange(Unpack(value, layout));
+            });
     }
+
+    private static int[] Layout<T>(IReplayBufferState<T, Vector<T>, Vector<T>> owned) => Layout(owned.Entries, owned.Cursor);
+
+    private static int[] Layout<T>(IReadOnlyList<Experience<T, Vector<T>, Vector<T>>> entries, int cursor)
+        => entries.Count == 0
+            ? [cursor, 0, 0, 0]
+            :
+            [
+                cursor, entries[0].State.Length, entries[0].Action.Length,
+                entries.Max(entry => entry.NextLegalActions?.Length ?? 0),
+            ];
 
     private static Tensor<T> Pack<T>(IReadOnlyList<Experience<T, Vector<T>, Vector<T>>> entries, int[] layout)
     {

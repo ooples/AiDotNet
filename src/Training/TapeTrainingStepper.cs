@@ -324,7 +324,10 @@ internal sealed class TapeTrainingStepper<T>
                 ModelGradientClipScope = request.ModelGradientClipScope,
                 Optimizer = request.Optimizer,
                 ReportsRetainedOutputOutcome = ReportsRetainedOutputOutcome(request.Optimizer),
-
+                GradientSources = NeuralNetworks.TapeReachabilityProbe<T>.WidenSources,
+                OnTapeGradients = owner is not null && NeuralNetworks.TapeReachabilityProbe<T>.Current is { } reachability
+                    ? gradients => reachability.Record(owner, gradients)
+                    : null,
             });
     }
 

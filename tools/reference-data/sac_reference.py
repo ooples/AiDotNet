@@ -77,6 +77,13 @@ class DotNetRandom:
         u2 = self.next_double()
         return math.sqrt(-2.0 * math.log(u1)) * math.cos(2.0 * math.pi * u2)
 
+    def helper_normals(self, n, a):
+        """The draws of MathHelper.GetNormalRandom, which takes the sine and both uniforms from the other end."""
+        def draw():
+            u1, u2 = 1.0 - self.next_double(), 1.0 - self.next_double()
+            return math.sqrt(-2.0 * math.log(u1)) * math.sin(2.0 * math.pi * u2)
+        return torch.tensor([[draw() for _ in range(a)] for _ in range(n)])
+
     def normals(self, n, a):
         return torch.tensor([[self.standard_normal() for _ in range(a)] for _ in range(n)])
 

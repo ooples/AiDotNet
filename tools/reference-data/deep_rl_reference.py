@@ -312,7 +312,7 @@ def td3():
     oa, o1, o2 = adam(params(actor), 0.001), adam(params(c1), 0.01), adam(params(c2), 0.01)
     for update, (_, s, a, r, n, g) in enumerate(case.batches(), 1):
         with torch.no_grad():
-            noise = (case.random.normals(BATCH, A) * 0.2).clamp(-0.5, 0.5)
+            noise = (case.random.helper_normals(BATCH, A) * 0.2).clamp(-0.5, 0.5)
             next_a = (forward(ta, n, torch.tanh) + noise).clamp(-1, 1)
             y = r + g * torch.minimum(value_of(t1, n, next_a), value_of(t2, n, next_a))
         l1, l2 = mean_square(value_of(c1, s, a), y), mean_square(value_of(c2, s, a), y)
@@ -359,12 +359,12 @@ def sac():
     for _, s, a, r, n, g in case.batches():
         weight = alpha()
         with torch.no_grad():
-            next_a, next_log = squashed(forward(actor, n), case.random.normals(BATCH, A), -20)
+            next_a, next_log = squashed(forward(actor, n), case.random.helper_normals(BATCH, A), -20)
             y = r + g * (torch.minimum(value_of(t1, n, next_a), value_of(t2, n, next_a)) - weight * next_log)
         l1, l2 = mean_square(value_of(c1, s, a), y), mean_square(value_of(c2, s, a), y)
         step(l1, o1, params(c1))
         step(l2, o2, params(c2))
-        action, log_prob = squashed(forward(actor, s), case.random.normals(BATCH, A), -20)
+        action, log_prob = squashed(forward(actor, s), case.random.helper_normals(BATCH, A), -20)
         actor_loss = (weight * log_prob - torch.minimum(value_of(c1, s, action), value_of(c2, s, action))).mean()
         step(actor_loss, oa, params(actor))
         alpha.descend(-(log_prob.mean().item() - A))
@@ -382,14 +382,14 @@ def cql(lagrange):
     oa, o1, o2 = adam(params(actor), 0.001), adam(params(c1), 0.01), adam(params(c2), 0.01)
     alpha, multiplier = LogScalar(0.5, 0.01), LogScalar(1.0, 0.01)
     for update, (_, s, a, r, n, g) in enumerate(case.batches()):
-        noise = case.random.normals(BATCH, A)
+        noise = case.random.helper_normals(BATCH, A)
         with torch.no_grad():
             alpha.descend(-(squashed(forward(actor, s), noise, -5)[1].mean().item() - A))
-            next_a, _ = squashed(forward(actor, n), case.random.normals(BATCH, A), -5)
+            next_a, _ = squashed(forward(actor, n), case.random.helper_normals(BATCH, A), -5)
             y = r + g * torch.minimum(value_of(t1, n, next_a), value_of(t2, n, next_a))
             uniform = torch.tensor([case.random.next_double() * 2 - 1 for _ in range(BATCH * each * A)]).reshape(BATCH, each, A)
-            here = squashed(forward(actor, s).repeat_interleave(each, 0), case.random.normals(BATCH * each, A), -5)
-            there = squashed(forward(actor, n).repeat_interleave(each, 0), case.random.normals(BATCH * each, A), -5)
+            here = squashed(forward(actor, s).repeat_interleave(each, 0), case.random.helper_normals(BATCH * each, A), -5)
+            there = squashed(forward(actor, n).repeat_interleave(each, 0), case.random.helper_normals(BATCH * each, A), -5)
         proposals = torch.cat([uniform, here[0].reshape(BATCH, each, A), there[0].reshape(BATCH, each, A)], 1)
         log_density = torch.cat([torch.full((BATCH, each), -A * math.log(2)), here[1].reshape(BATCH, each), there[1].reshape(BATCH, each)], 1)
 
