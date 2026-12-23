@@ -68,7 +68,7 @@ test('ordinary Merge subjects cannot use message-only merge exemptions', () => {
   assert.ok(config.ignores.some(ignore => ignore('deps: Bump package\n\nSigned-off-by: dependabot[bot]')));
 });
 
-test('applies unchanged conventional rules to every enumerated ordinary commit', async () => {
+test('applies the conventional rules to every enumerated ordinary commit, a long header only as a warning', async () => {
   const messages = [
     'fix: valid change',
     "Merge branch 'ordinary misleading subject'",
@@ -76,6 +76,6 @@ test('applies unchanged conventional rules to every enumerated ordinary commit',
     `fix: ${'x'.repeat(96)}`,
   ];
   const results = await lintCommits(repository, messages.map((message, index) => ({ hash: String(index).padStart(40, '0'), message })));
-  assert.deepEqual(results.map(r => r.valid), [true, false, false, false]);
-  assert.ok(results[3].errors.some(error => error.name === 'header-max-length'));
+  assert.deepEqual(results.map(r => r.valid), [true, false, false, true]);
+  assert.ok(results[3].warnings.some(error => error.name === 'header-max-length'));
 });
