@@ -1,3 +1,5 @@
+using AiDotNet.Attributes;
+
 namespace AiDotNet.Models.Options;
 
 /// <summary>
@@ -85,6 +87,7 @@ public class StateSpaceModelOptions<T> : TimeSeriesRegressionOptions<T>
     /// growth rate, and seasonal component of an economic indicator.
     /// </para>
     /// </remarks>
+    [PaperDefault(1, Source = "pykalman 0.11.2, KalmanFilter: one dimension when nothing sets another")]
     public int StateSize { get; set; } = 1;
 
     /// <summary>
@@ -125,6 +128,7 @@ public class StateSpaceModelOptions<T> : TimeSeriesRegressionOptions<T>
     /// stock price, trading volume, and volatility as related observations at each time point.
     /// </para>
     /// </remarks>
+    [PaperDefault(1, Source = "pykalman 0.11.2, KalmanFilter: one dimension when nothing sets another")]
     public int ObservationSize { get; set; } = 1;
 
     /// <summary>

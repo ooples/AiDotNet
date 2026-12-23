@@ -1,3 +1,5 @@
+using AiDotNet.Attributes;
+
 namespace AiDotNet.Models.Options;
 
 /// <summary>
@@ -78,6 +80,7 @@ public class TBATSModelOptions<T> : TimeSeriesRegressionOptions<T>
     /// you might set this to 0 to apply a log transformation.
     /// </para>
     /// </remarks>
+    [PaperDefault(1.0, Source = "De Livera, Hyndman and Snyder (2011), section 2.2: BATS(1, 1, 0, 0, m), the Holt-Winters model")]
     public double BoxCoxLambda { get; set; } = 1.0;
 
     /// <summary>
@@ -160,6 +163,7 @@ public class TBATSModelOptions<T> : TimeSeriesRegressionOptions<T>
     /// you might set this to 0.9 to gradually flatten the growth curve.
     /// </para>
     /// </remarks>
+    [PaperDefault(1.0, Source = "De Livera, Hyndman and Snyder (2011), section 2.2: BATS(1, 1, 0, 0, m), the Holt-Winters model")]
     public double TrendDampingFactor { get; set; } = 1.0;
 
     /// <summary>
