@@ -338,7 +338,7 @@ public class BayesianOptimizer<T, TInput, TOutput> : HyperparameterOptimizerBase
 
         // EI = std * (z * Phi(z) + phi(z))
         double phi = NormalPdf(z);
-        double Phi = NormalCdf(z);
+        double Phi = StatisticalSpecialFunctions.NormalCdf(z);
 
         return std * (z * Phi + phi);
     }
@@ -354,7 +354,7 @@ public class BayesianOptimizer<T, TInput, TOutput> : HyperparameterOptimizerBase
         double bestValue = _observedValues.Count > 0 ? _observedValues.Max() : 0;
         double z = (mean - bestValue) / std;
 
-        return NormalCdf(z);
+        return StatisticalSpecialFunctions.NormalCdf(z);
     }
 
     /// <summary>
@@ -585,30 +585,6 @@ public class BayesianOptimizer<T, TInput, TOutput> : HyperparameterOptimizerBase
     private static double NormalPdf(double x)
     {
         return Math.Exp(-0.5 * x * x) / Math.Sqrt(2 * Math.PI);
-    }
-
-    /// <summary>
-    /// Standard normal cumulative distribution function.
-    /// </summary>
-    private static double NormalCdf(double x)
-    {
-        // Approximation using error function
-        return 0.5 * (1 + Erf(x / Math.Sqrt(2)));
-    }
-
-    /// <summary>
-    /// Error function approximation.
-    /// </summary>
-    private static double Erf(double x)
-    {
-        // Abramowitz and Stegun approximation
-        double sign = x < 0 ? -1 : 1;
-        x = Math.Abs(x);
-
-        double t = 1.0 / (1.0 + 0.3275911 * x);
-        double y = 1.0 - (((((1.061405429 * t - 1.453152027) * t) + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * Math.Exp(-x * x);
-
-        return sign * y;
     }
 
     /// <summary>

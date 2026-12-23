@@ -574,12 +574,10 @@ public class TCAVExplainer<T> : IGPUAcceleratedExplainer<T>
 
         if (stdDev > 1e-10)
         {
-            double stdError = stdDev / Math.Sqrt(_numCavs);
+            // stdDev divides by n; the t statistic's standard error divides by n - 1.
+            double stdError = stdDev / Math.Sqrt(_numCavs - 1);
             tStatistic = (meanScore - 0.5) / stdError;
-
-            // Approximate p-value using normal distribution for large enough n
-            // For small n, this is approximate; exact t-distribution would be better
-            pValue = 2 * (1 - NormalCDF(Math.Abs(tStatistic)));
+            pValue = 2 * StatisticalSpecialFunctions.StudentTSurvival(Math.Abs(tStatistic), _numCavs - 1);
         }
 
         bool isSignificant = pValue < _significanceLevel;
@@ -679,18 +677,6 @@ public class TCAVExplainer<T> : IGPUAcceleratedExplainer<T>
             conceptProjection: projectionMagnitude,
             prediction: prediction[targetClass],
             influenceDirection: NumOps.GreaterThan(derivative, NumOps.Zero) ? "positive" : "negative");
-    }
-
-    /// <summary>
-    /// Standard normal CDF approximation.
-    /// </summary>
-    private static double NormalCDF(double x)
-    {
-        // Abramowitz and Stegun approximation
-        double t = 1.0 / (1.0 + 0.2316419 * Math.Abs(x));
-        double d = 0.3989423 * Math.Exp(-x * x / 2);
-        double p = d * t * (0.3193815 + t * (-0.3565638 + t * (1.781478 + t * (-1.821256 + t * 1.330274))));
-        return x > 0 ? 1 - p : p;
     }
 }
 

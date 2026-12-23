@@ -785,9 +785,8 @@ public partial class GeneralizedLinearMixedModel<T> : RegressionBase<T>
     /// </summary>
     private Vector<T> NormalCDF(Vector<T> x)
     {
-        // 0.5 * (1 + erf(x / sqrt(2)))
-        var erf = Erf(Engine.Divide(x, NumOps.FromDouble(Math.Sqrt(2))));
-        return Engine.Multiply(Engine.Add(Engine.Fill(x.Length, NumOps.One), erf), NumOps.FromDouble(0.5));
+        var scaled = Engine.Divide(x, NumOps.FromDouble(-Math.Sqrt(2)));
+        return Engine.Multiply(Engine.TensorErfc(Tensor<T>.FromVector(scaled)).ToVector(), NumOps.FromDouble(0.5));
     }
 
     /// <summary>
@@ -805,71 +804,7 @@ public partial class GeneralizedLinearMixedModel<T> : RegressionBase<T>
     /// </summary>
     private Vector<T> NormalQuantile(Vector<T> p)
     {
-        // Abramowitz and Stegun approximation; -inf at p <= 0, +inf at p >= 1
-        int n = p.Length;
-        var ones = Engine.Fill(n, NumOps.One);
-        var pTensor = Tensor<T>.FromVector(p);
-        var lowerTail = Engine.TensorLessThan(pTensor, NumOps.FromDouble(0.5));
-        var tail = Engine.TensorWhere(lowerTail, pTensor, Tensor<T>.FromVector(Engine.Subtract(ones, p))).ToVector();
-        var t = Engine.Sqrt(Engine.Multiply(Engine.Log(tail), NumOps.FromDouble(-2.0)));
-
-        T c0 = NumOps.FromDouble(2.515517), c1 = NumOps.FromDouble(0.802853), c2 = NumOps.FromDouble(0.010328);
-        T d1 = NumOps.FromDouble(1.432788), d2 = NumOps.FromDouble(0.189269), d3 = NumOps.FromDouble(0.001308);
-
-        var numerator = Engine.Add(
-            Engine.Add(Engine.Fill(n, c0), Engine.Multiply(t, c1)),
-            Engine.Multiply(Engine.Multiply(t, c2), t));
-        var denominator = Engine.Add(
-            Engine.Add(Engine.Add(ones, Engine.Multiply(t, d1)), Engine.Multiply(Engine.Multiply(t, d2), t)),
-            Engine.Multiply(Engine.Multiply(Engine.Multiply(t, d3), t), t));
-
-        var result = Tensor<T>.FromVector(Engine.Subtract(t, Engine.Divide(numerator, denominator)));
-        var signed = Engine.TensorWhere(lowerTail, Engine.TensorNegate(result), result);
-
-        var negativeInfinity = Tensor<T>.FromVector(Engine.Fill(n, NumOps.FromDouble(double.NegativeInfinity)));
-        var positiveInfinity = Tensor<T>.FromVector(Engine.Fill(n, NumOps.FromDouble(double.PositiveInfinity)));
-        signed = Engine.TensorWhere(Engine.TensorGreaterEqual(pTensor, Tensor<T>.FromVector(ones)), positiveInfinity, signed);
-        signed = Engine.TensorWhere(
-            Engine.TensorLessEqual(pTensor, Tensor<T>.FromVector(Engine.FillZero<T>(n))), negativeInfinity, signed);
-        return signed.ToVector();
-    }
-
-    /// <summary>
-    /// Error function approximation.
-    /// </summary>
-    private Vector<T> Erf(Vector<T> x)
-    {
-        // Abramowitz and Stegun / Numerical Recipes erfc approximation
-        int n = x.Length;
-        var t = Engine.Reciprocal(Engine.Add(Engine.Fill(n, NumOps.One), Engine.Multiply(Engine.Abs(x), NumOps.FromDouble(0.5))));
-
-        // Horner from the innermost coefficient outwards: c_k + t * (...)
-        T[] coefficients =
-        {
-            NumOps.FromDouble(-0.82215223), NumOps.FromDouble(1.48851587), NumOps.FromDouble(-1.13520398),
-            NumOps.FromDouble(0.27886807), NumOps.FromDouble(-0.18628806), NumOps.FromDouble(0.09678418),
-            NumOps.FromDouble(0.37409196), NumOps.FromDouble(1.00002368)
-        };
-        var horner = Engine.Multiply(t, NumOps.FromDouble(0.17087277));
-        for (int k = 0; k < coefficients.Length; k++)
-        {
-            var level = Engine.Add(Engine.Fill(n, coefficients[k]), horner);
-            horner = k == coefficients.Length - 1 ? level : Engine.Multiply(t, level);
-        }
-
-        // tau = t * exp(-x x - 1.26551223 + t * horner)
-        var exponent = Engine.Subtract(
-            Engine.Multiply(Engine.Multiply(x, NumOps.Negate(NumOps.One)), x), Engine.Fill(n, NumOps.FromDouble(1.26551223)));
-        exponent = Engine.Add(exponent, Engine.Multiply(t, horner));
-        var tau = Engine.Multiply(t, Engine.Exp(exponent));
-
-        // x >= 0 ? 1 - tau : tau - 1
-        var ones = Engine.Fill(n, NumOps.One);
-        var nonNegative = Engine.TensorGreaterEqual(Tensor<T>.FromVector(x), Tensor<T>.FromVector(Engine.FillZero<T>(n)));
-        return Engine.TensorWhere(
-            nonNegative,
-            Tensor<T>.FromVector(Engine.Subtract(ones, tau)),
-            Tensor<T>.FromVector(Engine.Subtract(tau, ones))).ToVector();
+        return Engine.TensorNdtri(Tensor<T>.FromVector(p)).ToVector();
     }
 
     /// <summary>

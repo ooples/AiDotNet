@@ -105,7 +105,7 @@ public class DeLongTest<T> : IStatisticalTest<T>
         }
 
         double z = (auc1 - auc2) / Math.Sqrt(varDiff);
-        double pValue = 2 * (1 - NormalCDF(Math.Abs(z)));
+        double pValue = StatisticalSpecialFunctions.NormalTwoSidedPValue(z);
 
         return new StatisticalTestResult<T>
         {
@@ -169,14 +169,5 @@ public class DeLongTest<T> : IStatisticalTest<T>
         var dx = engine.TensorSubtractScalar(x, engine.TensorMean(x));
         var dy = engine.TensorSubtractScalar(y, engine.TensorMean(y));
         return engine.TensorSum(engine.TensorMultiply(dx, dy)) / (x.Length - 1);
-    }
-
-    private double NormalCDF(double z)
-    {
-        // Approximation of standard normal CDF
-        double t = 1.0 / (1.0 + 0.2316419 * Math.Abs(z));
-        double d = 0.3989423 * Math.Exp(-z * z / 2);
-        double prob = d * t * (0.3193815 + t * (-0.3565638 + t * (1.781478 + t * (-1.821256 + t * 1.330274))));
-        return z > 0 ? 1 - prob : prob;
     }
 }

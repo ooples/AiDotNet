@@ -199,40 +199,15 @@ public partial class LogNormalAFT<T> : SurvivalModelBase<T>
     {
         var numOps = MathHelper.GetNumericOperations<T>();
         var engine = AiDotNetEngine.Current;
-        int[] shape = z.Shape.ToArray();
 
-        // x = |z| / sqrt(2), t = 1 / (1 + p x), P(t) = t (a1 + t (a2 + t (a3 + t (a4 + t a5))))
-        var x = engine.TensorMultiplyScalar(engine.TensorAbs(z), numOps.FromDouble(1.0 / Math.Sqrt(2)));
-        var t = engine.TensorReciprocal(engine.TensorAddScalar(
-            engine.TensorMultiplyScalar(x, numOps.FromDouble(0.3275911)), numOps.One));
-        var poly = engine.TensorMultiplyScalar(t, numOps.FromDouble(1.061405429));
-        poly = engine.TensorMultiply(t, engine.TensorAddScalar(poly, numOps.FromDouble(-1.453152027)));
-        poly = engine.TensorMultiply(t, engine.TensorAddScalar(poly, numOps.FromDouble(1.421413741)));
-        poly = engine.TensorMultiply(t, engine.TensorAddScalar(poly, numOps.FromDouble(-0.284496736)));
-        poly = engine.TensorMultiply(t, engine.TensorAddScalar(poly, numOps.FromDouble(0.254829592)));
-
-        // Upper tail of |z|: Q(|z|) = 0.5 P(t) exp(-z^2 / 2)
-        var halfPoly = engine.TensorMultiplyScalar(poly, numOps.FromDouble(0.5));
-        var negHalfZSquared = engine.TensorMultiplyScalar(engine.TensorMultiply(z, z), numOps.FromDouble(-0.5));
-        var tail = engine.TensorMultiply(halfPoly, engine.TensorExp(negHalfZSquared));
-        var oneMinusTail = engine.TensorAddScalar(engine.TensorNegate(tail), numOps.One);
-
-        var upper = engine.TensorAdd(
-            engine.TensorGreaterThan(z, numOps.Zero),
-            engine.TensorEquals(z, numOps.Zero));
-        var survival = engine.TensorWhere(upper, tail, oneMinusTail);
-        var logSurvival = engine.TensorWhere(upper,
-            engine.TensorAdd(engine.TensorLog(halfPoly), negHalfZSquared),
-            engine.TensorLog(oneMinusTail));
-
-        // phi(z) = exp(-z^2 / 2) / sqrt(2 pi); on the upper side phi / Q = 1 / (sqrt(2 pi) * 0.5 P(t))
-        T invSqrtTwoPi = numOps.FromDouble(1.0 / Math.Sqrt(2 * Math.PI));
-        var phi = engine.TensorMultiplyScalar(engine.TensorExp(negHalfZSquared), invSqrtTwoPi);
-        var millsRatio = engine.TensorWhere(upper,
-            engine.TensorMultiplyScalar(engine.TensorReciprocal(halfPoly), invSqrtTwoPi),
-            engine.TensorDivide(phi, oneMinusTail));
-
-        return (survival.Reshape(shape), logSurvival.Reshape(shape), millsRatio.Reshape(shape));
+        // Q(z) = erfc(z / sqrt(2)) / 2, log Q(z) = log Phi(-z) and phi(z) / Q(z) = sqrt(2 / pi) / erfcx(z / sqrt(2)).
+        // The logarithm and the ratio never form Q itself, so they stay exact where it underflows.
+        var x = engine.TensorMultiplyScalar(z, numOps.FromDouble(1.0 / Math.Sqrt(2)));
+        var survival = engine.TensorMultiplyScalar(engine.TensorErfc(x), numOps.FromDouble(0.5));
+        var logSurvival = engine.TensorLogNdtr(engine.TensorNegate(z));
+        var millsRatio = engine.TensorMultiplyScalar(
+            engine.TensorReciprocal(engine.TensorErfcx(x)), numOps.FromDouble(Math.Sqrt(2.0 / Math.PI)));
+        return (survival, logSurvival, millsRatio);
     }
 
     /// <summary>

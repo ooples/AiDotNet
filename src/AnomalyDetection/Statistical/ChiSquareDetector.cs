@@ -161,30 +161,6 @@ public partial class ChiSquareDetector<T> : AnomalyDetectorBase<T>
 
     private double GetChiSquareCritical(int df, double p)
     {
-        // Wilson-Hilferty approximation for Chi-Square quantile
-        // X^2 ≈ df * (1 - 2/(9*df) + z * sqrt(2/(9*df)))^3
-        double z = GetZCritical(1 - p);
-        double term = 2.0 / (9 * df);
-        double result = df * Math.Pow(1 - term + z * Math.Sqrt(term), 3);
-        return Math.Max(0, result);
-    }
-
-    private double GetZCritical(double alpha)
-    {
-        // Approximation of inverse standard normal CDF
-        double p = alpha;
-        if (p > 0.5) p = 1 - p;
-
-        double t = Math.Sqrt(-2 * Math.Log(p));
-        double c0 = 2.515517;
-        double c1 = 0.802853;
-        double c2 = 0.010328;
-        double d1 = 1.432788;
-        double d2 = 0.189269;
-        double d3 = 0.001308;
-
-        double z = t - (c0 + c1 * t + c2 * t * t) / (1 + d1 * t + d2 * t * t + d3 * t * t * t);
-
-        return alpha > 0.5 ? -z : z;
+        return 2.0 * StatisticalSpecialFunctions.InverseRegularizedGammaP(0.5 * df, p);
     }
 }

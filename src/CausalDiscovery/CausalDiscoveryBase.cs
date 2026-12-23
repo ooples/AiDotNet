@@ -666,32 +666,9 @@ public abstract class CausalDiscoveryBase<T> : ICausalDiscoveryAlgorithm<T>
     /// </summary>
     protected static double NormalQuantile(double p)
     {
-        // Abramowitz and Stegun approximation 26.2.23
         if (p <= 0) return double.NegativeInfinity;
         if (p >= 1) return double.PositiveInfinity;
-        if (Math.Abs(p - 0.5) < 1e-15) return 0.0;
-
-        double t;
-        if (p < 0.5)
-        {
-            t = Math.Sqrt(-2.0 * Math.Log(p));
-        }
-        else
-        {
-            t = Math.Sqrt(-2.0 * Math.Log(1.0 - p));
-        }
-
-        // Coefficients for rational approximation
-        double c0 = 2.515517;
-        double c1 = 0.802853;
-        double c2 = 0.010328;
-        double d1 = 1.432788;
-        double d2 = 0.189269;
-        double d3 = 0.001308;
-
-        double result = t - (c0 + c1 * t + c2 * t * t) / (1 + d1 * t + d2 * t * t + d3 * t * t * t);
-
-        return p < 0.5 ? -result : result;
+        return StatisticalSpecialFunctions.InverseNormal(p);
     }
 
     /// <summary>

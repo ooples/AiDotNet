@@ -205,7 +205,7 @@ public class PCAlgorithmSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, 
         // Clamp to avoid log(0) or log(negative)
         double clampedCorr = Math.Max(-0.999999, Math.Min(partialCorr, 0.999999));
         double z = Math.Sqrt(dof) * 0.5 * Math.Log((1 + clampedCorr) / (1 - clampedCorr));
-        double pValue = 2 * (1 - NormalCDF(Math.Abs(z)));
+        double pValue = StatisticalSpecialFunctions.NormalTwoSidedPValue(z);
         return pValue > _alpha;
     }
 
@@ -363,17 +363,6 @@ public class PCAlgorithmSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, 
         }
 
         return beta;
-    }
-
-    private double NormalCDF(double x)
-    {
-        double a1 = 0.254829592, a2 = -0.284496736, a3 = 1.421413741;
-        double a4 = -1.453152027, a5 = 1.061405429, p = 0.3275911;
-        int sign = x < 0 ? -1 : 1;
-        x = Math.Abs(x) / Math.Sqrt(2);
-        double t = 1.0 / (1.0 + p * x);
-        double y = 1.0 - (((((a5 * t + a4) * t) + a3) * t + a2) * t + a1) * t * Math.Exp(-x * x);
-        return 0.5 * (1.0 + sign * y);
     }
 
     /// <inheritdoc />
@@ -549,7 +538,7 @@ public class PCAlgorithmSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, 
                             double r = corrMat[i * totalVars + j];
                             double clamped = r < -0.999999 ? -0.999999 : (r > 0.999999 ? 0.999999 : r);
                             double z = sqrtDofHalf * Math.Log((1.0 + clamped) / (1.0 - clamped));
-                            double pVal = 2.0 * (1.0 - NormalCDF(Math.Abs(z)));
+                            double pVal = StatisticalSpecialFunctions.NormalTwoSidedPValue(z);
                             if (pVal > _alpha)
                             {
                                 adj[i, j] = false;
@@ -576,7 +565,7 @@ public class PCAlgorithmSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, 
                                 aug, betaI, betaJ, residI, residJ);
                             double clamped = pCorr < -0.999999 ? -0.999999 : (pCorr > 0.999999 ? 0.999999 : pCorr);
                             double z = sqrtDofHalf * Math.Log((1.0 + clamped) / (1.0 - clamped));
-                            double pVal = 2.0 * (1.0 - NormalCDF(Math.Abs(z)));
+                            double pVal = StatisticalSpecialFunctions.NormalTwoSidedPValue(z);
                             if (pVal > _alpha)
                             {
                                 adj[i, j] = false;

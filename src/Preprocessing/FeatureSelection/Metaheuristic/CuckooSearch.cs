@@ -186,8 +186,8 @@ public class CuckooSearch<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISuperv
 
     /// <summary>Mantegna's sigma for the Levy exponent beta = 1.5.</summary>
     private static readonly double MantegnaSigma = Math.Pow(
-        Math.Exp(LogGamma(1 + LevyBeta)) * Math.Sin(Math.PI * LevyBeta / 2) /
-        (Math.Exp(LogGamma((1 + LevyBeta) / 2)) * LevyBeta * Math.Pow(2, (LevyBeta - 1) / 2)),
+        Math.Exp(StatisticalSpecialFunctions.LogGamma(1 + LevyBeta)) * Math.Sin(Math.PI * LevyBeta / 2) /
+        (Math.Exp(StatisticalSpecialFunctions.LogGamma((1 + LevyBeta) / 2)) * LevyBeta * Math.Pow(2, (LevyBeta - 1) / 2)),
         1 / LevyBeta);
 
     /// <summary>
@@ -224,20 +224,6 @@ public class CuckooSearch<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISuperv
         var radius = engine.TensorSqrt(engine.TensorMultiplyScalar(
             engine.TensorLog(engine.TensorAddScalar(u1, PopulationSearchOps.Tiny<T>(1e-10))), ops.FromDouble(-2)));
         return engine.TensorMultiply(radius, engine.TensorCos(engine.TensorMultiplyScalar(u2, ops.FromDouble(2 * Math.PI))));
-    }
-
-    private static double LogGamma(double x)
-    {
-        double[] coef = { 76.18009172947146, -86.50532032941677,
-                          24.01409824083091, -1.231739572450155,
-                          0.1208650973866179e-2, -0.5395239384953e-5 };
-        double y = x;
-        double tmp = x + 5.5;
-        tmp -= (x + 0.5) * Math.Log(tmp);
-        double ser = 1.000000000190015;
-        for (int j = 0; j < 6; j++)
-            ser += coef[j] / ++y;
-        return -tmp + Math.Log(2.5066282746310005 * ser / x);
     }
 
     /// <inheritdoc />

@@ -212,8 +212,8 @@ public class Boruta<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervisedFe
                 {
                     // Z-score for binomial test
                     double z = (hits[j] - expectedHits) / stdDev;
-                    double pValueHigh = 1 - NormalCDF(z);  // P(hitting more than observed)
-                    double pValueLow = NormalCDF(z);  // P(hitting less than observed)
+                    double pValueHigh = StatisticalSpecialFunctions.NormalSurvival(z);  // P(hitting more than observed)
+                    double pValueLow = StatisticalSpecialFunctions.NormalCdf(z);  // P(hitting less than observed)
 
                     if (pValueHigh < _alpha)
                     {
@@ -275,30 +275,6 @@ public class Boruta<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervisedFe
         // Default: absolute Pearson correlation, 0 when either centred sum of squares is not above 1e-10
         return Engine.TensorAbs(PreprocessingTensorOps.TargetCorrelations(data, Tensor<T>.FromVector(target)));
     }
-    private double NormalCDF(double z)
-    {
-        // Approximation of standard normal CDF
-        return 0.5 * (1 + Erf(z / Math.Sqrt(2)));
-    }
-
-    private double Erf(double x)
-    {
-        // Abramowitz and Stegun approximation
-        double t = 1.0 / (1.0 + 0.5 * Math.Abs(x));
-        double tau = t * Math.Exp(-x * x - 1.26551223 +
-            t * (1.00002368 +
-            t * (0.37409196 +
-            t * (0.09678418 +
-            t * (-0.18628806 +
-            t * (0.27886807 +
-            t * (-1.13520398 +
-            t * (1.48851587 +
-            t * (-0.82215223 +
-            t * 0.17087277)))))))));
-
-        return x >= 0 ? 1 - tau : tau - 1;
-    }
-
     /// <summary>
     /// Fits and transforms the data.
     /// </summary>

@@ -163,24 +163,8 @@ public class PNLAlgorithm<T> : FunctionalBase<T>
         for (int rank = 0; rank < n; rank++)
         {
             double u = (rank + 0.5) / n;
-            transformed[indexed[rank].Index] = NumOps.FromDouble(ProbitApproximation(u));
+            transformed[indexed[rank].Index] = NumOps.FromDouble(StatisticalSpecialFunctions.InverseNormal(u));
         }
         return transformed;
-    }
-
-    /// <summary>
-    /// Abramowitz and Stegun 26.2.23 rational approximation of the probit function.
-    /// </summary>
-    private static double ProbitApproximation(double p)
-    {
-        p = Math.Max(1e-6, Math.Min(1 - 1e-6, p));
-        double sign = p < 0.5 ? -1.0 : 1.0;
-        double q = p < 0.5 ? p : 1 - p;
-        double t = Math.Sqrt(-2.0 * Math.Log(q));
-
-        const double c0 = 2.515517, c1 = 0.802853, c2 = 0.010328;
-        const double d1 = 1.432788, d2 = 0.189269, d3 = 0.001308;
-
-        return sign * (t - (c0 + c1 * t + c2 * t * t) / (1 + d1 * t + d2 * t * t + d3 * t * t * t));
     }
 }

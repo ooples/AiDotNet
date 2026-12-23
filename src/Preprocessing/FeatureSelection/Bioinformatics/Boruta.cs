@@ -209,25 +209,8 @@ public class Boruta<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervisedFe
         // Under null, hits ~ Binomial(n, 0.5)
         double mean = n * 0.5;
         double std = Math.Sqrt(n * 0.25);
-        double z = NormalQuantile(1 - alpha);
+        double z = StatisticalSpecialFunctions.InverseNormal(1 - alpha);
         return mean + z * std;
-    }
-
-    private double NormalQuantile(double p)
-    {
-        // Approximate inverse normal CDF
-        if (p <= 0) return double.NegativeInfinity;
-        if (p >= 1) return double.PositiveInfinity;
-
-        double t = Math.Sqrt(-2 * Math.Log(1 - p));
-        double c0 = 2.515517;
-        double c1 = 0.802853;
-        double c2 = 0.010328;
-        double d1 = 1.432788;
-        double d2 = 0.189269;
-        double d3 = 0.001308;
-
-        return t - (c0 + c1 * t + c2 * t * t) / (1 + d1 * t + d2 * t * t + d3 * t * t * t);
     }
 
     /// <inheritdoc />

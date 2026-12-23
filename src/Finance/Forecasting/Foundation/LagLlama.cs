@@ -1070,13 +1070,13 @@ public partial class LagLlama<T> : ForecastingModelBase<T>
                     if (nu <= 2.0)
                     {
                         // Very heavy tails - variance is undefined, use normal approximation
-                        adjustmentFactor = ApproximateInverseNormal(quantile);
+                        adjustmentFactor = NormalQuantile(quantile);
                     }
                     else
                     {
                         // Approximate Student-t quantile using scaled normal
                         // t_q ≈ z_q * sqrt(nu / (nu - 2)) for moderate nu
-                        double zScore = ApproximateInverseNormal(quantile);
+                        double zScore = NormalQuantile(quantile);
                         double tailScale = Math.Sqrt(nu / (nu - 2));
                         adjustmentFactor = zScore * tailScale;
                     }
@@ -1084,7 +1084,7 @@ public partial class LagLlama<T> : ForecastingModelBase<T>
                 else if (isNormal)
                 {
                     // Normal distribution: use standard inverse normal (z-score)
-                    adjustmentFactor = ApproximateInverseNormal(quantile);
+                    adjustmentFactor = NormalQuantile(quantile);
                 }
                 else
                 {
@@ -1120,20 +1120,11 @@ public partial class LagLlama<T> : ForecastingModelBase<T>
     /// This is a simplified approximation; full implementation would use proper quantile function.
     /// </para>
     /// </remarks>
-    private static double ApproximateInverseNormal(double p)
+    private static double NormalQuantile(double p)
     {
-        // Rational approximation for inverse normal (Abramowitz and Stegun)
         if (p <= 0) return double.NegativeInfinity;
         if (p >= 1) return double.PositiveInfinity;
-        if (p == 0.5) return 0;
-
-        double t = p < 0.5 ? Math.Sqrt(-2 * Math.Log(p)) : Math.Sqrt(-2 * Math.Log(1 - p));
-        double c0 = 2.515517, c1 = 0.802853, c2 = 0.010328;
-        double d1 = 1.432788, d2 = 0.189269, d3 = 0.001308;
-
-        double z = t - (c0 + c1 * t + c2 * t * t) / (1 + d1 * t + d2 * t * t + d3 * t * t * t);
-
-        return p < 0.5 ? -z : z;
+        return StatisticalSpecialFunctions.InverseNormal(p);
     }
 
     #endregion

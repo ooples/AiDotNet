@@ -217,7 +217,7 @@ internal class EnergyScoreMetric<T> : IRegressionMetric<T>
     {
         var engine = AiDotNetEngine.Current;
         int countBelow = EvaluationTensorOps<double>.Count(engine.TensorLessThan(values, theta));
-        double z0 = NormalQuantile(Math.Max(1e-10, Math.Min(1 - 1e-10, (double)countBelow / values.Length)));
+        double z0 = StatisticalSpecialFunctions.InverseNormal(Math.Max(1e-10, Math.Min(1 - 1e-10, (double)countBelow / values.Length)));
         var jack = Jackknife(errors);
         var difference = engine.TensorNegate(engine.TensorSubtractScalar(jack, engine.TensorMean(jack)));
         double scale = engine.TensorMaxValue(engine.TensorAbs(difference));
@@ -229,9 +229,9 @@ internal class EnergyScoreMetric<T> : IRegressionMetric<T>
             double denominator = TensorReductionHelper.SumOfSquares(engine, normalized);
             acceleration = numerator / (6 * Math.Pow(denominator, 1.5));
         }
-        double zLo = NormalQuantile(alpha / 2), zHi = NormalQuantile(1 - alpha / 2);
-        double pLo = NormalCdf(z0 + (z0 + zLo) / (1 - acceleration * (z0 + zLo)));
-        double pHi = NormalCdf(z0 + (z0 + zHi) / (1 - acceleration * (z0 + zHi)));
+        double zLo = StatisticalSpecialFunctions.InverseNormal(alpha / 2), zHi = StatisticalSpecialFunctions.InverseNormal(1 - alpha / 2);
+        double pLo = StatisticalSpecialFunctions.NormalCdf(z0 + (z0 + zLo) / (1 - acceleration * (z0 + zLo)));
+        double pHi = StatisticalSpecialFunctions.NormalCdf(z0 + (z0 + zHi) / (1 - acceleration * (z0 + zHi)));
         int lo = Math.Max(0, Math.Min(values.Length - 1, (int)(pLo * values.Length)));
         int hi = Math.Max(0, Math.Min(values.Length - 1, (int)(pHi * values.Length)));
         hi = Math.Min(Math.Max(hi, lo + 1), values.Length - 1);
@@ -264,40 +264,4 @@ internal class EnergyScoreMetric<T> : IRegressionMetric<T>
         return (Math.Max(0, theta - hi * seHat), Math.Max(0, theta - lo * seHat));
     }
 
-
-    /// <summary>
-    /// Standard normal quantile (inverse CDF) using rational approximation (Abramowitz and Stegun).
-    /// </summary>
-    private static double NormalQuantile(double p)
-    {
-        if (p <= 0) return double.NegativeInfinity;
-        if (p >= 1) return double.PositiveInfinity;
-        if (Math.Abs(p - 0.5) < 1e-15) return 0.0;
-
-        double t = p < 0.5 ? Math.Sqrt(-2.0 * Math.Log(p)) : Math.Sqrt(-2.0 * Math.Log(1.0 - p));
-        double z = t - (2.515517 + t * (0.802853 + t * 0.010328))
-                       / (1.0 + t * (1.432788 + t * (0.189269 + t * 0.001308)));
-        return p < 0.5 ? -z : z;
-    }
-
-    /// <summary>
-    /// Standard normal CDF approximation using Abramowitz and Stegun formula 7.1.26.
-    /// </summary>
-    private static double NormalCdf(double x)
-    {
-        if (x < -8) return 0;
-        if (x > 8) return 1;
-
-        const double a1 = 0.254829592;
-        const double a2 = -0.284496736;
-        const double a3 = 1.421413741;
-        const double a4 = -1.453152027;
-        const double a5 = 1.061405429;
-        const double p = 0.3275911;
-
-        double t = 1.0 / (1.0 + p * Math.Abs(x));
-        double y = 1.0 - (((((a5 * t + a4) * t) + a3) * t + a2) * t + a1) * t * Math.Exp(-x * x / 2);
-
-        return x < 0 ? 1 - y : y;
-    }
 }

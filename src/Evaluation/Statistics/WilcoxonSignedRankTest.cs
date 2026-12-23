@@ -67,7 +67,7 @@ public class WilcoxonSignedRankTest<T> : IPairedTest<T>
         double z = (w - mean + 0.5) / std;
 
         // Two-tailed p-value using normal approximation
-        double pValue = 2 * NormalCdf(-Math.Abs(z));
+        double pValue = StatisticalSpecialFunctions.NormalTwoSidedPValue(z);
 
         // Effect size: rank-biserial correlation
         double effectSize = (wPlus - wMinus) / ((double)nr * (nr + 1) / 2.0);
@@ -138,23 +138,5 @@ public class WilcoxonSignedRankTest<T> : IPairedTest<T>
         int scale = (bits[3] >> 16) & 0xff;
         var units = coefficient * System.Numerics.BigInteger.Pow(10, 28 - scale);
         return bits[3] < 0 ? -units : units;
-    }
-
-    private static double NormalCdf(double x)
-    {
-        const double a1 = 0.254829592;
-        const double a2 = -0.284496736;
-        const double a3 = 1.421413741;
-        const double a4 = -1.453152027;
-        const double a5 = 1.061405429;
-        const double p = 0.3275911;
-
-        int sign = x < 0 ? -1 : 1;
-        x = Math.Abs(x) / Math.Sqrt(2);
-
-        double t = 1.0 / (1.0 + p * x);
-        double y = 1.0 - (((((a5 * t + a4) * t) + a3) * t + a2) * t + a1) * t * Math.Exp(-x * x);
-
-        return 0.5 * (1.0 + sign * y);
     }
 }

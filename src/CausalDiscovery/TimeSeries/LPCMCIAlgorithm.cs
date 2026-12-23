@@ -288,17 +288,6 @@ public class LPCMCIAlgorithm<T> : TimeSeriesCausalBase<T>
         double rc = Math.Max(-0.9999, Math.Min(0.9999, r));
         double z = 0.5 * Math.Log((1 + rc) / (1 - rc));
         double testStat = Math.Abs(z) * Math.Sqrt(dof);
-        return 2.0 * NormalCdfComplement(testStat);
-    }
-
-    private static double NormalCdfComplement(double x)
-    {
-        if (x < 0) return 1.0 - NormalCdfComplement(-x);
-        const double p = 0.2316419;
-        const double b1 = 0.319381530, b2 = -0.356563782, b3 = 1.781477937;
-        const double b4 = -1.821255978, b5 = 1.330274429;
-        double t = 1.0 / (1.0 + p * x);
-        double phi = Math.Exp(-0.5 * x * x) / Math.Sqrt(2.0 * Math.PI);
-        return phi * (b1 * t + b2 * t * t + b3 * t * t * t + b4 * t * t * t * t + b5 * t * t * t * t * t);
+        return StatisticalSpecialFunctions.NormalTwoSidedPValue(testStat);
     }
 }

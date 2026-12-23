@@ -148,7 +148,7 @@ public class H2PCAlgorithm<T> : HybridBase<T>
             if (candidate == target) continue;
             double corr = Math.Abs(ComputeCorrelation(data, target, candidate));
             double z = Math.Sqrt(n - 3) * 0.5 * Math.Log((1 + corr) / (1 - corr + 1e-10));
-            double pValue = 2 * (1 - NormalCDF(Math.Abs(z)));
+            double pValue = StatisticalSpecialFunctions.NormalTwoSidedPValue(z);
 
             if (pValue < Alpha)
                 pc.Add(candidate);
@@ -199,7 +199,7 @@ public class H2PCAlgorithm<T> : HybridBase<T>
 
         double clamped = Math.Max(-0.999999, Math.Min(partialCorr, 0.999999));
         double z = Math.Sqrt(dof) * 0.5 * Math.Log((1 + clamped) / (1 - clamped));
-        double pValue = 2 * (1 - NormalCDF(Math.Abs(z)));
+        double pValue = StatisticalSpecialFunctions.NormalTwoSidedPValue(z);
         return pValue > Alpha;
     }
 
@@ -261,17 +261,6 @@ public class H2PCAlgorithm<T> : HybridBase<T>
                 queue.Enqueue(p);
         }
         return false;
-    }
-
-    private static double NormalCDF(double x)
-    {
-        double a1 = 0.254829592, a2 = -0.284496736, a3 = 1.421413741;
-        double a4 = -1.453152027, a5 = 1.061405429, p = 0.3275911;
-        int sign = x < 0 ? -1 : 1;
-        x = Math.Abs(x) / Math.Sqrt(2);
-        double t = 1.0 / (1.0 + p * x);
-        double y = 1.0 - (((((a5 * t + a4) * t) + a3) * t + a2) * t + a1) * t * Math.Exp(-x * x);
-        return 0.5 * (1.0 + sign * y);
     }
 
     // SolveSmallSystem is inherited from CausalDiscoveryBase<T>
