@@ -42,7 +42,6 @@ public class VisionLanguageActionOptions : GenerativeVLMOptions
         ActionDimension = other.ActionDimension;
         LanguageModelName = other.LanguageModelName;
         PredictionHorizon = other.PredictionHorizon;
-        ObservationHistory = other.ObservationHistory;
     }
 
     /// <summary>Gets or sets the action space dimensionality (e.g., number of joint DOFs).</summary>
@@ -53,7 +52,4 @@ public class VisionLanguageActionOptions : GenerativeVLMOptions
 
     /// <summary>Gets or sets the maximum action prediction horizon (number of future steps).</summary>
     public int PredictionHorizon { get; set; } = 16;
-
-    /// <summary>Gets or sets the observation history length (number of past frames).</summary>
-    public int ObservationHistory { get; set; } = 2;
 }
