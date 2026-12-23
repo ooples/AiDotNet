@@ -68,7 +68,7 @@ public class StaticWordEmbeddingModel<T> : EmbeddingModelBase<T>
     /// an optional first line with the counts.
     /// </summary>
     /// <param name="filePath">The file.</param>
-    /// <exception cref="FormatException">A line does not hold a word and as many numbers as the first word has.</exception>
+    /// <exception cref="FormatException">A line does not hold a word and as many numbers as the first line states or shows.</exception>
     public StaticWordEmbeddingModel(string filePath)
         : this(ReadVectors(filePath, null, out int dimension), dimension)
     {
@@ -79,7 +79,7 @@ public class StaticWordEmbeddingModel<T> : EmbeddingModelBase<T>
     /// </summary>
     /// <param name="filePath">The file.</param>
     /// <param name="vocabLimit">How many words to read.</param>
-    /// <exception cref="FormatException">A line does not hold a word and as many numbers as the first word has.</exception>
+    /// <exception cref="FormatException">A line does not hold a word and as many numbers as the first line states or shows.</exception>
     public StaticWordEmbeddingModel(string filePath, int vocabLimit)
         : this(ReadVectors(filePath, vocabLimit, out int dimension), dimension)
     {
@@ -101,8 +101,14 @@ public class StaticWordEmbeddingModel<T> : EmbeddingModelBase<T>
             number++;
             var parts = line.Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
             if (parts.Length == 0) continue;
-            if (number == 1 && parts.Length == 2 && parts.All(part => long.TryParse(part, NumberStyles.None, CultureInfo.InvariantCulture, out _)))
+            if (number == 1 && parts.Length == 2
+                && long.TryParse(parts[0], NumberStyles.None, CultureInfo.InvariantCulture, out _)
+                && int.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out int stated))
+            {
+                dimension = stated;
                 continue;
+            }
+
             if (dimension == 0) dimension = parts.Length - 1;
 
             // A few published words contain spaces, so the numbers are counted from the end.
@@ -111,6 +117,9 @@ public class StaticWordEmbeddingModel<T> : EmbeddingModelBase<T>
             bool valid = dimension > 0 && start >= 1;
             for (int i = 0; valid && i < dimension; i++)
                 valid = double.TryParse(parts[start + i], NumberStyles.Float, CultureInfo.InvariantCulture, out values[i]);
+            // "word 1 2 3" in a file of two numbers per word has one too many; it is not the word "word 1".
+            if (valid && start > 1)
+                valid = !double.TryParse(parts[start - 1], NumberStyles.Float, CultureInfo.InvariantCulture, out _);
             if (!valid)
                 throw new FormatException($"Line {number} of {filePath} does not hold a word and {dimension} numbers.");
             wordVectors[string.Join(" ", parts, 0, start)] = new Vector<T>(RagScoreConversion<T>.FromDouble(values));
