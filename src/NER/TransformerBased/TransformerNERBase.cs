@@ -524,7 +524,9 @@ public abstract partial class TransformerNERBase<T> : SequenceLabeling.SequenceL
     {
         var optimizerOptions = new AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
         {
-            InitialLearningRate = _options.LearningRate
+            InitialLearningRate = _options.LearningRate,
+            EnableGradientClipping = _options.MaxGradNorm > 0,
+            MaxGradientNorm = _options.MaxGradNorm > 0 ? _options.MaxGradNorm : 1.0,
         };
 
         if (_options.WarmupSteps > 0 || _options.TotalTrainingSteps > 0)
@@ -552,6 +554,7 @@ public abstract partial class TransformerNERBase<T> : SequenceLabeling.SequenceL
         MaxSequenceLength = _options.MaxSequenceLength;
         UseCRF = _options.UseCRF;
         LabelNames = _options.LabelNames;
+        MaxGradNorm = NumOps.FromDouble(_options.MaxGradNorm);
     }
 
     #endregion

@@ -265,7 +265,16 @@ public abstract partial class LayoutDocumentModelBase<T> : DocumentNeuralNetwork
         if (input is null) throw new ArgumentNullException(nameof(input));
         if (!RunsLayers) return base.GetNamedLayerActivations(input);
         var activations = new Dictionary<string, Tensor<T>>();
-        Run(Prepare(input), (layer, output) => activations[$"Layer_{activations.Count}_{layer.GetType().Name}"] = output.Clone());
+        bool training = IsTrainingMode;
+        SetTrainingMode(false);
+        try
+        {
+            Run(Prepare(input), (layer, output) => activations[$"Layer_{activations.Count}_{layer.GetType().Name}"] = output.Clone());
+        }
+        finally
+        {
+            SetTrainingMode(training);
+        }
         return activations;
     }
 

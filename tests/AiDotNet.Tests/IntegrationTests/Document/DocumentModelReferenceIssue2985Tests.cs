@@ -111,7 +111,7 @@ public class DocumentModelReferenceIssue2985Tests
             inputSize: 5, outputSize: 3);
         using var m = new LiLT<double>(arch, new LiLTOptions
         {
-            HiddenDim = 24, IntermediateDim = 96, NumHeads = 2, NumLayers = 1, VocabSize = 20, NumClasses = 3, PaddingTokenId = 0, LayerNormEpsilon = 1e-12,
+            HiddenDim = 24, IntermediateDim = 96, NumHeads = 2, NumLayers = 1, VocabSize = 20, NumClasses = 3, PaddingTokenId = 0, MaxPositionEmbeddings = 514, LayerNormEpsilon = 1e-12,
         });
         m.SetTrainingMode(false);
         using var tokens = new Tensor<double>(new[] { 5 }, new Vector<double>(new double[] { 3, 7, 2, 11, 5 }));

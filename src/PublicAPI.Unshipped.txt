@@ -31508,3 +31508,5 @@ override AiDotNet.Document.LayoutAware.LayoutDocumentModelBase<T>.SupportsParame
 *REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultLayoutLMLayers(int hiddenDim = 768, int numLayers = 12, int numHeads = 12, int vocabSize = 30522, int maxSequenceLength = 512, int numClasses = 7, int patchSize = 16, int maxPosition2D = 1024) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
 AiDotNet.Document.Options.LayoutLMOptions.TypeVocabSize.get -> int
 AiDotNet.Document.Options.LayoutLMOptions.TypeVocabSize.set -> void
+AiDotNet.NER.Options.TransformerNEROptions.MaxGradNorm.get -> double
+AiDotNet.NER.Options.TransformerNEROptions.MaxGradNorm.set -> void

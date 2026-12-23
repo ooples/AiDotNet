@@ -70,6 +70,7 @@ public class TransformerNEROptions : NeuralNetworkOptions
         _paddingTokenId = other._paddingTokenId;
         _attentionDropoutRate = other._attentionDropoutRate;
         PretrainedModelPath = other.PretrainedModelPath;
+        _maxGradNorm = other._maxGradNorm;
         NumLabels = other.NumLabels;
         MaxSequenceLength = other.MaxSequenceLength;
         UseCRF = other.UseCRF;
@@ -420,6 +421,22 @@ public class TransformerNEROptions : NeuralNetworkOptions
     /// were trained on a large amount of text. Download such a model and give its folder here.</para>
     /// </remarks>
     public string? PretrainedModelPath { get; set; }
+
+    private double _maxGradNorm = 1.0;
+
+    /// <summary>
+    /// Gets or sets the norm that gradients are clipped to in training (default 1, as in BERT's official code); 0 switches
+    /// clipping off. An optimizer you pass in also applies its own clipping options; the smaller norm wins.
+    /// </summary>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> Clipping stops one unusual batch from changing the model too much.</para>
+    /// </remarks>
+    public double MaxGradNorm
+    {
+        get => _maxGradNorm;
+        set => _maxGradNorm = value >= 0 && !double.IsInfinity(value) ? value
+            : throw new ArgumentOutOfRangeException(nameof(MaxGradNorm), $"MaxGradNorm must be finite and not negative. Got: {value}");
+    }
 
     /// <summary>
     /// Gets or sets the ONNX Runtime configuration options.

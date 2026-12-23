@@ -238,10 +238,8 @@ internal sealed partial class LiltEncoderLayer<T> : LayerBase<T>, IShapeContract
         var (text, hidden) = _network.Embed(ids);
         var padding = hidden is null ? null : _network.PaddingBias(hidden, tokens);
 
-        var positions = Engine.Reshape(_boxPositions.Forward(new Tensor<T>(new[] { 1, 1 }, new Vector<T>(new[] { NumOps.One }))),
-            new[] { _maxPositions, LayoutWidth });
         var layout = _boxNorm.Forward(Engine.TensorAdd(_boxProjection.Forward(_boxes.Embed(boxes)),
-            Engine.TensorEmbeddingLookupFromFloatIndices(positions, _network.PositionIds(hidden, batch, tokens))));
+            _network.LookUp(_boxPositions, _maxPositions, LayoutWidth, _network.PositionIds(hidden, batch, tokens), hidden)));
         layout = Drop(_boxDropout, layout);
 
         // Each layer's text scores drive the layout stream, whose own scores go back into the text stream.

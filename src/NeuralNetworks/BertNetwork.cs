@@ -349,17 +349,34 @@ internal sealed class BertNetwork<T>
                 visible = _engine.TensorTile(_engine.Reshape(_engine.TensorSubtract(Tensor<T>.CreateDefault(new[] { b, l }, NumOps.One), hidden),
                     new[] { b, l, 1 }), new[] { 1, 1, w });
         }
-        var x = _engine.TensorEmbeddingLookupFromFloatIndices(Table(WordEmbeddings, c.VocabSize, w), flat);
+        var x = LookUp(WordEmbeddings, c.VocabSize, w, flat, hidden);
         if (TypeEmbeddings is not null)
             x = _engine.TensorAdd(x, _engine.TensorIndexSelect(Table(TypeEmbeddings, c.TypeVocabSize, w), new Tensor<int>(new[] { b * l }), 0));
         if (PositionEmbeddings is not null && positionIds is not null)
-            x = _engine.TensorAdd(x, _engine.TensorEmbeddingLookupFromFloatIndices(Table(PositionEmbeddings, c.MaxPositions, w), positionIds));
+            x = _engine.TensorAdd(x, LookUp(PositionEmbeddings, c.MaxPositions, w, positionIds, c.PositionsFollowPadding ? hidden : null));
         if (layout is not null) x = _engine.TensorAdd(x, layout);
         x = _engine.Reshape(EmbeddingNorm.Forward(x), new[] { b, l, w });
         if (visible is not null) x = _engine.TensorMultiply(x, visible);
         x = Drop(EmbeddingDropout, x);
         if (EmbeddingProjection is not null) x = Rows(EmbeddingProjection, x);
         return (x, hidden);
+    }
+
+    /// <summary>The table rows <c>[N, width]</c> of <paramref name="ids"/> <c>[N]</c>. Rows of padding, 1 in
+    /// <paramref name="hidden"/>, get no gradient, so a padding row never learns: PyTorch's <c>padding_idx</c>.</summary>
+    internal Tensor<T> LookUp(BiasFreeLinearLayer<T> holder, int rows, int width, Tensor<T> ids, Tensor<T>? hidden)
+    {
+        var values = _engine.TensorEmbeddingLookupFromFloatIndices(Table(holder, rows, width), ids);
+        if (hidden is null) return values;
+        Tensor<T> keep, padding;
+        using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
+        {
+            int n = ids.Length;
+            var hide = _engine.TensorTile(_engine.Reshape(hidden, new[] { n, 1 }), new[] { 1, width });
+            keep = _engine.TensorSubtract(Tensor<T>.CreateDefault(new[] { n, width }, NumOps.One), hide);
+            padding = _engine.TensorMultiply(_engine.TensorEmbeddingLookupFromFloatIndices(Table(holder, rows, width), ids), hide);
+        }
+        return _engine.TensorAdd(_engine.TensorMultiply(values, keep), padding);
     }
 
     /// <summary>The position ids <c>[B * L]</c> of a batch whose padding is 1 in <paramref name="hidden"/> <c>[B, L]</c>

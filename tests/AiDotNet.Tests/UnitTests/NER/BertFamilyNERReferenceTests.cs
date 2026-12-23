@@ -198,6 +198,7 @@ public sealed class BertFamilyNERReferenceTests
             IntermediateDimension = 12,
             MaxPositionEmbeddings = family == "deberta" ? 5 : 9,
             MaxSequenceLength = 7,
+            MaxGradNorm = 0,
             DropoutRate = 0.0,
             NumLabels = 3,
             LabelNames = new[] { "O", "B-X", "I-X" },

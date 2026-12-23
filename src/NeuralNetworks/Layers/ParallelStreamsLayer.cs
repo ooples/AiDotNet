@@ -172,6 +172,9 @@ public partial class ParallelStreamsLayer<T> : LayerBase<T>, IShapeContract
     /// </summary>
     private readonly int _splitSize;
 
+    /// <summary>Construction state for the generated clone factory.</summary>
+    private readonly int _inputSize;
+
     /// <summary>
     /// Creates a parallel streams layer that splits input features and processes each half independently.
     /// </summary>
@@ -237,6 +240,7 @@ public partial class ParallelStreamsLayer<T> : LayerBase<T>, IShapeContract
         if (inputSize % 2 != 0)
             throw new ArgumentException("Input size must be even for equal split.", nameof(inputSize));
 
+        _inputSize = inputSize;
         _splitSize = inputSize / 2;
         _streamA = new List<ILayer<T>>(streamALayers);
         _streamB = new List<ILayer<T>>(streamBLayers);
