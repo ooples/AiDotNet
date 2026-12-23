@@ -110,6 +110,7 @@ public class LinearModelReferenceTests
     private static void AssertMatches(Case c, RegressionBase<double> model, Matrix<double> x, double tolerance)
     {
         var predictions = model.Predict(x);
+        Assert.Equal(c.Predictions.Length, predictions.Length);
         for (int i = 0; i < predictions.Length; i++)
         {
             AssertClose(c.Predictions[i], predictions[i], tolerance, $"{c}, prediction {i}");
@@ -383,6 +384,66 @@ public class LinearModelReferenceTests
         Assert.Equal(expected, clone.Predict(x).ToArray());
         clone.Train(x, y);
         Assert.Equal(expected, clone.Predict(x).ToArray());
+    }
+
+    [Theory]
+    [InlineData(1e200)]
+    [InlineData(1e-200)]
+    public void LeastSquares_DoesNotDependOnTheUnitsOfAFeature(double unit)
+    {
+        var options = new RegressionOptions<double> { UseIntercept = false };
+        var single = new MultipleRegression<double>(options);
+        single.Train(
+            new Matrix<double>(new[,] { { unit }, { 2.0 * unit } }), new Vector<double>(new[] { 1.0, 2.0 }));
+        AssertClose(1.0, single.Coefficients[0] * unit, 1e-14, "one feature");
+
+        // More features than rows, and a collinear pair: the two ways to the smallest-norm solution.
+        var wide = new MultipleRegression<double>(options);
+        wide.Train(new Matrix<double>(new[,] { { unit, unit } }), new Vector<double>(new[] { 1.0 }));
+        AssertClose(0.5, wide.Coefficients[0] * unit, 1e-14, "more features than rows");
+        var collinear = new MultipleRegression<double>(options);
+        collinear.Train(
+            new Matrix<double>(new[,] { { unit, unit }, { 2.0 * unit, 2.0 * unit }, { unit, unit } }),
+            new Vector<double>(new[] { 1.0, 2.0, 1.0 }));
+        AssertClose(0.5, collinear.Coefficients[0] * unit, 1e-13, "collinear features");
+    }
+
+    /// <summary>Stands for a factorization of B'B: keeps what it is asked to solve and answers with (4, 0, 0, ...).</summary>
+    private sealed class FixedAnswer : IMatrixDecomposition<double>
+    {
+        public double[] RightHandSide { get; private set; } = Array.Empty<double>();
+
+        public Matrix<double> A => new(0, 0);
+
+        public Vector<double> Solve(Vector<double> b)
+        {
+            RightHandSide = b.ToArray();
+            var solution = new Vector<double>(b.Length);
+            solution[0] = 4.0;
+            return solution;
+        }
+
+        public Matrix<double> Invert() => throw new NotSupportedException();
+    }
+
+    [Fact]
+    public void AdditiveModel_SolvesWithTheSuppliedDecomposition()
+    {
+        var (x, y) = Data("uncentred");
+        var supplied = new FixedAnswer();
+        GeneralizedAdditiveModelOptions<double> Options()
+            => new() { NumSplines = 3, Degree = 3, DecompositionMethod = supplied };
+
+        var model = new GeneralizedAdditiveModel<double>(Options());
+        model.Train(x, y);
+
+        // The first basis column is the intercept: its product with the targets is their sum, and 4 is its coefficient.
+        AssertClose(y.Sum(), supplied.RightHandSide[0], 1e-12, "right-hand side");
+        Assert.All(model.Predict(x), prediction => Assert.Equal(4.0, prediction));
+
+        var penalty = new AiDotNet.Regularization.L2Regularization<double, Matrix<double>, Vector<double>>();
+        Assert.Throws<NotSupportedException>(
+            () => new GeneralizedAdditiveModel<double>(Options(), penalty).Train(x, y));
     }
 
     [Fact]

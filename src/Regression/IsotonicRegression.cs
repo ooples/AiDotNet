@@ -373,14 +373,38 @@ public partial class IsotonicRegression<T> : NonLinearRegressionBase<T>
 
         var lowerX = RegressionEngineOps.Gather(supportPoints, lower);
         var lowerY = RegressionEngineOps.Gather(Alphas, lower);
-        var width = engine.Subtract(RegressionEngineOps.Gather(supportPoints, upper), lowerX);
-        var rise = engine.Subtract(RegressionEngineOps.Gather(Alphas, upper), lowerY);
+        var upperX = RegressionEngineOps.Gather(supportPoints, upper);
+        var upperY = RegressionEngineOps.Gather(Alphas, upper);
+        var width = engine.Subtract(upperX, lowerX);
+        var rise = engine.Subtract(upperY, lowerY);
 
         // Outside the range both neighbours are the same point: divide by one there and keep its value.
         var safeWidth = engine.TensorWhere(
             between, Tensor<T>.FromVector(width), Tensor<T>.FromVector(engine.Fill(width.Length, NumOps.One))).ToVector();
         var share = engine.Divide(engine.Subtract(xs, lowerX), safeWidth);
         var interpolated = engine.Add(lowerY, engine.Multiply(share, rise));
+
+        // Two neighbours can be further apart than the type's largest value. Halves of them are not, and a weighted
+        // mean needs no difference between the fitted values.
+        if (!RegressionEngineOps2.AllFinite(width) || !RegressionEngineOps2.AllFinite(rise))
+        {
+            T half = NumOps.FromDouble(0.5);
+            var halfLowerX = engine.Multiply(lowerX, half);
+            var halfWidth = engine.Subtract(engine.Multiply(upperX, half), halfLowerX);
+            var wide = engine.TensorGreaterThan(
+                engine.TensorAbs(Tensor<T>.FromVector(width)), NumOps.MaxValue);
+            var high = engine.TensorGreaterThan(engine.TensorAbs(Tensor<T>.FromVector(rise)), NumOps.MaxValue);
+            var safeHalf = engine.TensorWhere(
+                wide, Tensor<T>.FromVector(halfWidth), Tensor<T>.FromVector(engine.Fill(width.Length, NumOps.One))).ToVector();
+            var wideShare = engine.Divide(engine.Subtract(engine.Multiply(xs, half), halfLowerX), safeHalf);
+            share = engine.TensorWhere(wide, Tensor<T>.FromVector(wideShare), Tensor<T>.FromVector(share)).ToVector();
+            var mean = Tensor<T>.FromVector(engine.Add(
+                engine.Multiply(lowerY, engine.Subtract(engine.Fill(share.Length, NumOps.One), share)),
+                engine.Multiply(upperY, share)));
+            interpolated = engine.TensorWhere(
+                high, mean, engine.TensorWhere(wide, mean, Tensor<T>.FromVector(interpolated))).ToVector();
+        }
+
         var predictions = engine.TensorWhere(between, Tensor<T>.FromVector(interpolated), Tensor<T>.FromVector(lowerY)).ToVector();
         return _options.OutOfRange == IsotonicOutOfRange.Clip ? predictions : MarkOutside(xs, predictions, supportPoints);
     }

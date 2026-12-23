@@ -36,7 +36,7 @@ namespace AiDotNet.Models.Options;
 /// and unusual data points.
 /// </para>
 /// </remarks>
-public class RobustRegressionOptions<T> : RegressionOptions<T>
+public class RobustRegressionOptions<T> : RegressionOptions<T>, IConfigurationCopyCompletion
 {
     /// <summary>
     /// Gets or sets the tuning constant that controls the sensitivity to outliers.
@@ -90,6 +90,10 @@ public class RobustRegressionOptions<T> : RegressionOptions<T>
     }
 
     private double? _tuningConstant;
+
+    /// <summary>Keeps an unset <see cref="TuningConstant"/> unset, so the copy still follows its weight function.</summary>
+    void IConfigurationCopyCompletion.CompleteConfigurationCopy(object source)
+        => _tuningConstant = ((RobustRegressionOptions<T>)source)._tuningConstant;
 
     /// <summary>
     /// Gets or sets the maximum number of iterations for the iterative reweighting procedure.
