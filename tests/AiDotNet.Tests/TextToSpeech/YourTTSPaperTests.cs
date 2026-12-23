@@ -146,12 +146,12 @@ public class YourTTSPaperTests
             ["not.a.parameter"] = new Tensor<double>(new[] { 1 }),
         }));
 
-        // A d-vector is the mean of normalized window embeddings: its norm is at most one.
+        // 0.2 seconds are shorter than one window, so the recording is embedded as a whole; the norm is one.
         var audio = new Tensor<double>(new[] { 3200 });
         for (int i = 0; i < audio.Length; i++) audio[i] = Math.Sin(0.05 * i) + 0.1 * Math.Sin(0.31 * i);
         var dvector = encoder.DVector(audio);
         double norm = Math.Sqrt(dvector.ToVector().ToArray().Sum(v => v * v));
-        Assert.InRange(norm, 0.0, 1.0 + 1e-9);
+        Assert.Equal(1.0, norm, 9);
         var embedding = encoder.Embed(audio);
         Assert.Equal(1.0, Math.Sqrt(embedding.ToVector().ToArray().Sum(v => v * v)), 9);
     }
