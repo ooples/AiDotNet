@@ -10,12 +10,12 @@ namespace AiDotNet.AnomalyDetection.NeuralNetwork;
 internal static class NeuralOptions
 {
     /// <summary>A copy of the layer sizes, or of the defaults when null.</summary>
-    internal static int[] Sizes(int[]? sizes, int[] defaults, string name)
+    internal static int[] Sizes(int[]? sizes, int[] defaults, string name, bool allowNone = false)
     {
         var used = (int[])(sizes ?? defaults).Clone();
-        if (used.Length == 0 || used.Any(size => size < 1))
+        if ((used.Length == 0 && !allowNone) || used.Any(size => size < 1))
         {
-            throw new ArgumentOutOfRangeException(name, "Give at least one layer, each with at least 1 unit.");
+            throw new ArgumentOutOfRangeException(name, allowNone ? "Every layer needs at least 1 unit." : "Give at least one layer, each with at least 1 unit.");
         }
 
         return used;
@@ -69,11 +69,25 @@ internal static class NeuralOptions
         return (mean.ToVector(), engine.TensorAddScalar(std, MathHelper.GetNumericOperations<T>().FromDouble(1e-8)).ToVector());
     }
 
+    /// <summary>The rows on the scale of <see cref="Scaling"/>.</summary>
+    internal static Tensor<T> Scale<T>(Tensor<T> rows, Vector<T>? means, Vector<T>? stds)
+    {
+        if (means is null || stds is null) throw new InvalidOperationException("Model not properly fitted.");
+        return AnomalyTensorOps.DivideRow(AnomalyTensorOps.SubtractRow(rows, means.AsTensor()), stds.AsTensor());
+    }
+
+    /// <summary>The Euclidean distance between matching rows.</summary>
+    internal static Tensor<T> RowDistance<T>(Tensor<T> first, Tensor<T> second)
+    {
+        var engine = AiDotNetEngine.Current;
+        return engine.TensorSqrt(engine.ReduceSum(engine.TensorSquare(engine.TensorSubtract(first, second)), new[] { 1 }, false));
+    }
+
     /// <summary>
     /// The row numbers of every training batch: shuffled anew in each epoch, without an incomplete last batch unless it is
-    /// the only one.
+    /// the only one or is to be kept.
     /// </summary>
-    internal static IEnumerable<int[]> Batches(int rows, int batchSize, int epochs, Random random)
+    internal static IEnumerable<int[]> Batches(int rows, int batchSize, int epochs, Random random, bool keepIncomplete = false)
     {
         var order = Enumerable.Range(0, rows).ToArray();
         int size = Math.Min(rows, batchSize);
@@ -85,10 +99,11 @@ internal static class NeuralOptions
                 (order[i], order[j]) = (order[j], order[i]);
             }
 
-            for (int start = 0; start + size <= rows; start += size)
+            for (int start = 0; start < rows; start += size)
             {
-                var batch = new int[size];
-                Array.Copy(order, start, batch, 0, size);
+                if (rows - start < size && !keepIncomplete) break;
+                var batch = new int[Math.Min(size, rows - start)];
+                Array.Copy(order, start, batch, 0, batch.Length);
                 yield return batch;
             }
         }

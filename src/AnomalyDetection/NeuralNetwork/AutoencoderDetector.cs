@@ -182,15 +182,10 @@ public partial class AutoencoderDetector<T> : AnomalyDetectorBase<T>
     private Vector<T> Score(Tensor<T> rows)
     {
         var input = Standardize(rows);
-        var difference = Engine.TensorSubtract(Network().Forward(input), input);
-        return Engine.TensorSqrt(Engine.ReduceSum(Engine.TensorSquare(difference), new[] { 1 }, false)).ToVector();
+        return NeuralOptions.RowDistance(Network().Forward(input), input).ToVector();
     }
 
-    private Tensor<T> Standardize(Tensor<T> rows)
-    {
-        if (_dataMeans is not { } means || _dataStds is not { } stds) throw new InvalidOperationException("Model not properly fitted.");
-        return AnomalyTensorOps.DivideRow(AnomalyTensorOps.SubtractRow(rows, means.AsTensor()), stds.AsTensor());
-    }
+    private Tensor<T> Standardize(Tensor<T> rows) => NeuralOptions.Scale(rows, _dataMeans, _dataStds);
 
     private DenseNetwork<T> Network()
     {
@@ -204,7 +199,7 @@ public partial class AutoencoderDetector<T> : AnomalyDetectorBase<T>
         int inputs = _inputDim;
         foreach (int units in _hiddenSizes.Concat(Enumerable.Reverse(_hiddenSizes).Skip(1)))
         {
-            blocks.Add(new DenseBlock(inputs, units, _activation, _batchNormalization, _dropoutRate, wideStart: true));
+            blocks.Add(new DenseBlock(inputs, units, _activation, _batchNormalization, _dropoutRate, start: WeightStart.Wide));
             inputs = units;
         }
 

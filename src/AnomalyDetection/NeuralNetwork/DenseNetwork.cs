@@ -7,6 +7,16 @@ using AiDotNet.Tensors.LinearAlgebra;
 
 namespace AiDotNet.AnomalyDetection.NeuralNetwork;
 
+/// <summary>How the weights of a linear layer start.</summary>
+internal enum WeightStart
+{
+    /// <summary>PyTorch's: weights and biases uniform within sqrt(1 / inputs).</summary>
+    PyTorch,
+
+    /// <summary>That of PyOD's blocks: weights uniform within sqrt(6 / inputs), biases as in PyTorch.</summary>
+    Wide,
+}
+
 /// <summary>
 /// One block of a <see cref="DenseNetwork{T}"/>: a linear layer, then optionally batch normalization, an activation and
 /// dropout, in that order (PyOD's <c>LinearBlock</c>).
@@ -14,14 +24,15 @@ namespace AiDotNet.AnomalyDetection.NeuralNetwork;
 internal sealed class DenseBlock
 {
     internal DenseBlock(int inputs, int outputs, ActivationFunction activation = ActivationFunction.Identity,
-        bool batchNormalization = false, double dropoutRate = 0.0, bool wideStart = false)
+        bool batchNormalization = false, double dropoutRate = 0.0, WeightStart start = WeightStart.PyTorch, bool bias = true)
     {
         Inputs = inputs;
         Outputs = outputs;
         Activation = activation;
         BatchNormalization = batchNormalization;
         DropoutRate = dropoutRate;
-        WideStart = wideStart;
+        Start = start;
+        Bias = bias;
     }
 
     internal int Inputs { get; }
@@ -34,10 +45,14 @@ internal sealed class DenseBlock
 
     internal double DropoutRate { get; }
 
-    /// <summary>Whether weights start uniform within sqrt(6 / inputs), as in PyOD's blocks, not PyTorch's sqrt(1 / inputs).</summary>
-    internal bool WideStart { get; }
+    internal WeightStart Start { get; }
 
-    internal int ParameterCount => Inputs * Outputs + Outputs + (BatchNormalization ? 2 * Outputs : 0);
+    /// <summary>
+    /// Whether the layer can shift its output: a trained bias, and trained scales and shifts after batch normalization.
+    /// </summary>
+    internal bool Bias { get; }
+
+    internal int ParameterCount => Inputs * Outputs + (!Bias ? 0 : BatchNormalization ? 3 * Outputs : Outputs);
 }
 
 /// <summary>
@@ -45,7 +60,7 @@ internal sealed class DenseBlock
 /// </summary>
 /// <remarks>
 /// All weights are kept in one vector and all running statistics of batch normalization in another, which is what a detector
-/// saves. In the vector, each block holds its weights by input and then output, its biases, and with batch normalization the
+/// saves. In the vector, each block holds its weights by input and then output, its biases if it has any, and with batch normalization the
 /// scales and shifts.
 /// </remarks>
 internal sealed class DenseNetwork<T>
@@ -88,12 +103,12 @@ internal sealed class DenseNetwork<T>
         foreach (var block in blocks)
         {
             double biasBound = 1.0 / Math.Sqrt(block.Inputs);
-            double bound = block.WideStart ? Math.Sqrt(6.0) * biasBound : biasBound;
+            double bound = block.Start == WeightStart.Wide ? Math.Sqrt(6.0 / block.Inputs) : biasBound;
             for (int i = 0; i < block.Inputs * block.Outputs; i++) parameters[next++] = bound * (2.0 * random.NextDouble() - 1.0);
-            for (int i = 0; i < block.Outputs; i++) parameters[next++] = biasBound * (2.0 * random.NextDouble() - 1.0);
+            for (int i = 0; block.Bias && i < block.Outputs; i++) parameters[next++] = biasBound * (2.0 * random.NextDouble() - 1.0);
             if (!block.BatchNormalization) continue;
-            for (int i = 0; i < block.Outputs; i++) parameters[next++] = 1.0;
-            next += block.Outputs;
+            for (int i = 0; block.Bias && i < block.Outputs; i++) parameters[next++] = 1.0;
+            if (block.Bias) next += block.Outputs;
             nextStatistic += block.Outputs;
             for (int i = 0; i < block.Outputs; i++) statistics[nextStatistic++] = 1.0;
         }
@@ -129,13 +144,14 @@ internal sealed class DenseNetwork<T>
             var pieces = new List<Tensor<T>>
             {
                 Take(parameters, ref next, block.Inputs, block.Outputs),
-                Take(parameters, ref next, block.Outputs),
+                // Without a bias these zeros, and the ones and zeros below, never get a gradient
+                block.Bias ? Take(parameters, ref next, block.Outputs) : Tensor<T>.CreateZeros(new[] { block.Outputs }),
             };
             blockStatistics[i] = Array.Empty<Tensor<T>>();
             if (block.BatchNormalization)
             {
-                pieces.Add(Take(parameters, ref next, block.Outputs));
-                pieces.Add(Take(parameters, ref next, block.Outputs));
+                pieces.Add(block.Bias ? Take(parameters, ref next, block.Outputs) : Tensor<T>.CreateDefault(new[] { block.Outputs }, Ops.One));
+                pieces.Add(block.Bias ? Take(parameters, ref next, block.Outputs) : Tensor<T>.CreateZeros(new[] { block.Outputs }));
                 blockStatistics[i] = new[]
                 {
                     Take(statistics, ref nextStatistic, block.Outputs), Take(statistics, ref nextStatistic, block.Outputs),
@@ -149,12 +165,12 @@ internal sealed class DenseNetwork<T>
     }
 
     /// <summary>All weights, in the order the class describes.</summary>
-    internal Vector<T> Parameters => Join(_parameters);
+    internal Vector<T> Parameters => Join(_parameters.Select((p, i) => _blocks[i].Bias ? p : new[] { p[0] }));
 
     /// <summary>The running means and variances of batch normalization, block by block.</summary>
     internal Vector<T> Statistics => Join(_statistics);
 
-    private static Vector<T> Join(Tensor<T>[][] pieces)
+    private static Vector<T> Join(IEnumerable<Tensor<T>[]> pieces)
     {
         var flat = pieces.SelectMany(p => p).Select(p => Engine.Reshape(p, new[] { p.Length })).ToArray();
         return flat.Length == 0 ? new Vector<T>(0) : Engine.TensorConcatenate(flat, 0).ToVector();
@@ -251,8 +267,12 @@ internal sealed class DenseNetwork<T>
 
             if (pass.Normalized[i] is { } normalized && pass.Deviations[i] is { } deviation)
             {
-                Collect(i, 2, Engine.ReduceSum(Engine.TensorMultiply(gradient, normalized), axis, false));
-                Collect(i, 3, Engine.ReduceSum(gradient, axis, false));
+                if (_blocks[i].Bias)
+                {
+                    Collect(i, 2, Engine.ReduceSum(Engine.TensorMultiply(gradient, normalized), axis, false));
+                    Collect(i, 3, Engine.ReduceSum(gradient, axis, false));
+                }
+
                 gradient = AnomalyTensorOps.MultiplyRow(gradient, _parameters[i][2]);
                 var mean = Engine.ReduceMean(gradient, axis, false);
                 var slope = Engine.ReduceMean(Engine.TensorMultiply(gradient, normalized), axis, false);
@@ -262,7 +282,7 @@ internal sealed class DenseNetwork<T>
             }
 
             Collect(i, 0, Engine.TensorMatMul(Engine.TensorTranspose(pass.Inputs[i]), gradient));
-            Collect(i, 1, Engine.ReduceSum(gradient, axis, false));
+            if (_blocks[i].Bias) Collect(i, 1, Engine.ReduceSum(gradient, axis, false));
             gradient = Engine.TensorMatMul(gradient, Engine.TensorTranspose(_parameters[i][0]));
         }
 
@@ -270,7 +290,9 @@ internal sealed class DenseNetwork<T>
     }
 
     /// <summary>One step of Adam (PyTorch's, with the weight decay added to the gradient), after which no gradient is left.</summary>
-    internal void Step(double learningRate, double weightDecay, double firstDecay = 0.9, double secondDecay = 0.999)
+    /// <param name="normPenalty">Weight of a penalty on the length of every weight matrix, whose gradient is added first.</param>
+    internal void Step(double learningRate, double weightDecay, double firstDecay = 0.9, double secondDecay = 0.999,
+        double normPenalty = 0.0)
     {
         _firstMoments ??= Zeros();
         _secondMoments ??= Zeros();
@@ -283,6 +305,12 @@ internal sealed class DenseNetwork<T>
             {
                 var gradient = _gradients[i][p];
                 if (gradient is null) continue;
+                if (normPenalty > 0.0)
+                {
+                    double length = Math.Sqrt(Ops.ToDouble(Engine.TensorSum(Engine.TensorSquare(_parameters[i][p]))));
+                    if (length > 0.0) gradient = AddScaled(gradient, _parameters[i][p], normPenalty / length);
+                }
+
                 if (weightDecay > 0.0) gradient = AddScaled(gradient, _parameters[i][p], weightDecay);
                 var first = AddScaled(Scale(_firstMoments[i][p], firstDecay), gradient, 1.0 - firstDecay);
                 var second = AddScaled(Scale(_secondMoments[i][p], secondDecay), Engine.TensorSquare(gradient), 1.0 - secondDecay);
