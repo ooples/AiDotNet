@@ -19,7 +19,7 @@ public partial class DiTToTTS<T>
     protected override bool TryApplyLearningRule(Tensor<T> input, Tensor<T> expectedOutput)
         => throw new NotSupportedException(
             $"{GetType().Name} trains on its {CurrentStage} objective, which a token/mel pair does not drive; " +
-            "use Train(TtsTrainingSample) instead.");
+            "use Train(TtsTrainingSample), or give AiModelBuilder.BuildAsync a list of such samples.");
 
     /// <inheritdoc/>
     protected override T TrainOnSample(TtsTrainingSample<T> sample)
