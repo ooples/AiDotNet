@@ -130,6 +130,9 @@ internal sealed class HaspSpeakerEncoder<T>
     /// <summary>The embedding width (512).</summary>
     public int ProjectionDim => _projectionDim;
 
+    /// <summary>Every tensor <see cref="LoadState(IReadOnlyDictionary{string, Tensor{T}})"/> sets, by name.</summary>
+    public IReadOnlyDictionary<string, Tensor<T>> State => _state;
+
     private Conv2DLayer<T> Own(string name, Conv2DLayer<T> layer)
     {
         _layers.Add(layer);

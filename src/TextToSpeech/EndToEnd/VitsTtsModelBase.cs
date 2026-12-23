@@ -316,8 +316,8 @@ public abstract partial class VitsTtsModelBase<T> : TtsModelBase<T>, IEndToEndTt
         => speaker is null ? null : Engine.TensorTile(speaker, new[] { 1, 1, time });
 
     /// <summary>Text encoder (VITS §2.1, App. A.1): x <c>[1, width, L]</c>, μ and log σ <c>[1, inter, L]</c>; a
-    /// multilingual model concatenates the language embedding to every scaled character embedding first (YourTTS §2,
-    /// Coqui <c>TextEncoder</c>).</summary>
+    /// multilingual model concatenates the language embedding to every scaled character embedding first (YourTTS §2).
+    /// The encoder is that of jaywalnut310/vits (MIT, Copyright (c) 2021 Jaehyeon Kim).</summary>
     protected (Tensor<T> Hidden, Tensor<T> Mean, Tensor<T> LogScale) EncodeText(Tensor<T> tokens, Tensor<T>? speaker, Tensor<T>? language)
     {
         int h = _vits.HiddenDim, inter = _vits.InterChannels, width = EncoderWidth;
@@ -389,6 +389,25 @@ public abstract partial class VitsTtsModelBase<T> : TtsModelBase<T>, IEndToEndTt
         var zp = Engine.TensorAdd(m, Engine.TensorMultiply(Gaussian(m._shape, random, _vits.NoiseScale), Engine.TensorExp(s)));
         var z = _flow!.Forward(zp, OverTime(speaker, zp.Shape[2]), reverse: true);
         return _decoder!.Forward(z, speaker);                                     // [1, 1, frames · hop]
+    }
+
+    /// <summary>Voice conversion as VITS describes it: z ~ q(z | recording, source), u = f(z | source), then the decoder on
+    /// f⁻¹(u | target) with the target speaker. The speakers are embeddings <c>[1, channels, 1]</c>.</summary>
+    private protected Tensor<T> ConvertSpeaker(Tensor<T> recording, Tensor<T> source, Tensor<T> target)
+    {
+        if (_posterior is not { } posterior || _flow is not { } flow || _decoder is not { } decoder)
+            throw new NotSupportedException($"{GetType().Name} converts voices with the paper's layers only.");
+        int frames = recording.Length / Hop;
+        if (frames < 1)
+            throw new ArgumentException($"A frame is {Hop} samples; the recording has {recording.Length}.", nameof(recording));
+        SetTrainingMode(false);
+        using var _ = new NoGradScope<T>();
+        var audio = Engine.TensorSlice(Engine.Reshape(recording, new[] { recording.Length }), new[] { 0 }, new[] { frames * Hop });
+        var input = PosteriorInputOf(audio, frames).Input;
+        var random = AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(_vits.SamplingSeed);
+        var z = posterior.Forward(input, OverTime(source, frames), Gaussian(new[] { 1, _vits.InterChannels, frames }, random)).Z;
+        var neutral = flow.Forward(z, OverTime(source, frames), reverse: false);
+        return decoder.Forward(flow.Forward(neutral, OverTime(target, frames), reverse: true), target);
     }
 
     /// <inheritdoc />
@@ -586,19 +605,23 @@ public abstract partial class VitsTtsModelBase<T> : TtsModelBase<T>, IEndToEndTt
         if (MultiLingual && languageId is null)
             throw new ArgumentException($"{GetType().Name} has {_vits.NumLanguages} languages; set the sample's LanguageId.", nameof(languageId));
         var audio = Engine.TensorSlice(Engine.Reshape(target, new[] { target.Length }), new[] { 0 }, new[] { frames * hop });
-        Tensor<T> posteriorInput, mel;
-        using (new NoGradScope<T>())
-        {
-            var magnitude = _spectrogram!.Magnitude(audio, 1e-6);                                     // spectrogram_torch
-            var trimmed = Engine.TensorSlice(magnitude, new[] { 0, 0 }, new[] { frames, magnitude.Shape[1] });
-            mel = _spectrogram.LogMel(trimmed);                                                        // spec_to_mel_torch
-            var source = PosteriorReadsMel ? mel : trimmed;
-            posteriorInput = Engine.Reshape(Engine.TensorTranspose(source), new[] { 1, source.Shape[1], frames });
-        }
+        var (posteriorInput, mel) = PosteriorInputOf(audio, frames);
         int segmentFrames = Math.Max(1, Math.Min(frames, _vits.SegmentSize / hop));
         // An external speaker embedding comes from the given reference recording, or from the utterance itself.
         var external = ExternalSpeakers ? ExternalSpeaker(speakerRecording ?? audio) : null;
         return new VitsUtterance(spaced, audio, posteriorInput, mel, frames, hop, segmentFrames, speakerId, external, languageId);
+    }
+
+    // The posterior encoder's input [1, bins, frames] and the log-mel spectrogram [frames, mel], without gradient.
+    private (Tensor<T> Input, Tensor<T> Mel) PosteriorInputOf(Tensor<T> audio, int frames)
+    {
+        var spectrogram = _spectrogram ?? throw new NotSupportedException($"{GetType().Name} has no spectrogram without the paper's layers.");
+        using var _ = new NoGradScope<T>();
+        var magnitude = spectrogram.Magnitude(audio, 1e-6);                                         // spectrogram_torch
+        var trimmed = Engine.TensorSlice(magnitude, new[] { 0, 0 }, new[] { frames, magnitude.Shape[1] });
+        var mel = spectrogram.LogMel(trimmed);                                                        // spec_to_mel_torch
+        var source = PosteriorReadsMel ? mel : trimmed;
+        return (Engine.Reshape(Engine.TensorTranspose(source), new[] { 1, source.Shape[1], frames }), mel);
     }
 
     private VitsTrainingDraw Draw(VitsUtterance data, Random random)
