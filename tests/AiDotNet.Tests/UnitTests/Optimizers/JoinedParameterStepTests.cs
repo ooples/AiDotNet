@@ -543,7 +543,7 @@ public class JoinedParameterStepTests
         var model = new LinearVectorModel(2);
         var newton = new NewtonProbe(model, regularization: null);
 
-        var step = newton.Hessian(model, x, y).Inverse().Multiply(newton.Gradient(model, x, y));
+        var step = AiDotNet.Extensions.MatrixExtensions.Inverse(newton.Hessian(model, x, y)).Multiply(newton.Gradient(model, x, y));
         var solved = model.WithParameters(model.GetParameters().Subtract(step));
 
         foreach (double slope in newton.Gradient(solved, x, y)) Assert.True(Math.Abs(slope) < 1e-6, $"gradient {slope:R} after one step");
@@ -556,7 +556,7 @@ public class JoinedParameterStepTests
         var model = new LinearVectorModel(2).WithParameters(V(0.0, -0.4, 0.2));
         var plain = new NewtonProbe(model, new AiDotNet.Regularization.NoRegularization<double, Matrix<double>, Vector<double>>());
         var penalized = new NewtonProbe(model, new AiDotNet.Regularization.L1Regularization<double, Matrix<double>, Vector<double>>(
-            new RegularizationOptions { Type = RegularizationType.L1, Strength = 0.5 }));
+            new AiDotNet.Models.RegularizationOptions { Type = RegularizationType.L1, Strength = 0.5 }));
 
         var expected = plain.Hessian(model, x, y);
         var actual = penalized.Hessian(model, x, y);
