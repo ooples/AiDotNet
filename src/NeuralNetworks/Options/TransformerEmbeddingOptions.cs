@@ -1,3 +1,4 @@
+using AiDotNet.Attributes;
 using AiDotNet.Models.Options;
 
 namespace AiDotNet.NeuralNetworks.Options;
@@ -96,11 +97,13 @@ public class TransformerEmbeddingOptions : EmbeddingModelOptions
     /// Gets or sets the number of classes of the classification objective (3 by default: entailment, neutral,
     /// contradiction).
     /// </summary>
+    [PaperDefault(3, Source = "Reimers and Gurevych 2019, Sec. 3.1: a 3-way softmax classifier")]
     public int NumClasses { get; set; } = 3;
 
     /// <summary>
     /// Gets or sets how much nearer a positive must be than a negative in the triplet objective (1 by default).
     /// </summary>
+    [PaperDefault(1.0, Source = "Reimers and Gurevych 2019, Sec. 3: Euclidean distance and a margin of 1")]
     public double TripletMargin { get; set; } = 1.0;
 
     /// <summary>

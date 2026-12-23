@@ -1,3 +1,4 @@
+using AiDotNet.Attributes;
 using AiDotNet.Models.Options;
 
 namespace AiDotNet.NeuralNetworks.Options;
@@ -5,6 +6,9 @@ namespace AiDotNet.NeuralNetworks.Options;
 /// <summary>
 /// Configuration options for the SGPT model.
 /// </summary>
+[PaperDefault(nameof(Temperature), 0.05, Source = "Muennighoff 2022, Sec. 4.1: cosine similarities scaled by 20")]
+[PaperDefault(nameof(MaxSequenceLength), 300, Source = "Muennighoff 2022, Sec. 4.2: a model sequence length of 300 tokens for search")]
+[PaperDefault(nameof(EmbeddingPoolingStrategy), EmbeddingPoolingStrategy.WeightedMean, Source = "Muennighoff 2022, Sec. 4.1: position-weighted mean pooling")]
 public class SGPTOptions : TransformerEmbeddingOptions
 {
     /// <summary>
@@ -14,7 +18,7 @@ public class SGPTOptions : TransformerEmbeddingOptions
     {
         VocabSize = 50257;
         EmbeddingDimension = 768;
-        MaxSequenceLength = 1024;
+        MaxSequenceLength = 300;
         MaxPositionEmbeddings = 2048;
         NumLayers = 12;
         NumHeads = 12;
@@ -36,6 +40,7 @@ public class SGPTOptions : TransformerEmbeddingOptions
     /// Gets or sets whether training changes only the biases (true by default; Muennighoff 2022 uses BitFit). False trains every
     /// weight.
     /// </summary>
+    [PaperDefault(true, Source = "Muennighoff 2022, Sec. 4.1: only bias parameters are fine-tuned (BitFit)")]
     public bool TrainOnlyBiases { get; set; } = true;
 
     /// <summary>

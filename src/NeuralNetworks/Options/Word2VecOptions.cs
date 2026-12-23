@@ -1,3 +1,4 @@
+using AiDotNet.Attributes;
 using AiDotNet.Models.Options;
 
 namespace AiDotNet.NeuralNetworks.Options;
@@ -21,6 +22,7 @@ public class Word2VecOptions : EmbeddingModelOptions
     /// <summary>
     /// Gets or sets the largest distance between a word and its context (5 by default).
     /// </summary>
+    [PaperDefault(5, Source = "Mikolov et al. 2013, Sec. 4: context size 5")]
     public int WindowSize { get; set; } = 5;
 
     /// <summary>
@@ -37,6 +39,7 @@ public class Word2VecOptions : EmbeddingModelOptions
     /// <summary>
     /// Gets or sets how many random words each prediction is compared with (5 by default); 0 turns negative sampling off.
     /// </summary>
+    [PaperDefault(5, Source = "Mikolov et al. 2013, Sec. 2.2: 5 to 20 noise words for small training sets")]
     public int NegativeSamples { get; set; } = 5;
 
     /// <summary>

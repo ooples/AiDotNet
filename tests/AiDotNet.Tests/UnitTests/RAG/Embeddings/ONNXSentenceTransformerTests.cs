@@ -3,6 +3,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using AiDotNet.Enums;
 using AiDotNet.RetrievalAugmentedGeneration.EmbeddingModels;
 using Xunit;
 using System.Threading.Tasks;
@@ -11,6 +12,41 @@ namespace AiDotNetTests.UnitTests.RAG.Embeddings
 {
     public class ONNXSentenceTransformerTests
     {
+        [Theory]
+        [InlineData(EmbeddingPoolingStrategy.ClsToken, 1f, 8f)]
+        [InlineData(EmbeddingPoolingStrategy.Mean, 2.5f, 5f)]
+        [InlineData(EmbeddingPoolingStrategy.Max, 4f, 8f)]
+        [InlineData(EmbeddingPoolingStrategy.LastToken, 4f, 2f)]
+        [InlineData(EmbeddingPoolingStrategy.WeightedMean, 3f, 4f)]
+        public void Pool_ReadsTheTextAndNotThePadding(EmbeddingPoolingStrategy pooling, float first, float second)
+        {
+            var tokens = new Microsoft.ML.OnnxRuntime.Tensors.DenseTensor<float>(new[] { 1f, 8f, 4f, 2f, 99f, 99f }, new[] { 1, 3, 2 });
+
+            Assert.Equal(new[] { first, second }, ONNXSentenceTransformer<double>.Pool(tokens, new long[] { 1, 1, 0 }, pooling));
+        }
+
+        [Fact]
+        public void ReadPooling_FollowsTheModelsOwnSetting()
+        {
+            string folder = Path.Combine(Path.GetTempPath(), "aidotnet-pooling-" + Guid.NewGuid().ToString("N"));
+            string onnx = Path.Combine(folder, "onnx");
+            string file = Path.Combine(folder, "1_Pooling", "config.json");
+            Directory.CreateDirectory(onnx);
+            Directory.CreateDirectory(Path.Combine(folder, "1_Pooling"));
+            try
+            {
+                Assert.Equal(EmbeddingPoolingStrategy.Mean, ONNXSentenceTransformer<double>.ReadPooling(onnx));
+                File.WriteAllText(file, "{\"word_embedding_dimension\": 384, \"pooling_mode_cls_token\": true, \"pooling_mode_mean_tokens\": false}");
+                Assert.Equal(EmbeddingPoolingStrategy.ClsToken, ONNXSentenceTransformer<double>.ReadPooling(onnx));
+                File.WriteAllText(file, "{\"pooling_mode_cls_token\": true, \"pooling_mode_mean_tokens\": true}");
+                Assert.Throws<NotSupportedException>(() => ONNXSentenceTransformer<double>.ReadPooling(onnx));
+            }
+            finally
+            {
+                Directory.Delete(folder, recursive: true);
+            }
+        }
+
         [Fact(Timeout = 60000)]
         public async Task Constructor_WithValidParameters_CreatesInstance()
         {

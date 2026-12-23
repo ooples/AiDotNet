@@ -9,6 +9,8 @@ WORD_VECTOR_SOURCES names:
     double, and the sigmoid is computed instead of read from a table of 1000 values, so that the values can be compared closely.
   * cooccur.c, glove.c, common.c and common.h of stanfordnlp/GloVe (Apache-2.0), unchanged: symmetric counts in a window of 2,
     one pass over them in file order.
+  * fastText/src of facebookresearch/fastText (MIT), commit 1142dc4: skip-gram with n-grams of 3 to 6 letters in 50 buckets,
+    otherwise trained and changed like word2vec.c. A small driver prints the vectors, since the program rounds them.
 """
 import os
 import struct
@@ -18,7 +20,7 @@ import tempfile
 
 import _fixture
 
-FOLDER = "tests/AiDotNet.Tests/UnitTests/NeuralNetworks/Embeddings/ReferenceData/"
+FIXTURE = "tests/AiDotNet.Tests/UnitTests/NeuralNetworks/Embeddings/ReferenceData/word-vectors.json"
 SENTENCE = "a b c a d b a c e a b d c a b".split()
 DIMENSION = 4
 RATE = 0.4
@@ -97,21 +99,69 @@ def glove(folder):
             "counts": [[a - 1, b - 1, value] for a, b, value in counts], "start": doubles("v.000.bin"), "vectors": doubles("v.bin")}
 
 
+DRIVER = """
+#include <iostream>
+#include "fasttext.h"
+int main(int argc, char** argv) {
+  std::cout.precision(17);
+  for (int epochs = 0; epochs < 2; epochs++) {
+    fasttext::Args args;
+    args.input = "corpus.txt"; args.model = fasttext::model_name::sg; args.loss = fasttext::loss_name::hs;
+    args.dim = 4; args.ws = 1; args.epoch = epochs; args.minCount = 1; args.minn = 3; args.maxn = 6; args.bucket = 50;
+    args.thread = 1; args.t = 1e9; args.lr = 0.4; args.lrUpdateRate = 1; args.verbose = 0;
+    fasttext::FastText model;
+    model.train(args);
+    auto words = model.getDictionary();
+    auto vectors = model.getInputMatrix();
+    if (epochs == 0) {
+      for (int i = 0; i < words->nwords(); i++) std::cout << words->getWord(i) << " ";
+      std::cout << std::endl;
+      for (auto count : words->getCounts(fasttext::entry_type::word)) std::cout << count << " ";
+      std::cout << std::endl;
+    }
+    for (int i = 0; i < vectors->size(0); i++) for (int j = 0; j < vectors->size(1); j++) std::cout << vectors->at(i, j) << " ";
+    std::cout << std::endl;
+  }
+}
+"""
+SPELLED = "where here there where every here ever where there her".split()
+
+
+def fasttext(folder):
+    names = os.listdir(os.path.join(os.environ["WORD_VECTOR_SOURCES"], "fastText", "src"))
+    for name in names:
+        code = source(os.path.join("fastText", "src", name))
+        if name == "real.h":
+            code = replaced(code, "typedef float real;", "typedef double real;", 1)
+        if name == "meter.cc":  # only counts scores; does not compile with double
+            code = replaced(code, "std::min(std::exp(prediction.first), 1.0f)", "std::min(std::exp(prediction.first), 1.0)", 1)
+        if name == "loss.cc":
+            code = replaced(code, "return t_sigmoid_[i];", "return 1.0 / (1.0 + std::exp(-x));", 1)
+        write(folder, name, code)
+    write(folder, "driver.cpp", DRIVER)
+    write(folder, "corpus.txt", " ".join(SPELLED) + "\n")
+    run(folder, "rm -f main.cc && g++ -std=c++17 -O1 -w -pthread *.cc driver.cpp -o driver && ./driver > out.txt")
+    with open(os.path.join(folder, "out.txt"), encoding="utf-8") as handle:
+        words, counts, start, vectors = (line.split() for line in handle)
+    return {"words": words, "counts": [int(c) for c in counts], "sentence": [words.index(w) for w in SPELLED + ["</s>"]],
+            "dimension": 4, "buckets": 50, "rate": 0.4, "start": [float(v) for v in start], "vectors": [float(v) for v in vectors]}
+
+
 def main():
     args = _fixture.parse_args(__doc__.splitlines()[0])
-    comparison = _fixture.Comparison("word vectors")
-    for name, compute in {"word2vec-skipgram": lambda f: word2vec(f, False), "word2vec-cbow": lambda f: word2vec(f, True), "glove": glove}.items():
+    cases = {}
+    for name, compute in {"skipgram": lambda f: word2vec(f, False), "cbow": lambda f: word2vec(f, True), "glove": glove,
+                          "fasttext": fasttext}.items():
         with tempfile.TemporaryDirectory(dir=os.environ.get("WORD_VECTOR_SCRATCH")) as folder:
-            data = compute(folder)
-        if args.write:
-            data["generator"] = "tools/reference-data/word_vector_reference.py"
-            _fixture.write_json(_fixture.fixture_path(FOLDER + name + ".json"), data)
-            continue
-        committed = _fixture.load(FOLDER + name + ".json")
+            cases[name] = compute(folder)
+    if args.write:
+        _fixture.save(FIXTURE, {"cases": cases}, __file__)
+        return
+    comparison, committed = _fixture.Comparison("word vectors"), _fixture.load(FIXTURE)["cases"]
+    for name, data in cases.items():
         for key in ("start", "vectors"):
-            comparison.floats(f"{name} {key}", committed[key], data[key], 1e-12, dtype="float64")
-    if not args.write:
-        comparison.report(exact=False)
+            comparison.floats(f"{name} {key}", committed[name][key], data[key], 1e-12, dtype="float64")
+    comparison.report(exact=False)
 
 
 if __name__ == "__main__":

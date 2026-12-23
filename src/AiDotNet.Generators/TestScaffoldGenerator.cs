@@ -6039,18 +6039,14 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             }
             else if (model.ClassName == "FastText" && model.TypeParameterCount == 1)
             {
-                // Production retains fastText's paper-faithful 2,000,000 subword buckets. Its dense
-                // embedding gradient and dense Adam moments make even one test update several GB,
-                // so conformance must exercise the SAME shared word/subword matrix topology at a
-                // generated smoke scale. Keeping this here (rather than a manual fixture override)
-                // makes the resource policy part of the scaffold generator and leaves model defaults
-                // untouched.
+                // The published 2,000,000 n-gram rows make the table several hundred MB. The fixture keeps the layout with few
+                // rows and spells no words, so it turns the n-grams off; FastTextPaperTests covers them.
                 constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
                     "inputType: AiDotNet.Enums.InputType.OneDimensional, " +
-                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.MultiClassClassification, " +
-                    "inputSize: 32, outputSize: 128), " +
+                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
+                    "inputSize: 32, outputSize: 16), " +
                     "options: new AiDotNet.NeuralNetworks.Options.FastTextOptions { VocabSize = 128, " +
-                    "BucketSize = 1024, EmbeddingDimension = 16, MaxSequenceLength = 32 })";
+                    "MaxNgramLength = 0, EmbeddingDimension = 16, MaxSequenceLength = 32 })";
             }
             else if (model.ClassName == "HuBERTASR" && model.TypeParameterCount == 1)
             {
@@ -18408,7 +18404,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                         or "MultiScalePINN" or "InverseProblemPINN"
                     ? "    protected override int[] OutputShape => new[] { 1 };"
                     : model.ClassName == "FastText"
-                    ? "    protected override int[] OutputShape => new[] { 128 };"
+                    ? "    protected override int[] OutputShape => new[] { 32, 16 };"
                     : model.ClassName == "XLSTMLanguageModel"
                     ? "    protected override int[] OutputShape => new[] { 16, 64 };"
                     : isCausalGanGenerator
@@ -18573,23 +18569,6 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                 sb.AppendLine("        int positions = target.Length / classes;");
                 sb.AppendLine("        for (int p = 0; p < positions; p++)");
                 sb.AppendLine("            target[p * classes + rng.Next(classes)] = 1;");
-                sb.AppendLine("        return target;");
-                sb.AppendLine("    }");
-            }
-
-            if (model.ClassName == "FastText")
-            {
-                // FastText's head is a categorical softmax classifier. Generate one legal class
-                // per output row so every inherited training invariant measures its real objective.
-                string scalarType = useFloat ? "float" : "double";
-                sb.AppendLine();
-                sb.AppendLine($"    protected override AiDotNet.Tensors.LinearAlgebra.Tensor<{scalarType}> CreateRandomTargetTensor(int[] shape, System.Random rng)");
-                sb.AppendLine("    {");
-                sb.AppendLine($"        var target = new AiDotNet.Tensors.LinearAlgebra.Tensor<{scalarType}>(shape);");
-                sb.AppendLine("        int classes = shape[shape.Length - 1];");
-                sb.AppendLine("        int rows = target.Length / classes;");
-                sb.AppendLine("        for (int row = 0; row < rows; row++)");
-                sb.AppendLine("            target[row * classes + rng.Next(classes)] = 1;");
                 sb.AppendLine("        return target;");
                 sb.AppendLine("    }");
             }

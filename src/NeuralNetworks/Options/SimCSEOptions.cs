@@ -1,3 +1,4 @@
+using AiDotNet.Attributes;
 using AiDotNet.Models.Options;
 
 namespace AiDotNet.NeuralNetworks.Options;
@@ -5,6 +6,9 @@ namespace AiDotNet.NeuralNetworks.Options;
 /// <summary>
 /// Configuration options for the SimCSE model.
 /// </summary>
+[PaperDefault(nameof(Temperature), 0.05, Source = "Gao et al. 2021, Appendix D: temperature 0.05")]
+[PaperDefault(nameof(DropoutRate), 0.1, Source = "Gao et al. 2021, Sec. 3 and Table 3: dropout p = 0.1")]
+[PaperDefault(nameof(EmbeddingPoolingStrategy), EmbeddingPoolingStrategy.ClsToken, Source = "Gao et al. 2021, Sec. 6.3: the [CLS] representation")]
 public class SimCSEOptions : TransformerEmbeddingOptions
 {
     /// <summary>

@@ -6,6 +6,8 @@ namespace AiDotNet.NeuralNetworks.Options;
 /// <summary>
 /// Configuration options for the SPLADE model.
 /// </summary>
+[PaperDefault(nameof(VocabSize), 30522, Source = "Formal et al. 2021, Sec. 3.1: the BERT WordPiece vocabulary, |V| = 30522")]
+[PaperDefault(nameof(MaxSequenceLength), 256, Source = "Formal et al. 2021, Sec. 4: a maximum length of 256 for input sequences")]
 public class SPLADEOptions : TransformerEmbeddingOptions
 {
     /// <summary>
@@ -48,6 +50,7 @@ public class SPLADEOptions : TransformerEmbeddingOptions
     /// Gets or sets over how many training steps the sparsity weights grow, quadratically, to their full value (50,000 by
     /// default; Formal et al. 2021, Sec. 4). 0 applies them in full from the start.
     /// </summary>
+    [PaperDefault(50000, Source = "Formal et al. 2021, Sec. 4: lambda grows quadratically until step 50k")]
     public int SparsityWarmupSteps { get; set; } = 50000;
 
     /// <summary>

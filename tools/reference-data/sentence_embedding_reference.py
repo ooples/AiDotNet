@@ -24,7 +24,7 @@ from transformers import BertConfig, BertForMaskedLM, BertModel, GPTNeoConfig, G
 
 import _fixture
 
-FOLDER = "tests/AiDotNet.Tests/UnitTests/NeuralNetworks/Embeddings/ReferenceData/"
+FIXTURE = "tests/AiDotNet.Tests/UnitTests/NeuralNetworks/Embeddings/ReferenceData/sentence-embeddings.json"
 VOCAB, WIDTH, LENGTH, RATE = 24, 8, 7, 0.05
 
 
@@ -79,7 +79,10 @@ class Sentences(nn.Module):
 
     def __init__(self, encoder, pool):
         super().__init__()
-        self.encoder, self.pool = encoder, pool
+        self.encoder, self.pool, self.device = encoder, pool, torch.device("cpu")
+
+    def get_sentence_embedding_dimension(self):
+        return WIDTH
 
     def forward(self, features):
         rows = features["input_ids"]
@@ -262,19 +265,15 @@ def main():
         **{"splade-" + k: v for k, v in splade().items()},
         "sgpt": sgpt(),
     }
-    comparison = _fixture.Comparison("sentence embeddings")
+    if args.write:
+        _fixture.save(FIXTURE, {"cases": cases}, __file__)
+        return
+    comparison, committed = _fixture.Comparison("sentence embeddings"), _fixture.load(FIXTURE)["cases"]
     for name, data in cases.items():
-        path = FOLDER + name + ".json"
-        if args.write:
-            os.makedirs(os.path.dirname(_fixture.fixture_path(path)), exist_ok=True)
-            _fixture.save(path, data, __file__)
-            continue
-        committed = _fixture.load(path)
         for key in ("embeddings", "after"):
-            comparison.floats(f"{name} {key}", committed[key], data[key], 1e-9, dtype="float64")
-        comparison.floats(f"{name} loss", [committed["loss"]], [data["loss"]], 1e-9, dtype="float64")
-    if not args.write:
-        comparison.report(exact=False)
+            comparison.floats(f"{name} {key}", committed[name][key], data[key], 1e-9, dtype="float64")
+        comparison.floats(f"{name} loss", [committed[name]["loss"]], [data["loss"]], 1e-9, dtype="float64")
+    comparison.report(exact=False)
 
 
 if __name__ == "__main__":

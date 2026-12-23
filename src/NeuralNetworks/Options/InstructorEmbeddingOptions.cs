@@ -1,3 +1,4 @@
+using AiDotNet.Attributes;
 using AiDotNet.Models.Options;
 
 namespace AiDotNet.NeuralNetworks.Options;
@@ -5,6 +6,8 @@ namespace AiDotNet.NeuralNetworks.Options;
 /// <summary>
 /// Configuration options for the Instructor Embedding model.
 /// </summary>
+[PaperDefault(nameof(Temperature), 0.01, Source = "Su et al. 2023, Sec. 3.1: a softmax temperature of 0.01")]
+[PaperDefault(nameof(EmbeddingPoolingStrategy), EmbeddingPoolingStrategy.Mean, Source = "Su et al. 2023, Sec. 2.1: mean pooling over the tokens of the text")]
 public class InstructorEmbeddingOptions : TransformerEmbeddingOptions
 {
     /// <summary>
@@ -21,7 +24,7 @@ public class InstructorEmbeddingOptions : TransformerEmbeddingOptions
         TrainingObjective = EmbeddingTrainingObjective.InBatchContrastive;
         MaxSequenceLength = 512;
         EmbeddingPoolingStrategy = EmbeddingPoolingStrategy.Mean;
-        Temperature = 0.1;
+        Temperature = 0.01;
     }
 
     /// <summary>

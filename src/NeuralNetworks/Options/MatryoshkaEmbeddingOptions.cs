@@ -1,3 +1,4 @@
+using AiDotNet.Attributes;
 using AiDotNet.Models.Options;
 
 namespace AiDotNet.NeuralNetworks.Options;
@@ -31,6 +32,7 @@ public class MatryoshkaEmbeddingOptions : TransformerEmbeddingOptions
     /// <para><b>For Beginners:</b> Like nesting dolls: the first 12 numbers are already a small embedding, the first 24 a
     /// better one, and so on. Cut an embedding to one of these sizes to save memory.</para>
     /// </remarks>
+    [PaperDefault(new[] { 12, 24, 48, 96, 192, 384, 768 }, Source = "Kusupati et al. 2022, Sec. 4.1: M for BERT-Base")]
     public int[] NestedDimensions { get; set; } = [12, 24, 48, 96, 192, 384, 768];
 
     /// <summary>

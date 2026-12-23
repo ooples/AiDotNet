@@ -1958,6 +1958,7 @@ shard:
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.ColBERTQueryAugmentationTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.DefaultStackOptionTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.FastTextNgramOptionTests.|
+      FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.Embeddings.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.GANs.InfoGANCodeLayoutTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.Layers.DenseNetLayerFusionTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.Layers.DerivedTensorCacheTests.|

@@ -1,3 +1,4 @@
+using AiDotNet.Attributes;
 using AiDotNet.Models.Options;
 
 namespace AiDotNet.NeuralNetworks.Options;
@@ -5,6 +6,7 @@ namespace AiDotNet.NeuralNetworks.Options;
 /// <summary>
 /// Configuration options for the BGE (BAAI General Embedding) model.
 /// </summary>
+[PaperDefault(nameof(EmbeddingDimension), 768, Source = "Xiao et al. 2024, Table 3: BGE (base) has 768 dimensions")]
 public class BGEOptions : TransformerEmbeddingOptions
 {
     /// <summary>

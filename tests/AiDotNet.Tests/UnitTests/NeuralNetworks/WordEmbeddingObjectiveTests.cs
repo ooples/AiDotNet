@@ -17,7 +17,7 @@ namespace AiDotNet.Tests.UnitTests.NeuralNetworks;
 
 /// <summary>
 /// Word2Vec, FastText and GloVe train their published objectives (#2982 item 16). The updates themselves are compared with the
-/// original programs in <see cref="Embeddings.WordVectorReferenceTests"/>.
+/// original programs in <see cref="Embeddings.Word2VecPaperTests"/>.
 /// </summary>
 public class WordEmbeddingObjectiveTests
 {
