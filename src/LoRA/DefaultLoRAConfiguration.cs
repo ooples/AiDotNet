@@ -192,6 +192,16 @@ public class DefaultLoRAConfiguration<T> : ILoRAConfiguration<T>
         _adapterType = loraAdapter?.GetType() ?? typeof(StandardLoRAAdapter<T>);
     }
 
+    /// <summary>Restores a saved configuration.</summary>
+    internal DefaultLoRAConfiguration(Type adapterType, int rank, double alpha, bool freezeBaseLayer)
+        : this(rank, alpha, freezeBaseLayer)
+    {
+        _adapterType = adapterType;
+    }
+
+    /// <summary>The adapter class this configuration wraps layers with.</summary>
+    internal Type AdapterType => _adapterType;
+
     /// <summary>
     /// Applies LoRA adaptation to layers with trainable weight matrices.
     /// </summary>

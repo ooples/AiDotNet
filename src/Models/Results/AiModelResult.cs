@@ -452,12 +452,14 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     /// Gets the chunking strategy configured for the RAG pipeline, or null if none was configured.
     /// </summary>
     /// <value>An <see cref="IChunkingStrategy"/> used to split documents into passages, or null.</value>
+    [JsonIgnore] // a live part, listed in MissingComponents after loading
     public IChunkingStrategy? ChunkingStrategy { get; private set; }
 
     /// <summary>
     /// Gets the context compressor configured for the RAG pipeline, or null if none was configured.
     /// </summary>
     /// <value>An <see cref="IContextCompressor{T}"/> used to shrink retrieved context, or null.</value>
+    [JsonIgnore] // a live part, listed in MissingComponents after loading
     public IContextCompressor<T>? ContextCompressor { get; private set; }
 
     /// <summary>
@@ -4315,6 +4317,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
 
         var updated = new AiModelResult<T, TInput, TOutput>(options);
         CopyRobustnessStateTo(updated);
+        CopyMissingComponentsTo(updated);
         return updated;
     }
 
@@ -6058,6 +6061,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
         };
 
         var copy = new AiModelResult<T, TInput, TOutput>(options);
+        CopyMissingComponentsTo(copy);
         CopyRobustnessStateTo(copy);
         CopyUncertaintyStateTo(copy);
         copy._clusteringScores = _clusteringScores;
@@ -6305,8 +6309,6 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
                 _clusteringScores = deserializedObject._clusteringScores;
                 PreprocessingInfo = deserializedObject.PreprocessingInfo;
                 ModelMetaData = deserializedObject.ModelMetaData;
-                BiasDetector = deserializedObject.BiasDetector;
-                FairnessEvaluator = deserializedObject.FairnessEvaluator;
                 InferenceOptimizationConfig = deserializedObject.InferenceOptimizationConfig;
                 // Files saved before compilation was on by default carry no config: they get today's default, as a
                 // freshly built model does. An explicit opt-out was saved as a config with Enabled = false.
@@ -6324,15 +6326,9 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
                 // Prefer preserving the existing instance (e.g., builder-supplied), otherwise use the deserialized skeleton.
                 Model ??= deserializedObject.Model ?? deserializedObject.OptimizationResult?.BestSolution;
 
-                // Preserve RAG components and all configuration properties
-                RagRetriever = deserializedObject.RagRetriever;
-                RagReranker = deserializedObject.RagReranker;
-                RagGenerator = deserializedObject.RagGenerator;
-                QueryProcessors = deserializedObject.QueryProcessors;
-                ChunkingStrategy = deserializedObject.ChunkingStrategy;
-                ContextCompressor = deserializedObject.ContextCompressor;
+                // Deployment settings and the library's LoRA configuration come back; live parts are listed as missing.
+                RestoreComponentsFrom(deserializedObject);
                 DocumentStore = deserializedObject.DocumentStore;
-                LoRAConfiguration = deserializedObject.LoRAConfiguration;
                 CrossValidationResult = deserializedObject.CrossValidationResult;
                 AutoMLSummary = deserializedObject.AutoMLSummary;
                 // The redacted evolution summary round-trips with the payload. The program result and the
@@ -6340,7 +6336,6 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
                 // model-generated source and the second because its genome type is not known here, so a
                 // deserialized result keeps whichever instances it already held.
                 EvolutionSummary = deserializedObject.EvolutionSummary;
-                DeploymentConfiguration = deserializedObject.DeploymentConfiguration;
                 SegmentationVisualization = deserializedObject.SegmentationVisualization;
                 // Weight-streaming telemetry — preserve through deserialize so
                 // a saved-and-loaded result keeps the report that was produced
@@ -6644,7 +6639,8 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
         if (RagRetriever == null || RagReranker == null || RagGenerator == null)
         {
             throw new InvalidOperationException(
-                "RAG pipeline not configured. Configure RAG components using AiModelBuilder.ConfigureRetrievalAugmentedGeneration() before building the model.");
+                "RAG pipeline not configured. Configure RAG components using AiModelBuilder.ConfigureRetrievalAugmentedGeneration() before building the model."
+                + DescribeMissing(ResultComponent.RagRetriever, ResultComponent.RagReranker, ResultComponent.RagGenerator));
         }
 
         if (string.IsNullOrWhiteSpace(query))
@@ -6705,13 +6701,15 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
         if (RagRetriever == null)
         {
             throw new InvalidOperationException(
-                "RAG retriever not configured. Configure RAG components using AiModelBuilder.ConfigureRetrievalAugmentedGeneration() before building the model.");
+                "RAG retriever not configured. Configure RAG components using AiModelBuilder.ConfigureRetrievalAugmentedGeneration() before building the model."
+                + DescribeMissing(ResultComponent.RagRetriever));
         }
 
         if (applyReranking && RagReranker == null)
         {
             throw new InvalidOperationException(
-                "RAG reranker not configured. Either configure a reranker or call RetrieveDocuments with applyReranking = false.");
+                "RAG reranker not configured. Either configure a reranker or call RetrieveDocuments with applyReranking = false."
+                + DescribeMissing(ResultComponent.RagReranker));
         }
 
         if (string.IsNullOrWhiteSpace(query))
@@ -6738,6 +6736,13 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     /// <returns>The processed query after applying all processors, or the original if no processors configured.</returns>
     private string ProcessQueryWithProcessors(string query)
     {
+        // Answering without the processors the saved result had would quietly search for a different question.
+        if (_missingComponents.Contains(ResultComponent.QueryProcessors))
+        {
+            throw new InvalidOperationException("RAG query processors are missing."
+                + DescribeMissing(ResultComponent.QueryProcessors) + " Pass an empty list to go on without them.");
+        }
+
         if (QueryProcessors == null)
             return query;
 
