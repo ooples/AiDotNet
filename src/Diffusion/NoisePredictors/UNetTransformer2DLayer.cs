@@ -33,10 +33,17 @@ namespace AiDotNet.Diffusion.NoisePredictors;
 /// levels) each block's first attention also attends to the text context instead of to the site's tokens, so the
 /// block holds two cross-attentions.
 /// </para>
+/// <para>
+/// A context width of <see cref="NoCrossAttention"/> leaves the cross-attention and its normalization out of the blocks: a
+/// U-Net for image tasks that reads no text.
+/// </para>
 /// </remarks>
 [ElementWiseShape(Note = "The spatial transformer is a residual block; it preserves [B, C, H, W].")]
 internal sealed partial class UNetTransformer2DLayer<T> : LayerBase<T>
 {
+    /// <summary>The context width of a transformer whose blocks have no cross-attention.</summary>
+    internal const int NoCrossAttention = -1;
+
     private readonly int _channels;
     private readonly int[] _contextWidths;
     private readonly int _headCount;
@@ -48,8 +55,8 @@ internal sealed partial class UNetTransformer2DLayer<T> : LayerBase<T>
     {
         public required LayerNormalizationLayer<T> Norm1 { get; init; }
         public required DiffusionAttentionLayer<T> SelfAttention { get; init; }
-        public required LayerNormalizationLayer<T> Norm2 { get; init; }
-        public required DiffusionAttentionLayer<T> CrossAttention { get; init; }
+        public LayerNormalizationLayer<T>? Norm2 { get; init; }
+        public DiffusionAttentionLayer<T>? CrossAttention { get; init; }
         public required LayerNormalizationLayer<T> Norm3 { get; init; }
         public required DenseLayer<T> FeedForwardValue { get; init; }
         public required DenseLayer<T> FeedForwardGate { get; init; }
@@ -59,8 +66,8 @@ internal sealed partial class UNetTransformer2DLayer<T> : LayerBase<T>
         {
             yield return Norm1;
             yield return SelfAttention;
-            yield return Norm2;
-            yield return CrossAttention;
+            if (Norm2 is not null) yield return Norm2;
+            if (CrossAttention is not null) yield return CrossAttention;
             yield return Norm3;
             yield return FeedForwardValue;
             yield return FeedForwardGate;
@@ -92,6 +99,13 @@ internal sealed partial class UNetTransformer2DLayer<T> : LayerBase<T>
     /// <summary>The number of transformer blocks (diffusers' <c>transformer_layers_per_block</c>).</summary>
     internal int Depth => _depth;
 
+    /// <summary>Every layer except the blocks' self-attentions.</summary>
+    internal IEnumerable<ILayer<T>> LayersOutsideSelfAttention()
+    {
+        var selfAttentions = _towers.SelectMany(tower => tower.Blocks).Select(block => block.SelfAttention).ToList();
+        return ParameterLayers().Where(layer => !selfAttentions.Any(attention => ReferenceEquals(attention, layer)));
+    }
+
     /// <inheritdoc />
     public override bool SupportsTraining => true;
 
@@ -109,7 +123,10 @@ internal sealed partial class UNetTransformer2DLayer<T> : LayerBase<T>
 
     /// <summary>Builds a stack of spatial transformers, one per context, without allocating their weights.</summary>
     /// <param name="channels">The feature width C.</param>
-    /// <param name="contextWidths">Each transformer's context width; 0 attends to the site's own tokens.</param>
+    /// <param name="contextWidths">
+    /// Each transformer's context width; 0 attends to the site's own tokens. <see cref="NoCrossAttention"/>, on its own, leaves
+    /// the cross-attention out.
+    /// </param>
     /// <param name="headCount">The attention heads; must divide <paramref name="channels"/>.</param>
     /// <param name="depth">The number of blocks in each transformer.</param>
     /// <param name="onlyCrossAttention">
@@ -120,7 +137,8 @@ internal sealed partial class UNetTransformer2DLayer<T> : LayerBase<T>
     {
         if (channels <= 0) throw new ArgumentOutOfRangeException(nameof(channels));
         if (contextWidths is null || contextWidths.Length == 0) throw new ArgumentException("Give at least one context width.", nameof(contextWidths));
-        if (contextWidths.Any(width => width < 0)) throw new ArgumentOutOfRangeException(nameof(contextWidths));
+        bool crossAttends = !(contextWidths.Length == 1 && contextWidths[0] == NoCrossAttention);
+        if (crossAttends && contextWidths.Any(width => width < 0)) throw new ArgumentOutOfRangeException(nameof(contextWidths));
         if (headCount <= 0 || channels % headCount != 0)
             throw new ArgumentException($"The head count {headCount} must divide the {channels} channels.", nameof(headCount));
         if (depth <= 0) throw new ArgumentOutOfRangeException(nameof(depth));
@@ -143,8 +161,9 @@ internal sealed partial class UNetTransformer2DLayer<T> : LayerBase<T>
                     Norm1 = new LayerNormalizationLayer<T>(channels),
                     SelfAttention = new DiffusionAttentionLayer<T>(
                         channels, onlyCrossAttention && contextWidth > 0 ? contextWidth : channels, headCount),
-                    Norm2 = new LayerNormalizationLayer<T>(channels),
-                    CrossAttention = new DiffusionAttentionLayer<T>(channels, contextWidth == 0 ? channels : contextWidth, headCount),
+                    Norm2 = crossAttends ? new LayerNormalizationLayer<T>(channels) : null,
+                    CrossAttention = crossAttends
+                        ? new DiffusionAttentionLayer<T>(channels, contextWidth == 0 ? channels : contextWidth, headCount) : null,
                     Norm3 = new LayerNormalizationLayer<T>(channels),
                     // GEGLU: proj(x) splits into a value half and a gate half, value * GELU(gate), with the exact GELU.
                     FeedForwardValue = Linear(channels, feedForwardWidth, new IdentityActivation<T>()),
@@ -185,6 +204,8 @@ internal sealed partial class UNetTransformer2DLayer<T> : LayerBase<T>
             throw new ArgumentException($"Expected {_channels} channels; got {input.Shape[1]}.", nameof(input));
 
         int batch = input.Shape[0];
+        if (context is not null && _contextWidths[0] == NoCrossAttention)
+            throw new ArgumentException("This transformer has no cross-attention, so it can't read a context.", nameof(context));
         var contextBatch = context is null ? null : NormalizeContext(context, batch);
         int total = _contextWidths.Sum();
         int offset = 0;
@@ -255,7 +276,7 @@ internal sealed partial class UNetTransformer2DLayer<T> : LayerBase<T>
             throw new ArgumentException($"Expected [batch, {_channels}, height, width].", nameof(input));
         var tower = _towers[0];
         int batch = input.Shape[0], tokenCount = input.Shape[2] * input.Shape[3];
-        var contextBatch = context is null || tower.ContextWidth == 0 ? null : NormalizeContext(context, batch);
+        var contextBatch = context is null || tower.ContextWidth <= 0 ? null : NormalizeContext(context, batch);
         var hidden = tower.Norm.Forward(input);
         var tokens = Engine.Reshape(Engine.TensorPermute(hidden, [0, 2, 3, 1]).Contiguous(), [batch, tokenCount, _channels]);
         tokens = tower.ProjectionIn.Forward(tokens);
@@ -265,19 +286,23 @@ internal sealed partial class UNetTransformer2DLayer<T> : LayerBase<T>
             var attention = block.SelfAttention.Forward(block.Norm1.Forward(tokens));
             if (i == tower.Blocks.Count - 1) return attention;
             tokens = Engine.TensorAdd(tokens, attention);
-            if (tower.ContextWidth == 0)
-            {
-                var normed2 = block.Norm2.Forward(tokens);
-                tokens = Engine.TensorAdd(tokens, block.CrossAttention.Forward(normed2, normed2));
-            }
-            else if (contextBatch is not null)
-            {
-                tokens = Engine.TensorAdd(tokens, block.CrossAttention.Forward(block.Norm2.Forward(tokens), contextBatch));
-            }
+            tokens = AddCrossAttention(tower, block, tokens, contextBatch);
             var normed = Engine.Reshape(block.Norm3.Forward(tokens), [batch * tokenCount, _channels]);
             var feedForward = block.FeedForwardDown.Forward(Engine.TensorMultiply(block.FeedForwardValue.Forward(normed), block.FeedForwardGate.Forward(normed)));
             tokens = Engine.TensorAdd(tokens, Engine.Reshape(feedForward, [batch, tokenCount, _channels]));
         }
+    }
+
+    private Tensor<T> AddCrossAttention(Tower tower, TransformerBlock block, Tensor<T> tokens, Tensor<T>? context)
+    {
+        if (block.Norm2 is not { } norm || block.CrossAttention is not { } attention) return tokens;
+        if (tower.ContextWidth == 0)
+        {
+            // diffusers' attn2 without encoder_hidden_states attends to its own (normalized) input.
+            var normed = norm.Forward(tokens);
+            return Engine.TensorAdd(tokens, attention.Forward(normed, normed));
+        }
+        return context is null ? tokens : Engine.TensorAdd(tokens, attention.Forward(norm.Forward(tokens), context));
     }
 
     private Tensor<T> ForwardTower(Tower tower, Tensor<T> input, Tensor<T>? context)
@@ -293,20 +318,11 @@ internal sealed partial class UNetTransformer2DLayer<T> : LayerBase<T>
 
         foreach (var block in tower.Blocks)
         {
-            if (!_onlyCrossAttention || tower.ContextWidth == 0)
+            if (!_onlyCrossAttention || tower.ContextWidth <= 0)
                 tokens = Engine.TensorAdd(tokens, block.SelfAttention.Forward(block.Norm1.Forward(tokens)));
             else if (context is not null)
                 tokens = Engine.TensorAdd(tokens, block.SelfAttention.Forward(block.Norm1.Forward(tokens), context));
-            if (tower.ContextWidth == 0)
-            {
-                // diffusers' attn2 without encoder_hidden_states attends to its own (normalized) input.
-                var normed2 = block.Norm2.Forward(tokens);
-                tokens = Engine.TensorAdd(tokens, block.CrossAttention.Forward(normed2, normed2));
-            }
-            else if (context is not null)
-            {
-                tokens = Engine.TensorAdd(tokens, block.CrossAttention.Forward(block.Norm2.Forward(tokens), context));
-            }
+            tokens = AddCrossAttention(tower, block, tokens, context);
 
             var normed = Engine.Reshape(block.Norm3.Forward(tokens), [batch * tokenCount, _channels]);
             var value = block.FeedForwardValue.Forward(normed);
@@ -392,10 +408,10 @@ internal sealed partial class UNetTransformer2DLayer<T> : LayerBase<T>
             var block = tower.Blocks[i];
             string at = $"{name}.transformer_blocks.{i}";
             UNetNoisePredictor<T>.LoadNorm(block.Norm1, _channels, source, $"{at}.norm1");
-            UNetNoisePredictor<T>.LoadNorm(block.Norm2, _channels, source, $"{at}.norm2");
+            if (block.Norm2 is not null) UNetNoisePredictor<T>.LoadNorm(block.Norm2, _channels, source, $"{at}.norm2");
             UNetNoisePredictor<T>.LoadNorm(block.Norm3, _channels, source, $"{at}.norm3");
             block.SelfAttention.LoadTorchWeights(source, $"{at}.attn1");
-            block.CrossAttention.LoadTorchWeights(source, $"{at}.attn2");
+            block.CrossAttention?.LoadTorchWeights(source, $"{at}.attn2");
             LoadGatedProjection(block, source, $"{at}.ff.net.0.proj");
             UNetNoisePredictor<T>.Load(block.FeedForwardDown, 4 * _channels, _channels, source, $"{at}.ff.net.2");
         }

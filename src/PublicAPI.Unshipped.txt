@@ -31020,3 +31020,30 @@ override AiDotNet.Diffusion.FastGeneration.SCottModel<T>.PublishedInferenceSteps
 override AiDotNet.Diffusion.FastGeneration.ImprovedConsistencyModel<T>.PublishedInferenceSteps.get -> int
 override AiDotNet.Diffusion.FastGeneration.MultistepLCModel<T>.PublishedInferenceSteps.get -> int
 override AiDotNet.Diffusion.FastGeneration.TrainingEfficientLCM<T>.PublishedInferenceSteps.get -> int
+override AiDotNet.Diffusion.VirtualTryOn.CatVTONModel<T>.SupportsInpainting.get -> bool
+override AiDotNet.Diffusion.VirtualTryOn.CatVTONModel<T>.Predict(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Diffusion.VirtualTryOn.CatVTONModel<T>.GenerateFromText(string! prompt, string? negativePrompt = null, int width = 512, int height = 512, int? numInferenceSteps = null, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Diffusion.VirtualTryOn.CatVTONModel<T>.ImageToImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! inputImage, string! prompt, string? negativePrompt = null, double strength = 0.8, int? numInferenceSteps = null, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Diffusion.VirtualTryOn.CatVTONModel<T>.Inpaint(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! inputImage, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! mask, string! prompt, string? negativePrompt = null, int? numInferenceSteps = null, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Diffusion.VirtualTryOn.CatVTONModel<T>.GenerateFromImages(AiDotNet.Diffusion.DiffusionImageConditions<T>! images, string! prompt, string? negativePrompt = null, int? numInferenceSteps = null, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Diffusion.VirtualTryOn.CatVTONModel<T>.Train(AiDotNet.Tensors.LinearAlgebra.Tensor<T>? captions, AiDotNet.Diffusion.DiffusionImageConditions<T>! images, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! expectedOutput) -> void
+override AiDotNet.Diffusion.VirtualTryOn.CatVTONModel<T>.PrepareTrainingSample(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! expectedOutput) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.Models.Options.CatVTONOptions<T>
+AiDotNet.Models.Options.CatVTONOptions<T>.CatVTONOptions() -> void
+AiDotNet.Models.Options.CatVTONOptions<T>.CatVTONOptions(AiDotNet.Models.Options.DiffusionModelOptions<T>! other) -> void
+AiDotNet.Models.Options.CatVTONOptions<T>.Validate() -> void
+AiDotNet.Models.Options.CatVTONOptions<T>.GarmentUnconditionalProbability.get -> double
+AiDotNet.Models.Options.CatVTONOptions<T>.GarmentUnconditionalProbability.set -> void
+AiDotNet.Models.Options.CatVTONOptions<T>.DreamStrength.get -> double?
+AiDotNet.Models.Options.CatVTONOptions<T>.DreamStrength.set -> void
+AiDotNet.Models.Options.CatVTONOptions<T>.TrainedLayers.get -> AiDotNet.Enums.CatVTONTrainedLayers
+AiDotNet.Models.Options.CatVTONOptions<T>.TrainedLayers.set -> void
+AiDotNet.Models.Options.CatVTONOptions<T>.GarmentPlacement.get -> AiDotNet.Enums.CatVTONGarmentPlacement
+AiDotNet.Models.Options.CatVTONOptions<T>.GarmentPlacement.set -> void
+AiDotNet.Enums.CatVTONTrainedLayers
+AiDotNet.Enums.CatVTONTrainedLayers.SelfAttention = 0 -> AiDotNet.Enums.CatVTONTrainedLayers
+AiDotNet.Enums.CatVTONTrainedLayers.TransformerBlocks = 1 -> AiDotNet.Enums.CatVTONTrainedLayers
+AiDotNet.Enums.CatVTONTrainedLayers.WholeNetwork = 2 -> AiDotNet.Enums.CatVTONTrainedLayers
+AiDotNet.Enums.CatVTONGarmentPlacement
+AiDotNet.Enums.CatVTONGarmentPlacement.Beside = 0 -> AiDotNet.Enums.CatVTONGarmentPlacement
+AiDotNet.Enums.CatVTONGarmentPlacement.Below = 1 -> AiDotNet.Enums.CatVTONGarmentPlacement

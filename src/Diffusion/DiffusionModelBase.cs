@@ -1619,6 +1619,17 @@ public abstract partial class DiffusionModelBase<T> : IDiffusionModel<T>, IConfi
     }
 
     /// <summary>
+    /// Changes the noisy sample and the target of a training step before the denoiser is trained on them, or returns null to
+    /// keep them.
+    /// </summary>
+    /// <param name="noisySample">The noisy sample.</param>
+    /// <param name="target">The target of the scheduler's prediction type.</param>
+    /// <param name="timesteps">The timestep of each sample.</param>
+    /// <param name="predict">What the denoiser predicts for the noisy sample now, computed without gradients.</param>
+    private protected virtual (Tensor<T> Input, Vector<T> Target)? AdjustTrainingPair(
+        Tensor<T> noisySample, Vector<T> target, int[] timesteps, Func<Tensor<T>> predict) => null;
+
+    /// <summary>
     /// Before a training forward: a scheduler with continuous model timesteps has the denoiser embed them, as
     /// inference does after <see cref="SetSchedulerTimesteps"/>, so training and sampling embed the same noise level.
     /// </summary>
@@ -1925,6 +1936,28 @@ public abstract partial class DiffusionModelBase<T> : IDiffusionModel<T>, IConfi
         }
         PrepareTrainingTimestepEmbedding();
 
+        // The timesteps as a tensor, for a model that runs the whole batch through one forward.
+        Tensor<T> TimestepTensor()
+        {
+            var tensor = new Tensor<T>([timesteps.Length]);
+            ConversionsHelper.FromDoubles<T>(Array.ConvertAll(timesteps, TrainingModelTimestep), tensor.AsWritableSpan());
+            return tensor;
+        }
+
+        Tensor<T> PredictWithoutGradient()
+        {
+            using var noGrad = new NoGradScope<T>();
+            return isBatched && CanPredictFromTimestepTensor
+                ? PredictTrainingNoise(noisySampleTensor, TimestepTensor(), input, expectedOutput)
+                : PredictTrainingNoise(noisySampleTensor, timesteps, isBatched, input, expectedOutput);
+        }
+
+        if (AdjustTrainingPair(noisySampleTensor, targetVector, timesteps, PredictWithoutGradient) is { } adjusted)
+        {
+            noisySampleTensor = adjusted.Input;
+            targetVector = adjusted.Target;
+        }
+
         // Fused path: forward, loss, backward and the optimizer update as one compiled plan, on the shared
         // session every base class trains through, with the timesteps as a plan input. It must own the
         // optimizer from the first step: an eager first step would leave its Adam moments in the eager
@@ -1961,8 +1994,7 @@ public abstract partial class DiffusionModelBase<T> : IDiffusionModel<T>, IConfi
         Tensor<T>? timestepTensor = null;
         if (isBatched && CanPredictFromTimestepTensor)
         {
-            timestepTensor = new Tensor<T>([timesteps.Length]);
-            ConversionsHelper.FromDoubles<T>(Array.ConvertAll(timesteps, TrainingModelTimestep), timestepTensor.AsWritableSpan());
+            timestepTensor = TimestepTensor();
         }
 
         Tensor<T>? noiseTensor = null;
@@ -2063,7 +2095,15 @@ public abstract partial class DiffusionModelBase<T> : IDiffusionModel<T>, IConfi
     /// </summary>
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> GetOrCreateTrainingOptimizer()
     {
-        return _trainingOptimizer ??= _options.OptimizerFactory?.Invoke() ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(
+        return _trainingOptimizer ??= _options.OptimizerFactory?.Invoke() ?? CreateDefaultTrainingOptimizer();
+    }
+
+    /// <summary>
+    /// The optimizer of a model that was given none: Adam as in DDPM, unless the model was published with another one.
+    /// </summary>
+    private protected virtual IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> CreateDefaultTrainingOptimizer()
+    {
+        return new AdamOptimizer<T, Tensor<T>, Tensor<T>>(
             model: null,
             options: new AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
             {

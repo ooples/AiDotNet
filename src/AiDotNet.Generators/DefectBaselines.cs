@@ -629,7 +629,6 @@ internal static class DefectBaselines
             "global::AiDotNet.Diffusion.Video.WorldModels.OasisModel<T>",
             "global::AiDotNet.Diffusion.Video.WorldModels.UniSimModel<T>",
             "global::AiDotNet.Diffusion.VirtualTryOn.CATDMModel<T>",
-            "global::AiDotNet.Diffusion.VirtualTryOn.CatVTONModel<T>",
             "global::AiDotNet.Diffusion.VirtualTryOn.FashionVDMModel<T>",
             "global::AiDotNet.Diffusion.VirtualTryOn.IDMVTONModel<T>",
             "global::AiDotNet.Diffusion.VirtualTryOn.StableVITONModel<T>",

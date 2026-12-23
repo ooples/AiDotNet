@@ -29,7 +29,9 @@ public partial class UNetNoisePredictor<T>
         if (source is null) throw new ArgumentNullException(nameof(source));
         EnsureLayersInitialized();
         if (_encoderBlocks is not null || _middleBlocks is not null || _decoderBlocks is not null || _architecture?.Layers is { Count: > 0 }
-            || !IsLatentDiffusionNetwork || _attentionContextDims is not null || _numClassEmbeds > 0 || _classEmbeddingInputDim > 0
+            || !IsLatentDiffusionNetwork
+            || (_attentionContextDims is not null && _attentionContextDims[0] != UNetTransformer2DLayer<T>.NoCrossAttention)
+            || _numClassEmbeds > 0 || _classEmbeddingInputDim > 0
             || _encoderHidDim > 0)
             throw new NotSupportedException("Only the standard text-conditioned U-Net has published weights to load.");
         if (_inputConv is null || _outputConv is null || _outputNorm is null || _timeEmbedMlp1 is null || _timeEmbedMlp2 is null)

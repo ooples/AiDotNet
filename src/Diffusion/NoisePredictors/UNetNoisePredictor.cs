@@ -341,7 +341,7 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
     /// <c>cross_attention_dim</c>), each with its own residual; 0 is a transformer whose cross-attention attends to the
     /// site's own tokens (diffusers' <c>None</c>). The U-Net then reads the contexts concatenated along the feature axis
     /// in this order. Default null: one transformer of width <paramref name="contextDim"/>. AudioLDM is [0] and
-    /// AudioLDM 2 [0, 768, 1024].
+    /// AudioLDM 2 [0, 768, 1024]. [-1] is a latent diffusion U-Net without cross-attention, for tasks without a text.
     /// </param>
     /// <param name="classEmbeddingInputDim">
     /// The width of the class labels a linear class embedding projects to the time-embedding width (diffusers'
@@ -459,7 +459,9 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
         _encoderHidDim = encoderHidDim;
         if (attentionContextDims is not null)
         {
-            if (attentionContextDims.Length == 0 || attentionContextDims.Any(width => width < 0))
+            bool withoutCrossAttention = attentionContextDims.Length == 1
+                && attentionContextDims[0] == UNetTransformer2DLayer<T>.NoCrossAttention;
+            if (attentionContextDims.Length == 0 || (!withoutCrossAttention && attentionContextDims.Any(width => width < 0)))
                 throw new ArgumentException("Give one non-negative context width per stacked transformer.", nameof(attentionContextDims));
             if (encoderHidDim > 0)
                 throw new ArgumentException("A text projection feeds one cross-attention width; give contextDim instead.", nameof(attentionContextDims));
@@ -1551,7 +1553,7 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
             conditioning = _encoderHidProjection.Forward(conditioning);
 
         // Transformers that only attend to their own tokens read no context; the conditioning was the class labels.
-        if (_attentionContextDims is not null && _attentionContextDims.All(width => width == 0))
+        if (_attentionContextDims is not null && _attentionContextDims.All(width => width <= 0))
             return null;
         return conditioning;
     }
@@ -2164,6 +2166,28 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
 
         yield return _outputNorm;
         yield return _outputConv;
+    }
+
+    /// <summary>Whether the attention sites are transformers, as in a latent diffusion U-Net.</summary>
+    internal bool HasTransformers => EnumerateAllLayers().Any(layer => layer is UNetTransformer2DLayer<T> or IAttentionBlockDecorator<T>);
+
+    /// <summary>The layers outside the attention sites' transformers, or outside the self-attentions within them.</summary>
+    /// <param name="selfAttentionOnly">Whether the rest of each transformer counts as outside.</param>
+    internal IEnumerable<object> LayersOutsideTransformers(bool selfAttentionOnly)
+    {
+        foreach (var layer in EnumerateAllLayers())
+        {
+            // An adapter around an attention site decides itself what of it is trained.
+            if (layer is null or IAttentionBlockDecorator<T>) continue;
+            if (layer is not UNetTransformer2DLayer<T> transformer)
+            {
+                yield return layer;
+            }
+            else if (selfAttentionOnly)
+            {
+                foreach (var part in transformer.LayersOutsideSelfAttention()) yield return part;
+            }
+        }
     }
 
     private static IEnumerable<ILayer<T>?> EnumerateBlockLayers(UNetBlock block)

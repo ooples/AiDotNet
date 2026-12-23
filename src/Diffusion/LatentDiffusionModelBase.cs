@@ -463,7 +463,7 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
             : Engine.TensorBroadcastTo(channels, new[] { batch, channels.Shape[1], channels.Shape[2], channels.Shape[3] }).Contiguous();
     }
 
-    private Tensor<T> TrainingLatent(Tensor<T> input, Tensor<T> expectedOutput, out bool imageCondition)
+    private protected Tensor<T> TrainingLatent(Tensor<T> input, Tensor<T> expectedOutput, out bool imageCondition)
     {
         RequirePublishedModel();
         _trainingText = null;
@@ -508,6 +508,9 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
 
         return EncodeToLatent(sample, sampleMode: true);
     }
+
+    /// <summary>Sets what the denoiser reads beside the noisy latent in the current training step.</summary>
+    private protected void SetTrainingChannels(Tensor<T>? channels) => _trainingChannels = channels;
 
     // The captions of the current training step: the states the denoiser attends to, with their pooled text attached.
     [Scratch]
@@ -1359,7 +1362,7 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
         return sample.Rank == 4 ? WithChannels(sample, beside ?? NoImageChannels(sample._shape)) : sample;
     }
 
-    private Tensor<T> WithChannels(Tensor<T> latents, Tensor<T>? beside)
+    private protected Tensor<T> WithChannels(Tensor<T> latents, Tensor<T>? beside)
     {
         if (beside is null) return latents;
         int batch = latents.Shape[0];
@@ -1372,7 +1375,7 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
     /// Whether the denoiser reads a mask and the latent of the image without the masked area beside the noisy latent, as
     /// Stable Diffusion Inpainting's does.
     /// </summary>
-    private bool ReadsMask => LatentChannels > 0 && NoisePredictor.InputChannels == 2 * LatentChannels + 1;
+    private protected bool ReadsMask => LatentChannels > 0 && NoisePredictor.InputChannels == 2 * LatentChannels + 1;
 
     /// <summary>Whether the denoiser reads the latent of a source image beside the noisy latent, as InstructPix2Pix's does.</summary>
     private bool ReadsSourceImage => LatentChannels > 0 && NoisePredictor.InputChannels == 2 * LatentChannels;
@@ -1402,21 +1405,20 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
             Tensor<T>.CreateDefault(new[] { 1, 1, height, width }, NumOps.One), rng: null);
     }
 
-    // The mask at the latent's size, then the latent of the image without the masked area: a draw from the VAE's distribution as
-    // in the published pipelines and training, or its mean without a generator or when the options ask for it.
+    // A draw from the VAE's distribution as in the published pipelines and training, or its mean without a generator or when the
+    // options ask for it.
+    private protected Tensor<T> EncodeKeptImage(Tensor<T> image, Random? rng)
+    {
+        if (rng is null || !DiffusionOptions.Inpainting.SampleMaskedImage) return EncodeToLatent(image, sampleMode: false);
+        var (mean, logVariance) = VAE.EncodeWithDistribution(image);
+        var deviation = Engine.TensorExp(Engine.TensorMultiplyScalar(logVariance, NumOps.FromDouble(0.5)));
+        return VAE.ScaleLatent(Engine.TensorAdd(mean, Engine.TensorMultiply(deviation, SampleNoiseTensor(mean._shape, rng))));
+    }
+
+    // The mask at the latent's size, then the latent of the image without the masked area.
     private Tensor<T> MaskChannels(Tensor<T> keptImage, Tensor<T> latentMask, Random? rng)
     {
-        Tensor<T> kept;
-        if (rng is null || !DiffusionOptions.Inpainting.SampleMaskedImage)
-        {
-            kept = EncodeToLatent(keptImage, sampleMode: false);
-        }
-        else
-        {
-            var (mean, logVariance) = VAE.EncodeWithDistribution(keptImage);
-            var deviation = Engine.TensorExp(Engine.TensorMultiplyScalar(logVariance, NumOps.FromDouble(0.5)));
-            kept = VAE.ScaleLatent(Engine.TensorAdd(mean, Engine.TensorMultiply(deviation, SampleNoiseTensor(mean._shape, rng))));
-        }
+        var kept = EncodeKeptImage(keptImage, rng);
 
         if (kept.Shape[2] != latentMask.Shape[2] || kept.Shape[3] != latentMask.Shape[3])
             throw new InvalidOperationException(
@@ -1478,14 +1480,14 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
             + $"[{string.Join(", ", expectedOutput._shape)}].", nameof(expectedOutput));
     }
 
-    private Tensor<T> EncodeImageCondition(Tensor<T> input, Tensor<T> image)
+    private protected Tensor<T> EncodeImageCondition(Tensor<T> input, Tensor<T> image, Random? rng = null, bool? encoded = null)
     {
         // The first stage is frozen, as in the published training.
         using var noGrad = new NoGradScope<T>();
         Tensor<T> Batched(Tensor<T> images) => images.Rank == 4 ? images
             : Engine.Reshape(images, new[] { 1, images.Shape[0], images.Shape[1], images.Shape[2] });
         var condition = Batched(input);
-        bool latent = TrainingSampleSpace == DiffusionTrainingSampleSpace.Latent;
+        bool latent = encoded ?? TrainingSampleSpace == DiffusionTrainingSampleSpace.Latent;
         if (!ReadsMask) return SourceChannels(latent ? condition : EncodeToLatent(condition, sampleMode: false));
         if (latent) return condition;
 
@@ -1496,11 +1498,11 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
         if (settings.MaskThreshold is double threshold) mask = InpaintingImages<T>.Binarize(mask, threshold);
         int factor = VAE.DownsampleFactor;
         return MaskChannels(KeepOutside(image, mask),
-            ResizeMaskToLatent(mask, new[] { image.Shape[0], LatentChannels, image.Shape[2] / factor, image.Shape[3] / factor }), RandomGenerator);
+            ResizeMaskToLatent(mask, new[] { image.Shape[0], LatentChannels, image.Shape[2] / factor, image.Shape[3] / factor }), rng ?? RandomGenerator);
     }
 
     // InstructPix2Pix reads the source image's latent without the scaling its noisy latent has.
-    private Tensor<T> SourceChannels(Tensor<T> latents) => VAE.UnscaleLatent(latents);
+    private protected Tensor<T> SourceChannels(Tensor<T> latents) => VAE.UnscaleLatent(latents);
 
     // Strips any extra predicted channels and restores the caller's shape (see PredictNoise).
     private Tensor<T> FromPredictorOutput(Tensor<T> result, Tensor<T> noisySample)
