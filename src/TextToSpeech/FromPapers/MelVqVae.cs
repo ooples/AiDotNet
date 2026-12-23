@@ -239,8 +239,8 @@ internal sealed class MelVqVae<T>
             _toCode = Add(new Conv1DLayer<T>(_c.BottomWidth, _c.CodeWidth, 1, 1, 1, 0));
             _fromCode = Add(new Conv1DLayer<T>(_c.CodeWidth, _c.BottomWidth, 1, 1, 1, 0));
             AddBlocks(_decoderBlocks);
-            _upFirst = Add(new Conv1DTransposeLayer<T>(_c.BottomWidth, _c.TopWidth, 4, 2, 1));
-            _upSecond = Add(new Conv1DTransposeLayer<T>(_c.TopWidth, _c.MelChannels, 4, 2, 1));
+            _upFirst = Add(new Conv1DTransposeLayer<T>(inputChannels: _c.BottomWidth, outputChannels: _c.TopWidth, kernelSize: 4, stride: 2, padding: 1));
+            _upSecond = Add(new Conv1DTransposeLayer<T>(inputChannels: _c.TopWidth, outputChannels: _c.MelChannels, kernelSize: 4, stride: 2, padding: 1));
         }
 
         public IReadOnlyList<LayerBase<T>> Layers => _layers;

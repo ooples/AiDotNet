@@ -440,7 +440,6 @@ public partial class XTTSv2<T> : TtsModelBase<T>, ITtsModel<T>, IEpochEndAware
     /// <returns>Their mean loss, or zero if none were waiting.</returns>
     public T CompleteTrainingStep()
     {
-        ThrowIfDisposed();
         return _waitingSamples == 0 ? NumOps.Zero : StepOnWaiting(new Tensor<T>(new[] { 1 }));
     }
 
