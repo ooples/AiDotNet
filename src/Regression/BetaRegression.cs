@@ -554,9 +554,8 @@ public partial class BetaRegression<T> : AsyncDecisionTreeRegressionBase<T>
 
     private Vector<T> StandardNormalCdf(Vector<T> z)
     {
-        // 0.5 * (1 + erf(z / sqrt(2)))
-        var erf = Erf(Engine.Divide(z, NumOps.FromDouble(Math.Sqrt(2))));
-        return Engine.Multiply(Engine.Add(Engine.Fill(z.Length, NumOps.One), erf), NumOps.FromDouble(0.5));
+        var scaled = Engine.Divide(z, NumOps.FromDouble(-Math.Sqrt(2)));
+        return Engine.Multiply(Engine.TensorErfc(Tensor<T>.FromVector(scaled)).ToVector(), NumOps.FromDouble(0.5));
     }
 
     private Vector<T> StandardNormalPdf(Vector<T> z)
@@ -568,58 +567,10 @@ public partial class BetaRegression<T> : AsyncDecisionTreeRegressionBase<T>
 
     private Vector<T> InverseStandardNormalCdf(Vector<T> p)
     {
-        // Rational approximation (Abramowitz & Stegun 26.2.23); -inf at p <= 0, +inf at p >= 1
-        int n = p.Length;
-        var ones = Engine.Fill(n, NumOps.One);
-        var pTensor = Tensor<T>.FromVector(p);
-        var lowerTail = Engine.TensorLessThan(pTensor, NumOps.FromDouble(0.5));
-        var tail = Engine.TensorWhere(lowerTail, pTensor, Tensor<T>.FromVector(Engine.Subtract(ones, p))).ToVector();
-        var t = Engine.Sqrt(Engine.Multiply(Engine.Log(tail), NumOps.FromDouble(-2)));
-
-        T c0 = NumOps.FromDouble(2.515517), c1 = NumOps.FromDouble(0.802853), c2 = NumOps.FromDouble(0.010328);
-        T d1 = NumOps.FromDouble(1.432788), d2 = NumOps.FromDouble(0.189269), d3 = NumOps.FromDouble(0.001308);
-
-        // c0 + c1 t + c2 t t
-        var numerator = Engine.Add(
-            Engine.Add(Engine.Fill(n, c0), Engine.Multiply(t, c1)),
-            Engine.Multiply(Engine.Multiply(t, c2), t));
-
-        // 1 + d1 t + d2 t t + d3 t t t
-        var denominator = Engine.Add(
-            Engine.Add(Engine.Add(ones, Engine.Multiply(t, d1)), Engine.Multiply(Engine.Multiply(t, d2), t)),
-            Engine.Multiply(Engine.Multiply(Engine.Multiply(t, d3), t), t));
-
-        var result = Tensor<T>.FromVector(Engine.Subtract(t, Engine.Divide(numerator, denominator)));
-        var signed = Engine.TensorWhere(lowerTail, Engine.TensorNegate(result), result);
-
-        // Saturate outside (0, 1)
-        var negativeInfinity = Tensor<T>.FromVector(Engine.Fill(n, NumOps.FromDouble(double.NegativeInfinity)));
-        var positiveInfinity = Tensor<T>.FromVector(Engine.Fill(n, NumOps.FromDouble(double.PositiveInfinity)));
-        signed = Engine.TensorWhere(
-            Engine.TensorGreaterEqual(pTensor, Tensor<T>.FromVector(ones)), positiveInfinity, signed);
-        signed = Engine.TensorWhere(
-            Engine.TensorLessEqual(pTensor, Tensor<T>.FromVector(Engine.FillZero<T>(n))), negativeInfinity, signed);
-        return signed.ToVector();
-    }
-
-    private Vector<T> Erf(Vector<T> x)
-    {
-        // Abramowitz & Stegun 7.1.26
-        int n = x.Length;
-        var xTensor = Tensor<T>.FromVector(x);
-        var negative = Engine.TensorLessThan(xTensor, NumOps.Zero);
-        var ax = Engine.Abs(x);
-        var t = Engine.Reciprocal(Engine.Add(Engine.Fill(n, NumOps.One), Engine.Multiply(ax, NumOps.FromDouble(0.3275911))));
-
-        // ((((1.061405429 t - 1.453152027) t + 1.421413741) t - 0.284496736) t + 0.254829592) t exp(-x x)
-        var poly = Engine.Subtract(Engine.Multiply(t, NumOps.FromDouble(1.061405429)), Engine.Fill(n, NumOps.FromDouble(1.453152027)));
-        poly = Engine.Add(Engine.Multiply(poly, t), Engine.Fill(n, NumOps.FromDouble(1.421413741)));
-        poly = Engine.Subtract(Engine.Multiply(poly, t), Engine.Fill(n, NumOps.FromDouble(0.284496736)));
-        poly = Engine.Add(Engine.Multiply(poly, t), Engine.Fill(n, NumOps.FromDouble(0.254829592)));
-        var tail = Engine.Multiply(Engine.Multiply(poly, t), Engine.Exp(Engine.Multiply(Engine.Multiply(ax, ax), NumOps.Negate(NumOps.One))));
-        var y = Tensor<T>.FromVector(Engine.Subtract(Engine.Fill(n, NumOps.One), tail));
-
-        return Engine.TensorWhere(negative, Engine.TensorNegate(y), y).ToVector();
+        // The link must be the exact inverse of the mean function: the scoring step's fixed point is only the maximum
+        // of the likelihood when link(mu(eta)) = eta. A four-digit approximation here moved the estimates by 1e-4.
+        var centred = Engine.Subtract(Engine.Multiply(p, NumOps.FromDouble(2)), Engine.Fill(p.Length, NumOps.One));
+        return Engine.Multiply(Engine.TensorErfinv(Tensor<T>.FromVector(centred)).ToVector(), NumOps.FromDouble(Math.Sqrt(2)));
     }
 
     private Vector<T> LogGamma(Vector<T> x)
