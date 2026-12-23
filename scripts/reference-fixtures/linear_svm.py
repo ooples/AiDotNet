@@ -156,15 +156,22 @@ def shuffled(count, seed):
 
 calibrated = []
 for data in ("two", "three"):
-    x, y = DATA[data]["x"], DATA[data]["y"]
-    order, size = shuffled(len(y), 7), len(y) // 5
-    folds = [(np.concatenate([order[:f * size], order[(f + 1) * size:]]), order[f * size:(f + 1) * size]) for f in range(5)]
+    x, y, weights = DATA[data]["x"], DATA[data]["y"], DATA[data]["weights"]
+    order = shuffled(len(y), 7)
+    dealt = np.concatenate([order[y[order] == k] for k in np.unique(y)])
+    fold_of = np.empty(len(y), int)
+    fold_of[dealt] = np.arange(len(y)) % 5
+    folds = [(np.flatnonzero(fold_of != f), np.flatnonzero(fold_of == f)) for f in range(5)]
     for base in ("linear", "rbf"):
         estimator = LinearSVC(tol=1e-10, max_iter=LIMIT) if base == "linear" else SVC(tol=1e-10)
         for method in ("sigmoid", "isotonic"):
-            model = CalibratedClassifierCV(estimator, method=method, cv=folds, ensemble=False).fit(x, y)
-            calibrated.append({"data": data, "base": base, "method": method, "probabilities":
-                               model.predict_proba(DATA[data]["query"]).tolist()})
+            for ensemble in (False, True):
+                for weighted in (False, True):
+                    model = CalibratedClassifierCV(estimator, method=method, cv=folds, ensemble=ensemble)
+                    model.fit(x, y, sample_weight=weights if weighted else None)
+                    calibrated.append({
+                        "data": data, "base": base, "method": method, "ensemble": ensemble, "weighted": weighted,
+                        "probabilities": model.predict_proba(DATA[data]["query"]).tolist()})
 
 (DATA_FOLDER / "linear-svm.json").write_text(json.dumps({
     "source": f"scripts/reference-fixtures/linear_svm.py, scikit-learn {sklearn.__version__}, scipy {scipy.__version__}, "

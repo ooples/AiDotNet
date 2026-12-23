@@ -81,6 +81,10 @@ public partial class CalibratedClassifier<T> : ProbabilisticClassifierBase<T>,
     // of 0.238.0 and older, whose calibrators take decisions squashed into probabilities.
     private bool _calibratesDecisions;
 
+    // With Ensemble, the model of every fold; null otherwise. The calibrators of the folds then follow each other in
+    // _classCalibration and _classIsotonicMappings.
+    private IClassifier<T>[]? _foldModels;
+
     /// <summary>
     /// Configuration options.
     /// </summary>
@@ -153,9 +157,9 @@ public partial class CalibratedClassifier<T> : ProbabilisticClassifierBase<T>,
     {
         _baseClassifier = baseClassifier;
         _options = options;
-        _random = _options.Seed.HasValue
-            ? RandomHelper.CreateSeededRandom(_options.Seed.Value)
-            : RandomHelper.CreateSecureRandom();
+        int seed = _options.Seed ?? RandomHelper.CreateSecureRandom().Next();
+        _options.Seed = seed;
+        _random = RandomHelper.CreateSeededRandom(seed);
         _isTrained = false;
         _plattA = NumOps.One;
         _plattB = NumOps.Zero;
@@ -166,7 +170,7 @@ public partial class CalibratedClassifier<T> : ProbabilisticClassifierBase<T>,
     }
 
     /// <summary>
-    /// Gets the base classifier.
+    /// Gets the base classifier. With <c>Ensemble</c> it stays untrained: every fold trains a copy of it.
     /// </summary>
     public IClassifier<T> BaseClassifier => _baseClassifier;
 
@@ -183,7 +187,17 @@ public partial class CalibratedClassifier<T> : ProbabilisticClassifierBase<T>,
     /// <summary>
     /// Trains the base classifier and fits calibration.
     /// </summary>
-    public override void Train(Matrix<T> x, Vector<T> y)
+    public override void Train(Matrix<T> x, Vector<T> y) => TrainWeighted(x, y, null);
+
+    /// <summary>
+    /// Gets whether training takes a weight per row, which it does when the base classifier takes one. The weights count in
+    /// the base classifier and in the calibration.
+    /// </summary>
+    public override bool SupportsSampleWeights
+        => _baseClassifier is ISampleWeightedModel<T, Matrix<T>, Vector<T>> { SupportsSampleWeights: true };
+
+    /// <inheritdoc/>
+    protected override void TrainWeighted(Matrix<T> x, Vector<T> y, Vector<T>? sampleWeights)
     {
         if (x.Rows != y.Length)
         {
@@ -200,21 +214,29 @@ public partial class CalibratedClassifier<T> : ProbabilisticClassifierBase<T>,
             && _options.CalibrationMethod is ProbabilityCalibrationMethod.PlattScaling
                 or ProbabilityCalibrationMethod.IsotonicRegression;
 
+        _foldModels = null;
         if (_options.CalibrationMethod == ProbabilityCalibrationMethod.None
             || _options.CalibrationMethod == ProbabilityCalibrationMethod.Auto)
         {
             // No calibration - just train base
-            _baseClassifier.Train(x, y);
+            TrainBase(_baseClassifier, x, y, sampleWeights);
             _isTrained = true;
             return;
         }
 
         int n = x.Rows;
 
+        if (UsesEnsemble(y))
+        {
+            TrainEnsemble(x, y, sampleWeights);
+            _isTrained = true;
+            return;
+        }
+
         if (_options.CrossValidationFolds > 1 && n >= _options.CrossValidationFolds * 2)
         {
             // K-fold cross-validation approach
-            TrainWithCrossValidation(x, y);
+            TrainWithCrossValidation(x, y, sampleWeights);
         }
         else
         {
@@ -241,69 +263,136 @@ public partial class CalibratedClassifier<T> : ProbabilisticClassifierBase<T>,
             var calibY = GatherElements(y, calibIndices);
 
             // Train base classifier
-            _baseClassifier.Train(trainX, trainY);
+            TrainBase(_baseClassifier, trainX, trainY, Gather(sampleWeights, trainIndices));
 
             // Get uncalibrated predictions on calibration set
             var uncalibrated = Uncalibrated(_baseClassifier, calibX);
 
             // Fit calibration
-            FitCalibration(uncalibrated, calibY);
+            FitCalibration(uncalibrated, calibY, Gather(sampleWeights, calibIndices));
         }
 
         // Retrain base classifier on all data for final model
-        _baseClassifier.Train(x, y);
+        TrainBase(_baseClassifier, x, y, sampleWeights);
         _isTrained = true;
+    }
+
+    private static void TrainBase(IClassifier<T> model, Matrix<T> x, Vector<T> y, Vector<T>? sampleWeights)
+    {
+        if (sampleWeights is null) model.Train(x, y);
+        else if (model is ISampleWeightedModel<T, Matrix<T>, Vector<T>> weighted) weighted.Train(x, y, sampleWeights);
+        else throw TrainingWeights.NotSupported(model);
+    }
+
+    private Vector<T>? Gather(Vector<T>? values, int[] indices) => values is null ? null : GatherElements(values, indices);
+
+    // Whether to keep a calibrated model per fold. Automatic keeps them only where the folds allow it.
+    private bool UsesEnsemble(Vector<T> y)
+    {
+        if (_options.Ensemble == CalibrationEnsemble.Off) return false;
+        int folds = _options.CrossValidationFolds;
+        var rarest = DoubleArrays.From(y).GroupBy(label => label).OrderBy(rows => rows.Count()).First();
+        bool possible = folds >= 2 && rarest.Count() >= folds;
+        if (_options.Ensemble == CalibrationEnsemble.Automatic)
+        {
+            if (_options.CalibrationMethod != ProbabilityCalibrationMethod.IsotonicRegression) return false;
+            if (folds >= 2 && !possible)
+            {
+                System.Diagnostics.Trace.TraceWarning(
+                    $"[AiDotNet] Warning: {TrainingWeights.NameOf(this)}: Ensemble is off, because class {rarest.Key} has "
+                    + $"{rarest.Count()} rows, fewer than the {folds} folds. Lower CrossValidationFolds to keep a model per fold.");
+            }
+
+            return possible;
+        }
+
+        if (possible) return true;
+        if (folds < 2) throw new InvalidOperationException("Ensemble needs CrossValidationFolds of at least 2.");
+        throw new ArgumentException(
+            $"Class {rarest.Key} has {rarest.Count()} rows, fewer than the {folds} folds. Lower CrossValidationFolds.", nameof(y));
+    }
+
+    // The fold of every row. Each class is dealt out by itself, so every fold holds the classes in the same proportions.
+    private int[] DealIntoFolds(Vector<T> y, int folds)
+    {
+        var order = Enumerable.Range(0, y.Length).ToArray();
+        for (int i = order.Length - 1; i > 0; i--)
+        {
+            int j = _random.Next(i + 1);
+            (order[i], order[j]) = (order[j], order[i]);
+        }
+
+        // A class goes on where the one before it ended, so the folds stay equally large with many rare classes.
+        var foldOf = new int[order.Length];
+        double[] labels = DoubleArrays.From(y);
+        int next = 0;
+        foreach (var rows in order.GroupBy(row => labels[row]).OrderBy(rows => rows.Key))
+        {
+            foreach (int row in rows) foldOf[row] = next++ % folds;
+        }
+
+        return foldOf;
+    }
+
+    /// <summary>
+    /// Trains a copy of the base classifier per fold on the other folds, and calibrates it on that fold. The prediction is
+    /// the mean of the calibrated copies, as in scikit-learn's CalibratedClassifierCV with ensemble=True.
+    /// </summary>
+    private void TrainEnsemble(Matrix<T> x, Vector<T> y, Vector<T>? sampleWeights)
+    {
+        int folds = _options.CrossValidationFolds;
+        int[] foldOf = DealIntoFolds(y, folds);
+        var models = new IClassifier<T>[folds];
+        var coefficients = new List<T>();
+        var mappings = new List<(T prob, T calibrated)[]?>();
+        for (int fold = 0; fold < folds; fold++)
+        {
+            int[] held = Enumerable.Range(0, foldOf.Length).Where(row => foldOf[row] == fold).ToArray();
+            int[] kept = Enumerable.Range(0, foldOf.Length).Where(row => foldOf[row] != fold).ToArray();
+            var model = (IClassifier<T>)_baseClassifier.Clone();
+            TrainBase(model, x.GetRows(kept), GatherElements(y, kept), Gather(sampleWeights, kept));
+            FitCalibration(Uncalibrated(model, x.GetRows(held)), GatherElements(y, held), Gather(sampleWeights, held));
+            coefficients.AddRange(NumClasses == 2 ? PackParameters().ToArray() : _classCalibration);
+            mappings.AddRange(NumClasses == 2 ? new[] { _isotonicMapping } : _classIsotonicMappings);
+            models[fold] = model;
+        }
+
+        _foldModels = models;
+        _classCalibration = coefficients.ToArray();
+        _classIsotonicMappings = mappings.ToArray();
     }
 
     /// <summary>
     /// Trains with cross-validation to use all data for calibration.
     /// </summary>
-    private void TrainWithCrossValidation(Matrix<T> x, Vector<T> y)
+    private void TrainWithCrossValidation(Matrix<T> x, Vector<T> y, Vector<T>? sampleWeights)
     {
         int n = x.Rows;
         int k = _options.CrossValidationFolds;
+        int[] foldOf = DealIntoFolds(y, k);
 
-        // Create shuffled indices
-        var indices = Enumerable.Range(0, n).ToArray();
-        for (int i = n - 1; i > 0; i--)
-        {
-            int j = _random.Next(i + 1);
-            (indices[i], indices[j]) = (indices[j], indices[i]);
-        }
-
-        // Collect out-of-fold predictions; fold blocks are stacked in shuffled order and un-shuffled at the end
+        // The predictions for the rows that each fold holds out, one fold after another; put back in order at the end
+        var indices = new List<int>();
         var foldPredictions = new Tensor<T>[k];
-        int foldSize = n / k;
-
         for (int fold = 0; fold < k; fold++)
         {
-            int foldStart = fold * foldSize;
-            int foldEnd = (fold == k - 1) ? n : (fold + 1) * foldSize;
-            int testSize = foldEnd - foldStart;
-            int trainSize = n - testSize;
-
-            var testIndices = new int[testSize];
-            var trainIndices = new int[trainSize];
-            Array.Copy(indices, foldStart, testIndices, 0, testSize);
-            Array.Copy(indices, 0, trainIndices, 0, foldStart);
-            Array.Copy(indices, foldEnd, trainIndices, foldStart, n - foldEnd);
+            int[] testIndices = Enumerable.Range(0, n).Where(row => foldOf[row] == fold).ToArray();
+            int[] trainIndices = Enumerable.Range(0, n).Where(row => foldOf[row] != fold).ToArray();
+            int testSize = testIndices.Length;
+            indices.AddRange(testIndices);
 
             var trainX = x.GetRows(trainIndices);
             var trainY = GatherElements(y, trainIndices);
             var testX = x.GetRows(testIndices);
 
             // Clone and train on this fold's training data
-            IFullModel<T, Matrix<T>, Vector<T>> foldModel;
-            if (_baseClassifier is IFullModel<T, Matrix<T>, Vector<T>> fullModel)
+            var foldModel = (IClassifier<T>)_baseClassifier.Clone();
+            TrainBase(foldModel, trainX, trainY, Gather(sampleWeights, trainIndices));
+            if (foldModel.NumClasses != NumClasses)
             {
-                foldModel = fullModel.Clone();
+                throw new InvalidOperationException(
+                    $"The training rows of a fold hold {foldModel.NumClasses} of the {NumClasses} classes. Give rare classes more rows.");
             }
-            else
-            {
-                throw new InvalidOperationException("Base classifier must implement IFullModel for cross-validation.");
-            }
-
-            foldModel.Train(trainX, trainY);
 
             // Get predictions on test fold
             var foldPreds = Uncalibrated(foldModel, testX);
@@ -321,7 +410,7 @@ public partial class CalibratedClassifier<T> : ProbabilisticClassifierBase<T>,
         var allPredictions = Engine.TensorIndexSelect(stacked, new Tensor<int>(inverse, new[] { n }), 0).ToMatrix();
 
         // Fit calibration on all out-of-fold predictions
-        FitCalibration(allPredictions, y);
+        FitCalibration(allPredictions, y, sampleWeights);
     }
 
     // What the calibrators take: one column per class, or for two classes' decision values the column of the second class.
@@ -337,7 +426,7 @@ public partial class CalibratedClassifier<T> : ProbabilisticClassifierBase<T>,
     /// <summary>
     /// Fits the calibration model to uncalibrated predictions.
     /// </summary>
-    private void FitCalibration(Matrix<T> uncalibrated, Vector<T> actuals)
+    private void FitCalibration(Matrix<T> uncalibrated, Vector<T> actuals, Vector<T>? sampleWeights)
     {
         if (NumClasses < 2)
         {
@@ -346,12 +435,13 @@ public partial class CalibratedClassifier<T> : ProbabilisticClassifierBase<T>,
         }
 
         var classLabels = ClassLabels ?? throw new InvalidOperationException("Class labels not initialized.");
+        double[]? weights = sampleWeights is null ? null : DoubleArrays.From(sampleWeights);
         _classCalibration = Array.Empty<T>();
         _classIsotonicMappings = Array.Empty<(T prob, T calibrated)[]?>();
         if (NumClasses == 2)
         {
             // Two classes: one calibrator, for the last class's value against being that class.
-            FitOneCalibrator(uncalibrated, actuals, SecondClassColumn, classLabels[NumClasses - 1]);
+            FitOneCalibrator(uncalibrated, actuals, SecondClassColumn, classLabels[NumClasses - 1], weights);
             return;
         }
 
@@ -361,7 +451,7 @@ public partial class CalibratedClassifier<T> : ProbabilisticClassifierBase<T>,
         var labels = classLabels.ToArray();
         for (int c = 0; c < NumClasses; c++)
         {
-            FitOneCalibrator(uncalibrated, actuals, c, labels[c]);
+            FitOneCalibrator(uncalibrated, actuals, c, labels[c], weights);
             Array.Copy(PackParameters().ToArray(), 0, coefficients, c * CoefficientsPerCalibrator, CoefficientsPerCalibrator);
             mappings[c] = _isotonicMapping;
         }
@@ -371,7 +461,7 @@ public partial class CalibratedClassifier<T> : ProbabilisticClassifierBase<T>,
     }
 
     // Fits the calibration fields to one class's uncalibrated probability against membership in that class.
-    private void FitOneCalibrator(Matrix<T> uncalibrated, Vector<T> actuals, int column, T label)
+    private void FitOneCalibrator(Matrix<T> uncalibrated, Vector<T> actuals, int column, T label, double[]? weights)
     {
         int n = uncalibrated.Rows;
         var probs = n == 0 ? new Vector<T>(0) : uncalibrated.GetColumn(column);
@@ -381,16 +471,16 @@ public partial class CalibratedClassifier<T> : ProbabilisticClassifierBase<T>,
         switch (_options.CalibrationMethod)
         {
             case ProbabilityCalibrationMethod.PlattScaling:
-                FitPlattScaling(probs, targets);
+                FitPlattScaling(probs, targets, weights);
                 break;
             case ProbabilityCalibrationMethod.IsotonicRegression:
-                FitIsotonicRegression(probs, targets);
+                FitIsotonicRegression(probs, targets, weights);
                 break;
             case ProbabilityCalibrationMethod.BetaCalibration:
-                FitBetaCalibration(probs, targets);
+                FitBetaCalibration(probs, targets, weights);
                 break;
             case ProbabilityCalibrationMethod.TemperatureScaling:
-                FitTemperatureScaling(probs, targets);
+                FitTemperatureScaling(probs, targets, weights);
                 break;
             case ProbabilityCalibrationMethod.Auto:
             case ProbabilityCalibrationMethod.None:
@@ -402,7 +492,7 @@ public partial class CalibratedClassifier<T> : ProbabilisticClassifierBase<T>,
     /// <summary>
     /// Fits Platt scaling (sigmoid calibration).
     /// </summary>
-    private void FitPlattScaling(Vector<T> probs, Vector<T> targets)
+    private void FitPlattScaling(Vector<T> probs, Vector<T> targets, double[]? weights)
     {
         // Fit sigmoid: P_calibrated = 1 / (1 + exp(-(A * logit(P) + B))) by maximum likelihood (Newton) on the
         // design matrix [logit(P), 1] with parameters [A, B].
@@ -412,12 +502,14 @@ public partial class CalibratedClassifier<T> : ProbabilisticClassifierBase<T>,
         if (_calibratesDecisions)
         {
             double[] given = DoubleArrays.From(targets);
-            double positive = given.Sum(), high = (positive + 1.0) / (positive + 2.0), low = 1.0 / (given.Length - positive + 2.0);
+            double positive = weights is null ? given.Sum() : given.Zip(weights, (target, weight) => target * weight).Sum();
+            double all = weights is null ? given.Length : weights.Sum();
+            double high = (positive + 1.0) / (positive + 2.0), low = 1.0 / (all - positive + 2.0);
             targets = DoubleArrays.ToVector<T>(Array.ConvertAll(given, target => target > 0.0 ? high : low));
         }
 
         var design = StackColumns(new[] { logit, FilledVector(probs.Length, NumOps.One) });
-        var parameters = FitLogisticByNewton(design, targets, new Vector<T>(2));
+        var parameters = FitLogisticByNewton(design, targets, new Vector<T>(2), weights);
 
         _plattA = parameters[0];
         _plattB = parameters[1];
@@ -427,38 +519,37 @@ public partial class CalibratedClassifier<T> : ProbabilisticClassifierBase<T>,
     /// Fits isotonic regression calibration using PAVA.
     /// </summary>
     [AiDotNet.Attributes.ScalarKernel("Pool-adjacent-violators merges neighbouring blocks one at a time: each merge depends on the one before it.")]
-    private void FitIsotonicRegression(Vector<T> probs, Vector<T> targets)
+    private void FitIsotonicRegression(Vector<T> probs, Vector<T> targets, double[]? weights)
     {
         int n = probs.Length;
 
         // Sort by predicted probability
-        var indexed = new (T prob, T target)[n];
-        for (int i = 0; i < n; i++)
-        {
-            indexed[i] = (probs[i], targets[i]);
-        }
-        Array.Sort(indexed, (a, b) => NumOps.Compare(a.prob, b.prob));
+        int[] used = Enumerable.Range(0, n).Where(i => weights is null || weights[i] > 0.0).ToArray();
+        var counted = Array.ConvertAll(used, i => (prob: probs[i], target: targets[i], weight: weights is null ? 1.0 : weights[i]));
+        n = counted.Length;
+        Array.Sort(counted, (a, b) => NumOps.Compare(a.prob, b.prob));
 
         // Equal probabilities are one point whose target is their mean, weighted by how many they are: a function of
         // the probability cannot take two values at one probability. Left as separate points, their order after the
         // sort decided whether PAVA pooled them, and the mapping kept whichever came first (scikit-learn's
         // IsotonicRegression pools them the same way before fitting).
-        var tied = new List<(T prob, T target, int count)>();
+        var tied = new List<(T prob, T target, double weight)>();
         for (int i = 0; i < n; i++)
         {
-            if (tied.Count > 0 && NumOps.Compare(tied[tied.Count - 1].prob, indexed[i].prob) == 0)
+            if (tied.Count > 0 && NumOps.Compare(tied[tied.Count - 1].prob, counted[i].prob) == 0)
             {
                 var last = tied[tied.Count - 1];
-                tied[tied.Count - 1] = (last.prob, NumOps.Add(last.target, indexed[i].target), last.count + 1);
+                tied[tied.Count - 1] = (last.prob, NumOps.Add(last.target, Weighed(counted[i])), last.weight + counted[i].weight);
             }
             else
             {
-                tied.Add((indexed[i].prob, indexed[i].target, 1));
+                tied.Add((counted[i].prob, Weighed(counted[i]), counted[i].weight));
             }
         }
 
+        T Weighed((T prob, T target, double weight) row) => NumOps.Multiply(row.target, NumOps.FromDouble(row.weight));
         n = tied.Count;
-        indexed = new (T prob, T target)[n];
+        var indexed = new (T prob, T target)[n];
 
         // Pool Adjacent Violators Algorithm (PAVA) - block-based implementation
         var blockValues = new Vector<T>(n);
@@ -467,7 +558,7 @@ public partial class CalibratedClassifier<T> : ProbabilisticClassifierBase<T>,
 
         for (int i = 0; i < n; i++)
         {
-            T weight = NumOps.FromDouble(tied[i].count);
+            T weight = NumOps.FromDouble(tied[i].weight);
             indexed[i] = (tied[i].prob, NumOps.Divide(tied[i].target, weight));
             blockValues[i] = indexed[i].target;
             blockWeights[i] = weight;
@@ -554,7 +645,7 @@ public partial class CalibratedClassifier<T> : ProbabilisticClassifierBase<T>,
     /// <summary>
     /// Fits beta calibration.
     /// </summary>
-    private void FitBetaCalibration(Vector<T> probs, Vector<T> targets)
+    private void FitBetaCalibration(Vector<T> probs, Vector<T> targets, double[]? weights)
     {
         // Beta calibration: P_calibrated = sigmoid(a * log(P) - b * log(1-P) + c), fitted by maximum likelihood (Newton)
         // on the design matrix [log(P), -log(1-P), 1] with parameters [a, b, c].
@@ -564,7 +655,7 @@ public partial class CalibratedClassifier<T> : ProbabilisticClassifierBase<T>,
         var negLog1mP = engine.TensorNegate(engine.TensorLog(engine.ScalarMinusTensor(NumOps.One, p))).ToVector();
         var design = StackColumns(new[] { logP, negLog1mP, FilledVector(probs.Length, NumOps.One) });
         var initial = Vector<T>.Concatenate(FilledVector(2, NumOps.One), new Vector<T>(1));
-        var parameters = FitLogisticByNewton(design, targets, initial);
+        var parameters = FitLogisticByNewton(design, targets, initial, weights);
 
         _betaA = parameters[0];
         _betaB = parameters[1];
@@ -574,7 +665,7 @@ public partial class CalibratedClassifier<T> : ProbabilisticClassifierBase<T>,
     /// <summary>
     /// Fits temperature scaling.
     /// </summary>
-    private void FitTemperatureScaling(Vector<T> probs, Vector<T> targets)
+    private void FitTemperatureScaling(Vector<T> probs, Vector<T> targets, double[]? weights)
     {
         // Find temperature T that minimizes NLL via grid search over T = 0.1, 0.15, ..., 9.95 (or up to 10).
         int gridSize = 0;
@@ -603,6 +694,12 @@ public partial class CalibratedClassifier<T> : ProbabilisticClassifierBase<T>,
         var perSample = engine.TensorAdd(
             engine.TensorMultiply(engine.TensorLog(calibrated), yColumn),
             engine.TensorMultiply(engine.TensorLog(engine.ScalarMinusTensor(NumOps.One, calibrated)), oneMinusY));
+        if (weights is not null)
+        {
+            perSample = engine.TensorMultiply(
+                perSample, engine.TensorBroadcastTo(DoubleArrays.ToVector<T>(weights).AsTensor().Reshape(n, 1), perSample.Shape.ToArray()));
+        }
+
         var losses = engine.TensorNegate(engine.ReduceSum(perSample, new[] { 0 }, false));
 
         // First temperature with the smallest loss
@@ -640,7 +737,7 @@ public partial class CalibratedClassifier<T> : ProbabilisticClassifierBase<T>,
     /// intercept 0.146 where the MLE is 0.320). The arithmetic runs in double precision because the system is
     /// tiny and the Hessian must be accurate for the quadratic convergence.
     /// </remarks>
-    private Vector<T> FitLogisticByNewton(Matrix<T> design, Vector<T> targets, Vector<T> initial)
+    private Vector<T> FitLogisticByNewton(Matrix<T> design, Vector<T> targets, Vector<T> initial, double[]? weights)
     {
         int n = design.Rows;
         int p = design.Columns;
@@ -652,7 +749,7 @@ public partial class CalibratedClassifier<T> : ProbabilisticClassifierBase<T>,
         double[] x = Tensor<T>.FromMatrix(design).Contiguous().Cast<double>().ToArray();
         double[] y = targets.AsTensor().Contiguous().Cast<double>().ToArray();
         double[] w = initial.AsTensor().Contiguous().Cast<double>().ToArray();
-        double loss = LogisticNegativeLogLikelihood(x, y, w, n, p);
+        double loss = LogisticNegativeLogLikelihood(x, y, w, n, p, weights);
         var gradient = new double[p];
         var hessian = new double[p * p];
         var candidate = new double[p];
@@ -667,8 +764,9 @@ public partial class CalibratedClassifier<T> : ProbabilisticClassifierBase<T>,
                 double z = 0.0;
                 for (int j = 0; j < p; j++) z += x[row + j] * w[j];
                 double q = 1.0 / (1.0 + Math.Exp(-z));
-                double residual = q - y[i];
-                double weight = q * (1.0 - q);
+                double count = weights is null ? 1.0 : weights[i];
+                double residual = count * (q - y[i]);
+                double weight = count * q * (1.0 - q);
                 for (int j = 0; j < p; j++)
                 {
                     gradient[j] += residual * x[row + j];
@@ -697,7 +795,7 @@ public partial class CalibratedClassifier<T> : ProbabilisticClassifierBase<T>,
             for (int halving = 0; halving < 60; halving++)
             {
                 for (int j = 0; j < p; j++) candidate[j] = w[j] - stepSize * direction[j];
-                candidateLoss = LogisticNegativeLogLikelihood(x, y, candidate, n, p);
+                candidateLoss = LogisticNegativeLogLikelihood(x, y, candidate, n, p, weights);
                 if (candidateLoss <= loss && !double.IsNaN(candidateLoss))
                 {
                     improved = true;
@@ -731,7 +829,7 @@ public partial class CalibratedClassifier<T> : ProbabilisticClassifierBase<T>,
     /// Sum over samples of the logistic cross-entropy -[y log q + (1 - y) log(1 - q)], q = sigmoid(x . w),
     /// computed with the stable softplus form log(1 + e^z) - y z.
     /// </summary>
-    private static double LogisticNegativeLogLikelihood(double[] x, double[] y, double[] w, int n, int p)
+    private static double LogisticNegativeLogLikelihood(double[] x, double[] y, double[] w, int n, int p, double[]? weights)
     {
         double total = 0.0;
         for (int i = 0; i < n; i++)
@@ -740,7 +838,7 @@ public partial class CalibratedClassifier<T> : ProbabilisticClassifierBase<T>,
             double z = 0.0;
             for (int j = 0; j < p; j++) z += x[row + j] * w[j];
             double softplus = z > 0 ? z + Math.Log(1.0 + Math.Exp(-z)) : Math.Log(1.0 + Math.Exp(z));
-            total += softplus - y[i] * z;
+            total += (weights is null ? 1.0 : weights[i]) * (softplus - y[i] * z);
         }
 
         return total;
@@ -822,13 +920,11 @@ public partial class CalibratedClassifier<T> : ProbabilisticClassifierBase<T>,
             throw new InvalidOperationException("Model must be trained before making predictions.");
         }
 
-        var uncalibrated = Uncalibrated(_baseClassifier, input);
-
         if (_options.CalibrationMethod == ProbabilityCalibrationMethod.None
             || _options.CalibrationMethod == ProbabilityCalibrationMethod.Auto)
         {
             // No calibration, return raw probabilities
-            return uncalibrated;
+            return Uncalibrated(_baseClassifier, input);
         }
 
         if (input.Rows == 0)
@@ -836,6 +932,29 @@ public partial class CalibratedClassifier<T> : ProbabilisticClassifierBase<T>,
             return new Matrix<T>(0, NumClasses);
         }
 
+        if (_foldModels is not { } folds)
+        {
+            return NumClasses == 2
+                ? Calibrated(_baseClassifier, input, PackParameters().ToArray(), new[] { _isotonicMapping }, 0)
+                : Calibrated(_baseClassifier, input, _classCalibration, _classIsotonicMappings, 0);
+        }
+
+        int calibrators = NumClasses == 2 ? 1 : NumClasses;
+        var sum = Tensor<T>.FromMatrix(Calibrated(folds[0], input, _classCalibration, _classIsotonicMappings, 0));
+        for (int fold = 1; fold < folds.Length; fold++)
+        {
+            sum = Engine.TensorAdd(sum, Tensor<T>.FromMatrix(
+                Calibrated(folds[fold], input, _classCalibration, _classIsotonicMappings, fold * calibrators)));
+        }
+
+        return Engine.TensorDivideScalar(sum, NumOps.FromDouble(folds.Length)).ToMatrix();
+    }
+
+    // The calibrated probabilities of one model, whose calibrators start at the given one.
+    private Matrix<T> Calibrated(
+        IClassifier<T> model, Matrix<T> input, T[] coefficients, (T prob, T calibrated)[]?[] mappings, int first)
+    {
+        var uncalibrated = Uncalibrated(model, input);
         if (NumClasses > 2)
         {
             // Each class's calibrated probability, divided by the row's total (uniform where every calibrator
@@ -843,8 +962,8 @@ public partial class CalibratedClassifier<T> : ProbabilisticClassifierBase<T>,
             var columns = new Vector<T>[NumClasses];
             for (int c = 0; c < NumClasses; c++)
             {
-                columns[c] = CalibrateProbabilities(uncalibrated.GetColumn(c), _classCalibration,
-                    c * CoefficientsPerCalibrator, _classIsotonicMappings[c]);
+                columns[c] = CalibrateProbabilities(uncalibrated.GetColumn(c), coefficients,
+                    (first + c) * CoefficientsPerCalibrator, mappings[first + c]);
             }
 
             var engine = Engine;
@@ -859,7 +978,8 @@ public partial class CalibratedClassifier<T> : ProbabilisticClassifierBase<T>,
         }
 
         // Binary classification: calibrate positive class
-        var calibP = CalibrateProbabilities(uncalibrated.GetColumn(SecondClassColumn), PackParameters().ToArray(), 0, _isotonicMapping);
+        var calibP = CalibrateProbabilities(
+            uncalibrated.GetColumn(SecondClassColumn), coefficients, first * CoefficientsPerCalibrator, mappings[first]);
         var calibN = Engine.ScalarMinusTensor(NumOps.One, calibP.AsTensor()).ToVector();
         return StackColumns(new[] { calibN, calibP });
     }
@@ -985,6 +1105,7 @@ public partial class CalibratedClassifier<T> : ProbabilisticClassifierBase<T>,
     {
         base.RegisterState(state);
         state.ResetWhenAbsent("CalibratedClassifier._calibratesDecisions", () => _calibratesDecisions = false);
+        state.ResetWhenAbsent("CalibratedClassifier._foldModels", () => _foldModels = null);
     }
 
     /// <inheritdoc/>
@@ -1013,6 +1134,7 @@ public partial class CalibratedClassifier<T> : ProbabilisticClassifierBase<T>,
         var metadata = base.GetModelMetadata();
         metadata.AdditionalInfo["CalibrationMethod"] = _options.CalibrationMethod.ToString();
         metadata.AdditionalInfo["CrossValidationFolds"] = _options.CrossValidationFolds;
+        metadata.AdditionalInfo["Ensemble"] = _foldModels is not null;
         metadata.AdditionalInfo["PlattA"] = NumOps.ToDouble(_plattA);
         metadata.AdditionalInfo["PlattB"] = NumOps.ToDouble(_plattB);
         metadata.AdditionalInfo["BetaA"] = NumOps.ToDouble(_betaA);

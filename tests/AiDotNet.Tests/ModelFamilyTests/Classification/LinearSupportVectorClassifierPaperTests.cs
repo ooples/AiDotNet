@@ -239,7 +239,8 @@ public class LinearSupportVectorClassifierPaperTests
     public void Calibrated_ItGivesTheProbabilitiesOfTheReference(int index)
     {
         var entry = File.Value.GetProperty("calibrated")[index];
-        var (x, y, query, _) = Data(entry.GetProperty("data").GetString() ?? string.Empty);
+        var (x, y, query, weights) = Data(entry.GetProperty("data").GetString() ?? string.Empty);
+        bool ensemble = entry.GetProperty("ensemble").GetBoolean();
         IClassifier<double> inner = entry.GetProperty("base").GetString() == "linear"
             ? new LinearSupportVectorClassifier<double>(new LinearSupportVectorClassifierOptions<double> { Tolerance = 1e-6 })
             : new SupportVectorClassifier<double>(new SVMOptions<double> { Tolerance = 1e-9 });
@@ -249,8 +250,11 @@ public class LinearSupportVectorClassifierPaperTests
                 ? ProbabilityCalibrationMethod.PlattScaling : ProbabilityCalibrationMethod.IsotonicRegression,
             CrossValidationFolds = 5,
             Seed = 7,
+            Ensemble = ensemble ? CalibrationEnsemble.On : CalibrationEnsemble.Off,
         });
-        model.Train(x, y);
+        if (entry.GetProperty("weighted").GetBoolean()) model.Train(x, y, weights);
+        else model.Train(x, y);
+        Assert.Equal(ensemble, model.GetModelMetadata().AdditionalInfo["Ensemble"]);
 
         var probabilities = model.PredictProbabilities(query);
         SvmReference.Close(SvmReference.Rows(entry.GetProperty("probabilities")), probabilities, 1e-5);
@@ -259,6 +263,66 @@ public class LinearSupportVectorClassifierPaperTests
         loaded.Deserialize(model.Serialize());
         SvmReference.Close(probabilities, loaded.PredictProbabilities(query), 0.0);
         SvmReference.Close(probabilities, ((CalibratedClassifier<double>)model.Clone()).PredictProbabilities(query), 0.0);
+    }
+
+    [Theory]
+    [InlineData(ProbabilityCalibrationMethod.IsotonicRegression, 5, true)]
+    [InlineData(ProbabilityCalibrationMethod.PlattScaling, 5, false)]
+    [InlineData(ProbabilityCalibrationMethod.BetaCalibration, 5, false)]
+    [InlineData(ProbabilityCalibrationMethod.TemperatureScaling, 5, false)]
+    [InlineData(ProbabilityCalibrationMethod.IsotonicRegression, 1, false)]
+    [InlineData(ProbabilityCalibrationMethod.IsotonicRegression, 25, false)]
+    public void Automatic_KeepsAModelPerFold_OnlyForIsotonicRegressionWithEnoughRows(
+        ProbabilityCalibrationMethod method, int folds, bool expected)
+    {
+        // Each of the three classes has 30 rows here, or 20 when only 60 rows are used.
+        var (x, y, _, _) = Data("three");
+        int[] rows = Enumerable.Range(0, 3).SelectMany(
+            c => Enumerable.Range(0, y.Length).Where(i => y[i] == new[] { 1.0, 2.0, 7.0 }[c]).Take(20)).ToArray();
+        var options = new CalibratedClassifierOptions<double> { CalibrationMethod = method, CrossValidationFolds = folds, Seed = 3 };
+        Assert.Equal(CalibrationEnsemble.Automatic, options.Ensemble);
+        var model = new CalibratedClassifier<double>(new LinearSupportVectorClassifier<double>(), options);
+        using var written = new StringWriter();
+        using var listener = new System.Diagnostics.TextWriterTraceListener(written);
+        System.Diagnostics.Trace.Listeners.Add(listener);
+        try
+        {
+            model.Train(x.GetRows(rows), new Vector<double>(Array.ConvertAll(rows, row => y[row])));
+        }
+        finally
+        {
+            System.Diagnostics.Trace.Listeners.Remove(listener);
+        }
+
+        listener.Flush();
+        if (folds == 25) Assert.Contains("Ensemble is off, because class 1 has 20 rows, fewer than the 25 folds", written.ToString());
+        Assert.Equal(expected, model.GetModelMetadata().AdditionalInfo["Ensemble"]);
+    }
+
+    [Fact]
+    public void Ensemble_ForcedOn_IsRefusedWhereItCannotWork()
+    {
+        var (x, y, _, _) = Data("two");
+        CalibratedClassifier<double> New(int folds) => new(
+            new LinearSupportVectorClassifier<double>(),
+            new CalibratedClassifierOptions<double> { Ensemble = CalibrationEnsemble.On, CrossValidationFolds = folds });
+        Assert.Throws<InvalidOperationException>(() => New(1).Train(x, y));
+        Assert.Contains("CrossValidationFolds", Assert.Throws<ArgumentException>(() => New(40).Train(x, y)).Message);
+    }
+
+    [Fact]
+    public void Calibration_RecordsTheSeedOfItsFolds()
+    {
+        var (x, y, query, _) = Data("three");
+        var options = new CalibratedClassifierOptions<double> { Ensemble = CalibrationEnsemble.On };
+        var model = new CalibratedClassifier<double>(new LinearSupportVectorClassifier<double>(), options);
+        model.Train(x, y);
+        Assert.NotNull(options.Seed);
+        var again = new CalibratedClassifier<double>(
+            new LinearSupportVectorClassifier<double>(),
+            new CalibratedClassifierOptions<double> { Ensemble = CalibrationEnsemble.On, Seed = options.Seed });
+        again.Train(x, y);
+        SvmReference.Close(model.PredictProbabilities(query), again.PredictProbabilities(query), 0.0);
     }
 
     [Theory]
