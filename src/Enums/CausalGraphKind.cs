@@ -8,7 +8,7 @@ namespace AiDotNet.Enums;
 /// <para>
 /// Inference order (the first that applies wins): any Circle mark gives <see cref="Pag"/>; otherwise any
 /// bidirected edge (Arrow at both ends) gives <see cref="Admg"/>, even when undirected edges are also present;
-/// otherwise any undirected edge (Tail at both ends) gives <see cref="Cpdag"/>, even when the directed edges
+/// otherwise any undirected edge (Tail at both ends) or Conflict mark gives <see cref="Cpdag"/>, even when the directed edges
 /// contain a cycle; otherwise a directed cycle (a 2-cycle i -&gt; j -&gt; i included) gives
 /// <see cref="Cyclic"/>; otherwise <see cref="Dag"/>.
 /// </para>
@@ -20,7 +20,7 @@ public enum CausalGraphKind
 
     /// <summary>
     /// A completed partially directed acyclic graph: edges are directed or undirected (Tail at both ends),
-    /// with no Circle marks.
+    /// with no Circle marks. Edges with a Conflict mark, whose direction is undecided, count as undirected here.
     /// </summary>
     Cpdag,
 
