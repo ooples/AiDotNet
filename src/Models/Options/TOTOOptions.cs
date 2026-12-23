@@ -14,7 +14,9 @@ namespace AiDotNet.Models.Options;
 /// the Datadog observability platform, it excels at SRE metrics and anomaly detection.
 /// </para>
 /// <para>
-/// <b>Reference:</b> Datadog, "Introducing Toto: A state-of-the-art time series foundation model", 2025.
+/// <b>Reference:</b> Cohen et al., "Toto: Time Series Optimized Transformer for Observability", 2024 (arXiv 2407.07874), for
+/// the network; Cohen et al., "This Time is Different: An Observability Perspective on Time Series Foundation Models", 2025
+/// (arXiv 2505.14766), for the optimizer and its schedule.
 /// </para>
 /// </remarks>
 public class TOTOOptions<T> : TimeSeriesFoundationModelOptions
@@ -45,7 +47,9 @@ public class TOTOOptions<T> : TimeSeriesFoundationModelOptions
         Beta2 = other.Beta2;
         WeightDecay = other.WeightDecay;
         WarmupSteps = other.WarmupSteps;
-        TotalTrainingSteps = other.TotalTrainingSteps;
+        StableSteps = other.StableSteps;
+        DecaySteps = other.DecaySteps;
+        MinLearningRate = other.MinLearningRate;
     }
 
     /// <summary>Gets or sets the maximum historical context used for forecasting.</summary>
@@ -88,33 +92,69 @@ public class TOTOOptions<T> : TimeSeriesFoundationModelOptions
     /// <remarks><para><b>For Beginners:</b> This label describes the default paper-scale configuration.</para></remarks>
     public FoundationModelSize ModelSize { get; set; } = FoundationModelSize.Base;
 
-    /// <summary>Gets or sets AdamW's peak learning rate.</summary>
-    /// <value>Defaults to 0.001, matching Appendix A, Table A.1 of the Toto paper.</value>
-    /// <remarks><para><b>For Beginners:</b> This controls the largest optimizer update after warmup.</para></remarks>
-    public double LearningRate { get; set; } = 0.001;
+    /// <summary>Gets or sets AdamW's learning rate after the warmup, held through the steady phase.</summary>
+    /// <value>Defaults to 0.0005 (Cohen et al. 2025, Table 6).</value>
+    /// <remarks><para><b>For Beginners:</b> This is the largest step size the training uses.</para></remarks>
+    public double LearningRate { get; set; } = 0.0005;
 
     /// <summary>Gets or sets AdamW's first moment coefficient.</summary>
-    /// <value>Defaults to 0.9, matching Appendix A, Table A.1 of the Toto paper.</value>
-    /// <remarks><para><b>For Beginners:</b> Beta1 smooths the recent gradient direction.</para></remarks>
-    public double Beta1 { get; set; } = 0.9;
+    /// <value>Defaults to 0.9579 (Cohen et al. 2025, Table 6).</value>
+    /// <remarks><para><b>For Beginners:</b> Beta1 controls how much earlier gradients steady the current step.</para></remarks>
+    public double Beta1 { get; set; } = 0.9579;
 
     /// <summary>Gets or sets AdamW's second moment coefficient.</summary>
-    /// <value>Defaults to 0.95, matching Appendix A, Table A.1 of the Toto paper.</value>
+    /// <value>Defaults to 0.9581 (Cohen et al. 2025, Table 6).</value>
     /// <remarks><para><b>For Beginners:</b> Beta2 smooths recent squared gradients for stable scaling.</para></remarks>
-    public double Beta2 { get; set; } = 0.95;
+    public double Beta2 { get; set; } = 0.9581;
 
     /// <summary>Gets or sets AdamW's decoupled weight decay.</summary>
-    /// <value>Defaults to 0.01, matching Appendix A, Table A.1 of the Toto paper.</value>
+    /// <value>Defaults to 0.0014 (Cohen et al. 2025, Table 6).</value>
     /// <remarks><para><b>For Beginners:</b> Weight decay discourages unnecessarily large weights.</para></remarks>
-    public double WeightDecay { get; set; } = 0.01;
+    public double WeightDecay { get; set; } = 0.0014;
 
-    /// <summary>Gets or sets the number of linear learning-rate warmup steps.</summary>
-    /// <value>Defaults to 5000, matching Appendix A, Table A.1 of the Toto paper.</value>
+    /// <summary>Gets or sets how many steps the learning rate rises linearly to <see cref="LearningRate"/>.</summary>
+    /// <value>Defaults to 6,784 (Cohen et al. 2025, Table 6); 0 starts at the full rate.</value>
     /// <remarks><para><b>For Beginners:</b> Warmup gradually raises the update size at the start of training.</para></remarks>
-    public int WarmupSteps { get; set; } = 5000;
+    public int WarmupSteps { get; set; } = 6784;
 
-    /// <summary>Gets or sets the total number of pretraining scheduler steps.</summary>
-    /// <value>Defaults to 193000, matching Appendix A, Table A.1 of the Toto paper.</value>
-    /// <remarks><para><b>For Beginners:</b> This tells cosine decay when the full paper training run ends.</para></remarks>
-    public int TotalTrainingSteps { get; set; } = 193000;
+    /// <summary>Gets or sets how many steps after the warmup train at <see cref="LearningRate"/>.</summary>
+    /// <value>Defaults to 112,255 (Cohen et al. 2025, Table 6).</value>
+    /// <remarks><para><b>For Beginners:</b> The long middle part of the training, at a constant step size.</para></remarks>
+    public int StableSteps { get; set; } = 112255;
+
+    /// <summary>Gets or sets how many steps the learning rate then falls to <see cref="MinLearningRate"/>.</summary>
+    /// <value>Defaults to 15,962 (Cohen et al. 2025, Table 6).</value>
+    /// <remarks>
+    /// <para>The rate follows 1 - sqrt(progress), as the official code does: it drops fast at first, then slowly.</para>
+    /// <para><b>For Beginners:</b> Smaller and smaller steps at the end let the model settle. For a shorter run, reduce
+    /// all three lengths so that they add up to your number of steps.</para>
+    /// </remarks>
+    public int DecaySteps { get; set; } = 15962;
+
+    /// <summary>Gets or sets the rate the warmup rises from and the decay ends at.</summary>
+    /// <value>Defaults to 0.00001, the official code's default; the paper does not state one.</value>
+    /// <remarks><para><b>For Beginners:</b> The smallest step size the training uses.</para></remarks>
+    public double MinLearningRate { get; set; } = 1e-5;
+
+    /// <summary>Checks the settings, throwing when one is out of range.</summary>
+    /// <exception cref="ArgumentOutOfRangeException">Thrown when an optimizer or schedule setting is out of range.</exception>
+    public override void Validate()
+    {
+        base.Validate();
+        Require(LearningRate > 0.0 && !double.IsInfinity(LearningRate), nameof(LearningRate), LearningRate, "finite and positive");
+        Require(MinLearningRate >= 0.0 && MinLearningRate <= LearningRate, nameof(MinLearningRate), MinLearningRate, "between 0 and LearningRate");
+        Require(Beta1 >= 0.0 && Beta1 < 1.0, nameof(Beta1), Beta1, "in [0, 1)");
+        Require(Beta2 >= 0.0 && Beta2 < 1.0, nameof(Beta2), Beta2, "in [0, 1)");
+        Require(WeightDecay >= 0.0 && !double.IsInfinity(WeightDecay), nameof(WeightDecay), WeightDecay, "finite and non-negative");
+        Require(WarmupSteps >= 0, nameof(WarmupSteps), WarmupSteps, "non-negative");
+        Require(StableSteps >= 0, nameof(StableSteps), StableSteps, "non-negative");
+        Require(DecaySteps >= 0, nameof(DecaySteps), DecaySteps, "non-negative");
+        Require((long)WarmupSteps + StableSteps + DecaySteps is > 0 and <= int.MaxValue, nameof(StableSteps), StableSteps,
+            "chosen so that the three phases add up to between 1 and int.MaxValue steps");
+    }
+
+    private static void Require(bool valid, string name, object value, string rule)
+    {
+        if (!valid) throw new ArgumentOutOfRangeException(name, value, $"{name} must be {rule}.");
+    }
 }

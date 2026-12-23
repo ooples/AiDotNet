@@ -37,6 +37,7 @@ internal static class ForecasterOptionFixture
     internal static bool UsesPaperSchedule<T>(INeuralNetworkModel<T> network, string option)
         => network is ChronosBolt<T> && option == "TotalSteps"
             || network is YingLong<T> && option == "TotalTrainingSteps"
+            || network is TOTO<T> && option is "StableSteps" or "DecaySteps"
             || network is Timer<T> && option == "LearningRateDecay";
 
     internal static int TrainingSteps<T>(INeuralNetworkModel<T> network, string option, int steps)
@@ -64,6 +65,13 @@ internal static class ForecasterOptionFixture
         // The total first matters while the rate decays, so end the warmup after one step.
         if (type == "ChronosBoltOptions`1" && option == "TotalSteps") SetSchedule("TotalSteps");
         if (type == "YingLongOptions`1" && option == "TotalTrainingSteps") SetSchedule("TotalTrainingSteps");
+        // Both lengths first matter in the decay, so shorten the three phases until four steps reach its end.
+        if (type == "TOTOOptions`1" && option is "StableSteps" or "DecaySteps")
+        {
+            Set("WarmupSteps", 1);
+            Set("StableSteps", 1);
+            Set("DecaySteps", 2);
+        }
 
         void SetSchedule(string total)
         {

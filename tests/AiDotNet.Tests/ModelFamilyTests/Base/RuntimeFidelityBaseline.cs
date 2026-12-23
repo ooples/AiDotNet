@@ -1167,7 +1167,6 @@ public static class RuntimeFidelityBaseline
             { "AiDotNet.Finance.Forecasting.Foundation.TOTEM`1::NumHeads", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Finance.Forecasting.Foundation.TOTO`1::ContextLength", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Finance.Forecasting.Foundation.TOTO`1::ModelSize", OptionSensitivityOutcome.Insensitive },
-            { "AiDotNet.Finance.Forecasting.Foundation.TOTO`1::TotalTrainingSteps", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Finance.Forecasting.Foundation.TSDiff`1::UseObservationGuidance", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Finance.Forecasting.Foundation.TSDiff`1::UseSelfGuidance", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Finance.Forecasting.Foundation.TimeGPT`1::ConfidenceLevel", OptionSensitivityOutcome.Insensitive },

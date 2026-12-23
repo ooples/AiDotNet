@@ -30559,3 +30559,12 @@ override AiDotNet.Finance.Forecasting.Foundation.TS2Vec<T>.DefineTrainingObjecti
 override AiDotNet.Finance.Forecasting.Foundation.TS2Vec<T>.ResolveLazyLayerShapes() -> void
 override AiDotNet.Finance.Forecasting.Foundation.TimeBridge<T>.ResolveLazyLayerShapes() -> void
 override AiDotNet.Finance.Forecasting.Foundation.TimesFM<T>.TryGetArchitectureInputShape() -> int[]?
+AiDotNet.Models.Options.TOTOOptions<T>.StableSteps.get -> int
+AiDotNet.Models.Options.TOTOOptions<T>.StableSteps.set -> void
+AiDotNet.Models.Options.TOTOOptions<T>.DecaySteps.get -> int
+AiDotNet.Models.Options.TOTOOptions<T>.DecaySteps.set -> void
+AiDotNet.Models.Options.TOTOOptions<T>.MinLearningRate.get -> double
+AiDotNet.Models.Options.TOTOOptions<T>.MinLearningRate.set -> void
+*REMOVED*AiDotNet.Models.Options.TOTOOptions<T>.TotalTrainingSteps.get -> int
+*REMOVED*AiDotNet.Models.Options.TOTOOptions<T>.TotalTrainingSteps.set -> void
+override AiDotNet.Models.Options.TOTOOptions<T>.Validate() -> void

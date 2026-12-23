@@ -138,6 +138,7 @@ public partial class TOTO<T> : TimeSeriesFoundationModelBase<T>
             throw new FileNotFoundException($"ONNX model not found: {onnxModelPath}");
 
         options ??= new TOTOOptions<T>();
+        options.Validate();
         _options = options;
         Options = _options;
 
@@ -162,6 +163,7 @@ public partial class TOTO<T> : TimeSeriesFoundationModelBase<T>
         : base(architecture, lossFunction ?? new MeanSquaredErrorLoss<T>(), 0.0)
     {
         options ??= new TOTOOptions<T>();
+        options.Validate();
         _options = options;
         Options = _options;
 
@@ -189,19 +191,6 @@ public partial class TOTO<T> : TimeSeriesFoundationModelBase<T>
         Guard.Positive(options.HiddenDimension, nameof(options.HiddenDimension));
         Guard.Positive(options.NumLayers, nameof(options.NumLayers));
         Guard.Positive(options.NumHeads, nameof(options.NumHeads));
-        if (double.IsNaN(options.LearningRate) || double.IsInfinity(options.LearningRate) || options.LearningRate <= 0.0)
-            throw new ArgumentOutOfRangeException(nameof(options.LearningRate), "Learning rate must be finite and positive.");
-        if (double.IsNaN(options.Beta1) || double.IsInfinity(options.Beta1) || options.Beta1 < 0.0 || options.Beta1 >= 1.0)
-            throw new ArgumentOutOfRangeException(nameof(options.Beta1), "Beta1 must be finite and in [0, 1).");
-        if (double.IsNaN(options.Beta2) || double.IsInfinity(options.Beta2) || options.Beta2 < 0.0 || options.Beta2 >= 1.0)
-            throw new ArgumentOutOfRangeException(nameof(options.Beta2), "Beta2 must be finite and in [0, 1).");
-        if (double.IsNaN(options.WeightDecay) || double.IsInfinity(options.WeightDecay) || options.WeightDecay < 0.0)
-            throw new ArgumentOutOfRangeException(nameof(options.WeightDecay), "Weight decay must be finite and non-negative.");
-        Guard.NonNegative(options.WarmupSteps, nameof(options.WarmupSteps));
-        Guard.Positive(options.TotalTrainingSteps, nameof(options.TotalTrainingSteps));
-        if (options.TotalTrainingSteps < options.WarmupSteps)
-            throw new ArgumentException("Total training steps must be at least the warmup steps.", nameof(options));
-
         _contextLength = options.ContextLength;
         _forecastHorizon = options.ForecastHorizon;
         _patchLength = options.PatchLength;
@@ -211,6 +200,25 @@ public partial class TOTO<T> : TimeSeriesFoundationModelBase<T>
         _intermediateSize = options.IntermediateSize;
         _dropout = options.DropoutRate;
         _modelSize = options.ModelSize;
+    }
+
+    /// <summary>
+    /// The published warmup-stable-decay schedule: batch k (from 0) of the warmup trains at
+    /// MinLearningRate + (LearningRate - MinLearningRate) * (k + 1) / WarmupSteps, then StableSteps batches train at
+    /// LearningRate, and the decay follows 1 - sqrt(progress) down to MinLearningRate.
+    /// </summary>
+    private static ILearningRateScheduler CreateSchedule(TOTOOptions<T> options)
+    {
+        double peak = options.LearningRate, floor = options.MinLearningRate;
+        var stableThenDecay = new WarmupStableDecayScheduler(peak, warmupSteps: 0, decayStartStep: options.StableSteps,
+            decaySteps: options.DecaySteps, decayShape: WarmupStableDecayScheduler.DecayShape.OneMinusSqrt, endLr: floor);
+
+        // The warmup's last step already is the peak, so the ramp from its first rate spans one step fewer.
+        int ramp = options.WarmupSteps - 1;
+        if (ramp <= 0) return stableThenDecay;
+        var warmup = new LinearWarmupScheduler(peak, ramp, warmupInitLr: floor + ((peak - floor) / options.WarmupSteps),
+            decayMode: LinearWarmupScheduler.DecayMode.Constant);
+        return new SequentialLRScheduler(new ILearningRateScheduler[] { warmup, stableThenDecay }, new[] { ramp });
     }
 
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> CreatePaperOptimizer(TOTOOptions<T> options)
@@ -227,15 +235,7 @@ public partial class TOTO<T> : TimeSeriesFoundationModelBase<T>
                 UseAdaptiveBetas = false,
                 UseAMSGrad = false,
                 EnableGradientClipping = false,
-                LearningRateScheduler = new LinearWarmupScheduler(
-                    baseLearningRate: options.LearningRate,
-                    warmupSteps: options.WarmupSteps,
-                    totalSteps: options.TotalTrainingSteps,
-                    warmupInitLr: options.WarmupSteps > 0
-                        ? options.LearningRate / options.WarmupSteps
-                        : options.LearningRate,
-                    decayMode: LinearWarmupScheduler.DecayMode.Cosine,
-                    endLr: 0.0),
+                LearningRateScheduler = CreateSchedule(options),
                 SchedulerStepMode = SchedulerStepMode.StepPerBatch
             });
     }
