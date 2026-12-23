@@ -130,3 +130,13 @@ fixture as provenance but is not pinned, so the verify run ignores it; every lib
 every stored value is still compared. After changing the cases, run
 `TimeSeriesReferenceCoverageTests`: it fails when a time-series model has no case, external
 reference or exemption, and when a stored case is checked by no test.
+
+## Time-series decompositions: `timeseries_decompositions.py`
+
+Writes `tests/AiDotNet.Tests/IntegrationTests/DecompositionMethods/ReferenceData/timeseries_decompositions.json`: five
+generated series and their components by statsmodels `seasonal_decompose` and `STL` under several settings.
+`ClassicalDecompositionReferenceTests` compares with them. It needs only numpy 2.5.5 and statsmodels 0.15.0:
+
+```sh
+.venv/Scripts/python -I scripts/reference-fixtures/timeseries_decompositions.py
+```

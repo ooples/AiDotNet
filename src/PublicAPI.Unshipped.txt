@@ -30292,3 +30292,54 @@ AiDotNet.Models.Options.STLDecompositionOptions<T>.DayOfWeekFactors.get -> AiDot
 AiDotNet.Models.Options.STLDecompositionOptions<T>.MonthOfYearFactors.get -> AiDotNet.Tensors.LinearAlgebra.Vector<T>?
 *REMOVED*AiDotNet.Models.Options.STLDecompositionOptions<T>.OutlierDetectionMethod.get -> AiDotNet.Enums.OutlierDetectionMethod
 AiDotNet.Models.Options.STLDecompositionOptions<T>.OutlierDetectionMethod.get -> AiDotNet.Enums.OutlierDetectionMethod?
+*REMOVED*AiDotNet.DecompositionMethods.TimeSeriesDecomposition.AdditiveDecomposition<T>.AdditiveDecomposition(AiDotNet.Tensors.LinearAlgebra.Vector<T>! timeSeries, AiDotNet.Enums.AlgorithmTypes.AdditiveDecompositionAlgorithmType algorithm = AiDotNet.Enums.AlgorithmTypes.AdditiveDecompositionAlgorithmType.MovingAverage) -> void
+AiDotNet.DecompositionMethods.TimeSeriesDecomposition.AdditiveDecomposition<T>.AdditiveDecomposition(AiDotNet.Tensors.LinearAlgebra.Vector<T>! timeSeries, AiDotNet.Models.Options.AdditiveDecompositionOptions<T>? options = null) -> void
+AiDotNet.Models.Options.AdditiveDecompositionOptions<T>
+AiDotNet.Models.Options.AdditiveDecompositionOptions<T>.AdditiveDecompositionOptions() -> void
+AiDotNet.Models.Options.AdditiveDecompositionOptions<T>.AdditiveDecompositionOptions(AiDotNet.Models.Options.AdditiveDecompositionOptions<T>! other) -> void
+virtual AiDotNet.Models.Options.AdditiveDecompositionOptions<T>.Validate() -> void
+AiDotNet.Models.Options.AdditiveDecompositionOptions<T>.SeasonalPeriod.get -> int
+AiDotNet.Models.Options.AdditiveDecompositionOptions<T>.SeasonalPeriod.set -> void
+AiDotNet.Models.Options.AdditiveDecompositionOptions<T>.Algorithm.get -> AiDotNet.Enums.AlgorithmTypes.AdditiveDecompositionAlgorithmType
+AiDotNet.Models.Options.AdditiveDecompositionOptions<T>.Algorithm.set -> void
+AiDotNet.Models.Options.AdditiveDecompositionOptions<T>.Filter.get -> AiDotNet.Tensors.LinearAlgebra.Vector<T>?
+AiDotNet.Models.Options.AdditiveDecompositionOptions<T>.Filter.set -> void
+AiDotNet.Models.Options.AdditiveDecompositionOptions<T>.TwoSided.get -> bool
+AiDotNet.Models.Options.AdditiveDecompositionOptions<T>.TwoSided.set -> void
+AiDotNet.Models.Options.AdditiveDecompositionOptions<T>.ExtrapolateTrend.get -> int
+AiDotNet.Models.Options.AdditiveDecompositionOptions<T>.ExtrapolateTrend.set -> void
+*REMOVED*AiDotNet.DecompositionMethods.TimeSeriesDecomposition.MultiplicativeDecomposition<T>.MultiplicativeDecomposition(AiDotNet.Tensors.LinearAlgebra.Vector<T>! timeSeries, AiDotNet.Enums.AlgorithmTypes.MultiplicativeAlgorithmType algorithm = AiDotNet.Enums.AlgorithmTypes.MultiplicativeAlgorithmType.GeometricMovingAverage, int seasonalPeriod = 12) -> void
+AiDotNet.DecompositionMethods.TimeSeriesDecomposition.MultiplicativeDecomposition<T>.MultiplicativeDecomposition(AiDotNet.Tensors.LinearAlgebra.Vector<T>! timeSeries, AiDotNet.Models.Options.MultiplicativeDecompositionOptions<T>? options = null) -> void
+AiDotNet.Models.Options.MultiplicativeDecompositionOptions<T>
+AiDotNet.Models.Options.MultiplicativeDecompositionOptions<T>.MultiplicativeDecompositionOptions() -> void
+AiDotNet.Models.Options.MultiplicativeDecompositionOptions<T>.MultiplicativeDecompositionOptions(AiDotNet.Models.Options.MultiplicativeDecompositionOptions<T>! other) -> void
+virtual AiDotNet.Models.Options.MultiplicativeDecompositionOptions<T>.Validate() -> void
+AiDotNet.Models.Options.MultiplicativeDecompositionOptions<T>.SeasonalPeriod.get -> int
+AiDotNet.Models.Options.MultiplicativeDecompositionOptions<T>.SeasonalPeriod.set -> void
+AiDotNet.Models.Options.MultiplicativeDecompositionOptions<T>.Algorithm.get -> AiDotNet.Enums.AlgorithmTypes.MultiplicativeAlgorithmType
+AiDotNet.Models.Options.MultiplicativeDecompositionOptions<T>.Algorithm.set -> void
+AiDotNet.Models.Options.MultiplicativeDecompositionOptions<T>.Filter.get -> AiDotNet.Tensors.LinearAlgebra.Vector<T>?
+AiDotNet.Models.Options.MultiplicativeDecompositionOptions<T>.Filter.set -> void
+AiDotNet.Models.Options.MultiplicativeDecompositionOptions<T>.TwoSided.get -> bool
+AiDotNet.Models.Options.MultiplicativeDecompositionOptions<T>.TwoSided.set -> void
+AiDotNet.Models.Options.MultiplicativeDecompositionOptions<T>.ExtrapolateTrend.get -> int
+AiDotNet.Models.Options.MultiplicativeDecompositionOptions<T>.ExtrapolateTrend.set -> void
+*REMOVED*AiDotNet.Enums.AlgorithmTypes.MultiplicativeAlgorithmType.GeometricMovingAverage = 0 -> AiDotNet.Enums.AlgorithmTypes.MultiplicativeAlgorithmType
+AiDotNet.Enums.AlgorithmTypes.MultiplicativeAlgorithmType.MovingAverage = 0 -> AiDotNet.Enums.AlgorithmTypes.MultiplicativeAlgorithmType
+*REMOVED*AiDotNet.Enums.AlgorithmTypes.STLAlgorithmType.Fast = 2 -> AiDotNet.Enums.AlgorithmTypes.STLAlgorithmType
+*REMOVED*AiDotNet.DecompositionMethods.TimeSeriesDecomposition.STLTimeSeriesDecomposition<T>.STLTimeSeriesDecomposition(AiDotNet.Tensors.LinearAlgebra.Vector<T>! timeSeries, AiDotNet.Models.Options.STLDecompositionOptions<T>! options, AiDotNet.Enums.AlgorithmTypes.STLAlgorithmType algorithmType = AiDotNet.Enums.AlgorithmTypes.STLAlgorithmType.Standard) -> void
+AiDotNet.DecompositionMethods.TimeSeriesDecomposition.STLTimeSeriesDecomposition<T>.STLTimeSeriesDecomposition(AiDotNet.Tensors.LinearAlgebra.Vector<T>! timeSeries, AiDotNet.Models.Options.STLDecompositionOptions<T>? options = null) -> void
+*REMOVED*AiDotNet.Models.Options.STLDecompositionOptions<T>.InnerLoopPasses.get -> int
+AiDotNet.Models.Options.STLDecompositionOptions<T>.InnerLoopPasses.get -> int?
+*REMOVED*AiDotNet.Models.Options.STLDecompositionOptions<T>.RobustIterations.get -> int
+AiDotNet.Models.Options.STLDecompositionOptions<T>.RobustIterations.get -> int?
+*REMOVED*AiDotNet.Models.Options.STLDecompositionOptions<T>.LowPassFilterWindowSize.get -> int
+AiDotNet.Models.Options.STLDecompositionOptions<T>.LowPassFilterWindowSize.get -> int?
+*REMOVED*AiDotNet.Models.Options.STLDecompositionOptions<T>.TrendLoessWindow.get -> int
+AiDotNet.Models.Options.STLDecompositionOptions<T>.TrendLoessWindow.get -> int?
+*REMOVED*AiDotNet.Models.Options.STLDecompositionOptions<T>.TrendWindowSize.get -> int
+*REMOVED*AiDotNet.Models.Options.STLDecompositionOptions<T>.TrendWindowSize.set -> void
+AiDotNet.Models.Options.STLDecompositionOptions<T>.LowPassDegree.get -> int
+AiDotNet.Models.Options.STLDecompositionOptions<T>.LowPassDegree.set -> void
+AiDotNet.Models.Options.STLDecompositionOptions<T>.LowPassJump.get -> int
+AiDotNet.Models.Options.STLDecompositionOptions<T>.LowPassJump.set -> void

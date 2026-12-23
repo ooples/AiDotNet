@@ -53,7 +53,6 @@ public class STLOptionsTests
         static object[] Case(string name, Action<STLDecompositionOptions<double>> set, Action<STLDecompositionOptions<double>>? other = null)
             => new object[] { name, set, other ?? (_ => { }) };
         Action<STLDecompositionOptions<double>> robust = o => o.AlgorithmType = STLAlgorithmType.Robust;
-        Action<STLDecompositionOptions<double>> fast = o => o.AlgorithmType = STLAlgorithmType.Fast;
         Action<STLDecompositionOptions<double>> dated = o => { o.StartDate = Start; };
         yield return Case("SeasonalPeriod", o => o.SeasonalPeriod = 7);
         yield return Case("SeasonalDegree", o => o.SeasonalDegree = 0);
@@ -65,10 +64,11 @@ public class STLOptionsTests
         yield return Case("TrendLoessWindow", o => o.TrendLoessWindow = 41);
         yield return Case("LowPassFilterWindowSize", o => o.LowPassFilterWindowSize = 31);
         yield return Case("AlgorithmType Robust", robust);
-        yield return Case("AlgorithmType Fast", fast);
         yield return Case("RobustIterations", o => { robust(o); o.RobustIterations = 1; }, robust);
         yield return Case("RobustWeightThreshold", o => { robust(o); o.RobustWeightThreshold = 0.9; }, robust);
-        yield return Case("TrendWindowSize", o => { fast(o); o.TrendWindowSize = 31; }, fast);
+        yield return Case("LowPassDegree", o => { o.LowPassFilterWindowSize = 41; o.LowPassDegree = 0; }, o => o.LowPassFilterWindowSize = 41);
+        yield return Case("LowPassJump", o => { o.LowPassFilterWindowSize = 41; o.LowPassJump = 40; }, o => o.LowPassFilterWindowSize = 41);
+        yield return Case("RobustIterations without Robust", o => o.RobustIterations = 1);
         yield return Case("AdjustForDayOfWeek", o => { dated(o); o.AdjustForDayOfWeek = true; });
         yield return Case("AdjustForMonthOfYear", o =>
         {
@@ -239,6 +239,8 @@ public class STLOptionsTests
             SeasonalPeriod = 10, StartDate = Start, AdjustForDayOfWeek = true, AdjustForHolidays = true,
             Holidays = new Dictionary<DateTime, double> { [Start.AddDays(20)] = 1.5, [Start.AddDays(Count + 3)] = 2.0 },
             OutlierDetectionMethod = OutlierDetectionMethod.ZScore,
+            AlgorithmType = STLAlgorithmType.Robust, SeasonalLoessWindow = 9, TrendLoessWindow = 21, LowPassFilterWindowSize = 13,
+            LowPassDegree = 0, LowPassJump = 2, SeasonalJump = 3, InnerLoopPasses = 3, RobustIterations = 4,
         };
         var model = new STLDecomposition<double>(options);
         model.Train(Times(Count), y);
@@ -290,22 +292,43 @@ public class STLOptionsTests
         low[4] = double.NaN;
         Assert.Contains("index 4 is missing", Message(_ => { }, low));
         Assert.Contains("must be 0 or 1", Message(o => o.TrendDegree = 2));
+        Assert.Contains("must be 0 or 1", Message(o => o.LowPassDegree = 2));
+        Assert.Contains("must be positive", Message(o => o.TrendLoessWindow = 0));
+        Assert.Contains("must be positive", Message(o => o.InnerLoopPasses = 0));
+        Assert.Contains("must be positive", Message(o => o.LowPassJump = 0));
     }
 
-    [Theory]
-    [InlineData(STLAlgorithmType.Robust)]
-    [InlineData(STLAlgorithmType.Fast)]
-    public void The_decomposition_class_uses_the_algorithm_it_is_given(STLAlgorithmType algorithm)
+    [Fact]
+    public void The_decomposition_class_uses_its_options()
     {
         Vector<double> y = Series();
         y[60] += 200.0;
-        var options = new STLDecompositionOptions<double> { SeasonalPeriod = 10 };
+        var options = new STLDecompositionOptions<double> { SeasonalPeriod = 10, AlgorithmType = STLAlgorithmType.Robust };
 
-        var parts = new STLTimeSeriesDecomposition<double>(y, options, algorithm).GetComponents();
+        var decomposition = new STLTimeSeriesDecomposition<double>(y, options);
+        options.SeasonalPeriod = 5;
 
-        Assert.Equal(Fit(o => o.AlgorithmType = algorithm, y).GetTrend().ToArray(),
-            Assert.IsType<Vector<double>>(parts[DecompositionComponentType.Trend]).ToArray());
-        Assert.Equal(STLAlgorithmType.Standard, options.AlgorithmType);
-        Assert.Equal(15, options.RobustIterations);
+        Assert.Equal(Fit(o => o.AlgorithmType = STLAlgorithmType.Robust, y).GetTrend().ToArray(),
+            decomposition.GetComponentAsVector(DecompositionComponentType.Trend).ToArray());
+    }
+
+    [Fact]
+    public void Passes_left_to_the_model_are_those_of_statsmodels()
+    {
+        Vector<double> y = Series();
+        y[60] += 200.0;
+
+        void Same(Action<STLDecompositionOptions<double>> automatic, int inner, int robust)
+        {
+            var written = Fit(o => { automatic(o); o.InnerLoopPasses = inner; o.RobustIterations = robust; }, y);
+            var chosen = Fit(automatic, y);
+            Assert.Equal(written.GetTrend().ToArray(), chosen.GetTrend().ToArray());
+            Assert.Equal(written.GetSeasonal().ToArray(), chosen.GetSeasonal().ToArray());
+            Assert.Equal(inner, chosen.GetModelMetadata().AdditionalInfo["InnerLoopPasses"]);
+            Assert.Equal(robust, chosen.GetModelMetadata().AdditionalInfo["RobustIterations"]);
+        }
+
+        Same(_ => { }, 5, 0);
+        Same(o => o.AlgorithmType = STLAlgorithmType.Robust, 2, 15);
     }
 }

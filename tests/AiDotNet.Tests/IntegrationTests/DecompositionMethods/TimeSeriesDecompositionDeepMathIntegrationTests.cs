@@ -2,6 +2,7 @@ using AiDotNet.DecompositionMethods.TimeSeriesDecomposition;
 using AiDotNet.Enums;
 using AiDotNet.Enums.AlgorithmTypes;
 using AiDotNet.LinearAlgebra;
+using AiDotNet.Models.Options;
 using Xunit;
 using System.Threading.Tasks;
 
@@ -19,78 +20,12 @@ public class TimeSeriesDecompositionDeepMathIntegrationTests
     #region Additive Decomposition - Moving Average
 
     [Fact(Timeout = 120000)]
-    public async Task Additive_MovingAverage_AdditiveIdentity_TrendPlusSeasonalPlusResidualEqualsOriginal()
-    {
-        // The fundamental identity: Original = Trend + Seasonal + Residual
-        var data = new double[] { 10, 12, 15, 11, 13, 16, 12, 14, 17, 13, 15, 18,
-                                  11, 13, 16, 12, 14, 17, 13, 15, 18, 14, 16, 19 };
-        var ts = new Vector<double>(data);
-        var decomp = new AdditiveDecomposition<double>(ts, AdditiveDecompositionAlgorithmType.MovingAverage);
-
-        var trend = decomp.GetComponentAsVector(DecompositionComponentType.Trend);
-        var seasonal = decomp.GetComponentAsVector(DecompositionComponentType.Seasonal);
-        var residual = decomp.GetComponentAsVector(DecompositionComponentType.Residual);
-
-        Assert.Equal(ts.Length, trend.Length);
-        Assert.Equal(ts.Length, seasonal.Length);
-        Assert.Equal(ts.Length, residual.Length);
-
-        for (int i = 0; i < ts.Length; i++)
-        {
-            double reconstructed = trend[i] + seasonal[i] + residual[i];
-            Assert.Equal(data[i], reconstructed, Tolerance);
-        }
-    }
-
-    [Fact(Timeout = 120000)]
-    public async Task Additive_MovingAverage_TrendHandCalculated_WindowSize7()
-    {
-        // Moving average with window=7, for center points (i=3..n-4) we get exact 7-point average
-        // For edge points, the window is truncated
-        var data = new double[] { 2, 4, 6, 8, 10, 12, 14, 16, 18, 20 };
-        var ts = new Vector<double>(data);
-        var decomp = new AdditiveDecomposition<double>(ts, AdditiveDecompositionAlgorithmType.MovingAverage);
-        var trend = decomp.GetComponentAsVector(DecompositionComponentType.Trend);
-
-        // Window=7, half=3. For i=3: window is [0..6] = {2,4,6,8,10,12,14}, avg = 56/7 = 8
-        Assert.Equal(8.0, trend[3], Tolerance);
-
-        // For i=4: window is [1..7] = {4,6,8,10,12,14,16}, avg = 70/7 = 10
-        Assert.Equal(10.0, trend[4], Tolerance);
-
-        // For i=5: window is [2..8] = {6,8,10,12,14,16,18}, avg = 84/7 = 12
-        Assert.Equal(12.0, trend[5], Tolerance);
-
-        // For i=0: window is [0..3] = {2,4,6,8}, avg = 20/4 = 5
-        Assert.Equal(5.0, trend[0], Tolerance);
-
-        // For i=1: window is [0..4] = {2,4,6,8,10}, avg = 30/5 = 6
-        Assert.Equal(6.0, trend[1], Tolerance);
-    }
-
-    [Fact(Timeout = 120000)]
-    public async Task Additive_MovingAverage_ConstantSeries_TrendEqualsConstant()
-    {
-        // If data is constant, trend should equal the constant
-        var data = new double[24];
-        for (int i = 0; i < 24; i++) data[i] = 7.0;
-        var ts = new Vector<double>(data);
-        var decomp = new AdditiveDecomposition<double>(ts, AdditiveDecompositionAlgorithmType.MovingAverage);
-        var trend = decomp.GetComponentAsVector(DecompositionComponentType.Trend);
-
-        for (int i = 0; i < 24; i++)
-        {
-            Assert.Equal(7.0, trend[i], Tolerance);
-        }
-    }
-
-    [Fact(Timeout = 120000)]
     public async Task Additive_MovingAverage_ConstantSeries_SeasonalIsZero()
     {
         var data = new double[24];
         for (int i = 0; i < 24; i++) data[i] = 7.0;
         var ts = new Vector<double>(data);
-        var decomp = new AdditiveDecomposition<double>(ts, AdditiveDecompositionAlgorithmType.MovingAverage);
+        var decomp = new AdditiveDecomposition<double>(ts, new AdditiveDecompositionOptions<double> { Algorithm = AdditiveDecompositionAlgorithmType.MovingAverage });
         var seasonal = decomp.GetComponentAsVector(DecompositionComponentType.Seasonal);
 
         for (int i = 0; i < 24; i++)
@@ -100,46 +35,14 @@ public class TimeSeriesDecompositionDeepMathIntegrationTests
     }
 
     [Fact(Timeout = 120000)]
-    public async Task Additive_MovingAverage_ConstantSeries_ResidualIsZero()
-    {
-        var data = new double[24];
-        for (int i = 0; i < 24; i++) data[i] = 7.0;
-        var ts = new Vector<double>(data);
-        var decomp = new AdditiveDecomposition<double>(ts, AdditiveDecompositionAlgorithmType.MovingAverage);
-        var residual = decomp.GetComponentAsVector(DecompositionComponentType.Residual);
-
-        for (int i = 0; i < 24; i++)
-        {
-            Assert.Equal(0.0, residual[i], Tolerance);
-        }
-    }
-
-    [Fact(Timeout = 120000)]
-    public async Task Additive_MovingAverage_LinearTrend_TrendApproximatesLinear()
-    {
-        // Pure linear: y = 10 + 2*i. For interior points with full window, MA = exact linear
-        var data = new double[24];
-        for (int i = 0; i < 24; i++) data[i] = 10.0 + 2.0 * i;
-        var ts = new Vector<double>(data);
-        var decomp = new AdditiveDecomposition<double>(ts, AdditiveDecompositionAlgorithmType.MovingAverage);
-        var trend = decomp.GetComponentAsVector(DecompositionComponentType.Trend);
-
-        // For interior points (i=3..20) with full window=7, MA of linear = exact linear
-        for (int i = 3; i <= 20; i++)
-        {
-            Assert.Equal(10.0 + 2.0 * i, trend[i], Tolerance);
-        }
-    }
-
-    [Fact(Timeout = 120000)]
     public async Task Additive_MovingAverage_SeasonalComponentIsPeriodic()
     {
-        // Seasonal component repeats with period 12 (hardcoded in the code)
+        // Seasonal component repeats with the default period, 12
         var data = new double[48];
         for (int i = 0; i < 48; i++)
             data[i] = 100 + 0.5 * i + 10 * Math.Sin(2 * Math.PI * i / 12.0);
         var ts = new Vector<double>(data);
-        var decomp = new AdditiveDecomposition<double>(ts, AdditiveDecompositionAlgorithmType.MovingAverage);
+        var decomp = new AdditiveDecomposition<double>(ts, new AdditiveDecompositionOptions<double> { Algorithm = AdditiveDecompositionAlgorithmType.MovingAverage });
         var seasonal = decomp.GetComponentAsVector(DecompositionComponentType.Seasonal);
 
         // seasonal[i] should equal seasonal[i+12] for all valid i
@@ -157,9 +60,9 @@ public class TimeSeriesDecompositionDeepMathIntegrationTests
     public async Task Additive_ExponentialSmoothing_TrendFirstValueEqualsFirstObservation()
     {
         // trend[0] = TimeSeries[0] per the code
-        var data = new double[] { 42, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120 };
+        var data = new double[] { 42, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120, 130, 140, 150, 160, 170, 180, 190, 200, 210, 220, 230 };
         var ts = new Vector<double>(data);
-        var decomp = new AdditiveDecomposition<double>(ts, AdditiveDecompositionAlgorithmType.ExponentialSmoothing);
+        var decomp = new AdditiveDecomposition<double>(ts, new AdditiveDecompositionOptions<double> { Algorithm = AdditiveDecompositionAlgorithmType.ExponentialSmoothing });
         var trend = decomp.GetComponentAsVector(DecompositionComponentType.Trend);
 
         Assert.Equal(42.0, trend[0], Tolerance);
@@ -169,9 +72,10 @@ public class TimeSeriesDecompositionDeepMathIntegrationTests
     public async Task Additive_ExponentialSmoothing_TrendRecurrenceHandCalculated()
     {
         // alpha = 0.2, trend[i] = 0.2*data[i] + 0.8*trend[i-1]
-        var data = new double[] { 10, 20, 30, 15, 25, 35, 20, 30, 40, 25, 35, 45, 30 };
+        var data = new double[] { 10, 20, 30, 15, 25, 35, 20, 30, 40, 25, 35, 45, 30,
+                                  40, 50, 35, 45, 55, 40, 50, 60, 45, 55, 65 };
         var ts = new Vector<double>(data);
-        var decomp = new AdditiveDecomposition<double>(ts, AdditiveDecompositionAlgorithmType.ExponentialSmoothing);
+        var decomp = new AdditiveDecomposition<double>(ts, new AdditiveDecompositionOptions<double> { Algorithm = AdditiveDecompositionAlgorithmType.ExponentialSmoothing });
         var trend = decomp.GetComponentAsVector(DecompositionComponentType.Trend);
 
         double alpha = 0.2;
@@ -193,7 +97,7 @@ public class TimeSeriesDecompositionDeepMathIntegrationTests
         for (int i = 0; i < 24; i++)
             data[i] = 50 + 2 * i + 5 * Math.Sin(2 * Math.PI * i / 12.0);
         var ts = new Vector<double>(data);
-        var decomp = new AdditiveDecomposition<double>(ts, AdditiveDecompositionAlgorithmType.ExponentialSmoothing);
+        var decomp = new AdditiveDecomposition<double>(ts, new AdditiveDecompositionOptions<double> { Algorithm = AdditiveDecompositionAlgorithmType.ExponentialSmoothing });
 
         var trend = decomp.GetComponentAsVector(DecompositionComponentType.Trend);
         var seasonal = decomp.GetComponentAsVector(DecompositionComponentType.Seasonal);
@@ -212,7 +116,7 @@ public class TimeSeriesDecompositionDeepMathIntegrationTests
         var data = new double[24];
         for (int i = 0; i < 24; i++) data[i] = 5.0;
         var ts = new Vector<double>(data);
-        var decomp = new AdditiveDecomposition<double>(ts, AdditiveDecompositionAlgorithmType.ExponentialSmoothing);
+        var decomp = new AdditiveDecomposition<double>(ts, new AdditiveDecompositionOptions<double> { Algorithm = AdditiveDecompositionAlgorithmType.ExponentialSmoothing });
         var trend = decomp.GetComponentAsVector(DecompositionComponentType.Trend);
 
         // With constant input, trend should be constant
@@ -229,7 +133,7 @@ public class TimeSeriesDecompositionDeepMathIntegrationTests
         var data = new double[] { 10, 20, 30, 15, 25, 35, 20, 30, 40, 25, 35, 45,
                                   12, 22, 32, 17, 27, 37, 22, 32, 42, 27, 37, 47 };
         var ts = new Vector<double>(data);
-        var decomp = new AdditiveDecomposition<double>(ts, AdditiveDecompositionAlgorithmType.ExponentialSmoothing);
+        var decomp = new AdditiveDecomposition<double>(ts, new AdditiveDecompositionOptions<double> { Algorithm = AdditiveDecompositionAlgorithmType.ExponentialSmoothing });
         var trend = decomp.GetComponentAsVector(DecompositionComponentType.Trend);
         var seasonal = decomp.GetComponentAsVector(DecompositionComponentType.Seasonal);
 
@@ -249,7 +153,7 @@ public class TimeSeriesDecompositionDeepMathIntegrationTests
         for (int i = 0; i < 24; i++)
             data[i] = 50 + i + 8 * Math.Sin(2 * Math.PI * i / 12.0);
         var ts = new Vector<double>(data);
-        var decomp = new AdditiveDecomposition<double>(ts, AdditiveDecompositionAlgorithmType.ExponentialSmoothing);
+        var decomp = new AdditiveDecomposition<double>(ts, new AdditiveDecompositionOptions<double> { Algorithm = AdditiveDecompositionAlgorithmType.ExponentialSmoothing });
         var trend = decomp.GetComponentAsVector(DecompositionComponentType.Trend);
         var seasonal = decomp.GetComponentAsVector(DecompositionComponentType.Seasonal);
 
@@ -272,7 +176,7 @@ public class TimeSeriesDecompositionDeepMathIntegrationTests
         for (int i = 0; i < 48; i++)
             data[i] = 100 + 0.5 * i + 10 * Math.Sin(2 * Math.PI * i / 12.0);
         var ts = new Vector<double>(data);
-        var decomp = new AdditiveDecomposition<double>(ts, AdditiveDecompositionAlgorithmType.STL);
+        var decomp = new AdditiveDecomposition<double>(ts, new AdditiveDecompositionOptions<double> { Algorithm = AdditiveDecompositionAlgorithmType.STL });
 
         var trend = decomp.GetComponentAsVector(DecompositionComponentType.Trend);
         var seasonal = decomp.GetComponentAsVector(DecompositionComponentType.Seasonal);
@@ -293,7 +197,7 @@ public class TimeSeriesDecompositionDeepMathIntegrationTests
         for (int i = 0; i < 48; i++)
             data[i] = 100 + 0.5 * i + 10 * Math.Sin(2 * Math.PI * i / 12.0);
         var ts = new Vector<double>(data);
-        var decomp = new AdditiveDecomposition<double>(ts, AdditiveDecompositionAlgorithmType.STL);
+        var decomp = new AdditiveDecomposition<double>(ts, new AdditiveDecompositionOptions<double> { Algorithm = AdditiveDecompositionAlgorithmType.STL });
         var trend = decomp.GetComponentAsVector(DecompositionComponentType.Trend);
 
         // Check second differences are small (smoothness measure)
@@ -773,43 +677,6 @@ public class TimeSeriesDecompositionDeepMathIntegrationTests
     #region Multiplicative Decomposition
 
     [Fact(Timeout = 120000)]
-    public async Task Multiplicative_GeometricMA_MultiplicativeIdentity()
-    {
-        // Original = Trend * Seasonal * Residual
-        var data = new double[24];
-        for (int i = 0; i < 24; i++)
-            data[i] = (50 + 0.5 * i) * (1 + 0.2 * Math.Sin(2 * Math.PI * i / 12.0));
-        var ts = new Vector<double>(data);
-        var decomp = new MultiplicativeDecomposition<double>(ts);
-
-        var trend = decomp.GetComponentAsVector(DecompositionComponentType.Trend);
-        var seasonal = decomp.GetComponentAsVector(DecompositionComponentType.Seasonal);
-        var residual = decomp.GetComponentAsVector(DecompositionComponentType.Residual);
-
-        for (int i = 0; i < ts.Length; i++)
-        {
-            double reconstructed = trend[i] * seasonal[i] * residual[i];
-            Assert.Equal(data[i], reconstructed, LooseTolerance);
-        }
-    }
-
-    [Fact(Timeout = 120000)]
-    public async Task Multiplicative_ConstantSeries_TrendEqualsConstant()
-    {
-        var data = new double[24];
-        for (int i = 0; i < 24; i++) data[i] = 10.0;
-        var ts = new Vector<double>(data);
-        var decomp = new MultiplicativeDecomposition<double>(ts);
-        var trend = decomp.GetComponentAsVector(DecompositionComponentType.Trend);
-
-        // Geometric mean of constants = the constant
-        for (int i = 0; i < 24; i++)
-        {
-            Assert.Equal(10.0, trend[i], LooseTolerance);
-        }
-    }
-
-    [Fact(Timeout = 120000)]
     public async Task Multiplicative_ConstantSeries_SeasonalIsOne()
     {
         var data = new double[24];
@@ -826,24 +693,6 @@ public class TimeSeriesDecompositionDeepMathIntegrationTests
     }
 
     [Fact(Timeout = 120000)]
-    public async Task Multiplicative_GeometricMeanTrend_HandCalculated()
-    {
-        // For interior point i with full window: geometric mean = (product of window values)^(1/count)
-        // With period=12, halfWindow=6. At i=6, window = [0..12], count=13
-        var data = new double[24];
-        for (int i = 0; i < 24; i++) data[i] = 10.0 + i; // 10,11,...,33
-        var ts = new Vector<double>(data);
-        var decomp = new MultiplicativeDecomposition<double>(ts);
-        var trend = decomp.GetComponentAsVector(DecompositionComponentType.Trend);
-
-        // At i=6: window = [0..12] = {10,11,12,13,14,15,16,17,18,19,20,21,22}, count=13
-        double product = 1.0;
-        for (int j = 0; j <= 12; j++) product *= data[j];
-        double expectedTrend6 = Math.Pow(product, 1.0 / 13.0);
-        Assert.Equal(expectedTrend6, trend[6], LooseTolerance);
-    }
-
-    [Fact(Timeout = 120000)]
     public async Task Multiplicative_ExponentialSmoothing_MultiplicativeIdentity()
     {
         var data = new double[24];
@@ -851,7 +700,7 @@ public class TimeSeriesDecompositionDeepMathIntegrationTests
             data[i] = (50 + 0.5 * i) * (1 + 0.2 * Math.Sin(2 * Math.PI * i / 12.0));
         var ts = new Vector<double>(data);
         var decomp = new MultiplicativeDecomposition<double>(ts,
-            MultiplicativeAlgorithmType.MultiplicativeExponentialSmoothing);
+            new MultiplicativeDecompositionOptions<double> { Algorithm = MultiplicativeAlgorithmType.MultiplicativeExponentialSmoothing });
 
         var trend = decomp.GetComponentAsVector(DecompositionComponentType.Trend);
         var seasonal = decomp.GetComponentAsVector(DecompositionComponentType.Seasonal);
@@ -862,28 +711,6 @@ public class TimeSeriesDecompositionDeepMathIntegrationTests
             double reconstructed = trend[i] * seasonal[i] * residual[i];
             Assert.Equal(data[i], reconstructed, LooseTolerance);
         }
-    }
-
-    #endregion
-
-    #region TriCube Weight Function
-
-    [Fact(Timeout = 120000)]
-    public async Task TriCube_IsZeroOutsideUnitInterval()
-    {
-        // The TriCube function in the code: if x > 1, return 0; else (1-x)^3
-        // We test this indirectly through the additive decomposition smoothing behavior
-        // For a sharp spike, the trend should not extend beyond the window radius
-        var data = new double[24];
-        for (int i = 0; i < 24; i++) data[i] = 10.0;
-        data[12] = 100.0; // sharp spike
-        var ts = new Vector<double>(data);
-        var decomp = new AdditiveDecomposition<double>(ts, AdditiveDecompositionAlgorithmType.MovingAverage);
-        var trend = decomp.GetComponentAsVector(DecompositionComponentType.Trend);
-
-        // Points far from the spike should be close to 10
-        Assert.Equal(10.0, trend[0], 1.0);
-        Assert.Equal(10.0, trend[1], 1.0);
     }
 
     #endregion
@@ -942,7 +769,7 @@ public class TimeSeriesDecompositionDeepMathIntegrationTests
 
         foreach (var algo in algorithms)
         {
-            var decomp = new AdditiveDecomposition<double>(ts, algo);
+            var decomp = new AdditiveDecomposition<double>(ts, new AdditiveDecompositionOptions<double> { Algorithm = algo });
 
             Assert.True(decomp.HasComponent(DecompositionComponentType.Trend),
                 $"{algo} should produce Trend");
@@ -955,8 +782,9 @@ public class TimeSeriesDecompositionDeepMathIntegrationTests
             var seasonal = decomp.GetComponentAsVector(DecompositionComponentType.Seasonal);
             var residual = decomp.GetComponentAsVector(DecompositionComponentType.Residual);
 
-            // Additive identity
-            for (int i = 0; i < ts.Length; i++)
+            // Additive identity; the moving average has no trend in the first and last half cycle.
+            int ends = algo == AdditiveDecompositionAlgorithmType.MovingAverage ? 6 : 0;
+            for (int i = ends; i < ts.Length - ends; i++)
             {
                 Assert.Equal(data[i], trend[i] + seasonal[i] + residual[i], Tolerance);
             }
@@ -993,46 +821,6 @@ public class TimeSeriesDecompositionDeepMathIntegrationTests
     #region Edge Cases
 
     [Fact(Timeout = 120000)]
-    public async Task Additive_MovingAverage_EdgePoints_UseReducedWindow()
-    {
-        // At i=0: window=[0, min(n-1, 3)] = [0,3], so uses 4 elements
-        var data = new double[] { 100, 200, 300, 400, 500, 600, 700, 800, 900, 1000,
-                                  1100, 1200, 1300, 1400, 1500, 1600, 1700, 1800, 1900, 2000,
-                                  2100, 2200, 2300, 2400 };
-        var ts = new Vector<double>(data);
-        var decomp = new AdditiveDecomposition<double>(ts, AdditiveDecompositionAlgorithmType.MovingAverage);
-        var trend = decomp.GetComponentAsVector(DecompositionComponentType.Trend);
-
-        // i=0: window [0,3], avg = (100+200+300+400)/4 = 250
-        Assert.Equal(250.0, trend[0], Tolerance);
-
-        // i=1: window [0,4], avg = (100+200+300+400+500)/5 = 300
-        Assert.Equal(300.0, trend[1], Tolerance);
-
-        // i=2: window [0,5], avg = (100+200+300+400+500+600)/6 = 350
-        Assert.Equal(350.0, trend[2], Tolerance);
-    }
-
-    [Fact(Timeout = 120000)]
-    public async Task Additive_MovingAverage_SymmetricData_TrendIsSymmetric()
-    {
-        // Symmetric data: palindromic pattern repeating
-        var data = new double[] { 10, 20, 30, 20, 10, 20, 30, 20, 10, 20, 30, 20,
-                                  10, 20, 30, 20, 10, 20, 30, 20, 10, 20, 30, 20 };
-        var ts = new Vector<double>(data);
-        var decomp = new AdditiveDecomposition<double>(ts, AdditiveDecompositionAlgorithmType.MovingAverage);
-        var trend = decomp.GetComponentAsVector(DecompositionComponentType.Trend);
-
-        // For interior points with symmetric data, the mean of the data is 20
-        // The trend at center points should approximate 20
-        double mean = data.Average();
-        for (int i = 5; i < 19; i++)
-        {
-            Assert.Equal(mean, trend[i], 5.0);
-        }
-    }
-
-    [Fact(Timeout = 120000)]
     public async Task HP_MatrixMethod_QuadraticData_TrendCapturesQuadratic()
     {
         // Quadratic: y = i^2. Second differences are constant (=2), so penalty is 4*lambda*(n-2)
@@ -1059,8 +847,8 @@ public class TimeSeriesDecompositionDeepMathIntegrationTests
         for (int i = 0; i < n; i++) data[i] = 50 + i;
         var ts = new Vector<double>(data);
 
-        var decomp1 = new AdditiveDecomposition<double>(ts, AdditiveDecompositionAlgorithmType.MovingAverage);
-        var decomp2 = new AdditiveDecomposition<double>(ts, AdditiveDecompositionAlgorithmType.ExponentialSmoothing);
+        var decomp1 = new AdditiveDecomposition<double>(ts, new AdditiveDecompositionOptions<double> { Algorithm = AdditiveDecompositionAlgorithmType.MovingAverage });
+        var decomp2 = new AdditiveDecomposition<double>(ts, new AdditiveDecompositionOptions<double> { Algorithm = AdditiveDecompositionAlgorithmType.ExponentialSmoothing });
         var decomp3 = new HodrickPrescottDecomposition<double>(ts, lambda: 1600);
 
         foreach (var d in new TimeSeriesDecompositionBase<double>[] { decomp1, decomp2, decomp3 })

@@ -63,10 +63,10 @@ public sealed class TimeSeriesDecompositionReport<T>
     /// </summary>
     public bool ResidualHasStructure { get; init; }
 
-    /// <summary>Root-mean-square error of the additive reconstruction (trend + seasonal + residual) versus the series.</summary>
+    /// <summary>Root-mean-square error of the reconstruction (trend + seasonal + residual, or their product for a multiplicative method) versus the series.</summary>
     public double ReconstructionError { get; init; }
 
-    /// <summary>Whether an additive reconstruction was computable (trend and residual components were present).</summary>
+    /// <summary>Whether a reconstruction was computable (trend and residual components were present).</summary>
     public bool ReconstructionAvailable { get; init; }
 
     /// <summary>The number of tail points held out for the forecasting-value comparison.</summary>

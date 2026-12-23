@@ -1,5 +1,6 @@
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
+using AiDotNet.TimeSeries;
 
 namespace AiDotNet.DecompositionMethods.TimeSeriesDecomposition;
 
@@ -23,114 +24,61 @@ namespace AiDotNet.DecompositionMethods.TimeSeriesDecomposition;
 [ResearchPaper("Time Series Analysis: Forecasting and Control", "https://doi.org/10.1002/9781118619193")]
 public class MultiplicativeDecomposition<T> : TimeSeriesDecompositionBase<T>
 {
-    private readonly MultiplicativeAlgorithmType _algorithm;
-    private readonly int _seasonalPeriod;
+    private readonly MultiplicativeDecompositionOptions<T> _options;
 
     /// <summary>
-    /// Initializes a new instance of the <see cref="MultiplicativeDecomposition{T}"/> class.
+    /// Decomposes a series.
     /// </summary>
-    /// <param name="timeSeries">The time series data to decompose.</param>
-    /// <param name="algorithm">The algorithm to use for decomposition.</param>
-    /// <param name="seasonalPeriod">The number of observations in one seasonal cycle (e.g., 12 for monthly data with yearly seasonality).</param>
-    public MultiplicativeDecomposition(Vector<T> timeSeries, MultiplicativeAlgorithmType algorithm = MultiplicativeAlgorithmType.GeometricMovingAverage, int seasonalPeriod = 12)
+    /// <param name="timeSeries">The series. It must be complete, positive, and cover at least two seasonal cycles.</param>
+    /// <param name="options">The settings. Null uses the defaults, for monthly data.</param>
+    /// <exception cref="ArgumentException">A setting does not fit the series, or a value is missing, infinite, zero or negative.</exception>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> The decomposition is ready when the object is created. A seasonal value of 1.2 means 20% above
+    /// the trend. With the default settings the trend and the residual are NaN for the first and last half cycle;
+    /// <see cref="MultiplicativeDecompositionOptions{T}.ExtrapolateTrend"/> fills them.</para>
+    /// </remarks>
+    public MultiplicativeDecomposition(Vector<T> timeSeries, MultiplicativeDecompositionOptions<T>? options = null)
         : base(timeSeries)
     {
-        _algorithm = algorithm;
-        _seasonalPeriod = seasonalPeriod;
+        _options = options is null ? new MultiplicativeDecompositionOptions<T>() : new MultiplicativeDecompositionOptions<T>(options);
+        _options.Validate();
         Decompose();
     }
+
+    internal override ITimeSeriesDecomposition<T> OnSeries(Vector<T> series) => new MultiplicativeDecomposition<T>(series, _options);
+
+    internal override bool IsMultiplicative => true;
 
     /// <summary>
     /// Performs the time series decomposition using the selected algorithm.
     /// </summary>
     protected override void Decompose()
     {
-        switch (_algorithm)
+        double[] series = CompleteSeries(_options.SeasonalPeriod);
+        int low = Array.FindIndex(series, value => value <= 0.0);
+        if (low >= 0)
         {
-            case MultiplicativeAlgorithmType.GeometricMovingAverage:
-                DecomposeGeometricMovingAverage();
+            throw new ArgumentException(
+                $"A multiplicative decomposition needs positive values, but the value at index {low} is {series[low]}. Use AdditiveDecomposition for this series.");
+        }
+
+        switch (_options.Algorithm)
+        {
+            case MultiplicativeAlgorithmType.MovingAverage:
+                (double[] trend, double[] seasonal, double[] residual) = MovingAverageDecomposition.Split(
+                    series, _options.SeasonalPeriod, _options.Filter is { } filter ? ArimaEstimation.ToDoubles(filter) : null,
+                    _options.TwoSided, _options.ExtrapolateTrend, multiplicative: true);
+                AddComponents(trend, seasonal, residual);
                 break;
             case MultiplicativeAlgorithmType.MultiplicativeExponentialSmoothing:
                 DecomposeMultiplicativeExponentialSmoothing();
                 break;
             case MultiplicativeAlgorithmType.LogTransformedSTL:
-                DecomposeLogTransformedSTL();
+                DecomposeLogTransformedSTL(series);
                 break;
             default:
                 throw new ArgumentException("Unsupported Multiplicative decomposition algorithm.");
         }
-    }
-
-    /// <summary>
-    /// Decomposes the time series using a geometric moving average approach.
-    /// </summary>
-    /// <remarks>
-    /// <b>For Beginners:</b> This method extracts the trend by calculating the geometric mean (multiplying values 
-    /// and taking the nth root) of data points within a moving window. The geometric mean is used instead 
-    /// of the arithmetic mean (simple average) because we're working with multiplicative relationships.
-    /// Think of it like calculating compound growth rates rather than simple averages.
-    /// </remarks>
-    private void DecomposeGeometricMovingAverage()
-    {
-        int n = TimeSeries.Length;
-        if (n == 0)
-        {
-            AddComponent(DecompositionComponentType.Trend, new Vector<T>(0));
-            AddComponent(DecompositionComponentType.Seasonal, new Vector<T>(0));
-            AddComponent(DecompositionComponentType.Residual, new Vector<T>(0));
-            return;
-        }
-
-        // Calculate trend using geometric moving average: (prod of the window)^(1 / count), with
-        // the window product expressed as sign * exp(sum log|x|) so it reduces to window sums.
-        int halfWindow = _seasonalPeriod / 2;
-        var x = Tensor<T>.FromVector(TimeSeries);
-        var logMagnitude = Engine.TensorLog(Engine.TensorAbs(x));
-        var isNegative = Engine.TensorLessThan(x, NumOps.Zero);
-        var isZero = Engine.TensorEquals(x, NumOps.Zero);
-        var window = BoxKernel(halfWindow);
-
-        var logSum = WindowSums(logMagnitude, window);
-        var negativeCount = WindowSums(isNegative, window);
-        var zeroCount = WindowSums(isZero, window);
-        var count = WindowSums(Engine.TensorOnesLike(x), window);
-
-        // A zero factor gives 0; a negative product has no real root (NaN, as Power gives);
-        // otherwise exp(mean log|x|).
-        var geometricMean = Engine.TensorExp(DivideElementwise(logSum, count));
-        var oddNegatives = Engine.TensorRemainder(negativeCount, Engine.TensorFullLike(negativeCount, NumOps.FromDouble(2)));
-        var trendTensor = Engine.TensorWhere(
-            Engine.TensorGreaterThan(oddNegatives, NumOps.FromDouble(0.5)),
-            Engine.TensorFullLike(x, NumOps.FromDouble(double.NaN)),
-            geometricMean);
-        trendTensor = Engine.TensorWhere(
-            Engine.TensorGreaterThan(zeroCount, NumOps.FromDouble(0.5)), Engine.TensorZerosLike(x), trendTensor);
-        Vector<T> trend = trendTensor.ToVector();
-
-        // Calculate seasonal component
-        var seasonalTensor = DivideElementwise(x, trendTensor);
-
-        // Normalize seasonal component by the mean of its phase
-        Vector<T> averageSeasonal = PhaseMeans(seasonalTensor.ToVector(), _seasonalPeriod);
-        var phaseAverage = Tensor<T>.FromVector(RepeatPeriodic(averageSeasonal, n));
-        seasonalTensor = DivideElementwise(seasonalTensor, phaseAverage);
-        Vector<T> seasonal = seasonalTensor.ToVector();
-
-        // Calculate residual
-        Vector<T> residual = DivideElementwise(x, Engine.TensorMultiply(trendTensor, seasonalTensor)).ToVector();
-
-        AddComponent(DecompositionComponentType.Trend, trend);
-        AddComponent(DecompositionComponentType.Seasonal, seasonal);
-        AddComponent(DecompositionComponentType.Residual, residual);
-    }
-
-    /// <summary>Sums of <paramref name="values"/> over the centred, series-truncated window of <paramref name="kernel"/>.</summary>
-    private Tensor<T> WindowSums(Tensor<T> values, Tensor<T> kernel)
-    {
-        int n = values.Length;
-        int width = kernel.Length;
-        var sums = Engine.Conv1D(values.Reshape(new[] { 1, 1, n }), kernel.Reshape(new[] { 1, 1, width }), 1, width / 2);
-        return sums.Reshape(new[] { n });
     }
 
     /// <summary>
@@ -157,8 +105,8 @@ public class MultiplicativeDecomposition<T> : TimeSeriesDecompositionBase<T>
         T trendComponent = NumOps.One;
 
         // Use a separate rotating buffer for seasonal factors
-        T[] seasonalFactors = new T[_seasonalPeriod];
-        for (int i = 0; i < _seasonalPeriod; i++)
+        T[] seasonalFactors = new T[_options.SeasonalPeriod];
+        for (int i = 0; i < _options.SeasonalPeriod; i++)
         {
             seasonalFactors[i] = NumOps.Divide(TimeSeries[i], level);
         }
@@ -168,7 +116,7 @@ public class MultiplicativeDecomposition<T> : TimeSeriesDecompositionBase<T>
             T value = TimeSeries[t];
             T lastLevel = level;
             T lastTrend = trendComponent;
-            T lastSeasonal = seasonalFactors[t % _seasonalPeriod];
+            T lastSeasonal = seasonalFactors[t % _options.SeasonalPeriod];
 
             // Update level
             level = NumOps.Add(
@@ -183,14 +131,14 @@ public class MultiplicativeDecomposition<T> : TimeSeriesDecompositionBase<T>
             );
 
             // Update seasonal factor
-            seasonalFactors[t % _seasonalPeriod] = NumOps.Add(
+            seasonalFactors[t % _options.SeasonalPeriod] = NumOps.Add(
                 NumOps.Multiply(gamma, NumOps.Divide(value, level)),
                 NumOps.Multiply(NumOps.Subtract(NumOps.One, gamma), lastSeasonal)
             );
 
             // Store per-timestep seasonal for correct reconstruction: data = trend * seasonal * residual
             trend[t] = NumOps.Multiply(level, trendComponent);
-            seasonal[t] = seasonalFactors[t % _seasonalPeriod];
+            seasonal[t] = seasonalFactors[t % _options.SeasonalPeriod];
             residual[t] = NumOps.Divide(value, NumOps.Multiply(trend[t], seasonal[t]));
         }
 
@@ -210,39 +158,14 @@ public class MultiplicativeDecomposition<T> : TimeSeriesDecompositionBase<T>
     /// overlapping chunks. After decomposition, we transform the components back to the original scale using 
     /// the exponential function (the opposite of logarithm).
     /// </remarks>
-    private void DecomposeLogTransformedSTL()
+    private void DecomposeLogTransformedSTL(double[] series)
     {
-        int n = TimeSeries.Length;
-
-        // Log transform the time series
-        Vector<T> logTimeSeries = Engine.TensorLog(Tensor<T>.FromVector(TimeSeries)).ToVector();
-
-        // Perform STL decomposition on log-transformed data
-        var stlOptions = new STLDecompositionOptions<T>
-        {
-            SeasonalPeriod = _seasonalPeriod,
-            RobustIterations = 1,
-            InnerLoopPasses = 2,
-            SeasonalDegree = 1,
-            TrendDegree = 1,
-            SeasonalJump = 1,
-            TrendJump = 1,
-        };
-
-        var stlDecomposition = new STLDecomposition<T>(stlOptions);
-        stlDecomposition.Train(new Matrix<T>(n, 1), logTimeSeries);
-
-        Vector<T> logTrend = stlDecomposition.GetTrend();
-        Vector<T> logSeasonal = stlDecomposition.GetSeasonal();
-        Vector<T> logResidual = stlDecomposition.GetResidual();
-
-        // Transform components back to original scale
-        Vector<T> trend = Engine.TensorExp(Tensor<T>.FromVector(logTrend)).ToVector();
-        Vector<T> seasonal = Engine.TensorExp(Tensor<T>.FromVector(logSeasonal)).ToVector();
-        Vector<T> residual = Engine.TensorExp(Tensor<T>.FromVector(logResidual)).ToVector();
-
-        AddComponent(DecompositionComponentType.Trend, trend);
-        AddComponent(DecompositionComponentType.Seasonal, seasonal);
-        AddComponent(DecompositionComponentType.Residual, residual);
+        double[] logs = Array.ConvertAll(series, Math.Log);
+        var model = new STLDecomposition<double>(new STLDecompositionOptions<double> { SeasonalPeriod = _options.SeasonalPeriod });
+        model.Train(new Matrix<double>(logs.Length, 1), new Vector<double>(logs));
+        AddComponents(
+            Array.ConvertAll(model.GetTrend().ToArray(), Math.Exp),
+            Array.ConvertAll(model.GetSeasonal().ToArray(), Math.Exp),
+            Array.ConvertAll(model.GetResidual().ToArray(), Math.Exp));
     }
 }

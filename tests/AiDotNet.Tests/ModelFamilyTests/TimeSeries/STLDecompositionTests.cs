@@ -112,7 +112,7 @@ public class STLDecompositionTests : TimeSeriesModelTestBase
             .SetValue(cancelled, source.Token);
         typeof(STLDecomposition<double>)
             .GetMethod("RunCleveland", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!
-            .Invoke(cancelled, new object[] { y, 3 });
+            .Invoke(cancelled, new object[] { y, true });
 
         Xunit.Assert.Equal(onePass.GetTrend().ToArray(), cancelled.GetTrend().ToArray());
         Xunit.Assert.Equal(onePass.GetSeasonal().ToArray(), cancelled.GetSeasonal().ToArray());

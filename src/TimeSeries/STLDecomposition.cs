@@ -87,60 +87,28 @@ public partial class STLDecomposition<T> : TimeSeriesModelBase<T>
         _residual = Vector<T>.Empty();
     }
 
-    /// <summary>
-    /// Performs the standard STL decomposition algorithm.
-    /// </summary>
-    /// <param name="y">The time series data to decompose.</param>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b>
-    /// The standard STL algorithm works in several steps:
-    /// 
-    /// 1. First, it removes any existing trend estimate from the data
-    /// 2. Then it extracts seasonal patterns by looking at values from the same time in different cycles
-    /// 3. It smooths these seasonal patterns to make them more consistent
-    /// 4. It removes the seasonal component from the original data
-    /// 5. It estimates the trend from this deseasonalized data
-    /// 6. Finally, it calculates residuals by subtracting both trend and seasonal components from the original data
-    /// 
-    /// This approach is effective for most time series with clear seasonal patterns.
-    /// </para>
-    /// </remarks>
-    private void PerformStandardSTL(Vector<T> y)
-    {
-        RunCleveland(y, robustPasses: 0);
-    }
-
-    private void PerformRobustSTL(Vector<T> y)
-    {
-        RunCleveland(y, robustPasses: _stlOptions.RobustIterations);
-    }
-
     // ---------------------------------------------------------------------------------------------------------
     // Cleveland, Cleveland, McRae and Terpenning (1990), as in their Fortran (netlib stl) and statsmodels' STL:
     // an inner loop of cycle-subseries loess, a low-pass filter of the smoothed subseries, and loess of the
     // deseasonalised series, run `InnerLoopPasses` times; an outer loop re-runs it with bisquare robustness
-    // weights from the residuals. Windows are made odd and at least 3 (the Fortran's rule); the low-pass loess is
-    // local-linear with jump 1 (statsmodels' defaults).
+    // weights from the residuals. Windows are made odd and at least 3 (the Fortran's rule). A setting left null follows
+    // statsmodels: 2 inner and 15 outer passes for a robust fit, 5 and 0 otherwise.
     // ---------------------------------------------------------------------------------------------------------
 
-    private void RunCleveland(Vector<T> series, int robustPasses)
+    private void RunCleveland(Vector<T> series, bool robust)
     {
+        int robustPasses = _stlOptions.RobustIterations ?? (robust ? 15 : 0);
         double[] y = ArimaEstimation.ToDoubles(series);
         int n = y.Length;
         // A period below two (SeasonalPeriod = 0 means no seasonality) has no cycle to smooth: the seasonal
         // component stays zero and the trend is the loess of the series itself.
         bool hasSeason = _stlOptions.SeasonalPeriod >= 2;
         int np = Math.Max(2, _stlOptions.SeasonalPeriod);
-        // A window of zero is the reference's: the smallest odd number of points at or above 1.5 periods, corrected for the
-        // seasonal window, for the trend, and above one period for the low-pass filter.
-        int ns = OddWindow(_stlOptions.SeasonalLoessWindow);
-        int nt = OddWindow(_stlOptions.TrendLoessWindow > 0 ? _stlOptions.TrendLoessWindow : (int)Math.Ceiling(1.5 * np / (1.0 - 1.5 / ns)));
-        int nl = OddWindow(_stlOptions.LowPassFilterWindowSize > 0 ? _stlOptions.LowPassFilterWindowSize : np + 1);
+        (int ns, int nt, int nl) = Windows();
         int isdeg = _stlOptions.SeasonalDegree, itdeg = _stlOptions.TrendDegree;
-        int nsjump = Math.Max(1, _stlOptions.SeasonalJump), ntjump = Math.Max(1, _stlOptions.TrendJump);
+        int nsjump = _stlOptions.SeasonalJump, ntjump = _stlOptions.TrendJump;
         // Without a seasonal component every further inner pass would refit the same trend to the same values.
-        int inner = !hasSeason ? 1 : _stlOptions.InnerLoopPasses > 0 ? _stlOptions.InnerLoopPasses : robustPasses > 0 ? 2 : 5;
+        int inner = !hasSeason ? 1 : _stlOptions.InnerLoopPasses ?? (robust ? 2 : 5);
         var cancellation = TrainingCancellationToken;
 
         var trend = new double[n];
@@ -166,7 +134,7 @@ public partial class STLDecomposition<T> : TimeSeriesModelBase<T>
                 for (int i = 0; i < n; i++) detrended[i] = y[i] - trend[i];
                 double[] cycle = CycleSubseriesLoess(detrended, np, ns, isdeg, nsjump, userw, rw);
                 double[] lowPass = LoessFit(
-                    MovingAverageValid(MovingAverageValid(MovingAverageValid(cycle, np), np), 3), nl, 1, 1, false, rw);
+                    MovingAverageValid(MovingAverageValid(MovingAverageValid(cycle, np), np), 3), nl, _stlOptions.LowPassDegree, _stlOptions.LowPassJump, false, rw);
                 var deseasonalised = new double[n];
                 for (int i = 0; i < n; i++)
                 {
@@ -190,6 +158,17 @@ public partial class STLDecomposition<T> : TimeSeriesModelBase<T>
         _trend = ArimaEstimation.ToVector<T>(trend);
         _seasonal = ArimaEstimation.ToVector<T>(season);
         _residual = ArimaEstimation.ToVector<T>(residual);
+    }
+
+    /// <summary>The seasonal, trend and low-pass windows in use. By default the trend spans the smallest odd number of points
+    /// at or above 1.5 periods, corrected for the seasonal window, and the low-pass filter the smallest above one period.</summary>
+    private (int Seasonal, int Trend, int LowPass) Windows()
+    {
+        int period = Math.Max(2, _stlOptions.SeasonalPeriod);
+        int seasonal = OddWindow(_stlOptions.SeasonalLoessWindow);
+        return (seasonal,
+            OddWindow(_stlOptions.TrendLoessWindow ?? (int)Math.Ceiling(1.5 * period / (1.0 - 1.5 / seasonal))),
+            OddWindow(_stlOptions.LowPassFilterWindowSize ?? period + 1));
     }
 
     private static int OddWindow(int window)
@@ -430,192 +409,6 @@ public partial class STLDecomposition<T> : TimeSeriesModelBase<T>
         }
 
         return rw;
-    }
-
-    /// <summary>
-    /// Performs a faster version of the STL decomposition algorithm.
-    /// </summary>
-    /// <param name="y">The time series data to decompose.</param>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b>
-    /// The fast STL algorithm is a simplified version that trades some precision for speed.
-    /// It's particularly useful for very large datasets where the standard algorithm might be too slow.
-    /// 
-    /// It works by:
-    /// 1. Estimating the trend using a simple moving average
-    /// 2. Removing this trend to find seasonal patterns
-    /// 3. Averaging values from the same season across different cycles
-    /// 4. Smoothing these seasonal patterns
-    /// 5. Removing the seasonal component and re-estimating the trend
-    /// 6. Calculating residuals and normalizing the seasonal component
-    /// 
-    /// While not as precise as the standard algorithm, it often provides good results much faster.
-    /// </para>
-    /// </remarks>
-    private void PerformFastSTL(Vector<T> y)
-    {
-        int n = y.Length;
-        int period = _stlOptions.SeasonalPeriod;
-        int trendWindow = _stlOptions.TrendWindowSize;
-        int seasonalWindow = _stlOptions.SeasonalLoessWindow;
-
-        // Step 1: Initial Trend Estimation (using moving average)
-        _trend = MovingAverage(y, trendWindow);
-
-        // Step 2: Detrending
-        Vector<T> detrended = SubtractVectors(y, _trend);
-
-        // Step 3: Initial Seasonal Estimation: every position gets the mean of its phase
-        var (phaseSums, phaseCounts) = TimeSeriesEngineOps<T>.PhaseSums(detrended, period);
-        _seasonal = phaseSums.Length > 0 && n > 0
-            ? TimeSeriesEngineOps<T>.RepeatPeriodic(
-                Engine.Divide(phaseSums.GetSubVector(0, Math.Min(period, n)), phaseCounts.GetSubVector(0, Math.Min(period, n))), n)
-            : new Vector<T>(n);
-
-        // Step 4: Seasonal Smoothing
-        _seasonal = SmoothSeasonal(_seasonal, period, seasonalWindow);
-
-        // Step 5: Seasonal Adjustment
-        Vector<T> seasonallyAdjusted = SubtractVectors(y, _seasonal);
-
-        // Step 6: Final Trend Estimation
-        _trend = MovingAverage(seasonallyAdjusted, trendWindow);
-
-        // Step 7: Calculation of Residuals
-        _residual = CalculateResiduals(y, _trend, _seasonal);
-
-        // Step 8: Normalize Seasonal Component
-        NormalizeSeasonal();
-    }
-
-    /// <summary>
-    /// Smooths the seasonal component by applying a moving average to each subseries.
-    /// </summary>
-    /// <param name="seasonal">The seasonal component to smooth.</param>
-    /// <param name="period">The seasonal period.</param>
-    /// <param name="window">The window size for smoothing.</param>
-    /// <returns>The smoothed seasonal component.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b>
-    /// This method makes the seasonal pattern more consistent by smoothing out irregularities.
-    /// It works by:
-    /// 1. Grouping values from the same position in each seasonal cycle (e.g., all Januaries together)
-    /// 2. Applying a moving average to each group
-    /// 3. Putting these smoothed values back in their original positions
-    /// 
-    /// This helps identify the true seasonal pattern by reducing random variations.
-    /// </para>
-    /// </remarks>
-    private Vector<T> SmoothSeasonal(Vector<T> seasonal, int period, int window)
-    {
-        // Moving average of each phase's subseries, written back to the phase positions
-        Vector<T> smoothed = new Vector<T>(seasonal.Length);
-        for (int i = 0; i < Math.Min(period, seasonal.Length); i++)
-        {
-            Vector<T> smoothedSubseries = MovingAverage(Engine.StridedGather(seasonal, i, period), window);
-            Engine.StridedScatter(smoothed, smoothedSubseries, i, period);
-        }
-
-        return smoothed;
-    }
-
-    /// <summary>
-    /// Normalizes the seasonal component to ensure it sums to zero, adjusting the trend accordingly.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b>
-    /// This method ensures that the seasonal component represents only the seasonal variations
-    /// by making it average to zero. Any overall level is moved to the trend component.
-    /// 
-    /// It's like making sure that seasonal adjustments don't change the overall average of the data.
-    /// For example, if we say summer increases sales by 20% and winter decreases them by 20%,
-    /// the average effect should be zero.
-    /// </para>
-    /// </remarks>
-    private void NormalizeSeasonal()
-    {
-        T seasonalMean = Engine.Sum(_seasonal);
-        seasonalMean = NumOps.Divide(seasonalMean, NumOps.FromDouble(_seasonal.Length));
-        _seasonal = _seasonal.Transform(s => NumOps.Subtract(s, seasonalMean));
-        _trend = _trend.Transform(t => NumOps.Add(t, seasonalMean));
-    }
-
-    /// <summary>
-    /// Calculates a moving average of the input data with the specified window size.
-    /// </summary>
-    /// <param name="data">The input data.</param>
-    /// <param name="windowSize">The window size for the moving average.</param>
-    /// <returns>The moving average of the input data.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b>
-    /// A moving average smooths out data by averaging each point with its neighbors.
-    /// For example, with a window size of 3, each point is replaced by the average of itself
-    /// and the points immediately before and after it.
-    /// 
-    /// This method handles edge cases (points near the beginning or end of the data)
-    /// by using smaller windows when necessary.
-    /// 
-    /// Moving averages help identify trends by reducing short-term fluctuations.
-    /// </para>
-    /// </remarks>
-    private Vector<T> MovingAverage(Vector<T> data, int windowSize)
-    {
-        int n = data.Length;
-        int effectiveWindow = Math.Min(windowSize, n);
-        if (n == 0)
-        {
-            return new Vector<T>(0);
-        }
-
-        if (effectiveWindow <= 0)
-        {
-            // No window: every average divides by a non-positive count and is invalid.
-            return Engine.Fill(n, NumOps.Divide(NumOps.Zero, NumOps.FromDouble(effectiveWindow)));
-        }
-
-        int half = effectiveWindow / 2;
-
-        // Edge positions (i < half or i >= n - half) average the available points of [i - half, i + half].
-        var padded = Vector<T>.Concatenate(new Vector<T>(half), data, new Vector<T>(half));
-        var edgeAverages = Engine.Divide(
-            TimeSeriesEngineOps<T>.WindowSums(padded, 2 * half + 1),
-            TimeSeriesEngineOps<T>.InRangeCounts(n, half));
-
-        // Interior positions average the full window of effectiveWindow points starting at i - half.
-        int interior = n - 2 * half;
-        var interiorAverages = Engine.Divide(
-            TimeSeriesEngineOps<T>.WindowSums(data, effectiveWindow).GetSubVector(0, interior),
-            NumOps.FromDouble(effectiveWindow));
-
-        return Vector<T>.Concatenate(
-            edgeAverages.GetSubVector(0, half), interiorAverages, edgeAverages.GetSubVector(n - half, half));
-    }
-
-    /// <summary>
-    /// Subtracts one vector from another element-wise.
-    /// </summary>
-    /// <param name="a">The first vector.</param>
-    /// <param name="b">The vector to subtract.</param>
-    /// <returns>The result of a - b.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b>
-    /// This method simply subtracts each element of the second vector from the corresponding element
-    /// of the first vector. For example, if a = [5, 10, 15] and b = [1, 2, 3], then the result
-    /// would be [4, 8, 12].
-    /// 
-    /// In the context of STL decomposition, this is used to remove components (like trend or seasonal)
-    /// from the original time series.
-    /// </para>
-    /// </remarks>
-    private Vector<T> SubtractVectors(Vector<T> a, Vector<T> b)
-    {
-        // VECTORIZED: Use Engine subtraction
-        return (Vector<T>)Engine.Subtract(a, b);
     }
 
     /// <summary>
@@ -949,7 +742,7 @@ public partial class STLDecomposition<T> : TimeSeriesModelBase<T>
     // residual there is far from the others, so a high season or a rising trend is not mistaken for one.
     private double[] WithoutOutliers(double[] series, OutlierDetectionMethod method)
     {
-        RunCleveland(ArimaEstimation.ToVector<T>(series), Math.Max(1, _stlOptions.RobustIterations));
+        RunCleveland(ArimaEstimation.ToVector<T>(series), robust: true);
         double[] trend = ArimaEstimation.ToDoubles(_trend), seasonal = ArimaEstimation.ToDoubles(_seasonal);
         int n = series.Length;
         double[] residual = series.Select((value, t) => value - trend[t] - seasonal[t]).ToArray();
@@ -983,15 +776,25 @@ public partial class STLDecomposition<T> : TimeSeriesModelBase<T>
     private void CheckOptions()
     {
         STLDecompositionOptions<T> o = _stlOptions;
-        if (o.SeasonalDegree is not (0 or 1) || o.TrendDegree is not (0 or 1))
+        if (o.SeasonalDegree is not (0 or 1) || o.TrendDegree is not (0 or 1) || o.LowPassDegree is not (0 or 1))
         {
-            throw new ArgumentException($"SeasonalDegree and TrendDegree must be 0 or 1, but are {o.SeasonalDegree} and {o.TrendDegree}.");
+            throw new ArgumentException($"SeasonalDegree, TrendDegree and LowPassDegree must be 0 or 1, but are {o.SeasonalDegree}, {o.TrendDegree} and {o.LowPassDegree}.");
         }
 
-        if (o.SeasonalPeriod < 0 || o.SeasonalLoessWindow < 0 || o.TrendLoessWindow < 0 || o.LowPassFilterWindowSize < 0
-            || o.InnerLoopPasses < 0 || o.RobustIterations < 0)
+        if (o.SeasonalPeriod < 0 || o.RobustIterations < 0)
         {
-            throw new ArgumentException("The seasonal period, the windows and the numbers of passes must not be negative.");
+            throw new ArgumentException($"SeasonalPeriod and RobustIterations must not be negative, but are {o.SeasonalPeriod} and {o.RobustIterations}.");
+        }
+
+        if (o.SeasonalLoessWindow < 1 || o.TrendLoessWindow < 1 || o.LowPassFilterWindowSize < 1 || o.InnerLoopPasses < 1)
+        {
+            throw new ArgumentException("SeasonalLoessWindow, TrendLoessWindow, LowPassFilterWindowSize and InnerLoopPasses must be positive. "
+                + "Leave the last three null to let the seasonal period decide.");
+        }
+
+        if (o.SeasonalJump < 1 || o.TrendJump < 1 || o.LowPassJump < 1)
+        {
+            throw new ArgumentException($"SeasonalJump, TrendJump and LowPassJump must be positive, but are {o.SeasonalJump}, {o.TrendJump} and {o.LowPassJump}.");
         }
 
         if (o.OutlierDetectionMethod is not null && !(o.ZScoreThreshold > 0.0 && o.IQRMultiplier > 0.0))
@@ -1208,6 +1011,8 @@ public partial class STLDecomposition<T> : TimeSeriesModelBase<T>
     /// </remarks>
     public override ModelMetadata<T> GetModelMetadata()
     {
+        (int seasonalWindow, int trendWindow, int lowPassWindow) = Windows();
+        bool robust = _stlOptions.AlgorithmType == STLAlgorithmType.Robust;
         var metadata = new ModelMetadata<T>
         {
             AdditionalInfo = new Dictionary<string, object>
@@ -1215,11 +1020,11 @@ public partial class STLDecomposition<T> : TimeSeriesModelBase<T>
                 // Include configuration options
                 { "AlgorithmType", _stlOptions.AlgorithmType },
                 { "SeasonalPeriod", _stlOptions.SeasonalPeriod },
-                { "TrendWindowSize", _stlOptions.TrendWindowSize },
-                { "SeasonalLoessWindow", _stlOptions.SeasonalLoessWindow },
-                { "TrendLoessWindow", _stlOptions.TrendLoessWindow },
-                { "LowPassFilterWindowSize", _stlOptions.LowPassFilterWindowSize },
-                { "RobustIterations", _stlOptions.RobustIterations },
+                { "SeasonalLoessWindow", seasonalWindow },
+                { "TrendLoessWindow", trendWindow },
+                { "LowPassFilterWindowSize", lowPassWindow },
+                { "InnerLoopPasses", _stlOptions.InnerLoopPasses ?? (robust ? 2 : 5) },
+                { "RobustIterations", _stlOptions.RobustIterations ?? (robust ? 15 : 0) },
                 { "DayOfWeekFactors", (double[])_dayOfWeekFactors.Clone() },
                 { "MonthOfYearFactors", (double[])_monthOfYearFactors.Clone() },
                 { "OutliersReplaced", _outliersReplaced },
@@ -1389,20 +1194,16 @@ public partial class STLDecomposition<T> : TimeSeriesModelBase<T>
         switch (_stlOptions.AlgorithmType)
         {
             case STLAlgorithmType.Standard:
-                PerformStandardSTL(fitted);
+                RunCleveland(fitted, robust: false);
                 break;
             case STLAlgorithmType.Robust:
-                PerformRobustSTL(fitted);
-                break;
-            case STLAlgorithmType.Fast:
-                PerformFastSTL(fitted);
+                RunCleveland(fitted, robust: true);
                 break;
             default:
                 throw new ArgumentException($"Unsupported STL algorithm type: {_stlOptions.AlgorithmType}.", nameof(_stlOptions.AlgorithmType));
         }
 
-        // STL's seasonal component is not constrained to sum to zero over the series (the Fast path centres its own). An
-        // outlier left out of the fit shows in the residual.
+        // STL's seasonal component is not constrained to sum to zero over the series. An outlier left out of the fit shows in the residual.
         _residual = CalculateResiduals(ArimaEstimation.ToVector<T>(series), _trend, _seasonal);
         if (_trend.Any(IsInvalidValue) || _seasonal.Any(IsInvalidValue) || _residual.Any(IsInvalidValue))
         {

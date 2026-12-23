@@ -60,6 +60,38 @@ public abstract class TimeSeriesDecompositionBase<T> : ITimeSeriesDecomposition<
     /// </summary>
     protected abstract void Decompose();
 
+    /// <summary>The same decomposition, with the same settings, of another series, or null when the class does not offer it.</summary>
+    internal virtual ITimeSeriesDecomposition<T>? OnSeries(Vector<T> series) => null;
+
+    /// <summary>Whether the components multiply to the series instead of adding up to it.</summary>
+    internal virtual bool IsMultiplicative => false;
+
+    /// <summary>The series in double precision, after checking that it has no missing or infinite value and covers two cycles.</summary>
+    private protected double[] CompleteSeries(int period)
+    {
+        double[] series = AiDotNet.TimeSeries.ArimaEstimation.ToDoubles(TimeSeries);
+        int bad = Array.FindIndex(series, value => double.IsNaN(value) || double.IsInfinity(value));
+        if (bad >= 0)
+        {
+            throw new ArgumentException($"The decomposition needs a complete series, but the value at index {bad} is missing or infinite.");
+        }
+
+        if (series.Length < 2 * period)
+        {
+            throw new ArgumentException($"The series must cover two seasonal cycles, {2 * period} observations, but has {series.Length}.");
+        }
+
+        return series;
+    }
+
+    /// <summary>Stores the three classical components.</summary>
+    private protected void AddComponents(double[] trend, double[] seasonal, double[] residual)
+    {
+        AddComponent(DecompositionComponentType.Trend, AiDotNet.TimeSeries.ArimaEstimation.ToVector<T>(trend));
+        AddComponent(DecompositionComponentType.Seasonal, AiDotNet.TimeSeries.ArimaEstimation.ToVector<T>(seasonal));
+        AddComponent(DecompositionComponentType.Residual, AiDotNet.TimeSeries.ArimaEstimation.ToVector<T>(residual));
+    }
+
     /// <summary>
     /// Returns all components extracted from the time series.
     /// </summary>

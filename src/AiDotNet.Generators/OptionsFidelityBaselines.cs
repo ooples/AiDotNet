@@ -1293,7 +1293,6 @@ internal static class OptionsFidelityBaselines
             "AiDotNet.Models.Options.SARSALambdaOptions<T>",
             "AiDotNet.Models.Options.SARSAOptions<T>",
             "AiDotNet.Models.Options.STGNNOptions<T>",
-            "AiDotNet.Models.Options.STLDecompositionOptions<T>",
             "AiDotNet.Models.Options.SVMOptions<T>",
             "AiDotNet.Models.Options.ScoreGradOptions<T>",
             "AiDotNet.Models.Options.SignatureInformedTransformerOptions<T>",

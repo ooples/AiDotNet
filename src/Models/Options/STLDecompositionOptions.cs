@@ -1,3 +1,5 @@
+using AiDotNet.Attributes;
+
 namespace AiDotNet.Models.Options;
 
 /// <summary>
@@ -59,7 +61,8 @@ public class STLDecompositionOptions<T> : TimeSeriesRegressionOptions<T>
         InnerLoopPasses = other.InnerLoopPasses;
         RobustIterations = other.RobustIterations;
         RobustWeightThreshold = other.RobustWeightThreshold;
-        TrendWindowSize = other.TrendWindowSize;
+        LowPassDegree = other.LowPassDegree;
+        LowPassJump = other.LowPassJump;
         SeasonalLoessWindow = other.SeasonalLoessWindow;
         LowPassFilterWindowSize = other.LowPassFilterWindowSize;
         TrendLoessWindow = other.TrendLoessWindow;
@@ -114,6 +117,7 @@ public class STLDecompositionOptions<T> : TimeSeriesRegressionOptions<T>
     /// over time, a value of 1 would better capture this evolution.
     /// </para>
     /// </remarks>
+    [PaperDefault(1, Source = "statsmodels 0.15.0, tsa.seasonal.STL: seasonal_deg=1")]
     public int SeasonalDegree { get; set; } = 1;
 
     /// <summary>
@@ -151,6 +155,7 @@ public class STLDecompositionOptions<T> : TimeSeriesRegressionOptions<T>
     /// and recoveries, a value of 1 would better capture these turning points.
     /// </para>
     /// </remarks>
+    [PaperDefault(1, Source = "statsmodels 0.15.0, tsa.seasonal.STL: trend_deg=1")]
     public int TrendDegree { get; set; } = 1;
 
     /// <summary>
@@ -189,6 +194,7 @@ public class STLDecompositionOptions<T> : TimeSeriesRegressionOptions<T>
     /// might significantly speed up computation with minimal loss in quality.
     /// </para>
     /// </remarks>
+    [PaperDefault(1, Source = "statsmodels 0.15.0, tsa.seasonal.STL: seasonal_jump=1")]
     public int SeasonalJump { get; set; } = 1;
 
     /// <summary>
@@ -227,27 +233,28 @@ public class STLDecompositionOptions<T> : TimeSeriesRegressionOptions<T>
     /// might significantly speed up computation with minimal loss in quality.
     /// </para>
     /// </remarks>
+    [PaperDefault(1, Source = "statsmodels 0.15.0, tsa.seasonal.STL: trend_jump=1")]
     public int TrendJump { get; set; } = 1;
 
     /// <summary>
     /// Gets or sets how often the seasonal and trend components are refined in turn before the residuals are looked at.
     /// </summary>
-    /// <value>The number of passes. The default, 0, is statsmodels' choice: 2 with robust passes and 5 without.</value>
+    /// <value>The number of passes. The default, null, is statsmodels' choice: 2 for the Robust algorithm and 5 for the Standard one.</value>
     /// <remarks>
     /// <para><b>For Beginners:</b> More passes settle the split between season and trend further, at the cost of time.
     /// The default is enough for nearly every series.</para>
     /// </remarks>
-    public int InnerLoopPasses { get; set; }
+    public int? InnerLoopPasses { get; set; }
 
     /// <summary>
-    /// Gets or sets how many robust passes the Robust algorithm makes.
+    /// Gets or sets how many robust passes are made after the first one.
     /// </summary>
-    /// <value>The number of passes, 15 by default as in statsmodels.</value>
+    /// <value>The number of passes. The default, null, is statsmodels' choice: 15 for the Robust algorithm and none for the Standard one.</value>
     /// <remarks>
     /// <para><b>For Beginners:</b> Each pass gives points with large residuals less weight in the next one, so that a
-    /// few odd values do not bend the trend or the season. The Standard and Fast algorithms make no robust passes.</para>
+    /// few odd values do not bend the trend or the season.</para>
     /// </remarks>
-    public int RobustIterations { get; set; } = 15;
+    public int? RobustIterations { get; set; }
 
     /// <summary>
     /// Gets or sets the smallest robustness weight that still counts; a point with a lower one gets the weight zero.
@@ -260,45 +267,6 @@ public class STLDecompositionOptions<T> : TimeSeriesRegressionOptions<T>
     public double RobustWeightThreshold { get; set; }
 
     /// <summary>
-    /// Gets or sets the window size for the trend component smoothing.
-    /// </summary>
-    /// <value>A positive integer, defaulting to 18 (1.5 times the default seasonal period).</value>
-    /// <remarks>
-    /// <para>
-    /// This property specifies the window size for smoothing the trend component. It determines how many consecutive 
-    /// data points are considered in each local regression for the trend. A larger window results in a smoother trend 
-    /// component, while a smaller window allows the trend to follow more local variations. The default value of 18 
-    /// (which is 1.5 times the default seasonal period of 12) provides a good balance for many applications with 
-    /// monthly data. For time series with different seasonal periods or different requirements for trend smoothness, 
-    /// this value might need adjustment. A common rule of thumb is to set this to 1.5 times the seasonal period, 
-    /// which is reflected in the default value.
-    /// </para>
-    /// <para><b>For Beginners:</b> This setting controls how many data points are used when smoothing the trend.
-    /// 
-    /// The trend window size determines:
-    /// - How many consecutive points are used in each local regression for the trend
-    /// - How smooth vs. responsive the trend component will be
-    /// 
-    /// The default value of 18 means:
-    /// - Each local regression for the trend uses 18 consecutive data points
-    /// - For monthly data, this spans 1.5 years, which is a good balance
-    /// 
-    /// Think of it like this:
-    /// - Larger values: Smoother trend that ignores short-term fluctuations
-    /// - Smaller values: More responsive trend that follows shorter-term changes
-    /// 
-    /// When to adjust this value:
-    /// - Increase it when you want a smoother long-term trend
-    /// - Decrease it when you want the trend to capture more medium-term changes
-    /// - A common rule of thumb is to set it to 1.5 times your seasonal period
-    /// 
-    /// For example, with quarterly data (seasonal period of 4), you might set this to 6,
-    /// while with daily data and weekly seasonality (period of 7), you might set it to 10-11.
-    /// </para>
-    /// </remarks>
-    public int TrendWindowSize { get; set; } = 18;
-
-    /// <summary>
     /// Gets or sets how many seasons the smoothing of the seasonal component spans.
     /// </summary>
     /// <value>The number of seasons, 7 by default as in statsmodels. An even number is raised by one, and the smallest is 3.</value>
@@ -306,61 +274,56 @@ public class STLDecompositionOptions<T> : TimeSeriesRegressionOptions<T>
     /// <para><b>For Beginners:</b> The values of one phase, such as all the Januaries, are smoothed over this many years. A
     /// small window lets the seasonal pattern change quickly; a large one keeps it nearly fixed.</para>
     /// </remarks>
+    [PaperDefault(7, Source = "statsmodels 0.15.0, tsa.seasonal.STL: seasonal=7")]
     public int SeasonalLoessWindow { get; set; } = 7;
 
     /// <summary>
     /// Gets or sets the window of the low-pass filter that keeps the trend out of the seasonal component.
     /// </summary>
-    /// <value>The number of points. The default, 0, is statsmodels' choice: the smallest odd number above the seasonal period.</value>
+    /// <value>The number of points. The default, null, is statsmodels' choice: the smallest odd number above the seasonal period.</value>
     /// <remarks>
     /// <para><b>For Beginners:</b> The default is right for nearly every series.</para>
     /// </remarks>
-    public int LowPassFilterWindowSize { get; set; }
+    public int? LowPassFilterWindowSize { get; set; }
 
     /// <summary>
     /// Gets or sets how many points the smoothing of the trend spans.
     /// </summary>
-    /// <value>The number of points. The default, 0, is statsmodels' choice: about 1.5 seasonal periods, a little more for a small seasonal window.</value>
+    /// <value>The number of points. The default, null, is statsmodels' choice: about 1.5 seasonal periods, a little more for a small seasonal window.</value>
     /// <remarks>
     /// <para><b>For Beginners:</b> A larger window gives a smoother trend; a smaller one follows the data more closely.</para>
     /// </remarks>
-    public int TrendLoessWindow { get; set; }
+    public int? TrendLoessWindow { get; set; }
 
     /// <summary>
-    /// Gets or sets the type of STL algorithm to use.
+    /// Gets or sets the degree of the local fits in the low-pass filter: 0 for a constant, 1 for a line.
     /// </summary>
-    /// <value>A value from the STLAlgorithmType enumeration, defaulting to STLAlgorithmType.Standard.</value>
+    /// <value>0 or 1, 1 by default as in statsmodels.</value>
     /// <remarks>
-    /// <para>
-    /// This property specifies which variant of the STL algorithm to use for the decomposition. Different variants 
-    /// might have different approaches to handling the seasonal and trend components, with trade-offs in terms of 
-    /// computational efficiency, flexibility, and robustness. The Standard algorithm (the default) is the classical 
-    /// STL approach as described in the original literature. Other options might include variants optimized for 
-    /// specific types of data or computational constraints. The choice of algorithm can affect both the quality of 
-    /// the decomposition and the computational resources required.
-    /// </para>
-    /// <para><b>For Beginners:</b> This setting selects which version of the STL algorithm to use.
-    /// 
-    /// Different algorithm types:
-    /// - Represent different implementations or variants of the STL method
-    /// - May have different trade-offs in terms of speed, accuracy, and flexibility
-    /// 
-    /// The default Standard algorithm:
-    /// - Implements the classical STL approach as described in the original research
-    /// - Works well for most applications
-    /// 
-    /// Other possible options might include:
-    /// - Faster variants that sacrifice some accuracy for speed
-    /// - More robust variants that handle unusual data better
-    /// - Specialized variants for specific types of time series
-    /// 
-    /// When to adjust this value:
-    /// - Keep the default for most applications
-    /// - Consider alternatives only if you have specific requirements or constraints
-    /// 
-    /// This is an advanced setting that most users won't need to change unless they
-    /// have specific knowledge about the different algorithm variants.
-    /// </para>
+    /// <para><b>For Beginners:</b> The low-pass filter keeps the trend out of the seasonal component. The default is right for
+    /// nearly every series.</para>
+    /// </remarks>
+    [PaperDefault(1, Source = "statsmodels 0.15.0, tsa.seasonal.STL: low_pass_deg=1")]
+    public int LowPassDegree { get; set; } = 1;
+
+    /// <summary>
+    /// Gets or sets the step size of the low-pass filter's smoothing.
+    /// </summary>
+    /// <value>A positive integer, 1 by default as in statsmodels.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> With 5, only every fifth point is smoothed and the points between are interpolated. Raise the
+    /// three jumps to about a tenth of their windows to decompose long series much faster.</para>
+    /// </remarks>
+    [PaperDefault(1, Source = "statsmodels 0.15.0, tsa.seasonal.STL: low_pass_jump=1")]
+    public int LowPassJump { get; set; } = 1;
+
+    /// <summary>
+    /// Gets or sets whether the fit is robust against outliers.
+    /// </summary>
+    /// <value>Standard by default, as in statsmodels (robust=False).</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> Choose Robust when the series has a few odd values that must not bend the trend or the season.
+    /// It takes longer. To make either choice faster on long series, raise the jumps.</para>
     /// </remarks>
     public STLAlgorithmType AlgorithmType { get; set; } = STLAlgorithmType.Standard;
 

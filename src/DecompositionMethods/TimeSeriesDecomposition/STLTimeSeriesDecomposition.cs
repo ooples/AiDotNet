@@ -30,21 +30,20 @@ namespace AiDotNet.DecompositionMethods.TimeSeriesDecomposition;
 public class STLTimeSeriesDecomposition<T> : TimeSeriesDecompositionBase<T>
 {
     private readonly STLDecompositionOptions<T> _options;
-    private readonly STLAlgorithmType _algorithmType;
 
     /// <summary>
     /// Initializes a new instance of the STL time series decomposition algorithm.
     /// </summary>
     /// <param name="timeSeries">The time series data to decompose.</param>
-    /// <param name="options">Configuration options for the STL algorithm.</param>
-    /// <param name="algorithmType">The STL algorithm to use. Standard, the default, leaves the choice to the AlgorithmType of the options.</param>
-    public STLTimeSeriesDecomposition(Vector<T> timeSeries, STLDecompositionOptions<T> options, STLAlgorithmType algorithmType = STLAlgorithmType.Standard)
+    /// <param name="options">The settings. Null uses the defaults, which are statsmodels' for monthly data.</param>
+    public STLTimeSeriesDecomposition(Vector<T> timeSeries, STLDecompositionOptions<T>? options = null)
         : base(timeSeries)
     {
-        _options = options;
-        _algorithmType = algorithmType;
+        _options = options is null ? new STLDecompositionOptions<T>() : new STLDecompositionOptions<T>(options);
         Decompose();
     }
+
+    internal override ITimeSeriesDecomposition<T> OnSeries(Vector<T> series) => new STLTimeSeriesDecomposition<T>(series, _options);
 
     /// <summary>
     /// Performs the STL decomposition on the time series data.
@@ -52,18 +51,12 @@ public class STLTimeSeriesDecomposition<T> : TimeSeriesDecompositionBase<T>
     /// <remarks>
     /// <para>
     /// <b>For Beginners:</b> This method takes your time series data and splits it into three parts:
-    /// trend, seasonal patterns, and residuals (unexplained variations). The algorithm type
-    /// determines how this splitting is done - Standard is balanced, Robust handles outliers better,
-    /// and Fast prioritizes speed over precision.
+    /// trend, seasonal patterns, and residuals (unexplained variations).
     /// </para>
     /// </remarks>
     protected override void Decompose()
     {
-        // The caller's options stay as they are.
-        var options = new STLDecompositionOptions<T>(_options);
-        if (_algorithmType != STLAlgorithmType.Standard) options.AlgorithmType = _algorithmType;
-
-        var stlDecomposition = new STLDecomposition<T>(options);
+        var stlDecomposition = new STLDecomposition<T>(_options);
         stlDecomposition.Train(new Matrix<T>(TimeSeries.Length, 1), TimeSeries);
 
         Vector<T> trend = stlDecomposition.GetTrend();
