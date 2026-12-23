@@ -1161,7 +1161,23 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         {
             if (!_staged.IsStagedActive || _staged.Count == 0)
             {
-                AbortStep();
+                try
+                {
+                    // An optimizer that reads a missing gradient as zero also steps when no parameter has one.
+                    if (_staged.IsStagedActive && _owner.StepNeedsEveryParameter
+                        && (_stepModelParameters ?? _owner.TryGetModelTrainableParameters()) is { Count: > 0 } every)
+                    {
+                        _owner.Step(new TapeStepContext<T>(
+                            Training.TapeTrainingStepper<T>.StepParameters(every),
+                            new Dictionary<Tensor<T>, Tensor<T>>(Helpers.TensorReferenceComparer<Tensor<T>>.Instance),
+                            _staged.StepLoss));
+                    }
+                }
+                finally
+                {
+                    AbortStep();
+                }
+
                 return;
             }
 
@@ -5449,6 +5465,9 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         }
 
         ClearSerializedTapeState();
+        // The tensors joined steps ran on belong to the state replaced here. Kept, a joined step of another length would
+        // take the restored state for theirs and start over.
+        JoinedParameterStep<T>.Forget(this);
         if (parsed.TapeStep is { } tapeStep)
         {
             var field = EnumerateOptimizerFields()
