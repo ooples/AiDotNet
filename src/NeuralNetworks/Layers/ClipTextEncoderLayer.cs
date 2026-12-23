@@ -194,9 +194,9 @@ internal sealed partial class ClipTextEncoderLayer<T> : LayerBase<T>, IShapeCont
         using (new NoGradScope<T>())
         using (AiDotNet.Tensors.Engines.Compilation.GraphMode.SuspendRecording())
         {
-            var rows = new T[batch * length];
-            for (int i = 0; i < rows.Length; i++) rows[i] = NumOps.FromDouble(i % length);
-            positionIds = new Tensor<T>(rows, new[] { rows.Length });
+            var rows = new double[batch * length];
+            for (int i = 0; i < rows.Length; i++) rows[i] = i % length;
+            positionIds = new Tensor<double>(rows, new[] { rows.Length }).Cast<T>();
             bias = TextEncoderMath<T>.PaddingBias(attentionMask, batch, length);
             if (!_siglip)
             {

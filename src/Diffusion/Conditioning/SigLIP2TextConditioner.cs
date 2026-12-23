@@ -28,7 +28,7 @@ namespace AiDotNet.Diffusion.Conditioning;
     "https://arxiv.org/abs/2502.14786",
     Year = 2025,
     Authors = "Michael Tschannen, Alexey Gritsenko, Xiao Wang, Muhammad Ferjad Naeem, Ibrahim Alabdulmohsin, Nikhil Parthasarathy, Talfan Evans, Lucas Beyer, Ye Xia, Basil Mustafa, Olivier Hénaff, Jeremiah Harmsen, Andreas Steiner, Xiaohua Zhai")]
-public class SigLIP2TextConditioner<T> : TextConditioningBase<T>
+public partial class SigLIP2TextConditioner<T> : TextConditioningBase<T>
 {
     /// <summary>The sizes the encoder is built with: the variant's published ones or the checkpoint's, then the options'.</summary>
     private readonly ClipTextConfiguration _configuration;

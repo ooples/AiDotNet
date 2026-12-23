@@ -43,18 +43,13 @@ internal static class TextEncoderMath<T>
         if (attentionMask.Length != (long)batch * length)
             throw new ArgumentException(
                 $"The attention mask holds {attentionMask.Length} values; the token ids are [{batch}, {length}].", nameof(attentionMask));
-        var mask = attentionMask.ToArray();
-        var values = new T[mask.Length];
-        var blocked = NumOps.FromDouble(-1e9);
-        bool any = false;
-        for (int i = 0; i < mask.Length; i++)
-        {
-            bool hidden = NumOps.ToDouble(mask[i]) == 0.0;
-            values[i] = hidden ? blocked : NumOps.Zero;
-            any |= hidden;
-        }
-        return any ? new Tensor<T>(values, new[] { batch, 1, 1, length }) : null;
+        if (!HidesAny(attentionMask)) return null;
+        var bias = Array.ConvertAll(attentionMask.Cast<double>().ToArray(), value => value == 0.0 ? -1e9 : 0.0);
+        return new Tensor<double>(bias, new[] { batch, 1, 1, length }).Cast<T>();
     }
+
+    /// <summary>Whether an attention mask (nonzero = real token) has a zero.</summary>
+    public static bool HidesAny(Tensor<T> attentionMask) => Array.IndexOf(attentionMask.Cast<double>().ToArray(), 0.0) >= 0;
 
     /// <summary>The bias <c>[length, length]</c> that hides every later position from each query.</summary>
     public static Tensor<T> CausalBias(int length)
