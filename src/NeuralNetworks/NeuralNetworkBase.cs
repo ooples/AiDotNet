@@ -10189,9 +10189,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
 
         var clippingOptimizer = resolvedOptimizer as Optimizers.GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>>;
         double optimizerClipNorm = clippingOptimizer?.TapeStepGradientClipNorm ?? 0.0;
-        double optimizerClipValue = double.IsNaN(optimizerClipNorm)
-            ? clippingOptimizer?.TapeStepGradientClipValue ?? 0.0
-            : 0.0;
+        var optimizerClipValue = clippingOptimizer?.TapeStepPerGradientClip ?? default;
 
         var parameters = ctx.Parameters;
         if (streamingOptimizer is Training.IStagedClippingStreamingOptimizer<T> stagedFullStep)
@@ -10209,7 +10207,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                 if (source is null) continue;
                 if (!ctx.Gradients.TryGetValue(source, out var grad) || grad is null || grad.Length == 0)
                     continue;
-                ClampStreamingGradientByValue(grad, optimizerClipValue);
+                ClipStreamingGradient(grad, optimizerClipValue);
                 MarkTrainMutationStarted();
                 streamingOptimizer.Apply(source, grad);
                 if (Engine is DirectGpuTensorEngine sg && !source.HasPendingGpuData && !sg.IsDeviceAuthoritative(source))
@@ -10444,9 +10442,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             var clippingOptimizer = resolvedOptimizer as Optimizers.GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>>;
             double rawOptClipNorm = clippingOptimizer?.TapeStepGradientClipNorm ?? 0.0;
             double optimizerClipNorm = !double.IsNaN(rawOptClipNorm) && rawOptClipNorm > 0.0 ? rawOptClipNorm : 0.0;
-            double optimizerClipValue = double.IsNaN(rawOptClipNorm)
-                ? clippingOptimizer?.TapeStepGradientClipValue ?? 0.0
-                : 0.0;
+            var optimizerClipValue = clippingOptimizer?.TapeStepPerGradientClip ?? default;
 
             var regularization = OptimizerRegularizationOf(resolvedOptimizer);
             bool regularizeAfterClip = clippingOptimizer?.RegularizesAfterClip == true;
@@ -10642,7 +10638,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                         T sourceScale = clipSet.Contains(source) ? combinedClipScale : outsideClipSetScale;
                         ScaleStreamingGradInPlace(grad, sourceScale);
                     }
-                    ClampStreamingGradientByValue(grad, optimizerClipValue);
+                    ClipStreamingGradient(grad, optimizerClipValue);
                     if (regularizeAfterClip) grad = Regularize(source, grad);
                     MarkTrainMutationStarted();
                     streamingOptimizer.Apply(source, grad);
@@ -17456,6 +17452,17 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         Engine.TensorClampInPlace(grad, lower, upper);
     }
 
+    /// <summary>
+    /// Applies the clip an optimizer's eager step gives each gradient to one streamed gradient. Streaming updates a
+    /// parameter as soon as its gradient exists, so it cannot skip the whole step for an infinite element: the bound per
+    /// element also bounds that one.
+    /// </summary>
+    private void ClipStreamingGradient(Tensor<T> grad, Training.PerGradientClip clip)
+    {
+        if (clip.IsNormPerTensor) clip.Apply(grad);
+        else ClampStreamingGradientByValue(grad, clip.Limit);
+    }
+
     private delegate bool TryAccumulateSumOfSquaresDelegate(DirectGpuTensorEngine engine, Tensor<T> tensor, ref Tensor<T>? scalarAccumulator);
     private static readonly TryAccumulateSumOfSquaresDelegate? s_tryAccumulateSumOfSquares = ResolveTryAccumulateSumOfSquares();
 
@@ -17583,9 +17590,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             double maxGradNorm = EffectiveMaxGradNormValue;
             var clippingOptimizer = resolvedOptimizer as Optimizers.GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>>;
             double optimizerClipNorm = clippingOptimizer?.TapeStepGradientClipNorm ?? 0.0;
-            double optimizerClipValue = double.IsNaN(optimizerClipNorm)
-                ? clippingOptimizer?.TapeStepGradientClipValue ?? 0.0
-                : 0.0;
+            var optimizerClipValue = clippingOptimizer?.TapeStepPerGradientClip ?? default;
             if (double.IsNaN(optimizerClipNorm)) optimizerClipNorm = 0.0;
             bool clip = maxGradNorm > 0.0 || optimizerClipNorm > 0.0;
             if (!Enum.IsDefined(typeof(StreamingGradientClipMode), StreamingGradientClipMode))
@@ -17688,7 +17693,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                     if (grad is null || grad.Length == 0) return;
                     RetainStreamingGradient(source, grad);
                     if (!regularizeAfterClip) grad = Regularize(source, grad);
-                    ClampStreamingGradientByValue(grad, optimizerClipValue);
+                    ClipStreamingGradient(grad, optimizerClipValue);
                     if (regularizeAfterClip) grad = Regularize(source, grad);
                     if (!allowDefer)
                     {
@@ -18006,7 +18011,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                             T sourceScale = clipSet.Contains(source) ? scale : outsideClipSetScale;
                             ScaleStreamingGradInPlace(grad, sourceScale);
                         }
-                        ClampStreamingGradientByValue(grad, optimizerClipValue);
+                        ClipStreamingGradient(grad, optimizerClipValue);
                         if (regularizeAfterClip) grad = Regularize(source, grad);
 
                         if (!allowDefer)
@@ -18180,7 +18185,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                         for (int i = 0; i < pendingGrads.Count; i++)
                         {
                             var g = pendingGrads[i];
-                            ClampStreamingGradientByValue(g, optimizerClipValue);
+                            ClipStreamingGradient(g, optimizerClipValue);
                             if (regularizeAfterClip)
                                 pendingGrads[i] = Regularize(pendingSources[i], g);
                         }
@@ -18224,7 +18229,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                     {
                         if (includeInCeiling && tensorBound > 0.0 && !AccumulateSingleNormAndScale(grad, inClipSet, tensorBound, tensorBaseScale))
                             return;
-                        ClampStreamingGradientByValue(grad, optimizerClipValue);
+                        ClipStreamingGradient(grad, optimizerClipValue);
                         if (regularizeAfterClip) grad = Regularize(source, grad);
                         MarkTrainMutationStarted();
                         using (TensorScope.Suspend())

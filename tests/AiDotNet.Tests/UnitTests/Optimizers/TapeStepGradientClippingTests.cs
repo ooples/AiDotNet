@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using AiDotNet.Helpers;
 using AiDotNet.Models.Options;
 using AiDotNet.Optimizers;
@@ -113,9 +114,72 @@ public class TapeStepGradientClippingTests
         AssertSameStep(name, clipped, byHand);
     }
 
+    [Theory]
+    [MemberData(nameof(Optimizers))]
+    public void NormClipPerTensor_ScalesEachGradientByItsOwnNorm(string name)
+    {
+        const double maxNorm = 1.0;
+        double norm = Math.Sqrt(RawGradient.Sum(g => g * g));
+        var small = new[] { 0.3, -0.2, 0.0, 0.1 };   // within the limit: the large gradient beside it must not shrink it
+        var zero = new double[4];
+        var gradients = new[] { RawGradient, small, zero };
+        var clipped = StepTogether(Create(name, o =>
+        {
+            o.EnableGradientClipping = true;
+            o.GradientClippingMethod = GradientClippingMethod.ByNormPerTensor;
+            o.MaxGradientNorm = maxNorm;
+        }), gradients);
+        var byHand = StepTogether(Create(name, o => o.EnableGradientClipping = false),
+            new[] { Array.ConvertAll(RawGradient, g => g * (maxNorm / norm)), small, zero });
+        AssertSameStep(name, clipped[0], byHand[0]);
+        Assert.Equal(byHand[1], clipped[1]);
+        Assert.Equal(byHand[2], clipped[2]);
+    }
+
+    public static IEnumerable<object[]> NonFiniteCases()
+        => from name in new[] { "SGD", "Momentum", "RMSProp", "Adagrad", "Adam", "AdamW" }
+           from method in new[] { GradientClippingMethod.ByValue, GradientClippingMethod.ByNormPerTensor }
+           from value in new[] { double.NaN, double.PositiveInfinity, double.NegativeInfinity }
+           select new object[] { name, method, value };
+
+    /// <summary>A bound must not turn an infinite gradient into a usable one: the whole step is skipped.</summary>
+    [Theory]
+    [MemberData(nameof(NonFiniteCases))]
+    public void AStepWithANonFiniteGradientIsSkipped(string name, GradientClippingMethod method, double value)
+    {
+        foreach (int position in new[] { 0, 18 })   // in the vectorized part and in the rest
+        {
+            var bad = Enumerable.Range(0, 19).Select(i => 0.1 * (i - 9)).ToArray();
+            bad[position] = value;
+            var after = StepTogether(Create(name, o =>
+            {
+                o.EnableGradientClipping = true;
+                o.GradientClippingMethod = method;
+                o.MaxGradientNorm = 0.5;
+                o.MaxGradientValue = 0.5;
+            }), new[] { RawGradient, bad }, steps: 1);
+            Assert.All(after.SelectMany(p => p), v => Assert.Equal(1.0, v));
+        }
+    }
+
+    // Steps one parameter of ones per gradient, all in the same step.
+    private static double[][] StepTogether(
+        GradientBasedOptimizerBase<double, Tensor<double>, Tensor<double>> optimizer, double[][] gradients, int steps = 2)
+    {
+        var parameters = gradients.Select(g => new Tensor<double>(Enumerable.Repeat(1.0, g.Length).ToArray(), new[] { g.Length })).ToArray();
+        for (int step = 0; step < steps; step++)
+        {
+            var map = new Dictionary<Tensor<double>, Tensor<double>>(TensorReferenceComparer<Tensor<double>>.Instance);
+            for (int i = 0; i < parameters.Length; i++)
+                map[parameters[i]] = new Tensor<double>((double[])gradients[i].Clone(), new[] { gradients[i].Length });
+            optimizer.Step(new TapeStepContext<double>(parameters, map, loss: 0.0));
+        }
+        return parameters.Select(p => p.ToArray()).ToArray();
+    }
+
     /// <summary>
-    /// The fused plan clips by global norm only, so it takes the optimizer's norm and refuses a by-value clip (NaN),
-    /// for every optimizer rather than only Adam and AdamW.
+    /// The fused plan gets the optimizer's global norm, or its clip of each gradient (reported as a NaN norm), for every
+    /// optimizer rather than only Adam and AdamW.
     /// </summary>
     [Theory]
     [MemberData(nameof(Optimizers))]
@@ -125,11 +189,11 @@ public class TapeStepGradientClippingTests
         var byValue = Create(name, o => { o.EnableGradientClipping = true; o.GradientClippingMethod = GradientClippingMethod.ByValue; o.MaxGradientValue = 0.3; });
         var off = Create(name, o => o.EnableGradientClipping = false);
         Assert.Equal(0.7, byNorm.TapeStepGradientClipNorm);
-        Assert.Equal(0.0, byNorm.TapeStepGradientClipValue);
+        Assert.False(byNorm.TapeStepPerGradientClip.IsActive);
         Assert.True(double.IsNaN(byValue.TapeStepGradientClipNorm));
-        Assert.Equal(0.3, byValue.TapeStepGradientClipValue);
+        Assert.Equal(AiDotNet.Training.PerGradientClip.Value(0.3), byValue.TapeStepPerGradientClip);
         Assert.Equal(0.0, off.TapeStepGradientClipNorm);
-        Assert.Equal(0.0, off.TapeStepGradientClipValue);
+        Assert.False(off.TapeStepPerGradientClip.IsActive);
 
         // A negative norm clips nothing on the fused path rather than flipping the gradient's sign.
         var negative = Create(name, o => { o.EnableGradientClipping = true; o.GradientClippingMethod = GradientClippingMethod.ByNorm; o.MaxGradientNorm = -1.0; });

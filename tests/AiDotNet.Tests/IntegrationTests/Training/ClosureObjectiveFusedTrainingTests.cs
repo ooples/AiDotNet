@@ -562,6 +562,8 @@ public class ClosureObjectiveFusedTrainingTests
     [InlineData("non-l2")]
     public void Unsupported_declared_hybrid_settings_preserve_the_committed_optimizer_for_resume(string unsupported)
     {
+        // Plans that can clip by value do so (PerGradientClipTrainingTests), and there is nothing to refuse.
+        if (unsupported == "value-clip" && CompiledTapeTrainingStep<double>.PlansClipEachGradient) return;
         var original = TensorCodecOptions.Current;
         try
         {
@@ -600,7 +602,7 @@ public class ClosureObjectiveFusedTrainingTests
                         excludesDecay: unsupported == "excluded-decay")));
                     Assert.Contains(unsupported switch
                     {
-                        "value-clip" => "clips gradients by value",
+                        "value-clip" => "clips each gradient on its own",
                         "excluded-decay" => "excluded from weight decay",
                         _ => "has no fused form",
                     }, error.ToString());
