@@ -279,13 +279,17 @@ public partial class LatentConsistencyModel<T> : LatentDiffusionModelBase<T>
 
     #region Generation Methods
 
+    // diffusers' LatentConsistencyModelPipeline default.
+    /// <inheritdoc />
+    protected override int PublishedInferenceSteps => 4;
+
     /// <inheritdoc />
     public override Tensor<T> GenerateFromText(
         string prompt,
         string? negativePrompt = null,
         int width = DefaultWidth,
         int height = DefaultHeight,
-        int numInferenceSteps = 4,
+        int? numInferenceSteps = null,
         double? guidanceScale = null,
         int? seed = null)
     {
@@ -306,7 +310,7 @@ public partial class LatentConsistencyModel<T> : LatentDiffusionModelBase<T>
         string prompt,
         string? negativePrompt = null,
         double strength = 0.5,
-        int numInferenceSteps = 4,
+        int? numInferenceSteps = null,
         double? guidanceScale = null,
         int? seed = null)
     {
@@ -327,7 +331,7 @@ public partial class LatentConsistencyModel<T> : LatentDiffusionModelBase<T>
         Tensor<T> mask,
         string prompt,
         string? negativePrompt = null,
-        int numInferenceSteps = 4,
+        int? numInferenceSteps = null,
         double? guidanceScale = null,
         int? seed = null)
     {
@@ -341,17 +345,6 @@ public partial class LatentConsistencyModel<T> : LatentDiffusionModelBase<T>
             throw new ArgumentException(
                 "A latent consistency model makes one guided prediction per step and has no unconditional one for a negative "
                 + "prompt to replace. Leave the negative prompt out.", nameof(negativePrompt));
-    }
-
-    /// <inheritdoc />
-    /// <remarks>The LCM scheduler adds fresh noise after every step but the last, as in diffusers.</remarks>
-    private protected override Vector<T> TakeSchedulerStep(
-        Vector<T> prediction, int timestep, Vector<T> sample, int[] latentShape, Random rng)
-    {
-        var timesteps = Scheduler.Timesteps;
-        if (Scheduler is not LCMScheduler<T> || timestep == timesteps[timesteps.Length - 1])
-            return base.TakeSchedulerStep(prediction, timestep, sample, latentShape, rng);
-        return Scheduler.Step(prediction, timestep, sample, NumOps.One, SampleNoiseTensor(latentShape, rng).ToVector());
     }
 
     #endregion

@@ -313,7 +313,7 @@ public class InpaintingReferenceTests
         public override double LatentScaleFactor => 1.0;
         public override Tensor<double> Encode(Tensor<double> image, bool sampleMode = true) => image;
         public override (Tensor<double> Mean, Tensor<double> LogVariance) EncodeWithDistribution(Tensor<double> image) =>
-            (image, new Tensor<double>(image.Shape.ToArray()));
+            (image, Tensor<double>.CreateDefault(image.Shape.ToArray(), double.NegativeInfinity)); // no spread, as in the script
         public override Tensor<double> Decode(Tensor<double> latent) => Map(latent, v => v + _loss);
         protected override Vector<double> GetParameterGradients() => new(0);
     }

@@ -292,7 +292,6 @@ public partial class PointEModel<T> : ThreeDDiffusionModelBase<T>
     [MemberNotNull(nameof(_pointCloudPredictor))]
     private void InitializeLayers(DiTNoisePredictor<T>? pointCloudPredictor, int? seed)
     {
-        // Zero start of point-e's transformer.py: output_proj.
         _pointCloudPredictor = pointCloudPredictor ?? new DiTNoisePredictor<T>(
             inputChannels: POINTE_LATENT_CHANNELS,
             hiddenSize: PredictorSize.HiddenSize ?? POINTE_HIDDEN_SIZE,
@@ -300,7 +299,7 @@ public partial class PointEModel<T> : ThreeDDiffusionModelBase<T>
             numHeads: PredictorSize.NumHeads ?? POINTE_NUM_HEADS,
             patchSize: 1,
             contextDim: POINTE_CONTEXT_DIM,
-            seed: seed) { ZeroStart = DiTZeroStart.Output };
+            seed: seed);
 
         _imageVAE = new StandardVAE<T>(
             inputChannels: 3,
@@ -323,6 +322,7 @@ public partial class PointEModel<T> : ThreeDDiffusionModelBase<T>
     /// <summary>
     /// Returns the denoised sample unchanged (it is not an image latent); image latents still decode through the image VAE.
     /// </summary>
+    /// <exception cref="ArgumentException">The tensor is neither a sample of this model nor an image latent.</exception>
     /// <remarks>
     /// Point-E (Nichol et al., 2022) diffuses the coloured point cloud itself (XYZ + RGB per point); there is no latent
     /// autoencoder in its pipeline, so the denoised sample already is the output. The <see cref="VAE"/> only encodes conditioning images, and it reads 4-channel latents, so routing a
@@ -336,6 +336,7 @@ public partial class PointEModel<T> : ThreeDDiffusionModelBase<T>
         int imageLatentChannels = VAE.LatentChannels;
         if (latent.Rank == 4 && latent.Shape[1] == imageLatentChannels && imageLatentChannels != LatentChannels)
             return base.DecodeFromLatent(latent);
+        RequireOwnSample(latent);
         return latent;
     }
 

@@ -91,6 +91,10 @@ public partial class ControlNetFluxModel<T> : LatentDiffusionModelBase<T>, AiDot
     private readonly IConditioningModule<T>? _conditioner;
     private readonly ControlType _controlType;
 
+    // diffusers' FluxControlNetPipeline default.
+    /// <inheritdoc />
+    protected override int PublishedInferenceSteps => 28;
+
     /// <inheritdoc />
     public override INoisePredictor<T> NoisePredictor => _predictor;
     /// <inheritdoc />

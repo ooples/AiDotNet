@@ -1,4 +1,5 @@
-"""Writes the fixture that pins AiDotNet's inpainting loop to diffusers' FluxInpaintPipeline and StableDiffusionInpaintPipeline.
+"""Writes the fixture that pins AiDotNet's inpainting and editing loops to diffusers' FluxInpaintPipeline,
+StableDiffusionInpaintPipeline and StableDiffusionInstructPix2PixPipeline.
 
 The published pipelines run with a fixed formula in place of the network and latents in place of images, so the values
 depend only on the noise, the mask and how each step puts the original back. The "crop" cases run the FLUX pipeline on whole
@@ -82,20 +83,51 @@ def flux():
     return record(values, pipeline._unpack_latents(tokens, 8 * HEIGHT, 8 * WIDTH, 8))
 
 
-def stable_diffusion(channels=4):
+def ddim():
     import torch
-    from diffusers import DDIMScheduler, StableDiffusionInpaintPipeline
-    values = inputs(4, 2)
-    masked = values["image"] * (torch.nn.functional.interpolate(values["mask"], size=(HEIGHT, WIDTH)) < 0.5)
+    from diffusers import DDIMScheduler
     scheduler = DDIMScheduler(beta_start=0.00085, beta_end=0.012, beta_schedule="scaled_linear", clip_sample=False,
                               timestep_spacing="trailing", set_alpha_to_one=False)
     # diffusers computes these in single precision; the first step divides by a square root of 0.07 and shows it.
     betas = torch.linspace(0.00085 ** 0.5, 0.012 ** 0.5, 1000, dtype=torch.float64) ** 2
     scheduler.alphas_cumprod = torch.cumprod(1.0 - betas, dim=0)
     scheduler.final_alpha_cumprod = scheduler.alphas_cumprod[0]
+    return scheduler
+
+
+def instruct_pix2pix():
+    """The network reads the source image beside the latents, and a prompt of ones against a negative prompt of zeros."""
+    import torch
+    from diffusers import StableDiffusionInstructPix2PixPipeline
+    values = inputs(4, 6)
+    values.pop("mask")
+
+    class Network(torch.nn.Module):
+        config = SimpleNamespace(in_channels=8, sample_size=WIDTH, time_cond_proj_dim=None, _diffusers_version="0.43.0")
+        dtype, device = torch.float64, torch.device("cpu")
+
+        def forward(self, x, timestep, encoder_hidden_states, **kwargs):
+            latents, source = x.split((4, 4), dim=1)
+            return (predict(latents) - 0.4 * source + 0.1 * encoder_hidden_states[:, :1, :1, None] * (latents + source).cos(),)
+
+    pipeline = StableDiffusionInstructPix2PixPipeline(
+        vae=stub(None, scaling_factor=0.5, block_out_channels=[1, 1, 1, 1], latent_channels=4), text_encoder=None, tokenizer=None,
+        scheduler=ddim(), safety_checker=None, feature_extractor=None, unet=Network(), requires_safety_checker=False)
+    result = pipeline(
+        image=values["image"], latents=values["noise"].clone(), num_inference_steps=STEPS, guidance_scale=7.5, image_guidance_scale=1.5,
+        prompt_embeds=torch.ones(2, 1, 1), negative_prompt_embeds=torch.zeros(2, 1, 1), output_type="latent", return_dict=False)[0]
+    return {"shape": list(values["image"].shape), "steps": STEPS, "scaling_factor": 0.5, "guidance_scale": 7.5, "image_guidance_scale": 1.5,
+            **{name: flat(value) for name, value in values.items()}, "output": flat(result)}
+
+
+def stable_diffusion(channels=4):
+    import torch
+    from diffusers import StableDiffusionInpaintPipeline
+    values = inputs(4, 2)
+    masked = values["image"] * (torch.nn.functional.interpolate(values["mask"], size=(HEIGHT, WIDTH)) < 0.5)
     vae = stub(None, scaling_factor=1.0, block_out_channels=[1, 1, 1, 1], latent_channels=4)
     pipeline = StableDiffusionInpaintPipeline(
-        vae=vae, text_encoder=None, tokenizer=None, scheduler=scheduler, safety_checker=None, feature_extractor=None,
+        vae=vae, text_encoder=None, tokenizer=None, scheduler=ddim(), safety_checker=None, feature_extractor=None,
         unet=stub(predict if channels == 4 else predict_masked, in_channels=channels, sample_size=WIDTH, time_cond_proj_dim=None, _diffusers_version="0.43.0"),
         requires_safety_checker=False)
     result = pipeline(
@@ -155,6 +187,7 @@ def compute():
     torch.set_default_dtype(torch.float64)
     return {"flux": flux(), "stable_diffusion": stable_diffusion(),
             "stable_diffusion_inpainting": stable_diffusion(9),
+            "instruct_pix2pix": instruct_pix2pix(),
             # At the picture's own size; near a border, blurred and at a size of other proportions.
             "crop": cropped(3, 32, 24, (12, 8, 20, 15), 3), "crop_sized": cropped(4, 32, 40, (3, 25, 12, 36), 4, 1.5, (32, 24))}
 

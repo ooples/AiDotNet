@@ -119,6 +119,10 @@ public partial class HDPainterModel<T> : LatentDiffusionModelBase<T>
 
 
     /// <inheritdoc />
+    internal override string? MissingFromPaper =>
+        "changes the attention and the guidance of an inpainting model (PAIntA and RASG, arXiv:2312.14091), which is missing here";
+
+    /// <inheritdoc />
     public override ModelMetadata<T> GetModelMetadata()
     {
         var m = new ModelMetadata<T>

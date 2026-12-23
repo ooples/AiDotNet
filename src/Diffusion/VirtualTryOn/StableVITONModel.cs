@@ -106,6 +106,10 @@ public partial class StableVITONModel<T> : LatentDiffusionModelBase<T>
 
 
     /// <inheritdoc />
+    internal override string? MissingFromPaper =>
+        "reads 13 channels and has a garment encoder (arXiv:2312.01725), which are missing here";
+
+    /// <inheritdoc />
     public override ModelMetadata<T> GetModelMetadata()
     {
         var m = new ModelMetadata<T> { Name = "StableVITON", Version = "1.0",

@@ -279,13 +279,17 @@ public partial class SDTurboModel<T> : LatentDiffusionModelBase<T>
 
     #region Generation Methods
 
+    // The published model samples in one step.
+    /// <inheritdoc />
+    protected override int PublishedInferenceSteps => 1;
+
     /// <inheritdoc />
     public override Tensor<T> GenerateFromText(
         string prompt,
         string? negativePrompt = null,
         int width = DefaultWidth,
         int height = DefaultHeight,
-        int numInferenceSteps = 1,
+        int? numInferenceSteps = null,
         double? guidanceScale = null,
         int? seed = null)
     {
@@ -307,7 +311,7 @@ public partial class SDTurboModel<T> : LatentDiffusionModelBase<T>
         string prompt,
         string? negativePrompt = null,
         double strength = 0.5,
-        int numInferenceSteps = 2,
+        int? numInferenceSteps = null,
         double? guidanceScale = null,
         int? seed = null)
     {
@@ -318,7 +322,8 @@ public partial class SDTurboModel<T> : LatentDiffusionModelBase<T>
             prompt,
             negativePrompt,
             strength,
-            numInferenceSteps,
+            // Half the noise and one step would leave nothing to do; the model card takes two steps, of which one runs.
+            numInferenceSteps ?? Math.Max(2, InferenceSteps(null)),
             effectiveGuidanceScale,
             seed);
     }

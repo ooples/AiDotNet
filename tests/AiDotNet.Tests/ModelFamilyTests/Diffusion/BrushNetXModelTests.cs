@@ -19,11 +19,13 @@ public class BrushNetXModelTests : DiffusionModelTestBase<float>
 
     protected override IDiffusionModel<float> CreateModel()
         => new BrushNetXModel<float>(
+            // The injected U-Net is untrained, so it is trained along with the second network.
+            options: new BrushNetOptions<float> { TrainBaseNetwork = true },
             predictor: new UNetNoisePredictor<float>(
-                inputChannels: 9, outputChannels: 4,
+                inputChannels: 4, outputChannels: 4,
                 baseChannels: 32, channelMultipliers: [1, 2],
                 numResBlocks: 1, attentionResolutions: [1],
-                contextDim: 2048, numHeads: 4, inputHeight: 16, seed: 42),
+                contextDim: 768, numHeads: 4, inputHeight: 16, seed: 42),
             vae: new StandardVAE<float>(
                 inputChannels: 3, latentChannels: 4, baseChannels: 16,
                 channelMultipliers: [1, 2], numResBlocksPerLevel: 1, seed: 42),

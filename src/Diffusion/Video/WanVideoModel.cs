@@ -343,14 +343,13 @@ public partial class WanVideoModel<T> : VideoDiffusionModelBase<T>
     {
         var (hiddenDim, numLayers, numHeads) = GetVariantConfig(_variant);
 
-        // Zero start of Wan2.1's modules/model.py: init_weights.
         _dit = dit ?? new DiTNoisePredictor<T>(
             inputChannels: LATENT_CHANNELS,
             hiddenSize: PredictorSize.HiddenSize ?? hiddenDim,
             numLayers: PredictorSize.NumLayers ?? numLayers,
             numHeads: PredictorSize.NumHeads ?? numHeads,
             patchSize: PATCH_SIZE,
-            contextDim: CONTEXT_DIM) { ZeroStart = DiTZeroStart.Output };
+            contextDim: CONTEXT_DIM);
 
         _temporalVAE = temporalVAE ?? new TemporalVAE<T>(
             inputChannels: 3,

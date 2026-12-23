@@ -33,11 +33,15 @@ public class DiffusionInpaintingOptions
     {
         if (other is null) throw new ArgumentNullException(nameof(other));
         PreserveUnmaskedPixels = other.PreserveUnmaskedPixels;
+        PasteBlurRadius = other.PasteBlurRadius;
         MaskBlurRadius = other.MaskBlurRadius;
         MaskThreshold = other.MaskThreshold;
         MaskCropPadding = other.MaskCropPadding;
         MaskCropGenerationHeight = other.MaskCropGenerationHeight;
         MaskCropGenerationWidth = other.MaskCropGenerationWidth;
+        SampleMaskedImage = other.SampleMaskedImage;
+        RandomTrainingMasks = other.RandomTrainingMasks;
+        FullTrainingMaskProbability = other.FullTrainingMaskProbability;
     }
 
     /// <summary>
@@ -46,6 +50,13 @@ public class DiffusionInpaintingOptions
     /// </summary>
     /// <value>False. diffusers' pipelines put them back only together with <see cref="MaskCropPadding"/>, which always does.</value>
     public bool PreserveUnmaskedPixels { get; set; }
+
+    /// <summary>
+    /// Gets or sets the radius in pixels of the Gaussian blur that lets the generated image fade out around the mask when the
+    /// original is put back. Inside the mask everything stays generated. The model itself still sees the hard edge.
+    /// </summary>
+    /// <value>0, no fading. BrushNet's published example uses a blur of 21 x 21 pixels, a radius of about 3.5.</value>
+    public double PasteBlurRadius { get; set; }
 
     /// <summary>
     /// Gets or sets the radius in pixels of the Gaussian blur that softens the mask's edge (diffusers'
@@ -88,9 +99,30 @@ public class DiffusionInpaintingOptions
     /// <remarks>The multiple of <see cref="MaskCropGenerationHeight"/> applies.</remarks>
     public int? MaskCropGenerationWidth { get; set; }
 
+    /// <summary>
+    /// Gets or sets whether the latent of the image without its masked area, which an inpainting network reads, is drawn at
+    /// random from the distribution the VAE gives (diffusers' <c>latent_dist.sample()</c>).
+    /// </summary>
+    /// <value>True, as in the published pipelines and training. False uses the distribution's mean. The seed of a generation
+    /// also fixes this draw.</value>
+    public bool SampleMaskedImage { get; set; } = true;
+
+    /// <summary>
+    /// Gets or sets whether an inpainting model that is trained on images without masks draws a random mask for each of them.
+    /// </summary>
+    /// <value>
+    /// True, as Stable Diffusion Inpainting and SDXL Inpainting were trained. False covers every image completely. Latent
+    /// training samples without masks are always covered completely, since their masked images can't be made from them.
+    /// </value>
+    public bool RandomTrainingMasks { get; set; } = true;
+
+    /// <summary>Gets or sets the share of the random training masks that cover the whole image.</summary>
+    /// <value>0.25, from the model cards of stable-diffusion-inpainting and stable-diffusion-xl-1.0-inpainting-0.1.</value>
+    public double FullTrainingMaskProbability { get; set; } = 0.25;
+
     /// <summary>Checks the settings. <c>Inpaint</c> calls it before it starts.</summary>
     /// <exception cref="ArgumentOutOfRangeException">
-    /// The blur radius is negative or not finite, the threshold is outside (0, 1], the margin is negative or a size is not positive.
+    /// A blur radius is negative or not finite, the threshold is outside (0, 1], the margin is negative or a size is not positive.
     /// </exception>
     /// <exception cref="InvalidOperationException">
     /// Only one of the two sizes is set, or they are set without <see cref="MaskCropPadding"/>.
@@ -99,8 +131,12 @@ public class DiffusionInpaintingOptions
     {
         if (double.IsNaN(MaskBlurRadius) || double.IsInfinity(MaskBlurRadius) || MaskBlurRadius < 0.0)
             throw new ArgumentOutOfRangeException(nameof(MaskBlurRadius), MaskBlurRadius, "The blur radius must be finite and not negative.");
+        if (double.IsNaN(PasteBlurRadius) || double.IsInfinity(PasteBlurRadius) || PasteBlurRadius < 0.0)
+            throw new ArgumentOutOfRangeException(nameof(PasteBlurRadius), PasteBlurRadius, "The blur radius must be finite and not negative.");
         if (MaskThreshold is double threshold && !(threshold > 0.0 && threshold <= 1.0))
             throw new ArgumentOutOfRangeException(nameof(MaskThreshold), threshold, "The mask threshold must be in (0, 1].");
+        if (!(FullTrainingMaskProbability >= 0.0 && FullTrainingMaskProbability <= 1.0))
+            throw new ArgumentOutOfRangeException(nameof(FullTrainingMaskProbability), FullTrainingMaskProbability, "The probability must be in [0, 1].");
         if (MaskCropPadding < 0)
             throw new ArgumentOutOfRangeException(nameof(MaskCropPadding), MaskCropPadding, "The margin must not be negative.");
         if (MaskCropGenerationHeight <= 0)

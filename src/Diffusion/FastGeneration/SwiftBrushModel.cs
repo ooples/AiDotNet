@@ -70,6 +70,10 @@ public partial class SwiftBrushModel<T> : LatentDiffusionModelBase<T>
     private StandardVAE<T> _vae;
     private readonly IConditioningModule<T>? _conditioner;
 
+    // A one-step generator.
+    /// <inheritdoc />
+    protected override int PublishedInferenceSteps => 1;
+
     /// <inheritdoc />
     public override INoisePredictor<T> NoisePredictor => _predictor;
     /// <inheritdoc />

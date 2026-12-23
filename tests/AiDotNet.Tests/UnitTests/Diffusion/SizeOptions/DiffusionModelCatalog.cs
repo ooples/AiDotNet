@@ -200,8 +200,6 @@ internal static class DiffusionModelCatalog
         // diffusers 0.43 from_config: UNet2DConditionModel from the stable-diffusion-v1-5/stable-diffusion-v1-5 unet config (859,520,964) + AutoencoderKL from the stable-diffusion-v1-5/stable-diffusion-v1-5 vae config (83,653,863).
         ["AiDotNet.Diffusion.FastGeneration.FlowMapModel"] = 943174827L,
         // Unverified: reference config gated; the default build's count, not checked against a reference configuration.
-        ["AiDotNet.Diffusion.FastGeneration.Flux2SchnellModel"] = 12000632339L,
-        // Unverified: reference config gated; the default build's count, not checked against a reference configuration.
         ["AiDotNet.Diffusion.FastGeneration.FluxSchnellModel"] = 12012434963L,
         // diffusers 0.43 from_config: UNet2DConditionModel from the stabilityai/stable-diffusion-xl-base-1.0 unet config (2,567,463,684) + AutoencoderKL from the stabilityai/stable-diffusion-xl-base-1.0 vae config (83,653,863).
         ["AiDotNet.Diffusion.FastGeneration.HyperSDModel"] = 2651117547L,
@@ -255,12 +253,12 @@ internal static class DiffusionModelCatalog
         ["AiDotNet.Diffusion.ImageEditing.AnyEditModel"] = 943186347L,
         // diffusers 0.43 from_config: UNet2DConditionModel from the stable-diffusion-v1-5/stable-diffusion-v1-5 unet config (859,520,964) + AutoencoderKL from the stable-diffusion-v1-5/stable-diffusion-v1-5 vae config (83,653,863).
         ["AiDotNet.Diffusion.ImageEditing.BlendedDiffusionModel"] = 943174827L,
-        // diffusers 0.43 from_config: UNet2DConditionModel from the stable-diffusion-v1-5/stable-diffusion-inpainting unet config (in_channels 9) (859,535,364) + AutoencoderKL from the stable-diffusion-v1-5/stable-diffusion-v1-5 vae config (83,653,863).
-        ["AiDotNet.Diffusion.ImageEditing.BrushEditModel"] = 943189227L,
-        // diffusers 0.43 from_config: UNet2DConditionModel from the stable-diffusion-v1-5/stable-diffusion-inpainting unet config (in_channels 9) (859,535,364) + AutoencoderKL from the stable-diffusion-v1-5/stable-diffusion-v1-5 vae config (83,653,863).
-        ["AiDotNet.Diffusion.ImageEditing.BrushNetModel"] = 943189227L,
-        // diffusers 0.43 from_config: UNet2DConditionModel from the diffusers/stable-diffusion-xl-1.0-inpainting-0.1 unet config (2,567,478,084) + AutoencoderKL from the stabilityai/stable-diffusion-xl-base-1.0 vae config (83,653,863).
-        ["AiDotNet.Diffusion.ImageEditing.BrushNetXModel"] = 2651131947L,
+        // Official code (TencentARC/BrushNet): its UNet2DConditionModel from the stable-diffusion-v1-5/stable-diffusion-v1-5 unet config (859,520,964) + BrushNetModel.from_unet of it (618,830,080) + AutoencoderKL from the stable-diffusion-v1-5/stable-diffusion-v1-5 vae config (83,653,863).
+        ["AiDotNet.Diffusion.ImageEditing.BrushEditModel"] = 1562004907L,
+        // Official code (TencentARC/BrushNet): its UNet2DConditionModel from the stable-diffusion-v1-5/stable-diffusion-v1-5 unet config (859,520,964) + BrushNetModel.from_unet of it (618,830,080) + AutoencoderKL from the stable-diffusion-v1-5/stable-diffusion-v1-5 vae config (83,653,863).
+        ["AiDotNet.Diffusion.ImageEditing.BrushNetModel"] = 1562004907L,
+        // Official code (TencentARC/BrushNet): its UNet2DConditionModel from the stable-diffusion-v1-5/stable-diffusion-v1-5 unet config (859,520,964) + BrushNetModel.from_unet of it (618,830,080) + AutoencoderKL from the stable-diffusion-v1-5/stable-diffusion-v1-5 vae config (83,653,863).
+        ["AiDotNet.Diffusion.ImageEditing.BrushNetXModel"] = 1562004907L,
         // diffusers 0.36 from_config: UNet2DConditionModel from the stabilityai/sd-turbo unet config, which GaParmar/img2img-turbo loads (865,910,724) + AutoencoderKL from the stable-diffusion-v1-5/stable-diffusion-v1-5 vae config (83,653,863).
         ["AiDotNet.Diffusion.ImageEditing.CycleGANTurboModel"] = 949564587L,
         // diffusers 0.43 from_config: UNet2DConditionModel from the stable-diffusion-v1-5/stable-diffusion-v1-5 unet config (859,520,964) + AutoencoderKL from the stable-diffusion-v1-5/stable-diffusion-v1-5 vae config (83,653,863).
@@ -298,7 +296,6 @@ internal static class DiffusionModelCatalog
         // diffusers 0.43 from_config: UNet2DConditionModel from the stable-diffusion-v1-5/stable-diffusion-inpainting unet config (in_channels 9) (859,535,364) + AutoencoderKL from the stable-diffusion-v1-5/stable-diffusion-v1-5 vae config (83,653,863).
         ["AiDotNet.Diffusion.ImageEditing.RADModel"] = 943189227L,
         // diffusers 0.43 from_config: UNet2DConditionModel from the stable-diffusion-v1-5/stable-diffusion-inpainting unet config (in_channels 9) (859,535,364) + AutoencoderKL from the stable-diffusion-v1-5/stable-diffusion-v1-5 vae config (83,653,863).
-        ["AiDotNet.Diffusion.ImageEditing.ReplaceAnythingModel"] = 943189227L,
         // The transformer has the 2,028,328,000 parameters of v2ray/stable-diffusion-3-medium-diffusers without its position table; the VAE's 83,821,011 are the default build's, not checked against a reference configuration.
         ["AiDotNet.Diffusion.ImageEditing.SD3InpaintingModel"] = 2112149011L,
         // diffusers 0.43 from_config: UNet2DConditionModel from the stable-diffusion-v1-5/stable-diffusion-v1-5 unet config (859,520,964) + AutoencoderKL from the stable-diffusion-v1-5/stable-diffusion-v1-5 vae config (83,653,863).
@@ -311,8 +308,8 @@ internal static class DiffusionModelCatalog
         ["AiDotNet.Diffusion.ImageEditing.Step1XEditModel"] = 874313107L,
         // Unverified: the default build's count. SDXL base's U-Net layout (transformer_layers_per_block [1, 2, 10], add-embedding 2816) reading 8 input channels, + the SDXL VAE; no reference config has been checked.
         ["AiDotNet.Diffusion.ImageEditing.TurboEditModel"] = 2651129067L,
-        // diffusers 0.43 from_config: UNet2DConditionModel from the diffusers/stable-diffusion-xl-1.0-inpainting-0.1 unet config (2,567,478,084) + AutoencoderKL from the stabilityai/stable-diffusion-xl-base-1.0 vae config (83,653,863).
-        ["AiDotNet.Diffusion.ImageEditing.TurboFillModel"] = 2651131947L,
+        // Official BrushNet code: its UNet2DConditionModel from the stabilityai/stable-diffusion-xl-base-1.0 unet config (2,567,463,684) + BrushNetModel.from_unet of it (373,332,480), the adapter TurboFill's paper names + AutoencoderKL from the stabilityai/stable-diffusion-xl-base-1.0 vae config (83,653,863).
+        ["AiDotNet.Diffusion.ImageEditing.TurboFillModel"] = 3024450027L,
         // diffusers 0.43 from_config: UNet2DConditionModel from the timbrooks/instruct-pix2pix unet config (in_channels 8) (859,532,484) + AutoencoderKL from the stable-diffusion-v1-5/stable-diffusion-v1-5 vae config (83,653,863).
         ["AiDotNet.Diffusion.ImageEditing.UltraEditModel"] = 943186347L,
         // Unverified: the default build's count; no reference config has been checked for this model.
@@ -382,8 +379,8 @@ internal static class DiffusionModelCatalog
         ["AiDotNet.Diffusion.TextToImage.EDiffIModel"] = 975123627L,
         // Unverified: reference config gated; the default build's count, not checked against a reference configuration.
         ["AiDotNet.Diffusion.TextToImage.Flux1Model"] = 12022664723L,
-        // Unverified: reference config gated; the default build's count, not checked against a reference configuration.
-        ["AiDotNet.Diffusion.TextToImage.Flux2Model"] = 12010862099L,
+        // The transformer has 32,223,281,152 parameters by the sizes of the official Flux2Params (the same formula gives klein 4B's published 3,875,544,576); the VAE's 84,046,115 are Stable Diffusion's layout with 32 latent channels.
+        ["AiDotNet.Diffusion.TextToImage.Flux2Model"] = 32307327267L,
         // Unverified: the default build's count; no reference config has been checked for this model.
         ["AiDotNet.Diffusion.TextToImage.HiDreamModel"] = 8129548307L,
         // Unverified: the default build's count; no reference config has been checked for this model.

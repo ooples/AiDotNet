@@ -239,27 +239,26 @@ public partial class Flux1Model<T> : LatentDiffusionModelBase<T>
 
     #region Generation Methods
 
+    // The defaults of the official flux/cli.py.
+    /// <inheritdoc />
+    protected override int PublishedInferenceSteps => _variant == FluxVariant.Schnell ? 4 : 50;
+
     /// <inheritdoc />
     public override Tensor<T> GenerateFromText(
         string prompt,
         string? negativePrompt = null,
         int width = DefaultWidth,
         int height = DefaultHeight,
-        int numInferenceSteps = 50,
+        int? numInferenceSteps = null,
         double? guidanceScale = null,
         int? seed = null)
     {
-        // schnell variant uses 4 steps by default, no guidance
-        var effectiveSteps = _variant == FluxVariant.Schnell && numInferenceSteps == 50
-            ? 4
-            : numInferenceSteps;
-
         return base.GenerateFromText(
             prompt,
             negativePrompt,
             width,
             height,
-            effectiveSteps,
+            numInferenceSteps,
             guidanceScale,
             seed);
     }
@@ -270,7 +269,7 @@ public partial class Flux1Model<T> : LatentDiffusionModelBase<T>
         string prompt,
         string? negativePrompt = null,
         double strength = 0.75,
-        int numInferenceSteps = 50,
+        int? numInferenceSteps = null,
         double? guidanceScale = null,
         int? seed = null)
     {

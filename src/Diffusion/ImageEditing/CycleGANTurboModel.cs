@@ -82,6 +82,9 @@ public partial class CycleGANTurboModel<T> : LatentDiffusionModelBase<T>
     private readonly IConditioningModule<T>? _conditioner;
 
     /// <inheritdoc />
+    protected override int PublishedInferenceSteps => DEFAULT_STEPS;
+
+    /// <inheritdoc />
     public override INoisePredictor<T> NoisePredictor => _predictor;
     /// <inheritdoc />
     public override IVAEModel<T> VAE => _vae;

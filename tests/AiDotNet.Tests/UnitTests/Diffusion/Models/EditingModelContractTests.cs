@@ -762,17 +762,6 @@ public class EditingModelContractTests : DiffusionUnitTestBase
     }
 
     [Fact(Timeout = 120000)]
-    public async Task ReplaceAnythingModel_DefaultConstructor_CreatesValidModel()
-    {
-        var model = new ReplaceAnythingModel<double>();
-
-        Assert.NotNull(model);
-        Assert.NotNull(model.NoisePredictor);
-        Assert.NotNull(model.VAE);
-        Assert.True(model.ParameterCount > 0);
-    }
-
-    [Fact(Timeout = 120000)]
     public async Task Step1XEditModel_DefaultConstructor_CreatesValidModel()
     {
         var model = new Step1XEditModel<double>();

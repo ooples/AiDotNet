@@ -88,6 +88,10 @@ public partial class ControlNetSD3Model<T> : LatentDiffusionModelBase<T>, AiDotN
     private readonly IConditioningModule<T>? _conditioner;
     private readonly ControlType _controlType;
 
+    // diffusers' StableDiffusion3ControlNetPipeline default.
+    /// <inheritdoc />
+    protected override int PublishedInferenceSteps => 28;
+
     /// <inheritdoc />
     public override INoisePredictor<T> NoisePredictor => _predictor;
     /// <inheritdoc />

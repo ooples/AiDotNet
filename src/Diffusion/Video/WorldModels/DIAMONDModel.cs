@@ -127,14 +127,13 @@ public partial class DIAMONDModel<T> : VideoDiffusionModelBase<T>
         DiTNoisePredictor<T>? predictor,
         TemporalVAE<T>? temporalVAE)
     {
-        // Zero start of diamond's inner_model.py: conv_out.
         _predictor = predictor ?? new DiTNoisePredictor<T>(
             inputChannels: LATENT_CHANNELS,
             hiddenSize: PredictorSize.HiddenSize ?? 1536,
             numLayers: PredictorSize.NumLayers ?? 24,
             numHeads: PredictorSize.NumHeads ?? 16,
             patchSize: 2,
-            contextDim: CONTEXT_DIM) { ZeroStart = DiTZeroStart.Output };
+            contextDim: CONTEXT_DIM);
 
         _temporalVAE = temporalVAE ?? new TemporalVAE<T>(
             inputChannels: 3,

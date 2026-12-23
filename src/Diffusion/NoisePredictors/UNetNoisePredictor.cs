@@ -632,7 +632,7 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
                 _encoderStack.Add(new UNetBlock { ResBlock = layer });
             }
             CreateDefaultMiddleBlocks(_middleStack, _baseChannels * _channelMultipliers[^1]);
-            CreateDefaultDecoderBlocks();
+            CreateDefaultDecoderBlocks(_decoderStack);
             _layersInitialized = true;
             return;
         }
@@ -640,7 +640,7 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
         // Priority 3: Create industry-standard layers from the Stable Diffusion paper
         CreateDefaultEncoderBlocks(_encoderStack);
         CreateDefaultMiddleBlocks(_middleStack, _baseChannels * _channelMultipliers[^1]);
-        CreateDefaultDecoderBlocks();
+        CreateDefaultDecoderBlocks(_decoderStack);
         _layersInitialized = true;
     }
 
@@ -675,9 +675,11 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
         }
     }
 
-    private ConvolutionalLayer<T> CreateInputConv() =>
+    private ConvolutionalLayer<T> CreateInputConv() => CreateInputConv(_inputChannels);
+
+    private ConvolutionalLayer<T> CreateInputConv(int inputChannels) =>
         LazyConv2D(
-            _inputChannels, _inputHeight, _inputHeight, _baseChannels,
+            inputChannels, _inputHeight, _inputHeight, _baseChannels,
             kernelSize: 3, stride: 1, padding: 1,
             activation: new IdentityActivation<T>());
 
@@ -701,14 +703,14 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
     /// <summary>
     /// Creates industry-standard encoder blocks based on the Stable Diffusion U-Net.
     /// </summary>
-    private void CreateDefaultEncoderBlocks(List<UNetBlock> target)
+    private void CreateDefaultEncoderBlocks(List<UNetBlock> target, bool attention = true)
     {
         var inChannels = _baseChannels;
         int spatialSize = _inputHeight;
         for (int level = 0; level < _channelMultipliers.Length; level++)
         {
             var outChannels = _baseChannels * _channelMultipliers[level];
-            var useAttention = AttendsAtLevel(level);
+            var useAttention = attention && AttendsAtLevel(level);
 
             for (int block = 0; block < _numResBlocks; block++)
             {
@@ -736,7 +738,7 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
     /// <summary>
     /// Creates industry-standard middle (bottleneck) blocks.
     /// </summary>
-    private void CreateDefaultMiddleBlocks(List<UNetBlock> target, int channels)
+    private void CreateDefaultMiddleBlocks(List<UNetBlock> target, int channels, bool attention = true)
     {
         // Spatial size at the bottleneck = _inputHeight / (2^(numDownsamples))
         int numDownsamples = _channelMultipliers.Length - 1;
@@ -745,7 +747,7 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
         target.Add(new UNetBlock
         {
             ResBlock = CreateResBlock(channels, channels, bottleneckSpatial),
-            AttentionBlock = CreateAttentionBlock(channels, bottleneckSpatial, _transformerLayersPerBlock[^1]),
+            AttentionBlock = attention ? CreateAttentionBlock(channels, bottleneckSpatial, _transformerLayersPerBlock[^1]) : null,
             AttentionChannels = channels
         });
         target.Add(new UNetBlock
@@ -776,7 +778,7 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
     /// each concatenating the next skip connection (popped from the end) to its input, with attention where the
     /// encoder level attends, then an upsampler except at full resolution.
     /// </summary>
-    private void CreateDefaultDecoderBlocks()
+    private void CreateDefaultDecoderBlocks(List<UNetBlock> target, bool attention = true)
     {
         var skipChannels = DefaultSkipChannels();
         var inChannels = _baseChannels * _channelMultipliers[^1];
@@ -786,14 +788,14 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
         for (int level = _channelMultipliers.Length - 1; level >= 0; level--)
         {
             var outChannels = _baseChannels * _channelMultipliers[level];
-            var useAttention = AttendsAtLevel(level);
+            var useAttention = attention && AttendsAtLevel(level);
 
             for (int block = 0; block <= _numResBlocks; block++)
             {
                 int skip = skipChannels[skipChannels.Count - 1];
                 skipChannels.RemoveAt(skipChannels.Count - 1);
 
-                _decoderStack.Add(new UNetBlock
+                target.Add(new UNetBlock
                 {
                     ResBlock = CreateResBlock(inChannels + skip, outChannels, spatialSize),
                     AttentionBlock = useAttention ? CreateAttentionBlock(outChannels, spatialSize, _transformerLayersPerBlock[level], OnlyCrossAttentionAt(level)) : null,
@@ -804,7 +806,7 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
 
             if (level > 0)
             {
-                _decoderStack.Add(new UNetBlock
+                target.Add(new UNetBlock
                 {
                     Upsample = CreateUpsample(outChannels)
                 });
@@ -1015,6 +1017,7 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
         IReadOnlyList<Tensor<T>>? skipResiduals, Tensor<T>? middleResidual,
         Func<Tensor<T>, Tensor<T>>? inputFeatureTransform)
     {
+        RequireInputChannels(noisySample);
         using var streaming = LayerBase<T>.IsInferringShapes ? null : BeginWeightStreamingForward();
         if (!LayerBase<T>.IsInferringShapes)
             _preserveMaterializedParameters = true;
@@ -1256,6 +1259,7 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
 
     private Tensor<T> PredictNoiseCore(Tensor<T> noisySample, int timestep, Tensor<T>? conditioning, Tensor<T>? addedTimeEmbedding)
     {
+        RequireInputChannels(noisySample);
         EnsureLayersInitialized();
         using var streaming = LayerBase<T>.IsInferringShapes ? null : BeginWeightStreamingForward();
         if (!LayerBase<T>.IsInferringShapes)
@@ -1499,6 +1503,7 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
     /// <inheritdoc />
     public override Tensor<T> PredictNoiseWithEmbedding(Tensor<T> noisySample, Tensor<T> timeEmbedding, Tensor<T>? conditioning = null)
     {
+        RequireInputChannels(noisySample);
         EnsureLayersInitialized();
         using var streaming = LayerBase<T>.IsInferringShapes ? null : BeginWeightStreamingForward();
         if (!LayerBase<T>.IsInferringShapes)
@@ -1515,6 +1520,17 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
 
         _lastOutput = output;
         return streaming is null ? output : streaming.Complete(output);
+    }
+
+    // The first convolution would otherwise adapt to, or misread, another number of channels.
+    private void RequireInputChannels(Tensor<T> sample)
+    {
+        if (sample is null) throw new ArgumentNullException(nameof(sample));
+        int axis = sample.Rank == 3 ? 0 : 1;
+        if (sample.Rank < 3 || sample.Shape[axis] != _inputChannels)
+            throw new ArgumentException(
+                $"This U-Net reads [batch, {_inputChannels}, height, width]; got [{string.Join(", ", sample._shape)}]. A network with "
+                + "more channels than the latent reads its mask or image in the others.", nameof(sample));
     }
 
     /// <summary>SiLU(GroupNorm(h)): the normalization and activation ahead of the output convolution.</summary>
@@ -1651,7 +1667,7 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
     private (Tensor<T> output, List<Tensor<T>> skips) ForwardUNetWithSkips(
         Tensor<T> x, Tensor<T> timeEmbed, Tensor<T>? conditioning,
         IReadOnlyList<Tensor<T>>? skipResiduals = null, Tensor<T>? middleResidual = null,
-        Func<Tensor<T>, Tensor<T>>? inputFeatureTransform = null)
+        Func<Tensor<T>, Tensor<T>>? inputFeatureTransform = null, LayerAdditions? additions = null)
     {
         if (_inputConv == null || _outputConv == null)
             throw new InvalidOperationException("Convolutional layers not initialized.");
@@ -1678,10 +1694,13 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
                 : AddResidual(features, skipResiduals[position], $"residual for skip connection {position}"));
         }
 
+        // BrushNet's code keeps the first skip connection as it was before the addition, unlike every later one.
         AddSkip(x, 0, null);
+        if (additions is not null) x = AddResidual(x, additions.Encoder[0], "addition to the input convolution");
         for (int i = 0; i < _encoderStack.Count; i++)
         {
             x = ApplyEncoderBlock(_encoderStack[i], x, timeEmbed, conditioning);
+            if (additions is not null) x = AddResidual(x, additions.Encoder[i + 1], $"addition to encoder layer {i}");
             AddSkip(x, i + 1, _encoderStack[i]);
         }
 
@@ -1690,6 +1709,7 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
 
         if (middleResidual is not null)
             x = AddResidual(x, middleResidual, "middle-block residual");
+        if (additions is not null) x = AddResidual(x, additions.Middle, "addition to the middle block");
 
         var skipIdx = skips.Count - 1;
         for (int i = 0; i < _decoderStack.Count; i++)
@@ -1708,6 +1728,8 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
                 }
                 x = ApplyBlock(block, x, timeEmbed, conditioning);
             }
+
+            if (additions is not null) x = AddResidual(x, additions.Decoder[i], $"addition to decoder layer {i}");
         }
 
         x = _outputConv.Forward(ApplyOutputNorm(x));

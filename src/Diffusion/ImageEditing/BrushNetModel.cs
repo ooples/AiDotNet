@@ -1,5 +1,6 @@
 using System.Diagnostics.CodeAnalysis;
 using AiDotNet.Attributes;
+using AiDotNet.Diffusion.Control;
 using AiDotNet.Diffusion.NoisePredictors;
 using AiDotNet.Diffusion.VAE;
 using AiDotNet.Diffusion.Schedulers;
@@ -14,44 +15,36 @@ using AiDotNet.NeuralNetworks;
 namespace AiDotNet.Diffusion.ImageEditing;
 
 /// <summary>
-/// BrushNet model for plug-and-play dual-branch inpainting with any diffusion backbone.
+/// BrushNet: fills the masked area of an image with a second network beside an unchanged Stable Diffusion 1.5.
 /// </summary>
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
 /// <remarks>
 /// <para>
-/// BrushNet introduces a dual-branch architecture where one branch processes the masked image
-/// and injects features into the main denoising branch at each layer. Unlike standard inpainting
-/// that concatenates mask channels, BrushNet provides dense per-layer conditioning for superior
-/// coherence at mask boundaries.
+/// The text-to-image U-Net is Stable Diffusion 1.5's and stays as it is. A second U-Net, a copy without attention, reads the noisy
+/// latent, the latent of the image whose masked area is black, and the mask. What each of its layers computes goes through a 1x1
+/// convolution that starts at zero and is added to the same layer of the first U-Net.
 /// </para>
 /// <para>
-/// <b>For Beginners:</b> BrushNet is a powerful inpainting model that works as an add-on to
-/// existing diffusion models. It fills in masked regions of an image while keeping the unmasked
-/// parts perfectly intact. The "dual-branch" design means it processes the context and the
-/// generation separately, then combines them at every step.
+/// <b>For Beginners:</b> You give a photo, a mask that says which part to repaint, and a text. One network paints; the other looks
+/// at the rest of the photo and tells it, layer by layer, what the new part has to fit to.
 /// </para>
 /// <para>
-/// Technical specifications:
-/// - Architecture: Dual-branch U-Net (SD1.5 backbone)
-/// - Text encoder: CLIP ViT-L/14 (768-dim)
-/// - Input channels: 9 (4 latent + 4 masked image latent + 1 mask)
-/// - Base channels: 320, multipliers [1, 2, 4, 4]
-/// - Auxiliary branch: Mirrors main U-Net encoder, injects at every layer
-/// - Resolution: 512x512 native
-///
+/// Training changes only the second network, as in the official code, so the model needs a trained U-Net to start from:
+/// pass one as <c>predictor</c>, or set <see cref="BrushNetOptions{T}.TrainBaseNetwork"/> to train both.
+/// </para>
+/// <para>
+/// Defaults of the official pipeline: 50 steps, guidance 7.5, conditioning scale 1. The weights are for 512 x 512 images.
+/// Compared with the official code (TencentARC/BrushNet) at a small size: predictions, starting weights, loss and gradients.
+/// </para>
+/// <para>
 /// Reference: Ju et al., "BrushNet: A Plug-and-Play Image Inpainting Model with Decomposed Dual-Branch Diffusion", 2024
 /// </para>
 /// </remarks>
 /// <example>
 /// <code>
-/// var options = new DiffusionModelOptions&lt;float&gt; { LatentChannels = 4, DefaultInferenceSteps = 30 };
-/// var maskedImage = Tensor&lt;float&gt;.CreateRandom(new[] { 1, 4, 64, 64 });
-/// var trainX = Tensor&lt;float&gt;.CreateRandom(4, 8);
-/// var trainY = Tensor&lt;float&gt;.CreateRandom(4, 2);
-/// var result = new AiModelBuilder&lt;float, Tensor&lt;float&gt;, Tensor&lt;float&gt;&gt;()
-///     .ConfigureModel(new BrushNetModel&lt;float&gt;(options: options))
-///     .Build(trainX, trainY);
-/// var inpainted = result.Predict(maskedImage);
+/// var model = new BrushNetModel&lt;float&gt;(predictor: trainedUNet, vae: trainedVae, conditioner: textEncoder);
+/// var images = new DiffusionImageConditions&lt;float&gt; { SourceImage = photo, Mask = mask };
+/// var result = model.GenerateFromImages(images, "a wooden bench");
 /// </code>
 /// </example>
 [ModelDomain(ModelDomain.Vision)]
@@ -60,14 +53,13 @@ namespace AiDotNet.Diffusion.ImageEditing;
 [ModelComplexity(ModelComplexity.Medium)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
 [ResearchPaper("BrushNet: A Plug-and-Play Image Inpainting Model with Decomposed Dual-Branch Diffusion", "https://arxiv.org/abs/2403.06976", Year = 2024, Authors = "Ju et al.")]
-public partial class BrushNetModel<T> : LatentDiffusionModelBase<T>
+public partial class BrushNetModel<T> : LatentDiffusionModelBase<T>, IConfigurationCopyCompletion
 {
     /// <inheritdoc />
-    /// <remarks>Registration order is serialization order, and matches the
-    /// concatenation the previous hand-written GetParameters performed.</remarks>
+    /// <remarks>Registration order is serialization order. The denoiser holds both networks.</remarks>
     protected override void RegisterComponents()
     {
-        RegisterParameterComponent(_predictor);
+        RegisterParameterComponent(_denoiser);
         RegisterParameterComponent(_vae);
     }
 
@@ -75,12 +67,16 @@ public partial class BrushNetModel<T> : LatentDiffusionModelBase<T>
     private const int BRUSHNET_CONTEXT_DIM = 768;
     private const double DEFAULT_GUIDANCE = 7.5;
 
-    private UNetNoisePredictor<T> _predictor;
     private StandardVAE<T> _vae;
+    // The text-to-image network and the one that reads the masked image.
+    private BrushNetNoisePredictor<T> _denoiser;
+    // The constructor argument, which a copy of the model is built with. Its weights belong to the denoiser.
+    [Scratch]
+    private UNetNoisePredictor<T> _predictor;
     private readonly IConditioningModule<T>? _conditioner;
 
     /// <inheritdoc />
-    public override INoisePredictor<T> NoisePredictor => _predictor;
+    public override INoisePredictor<T> NoisePredictor => _denoiser;
     /// <inheritdoc />
     public override IVAEModel<T> VAE => _vae;
     /// <inheritdoc />
@@ -93,7 +89,7 @@ public partial class BrushNetModel<T> : LatentDiffusionModelBase<T>
         NeuralNetworkArchitecture<T>? architecture = null, DiffusionModelOptions<T>? options = null,
         INoiseScheduler<T>? scheduler = null, UNetNoisePredictor<T>? predictor = null,
         StandardVAE<T>? vae = null, IConditioningModule<T>? conditioner = null, int? seed = null)
-        : base(options ?? new DiffusionModelOptions<T> { TrainTimesteps = 1000, BetaStart = 0.00085, BetaEnd = 0.012, BetaSchedule = BetaSchedule.ScaledLinear },
+        : base(options ?? new BrushNetOptions<T> { TrainTimesteps = 1000, BetaStart = 0.00085, BetaEnd = 0.012, BetaSchedule = BetaSchedule.ScaledLinear, DefaultInferenceSteps = 50 },
             scheduler ?? new DDIMScheduler<T>(SchedulerConfig<T>.CreateStableDiffusion()), architecture)
     {
         _conditioner = conditioner;
@@ -101,11 +97,11 @@ public partial class BrushNetModel<T> : LatentDiffusionModelBase<T>
         SetGuidanceScale(DEFAULT_GUIDANCE);
     }
 
-    [MemberNotNull(nameof(_predictor), nameof(_vae))]
+    [MemberNotNull(nameof(_predictor), nameof(_vae), nameof(_denoiser))]
     private void InitializeLayers(UNetNoisePredictor<T>? predictor, StandardVAE<T>? vae, int? seed)
     {
         _predictor = predictor ?? new UNetNoisePredictor<T>(
-            architecture: Architecture, inputChannels: 9, outputChannels: LATENT_CHANNELS,
+            architecture: Architecture, inputChannels: LATENT_CHANNELS, outputChannels: LATENT_CHANNELS,
             baseChannels: PredictorSize.BaseChannels ?? 320, channelMultipliers: [1, 2, 4, 4],
             numResBlocks: PredictorSize.NumResBlocks ?? 2, attentionResolutions: [4, 2, 1], contextDim: BRUSHNET_CONTEXT_DIM, seed: seed,
             numHeads: PredictorSize.NumHeads ?? 8);
@@ -114,9 +110,17 @@ public partial class BrushNetModel<T> : LatentDiffusionModelBase<T>
             channelMultipliers: [1, 2, 4, 4],
             numResBlocksPerLevel: VaeSize.NumResBlocksPerLevel ?? 2,
             seed: seed);
+        if (_predictor.InputChannels != LATENT_CHANNELS)
+            throw new ArgumentException(
+                $"The text-to-image U-Net reads only the noisy latent, {LATENT_CHANNELS} channels; got one for {_predictor.InputChannels}. "
+                + "The model adds the network that reads the mask itself.", nameof(predictor));
+        _denoiser = new BrushNetNoisePredictor<T>(_predictor, new BrushNetBranch<T>(_predictor),
+            DiffusionOptions as BrushNetOptions<T> ?? new BrushNetOptions<T>(DiffusionOptions));
     }
 
-
+    /// <summary>A clone of a used model must not start its second network again from the U-Net's weights.</summary>
+    void IConfigurationCopyCompletion.CompleteConfigurationCopy(object source) =>
+        _denoiser.TakeInitialization(((BrushNetModel<T>)source)._denoiser);
 
     /// <inheritdoc />
     public override ModelMetadata<T> GetModelMetadata()

@@ -291,7 +291,6 @@ public partial class ShapEModel<T> : ThreeDDiffusionModelBase<T>
     [MemberNotNull(nameof(_latentPredictor))]
     private void InitializeLayers(DiTNoisePredictor<T>? latentPredictor, int? seed)
     {
-        // Zero start of shap-e's transformer.py: output_proj.
         _latentPredictor = latentPredictor ?? new DiTNoisePredictor<T>(
             inputChannels: SHAPE_LATENT_DIM,
             hiddenSize: PredictorSize.HiddenSize ?? SHAPE_HIDDEN_SIZE,
@@ -299,7 +298,7 @@ public partial class ShapEModel<T> : ThreeDDiffusionModelBase<T>
             numHeads: PredictorSize.NumHeads ?? SHAPE_NUM_HEADS,
             patchSize: 1,
             contextDim: SHAPE_CONTEXT_DIM,
-            seed: seed) { ZeroStart = DiTZeroStart.Output };
+            seed: seed);
 
         _imageVAE = new StandardVAE<T>(
             inputChannels: 3,
@@ -322,6 +321,7 @@ public partial class ShapEModel<T> : ThreeDDiffusionModelBase<T>
     /// <summary>
     /// Returns the denoised sample unchanged (it is not an image latent); image latents still decode through the image VAE.
     /// </summary>
+    /// <exception cref="ArgumentException">The tensor is neither a sample of this model nor an image latent.</exception>
     /// <remarks>
     /// Shap-E (Jun &amp; Nichol, 2023) diffuses the parameters of an implicit function, which the implicit decoder turns
     /// into a mesh or point cloud (<see cref="GenerateMesh"/>, <see cref="GeneratePointCloud"/>); they are not an
@@ -336,6 +336,7 @@ public partial class ShapEModel<T> : ThreeDDiffusionModelBase<T>
         int imageLatentChannels = VAE.LatentChannels;
         if (latent.Rank == 4 && latent.Shape[1] == imageLatentChannels && imageLatentChannels != LatentChannels)
             return base.DecodeFromLatent(latent);
+        RequireOwnSample(latent);
         return latent;
     }
 

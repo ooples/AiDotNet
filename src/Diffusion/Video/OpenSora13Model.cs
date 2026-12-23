@@ -129,7 +129,7 @@ public partial class OpenSora13Model<T> : VideoDiffusionModelBase<T>
             numLayers: PredictorSize.NumLayers ?? 28,
             numHeads: PredictorSize.NumHeads ?? 16,
             patchSize: 2,
-            contextDim: CONTEXT_DIM) { ZeroStart = DiTZeroStart.None };
+            contextDim: CONTEXT_DIM);
 
         _temporalVAE = temporalVAE ?? new TemporalVAE<T>(
             inputChannels: 3,

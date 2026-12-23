@@ -71,6 +71,10 @@ public partial class PixArtDeltaLCMModel<T> : LatentDiffusionModelBase<T>
     private StandardVAE<T> _vae;
     private readonly IConditioningModule<T>? _conditioner;
 
+    // The published LCM checkpoint samples in four steps.
+    /// <inheritdoc />
+    protected override int PublishedInferenceSteps => 4;
+
     /// <inheritdoc />
     public override INoisePredictor<T> NoisePredictor => _predictor;
     /// <inheritdoc />

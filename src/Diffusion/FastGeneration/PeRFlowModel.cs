@@ -72,6 +72,10 @@ public partial class PeRFlowModel<T> : LatentDiffusionModelBase<T>
     private readonly IConditioningModule<T>? _conditioner;
     private readonly int _numSegments;
 
+    // One step per segment; the official README samples the four segments in four steps.
+    /// <inheritdoc />
+    protected override int PublishedInferenceSteps => _numSegments;
+
     /// <inheritdoc />
     public override INoisePredictor<T> NoisePredictor => _predictor;
     /// <inheritdoc />

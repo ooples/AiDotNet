@@ -133,7 +133,8 @@ public partial class StableDiffusion35Model<T> : LatentDiffusionModelBase<T>
     private const int SD35_CONTEXT_DIM = 4096;
 
     // The num_inference_steps and guidance_scale of the published model cards. Large Turbo is sampled without guidance.
-    private int DefaultSteps => _variant switch
+    /// <inheritdoc />
+    protected override int PublishedInferenceSteps => _variant switch
     {
         MMDiTXVariant.Medium => 40,
         MMDiTXVariant.LargeTurbo => 4,
@@ -261,7 +262,7 @@ public partial class StableDiffusion35Model<T> : LatentDiffusionModelBase<T>
         string? negativePrompt = null,
         int width = DefaultWidth,
         int height = DefaultHeight,
-        int numInferenceSteps = 28,
+        int? numInferenceSteps = null,
         double? guidanceScale = null,
         int? seed = null)
     {
@@ -283,7 +284,7 @@ public partial class StableDiffusion35Model<T> : LatentDiffusionModelBase<T>
         string prompt,
         string? negativePrompt = null,
         double strength = 0.75,
-        int numInferenceSteps = 28,
+        int? numInferenceSteps = null,
         double? guidanceScale = null,
         int? seed = null)
     {
@@ -338,7 +339,7 @@ public partial class StableDiffusion35Model<T> : LatentDiffusionModelBase<T>
         metadata.SetProperty("latent_channels", SD35_LATENT_CHANNELS);
         metadata.SetProperty("default_resolution", DefaultWidth);
         metadata.SetProperty("default_guidance_scale", DefaultGuidance);
-        metadata.SetProperty("default_inference_steps", DefaultSteps);
+        metadata.SetProperty("default_inference_steps", PublishedInferenceSteps);
         metadata.SetProperty("qk_normalization", true);
 
         return metadata;

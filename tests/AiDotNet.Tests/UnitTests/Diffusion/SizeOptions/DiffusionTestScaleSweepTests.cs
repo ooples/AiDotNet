@@ -100,6 +100,12 @@ public class DiffusionTestScaleSweepTests
         for (int i = 0; i < noisy.Length; i++)
             noisy[i] = (float)(random.NextDouble() * 2 - 1);
 
+        if (model is LatentDiffusionModelBase<float> { MissingFromPaper: not null })
+        {
+            Assert.Throws<NotSupportedException>(() => model.PredictNoise(noisy, timestep: 1));
+            return;
+        }
+
         var predicted = DenoiserShapes.ContainsKey(modelName) && model is LatentDiffusionModelBase<float> latentModel
             ? latentModel.NoisePredictor.PredictNoise(
                 noisy, 1, new Tensor<float>([1, 77, latentModel.NoisePredictor.ContextDimension]))

@@ -237,7 +237,7 @@ public partial class ControlNetUnionModel<T> : LatentDiffusionModelBase<T>, AiDo
 
     /// <inheritdoc />
     public override Tensor<T> GenerateFromText(string prompt, string? negativePrompt = null,
-        int width = DefaultWidth, int height = DefaultHeight, int numInferenceSteps = 25,
+        int width = DefaultWidth, int height = DefaultHeight, int? numInferenceSteps = null,
         double? guidanceScale = null, int? seed = null)
         => base.GenerateFromText(prompt, negativePrompt, width, height, numInferenceSteps,
             guidanceScale ?? DEFAULT_GUIDANCE_SCALE, seed);

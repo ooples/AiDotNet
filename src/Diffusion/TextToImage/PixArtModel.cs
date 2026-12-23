@@ -363,7 +363,6 @@ public partial class PixArtModel<T> : LatentDiffusionModelBase<T>
     {
         // PixArt uses DiT with cross-attention for text conditioning
         // and AdaLN-single for timestep conditioning
-        // Zero start of PixArt-alpha's PixArt.py: initialize_weights.
         return new DiTNoisePredictor<T>(
             inputChannels: PIXART_LATENT_CHANNELS,
             hiddenSize: _hiddenDim,
@@ -371,10 +370,14 @@ public partial class PixArtModel<T> : LatentDiffusionModelBase<T>
             numLayers: _numLayers,
             contextDim: 4096,  // T5-XXL hidden dimension
             patchSize: 2,
-            seed: seed) { ZeroStart = DiTZeroStart.Output | DiTZeroStart.CrossAttention };
+            seed: seed);
     }
 
     #region Generation Methods
+
+    // diffusers' PixArtAlphaPipeline default.
+    /// <inheritdoc />
+    protected override int PublishedInferenceSteps => 20;
 
     /// <summary>
     /// Generates an image with PixArt-α's efficient DiT architecture.
@@ -396,7 +399,7 @@ public partial class PixArtModel<T> : LatentDiffusionModelBase<T>
         string? negativePrompt = null,
         int width = 1024,
         int height = 1024,
-        int numInferenceSteps = 20,
+        int? numInferenceSteps = null,
         double? guidanceScale = null,
         int? seed = null)
     {
@@ -535,7 +538,7 @@ public partial class PixArtModel<T> : LatentDiffusionModelBase<T>
         string prompt,
         string? negativePrompt = null,
         double strength = 0.8,
-        int numInferenceSteps = 20,
+        int? numInferenceSteps = null,
         double? guidanceScale = null,
         int? seed = null)
     {

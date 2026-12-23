@@ -193,7 +193,7 @@ public partial class TripoSRModel<T> : ThreeDDiffusionModelBase<T>
             numLayers: PredictorSize.NumLayers ?? NUM_LAYERS,
             numHeads: PredictorSize.NumHeads ?? NUM_HEADS,
             patchSize: 1,
-            contextDim: CONTEXT_DIM) { ZeroStart = DiTZeroStart.None };
+            contextDim: CONTEXT_DIM);
 
         _vae = vae ?? new StandardVAE<T>(inputChannels: 3, latentChannels: LATENT_CHANNELS,
             baseChannels: VaeSize.BaseChannels ?? 128, channelMultipliers: new[] { 1, 2, 4, 4 },

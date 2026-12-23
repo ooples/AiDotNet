@@ -105,6 +105,10 @@ public partial class CATDMModel<T> : LatentDiffusionModelBase<T>
 
 
     /// <inheritdoc />
+    internal override string? MissingFromPaper =>
+        "adds a ControlNet and garment features to its inpainting network (arXiv:2311.18405), which are missing here";
+
+    /// <inheritdoc />
     public override ModelMetadata<T> GetModelMetadata()
     {
         var m = new ModelMetadata<T> { Name = "CATDM", Version = "1.0",

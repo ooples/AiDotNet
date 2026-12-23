@@ -2,6 +2,7 @@ using AiDotNet.Interfaces;
 using AiDotNet.Diffusion.ImageEditing;
 using AiDotNet.Diffusion.NoisePredictors;
 using AiDotNet.Diffusion.VAE;
+using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Tests.ModelFamilyTests.Base;
 
 namespace AiDotNet.Tests.ModelFamilyTests.Diffusion;
@@ -16,10 +17,14 @@ public class TurboFillModelTests : DiffusionModelTestBase<float>
     protected override int[] InputShape => [1, 4, 16, 16];
     protected override int[] OutputShape => [1, 4, 16, 16];
 
+    /// <summary>The paper's training against a discriminator is not built yet, and the model says so instead of training otherwise.</summary>
+    protected override void TrainModel(IDiffusionModel<float> model, Tensor<float> input, Tensor<float> expectedOutput) =>
+        Xunit.Assert.Contains("discriminator", Xunit.Assert.Throws<System.NotSupportedException>(() => model.Train(input, expectedOutput)).Message);
+
     protected override IDiffusionModel<float> CreateModel()
         => new TurboFillModel<float>(
             predictor: new UNetNoisePredictor<float>(
-                inputChannels: 9, outputChannels: 4, baseChannels: 32,
+                inputChannels: 4, outputChannels: 4, baseChannels: 32,
                 channelMultipliers: new[] { 1, 2 }, numResBlocks: 1,
                 attentionResolutions: new[] { 1 }, contextDim: 2048, numHeads: 4, inputHeight: 16,
                 seed: 42),

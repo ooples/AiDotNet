@@ -303,6 +303,9 @@ public partial class StableSRModel<T> : LatentDiffusionModelBase<T>
 
     #region Generation Methods
 
+    /// <inheritdoc />
+    protected override int PublishedInferenceSteps => DEFAULT_INFERENCE_STEPS;
+
     /// <summary>
     /// Generates an image from a text prompt using StableSR defaults.
     /// </summary>
@@ -321,7 +324,7 @@ public partial class StableSRModel<T> : LatentDiffusionModelBase<T>
         string? negativePrompt = null,
         int width = DefaultWidth,
         int height = DefaultHeight,
-        int numInferenceSteps = DEFAULT_INFERENCE_STEPS,
+        int? numInferenceSteps = null,
         double? guidanceScale = null,
         int? seed = null)
     {
@@ -368,7 +371,7 @@ public partial class StableSRModel<T> : LatentDiffusionModelBase<T>
         string prompt,
         string? negativePrompt = null,
         double strength = 0.5,
-        int numInferenceSteps = DEFAULT_INFERENCE_STEPS,
+        int? numInferenceSteps = null,
         double? guidanceScale = null,
         int? seed = null)
     {

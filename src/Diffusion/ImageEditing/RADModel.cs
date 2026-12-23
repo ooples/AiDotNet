@@ -55,7 +55,7 @@ namespace AiDotNet.Diffusion.ImageEditing;
 [ModelTask(ModelTask.Editing)]
 [ModelComplexity(ModelComplexity.Medium)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
-[ResearchPaper("Region-Aware Diffusion for Zero-shot Text-driven Image Editing", "https://arxiv.org/abs/2302.11797")]
+[ResearchPaper("RAD: Region-Aware Diffusion Models for Image Inpainting", "https://arxiv.org/abs/2412.09191")]
 public partial class RADModel<T> : LatentDiffusionModelBase<T>
 {
     /// <inheritdoc />
@@ -113,6 +113,10 @@ public partial class RADModel<T> : LatentDiffusionModelBase<T>
     }
 
 
+
+    /// <inheritdoc />
+    internal override string? MissingFromPaper =>
+        "adds noise to each pixel on a schedule of its own (RAD, arXiv:2412.09191), which is missing here";
 
     /// <inheritdoc />
     public override ModelMetadata<T> GetModelMetadata()

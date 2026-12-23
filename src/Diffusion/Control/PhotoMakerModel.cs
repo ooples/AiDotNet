@@ -198,13 +198,17 @@ public partial class PhotoMakerModel<T> : LatentDiffusionModelBase<T>
 
     #region Generation Methods
 
+    // This model's former default; not checked against an official script.
+    /// <inheritdoc />
+    protected override int PublishedInferenceSteps => 30;
+
     /// <inheritdoc />
     public override Tensor<T> GenerateFromText(
         string prompt,
         string? negativePrompt = null,
         int width = DefaultWidth,
         int height = DefaultHeight,
-        int numInferenceSteps = 30,
+        int? numInferenceSteps = null,
         double? guidanceScale = null,
         int? seed = null)
     {

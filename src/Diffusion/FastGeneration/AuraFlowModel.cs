@@ -147,11 +147,10 @@ public partial class AuraFlowModel<T> : LatentDiffusionModelBase<T>
     [MemberNotNull(nameof(_dit), nameof(_vae))]
     private void InitializeLayers(DiTNoisePredictor<T>? dit, StandardVAE<T>? vae, int? seed)
     {
-        // Zero start of minRF's advanced/mmdit.py, AuraFlow's training code.
         _dit = dit ?? new DiTNoisePredictor<T>(
             inputChannels: LATENT_CHANNELS, hiddenSize: PredictorSize.HiddenSize ?? 1536,
             numLayers: PredictorSize.NumLayers ?? 24, numHeads: PredictorSize.NumHeads ?? 24, patchSize: 2,
-            contextDim: CROSS_ATTENTION_DIM, seed: seed) { ZeroStart = DiTZeroStart.Output | DiTZeroStart.BlockModulation };
+            contextDim: CROSS_ATTENTION_DIM, seed: seed);
 
         _vae = vae ?? new StandardVAE<T>(
             inputChannels: 3, latentChannels: LATENT_CHANNELS,
@@ -167,7 +166,7 @@ public partial class AuraFlowModel<T> : LatentDiffusionModelBase<T>
     public override Tensor<T> GenerateFromText(
         string prompt, string? negativePrompt = null,
         int width = DefaultWidth, int height = DefaultHeight,
-        int numInferenceSteps = 25, double? guidanceScale = null, int? seed = null)
+        int? numInferenceSteps = null, double? guidanceScale = null, int? seed = null)
     {
         return base.GenerateFromText(prompt, negativePrompt, width, height,
             numInferenceSteps, guidanceScale ?? DEFAULT_GUIDANCE_SCALE, seed);

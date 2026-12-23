@@ -2838,6 +2838,31 @@ public abstract partial class NoisePredictorBase<T> : INoisePredictor<T>, IModel
         stream.Flush();
     }
 
+    /// <summary>
+    /// The value of a pixel in the masked area of the image an inpainting network reads: 0, the middle of the range, as Stable
+    /// Diffusion Inpainting does, unless the network was trained with another one.
+    /// </summary>
+    internal virtual double MaskedPixelValue => 0.0;
+
+    /// <summary>The parts of the denoiser that training reads but never changes.</summary>
+    internal virtual IEnumerable<object> FrozenParts => Array.Empty<object>();
+
+    /// <summary>Called before a training step collects the parameters it changes.</summary>
+    internal virtual void PrepareForTraining()
+    {
+    }
+
+    /// <summary>One prediction of a generation, for a network that acts only in part of the steps or not without a prompt.</summary>
+    /// <param name="noisySample">What the network reads.</param>
+    /// <param name="timestep">The timestep.</param>
+    /// <param name="conditioning">The text.</param>
+    /// <param name="step">The step's number, from 0.</param>
+    /// <param name="steps">The number of steps.</param>
+    /// <param name="textless">Whether this is the prediction guidance steers away from.</param>
+    internal virtual Tensor<T> PredictSamplingStep(
+        Tensor<T> noisySample, int timestep, Tensor<T>? conditioning, int step, int steps, bool textless) =>
+        PredictNoise(noisySample, timestep, conditioning);
+
     /// <summary>What the error about a save of another network adds, such as which older saves are refused and why.</summary>
     internal virtual string SavedArchitectureNote => string.Empty;
 

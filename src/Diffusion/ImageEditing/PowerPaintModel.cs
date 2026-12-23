@@ -125,6 +125,10 @@ public partial class PowerPaintModel<T> : LatentDiffusionModelBase<T>
 
 
     /// <inheritdoc />
+    internal override string? MissingFromPaper =>
+        "chooses the task with learned task prompts (arXiv:2312.03594), which are missing here";
+
+    /// <inheritdoc />
     public override ModelMetadata<T> GetModelMetadata()
     {
         var m = new ModelMetadata<T>

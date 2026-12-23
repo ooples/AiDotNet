@@ -121,6 +121,10 @@ public partial class TurboEditModel<T> : LatentDiffusionModelBase<T>
 
 
     /// <inheritdoc />
+    internal override string? MissingFromPaper =>
+        "edits an image with the unchanged 4-channel SDXL-Turbo network by inverting its noise (arXiv:2408.00735), which is missing here";
+
+    /// <inheritdoc />
     public override ModelMetadata<T> GetModelMetadata()
     {
         var m = new ModelMetadata<T>

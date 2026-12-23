@@ -116,6 +116,10 @@ public partial class UltraEditModel<T> : LatentDiffusionModelBase<T>
 
 
     /// <inheritdoc />
+    /// <remarks>1.5, from the sampling example in the README of HaozheZhao/UltraEdit.</remarks>
+    private protected override double PublishedImageGuidanceScale => 1.5;
+
+    /// <inheritdoc />
     public override ModelMetadata<T> GetModelMetadata()
     {
         var m = new ModelMetadata<T>
