@@ -323,9 +323,10 @@ public partial class BidirectionalLayer<T> : LayerBase<T>, IShapeContract
 
         // Backward direction: run the wrapped layer over the time-reversed sequence, then reverse its output back so
         // position t pairs the forward state at t with the backward state at t (Schuster & Paliwal 1997; PyTorch's and
-        // Keras's bidirectional RNNs, and this layer's own GPU path). Both reversals are tape-tracked flips: the old
+        // Keras's bidirectional RNNs). Both reversals are tape-tracked flips: the old
         // SetSlice copy was not an autodiff node, so no gradient reached the input through the backward direction.
-        var backwardOutput = ReverseTime(_backwardLayer.Forward(ReverseTime(input)));
+        var backwardOutput = _backwardLayer.Forward(ReverseTime(input));
+        if (KeepsTimeAxis(input, backwardOutput)) backwardOutput = ReverseTime(backwardOutput);
 
         // Merge outputs
         return MergeOutputs(forwardOutput, backwardOutput);
@@ -358,14 +359,27 @@ public partial class BidirectionalLayer<T> : LayerBase<T>, IShapeContract
     }
 
     /// <summary>
-    /// Reverses the sequence order along the time dimension (typically dimension 1).
+    /// Whether the wrapped layer's output still has the time axis of its input. A final state <c>[batch, features]</c> has
+    /// none: reversing it would pair one sample's forward state with another sample's backward state.
+    /// </summary>
+    /// <remarks>
+    /// The rank of the output alone does not tell, because one unbatched sequence is <c>[time, features]</c>. A GRU says
+    /// whether it returns sequences, and LSTM and recurrent layers always do. Any other layer that returns fewer axes than
+    /// it was given has dropped the time axis.
+    /// </remarks>
+    private bool KeepsTimeAxis(Tensor<T> input, Tensor<T> output) =>
+        _backwardLayer is not GRULayer<T> { ReturnsSequences: false } && output.Shape.Length == input.Shape.Length;
+
+    /// <summary>
+    /// Reverses the sequence order along the time dimension: the first one for a wrapped <see cref="RecurrentLayer{T}"/>,
+    /// the last but one otherwise.
     /// </summary>
     /// <param name="input">The input tensor to reverse.</param>
     /// <returns>A new tensor with the sequence reversed.</returns>
     /// <remarks>
     /// <para>
     /// This method creates a new tensor with the same shape as the input, but with the sequence reversed along
-    /// the time dimension (typically dimension 1). This is used to flip the input for the backward layer and
+    /// the time dimension. This is used to flip the input for the backward layer and
     /// to flip the gradients during the backward pass.
     /// </para>
     /// <para><b>For Beginners:</b> This method flips the order of elements in a sequence.
@@ -383,10 +397,10 @@ public partial class BidirectionalLayer<T> : LayerBase<T>, IShapeContract
     private Tensor<T> ReverseTime(Tensor<T> sequence)
     {
         // The time axis the wrapped layer reads (see the layout note on this class): [Time, Features] at rank 2 for every
-        // recurrent family; at rank 3 RecurrentLayer is time-major and LSTM/GRU are batch-major. A rank-1 tensor is a
-        // single step, which has no order to reverse.
+        // recurrent family; above that RecurrentLayer is time-major, and LSTM/GRU take every axis before the last two as
+        // batch. A rank-1 tensor is a single step, which has no order to reverse.
         if (sequence.Shape.Length < 2) return sequence;
-        int timeAxis = sequence.Shape.Length == 2 || _forwardLayer is RecurrentLayer<T> ? 0 : 1;
+        int timeAxis = _forwardLayer is RecurrentLayer<T> ? 0 : sequence.Shape.Length - 2;
         return Engine.TensorFlip(sequence, new[] { timeAxis });
     }
 
