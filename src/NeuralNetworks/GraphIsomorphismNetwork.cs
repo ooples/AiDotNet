@@ -568,6 +568,8 @@ public partial class GraphIsomorphismNetwork<T> : GraphModelLayoutBase<T>, IGrap
                 })
             {
                 Parameters = Parameters,
+                Constants = graphs.Constants,
+                EagerReason = graphs.EagerReason,
                 AfterStep = () => GraphModelGraph<T>.Install(Layers, graph),
             },
         ];

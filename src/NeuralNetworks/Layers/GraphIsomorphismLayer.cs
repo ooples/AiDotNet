@@ -115,6 +115,9 @@ public partial class GraphIsomorphismLayer<T> : LayerBase<T>, IGraphConvolutionL
     [AiDotNet.Attributes.FittedParameter(InputSized = true)]
     private Tensor<T>? _adjacencyMatrix;
 
+    // The graph that is set, sparse or dense. The field keeps a sparse one as a table, which can be saved.
+    private Tensor<T>? InstalledGraph => GraphEdges<T>.Restored(_adjacencyMatrix);
+
     /// <summary>
     /// Stores the original input shape for any-rank tensor support.
     /// </summary>
@@ -238,13 +241,13 @@ public partial class GraphIsomorphismLayer<T> : LayerBase<T>, IGraphConvolutionL
     /// <inheritdoc/>
     public void SetAdjacencyMatrix(Tensor<T> adjacencyMatrix)
     {
-        _adjacencyMatrix = adjacencyMatrix;
+        _adjacencyMatrix = GraphEdges<T>.Stored(adjacencyMatrix);
     }
 
     /// <inheritdoc/>
     public Tensor<T>? GetAdjacencyMatrix()
     {
-        return _adjacencyMatrix;
+        return InstalledGraph;
     }
 
     /// <summary>The primary-weight delta of the forward in progress (see <see cref="IPrimaryWeightDeltaGraphLayer{T}"/>), else null.</summary>
@@ -275,15 +278,15 @@ public partial class GraphIsomorphismLayer<T> : LayerBase<T>, IGraphConvolutionL
     /// <inheritdoc/>
     protected override Tensor<T> ForwardTraced(Tensor<T> input)
     {
-        if (_adjacencyMatrix == null)
+        if (InstalledGraph == null)
         {
             throw new InvalidOperationException(
                 "Adjacency matrix must be set using SetAdjacencyMatrix before calling Forward.");
         }
 
-        var graph = GraphStepAdjacency<T>.IsStepData(_adjacencyMatrix)
-            ? _adjacencyMatrix
-            : GraphNeighborhood<T>.Directed(_adjacencyMatrix, _aggregationDirection);
+        var graph = GraphStepAdjacency<T>.IsStepData(InstalledGraph)
+            ? InstalledGraph
+            : GraphNeighborhood<T>.Directed(GraphNeighborhood<T>.InUse(InstalledGraph), _aggregationDirection);
 
         _originalInputShape = input._shape;
         int rank = input.Shape.Length;
@@ -319,9 +322,9 @@ public partial class GraphIsomorphismLayer<T> : LayerBase<T>, IGraphConvolutionL
 
         // Reshape adjacency matrix to match batch dimension if needed
         Tensor<T> adjForBatch;
-        if (graph.Shape.Length == 2 && batchSize == 1)
+        if (graph is SparseTensor<T> || (graph.Shape.Length == 2 && batchSize == 1))
         {
-            adjForBatch = Engine.Reshape(graph, [1, graph.Shape[0], graph.Shape[1]]);
+            adjForBatch = GraphNeighborhood<T>.ForBatch(graph, batchSize);
         }
         else if (graph.Shape.Length == 2 && batchSize > 1)
         {
@@ -370,20 +373,18 @@ public partial class GraphIsomorphismLayer<T> : LayerBase<T>, IGraphConvolutionL
                 pooled = Engine.TensorAdd(input, GraphNeighborhood<T>.Max(input, adjacency));
                 break;
             case GraphPooling.Max:
-                var withSelf = Engine.TensorAdd(adjacency, Engine.TensorTile(
-                    Engine.Reshape(Engine.TensorEye<T>(input.Shape[1]), [1, input.Shape[1], input.Shape[1]]), [input.Shape[0], 1, 1]));
-                pooled = GraphNeighborhood<T>.Max(input, withSelf);
+                pooled = GraphNeighborhood<T>.Max(input, GraphNeighborhood<T>.WithSelfLoops(adjacency));
                 break;
             case GraphPooling.Mean when _learnEpsilon:
                 pooled = Engine.TensorAdd(input, GraphNeighborhood<T>.Mean(input, adjacency));
                 break;
             case GraphPooling.Mean:
-                var total = Engine.TensorAdd(input, Engine.BatchMatMul(adjacency, input));
+                var total = Engine.TensorAdd(input, GraphNeighborhood<T>.Sum(input, adjacency));
                 var count = Engine.TensorAddScalar(GraphNeighborhood<T>.Degrees(adjacency), NumOps.One);
                 pooled = Engine.TensorDivide(total, Engine.TensorTile(count, [1, 1, _inputFeatures]));
                 break;
             default:
-                pooled = Engine.TensorAdd(input, Engine.BatchMatMul(adjacency, input));
+                pooled = Engine.TensorAdd(input, GraphNeighborhood<T>.Sum(input, adjacency));
                 break;
         }
 

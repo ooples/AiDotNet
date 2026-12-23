@@ -157,14 +157,17 @@ public partial class GraphAttentionLayer<T> : LayerBase<T>, IGraphConvolutionLay
     [AiDotNet.Attributes.FittedParameter(InputSized = true)]
     private Tensor<T>? _adjacencyMatrix;
 
+    // The graph that is set, sparse or dense. The field keeps a sparse one as a table, which can be saved.
+    private Tensor<T>? InstalledGraph => GraphEdges<T>.Restored(_adjacencyMatrix);
+
     /// <summary>
     /// Helper to get adjacency value - supports both 2D [nodes, nodes] and 3D [batch, nodes, nodes].
     /// </summary>
     private T GetAdjacencyValue(int b, int i, int j)
     {
-        if (_adjacencyMatrix == null)
+        if (InstalledGraph == null)
             throw new InvalidOperationException("Adjacency matrix is not set.");
-        return _adjacencyMatrix.Shape.Length == 3 ? _adjacencyMatrix[b, i, j] : _adjacencyMatrix[i, j];
+        return InstalledGraph.Shape.Length == 3 ? InstalledGraph[b, i, j] : InstalledGraph[i, j];
     }
 
     /// <summary>
@@ -387,13 +390,13 @@ public partial class GraphAttentionLayer<T> : LayerBase<T>, IGraphConvolutionLay
     /// <inheritdoc/>
     public void SetAdjacencyMatrix(Tensor<T> adjacencyMatrix)
     {
-        _adjacencyMatrix = adjacencyMatrix;
+        _adjacencyMatrix = GraphEdges<T>.Stored(adjacencyMatrix);
     }
 
     /// <inheritdoc/>
     public Tensor<T>? GetAdjacencyMatrix()
     {
-        return _adjacencyMatrix;
+        return InstalledGraph;
     }
 
     /// <summary>
@@ -474,7 +477,7 @@ public partial class GraphAttentionLayer<T> : LayerBase<T>, IGraphConvolutionLay
     protected override Tensor<T> ForwardTraced(Tensor<T> input)
     {
         // Check that either adjacency matrix or edge indices are set
-        if (_adjacencyMatrix == null && !_useSparseAggregation)
+        if (InstalledGraph == null && !_useSparseAggregation)
         {
             throw new InvalidOperationException(
                 "Graph structure must be set using SetAdjacencyMatrix or SetEdges before calling Forward.");
@@ -606,7 +609,7 @@ public partial class GraphAttentionLayer<T> : LayerBase<T>, IGraphConvolutionLay
         // softmax over neighbours; dropout on the normalized coefficients, §3.3) but expresses
         // every step with Engine ops that reference the ACTUAL parameter tensors, so autodiff
         // derives exact gradients for _weights, _attentionWeights and _bias.
-        var adjacency = _adjacencyMatrix;
+        var adjacency = InstalledGraph;
         bool adjacency2D = (adjacency ?? throw new InvalidOperationException("adjacency is null where it is required.")).Shape.Length == 2;
         T maskNegInf = NumOps.FromDouble(-1e9);
 
@@ -614,17 +617,14 @@ public partial class GraphAttentionLayer<T> : LayerBase<T>, IGraphConvolutionLay
         // neighbours is exactly the dense softmax with the -1e9 additive mask: every masked entry contributes
         // exp(-1e9 - max) = 0, so the coefficients, the dropout on them and the aggregation agree, at O(edges * heads)
         // instead of O(nodes^2 * heads) work and memory (the dense path materializes several [N, N] tensors per head
-        // and rebuilds the mask and the dropout mask on the host every forward). The CSR pattern is only used when every
-        // row has an edge; a graph with an isolated node takes the dense path, which gives that node zero aggregation.
+        // and rebuilds the mask and the dropout mask on the host every forward). A node without
+        // neighbours gets zero aggregation.
         // A training step's own adjacency (GraphStepAdjacency), while a compiled plan traces the step, is a plan input
         // that every replay refreshes: a CSR pattern or mask built from it on the host here would be frozen into the
         // plan with the traced step's graph. Such a forward takes the dense path with the mask recorded from the live
         // adjacency instead. A graph that stays fixed across steps (the layer's own) keeps the sparse kernel.
         bool graphIsReplayedData = IsReplayedData(adjacency);
-        var csr = CsrAttentionOperations<T>.Available;
-        var csrGraph = csr is not null && adjacency2D && adjacency.Shape[0] == numNodes && UseSparseAttention && !graphIsReplayedData
-            ? GetCsrGraph(adjacency, csr) : null;
-        if (csrGraph is not null && csr is not null)
+        if (adjacency2D && adjacency.Shape[0] == numNodes && (UseSparseAttention || adjacency is SparseTensor<T>) && !graphIsReplayedData)
         {
             // Wh for every head at once: [B*N, in] @ [in, H*F], laid out [B, N, H, F] as the CSR op reads it.
             var allHeadWeights = _numHeads == 1
@@ -633,8 +633,8 @@ public partial class GraphAttentionLayer<T> : LayerBase<T>, IGraphConvolutionLay
             var transformedAll = Engine.TensorMatMul(
                 Engine.Reshape(processInput, [batchSize * numNodes, _inputFeatures]), allHeadWeights);
             bool dropoutActive = _dropoutRate > 0.0 && IsTrainingMode;
-            var aggregatedAll = csr.Aggregate(Engine, transformedAll, _attentionWeights, csrGraph,
-                NumOps.ToDouble(_alpha), dropoutActive ? _dropoutRate : 0.0, dropoutActive ? _random : null);
+            var aggregatedAll = AttendOverEdges(
+                transformedAll, _attentionWeights, adjacency, batchSize, dropoutActive ? _dropoutRate : 0.0);
             var combinedSparse = _concatenateHeads || _numHeads == 1
                 ? Engine.Reshape(aggregatedAll, [batchSize, numNodes, _combinedOutputFeatures])
                 : Engine.ReduceMean(Engine.Reshape(aggregatedAll, [batchSize, numNodes, _numHeads, _outputFeatures]), [2], keepDims: false);
@@ -737,13 +737,14 @@ public partial class GraphAttentionLayer<T> : LayerBase<T>, IGraphConvolutionLay
     private static bool IsReplayedData(Tensor<T> graph)
         => AiDotNet.Tensors.Engines.Compilation.GraphMode.IsActive
             && !AiDotNet.Tensors.Engines.Compilation.GraphMode.IsInferenceTrace
-            && GraphStepAdjacency<T>.IsStepData(graph);
+            && GraphStepAdjacency<T>.IsStepData(graph) && graph is not SparseTensor<T>;
 
     // The network prepares the graphs of a training step before it runs.
     private Tensor<T> GraphInUse()
     {
-        var graph = _adjacencyMatrix ?? throw new InvalidOperationException("The graph must be set before the layer runs.");
-        return GraphStepAdjacency<T>.IsStepData(graph) ? graph : _preparedGraph.Prepare(graph, isDirected: false, Preparation, custom: null);
+        var graph = InstalledGraph ?? throw new InvalidOperationException("The graph must be set before the layer runs.");
+        return GraphStepAdjacency<T>.IsStepData(graph) ? graph : _preparedGraph.Prepare(
+            GraphMode.IsActive && !GraphMode.IsInferenceTrace ? graph : GraphEdges<T>.Compact(graph), isDirected: false, Preparation, custom: null);
     }
 
     /// <summary>
@@ -763,14 +764,11 @@ public partial class GraphAttentionLayer<T> : LayerBase<T>, IGraphConvolutionLay
         var (features, attention) = ScoredFeatures(projected, dropsFeatures ? DropFeatures(projected) : null);
 
         int width = features.Shape[2];
-        var csr = CsrAttentionOperations<T>.Available;
-        var pattern = csr is not null && graph.Rank == 2 && UseSparseAttention && !IsReplayedData(graph) ? GetCsrGraph(graph, csr) : null;
         Tensor<T> attended;
-        if (csr is not null && pattern is not null)
+        if (graph is SparseTensor<T> || (graph.Rank == 2 && UseSparseAttention && !IsReplayedData(graph)))
         {
-            attended = csr.Aggregate(
-                Engine, Engine.Reshape(features, [rows, _numHeads * width]), attention, pattern, NumOps.ToDouble(_alpha),
-                coefficientDropout, coefficientDropout > 0.0 ? _random : null);
+            attended = AttendOverEdges(
+                Engine.Reshape(features, [rows, _numHeads * width]), attention, graph, batchSize, coefficientDropout);
         }
         else
         {
@@ -798,6 +796,17 @@ public partial class GraphAttentionLayer<T> : LayerBase<T>, IGraphConvolutionLay
             ? Engine.Reshape(attended, [batchSize, numNodes, _combinedOutputFeatures])
             : Engine.Reshape(Engine.ReduceMean(attended, [1], keepDims: false), [batchSize, numNodes, _outputFeatures]);
         return _useBiasPerHead ? combined : Engine.TensorAdd(combined, Engine.Reshape(_bias, [1, 1, _combinedOutputFeatures]));
+    }
+
+    // features and result: [batch * nodes, heads * width]. A node without neighbours gets zeros.
+    private Tensor<T> AttendOverEdges(Tensor<T> features, Tensor<T> attention, Tensor<T> graph, int batchSize, double dropout)
+    {
+        var (pattern, gate) = GraphEdges<T>.Of(graph).Attention;
+        var attended = Engine.GraphAttentionCsr(
+            features, attention, pattern, NumOps.ToDouble(_alpha), dropout, dropout > 0.0 ? _random : null);
+        return gate is null
+            ? attended
+            : Engine.TensorMultiply(attended, batchSize == 1 ? gate : Engine.TensorTile(gate, [batchSize, 1]));
     }
 
     private Tensor<T> DropFeatures(Tensor<T> values)
@@ -890,7 +899,7 @@ public partial class GraphAttentionLayer<T> : LayerBase<T>, IGraphConvolutionLay
             : Engine.TensorAdd(_weights, Engine.Reshape(weightDelta, [1, _inputFeatures, _outputFeatures]));
         var projected = ProjectHeads(Engine.Reshape(input, [batchSize * numNodes, _inputFeatures]), null, weights);
         var (features, attention) = ScoredFeatures(projected, null);
-        var coefficients = Coefficients(features, attention, GraphInUse(), batchSize, numNodes);
+        var coefficients = Coefficients(features, attention, GraphEdges<T>.Dense(GraphInUse()), batchSize, numNodes);
         return input.Rank == 3 ? coefficients : Engine.Reshape(coefficients, [_numHeads, numNodes, numNodes]);
     }
 
@@ -922,13 +931,6 @@ public partial class GraphAttentionLayer<T> : LayerBase<T>, IGraphConvolutionLay
     /// dense masked path - rather than the dense [N, N] formulation. Tests compare the two.
     /// </summary>
     internal bool UseSparseAttention { get; set; } = true;
-
-    // The CSR pattern of the installed 2-D adjacency, rebuilt only when the matrix (or its contents) changes.
-    [Scratch]
-    private object? _csrGraph;
-    [Scratch]
-    private Tensor<T>? _csrGraphSource;
-    private int _csrGraphSourceVersion;
 
     /// <summary>
     /// GAT attention over the edge list with dropout on the normalized coefficients, <c>[batch, nodes, combined]</c>
@@ -1022,22 +1024,6 @@ public partial class GraphAttentionLayer<T> : LayerBase<T>, IGraphConvolutionLay
         for (int e = 0; e < edges; e++)
             Array.Copy(max, targets[e] * _numHeads, shift, e * _numHeads, _numHeads);
         return new Tensor<double>(shift, [edges, _numHeads]).Cast<T>();
-    }
-
-    /// <summary>
-    /// The nonzero pattern of <paramref name="adjacency"/> for the sparse attention kernel, or null when some node has
-    /// no edge (the dense path, which zeroes an isolated node's aggregation, handles that graph).
-    /// </summary>
-    private object? GetCsrGraph(Tensor<T> adjacency, CsrAttentionOperations<T> csr)
-    {
-        // The storage epoch, not Version: Version does not advance for a write made in inference mode or through
-        // another view of the same storage.
-        if (ReferenceEquals(adjacency, _csrGraphSource) && adjacency.StorageMutationVersion == _csrGraphSourceVersion)
-            return _csrGraph;
-        _csrGraph = csr.CreatePattern(adjacency);
-        _csrGraphSource = adjacency;
-        _csrGraphSourceVersion = adjacency.StorageMutationVersion;
-        return _csrGraph;
     }
 
     // What a compiled inference plan reads besides the weights: the adjacency (its CSR pattern or mask), or the edges.

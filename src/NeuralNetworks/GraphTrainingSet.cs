@@ -189,7 +189,7 @@ internal sealed class GraphTrainingSet<T>
         for (int i = 0; i < _graphs.Count; i++)
         {
             settings.Add($"graph {i} features", _graphs[i].Features);
-            settings.Add($"graph {i} connections", _graphs[i].Graph);
+            settings.Add($"graph {i} connections", GraphEdges<T>.Stored(_graphs[i].Graph));
             settings.Add($"graph {i} labels", _graphs[i].Labels);
         }
 
@@ -292,7 +292,9 @@ internal sealed class GraphTrainingSet<T>
 
             yield return Step(
                 sampling, nodes, graph, labelled, GraphStepSource<T>.Column(labelled.Select(row => nodeWeights[nodes[row]])),
-                GraphStepSource<T>.Create(sampling.Graph, sampling.Edges, nodes, edgeCorrections, sampling.WeightSums));
+                new GraphStepSource<T>(
+                    sampling.Graph, sampling.Edges, nodes, edgeCorrections,
+                    GraphStepSource<T>.Column(nodes.Select(node => sampling.WeightSums[node]))));
         }
     }
 
@@ -371,7 +373,7 @@ internal sealed class GraphTrainingSet<T>
                     + $"Set {nameof(sample.EdgeWeights)} to add connections.")).ToArray();
         }
 
-        return GraphEdges<T>.Matrix(sample.Nodes.Count, edges.Select((edge, index) => (row(edge.Target), row(edge.Source), weights[index])));
+        return GraphEdges<T>.Matrix(sample.Nodes.Count, edges.Select((edge, index) => (row(edge.Target), row(edge.Source), weights[index])).ToList());
     }
 
     private static InvalidOperationException Rejected(object part, string problem) => new($"{part.GetType().Name} {problem}");
@@ -448,7 +450,7 @@ internal sealed class GraphTrainingSet<T>
         {
             Source = source;
             Graph = graph;
-            Edges = new GraphEdges<T>(graph);
+            Edges = GraphEdges<T>.Of(graph);
             Nodes = source.LabelledRows ?? Enumerable.Range(0, Edges.NodeCount).ToArray();
             _trainingNodes = new HashSet<int>(Nodes);
             Neighbors = new GraphNeighborSampler<T>(Edges);
@@ -536,7 +538,7 @@ internal sealed class GraphTrainingSet<T>
     {
         var labelled = new HashSet<int>(_train);
         return new GraphStep<T>(
-            BatchGather.Rows(full.Features, kept), new GraphEdges<T>(full.Graph).Part(kept), BatchGather.Rows(full.Labels, kept),
+            BatchGather.Rows(full.Features, kept), GraphEdges<T>.Of(full.Graph).Part(kept), BatchGather.Rows(full.Labels, kept),
             Enumerable.Range(0, kept.Length).Where(row => labelled.Contains(kept[row])).ToArray(), [kept.Length]);
     }
 
@@ -646,7 +648,7 @@ internal sealed class GraphTrainingSet<T>
     // Row = source, column = target, as the citation loader fills its matrix.
     private static Tensor<T> FromEdges(Tensor<T> edges, int nodes, string name)
     {
-        if (edges.Length == 0) return new Tensor<T>([nodes, nodes]);
+        if (edges.Length == 0) return GraphEdges<T>.Matrix(nodes, []);
         if (edges.Rank != 2 || (edges.Shape[0] != 2 && edges.Shape[1] != 2))
             throw new InvalidOperationException($"{name} needs an edge index of shape [edges, 2] or [2, edges].");
         if (edges.Shape[0] == 2 && edges.Shape[1] == 2)
@@ -656,10 +658,7 @@ internal sealed class GraphTrainingSet<T>
         }
 
         var values = GraphTensorHelper.EdgeIndexToInt32(edges);
-        var adjacency = new T[checked(nodes * nodes)];
-        T zero = NumOps.Zero;
-        for (int i = 0; i < adjacency.Length; i++) adjacency[i] = zero;
-        T one = NumOps.One;
+        var connections = new HashSet<(int, int)>();
         bool byRow = edges.Shape[1] == 2;
         int count = byRow ? edges.Shape[0] : edges.Shape[1];
         for (int edge = 0; edge < count; edge++)
@@ -668,10 +667,10 @@ internal sealed class GraphTrainingSet<T>
             int target = byRow ? values[(2 * edge) + 1] : values[count + edge];
             if (source < 0 || source >= nodes || target < 0 || target >= nodes)
                 throw new InvalidOperationException($"{name} has an edge from {source} to {target} but only {nodes} nodes.");
-            adjacency[(source * nodes) + target] = one;
+            connections.Add((source, target));
         }
 
-        return new Tensor<T>([nodes, nodes], new Vector<T>(adjacency));
+        return GraphEdges<T>.Matrix(nodes, connections.Select(edge => (edge.Item1, edge.Item2, 1.0)).ToList());
     }
 
     // One graph whose blocks are the given graphs, with no connection between them.

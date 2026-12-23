@@ -87,6 +87,16 @@ public sealed class TrainingObjective<T>
     /// </summary>
     public Func<IReadOnlyList<Tensor<T>>>? Parameters { get; init; }
 
+    /// <summary>
+    /// What the loss reads besides <see cref="Data"/> and the parameters and never changes itself, such as a graph's
+    /// connections. A compiled step holds these as constants, so it is only used again for the same objects. While they
+    /// change from step to step, the steps run without being compiled.
+    /// </summary>
+    internal IReadOnlyList<object>? Constants { get; init; }
+
+    /// <summary>Why the step should not be compiled, or null to compile it where the model allows that.</summary>
+    internal string? EagerReason { get; init; }
+
     /// <summary>Runs after the step, whether it succeeded or not: restores state the loss changed.</summary>
     public Action? AfterStep { get; init; }
 

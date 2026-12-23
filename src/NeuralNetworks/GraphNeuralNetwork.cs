@@ -342,8 +342,7 @@ public partial class GraphNeuralNetwork<T> : GraphModelLayoutBase<T>, IGraphInfe
     /// <param name="targetIndices">The node each edge points to, in the same order.</param>
     /// <param name="numNodes">The number of nodes; nodes without edges count too.</param>
     /// <remarks>
-    /// Listing an edge twice makes no difference. The graph is stored as a [nodes, nodes] matrix, so its memory grows with the
-    /// square of the number of nodes.
+    /// Listing an edge twice makes no difference. The memory grows with the number of edges.
     /// </remarks>
     public void SetEdges(Tensor<int> sourceIndices, Tensor<int> targetIndices, int numNodes)
     {
@@ -361,11 +360,9 @@ public partial class GraphNeuralNetwork<T> : GraphModelLayoutBase<T>, IGraphInfe
         if (sources.Concat(targets).Any(node => node < 0 || node >= numNodes))
             throw new ArgumentException($"Every node index must be from 0 to {numNodes - 1}.", nameof(sourceIndices));
 
-        var weights = new T[checked(numNodes * numNodes)];
-        T none = NumOps.Zero, connected = NumOps.One;
-        for (int i = 0; i < weights.Length; i++) weights[i] = none;
-        for (int i = 0; i < sources.Length; i++) weights[(sources[i] * numNodes) + targets[i]] = connected;
-        SetAdjacencyMatrix(new Tensor<T>([numNodes, numNodes], new Vector<T>(weights)));
+        SetAdjacencyMatrix(GraphEdges<T>.Matrix(
+            numNodes, sources.Zip(targets, (source, target) => (source, target)).Distinct()
+                .Select(edge => (edge.source, edge.target, 1.0)).ToList()));
     }
 
     /// <summary>Predicts on another graph, without changing the one that Predict and Train use.</summary>
