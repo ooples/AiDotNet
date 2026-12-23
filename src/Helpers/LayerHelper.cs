@@ -19982,6 +19982,12 @@ public static partial class LayerHelper<T>
         yield return new DenseLayer<T>(embeddingDim, (IActivationFunction<T>)new IdentityActivation<T>());
     }
 
+    /// <summary>pyannote's segmentation network over waveforms.</summary>
+    internal static IEnumerable<ILayer<T>> CreatePyAnnoteLayers(int sampleRate, int filters, int hidden, int recurrentLayers, int denseWidth, int classes, double dropoutRate)
+    {
+        yield return new AiDotNet.Audio.Speaker.PyanNetLayer<T>(sampleRate, filters, hidden, recurrentLayers, denseWidth, classes, dropoutRate);
+    }
+
     /// <summary>
     /// Creates default pyannote 3.x segmentation layers.
     /// </summary>
@@ -20003,6 +20009,7 @@ public static partial class LayerHelper<T>
     /// <item><description>Powerset multi-label output for overlap detection</description></item>
     /// </list>
     /// </remarks>
+    [Obsolete("These dense layers are not pyannote's network, which has SincNet filters and LSTMs. Create a PyAnnote model instead.")]
     public static IEnumerable<ILayer<T>> CreateDefaultPyAnnoteLayers(
         int numMels = 80,
         int lstmHiddenSize = 128,
@@ -20285,6 +20292,7 @@ public static partial class LayerHelper<T>
     /// <item><description>Global average pooling + linear projection to embedding</description></item>
     /// </list>
     /// </remarks>
+    [Obsolete("NeuralFP builds the published network itself. These are dense layers over the flattened spectrogram.")]
     public static IEnumerable<ILayer<T>> CreateDefaultNeuralFPLayers(
         int numMels = 256,
         int baseFilters = 32,
@@ -21190,10 +21198,17 @@ public static partial class LayerHelper<T>
         yield return new FullyConnectedLayer<T>(1, identityActivation);
     }
 
+    /// <summary>The Fourier tempogram over waveforms.</summary>
+    internal static IEnumerable<ILayer<T>> CreateTempogramLayers(int sampleRate, int fftSize, int hopLength, int windowFrames, double minTempo, double maxTempo, int tempos)
+    {
+        yield return new AiDotNet.Audio.MusicAnalysis.PulseTempogramLayer<T>(sampleRate, fftSize, hopLength, windowFrames, minTempo, maxTempo, tempos);
+    }
+
     /// <summary>
     /// Creates layers for Tempogram neural tempo estimation.
     /// Onset detector + autocorrelation-inspired tempo bin classifier.
     /// </summary>
+    [Obsolete("These layers do not compute a tempogram. Create a Tempogram model instead.")]
     public static IEnumerable<ILayer<T>> CreateDefaultTempogramLayers(
         int fftSize = 2048, int onsetHiddenDim = 256, int numOnsetLayers = 3,
         int numTempoBins = 300, double dropoutRate = 0.1)
@@ -21395,16 +21410,19 @@ public static partial class LayerHelper<T>
             nonlinearityForInit: relu,
             biasMode: BiasMode.Always);
         yield return new GraFPrintFrequencyStrideLayer<T>(peakStride);
+        yield return new GraFPrintNodesLayer<T>();
 
         // Official tiny-encoder widths [64,128,256,512], scaled from the existing
         // GnnHiddenDim option (256 is the published tiny configuration).
         int[] channels =
         [
-            Math.Max(8, gnnHiddenDim / 4),
-            Math.Max(8, gnnHiddenDim / 2),
-            Math.Max(8, gnnHiddenDim),
-            Math.Max(8, gnnHiddenDim * 2),
+            Width(gnnHiddenDim / 4),
+            Width(gnnHiddenDim / 2),
+            Width(gnnHiddenDim),
+            Width(gnnHiddenDim * 2),
         ];
+        // The blocks' projection has two halves, so an odd width becomes the next even one.
+        static int Width(int channels) => Math.Max(8, channels + (channels % 2));
 
         // The published tiny model is [2,2,6,2]. NumGnnLayers represents the deep-stage
         // count; setting it to one yields a bounded [1,1,1,1] model without removing graph ops.
@@ -21421,7 +21439,6 @@ public static partial class LayerHelper<T>
         yield return new ActivationLayer<T>(leaky);
 
         int blockIndex = 0;
-        int maxDilation = Math.Max(1, 128 / kNeighbors);
         for (int stage = 0; stage < channels.Length; stage++)
         {
             if (stage > 0)
@@ -21436,12 +21453,12 @@ public static partial class LayerHelper<T>
 
             for (int block = 0; block < blockCounts[stage]; block++)
             {
-                int dilation = Math.Min(blockIndex / 4 + 1, maxDilation);
                 double dropPath = totalBlocks > 1
                     ? dropoutRate * blockIndex / (totalBlocks - 1)
                     : 0.0;
+                // The authors' code means to spread the neighbors out with depth, but its counter stays at zero: they are always the nearest.
                 yield return new GraFPrintGraphBlockLayer<T>(
-                    channels[stage], kNeighbors, dilation, dropPath);
+                    channels[stage], kNeighbors, dilation: 1, dropPath);
                 blockIndex++;
             }
         }
@@ -21508,10 +21525,17 @@ public static partial class LayerHelper<T>
 
     #region VAD Batch 20
 
+    /// <summary>The likelihood ratio test of WebRTC's voice activity detector.</summary>
+    internal static IEnumerable<ILayer<T>> CreateWebRTCVadLayers(int mode, int milliseconds)
+    {
+        yield return new AiDotNet.Audio.VoiceActivity.WebRtcVadMixtureLayer<T>(mode, milliseconds);
+    }
+
     /// <summary>
     /// Creates layers for WebRTC neural VAD.
     /// Lightweight FC encoder + binary speech/non-speech classification.
     /// </summary>
+    [Obsolete("These layers are not WebRTC's detector, which compares Gaussians. Create a WebRTCVad model instead.")]
     public static IEnumerable<ILayer<T>> CreateDefaultWebRTCVadLayers(
         int frameSize = 480, int hiddenDim = 64, int numLayers = 3,
         double dropoutRate = 0.1)
@@ -22061,6 +22085,7 @@ public static partial class LayerHelper<T>
     /// upsampling conv doubles channels so the sub-pixel shuffle can halve them back while doubling
     /// the length, and the stacking skip re-doubles them.
     /// </remarks>
+    [Obsolete("AudioSuperResolution builds the published network itself. These layers have one width and one kernel size throughout.")]
     public static IEnumerable<ILayer<T>> CreateDefaultAudioSuperResolutionLayers(
         int numBlocks = 4, int channels = 128, int kernelSize = 9)
     {
@@ -22144,10 +22169,11 @@ public static partial class LayerHelper<T>
             if (dropoutRate > 0) yield return new DropoutLayer<T>(dropoutRate);
         }
 
+        // The unit of Cho et al. (2014), which the paper uses: the reset gate acts on the state before its product.
         for (int i = 0; i < numRNNLayers; i++)
         {
-            yield return new GRULayer<T>(rnnHiddenSize, returnSequences: true, tanh, sigmoid);
-            if (bidirectional) yield return new GRULayer<T>(rnnHiddenSize, returnSequences: true, tanh, sigmoid);
+            yield return new GRULayer<T>(rnnHiddenSize, returnSequences: true, tanh, sigmoid, resetAfter: false);
+            if (bidirectional) yield return new GRULayer<T>(rnnHiddenSize, returnSequences: true, tanh, sigmoid, resetAfter: false);
             if (dropoutRate > 0) yield return new DropoutLayer<T>(dropoutRate);
         }
 
@@ -22176,10 +22202,17 @@ public static partial class LayerHelper<T>
             Math.Min(timePoolings, channels.Length), units, recurrentLayers, classes, dropoutRate);
     }
 
+    /// <summary>AudioSep's separation network.</summary>
+    internal static IEnumerable<ILayer<T>> CreateAudioSepLayers(int fftSize, int hopLength, int[] channels, int conditionSize)
+    {
+        yield return new AiDotNet.Audio.Classification.AudioSepNetworkLayer<T>(fftSize, hopLength, channels, conditionSize);
+    }
+
     /// <summary>
     /// Creates default layers for the AudioSep model.
     /// Architecture: CLAP-conditioned U-Net separator with attention and classification head.
     /// </summary>
+    [Obsolete("These layers are not AudioSep, which is a separation network. Create an AudioSep model instead.")]
     public static IEnumerable<ILayer<T>> CreateDefaultAudioSepLayers(
         int clapEmbeddingDim = 512, int separationDim = 256,
         int numSeparationLayers = 6, int numHeads = 8,

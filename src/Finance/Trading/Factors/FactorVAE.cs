@@ -745,6 +745,10 @@ public partial class FactorVAE<T> : FinancialModelBase<T>, IFactorModel<T>
 
     /// <inheritdoc/>
     protected override void OnTrainingStepEnded(bool succeeded) => SetPosteriorReturns(null);
+
+    /// <inheritdoc />
+    // The returns the posterior is conditioned on.
+    private protected override bool StepHooksChangeTraining => true;
     // UpdateParameters re-sliced the flat vector across Layers by hand -- the base walks
     // exactly the same enumeration, so this said nothing the base does not already say.
     /// <summary>
