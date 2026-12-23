@@ -26209,10 +26209,6 @@ public static partial class LayerHelper<T>
 
     #endregion
 
-
-
-    #endregion
-
     #region Mask2Former Layers
 
     /// <summary>
