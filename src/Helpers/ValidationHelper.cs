@@ -120,6 +120,7 @@ public static class ValidationHelper<T>
         if (inputData == null)
             throw new ArgumentNullException(nameof(inputData), "Optimization input data cannot be null.");
 
+        RequireEveryPartHasRows(inputData);
         ValidateDataPair(inputData.XTrain, inputData.YTrain, "Training");
         ValidateDataPair(inputData.XValidation, inputData.YValidation, "Validation");
         ValidateDataPair(inputData.XTest, inputData.YTest, "Test");
@@ -127,6 +128,36 @@ public static class ValidationHelper<T>
         // Ensure all inputs have the same shape
         EnsureConsistentInputShape<TInput, TOutput>(inputData.XTrain, inputData.XValidation, inputData.XTest);
     }
+
+    // Too few rows leave a part of the split empty. Says so in terms of the rows given; the shape checks below only know
+    // that some tensor is empty.
+    private static void RequireEveryPartHasRows<TInput, TOutput>(OptimizationInputData<T, TInput, TOutput> inputData)
+    {
+        if (Rows(inputData.XTrain) is not int training || Rows(inputData.XValidation) is not int validation
+            || Rows(inputData.XTest) is not int test || (training > 0 && validation > 0 && test > 0))
+        {
+            return;
+        }
+
+        var empty = new List<string>();
+        if (training == 0) empty.Add("training");
+        if (validation == 0) empty.Add("validation");
+        if (test == 0) empty.Add("test");
+        throw new ArgumentException(
+            $"No rows are left for the {string.Join(" and ", empty)} part: of {training + validation + test} rows, {training} are "
+            + $"for training, {validation} for validation and {test} for testing, and this optimizer needs rows in each. "
+            + "AiModelBuilder's default split into 70, 15 and 15 percent needs at least "
+            + $"{Preprocessing.DataPreparation.DataSplitter.SmallestCountForEveryPart(0.7, 0.15)} rows. "
+            + "Pass more rows, or choose the split yourself with ConfigureDataSplitter.",
+            nameof(inputData));
+    }
+
+    private static int? Rows<TData>(TData data) => data switch
+    {
+        Matrix<T> matrix => matrix.Rows,
+        Tensor<T> { Rank: > 0 } tensor => tensor.Shape[0],
+        _ => null,
+    };
 
     /// <summary>
     /// Validates that data is appropriate for Poisson regression.

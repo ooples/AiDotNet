@@ -131,4 +131,35 @@ public partial class ConfiguredDataSplitterTests
         Assert.True(optimizer.LastTrainRows > 0, "the optimizer never received a training partition");
         Assert.NotEqual(56, optimizer.LastTrainRows); // not the built-in 0.7 ratio — the purged split was used.
     }
+
+    // One or two rows cannot fill the training, validation and test parts. The error used to name an empty tensor only.
+    [Theory(Timeout = 120000)]
+    [InlineData(1, "validation and test")]
+    [InlineData(2, "validation")]
+    public async Task DefaultSplit_WithTooFewRows_SaysHowManyItNeeds(int rows, string empty)
+    {
+        var (x, y) = BuildData(rows);
+        var model = new MultipleRegression<double>();
+        var error = await Assert.ThrowsAsync<ArgumentException>(() => new AiModelBuilder<double, Matrix<double>, Vector<double>>()
+            .ConfigureModel(model)
+            .ConfigureOptimizer(new RecordingOptimizer(model))
+            .ConfigureDataLoader(new InMemoryDataLoader<double, Matrix<double>, Vector<double>>(x, y))
+            .BuildAsync());
+        Assert.Contains($"No rows are left for the {empty} part: of {rows} rows", error.Message);
+        Assert.Contains("at least 3 rows", error.Message);
+        Assert.Contains("ConfigureDataSplitter", error.Message);
+    }
+
+    [Fact]
+    public void SmallestCountForEveryPart_IsTheFirstCountThatFillsThemAll()
+    {
+        int smallest = DataSplitter.SmallestCountForEveryPart(0.7, 0.15);
+        Assert.Equal(3, smallest);
+        for (int rows = 1; rows <= 8; rows++)
+        {
+            var (x, y) = BuildData(rows);
+            var split = DataSplitter.Split<double, Matrix<double>, Vector<double>>(x, y);
+            Assert.Equal(rows >= smallest, split.XTrain.Rows > 0 && split.XVal.Rows > 0 && split.XTest.Rows > 0);
+        }
+    }
 }
