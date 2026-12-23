@@ -29,11 +29,9 @@ namespace AiDotNet.Models.Options;
 /// 
 /// KNN is different from many other algorithms because it doesn't build a complex model during training.
 /// Instead, it simply remembers all the training examples and uses them directly when making predictions.
-/// This makes it easy to understand but can make it slower for predictions on large datasets.
-/// 
-/// The settings this class inherits from NonLinearRegressionOptions belong to kernel models and have no effect here.</para>
+/// This makes it easy to understand but can make it slower for predictions on large datasets.</para>
 /// </remarks>
-public class KNearestNeighborsOptions : NonLinearRegressionOptions
+public class KNearestNeighborsOptions : ModelOptions
 {
     /// <summary>
     /// Gets or sets the number of nearest neighbors to consider when making predictions.

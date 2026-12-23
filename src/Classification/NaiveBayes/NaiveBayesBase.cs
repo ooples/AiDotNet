@@ -338,9 +338,26 @@ public abstract partial class NaiveBayesBase<T> : ProbabilisticClassifierBase<T>
     /// <summary>The weighted sum of every feature in every class, <c>[classes, features]</c> row-major.</summary>
     private protected double[] FeatureSums(double[] values)
     {
+        int rows = _rowClasses.Length, length = NumClasses * NumFeatures;
+
+        // Every block has its own sums, added in order, so the result does not depend on the number of processors.
+        int size = Math.Max(1, Math.Max(1 << 17, 4 * length) / NumFeatures), blocks = (rows + size - 1) / size;
+        var parts = new double[blocks][];
+        Parallel.For(0, blocks, block => parts[block] = PartialSums(values, block * size, Math.Min(rows, (block + 1) * size)));
+        double[] sums = parts[0];
+        for (int block = 1; block < blocks; block++)
+        {
+            for (int k = 0; k < length; k++) sums[k] += parts[block][k];
+        }
+
+        return sums;
+    }
+
+    private double[] PartialSums(double[] values, int first, int last)
+    {
         var sums = new double[NumClasses * NumFeatures];
         int width = System.Numerics.Vector<double>.Count;
-        for (int row = 0; row < _rowClasses.Length; row++)
+        for (int row = first; row < last; row++)
         {
             int a = row * NumFeatures, b = _rowClasses[row] * NumFeatures, end = a + NumFeatures;
             double weight = _rowWeights[row];

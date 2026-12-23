@@ -97,9 +97,8 @@ public partial class KNearestNeighborsRegression<T> : NonLinearRegressionBase<T>
     /// </summary>
     /// <param name="options">The options, or null for scikit-learn's defaults: the plain mean of the five nearest rows by Euclidean distance.</param>
     public KNearestNeighborsRegression(KNearestNeighborsOptions? options = null)
-        : base(options ??= new KNearestNeighborsOptions())
     {
-        _options = options;
+        _options = options ?? new KNearestNeighborsOptions();
         _xTrain = new Matrix<T>(0, 0);
         _yTrain = new Vector<T>(0);
     }
@@ -111,7 +110,14 @@ public partial class KNearestNeighborsRegression<T> : NonLinearRegressionBase<T>
 
         // Options that are arrays are not saved with the other options.
         state.DeclareExact("KNearestNeighborsRegression.FeatureWeights", () => _options.FeatureWeights, value => _options.FeatureWeights = value);
-        state.ResetWhenAbsent("KNearestNeighborsRegression.FeatureWeights", () => _options.FeatureWeights = null);
+        state.ResetWhenAbsent("KNearestNeighborsRegression.FeatureWeights", () =>
+        {
+            _options.FeatureWeights = null;
+            System.Diagnostics.Trace.TraceWarning(
+                "This KNearestNeighborsRegression comes from an older version of the library. Up to 0.236.1 it fitted a line through "
+                + "the K nearest rows, or weighted them by one over the distance when K was at most one more than the number of "
+                + "features. It now predicts their mean, weighted as the Weights option says, so predictions of such a file change.");
+        });
     }
 
     /// <inheritdoc/>
@@ -151,7 +157,7 @@ public partial class KNearestNeighborsRegression<T> : NonLinearRegressionBase<T>
         ValidationHelper<T>.ValidateInputData(x, y);
         if (_options.K > x.Rows) throw new ArgumentException($"K is {_options.K}, but there are only {x.Rows} training rows.", nameof(x));
         _options.Settings().Validate(nameof(_options.K), x.Rows, x.Columns);
-        _ = SvmTrainingRows.Finite(x, nameof(x));
+        SvmTrainingRows.RequireFinite(x, nameof(x));
         _ = SvmTrainingRows.Finite(y.AsTensor().Reshape(y.Length, 1).ToMatrix(), nameof(y));
         _xTrain = x.Clone();
         _yTrain = y.Clone();

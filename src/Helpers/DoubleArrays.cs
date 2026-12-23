@@ -16,7 +16,10 @@ internal static class DoubleArrays
         var values = new double[rows * columns];
         if (values is T[] same)
         {
-            for (int i = 0; i < rows; i++) matrix.GetRowReadOnlySpan(start + i).CopyTo(same.AsSpan(i * columns, columns));
+            InBlocks(rows, columns, (first, count) =>
+            {
+                for (int i = first; i < first + count; i++) matrix.GetRowReadOnlySpan(start + i).CopyTo(same.AsSpan(i * columns, columns));
+            });
             return values;
         }
 
@@ -34,6 +37,29 @@ internal static class DoubleArrays
 
         var part = start == 0 && rows == matrix.Rows ? matrix : matrix.GetSubMatrix(start, 0, rows, columns);
         return Tensor<T>.FromMatrix(part).Contiguous().Cast<double>().ToArray();
+    }
+
+    /// <summary>
+    /// Runs an action on blocks of rows, in parallel when there are many entries. The blocks do not depend on the number of
+    /// processors. An exception comes out as it was thrown.
+    /// </summary>
+    internal static void InBlocks(int rows, int columns, Action<int, int> action)
+    {
+        int size = Math.Max(1, (1 << 17) / Math.Max(1, columns)), blocks = (rows + size - 1) / size;
+        if (blocks <= 1)
+        {
+            if (rows > 0) action(0, rows);
+            return;
+        }
+
+        try
+        {
+            Parallel.For(0, blocks, block => action(block * size, Math.Min(size, rows - block * size)));
+        }
+        catch (AggregateException error)
+        {
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(error.InnerExceptions[0]).Throw();
+        }
     }
 
     /// <summary>The entries of a vector.</summary>

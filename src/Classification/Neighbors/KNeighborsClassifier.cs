@@ -125,7 +125,7 @@ public partial class KNeighborsClassifier<T> : ProbabilisticClassifierBase<T>
         ValidationHelper<T>.ValidateInputData(x, y);
         if (Options.NNeighbors > x.Rows) throw new ArgumentException($"NNeighbors is {Options.NNeighbors}, but there are only {x.Rows} training rows.", nameof(x));
         Options.Settings().Validate(nameof(Options.NNeighbors), x.Rows, x.Columns);
-        _ = Finite(x, nameof(x));
+        SVM.SvmTrainingRows.RequireFinite(x, nameof(x));
         _ = Finite(y.AsTensor().Reshape(y.Length, 1).ToMatrix(), nameof(y));
         NumFeatures = x.Columns;
         ClassLabels = ExtractClassLabels(y);

@@ -105,7 +105,20 @@ public class KNearestNeighborsRegressionPaperTests
         // That version fitted a line through the neighbors or weighted them by distance, which was not KNN regression.
         var (file, query, predictions, _) = NeighborReference.OldFile(name);
         var model = new KNearestNeighborsRegression<double>();
-        model.Deserialize(file);
+        using var notice = new StringWriter();
+        using var listener = new System.Diagnostics.TextWriterTraceListener(notice);
+        System.Diagnostics.Trace.Listeners.Add(listener);
+        try
+        {
+            model.Deserialize(file);
+            listener.Flush();
+        }
+        finally
+        {
+            System.Diagnostics.Trace.Listeners.Remove(listener);
+        }
+
+        Assert.Contains("0.236.1", notice.ToString());
         NeighborReference.Close(predictions, model.Predict(query).ToArray(), 1e-12);
     }
 
