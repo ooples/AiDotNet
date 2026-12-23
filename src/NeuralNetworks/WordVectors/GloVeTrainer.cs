@@ -76,11 +76,15 @@ internal sealed class GloVeTrainer
     public static double Weight(double count, double xMax, double alpha) => count < xMax ? Math.Pow(count / xMax, alpha) : 1.0;
 
     /// <summary>Runs all passes over the counts, each in a new random order.</summary>
-    public void Train(SortedDictionary<long, double> counts)
+    /// <param name="counts">The co-occurrence counts.</param>
+    /// <param name="onEpoch">Told the number and mean loss of every finished epoch; false stops the training.</param>
+    /// <returns>The mean loss per count in the last epoch.</returns>
+    public double Train(SortedDictionary<long, double> counts, Func<int, double, bool>? onEpoch = null)
     {
         var pairs = counts.ToArray();
         var random = AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(unchecked(_settings.Seed + 1));
-        for (int epoch = 0; epoch < _settings.Epochs; epoch++)
+        double mean = 0;
+        for (int epoch = 0; epoch < _settings.Epochs && pairs.Length > 0; epoch++)
         {
             for (int i = pairs.Length - 1; i > 0; i--)
             {
@@ -88,13 +92,42 @@ internal sealed class GloVeTrainer
                 (pairs[i], pairs[j]) = (pairs[j], pairs[i]);
             }
 
+            double loss = 0;
             foreach (var pair in pairs)
-                Step((int)(pair.Key / _words), (int)(pair.Key % _words), pair.Value);
+                loss += Step((int)(pair.Key / _words), (int)(pair.Key % _words), pair.Value);
+            mean = loss / pairs.Length;
+            if (onEpoch is not null && !onEpoch(epoch, mean))
+                break;
         }
+
+        return mean;
     }
 
-    /// <summary>One AdaGrad step on one co-occurrence.</summary>
-    public void Step(int word, int context, double count)
+    /// <summary>The mean loss per count (Eq. 8, halved as in the official program) without changing a weight.</summary>
+    public double Evaluate(SortedDictionary<long, double> counts)
+    {
+        double loss = 0;
+        foreach (var pair in counts)
+        {
+            double difference = Difference((int)(pair.Key / _words), (int)(pair.Key % _words), pair.Value);
+            loss += 0.5 * Weight(pair.Value, _settings.XMax, _settings.Alpha) * difference * difference;
+        }
+
+        return counts.Count == 0 ? 0 : loss / counts.Count;
+    }
+
+    private double Difference(int word, int context, double count)
+    {
+        int dimension = _settings.Dimension;
+        var w = Weights.AsSpan(word * _stride, _stride);
+        var c = Weights.AsSpan((_words + context) * _stride, _stride);
+        double difference = w[dimension] + c[dimension] - Math.Log(count);
+        for (int i = 0; i < dimension; i++) difference += w[i] * c[i];
+        return difference;
+    }
+
+    /// <summary>One AdaGrad step on one co-occurrence. Returns its loss before the step.</summary>
+    public double Step(int word, int context, double count)
     {
         int dimension = _settings.Dimension;
         var w = Weights.AsSpan(word * _stride, _stride);
@@ -102,8 +135,7 @@ internal sealed class GloVeTrainer
         var wSquares = _squares.AsSpan(word * _stride, _stride);
         var cSquares = _squares.AsSpan((_words + context) * _stride, _stride);
 
-        double difference = w[dimension] + c[dimension] - Math.Log(count);
-        for (int i = 0; i < dimension; i++) difference += w[i] * c[i];
+        double difference = Difference(word, context, count);
         double weighted = Weight(count, _settings.XMax, _settings.Alpha) * difference;
 
         double clip = _settings.GradientClip;
@@ -121,6 +153,7 @@ internal sealed class GloVeTrainer
         c[dimension] -= weighted / Math.Sqrt(cSquares[dimension]);
         wSquares[dimension] += weighted * weighted;
         cSquares[dimension] += weighted * weighted;
+        return 0.5 * weighted * difference;
     }
 
     /// <summary>The published vector of a word: the sum of its word and context vectors (Sec. 4.2).</summary>

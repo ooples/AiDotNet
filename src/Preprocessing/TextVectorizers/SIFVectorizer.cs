@@ -250,48 +250,4 @@ public class SIFVectorizer<T> : TextVectorizerBase<T>
 
         return WordVectorDocuments.ToMatrix<T>(result, list.Count, _vectorSize);
     }
-
-    /// <summary>The options and fitted values, or null when it is not fitted or uses a tokenizer that cannot be saved.</summary>
-    internal SIFVectorizerState? ToState()
-    {
-        if (_wordFrequencies is null || _tokenizer is not null || _advancedTokenizer is not null)
-            return null;
-        var words = _wordVectors.Keys.OrderBy(word => word, StringComparer.Ordinal).ToArray();
-        var counted = _wordFrequencies.Keys.OrderBy(word => word, StringComparer.Ordinal).ToArray();
-        return new SIFVectorizerState
-        {
-            Alpha = _alpha,
-            RemovePrincipalComponent = _removePrincipalComponent,
-            PrincipalComponentCount = _nPrincipalComponents,
-            VectorSize = _vectorSize,
-            Words = words,
-            Vectors = words.Select(word => _wordVectors[word]).ToArray(),
-            CountedWords = counted,
-            Frequencies = counted.Select(word => _wordFrequencies[word]).ToArray(),
-            PrincipalComponents = _principalComponents,
-            Documents = _nDocs,
-            Lowercase = _lowercase,
-            StopWords = _stopWords?.OrderBy(word => word, StringComparer.Ordinal).ToArray(),
-        };
-    }
-
-    /// <summary>Restores a fitted vectorizer. Throws <see cref="ArgumentException"/> when the values don't fit together.</summary>
-    internal static SIFVectorizer<T> FromState(SIFVectorizerState state)
-    {
-        if (state is null) throw new ArgumentNullException(nameof(state));
-        WordVectorDocuments.RequireWordTable(state.Words, state.Vectors, state.VectorSize);
-        if (state.CountedWords is null || state.CountedWords.Any(word => word is null)
-            || state.CountedWords.Distinct().Count() != state.CountedWords.Length)
-            throw new ArgumentException("The saved word frequencies are missing or hold a repeated word.");
-        WordVectorDocuments.RequireNumbers(state.Frequencies, state.CountedWords.Length, "word frequencies");
-        WordVectorDocuments.RequireRows(state.PrincipalComponents, state.PrincipalComponents?.Length ?? 0, state.VectorSize,
-            "principal components");
-        var vectorizer = new SIFVectorizer<T>(WordVectorDocuments.VectorsByWord(state.Words, state.Vectors), state.Alpha,
-            state.RemovePrincipalComponent, state.PrincipalComponentCount, state.Lowercase,
-            stopWords: state.StopWords is null ? null : new HashSet<string>(state.StopWords));
-        var frequencies = new Dictionary<string, double>(StringComparer.Ordinal);
-        for (int i = 0; i < state.CountedWords.Length; i++) frequencies[state.CountedWords[i]] = state.Frequencies[i];
-        vectorizer.SetFitted(frequencies, state.PrincipalComponents, state.Documents);
-        return vectorizer;
-    }
 }

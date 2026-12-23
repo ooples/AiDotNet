@@ -210,48 +210,4 @@ public class Word2VecVectorizer<T> : TextVectorizerBase<T>
         => WordVectorDocuments.MostSimilar(
             _wordVectors ?? throw new InvalidOperationException("Word2VecVectorizer has not been fitted."),
             _lowercase ? word.ToLowerInvariant() : word, topN);
-
-    /// <summary>The options and fitted values, or null when it is not fitted or uses a tokenizer that cannot be saved.</summary>
-    internal Word2VecVectorizerState? ToState()
-    {
-        if (_wordVectors is null || _vocabulary is null || _tokenizer is not null || _advancedTokenizer is not null)
-            return null;
-        var words = _vocabulary.OrderBy(entry => entry.Value).Select(entry => entry.Key).ToArray();
-        return new Word2VecVectorizerState
-        {
-            VectorSize = _vectorSize,
-            WindowSize = _windowSize,
-            MinCount = _minCount,
-            Epochs = _epochs,
-            LearningRate = _learningRate,
-            NegativeSamples = _negativeSamples,
-            Architecture = _architecture,
-            Aggregation = _aggregation,
-            RandomState = _randomState,
-            SubsamplingThreshold = _subsamplingThreshold,
-            UseHierarchicalSoftmax = _useHierarchicalSoftmax,
-            UseDynamicWindow = _useDynamicWindow,
-            Words = words,
-            Vectors = words.Select(word => _wordVectors[word]).ToArray(),
-            DocumentFrequency = _documentFrequency,
-            Documents = _nDocs,
-            Lowercase = _lowercase,
-            StopWords = _stopWords?.OrderBy(word => word, StringComparer.Ordinal).ToArray(),
-        };
-    }
-
-    /// <summary>Restores a fitted vectorizer. Throws <see cref="ArgumentException"/> when the values don't fit together.</summary>
-    internal static Word2VecVectorizer<T> FromState(Word2VecVectorizerState state)
-    {
-        if (state is null) throw new ArgumentNullException(nameof(state));
-        var vectorizer = new Word2VecVectorizer<T>(state.VectorSize, state.WindowSize, state.MinCount, state.Epochs,
-            state.LearningRate, state.NegativeSamples, state.Architecture, state.Aggregation, state.Lowercase, state.RandomState,
-            stopWords: state.StopWords is null ? null : new HashSet<string>(state.StopWords),
-            subsamplingThreshold: state.SubsamplingThreshold, useHierarchicalSoftmax: state.UseHierarchicalSoftmax,
-            useDynamicWindow: state.UseDynamicWindow);
-        WordVectorDocuments.RequireWordTable(state.Words, state.Vectors, state.VectorSize);
-        WordVectorDocuments.RequireCounts(state.DocumentFrequency, state.Words.Length, "document frequencies");
-        vectorizer.SetFitted(state.Words, state.Vectors, state.DocumentFrequency, state.Documents);
-        return vectorizer;
-    }
 }

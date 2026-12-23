@@ -152,34 +152,4 @@ internal static class WordVectorDocuments
         if (!(subsamplingThreshold >= 0) || double.IsInfinity(subsamplingThreshold))
             throw new ArgumentException("The subsampling threshold must be 0 or positive.", nameof(subsamplingThreshold));
     }
-
-    /// <summary>Checks a saved word table: distinct words, and one finite vector of the right size for each.</summary>
-    public static void RequireWordTable(string[]? words, double[][]? vectors, int vectorSize)
-    {
-        if (words is null || words.Any(word => word is null) || words.Distinct(StringComparer.Ordinal).Count() != words.Length)
-            throw new ArgumentException("The saved vocabulary is missing or holds an empty or repeated word.");
-        RequireRows(vectors, words.Length, vectorSize, "word vectors");
-    }
-
-    /// <summary>Checks a saved table: the expected number of rows, each finite and of the right size.</summary>
-    public static void RequireRows(double[][]? rows, int count, int width, string name)
-    {
-        if (rows is null || rows.Length != count
-            || rows.Any(row => row is null || row.Length != width || row.Any(x => double.IsNaN(x) || double.IsInfinity(x))))
-            throw new ArgumentException($"The saved {name} must be {count} rows of {width} finite numbers.");
-    }
-
-    /// <summary>Checks saved counts: one non-negative number per word.</summary>
-    public static void RequireCounts(int[]? counts, int length, string name)
-    {
-        if (counts is null || counts.Length != length || counts.Any(count => count < 0))
-            throw new ArgumentException($"The saved {name} must hold {length} non-negative counts.");
-    }
-
-    /// <summary>Checks a saved array: the expected length and only finite numbers.</summary>
-    public static void RequireNumbers(double[]? values, long length, string name)
-    {
-        if (values is null || values.Length != length || values.Any(x => double.IsNaN(x) || double.IsInfinity(x)))
-            throw new ArgumentException($"The saved {name} must hold {length} finite numbers.");
-    }
 }

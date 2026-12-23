@@ -11638,13 +11638,20 @@ public static partial class LayerHelper<T>
     }
 
     /// <summary>
-    /// Creates default layers for a Word2Vec model (Skip-Gram or CBOW).
+    /// Creates the tables of a Word2Vec model.
     /// </summary>
     /// <param name="architecture">The neural network architecture configuration.</param>
     /// <param name="vocabSize">The size of the vocabulary.</param>
     /// <param name="embeddingDimension">The dimension of the embedding vectors.</param>
-    /// <returns>A collection of layers forming a Word2Vec model.</returns>
+    /// <param name="negativeSampling">Whether the model has output vectors for negative sampling.</param>
+    /// <param name="hierarchicalSoftmax">Whether the model has output vectors for hierarchical softmax.</param>
+    /// <returns>The word vectors, the output vectors of negative sampling (<c>[vocab, d]</c>) and those of the inner
+    /// nodes of hierarchical softmax (<c>[vocab - 1, d]</c>), each where asked for.</returns>
     /// <remarks>
+    /// <para>
+    /// The tables are not a chain: the first holds the word vectors, the others are only read in training. As in the
+    /// official program, word vectors start uniform in <c>±0.5 / d</c> and output vectors at zero.
+    /// </para>
     /// <para>
     /// <b>For Beginners:</b> Word2Vec learns to represent words as vectors of numbers (embeddings)
     /// such that words with similar meanings are close to each other.
@@ -11653,23 +11660,29 @@ public static partial class LayerHelper<T>
     public static IEnumerable<ILayer<T>> CreateDefaultWord2VecLayers(
         NeuralNetworkArchitecture<T> architecture,
         int vocabSize,
-        int embeddingDimension)
+        int embeddingDimension,
+        bool negativeSampling = true,
+        bool hierarchicalSoftmax = false)
+    {
+        RequireWordVectorSizes(architecture, vocabSize, embeddingDimension);
+        yield return new EmbeddingLayer<T>(vocabSize, embeddingDimension) { InitialRange = 0.5 / embeddingDimension };
+        if (negativeSampling)
+            yield return LayerGraphContract.FromExternalInput(
+                new EmbeddingLayer<T>(vocabSize, embeddingDimension) { InitialRange = 0 });
+        if (hierarchicalSoftmax)
+            yield return LayerGraphContract.FromExternalInput(
+                new EmbeddingLayer<T>(Math.Max(1, vocabSize - 1), embeddingDimension) { InitialRange = 0 });
+    }
+
+    private static void RequireWordVectorSizes(NeuralNetworkArchitecture<T> architecture, int vocabSize, int embeddingDimension)
     {
         if (architecture is null) throw new ArgumentNullException(nameof(architecture));
         if (vocabSize < 1) throw new ArgumentOutOfRangeException(nameof(vocabSize));
         if (embeddingDimension < 1) throw new ArgumentOutOfRangeException(nameof(embeddingDimension));
-        if (architecture.OutputSize > 0 && architecture.OutputSize != vocabSize)
-            throw new ArgumentException("architecture.OutputSize must match vocabSize for Word2Vec softmax output.", nameof(architecture));
-
-        // 1. Target word embeddings (U matrix)
-        yield return new EmbeddingLayer<T>(vocabSize, embeddingDimension);
-
-        // 2. Context word projection (V matrix)
-        // Maps embedding space back to vocabulary for prediction
-        yield return new DenseLayer<T>(vocabSize, (IActivationFunction<T>?)null);
-
-        // 3. Output activation
-        yield return new ActivationLayer<T>(new SoftmaxActivation<T>() as IVectorActivationFunction<T>);
+        if (architecture.OutputSize > 0 && architecture.OutputSize != embeddingDimension)
+            throw new ArgumentException(
+                $"The model returns word vectors of {embeddingDimension} values, but the architecture declares an output of "
+                + $"{architecture.OutputSize}. Set the architecture's outputSize to the embedding dimension.", nameof(architecture));
     }
 
     /// <summary>
@@ -11713,73 +11726,50 @@ public static partial class LayerHelper<T>
         int vocabSize,
         int embeddingDimension)
     {
-        if (architecture is null) throw new ArgumentNullException(nameof(architecture));
-        if (vocabSize < 1) throw new ArgumentOutOfRangeException(nameof(vocabSize));
-        if (embeddingDimension < 1) throw new ArgumentOutOfRangeException(nameof(embeddingDimension));
+        RequireWordVectorSizes(architecture, vocabSize, embeddingDimension);
 
-        // The paper uses integer token indices for all four lookup tables.
-        yield return new EmbeddingLayer<T>(vocabSize, embeddingDimension);  // W       (paper w_i)
+        // Every value, biases included, starts uniform in ±0.5 / d, as in the official program.
+        double range = 0.5 / embeddingDimension;
+        yield return new EmbeddingLayer<T>(vocabSize, embeddingDimension) { InitialRange = range };  // W   (paper w_i)
         yield return LayerGraphContract.FromExternalInput(
-            new EmbeddingLayer<T>(vocabSize, embeddingDimension));          // W̃       (paper w̃_j)
+            new EmbeddingLayer<T>(vocabSize, embeddingDimension) { InitialRange = range });          // W̃   (paper w̃_j)
         yield return LayerGraphContract.FromExternalInput(
-            new EmbeddingLayer<T>(vocabSize, 1));                           // b       (paper b_i)
+            new EmbeddingLayer<T>(vocabSize, 1) { InitialRange = range });                           // b   (paper b_i)
         yield return LayerGraphContract.FromExternalInput(
-            new EmbeddingLayer<T>(vocabSize, 1));                           // b̃       (paper b̃_j)
+            new EmbeddingLayer<T>(vocabSize, 1) { InitialRange = range });                           // b̃   (paper b̃_j)
     }
 
     /// <summary>
-    /// Creates default layers for a FastText model.
+    /// Creates the tables of a fastText model (Bojanowski et al. 2017).
     /// </summary>
     /// <param name="architecture">The neural network architecture configuration.</param>
     /// <param name="vocabSize">The size of the vocabulary.</param>
-    /// <param name="bucketSize">The number of buckets for n-gram hashing.</param>
+    /// <param name="bucketSize">The number of hash buckets the character n-grams share.</param>
     /// <param name="embeddingDimension">The dimension of the embedding vectors.</param>
-    /// <returns>A collection of layers forming a FastText model.</returns>
+    /// <param name="negativeSampling">Whether the model has output vectors for negative sampling.</param>
+    /// <param name="hierarchicalSoftmax">Whether the model has output vectors for hierarchical softmax.</param>
+    /// <returns>The input table (<c>[vocab + buckets, d]</c>: words first, then n-grams), the output vectors of negative
+    /// sampling and those of the inner nodes of hierarchical softmax, each where asked for.</returns>
     /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> FastText improves on Word2Vec by considering sub-word information
-    /// (character n-grams). It represents words as the sum of their n-gram embeddings.
-    /// </para>
+    /// As in the official program, input vectors start uniform in <c>±1 / d</c> and output vectors at zero.
     /// </remarks>
-    [ValidateSequentialLayerDomains]
     public static IEnumerable<ILayer<T>> CreateDefaultFastTextLayers(
         NeuralNetworkArchitecture<T> architecture,
         int vocabSize,
         int bucketSize,
-        int embeddingDimension)
+        int embeddingDimension,
+        bool negativeSampling = true,
+        bool hierarchicalSoftmax = false)
     {
-        if (architecture is null) throw new ArgumentNullException(nameof(architecture));
-        if (vocabSize < 1) throw new ArgumentOutOfRangeException(nameof(vocabSize));
-        if (bucketSize < 1) throw new ArgumentOutOfRangeException(nameof(bucketSize));
-        if (embeddingDimension < 1) throw new ArgumentOutOfRangeException(nameof(embeddingDimension));
-        if (architecture.OutputSize > 0 && architecture.OutputSize != vocabSize)
-            throw new ArgumentException("architecture.OutputSize must match vocabSize for FastText softmax output.", nameof(architecture));
-
-        // FastText (Joulin et al. 2017, "Bag of Tricks for Efficient Text Classification"):
-        // look up an embedding for every feature, AVERAGE them into one hidden vector, then a
-        // single linear layer and softmax over classes.
-        //
-        // ONE embedding table covers words AND subwords, exactly as fastText's own input matrix
-        // does: it is (nwords + bucket) x dim, with word ids occupying [0, vocabSize) and hashed
-        // character n-grams occupying [vocabSize, vocabSize + bucketSize). There is no second
-        // table in the paper.
-        //
-        // The previous chain had the n-gram table as its own SECOND stage, which made the chain
-        // feed the word table's OUTPUT into it as if those floats were token ids -- not the paper's
-        // architecture, and no valid shape can satisfy it. Splitting it out of the chain instead
-        // would be just as wrong in the other direction: the chain's backward would never reach it,
-        // so it would be registered as trainable while being unable to receive a gradient.
-
-        // The generated composite owns that one shared input matrix, performs the parallel word
-        // and hashed-subword lookups, and averages the feature axis correctly for both unbatched
-        // [features] and batched [batch, features] inputs.
-        yield return new FastTextEmbeddingLayer<T>(vocabSize, bucketSize, embeddingDimension);
-
-        // Linear projection to the class/vocabulary scores.
-        yield return new DenseLayer<T>(vocabSize, (IActivationFunction<T>?)null);
-
-        // Output activation.
-        yield return new ActivationLayer<T>(new SoftmaxActivation<T>() as IVectorActivationFunction<T>);
+        RequireWordVectorSizes(architecture, vocabSize, embeddingDimension);
+        if (bucketSize < 0) throw new ArgumentOutOfRangeException(nameof(bucketSize));
+        yield return new EmbeddingLayer<T>(checked(vocabSize + bucketSize), embeddingDimension) { InitialRange = 1.0 / embeddingDimension };
+        if (negativeSampling)
+            yield return LayerGraphContract.FromExternalInput(
+                new EmbeddingLayer<T>(vocabSize, embeddingDimension) { InitialRange = 0 });
+        if (hierarchicalSoftmax)
+            yield return LayerGraphContract.FromExternalInput(
+                new EmbeddingLayer<T>(Math.Max(1, vocabSize - 1), embeddingDimension) { InitialRange = 0 });
     }
 
 

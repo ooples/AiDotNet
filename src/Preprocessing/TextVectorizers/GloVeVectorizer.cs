@@ -200,46 +200,4 @@ public class GloVeVectorizer<T> : TextVectorizerBase<T>
         => WordVectorDocuments.MostSimilar(
             _wordVectors ?? throw new InvalidOperationException("GloVeVectorizer has not been fitted."),
             _lowercase ? word.ToLowerInvariant() : word, topN);
-
-    /// <summary>The options and fitted values, or null when it is not fitted or uses a tokenizer that cannot be saved.</summary>
-    internal GloVeVectorizerState? ToState()
-    {
-        if (_wordVectors is null || _vocabulary is null || _tokenizer is not null || _advancedTokenizer is not null)
-            return null;
-        var words = _vocabulary.OrderBy(entry => entry.Value).Select(entry => entry.Key).ToArray();
-        return new GloVeVectorizerState
-        {
-            VectorSize = _vectorSize,
-            WindowSize = _windowSize,
-            MinCount = _minCount,
-            Epochs = _epochs,
-            LearningRate = _learningRate,
-            XMax = _xMax,
-            Alpha = _alpha,
-            Aggregation = _aggregation,
-            RandomState = _randomState,
-            Symmetric = _symmetric,
-            GradientClip = _gradientClip,
-            Words = words,
-            Vectors = words.Select(word => _wordVectors[word]).ToArray(),
-            DocumentFrequency = _documentFrequency,
-            Documents = _nDocs,
-            Lowercase = _lowercase,
-            StopWords = _stopWords?.OrderBy(word => word, StringComparer.Ordinal).ToArray(),
-        };
-    }
-
-    /// <summary>Restores a fitted vectorizer. Throws <see cref="ArgumentException"/> when the values don't fit together.</summary>
-    internal static GloVeVectorizer<T> FromState(GloVeVectorizerState state)
-    {
-        if (state is null) throw new ArgumentNullException(nameof(state));
-        var vectorizer = new GloVeVectorizer<T>(state.VectorSize, state.WindowSize, state.MinCount, state.Epochs,
-            state.LearningRate, state.XMax, state.Alpha, state.Aggregation, state.Lowercase, state.RandomState,
-            stopWords: state.StopWords is null ? null : new HashSet<string>(state.StopWords),
-            symmetric: state.Symmetric, gradientClip: state.GradientClip);
-        WordVectorDocuments.RequireWordTable(state.Words, state.Vectors, state.VectorSize);
-        WordVectorDocuments.RequireCounts(state.DocumentFrequency, state.Words.Length, "document frequencies");
-        vectorizer.SetFitted(state.Words, state.Vectors, state.DocumentFrequency, state.Documents);
-        return vectorizer;
-    }
 }

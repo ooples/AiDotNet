@@ -360,6 +360,13 @@ public partial class EmbeddingLayer<T> : LayerBase<T>, IAuxiliaryLossLayer<T>, I
         return _embeddingTensor;
     }
 
+    /// <summary>
+    /// Half the width of the uniform distribution a new table starts from; 0 starts at zero. Null for the layer's own
+    /// default, <c>0.5 / sqrt(dimension)</c>. Set before the table exists.
+    /// </summary>
+    [Scratch]
+    internal double? InitialRange { get; set; }
+
     /// <summary>The number of rows (tokens) in the embedding table.</summary>
     internal int VocabularySize => _vocabularySize;
 
@@ -486,7 +493,12 @@ public partial class EmbeddingLayer<T> : LayerBase<T>, IAuxiliaryLossLayer<T>, I
         var span = _embeddingTensor.Data.Span;
         int total = span.Length;
         if (total == 0) return; // zero-sized embedding (no vocab or zero dim): nothing to fill
-        double scaleD = NumOps.ToDouble(scale);
+        double scaleD = InitialRange is { } range ? 2.0 * range : NumOps.ToDouble(scale);
+        if (scaleD == 0.0)
+        {
+            span.Fill(NumOps.Zero);
+            return;
+        }
 
         // Write via a temp array + array-level reinterpret so the SIMD-batched
         // xoshiro256** fill path still applies. See MultiHeadAttentionLayer for full

@@ -41,6 +41,9 @@ internal sealed record WordVectorSettings
     public double InitialRange { get; init; } = 0.5;
 
     public int Seed { get; init; }
+
+    /// <summary>True to measure the loss while training, which costs a logarithm per prediction.</summary>
+    public bool TrackLoss { get; init; }
 }
 
 /// <summary>
@@ -112,19 +115,24 @@ internal sealed class WordVectorTrainer
     /// <param name="documents">Document vectors, trained in place; null for word objectives.</param>
     /// <param name="freezeWords">True to train only the document vectors, which is how a new document is inferred
     /// (Le and Mikolov 2014, Sec. 2.2).</param>
-    public void Train(IReadOnlyList<int[]> sentences, double[]? documents = null, bool freezeWords = false)
+    /// <param name="onEpoch">Told the number and mean loss of every finished epoch; false stops the training.</param>
+    /// <returns>The mean loss per predicted word in the last epoch, or 0 when it isn't tracked.</returns>
+    public double Train(IReadOnlyList<int[]> sentences, double[]? documents = null, bool freezeWords = false,
+        Func<int, double, bool>? onEpoch = null)
     {
         long total = 0;
         foreach (var sentence in sentences) total += sentence.Length;
         total *= _settings.Epochs;
         if (total == 0)
-            return;
+            return 0;
 
         var random = AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(_settings.Seed);
         var step = new Step(this, freezeWords);
         long processed = 0;
+        double loss = 0;
         for (int epoch = 0; epoch < _settings.Epochs; epoch++)
         {
+            step.ResetLoss();
             for (int s = 0; s < sentences.Count; s++)
             {
                 double rate = _settings.LearningRate * Math.Max(1e-4, 1.0 - (double)processed / (total + 1));
@@ -132,8 +140,26 @@ internal sealed class WordVectorTrainer
                 var sentence = _sampling.Subsample(sentences[s], random);
                 step.TrainSentence(sentence, documents, s, rate, random);
             }
+
+            loss = step.MeanLoss;
+            if (onEpoch is not null && !onEpoch(epoch, loss))
+                break;
         }
+
+        return loss;
     }
+
+    /// <summary>
+    /// The mean loss per predicted word without changing a vector. The random windows and negative examples are the same
+    /// on every call, so two calls compare the vectors and nothing else.
+    /// </summary>
+    public static double Evaluate(WordVectorSettings settings, IReadOnlyList<double> counts, int[][]? features, double[] input,
+        double[] output, double[] nodeOutput, IReadOnlyList<int[]> sentences)
+        => new WordVectorTrainer(settings with { LearningRate = 0, Epochs = 1, Seed = 0, SubsamplingThreshold = 0, TrackLoss = true },
+            counts, features, input, output, nodeOutput).Train(sentences);
+
+    /// <summary><c>-log sigmoid(x)</c> without overflow.</summary>
+    private static double LogLoss(double x) => Math.Max(-x, 0) + Math.Log(1.0 + Math.Exp(-Math.Abs(x)));
 
     private static double Logistic(double x) => 1.0 / (1.0 + Math.Exp(-x));
 
@@ -167,6 +193,16 @@ internal sealed class WordVectorTrainer
         private readonly double[] _hidden;
         private readonly double[] _error;
         private readonly int _dimension;
+        private double _loss;
+        private long _predictions;
+
+        public double MeanLoss => _predictions == 0 ? 0 : _loss / _predictions;
+
+        public void ResetLoss()
+        {
+            _loss = 0;
+            _predictions = 0;
+        }
 
         public Step(WordVectorTrainer owner, bool freezeWords)
         {
@@ -286,6 +322,7 @@ internal sealed class WordVectorTrainer
         private void Predict(int target, double rate, Random random)
         {
             Array.Clear(_error, 0, _error.Length);
+            _predictions++;
             if (_owner._tree is { } tree)
             {
                 var points = tree.Points[target];
@@ -308,7 +345,9 @@ internal sealed class WordVectorTrainer
         private void Classify(double[] table, int row, double label, double rate)
         {
             var output = table.AsSpan(row * _hidden.Length, _hidden.Length);
-            double gradient = (label - Logistic(Dot(_hidden, output))) * rate;
+            double score = Dot(_hidden, output);
+            if (_settings.TrackLoss) _loss += LogLoss(label > 0 ? score : -score);
+            double gradient = (label - Logistic(score)) * rate;
             AddScaled(_error, output, gradient);
             if (!_freezeWords) AddScaled(output, _hidden, gradient);
         }
