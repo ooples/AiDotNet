@@ -1129,6 +1129,8 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.ResetForModelConstruction(architecture.RandomSeed);
         _modelRandom = AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.CreateComponentRandom(architecture.RandomSeed);
         SeedCallerBuiltLayers();
+        _initializerBuiltLayers = LayersBuiltByFieldInitializers();
+        SeedInitializerBuiltLayers(architecture.RandomSeed);
         RecordConstructionScope(architecture.RandomSeed);
         // Most models keep their options in a field of their own and expose them only through GetOptions(), which
         // the derived constructor fills after this one returns, so their Options.Seed reached nothing. The first
@@ -9456,6 +9458,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         Tensor<T> mbTarget,
         LossFunctions.LossFunctionBase<T> loss)
     {
+        if (DeclaredMicroBatchObjective(mbInput, mbTarget) is { } declared) return (declared(), mbTarget);
         if (FusedReadoutForTraining() is { } fusedReadout)
         {
             var readoutIn = ForwardForTrainingToReadout(mbInput);
@@ -10760,7 +10763,11 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
 
                 using var tape = new GradientTape<T>(Training.TrainingTapeOptions.Step);
                 Tensor<T> lossTensor;
-                if (FusedReadoutForTraining() is { } fusedChunkReadout)
+                if (DeclaredMicroBatchObjective(xChunk, yChunk) is { } declared)
+                {
+                    lossTensor = declared();
+                }
+                else if (FusedReadoutForTraining() is { } fusedChunkReadout)
                 {
                     var readoutIn = ForwardForTrainingToReadout(xChunk);
                     lossTensor = FusedReadoutObjective(fusedChunkReadout, readoutIn, yChunk, loss, xChunk);
@@ -10872,13 +10879,19 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             // parameter state it maintains) covers them.
             var fullParams = paramsList.ToList();
             var contextInput = input;
+            Func<Tensor<T>>? wholeBatchObjective = null;
             var context = new TapeStepContext<T>(
                 fullParams, avgGrads, avgLoss,
                 input, target,
                 // The composite objective re-runs the heads on the step's INPUT; passing the prediction ran the model
                 // on its own output.
-                (inp, tgt) => GuardedTrainingForward(contextInput = inp),
-                (pred, tgt) => ApplyCompositeObjective(loss.ComputeTapeLoss(pred, tgt), contextInput),
+                // An accumulated declared objective is whole after the first of the two.
+                (inp, tgt) => (wholeBatchObjective ??= DeclaredMicroBatchObjective(inp, tgt)) is { } whole
+                    ? whole()
+                    : GuardedTrainingForward(contextInput = inp),
+                (pred, tgt) => AccumulatesDeclaredObjective
+                    ? pred
+                    : ApplyCompositeObjective(loss.ComputeTapeLoss(pred, tgt), contextInput),
                 parameterBuffer: null);
             // Past the point of no return: weights are about to be written in place (#1624 OOM-retry gate).
             MarkTrainMutationStarted();
@@ -11231,6 +11244,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.ResetForModelConstruction(Architecture?.RandomSeed);
             _modelRandom = AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.CreateComponentRandom(Architecture?.RandomSeed);
             SeedCallerBuiltLayers();
+            SeedInitializerBuiltLayers(Architecture?.RandomSeed);
             RecordConstructionScope(Architecture?.RandomSeed);
             return;
         }
@@ -11239,6 +11253,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.ResetForModelConstruction(value);
         _modelRandom = AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.CreateComponentRandom(value);
         SeedCallerBuiltLayers();
+        SeedInitializerBuiltLayers(value);
         RecordConstructionScope(value);
     }
 
@@ -11275,6 +11290,72 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         foreach (var layer in supplied)
         {
             if (layer is not null) SeedCallerBuiltLayer(layer, visited);
+        }
+    }
+
+    // The layers this model's own field and property initializers built, in declaration order; null when there are none.
+    private readonly List<ILayer<T>>? _initializerBuiltLayers;
+
+    // Per model type: the instance fields below this class that can hold a layer or a collection of layers.
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<Type, System.Reflection.FieldInfo[]> s_layerFields = new();
+
+    /// <summary>
+    /// The layers a derived model built in field or property initializers. C# runs those before this class's constructor
+    /// arms the model's seed scope, so such a layer drew its seed from whichever model was built before it on the thread.
+    /// </summary>
+    /// <remarks>
+    /// Called from the constructor, when no derived constructor body has run yet: a layer already held by a field can only
+    /// come from an initializer, so layers handed in from another model are never touched.
+    /// </remarks>
+    private List<ILayer<T>>? LayersBuiltByFieldInitializers()
+    {
+        var fields = s_layerFields.GetOrAdd(GetType(), static type =>
+        {
+            var found = new List<System.Reflection.FieldInfo>();
+            for (var t = type; t is not null && t != typeof(NeuralNetworkBase<T>); t = t.BaseType)
+                found.InsertRange(0, t.GetFields(System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public
+                        | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.DeclaredOnly)
+                    .Where(field => typeof(ILayer<T>).IsAssignableFrom(field.FieldType)
+                        || typeof(IEnumerable<ILayer<T>>).IsAssignableFrom(field.FieldType))
+                    .OrderBy(field => field.MetadataToken));
+            return found.ToArray();
+        });
+        List<ILayer<T>>? layers = null;
+        foreach (var field in fields)
+        {
+            switch (field.GetValue(this))
+            {
+                case ILayer<T> layer:
+                    (layers ??= new List<ILayer<T>>()).Add(layer);
+                    break;
+                // Only collections already in memory: enumerating a lazy sequence here would run the model's code.
+                case System.Collections.ICollection collection:
+                    foreach (var item in collection)
+                        if (item is ILayer<T> held) (layers ??= new List<ILayer<T>>()).Add(held);
+                    break;
+            }
+        }
+        return layers;
+    }
+
+    /// <summary>
+    /// Gives the layers built by field initializers seeds of this model, by the rules of <see cref="SeedCallerBuiltLayers"/>.
+    /// They draw from a sequence of their own, so the seeds of the layers the constructor builds stay as they are.
+    /// </summary>
+    private void SeedInitializerBuiltLayers(int? seed)
+    {
+        if (_initializerBuiltLayers is null) return;
+        var enclosing = AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.CaptureScope();
+        AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.ResumeSequence(AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.ComponentSequence(
+            seed ?? AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.AmbientFallbackSeed, "initializer-built-layers"));
+        try
+        {
+            var visited = new HashSet<ILayer<T>>(Helpers.TensorReferenceComparer<ILayer<T>>.Instance);
+            foreach (var layer in _initializerBuiltLayers) SeedCallerBuiltLayer(layer, visited);
+        }
+        finally
+        {
+            AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.RestoreScope(enclosing);
         }
     }
 
@@ -11431,7 +11512,9 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     {
         if (Layers.Count < 2 || Layers[^1] is not IFusedReadoutLossLayer<T> head) return null;
         if (!allowUninitialized && Layers[^1] is Layers.LayerBase<T> { IsInitialized: false }) return null;
-        if (_weightLifetimeConfigured || this is ICompositeLoss<T> || AdaptsTrainingOutput)
+        // A staged step compiles the model's own forward and loss, so a readout taken out of them would keep every step on
+        // the eager tape. Its head scores a few classes per point: there is no vocabulary-sized output to avoid.
+        if (_weightLifetimeConfigured || this is ICompositeLoss<T> || AdaptsTrainingOutput || StagesCompiledTrainingStep)
             return null;
         if (_forwardForTrainingOverridden < 0)
         {
@@ -15943,6 +16026,33 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     protected virtual IReadOnlyList<Training.TrainingObjective<T>>? DefineTrainingObjectives(Tensor<T> input, Tensor<T> target)
         => null;
 
+    /// <summary>
+    /// Whether gradient accumulation trains the one objective <see cref="DefineTrainingObjectives"/> declares, on each
+    /// micro-batch, instead of the prediction against the target. Only for an objective that is a mean over its examples
+    /// and takes the inputs accumulation hands it.
+    /// </summary>
+    private protected virtual bool AccumulatesDeclaredObjective => false;
+
+    // Evaluates the declared objective of one micro-batch on the current tape; null when accumulation does not train it.
+    // What the declaration computes (normalized inputs, draws) is the step's data: it stays off the tape and is the same
+    // however often the objective is evaluated.
+    private Func<Tensor<T>>? DeclaredMicroBatchObjective(Tensor<T> input, Tensor<T> target)
+    {
+        if (!AccumulatesDeclaredObjective) return null;
+        Training.TrainingObjective<T> objective;
+        IReadOnlyList<Tensor<T>> data;
+        using (GradientTape<T>.RecordOn(null))
+        {
+            var objectives = DefineTrainingObjectives(input, target);
+            if (objectives is not { Count: 1 })
+                throw new InvalidOperationException($"{GetType().Name} accumulates its declared objective but declares {objectives?.Count ?? 0}.");
+            objective = objectives[0];
+            data = objective.Data;
+        }
+
+        return () => Engine.Reshape(objective.Loss(data), new[] { 1 });
+    }
+
     private bool _applyingLearningRule;
 
     /// <summary>
@@ -20405,6 +20515,67 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     // The optimizer whose staged step the fused path last declined: staging every later step would only cost its padding.
     private object? _stagingDeclinedFor;
 
+    /// <summary>
+    /// <paramref name="objective"/>, computed on a compiled gradient plan when the optimizer's own plan declines the step
+    /// (no compiled update for this optimizer or numeric type). The enclosing eager step then clips and updates as it
+    /// always does. The objective must be fully staged: every tensor it reads computed before the step.
+    /// </summary>
+    private protected Func<Tensor<T>> OnGradientPlanWhenDeclined(
+        Func<Tensor<T>> objective,
+        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> optimizer,
+        Func<IReadOnlyList<Tensor<T>>> parameters)
+    {
+        // The stepper counts a declined step before it evaluates the objective on the eager tape; its own warm-up, trace
+        // and compiled steps come earlier and must see the plain objective.
+        var stepper = Training.TapeTrainingStepper<T>.ForOwner(optimizer);
+        int eagerSteps = stepper.EagerStepCount;
+        return () => (stepper.EagerStepCount > eagerSteps ? OnGradientPlan(objective, parameters()) : null) ?? objective();
+    }
+
+    private Tensor<T>? OnGradientPlan(Func<Tensor<T>> objective, IReadOnlyList<Tensor<T>> parameters)
+    {
+        LastStagedObjectiveMiss = StagedObjectiveRefusal();
+        if (LastStagedObjectiveMiss is not null) return null;
+        try
+        {
+            using var whole = new UnpaddedStep();
+            var plans = _stagedObjectivePlans ??= new Training.StagedObjectivePlans<T>();
+            var (value, gradients) = plans.Evaluate(whole, objective,
+                loss => Engine.TensorMultiplyScalar(loss, NumOps.One), parameters, Array.Empty<Tensor<T>>());
+            CompiledStagedObjectives++;
+            var output = new Tensor<T>(new[] { value }, new[] { 1 });
+            if (gradients.Count > 0)
+                AiDotNet.Tensors.Engines.Autodiff.DifferentiableOps.RecordIfActive("StagedObjective", output,
+                    gradients.Select(pair => pair.Parameter).ToArray(), StagedObjectiveBackward,
+                    new object[] { gradients.Select(pair => pair.Gradient).ToArray() });
+            return output;
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            _stagedObjectivePlans?.Clear();
+            _stagedObjectiveFailure = "the staged gradient plan failed: " + ex.GetType().Name + ": " + ex.Message;
+            LastStagedObjectiveMiss = _stagedObjectiveFailure;
+            return null;
+        }
+    }
+
+    /// <summary>A staged step whose plan already ends in the scalar loss, so that nothing of its output is padding.</summary>
+    private sealed class UnpaddedStep : Training.StagedTrainingStep<T>
+    {
+        internal UnpaddedStep() : base(new Tensor<T>(new[] { 1 }), new Tensor<T>(new[] { 1 })) { }
+
+        internal override void UseRealShape() { }
+
+        internal override Training.StagedTrainingStep<T> ResumeWithRealShape() => this;
+
+        internal override Tensor<T> RemovePadding(Tensor<T> output) => new(output.ToArray(), output.Shape.ToArray());
+
+        internal override Tensor<T> PadGradient(Tensor<T> gradient, Tensor<T> output)
+            => new(gradient.ToArray(), output.Shape.ToArray());
+
+        public override void Dispose() { }
+    }
+
     private void ReleaseStagedTrainingStep()
     {
         _stagedTrainingStep?.Dispose();
@@ -21003,7 +21174,8 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
 
         if (CustomObjectiveCanTryFused(optimizer))
             return TrainCustomObjectiveFused(input, input, (stepInput, _) => computeLoss(GuardedTrainingForward(stepInput)), optimizer,
-                computeLoss.Method, () => TrainWithCustomLossEager(input, computeLoss, optimizer), clipCustomObjective: false);
+                computeLoss.Method, () => TrainWithCustomLossEager(input, computeLoss, optimizer), clipCustomObjective: false,
+                shapeForward: () => GuardedTrainingForward(input));
         return TrainWithCustomLossEager(input, computeLoss, optimizer);
     }
 
@@ -21278,6 +21450,35 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     }
 
     /// <summary>
+    /// Sizes the lazily shaped layers with the network's own forward, so the step's shape warm-up need not run the whole
+    /// objective: that called the caller's loss once more than there were steps, only to discard its value. An objective
+    /// that reaches layers this forward does not still gets the full warm-up.
+    /// </summary>
+    private void SizeLazyLayers(Func<Tensor<T>> forward)
+    {
+        if (!HasUninitializedParameters || LayerGraphBreakReason() is not null || !_warmedCustomForwards.Add(forward.Method))
+            return;
+        bool wasTraining = IsTrainingMode;
+        SetTrainingMode(false);
+        try
+        {
+            using (new NoGradScope<T>())
+                forward();
+            AfterShapeWarmupForward?.Invoke();
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            // The full warm-up follows, meets the same failure and moves the objective to its eager step.
+            System.Diagnostics.Trace.TraceWarning(
+                $"{GetType().Name}: the forward that sizes lazy layers failed: {ex.GetType().Name}: {ex.Message}");
+        }
+        finally
+        {
+            SetTrainingMode(wasTraining);
+        }
+    }
+
+    /// <summary>
     /// A custom objective on the fused session. The closure owns this step's input and target; its guard probes
     /// every step and binds the matching plan's leaves before replay, including host-generated per-step data.
     /// </summary>
@@ -21288,9 +21489,11 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer,
         System.Reflection.MethodInfo objectiveKey,
         Func<T> eagerStep,
-        bool clipCustomObjective = true)
+        bool clipCustomObjective = true,
+        Func<Tensor<T>>? shapeForward = null)
     {
         EnsureLayerRandomSeedsWired();
+        if (shapeForward is not null) SizeLazyLayers(shapeForward);
         Tensor<T> Objective()
         {
             var result = computeObjective(input, expected);
@@ -28306,6 +28509,8 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             Training.CompiledTapeTrainingStep<T>.Forget(this);
             Training.TapeTrainingStep<T>.InvalidateCache();
             _compileHost.Dispose();
+            _stagedObjectivePlans?.Clear();
+            _stagedObjectivePlans = null;
 
             // Auxiliary training heads (retained after distillation) live outside Layers; release them too.
             DetachAuxiliaryTrainingHeads();
