@@ -266,7 +266,7 @@ Assert-True (Test-IsSelfHostedFailoverJob $heavyJob) 'A heavy job on the super-s
 $alternate = New-FailoverAlternateShard -Shard ([pscustomobject]@{ name = 'Heavy'; heavy = $true; runner = @('self-hosted', 'aidotnet-cpu', 'super-server') }) `
     -Job $heavyJob -Runners @($superServer) -TrustedSameRepository $true
 Assert-True ($alternate.runner -ceq 'ubuntu-latest') 'A lost super-server heavy shard does not fail over to ubuntu-latest.'
-# Get-SelfHostedShardPlan: only online runners carrying the label take shards; anything unusable routes none.
+# Get-SelfHostedShardPlan: only idle runners carrying the label take shards; anything unusable routes none.
 function New-Runner([string] $Status, [string[]] $Labels, [bool] $Busy = $false) {
     [pscustomobject]@{ status = $Status; busy = $Busy; labels = @($Labels | ForEach-Object { [pscustomobject]@{ name = $_ } }) }
 }
@@ -274,30 +274,14 @@ $fleet = @((New-Runner 'online' @('self-hosted', 'cpu-a')), (New-Runner 'online'
     (New-Runner 'offline' @('self-hosted', 'cpu-a')), (New-Runner 'online' @('self-hosted', 'gpu')))
 $plan = Get-SelfHostedShardPlan -Config '{"label":"cpu-a","shardsPerRunner":5}' -Runners $fleet
 Assert-True ($plan.Count -eq 10 -and $plan.Label -ceq 'cpu-a' -and -not $plan.Warning) `
-    'Two online runners at five shards each should take ten.'
+    'Two idle runners at five shards each should take ten.'
 Assert-True ($plan.HeavyLabel -ceq 'super-server' -and $plan.HeavyCount -eq 0) `
     'Without an online super-server the plan routed heavy shards, or the heavy label did not default to super-server.'
-Assert-True ((Get-SelfHostedShardPlan -Config '{"label":"cpu-a","shardsPerRunner":5}' -Runners $fleet -Pending 4).Count -eq 6) `
-    'Jobs already queued for the label did not reduce the routed count.'
-Assert-True ((Get-SelfHostedShardPlan -Config '{"label":"cpu-a","shardsPerRunner":5}' -Runners $fleet -Pending 25).Count -eq 0) `
-    'A backlog larger than the capacity still routed shards.'
-Assert-True ((Get-SelfHostedShardPlan -Config '{"label":"cpu-a","shardsPerRunner":5}' -Runners $fleet -Pending -3).Count -eq 10) `
-    'A negative pending count raised the routed count.'
-Assert-True ((Get-SelfHostedPendingJobs -Repository 'o/r' -Token '' -Label 'cpu-a') -eq 0) 'A missing token produced a pending count.'
-# Second pages count: run 101 sits on the second page of queued runs, and run 1's matching job on the second page
-# of its jobs. Each holds one pending cpu-a job; every other job is completed or on another label.
-$fakeGet = { param([string] $Uri)
-    if ($Uri -match 'runs\?status=queued&per_page=100&page=1$') { return @{ workflow_runs = @(1..100 | ForEach-Object { @{ id = $_ } }) } }
-    if ($Uri -match 'runs\?status=queued&per_page=100&page=2$') { return @{ workflow_runs = @(@{ id = 101 }) } }
-    if ($Uri -match 'runs\?status=') { return @{ workflow_runs = @() } }
-    if ($Uri -match 'runs/1/jobs\?.*page=1$') { return @{ jobs = @(1..30 | ForEach-Object { @{ status = 'completed'; labels = @('cpu-a') } }) } }
-    if ($Uri -match 'runs/1/jobs\?.*page=2$') { return @{ jobs = @(@{ status = 'queued'; labels = @('cpu-a') }) } }
-    if ($Uri -match 'runs/101/jobs\?') { return @{ jobs = @(@{ status = 'in_progress'; labels = @('cpu-a') }, @{ status = 'queued'; labels = @('gpu') }) } }
-    return @{ jobs = @() } }
-$paged = Get-SelfHostedPendingJobs -Repository 'o/r' -Token 't' -Label 'cpu-a' -Get $fakeGet
-Assert-True ($paged -eq 2) "Pending jobs on second pages were not counted (got $paged, expected 2)."
-Assert-True ((Get-SelfHostedPendingJobs -Repository 'o/r' -Token 't' -Label 'cpu-a' -Get $fakeGet -BudgetSeconds 0) -eq 0) `
-    'An exhausted scan budget did not fall back to 0.'
+# What waits behind a busy runner's job is unknown, so it takes no shard.
+$oneBusy = @((New-Runner 'online' @('self-hosted', 'cpu-a')), (New-Runner 'online' @('self-hosted', 'cpu-a', 'super-server') $true))
+$plan = Get-SelfHostedShardPlan -Config '{"label":"cpu-a","shardsPerRunner":5}' -Runners $oneBusy
+Assert-True ($plan.Count -eq 5 -and $plan.HeavyCount -eq 0) "A busy runner was given shards (got $($plan.Count), $($plan.HeavyCount) heavy)."
+Assert-True ((Get-SelfHostedShardPlan -Config '{"label":"cpu-a","shardsPerRunner":5}' -Runners @($oneBusy[1])).Count -eq 0) 'A fleet with every runner busy was given shards.'
 Assert-True ((Get-SelfHostedShardPlan -Config '{"label":"CPU-A","shardsPerRunner":5}' -Runners $fleet).Count -eq 0) `
     'A label matched a runner label of another case.'
 Assert-True ((Get-SelfHostedShardPlan -Config '{"label":"cpu-a","shardsPerRunner":5}' -Runners @()).Count -eq 0) `
@@ -319,10 +303,10 @@ $mixed = @((New-Runner 'online' @('self-hosted', 'Linux', 'X64', 'cpu-a')), (New
     (New-Runner 'offline' @('self-hosted', 'cpu-a', 'super-server')), (New-Runner 'online' @('self-hosted', 'super-server')))
 $plan = Get-SelfHostedShardPlan -Config '{"label":"cpu-a","shardsPerRunner":4}' -Runners $mixed
 Assert-True ($plan.Count -eq 8 -and $plan.HeavyCount -eq 4 -and $plan.HeavyLabel -ceq 'super-server') `
-    "Two online cpu-a runners, one a super-server, should take 8 shards, 4 heavy (got $($plan.Count), $($plan.HeavyCount))."
-$plan = Get-SelfHostedShardPlan -Config '{"label":"cpu-a","shardsPerRunner":4,"heavyShardsPerRunner":2}' -Runners $mixed -Pending 3 -HeavyPending 1
-Assert-True ($plan.Count -eq 5 -and $plan.HeavyCount -eq 1) "Pending backlog did not reduce both counts (got $($plan.Count), $($plan.HeavyCount))."
-$plan = Get-SelfHostedShardPlan -Config '{"label":"cpu-a","shardsPerRunner":4}' -Runners $mixed -Pending 7
+    "Two idle cpu-a runners, one a super-server, should take 8 shards, 4 heavy (got $($plan.Count), $($plan.HeavyCount))."
+$plan = Get-SelfHostedShardPlan -Config '{"label":"cpu-a","shardsPerRunner":4,"heavyShardsPerRunner":2}' -Runners $mixed
+Assert-True ($plan.Count -eq 8 -and $plan.HeavyCount -eq 2) "heavyShardsPerRunner did not limit the heavy shards (got $($plan.Count), $($plan.HeavyCount))."
+$plan = Get-SelfHostedShardPlan -Config '{"label":"cpu-a","shardsPerRunner":1,"heavyShardsPerRunner":4}' -Runners @($mixed[2])
 Assert-True ($plan.Count -eq 1 -and $plan.HeavyCount -eq 1) 'The heavy count went past the shared capacity.'
 $plan = Get-SelfHostedShardPlan -Config '{"label":"cpu-a","shardsPerRunner":4,"heavyLabel":""}' -Runners $mixed
 Assert-True ($plan.Count -eq 8 -and $plan.HeavyCount -eq 0 -and $plan.HeavyLabel -ceq '' -and -not $plan.Warning) 'heavyLabel "" did not turn heavy routing off.'
@@ -338,16 +322,6 @@ $plan = Get-SelfHostedShardPlan -Config '{"label":"cpu-a","shardsPerRunner":4}' 
 Assert-True ($plan.Count -eq 0 -and $plan.HeavyCount -eq 0 -and -not $plan.Warning) 'An offline fleet was given shards.'
 Assert-True (@((Set-CiShardRunners -Shards $shards -Count $plan.Count -Label $plan.Label -HeavyCount $plan.HeavyCount -HeavyLabel $plan.HeavyLabel) |
     Where-Object { $_.PSObject.Properties['runner'] }).Count -eq 0) 'With every runner offline a shard left the hosted pool.'
-# One scan counts several labels: run 101's in-progress job carries both labels.
-$fakeMulti = { param([string] $Uri)
-    if ($Uri -match 'runs\?status=queued&per_page=100&page=1$') { return @{ workflow_runs = @(@{ id = 101 }) } }
-    if ($Uri -match 'runs\?status=') { return @{ workflow_runs = @() } }
-    return @{ jobs = @(@{ status = 'in_progress'; labels = @('self-hosted', 'cpu-a', 'super-server') }, @{ status = 'queued'; labels = @('cpu-a') },
-        @{ status = 'completed'; labels = @('cpu-a', 'super-server') }) } }
-$counts = Get-SelfHostedPendingJobCounts -Repository 'o/r' -Token 't' -Labels @('cpu-a', 'super-server', '') -Get $fakeMulti
-Assert-True ($counts['cpu-a'] -eq 2 -and $counts['super-server'] -eq 1 -and $counts.Count -eq 2) 'Pending counts per label are wrong.'
-$counts = Get-SelfHostedPendingJobCounts -Repository 'o/r' -Token 't' -Labels @('cpu-a', 'super-server') -Get $fakeMulti -BudgetSeconds 0
-Assert-True ($counts['cpu-a'] -eq 0 -and $counts['super-server'] -eq 0) 'An exhausted multi-label scan did not fall back to zeros.'
 # Get-ControlRunsOn: a free aidotnet-control runner, then a free runner of the shard label, then ubuntu-latest. Free is
 # online, idle, and fewer jobs queued for or running on the label plus other runs still deciding than online runners.
 $controlArray = '["self-hosted","linux","x64","aidotnet-control"]'
@@ -410,109 +384,8 @@ foreach ($bad in @(@{ Runners = $null; Pending = @{} }, @{ Runners = @($cpuIdle)
 $route = @(Get-BuildRunsOn -Config '{"label":"cpu-a"}' -Runners @((New-Runner 'online' @('self-hosted', 'Linux', 'X64', 'cpu-a'))) -Count 1)
 Assert-True ($route.Count -eq 1 -and $route[0].Value -ceq '["self-hosted","linux","x64","cpu-a"]') 'The builds ignored the configured shard label.'
 
-# Get-ControlRouteState reads the live queue: every run's open jobs per label, and the slots other runs' routing steps
-# may hold. Step names and slot counts are Resolve-ControlRunsOn.ps1's.
-$routing = @{ 'Route select-shards' = 1; 'Route builds' = 2; 'Route reconcile-shard-attempts' = 1 }
-$now = [DateTime]::Parse('2026-12-13T18:00:00Z').ToUniversalTime()
-$job = { param([string] $Name, [string] $Status, [string[]] $Labels, [object[]] $Steps = @())
-    @{ name = $Name; status = $Status; labels = $Labels; steps = $Steps } }
-$step = { param([string] $Name, [string] $Status, [int] $SecondsAgo = 0)
-    $s = @{ name = $Name; status = $Status }
-    if ($Status -eq 'completed') { $s.completed_at = $now.AddSeconds(-$SecondsAgo).ToString('o') }
-    $s }
-$fake = { param([hashtable] $Queued, [hashtable] $InProgress)
-    { param([string] $Uri)
-        if ($Uri -match 'runs\?status=queued&per_page=100&page=1$') { return @{ workflow_runs = @($Queued.Keys | ForEach-Object { @{ id = $_ } }) } }
-        if ($Uri -match 'runs\?status=in_progress&per_page=100&page=1$') { return @{ workflow_runs = @($InProgress.Keys | ForEach-Object { @{ id = $_ } }) } }
-        if ($Uri -match 'runs\?status=') { return @{ workflow_runs = @() } }
-        $id = [long] ([regex]::Match($Uri, 'runs/(\d+)/jobs').Groups[1].Value)
-        $all = $Queued + $InProgress
-        return @{ jobs = @($all[$id]) } }.GetNewClosure() }
-$state = { param($Get, [long] $RunId, [string[]] $Labels = @('aidotnet-control', 'aidotnet-cpu'))
-    Get-ControlRouteState -Repository 'o/r' -Token 't' -Labels $Labels -RunId $RunId -RoutingSteps $routing -Get $Get -Now $now }
-
-# THE RACE, control: runs 10, 11 and 12 are all in their select-shards routing step; one free control runner. Each
-# counts the other two, whatever their run ids, so none takes the runner only one of them could have.
-$racing = @{}
-foreach ($id in 10, 11, 12) { $racing[[long] $id] = @(& $job 'Resolve certified PR validation' 'in_progress' @('ubuntu-latest') @((& $step 'Route select-shards' 'in_progress'))) }
-$get = & $fake @{} $racing
-$tiers = foreach ($id in 10, 11, 12) { $s = & $state $get $id; (Get-ControlRunsOn -Runners @($ctl, $cpuBusy) -Pending $s.Pending -Claimants $s.Claimants).Tier }
-Assert-True (@($tiers | Where-Object { $_ -cne 'hosted' }).Count -le 1) "Three runs deciding at once oversubscribed the one free control runner ($($tiers -join ','))."
-# With three free control runners, the same three runs each still find one.
-$tiers = foreach ($id in 10, 11, 12) { $s = & $state $get $id; (Get-ControlRunsOn -Runners @($ctl, $ctl, $ctl) -Pending $s.Pending -Claimants $s.Claimants).Tier }
-Assert-True (($tiers -join ',') -ceq 'control,control,control') "Three runs deciding at once left free control runners unused ($($tiers -join ','))."
-# THE RACE, builds: runs 10 and 11 route their builds at once onto three idle cpu runners. Each counts the other's
-# two slots and takes one; together they never take more than the three there are.
-$racing = @{}
-foreach ($id in 10, 11) { $racing[[long] $id] = @(& $job 'Select shards' 'in_progress' @('self-hosted', 'linux', 'x64', 'aidotnet-control') @((& $step 'Route builds' 'in_progress'))) }
-$get = & $fake @{} $racing
-$cpuIdle3 = New-Runner 'online' @('self-hosted', 'Linux', 'X64', 'aidotnet-cpu')
-$taken = foreach ($id in 10, 11) { $s = & $state $get $id; @(Get-BuildRunsOn -Runners @($cpuIdle, $cpuIdle2, $cpuIdle3) -Pending $s.Pending -Claimants $s.Claimants | Where-Object Tier -ceq 'cpu').Count }
-Assert-True (($taken -join ',') -ceq '1,1') "Two runs routing builds at once took $($taken -join ',') of three free cpu runners."
-# THE RACE, out of order (review of #2866): run 11 scans while run 10 is still on an earlier step, then run 10 reaches
-# its routing step while run 11 is still in its own. Run 10 counts run 11 although 11 > 10, so only run 11 takes the
-# one free runner.
-$early = & $fake @{} @{ [long] 10 = @(& $job 'Resolve certified PR validation' 'in_progress' @('ubuntu-latest') @((& $step 'Resolve exact-tree PR run' 'in_progress'), (& $step 'Route select-shards' 'pending')))
-    [long] 11 = @(& $job 'Resolve certified PR validation' 'in_progress' @('ubuntu-latest') @((& $step 'Route select-shards' 'in_progress'))) }
-$late = & $fake @{} @{ [long] 10 = @(& $job 'Resolve certified PR validation' 'in_progress' @('ubuntu-latest') @((& $step 'Route select-shards' 'in_progress')))
-    [long] 11 = @(& $job 'Resolve certified PR validation' 'in_progress' @('ubuntu-latest') @((& $step 'Route select-shards' 'in_progress'))) }
-$s11 = & $state $early 11
-$s10 = & $state $late 10
-$tiers = @((Get-ControlRunsOn -Runners @($ctl) -Pending $s11.Pending -Claimants $s11.Claimants).Tier, (Get-ControlRunsOn -Runners @($ctl) -Pending $s10.Pending -Claimants $s10.Claimants).Tier)
-Assert-True (($tiers -join ',') -ceq 'control,hosted') "An earlier run that reached routing later took the runner a later run had already taken ($($tiers -join ','))."
-# Get-SettledControlRouteState: a competing step the API does not list at the first scan is seen at the second, the
-# larger count wins, and with no competitor the free runner is still taken.
-$scans = [System.Collections.Generic.Queue[object]]::new()
-$scans.Enqueue([pscustomobject]@{ Pending = @{ 'aidotnet-control' = 0 }; Claimants = 0 })
-$scans.Enqueue([pscustomobject]@{ Pending = @{ 'aidotnet-control' = 0; 'aidotnet-cpu' = 2 }; Claimants = 1 })
-$slept = [System.Collections.Generic.List[int]]::new()
-$s = Get-SettledControlRouteState -ScanArguments @{} -SettleSeconds 10 -Scan { param($a) $scans.Dequeue() } -Sleep { param($seconds) $slept.Add($seconds) }
-Assert-True ($s.Claimants -eq 1 -and $s.Pending['aidotnet-cpu'] -eq 2 -and ($slept -join ',') -ceq '10') 'The settled scan did not keep the larger counts of its two scans.'
-Assert-True ((Get-ControlRunsOn -Runners @($ctl) -Pending $s.Pending -Claimants $s.Claimants).Tier -ceq 'hosted') 'A competitor seen only at the second scan did not keep this run off the runner.'
-$scans.Enqueue([pscustomobject]@{ Pending = @{ 'aidotnet-control' = 0 }; Claimants = 0 })
-$scans.Enqueue([pscustomobject]@{ Pending = @{ 'aidotnet-control' = 0 }; Claimants = 0 })
-$s = Get-SettledControlRouteState -ScanArguments @{} -Scan { param($a) $scans.Dequeue() } -Sleep { param($seconds) }
-Assert-True ((Get-ControlRunsOn -Runners @($ctl) -Pending $s.Pending -Claimants $s.Claimants).Tier -ceq 'control') 'With no competitor the settled scan gave up a free runner.'
-$scans.Enqueue([pscustomobject]@{ Pending = @{ 'aidotnet-control' = 0 }; Claimants = 0 })
-$scans.Enqueue([pscustomobject]@{ Pending = $null; Claimants = 0 })
-$s = Get-SettledControlRouteState -ScanArguments @{} -Scan { param($a) $scans.Dequeue() } -Sleep { param($seconds) }
-Assert-True ($null -eq $s.Pending) 'A failed second scan did not fail the settled state.'
-# Twelve runs decide one after another against a control runner, three idle cpu runners and one busy one. Each
-# decision's jobs then show as queued for the next: no runner ever gets more jobs than it can start.
-$fleet = @($ctl, $cpuIdle, $cpuIdle2, $cpuIdle3, $cpuBusy)
-$queue = @{ 'aidotnet-control' = 0; 'aidotnet-cpu' = 1 }
-$assigned = @{ control = 0; cpu = 0; hosted = 0 }
-for ($i = 0; $i -lt 12; $i++) {
-    $r = Get-ControlRunsOn -Runners $fleet -Pending $queue
-    $assigned[$r.Tier]++
-    if ($r.Tier -ceq 'control') { $queue['aidotnet-control']++ } elseif ($r.Tier -ceq 'cpu') { $queue['aidotnet-cpu']++ }
-    foreach ($b in @(Get-BuildRunsOn -Runners $fleet -Pending $queue)) { $assigned[$b.Tier]++; if ($b.Tier -ceq 'cpu') { $queue['aidotnet-cpu']++ } }
-}
-Assert-True ($assigned.control -eq 1 -and $assigned.cpu -eq 3 -and $assigned.hosted -eq 32) `
-    "Twelve runs oversubscribed the fleet (control $($assigned.control), cpu $($assigned.cpu), hosted $($assigned.hosted))."
-# A routing step that finished a moment ago may not have queued its jobs yet: it holds its slots. One that finished
-# long ago has either queued them (counted as pending) or gone hosted. A run still on earlier steps holds nothing.
-$s = & $state (& $fake @{} @{ [long] 20 = @(& $job 'Select shards' 'completed' @('ubuntu-latest') @((& $step 'Route builds' 'completed' 30))); [long] 21 = @() }) 21
-Assert-True ($s.Claimants -eq 2) "A build decision made 30 s ago held $($s.Claimants) slot(s), not 2."
-$s = & $state (& $fake @{} @{ [long] 20 = @(& $job 'Select shards' 'completed' @('ubuntu-latest') @((& $step 'Route builds' 'completed' 900))); [long] 21 = @() }) 21
-Assert-True ($s.Claimants -eq 0) 'A routing decision from fifteen minutes ago still held a runner.'
-$s = & $state (& $fake @{} @{ [long] 20 = @(& $job 'Select shards' 'in_progress' @('ubuntu-latest') @((& $step 'Select shards' 'in_progress'), (& $step 'Route builds' 'pending'))); [long] 21 = @() }) 21
-Assert-True ($s.Claimants -eq 0) 'A run that had not reached its routing step held a runner.'
-# A later run in its routing step is counted by an earlier one too: run ids say nothing about who decides first.
-$s = & $state (& $fake @{} @{ [long] 30 = @(& $job 'Resolve certified PR validation' 'in_progress' @('ubuntu-latest') @((& $step 'Route select-shards' 'in_progress'))) }) 29
-Assert-True ($s.Claimants -eq 1) 'An earlier run ignored a later run that was deciding at the same time.'
-# Queued jobs of every run count against their label; the run's own routing steps are not claimants.
-$s = & $state (& $fake @{ [long] 40 = @(& $job 'Build' 'queued' @('self-hosted', 'linux', 'x64', 'aidotnet-cpu')), (& $job 'Select shards' 'queued' @('self-hosted', 'linux', 'x64', 'aidotnet-control')) } `
-    @{ [long] 41 = @(& $job 'Resolve certified PR validation' 'in_progress' @('ubuntu-latest') @((& $step 'Route select-shards' 'in_progress'))) }) 41
-Assert-True ($s.Pending['aidotnet-control'] -eq 1 -and $s.Pending['aidotnet-cpu'] -eq 1 -and $s.Claimants -eq 0) 'The live queue was counted wrongly.'
-Assert-True ((Get-ControlRunsOn -Runners @($ctl) -Pending $s.Pending -Claimants $s.Claimants).Tier -ceq 'hosted') `
-    "Another run's queued control job did not keep this run off the control runner."
-Assert-True (@(Get-BuildRunsOn -Runners @($cpuIdle) -Pending $s.Pending -Claimants $s.Claimants)[0].Tier -ceq 'hosted') `
-    "Another run's queued build did not keep this run's build off the cpu runner."
-# A scan that fails, or has no token, gives no counts: the caller routes hosted.
-$s = Get-ControlRouteState -Repository 'o/r' -Token 't' -Labels @('aidotnet-control') -RunId 1 -RoutingSteps $routing -Get { throw 'HTTP 502' }
-Assert-True ($null -eq $s.Pending -and (Get-ControlRunsOn -Runners @($ctl) -Pending $s.Pending).Tier -ceq 'hosted') 'A failed queue scan routed to a self-hosted runner.'
-Assert-True ($null -eq (Get-ControlRouteState -Repository 'o/r' -Token '' -Labels @('aidotnet-control') -RunId 1 -RoutingSteps $routing).Pending) 'A scan without a token reported counts.'
+# The routing steps' names in sonarcloud.yml.
+$routing = 'Route select-shards', 'Route builds', 'Route reconcile-shard-attempts'
 # Resolve-ControlRunsOn: untrusted code and a missing token write the hosted value to every output, and never fail.
 $out = Join-Path ([IO.Path]::GetTempPath()) "control-runs-on-$PID.txt"
 foreach ($case in @(@{ Trusted = $false; Token = 't' }, @{ Trusted = $true; Token = '' })) {
@@ -523,7 +396,54 @@ foreach ($case in @(@{ Trusted = $false; Token = 't' }, @{ Trusted = $true; Toke
     & "$PSScriptRoot/Resolve-ControlRunsOn.ps1" -Repository 'o/r' -RunId 1 -Trusted $case.Trusted -Token $case.Token -Kind Build -Outputs build_runs_on, build_compat_runs_on -OutputPath $out | Out-Null
     Assert-True (((Get-Content -LiteralPath $out) -join '|') -ceq 'build_runs_on="ubuntu-latest"|build_compat_runs_on="ubuntu-latest"') "Resolve-ControlRunsOn -Kind Build did not route hosted (trusted $($case.Trusted))."
 }
-Remove-Item -LiteralPath $out -ErrorAction SilentlyContinue
+# A decision costs one request, whatever the length of the queue, and none is repeated when GitHub refuses it. The
+# recorded answers contain the whole queue, so that a decision that reads runs or jobs again fails here.
+$savedRunner = $env:RUNNER_NAME
+$requests = [System.Collections.Generic.List[string]]::new()
+$recorded = @{}
+function global:Invoke-RestMethod {
+    param([string] $Uri, [hashtable] $Headers, [int] $TimeoutSec, [string] $ErrorAction)
+    $requests.Add($Uri)
+    if ($recorded.Refuse) { throw 'API rate limit exceeded' }
+    if ($Uri -match '/actions/runners\?') { return [pscustomobject]@{ total_count = $recorded.Runners.Count; runners = $recorded.Runners } }
+    if ($Uri -match '/actions/runs\?') { return [pscustomobject]@{ workflow_runs = @($recorded.Runs) } }
+    return [pscustomobject]@{ jobs = @([pscustomobject]@{ status = 'queued'; labels = @('ubuntu-latest') }) }
+}
+try {
+    $named = { param([string] $Name, [string] $Label, [bool] $Busy)
+        New-Runner 'online' @('self-hosted', 'Linux', 'X64', $Label) $Busy | Add-Member -NotePropertyName name -NotePropertyValue $Name -PassThru }
+    $env:RUNNER_NAME = 'control-1'
+    foreach ($active in 0, 10, 150) {
+        $recorded.Runs = @(for ($i = 1; $i -le $active; $i++) { [pscustomobject]@{ id = $i } })
+        # cpu-2 is busy.
+        $recorded.Runners = @((& $named 'control-1' 'aidotnet-control' $false), (& $named 'cpu-1' 'aidotnet-cpu' $false), (& $named 'cpu-2' 'aidotnet-cpu' $true))
+        foreach ($case in @(
+                @{ Kind = 'Control'; Outputs = @('control_runs_on'); Refuse = $false; Expected = "control_runs_on=$controlArray" }
+                @{ Kind = 'Build'; Outputs = @('build_runs_on', 'build_compat_runs_on'); Refuse = $false; Expected = "build_runs_on=$cpuArray|build_compat_runs_on=`"ubuntu-latest`"" }
+                @{ Kind = 'Control'; Outputs = @('control_runs_on'); Refuse = $true; Expected = 'control_runs_on="ubuntu-latest"' }
+                @{ Kind = 'Build'; Outputs = @('build_runs_on', 'build_compat_runs_on'); Refuse = $true; Expected = 'build_runs_on="ubuntu-latest"|build_compat_runs_on="ubuntu-latest"' })) {
+            $requests.Clear()
+            $recorded.Refuse = $case.Refuse
+            Remove-Item -LiteralPath $out -ErrorAction SilentlyContinue
+            $log = & "$PSScriptRoot/Resolve-ControlRunsOn.ps1" -Repository 'o/r' -RunId 1 -Trusted $true -Token 'secret-token' -Kind $case.Kind -Outputs $case.Outputs -OutputPath $out *>&1 | Out-String
+            $what = "$($case.Kind), $active active runs, refused $($case.Refuse)"
+            $written = (Get-Content -LiteralPath $out) -join '|'
+            Assert-True ($written -ceq $case.Expected) "${what}: routed $written, expected $($case.Expected)."
+            Assert-True ($requests.Count -eq 1) "${what}: made $($requests.Count) requests, not 1."
+            Assert-True (-not $log.Contains('secret-token')) "${what}: the token appears in the log."
+        }
+        $requests.Clear()
+        $recorded.Refuse = $false
+        $plan = Get-SelfHostedShardPlan -Config '{"label":"aidotnet-cpu","shardsPerRunner":6}' -Runners (Get-SelfHostedRunners -Repository 'o/r' -Token 't' -OwnRunner 'cpu-2')
+        Assert-True ($plan.Count -eq 12 -and $requests.Count -eq 1) "Shard plan, $active active runs: $($plan.Count) shards after $($requests.Count) requests, expected 12 after 1."
+        Write-Host "Routing with $active active runs: 1 request per decision."
+    }
+}
+finally {
+    Remove-Item -LiteralPath function:global:Invoke-RestMethod
+    $env:RUNNER_NAME = $savedRunner
+    Remove-Item -LiteralPath $out -ErrorAction SilentlyContinue
+}
 $workflow = Get-Content -LiteralPath (Join-Path $PSScriptRoot '../../.github/workflows/sonarcloud.yml') -Raw
 # A job a routing step can send to a self-hosted runner installs the CLI tools its scripts call (review of #2866):
 # ensure-ci-tools installs into one job's RUNNER_TEMP, so each such job that calls yq needs it itself.
@@ -539,7 +459,6 @@ foreach ($jobName in 'build', 'select-shards') {
             "Job '$jobName' can run on a self-hosted runner without yq: it calls a yq script before ensure-ci-tools installs yq."
     }
 }
-# The step names the planner counts are the workflow's.
-foreach ($name in $routing.Keys) { Assert-True ($workflow -cmatch "(?m)^\s+- name: $([regex]::Escape($name))\s*$") "sonarcloud.yml has no routing step named '$name'." }
+foreach ($name in $routing) { Assert-True ($workflow -cmatch "(?m)^\s+- name: $([regex]::Escape($name))\s*$") "sonarcloud.yml has no routing step named '$name'." }
 Write-Host 'Workload partitions passed, including five executions of the shipping workflow emitter, six malformed kinds and six nightly-deferral cases, shard runner routing and self-hosted planning.'
 exit 0
