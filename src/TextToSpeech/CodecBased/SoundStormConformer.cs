@@ -94,6 +94,11 @@ internal static class TorchParameters
         WriteTransposed(weight, inputs, outputs, w.AsWritableSpan());
         engine.InvalidatePersistentTensor(w);
         var b = layer.GetBiases();
+        if (b.Length == 0)
+        {
+            if (bias is not null) throw new ArgumentException("The layer has no bias to load.", nameof(bias));
+            return;
+        }
         var biasSpan = b.AsWritableSpan().Slice(0, outputs);
         if (bias is null) biasSpan.Fill(MathHelper.GetNumericOperations<T>().FromDouble(0.0));
         else ConversionsHelper.FromDoubles<T>(new ReadOnlySpan<double>(bias, 0, outputs), biasSpan);
@@ -137,6 +142,7 @@ internal static class TorchParameters
         w.IncrementVersion();
         engine.InvalidatePersistentTensor(w);
         var b = layer.GetBiases();
+        if (b.Length == 0) throw new ArgumentException("The layer has no bias to load.", nameof(layer));
         var biasSpan = b.AsWritableSpan();
         for (int o = 0; o < outputs; o++) Store(biasSpan, o, bias(), ops);
         b.IncrementVersion();
@@ -230,6 +236,11 @@ internal static class TorchParameters
         source.CopyTransposedTo(weightName, weightShape ?? new[] { outputs, inputs }, outputs, inputs, w);
         engine.InvalidatePersistentTensor(w);
         var b = layer.GetBiases();
+        if (b.Length == 0)
+        {
+            if (biasName is not null) throw new ArgumentException("The layer has no bias to load.", nameof(biasName));
+            return;
+        }
         if (biasName is null)
         {
             b.AsWritableSpan().Clear();

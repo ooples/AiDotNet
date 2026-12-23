@@ -31423,3 +31423,17 @@ override AiDotNet.TextToSpeech.FlowDiffusion.F5TTS<T>.TargetFftSize.get -> int
 override AiDotNet.TextToSpeech.FlowDiffusion.E2TTS<T>.TargetFftSize.get -> int
 override AiDotNet.TextToSpeech.Classic.ProDiff<T>.Deserialize(System.IO.Stream! source) -> void
 override AiDotNet.TextToSpeech.CodecBased.BarkModel<T>.Deserialize(System.IO.Stream! source) -> void
+AiDotNet.TextToSpeech.Classic.SpeedySpeechOptions.PhonemeLocalPositions.get -> bool
+AiDotNet.TextToSpeech.Classic.SpeedySpeechOptions.PhonemeLocalPositions.set -> void
+AiDotNet.TextToSpeech.Classic.SpeedySpeechOptions.PlateauFactor.get -> double
+AiDotNet.TextToSpeech.Classic.SpeedySpeechOptions.PlateauFactor.set -> void
+AiDotNet.TextToSpeech.Classic.SpeedySpeechOptions.PlateauPatience.get -> int
+AiDotNet.TextToSpeech.Classic.SpeedySpeechOptions.PlateauPatience.set -> void
+AiDotNet.TextToSpeech.Classic.SpeedySpeech<T>.EndEpoch(double validationLoss) -> void
+AiDotNet.TextToSpeech.CodecBased.TortoiseTTSOptions.ClvpBatchSize.get -> int
+AiDotNet.TextToSpeech.CodecBased.TortoiseTTSOptions.ClvpBatchSize.set -> void
+AiDotNet.TextToSpeech.CodecBased.CosyVoice2Options.MelMaxFrequency.get -> double
+AiDotNet.TextToSpeech.CodecBased.CosyVoice2Options.MelMaxFrequency.set -> void
+AiDotNet.TextToSpeech.FlowDiffusion.DiTToTTSOptions.MelMaxFrequency.get -> double
+AiDotNet.TextToSpeech.FlowDiffusion.DiTToTTSOptions.MelMaxFrequency.set -> void
+override AiDotNet.TextToSpeech.CodecBased.CosyVoice2<T>.MelMaximumFrequency.get -> double

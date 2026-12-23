@@ -757,7 +757,10 @@ public partial class GRULayer<T> : LayerBase<T>, IShapeContract
             {
                 var strategy = start.WithSeededRandom(rng);
                 foreach (var weight in new[] { _Wz, _Wr, _Wh, _Uz, _Ur, _Uh }) strategy.InitializeWeights(weight, weight.Shape[1], _hiddenSize);
-                foreach (var bias in new[] { _bz, _br, _bh }) strategy.InitializeBiases(bias);
+                foreach (var bias in new[] { _bz, _br }) strategy.InitializeBiases(bias);
+                // PyTorch's second candidate bias lies inside the reset product, so only the first belongs in this one.
+                if (strategy is AiDotNet.Initialization.TorchRecurrentInitializationStrategy<T> torch) torch.InitializeSingleBias(_bh);
+                else strategy.InitializeBiases(_bh);
             }
 
             RegisterTrainableParameter(_Wz, PersistentTensorRole.Weights);

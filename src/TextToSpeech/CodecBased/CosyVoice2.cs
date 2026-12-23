@@ -130,6 +130,9 @@ public partial class CosyVoice2<T> : CosyVoiceBase<T>
     protected override CosyVoiceFamilyOptions Settings => _options;
 
     /// <inheritdoc />
+    protected override double MelMaximumFrequency => Math.Min(_options.MelMaxFrequency, _options.SampleRate / 2.0);
+
+    /// <inheritdoc />
     /// <remarks>Qwen's token table: every id the tokenizer gives lies below it.</remarks>
     protected override int TextVocabularySize => _options.VocabSize;
 

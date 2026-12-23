@@ -2683,8 +2683,15 @@ public sealed class ModelStateRegistry<T>
                 if (options is null) { w.Write(-1); return; }
 
                 var properties = ScalarOptionProperties(options.GetType());
+                // A note is a true value without a property. A reader that does not know it passes over it.
+                string? note = (options as ISavedOptionsNote)?.Note;
                 w.Write(NamedOptionsFormat);
-                w.Write(properties.Count);
+                w.Write(properties.Count + (note is null ? 0 : 1));
+                if (note is not null)
+                {
+                    w.Write(note);
+                    WriteScalarOption(w, true);
+                }
                 foreach (var property in properties)
                 {
                     w.Write(property.Name);

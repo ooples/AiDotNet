@@ -202,7 +202,7 @@ public partial class DiTToTTS<T> : TtsModelBase<T>, IEndToEndTts<T>
     public Tensor<T> ComputeMel(Tensor<T> audio)
     {
         Validation.Guard.NotNull(audio);
-        return HiFiGanMel(Engine.Reshape(audio, new[] { audio.Length }), 0, 8000);
+        return HiFiGanMel(Engine.Reshape(audio, new[] { audio.Length }), 0, _options.MelMaxFrequency);
     }
 
     /// <inheritdoc />

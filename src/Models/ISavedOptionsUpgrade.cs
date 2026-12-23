@@ -8,3 +8,11 @@ internal interface ISavedOptionsUpgrade
     /// <param name="savedNames">The names of every setting in the file, including those that no longer exist.</param>
     void UpgradeSaved(ICollection<string> savedNames);
 }
+
+/// <summary>Options that write one more name into a saved file, which <see cref="ISavedOptionsUpgrade.UpgradeSaved"/> reads back:
+/// something about the file's origin that no setting holds.</summary>
+internal interface ISavedOptionsNote
+{
+    /// <summary>The name to save, or <see langword="null"/> for none.</summary>
+    string? Note { get; }
+}

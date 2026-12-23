@@ -158,13 +158,13 @@ public partial class StyleTTSZS<T>
         // Loading a file can change the rate after the filters were made.
         if (_melBasis is null || _melBasisRate != o.MelFilterSampleRate)
         {
-            _melBasisRate = o.MelFilterSampleRate;
             var basis = MelFilterbanks.Htk(o.MelFilterSampleRate, o.FftSize, o.MelChannels, 0.0, Math.Floor(o.MelFilterSampleRate / 2.0));
             int fftBins = o.FftSize / 2 + 1;
             var basisValues = new double[o.MelChannels * fftBins];
             for (int m = 0; m < o.MelChannels; m++)
                 for (int k = 0; k < fftBins; k++) basisValues[m * fftBins + k] = basis[m, k];
             _melBasis = new Tensor<T>(ConversionsHelper.FromDoubles<T>(basisValues), new[] { o.MelChannels, fftBins });
+            _melBasisRate = o.MelFilterSampleRate;
         }
         var (re, im) = _melStft.Forward(Engine.Reshape(audio, new[] { audio.Length }));
         int bins = re.Shape[1], frames = re.Shape[2];

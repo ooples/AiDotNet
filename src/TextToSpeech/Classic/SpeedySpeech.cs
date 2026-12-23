@@ -63,11 +63,11 @@ namespace AiDotNet.TextToSpeech.Classic;
     Authors = "Vainer and Dušek"
 )]
 [PaperOptimizer(OptimizerKind.Adam, LearningRate = 0.002, MaxGradientNorm = 1.0,
-                Schedule = LearningRateSchedulerType.ReduceOnPlateau,
+                Schedule = LearningRateSchedulerType.ReduceOnPlateau, DecayRate = 0.5, StepSize = 3,
                 Source = "Vainer and Dusek 2020, Sec. 4: the Adam optimizer with its default "
                         + "parameters, gradient clipping at 1, and a base learning rate of 0.002. The "
                         + "paper tried inverse-square-root decay and reduce-on-plateau and settled on "
-                        + "reduce-on-plateau.")]
+                        + "reduce-on-plateau; its code halves the rate after 3 epochs without a better loss.")]
 public partial class SpeedySpeech<T> : TtsModelBase<T>, IAcousticModel<T>
 {
     private readonly SpeedySpeechOptions _options;
@@ -128,7 +128,12 @@ public partial class SpeedySpeech<T> : TtsModelBase<T>, IAcousticModel<T>
         // Adam with default parameters at a base rate of 0.002, gradients clipped to norm 1 (§4.3).
         _optimizer = optimizer ?? PaperOptimizerFactory.VerifyHandBuilt(this,
             new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this,
-                new AdamOptimizerOptions<T, Tensor<T>, Tensor<T>> { InitialLearningRate = _options.LearningRate, UseAdaptiveBetas = false }));
+                new AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
+                {
+                    InitialLearningRate = _options.LearningRate, UseAdaptiveBetas = false,
+                    LearningRateScheduler = new AiDotNet.LearningRateSchedulers.ReduceOnPlateauScheduler(_options.LearningRate, _options.PlateauFactor, _options.PlateauPatience),
+                    SchedulerStepMode = AiDotNet.LearningRateSchedulers.SchedulerStepMode.StepPerEpoch,
+                }));
         MaxGradNorm = NumOps.FromDouble(_options.GradientClipNorm);
         InitializeLayers();
     }
@@ -142,6 +147,16 @@ public partial class SpeedySpeech<T> : TtsModelBase<T>, IAcousticModel<T>
     public new int HopSize => _options.HopSize;
     /// <inheritdoc />
     public int FftSize => _options.FftSize;
+
+    /// <summary>Ends a training epoch with its validation loss, as the released code's <c>scheduler.step</c> does: the learning
+    /// rate falls by <see cref="SpeedySpeechOptions.PlateauFactor"/> once the loss has not improved for more than
+    /// <see cref="SpeedySpeechOptions.PlateauPatience"/> epochs.</summary>
+    public void EndEpoch(double validationLoss)
+    {
+        if (_optimizer is not GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>> optimizer)
+            throw new InvalidOperationException("This model has no optimizer whose learning rate follows the loss.");
+        optimizer.OnEpochEnd(validationLoss);
+    }
 
     /// <summary>Generates a log-mel spectrogram from text (pair it with a vocoder; the paper uses MelGAN).</summary>
     public Tensor<T> TextToMel(string text) => Synthesize(text);
@@ -212,7 +227,7 @@ public partial class SpeedySpeech<T> : TtsModelBase<T>, IAcousticModel<T>
         return Engine.Reshape(_durationProjection!.Forward(x), new[] { encodings.Shape[0] });
     }
 
-    /// <summary>The decoder (Fig. 3) on expanded encodings with phoneme-local positions: <c>[frames, channels] → [frames, mel]</c>.</summary>
+    /// <summary>The decoder (Fig. 3) on expanded encodings with positions added: <c>[frames, channels] → [frames, mel]</c>.</summary>
     private Tensor<T> Decode(Tensor<T> expanded)
     {
         var x = expanded;
@@ -222,14 +237,15 @@ public partial class SpeedySpeech<T> : TtsModelBase<T>, IAcousticModel<T>
     }
 
     /// <summary>
-    /// Copies each phoneme encoding <c>d</c> times and adds a sinusoidal positional encoding that restarts at every
-    /// phoneme (§3.2: "we reset the encoding for each phoneme"), interleaving sine and cosine channels as the authors'
-    /// implementation does.
+    /// Copies each phoneme encoding <c>d</c> times and adds a sinusoidal positional encoding over the utterance, as the authors'
+    /// code does, or one that restarts at every phoneme (§3.2: "we reset the encoding for each phoneme"). Sine and cosine
+    /// channels are interleaved.
     /// </summary>
     private Tensor<T> Expand(Tensor<T> encodings, int[] durations)
     {
         var expanded = LengthRegulator.Expand(encodings, durations);
-        return Engine.TensorAdd(expanded, PhonemePositions(durations, expanded.Shape[1]));
+        var runs = _options.PhonemeLocalPositions ? durations : new[] { durations.Sum() };
+        return Engine.TensorAdd(expanded, PhonemePositions(runs, expanded.Shape[1]));
     }
 
     /// <summary>

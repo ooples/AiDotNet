@@ -33,8 +33,25 @@ public enum DiTToTrainingStage
 /// <c>microsoft/speecht5_tts</c> text features, CLaM-TTS's 512-wide 10.76 Hz Mel-VAE latent,
 /// the 12-layer/768-wide DiT, the separate length predictor, and 25-step classifier-free DDIM.
 /// </summary>
-public class DiTToTTSOptions : EndToEndTtsOptions
+public class DiTToTTSOptions : EndToEndTtsOptions, IMelHistory, AiDotNet.Models.ISavedOptionsUpgrade
 {
+    private bool _trainedOnOlderMel;
+
+    bool IMelHistory.TrainedOnOlderMel => _trainedOnOlderMel;
+
+    string? AiDotNet.Models.ISavedOptionsNote.Note => _trainedOnOlderMel ? MelHistory.OlderNote : null;
+
+    /// <summary>A file that does not name <see cref="MelMaxFrequency"/> was trained on the mel spectrogram of an older release.</summary>
+    void AiDotNet.Models.ISavedOptionsUpgrade.UpgradeSaved(ICollection<string> savedNames)
+    {
+        if (savedNames is null) throw new ArgumentNullException(nameof(savedNames));
+        _trainedOnOlderMel = !savedNames.Contains(nameof(MelMaxFrequency)) || savedNames.Contains(MelHistory.OlderNote);
+    }
+
+    /// <summary>Gets or sets the highest frequency of the mel bands, in Hz, at most half the sample rate.</summary>
+    /// <remarks>8,000: the <c>fmax</c> of BigVGAN's <c>configs/bigvgan_22khz_80band.json</c>, the vocoder that speaks this mel.</remarks>
+    public double MelMaxFrequency { get; set; } = 8000;
+
     /// <summary>Creates an instance with the default settings.</summary>
     public DiTToTTSOptions()
     {
@@ -72,6 +89,8 @@ public class DiTToTTSOptions : EndToEndTtsOptions
         BigVganResidualDilations = (int[])other.BigVganResidualDilations.Clone();
         TrainingStage = other.TrainingStage;
         CodecTraining = new DiTToCodecTrainingOptions(other.CodecTraining);
+        MelMaxFrequency = other.MelMaxFrequency;
+        _trainedOnOlderMel = other._trainedOnOlderMel;
     }
 
     /// <summary>Gets or sets the feature width of the text hidden. Defaults to <c>768</c>.</summary>

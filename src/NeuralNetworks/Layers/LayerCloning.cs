@@ -98,6 +98,9 @@ public static class LayerCloning
         // attend to future positions while the source cannot.
         CopyHostedCausalMasks(source, clone);
 
+        // A layer that has not drawn its weights yet, and an architecture-only clone, draw them later: from the same start.
+        CopyStartingDistributions(source, clone);
+
         // A shared stream must restart from the same deterministic seed. The default derives a
         // different, reproducible stream so two independently-trained clones do not receive the
         // same stochastic masks forever. An unseeded source remains intentionally unseeded.
@@ -125,6 +128,21 @@ public static class LayerCloning
         CopyRandomState(source, clone, settings.ShareRandomState);
 
         return clone;
+    }
+
+    private static void CopyStartingDistributions<T>(LayerBase<T> source, LayerBase<T> clone)
+    {
+        if (source is EmbeddingLayer<T> table && clone is EmbeddingLayer<T> tableClone) tableClone.TableStart = table.TableStart;
+        else if (source is LSTMLayer<T> lstm && clone is LSTMLayer<T> lstmClone) lstmClone.CellStart = lstm.CellStart;
+        else if (source is GRULayer<T> gru && clone is GRULayer<T> gruClone) gruClone.CellStart = gru.CellStart;
+        else if (source is MultiHeadAttentionLayer<T> attention && clone is MultiHeadAttentionLayer<T> attentionClone)
+            attentionClone.StartsAsFairseq = attention.StartsAsFairseq;
+
+        var children = source.GetSubLayers();
+        var cloneChildren = clone.GetSubLayers();
+        if (children.Count != cloneChildren.Count) return;
+        for (int i = 0; i < children.Count; i++)
+            if (children[i] is LayerBase<T> child && cloneChildren[i] is LayerBase<T> childClone) CopyStartingDistributions(child, childClone);
     }
 
     private static void CopyHostedCausalMasks<T>(LayerBase<T> source, ILayer<T> clone)

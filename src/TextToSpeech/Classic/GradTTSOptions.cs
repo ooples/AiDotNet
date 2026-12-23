@@ -13,8 +13,21 @@ namespace AiDotNet.TextToSpeech.Classic;
 /// <para><b>For Beginners:</b> These options configure the GradTTS model. Default values follow the original paper settings.</para>
 /// </remarks>
 [Newtonsoft.Json.JsonConverter(typeof(ClassicFlowOptionsConverter))]
-public class GradTTSOptions : AcousticModelOptions
+public class GradTTSOptions : AcousticModelOptions, IMelHistory, AiDotNet.Models.ISavedOptionsUpgrade
 {
+    private bool _trainedOnOlderMel;
+
+    bool IMelHistory.TrainedOnOlderMel => _trainedOnOlderMel;
+
+    string? AiDotNet.Models.ISavedOptionsNote.Note => _trainedOnOlderMel ? MelHistory.OlderNote : null;
+
+    /// <summary>A file that does not name <see cref="MelMaxFrequency"/> was trained on the mel spectrogram of an older release.</summary>
+    void AiDotNet.Models.ISavedOptionsUpgrade.UpgradeSaved(ICollection<string> savedNames)
+    {
+        if (savedNames is null) throw new ArgumentNullException(nameof(savedNames));
+        _trainedOnOlderMel = !savedNames.Contains(nameof(MelMaxFrequency)) || savedNames.Contains(MelHistory.OlderNote);
+    }
+
     /// <summary>The text encoder's actual hidden width (192 in the released configuration).</summary>
     public override int EncoderDim { get => HiddenDim; set => HiddenDim = value; }
 
@@ -58,6 +71,7 @@ public class GradTTSOptions : AcousticModelOptions
         SamplingSeed = other.SamplingSeed;
         MelMinFrequency = other.MelMinFrequency;
         MelMaxFrequency = other.MelMaxFrequency;
+        _trainedOnOlderMel = other._trainedOnOlderMel;
     }
 
     /// <summary>Creates the paper's configuration.</summary>

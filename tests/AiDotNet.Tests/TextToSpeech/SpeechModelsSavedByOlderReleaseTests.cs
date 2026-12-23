@@ -2,7 +2,9 @@ using AiDotNet.Enums;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.TextToSpeech.Classic;
+using AiDotNet.TextToSpeech;
 using AiDotNet.TextToSpeech.CodecBased;
+using AiDotNet.TextToSpeech.FlowDiffusion;
 using AiDotNet.TextToSpeech.StyleEmotion;
 using Newtonsoft.Json.Linq;
 using Xunit;
@@ -86,6 +88,76 @@ public class SpeechModelsSavedByOlderReleaseTests
         ((AiDotNet.Models.ISavedOptionsUpgrade)current).UpgradeSaved([nameof(old.MelFilterSampleRate), nameof(old.WavePadding)]);
         Assert.Equal(16000, current.MelFilterSampleRate);
         Assert.Equal(5000, current.WavePadding);
+    }
+
+    private sealed class Warnings(string about) : System.Diagnostics.TraceListener
+    {
+        internal int Count { get; private set; }
+        public override void Write(string? message) { }
+        public override void WriteLine(string? message) { if (message is not null && message.Contains(about)) Count++; }
+    }
+
+    /// <summary>A model trained on the older mel says so once, when training on a recording starts, and not before.</summary>
+    [Theory]
+    [InlineData(true, false, 1)]
+    [InlineData(true, true, 0)]
+    [InlineData(false, false, 0)]
+    public void GradTtsFromAnOlderFile_WarnsWhenTrainingOnARecordingStarts(bool older, bool ownMel, int expected)
+    {
+        var options = new GradTTSOptions
+        {
+            EncoderDim = 16, HiddenDim = 16, NumHeads = 2, NumEncoderLayers = 1, FilterChannels = 32, PrenetDropout = 0.0, DropoutRate = 0.0,
+            DurationPredictorFilterChannels = 16, DecoderDim = 8, MelChannels = 8, SegmentFrames = 12, NumDiffusionSteps = 2,
+        };
+        var names = new List<string> { nameof(options.SampleRate) };
+        if (!older) names.Add(nameof(options.MelMaxFrequency));
+        ((AiDotNet.Models.ISavedOptionsUpgrade)options).UpgradeSaved(names);
+        static GradTTS<double> Create(GradTTSOptions options) => new(new NeuralNetworkArchitecture<double>(
+            InputType.OneDimensional, NeuralNetworkTaskType.Regression, inputSize: 8, outputSize: 8) { RandomSeed = 3 }, options);
+
+        // Saved again and loaded, the file still tells where its weights come from.
+        using var first = Create(options);
+        using var model = Create(new GradTTSOptions(options));
+        ((AiDotNet.Models.ISavedOptionsUpgrade)model.GetOptions()).UpgradeSaved([nameof(options.MelMaxFrequency)]);
+        model.Deserialize(first.Serialize());
+        var sample = new TtsTrainingSample<double>
+        {
+            Tokens = new Tensor<double>([1.0, 2, 3], [3]),
+            Audio = new Tensor<double>(Enumerable.Range(0, 3072).Select(i => 0.3 * Math.Sin(0.05 * i)).ToArray(), [3072]),
+            Mel = ownMel ? new Tensor<double>(Enumerable.Range(0, 96).Select(i => Math.Sin(0.3 * i)).ToArray(), [12, 8]) : null,
+        };
+
+        using var warnings = new Warnings("This GradTTS");
+        System.Diagnostics.Trace.Listeners.Add(warnings);
+        try
+        {
+            model.Train(sample);
+            model.Train(sample);
+        }
+        finally { System.Diagnostics.Trace.Listeners.Remove(warnings); }
+        Assert.Equal(expected, warnings.Count);
+    }
+
+    /// <summary>Every model whose mel changed remembers it, also in a copy of its options.</summary>
+    [Fact]
+    public void OptionsFromAnOlderFile_RememberItsMel()
+    {
+        static void Check(AiDotNet.Models.Options.ModelOptions options, Func<AiDotNet.Models.Options.ModelOptions> copy)
+        {
+            var saved = Assert.IsAssignableFrom<AiDotNet.Models.ISavedOptionsUpgrade>(options);
+            Assert.False(Assert.IsAssignableFrom<IMelHistory>(options).TrainedOnOlderMel);
+            saved.UpgradeSaved(["SampleRate"]);
+            Assert.True(Assert.IsAssignableFrom<IMelHistory>(copy()).TrainedOnOlderMel);
+            saved.UpgradeSaved(["SampleRate", "MelMaxFrequency"]);
+            Assert.False(Assert.IsAssignableFrom<IMelHistory>(copy()).TrainedOnOlderMel);
+        }
+
+        var cosy = new CosyVoice2Options(); Check(cosy, () => new CosyVoice2Options(cosy));
+        var dit = new DiTToTTSOptions(); Check(dit, () => new DiTToTTSOptions(dit));
+        var grad = new GradTTSOptions(); Check(grad, () => new GradTTSOptions(grad));
+        var como = new CoMoSpeechOptions(); Check(como, () => new CoMoSpeechOptions(como));
+        var matcha = new MatchaTTSOptions(); Check(matcha, () => new MatchaTTSOptions(matcha));
+        var tacotron = new NonAttentiveTacotronOptions(); Check(tacotron, () => new NonAttentiveTacotronOptions(tacotron));
     }
 
     [Fact]

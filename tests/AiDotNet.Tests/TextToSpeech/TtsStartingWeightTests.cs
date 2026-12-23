@@ -138,6 +138,30 @@ public class TtsStartingWeightTests
     }
 
     [Fact]
+    public void ArchitectureClones_DrawFromTheSameStart()
+    {
+        var table = TorchStart<float>.Embedding(200, 100);
+        var tableClone = Assert.IsType<EmbeddingLayer<float>>(table.Clone(AiDotNet.Models.CloneOptions.Architecture));
+        Assert.InRange(Deviation(tableClone.GetMaterializedEmbeddingTable().ToArray()), 0.95, 1.05);
+
+        var gru = TorchStart<float>.Recurrent(new GRULayer<float>(400));
+        Assert.NotNull(Assert.IsType<GRULayer<float>>(gru.Clone(AiDotNet.Models.CloneOptions.Architecture)).CellStart);
+        var attention = new MultiHeadAttentionLayer<float>(2, 8) { StartsAsFairseq = true };
+        Assert.True(Assert.IsType<MultiHeadAttentionLayer<float>>(attention.Clone(AiDotNet.Models.CloneOptions.Architecture)).StartsAsFairseq);
+    }
+
+    /// <summary>NVIDIA's postnet: Xavier uniform over a kernel of 5, times tanh's gain.</summary>
+    [Fact]
+    public void Tacotron2Convolutions_CountTheirKernelInTheBound()
+    {
+        var layer = TorchStart<float>.Redraw(new Conv1DLayer<float>(inputChannels: 80, outputChannels: 512, kernelSize: 5), new AiDotNet.Initialization.XavierTorchBiasInitializationStrategy<float>(5.0 / 3.0));
+        double bound = 5.0 / 3.0 * Math.Sqrt(6.0 / ((80 + 512) * 5));
+        var kernel = layer.GetTrainableParameters()[0].ToArray();
+        Assert.All(kernel, value => Assert.InRange(value, -bound * 1.0001, bound * 1.0001));
+        Assert.InRange(Deviation(kernel) / (bound / Math.Sqrt(3)), 0.95, 1.05);
+    }
+
+    [Fact]
     public void LstmCell_StartsAsPyTorch()
     {
         var cell = TorchStart<float>.Recurrent(new LSTMCellLayer<float>(100, 400));
@@ -147,13 +171,16 @@ public class TtsStartingWeightTests
 
     private static void AssertRecurrentStart(IEnumerable<LayerBase<float>> layers, double bound)
     {
-        foreach (var parameter in layers.SelectMany(layer => layer.GetTrainableParameters()))
+        foreach (var layer in layers)
+        foreach (var parameter in layer.GetTrainableParameters())
         {
-            bool bias = parameter.Rank == 1;
+            // A GRU's candidate keeps one of PyTorch's biases, which lies outside the reset product; the gates keep the sum.
+            bool single = layer is GRULayer<float> && ReferenceEquals(parameter, layer.GetTrainableParameters()[^1]);
+            bool bias = parameter.Rank == 1 && !single;
             var values = parameter.ToArray();
             double limit = (bias ? 2 : 1) * bound * 1.0001;
             Assert.All(values, value => Assert.InRange(value, -limit, limit));
-            Assert.InRange(Deviation(values) / (bound * Math.Sqrt((bias ? 2 : 1) / 3.0)), bias ? 0.85 : 0.95, bias ? 1.15 : 1.05);
+            Assert.InRange(Deviation(values) / (bound * Math.Sqrt((bias ? 2 : 1) / 3.0)), parameter.Rank == 1 ? 0.85 : 0.95, parameter.Rank == 1 ? 1.15 : 1.05);
         }
     }
 

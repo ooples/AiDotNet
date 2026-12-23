@@ -205,6 +205,13 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // Held-out split: a random subset, rounded down, never the whole set.
         var order = Enumerable.Range(0, samples.Count).OrderBy(_ => random.Next()).ToArray();
         int heldOut = Math.Min(samples.Count - 1, (int)Math.Floor(samples.Count * options.ValidationFraction));
+        // An objective that compares samples with each other takes them several at a time, two at the least.
+        var batched = trainable as Interfaces.ISampleBatchObjective<T, TSample>;
+        int batchSize = batched?.SamplesPerStep ?? 1;
+        if (batchSize <= 1) (batched, batchSize) = (null, 1);
+        else if (samples.Count < 2)
+            throw new ArgumentException($"{trainable.GetType().Name} compares samples with each other; supply at least two.", nameof(samples));
+        else heldOut = heldOut < 2 ? 0 : Math.Min(heldOut, samples.Count - 2);
         var validation = order.Take(heldOut).ToArray();
         var training = order.Skip(heldOut).ToArray();
 
@@ -247,12 +254,14 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 }
 
                 double sum = 0;
-                foreach (int index in training)
+                int epochSteps = 0;
+                foreach (var batch in SampleBatches(training, samples, batchSize))
                 {
-                    sum += numOps.ToDouble(trainable.Train(samples[index]));
-                    steps++;
+                    sum += numOps.ToDouble(batched is null ? trainable.Train(batch[0]) : batched.TrainBatch(batch));
+                    epochSteps++;
                 }
-                double trainLoss = sum / training.Length;
+                steps += epochSteps;
+                double trainLoss = sum / epochSteps;
                 trainLosses.Add(trainLoss);
 
                 if (validation.Length == 0 || !options.RestoreBestModel) _returnedEpoch = epoch + 1;
@@ -260,11 +269,14 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 if (validation.Length > 0)
                 {
                     double held = 0;
-                    foreach (int index in validation)
+                    int heldBatches = 0;
+                    foreach (var batch in SampleBatches(validation, samples, batchSize))
                     {
-                        held += numOps.ToDouble(trainable.EvaluateTrainingObjective(samples[index]));
+                        held += numOps.ToDouble(batched is null
+                            ? trainable.EvaluateTrainingObjective(batch[0]) : batched.EvaluateTrainingObjective(batch));
+                        heldBatches++;
                     }
-                    monitored = held / validation.Length;
+                    monitored = held / heldBatches;
                     validationLosses.Add(monitored);
 
                     if (monitored < bestValidation)
@@ -332,6 +344,18 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         return CreateOwnObjectiveResult(
             optimizationResult, preprocessingInfo: null, quantizationInfo: null, profilerSession,
             history, earlyStop, stopReason);
+    }
+
+    // The samples of each step in the order given. A last sample that would be alone in its batch joins the one before.
+    private static IEnumerable<IReadOnlyList<TSample>> SampleBatches<TSample>(int[] order, IReadOnlyList<TSample> samples, int size)
+    {
+        for (int start = 0; start < order.Length;)
+        {
+            int count = Math.Min(size, order.Length - start);
+            if (size > 1 && order.Length - start - count == 1) count++;
+            yield return new ArraySegment<int>(order, start, count).Select(index => samples[index]).ToArray();
+            start += count;
+        }
     }
 
     // The model's full state, taken and restored in place inside an internal persistence scope: a snapshot for early

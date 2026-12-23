@@ -22,5 +22,8 @@ internal sealed class TorchRecurrentInitializationStrategy<T> : InitializationSt
     public override void InitializeBiases(Tensor<T> biases)
         => ConversionsHelper.FillFromSamples(biases.AsWritableSpan(), () => Draw() + Draw());
 
+    /// <summary>A bias that stands for one of PyTorch's alone.</summary>
+    internal void InitializeSingleBias(Tensor<T> bias) => ConversionsHelper.FillFromSamples(bias.AsWritableSpan(), Draw);
+
     private double Draw() => (Random.NextDouble() * 2.0 - 1.0) * _bound;
 }

@@ -409,8 +409,19 @@ public abstract partial class TtsModelBase<T> : NeuralNetworkBase<T>, IShapeCont
             throw new ArgumentException(
                 $"{GetType().Name} reads the speaker from a recording; set {nameof(sample.SpeakerReference)} or {nameof(sample.Audio)}.",
                 nameof(sample));
+        if (sample.Audio is not null && sample.Mel is null && !_toldOfOlderMel && Options is IMelHistory { TrainedOnOlderMel: true })
+        {
+            _toldOfOlderMel = true;
+            System.Diagnostics.Trace.TraceWarning(
+                $"This {GetType().Name} was loaded from a file of release 0.236 or older, which trained on another mel spectrogram than the "
+                + "official code. Recordings are now read as the official code reads them, so further training moves the model to that mel. "
+                + "Train it again from the start, load official weights, or supply the mel yourself.");
+        }
         return TrainOnSample(sample);
     }
+
+    [AiDotNet.Attributes.Scratch]
+    private bool _toldOfOlderMel;
 
     /// <summary>Codebooks per frame of the codec tokens this model trains on (0 for a model that does not).</summary>
     public virtual int CodecTokenCodebooks => 0;
@@ -1147,4 +1158,17 @@ public abstract partial class TtsModelBase<T> : NeuralNetworkBase<T>, IShapeCont
         }
         base.Dispose(disposing);
     }
+}
+
+/// <summary>Options that remember that their model comes from a file of a release that trained on another mel spectrogram.</summary>
+internal interface IMelHistory : AiDotNet.Models.ISavedOptionsNote
+{
+    /// <summary>Whether the loaded weights belong to the older mel spectrogram.</summary>
+    bool TrainedOnOlderMel { get; }
+}
+
+internal static class MelHistory
+{
+    /// <summary>What a file names when its weights still belong to the older mel spectrogram, so that saving it again keeps the notice.</summary>
+    internal const string OlderNote = "TrainedOnOlderMel";
 }

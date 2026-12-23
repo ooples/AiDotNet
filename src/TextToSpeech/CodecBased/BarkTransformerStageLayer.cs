@@ -407,6 +407,7 @@ internal partial class BarkTransformerStageLayer<T> : LayerBase<T>, IShapeContra
     private Tensor<T> ProjectHidden(Tensor<T> hidden, int batch, int sequence, int outputHead)
     {
         var flat = Engine.Reshape(hidden, [checked(batch * sequence), _options.HiddenSize]);
+        // The official code ties head i to embedding i + 1 for any number of given codebooks; index 0 here is embedding 1.
         var logits = _languageModelHead is { } head ? head.Forward(flat) : _codebookEmbeddings[outputHead].Logits(flat);
         return Engine.Reshape(logits, [batch, sequence, _options.OutputVocabularySize]);
     }

@@ -335,6 +335,8 @@ public class BarkOptions : CodecTtsOptions
             throw new ArgumentException("CoarseInferenceTokenId is outside the coarse input vocabulary.");
         if (Fine.InputVocabularySize < CodebookSize || Fine.OutputVocabularySize < CodebookSize)
             throw new ArgumentException("Fine transformer vocabularies must contain the complete EnCodec codebook.");
+        if (Fine.InputVocabularySize != Fine.OutputVocabularySize)
+            throw new ArgumentException("The fine transformer's heads are its embeddings, so its two vocabularies must be equally large.");
         if (FineWindowLength <= 0 || FineWindowLength > Fine.BlockSize)
             throw new ArgumentException("FineWindowLength must be positive and no larger than Fine.BlockSize.");
         if (FineWindowStride <= 0 || FineWindowStride > FineWindowLength)

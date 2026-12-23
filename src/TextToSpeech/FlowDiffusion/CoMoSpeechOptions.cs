@@ -17,8 +17,21 @@ namespace AiDotNet.TextToSpeech.FlowDiffusion;
 /// </para>
 /// <para><b>For Beginners:</b> These options configure the CoMoSpeech model. Default values follow the original paper settings.</para>
 /// </remarks>
-public class CoMoSpeechOptions : EndToEndTtsOptions
+public class CoMoSpeechOptions : EndToEndTtsOptions, IMelHistory, AiDotNet.Models.ISavedOptionsUpgrade
 {
+    private bool _trainedOnOlderMel;
+
+    bool IMelHistory.TrainedOnOlderMel => _trainedOnOlderMel;
+
+    string? AiDotNet.Models.ISavedOptionsNote.Note => _trainedOnOlderMel ? MelHistory.OlderNote : null;
+
+    /// <summary>A file that does not name <see cref="MelMaxFrequency"/> was trained on the mel spectrogram of an older release.</summary>
+    void AiDotNet.Models.ISavedOptionsUpgrade.UpgradeSaved(ICollection<string> savedNames)
+    {
+        if (savedNames is null) throw new ArgumentNullException(nameof(savedNames));
+        _trainedOnOlderMel = !savedNames.Contains(nameof(MelMaxFrequency)) || savedNames.Contains(MelHistory.OlderNote);
+    }
+
     /// <summary>Initializes a new instance by copying from another instance.</summary>
     /// <param name="other">The options instance to copy from.</param>
     /// <exception cref="ArgumentNullException">Thrown when other is null.</exception>
@@ -48,6 +61,7 @@ public class CoMoSpeechOptions : EndToEndTtsOptions
         SamplingSeed = other.SamplingSeed;
         MelMinFrequency = other.MelMinFrequency;
         MelMaxFrequency = other.MelMaxFrequency;
+        _trainedOnOlderMel = other._trainedOnOlderMel;
     }
 
     /// <summary>Creates the paper's configuration.</summary>

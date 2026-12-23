@@ -33,3 +33,17 @@ public interface ISampleObjectiveModel<T, in TSample>
     /// <returns>The objective's value; lower is better.</returns>
     T EvaluateTrainingObjective(TSample sample);
 }
+
+/// <summary>A sample-trained model whose objective compares samples with each other, such as an in-batch contrastive loss, so
+/// that a step takes several of them.</summary>
+internal interface ISampleBatchObjective<T, in TSample>
+{
+    /// <summary>The samples of one step; 1 while the model trains on single samples.</summary>
+    int SamplesPerStep { get; }
+
+    /// <summary>Runs one training step on <paramref name="samples"/> and returns its loss.</summary>
+    T TrainBatch(IReadOnlyList<TSample> samples);
+
+    /// <summary>Evaluates the objective on <paramref name="samples"/> without updating the model.</summary>
+    T EvaluateTrainingObjective(IReadOnlyList<TSample> samples);
+}

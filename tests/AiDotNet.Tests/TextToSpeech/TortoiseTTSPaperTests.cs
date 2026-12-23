@@ -337,6 +337,25 @@ public class TortoiseTTSPaperTests
     }
 
     [Fact]
+    public void ClvpTraining_RunsInBatchesThroughTheBuilder()
+    {
+        var options = SmallOptions(TortoiseTrainingComponent.Clvp);
+        options.ClvpBatchSize = 2;
+        var samples = Enumerable.Range(0, 5).Select(i => new TtsTrainingSample<double>
+        {
+            Text = "hi", Tokens = Ids(2 + i, 3), Audio = Audio(phase: i), CodecTokens = Ids(1, i % 4),
+        }).ToArray();
+        var result = new AiModelBuilder<double, Tensor<double>, Tensor<double>>()
+            .ConfigureModel(Create(options))
+            .ConfigureSampleObjectiveTraining(new AiDotNet.Models.Options.SampleObjectiveTrainingOptions { Epochs = 2, ValidationFraction = 0 })
+            .Build(samples);
+
+        // Five examples make a pair and a batch of three, twice.
+        Assert.Equal(4, result.OptimizationResult.Iterations);
+        Assert.All(result.OptimizationResult.FitnessHistory.ToArray(), loss => Assert.True(loss > 0));
+    }
+
+    [Fact]
     public void AutoregressiveModel_StartsFromGpt2sWeights()
     {
         var options = SmallOptions();
@@ -348,7 +367,7 @@ public class TortoiseTTSPaperTests
 
         static double Deviation(Tensor<double> t) => Math.Sqrt(t.ToArray().Average(v => v * v));
         Assert.InRange(Deviation(AutoregressiveLayer(model, "_textEmbedding").GetTrainableParameters()[0]), 0.019, 0.021);
-        Assert.InRange(Deviation(AutoregressiveLayer(model, "_textPosition").GetTrainableParameters()[0]), 0.017, 0.023);
+        Assert.InRange(Deviation(Assert.IsType<LearnedPositionalEmbeddingLayer<double>>(AutoregressiveLayer(model, "_textPosition")).PositionTable.GetMaterializedEmbeddingTable()), 0.017, 0.023);
         // The output heads keep PyTorch's default, uniform in ±1/√64, whose deviation is that bound over √3.
         Assert.InRange(Deviation(AutoregressiveLayer(model, "_textHead").GetTrainableParameters()[0]), 0.070, 0.0745);
 

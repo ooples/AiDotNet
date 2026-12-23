@@ -67,12 +67,12 @@ internal sealed class StyleTtsFrontEnd<T>
         // Loading a file can change the rate after the filters were made.
         if (_melBasis is null || _melBasisRate != o.MelFilterSampleRate)
         {
-            _melBasisRate = o.MelFilterSampleRate;
             var basis = MelFilterbanks.Htk(o.MelFilterSampleRate, o.FftSize, o.MelChannels, 0.0, Math.Floor(o.MelFilterSampleRate / 2.0));
             // The filterbank is [mels, fft / 2 + 1], row-major like the tensor.
             var flat = new double[o.MelChannels * (o.FftSize / 2 + 1)];
             Buffer.BlockCopy(basis, 0, flat, 0, flat.Length * sizeof(double));
             _melBasis = new Tensor<T>(ConversionsHelper.FromDoubles<T>(flat), new[] { o.MelChannels, o.FftSize / 2 + 1 });
+            _melBasisRate = o.MelFilterSampleRate;
         }
         using var _ = new NoGradScope<T>();
         var (re, im) = _stft.Forward(_engine.Reshape(audio, new[] { audio.Length }));

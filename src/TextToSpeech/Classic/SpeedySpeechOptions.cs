@@ -13,8 +13,15 @@ namespace AiDotNet.TextToSpeech.Classic;
 /// </para>
 /// <para><b>For Beginners:</b> These options configure the SpeedySpeech model. Default values follow the original paper settings.</para>
 /// </remarks>
-public class SpeedySpeechOptions : AcousticModelOptions
+public class SpeedySpeechOptions : AcousticModelOptions, AiDotNet.Models.ISavedOptionsUpgrade
 {
+    /// <summary>A file that does not name <see cref="PhonemeLocalPositions"/> was trained with positions that restart.</summary>
+    void AiDotNet.Models.ISavedOptionsUpgrade.UpgradeSaved(ICollection<string> savedNames)
+    {
+        if (savedNames is null) throw new ArgumentNullException(nameof(savedNames));
+        if (!savedNames.Contains(nameof(PhonemeLocalPositions))) PhonemeLocalPositions = true;
+    }
+
     /// <summary>Initializes a new instance by copying from another instance.</summary>
     /// <param name="other">The options instance to copy from.</param>
     /// <exception cref="ArgumentNullException">Thrown when other is null.</exception>
@@ -29,6 +36,9 @@ public class SpeedySpeechOptions : AcousticModelOptions
         MelMean = other.MelMean;
         MelStd = other.MelStd;
         GradientClipNorm = other.GradientClipNorm;
+        PhonemeLocalPositions = other.PhonemeLocalPositions;
+        PlateauFactor = other.PlateauFactor;
+        PlateauPatience = other.PlateauPatience;
     }
 
     /// <summary>Creates the paper's LJSpeech configuration.</summary>
@@ -68,4 +78,14 @@ public class SpeedySpeechOptions : AcousticModelOptions
 
     /// <summary>Gets or sets the gradient-norm clip (1).</summary>
     public double GradientClipNorm { get; set; } = 1.0;
+
+    /// <summary>Gets or sets whether the decoder's positions restart at every phoneme, as the paper describes (section 3). The
+    /// released code and its checkpoints number the frames of the whole utterance, which is the default.</summary>
+    public bool PhonemeLocalPositions { get; set; }
+
+    /// <summary>Gets or sets the factor the learning rate is multiplied by when the loss stops falling (0.5).</summary>
+    public double PlateauFactor { get; set; } = 0.5;
+
+    /// <summary>Gets or sets the epochs without a better loss before the learning rate falls (3).</summary>
+    public int PlateauPatience { get; set; } = 3;
 }

@@ -20,6 +20,11 @@ internal static class TorchStart<T>
             embedding.TableStart = Normal(deviation);                                      // drawn at its first use
             return layer;
         }
+        if (layer is LearnedPositionalEmbeddingLayer<T> positions)
+        {
+            positions.PositionTable.TableStart = Normal(deviation);
+            return layer;
+        }
         var strategy = Seeded(new NormalInitializationStrategy<T>(0.0, deviation), layer);
         foreach (var table in layer.GetTrainableParameters())
             strategy.InitializeWeights(table, table.Shape[0], table.Shape[table.Rank - 1]);
@@ -42,8 +47,8 @@ internal static class TorchStart<T>
         foreach (var parameter in layer.GetTrainableParameters())
         {
             if (parameter.Rank == 1) strategy.InitializeBiases(parameter);
-            else if (layer is Conv1DLayer<T>)                                              // [out, in, kernel]
-                strategy.InitializeWeights(parameter, parameter.Shape[1] * parameter.Shape[2], parameter.Shape[0] * parameter.Shape[2]);
+            else if (layer is Conv1DLayer<T>)                                              // [out, in, 1, kernel]
+                strategy.InitializeWeights(parameter, parameter.Shape[1] * parameter.Shape[3], parameter.Shape[0] * parameter.Shape[3]);
             else strategy.InitializeWeights(parameter, parameter.Shape[0], parameter.Shape[1]);
         }
         return layer;
@@ -100,7 +105,7 @@ internal static class TorchStart<T>
         foreach (var layer in layers.OfType<Conv1DLayer<T>>())
         {
             var parameters = layer.GetTrainableParameters();
-            var kernel = parameters[0];                                                    // [out, in, kernel]
+            var kernel = parameters[0];                                                    // [out, in, 1, kernel]
             if (kernel.ToArray().All(v => EqualityComparer<T>.Default.Equals(v, zero))) continue;
             var strategy = Seeded(new TorchDefaultInitializationStrategy<T>(), layer);
             strategy.InitializeWeights(kernel, kernel.Length / kernel.Shape[0], kernel.Shape[0]);

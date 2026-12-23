@@ -2,6 +2,7 @@ using System.Reflection;
 using AiDotNet.Interfaces;
 using AiDotNet.TextToSpeech;
 using AiDotNet.TextToSpeech.Classic;
+using AiDotNet.TextToSpeech.CodecBased;
 using AiDotNet.TextToSpeech.FlowDiffusion;
 using AiDotNet.TextToSpeech.StyleEmotion;
 
@@ -16,6 +17,7 @@ internal static class TtsMelOptionFixture
         GradTTS<T> or CoMoSpeech<T> or MatchaTTS<T> => option is "MelMinFrequency" or "MelMaxFrequency" or "FftSize",
         F5TTS<T> or E2TTS<T> => option is "MelSpectrogramType" or "FftSize",
         NonAttentiveTacotron<T> => option is "MelMinFrequency" or "MelMaxFrequency" or "MelLogOffset",
+        DiTToTTS<T> or CosyVoice2<T> => option is "MelMaxFrequency",
         StyleTTS<T> => option is "MelFilterSampleRate" or "WavePadding",
         StyleTTS2<T> or StyleTTSZS<T> => option is "MelFilterSampleRate",
         _ => false,
@@ -34,6 +36,8 @@ internal static class TtsMelOptionFixture
             StyleTTS<T> style => style.ComputeMel(recording),
             StyleTTS2<T> style => style.ComputeMel(recording),
             StyleTTSZS<T> style => style.ComputeMel(recording),
+            DiTToTTS<T> dit => dit.ComputeMel(recording),
+            CosyVoice2<T> cosy => cosy.MelSpectrogram(recording),
             _ => Call<AcousticTargets<T>>(typeof(TtsModelBase<T>), "DeriveAcousticTargets", network, sample).Mel,
         };
         return mel.Shape.ToArray().Select(d => (double)d).Concat(mel.ToArray().Select(ops.ToDouble)).ToArray();

@@ -10,8 +10,25 @@ namespace AiDotNet.TextToSpeech.CodecBased;
 /// HiFT at 24 kHz (upsampling 8·5·3, iSTFT 16/4); a 192-wide CAM++ x-vector.</para>
 /// <para><b>For Beginners:</b> These options configure the CosyVoice 2 model. Default values follow the released model.</para>
 /// </remarks>
-public class CosyVoice2Options : CosyVoiceAutoregressiveOptions
+public class CosyVoice2Options : CosyVoiceAutoregressiveOptions, IMelHistory, AiDotNet.Models.ISavedOptionsUpgrade
 {
+    private bool _trainedOnOlderMel;
+
+    bool IMelHistory.TrainedOnOlderMel => _trainedOnOlderMel;
+
+    string? AiDotNet.Models.ISavedOptionsNote.Note => _trainedOnOlderMel ? MelHistory.OlderNote : null;
+
+    /// <summary>A file that does not name <see cref="MelMaxFrequency"/> was trained on the mel spectrogram of an older release.</summary>
+    void AiDotNet.Models.ISavedOptionsUpgrade.UpgradeSaved(ICollection<string> savedNames)
+    {
+        if (savedNames is null) throw new ArgumentNullException(nameof(savedNames));
+        _trainedOnOlderMel = !savedNames.Contains(nameof(MelMaxFrequency)) || savedNames.Contains(MelHistory.OlderNote);
+    }
+
+    /// <summary>Gets or sets the highest frequency of the mel bands, in Hz, at most half the sample rate.</summary>
+    /// <remarks>8,000: the <c>feat_extractor</c> of the official <c>examples/libritts/cosyvoice2/conf/cosyvoice2.yaml</c>.</remarks>
+    public double MelMaxFrequency { get; set; } = 8000;
+
     /// <summary>The released S3Tokenizer v2 cardinality: eight ternary FSQ dimensions give 3^8 = 6,561 codes.</summary>
     [AiDotNet.Attributes.OptionBehaviourExempt("S3Tokenizer v2 has exactly 3^8 = 6,561 codes; other cardinalities are rejected by its constructor, rather than changing a valid model. S3TokenizerV2ReferenceTests verifies the released states/tokens and rejects alternative cardinalities.")]
     public override int CodebookSize { get => base.CodebookSize; set => base.CodebookSize = value; }
@@ -61,6 +78,8 @@ public class CosyVoice2Options : CosyVoiceAutoregressiveOptions
         StaticChunkSize = other.StaticChunkSize;
         TokenMelRatio = other.TokenMelRatio;
         Lookahead = other.Lookahead;
+        MelMaxFrequency = other.MelMaxFrequency;
+        _trainedOnOlderMel = other._trainedOnOlderMel;
     }
 
     /// <summary>Qwen2's key-value heads (grouped-query attention).</summary>

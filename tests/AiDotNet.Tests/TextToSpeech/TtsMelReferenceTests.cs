@@ -60,7 +60,7 @@ public class TtsMelReferenceTests
 
     private static E2TTSOptions E2(MelSpectrogramType type) => new()
     {
-        HiddenDim = 16, NumHeads = 2, HeadDim = 8, NumLayers = 1, DropoutRate = 0, MelSpectrogramType = type,
+        HiddenDim = 16, NumHeads = 2, HeadDim = 8, NumLayers = 2, DropoutRate = 0, MelSpectrogramType = type,
     };
 
     [Theory]

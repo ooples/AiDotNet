@@ -1,5 +1,6 @@
 using AiDotNet.ActivationFunctions;
 using AiDotNet.Helpers;
+using AiDotNet.Initialization;
 using AiDotNet.ModelLoading;
 using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.TextToSpeech.CodecBased;
@@ -9,9 +10,10 @@ namespace AiDotNet.TextToSpeech.Latest;
 /// <summary>Shared operations of MegaTTS 3's modules, on <c>[B, T, C]</c> tensors.</summary>
 internal static class MegaTts3Ops
 {
-    public static DenseLayer<T> Linear<T>(List<LayerBase<T>> layers, int outputs)
+    /// <summary>An <c>nn.Linear</c>, starting as PyTorch's does unless <paramref name="start"/> says otherwise.</summary>
+    public static DenseLayer<T> Linear<T>(List<LayerBase<T>> layers, int outputs, IInitializationStrategy<T>? start = null)
     {
-        var layer = new DenseLayer<T>(outputs, (IActivationFunction<T>)new IdentityActivation<T>());
+        var layer = new DenseLayer<T>(outputs, (IActivationFunction<T>)new IdentityActivation<T>(), start ?? TorchStart<T>.Default);
         layers.Add(layer);
         return layer;
     }
@@ -115,9 +117,10 @@ internal sealed class MegaTts3RelEncoder<T>
         int k = hidden / heads;
         for (int i = 0; i < blocks; i++)
         {
-            var q = MegaTts3Ops.Linear(layers, hidden);
-            var key = MegaTts3Ops.Linear(layers, hidden);
-            var v = MegaTts3Ops.Linear(layers, hidden);
+            // The reference redraws the weights of these three alone.
+            var q = MegaTts3Ops.Linear(layers, hidden, new XavierTorchBiasInitializationStrategy<T>());
+            var key = MegaTts3Ops.Linear(layers, hidden, new XavierTorchBiasInitializationStrategy<T>());
+            var v = MegaTts3Ops.Linear(layers, hidden, new XavierTorchBiasInitializationStrategy<T>());
             var o = MegaTts3Ops.Linear(layers, hidden);
             // Relative key and value tables, drawn from N(0, 1/k).
             var rk = TorchStart<T>.Table(new BiasFreeLinearLayer<T>(1, (2 * window + 1) * k), 1.0 / Math.Sqrt(k));

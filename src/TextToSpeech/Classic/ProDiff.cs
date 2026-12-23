@@ -300,6 +300,9 @@ public partial class ProDiff<T> : VarianceAdaptorTtsModelBase<T>, IAcousticModel
         for (int i = 1; i <= count; i++)
         {
             product *= 1.0 - Beta(i, count);
+            if (!(product > 0.0 && product < 1.0))
+                throw new ArgumentException($"The noise schedule leaves {product} of the signal at step {i}; every noisy step needs a share between 0 and 1. "
+                    + $"Check {nameof(ProDiffOptions.MinBeta)} and {nameof(ProDiffOptions.MaxBeta)}.");
             alphaBar[i - 1 + first] = product;
         }
         return alphaBar;
