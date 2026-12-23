@@ -1,331 +1,231 @@
+using AiDotNet.Enums;
+
 namespace AiDotNet.Models.Options;
 
 /// <summary>
-/// Configuration options for TabTransformer.
+/// Settings of TabTransformer, a network for tables whose categorical columns pass through a transformer.
 /// </summary>
 /// <typeparam name="T">The numeric type.</typeparam>
 /// <remarks>
 /// <para>
-/// TabTransformer applies transformer self-attention only to categorical features,
-/// while keeping numerical features in their original form. The transformed categorical
-/// embeddings are concatenated with numerical features for prediction.
+/// Reference: Huang et al. 2020, "TabTransformer: Tabular Data Modeling Using Contextual Embeddings". The defaults are the
+/// paper's where it gives a value: width 32, 6 blocks, 8 heads, a column part of an eighth of the width, and a head with
+/// hidden layers of 4 and 2 times its input. The authors published no code. They searched the learning rate (1e-6 to 1e-3),
+/// the weight decay (1e-6 to 1e-1) and the dropout (0 to 0.5) for each table, so tune those three for yours.
 /// </para>
 /// <para>
-/// <b>For Beginners:</b> TabTransformer treats categorical features specially:
-///
-/// Key ideas:
-/// 1. **Categorical Embeddings**: Each category value gets a learned vector
-/// 2. **Transformer for Categories**: Self-attention captures relationships between categories
-/// 3. **Numerical Features Unchanged**: Numbers pass through directly
-/// 4. **Concatenation**: Transformed categories + numbers → MLP → prediction
-///
-/// Why this works:
-/// - Categorical features often have complex interactions (e.g., city + job type)
-/// - Transformer attention can learn these interactions automatically
-/// - Numerical features don't need the same treatment
-///
-/// Example:
-/// <code>
-/// var options = new TabTransformerOptions&lt;double&gt;
-/// {
-///     EmbeddingDimension = 32,
-///     NumHeads = 8,
-///     NumLayers = 6,
-///     CategoricalCardinalities = new[] { 5, 10, 20 }  // 3 categorical features
-/// };
-/// var model = new TabTransformerClassifier&lt;double&gt;(numNumerical: 5, numClasses: 3, options);
-/// </code>
+/// For the well-known variant of the <c>tab-transformer-pytorch</c> package set <see cref="UsePreLayerNorm"/>,
+/// <see cref="FeedForwardActivation"/> to GEGLU, <see cref="HeadDimension"/> to 16, <see cref="UseProjectionBias"/> and
+/// <see cref="UseHeadBatchNorm"/> to false, and <see cref="HeadActivation"/> to ReLU.
 /// </para>
 /// <para>
-/// Reference: "TabTransformer: Tabular Data Modeling Using Contextual Embeddings" (2020)
+/// <b>For Beginners:</b> Name your categorical columns in <see cref="TabularNetworkOptions.CategoricalColumns"/> and
+/// <see cref="TabularNetworkOptions.CategoricalCardinalities"/>. Without them the transformer has nothing to do and only the
+/// head is left.
 /// </para>
 /// </remarks>
-public class TabTransformerOptions<T> : RiskModelOptions<T>
+public class TabTransformerOptions<T> : TabularNetworkOptions
 {
-    /// <summary>Initializes a new instance with default values.</summary>
-    public TabTransformerOptions() { }
-
-    /// <summary>Initializes a new instance by copying every property from another instance.</summary>
-    /// <param name="other">The instance to copy from.</param>
-    /// <exception cref="ArgumentNullException">Thrown when <paramref name="other"/> is null.</exception>
-    /// <remarks>
-    /// <para>
-    /// EVERY property is carried, including the inherited <c>ModelOptions.Seed</c> -- which is
-    /// declared on a base class rather than in this file, so a constructor written from the local
-    /// declarations alone would silently drop it and the clone would lose its configured seed.
-    /// </para>
-    /// <para>
-    /// Collection properties are CLONED, not assigned: a bare assignment leaves the clone and
-    /// the original writing through the same buffer, so mutating one silently reconfigures the
-    /// other. A null source stays null rather than becoming an empty collection.
-    /// </para>
-    /// </remarks>
-    public TabTransformerOptions(TabTransformerOptions<T> other)
+    /// <summary>Initializes the settings with the paper's defaults.</summary>
+    public TabTransformerOptions()
     {
-        if (other is null) throw new ArgumentNullException(nameof(other));
+        // The paper doesn't mention gradient clipping.
+        MaxGradNorm = 0.0;
+    }
 
-        MaxGradNorm = other.MaxGradNorm;
-        Seed = other.Seed;
-
-        // BEFORE CategoricalCardinalities: that property's setter validates the two against each
-        // other, so assigning the cardinalities first rejects a perfectly valid source.
-        NumCategoricalFeatures = other.NumCategoricalFeatures;
-
+    /// <summary>Copies every setting of another instance.</summary>
+    /// <param name="other">The settings to copy.</param>
+    public TabTransformerOptions(TabTransformerOptions<T> other) : base(other)
+    {
         EmbeddingDimension = other.EmbeddingDimension;
-        HiddenDimension = other.HiddenDimension;
         NumHeads = other.NumHeads;
+        HeadDimension = other.HeadDimension;
         NumLayers = other.NumLayers;
-        DropoutRate = other.DropoutRate;
         FeedForwardMultiplier = other.FeedForwardMultiplier;
-        UseLayerNorm = other.UseLayerNorm;
-        UseColumnEmbedding = other.UseColumnEmbedding;
+        FeedForwardActivation = other.FeedForwardActivation;
+        UsePreLayerNorm = other.UsePreLayerNorm;
+        UseProjectionBias = other.UseProjectionBias;
+        LayerNormEpsilon = other.LayerNormEpsilon;
+        AttentionDropoutRate = other.AttentionDropoutRate;
+        FeedForwardDropoutRate = other.FeedForwardDropoutRate;
+        ResidualDropoutRate = other.ResidualDropoutRate;
+        ColumnEmbedding = other.ColumnEmbedding;
+        ColumnEmbeddingDivisor = other.ColumnEmbeddingDivisor;
         EmbeddingInitScale = other.EmbeddingInitScale;
+        ColumnEmbeddingInitScale = other.ColumnEmbeddingInitScale;
+        AddMissingCategory = other.AddMissingCategory;
+        NormalizeNumericalColumns = other.NormalizeNumericalColumns;
+        HeadMultipliers = other.HeadMultipliers.ToArray();
+        HeadActivation = other.HeadActivation;
+        UseHeadBatchNorm = other.UseHeadBatchNorm;
         LearningRate = other.LearningRate;
         WeightDecay = other.WeightDecay;
-
-        // An empty array rather than a suppressed null. MLPHiddenDimensions is declared
-        // non-nullable, so a null source already violates its own contract; propagating that with a
-        // null-forgiving operator carries the violation into the clone and defers the failure to
-        // whichever layer-builder dereferences it next.
-        MLPHiddenDimensions = other.MLPHiddenDimensions is null
-            ? []
-            : (int[])other.MLPHiddenDimensions.Clone();
-        CategoricalCardinalities = other.CategoricalCardinalities is null
-            ? null
-            : (int[])other.CategoricalCardinalities.Clone();
+        PretrainingMethod = other.PretrainingMethod;
+        PretrainingReplacementRate = other.PretrainingReplacementRate;
+        PretrainingEpochs = other.PretrainingEpochs;
+        PretrainingBatchSize = other.PretrainingBatchSize;
     }
 
-    /// <summary>
-    /// Gets or sets the cardinalities of categorical features.
-    /// </summary>
-    /// <value>Array of cardinalities, or null if no categorical features.</value>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> Cardinality is the number of unique values a category can have.
-    /// For example:
-    /// - Gender (Male, Female, Other) has cardinality 3
-    /// - US State has cardinality 50
-    ///
-    /// Set this to null if you only have numerical features.
-    /// </para>
-    /// </remarks>
-    private int[]? _categoricalCardinalities;
-
-    /// <summary>Number of distinct values of each categorical column, in column order; null when there are no categorical columns.</summary>
-    public int[]? CategoricalCardinalities
-    {
-        get => _categoricalCardinalities;
-        set => _categoricalCardinalities = value;
-    }
-
-    /// <summary>
-    /// Gets or sets the embedding dimension for categorical features.
-    /// </summary>
-    /// <value>The embedding dimension, defaulting to 32.</value>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> Each category value is represented as a vector of this size:
-    /// - Smaller (16-32): Faster, good for simpler categorical relationships
-    /// - Larger (32-64): More capacity for complex relationships
-    /// </para>
-    /// </remarks>
+    /// <summary>Gets or sets the length of the vector that stands for a category.</summary>
+    /// <value>The width, 32 by default.</value>
     public int EmbeddingDimension { get; set; } = 32;
 
-    /// <summary>
-    /// Hidden dimension size for transformer.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> This is the width of the internal representations.
-    /// Larger values can capture more complex patterns but cost more to train.
-    /// </para>
-    /// </remarks>
-    public int HiddenDimension { get; set; } = 128;
+    /// <summary>Gets or sets the number of attention heads.</summary>
+    /// <value>The heads, 8 by default.</value>
+    public int NumHeads { get; set; } = 8;
 
-    /// <summary>
-    /// Number of attention heads. Must evenly divide <see cref="EmbeddingDimension"/>.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> Multiple heads let the model focus on different
-    /// relationships at the same time. Must evenly divide EmbeddingDimension.
-    /// </para>
-    /// </remarks>
-    private int _numHeads = 8;
+    /// <summary>Gets or sets the width of each head.</summary>
+    /// <value>The width, or null (the default) for <see cref="EmbeddingDimension"/> divided by <see cref="NumHeads"/>.</value>
+    public int? HeadDimension { get; set; }
 
-    /// <summary>Number of attention heads in each transformer block.</summary>
-    public int NumHeads
-    {
-        get => _numHeads;
-        set => _numHeads = value;
-    }
-
-    /// <summary>
-    /// Number of transformer layers.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> More layers means a deeper model that can learn
-    /// richer patterns, but it is slower to train.
-    /// </para>
-    /// </remarks>
+    /// <summary>Gets or sets the number of transformer blocks.</summary>
+    /// <value>The blocks, 6 by default.</value>
     public int NumLayers { get; set; } = 6;
 
+    /// <summary>Gets or sets the width of the feed-forward part as a multiple of <see cref="EmbeddingDimension"/>.</summary>
+    /// <value>The multiple, 4 by default.</value>
+    public double FeedForwardMultiplier { get; set; } = 4.0;
+
+    /// <summary>Gets the width of the feed-forward part after its activation.</summary>
+    public int FeedForwardDimension => (int)(EmbeddingDimension * FeedForwardMultiplier);
+
+    /// <summary>Gets or sets the activation of the feed-forward part.</summary>
+    /// <value>ReLU by default, that of the transformer the paper builds on (Vaswani et al. 2017).</value>
+    public TabularFeedForwardActivation FeedForwardActivation { get; set; } = TabularFeedForwardActivation.ReLU;
+
+    /// <summary>Gets or sets whether each part of a block normalizes what it reads instead of its sum with the input.</summary>
+    /// <value>False by default: the paper normalizes after each part.</value>
+    public bool UsePreLayerNorm { get; set; }
+
+    /// <summary>Gets or sets whether the query, key and value projections have a bias.</summary>
+    /// <value>True by default.</value>
+    public bool UseProjectionBias { get; set; } = true;
+
+    /// <summary>Gets or sets the epsilon of the layer norms.</summary>
+    /// <value>1e-5 by default.</value>
+    public double LayerNormEpsilon { get; set; } = 1e-5;
+
+    /// <summary>Gets or sets the dropout on the attention weights.</summary>
+    /// <value>0.1 by default.</value>
+    public double AttentionDropoutRate { get; set; } = 0.1;
+
+    /// <summary>Gets or sets the dropout after the feed-forward activation.</summary>
+    /// <value>0.1 by default.</value>
+    public double FeedForwardDropoutRate { get; set; } = 0.1;
+
+    /// <summary>Gets or sets the dropout on what each part of a block adds to its input.</summary>
+    /// <value>0.1 by default.</value>
+    public double ResidualDropoutRate { get; set; } = 0.1;
+
+    /// <summary>Gets or sets how a category's vector shows which column it belongs to.</summary>
+    /// <value><see cref="TabularColumnEmbedding.Concatenate"/> by default, as in the paper.</value>
+    public TabularColumnEmbedding ColumnEmbedding { get; set; } = TabularColumnEmbedding.Concatenate;
+
     /// <summary>
-    /// Dropout rate.
+    /// Gets or sets which part of <see cref="EmbeddingDimension"/> is shared by a whole column with
+    /// <see cref="TabularColumnEmbedding.Concatenate"/>.
     /// </summary>
+    /// <value>8 by default: one eighth.</value>
+    public int ColumnEmbeddingDivisor { get; set; } = 8;
+
+    /// <summary>Gets or sets the standard deviation of the initial category vectors.</summary>
+    /// <value>1 by default.</value>
+    public double EmbeddingInitScale { get; set; } = 1.0;
+
+    /// <summary>Gets or sets the standard deviation of the initial column vectors.</summary>
+    /// <value>0.02 by default.</value>
+    public double ColumnEmbeddingInitScale { get; set; } = 0.02;
+
+    /// <summary>Gets or sets whether every categorical column has an extra category for missing values.</summary>
+    /// <value>True by default, as in the paper.</value>
     /// <remarks>
     /// <para>
-    /// <b>For Beginners:</b> Dropout helps prevent overfitting by randomly
-    /// turning off some neurons during training.
+    /// <b>For Beginners:</b> A column with 3 categories uses the codes 0, 1 and 2. With this setting the code 3 stands for
+    /// "missing", so you don't have to fill in a value you don't know.
     /// </para>
     /// </remarks>
-    public double DropoutRate { get; set; } = 0.1;
+    public bool AddMissingCategory { get; set; } = true;
 
-    /// <summary>
-    /// Gets or sets the feed-forward dimension multiplier.
-    /// </summary>
-    /// <value>The multiplier, defaulting to 4.</value>
-    public int FeedForwardMultiplier { get; set; } = 4;
+    /// <summary>Gets or sets whether the numeric columns of a row are layer-normalized together.</summary>
+    /// <value>True by default. A single numeric column is never normalized, because that would erase it.</value>
+    public bool NormalizeNumericalColumns { get; set; } = true;
 
-    /// <summary>
-    /// Gets the feed-forward network dimension.
-    /// </summary>
-    /// <remarks>
-    /// Computed from <see cref="HiddenDimension"/>, not <see cref="EmbeddingDimension"/>: the
-    /// feature tokenizer embeds each feature into HiddenDimension, so that is the transformer's
-    /// token width and the base the 4x feed-forward expansion applies to. The previous formula
-    /// used EmbeddingDimension, which this model never passes to layer construction, so the
-    /// computed value (32 x 4 = 128) bore no relation to the width actually built
-    /// (128 x 4 = 512) -- and nothing read it, so the discrepancy was invisible.
-    /// </remarks>
-    public int FeedForwardDimension => HiddenDimension * FeedForwardMultiplier;
+    /// <summary>Gets or sets the widths of the head's hidden layers as multiples of its input.</summary>
+    /// <value>4 and 2 by default.</value>
+    public int[] HeadMultipliers { get; set; } = { 4, 2 };
 
-    /// <summary>
-    /// Gets or sets whether to use layer normalization.
-    /// </summary>
-    /// <value>True to use layer normalization; false otherwise. Defaults to true.</value>
-    public bool UseLayerNorm { get; set; } = true;
+    /// <summary>Gets or sets the activation of the head's hidden layers.</summary>
+    /// <value>SELU by default, which the paper gives for its MLPs.</value>
+    public ActivationFunction HeadActivation { get; set; } = ActivationFunction.SELU;
 
-    /// <summary>
-    /// Gets or sets the hidden dimensions for the MLP head.
-    /// </summary>
-    /// <value>Array of hidden dimensions, defaulting to [128, 64].</value>
-    public int[] MLPHiddenDimensions { get; set; } = [128, 64];
+    /// <summary>Gets or sets whether a batch norm follows each hidden layer of the head.</summary>
+    /// <value>True by default, which the paper gives for its MLPs.</value>
+    public bool UseHeadBatchNorm { get; set; } = true;
 
-    /// <summary>
-    /// Gets or sets whether to use column embedding (add learnable column-specific vectors).
-    /// </summary>
-    /// <value>True to use column embedding; false otherwise. Defaults to true.</value>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> Column embedding adds position information:
-    /// - The model knows which column each embedding came from
-    /// - Helps distinguish between categories from different features
-    /// </para>
-    /// </remarks>
-    public bool UseColumnEmbedding { get; set; } = true;
-
-    /// <summary>
-    /// Gets or sets the initialization scale for embeddings.
-    /// </summary>
-    /// <value>The initialization scale, defaulting to 0.01.</value>
-    public double EmbeddingInitScale { get; set; } = 0.01;
-
-    /// <summary>
-    /// Gets or sets the AdamW learning rate used when no optimizer is supplied.
-    /// </summary>
-    /// <remarks>
-    /// The TabTransformer paper tunes a constant AdamW learning rate between
-    /// 1e-6 and 1e-3. The default 1e-4 is a stable midpoint for training from scratch.
-    /// </remarks>
+    /// <summary>Gets or sets the learning rate.</summary>
+    /// <value>1e-4 by default. The paper searches from 1e-6 to 1e-3 for each table.</value>
     public double LearningRate { get; set; } = 1e-4;
 
-    /// <summary>
-    /// Gets or sets the decoupled AdamW weight-decay coefficient used when no optimizer is supplied.
-    /// </summary>
-    /// <remarks>
-    /// The paper tunes weight decay between 1e-6 and 1e-1. A conservative 1e-5 default
-    /// regularizes the transformer without dominating small regression objectives.
-    /// </remarks>
+    /// <summary>Gets or sets the weight decay of AdamW.</summary>
+    /// <value>1e-5 by default. The paper searches from 1e-6 to 1e-1 for each table.</value>
     public double WeightDecay { get; set; } = 1e-5;
 
-    // Backing field for NumCategoricalFeatures
-    private int? _numCategoricalFeatures;
+    /// <summary>Gets or sets what the network learns when it is pre-trained on rows without answers.</summary>
+    /// <value><see cref="TabularPretrainingMethod.ReplacedTokenDetection"/> by default, which the paper uses in its own comparisons.</value>
+    public TabularPretrainingMethod PretrainingMethod { get; set; } = TabularPretrainingMethod.ReplacedTokenDetection;
 
-    /// <summary>
-    /// Gets or sets the number of categorical features.
-    /// </summary>
-    /// <value>
-    /// Defaults to the length of <see cref="CategoricalCardinalities"/> if set, otherwise 0
-    /// (meaning no categorical features).
-    /// </value>
-    /// <remarks>
-    /// <para>
-    /// When <see cref="CategoricalCardinalities"/> is set, the getter returns its length
-    /// unless explicitly overridden. Setting to 0 clears the override so the value is
-    /// inferred from <see cref="CategoricalCardinalities"/> again (it does NOT disable
-    /// categorical features if <see cref="CategoricalCardinalities"/> is still set).
-    /// To truly disable categorical features, set <see cref="CategoricalCardinalities"/>
-    /// to null.
-    /// </para>
-    /// </remarks>
-    public int NumCategoricalFeatures
+    /// <summary>Gets or sets the share of a row's categorical cells that pre-training replaces or masks.</summary>
+    /// <value>0.3 by default, as in the paper. At least one cell of each row is chosen.</value>
+    public double PretrainingReplacementRate { get; set; } = 0.3;
+
+    /// <summary>Gets or sets how often pre-training goes through the rows.</summary>
+    /// <value>10 by default. The paper gives no number.</value>
+    public int PretrainingEpochs { get; set; } = 10;
+
+    /// <summary>Gets or sets the number of rows in one pre-training step.</summary>
+    /// <value>256 by default. The paper gives no number.</value>
+    public int PretrainingBatchSize { get; set; } = 256;
+
+    /// <summary>The number of vectors of each categorical column, with the one for missing values, or null for none.</summary>
+    internal int[]? TableCardinalities
+        => CategoricalCardinalities?.Select(count => AddMissingCategory ? checked(count + 1) : count).ToArray();
+
+    /// <inheritdoc/>
+    public override void Validate(int columnCount)
     {
-        get => _numCategoricalFeatures ?? CategoricalCardinalities?.Length ?? 0;
-        set
-        {
-            if (value < 0)
-                throw new ArgumentOutOfRangeException(nameof(value), "NumCategoricalFeatures cannot be negative.");
-            if (value > 0 && CategoricalCardinalities != null && value != CategoricalCardinalities.Length)
-                throw new ArgumentException(
-                    $"NumCategoricalFeatures ({value}) must match CategoricalCardinalities.Length ({CategoricalCardinalities.Length}) when CategoricalCardinalities is set.",
-                    nameof(value));
-            _numCategoricalFeatures = value == 0 ? null : value;
-        }
+        base.Validate(columnCount);
+        Require(EmbeddingDimension, nameof(EmbeddingDimension));
+        Require(NumHeads, nameof(NumHeads));
+        Require(NumLayers, nameof(NumLayers));
+        if (HeadDimension is int width) Require(width, nameof(HeadDimension));
+        else if (EmbeddingDimension % NumHeads != 0)
+            throw new ArgumentException(
+                $"EmbeddingDimension ({EmbeddingDimension}) must be divisible by NumHeads ({NumHeads}), or set HeadDimension.");
+        Require(FeedForwardMultiplier, nameof(FeedForwardMultiplier));
+        Require(FeedForwardDimension, nameof(FeedForwardDimension));
+        Require(LayerNormEpsilon, nameof(LayerNormEpsilon));
+        RequireRate(AttentionDropoutRate, nameof(AttentionDropoutRate));
+        RequireRate(FeedForwardDropoutRate, nameof(FeedForwardDropoutRate));
+        RequireRate(ResidualDropoutRate, nameof(ResidualDropoutRate));
+        if (ColumnEmbedding == TabularColumnEmbedding.Concatenate
+            && (ColumnEmbeddingDivisor < 2 || EmbeddingDimension / ColumnEmbeddingDivisor < 1))
+            throw new ArgumentException(
+                $"ColumnEmbeddingDivisor is {ColumnEmbeddingDivisor}, but it must be from 2 to EmbeddingDimension ({EmbeddingDimension}).");
+        Require(EmbeddingInitScale, nameof(EmbeddingInitScale));
+        Require(ColumnEmbeddingInitScale, nameof(ColumnEmbeddingInitScale));
+        if (HeadMultipliers is null) throw new ArgumentException("HeadMultipliers is null. Use an empty array for no hidden layer.");
+        foreach (int multiplier in HeadMultipliers) Require(multiplier, nameof(HeadMultipliers));
+        if (HeadActivation == ActivationFunction.Softmax)
+            throw new ArgumentException("HeadActivation can't be Softmax: it needs a function of one value.");
+        Require(LearningRate, nameof(LearningRate));
+        RequireNonNegative(WeightDecay, nameof(WeightDecay));
+        if (!(PretrainingReplacementRate > 0 && PretrainingReplacementRate <= 1))
+            throw new ArgumentException($"PretrainingReplacementRate is {PretrainingReplacementRate}, but it must be above 0 and at most 1.");
+        Require(PretrainingEpochs, nameof(PretrainingEpochs));
+        Require(PretrainingBatchSize, nameof(PretrainingBatchSize));
     }
 
-    /// <summary>
-    /// Checks the relationships between these options, which individual setters cannot.
-    /// </summary>
-    /// <exception cref="ArgumentOutOfRangeException">Thrown when a value is not positive.</exception>
-    /// <exception cref="ArgumentException">Thrown when two options contradict each other.</exception>
-    /// <remarks>
-    /// <para>
-    /// These checks used to live in the setters, which made them order-dependent: assigning
-    /// NumHeads before EmbeddingDimension compared it against the default rather than the intended
-    /// value, so the same pair of assignments succeeded or threw depending only on their order.
-    /// </para>
-    /// <para>
-    /// Worse, the enforcement was one-sided. NumHeads required that it divide EmbeddingDimension,
-    /// but EmbeddingDimension was a plain auto-property accepting anything, so setting NumHeads
-    /// first and EmbeddingDimension second produced an invalid object with no error at all.
-    /// </para>
-    /// <para>
-    /// Validating the relationship in one place removes both problems: any assignment order is
-    /// allowed while configuring, and the invariant is checked once, before the options are used.
-    /// This is the arrangement scikit-learn requires of its estimators, for the same reason.
-    /// </para>
-    /// </remarks>
-    public void Validate()
-    {
-        if (EmbeddingDimension <= 0)
-            throw new ArgumentOutOfRangeException(nameof(EmbeddingDimension), EmbeddingDimension, "EmbeddingDimension must be positive.");
-        if (NumHeads <= 0)
-            throw new ArgumentOutOfRangeException(nameof(NumHeads), NumHeads, "NumHeads must be positive.");
-
-        if (EmbeddingDimension % NumHeads != 0)
-            throw new ArgumentException(
-                $"NumHeads ({NumHeads}) must evenly divide EmbeddingDimension ({EmbeddingDimension}).",
-                nameof(NumHeads));
-
-        if (CategoricalCardinalities != null && _numCategoricalFeatures.HasValue
-            && CategoricalCardinalities.Length != _numCategoricalFeatures.Value)
-        {
-            throw new ArgumentException(
-                $"CategoricalCardinalities.Length ({CategoricalCardinalities.Length}) must match "
-                + $"NumCategoricalFeatures ({_numCategoricalFeatures.Value}).",
-                nameof(CategoricalCardinalities));
-        }
-    }
+    /// <summary>Creates a copy of these settings.</summary>
+    /// <returns>The copy.</returns>
+    public TabTransformerOptions<T> Clone() => new(this);
 }

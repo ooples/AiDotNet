@@ -222,17 +222,6 @@ public class LayerSeedScopeRootModelTests
             return model.GetParameters();
         });
         yield return Family("TabPFN", seed => new TabPFNRegression<double>(3, options: new TabPFNOptions<double> { Seed = seed }).GetParameters());
-        yield return Family("TabTransformer",
-            seed => new TabTransformerRegression<double>(3, options: new TabTransformerOptions<double> { Seed = seed }).GetParameters());
-        yield return Family("TabTransformer categorical", seed =>
-        {
-            // Only categorical features create the categorical and column embeddings, which lead the parameter vector
-            var options = new TabTransformerOptions<double> { Seed = seed, CategoricalCardinalities = new[] { 5, 3 } };
-            var parameters = new TabTransformerRegression<double>(3, options: options).GetParameters().ToArray();
-            int categorical = (5 + 3 + 2) * options.EmbeddingDimension;
-            Assert.True(parameters.Length > categorical, "TabTransformer: the categorical embeddings are missing.");
-            return new Vector<double>(parameters.Take(categorical).ToArray());
-        });
         yield return Family("TabR", seed => new TabRRegression<double>(3, options: new TabROptions<double> { Seed = seed }).GetParameters());
     }
 

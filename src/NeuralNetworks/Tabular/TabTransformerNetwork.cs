@@ -1,64 +1,48 @@
 using AiDotNet.Optimizers;
-using AiDotNet.LearningRateSchedulers;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
 using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks.Layers;
+using AiDotNet.Tensors.Engines.Autodiff;
 using AiDotNet.Tensors.LinearAlgebra;
 
 namespace AiDotNet.NeuralNetworks.Tabular;
 
 /// <summary>
-/// TabTransformer neural network for tabular data with categorical features.
+/// TabTransformer: a network for tables that refines the categorical columns of a row with each other in a transformer and
+/// predicts from the result and the numeric columns.
 /// </summary>
 /// <remarks>
 /// <para>
-/// TabTransformer applies transformer self-attention to categorical features while
-/// passing numerical features through directly. This captures complex relationships
-/// between categorical features that simple embeddings might miss.
-/// This implementation follows the standard neural network architecture pattern with:
-/// - Proper inheritance from NeuralNetworkBase
-/// - Layer-based architecture using ILayer components
-/// - Engine-based tensor operations for CPU/GPU acceleration
-/// - Full autodiff and JIT compilation support
+/// Reference: Huang et al. 2020, "TabTransformer: Tabular Data Modeling Using Contextual Embeddings". The authors published
+/// no code, so the network follows the paper; <see cref="TabTransformerOptions{T}"/> also covers the variant of the
+/// <c>tab-transformer-pytorch</c> package.
 /// </para>
 /// <para>
-/// <b>For Beginners:</b> TabTransformer treats categorical features specially:
-///
-/// Architecture:
-/// 1. **Categorical Path**: Embedding → Column Embedding → Transformer → Flatten
-/// 2. **Numerical Path**: Pass through unchanged
-/// 3. **Concatenation**: Combine both paths
-/// 4. **MLP Head**: Final prediction layers
-///
-/// Key insight: Categorical features often have interactions that matter
-/// (e.g., "New York" + "Finance" vs "New York" + "Farming"). The transformer
-/// learns these relationships through self-attention.
-///
-/// Example flow:
-/// Categories [batch, num_cat] → Embeddings [batch, num_cat, embed_dim]
-///                             → Transformer [batch, num_cat, embed_dim]
-///                             → Flatten [batch, num_cat * embed_dim]
-///                             ↘
-/// Numericals [batch, num_num] → Concat [batch, num_cat * embed_dim + num_num]
-///                             → MLP → Prediction
+/// <b>For Beginners:</b> Use it for tables with several categorical columns that belong together, such as city, job and
+/// product. If you have many rows without an answer and few with one, call <see cref="Pretrain"/> on all of them first.
 /// </para>
 /// <para>
-/// Reference: "TabTransformer: Tabular Data Modeling Using Contextual Embeddings" (2020)
+/// The architecture's task decides the output and the loss: probabilities for binary, multi-class and multi-label
+/// classification, plain numbers for regression.
 /// </para>
 /// </remarks>
 /// <example>
 /// <code>
-/// var architecture = new NeuralNetworkArchitecture&lt;float&gt;(inputFeatures: 8, outputSize: 4);
-/// var options = new TabTransformerOptions&lt;double&gt; { NumFeatures = 20, EmbeddingDimension = 32, NumHeads = 8, NumLayers = 6 };
-/// var input = Tensor&lt;float&gt;.CreateRandom(new[] { 1, 20 });
-/// var trainX = Tensor&lt;float&gt;.CreateRandom(4, 8);
-/// var trainY = Tensor&lt;float&gt;.CreateRandom(4, 2);
-/// var result = new AiModelBuilder&lt;float, Tensor&lt;float&gt;, Tensor&lt;float&gt;&gt;()
-///     .ConfigureModel(new TabTransformerNetwork&lt;float&gt;(architecture))
-///     .Build(trainX, trainY);
-/// var output = result.Predict(input);
+/// // A table with columns age, city (50 cities), job (12 jobs) and income, and a yes/no answer.
+/// var architecture = new NeuralNetworkArchitecture&lt;float&gt;(
+///     InputType.OneDimensional, NeuralNetworkTaskType.BinaryClassification, inputSize: 4, outputSize: 1);
+/// var options = new TabTransformerOptions&lt;float&gt;
+/// {
+///     CategoricalColumns = new[] { 1, 2 },
+///     CategoricalCardinalities = new[] { 50, 12 }
+/// };
+/// var result = await new AiModelBuilder&lt;float, Tensor&lt;float&gt;, Tensor&lt;float&gt;&gt;()
+///     .ConfigureModel(new TabTransformerNetwork&lt;float&gt;(architecture, options))
+///     .ConfigureDataLoader(DataLoaders.FromTensors(trainX, trainY))
+///     .BuildAsync();
+/// var probabilities = result.Predict(testX);
 /// </code>
 /// </example>
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
@@ -77,7 +61,7 @@ namespace AiDotNet.NeuralNetworks.Tabular;
                 Source = "Huang et al. 2020, Experiments: AdamW with a constant learning rate throughout each training job. No rate is declared because the paper tunes it per dataset by hyperparameter search rather than stating one.")]
 public partial class TabTransformerNetwork<T> : TabularNeuralNetworkBase<T>
 {
-    private readonly TabTransformerOptions<T> _options;
+    private TabTransformerOptions<T> _options;
 
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> _optimizer;
     private ILossFunction<T> _lossFunction;
@@ -88,7 +72,7 @@ public partial class TabTransformerNetwork<T> : TabularNeuralNetworkBase<T>
     public new TabTransformerOptions<T> Options => _options;
 
     /// <summary>
-    /// Gets the embedding dimension.
+    /// Gets the length of the vector that stands for a category.
     /// </summary>
     public int EmbeddingDimension => _options.EmbeddingDimension;
 
@@ -98,167 +82,72 @@ public partial class TabTransformerNetwork<T> : TabularNeuralNetworkBase<T>
     public int NumHeads => _options.NumHeads;
 
     /// <summary>
-    /// Gets the number of transformer layers.
+    /// Gets the number of transformer blocks.
     /// </summary>
     public int NumLayers => _options.NumLayers;
 
     /// <summary>
-    /// Initializes a new TabTransformer network with the specified architecture.
+    /// Initializes a regression network for ten numeric columns and ten outputs.
     /// </summary>
-    /// <param name="architecture">The neural network architecture defining input/output dimensions and optional custom layers.</param>
-    /// <param name="options">TabTransformer-specific options for transformer configuration.</param>
-    /// <param name="optimizer">Gradient-based optimizer (defaults to Adam).</param>
-    /// <param name="lossFunction">Loss function (defaults based on task type).</param>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> This constructor creates a TabTransformer network based on the architecture you provide.
-    ///
-    /// If you provide custom layers in the architecture, those will be used directly.
-    /// If not, the network will create industry-standard TabTransformer layers based on the
-    /// original research paper specifications.
-    ///
-    /// Example usage:
-    /// <code>
-    /// var architecture = new NeuralNetworkArchitecture&lt;double&gt;(
-    ///     inputFeatures: 10,
-    ///     outputSize: 2
-    /// );
-    /// var options = new TabTransformerOptions&lt;double&gt;
-    /// {
-    ///     EmbeddingDimension = 32,
-    ///     NumHeads = 8,
-    ///     NumLayers = 6,
-    ///     CategoricalCardinalities = new[] { 5, 10, 20 }  // 3 categorical features
-    /// };
-    /// var network = new TabTransformerNetwork&lt;double&gt;(architecture, options);
-    /// </code>
-    /// </para>
-    /// </remarks>
-    // The encoder's per-feature contextual embeddings are mean-pooled to one vector per sample before
-    // the MLP head (see LayerHelper.CreateDefaultTabTransformerLayers), so the network predicts one row
-    // per sample. The parameterless default keeps a 10-output head, matching the sibling tabular
-    // transformers' parameterless defaults (FT-Transformer / AutoInt / TabDPT / SAINT).
     public TabTransformerNetwork()
-        : this(new NeuralNetworkArchitecture<T>(InputType.OneDimensional, NeuralNetworkTaskType.Regression, inputSize: 16, outputSize: 10))
+        : this(new NeuralNetworkArchitecture<T>(
+            inputType: Enums.InputType.OneDimensional,
+            taskType: Enums.NeuralNetworkTaskType.Regression,
+            inputSize: 10,
+            outputSize: 10))
     {
     }
 
+    /// <summary>
+    /// Initializes the network for a table.
+    /// </summary>
+    /// <param name="architecture">The number of columns and outputs, and the task, which picks the output and the loss.</param>
+    /// <param name="options">The settings, or null for the paper's defaults.</param>
+    /// <param name="optimizer">The optimizer, or null for the paper's AdamW.</param>
+    /// <param name="lossFunction">The loss, or null for the task's default.</param>
     public TabTransformerNetwork(NeuralNetworkArchitecture<T> architecture,
         TabTransformerOptions<T>? options = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null)
-        : base(architecture, lossFunction ?? NeuralNetworkHelper<T>.GetDefaultLossFunction(architecture.TaskType), (options ??= new TabTransformerOptions<T>()).MaxGradNorm)
+        : base(architecture, lossFunction ??= NeuralNetworkHelper<T>.GetDefaultLossFunction(architecture.TaskType), (options ??= new TabTransformerOptions<T>()).MaxGradNorm)
     {
+        options.Validate(architecture.CalculatedInputSize);
         _options = options;
         base.Options = _options;
-        _lossFunction = lossFunction ?? NeuralNetworkHelper<T>.GetDefaultLossFunction(architecture.TaskType);
-
-        if (_options.LearningRate <= 0)
-            throw new ArgumentOutOfRangeException(nameof(options), "LearningRate must be positive.");
-        if (_options.WeightDecay < 0)
-            throw new ArgumentOutOfRangeException(nameof(options), "WeightDecay cannot be negative.");
-
-        // Huang et al. train every deep baseline with AdamW and a constant learning rate.
-        // Keep the optimizer fully replaceable, but make the built-in path match that recipe
-        // instead of silently using plain Adam with no decoupled weight decay.
-        _optimizer = PaperOptimizerFactory.VerifyHandBuilt(this,
-            optimizer ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(
-                this,
-                new AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
-                {
-                    InitialLearningRate = _options.LearningRate,
-                    WeightDecay = _options.WeightDecay,
-                    UseAdaptiveLearningRate = false
-                }));
-
-        // Validate configuration
-        // Guards HiddenDimension, not EmbeddingDimension. The feature tokenizer embeds each
-        // feature into HiddenDimension and every attention layer is built from it, so that is the
-        // width the head count has to divide. EmbeddingDimension is never passed to layer
-        // construction here, so the old check validated a value this model does not use -- it
-        // would accept a genuinely invalid attention geometry and reject a valid one.
-        if (_options.HiddenDimension % _options.NumHeads != 0)
-        {
-            throw new ArgumentException(
-                $"HiddenDimension ({_options.HiddenDimension}) must be divisible by NumHeads ({_options.NumHeads})");
-        }
-
+        _lossFunction = lossFunction;
         InitializeLayers();
+        _optimizer = PaperOptimizerFactory.VerifyHandBuilt(this, optimizer ?? CreateAdamW());
     }
 
-    /// <summary>The batch the last prediction ran on, attributed by <see cref="GetFeatureImportance"/>.</summary>
-    [Scratch]
-    private Tensor<T>? _importanceBatch;
+    private AdamWOptimizer<T, Tensor<T>, Tensor<T>> CreateAdamW()
+        => new(this, new AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
+        {
+            InitialLearningRate = _options.LearningRate,
+            WeightDecay = _options.WeightDecay,
+            UseAdaptiveLearningRate = false,
+            UseAdaptiveBetas = false,
+            EnableGradientClipping = false,
+        });
 
-    /// <summary>
-    /// Initializes the layers of the TabTransformer network based on the provided architecture.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// This method either uses custom layers provided in the architecture or creates
-    /// default TabTransformer layers following the original paper specifications.
-    /// </para>
-    /// <para>
-    /// <b>For Beginners:</b> This method sets up the network structure:
-    /// - If you provided custom layers, those are used
-    /// - Otherwise, it creates the standard TabTransformer architecture:
-    ///   1. Column embedding layer (learns feature representations)
-    ///   2. Transformer encoder layers (self-attention for categorical features)
-    ///   3. MLP prediction head
-    /// </para>
-    /// </remarks>
+    /// <inheritdoc/>
     protected override void InitializeLayers()
     {
         if (Architecture.Layers != null && Architecture.Layers.Count > 0)
         {
-            // Use the layers provided by the user
             Layers.AddRange(Architecture.Layers);
             ValidateCustomLayers(Layers);
         }
         else
         {
-            // Use default TabTransformer layer configuration based on original paper specs
-            Layers.AddRange(LayerHelper<T>.CreateDefaultTabTransformerLayers(
-                Architecture,
-                numFeatures: Architecture.CalculatedInputSize,
-                hiddenDimension: _options.HiddenDimension,
-                numHeads: _options.NumHeads,
-                numLayers: _options.NumLayers,
-                sequenceLength: 1,  // For tabular data, sequence length is typically 1
-                numClasses: Architecture.OutputSize,
-                dropoutRate: _options.DropoutRate,
-                feedForwardDimension: _options.FeedForwardDimension));
+            Layers.AddRange(LayerHelper<T>.CreateDefaultTabTransformerLayers(Architecture, _options));
         }
     }
 
-    /// <summary>
-    /// Makes a prediction using the TabTransformer network for the given input tensor.
-    /// </summary>
-    /// <param name="input">The input tensor to make a prediction for.</param>
-    /// <returns>The predicted output tensor after passing through all layers of the network.</returns>
-    /// <remarks>
-    /// <para>
-    /// This method performs a forward pass through the network, transforming the input data through each layer
-    /// to produce a final prediction.
-    /// </para>
-    /// <para>
-    /// <b>For Beginners:</b> This is how the network processes new data to make predictions.
-    ///
-    /// The prediction process:
-    /// 1. Input features are embedded into a hidden representation
-    /// 2. Transformer layers process the embeddings with self-attention
-    /// 3. MLP head produces the final prediction
-    ///
-    /// The output is the network's best guess based on its current learned parameters.
-    /// </para>
-    /// </remarks>
+    private protected override bool HasOutdatedLayers => Layers.Count > 0 && Layers[0] is FeatureTokenizerLayer<T>;
+
+    /// <inheritdoc/>
     protected override Tensor<T> PredictCore(Tensor<T> input)
     {
-        // Kept for GetFeatureImportance, which attributes the most recent batch. It outlives this call, so it is a
-        // copy: the input can be an engine result in a tensor arena that a later call recycles.
-        _importanceBatch = TabularMetrics.KeptCopy(input);
-
-        // CPU path: forward pass through each layer sequentially
         return Accelerate(input, () =>
         {
             Tensor<T> currentOutput = input;
@@ -271,50 +160,118 @@ public partial class TabTransformerNetwork<T> : TabularNeuralNetworkBase<T>
         });
     }
 
-    // UpdateParameters re-sliced the flat vector across Layers by hand -- the base walks
-    // exactly the same enumeration, so this said nothing the base does not already say.
+    private TabTransformerEncoderLayer<T> CategoricalEncoder(string purpose)
+    {
+        if (Layers.Count == 0 || Layers[0] is not TabTransformerEncoderLayer<T> encoder)
+            throw new InvalidOperationException($"{purpose} needs the network's own layers, not custom ones.");
+        if (encoder.CategoricalColumns.Length == 0)
+            throw new InvalidOperationException($"{purpose} needs categorical columns. Set CategoricalCardinalities.");
+        return encoder;
+    }
+
     /// <summary>
-    /// Gets the learned feature importance from the attention layers.
+    /// Trains the vectors of the categories and the transformer on rows without answers. Train the network on the rows with
+    /// answers afterwards, by itself or through the model builder.
     /// </summary>
-    /// <returns>Feature importance dictionary mapping feature indices to importance scores.</returns>
+    /// <param name="rows">The table, <c>[rows, columns]</c>. The numeric columns are not used.</param>
+    /// <returns>The average loss of each epoch.</returns>
     /// <remarks>
     /// <para>
-    /// <b>For Beginners:</b> TabTransformer learns which features are important during training
-    /// through the attention mechanism. This method aggregates attention weights to show
-    /// which input features matter most for predictions.
+    /// Huang et al. 2020, section 2. <see cref="TabTransformerOptions{T}.PretrainingMethod"/> picks the method. In each row
+    /// that share of the categorical cells is chosen anew in every epoch, with a classifier of its own for each column. The
+    /// classifiers are discarded at the end.
+    /// </para>
+    /// <para>
+    /// <b>For Beginners:</b> Answers are often expensive and rows are cheap. Here the network first learns from the rows
+    /// alone which categories go together, and then needs fewer answers. The returned losses should go down; if they don't,
+    /// use more epochs or a higher learning rate.
     /// </para>
     /// </remarks>
-    public override Dictionary<string, T> GetFeatureImportance()
+    /// <exception cref="InvalidOperationException">
+    /// The network has custom layers or no categorical columns, or the chosen method doesn't fit the columns.
+    /// </exception>
+    public IReadOnlyList<double> Pretrain(Tensor<T> rows)
     {
-        var importance = new Dictionary<string, T>();
-        int numFeatures = Architecture.CalculatedInputSize;
-        var batch = _importanceBatch;
-
-        // Mean-ablation attribution of the last predicted batch; before any prediction there is no data to
-        // attribute, so every feature keeps the uniform 1 / numFeatures
-        T[] scores;
-        if (batch is not null && batch.Rank == 2 && batch.Shape[1] == numFeatures && batch.Shape[0] > 1)
+        if (rows is null) throw new ArgumentNullException(nameof(rows));
+        var encoder = CategoricalEncoder("Pre-training");
+        if (rows.Rank != 2 || rows.Shape[0] == 0)
+            throw new ArgumentException("Pre-training needs a table of [rows, columns] with at least one row.", nameof(rows));
+        var task = new TabularPretrainingTask<T>(Engine, encoder, _options, ModelRandom);
+        var optimizer = CreateAdamW();
+        var losses = new double[_options.PretrainingEpochs];
+        bool training = IsTrainingMode;
+        SetTrainingMode(true);
+        try
         {
-            try
+            for (int epoch = 0; epoch < losses.Length; epoch++)
             {
-                scores = TabularMetrics.MeanAblationImportance(Predict, batch);
+                int seen = 0;
+                foreach (var batch in task.Batches(rows))
+                {
+                    var loss = TrainDeclaredObjective(new Training.TrainingObjective<T>(batch, task.Loss)
+                    {
+                        Optimizer = optimizer,
+                        Parameters = () => task.Parameters,
+                    });
+                    int count = batch[0].Shape[0];
+                    losses[epoch] += NumOps.ToDouble(loss) * count;
+                    seen += count;
+                }
+                losses[epoch] /= seen;
             }
-            finally
-            {
-                _importanceBatch = batch;
-            }
         }
-        else
+        finally
         {
-            scores = Enumerable.Repeat(NumOps.FromDouble(1.0 / Math.Max(numFeatures, 1)), numFeatures).ToArray();
+            SetTrainingMode(training);
+            InvalidateWeightCachesAfterSuccessfulWeightUpdate();
         }
+        return losses;
+    }
 
-        for (int f = 0; f < scores.Length; f++)
+    /// <inheritdoc/>
+    /// <remarks>
+    /// Attention depends on the rows it looks at, so this always throws. Use <see cref="GetAttentionFeatureImportance"/>.
+    /// </remarks>
+    public override Dictionary<string, T> GetFeatureImportance()
+        => throw new NotSupportedException(
+            "TabTransformer measures the importance of columns on data. Call GetAttentionFeatureImportance(rows) instead.");
+
+    /// <summary>
+    /// Gets how much attention each categorical column receives, averaged over the given rows, all blocks, heads and columns.
+    /// </summary>
+    /// <param name="rows">The table to measure on, <c>[rows, columns]</c>.</param>
+    /// <returns>
+    /// One value per categorical column, named <c>feature_</c> and the column's index in the table. They sum to 1. Numeric
+    /// columns are left out, because they don't pass through the attention.
+    /// </returns>
+    /// <remarks>
+    /// <para>
+    /// <b>For Beginners:</b> A column with a high value influences the vectors of the other categorical columns a lot. That is
+    /// a hint at what the network looks at, not proof of what decides its answer.
+    /// </para>
+    /// </remarks>
+    /// <exception cref="InvalidOperationException">The network has custom layers or no categorical columns.</exception>
+    public Dictionary<string, T> GetAttentionFeatureImportance(Tensor<T> rows)
+    {
+        if (rows is null) throw new ArgumentNullException(nameof(rows));
+        var encoder = CategoricalEncoder("Attention importance");
+        bool training = IsTrainingMode;
+        SetTrainingMode(false);
+        try
         {
-            importance[$"feature_{f}"] = scores[f];
+            using var noGrad = new NoGradScope<T>();
+            var attentions = new List<Tensor<T>>();
+            encoder.Contextualize(rows, attentions);
+            var total = attentions.Select(attention => Engine.ReduceMean(attention, new[] { 0, 1 }, keepDims: false))
+                .Aggregate(Engine.TensorAdd);
+            var mean = Engine.TensorDivideScalar(total, NumOps.FromDouble(attentions.Count)).ToVector().ToArray();
+            return encoder.CategoricalColumns.Select((column, i) => (column, value: mean[i])).OrderBy(entry => entry.column)
+                .ToDictionary(entry => $"feature_{entry.column}", entry => entry.value);
         }
-
-        return importance;
+        finally
+        {
+            SetTrainingMode(training);
+        }
     }
 
     /// <inheritdoc/>
@@ -328,46 +285,13 @@ public partial class TabTransformerNetwork<T> : TabularNeuralNetworkBase<T>
                 { "NumFeatures", Architecture.CalculatedInputSize },
                 { "OutputDim", Architecture.OutputSize },
                 { "EmbeddingDimension", _options.EmbeddingDimension },
-                { "HiddenDimension", _options.HiddenDimension },
                 { "NumHeads", _options.NumHeads },
                 { "NumLayers", _options.NumLayers },
-                { "DropoutRate", _options.DropoutRate },
-                { "LearningRate", _options.LearningRate },
-                { "WeightDecay", _options.WeightDecay },
+                { "CategoricalColumns", _options.CategoricalCardinalities?.Length ?? 0 },
                 { "LayerCount", Layers.Count },
                 { "LayerTypes", Layers.Select(l => l.GetType().Name).ToArray() }
             },
             ModelDataProvider = () => SerializeForMetadata()
         };
-    }
-
-    private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> CreateFreshOptimizer()
-    {
-        var optimizerType = _optimizer.GetType();
-        var optimizerOptions = _optimizer.GetOptions();
-
-        foreach (var constructor in optimizerType.GetConstructors())
-        {
-            var parameters = constructor.GetParameters();
-            if (parameters.Length == 2 &&
-                parameters[0].ParameterType.IsAssignableFrom(typeof(TabTransformerNetwork<T>)) &&
-                parameters[1].ParameterType.IsInstanceOfType(optimizerOptions) &&
-                constructor.Invoke([null, optimizerOptions]) is
-                    IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> optimizer)
-            {
-                return optimizer;
-            }
-        }
-
-        // Custom optimizers without a configuration constructor cannot be safely shared.
-        // Fall back to the model's documented default with fresh state.
-        return new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(
-            null,
-            new AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
-            {
-                InitialLearningRate = _options.LearningRate,
-                WeightDecay = _options.WeightDecay,
-                UseAdaptiveLearningRate = false
-            });
     }
 }

@@ -17434,53 +17434,44 @@ public static partial class LayerHelper<T>
     }
 
     /// <summary>
-    /// Creates default layers for a TabTransformer model.
+    /// Creates the layers of TabTransformer: the encoder of the columns, the hidden layers of the head, the output layer and the
+    /// activation of the task.
     /// </summary>
+    /// <param name="architecture">The network architecture, which gives the number of columns, the outputs and the task.</param>
+    /// <param name="options">The settings, or null for the paper's defaults.</param>
+    /// <returns>The layers in order.</returns>
+    /// <remarks>
+    /// Huang et al. 2020, "TabTransformer: Tabular Data Modeling Using Contextual Embeddings".
+    /// </remarks>
     public static IEnumerable<ILayer<T>> CreateDefaultTabTransformerLayers(
-        NeuralNetworkArchitecture<T> architecture,
-        int numFeatures = 50,
-        int hiddenDimension = 128,
-        int numHeads = 4,
-        int numLayers = 2,
-        int sequenceLength = 1,
-        int numClasses = 2,
-        double dropoutRate = 0.1,
-        int? feedForwardDimension = null)
+        NeuralNetworkArchitecture<T> architecture, AiDotNet.Models.Options.TabTransformerOptions<T>? options = null)
     {
-        // Feature tokenization. Turn the flat [features] vector into a real
-        // [features, embedding] token sequence so self-attention operates ACROSS
-        // features — the defining idea of TabTransformer (Huang et al. 2020) /
-        // FT-Transformer (Gorishniy et al. 2021). The previous design projected
-        // [features] -> [hidden] (a SINGLE vector), so self-attention ran over a
-        // length-1 sequence (no real attention) through a stack with no residual
-        // path, and the network froze on the memorization task. Per-feature
-        // embeddings (each feature its own direction) also avoid the collinear-
-        // token collapse a shared projection suffers when LayerNorm strips the
-        // per-feature scale.
-        yield return new FeatureTokenizerLayer<T>(numFeatures, hiddenDimension);
+        options ??= new AiDotNet.Models.Options.TabTransformerOptions<T>();
+        int columns = architecture.CalculatedInputSize;
+        options.Validate(columns);
+        var encoder = new TabTransformerEncoderLayer<T>(columns, options.CategoricalColumns, options.TableCardinalities,
+            options.EmbeddingDimension, options.NumHeads, options.NumLayers, options.FeedForwardDimension, options.FeedForwardActivation,
+            options.UsePreLayerNorm, options.HeadDimension ?? 0, options.UseProjectionBias, options.AttentionDropoutRate,
+            options.FeedForwardDropoutRate, options.ResidualDropoutRate, options.LayerNormEpsilon, options.ColumnEmbedding,
+            options.ColumnEmbeddingDivisor, options.EmbeddingInitScale, options.ColumnEmbeddingInitScale, options.NormalizeNumericalColumns);
+        yield return encoder;
 
-        // Transformer encoder blocks over the F feature-tokens. TransformerEncoderLayer
-        // carries the residual connections + layer norm that keep deep attention
-        // stacks trainable — the same encoder block ViT / BERT are built from.
-        for (int i = 0; i < numLayers; i++)
+        int features = encoder.GetOutputShape()[0], width = features;
+        foreach (int multiplier in options.HeadMultipliers)
         {
-            yield return new TransformerEncoderLayer<T>(numHeads, feedForwardDimension ?? (hiddenDimension * 4));
+            yield return Linear(checked(features * multiplier),
+                AiDotNet.Factories.ActivationFunctionFactory<T>.CreateActivationFunction(options.HeadActivation));
+            if (options.UseHeadBatchNorm) yield return new BatchNormalizationLayer<T>(width, 1e-5, 0.9);
         }
+        yield return Linear(architecture.OutputSize, GetTabularOutputActivation(architecture));
 
-        // One vector per sample before the MLP. The head used to run per feature-token, so the model returned
-        // [batch, features, classes] and could not train against a [batch, classes] target. The paper (Huang et
-        // al. 2020, section 2) concatenates the contextual embeddings instead; measured here, concatenation gives
-        // the head a features x hidden fan-in (1280 at the defaults) and the first Adam steps overshoot (loss
-        // 0.45 -> 2.94 before settling), while the token mean keeps the fan-in at hidden and converges smoothly
-        // (the FT-Transformer-style per-sample readout). Pooling with a single output trains normally.
-        yield return new GlobalPoolingLayer<T>(PoolingType.Average);
-
-        // MLP head (GELU projection -> output, no dropout). A ReLU projection + dropout here drove the
-        // output layer into a dead/bias-only state during training; the smooth GELU keeps the head's units
-        // alive. The final activation is task-dependent (GetTabularOutputActivation) — a hardcoded Softmax
-        // collapses a single-output regression head to a constant 1.0.
-        yield return new DenseLayer<T>(hiddenDimension, (IActivationFunction<T>)new GELUActivation<T>());
-        yield return new DenseLayer<T>(numClasses, GetTabularOutputActivation(architecture));
+        DenseLayer<T> Linear(int outputs, IActivationFunction<T> activation)
+        {
+            var layer = new DenseLayer<T>(outputs, activation, new TorchDefaultInitializationStrategy<T>(), BiasMode.Always);
+            layer.ResolveFromShape(new[] { width });
+            width = outputs;
+            return layer;
+        }
     }
 
     /// <summary>

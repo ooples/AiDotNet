@@ -85,23 +85,6 @@ public class TabularBackboneReferenceIssue3046Tests
         for (int i = 0; i < expected.Length; i++) Assert.Equal(expected[i], actual[i], 12);
     }
 
-    [Fact]
-    public void TabTransformer_LayerNormalizesTheContinuousFeatures()
-    {
-        // MLP(LayerNorm(x)) (Huang et al. 2020, sec. 2) is unchanged by a per-row affine map of x with a positive
-        // scale (up to LayerNorm's eps, about 1e-5 here); MLP(x) is not.
-        var model = new TabTransformerRegression<double>(6, 1);
-        var x = Sine(new[] { 8, 6 }, 1.0, 1.1);
-        var shifted = new Tensor<double>(new[] { 8, 6 });
-        for (int r = 0; r < 8; r++)
-            for (int c = 0; c < 6; c++)
-                shifted[r, c] = 3.0 * x[r, c] + (r - 2.5);
-
-        var a = model.Predict(x, null).ToArray();
-        var b = model.Predict(shifted, null).ToArray();
-        for (int i = 0; i < a.Length; i++) Assert.Equal(a[i], b[i], 3);
-    }
-
     // Issue #3101: the published GFLU (pytorch_tabular 1.2.0 GatedFeatureLearningUnit with t_softmax), float64,
     // masks M[d] = 0.5 sin(0.3 + d + G k), W_in[d] = 0.4 sin(1 + d + G k) [2F, 2F] + 0.1 sin(2 + d + G k),
     // W_out[d] = 0.4 sin(3 + d + G k) [F, 2F] + 0.1 sin(4 + d + G k), x = sin(0.5 + G k) [2, 3].

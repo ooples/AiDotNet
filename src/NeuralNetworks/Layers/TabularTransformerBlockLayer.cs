@@ -6,8 +6,8 @@ using AiDotNet.Interfaces;
 namespace AiDotNet.NeuralNetworks.Layers;
 
 /// <summary>
-/// The pre-norm transformer block of FT-Transformer: self-attention between the columns of a row, then a feed-forward
-/// network on each column's token.
+/// The transformer block of FT-Transformer and TabTransformer: self-attention between the columns of a row, then a
+/// feed-forward network on each column's token.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -65,6 +65,10 @@ public partial class TabularTransformerBlockLayer<T> : LayerBase<T>, IShapeContr
     private readonly bool _shareKeyValueCompression;
     private readonly bool _normalizeFirst;
     private readonly bool _firstTokenOnly;
+    private readonly int _headDimension;
+    private readonly bool _useProjectionBias;
+    private readonly bool _zeroAttentionBias;
+    private readonly int _attentionDimension;
 
     [SubLayerInput("_embeddingDimension")]
     private readonly LayerNormalizationLayer<T>? _attentionNorm;
@@ -74,7 +78,7 @@ public partial class TabularTransformerBlockLayer<T> : LayerBase<T>, IShapeContr
     private readonly DenseLayer<T> _key;
     [SubLayerInput("_embeddingDimension")]
     private readonly DenseLayer<T> _value;
-    [SubLayerInput("_embeddingDimension")]
+    [SubLayerInput("_attentionDimension")]
     private readonly DenseLayer<T>? _attentionOutput;
     [SubLayerInput("_tokenCount")]
     private readonly DenseLayer<T>? _keyCompression;
@@ -106,6 +110,14 @@ public partial class TabularTransformerBlockLayer<T> : LayerBase<T>, IShapeContr
     /// <param name="shareKeyValueCompression">Whether keys and values share one compression matrix.</param>
     /// <param name="normalizeFirst">True to normalize what each part reads, false to normalize its sum with the input.</param>
     /// <param name="firstTokenOnly">Whether the block returns only the refined first token.</param>
+    /// <param name="headDimension">
+    /// The width of each head, or 0 for the token width divided by the number of heads. With a width given, a single head
+    /// has an output projection too.
+    /// </param>
+    /// <param name="useProjectionBias">Whether the query, key and value projections have a bias.</param>
+    /// <param name="zeroAttentionBias">
+    /// Whether the biases of the attention start at zero, as in FT-Transformer, or uniform as torch's linear layers do.
+    /// </param>
     public TabularTransformerBlockLayer(
         [LayerState] int embeddingDimension,
         [LayerState] int numHeads,
@@ -120,12 +132,16 @@ public partial class TabularTransformerBlockLayer<T> : LayerBase<T>, IShapeContr
         [LayerState] int compressedTokenCount = 0,
         [LayerState] bool shareKeyValueCompression = false,
         [LayerState] bool normalizeFirst = true,
-        [LayerState] bool firstTokenOnly = false)
+        [LayerState] bool firstTokenOnly = false,
+        [LayerState] int headDimension = 0,
+        [LayerState] bool useProjectionBias = true,
+        [LayerState] bool zeroAttentionBias = true)
         : base(new[] { -1, embeddingDimension }, new[] { firstTokenOnly ? 1 : -1, embeddingDimension })
     {
         if (embeddingDimension <= 0) throw new ArgumentOutOfRangeException(nameof(embeddingDimension));
         if (numHeads <= 0) throw new ArgumentOutOfRangeException(nameof(numHeads));
-        if (embeddingDimension % numHeads != 0)
+        if (headDimension < 0) throw new ArgumentOutOfRangeException(nameof(headDimension));
+        if (headDimension == 0 && embeddingDimension % numHeads != 0)
             throw new ArgumentException(
                 $"The embedding dimension ({embeddingDimension}) must be a multiple of the number of heads ({numHeads}).",
                 nameof(embeddingDimension));
@@ -155,13 +171,20 @@ public partial class TabularTransformerBlockLayer<T> : LayerBase<T>, IShapeContr
         _shareKeyValueCompression = shareKeyValueCompression;
         _normalizeFirst = normalizeFirst;
         _firstTokenOnly = firstTokenOnly;
+        _headDimension = headDimension;
+        _useProjectionBias = useProjectionBias;
+        _zeroAttentionBias = zeroAttentionBias;
+        _attentionDimension = headDimension > 0 ? headDimension * numHeads : embeddingDimension;
 
-        // The authors keep torch's default weights and set the biases of the attention projections to zero.
+        // The authors keep torch's default weights; FT-Transformer's set the biases of the attention projections to zero.
+        TorchDefaultInitializationStrategy<T> Start()
+            => zeroAttentionBias ? new TorchLinearZeroBiasInitializationStrategy<T>() : new TorchDefaultInitializationStrategy<T>();
+        var projectionBias = useProjectionBias ? BiasMode.Always : BiasMode.Never;
         if (normalizeAttentionInput) _attentionNorm = new LayerNormalizationLayer<T>(embeddingDimension, layerNormEpsilon);
-        _query = Linear(embeddingDimension, new TorchLinearZeroBiasInitializationStrategy<T>());
-        _key = Linear(embeddingDimension, new TorchLinearZeroBiasInitializationStrategy<T>());
-        _value = Linear(embeddingDimension, new TorchLinearZeroBiasInitializationStrategy<T>());
-        if (numHeads > 1) _attentionOutput = Linear(embeddingDimension, new TorchLinearZeroBiasInitializationStrategy<T>());
+        _query = Linear(_attentionDimension, Start(), projectionBias);
+        _key = Linear(_attentionDimension, Start(), projectionBias);
+        _value = Linear(_attentionDimension, Start(), projectionBias);
+        if (numHeads > 1 || headDimension > 0) _attentionOutput = Linear(embeddingDimension, Start());
         if (compressedTokenCount > 0)
         {
             _keyCompression = Linear(compressedTokenCount, new TorchDefaultInitializationStrategy<T>(), BiasMode.Never);

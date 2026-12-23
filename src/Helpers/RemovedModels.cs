@@ -22,6 +22,9 @@ internal static class RemovedModels
         ["GANDALFBase"] = "GANDALFNetwork<T>",
         ["GANDALFClassifier"] = "GANDALFNetwork<T>",
         ["GANDALFRegression"] = "GANDALFNetwork<T>",
+        ["TabTransformerBase"] = "TabTransformerNetwork<T>",
+        ["TabTransformerClassifier"] = "TabTransformerNetwork<T>",
+        ["TabTransformerRegression"] = "TabTransformerNetwork<T>",
     };
 
     /// <summary>What to do about a saved model of a removed class, or null when the class is not one of those.</summary>

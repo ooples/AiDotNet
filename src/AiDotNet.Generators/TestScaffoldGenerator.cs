@@ -19871,6 +19871,22 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             sb.AppendLine("        public global::AiDotNet.Tensors.LinearAlgebra.Tensor<double> TokenizeBatch(string[] texts) => new(new[] { texts.Length, 1 });");
             sb.AppendLine("    }");
         }
+        if (model.ClassName is "TabTransformer" or "TabTransformerNetwork")
+        {
+            // TabTransformer layer-normalizes the numeric columns of a row (Huang et al. 2020, figure 1), so a row of equal
+            // values becomes zeros whatever the value and constant 0.1 and 0.9 probes cannot differ. Columns alternate
+            // between the level and 1 - level instead, so the two probes are swapped rows.
+            string tabScalar = useFloat ? "float" : "double";
+            sb.AppendLine();
+            sb.AppendLine($"    protected override AiDotNet.Tensors.LinearAlgebra.Tensor<{tabScalar}> CreateDistinctProbe(int[] shape, double level)");
+            sb.AppendLine("    {");
+            sb.AppendLine($"        var rows = new AiDotNet.Tensors.LinearAlgebra.Tensor<{tabScalar}>(shape);");
+            sb.AppendLine("        int columns = shape[shape.Length - 1];");
+            sb.AppendLine("        for (int i = 0; i < rows.Length; i++)");
+            sb.AppendLine("            rows[i] = NumOps.FromDouble(i % columns % 2 == 0 ? level : 1.0 - level);");
+            sb.AppendLine("        return rows;");
+            sb.AppendLine("    }");
+        }
         if (emitOptionSensitivity)
             EmitOptionSensitivityTheory(sb, model, family);
         sb.AppendLine("}");

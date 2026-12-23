@@ -102,7 +102,9 @@ internal sealed class FinancialModelFactory<T>
         if (lookupType == typeof(TabNet<>)) return CreateWithOptions(
             (TabNetOptions<T> options) => new TabNet<T>(_architecture, options), new TabNetOptions<T>(), parameters);
         if (lookupType == typeof(TabTransformer<>)) return CreateWithOptions(
-            (TabTransformerOptions<T> options) => new TabTransformer<T>(_architecture, options), new TabTransformerOptions<T>(), parameters);
+            (TabTransformerOptions<T> network) => new TabTransformer<T>(_architecture,
+                new TabTransformerRiskOptions<T> { NumFeatures = _architecture.CalculatedInputSize, Network = network }),
+            new TabTransformerOptions<T>(), parameters);
 
         throw new NotSupportedException(
             $"Finance AutoML does not support model type '{modelType.Name}'.");
@@ -164,8 +166,8 @@ internal sealed class FinancialModelFactory<T>
         },
         [typeof(TabTransformer<>)] = new(StringComparer.Ordinal)
         {
-            ["HiddenSize"] = "HiddenDimension", ["EmbeddingDim"] = "EmbeddingDimension", ["NumAttentionHeads"] = "NumHeads",
-            ["Epochs"] = null, ["BatchSize"] = null,
+            ["HiddenSize"] = null, ["EmbeddingDim"] = "EmbeddingDimension", ["NumAttentionHeads"] = "NumHeads",
+            ["DropoutRate"] = "ResidualDropoutRate", ["Epochs"] = null, ["BatchSize"] = null,
         },
     };
 
@@ -256,7 +258,6 @@ internal sealed class FinancialModelFactory<T>
                 tft.HiddenSize = SplitEvenly(tft.HiddenSize, tft.NumAttentionHeads);
                 break;
             case TabTransformerOptions<T> tabTransformer:
-                tabTransformer.HiddenDimension = SplitEvenly(tabTransformer.HiddenDimension, tabTransformer.NumHeads);
                 tabTransformer.EmbeddingDimension = SplitEvenly(tabTransformer.EmbeddingDimension, tabTransformer.NumHeads);
                 break;
         }

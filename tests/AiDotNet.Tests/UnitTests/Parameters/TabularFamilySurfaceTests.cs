@@ -42,11 +42,6 @@ public class TabularFamilySurfaceTests
         yield return Row("SAINT", () => new SAINTRegression<double>(4));
         yield return Row("TabDPT", () => new TabDPTRegression<double>(4));
         yield return Row("TabPFN", () => new TabPFNRegression<double>(4));
-        // TabTransformer is a CATEGORICAL architecture -- its embeddings are per categorical
-        // feature, so with none declared it genuinely owns nothing until a forward pass sizes the
-        // encoder. Giving it cardinalities exercises the thing this family actually holds.
-        yield return Row("TabTransformer", () => new TabTransformerRegression<double>(
-            4, 1, new TabTransformerOptions<double> { CategoricalCardinalities = [5, 3] }));
         yield return Row("TabR", () => new TabRRegression<double>(4));
     }
 
@@ -62,12 +57,6 @@ public class TabularFamilySurfaceTests
         yield return Pair("TabDPT", () => new TabDPTRegression<double>(4), () => new TabDPTClassifier<double>(4, 3));
         yield return Pair("TabPFN", () => new TabPFNRegression<double>(4), () => new TabPFNClassifier<double>(4, 3));
         yield return Pair("TabR", () => new TabRRegression<double>(4), () => new TabRClassifier<double>(4, 3));
-        yield return Pair(
-            "TabTransformer",
-            () => new TabTransformerRegression<double>(4, 1,
-                new TabTransformerOptions<double> { CategoricalCardinalities = [5, 3] }),
-            () => new TabTransformerClassifier<double>(4, 3,
-                new TabTransformerOptions<double> { CategoricalCardinalities = [5, 3] }));
     }
 
     private static object[] Pair(
@@ -97,12 +86,6 @@ public class TabularFamilySurfaceTests
                 tabR.BuildIndex(features);
                 _ = tabR.Predict(features);
             });
-        yield return WarmupRow(
-            "TabTransformer",
-            () => new TabTransformerRegression<double>(4, 1,
-                new TabTransformerOptions<double> { CategoricalCardinalities = [5, 3] }),
-            model => _ = ((TabTransformerRegression<double>)model).Predict(
-                CreateNumericalFeatures(), CreateCategoricalIndices()));
     }
 
     private static object[] WarmupRow(
@@ -227,8 +210,6 @@ public class TabularFamilySurfaceTests
             new SAINTClassifier<double>(4, 3),
             new TabDPTClassifier<double>(4, 3),
             new TabPFNClassifier<double>(4, 3),
-            new TabTransformerClassifier<double>(4, 3,
-                new TabTransformerOptions<double> { CategoricalCardinalities = [5, 3] }),
         };
 
         foreach (var model in classifiers)
@@ -331,12 +312,6 @@ public class TabularFamilySurfaceTests
                 tabR.BuildIndex(features);
                 return tabR.Predict(features);
             });
-        yield return PredictRow(
-            "TabTransformer",
-            () => new TabTransformerRegression<double>(4, 1,
-                new TabTransformerOptions<double> { CategoricalCardinalities = [5, 3] }),
-            model => ((TabTransformerRegression<double>)model).Predict(
-                CreateNumericalFeatures(), CreateCategoricalIndices()));
     }
 
     private static object[] PredictRow(

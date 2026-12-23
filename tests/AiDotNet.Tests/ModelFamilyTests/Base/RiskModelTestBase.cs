@@ -46,8 +46,8 @@ public abstract class RiskModelTestBase<T> : FinancialModelTestBase<T>
         await Task.Yield();
         using var _arena = TensorArena.Create();
         var network = CreateNetwork();
-        var calm = CreateConstantTensor(InputShape, 0.1);
-        var volatile_ = CreateConstantTensor(InputShape, 0.9);
+        var calm = CreateDistinctProbe(InputShape, 0.1);
+        var volatile_ = CreateDistinctProbe(InputShape, 0.9);
 
         var risk1 = network.Predict(calm);
         var risk2 = network.Predict(volatile_);

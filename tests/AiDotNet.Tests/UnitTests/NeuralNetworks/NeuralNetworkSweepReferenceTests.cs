@@ -309,15 +309,11 @@ public class NeuralNetworkSweepReferenceTests
         Assert.All(probabilities, p => Assert.True(IsFinite((double)p), $"Probability {(double)p} must be finite."));
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void NetworkImportance_KeepsItsOwnCopyOfThePredictedBatch(bool saint)
+    [Fact]
+    public void NetworkImportance_KeepsItsOwnCopyOfThePredictedBatch()
     {
-        TabularNeuralNetworkBase<double> network = saint
-            ? new SAINTNetwork<double>()
-            : new TabTransformerNetwork<double>();
-        int features = saint ? 10 : 16;
+        var network = new SAINTNetwork<double>();
+        const int features = 10;
         var batch = new Tensor<double>(new[] { 4, features });
         for (int i = 0; i < batch.Length; i++) batch[i] = Math.Sin(0.7 * i + 0.3) * (1 + i % 3);
         _ = network.Predict(batch);

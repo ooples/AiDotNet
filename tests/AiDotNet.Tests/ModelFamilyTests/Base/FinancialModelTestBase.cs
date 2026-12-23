@@ -59,8 +59,8 @@ public abstract class FinancialModelTestBase<T> : NeuralNetworkModelTestBase<T>
         using var _arena = TensorArena.Create();
         var network = CreateNetwork();
 
-        var bullish = CreateConstantTensor(EffectiveInputShape, 0.8);  // simulating upward data
-        var bearish = CreateConstantTensor(EffectiveInputShape, 0.2);  // simulating downward data
+        var bullish = CreateDistinctProbe(EffectiveInputShape, 0.8);  // simulating upward data
+        var bearish = CreateDistinctProbe(EffectiveInputShape, 0.2);  // simulating downward data
 
         var predBull = network.Predict(bullish);
         var predBear = network.Predict(bearish);

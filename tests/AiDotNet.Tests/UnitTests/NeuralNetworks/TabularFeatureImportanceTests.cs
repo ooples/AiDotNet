@@ -7,7 +7,7 @@ using Xunit;
 namespace AiDotNet.Tests.UnitTests.NeuralNetworks;
 
 /// <summary>
-/// Mean-ablation feature importance, used by SAINT and TabTransformer.
+/// Mean-ablation feature importance, used by SAINT.
 /// </summary>
 public class TabularFeatureImportanceTests
 {
@@ -41,15 +41,11 @@ public class TabularFeatureImportanceTests
         Assert.Equal(new[] { 0.5, 0.5 }, importance);
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void Network_AttributesTheLastPredictedBatch(bool saint)
+    [Fact]
+    public void Network_AttributesTheLastPredictedBatch()
     {
-        TabularNeuralNetworkBase<double> network = saint
-            ? new SAINTNetwork<double>()
-            : new TabTransformerNetwork<double>();
-        int features = saint ? 10 : 16;
+        var network = new SAINTNetwork<double>();
+        const int features = 10;
 
         // Before any prediction there is nothing to attribute: uniform.
         var before = network.GetFeatureImportance();
