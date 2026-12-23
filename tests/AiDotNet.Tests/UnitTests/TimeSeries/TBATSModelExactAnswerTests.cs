@@ -179,8 +179,8 @@ public class TBATSModelExactAnswerTests
         return values;
     }
 
-    // The orders pmdarima 2.1.1 finds, with the call Python's tbats makes on the errors of its first fit:
-    // auto_arima(errors, stationary=True, trend='n').
+    // The orders the stepwise procedure of Hyndman and Khandakar (2008, section 3.2) reaches when each model is fitted by the
+    // exact likelihood of statsmodels 0.15.0 (SARIMAX without a constant, the best of three starts).
     [Theory]
     [InlineData(new double[0], new double[0], 7, 2, 0)]
     [InlineData(new[] { 0.7 }, new double[0], 7, 1, 0)]
@@ -190,7 +190,7 @@ public class TBATSModelExactAnswerTests
     [InlineData(new double[0], new double[0], 21, 0, 0)]
     [InlineData(new[] { -0.7 }, new double[0], 77, 1, 0)]
     [InlineData(new double[0], new[] { -0.5, 0.4 }, 3, 0, 2)]
-    public void The_error_orders_are_those_auto_arima_finds(double[] phi, double[] theta, long seed, int p, int q)
+    public void The_error_orders_are_those_of_the_published_stepwise_procedure(double[] phi, double[] theta, long seed, int p, int q)
     {
         var (ar, ma) = TBATSModel<double>.ChooseErrorModel(ArmaSeries(phi, theta, seed, 200), 100);
         Assert.Equal((p, q), (ar.Length, ma.Length));

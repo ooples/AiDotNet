@@ -219,9 +219,6 @@ public partial class TBATSModel<T> : TimeSeriesModelBase<T>
     private double[] _smoothing = Array.Empty<double>();
     private double[] _seedState = Array.Empty<double>();
 
-    // The most harmonics one seasonal period is given.
-    private const int MaxHarmonics = 5;
-
 
     private double Lambda => _tbatsOptions.BoxCoxLambda;
 
@@ -385,7 +382,7 @@ public partial class TBATSModel<T> : TimeSeriesModelBase<T>
 
     // Whether the effect of the starting state on the errors does not grow, the paper's forecastibility condition: no eigenvalue
     // of the error recursion's state matrix lies outside the unit circle. There a fitted starting state would absorb the shocks
-    // of the whole series, and the 1.01 that R's forecast::tbats allows for a fixed one already lets it. The largest eigenvalue
+    // of the whole series, and the 1.01 that Python's tbats allows for a fixed one already lets it. The largest eigenvalue
     // is read off a high power of the matrix.
     private static bool Forgets(Rotation rotation, double phi, double[] smoothing)
     {
@@ -538,7 +535,7 @@ public partial class TBATSModel<T> : TimeSeriesModelBase<T>
         double best = Aic(harmonics);
         for (int i = 0; i < periods.Length; i++)
         {
-            int limit = Math.Min(MaxHarmonics, Math.Max(1, (int)((periods[i] - 1.0) / 2.0)));
+            int limit = Math.Max(1, (int)((periods[i] - 1.0) / 2.0));
             while (harmonics[i] < limit)
             {
                 harmonics[i]++;
@@ -904,9 +901,10 @@ public partial class TBATSModel<T> : TimeSeriesModelBase<T>
         var errors = new double[n];
         Filter(series, rotation, phi, _smoothing, (double[])seed.Clone(), null, errors);
 
-        // What the state recursion leaves is described by an ARMA model of the configured order, or without one by the orders
-        // R's forecast::tbats and Python's tbats choose: a stepwise search by AIC on the errors of the model fitted without ARMA
-        // errors, kept when the model fitted with them has the lower AIC itself.
+        // What the state recursion leaves is described by an ARMA model of the configured order. Without one the paper's two
+        // steps choose it (De Livera, Hyndman and Snyder 2011, "Selecting the ARMA orders p and q for the models"): a search on
+        // the errors of the model fitted without ARMA errors, and the model fitted with the orders it finds is kept only if its
+        // AIC is lower.
         double[] none = Array.Empty<double>();
         var fitted = FitTogether(series, rotation, phi, steps, new[] { _smoothing, starts[0] }, none, none, _seedState);
         if (_tbatsOptions.ARMAOrder != 0)
@@ -1026,17 +1024,21 @@ public partial class TBATSModel<T> : TimeSeriesModelBase<T>
             : (fit.Ar, fit.Ma, fit.LogLikelihood);
     }
 
-    // The ARMA model of the errors with the least AIC that a stepwise search from (2, 2), (0, 0), (1, 0) and (0, 1) finds
-    // (Hyndman and Khandakar 2008): stationary, without a constant, up to order 5, exact likelihood, no root within 1% of the
-    // unit circle. `available` is the number of coefficients the series still has room for.
+    // The ARMA model of the errors by the stepwise procedure of Hyndman and Khandakar, "Automatic Time Series Forecasting: The
+    // forecast Package for R", Journal of Statistical Software 27(3), 2008, section 3.2, for m = 1 and d = 0. The constant, one
+    // of the paper's variations, is left out: the errors have mean zero by the model's definition. `available` is the number of
+    // coefficients the series still has room for.
     internal static (double[] Ar, double[] Ma) ChooseErrorModel(double[] errors, int available)
     {
+        // "The values of p and q are not allowed to exceed specified upper bounds (with default values of 5 in each case)", and
+        // a model is rejected if a root of either polynomial "is smaller than 1.001 in absolute value".
         const int limit = 5;
+        const double closest = 1.001;
         int n = errors.Length;
         var tried = new HashSet<(int, int)>();
         double best = double.PositiveInfinity;
         double[] bestAr = Array.Empty<double>(), bestMa = Array.Empty<double>();
-        bool Clear(double[] ma) => ArimaEstimation.IsInvertibleMa(ma.Select((value, i) => value / Math.Pow(0.99, i + 1)).ToArray());
+        bool Clear(double[] ma) => ArimaEstimation.IsInvertibleMa(ma.Select((value, i) => value * Math.Pow(closest, i + 1)).ToArray());
         bool Improves(int p, int q)
         {
             if (p < 0 || q < 0 || p > limit || q > limit || p + q > available || !tried.Add((p, q))) return false;
@@ -1048,14 +1050,21 @@ public partial class TBATSModel<T> : TimeSeriesModelBase<T>
                 if (!Clear(ma) || !Clear(Array.ConvertAll(ar, value => -value))) return false;
             }
 
+            // AIC = -2 log(L) + 2(p + q). A fit that failed has no likelihood and is rejected, as in the paper.
             double aic = (2.0 * (p + q)) - (2.0 * likelihood);
             if (!(aic < best)) return false;
             (best, bestAr, bestMa) = (aic, ar, ma);
             return true;
         }
 
+        // Step 1: the best of the four starting models is the current one.
         foreach (var (p, q) in new[] { (2, 2), (0, 0), (1, 0), (0, 1) }) Improves(p, q);
-        var moves = new[] { (-1, 0), (0, -1), (1, 0), (0, 1), (-1, -1), (-1, 1), (1, -1), (1, 1) };
+
+        // Step 2: one of p and q varies by 1, or both do, up or down together (the paper counts thirteen variations with P, Q and
+        // the constant, which leaves two for p and q). "Whenever a model with lower AIC is found, it becomes the new current
+        // model and the procedure is repeated", until no variation is better. The paper doesn't order the variations: here
+        // smaller models come before larger ones.
+        var moves = new[] { (-1, -1), (-1, 0), (0, -1), (1, 0), (0, 1), (1, 1) };
         while (moves.Any(move => Improves(bestAr.Length + move.Item1, bestMa.Length + move.Item2)))
         {
         }

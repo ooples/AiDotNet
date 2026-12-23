@@ -92,7 +92,7 @@ public class TBATSModelOptions<T> : TimeSeriesRegressionOptions<T>
     /// The ARMA model describes what one-step errors still say about the errors after them. With -1 the model is first fitted
     /// without one. A stepwise search (Hyndman and Khandakar 2008) then looks for the autoregressive and moving-average orders,
     /// each up to 5, with the least AIC on its errors, and the model fitted again with those is kept if its own AIC is lower.
-    /// R's forecast::tbats and Python's tbats do the same. The metadata entries "AutoregressiveOrder" and "MovingAverageOrder"
+    /// This is the two-step selection of the TBATS paper (De Livera, Hyndman and Snyder 2011). The metadata entries "AutoregressiveOrder" and "MovingAverageOrder"
     /// tell what was chosen.
     /// </para>
     /// <para><b>For Beginners:</b> Sometimes a surprise carries over: if today was busier than expected, tomorrow often is too.
@@ -100,7 +100,7 @@ public class TBATSModelOptions<T> : TimeSeriesRegressionOptions<T>
     /// save time when you know they don't, or to 1 or 2 to always include it.
     /// </para>
     /// </remarks>
-    [PaperDefault(-1, Source = "R forecast::tbats (use.arma.errors = TRUE) and Python tbats 1.2.1 (use_arma_errors = True): orders chosen by AIC")]
+    [PaperDefault(-1, Source = "De Livera, Hyndman and Snyder (2011), Selecting the ARMA orders p and q for the models: chosen in two steps by AIC")]
     public int ARMAOrder { get; set; } = -1;
 
     /// <summary>
