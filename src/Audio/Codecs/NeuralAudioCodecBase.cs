@@ -393,6 +393,10 @@ public abstract class NeuralAudioCodecBase<T> : AudioNeuralNetworkBase<T>, IAudi
         TrainOnSegment(source, target);
     }
 
+    /// <inheritdoc />
+    // The adversarial codec step; a network built from given layers takes the standard step.
+    private protected override bool TrainTakesOwnStep(Tensor<T> input, Tensor<T> expectedOutput) => HasPaperLayers;
+
     /// <summary>The seeded source of the training draws (segment offsets, bandwidths, discriminator updates).</summary>
     protected Random TrainingRandom => _trainingRandom;
 
