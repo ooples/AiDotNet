@@ -174,6 +174,22 @@ public class SavedModelRowsTests
     }
 
     [Fact(Timeout = 120000)]
+    public async Task A_loaded_result_keeps_the_weight_streaming_report_and_the_automl_summary()
+    {
+        await Task.Yield();
+        var result = new AiModelBuilder<double, Matrix<double>, Vector<double>>()
+            .ConfigureModel(Clusterer("KMeans", save: false)).Build(Blobs());
+        result.WeightStreamingReport = new AiDotNet.Deployment.Configuration.WeightStreamingReport { AutoDetected = true, DiskReadCount = 7 };
+        result.AutoMLSummary = new AutoMLRunSummary { TrialLimit = 12, BestScore = 0.75 };
+        var loaded = new AiModelResult<double, Matrix<double>, Vector<double>>();
+        loaded.Deserialize(result.Serialize());
+        Assert.Equal(7, loaded.WeightStreamingReport?.DiskReadCount);
+        Assert.Equal(JsonConvert.SerializeObject(result.WeightStreamingReport), JsonConvert.SerializeObject(loaded.WeightStreamingReport));
+        Assert.Equal(12, loaded.AutoMLSummary?.TrialLimit);
+        Assert.Equal(JsonConvert.SerializeObject(result.AutoMLSummary), JsonConvert.SerializeObject(loaded.AutoMLSummary));
+    }
+
+    [Fact(Timeout = 120000)]
     public async Task DBSCAN_writes_its_core_points_and_no_other_row()
     {
         await Task.Yield();

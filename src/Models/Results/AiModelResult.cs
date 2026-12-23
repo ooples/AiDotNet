@@ -889,6 +889,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     /// </para>
     /// <para><b>For Beginners:</b> If you enabled AutoML, this tells you how the automatic search went.</para>
     /// </remarks>
+    [JsonProperty] // the setter is internal, so a load would skip it
     public AutoMLRunSummary? AutoMLSummary { get; internal set; }
 
     /// <summary>
@@ -935,6 +936,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     /// means you're at steady-state. For small models (under 10B
     /// parameters by default) this stays null.</para>
     /// </remarks>
+    [JsonProperty] // the setter is internal, so a load would skip it
     public AiDotNet.Deployment.Configuration.WeightStreamingReport? WeightStreamingReport { get; internal set; }
 
     /// <summary>
