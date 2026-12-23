@@ -30,10 +30,18 @@ namespace AiDotNet.Regression;
 /// functionality.
 /// </para>
 /// </remarks>
-public abstract partial class RegressionBase<T> : IRegression<T>, ISampleWeightedModel<T, Matrix<T>, Vector<T>>, IConfigurableModel<T>, IModelShape,
+public abstract partial class RegressionBase<T> : IRecordsUsedSeed, IRegression<T>, IConfigurableModel<T>, IModelShape,
     IParameterizable<T, Matrix<T>, Vector<T>>, IFeatureAware, IGradientComputable<T, Matrix<T>, Vector<T>>,
     IParameterManifestProvider, IDirectFitModel
 {
+    /// <summary>
+    /// Gets the seed the last random draws came from, or null when nothing was drawn or no seed was recorded.
+    /// </summary>
+    /// <remarks>
+    /// With no seed set, a random one is drawn and kept here. Setting the seed to this value repeats the run. It is saved and loaded with the rest of the state.
+    /// </remarks>
+    public int? UsedSeed { get; private protected set; }
+
     /// <inheritdoc/>
     public virtual bool FitsInTrain => true;
 
@@ -247,32 +255,6 @@ public abstract partial class RegressionBase<T> : IRegression<T>, ISampleWeighte
     /// </remarks>
     public abstract void Train(Matrix<T> x, Vector<T> y);
 
-    /// <inheritdoc/>
-    public virtual bool SupportsSampleWeights => false;
-
-    /// <summary>
-    /// Gets whether negative sample weights are accepted. Override it where scikit-learn's counterpart accepts them.
-    /// </summary>
-    private protected virtual bool AllowsNegativeSampleWeights => false;
-
-    /// <inheritdoc/>
-    public void Train(Matrix<T> x, Vector<T> y, Vector<T> sampleWeights)
-    {
-        if (!SupportsSampleWeights) throw TrainingWeights.NotSupported(this);
-        TrainingWeights.Validate(sampleWeights, x.Rows, AllowsNegativeSampleWeights);
-        TrainWeighted(x, y, sampleWeights);
-    }
-
-    /// <summary>
-    /// Trains the model with optional sample weights. A model that supports them overrides this and
-    /// <see cref="SupportsSampleWeights"/>, and calls it with null from its unweighted training, so both are one fit.
-    /// </summary>
-    /// <param name="x">The input features matrix.</param>
-    /// <param name="y">The target values.</param>
-    /// <param name="sampleWeights">One checked weight per row, or null when every row weighs 1.</param>
-    protected virtual void TrainWeighted(Matrix<T> x, Vector<T> y, Vector<T>? sampleWeights)
-        => throw TrainingWeights.NotSupported(this);
-
     /// <summary>
     /// Makes predictions for the given input data.
     /// </summary>
@@ -416,6 +398,7 @@ public abstract partial class RegressionBase<T> : IRegression<T>, ISampleWeighte
     /// <param name="state">The registry to declare into.</param>
     protected virtual void RegisterState(ModelStateRegistry<T> state)
     {
+        AiDotNet.Helpers.FitSeed.Declare(state, nameof(UsedSeed), () => UsedSeed, seed => UsedSeed = seed);
     }
     /// <summary>Generated state declarations for fields declared across this model's hierarchy.</summary>
     /// <param name="state">The registry to declare into.</param>
@@ -556,82 +539,6 @@ public abstract partial class RegressionBase<T> : IRegression<T>, ISampleWeighte
             ?? throw new InvalidOperationException("Deserialization failed: Unable to deserialize regularization options.");
 
         Regularization = RegularizationFactory.CreateRegularization<T, Matrix<T>, Vector<T>>(regularizationOptions);
-    }
-
-    /// <summary>
-    /// Fits <see cref="Coefficients"/> and <see cref="Intercept"/> to <paramref name="design"/> by least squares, with
-    /// the penalty of <see cref="Regularization"/>. The intercept is not penalized.
-    /// </summary>
-    /// <remarks>
-    /// The objective is 1/2 ||y - Xb||^2 plus the penalty whose gradient the regularizer adds in gradient training:
-    /// strength/2 ||b||^2 for L2 (the coefficients of scikit-learn's Ridge with alpha = strength), strength ||b||_1
-    /// for L1 (Lasso with alpha = strength / rows), and their L1Ratio mix for Elastic Net.
-    /// </remarks>
-    /// <param name="design">The features as fitted, without an intercept column.</param>
-    /// <param name="y">The targets.</param>
-    /// <param name="weights">Row weights, or null.</param>
-    private protected void FitLeastSquares(Matrix<T> design, Vector<T> y, Vector<T>? weights = null)
-    {
-        var (l1, l2) = GetPenalty();
-        if (Options.DecompositionMethod is { } supplied)
-        {
-            if (l1 > 0.0 || l2 > 0.0)
-            {
-                throw new NotSupportedException(
-                    $"{nameof(Options.DecompositionMethod)} holds an already factorized matrix, so a regularization " +
-                    "penalty cannot be added to it. Configure one or the other.");
-            }
-
-            FitWithSuppliedDecomposition(supplied, design, y, weights);
-            return;
-        }
-
-        SetLeastSquaresFit(PenalizedLeastSquares.Fit(design, y, Options.UseIntercept, l1, l2, weights));
-    }
-
-    /// <summary>Stores a fit, and warns when its solver stopped before converging.</summary>
-    private protected void SetLeastSquaresFit(PenalizedLeastSquaresResult fit)
-    {
-        if (!fit.Converged)
-        {
-            System.Diagnostics.Trace.TraceWarning(
-                $"[AiDotNet] Warning: {GetType().Name} did not converge in {fit.Iterations} iterations. Raise the " +
-                "iteration limit, scale the features or use a stronger penalty.");
-        }
-
-        Coefficients = new Vector<T>(fit.Coefficients.Select(NumOps.FromDouble).ToArray());
-        Intercept = NumOps.FromDouble(fit.Intercept);
-    }
-
-    /// <summary>
-    /// The weights of the L1 and squared L2 penalties that <see cref="Regularization"/> stands for.
-    /// </summary>
-    /// <exception cref="NotSupportedException">The regularizer is a custom type, whose penalty is unknown.</exception>
-    private protected (double L1, double L2) GetPenalty()
-    {
-        var options = Regularization.GetOptions();
-        return Regularization switch
-        {
-            NoRegularization<T, Matrix<T>, Vector<T>> => (0.0, 0.0),
-            L1Regularization<T, Matrix<T>, Vector<T>> => (options.Strength, 0.0),
-            L2Regularization<T, Matrix<T>, Vector<T>> => (0.0, options.Strength),
-            ElasticNetRegularization<T, Matrix<T>, Vector<T>> =>
-                (options.Strength * options.L1Ratio, options.Strength * (1.0 - options.L1Ratio)),
-            _ => throw new NotSupportedException(
-                $"{GetType().Name} is solved directly and supports the None, L1, L2 and Elastic Net regularizers, not " +
-                $"{Regularization.GetType().Name}, whose penalty it cannot read."),
-        };
-    }
-
-    /// <summary>Solves the normal equations with the factorization of X'X (or X'WX) that the caller supplied.</summary>
-    private void FitWithSuppliedDecomposition(
-        IMatrixDecomposition<T> supplied, Matrix<T> design, Vector<T> y, Vector<T>? weights)
-    {
-        var x = Options.UseIntercept ? design.AddConstantColumn(NumOps.One) : design;
-        var solution = supplied.Solve(x.Transpose().Multiply(weights is null ? y : y.PointwiseMultiply(weights)));
-        int first = Options.UseIntercept ? 1 : 0;
-        Intercept = Options.UseIntercept ? solution[0] : NumOps.Zero;
-        Coefficients = RegressionEngineOps2.Slice(solution, first, solution.Length - first);
     }
 
     /// <summary>

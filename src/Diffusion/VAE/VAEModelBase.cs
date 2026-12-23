@@ -27,11 +27,19 @@ namespace AiDotNet.Diffusion.VAE;
 /// They are essential for efficient latent diffusion models like Stable Diffusion.
 /// </para>
 /// </remarks>
-public abstract partial class VAEModelBase<T> : IVAEModel<T>, IModelShape, ITrainingObjectiveGradientComputable<T>,
+public abstract partial class VAEModelBase<T> : IRecordsUsedSeed, IVAEModel<T>, IModelShape, ITrainingObjectiveGradientComputable<T>,
     AiDotNet.Interfaces.IStreamingModelSerializer,
     AiDotNet.Models.Parameters.IParameterManifestProvider,
     AiDotNet.Models.Parameters.IParameterSurfaceLifecycle, AiDotNet.Models.Parameters.IParameterChunkSource<T>
 {
+    /// <summary>
+    /// Gets the seed the last random draws came from, or null when nothing was drawn or no seed was recorded.
+    /// </summary>
+    /// <remarks>
+    /// With no seed set, a random one is drawn and kept here. Setting the seed to this value repeats the run. It is saved and loaded with the rest of the state.
+    /// </remarks>
+    public int? UsedSeed { get; private protected set; }
+
     /// <summary>Exposes canonical registered state for device-side checkpoints.</summary>
     public virtual IEnumerable<AiDotNet.Models.Parameters.ParameterChunk<T>> GetParameterStateChunks()
     {
@@ -56,6 +64,7 @@ public abstract partial class VAEModelBase<T> : IVAEModel<T>, IModelShape, ITrai
     /// <param name="state">The registry to declare into.</param>
     protected virtual void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
     {
+        AiDotNet.Helpers.FitSeed.Declare(state, nameof(UsedSeed), () => UsedSeed, seed => UsedSeed = seed);
     }
     /// <summary>Generated state declarations for fields declared across this model's hierarchy.</summary>
     /// <param name="state">The registry to declare into.</param>
@@ -458,12 +467,13 @@ public abstract partial class VAEModelBase<T> : IVAEModel<T>, IModelShape, ITrai
     /// <param name="seed">Optional random seed for reproducibility.</param>
     protected VAEModelBase(ILossFunction<T>? lossFunction = null, int? seed = null)
     {
-        _layerInitializationSeed = seed ?? LayerInitializationSeedScope.AmbientFallbackSeed;
+        // With no seed from anywhere, the autoencoder draws one and records it.
+        int usedSeed = AiDotNet.Helpers.FitSeed.Choose(seed ?? LayerInitializationSeedScope.AmbientFallbackSeed);
+        UsedSeed = usedSeed;
+        _layerInitializationSeed = usedSeed;
         LayerInitializationSeedScope.ResetForModelConstruction(_layerInitializationSeed);
         LossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
-        RandomGenerator = seed.HasValue
-            ? RandomHelper.CreateSeededRandom(seed.Value)
-            : RandomHelper.CreateSecureRandom();
+        RandomGenerator = RandomHelper.CreateSeededRandom(usedSeed);
     }
 
     #region IVAEModel<T> Implementation

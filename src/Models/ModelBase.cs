@@ -30,10 +30,18 @@ namespace AiDotNet.Models;
 /// only needs to implement its core prediction and training logic.
 /// </para>
 /// </remarks>
-public abstract partial class ModelBase<T, TInput, TOutput> : IFullModel<T, TInput, TOutput>,
+public abstract partial class ModelBase<T, TInput, TOutput> : IRecordsUsedSeed, IFullModel<T, TInput, TOutput>,
     IParameterizable<T, TInput, TOutput>, IFeatureAware, IGradientComputable<T, TInput, TOutput>,
     IParameterManifestProvider, IParameterChunkSource<T>
 {
+    /// <summary>
+    /// Gets the seed the last random draws came from, or null when nothing was drawn or no seed was recorded.
+    /// </summary>
+    /// <remarks>
+    /// With no seed set, a random one is drawn and kept here. Setting the seed to this value repeats the run. It is saved and loaded with the rest of the state.
+    /// </remarks>
+    public int? UsedSeed { get; private protected set; }
+
     /// <summary>Restores tensor-backed chunks on their device and retains custom-setter semantics.</summary>
     public virtual void SetParameterChunks(IEnumerable<Tensor<T>> chunks)
     {
@@ -172,6 +180,7 @@ public abstract partial class ModelBase<T, TInput, TOutput> : IFullModel<T, TInp
     /// </remarks>
     protected virtual void RegisterState(ModelStateRegistry<T> state)
     {
+        AiDotNet.Helpers.FitSeed.Declare(state, nameof(UsedSeed), () => UsedSeed, seed => UsedSeed = seed);
     }
 
     /// <summary>

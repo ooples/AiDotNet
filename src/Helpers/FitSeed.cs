@@ -23,10 +23,35 @@ internal static class FitSeed
         return RandomHelper.CreateSeededRandom(used);
     }
 
-    /// <summary>Saves and loads a recorded seed, which is null before the first fit.</summary>
+    /// <summary>
+    /// The seed of one named part of a run, such as "split" or "search/trial/5". It depends only on the run's seed and
+    /// the name, so adding, removing or reordering other parts does not change it.
+    /// </summary>
+    /// <remarks>
+    /// The values are part of what makes a saved seed repeatable: changing this function changes every seeded run.
+    /// The result is never negative, because <see cref="Random"/> gives a seed and its negative the same stream.
+    /// </remarks>
+    /// <param name="seed">The seed of the whole run.</param>
+    /// <param name="path">The part's stable name.</param>
+    public static int Derive(int seed, string path)
+    {
+        uint mixed = unchecked(((uint)seed * 0x9E3779B1u) ^ StableHash.Fnv1a(path));
+        mixed = unchecked((mixed ^ (mixed >> 16)) * 0x85EBCA6Bu);
+        mixed = unchecked((mixed ^ (mixed >> 13)) * 0xC2B2AE35u);
+        mixed ^= mixed >> 16;
+        return (int)(mixed & int.MaxValue);
+    }
+
+    /// <summary>
+    /// Saves and loads a recorded seed, which is null before the first fit. Loading a file written before seeds were
+    /// recorded sets it to null, so a model never reports its own fresh seed for weights it loaded.
+    /// </summary>
     public static void Declare<T>(ModelStateRegistry<T> state, string name, Func<int?> get, Action<int?> set)
-        => state.DeclareString(
+    {
+        state.DeclareString(
             name,
             () => get()?.ToString(CultureInfo.InvariantCulture),
             seed => set(seed is null ? null : int.Parse(seed, CultureInfo.InvariantCulture)));
+        state.ResetWhenAbsent(name, () => set(null));
+    }
 }

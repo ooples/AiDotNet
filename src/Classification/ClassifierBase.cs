@@ -30,8 +30,16 @@ namespace AiDotNet.Classification;
 /// functionality.
 /// </para>
 /// </remarks>
-public abstract partial class ClassifierBase<T> : IClassifier<T>, ISampleWeightedModel<T, Matrix<T>, Vector<T>>, IConfigurableModel<T>, IModelShape, IParameterManifestProvider, AiDotNet.Models.Parameters.IParameterChunkSource<T>, IDirectFitModel
+public abstract partial class ClassifierBase<T> : IRecordsUsedSeed, IClassifier<T>, IConfigurableModel<T>, IModelShape, IParameterManifestProvider, AiDotNet.Models.Parameters.IParameterChunkSource<T>, IDirectFitModel
 {
+    /// <summary>
+    /// Gets the seed the last random draws came from, or null when nothing was drawn or no seed was recorded.
+    /// </summary>
+    /// <remarks>
+    /// With no seed set, a random one is drawn and kept here. Setting the seed to this value repeats the run. It is saved and loaded with the rest of the state.
+    /// </remarks>
+    public int? UsedSeed { get; private protected set; }
+
     /// <inheritdoc/>
     public virtual bool FitsInTrain => true;
 
@@ -66,6 +74,7 @@ public abstract partial class ClassifierBase<T> : IClassifier<T>, ISampleWeighte
     /// <param name="state">The registry to declare into.</param>
     protected virtual void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
     {
+        AiDotNet.Helpers.FitSeed.Declare(state, nameof(UsedSeed), () => UsedSeed, seed => UsedSeed = seed);
     }
     /// <summary>Generated state declarations for fields declared across this model's hierarchy.</summary>
     /// <param name="state">The registry to declare into.</param>
@@ -240,32 +249,6 @@ public abstract partial class ClassifierBase<T> : IClassifier<T>, ISampleWeighte
     /// </remarks>
     public abstract void Train(Matrix<T> x, Vector<T> y);
 
-    /// <inheritdoc/>
-    public virtual bool SupportsSampleWeights => false;
-
-    /// <summary>
-    /// Gets whether negative sample weights are accepted. Override it where scikit-learn's counterpart accepts them.
-    /// </summary>
-    private protected virtual bool AllowsNegativeSampleWeights => false;
-
-    /// <inheritdoc/>
-    public void Train(Matrix<T> x, Vector<T> y, Vector<T> sampleWeights)
-    {
-        if (!SupportsSampleWeights) throw TrainingWeights.NotSupported(this);
-        TrainingWeights.Validate(sampleWeights, x.Rows, AllowsNegativeSampleWeights);
-        TrainWeighted(x, y, sampleWeights);
-    }
-
-    /// <summary>
-    /// Trains the model with optional sample weights. A model that supports them overrides this and
-    /// <see cref="SupportsSampleWeights"/>, and calls it with null from its unweighted training, so both are one fit.
-    /// </summary>
-    /// <param name="x">The input features matrix.</param>
-    /// <param name="y">The target values.</param>
-    /// <param name="sampleWeights">One checked weight per row, or null when every row weighs 1.</param>
-    protected virtual void TrainWeighted(Matrix<T> x, Vector<T> y, Vector<T>? sampleWeights)
-        => throw TrainingWeights.NotSupported(this);
-
     /// <summary>
     /// Predicts class labels for the given input data.
     /// </summary>
@@ -327,6 +310,56 @@ public abstract partial class ClassifierBase<T> : IClassifier<T>, ISampleWeighte
     }
 
     /// <summary>
+    /// Computes class weights for handling imbalanced datasets.
+    /// </summary>
+    /// <param name="y">The target labels vector.</param>
+    /// <returns>An array of weights for each class.</returns>
+    protected virtual double[] ComputeClassWeights(Vector<T> y)
+    {
+        if (Options.ClassWeights != null && Options.ClassWeights.Length == NumClasses)
+        {
+            return Options.ClassWeights;
+        }
+
+        if (!Options.UseClassWeights)
+        {
+            var uniformWeights = new double[NumClasses];
+            for (int i = 0; i < NumClasses; i++)
+            {
+                uniformWeights[i] = 1.0;
+            }
+            return uniformWeights;
+        }
+
+        // Count samples per class
+        // Unknown labels map to -1; shifting by one sends them to bin 0, which is dropped.
+        var classCounts = new int[NumClasses];
+        if (y.Length > 0)
+        {
+            var shifted = Engine.TensorAddScalar(GetClassIndexTensor(y), 1);
+            var binCounts = Engine.TensorBinCount(shifted, NumClasses + 1).ToArray();
+            Array.Copy(binCounts, 1, classCounts, 0, Math.Min(NumClasses, binCounts.Length - 1));
+        }
+
+        // Compute weights: n_samples / (n_classes * n_samples_per_class)
+        var weights = new double[NumClasses];
+        double nSamples = y.Length;
+        for (int i = 0; i < NumClasses; i++)
+        {
+            if (classCounts[i] > 0)
+            {
+                weights[i] = nSamples / ((double)NumClasses * classCounts[i]);
+            }
+            else
+            {
+                weights[i] = 1.0;
+            }
+        }
+
+        return weights;
+    }
+
+    /// <summary>
     /// Gets the class index for a given label value.
     /// </summary>
     /// <param name="label">The label value to look up.</param>
@@ -369,27 +402,21 @@ public abstract partial class ClassifierBase<T> : IClassifier<T>, ISampleWeighte
     /// </summary>
     /// <param name="labels">The label values to look up.</param>
     /// <returns>The class index of each label, or -1 where a label is not a known class.</returns>
-    private protected Tensor<int> GetClassIndexTensor(Vector<T> labels) => GetClassIndexTensor(labels, ClassLabels);
-
-    /// <summary>
-    /// The index of each label in <paramref name="classLabels"/> as a rank-1 tensor, -1 for labels it does not hold.
-    /// Training uses it to check its inputs before it replaces <see cref="ClassLabels"/>.
-    /// </summary>
-    private protected Tensor<int> GetClassIndexTensor(Vector<T> labels, Vector<T>? classLabels)
+    private protected Tensor<int> GetClassIndexTensor(Vector<T> labels)
     {
         int n = labels.Length;
         var result = new Tensor<int>(new[] { n });
         Engine.TensorFill(result, -1);
-        if (classLabels is null || classLabels.Length == 0 || n == 0)
+        if (ClassLabels is null || ClassLabels.Length == 0 || n == 0)
         {
             return result;
         }
 
         var engine = Engine;
-        var (sortedLabels, order) = engine.TensorSort(classLabels.AsTensor(), 0, false);
+        var (sortedLabels, order) = engine.TensorSort(ClassLabels.AsTensor(), 0, false);
         var query = labels.AsTensor();
         var position = engine.TensorClamp(
-            engine.TensorSearchSorted(sortedLabels, query, false), 0, classLabels.Length - 1);
+            engine.TensorSearchSorted(sortedLabels, query, false), 0, ClassLabels.Length - 1);
         var found = engine.TensorEq(engine.TensorGather(sortedLabels, position, 0), query);
         return engine.TensorWhere(found, engine.TensorGather(order, position, 0), result);
     }

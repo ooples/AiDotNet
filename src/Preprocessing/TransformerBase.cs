@@ -21,33 +21,24 @@ namespace AiDotNet.Preprocessing;
 ///
 /// When creating a new transformer, you extend this class and implement the abstract methods.
 /// </para>
-/// <para>
-/// A transformer is saved as all of its fields, private ones included, so a derived class needs no attribute for its
-/// fitted state to survive saving and loading. Loading restores the fields without running a constructor. Mark a field
-/// <see cref="JsonIgnoreAttribute"/> when the class works with that field left at its default, as for a cache or an engine
-/// reference. A file that lacks a field is refused, and so is saving a field that cannot be restored, such as a function.
-/// </para>
 /// </remarks>
 /// <typeparam name="T">The numeric type for calculations (e.g., float, double).</typeparam>
 /// <typeparam name="TInput">The input data type.</typeparam>
 /// <typeparam name="TOutput">The output data type after transformation.</typeparam>
-[JsonObject(MemberSerialization.Fields, ItemRequired = Required.AllowNull)]
-public abstract class TransformerBase<T, TInput, TOutput> : IDataTransformer<T, TInput, TOutput>
+public abstract class TransformerBase<T, TInput, TOutput> : IRecordsUsedSeed, IDataTransformer<T, TInput, TOutput>
 {
-    // Static, so that a transformer restored without its constructor has it too.
-    private static readonly INumericOperations<T> Operations = MathHelper.GetNumericOperations<T>();
-
-    // Named as the properties, which is how files written before all fields were saved call them.
-    [JsonProperty(nameof(IsFitted))]
-    private bool _isFitted;
-
-    [JsonProperty(nameof(ColumnIndices))]
-    private readonly int[]? _columnIndices;
+    /// <summary>
+    /// Gets the seed the last random draws came from, or null when nothing was drawn or no seed was recorded.
+    /// </summary>
+    /// <remarks>
+    /// With no seed set, a random one is drawn and kept here. Setting the seed to this value repeats the run.
+    /// </remarks>
+    public int? UsedSeed { get; private protected set; }
 
     /// <summary>
     /// Gets the numeric operations helper for type T.
     /// </summary>
-    protected INumericOperations<T> NumOps => Operations;
+    protected INumericOperations<T> NumOps { get; }
 
     /// <summary>
     /// Gets the computational engine for tensor operations.
@@ -57,16 +48,14 @@ public abstract class TransformerBase<T, TInput, TOutput> : IDataTransformer<T, 
     /// <summary>
     /// Gets whether this transformer has been fitted to data.
     /// </summary>
-    public bool IsFitted
-    {
-        get => _isFitted;
-        protected set => _isFitted = value;
-    }
+    [JsonProperty]
+    public bool IsFitted { get; protected set; }
 
     /// <summary>
     /// Gets the column indices this transformer operates on.
     /// </summary>
-    public int[]? ColumnIndices => _columnIndices;
+    [JsonProperty]
+    public int[]? ColumnIndices { get; }
 
     /// <summary>
     /// Gets whether this transformer supports inverse transformation.
@@ -79,7 +68,9 @@ public abstract class TransformerBase<T, TInput, TOutput> : IDataTransformer<T, 
     /// <param name="columnIndices">The column indices to operate on, or null for all columns.</param>
     protected TransformerBase(int[]? columnIndices = null)
     {
-        _columnIndices = columnIndices;
+        NumOps = MathHelper.GetNumericOperations<T>();
+        ColumnIndices = columnIndices;
+        IsFitted = false;
     }
 
     /// <summary>
