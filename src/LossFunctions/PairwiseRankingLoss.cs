@@ -278,9 +278,12 @@ public class PairwiseRankingLoss<T> : LossFunctionBase<T>
         }
 
         // Pair weights are a function of the targets alone: no gradient reaches them, but a compiled plan has to
-        // compute them again from every batch's targets.
-        var weights = Training.CompiledStepHostValue<T>.Compute("PairwiseRankingWeights", new[] { target }, new[] { n, n },
-            (values, result) => ComputePairWeights(values[0].ToVector().AsTensor()).AsSpan().CopyTo(result.AsWritableSpan()));
+        // compute them again from every batch's targets. The loss goes in as the owner, not as a captured object: a plan
+        // for a closure objective is refused when it holds an object it cannot compare.
+        var weights = Training.CompiledStepHostValue<T>.ComputeStateful("PairwiseRankingWeights", this, 0,
+            new[] { target }, new[] { n, n },
+            static (loss, _, values, result) => loss.ComputePairWeights(values[0].ToVector().AsTensor())
+                .AsSpan().CopyTo(result.AsWritableSpan()));
 
         var onesRow = Tensor<T>.CreateDefault(new[] { 1, n }, NumOps.One);
         var onesCol = Tensor<T>.CreateDefault(new[] { n, 1 }, NumOps.One);

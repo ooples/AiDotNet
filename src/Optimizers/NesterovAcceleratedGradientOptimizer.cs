@@ -195,6 +195,7 @@ public partial class NesterovAcceleratedGradientOptimizer<T, TInput, TOutput> : 
 
             foreach (var (xBatch, yBatch, batchIndices) in batcher.GetBatches())
             {
+                if (TryModelOwnStep(currentSolution, xBatch, yBatch)) continue;   // the network's own objective, if it has one
                 // The step itself looks ahead: the parameters it returns are already the lookahead point.
                 var gradient = CalculateGradient(currentSolution, xBatch, yBatch);
                 currentSolution = UpdateSolution(currentSolution, gradient);
@@ -246,6 +247,8 @@ public partial class NesterovAcceleratedGradientOptimizer<T, TInput, TOutput> : 
 
         return StepJoinedSolution(currentSolution, velocity);
     }
+
+    private protected override bool CanStepOwnObjective => true;
 
     // Per-parameter velocity for tape-based NAG training
     private readonly ConcurrentDictionary<Tensor<T>, Tensor<T>> _tapeVelocity = new(TensorReferenceComparer<Tensor<T>>.Instance);

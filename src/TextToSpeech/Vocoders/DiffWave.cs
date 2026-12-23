@@ -99,8 +99,6 @@ public partial class DiffWave<T> : DiffusionVocoderBase<T>
         var o = PaperOptions;
         if (!Enum.IsDefined(typeof(DiffWaveConditioner), o.Conditioner))
             throw new ArgumentException("DiffWave requires a published mel, unconditional or discrete-label task.", nameof(o.Conditioner));
-        if (o.DropoutRate != 0.0)
-            throw new ArgumentException("DiffWave's published residual network has no dropout; DropoutRate must be zero.", nameof(o.DropoutRate));
         if (o.Conditioner == DiffWaveConditioner.MelSpectrogram &&
             (o.UpsampleStrides.Length < 1 || o.UpsampleStrides.Any(s => s < 2 || s % 2 != 0)))
             throw new ArgumentException("The mel conditioner's transposed-convolution strides must be positive and even.", nameof(o.UpsampleStrides));
@@ -110,10 +108,12 @@ public partial class DiffWave<T> : DiffusionVocoderBase<T>
             throw new ArgumentException("A discrete label count requires DiffWave's class-conditioned task.", nameof(o.NumClasses));
         if (o.Conditioner != DiffWaveConditioner.MelSpectrogram && o.UtteranceSamples <= 0)
             throw new ArgumentException("A DiffWave without a spectrogram needs UtteranceSamples, the length it generates.");
-        _network = new DiffWaveNetwork<T>(Engine, AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(InitializationSeed + 7),
-            o.MelChannels, o.ResChannels, o.NumResLayers, o.DilationCycle, o.NoiseSchedule.Length, o.UpsampleStrides,
-            melConditioned: o.Conditioner == DiffWaveConditioner.MelSpectrogram,
-            labelClasses: o.Conditioner == DiffWaveConditioner.ClassLabel ? o.NumClasses : 0);
+        // Weights without the reference's Kaiming draw (biases, the step encoder, the upsampler) follow the same seeds.
+        _network = VocoderOps.Seeded(AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(InitializationSeed + 13), () =>
+            new DiffWaveNetwork<T>(Engine, AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(InitializationSeed + 7),
+                o.MelChannels, o.ResChannels, o.NumResLayers, o.DilationCycle, o.NoiseSchedule.Length, o.UpsampleStrides,
+                melConditioned: o.Conditioner == DiffWaveConditioner.MelSpectrogram,
+                labelClasses: o.Conditioner == DiffWaveConditioner.ClassLabel ? o.NumClasses : 0));
         _features = new CenteredLogMel<T>(Engine, o.SampleRate, o.FftSize, o.HopSize, o.WindowSize, o.MelChannels, o.MelMinFrequency,
             o.SampleRate / 2.0, 1e-5, htkScale: true, normalizedWindow: true);
         return _network.Layers;

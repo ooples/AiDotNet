@@ -40,7 +40,7 @@ namespace AiDotNet.NeuralNetworks;
 public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNetworkModel<T>, IInterpretableModel<T>, IInputGradientComputable<T>, IConfigurableModel<T>, IModelShape, IDisposable,
     IStreamingModelSerializer,
     IParameterizable<T, Tensor<T>, Tensor<T>>, IFeatureAware, IGradientComputable<T, Tensor<T>, Tensor<T>>,
-    ISupportsLossFunction<T>, AiDotNet.Models.Parameters.IParameterManifestProvider,
+    IOwnTrainingSetup<T>, ISupportsLossFunction<T>, AiDotNet.Models.Parameters.IParameterManifestProvider,
     AiDotNet.Models.Parameters.IParameterLayoutSource,
     AiDotNet.Models.Parameters.IParameterChunkSource<T>,
     AiDotNet.Models.Parameters.IParameterMaterializationSource,
@@ -7947,7 +7947,8 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// </remarks>
     protected virtual Tensor<T> PredictCore(Tensor<T> input)
     {
-        using var _ = new NoGradScope<T>();
+        // PredictWithGradients needs this forward on the tape.
+        using NoGradScope<T>? _ = t_differentiablePredict ? null : new NoGradScope<T>();
 
         // Predict means inference. Temporarily flip the network into eval
         // mode so stateful layers (Dropout, BatchNorm batch-stats vs running-
@@ -9391,8 +9392,8 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         T? learningRate,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizerOverride)
     {
-        if (_externalStepOptimizer is not null)
-            return _externalStepOptimizer;
+        if (TakeExternalStepOptimizer() is { } external)
+            return external;
         if (BaseTrainOptimizerTakesPrecedence && _baseTrainOptimizer is { } preferred)
             return preferred;
         if (optimizerOverride is not null)
@@ -9980,7 +9981,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     {
         if (_distributedCoordinator is not { } distCoord) return;
 
-        var configuredOptimizer = _externalStepOptimizer
+        var configuredOptimizer = TakeExternalStepOptimizer()
             ?? (BaseTrainOptimizerTakesPrecedence
                 ? _baseTrainOptimizer
                 : optimizerOverride ?? TrainingOptimizer ?? _baseTrainOptimizer);
@@ -16265,7 +16266,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     protected bool TryTrainDeclaredObjectives(Tensor<T> input, Tensor<T> target)
         => TryTrainDeclaredObjectives(input, target, runStandardStep: false);
 
-    private bool TryTrainDeclaredObjectives(Tensor<T> input, Tensor<T> target, bool runStandardStep, bool runLearningRule = true)
+    private bool TryTrainDeclaredObjectives(Tensor<T> input, Tensor<T> target, bool runStandardStep)
     {
         bool wasTraining = IsTrainingMode;
         SetTrainingMode(true);
@@ -16278,7 +16279,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                 stepArena.Dispose();
                 stepArena = null;
                 if (!runStandardStep)
-                    return runLearningRule && TryRunLearningRule(input, target);
+                    return TryRunLearningRule(input, target);
 
                 RunWithOptimizerStepHooks(() =>
                 {
@@ -16293,7 +16294,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                 Guard.NotNull(objective);
                 var owner = objective.Network ?? this;
                 T loss = default!;
-                // The caller's optimizer (TryTrainStepWithOptimizer) outranks every configured one on this network; an
+                // The caller's optimizer (TrainStepWithOptimizer) outranks every configured one on this network; an
                 // objective another network owns (a GAN's generator and discriminator) resolves its optimizer on that
                 // owner, so the override is scoped there too for the objective's step, and restored after it.
                 var ownerPrevious = owner._externalStepOptimizer;
@@ -16305,7 +16306,11 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                 }
                 finally
                 {
-                    if (scopeOwner) owner._externalStepOptimizer = ownerPrevious;
+                    if (scopeOwner)
+                    {
+                        owner._externalStepOptimizer = ownerPrevious;
+                        _externalStepOptimizerTaken |= owner._externalStepOptimizerTaken;
+                    }
                     objective.AfterStep?.Invoke();
                 }
 
@@ -16551,7 +16556,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// <summary>
     /// One training step with every preparation <see cref="Train(Tensor{T}, Tensor{T})"/> applies: batch-dim
     /// promotion, LSUV init, the micro-batch gate, and the GPU-transient and OOM retries. Shared by Train and the
-    /// facade's model step (<see cref="TryTrainStepWithOptimizer"/>) so the two cannot drift apart.
+    /// facade's model step (<see cref="TrainStepWithOptimizer"/>) so the two cannot drift apart.
     /// </summary>
     /// <param name="input">The training input.</param>
     /// <param name="expectedOutput">The training target.</param>
@@ -16650,8 +16655,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         // 8c/16 GB runner. This is gradient-EQUIVALENT to the full-batch step (verified by the Issue1296
         // accumulation test) EXCEPT for cross-batch normalization (BatchNorm computes per-chunk batch
         // statistics), so it is gated to models without a BatchNorm layer. AIDOTNET_MICROBATCH=0 disables.
-        // The accumulation path steps the network's own optimizer, so an override never reaches it
-        // (TryTrainStepWithOptimizer declines those batches before getting here).
+        // The accumulation path resolves its optimizer itself, so an override never reaches it.
         if (optimizerOverride is null && ShouldMicroBatch(input))
         {
             _reuseHooksForMicroBatch = true;
@@ -16705,7 +16709,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             }
             else
             {
-                TrainByLayerRules(input, optimizerOverride ?? GetOrCreateBaseOptimizer());
+                TrainByLayerRules(input, ResolveCustomStepOptimizer(optimizerOverride));
             }
         }
         finally
@@ -18329,7 +18333,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     // The optimizer a custom step trains with: an explicitly configured one wins over the one the model passes in.
     private protected IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> ResolveCustomStepOptimizer(
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer)
-        => NoteSteppingNetwork(_externalStepOptimizer
+        => NoteSteppingNetwork(TakeExternalStepOptimizer()
             ?? (BaseTrainOptimizerTakesPrecedence
                 ? _baseTrainOptimizer
                 : optimizer ?? TrainingOptimizer ?? _baseTrainOptimizer)
@@ -18679,7 +18683,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         // TrainWithTape(input, expected, _optimizer), so before this an explicitly configured optimizer was silently
         // ignored on all of them; the PyTorch parity MLP asked for AdamW and trained FeedForwardNeuralNetwork's
         // AMSGrad-Adam default instead (a step-1 check cannot tell them apart).
-        var configuredOptimizer = _externalStepOptimizer
+        var configuredOptimizer = TakeExternalStepOptimizer()
             ?? (BaseTrainOptimizerTakesPrecedence
                 ? _baseTrainOptimizer
                 : optimizer ?? TrainingOptimizer ?? _baseTrainOptimizer);
@@ -21386,7 +21390,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
 
             return StepOnSharedTape(
                 () => StagedObjective(input, CheckedLoss) ?? CheckedLoss(GuardedTrainingForward(input)),
-                optimizer ?? GetOrCreateBaseOptimizer(),
+                ResolveCustomStepOptimizer(optimizer),
                 input,
                 input,
                 (inp, _) => GuardedTrainingForward(inp),
@@ -21568,7 +21572,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                 return total;
             }
             using var stepArena = AiDotNet.Tensors.Helpers.TensorArena.Create();
-            return StepOnSharedTape(Sum, optimizer ?? GetOrCreateBaseOptimizer(), input, expected,
+            return StepOnSharedTape(Sum, ResolveCustomStepOptimizer(optimizer), input, expected,
                 (_, _) => Sum(), (value, _) => value, clipCustomObjective: true, objectiveTerms: terms);
         }
         finally
@@ -21772,7 +21776,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             using var stepArena = AiDotNet.Tensors.Helpers.TensorArena.Create();
             return StepOnSharedTape(
                 () => RecomputeObjective(input, expected),
-                optimizer ?? GetOrCreateBaseOptimizer(),
+                ResolveCustomStepOptimizer(optimizer),
                 input,
                 expected,
                 RecomputeObjective,
@@ -21840,7 +21844,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         // while TrainWithTape would still update them — divergent semantics
         // between the two training entry points.
         var trainableParams = CollectModelTrainableTensors();
-        var opt = optimizer ?? GetOrCreateBaseOptimizer();
+        var opt = ResolveCustomStepOptimizer(optimizer);
 
         if (_distributedCoordinator is { } precompDistCoord)
         {
@@ -22459,87 +22463,157 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     }
 
     /// <summary>
-    /// One training step with the GIVEN optimizer - the facade's model step (GradientBasedOptimizerBase.TryModelOwnStep).
-    /// Goes through the same preparation as <see cref="Train(Tensor{T}, Tensor{T})"/> (batch-dim promotion, LSUV init,
-    /// retries), so a facade step and a Train call see identical layer ranks. Needed because Train cannot be trusted to
-    /// use a supplied optimizer: NeuralNetwork.Train passes its own constructor-time optimizer, so a model step through
-    /// Train trained with AMSGrad at 5e-4 instead of the configured optimizer.
+    /// One training step on this batch with <paramref name="optimizer"/> as the optimizer: exactly what
+    /// <see cref="Train(Tensor{T}, Tensor{T})"/> does, with the caller's optimizer in place of the network's own.
     /// </summary>
-    /// <param name="input">The training input.</param>
-    /// <param name="expectedOutput">The training target.</param>
-    /// <param name="optimizer">The optimizer to step with.</param>
-    /// <param name="declineReason">Why the step was not taken, or null when it was.</param>
-    /// <returns>
-    /// False, changing nothing, when this network's Train is not the generic tape step (a subclass with its own
-    /// training logic, whose step would not be the objective the optimizer's flat path trains), or when the batch
-    /// would take the micro-batch accumulation path, which steps the network's own optimizer.
-    /// </returns>
-    internal bool TryTrainStepWithOptimizer(
-        Tensor<T> input,
-        Tensor<T> expectedOutput,
-        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> optimizer,
-        out string? declineReason)
+    /// <remarks>
+    /// An optimizer driving <c>Optimize</c> over this network trains it here, so a model's own learning rule, declared
+    /// objectives, target preparation, hooks and steps per batch are the ones <c>Train</c> uses. A second copy of that
+    /// sequence used to live here, and what it lacked was silently replaced by the plain prediction error.
+    /// </remarks>
+    /// <param name="input">The batch's input.</param>
+    /// <param name="expectedOutput">The batch's target.</param>
+    /// <param name="optimizer">The optimizer that takes the step, ahead of the network's own (even one installed through
+    /// <see cref="SetBaseTrainOptimizer"/>, as Transformer installs its default).</param>
+    internal void TrainStepWithOptimizer(
+        Tensor<T> input, Tensor<T> expectedOutput, IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> optimizer)
     {
-        if (!HasGenericTrain())
-        {
-            declineReason = "network " + GetType().Name + " overrides Train with its own training logic";
-            return false;
-        }
-
-        var (batchedInput, _) = NormalizeBatchDim(input, expectedOutput);
-        if (ShouldMicroBatch(batchedInput))
-        {
-            declineReason = "batch takes the micro-batch accumulation path, which steps the network's own optimizer";
-            return false;
-        }
-
-        declineReason = null;
-        _hasBeenTrained = true;
-        // The caller's optimizer takes this step, ahead of the network's own (even one installed through
-        // SetBaseTrainOptimizer, as Transformer installs its default): an optimizer driving Optimize over this network
-        // otherwise had its learning rate and moments silently replaced by the network's default (#1380).
+        Guard.NotNull(optimizer);
         var previous = _externalStepOptimizer;
         _externalStepOptimizer = optimizer;
+        _externalStepOptimizerTaken = false;
         try
         {
-            // A model that declares its own objectives (word2vec's window pairs, GloVe's co-occurrence regression, a
-            // graph model's adjacency step) trains on them here as in Train, with the caller's optimizer taking each
-            // step: the standard prediction-versus-target step is not that model's objective.
-            // A model's internal objective over its own target layout (a panoptic target's instance planes) is a gradient
-            // step too, so it takes this one with the caller's optimizer; the standard step cannot read that layout.
-            if (!TryTrainDeclaredObjectives(input, expectedOutput, runStandardStep: false, runLearningRule: false))
-                RunWithOptimizerStepHooks(() =>
-                {
-                    if (!TryApplyInternalLearningRule(input, expectedOutput)) RunTrainStep(input, expectedOutput, optimizer);
-                });
+            Train(input, expectedOutput);
         }
         finally
         {
             _externalStepOptimizer = previous;
         }
-        return true;
+
+        if (_externalStepOptimizerTaken || _reportedUnusedOptimizer) return;
+        _reportedUnusedOptimizer = true;
+        System.Diagnostics.Trace.TraceWarning(
+            $"{GetType().Name} trains with a rule of its own that does not use the configured {optimizer.GetType().Name}: "
+            + "its learning rate and other settings have no effect. Set them in the model's options or constructor.");
     }
 
-    // The optimizer of the step TryTrainStepWithOptimizer is taking, which outranks every configured one; null otherwise.
-    private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _externalStepOptimizer;
+    // Whether this type overrides DefineTrainingObjectives. The override may still return null for a configuration.
+    private bool DeclaresTrainingObjectives()
+        => _declaresTrainingObjectives ??= IsOverridden(
+            new Func<Tensor<T>, Tensor<T>, IReadOnlyList<Training.TrainingObjective<T>>?>(DefineTrainingObjectives));
 
-    /// <summary>Cached result of the per-type reflection in <see cref="HasGenericTrain"/>; null until first asked.</summary>
-    private bool? _hasGenericTrain;
+    private bool? _declaresTrainingObjectives;
+
+    private static bool IsOverridden(Delegate method)
+        => method.Method.DeclaringType is not { IsGenericType: true } declaring
+            || declaring.GetGenericTypeDefinition() != typeof(NeuralNetworkBase<>);
 
     /// <summary>
-    /// Whether this network's <c>Train(Tensor, Tensor)</c> is the generic tape step declared by
-    /// <see cref="NeuralNetworkBase{T}"/> or <see cref="NeuralNetwork{T}"/>. Reflected once per instance, not per step.
+    /// Whether <see cref="TryApplyLearningRule"/> takes the step for this batch instead of the standard gradient step.
+    /// A model whose rule steps aside in some configurations overrides this with the same condition.
     /// </summary>
-    private bool HasGenericTrain()
+    private protected virtual bool LearningRuleTakesStep(Tensor<T> input, Tensor<T> target)
+        => _hasLearningRule ??= IsOverridden(new Func<Tensor<T>, Tensor<T>, bool>(TryApplyLearningRule));
+
+    private bool? _hasLearningRule;
+
+    /// <summary>
+    /// Whether an overridden <see cref="Train(Tensor{T}, Tensor{T})"/> takes, for a batch without declared objectives, a
+    /// step other than the standard one: a CRF likelihood, a vocoder's adversarial steps, another alignment of the labels.
+    /// Every class that overrides <c>Train</c> with such a step overrides this too.
+    /// </summary>
+    private protected virtual bool TrainTakesOwnStep(Tensor<T> input, Tensor<T> target) => false;
+
+    /// <summary>
+    /// Whether what this model does before or after a training step (<see cref="OnTrainingStepStarting"/>,
+    /// <see cref="OnTrainingStepEnded"/>) changes what it learns: teacher forcing, a noise draw, an average of the weights.
+    /// </summary>
+    private protected virtual bool StepHooksChangeTraining => false;
+
+    /// <summary>
+    /// Whether some batch may train on something other than the standard prediction error: a learning rule, declared
+    /// objectives, an overridden <c>Train</c>, or work around the step that changes it. Never draws randomness, unlike
+    /// <see cref="DescribeOwnTrainingStep"/>, so an optimizer can ask it at every batch.
+    /// </summary>
+    internal bool MayTrainOwnObjective => _mayTrainOwnObjective ??=
+        DeclaresTrainingObjectives() || StepHooksChangeTraining || OptimizerStepsPerTrainCall > 1
+        || IsOverridden(new Func<Tensor<T>, Tensor<T>, bool>(TryApplyLearningRule))
+        || IsOverridden(new Func<Tensor<T>, Tensor<T>, bool>(TrainTakesOwnStep));
+
+    private bool? _mayTrainOwnObjective;
+
+    /// <summary>
+    /// What this model trains with on this batch instead of one step on the standard prediction error, as the end of a
+    /// sentence about it, or null when that step is the model's own.
+    /// </summary>
+    internal string? DescribeOwnTrainingStep(Tensor<T> input, Tensor<T> target)
     {
-        if (_hasGenericTrain is bool known) return known;
-        var train = GetType().GetMethod(nameof(Train), new[] { typeof(Tensor<T>), typeof(Tensor<T>) });
-        var declaring = train?.DeclaringType;
-        bool generic = declaring is not null && declaring.IsGenericType
-            && (declaring.GetGenericTypeDefinition() == typeof(NeuralNetworkBase<>)
-                || declaring.GetGenericTypeDefinition() == typeof(NeuralNetwork<>));
-        _hasGenericTrain = generic;
-        return generic;
+        if (LearningRuleTakesStep(input, target)) return "trains with a learning rule of its own";
+        if (TrainTakesOwnStep(input, target)) return "trains with a step of its own";
+        if (OptimizerStepsPerTrainCall > 1) return $"takes {OptimizerStepsPerTrainCall} steps per batch";
+        if (StepHooksChangeTraining) return "draws or prepares part of its training for each step";
+        return HasDeclaredObjectives(input, target) ? "trains on an objective of its own" : null;
+    }
+
+    /// <summary>
+    /// Why this batch must not take a step on the standard prediction error, or null when that is this model's step. A
+    /// model that has its own training objective would learn something else than its method says, and nothing would show it.
+    /// </summary>
+    /// <param name="input">The batch's input.</param>
+    /// <param name="target">The batch's target.</param>
+    /// <param name="setting">What leads to the standard step, for the message.</param>
+    internal string? DescribeIgnoredObjective(Tensor<T> input, Tensor<T> target, string setting)
+        => DescribeOwnTrainingStep(input, target) is not { } own ? null
+            : $"{GetType().Name} {own}, which cannot be trained with this setting: {setting}. It would be left out without a "
+                + "sign, so training stops before the first step. What works: an optimizer that takes the model's own step "
+                + "(Adam, AdamW, SGD, ASGD, RMSProp and most others) without gradient accumulation; or calling "
+                + $"{GetType().Name}.Train(input, target) in your own loop.";
+
+    // Whether DefineTrainingObjectives returns objectives for this batch, asked in the state in which a step asks it.
+    private bool HasDeclaredObjectives(Tensor<T> input, Tensor<T> target)
+    {
+        if (!DeclaresTrainingObjectives()) return false;
+        bool wasTraining = IsTrainingMode;
+        SetTrainingMode(true);
+        try
+        {
+            OnTrainingStepStarting(input, target);
+            try
+            {
+                return DefineTrainingObjectives(input, target) is not null;
+            }
+            finally
+            {
+                OnTrainingStepEnded(false);
+            }
+        }
+        finally
+        {
+            SetTrainingMode(wasTraining);
+        }
+    }
+
+    // The optimizer of the step TrainStepWithOptimizer is taking, which outranks every configured one; null otherwise.
+    private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _externalStepOptimizer;
+
+    // Whether the step in progress resolved _externalStepOptimizer. A Hebbian or closed-form rule never does, nor does a
+    // model whose networks each keep the optimizer it was constructed with.
+    private bool _externalStepOptimizerTaken;
+
+    private bool _reportedUnusedOptimizer;
+
+    /// <summary>
+    /// The optimizer a caller configured for this step, or null when the model's own recipe takes it. For a rule that
+    /// builds its own parameter groups and optimizer, and so cannot use <see cref="ResolveCustomStepOptimizer"/>.
+    /// </summary>
+    private protected IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? ConfiguredStepOptimizer
+        => TakeExternalStepOptimizer() ?? (BaseTrainOptimizerTakesPrecedence ? _baseTrainOptimizer : null);
+
+    private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? TakeExternalStepOptimizer()
+    {
+        _externalStepOptimizerTaken |= _externalStepOptimizer is not null;
+        return _externalStepOptimizer;
     }
 
     /// <summary>
@@ -22604,6 +22678,79 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         ?? (BaseTrainOptimizerTakesPrecedence
             ? _baseTrainOptimizer
             : TrainingOptimizer ?? _baseTrainOptimizer);
+
+    /// <summary>
+    /// The optimizer <see cref="Train(Tensor{T}, Tensor{T})"/> steps with, created now if the network creates it lazily:
+    /// an explicitly configured one, else the model's own, else the network default. For a network that steps several
+    /// itself, such as a GAN's generator and discriminator, the first of them, whose options declare its epochs.
+    /// </summary>
+    internal IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> ResolveTrainingOptimizer()
+        => FirstOfSeveralOwnOptimizers() ?? GetOrCreateBaseOptimizer();
+
+    private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? FirstOfSeveralOwnOptimizers()
+    {
+        if (BaseTrainOptimizerTakesPrecedence || TrainingOptimizer is not null) return null;
+        var own = GetOwnedOptimizerPlan(GetType()).Optimizers
+            .Where(field => field.DeclaringType != typeof(NeuralNetworkBase<T>))
+            .Select(field => field.GetValue(this))
+            .OfType<IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>>()
+            .Distinct()
+            .ToArray();
+        return own.Length > 1 ? own[0] : null;
+    }
+
+    /// <summary>
+    /// Ends an epoch of a loop that calls <see cref="Train(Tensor{T}, Tensor{T})"/> itself, so the learning-rate
+    /// schedule of every optimizer that steps this network advances once when it steps per epoch: a GAN steps its
+    /// generator and its discriminator with one each.
+    /// </summary>
+    /// <param name="epochLoss">The epoch's loss, which a metric-driven schedule (reduce on plateau) reads.</param>
+    /// <remarks>
+    /// Call it once per epoch, after the last batch. A loop inside an optimizer's own <c>Optimize</c> must not: it ends
+    /// its epochs itself.
+    /// </remarks>
+    internal void EndTrainingEpoch(T epochLoss)
+    {
+        var active = Unwrap(ActiveStepOptimizer);
+        double metric = NumOps.ToDouble(epochLoss);
+        var ended = NewReferenceSet();
+        End(active);
+        VisitOwnedOptimizers(End, network => { }, NewReferenceSet(), NewReferenceSet());
+
+        void End(object? owned)
+        {
+            // An optimizer that never stepped trains nothing, such as a default a configured one replaced.
+            if (Unwrap(owned) is GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>> optimizer
+                && (optimizer.CurrentStep > 0 || ReferenceEquals(optimizer, active))
+                && ended.Add(optimizer))
+            {
+                optimizer.OnEpochEnd(metric);
+            }
+        }
+
+        static object? Unwrap(object? optimizer)
+        {
+            while (optimizer is AiDotNet.DistributedTraining.IShardedOptimizer<T, Tensor<T>, Tensor<T>> sharded)
+                optimizer = sharded.WrappedOptimizer;
+            return optimizer;
+        }
+    }
+
+    // An optimizer configured for the base training step (in the model's constructor, or by an owner such as a GAN)
+    // is the model's choice as much as one its Train override passes.
+    bool IOwnTrainingSetup<T>.DeclaresTrainingOptimizer
+        => TrainingOptimizer is not null || FirstOfSeveralOwnOptimizers() is not null || BaseTrainOptimizerTakesPrecedence;
+
+    // A GAN's loss against the discriminator, or its samples against a target, does not rank its epochs.
+    bool IOwnTrainingSetup<T>.HasValidationScore
+        => !GetType().GetCustomAttributes(typeof(AiDotNet.Attributes.ModelCategoryAttribute), inherit: true)
+            .Cast<AiDotNet.Attributes.ModelCategoryAttribute>()
+            .Any(attribute => attribute.Category == AiDotNet.Enums.ModelCategory.GAN);
+
+    IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> IOwnTrainingSetup<T>.ResolveTrainingOptimizer()
+        => ResolveTrainingOptimizer();
+
+    void IOwnTrainingSetup<T>.EndTrainingEpoch(T epochLoss) => EndTrainingEpoch(epochLoss);
 
     protected virtual IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> GetOrCreateBaseOptimizer()
     {
@@ -23082,37 +23229,50 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         var resetOptimizers = NewReferenceSet();
         if (_baseTrainOptimizer is not null) resetOptimizers.Add(_baseTrainOptimizer);
 
-        ResetOwnedOptimizerState(resetOptimizers, NewReferenceSet());
+        VisitOwnedOptimizers(
+            optimizer => optimizer.Reset(),
+            // Clear the FUSED flags for every model the walk reaches, not just the root. Resetting an
+            // optimizer while its model still believes its compiled plan is committed leaves exactly the
+            // divergence ResetBaseTrainOptimizerState documents above: Adam/AdamW/SGD moments live INSIDE
+            // the compiled plan, so a nested model whose fused session stays committed carries the
+            // previous trajectory's moments into the next run even though its optimizer object was Reset.
+            // Idempotent, so re-clearing the root's flags here costs nothing.
+            //
+            // Compiled training state is kept per model, so each model the walk reaches drops its own plan
+            // (and the moments inside it); invalidating only the root would leave nested models' plans alive.
+            network =>
+            {
+                Training.CompiledTapeTrainingStep<T>.Invalidate(network);
+                network.RestartFusedSessions(disabled: network.FusedSession.IsDisabled);
+            },
+            resetOptimizers,
+            NewReferenceSet());
     }
 
     /// <summary>
-    /// Resets every optimizer reachable from this instance's fields, following collections and
+    /// Visits every optimizer reachable from this instance's fields, following collections and
     /// nested sub-networks.
     /// </summary>
-    /// <param name="resetOptimizers">Optimizers already Reset on this walk; each is Reset once.</param>
+    /// <param name="onOptimizer">Called once per optimizer.</param>
+    /// <param name="onNetwork">Called once per network, this one included, before its optimizers.</param>
+    /// <param name="visitedOptimizers">Optimizers already visited; each is visited once.</param>
     /// <param name="visitedModels">Models already walked, so a cycle terminates.</param>
-    private void ResetOwnedOptimizerState(HashSet<object> resetOptimizers, HashSet<object> visitedModels)
+    private void VisitOwnedOptimizers(
+        Action<IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>> onOptimizer,
+        Action<NeuralNetworkBase<T>> onNetwork,
+        HashSet<object> visitedOptimizers,
+        HashSet<object> visitedModels)
     {
         // A sub-network can hold a reference back to its parent, or two parents can share one child.
         // Without this the first case is infinite and the second is duplicated work.
         if (!visitedModels.Add(this)) return;
 
-        // Clear the FUSED flags for every model the walk reaches, not just the root. Resetting an
-        // optimizer while its model still believes its compiled plan is committed leaves exactly the
-        // divergence ResetBaseTrainOptimizerState documents above: Adam/AdamW/SGD moments live INSIDE
-        // the compiled plan, so a nested model whose fused session stays committed carries the
-        // previous trajectory's moments into the next run even though its optimizer object was Reset.
-        // Idempotent, so re-clearing the root's flags here costs nothing.
-        //
-        // Compiled training state is kept per model, so each model the walk reaches drops its own plan
-        // (and the moments inside it); invalidating only the root would leave nested models' plans alive.
-        Training.CompiledTapeTrainingStep<T>.Invalidate(this);
-        RestartFusedSessions(disabled: FusedSession.IsDisabled);
+        onNetwork(this);
 
         var plan = GetOwnedOptimizerPlan(GetType());
 
         foreach (var field in plan.Optimizers)
-            ResetIfOptimizer(field.GetValue(this), resetOptimizers);
+            VisitIfOptimizer(field.GetValue(this));
 
         // A field typed as a COLLECTION of optimizers is not assignable to the optimizer interface,
         // so the direct scan skipped it entirely. DomainDecompositionPINN keeps its per-subdomain
@@ -23121,7 +23281,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         // fix, on the models that hold the most optimizer state.
         foreach (var field in plan.OptimizerSequences)
             foreach (var item in EnumerateOwned(field.GetValue(this)))
-                ResetIfOptimizer(item, resetOptimizers);
+                VisitIfOptimizer(item);
 
         // Same gap one level down: a model that delegates training to sub-networks owns their
         // optimizer state transitively, and "every optimizer this instance already holds" has to mean
@@ -23129,11 +23289,17 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         foreach (var nested in plan.Models
                      .Select(field => field.GetValue(this))
                      .OfType<NeuralNetworkBase<T>>())
-            nested.ResetOwnedOptimizerState(resetOptimizers, visitedModels);
+            nested.VisitOwnedOptimizers(onOptimizer, onNetwork, visitedOptimizers, visitedModels);
 
         foreach (var field in plan.ModelSequences)
             foreach (var nested in EnumerateOwned(field.GetValue(this)).OfType<NeuralNetworkBase<T>>())
-                nested.ResetOwnedOptimizerState(resetOptimizers, visitedModels);
+                nested.VisitOwnedOptimizers(onOptimizer, onNetwork, visitedOptimizers, visitedModels);
+
+        void VisitIfOptimizer(object? value)
+        {
+            if (value is IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> owned && visitedOptimizers.Add(owned))
+                onOptimizer(owned);
+        }
     }
 
     /// <summary>
@@ -23159,12 +23325,6 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
 
         var valueProperty = pairType.GetProperty(nameof(KeyValuePair<object, object>.Value));
         return sequence.Cast<object>().Select(pair => (valueProperty ?? throw new InvalidOperationException("valueProperty is null where it is required.")).GetValue(pair));
-    }
-
-    private static void ResetIfOptimizer(object? value, HashSet<object> resetOptimizers)
-    {
-        if (value is IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> owned && resetOptimizers.Add(owned))
-            owned.Reset();
     }
 
     /// <summary>
@@ -24434,6 +24594,15 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         // observed while the destination graph was materialized. Derived CPU weight packs and
         // resident GPU buffers must never survive a bulk restore.
         InvalidateWeightCachesAfterSuccessfulWeightUpdate();
+        OnDeserialized();
+    }
+
+    /// <summary>
+    /// Runs after a saved model was loaded into this one. Override it to drop training state that belongs to the weights this
+    /// model had before. Unlike <see cref="OnParametersRestored"/>, it does not run when an optimizer writes weights.
+    /// </summary>
+    private protected virtual void OnDeserialized()
+    {
     }
 
     /// <summary>

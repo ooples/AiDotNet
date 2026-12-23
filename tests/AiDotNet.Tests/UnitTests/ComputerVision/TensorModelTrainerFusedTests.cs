@@ -366,4 +366,62 @@ public class TensorModelTrainerFusedTests
         for (int i = 0; i < uncompiled.Length; i++)
             Assert.True(Math.Abs(uncompiled[i] - compiled[i]) <= 1e-10, $"weight {i}: uncompiled {uncompiled[i]}, compiled {compiled[i]}");
     }
+
+    /// <summary>
+    /// A step that trains on its own objective with the ranking loss runs compiled and reads each batch's targets.
+    /// </summary>
+    [Theory(Timeout = 120000)]
+    [InlineData(0.0)]
+    [InlineData(1.0)]
+    public async Task RankingObjective_TrainsLikeUncompiled(double tailWeightPower)
+    {
+        await Task.Yield();
+        const int Steps = 5;
+        (double[] Weights, long CompiledSteps) RunSteps(bool compile)
+        {
+            var original = TensorCodecOptions.Current;
+            try
+            {
+                TensorCodecOptions.SetCurrent(new TensorCodecOptions { EnableCompilation = compile });
+                CompiledTapeTrainingStep<double>.Invalidate();
+                var model = new LinearModel();
+                var ranking = new PairwiseRankingLoss<double>(tailWeightPower);
+                var optimizer = new AdamOptimizer<double, Tensor<double>, Tensor<double>>(null,
+                    new AdamOptimizerOptions<double, Tensor<double>, Tensor<double>> { InitialLearningRate = 0.05, EnableGradientClipping = false });
+                for (int step = 0; step < Steps; step++)
+                {
+                    var input = new Tensor<double>([4, 3]);
+                    var target = new Tensor<double>([4, 2]);
+                    for (int i = 0; i < input.Length; i++) input[i] = Math.Sin(0.4 * i + step);
+                    for (int i = 0; i < target.Length; i++) target[i] = Math.Cos(0.6 * i - step);
+                    Tensor<double> Objective() => ranking.ComputeTapeLoss(model.Predict(input), target);
+                    var placeholder = new Tensor<double>([1]);
+                    TapeTrainingStepper<double>.ForOwner(model).Step(new FusedTrainingStepRequest<double>
+                    {
+                        Layers = Array.Empty<ITrainableLayer<double>>(),
+                        Input = placeholder,
+                        Target = placeholder,
+                        Forward = _ => Objective(),
+                        ComputeLoss = static (value, _) => value,
+                        ClosureObjective = Objective,
+                        Optimizer = optimizer,
+                        ExtraParameters = new[] { model.Weight },
+                    });
+                }
+
+                return (model.Weight.ToArray(), TapeTrainingStepper<double>.ForOwner(model).FusedStepCount);
+            }
+            finally
+            {
+                TensorCodecOptions.SetCurrent(original);
+                CompiledTapeTrainingStep<double>.Invalidate();
+            }
+        }
+
+        var (uncompiled, _) = RunSteps(compile: false);
+        var (compiled, compiledSteps) = RunSteps(compile: true);
+        Assert.Equal(Steps, compiledSteps);
+        for (int i = 0; i < uncompiled.Length; i++)
+            Assert.True(Math.Abs(uncompiled[i] - compiled[i]) <= 1e-10, $"weight {i}: uncompiled {uncompiled[i]}, compiled {compiled[i]}");
+    }
 }

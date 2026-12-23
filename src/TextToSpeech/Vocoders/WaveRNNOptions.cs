@@ -18,19 +18,6 @@ namespace AiDotNet.TextToSpeech.Vocoders;
 [Newtonsoft.Json.JsonConverter(typeof(WaveRNNOptionsConverter))]
 public class WaveRNNOptions : VocoderOptions
 {
-    /// <summary>The actual recurrent state width, split into equal coarse and fine halves.</summary>
-    public override int HiddenDim
-    {
-        get => RnnDim;
-        set
-        {
-            // Re-assigning the value already held is a no-op, so a copy of any state round-trips.
-            if (value == RnnDim) return;
-            RnnDim = value > 0 && value % 2 == 0 ? value
-                : throw new ArgumentOutOfRangeException(nameof(value), "WaveRNN needs two equal nonempty state halves.");
-        }
-    }
-
     /// <summary>The product of the actual conditioning upsampling factors.</summary>
     public override int HopSize
     {
