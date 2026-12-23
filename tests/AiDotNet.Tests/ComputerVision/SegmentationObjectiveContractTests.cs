@@ -23,8 +23,10 @@ public sealed class SegmentationObjectiveContractTests
     {
         var mask = new MaskDINOOptions { MaxGradNorm = 0.125 };
         var mixed = new MixedQueryTransformerOptions { MaxGradNorm = 0.25 };
+        var uninext = new UNINEXTOptions { MaxGradNorm = 0.375 };
         Assert.Equal(mask.MaxGradNorm, new MaskDINOOptions(mask).MaxGradNorm);
         Assert.Equal(mixed.MaxGradNorm, new MixedQueryTransformerOptions(mixed).MaxGradNorm);
+        Assert.Equal(uninext.MaxGradNorm, new UNINEXTOptions(uninext).MaxGradNorm);
     }
 
     [Fact]
