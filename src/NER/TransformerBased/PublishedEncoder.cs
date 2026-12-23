@@ -1,4 +1,5 @@
 using AiDotNet.NeuralNetworks;
+using Newtonsoft.Json.Linq;
 
 namespace AiDotNet.NER.TransformerBased;
 
@@ -38,6 +39,9 @@ internal sealed record PublishedEncoder(string Checkpoint, int VocabularySize)
 
     /// <summary>Hugging Face's name for the encoder inside a token classifier.</summary>
     public string Prefix { get; init; } = "bert.";
+
+    /// <summary>Gets the label names of a fine-tuned checkpoint; null for a bare encoder.</summary>
+    public string[]? Labels { get; init; }
 
     public BertCheckpointNames Names { get; init; } = BertCheckpointNames.Bert;
 
@@ -98,4 +102,34 @@ internal sealed record PublishedEncoder(string Checkpoint, int VocabularySize)
         LayerNormEpsilon = 1e-7,
         Prefix = "deberta.",
     };
+
+    /// <summary>
+    /// Describes an exported graph by the <c>config.json</c> that Hugging Face writes beside it, or one folder up; without
+    /// that file it is BERT's description.
+    /// </summary>
+    public static PublishedEncoder OfGraph(string graphPath)
+    {
+        if (string.IsNullOrWhiteSpace(graphPath)) throw new ArgumentException("The path of the ONNX graph is empty.", nameof(graphPath));
+        string? folder = Path.GetDirectoryName(Path.GetFullPath(graphPath));
+        string? config = new[] { folder, folder is null ? null : Path.GetDirectoryName(folder) }
+            .OfType<string>().Select(place => Path.Combine(place, "config.json")).FirstOrDefault(File.Exists);
+        if (config is null) return Bert with { Checkpoint = graphPath };
+
+        var values = JObject.Parse(File.ReadAllText(config));
+        int Read(string name, int fallback) => values[name] is { Type: JTokenType.Integer } value ? (int)value : fallback;
+        return Bert with
+        {
+            Checkpoint = graphPath,
+            VocabularySize = Read("vocab_size", Bert.VocabularySize),
+            MaxPositions = Read("max_position_embeddings", Bert.MaxPositions),
+            PaddingId = Read("pad_token_id", Bert.PaddingId),
+            // RoBERTa's family counts positions from the padding id on.
+            PositionsFollowPadding = (string?)values["model_type"] is "roberta" or "xlm-roberta" or "camembert",
+            Labels = values["id2label"] is JObject { Count: > 0 } labels ? ReadLabels(labels, config) : null,
+        };
+    }
+
+    private static string[] ReadLabels(JObject labels, string config) => Enumerable.Range(0, labels.Count)
+        .Select(i => (string?)labels[i.ToString(System.Globalization.CultureInfo.InvariantCulture)]
+            ?? throw new InvalidDataException($"'{config}' names {labels.Count} labels, but has none for class {i}.")).ToArray();
 }

@@ -30409,6 +30409,7 @@ AiDotNet.NER.Options.TransformerNEROptions.AttentionDropoutRate.get -> double
 AiDotNet.NER.Options.TransformerNEROptions.AttentionDropoutRate.set -> void
 AiDotNet.NER.Options.TransformerNEROptions.PretrainedModelPath.get -> string?
 AiDotNet.NER.Options.TransformerNEROptions.PretrainedModelPath.set -> void
+override AiDotNet.NER.TransformerBased.TransformerNERBase<T>.RunOnnxInference(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 override AiDotNet.NER.TransformerBased.TransformerNERBase<T>.OutputAxesFor(int inputRank) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.OutputAxisContract>?
 AiDotNet.TextToSpeech.Vocoders.APNet2Options.ResolutionAdversarialWeight.get -> double
 AiDotNet.TextToSpeech.Vocoders.APNet2Options.ResolutionAdversarialWeight.set -> void
@@ -31493,6 +31494,7 @@ override AiDotNet.Document.LayoutAware.LayoutDocumentModelBase<T>.SupportsParame
 *REMOVED*override AiDotNet.Document.LayoutAware.LiLT<T>.SupportsParameterMutation.get -> bool
 *REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultLayoutLMv3Layers(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, int hiddenDim = 768, int numLayers = 12, int numHeads = 12, int vocabSize = 50265, int imageSize = 224, int patchSize = 16, int numClasses = 17) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
 *REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultLiLTLayers(int hiddenDim = 768, int numLayers = 12, int numHeads = 12, int vocabSize = 30522, int numClasses = 7, int maxPosition2D = 1024, int channelShrinkRatio = 4) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*AiDotNet.NER.TransformerBased.ONNXNER<T>.ONNXNER(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.NER.Options.TransformerNEROptions? options = null, AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>? optimizer = null) -> void
 *REMOVED*virtual AiDotNet.NER.TransformerBased.TransformerNERBase<T>.CreateDefaultLayers() -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
 *REMOVED*AiDotNet.Document.Options.LayoutLMOptions.MaxPosition2D.get -> int
 *REMOVED*AiDotNet.Document.Options.LayoutLMOptions.MaxPosition2D.set -> void

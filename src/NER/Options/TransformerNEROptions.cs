@@ -71,7 +71,7 @@ public class TransformerNEROptions : NeuralNetworkOptions
         _attentionDropoutRate = other._attentionDropoutRate;
         PretrainedModelPath = other.PretrainedModelPath;
         _maxGradNorm = other._maxGradNorm;
-        NumLabels = other.NumLabels;
+        _numLabels = other._numLabels;
         MaxSequenceLength = other.MaxSequenceLength;
         UseCRF = other.UseCRF;
         ModelPath = other.ModelPath;
@@ -82,7 +82,8 @@ public class TransformerNEROptions : NeuralNetworkOptions
         TotalTrainingSteps = other.TotalTrainingSteps;
         EndLearningRate = other.EndLearningRate;
         DropoutRate = other.DropoutRate;
-        LabelNames = [.. other.LabelNames];
+        _labelNames = other._labelNames is null ? null : [.. other._labelNames];
+        _standardLabels = [.. other._standardLabels];
     }
 
     #region Architecture
@@ -326,7 +327,7 @@ public class TransformerNEROptions : NeuralNetworkOptions
     /// <exception cref="ArgumentOutOfRangeException">Thrown when value is not positive.</exception>
     public int NumLabels
     {
-        get => _numLabels;
+        get => _numLabels ?? Published.Labels?.Length ?? 9;
         set
         {
             if (value <= 0)
@@ -335,7 +336,7 @@ public class TransformerNEROptions : NeuralNetworkOptions
             _numLabels = value;
         }
     }
-    private int _numLabels = 9;
+    private int? _numLabels;
 
     /// <summary>
     /// Gets or sets the maximum input sequence length in tokens.
@@ -389,7 +390,7 @@ public class TransformerNEROptions : NeuralNetworkOptions
     /// <exception cref="ArgumentException">Thrown when value is null or empty.</exception>
     public string[] LabelNames
     {
-        get => _labelNames;
+        get => _labelNames ?? Published.Labels ?? _standardLabels;
         set
         {
             if (value is null || value.Length == 0)
@@ -397,7 +398,9 @@ public class TransformerNEROptions : NeuralNetworkOptions
             _labelNames = value;
         }
     }
-    private string[] _labelNames =
+    private string[]? _labelNames;
+
+    private readonly string[] _standardLabels =
     [
         "O", "B-PER", "I-PER", "B-ORG", "I-ORG", "B-LOC", "I-LOC", "B-MISC", "I-MISC"
     ];

@@ -895,7 +895,6 @@ internal static class DefectBaselines
             "global::AiDotNet.NER.TransformerBased.FinBERTNER<T>",
             "global::AiDotNet.NER.TransformerBased.InstructionNER<T>",
             "global::AiDotNet.NER.TransformerBased.LegalBERTNER<T>",
-            "global::AiDotNet.NER.TransformerBased.ONNXNER<T>",
             "global::AiDotNet.NER.TransformerBased.PromptNER<T>",
             "global::AiDotNet.NER.TransformerBased.PubMedBERTNER<T>",
             "global::AiDotNet.NER.TransformerBased.RELNER<T>",

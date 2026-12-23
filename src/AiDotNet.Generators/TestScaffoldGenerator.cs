@@ -9414,7 +9414,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "NumAttentionHeads = 4, NumTransformerLayers = 2, IntermediateDimension = 64, " +
                     "NumLabels = 9, MaxSequenceLength = 16, DropoutRate = 0.0 })";
             }
-            else if ((model.ClassName is "ClinicalBERTNER" or "InstructionNER" or "ONNXNER" or "PubMedBERTNER") &&
+            else if ((model.ClassName is "ClinicalBERTNER" or "InstructionNER" or "PubMedBERTNER") &&
                      model.TypeParameterCount == 1)
             {
                 // These models retain their production-scale transformer encoders.
@@ -18957,7 +18957,6 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             {
                 "PromptNER" => 5,
                 "DistilBERTNER" or "ELECTRANER" or "InstructionNER" => 2,
-                "ONNXNER" => 5,
                 "BioBERTNER" or "BLINKNER" or "FinBERTNER" => 5,
                 "DeBERTaNER" or "PubMedBERTNER" => 1,
                 _ => 1
@@ -18966,7 +18965,6 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             {
                 "PromptNER" => 20,
                 "DistilBERTNER" or "ELECTRANER" or "InstructionNER" => 5,
-                "ONNXNER" => 15,
                 "BioBERTNER" or "BLINKNER" or "FinBERTNER" => 15,
                 "DeBERTaNER" or "PubMedBERTNER" => 1,
                 _ => 2

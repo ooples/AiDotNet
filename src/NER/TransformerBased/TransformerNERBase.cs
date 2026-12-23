@@ -180,6 +180,46 @@ public abstract partial class TransformerNERBase<T> : SequenceLabeling.SequenceL
         return PostprocessOutput(output);
     }
 
+    /// <summary>
+    /// Runs an exported token classifier, which names its inputs as Hugging Face does: <c>input_ids</c>, and if the graph
+    /// declares them <c>attention_mask</c> and <c>token_type_ids</c>. A graph with one input of another name gets the ids.
+    /// </summary>
+    protected override Tensor<T> RunOnnxInference(Tensor<T> input)
+    {
+        var graph = OnnxModel ?? throw new InvalidOperationException("No ONNX model is loaded.");
+        var declared = graph.Metadata.Inputs.Select(i => i.Name).ToArray();
+        bool batched = input.Rank == 2;
+        int batch = batched ? input.Shape[0] : 1, length = input.Shape[input.Rank - 1];
+        var ids = batched ? input : Engine.Reshape(input, new[] { 1, length });
+        var inputs = new Dictionary<string, Tensor<T>>();
+        foreach (string name in declared)
+        {
+            inputs[name] = name switch
+            {
+                "input_ids" => ids,
+                "attention_mask" => Engine.TensorSubtract(Tensor<T>.CreateDefault(new[] { batch, length }, NumOps.One),
+                    Engine.TensorEquals(ids, NumOps.FromDouble(_options.PaddingTokenId))),
+                "token_type_ids" => Tensor<T>.CreateDefault(new[] { batch, length }, NumOps.Zero),
+                _ when declared.Length == 1 => ids,
+                _ => throw new NotSupportedException($"The graph asks for the input '{name}'. {_modelName} can give input_ids, "
+                    + $"attention_mask and token_type_ids; the graph's inputs are {string.Join(", ", declared)}."),
+            };
+        }
+
+        var outputs = graph.Run(inputs);
+        if (!outputs.TryGetValue("logits", out var scores))
+        {
+            if (outputs.Count != 1)
+                throw new NotSupportedException($"The graph has no output 'logits'; its outputs are {string.Join(", ", outputs.Keys)}.");
+            scores = outputs.Values.First();
+        }
+        if (scores.Rank != 3 || scores.Shape[0] != batch || scores.Shape[1] != length || scores.Shape[2] != _options.NumLabels)
+            throw new InvalidDataException($"The graph's scores are [{string.Join(", ", scores.Shape.ToArray())}]; "
+                + $"{_options.NumLabels} labels for {batch} x {length} tokens need [{batch}, {length}, {_options.NumLabels}]. "
+                + "Set NumLabels and LabelNames to the graph's labels.");
+        return batched ? scores : Engine.Reshape(scores, new[] { length, _options.NumLabels });
+    }
+
     /// <inheritdoc />
     protected override Tensor<T> ComputeEmissionScores(Tensor<T> tokenEmbeddings)
     {

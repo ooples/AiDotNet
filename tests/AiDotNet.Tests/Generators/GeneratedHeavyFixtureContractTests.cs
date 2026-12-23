@@ -135,7 +135,7 @@ public sealed class GeneratedHeavyFixtureContractTests
     {
         DistilBERTNER, ELECTRANER, FinBERTNER, LegalBERTNER, XLMRoBERTaNER, TemplateNER,
         DeBERTaNER, SECBertNER, SpanBERTNER, RELNER, RoBERTaNER, SciBERTNER, BLINKNER,
-        ClinicalBERTNER, InstructionNER, ONNXNER, PubMedBERTNER, BioBERTNER
+        ClinicalBERTNER, InstructionNER, PubMedBERTNER, BioBERTNER
     }
 
     [Theory]
@@ -154,7 +154,6 @@ public sealed class GeneratedHeavyFixtureContractTests
     [InlineData(TransformerFixture.BLINKNER)]
     [InlineData(TransformerFixture.ClinicalBERTNER)]
     [InlineData(TransformerFixture.InstructionNER)]
-    [InlineData(TransformerFixture.ONNXNER)]
     [InlineData(TransformerFixture.PubMedBERTNER)]
     [InlineData(TransformerFixture.BioBERTNER)]
     public void TransformerSmokeFactory_ExplicitlyConfiguresItsPositiveWarmupBeforeConstruction(
