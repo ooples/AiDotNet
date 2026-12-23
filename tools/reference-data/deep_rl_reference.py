@@ -27,7 +27,15 @@ import os
 
 import torch
 
-from sac_reference import DotNetRandom
+import sac_reference
+
+
+class DotNetRandom(sac_reference.DotNetRandom):
+    """Its normal draws are those of MathHelper.GetNormalRandom: the sine, with both uniforms from the other end."""
+    def standard_normal(self):
+        u1, u2 = 1.0 - self.next_double(), 1.0 - self.next_double()
+        return math.sqrt(-2.0 * math.log(u1)) * math.sin(2.0 * math.pi * u2)
+
 
 torch.set_default_dtype(torch.float64)
 S, A, FILL, STEPS, BATCH, GAMMA = 3, 2, 6, 5, 4, 0.9

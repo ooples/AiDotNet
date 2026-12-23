@@ -91,8 +91,8 @@ public partial class CQLAgent<T> : ContinuousOffPolicyAgentBase<T>
     {
         _options = options;
         _logAlpha = Math.Log(NumOps.ToDouble(options.InitialTemperature));
-        if (options.AutoTuneTemperature) _alphaOptimizer = new ScalarAdam(NumOps.ToDouble(options.AlphaLearningRate));
-        if (options.CQLLagrange) _multiplierOptimizer = new ScalarAdam(NumOps.ToDouble(options.QLearningRate));
+        if (options.AutoTuneTemperature) _alphaOptimizer = CreateScalarOptimizer(options.AlphaLearningRate);
+        if (options.CQLLagrange) _multiplierOptimizer = CreateScalarOptimizer(options.QLearningRate);
 
         _actor = CreateMlp(
             options.StateSize, options.PolicyHiddenLayers, 2 * options.ActionSize, new IdentityActivation<T>(),
@@ -304,7 +304,8 @@ public partial class CQLAgent<T> : ContinuousOffPolicyAgentBase<T>
     private T TrainPolicy(ReplaySample<T> sample, Tensor<T> noise)
     {
         int count = sample.Count, states = _options.StateSize, size = _options.ActionSize;
-        bool imitates = CompletedUpdates < _options.BehaviorCloningSteps;
+        // A compiled step replays the operations of its first run, so the switch from imitation has to be data.
+        T imitates = CompletedUpdates < _options.BehaviorCloningSteps ? NumOps.One : NumOps.Zero;
 
         // atanh of the dataset actions, kept just inside the open interval.
         T edge = NumOps.FromDouble(1.0 - 1e-6);
@@ -316,27 +317,24 @@ public partial class CQLAgent<T> : ContinuousOffPolicyAgentBase<T>
             NumOps.FromDouble(0.5));
         var temperatures = Engine.Reshape(
             Vector<T>.CreateDefault(count, NumOps.FromDouble(EntropyTemperature)).AsTensor(), [count, 1]);
-        var packed = Engine.TensorConcatenate([sample.States, noise, temperatures, raw], 1);
+        var imitation = Engine.Reshape(Vector<T>.CreateDefault(count, imitates).AsTensor(), [count, 1]);
+        var packed = Engine.TensorConcatenate([sample.States, noise, temperatures, raw, imitation], 1);
         return _actor.TrainCustomTapeStep(sample.States, packed, _actor.ForwardForTraining, (output, data) =>
         {
             var (actions, logProbabilities) = Sample(output, Engine.TensorSlice(data, [0, states], [count, size]), count);
-            Tensor<T> value;
-            if (imitates)
-            {
-                var (means, logStds) = GaussianParameters(output, count, LogStdMin, LogStdMax);
-                value = PolicyDistributionHelper<T>.ComputeSquashedGaussianLogProb(
-                    Engine, means, logStds, Engine.TensorSlice(data, [0, states + size + 1], [count, size]), 1.0);
-            }
-            else
-            {
-                var pairs = StateActions(Engine.TensorSlice(data, [0, 0], [count, states]), actions);
-                value = Engine.TensorMin(_critic1.ForwardForTraining(pairs), _critic2.ForwardForTraining(pairs));
-            }
-
+            var (means, logStds) = GaussianParameters(output, count, LogStdMin, LogStdMax);
+            var likelihood = PolicyDistributionHelper<T>.ComputeSquashedGaussianLogProb(
+                Engine, means, logStds, Engine.TensorSlice(data, [0, states + size + 1], [count, size]), 1.0);
+            var pairs = StateActions(Engine.TensorSlice(data, [0, 0], [count, states]), actions);
+            var smaller = Engine.TensorMin(_critic1.ForwardForTraining(pairs), _critic2.ForwardForTraining(pairs));
+            var share = Engine.Reshape(Engine.TensorSlice(data, [0, states + 2 * size + 1], [count, 1]), [count]);
+            var value = Engine.TensorAdd(
+                Engine.TensorMultiply(share, Engine.Reshape(likelihood, [count])),
+                Engine.TensorMultiply(Engine.TensorAddScalar(Engine.TensorNegate(share), NumOps.One), Engine.Reshape(smaller, [count])));
             var cost = Engine.TensorMultiply(
                 Engine.Reshape(logProbabilities, [count]),
                 Engine.Reshape(Engine.TensorSlice(data, [0, states + size], [count, 1]), [count]));
-            return Engine.ReduceMean(Engine.TensorSubtract(cost, Engine.Reshape(value, [count])), [0], keepDims: false);
+            return Engine.ReduceMean(Engine.TensorSubtract(cost, value), [0], keepDims: false);
         });
     }
 
