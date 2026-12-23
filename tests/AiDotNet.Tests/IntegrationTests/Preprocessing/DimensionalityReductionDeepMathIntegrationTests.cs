@@ -369,9 +369,9 @@ public class DimensionalityReductionDeepMathIntegrationTests
     }
 
     [Fact(Timeout = 120000)]
-    public async Task PCA_NComponentsLargerThanFeatures_CapsAtFeatureCount()
+    public async Task PCA_NComponentsLargerThanFeatures_Throws()
     {
-        // Requesting more components than features should cap at feature count
+        // scikit-learn rejects more components than min(rows, features); silently returning fewer hid the mistake
         var pca = new PCA<double>(nComponents: 10); // More than 2 features
 
         var data = new Matrix<double>(5, 2);
@@ -381,9 +381,7 @@ public class DimensionalityReductionDeepMathIntegrationTests
         data[3, 0] = 7.0; data[3, 1] = 8.0;
         data[4, 0] = 9.0; data[4, 1] = 10.0;
 
-        pca.Fit(data);
-
-        Assert.Equal(2, pca.NComponentsOut); // Capped at number of features
+        Assert.Throws<ArgumentException>(() => pca.Fit(data));
     }
 
     // ========================================================================

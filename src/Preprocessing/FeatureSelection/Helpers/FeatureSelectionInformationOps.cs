@@ -48,7 +48,9 @@ internal static class FeatureSelectionInformationOps
         var max = engine.Reshape(PreprocessingTensorOps.ColumnMax(x), new[] { 1, p });
         var range = engine.TensorAddScalar(engine.TensorSubtract(max, min), ops.FromDouble(1e-10));
         var scaled = engine.TensorMultiplyScalar(engine.TensorDivide(engine.TensorSubtract(x, min), range), ops.FromDouble(bins));
-        return engine.TensorMin(engine.TensorFloor(scaled), ops.FromDouble(bins - 1)).Cast<int>();
+        // Temporary lower limit of 0: the GPU engine gave bin -1 for doubles, as if the column minimum were rounded up.
+        // Remove it once AiDotNet.Tensors reduces doubles exactly on the GPU.
+        return engine.TensorMax(engine.TensorMin(engine.TensorFloor(scaled), ops.FromDouble(bins - 1)), ops.Zero).Cast<int>();
     }
 
     /// <summary>
@@ -73,7 +75,9 @@ internal static class FeatureSelectionInformationOps
         var spread = engine.TensorBroadcastTo(engine.TensorGreaterThan(range, ops.FromDouble(1e-10)), new[] { n, p });
         var safeRange = engine.TensorWhere(engine.TensorGreaterThan(range, ops.FromDouble(1e-10)), range, PreprocessingTensorOps.Filled(new[] { 1, p }, ops.One));
         var scaled = engine.TensorMultiplyScalar(engine.TensorDivide(engine.TensorSubtract(x, min), safeRange), ops.FromDouble(bins));
-        var binned = engine.TensorMin(engine.TensorFloor(scaled), ops.FromDouble(bins - 1));
+        // Temporary lower limit of 0: the GPU engine gave bin -1 for doubles, as if the column minimum were rounded up.
+        // Remove it once AiDotNet.Tensors reduces doubles exactly on the GPU.
+        var binned = engine.TensorMax(engine.TensorMin(engine.TensorFloor(scaled), ops.FromDouble(bins - 1)), ops.Zero);
         return engine.TensorMultiply(binned, spread).Cast<int>();
     }
 
@@ -97,7 +101,9 @@ internal static class FeatureSelectionInformationOps
         var width = engine.TensorAddScalar(
             engine.TensorDivideScalar(engine.TensorSubtract(max, min), ops.FromDouble(bins)), ops.FromDouble(1e-10));
         var scaled = engine.TensorDivide(engine.TensorSubtract(x, min), width);
-        return engine.TensorMin(engine.TensorFloor(scaled), ops.FromDouble(bins - 1)).Cast<int>();
+        // Temporary lower limit of 0: the GPU engine gave bin -1 for doubles, as if the column minimum were rounded up.
+        // Remove it once AiDotNet.Tensors reduces doubles exactly on the GPU.
+        return engine.TensorMax(engine.TensorMin(engine.TensorFloor(scaled), ops.FromDouble(bins - 1)), ops.Zero).Cast<int>();
     }
 
     /// <summary>Returns null when any entry is NaN or infinite so the caller uses the engine path's nonfinite policy.</summary>

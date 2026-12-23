@@ -315,6 +315,29 @@ public class GraphMemoryNetworkCorrectnessIssue3003And3005Tests
         for (int i = 0; i < expected.Length; i++) Assert.Equal(expected[i], actual[i]);
     }
 
+    [Fact(Timeout = 120000)]
+    public async System.Threading.Tasks.Task HopeNetwork_Deserialized_PredictsLikeTheOriginal()
+    {
+        // The first CMS block reads the 16-wide input. The construction probe used to feed it a hiddenDim-wide
+        // (256) tensor, so the block was sized for 256 inputs, the first Predict re-sized it to 16, and a
+        // deserialized copy (sized 256 by the same probe) rejected the saved [16, 256] weights on its Predict.
+        await System.Threading.Tasks.Task.Yield();
+        var arch = new NeuralNetworkArchitecture<double>(InputType.OneDimensional,
+            NeuralNetworkTaskType.MultiClassClassification, NetworkComplexity.Simple, inputSize: 16, outputSize: 4);
+        var original = new HopeNetwork<double>(arch);
+        original.SetTrainingMode(false);
+        var input = Row(3, width: 16);
+        var expected = original.Predict(input);
+
+        var restored = new HopeNetwork<double>(arch);
+        restored.Deserialize(original.Serialize());
+        restored.SetTrainingMode(false);
+        var actual = restored.Predict(input);
+
+        Assert.Equal(expected.Length, actual.Length);
+        for (int i = 0; i < expected.Length; i++) Assert.Equal(expected.GetFlat(i), actual.GetFlat(i));
+    }
+
     private static DifferentiableNeuralComputer<double> BuildDnc()
     {
         var arch = new NeuralNetworkArchitecture<double>(InputType.OneDimensional,
