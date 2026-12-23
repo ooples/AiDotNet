@@ -1,5 +1,7 @@
+using AiDotNet.Attributes;
 using AiDotNet.Diffusion.Control;
 using AiDotNet.Diffusion.ImageEditing;
+using AiDotNet.Enums;
 using AiDotNet.Interfaces;
 using AiDotNet.NeuralNetworks.Layers;
 
@@ -10,6 +12,14 @@ namespace AiDotNet.Diffusion.NoisePredictors;
 /// what an inpainting U-Net reads: the noisy latent, the mask and the latent of the image without the masked area.
 /// </summary>
 /// <typeparam name="T">The numeric type.</typeparam>
+[ModelDomain(ModelDomain.Generative)]
+[ModelCategory(ModelCategory.Diffusion)]
+[ModelCategory(ModelCategory.ConvolutionalNetwork)]
+[ModelTask(ModelTask.Denoising)]
+[ModelTask(ModelTask.Inpainting)]
+[ModelComplexity(ModelComplexity.VeryHigh)]
+[ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
+[ResearchPaper("BrushNet: A Plug-and-Play Image Inpainting Model with Decomposed Dual-Branch Diffusion", "https://arxiv.org/abs/2403.06976", Year = 2024, Authors = "Ju et al.")]
 internal sealed partial class BrushNetNoisePredictor<T> : NoisePredictorBase<T>
 {
     private readonly UNetNoisePredictor<T> _unet;
