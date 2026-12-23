@@ -94,7 +94,7 @@ public partial class UnobservedComponentsModel<T, TInput, TOutput> : TimeSeriesM
     /// the data is generally headed over the long run, ignoring seasonal
     /// fluctuations and short-term noise.
     /// </remarks>
-    [Buffer]
+    [AiDotNet.Attributes.FittedParameter(InputSized = true)]
     private Vector<T> _trend;
 
     /// <summary>
@@ -105,7 +105,7 @@ public partial class UnobservedComponentsModel<T, TInput, TOutput> : TimeSeriesM
     /// This stores the actual data you're analyzing, like daily sales numbers
     /// or monthly temperature readings.
     /// </remarks>
-    [Buffer]
+    [AiDotNet.Attributes.FittedParameter(InputSized = true)]
     private Vector<T> _y;
 
     /// <summary>
@@ -118,7 +118,7 @@ public partial class UnobservedComponentsModel<T, TInput, TOutput> : TimeSeriesM
     /// energy usage might be higher during summer and winter months.
     /// These patterns repeat at fixed intervals (like weekly, monthly, or yearly).
     /// </remarks>
-    [Buffer]
+    [AiDotNet.Attributes.FittedParameter(InputSized = true)]
     private Vector<T> _seasonal;
 
     /// <summary>
@@ -131,7 +131,7 @@ public partial class UnobservedComponentsModel<T, TInput, TOutput> : TimeSeriesM
     /// in duration and intensity. Business cycles or economic booms and busts
     /// are examples of cyclical patterns.
     /// </remarks>
-    [Buffer]
+    [AiDotNet.Attributes.FittedParameter(InputSized = true)]
     private Vector<T> _cycle;
 
     /// <summary>
@@ -144,7 +144,7 @@ public partial class UnobservedComponentsModel<T, TInput, TOutput> : TimeSeriesM
     /// These might be caused by one-time events, measurement errors, or
     /// truly random variations.
     /// </remarks>
-    [Buffer]
+    [AiDotNet.Attributes.FittedParameter(InputSized = true)]
     private Vector<T> _irregular;
 
     /// <summary>
@@ -171,7 +171,7 @@ public partial class UnobservedComponentsModel<T, TInput, TOutput> : TimeSeriesM
     /// </remarks>
     // Fitted structure sized by the data, persisted like _observationModel: as a trainable parameter it was left
     // out of the serialized state, so a restored model could not Forecast (issue #2969).
-    [Buffer]
+    [AiDotNet.Attributes.FittedParameter(InputSized = true)]
     private Matrix<T> _stateTransition;
 
     /// <summary>
@@ -184,7 +184,7 @@ public partial class UnobservedComponentsModel<T, TInput, TOutput> : TimeSeriesM
     /// ingredients (components) to mix together and in what proportions to get the
     /// final dish (observed value).
     /// </remarks>
-    [Buffer]
+    [AiDotNet.Attributes.FittedParameter(InputSized = true)]
     private Matrix<T> _observationModel;
 
     /// <summary>
@@ -199,7 +199,7 @@ public partial class UnobservedComponentsModel<T, TInput, TOutput> : TimeSeriesM
     /// </remarks>
     // Fitted structure sized by the data, persisted like _observationModel: as a trainable parameter it was left
     // out of the serialized state, so a restored model could not Forecast (issue #2969).
-    [Buffer]
+    [AiDotNet.Attributes.FittedParameter(InputSized = true)]
     private Matrix<T> _processNoise;
 
     /// <summary>
@@ -224,7 +224,7 @@ public partial class UnobservedComponentsModel<T, TInput, TOutput> : TimeSeriesM
     /// It's like a snapshot of the model's current understanding of what's
     /// happening in your time series.
     /// </remarks>
-    [Buffer]
+    [AiDotNet.Attributes.FittedParameter(InputSized = true)]
     private Vector<T> _state;
 
     /// <summary>
@@ -238,7 +238,7 @@ public partial class UnobservedComponentsModel<T, TInput, TOutput> : TimeSeriesM
     /// this uncertainty typically decreases as the model becomes more sure
     /// of its estimates.
     /// </remarks>
-    [Buffer]
+    [AiDotNet.Attributes.FittedParameter(InputSized = true)]
     private Matrix<T> _stateCovariance;
 
     /// <summary>
@@ -766,6 +766,21 @@ public partial class UnobservedComponentsModel<T, TInput, TOutput> : TimeSeriesM
         _state = ArimaEstimation.ToVector<T>(state);
         _stateCovariance = new Matrix<T>(k, k);
         for (int i = 0; i < k; i++) _stateCovariance.SetRow(i, ArimaEstimation.ToVector<T>(covariance[i]));
+    }
+
+    /// <summary>
+    /// Recomputes the components, the system matrices and the final state for the restored parameters, so the fitted
+    /// span and the forecast belong to the same parameters.
+    /// </summary>
+    protected override void OnParametersRestored()
+    {
+        base.OnParametersRestored();
+        // A fitted model keeps the structure it was fitted with, even if its options changed since.
+        var s = _stateTransition.Rows > 0 ? FittedStructure() : Structure();
+        if (_y.Length > s.StateCount && _parameters.Length == s.ParameterCount)
+        {
+            ApplyFit(s, FittedParameters(), ArimaEstimation.ToDoubles(_y));
+        }
     }
 
     /// <summary>The forecasts after the first <paramref name="length"/> values of a series, under the fitted model.</summary>

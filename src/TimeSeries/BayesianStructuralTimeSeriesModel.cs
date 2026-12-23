@@ -114,7 +114,7 @@ public partial class BayesianStructuralTimeSeriesModel<T> : TimeSeriesModelBase<
     /// Each seasonal component represents a different cycle length (daily, weekly, yearly, etc.).
     /// The model learns these patterns from your data and uses them to make better predictions.
     /// </remarks>
-    [Buffer]
+    [AiDotNet.Attributes.FittedParameter(InputSized = true)]
     private List<Vector<T>> _seasonalComponents;
 
     /// <summary>
@@ -129,11 +129,11 @@ public partial class BayesianStructuralTimeSeriesModel<T> : TimeSeriesModelBase<
     /// Think of it like error bars around the model's internal estimates - they tend to
     /// get smaller as more data confirms the patterns.
     /// </remarks>
-    [Buffer]
+    [AiDotNet.Attributes.FittedParameter(InputSized = true)]
     private Matrix<T> _stateCovariance;
 
     /// <summary>Stored training series for in-sample predictions.</summary>
-    [Buffer]
+    [AiDotNet.Attributes.FittedParameter(InputSized = true)]
     private Vector<T> _trainingSeries = Vector<T>.Empty();
 
     /// <summary>
@@ -164,7 +164,7 @@ public partial class BayesianStructuralTimeSeriesModel<T> : TimeSeriesModelBase<
     /// Each coefficient quantifies the effect of one external variable. The model
     /// learns these coefficients from your data to improve predictions.
     /// </remarks>
-    [AiDotNet.Attributes.FittedParameter]
+    [AiDotNet.Attributes.FittedParameter(InputSized = true)]
     private Vector<T> _regression;
 
     /// <summary>
@@ -356,6 +356,7 @@ public partial class BayesianStructuralTimeSeriesModel<T> : TimeSeriesModelBase<
     // [observation, level, slope when there is one, then one per period], the scale of the training series and
     // of each regressor (they size the priors), and the training regressors.
     private int[] _periods = Array.Empty<int>();
+    [AiDotNet.Attributes.FittedParameter]
     private double[] _variances = Array.Empty<double>();
     private double _seriesScale = 1.0;
     private double[] _regressorScales = Array.Empty<double>();
@@ -1047,7 +1048,16 @@ public partial class BayesianStructuralTimeSeriesModel<T> : TimeSeriesModelBase<
             Math.Max(_bayesianOptions.ConvergenceTolerance, 0.0));
         _variances = best.Select(value => Math.Exp(value) + floor).ToArray();
 
+        EstimateStates(series, regressors);
+
+        ModelParameters = ArimaEstimation.ToVector<T>(_variances);
+    }
+
+    // The level, slope, seasonal effects and regression coefficients the current variances give at the end of training.
+    private void EstimateStates(double[] series, double[][] regressors)
+    {
         Filter(series, regressors, _variances, null, out double[] state, out double[][] covariance);
+        int size = state.Length;
         _level = NumOps.FromDouble(state[0]);
         _trend = NumOps.FromDouble(HasSlope ? state[1] : 0.0);
         _observationVariance = NumOps.FromDouble(_variances[0]);
@@ -1064,9 +1074,19 @@ public partial class BayesianStructuralTimeSeriesModel<T> : TimeSeriesModelBase<
         _regression = ArimaEstimation.ToVector<T>(coefficients);
         _stateCovariance = new Matrix<T>(size, size);
         for (int i = 0; i < size; i++) _stateCovariance.SetRow(i, ArimaEstimation.ToVector<T>(covariance[i]));
+    }
 
-        // Populate ModelParameters for GetParameters(): level, trend, then the regression coefficients
-        ModelParameters = Vector<T>.Concatenate(new Vector<T>(new[] { _level, _trend }), _regression);
+    /// <summary>
+    /// Recomputes the states for the restored variances, so the components the model reports are the ones it forecasts
+    /// from.
+    /// </summary>
+    protected override void OnParametersRestored()
+    {
+        base.OnParametersRestored();
+        if (_variances.Length > 0 && _trainingSeries.Length > 0)
+        {
+            EstimateStates(ArimaEstimation.ToDoubles(_trainingSeries), RegressorColumns(_trainingRegressors, timeAxis: false));
+        }
     }
 
     // Predict(history, horizon) is Forecast(history, horizon): PredictSingle does not take a history (it takes one feature row),

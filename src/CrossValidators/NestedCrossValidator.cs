@@ -59,6 +59,21 @@ public class NestedCrossValidator<T, TInput, TOutput> : CrossValidatorBase<T, TI
     /// </remarks>
     private readonly Func<CrossValidationResult<T, TInput, TOutput>, IFullModel<T, TInput, TOutput>> _modelSelector;
 
+    private int? _runningOuterFold;
+
+    /// <inheritdoc/>
+    internal override string? RunningFold
+    {
+        get
+        {
+            static string? FoldOf(ICrossValidator<T, TInput, TOutput> validator)
+                => (validator as CrossValidatorBase<T, TInput, TOutput>)?.RunningFold;
+
+            if (_runningOuterFold is not { } outer) return FoldOf(_outerValidator);
+            return FoldOf(_innerValidator) is { } inner ? $"outer fold {outer}, inner {inner}" : $"outer fold {outer}";
+        }
+    }
+
     /// <summary>
     /// Initializes a new instance of the NestedCrossValidator class.
     /// </summary>
@@ -125,12 +140,15 @@ public class NestedCrossValidator<T, TInput, TOutput> : CrossValidatorBase<T, TI
         var nestedResults = new List<FoldResult<T, TInput, TOutput>>();
         var totalTimer = Stopwatch.StartNew();
         int outerFoldIndex = 0;
+        _runningOuterFold = null;
 
         // Use the Validate method of the outer validator with the optimizer
         var outerResults = _outerValidator.Validate(model, X, y, optimizer);
 
         foreach (var outerFoldResult in outerResults.FoldResults)
         {
+            _runningOuterFold = outerFoldIndex + 1;
+
             // Extract training data for this outer fold using indices from FoldResult
             var validationActualVector = outerFoldResult.ActualValues;
             var trainIndices = outerFoldResult.TrainingIndices ?? throw new InvalidOperationException(
@@ -166,7 +184,7 @@ public class NestedCrossValidator<T, TInput, TOutput> : CrossValidatorBase<T, TI
                 if (optimizationResult.BestSolution == null)
                 {
                     throw new InvalidOperationException(
-                        $"Optimization failed for outer fold {outerFoldIndex} in nested cross-validation: BestSolution is null. " +
+                        $"Optimization failed for outer fold {outerFoldIndex + 1} in nested cross-validation: BestSolution is null. " +
                         "Cannot evaluate an untrained model. " +
                         "This indicates the optimizer was unable to find a valid solution.");
                 }
@@ -216,6 +234,7 @@ public class NestedCrossValidator<T, TInput, TOutput> : CrossValidatorBase<T, TI
             outerFoldIndex++;
         }
 
+        _runningOuterFold = null;
         totalTimer.Stop();
         return new CrossValidationResult<T, TInput, TOutput>(nestedResults, totalTimer.Elapsed);
     }

@@ -665,7 +665,10 @@ public sealed class ParameterComponentRegistry<T> : IParameterManifestProvider
                 var discarded = new List<string>();
                 foreach (var saved in checkpointLayout.Slots)
                 {
-                    if (saved.ParameterCount is long savedCount && savedCount > 0 && !live.Contains(saved.StableId))
+                    // A buffer is persisted by name in the declared state as well, so one that has since left the
+                    // parameter vector is not lost.
+                    if (saved.Role != ParameterSlotRole.Buffer
+                        && saved.ParameterCount is long savedCount && savedCount > 0 && !live.Contains(saved.StableId))
                         discarded.Add(saved.StableId);
                 }
 
