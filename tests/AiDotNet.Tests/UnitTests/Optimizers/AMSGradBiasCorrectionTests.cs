@@ -74,15 +74,17 @@ public sealed class AMSGradBiasCorrectionTests
     }
 
     [Fact]
-    public void ThePaperDefault_DoesNotMapToTheFusedKernel_ThePyTorchVariantDoes()
+    public void EachVariant_MapsToTheFusedKernelWithItsOwnBiasCorrection()
     {
-        // The fused kernel implements the PyTorch variant only, so the paper default must decline it (and train
-        // eagerly) rather than run a different formula than the one configured.
+        // The kernel corrects the bias as PyTorch does unless it is told not to, so the paper default must say so
+        // rather than run a different formula than the one configured.
         Assert.Equal(AMSGradBiasCorrection.Paper, new AMSGradOptimizerOptions<double, Vector<double>, Vector<double>>().BiasCorrection);
         var paper = (AiDotNet.Optimizers.Fused.IFusedOptimizerSpec)Create(AMSGradBiasCorrection.Paper);
         var pytorch = (AiDotNet.Optimizers.Fused.IFusedOptimizerSpec)Create(AMSGradBiasCorrection.PyTorch);
-        Assert.False(paper.TryGetFusedOptimizerConfig(out _));
-        Assert.True(pytorch.TryGetFusedOptimizerConfig(out _));
+        Assert.True(paper.TryGetFusedOptimizerConfig(out var paperConfig));
+        Assert.True(paperConfig.Extras?.AmsgradDisableBiasCorrection);
+        Assert.True(pytorch.TryGetFusedOptimizerConfig(out var pytorchConfig));
+        Assert.False(pytorchConfig.Extras?.AmsgradDisableBiasCorrection ?? false);
     }
 
     /// <summary>

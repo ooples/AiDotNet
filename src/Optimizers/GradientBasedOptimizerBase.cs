@@ -1624,7 +1624,6 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         GradientOptions = options;
         _currentMomentum = GradientOptions.InitialMomentum;
         _previousGradient = Vector<T>.Empty();
-        _loopVelocities.Clear();
         _lastComputedGradients = Vector<T>.Empty();
         LossFunction = options.LossFunction;
         GradientCache = options.GradientCache;
@@ -2836,52 +2835,75 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     /// so a network can train its own objective with it. Weaker than <see cref="SupportsModelOwnStep"/>, which also promises
     /// that a compiled plan may stand in for <see cref="Step"/>.
     /// </summary>
-    private protected virtual bool CanStepOwnObjective => SupportsModelOwnStep || AppliesMomentumInLoop;
+    private protected virtual bool CanStepOwnObjective => SupportsModelOwnStep || TrainingLoopMomentum != 0.0;
 
     /// <summary>
     /// Whether every update has to run <see cref="Step"/>, because it keeps state a compiled plan does not hand back.
     /// </summary>
-    internal virtual bool RequiresEagerStep => _loopMomentumInStep;
-
-    /// <summary>
-    /// Whether this optimizer's batch loop accumulates the options' momentum over the flat gradient, outside
-    /// <see cref="Step"/>. During a network's own step there is no flat gradient, so <see cref="Step"/> accumulates it.
-    /// </summary>
-    private protected virtual bool AppliesMomentumInLoop => false;
-
-    private bool _loopMomentumInStep;
-
-    private readonly Dictionary<Tensor<T>, Tensor<T>> _loopVelocities = new(TensorReferenceComparer<Tensor<T>>.Instance);
-
-    // v <- mu * v + g for each parameter, which then steps on v: ApplyMomentum, tensor by tensor.
-    private void AccumulateLoopMomentum(TapeStepContext<T> context)
-    {
-        SparseEmbeddingOptimizerHelpers.MaterializeSparseIntoGradientsDict(context, Engine);
-        if (context.Gradients is not Dictionary<Tensor<T>, Tensor<T>> gradients)
-            throw new InvalidOperationException($"{GetType().Name} cannot add momentum to this step's gradients.");
-        T momentum = NumOps.FromDouble(_currentMomentum);
-        foreach (var parameter in context.Parameters)
-        {
-            if (!gradients.TryGetValue(parameter, out var gradient) || gradient is null) continue;
-            if (_loopVelocities.TryGetValue(parameter, out var velocity) && velocity.Length == gradient.Length)
-            {
-                Engine.TensorMultiplyScalarInPlace(velocity, momentum);
-                Engine.TensorAddInPlace(velocity, velocity._shape.SequenceEqual(gradient._shape)
-                    ? gradient : Engine.Reshape(gradient, velocity._shape));
-            }
-            else
-            {
-                // An owned copy: the gradient's storage belongs to the step's arena.
-                using (AiDotNet.Tensors.Helpers.TensorArena.Suspend())
-                    velocity = new Tensor<T>(gradient.ToArray(), gradient.Shape.ToArray());
-                _loopVelocities[parameter] = velocity;
-            }
-
-            gradients[parameter] = velocity;
-        }
-    }
+    internal virtual bool RequiresEagerStep => false;
 
     private int _suppressModelBatchEnd;
+
+    /// <summary>
+    /// The momentum this optimizer's training loop adds to the flat gradient (<see cref="ApplyMomentum"/>), 0 for a loop
+    /// that adds none. The model step applies the same recurrence, v = momentum * v + gradient, to every parameter.
+    /// </summary>
+    private protected virtual double TrainingLoopMomentum => 0.0;
+
+    /// <summary>
+    /// <see cref="TrainingLoopMomentum"/> while a training loop's batch runs as the network's own step, otherwise 0:
+    /// the optimizer's plain <see cref="Step"/> has no momentum of its own.
+    /// </summary>
+    internal double ActiveLoopMomentum { get; private set; }
+
+    /// <summary>
+    /// One batch of a training loop: the network's own step when possible, otherwise the flat gradient, the loop's
+    /// momentum and <see cref="UpdateSolution"/>. The two train to the same parameters, so a loop that takes its batches
+    /// here needs no <see cref="SupportsModelOwnStep"/> of its own.
+    /// </summary>
+    private protected IFullModel<T, TInput, TOutput> TrainBatch(IFullModel<T, TInput, TOutput> solution, TInput x, TOutput y)
+    {
+        if (TryRunModelStep(solution, x, y)) return solution;
+        var gradient = CalculateGradient(solution, x, y);
+        if (TrainingLoopMomentum != 0.0) gradient = ApplyMomentum(gradient);
+        return UpdateSolution(solution, gradient);
+    }
+
+    /// <summary>The fused form of plain gradient descent, with the training loop's momentum while one is active.</summary>
+    private protected bool TryGetGradientDescentFusedConfig(out Fused.FusedOptimizerConfig config)
+    {
+        config = default;
+        if (GradientOptions.UseAdaptiveLearningRate) return false;
+        if (!TryGetFusedLrSchedule(out var schedule)) return false;
+        config = new Fused.FusedOptimizerConfig(
+            ActiveLoopMomentum != 0.0
+                ? Tensors.Engines.Compilation.OptimizerType.SGDMomentum
+                : Tensors.Engines.Compilation.OptimizerType.SGD,
+            GetCurrentLearningRate(),
+            ActiveLoopMomentum,   // Beta1 carries the momentum coefficient
+            0f, 0f, 0f, schedule);
+        return true;
+    }
+
+    // The training loop's velocity on the eager tape, per parameter. The compiled plan holds it as the first moment.
+    private readonly ConcurrentDictionary<Tensor<T>, Tensor<T>> _tapeLoopVelocity = new(TensorReferenceComparer<Tensor<T>>.Instance);
+
+    // Replaces each gradient with the loop's velocity, after clipping, as ApplyMomentum does to the flat gradient.
+    private TapeStepContext<T> WithLoopMomentum(TapeStepContext<T> context)
+    {
+        PrepareTapeState(context);
+        var velocities = new Dictionary<Tensor<T>, Tensor<T>>(TensorReferenceComparer<Tensor<T>>.Instance);
+        T momentum = NumOps.FromDouble(ActiveLoopMomentum);
+        foreach (var param in context.Parameters)
+        {
+            if (!SparseEmbeddingOptimizerHelpers.TryGetEffectiveGradient(context, param, Engine, out var grad)) continue;
+            // Kept in storage of its own: a tensor the step computes belongs to the step and is reused by the next one.
+            var velocity = GetOrCreateShapedOptimizerStateTensor(_tapeLoopVelocity, param, Engine.SupportsGpu);
+            Engine.TensorCopy(Engine.TensorAdd(Engine.TensorMultiplyScalar(velocity, momentum), grad), velocity);
+            velocities[param] = velocity;
+        }
+        return new TapeStepContext<T>(context.Parameters, velocities, context.Loss);
+    }
 
     /// <summary>How many facade batches ran as the network's own step (diagnostics and tests).</summary>
     internal int ModelOwnStepCount { get; private set; }
@@ -2959,11 +2981,19 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     /// </remarks>
     protected bool TryModelOwnStep(IFullModel<T, TInput, TOutput> solution, TInput x, TOutput y)
     {
+        // The flat path only knows the plain prediction error, so a network that may train on anything else needs less.
+        if (solution is NeuralNetworks.NeuralNetworkBase<T> network
+            && !(network.MayTrainOwnObjective ? CanStepOwnObjective : SupportsModelOwnStep))
+            return Decline("optimizer not verified for the model step");
+        return TryRunModelStep(solution, x, y);
+    }
+
+    private bool TryRunModelStep(IFullModel<T, TInput, TOutput> solution, TInput x, TOutput y)
+    {
         if (solution is not NeuralNetworks.NeuralNetworkBase<T> network) return Decline("solution is not a NeuralNetworkBase");
         // The flat path only knows the plain prediction error. A network that may train on anything else takes its own step
         // with every setting that step applies, including those a standard network still sends down the flat path.
         bool ownObjective = network.MayTrainOwnObjective;
-        if (!(ownObjective ? CanStepOwnObjective : SupportsModelOwnStep)) return Decline("optimizer not verified for the model step");
         if (x is not Tensor<T> xTensor || y is not Tensor<T> yTensor) return Decline("batch is not tensors");
         if (this is not IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> self) return Decline("optimizer is not a tensor optimizer");
         // L2 is applied identically by the network's step (before clipping, fused or eager); other regularizers keep the
@@ -2994,13 +3024,13 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
             // Clipping by value is applied by this optimizer's own Step, from its options as they are.
             GradientOptions.EnableGradientClipping = clipsByValue || effectiveClip > 0.0;
             if (effectiveClip > 0.0) GradientOptions.MaxGradientNorm = effectiveClip;
+            ActiveLoopMomentum = TrainingLoopMomentum;
             using var __trainingSet = NeuralNetworks.NeuralNetworkBase<T>.ScopeTrainingSetExamples(_fitTrainingSetExamples, _fitToken, FitTrainingInput);
-            _loopMomentumInStep = AppliesMomentumInLoop;
             network.TrainStepWithOptimizer(xTensor, yTensor, self);
         }
         finally
         {
-            _loopMomentumInStep = false;
+            ActiveLoopMomentum = 0.0;
             GradientOptions.EnableGradientClipping = savedOptEnableClip;
             GradientOptions.MaxGradientNorm = savedOptMaxNorm;
             _suppressModelBatchEnd--;
@@ -3422,7 +3452,6 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         base.Reset();
         GradientCache.ClearCache();
         ClearSerializedTapeState();
-        _loopVelocities.Clear();
         // The moments and the step count of their bias correction start over together.
         foreach (var counter in GetStepCounterFields()) counter.SetValue(this, 0);
         DisposeCachedGpuGradBuffers();
@@ -3617,8 +3646,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         stepField?.SetValue(this, checkpoint.OptimizerStep);
 
         var stateFields = EnumerateTapeTensorStateFields().ToList();
-        FieldInfo? firstMomentField = stateFields.FirstOrDefault(f =>
-            f.Name is "_tapeM" or "_tapeVelocity" or "_tapeMomentum");
+        FieldInfo? firstMomentField = FirstMomentField(stateFields);
         FieldInfo? secondMomentField = stateFields.FirstOrDefault(f =>
             f.Name is "_tapeV" or "_tapeMeanSquare" or "_tapeSquaredGrad");
         FieldInfo? maxSecondMomentField = stateFields.FirstOrDefault(f =>
@@ -3693,6 +3721,11 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         }
     }
 
+    // The eager state the plan keeps as its first moment. An optimizer has either its own or the training loop's velocity.
+    private FieldInfo? FirstMomentField(IReadOnlyList<FieldInfo> stateFields)
+        => stateFields.FirstOrDefault(f => f.Name is "_tapeM" or "_tapeVelocity" or "_tapeMomentum")
+            ?? (TrainingLoopMomentum != 0.0 ? stateFields.FirstOrDefault(f => f.Name == nameof(_tapeLoopVelocity)) : null);
+
     /// <summary>Set when eager moments were installed into a plan; cleared (and the eager copy dropped) once that
     /// plan's first step succeeded.</summary>
     private bool _eagerStateInstalledInPlan;
@@ -3732,7 +3765,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
                     throw new InvalidOperationException(Refusal($"its '{field.Name}' state is held in a compressed form"));
             }
 
-            FieldInfo? first = stateFields.FirstOrDefault(f => f.Name is "_tapeM" or "_tapeVelocity" or "_tapeMomentum");
+            FieldInfo? first = FirstMomentField(stateFields);
             FieldInfo? second = stateFields.FirstOrDefault(f => f.Name is "_tapeV" or "_tapeMeanSquare" or "_tapeSquaredGrad");
             FieldInfo? max = stateFields.FirstOrDefault(f => f.Name is "_tapeVMax");
             foreach (var field in stateFields)
@@ -4586,7 +4619,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
                 if (ComputeGradientNormEveryStep && !GradientsClippedAhead && !(TapeStepGradientClipNorm > 0.0))
                     TapeClipNormThreadCache.LastPreClipNormSq = MonitoringGlobalGradientSquaredNorm(context);
                 if (!ClipsGradientsInStepCore && !GradientsClippedAhead) ApplyConfiguredTapeGradientClipping(context);
-                if (_loopMomentumInStep) AccumulateLoopMomentum(context);
+                if (ActiveLoopMomentum != 0.0) context = WithLoopMomentum(context);
                 StepWithParameterCounts(context);
                 ApplyLearningRateGroups(learningRateGroups);
                 gpuStepBatch.Commit();

@@ -197,8 +197,7 @@ public partial class NesterovAcceleratedGradientOptimizer<T, TInput, TOutput> : 
             {
                 if (TryModelOwnStep(currentSolution, xBatch, yBatch)) continue;   // the network's own objective, if it has one
                 // The step itself looks ahead: the parameters it returns are already the lookahead point.
-                var gradient = CalculateGradient(currentSolution, xBatch, yBatch);
-                currentSolution = UpdateSolution(currentSolution, gradient);
+                currentSolution = TrainBatch(currentSolution, xBatch, yBatch);
             }
 
             var currentStepData = EvaluateSolution(currentSolution, inputData);
