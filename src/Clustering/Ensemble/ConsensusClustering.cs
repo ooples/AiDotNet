@@ -1,3 +1,4 @@
+using AiDotNet.Clustering.Hierarchical;
 using AiDotNet.Attributes;
 using AiDotNet.Clustering.Base;
 using AiDotNet.Clustering.Options;
@@ -82,9 +83,9 @@ public partial class ConsensusClustering<T> : ClusteringBase<T>
     /// </summary>
     /// <param name="options">The consensus clustering options.</param>
     public ConsensusClustering(ConsensusClusteringOptions<T>? options = null)
-        : base(new ClusteringOptions<T>())
+        : base(options ??= new ConsensusClusteringOptions<T>())
     {
-        _options = options ?? new ConsensusClusteringOptions<T>();
+        _options = options;
         _numOps = MathHelper.GetNumericOperations<T>();
     }
 
@@ -110,11 +111,22 @@ public partial class ConsensusClustering<T> : ClusteringBase<T>
         int n = x.Rows;
         int d = x.Columns;
         NumFeatures = d;
+        if (n == 0 || d == 0) throw new ArgumentException("Input data cannot be empty.");
+        HostDoubles.RequireFinite(HostDoubles.Of(x), "Input data contains NaN or Infinity values.");
+        if (_options.NumBaseClusterings < 1)
+        {
+            throw new ArgumentException($"NumBaseClusterings must be at least 1, not {_options.NumBaseClusterings}.");
+        }
+
+        if (_options.NumClusters is { } wanted && (wanted < 1 || wanted > n))
+        {
+            throw new ArgumentException($"NumClusters must be between 1 and the number of rows ({n}), not {wanted}.");
+        }
+
         RetainLabelledTrainingRows(x);
 
-        var rand = _options.Seed.HasValue
-            ? RandomHelper.CreateSeededRandom(_options.Seed.Value)
-            : RandomHelper.CreateSecureRandom();
+        var rand = FitSeed.Start(_options.Seed, out int seed);
+        UsedSeed = seed;
 
         int[] finalLabels;
         if (_options.Method == ConsensusMethod.Voting)
@@ -137,13 +149,12 @@ public partial class ConsensusClustering<T> : ClusteringBase<T>
             var baseClusterings = new List<int[]>();
             for (int b = 0; b < _options.NumBaseClusterings; b++)
             {
-                int k = rand.Next(2, Math.Max(3, (int)Math.Sqrt(n)));
+                int k = Math.Min(n, rand.Next(2, Math.Max(3, (int)Math.Sqrt(n))));
                 baseClusterings.Add(GenerateBaseClustering(x, n, k, rand));
             }
 
             _coAssociationMatrix = BuildCoAssociationMatrix(baseClusterings, n);
-            int targetClusters = _options.NumClusters ?? EstimateNumClusters(_coAssociationMatrix, n);
-            finalLabels = ApplyFinalClustering(_coAssociationMatrix, n, targetClusters, rand);
+            finalLabels = ApplyFinalClustering(_coAssociationMatrix, n, rand);
         }
 
         // Set results
@@ -187,57 +198,45 @@ public partial class ConsensusClustering<T> : ClusteringBase<T>
         return Engine.TensorDivideScalar(together, _numOps.FromDouble(clusterings.Count)).ToMatrix();
     }
 
-    private int EstimateNumClusters(Matrix<T> coAssoc, int n)
+    // Fred and Jain (2005): the number of clusters that lasts longest while the merge distance grows. One cluster is not
+    // considered, because it lasts forever.
+    private static int LongestLived(LinkageTree tree)
     {
-        // Simple heuristic based on the matrix structure:
-        // count distinct "strong" groups (high co-association)
-        var visited = new bool[n];
-        int numClusters = 0;
-        var strong = ClusteringTensorOps.ToBoolArray(
-            Engine.TensorGreaterThan(Tensor<T>.FromMatrix(coAssoc), _numOps.FromDouble(0.5)).ToVector());
-
-        for (int i = 0; i < n; i++)
+        int best = 1;
+        double longest = double.NegativeInfinity;
+        for (int clusters = 2; clusters <= tree.Leaves; clusters++)
         {
-            if (visited[i]) continue;
-
-            visited[i] = true;
-            numClusters++;
-
-            // Mark all strongly connected points
-            for (int j = i + 1; j < n; j++)
-            {
-                if (!visited[j] && strong[i * n + j])
-                {
-                    visited[j] = true;
-                }
-            }
+            int merges = tree.Leaves - clusters;
+            double lifetime = tree.Distances[merges] - (merges > 0 ? tree.Distances[merges - 1] : 0);
+            if (lifetime > longest) (best, longest) = (clusters, lifetime);
         }
 
-        return Math.Max(2, numClusters);
+        return best;
     }
 
-    /// <summary>
-    /// The final partition of the co-association matrix C. Spectral: spectral clustering with C as the precomputed
-    /// affinity. Hierarchical: agglomerative clustering of the distances 1 - C, with average linkage for
-    /// CoAssociation and single linkage for EvidenceAccumulation (Fred and Jain 2005, EAC-SL).
-    /// </summary>
-    private int[] ApplyFinalClustering(Matrix<T> coAssoc, int n, int numClusters, Random rand)
+    private int[] ApplyFinalClustering(Matrix<T> coAssoc, int n, Random rand)
     {
-        if (_options.FinalAlgorithm == FinalClusteringAlgorithm.Spectral)
+        var together = HostDoubles.Of(coAssoc);
+        var distances = new double[HierarchicalLinkage.CondensedLength(n)];
+        for (int i = 0, at = 0; i < n; i++)
         {
-            var spectral = new SpectralClustering<T>(new SpectralOptions<T>
-            {
-                NumClusters = Math.Max(1, Math.Min(numClusters, n)),
-                Affinity = AffinityType.Precomputed,
-                AssignLabels = SpectralAssignment.KMeans,
-                Seed = rand.Next()
-            });
-            spectral.Train(coAssoc);
-            return ClusteringTensorOps.ToIntArray(spectral.Labels ?? new Vector<T>(n));
+            for (int j = i + 1; j < n; j++) distances[at++] = 1 - together[i * n + j];
         }
 
-        var distMatrix = Engine.ScalarMinusTensor(_numOps.One, Tensor<T>.FromMatrix(coAssoc));
-        return AgglomerativeCluster(distMatrix, n, numClusters, _options.Method == ConsensusMethod.EvidenceAccumulation);
+        var tree = HierarchicalLinkage.Build(
+            distances, n, _options.Method == ConsensusMethod.EvidenceAccumulation ? LinkageMethod.Single : LinkageMethod.Average);
+        int clusters = _options.NumClusters ?? LongestLived(tree);
+        if (_options.FinalAlgorithm != FinalClusteringAlgorithm.Spectral) return LinkageTree.Cut(tree.Left, tree.Right, n, clusters);
+
+        var spectral = new SpectralClustering<T>(new SpectralOptions<T>
+        {
+            NumClusters = clusters,
+            Affinity = AffinityType.Precomputed,
+            AssignLabels = SpectralAssignment.KMeans,
+            Seed = rand.Next()
+        });
+        spectral.Train(coAssoc);
+        return ClusteringTensorOps.ToIntArray(spectral.Labels ?? throw new InvalidOperationException("Spectral clustering returned no labels."));
     }
 
     /// <summary>
@@ -258,7 +257,7 @@ public partial class ConsensusClustering<T> : ClusteringBase<T>
                 for (int i = 0; i < n; i++)
                     for (int c = 0; c < k; c++)
                         overlap[labels[i], c] += votes[i, c];
-                relabel = MaximumAssignment(overlap, k);
+                relabel = LabelMatching.MaximumAssignment(overlap, k);
             }
 
             for (int i = 0; i < n; i++) votes[i, relabel[labels[i]]]++;
@@ -283,218 +282,8 @@ public partial class ConsensusClustering<T> : ClusteringBase<T>
         return result;
     }
 
-    /// <summary>The permutation p maximizing sum_a weights[a, p[a]] (Hungarian algorithm on the negated weights).</summary>
-    private static int[] MaximumAssignment(double[,] weights, int k)
-    {
-        // Kuhn-Munkres with potentials, 1-based rows and columns; column 0 is the virtual start
-        var u = new double[k + 1];
-        var v = new double[k + 1];
-        var match = new int[k + 1];
-        var way = new int[k + 1];
-        for (int row = 1; row <= k; row++)
-        {
-            match[0] = row;
-            int column = 0;
-            var minimum = Enumerable.Repeat(double.PositiveInfinity, k + 1).ToArray();
-            var used = new bool[k + 1];
-            do
-            {
-                used[column] = true;
-                int current = match[column], next = 0;
-                double delta = double.PositiveInfinity;
-                for (int j = 1; j <= k; j++)
-                {
-                    if (used[j]) continue;
-                    double reduced = -weights[current - 1, j - 1] - u[current] - v[j];
-                    if (reduced < minimum[j])
-                    {
-                        minimum[j] = reduced;
-                        way[j] = column;
-                    }
-
-                    if (minimum[j] < delta)
-                    {
-                        delta = minimum[j];
-                        next = j;
-                    }
-                }
-
-                for (int j = 0; j <= k; j++)
-                {
-                    if (used[j])
-                    {
-                        u[match[j]] += delta;
-                        v[j] -= delta;
-                    }
-                    else
-                    {
-                        minimum[j] -= delta;
-                    }
-                }
-
-                column = next;
-            }
-            while (match[column] != 0);
-
-            do
-            {
-                int previous = way[column];
-                match[column] = match[previous];
-                column = previous;
-            }
-            while (column != 0);
-        }
-
-        var assignment = new int[k];
-        for (int j = 1; j <= k; j++) assignment[match[j] - 1] = j - 1;
-        return assignment;
-    }
-
-    private int[] AgglomerativeCluster(Tensor<T> distMatrix, int n, int numClusters, bool singleLinkage)
-    {
-        // Initialize: each point is its own cluster
-        var clusterAssignments = new int[n];
-        for (int i = 0; i < n; i++)
-        {
-            clusterAssignments[i] = i;
-        }
-
-        var activeClusters = new HashSet<int>(Enumerable.Range(0, n));
-        var clusterDist = distMatrix;
-        var active = n == 0 ? new Vector<T>(0) : Engine.Fill(n, _numOps.One);
-
-        // Track merge history: when cluster B merges into A, record mergedInto[B] = A
-        var mergedInto = new Dictionary<int, int>();
-        var sizes = Enumerable.Repeat(1, n).ToArray();
-
-        // Merge until we have the desired number of clusters
-        while (activeClusters.Count > numClusters)
-        {
-            // Find closest pair
-            if (!TryFindClosestPair(clusterDist, active, out int merge1, out int merge2)) break;
-
-            // Track the merge before updating assignments
-            mergedInto[merge2] = merge1;
-
-            // Merge cluster2 into cluster1
-            for (int i = 0; i < n; i++)
-            {
-                if (clusterAssignments[i] == merge2)
-                {
-                    clusterAssignments[i] = merge1;
-                }
-            }
-
-            // Update distances (average linkage)
-            clusterDist = LinkageMerge(clusterDist, merge1, merge2, sizes[merge1], sizes[merge2], singleLinkage);
-            sizes[merge1] += sizes[merge2];
-            active = Deactivate(active, merge2);
-
-            activeClusters.Remove(merge2);
-        }
-
-        // Renumber clusters from 0
-        var clusterMap = new Dictionary<int, int>();
-        int clusterNum = 0;
-        foreach (int c in activeClusters.OrderBy(x => x))
-        {
-            clusterMap[c] = clusterNum++;
-        }
-
-        var result = new int[n];
-        for (int i = 0; i < n; i++)
-        {
-            int cluster = clusterAssignments[i];
-
-            // Follow the merge chain to find the final active cluster
-            while (!activeClusters.Contains(cluster) && mergedInto.ContainsKey(cluster))
-            {
-                cluster = mergedInto[cluster];
-            }
-
-            // Fallback if still not in active clusters (should not happen normally)
-            if (!activeClusters.Contains(cluster))
-            {
-                cluster = activeClusters.First();
-            }
-
-            result[i] = clusterMap.ContainsKey(cluster) ? clusterMap[cluster] : 0;
-        }
-
-        return result;
-    }
-
-    /// <summary>
-    /// The closest pair of distinct active clusters (first in row-major order on ties, so merge1 &lt; merge2);
-    /// false when no pair has a distance below MaxValue.
-    /// </summary>
-    private bool TryFindClosestPair(Tensor<T> clusterDist, Vector<T> active, out int merge1, out int merge2)
-    {
-        int n = active.Length;
-        merge1 = -1;
-        merge2 = -1;
-        if (n < 2)
-        {
-            return false;
-        }
-
-        var shape = new[] { n, n };
-        var activeRows = Engine.TensorBroadcastTo(Tensor<T>.FromVector(active, new[] { n, 1 }), shape);
-        var activeColumns = Engine.TensorBroadcastTo(Tensor<T>.FromVector(active, new[] { 1, n }), shape);
-        var offDiagonal = Engine.ScalarMinusTensor(_numOps.One, Engine.TensorEye<T>(n));
-        var valid = Engine.TensorMultiply(Engine.TensorMultiply(activeRows, activeColumns), offDiagonal);
-        var candidates = Engine.TensorWhere(valid, clusterDist, Engine.TensorFullLike(clusterDist, _numOps.MaxValue));
-
-        var flat = Engine.Reshape(candidates, new[] { n * n }).ToVector();
-        int best = ClusteringTensorOps.ArgMin(flat);
-        if (!_numOps.LessThan(flat[best], _numOps.MaxValue))
-        {
-            return false;
-        }
-
-        merge1 = best / n;
-        merge2 = best % n;
-        return true;
-    }
-
-    /// <summary>Marks a cluster as merged away.</summary>
-    private Vector<T> Deactivate(Vector<T> active, int index)
-        => Engine.Scatter(active.AsTensor(), Vector<int>.Wrap(new[] { index }).AsTensor(), Tensor<T>.CreateZeros(new[] { 1 }), 0).ToVector();
-
-    /// <summary>
-    /// The distance from the merged cluster to every other cluster c. Average linkage (UPGMA, the mean distance over
-    /// all pairs of members), with sizes s1 and s2: (s1 d(merge1, c) + s2 d(merge2, c)) / (s1 + s2). Single linkage
-    /// (the closest pair of members): min(d(merge1, c), d(merge2, c)).
-    /// </summary>
-    private Tensor<T> LinkageMerge(Tensor<T> clusterDist, int merge1, int merge2, int size1, int size2, bool singleLinkage)
-    {
-        int n = clusterDist.Shape[0];
-        var shape = new[] { n, n };
-        var distances = clusterDist.ToMatrix();
-        double total = size1 + size2;
-        var merged = singleLinkage
-            ? Engine.Min(distances.GetRow(merge1), distances.GetRow(merge2)).AsTensor()
-            : Engine.TensorAdd(
-            Engine.TensorMultiplyScalar(distances.GetRow(merge1).AsTensor(), _numOps.FromDouble(size1 / total)),
-            Engine.TensorMultiplyScalar(distances.GetRow(merge2).AsTensor(), _numOps.FromDouble(size2 / total)));
-
-        // Keep the merged clusters' own entries (the diagonal and the merge1/merge2 pair) unchanged
-        // Indicators of the two merged clusters, built from int ids (a ramp 0..n-1 in T merges neighbouring
-        // indices above 2048 in half precision)
-        var isMerge1 = Engine.Reshape(ClusteringTensorOps.OneHotRows<T>(new[] { merge1 }, n), new[] { n });
-        var isMerge2 = Engine.Reshape(ClusteringTensorOps.OneHotRows<T>(new[] { merge2 }, n), new[] { n });
-        var keep = Engine.TensorAdd(isMerge1, isMerge2);
-        var update = Engine.TensorWhere(keep, distances.GetRow(merge1).AsTensor(), merged);
-
-        var rowMask = Engine.TensorBroadcastTo(Engine.Reshape(isMerge1, new[] { n, 1 }), shape);
-        var columnMask = Engine.TensorBroadcastTo(Engine.Reshape(isMerge1, new[] { 1, n }), shape);
-        var withRow = Engine.TensorWhere(rowMask, Engine.TensorBroadcastTo(Engine.Reshape(update, new[] { 1, n }), shape), clusterDist);
-        return Engine.TensorWhere(columnMask, Engine.TensorBroadcastTo(Engine.Reshape(update, new[] { n, 1 }), shape), withRow);
-    }
-
     private void ComputeClusterCenters(Matrix<T> x, int[] labels, int n, int d)
     {
-        // Mean of each cluster's members (empty clusters stay at zero)
         ClusterCenters = NumClusters == 0
             ? new Matrix<T>(0, d)
             : ClusteringTensorOps.ClusterMeans(x, ClusteringTensorOps.FromIntArray<T>(labels), NumClusters, out _);

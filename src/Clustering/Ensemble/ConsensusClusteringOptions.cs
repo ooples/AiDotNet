@@ -1,3 +1,5 @@
+using AiDotNet.Attributes;
+using AiDotNet.Clustering.Options;
 using AiDotNet.Models.Options;
 
 namespace AiDotNet.Clustering.Ensemble;
@@ -29,7 +31,7 @@ namespace AiDotNet.Clustering.Ensemble;
 /// - Voting: Which cluster assignment is most popular?
 /// </para>
 /// </remarks>
-public class ConsensusClusteringOptions<T> : ModelOptions
+public class ConsensusClusteringOptions<T> : ClusteringOptions<T>
 {
     /// <summary>
     /// Gets or sets the number of base clusterings to generate.
@@ -53,12 +55,16 @@ public class ConsensusClusteringOptions<T> : ModelOptions
     /// </summary>
     /// <value>Final algorithm. Default is Hierarchical.</value>
     /// <remarks>Not used by ConsensusMethod.Voting.</remarks>
+    [PaperDefault(FinalClusteringAlgorithm.Hierarchical, Source = "Fred and Jain 2005: hierarchical linkage of the co-association matrix")]
     public FinalClusteringAlgorithm FinalAlgorithm { get; set; } = FinalClusteringAlgorithm.Hierarchical;
 
     /// <summary>
     /// Gets or sets the target number of clusters.
     /// </summary>
-    /// <value>Target clusters, or null for automatic.</value>
+    /// <value>
+    /// Target clusters. Null (the default) takes the number that lasts longest while the merge distance grows, but at least 2
+    /// (Fred and Jain 2005).
+    /// </value>
     public int? NumClusters { get; set; }
 
 }
