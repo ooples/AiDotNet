@@ -22539,6 +22539,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     internal bool MayTrainOwnObjective => _mayTrainOwnObjective ??=
         DeclaresTrainingObjectives() || StepHooksChangeTraining || OptimizerStepsPerTrainCall > 1
         || IsOverridden(new Func<Tensor<T>, Tensor<T>, bool>(TryApplyLearningRule))
+        || IsOverridden(new Func<Tensor<T>, Tensor<T>, bool>(TryApplyInternalLearningRule))
         || IsOverridden(new Func<Tensor<T>, Tensor<T>, bool>(TrainTakesOwnStep));
 
     private bool? _mayTrainOwnObjective;

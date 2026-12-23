@@ -288,14 +288,18 @@ public partial class U2Seg<T> : Common.PanopticSegmentationBase<T>, IPredictionT
         };
     }
 
+    /// <inheritdoc/>
+    private protected override bool LearningRuleTakesStep(Tensor<T> input, Tensor<T> target)
+        => _network?.InstanceHead is not null && _useNativeMode && input is not null && target is not null
+            && target.Rank is 3 or 4 && target.Shape[target.Rank - 3] == _numClasses + 2;
+
     /// <summary>
     /// Trains Panoptic FPN's joint objective when the target carries instances (see the class remarks): 0.5 times the
     /// semantic loss plus, per image, the cascade head's RPN, stage and mask losses (averaged over the batch).
     /// </summary>
     private protected override bool TryApplyInternalLearningRule(Tensor<T> input, Tensor<T> target)
     {
-        if (_network?.InstanceHead is null || !_useNativeMode || input is null || target is null) return false;
-        if ((target.Rank != 3 && target.Rank != 4) || target.Shape[target.Rank - 3] != _numClasses + 2) return false;
+        if (!LearningRuleTakesStep(input, target)) return false;
         var batched = input.Rank == 4 ? input : AddBatchDimension(input);
         var batchedTarget = target.Rank == 4 ? target : AddBatchDimension(target);
         // The step's own optimizer: one a caller drives the step with, or one configured on the network, outranks the model's.
