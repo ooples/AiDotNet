@@ -55,7 +55,7 @@ public class GANomalyDetectorPaperTests
         Assert.Equal(0.01, new GANomalyDetector<double>(learningRate: 0.01).LearningRate);
 
         // With one number per code, the squared difference is the square of the absolute one
-        var (train, query) = Data();
+        var (train, query) = NeuralDetectorReferenceTests.Data();
         double[] Scores(GANomalyVariant variant)
         {
             var detector = new GANomalyDetector<double>(1, new[] { 8 }, 3, 0.001, variant: variant);
@@ -83,7 +83,7 @@ public class GANomalyDetectorPaperTests
         Assert.Throws<ArgumentOutOfRangeException>(() => new GANomalyDetector<double>(firstMomentDecay: 1));
         Assert.Equal(new[] { 64 }, new GANomalyDetector<double>().HiddenSizes);
 
-        var (train, query) = Data();
+        var (train, query) = NeuralDetectorReferenceTests.Data();
         Assert.Throws<InvalidOperationException>(() => new GANomalyDetector<double>().ScoreAnomalies(query));
         Assert.Throws<ArgumentException>(() => new GANomalyDetector<double>().Fit(new Matrix<double>(1, 3)));
         // One row, whose columns are all constant
@@ -100,7 +100,7 @@ public class GANomalyDetectorPaperTests
     public async Task Detector_SurvivesSavingAndCopying()
     {
         await Task.Yield();
-        var (train, query) = Data();
+        var (train, query) = NeuralDetectorReferenceTests.Data();
         CheckCopies<double>(train, query);
         CheckCopies<float>(Single(train), Single(query));
     }

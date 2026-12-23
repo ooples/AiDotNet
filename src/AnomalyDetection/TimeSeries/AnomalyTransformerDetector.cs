@@ -54,6 +54,12 @@ namespace AiDotNet.AnomalyDetection.TimeSeries;
 /// modelDim: 64, numHeads: 4, numLayers: 1 and feedForwardDim: 256.
 /// </para>
 /// <para>
+/// <b>Short series:</b> the paper trains on tens of thousands of time points. With a few hundred, its score
+/// can hide a plain spike: in runs of the reference programs with 230 rows, the paper's version ranked a clear spike first with 17 of
+/// 40 random seeds, the authors' program with none and PyOD's with 39. Use <see cref="AnomalyTransformerVariant.PyOD"/> or a
+/// simpler detector there.
+/// </para>
+/// <para>
 /// <b>Left out on purpose</b> from what the authors' program does: it stops early on the test set and keeps the weights that did
 /// best on it, it computes the threshold from training and test scores together, and it corrects its predictions with the true
 /// labels ("point adjustment"). All three use what is not known when a detector is applied. Here, early stopping uses the last
