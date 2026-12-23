@@ -39,11 +39,11 @@ public class OutOfDistributionSplitter<T> : DataSplitterBase<T>
     /// </summary>
     /// <param name="testSize">Proportion for test set. Default is 0.2 (20%).</param>
     /// <param name="oodPercentile">Percentile threshold for OOD samples (0-1). Default is 0.9 (top 10% most distant).</param>
-    /// <param name="randomSeed">Random seed for reproducibility. Default is 42.</param>
+    /// <param name="randomSeed">Seed for repeatable splits, or null (the default) to draw a random one, which <see cref="DataSplitterBase{T}.UsedSeed"/> reports.</param>
     public OutOfDistributionSplitter(
         double testSize = 0.2,
         double oodPercentile = 0.9,
-        int randomSeed = 42)
+        int? randomSeed = null)
         : base(shuffle: true, randomSeed)
     {
         if (testSize <= 0 || testSize >= 1)
