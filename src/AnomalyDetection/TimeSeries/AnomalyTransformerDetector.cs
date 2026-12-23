@@ -273,7 +273,11 @@ public partial class AnomalyTransformerDetector<T> : AnomalyDetectorBase<T>
     private double ScoreDiscrepancyScale => _variant == AnomalyTransformerVariant.AuthorsCode ? 1.0 : LossDiscrepancyScale;
 
     /// <inheritdoc/>
-    public override void Fit(Matrix<T> X)
+    public override void Fit(Matrix<T> X) => FitFrom(X, null);
+
+    /// <summary>Fits from the given starting weights, or from random ones.</summary>
+    /// <returns>The number of epochs trained.</returns>
+    internal int FitFrom(Matrix<T> X, Vector<T>? start)
     {
         ValidateInput(X);
         var rows = NeuralOptions.FiniteRows(X);
@@ -301,8 +305,10 @@ public partial class AnomalyTransformerDetector<T> : AnomalyDetectorBase<T>
         _inputDim = X.Columns;
         (_dataMeans, _dataStds) = Scaling(rows);
         var input = Neighbours(NeuralOptions.Scale(rows, _dataMeans, _dataStds));
-        var network = AnomalyTransformerNetwork<T>.Create(Shape, _random);
-        _weights = Train(network, input, n - heldOut, n);
+        var network = start is null
+            ? AnomalyTransformerNetwork<T>.Create(Shape, _random)
+            : AnomalyTransformerNetwork<T>.Restore(Shape, start);
+        (_weights, int trainedEpochs) = Train(network, input, n - heldOut, n);
 
         var scores = Score(input, n);
         if (heldOut > 0)
@@ -319,6 +325,7 @@ public partial class AnomalyTransformerDetector<T> : AnomalyDetectorBase<T>
         }
 
         _isFitted = true;
+        return trainedEpochs;
     }
 
     /// <inheritdoc/>
@@ -382,13 +389,13 @@ public partial class AnomalyTransformerDetector<T> : AnomalyDetectorBase<T>
         return (input, target);
     }
 
-    private Vector<T> Train(AnomalyTransformerNetwork<T> network, Tensor<T> rows, int training, int all)
+    private (Vector<T> Weights, int Epochs) Train(AnomalyTransformerNetwork<T> network, Tensor<T> rows, int training, int all)
     {
         int[] starts = Starts(0, training, _step);
         int[] heldOut = Starts(training, all, _seqLength);
         Vector<T>? best = null;
         double lowest = double.PositiveInfinity, lowestWithPrior = double.PositiveInfinity;
-        int waited = 0;
+        int waited = 0, trained = 0;
         for (int epoch = 0; epoch < _epochs; epoch++)
         {
             // The authors' program lowers the rate after an epoch by the exponent of that epoch, so the second one keeps it
@@ -399,6 +406,7 @@ public partial class AnomalyTransformerDetector<T> : AnomalyDetectorBase<T>
                 TrainStep(network, input, target, picked.Length, rate);
             }
 
+            trained++;
             if (heldOut.Length == 0) continue;
             var (error, discrepancy) = Losses(network, rows, heldOut);
             double loss = error - _associationWeight * discrepancy;
@@ -421,7 +429,7 @@ public partial class AnomalyTransformerDetector<T> : AnomalyDetectorBase<T>
             if (double.IsNaN(weight) || double.IsInfinity(weight)) throw Diverged();
         }
 
-        return weights;
+        return (weights, trained);
     }
 
     private static InvalidOperationException Diverged() => new("The training diverged. Lower the learning rate or standardize the columns.");
@@ -432,18 +440,19 @@ public partial class AnomalyTransformerDetector<T> : AnomalyDetectorBase<T>
     /// weighted discrepancy as a function of the series association. Both gradients enter one step, as in the authors' program.
     /// PyOD takes a step for the second, and then one that raises the discrepancy as a function of the prior.
     /// </remarks>
-    internal void TrainStep(AnomalyTransformerNetwork<T> network, Tensor<T> input, Tensor<T> target, int windows, double rate)
+    internal void TrainStep(AnomalyTransformerNetwork<T> network, Tensor<T> input, Tensor<T> target, int windows, double rate,
+        Random? dropout = null)
     {
         var engine = AiDotNetEngine.Current;
         bool pyod = _variant == AnomalyTransformerVariant.PyOD;
-        var pass = network.Forward(input, windows, _random);
+        var pass = network.Forward(input, windows, dropout ?? _random);
         double weight = _associationWeight * LossDiscrepancyScale;
         double factor = (pyod ? 2.0 : 4.0) * ErrorScale(target.Shape[1]) / input.Shape[0];
         var gradient = engine.TensorMultiplyScalar(engine.TensorSubtract(pass.Reconstruction, target), NumOps.FromDouble(factor));
         network.Backward(pass, gradient, -weight, pyod ? 0.0 : weight);
         network.Step(rate);
         if (!pyod) return;
-        network.Backward(network.Forward(input, windows, _random), null, 0.0, -LossDiscrepancyScale);
+        network.Backward(network.Forward(input, windows, dropout ?? _random), null, 0.0, -LossDiscrepancyScale);
         network.Step(rate);
     }
 

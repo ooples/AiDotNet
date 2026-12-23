@@ -1,8 +1,9 @@
 """Reference values for the Anomaly Transformer detector, from PyTorch and PyOD on the CPU.
 
 steps: a small network's weights, outputs, discrepancies and scores before and after training steps on given windows, in double
-precision and without dropout. The network, losses and scores of the paper and of the authors' program (MIT,
-github.com/thuml/Anomaly-Transformer) are written out below; PyOD's come from its own classes.
+precision, without dropout and with the masks of a fixed sequence of numbers. The network, losses and scores of the paper and
+of the authors' program (MIT, github.com/thuml/Anomaly-Transformer) are written out below; PyOD's come from its own classes.
+runs: whole runs in double precision from given starting weights, with all windows in one batch, so that nothing is random.
 detectors: over 40 random seeds, the scores and thresholds of whole runs with small networks. Random numbers differ between
 the programs, so the tests compare these distributions. PyOD's runs are its own detector.
 
@@ -171,15 +172,41 @@ class PyodMethod:
         return torch.as_tensor(pyod_transformer._score_windows(model, x, torch.device("cpu"), x.shape[1]))
 
 
-def steps_case(variant, weight, layers, heads, columns=3, window=7, width=8, forward=10):
+class Uniforms:
+    """Numbers in [0, 1) that the C# test can repeat."""
+
+    def __init__(self):
+        self.state = 1
+
+    def next(self):
+        self.state = (self.state * 1103515245 + 12345) % 2 ** 31
+        return self.state / 2 ** 31
+
+    def dropout(self, x, p=0.5, training=True, inplace=False):
+        if not training or p == 0.0:
+            return x
+        kept = [0.0 if self.next() < p else 1.0 / (1.0 - p) for _ in range(x.numel())]
+        return x * torch.tensor(kept, dtype=x.dtype).view(x.shape)
+
+
+def steps_case(variant, weight, layers, heads, columns=3, window=7, width=8, forward=10, dropout=0.0):
+    original = F.dropout
+    F.dropout = Uniforms().dropout
+    try:
+        return trained_steps(variant, weight, layers, heads, columns, window, width, forward, dropout)
+    finally:
+        F.dropout = original
+
+
+def trained_steps(variant, weight, layers, heads, columns, window, width, forward, dropout):
     torch.manual_seed(5)
     if variant == "PyOD":
         method = PyodMethod(weight)
-        model = pyod_transformer._AnomalyTransformerModel(columns, window, width, heads, layers, dropout=0.0).double()
+        model = pyod_transformer._AnomalyTransformerModel(columns, window, width, heads, layers, dropout=dropout).double()
         forward, flat = 4 * width, flat_pyod
     else:
         method = Method(variant == "AuthorsCode", weight)
-        model, flat = Network(columns, width, heads, layers, forward).double(), Network.flat
+        model, flat = Network(columns, width, heads, layers, forward, dropout).double(), Network.flat
     # A width far from its start, so that the prior is neither flat nor a single point
     with torch.no_grad():
         for i, layer in enumerate(model.layers):
@@ -188,7 +215,8 @@ def steps_case(variant, weight, layers, heads, columns=3, window=7, width=8, for
     optimizer = torch.optim.Adam(model.parameters(), lr=0.01)
     windows = torch.randn(4, window, columns, dtype=torch.float64)
     case = {"variant": variant, "weight": weight, "layers": layers, "heads": heads, "columns": columns, "window": window,
-            "width": width, "forward": forward, "windows": numbers(windows), "start": flat(model)}
+            "width": width, "forward": forward, "dropout": dropout, "windows": numbers(windows), "start": flat(model)}
+    model.eval()
     with torch.no_grad():
         output = model(windows)[0]
     case["output"], case["score"] = numbers(output), numbers(method.score(model, windows))
@@ -206,7 +234,7 @@ class Detector:
     """A whole run of the paper's or the authors' version, with early stopping on the last training rows."""
 
     def __init__(self, seed, code, window=20, width=16, heads=2, layers=2, forward=32, epochs=10, rate=1e-3, batch=8, weight=3.0,
-                 step=None, contamination=0.01, held_out=None, patience=3, decay=0.5, dropout=0.0, temperature=None):
+                 step=None, contamination=0.01, held_out=None, patience=3, decay=0.5, dropout=0.0, temperature=None, dtype=torch.float32):
         self.__dict__.update(locals())
         self.method = Method(code, weight, temperature)
         self.step = step or (1 if code else window)
@@ -217,12 +245,13 @@ class Detector:
 
     def fit(self, x):
         torch.manual_seed(self.seed)
-        x = torch.tensor(x, dtype=torch.float32)
+        x = torch.tensor(x, dtype=self.dtype)
         self.mean, self.std = x.mean(0), x.std(0, unbiased=False)
         x = (x - self.mean) / self.std
         held = int(len(x) * self.held_out)
         train, rest = self.windows(x[:len(x) - held], self.step), self.windows(x[len(x) - held:], self.window) if held else None
-        self.model = Network(x.shape[1], self.width, self.heads, self.layers, self.forward, self.dropout)
+        self.model = Network(x.shape[1], self.width, self.heads, self.layers, self.forward, self.dropout).to(self.dtype)
+        self.start = self.model.flat()
         optimizer = torch.optim.Adam(self.model.parameters(), lr=self.rate)
         best, waited, kept = None, 0, None
         for epoch in range(self.epochs):
@@ -232,11 +261,12 @@ class Detector:
             for picked in torch.randperm(len(train)).split(self.batch):
                 self.method.step(self.model, optimizer, train[picked])
             self.model.eval()
+            self.trained_epochs = epoch + 1
             if not held:
                 continue
             losses = self.method.losses(self.model, rest)
             if best is None or losses[0] <= best[0] and losses[1] <= best[1]:
-                best, waited, kept = losses, 0, {k: v.clone() for k, v in self.model.state_dict().items()}
+                best, waited, self.best_epoch, kept = losses, 0, epoch + 1, {k: v.clone() for k, v in self.model.state_dict().items()}
             else:
                 waited += 1
                 if waited >= self.patience:
@@ -254,7 +284,7 @@ class Detector:
         return np.array(scores)
 
     def decision_function(self, x):
-        return self.scores((torch.tensor(x, dtype=torch.float32) - self.mean) / self.std)
+        return self.scores((torch.tensor(x, dtype=self.dtype) - self.mean) / self.std)
 
 
 class PyodDetector(pyod_transformer.AnomalyTransformer):
@@ -286,6 +316,20 @@ DETECTORS = [
 ]
 
 
+RUNS = {
+    "options": dict(code=False, window=15, width=12, heads=3, layers=1, forward=20, epochs=40, rate=0.005, batch=64, weight=1.0, step=4,
+                    contamination=0.05, held_out=0.3, patience=2, decay=0.95, temperature=5.0),
+    "code": dict(code=True, epochs=4, batch=256, decay=0.7),
+}
+
+
+def run_case(name):
+    x, q = dataset()
+    detector = Detector(3, dtype=torch.float64, **RUNS[name]).fit(x)
+    return {"option": name, "epochs": detector.trained_epochs, "best": getattr(detector, "best_epoch", None), "start": detector.start,
+            "scores": numbers(detector.decision_function(q)), "threshold": float(detector.threshold_)}
+
+
 def detector_case(name):
     torch.set_num_threads(1)
     create = dict(DETECTORS)[name]
@@ -305,7 +349,9 @@ if __name__ == "__main__":
     x, q = dataset()
     fixture = {
         "versions": {"torch": torch.__version__, "pyod": pyod.version.__version__},
-        "steps": [steps_case("Paper", 3.0, 2, 2), steps_case("AuthorsCode", 1.5, 1, 4), steps_case("PyOD", 3.0, 2, 2)],
+        "steps": [steps_case("Paper", 3.0, 2, 2), steps_case("AuthorsCode", 1.5, 1, 4), steps_case("PyOD", 3.0, 2, 2),
+                  steps_case("Paper", 3.0, 2, 2, dropout=0.3), steps_case("PyOD", 3.0, 2, 2, dropout=0.3)],
+        "runs": [run_case(name) for name in RUNS],
         "columns": x.shape[1], "train": numbers(x), "query": numbers(q), "detectors": detectors,
     }
     with open(FIXTURE + ".new", "w", encoding="utf-8", newline="\n") as file:

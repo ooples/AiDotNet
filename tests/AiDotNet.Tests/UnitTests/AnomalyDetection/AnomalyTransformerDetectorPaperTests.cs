@@ -20,10 +20,13 @@ public class AnomalyTransformerDetectorPaperTests
     private static readonly Lazy<JObject> Reference = new(() => ReadFixture("anomaly_transformer_reference.json"));
 
     /// <summary>The scores before training and the weights and scores after 1 and 6 Adam steps, from PyTorch's starting weights.</summary>
+    /// <remarks>The last two cases train with dropout, whose masks both programs draw from the same sequence of numbers.</remarks>
     [Theory(Timeout = 120000)]
     [InlineData(0)]
     [InlineData(1)]
     [InlineData(2)]
+    [InlineData(3)]
+    [InlineData(4)]
     public async Task TrainingAndScores_MatchPyTorch(int index)
     {
         await Task.Yield();
@@ -31,13 +34,14 @@ public class AnomalyTransformerDetectorPaperTests
         int Number(string name) => Child(expected, name).Value<int>();
         int columns = Number("columns"), window = Number("window"), windows = 4;
         var variant = (AnomalyTransformerVariant)Enum.Parse(typeof(AnomalyTransformerVariant), Child(expected, "variant").ToString());
+        double dropoutRate = Child(expected, "dropout").Value<double>();
         var shape = new AnomalyTransformerShape(columns, window, Number("width"), Number("heads"), Number("layers"), Number("forward"),
-            0.0, variant == AnomalyTransformerVariant.PyOD);
+            dropoutRate, variant == AnomalyTransformerVariant.PyOD);
         double[] start = Values(expected, "start");
         Assert.Equal(AnomalyTransformerNetwork<double>.ParameterCount(shape), start.Length);
         var network = AnomalyTransformerNetwork<double>.Restore(shape, new Vector<double>(start));
         var detector = new AnomalyTransformerDetector<double>(shape.ModelDim, shape.Heads, window, variant: variant,
-            numLayers: shape.Layers, associationWeight: Child(expected, "weight").Value<double>(), dropoutRate: 0.0,
+            numLayers: shape.Layers, associationWeight: Child(expected, "weight").Value<double>(), dropoutRate: dropoutRate,
             feedForwardDim: shape.FeedForwardDim);
         double[] rows = Values(expected, "windows");
 
@@ -58,10 +62,11 @@ public class AnomalyTransformerDetectorPaperTests
 
         AssertClose(Values(expected, "output"), network.Forward(Batch(0, windows).Input, windows).Reconstruction.ToArray(), 1e-9);
         AssertClose(Values(expected, "score"), Scores(), 1e-9);
+        var uniforms = new Uniforms();
         for (int step = 0; step < 6; step++)
         {
             var (input, target) = Batch(step % 2 == 0 ? 0 : 2, 2);
-            detector.TrainStep(network, input, target, 2, 0.01);
+            detector.TrainStep(network, input, target, 2, 0.01, uniforms);
             if (step == 0) AssertClose(Values(expected, "first"), network.Parameters.ToArray(), 1e-7);
         }
 
@@ -69,11 +74,46 @@ public class AnomalyTransformerDetectorPaperTests
         AssertClose(Values(expected, "trained_score"), Scores(), 1e-6);
     }
 
+    // The sequence of the generator script
+    private sealed class Uniforms : Random
+    {
+        private long _state = 1;
+
+        public override double NextDouble()
+        {
+            _state = (_state * 1103515245 + 12345) % (1L << 31);
+            return _state / (double)(1L << 31);
+        }
+    }
+
+    /// <summary>
+    /// Whole runs from PyTorch's starting weights, with all windows in one batch so that nothing is random: windows, learning rate
+    /// decay, early stopping, the weights kept, temperature and threshold.
+    /// </summary>
+    [Theory(Timeout = 120000)]
+    [InlineData(0)]
+    [InlineData(1)]
+    public async Task WholeRun_MatchesPyTorch(int index)
+    {
+        await Task.Yield();
+        var (train, query) = Data();
+        var expected = Child(Child(Reference.Value, "runs"), index);
+        var detector = index == 0
+            ? new AnomalyTransformerDetector<double>(12, 3, 15, 40, 0.005, 0.05, numLayers: 1, batchSize: 64, associationWeight: 1.0, step: 4,
+                feedForwardDim: 20, temperature: 5.0, learningRateDecay: 0.95, validationFraction: 0.3, patience: 2)
+            : new AnomalyTransformerDetector<double>(16, 2, 20, 4, 1e-3, variant: AnomalyTransformerVariant.AuthorsCode, numLayers: 2,
+                batchSize: 256, feedForwardDim: 32, learningRateDecay: 0.7);
+        int epochs = detector.FitFrom(train, new Vector<double>(Values(expected, "start")));
+        Assert.Equal(Child(expected, "epochs").Value<int>(), epochs);
+        AssertClose(Values(expected, "scores"), detector.ScoreAnomalies(query).ToArray(), 1e-9);
+        AssertClose(new[] { Child(expected, "threshold").Value<double>() }, new[] { detector.Threshold }, 1e-9);
+    }
+
     /// <summary>Over random seeds, the scores and thresholds of whole runs are distributed like the reference's.</summary>
     /// <remarks>
     /// Of 6 trials each in Python, the comparison noticed a shift of one standard deviation 3 times for the paper's version and 4 times
     /// for PyOD's, and a tripled spread every time. For the authors' code and the options case it noticed neither: a few seeds there
-    /// score far above all others, and most scores are nearly 0. Those two are mainly tested step by step, by the test above.
+    /// score far above all others, and most scores are nearly 0. Those two are mainly tested by the two tests above.
     /// </remarks>
     [Theory(Timeout = 600000)]
     [InlineData(0)]
