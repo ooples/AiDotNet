@@ -32197,3 +32197,4 @@ AiDotNet.VisionLanguage.Grounding.GroundingKeypoint.Visible.init -> void
 AiDotNet.Models.Options.AdafactorOptimizerOptions<T, TInput, TOutput>.MaxBeta2.get -> double
 AiDotNet.Models.Options.AdafactorOptimizerOptions<T, TInput, TOutput>.MaxBeta2.set -> void
 override AiDotNet.VisionLanguage.Grounding.GroundingDetectorBase<T>.SelectTrainableParametersForTraining(System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! candidates) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+override AiDotNet.VisionLanguage.Grounding.GroundingDetectorBase<T>.Deserialize(System.IO.Stream! source) -> void

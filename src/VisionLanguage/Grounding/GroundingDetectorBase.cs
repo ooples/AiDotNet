@@ -1,3 +1,4 @@
+using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.Optimizers;
@@ -204,6 +205,24 @@ public abstract partial class GroundingDetectorBase<T> : VisionLanguageModelBase
 
     /// <inheritdoc />
     public override Dictionary<string, Tensor<T>> GetNamedLayerActivations(Tensor<T> input) => ObservedLayerActivations(input);
+
+    /// <inheritdoc/>
+    /// <exception cref="NotSupportedException">The file holds another network: the options differ, or an earlier release saved
+    /// it, before the model had its published layers. The model stays as it was.</exception>
+    public override void Deserialize(Stream source)
+    {
+        if (!SerializedArchitectureAdoption.IsActive && Layers.Count > 0 && SavedNetworkHeader.Read(Architecture, source) is { } saved)
+        {
+            var first = Layers[0].GetType();
+            if (saved.Layers != Layers.Count || saved.FirstType != DeserializationHelper.GetLayerTypeIdentity(
+                    first.IsGenericType ? first.GetGenericTypeDefinition() : first))
+                throw new NotSupportedException(
+                    $"The file holds a network of {saved.Layers} layers, but {GetType().Name.Split('`')[0]} with these options has {Layers.Count}. "
+                    + "Either the options differ from the saved model's, or the file comes from an earlier release, whose network was a "
+                    + "different one: its weights cannot be used, so train the model again.");
+        }
+        base.Deserialize(source);
+    }
 
     /// <inheritdoc/>
     protected override bool SupportsParameterMutation => true;
