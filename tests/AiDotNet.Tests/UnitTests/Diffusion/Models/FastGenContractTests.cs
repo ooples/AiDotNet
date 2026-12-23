@@ -28,7 +28,7 @@ public class FastGenContractTests : DiffusionUnitTestBase
         Assert.NotNull(model);
         Assert.NotNull(model.NoisePredictor);
         Assert.NotNull(model.VAE);
-        Assert.Equal(16, model.LatentChannels);
+        Assert.Equal(32, model.LatentChannels);
     }
 
     [Fact(Timeout = 120000)]

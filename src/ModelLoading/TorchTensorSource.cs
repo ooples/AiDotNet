@@ -99,6 +99,28 @@ internal abstract class TorchTensorSource
         destination.IncrementVersion();
     }
 
+    /// <summary>
+    /// Copies the rows of a stored <c>[rows, cols]</c> matrix from <paramref name="firstRow"/> on, as many as
+    /// <paramref name="destination"/> <c>[cols, taken]</c> holds, transposed: one of several layers stored as one matrix.
+    /// </summary>
+    public void CopyTransposedRowsTo<T>(string name, int rows, int cols, int firstRow, Tensor<T> destination)
+    {
+        if (!Contains(name)) throw Missing(name);
+        int taken = destination.Shape[1];
+        if (destination.Rank != 2 || destination.Shape[0] != cols || firstRow < 0 || firstRow + taken > rows)
+            throw new ArgumentException($"'{name}' is [{rows}, {cols}]; it has no rows {firstRow} to {firstRow + taken - 1} for a layer with {destination.Shape[0]} inputs.");
+        var ops = MathHelper.GetNumericOperations<T>();
+        long count = Decode(name, new[] { rows, cols }, (start, values) =>
+        {
+            var span = destination.AsWritableSpan();
+            int first = firstRow * cols, end = first + taken * cols;
+            for (int k = Math.Max(start, first); k < Math.Min(start + values.Length, end); k++)
+                Store(span, (k - first) % cols * taken + (k - first) / cols, values[k - start], ops);
+        });
+        CheckCount(name, new[] { rows, cols }, count);
+        destination.IncrementVersion();
+    }
+
     /// <summary>Decodes the named tensor in stored order, chunk by chunk, into <paramref name="sink"/> (each run of values and
     /// the index of its first element), for a loader that scatters a stored layout into its storage itself; the count is
     /// checked against <paramref name="shape"/> when one is given.</summary>

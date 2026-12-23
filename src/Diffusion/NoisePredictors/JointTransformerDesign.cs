@@ -7,8 +7,8 @@ internal sealed class JointTransformerDesign
     public int NumSingleLayers { get; set; }
 
     /// <summary>
-    /// The channels of a head that rotate with the sequence, row and column position. Null adds Stable Diffusion 3's position
-    /// table to the image tokens instead.
+    /// The channels of a head that rotate with the sequence, row and column position and, as a fourth axis, with a text token's
+    /// place in the text. Null adds Stable Diffusion 3's position table to the image tokens instead.
     /// </summary>
     public int[]? RotaryAxes { get; set; }
 
@@ -23,6 +23,12 @@ internal sealed class JointTransformerDesign
 
     /// <summary>Whether a predicted patch is ordered [channel, y, x], like the embedded one, instead of [y, x, channel].</summary>
     public bool PredictsChannelFirst { get; set; }
+
+    /// <summary>
+    /// Whether this is FLUX.2's network: no layer has a bias, all joint blocks share one modulation per stream and all
+    /// single-stream blocks another, and half of each feed-forward network's first layer gates the other half (SwiGLU).
+    /// </summary>
+    public bool IsFlux2 { get; set; }
 
     /// <summary>The name of the patch embedding in diffusers' state dict.</summary>
     public string PatchEmbeddingName { get; set; } = "pos_embed.proj";

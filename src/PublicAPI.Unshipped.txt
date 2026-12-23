@@ -31020,3 +31020,54 @@ override AiDotNet.Diffusion.FastGeneration.SCottModel<T>.PublishedInferenceSteps
 override AiDotNet.Diffusion.FastGeneration.ImprovedConsistencyModel<T>.PublishedInferenceSteps.get -> int
 override AiDotNet.Diffusion.FastGeneration.MultistepLCModel<T>.PublishedInferenceSteps.get -> int
 override AiDotNet.Diffusion.FastGeneration.TrainingEfficientLCM<T>.PublishedInferenceSteps.get -> int
+*REMOVED*AiDotNet.Diffusion.TextToImage.Flux2Model<T>.Flux2Model(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>? architecture = null, AiDotNet.Models.Options.DiffusionModelOptions<T>? options = null, AiDotNet.Interfaces.INoiseScheduler<T>? scheduler = null, AiDotNet.Diffusion.NoisePredictors.FluxDoubleStreamPredictor<T>? predictor = null, AiDotNet.Diffusion.VAE.StandardVAE<T>? vae = null, AiDotNet.Interfaces.IConditioningModule<T>? conditioner = null, AiDotNet.Enums.FluxVariant variant = AiDotNet.Enums.FluxVariant.Dev, int? seed = null) -> void
+AiDotNet.Diffusion.TextToImage.Flux2Model<T>.Flux2Model(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>? architecture = null, AiDotNet.Models.Options.DiffusionModelOptions<T>? options = null, AiDotNet.Interfaces.INoiseScheduler<T>? scheduler = null, AiDotNet.Diffusion.NoisePredictors.Flux2TransformerPredictor<T>? predictor = null, AiDotNet.Diffusion.VAE.StandardVAE<T>? vae = null, AiDotNet.Interfaces.IConditioningModule<T>? conditioner = null, AiDotNet.Enums.Flux2Variant variant = AiDotNet.Enums.Flux2Variant.Dev, int? seed = null) -> void
+*REMOVED*AiDotNet.Diffusion.TextToImage.Flux2Model<T>.Variant.get -> AiDotNet.Enums.FluxVariant
+AiDotNet.Diffusion.TextToImage.Flux2Model<T>.Variant.get -> AiDotNet.Enums.Flux2Variant
+AiDotNet.Enums.Flux2Variant
+AiDotNet.Enums.Flux2Variant.Dev = 0 -> AiDotNet.Enums.Flux2Variant
+AiDotNet.Enums.Flux2Variant.Klein4B = 1 -> AiDotNet.Enums.Flux2Variant
+AiDotNet.Enums.Flux2Variant.Klein9B = 2 -> AiDotNet.Enums.Flux2Variant
+AiDotNet.Enums.Flux2Variant.KleinBase4B = 3 -> AiDotNet.Enums.Flux2Variant
+AiDotNet.Enums.Flux2Variant.KleinBase9B = 4 -> AiDotNet.Enums.Flux2Variant
+AiDotNet.Diffusion.NoisePredictors.Flux2TransformerOptions
+AiDotNet.Diffusion.NoisePredictors.Flux2TransformerOptions.Flux2TransformerOptions() -> void
+AiDotNet.Diffusion.NoisePredictors.Flux2TransformerOptions.Flux2TransformerOptions(AiDotNet.Enums.Flux2Variant variant) -> void
+AiDotNet.Diffusion.NoisePredictors.Flux2TransformerOptions.Flux2TransformerOptions(AiDotNet.Diffusion.NoisePredictors.Flux2TransformerOptions! other) -> void
+AiDotNet.Diffusion.NoisePredictors.Flux2TransformerOptions.Validate() -> void
+AiDotNet.Diffusion.NoisePredictors.Flux2TransformerOptions.InputChannels.get -> int
+AiDotNet.Diffusion.NoisePredictors.Flux2TransformerOptions.InputChannels.set -> void
+AiDotNet.Diffusion.NoisePredictors.Flux2TransformerOptions.OutputChannels.get -> int?
+AiDotNet.Diffusion.NoisePredictors.Flux2TransformerOptions.OutputChannels.set -> void
+AiDotNet.Diffusion.NoisePredictors.Flux2TransformerOptions.PatchSize.get -> int
+AiDotNet.Diffusion.NoisePredictors.Flux2TransformerOptions.PatchSize.set -> void
+AiDotNet.Diffusion.NoisePredictors.Flux2TransformerOptions.NumJointLayers.get -> int
+AiDotNet.Diffusion.NoisePredictors.Flux2TransformerOptions.NumJointLayers.set -> void
+AiDotNet.Diffusion.NoisePredictors.Flux2TransformerOptions.NumSingleLayers.get -> int
+AiDotNet.Diffusion.NoisePredictors.Flux2TransformerOptions.NumSingleLayers.set -> void
+AiDotNet.Diffusion.NoisePredictors.Flux2TransformerOptions.NumHeads.get -> int
+AiDotNet.Diffusion.NoisePredictors.Flux2TransformerOptions.NumHeads.set -> void
+AiDotNet.Diffusion.NoisePredictors.Flux2TransformerOptions.HeadDimension.get -> int
+AiDotNet.Diffusion.NoisePredictors.Flux2TransformerOptions.HeadDimension.set -> void
+AiDotNet.Diffusion.NoisePredictors.Flux2TransformerOptions.MlpRatio.get -> double
+AiDotNet.Diffusion.NoisePredictors.Flux2TransformerOptions.MlpRatio.set -> void
+AiDotNet.Diffusion.NoisePredictors.Flux2TransformerOptions.ContextDimension.get -> int
+AiDotNet.Diffusion.NoisePredictors.Flux2TransformerOptions.ContextDimension.set -> void
+AiDotNet.Diffusion.NoisePredictors.Flux2TransformerOptions.UseGuidanceEmbedding.get -> bool
+AiDotNet.Diffusion.NoisePredictors.Flux2TransformerOptions.UseGuidanceEmbedding.set -> void
+AiDotNet.Diffusion.NoisePredictors.Flux2TransformerOptions.GuidanceScale.get -> double
+AiDotNet.Diffusion.NoisePredictors.Flux2TransformerOptions.GuidanceScale.set -> void
+AiDotNet.Diffusion.NoisePredictors.Flux2TransformerOptions.RotaryAxisDimensions.get -> int[]!
+AiDotNet.Diffusion.NoisePredictors.Flux2TransformerOptions.RotaryAxisDimensions.set -> void
+AiDotNet.Diffusion.NoisePredictors.Flux2TransformerOptions.RotaryTheta.get -> double
+AiDotNet.Diffusion.NoisePredictors.Flux2TransformerOptions.RotaryTheta.set -> void
+AiDotNet.Diffusion.NoisePredictors.Flux2TransformerOptions.Pretrained.get -> AiDotNet.ModelLoading.Pretrained.PretrainedSource?
+AiDotNet.Diffusion.NoisePredictors.Flux2TransformerOptions.Pretrained.set -> void
+AiDotNet.Diffusion.NoisePredictors.Flux2TransformerPredictor<T>
+AiDotNet.Diffusion.NoisePredictors.Flux2TransformerPredictor<T>.Flux2TransformerPredictor(AiDotNet.Diffusion.NoisePredictors.Flux2TransformerOptions! options, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null, int? seed = null) -> void
+AiDotNet.Diffusion.NoisePredictors.Flux2TransformerPredictor<T>.PredictNoise(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! noisySample, int timestep, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! conditioning, double guidanceScale) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.Diffusion.TextToImage.Flux2Options<T>
+AiDotNet.Diffusion.TextToImage.Flux2Options<T>.Flux2Options() -> void
+AiDotNet.Diffusion.TextToImage.Flux2Options<T>.Flux2Options(AiDotNet.Models.Options.DiffusionModelOptions<T>! other) -> void
+AiDotNet.Diffusion.TextToImage.Flux2Options<T>.Transformer.get -> AiDotNet.Diffusion.NoisePredictors.Flux2TransformerOptions?
+AiDotNet.Diffusion.TextToImage.Flux2Options<T>.Transformer.set -> void

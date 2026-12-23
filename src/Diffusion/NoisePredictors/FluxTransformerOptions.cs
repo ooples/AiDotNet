@@ -170,24 +170,27 @@ public class FluxTransformerOptions : ModelOptions
     internal MMDiTOptions Network()
     {
         Validate();
-        return new MMDiTOptions
-        {
-            Seed = Seed,
-            InputChannels = InputChannels,
-            OutputChannels = OutputChannels,
-            PatchSize = PatchSize,
-            NumLayers = NumJointLayers,
-            NumHeads = NumHeads,
-            HeadDimension = HeadDimension,
-            MlpRatio = MlpRatio,
-            ContextDimension = ContextDimension,
-            PooledTextDimension = PooledTextDimension,
-            // Only a position table reads the image size.
-            SampleSize = PatchSize,
-            UseQueryKeyNormalization = UseQueryKeyNormalization,
-            Pretrained = Pretrained,
-        };
+        return NetworkOfCheckedOptions();
     }
+
+    /// <summary><see cref="Network"/> of settings that were checked before.</summary>
+    internal MMDiTOptions NetworkOfCheckedOptions() => new()
+    {
+        Seed = Seed,
+        InputChannels = InputChannels,
+        OutputChannels = OutputChannels,
+        PatchSize = PatchSize,
+        NumLayers = NumJointLayers,
+        NumHeads = NumHeads,
+        HeadDimension = HeadDimension,
+        MlpRatio = MlpRatio,
+        ContextDimension = ContextDimension,
+        PooledTextDimension = PooledTextDimension,
+        // Only a position table reads the image size.
+        SampleSize = PatchSize,
+        UseQueryKeyNormalization = UseQueryKeyNormalization,
+        Pretrained = Pretrained,
+    };
 
     /// <summary>The parts of this network that Stable Diffusion 3's does not have.</summary>
     internal JointTransformerDesign Design() => new()
@@ -205,7 +208,10 @@ public class FluxTransformerOptions : ModelOptions
     /// <exception cref="ArgumentOutOfRangeException">A size is not positive, or a scale is not a finite number.</exception>
     /// <exception cref="ArgumentException"><see cref="RotaryAxisDimensions"/> is not three even numbers that add up to
     /// <see cref="HeadDimension"/>, with at least 2 channels for the row and for the column.</exception>
-    public void Validate()
+    public void Validate() => Validate(axisCount: 3);
+
+    /// <summary>Checks the settings of a network with <paramref name="axisCount"/> rotary axes.</summary>
+    internal void Validate(int axisCount)
     {
         Positive(InputChannels, nameof(InputChannels));
         if (OutputChannels is int output) Positive(output, nameof(OutputChannels));
@@ -225,9 +231,9 @@ public class FluxTransformerOptions : ModelOptions
         if (!(RotaryTheta > 0) || double.IsInfinity(RotaryTheta))
             throw new ArgumentOutOfRangeException(nameof(RotaryTheta), RotaryTheta, "The base of the frequencies must be positive and finite.");
         var axes = _rotaryAxisDimensions;
-        if (axes.Length != 3 || axes.Any(axis => axis < 0 || axis % 2 != 0) || axes[1] == 0 || axes[2] == 0 || axes.Sum() != HeadDimension)
+        if (axes.Length != axisCount || axes.Any(axis => axis < 0 || axis % 2 != 0) || axes[1] == 0 || axes[2] == 0 || axes.Sum() != HeadDimension)
             throw new ArgumentException(
-                $"RotaryAxisDimensions must be three even numbers that add up to HeadDimension ({HeadDimension}), with at least 2 for the "
+                $"RotaryAxisDimensions must be {(axisCount == 3 ? "three" : "four")} even numbers that add up to HeadDimension ({HeadDimension}), with at least 2 for the "
                 + $"row and for the column; got {string.Join(", ", axes)}.", nameof(RotaryAxisDimensions));
     }
 

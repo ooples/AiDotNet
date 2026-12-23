@@ -99,6 +99,11 @@ public partial class MMDiTNoisePredictor<T> : NoisePredictorBase<T>
     private DenseLayer<T> _outputProj;
     private DenseLayer<T> _adalnModulation;
 
+    // FLUX.2's modulations, which every block of a kind also holds as its own.
+    private DenseLayer<T>? _imageModulation;
+    private DenseLayer<T>? _textModulation;
+    private DenseLayer<T>? _singleModulation;
+
     [Scratch]
     private Tensor<T>? _posEmbed;
 
@@ -111,6 +116,10 @@ public partial class MMDiTNoisePredictor<T> : NoisePredictorBase<T>
 
     [Scratch]
     private (int Text, int Rows, int Columns, (Tensor<T> Cosines, Tensor<T> Sines) Angles)? _sequenceAngles;
+
+    // The angles of the last text length, for a network whose text rotates.
+    [Scratch]
+    private (int Text, (Tensor<T> Cosines, Tensor<T> Sines) Angles)? _textAngles;
 
     // The guidance scale of the running prediction, for a network that embeds it.
     [Scratch]
@@ -145,7 +154,7 @@ public partial class MMDiTNoisePredictor<T> : NoisePredictorBase<T>
     internal override string SavedArchitectureNote =>
         " A transformer saved before its network was corrected to the published one (pooled text, two-dimensional positions, "
         + "normalizations without weights, FLUX.1's single-stream blocks and guidance embedding) can't be loaded: its weights have no counterpart. Train it again, or load published "
-        + "weights with MMDiTOptions.Pretrained or FluxTransformerOptions.Pretrained.";
+        + "weights with MMDiTOptions.Pretrained, FluxTransformerOptions.Pretrained or Flux2TransformerOptions.Pretrained.";
 
     /// <inheritdoc />
     /// <remarks>A guidance-distilled network takes the scale as an input, so it needs no second, unconditional prediction.</remarks>
@@ -392,27 +401,62 @@ public partial class MMDiTNoisePredictor<T> : NoisePredictorBase<T>
 
     #region Layer Initialization
 
+    /// <summary>A layer whose weights are allocated when first used, without a bias in FLUX.2's network.</summary>
+    private DenseLayer<T> Dense(int inputs, int outputs, IActivationFunction<T>? activation = null) => _design.IsFlux2
+        ? Unbiased(inputs, outputs, activation, InitializationStrategies<T>.Lazy)
+        : LazyDense(inputs, outputs, activation);
+
+    private DenseLayer<T> DenseZero(int inputs, int outputs) => _design.IsFlux2
+        ? Unbiased(inputs, outputs, null, InitializationStrategies<T>.Zero)
+        : LazyDenseZero(inputs, outputs);
+
+    private static DenseLayer<T> Unbiased(
+        int inputs, int outputs, IActivationFunction<T>? activation, IInitializationStrategy<T> start)
+    {
+        var layer = new DenseLayer<T>(outputs, activation, start, BiasMode.Never);
+        layer.ResolveShapesOnly(new[] { inputs });
+        return layer;
+    }
+
+    /// <summary>The first layer of a feed-forward network; FLUX.2's has a second half that gates the first.</summary>
+    private DenseLayer<T> FeedForwardIn() => _design.IsFlux2
+        ? Dense(_hiddenSize, 2 * MlpHidden)
+        : Dense(_hiddenSize, MlpHidden, new GELUActivation<T>());
+
+    /// <summary>What the second layer of a feed-forward network reads.</summary>
+    private Tensor<T> FeedForwardHidden(DenseLayer<T> first, Tensor<T> tokens)
+    {
+        var hidden = first.Forward(tokens);
+        if (!_design.IsFlux2) return hidden;
+        int axis = hidden.Rank - 1;
+        return Engine.TensorMultiply(
+            Engine.TensorSiLU(Engine.TensorNarrow(hidden, axis, 0, MlpHidden)), Engine.TensorNarrow(hidden, axis, MlpHidden, MlpHidden));
+    }
+
     /// <summary>Builds the layers; their weights are allocated when first used.</summary>
     [MemberNotNull(nameof(_patchEmbed), nameof(_timeEmbed1), nameof(_timeEmbed2),
                    nameof(_contextProj), nameof(_outputProj), nameof(_adalnModulation))]
     private void InitializeLayers(List<MMDiTBlock>? customJointBlocks, List<MMDiTSingleBlock>? customSingleBlocks)
     {
-        _patchEmbed = LazyDense(PatchDimension, _hiddenSize);
+        _patchEmbed = Dense(PatchDimension, _hiddenSize);
         // Every width is the exact one: a wrong declaration is resized on first use, after the parameter layout was read.
-        _timeEmbed1 = LazyDense(TimestepFeatures, _hiddenSize, new SiLUActivation<T>());
-        _timeEmbed2 = LazyDense(_hiddenSize, _hiddenSize);
+        _timeEmbed1 = Dense(TimestepFeatures, _hiddenSize, new SiLUActivation<T>());
+        _timeEmbed2 = Dense(_hiddenSize, _hiddenSize);
         bool pooled = _options.PooledTextDimension > 0;
         _pooledEmbed1 = pooled ? LazyDense(_options.PooledTextDimension, _hiddenSize, new SiLUActivation<T>()) : null;
         _pooledEmbed2 = pooled ? LazyDense(_hiddenSize, _hiddenSize) : null;
         bool guided = _design.EmbeddedGuidance is not null;
-        _guidanceEmbed1 = guided ? LazyDense(TimestepFeatures, _hiddenSize, new SiLUActivation<T>()) : null;
-        _guidanceEmbed2 = guided ? LazyDense(_hiddenSize, _hiddenSize) : null;
-        _contextProj = LazyDense(_contextDim, _hiddenSize);
+        _guidanceEmbed1 = guided ? Dense(TimestepFeatures, _hiddenSize, new SiLUActivation<T>()) : null;
+        _guidanceEmbed2 = guided ? Dense(_hiddenSize, _hiddenSize) : null;
+        _contextProj = Dense(_contextDim, _hiddenSize);
         // Every modulation starts at zero, so a fresh block is the identity (adaLN-Zero, Peebles and Xie 2022, Sec. 3.2).
-        _adalnModulation = LazyDenseZero(_hiddenSize, _hiddenSize * 2);
+        _adalnModulation = DenseZero(_hiddenSize, _hiddenSize * 2);
+        _imageModulation = _design.IsFlux2 ? DenseZero(_hiddenSize, _hiddenSize * 6) : null;
+        _textModulation = _design.IsFlux2 ? DenseZero(_hiddenSize, _hiddenSize * 6) : null;
+        _singleModulation = _design.IsFlux2 ? DenseZero(_hiddenSize, _hiddenSize * 3) : null;
         // The published SD3 and FLUX code only runs trained weights and shows no start values. The SD3 paper says its network
         // builds on DiT, and DiT starts this layer at zero; that it does so here is a conclusion, not a quoted value.
-        _outputProj = LazyDenseZero(_hiddenSize, OutputChannels * _patchSize * _patchSize);
+        _outputProj = DenseZero(_hiddenSize, OutputChannels * _patchSize * _patchSize);
 
         if (customJointBlocks != null && customJointBlocks.Count > 0)
         {
@@ -433,7 +477,7 @@ public partial class MMDiTNoisePredictor<T> : NoisePredictorBase<T>
     /// <summary>Whether nothing after block <paramref name="index"/> reads its text, so that it only updates the image.</summary>
     private bool IsLastText(int index) => index == _numJointLayers - 1 && _numSingleLayers == 0 && !_design.KeepsLastText;
 
-    private DenseLayer<T> Projection() => LazyDense(_hiddenSize, _hiddenSize);
+    private DenseLayer<T> Projection() => Dense(_hiddenSize, _hiddenSize);
 
     private RMSNormalizationLayer<T>? QueryKeyNorm(bool present) =>
         present ? new RMSNormalizationLayer<T>(_hiddenSize / _numHeads, QueryKeyNormEpsilon) : null;
@@ -445,15 +489,15 @@ public partial class MMDiTNoisePredictor<T> : NoisePredictorBase<T>
         bool imageOnly = IsLastText(index);
         return new MMDiTBlock
         {
-            ImageAdaLN = LazyDenseZero(_hiddenSize, _hiddenSize * (dual ? 9 : 6)),
+            ImageAdaLN = _imageModulation ?? DenseZero(_hiddenSize, _hiddenSize * (dual ? 9 : 6)),
             ImageQProj = Projection(),
             ImageKProj = Projection(),
             ImageVProj = Projection(),
             ImageOutProj = Projection(),
             ImageQNorm = QueryKeyNorm(normalized),
             ImageKNorm = QueryKeyNorm(normalized),
-            ImageMLP1 = LazyDense(_hiddenSize, MlpHidden, new GELUActivation<T>()),
-            ImageMLP2 = LazyDense(MlpHidden, _hiddenSize),
+            ImageMLP1 = FeedForwardIn(),
+            ImageMLP2 = Dense(MlpHidden, _hiddenSize),
 
             DualQProj = dual ? Projection() : null,
             DualKProj = dual ? Projection() : null,
@@ -462,15 +506,15 @@ public partial class MMDiTNoisePredictor<T> : NoisePredictorBase<T>
             DualQNorm = QueryKeyNorm(dual && normalized),
             DualKNorm = QueryKeyNorm(dual && normalized),
 
-            TextAdaLN = LazyDenseZero(_hiddenSize, _hiddenSize * (imageOnly ? 2 : 6)),
+            TextAdaLN = _textModulation ?? DenseZero(_hiddenSize, _hiddenSize * (imageOnly ? 2 : 6)),
             TextQProj = Projection(),
             TextKProj = Projection(),
             TextVProj = Projection(),
             TextOutProj = imageOnly ? null : Projection(),
             TextQNorm = QueryKeyNorm(normalized),
             TextKNorm = QueryKeyNorm(normalized),
-            TextMLP1 = imageOnly ? null : LazyDense(_hiddenSize, MlpHidden, new GELUActivation<T>()),
-            TextMLP2 = imageOnly ? null : LazyDense(MlpHidden, _hiddenSize),
+            TextMLP1 = imageOnly ? null : FeedForwardIn(),
+            TextMLP2 = imageOnly ? null : Dense(MlpHidden, _hiddenSize),
         };
     }
 
@@ -482,9 +526,9 @@ public partial class MMDiTNoisePredictor<T> : NoisePredictorBase<T>
             VProj = Projection(),
             QNorm = QueryKeyNorm(_options.UseQueryKeyNormalization),
             KNorm = QueryKeyNorm(_options.UseQueryKeyNormalization),
-            MLPProj = LazyDense(_hiddenSize, MlpHidden, new GELUActivation<T>()),
-            OutProj = LazyDense(_hiddenSize + MlpHidden, _hiddenSize),
-            AdaLN = LazyDenseZero(_hiddenSize, _hiddenSize * 3)
+            MLPProj = FeedForwardIn(),
+            OutProj = Dense(_hiddenSize + MlpHidden, _hiddenSize),
+            AdaLN = _singleModulation ?? DenseZero(_hiddenSize, _hiddenSize * 3)
         };
 
     /// <summary>
@@ -506,6 +550,9 @@ public partial class MMDiTNoisePredictor<T> : NoisePredictorBase<T>
         yield return _contextProj;
         yield return _adalnModulation;
         yield return _outputProj;
+        if (_imageModulation is not null) yield return _imageModulation;
+        if (_textModulation is not null) yield return _textModulation;
+        if (_singleModulation is not null) yield return _singleModulation;
 
         if (!_ownsBlocks) yield break;
 
@@ -513,11 +560,13 @@ public partial class MMDiTNoisePredictor<T> : NoisePredictorBase<T>
         // created them. Caller-supplied blocks are external resources.
         foreach (var b in _jointBlocks)
             foreach (var layer in JointBlockLayers(b))
-                yield return layer;
+                if (!IsShared(layer)) yield return layer;
         foreach (var s in _singleBlocks)
             foreach (var layer in SingleBlockLayers(s))
-                yield return layer;
+                if (!IsShared(layer)) yield return layer;
     }
+
+    private bool IsShared(ILayer<T> layer) => layer == _imageModulation || layer == _textModulation || layer == _singleModulation;
 
     /// <summary>The layers of a joint block. Two blocks of one structure list them in the same order.</summary>
     internal static IEnumerable<ILayer<T>> JointBlockLayers(MMDiTBlock b) => new ILayer<T>?[]
@@ -650,6 +699,16 @@ public partial class MMDiTNoisePredictor<T> : NoisePredictorBase<T>
         return angles;
     }
 
+    /// <summary>The angles of the text in a joint block. Null: the text does not rotate there.</summary>
+    private (Tensor<T> Cosines, Tensor<T> Sines)? TextAngles(int textTokens)
+    {
+        if (_design.RotaryAxes is not { Length: 4 } axes) return null;
+        if (_textAngles is { } known && known.Text == textTokens) return known.Angles;
+        var angles = DiffusionTransformerMath<T>.RotaryAngles(textTokens, 0, 0, axes, _design.RotaryTheta);
+        _textAngles = (textTokens, angles);
+        return angles;
+    }
+
     private (Tensor<T> Cosines, Tensor<T> Sines)? SequenceAngles(int textTokens, int height, int width)
     {
         if (_design.RotaryAxes is not { } axes) return null;
@@ -684,6 +743,7 @@ public partial class MMDiTNoisePredictor<T> : NoisePredictorBase<T>
         // Token counts are invariant across joint blocks, so the split sizes are constant. Only an image-only last block
         // returns the image tokens alone.
         int numTextTokens = textTokens.Shape[1];
+        var textAngles = TextAngles(numTextTokens);
         var packed = ConcatenateSequences(imageTokens, textTokens); // [B, Ni+Nt, D]
         var jointForwards = new System.Func<Tensor<T>, Tensor<T>>[_jointBlocks.Count];
         for (int i = 0; i < _jointBlocks.Count; i++)
@@ -694,7 +754,7 @@ public partial class MMDiTNoisePredictor<T> : NoisePredictorBase<T>
             {
                 var img = Engine.TensorNarrow(p, 1, 0, numImageTokens);
                 var txt = Engine.TensorNarrow(p, 1, numImageTokens, numTextTokens);
-                var (imgOut, txtOut) = ForwardJointBlock(img, txt, steering, block, imageAngles);
+                var (imgOut, txtOut) = ForwardJointBlock(img, txt, steering, block, imageAngles, textAngles);
                 // Nothing reads the text of an image-only block. diffusers' SD3 transformer adds no ControlNet residual there.
                 if (txtOut is null) return imgOut;
                 // A ControlNet's residual for this block is added to its image tokens.
@@ -821,6 +881,8 @@ public partial class MMDiTNoisePredictor<T> : NoisePredictorBase<T>
         if (_hasCustomBlocks)
             throw new InvalidOperationException(
                 "A transformer ControlNet copies the predictor's blocks, so it needs a predictor that built its own blocks.");
+        if (_design.IsFlux2)
+            throw new NotSupportedException("There is no published ControlNet of FLUX.2's network, whose blocks share their modulation.");
         if (numJointLayers < 0 || numJointLayers > _jointBlocks.Count)
             throw new ArgumentOutOfRangeException(nameof(numJointLayers),
                 $"The predictor has {_jointBlocks.Count} joint blocks; a ControlNet cannot copy {numJointLayers}.");
@@ -1029,7 +1091,7 @@ public partial class MMDiTNoisePredictor<T> : NoisePredictorBase<T>
     /// <summary>One joint block: the image tokens, and the text tokens unless the block only updates the image.</summary>
     private (Tensor<T> Image, Tensor<T>? Text) ForwardJointBlock(
         Tensor<T> imageTokens, Tensor<T> textTokens, Tensor<T> steering, MMDiTBlock block,
-        (Tensor<T> Cosines, Tensor<T> Sines)? angles)
+        (Tensor<T> Cosines, Tensor<T> Sines)? angles, (Tensor<T> Cosines, Tensor<T> Sines)? textAngles = null)
     {
         // Image parts: shift, scale, gate for the attention, the same for the MLP and, with dual attention, for that.
         var image = block.ImageAdaLN.Forward(steering);
@@ -1041,9 +1103,9 @@ public partial class MMDiTNoisePredictor<T> : NoisePredictorBase<T>
         var text = block.TextAdaLN.Forward(steering);
         var textIn = _math.Modulate(_math.Normalize(textTokens), _math.Part(text, imageOnly ? 1 : 0), _math.Part(text, imageOnly ? 0 : 1));
 
-        // One attention over both streams: every query sees the keys of text and image. Text stands at position zero, where a
-        // rotary embedding changes nothing, so only the image turns.
-        var keys = Join(Heads(block.TextKProj, block.TextKNorm, textIn), Heads(block.ImageKProj, block.ImageKNorm, imageIn, angles));
+        // One attention over both streams: every query sees the keys of text and image. In FLUX.1 the text stands at position
+        // zero, where a rotary embedding changes nothing, so only the image turns. FLUX.2's text turns with its own places.
+        var keys = Join(Heads(block.TextKProj, block.TextKNorm, textIn, textAngles), Heads(block.ImageKProj, block.ImageKNorm, imageIn, angles));
         var values = Join(Heads(block.TextVProj, null, textIn), Heads(block.ImageVProj, null, imageIn));
         var imageAttention = _math.Attend(Heads(block.ImageQProj, block.ImageQNorm, imageIn, angles), keys, values);
         imageTokens = _math.AddGated(imageTokens, block.ImageOutProj.Forward(imageAttention), _math.Part(image, 2));
@@ -1057,14 +1119,14 @@ public partial class MMDiTNoisePredictor<T> : NoisePredictorBase<T>
         }
 
         var imageMlp = _math.Modulate(_math.Normalize(imageTokens), _math.Part(image, 3), _math.Part(image, 4));
-        imageTokens = _math.AddGated(imageTokens, block.ImageMLP2.Forward(block.ImageMLP1.Forward(imageMlp)), _math.Part(image, 5));
+        imageTokens = _math.AddGated(imageTokens, block.ImageMLP2.Forward(FeedForwardHidden(block.ImageMLP1, imageMlp)), _math.Part(image, 5));
 
         if (block.TextOutProj is not { } textOut || block.TextMLP1 is not { } textMlp1 || block.TextMLP2 is not { } textMlp2)
             return (imageTokens, null);
-        var textAttention = _math.Attend(Heads(block.TextQProj, block.TextQNorm, textIn), keys, values);
+        var textAttention = _math.Attend(Heads(block.TextQProj, block.TextQNorm, textIn, textAngles), keys, values);
         textTokens = _math.AddGated(textTokens, textOut.Forward(textAttention), _math.Part(text, 2));
         var textMlp = _math.Modulate(_math.Normalize(textTokens), _math.Part(text, 3), _math.Part(text, 4));
-        textTokens = _math.AddGated(textTokens, textMlp2.Forward(textMlp1.Forward(textMlp)), _math.Part(text, 5));
+        textTokens = _math.AddGated(textTokens, textMlp2.Forward(FeedForwardHidden(textMlp1, textMlp)), _math.Part(text, 5));
         return (imageTokens, textTokens);
     }
 
@@ -1089,7 +1151,7 @@ public partial class MMDiTNoisePredictor<T> : NoisePredictorBase<T>
         var attention = _math.Attend(
             Heads(block.QProj, block.QNorm, normed, angles), Heads(block.KProj, block.KNorm, normed, angles), Heads(block.VProj, null, normed));
         // Attention and MLP run side by side; one projection joins them.
-        var joined = Engine.TensorConcatenate<T>(new[] { attention, block.MLPProj.Forward(normed) }, axis: 2);
+        var joined = Engine.TensorConcatenate<T>(new[] { attention, FeedForwardHidden(block.MLPProj, normed) }, axis: 2);
         return _math.AddGated(combined, block.OutProj.Forward(joined), _math.Part(modulation, 2));
     }
 
@@ -1141,7 +1203,10 @@ public partial class MMDiTNoisePredictor<T> : NoisePredictorBase<T>
         published.RequireAllUsed();
     }
 
-    /// <summary>Loads the state dict of a diffusers <c>SD3Transformer2DModel</c> or <c>FluxTransformer2DModel</c>.</summary>
+    /// <summary>
+    /// Loads the state dict of a diffusers <c>SD3Transformer2DModel</c>, <c>FluxTransformer2DModel</c> or
+    /// <c>Flux2Transformer2DModel</c>.
+    /// </summary>
     internal void LoadTorchWeights(TorchTensorSource source)
     {
         int patch = _patchSize;
@@ -1151,27 +1216,40 @@ public partial class MMDiTNoisePredictor<T> : NoisePredictorBase<T>
         var kernelShape = _design.RotaryAxes is null ? new[] { _hiddenSize, _inputChannels, patch, patch } : new[] { _hiddenSize, PatchDimension };
         source.CopyTransposedTo($"{patchName}.weight", kernelShape, _hiddenSize, PatchDimension, kernel);
         Engine.InvalidatePersistentTensor(kernel);
-        var bias = _patchEmbed.GetBiases();
-        source.CopyTo($"{patchName}.bias", new[] { _hiddenSize }, bias);
-        Engine.InvalidatePersistentTensor(bias);
+        if (_patchEmbed.UseBias)
+        {
+            var bias = _patchEmbed.GetBiases();
+            source.CopyTo($"{patchName}.bias", new[] { _hiddenSize }, bias);
+            Engine.InvalidatePersistentTensor(bias);
+        }
         if (source.Contains("pos_embed.pos_embed")) CheckStoredPositions(source);
 
-        Load(_timeEmbed1, TimestepFeatures, _hiddenSize, "time_text_embed.timestep_embedder.linear_1");
-        Load(_timeEmbed2, _hiddenSize, _hiddenSize, "time_text_embed.timestep_embedder.linear_2");
+        string steering = _design.IsFlux2 ? "time_guidance_embed" : "time_text_embed";
+        Load(_timeEmbed1, TimestepFeatures, _hiddenSize, $"{steering}.timestep_embedder.linear_1");
+        Load(_timeEmbed2, _hiddenSize, _hiddenSize, $"{steering}.timestep_embedder.linear_2");
         Load(_pooledEmbed1, _options.PooledTextDimension, _hiddenSize, "time_text_embed.text_embedder.linear_1");
         Load(_pooledEmbed2, _hiddenSize, _hiddenSize, "time_text_embed.text_embedder.linear_2");
-        Load(_guidanceEmbed1, TimestepFeatures, _hiddenSize, "time_text_embed.guidance_embedder.linear_1");
-        Load(_guidanceEmbed2, _hiddenSize, _hiddenSize, "time_text_embed.guidance_embedder.linear_2");
+        Load(_guidanceEmbed1, TimestepFeatures, _hiddenSize, $"{steering}.guidance_embedder.linear_1");
+        Load(_guidanceEmbed2, _hiddenSize, _hiddenSize, $"{steering}.guidance_embedder.linear_2");
         Load(_contextProj, _contextDim, _hiddenSize, "context_embedder");
         Load(_adalnModulation, _hiddenSize, 2 * _hiddenSize, "norm_out.linear");
         Load(_outputProj, _hiddenSize, OutputChannels * patch * patch, "proj_out");
+
+        Load(_imageModulation, _hiddenSize, 6 * _hiddenSize, "double_stream_modulation_img.linear");
+        Load(_textModulation, _hiddenSize, 6 * _hiddenSize, "double_stream_modulation_txt.linear");
+        Load(_singleModulation, _hiddenSize, 3 * _hiddenSize, "single_stream_modulation.linear");
+        int hiddenIn = _design.IsFlux2 ? 2 * MlpHidden : MlpHidden;
+        string firstName = _design.IsFlux2 ? "linear_in" : "net.0.proj", secondName = _design.IsFlux2 ? "linear_out" : "net.2";
 
         for (int i = 0; i < _jointBlocks.Count; i++)
         {
             var block = _jointBlocks[i];
             string name = $"transformer_blocks.{i}";
-            Load(block.ImageAdaLN, _hiddenSize, (block.DualQProj is null ? 6 : 9) * _hiddenSize, $"{name}.norm1.linear");
-            Load(block.TextAdaLN, _hiddenSize, (block.TextOutProj is null ? 2 : 6) * _hiddenSize, $"{name}.norm1_context.linear");
+            if (!_design.IsFlux2)
+            {
+                Load(block.ImageAdaLN, _hiddenSize, (block.DualQProj is null ? 6 : 9) * _hiddenSize, $"{name}.norm1.linear");
+                Load(block.TextAdaLN, _hiddenSize, (block.TextOutProj is null ? 2 : 6) * _hiddenSize, $"{name}.norm1_context.linear");
+            }
             LoadSquare(block.ImageQProj, $"{name}.attn.to_q");
             LoadSquare(block.ImageKProj, $"{name}.attn.to_k");
             LoadSquare(block.ImageVProj, $"{name}.attn.to_v");
@@ -1190,21 +1268,27 @@ public partial class MMDiTNoisePredictor<T> : NoisePredictorBase<T>
             LoadSquare(block.DualOutProj, $"{name}.attn2.to_out.0");
             LoadNorm(block.DualQNorm, $"{name}.attn2.norm_q");
             LoadNorm(block.DualKNorm, $"{name}.attn2.norm_k");
-            Load(block.ImageMLP1, _hiddenSize, MlpHidden, $"{name}.ff.net.0.proj");
-            Load(block.ImageMLP2, MlpHidden, _hiddenSize, $"{name}.ff.net.2");
-            Load(block.TextMLP1, _hiddenSize, MlpHidden, $"{name}.ff_context.net.0.proj");
-            Load(block.TextMLP2, MlpHidden, _hiddenSize, $"{name}.ff_context.net.2");
+            Load(block.ImageMLP1, _hiddenSize, hiddenIn, $"{name}.ff.{firstName}");
+            Load(block.ImageMLP2, MlpHidden, _hiddenSize, $"{name}.ff.{secondName}");
+            Load(block.TextMLP1, _hiddenSize, hiddenIn, $"{name}.ff_context.{firstName}");
+            Load(block.TextMLP2, MlpHidden, _hiddenSize, $"{name}.ff_context.{secondName}");
         }
         for (int i = 0; i < _singleBlocks.Count; i++)
         {
             var block = _singleBlocks[i];
             string name = $"single_transformer_blocks.{i}";
+            LoadNorm(block.QNorm, $"{name}.attn.norm_q");
+            LoadNorm(block.KNorm, $"{name}.attn.norm_k");
+            if (_design.IsFlux2)
+            {
+                LoadJoined($"{name}.attn.to_qkv_mlp_proj.weight", block.QProj, block.KProj, block.VProj, block.MLPProj);
+                Load(block.OutProj, _hiddenSize + MlpHidden, _hiddenSize, $"{name}.attn.to_out");
+                continue;
+            }
             Load(block.AdaLN, _hiddenSize, 3 * _hiddenSize, $"{name}.norm.linear");
             LoadSquare(block.QProj, $"{name}.attn.to_q");
             LoadSquare(block.KProj, $"{name}.attn.to_k");
             LoadSquare(block.VProj, $"{name}.attn.to_v");
-            LoadNorm(block.QNorm, $"{name}.attn.norm_q");
-            LoadNorm(block.KNorm, $"{name}.attn.norm_k");
             Load(block.MLPProj, _hiddenSize, MlpHidden, $"{name}.proj_mlp");
             Load(block.OutProj, _hiddenSize + MlpHidden, _hiddenSize, $"{name}.proj_out");
         }
@@ -1216,6 +1300,19 @@ public partial class MMDiTNoisePredictor<T> : NoisePredictorBase<T>
         }
 
         void LoadSquare(DenseLayer<T>? layer, string name) => Load(layer, _hiddenSize, _hiddenSize, name);
+
+        // FLUX.2 stores the layers that read the same tokens as one matrix, [outputs of all, width].
+        void LoadJoined(string name, params DenseLayer<T>[] layers)
+        {
+            int row = 0, rows = layers.Sum(layer => layer.GetWeights().Shape[1]);
+            foreach (var layer in layers)
+            {
+                var weights = layer.GetWeights();
+                source.CopyTransposedRowsTo(name, rows, _hiddenSize, row, weights);
+                Engine.InvalidatePersistentTensor(weights);
+                row += weights.Shape[1];
+            }
+        }
 
         void LoadNorm(RMSNormalizationLayer<T>? layer, string name)
         {

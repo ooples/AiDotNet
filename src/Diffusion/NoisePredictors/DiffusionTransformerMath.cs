@@ -76,11 +76,12 @@ internal sealed class DiffusionTransformerMath<T>
 
     /// <summary>
     /// The cosines and sines of <see cref="Rotate"/>, <c>[1, 1, tokens, head width / 2, 1]</c>: first
-    /// <paramref name="textTokens"/> tokens at position zero, which do not rotate, then the patches row by row.
+    /// <paramref name="textTokens"/> tokens at row and column zero, then the patches row by row.
     /// </summary>
     /// <remarks>
     /// The channels are split over three axes: the sequence, where every token is at 0, the row and the column. Channel pair k of
-    /// an axis with d channels turns by position theta^(-2k / d) (Su et al. 2021; the axes are FLUX.1's EmbedND).
+    /// an axis with d channels turns by position theta^(-2k / d) (Su et al. 2021; the axes are FLUX.1's EmbedND). FLUX.2 adds a
+    /// fourth axis, a text token's place in the text, which is 0 for a patch. Without it the text does not rotate.
     /// </remarks>
     public static (Tensor<T> Cosines, Tensor<T> Sines) RotaryAngles(int textTokens, int rows, int columns, int[] axes, double theta)
     {
@@ -92,9 +93,9 @@ internal sealed class DiffusionTransformerMath<T>
             int patch = token - textTokens;
             int start = token * pairs + axes[0] / 2;
             cosines.AsSpan(token * pairs, axes[0] / 2).Fill(1);
-            for (int axis = 1; axis < 3; axis++)
+            for (int axis = 1; axis < axes.Length; axis++)
             {
-                int position = patch < 0 ? 0 : axis == 1 ? patch / columns : patch % columns;
+                int position = axis == 3 ? (patch < 0 ? token : 0) : patch < 0 ? 0 : axis == 1 ? patch / columns : patch % columns;
                 for (int k = 0; k < axes[axis] / 2; k++)
                 {
                     double angle = position * Math.Pow(theta, -2.0 * k / axes[axis]);
