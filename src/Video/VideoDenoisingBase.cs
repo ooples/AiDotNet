@@ -160,6 +160,10 @@ public abstract partial class VideoDenoisingBase<T> : VideoNeuralNetworkBase<T>,
         }
     }
 
+    /// <inheritdoc />
+    // Train normalizes the target into the network's output range, which the standard step does not.
+    private protected override bool TrainTakesOwnStep(Tensor<T> input, Tensor<T> expectedOutput) => !ReferenceEquals(PreprocessTarget(expectedOutput), expectedOutput);
+
     /// <summary>
     /// Maps public supervision into the native model's output domain. Most denoisers
     /// expose raw pixels and therefore normalize the target; models whose published

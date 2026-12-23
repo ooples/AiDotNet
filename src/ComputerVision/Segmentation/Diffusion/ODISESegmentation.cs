@@ -301,6 +301,9 @@ public partial class ODISESegmentation<T> : Common.PanopticSegmentationBase<T>, 
     /// </summary>
     private protected override double DefaultGradientClipNorm => _options.MaxGradNorm;
 
+    private protected override bool LearningRuleTakesStep(Tensor<T> input, Tensor<T> expected)
+        => UsesSetPredictionLoss && _heads is not null;
+
     /// <summary>Trains with the Mask2Former set-prediction loss when no loss function was given to the constructor.</summary>
     protected override bool TryApplyLearningRule(Tensor<T> input, Tensor<T> expected)
     {
