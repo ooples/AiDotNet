@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
+using System.Runtime.ExceptionServices;
 using System.Text;
 using AiDotNet.Deployment.Optimization.Quantization;
 using AiDotNet.Enums;
@@ -164,6 +165,31 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             compute();
             return true;
         }, out _);
+
+    /// <summary>
+    /// Runs a report made of several metrics. The metrics that work are kept, and every other one is a failure of its own:
+    /// trying it again computes the report again.
+    /// </summary>
+    /// <param name="report">The report.</param>
+    /// <param name="part">What is missing when it fails, as the subject of a sentence.</param>
+    /// <param name="result">The result that gets the metrics.</param>
+    /// <param name="compute">Computes the metrics and returns those that failed, by name.</param>
+    private void RunMetricsReport(
+        BuildReport report, string part, AiModelResult<T, TInput, TOutput> result, Func<IReadOnlyDictionary<string, Exception>?> compute)
+    {
+        if (!TryReportPart(report, part, result, compute, out var failures) || failures is null) return;
+        foreach (var failure in failures.ToArray())
+        {
+            Exception? known = failure.Value;
+            RunReport(report, $"{part}'s metric {failure.Key}", result, () =>
+            {
+                var current = known;
+                known = null;
+                if (current is null && compute() is { } again) again.TryGetValue(failure.Key, out current);
+                if (current is not null) ExceptionDispatchInfo.Capture(current).Throw();
+            });
+        }
+    }
 
     private bool TryReportPart<TValue>(
         BuildReport report, string part, AiModelResult<T, TInput, TOutput>? result, Func<TValue> compute,

@@ -17,6 +17,7 @@ using AiDotNet.Interfaces;
 using AiDotNet.Interpretability;
 using AiDotNet.LoRA;
 using AiDotNet.Models;
+using AiDotNet.Models.Inputs;
 using AiDotNet.Models.Options;
 using AiDotNet.Models.Results;
 using AiDotNet.NeuralNetworks;
@@ -90,10 +91,10 @@ public partial class BuilderFailedStepTests
 
         internal override bool TryDeclareShape() => false;
 
-        public override Tensor<double> Forward(Tensor<double> input)
+        protected override Tensor<double> ForwardTraced(Tensor<double> input)
         {
             ThrowInsideTheChosenMethod();
-            return base.Forward(input);
+            return base.ForwardTraced(input);
         }
     }
 
@@ -204,7 +205,7 @@ public partial class BuilderFailedStepTests
     [Fact(Timeout = 120000)]
     public async Task FailedDriftReport_IsReported()
     {
-        var detector = new Mock<IDriftDetector<double>>();
+        var detector = new Mock<AiDotNet.DriftDetection.IDriftDetector<double>>();
         detector.Setup(d => d.AddObservation(It.IsAny<double>())).Throws(new InvalidOperationException(Reason));
 
         AssertNamed(await Builder().ConfigureDriftDetection(detector.Object).BuildAsync(), "The drift report");
@@ -348,10 +349,20 @@ public partial class BuilderFailedStepTests
             CalibrationMethod = CalibrationMethod.None,
             EnableRetentionDiagnostics = true,
         });
+        double[]? converted = null;
         quantizer.Setup(q => q.BitWidth).Returns(8);
         quantizer.Setup(q => q.Quantize(
                 It.IsAny<IFullModel<double, Matrix<double>, Vector<double>>>(), It.IsAny<QuantizationConfiguration>()))
-            .Returns((IFullModel<double, Matrix<double>, Vector<double>> model, QuantizationConfiguration _) => model);
+            .Returns((IFullModel<double, Matrix<double>, Vector<double>> model, QuantizationConfiguration _) =>
+            {
+                // Coefficients of its own, so a build that kept the trained model would show.
+                var parameters = model.GetParameters();
+                converted = new double[parameters.Length];
+                for (int i = 0; i < parameters.Length; i++) converted[i] = Math.Round(parameters[i] * 4) / 4 + 0.5;
+                // In place: the converted model stays a FailingRidge, so the report after it still fails.
+                model.SetParameters(new Vector<double>(converted));
+                return model;
+            });
 
         var result = await FailingInside("QuantizationRetentionAnalyzer", () => Builder()
             .ConfigureModel(new FailingRidge())
@@ -360,6 +371,8 @@ public partial class BuilderFailedStepTests
 
         AssertNamed(result, "The quantization retention report");
         Assert.NotNull(result.QuantizationInfo);
+        var returned = Assert.IsAssignableFrom<IFullModel<double, Matrix<double>, Vector<double>>>(result.Model);
+        Assert.Equal(Assert.IsType<double[]>(converted), returned.GetParameters().ToArray());
     }
 
     [Fact(Timeout = 120000)]

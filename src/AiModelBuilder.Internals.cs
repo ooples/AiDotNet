@@ -661,7 +661,11 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         (_accelerationLogger ?? Console.WriteLine).Invoke(report);
     }
 
-    private AiModelResult<T, TInput, TOutput> AttachDiagnostics(AiModelResult<T, TInput, TOutput> result)
+    /// <param name="result">The result to complete.</param>
+    /// <param name="trained">
+    /// Whether this build produced the result. A loaded one keeps the epoch and notices it was saved with.
+    /// </param>
+    private AiModelResult<T, TInput, TOutput> AttachDiagnostics(AiModelResult<T, TInput, TOutput> result, bool trained = true)
     {
         if (_accelerationSnapshot is not null)
         {
@@ -673,8 +677,20 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             result.TensorsOperationProfile = _tensorsOperationProfile;
         }
         AttachLossAttribution(result);
-        result.ReturnedEpoch = _returnedEpoch;
-        result.TrainingNotices = _trainingNotices.ToArray();
+        var modelNotices = (result.Model as ITrainingNoticeSource)?.TrainingNotices ?? Array.Empty<string>();
+        if (trained)
+        {
+            // Into the builder's list, so that a notice added after this does not drop them.
+            _trainingNotices.AddRange(modelNotices.Except(_trainingNotices).ToArray());
+            result.ReturnedEpoch = _returnedEpoch;
+            result.TrainingNotices = _trainingNotices.ToArray();
+        }
+        else if (result.TrainingNotices.Count == 0)
+        {
+            // A file of the model alone holds no result, but the model may have saved its own notices.
+            result.TrainingNotices = modelNotices.ToArray();
+        }
+
         return result;
     }
 

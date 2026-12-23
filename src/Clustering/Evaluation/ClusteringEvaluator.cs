@@ -40,6 +40,10 @@ public class ClusteringEvaluator<T>
     private readonly INumericOperations<T> _numOps;
     private readonly List<IClusterMetric<T>> _internalMetrics;
     private readonly List<IExternalClusterMetric<T>> _externalMetrics;
+    private readonly Dictionary<string, Exception> _failures = new(StringComparer.Ordinal);
+
+    /// <summary>The metrics that threw, by name. Their value is NaN.</summary>
+    internal IReadOnlyDictionary<string, Exception> Failures => _failures;
 
     /// <summary>
     /// Initializes a new ClusteringEvaluator with default metrics.
@@ -100,9 +104,10 @@ public class ClusteringEvaluator<T>
                 double value = metric.Compute(data, labels);
                 results[metric.Name] = value;
             }
-            catch (Exception)
+            catch (Exception ex)
             {
                 results[metric.Name] = double.NaN;
+                _failures[metric.Name] = ex;
             }
         }
 
@@ -126,9 +131,10 @@ public class ClusteringEvaluator<T>
                 double value = metric.Compute(trueLabels, predictedLabels);
                 results[GetMetricName(metric)] = value;
             }
-            catch (Exception)
+            catch (Exception ex)
             {
                 results[GetMetricName(metric)] = double.NaN;
+                _failures[GetMetricName(metric)] = ex;
             }
         }
 

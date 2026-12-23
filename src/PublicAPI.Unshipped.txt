@@ -28791,6 +28791,12 @@ override AiDotNet.CausalInference.SLearner<T>.RegisterGeneratedState(AiDotNet.Mo
 override AiDotNet.TimeSeries.MAModel<T>.Forecast(AiDotNet.Tensors.LinearAlgebra.Vector<T>! history, int steps) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
 AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>.PredictVariance(int steps) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
 override AiDotNet.TimeSeries.GARCHModel<T>.OnParametersRestored() -> void
+override AiDotNet.TimeSeries.ARIMAXModel<T>.OnParametersRestored() -> void
+override AiDotNet.TimeSeries.BayesianStructuralTimeSeriesModel<T>.OnParametersRestored() -> void
+override AiDotNet.TimeSeries.DynamicRegressionWithARIMAErrors<T>.OnParametersRestored() -> void
+override AiDotNet.TimeSeries.StateSpaceModel<T>.OnParametersRestored() -> void
+override AiDotNet.TimeSeries.TransferFunctionModel<T>.OnParametersRestored() -> void
+override AiDotNet.TimeSeries.UnobservedComponentsModel<T, TInput, TOutput>.OnParametersRestored() -> void
 override AiDotNet.TimeSeries.SpectralAnalysisModel<T>.Forecast(AiDotNet.Tensors.LinearAlgebra.Vector<T>! history, int steps) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
 override AiDotNet.TimeSeries.SpectralAnalysisModel<T>.Reset() -> void
 override AiDotNet.TimeSeries.VARMAModel<T>.Reset() -> void

@@ -94,6 +94,11 @@ public abstract class CrossValidatorBase<T, TInput, TOutput> : ICrossValidator<T
     public abstract CrossValidationResult<T, TInput, TOutput> Validate(IFullModel<T, TInput, TOutput> model, TInput X, TOutput y,
         IOptimizer<T, TInput, TOutput> optimizer);
 
+    private int? _runningFold;
+
+    /// <summary>The fold that is running, or that failed the last run, counted from 1; null outside the folds.</summary>
+    internal virtual string? RunningFold => _runningFold is { } fold ? $"fold {fold}" : null;
+
     /// <summary>
     /// Executes the cross-validation process using the provided model, data, folds, and optimizer.
     /// </summary>
@@ -130,9 +135,12 @@ public abstract class CrossValidatorBase<T, TInput, TOutput> : ICrossValidator<T
         var foldResults = new List<FoldResult<T, TInput, TOutput>>();
         var totalTimer = Stopwatch.StartNew();
         int foldIndex = 0;
+        _runningFold = null;
 
         foreach (var (trainIndices, validationIndices) in folds)
         {
+            _runningFold = foldIndex + 1;
+
             // Reset optimizer state before each fold to ensure independent evaluations
             // This prevents state contamination (accumulated fitness lists, cache, learning rates)
             optimizer.Reset();
@@ -195,7 +203,7 @@ public abstract class CrossValidatorBase<T, TInput, TOutput> : ICrossValidator<T
                 if (optimizationResult.BestSolution == null)
                 {
                     throw new InvalidOperationException(
-                        $"Optimization failed for fold {foldIndex}: BestSolution is null. " +
+                        $"Optimization failed for fold {foldIndex + 1}: BestSolution is null. " +
                         "Cannot evaluate an untrained model in cross-validation. " +
                         "This indicates the optimizer was unable to find a valid solution.");
                 }
@@ -249,6 +257,7 @@ public abstract class CrossValidatorBase<T, TInput, TOutput> : ICrossValidator<T
             foldIndex++;
         }
 
+        _runningFold = null;
         totalTimer.Stop();
 
         return new CrossValidationResult<T, TInput, TOutput>(foldResults, totalTimer.Elapsed);

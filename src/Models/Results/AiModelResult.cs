@@ -4304,6 +4304,8 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
 
         var updated = new AiModelResult<T, TInput, TOutput>(options);
         CopyRobustnessStateTo(updated);
+        updated.ReturnedEpoch = ReturnedEpoch;
+        updated.TrainingNotices = TrainingNotices;
         return updated;
     }
 
@@ -6048,6 +6050,8 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
 
         var copy = new AiModelResult<T, TInput, TOutput>(options);
         CopyRobustnessStateTo(copy);
+        copy.ReturnedEpoch = ReturnedEpoch;
+        copy.TrainingNotices = TrainingNotices;
         return copy;
     }
 
@@ -6310,6 +6314,8 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
                 // when the model was first built. Closes review-comment
                 // #1271.rT-I (data-loss bug: was being silently dropped).
                 WeightStreamingReport = deserializedObject.WeightStreamingReport;
+                ReturnedEpoch = deserializedObject.ReturnedEpoch;
+                TrainingNotices = deserializedObject.TrainingNotices ?? Array.Empty<string>();
 
                 // The certified defense and the inference-time certification settings, so PredictCertified and
                 // certified PredictWithDefense behave as they did before the save.

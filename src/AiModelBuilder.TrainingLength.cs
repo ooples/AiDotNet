@@ -56,7 +56,13 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     ? (recipe.TrainingSteps + stepsPerEpoch - 1) / stepsPerEpoch
                     : recipe.TrainingSteps;
             options.ConfiguredMaxIterations = (int)Math.Min(int.MaxValue, Math.Max(1, epochs));
-            _restoreTrainingLength = () => options.ConfiguredMaxIterations = null;
+            var trained = ReferenceEquals(_optimizer?.GetOptions(), options) ? _optimizer : null;
+            _restoreTrainingLength = () =>
+            {
+                options.ConfiguredMaxIterations = null;
+                // Restoring the best epoch gives the optimizer new options, saved while this length applied.
+                if (trained?.GetOptions() is { } current) current.ConfiguredMaxIterations = null;
+            };
             return recipe.Epochs > 0 ? null : recipe.TrainingSteps;
         }
 
