@@ -132,7 +132,13 @@ def layer_case(name, **settings):
         transpose += [True, True, False]
         with torch.no_grad():
             lstm.bias_hh_l0.zero_()
-        out = conv(x, torch.tensor(ordered).t())
+        # PyG pads shorter neighbour lists with zeros and lets the LSTM read the padding. The authors' SeqAggregator stops
+        # at each node's own last neighbour, which is what running every node on its own does. No neighbours give no state.
+        rows = []
+        for node in range(NODES):
+            own = [e for e in ordered if e[1] == node]
+            rows.append(conv(x, torch.tensor(own).t())[node] if own else conv.lin_l.bias + conv.lin_r(x[node]))
+        out = torch.stack(rows)
     parameters.append(conv.lin_l.bias)
     transpose.append(False)
     gradients = torch.autograd.grad((out ** 2).sum(), parameters)

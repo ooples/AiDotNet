@@ -469,11 +469,12 @@ public class GraphSAGEReferenceTests
     [Fact]
     public async Task Facade_TrainsPredictsSavesAndLoads()
     {
-        // The graph is one sample, [1, nodes, features]: the builder batches along the first axis, which would otherwise
-        // cut the graph's nodes into batches.
+        // Every sample holds the features of all nodes, [samples, nodes, features]: the builder splits and batches along
+        // the first axis, which must not cut the graph apart.
+        const int samples = 10;
         int nodes = Int("nodes");
-        var x = Features().Reshape([1, nodes, Int("features")]);
-        var y = Labels().Reshape([1, nodes, Int("classes")]);
+        var x = Repeated(Features(), samples, scalePerSample: 0.1);
+        var y = Repeated(Labels(), samples, scalePerSample: 0.0);
         var network = Create();
         network.SetAdjacencyMatrix(Graph());
 
@@ -482,7 +483,7 @@ public class GraphSAGEReferenceTests
             .ConfigureDataLoader(new InMemoryDataLoader<double, Tensor<double>, Tensor<double>>(x, y))
             .BuildAsync();
         var expected = result.Predict(x);
-        Assert.Equal([1, nodes, Int("classes")], expected.Shape.ToArray());
+        Assert.Equal([samples, nodes, Int("classes")], expected.Shape.ToArray());
 
         string path = Path.Combine(Path.GetTempPath(), $"graphsage-{Guid.NewGuid():N}.bin");
         try
@@ -496,5 +497,13 @@ public class GraphSAGEReferenceTests
         {
             File.Delete(path);
         }
+    }
+
+    // Copies of a matrix as samples, each a little larger than the one before.
+    private static Tensor<double> Repeated(Tensor<double> matrix, int samples, double scalePerSample)
+    {
+        var values = matrix.ToArray();
+        var all = Enumerable.Range(0, samples).SelectMany(sample => values.Select(v => v * (1.0 + sample * scalePerSample)));
+        return new([samples, .. matrix.Shape.ToArray()], new Vector<double>(all.ToArray()));
     }
 }

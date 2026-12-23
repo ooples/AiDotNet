@@ -53,7 +53,7 @@ internal sealed class SelectedWeightsL2Regularization<T> : RegularizationBase<T,
 
         bool isWholeVector = coefficients.Rank == 1
             && coefficients.Length == layers.Sum(layer => layer.ParameterCount)
-            && !layers.Any(layer => layer.GetTrainableParameters().Any(tensor => IsSame(tensor, coefficients)));
+            && !layers.Any(layer => WeightsOf(layer).Any(tensor => IsSame(tensor, coefficients)));
         return isWholeVector
             ? Tensor<T>.FromVector(Regularize(gradient.ToVector(), coefficients.ToVector())).Reshape(gradient._shape)
             : gradient;
@@ -99,6 +99,10 @@ internal sealed class SelectedWeightsL2Regularization<T> : RegularizationBase<T,
         => throw new NotSupportedException(
             "This penalty belongs to chosen weights of one network, and a data matrix holds none of them.");
 
+    /// <summary>The trainable tensors of a layer, none for a layer without any.</summary>
+    internal static IEnumerable<Tensor<T>> WeightsOf(ILayer<T> layer)
+        => (layer as ITrainableLayer<T>)?.GetTrainableParameters() ?? [];
+
     private static bool IsSame(Tensor<T> own, Tensor<T> other)
         => ReferenceEquals(own, other) || (own.Length == other.Length && other.SharesStorageWith(own));
 
@@ -112,7 +116,7 @@ internal sealed class SelectedWeightsL2Regularization<T> : RegularizationBase<T,
         foreach (var layer in layers)
         {
             long start = layerStart;
-            foreach (var tensor in layer.GetTrainableParameters())
+            foreach (var tensor in WeightsOf(layer))
             {
                 if (tensor.Length > 0 && decayed.Any(chosen => IsSame(chosen, tensor)))
                     ranges.Add((checked((int)start), tensor.Length));

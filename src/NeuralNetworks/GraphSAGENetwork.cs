@@ -244,7 +244,7 @@ public partial class GraphSAGENetwork<T> : GraphModelLayoutBase<T>
         foreach (var layer in layers)
         {
             var graphLayer = (layer is GraphConvolutionalLoRAAdapter<T> adapter ? adapter.BaseLayer : layer) as GraphSAGELayer<T>;
-            foreach (var tensor in layer.GetTrainableParameters())
+            foreach (var tensor in AiDotNet.Regularization.SelectedWeightsL2Regularization<T>.WeightsOf(layer))
             {
                 if (_options.DecayInnerAggregatorWeights || graphLayer is null || !graphLayer.IsInnerAggregatorWeight(tensor))
                     yield return tensor;
@@ -645,6 +645,10 @@ public partial class GraphSAGENetwork<T> : GraphModelLayoutBase<T>
         GraphModelGraph<T>.Install(Layers, adjacencyMatrix);
         return RunLayers(input, Layers.Count);
     }
+
+    /// <inheritdoc/>
+    /// <remarks>A compiled prediction runs the same steps as an eager one: it installs the graph and then runs the layers.</remarks>
+    protected override Tensor<T> PredictEager(Tensor<T> input) => PredictCore(input);
 
     [Scratch]
     private Tensor<T>? _automaticGraph;
