@@ -43,6 +43,8 @@ public class MatchaTTSOptions : EndToEndTtsOptions
         Temperature = other.Temperature;
         LengthScale = other.LengthScale;
         SamplingSeed = other.SamplingSeed;
+        MelMinFrequency = other.MelMinFrequency;
+        MelMaxFrequency = other.MelMaxFrequency;
     }
 
     /// <summary>Creates the paper's configuration.</summary>
@@ -117,4 +119,10 @@ public class MatchaTTSOptions : EndToEndTtsOptions
 
     /// <summary>Gets or sets the seed of the training draws and the inference noise, for repeatable runs.</summary>
     public int SamplingSeed { get; set; }
+
+    /// <summary>Gets or sets the lowest frequency of the mel bands, in Hz (0).</summary>
+    public double MelMinFrequency { get; set; }
+
+    /// <summary>Gets or sets the highest frequency of the mel bands, in Hz (8,000), at most half the sample rate.</summary>
+    public double MelMaxFrequency { get; set; } = 8000;
 }

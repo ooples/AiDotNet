@@ -57,7 +57,6 @@ public partial class DiTToTTS<T> : TtsModelBase<T>, IEndToEndTts<T>
     private bool _useNativeMode;
     private bool _disposed;
     private SentencePieceModel? _tokenizer;
-    private CenteredLogMel<T>? _mel;
     private Random _trainingRandom;
 
     public DiTToTTS(NeuralNetworkArchitecture<T> architecture, string modelPath, DiTToTTSOptions? options = null) : base(architecture)
@@ -202,11 +201,14 @@ public partial class DiTToTTS<T> : TtsModelBase<T>, IEndToEndTts<T>
     /// <summary>Computes the log-mel spectrogram the Mel-VAE encodes, <c>[frames, melChannels]</c>.</summary>
     public Tensor<T> ComputeMel(Tensor<T> audio)
     {
-        _mel ??= new CenteredLogMel<T>(Engine, _options.SampleRate, _options.FftSize, _options.HopSize, _options.FftSize,
-            _options.MelChannels, 0, 8000, 1e-5, htkScale: true, naturalLog: true);
-        var mel = _mel.Forward(Engine.Reshape(audio, new[] { audio.Length }));
-        return Engine.TensorTranspose(Engine.Reshape(mel, new[] { _options.MelChannels, mel.Shape[2] }));
+        Validation.Guard.NotNull(audio);
+        return HiFiGanMel(Engine.Reshape(audio, new[] { audio.Length }), 0, 8000);
     }
+
+    /// <inheritdoc />
+    /// <remarks>BigVGAN's mel spectrogram, which the released vocoder reads.</remarks>
+    private protected override Tensor<T> TargetMel(Tensor<T> audio, Tensor<T> magnitude, TacotronSpectrogram spectrogram)
+        => ComputeMel(audio);
 
     /// <summary>Builds an optional zero-shot acoustic prompt. When its transcript is supplied, synthesis prepends it to the requested new text before text encoding.</summary>
     public TtsVoice<T> CreateVoice(Tensor<T> recording, int sampleRate, string? transcript = null)

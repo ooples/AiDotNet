@@ -156,6 +156,7 @@ class-embedding table.
 | `seem_reference.py` | `ComputerVision/ReferenceData/seem_reference.json` | UX-Decoder/Segment-Everything-Everywhere-All-At-Once@7b2e76db (`seem_v1`), microsoft/BiomedParse@db5c1078 (`seem_demo`); spatial queries use the same evenly spaced picks as AiDotNet instead of random ones |
 | `davit_reference.py` | `ComputerVision/ReferenceData/davit_reference.json` | microsoft/X-Decoder@165f8a63 (v2.0) `davit.py` with `davitd3_unicl_lang.yaml`; detectron2 shimmed |
 | `ovsam_reference.py` | `ComputerVision/ReferenceData/ovsam_reference.json` | HarborYuan/ovsam@b6f33a33, mmdetection v3.3.0@44ebd17b; mmcv's RoIAlign via `torchvision.ops.roi_align` |
+| `tts_mel_reference.py` | `tts_mel_reference.json` | the official mel spectrograms of F5-TTS, Matcha-TTS, BigVGAN and StyleTTS, and librosa for Non-Attentive Tacotron |
 
 ```
 python -I tools/reference-data/pidnet_vmamba_reference.py          # verify; add --write to regenerate

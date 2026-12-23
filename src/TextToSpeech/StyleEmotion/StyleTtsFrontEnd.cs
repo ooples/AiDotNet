@@ -21,6 +21,8 @@ internal sealed class StyleTtsFrontEnd<T>
     {
         _engine = engine;
         _options = options;
+        if (options.MelFilterSampleRate <= 0)
+            throw new ArgumentOutOfRangeException(nameof(options), $"{nameof(options.MelFilterSampleRate)} must be positive.");
     }
 
     // The released symbol table (text_utils.py): pad, punctuation, letters, IPA. A repeated symbol keeps its last index,
@@ -63,7 +65,7 @@ internal sealed class StyleTtsFrontEnd<T>
         _stft ??= new CenteredComplexStft<T>(_engine, o.FftSize, o.HopSize, o.WindowLength);
         if (_melBasis is null)
         {
-            var basis = MelFilterbanks.Htk(o.SampleRate, o.FftSize, o.MelChannels, 0.0, Math.Floor(o.SampleRate / 2.0));
+            var basis = MelFilterbanks.Htk(o.MelFilterSampleRate, o.FftSize, o.MelChannels, 0.0, Math.Floor(o.MelFilterSampleRate / 2.0));
             // The filterbank is [mels, fft / 2 + 1], row-major like the tensor.
             var flat = new double[o.MelChannels * (o.FftSize / 2 + 1)];
             Buffer.BlockCopy(basis, 0, flat, 0, flat.Length * sizeof(double));

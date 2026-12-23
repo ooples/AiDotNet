@@ -20805,7 +20805,6 @@ override AiDotNet.NeuralNetworks.Layers.TorchLstmCellLayer<T>.RequiresMultipleIn
 override AiDotNet.NeuralNetworks.Layers.TorchLstmCellLayer<T>.ResetState() -> void
 override AiDotNet.NeuralNetworks.Layers.TorchLstmCellLayer<T>.SupportsTraining.get -> bool
 override AiDotNet.TextToSpeech.Classic.AdaSpeech<T>.TargetWindowSize.get -> int
-override AiDotNet.TextToSpeech.CodecBased.CosyVoice2<T>.MelMaximumFrequency.get -> double
 override AiDotNet.TextToSpeech.CodecBased.CosyVoice3<T>.BuildFlow(System.Collections.Generic.List<AiDotNet.NeuralNetworks.Layers.LayerBase<T>!>! layers, System.Random! initialization) -> void
 override AiDotNet.TextToSpeech.CodecBased.CosyVoice3<T>.BuildLanguageModel(System.Collections.Generic.List<AiDotNet.NeuralNetworks.Layers.LayerBase<T>!>! layers, System.Random! initialization) -> void
 override AiDotNet.TextToSpeech.CodecBased.CosyVoice3<T>.BuildSpeechTokenizer(System.Collections.Generic.List<AiDotNet.NeuralNetworks.Layers.LayerBase<T>!>! layers, System.Random! initialization) -> void
@@ -31375,3 +31374,37 @@ AiDotNet.Audio.Classification.PANNsOptions.TimeMaskWidth.set -> void
 *REMOVED*AiDotNet.Audio.MusicAnalysis.CREPEOptions.HopLength.set -> void
 *REMOVED*AiDotNet.Audio.Foundations.Data2Vec2Options.SampleRate.get -> int
 *REMOVED*AiDotNet.Audio.Foundations.Data2Vec2Options.SampleRate.set -> void
+AiDotNet.TextToSpeech.Classic.GradTTSOptions.MelMaxFrequency.get -> double
+AiDotNet.TextToSpeech.Classic.GradTTSOptions.MelMaxFrequency.set -> void
+AiDotNet.TextToSpeech.Classic.GradTTSOptions.MelMinFrequency.get -> double
+AiDotNet.TextToSpeech.Classic.GradTTSOptions.MelMinFrequency.set -> void
+AiDotNet.TextToSpeech.Classic.NonAttentiveTacotronOptions.MelLogOffset.get -> double
+AiDotNet.TextToSpeech.Classic.NonAttentiveTacotronOptions.MelLogOffset.set -> void
+AiDotNet.TextToSpeech.Classic.NonAttentiveTacotronOptions.MelMaxFrequency.get -> double
+AiDotNet.TextToSpeech.Classic.NonAttentiveTacotronOptions.MelMaxFrequency.set -> void
+AiDotNet.TextToSpeech.Classic.NonAttentiveTacotronOptions.MelMinFrequency.get -> double
+AiDotNet.TextToSpeech.Classic.NonAttentiveTacotronOptions.MelMinFrequency.set -> void
+AiDotNet.TextToSpeech.FlowDiffusion.CoMoSpeechOptions.MelMaxFrequency.get -> double
+AiDotNet.TextToSpeech.FlowDiffusion.CoMoSpeechOptions.MelMaxFrequency.set -> void
+AiDotNet.TextToSpeech.FlowDiffusion.CoMoSpeechOptions.MelMinFrequency.get -> double
+AiDotNet.TextToSpeech.FlowDiffusion.CoMoSpeechOptions.MelMinFrequency.set -> void
+AiDotNet.TextToSpeech.FlowDiffusion.E2TTSOptions.MelSpectrogramType.get -> AiDotNet.TextToSpeech.FlowDiffusion.MelSpectrogramType
+AiDotNet.TextToSpeech.FlowDiffusion.E2TTSOptions.MelSpectrogramType.set -> void
+AiDotNet.TextToSpeech.FlowDiffusion.F5TTSOptions.MelSpectrogramType.get -> AiDotNet.TextToSpeech.FlowDiffusion.MelSpectrogramType
+AiDotNet.TextToSpeech.FlowDiffusion.F5TTSOptions.MelSpectrogramType.set -> void
+AiDotNet.TextToSpeech.FlowDiffusion.MatchaTTSOptions.MelMaxFrequency.get -> double
+AiDotNet.TextToSpeech.FlowDiffusion.MatchaTTSOptions.MelMaxFrequency.set -> void
+AiDotNet.TextToSpeech.FlowDiffusion.MatchaTTSOptions.MelMinFrequency.get -> double
+AiDotNet.TextToSpeech.FlowDiffusion.MatchaTTSOptions.MelMinFrequency.set -> void
+AiDotNet.TextToSpeech.FlowDiffusion.MelSpectrogramType
+AiDotNet.TextToSpeech.FlowDiffusion.MelSpectrogramType.BigVgan = 1 -> AiDotNet.TextToSpeech.FlowDiffusion.MelSpectrogramType
+AiDotNet.TextToSpeech.FlowDiffusion.MelSpectrogramType.Vocos = 0 -> AiDotNet.TextToSpeech.FlowDiffusion.MelSpectrogramType
+AiDotNet.TextToSpeech.StyleEmotion.StyleTTSOptions.WavePadding.get -> int
+AiDotNet.TextToSpeech.StyleEmotion.StyleTTSOptions.WavePadding.set -> void
+AiDotNet.TextToSpeech.StyleEmotion.StyleTtsBaseOptions.MelFilterSampleRate.get -> int
+AiDotNet.TextToSpeech.StyleEmotion.StyleTtsBaseOptions.MelFilterSampleRate.set -> void
+override AiDotNet.TextToSpeech.Classic.GradTTS<T>.TargetFftSize.get -> int
+override AiDotNet.TextToSpeech.FlowDiffusion.CoMoSpeech<T>.TargetFftSize.get -> int
+override AiDotNet.TextToSpeech.FlowDiffusion.MatchaTTS<T>.TargetFftSize.get -> int
+override AiDotNet.TextToSpeech.FlowDiffusion.F5TTS<T>.TargetFftSize.get -> int
+override AiDotNet.TextToSpeech.FlowDiffusion.E2TTS<T>.TargetFftSize.get -> int

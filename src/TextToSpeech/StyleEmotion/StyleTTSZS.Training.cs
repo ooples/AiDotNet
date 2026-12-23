@@ -156,7 +156,7 @@ public partial class StyleTTSZS<T>
         _melStft ??= new CenteredComplexStft<T>(Engine, o.FftSize, o.HopSize, o.WindowLength);
         if (_melBasis is null)
         {
-            var basis = MelFilterbanks.Htk(o.SampleRate, o.FftSize, o.MelChannels, 0.0, Math.Floor(o.SampleRate / 2.0));
+            var basis = MelFilterbanks.Htk(o.MelFilterSampleRate, o.FftSize, o.MelChannels, 0.0, Math.Floor(o.MelFilterSampleRate / 2.0));
             int fftBins = o.FftSize / 2 + 1;
             var basisValues = new double[o.MelChannels * fftBins];
             for (int m = 0; m < o.MelChannels; m++)

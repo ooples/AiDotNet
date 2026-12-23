@@ -45,6 +45,7 @@ public class E2TTSOptions : TtsModelOptions
         TotalSteps = other.TotalSteps;
         MaxGradientNorm = other.MaxGradientNorm;
         SamplingSeed = other.SamplingSeed;
+        MelSpectrogramType = other.MelSpectrogramType;
     }
 
     /// <summary>Creates E2 TTS Base.</summary>
@@ -114,4 +115,7 @@ public class E2TTSOptions : TtsModelOptions
 
     /// <summary>Gets or sets the seed of the training draws and the sampling noise, for repeatable runs.</summary>
     public int SamplingSeed { get; set; }
+
+    /// <summary>Gets or sets the mel spectrogram the model is trained on (Vocos's, as the released models are).</summary>
+    public MelSpectrogramType MelSpectrogramType { get; set; } = MelSpectrogramType.Vocos;
 }

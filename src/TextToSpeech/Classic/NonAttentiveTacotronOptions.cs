@@ -38,6 +38,9 @@ public class NonAttentiveTacotronOptions : AcousticModelOptions
         DurationLossWeight = other.DurationLossWeight;
         WindowSize = other.WindowSize;
         DurationScale = other.DurationScale;
+        MelMinFrequency = other.MelMinFrequency;
+        MelMaxFrequency = other.MelMaxFrequency;
+        MelLogOffset = other.MelLogOffset;
     }
 
     /// <summary>Creates the paper's configuration.</summary>
@@ -138,4 +141,13 @@ public class NonAttentiveTacotronOptions : AcousticModelOptions
 
     /// <summary>Gets or sets the pace control applied to predicted durations (1; §4.2 divides durations by a factor).</summary>
     public double DurationScale { get; set; } = 1.0;
+
+    /// <summary>Gets or sets the lowest frequency of the mel bands, in Hz (20).</summary>
+    public double MelMinFrequency { get; set; } = 20;
+
+    /// <summary>Gets or sets the highest frequency of the mel bands, in Hz (12,000), at most half the sample rate.</summary>
+    public double MelMaxFrequency { get; set; } = 12000;
+
+    /// <summary>Gets or sets what is added to each mel value before its logarithm (0.001).</summary>
+    public double MelLogOffset { get; set; } = 0.001;
 }
