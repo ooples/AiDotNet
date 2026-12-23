@@ -55,8 +55,14 @@ namespace AiDotNet.Classification.Calibration;
 [ModelInput(typeof(Matrix<>), typeof(Vector<>))]
 [ResearchPaper("Predicting Good Probabilities with Supervised Learning", "https://doi.org/10.1145/1102351.1102430")]
 public partial class CalibratedClassifier<T> : ProbabilisticClassifierBase<T>,
-    IParameterizable<T, Matrix<T>, Vector<T>>
+    IParameterizable<T, Matrix<T>, Vector<T>>, ITrainingNoticeSource
 {
+    [Scratch]
+    private string? _trainingNotice;
+
+    /// <summary>What the last training has to report, for the build result.</summary>
+    IReadOnlyList<string> ITrainingNoticeSource.TrainingNotices
+        => _trainingNotice is { } notice ? new[] { notice } : Array.Empty<string>();
 
     /// <inheritdoc />
     /// <remarks>All four calibration coefficients -- Platt A and B, then beta A and B. Registering the two Platt scalars by hand missed the beta pair and made a restore throw "Expected 2 parameters, got 4"; keeping the original packing cannot miss anything. PackParameters and UnpackParameters ARE the previous
@@ -204,6 +210,8 @@ public partial class CalibratedClassifier<T> : ProbabilisticClassifierBase<T>,
             throw new ArgumentException("Number of samples in X must match length of y.");
         }
 
+        _trainingNotice = null;
+
         // Extract class labels
         ClassLabels = ExtractClassLabels(y);
         NumClasses = ClassLabels.Length;
@@ -298,9 +306,9 @@ public partial class CalibratedClassifier<T> : ProbabilisticClassifierBase<T>,
             if (_options.CalibrationMethod != ProbabilityCalibrationMethod.IsotonicRegression) return false;
             if (folds >= 2 && !possible)
             {
-                System.Diagnostics.Trace.TraceWarning(
-                    $"[AiDotNet] Warning: {TrainingWeights.NameOf(this)}: Ensemble is off, because class {rarest.Key} has "
-                    + $"{rarest.Count()} rows, fewer than the {folds} folds. Lower CrossValidationFolds to keep a model per fold.");
+                _trainingNotice = $"{TrainingWeights.NameOf(this)}: Ensemble is off, because class {rarest.Key} has "
+                    + $"{rarest.Count()} rows, fewer than the {folds} folds. Lower CrossValidationFolds to keep a model per fold.";
+                System.Diagnostics.Trace.TraceWarning($"[AiDotNet] Warning: {_trainingNotice}");
             }
 
             return possible;

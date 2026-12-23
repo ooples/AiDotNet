@@ -98,4 +98,31 @@ public class CalibratedClassifierMaximumLikelihoodTests
 
         public override IFullModel<double, Matrix<double>, Vector<double>> Clone() => new FixedScoreClassifier();
     }
+
+    [Fact(Timeout = 60000)]
+    public async System.Threading.Tasks.Task TooFewRowsForAModelPerFold_GiveATrainingNotice()
+    {
+        await System.Threading.Tasks.Task.Yield();
+        var x = new Matrix<double>(23, 1);
+        var y = new Vector<double>(23);
+        for (int i = 0; i < 23; i++)
+        {
+            x[i, 0] = i * 0.37 % 1.0 + (i % 2);
+            y[i] = i % 2;
+        }
+
+        var options = new CalibratedClassifierOptions<double>
+        {
+            CalibrationMethod = ProbabilityCalibrationMethod.IsotonicRegression,
+            CrossValidationFolds = 12,
+        };
+        var model = new CalibratedClassifier<double>(new AiDotNet.Classification.NaiveBayes.GaussianNaiveBayes<double>(), options);
+        model.Train(x, y);
+        var notices = ((AiDotNet.Interfaces.ITrainingNoticeSource)model).TrainingNotices;
+        Assert.Contains("fewer than the 12 folds", Assert.Single(notices));
+
+        options.CrossValidationFolds = 3;
+        model.Train(x, y);
+        Assert.Empty(((AiDotNet.Interfaces.ITrainingNoticeSource)model).TrainingNotices);
+    }
 }
