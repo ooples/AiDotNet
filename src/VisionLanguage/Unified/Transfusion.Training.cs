@@ -102,8 +102,8 @@ public partial class Transfusion<T>
         _patchProjection.ResolveShapesOnly([_patchDim]);
         _lmHead.ResolveShapesOnly([_options.DecoderDim]);
         _noiseHead.ResolveShapesOnly([_options.DecoderDim]);
-        _trainingRandom = _options.Seed.HasValue
-            ? RandomHelper.CreateSeededRandom(_options.Seed.Value)
+        _trainingRandom = EffectiveRandomSeed is int trainingSeed
+            ? RandomHelper.CreateSeededRandom(trainingSeed)
             : RandomHelper.CreateSecureRandom();
     }
 
@@ -342,8 +342,8 @@ public partial class Transfusion<T>
         var heads = MixedModalHeads();
         int timesteps = Math.Max(1, _options.DiffusionTimesteps);
         steps = Math.Max(1, Math.Min(steps, timesteps));
-        var rng = _options.Seed.HasValue
-            ? RandomHelper.CreateSeededRandom(_options.Seed.Value)
+        var rng = EffectiveRandomSeed is int samplingSeed
+            ? RandomHelper.CreateSeededRandom(samplingSeed)
             : RandomHelper.CreateSecureRandom();
 
         using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
