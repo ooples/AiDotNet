@@ -32544,3 +32544,7 @@ AiDotNet.VisionLanguage.Reasoning.KimiVLOptions.Pretrained.get -> AiDotNet.Model
 AiDotNet.VisionLanguage.Reasoning.KimiVLOptions.Pretrained.set -> void
 AiDotNet.VisionLanguage.Reasoning.KimiVLOptions.Tokenizer.get -> AiDotNet.Tokenization.Interfaces.ITokenizer?
 AiDotNet.VisionLanguage.Reasoning.KimiVLOptions.Tokenizer.set -> void
+override AiDotNet.ComputerVision.Segmentation.Referring.LISA<T>.OnTrainingStepStarting(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! target) -> void
+override AiDotNet.ComputerVision.Segmentation.Referring.LISA<T>.SupportsFusedCompiledTraining.get -> bool
+override AiDotNet.ComputerVision.Segmentation.Referring.VideoLISA<T>.OnTrainingStepStarting(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! target) -> void
+override AiDotNet.ComputerVision.Segmentation.Referring.VideoLISA<T>.SupportsFusedCompiledTraining.get -> bool
