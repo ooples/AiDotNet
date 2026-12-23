@@ -356,7 +356,7 @@ public partial class MixedQueryTransformer<T> : Common.PanopticSegmentationBase<
     /// <summary>
     /// MQ-Former's solver: AdamW with weight decay 0.05 and the backbone at a tenth of the rate (the paper's 2e-5 against
     /// 2e-4), over Mask DINO's detectron2 settings it builds on (no decay on normalization and embedding parameters,
-    /// full-model gradient clipping at 0.01).
+    /// full-model gradient clipping at <c>MaxGradNorm</c>, 0.01).
     /// </summary>
     protected override IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> CreateDefaultOptimizer()
     {
@@ -366,7 +366,7 @@ public partial class MixedQueryTransformer<T> : Common.PanopticSegmentationBase<
             return PaperOptimizerFactory.VerifyHandBuilt(this, CreateAdamWOptimizer(_options.LearningRate, 0.05));
         }
 
-        var solver = new Common.DetectronSolver(_options.LearningRate, 0.05, BackboneMultiplier: 0.1, ClipValue: 0.01, NoNormDecay: true, NoEmbeddingDecay: true);
+        var solver = new Common.DetectronSolver(_options.LearningRate, 0.05, BackboneMultiplier: 0.1, ClipValue: _options.MaxGradNorm, NoNormDecay: true, NoEmbeddingDecay: true);
         return PaperOptimizerFactory.VerifyHandBuilt(this, solver.Create(CollectTrainableParameters(), _network.BackboneLayers,
             _network.EmbeddingLayers(), LayersIncludingComponents().Cast<object?>().Concat(_network.ParameterModules())));
     }

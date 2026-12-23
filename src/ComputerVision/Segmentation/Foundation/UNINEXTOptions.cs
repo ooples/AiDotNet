@@ -20,6 +20,7 @@ public class UNINEXTOptions : CustomBackboneSegmentationOptions
         NumClasses = 80;   // COCO
         NumQueries = 900;   // Yan et al. 2023, Sec. 4.1
         DropRate = 0.0;   // projects/UNINEXT/configs/image_joint_r50.yaml MODEL.DDETRS.DROPOUT
+        MaxGradNorm = 0.1;   // projects/UNINEXT/configs/image_joint_r50.yaml:45 SOLVER.CLIP_GRADIENTS.CLIP_VALUE (full_model)
         ModelSize = UNINEXTModelSize.R50;
     }
 

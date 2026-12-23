@@ -291,12 +291,12 @@ public partial class MaskDINO<T> : Common.PanopticSegmentationBase<T>, AiDotNet.
     /// <summary>
     /// Mask DINO's detectron2 solver (configs/coco/instance-segmentation/Base-COCO-InstanceSegmentation.yaml and
     /// maskdino/config.py): AdamW at 1e-4 with weight decay 0.05, the backbone at 0.1x, no decay on normalization and embedding
-    /// parameters, and full-model gradient clipping at 0.01.
+    /// parameters, and full-model gradient clipping at <c>MaxGradNorm</c> (0.01).
     /// </summary>
     protected override IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> CreateDefaultOptimizer()
     {
         if (_network is null) return base.CreateDefaultOptimizer();
-        var solver = new Common.DetectronSolver(1e-4, 0.05, BackboneMultiplier: 0.1, ClipValue: 0.01, NoNormDecay: true, NoEmbeddingDecay: true);
+        var solver = new Common.DetectronSolver(1e-4, 0.05, BackboneMultiplier: 0.1, ClipValue: _options.MaxGradNorm, NoNormDecay: true, NoEmbeddingDecay: true);
         return PaperOptimizerFactory.VerifyHandBuilt(this, solver.Create(CollectTrainableParameters(), _network.BackboneLayers,
             _network.EmbeddingLayers(), LayersIncludingComponents().Cast<object?>().Concat(_network.ParameterModules())));
     }

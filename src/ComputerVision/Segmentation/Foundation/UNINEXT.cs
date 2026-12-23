@@ -548,13 +548,13 @@ public partial class UNINEXT<T> : Common.PanopticSegmentationBase<T>, AiDotNet.I
     /// <summary>
     /// UNINEXT's solver (projects/UNINEXT/configs/image_joint_r50.yaml, uninext/config.py and train_net.py build_optimizer):
     /// AdamW at 2e-4 with weight decay 0.05 on every parameter, the backbone and the deformable sampling offsets at 0.1x,
-    /// and full-model gradient clipping at 0.1.
+    /// and full-model gradient clipping at <c>MaxGradNorm</c> (0.1).
     /// </summary>
     protected override IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> CreateDefaultOptimizer()
     {
         if (_network is null) return base.CreateDefaultOptimizer();
         // A fine-tuned BERT trains at LANG_LR 1e-5 (train_net.py build_optimizer: "text_encoder" keys), 1e-5 / 2e-4 of the base.
-        var solver = new Common.DetectronSolver(2e-4, 0.05, BackboneMultiplier: 0.1, ClipValue: 0.1, NoNormDecay: false, NoEmbeddingDecay: false,
+        var solver = new Common.DetectronSolver(2e-4, 0.05, BackboneMultiplier: 0.1, ClipValue: _options.MaxGradNorm, NoNormDecay: false, NoEmbeddingDecay: false,
             SamplingOffsetMultiplier: 0.1, LanguageMultiplier: 1e-5 / 2e-4);
         return PaperOptimizerFactory.VerifyHandBuilt(this, solver.Create(CollectTrainableParameters(), _network.BackboneLayers,
             Enumerable.Empty<ILayer<T>>(), LayersIncludingComponents().Cast<object?>().Concat(_network.ParameterModules()), _bert?.OwnedLayers));
