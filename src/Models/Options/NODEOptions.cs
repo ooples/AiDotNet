@@ -60,14 +60,17 @@ public class NODEOptions<T> : TabularNetworkOptions
 
     /// <summary>Gets or sets the number of tree layers. Each also sees what the layers before it returned.</summary>
     /// <value>Defaults to 1.</value>
+    [AiDotNet.Attributes.PaperDefault(1, Source = "Popov et al. 2019, Sec. 4.1 (one layer of 2048 trees of depth six) and the authors' notebooks")]
     public int NumLayers { get; set; } = 1;
 
     /// <summary>Gets or sets the number of trees of each layer.</summary>
     /// <value>Defaults to 2048.</value>
+    [AiDotNet.Attributes.PaperDefault(2048, Source = "Popov et al. 2019, Sec. 4.1 (one layer of 2048 trees of depth six) and the authors' notebooks")]
     public int NumTrees { get; set; } = 2048;
 
     /// <summary>Gets or sets the number of splits of a tree, which has 2^depth leaves.</summary>
     /// <value>Defaults to 6.</value>
+    [AiDotNet.Attributes.PaperDefault(6, Source = "Popov et al. 2019, Sec. 4.1 (one layer of 2048 trees of depth six) and the authors' notebooks")]
     public int TreeDepth { get; set; } = 6;
 
     /// <summary>
@@ -91,6 +94,7 @@ public class NODEOptions<T> : TabularNetworkOptions
 
     /// <summary>Gets or sets what picks the feature and the side of a split.</summary>
     /// <value>Defaults to <see cref="ObliviousTreeChoiceFunction.Entmax15"/>, as in the paper.</value>
+    [AiDotNet.Attributes.PaperDefault(ObliviousTreeChoiceFunction.Entmax15, Source = "Popov et al. 2019, Sec. 4.1 (one layer of 2048 trees of depth six) and the authors' notebooks")]
     public ObliviousTreeChoiceFunction ChoiceFunction { get; set; } = ObliviousTreeChoiceFunction.Entmax15;
 
     /// <summary>
@@ -99,6 +103,7 @@ public class NODEOptions<T> : TabularNetworkOptions
     /// </summary>
     /// <value>Defaults to 1, every percentile equally likely.</value>
     [AiDotNet.Attributes.OptionBehaviourExempt("The generated test trains on a single row, which has only one percentile; ThresholdInitBeta_GathersTheSplitPoints of NODENetworkPaperTests cover it.")]
+    [AiDotNet.Attributes.PaperDefault(1.0, Source = "Popov et al. 2019, Sec. 4.1 (one layer of 2048 trees of depth six) and the authors' notebooks")]
     public double ThresholdInitBeta { get; set; } = 1.0;
 
     /// <summary>
@@ -106,30 +111,36 @@ public class NODEOptions<T> : TabularNetworkOptions
     /// </summary>
     /// <value>Defaults to 1.</value>
     [AiDotNet.Attributes.OptionBehaviourExempt("The generated test trains on a single row, which has only one percentile; the reference values of NODENetworkPaperTests cover it.")]
+    [AiDotNet.Attributes.PaperDefault(1.0, Source = "Popov et al. 2019, Sec. 4.1 (one layer of 2048 trees of depth six) and the authors' notebooks")]
     public double ThresholdInitCutoff { get; set; } = 1.0;
 
     /// <summary>Gets or sets the learning rate of the default optimizer, quasi-hyperbolic Adam.</summary>
     /// <value>Defaults to 0.001.</value>
+    [AiDotNet.Attributes.PaperDefault(1e-3, Source = "Popov et al. 2019, Sec. 4.1 (one layer of 2048 trees of depth six) and the authors' notebooks")]
     public double LearningRate { get; set; } = 1e-3;
 
     /// <summary>Gets or sets how much of the average gradient the default optimizer keeps in each step.</summary>
     /// <value>Defaults to 0.95.</value>
+    [AiDotNet.Attributes.PaperDefault(0.95, Source = "Popov et al. 2019, Sec. 4.1 (one layer of 2048 trees of depth six) and the authors' notebooks")]
     public double Beta1 { get; set; } = 0.95;
 
     /// <summary>Gets or sets how much of the average squared gradient the default optimizer keeps in each step.</summary>
     /// <value>Defaults to 0.998.</value>
+    [AiDotNet.Attributes.PaperDefault(0.998, Source = "Popov et al. 2019, Sec. 4.1 (one layer of 2048 trees of depth six) and the authors' notebooks")]
     public double Beta2 { get; set; } = 0.998;
 
     /// <summary>
     /// Gets or sets the weight of the average gradient in the default optimizer's step; the rest is the current gradient.
     /// </summary>
     /// <value>Defaults to 0.7. With 1 for both, the optimizer is Adam.</value>
+    [AiDotNet.Attributes.PaperDefault(0.7, Source = "Popov et al. 2019, Sec. 4.1 (one layer of 2048 trees of depth six) and the authors' notebooks")]
     public double Nu1 { get; set; } = 0.7;
 
     /// <summary>
     /// Gets or sets the weight of the average squared gradient in the default optimizer's step; the rest is the current one.
     /// </summary>
     /// <value>Defaults to 1.</value>
+    [AiDotNet.Attributes.PaperDefault(1.0, Source = "Popov et al. 2019, Sec. 4.1 (one layer of 2048 trees of depth six) and the authors' notebooks")]
     public double Nu2 { get; set; } = 1.0;
 
     /// <summary>
@@ -137,11 +148,13 @@ public class NODEOptions<T> : TabularNetworkOptions
     /// </summary>
     /// <value>Defaults to 100, as in the authors' notebooks. 0 keeps none.</value>
     [AiDotNet.Attributes.OptionBehaviourExempt("It only changes AverageCheckpoints(), which the generated test doesn't call; AverageCheckpoints_SetsTheMeanOfTheLastOnes covers it.")]
+    [AiDotNet.Attributes.PaperDefault(100, Source = "Popov et al. 2019, Sec. 4.1 (one layer of 2048 trees of depth six) and the authors' notebooks")]
     public int CheckpointInterval { get; set; } = 100;
 
     /// <summary>Gets or sets how many of the last copies <c>AverageCheckpoints()</c> averages.</summary>
     /// <value>Defaults to 5.</value>
     [AiDotNet.Attributes.OptionBehaviourExempt("It only changes AverageCheckpoints(), which the generated test doesn't call; AverageCheckpoints_SetsTheMeanOfTheLastOnes covers it.")]
+    [AiDotNet.Attributes.PaperDefault(5, Source = "Popov et al. 2019, Sec. 4.1 (one layer of 2048 trees of depth six) and the authors' notebooks")]
     public int AveragedCheckpoints { get; set; } = 5;
 
     /// <summary>The number of values of a leaf for a network with this many outputs.</summary>

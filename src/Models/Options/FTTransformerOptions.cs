@@ -59,20 +59,24 @@ public class FTTransformerOptions<T> : TabularNetworkOptions
 
     /// <summary>Gets or sets the width of a column's token; a multiple of <see cref="NumHeads"/>.</summary>
     /// <value>Defaults to 192.</value>
+    [AiDotNet.Attributes.PaperDefault(192, Source = "Gorishniy et al. 2021, 'Revisiting Deep Learning Models for Tabular Data', default FT-Transformer (rtdl make_default)")]
     public int EmbeddingDimension { get; set; } = 192;
 
     /// <summary>Gets or sets the number of attention heads, each of which can follow a different relation between columns.</summary>
     /// <value>Defaults to 8.</value>
+    [AiDotNet.Attributes.PaperDefault(8, Source = "Gorishniy et al. 2021, 'Revisiting Deep Learning Models for Tabular Data', default FT-Transformer (rtdl make_default)")]
     public int NumHeads { get; set; } = 8;
 
     /// <summary>Gets or sets the number of transformer blocks.</summary>
     /// <value>Defaults to 3.</value>
+    [AiDotNet.Attributes.PaperDefault(3, Source = "Gorishniy et al. 2021, 'Revisiting Deep Learning Models for Tabular Data', default FT-Transformer (rtdl make_default)")]
     public int NumLayers { get; set; } = 3;
 
     /// <summary>
     /// Gets or sets the feed-forward width after the activation as a multiple of <see cref="EmbeddingDimension"/>.
     /// </summary>
     /// <value>Defaults to 4/3, the authors' value for ReGLU. Use 2 for about the same size with ReLU or GELU.</value>
+    [AiDotNet.Attributes.PaperDefault(4.0 / 3.0, Source = "Gorishniy et al. 2021, 'Revisiting Deep Learning Models for Tabular Data', default FT-Transformer (rtdl make_default)")]
     public double FeedForwardMultiplier { get; set; } = 4.0 / 3.0;
 
     /// <summary>Gets the feed-forward width after the activation.</summary>
@@ -80,18 +84,22 @@ public class FTTransformerOptions<T> : TabularNetworkOptions
 
     /// <summary>Gets or sets the activation of the feed-forward network.</summary>
     /// <value>Defaults to ReGLU.</value>
+    [AiDotNet.Attributes.PaperDefault(TabularFeedForwardActivation.ReGLU, Source = "Gorishniy et al. 2021, 'Revisiting Deep Learning Models for Tabular Data', default FT-Transformer (rtdl make_default)")]
     public TabularFeedForwardActivation FeedForwardActivation { get; set; } = TabularFeedForwardActivation.ReGLU;
 
     /// <summary>Gets or sets the dropout on the attention weights.</summary>
     /// <value>Defaults to 0.2.</value>
+    [AiDotNet.Attributes.PaperDefault(0.2, Source = "Gorishniy et al. 2021, 'Revisiting Deep Learning Models for Tabular Data', default FT-Transformer (rtdl make_default)")]
     public double AttentionDropoutRate { get; set; } = 0.2;
 
     /// <summary>Gets or sets the dropout after the feed-forward activation.</summary>
     /// <value>Defaults to 0.1.</value>
+    [AiDotNet.Attributes.PaperDefault(0.1, Source = "Gorishniy et al. 2021, 'Revisiting Deep Learning Models for Tabular Data', default FT-Transformer (rtdl make_default)")]
     public double FeedForwardDropoutRate { get; set; } = 0.1;
 
     /// <summary>Gets or sets the dropout on what each part of a block adds to its input.</summary>
     /// <value>Defaults to 0.</value>
+    [AiDotNet.Attributes.PaperDefault(0.0, Source = "Gorishniy et al. 2021, 'Revisiting Deep Learning Models for Tabular Data', default FT-Transformer (rtdl make_default)")]
     public double ResidualDropoutRate { get; set; }
 
     /// <summary>
@@ -132,6 +140,7 @@ public class FTTransformerOptions<T> : TabularNetworkOptions
 
     /// <summary>Gets or sets the learning rate of the default AdamW optimizer.</summary>
     /// <value>Defaults to 1e-4.</value>
+    [AiDotNet.Attributes.PaperDefault(1e-4, Source = "Gorishniy et al. 2021, 'Revisiting Deep Learning Models for Tabular Data', default FT-Transformer (rtdl make_default)")]
     public double LearningRate { get; set; } = 1e-4;
 
     /// <summary>
@@ -139,6 +148,7 @@ public class FTTransformerOptions<T> : TabularNetworkOptions
     /// the norms of the blocks are never decayed.
     /// </summary>
     /// <value>Defaults to 1e-5.</value>
+    [AiDotNet.Attributes.PaperDefault(1e-5, Source = "Gorishniy et al. 2021, 'Revisiting Deep Learning Models for Tabular Data', default FT-Transformer (rtdl make_default)")]
     public double WeightDecay { get; set; } = 1e-5;
 
     /// <inheritdoc/>

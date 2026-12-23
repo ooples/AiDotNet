@@ -57,38 +57,46 @@ public class TabNetOptions<T> : TabularNetworkOptions
 
     /// <summary>Gets or sets the number of steps. Each step picks columns and adds a decision.</summary>
     /// <value>Defaults to 5. The paper finds 3 to 10 best for most tables.</value>
+    [AiDotNet.Attributes.PaperDefault(5, Source = "Arik and Pfister 2021, appendix: the Forest Cover Type experiment and its published code")]
     public int NumDecisionSteps { get; set; } = 5;
 
     /// <summary>
     /// Gets or sets the width of what a step passes on to choose the next step's columns, N_a in the paper.
     /// </summary>
     /// <value>Defaults to 64. The paper keeps it equal to <see cref="OutputDimension"/>.</value>
+    [AiDotNet.Attributes.PaperDefault(64, Source = "Arik and Pfister 2021, appendix: the Forest Cover Type experiment and its published code")]
     public int FeatureDimension { get; set; } = 64;
 
     /// <summary>Gets or sets the width of a step's decision, N_d in the paper.</summary>
     /// <value>Defaults to 64.</value>
+    [AiDotNet.Attributes.PaperDefault(64, Source = "Arik and Pfister 2021, appendix: the Forest Cover Type experiment and its published code")]
     public int OutputDimension { get; set; } = 64;
 
     /// <summary>Gets or sets how freely a column can be used again in a later step, gamma in the paper.</summary>
     /// <value>Defaults to 1.5. 1 allows each column in only one step; larger values allow more reuse.</value>
+    [AiDotNet.Attributes.PaperDefault(1.5, Source = "Arik and Pfister 2021, appendix: the Forest Cover Type experiment and its published code")]
     public double RelaxationFactor { get; set; } = 1.5;
 
     /// <summary>
     /// Gets or sets the weight of the loss that makes the network use few columns per step, lambda_sparse in the paper.
     /// </summary>
     /// <value>Defaults to 0.0001. 0 turns it off.</value>
+    [AiDotNet.Attributes.PaperDefault(1e-4, Source = "Arik and Pfister 2021, appendix: the Forest Cover Type experiment and its published code")]
     public double SparsityCoefficient { get; set; } = 1e-4;
 
     /// <summary>Gets or sets the number of layers in a feature transformer that all steps share.</summary>
     /// <value>Defaults to 2.</value>
+    [AiDotNet.Attributes.PaperDefault(2, Source = "Arik and Pfister 2021, appendix: the Forest Cover Type experiment and its published code")]
     public int NumSharedLayers { get; set; } = 2;
 
     /// <summary>Gets or sets the number of layers in a feature transformer that each step has for itself.</summary>
     /// <value>Defaults to 2.</value>
+    [AiDotNet.Attributes.PaperDefault(2, Source = "Arik and Pfister 2021, appendix: the Forest Cover Type experiment and its published code")]
     public int NumStepSpecificLayers { get; set; } = 2;
 
     /// <summary>Gets or sets how a step turns scores into shares of attention.</summary>
     /// <value>Defaults to sparsemax, the paper's choice.</value>
+    [AiDotNet.Attributes.PaperDefault(TabNetMaskFunction.Sparsemax, Source = "Arik and Pfister 2021, appendix: the Forest Cover Type experiment and its published code")]
     public TabNetMaskFunction MaskFunction { get; set; } = TabNetMaskFunction.Sparsemax;
 
     /// <summary>
@@ -116,11 +124,13 @@ public class TabNetOptions<T> : TabularNetworkOptions
     /// of at most this size.
     /// </value>
     [AiDotNet.Attributes.OptionBehaviourExempt("The generated test trains on a single row, which can't be split; the ghost batch case of TabNetNetworkPaperTests covers it.")]
+    [AiDotNet.Attributes.PaperDefault(512, Source = "Arik and Pfister 2021, appendix: the Forest Cover Type experiment and its published code")]
     public int VirtualBatchSize { get; set; } = 512;
 
     /// <summary>Gets or sets the weight of a new batch in the averages that batch norm uses for predictions.</summary>
     /// <value>Defaults to 0.3. The paper writes this as m_B = 0.7, the weight of the old average.</value>
     [AiDotNet.Attributes.OptionBehaviourExempt("The generated test trains on a single row, for which batch norm keeps its averages; the reference values of TabNetNetworkPaperTests cover it.")]
+    [AiDotNet.Attributes.PaperDefault(0.3, Source = "Arik and Pfister 2021, appendix: the Forest Cover Type experiment and its published code")]
     public double BatchNormalizationMomentum { get; set; } = 0.3;
 
     /// <summary>
@@ -135,18 +145,21 @@ public class TabNetOptions<T> : TabularNetworkOptions
 
     /// <summary>Gets or sets what is added to a mask value before its logarithm in the sparsity loss.</summary>
     /// <value>Defaults to 0.00001, as in the authors' code.</value>
+    [AiDotNet.Attributes.PaperDefault(1e-5, Source = "Arik and Pfister 2021, appendix: the Forest Cover Type experiment and its published code")]
     public double Epsilon { get; set; } = 1e-5;
 
     /// <summary>
     /// Gets or sets the learning rate of Adam at the start. It applies when you give the network no optimizer.
     /// </summary>
     /// <value>Defaults to 0.02.</value>
+    [AiDotNet.Attributes.PaperDefault(0.02, Source = "Arik and Pfister 2021, appendix: the Forest Cover Type experiment and its published code")]
     public double LearningRate { get; set; } = 0.02;
 
     /// <summary>
     /// Gets or sets the factor by which the learning rate shrinks over <see cref="LearningRateDecaySteps"/> training steps.
     /// </summary>
     /// <value>Defaults to 0.95. 1 keeps the rate constant.</value>
+    [AiDotNet.Attributes.PaperDefault(0.95, Source = "Arik and Pfister 2021, appendix: the Forest Cover Type experiment and its published code")]
     public double LearningRateDecayRate { get; set; } = 0.95;
 
     /// <summary>
@@ -154,6 +167,7 @@ public class TabNetOptions<T> : TabularNetworkOptions
     /// cref="LearningRateDecayRate"/>.
     /// </summary>
     /// <value>Defaults to 500. The rate falls a little with every step, as in the authors' code.</value>
+    [AiDotNet.Attributes.PaperDefault(500, Source = "Arik and Pfister 2021, appendix: the Forest Cover Type experiment and its published code")]
     public int LearningRateDecaySteps { get; set; } = 500;
 
     /// <summary>Gets or sets how often pre-training goes through the rows.</summary>
