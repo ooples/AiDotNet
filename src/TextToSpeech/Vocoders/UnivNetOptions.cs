@@ -98,10 +98,12 @@ public class UnivNetOptions : VocoderOptions
         MelChannels = 100;
         HopSize = 256;
         FftSize = 1024;
-        UpsampleRates = [8, 8, 4];
         LearningRate = 1e-4;
         WeightDecay = 0.0;
     }
+
+    /// <summary>Gets or sets the upsampling factor of each generator stage.</summary>
+    public int[] UpsampleRates { get; set; } = [8, 8, 4];
 
     /// <summary>Gets or sets the noise channels (64).</summary>
     public int NoiseDim { get; set; } = 64;

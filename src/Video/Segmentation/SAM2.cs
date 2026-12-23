@@ -296,7 +296,8 @@ public partial class SAM2<T> : NeuralNetworkBase<T>, ITrainingObjectiveProvider<
         SetTrainingMode(true);
         try
         {
-            LastLoss = Runtime.Train(Videos(input, expectedOutput), gradients => PublishParameterGradients(gradients));
+            LastLoss = Runtime.Train(Videos(input, expectedOutput), gradients => PublishParameterGradients(gradients),
+                configured: ConfiguredStepOptimizer);
         }
         finally
         {
