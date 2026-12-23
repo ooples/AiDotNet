@@ -44,11 +44,18 @@ namespace AiDotNet.ReinforcementLearning.Policies
 
         /// <summary>Gets or sets the exploration applied to the sampled discrete action during training.</summary>
         /// <value>Defaults to epsilon-greedy.</value>
-        public IExplorationStrategy<T> DiscreteExplorationStrategy { get; set; } = new EpsilonGreedyExploration<T>();
+        public IExplorationStrategy<T> DiscreteExplorationStrategy { get; set; } = new NoExploration<T>();
+
+        /// <summary>
+        /// The number the action preferences are divided by before the soft-max. Above 1 the choice is more even, below 1
+        /// it favours the best action more strongly. The soft-max of Sutton and Barto has none, which is 1.
+        /// </summary>
+        [AiDotNet.Attributes.PaperDefault(1.0, Source = "Sutton and Barto 2018, Eq. 13.2: the soft-max of the action preferences themselves")]
+        public double Temperature { get; set; } = 1.0;
 
         /// <summary>Gets or sets the exploration applied to the sampled continuous action during training.</summary>
         /// <value>Defaults to Gaussian noise.</value>
-        public IExplorationStrategy<T> ContinuousExplorationStrategy { get; set; } = new GaussianNoiseExploration<T>();
+        public IExplorationStrategy<T> ContinuousExplorationStrategy { get; set; } = new NoExploration<T>();
 
         /// <summary>
         /// Gets or sets whether both heads read one shared feature trunk instead of two separate networks.

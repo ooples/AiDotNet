@@ -675,7 +675,7 @@ internal static class OptionsFidelityBaselines
             "AiDotNet.VisionLanguage.VideoLanguage.VideoLanguageOptions.SystemPrompt",
         };
 
-    /// <summary>ADNOPT002: options classes of paper-citing models with no [PaperDefault], 1253 entries, keyed by type.</summary>
+    /// <summary>ADNOPT002: options classes of paper-citing models with no [PaperDefault], 1244 entries, keyed by type.</summary>
     internal static readonly System.Collections.Generic.HashSet<string> OptionsWithoutPaperDefaults =
         new System.Collections.Generic.HashSet<string>(System.StringComparer.Ordinal)
         {
@@ -1121,7 +1121,6 @@ internal static class OptionsFidelityBaselines
             "AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>",
             "AiDotNet.Models.Options.QuantileRegressionForestsOptions",
             "AiDotNet.Models.Options.QuantileRegressionOptions<T>",
-            "AiDotNet.Models.Options.REINFORCEOptions<T>",
             "AiDotNet.Models.Options.REaLTabFormerOptions<T>",
             "AiDotNet.Models.Options.RWKVForecastingOptions<T>",
             "AiDotNet.Models.Options.RadialBasisFunctionOptions",
@@ -1157,7 +1156,6 @@ internal static class OptionsFidelityBaselines
             "AiDotNet.Models.Options.TFCOptions<T>",
             "AiDotNet.Models.Options.TOTEMOptions<T>",
             "AiDotNet.Models.Options.TOTOOptions<T>",
-            "AiDotNet.Models.Options.TRPOOptions<T>",
             "AiDotNet.Models.Options.TS2VecOptions<T>",
             "AiDotNet.Models.Options.TSDiffOptions<T>",
             "AiDotNet.Models.Options.TSMixerOptions<T>",
@@ -1223,7 +1221,6 @@ internal static class OptionsFidelityBaselines
             "AiDotNet.NeuralNetworks.Options.CycleGANOptions",
             "AiDotNet.NeuralNetworks.Options.DeepBeliefNetworkOptions",
             "AiDotNet.NeuralNetworks.Options.DeepBoltzmannMachineOptions",
-            "AiDotNet.NeuralNetworks.Options.DeepQNetworkOptions",
             "AiDotNet.NeuralNetworks.Options.DenseNetOptions",
             "AiDotNet.NeuralNetworks.Options.DifferentiableNeuralComputerOptions",
             "AiDotNet.NeuralNetworks.Options.EagleOptions",
@@ -1313,12 +1310,6 @@ internal static class OptionsFidelityBaselines
             "AiDotNet.PhysicsInformed.Options.UniversalDifferentialEquationsOptions",
             "AiDotNet.PhysicsInformed.Options.VariationalPINNOptions",
             "AiDotNet.ProgramSynthesis.Options.NeuralProgramSynthesizerOptions",
-            "AiDotNet.ReinforcementLearning.Policies.BetaPolicyOptions<T>",
-            "AiDotNet.ReinforcementLearning.Policies.ContinuousPolicyOptions<T>",
-            "AiDotNet.ReinforcementLearning.Policies.DeterministicPolicyOptions<T>",
-            "AiDotNet.ReinforcementLearning.Policies.DiscretePolicyOptions<T>",
-            "AiDotNet.ReinforcementLearning.Policies.MixedPolicyOptions<T>",
-            "AiDotNet.ReinforcementLearning.Policies.MultiModalPolicyOptions<T>",
             "AiDotNet.Safety.Adversarial.AdversarialImageEvaluatorOptions",
             "AiDotNet.SpeechRecognition.AlibabaASR.FunASRNanoOptions",
             "AiDotNet.SpeechRecognition.AlibabaASR.ParaformerLargeOptions",

@@ -44,6 +44,7 @@ public class DeepQNetworkOptions : ModelHyperparameterOptions
     /// each time it learns from experience. Too large and the estimates swing wildly; too small and
     /// learning crawls. This default is the value the published DQN used.</para>
     /// </remarks>
+    [AiDotNet.Attributes.PaperDefault(0.00025, Source = "Mnih et al. 2015, Extended Data Table 1: learning rate")]
     public double LearningRate { get; set; } = 0.00025;
 
     /// <summary>Gets or sets the RMSProp gradient momentum.</summary>
@@ -54,6 +55,7 @@ public class DeepQNetworkOptions : ModelHyperparameterOptions
     /// <para><b>For Beginners:</b> Momentum lets an update keep some of the direction of the
     /// updates before it, which smooths out noisy steps rather than reacting to each one alone.</para>
     /// </remarks>
+    [AiDotNet.Attributes.PaperDefault(0.95, Source = "Mnih et al. 2015, Extended Data Table 1: gradient momentum")]
     public double GradientMomentum { get; set; } = 0.95;
 
     /// <summary>Gets or sets the RMSProp squared-gradient decay.</summary>
@@ -65,6 +67,7 @@ public class DeepQNetworkOptions : ModelHyperparameterOptions
     /// were and divides by it, so parameters with consistently large gradients take smaller steps.
     /// This controls how quickly that running average forgets older values.</para>
     /// </remarks>
+    [AiDotNet.Attributes.PaperDefault(0.95, Source = "Mnih et al. 2015, Extended Data Table 1: squared gradient momentum")]
     public double SquaredGradientMomentum { get; set; } = 0.95;
 
     /// <summary>Gets or sets the RMSProp stability constant.</summary>
@@ -77,6 +80,7 @@ public class DeepQNetworkOptions : ModelHyperparameterOptions
     /// <para><b>For Beginners:</b> A small floor added before dividing, so the step size cannot
     /// blow up when recent gradients have been tiny.</para>
     /// </remarks>
+    [AiDotNet.Attributes.PaperDefault(0.01, Source = "Mnih et al. 2015, Extended Data Table 1: min squared gradient")]
     public double MinSquaredGradient { get; set; } = 0.01;
 
     /// <summary>
