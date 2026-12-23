@@ -3,10 +3,13 @@ using System.IO;
 using System.Linq;
 using System.Text.Json;
 using System.Threading.Tasks;
+using AiDotNet.ActivationFunctions;
 using AiDotNet.Data.Loaders;
 using AiDotNet.Enums;
+using AiDotNet.Interfaces;
 using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
+using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.NeuralNetworks.Tabular;
 using AiDotNet.Optimizers;
 using AiDotNet.Tensors.LinearAlgebra;
@@ -226,6 +229,24 @@ public class FTTransformerNetworkPaperTests
         var compressed = Small();
         compressed.KeyValueCompressionRatio = 0.5;
         Assert.Throws<InvalidOperationException>(() => Classifier(compressed).GetAttentionFeatureImportance(x));
+    }
+
+    [Fact(Timeout = 60000)]
+    public async Task FileOfTheEarlierVersion_IsRefused()
+    {
+        await Task.Yield();
+        // The layers the network built before it followed the authors' code.
+        var architecture = new NeuralNetworkArchitecture<double>(InputType.OneDimensional, NeuralNetworkTaskType.MultiClassClassification,
+            inputSize: 3, outputSize: 3, layers:
+            [
+                new FeatureTokenizerLayer<double>(3, 8), new PrependCLSTokenLayer<double>(8), new TransformerEncoderLayer<double>(2, 32),
+                new SequenceTokenSliceLayer<double>(SequenceTokenSliceLayer<double>.Position.First),
+                new DenseLayer<double>(3, (IActivationFunction<double>)new SoftmaxActivation<double>()),
+            ]);
+        var earlier = new FTTransformerNetwork<double>(architecture, Small());
+        earlier.Predict(Table(4).X);
+        byte[] file = earlier.Serialize();
+        Assert.Contains("earlier version", Assert.Throws<InvalidDataException>(() => Classifier().Deserialize(file)).Message);
     }
 
     [Fact(Timeout = 120000)]

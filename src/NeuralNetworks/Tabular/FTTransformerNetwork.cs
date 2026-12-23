@@ -147,6 +147,10 @@ public partial class FTTransformerNetwork<T> : TabularNeuralNetworkBase<T>
         }
     }
 
+    private protected override bool HasOutdatedLayers
+        => Layers.Count > 2 && Layers[0] is FeatureTokenizerLayer<T> && Layers[1] is PrependCLSTokenLayer<T>
+            && Layers[2] is TransformerEncoderLayer<T>;
+
     // One entry per weight, in the order the optimizer steps them, as the authors' make_parameter_groups: 0 for the
     // tokens, the biases and the norms of the blocks, 1 for the matrices and for the scale of the head's norm, which the
     // authors leave in the decayed group. Custom layers have no known roles, so every weight of theirs decays.

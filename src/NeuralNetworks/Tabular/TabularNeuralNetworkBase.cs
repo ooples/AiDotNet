@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.IO;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Interfaces;
@@ -37,4 +38,21 @@ public abstract class TabularNeuralNetworkBase<T> : NeuralNetworkBase<T>, IShape
             ],
             _ => null,
         };
+
+    /// <summary>
+    /// Whether the restored layers are those an earlier version of this network built by default. Such a file loads without
+    /// an error into layers that no longer match the network's options, so it is refused.
+    /// </summary>
+    private protected virtual bool HasOutdatedLayers => false;
+
+    /// <inheritdoc/>
+    /// <exception cref="InvalidDataException">The file was saved by an earlier version with other default layers.</exception>
+    protected override void DeserializeNetworkSpecificData(BinaryReader reader)
+    {
+        base.DeserializeNetworkSpecificData(reader);
+        if (HasOutdatedLayers)
+            throw new InvalidDataException(
+                $"This {GetType().Name.Split('`')[0]} was saved by an earlier version of AiDotNet, whose layers differ from the "
+                + "published model the network now follows. Its weights can't be used; train the network again.");
+    }
 }
