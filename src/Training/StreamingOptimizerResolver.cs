@@ -348,6 +348,9 @@ internal static class StreamingOptimizerResolver<T>
                     throw new NotSupportedException(
                         "Streaming training's RMSProp is uncentered with a zero initial mean square; "
                         + "train centered RMSProp or a non-zero InitialMeanSquare without streaming.");
+                if (opt.UsePyTorchFormula && opt.Momentum != 0.0)
+                    throw new NotSupportedException(
+                        "Streaming training's RMSProp has no momentum; train UsePyTorchFormula with Momentum without streaming.");
                 return new StreamingConfig { Kind = StreamingKind.RmsProp, Decay = opt.Decay, Epsilon = opt.Epsilon };
             }
             case MomentumOptimizer<T, Tensor<T>, Tensor<T>> o:

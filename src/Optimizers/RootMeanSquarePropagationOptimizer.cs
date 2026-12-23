@@ -116,6 +116,7 @@ public partial class RootMeanSquarePropagationOptimizer<T, TInput, TOutput> : Gr
         IEngine? engine = null)
         : base(model, options ?? new())
     {
+        ThrowIfNotPyTorchFormula(_options);
         CurrentMomentum = NumOps.FromDouble(_options.InitialMomentum);
     }
 
@@ -146,7 +147,19 @@ public partial class RootMeanSquarePropagationOptimizer<T, TInput, TOutput> : Gr
     private RootMeanSquarePropagationOptimizer(RootMeanSquarePropagationOptimizerOptions<T, TInput, TOutput>? options)
         : base(null, options ?? new())
     {
+        ThrowIfNotPyTorchFormula(_options);
         CurrentMomentum = NumOps.FromDouble(_options.InitialMomentum);
+    }
+
+    private static void ThrowIfNotPyTorchFormula(RootMeanSquarePropagationOptimizerOptions<T, TInput, TOutput> options)
+    {
+        if (!options.UsePyTorchFormula) return;
+        if (options.EpsilonInsideRoot)
+            throw new ArgumentException("UsePyTorchFormula and EpsilonInsideRoot exclude each other: PyTorch adds epsilon "
+                + "outside the square root. Turn one of them off.", nameof(options));
+        if (options.InitialMomentum != 0.0)
+            throw new ArgumentException("UsePyTorchFormula and a non-zero InitialMomentum exclude each other: PyTorch "
+                + "applies momentum to the scaled step. Set Momentum instead and leave InitialMomentum at 0.", nameof(options));
     }
 
 
@@ -243,7 +256,7 @@ public partial class RootMeanSquarePropagationOptimizer<T, TInput, TOutput> : Gr
     /// <summary>
     /// Updates the squared-gradient average (and, when <paramref name="meanGradient"/> is given, the centered mean
     /// gradient) in place and returns the RMSProp denominator: sqrt(max(E[g^2] - E[g]^2, 0) + eps) when centered,
-    /// sqrt(E[g^2]) + eps otherwise.
+    /// sqrt(E[g^2]) + eps otherwise. PyTorch's form keeps eps outside the root in both.
     /// </summary>
     private Tensor<T> UpdateSecondMomentsAndDenominator(
         Tensor<T> gradient, Tensor<T> squaredGradient, Tensor<T>? meanGradient, T decay, T oneMinusDecay, T epsilon)
@@ -263,7 +276,9 @@ public partial class RootMeanSquarePropagationOptimizer<T, TInput, TOutput> : Gr
         var mean = engine.TensorAddScaled(meanGradient, gradient, decay, oneMinusDecay);
         engine.TensorCopy(mean, meanGradient);
         var variance = engine.TensorMax(engine.TensorSubtract(squared, engine.TensorMultiply(mean, mean)), NumOps.Zero);
-        return engine.TensorSqrt(engine.TensorAddScalar(variance, epsilon));
+        return _options.UsePyTorchFormula
+            ? engine.TensorAddScalar(engine.TensorSqrt(variance), epsilon)
+            : engine.TensorSqrt(engine.TensorAddScalar(variance, epsilon));
     }
 
     /// <summary>Centering, momentum or the TensorFlow epsilon need the explicit per-parameter update; the GPU and
@@ -272,8 +287,11 @@ public partial class RootMeanSquarePropagationOptimizer<T, TInput, TOutput> : Gr
     private bool RequiresExtendedState => _options.Centered || _options.Momentum != 0 || _options.EpsilonInsideRoot;
 
     /// <summary>The centered update's momentum is the optimizer's InitialMomentum (its historical behaviour); the
-    /// uncentered update's is <see cref="RootMeanSquarePropagationOptimizerOptions{T, TInput, TOutput}.Momentum"/>.</summary>
-    private T ActiveMomentum => _options.Centered ? CurrentMomentum : NumOps.FromDouble(_options.Momentum);
+    /// uncentered update's, and both in PyTorch's form, is
+    /// <see cref="RootMeanSquarePropagationOptimizerOptions{T, TInput, TOutput}.Momentum"/>.</summary>
+    private T ActiveMomentum => _options.Centered && !_options.UsePyTorchFormula
+        ? CurrentMomentum
+        : NumOps.FromDouble(_options.Momentum);
 
     // Per-parameter state for tape-based training. These dictionaries are also
     // captured by the optimizer's tape-state serializer.
@@ -368,10 +386,13 @@ public partial class RootMeanSquarePropagationOptimizer<T, TInput, TOutput> : Gr
 
                 var denominator = UpdateSecondMomentsAndDenominator(
                     grad, sqGrad, _options.Centered ? meanGrad : null, decay, oneMinusDecay, epsilon);
-                var normalizedStep = Engine.TensorDivide(Engine.TensorMultiplyScalar(grad, CurrentLearningRate), denominator);
+                // PyTorch's velocity holds steps without the learning rate, so a rate change also scales the past ones.
+                var normalizedStep = Engine.TensorDivide(
+                    _options.UsePyTorchFormula ? grad : Engine.TensorMultiplyScalar(grad, CurrentLearningRate), denominator);
                 var nextVelocity = Engine.TensorAdd(Engine.TensorMultiplyScalar(velocity, momentum), normalizedStep);
                 Engine.TensorCopy(nextVelocity, velocity);
-                Engine.TensorSubtractInPlace(param, velocity);
+                Engine.TensorSubtractInPlace(param,
+                    _options.UsePyTorchFormula ? Engine.TensorMultiplyScalar(velocity, CurrentLearningRate) : velocity);
 
                 continue;
             }
@@ -458,7 +479,7 @@ public partial class RootMeanSquarePropagationOptimizer<T, TInput, TOutput> : Gr
     protected override string GenerateGradientCacheKey(IFullModel<T, TInput, TOutput> model, TInput X, TOutput y)
     {
         var baseKey = base.GenerateGradientCacheKey(model, X, y);
-        return $"{baseKey}_RMSprop_{CurrentLearningRate}_{CurrentMomentum}_{_options.Decay}_{_options.Epsilon}_{_options.Centered}";
+        return $"{baseKey}_RMSprop_{CurrentLearningRate}_{CurrentMomentum}_{_options.Decay}_{_options.Epsilon}_{_options.Centered}_{_options.UsePyTorchFormula}";
     }
 
     /// <summary>

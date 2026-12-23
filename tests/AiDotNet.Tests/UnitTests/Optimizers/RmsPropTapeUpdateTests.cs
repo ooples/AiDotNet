@@ -1,3 +1,4 @@
+using AiDotNet.LearningRateSchedulers;
 using AiDotNet.Models.Options;
 using AiDotNet.Optimizers;
 using AiDotNet.Tensors.Engines.Autodiff;
@@ -90,6 +91,63 @@ public class RmsPropTapeUpdateTests
         Assert.Equal(0.0, options.InitialMomentum);
         Assert.False(options.UseAdaptiveMomentum);
         Assert.False(options.Centered);
+    }
+
+    /// <summary>
+    /// Expected values from torch 2.16.0, torch.optim.RMSprop(lr=.1, alpha=.5, eps=.01) on float64 parameters [1, -2]:
+    /// gradients [2, .3], [4, -.1], [-1, .2] at learning rates .1, .05, .025.
+    /// </summary>
+    [Theory]
+    [InlineData(false, 0.0, 0.8042570021183041, -2.1324300036798878)]
+    [InlineData(false, 0.9, 0.682727153471725, -2.2077569071919183)]
+    [InlineData(true, 0.0, 0.6939103183181041, -2.1909626304341705)]
+    [InlineData(true, 0.9, 0.5107556665299913, -2.300370585215048)]
+    public async Task PyTorchFormula_MatchesTorchWhileTheLearningRateChanges(
+        bool centered, double momentum, double first, double second)
+    {
+        await Task.Yield();
+        var optimizer = new RootMeanSquarePropagationOptimizer<double, Tensor<double>, Tensor<double>>(null,
+            new RootMeanSquarePropagationOptimizerOptions<double, Tensor<double>, Tensor<double>>
+            {
+                EnableGradientClipping = false,
+                UseAdaptiveLearningRate = false,
+                InitialLearningRate = 0.1,
+                LearningRateScheduler = new ExponentialLRScheduler(0.1, 0.5),
+                SchedulerStepMode = SchedulerStepMode.StepPerEpoch,   // stepped by hand below
+                Decay = 0.5,
+                Epsilon = 0.01,
+                Centered = centered,
+                Momentum = momentum,
+                UsePyTorchFormula = true,
+            });
+        var parameter = new Tensor<double>(new[] { 1.0, -2.0 }, new[] { 2 });
+        foreach (var gradient in new[] { new[] { 2.0, 0.3 }, new[] { 4.0, -0.1 }, new[] { -1.0, 0.2 } })
+        {
+            optimizer.Step(new TapeStepContext<double>(
+                [parameter],
+                new Dictionary<Tensor<double>, Tensor<double>> { [parameter] = new Tensor<double>(gradient, new[] { 2 }) },
+                0.0));
+            optimizer.StepScheduler();
+        }
+
+        Assert.Equal(first, parameter[0], 12);
+        Assert.Equal(second, parameter[1], 12);
+    }
+
+    [Theory]
+    [InlineData(true, 0.0, "EpsilonInsideRoot")]
+    [InlineData(false, 0.9, "InitialMomentum")]
+    public async Task PyTorchFormula_RefusesSettingsPyTorchDoesNotHave(bool insideRoot, double initialMomentum, string setting)
+    {
+        await Task.Yield();
+        var error = Assert.Throws<ArgumentException>(() =>
+            new RootMeanSquarePropagationOptimizer<double, Tensor<double>, Tensor<double>>(null,
+                new RootMeanSquarePropagationOptimizerOptions<double, Tensor<double>, Tensor<double>>
+                {
+                    UsePyTorchFormula = true, EpsilonInsideRoot = insideRoot, InitialMomentum = initialMomentum,
+                }));
+        Assert.Contains("UsePyTorchFormula", error.Message);
+        Assert.Contains(setting, error.Message);
     }
 
     private static void Step(

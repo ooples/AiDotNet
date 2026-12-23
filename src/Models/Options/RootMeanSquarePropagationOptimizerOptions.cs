@@ -175,6 +175,28 @@ public class RootMeanSquarePropagationOptimizerOptions<T, TInput, TOutput> : Gra
     public bool EpsilonInsideRoot { get; set; }
 
     /// <summary>
+    /// Gets or sets whether the update follows PyTorch's <c>torch.optim.RMSprop</c> exactly:
+    /// <c>v ← Decay·v + (1 − Decay)·g²</c>, <c>b ← Momentum·b + g/(√v + ε)</c>, <c>θ ← θ − η·b</c>. When
+    /// <see cref="Centered"/> is set, <c>√(v − avg²) + ε</c> replaces <c>√v + ε</c>. Default false.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The default form keeps the learning rate inside the momentum buffer, as TensorFlow does, and the centered update
+    /// adds ε inside the square root and takes its momentum from <c>InitialMomentum</c>. The two forms differ once the
+    /// learning rate changes during training with momentum, and in the centered update.
+    /// </para>
+    /// <para>
+    /// Only the formula changes. PyTorch's own defaults are <c>Decay = 0.99</c> (its <c>alpha</c>) and a learning rate of
+    /// 0.01; set both to reproduce a PyTorch run that used its defaults.
+    /// </para>
+    /// <para>
+    /// The optimizer's constructor throws an <see cref="ArgumentException"/> when this is combined with
+    /// <see cref="EpsilonInsideRoot"/> or a non-zero <c>InitialMomentum</c>, which PyTorch does not have.
+    /// </para>
+    /// </remarks>
+    public bool UsePyTorchFormula { get; set; }
+
+    /// <summary>
     /// The value every parameter's running mean of squared gradients starts at. 0 (the default) is PyTorch's
     /// <c>torch.optim.RMSprop</c>; TensorFlow 1's <c>tf.train.RMSPropOptimizer</c> starts it at 1, so its first steps
     /// are about <c>lr * g</c> rather than <c>lr * g / sqrt((1 - decay) * g^2)</c>. Must be zero or positive.

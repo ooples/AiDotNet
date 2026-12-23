@@ -13284,6 +13284,8 @@ AiDotNet.Models.Options.RootMeanSquarePropagationOptimizerOptions<T, TInput, TOu
 AiDotNet.Models.Options.RootMeanSquarePropagationOptimizerOptions<T, TInput, TOutput>.Momentum.set -> void
 AiDotNet.Models.Options.RootMeanSquarePropagationOptimizerOptions<T, TInput, TOutput>.EpsilonInsideRoot.get -> bool
 AiDotNet.Models.Options.RootMeanSquarePropagationOptimizerOptions<T, TInput, TOutput>.EpsilonInsideRoot.set -> void
+AiDotNet.Models.Options.RootMeanSquarePropagationOptimizerOptions<T, TInput, TOutput>.UsePyTorchFormula.get -> bool
+AiDotNet.Models.Options.RootMeanSquarePropagationOptimizerOptions<T, TInput, TOutput>.UsePyTorchFormula.set -> void
 AiDotNet.Models.Options.PATEGANOptions<T>.Epsilon.get -> double
 AiDotNet.Models.Options.PATEGANOptions<T>.Epsilon.set -> void
 AiDotNet.Models.Options.PATEGANOptions<T>.Delta.get -> double
