@@ -57,7 +57,7 @@ public class MobileNetV2FusedParityTests
     /// <summary>The optimizer both models step with.</summary>
     public enum StepOptimizer
     {
-        /// <summary>The network's default, Adam, with its default gradient clipping.</summary>
+        /// <summary>Adam, with its default gradient clipping.</summary>
         Adam,
         /// <summary>
         /// Plain SGD with clipping off: the update is -lr * gradient, so comparing updates compares gradients. Adam's
@@ -121,7 +121,7 @@ public class MobileNetV2FusedParityTests
             optimizer: optimizer == StepOptimizer.Sgd
                 ? new StochasticGradientDescentOptimizer<float, Tensor<float>, Tensor<float>>(null,
                     new StochasticGradientDescentOptimizerOptions<float, Tensor<float>, Tensor<float>> { InitialLearningRate = 0.1 })
-                : null,
+                : new AdamOptimizer<float, Tensor<float>, Tensor<float>>(null),
             options: optimizer == StepOptimizer.Sgd
                 ? new MobileNetV2Options { DisableFusedOptimizerStep = false, MaxGradNorm = 0 }
                 : new MobileNetV2Options { DisableFusedOptimizerStep = false });

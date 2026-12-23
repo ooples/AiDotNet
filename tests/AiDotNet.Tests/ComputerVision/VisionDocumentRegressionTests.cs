@@ -197,7 +197,7 @@ public class VisionDocumentRegressionTests
         // (Howard et al. 2019, Tables 1 and 2): out_channels and kernel_size.
         var arch = new NeuralNetworkArchitecture<double>(InputType.ThreeDimensional, NeuralNetworkTaskType.MultiClassClassification,
             inputHeight: 224, inputWidth: 224, inputDepth: 3, outputSize: 10);
-        var net = new MobileNetV3Network<double>(arch, large ? MobileNetV3Configuration.CreateLarge(10) : MobileNetV3Configuration.CreateSmall(10));
+        var net = new MobileNetV3Network<double>(arch, new MobileNetV3Configuration(large ? MobileNetV3Variant.Large : MobileNetV3Variant.Small, 10));
         net.Predict(new Tensor<double>(new[] { 1, 3, 224, 224 }));
         var blocks = net.Layers.OfType<InvertedResidualBlock<double>>().ToList();
         Assert.Equal(expanded.Length, blocks.Count);

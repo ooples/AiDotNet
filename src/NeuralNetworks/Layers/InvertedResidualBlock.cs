@@ -204,6 +204,12 @@ public partial class InvertedResidualBlock<T> : LayerBase<T>, ILayerSerializatio
     /// <param name="useSE">Whether to use Squeeze-and-Excitation (for MobileNetV3).</param>
     /// <param name="seRatio">The reduction ratio for SE block (default: 4).</param>
     /// <param name="activation">The activation function to use. Default is ReLU6.</param>
+    /// <param name="squeezeChannels">The width inside squeeze-and-excitation; 0 for the expanded width / <paramref name="seRatio"/>.</param>
+    /// <param name="hardSigmoidGate">Whether squeeze-and-excitation gates with a hard sigmoid (MobileNetV3) instead of a sigmoid.</param>
+    /// <param name="convolutionBias">Whether the convolutions have biases. The published MobileNets have none, since batch
+    /// normalization follows each of them.</param>
+    /// <param name="batchNormEpsilon">Batch normalization's epsilon; 0.001 in MobileNetV3.</param>
+    /// <param name="batchNormMomentum">The share of batch normalization's running statistics that each step keeps; 0.99 in MobileNetV3.</param>
     /// <summary>
     /// Lazy ctor — input depth/height/width come from the first
     /// <see cref="Forward"/> call (<see cref="OnFirstForward"/>); only
@@ -221,7 +227,12 @@ public partial class InvertedResidualBlock<T> : LayerBase<T>, ILayerSerializatio
         int seRatio = 4,
         IActivationFunction<T>? activationFunction = null,
         int kernelSize = 3,
-        int expandedChannels = 0)
+        int expandedChannels = 0,
+        int squeezeChannels = 0,
+        bool hardSigmoidGate = false,
+        bool convolutionBias = true,
+        double batchNormEpsilon = 1e-5,
+        double batchNormMomentum = 0.9)
         : base(
             inputShape: [-1, -1, -1],
             outputShape: [outChannels, -1, -1],
@@ -234,6 +245,12 @@ public partial class InvertedResidualBlock<T> : LayerBase<T>, ILayerSerializatio
             throw new ArgumentOutOfRangeException(nameof(kernelSize), kernelSize, "The depthwise kernel size must be odd and positive.");
         if (expandedChannels < 0) throw new ArgumentOutOfRangeException(nameof(expandedChannels));
 
+        if (squeezeChannels < 0) throw new ArgumentOutOfRangeException(nameof(squeezeChannels));
+        _squeezeChannels = squeezeChannels;
+        _hardSigmoidGate = hardSigmoidGate;
+        _convolutionBias = convolutionBias;
+        _batchNormEpsilon = batchNormEpsilon;
+        _batchNormMomentum = batchNormMomentum;
         InChannels = -1; // resolved in OnFirstForward
         KernelSize = kernelSize;
         ExpandedChannels = expandedChannels;
@@ -255,6 +272,29 @@ public partial class InvertedResidualBlock<T> : LayerBase<T>, ILayerSerializatio
     }
 
     private readonly int _seRatio;
+    private readonly int _squeezeChannels;
+    private readonly bool _hardSigmoidGate;
+    private readonly bool _convolutionBias;
+    private readonly double _batchNormEpsilon;
+    private readonly double _batchNormMomentum;
+
+    private BiasMode Bias => _convolutionBias ? BiasMode.Auto : BiasMode.Never;
+
+    private BatchNormalizationLayer<T> Norm() => new(_batchNormEpsilon, _batchNormMomentum);
+
+    /// <summary>The 1×1 expansion and its batch normalization; null when the block has none.</summary>
+    internal (ConvolutionalLayer<T> Convolution, BatchNormalizationLayer<T> Norm)? Expansion =>
+        _expandConv is { } convolution && _expandBn is { } norm ? (convolution, norm) : null;
+
+    internal (ConvolutionalLayer<T> Convolution, BatchNormalizationLayer<T> Norm) Depthwise => Built(_dwConv, _dwBn);
+
+    internal SqueezeAndExcitationLayer<T>? SqueezeAndExcitation => _se;
+
+    internal (ConvolutionalLayer<T> Convolution, BatchNormalizationLayer<T> Norm) Projection => Built(_projectConv, _projectBn);
+
+    private static (ConvolutionalLayer<T>, BatchNormalizationLayer<T>) Built(ConvolutionalLayer<T>? convolution, BatchNormalizationLayer<T>? norm) =>
+        (convolution ?? throw new InvalidOperationException("The block has not seen an input shape yet."),
+         norm ?? throw new InvalidOperationException("The block has not seen an input shape yet."));
 
     /// <inheritdoc/>
     /// <remarks>
@@ -289,8 +329,9 @@ public partial class InvertedResidualBlock<T> : LayerBase<T>, ILayerSerializatio
                 kernelSize: 1,
                 stride: 1,
                 padding: 0,
-                activationFunction: new IdentityActivation<T>());
-            var expandBn = new BatchNormalizationLayer<T>();
+                activationFunction: new IdentityActivation<T>(),
+                biasMode: Bias);
+            var expandBn = Norm();
             _expandConv = expandConv;
             _expandBn = expandBn;
         }
@@ -307,8 +348,9 @@ public partial class InvertedResidualBlock<T> : LayerBase<T>, ILayerSerializatio
             stride: Stride,
             padding: KernelSize / 2,
             activationFunction: new IdentityActivation<T>(),
-            groups: dwInputChannels);
-        _dwBn = new BatchNormalizationLayer<T>();
+            groups: dwInputChannels,
+            biasMode: Bias);
+        _dwBn = Norm();
 
         if (_useSE)
         {
@@ -316,7 +358,8 @@ public partial class InvertedResidualBlock<T> : LayerBase<T>, ILayerSerializatio
                 dwInputChannels,
                 _seRatio,
                 firstActivation: (IActivationFunction<T>?)null,
-                secondActivation: (IActivationFunction<T>?)null);
+                secondActivation: _hardSigmoidGate ? new HardSigmoidActivation<T>() : null,
+                reducedChannels: _squeezeChannels);
         }
 
         _projectConv = new ConvolutionalLayer<T>(
@@ -324,8 +367,9 @@ public partial class InvertedResidualBlock<T> : LayerBase<T>, ILayerSerializatio
             kernelSize: 1,
             stride: 1,
             padding: 0,
-            activationFunction: new IdentityActivation<T>());
-        _projectBn = new BatchNormalizationLayer<T>();
+            activationFunction: new IdentityActivation<T>(),
+            biasMode: Bias);
+        _projectBn = Norm();
 
         RegisterSubLayer(_dwConv);
         RegisterSubLayer(_dwBn);
@@ -828,6 +872,12 @@ public partial class InvertedResidualBlock<T> : LayerBase<T>, ILayerSerializatio
         metadata["UseSE"] = _useSE.ToString();
         metadata["KernelSize"] = KernelSize.ToString();
         metadata["ExpandedChannels"] = ExpandedChannels.ToString();
+        metadata["SERatio"] = _seRatio.ToString();
+        metadata["SqueezeChannels"] = _squeezeChannels.ToString();
+        metadata["HardSigmoidGate"] = _hardSigmoidGate.ToString();
+        metadata["ConvolutionBias"] = _convolutionBias.ToString();
+        metadata["BatchNormEpsilon"] = _batchNormEpsilon.ToString("R", System.Globalization.CultureInfo.InvariantCulture);
+        metadata["BatchNormMomentum"] = _batchNormMomentum.ToString("R", System.Globalization.CultureInfo.InvariantCulture);
         return metadata;
     }
 

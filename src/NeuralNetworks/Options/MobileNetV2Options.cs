@@ -1,17 +1,18 @@
-using AiDotNet.Models.Options;
+using AiDotNet.Attributes;
 
 namespace AiDotNet.NeuralNetworks.Options;
 
 /// <summary>
 /// Configuration options for the MobileNetV2Network.
 /// </summary>
-public class MobileNetV2Options : ModelHyperparameterOptions
+public class MobileNetV2Options : ImageClassifierOptions
 {
     /// <summary>
     /// Initializes a new instance of the <see cref="MobileNetV2Options"/> class.
     /// </summary>
     public MobileNetV2Options()
     {
+        LabelSmoothing = 0.1;
     }
 
     /// <summary>
@@ -20,15 +21,15 @@ public class MobileNetV2Options : ModelHyperparameterOptions
     /// </summary>
     /// <param name="other">The options instance to copy.</param>
     public MobileNetV2Options(MobileNetV2Options other)
+        : base(other)
     {
-        if (other is null)
-            throw new ArgumentNullException(nameof(other));
-
-        MaxGradNorm = other.MaxGradNorm;
-        Seed = other.Seed;
-        EncoderLayerCount = other.EncoderLayerCount;
+        DropoutRate = other.DropoutRate;
         DisableFusedOptimizerStep = other.DisableFusedOptimizerStep;
     }
+
+    /// <summary>The share of the pooled features dropped before the final layer while training; 0.2 by default.</summary>
+    [PaperDefault(0.2, Source = "Official code (tensorflow/models, mobilenet_v2.training_scope): dropout_keep_prob 0.8")]
+    public double DropoutRate { get; set; } = 0.2;
 
     /// <summary>
     /// Gets or sets whether MobileNetV2 should bypass the generic fused
@@ -42,4 +43,11 @@ public class MobileNetV2Options : ModelHyperparameterOptions
     /// plan defect. Set it to train through the eager tape instead.
     /// </remarks>
     public bool DisableFusedOptimizerStep { get; set; } = false;
+
+    /// <inheritdoc/>
+    public override void Validate()
+    {
+        base.Validate();
+        ValidateRate(DropoutRate, nameof(DropoutRate));
+    }
 }

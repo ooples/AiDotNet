@@ -13,13 +13,23 @@ namespace AiDotNet.Tests.UnitTests.NeuralNetworks;
 /// </summary>
 public class MobileNetTests
 {
+    private static NeuralNetworkArchitecture<double> Architecture(int channels) =>
+        new(inputType: InputType.ThreeDimensional, taskType: NeuralNetworkTaskType.MultiClassClassification,
+            inputHeight: 224, inputWidth: 224, inputDepth: channels, outputSize: 10);
+
+    private static MobileNetV2Network<double> V2(MobileNetV2WidthMultiplier width, int inputChannels = 3) =>
+        new(Architecture(inputChannels), new MobileNetV2Configuration(width, 10, inputChannels: inputChannels));
+
+    private static MobileNetV3Network<double> V3(MobileNetV3Variant variant, int inputChannels = 3) =>
+        new(Architecture(inputChannels), new MobileNetV3Configuration(variant, 10, inputChannels: inputChannels));
+
     #region MobileNetV2 Configuration Tests
 
     [Fact(Timeout = 120000)]
     public async Task MobileNetV2Configuration_DefaultValues_AreCorrect()
     {
-        // Arrange & Act - Use the standard factory method
-        var config = MobileNetV2Configuration.CreateStandard(numClasses: 1000);
+        // Arrange & Act
+        var config = new MobileNetV2Configuration(MobileNetV2WidthMultiplier.Alpha100, numClasses: 1000);
 
         // Assert
         Assert.Equal(MobileNetV2WidthMultiplier.Alpha100, config.WidthMultiplier);
@@ -35,6 +45,7 @@ public class MobileNetTests
     [InlineData(MobileNetV2WidthMultiplier.Alpha050, 0.5)]
     [InlineData(MobileNetV2WidthMultiplier.Alpha075, 0.75)]
     [InlineData(MobileNetV2WidthMultiplier.Alpha100, 1.0)]
+    [InlineData(MobileNetV2WidthMultiplier.Alpha125, 1.25)]
     [InlineData(MobileNetV2WidthMultiplier.Alpha140, 1.4)]
     public void MobileNetV2Configuration_WidthMultiplier_ReturnsCorrectAlpha(
         MobileNetV2WidthMultiplier multiplier, double expectedAlpha)
@@ -54,7 +65,7 @@ public class MobileNetTests
     public async Task MobileNetV2_100_Construction_CreatesValidNetwork()
     {
         // Arrange & Act
-        var network = MobileNetV2Network<double>.MobileNetV2_100(numClasses: 10);
+        var network = V2(MobileNetV2WidthMultiplier.Alpha100);
 
         // Assert
         Assert.NotNull(network);
@@ -67,7 +78,7 @@ public class MobileNetTests
     public async Task MobileNetV2_035_Construction_CreatesValidNetwork()
     {
         // Arrange & Act
-        var network = MobileNetV2Network<double>.MobileNetV2_035(numClasses: 10);
+        var network = V2(MobileNetV2WidthMultiplier.Alpha035);
 
         // Assert
         Assert.NotNull(network);
@@ -79,7 +90,7 @@ public class MobileNetTests
     public async Task MobileNetV2_CustomConfig_CreatesValidNetwork()
     {
         // Arrange - Use factory method for testing custom channels
-        var network = MobileNetV2Network<double>.MobileNetV2_075(numClasses: 10, inputChannels: 1);
+        var network = V2(MobileNetV2WidthMultiplier.Alpha075, inputChannels: 1);
 
         // Assert
         Assert.NotNull(network);
@@ -97,12 +108,12 @@ public class MobileNetTests
         // Arrange & Act - Use factory methods based on multiplier
         var network = multiplier switch
         {
-            MobileNetV2WidthMultiplier.Alpha035 => MobileNetV2Network<double>.MobileNetV2_035(numClasses: 10),
-            MobileNetV2WidthMultiplier.Alpha050 => MobileNetV2Network<double>.MobileNetV2_050(numClasses: 10),
-            MobileNetV2WidthMultiplier.Alpha075 => MobileNetV2Network<double>.MobileNetV2_075(numClasses: 10),
-            MobileNetV2WidthMultiplier.Alpha100 => MobileNetV2Network<double>.MobileNetV2_100(numClasses: 10),
-            MobileNetV2WidthMultiplier.Alpha140 => MobileNetV2Network<double>.MobileNetV2_140(numClasses: 10),
-            _ => MobileNetV2Network<double>.MobileNetV2_100(numClasses: 10)
+            MobileNetV2WidthMultiplier.Alpha035 => V2(MobileNetV2WidthMultiplier.Alpha035),
+            MobileNetV2WidthMultiplier.Alpha050 => V2(MobileNetV2WidthMultiplier.Alpha050),
+            MobileNetV2WidthMultiplier.Alpha075 => V2(MobileNetV2WidthMultiplier.Alpha075),
+            MobileNetV2WidthMultiplier.Alpha100 => V2(MobileNetV2WidthMultiplier.Alpha100),
+            MobileNetV2WidthMultiplier.Alpha140 => V2(MobileNetV2WidthMultiplier.Alpha140),
+            _ => V2(MobileNetV2WidthMultiplier.Alpha100)
         };
 
         // Assert
@@ -121,7 +132,7 @@ public class MobileNetTests
         await Task.Run(() =>
         {
             // Arrange - use factory method
-            var network = MobileNetV2Network<double>.MobileNetV2_100(numClasses: 10);
+            var network = V2(MobileNetV2WidthMultiplier.Alpha100);
 
             // Use standard 224x224 resolution expected by MobileNetV2
             var input = new Tensor<double>([1, 3, 224, 224]);
@@ -144,7 +155,7 @@ public class MobileNetTests
         await Task.Run(() =>
         {
             // Arrange
-            var network = MobileNetV2Network<double>.MobileNetV2_100(numClasses: 10);
+            var network = V2(MobileNetV2WidthMultiplier.Alpha100);
 
             var input = new Tensor<double>([1, 3, 224, 224]);
             var random = AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(42);
@@ -168,7 +179,7 @@ public class MobileNetTests
     public async Task MobileNetV3Configuration_DefaultValues_AreCorrect()
     {
         // Arrange & Act - Use the Large factory method
-        var config = MobileNetV3Configuration.CreateLarge(numClasses: 1000);
+        var config = new MobileNetV3Configuration(MobileNetV3Variant.Large, numClasses: 1000);
 
         // Assert
         Assert.Equal(MobileNetV3Variant.Large, config.Variant);
@@ -200,7 +211,7 @@ public class MobileNetTests
     public async Task MobileNetV3Large_Construction_CreatesValidNetwork()
     {
         // Arrange & Act
-        var network = MobileNetV3Network<double>.MobileNetV3Large(numClasses: 10);
+        var network = V3(MobileNetV3Variant.Large);
 
         // Assert
         Assert.NotNull(network);
@@ -213,7 +224,7 @@ public class MobileNetTests
     public async Task MobileNetV3Small_Construction_CreatesValidNetwork()
     {
         // Arrange & Act
-        var network = MobileNetV3Network<double>.MobileNetV3Small(numClasses: 10);
+        var network = V3(MobileNetV3Variant.Small);
 
         // Assert
         Assert.NotNull(network);
@@ -226,7 +237,7 @@ public class MobileNetTests
     public async Task MobileNetV3_CustomConfig_CreatesValidNetwork()
     {
         // Arrange - Use factory method for testing custom channels
-        var network = MobileNetV3Network<double>.MobileNetV3Large(numClasses: 10, inputChannels: 1);
+        var network = V3(MobileNetV3Variant.Large, inputChannels: 1);
 
         // Assert
         Assert.NotNull(network);
@@ -241,9 +252,9 @@ public class MobileNetTests
         // Arrange & Act - Use factory methods based on variant
         var network = variant switch
         {
-            MobileNetV3Variant.Large => MobileNetV3Network<double>.MobileNetV3Large(numClasses: 10),
-            MobileNetV3Variant.Small => MobileNetV3Network<double>.MobileNetV3Small(numClasses: 10),
-            _ => MobileNetV3Network<double>.MobileNetV3Large(numClasses: 10)
+            MobileNetV3Variant.Large => V3(MobileNetV3Variant.Large),
+            MobileNetV3Variant.Small => V3(MobileNetV3Variant.Small),
+            _ => V3(MobileNetV3Variant.Large)
         };
 
         // Assert
@@ -262,7 +273,7 @@ public class MobileNetTests
         await Task.Run(() =>
         {
             // Arrange - Use factory method
-            var network = MobileNetV3Network<double>.MobileNetV3Large(numClasses: 10);
+            var network = V3(MobileNetV3Variant.Large);
 
             // Use standard 224x224 resolution expected by MobileNetV3
             var input = new Tensor<double>([1, 3, 224, 224]);
@@ -285,7 +296,7 @@ public class MobileNetTests
         await Task.Run(() =>
         {
             // Arrange - Use factory method
-            var network = MobileNetV3Network<double>.MobileNetV3Small(numClasses: 10);
+            var network = V3(MobileNetV3Variant.Small);
 
             // Use standard 224x224 resolution expected by MobileNetV3
             var input = new Tensor<double>([1, 3, 224, 224]);
@@ -512,7 +523,7 @@ public class MobileNetTests
     public async Task MobileNetV2_GetModelMetadata_ReturnsValidMetadata()
     {
         // Arrange
-        var network = MobileNetV2Network<double>.MobileNetV2_100(numClasses: 10);
+        var network = V2(MobileNetV2WidthMultiplier.Alpha100);
 
         // Act
         var metadata = network.GetModelMetadata();
@@ -529,7 +540,7 @@ public class MobileNetTests
     public async Task MobileNetV3_GetModelMetadata_ReturnsValidMetadata()
     {
         // Arrange
-        var network = MobileNetV3Network<double>.MobileNetV3Large(numClasses: 10);
+        var network = V3(MobileNetV3Variant.Large);
 
         // Act
         var metadata = network.GetModelMetadata();
@@ -550,7 +561,7 @@ public class MobileNetTests
     public async Task MobileNetV2_Clone_CreatesIndependentCopy()
     {
         // Arrange
-        var original = MobileNetV2Network<double>.MobileNetV2_100(numClasses: 10);
+        var original = V2(MobileNetV2WidthMultiplier.Alpha100);
 
         // Act
         var clone = original.Clone();
@@ -569,7 +580,7 @@ public class MobileNetTests
     public async Task MobileNetV3_Clone_CreatesIndependentCopy()
     {
         // Arrange
-        var original = MobileNetV3Network<double>.MobileNetV3Small(numClasses: 10);
+        var original = V3(MobileNetV3Variant.Small);
 
         // Act
         var clone = original.Clone();
@@ -626,7 +637,7 @@ public class MobileNetTests
     {
         await Task.Yield();
         // Arrange - Use factory method
-        var network = MobileNetV2Network<double>.MobileNetV2_100(numClasses: 10);
+        var network = V2(MobileNetV2WidthMultiplier.Alpha100);
 
         var input = new Tensor<double>([1, 3, 224, 224]);
         var target = new Tensor<double>([10]);
@@ -642,7 +653,7 @@ public class MobileNetTests
     {
         await Task.Yield();
         // Arrange - Use factory method
-        var network = MobileNetV3Network<double>.MobileNetV3Small(numClasses: 10);
+        var network = V3(MobileNetV3Variant.Small);
 
         var input = new Tensor<double>([1, 3, 224, 224]);
         var target = new Tensor<double>([10]);

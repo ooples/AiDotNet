@@ -87,16 +87,9 @@ public class MobileNetV2Configuration
         MobileNetV2WidthMultiplier.Alpha050 => 0.50,
         MobileNetV2WidthMultiplier.Alpha075 => 0.75,
         MobileNetV2WidthMultiplier.Alpha100 => 1.0,
+        MobileNetV2WidthMultiplier.Alpha125 => 1.25,
         MobileNetV2WidthMultiplier.Alpha130 => 1.3,
         MobileNetV2WidthMultiplier.Alpha140 => 1.4,
         _ => 1.0
     };
-
-    /// <summary>
-    /// Creates a MobileNetV2 configuration with standard width (recommended default).
-    /// </summary>
-    public static MobileNetV2Configuration CreateStandard(int numClasses)
-    {
-        return new MobileNetV2Configuration(MobileNetV2WidthMultiplier.Alpha100, numClasses);
-    }
 }

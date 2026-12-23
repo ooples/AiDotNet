@@ -5289,6 +5289,7 @@ public static partial class LayerHelper<T>
     /// Creates default layers for a MobileNetV2 network based on the specified configuration.
     /// </summary>
     /// <param name="configuration">The MobileNetV2-specific configuration.</param>
+    /// <param name="dropoutRate">The share of the pooled features dropped before the final layer while training.</param>
     /// <returns>A collection of layers forming a MobileNetV2 network.</returns>
     /// <remarks>
     /// <para>
@@ -5298,33 +5299,15 @@ public static partial class LayerHelper<T>
     /// </para>
     /// </remarks>
     public static IEnumerable<ILayer<T>> CreateDefaultMobileNetV2Layers(
-        Configuration.MobileNetV2Configuration configuration)
+        Configuration.MobileNetV2Configuration configuration, double dropoutRate = 0.2)
     {
         if (configuration == null)
         {
             throw new ArgumentNullException(nameof(configuration));
         }
 
-        int currentHeight = configuration.InputHeight;
-        int currentWidth = configuration.InputWidth;
         var alpha = configuration.Alpha;
-
-        // Initial convolution: 3x3, stride 2
-        int firstConvChannels = MakeScaledChannels(32, alpha);
-        yield return new ConvolutionalLayer<T>(
-            outputDepth: firstConvChannels,
-            kernelSize: 3,
-            stride: 2,
-            padding: 1,
-            activationFunction: new IdentityActivation<T>());
-
-        currentHeight = (currentHeight + 2 * 1 - 3) / 2 + 1;
-        currentWidth = (currentWidth + 2 * 1 - 3) / 2 + 1;
-
-        yield return new BatchNormalizationLayer<T>();
-        yield return new ActivationLayer<T>(activationFunction: new ReLU6Activation<T>());
-
-        int currentChannels = firstConvChannels;
+        foreach (var layer in MobileNetConvolution(MakeScaledChannels(32, alpha), 3, 2, new ReLU6Activation<T>(), 1e-5, 0.9)) yield return layer;
 
         // MobileNetV2 inverted residual block configuration:
         // (expansion, output_channels, num_blocks, stride)
@@ -5338,61 +5321,20 @@ public static partial class LayerHelper<T>
             (6, 160, 3, 2),
             (6, 320, 1, 1)
         };
-
-        // Add inverted residual blocks
         foreach (var (expansion, outChannels, numBlocks, stride) in blockConfigs)
-        {
-            int scaledOutChannels = MakeScaledChannels(outChannels, alpha);
-
-            // First block in each stage may have stride > 1
-            yield return new InvertedResidualBlock<T>(
-                outChannels: scaledOutChannels,
-                expansionRatio: expansion,
-                stride: stride,
-                useSE: false,
-                activationFunction: new ReLU6Activation<T>());
-
-            // Update dimensions after first block
-            currentHeight = (currentHeight + stride - 1) / stride;
-            currentWidth = (currentWidth + stride - 1) / stride;
-            currentChannels = scaledOutChannels;
-
-            // Remaining blocks in the stage (stride=1)
-            for (int i = 1; i < numBlocks; i++)
-            {
+            for (int i = 0; i < numBlocks; i++)
                 yield return new InvertedResidualBlock<T>(
-                    outChannels: currentChannels,
+                    outChannels: MakeScaledChannels(outChannels, alpha),
                     expansionRatio: expansion,
-                    stride: 1,
-                    useSE: false,
-                    activationFunction: new ReLU6Activation<T>());
-            }
-        }
+                    stride: i == 0 ? stride : 1,
+                    activationFunction: new ReLU6Activation<T>(),
+                    convolutionBias: false);
 
-        // Final 1x1 convolution
-        // Per MobileNetV2 spec: base is 1280, scaled by alpha for alpha > 1.0
-        int finalConvChannels = configuration.WidthMultiplier switch
-        {
-            Enums.MobileNetV2WidthMultiplier.Alpha140 => 1792,  // 1280 * 1.4 = 1792
-            Enums.MobileNetV2WidthMultiplier.Alpha130 => 1664,  // 1280 * 1.3 = 1664
-            Enums.MobileNetV2WidthMultiplier.Alpha125 => 1600,  // 1280 * 1.25 = 1600
-            _ => 1280  // For alpha <= 1.0, keep at 1280 for better accuracy
-        };
-        yield return new ConvolutionalLayer<T>(
-            outputDepth: finalConvChannels,
-            kernelSize: 1,
-            stride: 1,
-            padding: 0,
-            activationFunction: new IdentityActivation<T>());
-
-        yield return new BatchNormalizationLayer<T>();
-        yield return new ActivationLayer<T>(activationFunction: new ReLU6Activation<T>());
-
-        // Global average pooling
+        // The last convolution grows with the width multiplier but never shrinks (Sandler et al. 2018, Sec. 6.1).
+        foreach (var layer in MobileNetConvolution(MakeScaledChannels(1280, Math.Max(1.0, alpha)), 1, 1, new ReLU6Activation<T>(), 1e-5, 0.9)) yield return layer;
         yield return new AdaptiveAveragePoolingLayer<T>(1, 1);
-
-        // Flatten
         yield return new FlattenLayer<T>();
+        yield return new DropoutLayer<T>(dropoutRate);
 
         // Classification head — outputs raw logits. Pair with CrossEntropyWithLogitsLoss<T>
         // (multi-class) or BinaryCrossEntropyWithLogitsLoss<T> (binary).
@@ -5400,18 +5342,22 @@ public static partial class LayerHelper<T>
             activationFunction: new IdentityActivation<T>());
     }
 
-    /// <summary>Builds the same layers as the overload without <paramref name="architecture"/>, which this
-    /// factory never read: the layers are sized from the other arguments (#2147).</summary>
-    [Obsolete("The architecture is not read: the layers are sized from the other arguments. Call the overload without it (#2147).")]
-    public static IEnumerable<ILayer<T>> CreateDefaultMobileNetV2Layers(
-        NeuralNetworkArchitecture<T> architecture,
-        Configuration.MobileNetV2Configuration configuration)
-        => CreateDefaultMobileNetV2Layers(configuration: configuration);
+    // A MobileNet convolution: no bias, batch normalization, activation.
+    private static IEnumerable<ILayer<T>> MobileNetConvolution(
+        int channels, int kernelSize, int stride, IActivationFunction<T> activation, double epsilon, double momentum)
+    {
+        yield return new ConvolutionalLayer<T>(
+            outputDepth: channels, kernelSize: kernelSize, stride: stride, padding: kernelSize / 2,
+            activationFunction: new IdentityActivation<T>(), biasMode: BiasMode.Never);
+        yield return new BatchNormalizationLayer<T>(epsilon, momentum);
+        yield return new ActivationLayer<T>(activationFunction: activation);
+    }
 
     /// <summary>
     /// Creates default layers for a MobileNetV3 network based on the specified configuration.
     /// </summary>
     /// <param name="configuration">The MobileNetV3-specific configuration.</param>
+    /// <param name="options">The stem's stride, the reduced tail and the dropout rate; null for the published values.</param>
     /// <returns>A collection of layers forming a MobileNetV3 network.</returns>
     /// <remarks>
     /// <para>
@@ -5421,90 +5367,47 @@ public static partial class LayerHelper<T>
     /// </para>
     /// </remarks>
     public static IEnumerable<ILayer<T>> CreateDefaultMobileNetV3Layers(
-        Configuration.MobileNetV3Configuration configuration)
+        Configuration.MobileNetV3Configuration configuration, NeuralNetworks.Options.MobileNetV3Options? options = null)
     {
         if (configuration == null)
         {
             throw new ArgumentNullException(nameof(configuration));
         }
 
-        int currentHeight = configuration.InputHeight;
-        int currentWidth = configuration.InputWidth;
+        options ??= new NeuralNetworks.Options.MobileNetV3Options();
+        // The paper's batch normalization: epsilon 0.001, and running statistics that keep 0.99 of themselves.
+        const double Epsilon = 0.001, Momentum = 0.99;
         var alpha = configuration.Alpha;
         bool isLarge = configuration.Variant == Enums.MobileNetV3Variant.Large;
+        foreach (var layer in MobileNetConvolution(MakeScaledChannels(16, alpha), 3, options.StemStride, new HardSwishActivation<T>(), Epsilon, Momentum)) yield return layer;
 
-        // Initial convolution: 3x3
-        // Per Howard et al. 2019: stride 2 for 224x224 input.
-        // For small inputs (<=64), use stride 1 to preserve spatial resolution.
-        bool smallInput = currentHeight <= 64 && currentWidth <= 64;
-        int stemStride = smallInput ? 1 : 2;
-        int firstConvChannels = MakeScaledChannels(16, alpha);
-        yield return new ConvolutionalLayer<T>(
-            outputDepth: firstConvChannels,
-            kernelSize: 3,
-            stride: stemStride,
-            padding: 1,
-            activationFunction: new IdentityActivation<T>());
-
-        currentHeight = (currentHeight + 2 * 1 - 3) / stemStride + 1;
-        currentWidth = (currentWidth + 2 * 1 - 3) / stemStride + 1;
-
-        yield return new BatchNormalizationLayer<T>();
-        yield return new ActivationLayer<T>(activationFunction: new HardSwishActivation<T>());
-
-        int currentChannels = firstConvChannels;
-
-        // Get block configurations based on variant
-        var blockConfigs = isLarge
-            ? GetMobileNetV3LargeBlocks(alpha)
-            : GetMobileNetV3SmallBlocks(alpha);
-
-        // Add inverted residual blocks
-        foreach (var block in blockConfigs)
+        int lastChannels = 0;
+        foreach (var block in isLarge
+            ? GetMobileNetV3LargeBlocks(alpha, options.ReducedTail)
+            : GetMobileNetV3SmallBlocks(alpha, options.ReducedTail))
         {
             yield return new InvertedResidualBlock<T>(
                 outChannels: block.outChannels,
                 stride: block.stride,
                 useSE: block.useSE,
-                seRatio: 4,
                 activationFunction: block.useHardSwish ? new HardSwishActivation<T>() : new ReLUActivation<T>(),
                 kernelSize: block.kernelSize,
-                expandedChannels: block.expandedChannels);
-
-            // Update dimensions after block
-            currentHeight = (currentHeight + block.stride - 1) / block.stride;
-            currentWidth = (currentWidth + block.stride - 1) / block.stride;
-            currentChannels = block.outChannels;
+                expandedChannels: block.expandedChannels,
+                squeezeChannels: block.useSE ? MakeScaledChannels(block.expandedChannels / 4, 1.0) : 0,
+                hardSigmoidGate: true,
+                convolutionBias: false,
+                batchNormEpsilon: Epsilon,
+                batchNormMomentum: Momentum);
+            lastChannels = block.outChannels;
         }
 
-        // Final convolution layers
-        int penultimateChannels = isLarge ? MakeScaledChannels(960, alpha) : MakeScaledChannels(576, alpha);
-        yield return new ConvolutionalLayer<T>(
-            outputDepth: penultimateChannels,
-            kernelSize: 1,
-            stride: 1,
-            padding: 0,
-            activationFunction: new IdentityActivation<T>());
-
-        yield return new BatchNormalizationLayer<T>();
-        yield return new ActivationLayer<T>(activationFunction: new HardSwishActivation<T>());
-
-        // Global average pooling
+        foreach (var layer in MobileNetConvolution(6 * lastChannels, 1, 1, new HardSwishActivation<T>(), Epsilon, Momentum)) yield return layer;
         yield return new AdaptiveAveragePoolingLayer<T>(1, 1);
-
-        // Final classification layers
-        int finalChannels = isLarge ? 1280 : 1024;
-        yield return new ConvolutionalLayer<T>(
-            outputDepth: finalChannels,
-            kernelSize: 1,
-            stride: 1,
-            padding: 0,
-            activationFunction: new IdentityActivation<T>());
-
-        yield return new ActivationLayer<T>(activationFunction: new HardSwishActivation<T>());
-
-        // Flatten
         yield return new FlattenLayer<T>();
+        yield return new DenseLayer<T>(
+            MakeScaledChannels((isLarge ? 1280 : 1024) / (options.ReducedTail ? 2 : 1), alpha),
+            activationFunction: new HardSwishActivation<T>());
+        yield return new DropoutLayer<T>(options.DropoutRate);
 
         // Classification head — outputs raw logits. Pair with CrossEntropyWithLogitsLoss<T>
         // (multi-class) or BinaryCrossEntropyWithLogitsLoss<T> (binary).
@@ -5512,19 +5415,13 @@ public static partial class LayerHelper<T>
             activationFunction: new IdentityActivation<T>());
     }
 
-    /// <summary>Builds the same layers as the overload without <paramref name="architecture"/>, which this
-    /// factory never read: the layers are sized from the other arguments (#2147).</summary>
-    [Obsolete("The architecture is not read: the layers are sized from the other arguments. Call the overload without it (#2147).")]
-    public static IEnumerable<ILayer<T>> CreateDefaultMobileNetV3Layers(
-        NeuralNetworkArchitecture<T> architecture,
-        Configuration.MobileNetV3Configuration configuration)
-        => CreateDefaultMobileNetV3Layers(configuration: configuration);
-
     /// <summary>
     /// Gets MobileNetV3-Large block configurations.
     /// </summary>
-    private static IEnumerable<(int outChannels, int expandedChannels, int kernelSize, int stride, bool useSE, bool useHardSwish)> GetMobileNetV3LargeBlocks(double alpha)
+    private static IEnumerable<(int outChannels, int expandedChannels, int kernelSize, int stride, bool useSE, bool useHardSwish)> GetMobileNetV3LargeBlocks(double alpha, bool reducedTail = false)
     {
+        // torchvision's reduced_tail halves the last stage, for detection and segmentation backbones.
+        int tail = reducedTail ? 2 : 1;
         // MobileNetV3-Large, Howard et al. 2019 Table 1 (torchvision mobilenet_v3_large's InvertedResidualConfig):
         // out, exp size, kernel, stride, SE, hard-swish. The exp size is stored as a width, not a ratio of the input.
         int S(int channels) => MakeScaledChannels(channels, alpha);
@@ -5542,17 +5439,19 @@ public static partial class LayerHelper<T>
             (S(80), S(184), 3, 1, false, true),
             (S(112), S(480), 3, 1, true, true),
             (S(112), S(672), 3, 1, true, true),
-            (S(160), S(672), 5, 2, true, true),
-            (S(160), S(960), 5, 1, true, true),
-            (S(160), S(960), 5, 1, true, true)
+            (S(160 / tail), S(672), 5, 2, true, true),
+            (S(160 / tail), S(960 / tail), 5, 1, true, true),
+            (S(160 / tail), S(960 / tail), 5, 1, true, true)
         };
     }
 
     /// <summary>
     /// Gets MobileNetV3-Small block configurations.
     /// </summary>
-    private static IEnumerable<(int outChannels, int expandedChannels, int kernelSize, int stride, bool useSE, bool useHardSwish)> GetMobileNetV3SmallBlocks(double alpha)
+    private static IEnumerable<(int outChannels, int expandedChannels, int kernelSize, int stride, bool useSE, bool useHardSwish)> GetMobileNetV3SmallBlocks(double alpha, bool reducedTail = false)
     {
+        // torchvision's reduced_tail halves the last stage, for detection and segmentation backbones.
+        int tail = reducedTail ? 2 : 1;
         // MobileNetV3-Small, Howard et al. 2019 Table 2 (torchvision mobilenet_v3_small's InvertedResidualConfig):
         // out, exp size, kernel, stride, SE, hard-swish. Blocks 4-11 use 5x5 depthwise kernels.
         int S(int channels) => MakeScaledChannels(channels, alpha);
@@ -5566,9 +5465,9 @@ public static partial class LayerHelper<T>
             (S(40), S(240), 5, 1, true, true),
             (S(48), S(120), 5, 1, true, true),
             (S(48), S(144), 5, 1, true, true),
-            (S(96), S(288), 5, 2, true, true),
-            (S(96), S(576), 5, 1, true, true),
-            (S(96), S(576), 5, 1, true, true)
+            (S(96 / tail), S(288), 5, 2, true, true),
+            (S(96 / tail), S(576 / tail), 5, 1, true, true),
+            (S(96 / tail), S(576 / tail), 5, 1, true, true)
         };
     }
 
@@ -5577,8 +5476,10 @@ public static partial class LayerHelper<T>
     /// </summary>
     private static int MakeScaledChannels(int channels, double widthCoefficient)
     {
-        int scaled = (int)Math.Round(channels * widthCoefficient);
-        return Math.Max(8, (scaled + 4) / 8 * 8);
+        // The official _make_divisible: the nearest multiple of 8, but never more than 10% below the exact width.
+        double exact = channels * widthCoefficient;
+        int scaled = Math.Max(8, (int)(exact + 4) / 8 * 8);
+        return scaled < 0.9 * exact ? scaled + 8 : scaled;
     }
 
     /// <summary>

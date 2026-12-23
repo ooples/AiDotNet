@@ -969,8 +969,6 @@ internal static class DefectBaselines
             "global::AiDotNet.NeuralNetworks.MemoryNetwork<T>",
             "global::AiDotNet.NeuralNetworks.MeshCNN<T>",
             "global::AiDotNet.NeuralNetworks.MixtureOfExpertsNeuralNetwork<T>",
-            "global::AiDotNet.NeuralNetworks.MobileNetV2Network<T>",
-            "global::AiDotNet.NeuralNetworks.MobileNetV3Network<T>",
             "global::AiDotNet.NeuralNetworks.NEAT<T>",
             "global::AiDotNet.NeuralNetworks.NeuralNetwork<T>",
             "global::AiDotNet.NeuralNetworks.NeuralTuringMachine<T>",

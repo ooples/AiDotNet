@@ -1,0 +1,209 @@
+using AiDotNet.Enums;
+using AiDotNet.Interfaces;
+using AiDotNet.LossFunctions;
+using AiDotNet.ModelLoading;
+using AiDotNet.Models.Options;
+using AiDotNet.NeuralNetworks.Layers;
+using AiDotNet.NeuralNetworks.Options;
+using AiDotNet.Optimizers;
+using AiDotNet.TextToSpeech.CodecBased;
+
+namespace AiDotNet.NeuralNetworks;
+
+/// <summary>
+/// A convolutional image classifier that runs its layers in order and gives one score (logit) per class. It starts from
+/// the published random weights, or from a checkpoint in torchvision's format.
+/// </summary>
+/// <typeparam name="T">The numeric type used for calculations.</typeparam>
+public abstract class ConvolutionalClassifierBase<T> : ImageClassifierModelLayoutBase<T>
+{
+    private protected ConvolutionalClassifierBase(NeuralNetworkArchitecture<T> architecture, ILossFunction<T> lossFunction, double maxGradNorm)
+        : base(architecture, lossFunction, maxGradNorm)
+    {
+    }
+
+    private protected abstract ImageClassifierOptions Settings { get; }
+
+    private protected abstract int ClassCount { get; }
+
+    /// <summary>The configured image, <c>[channels, height, width]</c>.</summary>
+    private protected abstract int[] ImageShape { get; }
+
+    private protected abstract IEnumerable<ILayer<T>> BuildLayers();
+
+    /// <summary>Reads every weight from <paramref name="source"/> under torchvision's names.</summary>
+    private protected abstract void ReadWeights(TorchTensorSource source);
+
+    /// <summary>The first part of the final layer's names in torchvision, such as <c>classifier.1.</c></summary>
+    private protected abstract string ClassifierName { get; }
+
+    /// <inheritdoc/>
+    protected sealed override void InitializeLayers()
+    {
+        if (Architecture.Layers is { Count: > 0 })
+        {
+            if (Settings.WeightsFile is not null)
+                throw new InvalidOperationException("WeightsFile holds the published network's weights; it doesn't fit custom layers.");
+            Layers.AddRange(Architecture.Layers);
+            ValidateCustomLayers(Layers);
+        }
+        else
+        {
+            Layers.AddRange(BuildLayers());
+            RecordGeneratedLayerTypes();
+            UseEvaluationMode();
+            // One pass gives every layer its size.
+            using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
+                Forward(new Tensor<T>(new[] { 1 }.Concat(ImageShape).ToArray()));
+            var random = AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(Settings.Seed ?? 42);
+            ReadWeights(TorchTensorSource.Generated((name, shape, _, values) => Start(random, name, shape, values)));
+            LoadWeightsFile();
+        }
+        UseEvaluationMode();
+    }
+
+    // The published starting weights: convolutions N(0, 2 / fan-out), linear layers N(0, 0.01²), batch normalization the
+    // identity, biases 0. The fan-out of a grouped convolution counts all its output channels, as in torch.
+    private protected virtual void Start(Random random, string name, int[] shape, Span<double> values)
+    {
+        if (shape.Length == 1)
+        {
+            values.Fill(name.EndsWith(".weight", StringComparison.Ordinal) || name.EndsWith(".running_var", StringComparison.Ordinal) ? 1 : 0);
+            return;
+        }
+        double deviation = shape.Length == 4 ? Math.Sqrt(2.0 / ((double)shape[0] * shape[2] * shape[3])) : 0.01;
+        for (int i = 0; i < values.Length; i++)
+            values[i] = deviation * Math.Sqrt(-2 * Math.Log(1 - random.NextDouble())) * Math.Cos(2 * Math.PI * random.NextDouble());
+    }
+
+    private void LoadWeightsFile()
+    {
+        if (Settings.WeightsFile is not { } path) return;
+        using var file = TorchCheckpointFile.Open(path);
+        bool Final(string name) => name.StartsWith(ClassifierName, StringComparison.Ordinal);
+        if (Settings.LoadClassifier) LoadTorchWeights(file);
+        else
+        {
+            var random = AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(unchecked((Settings.Seed ?? 42) + 1));
+            var fresh = TorchTensorSource.Generated((name, shape, _, values) => Start(random, name, shape, values));
+            ReadWeights(file.WithNames(name => Final(name) ? "\0" + name : name).Or(fresh));
+        }
+        file.RequireAllUsed(GetType().Name.Split('`')[0], name =>
+            name.EndsWith("num_batches_tracked", StringComparison.Ordinal) || (!Settings.LoadClassifier && Final(name)));
+        // From here on the weights belong to the network: a copy or a saved network must not read the file again.
+        Settings.WeightsFile = null;
+    }
+
+    /// <summary>Loads a torchvision state dict.</summary>
+    internal void LoadTorchWeights(TorchTensorSource source) => ReadWeights(source);
+
+    private void UseEvaluationMode()
+    {
+        foreach (var layer in Layers) layer.SetTrainingMode(false);
+    }
+
+    /// <summary>
+    /// Performs a forward pass through the network.
+    /// </summary>
+    /// <param name="input">The input tensor [C, H, W] or [B, C, H, W].</param>
+    /// <returns>The output class logits.</returns>
+    public Tensor<T> Forward(Tensor<T> input)
+    {
+        if (input is null) throw new ArgumentNullException(nameof(input));
+        bool single = input.Rank == 3;
+        var output = single ? PromoteToBatchedTensor(input) : input;
+        foreach (var layer in Layers) output = layer.Forward(output);
+        return single && output.Rank > 1 && output.Shape[0] == 1 ? Engine.Reshape(output, output.Shape.ToArray().Skip(1).ToArray()) : output;
+    }
+
+    /// <inheritdoc/>
+    public override Dictionary<string, Tensor<T>> GetNamedLayerActivations(Tensor<T> input) =>
+        base.GetNamedLayerActivations(input.Rank == 3 ? PromoteToBatchedTensor(input) : input);
+
+    /// <inheritdoc/>
+    protected override Tensor<T> PredictEager(Tensor<T> input) => Forward(input);
+
+    /// <inheritdoc/>
+    protected override Tensor<T> PredictCore(Tensor<T> input)
+    {
+        UseEvaluationMode();
+        using var _ = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        // #1622 verify-then-trust compiled gate; no-op unless acceleration is engaged.
+        return Accelerate(input, () => Forward(input));
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>A single <c>[C, H, W]</c> image is batched for training; its target is batched with it when it is a label
+    /// vector. <see cref="ImageClassifierOptions.LabelSmoothing"/> is applied to the target here.</remarks>
+    protected override (Tensor<T> Input, Tensor<T>? Target) PrepareTrainingPair(Tensor<T> input, Tensor<T>? target, long draw)
+    {
+        if (target is null) return (input.Rank == 3 ? PromoteToBatchedTensor(input) : input, null);
+        var (images, labels) = EnsureBatchForCnnTraining(input, target);
+        double smoothing = Settings.LabelSmoothing;
+        if (smoothing > 0 && ClassCount > 1 && LossFunction is CrossEntropyWithLogitsLoss<T> && labels.Shape[labels.Rank - 1] == ClassCount)
+            labels = Engine.TensorAddScalar(Engine.TensorMultiplyScalar(labels, NumOps.FromDouble(1 - smoothing)), NumOps.FromDouble(smoothing / ClassCount));
+        return (images, labels);
+    }
+
+    /// <summary>The declared RMSProp recipe as the official TensorFlow code runs it.</summary>
+    private protected IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> TensorFlowRmsProp()
+    {
+        var optimizer = PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this)
+            ?? throw new InvalidOperationException("The network declares its published training recipe.");
+        // TensorFlow 1's RMSProp starts its mean square at 1 and adds epsilon inside the root. From 0, the first steps
+        // divide by almost nothing and move every weight by several times the learning rate.
+        if (optimizer.GetOptions() is RootMeanSquarePropagationOptimizerOptions<T, Tensor<T>, Tensor<T>> rmsProp)
+        {
+            rmsProp.InitialMeanSquare = 1.0;
+            rmsProp.EpsilonInsideRoot = true;
+        }
+        // Its weight decay is part of the loss, so a clip that the caller turns on bounds the decay too.
+        if (optimizer.GetOptions() is GradientBasedOptimizerOptions<T, Tensor<T>, Tensor<T>> settings)
+        {
+            settings.RegularizationOrder = RegularizationOrder.RegularizeThenClip;
+            settings.EnableGradientClipping = false;
+        }
+        return optimizer;
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>The published code decays the weights of convolutions and linear layers only: not batch normalization,
+    /// depthwise convolutions or biases.</remarks>
+    protected override bool ExcludesFromWeightDecay(ILayer<T> layer) =>
+        layer is BatchNormalizationLayer<T> or ConvolutionalLayer<T> { Groups: > 1 };
+
+    private protected override HashSet<Tensor<T>> DecayExcludedParameters()
+    {
+        var excluded = base.DecayExcludedParameters();
+        foreach (var layer in Layers.OfType<DenseLayer<T>>()) excluded.Add(layer.GetBiases());
+        foreach (var block in Layers.OfType<InvertedResidualBlock<T>>())
+            if (block.SqueezeAndExcitation is { } gate) excluded.UnionWith(gate.Biases);
+        return excluded;
+    }
+
+    /// <summary>
+    /// Gets the layer at the specified index.
+    /// </summary>
+    /// <param name="index">The layer's position, from 0.</param>
+    /// <returns>The layer.</returns>
+    public ILayer<T> GetLayer(int index) => index >= 0 && index < Layers.Count
+        ? Layers[index]
+        : throw new ArgumentOutOfRangeException(nameof(index), $"Index must be between 0 and {Layers.Count - 1}.");
+
+    // ---- torchvision's modules ----
+
+    /// <summary>A convolution without a bias, and the batch normalization after it.</summary>
+    private protected static void ReadConvolution(TorchTensorSource source, ILayer<T> convolution, ILayer<T> norm, string name, string normName)
+    {
+        var layer = (ConvolutionalLayer<T>)convolution;
+        TorchParameters.Conv2d(layer, source, name + "weight",
+            new[] { layer.OutputDepth, layer.InputDepth / layer.Groups, layer.KernelSize, layer.KernelSize }, null);
+        TorchParameters.BatchNorm((BatchNormalizationLayer<T>)norm, source, normName, layer.OutputDepth);
+    }
+
+    private protected void ReadLinear(TorchTensorSource source, ILayer<T> layer, string name)
+    {
+        var dense = (DenseLayer<T>)layer;
+        TorchParameters.Linear(Engine, dense, dense.GetInputShape()[^1], dense.GetOutputShape()[^1], source, name + "weight", name + "bias");
+    }
+}

@@ -29701,7 +29701,7 @@ AiDotNet.Pruning.StructuredPruningStrategy<T>.StructuredPruningStrategy(AiDotNet
 AiDotNet.NeuralNetworks.Layers.MaxPoolingLayer<T>.MaxPoolingLayer(int poolSize, int stride, int padding = 0) -> void
 AiDotNet.NeuralNetworks.Layers.MaxPoolingLayer<T>.Padding.get -> int
 *REMOVED*AiDotNet.NeuralNetworks.Layers.InvertedResidualBlock<T>.InvertedResidualBlock(int outChannels, int expansionRatio = 6, int stride = 1, bool useSE = false, int seRatio = 4, AiDotNet.Interfaces.IActivationFunction<T>? activationFunction = null) -> void
-AiDotNet.NeuralNetworks.Layers.InvertedResidualBlock<T>.InvertedResidualBlock(int outChannels, int expansionRatio = 6, int stride = 1, bool useSE = false, int seRatio = 4, AiDotNet.Interfaces.IActivationFunction<T>? activationFunction = null, int kernelSize = 3, int expandedChannels = 0) -> void
+AiDotNet.NeuralNetworks.Layers.InvertedResidualBlock<T>.InvertedResidualBlock(int outChannels, int expansionRatio = 6, int stride = 1, bool useSE = false, int seRatio = 4, AiDotNet.Interfaces.IActivationFunction<T>? activationFunction = null, int kernelSize = 3, int expandedChannels = 0, int squeezeChannels = 0, bool hardSigmoidGate = false, bool convolutionBias = true, double batchNormEpsilon = 1E-05, double batchNormMomentum = 0.9) -> void
 AiDotNet.NeuralNetworks.Layers.InvertedResidualBlock<T>.KernelSize.get -> int
 AiDotNet.NeuralNetworks.Layers.InvertedResidualBlock<T>.ExpandedChannels.get -> int
 *REMOVED*AiDotNet.NeuralNetworks.Layers.SwinPatchMergingLayer<T>.SwinPatchMergingLayer(int inputDim) -> void
@@ -31488,3 +31488,65 @@ AiDotNet.Audio.Classification.PANNsOptions.TimeMaskWidth.set -> void
 *REMOVED*AiDotNet.Audio.MusicAnalysis.CREPEOptions.HopLength.set -> void
 *REMOVED*AiDotNet.Audio.Foundations.Data2Vec2Options.SampleRate.get -> int
 *REMOVED*AiDotNet.Audio.Foundations.Data2Vec2Options.SampleRate.set -> void
+*REMOVED*AiDotNet.NeuralNetworks.MobileNetV2Network<T>.Forward(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.NeuralNetworks.MobileNetV2Network<T>.GetLayer(int index) -> AiDotNet.Interfaces.ILayer<T>!
+*REMOVED*override AiDotNet.NeuralNetworks.MobileNetV2Network<T>.GetNamedLayerActivations(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> System.Collections.Generic.Dictionary<string!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+*REMOVED*override AiDotNet.NeuralNetworks.MobileNetV2Network<T>.PredictCore(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.NeuralNetworks.MobileNetV2Network<T>.PredictEager(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.NeuralNetworks.MobileNetV2Network<T>.PrepareTrainingPair(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>? target, long draw) -> (AiDotNet.Tensors.LinearAlgebra.Tensor<T>! Input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>? Target)
+*REMOVED*override sealed AiDotNet.NeuralNetworks.MobileNetV2Network<T>.InitializeLayers() -> void
+*REMOVED*static AiDotNet.NeuralNetworks.MobileNetV2Network<T>.MobileNetV2_035(int numClasses = 1000, int inputChannels = 3) -> AiDotNet.NeuralNetworks.MobileNetV2Network<T>!
+*REMOVED*static AiDotNet.NeuralNetworks.MobileNetV2Network<T>.MobileNetV2_050(int numClasses = 1000, int inputChannels = 3) -> AiDotNet.NeuralNetworks.MobileNetV2Network<T>!
+*REMOVED*static AiDotNet.NeuralNetworks.MobileNetV2Network<T>.MobileNetV2_075(int numClasses = 1000, int inputChannels = 3) -> AiDotNet.NeuralNetworks.MobileNetV2Network<T>!
+*REMOVED*static AiDotNet.NeuralNetworks.MobileNetV2Network<T>.MobileNetV2_100(int numClasses = 1000, int inputChannels = 3) -> AiDotNet.NeuralNetworks.MobileNetV2Network<T>!
+*REMOVED*static AiDotNet.NeuralNetworks.MobileNetV2Network<T>.MobileNetV2_130(int numClasses = 1000, int inputChannels = 3) -> AiDotNet.NeuralNetworks.MobileNetV2Network<T>!
+*REMOVED*static AiDotNet.NeuralNetworks.MobileNetV2Network<T>.MobileNetV2_140(int numClasses = 1000, int inputChannels = 3) -> AiDotNet.NeuralNetworks.MobileNetV2Network<T>!
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultMobileNetV2Layers(AiDotNet.Configuration.MobileNetV2Configuration! configuration) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultMobileNetV2Layers(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.Configuration.MobileNetV2Configuration! configuration) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*static AiDotNet.Configuration.MobileNetV2Configuration.CreateStandard(int numClasses) -> AiDotNet.Configuration.MobileNetV2Configuration!
+*REMOVED*AiDotNet.NeuralNetworks.MobileNetV3Network<T>.Forward(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.NeuralNetworks.MobileNetV3Network<T>.GetLayer(int index) -> AiDotNet.Interfaces.ILayer<T>!
+*REMOVED*override AiDotNet.NeuralNetworks.MobileNetV3Network<T>.PredictCore(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override sealed AiDotNet.NeuralNetworks.MobileNetV3Network<T>.InitializeLayers() -> void
+*REMOVED*static AiDotNet.NeuralNetworks.MobileNetV3Network<T>.MobileNetV3Large(int numClasses = 1000, int inputChannels = 3) -> AiDotNet.NeuralNetworks.MobileNetV3Network<T>!
+*REMOVED*static AiDotNet.NeuralNetworks.MobileNetV3Network<T>.MobileNetV3Small(int numClasses = 1000, int inputChannels = 3) -> AiDotNet.NeuralNetworks.MobileNetV3Network<T>!
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultMobileNetV3Layers(AiDotNet.Configuration.MobileNetV3Configuration! configuration) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultMobileNetV3Layers(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.Configuration.MobileNetV3Configuration! configuration) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*static AiDotNet.Configuration.MobileNetV3Configuration.CreateLarge(int numClasses) -> AiDotNet.Configuration.MobileNetV3Configuration!
+*REMOVED*static AiDotNet.Configuration.MobileNetV3Configuration.CreateSmall(int numClasses) -> AiDotNet.Configuration.MobileNetV3Configuration!
+*REMOVED*AiDotNet.NeuralNetworks.Layers.SqueezeAndExcitationLayer<T>.SqueezeAndExcitationLayer(int channels, int reductionRatio, AiDotNet.Interfaces.IActivationFunction<T>? firstActivation = null, AiDotNet.Interfaces.IActivationFunction<T>? secondActivation = null, AiDotNet.Initialization.IInitializationStrategy<T>? initializationStrategy = null) -> void
+static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultMobileNetV2Layers(AiDotNet.Configuration.MobileNetV2Configuration! configuration, double dropoutRate = 0.2) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultMobileNetV3Layers(AiDotNet.Configuration.MobileNetV3Configuration! configuration, AiDotNet.NeuralNetworks.Options.MobileNetV3Options? options = null) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+AiDotNet.NeuralNetworks.ConvolutionalClassifierBase<T>
+AiDotNet.NeuralNetworks.ConvolutionalClassifierBase<T>.Forward(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.NeuralNetworks.ConvolutionalClassifierBase<T>.GetLayer(int index) -> AiDotNet.Interfaces.ILayer<T>!
+override AiDotNet.NeuralNetworks.ConvolutionalClassifierBase<T>.GetNamedLayerActivations(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> System.Collections.Generic.Dictionary<string!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+override AiDotNet.NeuralNetworks.ConvolutionalClassifierBase<T>.PredictCore(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.NeuralNetworks.ConvolutionalClassifierBase<T>.PredictEager(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.NeuralNetworks.ConvolutionalClassifierBase<T>.PrepareTrainingPair(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>? target, long draw) -> (AiDotNet.Tensors.LinearAlgebra.Tensor<T>! Input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>? Target)
+override AiDotNet.NeuralNetworks.ConvolutionalClassifierBase<T>.ExcludesFromWeightDecay(AiDotNet.Interfaces.ILayer<T>! layer) -> bool
+override sealed AiDotNet.NeuralNetworks.ConvolutionalClassifierBase<T>.InitializeLayers() -> void
+AiDotNet.NeuralNetworks.Options.ImageClassifierOptions
+AiDotNet.NeuralNetworks.Options.ImageClassifierOptions.ImageClassifierOptions() -> void
+AiDotNet.NeuralNetworks.Options.ImageClassifierOptions.ImageClassifierOptions(AiDotNet.NeuralNetworks.Options.ImageClassifierOptions! other) -> void
+virtual AiDotNet.NeuralNetworks.Options.ImageClassifierOptions.Validate() -> void
+AiDotNet.NeuralNetworks.Options.ImageClassifierOptions.LabelSmoothing.get -> double
+AiDotNet.NeuralNetworks.Options.ImageClassifierOptions.LabelSmoothing.set -> void
+AiDotNet.NeuralNetworks.Options.ImageClassifierOptions.LoadClassifier.get -> bool
+AiDotNet.NeuralNetworks.Options.ImageClassifierOptions.LoadClassifier.set -> void
+AiDotNet.NeuralNetworks.Options.ImageClassifierOptions.WeightsFile.get -> string?
+AiDotNet.NeuralNetworks.Options.ImageClassifierOptions.WeightsFile.set -> void
+AiDotNet.NeuralNetworks.Options.MobileNetV2Options.DropoutRate.get -> double
+AiDotNet.NeuralNetworks.Options.MobileNetV2Options.DropoutRate.set -> void
+override AiDotNet.NeuralNetworks.Options.MobileNetV2Options.Validate() -> void
+AiDotNet.NeuralNetworks.Options.MobileNetV3Options.DropoutRate.get -> double
+AiDotNet.NeuralNetworks.Options.MobileNetV3Options.DropoutRate.set -> void
+override AiDotNet.NeuralNetworks.Options.MobileNetV3Options.Validate() -> void
+AiDotNet.NeuralNetworks.Options.MobileNetV3Options.StemStride.get -> int
+AiDotNet.NeuralNetworks.Options.MobileNetV3Options.StemStride.set -> void
+AiDotNet.NeuralNetworks.Options.MobileNetV3Options.ReducedTail.get -> bool
+AiDotNet.NeuralNetworks.Options.MobileNetV3Options.ReducedTail.set -> void
+AiDotNet.NeuralNetworks.Options.MobileNetV3Options.MobileNetV3Options(AiDotNet.NeuralNetworks.Options.MobileNetV3Options! other) -> void
+AiDotNet.ActivationFunctions.HardSigmoidActivation<T>.HardSigmoidActivation(double alpha) -> void
+AiDotNet.ActivationFunctions.HardSigmoidActivation<T>.Alpha.get -> double
+AiDotNet.NeuralNetworks.Layers.SqueezeAndExcitationLayer<T>.SqueezeAndExcitationLayer(int channels, int reductionRatio, AiDotNet.Interfaces.IActivationFunction<T>? firstActivation = null, AiDotNet.Interfaces.IActivationFunction<T>? secondActivation = null, AiDotNet.Initialization.IInitializationStrategy<T>? initializationStrategy = null, int reducedChannels = 0) -> void

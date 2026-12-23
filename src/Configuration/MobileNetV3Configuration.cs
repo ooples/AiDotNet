@@ -95,20 +95,4 @@ public class MobileNetV3Configuration
         MobileNetV3WidthMultiplier.Alpha100 => 1.0,
         _ => 1.0
     };
-
-    /// <summary>
-    /// Creates a MobileNetV3-Large configuration (recommended default).
-    /// </summary>
-    public static MobileNetV3Configuration CreateLarge(int numClasses)
-    {
-        return new MobileNetV3Configuration(MobileNetV3Variant.Large, numClasses);
-    }
-
-    /// <summary>
-    /// Creates a MobileNetV3-Small configuration for low-latency applications.
-    /// </summary>
-    public static MobileNetV3Configuration CreateSmall(int numClasses)
-    {
-        return new MobileNetV3Configuration(MobileNetV3Variant.Small, numClasses);
-    }
 }

@@ -23027,17 +23027,23 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     protected virtual bool ExcludesFromWeightDecay(ILayer<T> layer) => false;
 
     /// <summary>
-    /// The parameters of the layers <see cref="ExcludesFromWeightDecay"/> names, collected for the step at hand. Not
+    /// The parameters of the layers <see cref="ExcludesFromWeightDecay"/> names, inside other layers too, collected for the step at hand. Not
     /// cached: lazily sized layers replace their parameter tensors on the first forward without a structure change, so a
     /// set kept from before it would name the discarded placeholders and exclude nothing.
     /// </summary>
-    private protected HashSet<Tensor<T>> DecayExcludedParameters()
+    private protected virtual HashSet<Tensor<T>> DecayExcludedParameters()
     {
         var excluded = new List<Tensor<T>>();
         var seen = new HashSet<Tensor<T>>(Helpers.TensorReferenceComparer<Tensor<T>>.Instance);
-        foreach (var layer in Layers)
-            if (layer is not null && ExcludesFromWeightDecay(layer))
+        void Visit(ILayer<T>? layer)
+        {
+            if (layer is null) return;
+            if (ExcludesFromWeightDecay(layer))
                 Training.TapeTrainingStep<T>.CollectLayerParameters(layer, excluded, seen, materializedOnly: false);
+            else if (layer is LayerBase<T> parent)
+                foreach (var child in parent.GetSubLayers()) Visit(child);
+        }
+        foreach (var layer in Layers) Visit(layer);
         return seen;
     }
 

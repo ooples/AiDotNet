@@ -466,6 +466,7 @@ public partial class SqueezeAndExcitationLayer<T> : LayerBase<T>, IAuxiliaryLoss
     /// <param name="reductionRatio">The ratio by which to reduce the number of channels in the bottleneck.</param>
     /// <param name="firstActivation">The activation function for the first fully connected layer. Defaults to ReLU if not specified.</param>
     /// <param name="secondActivation">The activation function for the second fully connected layer. Defaults to Sigmoid if not specified.</param>
+    /// <param name="reducedChannels">The width between the two layers; 0 for channels / reductionRatio.</param>
     /// <remarks>
     /// <para>
     /// This constructor creates a Squeeze-and-Excitation layer with the specified number of channels and reduction ratio.
@@ -488,7 +489,8 @@ public partial class SqueezeAndExcitationLayer<T> : LayerBase<T>, IAuxiliaryLoss
     public SqueezeAndExcitationLayer(int channels, int reductionRatio,
         IActivationFunction<T>? firstActivation = null,
         IActivationFunction<T>? secondActivation = null,
-        IInitializationStrategy<T>? initializationStrategy = null)
+        IInitializationStrategy<T>? initializationStrategy = null,
+        int reducedChannels = 0)
         : base([[channels]], [channels])
     {
         _reductionRatio = reductionRatio;
@@ -497,7 +499,8 @@ public partial class SqueezeAndExcitationLayer<T> : LayerBase<T>, IAuxiliaryLoss
         _lastChannelAttentionLoss = NumOps.Zero;
 
         _channels = channels;
-        _reducedChannels = channels / reductionRatio;
+        if (reducedChannels < 0) throw new ArgumentOutOfRangeException(nameof(reducedChannels), reducedChannels, "The width must be 0 (from the ratio) or positive.");
+        _reducedChannels = reducedChannels > 0 ? reducedChannels : channels / reductionRatio;
         _firstActivation = firstActivation ?? new ReLUActivation<T>();
         _secondActivation = secondActivation ?? new SigmoidActivation<T>();
 
@@ -561,6 +564,18 @@ public partial class SqueezeAndExcitationLayer<T> : LayerBase<T>, IAuxiliaryLoss
 
         InitializeWeights();
         NoteConstructorInitialization(_weights1, _weights2, _bias1, _bias2);
+    }
+
+    /// <summary>The two layers' biases, which the published training code does not decay.</summary>
+    internal IEnumerable<Tensor<T>> Biases => new[] { _bias1, _bias2 };
+
+    /// <summary>Loads torchvision's <c>SqueezeExcitation</c>: <c>fc1</c> and <c>fc2</c>, 1×1 convolutions.</summary>
+    internal void LoadTorchWeights(AiDotNet.ModelLoading.TorchTensorSource source, string prefix)
+    {
+        source.CopyTransposedTo(prefix + "fc1.weight", new[] { _reducedChannels, _channels, 1, 1 }, _reducedChannels, _channels, _weights1);
+        source.CopyTo(prefix + "fc1.bias", new[] { _reducedChannels }, _bias1);
+        source.CopyTransposedTo(prefix + "fc2.weight", new[] { _channels, _reducedChannels, 1, 1 }, _channels, _reducedChannels, _weights2);
+        source.CopyTo(prefix + "fc2.bias", new[] { _channels }, _bias2);
     }
 
     /// <summary>

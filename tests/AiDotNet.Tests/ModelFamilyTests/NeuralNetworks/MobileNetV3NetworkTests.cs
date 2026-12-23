@@ -35,6 +35,8 @@ public class MobileNetV3NetworkTests : NeuralNetworkModelTestBase<float>
         // MSE loss matches test evaluation (CategoricalCrossEntropy derivative
         // assumes softmax-normalized probabilities, wrong for raw logits)
         return new MobileNetV3Network<float>(arch, config,
-            lossFunction: new MeanSquaredErrorLoss<float>());
+            lossFunction: new MeanSquaredErrorLoss<float>(),
+            // The published stem halves the image; at 32 pixels that leaves one position for batch normalization.
+            options: new AiDotNet.NeuralNetworks.Options.MobileNetV3Options { StemStride = 1 });
     }
 }

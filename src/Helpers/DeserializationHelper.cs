@@ -2537,13 +2537,20 @@ public static class DeserializationHelper
             int expandedChannels = TryGetInt(additionalParams, "ExpandedChannels") ?? 0;
 
             var activationFuncType = typeof(IActivationFunction<>).MakeGenericType(typeof(T));
-            var ctor = type.GetConstructor(new Type[] { typeof(int), typeof(int), typeof(int), typeof(bool), typeof(int), activationFuncType, typeof(int), typeof(int) });
+            var ctor = type.GetConstructor(new Type[] { typeof(int), typeof(int), typeof(int), typeof(bool), typeof(int), activationFuncType, typeof(int), typeof(int),
+                typeof(int), typeof(bool), typeof(bool), typeof(double), typeof(double) });
             if (ctor is null)
             {
                 throw new MissingLayerCtorException($"Cannot find InvertedResidualBlock constructor.");
             }
             object? activation = TryCreateActivationInstance(additionalParams, "ScalarActivationType", activationFuncType);
-            instance = ctor.Invoke(new object?[] { outChannels, expansionRatio, stride, useSE, seRatio, activation, kernelSize, expandedChannels });
+            instance = ctor.Invoke(new object?[] { outChannels, expansionRatio, stride, useSE, seRatio, activation, kernelSize, expandedChannels,
+                TryGetInt(additionalParams, "SqueezeChannels") ?? 0,
+                TryGetBool(additionalParams, "HardSigmoidGate") ?? false,
+                // A file from before this option has a bias on every convolution.
+                TryGetBool(additionalParams, "ConvolutionBias") ?? true,
+                TryGetDouble(additionalParams, "BatchNormEpsilon") ?? 1e-5,
+                TryGetDouble(additionalParams, "BatchNormMomentum") ?? 0.9 });
         }
         else if (genericDef == typeof(AiDotNet.NeuralNetworks.Layers.BottleneckBlock<>) ||
                  (openGenericType.FullName != null && openGenericType.FullName.EndsWith(".NeuralNetworks.Layers.BottleneckBlock`1")))
@@ -5390,6 +5397,9 @@ public static class DeserializationHelper
         // negative-input forward then diverges by the slope ratio.
         double? alpha = TryGetDouble(parameters,
             key == "VectorActivationType" ? "VectorActivationAlpha" : "ScalarActivationAlpha");
+        // Files from before the slope was an option predicted with a slope of 0.5 and don't state it.
+        if (alpha is null && type.IsGenericType && type.GetGenericTypeDefinition() == typeof(AiDotNet.ActivationFunctions.HardSigmoidActivation<>))
+            alpha = 0.5;
 
         try
         {
