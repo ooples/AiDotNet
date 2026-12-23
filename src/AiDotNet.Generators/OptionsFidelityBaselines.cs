@@ -1279,7 +1279,6 @@ internal static class OptionsFidelityBaselines
             "AiDotNet.NeuralNetworks.Options.GraphGenerationModelOptions",
             "AiDotNet.NeuralNetworks.Options.GraphIsomorphismNetworkOptions",
             "AiDotNet.NeuralNetworks.Options.GraphNeuralNetworkOptions",
-            "AiDotNet.NeuralNetworks.Options.GraphSAGEOptions",
             "AiDotNet.NeuralNetworks.Options.GriffinOptions",
             "AiDotNet.NeuralNetworks.Options.HTMNetworkOptions",
             "AiDotNet.NeuralNetworks.Options.HawkOptions",
