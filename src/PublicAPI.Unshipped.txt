@@ -30551,3 +30551,11 @@ AiDotNet.Models.Options.TimeBridgeOptions<T>.CointegratedAttentionFactory.get ->
 AiDotNet.Models.Options.TimeBridgeOptions<T>.CointegratedAttentionFactory.set -> void
 AiDotNet.Models.Options.TimeBridgeOptions<T>.ForecastHeadFactory.get -> System.Func<System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!>?
 AiDotNet.Models.Options.TimeBridgeOptions<T>.ForecastHeadFactory.set -> void
+override AiDotNet.Finance.Forecasting.Foundation.CSDI<T>.DefineTrainingObjectives(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! target) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Training.TrainingObjective<T>!>?
+override AiDotNet.Finance.Forecasting.Foundation.CSDI<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Finance.Forecasting.Foundation.CSDI<T>.ResolveLazyLayerShapes() -> void
+override AiDotNet.Finance.Forecasting.Foundation.MOMENT<T>.DefineTrainingObjectives(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! expectedOutput) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Training.TrainingObjective<T>!>?
+override AiDotNet.Finance.Forecasting.Foundation.TS2Vec<T>.DefineTrainingObjectives(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! target) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Training.TrainingObjective<T>!>?
+override AiDotNet.Finance.Forecasting.Foundation.TS2Vec<T>.ResolveLazyLayerShapes() -> void
+override AiDotNet.Finance.Forecasting.Foundation.TimeBridge<T>.ResolveLazyLayerShapes() -> void
+override AiDotNet.Finance.Forecasting.Foundation.TimesFM<T>.TryGetArchitectureInputShape() -> int[]?
