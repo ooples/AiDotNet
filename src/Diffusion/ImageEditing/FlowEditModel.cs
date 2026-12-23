@@ -39,6 +39,9 @@ namespace AiDotNet.Diffusion.ImageEditing;
 ///
 /// Reference: Kulikov et al., "FlowEdit: Inversion-Free Text-Based Editing Using Pre-Trained Flow Models", 2024
 /// </para>
+/// <para>
+/// The latents are scaled as FLUX.1's: this model uses its autoencoder. That is a conclusion; no configuration of its own was read.
+/// </para>
 /// </remarks>
 /// <example>
 /// <code>
@@ -116,7 +119,10 @@ public partial class FlowEditModel<T> : LatentDiffusionModelBase<T>
             seed: seed);
         _vae = vae ?? new StandardVAE<T>(inputChannels: 3, latentChannels: LATENT_CHANNELS,
             baseChannels: VaeSize.BaseChannels ?? 128, channelMultipliers: [1, 2, 4, 4], numResBlocksPerLevel: VaeSize.NumResBlocksPerLevel ?? 2,
-            latentScaleFactor: 1.5305, seed: seed);
+            latentNormalization: PublishedLatentNormalizations.Flux1, seed: seed)
+        {
+            FormerLatentScale = 1.5305
+        };
     }
 
 

@@ -94,7 +94,7 @@ public partial class AutoencoderKL<T> : VAEModelBase<T>
     public override int DownsampleFactor => 1 << (_blockOutChannels.Length - 1);
 
     /// <inheritdoc />
-    public override double LatentScaleFactor => _latentScaleFactor;
+    public override double LatentScaleFactor => NormalizationScale ?? _latentScaleFactor;
 
     /// <inheritdoc />
     public override bool SupportsTiling => true;
@@ -125,6 +125,10 @@ public partial class AutoencoderKL<T> : VAEModelBase<T>
     /// <param name="latentScaleFactor">The latent's scale for diffusion (<see cref="StableDiffusionLatentScale"/>).</param>
     /// <param name="lossFunction">Reconstruction loss for training (mean squared error by default).</param>
     /// <param name="seed">Seed for the weight initialization and the posterior sampling.</param>
+    /// <param name="latentNormalization">
+    /// How the latents are scaled for the diffusion network, when that is more than a factor. Its scale, if set, replaces
+    /// <paramref name="latentScaleFactor"/>. Null applies the factor alone.
+    /// </param>
     public AutoencoderKL(
         int inputChannels = 3,
         int latentChannels = 4,
@@ -134,7 +138,8 @@ public partial class AutoencoderKL<T> : VAEModelBase<T>
         int numGroups = 32,
         double? latentScaleFactor = null,
         ILossFunction<T>? lossFunction = null,
-        int? seed = null)
+        int? seed = null,
+        LatentNormalizationOptions? latentNormalization = null)
         : base(lossFunction ?? new MeanSquaredErrorLoss<T>(), seed)
     {
         if (inputChannels <= 0) throw new ArgumentOutOfRangeException(nameof(inputChannels));
@@ -158,6 +163,7 @@ public partial class AutoencoderKL<T> : VAEModelBase<T>
         _latentChannels = latentChannels;
         _blockOutChannels = widths;
         _latentScaleFactor = scale;
+        UseLatentNormalization(latentNormalization);
 
         _encoder = new KlEncoder<T>(inputChannels, latentChannels, widths, numResBlocks, numGroups);
         _quantConv = new KlConv2d<T>(2 * latentChannels, 2 * latentChannels, 1);

@@ -78,7 +78,7 @@ public partial class DeepCompressionVAE<T> : VAEModelBase<T>
     public override int DownsampleFactor => _downsampleFactor;
 
     /// <inheritdoc />
-    public override double LatentScaleFactor => _latentScaleFactor;
+    public override double LatentScaleFactor => NormalizationScale ?? _latentScaleFactor;
 
     /// <inheritdoc />
     /// <inheritdoc />

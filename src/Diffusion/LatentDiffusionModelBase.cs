@@ -5,6 +5,7 @@ using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.Diffusion.Schedulers;
 using AiDotNet.Tensors.Helpers;
+using AiDotNet.Diffusion.VAE;
 
 namespace AiDotNet.Diffusion;
 
@@ -649,6 +650,43 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
         }
 
         return DecodeFromLatent(latents);
+    }
+
+    /// <inheritdoc />
+    private protected override void PrepareForSavedState()
+    {
+        if (VAE is VAEModelBase<T> vae) vae.NormalizationIsFromFile = false;
+    }
+
+    /// <inheritdoc />
+    private protected override void WriteLatentNormalization(BinaryWriter writer)
+    {
+        var vae = VAE as VAEModelBase<T>;
+        writer.Write(vae is not null);
+        vae?.LatentNormalization.Write(writer);
+    }
+
+    /// <inheritdoc />
+    private protected override Action ReadLatentNormalization(BinaryReader? reader)
+    {
+        var saved = reader?.ReadBoolean() == true ? LatentNormalizationOptions.Read(reader) : null;
+        if (VAE is not VAEModelBase<T> vae) return () => { };
+        if (saved is not null) return () => Use(saved);
+        // Up to 0.237.0 there was a scale alone. A whole saved model has it with its VAE, which has been read by now.
+        if (reader is not null || vae.NormalizationIsFromFile) return () => { };
+        if (vae.FormerLatentScale is double former) return () => Use(new LatentNormalizationOptions { ScaleFactor = former });
+        var current = vae.LatentNormalization;
+        if (!current.HasOffsetsOrDeviations) return () => { };
+        throw new InvalidOperationException(
+            $"The file was saved before {GetType().Name.Split('`')[0]} stored how its VAE scales the latents, when that was a factor alone. "
+            + "The VAE given here also has a shift or channel statistics, so the factor it was trained with can't be told. Load the file "
+            + "with a VAE that only has the latentScaleFactor used in training.");
+
+        void Use(LatentNormalizationOptions normalization)
+        {
+            vae.UseLatentNormalization(normalization);
+            vae.NormalizationIsFromFile = true;
+        }
     }
 
     /// <inheritdoc />

@@ -28,6 +28,9 @@ namespace AiDotNet.Diffusion.FastGeneration;
 /// excellent text rendering and composition. SD3 Turbo makes it 5-10x faster by
 /// distilling it to just 4-8 steps while keeping the same high quality.
 /// </para>
+/// <para>
+/// The latents are scaled as Stable Diffusion 3's: this model uses its autoencoder. That is a conclusion; no configuration of its own was read.
+/// </para>
 /// </remarks>
 /// <example>
 /// <code>
@@ -118,7 +121,10 @@ public partial class SD3TurboModel<T> : LatentDiffusionModelBase<T>
         _vae = vae ?? new StandardVAE<T>(
             inputChannels: 3, latentChannels: LATENT_CHANNELS,
             baseChannels: VaeSize.BaseChannels ?? 128, channelMultipliers: [1, 2, 4, 4],
-            numResBlocksPerLevel: VaeSize.NumResBlocksPerLevel ?? 2, latentScaleFactor: 1.5305, seed: seed);
+            numResBlocksPerLevel: VaeSize.NumResBlocksPerLevel ?? 2, latentNormalization: PublishedLatentNormalizations.StableDiffusion3, seed: seed)
+        {
+            FormerLatentScale = 1.5305
+        };
     }
 
 

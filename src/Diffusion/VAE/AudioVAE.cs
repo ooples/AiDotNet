@@ -97,7 +97,7 @@ public partial class AudioVAE<T> : VAEModelBase<T>
     public override int DownsampleFactor => 1 << (_blockOutChannels.Length - 1);
 
     /// <inheritdoc />
-    public override double LatentScaleFactor => _latentScaleFactor;
+    public override double LatentScaleFactor => NormalizationScale ?? _latentScaleFactor;
 
     /// <summary>Gets the number of mel bins the spectrogram helpers produce and read.</summary>
     public int MelBins => _melBins;

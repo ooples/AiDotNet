@@ -78,7 +78,7 @@ public partial class EQVAEModel<T> : VAEModelBase<T>
     public override int DownsampleFactor => 8;
 
     /// <inheritdoc />
-    public override double LatentScaleFactor => EQVAE_LATENT_SCALE;
+    public override double LatentScaleFactor => NormalizationScale ?? EQVAE_LATENT_SCALE;
 
     /// <inheritdoc />
     /// <remarks>Revision 2: the deepest encoder and decoder blocks keep the resolution (8x, not 16x).</remarks>

@@ -157,7 +157,10 @@ public partial class LuminaImage2Model<T> : LatentDiffusionModelBase<T>
             numKVHeads: PredictorSize.NumKeyValueHeads ?? 8);
         _vae = vae ?? new StandardVAE<T>(
             inputChannels: 3, latentChannels: LUMINA_LATENT_CHANNELS, baseChannels: VaeSize.BaseChannels ?? 128,
-            channelMultipliers: [1, 2, 4, 4], numResBlocksPerLevel: VaeSize.NumResBlocksPerLevel ?? 2, seed: seed);
+            channelMultipliers: [1, 2, 4, 4], numResBlocksPerLevel: VaeSize.NumResBlocksPerLevel ?? 2, latentNormalization: PublishedLatentNormalizations.Flux1, seed: seed)
+        {
+            FormerLatentScale = 0.18215
+        };
     }
 
     #endregion

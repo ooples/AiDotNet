@@ -238,8 +238,11 @@ public partial class StableDiffusion3Model<T> : LatentDiffusionModelBase<T>
             baseChannels: VaeSize.BaseChannels ?? 128,
             channelMultipliers: [1, 2, 4, 4],
             numResBlocksPerLevel: VaeSize.NumResBlocksPerLevel ?? 2,
-            latentScaleFactor: 1.5305,
-            seed: seed);
+            latentNormalization: PublishedLatentNormalizations.StableDiffusion3,
+            seed: seed)
+        {
+            FormerLatentScale = 1.5305
+        };
     }
 
     #endregion

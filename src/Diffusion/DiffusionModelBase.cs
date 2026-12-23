@@ -2196,6 +2196,8 @@ public abstract partial class DiffusionModelBase<T> : IDiffusionModel<T>, IConfi
 
     private void ReadSerializedPayload(Stream payload)
     {
+        PrepareForSavedState();
+
         // Applies the declared-state trailer, then reads the state in front of it through a window that ends
         // where the trailer begins -- what the array form did by copying the payload without its trailer.
         long innerLength = AiDotNet.Models.ModelStateEnvelope.ReadOwned(DeclaredState, payload, restoreAfterParameters: null);
@@ -2245,6 +2247,26 @@ public abstract partial class DiffusionModelBase<T> : IDiffusionModel<T>, IConfi
 
     #region ICheckpointableModel Implementation
 
+    /// <summary>Called before a whole saved model is read, parts first and then <see cref="LoadState"/>.</summary>
+    private protected virtual void PrepareForSavedState()
+    {
+    }
+
+    /// <summary>Writes how the VAE scales its latents, which the weights depend on. A model without a VAE writes that it has none.</summary>
+    private protected virtual void WriteLatentNormalization(BinaryWriter writer) => writer.Write(false);
+
+    /// <summary>
+    /// Reads what <see cref="WriteLatentNormalization"/> wrote, or, with a null <paramref name="reader"/>, works out what a
+    /// file from before that was trained with.
+    /// </summary>
+    /// <returns>Applies it, once the weights have been read.</returns>
+    private protected virtual Action ReadLatentNormalization(BinaryReader? reader)
+    {
+        if (reader?.ReadBoolean() == true)
+            throw new InvalidOperationException($"The file holds a model with a VAE, which {GetType().Name.Split('`')[0]} does not have.");
+        return () => { };
+    }
+
     /// <inheritdoc />
     public virtual void SaveState(Stream stream)
     {
@@ -2256,7 +2278,7 @@ public abstract partial class DiffusionModelBase<T> : IDiffusionModel<T>, IConfi
         using var writer = new BinaryWriter(stream, Encoding.UTF8, leaveOpen: true);
 
         // Save version for future compatibility
-        writer.Write(1); // Version 1
+        writer.Write(2); // Version 2 adds how the VAE scales its latents
 
         // Save scheduler config
         writer.Write(_scheduler.Config.TrainTimesteps);
@@ -2265,6 +2287,7 @@ public abstract partial class DiffusionModelBase<T> : IDiffusionModel<T>, IConfi
         writer.Write((int)_scheduler.Config.BetaSchedule);
         writer.Write((int)_scheduler.Config.PredictionType);
         writer.Write(_scheduler.Config.ClipSample);
+        WriteLatentNormalization(writer);
 
         // STREAM THE WEIGHTS, DO NOT FLATTEN THEM. GetParameters() materialises every weight into
         // one Vector<T>, and a foundation-scale model crosses the CLR's ~2 GB single-array ceiling on
@@ -2300,7 +2323,7 @@ public abstract partial class DiffusionModelBase<T> : IDiffusionModel<T>, IConfi
 
         // Read version
         var version = reader.ReadInt32();
-        if (version != 1)
+        if (version is not (1 or 2))
             throw new InvalidOperationException($"Unsupported model version: {version}");
 
         // Read and validate scheduler config
@@ -2354,6 +2377,7 @@ public abstract partial class DiffusionModelBase<T> : IDiffusionModel<T>, IConfi
                 $"current={_scheduler.Config.ClipSample}. Create a model with matching scheduler config.");
         }
 
+        var restoreNormalization = ReadLatentNormalization(version >= 2 ? reader : null);
         // Matches the writer above, and still reads a file written before it: a legacy payload opens
         // with the vector length, so anything that is not the sentinel is handed to the flat reader
         // with that length already consumed.
@@ -2366,6 +2390,7 @@ public abstract partial class DiffusionModelBase<T> : IDiffusionModel<T>, IConfi
         {
             SetParameters(AiDotNet.Models.Parameters.ChunkedParameterPayload<T>.ReadLegacyFlatBody(reader, parameterMarker));
         }
+        restoreNormalization();
     }
 
     #endregion

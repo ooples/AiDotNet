@@ -225,7 +225,7 @@ public partial class TemporalVAE<T> : VAEModelBase<T>, IVideoVAEModel<T>
     public override int DownsampleFactor => _downsampleFactor;
 
     /// <inheritdoc />
-    public override double LatentScaleFactor => _latentScaleFactor;
+    public override double LatentScaleFactor => NormalizationScale ?? _latentScaleFactor;
 
     /// <inheritdoc />
     public override bool SupportsTiling => true;
@@ -286,6 +286,10 @@ public partial class TemporalVAE<T> : VAEModelBase<T>, IVideoVAEModel<T>
     /// <param name="latentScaleFactor">Scale factor for latents (default: 0.18215).</param>
     /// <param name="lossFunction">Optional loss function (default: MSE).</param>
     /// <param name="seed">Optional random seed for reproducibility.</param>
+    /// <param name="latentNormalization">
+    /// How the latents are scaled for the diffusion network, when that is more than a factor. Its scale, if set, replaces
+    /// <paramref name="latentScaleFactor"/>. Null applies the factor alone.
+    /// </param>
     public TemporalVAE(
         int inputChannels = 3,
         int latentChannels = 4,
@@ -296,7 +300,8 @@ public partial class TemporalVAE<T> : VAEModelBase<T>, IVideoVAEModel<T>
         bool causalMode = false,
         double? latentScaleFactor = null,
         ILossFunction<T>? lossFunction = null,
-        int? seed = null)
+        int? seed = null,
+        LatentNormalizationOptions? latentNormalization = null)
         : base(lossFunction, seed)
     {
         _inputChannels = inputChannels;
@@ -309,6 +314,7 @@ public partial class TemporalVAE<T> : VAEModelBase<T>, IVideoVAEModel<T>
         _temporalKernelSize = temporalKernelSize;
         _causalMode = causalMode;
         _latentScaleFactor = latentScaleFactor ?? SVD_LATENT_SCALE;
+        UseLatentNormalization(latentNormalization);
 
         _downsampleFactor = (int)Math.Pow(2, _channelMultipliers.Length - 1);
 

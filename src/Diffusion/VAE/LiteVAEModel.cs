@@ -75,7 +75,7 @@ public partial class LiteVAEModel<T> : VAEModelBase<T>
     public override int DownsampleFactor => 8;
 
     /// <inheritdoc />
-    public override double LatentScaleFactor => LITE_LATENT_SCALE;
+    public override double LatentScaleFactor => NormalizationScale ?? LITE_LATENT_SCALE;
 
     /// <inheritdoc />
     /// <inheritdoc />

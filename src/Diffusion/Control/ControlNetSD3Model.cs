@@ -37,6 +37,9 @@ namespace AiDotNet.Diffusion.Control;
 /// conditioning strength. The copy starts from the MMDiT's weights, so an untrained ControlNet leaves the base prediction
 /// unchanged.
 /// </para>
+/// <para>
+/// The latents are scaled as Stable Diffusion 3's: this model uses its autoencoder. That is a conclusion; no configuration of its own was read.
+/// </para>
 /// </remarks>
 /// <example>
 /// <code>
@@ -142,7 +145,10 @@ public partial class ControlNetSD3Model<T> : LatentDiffusionModelBase<T>, AiDotN
             baseChannels: VaeSize.BaseChannels ?? 128,
             channelMultipliers: new[] { 1, 2, 4, 4 },
             numResBlocksPerLevel: VaeSize.NumResBlocksPerLevel ?? 2,
-            seed: seed);
+            latentNormalization: PublishedLatentNormalizations.StableDiffusion3, seed: seed)
+        {
+            FormerLatentScale = 0.18215
+        };
 
         // Half of the joint blocks, rounded up.
         _controlNet = new TransformerControlNetBranch<T>(

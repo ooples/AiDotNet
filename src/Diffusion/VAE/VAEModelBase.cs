@@ -525,18 +525,101 @@ public abstract partial class VAEModelBase<T> : IVAEModel<T>, IModelShape, ITrai
         return (mean, logVariance);
     }
 
+    private LatentNormalizationOptions? _latentNormalization;
+
+    /// <summary>
+    /// Gets how the latents are scaled for the diffusion network: the settings given to the constructor or read from the
+    /// file this VAE was loaded from.
+    /// </summary>
+    /// <value>A copy; changing it does not change the VAE.</value>
+    public virtual LatentNormalizationOptions LatentNormalization =>
+        new(_latentNormalization ?? new LatentNormalizationOptions()) { ScaleFactor = LatentScaleFactor };
+
+    /// <summary>The scale of the normalization, or null when only the VAE's own scale applies.</summary>
+    private protected double? NormalizationScale => _latentNormalization?.ScaleFactor;
+
+    /// <summary>
+    /// The scale the model that built this VAE used up to 0.237.0, for files of its weights alone, which name none. Null for a
+    /// VAE of the caller's own.
+    /// </summary>
+    internal double? FormerLatentScale { get; set; }
+
+    /// <summary>Whether the current normalization was read from a file.</summary>
+    internal bool NormalizationIsFromFile { get; set; }
+
+    /// <summary>Sets the normalization; a constructor calls it once its latent channels are set.</summary>
+    internal void UseLatentNormalization(LatentNormalizationOptions? normalization)
+    {
+        normalization?.Validate(LatentChannels);
+        _latentNormalization = normalization is null ? null : new LatentNormalizationOptions(normalization);
+    }
+
     /// <inheritdoc />
     public virtual Tensor<T> ScaleLatent(Tensor<T> latent)
     {
-        var scaleFactor = NumOps.FromDouble(LatentScaleFactor);
-        return Engine.TensorMultiplyScalar(latent, scaleFactor);
+        if (latent is null) throw new ArgumentNullException(nameof(latent));
+        if (_latentNormalization is { HasOffsetsOrDeviations: true } normalization)
+        {
+            if (Offset(normalization) is { } offset)
+                latent = Engine.TensorSubtract(latent, PerChannel(offset, normalization.PatchSize, latent));
+            if (normalization.ChannelStandardDeviations is { } deviations)
+                latent = Engine.TensorMultiply(latent,
+                    PerChannel(deviations.Select(deviation => 1.0 / deviation).ToArray(), normalization.PatchSize, latent));
+        }
+
+        return Engine.TensorMultiplyScalar(latent, NumOps.FromDouble(LatentScaleFactor));
     }
 
     /// <inheritdoc />
     public virtual Tensor<T> UnscaleLatent(Tensor<T> latent)
     {
-        var invScaleFactor = NumOps.FromDouble(1.0 / LatentScaleFactor);
-        return Engine.TensorMultiplyScalar(latent, invScaleFactor);
+        if (latent is null) throw new ArgumentNullException(nameof(latent));
+        latent = Engine.TensorMultiplyScalar(latent, NumOps.FromDouble(1.0 / LatentScaleFactor));
+        if (_latentNormalization is { HasOffsetsOrDeviations: true } normalization)
+        {
+            if (normalization.ChannelStandardDeviations is { } deviations)
+                latent = Engine.TensorMultiply(latent, PerChannel(deviations, normalization.PatchSize, latent));
+            if (Offset(normalization) is { } offset)
+                latent = Engine.TensorAdd(latent, PerChannel(offset, normalization.PatchSize, latent));
+        }
+
+        return latent;
+    }
+
+    private double[]? Offset(LatentNormalizationOptions normalization)
+    {
+        if (normalization.ChannelMeans is { } means) return means.Select(mean => mean + normalization.ShiftFactor).ToArray();
+        return normalization.ShiftFactor == 0.0
+            ? null
+            : Enumerable.Repeat(normalization.ShiftFactor, LatentChannels * normalization.PatchSize * normalization.PatchSize).ToArray();
+    }
+
+    // Values per channel and position in the patch, repeated over the latent's height and width. The channels are the first
+    // axis of [C, H, W] and the second of [B, C, H, W] and [B, C, F, H, W].
+    private Tensor<T> PerChannel(double[] values, int patch, Tensor<T> latent)
+    {
+        int rank = latent.Rank, axis = rank == 3 ? 0 : 1;
+        if (rank < 3 || latent.Shape[axis] != LatentChannels)
+            throw new ArgumentException(
+                $"A latent of this VAE has {LatentChannels} channels, on axis {axis} of [{string.Join(", ", latent._shape)}].", nameof(latent));
+        int height = latent.Shape[rank - 2], width = latent.Shape[rank - 1];
+        if (height % patch != 0 || width % patch != 0)
+            throw new ArgumentException(
+                $"The latent's height and width must be multiples of {patch}; got {height} x {width}.", nameof(latent));
+
+        var shape = Enumerable.Repeat(1, rank).ToArray();
+        shape[axis] = LatentChannels;
+        int rows = patch == 1 ? 1 : height, columns = patch == 1 ? 1 : width;
+        shape[rank - 2] = rows;
+        shape[rank - 1] = columns;
+        var repeated = new double[LatentChannels * rows * columns];
+        for (int i = 0; i < repeated.Length; i++)
+        {
+            int channel = i / (rows * columns), row = i / columns % rows, column = i % columns;
+            repeated[i] = values[(channel * patch + row % patch) * patch + column % patch];
+        }
+
+        return Engine.TensorBroadcastTo(new Tensor<double>(shape, new Vector<double>(repeated)).Cast<T>(), latent._shape);
     }
 
     /// <inheritdoc />
@@ -594,9 +677,11 @@ public abstract partial class VAEModelBase<T> : IVAEModel<T>, IModelShape, ITrai
             options: new AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
             {
                 InitialLearningRate = TrainingLearningRate,
-                Beta1 = 0.9,
-                Beta2 = 0.999,
+                // Latent diffusion's autoencoder.py trains with betas (0.5, 0.9), and its configs clip no gradient.
+                Beta1 = 0.5,
+                Beta2 = 0.9,
                 Epsilon = 1e-8,
+                EnableGradientClipping = false,
                 UseAdaptiveBetas = false,
                 UseAdaptiveLearningRate = false,
                 UseAMSGrad = false,
@@ -894,8 +979,9 @@ public abstract partial class VAEModelBase<T> : IVAEModel<T>, IModelShape, ITrai
 
     #region ICheckpointableModel Implementation
 
-    // Format 1 had no architecture revision; format 2 records it after the version.
-    private const int StateFormatVersion = 2;
+    // Format 1 had no architecture revision; format 2 records it after the version; format 3 records the whole latent
+    // normalization, of which the earlier ones only have the scale.
+    private const int StateFormatVersion = 3;
 
     /// <summary>
     /// The revision of this VAE's layer layout, recorded in every checkpoint. A VAE whose layers change in a way the
@@ -927,6 +1013,7 @@ public abstract partial class VAEModelBase<T> : IVAEModel<T>, IModelShape, ITrai
         writer.Write(LatentChannels);
         writer.Write(DownsampleFactor);
         writer.Write(LatentScaleFactor);
+        LatentNormalization.Write(writer);
 
         // Per-tensor, not GetParameters(): the flat vector is a second resident copy of every weight and
         // cannot exist past int.MaxValue scalars.
@@ -946,7 +1033,7 @@ public abstract partial class VAEModelBase<T> : IVAEModel<T>, IModelShape, ITrai
         using var reader = new BinaryReader(stream, Encoding.UTF8, leaveOpen: true);
 
         var version = reader.ReadInt32();
-        if (version != 1 && version != StateFormatVersion)
+        if (version < 1 || version > StateFormatVersion)
             throw new InvalidOperationException($"Unsupported model version: {version}");
         int savedRevision = version == 1 ? 1 : reader.ReadInt32();
         if (savedRevision != ArchitectureRevision)
@@ -961,7 +1048,12 @@ public abstract partial class VAEModelBase<T> : IVAEModel<T>, IModelShape, ITrai
         var savedInputChannels = reader.ReadInt32();
         var savedLatentChannels = reader.ReadInt32();
         var savedDownsampleFactor = reader.ReadInt32();
-        _ = reader.ReadDouble(); // Read latent scale factor (compatible across versions)
+        // A file belongs to the normalization it was trained with, whatever this VAE was built with. Before format 3 that was
+        // a scale alone.
+        double savedScale = reader.ReadDouble();
+        var savedNormalization = version >= 3
+            ? LatentNormalizationOptions.Read(reader)
+            : new LatentNormalizationOptions { ScaleFactor = savedScale };
 
         if (savedInputChannels != InputChannels || savedLatentChannels != LatentChannels ||
             savedDownsampleFactor != DownsampleFactor)
@@ -979,6 +1071,8 @@ public abstract partial class VAEModelBase<T> : IVAEModel<T>, IModelShape, ITrai
             throw new InvalidOperationException($"Unsupported parameter payload marker: {parameterMarker}.");
         else
             SetParameters(AiDotNet.Models.Parameters.ChunkedParameterPayload<T>.ReadLegacyFlatBody(reader, parameterMarker));
+        UseLatentNormalization(savedNormalization);
+        NormalizationIsFromFile = true;
     }
 
     #endregion
@@ -1062,6 +1156,8 @@ public abstract partial class VAEModelBase<T> : IVAEModel<T>, IModelShape, ITrai
             byte[] state = Serialize();
             var copy = (VAEModelBase<T>)AiDotNet.Models.CloneEngine.CopyConfiguration(this);
             copy.Deserialize(state);
+            copy.FormerLatentScale = FormerLatentScale;
+            copy.NormalizationIsFromFile = NormalizationIsFromFile;
             return copy;
         }
     }

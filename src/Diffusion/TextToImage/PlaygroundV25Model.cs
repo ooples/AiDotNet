@@ -257,8 +257,11 @@ public partial class PlaygroundV25Model<T> : LatentDiffusionModelBase<T>
             baseChannels: VaeSize.BaseChannels ?? 128,
             channelMultipliers: [1, 2, 4, 4],
             numResBlocksPerLevel: VaeSize.NumResBlocksPerLevel ?? 2,
-            latentScaleFactor: 0.13025,
-            seed: seed);
+            latentNormalization: PublishedLatentNormalizations.PlaygroundV25,
+            seed: seed)
+        {
+            FormerLatentScale = 0.13025
+        };
     }
 
     #endregion

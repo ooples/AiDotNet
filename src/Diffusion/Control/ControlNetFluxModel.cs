@@ -37,6 +37,9 @@ namespace AiDotNet.Diffusion.Control;
 /// serving ceil(blocks / residuals) consecutive blocks, scaled by the conditioning strength. The copy starts from the
 /// transformer's weights, so an untrained ControlNet leaves the base prediction unchanged.
 /// </para>
+/// <para>
+/// The latents are scaled as FLUX.1's: this model uses its autoencoder. That is a conclusion; no configuration of its own was read.
+/// </para>
 /// </remarks>
 /// <example>
 /// <code>
@@ -147,7 +150,11 @@ public partial class ControlNetFluxModel<T> : LatentDiffusionModelBase<T>, AiDot
             baseChannels: VaeSize.BaseChannels ?? 128,
             channelMultipliers: new[] { 1, 2, 4, 4 },
             numResBlocksPerLevel: VaeSize.NumResBlocksPerLevel ?? 2,
-            seed: seed);
+            latentNormalization: PublishedLatentNormalizations.Flux1,
+            seed: seed)
+        {
+            FormerLatentScale = 0.18215
+        };
 
         // A quarter of the double- and single-stream blocks, rounded up (5 and 10 at FLUX.1 scale).
         _controlNet = new TransformerControlNetBranch<T>(

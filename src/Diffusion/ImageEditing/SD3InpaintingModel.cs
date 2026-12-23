@@ -39,6 +39,9 @@ namespace AiDotNet.Diffusion.ImageEditing;
 ///
 /// Reference: Esser et al., "Scaling Rectified Flow Transformers for High-Resolution Image Synthesis", ICML 2024
 /// </para>
+/// <para>
+/// The latents are scaled as Stable Diffusion 3's: this model uses its autoencoder. That is a conclusion; no configuration of its own was read.
+/// </para>
 /// </remarks>
 /// <example>
 /// <code>
@@ -114,7 +117,10 @@ public partial class SD3InpaintingModel<T> : LatentDiffusionModelBase<T>
             numHeadsOverride: PredictorSize.NumHeads ?? 0);
         _vae = vae ?? new StandardVAE<T>(inputChannels: 3, latentChannels: LATENT_CHANNELS,
             baseChannels: VaeSize.BaseChannels ?? 128, channelMultipliers: [1, 2, 4, 4], numResBlocksPerLevel: VaeSize.NumResBlocksPerLevel ?? 2,
-            latentScaleFactor: 1.5305, seed: seed);
+            latentNormalization: PublishedLatentNormalizations.StableDiffusion3, seed: seed)
+        {
+            FormerLatentScale = 1.5305
+        };
     }
 
 

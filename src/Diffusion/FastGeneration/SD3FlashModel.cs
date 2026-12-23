@@ -28,6 +28,9 @@ namespace AiDotNet.Diffusion.FastGeneration;
 /// great model but distilled to run in just 1-4 steps instead of 28. Perfect for
 /// applications where speed matters more than squeezing out every bit of quality.
 /// </para>
+/// <para>
+/// The latents are scaled as Stable Diffusion 3's: this model uses its autoencoder. That is a conclusion; no configuration of its own was read.
+/// </para>
 /// </remarks>
 /// <example>
 /// <code>
@@ -118,7 +121,10 @@ public partial class SD3FlashModel<T> : LatentDiffusionModelBase<T>
         _vae = vae ?? new StandardVAE<T>(
             inputChannels: 3, latentChannels: LATENT_CHANNELS,
             baseChannels: VaeSize.BaseChannels ?? 128, channelMultipliers: [1, 2, 4, 4],
-            numResBlocksPerLevel: VaeSize.NumResBlocksPerLevel ?? 2, latentScaleFactor: 1.5305, seed: seed);
+            numResBlocksPerLevel: VaeSize.NumResBlocksPerLevel ?? 2, latentNormalization: PublishedLatentNormalizations.StableDiffusion3, seed: seed)
+        {
+            FormerLatentScale = 1.5305
+        };
     }
 
 

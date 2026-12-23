@@ -84,7 +84,7 @@ public partial class TemporalInterpolationVAE<T> : VAEModelBase<T>, IVideoVAEMod
     public override int DownsampleFactor => 1 << (_blockOutChannels.Length - 1);
 
     /// <inheritdoc />
-    public override double LatentScaleFactor => _latentScaleFactor;
+    public override double LatentScaleFactor => NormalizationScale ?? _latentScaleFactor;
 
     /// <inheritdoc />
     /// <remarks>The encoder works on each frame, so the latent has as many frames as the clip.</remarks>

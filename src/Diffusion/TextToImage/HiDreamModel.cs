@@ -232,7 +232,10 @@ public partial class HiDreamModel<T> : LatentDiffusionModelBase<T>
             baseChannels: VaeSize.BaseChannels ?? 128,
             channelMultipliers: [1, 2, 4, 4],
             numResBlocksPerLevel: VaeSize.NumResBlocksPerLevel ?? 2,
-            seed: seed);
+            latentNormalization: PublishedLatentNormalizations.Flux1, seed: seed)
+        {
+            FormerLatentScale = 0.18215
+        };
     }
 
     #endregion

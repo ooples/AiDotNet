@@ -39,6 +39,9 @@ namespace AiDotNet.Diffusion.Control;
 /// ControlNet++ (Li et al. 2024) keeps this architecture and changes its training (a cycle-consistency reward); the
 /// reward weight does not change inference.
 /// </para>
+/// <para>
+/// The latents are scaled as FLUX.1's: this model uses its autoencoder. That is a conclusion; no configuration of its own was read.
+/// </para>
 /// </remarks>
 /// <example>
 /// <code>
@@ -141,7 +144,11 @@ public partial class ControlNetPlusPlusFluxModel<T> : LatentDiffusionModelBase<T
             seed: seed);
         _vae = vae ?? new StandardVAE<T>(
             inputChannels: 3, latentChannels: FLUX_LATENT_CHANNELS, baseChannels: VaeSize.BaseChannels ?? 128,
-            channelMultipliers: new[] { 1, 2, 4, 4 }, numResBlocksPerLevel: VaeSize.NumResBlocksPerLevel ?? 2, seed: seed);
+            channelMultipliers: new[] { 1, 2, 4, 4 }, numResBlocksPerLevel: VaeSize.NumResBlocksPerLevel ?? 2,
+            latentNormalization: PublishedLatentNormalizations.Flux1, seed: seed)
+        {
+            FormerLatentScale = 0.18215
+        };
         // A quarter of the double- and single-stream blocks, rounded up (5 and 10 at FLUX.1 scale).
         _controlNet = new TransformerControlNetBranch<T>(
             _predictor,

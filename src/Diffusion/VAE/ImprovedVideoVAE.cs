@@ -77,7 +77,7 @@ public partial class ImprovedVideoVAE<T> : VAEModelBase<T>
     public override int DownsampleFactor => 8;
 
     /// <inheritdoc />
-    public override double LatentScaleFactor => VIDEO_LATENT_SCALE;
+    public override double LatentScaleFactor => NormalizationScale ?? VIDEO_LATENT_SCALE;
 
     /// <inheritdoc />
     /// <remarks>Revision 2: the deepest encoder and decoder blocks keep the resolution (8x, not 16x).</remarks>

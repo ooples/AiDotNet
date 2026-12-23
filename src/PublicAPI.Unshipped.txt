@@ -30300,3 +30300,24 @@ AiDotNet.Models.Options.DiffusionInpaintingOptions.MaskCropGenerationWidth.set -
 AiDotNet.Models.Options.DiffusionInpaintingOptions.Validate() -> void
 AiDotNet.Models.Options.DiffusionModelOptions<T>.Inpainting.get -> AiDotNet.Models.Options.DiffusionInpaintingOptions!
 AiDotNet.Models.Options.DiffusionModelOptions<T>.Inpainting.set -> void
+AiDotNet.Diffusion.VAE.LatentNormalizationOptions
+AiDotNet.Diffusion.VAE.LatentNormalizationOptions.LatentNormalizationOptions() -> void
+AiDotNet.Diffusion.VAE.LatentNormalizationOptions.LatentNormalizationOptions(AiDotNet.Diffusion.VAE.LatentNormalizationOptions! other) -> void
+AiDotNet.Diffusion.VAE.LatentNormalizationOptions.ScaleFactor.get -> double?
+AiDotNet.Diffusion.VAE.LatentNormalizationOptions.ScaleFactor.set -> void
+AiDotNet.Diffusion.VAE.LatentNormalizationOptions.ShiftFactor.get -> double
+AiDotNet.Diffusion.VAE.LatentNormalizationOptions.ShiftFactor.set -> void
+AiDotNet.Diffusion.VAE.LatentNormalizationOptions.ChannelMeans.get -> double[]?
+AiDotNet.Diffusion.VAE.LatentNormalizationOptions.ChannelMeans.set -> void
+AiDotNet.Diffusion.VAE.LatentNormalizationOptions.ChannelStandardDeviations.get -> double[]?
+AiDotNet.Diffusion.VAE.LatentNormalizationOptions.ChannelStandardDeviations.set -> void
+AiDotNet.Diffusion.VAE.LatentNormalizationOptions.PatchSize.get -> int
+AiDotNet.Diffusion.VAE.LatentNormalizationOptions.PatchSize.set -> void
+AiDotNet.Diffusion.VAE.LatentNormalizationOptions.Validate() -> void
+virtual AiDotNet.Diffusion.VAE.VAEModelBase<T>.LatentNormalization.get -> AiDotNet.Diffusion.VAE.LatentNormalizationOptions!
+*REMOVED*AiDotNet.Diffusion.VAE.StandardVAE<T>.StandardVAE(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>? architecture = null, int inputChannels = 3, int latentChannels = 4, int baseChannels = 128, int[]? channelMultipliers = null, int numResBlocksPerLevel = 2, double? latentScaleFactor = null, System.Collections.Generic.List<AiDotNet.Interfaces.ILayer<T>!>? encoderLayers = null, System.Collections.Generic.List<AiDotNet.Interfaces.ILayer<T>!>? decoderLayers = null, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null, int? seed = null) -> void
+AiDotNet.Diffusion.VAE.StandardVAE<T>.StandardVAE(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>? architecture = null, int inputChannels = 3, int latentChannels = 4, int baseChannels = 128, int[]? channelMultipliers = null, int numResBlocksPerLevel = 2, double? latentScaleFactor = null, System.Collections.Generic.List<AiDotNet.Interfaces.ILayer<T>!>? encoderLayers = null, System.Collections.Generic.List<AiDotNet.Interfaces.ILayer<T>!>? decoderLayers = null, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null, int? seed = null, AiDotNet.Diffusion.VAE.LatentNormalizationOptions? latentNormalization = null) -> void
+*REMOVED*AiDotNet.Diffusion.VAE.TemporalVAE<T>.TemporalVAE(int inputChannels = 3, int latentChannels = 4, int baseChannels = 128, int[]? channelMultipliers = null, int numTemporalLayers = 1, int temporalKernelSize = 3, bool causalMode = false, double? latentScaleFactor = null, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null, int? seed = null) -> void
+AiDotNet.Diffusion.VAE.TemporalVAE<T>.TemporalVAE(int inputChannels = 3, int latentChannels = 4, int baseChannels = 128, int[]? channelMultipliers = null, int numTemporalLayers = 1, int temporalKernelSize = 3, bool causalMode = false, double? latentScaleFactor = null, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null, int? seed = null, AiDotNet.Diffusion.VAE.LatentNormalizationOptions? latentNormalization = null) -> void
+*REMOVED*AiDotNet.Diffusion.VAE.AutoencoderKL<T>.AutoencoderKL(int inputChannels = 3, int latentChannels = 4, int baseChannels = 128, int[]? channelMults = null, int numResBlocks = 2, int numGroups = 32, double? latentScaleFactor = null, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null, int? seed = null) -> void
+AiDotNet.Diffusion.VAE.AutoencoderKL<T>.AutoencoderKL(int inputChannels = 3, int latentChannels = 4, int baseChannels = 128, int[]? channelMults = null, int numResBlocks = 2, int numGroups = 32, double? latentScaleFactor = null, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null, int? seed = null, AiDotNet.Diffusion.VAE.LatentNormalizationOptions? latentNormalization = null) -> void

@@ -88,7 +88,7 @@ public partial class Causal3DVAE<T> : VAEModelBase<T>, IVideoVAEModel<T>
     public override int DownsampleFactor => 1 << (_blockOutChannels.Length - 1);
 
     /// <inheritdoc />
-    public override double LatentScaleFactor => _latentScaleFactor;
+    public override double LatentScaleFactor => NormalizationScale ?? _latentScaleFactor;
 
     /// <inheritdoc />
     public int TemporalCompression => _temporalCompression;

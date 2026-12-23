@@ -264,7 +264,7 @@ public partial class StandardVAE<T> : VAEModelBase<T>
     public override int DownsampleFactor => _downsampleFactor;
 
     /// <inheritdoc />
-    public override double LatentScaleFactor => _latentScaleFactor;
+    public override double LatentScaleFactor => NormalizationScale ?? _latentScaleFactor;
 
     /// <inheritdoc />
     public override bool SupportsTiling => true;
@@ -296,6 +296,10 @@ public partial class StandardVAE<T> : VAEModelBase<T>
     /// </param>
     /// <param name="lossFunction">Optional loss function (default: MSE).</param>
     /// <param name="seed">Optional random seed for reproducibility.</param>
+    /// <param name="latentNormalization">
+    /// How the latents are scaled for the diffusion network, when that is more than a factor. Its scale, if set, replaces
+    /// <paramref name="latentScaleFactor"/>. Null applies the factor alone.
+    /// </param>
     /// <remarks>
     /// <para>
     /// <b>For Beginners:</b> All parameters are optional with industry-standard defaults
@@ -328,7 +332,8 @@ public partial class StandardVAE<T> : VAEModelBase<T>
         List<ILayer<T>>? encoderLayers = null,
         List<ILayer<T>>? decoderLayers = null,
         ILossFunction<T>? lossFunction = null,
-        int? seed = null)
+        int? seed = null,
+        LatentNormalizationOptions? latentNormalization = null)
         : base(lossFunction, seed)
     {
         _architecture = architecture;
@@ -339,6 +344,7 @@ public partial class StandardVAE<T> : VAEModelBase<T>
         _channelMultipliers = channelMultipliers is null ? new[] { 1, 2, 4, 4 } : (int[])channelMultipliers.Clone();
         _numResBlocksPerLevel = numResBlocksPerLevel;
         _latentScaleFactor = latentScaleFactor ?? SD_LATENT_SCALE;
+        UseLatentNormalization(latentNormalization);
 
         // Calculate downsampling factor (2^numLevels where numLevels = multipliers.Length)
         _downsampleFactor = (int)Math.Pow(2, _channelMultipliers.Length - 1);
