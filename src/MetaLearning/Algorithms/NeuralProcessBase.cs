@@ -298,18 +298,48 @@ public abstract partial class NeuralProcessBase<T, TInput, TOutput> : MetaLearne
     private protected NeuralProcessHead<T>? ProcessHead => _processHead;
 
     /// <inheritdoc />
-    /// <remarks>The layout is <c>{ embeddingWidth, targetWidth }</c>: encoder and decoder are sized for it once.</remarks>
+    /// <remarks>
+    /// The layout is <c>{ embeddingWidth, targetWidth, kind }</c>: encoder and decoder are sized for it once. A
+    /// classification head (kind <see cref="ClassificationHead"/>) emits one logit per class, trained with softmax
+    /// cross-entropy.
+    /// </remarks>
     private protected override void AllocateHead(int[] layout)
     {
-        var head = new NeuralProcessHead<T>(layout[0], layout[1], ProcessSpec);
+        var head = new NeuralProcessHead<T>(
+            layout[0], layout[1], ProcessSpec, layout[2] == ClassificationHead ? ClassScoreLoss() : null);
         _processHead = head;
         EncoderParams = head.InitializeEncoder(RandomGenerator);
         DecoderParams = head.InitializeDecoder(RandomGenerator);
     }
 
-    /// <summary>The embedding and target widths of <paramref name="task"/>.</summary>
+    /// <summary>The head-layout kind of a regression head (a Gaussian per target).</summary>
+    private const int RegressionHead = 1;
+
+    /// <summary>The head-layout kind of a classification head (one logit per class).</summary>
+    private const int ClassificationHead = 2;
+
+    /// <summary>
+    /// The embedding width, target width and head kind of <paramref name="task"/>. A classification task
+    /// (<see cref="TaskClasses"/>) has one target column per class.
+    /// </summary>
     private int[] ProcessWidths(IMetaLearningTask<T, TInput, TOutput> task)
-        => new[] { EmbeddingWidth(task.SupportInput), NeuralProcessHead<T>.Rows(task.SupportOutput).Shape[1] };
+    {
+        int classes = TaskClasses(task);
+        return new[]
+        {
+            EmbeddingWidth(task.SupportInput),
+            NeuralProcessClasses<T>.Targets(task.SupportOutput, classes).Shape[1],
+            classes > 0 ? ClassificationHead : RegressionHead
+        };
+    }
+
+    /// <summary>
+    /// The number of classes of <paramref name="task"/>, or 0 when it is regression: a task of at least two ways whose
+    /// labels are one-hot rows or class indices is classification, as in the conditional neural process's
+    /// classification experiments (Garnelo et al. 2018a, section 4.2). Regression stays the default.
+    /// </summary>
+    private static int TaskClasses(IMetaLearningTask<T, TInput, TOutput> task)
+        => NeuralProcessClasses<T>.Detect(task.SupportOutput, task.QueryOutput, task.NumWays);
 
     /// <summary>The head, allocated for <paramref name="widths"/> if this is the first episode.</summary>
     private NeuralProcessHead<T> ProcessHeadFor(int[] widths)
@@ -326,7 +356,9 @@ public abstract partial class NeuralProcessBase<T, TInput, TOutput> : MetaLearne
     /// </summary>
     /// <remarks>
     /// The Gaussian likelihood is the neural process's training objective (Garnelo et al. 2018, eq. 4); the
-    /// configured loss function is not part of it. Every task of the batch must have the widths of the first, and a
+    /// configured loss function is not part of it. On a classification task (see <see cref="TaskClasses"/>) the
+    /// decoder's class logits are trained with softmax cross-entropy instead, as in the paper's classification
+    /// experiments. Every task of the batch must have the widths of the first, and a
     /// trained learner keeps its widths: an episode of other widths is rejected before anything changes.
     /// </remarks>
     protected T StandardNPMetaTrain(TaskBatch<T, TInput, TOutput> taskBatch, double outerLR)
@@ -347,8 +379,8 @@ public abstract partial class NeuralProcessBase<T, TInput, TOutput> : MetaLearne
         foreach (var task in taskBatch.Tasks)
         {
             ParamModel.SetParameters(initParams);
-            var contextY = NeuralProcessHead<T>.Rows(task.SupportOutput);
-            var targetY = NeuralProcessHead<T>.Rows(task.QueryOutput);
+            var contextY = NeuralProcessClasses<T>.Targets(task.SupportOutput, head.Classes);
+            var targetY = NeuralProcessClasses<T>.Targets(task.QueryOutput, head.Classes);
             int n = contextY.Shape[0];
             int m = targetY.Shape[0];
             if (n == 0 || m == 0) throw new ArgumentException("Every task needs context (support) and target (query) examples.", nameof(taskBatch));
@@ -516,7 +548,7 @@ public partial class NeuralProcessModel<T, TInput, TOutput> : MetaLearningModelB
         _supportInput = NeuralProcessHead<T>.Copy(supportInput ?? throw new ArgumentNullException(nameof(supportInput)));
         _supportOutput = NeuralProcessHead<T>.Copy(supportOutput ?? throw new ArgumentNullException(nameof(supportOutput)));
         _seed = seed;
-        if (NeuralProcessHead<T>.Rows(_supportOutput).Shape[1] != head.OutputWidth)
+        if (NeuralProcessClasses<T>.Targets(_supportOutput, head.Classes).Shape[1] != head.OutputWidth)
             throw new ArgumentException("The support targets do not match the head's target width.", nameof(supportOutput));
     }
 
@@ -528,7 +560,7 @@ public partial class NeuralProcessModel<T, TInput, TOutput> : MetaLearningModelB
         using var noGrad = new NoGradScope<T>();
         InterfaceGuard.Parameterizable(BaseModel).SetParameters(_parameters);
         var contextZ = FewShotEpisodeObjective<T>.Snapshot(ClassifierOutputs<T>.AsRows(BaseModel.Predict(_supportInput)));
-        var contextY = NeuralProcessHead<T>.Rows(_supportOutput);
+        var contextY = NeuralProcessClasses<T>.Targets(_supportOutput, _head.Classes);
         if (contextZ.Shape[0] != contextY.Shape[0])
             throw new InvalidOperationException(
                 $"The support set has {contextY.Shape[0]} targets but the embedding network produced {contextZ.Shape[0]} rows.");
@@ -568,8 +600,28 @@ public partial class NeuralProcessModel<T, TInput, TOutput> : MetaLearningModelB
             return BaseModel.Predict(input);
         }
 
-        // The predictive mean, shaped like the targets the process was conditioned on.
-        return NeuralProcessHead<T>.ToOutput<TOutput>(PredictDistribution(input).Mean, NeuralProcessHead<T>.TargetShape(_supportOutput));
+        // The predictive mean, shaped like the targets the process was conditioned on; for classification the class
+        // logits, [rows, classes], or in a Vector, which has no class axis, the predicted class of each row.
+        var mean = PredictDistribution(input).Mean;
+        if (_head.Classes > 0 && typeof(TOutput) == typeof(Vector<T>))
+            return (TOutput)(object)AiDotNetEngine.Current.TensorArgMax(mean, 1).Cast<T>().ToVector();
+        return NeuralProcessHead<T>.ToOutput<TOutput>(mean, NeuralProcessClasses<T>.PredictionShape(_supportOutput, _head.Classes));
+    }
+
+    /// <summary>
+    /// The cross-entropy of the class logits on labeled examples, as meta-training computes it, and the fraction of rows
+    /// whose highest logit is the row's label; null for a regression process.
+    /// </summary>
+    internal (T Loss, T Accuracy)? ScoreClasses(TInput input, TOutput expected)
+    {
+        if (_head?.ClassLoss is not { } loss) return null;
+        using var noGrad = new NoGradScope<T>();
+        var engine = AiDotNetEngine.Current;
+        var logits = PredictDistribution(input).Mean;
+        var oneHot = NeuralProcessClasses<T>.Targets(expected, _head.Classes);
+        int correct = engine.TensorArgMax(logits, 1).ToArray().Zip(engine.TensorArgMax(oneHot, 1).ToArray(), (p, y) => p == y).Count(hit => hit);
+        return (NeuralProcessClasses<T>.Loss(loss, logits, oneHot)[0],
+            MathHelper.GetNumericOperations<T>().FromDouble((double)correct / Math.Max(1, oneHot.Shape[0])));
     }
 
     /// <inheritdoc />

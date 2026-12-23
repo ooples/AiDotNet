@@ -109,11 +109,18 @@ public partial class Show1Model<T> : VideoDiffusionModelBase<T>
             options ?? new DiffusionModelOptions<T>
             {
                 TrainTimesteps = 1000,
-                BetaStart = 0.00085,
-                BetaEnd = 0.012,
-                BetaSchedule = BetaSchedule.ScaledLinear
+                BetaStart = 0.0001,
+                BetaEnd = 0.02,
+                BetaSchedule = BetaSchedule.SquaredCosine
             },
-            scheduler ?? new DDIMScheduler<T>(SchedulerConfig<T>.CreateDefault()),
+            // showlab/show-1-base scheduler_config.json: squaredcos_cap_v2, epsilon (the DeepFloyd IF process).
+            scheduler ?? new DDIMScheduler<T>(new SchedulerConfig<T>(
+                trainTimesteps: 1000,
+                betaStart: MathHelper.GetNumericOperations<T>().FromDouble(0.0001),
+                betaEnd: MathHelper.GetNumericOperations<T>().FromDouble(0.02),
+                betaSchedule: BetaSchedule.SquaredCosine,
+                clipSample: false,
+                predictionType: DiffusionPredictionType.Epsilon)),
             defaultNumFrames,
             defaultFPS,
             architecture)
