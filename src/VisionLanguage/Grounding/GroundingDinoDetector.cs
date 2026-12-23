@@ -20,6 +20,9 @@ internal interface IGroundingDetectorOptions
     double TextThreshold { get; }
 
     int MaxDetections { get; }
+
+    /// <summary>The IoU above which the weaker of two boxes is dropped, or null to keep all.</summary>
+    double? NmsThreshold { get; }
 }
 
 /// <summary>What <see cref="GroundingDetectorBase{T}"/> runs: a detector over the model's layers.</summary>
@@ -69,6 +72,8 @@ internal sealed class GroundingDinoDetector<T> : IGroundingDetector<T>
             throw new ArgumentException("ImageMean and ImageStd must each hold three values: red, green and blue.", nameof(options));
         if (mean.Concat(deviation).Any(v => double.IsNaN(v) || double.IsInfinity(v)) || deviation.Any(v => v <= 0))
             throw new ArgumentException("ImageMean must be finite and ImageStd finite and positive.", nameof(options));
+        if (options.NmsThreshold is { } iou && !(iou >= 0 && iou <= 1))
+            throw new ArgumentException("NmsThreshold must be between 0 and 1, or null to keep overlapping boxes.", nameof(options));
         _engine = engine;
         Options = options;
         Network = new GroundingDinoNetwork<T>(engine, layers, configuration);
@@ -167,10 +172,10 @@ internal sealed class GroundingDinoDetector<T> : IGroundingDetector<T>
         if (image.Shape[0] != 1) throw new ArgumentException("Grounding reads one image at a time.", nameof(image));
         var prompt = GroundingDinoPrompt.Create(caption);
         var output = Evaluate(() => Network.Forward(Normalize(image), prompt.IdMatrix, prompt.Mask));
-        return prompt.Detections(output, 0, Options.ConfidenceThreshold, Options.TextThreshold);
+        return WithoutOverlaps(_engine, prompt.Detections(output, 0, Options.ConfidenceThreshold, Options.TextThreshold), d => d, Options.NmsThreshold);
     }
 
-    /// <summary>The <see cref="GroundingVLMOptions.MaxDetections"/> highest-scoring detections, in query order.</summary>
+    /// <summary>The <see cref="GroundingDetectorOptions.MaxDetections"/> highest-scoring detections, in query order.</summary>
     public List<GroundingDetection<T>> Strongest(IReadOnlyList<GroundingDetection<T>> detections)
         => Strongest(detections, Options.MaxDetections);
 
@@ -188,6 +193,26 @@ internal sealed class GroundingDinoDetector<T> : IGroundingDetector<T>
             .ThenByDescending(i => detections[i].Logit, order)
             .Take(maxDetections));
         return detections.Where((_, i) => keep.Contains(i)).ToList();
+    }
+
+    /// <summary>
+    /// The detections left by greedy non-maximum suppression over all of them (<c>torchvision.ops.nms</c>), in their order: the
+    /// weaker of two whose IoU exceeds <paramref name="threshold"/> is dropped. A null threshold keeps every detection.
+    /// </summary>
+    internal static List<TItem> WithoutOverlaps<TItem>(IEngine engine, List<TItem> found, Func<TItem, GroundingDetection<T>> region,
+        double? threshold)
+    {
+        if (threshold is not { } iou || found.Count < 2) return found;
+        var regions = found.Select(region).ToList();
+        var order = Comparer<T>.Default;
+        var rank = new int[found.Count];
+        int next = found.Count;
+        foreach (int i in Enumerable.Range(0, found.Count).OrderByDescending(i => regions[i].Score, order)
+            .ThenByDescending(i => regions[i].Logit, order))
+            rank[i] = next--;
+        var boxes = engine.TensorSlice(GroundingRows<T>.Boxes(regions), new[] { 0, 0 }, new[] { found.Count, 4 });
+        var kept = new HashSet<int>(engine.Nms(boxes, new Tensor<int>(rank, new[] { found.Count }).Cast<T>(), iou).ToArray());
+        return found.Where((_, i) => kept.Contains(i)).ToList();
     }
 
     /// <summary>The caption and its boxes as the network and the loss read them.</summary>

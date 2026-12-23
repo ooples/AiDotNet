@@ -139,7 +139,7 @@ public partial class DINOX<T> : GroundingDetectorBase<T>
         _options = options;
     }
 
-    private protected override IGroundingDetector<T> CreateDetector(List<LayerBase<T>> layers, GroundingVLMOptions options, int seed)
+    private protected override IGroundingDetector<T> CreateDetector(List<LayerBase<T>> layers, GroundingDetectorOptions options, int seed)
         => new DinoXDetector<T>(Engine, layers, (DINOXOptions)options, seed);
 
     private DinoXDetector<T> Prompted => (DinoXDetector<T>)Detector;

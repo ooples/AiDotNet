@@ -28,6 +28,8 @@ internal sealed class DinoXDetector<T> : IGroundingDetector<T>
             throw new ArgumentException("MaskLossPoints must be at least 1, and PointPromptRate between 0 and 1.", nameof(options));
         if (options.TrainingStage == DINOXTrainingStage.PromptTuning && options.CustomPrompts.Length == 0)
             throw new ArgumentException("Prompt tuning trains CustomPrompts: name at least one.", nameof(options));
+        if (options.NmsThreshold is { } iou && !(iou >= 0 && iou <= 1))
+            throw new ArgumentException("NmsThreshold must be between 0 and 1, or null to keep overlapping boxes.", nameof(options));
         _engine = engine;
         _options = options;
         _random = Tensors.Helpers.RandomHelper.CreateSeededRandom(seed + 3);
@@ -149,7 +151,7 @@ internal sealed class DinoXDetector<T> : IGroundingDetector<T>
     {
         RequireOne(image);
         var phrases = Phrases(caption);
-        return GroundingDinoDetector<T>.Evaluate(this, () => Read(Network.Detect(Network.Detector.ProjectImage(Normalize(image)), Tokens(phrases)), phrases)
+        return GroundingDinoDetector<T>.Evaluate(this, () => Apart(Read(Network.Detect(Network.Detector.ProjectImage(Normalize(image)), Tokens(phrases)), phrases))
             .Select(d => d.Region).ToList());
     }
 
@@ -163,7 +165,7 @@ internal sealed class DinoXDetector<T> : IGroundingDetector<T>
             var maps = Network.Detector.ProjectImage(Normalize(image), out var strideFour);
             var output = Network.Detect(maps, _engine.TensorConcatenate(prompts.Select(p => Token(p, maps)).ToArray(), 0));
             var order = Comparer<T>.Default;
-            var found = Read(output, prompts.Select(p => p.Name).ToList()).OrderByDescending(d => d.Region.Score, order)
+            var found = Apart(Read(output, prompts.Select(p => p.Name).ToList())).OrderByDescending(d => d.Region.Score, order)
                 .ThenByDescending(d => d.Region.Logit, order).Take(_options.MaxDetections).ToList();
             var result = found.Select(d => new DINOXDetection<T>(d.Region)).ToList();
             if (found.Count == 0 || outputs == DINOXOutputs.Boxes) return result;
@@ -212,6 +214,9 @@ internal sealed class DinoXDetector<T> : IGroundingDetector<T>
         return (_engine.TensorEmbeddingLookupFromFloatIndices(_engine.Reshape(queries, new[] { count, queries.Shape[2] }), rows),
             _engine.TensorEmbeddingLookupFromFloatIndices(_engine.Reshape(output.Boxes[^1], new[] { count, 4 }), rows));
     }
+
+    private List<(GroundingDetection<T> Region, int Query)> Apart(List<(GroundingDetection<T> Region, int Query)> found)
+        => GroundingDinoDetector<T>.WithoutOverlaps(_engine, found, d => d.Region, _options.NmsThreshold);
 
     // Every query whose best prompt scores above the threshold, named after that prompt, in query order.
     private List<(GroundingDetection<T> Region, int Query)> Read(GroundingDinoOutput<T> output, IReadOnlyList<string> names)

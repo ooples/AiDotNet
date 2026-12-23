@@ -44,8 +44,7 @@ public enum DINOXTrainingStage
 /// <para><b>For Beginners:</b> These options configure the DINOX model. The defaults build the full-size Edge model; smaller
 /// numbers build a smaller one. Set <see cref="Tokenizer"/> before describing objects in words.</para>
 /// </remarks>
-[DimensionDivisibility(nameof(TextHiddenSize), nameof(TextHeads))]
-public class DINOXOptions : GroundingVLMOptions
+public class DINOXOptions : GroundingDetectorOptions
 {
     private const string TRex2 = "T-Rex2 (Jiang et al. 2024), section 4.2, whose visual prompt encoder DINO-X adopts";
 
@@ -58,23 +57,13 @@ public class DINOXOptions : GroundingVLMOptions
     public DINOXOptions(DINOXOptions other)
         : base(other)
     {
-        ImageMean = (double[])other.ImageMean.Clone();
-        ImageStd = (double[])other.ImageStd.Clone();
         Variant = other.Variant;
         TrainingStage = other.TrainingStage;
         Tokenizer = other.Tokenizer;
-        NumQueryPositions = other.NumQueryPositions;
         BackboneDepths = (int[])other.BackboneDepths.Clone();
         BackboneHeadDim = other.BackboneHeadDim;
-        TextHiddenSize = other.TextHiddenSize;
-        TextLayers = other.TextLayers;
-        TextHeads = other.TextHeads;
-        TextIntermediateSize = other.TextIntermediateSize;
         TextProjectionSize = other.TextProjectionSize;
         MaxPhraseLength = other.MaxPhraseLength;
-        FeedForwardDim = other.FeedForwardDim;
-        NumSamplingPoints = other.NumSamplingPoints;
-        FusionDropPathRate = other.FusionDropPathRate;
         VisualPromptLayers = other.VisualPromptLayers;
         VisualPromptFeedForwardDim = other.VisualPromptFeedForwardDim;
         NumKeypointLayers = other.NumKeypointLayers;
@@ -95,20 +84,12 @@ public class DINOXOptions : GroundingVLMOptions
     public DINOXOptions()
     {
         VisionDim = 32;
-        DecoderDim = 256;
-        NumVisionLayers = 6;
-        NumDecoderLayers = 6;
-        NumHeads = 8;
         VocabSize = 49408;
-        MaxSequenceLength = 256;
-        DropoutRate = 0.0;
         ImageSize = 640;
-        ImageMean = [0.485, 0.456, 0.406];
-        ImageStd = [0.229, 0.224, 0.225];
-        MaxDetections = 900;
-        ConfidenceThreshold = 0.35;
-        LearningRate = 1e-4;
-        WeightDecay = 1e-4;
+        TextHiddenSize = 512;
+        TextLayers = 12;
+        TextHeads = 8;
+        TextIntermediateSize = 2048;
     }
 
     /// <summary>Gets or sets which model of the paper to build.</summary>
@@ -123,42 +104,17 @@ public class DINOXOptions : GroundingVLMOptions
     /// </summary>
     public ITokenizer? Tokenizer { get; set; }
 
-    /// <summary>Gets or sets the number of object queries the decoder refines (900, as in Grounding DINO).</summary>
-    public int NumQueryPositions { get; set; } = 900;
-
     /// <summary>Gets or sets the residual blocks of the EfficientViT stem and the blocks of each stage after its downsampling one (L2: 1, 2, 2, 8, 8).</summary>
     public int[] BackboneDepths { get; set; } = [1, 2, 2, 8, 8];
 
     /// <summary>Gets or sets the channels per head of the backbone's linear attention (32).</summary>
     public int BackboneHeadDim { get; set; } = 32;
 
-    /// <summary>Gets or sets the text encoder's width (512, CLIP-B's).</summary>
-    [PaperDefault(512, Source = TRex2 + ": CLIP-B is the text encoder")]
-    public int TextHiddenSize { get; set; } = 512;
-
-    /// <summary>Gets or sets the text encoder's layers (12).</summary>
-    public int TextLayers { get; set; } = 12;
-
-    /// <summary>Gets or sets the text encoder's attention heads (8).</summary>
-    public int TextHeads { get; set; } = 8;
-
-    /// <summary>Gets or sets the text encoder's feed-forward width (2048).</summary>
-    public int TextIntermediateSize { get; set; } = 2048;
-
     /// <summary>Gets or sets the width of CLIP's text embedding (512).</summary>
     public int TextProjectionSize { get; set; } = 512;
 
     /// <summary>Gets or sets the longest phrase in tokens, with its start and end (77, CLIP's); a longer one is cut.</summary>
     public int MaxPhraseLength { get; set; } = 77;
-
-    /// <summary>Gets or sets the feed-forward width of the enhancer, decoder and keypoint layers (2048, Grounding DINO's).</summary>
-    public int FeedForwardDim { get; set; } = 2048;
-
-    /// <summary>Gets or sets the deformable-attention sampling points per head and level (4, Grounding DINO's).</summary>
-    public int NumSamplingPoints { get; set; } = 4;
-
-    /// <summary>Gets or sets the stochastic depth rate of the vision-prompt fusion layers (0.1, Grounding DINO's).</summary>
-    public double FusionDropPathRate { get; set; } = 0.1;
 
     /// <summary>Gets or sets the visual prompt encoder's deformable cross-attention layers (3).</summary>
     [PaperDefault(3, Source = TRex2 + ": three layers of deformable cross-attention")]
@@ -187,7 +143,7 @@ public class DINOXOptions : GroundingVLMOptions
     public double PointPromptRate { get; set; } = 0.5;
 
     /// <summary>Gets or sets the learning rate of the image backbone and the text encoder (1e-5); the rest trains at
-    /// <see cref="GenerativeVLMOptions.LearningRate"/>.</summary>
+    /// <see cref="GroundingDetectorOptions.LearningRate"/>.</summary>
     [PaperDefault(1e-5, Source = TRex2 + ": learning rate 1e-5 for the backbone and text encoder and 1e-4 for all other modules")]
     public double PretrainedLearningRate { get; set; } = 1e-5;
 

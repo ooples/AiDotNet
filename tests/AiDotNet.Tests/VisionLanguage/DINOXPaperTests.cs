@@ -270,6 +270,21 @@ public class DINOXPaperTests
         Assert.All(Enumerable.Range(0, rows.Shape[0]), r => Assert.True(rows[r, 4] is 0.0 or 1.0));
     }
 
+    [Fact]
+    public void NmsThreshold_DropsTheWeakerOfTwoOverlappingBoxes_InTheirOrder()
+    {
+        var weak = new GroundingDetection<double>(0, 0, 0.5, 0.5, 0.4, "cat");
+        var apart = new GroundingDetection<double>(0.6, 0.6, 1, 1, 0.3, "dog");
+        var strong = new GroundingDetection<double>(0, 0, 0.5, 0.4, 0.9, "toy");   // IoU 0.8 with the first
+        var all = new List<GroundingDetection<double>> { weak, apart, strong };
+        List<GroundingDetection<double>> Left(double? threshold)
+            => GroundingDinoDetector<double>.WithoutOverlaps(AiDotNetEngine.Current, all, d => d, threshold);
+        Assert.Equal(all, Left(null));
+        Assert.Equal(all, Left(0.85));
+        Assert.Equal(new[] { apart, strong }, Left(0.75));
+        Assert.Throws<ArgumentException>(() => new GroundingDINO<double>(Architecture(), new GroundingDINOOptions { NmsThreshold = 1.5 }));
+    }
+
     [Fact(Timeout = 600000)]
     public async Task WhatIsMissing_IsSaidClearly()
     {

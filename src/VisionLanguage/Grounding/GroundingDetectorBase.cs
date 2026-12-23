@@ -17,7 +17,7 @@ namespace AiDotNet.VisionLanguage.Grounding;
 public abstract partial class GroundingDetectorBase<T> : VisionLanguageModelBase<T>, IVisualGroundingModel<T>, IGroundingTrainable<T>,
     ISampleObjectiveModel<T, GroundingSample<T>>
 {
-    private readonly GroundingVLMOptions _detectorOptions;
+    private readonly GroundingDetectorOptions _detectorOptions;
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
     private bool _disposed;
     private IGroundingDetector<T>? _detector;
@@ -31,12 +31,12 @@ public abstract partial class GroundingDetectorBase<T> : VisionLanguageModelBase
         : throw new InvalidOperationException("This model runs another detector.");
 
     /// <summary>Builds the detector and its layers. It runs inside this class's constructor, before a derived class's.</summary>
-    private protected virtual IGroundingDetector<T> CreateDetector(List<LayerBase<T>> layers, GroundingVLMOptions options, int seed)
+    private protected virtual IGroundingDetector<T> CreateDetector(List<LayerBase<T>> layers, GroundingDetectorOptions options, int seed)
         => new GroundingDinoDetector<T>(Engine, layers, (IGroundingDetectorOptions)options, seed);
 
     private protected TResult Evaluate<TResult>(Func<TResult> run) => GroundingDinoDetector<T>.Evaluate(Detector, run);
 
-    private protected GroundingDetectorBase(NeuralNetworkArchitecture<T> architecture, GroundingVLMOptions options,
+    private protected GroundingDetectorBase(NeuralNetworkArchitecture<T> architecture, GroundingDetectorOptions options,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer)
         : base(architecture)
     {
@@ -120,7 +120,7 @@ public abstract partial class GroundingDetectorBase<T> : VisionLanguageModelBase
 
     /// <summary>
     /// The regions the caption's phrases name (the official <c>predict</c>): each query whose best token probability
-    /// exceeds the box threshold (<see cref="GroundingVLMOptions.ConfidenceThreshold"/>), with that probability, its box
+    /// exceeds the box threshold (<see cref="GroundingDetectorOptions.ConfidenceThreshold"/>), with that probability, its box
     /// as fractions of the image, and the words whose tokens exceed the text threshold.
     /// </summary>
     /// <param name="image">One RGB image <c>[3, H, W]</c> with values in 0..1.</param>

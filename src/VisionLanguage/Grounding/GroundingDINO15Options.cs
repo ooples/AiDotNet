@@ -29,77 +29,34 @@ public enum GroundingDINO15Variant
 /// <para><b>For Beginners:</b> These options configure the GroundingDINO15 model. The defaults build the full-size Edge
 /// model; smaller numbers build a smaller one.</para>
 /// </remarks>
-[AiDotNet.Attributes.DimensionDivisibility(nameof(TextHiddenSize), nameof(TextHeads))]
-public class GroundingDINO15Options : GroundingVLMOptions, IGroundingDetectorOptions
+public class GroundingDINO15Options : GroundingDetectorOptions, IGroundingDetectorOptions
 {
     /// <summary>Initializes a new instance by copying from another instance.</summary>
     /// <param name="other">The options instance to copy from.</param>
     /// <exception cref="ArgumentNullException">Thrown when other is null.</exception>
     public GroundingDINO15Options(GroundingDINO15Options other)
+        : base(other)
     {
-        if (other == null)
-            throw new ArgumentNullException(nameof(other));
-
-        Seed = other.Seed;
-        ImageSize = other.ImageSize;
-        VisionDim = other.VisionDim;
-        DecoderDim = other.DecoderDim;
-        NumVisionLayers = other.NumVisionLayers;
-        NumDecoderLayers = other.NumDecoderLayers;
-        NumHeads = other.NumHeads;
-        VocabSize = other.VocabSize;
-        MaxSequenceLength = other.MaxSequenceLength;
-        MaxGenerationLength = other.MaxGenerationLength;
-        DropoutRate = other.DropoutRate;
-        ArchitectureType = other.ArchitectureType;
-        ImageMean = (double[])other.ImageMean.Clone();
-        ImageStd = (double[])other.ImageStd.Clone();
-        ModelPath = other.ModelPath;
-        OnnxOptions = other.OnnxOptions;
-        LearningRate = other.LearningRate;
-        WeightDecay = other.WeightDecay;
-        MaxDetections = other.MaxDetections;
-        ConfidenceThreshold = other.ConfidenceThreshold;
-        NmsThreshold = other.NmsThreshold;
-        BoxDimension = other.BoxDimension;
         Variant = other.Variant;
-        NumQueryPositions = other.NumQueryPositions;
         TextThreshold = other.TextThreshold;
         BackboneDepths = (int[])other.BackboneDepths.Clone();
         BackboneHeadDim = other.BackboneHeadDim;
-        TextHiddenSize = other.TextHiddenSize;
-        TextLayers = other.TextLayers;
-        TextHeads = other.TextHeads;
-        TextIntermediateSize = other.TextIntermediateSize;
-        FeedForwardDim = other.FeedForwardDim;
-        NumSamplingPoints = other.NumSamplingPoints;
-        FusionDropPathRate = other.FusionDropPathRate;
     }
 
     /// <summary>Initializes a new instance with default values.</summary>
     public GroundingDINO15Options()
     {
         VisionDim = 32;
-        DecoderDim = 256;
-        NumVisionLayers = 6;
-        NumDecoderLayers = 6;
-        NumHeads = 8;
         VocabSize = 30522;
-        MaxSequenceLength = 256;
-        DropoutRate = 0.0;
         ImageSize = 640;
-        ImageMean = [0.485, 0.456, 0.406];
-        ImageStd = [0.229, 0.224, 0.225];
-        MaxDetections = 900;
-        ConfidenceThreshold = 0.35;
-        WeightDecay = 1e-4;
+        TextHiddenSize = 768;
+        TextLayers = 12;
+        TextHeads = 12;
+        TextIntermediateSize = 3072;
     }
 
     /// <summary>Gets or sets which model of the paper to build.</summary>
     public GroundingDINO15Variant Variant { get; set; } = GroundingDINO15Variant.Edge;
-
-    /// <summary>Gets or sets the number of object queries the decoder refines (900, as in Grounding DINO).</summary>
-    public int NumQueryPositions { get; set; } = 900;
 
     /// <summary>Gets or sets the token probability above which a token joins a detection's phrase (0.25, Grounding DINO's).</summary>
     public double TextThreshold { get; set; } = 0.25;
@@ -109,27 +66,6 @@ public class GroundingDINO15Options : GroundingVLMOptions, IGroundingDetectorOpt
 
     /// <summary>Gets or sets the channels per head of the backbone's linear attention (32).</summary>
     public int BackboneHeadDim { get; set; } = 32;
-
-    /// <summary>Gets or sets the BERT width (768).</summary>
-    public int TextHiddenSize { get; set; } = 768;
-
-    /// <summary>Gets or sets the BERT layers (12).</summary>
-    public int TextLayers { get; set; } = 12;
-
-    /// <summary>Gets or sets the BERT attention heads (12).</summary>
-    public int TextHeads { get; set; } = 12;
-
-    /// <summary>Gets or sets the BERT feed-forward width (3072).</summary>
-    public int TextIntermediateSize { get; set; } = 3072;
-
-    /// <summary>Gets or sets the feed-forward width of the feature enhancer and decoder layers (2048, Grounding DINO's).</summary>
-    public int FeedForwardDim { get; set; } = 2048;
-
-    /// <summary>Gets or sets the decoder's deformable-attention sampling points per head and level (4, Grounding DINO's).</summary>
-    public int NumSamplingPoints { get; set; } = 4;
-
-    /// <summary>Gets or sets the stochastic depth rate of the vision-text fusion layers (0.1, Grounding DINO's).</summary>
-    public double FusionDropPathRate { get; set; } = 0.1;
 
     /// <summary>The network these options describe.</summary>
     GroundingDinoConfiguration IGroundingDetectorOptions.NetworkConfiguration => Variant == GroundingDINO15Variant.Edge
