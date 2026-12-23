@@ -169,6 +169,8 @@ internal static class OptionSensitivityFixtureSetup
             : network is AiDotNet.Audio.Speaker.CAMPlusPlus<T> && option is "FrameShiftMilliseconds" or "FrameLengthMilliseconds" ? "cam-audio-frontend"
             : network is AiDotNet.VisionLanguage.Grounding.GLaMM<T> && option == "RegionGroupNormGroups" ? "glamm-region-conversation"
             : network is AiDotNet.VisionLanguage.Grounding.GLaMM<T> && option == "TokenizerPieces" ? "glamm-unloaded-tokenizer"
+            : network is AiDotNet.VisionLanguage.ThreeD.PointLLM<T> && option == "VocabSize" ? "pointllm-unloaded-tokenizer"
+            : network is AiDotNet.VisionLanguage.ThreeD.PointLLM<T> && option == "MaxGenerationLength" ? "pointllm-answer"
             : network is AiDotNet.TextToSpeech.Latest.IndexTTS2<T> && option is "EmotionGroupSizes" or "EmotionMode" ? "index-emotion-table"
             : network is AiDotNet.TextToSpeech.Latest.IndexTTS2<T> && option == "LatentFusionProbability" ? "index-latent-fusion"
             : network is AiDotNet.TextToSpeech.Latest.IndexTTS2<T> && IsIndexFlowOption(option) ? "index-semantic-to-mel"
@@ -1226,7 +1228,7 @@ internal static class OptionSensitivityFixtureSetup
             return OptionSensitivityHarness.Combine(fingerprint,
                 OptionSensitivityHarness.Fingerprint(codes.Cast<int>().Select(code => (double)code)));
         }
-        if (network is AiDotNet.VisionLanguage.Grounding.GroundingDINO<T> groundingDino && option == "TextThreshold")
+        if (network is AiDotNet.VisionLanguage.Grounding.GroundingDetectorBase<T> groundingDino && option == "TextThreshold")
         {
             // TextThreshold picks the caption words that label a detection, inside Ground; Predict returns the image
             // tokens and never thresholds. PrepareOptions drops the box threshold so every query is a detection.
@@ -1461,6 +1463,13 @@ internal static class OptionSensitivityFixtureSetup
                 System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.Invoke(e3, new object[] { waveform })!;
             return OptionSensitivityHarness.Combine(fingerprint,
                 OptionSensitivityHarness.Fingerprint(trimmed.Select(value => ops.ToDouble(value))));
+        }
+        if (network is AiDotNet.VisionLanguage.ThreeD.PointLLM<T> pointLlm && option == "MaxGenerationLength")
+        {
+            // Predict encodes the cloud; the length limit acts on the written answer.
+            var ops = AiDotNet.Tensors.Helpers.MathHelper.GetNumericOperations<T>();
+            var answer = pointLlm.GenerateFrom3D(input, "What is this?").Select(ops.ToDouble).ToList();
+            return OptionSensitivityHarness.Combine(fingerprint, OptionSensitivityHarness.Fingerprint(answer.Append(answer.Count)));
         }
         if (network is not AiDotNet.VisionLanguage.Grounding.GLaMM<T> glamm || option != "RegionGroupNormGroups")
         {
@@ -2145,6 +2154,8 @@ internal static class OptionSensitivityFixtureSetup
         // probe's training steps so the scheduled rate is the one a step actually uses.
         if (options is AiDotNet.VisionLanguage.Grounding.GroundingDINOOptions grounding && option == "TextThreshold")
             grounding.ConfidenceThreshold = 0.0;
+        if (options is AiDotNet.VisionLanguage.Grounding.GroundingDINO15Options grounding15 && option == "TextThreshold")
+            grounding15.ConfidenceThreshold = 0.0;
         if (options is AiDotNet.Video.Options.VFITOptions vfit && option == "LearningRateSteps")
             vfit.LearningRateMilestones = new[] { 1, 2, 3, 4, 5 };
         if (options is AiDotNet.Video.Options.XVFIOptions xvfi && option == "LearningRateDecay")
@@ -2762,6 +2773,8 @@ internal static class OptionSensitivityFixtureSetup
             dgcnn.UseDropout = true;
             dgcnn.DropoutRate = 0.5;
         }
+        if (options is AiDotNet.VisionLanguage.ThreeD.PointLLMOptions pointLlm && option == "VocabSize")
+            pointLlm.Tokenizer = null; // It fixes the vocabulary size, and the network can be built without it.
         if (options is AiDotNet.VisionLanguage.Grounding.GLaMMOptions glamm && option == "TokenizerPieces")
         {
             glamm.TokenizerModel = null;

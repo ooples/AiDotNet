@@ -119,6 +119,10 @@ namespace AiDotNet.Tokenization.HuggingFace
                         TrimOffsets = true
                     };
                 }
+                else if (tokenizerClass.Contains("clip"))
+                {
+                    return LoadClipTokenizer(vocabPath, mergesPath, decoderAddedTokens);
+                }
 
                 return LoadBpeTokenizer(
                     files,
@@ -159,6 +163,30 @@ namespace AiDotNet.Tokenization.HuggingFace
         }
 
         /// <summary>
+        /// Loads CLIP's tokenizer from its vocab.json and merges.txt, as Hugging Face's <c>CLIPTokenizer</c> builds it:
+        /// lower-cased text in Unicode form C, byte-level BPE whose words end in <c>&lt;/w&gt;</c>, and the start and end
+        /// tokens around the sequence. A vocabulary without that marker is read as plain BPE.
+        /// </summary>
+        internal static BpeTokenizer LoadClipTokenizer(
+            string vocabPath, string mergesPath, List<(int Id, string Content, bool Special)>? addedTokens = null)
+        {
+            var specialTokens = SpecialTokens.Clip();
+            var pipeline = new BpePipelineOptions
+            {
+                Normalizers = new TextNormalizerStep[]
+                {
+                    new UnicodeNormalizer(System.Text.NormalizationForm.FormC),
+                    new ReplaceNormalizer(new Regex(@"\s+", RegexOptions.CultureInvariant, PipelineRegexTimeout), " "),
+                    new LowercaseNormalizer(),
+                },
+                EndOfWordSuffix = "</w>",
+                PostProcessorPrefix = new[] { specialTokens.BosToken },
+                PostProcessorSuffix = new[] { specialTokens.EosToken },
+            };
+            return LoadBpeTokenizer(vocabPath, mergesPath, specialTokens, "clip", false, addedTokens, pipeline, ClipTokenizerFactory.ClipPattern);
+        }
+
+        /// <summary>
         /// Loads a BPE tokenizer from HuggingFace format.
         /// </summary>
         private static BpeTokenizer LoadBpeTokenizer(
@@ -168,7 +196,8 @@ namespace AiDotNet.Tokenization.HuggingFace
             string tokenizerClass = "",
             bool addBosToken = false,
             List<(int Id, string Content, bool Special)>? addedTokens = null,
-            BpePipelineOptions? pipeline = null)
+            BpePipelineOptions? pipeline = null,
+            string? pattern = null)
         {
             if (!files.Exists(vocabFile))
                 throw new FileNotFoundException($"Vocabulary file not found: {files.Describe(vocabFile)}");
@@ -181,6 +210,13 @@ namespace AiDotNet.Tokenization.HuggingFace
 
             if (vocabDict == null)
                 throw new InvalidOperationException("Failed to parse vocabulary");
+
+            // A vocabulary of the user's own without the end-of-word marker is plain BPE over CLIP's word pattern.
+            if (pipeline is { EndOfWordSuffix.Length: > 0 } && !vocabDict.Keys.Any(k => k.EndsWith(pipeline.EndOfWordSuffix, StringComparison.Ordinal)))
+            {
+                pipeline = null;
+                tokenizerClass = string.Empty;
+            }
 
             var specialTokenStrings = new HashSet<string>(StringComparer.Ordinal);
             if (addedTokens != null)
@@ -214,7 +250,8 @@ namespace AiDotNet.Tokenization.HuggingFace
 
             foreach (var line in mergeLines)
             {
-                if (string.IsNullOrWhiteSpace(line) || line.StartsWith("#", StringComparison.Ordinal))
+                // Only the header is a comment: "# #" is a merge.
+                if (string.IsNullOrWhiteSpace(line) || line.StartsWith("#version", StringComparison.Ordinal))
                     continue;
 
                 int spaceIdx = line.IndexOf(' ');
@@ -229,18 +266,19 @@ namespace AiDotNet.Tokenization.HuggingFace
                 || tokenizerClass.Contains("bart")
                 || tokenizerClass.Contains("qwen")
                 || tokenizerClass.Contains("llama")
+                || tokenizerClass.Contains("clip")
                 || vocabDict.Keys.Any(k => k.IndexOf('\u0120') >= 0);
 
             if (pipeline is not null)
             {
-                return new BpeTokenizer(vocabulary, merges, specialTokens, null, byteLevel, specialTokenStrings, pipeline);
+                return new BpeTokenizer(vocabulary, merges, specialTokens, pattern, byteLevel, specialTokenStrings, pipeline);
             }
 
             return new BpeTokenizer(
                 vocabulary,
                 merges,
                 specialTokens,
-                pattern: null,
+                pattern: pattern,
                 byteLevel: byteLevel,
                 specialTokenStrings: specialTokenStrings,
                 addBosToken: addBosToken,
@@ -724,6 +762,7 @@ namespace AiDotNet.Tokenization.HuggingFace
                 PreTokenization = preTokenization,
                 MetaspaceReplacement = metaspaceReplacement,
                 ByteFallback = model["byte_fallback"]?.Type == JTokenType.Boolean && (model["byte_fallback"]?.Value<bool>() ?? false),
+                EndOfWordSuffix = model["end_of_word_suffix"]?.Type == JTokenType.String ? model["end_of_word_suffix"]?.Value<string>() ?? string.Empty : string.Empty,
                 FuseUnknown = model["fuse_unk"]?.Type == JTokenType.Boolean && (model["fuse_unk"]?.Value<bool>() ?? false),
                 Decoders = decoders,
                 PostProcessorPrefix = prefix,
