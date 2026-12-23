@@ -754,16 +754,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         var numOps = MathHelper.GetNumericOperations<T>();
         var priorPrecision = numOps.FromDouble(options.LaplacePriorPrecision);
 
-        Vector<T> fisherDiagonal;
-        try
-        {
-            fisherDiagonal = EmpiricalFisherDiagonal(InterfaceGuard.GradientComputable(model), input, target);
-        }
-        catch (Exception ex)
-        {
-            System.Diagnostics.Debug.WriteLine($"Warning: Laplace posterior fitting skipped because gradients could not be computed. Error: {ex.Message}");
-            return;
-        }
+        var fisherDiagonal = EmpiricalFisherDiagonal(InterfaceGuard.GradientComputable(model), input, target);
 
         // Diagonal Laplace (Daxberger et al. 2021): precision = prior precision + sum_i g_i^2, variance = 1 / precision.
         var engine = AiDotNetEngine.Current;
@@ -796,16 +787,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         var numOps = MathHelper.GetNumericOperations<T>();
         var priorPrecision = numOps.FromDouble(options.LaplacePriorPrecision);
 
-        Vector<T> fisherDiagonal;
-        try
-        {
-            fisherDiagonal = EmpiricalFisherDiagonal(InterfaceGuard.GradientComputable(model), input, target);
-        }
-        catch (Exception ex)
-        {
-            System.Diagnostics.Debug.WriteLine($"Warning: Laplace posterior fitting skipped because gradients could not be computed. Error: {ex.Message}");
-            return;
-        }
+        var fisherDiagonal = EmpiricalFisherDiagonal(InterfaceGuard.GradientComputable(model), input, target);
 
         // Diagonal Laplace (Daxberger et al. 2021): precision = prior precision + sum_i g_i^2, variance = 1 / precision.
         var engine = AiDotNetEngine.Current;
@@ -835,16 +817,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             return;
         }
 
-        IFullModel<T, TInput, TOutput> swagModel;
-        try
-        {
-            swagModel = model.Clone();
-        }
-        catch (Exception ex)
-        {
-            System.Diagnostics.Debug.WriteLine($"Warning: SWAG posterior fitting skipped because model cloning failed. Error: {ex.Message}");
-            return;
-        }
+        var swagModel = model.Clone();
 
         var numOps = MathHelper.GetNumericOperations<T>();
         var lr = numOps.FromDouble(options.SwagLearningRate);
@@ -859,16 +832,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
         for (int step = 0; step < steps; step++)
         {
-            Vector<T> gradients;
-            try
-            {
-                gradients = InterfaceGuard.GradientComputable(swagModel).ComputeGradients(input, target, lossFunction: null);
-            }
-            catch (Exception ex)
-            {
-                System.Diagnostics.Debug.WriteLine($"Warning: SWAG posterior fitting skipped because gradients could not be computed. Error: {ex.Message}");
-                return;
-            }
+            var gradients = InterfaceGuard.GradientComputable(swagModel).ComputeGradients(input, target, lossFunction: null);
 
             InterfaceGuard.GradientComputable(swagModel).ApplyGradients(gradients, lr);
 
@@ -938,16 +902,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             return;
         }
 
-        IFullModel<T, TInput, TOutput> swagModel;
-        try
-        {
-            swagModel = model.Clone();
-        }
-        catch (Exception ex)
-        {
-            System.Diagnostics.Debug.WriteLine($"Warning: SWAG posterior fitting skipped because model cloning failed. Error: {ex.Message}");
-            return;
-        }
+        var swagModel = model.Clone();
 
         var numOps = MathHelper.GetNumericOperations<T>();
         var lr = numOps.FromDouble(options.SwagLearningRate);
@@ -962,16 +917,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
         for (int step = 0; step < steps; step++)
         {
-            Vector<T> gradients;
-            try
-            {
-                gradients = InterfaceGuard.GradientComputable(swagModel).ComputeGradients(input, target, lossFunction: null);
-            }
-            catch (Exception ex)
-            {
-                System.Diagnostics.Debug.WriteLine($"Warning: SWAG posterior fitting skipped because gradients could not be computed. Error: {ex.Message}");
-                return;
-            }
+            var gradients = InterfaceGuard.GradientComputable(swagModel).ComputeGradients(input, target, lossFunction: null);
 
             InterfaceGuard.GradientComputable(swagModel).ApplyGradients(gradients, lr);
 
