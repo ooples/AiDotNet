@@ -201,13 +201,12 @@ public partial class GR00TN1<T> : VisionLanguageModelBase<T>, IVisionLanguageAct
     }
 
     /// <inheritdoc />
+    /// <exception cref="NotSupportedException">In native mode, because this model's published language model is not
+    /// implemented; in ONNX mode when a prompt is given, because the graph receives only the image.</exception>
     public Tensor<T> GenerateFromImage(Tensor<T> image, string? prompt = null)
     {
         ThrowIfDisposed();
-        var preprocessed = PreprocessImage(image);
-        if (IsOnnxMode && OnnxModel is not null)
-            return OnnxModel.Run(preprocessed);
-        return System2Forward(preprocessed, prompt ?? string.Empty);
+        return RunAnswerGraph(image, prompt);
     }
 
     /// <summary>

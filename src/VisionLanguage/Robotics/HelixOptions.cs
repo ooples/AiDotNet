@@ -40,7 +40,6 @@ public class HelixOptions : VisionLanguageActionOptions
         ActionDimension = other.ActionDimension;
         LanguageModelName = other.LanguageModelName;
         PredictionHorizon = other.PredictionHorizon;
-        ObservationHistory = other.ObservationHistory;
         NumJoints = other.NumJoints;
         System2LatentDim = other.System2LatentDim;
         System1HiddenDim = other.System1HiddenDim;
