@@ -519,6 +519,16 @@ virtual AiDotNet.Classification.MultiLabel.MultiLabelClassifierBase<T>.SetParame
 virtual AiDotNet.Clustering.Base.ClusteringBase<T>.GetParameterChunks() -> System.Collections.Generic.IEnumerable<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
 virtual AiDotNet.Clustering.Base.ClusteringBase<T>.GetParameterStateChunks() -> System.Collections.Generic.IEnumerable<AiDotNet.Models.Parameters.ParameterChunk<T>!>!
 virtual AiDotNet.Clustering.Base.ClusteringBase<T>.SetParameterChunks(System.Collections.Generic.IEnumerable<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! chunks) -> void
+AiDotNet.Clustering.Evaluation.BCSS<T>.HigherIsBetter.get -> bool
+AiDotNet.Clustering.Evaluation.CalinskiHarabaszIndex<T>.HigherIsBetter.get -> bool
+AiDotNet.Clustering.Evaluation.DaviesBouldinIndex<T>.HigherIsBetter.get -> bool
+AiDotNet.Clustering.Evaluation.IClusterMetric<T>.HigherIsBetter.get -> bool
+AiDotNet.Clustering.Evaluation.SilhouetteScore<T>.HigherIsBetter.get -> bool
+AiDotNet.Clustering.Evaluation.WCSS<T>.HigherIsBetter.get -> bool
+AiDotNet.Clustering.AutoML.GridSearchCVResult<T>.Warnings.get -> System.Collections.Generic.List<string!>!
+AiDotNet.Clustering.AutoML.GridSearchCVResult<T>.Warnings.set -> void
+AiDotNet.Clustering.AutoML.GridSearchResult<T>.Warnings.get -> System.Collections.Generic.List<string!>!
+AiDotNet.Clustering.AutoML.GridSearchResult<T>.Warnings.set -> void
 virtual AiDotNet.Diffusion.DiffusionModelBase<T>.GetParameterStateChunks() -> System.Collections.Generic.IEnumerable<AiDotNet.Models.Parameters.ParameterChunk<T>!>!
 virtual AiDotNet.Diffusion.VAE.VAEModelBase<T>.GetParameterStateChunks() -> System.Collections.Generic.IEnumerable<AiDotNet.Models.Parameters.ParameterChunk<T>!>!
 virtual AiDotNet.Models.ModelBase<T, TInput, TOutput>.SetParameterChunks(System.Collections.Generic.IEnumerable<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! chunks) -> void
@@ -30280,3 +30290,17 @@ AiDotNet.Models.Options.OptimizationAlgorithmOptions<T, TInput, TOutput>.EarlySt
 *REMOVED*AiDotNet.Models.Options.KnowledgeDistillationOptions<T, TInput, TOutput>.TeacherModelType.set -> void
 *REMOVED*AiDotNet.Models.Options.OptimizationAlgorithmOptions<T, TInput, TOutput>.BadFitPatience.get -> int
 *REMOVED*AiDotNet.Models.Options.OptimizationAlgorithmOptions<T, TInput, TOutput>.BadFitPatience.set -> void
+*REMOVED*AiDotNet.Preprocessing.DimensionalityReduction.PCA<T>.PCA(int? nComponents = null, double? varianceRatio = null, bool whiten = false, int[]? columnIndices = null) -> void
+AiDotNet.Preprocessing.DimensionalityReduction.PCA<T>.PCA(int? nComponents = null, double? varianceRatio = null, bool whiten = false, AiDotNet.Preprocessing.DimensionalityReduction.PCASolver solver = AiDotNet.Preprocessing.DimensionalityReduction.PCASolver.Auto, int? seed = null) -> void
+AiDotNet.Preprocessing.DimensionalityReduction.PCA<T>.GetCovariance() -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>!
+AiDotNet.Preprocessing.DimensionalityReduction.PCA<T>.GetPrecision() -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>!
+AiDotNet.Preprocessing.DimensionalityReduction.PCA<T>.NoiseVariance.get -> T
+AiDotNet.Preprocessing.DimensionalityReduction.PCA<T>.Score(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! data) -> T
+AiDotNet.Preprocessing.DimensionalityReduction.PCA<T>.ScoreSamples(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! data) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+AiDotNet.Preprocessing.DimensionalityReduction.PCA<T>.Seed.get -> int?
+AiDotNet.Preprocessing.DimensionalityReduction.PCA<T>.Solver.get -> AiDotNet.Preprocessing.DimensionalityReduction.PCASolver
+AiDotNet.Preprocessing.DimensionalityReduction.PCASolver
+AiDotNet.Preprocessing.DimensionalityReduction.PCASolver.Auto = 0 -> AiDotNet.Preprocessing.DimensionalityReduction.PCASolver
+AiDotNet.Preprocessing.DimensionalityReduction.PCASolver.CovarianceEigen = 2 -> AiDotNet.Preprocessing.DimensionalityReduction.PCASolver
+AiDotNet.Preprocessing.DimensionalityReduction.PCASolver.Full = 1 -> AiDotNet.Preprocessing.DimensionalityReduction.PCASolver
+AiDotNet.Preprocessing.DimensionalityReduction.PCASolver.Randomized = 3 -> AiDotNet.Preprocessing.DimensionalityReduction.PCASolver
