@@ -157,6 +157,8 @@ internal sealed class TextEncoderReference : IDisposable
         var expectedWeights = Parameters(create(Checkpoint("updated")));
         Assert.Equal(Required<JObject>(Case, "gradients").Count, parameters.Count);
         Assert.Equal(parameters.Count, expectedGradients.Count);
+        // The Python reference records gradients in eval() mode. T5's published dropout is otherwise active on the tape.
+        model.SetTrainingMode(false);
         using (var tape = new GradientTape<double>())
         {
             var loss = Loss();
