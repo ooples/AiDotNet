@@ -33,9 +33,14 @@ internal sealed class GlammTokenizer
 
     private readonly SentencePieceModel _model;
     private readonly string[] _special;
+    private readonly string[] _added;
 
-    public GlammTokenizer(SentencePieceModel model)
+    /// <summary>Wraps Vicuna's SentencePiece model.</summary>
+    /// <param name="model">The model.</param>
+    /// <param name="addedTokens">The tokens a chat model adds after the model's pieces, in order; GLaMM's when null.</param>
+    public GlammTokenizer(SentencePieceModel model, string[]? addedTokens = null)
     {
+        _added = addedTokens ?? AddedTokens;
         if (!model.IsBpe) throw new ArgumentException("GLaMM reads Vicuna's BPE SentencePiece model.", nameof(model));
         _model = model;
         BosId = model.BosId;
@@ -44,7 +49,7 @@ internal sealed class GlammTokenizer
     }
 
     /// <summary>The SentencePiece vocabulary plus the added tokens.</summary>
-    public int VocabularySize => _model.Count + AddedTokens.Length;
+    public int VocabularySize => _model.Count + _added.Length;
 
     public int BosId { get; }
 
@@ -55,7 +60,7 @@ internal sealed class GlammTokenizer
 
     public int IdOf(string addedToken)
     {
-        int index = Array.IndexOf(AddedTokens, addedToken);
+        int index = Array.IndexOf(_added, addedToken);
         if (index < 0) throw new ArgumentException($"{addedToken} is not an added token.", nameof(addedToken));
         return _model.Count + index;
     }
@@ -72,9 +77,9 @@ internal sealed class GlammTokenizer
     /// The llava_v1 conversation (SeparatorStyle.TWO): the system prompt, then per turn " USER: question ASSISTANT: answer"
     /// closed by &lt;/s&gt;; a turn without an answer ends with "ASSISTANT:" for generation.
     /// </summary>
-    public static string Conversation(IReadOnlyList<(string User, string? Assistant)> turns)
+    public static string Conversation(IReadOnlyList<(string User, string? Assistant)> turns, string systemPrompt = SystemPrompt)
     {
-        var sb = new System.Text.StringBuilder(SystemPrompt).Append(' ');
+        var sb = new System.Text.StringBuilder(systemPrompt).Append(' ');
         foreach (var (user, assistant) in turns)
         {
             sb.Append("USER: ").Append(user).Append(' ');
@@ -174,7 +179,7 @@ internal sealed class GlammTokenizer
             if (id >= _model.Count && id < VocabularySize)
             {
                 Flush();
-                texts.Add(AddedTokens[id - _model.Count]);
+                texts.Add(_added[id - _model.Count]);
             }
             else if (id >= 0 && id < _model.Count) run.Add(id);
         }
@@ -217,7 +222,7 @@ internal sealed class GlammTokenizer
         {
             string? match = null;
             bool added = false;
-            foreach (var token in AddedTokens)
+            foreach (var token in _added)
                 if (string.CompareOrdinal(text, i, token, 0, token.Length) == 0 && (match is null || token.Length > match.Length)) { match = token; added = true; }
             foreach (var token in _special)
                 if (string.CompareOrdinal(text, i, token, 0, token.Length) == 0 && (match is null || token.Length > match.Length)) { match = token; added = false; }

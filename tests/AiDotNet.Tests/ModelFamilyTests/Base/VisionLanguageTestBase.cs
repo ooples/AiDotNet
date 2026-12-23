@@ -54,9 +54,31 @@ public abstract class VisionLanguageTestBase<T> : NeuralNetworkModelTestBase<T>
             null, new[] { mask });
     }
 
-    /// <summary>A grounding model trains on grounded phrases; every invariant's step goes through its typed entry point.</summary>
+    /// <summary>
+    /// Synthetic conversation for a chat model that sees (<see cref="AiDotNet.VisionLanguage.VisualConversation{T}"/>): one question
+    /// about the input, answered with four words the target's first values (through tanh) pick, so a different target asks for
+    /// a different answer.
+    /// </summary>
+    protected static AiDotNet.VisionLanguage.VisualConversation<T> VisualConversationSupervision(Tensor<T> input, Tensor<T> target)
+    {
+        var ops = MathHelper.GetNumericOperations<T>();
+        var words = new[] { "dog", "cat", "couch", "lake", "bridge", "boat", "window", "horse" };
+        string Word(int i) => target.Length == 0 ? words[0]
+            : words[Math.Min(words.Length - 1, (int)(words.Length * (0.5 + 0.5 * Math.Tanh(ops.ToDouble(target[i % target.Length])))))];
+        return new AiDotNet.VisionLanguage.VisualConversation<T>(input, new[]
+        {
+            new AiDotNet.VisionLanguage.VisualConversationTurn("What is this?", string.Join(" ", Enumerable.Range(0, 4).Select(Word)) + "."),
+        });
+    }
+
+    /// <summary>A grounding model trains on grounded phrases, a chat model on a conversation; every invariant's step goes through its typed entry point.</summary>
     protected override void TrainOn(INeuralNetworkModel<T> network, Tensor<T> input, Tensor<T> target)
     {
+        if (network is ISampleObjectiveModel<T, AiDotNet.VisionLanguage.VisualConversation<T>> chat)
+        {
+            chat.Train(VisualConversationSupervision(input, target));
+            return;
+        }
         if (network is AiDotNet.VisionLanguage.Interfaces.IGroundedConversationTrainable<T> conversation)
         {
             conversation.TrainConversation(ConversationSupervision(input, target));
@@ -74,6 +96,8 @@ public abstract class VisionLanguageTestBase<T> : NeuralNetworkModelTestBase<T>
     /// <summary>A grounding model is measured on the loss it trains, with the same synthetic supervision.</summary>
     protected override double MeasureLoss(INeuralNetworkModel<T> network, Tensor<T> input, Tensor<T> output, Tensor<T> target)
     {
+        if (network is ISampleObjectiveModel<T, AiDotNet.VisionLanguage.VisualConversation<T>> chat)
+            return ConvertToDouble(chat.EvaluateTrainingObjective(VisualConversationSupervision(input, target)));
         if (network is AiDotNet.VisionLanguage.Interfaces.IGroundedConversationTrainable<T> conversation)
             return ConvertToDouble(conversation.EvaluateConversationLoss(ConversationSupervision(input, target)));
         if (network is AiDotNet.VisionLanguage.Interfaces.IGroundingTrainable<T> grounding)
@@ -87,6 +111,11 @@ public abstract class VisionLanguageTestBase<T> : NeuralNetworkModelTestBase<T>
     /// <inheritdoc />
     protected override void RunRecalibrationPass(AiDotNet.NeuralNetworks.NeuralNetworkBase<T> network, Tensor<T> input, Tensor<T>? target)
     {
+        if (target is not null && network is ISampleObjectiveModel<T, AiDotNet.VisionLanguage.VisualConversation<T>> chat)
+        {
+            chat.EvaluateTrainingObjective(VisualConversationSupervision(input, target));
+            return;
+        }
         if (target is not null && network is AiDotNet.VisionLanguage.Interfaces.IGroundedConversationTrainable<T> conversation)
         {
             conversation.EvaluateConversationLoss(ConversationSupervision(input, target));

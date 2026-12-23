@@ -1,3 +1,4 @@
+using AiDotNet.TextToSpeech.Latest;
 using AiDotNet.Helpers;
 using AiDotNet.TextToSpeech.CodecBased;
 
