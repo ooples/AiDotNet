@@ -1687,7 +1687,9 @@ public static partial class CompiledTapeTrainingStep<T>
         FusedMixedPrecision? mixedPrecision = null,
         // Re-collects the trainable layers after the lazy-initialization forward; see
         // FusedTrainingStepRequest.LayersAfterLazyInitialization. Null = layers is final.
-        Func<IReadOnlyList<ITrainableLayer<T>>>? layersAfterLazyInitialization = null)
+        Func<IReadOnlyList<ITrainableLayer<T>>>? layersAfterLazyInitialization = null,
+        // The parameters' own learning rates, asked for once, when the plan's optimizer is configured. Null = one rate.
+        Func<LayerLearningRates<T>?>? learningRates = null)
     {
         // A replay updates weights on the device without advancing their versions; derived caches must rebuild.
         AiDotNet.NeuralNetworks.Layers.DerivedTensorCacheGeneration.NoteLayersMutated(layers, extraTensors);
@@ -1741,7 +1743,8 @@ public static partial class CompiledTapeTrainingStep<T>
                 distributedReplayTolerance: distributedReplayTolerance,
                 closureObjective: closureObjective,
                 mixedPrecision: mixedPrecision,
-                layersAfterLazyInitialization: layersAfterLazyInitialization);
+                layersAfterLazyInitialization: layersAfterLazyInitialization,
+                learningRates: learningRates);
         }
         finally
         {
@@ -2102,7 +2105,9 @@ public static partial class CompiledTapeTrainingStep<T>
         FusedMixedPrecision? mixedPrecision = null,
         // Re-collects the trainable layers after the lazy-initialization forward; see
         // FusedTrainingStepRequest.LayersAfterLazyInitialization. Null = layers is final.
-        Func<IReadOnlyList<ITrainableLayer<T>>>? layersAfterLazyInitialization = null)
+        Func<IReadOnlyList<ITrainableLayer<T>>>? layersAfterLazyInitialization = null,
+        // The parameters' own learning rates, asked for once, when the plan's optimizer is configured. Null = one rate.
+        Func<LayerLearningRates<T>?>? learningRates = null)
     {
         lossValue = MathHelper.GetNumericOperations<T>().Zero;
         if (deferredLoss is not null) deferredLoss.Value = null;
@@ -2523,7 +2528,24 @@ public static partial class CompiledTapeTrainingStep<T>
                 // constant LR, but it lets paper-faithful schedulers
                 // (cosine annealing, OneCycle, linear-warmup-cosine) run
                 // through the fused path instead of falling back to eager.
-                if (lrSchedule != null)
+                var groupedRates = learningRates?.Invoke();
+                if (groupedRates is not null)
+                {
+                    // Every tensor takes its layer's own rate inside the kernel, as PyTorch's param_groups do.
+                    if (plan is not CompiledTrainingPlan<T> grouped)
+                        throw new NotSupportedException("The compiled plan has no parameter groups for per-layer learning rates.");
+                    var (groups, parameterToGroup) = groupedRates.GroupsOf(grouped.Parameters);
+                    grouped.ConfigureOptimizerGrouped(
+                        optimizerType,
+                        LayerLearningRates<T>.SchedulesOf(groups, lrSchedule ?? LrSchedule.Constant(learningRate)),
+                        parameterToGroup,
+                        beta1,
+                        beta2,
+                        epsilon,
+                        weightDecay,
+                        fusedExtras);
+                }
+                else if (lrSchedule != null)
                 {
                     plan.ConfigureOptimizer(
                         optimizerType,
@@ -2583,7 +2605,7 @@ public static partial class CompiledTapeTrainingStep<T>
                     InvokePlanMethod(s_setL2Method, "SetL2Regularization", plan, l2Regularization);
                 _configuredL2 = l2Regularization;
                 _configuredL2AfterClip = l2AfterClip;
-                restoredStateAwaitingStep = LinkFusedOptimizerState(plan, eagerOptimizer);
+                restoredStateAwaitingStep = LinkFusedOptimizerState(plan, eagerOptimizer, groupedRates);
             }
             else if (!ReferenceEquals(_configuredPlan, plan))
             {
@@ -2725,7 +2747,8 @@ public static partial class CompiledTapeTrainingStep<T>
     /// step succeeds; <c>null</c> when there was none.</returns>
     private static AiDotNet.Optimizers.GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>>? LinkFusedOptimizerState(
         ICompiledTrainingPlan<T> plan,
-        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? eagerOptimizer)
+        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? eagerOptimizer,
+        LayerLearningRates<T>? learningRates = null)
     {
         if (eagerOptimizer is not AiDotNet.Optimizers.GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>> optimizer)
             return null;
@@ -2738,6 +2761,7 @@ public static partial class CompiledTapeTrainingStep<T>
             // caller marks it once the whole fused step has succeeded, so a failure in the import, the step or the
             // gradient publication leaves it pending and the eager fallback still refuses to run.
             ImportFusedOptimizerState(plan, restored);
+            if (plan is CompiledTrainingPlan<T> loaded) LayerLearningRates<T>.ReapplyTo(loaded, learningRates);
             imported = optimizer;
             // The import carried the checkpoint's step; the plan reports it (AiDotNet.Tensors plan introspection), so a
             // schedule evaluated after a resume uses the resumed step rather than an unknown one.

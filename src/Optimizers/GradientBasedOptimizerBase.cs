@@ -4382,6 +4382,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         }
         finally
         {
+            learningRateGroups?.Return();
             gpuStepBatch.Dispose();
         }
     }
@@ -4429,7 +4430,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         _steppingNetwork = new WeakReference<AiDotNet.NeuralNetworks.NeuralNetworkBase<T>>(network);
     }
 
-    private List<(LayerBase<T> Layer, Vector<T> Before, double Factor, IReadOnlyList<(int Offset, int Length, double Factor)>? Segments)>? CaptureLearningRateGroups(TapeStepContext<T> context)
+    private LearningRateGroups? CaptureLearningRateGroups(TapeStepContext<T> context)
     {
         AiDotNet.NeuralNetworks.NeuralNetworkBase<T>? network = null;
         if (_steppingNetwork is not null && _steppingNetwork.TryGetTarget(out var stepping)) network = stepping;
@@ -4456,12 +4457,13 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         }
 
         double baseRate = GetCurrentLearningRate();
-        List<(LayerBase<T>, Vector<T>, double, IReadOnlyList<(int Offset, int Length, double Factor)>?)>? groups = null;
+        List<LearningRateGroup>? groups = null;
         bool foundAnyDeclaringLayer = false;
         // Each entry carries the factor already applied by its nearest declaring ancestor, so a nested
         // declaration is applied relative to it and the nearest declaration wins.
         var pending = new Stack<(ILayer<T> Layer, double Inherited)>();
-        for (int i = network.Layers.Count - 1; i >= 0; i--) pending.Push((network.Layers[i], 1.0));
+        var roots = network.LayersWithLearningRates();
+        for (int i = roots.Count - 1; i >= 0; i--) pending.Push((roots[i], 1.0));
         var seen = new HashSet<ILayer<T>>(ReferenceEqualityComparer<ILayer<T>>.Instance);
         while (pending.Count > 0)
         {
@@ -4489,8 +4491,8 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
                     // hand the optimizer views over a flat parameter buffer, which are different objects from
                     // the layer's tensors but the same storage. GetParameters/SetParameters read and write
                     // that live storage whichever way it is represented.
-                    groups ??= new List<(LayerBase<T>, Vector<T>, double, IReadOnlyList<(int Offset, int Length, double Factor)>?)>();
-                    groups.Add((owner, owner.GetParameters(), relative,
+                    groups ??= new List<LearningRateGroup>();
+                    groups.Add(new LearningRateGroup(owner, relative,
                         hasSegments ? CapSegments(WithSegmentCaps(segments, segmentCaps, effective, baseRate), effective, owner.MaxLearningRate, baseRate) : null));
                 }
             }
@@ -4505,7 +4507,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         _lrGroupSurfaceEpoch = surfaceEpoch;
         _lrGroupPolicyEpoch = policyEpoch;
         _lrGroupHasAnyPolicy = foundAnyDeclaringLayer;
-        return groups;
+        return groups is null ? null : new LearningRateGroups(groups, Engine is AiDotNet.Tensors.Engines.DirectGpuTensorEngine);
     }
 
     /// <summary>
@@ -4544,12 +4546,120 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         return capped;
     }
 
+    /// <summary>A layer whose parameters take <c>Factor</c> times the step at the optimizer's rate.</summary>
+    private readonly record struct LearningRateGroup(
+        LayerBase<T> Layer, double Factor, IReadOnlyList<(int Offset, int Length, double Factor)>? Segments);
+
+    /// <summary>
+    /// The groups of one step with their parameters' values before it. The values of dense tensors are kept once per tensor
+    /// in pooled buffers and the change is rescaled in place; the rest goes through the layer's flat parameter vector.
+    /// </summary>
+    private sealed class LearningRateGroups
+    {
+        // Small enough that a block of the parameters and of the values before the step stay in the first-level cache.
+        private const int Block = 2048;
+
+        private static readonly INumericOperations<T> Ops = MathHelper.GetNumericOperations<T>();
+
+        private readonly Dictionary<LayerBase<T>, List<(Tensor<T> Tensor, int Offset, bool Trainable)>> _tensors =
+            new(ReferenceEqualityComparer<LayerBase<T>>.Instance);
+        private readonly Dictionary<LayerBase<T>, Vector<T>> _vectors = new(ReferenceEqualityComparer<LayerBase<T>>.Instance);
+        private readonly Dictionary<Tensor<T>, T[]> _before = new(TensorReferenceComparer<Tensor<T>>.Instance);
+
+        internal LearningRateGroups(List<LearningRateGroup> groups, bool onGpu)
+        {
+            Groups = groups;
+            foreach (var (layer, _, _) in groups)
+            {
+                var tensors = new List<(Tensor<T> Tensor, int Offset, bool Trainable)>();
+                if (onGpu || !layer.TryGetParameterTensors(tensors) || tensors.Any(entry => !entry.Tensor.IsContiguous))
+                {
+                    _vectors[layer] = layer.GetParameters();
+                    continue;
+                }
+
+                _tensors[layer] = tensors;
+                foreach (var (tensor, _, trainable) in tensors)
+                {
+                    if (!trainable || _before.ContainsKey(tensor)) continue;
+                    var values = System.Buffers.ArrayPool<T>.Shared.Rent(tensor.Length);
+                    tensor.AsSpan().CopyTo(values);
+                    _before[tensor] = values;
+                }
+            }
+        }
+
+        internal List<LearningRateGroup> Groups { get; }
+
+        /// <summary>The layer's flat parameters before the step, for a layer that is not rescaled in place.</summary>
+        internal Vector<T> Before(LayerBase<T> layer) => _vectors[layer];
+
+        /// <summary>
+        /// Writes before + f * (after - before) over the layer's parameters, f being the group's factor times the factor of
+        /// the last segment that covers the value; the same operations in the same order as <c>RescaleChange</c>.
+        /// </summary>
+        internal bool TryRescaleInPlace(LayerBase<T> layer, double factor,
+            IReadOnlyList<(int Offset, int Length, double Factor)>? segments, AiDotNet.Tensors.Engines.IEngine engine)
+        {
+            if (!_tensors.TryGetValue(layer, out var tensors)) return false;
+            foreach (var (tensor, offset, trainable) in tensors)
+            {
+                if (!trainable) continue;
+                var values = tensor.AsWritableSpan();
+                ReadOnlySpan<T> before = _before[tensor].AsSpan(0, values.Length);
+                for (int start = 0; start < values.Length;)
+                {
+                    int end = values.Length;
+                    double own = 1.0;
+                    if (segments is not null)
+                    {
+                        foreach (var (from, length, segmentFactor) in segments)
+                        {
+                            long first = (long)from - offset, last = first + length;
+                            if (first <= start && last > start) own = segmentFactor;
+                            if (first > start && first < end) end = (int)first;
+                            if (last > start && last < end) end = (int)last;
+                        }
+                    }
+
+                    var scale = Ops.FromDouble(segments is null ? factor : factor * own);
+                    for (int at = start; at < end; at += Block)
+                    {
+                        int count = Math.Min(Block, end - at);
+                        var change = values.Slice(at, count);
+                        var old = before.Slice(at, count);
+                        Ops.Subtract(change, old, change);
+                        Ops.MultiplyScalar(change, scale, change);
+                        Ops.Add(old, change, change);
+                    }
+
+                    start = end;
+                }
+
+                // A span write does not mark the tensor as written.
+                tensor.IncrementVersion();
+                engine.InvalidatePersistentTensor(tensor);
+            }
+
+            return true;
+        }
+
+        /// <summary>Hands the pooled buffers back.</summary>
+        internal void Return()
+        {
+            foreach (var values in _before.Values) System.Buffers.ArrayPool<T>.Shared.Return(values);
+            _before.Clear();
+        }
+    }
+
     /// <summary>Rescales each group's change from the base-rate step to its own rate, outermost first.</summary>
-    private void ApplyLearningRateGroups(List<(LayerBase<T> Layer, Vector<T> Before, double Factor, IReadOnlyList<(int Offset, int Length, double Factor)>? Segments)>? groups)
+    private void ApplyLearningRateGroups(LearningRateGroups? groups)
     {
         if (groups is null) return;
-        foreach (var (layer, before, factor, segments) in groups)
+        foreach (var (layer, factor, segments) in groups.Groups)
         {
+            if (groups.TryRescaleInPlace(layer, factor, segments, Engine)) continue;
+            var before = groups.Before(layer);
             var after = layer.GetParameters();
             layer.SetParameters(segments is null
                 ? RescaleChange(before, after, factor)

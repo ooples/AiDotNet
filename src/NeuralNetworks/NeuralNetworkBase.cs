@@ -16298,6 +16298,8 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             succeeded = true;
             foreach (var layer in Layers)
                 (layer as LayerBase<T>)?.ConstrainParametersAfterOptimizerStep();
+            foreach (var extra in GetExtraTrainableLayers())
+                extra?.ConstrainParametersAfterOptimizerStep();
             // Structured pruning counts the step, prunes on its schedule and zeroes pruned channels again.
             PruningSchedule?.AfterOptimizerStep(this);
         }
@@ -20246,7 +20248,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     [AiDotNet.Attributes.Scratch] private int _cachedGraphBreakStructureVersion = -1;
     [AiDotNet.Attributes.Scratch] private int _cachedGraphBreakSurfaceEpoch = -1;
 
-    [AiDotNet.Attributes.Scratch] private bool _cachedHasLayerLearningRatePolicy;
+    [AiDotNet.Attributes.Scratch] private string? _cachedLrPolicy;
     [AiDotNet.Attributes.Scratch] private int _cachedLrPolicyStructureVersion = -1;
     [AiDotNet.Attributes.Scratch] private int _cachedLrPolicySurfaceEpoch = -1;
     [AiDotNet.Attributes.Scratch] private long _cachedLrPolicyEpoch = -1;
@@ -20384,34 +20386,39 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)?.GetMethod is { } getter
         && getter.DeclaringType != getter.GetBaseDefinition().DeclaringType);
 
-    /// <summary>Whether any layer, at any depth, declares its own learning rate.</summary>
-    private bool HasLayerLearningRatePolicy()
+    /// <summary>
+    /// The layers' own learning rates at any depth as a text (<see cref="Training.LayerLearningRates{T}.Describe"/>), empty
+    /// when no layer declares one. The compiled step turns them into parameter groups.
+    /// </summary>
+    internal string LayerLearningRatePolicy
     {
-        int sv = _layerStructureVersion;
-        int pe = LayerBase<T>.ParameterSurfaceEpoch;
-        long lre = LayerBase<T>.LearningRatePolicyEpoch;
-        if (_cachedLrPolicyStructureVersion == sv && _cachedLrPolicySurfaceEpoch == pe && _cachedLrPolicyEpoch == lre)
-            return _cachedHasLayerLearningRatePolicy;
-
-        bool found = false;
-        var pending = new Stack<ILayer<T>>(Layers);
-        var seen = new HashSet<ILayer<T>>(ReferenceEqualityComparer<ILayer<T>>.Instance);
-        while (pending.Count > 0)
+        get
         {
-            var layer = pending.Pop();
-            if (!seen.Add(layer) || layer is not LayerBase<T> owner) continue;
-            if (owner.DeclaresLearningRatePolicy) { found = true; break; }
-            var subLayers = owner.GetSubLayers();
-            if (subLayers is not null)
-                foreach (var child in subLayers) pending.Push(child);
-        }
+            long lre = LayerBase<T>.LearningRatePolicyEpoch;
+            if (lre == 0) return string.Empty;
+            int sv = _layerStructureVersion;
+            int pe = LayerBase<T>.ParameterSurfaceEpoch;
+            if (_cachedLrPolicy is not null
+                && _cachedLrPolicyStructureVersion == sv && _cachedLrPolicySurfaceEpoch == pe && _cachedLrPolicyEpoch == lre)
+                return _cachedLrPolicy;
 
-        _cachedHasLayerLearningRatePolicy = found;
-        _cachedLrPolicyStructureVersion = sv;
-        _cachedLrPolicySurfaceEpoch = pe;
-        _cachedLrPolicyEpoch = lre;
-        return found;
+            _cachedLrPolicy = Training.LayerLearningRates<T>.Describe(LayersWithLearningRates());
+            _cachedLrPolicyStructureVersion = sv;
+            _cachedLrPolicySurfaceEpoch = pe;
+            _cachedLrPolicyEpoch = lre;
+            return _cachedLrPolicy;
+        }
     }
+
+    /// <summary>The layers whose own learning rates a step honours: <see cref="Layers"/>, then the model's extra trainable layers.</summary>
+    internal IReadOnlyList<ILayer<T>> LayersWithLearningRates()
+    {
+        var layers = new List<ILayer<T>>(Layers);
+        foreach (var extra in GetExtraTrainableLayers())
+            if (extra is not null) layers.Add(extra);
+        return layers;
+    }
+
     private bool CanCompileActiveCreditRule()
     {
         if (_creditRule is not CreditAssignment.TiedReadoutLocalErrorCreditRule<T>
@@ -20601,22 +20608,6 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         // until the compiler exposes a native multi-input persistence/cache-key contract.
         if (AuxiliaryInput is not null)
             return EmitFusedMissAndFallback("auxiliary-input training requires the eager tape");
-        // A fused kernel updates every parameter at one rate, so a layer that declares its own learning rate
-        // (LayerBase.LearningRateScale / MaxLearningRate - PyTorch's param_groups) must take the eager step,
-        // where GradientBasedOptimizerBase.Step applies each group's rate.
-        if (HasLayerLearningRatePolicy())
-        {
-            // A committed plan owns the optimizer moments, which cannot move to the eager optimizer: declaring a layer
-            // rate now (LearningRateScale, MaxLearningRate, LoRA+'s LearningRateRatio) would continue on fresh moments
-            // and silently change the trajectory, as the checkpointing and configuration switches above would.
-            if (FusedSession.IsCommitted)
-                throw new InvalidOperationException(
-                    $"A layer of {GetType().Name} declared its own learning rate after fused training had committed. The " +
-                    "compiled plan's optimizer moments cannot move to the eager optimizer, so the switch would change the " +
-                    "training trajectory. Set layer learning rates (LearningRateScale, MaxLearningRate, LoRA+ " +
-                    "LearningRateRatio) before the first Train call.");
-            return EmitFusedMissAndFallback("a layer declares its own learning rate");
-        }
         if (EffectiveGlobalGradNormClip(resolvedOptimizer, EffectiveMaxGradNormValue) > 0.0
             && HasCustomGradientClippingGroups()
             && GradientClippingGroups(CollectModelTrainableTensors()) is { Count: > 1 })

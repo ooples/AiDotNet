@@ -8323,6 +8323,44 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
     /// returns the next free index.
     /// </summary>
     /// <param name="dest">Destination, or <c>null</c> to count without reading any values.</param>
+    /// <summary>
+    /// Lists this layer's and its sub-layers' tensors with their offsets in <see cref="GetParameters"/>, in the order that
+    /// method writes them.
+    /// </summary>
+    /// <param name="tensors">Receives the tensors; <c>Trainable</c> is false for a buffer.</param>
+    /// <returns>False when some values are not in a dense tensor of this element type.</returns>
+    internal bool TryGetParameterTensors(List<(Tensor<T> Tensor, int Offset, bool Trainable)> tensors)
+    {
+        int offset = 0;
+        return TryGetParameterTensors(tensors, ref offset);
+    }
+
+    private bool TryGetParameterTensors(List<(Tensor<T> Tensor, int Offset, bool Trainable)> tensors, ref int offset)
+    {
+        foreach (var component in GetOrderedParameterComponents())
+        {
+            if (component.Kind is DeclaredParameterComponentKind.Trainable or DeclaredParameterComponentKind.Buffer)
+            {
+                int count = ParameterComponentScalarCount(component);
+                if (count == 0) continue;
+                if (component.LowPrecisionTensor is not null || component.Tensor is not { } dense
+                    || dense is SparseTensor<T> || dense.Length != count) return false;
+                tensors.Add((dense, offset, component.Kind == DeclaredParameterComponentKind.Trainable));
+                offset += count;
+                continue;
+            }
+
+            if (component.Layer is not { } sub || IsSubLayerParameterFrozen(sub)) continue;
+            if (sub is LayerBase<T> layer)
+            {
+                if (!layer.TryGetParameterTensors(tensors, ref offset)) return false;
+            }
+            else if (sub.ParameterCount > 0) return false;
+        }
+
+        return true;
+    }
+
     private int FillParameters(Vector<T>? dest, int offset)
     {
         var components = GetOrderedParameterComponents();

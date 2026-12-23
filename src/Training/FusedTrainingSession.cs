@@ -491,6 +491,38 @@ internal sealed class FusedTrainingSession<T>
         if (request.Layers.Count == 0 && (request.ExtraParameters is null || request.ExtraParameters.Count == 0))
             return Decline("no trainable layers");
 
+        // Layers with their own learning rates (PyTorch's param_groups) become the plan's parameter groups.
+        Func<LayerLearningRates<T>?>? learningRates = null;
+        if (_owner is NeuralNetworks.NeuralNetworkBase<T> network)
+        {
+            string policy = network.LayerLearningRatePolicy;
+            if (IsCommitted)
+            {
+                // The plan's groups were fixed with its optimizer, whose moments cannot move to another one.
+                if (policy != _learningRatePolicy)
+                {
+                    LastFallbackException = new InvalidOperationException(
+                        "A layer's own learning rate changed after fused training had started. The compiled plan's optimizer "
+                        + "keeps the rates it started with, and its moments cannot move to another optimizer. Set layer "
+                        + "learning rates (LearningRateScale, MaxLearningRate, LoRA+ LearningRateRatio) before the first Train call.");
+                    return FusedStepOutcome.CommittedFailure;
+                }
+            }
+            else
+            {
+                if (UnfusedLearningRates(config, policy, isDistributed) is { } reason) return Decline(reason);
+                learningRates = () =>
+                {
+                    // Read again: the step's first forward may have built layers since.
+                    _learningRatePolicy = network.LayerLearningRatePolicy;
+                    if (_learningRatePolicy.Length == 0) return null;
+                    if (UnfusedLearningRates(config, _learningRatePolicy, isDistributed) is { } late) throw new NotSupportedException(late);
+                    return LayerLearningRates<T>.TryResolve(network.LayersWithLearningRates(), out string? unresolved)
+                        ?? throw new NotSupportedException("The layers' learning rates have no parameter groups: " + unresolved);
+                };
+            }
+        }
+
         // The optimizer's regularization, applied the way its flat path applies it: to the gradient, on the side of the
         // clip its RegularizationOrder chooses. L2 has a fused form (the plan adds strength * theta ahead of its clip);
         // any other regularizer runs on the eager tape. Every decline is decided BEFORE the per-step arena below exists: TensorArena.Create is
@@ -702,7 +734,8 @@ internal sealed class FusedTrainingSession<T>
                 distributedReplayTolerance: ReplayAgreementTolerance,
                 closureObjective: request.ClosureObjective,
                 mixedPrecision: _mixedPrecision,
-                layersAfterLazyInitialization: request.LayersAfterLazyInitialization);
+                layersAfterLazyInitialization: request.LayersAfterLazyInitialization,
+                learningRates: learningRates);
         }
         finally
         {
@@ -1067,6 +1100,25 @@ internal sealed class FusedTrainingSession<T>
         if (_lastOptimizer is not null)
             Reset(stickyDisable: false);
         _lastOptimizer = optimizer;
+    }
+
+    // The layers' learning-rate policy (LayerLearningRates.Describe) the committed plan's optimizer was configured with.
+    private string _learningRatePolicy = string.Empty;
+
+    /// <summary>Why the compiled step cannot take per-layer learning rates here, or null when it can.</summary>
+    private static string? UnfusedLearningRates(Optimizers.Fused.FusedOptimizerConfig config, string policy, bool isDistributed)
+    {
+        if (policy.Length == 0) return null;
+        const string declared = "a layer declares its own learning rate, and ";
+        if (isDistributed) return declared + "distributed training updates every parameter at one rate in the plan";
+        // The grouped GPU kernels have not been compared with the eager step on a GPU.
+        if (AiDotNet.Tensors.Engines.AiDotNetEngine.Current is AiDotNet.Tensors.Engines.DirectGpuTensorEngine)
+            return declared + "the compiled step takes per-layer rates on the CPU only";
+        if (config.UseBf16Moments || config.MomentStorage != AiDotNet.Enums.OptimizerMomentStorage.Float32)
+            return declared + "the compiled step takes per-layer rates with full-precision moments only";
+        return LayerLearningRates<T>.Supports(config.Type, config.Extras is not null, LayerLearningRates<T>.DescribesCaps(policy))
+            ? null
+            : declared + $"the compiled {config.Type} step has no form of it";
     }
 
     private FusedStepOutcome RejectUnsupportedConfiguration(string reason)
