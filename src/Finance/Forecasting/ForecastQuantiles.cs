@@ -181,19 +181,19 @@ internal static class ForecastQuantiles<T>
         int axis = samples.Rank - 1;
         int count = samples.Shape[axis];
         var sorted = Engine.TensorSort(samples.Contiguous(), axis, false).Values;
-        var columns = new Tensor<T>[quantiles.Length];
-        for (int q = 0; q < quantiles.Length; q++)
-        {
-            double position = quantiles[q] * (count - 1);
-            int lower = Math.Max(0, Math.Min((int)Math.Floor(position), count - 1));
-            int upper = Math.Min(lower + 1, count - 1);
-            var low = Engine.TensorNarrow(sorted, axis, lower, 1).Contiguous();
-            var high = Engine.TensorNarrow(sorted, axis, upper, 1).Contiguous();
-            columns[q] = Engine.TensorAdd(low, Engine.TensorMultiplyScalar(
-                Engine.TensorSubtract(high, low), NumOps.FromDouble(position - lower)));
-        }
+        var positions = Array.ConvertAll(quantiles, level => level * (count - 1));
+        var lower = Array.ConvertAll(positions, position => Math.Max(0, Math.Min((int)Math.Floor(position), count - 1)));
+        var upper = Array.ConvertAll(lower, index => Math.Min(index + 1, count - 1));
+        var fractions = positions.Zip(lower, (position, index) => position - index).ToArray();
 
-        return columns.Length == 1 ? columns[0] : Engine.TensorConcatenate(columns, axis);
+        var low = Engine.TensorIndexSelect(sorted.Contiguous(), new Tensor<int>(new[] { lower.Length }, new Vector<int>(lower)), axis);
+        var high = Engine.TensorIndexSelect(sorted.Contiguous(), new Tensor<int>(new[] { upper.Length }, new Vector<int>(upper)), axis);
+        // The fraction between the neighbors, one per level along the last axis.
+        var shape = Enumerable.Repeat(1, axis + 1).ToArray();
+        shape[axis] = fractions.Length;
+        var weights = new Tensor<double>(shape, new Vector<double>(fractions)).Cast<T>();
+        return Engine.TensorAdd(low, Engine.TensorMultiply(
+            Engine.TensorSubtract(high, low), Engine.TensorBroadcastTo(weights, (int[])low._shape.Clone())));
     }
 
     /// <summary>
