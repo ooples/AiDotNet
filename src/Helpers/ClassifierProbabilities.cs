@@ -1,4 +1,5 @@
 using AiDotNet.Classification;
+using AiDotNet.Classification.SVM;
 using AiDotNet.Interfaces;
 
 namespace AiDotNet.Helpers;
@@ -20,8 +21,16 @@ internal static class ClassifierProbabilities
     {
         if (Of<T>(classifier) is { } probabilistic) return probabilistic.PredictProbabilities(input);
         if (classifier is not IDecisionFunctionClassifier<T> scoring) return null;
+        // Pairwise margins are not class logits. Even a width check cannot
+        // distinguish the two layouts for three classes. Only these built-in
+        // implementations explicitly return one score per class.
+        int classes = scoring.NumClasses;
+        var type = scoring.GetType();
+        if (classes < 2 || classes > 2 && type != typeof(SupportVectorClassifier<T>)
+            && type != typeof(NuSupportVectorClassifier<T>) && type != typeof(LinearSupportVectorClassifier<T>)) return null;
         var decisions = scoring.DecisionFunction(input);
-        int rows = decisions.Rows, classes = Math.Max(2, decisions.Columns);
+        int rows = decisions.Rows;
+        if (rows != input.Rows || decisions.Columns != (classes == 2 ? 1 : classes)) return null;
         double[] values = DoubleArrays.From(decisions);
         var squashed = new double[rows * classes];
         for (int i = 0; i < rows; i++)

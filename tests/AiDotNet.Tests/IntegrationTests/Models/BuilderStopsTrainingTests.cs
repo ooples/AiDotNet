@@ -85,6 +85,27 @@ public class BuilderStopsTrainingTests
         StoppedAfter(2, result, "training callback");
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AModelVeto_IsReportedAndTheCallbackIsRestored(bool watch)
+    {
+        var (x, y) = Data();
+        var model = SlowModel();
+        int own = 0, builder = 0;
+        model.TrainingEpochCallback = _ => ++own < 2;
+        var original = model.TrainingEpochCallback;
+        var build = new AiModelBuilder<double, Matrix<double>, Vector<double>>().ConfigureModel(model);
+        if (watch) build.ConfigureTrainingCallback(_ => { builder++; return true; });
+
+        var result = build.Build(x, y);
+
+        StoppedAfter(2, result, "model training callback");
+        Assert.Equal(2, own);
+        Assert.Equal(watch ? 2 : 0, builder);
+        Assert.Same(original, model.TrainingEpochCallback);
+    }
+
     [Fact]
     public async Task ATokenThatIsNotCancelled_ChangesNothing()
     {

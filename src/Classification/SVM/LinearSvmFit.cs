@@ -105,12 +105,12 @@ internal static class LinearSvmFit
             if (result.StopReason == SolverStopReason.StoppedByCallback)
             {
                 // The other classes still need a machine to be predicted at all, so each gets a single step.
-                machine.Solve(new List<double>(), 0.0, 2, null);
+                machine.Solve(new List<double>(), 0.0, 1, null);
             }
             else
             {
                 var reason = machine.Solve(history, finished, settings.MaxRounds, settings.OnRound);
-                finished = history[history.Count - 1];
+                finished += machine.LastObjective;
                 bool worse = reason == SolverStopReason.StoppedByCallback || result.StopReason != SolverStopReason.IterationLimit;
                 if (reason != SolverStopReason.Converged && worse) result.StopReason = reason;
             }
@@ -275,6 +275,8 @@ internal static class LinearSvmFit
         // damps a step.
         private readonly double[] _columnScales;
         private double _damping = 1e-10;
+        private int _nextSparseColumn;
+        internal double LastObjective { get; private set; }
 
         internal Machine(double[] x, int columns, double[] signs, double[] costs, LinearSvmSettings settings)
         {
@@ -377,7 +379,7 @@ internal static class LinearSvmFit
             // The slopes of the hinge loss are differences times the steepness, and so are their rounding errors.
             double allowed = 1e-15 * (_settings.Hinge ? SteepnessLimit : 1.0) * _costs.Sum();
             double[] w = Weights;
-            for (int round = 1, stalled = 0; ; round++)
+            for (int round = 0, stalled = 0; ; round++)
             {
                 double[] margins = Margins(w);
                 double penalty = Penalty(w), objective = penalty + Loss(margins);
@@ -385,11 +387,17 @@ internal static class LinearSvmFit
                 double[] pull = Pull(slopes);
                 bound = Math.Max(bound, Bound(slopes, pull));
                 double gap = objective - bound;
-                stalled = objective < lowest - 1e-12 * Math.Abs(lowest) || gap < 0.9 * narrowest || round == 1 ? 0 : stalled + 1;
+                stalled = objective < lowest - 1e-12 * Math.Abs(lowest) || gap < 0.9 * narrowest || round == 0 ? 0 : stalled + 1;
                 narrowest = Math.Min(narrowest, gap);
                 if (objective < lowest) (lowest, Weights) = (objective, w);
-                history.Add(before + objective);
-                if (onRound is { } report && !report(history.Count, before + objective)) return SolverStopReason.StoppedByCallback;
+                // Round zero only evaluates the initial point. Every subsequent
+                // evaluation measures the step completed on the preceding pass.
+                LastObjective = objective;
+                if (round > 0)
+                {
+                    history.Add(before + objective);
+                    if (onRound is { } report && !report(history.Count, before + objective)) return SolverStopReason.StoppedByCallback;
+                }
                 if (gap <= target * objective + allowed)
                 {
                     Weights = w;
@@ -580,8 +588,15 @@ internal static class LinearSvmFit
             int[] free = Enumerable.Range(0, _columns).Where(j => w[j] != 0.0 || Math.Abs(pull[j]) > _l1).ToArray();
             if (free.Length > DirectLimit)
             {
-                free = free.OrderByDescending(j => w[j] != 0.0).ThenByDescending(j => Math.Abs(pull[j])).Take(DirectLimit)
-                    .OrderBy(j => j).ToArray();
+                // Resume at a column number, since membership can change each
+                // round. Every eligible column gets a turn, including zeros.
+                int first = Array.BinarySearch(free, _nextSparseColumn);
+                if (first < 0) first = ~first;
+                var block = new int[DirectLimit];
+                for (int j = 0; j < block.Length; j++) block[j] = free[(first + j) % free.Length];
+                _nextSparseColumn = (block[block.Length - 1] + 1) % _columns;
+                Array.Sort(block);
+                free = block;
             }
 
             var result = (double[])w.Clone();

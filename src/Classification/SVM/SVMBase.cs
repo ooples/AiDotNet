@@ -64,6 +64,7 @@ public abstract partial class SVMBase<T> : ProbabilisticClassifierBase<T>, IDeci
     // What prediction needs from the options. It is saved with the model, so a loaded model predicts the same.
     private int _fitKernel;
     private bool _fitCustomKernel;
+    [NonSerialized] private IKernelFunction<T>? _trainedCustomKernel;
     private double _fitGamma;
     private double _fitCoef0;
     private int _fitDegree;
@@ -116,7 +117,8 @@ public abstract partial class SVMBase<T> : ProbabilisticClassifierBase<T>, IDeci
     /// <inheritdoc/>
     /// <remarks>
     /// It is called after every round of up to 1,000 solver steps with the dual objective. Returning false ends the
-    /// search; the model can still predict.
+    /// search. Calibration rounds also report their fold objective after the decision
+    /// machines finish. A stopped fit can still predict, without partial probabilities.
     /// </remarks>
     [Newtonsoft.Json.JsonIgnore]
     public Func<TrainingProgress<T>, bool>? TrainingEpochCallback { get; set; }
@@ -146,7 +148,14 @@ public abstract partial class SVMBase<T> : ProbabilisticClassifierBase<T>, IDeci
     private protected void TrainKernelMachines(Matrix<T> x, Vector<T> y, Vector<T>? sampleWeights, double? nu)
     {
         Options.Validate();
-        bool precomputed = Options.CustomKernel is null && Options.Kernel == KernelType.Precomputed;
+        // Training callbacks may edit the options for a later run. The current
+        // solution and its prediction path must keep the same kernel and layout.
+        var kernelType = Options.Kernel;
+        var custom = Options.CustomKernel;
+        double coef0 = Options.Coef0, threshold = Options.DecisionThreshold;
+        int degree = Options.Degree, maxSteps = Options.MaxIterations;
+        bool oneVsRest = Options.OneVsRest, breakTies = Options.BreakTies, probability = Options.Probability;
+        bool precomputed = custom is null && kernelType == KernelType.Precomputed;
         if (precomputed && x.Rows != x.Columns)
         {
             throw new ArgumentException(
@@ -155,14 +164,14 @@ public abstract partial class SVMBase<T> : ProbabilisticClassifierBase<T>, IDeci
 
         var data = SvmTrainingRows.Create(x, y, sampleWeights, Options, balanceBySampleWeight: false);
         int classes = data.Labels.Length;
-        if (classes > 2 && Options.DecisionThreshold != 0.5)
+        if (classes > 2 && threshold != 0.5)
         {
             throw new InvalidOperationException(
                 $"DecisionThreshold applies to two classes, but the target has {classes}. Leave it at 0.5.");
         }
 
         Random? random = null;
-        if (Options.Probability)
+        if (probability)
         {
             Options.Seed ??= RandomHelper.CreateSecureRandom().Next();
             random = RandomHelper.CreateSeededRandom(Options.Seed.Value);
@@ -171,17 +180,17 @@ public abstract partial class SVMBase<T> : ProbabilisticClassifierBase<T>, IDeci
         double gamma = Options.Gamma ?? KernelMap.ScaleGamma(data.Values, x.Columns);
         var fit = KernelClassifierFit.Fit(
             data.Values, x.Columns, data.ClassOfRow, classes, data.Weights,
-            new KernelMap(Options.Kernel, gamma, Options.Coef0, Options.Degree, CustomKernel()),
+            new KernelMap(kernelType, gamma, coef0, degree, CustomKernel(custom)),
             new KernelClassifierSettings
             {
                 C = Options.C,
                 Nu = nu,
                 Tolerance = Options.Tolerance,
-                MaxSteps = Options.MaxIterations,
+                MaxSteps = maxSteps,
                 Shrinking = Options.Shrinking,
                 CacheMegabytes = Options.CacheSize,
-                OneVsRest = Options.OneVsRest,
-                CalibrationFolds = Options.Probability ? Options.CalibrationFolds : 0,
+                OneVsRest = oneVsRest,
+                CalibrationFolds = probability ? Options.CalibrationFolds : 0,
                 Random = random,
                 OnRound = ProgressReporter(),
             });
@@ -190,14 +199,16 @@ public abstract partial class SVMBase<T> : ProbabilisticClassifierBase<T>, IDeci
         ClassLabels = DoubleArrays.ToVector<T>(data.Labels);
         NumClasses = classes;
         TaskType = InferTaskType(y);
-        _fitKernel = (int)Options.Kernel;
-        _fitCustomKernel = Options.CustomKernel is not null;
+        _fitKernel = (int)kernelType;
+        _fitCustomKernel = custom is not null;
+        _trainedCustomKernel = custom;
         _fitGamma = gamma;
-        _fitCoef0 = Options.Coef0;
-        _fitDegree = Options.Degree;
-        _fitOneVsRest = Options.OneVsRest;
-        _fitBreakTies = Options.BreakTies;
-        _fitThreshold = Options.DecisionThreshold;
+        _fitCoef0 = coef0;
+        _fitDegree = degree;
+        _fitOneVsRest = oneVsRest;
+        _fitBreakTies = breakTies;
+        // A probability threshold has no meaning if calibration was interrupted.
+        _fitThreshold = fit.Slopes is null ? 0.5 : threshold;
         _supportRows = fit.SupportRows;
         _supportVectors = precomputed || fit.SupportRows.Length == 0 ? null : x.GetRows(fit.SupportRows);
         _dualCoef = DoubleArrays.ToMatrix<T>(fit.Coefficients, fit.Intercepts.Length, fit.SupportRows.Length);
@@ -210,8 +221,10 @@ public abstract partial class SVMBase<T> : ProbabilisticClassifierBase<T>, IDeci
         _objectiveHistory = DoubleArrays.ToVector<T>(fit.History);
         _stopMessage = fit.StopReason switch
         {
+            SolverStopReason.StoppedByCallback when probability =>
+                "Training stopped before probability calibration finished. Decisions and predictions are available without probabilities.",
             SolverStopReason.IterationLimit =>
-                $"A machine reached MaxIterations ({Options.MaxIterations} steps) before the tolerance. Raise it, or scale the features.",
+                $"A machine reached MaxIterations ({maxSteps} steps) before the tolerance. Raise it, or scale the features.",
             SolverStopReason.NoProgress =>
                 "Rounding errors kept a machine above the tolerance. Raise Tolerance, or scale the features.",
             _ => fit.NoMargin
@@ -231,9 +244,9 @@ public abstract partial class SVMBase<T> : ProbabilisticClassifierBase<T>, IDeci
             round, 0, NumOps.FromDouble(objective), metrics: null, elapsed: watch.Elapsed));
     }
 
-    private Func<double[], double[], double>? CustomKernel()
+    private Func<double[], double[], double>? CustomKernel(IKernelFunction<T>? kernel)
     {
-        if (Options.CustomKernel is not { } kernel) return null;
+        if (kernel is null) return null;
         var ops = NumOps;
         return (a, b) => ops.ToDouble(kernel.Calculate(
             new Vector<T>(Array.ConvertAll(a, ops.FromDouble)), new Vector<T>(Array.ConvertAll(b, ops.FromDouble))));
@@ -253,14 +266,15 @@ public abstract partial class SVMBase<T> : ProbabilisticClassifierBase<T>, IDeci
                 $"The input has {input.Columns} columns but the model was trained on {NumFeatures}.", nameof(input));
         }
 
-        if (_fitCustomKernel && Options.CustomKernel is null)
+        var custom = _trainedCustomKernel ?? Options.CustomKernel;
+        if (_fitCustomKernel && custom is null)
         {
             throw new InvalidOperationException(
                 "This model was trained with a kernel of your own, which is not saved with it. Set CustomKernel in the options.");
         }
 
         var kernel = new KernelMap(
-            (KernelType)_fitKernel, _fitGamma, _fitCoef0, _fitDegree, _fitCustomKernel ? CustomKernel() : null);
+            (KernelType)_fitKernel, _fitGamma, _fitCoef0, _fitDegree, _fitCustomKernel ? CustomKernel(custom) : null);
         int size = _supportRows.Length;
         var support = _supportVectors is { } vectors
             ? kernel.Points(DoubleArrays.From(vectors), NumFeatures, Enumerable.Range(0, size).ToArray())
@@ -349,7 +363,7 @@ public abstract partial class SVMBase<T> : ProbabilisticClassifierBase<T>, IDeci
     /// <param name="x">First vector.</param>
     /// <param name="y">Second vector.</param>
     /// <returns>The kernel value.</returns>
-    protected T ComputeKernel(Vector<T> x, Vector<T> y) => Evaluate(Options.Kernel, CustomKernel(), x, y);
+    protected T ComputeKernel(Vector<T> x, Vector<T> y) => Evaluate(Options.Kernel, CustomKernel(Options.CustomKernel), x, y);
 
     /// <summary>
     /// Computes the linear kernel: K(x, y) = x . y
@@ -433,6 +447,7 @@ public abstract partial class SVMBase<T> : ProbabilisticClassifierBase<T>, IDeci
         state.ResetWhenAbsent("SVMBase._fitOneVsRest", () => _fitOneVsRest = false);
         state.DeclareLayoutVersion("SVMBase.$layout", 1, saved =>
         {
+            _trainedCustomKernel = null;
             if (saved == 0) RestoreOlderLayout(rows, targets, multipliers);
             (rows, targets, multipliers) = (null, null, null);
         });
@@ -538,7 +553,8 @@ public abstract partial class SVMBase<T> : ProbabilisticClassifierBase<T>, IDeci
     public override ModelMetadata<T> GetModelMetadata()
     {
         var metadata = base.GetModelMetadata();
-        metadata.AdditionalInfo["Kernel"] = Options.CustomKernel is { } custom ? custom.GetType().Name : Options.Kernel.ToString();
+        var custom = _machines == 0 ? Options.CustomKernel : _fitCustomKernel ? _trainedCustomKernel ?? Options.CustomKernel : null;
+        metadata.AdditionalInfo["Kernel"] = custom?.GetType().Name ?? (_machines == 0 ? Options.Kernel : (KernelType)_fitKernel).ToString();
         metadata.AdditionalInfo["C"] = Options.C;
         metadata.AdditionalInfo["Gamma"] = Options.Gamma?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "scale";
         metadata.AdditionalInfo["NSupportVectors"] = NSupportVectors;

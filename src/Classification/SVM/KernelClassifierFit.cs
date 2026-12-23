@@ -195,7 +195,8 @@ internal static class KernelClassifierFit
             NoMargin = fits.Any(fit => fit.NoMargin),
             History = history.ToArray(),
         };
-        if (settings.CalibrationFolds > 0) Calibrate(result, x, columns, machines, weights, kernel, settings, stopped);
+        if (settings.CalibrationFolds > 0 && !stopped)
+            Calibrate(result, x, columns, machines, weights, kernel, settings);
         return result;
     }
 
@@ -287,9 +288,9 @@ internal static class KernelClassifierFit
         double left = Math.Min(nu, largest) * (first + second) / 2.0, right = left;
         for (int i = 0; i < start.Length; i++)
         {
-            // What only rounding leaves over is dropped, so a multiplier that belongs on a bound is exactly there.
-            double room = i < count ? left : right;
-            if (room < 1e-12 * (first + second)) room = 0.0;
+            // The entire requested mass may be tiny. Clamp only negative
+            // roundoff after snapping the previous multiplier to its upper bound.
+            double room = Math.Max(0.0, i < count ? left : right);
             start[i] = Math.Abs(room - upper[i]) < 1e-12 * upper[i] ? upper[i] : Math.Min(upper[i], room);
             if (i < count) left -= start[i];
             else right -= start[i];
@@ -392,7 +393,7 @@ internal static class KernelClassifierFit
     // Fits a sigmoid per machine to decisions of rows its fit has not seen, by cross-validation (Platt).
     private static void Calibrate(
         KernelClassifierResult result, double[] x, int columns, List<Machine> machines, double[]? weights, KernelMap kernel,
-        KernelClassifierSettings settings, bool oneRound)
+        KernelClassifierSettings settings)
     {
         var random = settings.Random ?? throw new ArgumentException("Calibration needs a random generator.", nameof(settings));
         int folds = settings.CalibrationFolds;
@@ -410,6 +411,17 @@ internal static class KernelClassifierFit
                 for (int i = f; i < size; i += folds) held[order[i]] = true;
                 jobs.Add((k, held));
             }
+        }
+
+        // Watched folds run serially so no other fold can start after a veto.
+        // The ordinary fit history still describes only the decision machines.
+        int round = Math.Max(0, result.History.Length - 1);
+        bool stopped = false;
+        bool Report(int _, double objective)
+        {
+            if (settings.OnRound is not { } callback || callback(round++, objective)) return true;
+            stopped = true;
+            return false;
         }
 
         void Run(int job)
@@ -441,7 +453,9 @@ internal static class KernelClassifierFit
             }
 
             var fit = FitMachine(
-                x, columns, part, weights, kernel, fold, settings.CacheMegabytes / Environment.ProcessorCount, oneRound, null);
+                x, columns, part, weights, kernel, fold, settings.CacheMegabytes / Environment.ProcessorCount,
+                false, settings.OnRound is null ? null : Report);
+            if (stopped) return;
             double[] coefficients = fit.Coefficients;
             int[] active = Enumerable.Range(0, coefficients.Length).Where(i => coefficients[i] != 0.0).ToArray();
             var support = kernel.Points(x, columns, Array.ConvertAll(active, i => part.Rows[i]));
@@ -455,8 +469,13 @@ internal static class KernelClassifierFit
             }
         }
 
-        if (kernel.AllowsThreads) Parallel.For(0, jobs.Count, Run);
-        else for (int job = 0; job < jobs.Count; job++) Run(job);
+        if (kernel.AllowsThreads && settings.OnRound is null) Parallel.For(0, jobs.Count, Run);
+        else for (int job = 0; job < jobs.Count && !stopped; job++) Run(job);
+        if (stopped)
+        {
+            result.StopReason = SolverStopReason.StoppedByCallback;
+            return;
+        }
 
         result.Slopes = new double[machines.Count];
         result.Offsets = new double[machines.Count];

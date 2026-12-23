@@ -1,6 +1,8 @@
 using System;
 using System.Linq;
+using AiDotNet.Classification;
 using AiDotNet.Classification.Ensemble;
+using AiDotNet.Interfaces;
 using AiDotNet.Classification.SVM;
 using AiDotNet.Models.Options;
 using AiDotNet.Tensors.LinearAlgebra;
@@ -135,7 +137,7 @@ public class IrisMultiClassReferenceTests
         var model = Create(name, oneVsRest: false);
         model.Train(trainX, trainY);
 
-        var probabilities = model.PredictProbabilities(testX);
+        var probabilities = Assert.IsAssignableFrom<IProbabilisticClassifier<double>>(model).PredictProbabilities(testX);
         var likeliest = new double[testX.Rows];
 
         Assert.Equal(3, probabilities.Columns);
@@ -167,7 +169,7 @@ public class IrisMultiClassReferenceTests
         model.Train(trainX, trainY);
 
         Assert.True(Accuracy(model.Predict(testX).ToArray(), testY) >= 0.9);
-        Assert.Equal(3, model.DecisionFunction(testX).Columns);
+        Assert.Equal(3, Scores(model).DecisionFunction(testX).Columns);
     }
 
     [Theory]
@@ -179,14 +181,14 @@ public class IrisMultiClassReferenceTests
         var (trainX, trainY, testX, _) = Split();
         var model = Create(name, oneVsRest: false);
         model.Train(trainX, trainY);
-        var expected = model.DecisionFunction(testX);
+        var expected = Scores(model).DecisionFunction(testX);
 
         var restored = Create(name, oneVsRest: false);
         restored.Deserialize(model.Serialize());
-        AssertSame(expected, restored.DecisionFunction(testX));
+        AssertSame(expected, Scores(restored).DecisionFunction(testX));
 
         model.SetParameters(model.GetParameters());
-        AssertSame(expected, model.DecisionFunction(testX));
+        AssertSame(expected, Scores(model).DecisionFunction(testX));
     }
 
     [Theory]
@@ -205,9 +207,12 @@ public class IrisMultiClassReferenceTests
 
         reused.Train(trainX, binary);
 
-        Assert.Equal(1, reused.DecisionFunction(testX).Columns);
+        Assert.Equal(1, Scores(reused).DecisionFunction(testX).Columns);
         Assert.Equal(fresh.Predict(testX).ToArray(), reused.Predict(testX).ToArray());
     }
+
+    private static IDecisionFunctionClassifier<double> Scores(ClassifierBase<double> model)
+        => Assert.IsAssignableFrom<IDecisionFunctionClassifier<double>>(model);
 
     private static ClassifierBase<double> Create(string name, bool oneVsRest)
     {

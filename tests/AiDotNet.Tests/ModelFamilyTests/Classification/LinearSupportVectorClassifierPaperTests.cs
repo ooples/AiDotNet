@@ -24,6 +24,40 @@ namespace AiDotNet.Tests.ModelFamilyTests.Classification;
 /// </summary>
 public class LinearSupportVectorClassifierPaperTests
 {
+    [Fact]
+    public void OneRound_TakesOneNewtonStep()
+    {
+        var x = new Matrix<double>(new[,] { { -1.0 }, { 1.0 } });
+        var y = new Vector<double>(new[] { 0.0, 1.0 });
+        int calls = 0;
+        var model = new LinearSupportVectorClassifier<double>(
+            new LinearSupportVectorClassifierOptions<double> { MaxIterations = 1, UseIntercept = false })
+        {
+            TrainingEpochCallback = _ => { calls++; return true; },
+        };
+        model.Train(x, y);
+        Assert.Equal(1, model.IterationCount);
+        Assert.Equal(1, model.ObjectiveHistory?.Length);
+        Assert.Equal(1, calls);
+        Assert.Equal(y.ToArray(), model.Predict(x).ToArray());
+    }
+
+    [Fact]
+    public void SparseFit_VisitsColumnsBeyondTheFirstBlock()
+    {
+        const int n = 1001;
+        var x = new Matrix<double>(n, n);
+        for (int j = 0; j < n; j++) x[j, j] = 1;
+        var y = new Vector<double>(n);
+        y[n - 1] = 1;
+        var model = new LinearSupportVectorClassifier<double>(new LinearSupportVectorClassifierOptions<double>
+        {
+            C = 1, L1Ratio = 0.5, UseIntercept = false, MaxIterations = 4,
+        });
+        model.Train(x, y);
+        Assert.True(model.DecisionFunction(x)[n - 1, 0] > 0);
+    }
+
     private static readonly Lazy<JsonElement> File = new(() =>
     {
         using var document = JsonDocument.Parse(System.IO.File.ReadAllText(RegressionReferenceFixtures.ResolvePath(

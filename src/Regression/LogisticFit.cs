@@ -199,13 +199,27 @@ internal sealed class LogisticFit
         bool intercept = settings.Intercept;
         double tolerance = settings.Tolerance;
         int outputs = classes == 2 ? 1 : classes;
+        // Zero weights must not influence the centre, spread, or the stopping
+        // test in scaled coordinates. Compact before choosing a solver so even
+        // stochastic passes see exactly the rows of the weighted objective.
+        if (weights is not null && Array.IndexOf(weights, 0.0) >= 0)
+        {
+            int[] kept = Enumerable.Range(0, rows).Where(i => weights[i] > 0.0).ToArray();
+            var active = new double[kept.Length * features];
+            for (int i = 0; i < kept.Length; i++)
+                Array.Copy(x, kept[i] * features, active, i * features, features);
+            x = active;
+            rows = kept.Length;
+            classOfRow = Array.ConvertAll(kept, i => classOfRow[i]);
+            weights = Array.ConvertAll(kept, i => weights[i]);
+        }
+        double weightSum = weights is null ? rows : weights.Sum();
+        if (!(weightSum > 0.0)) throw new ArgumentException("The sample weights must not all be zero.", nameof(weights));
         var (scaled, centre, scale) = ScaleColumns(x, rows, features, intercept);
         var l1 = new double[features];
         var l2 = new double[features];
         var lower = Enumerable.Repeat(double.NegativeInfinity, features + 1).ToArray();
         var upper = Enumerable.Repeat(double.PositiveInfinity, features + 1).ToArray();
-        double weightSum = weights is null ? rows : weights.Sum();
-        if (!(weightSum > 0.0)) throw new ArgumentException("The sample weights must not all be zero.", nameof(weights));
         for (int j = 0; j < features; j++)
         {
             double strength = settings.Alpha * (settings.PenaltyFactors is { } factors ? factors[j] : 1.0) / weightSum;

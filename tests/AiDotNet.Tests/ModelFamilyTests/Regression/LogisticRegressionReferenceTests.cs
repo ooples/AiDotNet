@@ -412,10 +412,37 @@ public class LogisticRegressionReferenceTests
         var watched = Fit(_ => true);
         var plain = Fit(null);
         Assert.Equal(DoubleArrays.From(plain.ClassCoefficients), DoubleArrays.From(watched.ClassCoefficients));
-        if (plain.ObjectiveHistory is { } history && solver != LogisticSolverType.Custom)
+        if (solver != LogisticSolverType.Custom)
         {
+            var history = plain.ObjectiveHistory;
+            Assert.NotNull(history);
             Assert.Equal(seen, history.ToArray().Skip(1).Take(2));
         }
+    }
+
+    [Fact]
+    public void ZeroWeightOutlier_DoesNotSetTheScale()
+    {
+        var clean = new LogisticRegression<double>();
+        clean.Train(new Matrix<double>(new[,] { { -1.0 }, { 1.0 } }), new Vector<double>(new[] { 0.0, 1.0 }));
+        var weighted = new LogisticRegression<double>();
+        weighted.Train(new Matrix<double>(new[,] { { 1e6 }, { -1.0 }, { 1.0 } }),
+            new Vector<double>(new[] { 0.0, 0.0, 1.0 }), new Vector<double>(new[] { 0.0, 1.0, 1.0 }));
+        Assert.True(clean.Coefficients[0] > 0);
+        Assert.Equal(clean.Coefficients[0], weighted.Coefficients[0], 12);
+    }
+
+    [Fact]
+    public void RemovalAdvice_IdentifiesOnlyTheBuiltInModel()
+    {
+        const string name = "MultinomialLogisticRegression`1";
+        const string qualified = "AiDotNet.Regression." + name;
+        Assert.NotNull(ModelTypeRegistry.ExplainRemoved(name));
+        Assert.NotNull(ModelTypeRegistry.ExplainRemoved(qualified + "[[System.Double, System.Private.CoreLib]], AiDotNet"));
+        Assert.Null(ModelTypeRegistry.ExplainRemoved("AiDotNet.Custom." + name));
+        Assert.Null(ModelTypeRegistry.ExplainRemoved(qualified, "AiDotNet.Plugin", allowShortName: false));
+        Assert.Null(ModelTypeRegistry.ExplainRemoved(name, "AiDotNet", allowShortName: false));
+        Assert.Null(ModelTypeRegistry.ExplainRemoved("AiDotNet.Regression.MultinomialLogisticRegression`2"));
     }
 
     // Files written by the published package that still had MultinomialLogisticRegression.
