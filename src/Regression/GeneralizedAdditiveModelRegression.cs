@@ -195,10 +195,12 @@ public partial class GeneralizedAdditiveModel<T> : RegressionBase<T>
         _lowest = ToVector(lowest);
         _highest = ToVector(highest);
         Store(best, problem, family, design, x.Rows, x.Columns);
+        ClearReleasedModel();
     }
 
     /// <inheritdoc/>
-    public override Vector<T> Predict(Matrix<T> input) => GeneralizedLinearFit.Invert(base.Predict(Basis(input)), Link);
+    public override Vector<T> Predict(Matrix<T> input)
+        => IsReleasedModel ? PredictReleased(input) : GeneralizedLinearFit.Invert(base.Predict(Basis(input)), Link);
 
     /// <summary>
     /// Returns the curve of one feature: what each of its values adds to the prediction, before the link is undone. Over the
@@ -294,7 +296,8 @@ public partial class GeneralizedAdditiveModel<T> : RegressionBase<T>
     /// The importance of a feature is the standard deviation of its effect over the training rows, so it doesn't depend on
     /// the feature's units.
     /// </summary>
-    protected override Vector<T> CalculateFeatureImportances() => _effectSpreads.Clone();
+    protected override Vector<T> CalculateFeatureImportances()
+        => IsReleasedModel ? ReleasedImportances() : _effectSpreads.Clone();
 
     /// <inheritdoc/>
     public override int[] GetInputShape() => new[] { FeatureCount };
@@ -303,13 +306,14 @@ public partial class GeneralizedAdditiveModel<T> : RegressionBase<T>
     public override bool IsFeatureUsed(int featureIndex)
     {
         RequireFeature(featureIndex);
+        if (IsReleasedModel) return NumOps.GreaterThan(ReleasedImportances()[featureIndex], NumOps.Zero);
         var block = Coefficients.GetSubVector(featureIndex * _options.NumSplines, _options.NumSplines);
         return NumOps.GreaterThan(RegressionEngineOps2.MaxAbs(block), NumOps.Zero);
     }
 
     /// <inheritdoc/>
     public override IEnumerable<int> GetActiveFeatureIndices()
-        => Coefficients.Length == 0 ? Array.Empty<int>() : Enumerable.Range(0, FeatureCount).Where(IsFeatureUsed).ToArray();
+        => FeatureCount == 0 ? Array.Empty<int>() : Enumerable.Range(0, FeatureCount).Where(IsFeatureUsed).ToArray();
 
     /// <summary>Sets the effect of every feature that isn't named to 0.</summary>
     /// <param name="featureIndices">The features to keep.</param>
@@ -339,7 +343,7 @@ public partial class GeneralizedAdditiveModel<T> : RegressionBase<T>
     }
 
     // The base class's count is not saved with the model.
-    private int FeatureCount => _lowest.Length;
+    private int FeatureCount => IsReleasedModel && _trainingKnots is { } knots ? knots.Count : _lowest.Length;
 
     private GeneralizedLinearFamily Family => _options.Distribution switch
     {
@@ -541,6 +545,12 @@ public partial class GeneralizedAdditiveModel<T> : RegressionBase<T>
 
     private void RequireTrained()
     {
+        if (IsReleasedModel)
+        {
+            throw new InvalidOperationException(
+                "The model was saved by release 0.237.1 or earlier, which kept only what its predictions need. Train it again.");
+        }
+
         if (_lowest.Length == 0) throw new InvalidOperationException("GeneralizedAdditiveModel must be trained before it is used.");
     }
 

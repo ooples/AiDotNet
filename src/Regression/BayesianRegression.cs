@@ -290,8 +290,9 @@ public partial class BayesianRegression<T> : RegressionBase<T>
     {
         if (_precisions.Length != 2)
         {
-            throw new InvalidOperationException(
-                "The model has no fitted uncertainty. Train it first; a model saved by an earlier version has to be trained again.");
+            return _posteriorCovariance.Rows > 0
+                ? PredictReleasedWithUncertainty(input)
+                : throw new InvalidOperationException("The model has no fitted uncertainty. Train it first.");
         }
 
         var mean = Predict(input);
@@ -307,6 +308,20 @@ public partial class BayesianRegression<T> : RegressionBase<T>
         var variance = engine.Add(quadratic, engine.Fill(quadratic.Length, NumOps.Divide(NumOps.One, _precisions[1])));
 
         return (mean, variance);
+    }
+
+    // The releases up to 0.237.1 put the intercept under the prior: its column comes first in their covariance, which is not
+    // centred, and the noise precision is the option's, 1 by default.
+    private (Vector<T> Mean, Vector<T> Variance) PredictReleasedWithUncertainty(Matrix<T> input)
+    {
+        var design = CreatePredictionDesign(input);
+        if (_posteriorCovariance.Rows == design.Columns + 1) design = design.AddConstantColumn(NumOps.One);
+        var quadratic = Engine.ReduceSum(
+            Engine.TensorMultiply(
+                Tensor<T>.FromMatrix(Engine.MatrixMultiply(design, _posteriorCovariance)), Tensor<T>.FromMatrix(design)),
+            new[] { 1 }, keepDims: false).ToVector();
+        double noise = _bayesOptions.Beta ?? 1.0;
+        return (Predict(input), Engine.Add(quadratic, Engine.Fill(quadratic.Length, NumOps.FromDouble(1.0 / noise))));
     }
 
     private Matrix<T> CreatePredictionDesign(Matrix<T> input)

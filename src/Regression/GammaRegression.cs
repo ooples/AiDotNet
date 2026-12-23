@@ -76,6 +76,16 @@ public partial class GammaRegression<T> : RegressionBase<T>
     /// </summary>
     private T _dispersion;
 
+    // Releases up to 0.237.1 predicted the linear predictor, without the inverse link; their files say nothing about it.
+    private bool _predictsLinearly;
+
+    /// <inheritdoc />
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        state.ResetWhenAbsent("GammaRegression._predictsLinearly", () => _predictsLinearly = true);
+    }
+
     /// <summary>
     /// Gets the estimated dispersion parameter.
     /// </summary>
@@ -149,6 +159,7 @@ public partial class GammaRegression<T> : RegressionBase<T>
         var fit = problem.Fit(family, Link, _options.MaxIterations, _options.Tolerance);
         TrainingFeatureCount = x.Columns;
         SetLeastSquaresFit(fit.ToLinearFit());
+        _predictsLinearly = false;
         _dispersion = NumOps.FromDouble(known ?? problem.PearsonDispersion(family, fit));
     }
 
@@ -163,5 +174,6 @@ public partial class GammaRegression<T> : RegressionBase<T>
     /// <summary>Predicts the mean of the target for every row.</summary>
     /// <param name="x">The features, one row per sample.</param>
     /// <returns>The predicted means; NaN for a row whose linear predictor belongs to no mean under the link.</returns>
-    public override Vector<T> Predict(Matrix<T> x) => GeneralizedLinearFit.Invert(base.Predict(x), Link);
+    public override Vector<T> Predict(Matrix<T> x)
+        => _predictsLinearly ? base.Predict(x) : GeneralizedLinearFit.Invert(base.Predict(x), Link);
 }
