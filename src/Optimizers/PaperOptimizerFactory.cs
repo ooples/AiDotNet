@@ -532,6 +532,7 @@ internal static class PaperOptimizerFactory
         }
 
         var mismatches = new List<string>();
+        var cautions = new List<string>();
         object? options = null;
         try { options = optimizer.GetOptions(); }
         catch (Exception)
@@ -550,6 +551,14 @@ internal static class PaperOptimizerFactory
             Compare(options, "WeightDecay", recipe.WeightDecay, "WeightDecay", mismatches);
             CompareCoupledWeightDecay<T, TInput, TOutput>(options, recipe.WeightDecay, mismatches);
             Compare(options, "MaxGradientNorm", recipe.MaxGradientNorm, "MaxGradientNorm", mismatches);
+            if (double.IsNaN(recipe.MaxGradientNorm))
+            {
+                if (UnstatedClipping(options) is { } caution) cautions.Add(caution);
+            }
+            else if (options.GetType().GetProperty("EnableGradientClipping")?.GetValue(options) is false)
+            {
+                mismatches.Add($"the paper clips gradients at norm {recipe.MaxGradientNorm:G6}; clipping is switched off here");
+            }
         }
 
         Record(model, new TrainingRecipeReport
@@ -559,6 +568,7 @@ internal static class PaperOptimizerFactory
             AppliedOptimizer = optimizer.GetType().Name,
             Source = recipe.Source,
             Unhonoured = mismatches,
+            Cautions = cautions,
         });
 
         return optimizer;
@@ -1166,6 +1176,19 @@ internal static class PaperOptimizerFactory
         return (int)(property.GetValue(options) ?? 0);
     }
 
+    /// <summary>The note for an optimizer that clips although its recipe states no clipping, else null.</summary>
+    /// <remarks>
+    /// The options clip at norm 1 unless told otherwise. A paper's silence does not show that its authors trained
+    /// without clipping, so the setting stays and the report names it.
+    /// </remarks>
+    private static string? UnstatedClipping(object options)
+    {
+        var type = options.GetType();
+        if (type.GetProperty("EnableGradientClipping")?.GetValue(options) is not true) return null;
+        return $"gradients are clipped at norm {type.GetProperty("MaxGradientNorm")?.GetValue(options):G6}, which the declared "
+            + "recipe does not state; set EnableGradientClipping = false on the optimizer's options to train without it";
+    }
+
     /// <summary>Applies schedule and gradient-clipping settings, which live on the gradient-based base.</summary>
     private static void ConfigureScheduleAndClipping(object options, PaperOptimizerAttribute recipe, double baseRate, int modelDimensionOverride,
         ILearningRateScheduler? schedulerOverride)
@@ -1174,6 +1197,10 @@ internal static class PaperOptimizerFactory
         {
             SetBool(options, "EnableGradientClipping", true);
             SetDouble(options, "MaxGradientNorm", recipe.MaxGradientNorm);
+        }
+        else if (UnstatedClipping(options) is { } caution)
+        {
+            NoteCaution(caution);
         }
 
         if (schedulerOverride is null && recipe.Schedule == LearningRateSchedulerType.Constant && recipe.WarmupSteps <= 0) return;
