@@ -44,17 +44,19 @@ internal sealed class ReferenceSgdOptimizer<T> : MomentumOptimizer<T, Tensor<T>,
     protected override void StepCore(TapeStepContext<T> context)
     {
         PrepareTapeState(context);
+        // The velocities outlive the training step, whose arena hands its tensors out again with other shapes.
+        using var noArena = Tensors.Helpers.TensorArena.Suspend();
         foreach (var parameter in context.Parameters)
         {
             if (!context.Gradients.TryGetValue(parameter, out var gradient)) continue;
             if (_weightDecay != 0)
                 gradient = Engine.TensorAdd(gradient, Engine.TensorMultiplyScalar(parameter, NumOps.FromDouble(_weightDecay)));
 
-            // The first step's velocity is the gradient itself.
-            var velocity = _velocity.TryGetValue(parameter, out var previous)
-                ? Engine.TensorAdd(Engine.TensorMultiplyScalar(previous, CurrentMomentum), gradient)
-                : Engine.TensorMultiplyScalar(gradient, NumOps.One);
-            _velocity[parameter] = velocity;
+            // From zero, the first step's velocity is the gradient itself.
+            if (!_velocity.TryGetValue(parameter, out var velocity))
+                _velocity[parameter] = velocity = new Tensor<T>(parameter.Shape.ToArray());
+            Engine.TensorMultiplyScalarInPlace(velocity, CurrentMomentum);
+            Engine.TensorAddInPlace(velocity, gradient);
 
             Engine.TensorSubtractInPlace(parameter, Engine.TensorMultiplyScalar(velocity, CurrentLearningRate));
         }
