@@ -25137,6 +25137,7 @@ AiDotNet.ComputerVision.Segmentation.Video.DEVAOptions.AssociationIoUThreshold.g
 AiDotNet.ComputerVision.Segmentation.Video.DEVAOptions.AssociationIoUThreshold.set -> void
 AiDotNet.ComputerVision.Segmentation.Video.DEVAOptions.MaxMissedMerges.get -> int
 AiDotNet.ComputerVision.Segmentation.Video.DEVAOptions.MaxMissedMerges.set -> void
+override AiDotNet.ComputerVision.Segmentation.Video.UniVS<T>.CreateDefaultOptimizer() -> AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
 AiDotNet.ComputerVision.Segmentation.Video.UniVSOptions.NumPromptPoints.get -> int
 AiDotNet.ComputerVision.Segmentation.Video.UniVSOptions.NumPromptPoints.set -> void
 AiDotNet.ComputerVision.Segmentation.Video.UniVSOptions.PromptMemoryLength.get -> int
