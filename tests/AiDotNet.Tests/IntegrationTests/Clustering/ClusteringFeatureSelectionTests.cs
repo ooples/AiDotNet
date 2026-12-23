@@ -222,7 +222,7 @@ public class ClusteringFeatureSelectionTests
         await Task.Yield();
         var data = Blobs();
         var narrow = Columns(data, 3, 0);
-        var weights = Vector<double>.FromEnumerable(Enumerable.Range(0, data.Rows).Select(i => 1.0 + i % 3));
+        var weights = new Vector<double>(Enumerable.Range(0, data.Rows).Select(i => 1.0 + i % 3).ToArray());
         var starts = new Matrix<double>(3, 4);
         for (int c = 0; c < 3; c++) for (int j = 0; j < 4; j++) starts[c, j] = data[c * 30, j];
 

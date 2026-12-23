@@ -49,13 +49,17 @@ exact results option by option (given centers for k-means, every metric for DBSC
 PCA, both weight priors of the Bayesian mixture), and the inertias of 1000 k-means seeds. It needs scikit-learn, scipy and
 numpy at the versions above.
 
-## Agglomerative clustering, HDBSCAN, spectral clustering and BIRCH
+## Clustering options
 
 `clustering_options.py` writes `clustering_options_reference.json` to the same folder: the merge trees and labels of
 scikit-learn and SciPy, with and without neighbor graphs, HDBSCAN's labels, probabilities and outlier scores, spectral
-embeddings with their labels, and BIRCH's subclusters. The rows scaled to length 1 (Ng, Jordan and Weiss) are computed with
-numpy, because scikit-learn does not have them. It needs
-scikit-learn 1.10.0, scipy 1.18.1, pyamg 5.4.1 and numpy 2.3.5: `cluster_selection_epsilon` fails there with newer numpy versions.
+embeddings with their labels, and the results of BIRCH, CURE, bisecting k-means, mean shift, affinity propagation, OPTICS,
+DENCLUE, k-medoids, CLARANS, fuzzy c-means, G-means, seeded k-means, CLIQUE and SUBCLU. Where no package has an algorithm
+or a variant of it (the rows scaled to length 1 of Ng, Jordan and Weiss, DENCLUE, G-means, SUBCLU), the script computes the
+answer from the paper's definitions with numpy, scipy and scikit-learn.
+
+It needs scikit-learn 1.10.0, scipy 1.18.1, pyamg 5.4.1, pyclustering 0.10.1.2 (for CURE and CLIQUE), kmedoids 0.5.5,
+scikit-fuzzy 0.5.0 and numpy 2.3.5: `cluster_selection_epsilon` fails there with newer numpy versions.
 
 ## Classification
 

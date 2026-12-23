@@ -170,15 +170,13 @@ def main():
         "data": "seeds_standardized", "labels": ints(optics.labels_), "queries": rows(q),
         "predicted": ints(optics_predict(optics, z, q))}
 
-    # #2823 / #2825: AffinityPropagation with default options on the raw Seeds rows (AiDotNet standardizes them)
+    # #2823 / #2825: AffinityPropagation with default options on the standardized Seeds rows
     ap = skc.AffinityPropagation(damping=0.5, max_iter=200, convergence_iter=15, random_state=0).fit(z)
-    q_raw = queries(raw, rng, 60, 0.3, 3)
-    q_z = (q_raw - raw.mean(0)) / raw.std(0)
+    q = (queries(raw, rng, 60, 0.3, 3) - raw.mean(0)) / raw.std(0)
     cases["AffinityPropagation.Defaults"] = {
-        "reference": "sklearn.cluster.AffinityPropagation(damping=0.5, max_iter=200, convergence_iter=15) on "
-                     "StandardScaler rows; predict on the queries standardized with the training mean and std",
-        "data": "seeds_raw", "labels": ints(ap.labels_), "exemplars": ints(ap.cluster_centers_indices_),
-        "queries": rows(q_raw), "predicted": ints(ap.predict(q_z))}
+        "reference": "sklearn.cluster.AffinityPropagation(damping=0.5, max_iter=200, convergence_iter=15)",
+        "data": "seeds_standardized", "labels": ints(ap.labels_), "exemplars": ints(ap.cluster_centers_indices_),
+        "queries": rows(q), "predicted": ints(ap.predict(q))}
 
     # #2824: HDBSCAN on three separated blobs, and approximate_predict for new points
     blobs, _ = make_blobs(n_samples=[60, 60, 60], centers=[[0, 0], [10, 0], [0, 10]], cluster_std=1.0,

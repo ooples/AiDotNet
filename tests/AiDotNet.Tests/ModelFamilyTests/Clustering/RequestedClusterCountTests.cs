@@ -233,7 +233,7 @@ public class RequestedClusterCountTests
     [Fact]
     public void Optics_RefitWithNoCluster_ClearsTheCenters()
     {
-        var optics = new OPTICS<double>(new OPTICSOptions<double> { MinSamples = 3, MaxEpsilon = 0.01 });
+        var optics = new OPTICS<double>(new OPTICSOptions<double> { MinSamples = 3, MaxEpsilon = 0.5 });
         var grouped = ThreeGroupsOfFour();
         optics.Train(grouped, new Vector<double>(grouped.Rows));
         Assert.Equal(3, optics.NumClusters);

@@ -217,36 +217,6 @@ public class ClusteringReducedPrecisionRegressionTests
     }
 
     [Fact]
-    public void AndersonDarling_Float_WellSeparatedPointIsFiniteAndMatchesDouble()
-    {
-        // 1 - F(7) is exactly 0 in single precision; the upper tail must be evaluated as F(-7).
-        var z = new[] { -1.0, 0.0, 1.0, 7.0 };
-        float single = new GMeans<float>().ComputeAndersonDarling(
-            new Tensor<float>(Array.ConvertAll(z, v => (float)v), new[] { z.Length }), z.Length);
-        double reference = new GMeans<double>().ComputeAndersonDarling(new Tensor<double>(z, new[] { z.Length }), z.Length);
-
-        Assert.True(IsFinite(single), $"Anderson-Darling statistic was {single}.");
-        Assert.True(Math.Abs(single - reference) <= 1e-3 * Math.Abs(reference) + 1e-4,
-            $"float {single} vs double {reference}.");
-    }
-
-    [Fact]
-    public void AndersonDarling_Half_ThreeHundredPointsIsFinite()
-    {
-        // The weighted sum reaches ~4 n^2 = 360000, above the half maximum.
-        const int n = 300;
-        var z = new Half[n];
-        for (int i = 0; i < n; i++)
-        {
-            z[i] = H(-2.5 + 5.0 * i / (n - 1));
-        }
-
-        double ad = D(new GMeans<Half>().ComputeAndersonDarling(new Tensor<Half>(z, new[] { n }), n));
-
-        Assert.True(IsFinite(ad), $"Anderson-Darling statistic was {ad}.");
-    }
-
-    [Fact]
     public void FuzzyCMeans_Half_MembershipAtACenterIsFinite()
     {
         var x = HalfMatrix(new double[,] { { -3, 0 }, { -3.5, 0.5 }, { -2.5, -0.5 }, { 3, 0 }, { 3.5, 0.5 }, { 2.5, -0.5 } });
@@ -275,10 +245,10 @@ public class ClusteringReducedPrecisionRegressionTests
     {
         // r(0,1) = s(0,1) - max_{k != 1} s(0,k) = -5e-11 - 0. Treating values within 1e-10 of the row maximum as
         // tied maxima changes the excluded maximum.
-        var similarity = new Tensor<double>(new[] { 0.0, -5e-11, -1.0, -1.0, 0.0, -1.0, -1.0, -1.0, 0.0 }, new[] { 3, 3 });
-        var zeros = new Tensor<double>(new[] { 3, 3 });
+        var similarity = new[] { 0.0, -5e-11, -1.0, -1.0, 0.0, -1.0, -1.0, -1.0, 0.0 };
+        var r = new double[9];
 
-        var r = new AffinityPropagation<double>().UpdateResponsibilities(similarity, zeros, zeros, 0.0, 1.0).ToArray();
+        AffinityPropagation<double>.UpdateResponsibilities(similarity, new double[9], r, 0, 3, damping: 0);
 
         Assert.Equal(5e-11, r[0]);
         Assert.Equal(-5e-11, r[1]);

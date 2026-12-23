@@ -1,3 +1,4 @@
+using AiDotNet.Clustering.Base;
 using AiDotNet.Clustering.Density;
 using AiDotNet.Clustering.Options;
 using AiDotNet.Clustering.SemiSupervised;
@@ -45,12 +46,13 @@ public class ClusteringReferenceIssue2971Tests
     private static int[] ToInts(Vector<double> labels) => labels.ToArray().Select(v => (int)Math.Round(v)).ToArray();
 
     [Fact(Timeout = 120000)]
-    public async Task SUBCLU_PredictOnTrainingMatrix_StandardizesLikeAnyOtherInput()
+    public async Task SUBCLU_PredictOnTrainingMatrix_EqualsLabels()
     {
         await Task.Yield();
 
-        // Unstandardized blobs: raw values are far from their z-scores, which is where the bug showed.
-        var x = Blobs(new double[,] { { 10, 10 }, { 16, 10 }, { 13, 15 } }, 0.8, 150);
+        // Standardized by hand, because the values below are for z-scores and SUBCLU uses the rows as they are.
+        var raw = Blobs(new double[,] { { 10, 10 }, { 16, 10 }, { 13, 15 } }, 0.8, 150);
+        var x = ClusteringTensorOps.StandardizeColumns(raw, out _, out _);
         var model = new SUBCLU<double>(new SUBCLUOptions<double> { Seed = 1 });
         model.Train(x);
 
@@ -258,7 +260,7 @@ public class ClusteringReferenceIssue2971Tests
             x[150 + j, 1] = 11.7 + 12 * Math.Sin(angle);
         }
 
-        var model = new Denclue<double>(new DenclueOptions<double> { Bandwidth = 0.5, Seed = 1 });
+        var model = new Denclue<double>(new DenclueOptions<double> { Bandwidth = 1, Seed = 1 });
         model.Train(x);
         var labels = ToInts(model.Labels ?? throw new InvalidOperationException("no labels"));
 
@@ -283,14 +285,14 @@ public class ClusteringReferenceIssue2971Tests
     {
         await Task.Yield();
 
-        // One hill-climbing step leaves the three rows at standardized attractors about -0.76, 0.76 and 0. Row 1
+        // One hill-climbing step leaves the three rows at attractors of about 0.4, 1.6 and 1. Row 1
         // opens a second cluster; row 2's denser attractor then replaced cluster 0's representative, which lies
         // within the merge threshold of row 1's attractor. Labels kept row 1 in cluster 1 while Predict, using the
         // final attractors, put it in cluster 0.
         var x = new Matrix<double>(new double[,] { { 0 }, { 2 }, { 1 } });
         var model = new Denclue<double>(new DenclueOptions<double>
         {
-            Bandwidth = 1, AttractorMergeThreshold = 1, MinDensity = 0.01, MaxIterations = 1
+            Bandwidth = 0.8, AttractorMergeThreshold = 0.8, MinDensity = 0.01, MaxIterations = 1
         });
         model.Train(x);
         var labels = ToInts(model.Labels ?? throw new InvalidOperationException("no labels"));

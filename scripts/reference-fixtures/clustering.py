@@ -25,7 +25,7 @@ from scipy.optimize import linear_sum_assignment
 from scipy.spatial.distance import squareform
 from sklearn import cluster as skc
 from sklearn.cluster import estimate_bandwidth, kmeans_plusplus
-from sklearn.mixture import GaussianMixture
+from sklearn.mixture import BayesianGaussianMixture, GaussianMixture
 from sklearn.preprocessing import StandardScaler
 
 warnings.filterwarnings("ignore")
@@ -166,6 +166,9 @@ def main():
                "sklearn.mixture.GaussianMixture(n_components=3, covariance_type='full', max_iter=300, tol=1e-4)",
                lambda s: GaussianMixture(3, covariance_type="full", reg_covar=1e-6, max_iter=300, tol=1e-4,
                                          init_params="kmeans", random_state=s).fit(z).predict(z))
+    randomized("BayesianGaussianMixtureModel", "seeds_standardized",
+               "sklearn.mixture.BayesianGaussianMixture(n_components=3, covariance_type='full', max_iter=300, tol=1e-4)",
+               lambda s: BayesianGaussianMixture(n_components=3, max_iter=300, tol=1e-4, random_state=s).fit(z).predict(z))
 
     # --- scikit-learn: density models ---
     bandwidth = estimate_bandwidth(z, quantile=0.3)

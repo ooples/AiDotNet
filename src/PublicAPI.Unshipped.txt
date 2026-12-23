@@ -30236,6 +30236,12 @@ override AiDotNet.CrossValidators.TimeSeriesCrossValidator<T, TInput, TOutput>.V
 *REMOVED*virtual AiDotNet.Classification.ClassifierBase<T>.ComputeClassWeights(AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> double[]!
 virtual AiDotNet.Classification.ClassifierBase<T>.SupportsSampleWeights.get -> bool
 AiDotNet.Classification.ClassifierBase<T>.Train(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y, AiDotNet.Tensors.LinearAlgebra.Vector<T>! sampleWeights) -> void
+AiDotNet.Clustering.AutoML.ClusteringAutoMLResult<T>.Warnings.get -> System.Collections.Generic.List<string!>!
+AiDotNet.Clustering.AutoML.ClusteringAutoMLResult<T>.Warnings.set -> void
+AiDotNet.Clustering.AutoML.GridSearchCVResult<T>.Warnings.get -> System.Collections.Generic.List<string!>!
+AiDotNet.Clustering.AutoML.GridSearchCVResult<T>.Warnings.set -> void
+AiDotNet.Clustering.AutoML.GridSearchResult<T>.Warnings.get -> System.Collections.Generic.List<string!>!
+AiDotNet.Clustering.AutoML.GridSearchResult<T>.Warnings.set -> void
 virtual AiDotNet.Classification.ClassifierBase<T>.TrainWeighted(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y, AiDotNet.Tensors.LinearAlgebra.Vector<T>? sampleWeights) -> void
 virtual AiDotNet.Regression.RegressionBase<T>.SupportsSampleWeights.get -> bool
 AiDotNet.Regression.RegressionBase<T>.Train(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y, AiDotNet.Tensors.LinearAlgebra.Vector<T>! sampleWeights) -> void
@@ -30553,3 +30559,44 @@ AiDotNet.Clustering.Options.MeanShiftOptions<T>.MaxIterations.get -> int
 AiDotNet.Clustering.Options.MeanShiftOptions<T>.MaxIterations.set -> void
 AiDotNet.Clustering.Options.MeanShiftOptions<T>.Tolerance.get -> double
 AiDotNet.Clustering.Options.MeanShiftOptions<T>.Tolerance.set -> void
+*REMOVED*AiDotNet.Clustering.Options.AffinityPropagationOptions<T>.Copy.get -> bool
+*REMOVED*AiDotNet.Clustering.Options.AffinityPropagationOptions<T>.Copy.set -> void
+*REMOVED*AiDotNet.Clustering.Options.CLIQUEOptions<T>.UseAprioriPruning.get -> bool
+*REMOVED*AiDotNet.Clustering.Options.CLIQUEOptions<T>.UseAprioriPruning.set -> void
+AiDotNet.Clustering.Options.AffinityPropagationOptions<T>.MaxIterations.get -> int
+AiDotNet.Clustering.Options.AffinityPropagationOptions<T>.MaxIterations.set -> void
+AiDotNet.Clustering.Options.AffinityPropagationOptions<T>.Preferences.get -> AiDotNet.Tensors.LinearAlgebra.Vector<T>?
+AiDotNet.Clustering.Options.AffinityPropagationOptions<T>.Preferences.set -> void
+AiDotNet.Clustering.Partitioning.AffinityPropagation<T>.NumIterations.get -> int
+AiDotNet.Clustering.Options.OPTICSOptions<T>.MinClusterSize.get -> int?
+AiDotNet.Clustering.Options.OPTICSOptions<T>.MinClusterSize.set -> void
+AiDotNet.Clustering.Options.OPTICSOptions<T>.NumJobs.get -> int
+AiDotNet.Clustering.Options.OPTICSOptions<T>.NumJobs.set -> void
+AiDotNet.Clustering.Density.OPTICS<T>.Predecessors.get -> int[]!
+AiDotNet.Clustering.Density.OPTICS<T>.ClusterHierarchy.get -> (int Start, int End)[]!
+AiDotNet.Clustering.Evaluation.BCSS<T>.HigherIsBetter.get -> bool
+AiDotNet.Clustering.Evaluation.CalinskiHarabaszIndex<T>.HigherIsBetter.get -> bool
+AiDotNet.Clustering.Evaluation.DaviesBouldinIndex<T>.HigherIsBetter.get -> bool
+AiDotNet.Clustering.Evaluation.IClusterMetric<T>.HigherIsBetter.get -> bool
+AiDotNet.Clustering.Evaluation.SilhouetteScore<T>.HigherIsBetter.get -> bool
+AiDotNet.Clustering.Evaluation.WCSS<T>.HigherIsBetter.get -> bool
+AiDotNet.Clustering.Options.DenclueOptions<T>.MaxIterations.get -> int
+AiDotNet.Clustering.Options.DenclueOptions<T>.MaxIterations.set -> void
+AiDotNet.Clustering.Options.DenclueOptions<T>.ConnectAttractors.get -> bool
+AiDotNet.Clustering.Options.DenclueOptions<T>.ConnectAttractors.set -> void
+AiDotNet.Clustering.Options.KMedoidsAlgorithm.FasterPAM = 3 -> AiDotNet.Clustering.Options.KMedoidsAlgorithm
+AiDotNet.Clustering.Options.KMedoidsOptions<T>.InitialMedoids.get -> int[]?
+AiDotNet.Clustering.Options.KMedoidsOptions<T>.InitialMedoids.set -> void
+AiDotNet.Clustering.Options.KMedoidsOptions<T>.PrecomputedDistances.get -> bool
+AiDotNet.Clustering.Options.KMedoidsOptions<T>.PrecomputedDistances.set -> void
+AiDotNet.Clustering.Options.KMedoidsOptions<T>.NumInitializations.get -> int
+AiDotNet.Clustering.Options.KMedoidsOptions<T>.NumInitializations.set -> void
+AiDotNet.Clustering.Options.KMedoidsOptions<T>.MaxIterations.get -> int
+AiDotNet.Clustering.Options.KMedoidsOptions<T>.MaxIterations.set -> void
+AiDotNet.Clustering.Partitioning.KMedoids<T>.NumIterations.get -> int
+AiDotNet.Clustering.Options.FuzzyCMeansOptions<T>.InitialMemberships.get -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>?
+AiDotNet.Clustering.Options.FuzzyCMeansOptions<T>.InitialMemberships.set -> void
+AiDotNet.Clustering.Options.SOMOptions<T>.NumClusters.get -> int?
+AiDotNet.Clustering.Options.SOMOptions<T>.NumClusters.set -> void
+AiDotNet.Clustering.Partitioning.FuzzyCMeans<T>.NumIterations.get -> int
+AiDotNet.Clustering.Partitioning.FuzzyCMeans<T>.PartitionCoefficient.get -> double

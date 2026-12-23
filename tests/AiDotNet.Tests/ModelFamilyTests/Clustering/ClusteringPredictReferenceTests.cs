@@ -62,7 +62,7 @@ public class ClusteringPredictReferenceTests
     }
 
     /// <summary>
-    /// #2823: with default options on the raw Seeds rows, affinity propagation keeps all 12 exemplars scikit-learn
+    /// #2823: with default options on the standardized Seeds rows, affinity propagation keeps all 12 exemplars scikit-learn
     /// finds (it reported 8 after an undocumented merge); #2825: new points go to the nearest exemplar.
     /// </summary>
     [Fact(Timeout = 120000)]
@@ -124,7 +124,7 @@ public class ClusteringPredictReferenceTests
         await Task.Yield();
         var model = new BisectingKMeans<double>(new BisectingKMeansOptions<double>
         {
-            NumClusters = 3, NumBisectionTrials = 5, ClusterSelection = BisectionClusterSelection.Largest, Seed = 0
+            NumClusters = 3, NumInitializations = 5, ClusterSelection = BisectionClusterSelection.Largest, Seed = 0
         });
         AssertPredictMatchesReference("BisectingKMeans.Tree", model);
     }
@@ -134,7 +134,7 @@ public class ClusteringPredictReferenceTests
     public async Task CURE_Predict_AssignsByNearestRepresentative()
     {
         await Task.Yield();
-        var model = new CURE<double>(new CUREOptions<double> { NumClusters = 3, NumRepresentatives = 5, ShrinkFactor = 0.3 });
+        var model = new CURE<double>(new CUREOptions<double> { NumClusters = 3, NumRepresentatives = 5, ShrinkFactor = 0.3, RemoveOutliers = false });
         AssertPredictMatchesReference("CURE.Predict", model);
     }
 
