@@ -80,6 +80,7 @@ public class KronosOptions<T> : TimeSeriesFoundationModelOptions
         _tokenDropoutRate = other._tokenDropoutRate;
         UseTimeFeatures = other.UseTimeFeatures;
         TokenizerTrainingSteps = other.TokenizerTrainingSteps;
+        UseTeacherForcing = other.UseTeacherForcing;
     }
 
     /// <summary>
@@ -359,6 +360,31 @@ public class KronosOptions<T> : TimeSeriesFoundationModelOptions
     /// these first steps leaves the forecaster untrained, and forecasting then throws an error.</para>
     /// </remarks>
     public int? TokenizerTrainingSteps { get; set; } = 1000;
+
+    /// <summary>
+    /// Gets or sets whether training teaches the fine code next to the true coarse code instead of one drawn from the model.
+    /// </summary>
+    /// <value>Defaults to false, the published training.</value>
+    /// <remarks>
+    /// <para>
+    /// The fine code is predicted from the coarse code of the same candle. The paper and the released training draw that coarse
+    /// code from the model, so training meets the same mistakes as sampling. When the next candle is hard to predict, the drawn
+    /// code is mostly wrong and says little about the true fine code. The model then learns only weakly which fine code belongs
+    /// to which coarse code, the sampled paths vary too little, and prediction intervals are too narrow.
+    /// </para>
+    /// <para>
+    /// Set this to true for intervals that match the uncertainty better. The released model has the same switch
+    /// (<c>use_teacher_forcing</c>), but the released training leaves it off. It acts only while training: weights that are
+    /// already trained forecast the same either way. <see cref="Temperature"/> below 1 and <see cref="TopP"/> below 1 narrow
+    /// the intervals as well; set both to 1 to sample from the learned distribution itself.
+    /// </para>
+    /// <para>
+    /// Measured with a small model on independent normal values, sampling with both at 1, over four seeds: the 80 percent
+    /// interval covers 57 to 66 percent of new values with the published training, and 72 to 87 percent with this set.
+    /// </para>
+    /// <para><b>For Beginners:</b> Turn this on when you train the model yourself and need honest forecast ranges.</para>
+    /// </remarks>
+    public bool UseTeacherForcing { get; set; }
 
     /// <inheritdoc/>
     /// <exception cref="ArgumentException">Thrown when the heads do not divide a width into even parts.</exception>

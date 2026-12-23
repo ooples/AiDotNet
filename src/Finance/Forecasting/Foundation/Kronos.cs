@@ -53,6 +53,10 @@ internal static class KronosRecipe
 /// Training has two stages, as in the paper: the tokenizer first, then the forecaster with the tokenizer frozen. See
 /// <see cref="KronosOptions{T}.TokenizerTrainingSteps"/>.
 /// </para>
+/// <para>
+/// The published training makes prediction intervals too narrow when the next candle is hard to predict.
+/// <see cref="KronosOptions{T}.UseTeacherForcing"/> explains why and gives better ones to a model you train yourself.
+/// </para>
 /// <para><b>For Beginners:</b> Kronos treats a price chart like a text. Each candle becomes a "word", and the model writes
 /// several possible continuations. Their average is the forecast, and their spread shows how uncertain it is.</para>
 /// <para>
@@ -734,9 +738,10 @@ public partial class Kronos<T> : TimeSeriesFoundationModelBase<T>, ITrainingObje
     /// </summary>
     /// <remarks>
     /// The conditioning codes are drawn from the model's own prediction, not taken from the target, so training meets the same
-    /// errors as sampling (Sec. 3.2). They are drawn in a forward pass of their own, before the step.
+    /// errors as sampling (Sec. 3.2). They are drawn in a forward pass of their own, before the step. With
+    /// <see cref="KronosOptions{T}.UseTeacherForcing"/> they are the target's.
     /// </remarks>
-    private Tensor<T>[] ForecasterBatch(Tensor<T> candles, Tensor<T>? calendar, Random random)
+    internal Tensor<T>[] ForecasterBatch(Tensor<T> candles, Tensor<T>? calendar, Random random)
     {
         using var noGrad = new NoGradScope<T>();
         var (coarse, fine) = Tokenizer.Codes(Tokenizer.Encode(candles));
@@ -747,8 +752,9 @@ public partial class Kronos<T> : TimeSeriesFoundationModelBase<T>, ITrainingObje
             Window(coarse, 0, length), Window(fine, 0, length), Window(coarse, 1, length), Window(fine, 1, length),
         };
         var dates = calendar is null ? null : Window(calendar, 0, length);
-        var logits = Output.CoarseLogits(States(data[0], data[1], dates));
-        data.Add(DrawPlain(logits, random, data[0].Shape.ToArray()));
+        data.Add(_options.UseTeacherForcing
+            ? data[2]
+            : DrawPlain(Output.CoarseLogits(States(data[0], data[1], dates)), random, data[0].Shape.ToArray()));
         if (dates is not null) data.Add(dates);
         return data.ToArray();
     }

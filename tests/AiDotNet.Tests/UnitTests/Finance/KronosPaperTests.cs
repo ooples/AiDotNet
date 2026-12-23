@@ -274,7 +274,9 @@ public class KronosPaperTests
         await Task.Yield();
         var random = new Random(31);
         double Draw() => 10.0 + 2.0 * Normal(random);
-        var model = Trained(Draw);
+        // Next to a coarse code drawn from the model, as published, the fine code is learned too weakly and the intervals
+        // are too narrow.
+        var model = Trained(Draw, teacherForcing: true);
         var interval = model.Forecast(Block(100, 32, Draw), new[] { 0.1, 0.9 });
         int covered = 0;
         double width = 0.0;
@@ -307,7 +309,7 @@ public class KronosPaperTests
     private static Tensor<double> Block(int rows, int length, Func<double> draw) =>
         DecoderReference.Tensor(Enumerable.Range(0, rows * length).Select(_ => draw()).ToArray(), rows, length, 1);
 
-    private static Kronos<double> Trained(Func<double> draw)
+    private static Kronos<double> Trained(Func<double> draw, bool teacherForcing = false)
     {
         const int stage = 400;
         var model = new Kronos<double>(Architecture(40, 4, 1), new KronosOptions<double>
@@ -316,9 +318,37 @@ public class KronosPaperTests
             TokenizerHiddenDimension = 16, TokenizerIntermediateSize = 32, TokenizerNumHeads = 2, TokenizerEncoderLayers = 1,
             TokenizerDecoderLayers = 1, HiddenDimension = 16, IntermediateSize = 32, NumLayers = 1, NumHeads = 2,
             NumSamples = 60, Temperature = 1.0, TopP = 1.0, DropoutRate = 0.0, Seed = 5, TokenizerTrainingSteps = stage,
+            UseTeacherForcing = teacherForcing,
         }, Adam(1));
         for (int step = 0; step < 2 * stage; step++) model.Train(Block(16, 32, draw), Block(16, 4, draw));
         return model;
+    }
+
+    // Entry 2 holds the true next coarse codes, entry 4 the ones the fine code is learned next to.
+    [Fact]
+    public void TeacherForcing_ConditionsTheFineCodeOnTheTrueCoarseCode()
+    {
+        double[][] Codes(bool teacherForcing)
+        {
+            var random = new Random(41);
+            var model = new Kronos<double>(Architecture(40, 4, 1), new KronosOptions<double>
+            {
+                ContextLength = 40, ForecastHorizon = 4, NumCandlestickFeatures = 1, CoarseBits = 3, FineBits = 3,
+                TokenizerHiddenDimension = 16, TokenizerIntermediateSize = 32, TokenizerNumHeads = 2, TokenizerEncoderLayers = 1,
+                TokenizerDecoderLayers = 1, HiddenDimension = 16, IntermediateSize = 32, NumLayers = 1, NumHeads = 2,
+                DropoutRate = 0.0, Seed = 5, UseTeacherForcing = teacherForcing,
+            }, Adam(1));
+            var data = model.ForecasterBatch(Block(4, 20, () => Normal(random)), null, new Random(1));
+            return new[] { data[2].ToArray(), data[4].ToArray() };
+        }
+
+        var forced = Codes(true);
+        Assert.Equal(forced[0], forced[1]);
+        var drawn = Codes(false);
+        Assert.Equal(forced[0], drawn[0]);
+        Assert.NotEqual(drawn[0], drawn[1]);
+        Assert.True(new KronosOptions<double>(new KronosOptions<double> { UseTeacherForcing = true }).UseTeacherForcing);
+        Assert.False(new KronosOptions<double>().UseTeacherForcing);
     }
 
     [Fact]

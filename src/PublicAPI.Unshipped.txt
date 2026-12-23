@@ -30536,6 +30536,8 @@ AiDotNet.Models.Options.KronosOptions<T>.UseTimeFeatures.get -> bool
 AiDotNet.Models.Options.KronosOptions<T>.UseTimeFeatures.set -> void
 AiDotNet.Models.Options.KronosOptions<T>.TokenizerTrainingSteps.get -> int?
 AiDotNet.Models.Options.KronosOptions<T>.TokenizerTrainingSteps.set -> void
+AiDotNet.Models.Options.KronosOptions<T>.UseTeacherForcing.set -> void
+AiDotNet.Models.Options.KronosOptions<T>.UseTeacherForcing.get -> bool
 AiDotNet.Enums.FlowPredictionTarget
 AiDotNet.Enums.FlowPredictionTarget.Sample = 0 -> AiDotNet.Enums.FlowPredictionTarget
 AiDotNet.Enums.FlowPredictionTarget.Velocity = 1 -> AiDotNet.Enums.FlowPredictionTarget
