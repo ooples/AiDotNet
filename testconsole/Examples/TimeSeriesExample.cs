@@ -59,9 +59,8 @@ public class TimeSeriesExample
             // Configure time series model (e.g., Prophet-like model)
             var timeSeriesOptions = new ProphetOptions<double, Matrix<double>, Vector<double>>
             {
-                SeasonalPeriods = [7],  // Weekly seasonality (using List<int> instead of double[])
-                ChangePointPriorScale = 0.05,           // Control flexibility of the trend (this is the correct property)
-                ForecastHorizon = 30                    // Forecast 30 days ahead
+                WeeklySeasonality = true,               // A pattern that repeats every 7 days
+                ChangePointPriorScale = 0.05            // Control flexibility of the trend
             };
 
             // Build the time series model

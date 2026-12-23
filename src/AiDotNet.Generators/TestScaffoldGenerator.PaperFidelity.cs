@@ -361,7 +361,7 @@ public partial class TestScaffoldGenerator
             string? problem = null;
             if (!HasPublicParameterlessConstructor(options)) problem = "it has no public parameterless constructor";
             else if (options.IsGenericType && !CanCloseOptionsWithDouble(options))
-                problem = "it is generic in a way the generated test cannot close over double";
+                problem = "it is generic in a way the generated test cannot close (double for T, a matrix for TInput, a vector for TOutput)";
 
             if (problem is not null)
             {
