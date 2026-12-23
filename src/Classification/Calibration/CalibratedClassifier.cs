@@ -218,7 +218,7 @@ public partial class CalibratedClassifier<T> : ProbabilisticClassifierBase<T>,
         NumFeatures = x.Columns;
         TaskType = InferTaskType(y);
         _calibratesDecisions = ClassifierProbabilities.Of<T>(_baseClassifier) is null
-            && _baseClassifier is IDecisionFunctionClassifier<T>
+            && ClassifierProbabilities.GivesClassScores<T>(_baseClassifier, NumClasses)
             && _options.CalibrationMethod is ProbabilityCalibrationMethod.PlattScaling
                 or ProbabilityCalibrationMethod.IsotonicRegression;
 
@@ -426,7 +426,7 @@ public partial class CalibratedClassifier<T> : ProbabilisticClassifierBase<T>,
     private Matrix<T> Uncalibrated(object classifier, Matrix<T> input)
         => (_calibratesDecisions && classifier is IDecisionFunctionClassifier<T> scoring ? scoring.DecisionFunction(input)
                 : ClassifierProbabilities.OrSquashedDecisions(classifier, input))
-            ?? throw new InvalidOperationException("The base classifier gives neither probabilities nor decision values.");
+            ?? throw new InvalidOperationException("The base classifier gives neither probabilities nor one decision value per class.");
 
     // The column of the second of two classes.
     private int SecondClassColumn => _calibratesDecisions ? 0 : 1;

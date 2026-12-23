@@ -199,13 +199,13 @@ internal sealed class LogisticFit
         bool intercept = settings.Intercept;
         double tolerance = settings.Tolerance;
         int outputs = classes == 2 ? 1 : classes;
-        var (scaled, centre, scale) = ScaleColumns(x, rows, features, intercept);
+        double weightSum = weights is null ? rows : weights.Sum();
+        if (!(weightSum > 0.0)) throw new ArgumentException("The sample weights must not all be zero.", nameof(weights));
+        var (scaled, centre, scale) = ScaleColumns(x, rows, features, intercept, weights, weightSum);
         var l1 = new double[features];
         var l2 = new double[features];
         var lower = Enumerable.Repeat(double.NegativeInfinity, features + 1).ToArray();
         var upper = Enumerable.Repeat(double.PositiveInfinity, features + 1).ToArray();
-        double weightSum = weights is null ? rows : weights.Sum();
-        if (!(weightSum > 0.0)) throw new ArgumentException("The sample weights must not all be zero.", nameof(weights));
         for (int j = 0; j < features; j++)
         {
             double strength = settings.Alpha * (settings.PenaltyFactors is { } factors ? factors[j] : 1.0) / weightSum;
@@ -284,41 +284,43 @@ internal sealed class LogisticFit
     // Columns divided by their spread, after centring when the model has an intercept to absorb the shift. A
     // constant column becomes exactly zero under centring.
     private static (double[] Scaled, double[] Centre, double[] Scale) ScaleColumns(
-        double[] x, int rows, int features, bool centreColumns)
+        double[] x, int rows, int features, bool centreColumns, double[]? weights, double weightSum)
     {
+        // Weighted like the loss: a row that hardly counts must not set the scale.
+        int origin = weights is null ? 0 : Array.FindIndex(weights, weight => weight > 0.0) * features;
         int blocks = Math.Max(1, Math.Min(MostBlocks, (int)Math.Min(rows, (long)rows * features / ParallelValues)));
         int rowsPerBlock = (rows + blocks - 1) / blocks;
         var sums = new double[blocks][];
         Parallel.For(0, blocks, b =>
         {
-            // The row minus the first row: exactly zero throughout for a constant column, whatever its value.
+            // The row minus the first row that counts: exactly zero throughout for a constant column, whatever its value.
             var sum = new double[features];
             int end = Math.Min(rows, (b + 1) * rowsPerBlock);
-            for (int i = b * rowsPerBlock; i < end; i++) AddDifference(sum, x, i * features, features);
+            for (int i = b * rowsPerBlock; i < end; i++) AddDifference(sum, x, i * features, origin, weights is null ? 1.0 : weights[i], features);
             sums[b] = sum;
         });
 
         var mean = new double[features];
-        foreach (var sum in sums) AddScaled(mean, 0, sum, 0, 1.0 / rows, features);
+        foreach (var sum in sums) AddScaled(mean, 0, sum, 0, 1.0 / weightSum, features);
         for (int j = 0; j < features; j++)
         {
             if (double.IsNaN(mean[j]) || double.IsInfinity(mean[j])) RequireFinite(x, features);
         }
 
         var centre = new double[features];
-        for (int j = 0; j < features && centreColumns && rows > 0; j++) centre[j] = x[j] + mean[j];
+        for (int j = 0; j < features && centreColumns && rows > 0; j++) centre[j] = x[origin + j] + mean[j];
 
         var scaled = new double[x.Length];
         Parallel.For(0, blocks, b =>
         {
             var squares = new double[features];
             int end = Math.Min(rows, (b + 1) * rowsPerBlock);
-            for (int i = b * rowsPerBlock; i < end; i++) CentreRow(scaled, squares, x, i * features, centre, features);
+            for (int i = b * rowsPerBlock; i < end; i++) CentreRow(scaled, squares, x, i * features, centre, weights is null ? 1.0 : weights[i], features);
             sums[b] = squares;
         });
 
         var scale = new double[features];
-        foreach (var squares in sums) AddScaled(scale, 0, squares, 0, 1.0 / rows, features);
+        foreach (var squares in sums) AddScaled(scale, 0, squares, 0, 1.0 / weightSum, features);
         var inverse = new double[features];
         for (int j = 0; j < features; j++)
         {
@@ -352,34 +354,36 @@ internal sealed class LogisticFit
         throw new ArgumentException("The features are too large to fit.", nameof(x));
     }
 
-    private static void AddDifference(double[] sum, double[] x, int offset, int length)
+    private static void AddDifference(double[] sum, double[] x, int offset, int origin, double weight, int length)
     {
+        var factor = new SimdVector(weight);
         int width = SimdVector.Count;
         int j = 0;
         for (; j <= length - width; j += width)
         {
-            (new SimdVector(sum, j) + (new SimdVector(x, offset + j) - new SimdVector(x, j))).CopyTo(sum, j);
+            (new SimdVector(sum, j) + factor * (new SimdVector(x, offset + j) - new SimdVector(x, origin + j))).CopyTo(sum, j);
         }
 
-        for (; j < length; j++) sum[j] += x[offset + j] - x[j];
+        for (; j < length; j++) sum[j] += weight * (x[offset + j] - x[origin + j]);
     }
 
-    private static void CentreRow(double[] scaled, double[] squares, double[] x, int offset, double[] centre, int length)
+    private static void CentreRow(double[] scaled, double[] squares, double[] x, int offset, double[] centre, double weight, int length)
     {
+        var factor = new SimdVector(weight);
         int width = SimdVector.Count;
         int j = 0;
         for (; j <= length - width; j += width)
         {
             var d = new SimdVector(x, offset + j) - new SimdVector(centre, j);
             d.CopyTo(scaled, offset + j);
-            (new SimdVector(squares, j) + d * d).CopyTo(squares, j);
+            (new SimdVector(squares, j) + factor * d * d).CopyTo(squares, j);
         }
 
         for (; j < length; j++)
         {
             double d = x[offset + j] - centre[j];
             scaled[offset + j] = d;
-            squares[j] += d * d;
+            squares[j] += weight * d * d;
         }
     }
 

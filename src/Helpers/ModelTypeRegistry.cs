@@ -30,7 +30,7 @@ internal static class ModelTypeRegistry
     // Models that no longer exist, and what to use instead.
     private static readonly Dictionary<string, string> Removed = new(StringComparer.Ordinal)
     {
-        ["MultinomialLogisticRegression`1"] = "LogisticRegression, which now handles any number of classes",
+        ["AiDotNet.Regression.MultinomialLogisticRegression`1"] = "LogisticRegression, which now handles any number of classes",
     };
 
     /// <summary>
@@ -39,11 +39,17 @@ internal static class ModelTypeRegistry
     /// <param name="typeName">The type's name, with or without its namespace, type arguments and assembly.</param>
     internal static string? ExplainRemoved(string? typeName)
     {
+        // A name without a namespace is one of ours: that is how model files name them.
         string name = (typeName ?? string.Empty).Split('[', ',')[0];
-        name = name.Substring(name.LastIndexOf('.') + 1);
-        return Removed.TryGetValue(name, out string? replacement)
-            ? $"The file holds a {name.Split('`')[0]}, which was removed, and it cannot be converted. Train a new model with {replacement}."
-            : null;
+        foreach (var removed in Removed)
+        {
+            string shortName = removed.Key.Substring(removed.Key.LastIndexOf('.') + 1);
+            if (name != removed.Key && name != shortName) continue;
+            return $"The file holds a {shortName.Split('`')[0]}, which was removed, and it cannot be converted. " +
+                $"Train a new model with {removed.Value}.";
+        }
+
+        return null;
     }
 
     static ModelTypeRegistry()

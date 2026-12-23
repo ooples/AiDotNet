@@ -116,7 +116,9 @@ public abstract partial class SVMBase<T> : ProbabilisticClassifierBase<T>, IDeci
     /// <inheritdoc/>
     /// <remarks>
     /// It is called after every round of up to 1,000 solver steps with the dual objective. Returning false ends the
-    /// search; the model can still predict.
+    /// search; the model can still predict. With <see cref="SVMOptions{T}.Probability"/> the rounds of the calibration fits
+    /// follow, with the objective unchanged. After a stop each fit that is left gets one round, so that there are
+    /// probabilities, and <see cref="StopMessage"/> says that they may be poor.
     /// </remarks>
     [Newtonsoft.Json.JsonIgnore]
     public Func<TrainingProgress<T>, bool>? TrainingEpochCallback { get; set; }
@@ -168,20 +170,26 @@ public abstract partial class SVMBase<T> : ProbabilisticClassifierBase<T>, IDeci
             random = RandomHelper.CreateSeededRandom(Options.Seed.Value);
         }
 
+        // A callback can change the options while the solver runs. The model keeps what it was fitted with.
+        var (kernel, coef0, degree) = (Options.Kernel, Options.Coef0, Options.Degree);
+        bool ownKernel = Options.CustomKernel is not null;
+        bool oneVsRest = Options.OneVsRest, breakTies = Options.BreakTies, calibrates = Options.Probability;
+        double threshold = Options.DecisionThreshold;
+        int maxIterations = Options.MaxIterations;
         double gamma = Options.Gamma ?? KernelMap.ScaleGamma(data.Values, x.Columns);
         var fit = KernelClassifierFit.Fit(
             data.Values, x.Columns, data.ClassOfRow, classes, data.Weights,
-            new KernelMap(Options.Kernel, gamma, Options.Coef0, Options.Degree, CustomKernel()),
+            new KernelMap(kernel, gamma, coef0, degree, CustomKernel()),
             new KernelClassifierSettings
             {
                 C = Options.C,
                 Nu = nu,
                 Tolerance = Options.Tolerance,
-                MaxSteps = Options.MaxIterations,
+                MaxSteps = maxIterations,
                 Shrinking = Options.Shrinking,
                 CacheMegabytes = Options.CacheSize,
-                OneVsRest = Options.OneVsRest,
-                CalibrationFolds = Options.Probability ? Options.CalibrationFolds : 0,
+                OneVsRest = oneVsRest,
+                CalibrationFolds = calibrates ? Options.CalibrationFolds : 0,
                 Random = random,
                 OnRound = ProgressReporter(),
             });
@@ -190,14 +198,14 @@ public abstract partial class SVMBase<T> : ProbabilisticClassifierBase<T>, IDeci
         ClassLabels = DoubleArrays.ToVector<T>(data.Labels);
         NumClasses = classes;
         TaskType = InferTaskType(y);
-        _fitKernel = (int)Options.Kernel;
-        _fitCustomKernel = Options.CustomKernel is not null;
+        _fitKernel = (int)kernel;
+        _fitCustomKernel = ownKernel;
         _fitGamma = gamma;
-        _fitCoef0 = Options.Coef0;
-        _fitDegree = Options.Degree;
-        _fitOneVsRest = Options.OneVsRest;
-        _fitBreakTies = Options.BreakTies;
-        _fitThreshold = Options.DecisionThreshold;
+        _fitCoef0 = coef0;
+        _fitDegree = degree;
+        _fitOneVsRest = oneVsRest;
+        _fitBreakTies = breakTies;
+        _fitThreshold = threshold;
         _supportRows = fit.SupportRows;
         _supportVectors = precomputed || fit.SupportRows.Length == 0 ? null : x.GetRows(fit.SupportRows);
         _dualCoef = DoubleArrays.ToMatrix<T>(fit.Coefficients, fit.Intercepts.Length, fit.SupportRows.Length);
@@ -211,9 +219,12 @@ public abstract partial class SVMBase<T> : ProbabilisticClassifierBase<T>, IDeci
         _stopMessage = fit.StopReason switch
         {
             SolverStopReason.IterationLimit =>
-                $"A machine reached MaxIterations ({Options.MaxIterations} steps) before the tolerance. Raise it, or scale the features.",
+                $"A machine reached MaxIterations ({maxIterations} steps) before the tolerance. Raise it, or scale the features.",
             SolverStopReason.NoProgress =>
                 "Rounding errors kept a machine above the tolerance. Raise Tolerance, or scale the features.",
+            SolverStopReason.StoppedByCallback when calibrates =>
+                "The callback stopped training, so some of the fits behind the probabilities were cut short and the " +
+                "probabilities may be poor. Train to the end if you need them.",
             _ => fit.NoMargin
                 ? "The margin is zero to within the tolerance, so the decision values mean little. Raise nu, or use a kernel " +
                   "that separates the classes."

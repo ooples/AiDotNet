@@ -2,6 +2,7 @@ using System;
 using System.Linq;
 using AiDotNet.Classification.Ensemble;
 using AiDotNet.Classification.SVM;
+using AiDotNet.Interfaces;
 using AiDotNet.Models.Options;
 using AiDotNet.Tensors.LinearAlgebra;
 using Xunit;
@@ -44,7 +45,7 @@ public class IrisMultiClassReferenceTests
         var model = new SupportVectorClassifier<double>();
         model.Train(trainX, trainY);
 
-        var decision = model.DecisionFunction(testX);
+        var decision = Decisions(model, testX);
 
         // Rows 0, 12 and 25 of the held-out set, one per class.
         double[][] reference =
@@ -79,7 +80,7 @@ public class IrisMultiClassReferenceTests
         var (trainX, trainY, testX, _) = Split();
         var model = new NuSupportVectorClassifier<double>();
         model.Train(trainX, trainY);
-        var decision = model.DecisionFunction(testX);
+        var decision = Decisions(model, testX);
         double[][] reference =
         {
             new[] { 2.2247, 1.16888, -0.25194 },
@@ -96,7 +97,7 @@ public class IrisMultiClassReferenceTests
         var keep = Enumerable.Range(0, trainY.Length).Where(row => trainY[row] < 2).ToArray();
         var binary = new NuSupportVectorClassifier<double>();
         binary.Train(trainX.GetRows(keep), new Vector<double>(keep.Select(row => trainY[row]).ToArray()));
-        var binaryDecision = binary.DecisionFunction(testX);
+        var binaryDecision = Decisions(binary, testX);
         AssertNear(-1.04205, binaryDecision[0, 0]);
         AssertNear(0.60418, binaryDecision[12, 0]);
     }
@@ -135,7 +136,7 @@ public class IrisMultiClassReferenceTests
         var model = Create(name, oneVsRest: false);
         model.Train(trainX, trainY);
 
-        var probabilities = model.PredictProbabilities(testX);
+        var probabilities = Assert.IsAssignableFrom<IProbabilisticClassifier<double>>(model).PredictProbabilities(testX);
         var likeliest = new double[testX.Rows];
 
         Assert.Equal(3, probabilities.Columns);
@@ -167,7 +168,7 @@ public class IrisMultiClassReferenceTests
         model.Train(trainX, trainY);
 
         Assert.True(Accuracy(model.Predict(testX).ToArray(), testY) >= 0.9);
-        Assert.Equal(3, model.DecisionFunction(testX).Columns);
+        Assert.Equal(3, Decisions(model, testX).Columns);
     }
 
     [Theory]
@@ -179,14 +180,14 @@ public class IrisMultiClassReferenceTests
         var (trainX, trainY, testX, _) = Split();
         var model = Create(name, oneVsRest: false);
         model.Train(trainX, trainY);
-        var expected = model.DecisionFunction(testX);
+        var expected = Decisions(model, testX);
 
         var restored = Create(name, oneVsRest: false);
         restored.Deserialize(model.Serialize());
-        AssertSame(expected, restored.DecisionFunction(testX));
+        AssertSame(expected, Decisions(restored, testX));
 
         model.SetParameters(model.GetParameters());
-        AssertSame(expected, model.DecisionFunction(testX));
+        AssertSame(expected, Decisions(model, testX));
     }
 
     [Theory]
@@ -205,9 +206,12 @@ public class IrisMultiClassReferenceTests
 
         reused.Train(trainX, binary);
 
-        Assert.Equal(1, reused.DecisionFunction(testX).Columns);
+        Assert.Equal(1, Decisions(reused, testX).Columns);
         Assert.Equal(fresh.Predict(testX).ToArray(), reused.Predict(testX).ToArray());
     }
+
+    private static Matrix<double> Decisions(IClassifier<double> model, Matrix<double> x)
+        => Assert.IsAssignableFrom<IDecisionFunctionClassifier<double>>(model).DecisionFunction(x);
 
     private static ClassifierBase<double> Create(string name, bool oneVsRest)
     {

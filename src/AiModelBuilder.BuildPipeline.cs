@@ -79,6 +79,13 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         /// Drives one completed epoch. Returns true to continue, false to request an abort.
         /// Suitable as the delegate passed to <c>OptimizerBase.SetEpochProgressCallback</c>.
         /// </summary>
+        // A stop asked for by the callback on the model itself.
+        public void StoppedByModelCallback()
+        {
+            EarlyStopTriggered = true;
+            StopReason ??= "The model's own training callback requested a stop.";
+        }
+
         public bool OnEpoch(int epoch, T epochLoss) => OnEpoch(epoch, 0, epochLoss);
 
         /// <summary>
@@ -7028,7 +7035,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     epochReporter.TrainingEpochCallback = progress =>
                     {
                         bool wanted = previousEpochCallback is null || previousEpochCallback(progress);
-                        return epochBridge.OnEpoch(progress.Epoch, progress.TotalEpochs, progress.Loss) && wanted;
+                        bool goesOn = epochBridge.OnEpoch(progress.Epoch, progress.TotalEpochs, progress.Loss);
+                        if (!wanted) epochBridge.StoppedByModelCallback();
+                        return goesOn && wanted;
                     };
                     bridgedEpochCallback = true;
                 }

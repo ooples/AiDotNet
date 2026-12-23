@@ -1,3 +1,4 @@
+using System.Runtime.ExceptionServices;
 using System.Threading.Tasks;
 using AiDotNet.Enums;
 using AiDotNet.Solvers.QuadraticProgramming;
@@ -187,7 +188,7 @@ internal static class KernelClassifierFit
             Coefficients = coefficients,
             Intercepts = fits.Select(fit => fit.Bias).ToArray(),
             Steps = (int)Math.Min(int.MaxValue, fits.Sum(fit => (long)fit.Solution.Steps)),
-            StopReason = stopped && (settings.CalibrationFolds > 0 || fits.Any(fit => fit.Solution.StopReason != SolverStopReason.Converged))
+            StopReason = stopped && fits.Any(fit => fit.Solution.StopReason != SolverStopReason.Converged)
                     ? SolverStopReason.StoppedByCallback
                 : fits.Any(fit => fit.Solution.StopReason == SolverStopReason.IterationLimit) ? SolverStopReason.IterationLimit
                 : fits.Any(fit => fit.Solution.StopReason == SolverStopReason.NoProgress) ? SolverStopReason.NoProgress
@@ -195,7 +196,12 @@ internal static class KernelClassifierFit
             NoMargin = fits.Any(fit => fit.NoMargin),
             History = history.ToArray(),
         };
-        if (settings.CalibrationFolds > 0) Calibrate(result, x, columns, machines, weights, kernel, settings, stopped);
+        if (settings.CalibrationFolds > 0
+            && Calibrate(result, x, columns, machines, weights, kernel, settings, stopped, history.Count - 1, finished))
+        {
+            result.StopReason = SolverStopReason.StoppedByCallback;
+        }
+
         return result;
     }
 
@@ -285,11 +291,12 @@ internal static class KernelClassifierFit
 
         var start = new double[upper.Length];
         double left = Math.Min(nu, largest) * (first + second) / 2.0, right = left;
+        double rounding = 1e-12 * left;
         for (int i = 0; i < start.Length; i++)
         {
             // What only rounding leaves over is dropped, so a multiplier that belongs on a bound is exactly there.
             double room = i < count ? left : right;
-            if (room < 1e-12 * (first + second)) room = 0.0;
+            if (room < rounding) room = 0.0;
             start[i] = Math.Abs(room - upper[i]) < 1e-12 * upper[i] ? upper[i] : Math.Min(upper[i], room);
             if (i < count) left -= start[i];
             else right -= start[i];
@@ -389,11 +396,35 @@ internal static class KernelClassifierFit
         return winners;
     }
 
-    // Fits a sigmoid per machine to decisions of rows its fit has not seen, by cross-validation (Platt).
-    private static void Calibrate(
+    // Fits a sigmoid per machine to decisions of rows its fit has not seen, by cross-validation (Platt). The callback hears
+    // of the folds' rounds with the objective training ended with, since they don't change it. Once it asks to stop, the
+    // folds that are left get one round each: a sigmoid needs a decision for every row. Returns whether it asked to stop.
+    private static bool Calibrate(
         KernelClassifierResult result, double[] x, int columns, List<Machine> machines, double[]? weights, KernelMap kernel,
-        KernelClassifierSettings settings, bool oneRound)
+        KernelClassifierSettings settings, bool stopped, int round, double objective)
     {
+        var gate = new object();
+        ExceptionDispatchInfo? failure = null;
+        bool Continues(bool afterRound)
+        {
+            lock (gate)
+            {
+                if (stopped || !afterRound || settings.OnRound is not { } report) return !stopped;
+                try
+                {
+                    stopped = !report(round++, objective);
+                }
+                catch (Exception error)
+                {
+                    // Thrown again below, as itself instead of inside the exception of a parallel loop.
+                    failure = ExceptionDispatchInfo.Capture(error);
+                    stopped = true;
+                }
+
+                return !stopped;
+            }
+        }
+
         var random = settings.Random ?? throw new ArgumentException("Calibration needs a random generator.", nameof(settings));
         int folds = settings.CalibrationFolds;
         var decisions = machines.Select(machine => new double[machine.Rows.Length]).ToArray();
@@ -441,7 +472,8 @@ internal static class KernelClassifierFit
             }
 
             var fit = FitMachine(
-                x, columns, part, weights, kernel, fold, settings.CacheMegabytes / Environment.ProcessorCount, oneRound, null);
+                x, columns, part, weights, kernel, fold, settings.CacheMegabytes / Environment.ProcessorCount,
+                oneRound: !Continues(afterRound: false), settings.OnRound is null ? null : (_, _) => Continues(afterRound: true));
             double[] coefficients = fit.Coefficients;
             int[] active = Enumerable.Range(0, coefficients.Length).Where(i => coefficients[i] != 0.0).ToArray();
             var support = kernel.Points(x, columns, Array.ConvertAll(active, i => part.Rows[i]));
@@ -457,6 +489,7 @@ internal static class KernelClassifierFit
 
         if (kernel.AllowsThreads) Parallel.For(0, jobs.Count, Run);
         else for (int job = 0; job < jobs.Count; job++) Run(job);
+        failure?.Throw();
 
         result.Slopes = new double[machines.Count];
         result.Offsets = new double[machines.Count];
@@ -467,6 +500,8 @@ internal static class KernelClassifierFit
             (result.Slopes[k], result.Offsets[k]) = FitSigmoid(
                 decisions[k], Enumerable.Range(0, decisions[k].Length).Select(i => i < count == firstIsPositive).ToArray());
         }
+
+        return stopped;
     }
 
     private static void Shuffle(int[] values, Random random)

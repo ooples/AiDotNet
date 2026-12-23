@@ -519,6 +519,69 @@ public class SupportVectorClassifierPaperTests
     }
 
     [Fact]
+    public void ACallback_CanStopTheCalibration_AndTheModelSaysSo()
+    {
+        var (x, y, query, _) = SvmReference.Data("two");
+        SupportVectorClassifier<double> Fit(Func<TrainingProgress<double>, bool>? callback)
+        {
+            var model = new SupportVectorClassifier<double>(new SVMOptions<double> { Probability = true, Seed = 1 })
+            {
+                TrainingEpochCallback = callback,
+            };
+            model.Train(x, y);
+            return model;
+        }
+
+        var plain = Fit(null);
+        int rounds = (plain.ObjectiveHistory?.Length ?? 0) - 1, seen = 0;
+        var watched = Fit(progress => progress.Epoch == seen++);
+        Assert.True(seen > rounds);
+        Assert.Equal(SolverStopReason.Converged, watched.StopReason);
+        Assert.Equal(plain.PredictProbabilities(query).ToArray(), watched.PredictProbabilities(query).ToArray());
+
+        seen = 0;
+        var stopped = Fit(_ => ++seen <= rounds);
+        Assert.Equal(rounds + 1, seen);
+        Assert.Equal(SolverStopReason.StoppedByCallback, stopped.StopReason);
+        Assert.Contains("probabilities", stopped.StopMessage, StringComparison.Ordinal);
+        Assert.Equal(plain.DecisionFunction(query).ToArray(), stopped.DecisionFunction(query).ToArray());
+        Assert.Equal(query.Rows, stopped.PredictProbabilities(query).Rows);
+
+        Assert.Throws<FormatException>(() => Fit(progress => progress.Epoch < rounds ? true : throw new FormatException()));
+    }
+
+    [Fact]
+    public void OptionsChangedByACallback_CountForTheNextTraining()
+    {
+        var x = new Matrix<double>(new[,] { { -1.0 }, { 1.0 } });
+        var y = new Vector<double>(new[] { 0.0, 1.0 });
+        var options = new SVMOptions<double> { Gamma = 1.0 };
+        var expected = new SupportVectorClassifier<double>(new SVMOptions<double> { Gamma = 1.0 });
+        expected.Train(x, y);
+        var model = new SupportVectorClassifier<double>(options)
+        {
+            TrainingEpochCallback = _ =>
+            {
+                options.Kernel = KernelType.Linear;
+                return true;
+            },
+        };
+        model.Train(x, y);
+        Assert.Equal(KernelType.Linear, options.Kernel);
+        Assert.Equal(expected.DecisionFunction(x).ToArray(), model.DecisionFunction(x).ToArray());
+    }
+
+    [Fact]
+    public void Metadata_TellsWhetherThereAreProbabilities()
+    {
+        foreach (bool probability in new[] { false, true })
+        {
+            var model = new SupportVectorClassifier<double>(new SVMOptions<double> { Probability = probability });
+            Assert.Equal(probability, model.GetModelMetadata().AdditionalInfo["IsProbabilistic"]);
+        }
+    }
+
+    [Fact]
     public void ClassifiersBuiltOnIt_WorkWithoutProbabilities()
     {
         var (x, y, query, _) = SvmReference.Data("two");
@@ -588,6 +651,20 @@ public class NuSupportVectorClassifierPaperTests
     [MemberData(nameof(Cases))]
     public void Decisions_SupportVectorsAndLabels_MatchScikitLearn(int index)
         => SvmReference.Check(index, (options, nu) => new NuSupportVectorClassifier<double>(options, nu));
+
+    [Theory]
+    [InlineData(1e-13)]
+    [InlineData(0.5)]
+    [InlineData(1.0)]
+    public void AnyNu_SeparatesTwoRows(double nu)
+    {
+        var x = new Matrix<double>(new[,] { { -1.0 }, { 1.0 } });
+        var y = new Vector<double>(new[] { 0.0, 1.0 });
+        var model = new NuSupportVectorClassifier<double>(new SVMOptions<double> { Kernel = KernelType.Linear }, nu);
+        model.Train(x, y);
+        Assert.Equal(y.ToArray(), model.Predict(x).ToArray());
+        Assert.Equal(1.0, model.DecisionFunction(x)[1, 0], 9);
+    }
 
     [Theory]
     [InlineData(0.3)]

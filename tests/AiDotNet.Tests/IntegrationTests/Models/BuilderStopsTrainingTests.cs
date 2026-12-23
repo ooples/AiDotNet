@@ -105,6 +105,19 @@ public class BuilderStopsTrainingTests
         Assert.Equal(result.FitReport?.IterationCount, own);
     }
 
+    [Fact]
+    public void TheModelsOwnCallback_StopsTraining_AndTheResultSaysSo()
+    {
+        var (x, y) = Data();
+        int own = 0, seen = 0;
+        var model = SlowModel();
+        model.TrainingEpochCallback = _ => ++own < 2;
+        var result = new AiModelBuilder<double, Matrix<double>, Vector<double>>()
+            .ConfigureModel(model).ConfigureTrainingCallback(_ => ++seen > 0).Build(x, y);
+        StoppedAfter(2, result, "own training callback");
+        Assert.Equal(2, seen);
+    }
+
     private sealed class StopAfter : IStoppingCriterion<double>
     {
         private readonly int _iterations;

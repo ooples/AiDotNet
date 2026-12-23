@@ -228,7 +228,7 @@ public abstract class ProbabilisticClassifierBase<T> : ClassifierBase<T>, IProba
     public override ModelMetadata<T> GetModelMetadata()
     {
         var metadata = base.GetModelMetadata();
-        metadata.AdditionalInfo["IsProbabilistic"] = true;
+        metadata.AdditionalInfo["IsProbabilistic"] = GivesProbabilities;
         return metadata;
     }
 }

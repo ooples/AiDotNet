@@ -105,12 +105,12 @@ internal static class LinearSvmFit
             if (result.StopReason == SolverStopReason.StoppedByCallback)
             {
                 // The other classes still need a machine to be predicted at all, so each gets a single step.
-                machine.Solve(new List<double>(), 0.0, 2, null);
+                machine.Solve(new List<double>(), 0.0, 1, null);
             }
             else
             {
                 var reason = machine.Solve(history, finished, settings.MaxRounds, settings.OnRound);
-                finished = history[history.Count - 1];
+                finished = machine.Objective;
                 bool worse = reason == SolverStopReason.StoppedByCallback || result.StopReason != SolverStopReason.IterationLimit;
                 if (reason != SolverStopReason.Converged && worse) result.StopReason = reason;
             }
@@ -118,7 +118,7 @@ internal static class LinearSvmFit
             Array.Copy(machine.Weights, 0, result.Weights, m * columns, columns);
         }
 
-        result.Rounds = history.Count;
+        result.Rounds = history.Count - 1;
         result.History = history.ToArray();
         return result;
     }
@@ -291,6 +291,9 @@ internal static class LinearSvmFit
 
         internal double[] Weights { get; private set; }
 
+        /// <summary>The last objective, including the machines before this one.</summary>
+        internal double Objective { get; private set; }
+
         private double Penalty(double[] w)
         {
             double absolute = 0.0;
@@ -366,6 +369,7 @@ internal static class LinearSvmFit
             return bound;
         }
 
+        // The history holds the first machine's objective at the start and then one value per round of any machine.
         internal SolverStopReason Solve(List<double> history, double before, int maxRounds, Func<int, double, bool>? onRound)
         {
             int rows = _signs.Length;
@@ -388,15 +392,16 @@ internal static class LinearSvmFit
                 stalled = objective < lowest - 1e-12 * Math.Abs(lowest) || gap < 0.9 * narrowest || round == 1 ? 0 : stalled + 1;
                 narrowest = Math.Min(narrowest, gap);
                 if (objective < lowest) (lowest, Weights) = (objective, w);
-                history.Add(before + objective);
-                if (onRound is { } report && !report(history.Count, before + objective)) return SolverStopReason.StoppedByCallback;
+                Objective = before + objective;
+                if (round > 1 || history.Count == 0) history.Add(Objective);
+                if (round > 1 && onRound is { } report && !report(history.Count - 2, Objective)) return SolverStopReason.StoppedByCallback;
                 if (gap <= target * objective + allowed)
                 {
                     Weights = w;
                     return SolverStopReason.Converged;
                 }
 
-                if (round >= maxRounds) return SolverStopReason.IterationLimit;
+                if (round > maxRounds) return SolverStopReason.IterationLimit;
                 if (stalled > 30) return SolverStopReason.NoProgress;
 
                 // Two sums of many terms can differ by this much from rounding alone.
@@ -580,8 +585,11 @@ internal static class LinearSvmFit
             int[] free = Enumerable.Range(0, _columns).Where(j => w[j] != 0.0 || Math.Abs(pull[j]) > _l1).ToArray();
             if (free.Length > DirectLimit)
             {
-                free = free.OrderByDescending(j => w[j] != 0.0).ThenByDescending(j => Math.Abs(pull[j])).Take(DirectLimit)
-                    .OrderBy(j => j).ToArray();
+                // The weights furthest from their optimum go first, so solved ones make room for the others.
+                double Violation(int j) => w[j] == 0.0
+                    ? Math.Abs(pull[j]) - _l1
+                    : Math.Abs(_l1 * Math.Sign(w[j]) + _l2 * w[j] - pull[j]);
+                free = free.OrderByDescending(Violation).Take(DirectLimit).OrderBy(j => j).ToArray();
             }
 
             var result = (double[])w.Clone();
@@ -666,14 +674,15 @@ internal static class LinearSvmFit
         var squares = new double[rows];
         for (int i = 0; i < rows; i++) squares[i] = Dot(x, i * columns, x, i * columns, columns);
         int[] order = Enumerable.Range(0, rows).ToArray();
-        var history = new List<double>();
+        // Weights of zero lose one per unit of cost.
+        var history = new List<double> { costs.Sum() };
         var scores = new double[classes];
         var sorted = new double[classes];
         double lowest = double.PositiveInfinity, target = Math.Max(settings.Tolerance * settings.Tolerance, Rounding);
         double allowed = 1e-15 * costs.Sum();
         var best = weights;
         var reason = SolverStopReason.IterationLimit;
-        while (history.Count < settings.MaxRounds)
+        while (history.Count <= settings.MaxRounds)
         {
             for (int i = rows - 1; i > 0; i--)
             {
@@ -719,7 +728,7 @@ internal static class LinearSvmFit
             double objective = penalty + loss, gap = objective - (supported - penalty);
             history.Add(objective);
             if (objective < lowest) (lowest, best) = (objective, (double[])weights.Clone());
-            if (settings.OnRound is { } report && !report(history.Count, objective))
+            if (settings.OnRound is { } report && !report(history.Count - 2, objective))
             {
                 reason = SolverStopReason.StoppedByCallback;
                 break;
@@ -744,7 +753,7 @@ internal static class LinearSvmFit
         {
             Machines = machines,
             Weights = best,
-            Rounds = history.Count,
+            Rounds = history.Count - 1,
             StopReason = reason,
             History = history.ToArray(),
         };
