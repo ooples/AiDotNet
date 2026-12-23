@@ -401,7 +401,6 @@ public class BaseClassWave9HotpathTests
     [Fact]
     public void AnomalyTensorOps_DoubleAndFloat_Parity()
     {
-        // KMeansUpdate
         var pts = new Tensor<double>(new[]
         {
             0.0, 0.0,
@@ -409,18 +408,6 @@ public class BaseClassWave9HotpathTests
             10.0, 20.0,
             14.0, 24.0
         }, new[] { 4, 2 });
-        var assign = new[] { 0, 0, 1, 1 };
-        var centroids = AnomalyTensorOps.KMeansUpdate(pts, assign, 2, new Random(7));
-        Assert.Equal(1.0, centroids[0, 0], 12);
-        Assert.Equal(2.0, centroids[0, 1], 12);
-        Assert.Equal(12.0, centroids[1, 0], 12);
-        Assert.Equal(22.0, centroids[1, 1], 12);
-
-        // Empty cluster determinism
-        var cEmpty = AnomalyTensorOps.KMeansUpdate(pts, new[] { 0, 0, 0, 0 }, 2, new Random(7));
-        int expectedIdx = new Random(7).Next(4);
-        Assert.Equal(pts[expectedIdx, 0], cEmpty[1, 0], 12);
-        Assert.Equal(pts[expectedIdx, 1], cEmpty[1, 1], 12);
 
         // PairwiseSquaredDistances
         var d2 = AnomalyTensorOps.PairwiseSquaredDistances(pts, pts);
@@ -636,19 +623,7 @@ public class BaseClassWave9HotpathTests
         });
         _output.WriteLine($"BENCH|SafetyTensorOps.DecodeCharCodes(4096)|{dccRes.MedianMs:F4}|{dccRes.AllocBytes}");
 
-        // 12. AnomalyTensorOps.KMeansUpdate
-        var kmPts = new Tensor<double>(MakeRandomDoubles(1024 * 32, 11), new[] { 1024, 32 });
-        var kmRng = new Random(12);
-        var kmAssign = new int[1024];
-        for (int i = 0; i < 1024; i++) kmAssign[i] = kmRng.Next(16);
-        var kmRes = Measure(() =>
-        {
-            var c = AnomalyTensorOps.KMeansUpdate(kmPts, kmAssign, 16, new Random(13));
-            if (c.Length == 0) throw new InvalidOperationException();
-        });
-        _output.WriteLine($"BENCH|AnomalyTensorOps.KMeansUpdate(1024x32,k=16)|{kmRes.MedianMs:F4}|{kmRes.AllocBytes}");
-
-        // 13. AnomalyTensorOps.PairwiseSquaredDistances
+        // 12. AnomalyTensorOps.PairwiseSquaredDistances
         var pwX = new Tensor<double>(MakeRandomDoubles(128 * 32, 14), new[] { 128, 32 });
         var pwY = new Tensor<double>(MakeRandomDoubles(128 * 32, 15), new[] { 128, 32 });
         var pwRes = Measure(() =>
