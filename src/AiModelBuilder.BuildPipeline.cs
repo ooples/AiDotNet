@@ -6791,7 +6791,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     finalOptimizer = CreateSearchedOptimizer(finalOptimizer, model, bestHyperparameters);
                     // Direct steps, batch sizing and checkpoints must all see the same live optimizer.
                     // Leave the adopted optimizer's restore callback in place for ReleaseModelOptimizer.
-                    _optimizer = finalOptimizer;
+                    // An optimizer the build chose itself is not kept: the next build would take it for the caller's.
+                    if (ReferenceEquals(_optimizer, optimizer)) _optimizer = finalOptimizer;
                     if (_trainsWithModelOptimizer && !ReferenceEquals(optimizer, finalOptimizer)
                         && model is NeuralNetworks.NeuralNetworkBase<T> winningNetwork
                         && finalOptimizer is IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> winningOptimizer)

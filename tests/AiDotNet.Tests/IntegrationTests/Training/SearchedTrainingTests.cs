@@ -3,6 +3,8 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
 using AiDotNet.ActivationFunctions;
+using AiDotNet.Configuration;
+using AiDotNet.Data.Loaders;
 using AiDotNet.Enums;
 using AiDotNet.HyperparameterOptimization;
 using AiDotNet.Interfaces;
@@ -12,6 +14,7 @@ using AiDotNet.Models.Results;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Optimizers;
+using AiDotNet.Regression;
 using AiDotNet.Tensors.LinearAlgebra;
 using Xunit;
 
@@ -131,5 +134,43 @@ public class SearchedTrainingTests
         var forwards = ErrorOfRate((await SearchAsync(maximize: false, Rates)).Search);
         var backwards = ErrorOfRate((await SearchAsync(maximize: false, Rates.AsEnumerable().Reverse())).Search);
         foreach (double rate in Rates) Assert.Equal(forwards[rate], backwards[rate], 10);
+    }
+
+    /// <summary>
+    /// The default optimizer of a build stayed in the builder after a search, so the next build took it for one the caller
+    /// had configured.
+    /// </summary>
+    [Fact(Timeout = 300000)]
+    public async Task ASearchWithoutAConfiguredOptimizer_LeavesNoneForTheNextBuild()
+    {
+        var x = new Matrix<double>(Rows, 2);
+        var y = new Vector<double>(Rows);
+        for (int i = 0; i < Rows; i++)
+        {
+            (x[i, 0], x[i, 1]) = (Math.Sin(i), Math.Cos(2.3 * i));
+            y[i] = (2.0 * x[i, 0]) - x[i, 1] + 0.5;
+        }
+
+        var space = new HyperparameterSearchSpace();
+        space.AddCategorical("max_iterations", 2, 3);
+        var builder = new AiModelBuilder<double, Matrix<double>, Vector<double>>();
+        builder.ConfigureHyperparameterOptimizer(
+            new GridSearchOptimizer<double, Matrix<double>, Vector<double>>(maximize: false), space, 2);
+        var view = (IConfiguredView<double, Matrix<double>, Vector<double>>)builder;
+
+        foreach (var model in new IFullModel<double, Matrix<double>, Vector<double>>[]
+        {
+            new MultipleRegression<double>(),
+            new RandomForestRegression<double>(new RandomForestRegressionOptions { Seed = 7 }),
+        })
+        {
+            var result = await builder.ConfigureModel(model)
+                .ConfigureDataLoader(new InMemoryDataLoader<double, Matrix<double>, Vector<double>>(x, y))
+                .BuildAsync();
+
+            // A failed search is only reported as a warning, and it would leave no optimizer either.
+            Assert.NotNull(result.HyperparameterOptimizationResult?.BestTrial);
+            Assert.Null(view.ConfiguredOptimizer);
+        }
     }
 }
