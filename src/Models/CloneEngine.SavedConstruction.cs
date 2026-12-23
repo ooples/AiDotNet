@@ -388,7 +388,9 @@ public static partial class CloneEngine
                     : Restore(saved[i], parameters[i].ParameterType, path);
         }
 
-        object built = Invoke(constructor, arguments);
+        // Reflection can replace Type.Missing with the optional parameter's default in the supplied array.
+        // Keep the original markers for the comparison with the saved components below.
+        object built = Invoke(constructor, (object?[])arguments.Clone());
         bool rebuild = false;
         for (int i = 0; i < count; i++)
         {

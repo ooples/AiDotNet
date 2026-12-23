@@ -107,15 +107,60 @@ public class ClassicNetworkOptionTests
             Architecture(), outputActivation: null, forgetGateActivation: new TanhActivation<double>()));
     }
 
+    private sealed class LegacyRnn : RecurrentNeuralNetwork<double>
+    {
+        public LegacyRnn() : base(ClassicNetworkOptionTests.Architecture(),
+            options: new RecurrentNeuralNetworkOptions { HiddenSize = 4, LearningRate = 0.025 }) { }
+
+        public void RestoreLegacyLayout()
+        {
+            var state = new AiDotNet.Models.ModelStateRegistry<double>();
+            RegisterState(state);
+            state.RestoreAbsentAfterParameters();
+        }
+    }
+
+    [Fact]
+    public void LegacyRnn_RestartsOnlyTheCachedDefaultOptimizer()
+    {
+        using var network = new LegacyRnn();
+        var cached = network.ResolveTrainingOptimizer();
+        network.RestoreLegacyLayout();
+        Assert.NotSame(cached, network.ResolveTrainingOptimizer());
+
+        var configured = new AdamOptimizer<double, Tensor<double>, Tensor<double>>(
+            null, new AdamOptimizerOptions<double, Tensor<double>, Tensor<double>> { InitialLearningRate = 0.03 });
+        network.SetBaseTrainOptimizer(configured);
+        network.RestoreLegacyLayout();
+        Assert.Same(configured, network.ResolveTrainingOptimizer());
+    }
+
     [Fact(Timeout = 60000)]
     public async Task GruSequenceToSequence_GivesLinearScoresForEveryStep()
     {
         await Task.Yield();
         using var gru = new GRUNeuralNetwork<double>(Architecture(NeuralNetworkTaskType.SequenceToSequence), options: new GRUOptions { HiddenSize = 8, Seed = 2 });
+        gru.Predict(Sequence());
+        var readout = Assert.IsType<TimeDistributedLayer<double>>(gru.Layers.Last());
+        var parameters = new double[readout.GetParameters().Length];
+        parameters[parameters.Length - 2] = -2;
+        parameters[parameters.Length - 1] = 3;
+        readout.SetParameters(new Vector<double>(parameters));
         var scores = gru.Predict(Sequence());
-        Assert.Equal(5 * 2, scores.Length);
-        var values = scores.ToArray();
-        Assert.Contains(Enumerable.Range(0, 5), t => Math.Abs(values[2 * t] + values[2 * t + 1] - 1.0) > 1e-3);
+        Assert.Equal(new[] { 1, 5, 2 }, scores.Shape.ToArray());
+        Assert.Equal(Enumerable.Repeat(new[] { -2.0, 3.0 }, 5).SelectMany(pair => pair), scores.ToArray());
+    }
+
+    [Theory]
+    [InlineData(6)]
+    [InlineData(7)]
+    public void BidirectionalGru_AddsTwoFullWidthDirections(int width)
+    {
+        using var gru = new GRUNeuralNetwork<double>(Architecture(),
+            options: new GRUOptions { HiddenSize = width, Bidirectional = true });
+        gru.Predict(Sequence());
+        var first = Assert.IsType<BidirectionalLayer<double>>(gru.Layers.First());
+        Assert.Equal(width, first.GetOutputShape()[^1]);
     }
 
     [Fact(Timeout = 60000)]
@@ -176,11 +221,17 @@ public class ClassicNetworkOptionTests
         using var parts = Machine(6, 0.01);
         whole.Train(Table(0, 40, 2, X), Table(0, 40, 1, Y));
         parts.Train(Table(0, 15, 2, X), Table(0, 15, 1, Y));
-        parts.Train(Table(15, 40, 2, X), Table(15, 40, 1, Y));
+        using var clone = Assert.IsType<ExtremeLearningMachine<double>>(parts.Clone());
+        using var restored = Machine(6, 0.01);
+        restored.Deserialize(parts.Serialize());
 
         var expected = whole.Predict(Table(0, 40, 2, X)).ToArray();
-        var actual = parts.Predict(Table(0, 40, 2, X)).ToArray();
-        for (int i = 0; i < expected.Length; i++) Assert.Equal(expected[i], actual[i], 1e-8);
+        foreach (var resumed in new[] { parts, clone, restored })
+        {
+            resumed.Train(Table(15, 40, 2, X), Table(15, 40, 1, Y));
+            var actual = resumed.Predict(Table(0, 40, 2, X)).ToArray();
+            for (int i = 0; i < expected.Length; i++) Assert.Equal(expected[i], actual[i], 1e-8);
+        }
     }
 
     [Fact(Timeout = 60000)]

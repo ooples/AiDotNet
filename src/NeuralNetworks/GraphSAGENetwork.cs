@@ -127,6 +127,24 @@ public partial class GraphSAGENetwork<T> : GraphModelLayoutBase<T>
     [Scratch]
     private Tensor<T>? _cachedAdjacencyMatrix;
 
+    // The generated model state keeps this distinction across clones and saved-model restores.
+    private bool _hasExplicitGraph;
+
+    /// <inheritdoc/>
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        state.ResetWhenAbsent("GraphSAGENetwork._hasExplicitGraph", () => _hasExplicitGraph = false);
+    }
+
+    /// <inheritdoc/>
+    protected override void OnMutableConstructorConfigurationRestored()
+    {
+        base.OnMutableConstructorConfigurationRestored();
+        _cachedAdjacencyMatrix = null;
+        _automaticGraph = null;
+    }
+
     /// <summary>
     /// Initializes a new instance of the <see cref="GraphSAGENetwork{T}"/> class with specified architecture.
     /// </summary>
@@ -658,7 +676,7 @@ public partial class GraphSAGENetwork<T> : GraphModelLayoutBase<T>
 
     // The caller's graph, or the one a clone or a loaded copy finds in its layers. Null when none was set.
     private Tensor<T>? ConfiguredGraph()
-        => _cachedAdjacencyMatrix ??= GraphModelGraph<T>.HeldByLayers(Layers, _automaticGraph);
+        => _cachedAdjacencyMatrix ??= GraphModelGraph<T>.HeldByLayers(Layers, _automaticGraph, _hasExplicitGraph);
 
     // With no graph set, every node aggregates every node.
     private Tensor<T> AutomaticGraph(int numNodes)
@@ -688,6 +706,7 @@ public partial class GraphSAGENetwork<T> : GraphModelLayoutBase<T>
     public void SetAdjacencyMatrix(Tensor<T> adjacencyMatrix)
     {
         GraphModelGraph<T>.RequireSquare(adjacencyMatrix, nameof(adjacencyMatrix));
+        _hasExplicitGraph = true;
         _cachedAdjacencyMatrix = adjacencyMatrix;
         GraphModelGraph<T>.Install(Layers, adjacencyMatrix);
     }

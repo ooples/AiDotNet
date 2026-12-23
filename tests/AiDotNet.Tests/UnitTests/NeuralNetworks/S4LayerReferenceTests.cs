@@ -5,6 +5,7 @@ using AiDotNet.Enums;
 using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.NeuralNetworks.Layers.SSM;
 using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
 using AiDotNet.Tensors.LinearAlgebra;
 using Xunit;
 
@@ -115,6 +116,34 @@ public class S4LayerReferenceTests
     {
         Assert.Equal(target.Length, values.Length);
         AiDotNetEngine.Current.TensorCopy(new Tensor<double>(values, target.Shape.ToArray()), target);
+    }
+
+    [Fact]
+    public void CausalConvolution_RecordsTheMixedSignalKernelDerivative()
+    {
+        using var layer = new S4Layer<double>(1, 1, 2);
+        var signal = new Tensor<double>(new[] { 2.0 }, new[] { 1, 1, 1 });
+        var kernel = new Tensor<double>(new[] { 3.0 }, new[] { 1, 1 });
+        using var tape = new GradientTape<double>(new GradientTapeOptions { Persistent = true });
+        var y = layer.CausalConvolution(signal, kernel);
+        var first = tape.ComputeGradients(y, new[] { signal }, createGraph: true)[signal];
+        var mixed = tape.ComputeGradients(first, new[] { kernel })[kernel];
+        AssertClose(new[] { 1.0 }, mixed.ToArray(), 1e-10);
+    }
+
+    [Fact]
+    public void Kernel_RecordsTheMixedOutputInputDerivative()
+    {
+        using var layer = new S4Layer<double>(1, 1, 2, useLowRankCorrection: false);
+        // With A = -I and dt = 1 the bilinear discretization gives K[0] = 2/3 C B.
+        Load(layer.NormalA, new[] { -1.0, 0.0, 0.0, -1.0 });
+        Load(layer.LogStep, new[] { 0.0 });
+        using var tape = new GradientTape<double>(new GradientTapeOptions { Persistent = true });
+        var kernel = layer.ComputeKernel(1);
+        var first = tape.ComputeGradients(kernel, new[] { layer.OutputMatrix }, createGraph: true)[layer.OutputMatrix];
+        var sum = AiDotNetEngine.Current.ReduceSum(first, new[] { 0, 1 }, false);
+        var mixed = tape.ComputeGradients(sum, new[] { layer.InputMatrix })[layer.InputMatrix];
+        AssertClose(new[] { 2.0 / 3.0, 2.0 / 3.0 }, mixed.ToArray(), 1e-10);
     }
 
     private static S4Layer<double> Build(S4Case c)

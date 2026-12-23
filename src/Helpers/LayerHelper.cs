@@ -2562,7 +2562,8 @@ public static partial class LayerHelper<T>
             throw new InvalidOperationException("The network must have valid input and output dimensions.");
         }
 
-        int width = options.ConcatenateNeighbors ? checked(2 * options.HiddenSize) : options.HiddenSize;
+        bool concatenate = options.ConcatenateNeighbors && options.AggregatorType != SAGEAggregatorType.Gcn;
+        int width = concatenate ? checked(2 * options.HiddenSize) : options.HiddenSize;
         int inputWidth = architecture.CalculatedInputSize;
         for (int i = 0; i < options.NumLayers; i++)
         {
@@ -2575,7 +2576,7 @@ public static partial class LayerHelper<T>
                 width,
                 options.AggregatorType,
                 normalize: isLast ? options.Normalize : options.NormalizeLayers,
-                concatenate: options.ConcatenateNeighbors && options.AggregatorType != SAGEAggregatorType.Gcn,
+                concatenate: concatenate,
                 useBias: options.UseBias,
                 poolingHiddenSize: options.PoolingHiddenSize,
                 lstmHiddenSize: options.LstmHiddenSize,
@@ -2782,7 +2783,7 @@ public static partial class LayerHelper<T>
             {
                 yield return new BidirectionalLayer<T>(
                     new GRULayer<T>(
-                        Math.Max(1, width / 2), // Half size for each direction
+                        width, // The two directions are added elementwise.
                         returnSequences: returnSequences,
                         new TanhActivation<T>() as IActivationFunction<T>,
                         new SigmoidActivation<T>()),
