@@ -54,6 +54,12 @@ public class StabilityValidation<T>
     public StabilityValidation(int numSubsamples = 20, double subsampleFraction = 0.8, int? randomState = null)
     {
         _numOps = MathHelper.GetNumericOperations<T>();
+        if (numSubsamples < 2) throw new ArgumentOutOfRangeException(nameof(numSubsamples), "At least two subsamples are needed to compare.");
+        if (!(subsampleFraction > 0 && subsampleFraction <= 1))
+        {
+            throw new ArgumentOutOfRangeException(nameof(subsampleFraction), "The fraction must be above 0 and at most 1.");
+        }
+
         _numSubsamples = numSubsamples;
         _subsampleFraction = subsampleFraction;
         _randomState = randomState;
@@ -68,7 +74,7 @@ public class StabilityValidation<T>
     public StabilityResult Evaluate(Matrix<T> data, int numClusters)
     {
         int n = data.Rows;
-        int subsampleSize = Math.Max(2, (int)(n * _subsampleFraction));
+        int subsampleSize = SubsampleSize(n);
         var rand = _randomState.HasValue
             ? RandomHelper.CreateSeededRandom(_randomState.Value)
             : RandomHelper.CreateSecureRandom();
@@ -88,37 +94,15 @@ public class StabilityValidation<T>
                 NumClusters = numClusters,
                 MaxIterations = 100,
                 NumInitializations = 3,
-                Seed = _randomState ?? 42
+                Seed = rand.Next()
             });
 
-            try
-            {
-                kmeans.Train(subsample);
-                if (kmeans.Labels is not null)
-                {
-                    allLabels.Add((indices, kmeans.Labels));
-                }
-            }
-            catch
-            {
-                // Skip failed clusterings
-            }
-        }
-
-        if (allLabels.Count < 2)
-        {
-            return new StabilityResult
-            {
-                NumClusters = numClusters,
-                AverageStability = 0,
-                StabilityStdDev = 0,
-                NumComparisons = 0
-            };
+            kmeans.Train(subsample);
+            allLabels.Add((indices, kmeans.Labels ?? throw new InvalidOperationException("k-means returned no labels.")));
         }
 
         // Compare all pairs of clusterings
         var stabilityScores = new List<double>();
-        var jaccard = new JaccardIndex<T>();
 
         for (int i = 0; i < allLabels.Count; i++)
         {
@@ -156,7 +140,13 @@ public class StabilityValidation<T>
     public StabilityAnalysisResult EvaluateRange(Matrix<T> data, int minClusters = 2, int maxClusters = 10)
     {
         int n = data.Rows;
-        maxClusters = Math.Min(maxClusters, n - 1);
+        if (minClusters < 1 || maxClusters < minClusters)
+        {
+            throw new ArgumentException($"The range {minClusters} to {maxClusters} is not a valid range of cluster numbers.");
+        }
+
+        maxClusters = Math.Min(maxClusters, SubsampleSize(n));
+        if (minClusters > maxClusters) throw new ArgumentException($"The subsamples of {n} rows are too small for {minClusters} clusters.", nameof(data));
 
         var results = new List<StabilityResult>();
 
@@ -168,7 +158,7 @@ public class StabilityValidation<T>
 
         // Find optimal K (highest stability)
         int optimalK = minClusters;
-        double maxStability = 0;
+        double maxStability = double.NegativeInfinity;
 
         foreach (var result in results)
         {
@@ -222,6 +212,8 @@ public class StabilityValidation<T>
         var ari = new RandIndex<T>(adjusted: true);
         return ari.Compute(sharedLabels1, sharedLabels2);
     }
+
+    private int SubsampleSize(int n) => Math.Min(n, Math.Max(2, (int)(n * _subsampleFraction)));
 
     private Matrix<T> ExtractSubMatrix(Matrix<T> data, int[] indices)
     {

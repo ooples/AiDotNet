@@ -55,6 +55,7 @@ public class GapStatistic<T>
     public GapStatistic(int numReferences = 10, int? randomState = null)
     {
         _numOps = MathHelper.GetNumericOperations<T>();
+        if (numReferences < 1) throw new ArgumentOutOfRangeException(nameof(numReferences), "At least one reference dataset is needed.");
         _numReferences = numReferences;
         _randomState = randomState;
     }
@@ -71,10 +72,14 @@ public class GapStatistic<T>
         int n = data.Rows;
         int d = data.Columns;
 
-        if (maxClusters > n)
+        if (minClusters < 1 || maxClusters < minClusters)
         {
-            maxClusters = n;
+            throw new ArgumentException($"The range {minClusters} to {maxClusters} is not a valid range of cluster numbers.");
         }
+
+        // As many clusters as rows leave no dispersion to compare.
+        maxClusters = Math.Min(maxClusters, n - 1);
+        if (minClusters > maxClusters) throw new ArgumentException($"{n} rows are too few for {minClusters} clusters.", nameof(data));
 
         var rand = _randomState.HasValue
             ? RandomHelper.CreateSeededRandom(_randomState.Value)
@@ -95,7 +100,7 @@ public class GapStatistic<T>
         for (int k = minClusters; k <= maxClusters; k++)
         {
             // Compute W_k for real data
-            double wk = ComputeWCSS(data, k);
+            double wk = ComputeWCSS(data, k, rand);
 
             // Compute E*[log(W_k)] from reference datasets
             var refLogWk = new double[_numReferences];
@@ -105,17 +110,18 @@ public class GapStatistic<T>
                 // [n, d] rand.NextDouble() draws in row-major order (keeps the seeded stream order).
                 var uniforms = Matrix<T>.CreateRandom(rand, n, d);
                 var refData = GenerateUniformReference(n, d, minBounds, ranges, uniforms);
-                double refWk = ComputeWCSS(refData, k);
-                refLogWk[b] = Math.Log(Math.Max(refWk, 1e-10));
+                double refWk = ComputeWCSS(refData, k, rand);
+                refLogWk[b] = Math.Log(refWk);
             }
 
             // Compute mean and standard deviation
             double meanLogWk = refLogWk.Average();
-            double sdLogWk = ComputeStd(refLogWk);
+            double sdLogWk = double.IsInfinity(meanLogWk) ? 0 : ComputeStd(refLogWk);
 
             // Gap = E*[log(W_k)] - log(W_k)
-            double logWk = Math.Log(Math.Max(wk, 1e-10));
-            double gap = meanLogWk - logWk;
+            // Infinite if the clusters fit the rows exactly, and 0 if all rows are equal.
+            double logWk = Math.Log(wk);
+            double gap = logWk.Equals(meanLogWk) ? 0 : meanLogWk - logWk;
 
             // Adjust sd for sampling (multiply by sqrt(1 + 1/B))
             double sk = sdLogWk * Math.Sqrt(1 + 1.0 / _numReferences);
@@ -128,7 +134,8 @@ public class GapStatistic<T>
         }
 
         // Find optimal K using Gap criterion: Gap(k) >= Gap(k+1) - s(k+1)
-        int optimalK = kValues[0];
+        // The smallest such k, or the largest k if there is none
+        int optimalK = kValues[kValues.Count - 1];
         for (int i = 0; i < kValues.Count - 1; i++)
         {
             if (gapValues[i] >= gapValues[i + 1] - sdValues[i + 1])
@@ -136,20 +143,6 @@ public class GapStatistic<T>
                 optimalK = kValues[i];
                 break;
             }
-        }
-
-        // If no optimal found with criterion, use max gap
-        if (optimalK == kValues[0] && kValues.Count > 1)
-        {
-            int maxIdx = 0;
-            for (int i = 1; i < gapValues.Count; i++)
-            {
-                if (gapValues[i] > gapValues[maxIdx])
-                {
-                    maxIdx = i;
-                }
-            }
-            optimalK = kValues[maxIdx];
         }
 
         return new GapStatisticResult
@@ -163,7 +156,7 @@ public class GapStatistic<T>
         };
     }
 
-    private double ComputeWCSS(Matrix<T> data, int k)
+    private double ComputeWCSS(Matrix<T> data, int k, Random rand)
     {
         int n = data.Rows;
 
@@ -178,18 +171,11 @@ public class GapStatistic<T>
             NumClusters = k,
             MaxIterations = 100,
             NumInitializations = 3,
-            Seed = _randomState ?? 42
+            Seed = rand.Next()
         });
 
-        try
-        {
-            kmeans.Train(data);
-            return kmeans.Inertia is not null ? _numOps.ToDouble(kmeans.Inertia) : double.MaxValue;
-        }
-        catch
-        {
-            return double.MaxValue;
-        }
+        kmeans.Train(data);
+        return kmeans.Inertia is { } inertia ? _numOps.ToDouble(inertia) : throw new InvalidOperationException("k-means returned no inertia.");
     }
 
     /// <summary>
@@ -208,11 +194,9 @@ public class GapStatistic<T>
 
     private double ComputeStd(double[] values)
     {
-        if (values.Length < 2) return 0;
-
         double mean = values.Average();
         double sumSq = values.Sum(v => (v - mean) * (v - mean));
-        return Math.Sqrt(sumSq / (values.Length - 1));
+        return Math.Sqrt(sumSq / values.Length);
     }
 }
 

@@ -60,17 +60,23 @@ public class ElbowMethod<T>
     {
         int n = data.Rows;
 
-        if (maxClusters > n)
+        if (minClusters < 1 || maxClusters < minClusters)
         {
-            maxClusters = n;
+            throw new ArgumentException($"The range {minClusters} to {maxClusters} is not a valid range of cluster numbers.");
         }
+
+        maxClusters = Math.Min(maxClusters, n);
+        if (minClusters > maxClusters) throw new ArgumentException($"{n} rows are too few for {minClusters} clusters.", nameof(data));
+        var rand = _randomState.HasValue
+            ? RandomHelper.CreateSeededRandom(_randomState.Value)
+            : RandomHelper.CreateSecureRandom();
 
         var kValues = new List<int>();
         var wcssValues = new List<double>();
 
         for (int k = minClusters; k <= maxClusters; k++)
         {
-            double wcss = ComputeWCSS(data, k);
+            double wcss = ComputeWCSS(data, k, rand);
             kValues.Add(k);
             wcssValues.Add(wcss);
         }
@@ -97,7 +103,7 @@ public class ElbowMethod<T>
         };
     }
 
-    private double ComputeWCSS(Matrix<T> data, int k)
+    private double ComputeWCSS(Matrix<T> data, int k, Random rand)
     {
         int n = data.Rows;
 
@@ -111,18 +117,11 @@ public class ElbowMethod<T>
             NumClusters = k,
             MaxIterations = 100,
             NumInitializations = 3,
-            Seed = _randomState ?? 42
+            Seed = rand.Next()
         });
 
-        try
-        {
-            kmeans.Train(data);
-            return kmeans.Inertia is not null ? _numOps.ToDouble(kmeans.Inertia) : double.MaxValue;
-        }
-        catch
-        {
-            return double.MaxValue;
-        }
+        kmeans.Train(data);
+        return kmeans.Inertia is { } inertia ? _numOps.ToDouble(inertia) : throw new InvalidOperationException("k-means returned no inertia.");
     }
 
     /// <summary>
