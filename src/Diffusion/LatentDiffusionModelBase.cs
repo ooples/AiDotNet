@@ -808,6 +808,12 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
         // direct Tensor<T>.Reshape calls bypass the tape and snap the gradient
         // chain between the UNet backbone and the diffusion training loss.
         var sample = ToPredictorInput(noisySample);
+
+        // Called before any generation or training step, no map is installed yet; after a scheduler change, it may be
+        // the previous one's. The first call must embed the timestep as every later one does.
+        bool continuous = Scheduler is Schedulers.IContinuousModelTimesteps { HasContinuousModelTimesteps: true };
+        if (NoisePredictor is NoisePredictors.NoisePredictorBase<T> predictor && predictor.HasContinuousTimestepMap != continuous)
+            OnSchedulerTimestepsSet(training: true);
         return FromPredictorOutput(NoisePredictor.PredictNoise(sample, timestep, null), noisySample);
     }
 

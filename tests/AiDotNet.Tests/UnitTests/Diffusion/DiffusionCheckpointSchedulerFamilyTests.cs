@@ -287,6 +287,36 @@ public class DiffusionCheckpointSchedulerFamilyTests
         new object[] { "Consistency (consistency sampling)", (Func<DiffusionModelBase<float>>)(() => Consistency()), new[] { 1, 4, 8, 8 } },
     };
 
+    [Fact]
+    public void OmniGen_EmbedsADirectCallsTimestepAsItDoesAfterGenerating()
+    {
+        using var model = OmniGen();
+        var sample = new Tensor<float>(OmniGenLatent);
+        for (int i = 0; i < sample.Length; i++) sample.SetFlat(i, (float)Math.Sin(0.7 * i));
+        const int Timestep = 123;
+        var first = model.PredictNoise(sample, Timestep).ToArray();
+        model.Generate(OmniGenLatent, 2, 11);
+        var later = model.PredictNoise(sample, Timestep).ToArray();
+        for (int i = 0; i < first.Length; i++) Assert.Equal(first[i], later[i], 4);
+    }
+
+    [Fact]
+    public void Euler_KeepsItsScheduleWhenANewOneIsRejected()
+    {
+        var scheduler = new EulerDiscreteScheduler<double>(
+            SchedulerConfig<double>.CreateDefault(), useKarrasSigmas: true, sigmaMin: 1.0, sigmaMax: 1.0);
+        scheduler.SetTimesteps(1);
+        int[] timesteps = scheduler.Timesteps.ToArray();
+        var sample = new Vector<double>(new[] { 0.5, -0.25 });
+        var noise = new Vector<double>(new[] { 0.1, 0.2 });
+        var expected = scheduler.Step(noise, timesteps[0], sample, 0.0).ToArray();
+
+        Assert.Throws<ArgumentException>(() => scheduler.SetTimesteps(2));
+
+        Assert.Equal(timesteps, scheduler.Timesteps);
+        Assert.Equal(expected, scheduler.Step(noise, timesteps[0], sample, 0.0).ToArray());
+    }
+
     [Theory]
     [MemberData(nameof(ModelFamilies))]
     public void Version3_RoundTripsTheSeedSchedulerAndSamples(

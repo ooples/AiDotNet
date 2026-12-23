@@ -125,10 +125,21 @@ public sealed class EulerDiscreteScheduler<T> : NoiseSchedulerBase<T>, INoiseSch
     /// <param name="inferenceSteps">Number of denoising steps to use during inference.</param>
     public override void SetTimesteps(int inferenceSteps)
     {
+        var previous = Grid;
         base.SetTimesteps(inferenceSteps);
         if (_useKarrasSigmas)
         {
-            SetKarrasSchedule(inferenceSteps);
+            try
+            {
+                SetKarrasSchedule(inferenceSteps);
+            }
+            catch (ArgumentException)
+            {
+                // The noise levels still belong to the previous schedule, so its timesteps must too.
+                Grid = previous;
+                throw;
+            }
+
             return;
         }
 

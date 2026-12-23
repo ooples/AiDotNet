@@ -1575,8 +1575,8 @@ public abstract partial class DiffusionModelBase<T> : IRecordsUsedSeed, IDiffusi
     /// </summary>
     private void PrepareTrainingTimestepEmbedding()
     {
-        if (_scheduler is IContinuousModelTimesteps { HasContinuousModelTimesteps: true })
-            OnSchedulerTimestepsSet(training: true);
+        // Called for every scheduler: an integer one has to remove the map a continuous one left behind.
+        OnSchedulerTimestepsSet(training: true);
     }
 
     /// <summary>
