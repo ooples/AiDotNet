@@ -348,28 +348,6 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     }
 
     /// <summary>
-    /// Configures GROUPED training for ranking-style objectives: each inner list is a set of TRAINING row
-    /// indices forming one coherent query group (e.g. one date's cross-section for a learning-to-rank
-    /// model). Per epoch the model trains once per GROUP slice instead of once on the pooled set —
-    /// pooled training gives pairwise/listwise ranking losses conflicting targets across groups (the same
-    /// features map to different within-group ranks on different dates), collapsing the net to a constant.
-    /// Neural models with Tensor inputs only; epochs come from the configured optimizer's MaxIterations.
-    /// </summary>
-    /// <param name="groups">The query groups; each inner list holds the training row indices of one group.</param>
-    /// <returns>This builder instance for method chaining.</returns>
-    /// <exception cref="ArgumentException"><paramref name="groups"/> is <c>null</c> or empty.</exception>
-    public IAiModelBuilder<T, TInput, TOutput> ConfigureTrainingGroups(IReadOnlyList<IReadOnlyList<int>> groups)
-    {
-        if (groups is null || groups.Count == 0)
-        {
-            throw new ArgumentException("At least one training group is required.", nameof(groups));
-        }
-
-        _trainingGroups = groups;
-        return this;
-    }
-
-    /// <summary>
     /// Configures the optimization algorithm to find the best model parameters.
     /// </summary>
     /// <param name="optimizationAlgorithm">The optimization algorithm to use.</param>
@@ -1343,7 +1321,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     /// <c>ConfigureDataLoader</c> instead when it comes from a file, a stream, or anywhere that needs batching.</para>
     /// </remarks>
     public Task<AiModelResult<T, TInput, TOutput>> BuildAsync(
-        TInput features, TOutput labels, CancellationToken cancellationToken = default)
+        TInput features, TOutput labels, CancellationToken cancellationToken)
     {
         if (features is null) throw new ArgumentNullException(nameof(features));
         if (labels is null) throw new ArgumentNullException(nameof(labels));
@@ -1529,6 +1507,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         RefuseTransformedDataLoader();
         ResetTrainingReport();
         ResetPerBuildRobustnessState();
+        ThrowIfRowDataNeverReachesTraining();
 
         // Propagate the builder's license key to ModelPersistenceGuard so it can
         // validate during serialize/deserialize operations within BuildAsync.
@@ -1610,12 +1589,12 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             try
             {
                 result = await BuildSelfSupervisedInternalAsync(cancellationToken).ConfigureAwait(false);
+                NoteTransformedImages(result);
             }
             finally
             {
                 ReleaseModelOptimizer();
             }
-            NoteTransformedImages(result);
 
             await RunBenchmarksIfConfiguredAsync(result).ConfigureAwait(false);
             return result;
@@ -1640,12 +1619,12 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             try
             {
                 result = await BuildSupervisedInternalAsync(features, labels, cancellationToken).ConfigureAwait(false);
+                NoteTransformedImages(result);
             }
             finally
             {
                 ReleaseModelOptimizer();
             }
-            NoteTransformedImages(result);
 
             await RunBenchmarksIfConfiguredAsync(result).ConfigureAwait(false);
             return result;
