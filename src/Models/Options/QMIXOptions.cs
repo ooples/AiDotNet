@@ -1,5 +1,4 @@
-using AiDotNet.Interfaces;
-using AiDotNet.ReinforcementLearning.Agents;
+using AiDotNet.Attributes;
 
 namespace AiDotNet.Models.Options;
 
@@ -23,30 +22,102 @@ namespace AiDotNet.Models.Options;
 /// each agent picking its own best action also picks the team's best joint action.
 /// </para>
 /// </remarks>
-public class QMIXOptions<T> : ReinforcementLearningOptions<T>
+[PaperDefault(nameof(LearningRate), 5e-4, Source = "Rashid et al. 2018, Appendix C: RMSprop with learning rate 5e-4")]
+[PaperDefault(nameof(DiscountFactor), 0.99, Source = "Rashid et al. 2018, Appendix C")]
+[PaperDefault(nameof(BatchSize), 32, Source = "Rashid et al. 2018, Appendix C: 32 episodes")]
+[PaperDefault(nameof(ReplayBufferSize), 5000, Source = "Rashid et al. 2018, Appendix C: the most recent 5000 episodes")]
+[PaperDefault(nameof(TargetUpdateFrequency), 200, Source = "Rashid et al. 2018, Appendix C: every 200 episodes")]
+[PaperDefault(nameof(EpsilonStart), 1.0, Source = "Rashid et al. 2018, Appendix C")]
+[PaperDefault(nameof(EpsilonEnd), 0.05, Source = "Rashid et al. 2018, Appendix C")]
+[PaperDefault(nameof(EpsilonAnnealSteps), 50000, Source = "Rashid et al. 2018, Appendix C")]
+[PaperDefault(nameof(RnnHiddenDim), 64, Source = "Rashid et al. 2018, Appendix C")]
+[PaperDefault(nameof(MixingEmbedDim), 32, Source = "Rashid et al. 2018, Appendix C")]
+[PaperDefault(nameof(RmsPropAlpha), 0.99, Source = "authors' code, github.com/oxwhirl/pymarl: optim_alpha")]
+[PaperDefault(nameof(RmsPropEpsilon), 1e-5, Source = "authors' code, github.com/oxwhirl/pymarl: optim_eps")]
+[PaperDefault(nameof(MaxGradientNorm), 10.0, Source = "authors' code, github.com/oxwhirl/pymarl: grad_norm_clip")]
+public class QMIXOptions<T> : ModelOptions
 {
+    private int? _globalStateSize;
+
     /// <summary>Creates the options with the paper's defaults.</summary>
     public QMIXOptions()
     {
-        BatchSize = 32;
-        ReplayBufferSize = 5000;
-        TargetUpdateFrequency = 200;
-        EpsilonStart = 1.0;
-        EpsilonEnd = 0.05;
-        MaxGradientNorm = 10.0;
+        var numOps = MathHelper.GetNumericOperations<T>();
+        LearningRate = numOps.FromDouble(5e-4);
+        DiscountFactor = numOps.FromDouble(0.99);
     }
 
-    /// <summary>The number of agents.</summary>
-    public int NumAgents { get; init; }
+    /// <summary>Creates a copy of <paramref name="other"/>.</summary>
+    /// <param name="other">The options to copy.</param>
+    public QMIXOptions(QMIXOptions<T> other)
+    {
+        if (other is null) throw new ArgumentNullException(nameof(other));
+        Seed = other.Seed;
+        NumAgents = other.NumAgents;
+        StateSize = other.StateSize;
+        ActionSize = other.ActionSize;
+        _globalStateSize = other._globalStateSize;
+        LearningRate = other.LearningRate;
+        DiscountFactor = other.DiscountFactor;
+        BatchSize = other.BatchSize;
+        ReplayBufferSize = other.ReplayBufferSize;
+        TargetUpdateFrequency = other.TargetUpdateFrequency;
+        EpsilonStart = other.EpsilonStart;
+        EpsilonEnd = other.EpsilonEnd;
+        EpsilonAnnealSteps = other.EpsilonAnnealSteps;
+        MaxGradientNorm = other.MaxGradientNorm;
+        RnnHiddenDim = other.RnnHiddenDim;
+        MixingEmbedDim = other.MixingEmbedDim;
+        HypernetLayers = other.HypernetLayers;
+        HypernetEmbed = other.HypernetEmbed;
+        IncludeLastAction = other.IncludeLastAction;
+        IncludeAgentId = other.IncludeAgentId;
+        DoubleQ = other.DoubleQ;
+        MeanLoss = other.MeanLoss;
+        RmsPropAlpha = other.RmsPropAlpha;
+        RmsPropEpsilon = other.RmsPropEpsilon;
+        Optimizer = other.Optimizer;
+        OptimizerFactory = other.OptimizerFactory;
+    }
 
-    /// <summary>The size of each agent's own observation.</summary>
-    public int StateSize { get; init; }
+    /// <summary>The number of agents (2).</summary>
+    public int NumAgents { get; init; } = 2;
 
-    /// <summary>The number of discrete actions each agent chooses from.</summary>
-    public int ActionSize { get; init; }
+    /// <summary>The size of each agent's own observation (4).</summary>
+    public int StateSize { get; init; } = 4;
 
-    /// <summary>The size of the global state the mixing network's hypernetworks read.</summary>
-    public int GlobalStateSize { get; init; }
+    /// <summary>The number of discrete actions each agent chooses from (2).</summary>
+    public int ActionSize { get; init; } = 2;
+
+    /// <summary>
+    /// The size of the global state the mixing network's hypernetworks read. Unless it is set, the state is all agents'
+    /// observations one after another, <c>NumAgents * StateSize</c> values.
+    /// </summary>
+    public int GlobalStateSize { get => _globalStateSize ?? NumAgents * StateSize; init => _globalStateSize = value; }
+
+    /// <summary>The step size (5e-4).</summary>
+    public T LearningRate { get; init; }
+
+    /// <summary>How much a reward one step later counts (0.99).</summary>
+    public T DiscountFactor { get; init; }
+
+    /// <summary>The episodes in one update (32).</summary>
+    public int BatchSize { get; set; } = 32;
+
+    /// <summary>The episodes the replay buffer holds (5000).</summary>
+    public int ReplayBufferSize { get; init; } = 5000;
+
+    /// <summary>The episodes between two updates of the target networks (200).</summary>
+    public int TargetUpdateFrequency { get; init; } = 200;
+
+    /// <summary>The probability of a random action at the start (1).</summary>
+    public double EpsilonStart { get; init; } = 1.0;
+
+    /// <summary>The probability of a random action after <see cref="EpsilonAnnealSteps"/> steps (0.05).</summary>
+    public double EpsilonEnd { get; init; } = 0.05;
+
+    /// <summary>The largest norm of both networks' gradient together (10); 0 means no limit.</summary>
+    public double MaxGradientNorm { get; init; } = 10.0;
 
     /// <summary>The GRU's width in the agent network (the paper and pymarl: 64).</summary>
     public int RnnHiddenDim { get; init; } = 64;

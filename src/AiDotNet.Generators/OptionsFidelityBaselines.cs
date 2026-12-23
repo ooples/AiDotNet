@@ -1121,7 +1121,6 @@ internal static class OptionsFidelityBaselines
             "AiDotNet.Models.Options.PolynomialRegressionOptions<T>",
             "AiDotNet.Models.Options.PrincipalComponentRegressionOptions<T>",
             "AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>",
-            "AiDotNet.Models.Options.QMIXOptions<T>",
             "AiDotNet.Models.Options.QuantileRegressionForestsOptions",
             "AiDotNet.Models.Options.QuantileRegressionOptions<T>",
             "AiDotNet.Models.Options.REINFORCEOptions<T>",

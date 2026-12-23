@@ -7,8 +7,9 @@ chosen-action Q-values and the target network's max over the next step's (or, wi
 the live network's argmax); both mixed with the episode's states; y = r + gamma (1 - terminated) Qtot_target; the
 squared TD error over filled steps; RMSprop (alpha 0.99, eps 1e-5) with the global gradient norm clipped at 10.
 
-Two cases: the paper's configuration (single-layer hypernetworks, max over the target network, the summed squared TD
-error of eq. 6) and pymarl's qmix.yaml (two-layer hypernetworks of 64, double Q, the masked mean). The batch has two
+Three cases: the paper's configuration (single-layer hypernetworks, max over the target network, the summed squared TD
+error of eq. 6) and pymarl's qmix.yaml (two-layer hypernetworks of 64, double Q, the masked mean), and qmix.yaml where agents
+lack some actions, whose values QLearner sets to -9999999 before each maximum. The batch has two
 episodes: one of 3 steps that terminates and one of 2 steps that ends at the time limit (not terminated), padded.
 
 Writes tests/AiDotNet.Tests/ReinforcementLearning/ReferenceData/qmix_reference.json. Run with the reference venv.
@@ -82,6 +83,12 @@ def run(case):
         reward[b, length:] = 0
     onehot = F.one_hot(actions, ACTIONS).double()
 
+    available = th.ones(B, T + 1, N_AGENTS, ACTIONS)
+    if case.get("masked"):
+        available = (th.rand(available.shape, generator=gen) < 0.5).double()
+        available[:, :-1][onehot > 0] = 1  # An action that was taken was there.
+        available[..., 0][available.sum(3) == 0] = 1
+
     def unroll(net):
         h = th.zeros(B * N_AGENTS, HIDDEN)
         outs = []
@@ -98,8 +105,11 @@ def run(case):
     mac_out = unroll(agent)
     chosen = th.gather(mac_out[:, :-1], 3, actions.unsqueeze(3)).squeeze(3)
     target_out = unroll(target_agent)[:, 1:]
+    target_out[available[:, 1:] == 0] = -9999999
     if case["double_q"]:
-        best = mac_out.clone().detach()[:, 1:].max(dim=3, keepdim=True)[1]
+        live = mac_out.clone().detach()
+        live[available == 0] = -9999999
+        best = live[:, 1:].max(dim=3, keepdim=True)[1]
         target_max = th.gather(target_out, 3, best).squeeze(3)
     else:
         target_max = target_out.max(dim=3)[0]
@@ -123,6 +133,7 @@ def run(case):
         "obs": obs.flatten().tolist(),
         "state": state.flatten().tolist(),
         "actions": actions.flatten().tolist(),
+        **({"available": available.flatten().tolist()} if case.get("masked") else {}),
         "reward": reward.flatten().tolist(),
         "loss": loss.item(),
         "grad_norm": float(norm),
@@ -134,6 +145,7 @@ def main():
     cases = [
         dict(name="paper", hypernet_layers=1, double_q=False, mean=False, seed=3),
         dict(name="pymarl", hypernet_layers=2, double_q=True, mean=True, seed=4),
+        dict(name="masked", hypernet_layers=2, double_q=True, mean=True, seed=5, masked=True),
     ]
     out = {c["name"]: run(c) for c in cases}
     path = os.path.join(os.path.dirname(__file__), "..", "..", "tests", "AiDotNet.Tests", "ReinforcementLearning",

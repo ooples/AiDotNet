@@ -45,7 +45,7 @@ This directory contains implementations of reinforcement learning algorithms ful
 14. **MuZero** - Model-based planning, AlphaGo successor
 15. **World Models** - Learn dynamics model
 16. **MADDPG** - Multi-agent DDPG, for continuous or discrete actions
-17. **QMIX** - Multi-agent value decomposition
+17. **QMIX** - Multi-agent value decomposition, with masks for actions that are not available
 18. **CQL (Conservative Q-Learning)** - Offline RL
 19. **IQL (Implicit Q-Learning)** - Offline RL
 20. **Decision Transformer** - Transformer-based RL

@@ -15,7 +15,7 @@ namespace AiDotNet.Tests.ReinforcementLearning;
 /// One QMIX update against pymarl, the authors' code (tools/reference-data/qmix_reference.py): its RNNAgent and QMixer
 /// in float64 from the same weights, trained on the same two episodes (one terminated, one cut at a time limit). The
 /// "paper" case is the paper's configuration (single-layer hypernetworks, max target, summed loss); "pymarl" is
-/// qmix.yaml (two-layer hypernetworks, double Q, mean loss).
+/// qmix.yaml (two-layer hypernetworks, double Q, mean loss); "masked" is the same with actions that are not available.
 /// </summary>
 public class QmixReferenceTests
 {
@@ -58,6 +58,7 @@ public class QmixReferenceTests
     [Theory(Timeout = 300000)]
     [InlineData("paper")]
     [InlineData("pymarl")]
+    [InlineData("masked")]
     public async Task OneUpdate_MatchesPymarl(string name)
     {
         await Task.Yield();
@@ -77,6 +78,14 @@ public class QmixReferenceTests
 
         List<Vector<double>> Observations(int b, int t) => Enumerable.Range(0, Agents)
             .Select(i => new Vector<double>(obs.Skip(((b * (steps + 1) + t) * Agents + i) * Observation).Take(Observation).ToArray())).ToList();
+        List<bool[]>? Available(int b, int t)
+        {
+            if (!fixture.TryGetProperty("available", out var available)) return null;
+            var flags = Values(available);
+            return Enumerable.Range(0, Agents).Select(i =>
+                flags.Skip(((b * (steps + 1) + t) * Agents + i) * Actions).Take(Actions).Select(v => v == 1.0).ToArray()).ToList();
+        }
+
         Vector<double> GlobalState(int b, int t) => new(state.Skip((b * (steps + 1) + t) * State).Take(State).ToArray());
 
         for (int b = 0; b < lengths.Length; b++)
@@ -91,7 +100,8 @@ public class QmixReferenceTests
                 }).ToList();
                 bool last = t == lengths[b] - 1;
                 agent.StoreMultiAgentExperience(Observations(b, t), chosen, reward[b * steps + t], Observations(b, t + 1),
-                    GlobalState(b, t), GlobalState(b, t + 1), done: last && terminated[b], truncated: last && !terminated[b]);
+                    GlobalState(b, t), GlobalState(b, t + 1), done: last && terminated[b], truncated: last && !terminated[b],
+                    Available(b, t), Available(b, t + 1));
             }
             if (b == 0) Assert.Equal(0.0, agent.Train()); // one episode is not yet a batch
         }
