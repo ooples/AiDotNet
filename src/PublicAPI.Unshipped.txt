@@ -30311,3 +30311,4 @@ AiDotNet.NeuralNetworks.Options.GraphSAGEOptions.GradientClipValue.set -> void
 AiDotNet.NeuralNetworks.Options.GraphSAGEOptions.NeighborSampleSizes.get -> int[]!
 AiDotNet.NeuralNetworks.Options.GraphSAGEOptions.NeighborSampleSizes.set -> void
 override AiDotNet.NeuralNetworks.GraphSAGENetwork<T>.DefineTrainingObjectives(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! target) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Training.TrainingObjective<T>!>?
+override AiDotNet.NeuralNetworks.GraphSAGENetwork<T>.PredictEager(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!

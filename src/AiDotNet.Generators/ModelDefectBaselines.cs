@@ -292,7 +292,6 @@ internal static class ModelDefectBaselines
             "AiDotNet.NeuralNetworks.CapsuleNetwork<T>._lastCapsuleOutputs",
             "AiDotNet.NeuralNetworks.GraphAttentionNetwork<T>._cachedAdjacencyMatrix",
             "AiDotNet.NeuralNetworks.GraphIsomorphismNetwork<T>._cachedAdjacencyMatrix",
-            "AiDotNet.NeuralNetworks.GraphSAGENetwork<T>._cachedAdjacencyMatrix",
             "AiDotNet.NeuralNetworks.Layers.AttentiveTransformerLayer<T>._attentionMaskCache",
             "AiDotNet.NeuralNetworks.Layers.BatchNormalizationLayer<T>._lastInput",
             "AiDotNet.NeuralNetworks.Layers.BatchNormalizationLayer<T>._lastMean",
