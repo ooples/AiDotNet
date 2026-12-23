@@ -18,11 +18,13 @@ namespace AiDotNetTests.UnitTests.Agentic.Connectors
         {
             private readonly string _responseBody;
             public string LastRequestBody { get; private set; } = "";
+            public string LastUri { get; private set; } = "";
 
             public StubHandler(string responseBody) => _responseBody = responseBody;
 
             protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
             {
+                LastUri = request.RequestUri?.ToString() ?? "";
                 if (request.Content is not null)
                 {
                     LastRequestBody = await request.Content.ReadAsStringAsync().ConfigureAwait(false);
@@ -39,6 +41,28 @@ namespace AiDotNetTests.UnitTests.Agentic.Connectors
         {
             handler = new StubHandler(responseBody);
             return new OpenAIChatClient<double>("test-key", "gpt-4o", httpClient: new HttpClient(handler));
+        }
+
+        [Fact(Timeout = 60000)]
+        public async Task ImageMessage_GoesToTheConfiguredEndpoint()
+        {
+            await Task.Yield();
+            const string endpoint = "https://api.x.ai/v1/chat/completions";
+            var handler = new StubHandler(@"{ ""choices"": [{ ""message"": { ""content"": ""a cat"" }, ""finish_reason"": ""stop"" }] }");
+            var client = new OpenAIChatClient<double>("test-key", "vision-model", endpoint, new HttpClient(handler));
+            var message = new ChatMessage(ChatRole.User, new AiContent[]
+            {
+                new TextContent("What is this?"),
+                ImageContent.FromBytes(new byte[] { 1, 2, 3 }, ImageMediaType.Png),
+            });
+
+            var response = await client.GetResponseAsync(new[] { message });
+
+            Assert.Equal("a cat", response.Text);
+            Assert.Equal(endpoint, handler.LastUri);
+            var sent = JObject.Parse(handler.LastRequestBody);
+            Assert.Equal("vision-model", (string?)sent["model"]);
+            Assert.Equal("data:image/png;base64,AQID", (string?)sent.SelectToken("messages[0].content[1].image_url.url"));
         }
 
         [Fact(Timeout = 60000)]
