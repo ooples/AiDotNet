@@ -5178,7 +5178,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // observability at all: a caller who configured ConfigureTrainingCallback saw no epochs and could not
         // stop training, even though the facade itself owns the loop and knows every epoch boundary.
         EpochProgressBridge? epochBridge = null;
-        if (_trainingCallbacks.Count > 0 || _trainingMonitor is not null)
+        _stoppingLossHistory.Clear();
+        if (_trainingCallbacks.Count > 0 || _trainingMonitor is not null || _configuredStoppingCriterion is not null)
         {
             epochBridge = new EpochProgressBridge(
                 this, monitorSessionId: null, cancellationToken, imageEpochs,
