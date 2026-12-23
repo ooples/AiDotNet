@@ -30391,3 +30391,8 @@ override AiDotNet.TextToSpeech.FromPapers.XTTSv2<T>.EvaluateTrainingObjective(Ai
 override AiDotNet.TextToSpeech.FromPapers.XTTSv2<T>.SelectTrainableParametersForTraining(System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! parameters) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
 override AiDotNet.TextToSpeech.FromPapers.XTTSv2<T>.OnMutableConstructorConfigurationRestored() -> void
 override AiDotNet.TextToSpeech.FromPapers.XTTSv2<T>.GetModelMetadata() -> AiDotNet.Models.ModelMetadata<T>!
+AiDotNet.TextToSpeech.FromPapers.XTTSv2Options.BatchSize.get -> int
+AiDotNet.TextToSpeech.FromPapers.XTTSv2Options.BatchSize.set -> void
+AiDotNet.TextToSpeech.FromPapers.XTTSv2Options.GradientAccumulationSteps.get -> int
+AiDotNet.TextToSpeech.FromPapers.XTTSv2Options.GradientAccumulationSteps.set -> void
+AiDotNet.TextToSpeech.FromPapers.XTTSv2<T>.CompleteTrainingStep() -> T

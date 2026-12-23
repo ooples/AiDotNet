@@ -26,6 +26,7 @@ public class XTTSv2PaperTests
         ConditioningVectors = 3, ResamplerLayers = 1, DecoderWidth = 8, UpsampleRates = new[] { 4, 4 }, UpsampleKernels = new[] { 8, 8 },
         ResidualKernels = new[] { 3 }, ResidualDilations = new[] { 1 }, SpeakerEmbeddingWidth = 6, SpeakerEncoderChannels = new[] { 2, 2, 2, 2 },
         DiscriminatorWidthDivisor = 32, DecoderSegmentSamples = 3200, LearningRate = 1e-2, AutoencoderLearningRate = 1e-2, DecoderLearningRate = 1e-3,
+        BatchSize = 1, GradientAccumulationSteps = 1,
     };
 
     private static XTTSv2<double> Create(XTTSv2Options options) => new(
@@ -52,6 +53,7 @@ public class XTTSv2PaperTests
         Assert.Equal(21.53, (double)o.AnalysisSampleRate / o.CodeSamples, 2);                         // Sec. 2: codes per second
         Assert.Equal((0.75, 50, 0.85, 10.0), (o.Temperature, o.TopK, o.TopP, o.RepetitionPenalty));   // Sec. 4
         Assert.Equal((5e-5, 0.01, 0.5), (o.LearningRate, o.WeightDecay, o.LearningRateFactor));       // Sec. 3.3
+        Assert.Equal((4, 16), (o.BatchSize, o.GradientAccumulationSteps));                            // Sec. 3.3
         Assert.Equal(new[] { 5000, 150000, 300000 }, o.LearningRateMilestones);                       // Sec. 3.3
         Assert.Equal((30, 402, 604), (o.NumDecoderLayers, o.MaxTextLength, o.MaxAudioCodes));         // Tortoise, App. B.2
     }
@@ -240,6 +242,42 @@ public class XTTSv2PaperTests
         double before = model.EvaluateTrainingObjective(Sample());
         for (int i = 0; i < 15; i++) model.Train(Sample());
         Assert.True(model.EvaluateTrainingObjective(Sample()) < before);
+    }
+
+    private static XTTSv2<double> LanguageStage(int batch, int accumulation)
+    {
+        var o = Small();
+        (o.BatchSize, o.GradientAccumulationSteps) = (batch, accumulation);
+        var model = Create(o);
+        model.KeepMostUsedCodes(new[] { Wave(4000) });
+        model.TrainingStage = XTTSv2TrainingStage.LanguageModel;
+        return model;
+    }
+
+    [Fact]
+    public void Accumulation_StepsOnTheMeanGradient()
+    {
+        XTTSv2<double> once = LanguageStage(1, 1), four = LanguageStage(2, 2);
+        var start = Values(four.ComponentParts()["language"]);
+        double loss = once.Train(Sample());
+        for (int i = 0; i < 3; i++) four.Train(Sample());
+        Assert.Equal(start, Values(four.ComponentParts()["language"]));
+        Assert.Equal(loss, four.Train(Sample()), 8);
+        double[] expected = Values(once.ComponentParts()["language"]), actual = Values(four.ComponentParts()["language"]);
+        Assert.NotEqual(start, actual);
+        for (int i = 0; i < expected.Length; i++) Assert.Equal(expected[i], actual[i], 7);
+    }
+
+    [Fact]
+    public void Accumulation_UsesTheSamplesLeftOver()
+    {
+        XTTSv2<double> once = LanguageStage(1, 1), four = LanguageStage(2, 2);
+        once.Train(Sample());
+        four.Train(Sample());
+        four.CompleteTrainingStep();
+        double[] expected = Values(once.ComponentParts()["language"]), actual = Values(four.ComponentParts()["language"]);
+        for (int i = 0; i < expected.Length; i++) Assert.Equal(expected[i], actual[i], 7);
+        Assert.Equal(0.0, four.CompleteTrainingStep());
     }
 
     [Fact]

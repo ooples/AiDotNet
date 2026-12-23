@@ -29,13 +29,18 @@ namespace AiDotNet.TextToSpeech.FromPapers;
 /// <para>
 /// Training has three stages (<see cref="TrainingStage"/>). First the autoencoder that defines the codes. Then
 /// <see cref="KeepMostUsedCodes"/> reduces its codebook, and the GPT-2 decoder learns to write the codes. Last, the HiFi-GAN decoder
-/// is trained against discriminators, with the first two parts fixed. Every sample is one step. The paper instead averages the
-/// gradients of 64 samples per GPU.
+/// is trained against discriminators, with the first two parts fixed. In the second stage a step averages the gradients of
+/// <see cref="XTTSv2Options.BatchSize"/> times <see cref="XTTSv2Options.GradientAccumulationSteps"/> samples, 64 by default; in the
+/// other two stages every sample is one step.
 /// </para>
-/// <para>
-/// The speaker encoder is pretrained and never trained here. Load its weights with <see cref="LoadSpeakerEncoder"/> before the last
-/// stage; with random weights, the speaker embedding and the speaker consistency loss have no meaning.
-/// </para>
+/// <para><b>What you must supply:</b> pretrained weights for the speaker encoder. It is never trained here. Load them with
+/// <see cref="LoadSpeakerEncoder"/> before the last stage; with random weights, the speaker embedding and the speaker consistency
+/// loss have no meaning.</para>
+/// <para><b>Languages:</b> there is no language setting, because the paper doesn't say how the network is told the language. The
+/// model speaks the languages of its training texts. The paper romanizes Korean, Japanese and Chinese text; do the same before you
+/// pass such text.</para>
+/// <para><b>Weight averaging:</b> Tortoise averages its autoencoder's weights over the training steps. The XTTS paper doesn't mention
+/// it, and this class uses the last weights.</para>
 /// <para><b>For Beginners:</b> set <see cref="TtsModelBase{T}.Voice"/> to a few seconds of someone's speech and call
 /// <see cref="TtsModelBase{T}.Synthesize"/>. A new model has random weights and must be trained first.</para>
 /// </remarks>
@@ -61,6 +66,9 @@ public partial class XTTSv2<T> : TtsModelBase<T>, ITtsModel<T>
     private readonly Dictionary<Part, IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>> _optimizers = new();
     private readonly List<LayerBase<T>> _autoencoderLayers = new();
     private readonly List<LayerBase<T>> _languageLayers = new();
+    private readonly Dictionary<Tensor<T>, Tensor<T>> _gradientSums = new(TensorReferenceComparer<Tensor<T>>.Instance);
+    private int _waitingSamples;
+    private double _waitingLoss;
     private Network? _network;
     private Part? _training;
     private XTTSv2TrainingStage _stage;
@@ -108,7 +116,7 @@ public partial class XTTSv2<T> : TtsModelBase<T>, ITtsModel<T>
     /// <inheritdoc />
     protected override int MaxTextTokens => _options.MaxTextLength;
 
-    /// <summary>The part the next training steps update.</summary>
+    /// <summary>The part the next training steps update. Changing it first makes a step with the samples still waiting for one.</summary>
     /// <exception cref="ArgumentOutOfRangeException">The stage doesn't exist.</exception>
     public XTTSv2TrainingStage TrainingStage
     {
@@ -116,6 +124,7 @@ public partial class XTTSv2<T> : TtsModelBase<T>, ITtsModel<T>
         set
         {
             if (!Enum.IsDefined(typeof(XTTSv2TrainingStage), value)) throw new ArgumentOutOfRangeException(nameof(value), value, "This stage doesn't exist.");
+            if (value != _stage) CompleteTrainingStep();
             _stage = value;
         }
     }
@@ -368,22 +377,22 @@ public partial class XTTSv2<T> : TtsModelBase<T>, ITtsModel<T>
                     mel = AnalysisMel(audio);
                     (codes, vectors) = Parts.Autoencoder.Assign(mel);
                 }
-                var loss = Step(Part.Autoencoder, sample, () => Parts.Autoencoder.Loss(mel, codes, _options.CommitmentWeight));
+                var loss = Step(Part.Autoencoder, sample.Tokens, () => Parts.Autoencoder.Loss(mel, codes, _options.CommitmentWeight));
                 using (new NoGradScope<T>()) Parts.Autoencoder.UpdateCodebook(codes, vectors, _options.CodebookDecay);
                 return loss;
             }
             case XTTSv2TrainingStage.LanguageModel:
             {
                 var (recording, text, codes) = PrepareLanguage(sample, audio);
-                return Step(Part.LanguageModel, sample, () => LanguageLoss(recording, text, codes));
+                return Accumulate(sample.Tokens, () => LanguageLoss(recording, text, codes));
             }
             default:
             {
                 var segment = PrepareDecoder(sample, audio, _trainingRandom);
                 Tensor<T> generated;
                 using (new NoGradScope<T>()) generated = Decode(segment.Frames, segment.Speaker);
-                Step(Part.Discriminators, sample, () => DiscriminatorLoss(segment.Audio, generated));
-                return Step(Part.Decoder, sample, () => DecoderLoss(segment));
+                Step(Part.Discriminators, sample.Tokens, () => DiscriminatorLoss(segment.Audio, generated));
+                return Step(Part.Decoder, sample.Tokens, () => DecoderLoss(segment));
             }
         }
     }
@@ -417,12 +426,65 @@ public partial class XTTSv2<T> : TtsModelBase<T>, ITtsModel<T>
         }
     }
 
-    private T Step(Part part, TtsTrainingSample<T> sample, Func<Tensor<T>> loss)
+    /// <summary>Makes a step with the samples that are still waiting for one, for the end of an epoch or of the training.</summary>
+    /// <returns>Their mean loss, or zero if none were waiting.</returns>
+    public T CompleteTrainingStep()
+    {
+        ThrowIfDisposed();
+        return _waitingSamples == 0 ? NumOps.Zero : StepOnWaiting(new Tensor<T>(new[] { 1 }));
+    }
+
+    // Adds a sample's gradients to the waiting ones, and makes a step once there are enough. Returns the sample's loss, or the
+    // mean loss of the samples of the step.
+    private T Accumulate(Tensor<T> key, Func<Tensor<T>> loss)
+    {
+        int needed = checked(_options.BatchSize * _options.GradientAccumulationSteps);
+        if (needed == 1) return Step(Part.LanguageModel, key, loss);
+        var parameters = ParametersOf(Part.LanguageModel).ToArray();
+        T value;
+        // The tape resets the current arena when it ends, so it gets one of its own.
+        using (TensorArena.Create())
+        using (var tape = new GradientTape<T>(Training.TrainingTapeOptions.Step))
+        {
+            var scalar = loss();
+            value = scalar[0];
+            double number = NumOps.ToDouble(value);
+            if (double.IsNaN(number) || double.IsInfinity(number)) throw new InvalidOperationException("The training loss must be a finite number.");
+            var gradients = tape.ComputeGradients(scalar, parameters);
+            using var _ = new NoGradScope<T>();
+            foreach (var parameter in parameters)
+                if (gradients.TryGetValue(parameter, out var gradient))
+                    _gradientSums[parameter] = _gradientSums.TryGetValue(parameter, out var sum)
+                        ? Engine.TensorAdd(sum, gradient) : Engine.TensorAddScalar(gradient, NumOps.Zero);
+            _waitingLoss += number;
+            _waitingSamples++;
+        }
+        if (_waitingSamples >= needed) return StepOnWaiting(key);
+        LastLoss = value;
+        return value;
+    }
+
+    // The sum of every parameter times its mean gradient has exactly these gradients, so the ordinary step applies them.
+    private T StepOnWaiting(Tensor<T> key)
+    {
+        double share = 1.0 / _waitingSamples;
+        var mean = NumOps.FromDouble(_waitingLoss * share);
+        var terms = _gradientSums.Select(pair => (Parameter: pair.Key, Gradient: Scale(pair.Value, share))).ToArray();
+        _gradientSums.Clear();
+        _waitingSamples = 0;
+        _waitingLoss = 0;
+        Step(Part.LanguageModel, key, () => Sum(terms.Select(term =>
+            Engine.ReduceSum(Engine.TensorMultiply(term.Parameter, Engine.StopGradient(term.Gradient)), null))));
+        LastLoss = mean;
+        return mean;
+    }
+
+    private T Step(Part part, Tensor<T> key, Func<Tensor<T>> loss)
     {
         _training = part;
         try
         {
-            return TrainWithCustomObjective(sample.Tokens, sample.Tokens, (_, _) => loss(), OptimizerFor(part));
+            return TrainWithCustomObjective(key, key, (_, _) => loss(), OptimizerFor(part));
         }
         finally
         {
@@ -598,6 +660,9 @@ public partial class XTTSv2<T> : TtsModelBase<T>, ITtsModel<T>
     {
         base.OnMutableConstructorConfigurationRestored();
         _optimizers.Clear();
+        _gradientSums.Clear();
+        _waitingSamples = 0;
+        _waitingLoss = 0;
     }
 
     /// <inheritdoc />

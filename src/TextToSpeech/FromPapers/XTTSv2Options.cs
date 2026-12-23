@@ -54,6 +54,8 @@ public class XTTSv2Options : TtsModelOptions
         AudioLossWeight = other.AudioLossWeight;
         LearningRateMilestones = (int[])other.LearningRateMilestones.Clone();
         LearningRateFactor = other.LearningRateFactor;
+        BatchSize = other.BatchSize;
+        GradientAccumulationSteps = other.GradientAccumulationSteps;
         DecoderWidth = other.DecoderWidth;
         UpsampleRates = (int[])other.UpsampleRates.Clone();
         UpsampleKernels = (int[])other.UpsampleKernels.Clone();
@@ -141,6 +143,17 @@ public class XTTSv2Options : TtsModelOptions
     /// <summary>The factor at each of these steps (Sec. 3.3: 0.5).</summary>
     public double LearningRateFactor { get; set; } = 0.5;
 
+    /// <summary>The samples of one batch in the <see cref="XTTSv2TrainingStage.LanguageModel"/> stage (Sec. 3.3: 4).</summary>
+    public int BatchSize { get; set; } = 4;
+
+    /// <summary>The batches whose gradients are averaged into one step in that stage (Sec. 3.3: 16).</summary>
+    /// <remarks>
+    /// <para>With the defaults, every 64th sample changes the weights. <see cref="XTTSv2{T}.CompleteTrainingStep"/> makes a step with
+    /// the samples left over at the end. Memory use doesn't grow with the number of samples.</para>
+    /// <para><b>For Beginners:</b> with little data, set this and <see cref="BatchSize"/> to 1, so that every sample counts at once.</para>
+    /// </remarks>
+    public int GradientAccumulationSteps { get; set; } = 16;
+
     // ---- the waveform decoder
 
     /// <summary>The width of the first convolution (HiFi-GAN V1: 512).</summary>
@@ -227,7 +240,8 @@ public class XTTSv2Options : TtsModelOptions
             (AutoencoderTopWidth, nameof(AutoencoderTopWidth)), (AutoencoderBottomWidth, nameof(AutoencoderBottomWidth)),
             (ConditioningVectors, nameof(ConditioningVectors)), (ResamplerLayers, nameof(ResamplerLayers)), (MaxAudioCodes, nameof(MaxAudioCodes)),
             (SpeakerEmbeddingWidth, nameof(SpeakerEmbeddingWidth)), (DiscriminatorWidthDivisor, nameof(DiscriminatorWidthDivisor)),
-            (DecoderSegmentSamples, nameof(DecoderSegmentSamples)), (TopK, nameof(TopK)),
+            (DecoderSegmentSamples, nameof(DecoderSegmentSamples)), (TopK, nameof(TopK)), (BatchSize, nameof(BatchSize)),
+            (GradientAccumulationSteps, nameof(GradientAccumulationSteps)),
         })
             if (value < 1) throw new ArgumentException($"{name} must be at least 1, got {value}.");
         foreach (var (value, name) in new[]
