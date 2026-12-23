@@ -1610,12 +1610,12 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             try
             {
                 result = await BuildSelfSupervisedInternalAsync(cancellationToken).ConfigureAwait(false);
-                NoteTransformedImages(result);
             }
             finally
             {
                 ReleaseModelOptimizer();
             }
+            NoteTransformedImages(result);
 
             await RunBenchmarksIfConfiguredAsync(result).ConfigureAwait(false);
             return result;
@@ -1640,12 +1640,12 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             try
             {
                 result = await BuildSupervisedInternalAsync(features, labels, cancellationToken).ConfigureAwait(false);
-                NoteTransformedImages(result);
             }
             finally
             {
                 ReleaseModelOptimizer();
             }
+            NoteTransformedImages(result);
 
             await RunBenchmarksIfConfiguredAsync(result).ConfigureAwait(false);
             return result;
