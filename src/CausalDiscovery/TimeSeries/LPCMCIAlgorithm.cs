@@ -68,9 +68,9 @@ public class LPCMCIAlgorithm<T> : TimeSeriesCausalBase<T>
         ApplyTimeSeriesOptions(options);
         _seriesLengths = options?.SeriesLengths?.ToArray();
         _level = LaggedSearchOptions.Level(options?.SignificanceLevel, 0.01, nameof(options.SignificanceLevel));
-        _preliminaryPhases = LaggedSearchOptions.Count(options?.PreliminaryPhases, nameof(options.PreliminaryPhases)) ?? 4;
+        _preliminaryPhases = options?.PreliminaryPhases ?? 4;
         _maxConditions = LaggedSearchOptions.Count(options?.MaxConditioningSetSize, nameof(options.MaxConditioningSetSize));
-        _maxVoteConditions = LaggedSearchOptions.Count(options?.MaxVoteConditions, nameof(options.MaxVoteConditions));
+        _maxVoteConditions = options?.MaxVoteConditions;
     }
 
     /// <inheritdoc/>

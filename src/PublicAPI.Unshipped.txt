@@ -835,6 +835,7 @@ AiDotNet.Models.Options.CausalDiscoveryOptions.PreliminaryPhases.get -> int?
 AiDotNet.Models.Options.CausalDiscoveryOptions.PreliminaryPhases.set -> void
 AiDotNet.Models.Options.CausalDiscoveryOptions.MaxVoteConditions.get -> int?
 AiDotNet.Models.Options.CausalDiscoveryOptions.MaxVoteConditions.set -> void
+AiDotNet.Models.Options.CausalDiscoveryOptions.Validate() -> void
 AiDotNet.Enums.EdgeEndpoint.Conflict = 4 -> AiDotNet.Enums.EdgeEndpoint
 AiDotNet.Enums.EdgeEndpoint.None = 0 -> AiDotNet.Enums.EdgeEndpoint
 AiDotNet.Enums.EdgeEndpoint.Tail = 1 -> AiDotNet.Enums.EdgeEndpoint

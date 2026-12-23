@@ -263,6 +263,8 @@ public class LaggedMethodReferenceTests
         yield return new object[] { "PCMCI+", new CausalDiscoveryOptions { ColliderRule = (ColliderRule)99 } };
         yield return new object[] { "PCMCI+", new CausalDiscoveryOptions { CountOnlyTestedLinks = true } };
         yield return new object[] { "LPCMCI", new CausalDiscoveryOptions { PreliminaryPhases = -1 } };
+        yield return new object[] { "LPCMCI", new CausalDiscoveryOptions { MaxVoteConditions = -1 } };
+        yield return new object[] { "LPCMCI", new CausalDiscoveryOptions { SeriesLengths = new[] { 5, 0 } } };
         yield return new object[] { "LPCMCI", new CausalDiscoveryOptions { CorrelationThreshold = 0.1 } };
     }
 

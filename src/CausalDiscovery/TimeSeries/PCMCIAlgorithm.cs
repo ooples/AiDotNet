@@ -58,16 +58,14 @@ public class PCMCIAlgorithm<T> : TimeSeriesCausalBase<T>
         _settings = new PcmciSettings
         {
             Level = LaggedSearchOptions.Level(options?.SignificanceLevel, 0.05, nameof(options.SignificanceLevel)),
-            SelectionLevel = options?.ConditionSelectionAlpha is { } level
-                ? LaggedSearchOptions.Level(level, level, nameof(options.ConditionSelectionAlpha)) : null,
+            SelectionLevel = options?.ConditionSelectionAlpha,
             RepeatSelection = options?.RepeatConditionSelection ?? false,
             MinLag = LaggedSearchOptions.FirstLag(options?.MinLag, MaxLag),
             MaxLag = MaxLag,
             MaxConditions = LaggedSearchOptions.Count(options?.MaxConditioningSetSize, nameof(options.MaxConditioningSetSize)) ?? int.MaxValue,
-            MaxTargetConditions = LaggedSearchOptions.Count(options?.MaxTargetConditions, nameof(options.MaxTargetConditions)) ?? int.MaxValue,
-            MaxSourceConditions = LaggedSearchOptions.Count(options?.MaxSourceConditions, nameof(options.MaxSourceConditions)) ?? int.MaxValue,
-            Correction = LaggedSearchOptions.Defined(options?.CorrectionMethod,
-                Evaluation.Options.MultipleTestingCorrectionMethod.None, nameof(options.CorrectionMethod)),
+            MaxTargetConditions = options?.MaxTargetConditions ?? int.MaxValue,
+            MaxSourceConditions = options?.MaxSourceConditions ?? int.MaxValue,
+            Correction = options?.CorrectionMethod ?? Evaluation.Options.MultipleTestingCorrectionMethod.None,
         };
     }
 

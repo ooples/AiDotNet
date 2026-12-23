@@ -63,27 +63,22 @@ public class PCMCIPlusAlgorithm<T> : TimeSeriesCausalBase<T>
 
         ApplyTimeSeriesOptions(options);
         _seriesLengths = options?.SeriesLengths?.ToArray();
-        if (options?.CountOnlyTestedLinks is not null && options.CorrectionMethod is null)
-            throw new ArgumentException("CountOnlyTestedLinks needs CorrectionMethod.", nameof(options));
-
-        int maxSource = LaggedSearchOptions.Count(options?.MaxSourceConditions, nameof(options.MaxSourceConditions)) ?? int.MaxValue;
+        int maxSource = options?.MaxSourceConditions ?? int.MaxValue;
         _settings = new PcmciPlusSettings
         {
             Level = LaggedSearchOptions.Level(options?.SignificanceLevel, 0.01, nameof(options.SignificanceLevel)),
             MinLag = LaggedSearchOptions.FirstLag(options?.MinLag, MaxLag),
             MaxLag = MaxLag,
-            ColliderRule = LaggedSearchOptions.Defined(options?.ColliderRule, ColliderRule.Majority, nameof(options.ColliderRule)),
+            ColliderRule = options?.ColliderRule ?? ColliderRule.Majority,
             MarkConflicts = options?.MarkConflictingOrientations ?? true,
             RetestLaggedLinks = options?.RetestLaggedLinks ?? false,
             RepeatSelection = options?.RepeatConditionSelection ?? true,
             CountOnlyTestedLinks = options?.CountOnlyTestedLinks ?? false,
             MaxConditions = LaggedSearchOptions.Count(options?.MaxConditioningSetSize, nameof(options.MaxConditioningSetSize)) ?? int.MaxValue,
-            MaxTargetConditions = LaggedSearchOptions.Count(options?.MaxTargetConditions, nameof(options.MaxTargetConditions)) ?? int.MaxValue,
+            MaxTargetConditions = options?.MaxTargetConditions ?? int.MaxValue,
             MaxSourceConditions = maxSource,
-            MaxLaggedSourceConditions = LaggedSearchOptions.Count(options?.MaxLaggedSourceConditions,
-                nameof(options.MaxLaggedSourceConditions)) ?? maxSource,
-            Correction = LaggedSearchOptions.Defined(options?.CorrectionMethod,
-                Evaluation.Options.MultipleTestingCorrectionMethod.None, nameof(options.CorrectionMethod)),
+            MaxLaggedSourceConditions = options?.MaxLaggedSourceConditions ?? maxSource,
+            Correction = options?.CorrectionMethod ?? Evaluation.Options.MultipleTestingCorrectionMethod.None,
         };
     }
 

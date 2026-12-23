@@ -14,9 +14,12 @@ internal static class LaggedSearchOptions
         Reject(Own(options), type.ToString());
     }
 
-    /// <summary>Throws when an option is set that is not among <paramref name="used"/>, instead of ignoring it.</summary>
+    /// <summary>Throws when an option is out of range or is set but not among <paramref name="used"/>, instead of ignoring it.</summary>
     public static void RejectUnused(CausalDiscoveryOptions options, string method, params string[] used)
-        => Reject(Own(options).Concat(General(options)).Where(option => !used.Contains(option.Name)), method);
+    {
+        options.Validate();
+        Reject(Own(options).Concat(General(options)).Where(option => !used.Contains(option.Name)), method);
+    }
 
     public static double Level(double? value, double standard, string name)
         => value is not { } level ? standard : level > 0 && level < 1 ? level
@@ -28,10 +31,6 @@ internal static class LaggedSearchOptions
     public static int FirstLag(int? value, int maxLag)
         => (value ?? 0) >= 0 && (value ?? 0) <= maxLag ? value ?? 0
             : throw new ArgumentOutOfRangeException(nameof(CausalDiscoveryOptions.MinLag), value, $"MinLag must be from 0 to MaxLag ({maxLag}).");
-
-    public static TEnum Defined<TEnum>(TEnum? value, TEnum standard, string name) where TEnum : struct, Enum
-        => value is not { } chosen ? standard : Enum.IsDefined(typeof(TEnum), chosen) ? chosen
-            : throw new ArgumentOutOfRangeException(name, chosen, $"Unknown {name}.");
 
     private static void Reject(IEnumerable<(string Name, bool IsSet)> options, string method)
     {

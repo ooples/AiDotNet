@@ -551,8 +551,39 @@ public class CausalDiscoveryOptions : ModelOptions
     /// Default: null (<see cref="MaxConditioningSetSize"/>, or no limit).
     /// </summary>
     /// <remarks>
-    /// <para>The decision is a majority vote over all separating sets found. The paper sets no limit, and the time grows quickly with the number
-    /// of links per variable; 3 is a reasonable limit for dense graphs. Any other method throws when this is set.</para>
+    /// <para>The decision is a majority vote over all separating sets found. The paper sets no limit. Without one, dense graphs
+    /// can be slow: the number of tests can double with each further link of a variable. Set for example 3 then. Any other method throws when this is set.</para>
     /// </remarks>
     public int? MaxVoteConditions { get; set; }
+
+    /// <summary>Checks the options of PCMCI, PCMCI+ and LPCMCI. Creating one of these methods calls it.</summary>
+    /// <exception cref="ArgumentException">Thrown when a value is out of range or two options don't fit together.</exception>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> this finds impossible settings, such as a negative number of phases, before the search starts.</para>
+    /// </remarks>
+    public void Validate()
+    {
+        if (ConditionSelectionAlpha is { } level && !(level > 0 && level < 1))
+            throw new ArgumentOutOfRangeException(nameof(ConditionSelectionAlpha), level, "ConditionSelectionAlpha must be between 0 and 1.");
+        if (MinLag < 0 || MinLag > MaxLag)
+            throw new ArgumentOutOfRangeException(nameof(MinLag), MinLag, "MinLag must be from 0 to MaxLag.");
+        if (SeriesLengths is not null && (SeriesLengths.Length == 0 || SeriesLengths.Any(length => length < 1)))
+            throw new ArgumentException("SeriesLengths needs at least one recording, and each needs at least one row.", nameof(SeriesLengths));
+        if (CorrectionMethod is { } correction && !Enum.IsDefined(typeof(MultipleTestingCorrectionMethod), correction))
+            throw new ArgumentOutOfRangeException(nameof(CorrectionMethod), correction, "Unknown CorrectionMethod.");
+        if (CountOnlyTestedLinks is not null && CorrectionMethod is null)
+            throw new ArgumentException("CountOnlyTestedLinks needs CorrectionMethod.", nameof(CountOnlyTestedLinks));
+        if (ColliderRule is { } rule && !Enum.IsDefined(typeof(ColliderRule), rule))
+            throw new ArgumentOutOfRangeException(nameof(ColliderRule), rule, "Unknown ColliderRule.");
+
+        foreach (var (name, value) in new[]
+        {
+            (nameof(MaxTargetConditions), MaxTargetConditions), (nameof(MaxSourceConditions), MaxSourceConditions),
+            (nameof(MaxLaggedSourceConditions), MaxLaggedSourceConditions), (nameof(PreliminaryPhases), PreliminaryPhases),
+            (nameof(MaxVoteConditions), MaxVoteConditions)
+        })
+        {
+            if (value < 0) throw new ArgumentOutOfRangeException(name, value, $"{name} must not be negative.");
+        }
+    }
 }
