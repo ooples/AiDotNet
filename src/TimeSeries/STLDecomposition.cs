@@ -602,16 +602,16 @@ public partial class STLDecomposition<T> : TimeSeriesModelBase<T>
     [AiDotNet.Attributes.FittedParameter]
     private double[] _adjustedAr = Array.Empty<double>();
 
-    // The dates of the rows (milliseconds, and any future ones given), how they go on, and the calendar factors in use.
+    // Keep integer ticks through forecasting so that even one tick across midnight changes the calendar date.
     // Empty or zero without a calendar adjustment.
-    private double[] _rowDates = Array.Empty<double>();
-    private double _stepMilliseconds;
+    private long[] _rowDates = Array.Empty<long>();
+    private long _stepTicks;
     private int _stepMonths;
     private int _stepDayOfMonth;
     private bool _stepWorkingDays;
     private double[] _dayOfWeekFactors = Array.Empty<double>();
     private double[] _monthOfYearFactors = Array.Empty<double>();
-    private double[] _holidayDates = Array.Empty<double>();
+    private long[] _holidayDates = Array.Empty<long>();
     private double[] _holidayFactors = Array.Empty<double>();
     private int _outliersReplaced;
 
@@ -620,10 +620,10 @@ public partial class STLDecomposition<T> : TimeSeriesModelBase<T>
     {
         if (_rowDates.Length == 0) return 1.0;
         DateTime date = position < _rowDates.Length
-            ? CalendarAdjustment.FromMilliseconds(_rowDates[position])
+            ? new DateTime(_rowDates[position])
             : CalendarAdjustment.After(
-                CalendarAdjustment.FromMilliseconds(_rowDates[_rowDates.Length - 1]),
-                new CalendarAdjustment.Step(_stepMilliseconds, _stepMonths, _stepDayOfMonth, _stepWorkingDays),
+                new DateTime(_rowDates[_rowDates.Length - 1]),
+                new CalendarAdjustment.Step(_stepTicks, _stepMonths, _stepDayOfMonth, _stepWorkingDays),
                 position - _rowDates.Length + 1);
         double factor = HolidayFactor(date);
         if (_dayOfWeekFactors.Length > 0) factor *= _dayOfWeekFactors[(int)date.DayOfWeek];
@@ -633,7 +633,7 @@ public partial class STLDecomposition<T> : TimeSeriesModelBase<T>
 
     private double HolidayFactor(DateTime date)
     {
-        int index = Array.IndexOf(_holidayDates, CalendarAdjustment.ToMilliseconds(date.Date));
+        int index = Array.IndexOf(_holidayDates, date.Date.Ticks);
         return index < 0 ? 1.0 : _holidayFactors[index];
     }
 
@@ -651,7 +651,7 @@ public partial class STLDecomposition<T> : TimeSeriesModelBase<T>
                 throw new ArgumentException("AdjustForHolidays needs the holidays and their factors in Holidays.");
             }
 
-            _holidayDates = o.Holidays.Keys.Select(date => CalendarAdjustment.ToMilliseconds(date.Date)).ToArray();
+            _holidayDates = o.Holidays.Keys.Select(date => date.Date.Ticks).ToArray();
             _holidayFactors = CheckedFactors(o.Holidays.Values, o.Holidays.Count, nameof(o.Holidays));
         }
 
@@ -660,7 +660,7 @@ public partial class STLDecomposition<T> : TimeSeriesModelBase<T>
         if (o.AdjustForDayOfWeek && o.DayOfWeekFactors is { } days) _dayOfWeekFactors = CheckedFactors(days, 7, nameof(o.DayOfWeekFactors));
         if (o.AdjustForMonthOfYear && o.MonthOfYearFactors is { } months) _monthOfYearFactors = CheckedFactors(months, 12, nameof(o.MonthOfYearFactors));
 
-        _rowDates = dates.Select(CalendarAdjustment.ToMilliseconds).ToArray();
+        _rowDates = dates.Select(date => date.Ticks).ToArray();
         if (estimateDays || estimateMonths)
         {
             double[] known = series.Select((value, t) => value / CalendarFactorAt(t)).ToArray();
@@ -688,7 +688,7 @@ public partial class STLDecomposition<T> : TimeSeriesModelBase<T>
             }
 
             TimeSpan step = interval ?? TimeSpan.FromDays(1);
-            dates = Enumerable.Range(0, count).Select(i => start.AddTicks(step.Ticks * i)).ToArray();
+            dates = Enumerable.Range(0, count).Select(i => start.AddTicks(checked(step.Ticks * i))).ToArray();
         }
 
         if (dates.Length < count)
@@ -705,9 +705,9 @@ public partial class STLDecomposition<T> : TimeSeriesModelBase<T>
         }
 
         CalendarAdjustment.Step next = interval is { } length
-            ? new CalendarAdjustment.Step(length.TotalMilliseconds, 0, 0, false)
+            ? new CalendarAdjustment.Step(length.Ticks, 0, 0, false)
             : CalendarAdjustment.FindStep(dates);
-        _stepMilliseconds = next.Milliseconds;
+        _stepTicks = next.Ticks;
         _stepMonths = next.Months;
         _stepDayOfMonth = next.DayOfMonth;
         _stepWorkingDays = next.WorkingDays;
@@ -735,8 +735,9 @@ public partial class STLDecomposition<T> : TimeSeriesModelBase<T>
 
     private void ClearCalendar()
     {
-        _rowDates = _dayOfWeekFactors = _monthOfYearFactors = _holidayDates = _holidayFactors = Array.Empty<double>();
-        _stepMilliseconds = 0.0;
+        _rowDates = _holidayDates = Array.Empty<long>();
+        _dayOfWeekFactors = _monthOfYearFactors = _holidayFactors = Array.Empty<double>();
+        _stepTicks = 0;
         _stepMonths = _stepDayOfMonth = 0;
         _stepWorkingDays = false;
         _outliersReplaced = 0;

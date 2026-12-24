@@ -17,6 +17,30 @@ namespace AiDotNet.Tests.IntegrationTests.DecompositionMethods;
 public class HodrickPrescottDecompositionTests
 {
     [Fact]
+    public void Subnormal_lambda_keeps_a_resolvable_two_sided_cycle()
+    {
+        var fit = new HodrickPrescottDecomposition<double>(new Vector<double>(new[] { 1e308, 0.0, 0.0 }),
+            new HodrickPrescottDecompositionOptions<double> { Lambda = 1e-309, Algorithm = HodrickPrescottAlgorithmType.TwoSided });
+        Assert.True(Gap(new[] { 0.1, -0.2, 0.1 }, Part(fit, DecompositionComponentType.Cycle)) < 1e-14);
+        Assert.True(Gap(new[] { 1e308, 0.2, -0.1 }, Part(fit, DecompositionComponentType.Trend)) < 1e-14);
+    }
+
+    [Theory]
+    [InlineData(HodrickPrescottAlgorithmType.TwoSided)]
+    [InlineData(HodrickPrescottAlgorithmType.OneSided)]
+    public void Large_finite_observations_match_the_same_series_in_ordinary_units(HodrickPrescottAlgorithmType algorithm)
+    {
+        var level = new[] { 1e308, 1e308, 1e308 };
+        Assert.Equal(level, Trend(level, 1600.0, algorithm));
+        var y = new[] { 1.0, 1.1, 1.0, 1.2, 1.1, 1.3 };
+        foreach (double lambda in new[] { 0.25, 1600.0 })
+        {
+            var large = Trend(y.Select(v => v * 1e308).ToArray(), lambda, algorithm);
+            Assert.True(Gap(Trend(y, lambda, algorithm), large.Select(v => v / 1e308).ToArray()) < 1e-12);
+        }
+    }
+
+    [Fact]
     public void Smallest_lambda_yields_a_finite_one_sided_trend()
     {
         var series = new[] { 1.0, 2, 4, 3 };
@@ -104,6 +128,10 @@ public class HodrickPrescottDecompositionTests
         double[] changed = Trend(y.Select((v, t) => t < 40 ? v : -v).ToArray(), 1600.0, HodrickPrescottAlgorithmType.OneSided);
         Assert.Equal(all.Take(40), changed.Take(40));
         Assert.NotEqual(all[40], changed[40]);
+        var tiny = new[] { 0.0, 1e-300, 0.0 };
+        var prefix = Trend(tiny, 1600.0, HodrickPrescottAlgorithmType.OneSided);
+        Assert.NotEqual(0.0, prefix[2]);
+        Assert.Equal(prefix, Trend(tiny.Concat(new[] { 1e308 }).ToArray(), 1600.0, HodrickPrescottAlgorithmType.OneSided).Take(3));
     }
 
     [Fact]

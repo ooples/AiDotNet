@@ -56,6 +56,8 @@ public class MultiplicativeDecompositionOptions<T> : ModelOptions
     /// <remarks>
     /// <para><b>For Beginners:</b> The default removes the seasonal pattern from the trend exactly. Other weights should add up
     /// to 1. Only the MovingAverage algorithm uses them.</para>
+    /// <para>The trend and seasonal factors are divisors. A filter that produces a zero or infinite
+    /// trend, or prevents normalization of the seasonal factors, raises an <see cref="ArgumentException"/>.</para>
     /// </remarks>
     public Vector<T>? Filter { get; set; }
 

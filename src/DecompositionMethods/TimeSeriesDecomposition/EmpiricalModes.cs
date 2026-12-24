@@ -66,8 +66,10 @@ internal sealed class EmpiricalModes
         });
 
         var first = new List<double[]>[noise.Length];
-        Parallel.For(0, noise.Length, trial => first[trial] = Rows(Plus(series, noises[trial][0], width), 1).Take(1).ToList());
-        List<double[]> modes = Mean(first, divideByAll: true);
+        // Rows also includes the remainder, which is not an IMF when a trial has no extrema.
+        Parallel.For(0, noise.Length, trial => first[trial] = Standard(Plus(series, noises[trial][0], width), 1).Modes);
+        List<double[]> modes = Mean(first, divideByAll: false);
+        if (modes.Count == 0) return (modes, (double[])series.Clone());
         double[] rest = Less(series, modes[0]);
         while (modes.Count < Math.Min(most, 101) && Rows(rest, 1).Count > 1 && !IsSmall(rest, range, power))
         {

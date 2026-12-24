@@ -168,11 +168,25 @@ public class EMDDecomposition<T> : TimeSeriesDecompositionBase<T>
         }
 
         // Each series is divided by its standard deviation, so that its unit does not matter.
-        double[] sizes = channels.Select(channel => EmpiricalModes.Deviation(channel) is var d && d > 1e-15 * channel.Max(Math.Abs) ? d : 1.0).ToArray();
-        (List<double[][]> modes, double[][] rest) = MultivariateModes.Decompose(channels.Select((channel, c) => channel.Select(v => v / sizes[c]).ToArray()).ToArray(),
+        // Centre before projecting. Even a constant companion can otherwise absorb the changing
+        // part of a smaller channel in floating-point addition. Only the trend carries the level.
+        var sizes = new double[channels.Length];
+        var centred = new double[channels.Length][];
+        double level = 0.0;
+        for (int c = 0; c < channels.Length; c++)
+        {
+            double low = channels[c].Min(), high = channels[c].Max();
+            double midpoint = low < 0.0 && high > 0.0 ? low / 2.0 + high / 2.0 : low + (high - low) / 2.0;
+            if (c == 0) level = midpoint;
+            centred[c] = channels[c].Select(v => v - midpoint).ToArray();
+            double deviation = EmpiricalModes.Deviation(centred[c]);
+            sizes[c] = deviation > 0.0 ? deviation : 1.0;
+            for (int t = 0; t < series.Length; t++) centred[c][t] /= sizes[c];
+        }
+        (List<double[][]> modes, double[][] rest) = MultivariateModes.Decompose(centred,
             _options.Envelope, _options.MaxSiftingIterations, _options.MaxImf ?? int.MaxValue, _options.RangeThreshold ?? 0.001);
         double[][][] scaled = modes.Select(mode => mode.Select((channel, c) => channel.Select(v => v * sizes[c]).ToArray()).ToArray()).ToArray();
         MultivariateIntrinsicModeFunctions = scaled.Select(mode => Matrix<T>.FromColumns(mode.Select(ArimaEstimation.ToVector<T>).ToArray())).ToArray();
-        return (scaled.Select(mode => mode[0]).ToList(), rest[0].Select(v => v * sizes[0]).ToArray());
+        return (scaled.Select(mode => mode[0]).ToList(), rest[0].Select(v => v * sizes[0] + level).ToArray());
     }
 }

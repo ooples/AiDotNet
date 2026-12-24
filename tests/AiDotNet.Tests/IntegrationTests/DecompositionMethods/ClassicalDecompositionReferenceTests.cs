@@ -33,6 +33,19 @@ public class ClassicalDecompositionReferenceTests
             new MultiplicativeDecompositionOptions<double> { SeasonalPeriod = largePeriod }));
     }
 
+    [Fact]
+    public void Multiplicative_filter_must_produce_a_nonzero_trend()
+    {
+        var y = new Vector<double>(Enumerable.Repeat(2.0, 24).ToArray());
+        MultiplicativeDecomposition<double> Fit(params double[] weights) => new(y,
+            new MultiplicativeDecompositionOptions<double> { SeasonalPeriod = 12, Filter = new Vector<double>(weights) });
+        Assert.Throws<ArgumentException>(() => Fit(0.0));
+        Assert.Throws<ArgumentException>(() => Fit(1.0, -1.0));
+        var identity = Fit(1.0);
+        Assert.Equal(y.ToArray(), identity.GetComponentAsVector(DecompositionComponentType.Trend).ToArray());
+        Assert.All(identity.GetComponentAsVector(DecompositionComponentType.Seasonal).ToArray(), v => Assert.Equal(1.0, v, 12));
+    }
+
     [Theory]
     [InlineData(double.NaN)]
     [InlineData(double.PositiveInfinity)]
@@ -49,7 +62,10 @@ public class ClassicalDecompositionReferenceTests
     public void Calendar_conversion_does_not_round_the_last_tick_up_to_tomorrow()
     {
         var date = new DateTime(2020, 1, 2).AddTicks(-1);
-        Assert.Equal(date.Date, CalendarAdjustment.FromMilliseconds(CalendarAdjustment.ToMilliseconds(date)).Date);
+        var dates = new[] { date.AddTicks(-2), date.AddTicks(-1) };
+        var step = CalendarAdjustment.FindStep(dates);
+        Assert.Equal(date, CalendarAdjustment.After(dates[1], step, 1));
+        Assert.Equal(date.AddTicks(1), CalendarAdjustment.After(dates[1], step, 2));
     }
 
     [Theory]
