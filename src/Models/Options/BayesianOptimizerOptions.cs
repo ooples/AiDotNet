@@ -141,5 +141,8 @@ public class BayesianOptimizerOptions<T, TInput, TOutput> : OptimizationAlgorith
     /// <summary>
     /// Gets or sets whether the objective should be maximized (true) or minimized (false).
     /// </summary>
+    /// <remarks>
+    /// With a fitness calculator whose lower scores are better, such as mean squared error, the objective is always minimized.
+    /// </remarks>
     public bool IsMaximization { get; set; } = true;
 }

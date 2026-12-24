@@ -148,15 +148,18 @@ public partial class SimulatedAnnealingOptimizer<T, TInput, TOutput> : Optimizer
         var currentSolution = SpawnIndividual(inputData.XTrain);
         var bestStepData = new OptimizationStepData<T, TInput, TOutput>();
         var previousStepData = new OptimizationStepData<T, TInput, TOutput>();
+        // The score of the solution the search stands on. The starting point is not scored, so the first neighbor is taken.
+        T acceptedFitness = NumOps.Zero;
 
         for (int iteration = 0; iteration < _saOptions.MaxIterations; iteration++)
         {
             var newSolution = GenerateNeighborSolution(currentSolution);
             var currentStepData = EvaluateSolution(newSolution, inputData);
 
-            if (AcceptNewSolution(previousStepData.FitnessScore, currentStepData.FitnessScore))
+            if (iteration == 0 || AcceptNewSolution(acceptedFitness, currentStepData.FitnessScore))
             {
                 currentSolution = newSolution;
+                acceptedFitness = currentStepData.FitnessScore;
                 UpdateBestSolution(currentStepData, ref bestStepData);
             }
 
@@ -340,10 +343,9 @@ public partial class SimulatedAnnealingOptimizer<T, TInput, TOutput> : Optimizer
             return true;
         }
 
-        var acceptanceProbability = Math.Exp(Convert.ToDouble(NumOps.Divide(
-            NumOps.Subtract(currentFitness, newFitness),
-            _currentTemperature
-        )));
+        // How much worse the new solution is, whichever direction is better: exp(-worsening / temperature).
+        var worsening = NumOps.Abs(NumOps.Subtract(currentFitness, newFitness));
+        var acceptanceProbability = Math.Exp(-Convert.ToDouble(NumOps.Divide(worsening, _currentTemperature)));
 
         return Random.NextDouble() < acceptanceProbability;
     }

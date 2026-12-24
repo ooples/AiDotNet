@@ -7393,6 +7393,13 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 _returnedEpoch = optimizerEpoch;
             }
 
+            if (trainingOptimizer is GradientBasedOptimizerBase<T, TInput, TOutput> { ToleranceStopEpoch: int stoppedAt })
+            {
+                _trainingNotices.Add(
+                    $"Training ended after epoch {stoppedAt}: the score changed by less than Tolerance from one epoch to the " +
+                    "next. Set Tolerance to 0 to stop by EarlyStoppingPatience alone, or UseEarlyStopping to false to run every epoch.");
+            }
+
             trainingDispatchCompleted = true;
         }
         finally

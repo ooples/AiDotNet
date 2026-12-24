@@ -1411,8 +1411,8 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     }
 
     /// <summary>
-    /// Returns true when the per-epoch convergence signal is below
-    /// <paramref name="tolerance"/>. Implements the H6/issue-#1340 fix:
+    /// Returns true when early stopping is on and the per-epoch convergence signal is below
+    /// <paramref name="tolerance"/> but not zero. Implements the H6/issue-#1340 fix:
     /// compares CURRENT against PREVIOUS epoch fitness (not against
     /// best, which would false-positive-converge on epoch 0 because
     /// UpdateBestSolution copies currentStepData into bestStepData on
@@ -1432,9 +1432,16 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         OptimizationStepData<T, TInput, TOutput> previous,
         double tolerance)
     {
-        if (epoch <= 0) return false;
-        return FitnessChangeBelow(previous.FitnessScore, current.FitnessScore, tolerance);
+        ToleranceStopEpoch = null;
+        if (epoch <= 0 || !ScoreHasSettled(previous.FitnessScore, current.FitnessScore, tolerance)) return false;
+        ToleranceStopEpoch = epoch + 1;
+        return true;
     }
+
+    /// <summary>
+    /// The epoch after which the last run ended because the score had changed by less than the tolerance, or null.
+    /// </summary>
+    internal int? ToleranceStopEpoch { get; private set; }
 
     /// <summary>The L2 norm of a whole tensor as a scalar, one engine reduction (zero for an empty tensor).</summary>
     protected T TensorL2Norm(Tensor<T> tensor)
@@ -2203,60 +2210,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
 
             if (predictions is Tensor<T> tensorPredictions && y is Tensor<T> tensorY)
             {
-                // When prediction and target have different shapes (e.g.,
-                // Transformer output [B, S, V] vs target [B, S] integer
-                // indices), one-hot encode the target to match before
-                // flattening to vectors. Without this, ToVector() produces
-                // different-length vectors and CalculateDerivative throws.
-                // Fixes #1115 — affects ALL gradient-based optimizers.
-                //
-                // Only one-hot encode when target rank is exactly 1 less than
-                // predicted rank (classification shape contract). For singleton
-                // dimension mismatches (e.g., [B] vs [B,1]), reshape instead.
-                if (tensorPredictions.Shape.Length > tensorY.Shape.Length)
-                {
-                    int numClasses = tensorPredictions.Shape[tensorPredictions.Shape.Length - 1];
-
-                    if (numClasses > 1 && tensorY.Shape.Length == tensorPredictions.Shape.Length - 1)
-                    {
-                        // Validate shape prefix matches
-                        for (int d = 0; d < tensorY.Shape.Length; d++)
-                        {
-                            if (tensorY.Shape[d] != tensorPredictions.Shape[d])
-                            {
-                                throw new ArgumentException(
-                                    $"Target shape dimension {d} ({tensorY.Shape[d]}) does not match " +
-                                    $"predicted shape dimension {d} ({tensorPredictions.Shape[d]}).");
-                            }
-                        }
-
-                        var numOps = MathHelper.GetNumericOperations<T>();
-                        var oneHot = new Tensor<T>(tensorPredictions.Shape.ToArray());
-                        int batchElements = tensorY.Length;
-                        for (int i = 0; i < batchElements; i++)
-                        {
-                            double rawVal = numOps.ToDouble(tensorY[i]);
-                            int classIdx = (int)rawVal;
-                            if (rawVal != classIdx)
-                            {
-                                throw new ArgumentException(
-                                    $"Target value {rawVal} at position {i} is not an integer class index.");
-                            }
-                            if (classIdx < 0 || classIdx >= numClasses)
-                            {
-                                throw new ArgumentOutOfRangeException(nameof(y),
-                                    $"Class index {classIdx} at position {i} is out of range [0, {numClasses}).");
-                            }
-                            oneHot[i * numClasses + classIdx] = numOps.One;
-                        }
-                        tensorY = oneHot;
-                    }
-                    else if (tensorY.Length == tensorPredictions.Length)
-                    {
-                        // Singleton dimension alignment (e.g., [B] → [B,1])
-                        tensorY = tensorY.Reshape(tensorPredictions.Shape.ToArray());
-                    }
-                }
+                tensorY = AlignTarget(tensorPredictions, tensorY);
                 gradient = LossFunction.ComputeGradient(tensorPredictions.ToVector(), tensorY.ToVector());
             }
             else if (predictions is Vector<T> vectorPredictions && y is Vector<T> vectorY)
@@ -2289,6 +2243,105 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         }
 
         return gradient;
+    }
+
+    /// <summary>The target in the shape of the predictions: class indices one-hot, a missing dimension of 1 added.</summary>
+    private static Tensor<T> AlignTarget(Tensor<T> tensorPredictions, Tensor<T> tensorY)
+    {
+        // When prediction and target have different shapes (e.g.,
+        // Transformer output [B, S, V] vs target [B, S] integer
+        // indices), one-hot encode the target to match before
+        // flattening to vectors. Without this, ToVector() produces
+        // different-length vectors and CalculateDerivative throws.
+        // Fixes #1115 — affects ALL gradient-based optimizers.
+        //
+        // Only one-hot encode when target rank is exactly 1 less than
+        // predicted rank (classification shape contract). For singleton
+        // dimension mismatches (e.g., [B] vs [B,1]), reshape instead.
+        if (tensorPredictions.Shape.Length > tensorY.Shape.Length)
+        {
+            int numClasses = tensorPredictions.Shape[tensorPredictions.Shape.Length - 1];
+
+            if (numClasses > 1 && tensorY.Shape.Length == tensorPredictions.Shape.Length - 1)
+            {
+                // Validate shape prefix matches
+                for (int d = 0; d < tensorY.Shape.Length; d++)
+                {
+                    if (tensorY.Shape[d] != tensorPredictions.Shape[d])
+                    {
+                        throw new ArgumentException(
+                            $"Target shape dimension {d} ({tensorY.Shape[d]}) does not match " +
+                            $"predicted shape dimension {d} ({tensorPredictions.Shape[d]}).");
+                    }
+                }
+
+                var numOps = MathHelper.GetNumericOperations<T>();
+                var oneHot = new Tensor<T>(tensorPredictions.Shape.ToArray());
+                int batchElements = tensorY.Length;
+                for (int i = 0; i < batchElements; i++)
+                {
+                    double rawVal = numOps.ToDouble(tensorY[i]);
+                    int classIdx = (int)rawVal;
+                    if (rawVal != classIdx)
+                    {
+                        throw new ArgumentException(
+                            $"Target value {rawVal} at position {i} is not an integer class index.");
+                    }
+                    if (classIdx < 0 || classIdx >= numClasses)
+                    {
+                        throw new ArgumentOutOfRangeException(nameof(tensorY),
+                            $"Class index {classIdx} at position {i} is out of range [0, {numClasses}).");
+                    }
+                    oneHot[i * numClasses + classIdx] = numOps.One;
+                }
+                tensorY = oneHot;
+            }
+            else if (tensorY.Length == tensorPredictions.Length)
+            {
+                // Singleton dimension alignment (e.g., [B] → [B,1])
+                tensorY = tensorY.Reshape(tensorPredictions.Shape.ToArray());
+            }
+        }
+
+        return tensorY;
+    }
+
+    /// <summary>
+    /// The training loss <see cref="CalculateGradient(IFullModel{T, TInput, TOutput}, TInput, TOutput)"/> differentiates,
+    /// without the regularization (see <see cref="PenaltyChange"/>). A line search or a finite difference must not use the
+    /// fitness score: that may count higher as better, and it is computed on the validation data.
+    /// </summary>
+    private protected override T EvaluateLoss(
+        IFullModel<T, TInput, TOutput> solution, OptimizationInputData<T, TInput, TOutput> inputData)
+    {
+        if (UnwrapNetwork(solution) is { } network && inputData.XTrain is Tensor<T> input && inputData.YTrain is Tensor<T> target)
+            return MeanHeldOutLoss(network, LossFunction, input, target);
+
+        TOutput predictions = solution.Predict(inputData.XTrain);
+        if (predictions is Tensor<T> predicted && inputData.YTrain is Tensor<T> labels)
+            return LossFunction.CalculateLoss(predicted.ToVector(), AlignTarget(predicted, labels).ToVector());
+        return LossFunction.CalculateLoss(
+            ConversionsHelper.ConvertToVector<T, TOutput>(predictions),
+            ConversionsHelper.ConvertToVector<T, TOutput>(inputData.YTrain));
+    }
+
+    /// <summary>
+    /// How much the regularization penalty in the gradient changes between two solutions. Regularizers give a gradient but
+    /// no value, so it is integrated by the trapezoid rule, which is exact for a quadratic penalty.
+    /// </summary>
+    private protected T PenaltyChange(IFullModel<T, TInput, TOutput> from, IFullModel<T, TInput, TOutput> to)
+    {
+        if (!AppliesRegularizationTo(from) || Regularization is null
+            || Regularization is RegularizationNs.NoRegularization<T, TInput, TOutput>)
+        {
+            return NumOps.Zero;
+        }
+
+        var start = InterfaceGuard.Parameterizable(from).GetParameters();
+        var end = InterfaceGuard.Parameterizable(to).GetParameters();
+        var none = new Vector<T>(start.Length);
+        var slopes = (Vector<T>)Engine.Add(AddRegularizationGradient(none, start), AddRegularizationGradient(none, end));
+        return NumOps.Multiply(NumOps.FromDouble(0.5), slopes.DotProduct((Vector<T>)Engine.Subtract(end, start)));
     }
 
     /// <summary>Whether this optimizer's gradient of <paramref name="solution"/> includes the regularizer's.</summary>
@@ -2612,30 +2665,24 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     {
         var alpha = NumOps.FromDouble(1.0);
         var c1 = NumOps.FromDouble(1e-4);
-        var c2 = NumOps.FromDouble(0.9);
-        var xTrain = inputData.XTrain;
-        var yTrain = inputData.YTrain;
 
         var minimumAlpha = NumOps.FromDouble(1e-10);
 
         var initialValue = CalculateLoss(currentSolution, inputData);
         var initialSlope = gradient.DotProduct(direction);
 
+        // Uphill, the Armijo bound would accept a growing loss.
+        if (NumOps.GreaterThanOrEquals(initialSlope, NumOps.Zero)) return minimumAlpha;
+
         while (true)
         {
             var newCoefficients = InterfaceGuard.Parameterizable(currentSolution).GetParameters().Add(direction.Multiply(alpha));
             var newSolution = InterfaceGuard.Parameterizable(currentSolution).WithParameters(newCoefficients);
-            var newValue = CalculateLoss(newSolution, inputData);
+            var newValue = NumOps.Add(CalculateLoss(newSolution, inputData), PenaltyChange(currentSolution, newSolution));
 
             if (SatisfiesArmijo(newValue, initialValue, c1, alpha, initialSlope))
             {
-                var newGradient = CalculateGradient(newSolution, xTrain, yTrain);
-                var newSlope = newGradient.DotProduct(direction);
-
-                if (SatisfiesCurvature(newSlope, initialSlope, c2))
-                {
-                    return alpha;
-                }
+                return alpha;
             }
 
             if (!HalveStep(ref alpha, minimumAlpha))
@@ -2650,12 +2697,6 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     /// </summary>
     private bool SatisfiesArmijo(T trialValue, T initialValue, T c1, T step, T slope)
         => NumOps.LessThanOrEquals(trialValue, NumOps.Add(initialValue, NumOps.Multiply(NumOps.Multiply(c1, step), slope)));
-
-    /// <summary>
-    /// The (absolute) curvature test used by <see cref="LineSearch"/>: |slope(t)| ≥ c₂·|slope(0)|.
-    /// </summary>
-    private bool SatisfiesCurvature(T trialSlope, T initialSlope, T c2)
-        => NumOps.GreaterThanOrEquals(NumOps.Abs(trialSlope), NumOps.Multiply(c2, NumOps.Abs(initialSlope)));
 
     /// <summary>
     /// Halves <paramref name="step"/> in place and reports whether it is still at least <paramref name="minimum"/>.

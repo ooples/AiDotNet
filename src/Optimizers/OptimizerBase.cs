@@ -994,7 +994,7 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
     }
 
     // The loss in chunks of EvaluationBatchSize rows, as predictions are made, so its memory is that of one chunk.
-    private T MeanHeldOutLoss(
+    private protected T MeanHeldOutLoss(
         NeuralNetworks.NeuralNetworkBase<T> network, ILossFunction<T> loss, Tensor<T> input, Tensor<T> target)
     {
         int rows = input.Rank > 1 ? input.Shape[0] : 1;
@@ -1681,7 +1681,7 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
     }
 
     /// <summary>
-    /// Calculates the loss for a given solution.
+    /// Calculates the loss for a given solution. Lower is always better, whatever the direction of the fitness calculator.
     /// </summary>
     /// <param name="solution">The solution to evaluate.</param>
     /// <param name="inputData">The input data for evaluation.</param>
@@ -1689,11 +1689,17 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
     protected virtual T CalculateLoss(
         IFullModel<T, TInput, TOutput> solution,
         OptimizationInputData<T, TInput, TOutput> inputData)
+        => EvaluateLoss(solution, inputData);
+
+    /// <summary>
+    /// Computes <see cref="CalculateLoss"/>: here the fitness score, negated when higher is better. A gradient optimizer
+    /// uses the loss its gradient belongs to.
+    /// </summary>
+    private protected virtual T EvaluateLoss(
+        IFullModel<T, TInput, TOutput> solution, OptimizationInputData<T, TInput, TOutput> inputData)
     {
-        var stepData = EvaluateSolution(solution, inputData);
-        // A model scored by its training objective has no prediction statistics to recompute a score from.
-        if (TrainsOnNonPredictInputs(solution)) return stepData.FitnessScore;
-        return FitnessCalculator.CalculateFitnessScore(stepData.EvaluationData);
+        T score = EvaluateSolution(solution, inputData).FitnessScore;
+        return FitnessCalculator.IsHigherScoreBetter ? NumOps.Negate(score) : score;
     }
 
     /// <summary>
@@ -2388,6 +2394,14 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
         }
         return NumOps.LessThan(NumOps.Abs(NumOps.Subtract(previous, current)), threshold);
     }
+
+    /// <summary>
+    /// Whether the score has settled, which ends a run while early stopping is on: it still changes, but by less than
+    /// <paramref name="tolerance"/>. A score that does not change at all has not settled. It may move in steps, as an
+    /// accuracy does, or say nothing about this model, so only the patience of early stopping ends such a run.
+    /// </summary>
+    private protected bool ScoreHasSettled(T previous, T current, double tolerance)
+        => Options.UseEarlyStopping && !NumOps.Equals(previous, current) && FitnessChangeBelow(previous, current, tolerance);
 
     /// <summary>
     /// Updates the iteration history with the current step data and checks if early stopping should be applied.

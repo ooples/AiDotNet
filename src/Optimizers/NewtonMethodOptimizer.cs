@@ -245,91 +245,6 @@ public partial class NewtonMethodOptimizer<T, TInput, TOutput> : GradientBasedOp
     }
 
     /// <summary>
-    /// Calculates the Hessian matrix for the current model and input data.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// This method computes the Hessian matrix, which represents the second-order partial derivatives of the loss function.
-    /// </para>
-    /// <para><b>For Beginners:</b>
-    /// Imagine creating a detailed topographic map of the valley around your current position. You're measuring how the slope changes
-    /// in every direction, which gives you a complete picture of the valley's shape at your location.
-    /// </para>
-    /// </remarks>
-    /// <param name="model">The current model.</param>
-    /// <param name="inputData">The input data for optimization.</param>
-    /// <returns>The Hessian matrix at the current point.</returns>
-    private Matrix<T> CalculateHessian(IFullModel<T, TInput, TOutput> model, OptimizationInputData<T, TInput, TOutput> inputData)
-    {
-        int n = InterfaceGuard.Parameterizable(model).GetParameters().Length;
-        var hessian = new Matrix<T>(n, n);
-
-        for (int i = 0; i < n; i++)
-        {
-            int row = i;
-            var values = Vector<T>.FromList(Enumerable.Range(0, n)
-                .Select(column => CalculateSecondPartialDerivative(model, inputData, row, column))
-                .ToList());
-            values.AsSpan().CopyTo(hessian.GetRowSpan(i));
-        }
-
-        return hessian;
-    }
-
-    /// <summary>
-    /// Calculates the second partial derivative of the loss function with respect to two parameters.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// This method uses finite differences to approximate the second partial derivative.
-    /// </para>
-    /// <para><b>For Beginners:</b>
-    /// This is like measuring how the slope of the valley changes when you take tiny steps in two different directions.
-    /// It helps you understand the curvature of the valley at your current position.
-    /// </para>
-    /// </remarks>
-    /// <param name="model">The current model.</param>
-    /// <param name="inputData">The input data for optimization.</param>
-    /// <param name="i">The index of the first parameter.</param>
-    /// <param name="j">The index of the second parameter.</param>
-    /// <returns>The approximated second partial derivative.</returns>
-    private T CalculateSecondPartialDerivative(IFullModel<T, TInput, TOutput> model, OptimizationInputData<T, TInput, TOutput> inputData, int i, int j)
-    {
-        var parameters = InterfaceGuard.Parameterizable(model).GetParameters();
-        var epsilon = NumOps.FromDouble(1e-5);
-        var originalI = parameters[i];
-        var originalJ = parameters[j];
-
-        // f(x+h, y+h)
-        parameters[i] = NumOps.Add(originalI, epsilon);
-        parameters[j] = NumOps.Add(originalJ, epsilon);
-        var fhh = CalculateLoss(model, inputData);
-
-        // f(x+h, y-h)
-        parameters[j] = NumOps.Subtract(originalJ, epsilon);
-        var fhm = CalculateLoss(model, inputData);
-
-        // f(x-h, y+h)
-        parameters[i] = NumOps.Subtract(originalI, epsilon);
-        parameters[j] = NumOps.Add(originalJ, epsilon);
-        var fmh = CalculateLoss(model, inputData);
-
-        // f(x-h, y-h)
-        parameters[j] = NumOps.Subtract(originalJ, epsilon);
-        var fmm = CalculateLoss(model, inputData);
-
-        // Reset coefficients
-        parameters[i] = originalI;
-        parameters[j] = originalJ;
-
-        // Calculate second partial derivative
-        var numerator = NumOps.Subtract(NumOps.Add(fhh, fmm), NumOps.Add(fhm, fmh));
-        var denominator = NumOps.Multiply(NumOps.FromDouble(4), NumOps.Multiply(epsilon, epsilon));
-
-        return NumOps.Divide(numerator, denominator);
-    }
-
-    /// <summary>
     /// Updates the current solution based on the calculated direction.
     /// </summary>
     /// <remarks>
@@ -391,7 +306,7 @@ public partial class NewtonMethodOptimizer<T, TInput, TOutput> : GradientBasedOp
 
         if (_options.UseAdaptiveLearningRate)
         {
-            if (NumOps.GreaterThan(currentStepData.FitnessScore, previousStepData.FitnessScore))
+            if (FitnessCalculator.IsBetterFitness(currentStepData.FitnessScore, previousStepData.FitnessScore))
             {
                 CurrentLearningRate = NumOps.Multiply(CurrentLearningRate, NumOps.FromDouble(_options.LearningRateIncreaseFactor));
             }

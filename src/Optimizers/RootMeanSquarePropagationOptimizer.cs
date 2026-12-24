@@ -233,7 +233,7 @@ public partial class RootMeanSquarePropagationOptimizer<T, TInput, TOutput> : Gr
             // would always be 0 < tolerance and the optimiser would exit after
             // the first epoch. Issue #1340 / PR #1351 fix swept across the
             // optimizer suite.
-            if (epoch > 0 && FitnessChangeBelow(previousStepData.FitnessScore, currentStepData.FitnessScore, _options.Tolerance))
+            if (IsConvergedAgainstPreviousEpoch(epoch, currentStepData, previousStepData, _options.Tolerance))
             {
                 break;
             }
