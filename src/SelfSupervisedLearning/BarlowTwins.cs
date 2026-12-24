@@ -96,7 +96,7 @@ public class BarlowTwins<T> : SelfSupervisedLearningMethodBase<T>
     }
 
     // Batch normalization without weights, as in the published loss.
-    private static Tensor<T> Standardize(Tensor<T> output)
+    private Tensor<T> Standardize(Tensor<T> output)
     {
         int width = output.Shape[1];
         return Engine.BatchNorm(output, Tensor<T>.CreateDefault(new[] { width }, NumOps.One), new Tensor<T>(new[] { width }), 1e-5, out _, out _);

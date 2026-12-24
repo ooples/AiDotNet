@@ -112,7 +112,7 @@ public partial class SimSiam<T> : SelfSupervisedLearningMethodBase<T>
             Similarity(_predictor.Project(projection2), projection1)), NumOps.FromDouble(-0.5));
     }
 
-    private static Tensor<T> Similarity(Tensor<T> prediction, Tensor<T> target)
+    private Tensor<T> Similarity(Tensor<T> prediction, Tensor<T> target)
     {
         var products = Engine.TensorMultiply(
             ObjectiveOps.L2NormalizeRows(prediction), Engine.StopGradient(ObjectiveOps.L2NormalizeRows(target)));

@@ -200,14 +200,14 @@ public partial class DINO<T> : TeacherStudentSSL<T>
     private protected Tensor<T> LogProbabilities(Tensor<T> student)
         => ObjectiveOps.LogSoftmax(Engine.TensorDivideScalar(student, NumOps.FromDouble(GetEffectiveTemperature())), axis: 1);
 
-    private protected static Tensor<T> Sharpen(Tensor<T> teacher, CenteringMechanism<T> center, double temperature)
+    private protected Tensor<T> Sharpen(Tensor<T> teacher, CenteringMechanism<T> center, double temperature)
     {
         using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
         return Engine.TensorExp(ObjectiveOps.LogSoftmax(
             Engine.TensorDivideScalar(center.ApplyCenter(teacher), NumOps.FromDouble(temperature)), axis: 1));
     }
 
-    private protected static Tensor<T> ClassToken(Tensor<T> output)
+    private protected Tensor<T> ClassToken(Tensor<T> output)
         => output.Rank == 3
             ? Engine.Reshape(Engine.TensorSlice(output, new[] { 0, 0, 0 }, new[] { output.Shape[0], 1, output.Shape[2] }),
                 new[] { output.Shape[0], output.Shape[2] })
