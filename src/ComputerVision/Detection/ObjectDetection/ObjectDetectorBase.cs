@@ -34,6 +34,9 @@ public abstract partial class ObjectDetectorBase<T> : VisionTaskModelBase<T>
     /// <summary>
     /// Configuration options for this detector.
     /// </summary>
+    // The result facade saves only members that match constructor parameters. Rebuilding the correct
+    // topology requires these options before the detector can read its saved parameter vector.
+    [Newtonsoft.Json.JsonProperty]
     protected readonly ObjectDetectionOptions<T> Options;
 
     /// <summary>
