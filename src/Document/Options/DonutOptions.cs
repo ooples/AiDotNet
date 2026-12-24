@@ -1,81 +1,56 @@
-using AiDotNet.Models.Options;
+using AiDotNet.Attributes;
 
 namespace AiDotNet.Document.Options;
 
 /// <summary>
-/// Configuration options for the Donut document model.
+/// Options of <see cref="PixelToSequence.Donut{T}"/>. The defaults are the published base model and the authors' settings for
+/// training it on a task.
 /// </summary>
-public class DonutOptions : DocumentNeuralNetworkOptions
+[PaperDefault(nameof(ImageHeight), 2560, Source = "Kim et al. 2022, Sec. 3.2: pages of 2560 x 1920 pixels")]
+[PaperDefault(nameof(ImageWidth), 1920, Source = "Kim et al. 2022, Sec. 3.2: pages of 2560 x 1920 pixels")]
+[PaperDefault(nameof(NumDecoderLayers), 4, Source = "Kim et al. 2022, Sec. 3.2: the first four layers of BART")]
+[PaperDefault(nameof(MaxSequenceLength), 1536, Source = "Kim et al. 2022, Sec. 3.2: a maximum length of 1536 in the decoder")]
+public class DonutOptions : DonutFamilyOptions
 {
-    /// <summary>
-    /// Initializes a new instance of the <see cref="DonutOptions"/> class carrying
-    /// this model's shipped defaults.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> You do not need to set any of these. They are the values this
-    /// model has always used, moved here from its constructor so they can be seen and
-    /// changed in one place.
-    /// </para>
-    /// <para>
-    /// Carried over unchanged. Whether each matches the published paper is verified, and
-    /// corrected where it does not, in a later phase of issue #2090.
-    /// </para>
-    /// </remarks>
+    /// <summary>Sets the published base model's sizes.</summary>
     public DonutOptions()
     {
-        ImageHeight = 1920;
-        ImageWidth = 2560;
-        MaxGenerationLength = 768;
-        EmbedDim = 128;
+        ImageHeight = 2560;
+        ImageWidth = 1920;
         WindowSize = 10;
-        PatchSize = 4;
-        DecoderHiddenDim = 1024;
         NumDecoderLayers = 4;
-        DecoderHeads = 16;
-        VocabSize = 57522;
-        MlpRatio = 4;
+        MaxSequenceLength = 1536;
+        VocabSize = 57525;
+        TieWordEmbeddings = true;
+        LearningRate = 3e-5;
+        MaxGradNorm = 1.0;
     }
 
+    /// <summary>Steps over which the learning rate rises from 0 (default 300, the authors' setting for receipts).</summary>
+    public int WarmupSteps { get; set; } = 300;
 
-    /// <summary>
-    /// Gets or sets the max generation length.
-    /// </summary>
-    public int MaxGenerationLength { get; set; }
+    /// <summary>Steps after which the learning rate has fallen back to 0 along a half cosine (default 3000, the authors' setting for
+    /// receipts).</summary>
+    public int TrainingSteps { get; set; } = 3000;
 
-    /// <summary>
-    /// Gets or sets the embed dim.
-    /// </summary>
-    public int EmbedDim { get; set; }
+    /// <summary>How a question is put to the model, with <c>{0}</c> for the question (default: as the published document question
+    /// answering checkpoint expects).</summary>
+    public string QuestionPrompt { get; set; } = "<s_docvqa><s_question>{0}</s_question><s_answer>";
 
-    /// <summary>
-    /// Gets or sets the window size.
-    /// </summary>
-    public int WindowSize { get; set; }
+    /// <summary>The prompt that makes the model write all text of a page (default <c>&lt;s_synthdog&gt;</c>, the base model's
+    /// training task).</summary>
+    public string ReadingPrompt { get; set; } = "<s_synthdog>";
 
-    /// <summary>
-    /// Gets or sets the decoder hidden dim.
-    /// </summary>
-    public int DecoderHiddenDim { get; set; }
-
-    /// <summary>
-    /// Gets or sets the decoder heads.
-    /// </summary>
-    public int DecoderHeads { get; set; }
-
-    /// <summary>
-    /// Gets or sets the mlp ratio.
-    /// </summary>
-    public int MlpRatio { get; set; }
-
-    /// <summary>
-    /// Throws if a value this model requires has been left unset or is not positive.
-    /// </summary>
-    /// <exception cref="ArgumentException">
-    /// Thrown when a required dimension is zero or negative.
-    /// </exception>
-    public void Validate()
+    /// <inheritdoc/>
+    public override void Validate()
     {
-        ValidateCore();
+        base.Validate();
+        Require(TrainingSteps, nameof(TrainingSteps));
+        RequireNonNegative(WarmupSteps, nameof(WarmupSteps));
+        if (WarmupSteps > TrainingSteps)
+            throw new ArgumentException($"WarmupSteps is {WarmupSteps}, more than the {TrainingSteps} TrainingSteps.", OptionsParameterName);
+        if (QuestionPrompt is null || !QuestionPrompt.Contains("{0}"))
+            throw new ArgumentException("QuestionPrompt needs a {0} where the question goes.", OptionsParameterName);
+        if (string.IsNullOrWhiteSpace(ReadingPrompt)) throw new ArgumentException("ReadingPrompt is empty.", OptionsParameterName);
     }
 }

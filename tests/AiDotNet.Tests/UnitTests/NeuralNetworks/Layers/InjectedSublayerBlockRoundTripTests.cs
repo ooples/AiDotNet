@@ -306,7 +306,7 @@ public class InjectedSublayerBlockRoundTripTests
     }
 
     /// <summary>
-    /// VisionEncoderDecoderLayer (Donut, Nougat) round-trips with its injected stacks. The control differs only in
+    /// VisionEncoderDecoderLayer round-trips with its injected stacks. The control differs only in
     /// the output head's activation.
     /// </summary>
     [Fact]

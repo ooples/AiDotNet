@@ -200,8 +200,14 @@ public class DocumentAiIssue3009Tests
     private static Donut<double> SmallDonut() => new(
         new NeuralNetworkArchitecture<double>(InputType.ThreeDimensional, NeuralNetworkTaskType.MultiClassClassification,
             inputHeight: 64, inputWidth: 64, inputDepth: 3, outputSize: 5),
-        new DonutOptions { ImageHeight = 64, ImageWidth = 64, EmbedDim = 16, WindowSize = 2, DecoderHiddenDim = 16,
-            DecoderHeads = 2, NumDecoderLayers = 1, MaxGenerationLength = 24 });
+        new DonutOptions { ImageHeight = 64, ImageWidth = 64, EmbedDim = 16, EncoderDepths = new[] { 1, 1 }, EncoderHeads = new[] { 1, 2 },
+            WindowSize = 2, HiddenDim = 16, FeedForwardDim = 32, NumHeads = 2, NumDecoderLayers = 1, VocabSize = 13, MaxSequenceLength = 24,
+            AdditionalTokens = new[] { "<s_docvqa>", "<s_question>", "</s_question>", "<s_answer>", "<s_synthdog>", "<s_invoice>" } },
+        new AiDotNet.Tokenization.Algorithms.WordPieceTokenizer(new AiDotNet.Tokenization.Vocabulary.Vocabulary(new Dictionary<string, int>
+        {
+            ["<s>"] = 0, ["<pad>"] = 1, ["</s>"] = 2, ["<unk>"] = 3, ["what"] = 4, ["is"] = 5, ["the"] = 6, ["total"] = 7, ["amount"] = 8,
+            ["a"] = 9, ["b"] = 10, ["c"] = 11, ["d"] = 12,
+        }, "<unk>"), new AiDotNet.Tokenization.Models.SpecialTokens { PadToken = "<pad>", EosToken = "</s>", UnkToken = "<unk>", SepToken = "</s>", ClsToken = "<s>" }));
 
     [Fact(Timeout = 300000)]
     public async Task Donut_GenerationWorksOnAFreshModelAndDoesNotEchoThePrompt()

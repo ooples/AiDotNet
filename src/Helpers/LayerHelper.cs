@@ -9804,79 +9804,6 @@ public static partial class LayerHelper<T>
     }
 
     /// <summary>
-    /// Creates default Donut layers for OCR-free document understanding.
-    /// </summary>
-    /// <param name="imageHeight">Input image height (default: 1920 for donut-base).</param>
-    /// <param name="imageWidth">Input image width (default: 2560 for donut-base).</param>
-    /// <param name="inputChannels">Number of input channels (default: 3 for RGB).</param>
-    /// <param name="embedDim">Initial embedding dimension (default: 128 for Swin-B).</param>
-    /// <param name="depths">Depths of each Swin stage (default: {2,2,14,2} for donut-base).</param>
-    /// <param name="numHeads">Attention heads per stage (default: {4,8,16,32}).</param>
-    /// <param name="windowSize">Window size for attention (default: 10 for donut-base).</param>
-    /// <param name="patchSize">Initial patch size (default: 4).</param>
-    /// <param name="mlpRatio">MLP expansion ratio (default: 4).</param>
-    /// <param name="decoderHiddenDim">Decoder hidden dimension (default: 1024).</param>
-    /// <param name="numDecoderLayers">Number of decoder layers (default: 4).</param>
-    /// <param name="decoderHeads">Number of decoder attention heads (default: 16).</param>
-    /// <param name="vocabSize">Vocabulary size (default: 57522).</param>
-    /// <param name="maxGenerationLength">Maximum output sequence length (default: 768).</param>
-    /// <returns>A tuple of (EncoderLayers, DecoderLayers) forming a Donut architecture.</returns>
-    /// <remarks>
-    /// <para>
-    /// Donut (Document Understanding Transformer) is an OCR-free end-to-end model:
-    /// - Swin Transformer-B encoder with hierarchical stages for image features
-    /// - BART-style decoder for text generation
-    /// - Direct pixel-to-text conversion without explicit OCR
-    /// </para>
-    /// <para>
-    /// <b>For Beginners:</b> This creates a model that can "read" documents directly from pixels
-    /// without needing a separate OCR step. The encoder extracts visual features at multiple scales
-    /// using the Swin Transformer architecture, while the decoder generates text autoregressively.
-    /// </para>
-    /// <para>
-    /// <b>Default Configuration (donut-base):</b>
-    /// - Input: 2560×1920 RGB images
-    /// - Encoder: Swin-B with depths {2,2,14,2}, 128 initial dim, window size 10
-    /// - Decoder: 4-layer BART-style with 1024 hidden dim
-    /// </para>
-    /// <para>
-    /// Reference: "OCR-free Document Understanding Transformer" (ECCV 2022)
-    /// </para>
-    /// </remarks>
-    public static (IEnumerable<ILayer<T>> EncoderLayers, IEnumerable<ILayer<T>> DecoderLayers) CreateDefaultDonutLayers(
-        int imageHeight = 1920,
-        int imageWidth = 2560,
-        int inputChannels = 3,
-        int embedDim = 128,
-        int[]? depths = null,
-        int[]? numHeads = null,
-        int windowSize = 10,
-        int patchSize = 4,
-        int mlpRatio = 4,
-        int decoderHiddenDim = 1024,
-        int numDecoderLayers = 4,
-        int decoderHeads = 16,
-        int vocabSize = 57522,
-        int maxGenerationLength = 768)
-    {
-        // Default depths for Swin-B (donut-base): {2, 2, 14, 2}
-        depths ??= [2, 2, 14, 2];
-
-        // Default heads per stage: {4, 8, 16, 32} (doubling each stage)
-        numHeads ??= [4, 8, 16, 32];
-
-        if (depths.Length != 4)
-            throw new ArgumentException("Swin Transformer requires exactly 4 stages.", nameof(depths));
-        if (numHeads.Length != 4)
-            throw new ArgumentException("Must specify attention heads for all 4 stages.", nameof(numHeads));
-
-        return (
-            CreateDonutEncoderLayers(imageHeight, imageWidth, inputChannels, embedDim, depths, numHeads, windowSize, patchSize, mlpRatio, decoderHiddenDim),
-            CreateDonutDecoderLayers(embedDim * 8, decoderHiddenDim, numDecoderLayers, decoderHeads, vocabSize, maxGenerationLength)
-        );
-    }
-
-    /// <summary>
     /// Creates Donut encoder layers (Swin Transformer-B) using yield pattern.
     /// </summary>
     private static IEnumerable<ILayer<T>> CreateDonutEncoderLayers(
@@ -10310,46 +10237,6 @@ public static partial class LayerHelper<T>
         // Classification head
         yield return new DropoutLayer<T>(0.1);
         yield return new DenseLayer<T>(numClasses, identityActivation);
-    }
-
-    /// <summary>
-    /// Creates default Nougat layers for academic document understanding.
-    /// </summary>
-    /// <param name="hiddenDim">Hidden dimension (default: 1024).</param>
-    /// <param name="numEncoderLayers">Number of encoder layers (default: 12).</param>
-    /// <param name="numDecoderLayers">Number of decoder layers (default: 10).</param>
-    /// <param name="numHeads">Number of attention heads (default: 16).</param>
-    /// <param name="vocabSize">Vocabulary size (default: 50000).</param>
-    /// <param name="imageSize">Input image size (default: 896).</param>
-    /// <param name="patchSize">Patch size (default: 16).</param>
-    /// <param name="maxSequenceLength">Maximum sequence length (default: 4096).</param>
-    /// <returns>Tuple of encoder and decoder layers.</returns>
-    /// <remarks>
-    /// <para>
-    /// Reference: "Nougat: Neural Optical Understanding for Academic Documents" (arXiv 2023)
-    /// </para>
-    /// </remarks>
-    [ValidateSequentialLayerDomains]
-    public static IEnumerable<ILayer<T>> CreateDefaultNougatLayers(
-        int hiddenDim = 1024,
-        int numEncoderLayers = 12,
-        int numDecoderLayers = 10,
-        int numHeads = 12,
-        int vocabSize = 50000,
-        int imageSize = 896,
-        int patchSize = 16,
-        int maxSequenceLength = 4096)
-    {
-        var decoderLayers = CreateNougatDecoderLayers(
-            hiddenDim, numDecoderLayers, numHeads, vocabSize, maxSequenceLength).ToList();
-
-        yield return new VisionEncoderDecoderLayer<T>(
-            CreateNougatEncoderLayers(hiddenDim, numEncoderLayers, numHeads, imageSize, patchSize),
-            (EmbeddingLayer<T>)decoderLayers[0],
-            decoderLayers.Skip(1).Take(decoderLayers.Count - 2),
-            decoderLayers[decoderLayers.Count - 1],
-            vocabSize,
-            maxSequenceLength);
     }
 
     private static IEnumerable<ILayer<T>> CreateNougatEncoderLayers(

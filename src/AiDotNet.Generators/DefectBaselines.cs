@@ -637,8 +637,6 @@ internal static class DefectBaselines
             "global::AiDotNet.Document.OCR.TextRecognition.ABINet<T>",
             "global::AiDotNet.Document.OCR.TextRecognition.SVTR<T>",
             "global::AiDotNet.Document.PixelToSequence.Dessurt<T>",
-            "global::AiDotNet.Document.PixelToSequence.Donut<T>",
-            "global::AiDotNet.Document.PixelToSequence.Nougat<T>",
             "global::AiDotNet.Document.VisionLanguage.DocOwl<T>",
             "global::AiDotNet.Document.VisionLanguage.InfographicVQA<T>",
             "global::AiDotNet.Document.VisionLanguage.UDOP<T>",

@@ -61,26 +61,25 @@ public class PixelToSequenceDocumentTests
         return new Tensor<double>(new[] { 1, 3, size, size }, data);
     }
 
-    // Swin encoder: exactly four stages (LayerHelper enforces it) with a patch merge between each, so
+    // Swin encoder: four stages with a patch merge between each, so
     // widths run 32/64/128/256 and the 64x64 image's 16x16 patch grid runs 16/8/4/2 - a window of 2
     // tiles every stage. The decoder reads the final 256-wide (embedDim * 8) encoder output.
     private static Donut<double> CreateDonut() => new(
         CreateArchitecture(),
         options: new DonutOptions
         {
-            ImageHeight = ImageSize, ImageWidth = ImageSize, MaxGenerationLength = TestSequence,
-            EmbedDim = 32, WindowSize = 2, PatchSize = 4, DecoderHiddenDim = TestWidth,
-            NumDecoderLayers = TestLayers, DecoderHeads = TestHeads, VocabSize = TestVocab
-        },
-        depths: new[] { 1, 1, 1, 1 }, numHeads: new[] { 1, 2, 4, 8 });
+            ImageHeight = ImageSize, ImageWidth = ImageSize, MaxSequenceLength = TestSequence,
+            EmbedDim = 32, EncoderDepths = new[] { 1, 1, 1, 1 }, EncoderHeads = new[] { 1, 2, 4, 8 }, WindowSize = 2,
+            HiddenDim = TestWidth, FeedForwardDim = 2 * TestWidth, NumDecoderLayers = TestLayers, NumHeads = TestHeads, VocabSize = TestVocab
+        });
 
     private static Nougat<double> CreateNougat() => new(
         CreateArchitecture(),
         options: new NougatOptions
         {
-            ImageSize = ImageSize, PatchSize = 16, MaxSequenceLength = TestSequence,
-            HiddenDim = TestWidth, NumEncoderLayers = TestLayers, NumDecoderLayers = TestLayers,
-            NumHeads = TestHeads, VocabSize = TestVocab
+            ImageHeight = ImageSize, ImageWidth = ImageSize, MaxSequenceLength = TestSequence,
+            EmbedDim = 32, EncoderDepths = new[] { 1, 1, 1, 1 }, EncoderHeads = new[] { 1, 2, 4, 8 }, WindowSize = 2,
+            HiddenDim = TestWidth, FeedForwardDim = 2 * TestWidth, NumDecoderLayers = TestLayers, NumHeads = TestHeads, VocabSize = TestVocab
         });
 
     private static Pix2Struct<double> CreatePix2Struct() => new(
@@ -159,8 +158,7 @@ public class PixelToSequenceDocumentTests
     [Fact(Timeout = 120000)]
     public async Task Donut_Predict_ReturnsOutput()
     {
-        // Predict runs the encoder and then the decoder's first step from BOS (VisionEncoderDecoderLayer), so the
-        // output is [batch, 1, vocab]; [1, 4, 256] was the encoder-only shape before the decoder was wired in.
+        // The scores of the word piece after the start token.
         AssertPredictReturnsOutput(CreateDonut(), 1, 1, 256);
     }
 

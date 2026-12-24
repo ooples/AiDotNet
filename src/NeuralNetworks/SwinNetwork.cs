@@ -1,4 +1,5 @@
 using AiDotNet.Helpers;
+using AiDotNet.Initialization;
 using AiDotNet.TextToSpeech.CodecBased;
 
 namespace AiDotNet.NeuralNetworks;
@@ -28,6 +29,14 @@ internal sealed record SwinConfiguration
     /// <summary>The stages (1-based, as Hugging Face's <c>out_indices</c>) whose outputs are returned, each through its
     /// own LayerNorm.</summary>
     public int[] OutStages { get; init; } = { 2, 3, 4 };
+
+    /// <summary>Standard deviation of the normal starting weights, with relative position biases of zero, as in Hugging Face's
+    /// classes; null keeps the layers' own starting weights.</summary>
+    public double? InitializerRange { get; init; }
+
+    /// <summary>Whether windows shift even where the whole feature map is one window. The backbone does; the classifier and the
+    /// encoder of Donut do not.</summary>
+    public bool AlwaysShift { get; init; } = true;
 }
 
 /// <summary>
@@ -48,10 +57,10 @@ internal sealed class SwinNetwork<T>
     private Random _dropPathRandom = Tensors.Helpers.RandomHelper.CreateSeededRandom(17);
 
     internal sealed record Block(LayerNormalizationLayer<T> Norm1, DenseLayer<T> Query, DenseLayer<T> Key, DenseLayer<T> Value,
-        DenseLayer<T> Output, BiasFreeLinearLayer<T> RelativeBias, LayerNormalizationLayer<T> Norm2, DenseLayer<T> Fc1, DenseLayer<T> Fc2,
+        DenseLayer<T> Output, LayerBase<T> RelativeBias, LayerNormalizationLayer<T> Norm2, DenseLayer<T> Fc1, DenseLayer<T> Fc2,
         int Heads, int Shift, double DropPath);
 
-    internal sealed record Merge(LayerNormalizationLayer<T> Norm, BiasFreeLinearLayer<T> Reduction);
+    internal sealed record Merge(LayerNormalizationLayer<T> Norm, LayerBase<T> Reduction);
 
     public SwinNetwork(IEngine engine, List<LayerBase<T>> layers, SwinConfiguration configuration)
     {
@@ -64,10 +73,15 @@ internal sealed class SwinNetwork<T>
             layers.Add(layer);
             return layer;
         }
-        DenseLayer<T> Linear(int outputs) => Add(new DenseLayer<T>(outputs, (IActivationFunction<T>)new IdentityActivation<T>()));
+        DenseLayer<T> Linear(int inputs, int outputs) => Add(c.InitializerRange is { } range
+            ? TextEncoderMath<T>.Dense(inputs, outputs, range, bias: true)
+            : new DenseLayer<T>(outputs, (IActivationFunction<T>)new IdentityActivation<T>()));
+        LayerBase<T> Unbiased(int inputs, int outputs, IInitializationStrategy<T>? start) => start is not null
+            ? Add(TextEncoderMath<T>.Dense(inputs, outputs, start, bias: false))
+            : Add(new BiasFreeLinearLayer<T>(inputs, outputs));
         LayerNormalizationLayer<T> Norm(int dim) => Add(new LayerNormalizationLayer<T>(dim, c.LayerNormEpsilon));
 
-        PatchProjection = Linear(c.EmbedDim);
+        PatchProjection = Linear(c.Channels * c.PatchSize * c.PatchSize, c.EmbedDim);
         EmbeddingNorm = Norm(c.EmbedDim);
         int total = c.Depths.Sum(), index = 0, ws = c.WindowSize;
         for (int s = 0; s < c.Depths.Length; s++)
@@ -77,12 +91,13 @@ internal sealed class SwinNetwork<T>
             for (int i = 0; i < c.Depths[s]; i++, index++)
             {
                 double rate = c.DropPathRate * index / Math.Max(total - 1, 1);
-                blocks.Add(new Block(Norm(dim), Linear(dim), Linear(dim), Linear(dim), Linear(dim),
-                    Add(new BiasFreeLinearLayer<T>(1, (2 * ws - 1) * (2 * ws - 1) * c.Heads[s])), Norm(dim),
-                    Linear((int)(c.MlpRatio * dim)), Linear(dim), c.Heads[s], i % 2 == 0 ? 0 : ws / 2, rate));
+                blocks.Add(new Block(Norm(dim), Linear(dim, dim), Linear(dim, dim), Linear(dim, dim), Linear(dim, dim),
+                    Unbiased(1, (2 * ws - 1) * (2 * ws - 1) * c.Heads[s], c.InitializerRange is null ? null : new ZeroInitializationStrategy<T>()), Norm(dim),
+                    Linear(dim, (int)(c.MlpRatio * dim)), Linear((int)(c.MlpRatio * dim), dim), c.Heads[s], i % 2 == 0 ? 0 : ws / 2, rate));
             }
             Stages.Add(blocks);
-            if (s < c.Depths.Length - 1) Merges.Add(new Merge(Norm(4 * dim), Add(new BiasFreeLinearLayer<T>(4 * dim, 2 * dim))));
+            if (s < c.Depths.Length - 1) Merges.Add(new Merge(Norm(4 * dim), Unbiased(4 * dim, 2 * dim,
+                c.InitializerRange is { } deviation ? new NormalInitializationStrategy<T>(0.0, deviation) : null)));
         }
         foreach (int stage in c.OutStages) OutNorms.Add(Norm(c.EmbedDim << (stage - 1)));
         _relativeIndex = RelativeIndex(ws);
@@ -139,6 +154,16 @@ internal sealed class SwinNetwork<T>
     /// <summary>The chosen stages' feature maps <c>[B, C_s, H_s, W_s]</c> of images <c>[B, Channels, H, W]</c>.</summary>
     public List<Tensor<T>> Forward(Tensor<T> images)
     {
+        var outputs = new List<Tensor<T>>();
+        Run(images, outputs);
+        return outputs;
+    }
+
+    /// <summary>The last stage's tokens <c>[B, H·W, C]</c>, without a LayerNorm, of images <c>[B, Channels, H, W]</c>.</summary>
+    public Tensor<T> Encode(Tensor<T> images) => Run(images, new List<Tensor<T>>());
+
+    private Tensor<T> Run(Tensor<T> images, List<Tensor<T>> outputs)
+    {
         var c = Configuration;
         int b = images.Shape[0], p = c.PatchSize;
         int h = images.Shape[2], w = images.Shape[3];
@@ -150,7 +175,6 @@ internal sealed class SwinNetwork<T>
         int gh = ph / p, gw = pw / p;
         var columns = _engine.Unfold(x4, new[] { p, p }, new[] { p, p }, new[] { 0, 0 });              // [B, C·p·p, L]
         var x = Rows(EmbeddingNorm, Rows(PatchProjection, _engine.TensorPermute(columns, new[] { 0, 2, 1 })));  // [B, L, D]
-        var outputs = new List<Tensor<T>>();
         for (int s = 0; s < Stages.Count; s++)
         {
             foreach (var block in Stages[s]) x = Run(block, x, gh, gw);
@@ -168,7 +192,7 @@ internal sealed class SwinNetwork<T>
                 gw = (gw + 1) / 2;
             }
         }
-        return outputs;
+        return x;
     }
 
     private Tensor<T> MergePatches(Merge merge, Tensor<T> x, int gh, int gw)
@@ -188,11 +212,12 @@ internal sealed class SwinNetwork<T>
     private Tensor<T> Run(Block block, Tensor<T> x, int gh, int gw)
     {
         int b = x.Shape[0], d = x.Shape[2], ws = Configuration.WindowSize, heads = block.Heads, hd = d / heads, n = ws * ws;
+        int shift = Configuration.AlwaysShift || Math.Min(gh, gw) > ws ? block.Shift : 0;
         var h = _engine.Reshape(Rows(block.Norm1, x), new[] { b, gh, gw, d });
         int ph = (gh + ws - 1) / ws * ws, pw = (gw + ws - 1) / ws * ws;
         if (pw != gw) h = _engine.TensorConcatenate(new[] { h, new Tensor<T>(new[] { b, gh, pw - gw, d }) }, 2);
         if (ph != gh) h = _engine.TensorConcatenate(new[] { h, new Tensor<T>(new[] { b, ph - gh, pw, d }) }, 1);
-        if (block.Shift > 0) h = Roll(h, -block.Shift, ph, pw);
+        if (shift > 0) h = Roll(h, -shift, ph, pw);
         int nh = ph / ws, nw = pw / ws, windows = nh * nw;
         var win = _engine.Reshape(_engine.TensorPermute(_engine.Reshape(h, new[] { b, nh, ws, nw, ws, d }), new[] { 0, 1, 3, 2, 4, 5 }),
             new[] { b * windows, n, d });
@@ -209,8 +234,8 @@ internal sealed class SwinNetwork<T>
         var bias = _engine.TensorPermute(_engine.Reshape(_engine.TensorIndexSelect(table, _relativeIndex, 0), new[] { n, n, heads }), new[] { 2, 0, 1 });
         var full = _engine.Reshape(scores, new[] { b, windows, heads, n, n });
         full = _engine.TensorAdd(full, _engine.TensorBroadcastTo(_engine.Reshape(bias, new[] { 1, 1, heads, n, n }), new[] { b, windows, heads, n, n }));
-        if (block.Shift > 0)
-            full = _engine.TensorAdd(full, _engine.TensorBroadcastTo(_engine.Reshape(ShiftMask(ph, pw, ws, block.Shift), new[] { 1, windows, 1, n, n }),
+        if (shift > 0)
+            full = _engine.TensorAdd(full, _engine.TensorBroadcastTo(_engine.Reshape(ShiftMask(ph, pw, ws, shift), new[] { 1, windows, 1, n, n }),
                 new[] { b, windows, heads, n, n }));
         var probabilities = _engine.Softmax(_engine.Reshape(full, new[] { b * windows * heads, n, n }), axis: 2);
         var context = _engine.Reshape(_engine.TensorPermute(_engine.Reshape(_engine.BatchMatMul(probabilities, v), new[] { b * windows, heads, n, hd }),
@@ -218,7 +243,7 @@ internal sealed class SwinNetwork<T>
         var attended = Rows(block.Output, context);
         var back = _engine.Reshape(_engine.TensorPermute(_engine.Reshape(attended, new[] { b, nh, nw, ws, ws, d }), new[] { 0, 1, 3, 2, 4, 5 }),
             new[] { b, ph, pw, d });
-        if (block.Shift > 0) back = Roll(back, block.Shift, ph, pw);
+        if (shift > 0) back = Roll(back, shift, ph, pw);
         if (ph != gh || pw != gw) back = _engine.TensorSlice(back, new[] { 0, 0, 0, 0 }, new[] { b, gh, gw, d });
         x = _engine.TensorAdd(x, DropPath(_engine.Reshape(back, new[] { b, gh * gw, d }), block.DropPath));
         var mlp = Rows(block.Fc2, ActivationHelper.ExactGelu(Rows(block.Fc1, Rows(block.Norm2, x)), _engine));
@@ -298,6 +323,17 @@ internal sealed class SwinNetwork<T>
             => TorchParameters.Linear(_engine, layer, inputs, outputs, source, $"{name}.weight", $"{name}.bias");
         void Norm(LayerNormalizationLayer<T> norm, string name, int dim)
             => TorchParameters.LayerNorm(_engine, norm, source, $"{name}.weight", $"{name}.bias");
+        void Unbiased(LayerBase<T> layer, int inputs, int outputs, string name, int[] shape)
+        {
+            if (layer is BiasFreeLinearLayer<T> linear)
+            {
+                TorchParameters.Linear(linear, inputs, outputs, source, name, shape);
+                return;
+            }
+            var weights = ((DenseLayer<T>)layer).GetWeights();
+            source.CopyTransposedTo(name, shape, outputs, inputs, weights);
+            _engine.InvalidatePersistentTensor(weights);
+        }
         TorchParameters.Linear(_engine, PatchProjection, c.Channels * p * p, c.EmbedDim, source,
             "swin.embeddings.patch_embeddings.projection.weight", "swin.embeddings.patch_embeddings.projection.bias",
             new[] { c.EmbedDim, c.Channels, p, p });
@@ -315,8 +351,8 @@ internal sealed class SwinNetwork<T>
                 Linear(blk.Value, $"{n}.attention.v_proj", dim, dim);
                 Linear(blk.Output, $"{n}.attention.o_proj", dim, dim);
                 int entries = (2 * ws - 1) * (2 * ws - 1) * blk.Heads;
-                TorchParameters.Linear(blk.RelativeBias, 1, entries, source,
-                    $"{n}.attention.relative_position_bias.relative_position_bias_table", new[] { (2 * ws - 1) * (2 * ws - 1), blk.Heads });
+                Unbiased(blk.RelativeBias, 1, entries, $"{n}.attention.relative_position_bias.relative_position_bias_table",
+                    new[] { (2 * ws - 1) * (2 * ws - 1), blk.Heads });
                 Norm(blk.Norm2, $"{n}.layernorm_after", dim);
                 Linear(blk.Fc1, $"{n}.mlp.fc1", dim, (int)(c.MlpRatio * dim));
                 Linear(blk.Fc2, $"{n}.mlp.fc2", (int)(c.MlpRatio * dim), dim);
@@ -324,7 +360,7 @@ internal sealed class SwinNetwork<T>
             if (s < Merges.Count)
             {
                 Norm(Merges[s].Norm, $"swin.encoder.layers.{s}.downsample.norm", 4 * dim);
-                TorchParameters.Linear(Merges[s].Reduction, 4 * dim, 2 * dim, source, $"swin.encoder.layers.{s}.downsample.reduction.weight");
+                Unbiased(Merges[s].Reduction, 4 * dim, 2 * dim, $"swin.encoder.layers.{s}.downsample.reduction.weight", new[] { 2 * dim, 4 * dim });
             }
         }
         for (int i = 0; i < c.OutStages.Length; i++)

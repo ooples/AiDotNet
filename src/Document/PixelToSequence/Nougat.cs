@@ -1,622 +1,264 @@
-using AiDotNet.LearningRateSchedulers;
-using System.Text.RegularExpressions;
+using AiDotNet.Attributes;
 using AiDotNet.Document.Interfaces;
 using AiDotNet.Document.Options;
-using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
+using AiDotNet.LearningRateSchedulers;
 using AiDotNet.LinearAlgebra;
-using AiDotNet.LossFunctions;
 using AiDotNet.NeuralNetworks;
-using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Optimizers;
 using AiDotNet.Postprocessing.Document;
-using AiDotNet.Tensors.Helpers;
-using AiDotNet.Tokenization;
 using AiDotNet.Tokenization.Interfaces;
-using Microsoft.ML.OnnxRuntime;
-using AiDotNet.Validation;
 
 namespace AiDotNet.Document.PixelToSequence;
 
 /// <summary>
-/// Nougat neural network for academic document understanding.
+/// Nougat (Blecher et al. 2023): reads a page of a scientific paper from its pixels and writes it as Markdown, with formulas and tables
+/// in LaTeX.
 /// </summary>
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
 /// <remarks>
 /// <para>
-/// Nougat (Neural Optical Understanding for Academic Documents) is an OCR-free
-/// transformer model specifically designed to parse academic papers from PDF images
-/// into structured Markdown format with mathematical notation support.
+/// The network is Donut's (Kim et al. 2022) with a smaller page and a longer text. The published weights allow non-commercial use only
+/// (CC BY-NC 4.0).
 /// </para>
-/// <para>
-/// <b>For Beginners:</b> Nougat excels at:
-/// 1. Converting PDF pages to Markdown
-/// 2. Preserving mathematical equations (LaTeX)
-/// 3. Understanding document structure (sections, tables, figures)
-/// 4. Processing scientific papers without OCR
-///
-/// Example usage:
+/// <para><b>For Beginners:</b> Render a PDF page at 96 DPI, download the checkpoint <c>facebook/nougat-base</c>, then:
 /// <code>
-/// var model = new Nougat&lt;float&gt;(architecture);
-/// var markdown = model.ParseAcademicDocument(pdfPageImage);
+/// var options = new NougatOptions { PretrainedModelPath = "checkpoints/nougat-base" };
+/// var model = new Nougat&lt;float&gt;(architecture, options);
+/// string markdown = model.ParseAcademicDocument(page);
 /// </code>
+/// For <c>facebook/nougat-small</c> also set <c>NumDecoderLayers = 4</c> and <c>MaxSequenceLength = 3584</c>.
 /// </para>
 /// <para>
-/// <b>Reference:</b> "Nougat: Neural Optical Understanding for Academic Documents" (arXiv 2023)
-/// https://arxiv.org/abs/2308.13418
+/// <b>Reference:</b> "Nougat: Neural Optical Understanding for Academic Documents" (2023), https://arxiv.org/abs/2308.13418
 /// </para>
 /// </remarks>
 [ModelDomain(ModelDomain.Vision)]
 [ModelDomain(ModelDomain.Language)]
 [ModelCategory(ModelCategory.NeuralNetwork)]
 [ModelCategory(ModelCategory.Transformer)]
-[ModelTask(ModelTask.Detection)]
-[ModelTask(ModelTask.Generation)]
+[ModelTask(ModelTask.TextGeneration)]
 [ModelComplexity(ModelComplexity.High)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
 [ResearchPaper("Nougat: Neural Optical Understanding for Academic Documents", "https://doi.org/10.48550/arXiv.2308.13418", Year = 2023, Authors = "Lukas Blecher, Guillem Cucurull, Thomas Scialom, Robert Stojnic")]
 [PaperOptimizer(OptimizerKind.AdamW, LearningRate = 5e-5, ReferenceBatchSize = 192,
                 MinLearningRate = 7.5e-6, DecayRate = 0.9996, StepSize = 15,
                 Schedule = LearningRateSchedulerType.Exponential,
-                Source = "Blecher et al. 2023, Sec. 4: an AdamW optimizer trained for 3 epochs at an "
-                        + "effective batch size of 192, with an initial learning rate of 5e-5 reduced by "
-                        + "a factor of 0.9996 every 15 updates until it reaches 7.5e-6. This model "
-                        + "defaults to Adam; the paper's AdamW is the stronger of the two, so the "
-                        + "declaration is applied rather than only verified.")]
-public partial class Nougat<T> : DocumentNeuralNetworkBase<T>, IDocumentQA<T>
+                Source = "Blecher et al. 2023, Sec. 3.1: AdamW for 3 epochs at an effective batch size of 192, with a learning rate of "
+                        + "5e-5 reduced by a factor of 0.9996 every 15 updates until it reaches 7.5e-6.")]
+public partial class Nougat<T> : DonutModelBase<T>
 {
+    // The authors' settings: scores in windows of 15, their variances in windows of 200.
+    private const int ScoreWindow = 15;
+    private const int VarianceWindow = 200;
+
     private readonly NougatOptions _options;
+    private readonly bool _useNativeMode;
+    private readonly string? _onnxModelPath;
+    private readonly ITokenizer? _tokenizer;
+    private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
 
-    #region Fields
+    private protected override DonutFamilyOptions Settings => _options;
 
-    private bool _useNativeMode;
-    private readonly InferenceSession? _onnxSession;
-    private readonly ITokenizer _tokenizer;
-    private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> _optimizer;
-    private int _hiddenDim;
-    private int _numEncoderLayers;
-    private int _numDecoderLayers;
-    private int _numHeads;
-    private int _vocabSize;
-    private int _patchSize;
+    private protected override bool RunsLayers => _useNativeMode;
 
-    private bool _nativeLayersInitialized;
+    private protected override ITokenizer? TextTokenizer => _tokenizer;
 
-    #endregion
+    private protected override bool CutsMargins => _options.CropMargins;
 
-    #region Properties
-
-    /// <inheritdoc/>
-    public override DocumentType SupportedDocumentTypes => DocumentType.All;
-
-    /// <inheritdoc/>
-    public override bool RequiresOCR => false; // OCR-free model
-
-    /// <inheritdoc/>
-    public int ExpectedImageSize => ImageSize;
-
-    /// <summary>
-    /// Gets whether this model supports LaTeX equation output.
-    /// </summary>
-    public bool SupportsLatex => true;
-
-    #endregion
-
-    #region Constructors
-
-    /// <summary>
-    /// Creates a Nougat model using a pre-trained ONNX model for inference.
-    /// </summary>
-    /// <param name="architecture">The neural network architecture.</param>
-    /// <param name="onnxModelPath">Path to the ONNX model file.</param>
-    /// <param name="tokenizer">Tokenizer for text processing.</param>
-    /// <param name="imageSize">Input image size (default: 896).</param>
-    /// <param name="patchSize">Patch size for vision encoder (default: 16).</param>
-    /// <param name="maxSequenceLength">Maximum sequence length (default: 4096).</param>
-    /// <param name="hiddenDim">Hidden dimension (default: 1024).</param>
-    /// <param name="numEncoderLayers">Number of encoder layers (default: 12).</param>
-    /// <param name="numDecoderLayers">Number of decoder layers (default: 10).</param>
-    /// <param name="numHeads">Number of attention heads (default: 16).</param>
-    /// <param name="vocabSize">Vocabulary size (default: 50000).</param>
-    /// <param name="optimizer">Optimizer for training (optional).</param>
-    /// <param name="lossFunction">Loss function (optional).</param>
-    public Nougat(
-        NeuralNetworkArchitecture<T> architecture,
-        string onnxModelPath,
-        ITokenizer tokenizer,
-        NougatOptions? options = null,
-        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
-        ILossFunction<T>? lossFunction = null)
-        : base(architecture: architecture, lossFunction ?? new CrossEntropyWithLogitsLoss<T>(), 1.0)
+    /// <summary>Runs an exported Nougat model.</summary>
+    /// <param name="architecture">The architecture; its layers are not used.</param>
+    /// <param name="onnxModelPath">An ONNX graph that takes <c>pixel_values</c> and <c>decoder_input_ids</c>, or a folder with Optimum's
+    /// <c>encoder_model.onnx</c> and <c>decoder_model.onnx</c>.</param>
+    /// <param name="tokenizer">Tokenizer of the exported model; without one the text methods do not work.</param>
+    /// <param name="options">Sizes of the exported model and how to clean its text.</param>
+    /// <exception cref="FileNotFoundException">There is no graph at the path.</exception>
+    public Nougat(NeuralNetworkArchitecture<T> architecture, string onnxModelPath, ITokenizer? tokenizer = null, NougatOptions? options = null)
+        : base(architecture, null, 0)
     {
         _options = options ?? new NougatOptions();
         Options = _options;
-
-        if (string.IsNullOrWhiteSpace(onnxModelPath))
-            throw new ArgumentNullException(nameof(onnxModelPath));
-        if (!File.Exists(onnxModelPath))
-            throw new FileNotFoundException($"ONNX model not found: {onnxModelPath}", onnxModelPath);
-
-        Guard.NotNull(tokenizer);
-        _tokenizer = tokenizer;
         _useNativeMode = false;
-        // Validated after the path checks so a missing model file reports itself
-        // as FileNotFoundException rather than being pre-empted by the options.
+        _onnxModelPath = onnxModelPath;
+        StartOnnx(onnxModelPath);
         _options.Validate();
-
-        _hiddenDim = _options.HiddenDim;
-        _numEncoderLayers = _options.NumEncoderLayers;
-        _numDecoderLayers = _options.NumDecoderLayers;
-        _numHeads = _options.NumHeads;
-        _vocabSize = _options.VocabSize;
-        _patchSize = _options.PatchSize;
-        _optimizer = optimizer
-    ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this)
-    ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this);
-
-        ImageSize = _options.ImageSize;
-        MaxSequenceLength = _options.MaxSequenceLength;
-
-        _onnxSession = new InferenceSession(onnxModelPath);
-
+        _tokenizer = PrepareTokenizer(tokenizer);
     }
 
-    /// <summary>
-    /// Creates a Nougat model using native layers for training and inference.
-    /// </summary>
-    /// <param name="architecture">The neural network architecture.</param>
-    /// <param name="tokenizer">Tokenizer for text processing (optional).</param>
-    /// <param name="imageSize">Input image size (default: 896).</param>
-    /// <param name="patchSize">Patch size for vision encoder (default: 16).</param>
-    /// <param name="maxSequenceLength">Maximum sequence length (default: 4096).</param>
-    /// <param name="hiddenDim">Hidden dimension (default: 1024).</param>
-    /// <param name="numEncoderLayers">Number of encoder layers (default: 12).</param>
-    /// <param name="numDecoderLayers">Number of decoder layers (default: 10).</param>
-    /// <param name="numHeads">Number of attention heads (default: 16).</param>
-    /// <param name="vocabSize">Vocabulary size (default: 50000).</param>
-    /// <param name="optimizer">Optimizer for training (optional).</param>
-    /// <param name="lossFunction">Loss function (optional).</param>
-    /// <remarks>
-    /// <para>
-    /// <b>Default Configuration (Nougat-Base from arXiv 2023):</b>
-    /// - Swin Transformer encoder
-    /// - mBART-style decoder
-    /// - Image size: 896x896
-    /// - Patch size: 16x16
-    /// - Hidden dimension: 1024
-    /// - Encoder layers: 12, Decoder layers: 10
-    /// - Supports LaTeX equations and Markdown output
-    /// </para>
-    /// </remarks>
+    /// <summary>Creates a Nougat model that can be trained.</summary>
+    /// <param name="architecture">The architecture. Layers given in it replace the network of the paper.</param>
+    /// <param name="options">Sizes, checkpoint folder and training settings; null uses the published base model's.</param>
+    /// <param name="tokenizer">Tokenizer for texts; null uses the one in <see cref="DonutFamilyOptions.PretrainedModelPath"/>. Without
+    /// one the text methods do not work.</param>
+    /// <param name="optimizer">Optimizer; null uses the paper's AdamW.</param>
+    /// <param name="lossFunction">Loss over the scores <c>[word pieces, vocabulary]</c> and the ids, where -100 does not count; null
+    /// uses the cross-entropy.</param>
     public Nougat(
         NeuralNetworkArchitecture<T> architecture,
         NougatOptions? options = null,
         ITokenizer? tokenizer = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null)
-        : base(architecture: architecture, lossFunction ?? new CrossEntropyWithLogitsLoss<T>(), 1.0)
+        : base(architecture, lossFunction, (options ?? new NougatOptions()).MaxGradNorm)
     {
         _options = options ?? new NougatOptions();
         _options.Validate();
         Options = _options;
-
         _useNativeMode = true;
-        _hiddenDim = _options.HiddenDim;
-        _numEncoderLayers = _options.NumEncoderLayers;
-        _numDecoderLayers = _options.NumDecoderLayers;
-        _numHeads = _options.NumHeads;
-        _vocabSize = _options.VocabSize;
-        _patchSize = _options.PatchSize;
-        _optimizer = optimizer
-    ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this)
-    ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this);
-
-        ImageSize = _options.ImageSize;
-        MaxSequenceLength = _options.MaxSequenceLength;
-
-        _tokenizer = tokenizer ?? LanguageModelTokenizerFactory.CreateForBackbone(LanguageModelBackbone.OPT);
-
-        // Native layers are materialized on first use to avoid constructor-time
-        // allocation for metadata and construction probes.
-        if (Architecture.Layers is { Count: > 0 })
-        {
-            EnsureNativeInitialized();
-        }
+        _tokenizer = PrepareTokenizer(tokenizer);
+        _optimizer = optimizer ?? CreateDefaultOptimizer();
+        StartNative();
     }
 
-    #endregion
+    private AdamWOptimizer<T, Tensor<T>, Tensor<T>> CreateDefaultOptimizer() => new(this, new AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
+    {
+        InitialLearningRate = _options.LearningRate,
+        WeightDecay = _options.WeightDecay,
+        LearningRateScheduler = new StepLRScheduler(_options.LearningRate, _options.LearningRateDecaySteps, _options.LearningRateDecay, _options.FinalLearningRate),
+        SchedulerStepMode = SchedulerStepMode.StepPerBatch,
+        EnableGradientClipping = _options.MaxGradNorm > 0,
+        MaxGradientNorm = _options.MaxGradNorm > 0 ? _options.MaxGradNorm : 1.0,
+    });
 
-    #region Initialization
+    /// <summary>Whether formulas come as LaTeX.</summary>
+    public bool SupportsLatex => true;
+
+    /// <summary>Reads one page of a scientific document.</summary>
+    /// <param name="pageImage">The page <c>[C, H, W]</c> or <c>[1, C, H, W]</c>.</param>
+    /// <returns>Markdown, with formulas between <c>\( \)</c> or <c>\[ \]</c>; empty if the model only repeated itself, as it does on pages
+    /// unlike those it learned from.</returns>
+    public string ParseAcademicDocument(Tensor<T> pageImage) => ReadPage(pageImage).Text.Trim();
+
+    /// <summary>Reads the pages of a scientific document and joins their texts.</summary>
+    /// <param name="pageImages">The pages in order.</param>
+    /// <returns>Markdown, where <c>[MISSING_PAGE_EMPTY:n]</c> stands for a page <c>n</c> (from 1) the model could not read.</returns>
+    public string ParseAcademicDocument(IEnumerable<Tensor<T>> pageImages)
+    {
+        if (pageImages is null) throw new ArgumentNullException(nameof(pageImages));
+        var texts = pageImages.Select((page, i) => ReadPage(page).Text is var text && text.Trim() is not ("" or "[MISSING_PAGE_POST]")
+            ? text : $"\n\n[MISSING_PAGE_EMPTY:{i + 1}]\n\n");
+        return RegexHelper.Replace(string.Concat(texts), @"\n{3,}", "\n\n").Trim();
+    }
+
+    /// <summary>Reads one page and returns its formulas.</summary>
+    /// <param name="pageImage">The page <c>[C, H, W]</c> or <c>[1, C, H, W]</c>.</param>
+    /// <returns>Each formula with its delimiters, in reading order.</returns>
+    public IEnumerable<string> ExtractEquations(Tensor<T> pageImage) => Equations(ParseAcademicDocument(pageImage));
+
+    internal static IEnumerable<string> Equations(string markdown) => RegexHelper
+        .Matches(markdown, @"\\\[.+?\\\]|\\\(.+?\\\)|(?<!\\)(\$\$|\$)(.+?)(?<!\\)\1", System.Text.RegularExpressions.RegexOptions.Singleline)
+        .Cast<System.Text.RegularExpressions.Match>().Select(match => match.Value).ToList();
 
     /// <inheritdoc/>
-    protected override void InitializeLayers()
+    /// <remarks>Nougat turns pages into Markdown and cannot answer other questions; ask for Markdown, or use Donut.</remarks>
+    /// <exception cref="NotSupportedException">The question does not ask for Markdown.</exception>
+    public override DocumentQAResult<T> AnswerQuestion(Tensor<T> documentImage, string question, int maxAnswerLength, double temperature = 0.0)
     {
-        if (!_useNativeMode)
+        if (question is null) throw new ArgumentNullException(nameof(question));
+        if (question.IndexOf("markdown", StringComparison.OrdinalIgnoreCase) < 0) throw new NotSupportedException(
+            "Nougat writes a page as Markdown and does not answer questions. Ask \"Convert to Markdown\", or use a model for document questions such as Donut.");
+        return Answer(question, () =>
         {
-            return;
-        }
-
-        if (Architecture.Layers is not null && Architecture.Layers.Count > 0)
-        {
-            Layers.AddRange(Architecture.Layers);
-            ValidateCustomLayers(Layers);
-            return;
-        }
-
-        Layers.AddRange(LayerHelper<T>.CreateDefaultNougatLayers(
-            hiddenDim: _hiddenDim,
-            numEncoderLayers: _numEncoderLayers,
-            numDecoderLayers: _numDecoderLayers,
-            numHeads: _numHeads,
-            vocabSize: _vocabSize,
-            imageSize: ImageSize,
-            patchSize: _patchSize,
-            maxSequenceLength: MaxSequenceLength));
+            var (text, confidence) = Write(documentImage, Array.Empty<int>(), maxAnswerLength, temperature);
+            return (text.Trim(), confidence);
+        });
     }
 
-    private void EnsureNativeInitialized()
+    /// <summary>Reads the page once and looks for lines such as <c>Date: 12 May</c>.</summary>
+    /// <param name="documentImage">The page.</param>
+    /// <param name="fieldPrompts">Names of the fields.</param>
+    /// <returns>For each name its value, or an empty answer with confidence 0 if the page has no such line.</returns>
+    public override Dictionary<string, DocumentQAResult<T>> ExtractFields(Tensor<T> documentImage, IEnumerable<string> fieldPrompts)
     {
-        if (!_useNativeMode || _nativeLayersInitialized)
-        {
-            return;
-        }
-
-        BuildFromConstructionSequence(InitializeLayers);
-        _nativeLayersInitialized = true;
-        InvalidateParameterCountCache();
-    }
-
-    // Native layers are materialized on first use to keep metadata-only construction cheap. The
-    // materialized graph contains one branch-aware encoder-decoder composite, so parameter
-    // introspection, prediction, and tape training all walk the same executable graph.
-
-    /// <inheritdoc />
-    /// <remarks>
-    /// Nougat builds its encoder and decoder lists inside EnsureNativeInitialized, so there is nothing for the base to walk until that has run.
-    /// <para>
-    /// This replaces the ParameterCount and GetParameters overrides that each ran the
-    /// initializer and then called base -- and SetParameters, which had NEITHER, so a restore
-    /// could run against an unbuilt model. The base calls this hook from all of them, so the count,
-    /// the vector, the restore and the chunks cannot observe different stages of construction.
-    /// </para>
-    /// </remarks>
-    protected override void EnsureParametersReady()
-    {
-        EnsureNativeInitialized();
-    }
-
-    /// <inheritdoc/>
-    public override Dictionary<string, Tensor<T>> GetNamedLayerActivations(Tensor<T> input)
-    {
-        EnsureNativeInitialized();
-        return base.GetNamedLayerActivations(input);
-    }
-
-    #endregion
-
-    #region IDocumentQA Implementation
-
-    /// <inheritdoc/>
-    public DocumentQAResult<T> AnswerQuestion(Tensor<T> documentImage, string question)
-    {
-        return AnswerQuestion(documentImage, question, MaxSequenceLength, 0.0);
-    }
-
-    /// <inheritdoc/>
-    public DocumentQAResult<T> AnswerQuestion(Tensor<T> documentImage, string question, int maxAnswerLength, double temperature = 0.0)
-    {
-        ValidateImageShape(documentImage);
-        var startTime = DateTime.UtcNow;
-
-        if (!IsMarkdownPrompt(question))
-        {
-            throw new NotSupportedException(
-                "Nougat currently supports Markdown conversion prompts only. Use ParseAcademicDocument or a Markdown prompt.");
-        }
-
-        var preprocessed = PreprocessDocument(documentImage);
-        var output = _useNativeMode
-            ? ForwardAfterNativeInitialization(preprocessed)
-            : RunOnnxInference(preprocessed);
-
-        var (markdown, confidence) = DecodeToMarkdown(output, maxAnswerLength, temperature);
-
-        return new DocumentQAResult<T>
-        {
-            Answer = markdown,
-            Confidence = confidence,
-            Question = question,
-            ProcessingTimeMs = (DateTime.UtcNow - startTime).TotalMilliseconds
-        };
-    }
-
-    /// <inheritdoc/>
-    public IEnumerable<DocumentQAResult<T>> AnswerQuestions(Tensor<T> documentImage, IEnumerable<string> questions)
-    {
-        foreach (var q in questions)
-            yield return AnswerQuestion(documentImage, q);
-    }
-
-    /// <inheritdoc/>
-    public Dictionary<string, DocumentQAResult<T>> ExtractFields(Tensor<T> documentImage, IEnumerable<string> fieldPrompts)
-    {
-        ValidateImageShape(documentImage);
-        var startTime = DateTime.UtcNow;
-
-        // A field found in the page's Markdown carries that decode's confidence (the mean token probability);
-        // a missing field has 0. It used to report a constant 0.5.
+        if (fieldPrompts is null) throw new ArgumentNullException(nameof(fieldPrompts));
         var page = AnswerQuestion(documentImage, "Convert to Markdown");
-        var markdown = page.Answer ?? string.Empty;
         using var parser = new StructuredOutputParser<T>();
-        var kvPairs = parser.ParseKeyValuePairs(markdown);
-
-        var results = new Dictionary<string, DocumentQAResult<T>>();
-        T found = page.Confidence;
-        T missing = NumOps.Zero;
-        foreach (var field in fieldPrompts)
+        var values = parser.ParseKeyValuePairs(page.Answer ?? "");
+        return fieldPrompts.Distinct().ToDictionary(field => field, field =>
         {
-            kvPairs.TryGetValue(field, out var value);
-            results[field] = new DocumentQAResult<T>
+            string value = values.TryGetValue(field, out var written) && !string.IsNullOrWhiteSpace(written) ? written : string.Empty;
+            return new DocumentQAResult<T>
             {
-                Answer = value ?? string.Empty,
-                Confidence = string.IsNullOrWhiteSpace(value) ? missing : found,
                 Question = field,
-                ProcessingTimeMs = (DateTime.UtcNow - startTime).TotalMilliseconds
+                Answer = value,
+                Confidence = value.Length > 0 ? page.Confidence : NumOps.Zero,
+                ProcessingTimeMs = page.ProcessingTimeMs,
             };
-        }
-
-        return results;
+        });
     }
 
-    private (string markdown, T confidence) DecodeToMarkdown(Tensor<T> output, int maxLength, double temperature)
+    private (string Text, T Confidence) ReadPage(Tensor<T> page) => Write(page, Array.Empty<int>(), MaxSequenceLength, 0.0);
+
+    private protected override string TextOf(IReadOnlyList<int> ids)
     {
-        if (output.Shape.Length == 0 || maxLength <= 0)
-            return (string.Empty, NumOps.Zero);
+        if (ids.Count == 0) return "";
+        string text = NougatText.Clean(RequireTokenizer().Decode(ids.ToList(), skipSpecialTokens: true));
+        return _options.FixMarkdown ? NougatText.ForMarkdown(text) : text;
+    }
 
-        int cappedMaxLength = Math.Min(maxLength, MaxSequenceLength);
-        if (cappedMaxLength <= 0)
-            return (string.Empty, NumOps.Zero);
+    #region Repetition
 
-        string eosToken = _tokenizer.SpecialTokens.EosToken;
-        bool hasEosToken = !string.IsNullOrWhiteSpace(eosToken);
+    private protected override Func<double, bool>? StopRule() => _options.StopOnRepetition ? RepetitionStop() : null;
 
-        var tokens = new List<int>();
-
-        if (output.Shape.Length == 1)
+    // Stops at the second score in a row after which the last 200 window variances hardly vary.
+    internal static Func<double, bool> RepetitionStop()
+    {
+        const double threshold = 0.015;
+        var scores = new Queue<double>();
+        var variances = new Queue<double>();
+        bool warned = false;
+        return score =>
         {
-            int length = Math.Min(cappedMaxLength, output.Shape[0]);
-            int[] ids = length == 0
-                ? Array.Empty<int>()
-                : Engine.TensorRound(Engine.TensorSlice(output, new[] { 0 }, new[] { length })).Cast<int>().ToArray();
-            foreach (int tokenId in ids)
-            {
-                if (hasEosToken && _tokenizer.Vocabulary.GetToken(tokenId) == eosToken)
-                    break;
-
-                tokens.Add(tokenId);
-            }
-
-            string text = tokens.Count == 0 ? string.Empty : _tokenizer.Decode(tokens);
-            return (text, NumOps.Zero);
-        }
-
-        double clampedTemperature = Math.Max(0.0, Math.Min(temperature, 2.0));
-        bool useSampling = clampedTemperature > 0.0;
-        if (useSampling)
-            clampedTemperature = Math.Max(clampedTemperature, 0.01);
-
-        int rank = output.Shape.Length;
-        int seqLength = output.Shape[rank - 2];
-        int vocabSize = output.Shape[rank - 1];
-        int maxSteps = Math.Min(cappedMaxLength, seqLength);
-        if (maxSteps <= 0 || vocabSize <= 0)
-            return (string.Empty, NumOps.Zero);
-
-        // The logits of the first sequence (every leading index 0), one row per decoding step.
-        int leading = output.Length / (seqLength * vocabSize);
-        var steps = Engine.Reshape(
-            Engine.TensorSlice(Engine.Reshape(output, new[] { leading, seqLength, vocabSize }),
-                new[] { 0, 0, 0 }, new[] { 1, maxSteps, vocabSize }),
-            new[] { maxSteps, vocabSize });
-        var (stepTokens, probabilities) = useSampling
-            ? DocumentTensorOps.SampleWithProbabilities(Engine, steps, NumOps.FromDouble(clampedTemperature), RandomHelper.Shared.Next())
-            : DocumentTensorOps.GreedyWithProbabilities(Engine, steps);
-
-        foreach (int tokenId in stepTokens)
-        {
-            if (hasEosToken && _tokenizer.Vocabulary.GetToken(tokenId) == eosToken)
-                break;
-
-            tokens.Add(tokenId);
-        }
-
-        string decoded = tokens.Count == 0 ? string.Empty : _tokenizer.Decode(tokens);
-        return (decoded, DocumentTensorOps.MeanOfPositivePrefix(Engine, probabilities, tokens.Count));
-    }
-
-    private static bool IsMarkdownPrompt(string question)
-    {
-        if (string.IsNullOrWhiteSpace(question))
-            return true;
-
-        return question.Contains("markdown", StringComparison.OrdinalIgnoreCase)
-            || question.Contains("convert", StringComparison.OrdinalIgnoreCase)
-            || question.Contains("parse", StringComparison.OrdinalIgnoreCase);
-    }
-
-    /// <summary>
-    /// Parses an academic document page and generates Markdown output.
-    /// </summary>
-    /// <param name="pageImage">The document page image tensor.</param>
-    /// <returns>Markdown-formatted text with LaTeX equations.</returns>
-    public string ParseAcademicDocument(Tensor<T> pageImage)
-    {
-        var result = AnswerQuestion(pageImage, "Convert to Markdown");
-        return result.Answer ?? string.Empty;
-    }
-
-    /// <summary>
-    /// Parses a PDF page and extracts equations in LaTeX format.
-    /// </summary>
-    /// <param name="pageImage">The PDF page image tensor.</param>
-    /// <returns>List of extracted LaTeX equations.</returns>
-    public IEnumerable<string> ExtractEquations(Tensor<T> pageImage)
-    {
-        var markdown = ParseAcademicDocument(pageImage);
-        if (string.IsNullOrWhiteSpace(markdown))
-            yield break;
-
-        foreach (Match match in RegexHelper.Matches(markdown, @"(?<!\\)(\$\$|\$)(.+?)(?<!\\)\1", RegexOptions.Singleline))
-        {
-            string equation = match.Value.Trim();
-            if (equation.Length > 0)
-                yield return equation;
-        }
-    }
-
-    #endregion
-
-    #region IDocumentModel Implementation
-
-    /// <inheritdoc/>
-    public Tensor<T> EncodeDocument(Tensor<T> documentImage)
-    {
-        ValidateImageShape(documentImage);
-        var preprocessed = PreprocessDocument(documentImage);
-        return _useNativeMode
-            ? ForwardAfterNativeInitialization(preprocessed)
-            : RunOnnxInference(preprocessed);
-    }
-
-    /// <inheritdoc/>
-    public void ValidateInputShape(Tensor<T> documentImage)
-    {
-        ValidateImageShape(documentImage);
-    }
-
-    /// <inheritdoc/>
-    public string GetModelSummary()
-    {
-        var sb = new System.Text.StringBuilder();
-        sb.AppendLine("Nougat Model Summary");
-        sb.AppendLine("====================");
-        sb.AppendLine($"Mode: {(_useNativeMode ? "Native (Trainable)" : "ONNX (Inference)")}");
-        sb.AppendLine($"Architecture: Swin Transformer encoder + mBART decoder");
-        sb.AppendLine($"Hidden Dimension: {_hiddenDim}");
-        sb.AppendLine($"Encoder Layers: {_numEncoderLayers}");
-        sb.AppendLine($"Decoder Layers: {_numDecoderLayers}");
-        sb.AppendLine($"Attention Heads: {_numHeads}");
-        sb.AppendLine($"Patch Size: {_patchSize}x{_patchSize}");
-        sb.AppendLine($"Image Size: {ImageSize}x{ImageSize}");
-        sb.AppendLine($"Max Sequence Length: {MaxSequenceLength}");
-        sb.AppendLine($"OCR-Free: Yes");
-        sb.AppendLine($"LaTeX Support: Yes");
-        sb.AppendLine($"Total Layers: {Layers.Count}");
-        return sb.ToString();
-    }
-
-    #endregion
-
-    #region Preprocessing
-
-    /// <summary>
-    /// Applies Nougat's industry-standard preprocessing: ImageNet normalization.
-    /// </summary>
-    /// <remarks>
-    /// Nougat (Neural Optical Understanding for Academic documents) uses ImageNet normalization
-    /// with mean=[0.485, 0.456, 0.406] and std=[0.229, 0.224, 0.225] (Meta paper).
-    /// </remarks>
-    protected override Tensor<T> ApplyDefaultPreprocessing(Tensor<T> rawImage)
-        => DocumentTensorOps.NormalizeChannels(Engine, EnsureBatchDimension(rawImage),
-            DocumentTensorOps.ImageNetMean, DocumentTensorOps.ImageNetStd);
-
-    /// <summary>
-    /// Applies Nougat's industry-standard postprocessing: pass-through (Markdown outputs are already final).
-    /// </summary>
-    protected override Tensor<T> ApplyDefaultPostprocessing(Tensor<T> modelOutput) => modelOutput;
-
-    #endregion
-
-    #region Serialization
-
-    /// <inheritdoc/>
-    public override ModelMetadata<T> GetModelMetadata()
-    {
-        return new ModelMetadata<T>
-        {
-            Name = "Nougat",
-            Description = "Nougat for academic document understanding (arXiv 2023)",
-            FeatureCount = _hiddenDim,
-            Complexity = _numEncoderLayers + _numDecoderLayers,
-            AdditionalInfo = new Dictionary<string, object>
-            {
-                { "hidden_dim", _hiddenDim },
-                { "num_encoder_layers", _numEncoderLayers },
-                { "num_decoder_layers", _numDecoderLayers },
-                { "num_heads", _numHeads },
-                { "patch_size", _patchSize },
-                { "image_size", ImageSize },
-                { "vocab_size", _vocabSize },
-                { "supports_latex", SupportsLatex },
-                { "use_native_mode", _useNativeMode }
-            },
-            ModelDataProvider = () => SafeSerializeMaterializedModel()
+            Push(scores, score, ScoreWindow);
+            // The first score has no variance, so the window is only complete one score later.
+            Push(variances, scores.Count < 2 ? double.NaN : Variance(scores, scores.Count - 1) / scores.Count, VarianceWindow);
+            bool still = variances.Count == VarianceWindow && Variance(variances, VarianceWindow - 1) < threshold;
+            bool stop = still && warned;
+            warned = still;
+            return stop;
         };
+
+        static void Push(Queue<double> window, double value, int size)
+        {
+            window.Enqueue(value);
+            if (window.Count > size) window.Dequeue();
+        }
     }
 
-    private byte[] SafeSerializeMaterializedModel()
+    private protected override IReadOnlyList<WrittenToken> Keep(IReadOnlyList<WrittenToken> written, bool ended)
     {
-        return _useNativeMode && !_nativeLayersInitialized
-            ? Array.Empty<byte>()
-            : SafeSerialize();
+        if (!_options.StopOnRepetition || ended) return written;
+        int length = LengthBeforeRepetition(written.Select(token => token.Score).ToArray());
+        return length >= written.Count ? written : written.Take(length).ToList();
+    }
+
+    // How many word pieces come before a text that did not end starts to repeat itself.
+    internal static int LengthBeforeRepetition(IReadOnlyList<double> scores)
+    {
+        const double threshold = 0.045;
+        const int shortest = 10, margin = 120, surelyRepeating = 30;
+        int count = scores.Count, windows = count - ScoreWindow;
+        if (windows < shortest) return count;
+        double[] variances = Enumerable.Range(0, windows).Select(i => Variance(scores.Skip(i).Take(ScoreWindow).ToArray(), ScoreWindow) / ScoreWindow).ToArray();
+        // From which window on the variances to the end hardly vary: they must stay that way.
+        int[] small = Enumerable.Range(0, windows - shortest).Where(i => Variance(variances.Skip(i + 1).ToArray(), windows - i - 1) < threshold).ToArray();
+        if (small.Length < 2 || small[small.Length - 1] - small[0] != small.Length - 1) return count;
+        int kept = (int)Math.Min((Math.Max(small[0], 1) * 1.08) + margin, 4095);
+        if (kept / (double)count > 0.9) return count;
+        // The authors count the start token, which is not among the scores.
+        return small[0] < surelyRepeating ? 0 : kept - 1;
+    }
+
+    private static double Variance(IReadOnlyCollection<double> values, int divisor)
+    {
+        double mean = values.Average();
+        return values.Sum(value => (value - mean) * (value - mean)) / divisor;
     }
 
     #endregion
-
-    #region NeuralNetworkBase Implementation
 
     /// <inheritdoc/>
-    protected override Tensor<T> PredictCore(Tensor<T> input)
-    {
-        var preprocessed = PreprocessDocument(input);
-        return _useNativeMode
-            ? ForwardAfterNativeInitialization(preprocessed)
-            : RunOnnxInference(preprocessed);
-    }
-
-    private Tensor<T> ForwardAfterNativeInitialization(Tensor<T> input)
-    {
-        EnsureNativeInitialized();
-        return Forward(input);
-    }
-
-    // UpdateParameters restated a fold the base now derives from generated component registration.
-    // Removed under AIDN082.
-    private Vector<T> CollectGradients()
-    {
-        var grads = new List<T>();
-        EnsureNativeInitialized();
-        foreach (var layer in Layers)
-            grads.AddRange(layer.GetParameterGradients());
-        return new Vector<T>([.. grads]);
-    }
-
-    #endregion
-
-    #region Disposal
-
-    /// <inheritdoc/>
-    protected override void Dispose(bool disposing)
-    {
-        if (disposing)
-            _onnxSession?.Dispose();
-        base.Dispose(disposing);
-    }
-
-    #endregion
+    public override ModelMetadata<T> GetModelMetadata() => Describe("Nougat", "Nougat, academic pages to Markdown (2023)");
 }
-
-
-

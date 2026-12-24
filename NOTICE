@@ -151,6 +151,16 @@ VALL-E X front end (MIT, Copyright (c) 2023 Songting)
   MandarinG2P ports utils/g2p/mandarin.py's bopomofo-to-IPA and Latin-to-bopomofo
   tables and rewrite rules.
 
+Donut (MIT, Copyright (c) 2022-present NAVER Corp.)
+  https://github.com/clovaai/donut
+  Page preparation and the JSON markup of src/Document/PixelToSequence/DonutModelBase.cs and
+  DonutMarkup.cs follow its code.
+
+Nougat (MIT, Copyright (c) Meta Platforms, Inc. and affiliates)
+  https://github.com/facebookresearch/nougat
+  The text clean-up, page margins and repetition rule of src/Document/PixelToSequence/NougatText.cs,
+  DonutModelBase.cs and Nougat.cs follow its code. The model weights are not included.
+
 audiocraft (MIT, Copyright (c) Meta Platforms, Inc. and affiliates)
   https://github.com/facebookresearch/audiocraft
   MusicGenCore ports LMModel's delay pattern, initialization and guided

@@ -39,106 +39,46 @@ namespace AiDotNet.Document.PixelToSequence;
 /// <para><b>For Beginners:</b> The model looks at a page and writes about it. With a downloaded checkpoint, call
 /// <c>AnswerQuestion</c>; to teach it your own task, train it on pages and the texts it should write.</para>
 /// </remarks>
-public abstract partial class Pix2StructModelBase<T> : DocumentNeuralNetworkBase<T>, IDocumentQA<T>
+public abstract partial class Pix2StructModelBase<T> : PageToTextModelBase<T>
 {
-    /// <summary>Id that pads texts and starts every decoded text.</summary>
-    private const int StartToken = 0;
-
-    /// <summary>Id that ends a text.</summary>
-    private const int EndToken = 1;
-
-    private bool _layersBuilt;
-
     /// <summary>Passes the architecture and loss on.</summary>
     protected Pix2StructModelBase(NeuralNetworkArchitecture<T> architecture, ILossFunction<T>? lossFunction, double maxGradNorm)
-        : base(architecture, lossFunction ?? new CrossEntropyWithLogitsLoss<T>(), maxGradNorm)
+        : base(architecture, lossFunction, maxGradNorm)
     {
     }
 
     private protected abstract Pix2StructFamilyOptions Settings { get; }
 
-    private protected abstract bool RunsLayers { get; }
+    private protected override string? CheckpointPath => Settings.PretrainedModelPath;
 
-    private protected abstract ITokenizer? TextTokenizer { get; }
+    private protected override int WordPieces => Settings.VocabSize;
 
-    /// <inheritdoc/>
-    public override DocumentType SupportedDocumentTypes => DocumentType.All;
+    private protected override int StartToken => 0;   // It also pads texts.
 
-    /// <inheritdoc/>
-    public override bool RequiresOCR => false;
+    private protected override int EndToken => 1;
+
+    private protected override double NormalizerWeight => Settings.ZLoss;
+
+    private protected override IEnumerable<(string Name, int Count, string Option)> CheckpointDepths => new[]
+    {
+        ("encoder.encoder.layer", Settings.NumEncoderLayers, nameof(Settings.NumEncoderLayers)),
+        ("decoder.layer", Settings.NumDecoderLayers, nameof(Settings.NumDecoderLayers)),
+    };
 
     /// <inheritdoc/>
     /// <remarks>Pages of any size and shape work; this is the side of the square page that needs no scaling.</remarks>
-    public int ExpectedImageSize => (int)Math.Sqrt(Settings.MaxPatches) * Settings.PatchSize;
+    public override int ExpectedImageSize => (int)Math.Sqrt(Settings.MaxPatches) * Settings.PatchSize;
 
     /// <summary>Patches a page is scaled to.</summary>
     public int MaxPatches => Settings.MaxPatches;
 
-    /// <inheritdoc/>
-    protected override bool SupportsParameterMutation => RunsLayers;
-
-    /// <inheritdoc/>
-    protected override string? TrainingUnavailableReason => RunsLayers ? null : OnnxTrainingUnavailableReason;
-
     #region Network
 
-    private protected void Configure()
+    private protected override void Configure()
     {
         ImageSize = ExpectedImageSize;
         MaxSequenceLength = Settings.MaxSequenceLength;
     }
-
-    /// <summary>The checkpoint folder of the options, or null.</summary>
-    private protected static string? CheckpointFolder(Pix2StructFamilyOptions options)
-    {
-        if (options.PretrainedModelPath is not { Length: > 0 } folder) return null;
-        if (!Directory.Exists(folder))
-            throw new DirectoryNotFoundException($"PretrainedModelPath '{folder}' is not a folder. Download the checkpoint you want to use and pass its folder.");
-        return folder;
-    }
-
-    private protected ITokenizer? ResolveTokenizer(ITokenizer? tokenizer) =>
-        tokenizer ?? (CheckpointFolder(Settings) is { } folder ? AutoTokenizer.FromPretrained(folder) : null);
-
-    // Layers are built on first use, so that reading a model's metadata does not allocate a billion weights.
-    private protected void StartNative()
-    {
-        Configure();
-        string? folder = CheckpointFolder(Settings);
-        if (folder is null && Architecture.Layers is not { Count: > 0 }) return;
-        BuildLayers();
-        if (folder is null) return;
-        _ = Network;   // Custom layers cannot load a checkpoint.
-        using var file = TorchCheckpointFile.OpenDirectory(folder);
-        Check("encoder.encoder.layer", Settings.NumEncoderLayers, nameof(Settings.NumEncoderLayers));
-        Check("decoder.layer", Settings.NumDecoderLayers, nameof(Settings.NumDecoderLayers));
-        LoadTorchWeights(file);
-
-        void Check(string name, int expected, string option)
-        {
-            int stored = 0;
-            while (file.Names.Any(tensor => tensor.StartsWith($"{name}.{stored}.", StringComparison.Ordinal))) stored++;
-            if (stored == 0) throw new InvalidDataException($"'{folder}' does not hold a Pix2Struct checkpoint: it has no tensor '{name}.0'.");
-            if (stored != expected) throw new InvalidDataException($"The checkpoint has {stored} layers under '{name}'; set {option} to {stored}.");
-        }
-    }
-
-    // A file is one graph that takes the patches and the text so far; a folder holds Optimum's export in two graphs.
-    private protected void StartOnnx(string path)
-    {
-        Configure();
-        if (string.IsNullOrWhiteSpace(path)) throw new ArgumentNullException(nameof(path));
-        if (Directory.Exists(path))
-        {
-            OnnxEncoder = new OnnxModel<T>(Path.Combine(path, "encoder_model.onnx"));
-            OnnxDecoder = new OnnxModel<T>(Path.Combine(path, "decoder_model.onnx"));
-        }
-        else if (File.Exists(path)) OnnxModel = new OnnxModel<T>(path);
-        else throw new FileNotFoundException($"ONNX model not found: {path}", path);
-    }
-
-    /// <summary>Loads weights stored under the names of Hugging Face's <c>Pix2StructForConditionalGeneration</c>.</summary>
-    internal void LoadTorchWeights(TorchTensorSource source) => Network.LoadTorchWeights(source);
 
     private protected IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> CreateDefaultOptimizer()
     {
@@ -158,145 +98,26 @@ public abstract partial class Pix2StructModelBase<T> : DocumentNeuralNetworkBase
         });
     }
 
-    /// <inheritdoc/>
-    protected override void InitializeLayers()
+    private protected override LayerBase<T> CreateNetwork()
     {
-        if (!RunsLayers) return;
-        if (Architecture.Layers is { Count: > 0 })
-        {
-            Layers.AddRange(Architecture.Layers);
-            ValidateCustomLayers(Layers);
-            return;
-        }
         var o = Settings;
-        Layers.Add(LayerGraphContract.FromExternalInput(new Pix2StructTransformerLayer<T>(o.Channels, o.PatchSize, o.MaxPositions, o.HiddenDim,
-            o.FeedForwardDim, o.KeyValueDim, o.NumHeads, o.NumEncoderLayers, o.NumDecoderLayers, o.VocabSize, o.RelativeAttentionBuckets,
-            o.RelativeAttentionMaxDistance, o.LayerNormEpsilon, o.DropoutRate)));
-    }
-
-    private void BuildLayers()
-    {
-        if (!RunsLayers || _layersBuilt) return;
-        BuildFromConstructionSequence(InitializeLayers);
-        _layersBuilt = true;
-        InvalidateParameterCountCache();
-    }
-
-    /// <inheritdoc/>
-    protected override void EnsureParametersReady() => BuildLayers();
-
-    private Pix2StructTransformerLayer<T>? OwnNetwork
-    {
-        get
-        {
-            BuildLayers();
-            return Layers.Count > 0 ? Layers[0] as Pix2StructTransformerLayer<T> : null;
-        }
-    }
-
-    private Pix2StructTransformerLayer<T> Network => OwnNetwork ?? throw new NotSupportedException(
-        $"This {GetType().Name} was built from custom layers, so it has no decoder of its own to write text or load a checkpoint into.");
-
-    /// <inheritdoc/>
-    public override IReadOnlyList<OutputAxisContract>? OutputAxesFor(int inputRank) => inputRank != 4 ? null : new[]
-    {
-        new OutputAxisContract(TensorAxis.Batch, AxisRelation.Same(TensorAxis.Batch)),
-        new OutputAxisContract(TensorAxis.Time, AxisRelation.Fixed(1)),
-        new OutputAxisContract(TensorAxis.Classes, AxisRelation.Fixed(Settings.VocabSize)),
-    };
-
-    /// <inheritdoc/>
-    protected override Tensor<T> PredictCore(Tensor<T> input)
-    {
-        var pages = PreprocessDocument(input);
-        if (!RunsLayers) return GraphScores(EncodeForGraph(pages), new Tensor<T>(new[] { pages.Shape[0], 1 }));
-        BuildLayers();
-        return Forward(pages);
-    }
-
-    /// <inheritdoc/>
-    protected override Tensor<T> PrepareInputForTraining(Tensor<T> input)
-    {
-        BuildLayers();
-        return PreprocessDocument(input);
-    }
-
-    /// <inheritdoc/>
-    public override Dictionary<string, Tensor<T>> GetNamedLayerActivations(Tensor<T> input)
-    {
-        if (input is null) throw new ArgumentNullException(nameof(input));
-        var pages = RunsLayers ? PreprocessDocument(input) : input;
-        if (!RunsLayers || OwnNetwork is not { } network) return base.GetNamedLayerActivations(pages);
-        using var _ = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
-        var memory = network.Encode(pages);
-        return new Dictionary<string, Tensor<T>>
-        {
-            ["encoder"] = memory,
-            ["output"] = network.Decode(new Tensor<T>(new[] { memory.Shape[0], 1 }), memory),
-        };
+        return new Pix2StructTransformerLayer<T>(o.Channels, o.PatchSize, o.MaxPositions, o.HiddenDim, o.FeedForwardDim, o.KeyValueDim, o.NumHeads,
+            o.NumEncoderLayers, o.NumDecoderLayers, o.VocabSize, o.RelativeAttentionBuckets, o.RelativeAttentionMaxDistance, o.LayerNormEpsilon, o.DropoutRate);
     }
 
     #endregion
 
     #region Training
 
-    /// <inheritdoc/>
-    protected override IReadOnlyList<Training.TrainingObjective<T>>? DefineTrainingObjectives(Tensor<T> input, Tensor<T> target)
+    // The decoder reads the start token, then every word piece but the last. Id 0 is padding.
+    private protected override (Tensor<T> Read, Tensor<T> Next, Tensor<T> Counted) SplitTexts(Tensor<T> texts)
     {
-        if (input is null) throw new ArgumentNullException(nameof(input));
-        if (target is null) throw new ArgumentNullException(nameof(target));
-        if (OwnNetwork is not { } network) return null;
-        var pages = PreprocessDocument(input);
-        int batch = pages.Shape[0], vocabulary = network.VocabularySize;
-        if (target.Length == (long)batch * vocabulary && target.Shape[target.Rank - 1] == vocabulary)
-        {
-            return Objective(Engine.Reshape(target, new[] { batch, vocabulary }), (memory, scores) =>
-            {
-                var first = Engine.Reshape(network.Decode(new Tensor<T>(new[] { batch, 1 }), memory), new[] { batch, vocabulary });
-                return UsesPublishedLoss ? SoftTargetCrossEntropy(first, scores, 1.0 / batch) : LossFunction.ComputeTapeLoss(first, scores);
-            });
-        }
-
-        int length = target.Length / batch;
-        if (length == 0 || target.Length % batch != 0)
-            throw new ArgumentException($"Expected word piece ids [{batch}, L]; got [{string.Join(", ", target.Shape.ToArray())}].", nameof(target));
-        if (length > MaxSequenceLength)
-            throw new ArgumentException($"The texts have {length} word pieces; MaxSequenceLength is {MaxSequenceLength}.", nameof(target));
-        int largest = TokenIds(target, id => id).Max();
-        if (largest >= vocabulary) throw new ArgumentException($"Word piece id {largest} is outside the vocabulary of {vocabulary}.", nameof(target));
-        return Objective(Engine.Reshape(target, new[] { batch, length }), (memory, labels) => TextLoss(network, memory, labels));
-
-        Training.TrainingObjective<T>[] Objective(Tensor<T> labels, Func<Tensor<T>, Tensor<T>, Tensor<T>> loss) => new[]
-        {
-            new Training.TrainingObjective<T>(new[] { pages, labels }, data => loss(network.Encode(data[0]), data[1])),
-        };
-    }
-
-    private bool UsesPublishedLoss => LossFunction is CrossEntropyWithLogitsLoss<T>;
-
-    // Tensor operations only: a compiled step replays them on the next batch.
-    private Tensor<T> TextLoss(Pix2StructTransformerLayer<T> network, Tensor<T> memory, Tensor<T> labels)
-    {
-        int batch = labels.Shape[0], length = labels.Shape[1], rows = batch * length;
-        var known = Engine.TensorGreaterThan(labels, NumOps.FromDouble(0.5));   // Id 0 is padding.
-        var ids = Engine.TensorMultiply(Engine.TensorMax(labels, NumOps.Zero), known);
-        var read = new Tensor<T>(new[] { batch, 1 });   // The start token, then every word piece but the last.
+        int batch = texts.Shape[0], length = texts.Shape[1];
+        var known = Engine.TensorGreaterThan(texts, NumOps.FromDouble(0.5));
+        var ids = Engine.TensorMultiply(Engine.TensorMax(texts, NumOps.Zero), known);
+        var read = new Tensor<T>(new[] { batch, 1 });
         if (length > 1) read = Engine.TensorConcatenate(new[] { read, Engine.TensorSlice(ids, new[] { 0, 0 }, new[] { batch, length - 1 }) }, 1);
-        var scores = Engine.Reshape(network.Decode(read, memory), new[] { rows, network.VocabularySize });
-        var flat = Engine.Reshape(ids, new[] { rows });
-        var counted = Engine.Reshape(known, new[] { rows });
-        if (!UsesPublishedLoss)
-            return LossFunction.ComputeTapeLoss(scores, Engine.TensorSubtract(flat, Engine.TensorMultiplyScalar(Engine.ScalarMinusTensor(NumOps.One, counted), NumOps.FromDouble(100))));
-
-        var logProbability = Engine.TensorGatherClassValues(Engine.TensorLogSoftmax(scores, axis: 1), flat);
-        var loss = Engine.TensorNegate(logProbability);
-        if (Settings.ZLoss > 0)
-        {
-            var normalizer = Engine.TensorSubtract(Engine.TensorGatherClassValues(scores, flat), logProbability);   // log Σ exp(scores)
-            loss = Engine.TensorAdd(loss, Engine.TensorMultiplyScalar(Engine.TensorMultiply(normalizer, normalizer), NumOps.FromDouble(Settings.ZLoss)));
-        }
-        var count = Engine.TensorClampMin(Engine.ReduceSum(counted, new[] { 0 }, keepDims: false), NumOps.One);
-        return Engine.TensorDivide(Engine.ReduceSum(Engine.TensorMultiply(loss, counted), new[] { 0 }, keepDims: false), count);
+        return (read, ids, known);
     }
 
     /// <summary>Texts as word piece ids <c>[texts, L]</c> to train on: each ends with the end token and is padded with 0.</summary>
@@ -308,7 +129,7 @@ public abstract partial class Pix2StructModelBase<T> : DocumentNeuralNetworkBase
         if (texts.Count == 0) throw new ArgumentException("Pass at least one text.", nameof(texts));
         var ids = texts.Select(text => Pieces(text).Take(MaxSequenceLength - 1).Append(EndToken).ToArray()).ToArray();
         int length = ids.Max(row => row.Length);
-        return new Tensor<int>(ids.SelectMany(row => row.Concat(Enumerable.Repeat(StartToken, length - row.Length))).ToArray(),
+        return new Tensor<int>(ids.SelectMany(row => row.Concat(Enumerable.Repeat(0, length - row.Length))).ToArray(),
             new[] { texts.Count, length }).Cast<T>();
     }
 
@@ -316,113 +137,11 @@ public abstract partial class Pix2StructModelBase<T> : DocumentNeuralNetworkBase
 
     #region Text
 
-    private ITokenizer RequireTokenizer() => TextTokenizer ?? throw new InvalidOperationException(
-        $"{GetType().Name} has no tokenizer, so it cannot read or write text. Pass one, or set PretrainedModelPath to a checkpoint folder that holds one.");
-
-    private IEnumerable<int> Pieces(string text) => RequireTokenizer()
-        .Encode(text ?? throw new ArgumentNullException(nameof(text)), new EncodingOptions { AddSpecialTokens = false }).TokenIds;
-
-    /// <summary>Writes about one page: the word piece ids, without the end token.</summary>
-    /// <param name="documentImage">A page <c>[C, H, W]</c> or <c>[1, C, H, W]</c>.</param>
-    /// <param name="prompt">Word pieces the text starts with; they are not repeated in the result.</param>
-    /// <param name="maxLength">Most word pieces to write; null uses <see cref="Pix2StructFamilyOptions.MaxSequenceLength"/>.</param>
-    /// <param name="temperature">0 takes the likeliest word piece each time; higher values draw more freely.</param>
-    public IReadOnlyList<int> GenerateTokens(Tensor<T> documentImage, IReadOnlyList<int>? prompt = null, int? maxLength = null, double temperature = 0.0) =>
-        Generate(documentImage, prompt ?? Array.Empty<int>(), maxLength ?? MaxSequenceLength, temperature).Select(step => step.Token).ToList();
-
-    private List<(int Token, T Probability)> Generate(Tensor<T> image, IReadOnlyList<int> prompt, int maxLength, double temperature)
-    {
-        if (image is null) throw new ArgumentNullException(nameof(image));
-        ValidateImageShape(image);
-        if (image.Rank == 4 && image.Shape[0] != 1) throw new ArgumentException($"Pass one page at a time; got {image.Shape[0]}.", nameof(image));
-        if (maxLength <= 0) throw new ArgumentOutOfRangeException(nameof(maxLength), maxLength, "Use a positive number.");
-        if (!(temperature >= 0) || double.IsInfinity(temperature)) throw new ArgumentOutOfRangeException(nameof(temperature), temperature, "Use 0 or more.");
-        int vocabulary = Settings.VocabSize;
-        foreach (int id in prompt)
-            if (id < 0 || id >= vocabulary) throw new ArgumentException($"Word piece id {id} is outside the vocabulary of {vocabulary}.", nameof(prompt));
-
-        SetTrainingMode(false);
-        using var _ = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
-        var pages = PreprocessDocument(image);
-        var read = new List<int> { StartToken };
-        read.AddRange(prompt);
-        Func<Tensor<T>> next;   // Scores [1, L, vocabulary] of what follows the text so far.
-        if (RunsLayers)
-        {
-            var network = Network;
-            var state = network.StartDecoding(network.Encode(pages));
-            next = () => network.Step(Row(read.Skip(state.Length).ToArray()), state);
-        }
-        else
-        {
-            var page = EncodeForGraph(pages);
-            next = () => GraphScores(page, Row(read.ToArray()));
-        }
-
-        var written = new List<(int Token, T Probability)>();
-        T scale = NumOps.FromDouble(temperature);
-        while (written.Count < maxLength)
-        {
-            var scores = next();
-            var last = Engine.Reshape(Engine.TensorSlice(scores, new[] { 0, scores.Shape[1] - 1, 0 }, new[] { 1, 1, vocabulary }), new[] { 1, vocabulary });
-            var (tokens, probabilities) = temperature > 0
-                ? DocumentTensorOps.SampleWithProbabilities(Engine, last, scale, RandomHelper.Shared.Next())
-                : DocumentTensorOps.GreedyWithProbabilities(Engine, last);
-            if (tokens[0] == EndToken) break;
-            written.Add((tokens[0], probabilities.ToArray()[0]));
-            read.Add(tokens[0]);
-        }
-        return written;
-
-        static Tensor<T> Row(int[] ids) => new Tensor<int>(ids, new[] { 1, ids.Length }).Cast<T>();
-    }
-
-    // The text, and the mean probability of its word pieces.
-    private protected (string Text, T Confidence) Write(Tensor<T> image, IReadOnlyList<int> prompt, int maxLength, double temperature)
-    {
-        var tokenizer = RequireTokenizer();
-        var written = Generate(image, prompt, maxLength, temperature);
-        return (tokenizer.Decode(written.Select(step => step.Token).ToList(), skipSpecialTokens: true).Trim(),
-            DocumentTensorOps.Mean(Engine, written.Select(step => step.Probability).ToArray()));
-    }
-
-    /// <inheritdoc/>
-    public DocumentQAResult<T> AnswerQuestion(Tensor<T> documentImage, string question) =>
-        AnswerQuestion(documentImage, question, MaxSequenceLength, 0.0);
-
     /// <inheritdoc/>
     /// <remarks>The question is drawn above the page, as the published question answering checkpoints expect. The confidence is the mean
     /// probability of the answer's word pieces.</remarks>
-    public DocumentQAResult<T> AnswerQuestion(Tensor<T> documentImage, string question, int maxAnswerLength, double temperature = 0.0)
-    {
-        var watch = System.Diagnostics.Stopwatch.StartNew();
-        RequireTokenizer();
-        var (answer, confidence) = Write(AddQuestionHeader(documentImage, question), Array.Empty<int>(), maxAnswerLength, temperature);
-        return new DocumentQAResult<T>
-        {
-            Answer = answer.Length > 0 ? answer : DocumentQAResult<T>.NoAnswerSentinel,
-            Confidence = answer.Length > 0 ? confidence : NumOps.Zero,
-            Question = question,
-            ProcessingTimeMs = watch.Elapsed.TotalMilliseconds,
-        };
-    }
-
-    /// <inheritdoc/>
-    public IEnumerable<DocumentQAResult<T>> AnswerQuestions(Tensor<T> documentImage, IEnumerable<string> questions)
-    {
-        if (questions is null) throw new ArgumentNullException(nameof(questions));
-        foreach (string question in questions) yield return AnswerQuestion(documentImage, question);
-    }
-
-    /// <inheritdoc/>
-    /// <remarks>Each prompt is asked as a question, word for word.</remarks>
-    public Dictionary<string, DocumentQAResult<T>> ExtractFields(Tensor<T> documentImage, IEnumerable<string> fieldPrompts)
-    {
-        if (fieldPrompts is null) throw new ArgumentNullException(nameof(fieldPrompts));
-        var fields = new Dictionary<string, DocumentQAResult<T>>();
-        foreach (string prompt in fieldPrompts) fields[prompt] = AnswerQuestion(documentImage, prompt);
-        return fields;
-    }
+    public override DocumentQAResult<T> AnswerQuestion(Tensor<T> documentImage, string question, int maxAnswerLength, double temperature = 0.0) =>
+        Answer(question, () => Write(AddQuestionHeader(documentImage, question), Array.Empty<int>(), maxAnswerLength, temperature));
 
     /// <summary>Writes the text of a screenshot, or what the model was trained to write about one.</summary>
     /// <param name="screenshotImage">The page <c>[C, H, W]</c> or <c>[1, C, H, W]</c>.</param>
@@ -445,7 +164,7 @@ public abstract partial class Pix2StructModelBase<T> : DocumentNeuralNetworkBase
         if (documentImage is null) throw new ArgumentNullException(nameof(documentImage));
         if (string.IsNullOrWhiteSpace(question)) throw new ArgumentException("The question is empty.", nameof(question));
         ValidateImageShape(documentImage);
-        var page = InColor(EnsureBatchDimension(documentImage));
+        var page = InPageColor(EnsureBatchDimension(documentImage));
         if (page.Shape[0] != 1 || page.Shape[1] != 3)
             throw new ArgumentException($"A question can be drawn above one page with 1 or 3 channels; got [{string.Join(", ", documentImage.Shape.ToArray())}].", nameof(documentImage));
         var drawn = Settings.QuestionRenderer is { } render ? render(question) : DrawText(question);
@@ -488,33 +207,13 @@ public abstract partial class Pix2StructModelBase<T> : DocumentNeuralNetworkBase
         return image;
     }
 
-    private Tensor<T> InColor(Tensor<T> pages) => pages.Shape[1] == 1 && Settings.Channels == 3
-        ? Engine.TensorConcatenate(new[] { pages, pages, pages }, 1) : pages;
+    private Tensor<T> InPageColor(Tensor<T> pages) => Settings.Channels == 3 ? InColor(pages) : pages;
 
     /// <inheritdoc/>
     /// <remarks>Each page is standardized by its own mean and deviation, <c>(x - mean) / max(deviation, 1 / sqrt(values))</c>, then scaled
     /// to the patch budget.</remarks>
     protected override Tensor<T> ApplyDefaultPreprocessing(Tensor<T> rawImage) => ResizeToPatchBudget(
-        DocumentTensorOps.StandardizePerImage(Engine, InColor(EnsureBatchDimension(rawImage))), Settings.MaxPatches, Settings.PatchSize);
-
-    /// <inheritdoc/>
-    protected override Tensor<T> ApplyDefaultPostprocessing(Tensor<T> modelOutput) => modelOutput;
-
-    /// <inheritdoc/>
-    public void ValidateInputShape(Tensor<T> documentImage) => ValidateImageShape(documentImage);
-
-    /// <summary>The encoder's output for each patch, <c>[pages, patches, hidden]</c>.</summary>
-    /// <param name="documentImage">Pages <c>[C, H, W]</c> or <c>[N, C, H, W]</c>.</param>
-    public Tensor<T> EncodeDocument(Tensor<T> documentImage)
-    {
-        ValidateImageShape(documentImage);
-        SetTrainingMode(false);
-        using var _ = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
-        var pages = PreprocessDocument(documentImage);
-        if (RunsLayers) return Network.Encode(pages);
-        return EncodeForGraph(pages).Memory ?? throw new NotSupportedException(
-            "A single ONNX graph gives only the text scores. Pass a folder with encoder_model.onnx and decoder_model.onnx to read the encoder's output.");
-    }
+        DocumentTensorOps.StandardizePerImage(Engine, InPageColor(EnsureBatchDimension(rawImage))), Settings.MaxPatches, Settings.PatchSize);
 
     /// <summary>
     /// Rescales the page, up or down and keeping its aspect ratio, to the largest patch grid that fits in
@@ -542,129 +241,15 @@ public abstract partial class Pix2StructModelBase<T> : DocumentNeuralNetworkBase
             : ResizeBilinearAntialiased(image, targetHeight, targetWidth);
     }
 
-    /// <summary>
-    /// Resizes a [batch, channels, height, width] image as the reference processor does:
-    /// <c>torch.nn.functional.interpolate(mode="bilinear", align_corners=False, antialias=True)</c>.
-    /// </summary>
-    /// <remarks>
-    /// Without shrinking, the antialiased weights are plain bilinear ones, so the engine's interpolation runs. When either
-    /// axis shrinks, each axis is filtered separately by its weight matrix (two MatMuls); without the antialias filter a
-    /// downscaled page reads only the two source pixels nearest each output and aliases thin strokes away.
-    /// </remarks>
-    internal static Tensor<T> ResizeBilinearAntialiased(Tensor<T> image, int targetHeight, int targetWidth)
-    {
-        var engine = AiDotNet.Tensors.Engines.AiDotNetEngine.Current;
-        int height = image.Shape[2], width = image.Shape[3];
-        if (targetHeight >= height && targetWidth >= width)
-            return engine.Interpolate(image, new[] { targetHeight, targetWidth }, InterpolateMode.Bilinear, alignCorners: false);
-        return Resize(image, targetHeight, targetWidth, 1.0, x => x < 1.0 ? 1.0 - x : 0.0);
-    }
-
-    /// <summary>Resizes a [batch, channels, height, width] image as Pillow's bicubic filter does (a = -0.5, antialiased), without its
-    /// rounding to bytes.</summary>
-    internal static Tensor<T> ResizeBicubic(Tensor<T> image, int targetHeight, int targetWidth) =>
-        image.Shape[2] == targetHeight && image.Shape[3] == targetWidth ? image : Resize(image, targetHeight, targetWidth, 2.0,
-            x => x < 1.0 ? (((1.5 * x) - 2.5) * x * x) + 1.0 : x < 2.0 ? (((((x - 5.0) * x) + 8.0) * x) - 4.0) * -0.5 : 0.0);
-
-    // Each axis separately, with a filter given by its value at a distance and the distance from which it is zero.
-    private static Tensor<T> Resize(Tensor<T> image, int targetHeight, int targetWidth, double radius, Func<double, double> filter)
-    {
-        var engine = AiDotNet.Tensors.Engines.AiDotNetEngine.Current;
-        int batch = image.Shape[0], channels = image.Shape[1], height = image.Shape[2], width = image.Shape[3];
-        // Height: [B, C, H, W] -> [H, B*C*W], resampled along the first axis, and back.
-        var heightFirst = engine.Reshape(engine.TensorPermute(image, new[] { 2, 0, 1, 3 }),
-            new[] { height, batch * channels * width });
-        var rows = ResampleLeadingAxis(engine, heightFirst, targetHeight, height, radius, filter);
-        var x = engine.TensorPermute(engine.Reshape(rows, new[] { targetHeight, batch, channels, width }),
-            new[] { 1, 2, 0, 3 });
-
-        // Width: [B*C*H', W] -> [W, B*C*H'], resampled along the first axis, and back.
-        var flat = engine.Reshape(x, new[] { batch * channels * targetHeight, width });
-        var columns = engine.TensorTranspose(
-            ResampleLeadingAxis(engine, engine.TensorTranspose(flat), targetWidth, width, radius, filter));
-        return engine.Reshape(columns, new[] { batch, channels, targetHeight, targetWidth });
-    }
-
-    /// <summary>
-    /// Resamples the first axis of <paramref name="data"/> (<c>[inputs, M]</c> to <c>[outputs, M]</c>) with the antialiased
-    /// weights that PyTorch (ATen <c>_compute_indices_weights_aa</c>, align_corners = False) and Pillow share.
-    /// </summary>
-    /// <remarks>
-    /// scale = inputs / outputs; output i is centred on source coordinate scale·(i + 0.5); the filter reaches
-    /// radius times scale when shrinking and radius otherwise; taps are the source pixels whose centres fall within the support, each
-    /// weighted by the filter at (pixel centre − centre) / max(scale, 1), and normalised to sum to one. The weights are
-    /// built in double and rounded to T once. Each output reads only its own taps (bounded support, as ATen does): a
-    /// dense [outputs, inputs] weight matrix overflowed its length for a 65536-pixel axis and grew quadratically.
-    /// </remarks>
-    private static Tensor<T> ResampleLeadingAxis(AiDotNet.Tensors.Engines.IEngine engine, Tensor<T> data, int outputs, int inputs,
-        double radius, Func<double, double> filter)
-    {
-        double scale = inputs / (double)outputs;
-        double support = radius * Math.Max(scale, 1.0);
-        double inverseScale = scale >= 1.0 ? 1.0 / scale : 1.0;
-
-        int taps = 1;
-        for (int i = 0; i < outputs; i++)
-        {
-            double center = scale * (i + 0.5);
-            int first = Math.Max((int)(center - support + 0.5), 0);
-            int end = Math.Min((int)(center + support + 0.5), inputs);
-            taps = Math.Max(taps, end - first);
-        }
-
-        long slots = (long)outputs * taps;
-        long gathered = slots * data.Shape[1];
-        if (slots > int.MaxValue || gathered > int.MaxValue)
-            throw new ArgumentException(
-                $"Resampling an axis of {inputs} to {outputs} pixels needs {gathered} gathered values, more than one tensor holds.");
-
-        var indices = new int[slots];
-        var weights = new double[slots];
-        for (int i = 0; i < outputs; i++)
-        {
-            double center = scale * (i + 0.5);
-            int first = Math.Max((int)(center - support + 0.5), 0);
-            int end = Math.Min((int)(center + support + 0.5), inputs);
-            double total = 0.0;
-            int slot = i * taps;
-            for (int j = first; j < end; j++)
-            {
-                double distance = Math.Abs((j - center + 0.5) * inverseScale);
-                double w = filter(distance);
-                indices[slot + j - first] = j;
-                weights[slot + j - first] = w;
-                total += w;
-            }
-
-            // Unused taps point at a valid row with weight zero. A zero total means the row covers no
-            // input; it stays zero.
-            for (int k = end - first; k < taps; k++)
-                indices[slot + k] = Math.Min(Math.Max(first, 0), inputs - 1);
-            if (total > 0.0)
-            {
-                for (int k = 0; k < end - first; k++)
-                    weights[slot + k] /= total;
-            }
-        }
-
-        int width = data.Shape[1];
-        var picked = engine.Reshape(
-            engine.TensorIndexSelect(data, new Tensor<int>(indices, new[] { (int)slots }), 0),
-            new[] { outputs, taps, width });
-        var tapWeights = engine.TensorBroadcastTo(
-            new Tensor<double>(weights, new[] { outputs, taps, 1 }).Cast<T>(), new[] { outputs, taps, width });
-        return engine.ReduceSum(engine.TensorMultiply(picked, tapWeights), new[] { 1 }, keepDims: false);
-    }
-
     #endregion
 
     #region ONNX
 
-    private sealed record GraphPage(Tensor<T> Patches, Tensor<T> Mask, Tensor<T>? Memory);
+    private sealed record GraphPage(Tensor<T> Patches, Tensor<T> Mask);
 
     // The published graphs read each patch as its row, its column and its pixels in the order row, column, channel, padded with
     // zeros to the patch budget; the mask is 1 for real patches.
-    private GraphPage EncodeForGraph(Tensor<T> pages)
+    private GraphPage PatchesForGraph(Tensor<T> pages)
     {
         int size = Settings.PatchSize, batch = pages.Shape[0], channels = pages.Shape[1], rows = pages.Shape[2] / size, columns = pages.Shape[3] / size;
         int count = rows * columns, pixels = size * size * channels, budget = Math.Max(count, Settings.MaxPatches);
@@ -681,41 +266,42 @@ public abstract partial class Pix2StructModelBase<T> : DocumentNeuralNetworkBase
             patches = Engine.TensorConcatenate(new[] { patches, new Tensor<T>(new[] { batch, budget - count, pixels + 2 }) }, 1);
             mask = Engine.TensorConcatenate(new[] { mask, new Tensor<T>(new[] { batch, budget - count }) }, 1);
         }
-        return new GraphPage(patches, mask, OnnxEncoder is null ? null : Run(OnnxEncoder, "last_hidden_state", patches, mask, null, null));
+        return new GraphPage(patches, mask);
     }
 
-    private Tensor<T> GraphScores(GraphPage page, Tensor<T> tokens) => Run(
-        OnnxDecoder ?? OnnxModel ?? throw new InvalidOperationException("No ONNX graph is loaded."), "logits", page.Patches, page.Mask, page.Memory, tokens);
-
-    private static Tensor<T> Run(OnnxModel<T> graph, string output, Tensor<T> patches, Tensor<T> mask, Tensor<T>? memory, Tensor<T>? tokens)
+    private protected override Tensor<T> EncodeWithGraph(OnnxModel<T> encoder, Tensor<T> pages)
     {
-        var inputs = new Dictionary<string, Tensor<T>>();
-        foreach (var input in graph.Metadata.Inputs)
-        {
-            inputs[input.Name] = input.Name switch
-            {
-                "flattened_patches" => patches,
-                "attention_mask" or "encoder_attention_mask" => mask,
-                "encoder_hidden_states" when memory is not null => memory,
-                "decoder_input_ids" or "input_ids" when tokens is not null => tokens,
-                "decoder_attention_mask" when tokens is not null => Tensor<T>.CreateDefault(tokens.Shape.ToArray(), MathHelper.GetNumericOperations<T>().One),
-                _ => throw new NotSupportedException($"The ONNX graph asks for the input '{input.Name}', which a Pix2Struct export does not have."),
-            };
-        }
-        var outputs = graph.Run(inputs);
-        return outputs.TryGetValue(output, out var named) ? named : outputs.Values.First();
+        var page = PatchesForGraph(pages);
+        return Run(encoder, "last_hidden_state", name => Feed(page, null, null, name));
     }
+
+    private protected override Func<Tensor<T>, Tensor<T>> OpenGraph(Tensor<T> pages)
+    {
+        var page = PatchesForGraph(pages);
+        var memory = OnnxEncoder is null ? null : Run(OnnxEncoder, "last_hidden_state", name => Feed(page, null, null, name));
+        return tokens => Run(TextGraph, "logits", name => Feed(page, memory, tokens, name));
+    }
+
+    private static Tensor<T>? Feed(GraphPage page, Tensor<T>? memory, Tensor<T>? tokens, string name) => name switch
+    {
+        "flattened_patches" => page.Patches,
+        "attention_mask" or "encoder_attention_mask" => page.Mask,
+        "encoder_hidden_states" => memory,
+        "decoder_input_ids" or "input_ids" => tokens,
+        "decoder_attention_mask" when tokens is not null => OnesLike(tokens),
+        _ => null,
+    };
 
     #endregion
 
     #region Description
 
     /// <inheritdoc/>
-    public string GetModelSummary()
+    public override string GetModelSummary()
     {
         var o = Settings;
         return string.Join(Environment.NewLine,
-            $"{GetType().Name.Split('`')[0]} ({(RunsLayers ? "native" : "ONNX")})",
+            $"{ModelName} ({(RunsLayers ? "native" : "ONNX")})",
             $"Encoder: {o.NumEncoderLayers} layers over up to {o.MaxPatches} patches of {o.PatchSize} x {o.PatchSize} pixels",
             $"Decoder: {o.NumDecoderLayers} layers, up to {MaxSequenceLength} of {o.VocabSize} word pieces",
             $"Hidden width {o.HiddenDim}, feed-forward width {o.FeedForwardDim}, {o.NumHeads} heads of {o.KeyValueDim}");
@@ -739,7 +325,7 @@ public abstract partial class Pix2StructModelBase<T> : DocumentNeuralNetworkBase
             { "vocab_size", Settings.VocabSize },
             { "use_native_mode", RunsLayers },
         },
-        ModelDataProvider = () => RunsLayers && !_layersBuilt ? Array.Empty<byte>() : SafeSerialize(),
+        ModelDataProvider = SaveBuiltModel,
     };
 
     #endregion

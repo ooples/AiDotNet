@@ -35,6 +35,22 @@ internal static class TextEncoderMath<T>
         return engine.Reshape(engine.TensorPermute(context, new[] { 0, 2, 1, 3 }), new[] { batch * length, heads * headWidth });
     }
 
+    /// <summary>Projections <c>[batch · length, heads · headWidth]</c> as <c>[batch, heads, length, headWidth]</c>.</summary>
+    public static Tensor<T> SplitHeads(IEngine engine, Tensor<T> x, int batch, int heads) => engine.TensorPermute(
+        engine.Reshape(x, new[] { batch, x.Shape[0] / batch, heads, x.Shape[1] / heads }), new[] { 0, 2, 1, 3 });
+
+    /// <summary><c>dropout(softmax(scale · q kᵀ + bias)) v</c> of queries <c>[batch, heads, length, headWidth]</c> over a memory
+    /// of any length. Returns <c>[batch · length, heads · headWidth]</c>.</summary>
+    public static Tensor<T> AttendTo(IEngine engine, Tensor<T> query, AttentionMemory<T> memory, double scale, Tensor<T>? bias, double dropout, Random random)
+    {
+        if (scale != 1.0) query = engine.TensorMultiplyScalar(query, NumOps.FromDouble(scale));
+        var scores = engine.TensorMatMul(query, engine.TensorPermute(memory.Key, new[] { 0, 1, 3, 2 }));
+        if (bias is not null) scores = engine.TensorAdd(BoundMaskedLogits(engine, scores), bias);
+        var context = engine.TensorMatMul(Dropout(engine, engine.TensorSoftmax(scores, axis: 3), dropout, random), memory.Value);
+        return engine.Reshape(engine.TensorPermute(context, new[] { 0, 2, 1, 3 }),
+            new[] { query.Shape[0] * query.Shape[2], query.Shape[1] * query.Shape[3] });
+    }
+
     /// <summary>Inverted dropout; a rate of zero returns <paramref name="x"/>.</summary>
     public static Tensor<T> Dropout(IEngine engine, Tensor<T> x, double rate, Random random) => rate <= 0.0
         ? x

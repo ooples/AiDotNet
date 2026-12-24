@@ -32,7 +32,7 @@ namespace AiDotNet.NeuralNetworks.Layers;
 [TensorLayout(TensorAxis.Batch, TensorAxis.Channels, TensorAxis.Height, TensorAxis.Width, Direction = TensorLayoutDirection.Input)]
 [TensorLayout(TensorAxis.Batch, TensorAxis.Time, TensorAxis.Features, Direction = TensorLayoutDirection.Output)]
 [AutoParameters]
-internal sealed partial class Pix2StructTransformerLayer<T> : LayerBase<T>, IShapeContract
+internal sealed partial class Pix2StructTransformerLayer<T> : LayerBase<T>, IShapeContract, IPageToTextNetwork<T>
 {
     private readonly int _channels;
     private readonly int _patchSize;
@@ -64,25 +64,6 @@ internal sealed partial class Pix2StructTransformerLayer<T> : LayerBase<T>, ISha
     private sealed record Attention(RMSNormalizationLayer<T> Norm, DenseLayer<T> Query, DenseLayer<T> Key, DenseLayer<T> Value, DenseLayer<T> Output);
 
     private sealed record Block(Attention Self, Attention? Cross, RMSNormalizationLayer<T> Norm, DenseLayer<T> Gate, DenseLayer<T> Linear, DenseLayer<T> Output);
-
-    /// <summary>What attention reads from: keys and values <c>[B, heads, positions, width]</c>.</summary>
-    internal sealed record Memory(Tensor<T> Key, Tensor<T> Value);
-
-    /// <summary>What the decoder keeps between generated tokens, so each step computes only the new position.</summary>
-    internal sealed class DecoderState
-    {
-        /// <summary>Pages being written about.</summary>
-        internal int Batch { get; init; }
-
-        /// <summary>Tokens read so far.</summary>
-        internal int Length { get; set; }
-
-        /// <summary>Per block, the page.</summary>
-        internal Memory[] Page { get; init; } = Array.Empty<Memory>();
-
-        /// <summary>Per block, the tokens read so far.</summary>
-        internal Memory?[] Text { get; init; } = Array.Empty<Memory?>();
-    }
 
     /// <summary>Builds the network with the official starting weights.</summary>
     /// <param name="channels">Image channels.</param>
@@ -186,8 +167,8 @@ internal sealed partial class Pix2StructTransformerLayer<T> : LayerBase<T>, ISha
     /// <inheritdoc />
     public override bool SupportsTraining => true;
 
-    /// <summary>Word pieces the decoder knows.</summary>
-    internal int VocabularySize => _vocabularySize;
+    /// <inheritdoc />
+    public int VocabularySize => _vocabularySize;
 
     /// <inheritdoc />
     protected override void OnRandomSeedAssigned() => PropagateSeedToSubLayers();
@@ -215,13 +196,13 @@ internal sealed partial class Pix2StructTransformerLayer<T> : LayerBase<T>, ISha
         if (input.Rank is not (3 or 4))
             throw new ArgumentException($"Expected a page image [C, H, W] or [B, C, H, W]; got rank {input.Rank}.", nameof(input));
         var pages = input.Rank == 4 ? input : Engine.Reshape(input, new[] { 1, input.Shape[0], input.Shape[1], input.Shape[2] });
-        var scores = Decode(new Tensor<T>(new[] { pages.Shape[0], 1 }), Encode(pages));
+        var scores = this.Decode(new Tensor<T>(new[] { pages.Shape[0], 1 }), Encode(pages));
         return input.Rank == 4 ? scores : Engine.Reshape(scores, new[] { 1, _vocabularySize });
     }
 
     /// <summary>The encoder's output <c>[B, patches, hidden]</c> for page images <c>[B, C, H, W]</c> whose sides are whole
     /// patches.</summary>
-    internal Tensor<T> Encode(Tensor<T> pages)
+    public Tensor<T> Encode(Tensor<T> pages)
     {
         int batch = pages.Shape[0], rows = pages.Shape[2] / _patchSize, columns = pages.Shape[3] / _patchSize;
         if (pages.Shape[1] != _channels || rows == 0 || columns == 0 || pages.Shape[2] % _patchSize != 0 || pages.Shape[3] % _patchSize != 0)
@@ -246,79 +227,58 @@ internal sealed partial class Pix2StructTransformerLayer<T> : LayerBase<T>, ISha
         foreach (var block in _encoder)
         {
             var normed = block.Self.Norm.Forward(x);
-            var patches = new Memory(Heads(block.Self.Key.Forward(normed), batch),
-                Heads(block.Self.Value.Forward(normed), batch));
+            var patches = new AttentionMemory<T>(Heads(block.Self.Key.Forward(normed), batch), Heads(block.Self.Value.Forward(normed), batch));
             x = Engine.TensorAdd(x, Drop(Attend(block.Self, normed, patches, batch, null)));
             x = Engine.TensorAdd(x, Drop(FeedForward(block, x)));
         }
         return Engine.Reshape(Drop(_encoderNorm.Forward(x)), new[] { batch, count, _hidden });
     }
 
-    /// <summary>The scores <c>[B, L, vocabulary]</c> of the token after each of the given ones <c>[B, L]</c>.</summary>
-    internal Tensor<T> Decode(Tensor<T> tokens, Tensor<T> page) => Step(tokens, StartDecoding(page));
-
-    /// <summary>Prepares the decoder to write about encoded pages <c>[B, patches, hidden]</c>.</summary>
-    internal DecoderState StartDecoding(Tensor<T> page)
+    /// <inheritdoc />
+    public PageDecoderState<T> StartDecoding(Tensor<T> page)
     {
         int batch = page.Shape[0];
         var flat = Engine.Reshape(page, new[] { batch * page.Shape[1], _hidden });
-        return new DecoderState
+        return new PageDecoderState<T>
         {
             Batch = batch,
-            Text = new Memory?[_decoderLayers],
+            Text = new AttentionMemory<T>?[_decoderLayers],
             Page = _decoder.Select(block =>
             {
-                var cross = block.Cross ?? throw new InvalidOperationException("A decoder block attends to the page.");
-                return new Memory(Heads(cross.Key.Forward(flat), batch),
-                    Heads(cross.Value.Forward(flat), batch));
+                var cross = Cross(block);
+                return new AttentionMemory<T>(Heads(cross.Key.Forward(flat), batch), Heads(cross.Value.Forward(flat), batch));
             }).ToArray(),
         };
     }
 
-    /// <summary>Reads tokens <c>[B, L]</c> (one at a time after the first call) and scores the token after each.</summary>
-    internal Tensor<T> Step(Tensor<T> tokens, DecoderState state)
+    /// <inheritdoc />
+    public Tensor<T> Step(Tensor<T> tokens, PageDecoderState<T> state)
     {
-        if (tokens.Rank != 2 || tokens.Shape[0] != state.Batch || tokens.Shape[1] == 0)
-            throw new ArgumentException($"Expected token ids [{state.Batch}, L]; got [{string.Join(", ", tokens.Shape.ToArray())}].", nameof(tokens));
-        int batch = state.Batch, length = tokens.Shape[1], read = state.Length;
-        if (read > 0 && length != 1) throw new ArgumentException("After the first call the decoder reads one token at a time.", nameof(tokens));
-
+        int batch = state.Batch, length = state.Accept(tokens);
         var x = Drop(TextEncoderMath<T>.Lookup(Engine, _tokens, tokens));   // [B·L, hidden]
-        var bias = RelativeBias(read, length);
+        var bias = RelativeBias(state.Length, length);
         for (int i = 0; i < _decoderLayers; i++)
         {
             var block = _decoder[i];
-            var cross = block.Cross ?? throw new InvalidOperationException("A decoder block attends to the page.");
+            var cross = Cross(block);
             var normed = block.Self.Norm.Forward(x);
-            var key = Heads(block.Self.Key.Forward(normed), batch);
-            var value = Heads(block.Self.Value.Forward(normed), batch);
-            if (state.Text[i] is { } before)
-            {
-                key = Engine.TensorConcatenate(new[] { before.Key, key }, 2);
-                value = Engine.TensorConcatenate(new[] { before.Value, value }, 2);
-            }
-            var text = new Memory(key, value);
-            state.Text[i] = text;
+            var text = state.Extend(Engine, i, Heads(block.Self.Key.Forward(normed), batch), Heads(block.Self.Value.Forward(normed), batch));
             x = Engine.TensorAdd(x, Drop(Attend(block.Self, normed, text, batch, bias)));
             x = Engine.TensorAdd(x, Drop(Attend(cross, cross.Norm.Forward(x), state.Page[i], batch, null)));
             x = Engine.TensorAdd(x, Drop(FeedForward(block, x)));
         }
-        state.Length = read + length;
+        state.Length += length;
         return Engine.Reshape(_head.Forward(Drop(_decoderNorm.Forward(x))), new[] { batch, length, _vocabularySize });
     }
 
-    private Tensor<T> Heads(Tensor<T> x, int batch) => Engine.TensorPermute(
-        Engine.Reshape(x, new[] { batch, x.Shape[0] / batch, _heads, _headWidth }), new[] { 0, 2, 1, 3 });
+    private static Attention Cross(Block block) => block.Cross ?? throw new InvalidOperationException("A decoder block attends to the page.");
 
-    // softmax(q kᵀ + bias) v. T5 has no 1/sqrt(width) here: the starting weights of the queries carry it.
-    private Tensor<T> Attend(Attention attention, Tensor<T> normed, Memory memory, int batch, Tensor<T>? bias)
-    {
-        var query = Heads(attention.Query.Forward(normed), batch);
-        var scores = Engine.TensorMatMul(query, Engine.TensorPermute(memory.Key, new[] { 0, 1, 3, 2 }));
-        if (bias is not null) scores = Engine.TensorAdd(TextEncoderMath<T>.BoundMaskedLogits(Engine, scores), bias);
-        var context = Engine.TensorMatMul(Drop(Engine.TensorSoftmax(scores, axis: 3)), memory.Value);
-        return attention.Output.Forward(Engine.Reshape(Engine.TensorPermute(context, new[] { 0, 2, 1, 3 }), new[] { normed.Shape[0], _heads * _headWidth }));
-    }
+    private Tensor<T> Heads(Tensor<T> x, int batch) => TextEncoderMath<T>.SplitHeads(Engine, x, batch, _heads);
+
+    // T5 has no 1/sqrt(width) here: the starting weights of the queries carry it.
+    private Tensor<T> Attend(Attention attention, Tensor<T> normed, AttentionMemory<T> memory, int batch, Tensor<T>? bias) =>
+        attention.Output.Forward(TextEncoderMath<T>.AttendTo(Engine, Heads(attention.Query.Forward(normed), batch), memory, 1.0, bias,
+            IsTrainingMode ? _dropout : 0.0, Random));
 
     private Tensor<T> FeedForward(Block block, Tensor<T> x)
     {
@@ -346,7 +306,7 @@ internal sealed partial class Pix2StructTransformerLayer<T> : LayerBase<T>, ISha
 
     /// <summary>Loads a published network; <paramref name="source"/> holds its tensors under the names of Hugging Face's
     /// <c>Pix2StructForConditionalGeneration</c>.</summary>
-    internal void LoadTorchWeights(TorchTensorSource source)
+    public void LoadTorchWeights(TorchTensorSource source)
     {
         TextEncoderMath<T>.LoadLinear(Engine, _patches, _channels * _patchSize * _patchSize, _hidden, source, "encoder.embeddings.patch_projection");
         TextEncoderMath<T>.LoadTable(Engine, _rows, _positions, _hidden, source, "encoder.embeddings.row_embedder.weight");
@@ -364,7 +324,7 @@ internal sealed partial class Pix2StructTransformerLayer<T> : LayerBase<T>, ISha
         for (int i = 0; i < _decoderLayers; i++)
         {
             string name = $"decoder.layer.{i}";
-            var cross = _decoder[i].Cross ?? throw new InvalidOperationException("A decoder block attends to the page.");
+            var cross = Cross(_decoder[i]);
             Load(_decoder[i].Self, $"{name}.self_attention.attention", $"{name}.self_attention.layer_norm");
             Load(cross, $"{name}.encoder_decoder_attention.attention", $"{name}.encoder_decoder_attention.layer_norm");
             LoadFeedForward(_decoder[i], $"{name}.mlp.DenseReluDense", $"{name}.mlp.layer_norm");

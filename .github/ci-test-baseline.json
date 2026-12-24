@@ -513,12 +513,6 @@
                          "identity":  "AiDotNet.Tests.ModelFamilyTests.Generated.NeuralVaRTests::AiDotNet.Tests.ModelFamilyTests.Generated.NeuralVaRTests.Training_ShouldReduceLoss"
                      },
                      {
-                         "identity":  "AiDotNet.Tests.ModelFamilyTests.Generated.NougatTests::AiDotNet.Tests.ModelFamilyTests.Generated.NougatTests.Clone_AfterTraining_ShouldPreserveLearnedWeights"
-                     },
-                     {
-                         "identity":  "AiDotNet.Tests.ModelFamilyTests.Generated.NougatTests::AiDotNet.Tests.ModelFamilyTests.Generated.NougatTests.Clone_ShouldProduceIdenticalOutput"
-                     },
-                     {
                          "identity":  "AiDotNet.Tests.ModelFamilyTests.Generated.PANNsTests::AiDotNet.Tests.ModelFamilyTests.Generated.PANNsTests.LossStrictlyDecreasesOnMemorizationTask"
                      },
                      {

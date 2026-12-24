@@ -8869,22 +8869,16 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                      && typeName.StartsWith(
                          "AiDotNet.Document.PixelToSequence.", System.StringComparison.Ordinal))
             {
-                // Donut (Kim et al. 2022) keeps its paper defaults in production: a 1920x2560 page through a
-                // Swin-B encoder (embed 128, depths 2/2/14/2, window 10) and a 4-layer, 1024-wide BART decoder.
-                // One training step at that scale takes seconds, so this fixture runs the same four-stage Swin
-                // encoder (patch embedding, shifted-window blocks, patch merging) and cross-attending decoder
-                // with narrow widths. A 32x32 page with patch 4 gives 8x8 tokens, halved per stage to 1x1.
-                // The encoder ends at 16 * 8 = 128 wide, the decoder's width, so no bridge layer is needed.
-                // Until the VisionLanguage.Document template copy was deleted, this model was excluded from
-                // generation by name, and only that copy had a hand-written scaffold.
+                // Donut (Kim et al. 2022) reads pages of 2560 x 1920 pixels with a Swin-B; this is the same network small
+                // enough for the generated training tests: three stages over 8 x 8 patches, and a decoder of another width.
                 constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
                     "inputType: AiDotNet.Enums.InputType.ThreeDimensional, " +
-                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.SequenceToSequence, " +
+                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.MultiClassClassification, " +
                     "inputHeight: 32, inputWidth: 32, inputDepth: 3, outputSize: 64), " +
-                    "new AiDotNet.Document.Options.DonutOptions { ImageHeight = 32, ImageWidth = 32, " +
-                    "MaxGenerationLength = 8, EmbedDim = 16, WindowSize = 2, PatchSize = 4, DecoderHiddenDim = 128, " +
-                    "NumDecoderLayers = 1, DecoderHeads = 4, VocabSize = 64 }, " +
-                    "tokenizer: null, depths: new[] { 2, 2, 2, 2 }, numHeads: new[] { 1, 2, 4, 8 })";
+                    "options: new AiDotNet.Document.Options.DonutOptions { ImageHeight = 32, ImageWidth = 32, " +
+                    "EmbedDim = 16, EncoderDepths = new[] { 2, 2, 2 }, EncoderHeads = new[] { 1, 2, 4 }, WindowSize = 2, " +
+                    "HiddenDim = 32, FeedForwardDim = 64, NumDecoderLayers = 1, NumHeads = 4, VocabSize = 64, MaxSequenceLength = 8, " +
+                    "DropoutRate = 0.0, DropPathRate = 0.0, RandomPadding = false, WarmupSteps = 0 })";
             }
             else if (model.ClassName == "MATCHA" && model.TypeParameterCount == 1
                      && typeName.StartsWith(
@@ -13358,24 +13352,16 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                      && typeName.StartsWith(
                          "AiDotNet.Document.PixelToSequence.", System.StringComparison.Ordinal))
             {
-                // At full paper scale (896px, hiddenDim 1024, 12 encoder + 10 decoder layers, vocab
-                // 50,000) this is 423,315,280 parameters in a CI fixture: every training invariant
-                // blew the 120 s gate, and the flat parameter vector it produced ("Vector lengths must
-                // match. Got 423315280 and 238653352") is a second, separate consequence of that scale.
-                //
-                // Reduced to smoke scale the same way its siblings are, preserving the architecture
-                // that matters: patch embedding -> residual ViT/Swin encoder -> cross-attending
-                // decoder, all still exercised, just narrow and shallow. imageSize 128 matches the
-                // generic vision spatial size this model's fixture already emits, and patchSize 16
-                // keeps an 8x8 = 64-token sequence. numHeads 4 against hiddenDim 128 gives a 32-d
-                // head, so the divisibility contract the encoder enforces stays satisfied.
-                // Production defaults on the constructor are untouched.
+                // Nougat (Blecher et al. 2023) is Donut's network with 10 decoder layers of width 1024; this is the same
+                // network small enough for the generated training tests, with a decoder as wide as the encoder's end.
                 constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
                     "inputType: AiDotNet.Enums.InputType.ThreeDimensional, " +
-                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
-                    "inputHeight: 128, inputWidth: 128, inputDepth: 3, outputSize: 4), " +
-                    "tokenizer: null, " +
-                    "options: new AiDotNet.Document.Options.NougatOptions { ImageSize = 128, PatchSize = 16, MaxSequenceLength = 32, HiddenDim = 128, NumEncoderLayers = 2, NumDecoderLayers = 2, NumHeads = 4, VocabSize = 64 }" + ")";
+                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.MultiClassClassification, " +
+                    "inputHeight: 32, inputWidth: 32, inputDepth: 3, outputSize: 64), " +
+                    "options: new AiDotNet.Document.Options.NougatOptions { ImageHeight = 32, ImageWidth = 32, " +
+                    "EmbedDim = 16, EncoderDepths = new[] { 2, 2, 2 }, EncoderHeads = new[] { 1, 2, 4 }, WindowSize = 2, " +
+                    "HiddenDim = 64, FeedForwardDim = 64, NumDecoderLayers = 1, NumHeads = 4, VocabSize = 64, MaxSequenceLength = 8, " +
+                    "DropoutRate = 0.0, DropPathRate = 0.0, RandomPadding = false })";
             }
             else if (model.ClassName == "GOTOCR2" && model.TypeParameterCount == 1
                      && typeName.StartsWith("AiDotNet.VisionLanguage.Document.", System.StringComparison.Ordinal))
@@ -15933,12 +15919,11 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             // does not apply.
             sb.AppendLine("    protected override bool ScaledInputInvariantApplicable => false;");
         }
-        else if (model.ClassName == "Donut"
+        else if (model.ClassName is "Donut" or "Nougat"
                  && typeName.StartsWith(
                      "AiDotNet.Document.PixelToSequence.", System.StringComparison.Ordinal))
         {
-            // One RGB page in; VisionEncoderDecoderLayer emits the decoder's first step from BOS, so the output
-            // is [batch, 1, vocab] over the fixture's 64-token vocabulary.
+            // The scores of the first word piece, over the fixture's 64.
             sb.AppendLine("    protected override int[] InputShape => new[] { 3, 32, 32 };");
             sb.AppendLine("    protected override int[] OutputShape => new[] { 1, 1, 64 };");
         }
