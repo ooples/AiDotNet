@@ -172,7 +172,7 @@ public partial class LogNormalAFT<T> : SurvivalModelBase<T>
         {
             var z = StandardizedLogTimes(engine.TensorLog(TrainedEventTimes.AsTensor()),
                 Tensor<T>.CreateDefault(new[] { TrainedEventTimes.Length }, Intercept));
-            BaselineSurvivalFunction = NormalUpperTail(z).Survival.ToVector();
+            BaselineSurvivalFunction = NormalUpperTail(z).ToVector();
         }
     }
 
@@ -186,28 +186,19 @@ public partial class LogNormalAFT<T> : SurvivalModelBase<T>
     }
 
     /// <summary>
-    /// Evaluates the standard normal upper tail 1 - Phi(z), its log, and the inverse Mills ratio
-    /// phi(z) / (1 - Phi(z)).
+    /// Evaluates the standard normal upper tail directly to avoid cancellation at large positive z.
     /// </summary>
     /// <remarks>
-    /// Uses the Abramowitz and Stegun 7.1.26 form erfc(x) = P(t) exp(-x^2) directly for z &gt;= 0 rather
-    /// than 1 - Phi(z): the subtraction cancels to 0 once z passes about 8 in double, after which the
-    /// clamped survival made the inverse Mills ratio (and every gradient) explode. On the upper side
-    /// the log and the ratio are formed analytically, so neither underflows.
+    /// Only the training likelihood needs log survival and the inverse Mills ratio. Computing
+    /// erfcx here can overflow decimal for early times even when survival rounds to one.
     /// </remarks>
-    private static (Tensor<T> Survival, Tensor<T> LogSurvival, Tensor<T> MillsRatio) NormalUpperTail(Tensor<T> z)
+    private static Tensor<T> NormalUpperTail(Tensor<T> z)
     {
         var numOps = MathHelper.GetNumericOperations<T>();
         var engine = AiDotNetEngine.Current;
 
-        // Q(z) = erfc(z / sqrt(2)) / 2, log Q(z) = log Phi(-z) and phi(z) / Q(z) = sqrt(2 / pi) / erfcx(z / sqrt(2)).
-        // The logarithm and the ratio never form Q itself, so they stay exact where it underflows.
         var x = engine.TensorMultiplyScalar(z, numOps.FromDouble(1.0 / Math.Sqrt(2)));
-        var survival = engine.TensorMultiplyScalar(engine.TensorErfc(x), numOps.FromDouble(0.5));
-        var logSurvival = engine.TensorLogNdtr(engine.TensorNegate(z));
-        var millsRatio = engine.TensorMultiplyScalar(
-            engine.TensorReciprocal(engine.TensorErfcx(x)), numOps.FromDouble(Math.Sqrt(2.0 / Math.PI)));
-        return (survival, logSurvival, millsRatio);
+        return engine.TensorMultiplyScalar(engine.TensorErfc(x), numOps.FromDouble(0.5));
     }
 
     /// <summary>
@@ -246,7 +237,7 @@ public partial class LogNormalAFT<T> : SurvivalModelBase<T>
             .Reshape(new[] { 1, times.Length });
         var z = StandardizedLogTimes(engine.TensorBroadcastTo(logTimes, grid), engine.TensorBroadcastTo(mu, grid));
 
-        return NormalUpperTail(z).Survival.ToMatrix();
+        return NormalUpperTail(z).ToMatrix();
     }
 
     /// <summary>
@@ -278,7 +269,7 @@ public partial class LogNormalAFT<T> : SurvivalModelBase<T>
         var logTimes = engine.TensorLog(engine.TensorClampMin(times.AsTensor(), NumOps.FromDouble(1e-10)));
         var z = StandardizedLogTimes(logTimes, Tensor<T>.CreateDefault(new[] { times.Length }, Intercept));
 
-        return NormalUpperTail(z).Survival.ToVector();
+        return NormalUpperTail(z).ToVector();
     }
 
     /// <summary>
