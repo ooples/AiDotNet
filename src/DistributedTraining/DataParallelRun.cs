@@ -23,7 +23,7 @@ namespace AiDotNet.DistributedTraining;
 /// holds the whole optimizer state.
 /// </para>
 /// <para>
-/// Batch normalization takes its statistics from each process's own rows, as in other data-parallel training, so such a
+/// Unless <c>SyncBatchNorm</c> is on, batch normalization takes its statistics from each process's own rows, so such a
 /// network differs from one trained in one process. Every evaluation uses process 0's running statistics.
 /// </para>
 /// <para><b>For Beginners:</b> Several processes read the same book, each takes some of the pages, and they agree on a
@@ -207,6 +207,13 @@ internal sealed class DataParallelRun<T, TInput, TOutput> : IDisposable
         int rows = InputHelper<T, TInput>.GetBatchSize(batchInput);
         int[] share = ShareOf(rows);
         var network = model as NeuralNetworkBase<T>;
+        if (network is not null && WorldSize > 1 && _coordinator.SyncBatchNorm)
+        {
+            throw new NotSupportedException(
+                "This optimizer computes the gradient outside the network's own training step, which does not support " +
+                "SyncBatchNorm on several processes yet. Turn SyncBatchNorm off, or use an optimizer such as Adam.");
+        }
+
         if (network is not null && batchInput is Tensor<T> wholeInput && batchTarget is Tensor<T> wholeTarget)
             RequireStandardStep(network, wholeInput, wholeTarget);
         double weight = 0.0;

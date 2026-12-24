@@ -860,7 +860,7 @@ public interface IAiModelBuilder<T, TInput, TOutput>
     /// <para>
     /// With in-memory data, <c>BatchSize</c> counts rows per process. N processes normally match one process with
     /// a batch N times as large. Batch normalization uses local statistics on each process, so its results can differ
-    /// from the combined batch. If every process loads the same rows in the same order, each trains on its share.
+    /// from the combined batch, unless <c>SyncBatchNorm</c> is on in the sharding configuration. If every process loads the same rows in the same order, each trains on its share.
     /// If every process loads different rows, they are joined first and every process holds all the rows. Any
     /// mixture is an error. Use a streaming loader for data that must stay apart.
     /// </para>
