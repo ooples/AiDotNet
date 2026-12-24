@@ -56,6 +56,22 @@ public class SavedDiffusionModelTests
 
     [Theory]
     [MemberData(nameof(Families))]
+    public void FilesOfTheReleasedVersion_LoadWithTheSchedulerTheyWereSavedWith(string family)
+    {
+        var source = WithNonzeroWeights(Create(family, scheduler: DefaultSchedulerOfTheReleasedVersion(family)));
+        var x = Latents(family);
+        var expected = source.Predict(x).ToArray();
+
+        var target = Create(family, seed: 2);
+        Assert.NotEqual(expected, target.Predict(x).ToArray());
+        target.LoadState(new MemoryStream(InReleasedLayout(source)));
+        Assert.Null(target.UsedSeed); // The version 1 header did not record a seed.
+        Assert.Equal(source.GetParameterChunks().Select(c => c.ToArray()), target.GetParameterChunks().Select(c => c.ToArray()));
+        Assert.Equal(expected, target.Predict(x).ToArray());
+    }
+
+    [Theory]
+    [MemberData(nameof(Families))]
     public void WeightsInTheReleasedLayout_StillLoad(string family)
     {
         var source = WithNonzeroWeights(Create(family));
@@ -64,7 +80,7 @@ public class SavedDiffusionModelTests
 
         var target = Create(family, seed: 2);
         Assert.NotEqual(expected, target.Predict(x).ToArray());
-        target.LoadState(new MemoryStream(InReleasedLayout(source)));
+        target.LoadState(new MemoryStream(WithReleasedWeightEncoding(source)));
         Assert.Equal(source.UsedSeed, target.UsedSeed);
         Assert.Equal(source.GetParameterChunks().Select(c => c.ToArray()), target.GetParameterChunks().Select(c => c.ToArray()));
         Assert.Equal(expected, target.Predict(x).ToArray());
@@ -104,7 +120,7 @@ public class SavedDiffusionModelTests
     [Fact]
     public void WeightsOfAnotherNetwork_AreRefusedWithWhatToDo()
     {
-        var state = InReleasedLayout(Create("flagdit"));
+        var state = WithReleasedWeightEncoding(Create("flagdit"));
         var other = Create("flagdit", hiddenSize: 64);
 
         var error = Assert.Throws<InvalidOperationException>(() => other.LoadState(new MemoryStream(state)));
@@ -115,19 +131,29 @@ public class SavedDiffusionModelTests
     [Fact]
     public void AnotherScheduler_IsRefusedWithWhatToDo()
     {
-        // Up to 0.237.0 rectified-flow models sampled with Stable Diffusion 1.5's DDIM schedule by default.
-        var former = WithNonzeroWeights(
+        // A non-default scheduler supplied by the caller is never safe to silently override.
+        using var former = WithNonzeroWeights(
             Create("flagdit", scheduler: new DDIMScheduler<float>(SchedulerConfig<float>.CreateStableDiffusion())));
-        var state = InReleasedLayout(former);
+        using var today = new MemoryStream();
+        former.SaveState(today);
 
-        var error = Assert.Throws<InvalidOperationException>(() => Create("flagdit").LoadState(new MemoryStream(state)));
-        Assert.Contains("Pass the checkpoint's scheduler", error.Message);
-        Assert.Contains("model's constructor through its scheduler argument", error.Message);
+        foreach (var (state, advice, seed) in new[]
+                 {
+                     (InReleasedLayout(former), "Pass that scheduler to the model's constructor", (int?)null),
+                     (WithReleasedWeightEncoding(former), "Pass the checkpoint's scheduler ('ddim'", former.UsedSeed),
+                     (today.ToArray(), "Pass the checkpoint's scheduler ('ddim'", former.UsedSeed),
+                 })
+        {
+            using var different = Create("flagdit", scheduler: new DDIMScheduler<float>(SchedulerConfig<float>.CreateRectifiedFlow()));
+            var error = Assert.Throws<InvalidOperationException>(() => different.LoadState(new MemoryStream(state)));
+            Assert.Contains(advice, error.Message);
+            Assert.Contains("model's constructor through its scheduler argument", error.Message);
 
-        var same = Create("flagdit", seed: 2, scheduler: new DDIMScheduler<float>(SchedulerConfig<float>.CreateStableDiffusion()));
-        same.LoadState(new MemoryStream(state));
-        Assert.Equal(former.UsedSeed, same.UsedSeed);
-        Assert.Equal(former.Predict(Latents("flagdit")).ToArray(), same.Predict(Latents("flagdit")).ToArray());
+            using var same = Create("flagdit", seed: 2, scheduler: new DDIMScheduler<float>(SchedulerConfig<float>.CreateStableDiffusion()));
+            same.LoadState(new MemoryStream(state));
+            Assert.Equal(seed, same.UsedSeed);
+            Assert.Equal(former.Predict(Latents("flagdit")).ToArray(), same.Predict(Latents("flagdit")).ToArray());
+        }
     }
 
     [Fact]
@@ -148,8 +174,38 @@ public class SavedDiffusionModelTests
             Assert.Equal(plain.Step(output, step, sample, 0.0).ToArray(), loaded.Step(output, step, sample, 0.0).ToArray());
     }
 
-    /// <summary>The model's state as 0.237.0 wrote it: no scalar width, every value a double.</summary>
+    /// <summary>The scheduler the family's model had in 0.237.0 when its constructor was given none.</summary>
+    private static INoiseScheduler<float> DefaultSchedulerOfTheReleasedVersion(string family) => family switch
+    {
+        "dit" => new DDIMScheduler<float>(new SchedulerConfig<float>(
+            trainTimesteps: 1000, betaStart: 0.0001f, betaEnd: 0.02f, betaSchedule: BetaSchedule.SquaredCosine,
+            predictionType: DiffusionPredictionType.Epsilon)),
+        "flagdit" => new DDIMScheduler<float>(SchedulerConfig<float>.CreateRectifiedFlow()),
+        _ => new DDIMScheduler<float>(SchedulerConfig<float>.CreateStableDiffusion()),
+    };
+
+    /// <summary>
+    /// The model's state as 0.237.0 wrote it: version 1, six settings of the scheduler without its kind, no scalar width, and
+    /// every value a double.
+    /// </summary>
     private static byte[] InReleasedLayout(LatentDiffusionModelBase<float> model)
+    {
+        using var released = new MemoryStream();
+        using var writer = new BinaryWriter(released);
+        var config = model.Scheduler.Config;
+        writer.Write(1);
+        writer.Write(config.TrainTimesteps);
+        writer.Write((double)config.BetaStart);
+        writer.Write((double)config.BetaEnd);
+        writer.Write((int)config.BetaSchedule);
+        writer.Write((int)config.PredictionType);
+        writer.Write(config.ClipSample);
+        WriteReleasedChunks(writer, model.GetParameterChunks().Select(chunk => chunk.ToArray()).ToList());
+        return released.ToArray();
+    }
+
+    /// <summary>Keep the version 3 scheduler and seed and vary only the weight encoding.</summary>
+    private static byte[] WithReleasedWeightEncoding(LatentDiffusionModelBase<float> model)
     {
         using var current = new MemoryStream();
         model.SaveState(current);
@@ -165,6 +221,15 @@ public class SavedDiffusionModelTests
         using var released = new MemoryStream();
         using var writer = new BinaryWriter(released);
         writer.Write(current.GetBuffer(), 0, headerLength);
+        WriteReleasedChunks(writer, chunks);
+        writer.Flush();
+        // Only the weight encoding changed. Preserve the version 3 seed flag and optional seed verbatim.
+        current.CopyTo(released);
+        return released.ToArray();
+    }
+
+    private static void WriteReleasedChunks(BinaryWriter writer, List<float[]> chunks)
+    {
         writer.Write(ChunkedParameterPayload<float>.ReleasedMarker);
         writer.Write(chunks.Count);
         foreach (var chunk in chunks)
@@ -172,11 +237,6 @@ public class SavedDiffusionModelTests
             writer.Write(chunk.Length);
             foreach (float value in chunk) writer.Write((double)value);
         }
-
-        writer.Flush();
-        // Only the weight encoding changed. Preserve the version 3 seed flag and optional seed verbatim.
-        current.CopyTo(released);
-        return released.ToArray();
     }
 
     /// <summary>An untrained network's output layer is zero, so its predictions would not show whether the weights were loaded.</summary>
