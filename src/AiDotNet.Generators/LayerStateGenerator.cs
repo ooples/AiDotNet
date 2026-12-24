@@ -1488,14 +1488,14 @@ public class LayerStateGenerator : IIncrementalGenerator
                     if (slot.DefaultExpression is null)
                         required.Add(slot.UseBackedActivation
                             ? $"state.Has(\"{slot.Key}\")"
-                            : "scalarActivation is not null || state.Has(\"__aidotnet_scalar_activation_0\")");
+                            : "(scalarActivation is not null || state.Has(\"__aidotnet_scalar_activation_0\"))");
                 }
                 else if (vector)
                 {
                     if (typeTakesScalar) required.Add("scalarActivation is null");
                     var slot = model.Parameters.First(p => p.IsActivation && p.IsVectorActivation);
                     if (slot.DefaultExpression is null)
-                        required.Add("vectorActivation is not null || state.Has(\"__aidotnet_vector_activation_0\")");
+                        required.Add("(vectorActivation is not null || state.Has(\"__aidotnet_vector_activation_0\"))");
                 }
                 else
                 {
@@ -1513,6 +1513,9 @@ public class LayerStateGenerator : IIncrementalGenerator
                     break;
                 }
 
+                // Every clause is a complete boolean operand: an activation alternative is emitted parenthesized,
+                // because `a && b && x is not null || state.Has(k)` parses as `(a && b && x is not null) || state.Has(k)`
+                // and let a saved activation alone select a constructor whose other required state was missing.
                 string condition = string.Join(" && ", required);
                 sb.AppendLine($"            if ({condition})");
                 sb.AppendLine("            {");

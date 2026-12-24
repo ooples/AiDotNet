@@ -59,6 +59,36 @@ public class CausalDiscoveryDeterminismTests
         }
     }
 
+    [Fact]
+    public void NOTEARSLowRank_FloatRecoversTheChainFromNearlyCollinearObservations()
+    {
+        // X0 -> X1 -> X2 and X0 -> X3. Compare against the same samples at double precision
+        // so that neither differing observations nor a changed rank can explain a different graph.
+        var rng = AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(42);
+        var data = new Matrix<float>(200, 4);
+        var widened = new Matrix<double>(data.Rows, data.Columns);
+        for (int i = 0; i < data.Rows; i++)
+        {
+            double root = 2 * rng.NextDouble() - 1;
+            double first = 0.8 * root + (0.2 * rng.NextDouble() - 0.1);
+            data[i, 0] = (float)root;
+            data[i, 1] = (float)first;
+            data[i, 2] = (float)(0.6 * first + (0.2 * rng.NextDouble() - 0.1));
+            data[i, 3] = (float)(-0.7 * root + (0.2 * rng.NextDouble() - 0.1));
+            for (int j = 0; j < data.Columns; j++) widened[i, j] = data[i, j];
+        }
+
+        var options = new CausalDiscoveryOptions { MaxRank = 2 };
+        var expected = new NOTEARSLowRank<double>(options).DiscoverStructure(widened).AdjacencyMatrix;
+        var actual = new NOTEARSLowRank<float>(options).DiscoverStructure(data).AdjacencyMatrix;
+        Assert.Equal(0f, actual[0, 2]);
+        Assert.Equal(0f, actual[2, 0]);
+        Assert.True(actual[0, 1] > 0 && actual[1, 2] > 0 && actual[0, 3] < 0);
+        for (int i = 0; i < data.Columns; i++)
+            for (int j = 0; j < data.Columns; j++)
+                Assert.Equal((float)expected[i, j], actual[i, j]);
+    }
+
     /// <summary>
     /// Two runs with default options must produce identical graphs.
     /// </summary>

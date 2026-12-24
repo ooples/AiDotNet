@@ -209,11 +209,16 @@ public class TreeBasedRegressionIntegrationTests
         var fromMatrix = new DecisionTreeRegression<double>(options);
         fromMatrix.Train(x.GetRows(bootstrap), y.GetElements(bootstrap));
         var fromColumns = new DecisionTreeRegression<double>(options);
-        fromColumns.TrainOnColumns(
-            DecisionTreeRegression<double>.ToColumns(x), DecisionTreeRegression<double>.ToDoubles(y), bootstrap);
+        var columns = DecisionTreeRegression<double>.ToColumns(x);
+        var target = DecisionTreeRegression<double>.ToDoubles(y);
+        fromColumns.TrainOnColumns(columns, target, bootstrap);
+        Assert.Equal(options.Seed, fromColumns.UsedSeed);
 
         var expected = fromMatrix.Predict(x);
         var actual = fromColumns.Predict(x);
+        // Fitting the same instance again must restart its seeded feature draws.
+        fromColumns.TrainOnColumns(columns, target, bootstrap);
+        Assert.Equal(actual.ToArray(), fromColumns.Predict(x).ToArray());
         for (int i = 0; i < rows; i++)
         {
             Assert.Equal(expected[i], actual[i]);
@@ -224,8 +229,8 @@ public class TreeBasedRegressionIntegrationTests
             Assert.Equal(fromMatrix.GetFeatureImportance(j), fromColumns.GetFeatureImportance(j));
         }
 
-        // And both are the tree the original builder grew (a LINQ feature draw, list partitions, and fresh sort
-        // arrays per node), reproduced independently below: the rewrite changed allocation, not the model.
+        // Check all predictions against an independent builder using LINQ feature draws, list partitions
+        // and fresh sort arrays. Centering the variance also fixes the way roundoff breaks split ties.
         var reference = ReferenceTree.Grow(x, y, bootstrap, options);
         for (int i = 0; i < rows; i++)
         {
@@ -233,7 +238,7 @@ public class TreeBasedRegressionIntegrationTests
         }
     }
 
-    /// <summary>The variance-reduction tree builder as it was before it reused buffers, kept as a reference.</summary>
+    /// <summary>Independent reference for the unweighted variance-reduction tree on finite inputs.</summary>
     private sealed class ReferenceTree
     {
         private int _feature = -1;
@@ -281,9 +286,17 @@ public class TreeBasedRegressionIntegrationTests
             var candidates = Enumerable.Range(0, features).OrderBy(_ => random.Next()).Take(take).ToList();
 
             int count = indices.Length;
+            double origin = y[indices[0]];
             double totalSum = 0, totalSum2 = 0;
-            foreach (int i in indices) { totalSum += y[i]; totalSum2 += y[i] * y[i]; }
+            foreach (int i in indices)
+            {
+                double centered = y[i] - origin;
+                totalSum += centered;
+                totalSum2 += centered * centered;
+            }
+
             double totalMean = totalSum / count, totalVar = (totalSum2 / count) - (totalMean * totalMean);
+            if (totalVar <= 2.220446049250313e-16) return Leaf(y, indices);
             int best = -1;
             double bestThreshold = 0, bestReduction = double.NegativeInfinity;
             foreach (int f in candidates)
@@ -306,8 +319,9 @@ public class TreeBasedRegressionIntegrationTests
                         if (reduction > bestReduction) { bestReduction = reduction; best = f; bestThreshold = Midpoint(keys[k - 1], keys[k]); }
                     }
 
-                    leftSum += y[order[k]];
-                    leftSum2 += y[order[k]] * y[order[k]];
+                    double centered = y[order[k]] - origin;
+                    leftSum += centered;
+                    leftSum2 += centered * centered;
                     leftCount++;
                 }
             }
@@ -327,9 +341,19 @@ public class TreeBasedRegressionIntegrationTests
 
         private static ReferenceTree Leaf(double[] y, int[] indices)
         {
-            double sum = 0;
-            foreach (int i in indices) sum += y[i];
-            return new ReferenceTree { _value = indices.Length > 0 ? sum / indices.Length : 0.0 };
+            // Recover the rounding error of each addition with TwoSum, independently of the
+            // production leaf accumulator. An ordinary sum can move the mean by one ulp.
+            double sum = 0, error = 0;
+            foreach (int i in indices)
+            {
+                double value = y[i];
+                double next = sum + value;
+                double added = next - sum;
+                error += (sum - (next - added)) + (value - added);
+                sum = next;
+            }
+
+            return new ReferenceTree { _value = (sum + error) / indices.Length };
         }
     }
 

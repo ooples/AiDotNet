@@ -1,3 +1,6 @@
+using System;
+using System.Threading.Tasks;
+using Xunit;
 using AiDotNet.Interfaces;
 using AiDotNet.Models.Options;
 using AiDotNet.Regression;
@@ -23,4 +26,72 @@ public class QuantileRegressionForestsTests : RegressionModelTestBase
 
     protected override IFullModel<double, Matrix<double>, Vector<double>> CreateReferenceModel(RegressionReference reference, int featureCount, int seed)
         => new QuantileRegressionForests<double>(new QuantileRegressionForestsOptions { NumberOfTrees = 100, MaxDepth = 10, MaxFeatures = 1.0, Seed = seed });
+
+    // Splits fall halfway between feature values, so the marked values themselves are in no threshold.
+    private static (QuantileRegressionForests<double> Model, Matrix<double> X, Vector<double> Y) Fitted()
+    {
+        var random = new Random(4);
+        var x = new Matrix<double>(60, 2);
+        var y = new Vector<double>(60);
+        for (int i = 0; i < 60; i++)
+        {
+            x[i, 0] = random.NextDouble();
+            x[i, 1] = random.NextDouble();
+            y[i] = (3 * x[i, 0]) + random.NextDouble();
+        }
+
+        var model = new QuantileRegressionForests<double>(new QuantileRegressionForestsOptions { NumberOfTrees = 10, Seed = 3 });
+        model.Train(x, y);
+        return (model, x, y);
+    }
+
+    /// <summary>The features stay out of the saved file, and the loaded forest gives the same quantiles.</summary>
+    [Fact]
+    public async Task Saved_forest_holds_no_training_features_and_predicts_alike()
+    {
+        var (model, x, _) = Fitted();
+        byte[] saved = model.Serialize();
+        string file = BitConverter.ToString(saved);
+        for (int i = 0; i < x.Rows; i++)
+        {
+            Assert.DoesNotContain(BitConverter.ToString(BitConverter.GetBytes(x[i, 0])), file);
+        }
+
+        var loaded = new QuantileRegressionForests<double>(new QuantileRegressionForestsOptions());
+        loaded.Deserialize(saved);
+        var clone = (QuantileRegressionForests<double>)model.Clone();
+        foreach (double quantile in new[] { 0.1, 0.5, 0.9 })
+        {
+            double[] expected = (await model.PredictQuantileAsync(x, quantile)).ToArray();
+            Assert.Equal(expected, (await loaded.PredictQuantileAsync(x, quantile)).ToArray());
+            Assert.Equal(expected, (await clone.PredictQuantileAsync(x, quantile)).ToArray());
+        }
+    }
+
+    [Fact]
+    public void Changing_the_training_data_afterwards_does_not_change_predictions()
+    {
+        var (model, x, y) = Fitted();
+        var query = x.Clone();
+        double[] expected = model.Predict(query).ToArray();
+        for (int i = 0; i < x.Rows; i++)
+        {
+            x[i, 0] = 0;
+            y[i] = 100;
+        }
+
+        Assert.Equal(expected, model.Predict(query).ToArray());
+    }
+
+    [Fact]
+    public void Parameters_with_the_same_splits_are_taken_and_others_refused()
+    {
+        var (model, x, _) = Fitted();
+        Vector<double> parameters = model.GetParameters();
+        Assert.Equal(model.Predict(x).ToArray(), model.WithParameters(parameters).Predict(x).ToArray());
+
+        // The first tree's root: node count, split feature, split value.
+        parameters[2] += 0.1;
+        Assert.Throws<NotSupportedException>(() => model.WithParameters(parameters));
+    }
 }

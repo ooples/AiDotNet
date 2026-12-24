@@ -237,13 +237,12 @@ public abstract partial class VideoInpaintingBase<T> : VideoNeuralNetworkBase<T>
         return 10.0 * Math.Log10(1.0 / mse);
     }
 
-    // Lazily-created RNG for the per-training-step synthetic mask (see CreateTrainingMask). Seeded from
-    // the architecture seed when one is set (so seeded training runs are reproducible), else a
-    // cryptographically-secure RNG per the project RNG policy.
+    // Resolve the same seed as the network's layers, including options and builder seeds.
+    // Keep the stream across steps so reproducible training still draws a new mask each time.
     private Random? _trainingMaskRng;
 
     private Random TrainingMaskRng =>
-        _trainingMaskRng ??= Architecture?.RandomSeed is int seed
+        _trainingMaskRng ??= UsedSeed is int seed
             ? RandomHelper.CreateSeededRandom(seed)
             : RandomHelper.CreateSecureRandom();
 
@@ -254,7 +253,7 @@ public abstract partial class VideoInpaintingBase<T> : VideoNeuralNetworkBase<T>
     /// on random per-sample synthetic masks): because the mask varies every step the model cannot treat
     /// it as a constant shortcut and zero out its frame-channel weights, so training keeps using the
     /// frame content (the encoder's mask-channel weights are exercised with real gradient, and the model
-    /// stays input-sensitive). Reproducible under a seeded architecture (see <see cref="TrainingMaskRng"/>).
+    /// stays input-sensitive). Reproducible under a seeded model (see <see cref="TrainingMaskRng"/>).
     /// Inference uses the deterministic <see cref="CreateDefaultInpaintingMask"/> instead.
     /// </summary>
     /// <param name="n">Batch / frame count.</param>

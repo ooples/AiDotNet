@@ -1,6 +1,7 @@
 using System;
 using System.Linq;
 using AiDotNet.Classification.TimeSeries;
+using AiDotNet.Interfaces;
 using AiDotNet.Models.Options;
 using AiDotNet.Tensors.LinearAlgebra;
 using Xunit;
@@ -293,6 +294,24 @@ public class RocketReferenceTests
                 for (int c = 0; c < x.Shape[2]; c++)
                     rows[i, t, c] = x[start + i, t, c];
         return rows;
+    }
+
+    [Fact]
+    public void Rocket_predicts_from_both_channels_before_and_after_restoration()
+    {
+        var (x, y) = TwoChannelPanel();
+        var options = new RocketOptions<double> { Seed = 3, NumKernels = 40 };
+        var model = new RocketClassifier<double>(options);
+        model.TrainOnSequences(Rows(x, 0, 60), new Vector<double>(y.Take(60).ToArray()));
+        Assert.Equal(160, model.NumFeatures);
+        var test = Rows(x, 60, 20);
+        var predicted = model.PredictSequences(test).ToArray();
+        Assert.True(predicted.Where((label, i) => label == y[60 + i]).Count() >= 18);
+
+        var restored = new RocketClassifier<double>(options);
+        restored.Deserialize(model.Serialize());
+        Assert.Equal(2, restored.NumChannels);
+        Assert.Equal(predicted, restored.PredictSequences(test).ToArray());
     }
 
     [Fact]
@@ -618,5 +637,158 @@ public class RocketReferenceTests
         // The rejected load leaves the instance unfitted: it must refuse to predict rather than answer from its
         // earlier fit.
         Assert.Throws<InvalidOperationException>(() => holder.PredictSequences(Rows(x, 60, 5)));
+    }
+
+    // Files AiDotNet 0.236.1 saved (gzip, base64), of models with Seed 5 trained on the twelve series of OldSeries: with
+    // Train(matrix), which fitted the ridge head on the time steps themselves, and with TrainOnSequences. That version
+    // predicted 0 1 0 1 ... with each of them.
+    private const string MiniRocketOnMatrix =
+        "H4sIAAAAAAAC/+WVT2zbVBjA7dCuaMDYpg3RDWjkaUJACEnHKhFUWY2jtClJWyVukqaC7MV+TV7q2J7f8xJ3dBd2Aw4Th11BQprG1BtIiAEGRk" +
+        "EDDpM4IE6gHdEOaNoB7UD57MRd16WUO0+yYn/f7/ve9+e9L2eFGdTCQkIQIkIRW5QYevdDthDRiV5PIQZq3da0iDBnGSa2GMFUSJxdjQhpjJht" +
+        "YcmwdSYk4mMRQTJapoY7hDlC4sRoREhhqljEZF23OfCYN5RlzCQNUUqWCLZOxcPK5ke4TVgjHB8LL3U90zDS1fBol4BdI8KEqhLPG9Iy+pIBYQ" +
+        "gzdkvqqROwo4zosuyYXkpJoiPLASNfn0U1rAGzGIvGIvFo7HVIIGeoWIMMEdDYmZ5VS/FUbTK9oowWVzJNw8lKvmyyUkrH1PK0pjiZsZy8QDNa" +
+        "vqGMsnlcTmrAtYHr2sU6jYVWkXpcaWXCzkntTraZVEFfqJTUODAOKpsNdVI7U1t+pe3/6jkyq1NSnNLalQL4l9pk/kTeqZRO6upkncw2fT9ETq" +
+        "ULC+W8WfNikF6Og0+5UiouZ5qmrZY6dKkcG4dcM3QzqRy0ziJIIytYFRLMsvFmyzIt07AY0hXsdXJ1H8dxT9zrSRJRHJ31u0b/ANXfGxsbj8Lv" +
+        "gRRWiHdE5Ab0pmFo6gDnr9/FwznUSREN+TZz2HoNWzrWQmFQHpwxrJYfRQGftjHsSXn+Ea9tDaQDREOeC0/QC46GZBAMFDBWQ4Pwti+wy2K9zh" +
+        "o+fqBg1+iD4oeD9g9xvTU0T3GSINjycXjzcyxhUm8wynOeZIsfkBzZVoQtJ+cQOAtx29ef4tFtJr0kvGsFDmENbwPuHdiBnssjDxJBKTxkPzxP" +
+        "97s70arxf2xSuG8ttsTaS5g71he8P9CAfap/gWsQVbcLUN6Nkf6QGtQ04J7rzwVTDUoftCGweKa/BaFpwhhW+X8J0YIZabQ+AoQ/PkFSBpvBLC" +
+        "pjnRoWjU5hDUY2jWY9MzXvo14T/hs5WK3DDOG5xwoOZbgVna01scK8WAJJwBGY+zw3cp/0Be/fALEUDKEzWIWRoz0ElrsxQ1UTWVhnPL8bOVil" +
+        "cPrenL95YXfStPT6k/2oOVB4Ye2o3OvvMmFZyNkZ2lMlOu74ldmRGeoyJrfzdW53D/073t2BZ/HTu2+9f+uiKF9e++b84Lr4/HDmSvr0DVE8fO" +
+        "dupXrV/XD8p8XpCz+6BfuonX/pW/fXd984lJ3+yn313OWwInzp/nzzi8/Ybdf9ZOr813Or19zf9INv3xr+wd179dhFKfq527x+7r1f1q6J0ot3" +
+        "Tq7+tS6iK98tjK+tix8/GzrF7O/Fxdv8JbV53R3Zw3GXSjc++AfPW6g2LQgAAA==";
+
+    private const string MiniRocketOnSequences =
+        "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";
+
+    private const string RocketOnMatrix =
+        "H4sIAAAAAAAC/8VUTWwbRRRem6SpghA/KtC0SDWLEBIYY6c0EkbRKlnLiYMdR7ZjO7aKO96d2GOvZ7c7s7U3VXqhN+CAOPSGQEKqSpUbSBUFFi" +
+        "gBFThU4oA4gTj3gKoeUA+EN2snBSdRuDHS7mrf++Z7P9+bOS8vog6W47IclovYZsSk/Z+CjQgltJFAHNzUMYywvGSbFrY5wUyOn18Py0mMuGNj" +
+        "1XQol+OxqbCsmh3LwD3CXTl+cjIsJzDTbGLxPm3O1NqYqwZijKwSbJ+JhbSdn1CX8GYoNhVa7bOyEKJ6aLKPgIhheUbXiWBCRoqumpCCvOh01I" +
+        "E7DtEKiLULriXKmSUU2S5s8v1pVMcGYKrRSDQci0RPQ/IZU8cGVIcAjd2FrF6KJepzyTVtsriWapluWvVtc5VSMqqXFwzNTU1lCissZeSa2iRf" +
+        "xuVZA3BdwPX3RXvNlU6RCVxpbcbJqN1eujWrgz9fKekxwLiobDX1OeNcvf1K1//SDMlSRorzRreSB361S5ZP5txK6RTV5xok2/J5SCGRzK+Uc1" +
+        "Zd5KC+HAPOQqVUbKdalqOXemy1HJ2GWlNsp6gMyGYTZJA1rMtxbjt4R65UxzJtjqiGhYrrD0qS9MR9TWYRw5GsrxjrgOuvra2tQ/B9NIE1Isaj" +
+        "0ARtmqahj0j++k0ZBxlewzaFFgcPg2U8B8qZnTzGujQi3sFRsB7eVmdMGqyHlxn2A5cwaTQ5C0jHhvL4h3hHYENQGl5/KMeHtgyKFFMNhLAmhg" +
+        "D3Z2ZkQHlsN2LA4kMegefE8OhGarZv+b869dSuhERdTUQF9yDeHlnn8VkHg/JpTBu8uY17end1hML8wEkbBHxL1AVP9dq9N96/fUkpXNn4+uLo" +
+        "pvL8ROpq8uwtRXn87r1K7br34fSP1YV3fvDyznEn99I33i9vv34kvfCl9+qFKyFN/sL76ffPP+V3PO+T+YtfLa3f8H6lj715e+J7b/z6M5fUyG" +
+        "de6+aFd3/euKGoL949tf7npoKufrsyvbGpfPxc8Ax3vlOqdwKX9dZNb2J3xu1+X0VNgWD19NE9FPOb/RFMReDZGZIw+SLmkQKmzLRZZB4bcLex" +
+        "SFps0/u6iOH4b8jRWgMOXEB6KO8yjjuRbL2FNS56u23ZxhG4IAPSiX9ZXxDXJuIJOLHnsA7n03hAqHcAZqxmIRtTHggchBytMZgt+ckyOxhp2b" +
+        "RxdC/UEjhEWvs6x/0oM7aN3P1Bh2CycM/vzL6YsT7GEqD3QM/LpVsf/A3S4qIwqAYAAA==";
+
+    private const string RocketOnSequences =
+        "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" +
+        "tmmSUQy6fqiAyUonR5QbdyxxlBPDcyoiCi0RjxYhMYcIbfV5gg4MxyhUTR141xU4Ay+UavQS9KNq0aI9Ifeco/0imcx5Za7VYh2eW5DrhBZcs0" +
+        "UZoWlB4XISejtd0wUfAo8eaIi6+yKd9i6+zCEpOt98C6esmhUNQVO+tNkvJTv9XJgvhskNfhavE2Fyk1uWqR6F3Hns6ixn9Q3gjFsTu6ZjPCz5" +
+        "I8m2nUN+f8mdls6PnLcL8E5SE1t20egq96bilZpwSN7tZ3Akzs50B6Yr2MzpK3hFP1eqqbmS5ay+EMe5d3f9fvWVLQvF3MDiy1ndiQkX1rST8y" +
+        "IvDcWiN14TMxOHxQOv37Xqtez3vzj72C+7blx9oPPIqTc6j9yzt3z000/2vvX5NWsfWXx6x2fu/fnSx58Ly0+d/Ub6e3ua1/3rtrltzSsaZi5/" +
+        "eftne+P3rPjTEzeWyKF7dxx/c63/tPpn48nun/i1B3rHFzXdtc/7am3tHxcc/MLK9MN1q058ffeZH50de3v5/V5q+wcdt/91bevQ/OWfu+Xpxm" +
+        "tv3rCxzOq/1P9Sed7sr9Q+tr/9+KqeJwdrlqiuG5Yl3pQt5yqHV76X/E9P94//sV/tf2fRQ94jO+Y/nh/O+w+Xj/4wbHvh1u/0bV7zzSV/0ys6" +
+        "Fi5ut+yB1Ni0mZiNE6s/VlIfl605VZuCe5X49/xY7FDXK4/+D3aunqAADwAA";
+
+    private static byte[] OldFile(string text)
+    {
+        using var packed = new System.IO.Compression.GZipStream(
+            new System.IO.MemoryStream(Convert.FromBase64String(text)), System.IO.Compression.CompressionMode.Decompress);
+        using var file = new System.IO.MemoryStream();
+        packed.CopyTo(file);
+        return file.ToArray();
+    }
+
+    private static (Matrix<double> X, Vector<double> Y) OldSeries()
+    {
+        var x = new Matrix<double>(12, 16);
+        var y = new Vector<double>(12);
+        for (int i = 0; i < 12; i++)
+        {
+            y[i] = i % 2;
+            for (int t = 0; t < 16; t++) x[i, t] = Math.Sin(((i % 2 == 0 ? 0.2 : 0.55) * t) + (0.1 * i)) + (0.01 * i);
+        }
+
+        return (x, y);
+    }
+
+    [Theory]
+    [InlineData(MiniRocketOnMatrix, true, true)]
+    [InlineData(MiniRocketOnSequences, true, false)]
+    [InlineData(RocketOnMatrix, false, true)]
+    [InlineData(RocketOnSequences, false, false)]
+    public void Files_of_earlier_versions_predict_as_they_did(string saved, bool mini, bool onTimeSteps)
+    {
+        var (x, y) = OldSeries();
+        ITimeSeriesClassifier<double> New() => mini ? new MiniRocketClassifier<double>() : new RocketClassifier<double>();
+        void Load(ITimeSeriesClassifier<double> into, byte[] file) => into.Deserialize(file);
+        double[] Predict(ITimeSeriesClassifier<double> model) => model.Predict(x).ToArray();
+
+        var loaded = New();
+        Load(loaded, OldFile(saved));
+        Assert.Equal(y.ToArray(), Predict(loaded));
+
+        // Saved again, copied, and loaded over a model that already has a fit of its own, it stays the same model.
+        var again = New();
+        Load(again, loaded.Serialize());
+        Assert.Equal(y.ToArray(), Predict(again));
+        Assert.Equal(y.ToArray(), Predict((ITimeSeriesClassifier<double>)loaded.DeepCopy()));
+        var used = New();
+        used.Train(x, new Vector<double>(y.Select(label => 1.0 - label).ToArray()));
+        Load(used, OldFile(saved));
+        Assert.Equal(y.ToArray(), Predict(used));
+
+        if (!onTimeSteps) return;
+        var error = Assert.Throws<ArgumentException>(() => { loaded.Predict(new Matrix<double>(2, 20)); });
+        Assert.Contains("Train the model again", error.Message);
+
+        // Trained again, it uses the transform.
+        loaded.Train(x, y);
+        Assert.NotEqual(0, loaded is MiniRocketClassifier<double> transform
+            ? transform.FittedBiases.Count
+            : ((RocketClassifier<double>)loaded).KernelSpecifications.Count);
     }
 }
