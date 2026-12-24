@@ -183,6 +183,8 @@ public partial class ProphetModel<T, TInput, TOutput> : TimeSeriesModelBase<T>
             for (int row = 0; row < draws.Length; row++) _draws.SetRow(row, ArimaEstimation.ToVector<T>(draws[row]));
         }
 
+        // A threshold from an earlier training does not belong to this fit.
+        ClearAnomalyStatistics();
         if (_prophetOptions.EnableAnomalyDetection) ComputeAnomalyThresholdFromTraining(x, y);
     }
 
@@ -430,6 +432,11 @@ public partial class ProphetModel<T, TInput, TOutput> : TimeSeriesModelBase<T>
         _noise = 0.0;
         _curvature = Array.Empty<double>();
         _design = null;
+        ClearAnomalyStatistics();
+    }
+
+    private void ClearAnomalyStatistics()
+    {
         _hasAnomalyThreshold = false;
         _anomalyThreshold = NumOps.Zero;
         _residualStdDev = NumOps.Zero;

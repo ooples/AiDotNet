@@ -103,17 +103,18 @@ public class CORLAlgorithm<T> : ContinuousOptimizationBase<T>
         if (n < minSamples)
             throw new ArgumentException($"CORL requires at least {minSamples} samples (max parents={_maxParents}, variables={d}), got {n}.");
 
-        // Compute sample covariance using base class utility
-        var S = ComputeCovarianceMatrix(data);
-
-        // One tensor copy of the data shared by every candidate regression.
-        var source = Tensor<T>.FromMatrix(data);
+        // Compare residual variances in units of each target's own variance. A change
+        // of units must not change the BIC floor or the policy's reward differences.
+        var source = Tensor<T>.FromMatrix(StandardizeColumns(data));
 
         // Initialize position scores: scores[i,j] = preference for variable i at position j
         var scores = new Matrix<T>(d, d);
         var rng = Tensors.Helpers.RandomHelper.CreateSeededRandom(_seed);
 
         int[] bestOrdering = Enumerable.Range(0, d).ToArray();
+        // Equivalent orderings can have equal Gaussian likelihoods. Keep the first
+        // sampled order when the difference is within a few rounding units per value.
+        double tolerance = n * (double)d * (typeof(T) == typeof(float) ? 1e-5 : 1e-12);
         double bestReward = double.NegativeInfinity;
         double baselineReward = 0;
         int validEpisodes = 0;
@@ -125,14 +126,13 @@ public class CORLAlgorithm<T> : ContinuousOptimizationBase<T>
 
             // Compute the DAG from this ordering and get BIC reward
             // Use the same maxParents and threshold as BuildDAGFromOrdering
-            double reward = ComputeOrderingReward(source, ordering, d, n, S);
+            double reward = ComputeOrderingReward(source, ordering, d, n);
 
             // Update baseline (running average)
             validEpisodes++;
             baselineReward += (reward - baselineReward) / validEpisodes;
 
-            // Track best
-            if (reward > bestReward)
+            if (reward > bestReward + tolerance)
             {
                 bestReward = reward;
                 bestOrdering = (int[])ordering.Clone();
@@ -144,7 +144,7 @@ public class CORLAlgorithm<T> : ContinuousOptimizationBase<T>
         }
 
         // Build the DAG from the best ordering using the SAME criteria used in scoring
-        return BuildDAGFromOrdering(source, bestOrdering, d, n, S);
+        return BuildDAGFromOrdering(source, bestOrdering, d, n, Tensor<T>.FromMatrix(data));
     }
 
     /// <summary>
@@ -275,7 +275,7 @@ public class CORLAlgorithm<T> : ContinuousOptimizationBase<T>
     /// Computes the total BIC reward for a given ordering.
     /// Uses the same parent selection as BuildDAGFromOrdering.
     /// </summary>
-    private double ComputeOrderingReward(Tensor<T> source, int[] ordering, int d, int n, Matrix<T> S)
+    private double ComputeOrderingReward(Tensor<T> source, int[] ordering, int d, int n)
     {
         double totalBIC = 0;
         for (int idx = 0; idx < d; idx++)
@@ -310,7 +310,7 @@ public class CORLAlgorithm<T> : ContinuousOptimizationBase<T>
     /// <summary>
     /// Builds the final DAG from the best ordering using the same parent selection as scoring.
     /// </summary>
-    private Matrix<T> BuildDAGFromOrdering(Tensor<T> source, int[] ordering, int d, int n, Matrix<T> S)
+    private Matrix<T> BuildDAGFromOrdering(Tensor<T> source, int[] ordering, int d, int n, Tensor<T> original)
     {
         var W = new Matrix<T>(d, d);
         T threshold = NumOps.FromDouble(WThreshold);
@@ -323,7 +323,8 @@ public class CORLAlgorithm<T> : ContinuousOptimizationBase<T>
             if (parents.Count == 0) continue;
 
             // Multivariate OLS coefficients; those reaching WThreshold become the edge weights into target.
-            var (beta, _) = FitCenteredRegression(source, target, parents.ToArray());
+            // Report and threshold coefficients in the original units.
+            var (beta, _) = FitCenteredRegression(original, target, parents.ToArray());
             var kept = Engine.TensorWhere(
                 Engine.TensorGreaterEqual(Engine.TensorAbs(beta), Engine.TensorFullLike(beta, threshold)),
                 beta, Engine.TensorZerosLike(beta));

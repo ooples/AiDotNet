@@ -32,6 +32,7 @@ public partial class AiModelResult<T, TInput, TOutput>
     /// </summary>
     public CodeTaskResultBase ExecuteCodeTask(CodeTaskRequestBase request)
     {
+        using var modelEngineScope = EnterModelEngine();
         if (request is null)
         {
             throw new ArgumentNullException(nameof(request));

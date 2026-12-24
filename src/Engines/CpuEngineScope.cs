@@ -1,97 +1,155 @@
 using System;
 using System.Threading;
 using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.DirectGpu;
+using AiDotNet.Tensors.Engines.Gpu;
 
 namespace AiDotNet.Engines;
 
-/// <summary>
-/// Runs a block of work on the CPU engine: <see cref="Enter"/> swaps the process-wide
-/// <see cref="AiDotNetEngine.Current"/> for a <see cref="CpuEngine"/> and the returned scope restores the prior engine
-/// on dispose.
-/// </summary>
-/// <remarks>
-/// <para>
-/// <see cref="AiDotNetEngine.Current"/> is one process-global engine that every tensor operation reads, which has two
-/// consequences for concurrent scopes. Correctness: work that must run on the CPU would silently move to the GPU if
-/// another thread reassigned the global engine mid-block. Safety: two threads interleaving save, swap and restore
-/// could capture each other's temporary CPU engine as "prior" and restore the wrong one. So the whole swap, work and
-/// restore is serialized through one process-wide gate, the equivalent for a single global engine of an
-/// execution-context-local engine stack. The gate is a reentrant Monitor, so nested scopes on one thread work.
-/// </para>
-/// <para>
-/// When the current engine is already the CPU engine nothing is swapped, but the gate is still held until the scope is
-/// disposed, so another scope cannot install a different engine under it. Code that assigns
-/// <see cref="AiDotNetEngine.Current"/> directly (outside any scope) is not serialized by the gate; callers that must
-/// stay on the CPU check the engine as they run (see <c>GpuPINNTrainer.Train</c>).
-/// </para>
-/// </remarks>
+/// <summary>Runs CPU offload in the caller's execution context and restores its model on disposal.</summary>
 internal static class CpuEngineScope
 {
-    private static readonly object EngineSwapGate = new();
+    // The process default can differ from the enclosing model's engine. Writing either one to
+    // Current would also affect unrelated models and could retain an engine past its lifetime.
+    internal static IDisposable Enter() => ModelEngineLease.EnterCpu();
+}
 
-    /// <summary>Switches the process to the CPU engine until the returned scope is disposed.</summary>
-    internal static IDisposable Enter()
+/// <summary>
+/// Keeps a model's engine alive across builder calls, result copies and in-flight operations.
+/// Each handle owns one reference. The engine supplied by a caller remains caller-owned.
+/// </summary>
+internal sealed class ModelEngineLease : IDisposable
+{
+    private static readonly AsyncLocal<ModelEngineLease?> Ambient = new();
+    private static readonly Lazy<ModelEngineLease> Cpu = new(() => Create(new CpuEngine(), ownsEngine: false));
+    private readonly SharedEngine _shared;
+    private bool _released;
+
+    private ModelEngineLease(SharedEngine shared) => _shared = shared;
+
+    internal static ModelEngineLease Create(IEngine engine, bool ownsEngine,
+        IDisposable? ownedBackend = null, GpuExecutionOptions? options = null)
     {
-        bool taken = false;
-        Monitor.Enter(EngineSwapGate, ref taken);
+        if (engine is null) throw new ArgumentNullException(nameof(engine));
+        if (!ownsEngine && ownedBackend is not null)
+            throw new ArgumentException("A borrowed engine must keep its backend.", nameof(ownedBackend));
+
+        return new ModelEngineLease(new SharedEngine(engine, ownsEngine, ownedBackend, options));
+    }
+
+    internal static ModelEngineLease? Current => Ambient.Value;
+    internal static IDisposable EnterCpu()
+    {
+        // An ordinary CPU engine may have been installed by the caller. Preserve its
+        // identity while pinning it to this operation, even if another task changes
+        // the process default. Derived engines can dispatch work to the GPU.
+        var engine = AiDotNetEngine.Current;
+        if (engine is null || engine.GetType() != typeof(CpuEngine))
+            return Cpu.Value.Enter();
+
+        var ambient = Current;
+        if (ambient is not null && ReferenceEquals(ambient.Engine, engine) && ambient._shared.Options is null)
+            return ambient.Enter();
+
+        using var borrowed = Create(engine, ownsEngine: false);
+        return borrowed.Enter();
+    }
+
+    internal static GpuExecutionOptions? CurrentOptions => Current?._shared.Options;
+    internal IEngine Engine => _shared.Engine;
+
+    internal ModelEngineLease Retain()
+    {
+        lock (_shared)
+        {
+            if (_released) throw new ObjectDisposedException(nameof(ModelEngineLease));
+            _shared.References++;
+            return new ModelEngineLease(_shared);
+        }
+    }
+
+    internal IDisposable Enter()
+    {
+        var retained = Retain();
         try
         {
-            var prior = AiDotNetEngine.Current;
-
-            // Already exactly the CPU engine: nothing to swap, but the gate is still held for the whole scope so no
-            // other scope can swap the engine under this one. An exact type test, so an engine derived from
-            // CpuEngine (or any other engine) is swapped, and no member of the prior engine is invoked.
-            if (prior is null || prior.GetType() == typeof(CpuEngine))
-            {
-                var hold = new EngineRestore(null);
-                taken = false;
-                return hold;
-            }
-
-            AiDotNetEngine.Current = new CpuEngine();
-
-            // Ownership of the held gate transfers to the restore scope, which releases it on dispose after
-            // restoring the prior engine.
-            var restore = new EngineRestore(prior);
-            taken = false;
-            return restore;
+            return new Scope(retained);
         }
         catch
         {
-            if (taken)
-            {
-                Monitor.Exit(EngineSwapGate);
-            }
-
+            retained.Dispose();
             throw;
         }
     }
 
-    private sealed class EngineRestore : IDisposable
+    public void Dispose()
     {
-        private IEngine? _prior;
-        private int _disposed;
-
-        // prior == null: the engine was not swapped, so dispose only releases the gate.
-        internal EngineRestore(IEngine? prior)
+        lock (_shared)
         {
-            _prior = prior;
+            if (_released) return;
+            _released = true;
+            if (--_shared.References != 0 || !_shared.OwnsEngine) return;
+        }
+
+        // A DirectGpuTensorEngine constructed with an explicit backend borrows it.
+        // On a drain timeout the wrapper can still have live work on that backend.
+        try
+        {
+            (Engine as IDisposable)?.Dispose();
+        }
+        finally
+        {
+            // The wrapper can close successfully and then report a cache cleanup failure.
+            // A drain timeout, on the other hand, leaves operations using the backend.
+            if (Engine is not DirectGpuTensorEngine gpu || gpu.IsDisposed)
+                _shared.OwnedBackend?.Dispose();
+        }
+    }
+
+    private sealed class SharedEngine
+    {
+        internal readonly IEngine Engine;
+        internal readonly bool OwnsEngine;
+        internal readonly IDisposable? OwnedBackend;
+        internal readonly GpuExecutionOptions? Options;
+        internal int References = 1;
+
+        internal SharedEngine(IEngine engine, bool ownsEngine, IDisposable? ownedBackend, GpuExecutionOptions? options)
+        {
+            Engine = engine;
+            OwnsEngine = ownsEngine;
+            OwnedBackend = ownedBackend;
+            Options = options;
+        }
+    }
+
+    private sealed class Scope : IDisposable
+    {
+        private readonly ModelEngineLease? _previous;
+        private readonly IDisposable _override;
+        private ModelEngineLease? _retained;
+
+        internal Scope(ModelEngineLease retained)
+        {
+            _previous = Ambient.Value;
+            _retained = retained;
+            _override = AiDotNetEngine.UseInCurrentContext(retained.Engine);
+            Ambient.Value = retained;
         }
 
         public void Dispose()
         {
-            if (Interlocked.Exchange(ref _disposed, 1) != 0)
+            var handle = Interlocked.Exchange(ref _retained, null);
+            if (handle is null) return;
+            try
             {
-                return;
+                Ambient.Value = _previous;
+                _override.Dispose();
             }
-
-            var prior = Interlocked.Exchange(ref _prior, null);
-            if (prior is not null)
+            finally
             {
-                AiDotNetEngine.Current = prior;
+                handle.Dispose();
             }
-
-            Monitor.Exit(EngineSwapGate);
         }
     }
 }
