@@ -43,7 +43,8 @@ internal static class DiffusionModelCatalog
 
     /// <summary>
     /// Builds the float model through its all-optional constructor, passing <paramref name="options"/> to its
-    /// diffusion-options parameter (null leaves every parameter at its default).
+    /// diffusion-options parameter (null leaves every parameter at its default). A model with its own subclass of
+    /// <see cref="DiffusionModelOptions{T}"/> gets that subclass with the same settings.
     /// </summary>
     /// <param name="openType">The model's open generic definition.</param>
     /// <param name="options">The diffusion options to pass, or null for the default.</param>
@@ -58,12 +59,14 @@ internal static class DiffusionModelCatalog
             ?? throw new InvalidOperationException($"{closed.Name} has no constructor whose parameters are all optional.");
         var parameters = constructor.GetParameters();
         var arguments = parameters.Select(p => p.DefaultValue).ToArray();
+        int slot = -1;
         if (options is not null)
         {
-            int slot = Array.FindIndex(parameters, p => TakesDiffusionOptions(p.ParameterType));
+            slot = Array.FindIndex(parameters, p => p.ParameterType == typeof(DiffusionModelOptions<float>));
+            if (slot < 0) slot = Array.FindIndex(parameters, p => TakesDiffusionOptions(p.ParameterType));
             if (slot < 0)
                 throw new InvalidOperationException($"{closed.Name} takes no DiffusionModelOptions, so its sizes cannot be set.");
-            arguments[slot] = OptionsFor(parameters[slot].ParameterType, options, boundOtherOptions);
+            arguments[slot] = InOptionsType(options, parameters[slot].ParameterType, boundOtherOptions);
         }
 
         if (boundOtherOptions)
@@ -71,7 +74,7 @@ internal static class DiffusionModelCatalog
             for (int i = 0; i < parameters.Length; i++)
             {
                 var type = Nullable.GetUnderlyingType(parameters[i].ParameterType) ?? parameters[i].ParameterType;
-                if (TakesDiffusionOptions(type) || !type.IsClass || type == typeof(string)
+                if (i == slot || type == typeof(DiffusionModelOptions<float>) || !type.IsClass || type == typeof(string)
                     || !type.Name.EndsWith("Options", StringComparison.Ordinal))
                     continue;
                 if (AiDotNet.Testing.ModelTestScale.CreateBoundedOptions(type) is { } bounded)
@@ -92,17 +95,24 @@ internal static class DiffusionModelCatalog
 
     private static bool TakesDiffusionOptions(Type type) => typeof(DiffusionModelOptions<float>).IsAssignableFrom(type);
 
-    /// <summary>The model's own options class (MGIEOptions, UniVSTOptions) with the diffusion settings passed.</summary>
-    private static DiffusionModelOptions<float> OptionsFor(Type type, DiffusionModelOptions<float> passed, bool bounded)
+    /// <summary>
+    /// The settings of <paramref name="options"/> as the options type a constructor takes. A setting left at its default
+    /// keeps the subclass's own default, such as UniVST's noise schedule. With <paramref name="bounded"/> the sizes only the
+    /// subclass has are small ones.
+    /// </summary>
+    private static DiffusionModelOptions<float> InOptionsType(DiffusionModelOptions<float> options, Type type, bool bounded)
     {
-        if (type == typeof(DiffusionModelOptions<float>)) return passed;
-        var own = (DiffusionModelOptions<float>)((bounded ? AiDotNet.Testing.ModelTestScale.CreateBoundedOptions(type) : null)
-            ?? Activator.CreateInstance(type) ?? throw new InvalidOperationException($"{type.Name} could not be created."));
+        if (type.IsInstanceOfType(options)) return options;
+
+        var own = ((bounded ? AiDotNet.Testing.ModelTestScale.CreateBoundedOptions(type) : null)
+            ?? Activator.CreateInstance(type)) as DiffusionModelOptions<float>
+            ?? throw new InvalidOperationException($"{type.Name} cannot be created without arguments.");
         var unset = new DiffusionModelOptions<float>();
-        foreach (var property in typeof(DiffusionModelOptions<float>).GetProperties().Where(p => p.CanRead && p.CanWrite))
+        foreach (var setting in typeof(DiffusionModelOptions<float>).GetProperties(BindingFlags.Public | BindingFlags.Instance))
         {
-            object? value = property.GetValue(passed);
-            if (value is ModelOptions || !Equals(value, property.GetValue(unset))) property.SetValue(own, value);
+            if (!setting.CanRead || !setting.CanWrite || setting.GetIndexParameters().Length > 0) continue;
+            object? value = setting.GetValue(options);
+            if (value is ModelOptions || !Equals(value, setting.GetValue(unset))) setting.SetValue(own, value);
         }
 
         return own;
@@ -112,7 +122,8 @@ internal static class DiffusionModelCatalog
     private static ConstructorInfo? AllOptionalConstructor(Type closed) =>
         closed.GetConstructors()
             .Where(c => c.GetParameters().All(p => p.HasDefaultValue))
-            .OrderByDescending(c => c.GetParameters().Any(p => TakesDiffusionOptions(p.ParameterType)))
+            .OrderByDescending(c => c.GetParameters().Any(p => p.ParameterType == typeof(DiffusionModelOptions<float>)))
+            .ThenByDescending(c => c.GetParameters().Any(p => TakesDiffusionOptions(p.ParameterType)))
             .ThenByDescending(c => c.GetParameters().Length)
             .FirstOrDefault();
 

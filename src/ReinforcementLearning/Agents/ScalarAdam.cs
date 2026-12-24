@@ -14,6 +14,14 @@ internal sealed class ScalarAdam
     private double _secondMoment;
     private int _step;
 
+    /// <summary>Continue bias correction and moment estimates from the same update.</summary>
+    internal void RegisterState<T>(AiDotNet.Models.ModelStateRegistry<T> state, string name)
+    {
+        state.DeclareDouble($"{name}.firstMoment", () => _firstMoment, value => _firstMoment = value);
+        state.DeclareDouble($"{name}.secondMoment", () => _secondMoment, value => _secondMoment = value);
+        state.DeclareInt32($"{name}.step", () => _step, value => _step = value);
+    }
+
     /// <summary>
     /// Creates the optimizer with zeroed moment estimates.
     /// </summary>

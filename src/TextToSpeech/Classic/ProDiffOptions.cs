@@ -51,6 +51,7 @@ public class ProDiffOptions : AcousticModelOptions
     /// <summary>Creates the paper's configuration.</summary>
     public ProDiffOptions()
     {
+        VocabSize = 81; // NATSpeech's English phones with its three reserved symbols
         EncoderDim = 256;
         DecoderDim = 256;
         HiddenDim = 256;

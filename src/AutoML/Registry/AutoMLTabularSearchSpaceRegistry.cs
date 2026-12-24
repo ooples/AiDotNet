@@ -32,57 +32,20 @@ internal static class AutoMLTabularSearchSpaceRegistry
 
         [typeof(LogisticRegression<>)] = () => new Dictionary<string, ParameterRange>(StringComparer.Ordinal)
         {
-            ["MaxIterations"] = new ParameterRange
-            {
-                Type = ParameterType.Integer,
-                MinValue = 100,
-                MaxValue = 5000,
-                Step = 100,
-                DefaultValue = 1000
-            },
-            ["LearningRate"] = new ParameterRange
+            ["Alpha"] = new ParameterRange
             {
                 Type = ParameterType.Float,
                 MinValue = 1e-4,
-                MaxValue = 0.1,
+                MaxValue = 1e3,
                 UseLogScale = true,
-                DefaultValue = 0.01
+                DefaultValue = 1.0
             },
-            ["Tolerance"] = new ParameterRange
+            ["L1Ratio"] = new ParameterRange
             {
                 Type = ParameterType.Float,
-                MinValue = 1e-6,
-                MaxValue = 1e-2,
-                UseLogScale = true,
-                DefaultValue = 1e-4
-            }
-        },
-
-        [typeof(MultinomialLogisticRegression<>)] = () => new Dictionary<string, ParameterRange>(StringComparer.Ordinal)
-        {
-            ["MaxIterations"] = new ParameterRange
-            {
-                Type = ParameterType.Integer,
-                MinValue = 100,
-                MaxValue = 5000,
-                Step = 100,
-                DefaultValue = 1000
-            },
-            ["LearningRate"] = new ParameterRange
-            {
-                Type = ParameterType.Float,
-                MinValue = 1e-4,
-                MaxValue = 0.1,
-                UseLogScale = true,
-                DefaultValue = 0.01
-            },
-            ["Tolerance"] = new ParameterRange
-            {
-                Type = ParameterType.Float,
-                MinValue = 1e-6,
-                MaxValue = 1e-2,
-                UseLogScale = true,
-                DefaultValue = 1e-4
+                MinValue = 0.0,
+                MaxValue = 1.0,
+                DefaultValue = 0.0
             }
         },
 

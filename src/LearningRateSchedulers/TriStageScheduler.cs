@@ -1,7 +1,7 @@
 namespace AiDotNet.LearningRateSchedulers;
 
 /// <summary>
-/// Implements the tri-stage schedule: linear warmup, then a constant hold, then linear decay.
+/// Implements the tri-stage schedule: linear warmup, then a constant hold, then linear, polynomial or exponential decay.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -20,11 +20,9 @@ namespace AiDotNet.LearningRateSchedulers;
 /// much of the speech literature that followed it.
 /// </para>
 /// <para>
-/// It is deliberately its own scheduler rather than an approximation by an existing one. The
-/// nearest available shapes are warmup-then-decay, which has no hold phase at all, and the
-/// Noam-hold schedule, whose third stage decays as a power of the step rather than linearly. Both
-/// produce a visibly different curve, and substituting a different curve for a published one is
-/// harder to notice than having no schedule at all.
+/// The released fairseq fine-tuning recipe uses separate initial and final rates and exponential
+/// decay. Its phase lengths are truncated to whole updates. The first update uses the initial rate.
+/// The original linear and polynomial schedules retain their existing first update and rounding.
 /// </para>
 /// <para><b>For Beginners:</b> Three phases. The rate climbs from near zero so early, noisy
 /// gradients cannot wreck the weights; it then sits at its peak for the bulk of training, where
@@ -38,6 +36,10 @@ public class TriStageScheduler : LearningRateSchedulerBase
     private readonly int _holdSteps;
     private readonly int _totalSteps;
     private readonly double _decayPower;
+    private readonly double? _initialScale;
+    private readonly double _finalScale;
+    private readonly bool _exponentialDecay;
+    internal bool HasSeparateScales => _initialScale.HasValue;
 
     /// <summary>Creates a tri-stage schedule from explicit step counts.</summary>
     /// <param name="baseLearningRate">The peak rate, reached at the end of warmup.</param>
@@ -116,6 +118,29 @@ public class TriStageScheduler : LearningRateSchedulerBase
                minLearningRate,
                decayPower);
 
+    // fairseq uses the final rate as the end of decay, not a lower bound on warmup.
+    // Keep this overload separate so the original API and its step numbering remain unchanged.
+    internal static TriStageScheduler FromFractions(double baseLearningRate, int totalSteps,
+        double warmupFraction, double holdFraction, double initialScale, double finalScale, bool exponentialDecay)
+    {
+        if (!(warmupFraction >= 0 && warmupFraction <= 1)) throw new ArgumentOutOfRangeException(nameof(warmupFraction));
+        if (!(holdFraction >= 0 && holdFraction <= 1 - warmupFraction)) throw new ArgumentOutOfRangeException(nameof(holdFraction));
+        if (!(initialScale >= 0 && initialScale <= 1)) throw new ArgumentOutOfRangeException(nameof(initialScale));
+        if (!(finalScale >= 0 && finalScale <= 1) || (exponentialDecay && finalScale == 0))
+            throw new ArgumentOutOfRangeException(nameof(finalScale));
+        return new TriStageScheduler(baseLearningRate, (int)(totalSteps * warmupFraction), (int)(totalSteps * holdFraction),
+            totalSteps, initialScale, finalScale, exponentialDecay);
+    }
+
+    private TriStageScheduler(double peak, int warmup, int hold, int total, double initialScale, double finalScale, bool exponentialDecay)
+        : this(peak, warmup, hold, total)
+    {
+        _initialScale = initialScale;
+        _finalScale = finalScale;
+        _exponentialDecay = exponentialDecay;
+        _currentLearningRate = RateAt(0);
+    }
+
     /// <inheritdoc/>
     protected override double ComputeLearningRate(int step) => RateAt(step);
 
@@ -124,6 +149,8 @@ public class TriStageScheduler : LearningRateSchedulerBase
     {
         if (step < _warmupSteps)
         {
+            if (_initialScale is double start)
+                return _baseLearningRate * (start + (1 - start) * step / _warmupSteps);
             // Starts at the floor rather than at zero so a declared floor is honoured in every
             // phase; with the usual floor of zero this is the plain linear ramp the papers describe.
             return _minLearningRate
@@ -134,15 +161,19 @@ public class TriStageScheduler : LearningRateSchedulerBase
         if (step < decayStart) return _baseLearningRate;
 
         int decaySteps = _totalSteps - decayStart;
-        if (decaySteps <= 0 || step >= _totalSteps) return _minLearningRate;
+        double final = HasSeparateScales ? _baseLearningRate * _finalScale : _minLearningRate;
+        if (decaySteps <= 0 || step >= _totalSteps) return final;
 
         double progress = (double)(step - decayStart) / decaySteps;
+
+        if (_exponentialDecay)
+            return _baseLearningRate * Math.Exp(Math.Log(_finalScale) * progress);
 
         // Power 1 is the linear decay of wav2vec 2.0. NeMo's Warmup-Hold-Decay uses a 2nd-order
         // polynomial, which holds the rate higher for longer and then drops it faster; treating
         // the two as interchangeable would substitute a visibly different curve.
         double remaining = Math.Pow(1.0 - progress, _decayPower);
-        return _minLearningRate + (_baseLearningRate - _minLearningRate) * remaining;
+        return final + (_baseLearningRate - final) * remaining;
     }
 
     /// <inheritdoc/>
@@ -153,6 +184,12 @@ public class TriStageScheduler : LearningRateSchedulerBase
         state["hold_steps"] = _holdSteps;
         state["total_steps"] = _totalSteps;
         state["decay_power"] = _decayPower;
+        if (_initialScale is double start)
+        {
+            state["initial_scale"] = start;
+            state["final_scale"] = _finalScale;
+            state["exponential_decay"] = _exponentialDecay;
+        }
         return state;
     }
 }

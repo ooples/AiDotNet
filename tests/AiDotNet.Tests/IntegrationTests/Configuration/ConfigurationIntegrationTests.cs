@@ -1,9 +1,16 @@
-using Xunit;
-using AiDotNet.Configuration;
-using AiDotNet.Enums;
-using AiDotNet.CurriculumLearning.Schedulers;
-using AiDotNet.CurriculumLearning.Interfaces;
+using System;
 using System.Threading.Tasks;
+using AiDotNet.Configuration;
+using AiDotNet.CurriculumLearning.Interfaces;
+using AiDotNet.CurriculumLearning.Schedulers;
+using AiDotNet.Data.Loaders;
+using AiDotNet.Enums;
+using AiDotNet.Interfaces;
+using AiDotNet.Models.Options;
+using AiDotNet.NeuralNetworks;
+using AiDotNet.Optimizers;
+using Xunit;
+using FloatTensor = AiDotNet.Tensors.LinearAlgebra.Tensor<float>;
 
 namespace AiDotNet.Tests.IntegrationTests.Configuration;
 
@@ -13,6 +20,34 @@ namespace AiDotNet.Tests.IntegrationTests.Configuration;
 /// </summary>
 public class ConfigurationIntegrationTests
 {
+    [Theory]
+    [InlineData(true, 1)]
+    [InlineData(false, 2)]
+    public async Task StreamingDistillation_RejectsCheckpointManagersWithoutTrainingState(bool useEma, int generations)
+    {
+        var manager = new Moq.Mock<ICheckpointManager<float, FloatTensor, FloatTensor>>();
+        using var student = new NeuralNetwork<float>(new NeuralNetworkArchitecture<float>(
+            InputType.OneDimensional, NeuralNetworkTaskType.MultiClassClassification, inputSize: 2, outputSize: 2));
+        var loader = new StreamingDataLoader<float, FloatTensor, FloatTensor>(
+            sampleCount: 2, sampleReader: (_, _) => Task.FromResult((
+                new FloatTensor(new[] { 1f, 0f }, new[] { 2 }), new FloatTensor(new[] { 1f, 0f }, new[] { 2 }))),
+            batchSize: 2, prefetchCount: 1, numWorkers: 1);
+        var builder = new AiModelBuilder<float, FloatTensor, FloatTensor>()
+            .ConfigureModel(student)
+            .ConfigureOptimizer(new AdamOptimizer<float, FloatTensor, FloatTensor>(null,
+                new AdamOptimizerOptions<float, FloatTensor, FloatTensor> { MaxIterations = 1 }))
+            .ConfigureKnowledgeDistillation(new KnowledgeDistillationOptions<float, FloatTensor, FloatTensor>
+            {
+                UseEMA = useEma, SelfDistillationGenerations = generations, BatchSize = 2, TeacherForward = input => input,
+            })
+            .ConfigureCheckpointManager(manager.Object)
+            .ConfigureDataLoader(loader, new StreamingTrainingOptions<float, FloatTensor, FloatTensor> { MaxSteps = 1 });
+
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => builder.BuildAsync());
+        Assert.Contains("distillation state", error.Message);
+        Assert.DoesNotContain(manager.Invocations, call => call.Method.Name is "SaveCheckpoint" or "TryAutoSaveCheckpoint");
+    }
+
     #region AutoML Options Tests
 
     [Fact(Timeout = 120000)]
@@ -62,10 +97,10 @@ public class ConfigurationIntegrationTests
 
         Assert.Equal(1000, options.Episodes);
         Assert.Equal(500, options.MaxStepsPerEpisode);
-        Assert.Equal(1000, options.WarmupSteps);
-        Assert.Equal(1, options.TrainFrequency);
-        Assert.Equal(1, options.GradientSteps);
-        Assert.Equal(64, options.BatchSize);
+        Assert.Null(options.WarmupSteps);
+        Assert.Null(options.TrainFrequency);
+        Assert.Null(options.GradientSteps);
+        Assert.Null(options.BatchSize);
         Assert.Equal(10, options.LogFrequency);
         Assert.Null(options.Environment);
         Assert.Null(options.ExplorationStrategy);
@@ -186,7 +221,7 @@ public class ConfigurationIntegrationTests
         Assert.Equal(0.01, config.MinImprovement);
         // For unconstrained generic T?, when T is a value type like double,
         // T? is just T (not Nullable<T>), so default is 0
-        Assert.Equal(0.0, config.RewardThreshold);
+        Assert.Null(config.RewardThreshold);
     }
 
     [Fact(Timeout = 120000)]
