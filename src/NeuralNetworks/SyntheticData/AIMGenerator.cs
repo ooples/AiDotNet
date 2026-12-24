@@ -51,7 +51,7 @@ namespace AiDotNet.NeuralNetworks.SyntheticData;
     "https://arxiv.org/abs/2201.12677",
     Year = 2022,
     Authors = "Ryan McKenna, Brett Mullins, Daniel Sheldon, Gerome Miklau")]
-public class AIMGenerator<T> : SyntheticTabularGeneratorBase<T>
+public partial class AIMGenerator<T> : SyntheticTabularGeneratorBase<T>
 {
     private const double SqrtTwoOverPi = 0.79788456080286535588;
     private const double BytesPerCell = 8.0;
@@ -59,12 +59,16 @@ public class AIMGenerator<T> : SyntheticTabularGeneratorBase<T>
 
     private readonly AIMOptions<T> _options;
 
+    [Scratch]
     private DomainDiscretizer<T>? _discretizer;
     private int[] _cardinality = Array.Empty<int>();
     private int _numCols;
 
     // Private-PGM log-potentials, one per measured clique (keyed by the sorted attribute list).
+    // Working state of a fit; generation reads only the sampling plan below, so a copy leaves both out.
+    [Scratch]
     private readonly Dictionary<string, Factor> _potentials = new(StringComparer.Ordinal);
+    [Scratch]
     private readonly List<Measurement> _measurements = new();
     private T _total = NumOps.One;
 
@@ -92,6 +96,20 @@ public class AIMGenerator<T> : SyntheticTabularGeneratorBase<T>
     /// <summary>Every measurement of the last fit in order: the clique and its noise scale.</summary>
     internal IReadOnlyList<(int[] Clique, double Sigma)> MeasurementLog
         => _measurements.Select(m => (m.Clique, m.Sigma)).ToList();
+
+    /// <inheritdoc />
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        state.DeclareObject("AIMGenerator._discretizer", () => _discretizer?.Domain,
+            domain => _discretizer = domain is null ? null : new DomainDiscretizer<T>(domain));
+    }
+
+    /// <inheritdoc />
+    protected override SyntheticDataGeneratorOptions<T> GeneratorOptions => _options;
+
+    /// <inheritdoc />
+    private protected override bool CanBeSaved => false;
 
     /// <inheritdoc />
     protected override void FitInternal(Matrix<T> data, IReadOnlyList<ColumnMetadata> columns, int epochs)

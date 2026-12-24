@@ -117,7 +117,7 @@ namespace AiDotNet.NeuralNetworks.SyntheticData;
     "https://arxiv.org/abs/1703.06490",
     Year = 2017,
     Authors = "Edward Choi, Siddharth Biswal, Bradley Malin, Jon Duke, Walter F. Stewart, Jimeng Sun")]
-public partial class MedGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>, ISyntheticTabularGenerator<T>
+public partial class MedGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
 {
     private readonly MedGANOptions<T> _options;
 
@@ -130,8 +130,6 @@ public partial class MedGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
     private ILossFunction<T> _lossFunction;
     private Random _random;
 
-    // ISyntheticTabularGenerator state
-    private List<ColumnMetadata> _columns = new();
     private TabularDataTransformer<T>? _transformer;
 
     // --- Autoencoder ---
@@ -174,12 +172,6 @@ public partial class MedGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
     /// Gets the medGAN-specific options.
     /// </summary>
     public new MedGANOptions<T> Options => _options;
-
-    /// <inheritdoc />
-    public IReadOnlyList<ColumnMetadata> Columns => _columns.AsReadOnly();
-
-    /// <inheritdoc />
-    public bool IsFitted { get; private set; }
 
     /// <summary>
     /// Gets the dimension r of the random prior z, which equals the embedding dimension unless
@@ -417,28 +409,13 @@ public partial class MedGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
     #region ISyntheticTabularGenerator Implementation
 
     /// <inheritdoc />
-    /// <remarks>
-    /// Runs medGAN's two stages in order: the autoencoder is pre-trained on the real records first,
-    /// and only then does the GAN begin, with k = 2 discriminator updates per generator update. The
-    /// ordering is load-bearing — the generator's whole job is to hit a latent space that already
-    /// means something, so starting the GAN against an untrained decoder is training against noise.
-    /// </remarks>
-    public void Fit(Matrix<T> data, IReadOnlyList<ColumnMetadata> columns, int? epochs = null)
-    {
-        try
-        {
-            FitCore(data, columns, epochs);
-        }
-        finally
-        {
-            // The cached training rows only serve the training loop: a fitted generator, or one whose Fit failed,
-            // does not keep a copy of its training data.
-            _realDataSource = null;
-            _realDataTensor = null;
-        }
-    }
+    protected override int DefaultEpochs => _options.Epochs;
 
-    private void FitCore(Matrix<T> data, IReadOnlyList<ColumnMetadata> columns, int? epochs)
+    /// <inheritdoc />
+    protected override SyntheticDataGeneratorOptions<T> GeneratorOptions => _options;
+
+    /// <inheritdoc />
+    protected override void CheckFit(Matrix<T> data, IReadOnlyList<ColumnMetadata> columns, int epochs)
     {
         if (_options.EnablePrivacy && !_options.AllowNonPrivateTraining)
         {
@@ -447,10 +424,27 @@ public partial class MedGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
                 + "not backed by valid privacy accounting. Turn EnablePrivacy off, or set AllowNonPrivateTraining to train "
                 + "with the noise but without a privacy guarantee.");
         }
+    }
 
-        int epochCount = epochs ?? _options.Epochs;
-        _columns = new List<ColumnMetadata>(columns);
+    /// <inheritdoc />
+    protected override void FitInternal(
+        Matrix<T> data, IReadOnlyList<ColumnMetadata> columns, int epochs, CancellationToken cancellationToken)
+    {
+        try
+        {
+            TrainOnTable(data, columns, epochs, cancellationToken);
+        }
+        finally
+        {
+            // The training rows are only needed while the networks train on them.
+            _realDataSource = null;
+            _realDataTensor = null;
+        }
+    }
 
+    private void TrainOnTable(
+        Matrix<T> data, IReadOnlyList<ColumnMetadata> columns, int epochs, CancellationToken cancellationToken)
+    {
         _transformer = new TabularDataTransformer<T>(_options.VGMModes, _random);
         _transformer.Fit(data, columns);
         _dataWidth = _transformer.TransformedWidth;
@@ -461,20 +455,20 @@ public partial class MedGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
         BuildFromConstructionSequence(() => RebuildLayersWithActualDimensions());
 
         double noiseMultiplier = _options.EnablePrivacy
-            ? ComputeNoiseMultiplier(data.Rows, epochCount)
+            ? ComputeNoiseMultiplier(data.Rows, epochs)
             : 0.0;
 
         int batchSize = Math.Min(_options.BatchSize, data.Rows);
-        if (batchSize <= 0) { IsFitted = true; return; }
 
         // --- Stage 1: pre-train the autoencoder on the real records ---
         int? configuredPretrainEpochs = _options.AutoencoderPretrainEpochs;
         int pretrainEpochs = configuredPretrainEpochs
-            ?? Math.Max(1, (int)Math.Round(epochCount * _options.AutoencoderPretrainFraction));
-        pretrainEpochs = Math.Min(pretrainEpochs, epochCount);
+            ?? Math.Max(1, (int)Math.Round(epochs * _options.AutoencoderPretrainFraction));
+        pretrainEpochs = Math.Min(pretrainEpochs, epochs);
 
         for (int epoch = 0; epoch < pretrainEpochs; epoch++)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             for (int b = 0; b < data.Rows; b += batchSize)
             {
                 PretrainAutoencoderStep(transformedData, b, Math.Min(b + batchSize, data.Rows));
@@ -482,8 +476,9 @@ public partial class MedGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
         }
 
         // --- Stage 2: the GAN, with the decoder still training as part of theta_(g,dec) ---
-        for (int epoch = pretrainEpochs; epoch < epochCount; epoch++)
+        for (int epoch = pretrainEpochs; epoch < epochs; epoch++)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             for (int b = 0; b < data.Rows; b += batchSize)
             {
                 int end = Math.Min(b + batchSize, data.Rows);
@@ -494,31 +489,15 @@ public partial class MedGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
                 TrainGeneratorStepBatched(end - b);
             }
         }
-
-        IsFitted = true;
     }
 
     /// <inheritdoc />
-    public Task FitAsync(Matrix<T> data, IReadOnlyList<ColumnMetadata> columns, int? epochs = null,
-        CancellationToken cancellationToken = default)
-    {
-        int epochCount = epochs ?? _options.Epochs;
-        return Task.Run(() => Fit(data, columns, epochCount), cancellationToken);
-    }
-
-    /// <inheritdoc />
-    /// <remarks>
-    /// Synthesis is exactly <c>Dec(G(z))</c> — the generator never emits a record, only a latent
-    /// point for the pre-trained decoder to expand.
-    /// </remarks>
-    public Matrix<T> Generate(int numSamples, Vector<T>? conditionColumn = null, Vector<T>? conditionValue = null)
+    protected override Matrix<T> GenerateInternal(int numSamples, Vector<T>? conditionColumn, Vector<T>? conditionValue)
     {
         if (_transformer is null || _decoderLayers.Count == 0)
         {
             throw new InvalidOperationException("Generator is not fitted. Call Fit() before Generate().");
         }
-        if (numSamples <= 0) return new Matrix<T>(0, _dataWidth);
-
         // Batched so the whole draw is one pass of engine ops. BatchNorm runs in inference mode
         // here, so a sample's output does not depend on which other samples were drawn with it.
         var noise = GenerateNoiseBatchTensor(numSamples);
@@ -607,12 +586,6 @@ public partial class MedGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
 
     /// <inheritdoc />
 
-
-    /// <inheritdoc />
-    public override Dictionary<string, T> GetFeatureImportance()
-    {
-        return new Dictionary<string, T>();
-    }
 
     /// <inheritdoc />
     public override ModelMetadata<T> GetModelMetadata()
@@ -1248,7 +1221,7 @@ public partial class MedGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
 
         var groups = new List<(int, int, bool)>();
         int offset = 0;
-        for (int col = 0; col < _columns.Count; col++)
+        for (int col = 0; col < Columns.Count; col++)
         {
             var info = _transformer.GetTransformInfo(col);
             if (info.IsContinuous)

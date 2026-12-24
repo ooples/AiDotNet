@@ -68,7 +68,7 @@ namespace AiDotNet.NeuralNetworks.SyntheticData;
 [PaperOptimizer(OptimizerKind.Adam, LearningRate = 1e-4,
                 Source = "Jordon et al. 2019, appendix (Hyper-parameter optimization): \"The learning rate is "
                         + "10^-4 and we use Adam Optimizer\", batch size 64 for the generator and discriminator.")]
-public partial class PATEGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>, ISyntheticTabularGenerator<T>
+public partial class PATEGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
 {
     private readonly PATEGANOptions<T> _options;
     // One optimizer per network so no two share Adam moment state.
@@ -76,7 +76,6 @@ public partial class PATEGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> _studentOptimizer;
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>[] _teacherOptimizers = System.Array.Empty<IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>>();
 
-    private List<ColumnMetadata> _columns = new();
     // The [0, 1]^d encoding: per column its minimum and maximum (continuous) or category count (categorical).
     private Vector<T> _columnMin = new Vector<T>(0);
     private Vector<T> _columnMax = new Vector<T>(0);
@@ -98,12 +97,6 @@ public partial class PATEGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
 
     /// <summary>Gets the PATE-GAN-specific options.</summary>
     public new PATEGANOptions<T> Options => _options;
-
-    /// <inheritdoc />
-    public IReadOnlyList<ColumnMetadata> Columns => _columns.AsReadOnly();
-
-    /// <inheritdoc />
-    public bool IsFitted { get; private set; }
 
     /// <summary>
     /// The privacy spent by the last <see cref="Fit"/>, ε̂ = min_l (α(l) + log(1/δ)) / l (Algorithm 1, line 25).
@@ -196,7 +189,7 @@ public partial class PATEGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
     /// row width d; custom layers replace the generator. <see cref="Fit"/> rebuilds the networks for the table.</param>
     /// <param name="options">The options; defaults are the paper's.</param>
     /// <param name="optimizer">The generator's optimizer; null selects the paper's Adam.</param>
-    /// <param name="lossFunction">The loss of the supervised <see cref="NeuralNetworkBase{T}.Train"/> entry point.</param>
+    /// <param name="lossFunction">Not used by the training, whose losses are those of the paper.</param>
     public PATEGANGenerator(NeuralNetworkArchitecture<T> architecture,
         PATEGANOptions<T>? options = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
@@ -295,31 +288,47 @@ public partial class PATEGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
     #region ISyntheticTabularGenerator Implementation
 
     /// <inheritdoc />
-    /// <param name="data">The training rows.</param>
-    /// <param name="columns">Column metadata; categorical columns hold category indices.</param>
-    /// <param name="epochs">The maximum number of generator iterations; training stops earlier once ε is spent.
-    /// Null uses <see cref="PATEGANOptions{T}.Epochs"/>.</param>
-    public void Fit(Matrix<T> data, IReadOnlyList<ColumnMetadata> columns, int? epochs = null)
+    protected override int DefaultEpochs => _options.Epochs;
+
+    /// <inheritdoc />
+    protected override SyntheticDataGeneratorOptions<T> GeneratorOptions => _options;
+
+    /// <inheritdoc />
+    protected override int MinimumEpochs => 0;
+
+    /// <inheritdoc />
+    protected override void CheckFit(Matrix<T> data, IReadOnlyList<ColumnMetadata> columns, int epochs)
     {
-        if (data is null) throw new ArgumentNullException(nameof(data));
-        if (columns is null) throw new ArgumentNullException(nameof(columns));
-        double budget = _options.Epsilon;
-        int maxIterations = epochs ?? _options.Epochs;
-        if (maxIterations < 0) throw new ArgumentOutOfRangeException(nameof(epochs), "Iterations cannot be negative.");
         int k = _options.NumTeachers;
         if (data.Rows < k)
             throw new ArgumentException($"PATE-GAN partitions the data among {k} teachers and needs at least that many rows.", nameof(data));
         var lower = _options.DomainLowerBounds;
         var upper = _options.DomainUpperBounds;
         PrivateDomain.Require("PATE-GAN", columns, lower, upper, _options.AllowNonPrivateTraining);
+        ValidateBounds(columns, lower, upper);
         int batch = Math.Max(1, _options.BatchSize);
         // Before the data is touched: not even unanimous teachers would leave enough budget for one step.
-        if (maxIterations > 0 && _options.StudentSteps > 0 && EpsilonFor(batch, unanimous: true) > budget)
-            throw new InvalidOperationException(BudgetError(maxIterations, batch, budget));
-        _domainFromData = !PrivateDomain.IsDeclared(columns, lower, upper);
-        IsFitted = false;
-        _columns = columns.ToList();
-        ValidateBounds(data, lower, upper);
+        if (epochs > 0 && _options.StudentSteps > 0 && EpsilonFor(batch, unanimous: true) > _options.Epsilon)
+            throw new InvalidOperationException(BudgetError(epochs, batch, _options.Epsilon));
+    }
+
+    /// <inheritdoc />
+    protected override List<ColumnMetadata> PrepareColumns(Matrix<T> data, IReadOnlyList<ColumnMetadata> columns)
+        => columns.Select((column, index) =>
+        {
+            var copy = column.Clone();
+            copy.ColumnIndex = index;
+            return copy;
+        }).ToList();
+
+    /// <inheritdoc />
+    protected override void FitInternal(
+        Matrix<T> data, IReadOnlyList<ColumnMetadata> columns, int epochs, CancellationToken cancellationToken)
+    {
+        double budget = _options.Epsilon;
+        int k = _options.NumTeachers;
+        int batch = Math.Max(1, _options.BatchSize);
+        _domainFromData = !PrivateDomain.IsDeclared(columns, _options.DomainLowerBounds, _options.DomainUpperBounds);
         FitEncoding(data);
         var encoded = Encode(data);
         BuildFromConstructionSequence(() =>
@@ -346,8 +355,9 @@ public partial class PATEGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
             // Lines 4-25: iterate until the next student step would overspend the budget. The paper compares ε̂ with ε
             // only between iterations, which exceeds ε in the last one.
             bool budgetLeft = true;
-            while (IterationsTrained < maxIterations && budgetLeft)
+            while (IterationsTrained < epochs && budgetLeft)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 for (int step = 0; step < _options.TeacherSteps; step++)
                 {
                     var fake = GenerateDetached(n);
@@ -364,9 +374,9 @@ public partial class PATEGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
                 IterationsTrained++;
             }
 
-            if (maxIterations > 0 && IterationsTrained == 0)
+            if (epochs > 0 && IterationsTrained == 0)
             {
-                throw new InvalidOperationException(BudgetError(maxIterations, n, budget));
+                throw new InvalidOperationException(BudgetError(epochs, n, budget));
             }
         }
         finally
@@ -375,29 +385,11 @@ public partial class PATEGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
         }
 
         _fittedEpsilon = budget;
-        IsFitted = true;
     }
 
     /// <inheritdoc />
-    public async Task FitAsync(Matrix<T> data, IReadOnlyList<ColumnMetadata> columns,
-        int? epochs = null, CancellationToken cancellationToken = default)
+    protected override Matrix<T> GenerateInternal(int numSamples, Vector<T>? conditionColumn, Vector<T>? conditionValue)
     {
-        await Task.Run(() =>
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            Fit(data, columns, epochs);
-        }, cancellationToken).ConfigureAwait(false);
-    }
-
-    /// <inheritdoc />
-    /// <remarks>PATE-GAN is unconditional: every row is G(z) for fresh z ~ Unif([0, 1]^n), decoded back to the
-    /// table's columns, and the condition arguments are not used.</remarks>
-    public Matrix<T> Generate(int numSamples, Vector<T>? conditionColumn = null, Vector<T>? conditionValue = null)
-    {
-        if (!IsFitted)
-            throw new InvalidOperationException("Generator is not fitted. Call Fit() first.");
-        if (numSamples <= 0)
-            throw new ArgumentOutOfRangeException(nameof(numSamples), "Number of samples must be positive.");
         SetTrainingMode(false);
         return Decode(GenerateDetached(numSamples));
     }
@@ -621,13 +613,13 @@ public partial class PATEGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
 
     #region [0, 1] Encoding
 
-    private bool IsCategorical(int col) => _columns[col].DataType == ColumnDataType.Categorical;
+    private bool IsCategorical(int col) => Columns[col].DataType == ColumnDataType.Categorical;
 
     private void FitEncoding(Matrix<T> data)
     {
         var engine = Engine;
-        int count = _columns.Count;
-        var x = SelectColumns(data);
+        int count = Columns.Count;
+        var x = Tensor<T>.FromMatrix(data);
 
         // Column minimum and maximum as Enumerable.Min/Max give them: a NaN makes the minimum NaN, and the maximum is
         // NaN only when the whole column is NaN.
@@ -648,8 +640,8 @@ public partial class PATEGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
             min = engine.TensorWhere(anyNaN, nan, min);
             max = engine.TensorWhere(allNaN, nan, max);
         }
-        _columnMin = _options.DomainLowerBounds is { } lowerBounds ? SelectBounds(lowerBounds, data).ToVector() : min.ToVector();
-        _columnMax = _options.DomainUpperBounds is { } upperBounds ? SelectBounds(upperBounds, data).ToVector() : max.ToVector();
+        _columnMin = _options.DomainLowerBounds is { } lowerBounds ? lowerBounds.Clone() : min.ToVector();
+        _columnMax = _options.DomainUpperBounds is { } upperBounds ? upperBounds.Clone() : max.ToVector();
 
         // A categorical column has its declared categories; without them, every index up to round(max) (a non-finite
         // maximum adds none).
@@ -659,47 +651,30 @@ public partial class PATEGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
         for (int c = 0; c < count; c++)
         {
             _columnWidth[c] = IsCategorical(c)
-                ? DeclaresCategories(_columns[c])
-                    ? _columns[c].NumCategories
+                ? DeclaresCategories(Columns[c])
+                    ? Columns[c].NumCategories
                     : Math.Max(1, roundedMax[c] + 1)
                 : 1;
         }
         _dataWidth = _columnWidth.Sum();
     }
 
-    // The source column of each metadata column, as a [rows, columns] tensor.
-    private Tensor<T> SelectColumns(Matrix<T> data)
-    {
-        int count = _columns.Count;
-        var sources = new int[count];
-        for (int c = 0; c < count; c++) sources[c] = SourceColumn(c, data);
-        return Engine.TensorIndexSelect(Tensor<T>.FromMatrix(data), new Tensor<int>(sources, new[] { count }), 1);
-    }
-
     private static bool DeclaresCategories(ColumnMetadata column)
         => column.NumCategories > 0 && !column.CategoriesInferredFromData;
 
-    // The declared bounds in the order of _columns.
-    private Tensor<T> SelectBounds(Vector<T> bounds, Matrix<T> data)
-    {
-        var sources = Enumerable.Range(0, _columns.Count).Select(c => SourceColumn(c, data)).ToArray();
-        return Engine.TensorIndexSelect(Tensor<T>.FromVector(bounds), new Tensor<int>(sources, new[] { sources.Length }), 0);
-    }
-
-    private void ValidateBounds(Matrix<T> data, Vector<T>? lower, Vector<T>? upper)
+    private void ValidateBounds(IReadOnlyList<ColumnMetadata> columns, Vector<T>? lower, Vector<T>? upper)
     {
         if (lower is null && upper is null) return;
         if (lower is null || upper is null)
             throw new ArgumentException("DomainLowerBounds and DomainUpperBounds must be supplied together.");
-        if (lower.Length != data.Columns || upper.Length != data.Columns)
+        if (lower.Length != columns.Count || upper.Length != columns.Count)
             throw new ArgumentException(
-                $"DomainLowerBounds and DomainUpperBounds need one entry for each of the {data.Columns} data columns.");
+                $"DomainLowerBounds and DomainUpperBounds need one entry for each of the {columns.Count} data columns.");
 
-        if (_columns.Count == 0) return;
-        var numeric = new Tensor<int>(Enumerable.Range(0, _columns.Count).Select(c => IsCategorical(c) ? 0 : 1).ToArray(),
-            new[] { _columns.Count }).Cast<T>();
-        var lo = SelectBounds(lower, data);
-        var hi = SelectBounds(upper, data);
+        var numeric = new Tensor<int>(columns.Select(column => column.IsCategorical ? 0 : 1).ToArray(),
+            new[] { columns.Count }).Cast<T>();
+        var lo = Tensor<T>.FromVector(lower);
+        var hi = Tensor<T>.FromVector(upper);
         // A non-finite endpoint or an overflowing subtraction makes the span non-finite.
         var span = Engine.TensorSubtract(hi, lo);
         var invalid = Engine.TensorWhere(Engine.TensorIsFinite(span), Engine.TensorZerosLike(span), numeric);
@@ -710,16 +685,13 @@ public partial class PATEGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
             throw new ArgumentException("DomainUpperBounds has an entry below the matching DomainLowerBounds entry.");
     }
 
-    private int SourceColumn(int c, Matrix<T> data)
-        => _columns[c].ColumnIndex >= 0 && _columns[c].ColumnIndex < data.Columns ? _columns[c].ColumnIndex : c;
-
     private Tensor<T> Encode(Matrix<T> data)
     {
         var engine = Engine;
         int rows = data.Rows;
-        int count = _columns.Count;
+        int count = Columns.Count;
         if (count == 0) return new Tensor<T>(new[] { rows, _dataWidth });
-        var x = SelectColumns(data);
+        var x = Tensor<T>.FromMatrix(data);
 
         // Continuous columns: (value - min) / (max - min), or 0.5 when the range is not positive.
         var min = engine.TensorTile(Tensor<T>.FromVector(_columnMin).Reshape(new[] { 1, count }), new[] { rows, 1 });
@@ -757,7 +729,7 @@ public partial class PATEGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
     {
         var engine = Engine;
         int n = encoded.Shape[0];
-        int count = _columns.Count;
+        int count = Columns.Count;
         if (count == 0) return new Matrix<T>(n, 0);
         var columnMin = Tensor<T>.FromVector(_columnMin);
         var span = engine.TensorSubtract(Tensor<T>.FromVector(_columnMax), columnMin);
@@ -784,7 +756,7 @@ public partial class PATEGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
                 var value = engine.TensorAdd(shift, engine.TensorMultiply(v, scale));
 
                 // A Discrete column is an integer inside the fitted range (already clamped above), as SDV writes it.
-                blocks.Add(_columns[c].DataType == ColumnDataType.Discrete ? engine.TensorRound(value) : value);
+                blocks.Add(Columns[c].DataType == ColumnDataType.Discrete ? engine.TensorRound(value) : value);
             }
             offset += width;
         }
@@ -819,15 +791,6 @@ public partial class PATEGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
     }
 
     /// <inheritdoc />
-    public override Dictionary<string, T> GetFeatureImportance()
-    {
-        var importance = new Dictionary<string, T>();
-        T equal = NumOps.FromDouble(1.0 / Math.Max(_columns.Count, 1));
-        foreach (var column in _columns) importance[column.Name] = equal;
-        return importance;
-    }
-
-    /// <inheritdoc />
     /// <remarks>The input is the noise z, <c>[n]</c> or <c>[batch, n]</c>; the output is the encoded row in [0, 1]^d.</remarks>
     protected override Tensor<T> PredictCore(Tensor<T> input)
     {
@@ -835,36 +798,6 @@ public partial class PATEGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
         var x = single ? Engine.Reshape(input, new[] { 1, input.Length }) : input;
         var output = Forward(x);
         return single ? Engine.Reshape(output, new[] { output.Length }) : output;
-    }
-
-    /// <inheritdoc />
-    /// <remarks>
-    /// The private adversarial training of Algorithm 1 runs in <see cref="Fit"/>. This single-step entry point
-    /// regresses the generator's output for the given noise onto the target (mean squared error), for supervised use.
-    /// </remarks>
-    protected override bool TryApplyLearningRule(Tensor<T> input, Tensor<T> expectedOutput)
-    {
-        var generatorLayers = Layers.ToList();
-        SetTrainingMode(true);
-        try
-        {
-            LastLoss = AiDotNet.Training.TapeTrainingStepper<T>.EagerObjectiveStep(
-                () => AiDotNet.Training.TapeTrainingStep<T>.CollectParameters(generatorLayers),
-                () =>
-                {
-                    var output = PredictCore(input);
-                    var diff = Engine.TensorSubtract(
-                        Engine.Reshape(output, new[] { output.Length }),
-                        Engine.Reshape(expectedOutput, new[] { expectedOutput.Length }));
-                    return Engine.ReduceMean(Engine.TensorSquare(diff), new[] { 0 }, keepDims: false);
-                },
-                ResolveCustomStepOptimizer(_generatorOptimizer));
-        }
-        finally
-        {
-            SetTrainingMode(false);
-        }
-        return true;
     }
 
     #endregion

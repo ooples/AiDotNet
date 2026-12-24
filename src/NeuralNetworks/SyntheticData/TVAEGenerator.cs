@@ -5,6 +5,7 @@ using AiDotNet.Enums;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
 using AiDotNet.Models.Options;
+using AiDotNet.Regularization;
 using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Optimizers;
 using AiDotNet.Tensors.Engines.Autodiff;
@@ -86,9 +87,9 @@ namespace AiDotNet.NeuralNetworks.SyntheticData;
     "https://arxiv.org/abs/1907.00503",
     Year = 2019,
     Authors = "Lei Xu, Maria Skoularidou, Alfredo Cuesta-Infante, Kalyan Veeramachaneni")]
-[PaperOptimizer(OptimizerKind.Adam, LearningRate = 2e-4,
-                Source = "Xu et al. 2019, Sec. 4: the Adam optimizer with a learning rate of 2e-4.")]
-public partial class TVAEGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>, ISyntheticTabularGenerator<T>
+[PaperOptimizer(OptimizerKind.Adam, LearningRate = 1e-3,
+                Source = "Xu et al. 2019, Sec. 4.4: TVAE is trained using Adam with learning rate 1e-3.")]
+public partial class TVAEGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
 {
     private readonly TVAEOptions<T> _options;
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> _optimizer;
@@ -96,7 +97,6 @@ public partial class TVAEGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>, 
 
     // Synthetic tabular data infrastructure
     private TabularDataTransformer<T>? _transformer;
-    private List<ColumnMetadata> _columns = new();
     private int _dataWidth;
     private Random _random;
 
@@ -132,12 +132,6 @@ public partial class TVAEGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>, 
     /// Gets the TVAE-specific options.
     /// </summary>
     public new TVAEOptions<T> Options => _options;
-
-    /// <inheritdoc />
-    public IReadOnlyList<ColumnMetadata> Columns => _columns.AsReadOnly();
-
-    /// <inheritdoc />
-    public bool IsFitted { get; private set; }
 
     /// <summary>
     /// Initializes a new TVAE generator with the specified architecture.
@@ -185,17 +179,30 @@ public partial class TVAEGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>, 
     {
         _options = options;
         _lossFunction = lossFunction ?? NeuralNetworkHelper<T>.GetDefaultLossFunction(architecture.TaskType);
-        _optimizer = optimizer ?? PaperOptimizerFactory.VerifyHandBuilt(this,
-            new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this,
-                new AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
-                {
-                    InitialLearningRate = _options.LearningRate
-                }));
+        _optimizer = optimizer ?? CreateOptimizer();
 
         int? seed = _options.Seed;
         _random = LayerInitializationSeedScope.CreateComponentRandom(seed);
 
         InitializeLayers();
+    }
+
+    // torch.optim.Adam(..., weight_decay): the pull towards zero is part of the gradient, for the weights and sigma alike.
+    private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> CreateOptimizer()
+    {
+        var settings = new AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
+        {
+            InitialLearningRate = _options.LearningRate,
+            UseAdaptiveBetas = false,
+            EnableGradientClipping = false,
+        };
+        if (_options.WeightDecay > 0)
+        {
+            settings.Regularization = new L2Regularization<T, Tensor<T>, Tensor<T>>(
+                new RegularizationOptions { Strength = _options.WeightDecay, L1Ratio = 0.0 });
+        }
+
+        return PaperOptimizerFactory.VerifyHandBuilt(this, new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this, settings));
     }
 
     #region Layer Initialization (GANDALF Pattern)
@@ -295,19 +302,6 @@ public partial class TVAEGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>, 
         Layers.AddRange(_decoderLayers);
     }
 
-    /// <summary>
-    /// Gets the output size of a layer by examining its output shape.
-    /// </summary>
-    private static int GetLayerOutputSize(ILayer<T> layer)
-    {
-        var shape = layer.GetOutputShape();
-        if (shape is not null && shape.Length > 0)
-        {
-            return shape[0];
-        }
-        return 128; // fallback
-    }
-
     #endregion
 
     #region Neural Network Methods (GANDALF Pattern)
@@ -353,55 +347,25 @@ public partial class TVAEGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>, 
         }
     }
 
-    /// <summary>
-    /// Trains the TVAE on a single sample by running one tape-connected ELBO
-    /// optimization step (encode → reparameterize → decode → reconstruction + KL).
-    /// </summary>
-    protected override bool TryApplyLearningRule(Tensor<T> input, Tensor<T> expectedOutput)
-    {
-        SetTrainingMode(true);
-        try
-        {
-            ElboStep(input);
-        }
-        finally
-        {
-            SetTrainingMode(false);
-        }
-
-        return true;
-    }
-
     // UpdateParameters re-sliced the flat vector across Layers by hand -- the base walks
     // exactly the same enumeration, so this said nothing the base does not already say.
     #endregion
 
     #region ISyntheticTabularGenerator<T> Implementation
 
-    /// <summary>
-    /// Fits the TVAE generator to the provided real tabular data.
-    /// </summary>
-    /// <param name="data">The real data matrix where each row is a sample and each column is a feature.</param>
-    /// <param name="columns">Metadata describing each column (type, categories, etc.).</param>
-    /// <param name="epochs">Number of training epochs. When null, the model's published Epochs from its options is used.</param>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> This is the "learning" step. The generator studies your real data:
-    /// 1. Fits VGM transformer for mode-specific normalization
-    /// 2. Trains encoder and decoder to compress and reconstruct data
-    /// After fitting, call Generate() to create new synthetic rows.
-    /// </para>
-    /// </remarks>
-    public void Fit(Matrix<T> data, IReadOnlyList<ColumnMetadata> columns, int? epochs = null)
+    /// <inheritdoc />
+    protected override int DefaultEpochs => _options.Epochs;
+
+    /// <inheritdoc />
+    protected override SyntheticDataGeneratorOptions<T> GeneratorOptions => _options;
+
+    /// <inheritdoc />
+    protected override void FitInternal(
+        Matrix<T> data, IReadOnlyList<ColumnMetadata> columns, int epochs, CancellationToken cancellationToken)
     {
-        int epochCount = epochs ?? _options.Epochs;
-        ValidateFitInputs(data, columns, epochCount);
-
-        _columns = PrepareColumns(data, columns);
-
         // Step 1: Fit transformer (same VGM + one-hot as CTGAN)
         _transformer = new TabularDataTransformer<T>(_options.VGMModes, _random);
-        _transformer.Fit(data, _columns);
+        _transformer.Fit(data, columns);
         _dataWidth = _transformer.TransformedWidth;
 
         // Step 2: Transform data
@@ -415,8 +379,9 @@ public partial class TVAEGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>, 
         SetTrainingMode(true);
         try
         {
-            for (int epoch = 0; epoch < epochCount; epoch++)
+            for (int epoch = 0; epoch < epochs; epoch++)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 TrainEpoch(rows);
             }
         }
@@ -424,20 +389,12 @@ public partial class TVAEGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>, 
         {
             SetTrainingMode(false);
         }
-
-        IsFitted = true;
     }
 
-    /// <summary>
-    /// Generates synthetic tabular data samples.
-    /// </summary>
-    /// <param name="numSamples">Number of synthetic rows to generate.</param>
-    /// <param name="conditionColumn">Optional condition column index.</param>
-    /// <param name="conditionValue">Optional condition value.</param>
-    /// <returns>Matrix of synthetic data in original space.</returns>
-    public Matrix<T> Generate(int numSamples, Vector<T>? conditionColumn = null, Vector<T>? conditionValue = null)
+    /// <inheritdoc />
+    protected override Matrix<T> GenerateInternal(int numSamples, Vector<T>? conditionColumn, Vector<T>? conditionValue)
     {
-        if (_transformer is null || !IsFitted)
+        if (_transformer is null)
         {
             throw new InvalidOperationException("Generator must be fitted before generating data. Call Fit() first.");
         }
@@ -463,49 +420,6 @@ public partial class TVAEGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>, 
         if (chunks.Count == 0) return _transformer.InverseTransform(new Matrix<T>(0, _dataWidth));
         var sampled = chunks.Count == 1 ? chunks[0] : Engine.TensorConcatenate(chunks.ToArray(), 0);
         return _transformer.InverseTransform(sampled.ToMatrix());
-    }
-
-    /// <inheritdoc />
-    public async Task FitAsync(Matrix<T> data, IReadOnlyList<ColumnMetadata> columns, int? epochs = null, CancellationToken ct = default)
-    {
-        int epochCount = epochs ?? _options.Epochs;
-        ValidateFitInputs(data, columns, epochCount);
-
-        _columns = PrepareColumns(data, columns);
-
-        await Task.Run(() =>
-        {
-            ct.ThrowIfCancellationRequested();
-
-            // Step 1: Fit transformer
-            _transformer = new TabularDataTransformer<T>(_options.VGMModes, _random);
-            _transformer.Fit(data, _columns);
-            _dataWidth = _transformer.TransformedWidth;
-
-            // Step 2: Transform data
-            var transformedData = _transformer.Transform(data);
-
-            // Step 3: Rebuild layers with actual data dimensions
-            BuildFromConstructionSequence(() => RebuildLayersWithActualDimensions(_dataWidth));
-
-            // Step 4: Training loop
-            var rows = Tensor<T>.FromMatrix(transformedData);
-            SetTrainingMode(true);
-            try
-            {
-                for (int epoch = 0; epoch < epochCount; epoch++)
-                {
-                    ct.ThrowIfCancellationRequested();
-                    TrainEpoch(rows);
-                }
-            }
-            finally
-            {
-                SetTrainingMode(false);
-            }
-
-            IsFitted = true;
-        }, ct).ConfigureAwait(false);
     }
 
     #endregion
@@ -686,7 +600,7 @@ public partial class TVAEGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>, 
         var parts = new List<Tensor<T>>();
         var one = Engine.TensorAddScalar(new Tensor<T>(new[] { 1 }), NumOps.One);
         int idx = 0;
-        for (int col = 0; col < _columns.Count && idx < width; col++)
+        for (int col = 0; col < Columns.Count && idx < width; col++)
         {
             var transform = _transformer.GetTransformInfo(col);
             if (transform.IsContinuous)
@@ -734,7 +648,7 @@ public partial class TVAEGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>, 
         int idx = 0;
         if (_transformer is not null)
         {
-            for (int col = 0; col < _columns.Count && idx < width; col++)
+            for (int col = 0; col < Columns.Count && idx < width; col++)
             {
                 var transform = _transformer.GetTransformInfo(col);
                 if (transform.IsContinuous)
@@ -774,7 +688,8 @@ public partial class TVAEGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>, 
             }
         }
 
-        recon ??= ReduceToScalar(Engine.TensorSquare(Engine.TensorSubtract(raw, tgt)));
+        if (recon is null)
+            throw new InvalidOperationException("TVAE's loss needs the fitted columns of a table. Call Fit first.");
         recon = Engine.TensorMultiplyScalar(recon, NumOps.FromDouble(_options.LossWeight));
 
         // KL(N(mean, exp(logVar)) || N(0, I)) = -0.5 * Σ(1 + logVar - mean² - exp(logVar)).
@@ -819,10 +734,10 @@ public partial class TVAEGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>, 
     {
         if (_transformer is null) return output;
         if (output.Rank == 2)
-            return SyntheticTensorOps<T>.ApplyOutputActivationsBatched(output, _transformer, _columns.Count, null, 1.0);
+            return SyntheticTensorOps<T>.ApplyOutputActivationsBatched(output, _transformer, Columns.Count, null, 1.0);
         var rows = Engine.Reshape(output, new[] { 1, output.Length });
         return Engine.Reshape(
-            SyntheticTensorOps<T>.ApplyOutputActivationsBatched(rows, _transformer, _columns.Count, null, 1.0),
+            SyntheticTensorOps<T>.ApplyOutputActivationsBatched(rows, _transformer, Columns.Count, null, 1.0),
             output._shape);
     }
 
@@ -852,142 +767,6 @@ public partial class TVAEGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>, 
         };
     }
 
-    /// <inheritdoc/>
-
-
-    /// <inheritdoc/>
-
-
-    /// <summary>
-    /// Re-binds <see cref="_encoderLayers"/>, <see cref="_meanLayer"/>,
-    /// <see cref="_logVarLayer"/>, and <see cref="_decoderLayers"/> from the shared
-    /// <see cref="NeuralNetworkBase{T}.Layers"/> collection using the serialized
-    /// split, after deserialization replaced Layers with fresh instances.
-    /// </summary>
-    private void ExtractLayerReferences(int encoderCount, bool hasHeads, int decoderCount)
-    {
-        int expected = encoderCount + (hasHeads ? 2 : 0) + decoderCount;
-        if (Layers.Count != expected) return;
-
-        _encoderLayers.Clear();
-        _decoderLayers.Clear();
-        _meanLayer = null;
-        _logVarLayer = null;
-
-        int idx = 0;
-        for (int i = 0; i < encoderCount; i++) _encoderLayers.Add(Layers[idx++]);
-        if (hasHeads)
-        {
-            _meanLayer = Layers[idx++] as FullyConnectedLayer<T>;
-            _logVarLayer = Layers[idx++] as FullyConnectedLayer<T>;
-        }
-        for (int i = 0; i < decoderCount; i++) _decoderLayers.Add(Layers[idx++]);
-    }
-
-    /// <inheritdoc/>
-    public override Dictionary<string, T> GetFeatureImportance()
-    {
-        var importance = new Dictionary<string, T>();
-        int numFeatures = Architecture.CalculatedInputSize;
-        var uniformValue = NumOps.FromDouble(1.0 / Math.Max(numFeatures, 1));
-        for (int f = 0; f < numFeatures; f++)
-        {
-            importance[$"feature_{f}"] = uniformValue;
-        }
-        return importance;
-    }
-
-    #endregion
-
-    #region Input Validation and Column Management
-
-    private static void ValidateFitInputs(Matrix<T> data, IReadOnlyList<ColumnMetadata> columns, int epochs)
-    {
-        if (data.Rows == 0 || data.Columns == 0)
-        {
-            throw new ArgumentException("Data matrix must not be empty.", nameof(data));
-        }
-
-        if (columns.Count == 0)
-        {
-            throw new ArgumentException("Column metadata list must not be empty.", nameof(columns));
-        }
-
-        if (columns.Count != data.Columns)
-        {
-            throw new ArgumentException(
-                $"Column metadata count ({columns.Count}) must match data column count ({data.Columns}).",
-                nameof(columns));
-        }
-
-        if (epochs <= 0)
-        {
-            throw new ArgumentOutOfRangeException(nameof(epochs), "Epochs must be positive.");
-        }
-    }
-
-    private List<ColumnMetadata> PrepareColumns(Matrix<T> data, IReadOnlyList<ColumnMetadata> columns)
-        => SyntheticTensorOps<T>.PrepareColumns(data, columns, ComputeColumnStatistics);
-
-    private void ComputeColumnStatistics(Matrix<T> data, int colIndex, ColumnMetadata meta)
-    {
-        int n = data.Rows;
-        if (n == 0)
-        {
-            // An empty column keeps the empty-scan values: no min/max, mean 0/0, unit std.
-            meta.Min = double.MaxValue;
-            meta.Max = double.MinValue;
-            meta.Mean = 0.0 / n;
-            meta.Std = 1.0;
-            return;
-        }
-
-        var column = Tensor<T>.FromVector(data.GetColumn(colIndex));
-
-        // A T other than double is reduced in float with the column first divided by its largest magnitude:
-        // the squared deviations of a finite float column (|x| near 1e20) overflow float, and a Half sum
-        // overflows past 65504. Double columns keep the plain double reduction.
-        var (mean, sumSqDiff) = typeof(T) == typeof(double)
-            ? ColumnMoments(column, prescale: false)
-            : ColumnMoments(column.Cast<float>(), prescale: true);
-
-        // Sample standard deviation (n - 1), floored at 1e-10.
-        double std = n > 1 ? Math.Sqrt(sumSqDiff / (n - 1)) : 1.0;
-        if (std < 1e-10) std = 1e-10;
-
-        meta.Min = NumOps.ToDouble(Engine.TensorMinValue(column));
-        meta.Max = NumOps.ToDouble(Engine.TensorMaxValue(column));
-        meta.Mean = mean;
-        meta.Std = std;
-    }
-
-    /// <summary>
-    /// The mean of a column and the sum of its squared deviations from that mean. With
-    /// <paramref name="prescale"/>, a column whose n * max|x|^2 could overflow float is divided by its largest
-    /// finite magnitude first and the moments are scaled back in double, so neither sum can overflow
-    /// <typeparamref name="TValue"/>.
-    /// </summary>
-    private (double Mean, double SumOfSquaredDeviations) ColumnMoments<TValue>(Tensor<TValue> column, bool prescale)
-    {
-        var ops = MathHelper.GetNumericOperations<TValue>();
-        double scale = 1.0;
-        if (prescale)
-        {
-            double largest = ops.ToDouble(Engine.TensorMaxValue(Engine.TensorAbs(column)));
-            // Only when n * largest^2 could overflow float, so ordinary columns keep their unscaled values.
-            if (largest > 0 && !double.IsInfinity(largest) && !double.IsNaN(largest)
-                && largest * largest * column.Length >= 1e36)
-            {
-                scale = largest;
-                column = Engine.TensorDivideScalar(column, ops.FromDouble(largest));
-            }
-        }
-
-        TValue mean = Engine.TensorMean(column);
-        double sumOfSquares = ops.ToDouble(TensorReductionHelper.SumOfSquares(Engine, Engine.TensorSubtractScalar(column, mean)));
-        return (ops.ToDouble(mean) * scale, sumOfSquares * scale * scale);
-    }
-
     #endregion
 
     #region Random Sampling Utilities
@@ -995,23 +774,6 @@ public partial class TVAEGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>, 
     private void FillStandardNormal(Tensor<T> tensor)
         => SeededNoiseTensors.FillStandardNormal(tensor, _random);
 
-
     #endregion
 
-
-    #region Tensor Shape Helpers
-
-    /// <summary>
-    /// Derives a tensor shape that preserves the rank of the reference but replaces the last dimension.
-    /// </summary>
-    private static int[] DeriveShapeWithLastDim(int[] referenceShape, int lastDim)
-    {
-        if (referenceShape.Length == 0)
-            return [lastDim];
-        var shape = (int[])referenceShape.Clone();
-        shape[^1] = lastDim;
-        return shape;
-    }
-
-    #endregion
 }

@@ -1226,7 +1226,7 @@ public abstract partial class NeuralNetworkModelTestBase<T> : IAsyncLifetime
     /// <c>Fit()</c> pipeline (adversarial minimax, VAE ELBO, diffusion denoising, or a statistical
     /// copula fit), NOT a supervised MSE gradient step. Their real training is covered by the
     /// SyntheticTabularGenerator integration tests (Fit → Generate). The supervised
-    /// <c>Train(input, expected)</c> path is a NeuralNetworkBase compatibility no-op for them.</description></item>
+    /// <c>Train(input, expected)</c> call throws for them and names Fit.</description></item>
     /// <item><description>Models that explicitly report <c>SupportsTraining == false</c> have
     /// declared the supervised training contract unavailable; invoking <c>Train</c> would contradict
     /// their public capability surface and commonly throws <see cref="NotSupportedException"/>.</description></item>

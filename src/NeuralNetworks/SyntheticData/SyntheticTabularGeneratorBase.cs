@@ -1,38 +1,32 @@
+using AiDotNet.Attributes;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
+using AiDotNet.LossFunctions;
+using AiDotNet.Models;
+using AiDotNet.Models.Options;
 
 namespace AiDotNet.NeuralNetworks.SyntheticData;
 
 /// <summary>
-/// Abstract base class for synthetic tabular data generators, providing common infrastructure
-/// for fitting models on real data and generating synthetic rows.
+/// Shared base of the generators for tables that fit a distribution or resample rows instead of training a network: it
+/// takes the caller's table apart before the fit and puts the generated rows together again.
 /// </summary>
 /// <remarks>
 /// <para>
-/// This base class handles the lifecycle shared by all tabular generators:
-/// column metadata management, random number generation, fitted-state tracking,
-/// and the public Fit/Generate API that delegates to subclass implementations.
+/// A generator implements <see cref="FitInternal"/> and <see cref="GenerateInternal"/>. Both work on category numbers (0, 1,
+/// 2, ...), whatever values the caller's categories have.
 /// </para>
 /// <para>
-/// <b>For Beginners:</b> This is the shared foundation that CTGAN, TVAE, and TabDDPM build on.
-/// It handles the "bookkeeping" that every generator needs:
-/// - Remembering column descriptions (which columns are numbers vs categories)
-/// - Managing the random number generator (for reproducibility)
-/// - Tracking whether the model has been trained yet
-/// - Computing basic statistics (min, max, mean, std) for each column
-///
-/// Specific generators override <see cref="FitInternal"/> and <see cref="GenerateInternal"/>
-/// to implement their unique training and generation algorithms.
+/// <b>For Beginners:</b> A generator studies a whole table and then writes new rows that look like it. Give it the table with
+/// <see cref="Fit"/>, or let the model builder do it:
+/// <c>new AiModelBuilder&lt;double, Matrix&lt;double&gt;, Matrix&lt;double&gt;&gt;().ConfigureModel(generator).Build(table)</c>.
+/// The builder gives the generator every row; it holds none back for validation or testing.
 /// </para>
 /// </remarks>
 /// <typeparam name="T">The numeric type used for calculations (typically float or double).</typeparam>
-public abstract class SyntheticTabularGeneratorBase<T> : ISyntheticTabularGenerator<T>
+public abstract partial class SyntheticTabularGeneratorBase<T> : ModelBase<T, Matrix<T>, Matrix<T>>, ISyntheticTabularGenerator<T>,
+    IConfigurableModel<T>, IFitsTable<T>
 {
-    /// <summary>
-    /// Provides numeric operations for the specific type T.
-    /// </summary>
-    protected static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-
     /// <summary>
     /// Random number generator for stochastic operations.
     /// </summary>
@@ -43,7 +37,10 @@ public abstract class SyntheticTabularGeneratorBase<T> : ISyntheticTabularGenera
     /// </summary>
     private List<ColumnMetadata> _columns = new();
 
-    /// <inheritdoc />
+    /// <summary>
+    /// The columns the generator was fitted on, with the types it used: those of the caller, or the detected ones when the
+    /// caller gave none. Empty before a fit.
+    /// </summary>
     public IReadOnlyList<ColumnMetadata> Columns => _columns.AsReadOnly();
 
     /// <inheritdoc />
@@ -60,64 +57,9 @@ public abstract class SyntheticTabularGeneratorBase<T> : ISyntheticTabularGenera
             : RandomHelper.CreateSecureRandom();
     }
 
-    /// <inheritdoc />
-    public void Fit(Matrix<T> data, IReadOnlyList<ColumnMetadata> columns, int? epochs = null)
-    {
-        int epochCount = epochs ?? DefaultEpochs;
-        ValidateFitInputs(data, columns, epochCount);
+    /// <summary>The generator's own options.</summary>
+    protected abstract SyntheticDataGeneratorOptions<T> GeneratorOptions { get; }
 
-        // Clone and index columns, then compute statistics
-        _columns = PrepareColumns(data, columns);
-
-        // Delegate to subclass implementation
-        FitInternal(data, _columns, epochCount);
-
-        IsFitted = true;
-    }
-
-    /// <inheritdoc />
-    public async Task FitAsync(Matrix<T> data, IReadOnlyList<ColumnMetadata> columns, int? epochs = null, CancellationToken ct = default)
-    {
-        int epochCount = epochs ?? DefaultEpochs;
-        ValidateFitInputs(data, columns, epochCount);
-
-        _columns = PrepareColumns(data, columns);
-
-        await Task.Run(() =>
-        {
-            ct.ThrowIfCancellationRequested();
-            FitInternal(data, _columns, epochCount);
-        }, ct).ConfigureAwait(false);
-
-        IsFitted = true;
-    }
-
-    /// <inheritdoc />
-    public Matrix<T> Generate(int numSamples, Vector<T>? conditionColumn = null, Vector<T>? conditionValue = null)
-    {
-        if (!IsFitted)
-        {
-            throw new InvalidOperationException(
-                "The generator must be fitted before generating data. Call Fit() first.");
-        }
-
-        if (numSamples <= 0)
-        {
-            throw new ArgumentOutOfRangeException(nameof(numSamples), "Number of samples must be positive.");
-        }
-
-        // Discrete columns come back as integers inside the training range, whatever the subclass sampled
-        // (SDV rounds and clips integer columns the same way).
-        return SyntheticTensorOps<T>.RoundAndClipDiscreteColumns(
-            GenerateInternal(numSamples, conditionColumn, conditionValue), _columns);
-    }
-
-    /// <summary>
-    /// Subclass-specific training implementation.
-    /// </summary>
-    /// <param name="data">The real data matrix.</param>
-    /// <param name="columns">Prepared column metadata with computed statistics.</param>
-    /// <param name="epochs">Number of training epochs.</param>
     /// <summary>
     /// Number of epochs used when a caller does not supply one.
     /// </summary>
@@ -129,113 +71,127 @@ public abstract class SyntheticTabularGeneratorBase<T> : ISyntheticTabularGenera
     /// </remarks>
     protected virtual int DefaultEpochs => 1;
 
+    /// <inheritdoc />
+    public virtual ModelOptions GetOptions() => GeneratorOptions;
+
+    /// <inheritdoc />
+    public void Fit(Matrix<T> data, IReadOnlyList<ColumnMetadata> columns, int? epochs = null)
+        => FitCore(data, columns, epochs, CancellationToken.None);
+
+    /// <inheritdoc />
+    public Task FitAsync(Matrix<T> data, IReadOnlyList<ColumnMetadata> columns, int? epochs = null, CancellationToken ct = default)
+        => Task.Run(() => FitCore(data, columns, epochs, ct), ct);
+
+    void IFitsTable<T>.FitTable(Matrix<T> table, CancellationToken cancellationToken)
+        => FitCore(table, GeneratorOptions.Columns ?? GeneratorTable<T>.DetectColumns(table), null, cancellationToken);
+
+    /// <inheritdoc />
+    public Matrix<T> Generate(int numSamples, Vector<T>? conditionColumn = null, Vector<T>? conditionValue = null)
+    {
+        if (!IsFitted)
+            throw new InvalidOperationException("The generator is not fitted. It must be fitted to a table before it can generate rows.");
+        if (numSamples <= 0)
+            throw new ArgumentOutOfRangeException(nameof(numSamples), "Number of samples must be positive.");
+        // None of these methods has conditions.
+        GeneratorTable<T>.CheckConditions(numSamples, conditionColumn, conditionValue, _columns, supported: false,
+            GetType().Name.Split('`')[0]);
+        return GeneratorTable<T>.Decode(SyntheticTensorOps<T>.RoundAndClipDiscreteColumns(
+            GenerateInternal(numSamples, conditionColumn, conditionValue), _columns), _columns);
+    }
+
+    /// <summary>
+    /// Subclass-specific training implementation.
+    /// </summary>
+    /// <param name="data">The table, with category numbers in the categorical columns.</param>
+    /// <param name="columns">Prepared column metadata with computed statistics.</param>
+    /// <param name="epochs">Number of training epochs.</param>
     protected abstract void FitInternal(Matrix<T> data, IReadOnlyList<ColumnMetadata> columns, int epochs);
 
     /// <summary>
     /// Subclass-specific generation implementation.
     /// </summary>
     /// <param name="numSamples">Number of rows to generate.</param>
-    /// <param name="conditionColumn">Optional conditioning column indices.</param>
-    /// <param name="conditionValue">Optional conditioning values.</param>
-    /// <returns>A matrix of synthetic data.</returns>
+    /// <param name="conditionColumn">Always null: none of these methods has conditions.</param>
+    /// <param name="conditionValue">Always null: none of these methods has conditions.</param>
+    /// <returns>New rows, with category numbers in the categorical columns.</returns>
     protected abstract Matrix<T> GenerateInternal(int numSamples, Vector<T>? conditionColumn, Vector<T>? conditionValue);
 
-    /// <summary>
-    /// Validates inputs to the Fit method.
-    /// </summary>
-    private static void ValidateFitInputs(Matrix<T> data, IReadOnlyList<ColumnMetadata> columns, int epochs)
+    /// <summary>Whether a fitted generator can be written to a file.</summary>
+    private protected virtual bool CanBeSaved => true;
+
+    private void FitCore(Matrix<T> data, IReadOnlyList<ColumnMetadata> columns, int? epochs, CancellationToken cancellationToken)
     {
-        if (data.Rows == 0 || data.Columns == 0)
-        {
-            throw new ArgumentException("Data matrix must not be empty.", nameof(data));
-        }
+        cancellationToken.ThrowIfCancellationRequested();
+        int epochCount = epochs ?? DefaultEpochs;
+        GeneratorTable<T>.Validate(data, columns, epochCount, minimumEpochs: 1);
+        var prepared = GeneratorTable<T>.Prepare(data, columns);
+        var table = GeneratorTable<T>.Encode(data, prepared, allowMissing: false);
 
-        if (columns.Count == 0)
+        IsFitted = false;
+        _columns = prepared;
+        try
         {
-            throw new ArgumentException("Column metadata list must not be empty.", nameof(columns));
+            FitInternal(table, _columns, epochCount);
+            IsFitted = true;
         }
-
-        if (columns.Count != data.Columns)
+        finally
         {
-            throw new ArgumentException(
-                $"Column metadata count ({columns.Count}) must match data column count ({data.Columns}).",
-                nameof(columns));
-        }
-
-        if (epochs <= 0)
-        {
-            throw new ArgumentOutOfRangeException(nameof(epochs), "Epochs must be positive.");
+            if (!IsFitted) _columns = new List<ColumnMetadata>();
         }
     }
 
-    /// <summary>
-    /// Clones column metadata, assigns indices, and computes statistics from data; a categorical column given without
-    /// its categories takes the distinct values the data holds. Shared with generators outside this hierarchy.
-    /// </summary>
-    internal static List<ColumnMetadata> PrepareColumns(Matrix<T> data, IReadOnlyList<ColumnMetadata> columns)
+    #region Model members
+
+    /// <inheritdoc />
+    /// <remarks>Used by nothing here: these generators are fitted in one pass, without a loss.</remarks>
+    public override ILossFunction<T> DefaultLossFunction => new MeanSquaredErrorLoss<T>();
+
+    /// <inheritdoc />
+    /// <exception cref="NotSupportedException">Always: a generator writes new rows, it doesn't change given ones.</exception>
+    public override Matrix<T> Predict(Matrix<T> input)
+        => throw new NotSupportedException(
+            $"{GetType().Name.Split('`')[0]} writes new rows and has nothing to predict for given ones. Call Generate(numSamples), "
+            + "or GenerateSamples(numSamples) on a built model.");
+
+    /// <inheritdoc />
+    /// <exception cref="NotSupportedException">Always: a generator learns from a whole table.</exception>
+    public override void Train(Matrix<T> input, Matrix<T> expectedOutput)
+        => throw new NotSupportedException(
+            $"{GetType().Name.Split('`')[0]} learns from a whole table, not from an input and a target. Call Fit(table, columns), "
+            + "or give the table to AiModelBuilder: ConfigureModel(generator).Build(table). A target is just another column of "
+            + "the table.");
+
+    /// <inheritdoc />
+    public override ModelMetadata<T> GetModelMetadata() => new()
     {
-        var prepared = new List<ColumnMetadata>(columns.Count);
+        Name = GetType().Name.Split('`')[0],
+        FeatureCount = _columns.Count,
+        AdditionalInfo = new Dictionary<string, object> { ["Columns"] = _columns.Count, ["IsFitted"] = IsFitted },
+    };
 
-        for (int col = 0; col < columns.Count; col++)
-        {
-            var meta = columns[col].Clone();
-            meta.ColumnIndex = col;
-
-            if (meta.IsNumerical)
-            {
-                ComputeColumnStatistics(data, col, meta);
-            }
-            else if (meta.IsCategorical && meta.NumCategories == 0)
-            {
-                // Auto-detect categories from data
-                var categories = new HashSet<string>();
-                for (int row = 0; row < data.Rows; row++)
-                {
-                    var val = NumOps.ToDouble(data[row, col]);
-                    categories.Add(val.ToString(CultureInfo.InvariantCulture));
-                }
-                meta.Categories = categories.OrderBy(c => c, StringComparer.Ordinal).ToList().AsReadOnly();
-                meta.CategoriesInferredFromData = true;
-            }
-
-            prepared.Add(meta);
-        }
-
-        return prepared;
+    /// <inheritdoc />
+    /// <exception cref="NotSupportedException">This generator can't be saved to a file.</exception>
+    public override byte[] Serialize()
+    {
+        // A copy in memory goes the same way as a file, with its training rows included.
+        if (!CanBeSaved && !SavedTrainingRows.Included)
+            throw new NotSupportedException(
+                $"{GetType().Name.Split('`')[0]} can't be saved to a file. Fit it where its rows are needed, or save the rows it "
+                + "generates.");
+        return base.Serialize();
     }
 
-    /// <summary>
-    /// Computes min, max, mean, and standard deviation for a numerical column.
-    /// </summary>
-    internal static void ComputeColumnStatistics(Matrix<T> data, int colIndex, ColumnMetadata meta)
-    {
-        int n = data.Rows;
-        if (n == 0)
-        {
-            // An empty column keeps the empty-scan values: no min/max, mean 0/0, unit std.
-            meta.Min = double.MaxValue;
-            meta.Max = double.MinValue;
-            meta.Mean = 0.0 / n;
-            meta.Std = 1.0;
-            return;
-        }
+    /// <inheritdoc />
+    public override IFullModel<T, Matrix<T>, Matrix<T>> WithParameters(Vector<T> parameters) => CopyWithParameters(parameters);
 
-        var engine = AiDotNetEngine.Current;
-        var column = Tensor<T>.FromVector(data.GetColumn(colIndex));
-        T mean = engine.TensorMean(column);
+    /// <inheritdoc />
+    /// <exception cref="NotSupportedException">Always: a generator predicts no target.</exception>
+    public override Dictionary<string, T> GetFeatureImportance()
+        => throw new NotSupportedException(
+            $"{GetType().Name.Split('`')[0]} predicts no target, so no column is more important than another for it. For feature "
+            + "importances, train a prediction model on the real or the generated rows.");
 
-        // Sample standard deviation (n - 1), floored at 1e-10 to prevent division by zero. The deviations' L2 norm
-        // is taken scaled, so a column whose squared deviations exceed T's range still gets a finite std.
-        double std = n > 1
-            ? NumOps.ToDouble(ScaledL2Norm(engine.TensorSubtractScalar(column, mean))) / Math.Sqrt(n - 1)
-            : 1.0;
-        if (std < 1e-10) std = 1e-10;
-
-        meta.Min = NumOps.ToDouble(engine.TensorMinValue(column));
-        meta.Max = NumOps.ToDouble(engine.TensorMaxValue(column));
-        meta.Mean = NumOps.ToDouble(mean);
-        meta.Std = std;
-    }
+    #endregion
 
     #region Gradient Safety Utilities
 

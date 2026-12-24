@@ -84,7 +84,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     {
         if (ConfiguredRowData() is null) return;
         if (_sampleObjectiveBuild is not null || _rlOptions?.Environment is not null
-            || _model is Interfaces.ISelfSupervisedModel)
+            || _model is Interfaces.ISelfSupervisedModel or NeuralNetworks.SyntheticData.IFitsTable<T>)
         {
             throw new NotSupportedException(
                 "Row data needs supervised training; this build trains on typed samples, an environment or the " +

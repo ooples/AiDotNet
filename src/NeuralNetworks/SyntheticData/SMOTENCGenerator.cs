@@ -30,6 +30,10 @@ namespace AiDotNet.NeuralNetworks.SyntheticData;
 ///
 /// This is simpler and faster than GANs, and works well for structured tabular data.
 /// </para>
+/// <para>
+/// A fitted SMOTE-NC is its minority rows: new rows are mixed from them, so a saved model contains them. Don't share the file
+/// where the rows themselves may not be shared.
+/// </para>
 /// </remarks>
 [ModelDomain(ModelDomain.MachineLearning)]
 [ModelCategory(ModelCategory.SyntheticDataGenerator)]
@@ -40,16 +44,12 @@ namespace AiDotNet.NeuralNetworks.SyntheticData;
     "https://arxiv.org/abs/1106.1813",
     Year = 2002,
     Authors = "Nitesh V. Chawla, Kevin W. Bowyer, Lawrence O. Hall, W. Philip Kegelmeyer")]
-public class SMOTENCGenerator<T> : SyntheticTabularGeneratorBase<T>
+public partial class SMOTENCGenerator<T> : SyntheticTabularGeneratorBase<T>
 {
     private readonly SMOTENCOptions<T> _options;
 
     // Stored minority class samples from the original data
-    [AiDotNet.Attributes.FittedParameter]
     private Matrix<T>? _minoritySamples;
-
-    // Column metadata (numerical vs categorical)
-    private IReadOnlyList<ColumnMetadata>? _columns;
 
     // Median standard deviation of continuous features (used for SMOTE-NC distance metric)
     private T _medianStdContinuous = NumOps.One;
@@ -69,27 +69,39 @@ public class SMOTENCGenerator<T> : SyntheticTabularGeneratorBase<T>
     /// Initializes a new instance of the <see cref="SMOTENCGenerator{T}"/> class.
     /// </summary>
     /// <param name="options">Configuration options for the SMOTE-NC model.</param>
-    public SMOTENCGenerator(SMOTENCOptions<T> options) : base(options.Seed)
+    public SMOTENCGenerator(SMOTENCOptions<T> options) : base((options ?? throw new ArgumentNullException(nameof(options))).Seed)
     {
+        options.Validate();
         _options = options;
     }
 
     /// <inheritdoc />
+    protected override SyntheticDataGeneratorOptions<T> GeneratorOptions => _options;
+
+    /// <inheritdoc />
     protected override void FitInternal(Matrix<T> data, IReadOnlyList<ColumnMetadata> columns, int epochs)
     {
+        _options.Validate();
         _numFeatures = data.Columns;
-        _columns = columns;
 
-        // Extract minority samples
         int labelCol = _options.LabelColumnIndex;
-        if (labelCol < 0 || labelCol >= _numFeatures) labelCol = _numFeatures - 1;
+        if (labelCol >= _numFeatures)
+            throw new InvalidOperationException(
+                $"{nameof(SMOTENCOptions<T>.LabelColumnIndex)} is {labelCol}, but the table has {_numFeatures} columns (0 to {_numFeatures - 1}).");
+        if (labelCol < 0) labelCol = _numFeatures - 1;
+
+        // A categorical label column holds category numbers here; the option names the value the caller's table holds.
+        var label = columns[labelCol];
+        int minorityClass = label.IsCategorical
+            ? GeneratorTable<T>.CategoryPosition(label, _options.MinorityClassValue)
+            : _options.MinorityClassValue;
 
         var engine = AiDotNetEngine.Current;
         var rows = Tensor<T>.FromMatrix(data);
         // Rows whose label rounds (half to even) to the minority class value.
         var isMinority = engine.TensorEquals(
             engine.TensorRound(engine.TensorSlice(rows, [0, labelCol], [data.Rows, 1])),
-            NumOps.FromDouble(_options.MinorityClassValue)).Cast<int>().ToArray();
+            NumOps.FromDouble(minorityClass)).Cast<int>().ToArray();
         var minorityRows = new List<int>();
         for (int i = 0; i < isMinority.Length; i++)
         {
@@ -97,17 +109,22 @@ public class SMOTENCGenerator<T> : SyntheticTabularGeneratorBase<T>
                 minorityRows.Add(i);
         }
 
-        // If no minority samples found, use all data
-        _minorityTensor = minorityRows.Count == 0
-            ? rows
-            : engine.TensorIndexSelect(rows, new Tensor<int>(minorityRows.ToArray(), [minorityRows.Count]), 0);
+        // A new row lies between a minority row and one of its neighbours.
+        if (minorityRows.Count < 2)
+            throw new InvalidOperationException(
+                $"SMOTE-NC needs at least two rows of the minority class, and column '{label.Name}' holds "
+                + $"{nameof(SMOTENCOptions<T>.MinorityClassValue)} = {_options.MinorityClassValue} in {minorityRows.Count}. "
+                + $"Set {nameof(SMOTENCOptions<T>.LabelColumnIndex)} and {nameof(SMOTENCOptions<T>.MinorityClassValue)} to the "
+                + "class to add rows to.");
+
+        _minorityTensor = engine.TensorIndexSelect(rows, new Tensor<int>(minorityRows.ToArray(), [minorityRows.Count]), 0);
         _minoritySamples = _minorityTensor.ToMatrix();
 
         var continuous = new int[_numFeatures];
         var categorical = new int[_numFeatures];
         for (int j = 0; j < _numFeatures; j++)
         {
-            if (_columns[j].IsCategorical) categorical[j] = 1;
+            if (Columns[j].IsCategorical) categorical[j] = 1;
             else continuous[j] = 1;
         }
         _continuousMask = new Tensor<int>(continuous, [1, _numFeatures]).Cast<T>();
@@ -121,12 +138,11 @@ public class SMOTENCGenerator<T> : SyntheticTabularGeneratorBase<T>
     /// <inheritdoc />
     protected override Matrix<T> GenerateInternal(int numSamples, Vector<T>? conditionColumn, Vector<T>? conditionValue)
     {
-        if (_minoritySamples is null || _columns is null)
+        if (_minoritySamples is null || Columns.Count == 0)
             throw new InvalidOperationException("Generator is not fitted.");
 
         int nMinority = _minoritySamples.Rows;
         int k = Math.Min(_options.K, nMinority - 1);
-        if (k <= 0) k = 1;
 
         var result = new Matrix<T>(numSamples, _numFeatures);
 
@@ -144,7 +160,7 @@ public class SMOTENCGenerator<T> : SyntheticTabularGeneratorBase<T>
             // Generate synthetic sample by interpolation
             for (int j = 0; j < _numFeatures; j++)
             {
-                if (_columns[j].IsCategorical)
+                if (Columns[j].IsCategorical)
                 {
                     // Categorical: majority vote among k nearest neighbors
                     result[i, j] = MajorityVoteAmongNeighbors(j, neighbors);
@@ -168,7 +184,7 @@ public class SMOTENCGenerator<T> : SyntheticTabularGeneratorBase<T>
     /// </summary>
     private int[] FindKNearestNeighbors(int sampleIndex, int k)
     {
-        if (_minoritySamples is null || _columns is null) return Array.Empty<int>();
+        if (_minoritySamples is null || Columns.Count == 0) return Array.Empty<int>();
 
         int n = _minoritySamples.Rows;
         var distances = DistancesFrom(sampleIndex);
@@ -202,12 +218,12 @@ public class SMOTENCGenerator<T> : SyntheticTabularGeneratorBase<T>
     /// </summary>
     private void ComputeMedianStdOfContinuousFeatures()
     {
-        if (_minorityTensor is null || _columns is null) return;
+        if (_minorityTensor is null || Columns.Count == 0) return;
 
         var continuousColumns = new List<int>();
         for (int j = 0; j < _numFeatures; j++)
         {
-            if (!_columns[j].IsCategorical) continuousColumns.Add(j);
+            if (!Columns[j].IsCategorical) continuousColumns.Add(j);
         }
         if (continuousColumns.Count == 0) return;
 

@@ -42,7 +42,7 @@ namespace AiDotNet.Models.Options;
 /// </code>
 /// </para>
 /// </remarks>
-public class BayesianNetworkSynthOptions<T> : RiskModelOptions<T>
+public class BayesianNetworkSynthOptions<T> : SyntheticDataGeneratorOptions<T>
 {
     /// <summary>Initializes a new instance with the default settings.</summary>
     public BayesianNetworkSynthOptions()

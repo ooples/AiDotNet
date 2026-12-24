@@ -393,22 +393,47 @@ public class SyntheticDataReferenceFixTests
     }
 
     [Fact]
-    public void SmoteNc_Distance_IgnoresANaNCategoricalCell()
+    public void SmoteNc_RefusesAMissingCategory()
     {
-        // A NaN category is no mismatch (|NaN - v| > 0.5 is false), as in master's per-pair distance; it must not
-        // turn the continuous term into NaN.
-        var generator = FittedSmoteNc(new[,] { { 0.0, double.NaN, 1 }, { 1.0, 0, 1 }, { 5.0, 0, 1 } });
-        Assert.Equal(new[] { 0.0, 1.0, 5.0 }, generator.DistancesFrom(0).ToArray(), new DoubleTolerance(1e-12));
+        var error = Assert.Throws<ArgumentException>(
+            () => FittedSmoteNc(new[,] { { 0.0, double.NaN, 1 }, { 1.0, 0, 1 }, { 5.0, 0, 1 } }));
+        Assert.Contains("'C'", error.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(5)] // no row holds it
+    [InlineData(0)] // one row holds it
+    public void SmoteNc_NeedsTwoRowsOfTheMinorityClass(int minorityClass)
+    {
+        var generator = new SMOTENCGenerator<double>(new SMOTENCOptions<double> { MinorityClassValue = minorityClass, Seed = 1 });
+        var data = new Matrix<double>(new[,] { { 0.0, 0 }, { 1.0, 1 }, { 2.0, 1 } });
+        var columns = new List<ColumnMetadata> { new("A", ColumnDataType.Continuous), new("Label", ColumnDataType.Discrete) };
+        var error = Assert.Throws<InvalidOperationException>(() => generator.Fit(data, columns));
+        Assert.Contains("MinorityClassValue", error.Message, StringComparison.Ordinal);
+        Assert.False(generator.IsFitted);
+    }
+
+    // The minority class is named by the value in the table, whatever position the category has.
+    [Fact]
+    public void SmoteNc_FindsTheMinorityClassByItsValue()
+    {
+        var generator = new SMOTENCGenerator<double>(new SMOTENCOptions<double> { K = 1, MinorityClassValue = 7, Seed = 1 });
+        var data = new Matrix<double>(new[,] { { 0.0, 3 }, { 1.0, 3 }, { 100.0, 7 }, { 101.0, 7 } });
+        generator.Fit(data, new List<ColumnMetadata> { new("A", ColumnDataType.Continuous), new("Label", ColumnDataType.Categorical) });
+        var rows = generator.Generate(10);
+        for (int i = 0; i < 10; i++)
+        {
+            Assert.InRange(rows[i, 0], 100.0, 101.0);
+            Assert.Equal(7.0, rows[i, 1]);
+        }
     }
 
     [Fact]
     public void SmoteNc_MajorityVote_CountsInLinearSpaceWithFirstMetTieBreak()
     {
-        var generator = FittedSmoteNc(new[,] { { 0.0, 2, 1 }, { 1.0, 3, 1 }, { 2.0, double.NaN, 1 }, { 3.0, 3, 1 } });
+        var generator = FittedSmoteNc(new[,] { { 0.0, 2, 1 }, { 1.0, 3, 1 }, { 2.0, 0, 1 }, { 3.0, 3, 1 } });
         // A 2-2 tie goes to the value met first.
         Assert.Equal(2.0, generator.MajorityVoteAmongNeighbors(1, new[] { 0, 1, 3, 0 }));
-        // NaN values form one group, as equal keys of master's dictionary did.
-        Assert.True(double.IsNaN(generator.MajorityVoteAmongNeighbors(1, new[] { 2, 2, 1 })));
         // 60,000 neighbours: a k x k equality matrix would need 3.6e9 entries.
         var many = new int[60000];
         for (int i = 0; i < many.Length; i++) many[i] = i < 29000 ? 0 : (i % 2 == 0 ? 1 : 3);
@@ -425,7 +450,7 @@ public class SyntheticDataReferenceFixTests
         column[0, 0] = -1e20f;
         column[1, 0] = 1e20f;
         var meta = new ColumnMetadata("A", ColumnDataType.Continuous, columnIndex: 0);
-        SyntheticTabularGeneratorBase<float>.ComputeColumnStatistics(column, 0, meta);
+        GeneratorTable<float>.ComputeStatistics(column, 0, meta);
         Assert.InRange(meta.Std / (Math.Sqrt(2.0) * 1e20), 1 - 1e-6, 1 + 1e-6);
 
         var clipped = ClipProbe.Clip(new Tensor<float>(new[] { 1e20f }, new[] { 1 }), 1.0);

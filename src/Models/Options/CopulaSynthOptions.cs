@@ -33,7 +33,7 @@ namespace AiDotNet.Models.Options;
 /// </code>
 /// </para>
 /// </remarks>
-public class CopulaSynthOptions<T> : RiskModelOptions<T>
+public class CopulaSynthOptions<T> : SyntheticDataGeneratorOptions<T>
 {
     // CopulaType, NumKDEPoints and BandwidthMultiplier were declared here and none was ever
     // read: CopulaSynthGenerator assigns _options and then reads nothing off it but Seed.

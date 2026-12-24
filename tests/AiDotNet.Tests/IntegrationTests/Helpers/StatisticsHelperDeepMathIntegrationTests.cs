@@ -1080,11 +1080,9 @@ public class ElementwiseSweepRegressionTests
     [Fact]
     public void HalfColumnStatistics_MomentsPastTheHalfRange()
     {
-        using var model = CreateHalfTabDDPM();
         var data = new Matrix<Half>(new[,] { { (Half)30000 }, { (Half)30000 }, { (Half)30016 }, { (Half)30016 } });
         var meta = new ColumnMetadata("value", ColumnDataType.Continuous);
-        Required(typeof(TabDDPMGenerator<Half>).GetMethod("ComputeColumnStatistics", PrivateInstance))
-            .Invoke(model, new object[] { data, 0, meta });
+        GeneratorTable<Half>.ComputeStatistics(data, 0, meta);
         Assert.Equal(30008.0, meta.Mean);
         Assert.InRange(meta.Std, Math.Sqrt(256.0 / 3) - 1e-3, Math.Sqrt(256.0 / 3) + 1e-3);
     }
@@ -1261,16 +1259,10 @@ public class ElementwiseSweepRegressionTests
     [Fact]
     public void FloatColumnStatistics_SquaresPastTheFloatRangeKeepTheStd()
     {
-        using var model = new TabDDPMGenerator<float>(
-            new NeuralNetworkArchitecture<float>(inputType: AiDotNet.Enums.InputType.OneDimensional,
-                taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, inputSize: 1, outputSize: 1),
-            new TabDDPMOptions<float> { NumTimesteps = 2, NumCategoricalDiffusionSteps = 2,
-                MLPDimensions = new[] { 4 }, TimestepEmbeddingDimension = 4, Seed = 7 });
         // Squared deviations of 1e40 overflow float (max 3.4e38); the sample std is sqrt(4e40 / 3).
         var data = new Matrix<float>(new[,] { { -1e20f }, { 1e20f }, { -1e20f }, { 1e20f } });
         var meta = new ColumnMetadata("value", ColumnDataType.Continuous);
-        Required(typeof(TabDDPMGenerator<float>).GetMethod("ComputeColumnStatistics", PrivateInstance))
-            .Invoke(model, new object[] { data, 0, meta });
+        GeneratorTable<float>.ComputeStatistics(data, 0, meta);
         double expected = Math.Sqrt(4 * (double)1e20f * 1e20f / 3);
         Assert.Equal(0.0, meta.Mean);
         Assert.InRange(meta.Std, expected * (1 - 1e-6), expected * (1 + 1e-6));

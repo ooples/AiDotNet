@@ -100,7 +100,7 @@ namespace AiDotNet.NeuralNetworks.SyntheticData;
     "https://arxiv.org/abs/1902.09599",
     Year = 2019,
     Authors = "Steven Cheng-Xian Li, Bo Jiang, Benjamin Marlin")]
-public partial class MisGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>, ISyntheticTabularGenerator<T>
+public partial class MisGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
 {
     private readonly MisGANOptions<T> _options;
     // One dedicated optimizer per sub-network (Li et al. 2019 MisGAN trains four:
@@ -116,7 +116,6 @@ public partial class MisGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
 
     // Synthetic tabular data infrastructure
     private TabularDataTransformer<T>? _transformer;
-    private List<ColumnMetadata> _columns = new();
     private int _dataWidth;
     private Random _random;
 
@@ -144,12 +143,6 @@ public partial class MisGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
     /// Gets the MisGAN-specific options.
     /// </summary>
     public new MisGANOptions<T> Options => _options;
-
-    /// <inheritdoc />
-    public IReadOnlyList<ColumnMetadata> Columns => _columns.AsReadOnly();
-
-    /// <inheritdoc />
-    public bool IsFitted { get; private set; }
 
     /// <summary>
     /// Initializes a new MisGAN generator with the specified architecture.
@@ -349,10 +342,18 @@ public partial class MisGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
     #region ISyntheticTabularGenerator Implementation
 
     /// <inheritdoc />
-    public void Fit(Matrix<T> data, IReadOnlyList<ColumnMetadata> columns, int? epochs = null)
+    protected override int DefaultEpochs => _options.Epochs;
+
+    /// <inheritdoc />
+    protected override SyntheticDataGeneratorOptions<T> GeneratorOptions => _options;
+
+    /// <inheritdoc />
+    protected override bool SupportsMissingValues => true;
+
+    /// <inheritdoc />
+    protected override void FitInternal(
+        Matrix<T> data, IReadOnlyList<ColumnMetadata> columns, int epochs, CancellationToken cancellationToken)
     {
-        int epochCount = epochs ?? _options.Epochs;
-        _columns = columns.ToList();
         // Li et al. 2019: the missing entries of the data are the mask, m = 1 - isnan(x), and the data networks
         // see only the observed part x ⊙ m. The mask was a fresh Bernoulli(1 - MissingRate) draw per row, unrelated
         // to the data, and the data's NaNs flowed into the transformer and the networks.
@@ -395,8 +396,9 @@ public partial class MisGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
         int batchSize = Math.Min(_options.BatchSize, data.Rows);
         int numBatches = Math.Max(1, data.Rows / batchSize);
 
-        for (int epoch = 0; epoch < epochCount; epoch++)
+        for (int epoch = 0; epoch < epochs; epoch++)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             for (int batch = 0; batch < numBatches; batch++)
             {
                 int batchStart = batch * batchSize;
@@ -425,24 +427,10 @@ public partial class MisGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
                 }
             }
         }
-
-        IsFitted = true;
     }
 
     /// <inheritdoc />
-    public async Task FitAsync(Matrix<T> data, IReadOnlyList<ColumnMetadata> columns, int? epochs = null,
-        CancellationToken cancellationToken = default)
-    {
-        int epochCount = epochs ?? _options.Epochs;
-        await Task.Run(() =>
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            Fit(data, columns, epochCount);
-        }, cancellationToken).ConfigureAwait(false);
-    }
-
-    /// <inheritdoc />
-    public Matrix<T> Generate(int numSamples, Vector<T>? conditionColumn = null, Vector<T>? conditionValue = null)
+    protected override Matrix<T> GenerateInternal(int numSamples, Vector<T>? conditionColumn, Vector<T>? conditionValue)
     {
         if (_transformer is null)
         {
@@ -800,40 +788,6 @@ public partial class MisGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
     }
 
     /// <inheritdoc />
-    protected override bool TryApplyLearningRule(Tensor<T> input, Tensor<T> expectedOutput)
-    {
-        // The full adversarial training (data + mask GANs) runs in Fit. This
-        // single-step entry point trains the data generator (the Layers chain,
-        // i.e. what Predict runs) to reconstruct the target via a tape-connected
-        // step, satisfying the NeuralNetworkBase training contract. The previous
-        // body was a no-op, so the generated training invariants saw no change.
-        SetTrainingMode(true);
-        try
-        {
-            // Honor the ctor-supplied / task-default loss function (tape-connected) rather than hardcoding squared
-            // error; fall back to the squared error only if the configured loss does not expose a tape implementation.
-            var packed = Training.StepInputPacking<T>.Pack(input, expectedOutput);
-            int[] inputShape = input._shape;
-            int inputLength = input.Length;
-            int targetLength = expectedOutput.Length;
-            StepOver(BuildDataGenLayerList(), packed, step =>
-            {
-                var output = DataGeneratorForward(Training.StepInputPacking<T>.Slice(step, 0, inputShape));
-                var flatOut = output.Rank == 1 ? output : Engine.Reshape(output, new[] { output.Length });
-                var target = Training.StepInputPacking<T>.Slice(step, inputLength, new[] { targetLength });
-                return LossFunction is LossFunctions.LossFunctionBase<T> tapeLoss
-                    ? tapeLoss.ComputeTapeLoss(flatOut, target)
-                    : ReduceToScalar(Engine.TensorSquare(Engine.TensorSubtract(flatOut, target)));
-            }, ResolveCustomStepOptimizer(_dataGenOptimizer));        }
-        finally
-        {
-            SetTrainingMode(false);
-        }
-
-        return true;
-    }
-
-    /// <inheritdoc />
     public override void SetTrainingMode(bool isTraining)
     {
         base.SetTrainingMode(isTraining);
@@ -854,17 +808,6 @@ public partial class MisGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
 
     /// <inheritdoc />
 
-
-    /// <inheritdoc />
-    public override Dictionary<string, T> GetFeatureImportance()
-    {
-        var importance = new Dictionary<string, T>();
-        for (int i = 0; i < _columns.Count; i++)
-        {
-            importance[$"feature_{i}"] = NumOps.One;
-        }
-        return importance;
-    }
 
     /// <inheritdoc />
     public override ModelMetadata<T> GetModelMetadata()
@@ -902,12 +845,12 @@ public partial class MisGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
 
         // A batch keeps its rows; the blocks below lay out a single one.
         if (output.Rank == 2)
-            return SyntheticTensorOps<T>.ApplyOutputActivationsBatched(output, _transformer, _columns.Count, null, 1.0);
+            return SyntheticTensorOps<T>.ApplyOutputActivationsBatched(output, _transformer, Columns.Count, null, 1.0);
 
         var flat = output.Rank == 1 ? output : Engine.Reshape(output, new[] { output.Length });
         var blocks = new List<Tensor<T>>();
         int idx = 0;
-        for (int col = 0; col < _columns.Count && idx < flat.Length; col++)
+        for (int col = 0; col < Columns.Count && idx < flat.Length; col++)
         {
             var transform = _transformer.GetTransformInfo(col);
             if (transform.IsContinuous)

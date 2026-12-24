@@ -994,29 +994,6 @@ internal static class SyntheticTensorOps<T>
     }
 
     /// <summary>
-    /// Copies the column metadata for a data matrix, numbering the columns, computing the statistics of the
-    /// numerical ones with <paramref name="computeStatistics"/>, and listing the categories of a categorical column
-    /// that declares none: the distinct values of the column, written invariantly and sorted ordinally.
-    /// </summary>
-    internal static List<ColumnMetadata> PrepareColumns(
-        Matrix<T> data, IReadOnlyList<ColumnMetadata> columns, Action<Matrix<T>, int, ColumnMetadata> computeStatistics)
-    {
-        var prepared = new List<ColumnMetadata>(columns.Count);
-        for (int col = 0; col < columns.Count; col++)
-        {
-            var meta = columns[col].Clone();
-            meta.ColumnIndex = col;
-            if (meta.IsNumerical)
-                computeStatistics(data, col, meta);
-            else if (meta.IsCategorical && meta.NumCategories == 0)
-                meta.Categories = DistinctValueLabels(data, col);
-            prepared.Add(meta);
-        }
-
-        return prepared;
-    }
-
-    /// <summary>
     /// Writes every <see cref="ColumnDataType.Discrete"/> column of <paramref name="data"/> back as integers inside
     /// its fitted range: clipped to [<see cref="ColumnMetadata.Min"/>, <see cref="ColumnMetadata.Max"/>], then rounded
     /// half to even (as Math.Round), the order SDV's FloatFormatter uses for integer columns
@@ -1049,22 +1026,6 @@ internal static class SyntheticTensorOps<T>
     {
         var clipped = NumOps.GreaterThan(min, max) ? values : Engine.TensorClamp(values, min, max);
         return Engine.TensorRound(clipped);
-    }
-
-    /// <summary>
-    /// The distinct values of a column as invariant-culture strings, sorted ordinally.
-    /// </summary>
-    internal static IReadOnlyList<string> DistinctValueLabels(Matrix<T> data, int column)
-    {
-        var labels = new HashSet<string>();
-        if (data.Rows > 0)
-        {
-            double[] values = Tensor<T>.FromVector(data.GetColumn(column)).Cast<double>().ToArray();
-            foreach (double value in values)
-                labels.Add(value.ToString(System.Globalization.CultureInfo.InvariantCulture));
-        }
-
-        return labels.OrderBy(c => c, StringComparer.Ordinal).ToList().AsReadOnly();
     }
 
     private static int ElementCount(int[] shape)

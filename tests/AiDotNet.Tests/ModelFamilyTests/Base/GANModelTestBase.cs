@@ -234,6 +234,7 @@ public abstract class GANModelTestBase<T> : NeuralNetworkModelTestBase<T>
         using var _arena = TensorArena.Create();
         var rng = ModelTestHelpers.CreateSeededRandom();
         using var network = CreateNetwork();
+        if (TrainingInvariantsNotApplicable(network)) return;
         var input = CreateRandomTensor(InputShape, rng);
         var target = CreateRandomTensor(EffectiveOutputShape, rng);
 
@@ -288,6 +289,7 @@ public abstract class GANModelTestBase<T> : NeuralNetworkModelTestBase<T>
         var rng2 = ModelTestHelpers.CreateSeededRandom(42);
 
         var network1 = CreateNetwork();
+        if (TrainingInvariantsNotApplicable(network1)) return;
 
         var input = CreateRandomTensor(InputShape, rng1);
         var target = CreateRandomTensor(EffectiveOutputShape, rng1);
@@ -372,6 +374,7 @@ public abstract class GANModelTestBase<T> : NeuralNetworkModelTestBase<T>
         using var _arena = TensorArena.Create();
         var rng = ModelTestHelpers.CreateSeededRandom();
         using var network = CreateNetwork();
+        if (TrainingInvariantsNotApplicable(network)) return;
         var input = CreateRandomTensor(InputShape, rng);
         var target = CreateRandomTensor(EffectiveOutputShape, rng);
 

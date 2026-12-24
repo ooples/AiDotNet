@@ -8,5 +8,10 @@
     "exemption": "NeuralNetworkOptions.EncoderLayerCount for QuantileRiskModelBase<>",
     "reason": "A value-at-risk model for tables ends in a prediction head, not a decoder; its custom-layer path runs the supplied layers in sequence, so no layer index marks an encoder end.",
     "acceptedBecause": "These networks are an encoder with a prediction head. There is no second part that an encoder's end could separate, so no value of the setting can change anything."
+  },
+  {
+    "exemption": "SyntheticDataGeneratorOptions.Columns for NeuralSyntheticTabularGeneratorBase<>",
+    "reason": "The column types describe the table a build fits, not the network a constructor builds; GeneratorBuilderTests fits the same table with and without them.",
+    "acceptedBecause": "The general option test compares models that never see a table, so it cannot show the effect. The named tests do: with the option a column of three codes is a category, without it a number, and a list of the wrong length is an error."
   }
 ]

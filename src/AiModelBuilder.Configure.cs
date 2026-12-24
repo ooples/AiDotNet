@@ -1577,6 +1577,14 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             return result;
         }
 
+        // SYNTHETIC-DATA GENERATOR PATH - the model fits itself to a whole table.
+        if (_model is NeuralNetworks.SyntheticData.IFitsTable<T> generator)
+        {
+            result = await BuildSyntheticDataGeneratorAsync(generator, cancellationToken).ConfigureAwait(false);
+            await RunBenchmarksIfConfiguredAsync(result).ConfigureAwait(false);
+            return result;
+        }
+
         // SELF-SUPERVISED / GENERATIVE TRAINING PATH - the model owns its objective
         // (e.g. diffusion noise prediction), so the supervised optimizer path (which fits
         // Predict(X) ≈ Y) cannot train it. Route it to a per-sample epoch loop that calls

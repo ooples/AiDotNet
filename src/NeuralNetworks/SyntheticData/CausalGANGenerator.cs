@@ -93,7 +93,7 @@ namespace AiDotNet.NeuralNetworks.SyntheticData;
     "https://arxiv.org/abs/1709.02023",
     Year = 2018,
     Authors = "Murat Kocaoglu, Christopher Snyder, Alexandros G. Dimakis, Sriram Vishwanath")]
-public partial class CausalGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>, ISyntheticTabularGenerator<T>
+public partial class CausalGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
 {
     // Held across Train calls. The fused plan owns the optimizer state, so a step object built per call
     // re-traced and recompiled every call and restarted the optimizer at t = 1 (Adam ~ lr*sign(g)).
@@ -118,7 +118,6 @@ public partial class CausalGANGenerator<T> : NeuralSyntheticTabularGeneratorBase
 
     // Synthetic tabular data infrastructure
     private TabularDataTransformer<T>? _transformer;
-    private List<ColumnMetadata> _columns = new();
     private int _dataWidth;
     private Random _random;
 
@@ -165,12 +164,6 @@ public partial class CausalGANGenerator<T> : NeuralSyntheticTabularGeneratorBase
     /// Gets the CausalGAN-specific options.
     /// </summary>
     public new CausalGANOptions<T> Options => _options;
-
-    /// <inheritdoc />
-    public IReadOnlyList<ColumnMetadata> Columns => _columns.AsReadOnly();
-
-    /// <inheritdoc />
-    public bool IsFitted { get; private set; }
 
     /// <summary>
     /// Initializes a new instance of the <see cref="CausalGANGenerator{T}"/> class.
@@ -353,47 +346,34 @@ public partial class CausalGANGenerator<T> : NeuralSyntheticTabularGeneratorBase
 
     #region ISyntheticTabularGenerator<T> Implementation
 
-    /// <summary>
-    /// Fits the CausalGAN generator to the provided real tabular data.
-    /// </summary>
-    /// <param name="data">The real data matrix.</param>
-    /// <param name="columns">Metadata describing each column.</param>
-    /// <param name="epochs">Number of training epochs. When null, the model's published Epochs from its options is used.</param>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> This method:
-    /// 1. Transforms data using VGM normalization
-    /// 2. Initializes the causal adjacency matrix
-    /// 3. Trains generator and discriminator using WGAN-GP
-    /// 4. Updates the causal structure using augmented Lagrangian (NOTEARS)
-    /// After fitting, call Generate() to create new synthetic rows.
-    /// </para>
-    /// </remarks>
-    public void Fit(Matrix<T> data, IReadOnlyList<ColumnMetadata> columns, int? epochs = null)
+    /// <inheritdoc />
+    protected override int DefaultEpochs => _options.Epochs;
+
+    /// <inheritdoc />
+    protected override SyntheticDataGeneratorOptions<T> GeneratorOptions => _options;
+
+    /// <inheritdoc />
+    protected override void FitInternal(
+        Matrix<T> data, IReadOnlyList<ColumnMetadata> columns, int epochs, CancellationToken cancellationToken)
     {
         try
         {
-            FitCore(data, columns, epochs);
+            TrainOnTable(data, columns, epochs, cancellationToken);
         }
         finally
         {
-            // The cached training rows only serve the training loop: a fitted generator, or one whose Fit failed,
-            // does not keep a copy of its training data.
+            // The training rows are only needed while the networks train on them.
             _realDataSource = null;
             _realDataTensor = null;
         }
     }
 
-    private void FitCore(Matrix<T> data, IReadOnlyList<ColumnMetadata> columns, int? epochs)
+    private void TrainOnTable(
+        Matrix<T> data, IReadOnlyList<ColumnMetadata> columns, int epochs, CancellationToken cancellationToken)
     {
-        int epochCount = epochs ?? _options.Epochs;
-        ValidateFitInputs(data, columns, epochCount);
-
-        _columns = PrepareColumns(data, columns);
-
         // Step 1: Fit the data transformer
         _transformer = new TabularDataTransformer<T>(_options.VGMModes, _random);
-        _transformer.Fit(data, _columns);
+        _transformer.Fit(data, columns);
         _dataWidth = _transformer.TransformedWidth;
         var transformedData = _transformer.Transform(data);
         _dataGram = ComputeDataGram(transformedData);
@@ -414,8 +394,9 @@ public partial class CausalGANGenerator<T> : NeuralSyntheticTabularGeneratorBase
         int batchSize = Math.Min(_options.BatchSize, data.Rows);
         int numBatches = Math.Max(1, data.Rows / batchSize);
 
-        for (int epoch = 0; epoch < epochCount; epoch++)
+        for (int epoch = 0; epoch < epochs; epoch++)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             for (int batch = 0; batch < numBatches; batch++)
             {
                 // Paper-faithful CausalGAN training schedule (Kocaoglu et al.
@@ -432,72 +413,15 @@ public partial class CausalGANGenerator<T> : NeuralSyntheticTabularGeneratorBase
 
             UpdateAdjacencyAugmentedLagrangian();
         }
-
-        IsFitted = true;
     }
 
     /// <inheritdoc />
-    public async Task FitAsync(Matrix<T> data, IReadOnlyList<ColumnMetadata> columns, int? epochs = null, CancellationToken ct = default)
+    protected override Matrix<T> GenerateInternal(int numSamples, Vector<T>? conditionColumn, Vector<T>? conditionValue)
     {
-        int epochCount = epochs ?? _options.Epochs;
-        ValidateFitInputs(data, columns, epochCount);
-
-        _columns = PrepareColumns(data, columns);
-
-        await Task.Run(() =>
-        {
-            ct.ThrowIfCancellationRequested();
-
-            _transformer = new TabularDataTransformer<T>(_options.VGMModes, _random);
-            _transformer.Fit(data, _columns);
-            _dataWidth = _transformer.TransformedWidth;
-            var transformedData = _transformer.Transform(data);
-            _dataGram = ComputeDataGram(transformedData);
-
-            _adjacency = InitialAdjacency(_dataWidth);
-
-            _lagrangeAlpha = 0.0;
-            _lagrangeRho = 1.0;
-            _prevDagConstraint = double.MaxValue;
-            ResetAdjacencyDualProgress();
-
-            BuildFromConstructionSequence(() => RebuildLayersWithActualDimensions(_options.EmbeddingDimension, _dataWidth, _dataWidth));
-
-            int batchSize = Math.Min(_options.BatchSize, data.Rows);
-            int numBatches = Math.Max(1, data.Rows / batchSize);
-
-            for (int epoch = 0; epoch < epochCount; epoch++)
-            {
-                ct.ThrowIfCancellationRequested();
-                for (int batch = 0; batch < numBatches; batch++)
-                {
-                    for (int dStep = 0; dStep < _options.DiscriminatorSteps; dStep++)
-                    {
-                        TrainDiscriminatorStepBatched(transformedData, batchSize);
-                    }
-                    TrainGeneratorStepBatched(batchSize);
-                }
-                UpdateAdjacencyAugmentedLagrangian();
-            }
-        }, ct).ConfigureAwait(false);
-
-        IsFitted = true;
-    }
-
-    /// <summary>
-    /// Generates new synthetic tabular data rows respecting the learned causal structure.
-    /// </summary>
-    public Matrix<T> Generate(int numSamples, Vector<T>? conditionColumn = null, Vector<T>? conditionValue = null)
-    {
-        if (!IsFitted || _transformer is null || Layers.Count == 0)
+        if (_transformer is null || Layers.Count == 0)
         {
             throw new InvalidOperationException(
                 "The generator must be fitted before generating data. Call Fit() first.");
-        }
-
-        if (numSamples <= 0)
-        {
-            throw new ArgumentOutOfRangeException(nameof(numSamples), "Number of samples must be positive.");
         }
 
         var generated = new Tensor<T>(new[] { numSamples, _dataWidth });
@@ -522,7 +446,7 @@ public partial class CausalGANGenerator<T> : NeuralSyntheticTabularGeneratorBase
         // (gumbel_softmax then argmax), not set to its most likely entry.
         // Decoded in bounded blocks, so only one block's intermediates are alive at a time.
         TabularDataTransformer<T> transformer = _transformer;
-        int columnCount = _columns.Count;
+        int columnCount = Columns.Count;
         return SyntheticTensorOps<T>.DecodeInBlocks(generated, block => transformer.InverseTransform(
             SyntheticTensorOps<T>.SampleCategoricalBlocks(block, transformer, columnCount, _random).ToMatrix()));
     }
@@ -818,10 +742,10 @@ public partial class CausalGANGenerator<T> : NeuralSyntheticTabularGeneratorBase
 
         int batch = output.Shape[0];
         int totalWidth = output.Shape[1];
-        var blocks = new List<Tensor<T>>(_columns.Count * 2);
+        var blocks = new List<Tensor<T>>(Columns.Count * 2);
         int idx = 0;
 
-        for (int col = 0; col < _columns.Count && idx < totalWidth; col++)
+        for (int col = 0; col < Columns.Count && idx < totalWidth; col++)
         {
             var transform = _transformer.GetTransformInfo(col);
             if (transform.IsContinuous)
@@ -1093,7 +1017,7 @@ public partial class CausalGANGenerator<T> : NeuralSyntheticTabularGeneratorBase
     private Tensor<T> ApplyOutputActivations(Tensor<T> output)
     {
         if (_transformer is null) return output;
-        return SyntheticTensorOps<T>.ApplyOutputActivations(output, _transformer, _columns.Count);
+        return SyntheticTensorOps<T>.ApplyOutputActivations(output, _transformer, Columns.Count);
     }
 
     #endregion
@@ -1129,50 +1053,9 @@ public partial class CausalGANGenerator<T> : NeuralSyntheticTabularGeneratorBase
     /// <inheritdoc/>
 
 
-    /// <inheritdoc/>
-    public override Dictionary<string, T> GetFeatureImportance()
-    {
-        var importance = new Dictionary<string, T>();
-        int numFeatures = Architecture.CalculatedInputSize;
-        var uniformValue = NumOps.FromDouble(1.0 / Math.Max(numFeatures, 1));
-        for (int f = 0; f < numFeatures; f++)
-        {
-            importance[$"feature_{f}"] = uniformValue;
-        }
-        return importance;
-    }
-
     #endregion
 
     #region Input Validation and Column Management
-
-    private static void ValidateFitInputs(Matrix<T> data, IReadOnlyList<ColumnMetadata> columns, int epochs)
-    {
-        if (data.Rows == 0 || data.Columns == 0)
-        {
-            throw new ArgumentException("Data matrix must not be empty.", nameof(data));
-        }
-
-        if (columns.Count == 0)
-        {
-            throw new ArgumentException("Column metadata list must not be empty.", nameof(columns));
-        }
-
-        if (columns.Count != data.Columns)
-        {
-            throw new ArgumentException(
-                $"Column metadata count ({columns.Count}) must match data column count ({data.Columns}).",
-                nameof(columns));
-        }
-
-        if (epochs <= 0)
-        {
-            throw new ArgumentOutOfRangeException(nameof(epochs), "Epochs must be positive.");
-        }
-    }
-
-    private List<ColumnMetadata> PrepareColumns(Matrix<T> data, IReadOnlyList<ColumnMetadata> columns)
-        => SyntheticTabularGeneratorBase<T>.PrepareColumns(data, columns);
 
     #endregion
 

@@ -21,6 +21,12 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     /// constructs it and the caller stops seeing it.
     /// </para>
     /// <para>
+    /// A synthetic-data generator (<see cref="ISyntheticTabularGenerator{T}"/>) is built the same way, from its table alone, and
+    /// <c>GenerateSamples</c> on the result writes new rows. It is fitted to every row: the builder's usual split into training,
+    /// validation and test rows does not apply, so set real rows aside yourself if you want to compare them with the generated
+    /// ones. The column types come from the generator's <c>Columns</c> option, or from the data when that is not set.
+    /// </para>
+    /// <para>
     /// The assignments come off the result afterwards through <c>GetClusterLabels</c>, and a row the
     /// model has not seen is placed with <c>Predict</c>.
     /// </para>
@@ -60,7 +66,21 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             throw new InvalidOperationException(
                 "Build(features) needs a model. Call ConfigureModel with an unsupervised model — a " +
                 "clustering model such as KMeans, BIRCH, CURE, CLARANS, SpectralClustering, " +
-                "GaussianMixtureModel or SelfOrganizingMap — before building.");
+                "GaussianMixtureModel or SelfOrganizingMap, or a synthetic-data generator such as CTGANGenerator — before " +
+                "building.");
+        }
+
+        if (_model is NeuralNetworks.SyntheticData.IFitsTable<T>)
+        {
+            // The table is its own target; the generator path knows it by that.
+            if (features is not TOutput table)
+            {
+                throw new InvalidOperationException(
+                    $"{_model.GetType().Name.Split('`')[0]} takes and returns tables; use a builder whose input and output type " +
+                    $"are the same, not {typeof(TInput).Name} and {typeof(TOutput).Name}.");
+            }
+
+            return Build(features, table);
         }
 
         if (_model is not ClusteringBase<T>)

@@ -42,7 +42,7 @@ namespace AiDotNet.Models.Options;
 /// Reference: "SMOTE: Synthetic Minority Over-sampling Technique" (Chawla et al., 2002)
 /// </para>
 /// </remarks>
-public class SMOTENCOptions<T> : RiskModelOptions<T>
+public class SMOTENCOptions<T> : SyntheticDataGeneratorOptions<T>
 {
     /// <summary>
     /// Gets or sets the number of nearest neighbors to consider.
@@ -61,4 +61,15 @@ public class SMOTENCOptions<T> : RiskModelOptions<T>
     /// </summary>
     /// <value>Minority class value, defaulting to 1.</value>
     public int MinorityClassValue { get; set; } = 1;
+
+    /// <summary>Checks the settings.</summary>
+    /// <exception cref="ArgumentOutOfRangeException">A setting is out of range.</exception>
+    public void Validate()
+    {
+        if (K < 1)
+            throw new ArgumentOutOfRangeException(nameof(K), K, "K, the number of neighbours, must be at least 1.");
+        if (LabelColumnIndex < -1)
+            throw new ArgumentOutOfRangeException(nameof(LabelColumnIndex), LabelColumnIndex,
+                "LabelColumnIndex must be a column number, or -1 for the last column.");
+    }
 }

@@ -63,7 +63,7 @@ namespace AiDotNet.NeuralNetworks.SyntheticData;
     "https://arxiv.org/abs/2105.14969",
     Year = 2021,
     Authors = "Jayoung Kim, Jinsung Jeon, Jaehoon Lee, Jihyeon Hyeong, Noseong Park")]
-public partial class OCTGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>, ISyntheticTabularGenerator<T>
+public partial class OCTGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
 {
     /// <summary>The generator ODE function g has eight FC + Leaky layers, FC6 to FC13 (Eq. 17).</summary>
     private const int GeneratorOdeDepth = 8;
@@ -77,7 +77,6 @@ public partial class OCTGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
 
     private TabularDataTransformer<T>? _transformer;
     private CTGANDataSampler<T>? _sampler;
-    private List<ColumnMetadata> _columns = new();
     private readonly List<(int Offset, int Width)> _catOutputBlocks = new();
     private int _dataWidth;
     private int _condWidth;
@@ -105,12 +104,6 @@ public partial class OCTGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
 
     /// <summary>Gets the OCT-GAN-specific options.</summary>
     public new OCTGANOptions<T> Options => _options;
-
-    /// <inheritdoc />
-    public IReadOnlyList<ColumnMetadata> Columns => _columns.AsReadOnly();
-
-    /// <inheritdoc />
-    public bool IsFitted { get; private set; }
 
     /// <summary>The discriminator's current interior time points t_1..t_{m-1}.</summary>
     internal double[] TimePointValues => _timePoints.Cast<double>().ToArray();
@@ -165,7 +158,7 @@ public partial class OCTGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
     /// output size the row width; <see cref="Fit"/> rebuilds both networks for the table.</param>
     /// <param name="options">The options; defaults are the paper's.</param>
     /// <param name="optimizer">The generator's optimizer; null selects Adam with the paper's learning-rate decay.</param>
-    /// <param name="lossFunction">The loss of the supervised <see cref="NeuralNetworkBase{T}.Train"/> entry point.</param>
+    /// <param name="lossFunction">Not used by the training, whose losses are those of the paper.</param>
     public OCTGANGenerator(NeuralNetworkArchitecture<T> architecture,
         OCTGANOptions<T>? options = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
@@ -287,38 +280,45 @@ public partial class OCTGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
     #region ISyntheticTabularGenerator Implementation
 
     /// <inheritdoc />
-    public void Fit(Matrix<T> data, IReadOnlyList<ColumnMetadata> columns, int? epochs = null)
+    protected override int DefaultEpochs => _options.Epochs;
+
+    /// <inheritdoc />
+    protected override SyntheticDataGeneratorOptions<T> GeneratorOptions => _options;
+
+    /// <inheritdoc />
+    protected override bool SupportsConditions => true;
+
+    /// <inheritdoc />
+    protected override int MinimumEpochs => 0;
+
+    /// <inheritdoc />
+    protected override void FitInternal(
+        Matrix<T> data, IReadOnlyList<ColumnMetadata> columns, int epochs, CancellationToken cancellationToken)
     {
         try
         {
-            FitCore(data, columns, epochs);
+            TrainOnTable(data, columns, epochs, cancellationToken);
         }
         finally
         {
-            // The cached training rows only serve the training loop: a fitted generator, or one whose Fit failed,
-            // does not keep a copy of its training data.
+            // The training rows are only needed while the networks train on them.
             _realDataSource = null;
             _realDataTensor = null;
         }
     }
 
-    private void FitCore(Matrix<T> data, IReadOnlyList<ColumnMetadata> columns, int? epochs)
+    private void TrainOnTable(
+        Matrix<T> data, IReadOnlyList<ColumnMetadata> columns, int epochs, CancellationToken cancellationToken)
     {
-        if (data is null) throw new ArgumentNullException(nameof(data));
-        if (columns is null) throw new ArgumentNullException(nameof(columns));
-        if (data.Rows == 0) throw new ArgumentException("OCT-GAN needs at least one training row.", nameof(data));
-        int epochCount = epochs ?? _options.Epochs;
-        if (epochCount < 0) throw new ArgumentOutOfRangeException(nameof(epochs), "Epochs cannot be negative.");
         // A categorical column given without its categories takes the distinct values in the data, as CTGAN's does.
-        _columns = SyntheticTabularGeneratorBase<T>.PrepareColumns(data, columns);
 
         // Section 3.1: mode-specific normalization; section 3.3: conditions from the discrete columns.
         _transformer = new TabularDataTransformer<T>(_options.VGMModes, _random);
-        _transformer.Fit(data, _columns);
+        _transformer.Fit(data, columns);
         _dataWidth = _transformer.TransformedWidth;
         BuildCategoricalOutputBlocks();
         _sampler = new CTGANDataSampler<T>(_random);
-        _sampler.Fit(data, _columns);
+        _sampler.Fit(data, columns);
         _condWidth = _sampler.ConditionalVectorWidth;
 
         BuildFromConstructionSequence(() =>
@@ -336,8 +336,9 @@ public partial class OCTGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
         SetTrainingMode(true);
         try
         {
-            for (int epoch = 0; epoch < epochCount; epoch++)
+            for (int epoch = 0; epoch < epochs; epoch++)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 for (int step = 0; step < stepsPerEpoch; step++)
                 {
                     // Algorithm 1, lines 5-7.
@@ -355,32 +356,13 @@ public partial class OCTGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
         {
             SetTrainingMode(false);
         }
-
-        IsFitted = true;
     }
 
     /// <inheritdoc />
-    public async Task FitAsync(Matrix<T> data, IReadOnlyList<ColumnMetadata> columns,
-        int? epochs = null, CancellationToken cancellationToken = default)
+    protected override Matrix<T> GenerateInternal(int numSamples, Vector<T>? conditionColumn, Vector<T>? conditionValue)
     {
-        await Task.Run(() =>
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            Fit(data, columns, epochs);
-        }, cancellationToken).ConfigureAwait(false);
-    }
-
-    /// <inheritdoc />
-    /// <remarks>Each row gets fresh noise and a condition: the requested category when <paramref name="conditionColumn"/>
-    /// (discrete-column index) and <paramref name="conditionValue"/> (category index) are given for it, otherwise one
-    /// drawn from the training distribution. Modes and categories are Gumbel-softmax samples (Eqs. 15-16).</remarks>
-    public Matrix<T> Generate(int numSamples, Vector<T>? conditionColumn = null, Vector<T>? conditionValue = null)
-    {
-        if (!IsFitted || _transformer is null || _sampler is null)
+        if (_transformer is null || _sampler is null)
             throw new InvalidOperationException("Generator is not fitted. Call Fit() first.");
-        if (numSamples <= 0)
-            throw new ArgumentOutOfRangeException(nameof(numSamples), "Number of samples must be positive.");
-
         var requestedColumns = conditionColumn is not null && conditionValue is not null
             ? SyntheticTensorOps<T>.TruncateToInt(conditionColumn) : Array.Empty<int>();
         var requestedValues = conditionColumn is not null && conditionValue is not null
@@ -562,7 +544,7 @@ public partial class OCTGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
 
         var blocks = new List<Tensor<T>>();
         int idx = 0;
-        for (int col = 0; col < _columns.Count && idx < total; col++)
+        for (int col = 0; col < Columns.Count && idx < total; col++)
         {
             var info = _transformer.GetTransformInfo(col);
             if (info.IsContinuous)
@@ -709,7 +691,7 @@ public partial class OCTGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
     {
         _catOutputBlocks.Clear();
         if (_transformer is null) return;
-        for (int col = 0; col < _columns.Count; col++)
+        for (int col = 0; col < Columns.Count; col++)
         {
             var info = _transformer.GetTransformInfo(col);
             if (!info.IsContinuous) _catOutputBlocks.Add((info.StartOffset, info.Width));
@@ -811,15 +793,6 @@ public partial class OCTGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
     }
 
     /// <inheritdoc />
-    public override Dictionary<string, T> GetFeatureImportance()
-    {
-        var importance = new Dictionary<string, T>();
-        T equal = NumOps.FromDouble(1.0 / Math.Max(_columns.Count, 1));
-        foreach (var column in _columns) importance[column.Name] = equal;
-        return importance;
-    }
-
-    /// <inheritdoc />
     /// <remarks>
     /// The input is <c>p(0) = z ⊕ c</c>, <c>[dim p]</c> or <c>[batch, dim p]</c>; a bare noise vector <c>z</c> is read
     /// with an all-zero (unconditional) condition. Modes and categories are the noise-free softmax, so the output is
@@ -834,36 +807,6 @@ public partial class OCTGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
             x = Engine.TensorConcatenate(new[] { x, new Tensor<T>(new[] { x.Shape[0], _condWidth }) }, axis: 1);
         var output = GeneratorForward(x, gumbel: false);
         return single ? Engine.Reshape(output, new[] { output.Length }) : output;
-    }
-
-    /// <inheritdoc />
-    /// <remarks>
-    /// The adversarial training of Algorithm 1 runs in <see cref="Fit"/>. This single-step entry point regresses the
-    /// generator's output for the given <c>z ⊕ c</c> onto the target (mean squared error), for supervised use.
-    /// </remarks>
-    protected override bool TryApplyLearningRule(Tensor<T> input, Tensor<T> expectedOutput)
-    {
-        var generatorLayers = GeneratorLayers();
-        SetTrainingMode(true);
-        try
-        {
-            LastLoss = AiDotNet.Training.TapeTrainingStepper<T>.EagerObjectiveStep(
-                () => AiDotNet.Training.TapeTrainingStep<T>.CollectParameters(generatorLayers),
-                () =>
-                {
-                    var output = PredictCore(input);
-                    var flatOut = Engine.Reshape(output, new[] { output.Length });
-                    var target = Engine.Reshape(expectedOutput, new[] { expectedOutput.Length });
-                    var diff = Engine.TensorSubtract(flatOut, target);
-                    return Engine.ReduceMean(Engine.TensorSquare(diff), new[] { 0 }, keepDims: false);
-                },
-                ResolveCustomStepOptimizer(_generatorOptimizer));
-        }
-        finally
-        {
-            SetTrainingMode(false);
-        }
-        return true;
     }
 
     #endregion

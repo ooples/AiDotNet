@@ -19126,16 +19126,14 @@ public static partial class LayerHelper<T>
     {
         var relu = new ReLUActivation<T>() as IActivationFunction<T>;
         var identity = new IdentityActivation<T>() as IActivationFunction<T>;
-        int prevDim = inputDim;
 
         for (int i = 0; i < hiddenDims.Length; i++)
         {
-            yield return new DenseLayer<T>(hiddenDims[i], relu);
-            prevDim = hiddenDims[i];
+            yield return new DenseLayer<T>(hiddenDims[i], relu, new TorchDefaultInitializationStrategy<T>(), BiasMode.Always);
         }
 
         // Output layer produces 2*latentDim: first half = mean, second half = logvar
-        yield return new DenseLayer<T>(2 * latentDim, identity);
+        yield return new DenseLayer<T>(2 * latentDim, identity, new TorchDefaultInitializationStrategy<T>(), BiasMode.Always);
     }
 
     /// <summary>
@@ -19146,15 +19144,13 @@ public static partial class LayerHelper<T>
     {
         var relu = new ReLUActivation<T>() as IActivationFunction<T>;
         var identity = new IdentityActivation<T>() as IActivationFunction<T>;
-        int prevDim = latentDim;
 
         for (int i = 0; i < hiddenDims.Length; i++)
         {
-            yield return new DenseLayer<T>(hiddenDims[i], relu);
-            prevDim = hiddenDims[i];
+            yield return new DenseLayer<T>(hiddenDims[i], relu, new TorchDefaultInitializationStrategy<T>(), BiasMode.Always);
         }
 
-        yield return new DenseLayer<T>(outputDim, identity);
+        yield return new DenseLayer<T>(outputDim, identity, new TorchDefaultInitializationStrategy<T>(), BiasMode.Always);
     }
 
     #endregion

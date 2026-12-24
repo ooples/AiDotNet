@@ -69,7 +69,7 @@ namespace AiDotNet.NeuralNetworks.SyntheticData;
     "https://arxiv.org/abs/1607.00133",
     Year = 2016,
     Authors = "Martin Abadi, Andy Chu, Ian Goodfellow, H. Brendan McMahan, Ilya Mironov, Kunal Talwar, Li Zhang")]
-public partial class DPCTGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>, ISyntheticTabularGenerator<T>
+public partial class DPCTGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
 {
     private readonly DPCTGANOptions<T> _options;
     // Separate G/D optimizers (see CTGANGenerator for the divergence rationale).
@@ -80,7 +80,6 @@ public partial class DPCTGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
     // Synthetic tabular data infrastructure
     private TabularDataTransformer<T>? _transformer;
     private CTGANDataSampler<T>? _sampler;
-    private List<ColumnMetadata> _columns = new();
     private int _dataWidth;
     private int _condWidth;
     private int _packedInputDim;
@@ -149,12 +148,6 @@ public partial class DPCTGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
     /// Gets the DP-CTGAN-specific options.
     /// </summary>
     public new DPCTGANOptions<T> Options => _options;
-
-    /// <inheritdoc />
-    public IReadOnlyList<ColumnMetadata> Columns => _columns.AsReadOnly();
-
-    /// <inheritdoc />
-    public bool IsFitted { get; private set; }
 
     /// <summary>
     /// Initializes a new DP-CTGAN generator with the specified architecture.
@@ -307,61 +300,51 @@ public partial class DPCTGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
 
     #region ISyntheticTabularGenerator<T> Implementation
 
-    /// <summary>
-    /// Fits the DP-CTGAN generator to the provided real tabular data, without a privacy guarantee.
-    /// </summary>
-    /// <param name="data">The real data matrix.</param>
-    /// <param name="columns">Column metadata.</param>
-    /// <param name="epochs">Number of training epochs. When null, the model's published Epochs from its options is used.</param>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> Training proceeds like CTGAN with clipped and noised critic gradients. Because the result is
-    /// not differentially private, it only runs after you set AllowNonPrivateTraining.
-    /// </para>
-    /// </remarks>
-    /// <exception cref="NotSupportedException">AllowNonPrivateTraining is not set.</exception>
-    public void Fit(Matrix<T> data, IReadOnlyList<ColumnMetadata> columns, int? epochs = null)
-        => Fit(data, columns, epochs, CancellationToken.None);
+    /// <inheritdoc />
+    protected override int DefaultEpochs => _options.Epochs;
 
     /// <inheritdoc />
-    public async Task FitAsync(Matrix<T> data, IReadOnlyList<ColumnMetadata> columns, int? epochs = null, CancellationToken ct = default)
-        => await Task.Run(() => Fit(data, columns, epochs, ct), ct).ConfigureAwait(false);
+    protected override SyntheticDataGeneratorOptions<T> GeneratorOptions => _options;
 
-    private void Fit(Matrix<T> data, IReadOnlyList<ColumnMetadata> columns, int? epochs, CancellationToken ct)
+    /// <inheritdoc />
+    protected override bool SupportsConditions => true;
+
+    /// <inheritdoc />
+    protected override void CheckFit(Matrix<T> data, IReadOnlyList<ColumnMetadata> columns, int epochs)
     {
         if (!_options.AllowNonPrivateTraining)
         {
             throw new NotSupportedException(NotPrivate + " Set AllowNonPrivateTraining to train without a privacy guarantee.");
         }
+    }
 
+    /// <inheritdoc />
+    protected override void FitInternal(
+        Matrix<T> data, IReadOnlyList<ColumnMetadata> columns, int epochs, CancellationToken cancellationToken)
+    {
         try
         {
-            FitCore(data, columns, epochs, ct);
+            TrainOnTable(data, columns, epochs, cancellationToken);
         }
         finally
         {
-            // The cached training rows only serve the training loop: a fitted generator, or one whose Fit failed,
-            // does not keep a copy of its training data.
+            // The training rows are only needed while the networks train on them.
             _realDataSource = null;
             _realDataTensor = null;
         }
     }
 
-    private void FitCore(Matrix<T> data, IReadOnlyList<ColumnMetadata> columns, int? epochs, CancellationToken ct)
+    private void TrainOnTable(
+        Matrix<T> data, IReadOnlyList<ColumnMetadata> columns, int epochs, CancellationToken cancellationToken)
     {
-        int epochCount = epochs ?? _options.Epochs;
-        ValidateFitInputs(data, columns, epochCount);
-
-        _columns = PrepareColumns(data, columns);
-
         // Step 1: Fit transformer
         _transformer = new TabularDataTransformer<T>(_options.VGMModes, _random);
-        _transformer.Fit(data, _columns);
+        _transformer.Fit(data, columns);
         _dataWidth = _transformer.TransformedWidth;
 
         // Step 2: Fit sampler
         _sampler = new CTGANDataSampler<T>(_random);
-        _sampler.Fit(data, _columns);
+        _sampler.Fit(data, columns);
         _condWidth = _sampler.ConditionalVectorWidth;
 
         // Step 3: Rebuild layers with actual dimensions
@@ -373,14 +356,14 @@ public partial class DPCTGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
 
         // Step 4: Transform data
         var transformedData = _transformer.Transform(data);
-        ComputeNoiseMultiplier(data.Rows, epochCount);
+        ComputeNoiseMultiplier(data.Rows, epochs);
 
         // Step 5: Training loop
         int numPacks = Math.Max(1, _options.BatchSize / pacSize);
         int numBatches = Math.Max(1, data.Rows / (numPacks * pacSize));
-        for (int epoch = 0; epoch < epochCount; epoch++)
+        for (int epoch = 0; epoch < epochs; epoch++)
         {
-            ct.ThrowIfCancellationRequested();
+            cancellationToken.ThrowIfCancellationRequested();
             for (int batch = 0; batch < numBatches; batch++)
             {
                 for (int dStep = 0; dStep < _options.DiscriminatorSteps; dStep++)
@@ -390,22 +373,15 @@ public partial class DPCTGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
                 TrainGeneratorStepBatched(transformedData, numPacks);
             }
         }
-
-        IsFitted = true;
     }
 
     /// <inheritdoc />
-    public Matrix<T> Generate(int numSamples, Vector<T>? conditionColumn = null, Vector<T>? conditionValue = null)
+    protected override Matrix<T> GenerateInternal(int numSamples, Vector<T>? conditionColumn, Vector<T>? conditionValue)
     {
-        if (!IsFitted || _transformer is null || _sampler is null)
+        if (_transformer is null || _sampler is null)
         {
             throw new InvalidOperationException(
                 "The generator must be fitted before generating data. Call Fit() first.");
-        }
-
-        if (numSamples <= 0)
-        {
-            throw new ArgumentOutOfRangeException(nameof(numSamples), "Number of samples must be positive.");
         }
 
         int[] conditionColumns = conditionColumn is not null ? SyntheticTensorOps<T>.TruncateToInt(conditionColumn) : Array.Empty<int>();
@@ -435,7 +411,7 @@ public partial class DPCTGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
         // (gumbel_softmax then argmax), not set to its most likely entry.
         // Decoded in bounded blocks, so only one block's intermediates are alive at a time.
         TabularDataTransformer<T> transformer = _transformer;
-        int columnCount = _columns.Count;
+        int columnCount = Columns.Count;
         return SyntheticTensorOps<T>.DecodeInBlocks(generated, block => transformer.InverseTransform(
             SyntheticTensorOps<T>.SampleCategoricalBlocks(block, transformer, columnCount, _random).ToMatrix()));
     }
@@ -533,7 +509,7 @@ public partial class DPCTGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
         int total = numPacks * pacSize;
         var noiseBatch = GenerateNoiseBatchTensor(total);
         var (condBatch, maskBatch) = SyntheticTensorOps<T>.SampleCondMaskBatch(_sampler, total, _condWidth);
-        var catBlocks = SyntheticTensorOps<T>.CategoricalOutputBlocks(_transformer, _columns.Count);
+        var catBlocks = SyntheticTensorOps<T>.CategoricalOutputBlocks(_transformer, Columns.Count);
 
         // GPU-RESIDENT fast path: the persistent input packs [noise | cond | mask | Gumbel noise] so a replayed plan
         // uses a fresh condition, mask and Gumbel draw each step. Disc layers are not in the trainable set.
@@ -660,7 +636,7 @@ public partial class DPCTGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
 
     private Tensor<T> ApplyOutputActivationsBatched(Tensor<T> output, Tensor<T>? gumbelNoise = null)
         => SyntheticTensorOps<T>.ApplyOutputActivationsBatched(
-            output, _transformer, _columns.Count, gumbelNoise, _options.GumbelTemperature);
+            output, _transformer, Columns.Count, gumbelNoise, _options.GumbelTemperature);
 
     #endregion
 
@@ -684,7 +660,7 @@ public partial class DPCTGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
     private Tensor<T> ApplyOutputActivations(Tensor<T> output)
     {
         if (_transformer is null) return output;
-        return SyntheticTensorOps<T>.ApplyOutputActivations(output, _transformer, _columns.Count);
+        return SyntheticTensorOps<T>.ApplyOutputActivations(output, _transformer, Columns.Count);
     }
 
     #endregion
@@ -722,50 +698,9 @@ public partial class DPCTGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
     /// <inheritdoc/>
 
 
-    /// <inheritdoc/>
-    public override Dictionary<string, T> GetFeatureImportance()
-    {
-        var importance = new Dictionary<string, T>();
-        int numFeatures = Architecture.CalculatedInputSize;
-        var uniformValue = NumOps.FromDouble(1.0 / Math.Max(numFeatures, 1));
-        for (int f = 0; f < numFeatures; f++)
-        {
-            importance[$"feature_{f}"] = uniformValue;
-        }
-        return importance;
-    }
-
     #endregion
 
     #region Input Validation and Column Management
-
-    private static void ValidateFitInputs(Matrix<T> data, IReadOnlyList<ColumnMetadata> columns, int epochs)
-    {
-        if (data.Rows == 0 || data.Columns == 0)
-        {
-            throw new ArgumentException("Data matrix must not be empty.", nameof(data));
-        }
-
-        if (columns.Count == 0)
-        {
-            throw new ArgumentException("Column metadata list must not be empty.", nameof(columns));
-        }
-
-        if (columns.Count != data.Columns)
-        {
-            throw new ArgumentException(
-                $"Column metadata count ({columns.Count}) must match data column count ({data.Columns}).",
-                nameof(columns));
-        }
-
-        if (epochs <= 0)
-        {
-            throw new ArgumentOutOfRangeException(nameof(epochs), "Epochs must be positive.");
-        }
-    }
-
-    private List<ColumnMetadata> PrepareColumns(Matrix<T> data, IReadOnlyList<ColumnMetadata> columns)
-        => SyntheticTabularGeneratorBase<T>.PrepareColumns(data, columns);
 
     #endregion
 

@@ -104,7 +104,8 @@ public partial class AiModelResult<T, TInput, TOutput>
     /// <param name="conditionColumn">Optional column to condition on, so the sample matches a chosen value.</param>
     /// <param name="conditionValue">The value that column should take.</param>
     /// <returns>The generated rows.</returns>
-    /// <exception cref="NotSupportedException">The built model is not a synthetic-data generator.</exception>
+    /// <exception cref="NotSupportedException">The built model is not a synthetic-data generator, or it can't hold a column at a
+    /// chosen value.</exception>
     /// <remarks>
     /// <para>
     /// <b>For Beginners:</b> A generator learns the shape of your data and then invents new rows that
@@ -114,15 +115,14 @@ public partial class AiModelResult<T, TInput, TOutput>
     /// </remarks>
     /// <example>
     /// <code>
-    /// var trainX = Tensor&lt;double&gt;.CreateRandom(16, 8);
-    /// var trainY = Tensor&lt;double&gt;.CreateRandom(16, 8);
+    /// var table = Tensor&lt;double&gt;.CreateRandom(16, 8);
     ///
     /// var result = new AiModelBuilder&lt;double, Tensor&lt;double&gt;, Tensor&lt;double&gt;&gt;()
     ///     .ConfigureModel(new MedGANGenerator&lt;double&gt;(
     ///         new NeuralNetworkArchitecture&lt;double&gt;(
     ///             InputType.OneDimensional, NeuralNetworkTaskType.Regression,
     ///             inputSize: 8, outputSize: 8)))
-    ///     .Build(trainX, trainY);
+    ///     .Build(table);
     ///
     /// var synthetic = result.GenerateSamples(numSamples: 100);
     /// </code>
@@ -132,13 +132,13 @@ public partial class AiModelResult<T, TInput, TOutput>
         Vector<T>? conditionColumn = null,
         Vector<T>? conditionValue = null)
     {
-        if (EnsureModel is MedGANGenerator<T> generator)
+        if (EnsureModel is ISyntheticTabularGenerator<T> generator)
         {
             return generator.Generate(numSamples, conditionColumn, conditionValue);
         }
 
         throw new NotSupportedException(
-            $"GenerateSamples requires a synthetic-data generator (MedGANGenerator<T>); the built model " +
+            $"GenerateSamples requires a synthetic-data generator (ISyntheticTabularGenerator<T>); the built model " +
             $"is {EnsureModel.GetType().Name}.");
     }
 

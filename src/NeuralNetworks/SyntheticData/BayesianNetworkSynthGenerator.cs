@@ -51,7 +51,7 @@ namespace AiDotNet.NeuralNetworks.SyntheticData;
     "https://doi.org/10.1145/3134428",
     Year = 2017,
     Authors = "Jun Zhang, Graham Cormode, Cecilia M. Procopiuc, Divesh Srivastava, Xiaokui Xiao")]
-public class BayesianNetworkSynthGenerator<T> : SyntheticTabularGeneratorBase<T>
+public partial class BayesianNetworkSynthGenerator<T> : SyntheticTabularGeneratorBase<T>
 {
     private const double LogTwo = 0.69314718055994530942;
 
@@ -67,6 +67,7 @@ public class BayesianNetworkSynthGenerator<T> : SyntheticTabularGeneratorBase<T>
     private int[] _cardinality = Array.Empty<int>();
 
     // Column domains (equal-width bins / category values) and the encoder/decoder for them.
+    [Scratch]
     private DomainDiscretizer<T>? _discretizer;
 
     // Conditional distribution of every attribute: [|dom(Pi)|, |dom(X)|], rows sum to one.
@@ -94,6 +95,20 @@ public class BayesianNetworkSynthGenerator<T> : SyntheticTabularGeneratorBase<T>
 
     /// <summary>Conditional tables learned by the last fit.</summary>
     internal IReadOnlyList<Tensor<T>> Conditionals => _conditionals;
+
+    /// <inheritdoc />
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        state.DeclareObject("BayesianNetworkSynthGenerator._discretizer", () => _discretizer?.Domain,
+            domain => _discretizer = domain is null ? null : new DomainDiscretizer<T>(domain));
+    }
+
+    /// <inheritdoc />
+    protected override SyntheticDataGeneratorOptions<T> GeneratorOptions => _options;
+
+    /// <inheritdoc />
+    private protected override bool CanBeSaved => false;
 
     /// <inheritdoc />
     protected override void FitInternal(Matrix<T> data, IReadOnlyList<ColumnMetadata> columns, int epochs)

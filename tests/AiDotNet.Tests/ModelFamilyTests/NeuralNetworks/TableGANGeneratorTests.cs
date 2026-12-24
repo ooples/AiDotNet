@@ -112,23 +112,16 @@ public class TableGANGeneratorTests
         }
     }
 
-    /// <summary>
-    /// Train contract: <see cref="TableGANGenerator{T}.Train(Tensor{double}, Tensor{double})"/>
-    /// is intentionally a no-op (TableGAN trains via <c>Fit</c>). Verify it
-    /// doesn't throw on arbitrary tensor input — important because the
-    /// composite is plumbed through the standard <c>IFullModel</c> surface
-    /// where <c>PredictionModelBuilder</c> code paths can call Train.
-    /// </summary>
+    /// <summary>A generator learns from a whole table, so a step on an input and a target says where the table goes.</summary>
     [Fact]
-    public void Train_NoOp_DoesNotThrow()
+    public void Train_OnAnInputAndATarget_NamesFit()
     {
         using var gen = CreateGenerator();
-        var input = new Tensor<double>([1, 100]);
-        var target = new Tensor<double>([1, 4]);
 
-        var ex = Record.Exception(() => gen.Train(input, target));
+        var error = Assert.Throws<NotSupportedException>(
+            () => gen.Train(new Tensor<double>([1, 100]), new Tensor<double>([1, 4])));
 
-        Assert.Null(ex);
+        Assert.Contains("Fit", error.Message, StringComparison.Ordinal);
     }
 
     /// <summary>

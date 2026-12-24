@@ -275,68 +275,6 @@ public class SyntheticTensorOpsDrawParityTests
     }
 
     [Fact]
-    public void PrepareColumns_MatchesTheRowScan()
-    {
-        var data = Data();
-        var columns = new List<ColumnMetadata>
-        {
-            new ColumnMetadata("amount", ColumnDataType.Continuous),
-            new ColumnMetadata("code", ColumnDataType.Categorical),
-            new ColumnMetadata("grade", ColumnDataType.Categorical),
-        };
-        var statisticsCalls = new List<int>();
-
-        // The scan every generator ran
-        var expected = new List<IReadOnlyList<string>?>();
-        for (int col = 0; col < columns.Count; col++)
-        {
-            var meta = columns[col].Clone();
-            if (meta.IsNumerical)
-            {
-                expected.Add(null);
-            }
-            else
-            {
-                var categories = new HashSet<string>();
-                for (int row = 0; row < data.Rows; row++)
-                {
-                    var val = data[row, col];
-                    categories.Add(val.ToString(System.Globalization.CultureInfo.InvariantCulture));
-                }
-
-                expected.Add(categories.OrderBy(c => c, StringComparer.Ordinal).ToList().AsReadOnly());
-            }
-        }
-
-        var prepared = SyntheticTensorOps<double>.PrepareColumns(data, columns, (_, col, _) => statisticsCalls.Add(col));
-
-        Assert.Equal(3, prepared.Count);
-        Assert.Equal(new[] { 0 }, statisticsCalls);
-        for (int col = 0; col < 3; col++)
-        {
-            Assert.Equal(col, prepared[col].ColumnIndex);
-            Assert.NotSame(columns[col], prepared[col]);
-            if (expected[col] is { } categories)
-                Assert.Equal(categories, prepared[col].Categories);
-        }
-
-        // Ordinal order, not numeric: "10" sorts before "2"
-        Assert.Equal(new[] { "0", "1", "10", "2" }, prepared[1].Categories);
-        Assert.Equal(3, prepared[2].Categories.Count);
-    }
-
-    [Fact]
-    public void PrepareColumns_KeepsDeclaredCategories()
-    {
-        var declared = new ColumnMetadata("code", ColumnDataType.Categorical, new[] { "x", "y" });
-
-        var prepared = SyntheticTensorOps<double>.PrepareColumns(
-            Data(), new List<ColumnMetadata> { new ColumnMetadata("amount", ColumnDataType.Continuous), declared }, (_, _, _) => { });
-
-        Assert.Equal(new[] { "x", "y" }, prepared[1].Categories);
-    }
-
-    [Fact]
     public void MatrixGetRow_IsTheCopyTheGeneratorsMadeByHand()
     {
         // The generators' private GetRow copied a row element by element; they now call Matrix.GetRow

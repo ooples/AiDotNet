@@ -76,15 +76,12 @@ namespace AiDotNet.NeuralNetworks.SyntheticData;
 [PaperOptimizer(OptimizerKind.AdamW, LearningRate = 5e-5,
                 Source = "Borisov et al. 2023, Sec. 4: the AdamW optimizer, named by its Loshchilov and "
                         + "Hutter citation, with a learning rate of 5e-5.")]
-public partial class TabLLMGenGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>, ISyntheticTabularGenerator<T>
+public partial class TabLLMGenGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
 {
     private readonly TabLLMGenOptions<T> _options;
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> _optimizer;
     private ILossFunction<T> _lossFunction;
     private Random _random;
-
-    // ISyntheticTabularGenerator state
-    private List<ColumnMetadata> _columns = new();
 
     // Tokenization
     private int _vocabSize;
@@ -117,12 +114,6 @@ public partial class TabLLMGenGenerator<T> : NeuralSyntheticTabularGeneratorBase
     /// Gets the TabLLM-Gen-specific options.
     /// </summary>
     public new TabLLMGenOptions<T> Options => _options;
-
-    /// <inheritdoc />
-    public IReadOnlyList<ColumnMetadata> Columns => _columns.AsReadOnly();
-
-    /// <inheritdoc />
-    public bool IsFitted { get; private set; }
 
     /// <summary>
     /// Initializes a new TabLLM-Gen generator with the specified architecture.
@@ -281,27 +272,16 @@ public partial class TabLLMGenGenerator<T> : NeuralSyntheticTabularGeneratorBase
     #region ISyntheticTabularGenerator Implementation
 
     /// <inheritdoc />
-    /// <remarks>
-    /// Trains the causal transformer as a language model over the serialized rows, as GReaT (Borisov et al. 2023)
-    /// fine-tunes its LM: each row is the token sequence [START, schema(col 0), value(col 0), schema(col 1), ...],
-    /// and the loss is the teacher-forced next-token cross entropy of every value token given everything before it.
-    /// Schema tokens are fixed by the column order, so they carry nothing to learn and are not scored.
-    /// </remarks>
-    public void Fit(Matrix<T> data, IReadOnlyList<ColumnMetadata> columns, int? epochs = null)
-    {
-        if (data is null) throw new ArgumentNullException(nameof(data));
-        if (columns is null) throw new ArgumentNullException(nameof(columns));
-        int epochCount = epochs ?? _options.Epochs;
-        if (epochCount <= 0)
-            throw new ArgumentOutOfRangeException(nameof(epochs), "Epochs must be positive.");
-        if (data.Rows == 0 || data.Columns == 0)
-            throw new ArgumentException("Data matrix must not be empty.", nameof(data));
-        if (columns.Count != data.Columns)
-            throw new ArgumentException(
-                $"Column metadata count ({columns.Count}) must match data column count ({data.Columns}).", nameof(columns));
+    protected override int DefaultEpochs => _options.Epochs;
 
+    /// <inheritdoc />
+    protected override SyntheticDataGeneratorOptions<T> GeneratorOptions => _options;
+
+    /// <inheritdoc />
+    protected override void FitInternal(
+        Matrix<T> data, IReadOnlyList<ColumnMetadata> columns, int epochs, CancellationToken cancellationToken)
+    {
         // Cloned with the fitted statistics (Min/Max decode Discrete columns).
-        _columns = SyntheticTabularGeneratorBase<T>.PrepareColumns(data, columns);
 
         // A fixed Seed restarts the sampling stream, so every Fit with the same Seed trains and samples identically.
         if (_options.Seed.HasValue)
@@ -312,9 +292,9 @@ public partial class TabLLMGenGenerator<T> : NeuralSyntheticTabularGeneratorBase
         // Build vocabulary and tokenization, then the transformer for this vocabulary. Both read the prepared
         // columns: a categorical column given without its categories gets them from the data there, and the
         // caller's metadata would size it at two tokens and fold every later category into the last one.
-        BuildTokenization(data, _columns);
+        BuildTokenization(data, columns);
         BuildSeeded("TabLLMGen.Network", RebuildAuxiliaryLayers);
-        var tokenized = TokenizeData(data, _columns);
+        var tokenized = TokenizeData(data, columns);
 
         int rows = data.Rows;
         int length = _seqLength + 1;
@@ -333,8 +313,9 @@ public partial class TabLLMGenGenerator<T> : NeuralSyntheticTabularGeneratorBase
         SetTrainingMode(true);
         try
         {
-            for (int epoch = 0; epoch < epochCount; epoch++)
+            for (int epoch = 0; epoch < epochs; epoch++)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 for (int i = rows - 1; i > 0; i--)
                 {
                     int j = _random.Next(i + 1);
@@ -354,35 +335,17 @@ public partial class TabLLMGenGenerator<T> : NeuralSyntheticTabularGeneratorBase
         {
             SetTrainingMode(false);
         }
-
-        IsFitted = true;
     }
 
     /// <inheritdoc />
-    public Task FitAsync(Matrix<T> data, IReadOnlyList<ColumnMetadata> columns, int? epochs = null,
-        CancellationToken cancellationToken = default)
+    protected override Matrix<T> GenerateInternal(int numSamples, Vector<T>? conditionColumn, Vector<T>? conditionValue)
     {
-        int epochCount = epochs ?? _options.Epochs;
-        return Task.Run(() => Fit(data, columns, epochCount), cancellationToken);
-    }
-
-    /// <inheritdoc />
-    /// <remarks>
-    /// Autoregressive sampling: the schema tokens of column c are appended, and the value of column c is drawn from
-    /// the output distribution at the last schema token (restricted to column c's value tokens), with the configured
-    /// temperature, conditioned on every value already sampled for that row.
-    /// </remarks>
-    public Matrix<T> Generate(int numSamples, Vector<T>? conditionColumn = null, Vector<T>? conditionValue = null)
-    {
-        if (!IsFitted || _outputHead is null || _tokenEmbedding is null)
+        if (_outputHead is null || _tokenEmbedding is null)
         {
             throw new InvalidOperationException("Generator is not fitted. Call Fit() before Generate().");
         }
 
-        if (numSamples <= 0)
-            throw new ArgumentOutOfRangeException(nameof(numSamples), "Number of samples must be positive.");
-
-        int columnCount = _columns.Count;
+        int columnCount = Columns.Count;
         int schemaTokens = _options.SchemaTokensPerColumn;
         int d = _options.EmbeddingDimension;
 
@@ -438,7 +401,7 @@ public partial class TabLLMGenGenerator<T> : NeuralSyntheticTabularGeneratorBase
         var result = (columnTensors.Length == 1 ? columnTensors[0] : Engine.TensorConcatenate(columnTensors, 1)).ToMatrix();
 
         // Discrete columns: integers inside the training range.
-        return SyntheticTensorOps<T>.RoundAndClipDiscreteColumns(result, _columns);
+        return SyntheticTensorOps<T>.RoundAndClipDiscreteColumns(result, Columns);
     }
 
     #endregion
@@ -466,12 +429,6 @@ public partial class TabLLMGenGenerator<T> : NeuralSyntheticTabularGeneratorBase
 
     /// <inheritdoc />
 
-
-    /// <inheritdoc />
-    public override Dictionary<string, T> GetFeatureImportance()
-    {
-        return new Dictionary<string, T>();
-    }
 
     /// <inheritdoc />
     public override ModelMetadata<T> GetModelMetadata()
@@ -683,8 +640,8 @@ public partial class TabLLMGenGenerator<T> : NeuralSyntheticTabularGeneratorBase
         int schemaTokens = _options.SchemaTokensPerColumn;
         var ids = SequenceIds(tokenized, batchRows, length);
 
-        var targets = new Tensor<T>[_columns.Count];
-        for (int c = 0; c < _columns.Count; c++)
+        var targets = new Tensor<T>[Columns.Count];
+        for (int c = 0; c < Columns.Count; c++)
         {
             var target = new int[count];
             for (int r = 0; r < count; r++) target[r] = tokenized[batchRows[r]][c * (schemaTokens + 1) + schemaTokens];

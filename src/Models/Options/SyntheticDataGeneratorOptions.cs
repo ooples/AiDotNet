@@ -47,5 +47,44 @@ public class SyntheticDataGeneratorOptions<T> : RiskModelOptions<T>
     /// <param name="other">The options instance to copy from.</param>
     protected SyntheticDataGeneratorOptions(SyntheticDataGeneratorOptions<T> other) : base(other)
     {
+        Columns = other.Columns?.Select(column => column.Clone()).ToList();
     }
+
+    /// <summary>
+    /// The columns of the table that <c>AiModelBuilder.Build(table)</c> gives the generator, in order: which hold numbers and
+    /// which hold categories.
+    /// </summary>
+    /// <value>
+    /// Null (the default) reads the types from the data: a column with exactly two different values is a category, every other
+    /// column is a continuous number.
+    /// </value>
+    /// <remarks>
+    /// <para>
+    /// The number of columns must be that of the table, or the build ends with an error. After the build, the generator's
+    /// <c>Columns</c> property shows the types it used, so it also tells which columns became categories because they hold
+    /// exactly two values. A direct call of <c>Fit(table, columns)</c> names the columns itself and
+    /// doesn't read this option.
+    /// </para>
+    /// <para>
+    /// <b>For Beginners:</b> A computer can't tell whether 1, 2 and 3 are amounts or codes for, say, three cities. List your
+    /// columns here when one with more than two values is a category, when a column holds whole numbers only, or when one with
+    /// two values is an amount after all.
+    /// </para>
+    /// <para>
+    /// Example: see what was detected, then name the types yourself.
+    /// <code>
+    /// foreach (var column in generator.Columns)
+    ///     Console.WriteLine($"{column.Name}: {column.DataType}");   // column_2: Categorical, because it holds only 0 and 1
+    ///
+    /// options.Columns = new[]
+    /// {
+    ///     new ColumnMetadata("amount", ColumnDataType.Continuous),
+    ///     new ColumnMetadata("city", ColumnDataType.Categorical, new[] { "1", "2", "3" }),
+    ///     new ColumnMetadata("dose", ColumnDataType.Continuous),
+    /// };
+    /// </code>
+    /// </para>
+    /// </remarks>
+    [AiDotNet.Attributes.OptionBehaviourExempt("The column types describe the table a build fits, not the network a constructor builds; GeneratorBuilderTests fits the same table with and without them.", ModelType = typeof(AiDotNet.NeuralNetworks.SyntheticData.NeuralSyntheticTabularGeneratorBase<>))]
+    public IReadOnlyList<AiDotNet.NeuralNetworks.SyntheticData.ColumnMetadata>? Columns { get; set; }
 }

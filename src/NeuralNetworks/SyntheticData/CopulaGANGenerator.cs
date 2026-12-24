@@ -78,7 +78,7 @@ namespace AiDotNet.NeuralNetworks.SyntheticData;
     "https://arxiv.org/abs/1907.00503",
     Year = 2019,
     Authors = "Lei Xu, Maria Skoularidou, Alfredo Cuesta-Infante, Kalyan Veeramachaneni")]
-public partial class CopulaGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>, ISyntheticTabularGenerator<T>
+public partial class CopulaGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
 {
     // Held across Train calls. The fused plan owns the optimizer state, so a step object built per call
     // re-traced and recompiled every call and restarted the optimizer at t = 1 (Adam ~ lr*sign(g)).
@@ -108,7 +108,6 @@ public partial class CopulaGANGenerator<T> : NeuralSyntheticTabularGeneratorBase
     // Synthetic tabular data infrastructure
     private TabularDataTransformer<T>? _transformer;
     private CTGANDataSampler<T>? _sampler;
-    private List<ColumnMetadata> _columns = new();
     private int _dataWidth;
     private int _condWidth;
     private int _packedInputDim;
@@ -165,12 +164,6 @@ public partial class CopulaGANGenerator<T> : NeuralSyntheticTabularGeneratorBase
     /// Gets the CopulaGAN-specific options.
     /// </summary>
     public new CopulaGANOptions<T> Options => _options;
-
-    /// <inheritdoc />
-    public IReadOnlyList<ColumnMetadata> Columns => _columns.AsReadOnly();
-
-    /// <inheritdoc />
-    public bool IsFitted { get; private set; }
 
     /// <summary>
     /// Initializes a new CopulaGAN generator with the specified architecture.
@@ -371,77 +364,40 @@ public partial class CopulaGANGenerator<T> : NeuralSyntheticTabularGeneratorBase
         return GeneratorForwardWithResidual(input);
     }
 
-    /// <summary>
-    /// Trains the CopulaGAN network using the provided input and expected output.
-    /// </summary>
-    /// <param name="input">The input noise tensor.</param>
-    /// <param name="expectedOutput">The expected real data tensor.</param>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> This runs a single training step for the generator.
-    /// The full GAN training loop (alternating discriminator/generator) happens in Fit().
-    /// This method is provided for compatibility with the NeuralNetworkBase pattern.
-    /// </para>
-    /// </remarks>
-    protected override bool TryApplyLearningRule(Tensor<T> input, Tensor<T> expectedOutput)
-    {
-        // CopulaGAN is trained adversarially through Fit() / FitAsync (the copula
-        // transform is fit statistically and the GAN is trained with the
-        // alternating critic/generator loop). The NeuralNetworkBase supervised
-        // Train(input, expected) contract does not map onto a GAN's minimax
-        // objective — silently running a forward + loss but skipping every
-        // parameter update would report a misleading "training" loss while
-        // making zero learning progress, which is worse than failing fast.
-        throw new NotSupportedException(
-            "CopulaGAN is trained adversarially; the supervised Train(input, expected) " +
-            "contract does not map onto its minimax objective. Use Fit(IEnumerable<Tensor<T>>) " +
-            "or FitAsync to drive the alternating discriminator/generator loop, which fits " +
-            "the copula transform and runs the WGAN critic + generator updates.");
-    }
-
     // UpdateParameters re-sliced the flat vector across Layers by hand -- the base walks
     // exactly the same enumeration, so this said nothing the base does not already say.
     #endregion
 
     #region ISyntheticTabularGenerator<T> Implementation
 
-    /// <summary>
-    /// Fits the CopulaGAN generator to the provided real tabular data.
-    /// </summary>
-    /// <param name="data">The real data matrix where each row is a sample and each column is a feature.</param>
-    /// <param name="columns">Metadata describing each column (type, categories, etc.).</param>
-    /// <param name="epochs">Number of training epochs. When null, the model's published Epochs from its options is used.</param>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> This is the "learning" step. The generator studies your real data:
-    /// 1. Applies Gaussian copula transform to normalize continuous columns
-    /// 2. Fits VGM transformer for mode-specific normalization
-    /// 3. Trains generator and discriminator in alternating WGAN-GP steps
-    /// After fitting, call Generate() to create new synthetic rows.
-    /// </para>
-    /// </remarks>
-    public void Fit(Matrix<T> data, IReadOnlyList<ColumnMetadata> columns, int? epochs = null)
+    /// <inheritdoc />
+    protected override int DefaultEpochs => _options.Epochs;
+
+    /// <inheritdoc />
+    protected override SyntheticDataGeneratorOptions<T> GeneratorOptions => _options;
+
+    /// <inheritdoc />
+    protected override bool SupportsConditions => true;
+
+    /// <inheritdoc />
+    protected override void FitInternal(
+        Matrix<T> data, IReadOnlyList<ColumnMetadata> columns, int epochs, CancellationToken cancellationToken)
     {
         try
         {
-            FitCore(data, columns, epochs);
+            TrainOnTable(data, columns, epochs, cancellationToken);
         }
         finally
         {
-            // The cached training rows only serve the training loop: a fitted generator, or one whose Fit failed,
-            // does not keep a copy of its training data.
+            // The training rows are only needed while the networks train on them.
             _realDataSource = null;
             _realDataTensor = null;
         }
     }
 
-    private void FitCore(Matrix<T> data, IReadOnlyList<ColumnMetadata> columns, int? epochs)
+    private void TrainOnTable(
+        Matrix<T> data, IReadOnlyList<ColumnMetadata> columns, int epochs, CancellationToken cancellationToken)
     {
-        int epochCount = epochs ?? _options.Epochs;
-        ValidateFitInputs(data, columns, epochCount);
-
-        _columns = PrepareColumns(data, columns);
-
         // Step 1: Identify continuous columns and apply Gaussian copula transform
         _continuousColumnIndices.Clear();
         _sortedValues.Clear();
@@ -456,12 +412,12 @@ public partial class CopulaGANGenerator<T> : NeuralSyntheticTabularGeneratorBase
 
         // Step 2: Fit the VGM transformer on copula-transformed data
         _transformer = new TabularDataTransformer<T>(_options.VGMModes, _random);
-        _transformer.Fit(copulaData, CopulaSpaceColumns(_columns));
+        _transformer.Fit(copulaData, CopulaSpaceColumns(columns));
         _dataWidth = _transformer.TransformedWidth;
 
         // Step 3: Fit the data sampler
         _sampler = new CTGANDataSampler<T>(_random);
-        _sampler.Fit(copulaData, _columns);
+        _sampler.Fit(copulaData, columns);
         _condWidth = _sampler.ConditionalVectorWidth;
 
         // Step 4: Compute packed input dimension
@@ -470,6 +426,7 @@ public partial class CopulaGANGenerator<T> : NeuralSyntheticTabularGeneratorBase
         // Step 5: Rebuild layers with actual data dimensions
         int genInputDim = _options.EmbeddingDimension + _condWidth;
         BuildFromConstructionSequence(() => RebuildLayersWithActualDimensions(genInputDim, _dataWidth, _packedInputDim));
+        InitializeTrainingBuffers(genInputDim);
 
         // Step 6: Transform data
         var transformedData = _transformer.Transform(copulaData);
@@ -481,8 +438,9 @@ public partial class CopulaGANGenerator<T> : NeuralSyntheticTabularGeneratorBase
         int numPacks = Math.Max(1, batchSize / pacSize);
         int numBatches = Math.Max(1, data.Rows / (numPacks * pacSize));
 
-        for (int epoch = 0; epoch < epochCount; epoch++)
+        for (int epoch = 0; epoch < epochs; epoch++)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             for (int batch = 0; batch < numBatches; batch++)
             {
                 // Paper-faithful WGAN-GP schedule: DiscriminatorSteps critic
@@ -495,101 +453,15 @@ public partial class CopulaGANGenerator<T> : NeuralSyntheticTabularGeneratorBase
                 TrainGeneratorStepBatched(transformedData, numPacks);
             }
         }
-
-        IsFitted = true;
     }
 
     /// <inheritdoc />
-    public async Task FitAsync(Matrix<T> data, IReadOnlyList<ColumnMetadata> columns, int? epochs = null, CancellationToken ct = default)
+    protected override Matrix<T> GenerateInternal(int numSamples, Vector<T>? conditionColumn, Vector<T>? conditionValue)
     {
-        int epochCount = epochs ?? _options.Epochs;
-        ValidateFitInputs(data, columns, epochCount);
-
-        _columns = PrepareColumns(data, columns);
-
-        await Task.Run(() =>
-        {
-            ct.ThrowIfCancellationRequested();
-
-            _continuousColumnIndices.Clear();
-            _sortedValues.Clear();
-            for (int col = 0; col < columns.Count; col++)
-            {
-                if (columns[col].IsNumerical)
-                {
-                    _continuousColumnIndices.Add(col);
-                }
-            }
-            var copulaData = ApplyCopulaTransform(data);
-
-            _transformer = new TabularDataTransformer<T>(_options.VGMModes, _random);
-            _transformer.Fit(copulaData, CopulaSpaceColumns(_columns));
-            _dataWidth = _transformer.TransformedWidth;
-
-            _sampler = new CTGANDataSampler<T>(_random);
-            _sampler.Fit(copulaData, _columns);
-            _condWidth = _sampler.ConditionalVectorWidth;
-
-            _packedInputDim = (_dataWidth + _condWidth) * _options.PacSize;
-
-            int genInputDim = _options.EmbeddingDimension + _condWidth;
-            BuildFromConstructionSequence(() => RebuildLayersWithActualDimensions(genInputDim, _dataWidth, _packedInputDim));
-
-            // Pre-allocate training buffers
-            InitializeTrainingBuffers(genInputDim);
-
-            var transformedData = _transformer.Transform(copulaData);
-
-            T lr = NumOps.FromDouble(_options.LearningRate);
-            int pacSize = _options.PacSize;
-            int batchSize = _options.BatchSize;
-            int numPacks = Math.Max(1, batchSize / pacSize);
-            int numBatches = Math.Max(1, data.Rows / (numPacks * pacSize));
-
-            for (int epoch = 0; epoch < epochCount; epoch++)
-            {
-                ct.ThrowIfCancellationRequested();
-                for (int batch = 0; batch < numBatches; batch++)
-                {
-                    for (int dStep = 0; dStep < _options.DiscriminatorSteps; dStep++)
-                    {
-                        TrainDiscriminatorStepBatched(transformedData, numPacks);
-                    }
-                    TrainGeneratorStepBatched(transformedData, numPacks);
-                }
-            }
-        }, ct).ConfigureAwait(false);
-
-        IsFitted = true;
-    }
-
-    /// <summary>
-    /// Generates new synthetic tabular data rows.
-    /// </summary>
-    /// <param name="numSamples">The number of synthetic rows to generate.</param>
-    /// <param name="conditionColumn">Optional conditioning column indices.</param>
-    /// <param name="conditionValue">Optional conditioning values.</param>
-    /// <returns>A matrix of synthetic data with the same column structure as the training data.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> After fitting, this creates new fake-but-realistic rows by:
-    /// 1. Generating random noise
-    /// 2. Running through the generator to create transformed data
-    /// 3. Applying inverse VGM transform
-    /// 4. Applying inverse copula transform to restore original distributions
-    /// </para>
-    /// </remarks>
-    public Matrix<T> Generate(int numSamples, Vector<T>? conditionColumn = null, Vector<T>? conditionValue = null)
-    {
-        if (!IsFitted || _transformer is null || _sampler is null)
+        if (_transformer is null || _sampler is null)
         {
             throw new InvalidOperationException(
                 "The generator must be fitted before generating data. Call Fit() first.");
-        }
-
-        if (numSamples <= 0)
-        {
-            throw new ArgumentOutOfRangeException(nameof(numSamples), "Number of samples must be positive.");
         }
 
         int[] conditionColumns = conditionColumn is not null ? SyntheticTensorOps<T>.TruncateToInt(conditionColumn) : Array.Empty<int>();
@@ -620,10 +492,10 @@ public partial class CopulaGANGenerator<T> : NeuralSyntheticTabularGeneratorBase
         // Inverse VGM transform, then inverse copula transform, in bounded blocks so only one block's
         // intermediates are alive at a time.
         TabularDataTransformer<T> transformer = _transformer;
-        int columnCount = _columns.Count;
+        int columnCount = Columns.Count;
         // Discrete columns are rounded and clipped to the training range only after the inverse copula, back in
         // data units (the transformer sees them as continuous copula scores; see CopulaSpaceColumns).
-        var columns = _columns;
+        var columns = Columns;
         return SyntheticTensorOps<T>.DecodeInBlocks(generated, block => SyntheticTensorOps<T>.RoundAndClipDiscreteColumns(
             ApplyInverseCopulaTransform(transformer.InverseTransform(
                 SyntheticTensorOps<T>.SampleCategoricalBlocks(block, transformer, columnCount, _random).ToMatrix())),
@@ -699,7 +571,7 @@ public partial class CopulaGANGenerator<T> : NeuralSyntheticTabularGeneratorBase
 
         var noiseBatch = GenerateNoiseBatchTensor(total);
         var (condBatch, maskBatch) = SyntheticTensorOps<T>.SampleCondMaskBatch(_sampler, total, _condWidth);
-        var catBlocks = SyntheticTensorOps<T>.CategoricalOutputBlocks(_transformer, _columns.Count);
+        var catBlocks = SyntheticTensorOps<T>.CategoricalOutputBlocks(_transformer, Columns.Count);
 
         // GPU-RESIDENT fast path: the persistent input packs [noise | cond | mask | Gumbel noise] so a replayed plan
         // uses a fresh condition, mask and Gumbel draw each step.
@@ -847,7 +719,7 @@ public partial class CopulaGANGenerator<T> : NeuralSyntheticTabularGeneratorBase
     /// </summary>
     private Tensor<T> ApplyOutputActivationsBatched(Tensor<T> output, Tensor<T>? gumbelNoise = null)
         => SyntheticTensorOps<T>.ApplyOutputActivationsBatched(
-            output, _transformer, _columns.Count, gumbelNoise, _options.GumbelTemperature);
+            output, _transformer, Columns.Count, gumbelNoise, _options.GumbelTemperature);
 
     #endregion
 
@@ -938,7 +810,7 @@ public partial class CopulaGANGenerator<T> : NeuralSyntheticTabularGeneratorBase
     private Tensor<T> ApplyOutputActivations(Tensor<T> output)
     {
         if (_transformer is null) return output;
-        return SyntheticTensorOps<T>.ApplyOutputActivations(output, _transformer, _columns.Count);
+        return SyntheticTensorOps<T>.ApplyOutputActivations(output, _transformer, Columns.Count);
     }
 
     #endregion
@@ -975,50 +847,9 @@ public partial class CopulaGANGenerator<T> : NeuralSyntheticTabularGeneratorBase
     /// <inheritdoc/>
 
 
-    /// <inheritdoc/>
-    public override Dictionary<string, T> GetFeatureImportance()
-    {
-        var importance = new Dictionary<string, T>();
-        int numFeatures = Architecture.CalculatedInputSize;
-        var uniformValue = NumOps.FromDouble(1.0 / Math.Max(numFeatures, 1));
-        for (int f = 0; f < numFeatures; f++)
-        {
-            importance[$"feature_{f}"] = uniformValue;
-        }
-        return importance;
-    }
-
     #endregion
 
     #region Input Validation and Column Management
-
-    private static void ValidateFitInputs(Matrix<T> data, IReadOnlyList<ColumnMetadata> columns, int epochs)
-    {
-        if (data.Rows == 0 || data.Columns == 0)
-        {
-            throw new ArgumentException("Data matrix must not be empty.", nameof(data));
-        }
-
-        if (columns.Count == 0)
-        {
-            throw new ArgumentException("Column metadata list must not be empty.", nameof(columns));
-        }
-
-        if (columns.Count != data.Columns)
-        {
-            throw new ArgumentException(
-                $"Column metadata count ({columns.Count}) must match data column count ({data.Columns}).",
-                nameof(columns));
-        }
-
-        if (epochs <= 0)
-        {
-            throw new ArgumentOutOfRangeException(nameof(epochs), "Epochs must be positive.");
-        }
-    }
-
-    private List<ColumnMetadata> PrepareColumns(Matrix<T> data, IReadOnlyList<ColumnMetadata> columns)
-        => SyntheticTabularGeneratorBase<T>.PrepareColumns(data, columns);
 
     #endregion
 

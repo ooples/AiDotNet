@@ -93,7 +93,7 @@ namespace AiDotNet.NeuralNetworks.SyntheticData;
                         + "The batch size of 32 the paper mentions is described as a limit imposed on "
                         + "the Adult dataset rather than a stated training batch, and no learning rate "
                         + "is given, so neither is declared.")]
-public partial class TabSynGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>, ISyntheticTabularGenerator<T>
+public partial class TabSynGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
 {
     // Held across Train calls. The fused plan owns the optimizer state, so a step object built per call
     // re-traced and recompiled every call and restarted the optimizer at t = 1 (Adam ~ lr*sign(g)).
@@ -116,7 +116,6 @@ public partial class TabSynGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
 
     // Synthetic tabular data infrastructure
     private TabularDataTransformer<T>? _transformer;
-    private List<ColumnMetadata> _columns = new();
     private int _dataWidth;
     private Random _random;
 
@@ -142,12 +141,6 @@ public partial class TabSynGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
     /// Gets the TabSyn-specific options.
     /// </summary>
     public new TabSynOptions<T> Options => _options;
-
-    /// <inheritdoc />
-    public IReadOnlyList<ColumnMetadata> Columns => _columns.AsReadOnly();
-
-    /// <inheritdoc />
-    public bool IsFitted { get; private set; }
 
     /// <summary>
     /// Initializes a new TabSyn generator with the specified architecture.
@@ -375,32 +368,19 @@ public partial class TabSynGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
 
     #region ISyntheticTabularGenerator<T> Implementation
 
-    /// <summary>
-    /// Fits the TabSyn generator to the provided real tabular data.
-    /// </summary>
-    /// <param name="data">The real data matrix where each row is a sample and each column is a feature.</param>
-    /// <param name="columns">Metadata describing each column (type, categories, etc.).</param>
-    /// <param name="epochs">Number of training epochs (used for VAE epochs; diffusion uses DiffusionEpochs from options). When null, the model's published VAEEpochs from its options is used.</param>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> This is the "learning" step. The generator studies your real data:
-    /// 1. Fits the VGM transformer for data normalization
-    /// 2. Trains the VAE to learn a compressed latent representation
-    /// 3. Encodes all data to latent space
-    /// 4. Trains the latent diffusion model on the encoded data
-    /// After fitting, call Generate() to create new synthetic rows.
-    /// </para>
-    /// </remarks>
-    public void Fit(Matrix<T> data, IReadOnlyList<ColumnMetadata> columns, int? epochs = null)
+    /// <inheritdoc />
+    protected override int DefaultEpochs => _options.VAEEpochs;
+
+    /// <inheritdoc />
+    protected override SyntheticDataGeneratorOptions<T> GeneratorOptions => _options;
+
+    /// <inheritdoc />
+    protected override void FitInternal(
+        Matrix<T> data, IReadOnlyList<ColumnMetadata> columns, int epochs, CancellationToken cancellationToken)
     {
-        int epochCount = epochs ?? _options.VAEEpochs;
-        ValidateFitInputs(data, columns, epochCount);
-
-        _columns = PrepareColumns(data, columns);
-
         // Step 1: Fit transformer
         _transformer = new TabularDataTransformer<T>(_options.VGMModes, _random);
-        _transformer.Fit(data, _columns);
+        _transformer.Fit(data, columns);
         _dataWidth = _transformer.TransformedWidth;
 
         var transformedData = _transformer.Transform(data);
@@ -413,16 +393,13 @@ public partial class TabSynGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
         int vaeNumBatches = Math.Max(1, data.Rows / vaeBatchSize);
         T vaeLr = NumOps.FromDouble(_options.VAELearningRate / vaeBatchSize);
 
-        // epochCount already resolves to VAEEpochs when the caller passes nothing, so the old
-        // sentinel (VAEEpochs > 0 ? VAEEpochs : epochs) is now redundant -- and it was the
-        // defect: VAEEpochs defaults to 100, so the condition was always true and the
-        // caller's epochs argument never reached the VAE phase at all.
-        int vaeEpochs = epochCount;
+        int vaeEpochs = epochs;
         SetTrainingMode(true);
         try
         {
             for (int epoch = 0; epoch < vaeEpochs; epoch++)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 for (int batch = 0; batch < vaeNumBatches; batch++)
                 {
                     int startRow = batch * vaeBatchSize;
@@ -449,6 +426,7 @@ public partial class TabSynGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
         {
             for (int epoch = 0; epoch < _options.DiffusionEpochs; epoch++)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 for (int batch = 0; batch < diffNumBatches; batch++)
                 {
                     int startRow = batch * diffBatchSize;
@@ -458,111 +436,15 @@ public partial class TabSynGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
             }
         }
         finally { SetTrainingMode(false); }
-
-        IsFitted = true;
     }
 
     /// <inheritdoc />
-    public async Task FitAsync(Matrix<T> data, IReadOnlyList<ColumnMetadata> columns, int? epochs = null, CancellationToken ct = default)
+    protected override Matrix<T> GenerateInternal(int numSamples, Vector<T>? conditionColumn, Vector<T>? conditionValue)
     {
-        int epochCount = epochs ?? _options.VAEEpochs;
-        ValidateFitInputs(data, columns, epochCount);
-
-        _columns = PrepareColumns(data, columns);
-
-        await Task.Run(() =>
-        {
-            ct.ThrowIfCancellationRequested();
-
-            _transformer = new TabularDataTransformer<T>(_options.VGMModes, _random);
-            _transformer.Fit(data, _columns);
-            _dataWidth = _transformer.TransformedWidth;
-
-            var transformedData = _transformer.Transform(data);
-
-            BuildFromConstructionSequence(() => RebuildLayersWithActualDimensions(_dataWidth));
-
-            int vaeBatchSize = Math.Min(_options.BatchSize, data.Rows);
-            int vaeNumBatches = Math.Max(1, data.Rows / vaeBatchSize);
-            T vaeLr = NumOps.FromDouble(_options.VAELearningRate / vaeBatchSize);
-
-            // epochCount already resolves to VAEEpochs when the caller passes nothing, so the old
-            // sentinel (VAEEpochs > 0 ? VAEEpochs : epochs) is now redundant -- and it was the
-            // defect: VAEEpochs defaults to 100, so the condition was always true and the
-            // caller's epochs argument never reached the VAE phase at all.
-            int vaeEpochs = epochCount;
-            SetTrainingMode(true);
-            try
-            {
-                for (int epoch = 0; epoch < vaeEpochs; epoch++)
-                {
-                    ct.ThrowIfCancellationRequested();
-                    for (int batch = 0; batch < vaeNumBatches; batch++)
-                    {
-                        int startRow = batch * vaeBatchSize;
-                        int endRow = Math.Min(startRow + vaeBatchSize, data.Rows);
-                        TrainVAEBatch(transformedData, startRow, endRow, vaeLr);
-                    }
-                }
-            }
-            finally { SetTrainingMode(false); }
-
-            var latentCodes = EncodeAllData(transformedData);
-
-            _latentDiffusion = new GaussianDiffusion<T>(
-                _options.DiffusionSteps, _options.BetaStart, _options.BetaEnd, "linear", _random);
-
-            int diffBatchSize = Math.Min(_options.BatchSize, data.Rows);
-            int diffNumBatches = Math.Max(1, data.Rows / diffBatchSize);
-            T diffLr = NumOps.FromDouble(_options.DiffusionLearningRate / diffBatchSize);
-
-            SetTrainingMode(true);
-            try
-            {
-                for (int epoch = 0; epoch < _options.DiffusionEpochs; epoch++)
-                {
-                    ct.ThrowIfCancellationRequested();
-                    for (int batch = 0; batch < diffNumBatches; batch++)
-                    {
-                        int startRow = batch * diffBatchSize;
-                        int endRow = Math.Min(startRow + diffBatchSize, data.Rows);
-                        TrainDiffusionBatch(latentCodes, startRow, endRow, diffLr);
-                    }
-                }
-            }
-            finally { SetTrainingMode(false); }
-        }, ct).ConfigureAwait(false);
-
-        IsFitted = true;
-    }
-
-    /// <summary>
-    /// Generates new synthetic tabular data rows.
-    /// </summary>
-    /// <param name="numSamples">The number of synthetic rows to generate.</param>
-    /// <param name="conditionColumn">Optional conditioning column indices.</param>
-    /// <param name="conditionValue">Optional conditioning values.</param>
-    /// <returns>A matrix of synthetic data with the same column structure as the training data.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> After fitting, this creates new fake-but-realistic rows by:
-    /// 1. Sampling noise in latent space
-    /// 2. Running reverse diffusion to produce clean latent codes
-    /// 3. Decoding latent codes to transformed data space via VAE decoder
-    /// 4. Applying inverse VGM transform to restore original distributions
-    /// </para>
-    /// </remarks>
-    public Matrix<T> Generate(int numSamples, Vector<T>? conditionColumn = null, Vector<T>? conditionValue = null)
-    {
-        if (!IsFitted || _transformer is null || _latentDiffusion is null)
+        if (_transformer is null || _latentDiffusion is null)
         {
             throw new InvalidOperationException(
                 "The generator must be fitted before generating data. Call Fit() first.");
-        }
-
-        if (numSamples <= 0)
-        {
-            throw new ArgumentOutOfRangeException(nameof(numSamples), "Number of samples must be positive.");
         }
 
         int latentDim = _options.LatentDimension;
@@ -838,7 +720,7 @@ public partial class TabSynGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
         int idx = 0;
         if (_transformer is not null)
         {
-            for (int col = 0; col < _columns.Count && idx < raw.Length; col++)
+            for (int col = 0; col < Columns.Count && idx < raw.Length; col++)
             {
                 var transform = _transformer.GetTransformInfo(col);
                 if (transform.IsContinuous)
@@ -1076,112 +958,9 @@ public partial class TabSynGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
     /// <inheritdoc/>
 
 
-    /// <inheritdoc/>
-    public override Dictionary<string, T> GetFeatureImportance()
-    {
-        var importance = new Dictionary<string, T>();
-        int numFeatures = Architecture.CalculatedInputSize;
-        var uniformValue = NumOps.FromDouble(1.0 / Math.Max(numFeatures, 1));
-        for (int f = 0; f < numFeatures; f++)
-        {
-            importance[$"feature_{f}"] = uniformValue;
-        }
-        return importance;
-    }
-
     #endregion
 
     #region Input Validation and Column Management
-
-    /// <summary>
-    /// Validates inputs to the Fit method.
-    /// </summary>
-    private static void ValidateFitInputs(Matrix<T> data, IReadOnlyList<ColumnMetadata> columns, int epochs)
-    {
-        if (data.Rows == 0 || data.Columns == 0)
-        {
-            throw new ArgumentException("Data matrix must not be empty.", nameof(data));
-        }
-
-        if (columns.Count == 0)
-        {
-            throw new ArgumentException("Column metadata list must not be empty.", nameof(columns));
-        }
-
-        if (columns.Count != data.Columns)
-        {
-            throw new ArgumentException(
-                $"Column metadata count ({columns.Count}) must match data column count ({data.Columns}).",
-                nameof(columns));
-        }
-
-        if (epochs <= 0)
-        {
-            throw new ArgumentOutOfRangeException(nameof(epochs), "Epochs must be positive.");
-        }
-    }
-
-    private List<ColumnMetadata> PrepareColumns(Matrix<T> data, IReadOnlyList<ColumnMetadata> columns)
-        => SyntheticTensorOps<T>.PrepareColumns(data, columns, ComputeColumnStatistics);
-
-    private void ComputeColumnStatistics(Matrix<T> data, int colIndex, ColumnMetadata meta)
-    {
-        int n = data.Rows;
-        if (n == 0)
-        {
-            // An empty column keeps the empty-scan values: no min/max, mean 0/0, unit std.
-            meta.Min = double.MaxValue;
-            meta.Max = double.MinValue;
-            meta.Mean = 0.0 / n;
-            meta.Std = 1.0;
-            return;
-        }
-
-        var column = Tensor<T>.FromVector(data.GetColumn(colIndex));
-
-        // A T other than double is reduced in float with the column first divided by its largest magnitude:
-        // the squared deviations of a finite float column (|x| near 1e20) overflow float, and a Half sum
-        // overflows past 65504. Double columns keep the plain double reduction.
-        var (mean, sumSqDiff) = typeof(T) == typeof(double)
-            ? ColumnMoments(column, prescale: false)
-            : ColumnMoments(column.Cast<float>(), prescale: true);
-
-        // Sample standard deviation (n - 1), floored at 1e-10.
-        double std = n > 1 ? Math.Sqrt(sumSqDiff / (n - 1)) : 1.0;
-        if (std < 1e-10) std = 1e-10;
-
-        meta.Min = NumOps.ToDouble(Engine.TensorMinValue(column));
-        meta.Max = NumOps.ToDouble(Engine.TensorMaxValue(column));
-        meta.Mean = mean;
-        meta.Std = std;
-    }
-
-    /// <summary>
-    /// The mean of a column and the sum of its squared deviations from that mean. With
-    /// <paramref name="prescale"/>, a column whose n * max|x|^2 could overflow float is divided by its largest
-    /// finite magnitude first and the moments are scaled back in double, so neither sum can overflow
-    /// <typeparamref name="TValue"/>.
-    /// </summary>
-    private (double Mean, double SumOfSquaredDeviations) ColumnMoments<TValue>(Tensor<TValue> column, bool prescale)
-    {
-        var ops = MathHelper.GetNumericOperations<TValue>();
-        double scale = 1.0;
-        if (prescale)
-        {
-            double largest = ops.ToDouble(Engine.TensorMaxValue(Engine.TensorAbs(column)));
-            // Only when n * largest^2 could overflow float, so ordinary columns keep their unscaled values.
-            if (largest > 0 && !double.IsInfinity(largest) && !double.IsNaN(largest)
-                && largest * largest * column.Length >= 1e36)
-            {
-                scale = largest;
-                column = Engine.TensorDivideScalar(column, ops.FromDouble(largest));
-            }
-        }
-
-        TValue mean = Engine.TensorMean(column);
-        double sumOfSquares = ops.ToDouble(TensorReductionHelper.SumOfSquares(Engine, Engine.TensorSubtractScalar(column, mean)));
-        return (ops.ToDouble(mean) * scale, sumOfSquares * scale * scale);
-    }
 
     #endregion
 

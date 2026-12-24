@@ -84,7 +84,7 @@ namespace AiDotNet.NeuralNetworks.SyntheticData;
     Authors = "Xin Huang, Ashish Khetan, Milan Cvitkovic, Zohar Karnin")]
 [PaperOptimizer(OptimizerKind.AdamW, Provenance = RecipeProvenance.PerDataset,
                 Source = "Huang et al. 2020, Experiments: AdamW with a constant learning rate throughout each training job. No rate is declared because the paper tunes it per dataset by hyperparameter search rather than stating one.")]
-public partial class TabTransformerGenGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>, ISyntheticTabularGenerator<T>
+public partial class TabTransformerGenGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
 {
     private readonly TabTransformerGenOptions<T> _options;
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> _optimizer;
@@ -92,7 +92,6 @@ public partial class TabTransformerGenGenerator<T> : NeuralSyntheticTabularGener
 
     // Synthetic tabular data infrastructure
     private TabularDataTransformer<T>? _transformer;
-    private List<ColumnMetadata> _columns = new();
     private int _dataWidth;
     private int _numColumns;
     private readonly List<int> _colWidths = new();
@@ -130,12 +129,6 @@ public partial class TabTransformerGenGenerator<T> : NeuralSyntheticTabularGener
     /// Gets the TabTransformerGen-specific options.
     /// </summary>
     public TabTransformerGenOptions<T> TransformerOptions => _options;
-
-    /// <inheritdoc />
-    public IReadOnlyList<ColumnMetadata> Columns => _columns.AsReadOnly();
-
-    /// <inheritdoc />
-    public bool IsFitted { get; private set; }
 
     /// <summary>
     /// Initializes a new TabTransformer-Gen generator with the specified architecture.
@@ -302,10 +295,15 @@ public partial class TabTransformerGenGenerator<T> : NeuralSyntheticTabularGener
     #region ISyntheticTabularGenerator Implementation
 
     /// <inheritdoc />
-    public void Fit(Matrix<T> data, IReadOnlyList<ColumnMetadata> columns, int? epochs = null)
+    protected override int DefaultEpochs => _options.Epochs;
+
+    /// <inheritdoc />
+    protected override SyntheticDataGeneratorOptions<T> GeneratorOptions => _options;
+
+    /// <inheritdoc />
+    protected override void FitInternal(
+        Matrix<T> data, IReadOnlyList<ColumnMetadata> columns, int epochs, CancellationToken cancellationToken)
     {
-        int epochCount = epochs ?? _options.Epochs;
-        _columns = new List<ColumnMetadata>(columns);
         _transformer = new TabularDataTransformer<T>(_options.VGMModes, _random);
         _transformer.Fit(data, columns);
         _dataWidth = _transformer.TransformedWidth;
@@ -338,8 +336,9 @@ public partial class TabTransformerGenGenerator<T> : NeuralSyntheticTabularGener
         int batchSize = Math.Max(1, Math.Min(_options.BatchSize, rowOrder.Length));
         int numBatches = Math.Max(1, rowOrder.Length / batchSize);
 
-        for (int epoch = 0; epoch < epochCount; epoch++)
+        for (int epoch = 0; epoch < epochs; epoch++)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             ShuffleInPlace(rowOrder);
             for (int batch = 0; batch < numBatches; batch++)
             {
@@ -357,8 +356,6 @@ public partial class TabTransformerGenGenerator<T> : NeuralSyntheticTabularGener
                 }
             }
         }
-
-        IsFitted = true;
     }
 
     /// <summary>
@@ -399,20 +396,9 @@ public partial class TabTransformerGenGenerator<T> : NeuralSyntheticTabularGener
     }
 
     /// <inheritdoc />
-    public Task FitAsync(Matrix<T> data, IReadOnlyList<ColumnMetadata> columns, int? epochs = null, CancellationToken ct = default)
+    protected override Matrix<T> GenerateInternal(int numSamples, Vector<T>? conditionColumn, Vector<T>? conditionValue)
     {
-        int epochCount = epochs ?? _options.Epochs;
-        return Task.Run(() =>
-        {
-            ct.ThrowIfCancellationRequested();
-            Fit(data, columns, epochCount);
-        }, ct);
-    }
-
-    /// <inheritdoc />
-    public Matrix<T> Generate(int numSamples, Vector<T>? conditionColumn = null, Vector<T>? conditionValue = null)
-    {
-        if (_transformer is null || !IsFitted)
+        if (_transformer is null)
         {
             throw new InvalidOperationException("Generator must be fitted before generating data.");
         }
@@ -718,18 +704,6 @@ public partial class TabTransformerGenGenerator<T> : NeuralSyntheticTabularGener
         }
         for (int c = 0; c < _numColumns; c++)
             _colDecoders.Add((FullyConnectedLayer<T>)Layers[idx++]);
-    }
-
-    /// <inheritdoc />
-    public override Dictionary<string, T> GetFeatureImportance()
-    {
-        var importance = new Dictionary<string, T>();
-        for (int i = 0; i < _numColumns; i++)
-        {
-            string colName = i < _columns.Count ? _columns[i].Name : $"Column_{i}";
-            importance[colName] = NumOps.FromDouble(1.0 / Math.Max(_numColumns, 1));
-        }
-        return importance;
     }
 
     /// <inheritdoc />

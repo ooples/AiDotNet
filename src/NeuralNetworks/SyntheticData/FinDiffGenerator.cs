@@ -81,7 +81,7 @@ namespace AiDotNet.NeuralNetworks.SyntheticData;
                         + "with a minibatch of 512 using Adam with beta1 0.9 and beta2 0.999, combined "
                         + "with a cosine learning rate scheduler. No peak rate is stated, so none is "
                         + "declared.")]
-public partial class FinDiffGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>, ISyntheticTabularGenerator<T>
+public partial class FinDiffGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
 {
     // Held across Train calls. The fused plan owns the optimizer state, so a step object built per call
     // re-traced and recompiled every call and restarted the optimizer at t = 1 (Adam ~ lr*sign(g)).
@@ -104,7 +104,6 @@ public partial class FinDiffGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
 
     // Synthetic tabular data infrastructure
     private TabularDataTransformer<T>? _transformer;
-    private List<ColumnMetadata> _columns = new();
     private int _dataWidth;
     private Random _random;
 
@@ -123,12 +122,6 @@ public partial class FinDiffGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
     /// Gets the FinDiff-specific options.
     /// </summary>
     public new FinDiffOptions<T> Options => _options;
-
-    /// <inheritdoc />
-    public IReadOnlyList<ColumnMetadata> Columns => _columns.AsReadOnly();
-
-    /// <inheritdoc />
-    public bool IsFitted { get; private set; }
 
     /// <summary>
     /// Initializes a new FinDiff generator with the specified architecture.
@@ -265,14 +258,17 @@ public partial class FinDiffGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
     #region ISyntheticTabularGenerator<T> Implementation
 
     /// <inheritdoc />
-    public void Fit(Matrix<T> data, IReadOnlyList<ColumnMetadata> columns, int? epochs = null)
-    {
-        int epochCount = epochs ?? _options.Epochs;
-        ValidateFitInputs(data, columns, epochCount);
-        _columns = PrepareColumns(data, columns);
+    protected override int DefaultEpochs => _options.Epochs;
 
+    /// <inheritdoc />
+    protected override SyntheticDataGeneratorOptions<T> GeneratorOptions => _options;
+
+    /// <inheritdoc />
+    protected override void FitInternal(
+        Matrix<T> data, IReadOnlyList<ColumnMetadata> columns, int epochs, CancellationToken cancellationToken)
+    {
         _transformer = new TabularDataTransformer<T>(_options.VGMModes, _random);
-        _transformer.Fit(data, _columns);
+        _transformer.Fit(data, columns);
         _dataWidth = _transformer.TransformedWidth;
 
         BuildFromConstructionSequence(() => RebuildLayersForDataWidth());
@@ -284,68 +280,24 @@ public partial class FinDiffGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
 
         int batchSize = Math.Min(_options.BatchSize, data.Rows);
 
-        for (int epoch = 0; epoch < epochCount; epoch++)
+        for (int epoch = 0; epoch < epochs; epoch++)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             for (int b = 0; b < data.Rows; b += batchSize)
             {
                 int end = Math.Min(b + batchSize, data.Rows);
                 TrainBatch(transformedData, b, end);
             }
         }
-
-        IsFitted = true;
     }
 
     /// <inheritdoc />
-    public async Task FitAsync(Matrix<T> data, IReadOnlyList<ColumnMetadata> columns, int? epochs = null, CancellationToken ct = default)
+    protected override Matrix<T> GenerateInternal(int numSamples, Vector<T>? conditionColumn, Vector<T>? conditionValue)
     {
-        int epochCount = epochs ?? _options.Epochs;
-        ValidateFitInputs(data, columns, epochCount);
-        _columns = PrepareColumns(data, columns);
-
-        await Task.Run(() =>
-        {
-            ct.ThrowIfCancellationRequested();
-
-            _transformer = new TabularDataTransformer<T>(_options.VGMModes, _random);
-            _transformer.Fit(data, _columns);
-            _dataWidth = _transformer.TransformedWidth;
-
-            BuildFromConstructionSequence(() => RebuildLayersForDataWidth());
-
-            var transformedData = _transformer.Transform(data);
-
-            ComputeNoiseSchedule();
-            _realAutoCorr = ComputeAutocorrelation(transformedData);
-
-            int batchSize = Math.Min(_options.BatchSize, data.Rows);
-
-            for (int epoch = 0; epoch < epochCount; epoch++)
-            {
-                ct.ThrowIfCancellationRequested();
-                for (int b = 0; b < data.Rows; b += batchSize)
-                {
-                    int end = Math.Min(b + batchSize, data.Rows);
-                    TrainBatch(transformedData, b, end);
-                }
-            }
-        }, ct).ConfigureAwait(false);
-
-        IsFitted = true;
-    }
-
-    /// <inheritdoc />
-    public Matrix<T> Generate(int numSamples, Vector<T>? conditionColumn = null, Vector<T>? conditionValue = null)
-    {
-        if (!IsFitted || _transformer is null)
+        if (_transformer is null)
         {
             throw new InvalidOperationException(
                 "The generator must be fitted before generating data. Call Fit() first.");
-        }
-
-        if (numSamples <= 0)
-        {
-            throw new ArgumentOutOfRangeException(nameof(numSamples), "Number of samples must be positive.");
         }
 
         var result = new Matrix<T>(numSamples, _dataWidth);
@@ -588,19 +540,6 @@ public partial class FinDiffGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
     #region Metadata and Serialization (GANDALF Pattern)
 
     /// <inheritdoc/>
-    public override Dictionary<string, T> GetFeatureImportance()
-    {
-        var importance = new Dictionary<string, T>();
-        int numFeatures = Architecture.CalculatedInputSize;
-        var uniformValue = NumOps.FromDouble(1.0 / Math.Max(numFeatures, 1));
-        for (int f = 0; f < numFeatures; f++)
-        {
-            importance[$"feature_{f}"] = uniformValue;
-        }
-        return importance;
-    }
-
-    /// <inheritdoc/>
     public override ModelMetadata<T> GetModelMetadata()
     {
         return new ModelMetadata<T>
@@ -630,81 +569,6 @@ public partial class FinDiffGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
     #endregion
 
     #region Input Validation and Column Management
-
-    private static void ValidateFitInputs(Matrix<T> data, IReadOnlyList<ColumnMetadata> columns, int epochs)
-    {
-        if (data.Rows == 0 || data.Columns == 0)
-            throw new ArgumentException("Data matrix must not be empty.", nameof(data));
-        if (columns.Count == 0)
-            throw new ArgumentException("Column metadata list must not be empty.", nameof(columns));
-        if (columns.Count != data.Columns)
-            throw new ArgumentException(
-                $"Column metadata count ({columns.Count}) must match data column count ({data.Columns}).", nameof(columns));
-        if (epochs <= 0)
-            throw new ArgumentOutOfRangeException(nameof(epochs), "Epochs must be positive.");
-    }
-
-    private List<ColumnMetadata> PrepareColumns(Matrix<T> data, IReadOnlyList<ColumnMetadata> columns)
-        => SyntheticTensorOps<T>.PrepareColumns(data, columns, ComputeColumnStatistics);
-
-    private void ComputeColumnStatistics(Matrix<T> data, int colIndex, ColumnMetadata meta)
-    {
-        int n = data.Rows;
-        if (n == 0)
-        {
-            // An empty column keeps the empty-scan values: no min/max, mean 0/0, unit std.
-            meta.Min = double.MaxValue;
-            meta.Max = double.MinValue;
-            meta.Mean = 0.0 / n;
-            meta.Std = 1.0;
-            return;
-        }
-
-        var column = Tensor<T>.FromVector(data.GetColumn(colIndex));
-
-        // A T other than double is reduced in float with the column first divided by its largest magnitude:
-        // the squared deviations of a finite float column (|x| near 1e20) overflow float, and a Half sum
-        // overflows past 65504. Double columns keep the plain double reduction.
-        var (mean, sumSqDiff) = typeof(T) == typeof(double)
-            ? ColumnMoments(column, prescale: false)
-            : ColumnMoments(column.Cast<float>(), prescale: true);
-
-        // Sample standard deviation (n - 1), floored at 1e-10.
-        double std = n > 1 ? Math.Sqrt(sumSqDiff / (n - 1)) : 1.0;
-        if (std < 1e-10) std = 1e-10;
-
-        meta.Min = NumOps.ToDouble(Engine.TensorMinValue(column));
-        meta.Max = NumOps.ToDouble(Engine.TensorMaxValue(column));
-        meta.Mean = mean;
-        meta.Std = std;
-    }
-
-    /// <summary>
-    /// The mean of a column and the sum of its squared deviations from that mean. With
-    /// <paramref name="prescale"/>, a column whose n * max|x|^2 could overflow float is divided by its largest
-    /// finite magnitude first and the moments are scaled back in double, so neither sum can overflow
-    /// <typeparamref name="TValue"/>.
-    /// </summary>
-    private (double Mean, double SumOfSquaredDeviations) ColumnMoments<TValue>(Tensor<TValue> column, bool prescale)
-    {
-        var ops = MathHelper.GetNumericOperations<TValue>();
-        double scale = 1.0;
-        if (prescale)
-        {
-            double largest = ops.ToDouble(Engine.TensorMaxValue(Engine.TensorAbs(column)));
-            // Only when n * largest^2 could overflow float, so ordinary columns keep their unscaled values.
-            if (largest > 0 && !double.IsInfinity(largest) && !double.IsNaN(largest)
-                && largest * largest * column.Length >= 1e36)
-            {
-                scale = largest;
-                column = Engine.TensorDivideScalar(column, ops.FromDouble(largest));
-            }
-        }
-
-        TValue mean = Engine.TensorMean(column);
-        double sumOfSquares = ops.ToDouble(TensorReductionHelper.SumOfSquares(Engine, Engine.TensorSubtractScalar(column, mean)));
-        return (ops.ToDouble(mean) * scale, sumOfSquares * scale * scale);
-    }
 
     #endregion
 

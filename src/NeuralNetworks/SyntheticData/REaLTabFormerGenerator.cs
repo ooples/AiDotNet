@@ -77,14 +77,12 @@ namespace AiDotNet.NeuralNetworks.SyntheticData;
     "https://arxiv.org/abs/2302.02041",
     Year = 2023,
     Authors = "Aivin V. Solatorio, Olivier Dupriez")]
-public partial class REaLTabFormerGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>, ISyntheticTabularGenerator<T>
+public partial class REaLTabFormerGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
 {
     private readonly REaLTabFormerOptions<T> _options;
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> _optimizer;
     private ILossFunction<T> _lossFunction;
 
-    // Synthetic tabular data infrastructure
-    private List<ColumnMetadata> _columns = new();
     private Random _random;
 
     // Transformer layers (auxiliary, Q/K/V/Out projections + FFN per layer)
@@ -127,12 +125,6 @@ public partial class REaLTabFormerGenerator<T> : NeuralSyntheticTabularGenerator
     /// Gets the REaLTabFormer-specific options.
     /// </summary>
     public new REaLTabFormerOptions<T> Options => _options;
-
-    /// <inheritdoc />
-    public IReadOnlyList<ColumnMetadata> Columns => _columns.AsReadOnly();
-
-    /// <inheritdoc />
-    public bool IsFitted { get; private set; }
 
     /// <summary>
     /// Initializes a new REaLTabFormer generator with the specified architecture.
@@ -364,31 +356,15 @@ public partial class REaLTabFormerGenerator<T> : NeuralSyntheticTabularGenerator
     #region ISyntheticTabularGenerator Implementation
 
     /// <inheritdoc />
-    /// <remarks>
-    /// Trains the causal transformer by teacher forcing, as REaLTabFormer trains its GPT-2 model: each row is the
-    /// token sequence [BOS, x_0, ..., x_{C-1}], the state at position c (which has seen BOS and columns 0..c-1 only)
-    /// predicts column c through that column's head, and the loss is the mean next-token cross entropy over every
-    /// column of every row in the batch.
-    /// </remarks>
-    public void Fit(Matrix<T> data, IReadOnlyList<ColumnMetadata> columns, int? epochs = null)
+    protected override int DefaultEpochs => _options.Epochs;
+
+    /// <inheritdoc />
+    protected override SyntheticDataGeneratorOptions<T> GeneratorOptions => _options;
+
+    /// <inheritdoc />
+    protected override void FitInternal(
+        Matrix<T> data, IReadOnlyList<ColumnMetadata> columns, int epochs, CancellationToken cancellationToken)
     {
-        if (data is null) throw new ArgumentNullException(nameof(data));
-        if (columns is null) throw new ArgumentNullException(nameof(columns));
-        int epochCount = epochs ?? _options.Epochs;
-        if (epochCount <= 0)
-            throw new ArgumentOutOfRangeException(nameof(epochs), "Epochs must be positive.");
-        if (data.Rows == 0 || data.Columns == 0)
-            throw new ArgumentException("Data matrix must not be empty.", nameof(data));
-        if (columns.Count != data.Columns)
-            throw new ArgumentException(
-                $"Column metadata count ({columns.Count}) must match data column count ({data.Columns}).", nameof(columns));
-
-        // From here on the previous model is being replaced: a refit that fails part-way must not leave Generate
-        // sampling an untrained or half-trained network.
-        IsFitted = false;
-
-        // Cloned with the fitted statistics (Min/Max decode Discrete columns).
-        _columns = SyntheticTabularGeneratorBase<T>.PrepareColumns(data, columns);
         _seqLength = columns.Count;
 
         // A fixed Seed restarts the sampling stream, so every Fit with the same Seed trains and samples identically.
@@ -422,8 +398,9 @@ public partial class REaLTabFormerGenerator<T> : NeuralSyntheticTabularGenerator
         SetTrainingMode(true);
         try
         {
-            for (int epoch = 0; epoch < epochCount; epoch++)
+            for (int epoch = 0; epoch < epochs; epoch++)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 for (int i = rows - 1; i > 0; i--)
                 {
                     int j = _random.Next(i + 1);
@@ -447,36 +424,15 @@ public partial class REaLTabFormerGenerator<T> : NeuralSyntheticTabularGenerator
         {
             SetTrainingMode(false);
         }
-
-        IsFitted = true;
     }
 
     /// <inheritdoc />
-    public async Task FitAsync(Matrix<T> data, IReadOnlyList<ColumnMetadata> columns, int? epochs = null,
-        CancellationToken cancellationToken = default)
+    protected override Matrix<T> GenerateInternal(int numSamples, Vector<T>? conditionColumn, Vector<T>? conditionValue)
     {
-        int epochCount = epochs ?? _options.Epochs;
-        await Task.Run(() =>
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            Fit(data, columns, epochCount);
-        }, cancellationToken).ConfigureAwait(false);
-    }
-
-    /// <inheritdoc />
-    /// <remarks>
-    /// Autoregressive sampling: column c is drawn from its head applied to the state at position c, which has seen
-    /// BOS and the columns already sampled for that row, with the configured temperature.
-    /// </remarks>
-    public Matrix<T> Generate(int numSamples, Vector<T>? conditionColumn = null, Vector<T>? conditionValue = null)
-    {
-        if (!IsFitted || _outputHeads.Count == 0 || _tokenEmbedding is null)
+        if (_outputHeads.Count == 0 || _tokenEmbedding is null)
         {
             throw new InvalidOperationException("Generator is not fitted. Call Fit() first.");
         }
-
-        if (numSamples <= 0)
-            throw new ArgumentOutOfRangeException(nameof(numSamples), "Number of samples must be positive.");
 
         int columnCount = _seqLength;
         int d = _embDim;
@@ -503,7 +459,7 @@ public partial class REaLTabFormerGenerator<T> : NeuralSyntheticTabularGenerator
         }
 
         // Discrete columns: integers inside the training range.
-        return SyntheticTensorOps<T>.RoundAndClipDiscreteColumns(Detokenize(tokens, numSamples), _columns);
+        return SyntheticTensorOps<T>.RoundAndClipDiscreteColumns(Detokenize(tokens, numSamples), Columns);
     }
 
     /// <summary>
@@ -539,7 +495,7 @@ public partial class REaLTabFormerGenerator<T> : NeuralSyntheticTabularGenerator
             Array.Sort(values);
             double[] distinct = values.Distinct().ToArray();
 
-            if (_columns[col].IsCategorical || distinct.Length <= numBins)
+            if (Columns[col].IsCategorical || distinct.Length <= numBins)
             {
                 // One token per observed value (a column with no finite value gets the single token 0).
                 var levels = distinct.Length > 0 ? distinct : new[] { 0.0 };
@@ -849,17 +805,6 @@ public partial class REaLTabFormerGenerator<T> : NeuralSyntheticTabularGenerator
 
     /// <inheritdoc />
 
-
-    /// <inheritdoc />
-    public override Dictionary<string, T> GetFeatureImportance()
-    {
-        var importance = new Dictionary<string, T>();
-        for (int i = 0; i < _columns.Count; i++)
-        {
-            importance[$"feature_{i}"] = NumOps.One;
-        }
-        return importance;
-    }
 
     /// <inheritdoc />
     public override ModelMetadata<T> GetModelMetadata()

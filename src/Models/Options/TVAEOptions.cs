@@ -43,28 +43,24 @@ namespace AiDotNet.Models.Options;
 public class TVAEOptions<T> : SyntheticDataGeneratorOptions<T>
 {
     /// <summary>Initializes a new instance with the paper-default TVAE settings.</summary>
-    public TVAEOptions() { }
+    public TVAEOptions()
+    {
+        // The official training clips no gradients.
+        MaxGradNorm = 0.0;
+    }
 
     /// <summary>Initializes a new instance by copying all user-configurable settings.</summary>
     /// <param name="other">The options instance to copy.</param>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="other"/> is null.</exception>
-    public TVAEOptions(TVAEOptions<T> other)
+    public TVAEOptions(TVAEOptions<T> other) : base(other ?? throw new ArgumentNullException(nameof(other)))
     {
-        if (other is null)
-            throw new ArgumentNullException(nameof(other));
-
-        MaxGradNorm = other.MaxGradNorm;
-        Seed = other.Seed;
-        EncoderLayerCount = other.EncoderLayerCount;
-        NumFeatures = other.NumFeatures;
-        ConfidenceLevel = other.ConfidenceLevel;
-        LossFunction = other.LossFunction;
         EncoderDimensions = (int[])other.EncoderDimensions.Clone();
         DecoderDimensions = (int[])other.DecoderDimensions.Clone();
         LatentDimension = other.LatentDimension;
         BatchSize = other.BatchSize;
         Epochs = other.Epochs;
         LearningRate = other.LearningRate;
+        WeightDecay = other.WeightDecay;
         LossWeight = other.LossWeight;
         VGMModes = other.VGMModes;
     }
@@ -125,6 +121,13 @@ public class TVAEOptions<T> : SyntheticDataGeneratorOptions<T>
     /// </summary>
     /// <value>The learning rate, defaulting to 1e-3.</value>
     public double LearningRate { get; set; } = 1e-3;
+
+    /// <summary>
+    /// How strongly every weight is pulled towards zero (L2, added to the gradient).
+    /// </summary>
+    /// <value>Weight decay, defaulting to 1e-5 as in the authors' implementation (ctgan 0.6.0, <c>l2scale</c>); 0 turns it
+    /// off.</value>
+    public double WeightDecay { get; set; } = 1e-5;
 
     /// <summary>
     /// Gets or sets the weight for reconstruction loss relative to KL divergence.

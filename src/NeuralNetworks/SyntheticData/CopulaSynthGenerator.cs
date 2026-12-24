@@ -36,6 +36,10 @@ namespace AiDotNet.NeuralNetworks.SyntheticData;
 /// To generate: sample correlated random values, then map each one to its feature's histogram.
 /// The result preserves both individual distributions and pairwise correlations.
 /// </para>
+/// <para>
+/// The marginal distributions are the sorted values of each column, so a saved model contains every value of the table, though
+/// not which values belong to one row.
+/// </para>
 /// </remarks>
 [ModelDomain(ModelDomain.MachineLearning)]
 [ModelCategory(ModelCategory.SyntheticDataGenerator)]
@@ -46,7 +50,7 @@ namespace AiDotNet.NeuralNetworks.SyntheticData;
     "https://doi.org/10.1109/DSAA.2016.49",
     Year = 2016,
     Authors = "Neha Patki, Roy Wedge, Kalyan Veeramachaneni")]
-public class CopulaSynthGenerator<T> : SyntheticTabularGeneratorBase<T>
+public partial class CopulaSynthGenerator<T> : SyntheticTabularGeneratorBase<T>
 {
     private readonly CopulaSynthOptions<T> _options;
 
@@ -77,6 +81,9 @@ public class CopulaSynthGenerator<T> : SyntheticTabularGeneratorBase<T>
     {
         _options = options;
     }
+
+    /// <inheritdoc />
+    protected override SyntheticDataGeneratorOptions<T> GeneratorOptions => _options;
 
     /// <inheritdoc />
     protected override void FitInternal(Matrix<T> data, IReadOnlyList<ColumnMetadata> columns, int epochs)

@@ -81,7 +81,7 @@ namespace AiDotNet.NeuralNetworks.SyntheticData;
     "https://arxiv.org/abs/2210.12007",
     Year = 2023,
     Authors = "Tennison Liu, Zhaozhi Qian, Jeroen Berrevoets, Mihaela van der Schaar")]
-public partial class GOGGLEGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>, ISyntheticTabularGenerator<T>
+public partial class GOGGLEGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
 {
     private readonly GOGGLEOptions<T> _options;
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> _optimizer;
@@ -89,7 +89,6 @@ public partial class GOGGLEGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
 
     // Synthetic tabular data infrastructure
     private TabularDataTransformer<T>? _transformer;
-    private List<ColumnMetadata> _columns = new();
     private int _dataWidth;
     private Random _random;
 
@@ -115,12 +114,6 @@ public partial class GOGGLEGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
     /// Gets the GOGGLE-specific options.
     /// </summary>
     public GOGGLEOptions<T> GoggleOptions => _options;
-
-    /// <inheritdoc />
-    public IReadOnlyList<ColumnMetadata> Columns => _columns.AsReadOnly();
-
-    /// <inheritdoc />
-    public bool IsFitted { get; private set; }
 
     /// <summary>
     /// Initializes a new GOGGLE generator with the specified architecture.
@@ -366,10 +359,15 @@ public partial class GOGGLEGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
     #region ISyntheticTabularGenerator Implementation
 
     /// <inheritdoc />
-    public void Fit(Matrix<T> data, IReadOnlyList<ColumnMetadata> columns, int? epochs = null)
+    protected override int DefaultEpochs => _options.Epochs;
+
+    /// <inheritdoc />
+    protected override SyntheticDataGeneratorOptions<T> GeneratorOptions => _options;
+
+    /// <inheritdoc />
+    protected override void FitInternal(
+        Matrix<T> data, IReadOnlyList<ColumnMetadata> columns, int epochs, CancellationToken cancellationToken)
     {
-        int epochCount = epochs ?? _options.Epochs;
-        _columns = new List<ColumnMetadata>(columns);
         _transformer = new TabularDataTransformer<T>(_options.VGMModes, _random);
         _transformer.Fit(data, columns);
         _dataWidth = _transformer.TransformedWidth;
@@ -390,8 +388,9 @@ public partial class GOGGLEGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
         SetTrainingMode(true);
         try
         {
-            for (int epoch = 0; epoch < epochCount; epoch++)
+            for (int epoch = 0; epoch < epochs; epoch++)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 ShuffleRowOrder(rowOrder);
                 for (int batch = 0; batch < numBatches; batch++)
                 {
@@ -411,25 +410,12 @@ public partial class GOGGLEGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
         {
             SetTrainingMode(false);
         }
-
-        IsFitted = true;
     }
 
     /// <inheritdoc />
-    public Task FitAsync(Matrix<T> data, IReadOnlyList<ColumnMetadata> columns, int? epochs = null, CancellationToken ct = default)
+    protected override Matrix<T> GenerateInternal(int numSamples, Vector<T>? conditionColumn, Vector<T>? conditionValue)
     {
-        int epochCount = epochs ?? _options.Epochs;
-        return Task.Run(() =>
-        {
-            ct.ThrowIfCancellationRequested();
-            Fit(data, columns, epochCount);
-        }, ct);
-    }
-
-    /// <inheritdoc />
-    public Matrix<T> Generate(int numSamples, Vector<T>? conditionColumn = null, Vector<T>? conditionValue = null)
-    {
-        if (_transformer is null || _decoderOutput is null || !IsFitted)
+        if (_transformer is null || _decoderOutput is null)
         {
             throw new InvalidOperationException("Generator must be fitted before generating data.");
         }
@@ -878,14 +864,6 @@ public partial class GOGGLEGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
         if (!IsFitted && (_dataWidth != width || _adjacency is null || _meanHead is null))
         {
             _dataWidth = width;
-            // Build a minimal column layout (treat the input as `width`
-            // continuous columns) so RebuildAuxiliaryLayers can size every
-            // sub-network correctly.
-            _columns = new List<ColumnMetadata>();
-            for (int c = 0; c < width; c++)
-            {
-                _columns.Add(new ColumnMetadata($"col_{c}", ColumnDataType.Continuous, columnIndex: c));
-            }
             BuildFromConstructionSequence(() => RebuildAuxiliaryLayers());
         }
     }
@@ -894,20 +872,6 @@ public partial class GOGGLEGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
     // Removed under AIDN082.
     /// <inheritdoc />
 
-
-    /// <inheritdoc />
-
-
-    /// <inheritdoc />
-    public override Dictionary<string, T> GetFeatureImportance()
-    {
-        var importance = new Dictionary<string, T>();
-        for (int i = 0; i < _columns.Count; i++)
-        {
-            importance[_columns[i].Name] = NumOps.FromDouble(1.0 / Math.Max(_columns.Count, 1));
-        }
-        return importance;
-    }
 
     /// <inheritdoc />
     public override ModelMetadata<T> GetModelMetadata()

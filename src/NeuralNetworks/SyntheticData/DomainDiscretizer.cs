@@ -43,6 +43,22 @@ internal sealed class DomainDiscretizer<T>
         _categoryValues = categoryValues;
     }
 
+    /// <summary>Restores a fitted domain.</summary>
+    public DomainDiscretizer(DiscretizedDomain<T> domain)
+        : this(domain.Cardinality, domain.IsCategorical, domain.BinLower, domain.BinWidth, domain.CategoryValues)
+    {
+    }
+
+    /// <summary>The fitted domain, as a copy of the model takes it over.</summary>
+    public DiscretizedDomain<T> Domain => new()
+    {
+        Cardinality = Cardinality,
+        IsCategorical = IsCategorical,
+        BinLower = _binLower,
+        BinWidth = _binWidth,
+        CategoryValues = _categoryValues,
+    };
+
     /// <summary>Domain size of every attribute.</summary>
     public int[] Cardinality { get; }
 
@@ -305,4 +321,18 @@ internal sealed class DomainDiscretizer<T>
         AiDotNetEngine.Current.TensorFill(tensor, value);
         return tensor;
     }
+}
+
+/// <summary>What a <see cref="DomainDiscretizer{T}"/> learned: bins of the numeric columns and values of the categorical ones.</summary>
+internal sealed class DiscretizedDomain<T>
+{
+    public int[] Cardinality { get; set; } = Array.Empty<int>();
+
+    public bool[] IsCategorical { get; set; } = Array.Empty<bool>();
+
+    public Tensor<T> BinLower { get; set; } = new(new[] { 0 });
+
+    public Tensor<T> BinWidth { get; set; } = new(new[] { 0 });
+
+    public Tensor<T>[] CategoryValues { get; set; } = Array.Empty<Tensor<T>>();
 }

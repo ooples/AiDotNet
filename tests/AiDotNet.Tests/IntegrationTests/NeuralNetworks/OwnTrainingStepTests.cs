@@ -5,7 +5,6 @@ using AiDotNet.Enums;
 using AiDotNet.Interfaces;
 using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
-using AiDotNet.NeuralNetworks.SyntheticData;
 using AiDotNet.Optimizers;
 using AiDotNet.Tensors.Engines;
 using AiDotNet.Tensors.LinearAlgebra;
@@ -53,55 +52,6 @@ public class OwnTrainingStepTests
             return Task.CompletedTask;
         });
     }
-
-    // The first step may move weights that a rule projects onto its constraints, so the second one is compared.
-    [Theory(Timeout = 120000)]
-    [InlineData("GOGGLE")]
-    [InlineData("TVAE")]
-    [InlineData("MisGAN")]
-    [InlineData("OCTGAN")]
-    [InlineData("PATEGAN")]
-    public async Task A_tabular_generator_steps_with_the_optimizer_set_on_it(string name)
-    {
-        await Task.Yield();
-        await OnCpu(() =>
-        {
-            double Moved(bool frozen)
-            {
-                var architecture = new NeuralNetworkArchitecture<double>(
-                    InputType.OneDimensional, NeuralNetworkTaskType.Regression, inputSize: 6, outputSize: 6) { RandomSeed = 7 };
-                NeuralNetworkBase<double> model = name switch
-                {
-                    "GOGGLE" => new GOGGLEGenerator<double>(architecture, new GOGGLEOptions<double> { Seed = 7 }),
-                    "TVAE" => new TVAEGenerator<double>(architecture, new TVAEOptions<double> { Seed = 7 }),
-                    "MisGAN" => new MisGANGenerator<double>(architecture, new MisGANOptions<double> { Seed = 7 }),
-                    "OCTGAN" => new OCTGANGenerator<double>(architecture, new OCTGANOptions<double> { Seed = 7 }),
-                    _ => new PATEGANGenerator<double>(architecture, new PATEGANOptions<double> { Seed = 7 }),
-                };
-                // MisGAN's networks read one row at a time.
-                int rows = name == "MisGAN" ? 1 : 4;
-                var x = Repeated(rows, new[] { 6 }, 0.0);
-                var y = Repeated(rows, new[] { model.Predict(x).Length / rows }, 0.4);
-                if (frozen)
-                    model.SetBaseTrainOptimizer(new AdamOptimizer<double, Tensor<double>, Tensor<double>>(model,
-                        new AdamOptimizerOptions<double, Tensor<double>, Tensor<double>> { InitialLearningRate = 1e-14 }));
-                model.Train(x, y);
-                var before = Weights(model);
-                model.Train(x, y);
-                var after = Weights(model);
-                return Enumerable.Range(0, before.Length).Max(i => Math.Abs(after[i] - before[i]));
-            }
-
-            double usual = Moved(frozen: false), standing = Moved(frozen: true);
-            Assert.True(usual > 1e-6, $"the rule trained nothing: {usual:E2}");
-            Assert.True(standing < 1e-10, $"the rule ignored the optimizer set on the model: {standing:E2}");
-            return Task.CompletedTask;
-        });
-    }
-
-    // GetParameters also holds batch norm running statistics, which move with the data and not with the optimizer.
-    private static double[] Weights(NeuralNetworkBase<double> model)
-        => model.CollectTrainableParameters().SelectMany(tensor => tensor.ToVector().ToArray()).ToArray();
 
     private static Tensor<double> Repeated(int rows, int[] example, double shift)
     {

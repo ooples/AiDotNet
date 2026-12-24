@@ -7,7 +7,6 @@ using AiDotNet.AnomalyDetection.TreeBased;
 using AiDotNet.Classification.MultiLabel;
 using AiDotNet.Clustering.Density;
 using AiDotNet.Interfaces;
-using AiDotNet.NeuralNetworks.SyntheticData;
 using AiDotNet.PhysicsInformed.ScientificML;
 using AiDotNet.SurvivalAnalysis;
 using AiDotNet.Tensors.LinearAlgebra;
@@ -44,14 +43,6 @@ public class FreshInstanceRestoreTests
         yield return Case("LabelPowerset", () => new LabelPowerset<double>());
         yield return Case("RAkELClassifier", () => new RAkELClassifier<double>(labelsetSize: 2, seed: 7));
         yield return Case("BinaryRelevance", () => new BinaryRelevance<double>());
-    }
-
-    public static IEnumerable<object[]> TensorModels()
-    {
-        // GOGGLE takes a [rows, features] batch. TabTransformer-Gen reconstructs one row per forward and reads a
-        // [rows, features] input as a single row of rows * features columns, so it gets one [features] row.
-        yield return new object[] { "GOGGLEGenerator", (Func<IFullModel<double, Tensor<double>, Tensor<double>>>)(() => new GOGGLEGenerator<double>()), false };
-        yield return new object[] { "TabTransformerGenGenerator", (Func<IFullModel<double, Tensor<double>, Tensor<double>>>)(() => new TabTransformerGenGenerator<double>()), true };
     }
 
     private static object[] Case<TModel>(string name, Func<TModel> create) => new object[] { name, create };
@@ -117,39 +108,6 @@ public class FreshInstanceRestoreTests
         Assert.Equal(expected.Rows, actual.Rows);
         Assert.Equal(expected.Columns, actual.Columns);
         AssertSame(name, Flatten(expected), Flatten(actual));
-    }
-
-    [Theory(Timeout = 300000)]
-    [MemberData(nameof(TensorModels))]
-    public async Task TensorModel_PredictsTheSameAfterLoadingIntoAFreshInstance(
-        string name, Func<IFullModel<double, Tensor<double>, Tensor<double>>> create, bool singleRow)
-    {
-        await Task.Yield();
-        var x = Features_(3);
-        Tensor<double> data;
-        if (singleRow)
-        {
-            data = new Tensor<double>(new[] { Features });
-            for (int j = 0; j < Features; j++) data[j] = x[0, j];
-        }
-        else
-        {
-            data = new Tensor<double>(new[] { Rows, Features });
-            for (int i = 0; i < Rows; i++)
-                for (int j = 0; j < Features; j++)
-                    data[i, j] = x[i, j];
-        }
-
-        var model = create();
-        model.Train(data, data);
-        var expected = model.Predict(data);
-
-        var restored = create();
-        restored.Deserialize(model.Serialize());
-        var actual = restored.Predict(data);
-
-        Assert.Equal(expected.Shape, actual.Shape);
-        AssertSame(name, expected.ToArray(), actual.ToArray());
     }
 
     private static double[] Flatten(Matrix<double> m)

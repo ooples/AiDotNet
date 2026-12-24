@@ -39,7 +39,7 @@ namespace AiDotNet.Models.Options;
 /// Synthetic Data" (McKenna et al., 2022)
 /// </para>
 /// </remarks>
-public class AIMOptions<T> : RiskModelOptions<T>
+public class AIMOptions<T> : SyntheticDataGeneratorOptions<T>
 {
     /// <summary>
     /// Gets or sets the total privacy budget (epsilon).

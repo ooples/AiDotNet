@@ -82,7 +82,7 @@ namespace AiDotNet.NeuralNetworks.SyntheticData;
     "https://papers.nips.cc/paper/2019/hash/c9efe5f26cd17ba6216bbe2a7d26d490-Abstract.html",
     Year = 2019,
     Authors = "Jinsung Yoon, Daniel Jarrett, Mihaela van der Schaar")]
-public partial class TimeGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>, ISyntheticTabularGenerator<T>
+public partial class TimeGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
 {
     private readonly TimeGANOptions<T> _options;
     // One dedicated optimizer per training phase (Yoon et al. 2019 uses separate
@@ -95,8 +95,6 @@ public partial class TimeGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> _discriminatorOptimizer;
     private ILossFunction<T> _lossFunction;
 
-    // Synthetic tabular data infrastructure
-    private List<ColumnMetadata> _columns = new();
     private int _dataWidth;
 
     // Per-column min-max scaling, as the TimeGAN reference (Yoon et al. 2019, utils.MinMaxScaler) applies before
@@ -149,12 +147,6 @@ public partial class TimeGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
     /// that was materialized by the most recent construction or fit.
     /// </remarks>
     public TimeGANOptions<T> TimeGanOptions => _options;
-
-    /// <inheritdoc />
-    public IReadOnlyList<ColumnMetadata> Columns => _columns.AsReadOnly();
-
-    /// <inheritdoc />
-    public bool IsFitted { get; private set; }
 
     /// <summary>
     /// Initializes a new TimeGAN generator with the specified architecture.
@@ -342,29 +334,28 @@ public partial class TimeGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
     #region ISyntheticTabularGenerator Implementation
 
     /// <inheritdoc />
-    public void Fit(Matrix<T> data, IReadOnlyList<ColumnMetadata> columns, int? epochs = null)
+    protected override int DefaultEpochs => _options.Epochs;
+
+    /// <inheritdoc />
+    protected override SyntheticDataGeneratorOptions<T> GeneratorOptions => _options;
+
+    /// <inheritdoc />
+    protected override void CheckFit(Matrix<T> data, IReadOnlyList<ColumnMetadata> columns, int epochs)
     {
-        int epochCount = epochs ?? _options.Epochs;
-        // Options remain publicly accessible after construction, so validate again before using
-        // them to rebuild the component networks.
+        // Options can change after construction.
         ValidateOptions();
 
-        // Reject configurations that would silently no-op training. With
-        // epochCount <= 0 every phase loop runs zero iterations and IsFitted
-        // would still flip true at the bottom (untrained model marked
-        // ready for Generate). With SequenceLength < 2 there are no
-        // (xt, xt+1) pairs so Phase 2 (supervisor) and the supervised
-        // term of Phase 3 (joint) become no-ops — the TimeGAN variant
-        // described in the class docs is no longer what's being trained.
-        if (epochCount <= 0)
-            throw new ArgumentOutOfRangeException(nameof(epochCount), epochCount, "epochCount must be greater than 0.");
+        // The supervisor learns from pairs of consecutive steps.
         if (_options.SequenceLength < 2)
             throw new InvalidOperationException(
                 "TimeGAN requires SequenceLength >= 2 for the supervisor + temporal-supervision objectives. "
                 + $"Got SequenceLength = {_options.SequenceLength}.");
+    }
 
-        // Cloned with the fitted statistics, so Discrete columns decode inside their training range.
-        _columns = SyntheticTabularGeneratorBase<T>.PrepareColumns(data, columns);
+    /// <inheritdoc />
+    protected override void FitInternal(
+        Matrix<T> data, IReadOnlyList<ColumnMetadata> columns, int epochs, CancellationToken cancellationToken)
+    {
         _dataWidth = data.Columns;
         int seqLen = _options.SequenceLength;
 
@@ -389,14 +380,9 @@ public partial class TimeGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
         }
 
         int batchSize = Math.Min(_options.BatchSize, sequences.Count);
-        // Honor the caller's total epochCount budget across the three phases —
-        // the prior `phaseDuration = max(1, epochCount/3)` formulation ran each
-        // phase that many times, so the model actually trained for
-        // 3·phaseDuration passes (over-training when epochCount < 3 since
-        // Math.Max(1, …) floors to 1 per phase, and dropping the remainder
-        // for non-multiples of 3). Split as base + remainder distribution.
-        int baseEpochs = epochCount / 3;
-        int remainder = epochCount % 3;
+        // The epochs are shared out over the three phases; the first phases take the remainder.
+        int baseEpochs = epochs / 3;
+        int remainder = epochs % 3;
         int phase1Epochs = baseEpochs + (remainder > 0 ? 1 : 0);
         int phase2Epochs = baseEpochs + (remainder > 1 ? 1 : 0);
         int phase3Epochs = baseEpochs;
@@ -406,6 +392,7 @@ public partial class TimeGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
         // Phase 1: embedder + recovery learn the latent space via reconstruction.
         for (int epoch = 0; epoch < phase1Epochs; epoch++)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             for (int b = 0; b < sequences.Count; b += batchSize)
             {
                 int end = Math.Min(b + batchSize, sequences.Count);
@@ -416,6 +403,7 @@ public partial class TimeGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
         // Phase 2: supervisor learns next-step prediction in latent space.
         for (int epoch = 0; epoch < phase2Epochs; epoch++)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             for (int b = 0; b < sequences.Count; b += batchSize)
             {
                 int end = Math.Min(b + batchSize, sequences.Count);
@@ -427,6 +415,7 @@ public partial class TimeGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
         // generator/supervisor step + critic step + embedder fine-tune per batch.
         for (int epoch = 0; epoch < phase3Epochs; epoch++)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             for (int b = 0; b < sequences.Count; b += batchSize)
             {
                 int end = Math.Min(b + batchSize, sequences.Count);
@@ -435,25 +424,12 @@ public partial class TimeGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
                 TrainEmbeddingStepBatched(sequences, b, end);
             }
         }
-
-        IsFitted = true;
     }
 
     /// <inheritdoc />
-    public Task FitAsync(Matrix<T> data, IReadOnlyList<ColumnMetadata> columns, int? epochs = null, CancellationToken ct = default)
+    protected override Matrix<T> GenerateInternal(int numSamples, Vector<T>? conditionColumn, Vector<T>? conditionValue)
     {
-        int epochCount = epochs ?? _options.Epochs;
-        return Task.Run(() =>
-        {
-            ct.ThrowIfCancellationRequested();
-            Fit(data, columns, epochCount);
-        }, ct);
-    }
-
-    /// <inheritdoc />
-    public Matrix<T> Generate(int numSamples, Vector<T>? conditionColumn = null, Vector<T>? conditionValue = null)
-    {
-        if (!IsFitted || _recoveryOutput is null)
+        if (_recoveryOutput is null)
         {
             throw new InvalidOperationException("Generator must be fitted before generating data.");
         }
@@ -998,18 +974,6 @@ public partial class TimeGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
     }
 
     /// <inheritdoc />
-    public override Dictionary<string, T> GetFeatureImportance()
-    {
-        var importance = new Dictionary<string, T>();
-        var share = NumOps.FromDouble(1.0 / Math.Max(_columns.Count, 1));
-        for (int i = 0; i < _columns.Count; i++)
-        {
-            importance[_columns[i].Name] = share;
-        }
-        return importance;
-    }
-
-    /// <inheritdoc />
     public override ModelMetadata<T> GetModelMetadata()
     {
         return new ModelMetadata<T>
@@ -1044,7 +1008,7 @@ public partial class TimeGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
         _categoryLevels = new List<Vector<T>>(data.Columns);
         for (int c = 0; c < data.Columns; c++)
         {
-            bool categorical = c < _columns.Count && _columns[c].IsCategorical;
+            bool categorical = c < Columns.Count && Columns[c].IsCategorical;
             double[] levels = categorical
                 ? Tensor<T>.FromVector(data.GetColumn(c)).Cast<double>().ToArray()
                     .Where(v => !double.IsNaN(v)).Distinct().OrderBy(v => v).ToArray()
@@ -1088,7 +1052,7 @@ public partial class TimeGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
         for (int c = 0; c < width; c++)
         {
             var column = Engine.TensorSlice(values, new[] { 0, c }, new[] { rows, 1 });
-            var meta = c < _columns.Count ? _columns[c] : null;
+            var meta = c < Columns.Count ? Columns[c] : null;
             var levels = c < _categoryLevels.Count ? _categoryLevels[c] : new Vector<T>(0);
             if (meta is not null && meta.IsCategorical && levels.Length > 0)
             {

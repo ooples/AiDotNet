@@ -74,7 +74,7 @@ namespace AiDotNet.NeuralNetworks.SyntheticData;
     "https://arxiv.org/abs/1806.03384",
     Year = 2018,
     Authors = "Noseong Park, Mahmoud Mohammadi, Kshitij Gorde, Sushil Jajodia, Hongkyu Park, Youngmin Kim")]
-public partial class TableGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>, ISyntheticTabularGenerator<T>
+public partial class TableGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
 {
     /// <inheritdoc/>
     /// <remarks>
@@ -106,7 +106,6 @@ public partial class TableGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<
 
     // Synthetic tabular data infrastructure
     private TabularDataTransformer<T>? _transformer;
-    private List<ColumnMetadata> _columns = new();
     private int _dataWidth;
     private Random _random;
 
@@ -141,12 +140,6 @@ public partial class TableGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<
     /// Gets the TableGAN-specific options.
     /// </summary>
     public new TableGANOptions<T> Options => _options;
-
-    /// <inheritdoc />
-    public IReadOnlyList<ColumnMetadata> Columns => _columns.AsReadOnly();
-
-    /// <inheritdoc />
-    public bool IsFitted { get; private set; }
 
     /// <summary>
     /// Initializes a new instance with default architecture settings.
@@ -261,25 +254,30 @@ public partial class TableGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<
     #region ISyntheticTabularGenerator Implementation
 
     /// <inheritdoc />
-    public void Fit(Matrix<T> data, IReadOnlyList<ColumnMetadata> columns, int? epochs = null)
+    protected override int DefaultEpochs => _options.Epochs;
+
+    /// <inheritdoc />
+    protected override SyntheticDataGeneratorOptions<T> GeneratorOptions => _options;
+
+    /// <inheritdoc />
+    protected override void FitInternal(
+        Matrix<T> data, IReadOnlyList<ColumnMetadata> columns, int epochs, CancellationToken cancellationToken)
     {
         try
         {
-            FitCore(data, columns, epochs);
+            TrainOnTable(data, columns, epochs, cancellationToken);
         }
         finally
         {
-            // The cached training rows only serve the training loop: a fitted generator, or one whose Fit failed,
-            // does not keep a copy of its training data.
+            // The training rows are only needed while the networks train on them.
             _realDataSource = null;
             _realDataTensor = null;
         }
     }
 
-    private void FitCore(Matrix<T> data, IReadOnlyList<ColumnMetadata> columns, int? epochs)
+    private void TrainOnTable(
+        Matrix<T> data, IReadOnlyList<ColumnMetadata> columns, int epochs, CancellationToken cancellationToken)
     {
-        int epochCount = epochs ?? _options.Epochs;
-        _columns = columns.ToList();
         _transformer = new TabularDataTransformer<T>(_options.VGMModes, _random);
         _transformer.Fit(data, columns);
         _dataWidth = _transformer.TransformedWidth;
@@ -329,8 +327,9 @@ public partial class TableGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<
         // remaining call site that runs layer.UpdateParameters(lr) without
         // an intervening tape throws "Backward pass must be called before
         // updating parameters." See WGANGP.TrainStep for the canonical pattern.
-        for (int epoch = 0; epoch < epochCount; epoch++)
+        for (int epoch = 0; epoch < epochs; epoch++)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             for (int batch = 0; batch < numBatches; batch++)
             {
                 // Paper's training schedule: DiscriminatorSteps critic updates per generator update.
@@ -346,24 +345,10 @@ public partial class TableGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<
                 TrainGeneratorStepBatched(genNoise, generatorTargetBatch);
             }
         }
-
-        IsFitted = true;
     }
 
     /// <inheritdoc />
-    public async Task FitAsync(Matrix<T> data, IReadOnlyList<ColumnMetadata> columns, int? epochs = null,
-        CancellationToken cancellationToken = default)
-    {
-        int epochCount = epochs ?? _options.Epochs;
-        await Task.Run(() =>
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            Fit(data, columns, epochCount);
-        }, cancellationToken).ConfigureAwait(false);
-    }
-
-    /// <inheritdoc />
-    public Matrix<T> Generate(int numSamples, Vector<T>? conditionColumn = null, Vector<T>? conditionValue = null)
+    protected override Matrix<T> GenerateInternal(int numSamples, Vector<T>? conditionColumn, Vector<T>? conditionValue)
     {
         if (_transformer is null || Layers.Count == 0)
         {
@@ -603,7 +588,7 @@ public partial class TableGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<
         var targets = new Tensor<T>(logits._shape);
         if (_transformer is null ||
             _options.LabelColumnIndex < 0 ||
-            _options.LabelColumnIndex >= _columns.Count)
+            _options.LabelColumnIndex >= Columns.Count)
         {
             return targets;
         }
@@ -772,11 +757,11 @@ public partial class TableGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<
 
         int batch = output.Shape[0];
         int totalWidth = output.Shape[1];
-        var blocks = new List<Tensor<T>>(_columns.Count * 2);
+        var blocks = new List<Tensor<T>>(Columns.Count * 2);
         int idx = 0;
 
         // Engine.TensorSlice signature: (tensor, startIndices, sliceLengths).
-        for (int col = 0; col < _columns.Count && idx < totalWidth; col++)
+        for (int col = 0; col < Columns.Count && idx < totalWidth; col++)
         {
             var transform = _transformer.GetTransformInfo(col);
             if (transform.IsContinuous)
@@ -884,15 +869,6 @@ public partial class TableGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<
 
 
     /// <inheritdoc />
-    public override Dictionary<string, T> GetFeatureImportance()
-    {
-        var importance = new Dictionary<string, T>();
-        for (int i = 0; i < _columns.Count; i++)
-            importance[$"feature_{i}"] = NumOps.One;
-        return importance;
-    }
-
-    /// <inheritdoc />
     public override ModelMetadata<T> GetModelMetadata()
     {
         return new ModelMetadata<T>
@@ -935,7 +911,7 @@ public partial class TableGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<
     private Tensor<T> ApplyOutputActivations(Tensor<T> output)
     {
         if (_transformer is null) return output;
-        return SyntheticTensorOps<T>.ApplyOutputActivations(output, _transformer, _columns.Count);
+        return SyntheticTensorOps<T>.ApplyOutputActivations(output, _transformer, Columns.Count);
     }
 
     #endregion
