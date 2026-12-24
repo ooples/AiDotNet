@@ -1196,8 +1196,8 @@ public class MaskQueryTransformerArchitectureTests
             }
         }) { }
 
-        public Tensor<double>? Prepare(Tensor<double> input, Tensor<double> target)
-            => PrepareTrainingPair(input, target, 0).Target;
+        public (Tensor<double> Input, Tensor<double>? Target) Prepare(Tensor<double> input, Tensor<double> target)
+            => PrepareTrainingPair(input, target, 0);
     }
 
     [Theory]
@@ -1216,10 +1216,21 @@ public class MaskQueryTransformerArchitectureTests
             semantic = engine.Reshape(semantic, new[] { Classes, Size, Size });
             y = engine.Reshape(y, new[] { Classes + 2, Size, Size });
         }
-        var prepared = model.Prepare(x, y) ?? throw new InvalidOperationException();
-        Assert.Equal(semantic.Shape.ToArray(), prepared.Shape.ToArray());
-        Assert.Equal(semantic.ToArray(), prepared.ToArray());
-        Assert.Equal(semantic.ToArray(), model.Prepare(x, semantic)?.ToArray());
+        // Scoring projects only the class axis and preserves the caller's rank.
+        var projected = ((IPredictionTargetProjection<double>)model).PredictionTarget(y);
+        Assert.Equal(semantic.Shape.ToArray(), projected.Shape.ToArray());
+        Assert.Equal(semantic.ToArray(), projected.ToArray());
+
+        // Training batches a single image together with its target before the projection.
+        foreach (var target in new[] { y, semantic })
+        {
+            var pair = model.Prepare(x, target);
+            Assert.Equal(new[] { 1, 3, Size, Size }, pair.Input.Shape.ToArray());
+            Assert.Equal(x.ToArray(), pair.Input.ToArray());
+            Assert.NotNull(pair.Target);
+            Assert.Equal(new[] { 1, Classes, Size, Size }, pair.Target.Shape.ToArray());
+            Assert.Equal(semantic.ToArray(), pair.Target.ToArray());
+        }
     }
 
     [Theory]
