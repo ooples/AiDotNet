@@ -512,7 +512,7 @@ public sealed class DefaultNetworkTrainingTests : IDisposable
         // Rows without a channel axis: the U-Net of DDPM does not run on them, so no weight gets a gradient.
         var rows = new Tensor<float>(new[] { 10, 8 });
         for (int i = 0; i < rows.Length; i++) rows[i] = i % 7 - 3;
-        var model = new DDPMModel<float>(
+        var model = new TrackedDDPMModel(
             options: new DiffusionModelOptions<float> { OptimizerFactory = () => Optimizer(epochs: 1) },
             unet: new UNetNoisePredictor<float>(inputChannels: 3, outputChannels: 3, baseChannels: 32,
                 channelMultipliers: new[] { 1 }, numResBlocks: 1, attentionResolutions: Array.Empty<int>(),
@@ -523,6 +523,21 @@ public sealed class DefaultNetworkTrainingTests : IDisposable
             .ConfigureDataLoader(DataLoaders.FromTensors(rows, rows)).BuildAsync());
 
         Assert.Contains("DDPMModel was not trained", error.Message, StringComparison.Ordinal);
+        Assert.Equal(1, model.Disposals);
+    }
+
+    private sealed class TrackedDDPMModel : DDPMModel<float>
+    {
+        internal int Disposals { get; private set; }
+
+        internal TrackedDDPMModel(DiffusionModelOptions<float> options, UNetNoisePredictor<float> unet, int seed)
+            : base(options: options, unet: unet, seed: seed) { }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) Disposals++;
+            base.Dispose(disposing);
+        }
     }
 
     [Fact(Timeout = 120000)]

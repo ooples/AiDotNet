@@ -1537,8 +1537,12 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         var result = await BuildCoreAsync(cancellationToken).ConfigureAwait(false);
         if (eagerSteps.StepsOfTrainingWithoutGradient is > 0 and var steps)
         {
+            // BuildCoreAsync already handed the model and its engine lease to this
+            // result. On rejection the caller never receives it to release either.
+            using var rejected = result;
+            var modelName = (result.Model ?? _model) is { } model ? ModelName(model) : "The model";
             throw new InvalidOperationException(
-                $"{ModelName(_model)} was not trained: none of its weights got a gradient in {steps} training steps. Check " +
+                $"{modelName} was not trained: none of its weights got a gradient in {steps} training steps. Check " +
                 "that the training rows have the shape the model expects, and that not all of its weights are frozen.");
         }
 
