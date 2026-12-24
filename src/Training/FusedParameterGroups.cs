@@ -108,7 +108,9 @@ internal sealed class FusedParameterGroupPolicy<T>
     internal FusedParameterGroups? Resolve(IReadOnlyList<Tensor<T>> parameters)
     {
         var factors = RateFactors();
-        var excluded = Key.GradientDecay || Key.ExemptsVectors ? _network?.DecayExcludedParameters(_optimizer) : null;
+        // Only ask the network for its layer exclusions. Re-reading the optimizer's live
+        // vector exemption here could give this key the policy of a later step.
+        var excluded = Key.GradientDecay || Key.ExemptsVectors ? _network?.DecayExcludedParameters(null) : null;
         var groups = new Dictionary<(double Factor, double Decay), int>();
         var assignments = new int[parameters.Count];
         bool uniform = true;

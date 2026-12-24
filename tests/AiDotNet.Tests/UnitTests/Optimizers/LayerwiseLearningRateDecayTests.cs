@@ -258,17 +258,21 @@ public class LayerwiseLearningRateDecayTests
         options.LayerwiseLearningRateDecay = 1.0;
         options.ExcludeBiasAndNormFromWeightDecay = false;
         var optimizer = new AdamWOptimizer<double, Tensor<double>, Tensor<double>>(null, options);
-        var parameters = new[] { Filled(1, 5), Filled(2, 2, 3) };
+        using var model = WithoutDepthGroups(optimizer);
+        model.Predict(Filled(1, 3, 4));
+        var tensors = model.CollectModelTrainableTensors();
+        var parameters = new[] { tensors.First(t => t.Rank == 1), tensors.First(t => t.Rank == 2) };
         FusedParameterGroupPolicy<double> Policy() =>
-            FusedParameterGroupPolicy<double>.Create(optimizer, null, WeightDecay, gradientDecay: true)!;
+            FusedParameterGroupPolicy<double>.Create(optimizer, model, WeightDecay, gradientDecay: true)!;
 
         var initial = Policy();
         Assert.Equal(initial.Key, Policy().Key);
-        var before = initial.Resolve(parameters)!;
-        Assert.Equal(WeightDecay, before.WeightDecays[before.Assignments[0]]);
         options.ExcludeBiasAndNormFromWeightDecay = true;
         var changed = Policy();
         Assert.NotEqual(initial.Key, changed.Key);
+        // Both policies resolve after mutation, so the old one must still apply its saved rule.
+        var before = initial.Resolve(parameters)!;
+        Assert.Equal(WeightDecay, before.WeightDecays[before.Assignments[0]]);
         var after = changed.Resolve(parameters)!;
         Assert.Equal(0.0, after.WeightDecays[after.Assignments[0]]);
         Assert.Equal(WeightDecay, after.WeightDecays[after.Assignments[1]]);
