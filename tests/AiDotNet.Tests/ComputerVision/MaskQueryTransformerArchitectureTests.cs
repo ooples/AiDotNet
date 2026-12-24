@@ -1184,6 +1184,19 @@ public class MaskQueryTransformerArchitectureTests
 public class SegmentationHeadOptionsTests
 {
     [Theory]
+    [InlineData(null, 0.1)]
+    [InlineData(0.25, 0.25)]
+    [InlineData(0.0, 0.0)]
+    public void UninextCopyPreservesGradientClipping(double? norm, double expected)
+    {
+        var original = new UNINEXTOptions();
+        if (norm is { } value) original.MaxGradNorm = value;
+
+        var copy = new UNINEXTOptions(original);
+        Assert.Equal(expected, copy.MaxGradNorm);
+    }
+
+    [Theory]
     [InlineData(double.NaN)]
     [InlineData(double.NegativeInfinity)]
     [InlineData(double.PositiveInfinity)]
