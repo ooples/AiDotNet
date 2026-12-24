@@ -11,7 +11,7 @@ namespace AiDotNet.TextToSpeech.FrontEnd;
 /// <para>
 /// As the release runs it (<c>g2p_cn_en</c>): Arabic numerals become Chinese numerals (EmotiVoice's copy of cn2an), the
 /// text splits into Chinese runs (Han characters, Chinese punctuation and spaces) and other runs. Chinese runs are cut by
-/// jieba; pypinyin reads each word in TONE3 style (from its own phrases; the release also loads pypinyin-dict's), and each syllable splits
+/// jieba; pypinyin reads each word in TONE3 style with pypinyin-dict's CC-CEDICT phrases loaded, and each syllable splits
 /// into an initial and a final (<c>split_py</c>), syllables joined by <c>sp0</c>, words by <c>sp1</c>, a punctuation mark
 /// replacing the boundary before it with <c>sp3</c>. Other runs are English: words from LibriSpeech's lexicon, or, for
 /// words it lacks, from g2p_en, each phone in brackets, words joined by <c>engsp1</c> and <c>engsp4</c> at punctuation;

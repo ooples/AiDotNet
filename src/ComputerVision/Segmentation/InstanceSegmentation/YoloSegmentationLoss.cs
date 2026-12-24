@@ -63,8 +63,7 @@ internal sealed class YoloSegmentationLoss<T>
 
     private static NotSupportedException NotAvailable() => new(
         "Training on instance targets is not available for the YOLO segmentation models and FastSAM in this version of "
-        + "AiDotNet: the assignment of anchors to objects and the box loss are missing. Load trained weights with "
-        + "LoadTorchWeights, or call Train with a target of the prediction's shape and your own loss function.");
+        + "AiDotNet. The assignment of anchors to objects and the box loss are missing.");
 
     /// <summary>
     /// The differentiable total loss. <paramref name="items"/> receives the reported loss items (box, seg, cls, dfl

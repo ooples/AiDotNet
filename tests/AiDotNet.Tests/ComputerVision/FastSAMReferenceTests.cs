@@ -147,28 +147,25 @@ public class FastSAMReferenceTests
     public void EverythingMode_MatchesFastSAMPredictor()
     {
         var (model, predictor, image) = Predictor();
-        var boxes = Values(predictor.GetProperty("boxes"));
+        var boxes = Values(predictor.GetProperty("unsnapped_boxes"));
         var confidences = Values(predictor.GetProperty("confidences"));
         int size = image.Shape[2], pixels = size * size;
 
         var all = model.SegmentAll(image);
         Assert.Equal(confidences.Length, all.Instances.Count);
-        int compared = 0;
+        Assert.Equal(4 * confidences.Length, boxes.Length);
+        // The corpus must exercise the boundary adjustment we intend to detect.
+        Assert.NotEqual(Values(predictor.GetProperty("boxes")), boxes);
         for (int i = 0; i < confidences.Length; i++)
         {
             var instance = all.Instances[i];
             Assert.True(Math.Abs(confidences[i] - instance.Confidence) <= Tolerance,
                 $"mask {i}: ultralytics confidence {confidences[i]:R}, AiDotNet {instance.Confidence:R}.");
             var box = new[] { instance.Box.X1, instance.Box.Y1, instance.Box.X2, instance.Box.Y2 };
-            // The recorded sides that lie on the image border were moved there; every other side is the network's own.
             for (int c = 0; c < 4; c++)
-                if (boxes[4 * i + c] > 0 && boxes[4 * i + c] < size) compared++;
-            for (int c = 0; c < 4; c++)
-                Assert.True(boxes[4 * i + c] <= 0 || boxes[4 * i + c] >= size || Math.Abs(boxes[4 * i + c] - box[c]) <= Tolerance * Math.Max(1.0, Math.Abs(boxes[4 * i + c])),
+                Assert.True(Math.Abs(boxes[4 * i + c] - box[c]) <= Tolerance * Math.Max(1.0, Math.Abs(boxes[4 * i + c])),
                     $"mask {i} box[{c}]: ultralytics {boxes[4 * i + c]:R}, AiDotNet {box[c]:R}.");
         }
-
-        Assert.True(compared > 10, $"Only {compared} box sides were compared.");
 
         model.SetImage(image.Reshape(new[] { 3, size, size }));
         var everything = model.SegmentEverything();

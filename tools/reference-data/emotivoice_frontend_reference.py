@@ -8,7 +8,7 @@ LibriSpeech's lexicon or, for words it lacks, by g2p_en. The phonemes index the 
 
 Exports, from the pinned packages and an EmotiVoice checkout (--emotivoice):
 - src/TextToSpeech/FrontEnd/Resources/emotivoice_pinyin_chars.tsv.gz and emotivoice_pinyin_phrases.tsv.gz: pypinyin
-  0.55.0's own first readings (without the CC-CEDICT phrases the release adds from pypinyin-dict), in TONE3 style with the neutral tone as
+  0.55.0's first readings with pypinyin-dict 0.9.0's CC-CEDICT phrases loaded, in TONE3 style with the neutral tone as
   5, computed by pypinyin's own converter: "text<TAB>reading reading ..." (MIT).
 - src/TextToSpeech/FrontEnd/Resources/emotivoice_lexicon.tsv.gz: lexicon/librispeech-lexicon.txt as read_lexicon reads
   it (lower-cased words, the first pronunciation of each): "word<TAB>phone phone ...".
@@ -91,7 +91,7 @@ def load(root):
 
 
 def readings():
-    # Before the release is imported: it loads pypinyin-dict's phrases into pypinyin.
+    # The release import installs pypinyin-dict's phrases before we freeze its first readings.
     from pypinyin import Style
     from pypinyin.constants import PHRASES_DICT, PINYIN_DICT
     from pypinyin.converter import UltimateConverter
@@ -133,8 +133,8 @@ def main():
     args = parser.parse_args()
     check_versions()
     root = os.path.abspath(args.emotivoice)
-    files = readings()
     frontend, lexicon, g2p = load(root)
+    files = readings()
     files.update(resources(root, lexicon))
     data = run(frontend, lexicon, g2p)
     if args.write:

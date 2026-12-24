@@ -11,7 +11,8 @@ namespace AiDotNet.KnowledgeDistillation.Strategies;
 /// </summary>
 /// <remarks>
 /// <para>This version decodes one kind of prompt once per step. Training with both <c>UseBoxPrompts</c> and
-/// <c>UsePointPrompts</c>, or with <c>DecodeIterations</c> above 1, throws a <see cref="NotSupportedException"/>.</para>
+/// <c>UsePointPrompts</c> throws a <see cref="NotSupportedException"/>. So does requesting more than one decode
+/// iteration, except when only box prompts are enabled and <c>RefineBoxPrompts</c> is false. Those boxes decode once.</para>
 /// <para>
 /// Configure it as <c>KnowledgeDistillationOptions.Strategy</c> with a SAM-family <c>TeacherModel</c> (SAM, MobileSAM,
 /// EdgeSAM, SlimSAM, EfficientSAM or MedSAM) and a SAM-family student, and pass ground-truth masks as the training
