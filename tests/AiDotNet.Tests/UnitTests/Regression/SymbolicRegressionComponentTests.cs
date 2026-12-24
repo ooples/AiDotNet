@@ -160,6 +160,25 @@ public class SymbolicRegressionComponentTests
         }
     }
 
+    [Theory]
+    [Trait("category", "unit")]
+    [InlineData(-1.0, 1.0, false)]
+    [InlineData(0.5, 2.0, true)]
+    [InlineData(-2.0, -0.5, true)]
+    public void A_program_with_a_pole_between_the_training_rows_has_the_worst_error(double low, double high, bool usable)
+    {
+        // 1 / x on rows that miss zero: only the range of x shows that the divisor passes through it.
+        var column = new[] { low, 0.6 * low + 0.4 * high, high };
+        var evaluator = new SymbolicExpressionSearch.Evaluator(new[] { column }, new[] { 1.0, 5.0, 2.0 }, 0.001);
+        var fit = evaluator.Fit(new SymbolicExpressionSearch.Node[]
+        {
+            new(SymbolicExpressionSearch.Operation.Divide),
+            new(SymbolicExpressionSearch.Operation.Constant, 1.0),
+            new(SymbolicExpressionSearch.Operation.Variable, 0.0)
+        });
+        Assert.Equal(usable, !double.IsInfinity(fit.Mse));
+    }
+
     private static ExpressionTree<double, Matrix<double>, Vector<double>> Grow(
         Random random, System.Collections.Generic.List<SymbolicExpressionSearch.Node> program, int depth)
     {

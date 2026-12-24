@@ -328,14 +328,15 @@ public partial class SymbolicRegression<T> : NonLinearRegressionBase<T>
     private Vector<T>? _expressionCode;
 
     /// <summary>
-    /// Evolves an expression by genetic programming (Koza 1992) with linear scaling (Keijzer 2003).
+    /// Evolves an expression by genetic programming (Koza 1992) with linear scaling and interval arithmetic (Keijzer 2003).
     /// </summary>
     /// <param name="x">The training features.</param>
     /// <param name="y">The training targets.</param>
     /// <remarks>
     /// <para>
-    /// Expressions are trees over the function set {+, -, *, /} (unprotected division: a non-finite expression has
-    /// the worst fitness) and the terminals x_0 .. x_(d-1) and ephemeral random constants uniform on [-1, 1]. The
+    /// Expressions are trees over the function set {+, -, *, /} (division gives 1 for a divisor within 0.001 of zero,
+    /// and an expression that can divide by zero for inputs within the ranges of the training columns has the worst
+    /// fitness: Keijzer's (2003) interval arithmetic) and the terminals x_0 .. x_(d-1) and ephemeral random constants uniform on [-1, 1]. The
     /// initial population of <see cref="SymbolicRegressionOptions.PopulationSize"/> is ramped half-and-half over
     /// depths 2 to 6. An expression's fitness is the mean squared error of <c>a + b f(x)</c> with a and b the least-
     /// squares intercept and slope of y on f(x) (linear scaling, which makes the search invariant to the target's

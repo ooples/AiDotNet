@@ -1,11 +1,13 @@
 using System.Buffers;
-using System.Numerics;
 using System.Threading.Tasks;
+using Simd = System.Numerics.Vector;
+using SimdDouble = System.Numerics.Vector<double>;
 
 namespace AiDotNet.Regression;
 
 /// <summary>
-/// The genetic programming search behind <see cref="SymbolicRegression{T}"/>: Koza (1992) with Keijzer's (2003) linear scaling.
+/// The genetic programming search behind <see cref="SymbolicRegression{T}"/>: Koza (1992) with Keijzer's (2003) linear
+/// scaling and interval arithmetic.
 /// </summary>
 /// <remarks>
 /// A program is an array of nodes in prefix order, as in gplearn, not a tree of objects: a subtree is a contiguous
@@ -248,6 +250,7 @@ internal static class SymbolicExpressionSearch
         private readonly double[] _y;
         private readonly double _meanY;
         private readonly double _threshold;
+        private readonly double[] _lows, _highs;
 
         public Evaluator(double[][] columns, double[] y, double protectedThreshold)
         {
@@ -257,6 +260,8 @@ internal static class SymbolicExpressionSearch
             double sum = 0.0;
             foreach (double value in y) sum += value;
             _meanY = sum / y.Length;
+            _lows = Array.ConvertAll(columns, column => column.Min());
+            _highs = Array.ConvertAll(columns, column => column.Max());
         }
 
         /// <summary>Stores the error of every program named in <paramref name="pending"/>.</summary>
@@ -294,12 +299,13 @@ internal static class SymbolicExpressionSearch
 
         /// <summary>
         /// The mean squared error of <c>a + b f(x)</c> for the least-squares a and b, or +infinity when the program is
-        /// not finite on every row.
+        /// not finite on every row or can divide by zero between the rows.
         /// </summary>
         private ScaledFit Fit(Node[] program, Workspace workspace)
         {
             var y = _y;
             int n = y.Length;
+            if (!DivisorsStayAwayFromZero(program, workspace)) return new ScaledFit(double.PositiveInfinity, _meanY, 0.0, 0.0);
             var f = workspace.Output;
             double sum = 0.0;
             for (int start = 0; start < n; start += BlockRows)
@@ -335,6 +341,53 @@ internal static class SymbolicExpressionSearch
 
             mse /= n;
             return new ScaledFit(double.IsNaN(mse) || double.IsInfinity(mse) ? double.PositiveInfinity : mse, intercept, slope, meanF);
+        }
+
+        /// <summary>
+        /// Keijzer's (2003) interval arithmetic: whether every divisor keeps away from zero for all inputs within the
+        /// ranges of the training columns. A program that fails has a pole between the training rows.
+        /// </summary>
+        private bool DivisorsStayAwayFromZero(Node[] program, Workspace workspace)
+        {
+            var lows = workspace.Lows;
+            var highs = workspace.Highs;
+            int top = 0;
+            for (int position = program.Length - 1; position >= 0; position--)
+            {
+                var node = program[position];
+                if (node.Operation >= Operation.Constant)
+                {
+                    bool variable = node.Operation == Operation.Variable;
+                    lows[top] = variable ? _lows[(int)node.Value] : node.Value;
+                    highs[top++] = variable ? _highs[(int)node.Value] : node.Value;
+                    continue;
+                }
+
+                double a = lows[--top], b = highs[top];
+                double c = lows[top - 1], d = highs[top - 1];
+                switch (node.Operation)
+                {
+                    case Operation.Add:
+                        lows[top - 1] = a + c;
+                        highs[top - 1] = b + d;
+                        continue;
+                    case Operation.Subtract:
+                        lows[top - 1] = a - d;
+                        highs[top - 1] = b - c;
+                        continue;
+                    case Operation.Divide:
+                        // Also false when a bound is not a number.
+                        if (!(c > _threshold || d < -_threshold)) return false;
+                        (c, d) = (1.0 / d, 1.0 / c);
+                        break;
+                }
+
+                double ac = a * c, ad = a * d, bc = b * c, bd = b * d;
+                lows[top - 1] = Math.Min(Math.Min(ac, ad), Math.Min(bc, bd));
+                highs[top - 1] = Math.Max(Math.Max(ac, ad), Math.Max(bc, bd));
+            }
+
+            return true;
         }
 
         private static bool AllFinite(double[] values, int start, int count)
@@ -415,9 +468,9 @@ internal static class SymbolicExpressionSearch
 
         private void Apply(Operation operation, ReadOnlySpan<double> left, ReadOnlySpan<double> right, Span<double> target)
         {
-            var l = System.Runtime.InteropServices.MemoryMarshal.Cast<double, Vector<double>>(left);
-            var r = System.Runtime.InteropServices.MemoryMarshal.Cast<double, Vector<double>>(right);
-            var t = System.Runtime.InteropServices.MemoryMarshal.Cast<double, Vector<double>>(target);
+            var l = System.Runtime.InteropServices.MemoryMarshal.Cast<double, SimdDouble>(left);
+            var r = System.Runtime.InteropServices.MemoryMarshal.Cast<double, SimdDouble>(right);
+            var t = System.Runtime.InteropServices.MemoryMarshal.Cast<double, SimdDouble>(target);
             switch (operation)
             {
                 case Operation.Add:
@@ -430,23 +483,23 @@ internal static class SymbolicExpressionSearch
                     for (int i = 0; i < t.Length; i++) t[i] = l[i] * r[i];
                     break;
                 default:
-                    var threshold = new Vector<double>(_threshold);
+                    var threshold = new SimdDouble(_threshold);
                     for (int i = 0; i < t.Length; i++)
                     {
-                        t[i] = Vector.ConditionalSelect(Vector.GreaterThan(Vector.Abs(r[i]), threshold), l[i] / r[i], Vector<double>.One);
+                        t[i] = Simd.ConditionalSelect(Simd.GreaterThan(Simd.Abs(r[i]), threshold), l[i] / r[i], SimdDouble.One);
                     }
 
                     break;
             }
 
-            for (int i = t.Length * Vector<double>.Count; i < target.Length; i++) target[i] = Apply(operation, left[i], right[i]);
+            for (int i = t.Length * SimdDouble.Count; i < target.Length; i++) target[i] = Apply(operation, left[i], right[i]);
         }
 
         private void Apply(Operation operation, double left, ReadOnlySpan<double> right, Span<double> target)
         {
-            var l = new Vector<double>(left);
-            var r = System.Runtime.InteropServices.MemoryMarshal.Cast<double, Vector<double>>(right);
-            var t = System.Runtime.InteropServices.MemoryMarshal.Cast<double, Vector<double>>(target);
+            var l = new SimdDouble(left);
+            var r = System.Runtime.InteropServices.MemoryMarshal.Cast<double, SimdDouble>(right);
+            var t = System.Runtime.InteropServices.MemoryMarshal.Cast<double, SimdDouble>(target);
             switch (operation)
             {
                 case Operation.Add:
@@ -459,16 +512,16 @@ internal static class SymbolicExpressionSearch
                     for (int i = 0; i < t.Length; i++) t[i] = l * r[i];
                     break;
                 default:
-                    var threshold = new Vector<double>(_threshold);
+                    var threshold = new SimdDouble(_threshold);
                     for (int i = 0; i < t.Length; i++)
                     {
-                        t[i] = Vector.ConditionalSelect(Vector.GreaterThan(Vector.Abs(r[i]), threshold), l / r[i], Vector<double>.One);
+                        t[i] = Simd.ConditionalSelect(Simd.GreaterThan(Simd.Abs(r[i]), threshold), l / r[i], SimdDouble.One);
                     }
 
                     break;
             }
 
-            for (int i = t.Length * Vector<double>.Count; i < target.Length; i++) target[i] = Apply(operation, left, right[i]);
+            for (int i = t.Length * SimdDouble.Count; i < target.Length; i++) target[i] = Apply(operation, left, right[i]);
         }
 
         private void Apply(Operation operation, ReadOnlySpan<double> left, double right, Span<double> target)
@@ -479,9 +532,9 @@ internal static class SymbolicExpressionSearch
                 return;
             }
 
-            var l = System.Runtime.InteropServices.MemoryMarshal.Cast<double, Vector<double>>(left);
-            var r = new Vector<double>(right);
-            var t = System.Runtime.InteropServices.MemoryMarshal.Cast<double, Vector<double>>(target);
+            var l = System.Runtime.InteropServices.MemoryMarshal.Cast<double, SimdDouble>(left);
+            var r = new SimdDouble(right);
+            var t = System.Runtime.InteropServices.MemoryMarshal.Cast<double, SimdDouble>(target);
             switch (operation)
             {
                 case Operation.Add:
@@ -498,7 +551,7 @@ internal static class SymbolicExpressionSearch
                     break;
             }
 
-            for (int i = t.Length * Vector<double>.Count; i < target.Length; i++) target[i] = Apply(operation, left[i], right);
+            for (int i = t.Length * SimdDouble.Count; i < target.Length; i++) target[i] = Apply(operation, left[i], right);
         }
     }
 
@@ -511,6 +564,8 @@ internal static class SymbolicExpressionSearch
             // The stack of a program of depth d holds at most d operands.
             Sources = new int[MaxTreeDepth + 1];
             Constants = new double[MaxTreeDepth + 1];
+            Lows = new double[MaxTreeDepth + 1];
+            Highs = new double[MaxTreeDepth + 1];
             Buffers = new double[MaxTreeDepth + 1][];
             for (int i = 0; i < Buffers.Length; i++) Buffers[i] = ArrayPool<double>.Shared.Rent(BlockRows);
         }
@@ -520,6 +575,10 @@ internal static class SymbolicExpressionSearch
         public int[] Sources { get; }
 
         public double[] Constants { get; }
+
+        public double[] Lows { get; }
+
+        public double[] Highs { get; }
 
         public double[][] Buffers { get; }
 
