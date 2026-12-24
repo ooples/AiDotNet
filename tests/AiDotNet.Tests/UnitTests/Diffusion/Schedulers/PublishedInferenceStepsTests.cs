@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using AiDotNet.Diffusion;
+using AiDotNet.Diffusion.Audio;
 using AiDotNet.Diffusion.Control;
 using AiDotNet.Diffusion.FastGeneration;
 using AiDotNet.Diffusion.ImageEditing;
@@ -82,6 +83,65 @@ public class PublishedInferenceStepsTests
         model.GenerateFromText("prompt", width: 4, height: 4, numInferenceSteps: requested, guidanceScale: 1.0);
         Assert.Equal(expected, model.Predictor.Timesteps.Distinct().Count());
         Assert.Single(model.Draws);
+    }
+
+    [Theory]
+    [InlineData(null, 0, 3)]
+    [InlineData(null, 5, 5)]
+    [InlineData(2, 5, 2)]
+    public async System.Threading.Tasks.Task ShapeGenerationUsesTheSameScheduleForSyncAndAsync(
+        int? requested, int configured, int expected)
+    {
+        var options = new DiffusionModelOptions<double> { DefaultInferenceSteps = configured };
+        using var model = new ThreeStepModel(options, new DDIMScheduler<double>(SchedulerConfig<double>.CreateStableDiffusion()));
+        int[] shape = [1, 4, 4, 4];
+        IDiffusionModel<double> sync = model;
+        DiffusionModelBase<double> asyncModel = model;
+        if (requested.HasValue)
+            sync.Generate(shape, requested.Value, seed: 7);
+        else
+            sync.Generate(shape, seed: 7);
+        Assert.Equal(expected, model.Predictor.Timesteps.Count);
+        model.Predictor.Timesteps.Clear();
+        if (requested.HasValue)
+            await asyncModel.GenerateAsync(shape, requested.Value, seed: 7);
+        else
+            await asyncModel.GenerateAsync(shape, seed: 7);
+        Assert.Equal(expected, model.Predictor.Timesteps.Count);
+    }
+
+    [Fact]
+    public void GenerationHelpersLeaveOmittedCountsUnset()
+    {
+        // Optional arguments are compiled at the call site, including calls via interfaces.
+        static void Check(Type type, string method)
+        {
+            var parameter = type.GetMethod(method)!.GetParameters().Single(p => p.Name == "numInferenceSteps");
+            Assert.Equal(typeof(int?), parameter.ParameterType);
+            Assert.True(parameter.HasDefaultValue);
+            Assert.Null(parameter.DefaultValue);
+        }
+
+        Check(typeof(PixArtModel<double>), nameof(PixArtModel<double>.GenerateVariations));
+        Check(typeof(PixArtModel<double>), nameof(PixArtModel<double>.GenerateWithAspectRatio));
+        Check(typeof(StableDiffusion15Model<double>), nameof(StableDiffusion15Model<double>.GenerateVariations));
+        Check(typeof(IAudioDiffusionModel<double>), nameof(IAudioDiffusionModel<double>.GenerateMusic));
+        Check(typeof(AudioDiffusionModelBase<double>), nameof(AudioDiffusionModelBase<double>.GenerateMusic));
+        Check(typeof(AudioLDMModel<double>), nameof(AudioLDMModel<double>.GenerateMusic));
+        Check(typeof(AudioLDM2Model<double>), nameof(AudioLDM2Model<double>.GenerateMusic));
+        Check(typeof(StableCascadeModel<double>), nameof(StableCascadeModel<double>.Generate));
+        Check(typeof(StableCascadeModel<double>), nameof(StableCascadeModel<double>.GenerateAsync));
+    }
+
+    [Theory]
+    [InlineData(null, 0, 200)]
+    [InlineData(null, 5, 5)]
+    [InlineData(2, 5, 2)]
+    public void OperationFallbackOnlyAppliesWhenTheCallerAndOptionsOmitTheCount(int? requested, int configured, int expected)
+    {
+        var options = new DiffusionModelOptions<double> { DefaultInferenceSteps = configured };
+        using var model = new ThreeStepModel(options, new DDIMScheduler<double>(SchedulerConfig<double>.CreateStableDiffusion()));
+        Assert.Equal(expected, model.InferenceSteps(requested, fallback: 200));
     }
 
     [Theory]
