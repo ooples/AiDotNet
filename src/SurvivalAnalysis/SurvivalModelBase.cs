@@ -1018,11 +1018,10 @@ public abstract partial class SurvivalModelBase<T> : IRowIndicatorModel, IRecord
     internal bool HasSuppliedEvents => _suppliedEvents is not null;
 
     /// <inheritdoc />
-    Vector<int>? IRowIndicatorModel.WaitingIndicators
-    {
-        get => _suppliedEvents;
-        set => _suppliedEvents = value;
-    }
+    Vector<int>? IRowIndicatorModel.GetWaitingIndicators() => _suppliedEvents;
+
+    /// <inheritdoc />
+    void IRowIndicatorModel.SetWaitingIndicators(Vector<int>? indicators) => SupplyEvents(indicators);
 
     /// <summary>
     /// Trains the model on a matrix that holds the events in one of its columns.

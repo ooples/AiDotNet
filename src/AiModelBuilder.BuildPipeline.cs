@@ -2834,7 +2834,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             ? _model.DeepCopy()
             : null;
         _indicatorsForFolds = _crossValidator is not null && _model is IRowIndicatorModel receiver
-            ? receiver.WaitingIndicators
+            ? receiver.GetWaitingIndicators()
             : null;
     }
 

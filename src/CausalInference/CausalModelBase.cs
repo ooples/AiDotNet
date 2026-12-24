@@ -628,11 +628,10 @@ public abstract partial class CausalModelBase<T> : IRowIndicatorModel, IModelWit
         "standard error that EstimateATE and EstimateATT return.";
 
     /// <inheritdoc />
-    Vector<int>? IRowIndicatorModel.WaitingIndicators
-    {
-        get => _suppliedTreatment;
-        set => _suppliedTreatment = value;
-    }
+    Vector<int>? IRowIndicatorModel.GetWaitingIndicators() => _suppliedTreatment;
+
+    /// <inheritdoc />
+    void IRowIndicatorModel.SetWaitingIndicators(Vector<int>? indicators) => SupplyTreatment(indicators);
 
     /// <inheritdoc />
     public virtual void Train(Matrix<T> x, Vector<T> y)

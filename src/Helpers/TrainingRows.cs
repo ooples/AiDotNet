@@ -10,10 +10,13 @@ namespace AiDotNet.Helpers;
 internal interface IRowIndicatorModel
 {
     /// <summary>
-    /// The values for the next Train, which uses and clears them; null when none are waiting. Without them Train reads
-    /// them from the first column of the features.
+    /// The values waiting for the next Train, which uses and clears them, or null. Without them Train reads them from the
+    /// features.
     /// </summary>
-    Vector<int>? WaitingIndicators { get; set; }
+    Vector<int>? GetWaitingIndicators();
+
+    /// <summary>Sets or clears the values for the next Train.</summary>
+    void SetWaitingIndicators(Vector<int>? indicators);
 }
 
 /// <summary>
@@ -138,7 +141,7 @@ internal static class TrainingRows
             QueryGroups = data.QueryGroups is null ? null : rows.Select(r => data.QueryGroups[r]).ToArray(),
             LabelLowerBounds = data.LabelLowerBounds is null ? null : Data.BatchGather.Elements(data.LabelLowerBounds, rows),
             LabelUpperBounds = data.LabelUpperBounds is null ? null : Data.BatchGather.Elements(data.LabelUpperBounds, rows),
-            Indicators = data.Indicators is null ? null : new Vector<int>(rows.Select(r => data.Indicators[r]).ToArray()),
+            Indicators = data.Indicators is null ? null : Data.BatchGather.Elements(data.Indicators, rows),
             ValidationFeatures = data.ValidationFeatures,
             ValidationLabels = data.ValidationLabels,
             ValidationRowData = data.ValidationRowData,
@@ -280,7 +283,7 @@ internal static class TrainingRows
         RequireSupport(model, data);
         if (data.Indicators is { } indicators && model is IRowIndicatorModel receiver)
         {
-            receiver.WaitingIndicators = indicators;
+            receiver.SetWaitingIndicators(indicators);
             try
             {
                 var others = Copy(data);
@@ -289,7 +292,7 @@ internal static class TrainingRows
             }
             finally
             {
-                receiver.WaitingIndicators = null;
+                receiver.SetWaitingIndicators(null);
             }
 
             return;
