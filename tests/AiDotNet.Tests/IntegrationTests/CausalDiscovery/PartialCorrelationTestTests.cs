@@ -189,6 +189,11 @@ public class PartialCorrelationTestTests
         double[] c = { 3, -7, 12, 5, -9, 1, 8, -4 }, y = { 1, 4, -2, 6, 3, -5, 7, 2 };
         double[] x = Array.ConvertAll(c, value => 1e9 + 0.1 * value);
         Assert.Equal((0.0, 1.0), TestOn(false, x, y, c).Test(0, 1, new[] { 2 }));
+
+        // The same offset must not hide a real difference: x and y still depend on each other without c.
+        var (statistic, _) = TestOn(false, x, y).Test(0, 1, Array.Empty<int>());
+        var (expected, _) = TestOn(false, c, y).Test(0, 1, Array.Empty<int>());
+        Assert.Equal(expected, statistic, 6);
     }
 
     [Fact]
