@@ -1017,6 +1017,15 @@ public partial class GenerativeAdversarialNetwork<T> : ImageGeneratorModelLayout
     internal string? GradientPenaltyEagerReason => UseAuxiliaryLoss && _useGradientPenalty
         ? "Gradient penalty differentiates a nested tape (createGraph: true)." : null;
 
+    // A compiled step uses the target shape to distinguish phases, for example a new resolution.
+    // The penalized critic needs a live tape for its inner derivative, even in models that
+    // assemble their own objectives. Its optimizer keeps the moments of earlier compiled steps.
+    internal T TrainAdversarialStep(NeuralNetworkBase<T> network, Tensor<T> data, Tensor<T> target,
+        Func<Tensor<T>, Tensor<T>> objective)
+        => ReferenceEquals(network, Discriminator) && GradientPenaltyEagerReason is { } reason
+            ? network.TrainObjectiveFused(data, objective, eagerReason: reason)
+            : network.TrainCustomTapeStep(data, target, objective, static (value, _) => value);
+
     private Tensor<T> DiscriminatorLoss(Tensor<T> realImages, Tensor<T> fakeImages)
     {
         var loss = Engine.TensorAdd(

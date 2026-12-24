@@ -423,7 +423,7 @@ public partial class BigGAN<T> : GenerativeAdversarialNetwork<T>
             : layer.GetSubLayers().Where(part => layer is not BigGanGeneratorBody<T> body || !ReferenceEquals(part, body.ClassEmbedding)).SelectMany(SpectralMaps);
 
     private T Step(NeuralNetworkBase<T> network, Tensor<T> data, Func<Tensor<T>, Tensor<T>> loss)
-        => network.TrainCustomTapeStep(data, StepTarget, loss, static (value, _) => value);
+        => TrainAdversarialStep(network, data, StepTarget, loss);
 
     private static readonly Tensor<T> StepTarget = new([1]);
 

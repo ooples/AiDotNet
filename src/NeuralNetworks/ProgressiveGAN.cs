@@ -363,8 +363,8 @@ public partial class ProgressiveGAN<T> : GenerativeAdversarialNetwork<T>
 
     // The target's shape tells the compiled steps of the different sizes apart; its values are not read.
     private T Step(NeuralNetworkBase<T> network, Tensor<T> data, Func<Tensor<T>, Tensor<T>> loss)
-        => network.TrainCustomTapeStep(data, new Tensor<T>([1, 1 + 2 * CurrentResolutionLevel + (_alpha < 1.0 ? 1 : 0)]),
-            loss, static (value, _) => value);
+        => TrainAdversarialStep(network, data,
+            new Tensor<T>([1, 1 + 2 * CurrentResolutionLevel + (_alpha < 1.0 ? 1 : 0)]), loss);
 
     /// <summary>Generates images of the final size, at the detail the networks have grown to.</summary>
     /// <param name="input">The noise, [batch, <see cref="LatentSize"/>] or one row.</param>
