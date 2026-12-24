@@ -1192,6 +1192,12 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
         }
 
         var predictions = PredictForEvaluation(model, X);
+        // This split does not drive fitness. Keep the candidate scores, but count pairs only on demand.
+        if (SurvivalStats.TryScore(model, X, y, predictions, deferConcordance: true) is { } survivalSet)
+        {
+            return survivalSet;
+        }
+
 
         // First-class multi-output (n×H) regression: score by uniform-average R² instead of collapsing to a
         // single vector (which is meaningless for an n×H target and which ConvertToVector cannot even flatten).
@@ -1292,7 +1298,13 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
             };
         }
 
-        return StatsOfPredictions(X, y, PredictForEvaluation(model, X), predictionType);
+        var predictions = PredictForEvaluation(model, X);
+        if (SurvivalStats.TryScore(model, X, y, predictions) is { } survivalSet)
+        {
+            return survivalSet;
+        }
+
+        return StatsOfPredictions(X, y, predictions, predictionType);
     }
 
     /// <summary>
@@ -1302,7 +1314,7 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
     /// </summary>
     private DataSetStats<T, TInput, TOutput> CompleteStatistics(
         DataSetStats<T, TInput, TOutput> stats, PredictionType predictionType)
-        => stats.PredictionStats.HoldsOnlyR2
+        => stats.SurvivalStats is null && stats.PredictionStats.HoldsOnlyR2
             ? StatsOfPredictions(stats.Features, stats.Actual, stats.Predicted, predictionType)
             : stats;
 
@@ -1650,7 +1662,8 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
                 ErrorStats = training.ErrorStats,
                 ActualBasicStats = training.ActualBasicStats,
                 PredictedBasicStats = training.PredictedBasicStats,
-                PredictionStats = training.PredictionStats
+                PredictionStats = training.PredictionStats,
+                SurvivalStats = training.SurvivalStats
             },
             new OptimizationResult<T, TInput, TOutput>.DatasetResult
             {
@@ -1660,7 +1673,8 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
                 ErrorStats = validation.ErrorStats,
                 ActualBasicStats = validation.ActualBasicStats,
                 PredictedBasicStats = validation.PredictedBasicStats,
-                PredictionStats = validation.PredictionStats
+                PredictionStats = validation.PredictionStats,
+                SurvivalStats = validation.SurvivalStats
             },
             new OptimizationResult<T, TInput, TOutput>.DatasetResult
             {
@@ -1670,7 +1684,8 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
                 ErrorStats = test.ErrorStats,
                 ActualBasicStats = test.ActualBasicStats,
                 PredictedBasicStats = test.PredictedBasicStats,
-                PredictionStats = test.PredictionStats
+                PredictionStats = test.PredictionStats,
+                SurvivalStats = test.SurvivalStats
             },
             bestStepData.FitDetectionResult,
             IterationHistoryList.Count,

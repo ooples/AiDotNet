@@ -236,12 +236,13 @@ public class NestedCrossValidator<T, TInput, TOutput> : CrossValidatorBase<T, TI
                 $"ValidationIndices not available for outer fold {outerFoldResult.FoldIndex}. " +
                 "Ensure the outer cross-validator populates ValidationIndices in FoldResult.");
             var outerValidationX = InputHelper<T, TInput>.GetBatch(X, validationIndices);
+            var outerValidationY = InputHelper<T, TOutput>.GetBatch(y, validationIndices);
             // Chunked outer-fold Predict (#1296): full validation/train
             // tensors went through one Predict call each, OOM-prone on NN
             // models. NeuralBatchHelper dispatches NN -> PredictInBatches,
             // everything else -> Predict unchanged.
-            var validationPredictions = NeuralBatchHelper.PredictMaybeBatched(
-                bestModel, SelectedColumns(prepared.Features(outerValidationX), selectedFeatures));
+            var validationFeatures = SelectedColumns(prepared.Features(outerValidationX), selectedFeatures);
+            var validationPredictions = NeuralBatchHelper.PredictMaybeBatched(bestModel, validationFeatures);
 
             // Get feature importance from the best model
             var featureImportance = bestModel.GetModelMetadata().FeatureImportance;
@@ -254,7 +255,7 @@ public class NestedCrossValidator<T, TInput, TOutput> : CrossValidatorBase<T, TI
             var validationPredictionsVector = ConversionsHelper.ConvertToVector<T, TOutput>(
                 prepared.ScoredPredictions(validationPredictions));
             var validationActualVector = ConversionsHelper.ConvertToVector<T, TOutput>(
-                prepared.ScoredTargets(InputHelper<T, TOutput>.GetBatch(y, validationIndices)));
+                prepared.ScoredTargets(outerValidationY));
 
             var featureCount = InputHelper<T, TInput>.GetInputSize(X);
 
@@ -277,6 +278,10 @@ public class NestedCrossValidator<T, TInput, TOutput> : CrossValidatorBase<T, TI
             {
                 Preparation = prepared,
                 SelectedFeatures = selectedFeatures?.ToList(),
+                SurvivalStats = bestModel is AiDotNet.SurvivalAnalysis.SurvivalModelBase<T>
+                    ? SurvivalStats.TryScore(bestModel, validationFeatures,
+                        prepared.Targets(outerValidationY), validationPredictions)?.SurvivalStats
+                    : null,
             };
 
             nestedResults.Add(adjustedFoldResult);

@@ -23492,7 +23492,6 @@ AiDotNet.Kernels.GridInterpolationKernel<T>.ComputeInterpolationMatrix(AiDotNet.
 AiDotNet.Kernels.GridInterpolationKernel<T>.KissGpMultiply(AiDotNet.Tensors.LinearAlgebra.Vector<T>! v, AiDotNet.Tensors.LinearAlgebra.Tensor<int>! interpolationIndices, AiDotNet.Tensors.LinearAlgebra.Matrix<T>! interpolationWeights) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
 static AiDotNet.Kernels.GridInterpolationKernel<T>.WithUniformGrid(AiDotNet.Interfaces.IKernelFunction<T>! baseKernel, (T Min, T Max)[]! bounds, int gridPointsPerDim) -> AiDotNet.Kernels.GridInterpolationKernel<T>!
 *REMOVED*AiDotNet.SurvivalAnalysis.RandomSurvivalForest<T>.RandomSurvivalForest(int numTrees = 100, int maxDepth = 10, int minSamplesLeaf = 6, int maxFeatures = 0, int? seed = null) -> void
-AiDotNet.SurvivalAnalysis.RandomSurvivalForest<T>.RandomSurvivalForest(int numTrees = 100, int maxDepth = 10, int minSamplesLeaf = 6, int maxFeatures = 0, int? seed = null, bool bootstrap = true) -> void
 AiDotNet.SurvivalAnalysis.RandomSurvivalForest<T>.Bootstrap.get -> bool
 override AiDotNet.SurvivalAnalysis.RandomSurvivalForest<T>.PredictCumulativeHazard(AiDotNet.Tensors.LinearAlgebra.Vector<T>! times, AiDotNet.Tensors.LinearAlgebra.Matrix<T>? features = null) -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>!
 *REMOVED*AiDotNet.Metrics.PerceptualSpeechQuality<T>
@@ -29059,7 +29058,6 @@ AiDotNet.PhysicsInformed.NeuralOperators.GraphNeuralOperator<T>.SetAdjacencyMatr
 *REMOVED*AiDotNet.Clustering.Options.OnlineKMeansOptions<T>.LearningRate.get -> double
 AiDotNet.Clustering.Options.OnlineKMeansOptions<T>.LearningRate.get -> double?
 *REMOVED*AiDotNet.SurvivalAnalysis.CoxProportionalHazards<T>.CoxProportionalHazards(double learningRate = 0.01, int maxIterations = 1000, double tolerance = 1E-06, double l2Penalty = 0, int? seed = null) -> void
-AiDotNet.SurvivalAnalysis.CoxProportionalHazards<T>.CoxProportionalHazards(int maxIterations = 100, double tolerance = 1E-06, double l2Penalty = 0, int? seed = null, AiDotNet.Enums.CoxTieMethod ties = AiDotNet.Enums.CoxTieMethod.Efron) -> void
 AiDotNet.Enums.CoxTieMethod
 AiDotNet.Enums.CoxTieMethod.Breslow = 1 -> AiDotNet.Enums.CoxTieMethod
 AiDotNet.Enums.CoxTieMethod.Efron = 0 -> AiDotNet.Enums.CoxTieMethod
@@ -32502,3 +32500,124 @@ AiDotNet.Diffusion.StyleTransfer.UniVSTModel<T>.PropagateMask(AiDotNet.Tensors.L
 AiDotNet.Interfaces.IVideoMaskPropagation<T>
 AiDotNet.Interfaces.IVideoMaskPropagation<T>.PropagateMask(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! frames, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! mask, int maskFrame = 0) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>.PropagateMask(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! frames, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! mask, int maskFrame = 0) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.Attributes.NoPaperDefaultsAttribute
+AiDotNet.Attributes.NoPaperDefaultsAttribute.NoPaperDefaultsAttribute(string! reason) -> void
+AiDotNet.Attributes.NoPaperDefaultsAttribute.Reason.get -> string!
+AiDotNet.SurvivalAnalysis.SurvivalModelBase<T>.EventColumn.get -> int?
+AiDotNet.SurvivalAnalysis.SurvivalModelBase<T>.EventColumn.set -> void
+AiDotNet.SurvivalAnalysis.SurvivalModelBase<T>.EventColumnName.get -> string?
+AiDotNet.SurvivalAnalysis.SurvivalModelBase<T>.EventColumnName.set -> void
+AiDotNet.Models.Options.SurvivalModelOptions
+AiDotNet.Enums.SurvivalPredictionType
+AiDotNet.Enums.SurvivalPredictionType.Risk = 1 -> AiDotNet.Enums.SurvivalPredictionType
+AiDotNet.Enums.SurvivalPredictionType.SurvivalProbability = 2 -> AiDotNet.Enums.SurvivalPredictionType
+AiDotNet.Enums.SurvivalPredictionType.SurvivalTime = 0 -> AiDotNet.Enums.SurvivalPredictionType
+AiDotNet.Models.Options.SurvivalModelOptions.PredictionSurvivalShare.get -> double
+AiDotNet.Models.Options.SurvivalModelOptions.PredictionSurvivalShare.set -> void
+AiDotNet.Models.Options.SurvivalModelOptions.PredictionTime.get -> double?
+AiDotNet.Models.Options.SurvivalModelOptions.PredictionTime.set -> void
+AiDotNet.Models.Options.SurvivalModelOptions.PredictionType.get -> AiDotNet.Enums.SurvivalPredictionType
+AiDotNet.Models.Options.SurvivalModelOptions.PredictionType.set -> void
+AiDotNet.Models.Options.SurvivalModelOptions.EventColumn.get -> int?
+AiDotNet.Models.Options.SurvivalModelOptions.EventColumn.set -> void
+AiDotNet.Models.Options.SurvivalModelOptions.EventColumnName.get -> string?
+AiDotNet.Models.Options.SurvivalModelOptions.EventColumnName.set -> void
+AiDotNet.Models.Options.SurvivalModelOptions.SurvivalModelOptions() -> void
+AiDotNet.Models.Options.SurvivalModelOptions.SurvivalModelOptions(AiDotNet.Models.Options.SurvivalModelOptions! other) -> void
+*REMOVED*AiDotNet.SurvivalAnalysis.SurvivalModelBase<T>.SurvivalModelBase() -> void
+AiDotNet.SurvivalAnalysis.SurvivalModelBase<T>.SurvivalModelBase(AiDotNet.Models.Options.SurvivalModelOptions? options = null) -> void
+AiDotNet.SurvivalAnalysis.SurvivalModelBase<T>.PredictHazardRatioAtTime(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, T time, AiDotNet.Tensors.LinearAlgebra.Vector<T>? reference = null) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+AiDotNet.SurvivalAnalysis.LogNormalAFT<T>.PredictAccelerationFactor(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+AiDotNet.SurvivalAnalysis.WeibullAFT<T>.PredictAccelerationFactor(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+virtual AiDotNet.SurvivalAnalysis.SurvivalModelBase<T>.GetOptions() -> AiDotNet.Models.Options.ModelOptions!
+virtual AiDotNet.Models.Options.SurvivalModelOptions.Validate() -> void
+AiDotNet.Models.Options.CoxProportionalHazardsOptions
+AiDotNet.Models.Options.CoxProportionalHazardsOptions.CoxProportionalHazardsOptions() -> void
+AiDotNet.Models.Options.CoxProportionalHazardsOptions.CoxProportionalHazardsOptions(AiDotNet.Models.Options.CoxProportionalHazardsOptions! other) -> void
+AiDotNet.Models.Options.CoxProportionalHazardsOptions.L2Penalty.get -> double
+AiDotNet.Models.Options.CoxProportionalHazardsOptions.L2Penalty.set -> void
+AiDotNet.Models.Options.CoxProportionalHazardsOptions.MaxIterations.get -> int
+AiDotNet.Models.Options.CoxProportionalHazardsOptions.MaxIterations.set -> void
+AiDotNet.Models.Options.CoxProportionalHazardsOptions.Ties.get -> AiDotNet.Enums.CoxTieMethod
+AiDotNet.Models.Options.CoxProportionalHazardsOptions.Ties.set -> void
+AiDotNet.Models.Options.CoxProportionalHazardsOptions.Tolerance.get -> double
+AiDotNet.Models.Options.CoxProportionalHazardsOptions.Tolerance.set -> void
+override AiDotNet.Models.Options.CoxProportionalHazardsOptions.Validate() -> void
+AiDotNet.Models.Options.KaplanMeierEstimatorOptions
+AiDotNet.Models.Options.KaplanMeierEstimatorOptions.KaplanMeierEstimatorOptions() -> void
+AiDotNet.Models.Options.KaplanMeierEstimatorOptions.KaplanMeierEstimatorOptions(AiDotNet.Models.Options.KaplanMeierEstimatorOptions! other) -> void
+AiDotNet.Models.Options.LogNormalAFTOptions
+AiDotNet.Models.Options.LogNormalAFTOptions.LogNormalAFTOptions() -> void
+AiDotNet.Models.Options.LogNormalAFTOptions.LogNormalAFTOptions(AiDotNet.Models.Options.LogNormalAFTOptions! other) -> void
+AiDotNet.Models.Options.LogNormalAFTOptions.MaxIterations.get -> int
+AiDotNet.Models.Options.LogNormalAFTOptions.MaxIterations.set -> void
+AiDotNet.Models.Options.LogNormalAFTOptions.Tolerance.get -> double
+AiDotNet.Models.Options.LogNormalAFTOptions.Tolerance.set -> void
+override AiDotNet.Models.Options.LogNormalAFTOptions.Validate() -> void
+AiDotNet.Models.Options.NelsonAalenEstimatorOptions
+AiDotNet.Models.Options.NelsonAalenEstimatorOptions.NelsonAalenEstimatorOptions() -> void
+AiDotNet.Models.Options.NelsonAalenEstimatorOptions.NelsonAalenEstimatorOptions(AiDotNet.Models.Options.NelsonAalenEstimatorOptions! other) -> void
+AiDotNet.Models.Options.RandomSurvivalForestOptions
+AiDotNet.Models.Options.RandomSurvivalForestOptions.RandomSurvivalForestOptions() -> void
+AiDotNet.Models.Options.RandomSurvivalForestOptions.RandomSurvivalForestOptions(AiDotNet.Models.Options.RandomSurvivalForestOptions! other) -> void
+AiDotNet.Models.Options.RandomSurvivalForestOptions.Bootstrap.get -> bool
+AiDotNet.Models.Options.RandomSurvivalForestOptions.Bootstrap.set -> void
+AiDotNet.Models.Options.RandomSurvivalForestOptions.MaxDepth.get -> int
+AiDotNet.Models.Options.RandomSurvivalForestOptions.MaxDepth.set -> void
+AiDotNet.Models.Options.RandomSurvivalForestOptions.MaxFeatures.get -> int
+AiDotNet.Models.Options.RandomSurvivalForestOptions.MaxFeatures.set -> void
+AiDotNet.Models.Options.RandomSurvivalForestOptions.MinSamplesLeaf.get -> int
+AiDotNet.Models.Options.RandomSurvivalForestOptions.MinSamplesLeaf.set -> void
+AiDotNet.Models.Options.RandomSurvivalForestOptions.NumTrees.get -> int
+AiDotNet.Models.Options.RandomSurvivalForestOptions.NumTrees.set -> void
+override AiDotNet.Models.Options.RandomSurvivalForestOptions.Validate() -> void
+AiDotNet.Models.Options.WeibullAFTOptions
+AiDotNet.Models.Options.WeibullAFTOptions.WeibullAFTOptions() -> void
+AiDotNet.Models.Options.WeibullAFTOptions.WeibullAFTOptions(AiDotNet.Models.Options.WeibullAFTOptions! other) -> void
+AiDotNet.Models.Options.WeibullAFTOptions.MaxIterations.get -> int
+AiDotNet.Models.Options.WeibullAFTOptions.MaxIterations.set -> void
+AiDotNet.Models.Options.WeibullAFTOptions.Tolerance.get -> double
+AiDotNet.Models.Options.WeibullAFTOptions.Tolerance.set -> void
+override AiDotNet.Models.Options.WeibullAFTOptions.Validate() -> void
+*REMOVED*AiDotNet.SurvivalAnalysis.KaplanMeierEstimator<T>.KaplanMeierEstimator() -> void
+*REMOVED*AiDotNet.SurvivalAnalysis.LogNormalAFT<T>.LogNormalAFT(int maxIterations = 100, double tolerance = 1E-06) -> void
+*REMOVED*AiDotNet.SurvivalAnalysis.NelsonAalenEstimator<T>.NelsonAalenEstimator() -> void
+*REMOVED*AiDotNet.SurvivalAnalysis.WeibullAFT<T>.WeibullAFT(int maxIterations = 100, double tolerance = 1E-06) -> void
+AiDotNet.SurvivalAnalysis.CoxProportionalHazards<T>.CoxProportionalHazards(AiDotNet.Models.Options.CoxProportionalHazardsOptions? options = null) -> void
+AiDotNet.SurvivalAnalysis.KaplanMeierEstimator<T>.KaplanMeierEstimator(AiDotNet.Models.Options.KaplanMeierEstimatorOptions? options = null) -> void
+AiDotNet.SurvivalAnalysis.LogNormalAFT<T>.LogNormalAFT(AiDotNet.Models.Options.LogNormalAFTOptions? options = null) -> void
+AiDotNet.SurvivalAnalysis.NelsonAalenEstimator<T>.NelsonAalenEstimator(AiDotNet.Models.Options.NelsonAalenEstimatorOptions? options = null) -> void
+AiDotNet.SurvivalAnalysis.RandomSurvivalForest<T>.RandomSurvivalForest(AiDotNet.Models.Options.RandomSurvivalForestOptions? options = null) -> void
+AiDotNet.SurvivalAnalysis.WeibullAFT<T>.WeibullAFT(AiDotNet.Models.Options.WeibullAFTOptions? options = null) -> void
+AiDotNet.Enums.MetricType.ConcordanceIndex = 99 -> AiDotNet.Enums.MetricType
+AiDotNet.Enums.FitnessCalculatorType.ConcordanceIndex = 16 -> AiDotNet.Enums.FitnessCalculatorType
+AiDotNet.FitnessCalculators.ConcordanceIndexFitnessCalculator<T, TInput, TOutput>
+AiDotNet.FitnessCalculators.ConcordanceIndexFitnessCalculator<T, TInput, TOutput>.ConcordanceIndexFitnessCalculator(AiDotNet.Enums.DataSetType dataSetType = AiDotNet.Enums.DataSetType.Validation) -> void
+override AiDotNet.FitnessCalculators.ConcordanceIndexFitnessCalculator<T, TInput, TOutput>.GetFitnessScore(AiDotNet.Models.DataSetStats<T, TInput, TOutput>! dataSet) -> T
+AiDotNet.Statistics.SurvivalStats
+AiDotNet.Statistics.SurvivalStats.ConcordanceIndex.get -> double?
+AiDotNet.Models.DataSetStats<T, TInput, TOutput>.SurvivalStats.get -> AiDotNet.Statistics.SurvivalStats?
+AiDotNet.Models.Results.FoldResult<T, TInput, TOutput>.SurvivalStats.get -> AiDotNet.Statistics.SurvivalStats?
+AiDotNet.Models.Results.CrossValidationResult<T, TInput, TOutput>.ConcordanceIndexStats.get -> AiDotNet.Statistics.BasicStats<T>?
+AiDotNet.Statistics.ErrorStats<T>.IsApplicable.get -> bool
+AiDotNet.Statistics.PredictionStats<T>.IsApplicable.get -> bool
+override AiDotNet.SurvivalAnalysis.KaplanMeierEstimator<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+AiDotNet.Models.Options.DeepFactorOptions<T>.CellType.get -> AiDotNet.NeuralNetworks.Layers.RecurrentCellType
+AiDotNet.Models.Options.DeepFactorOptions<T>.CellType.set -> void
+AiDotNet.Models.Options.DeepFactorOptions<T>.ExponentialFixedEffect.get -> bool
+AiDotNet.Models.Options.DeepFactorOptions<T>.ExponentialFixedEffect.set -> void
+AiDotNet.Models.Options.DeepFactorOptions<T>.MaxGradientValue.get -> double
+AiDotNet.Models.Options.DeepFactorOptions<T>.MaxGradientValue.set -> void
+AiDotNet.Models.Options.DeepFactorOptions<T>.MinimumNoiseScale.get -> double
+AiDotNet.Models.Options.DeepFactorOptions<T>.MinimumNoiseScale.set -> void
+AiDotNet.Models.Options.DeepFactorOptions<T>.NumSeries.get -> int
+AiDotNet.Models.Options.DeepFactorOptions<T>.NumSeries.set -> void
+AiDotNet.Models.Options.DeepFactorOptions<T>.SeriesEmbeddingDimension.get -> int
+AiDotNet.Models.Options.DeepFactorOptions<T>.SeriesEmbeddingDimension.set -> void
+AiDotNet.Models.Options.DeepFactorOptions<T>.WeightDecay.get -> double
+AiDotNet.Models.Options.DeepFactorOptions<T>.WeightDecay.set -> void
+override AiDotNet.Finance.Forecasting.Neural.DeepFactor<T>.GetInputDomain(int[]? inputShape) -> AiDotNet.NeuralNetworks.Layers.LayerInputDomain
+override AiDotNet.Finance.Forecasting.Neural.DeepFactor<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultDeepFactorLayers(int numSeries = 1, int seriesEmbeddingDim = 10, int numFactors = 10, int factorHiddenDim = 50, int localHiddenDim = 5, int numFactorLayers = 1, int numLocalLayers = 1, AiDotNet.NeuralNetworks.Layers.RecurrentCellType cellType = AiDotNet.NeuralNetworks.Layers.RecurrentCellType.Lstm, double dropout = 0) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultDeepFactorLayers(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, int lookbackWindow = 168, int forecastHorizon = 24, int numFeatures = 1, int numFactors = 10, int factorHiddenDim = 64, int localHiddenDim = 32, int numFactorLayers = 2, int numLocalLayers = 1, double dropout = 0.1) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultDeepFactorLayers(int lookbackWindow = 168, int forecastHorizon = 24, int numFeatures = 1, int numFactors = 10, int factorHiddenDim = 64, int localHiddenDim = 32, int numFactorLayers = 2, int numLocalLayers = 1, double dropout = 0.1) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
