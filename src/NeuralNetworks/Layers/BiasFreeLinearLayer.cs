@@ -108,8 +108,9 @@ public sealed partial class BiasFreeLinearLayer<T> : LayerBase<T>, IShapeContrac
             // A restore or a weight-sharing copy may have installed the real tensor already; it must not be drawn over.
             if (!WeightsAlreadyAllocated(_weights, _inputSize, _outputSize))
             {
-                _weights = AllocateLazyWeight([_inputSize, _outputSize]);
-                InitializeLayerWeights(_weights, _inputSize, _outputSize);
+                var weights = AllocateLazyWeight([_inputSize, _outputSize]);
+                InitializeLayerWeights(weights, _inputSize, _outputSize);
+                _weights = weights;
             }
             RegisterTrainableParameter(_weights, PersistentTensorRole.Weights);
             _deferred = false;

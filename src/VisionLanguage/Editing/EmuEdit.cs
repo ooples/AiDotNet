@@ -197,10 +197,11 @@ public partial class EmuEdit<T> : LatentDiffusionModelBase<T>, IImageEditingVLM<
             RegisterParameterComponent(block);
         }
 
-        if (_guidance.TaskClassifier is { } classifier && _guidance.TaskEmbedding is { } embedding)
+        if (_guidance.TaskClassifier is not null && _guidance.TaskEmbedding is not null)
         {
-            RegisterParameterComponent(classifier);
-            RegisterParameterComponent(embedding);
+            // The original argument expressions are part of the persisted legacy component IDs.
+            RegisterParameterComponent(_guidance.TaskClassifier);
+            RegisterParameterComponent(_guidance.TaskEmbedding);
         }
     }
 

@@ -17,6 +17,7 @@ public partial class MGIE<T>
     /// instruction loss trains the language model to produce it; otherwise only the edit loss applies.
     /// </param>
     /// <returns>The total objective before the update.</returns>
+    /// <exception cref="InvalidOperationException">The language model training scope changed after construction.</exception>
     /// <remarks>
     /// <para>
     /// The objective is L_all = L_ins + 0.5 L_edit (Fu et al. 2024, Eq. 5). The MLLM reads the image, the instruction
@@ -40,6 +41,9 @@ public partial class MGIE<T>
         if (instructionTokenIds is null) throw new ArgumentNullException(nameof(instructionTokenIds));
         if (instructionTokenIds.Count == 0)
             throw new ArgumentException("An editing instruction needs at least one token.", nameof(instructionTokenIds));
+        if (_instructionEncoder.TrainableScope != _editOptions.TrainableLanguageModelScope)
+            throw new InvalidOperationException(
+                "TrainableLanguageModelScope is fixed when MGIE builds its encoder. Create a new model to change the scope.");
         var source = NormalizeImageLayout(sourceImage);
         var target = NormalizeImageLayout(editedImage);
         if (!source.Shape.ToArray().SequenceEqual(target.Shape.ToArray()))

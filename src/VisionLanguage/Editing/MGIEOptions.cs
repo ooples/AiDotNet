@@ -177,6 +177,8 @@ public class MGIEOptions<T> : DiffusionModelOptions<T>
     /// <remarks>
     /// <para>MGIE keeps the MLLM frozen except its word embeddings and LM head (Fu et al. 2024, Sec. 4), which is the
     /// default.</para>
+    /// <para>Set the scope before constructing the model. Changing it later would invalidate the
+    /// optimizer's parameter set, so TrainEdit rejects a change before performing any update.</para>
     /// <para><b>For Beginners:</b> the large language model mostly stays as it is; only the pieces that read and
     /// write tokens learn during editing training.</para>
     /// </remarks>

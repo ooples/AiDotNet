@@ -168,11 +168,11 @@ internal sealed class SmartEditNetwork<T>
                 // The empty prompt is the start token and then end tokens, with which CLIP also pads: two tokens suffice.
                 var states = new Tensor<T>(new[] { 1, inputSize });
                 states.AsWritableSpan().Slice(1).Fill(NumOps.One);
-                foreach (var layer in LayerHelper<T>.CreateDefaultCLIPTextLayers(2, inputSize, outputSize, 12, _heads))
-                {
-                    layer.SetTrainingMode(false);
-                    states = layer.Forward(states);
-                }
+                // CLIP ViT-L/14's causal text stack, sized to the query width (also for compact fixtures).
+                using var encoder = new ClipTextEncoderLayer<T>(2, inputSize, outputSize, 4 * outputSize,
+                    12, _heads, quickGelu: true, siglip: false, epsilon: 1e-5, attentionDropout: 0.0);
+                encoder.SetTrainingMode(false);
+                states = encoder.Forward(states);
                 states.Contiguous().AsSpan().CopyTo(weights.AsWritableSpan());
             }
             finally

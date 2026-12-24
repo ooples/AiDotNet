@@ -150,6 +150,20 @@ public sealed class MgieEditTrainingTests
     }
 
     [Fact]
+    public void TrainEdit_RejectsChangingTheLanguageScopeAfterConstruction()
+    {
+        var options = CreateOptions();
+        using var unet = new RecordingUnet();
+        using var vae = CreateVae();
+        using var model = new MGIE<float>(options: options, unet: unet, vae: vae, seed: 397525);
+        options.TrainableLanguageModelScope = LanguageModelTrainableScope.None;
+        var image = CreateImage();
+
+        var failure = Assert.Throws<InvalidOperationException>(() => model.TrainEdit(image, Instruction, image, Expressive));
+        Assert.Contains(nameof(options.TrainableLanguageModelScope), failure.Message);
+    }
+
+    [Fact]
     public void DefaultScope_TrainsOnlyTheWordEmbeddingsAndLmHeadOfTheMllm()
     {
         var options = CreateOptions();

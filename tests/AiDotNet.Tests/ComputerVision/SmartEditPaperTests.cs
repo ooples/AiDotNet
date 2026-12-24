@@ -181,6 +181,14 @@ public class SmartEditPaperTests
     }
 
     [Fact]
+    public void LargeModelHeader_OmitsUnrepresentableFlatDimensions()
+    {
+        Assert.Equal(new[] { int.MaxValue }, AiDotNet.Diffusion.DiffusionModelBase<double>.ParameterHeaderShape(int.MaxValue));
+        Assert.Empty(AiDotNet.Diffusion.DiffusionModelBase<double>.ParameterHeaderShape((long)int.MaxValue + 1));
+        Assert.Empty(AiDotNet.Diffusion.DiffusionModelBase<double>.ParameterHeaderShape(7_000_000_000L));
+    }
+
+    [Fact]
     public void SizesThatCannotWork_AreRefused()
     {
         static void Refuses(Action<SmartEditOptions<double>> change)
@@ -193,6 +201,9 @@ public class SmartEditPaperTests
         Refuses(o => o.VisionDim = 40);
         Refuses(o => o.NumHeads = 3);
         Refuses(o => o.ImageStd = new[] { 1.0, 0.0, 1.0 });
+        Refuses(o => o.ImageStd = new[] { 1.0, double.PositiveInfinity, 1.0 });
+        Refuses(o => o.ImageMean = new[] { 0.0, double.NaN, 0.0 });
+        Refuses(o => o.ImageMean = new[] { 0.0, 0.0, double.NegativeInfinity });
         Refuses(o => o.MaxGenerationLength = -1);
         Refuses(o => o.ConditionDropoutProbability = -0.01);
         Refuses(o => o.ConditionDropoutProbability = double.NaN);
