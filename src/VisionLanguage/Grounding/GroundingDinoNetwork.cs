@@ -63,7 +63,8 @@ internal sealed record GroundingDinoConfiguration
 internal sealed partial class GroundingDinoNetwork<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private Random _dropRandom = Tensors.Helpers.RandomHelper.CreateSeededRandom(29);
 
     internal sealed record Attention(DenseLayer<T> Query, DenseLayer<T> Key, DenseLayer<T> Value, DenseLayer<T> Output, int Heads);
@@ -84,7 +85,7 @@ internal sealed partial class GroundingDinoNetwork<T>
 
     public GroundingDinoNetwork(IEngine engine, List<LayerBase<T>> layers, GroundingDinoConfiguration configuration)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         Configuration = configuration;
         var c = configuration;
         if (c.Dim % c.EncoderHeads != 0 || c.Dim % c.DecoderHeads != 0 || c.Dim % (c.EncoderHeads / 2) != 0)

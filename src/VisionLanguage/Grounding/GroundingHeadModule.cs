@@ -55,11 +55,12 @@ internal abstract class GroundingHeadModule<T>
 
     protected GroundingHeadModule(IEngine engine, List<ILayer<T>> stream)
     {
-        Engine = engine ?? throw new ArgumentNullException(nameof(engine));
+        _constructionEngine = engine ?? throw new ArgumentNullException(nameof(engine));
         Stream = stream ?? throw new ArgumentNullException(nameof(stream));
     }
 
-    protected IEngine Engine { get; }
+    private readonly IEngine _constructionEngine;
+    protected IEngine Engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     /// <summary>The layers of the head, in creation order.</summary>
     public List<ILayer<T>> Stream { get; }

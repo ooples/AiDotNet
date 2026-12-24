@@ -84,12 +84,13 @@ internal sealed record RepViTConfiguration
 internal abstract class SamImageEncoder<T>
 {
     protected static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    protected readonly IEngine Engine;
+    private readonly IEngine _constructionEngine;
+    protected IEngine Engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly Func<LayerBase<T>, LayerBase<T>> _own;
 
     protected SamImageEncoder(IEngine engine, Func<LayerBase<T>, LayerBase<T>> own, SamConfiguration configuration)
     {
-        Engine = engine;
+        _constructionEngine = engine;
         _own = own;
         Configuration = configuration;
     }

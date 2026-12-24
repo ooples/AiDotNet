@@ -21,7 +21,8 @@ namespace AiDotNet.ComputerVision.Segmentation.Foundation;
 internal sealed class SamTraining<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly SamNetwork<T> _network;
     private readonly double _focalWeight, _diceWeight, _gamma, _alpha;
     private readonly SamPredictor<T>? _predictor;
@@ -32,7 +33,7 @@ internal sealed class SamTraining<T>
     public SamTraining(IEngine engine, SamNetwork<T> network, double focalWeight, double diceWeight, double gamma, double alpha,
         SamPredictor<T>? predictor = null)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _network = network;
         _predictor = predictor;
         _focalWeight = focalWeight;

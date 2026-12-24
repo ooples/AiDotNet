@@ -377,7 +377,8 @@ internal sealed class OMGSegNetwork<T>
     /// <summary>The fixed logit scale <c>exp(log(1 / 0.01))</c>.</summary>
     internal const double LogitScale = 100.0;
 
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly LayerNormalizationLayer<T> _poolNorm;
     private readonly DenseLayer<T> _poolProjection;
     private readonly DenseLayer<T> _class1;
@@ -387,7 +388,7 @@ internal sealed class OMGSegNetwork<T>
     public OMGSegNetwork(IEngine engine, List<LayerBase<T>> layers, Common.Mask2FormerNetworkConfiguration configuration, int textDim, Random random,
         Common.IMultiScaleBackbone<T>? suppliedBackbone = null)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         Image = new Common.Mask2FormerNetwork<T>(engine, layers, configuration, random, suppliedBackbone);
         if (Image.Backbone is Common.ConvNeXtMultiScaleBackbone<T> convNeXt) convNeXt.InitializeLayerScale(1e-6);
         int d = configuration.Dim;

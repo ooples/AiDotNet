@@ -407,7 +407,8 @@ internal sealed class OvSamImageEncoder<T> : SamImageEncoder<T>
 internal sealed class OvSamNetwork<T> : ILayerAliasOwner<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     /// <inheritdoc />
     public void RebindLayerAliases(IReadOnlyList<AiDotNet.Interfaces.ILayer<T>> previousLayers, IReadOnlyList<AiDotNet.Interfaces.ILayer<T>> replacementLayers)
@@ -420,7 +421,7 @@ internal sealed class OvSamNetwork<T> : ILayerAliasOwner<T>
         if (configuration is null) throw new ArgumentNullException(nameof(configuration));
         if (configuration.Encoder != SamEncoderKind.OvSamClip || configuration.IouPrediction || configuration.MultimaskOutputs != 0)
             throw new ArgumentException("OVSAM's network is the OVSAM encoder with a single-mask, label-token decoder.", nameof(configuration));
-        _engine = engine;
+        _constructionEngine = engine;
         Sam = new SamNetwork<T>(engine, layers, configuration);
         Encoder = (OvSamImageEncoder<T>)Sam.ImageEncoder;
         var o = configuration.OvSam;

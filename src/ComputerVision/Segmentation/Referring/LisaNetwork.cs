@@ -60,7 +60,8 @@ internal sealed class LisaNetwork<T> : ILayerAliasOwner<T>
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
     private static readonly double[] ClipMean = { 0.48145466, 0.4578275, 0.40821073 };
     private static readonly double[] ClipStd = { 0.26862954, 0.26130258, 0.27577711 };
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly List<(DenseLayer<T> Layer, int Inputs, int Outputs)> _linears = new();
 
     public LisaNetwork(IEngine engine, List<LayerBase<T>> layers, LisaConfiguration configuration)
@@ -70,7 +71,7 @@ internal sealed class LisaNetwork<T> : ILayerAliasOwner<T>
         if (c.ProjectorDepth is < 1 or > 2) throw new ArgumentException("mm_projector is linear (1) or mlp2x_gelu (2).", nameof(configuration));
         if (c.Clip.Layers + 1 < -c.SelectLayer) throw new ArgumentException("The CLIP tower is too shallow for the hidden state LLaVA reads.", nameof(configuration));
         if (c.Llm.VocabSize < 260) throw new ArgumentException("The vocabulary must hold LLaMA's specials, its 256 byte pieces and [SEG].", nameof(configuration));
-        _engine = engine;
+        _constructionEngine = engine;
         Configuration = c;
         DenseLayer<T> Linear(List<LayerBase<T>> group, int inputs, int outputs)
         {

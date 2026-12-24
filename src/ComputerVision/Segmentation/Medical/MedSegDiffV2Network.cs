@@ -81,7 +81,8 @@ internal sealed record MedSegDiffV2Configuration
 internal sealed class MedSegDiffV2Network<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly List<(LayerBase<T> Layer, string Weight, string? Bias, int[] Shape, InitKind Kind)> _parameters = new();
 
     private enum InitKind
@@ -122,7 +123,7 @@ internal sealed class MedSegDiffV2Network<T>
         if (c.ResBlocks <= 0) throw new ArgumentException("Each level needs at least one residual block.", nameof(configuration));
         if (c.Heads <= 0) throw new ArgumentException("The attention needs at least one head.", nameof(configuration));
         if (c.Dropout < 0 || c.Dropout >= 1) throw new ArgumentException("The dropout must be in [0, 1).", nameof(configuration));
-        _engine = engine;
+        _constructionEngine = engine;
         Configuration = c;
         Layers = layers;
 

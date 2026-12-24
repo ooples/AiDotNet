@@ -10,13 +10,14 @@ namespace AiDotNet.VisionLanguage.Grounding;
 internal sealed class GroundingDinoDetector<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     public GroundingDinoDetector(IEngine engine, List<LayerBase<T>> layers, GroundingDINOOptions options, int seed)
     {
         if (options.VocabSize < 30522)
             throw new ArgumentException("Grounding DINO reads BERT-base-uncased token ids; VocabSize must be at least 30522.", nameof(options));
-        _engine = engine;
+        _constructionEngine = engine;
         Options = options;
         Network = new GroundingDinoNetwork<T>(engine, layers, Configuration(options));
         Network.InitializeLikeReference(Tensors.Helpers.RandomHelper.CreateSeededRandom(seed));

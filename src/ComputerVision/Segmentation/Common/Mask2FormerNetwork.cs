@@ -419,7 +419,8 @@ internal sealed class ResNetMultiScaleBackbone<T> : IMultiScaleBackbone<T>
 /// </summary>
 internal sealed class SwinMultiScaleBackbone<T> : IMultiScaleBackbone<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly SwinPatchEmbeddingLayer<T> _patchEmbed;
     private readonly List<List<SwinTransformerBlockLayer<T>>> _stages = new();
     private readonly List<SwinPatchMergingLayer<T>> _merges = new();
@@ -428,7 +429,7 @@ internal sealed class SwinMultiScaleBackbone<T> : IMultiScaleBackbone<T>
 
     public SwinMultiScaleBackbone(IEngine engine, List<LayerBase<T>> layers, MultiScaleBackboneConfiguration c)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         Channels = c.Channels;
         TLayer Own<TLayer>(TLayer layer) where TLayer : LayerBase<T>
         {
@@ -490,7 +491,8 @@ internal sealed class ConvNeXtMultiScaleBackbone<T> : IMultiScaleBackbone<T>
     private sealed record Block(ConvolutionalLayer<T> Depthwise, LayerNormalizationLayer<T> Norm, DenseLayer<T> Expand,
         DenseLayer<T> Project, DenseLayer<T> Scale);
 
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly ConvolutionalLayer<T> _stem;
     private readonly LayerNormalizationLayer<T> _stemNorm;
     private readonly List<(LayerNormalizationLayer<T> Norm, ConvolutionalLayer<T> Conv)?> _downsamples = new();
@@ -498,7 +500,7 @@ internal sealed class ConvNeXtMultiScaleBackbone<T> : IMultiScaleBackbone<T>
 
     public ConvNeXtMultiScaleBackbone(IEngine engine, List<LayerBase<T>> layers, MultiScaleBackboneConfiguration c)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         Channels = c.Channels;
         TLayer Own<TLayer>(TLayer layer) where TLayer : LayerBase<T>
         {
@@ -587,7 +589,8 @@ internal sealed class DiNATMultiScaleBackbone<T> : IMultiScaleBackbone<T>
     internal sealed record Block(LayerNormalizationLayer<T> Norm1, NeighborhoodAttention2D<T> Attention, LayerNormalizationLayer<T> Norm2,
         DenseLayer<T> Fc1, DenseLayer<T> Fc2, BiasFreeLinearLayer<T>? Gamma1, BiasFreeLinearLayer<T>? Gamma2, double DropPath);
 
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly Random _random;
     private readonly ConvolutionalLayer<T> _tokenizer1;
     private readonly ConvolutionalLayer<T> _tokenizer2;
@@ -599,7 +602,7 @@ internal sealed class DiNATMultiScaleBackbone<T> : IMultiScaleBackbone<T>
 
     public DiNATMultiScaleBackbone(IEngine engine, List<LayerBase<T>> layers, MultiScaleBackboneConfiguration c, Random random)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _random = random;
         _c = c;
         Channels = c.Channels;
@@ -879,7 +882,8 @@ internal sealed record Mask2FormerNetworkConfiguration
 /// </summary>
 internal sealed class MSDeformAttnPixelDecoder<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly Mask2FormerNetworkConfiguration _c;
     private readonly ConvolutionalLayer<T>[] _inputProjections;
     private readonly GroupNormalizationLayer<T>[] _inputNorms;
@@ -892,7 +896,7 @@ internal sealed class MSDeformAttnPixelDecoder<T>
 
     public MSDeformAttnPixelDecoder(IEngine engine, List<LayerBase<T>> layers, IReadOnlyList<int> inputChannels, Mask2FormerNetworkConfiguration c)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _c = c;
         int d = c.Dim;
         _inputProjections = new ConvolutionalLayer<T>[c.EncoderLevels];
@@ -1035,7 +1039,8 @@ internal sealed class MSDeformAttnPixelDecoder<T>
 /// </summary>
 internal sealed class Mask2FormerNetwork<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly List<ILayer<T>> _decoderLayers;
 
     public Mask2FormerNetwork(IEngine engine, List<LayerBase<T>> layers, Mask2FormerNetworkConfiguration configuration, Random random,
@@ -1056,7 +1061,7 @@ internal sealed class Mask2FormerNetwork<T>
     public Mask2FormerNetwork(IEngine engine, List<LayerBase<T>> layers, Mask2FormerNetworkConfiguration configuration, IMultiScaleBackbone<T> backbone,
         Random? trainingRandom = null)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         TrainingRandom = trainingRandom;
         Configuration = configuration;
         if (configuration.Dim % configuration.Heads != 0 || configuration.Dim % configuration.EncoderHeads != 0)
