@@ -226,12 +226,16 @@ public partial class PlaygroundV3Model<T> : LatentDiffusionModelBase<T>
     #region Generation Methods
 
     /// <inheritdoc />
+    /// <remarks>No published source was found for this number.</remarks>
+    protected override int PublishedInferenceSteps => PG3_DEFAULT_STEPS;
+
+    /// <inheritdoc />
     public override Tensor<T> GenerateFromText(
         string prompt,
         string? negativePrompt = null,
         int width = DefaultWidth,
         int height = DefaultHeight,
-        int numInferenceSteps = PG3_DEFAULT_STEPS,
+        int? numInferenceSteps = null,
         double? guidanceScale = null,
         int? seed = null)
     {
@@ -253,7 +257,7 @@ public partial class PlaygroundV3Model<T> : LatentDiffusionModelBase<T>
         string prompt,
         string? negativePrompt = null,
         double strength = 0.75,
-        int numInferenceSteps = PG3_DEFAULT_STEPS,
+        int? numInferenceSteps = null,
         double? guidanceScale = null,
         int? seed = null)
     {
