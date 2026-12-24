@@ -32056,6 +32056,7 @@ AiDotNet.Clustering.Options.ClusterPredictionRule
 AiDotNet.Clustering.Options.ClusterPredictionRule.RepresentativePoints = 0 -> AiDotNet.Clustering.Options.ClusterPredictionRule
 AiDotNet.Clustering.Options.ClusterPredictionRule.NearestCenter = 1 -> AiDotNet.Clustering.Options.ClusterPredictionRule
 AiDotNet.Clustering.Options.ClusterPredictionRule.NearestTrainingRow = 2 -> AiDotNet.Clustering.Options.ClusterPredictionRule
+AiDotNet.Clustering.Options.ClusterPredictionRule.ModelPoints = 3 -> AiDotNet.Clustering.Options.ClusterPredictionRule
 AiDotNet.Models.Options.ModelSaveOptions.MaxRowsForDynamicTimeWarping.get -> int
 AiDotNet.Models.Options.ModelSaveOptions.MaxRowsForDynamicTimeWarping.set -> void
 *REMOVED*AiDotNet.Clustering.Options.HierarchicalOptions<T>.ComputeDistances.get -> bool
@@ -32167,6 +32168,10 @@ override AiDotNet.Clustering.Probabilistic.GaussianMixtureBase<T>.RegisterGenera
 override AiDotNet.Clustering.Probabilistic.GaussianMixtureBase<T>.Train(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> void
 AiDotNet.Clustering.Probabilistic.GaussianMixtureBase<T>
 AiDotNet.Clustering.Options.GaussianMixtureOptions<T>
+AiDotNet.Clustering.Options.GaussianMixtureOptions<T>.GaussianMixtureOptions() -> void
+AiDotNet.Clustering.Probabilistic.GaussianMixtureBase<T>.GaussianMixtureBase(AiDotNet.Clustering.Options.GaussianMixtureOptions<T>! options) -> void
+override AiDotNet.Clustering.Partitioning.KMeans<T>.OnParametersRestored() -> void
+override AiDotNet.Clustering.Partitioning.MiniBatchKMeans<T>.OnParametersRestored() -> void
 override AiDotNet.Clustering.Probabilistic.GaussianMixtureModel<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 AiDotNet.Clustering.Options.BayesianGMMOptions<T>
 AiDotNet.Clustering.Options.BayesianGMMOptions<T>.BayesianGMMOptions() -> void
@@ -32198,8 +32203,6 @@ override AiDotNet.Clustering.Probabilistic.BayesianGaussianMixtureModel<T>.WithP
 override AiDotNet.Clustering.Probabilistic.BayesianGaussianMixtureModel<T>.RegisterGeneratedParameterComponents(AiDotNet.Models.Parameters.ParameterComponentRegistry<T>! registry) -> void
 override AiDotNet.Clustering.Probabilistic.BayesianGaussianMixtureModel<T>.RegisterGeneratedState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 override AiDotNet.Clustering.Hierarchical.AgglomerativeClustering<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
-override AiDotNet.Clustering.Partitioning.AffinityPropagation<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
-override AiDotNet.Clustering.Partitioning.FuzzyCMeans<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 override AiDotNet.Clustering.Spectral.SpectralClustering<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 AiDotNet.Clustering.Options.HierarchicalOptions<T>.ConnectivityPairs.get -> System.Collections.Generic.IReadOnlyList<(int Row1, int Row2)>?
 AiDotNet.Clustering.Options.HierarchicalOptions<T>.ConnectivityPairs.set -> void
@@ -32272,6 +32275,13 @@ AiDotNet.Clustering.Options.DenclueOptions<T>.MaxIterations.get -> int
 AiDotNet.Clustering.Options.DenclueOptions<T>.MaxIterations.set -> void
 AiDotNet.Clustering.Options.DenclueOptions<T>.ConnectAttractors.get -> bool
 AiDotNet.Clustering.Options.DenclueOptions<T>.ConnectAttractors.set -> void
+*REMOVED*AiDotNet.Clustering.Options.DenclueOptions<T>.Bandwidth.get -> double
+AiDotNet.Clustering.Options.DenclueOptions<T>.Bandwidth.get -> double?
+*REMOVED*AiDotNet.Clustering.Options.DenclueOptions<T>.MinDensity.get -> double
+AiDotNet.Clustering.Options.DenclueOptions<T>.MinDensity.get -> double?
+*REMOVED*AiDotNet.Clustering.Options.DenclueOptions<T>.AttractorMergeThreshold.get -> double
+AiDotNet.Clustering.Options.DenclueOptions<T>.AttractorMergeThreshold.get -> double?
+AiDotNet.Clustering.Density.Denclue<T>.FittedBandwidth.get -> double
 AiDotNet.Clustering.Options.KMedoidsAlgorithm.FasterPAM = 3 -> AiDotNet.Clustering.Options.KMedoidsAlgorithm
 AiDotNet.Clustering.Options.KMedoidsOptions<T>.InitialMedoids.get -> int[]?
 AiDotNet.Clustering.Options.KMedoidsOptions<T>.InitialMedoids.set -> void

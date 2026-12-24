@@ -36,7 +36,9 @@ public abstract partial class GaussianMixtureBase<T> : ClusteringBase<T>
     [Scratch]
     private Random? _sampler;
 
-    private protected GaussianMixtureBase(GaussianMixtureOptions<T> options)
+    /// <summary>Initializes the mixture.</summary>
+    /// <param name="options">The options.</param>
+    protected GaussianMixtureBase(GaussianMixtureOptions<T> options)
         : base(options)
     {
         _options = options;

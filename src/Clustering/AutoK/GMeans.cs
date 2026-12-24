@@ -5,6 +5,7 @@ using AiDotNet.Clustering.Interfaces;
 using AiDotNet.Clustering.Options;
 using AiDotNet.Clustering.Partitioning;
 using AiDotNet.Enums;
+using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
 using AiDotNet.Tensors.Helpers;
 
@@ -177,26 +178,15 @@ public partial class GMeans<T> : ClusteringBase<T>
 
         // The start of the paper: the mean plus and minus the first principal component times sqrt(2 * variance / pi). The
         // component points to the side where its largest entry is positive, so the numbers of the clusters do not vary.
-        int largest = 0;
-        for (int c = 1; c < d; c++)
-        {
-            if (Math.Abs(directions[0, c]) > Math.Abs(directions[0, largest])) largest = c;
-        }
-
-        double offset = Math.Sqrt(2 * variance / Math.PI) * (directions[0, largest] < 0 ? -1 : 1);
-        var start = new Matrix<double>(2, d);
-        for (int c = 0; c < d; c++)
-        {
-            start[0, c] = mean[c] - offset * directions[0, c];
-            start[1, c] = mean[c] + offset * directions[0, c];
-        }
+        var direction = directions.ToArray().Take(d).ToArray();
+        double largest = direction.Aggregate((best, value) => Math.Abs(value) > Math.Abs(best) ? value : best);
+        double offset = Math.Sqrt(2 * variance / Math.PI) * (largest < 0 ? -1 : 1);
+        var middle = HostDoubles.Of(mean);
+        var start = HostDoubles.ToMatrix<double>(
+            middle.Zip(direction, (m, v) => m - offset * v).Concat(middle.Zip(direction, (m, v) => m + offset * v)).ToArray(), 2, d);
 
         var centers = Centers(Cluster(rows, 2, start, seed));
-        var projected = new double[n];
-        for (int row = 0; row < n; row++)
-        {
-            for (int c = 0; c < d; c++) projected[row] += rows[row, c] * (centers[0, c] - centers[1, c]);
-        }
+        var projected = HostDoubles.Of(rows.Multiply(centers.GetRow(0).Subtract(centers.GetRow(1))));
 
         return AndersonDarling(projected) > CriticalValue(_options.SignificanceLevel) ? centers : null;
     }

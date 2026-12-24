@@ -77,7 +77,8 @@ public class FuzzyCMeansReferenceTests
         Assert.Equal(model.PredictMembership(other).ToArray(), clone.PredictMembership(other).ToArray());
         Assert.Equal(model.Predict(other).ToArray(), loaded.Predict(other).ToArray());
         Assert.Equal(model.PartitionCoefficient, loaded.PartitionCoefficient);
-        Assert.Equal(0, loaded.MembershipMatrix.Rows); // the rows can be worked out from their memberships
+        // The rows can be worked out from their memberships, so the file leaves those out and reading them says so.
+        Assert.Contains("SaveTrainingRows", Assert.Throws<InvalidOperationException>(() => loaded.MembershipMatrix).Message);
     }
 
     [Fact(Timeout = 120000)]

@@ -134,7 +134,8 @@ public class ClusteringPredictReferenceTests
     public async Task CURE_Predict_AssignsByNearestRepresentative()
     {
         await Task.Yield();
-        var model = new CURE<double>(new CUREOptions<double> { NumClusters = 3, NumRepresentatives = 5, ShrinkFactor = 0.3, RemoveOutliers = false });
+        var model = new CURE<double>(new CUREOptions<double> { NumClusters = 3, NumRepresentatives = 5, ShrinkFactor = 0.3, RemoveOutliers = false,
+            PredictionRule = ClusterPredictionRule.ModelPoints });
         AssertPredictMatchesReference("CURE.Predict", model);
     }
 

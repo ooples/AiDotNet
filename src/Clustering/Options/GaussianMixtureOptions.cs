@@ -13,7 +13,8 @@ namespace AiDotNet.Clustering.Options;
 /// </remarks>
 public abstract class GaussianMixtureOptions<T> : IterativeClusteringOptions<T>
 {
-    private protected GaussianMixtureOptions()
+    /// <summary>Initializes the options with scikit-learn's defaults.</summary>
+    protected GaussianMixtureOptions()
     {
         MaxIterations = 100;
         Tolerance = 1e-3;
