@@ -27973,42 +27973,58 @@ public static partial class LayerHelper<T>
         }
     }
 
-    /// <summary>
-    /// Creates layers for the Vision Transformer (ViT) architecture.
-    /// Architecture from "An Image is Worth 16x16 Words" (Dosovitskiy et al., 2020).
-    /// </summary>
+    /// <summary>Creates the layers of the Vision Transformer (Dosovitskiy et al. 2021): the patch embedding, the encoder and
+    /// the head. The network adds the class token and the positions after the first layer.</summary>
+    /// <param name="options">The network's settings; null for ViT-Base.</param>
+    /// <param name="channels">The images' channels.</param>
+    /// <param name="patchSize">The height and width of a patch.</param>
+    /// <param name="numClasses">The number of classes.</param>
+    /// <returns>The layers; the last one gives the logits.</returns>
+    /// <remarks>Without <c>WeightsFile</c> the layers start as torchvision's do: the patches N(0, 1 / fan-in), the attention
+    /// and the feed-forward layers uniform (Glorot), the final layer 0.</remarks>
     public static IEnumerable<ILayer<T>> CreateVisionTransformerLayers(
-        int imageHeight = 224,
-        int imageWidth = 224,
+        NeuralNetworks.Options.VisionTransformerOptions? options = null,
         int channels = 3,
         int patchSize = 16,
-        int hiddenDim = 768,
-        int numLayers = 12,
-        int numHeads = 12,
-        int mlpDim = 3072,
         int numClasses = 1000)
     {
-        // Patch embedding layer
-        yield return new PatchEmbeddingLayer<T>(patchSize, hiddenDim);
+        options ??= new NeuralNetworks.Options.VisionTransformerOptions();
+        options.Validate();
+        int width = options.HiddenDim, seed = options.Seed ?? 42;
+        bool random = options.WeightsFile is null;
+        Random Next() => RandomHelper.CreateSeededRandom(unchecked(seed++));
+        IInitializationStrategy<T> Normal(double fanIn) => random
+            ? new NormalInitializationStrategy<T>(Next(), 0, Math.Sqrt(1 / fanIn))
+            : new ZeroInitializationStrategy<T>();
+        IInitializationStrategy<T> Start(bool attention) => random
+            ? new VisionTransformerInitializationStrategy<T>(Next(), attention)
+            : new ZeroInitializationStrategy<T>();
 
-        // Transformer encoder (paper eqs. 2-3): pre-LN blocks, z' = MSA(LN(z)) + z, z = MLP(LN(z')) + z, with a GELU
-        // MLP. TransformerEncoderLayer is the post-LN ordering, which the paper does not use and which left this
-        // ViT far behind the reference at equal steps.
-        for (int i = 0; i < numLayers; i++)
+        yield return new PatchEmbeddingLayer<T>(patchSize, width, activationFunction: null,
+            initializationStrategy: Normal((double)channels * patchSize * patchSize));
+        // Runs after the class token and the positions are added.
+        if (options.DropoutRate > 0) yield return new DropoutLayer<T>(options.DropoutRate);
+
+        // Eqs. 2-3: z' = MSA(LN(z)) + z, then z = MLP(LN(z')) + z.
+        for (int i = 0; i < options.NumLayers; i++)
         {
-            yield return new TransformerEncoderBlock<T>(hiddenDim, numHeads, mlpDim,
-                ffnActivation: new GELUActivation<T>(), normPlacement: TransformerNormPlacement.PreNorm);
+            var block = new TransformerEncoderBlock<T>(width, options.NumHeads, options.MlpDim, options.DropoutRate,
+                new ExactGELUActivation<T>(), TransformerNormPlacement.PreNorm, options.LayerNormEpsilon, options.DropoutRate);
+            // A bias of the keys adds the same number to every score of a query and cancels in the softmax.
+            ((MultiHeadAttentionLayer<T>)block.AttentionLayer)
+                .ConfigureProjectionBiases(query: true, value: true)
+                .ConfigureAttentionDropout(options.AttentionDropoutRate)
+                .InitializationStrategy = Start(attention: true);
+            block.FfnUpLayer.InitializationStrategy = Start(attention: false);
+            block.FfnDownLayer.InitializationStrategy = Start(attention: false);
+            yield return block;
         }
 
-        // y = LN(z_L^0) (paper eq. 4): the final LayerNorm before the head. Applied to every token; the CLS slice
-        // that follows reads the same normalized z_L^0.
-        yield return new LayerNormalizationLayer<T>(hiddenDim);
-
-        // Classification head: a linear layer emitting logits (the paper's MLP head at fine-tuning). The softmax
-        // belongs to the loss during training and to Predict at inference; a softmax here made a logits loss train
-        // on probabilities, and ViT never left chance.
-        yield return new DenseLayer<T>(numClasses,
-            (IActivationFunction<T>)new IdentityActivation<T>());
+        // Eq. 4: y = LN(z_L^0), then the head, which has a hidden layer only when a representation size is set.
+        yield return new LayerNormalizationLayer<T>(width, options.LayerNormEpsilon);
+        if (options.RepresentationSize is { } representation)
+            yield return new DenseLayer<T>(representation, (IActivationFunction<T>)new TanhActivation<T>(), Normal(width));
+        yield return new DenseLayer<T>(numClasses, (IActivationFunction<T>)new IdentityActivation<T>(), new ZeroInitializationStrategy<T>());
     }
 
     /// <summary>

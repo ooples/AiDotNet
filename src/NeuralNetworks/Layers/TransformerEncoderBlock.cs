@@ -74,6 +74,7 @@ public partial class TransformerEncoderBlock<T> : LayerBase<T>, IShapeContract
     private readonly double _dropoutRate;
     private readonly TransformerNormPlacement _normPlacement;
     private readonly double _layerNormEpsilon;
+    private readonly double _ffnDropoutRate;
     // The FFN inner activation, retained so it round-trips through serialization
     // (the FFN Dense layer is reconstructed from the block's metadata, not its own).
     private readonly IActivationFunction<T> _ffnActivation;
@@ -97,6 +98,7 @@ public partial class TransformerEncoderBlock<T> : LayerBase<T>, IShapeContract
     private readonly LayerNormalizationLayer<T> _norm2;
     private readonly DropoutLayer<T>? _attnDropout;
     private readonly DropoutLayer<T>? _ffnDropout;
+    private readonly DropoutLayer<T>? _ffnInnerDropout;
 
     /// <inheritdoc />
     public override bool SupportsTraining => true;
@@ -114,14 +116,19 @@ public partial class TransformerEncoderBlock<T> : LayerBase<T>, IShapeContract
     /// the residual sum. A paper's block must use the paper's placement: the two compute different functions.</param>
     /// <param name="layerNormEpsilon">The LayerNorms' variance epsilon: BERT uses 1e-12 (the released
     /// <c>layer_norm_eps</c>), and a checkpoint reproduces only with its own value.</param>
+    /// <param name="ffnDropoutRate">Dropout probability after the feed-forward inner activation (torch's
+    /// <c>TransformerEncoderLayer</c> and the Vision Transformer drop there too). 0 disables it.</param>
     public TransformerEncoderBlock(int hiddenSize, int numHeads, int ffnDim, double dropoutRate = 0.0,
         IActivationFunction<T>? ffnActivation = null,
         TransformerNormPlacement normPlacement = TransformerNormPlacement.PreNorm,
-        double layerNormEpsilon = NumericalStabilityHelper.LargeEpsilon)
+        double layerNormEpsilon = NumericalStabilityHelper.LargeEpsilon,
+        double ffnDropoutRate = 0.0)
         : base(new[] { hiddenSize }, new[] { hiddenSize })
     {
         if (!(layerNormEpsilon > 0) || double.IsInfinity(layerNormEpsilon))
             throw new ArgumentOutOfRangeException(nameof(layerNormEpsilon), "Must be positive and finite.");
+        if (!(ffnDropoutRate >= 0 && ffnDropoutRate < 1))
+            throw new ArgumentOutOfRangeException(nameof(ffnDropoutRate), "Must be at least 0 and below 1.");
         if (hiddenSize <= 0)
             throw new ArgumentOutOfRangeException(nameof(hiddenSize));
         if (numHeads <= 0)
@@ -139,6 +146,7 @@ public partial class TransformerEncoderBlock<T> : LayerBase<T>, IShapeContract
         _dropoutRate = dropoutRate;
         _normPlacement = normPlacement;
         _layerNormEpsilon = layerNormEpsilon;
+        _ffnDropoutRate = ffnDropoutRate;
 
         _attention = new MultiHeadAttentionLayer<T>(numHeads, hiddenSize / numHeads, activationFunction: new IdentityActivation<T>());
         // Size the norms eagerly (their featureSize is known = hiddenSize) so they are
@@ -155,6 +163,7 @@ public partial class TransformerEncoderBlock<T> : LayerBase<T>, IShapeContract
             _attnDropout = new DropoutLayer<T>(dropoutRate);
             _ffnDropout = new DropoutLayer<T>(dropoutRate);
         }
+        if (ffnDropoutRate > 0) _ffnInnerDropout = new DropoutLayer<T>(ffnDropoutRate);
 
         // Register every sublayer so the gradient tape (TapeTrainingStep.CollectParameters)
         // recursively discovers their trainable tensors. Without this every weight inside
@@ -166,6 +175,7 @@ public partial class TransformerEncoderBlock<T> : LayerBase<T>, IShapeContract
         RegisterSubLayer(_norm2);
         if (_attnDropout is not null) RegisterSubLayer(_attnDropout);
         if (_ffnDropout is not null) RegisterSubLayer(_ffnDropout);
+        if (_ffnInnerDropout is not null) RegisterSubLayer(_ffnInnerDropout);
     }
 
     /// <summary>
@@ -252,6 +262,8 @@ public partial class TransformerEncoderBlock<T> : LayerBase<T>, IShapeContract
     public TransformerNormPlacement NormPlacement => _normPlacement;
     /// <summary>The LayerNorms' variance epsilon.</summary>
     public double LayerNormEpsilon => _layerNormEpsilon;
+    /// <summary>Dropout probability after the feed-forward inner activation.</summary>
+    public double FfnDropoutRate => _ffnDropoutRate;
 
     /// <summary>
     /// Forward pass. All shape ops route through <see cref="LayerBase{T}.Engine"/> and every
@@ -305,6 +317,7 @@ public partial class TransformerEncoderBlock<T> : LayerBase<T>, IShapeContract
         var normed2 = postNorm ? afterAttn : _norm2.Forward(afterAttn);
         var normed2Flat = Engine.Reshape(normed2, new[] { flatN, featureDim });
         var ffnUpOut = _ffnUp.Forward(normed2Flat);
+        if (_ffnInnerDropout is not null) ffnUpOut = _ffnInnerDropout.Forward(ffnUpOut);
         var ffnDownOut = _ffnDown.Forward(ffnUpOut);
         var ffnReshaped = Engine.Reshape(ffnDownOut, afterAttn._shape);
         if (_ffnDropout is not null) ffnReshaped = _ffnDropout.Forward(ffnReshaped);
@@ -318,7 +331,7 @@ public partial class TransformerEncoderBlock<T> : LayerBase<T>, IShapeContract
     /// keep more, so it counts as keeping a result.
     /// </summary>
     protected internal override bool KeepsResultsBetweenCalls =>
-        GetType() != typeof(TransformerEncoderBlock<T>) || new LayerBase<T>?[] { _attention, _norm1, _ffnUp, _ffnDown, _norm2, _attnDropout, _ffnDropout }
+        GetType() != typeof(TransformerEncoderBlock<T>) || new LayerBase<T>?[] { _attention, _norm1, _ffnUp, _ffnDown, _norm2, _attnDropout, _ffnDropout, _ffnInnerDropout }
             .Any(layer => layer is not null && layer.KeepsResultsBetweenCalls);
 
     /// <inheritdoc/>
@@ -332,6 +345,7 @@ public partial class TransformerEncoderBlock<T> : LayerBase<T>, IShapeContract
         _norm2.SetTrainingMode(isTraining);
         _attnDropout?.SetTrainingMode(isTraining);
         _ffnDropout?.SetTrainingMode(isTraining);
+        _ffnInnerDropout?.SetTrainingMode(isTraining);
     }
 
     private static void SetSubParams(LayerBase<T> layer, Vector<T> source, ref int offset)
@@ -374,6 +388,7 @@ public partial class TransformerEncoderBlock<T> : LayerBase<T>, IShapeContract
         _norm2.ResetState();
         _attnDropout?.ResetState();
         _ffnDropout?.ResetState();
+        _ffnInnerDropout?.ResetState();
     }
 
     /// <summary>
@@ -389,6 +404,7 @@ public partial class TransformerEncoderBlock<T> : LayerBase<T>, IShapeContract
         metadata["NumHeads"] = _numHeads.ToString(System.Globalization.CultureInfo.InvariantCulture);
         metadata["FfnDim"] = _ffnDim.ToString(System.Globalization.CultureInfo.InvariantCulture);
         metadata["DropoutRate"] = _dropoutRate.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        metadata["FfnDropoutRate"] = _ffnDropoutRate.ToString("R", System.Globalization.CultureInfo.InvariantCulture);
         metadata["NormPlacement"] = _normPlacement.ToString();
         metadata["LayerNormEpsilon"] = _layerNormEpsilon.ToString("R", System.Globalization.CultureInfo.InvariantCulture);
         // Persist the FFN inner activation so the deserialized block rebuilds the

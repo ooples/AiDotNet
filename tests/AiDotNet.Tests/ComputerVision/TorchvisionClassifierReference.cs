@@ -32,7 +32,7 @@ internal static class TorchvisionClassifierReference
             inputHeight: size, inputWidth: size, inputDepth: 3, outputSize: classes);
 
     // The generator's uniform().
-    private static double Uniform(uint seed, long index)
+    internal static double Uniform(uint seed, long index)
     {
         uint h = unchecked((uint)index * 2654435761u + seed);
         h = unchecked((h ^ (h >> 15)) * 2246822519u);
@@ -41,7 +41,7 @@ internal static class TorchvisionClassifierReference
         return h / 2147483648.0 - 1.0;
     }
 
-    private static uint Seed(string name) => name.Aggregate(2166136261u, (seed, c) => unchecked((seed ^ c) * 16777619u));
+    internal static uint Seed(string name) => name.Aggregate(2166136261u, (seed, c) => unchecked((seed ^ c) * 16777619u));
 
     // The generator's values().
     internal static void Fill(string name, int[] shape, long offset, Span<double> values)
@@ -99,7 +99,7 @@ internal static class TorchvisionClassifierReference
     /// <param name="build">Builds the network with its default optimizer and loss, and no dropout.</param>
     /// <param name="name">The fixture's case.</param>
     /// <param name="smoothing">The label smoothing of the default recipe.</param>
-    internal static void Matches(Func<ConvolutionalClassifierBase<double>> build, string name, double smoothing = 0.1)
+    internal static void Matches(Func<ImageClassifierNetworkBase<double>> build, string name, double smoothing = 0.1)
     {
         var expected = Load().GetProperty("cases").GetProperty(name);
         var images = Images();
@@ -110,7 +110,7 @@ internal static class TorchvisionClassifierReference
         Close(expected.GetProperty("logits"), net.Predict(images), 1e-9, "logits");
 
         net.SetTrainingMode(true);
-        var parameters = AiDotNet.Training.TapeTrainingStep<double>.CollectParameters(net.Layers);
+        var parameters = net.CollectModelTrainableTensors();
         Dictionary<Tensor<double>, Tensor<double>> gradients;
         using (var tape = new GradientTape<double>())
         {
@@ -150,18 +150,18 @@ internal static class TorchvisionClassifierReference
             "loss after one step of the published recipe");
     }
 
-    private static double TrainingLoss(ConvolutionalClassifierBase<double> net, Tensor<double> images, Tensor<double> targets, double smoothing)
+    private static double TrainingLoss(ImageClassifierNetworkBase<double> net, Tensor<double> images, Tensor<double> targets, double smoothing)
     {
         foreach (var layer in net.Layers) layer.SetTrainingMode(true);
         using var _ = new NoGradScope<double>();
         return Loss(net.Forward(images), targets, smoothing)[0];
     }
 
-    internal static long TrainableCount<T>(ConvolutionalClassifierBase<T> net) =>
-        AiDotNet.Training.TapeTrainingStep<T>.CollectParameters(net.Layers).Sum(p => (long)p.Length);
+    internal static long TrainableCount<T>(ImageClassifierNetworkBase<T> net) =>
+        net.CollectModelTrainableTensors().Sum(p => (long)p.Length);
 
     /// <summary>Records the state dict that a network asks for, as a safetensors file.</summary>
-    internal static void WriteCheckpoint(ConvolutionalClassifierBase<float> net, string path, Func<string, string>? rename = null)
+    internal static void WriteCheckpoint(ImageClassifierNetworkBase<float> net, string path, Func<string, string>? rename = null)
     {
         var header = new Dictionary<string, object>();
         var payload = new List<byte>();
@@ -182,7 +182,7 @@ internal static class TorchvisionClassifierReference
     }
 
     /// <summary>The checkpoint option: all weights, all but the final layer, and a checkpoint of another network.</summary>
-    internal static void LoadsCheckpoints(Func<string?, bool, int, ConvolutionalClassifierBase<float>> build, Func<string, ConvolutionalClassifierBase<float>> other)
+    internal static void LoadsCheckpoints(Func<string?, bool, int, ImageClassifierNetworkBase<float>> build, Func<string, ImageClassifierNetworkBase<float>> other)
     {
         string path = Path.Combine(Path.GetTempPath(), $"classifier_{Guid.NewGuid():N}.safetensors");
         try
@@ -209,7 +209,7 @@ internal static class TorchvisionClassifierReference
 
             // The weights are the network's own from here on: a copy and a saved network work without the file.
             File.Delete(path);
-            Assert.Equal(expected, ((ConvolutionalClassifierBase<float>)loaded.Clone()).Predict(image).ToArray());
+            Assert.Equal(expected, ((ImageClassifierNetworkBase<float>)loaded.Clone()).Predict(image).ToArray());
             var restored = build(null, true, Classes);
             restored.Deserialize(loaded.Serialize());
             Assert.Equal(expected, restored.Predict(image).ToArray());
@@ -221,7 +221,7 @@ internal static class TorchvisionClassifierReference
     }
 
     /// <summary>Trains through the builder, then saves, loads and copies: every copy predicts the same.</summary>
-    internal static async System.Threading.Tasks.Task RunsThroughTheBuilder(ConvolutionalClassifierBase<double> model, ConvolutionalClassifierBase<double> empty)
+    internal static async System.Threading.Tasks.Task RunsThroughTheBuilder(ImageClassifierNetworkBase<double> model, ImageClassifierNetworkBase<double> empty)
     {
         var x = new Tensor<double>(new[] { 4, 3, 32, 32 });
         var y = new Tensor<double>(new[] { 4, Classes });
@@ -232,19 +232,22 @@ internal static class TorchvisionClassifierReference
             .ConfigureModel(model)
             .ConfigureDataLoader(new AiDotNet.Data.Loaders.InMemoryDataLoader<double, Tensor<double>, Tensor<double>>(x, y))
             .BuildAsync();
-        var trained = Assert.IsAssignableFrom<ConvolutionalClassifierBase<double>>(result.Model);
+        var trained = Assert.IsAssignableFrom<ImageClassifierNetworkBase<double>>(result.Model);
         Assert.NotEqual(before, trained.GetParameters().ToArray());
         var expected = trained.Predict(x).ToArray();
         Assert.All(expected, v => Assert.False(double.IsNaN(v) || double.IsInfinity(v)));
-        Assert.Equal(expected, ((ConvolutionalClassifierBase<double>)trained.Clone()).Predict(x).ToArray());
+        Assert.Equal(expected, ((ImageClassifierNetworkBase<double>)trained.Clone()).Predict(x).ToArray());
         empty.Deserialize(trained.Serialize());
         Assert.Equal(expected, empty.Predict(x).ToArray());
     }
 
     /// <summary>A file that release 0.236.1 saved predicts what it predicted there.</summary>
-    internal static void LoadsAnOldFile(ConvolutionalClassifierBase<double> network, string name)
+    /// <param name="network">A network with the same settings.</param>
+    /// <param name="name">The file's name in the fixture.</param>
+    /// <param name="probabilities">Whether that release predicted probabilities where the network now gives logits.</param>
+    internal static void LoadsAnOldFile(ImageClassifierNetworkBase<double> network, string name, bool probabilities = false)
     {
-        var stored = Load("mobilenet_0.236.1.json").GetProperty(name);
+        var stored = Load("image_classifiers_0.236.1.json").GetProperty(name);
         using var packed = new MemoryStream(Convert.FromBase64String(stored.GetProperty("file").GetString() ?? throw new InvalidDataException(name)));
         using var zip = new System.IO.Compression.GZipStream(packed, System.IO.Compression.CompressionMode.Decompress);
         using var bytes = new MemoryStream();
@@ -252,6 +255,8 @@ internal static class TorchvisionClassifierReference
         network.Deserialize(bytes.ToArray());
         var input = new Tensor<double>(new[] { 1, 3, 8, 8 });
         for (int i = 0; i < input.Length; i++) input[i] = Math.Sin(0.7 * i);
-        Close(stored.GetProperty("output"), network.Predict(input), 1e-12, "prediction");
+        var output = network.Predict(input);
+        if (probabilities) output = AiDotNetEngine.Current.Softmax(output, -1);
+        Close(stored.GetProperty("output"), output, 1e-12, "prediction");
     }
 }

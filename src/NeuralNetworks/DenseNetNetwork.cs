@@ -71,7 +71,7 @@ namespace AiDotNet.NeuralNetworks;
                 MilestoneFractions = [0.5, 0.75],
                 ScheduleStepMode = SchedulerStepMode.StepPerEpoch,
                 Source = "Huang et al. 2017, Sec. 4: SGD with Nesterov momentum 0.9 without dampening and weight decay 1e-4, initial learning rate 0.1 divided by 10 at 50% and 75% of the total epochs, batch size 64 on CIFAR (256 on ImageNet). The decay points are kept as the fractions the paper states rather than transcribed for one epoch count.")]
-public partial class DenseNetNetwork<T> : ConvolutionalClassifierBase<T>
+public partial class DenseNetNetwork<T> : ImageClassifierNetworkBase<T>
 {
     /// <summary>
     /// The generated DenseNet keeps nothing between calls, so each Predict frees its GPU intermediates when it ends

@@ -29,8 +29,7 @@ public class VisionTransformerHeadContractTests
         List<ILayer<float>>? layers = null;
         if (head is not null)
         {
-            layers = LayerHelper<float>.CreateVisionTransformerLayers(
-                Size, Size, Channels, Patch, Small.HiddenDim, Small.NumLayers, Small.NumHeads, Small.MlpDim, Classes).ToList();
+            layers = LayerHelper<float>.CreateVisionTransformerLayers(Small, Channels, Patch, Classes).ToList();
             layers[^1] = head;
         }
         return new NeuralNetworkArchitecture<float>(

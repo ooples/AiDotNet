@@ -27620,7 +27620,7 @@ override AiDotNet.ActivationFunctions.ExactGELUActivation<T>.Activate(AiDotNet.T
 override AiDotNet.ActivationFunctions.ExactGELUActivation<T>.Derivative(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 AiDotNet.NeuralNetworks.Layers.TransformerEncoderBlock<T>.LayerNormEpsilon.get -> double
 *REMOVED*AiDotNet.NeuralNetworks.Layers.TransformerEncoderBlock<T>.TransformerEncoderBlock(int hiddenSize, int numHeads, int ffnDim, double dropoutRate = 0, AiDotNet.Interfaces.IActivationFunction<T>? ffnActivation = null, AiDotNet.Enums.TransformerNormPlacement normPlacement = AiDotNet.Enums.TransformerNormPlacement.PreNorm) -> void
-AiDotNet.NeuralNetworks.Layers.TransformerEncoderBlock<T>.TransformerEncoderBlock(int hiddenSize, int numHeads, int ffnDim, double dropoutRate = 0, AiDotNet.Interfaces.IActivationFunction<T>? ffnActivation = null, AiDotNet.Enums.TransformerNormPlacement normPlacement = AiDotNet.Enums.TransformerNormPlacement.PreNorm, double layerNormEpsilon = 1E-05) -> void
+AiDotNet.NeuralNetworks.Layers.TransformerEncoderBlock<T>.TransformerEncoderBlock(int hiddenSize, int numHeads, int ffnDim, double dropoutRate = 0, AiDotNet.Interfaces.IActivationFunction<T>? ffnActivation = null, AiDotNet.Enums.TransformerNormPlacement normPlacement = AiDotNet.Enums.TransformerNormPlacement.PreNorm, double layerNormEpsilon = 1E-05, double ffnDropoutRate = 0) -> void
 override AiDotNet.NeuralNetworks.Layers.AveragePoolingLayer<T>.ReconcileShapeOnlyResolution(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> void
 override AiDotNet.NeuralNetworks.Layers.MaxPool3DLayer<T>.ReconcileShapeOnlyResolution(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> void
 override AiDotNet.NeuralNetworks.Layers.MaxPoolingLayer<T>.ReconcileShapeOnlyResolution(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> void
@@ -31516,15 +31516,15 @@ AiDotNet.Audio.Classification.PANNsOptions.TimeMaskWidth.set -> void
 *REMOVED*AiDotNet.NeuralNetworks.Layers.SqueezeAndExcitationLayer<T>.SqueezeAndExcitationLayer(int channels, int reductionRatio, AiDotNet.Interfaces.IActivationFunction<T>? firstActivation = null, AiDotNet.Interfaces.IActivationFunction<T>? secondActivation = null, AiDotNet.Initialization.IInitializationStrategy<T>? initializationStrategy = null) -> void
 static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultMobileNetV2Layers(AiDotNet.Configuration.MobileNetV2Configuration! configuration, double dropoutRate = 0.2) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
 static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultMobileNetV3Layers(AiDotNet.Configuration.MobileNetV3Configuration! configuration, AiDotNet.NeuralNetworks.Options.MobileNetV3Options? options = null) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
-AiDotNet.NeuralNetworks.ConvolutionalClassifierBase<T>
-AiDotNet.NeuralNetworks.ConvolutionalClassifierBase<T>.Forward(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
-AiDotNet.NeuralNetworks.ConvolutionalClassifierBase<T>.GetLayer(int index) -> AiDotNet.Interfaces.ILayer<T>!
-override AiDotNet.NeuralNetworks.ConvolutionalClassifierBase<T>.GetNamedLayerActivations(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> System.Collections.Generic.Dictionary<string!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
-override AiDotNet.NeuralNetworks.ConvolutionalClassifierBase<T>.PredictCore(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
-override AiDotNet.NeuralNetworks.ConvolutionalClassifierBase<T>.PredictEager(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
-override AiDotNet.NeuralNetworks.ConvolutionalClassifierBase<T>.PrepareTrainingPair(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>? target, long draw) -> (AiDotNet.Tensors.LinearAlgebra.Tensor<T>! Input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>? Target)
-override AiDotNet.NeuralNetworks.ConvolutionalClassifierBase<T>.ExcludesFromWeightDecay(AiDotNet.Interfaces.ILayer<T>! layer) -> bool
-override sealed AiDotNet.NeuralNetworks.ConvolutionalClassifierBase<T>.InitializeLayers() -> void
+AiDotNet.NeuralNetworks.ImageClassifierNetworkBase<T>
+AiDotNet.NeuralNetworks.ImageClassifierNetworkBase<T>.Forward(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.NeuralNetworks.ImageClassifierNetworkBase<T>.GetLayer(int index) -> AiDotNet.Interfaces.ILayer<T>!
+override AiDotNet.NeuralNetworks.ImageClassifierNetworkBase<T>.GetNamedLayerActivations(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> System.Collections.Generic.Dictionary<string!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+override AiDotNet.NeuralNetworks.ImageClassifierNetworkBase<T>.PredictCore(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.NeuralNetworks.ImageClassifierNetworkBase<T>.PredictEager(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.NeuralNetworks.ImageClassifierNetworkBase<T>.PrepareTrainingPair(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>? target, long draw) -> (AiDotNet.Tensors.LinearAlgebra.Tensor<T>! Input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>? Target)
+override AiDotNet.NeuralNetworks.ImageClassifierNetworkBase<T>.ExcludesFromWeightDecay(AiDotNet.Interfaces.ILayer<T>! layer) -> bool
+override sealed AiDotNet.NeuralNetworks.ImageClassifierNetworkBase<T>.InitializeLayers() -> void
 AiDotNet.NeuralNetworks.Options.ImageClassifierOptions
 AiDotNet.NeuralNetworks.Options.ImageClassifierOptions.ImageClassifierOptions() -> void
 AiDotNet.NeuralNetworks.Options.ImageClassifierOptions.ImageClassifierOptions(AiDotNet.NeuralNetworks.Options.ImageClassifierOptions! other) -> void
@@ -32146,3 +32146,28 @@ AiDotNet.Clustering.Options.ClusteringOptions<T>.SaveTrainingRows.get -> bool
 AiDotNet.Clustering.Options.ClusteringOptions<T>.SaveTrainingRows.set -> void
 AiDotNet.Models.Options.ModelSaveOptions.MaxRowsForDynamicTimeWarping.get -> int
 AiDotNet.Models.Options.ModelSaveOptions.MaxRowsForDynamicTimeWarping.set -> void
+*REMOVED*override AiDotNet.NeuralNetworks.VisionTransformer<T>.CopyGeneratedLayerAliasesTo(AiDotNet.NeuralNetworks.NeuralNetworkBase<T>! destination) -> void
+*REMOVED*override AiDotNet.NeuralNetworks.VisionTransformer<T>.GetExtraTrainableLayers() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.Layers.LayerBase<T>?>!
+*REMOVED*override AiDotNet.NeuralNetworks.VisionTransformer<T>.GetGeneratedAdditionalLayerGroups() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.GeneratedAdditionalLayerGroup!>!
+*REMOVED*override AiDotNet.NeuralNetworks.VisionTransformer<T>.InitializeLayers() -> void
+*REMOVED*override AiDotNet.NeuralNetworks.VisionTransformer<T>.PredictCore(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.NeuralNetworks.VisionTransformer<T>.RebindLayerAliases(System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! previousLayers, System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! replacementLayers) -> void
+*REMOVED*override AiDotNet.NeuralNetworks.VisionTransformer<T>.SupportsTraining.get -> bool
+*REMOVED*AiDotNet.NeuralNetworks.Options.VisionTransformerOptions.Validate() -> void
+*REMOVED*AiDotNet.NeuralNetworks.VisionTransformer<T>.VisionTransformer(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, int imageHeight, int imageWidth, int channels, int patchSize, int numClasses, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null, AiDotNet.NeuralNetworks.Options.VisionTransformerOptions? options = null) -> void
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateVisionTransformerLayers(int imageHeight = 224, int imageWidth = 224, int channels = 3, int patchSize = 16, int hiddenDim = 768, int numLayers = 12, int numHeads = 12, int mlpDim = 3072, int numClasses = 1000) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+AiDotNet.NeuralNetworks.VisionTransformer<T>.VisionTransformer(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, int imageHeight, int imageWidth, int channels, int patchSize, int numClasses, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null, AiDotNet.NeuralNetworks.Options.VisionTransformerOptions? options = null, AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>? optimizer = null) -> void
+override AiDotNet.NeuralNetworks.VisionTransformer<T>.TrainingOptimizer.get -> AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>?
+override AiDotNet.NeuralNetworks.VisionTransformer<T>.ValidateCustomLayers(System.Collections.Generic.List<AiDotNet.Interfaces.ILayer<T>!>! layers) -> void
+AiDotNet.NeuralNetworks.Options.VisionTransformerOptions.VisionTransformerOptions(AiDotNet.NeuralNetworks.Options.VisionTransformerOptions! other) -> void
+override AiDotNet.NeuralNetworks.Options.VisionTransformerOptions.Validate() -> void
+AiDotNet.NeuralNetworks.Options.VisionTransformerOptions.DropoutRate.get -> double
+AiDotNet.NeuralNetworks.Options.VisionTransformerOptions.DropoutRate.set -> void
+AiDotNet.NeuralNetworks.Options.VisionTransformerOptions.AttentionDropoutRate.get -> double
+AiDotNet.NeuralNetworks.Options.VisionTransformerOptions.AttentionDropoutRate.set -> void
+AiDotNet.NeuralNetworks.Options.VisionTransformerOptions.LayerNormEpsilon.get -> double
+AiDotNet.NeuralNetworks.Options.VisionTransformerOptions.LayerNormEpsilon.set -> void
+AiDotNet.NeuralNetworks.Options.VisionTransformerOptions.RepresentationSize.get -> int?
+AiDotNet.NeuralNetworks.Options.VisionTransformerOptions.RepresentationSize.set -> void
+static AiDotNet.Helpers.LayerHelper<T>.CreateVisionTransformerLayers(AiDotNet.NeuralNetworks.Options.VisionTransformerOptions? options = null, int channels = 3, int patchSize = 16, int numClasses = 1000) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+AiDotNet.NeuralNetworks.Layers.TransformerEncoderBlock<T>.FfnDropoutRate.get -> double

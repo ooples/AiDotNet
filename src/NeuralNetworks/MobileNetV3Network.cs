@@ -59,7 +59,7 @@ namespace AiDotNet.NeuralNetworks;
                 Schedule = LearningRateSchedulerType.Step, StepSize = 3, DecayRate = 0.99,
                 ScheduleStepMode = SchedulerStepMode.StepPerEpoch,
                 Source = "Howard et al. 2019, Sec. 6.1.1: RMSProp with momentum 0.9, an initial learning rate of 0.1 at batch size 4096, a learning rate decay of 0.01 every 3 epochs (so 0.99 of it stays), and L2 weight decay 1e-5. The decay of the mean square (0.9) and the epsilon (0.002) are those of the official TensorFlow-Slim training command.")]
-public partial class MobileNetV3Network<T> : ConvolutionalClassifierBase<T>
+public partial class MobileNetV3Network<T> : ImageClassifierNetworkBase<T>
 {
     /// <inheritdoc/>
     /// <remarks>Its layers are sized from its options, not its architecture (#2147).</remarks>

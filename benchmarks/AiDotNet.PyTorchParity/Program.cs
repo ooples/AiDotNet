@@ -1445,7 +1445,7 @@ internal sealed class AiDotNetVisionModel(int seed, VisionFamily family) : AiDot
                 new DenseNetConfiguration(DenseNetVariant.DenseNet121, Classes, ImageSize, ImageSize), lossFunction: loss),
             VisionFamily.VisionTransformer => new VisionTransformer<float>(arch, ImageSize, ImageSize, 3, patchSize: 4,
                 numClasses: Classes, lossFunction: loss,
-                options: new VisionTransformerOptions { HiddenDim = 192, NumLayers = 6, NumHeads = 3, MlpDim = 768 }),
+                options: new VisionTransformerOptions { HiddenDim = 192, NumLayers = 6, NumHeads = 3, MlpDim = 768, DropoutRate = 0 }),
             _ => throw new ArgumentOutOfRangeException(nameof(_family), _family, null),
         };
     }

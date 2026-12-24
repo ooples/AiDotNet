@@ -2,7 +2,7 @@ using AiDotNet.Models.Options;
 
 namespace AiDotNet.NeuralNetworks.Options;
 
-/// <summary>What the convolutional image classifiers have in common: published weights and their training recipe.</summary>
+/// <summary>What the image classifiers have in common: published weights and their training recipe.</summary>
 /// <remarks>
 /// <para><b>For Beginners:</b> Every setting has the published value, so you only change what you want to differ. To start
 /// from a trained network instead of random weights, set <see cref="WeightsFile"/>.</para>

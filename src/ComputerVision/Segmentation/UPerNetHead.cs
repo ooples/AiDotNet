@@ -98,18 +98,19 @@ internal static class SpatialResampling
     /// <summary>
     /// The <c>[output, input]</c> weights of PyTorch's bicubic interpolation along one axis
     /// (<c>F.interpolate(..., mode="bicubic", align_corners=False)</c> without antialiasing): Keys' cubic kernel with
-    /// a = −0.75 on the four taps around source (o + ½)·in/out − ½, out-of-range taps clamped to the border.
+    /// a = −0.75 on the four taps around source (o + ½)·in/out − ½, out-of-range taps clamped to the border. With
+    /// <paramref name="alignCorners"/> the source is o·(in − 1)/(out − 1), as with <c>align_corners=True</c>.
     /// </summary>
-    public static double[,] Bicubic(int input, int output)
+    public static double[,] Bicubic(int input, int output, bool alignCorners = false)
     {
         const double a = -0.75;
         static double Near(double x) => ((a + 2) * x - (a + 3)) * x * x + 1;
         static double Far(double x) => ((a * x - 5 * a) * x + 8 * a) * x - 4 * a;
         var m = new double[output, input];
-        double scale = (double)input / output;
+        double scale = alignCorners ? (output > 1 ? (input - 1.0) / (output - 1) : 0) : (double)input / output;
         for (int o = 0; o < output; o++)
         {
-            double real = (o + 0.5) * scale - 0.5;
+            double real = alignCorners ? o * scale : (o + 0.5) * scale - 0.5;
             int floor = (int)Math.Floor(real);
             double t = real - floor;
             var weights = new[] { Far(t + 1), Near(t), Near(1 - t), Far(2 - t) };

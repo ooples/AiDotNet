@@ -1308,7 +1308,6 @@ internal static class OptionsFidelityBaselines
             "AiDotNet.NeuralNetworks.Options.VariationalAutoencoderOptions",
             "AiDotNet.NeuralNetworks.Options.VideoCLIPOptions",
             "AiDotNet.NeuralNetworks.Options.VisionMambaOptions",
-            "AiDotNet.NeuralNetworks.Options.VisionTransformerOptions",
             "AiDotNet.NeuralNetworks.Options.VoxelCNNOptions",
             "AiDotNet.NeuralNetworks.Options.WGANGPOptions",
             "AiDotNet.NeuralNetworks.Options.Word2VecOptions",

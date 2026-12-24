@@ -1,8 +1,16 @@
 using AiDotNet.ActivationFunctions;
 using AiDotNet.Attributes;
+using AiDotNet.ComputerVision.Segmentation;
 using AiDotNet.Enums;
+using AiDotNet.Exceptions;
 using AiDotNet.Helpers;
+using AiDotNet.LearningRateSchedulers;
+using AiDotNet.LossFunctions;
+using AiDotNet.ModelLoading;
+using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.NeuralNetworks.Options;
+using AiDotNet.Optimizers;
+using AiDotNet.TextToSpeech.CodecBased;
 
 namespace AiDotNet.NeuralNetworks;
 
@@ -34,13 +42,17 @@ namespace AiDotNet.NeuralNetworks;
 /// </remarks>
 /// <example>
 /// <code>
-/// var image = Tensor&lt;float&gt;.CreateRandom(new[] { 1, 3, 224, 224 });
-/// var trainX = Tensor&lt;float&gt;.CreateRandom(4, 8);
-/// var trainY = Tensor&lt;float&gt;.CreateRandom(4, 2);
-/// var result = new AiModelBuilder&lt;float, Tensor&lt;float&gt;, Tensor&lt;float&gt;&gt;()
-///     .ConfigureModel(new VisionTransformer&lt;float&gt;())
-///     .Build(trainX, trainY);
-/// var output = result.Predict(image);
+/// // Published ViT-B/16 weights, with a new final layer for 10 classes of your own.
+/// var architecture = new NeuralNetworkArchitecture&lt;float&gt;(
+///     inputType: InputType.ThreeDimensional, taskType: NeuralNetworkTaskType.MultiClassClassification,
+///     inputHeight: 224, inputWidth: 224, inputDepth: 3, outputSize: 10);
+/// var network = new VisionTransformer&lt;float&gt;(architecture, 224, 224, 3, patchSize: 16, numClasses: 10,
+///     options: new VisionTransformerOptions { WeightsFile = "vit_b_16.pth", LoadClassifier = false });
+/// var result = await new AiModelBuilder&lt;float, Tensor&lt;float&gt;, Tensor&lt;float&gt;&gt;()
+///     .ConfigureModel(network)
+///     .ConfigureDataLoader(new InMemoryDataLoader&lt;float, Tensor&lt;float&gt;, Tensor&lt;float&gt;&gt;(images, labels))
+///     .BuildAsync();
+/// var scores = result.Predict(images);
 /// </code>
 /// </example>
 [ModelDomain(ModelDomain.Vision)]
@@ -51,131 +63,32 @@ namespace AiDotNet.NeuralNetworks;
 [ModelComplexity(ModelComplexity.High)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
 [ResearchPaper("An Image is Worth 16x16 Words: Transformers for Image Recognition at Scale", "https://arxiv.org/abs/2010.11929", Year = 2021, Authors = "Alexey Dosovitskiy, Lucas Beyer, Alexander Kolesnikov, Dirk Weissenborn, Xiaohua Zhai, Thomas Unterthiner, Mostafa Dehghani, Matthias Minderer, Georg Heigold, Sylvain Gelly, Jakob Uszkoreit, Neil Houlsby")]
-public partial class VisionTransformer<T> : ImageClassifierModelLayoutBase<T>
+[PaperOptimizer(OptimizerKind.AdamW, LearningRate = 3e-3, Beta1 = 0.9, Beta2 = 0.999, WeightDecay = 0.3, ReferenceBatchSize = 4096,
+                Epochs = 300, WarmupSteps = 10000, Schedule = LearningRateSchedulerType.CosineAnnealing, MaxGradientNorm = 1,
+                Source = "Dosovitskiy et al. 2021, Sec. 4.1 and Table 3 (ViT-B/16 on ImageNet): Adam with betas 0.9 and 0.999, batch 4096, base rate 3e-3, cosine decay after 10k steps of linear warm-up, weight decay 0.3, 300 epochs, gradients clipped at norm 1. The decay is decoupled and reaches every parameter, as in torchvision's recipe for the same settings.")]
+public partial class VisionTransformer<T> : ImageClassifierNetworkBase<T>
 {
     private readonly VisionTransformerOptions _options;
 
-    /// <summary>
-    /// The size of each square patch.
-    /// </summary>
+    /// <summary>The optimizer that <c>Train</c> uses.</summary>
+    private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> _optimizer;
+
     private readonly int _patchSize;
-
-    /// <summary>
-    /// The number of transformer encoder layers.
-    /// </summary>
-    private readonly int _numLayers;
-
-    /// <summary>
-    /// The number of attention heads in each transformer layer.
-    /// </summary>
-    private readonly int _numHeads;
-
-    /// <summary>
-    /// The dimension of the embedding vectors.
-    /// </summary>
-    private readonly int _hiddenDim;
-
-    /// <summary>
-    /// The dimension of the feed-forward network in each transformer layer.
-    /// </summary>
-    private readonly int _mlpDim;
-
-    /// <summary>
-    /// The height of input images.
-    /// </summary>
     private readonly int _imageHeight;
-
-    /// <summary>
-    /// The width of input images.
-    /// </summary>
     private readonly int _imageWidth;
-
-    /// <summary>
-    /// The number of color channels in input images.
-    /// </summary>
     private readonly int _channels;
-
-    /// <summary>
-    /// The number of output classes.
-    /// </summary>
     private readonly int _numClasses;
 
-    /// <summary>
-    /// The total number of patches.
-    /// </summary>
-    private readonly int _numPatches;
-
-    /// <summary>
-    /// The classification token embedding (rank-1 [hiddenDim] tensor).
-    /// Stored as Tensor&lt;T&gt; (not Vector&lt;T&gt;) so the tape-tracked
-    /// training forward can pass this field directly into Engine ops and
-    /// have gradients flow back to it. Wrapping it as a fresh constant
-    /// Tensor (the prior approach) severed the gradient chain and silently
-    /// froze the cls token even though the public parameter surface still
-    /// counted it as trainable.
-    /// </summary>
+    /// <summary>The learned token whose final state is classified, <c>[width]</c>.</summary>
     [AiDotNet.Attributes.TrainableParameter]
     private Tensor<T> _clsToken;
 
-    /// <summary>
-    /// The positional embeddings (rank-2 [_numPatches+1, hiddenDim] tensor).
-    /// Stored as Tensor&lt;T&gt; for the same gradient-flow reason as
-    /// <see cref="_clsToken"/>.
-    /// </summary>
+    /// <summary>One learned vector per position, <c>[patches + 1, width]</c>; the class token's is first.</summary>
     [AiDotNet.Attributes.TrainableParameter]
     private Tensor<T> _positionalEmbeddings;
 
     /// <summary>
-    /// The final classification head (MLP).
-    /// </summary>
-    private DenseLayer<T>? _classificationHead;
-
-    /// <summary>
-    /// True when a custom classification head applies a softmax itself, so its output is already class probabilities.
-    /// The default head emits logits.
-    /// </summary>
-    private bool _headEmitsProbabilities;
-
-    /// <summary>
-    /// Indicates whether this network supports training.
-    /// </summary>
-    public override bool SupportsTraining => true;
-
-    /// <summary>
-    /// Creates a new Vision Transformer with the specified configuration.
-    /// </summary>
-    /// <param name="architecture">The architecture defining the network structure.</param>
-    /// <param name="imageHeight">The height of input images.</param>
-    /// <param name="imageWidth">The width of input images.</param>
-    /// <param name="channels">The number of color channels (e.g., 3 for RGB).</param>
-    /// <param name="patchSize">The size of each square patch.</param>
-    /// <param name="numClasses">The number of output classes.</param>
-    /// <param name="hiddenDim">The dimension of embeddings (default: 768).</param>
-    /// <param name="numLayers">The number of transformer encoder layers (default: 12).</param>
-    /// <param name="numHeads">The number of attention heads (default: 12).</param>
-    /// <param name="mlpDim">The dimension of the feed-forward network (default: 3072).</param>
-    /// <param name="lossFunction">The loss function, applied to the head's output. If null, it is cross-entropy with
-    /// logits for a head that emits logits (the default head, or a custom <see cref="DenseLayer{T}"/> head with no or an
-    /// identity activation), and categorical cross-entropy for a custom head with a softmax activation.</param>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> This constructor creates a Vision Transformer with your specifications.
-    ///
-    /// The parameters let you customize:
-    /// - Image dimensions: Size and channels of input images
-    /// - Patch size: How to divide images (common values: 16 or 32)
-    /// - Architecture depth: More layers = more capacity but slower and needs more data
-    /// - Hidden dimensions: Larger = more expressive but more parameters
-    /// - Attention heads: More heads = more diverse attention patterns
-    ///
-    /// Common configurations:
-    /// - ViT-Base: hiddenDim=768, numLayers=12, numHeads=12, mlpDim=3072
-    /// - ViT-Large: hiddenDim=1024, numLayers=24, numHeads=16, mlpDim=4096
-    /// - ViT-Huge: hiddenDim=1280, numLayers=32, numHeads=16, mlpDim=5120
-    /// </para>
-    /// </remarks>
-    /// <summary>
-    /// Initializes a new instance with default settings.
+    /// Creates ViT-Base with 16x16 patches for 224x224 color images and 1000 classes.
     /// </summary>
     public VisionTransformer()
         : this(new NeuralNetworkArchitecture<T>(
@@ -187,6 +100,23 @@ public partial class VisionTransformer<T> : ImageClassifierModelLayoutBase<T>
     {
     }
 
+    /// <summary>
+    /// Creates a Vision Transformer.
+    /// </summary>
+    /// <param name="architecture">The network's input and output. With layers of its own, the first one makes the patches and
+    /// the last one, a dense layer, classifies the class token.</param>
+    /// <param name="imageHeight">The images' height; divisible by <paramref name="patchSize"/>.</param>
+    /// <param name="imageWidth">The images' width; divisible by <paramref name="patchSize"/>.</param>
+    /// <param name="channels">The images' channels.</param>
+    /// <param name="patchSize">The height and width of a patch.</param>
+    /// <param name="numClasses">The number of classes.</param>
+    /// <param name="lossFunction">The loss; null for cross-entropy.</param>
+    /// <param name="options">The network's settings; null for ViT-Base.</param>
+    /// <param name="optimizer">The optimizer; null for the paper's training recipe.</param>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> Smaller patches see finer detail and take longer: halving the patch size makes four times
+    /// as many patches.</para>
+    /// </remarks>
     public VisionTransformer(
         NeuralNetworkArchitecture<T> architecture,
         int imageHeight,
@@ -195,79 +125,55 @@ public partial class VisionTransformer<T> : ImageClassifierModelLayoutBase<T>
         int patchSize,
         int numClasses,
         ILossFunction<T>? lossFunction = null,
-        VisionTransformerOptions? options = null)
-        : base(architecture, lossFunction ?? DefaultLoss(architecture))
+        VisionTransformerOptions? options = null,
+        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null)
+        : base(architecture, lossFunction ?? DefaultLoss(architecture), (options ??= new VisionTransformerOptions()).MaxGradNorm)
     {
-        _options = options ?? new VisionTransformerOptions();
+        _options = new VisionTransformerOptions(options);
+        _options.Validate();
         Options = _options;
 
-        // Validate all parameters are positive
-        if (imageHeight <= 0)
-            throw new ArgumentOutOfRangeException(nameof(imageHeight), imageHeight, "Image height must be greater than 0.");
-        if (imageWidth <= 0)
-            throw new ArgumentOutOfRangeException(nameof(imageWidth), imageWidth, "Image width must be greater than 0.");
-        if (channels <= 0)
-            throw new ArgumentOutOfRangeException(nameof(channels), channels, "Number of channels must be greater than 0.");
-        if (patchSize <= 0)
-            throw new ArgumentOutOfRangeException(nameof(patchSize), patchSize, "Patch size must be greater than 0.");
-        if (numClasses <= 0)
-            throw new ArgumentOutOfRangeException(nameof(numClasses), numClasses, "Number of classes must be greater than 0.");
-        // Checked against the options rather than shadowing parameters. Kept as explicit throws
-        // rather than moved onto the options because these raise ArgumentOutOfRangeException and
-        // xUnit's Assert.Throws matches an exception type exactly.
-        if (_options.HiddenDim <= 0)
-            throw new ArgumentOutOfRangeException(nameof(_options.HiddenDim), _options.HiddenDim, "Hidden dimension must be greater than 0.");
-        if (_options.NumLayers <= 0)
-            throw new ArgumentOutOfRangeException(nameof(_options.NumLayers), _options.NumLayers, "Number of layers must be greater than 0.");
-        if (_options.NumHeads <= 0)
-            throw new ArgumentOutOfRangeException(nameof(_options.NumHeads), _options.NumHeads, "Number of heads must be greater than 0.");
-        if (_options.MlpDim <= 0)
-            throw new ArgumentOutOfRangeException(nameof(_options.MlpDim), _options.MlpDim, "MLP dimension must be greater than 0.");
-
-        // Validate image dimensions are divisible by patch size (prevents silent truncation)
+        static int Positive(int value, string name) => value > 0
+            ? value
+            : throw new ArgumentOutOfRangeException(name, value, "The value must be greater than 0.");
+        _imageHeight = Positive(imageHeight, nameof(imageHeight));
+        _imageWidth = Positive(imageWidth, nameof(imageWidth));
+        _channels = Positive(channels, nameof(channels));
+        _patchSize = Positive(patchSize, nameof(patchSize));
+        _numClasses = Positive(numClasses, nameof(numClasses));
         if (imageHeight % patchSize != 0)
             throw new ArgumentException($"Image height ({imageHeight}) must be divisible by patch size ({patchSize}).", nameof(imageHeight));
         if (imageWidth % patchSize != 0)
             throw new ArgumentException($"Image width ({imageWidth}) must be divisible by patch size ({patchSize}).", nameof(imageWidth));
+        if (!architecture.GetInputShape().SequenceEqual(ImageShape) || architecture.OutputSize != numClasses)
+            throw new ArgumentException(
+                $"The architecture describes [{string.Join(", ", architecture.GetInputShape())}] images and {architecture.OutputSize} outputs, " +
+                $"not [{string.Join(", ", ImageShape)}] images and {numClasses} classes.", nameof(architecture));
 
-        // Validate multi-head attention requirement
-        if (_options.HiddenDim % _options.NumHeads != 0)
-            throw new ArgumentException($"Hidden dimension ({_options.HiddenDim}) must be divisible by number of heads ({_options.NumHeads}) for multi-head attention.", nameof(_options.HiddenDim));
+        int width = _options.HiddenDim;
+        _clsToken = new Tensor<T>(new[] { width });
+        _positionalEmbeddings = new Tensor<T>(new[] { Rows * Columns + 1, width });
+        if (_options.WeightsFile is null)
+            TorchParameters.Gaussian<T>(RandomHelper.CreateSeededRandom(unchecked((_options.Seed ?? 42) - 1)), _positionalEmbeddings.Length, 0.02)
+                .AsSpan().CopyTo(_positionalEmbeddings.AsWritableSpan());
 
-        _imageHeight = imageHeight;
-        _imageWidth = imageWidth;
-        _channels = channels;
-        _patchSize = patchSize;
-        _numClasses = numClasses;
-        _hiddenDim = _options.HiddenDim;
-        _numLayers = _options.NumLayers;
-        _numHeads = _options.NumHeads;
-        _mlpDim = _options.MlpDim;
-
-        _numPatches = (imageHeight / patchSize) * (imageWidth / patchSize);
-
-        _clsToken = new Tensor<T>(new[] { _hiddenDim });
-        _positionalEmbeddings = new Tensor<T>(new[] { _numPatches + 1, _hiddenDim });
+        _optimizer = optimizer ?? PublishedRecipe();
 
         InitializeLayers();
 
         // The head and the loss must agree: logits for the logits loss, probabilities for a probability loss.
-        ClassificationHeadContract.Validate(_headEmitsProbabilities, LossFunction, nameof(lossFunction));
+        ClassificationHeadContract.Validate(HeadEmitsProbabilities(Layers[^1]), LossFunction, nameof(lossFunction));
     }
 
-    /// <summary>
-    /// The loss used when none is given: cross-entropy with logits, unless a custom head emits probabilities.
-    /// </summary>
+    private int Rows => _imageHeight / _patchSize;
+
+    private int Columns => _imageWidth / _patchSize;
+
     private static ILossFunction<T> DefaultLoss(NeuralNetworkArchitecture<T> architecture)
         => architecture?.Layers is { Count: > 0 } layers && HeadEmitsProbabilities(layers[^1])
             ? new CategoricalCrossEntropyLoss<T>()
             : new CrossEntropyWithLogitsLoss<T>();
 
-    /// <summary>
-    /// Whether a classification head's output is class probabilities (a softmax activation) rather than logits (no or
-    /// an identity activation). Any other activation is rejected: neither loss nor <see cref="PredictCore"/> can
-    /// interpret, say, a ReLU head's output as a class distribution.
-    /// </summary>
     private static bool HeadEmitsProbabilities(ILayer<T> head)
     {
         if (head is not LayerBase<T> layer)
@@ -282,248 +188,199 @@ public partial class VisionTransformer<T> : ImageClassifierModelLayoutBase<T>
         };
     }
 
-    /// <summary>
-    /// Initializes the layers of the Vision Transformer.
-    /// </summary>
-    protected override void InitializeLayers()
+    private protected override ImageClassifierOptions Settings => _options;
+
+    private protected override int ClassCount => _numClasses;
+
+    private protected override int[] ImageShape => new[] { _channels, _imageHeight, _imageWidth };
+
+    private protected override string ClassifierName => "heads.head.";
+
+    // ViT-Base has 86 million weights: they are drawn when they are needed, not in the constructor.
+    private protected override bool StartsOnFirstUse => true;
+
+    private protected override bool DecaysEveryParameter => true;
+
+    private protected override IEnumerable<ILayer<T>> BuildLayers() =>
+        LayerHelper<T>.CreateVisionTransformerLayers(_options, _channels, _patchSize, _numClasses);
+
+    /// <inheritdoc/>
+    protected override void ValidateCustomLayers(List<ILayer<T>> layers)
     {
-        ClearLayers();
-
-        if (Architecture.Layers != null && Architecture.Layers.Count > 0)
-        {
-            Layers.AddRange(Architecture.Layers);
-        }
-        else
-        {
-            Layers.AddRange(LayerHelper<T>.CreateVisionTransformerLayers(
-                _imageHeight, _imageWidth, _channels, _patchSize,
-                _hiddenDim, _numLayers, _numHeads, _mlpDim, _numClasses));
-        }
-
-        // Last layer is the classification head
-        _classificationHead = (DenseLayer<T>)Layers[^1];
-        _headEmitsProbabilities = HeadEmitsProbabilities(_classificationHead);
-
-        InitializeClassificationToken();
-        InitializePositionalEmbeddings();
+        if (layers.Count < 2 || layers[^1] is not DenseLayer<T>)
+            throw new ArgumentException("The first layer must make the patches, and the last one must be a dense layer that classifies the class token.");
     }
 
-    /// <summary>
-    /// Initializes the classification token with random values.
-    /// </summary>
-    private void InitializeClassificationToken()
+    // Only the final layer is ever started here, after a checkpoint was loaded without it: at 0, as torchvision does.
+    private protected override void Start(Random random, string name, int[] shape, Span<double> values) => values.Clear();
+
+    /// <inheritdoc/>
+    private protected override Tensor<T> Compute(Tensor<T> images)
     {
-        T scale = NumOps.Sqrt(NumOps.FromDouble(1.0 / _hiddenDim));
-        for (int i = 0; i < _hiddenDim; i++)
-        {
-            _clsToken[i] = NumOps.Multiply(NumOps.FromDouble(Random.NextDouble() - 0.5), scale);
-        }
+        if (images.Shape[2] != _imageHeight || images.Shape[3] != _imageWidth)
+            throw new TensorShapeMismatchException(
+                $"The network has positions for {_imageHeight}x{_imageWidth} images, not {images.Shape[2]}x{images.Shape[3]}.");
+        int batch = images.Shape[0], width = _options.HiddenDim;
+
+        // Eq. 1. Views of the parameters, so gradients reach them.
+        var token = Engine.TensorBroadcastTo(Engine.Reshape(_clsToken, new[] { 1, 1, width }), new[] { batch, 1, width });
+        var current = Engine.TensorAdd(
+            Engine.TensorConcatenate(new[] { token, Layers[0].Forward(images) }, axis: 1),
+            Engine.Reshape(_positionalEmbeddings, new[] { 1, _positionalEmbeddings.Shape[0], width }));
+
+        // The final layer normalization and dense layers treat every token alone, so only the class token goes through them.
+        int head = Layers.Count - 1;
+        while (head > 1 && Layers[head - 1] is LayerNormalizationLayer<T> or DenseLayer<T>) head--;
+        for (int i = 1; i < head; i++) current = Layers[i].Forward(current);
+        current = Engine.Reshape(Engine.TensorSlice(current, new[] { 0, 0, 0 }, new[] { batch, 1, width }), new[] { batch, width });
+        for (int i = head; i < Layers.Count; i++) current = Layers[i].Forward(current);
+        return Engine.Reshape(current, new[] { batch, _numClasses });
     }
 
-    /// <summary>
-    /// Initializes the positional embeddings with random values.
-    /// </summary>
-    private void InitializePositionalEmbeddings()
-    {
-        T scale = NumOps.Sqrt(NumOps.FromDouble(1.0 / _hiddenDim));
-        for (int i = 0; i < _positionalEmbeddings.Shape[0]; i++)
-        {
-            for (int j = 0; j < _positionalEmbeddings.Shape[1]; j++)
-            {
-                _positionalEmbeddings[i, j] = NumOps.Multiply(NumOps.FromDouble(Random.NextDouble() - 0.5), scale);
-            }
-        }
-    }
-
-    /// <summary>
-    /// Makes a prediction using the Vision Transformer.
-    /// </summary>
-    /// <param name="input">The input image tensor with shape [batch, channels, height, width].</param>
-    /// <returns>The predicted class probabilities with shape [batch, num_classes].</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> This method processes an image to predict its class.
-    ///
-    /// The prediction process:
-    /// 1. Convert the image into patches and embed them
-    /// 2. Add a classification token to the beginning of the sequence
-    /// 3. Add positional embeddings so the model knows where each patch came from
-    /// 4. Process through transformer encoder layers
-    /// 5. Extract the classification token's representation
-    /// 6. Pass through the classification head to get class probabilities
-    ///
-    /// The output is a probability distribution over classes (values sum to 1),
-    /// where higher values indicate more confidence in that class.
-    /// </para>
-    /// </remarks>
-    protected override Tensor<T> PredictCore(Tensor<T> input)
-    {
-
-        Tensor<T> input4D;
-
-        // Support both 3D [C, H, W] and 4D [B, C, H, W] input
-        if (input.Shape.Length == 3)
-        {
-            // Add batch dimension: [C, H, W] -> [1, C, H, W]
-            input4D = input.Reshape(1, input.Shape[0], input.Shape[1], input.Shape[2]);
-        }
-        else if (input.Shape.Length == 4)
-        {
-            input4D = input;
-        }
-        else
-        {
-            throw new ArgumentException(
-                $"Input must be a 3D tensor [C, H, W] or 4D tensor [B, C, H, W], but got rank {input.Shape.Length}.",
-                nameof(input));
-        }
-
-        if (input4D.Shape[1] != _channels || input4D.Shape[2] != _imageHeight || input4D.Shape[3] != _imageWidth)
-        {
-            throw new ArgumentException(
-                $"Input shape {string.Join("x", input4D._shape)} does not match expected " +
-                $"[batch, {_channels}, {_imageHeight}, {_imageWidth}].",
-                nameof(input));
-        }
-
-        int batchSize = input4D.Shape[0];
-
-        // Use input4D for the forward pass
-        input = input4D;
-
-        // #2384: the same engine-op forward as training. The element-by-element CLS/positional/slice loops this
-        // replaced read every activation back to the host one indexer call at a time: half of a GPU b32 Predict.
-        // The head emits logits (ForwardForTraining's output, which the loss consumes); Predict returns the class
-        // probabilities documented above. A custom softmax head already emits probabilities, so it is not normalized again.
-        if (_headEmitsProbabilities)
-            return Accelerate(input, () => ForwardFromImages(input, batchSize));
-        return Accelerate(input, () => Engine.Softmax(ForwardFromImages(input, batchSize), axis: -1));
-    }
-
-    /// <summary>
-    /// Tape-tracked forward pass for training. Mirrors <see cref="Predict"/> but
-    /// uses Engine ops (TensorConcatenate, TensorAdd, Reshape, TensorSlice)
-    /// so gradients flow back through the patch embedding, CLS token, positional
-    /// embeddings, transformer encoder stack, final LayerNorm and classification
-    /// head. Returns the head's logits, which the loss consumes; <see cref="PredictCore"/>
-    /// applies the softmax.
-    /// </summary>
+    /// <inheritdoc/>
     public override Tensor<T> ForwardForTraining(Tensor<T> input)
     {
-        if (input is null) throw new ArgumentNullException(nameof(input));
-
-        // Same input-shape canonicalization as Predict.
-        Tensor<T> input4D;
-        if (input.Shape.Length == 3)
-            input4D = Engine.Reshape(input, [1, input.Shape[0], input.Shape[1], input.Shape[2]]);
-        else if (input.Shape.Length == 4)
-            input4D = input;
-        else
-            throw new ArgumentException(
-                $"Input must be a 3D tensor [C, H, W] or 4D tensor [B, C, H, W], but got rank {input.Shape.Length}.",
-                nameof(input));
-
-        if (input4D.Shape[1] != _channels || input4D.Shape[2] != _imageHeight || input4D.Shape[3] != _imageWidth)
-            throw new ArgumentException(
-                $"Input shape {string.Join("x", input4D._shape)} does not match expected " +
-                $"[batch, {_channels}, {_imageHeight}, {_imageWidth}].",
-                nameof(input));
-
-        int batchSize = input4D.Shape[0];
-
-        return ForwardFromImages(input4D, batchSize);
+        EnsureLayerRandomSeedsWired();
+        return Forward(input);
     }
 
-    /// <summary>
-    /// The ViT forward from a validated [B, C, H, W] batch, on engine ops so it stays on the device and is
-    /// tape-tracked: patch embedding, CLS token, positional embeddings, encoder blocks, CLS slice, head.
-    /// <see cref="PredictCore"/> and <see cref="ForwardForTraining"/> both run it.
-    /// </summary>
-    private Tensor<T> ForwardFromImages(Tensor<T> input4D, int batchSize)
+    // ---- torchvision's names ----
+
+    /// <summary>torchvision's published files still have the feed-forward layers' older names.</summary>
+    private protected override string? PublishedName(string name) =>
+        name.Contains(".mlp.0.") ? name.Replace(".mlp.0.", ".mlp.linear_1.")
+        : name.Contains(".mlp.3.") ? name.Replace(".mlp.3.", ".mlp.linear_2.")
+        : null;
+
+    private protected override void ReadWeights(TorchTensorSource source)
     {
-        // 1. Patch embedding (Layers[0]) — tape-tracked through layer.Forward.
-        var patchEmbeddings = Layers[0].Forward(input4D); // [B, N, D]
+        int width = _options.HiddenDim;
+        var patches = ((LayerBase<T>)Layers[0]).GetTrainableParameters();
+        source.CopyTransposedTo("conv_proj.weight", new[] { width, _channels, _patchSize, _patchSize }, width, _channels * _patchSize * _patchSize, patches[0]);
+        source.CopyTo("conv_proj.bias", new[] { width }, patches[1]);
+        source.CopyTo("class_token", new[] { 1, 1, width }, _clsToken);
+        ReadPositions(source);
+        foreach (var tensor in new[] { patches[0], patches[1], _clsToken, _positionalEmbeddings }) Engine.InvalidatePersistentTensor(tensor);
 
-        // 2. Reshape the parameter cls token [D] into a [1, 1, D] tensor and
-        //    broadcast-add it across batch via Engine.TensorBroadcastTo. We
-        //    must NOT copy _clsToken into a fresh constant Tensor — that
-        //    severs the gradient chain and silently freezes the cls token
-        //    parameter. Reshape is a tape-tracked view op that keeps the
-        //    backward path connected to _clsToken.
-        var clsExpanded = Engine.Reshape(_clsToken, new[] { 1, 1, _hiddenDim });
-        var clsTensor = Engine.TensorBroadcastTo(clsExpanded, new[] { batchSize, 1, _hiddenDim });
-
-        // 3. Concat cls token + patch embeddings along sequence axis (axis=1)
-        //    → [B, N+1, D]. TensorConcatenate is tape-tracked so gradients flow
-        //    back into the patch embedding AND _clsToken sides.
-        var sequence = Engine.TensorConcatenate(new[] { clsTensor, patchEmbeddings }, axis: 1);
-
-        // 4. Add positional embeddings. Reshape the parameter
-        //    _positionalEmbeddings [N+1, D] into a [1, N+1, D] tensor for
-        //    broadcast-add across the batch. Same gradient-flow rationale
-        //    as the cls token above — must reference the field tensor
-        //    directly via tape-tracked Reshape, not copy into a fresh
-        //    constant.
-        var posEmbedding = Engine.Reshape(_positionalEmbeddings, new[] { 1, _numPatches + 1, _hiddenDim });
-        var withPos = Engine.TensorAdd(sequence, posEmbedding);
-
-        // 5. Transformer encoder stack (Layers[1..count-2]) — each block is
-        //    tape-aware via its own Forward.
-        var current = withPos;
-        for (int i = 1; i < Layers.Count - 1; i++)
-            current = Layers[i].Forward(current);
-
-        // 6. Extract cls token output via TensorSlice [B, 0, :] → [B, 1, D].
-        var rank = current.Rank;
-        var sliceStart = new int[rank];
-        var sliceLen = new int[rank];
-        for (int d = 0; d < rank; d++) sliceLen[d] = current.Shape[d];
-        sliceLen[1] = 1;
-        var clsOutput = Engine.TensorSlice(current, sliceStart, sliceLen); // [B, 1, D]
-
-        // 7. Classification head (Layers[^1]) → [B, 1, num_classes].
-        if (_classificationHead is null)
-            throw new InvalidOperationException("Classification head not initialized.");
-        var headOut = _classificationHead.Forward(clsOutput);
-
-        // 8. Reshape to [B, num_classes] for loss compatibility.
-        return Engine.Reshape(headOut, [batchSize, _numClasses]);
-    }
-
-    // UpdateParameters restated the base verbatim; ModelBase routes it to SetParameters.
-    /// <summary>
-    /// Gets the model metadata.
-    /// </summary>
-    /// <returns>Metadata describing the Vision Transformer model.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> This method returns information about the model like its type,
-    /// parameter count, and configuration. This is useful for documentation and debugging.
-    /// </para>
-    /// </remarks>
-    public override ModelMetadata<T> GetModelMetadata()
-    {
-        var metadata = new ModelMetadata<T>
+        int number = 0;
+        foreach (var block in Layers.OfType<TransformerEncoderBlock<T>>())
         {
-            Name = "VisionTransformer",
-            FeatureCount = _imageHeight * _imageWidth * _channels,
-            Complexity = ParameterCount,
-            Description = $"Vision Transformer with {_numLayers} layers, {_numHeads} attention heads, and {_numPatches} patches",
-            AdditionalInfo = new Dictionary<string, object>
-            {
-                { "ImageHeight", _imageHeight },
-                { "ImageWidth", _imageWidth },
-                { "Channels", _channels },
-                { "PatchSize", _patchSize },
-                { "NumClasses", _numClasses },
-                { "HiddenDim", _hiddenDim },
-                { "NumLayers", _numLayers },
-                { "NumHeads", _numHeads },
-                { "MlpDim", _mlpDim },
-                { "NumPatches", _numPatches }
-            }
-        };
-        return metadata;
+            string name = $"encoder.layers.encoder_layer_{number++}.";
+            TorchParameters.LayerNorm(Engine, (LayerNormalizationLayer<T>)block.Norm1Layer, source, name + "ln_1.weight", name + "ln_1.bias");
+            ReadAttention(source, (MultiHeadAttentionLayer<T>)block.AttentionLayer, name + "self_attention.");
+            TorchParameters.LayerNorm(Engine, (LayerNormalizationLayer<T>)block.Norm2Layer, source, name + "ln_2.weight", name + "ln_2.bias");
+            ReadLinear(source, block.FfnUpLayer, name + "mlp.0.");
+            ReadLinear(source, block.FfnDownLayer, name + "mlp.3.");
+        }
+        TorchParameters.LayerNorm(Engine, Layers.OfType<LayerNormalizationLayer<T>>().Single(), source, "encoder.ln.weight", "encoder.ln.bias");
+        if (_options.RepresentationSize is not null) ReadLinear(source, Layers[^2], "heads.pre_logits.");
+        ReadLinear(source, Layers[^1], "heads.head.");
     }
-}
 
+    // nn.MultiheadAttention stacks the query, key and value weights in one [3 width, width] matrix.
+    private void ReadAttention(TorchTensorSource source, MultiHeadAttentionLayer<T> attention, string name)
+    {
+        int width = _options.HiddenDim;
+        var stacked = source.Read(name + "in_proj_weight", new[] { 3 * width, width });
+        var bias = source.Read(name + "in_proj_bias", new[] { 3 * width });
+        var part = new double[width * width];
+        void Matrix(int index, Tensor<T> target)
+        {
+            for (int output = 0; output < width; output++)
+                for (int input = 0; input < width; input++)
+                    part[input * width + output] = stacked[(index * width + output) * width + input];
+            Write(part, target);
+        }
+        void Vector(int index, Tensor<T>? target) => Write(new ReadOnlySpan<double>(bias, index * width, width),
+            target ?? throw new InvalidOperationException("The attention has no bias to load."));
+        Matrix(0, attention.GetQueryWeights());
+        Matrix(1, attention.GetKeyWeights());
+        Matrix(2, attention.GetValueWeights());
+        // The keys' bias changes no output, so the layer has none.
+        Vector(0, attention.GetQueryBias());
+        Vector(2, attention.GetValueBias());
+        source.CopyTransposedTo(name + "out_proj.weight", width, width, attention.GetOutputWeights());
+        source.CopyTo(name + "out_proj.bias", new[] { width }, attention.GetOutputBias());
+        Engine.InvalidatePersistentTensor(attention.GetOutputWeights());
+        Engine.InvalidatePersistentTensor(attention.GetOutputBias());
+    }
+
+    private void Write(ReadOnlySpan<double> values, Tensor<T> target)
+    {
+        ConversionsHelper.FromDoubles<T>(values, target.AsWritableSpan());
+        target.IncrementVersion();
+        Engine.InvalidatePersistentTensor(target);
+    }
+
+    // A checkpoint for another image size has another number of positions. Section 3.2: they are interpolated.
+    private void ReadPositions(TorchTensorSource source)
+    {
+        const string name = "encoder.pos_embedding";
+        int width = _options.HiddenDim, count = Rows * Columns + 1;
+        var stored = source.ShapeOf(name);
+        if (stored is not { Length: 3 } || stored[2] != width || (stored[1] == count && (Rows == Columns || Side(count) is null)))
+        {
+            source.CopyTo(name, new[] { 1, count, width }, _positionalEmbeddings);
+            return;
+        }
+        int positions = checked((int)stored[1]);
+        if (Side(positions) is null)
+            throw new System.IO.InvalidDataException($"The checkpoint has {positions - 1} patch positions, which is no square grid, so they can't be fitted to {Rows}x{Columns}.");
+        Write(ResizePositions(source.Read(name, new[] { 1, positions, width }), width, Rows, Columns), _positionalEmbeddings);
+    }
+
+    // The side of a square grid with this many positions, one of them the class token's.
+    private static int? Side(int positions)
+    {
+        int side = (int)Math.Round(Math.Sqrt(positions - 1));
+        return side > 0 && side * side == positions - 1 ? side : null;
+    }
+
+    /// <summary>Fits the positions of a square grid to another grid, as torchvision's <c>interpolate_embeddings</c> does:
+    /// bicubic with aligned corners. The class token's position stays.</summary>
+    internal static double[] ResizePositions(double[] stored, int width, int rows, int columns)
+    {
+        int side = Side(stored.Length / width) ?? throw new ArgumentException("The positions must form a square grid.", nameof(stored));
+        var vertical = SpatialResampling.Bicubic(side, rows, alignCorners: true);
+        var horizontal = SpatialResampling.Bicubic(side, columns, alignCorners: true);
+        var resized = new double[(rows * columns + 1) * width];
+        Array.Copy(stored, resized, width);
+        for (int row = 0; row < rows; row++)
+            for (int column = 0; column < columns; column++)
+                for (int i = 0; i < side; i++)
+                    for (int j = 0; j < side; j++)
+                    {
+                        double weight = vertical[row, i] * horizontal[column, j];
+                        if (weight == 0) continue;
+                        int from = (i * side + j + 1) * width, to = (row * columns + column + 1) * width;
+                        for (int k = 0; k < width; k++) resized[to + k] += weight * stored[from + k];
+                    }
+        return resized;
+    }
+
+    /// <summary>
+    /// Describes the network: its size, its patches and its images.
+    /// </summary>
+    /// <returns>The description.</returns>
+    public override ModelMetadata<T> GetModelMetadata() => new()
+    {
+        Name = "VisionTransformer",
+        FeatureCount = _imageHeight * _imageWidth * _channels,
+        Complexity = ParameterCount,
+        Description = $"Vision Transformer with {_options.NumLayers} layers, {_options.NumHeads} attention heads, and {Rows * Columns} patches",
+        AdditionalInfo = new Dictionary<string, object>
+        {
+            { "ImageHeight", _imageHeight },
+            { "ImageWidth", _imageWidth },
+            { "Channels", _channels },
+            { "PatchSize", _patchSize },
+            { "NumClasses", _numClasses },
+            { "HiddenDim", _options.HiddenDim },
+            { "NumLayers", _options.NumLayers },
+            { "NumHeads", _options.NumHeads },
+            { "MlpDim", _options.MlpDim },
+            { "NumPatches", Rows * Columns }
+        },
+        ModelDataProvider = () => SerializeForMetadata()
+    };
+}

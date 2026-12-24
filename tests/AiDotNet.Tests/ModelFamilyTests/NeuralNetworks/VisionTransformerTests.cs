@@ -2,6 +2,7 @@ using AiDotNet.Enums;
 using AiDotNet.Interfaces;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Options;
+using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Tests.ModelFamilyTests.Base;
 
 namespace AiDotNet.Tests.ModelFamilyTests.NeuralNetworks;
@@ -22,7 +23,8 @@ public class VisionTransformerTests : NeuralNetworkModelTestBase<float>
     private const int ImageSize = 32;
 
     protected override INeuralNetworkModel<float> CreateNetwork()
-        => new VisionTransformer<float>(
+    {
+        var network = new VisionTransformer<float>(
             new NeuralNetworkArchitecture<float>(
                 inputType: InputType.ThreeDimensional,
                 taskType: NeuralNetworkTaskType.MultiClassClassification,
@@ -31,5 +33,20 @@ public class VisionTransformerTests : NeuralNetworkModelTestBase<float>
                 inputDepth: 3,
                 outputSize: 1000),
             imageHeight: ImageSize, imageWidth: ImageSize, channels: 3, patchSize: 16, numClasses: 1000,
-            options: new VisionTransformerOptions { HiddenDim = 64, NumLayers = 2, NumHeads = 2, MlpDim = 256 });
+            options: new VisionTransformerOptions { HiddenDim = 64, NumLayers = 2, NumHeads = 2, MlpDim = 256 },
+            // The published recipe warms up for 10,000 steps; these invariants train for a few. VisionTransformerPaperTests
+            // checks the recipe.
+            optimizer: new AiDotNet.Optimizers.AdamWOptimizer<float, Tensor<float>, Tensor<float>>(null,
+                new AiDotNet.Models.Options.AdamWOptimizerOptions<float, Tensor<float>, Tensor<float>> { InitialLearningRate = 1e-3 }));
+
+        // The published final layer starts at 0, so an untrained network answers 0 to every image. These invariants compare
+        // answers, so it starts at random weights here.
+        network.Predict(new Tensor<float>(InputShape));
+        var head = (AiDotNet.NeuralNetworks.Layers.DenseLayer<float>)network.Layers[^1];
+        var random = AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(11);
+        var weights = new Vector<float>(head.GetParameters().Length);
+        for (int i = 0; i < weights.Length; i++) weights[i] = (float)(0.1 * (random.NextDouble() - 0.5));
+        head.SetParameters(weights);
+        return network;
+    }
 }

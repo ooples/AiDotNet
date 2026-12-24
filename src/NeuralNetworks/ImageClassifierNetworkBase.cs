@@ -13,13 +13,13 @@ using AiDotNet.TextToSpeech.CodecBased;
 namespace AiDotNet.NeuralNetworks;
 
 /// <summary>
-/// A convolutional image classifier that runs its layers in order and gives one score (logit) per class. It starts from
-/// the published random weights, or from a checkpoint in torchvision's format.
+/// An image classifier that gives one score (logit) per class. It starts from the published random weights, or from a
+/// checkpoint in torchvision's format.
 /// </summary>
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
-public abstract class ConvolutionalClassifierBase<T> : ImageClassifierModelLayoutBase<T>
+public abstract class ImageClassifierNetworkBase<T> : ImageClassifierModelLayoutBase<T>
 {
-    private protected ConvolutionalClassifierBase(NeuralNetworkArchitecture<T> architecture, ILossFunction<T> lossFunction, double maxGradNorm)
+    private protected ImageClassifierNetworkBase(NeuralNetworkArchitecture<T> architecture, ILossFunction<T> lossFunction, double maxGradNorm)
         : base(architecture, lossFunction, maxGradNorm)
     {
     }
@@ -58,7 +58,7 @@ public abstract class ConvolutionalClassifierBase<T> : ImageClassifierModelLayou
             if (Settings.WeightsFile is not null)
                 throw new InvalidOperationException("WeightsFile holds the published network's weights; it doesn't fit custom layers.");
             Layers.AddRange(Architecture.Layers);
-            ValidateCustomLayers(Layers);
+            ValidateCustomLayersWithOwnershipRollback(Layers);
         }
         else
         {
@@ -142,11 +142,15 @@ public abstract class ConvolutionalClassifierBase<T> : ImageClassifierModelLayou
             throw new TensorShapeMismatchException(
                 $"The network takes images [{ImageShape[0]}, height, width] or a batch of them, not [{string.Join(", ", input.Shape.ToArray())}].");
         var output = single ? PromoteToBatchedTensor(input) : input;
-        output = AiDotNetEngine.Current is DirectGpuTensorEngine gpu && ReleasesLayerOutputsAtLastUse()
-            ? RunReleasingConsumedOutputs(output, gpu)
-            : Run(output);
+        output = Compute(output);
         return single && output.Rank > 1 && output.Shape[0] == 1 ? Engine.Reshape(output, output.Shape.ToArray().Skip(1).ToArray()) : output;
     }
+
+    /// <summary>The scores of a batch of images; the layers in order, unless the network overrides it.</summary>
+    private protected virtual Tensor<T> Compute(Tensor<T> images) =>
+        AiDotNetEngine.Current is DirectGpuTensorEngine gpu && ReleasesLayerOutputsAtLastUse()
+            ? RunReleasingConsumedOutputs(images, gpu)
+            : Run(images);
 
     private Tensor<T> Run(Tensor<T> output)
     {

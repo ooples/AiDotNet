@@ -71,7 +71,7 @@ namespace AiDotNet.NeuralNetworks;
 [PaperOptimizer(OptimizerKind.SgdMomentum, LearningRate = 0.01, Momentum = 0.9, WeightDecay = 5e-4, ReferenceBatchSize = 256,
                 Schedule = LearningRateSchedulerType.ReduceOnPlateau,
                 Source = "Simonyan and Zisserman 2015, Sec. 3.1 (Training): SGD, initial lr 0.01 divided by 10 on plateau, momentum 0.9, weight decay 5e-4.")]
-public partial class VGGNetwork<T> : ConvolutionalClassifierBase<T>
+public partial class VGGNetwork<T> : ImageClassifierNetworkBase<T>
 {
     /// <summary>
     /// The generated feed-forward CNN keeps nothing between calls, so each Predict frees its GPU intermediates when it
