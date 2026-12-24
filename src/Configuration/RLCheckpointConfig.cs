@@ -16,7 +16,8 @@ public class RLCheckpointConfig
     public int SaveEveryEpisodes { get; set; } = 100;
 
     /// <summary>
-    /// Keep only the best N checkpoints.
+    /// Keep the best N checkpoints from this run, plus the newest for resuming. With evaluation enabled,
+    /// only evaluated checkpoints compete for the best scores. Otherwise the recent training average determines rank.
     /// </summary>
     public int KeepBestN { get; set; } = 3;
 
@@ -28,6 +29,7 @@ public class RLCheckpointConfig
     /// <summary>
     /// Whether training continues from the latest checkpoint in the directory, if there is one. The agent, the
     /// normalization statistics and the episode count are restored, and the remaining episodes are trained.
+    /// Retention continues for checkpoints identified by this run. A version 1 checkpoint identifies only itself.
     /// </summary>
     public bool ResumeFromLatest { get; set; }
 }

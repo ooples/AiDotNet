@@ -56,6 +56,8 @@ public abstract partial class DeepQAgentBase<T> : OffPolicyAgentBase<T>, IAction
 
     private protected NeuralNetwork<T> TargetNetwork => _targetNetwork;
 
+    private protected override int? SupervisedActionCount => _qOptions.ActionSize;
+
     /// <summary>Whether the online network picks the next action the target network values (van Hasselt et al., 2016).</summary>
     private protected virtual bool UsesDoubleQ => false;
 
@@ -199,10 +201,16 @@ public abstract partial class DeepQAgentBase<T> : OffPolicyAgentBase<T>, IAction
     /// <inheritdoc/>
     public override T Train()
     {
-        T loss = base.Train();
-        if (SupervisedUpdateRequested || (EnvironmentSteps >= WarmupSteps && EnvironmentSteps % _targetUpdateFrequency == 0))
-            FollowOnline(_onlineNetwork, _targetNetwork);
+        T loss = TrainFromReplay(updateTargetsPerGradient: false);
+        // One target check even when this environment step ran zero or several gradients.
+        AfterUpdate(EnvironmentSteps);
         return loss;
+    }
+
+    private protected override void AfterUpdate(long updates)
+    {
+        if (SupervisedUpdateRequested || (updates >= WarmupSteps && updates % _targetUpdateFrequency == 0))
+            FollowOnline(_onlineNetwork, _targetNetwork);
     }
 
     private protected override void ApplyTargetUpdateFrequency(int frequency) => _targetUpdateFrequency = frequency;
@@ -236,7 +244,8 @@ public abstract partial class DeepQAgentBase<T> : OffPolicyAgentBase<T>, IAction
 
     /// <summary>The gradients of a loss between the network's output for <paramref name="input"/> and <paramref name="target"/>.</summary>
     public virtual Vector<T> ComputeGradients(Vector<T> input, Vector<T> target, ILossFunction<T>? lossFunction = null)
-        => ComputeGradientsForNetwork(_onlineNetwork, [_onlineNetwork], input, target, lossFunction);
+        // The registry sorts TargetNetworkId before OnlineNetworkId. The target is a zero-gradient buffer.
+        => ComputeGradientsForNetwork(_onlineNetwork, [_targetNetwork, _onlineNetwork], input, target, lossFunction);
 
     private static DeepQOptions<T> Checked(DeepQOptions<T> options)
         => options ?? throw new ArgumentNullException(nameof(options));

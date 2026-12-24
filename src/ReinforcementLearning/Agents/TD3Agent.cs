@@ -168,16 +168,18 @@ public partial class TD3Agent<T> : ContinuousOffPolicyAgentBase<T>
 
         long update = CompletedUpdates + 1;
         if (update % _options.PolicyUpdateFrequency == 0)
-        {
             TrainActorThroughCritic(_actor, _critic1, sample.States);
-            if (TargetsFollow(update / _options.PolicyUpdateFrequency))
-            {
-                FollowOnline(_critic1, _targetCritic1);
-                FollowOnline(_critic2, _targetCritic2);
-                FollowOnline(_actor, _targetActor);
-            }
-        }
 
         return loss;
+    }
+
+    private protected override void AfterUpdate(long updates)
+    {
+        // The target frequency counts delayed policy updates, not critic gradients.
+        int delay = _options.PolicyUpdateFrequency;
+        if (updates % delay != 0 || !TargetsFollow(updates / delay)) return;
+        FollowOnline(_critic1, _targetCritic1);
+        FollowOnline(_critic2, _targetCritic2);
+        FollowOnline(_actor, _targetActor);
     }
 }
