@@ -138,6 +138,31 @@ public class VisionLanguageGenerationHonestyTests
         Assert.Equal(expected, model.EncodeImage(image).ToArray());
     }
 
+    /// <summary>Loads a file the model must refuse, twice, and checks that each refusal leaves the whole model as it was.</summary>
+    private static string RefusedTwice(NeuralNetworkBase<double> model, byte[] file, Tensor<double> image)
+    {
+        var options = model.GetOptions();
+        string Settings() => string.Join("\n", options.GetType().GetProperties()
+            .Where(p => p.CanRead && p.GetIndexParameters().Length == 0 && (p.PropertyType.IsValueType || p.PropertyType == typeof(string)))
+            .OrderBy(p => p.Name, StringComparer.Ordinal).Select(p => $"{p.Name}={p.GetValue(options)}"));
+        var prediction = model.Predict(image).ToArray();
+        var layers = model.Layers.ToArray();
+        string settings = Settings();
+        string message = "";
+        for (int attempt = 0; attempt < 2; attempt++)
+        {
+            string now = Assert.Throws<InvalidDataException>(() => model.Deserialize(file)).Message;
+            if (attempt > 0) Assert.Equal(message, now);
+            message = now;
+            Assert.Same(options, model.GetOptions());
+            Assert.Equal(settings, Settings());
+            Assert.Equal(layers.Length, model.Layers.Count);
+            for (int i = 0; i < layers.Length; i++) Assert.Same(layers[i], model.Layers[i]);
+            Assert.Equal(prediction, model.Predict(image).ToArray());
+        }
+        return message;
+    }
+
     /// <summary>The models whose MLP connector <c>ProjectionDim</c> sizes.</summary>
     public static IEnumerable<object[]> ConnectorModels() => new[]
     {
@@ -164,9 +189,9 @@ public class VisionLanguageGenerationHonestyTests
 
         var unaware = (NeuralNetworkBase<double>)Create(typeName, option);
         using var _1 = unaware;
-        var error = Assert.Throws<InvalidDataException>(() => unaware.Deserialize(file));
-        Assert.Contains($"ProjectionDim = {oldWidth}", error.Message);
-        Assert.Contains($"ProjectionDim is {option}", error.Message);
+        string error = RefusedTwice(unaware, file, image);
+        Assert.Contains($"ProjectionDim = {oldWidth}", error);
+        Assert.Contains($"ProjectionDim is {option}", error);
 
         // The built connector matches even if the caller has reused its options with another width.
         var matching = (NeuralNetworkBase<double>)Create(typeName, oldWidth);
@@ -182,7 +207,15 @@ public class VisionLanguageGenerationHonestyTests
         var other = (NeuralNetworkBase<double>)Create(typeName, option);
         using var _3 = other;
         Assert.IsAssignableFrom<InstructionTunedVLMOptions>(other.GetOptions()).ProjectionDim = oldWidth;
-        Assert.Contains($"ProjectionDim is {option}", Assert.Throws<InvalidDataException>(() => other.Deserialize(savedAgain)).Message);
+        Assert.Contains($"ProjectionDim is {option}", RefusedTwice(other, savedAgain, image));
+
+        // A file whose second connector layer reads 95 values: input shape [96] and output shape [16] identify it.
+        byte[] pattern = new[] { 1, oldWidth, 1, 16 }.SelectMany(BitConverter.GetBytes).ToArray();
+        int at = Assert.Single(Enumerable.Range(0, savedAgain.Length - pattern.Length + 1),
+            i => savedAgain[i] == 1 && savedAgain[i + 4] == oldWidth && savedAgain.Skip(i).Take(pattern.Length).SequenceEqual(pattern));
+        byte[] damaged = (byte[])savedAgain.Clone();
+        damaged[at + 4] = oldWidth - 1;
+        Assert.Contains("damaged connector", RefusedTwice(matching, damaged, image));
 
         // The loader creates the model itself, so nobody chose a width: the weights decide, also for the old file.
         foreach (var contents in new[] { file, savedAgain })
@@ -228,9 +261,9 @@ public class VisionLanguageGenerationHonestyTests
         }
 
         using var refusing = New(stated);
-        var error = Assert.Throws<InvalidDataException>(() => refusing.Deserialize(model));
-        Assert.Contains($"ProjectionDim = {width}", error.Message);
-        Assert.Contains($"ProjectionDim is {stated}", error.Message);
+        string error = RefusedTwice(refusing, model, image);
+        Assert.Contains($"ProjectionDim = {width}", error);
+        Assert.Contains($"ProjectionDim is {stated}", error);
 
         using var matching = New(width);
         matching.Deserialize(model);

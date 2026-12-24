@@ -24380,10 +24380,102 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             throw new ArgumentException("Serialized data cannot be empty.", nameof(source));
 
         ModelPersistenceGuard.EnforceBeforeDeserialize();
+        CheckBeforeDeserialize(source);
         DeserializeInternalUnchecked(source);
         _ = ModelStateEnvelope.ReadOwned(DeclaredState, source, restoreAfterParameters: true);
         OnMutableConstructorConfigurationRestored();
         InvalidateWeightCachesAfterSuccessfulWeightUpdate();
+    }
+
+    /// <summary>
+    /// Refuses a saved model by throwing, before loading replaces any of this model's layers or options. It must not change
+    /// the model. Copies do not call it.
+    /// </summary>
+    /// <param name="source">The saved model, which starts at position 0. The position may be left anywhere.</param>
+    private protected virtual void CheckBeforeDeserialize(Stream source)
+    {
+    }
+
+    /// <summary>A layer as a saved model describes it: its type's name without the namespace, and its shapes.</summary>
+    private protected sealed record SavedLayer(string TypeName, int[] InputShape, int[] OutputShape);
+
+    /// <summary>
+    /// Reads the layer descriptions of a saved model. It creates no layer, skips the parameter values and changes nothing.
+    /// </summary>
+    /// <param name="payload">The saved model, which starts at position 0.</param>
+    /// <returns>The layers, and how many of the first ones the architecture supplied (-1 if unknown).</returns>
+    private protected (int ArchitectureLayers, IReadOnlyList<SavedLayer> Layers) ReadSavedLayers(Stream payload)
+    {
+        ReadPayloadHeader(payload);
+        using var reader = new BinaryReader(payload, System.Text.Encoding.UTF8, leaveOpen: true);
+        int valueWidth = ParameterWidth(ReadParameterEncoding(reader));
+        Architecture.ReadAndRestoreDescriptor(reader, apply: false);
+        int architectureLayers = reader.ReadInt32(), count = reader.ReadInt32();
+
+        int[] ReadShape()
+        {
+            var shape = new int[reader.ReadInt32()];
+            for (int i = 0; i < shape.Length; i++) shape[i] = reader.ReadInt32();
+            return shape;
+        }
+        void SkipValues(int width)
+        {
+            int values = reader.ReadInt32();
+            if (values > 0) payload.Seek((long)values * width, SeekOrigin.Current);
+        }
+
+        var layers = new List<SavedLayer>();
+        for (int i = 0; i < count; i++)
+        {
+            string type = reader.ReadString();
+            layers.Add(new SavedLayer(type.Substring(type.LastIndexOf('.') + 1), ReadShape(), ReadShape()));
+            for (int entries = reader.ReadInt32(); entries > 0; entries--)
+            {
+                _ = reader.ReadString();
+                _ = reader.ReadString();
+            }
+            if (reader.ReadBoolean()) _ = AiDotNet.NeuralNetworks.Layers.ParameterLayoutNode.Read(reader);
+            SkipValues(valueWidth);
+            SkipValues(valueWidth); // The extra parameters.
+            for (int buffers = reader.ReadInt32(); buffers > 0; buffers--)
+            {
+                _ = reader.ReadString();
+                int rank = reader.ReadInt32();
+                if (rank < 0) continue;
+                payload.Seek((long)rank * sizeof(int), SeekOrigin.Current);
+                SkipValues(sizeof(double)); // Buffers are always saved as doubles.
+            }
+        }
+        return (architectureLayers, layers);
+    }
+
+    private const int PayloadHeaderLength = 2 * sizeof(int);
+
+    /// <summary>Checks the format mark and version at the start of a saved model and leaves the position behind them.</summary>
+    private static void ReadPayloadHeader(Stream payload)
+    {
+        var header = new byte[PayloadHeaderLength];
+        payload.Position = 0;
+        int headerRead = 0;
+        while (headerRead < PayloadHeaderLength)
+        {
+            int n = payload.Read(header, headerRead, PayloadHeaderLength - headerRead);
+            if (n == 0) break;
+            headerRead += n;
+        }
+        if (headerRead < PayloadHeaderLength || System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(header) != SerializationMagic)
+            throw new InvalidDataException("Expected a versioned AIDN neural-network payload.");
+        int version = System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(header.AsSpan(sizeof(int)));
+        if (version != SerializationVersion)
+            throw new InvalidDataException($"Serialized network format version {version} is unsupported. Expected {SerializationVersion}.");
+    }
+
+    private static SerializedParameterEncoding ReadParameterEncoding(BinaryReader reader)
+    {
+        var encoding = (SerializedParameterEncoding)reader.ReadByte();
+        if (encoding != SerializedParameterEncoding.Float64 && encoding != SerializedParameterEncoding.Float32)
+            throw new InvalidDataException($"Serialized network declares unknown parameter encoding {(byte)encoding}.");
+        return encoding;
     }
 
     /// <summary>
@@ -24393,31 +24485,15 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// </summary>
     private void DeserializeInternalUnchecked(Stream payload)
     {
-        const int headerLength = 2 * sizeof(int);
-        var header = new byte[headerLength];
-        payload.Position = 0;
-        int headerRead = 0;
-        while (headerRead < headerLength)
-        {
-            int n = payload.Read(header, headerRead, headerLength - headerRead);
-            if (n == 0) break;
-            headerRead += n;
-        }
-        if (headerRead < headerLength || System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(header) != SerializationMagic)
-            throw new InvalidDataException("Expected a versioned AIDN neural-network payload.");
-        int version = System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(header.AsSpan(sizeof(int)));
-        if (version != SerializationVersion)
-            throw new InvalidDataException($"Serialized network format version {version} is unsupported. Expected {SerializationVersion}.");
+        ReadPayloadHeader(payload);
 
         // Declared state can change the live model. Check its payload version before installing any state.
         long innerLength = ModelStateEnvelope.ReadOwned(DeclaredState, payload, restoreAfterParameters: false);
         // The body is read through a window that ends where the declared-state trailer begins, so a
         // subclass reading optional trailing data still sees the payload end exactly where it did.
-        using var ms = new AiDotNet.Helpers.PayloadWindowStream(payload, 0, innerLength) { Position = headerLength };
+        using var ms = new AiDotNet.Helpers.PayloadWindowStream(payload, 0, innerLength) { Position = PayloadHeaderLength };
         using var reader = new BinaryReader(ms);
-        var encoding = (SerializedParameterEncoding)reader.ReadByte();
-        if (encoding != SerializedParameterEncoding.Float64 && encoding != SerializedParameterEncoding.Float32)
-            throw new InvalidDataException($"Serialized network declares unknown parameter encoding {(byte)encoding}.");
+        var encoding = ReadParameterEncoding(reader);
 
         // Only skeletons adopt the saved descriptor. Lazy layers use it when resolving symbolic shapes.
         bool adopt = SerializedArchitectureAdoption.IsActive;

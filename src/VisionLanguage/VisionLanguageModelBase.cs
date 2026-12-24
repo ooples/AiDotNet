@@ -258,41 +258,58 @@ public abstract partial class VisionLanguageModelBase<T> : NeuralNetworkBase<T>,
         _builtEncoderEnd = Layers.Count / 2;
         if (ConnectorOptions is null || Architecture.Layers is { Count: > 0 }) return;
 
-        // CreateDefaultLLaVAMLPProjectorLayers starts with the patch embedding and normalization.
-        // Only the vision blocks start with attention before the connector's two dense layers.
-        int first = 2;
-        while (first < Layers.Count && Layers[first] is MultiHeadAttentionLayer<T>)
-        {
-            first += TransformerBlockLayerCount(0);
-            if (first < Layers.Count && Layers[first] is DropoutLayer<T>) first++;
-        }
-        if (first + 2 < Layers.Count && Layers[first] is DenseLayer<T>
-            && Layers[first + 1] is DenseLayer<T> && Layers[first + 2] is LayerNormalizationLayer<T>)
+        if (FindConnector(Layers.Select(layer => layer.GetType().Name).ToList()) is { } first)
         {
             _connectorLayer = first;
             _builtEncoderEnd = first + 3;
         }
     }
 
-    // Capture the built connector before loading replaces its layers. A caller can reuse the options
-    // with another ProjectionDim. A loader-created skeleton instead adopts the saved architecture.
-    private int? _callerConnectorWidth;
+    /// <summary>The first layer of the MLP connector among layers with these type names, or null without a connector.</summary>
+    private static int? FindConnector(IReadOnlyList<string> layers)
+    {
+        bool Is(int layer, string type) => layer < layers.Count && layers[layer] == type + "`1";
+
+        // CreateDefaultLLaVAMLPProjectorLayers starts with the patch embedding and normalization.
+        // Only the vision blocks start with attention before the connector's two dense layers.
+        int first = 2;
+        while (Is(first, nameof(MultiHeadAttentionLayer<T>)))
+        {
+            first += TransformerBlockLayerCount(0);
+            if (Is(first, nameof(DropoutLayer<T>))) first++;
+        }
+        return Is(first, nameof(DenseLayer<T>)) && Is(first + 1, nameof(DenseLayer<T>))
+            && Is(first + 2, nameof(LayerNormalizationLayer<T>)) ? first : null;
+    }
 
     /// <inheritdoc/>
-    /// <exception cref="InvalidDataException">The saved connector's hidden width is not the <c>ProjectionDim</c> this model was
-    /// created with, or the saved connector's own layers disagree on it.</exception>
-    public override void Deserialize(Stream source)
+    /// <exception cref="InvalidDataException">The saved connector's hidden width is not the one this model was built with, or
+    /// the saved connector's own layers disagree on it.</exception>
+    private protected override void CheckBeforeDeserialize(Stream source)
     {
-        _callerConnectorWidth = IsOnnxMode || SerializedArchitectureAdoption.IsActive || _connectorLayer is null
-            ? null : Layers[_connectorLayer.Value].GetOutputShape()[^1];
-        try
-        {
-            base.Deserialize(source);
-        }
-        finally
-        {
-            _callerConnectorWidth = null;
-        }
+        base.CheckBeforeDeserialize(source);
+        if (IsOnnxMode || ConnectorOptions is null) return;
+
+        // A model the loader created itself takes the file's architecture, and with it whether a caller supplied the layers.
+        var (architectureLayers, layers) = ReadSavedLayers(source);
+        bool adopts = SerializedArchitectureAdoption.IsActive;
+        if (adopts && architectureLayers >= 0 ? architectureLayers > 0 : Architecture.Layers is { Count: > 0 }) return;
+        if (FindConnector(layers.Select(layer => layer.TypeName).ToList()) is not { } first) return;
+
+        // The width sizes these two layers and no other. An input below 1 means the layer has no weights yet.
+        int saved = layers[first].OutputShape[^1], read = layers[first + 1].InputShape[^1];
+        if (read > 0 && read != saved)
+            throw new InvalidDataException(
+                $"The saved {GetType().Name} has a damaged connector: layer {first} ({layers[first].TypeName}) writes {saved} "
+                + $"values, but layer {first + 1} ({layers[first + 1].TypeName}) reads {read}.");
+
+        // The built connector counts, not the option: a caller can reuse the options with another ProjectionDim.
+        if (adopts || _connectorLayer is not { } built) return;
+        int wanted = Layers[built].GetOutputShape()[^1];
+        if (saved != wanted)
+            throw new InvalidDataException(
+                $"The saved {GetType().Name} has a connector {saved} wide, but ProjectionDim is {wanted}. Create the model with "
+                + $"ProjectionDim = {saved} and load the file into it. Models saved before that option set the width have 4 x VisionDim.");
     }
 
     /// <inheritdoc/>
@@ -303,18 +320,7 @@ public abstract partial class VisionLanguageModelBase<T> : NeuralNetworkBase<T>,
         CaptureEncoderBoundary();
         if (_connectorLayer is not { } first) return;
 
-        // The width sizes these two layers and no other. An input below 1 means the layer has no weights yet.
-        int saved = Layers[first].GetOutputShape()[^1], read = Layers[first + 1].GetInputShape()[^1];
-        if (read > 0 && read != saved)
-            throw new InvalidDataException(
-                $"The saved {GetType().Name} has a damaged connector: layer {first} ({Layers[first].GetType().Name}) writes {saved} "
-                + $"values, but layer {first + 1} ({Layers[first + 1].GetType().Name}) reads {read}.");
-
-        if (_callerConnectorWidth is { } wanted && saved != wanted)
-            throw new InvalidDataException(
-                $"The saved {GetType().Name} has a connector {saved} wide, but ProjectionDim is {wanted}. Create the model with "
-                + $"ProjectionDim = {saved} and load the file into it. Models saved before that option set the width have 4 x VisionDim.");
-
+        int saved = Layers[first].GetOutputShape()[^1];
         int stated = options.ProjectionDim;
         if (saved == stated) return;
         // A file from before the option was honored states another width than its connector has; the weights decide.
