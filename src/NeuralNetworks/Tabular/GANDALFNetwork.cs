@@ -136,6 +136,9 @@ public partial class GANDALFNetwork<T> : TabularNeuralNetworkBase<T>
     private protected override bool HasOutdatedLayers => Layers.Count > 0 && Layers[0] is GandalfGFLULayer<T>;
 
     /// <inheritdoc/>
+    private protected override bool PreparesWholeBatch => true;
+
+    /// <inheritdoc/>
     protected override void OnTrainingStepStarting(Tensor<T> input, Tensor<T> target)
     {
         base.OnTrainingStepStarting(input, target);
