@@ -4,6 +4,7 @@ using AiDotNet.AnomalyDetection.ClusterBased;
 using AiDotNet.AnomalyDetection.DistanceBased;
 using AiDotNet.AnomalyDetection.Linear;
 using AiDotNet.AnomalyDetection.TreeBased;
+using AiDotNet.Data.Loaders;
 using Xunit;
 
 namespace AiDotNet.Tests.IntegrationTests.AnomalyDetection;
