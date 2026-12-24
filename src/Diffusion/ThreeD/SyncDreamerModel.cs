@@ -19,6 +19,10 @@ namespace AiDotNet.Diffusion.ThreeD;
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
 /// <remarks>
 /// <para>
+/// <b>Not yet verified, and no 3D output yet:</b> The synchronized multi-view volume and the surface reconstruction are not implemented.
+/// <c>GeneratePointCloud</c> and <c>GenerateMesh</c> throw <see cref="NotSupportedException"/>.
+/// </para>
+/// <para>
 /// SyncDreamer generates multiple 3D-consistent views simultaneously by synchronizing
 /// intermediate features across viewpoints during the diffusion process. A 3D-aware
 /// feature attention mechanism and volume attention ensure spatial consistency.
@@ -79,11 +83,6 @@ namespace AiDotNet.Diffusion.ThreeD;
 /// <example>
 /// <code>
 /// var syncDreamer = new SyncDreamerModel&lt;float&gt;();
-/// var points = syncDreamer.GeneratePointCloud(
-///     prompt: "A porcelain teapot",
-///     numPoints: 4096,
-///     numInferenceSteps: 50,
-///     guidanceScale: 7.5);
 /// </code>
 /// </example>
 [ModelDomain(ModelDomain.Vision)]
@@ -134,15 +133,19 @@ public partial class SyncDreamerModel<T> : ThreeDDiffusionModelBase<T>
     /// <inheritdoc />
     public override int LatentChannels => LATENT_CHANNELS;
     /// <inheritdoc />
-    public override bool SupportsPointCloud => true;
+    public override bool SupportsPointCloud => false;
     /// <inheritdoc />
-    public override bool SupportsMesh => true;
+    public override bool SupportsMesh => false;
     /// <inheritdoc />
-    public override bool SupportsTexture => true;
+    public override bool SupportsTexture => false;
     /// <inheritdoc />
-    public override bool SupportsNovelView => true;
+    public override bool SupportsNovelView => false;
     /// <inheritdoc />
     public override bool SupportsScoreDistillation => false;
+
+    /// <inheritdoc />
+    private protected override string? MissingFor3D =>
+        "the synchronized multi-view volume and the surface reconstruction";
     /// <inheritdoc />
 
     /// <summary>
@@ -194,20 +197,6 @@ public partial class SyncDreamerModel<T> : ThreeDDiffusionModelBase<T>
             baseChannels: VaeSize.BaseChannels ?? 128, channelMultipliers: new[] { 1, 2, 4, 4 },
             numResBlocksPerLevel: VaeSize.NumResBlocksPerLevel ?? 2, latentScaleFactor: 0.18215);
     }
-
-    #endregion
-
-    #region Generation Methods
-
-    /// <inheritdoc />
-    public override Tensor<T> GeneratePointCloud(string prompt, string? negativePrompt = null,
-        int? numPoints = null, int? numInferenceSteps = null, double guidanceScale = 7.5, int? seed = null)
-        => new Tensor<T>(new[] { 1, numPoints ?? DefaultPointCount, 6 });
-
-    /// <inheritdoc />
-    public override Mesh3D<T> GenerateMesh(string prompt, string? negativePrompt = null,
-        int resolution = 256, int? numInferenceSteps = null, double guidanceScale = 7.5, int? seed = null)
-        => new() { Vertices = new Tensor<T>(new[] { 1, 3 }), Faces = new int[0, 3] };
 
     #endregion
 

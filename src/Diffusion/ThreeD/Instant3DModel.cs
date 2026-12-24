@@ -19,6 +19,10 @@ namespace AiDotNet.Diffusion.ThreeD;
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
 /// <remarks>
 /// <para>
+/// <b>Not yet verified, and no 3D output yet:</b> The reconstruction network that turns the four views into a 3D shape is not implemented.
+/// <c>GeneratePointCloud</c> and <c>GenerateMesh</c> throw <see cref="NotSupportedException"/>.
+/// </para>
+/// <para>
 /// Instant3D generates 3D objects from text in a single forward pass using
 /// a multi-view diffusion model with a feed-forward reconstruction network.
 /// </para>
@@ -37,12 +41,6 @@ namespace AiDotNet.Diffusion.ThreeD;
 /// <example>
 /// <code>
 /// var instant3d = new Instant3DModel&lt;float&gt;();
-/// var mesh = instant3d.GenerateMesh(
-///     prompt: "A wooden treasure chest",
-///     resolution: 256,
-///     numInferenceSteps: 50,
-///     guidanceScale: 7.5,
-///     seed: 42);
 /// </code>
 /// </example>
 [ModelDomain(ModelDomain.Vision)]
@@ -97,16 +95,20 @@ public partial class Instant3DModel<T> : ThreeDDiffusionModelBase<T>
     public override bool SupportsPointCloud => false;
 
     /// <inheritdoc />
-    public override bool SupportsMesh => true;
+    public override bool SupportsMesh => false;
 
     /// <inheritdoc />
-    public override bool SupportsTexture => true;
+    public override bool SupportsTexture => false;
 
     /// <inheritdoc />
-    public override bool SupportsNovelView => true;
+    public override bool SupportsNovelView => false;
 
     /// <inheritdoc />
     public override bool SupportsScoreDistillation => false;
+
+    /// <inheritdoc />
+    private protected override string? MissingFor3D =>
+        "the reconstruction network that turns the four views into a 3D shape";
 
     /// <inheritdoc />
 
@@ -201,32 +203,8 @@ public partial class Instant3DModel<T> : ThreeDDiffusionModelBase<T>
 
     /// <summary>The reason <see cref="ImageTo3D"/> is unsupported, naming the supported entry point.</summary>
     internal const string ImageTo3DUnsupportedMessage =
-        "Instant3D is text-to-3D only (Li et al., 2023); use GenerateMesh with a text prompt.";
+        "Instant3D is text-to-3D only (Li et al., 2023); its reconstruction network is not implemented yet. For an image, use ShapEModel.ImageTo3D.";
 
-
-    /// <inheritdoc />
-    public override Tensor<T> GeneratePointCloud(
-        string prompt,
-        string? negativePrompt = null,
-        int? numPoints = null,
-        int? numInferenceSteps = null,
-        double guidanceScale = 7.5,
-        int? seed = null)
-    {
-        return new Tensor<T>(new[] { 1, numPoints ?? DefaultPointCount, 6 });
-    }
-
-    /// <inheritdoc />
-    public override Mesh3D<T> GenerateMesh(
-        string prompt,
-        string? negativePrompt = null,
-        int resolution = 256,
-        int? numInferenceSteps = null,
-        double guidanceScale = 7.5,
-        int? seed = null)
-    {
-        return new() { Vertices = new Tensor<T>(new[] { 1, 3 }), Faces = new int[0, 3] };
-    }
 
     #endregion
 

@@ -19,6 +19,10 @@ namespace AiDotNet.Diffusion.ThreeD;
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
 /// <remarks>
 /// <para>
+/// <b>Not yet verified, and no 3D output yet:</b> The coarse and fine optimization of the shape are not implemented.
+/// <c>GeneratePointCloud</c> and <c>GenerateMesh</c> throw <see cref="NotSupportedException"/>.
+/// </para>
+/// <para>
 /// Magic3D is a two-stage coarse-to-fine text-to-3D generation framework by NVIDIA.
 /// It uses Score Distillation Sampling (SDS) from a 2D diffusion model to optimize
 /// a 3D representation, first as a coarse NeRF then refined as a textured mesh.
@@ -65,12 +69,6 @@ namespace AiDotNet.Diffusion.ThreeD;
 /// <example>
 /// <code>
 /// var magic3d = new Magic3DModel&lt;float&gt;();
-/// var mesh = magic3d.GenerateMesh(
-///     prompt: "A blue poison dart frog sitting on a lily pad",
-///     resolution: 256,
-///     numInferenceSteps: 64,
-///     guidanceScale: 100.0,
-///     seed: 42);
 /// </code>
 /// </example>
 [ModelDomain(ModelDomain.Vision)]
@@ -126,19 +124,23 @@ public partial class Magic3DModel<T> : ThreeDDiffusionModelBase<T>
     public override int LatentChannels => MAGIC3D_LATENT_CHANNELS;
 
     /// <inheritdoc />
-    public override bool SupportsPointCloud => true;
+    public override bool SupportsPointCloud => false;
 
     /// <inheritdoc />
-    public override bool SupportsMesh => true;
+    public override bool SupportsMesh => false;
 
     /// <inheritdoc />
-    public override bool SupportsTexture => true;
+    public override bool SupportsTexture => false;
 
     /// <inheritdoc />
     public override bool SupportsNovelView => false;
 
     /// <inheritdoc />
     public override bool SupportsScoreDistillation => true;
+
+    /// <inheritdoc />
+    private protected override string? MissingFor3D =>
+        "the coarse and fine optimization of the shape";
 
     /// <inheritdoc />
 
@@ -261,7 +263,7 @@ public partial class Magic3DModel<T> : ThreeDDiffusionModelBase<T>
 
     /// <summary>The reason <see cref="ImageTo3D"/> is unsupported, naming the supported entry point.</summary>
     internal const string ImageTo3DUnsupportedMessage =
-        "Magic3D is text-to-3D only (Lin et al., 2023); use GenerateMesh or GeneratePointCloud with a text prompt.";
+        "Magic3D is text-to-3D only (Lin et al., 2023); its shape optimization is not implemented yet. For an image, use ShapEModel.ImageTo3D.";
 
 
 

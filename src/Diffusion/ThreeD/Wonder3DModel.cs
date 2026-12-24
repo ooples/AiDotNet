@@ -19,6 +19,10 @@ namespace AiDotNet.Diffusion.ThreeD;
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
 /// <remarks>
 /// <para>
+/// <b>Not yet verified, and no 3D output yet:</b> The normal maps, the cross-domain attention and the surface reconstruction are not implemented.
+/// <c>GeneratePointCloud</c> and <c>GenerateMesh</c> throw <see cref="NotSupportedException"/>.
+/// </para>
+/// <para>
 /// Wonder3D generates multi-view color images and normal maps simultaneously using
 /// cross-domain attention between RGB and normal map branches. A shared SD 1.5 backbone
 /// processes both domains with domain-specific adapters, producing 6 canonical views
@@ -83,11 +87,6 @@ namespace AiDotNet.Diffusion.ThreeD;
 /// <example>
 /// <code>
 /// var wonder3D = new Wonder3DModel&lt;float&gt;();
-/// var mesh = wonder3D.GenerateMesh(
-///     prompt: "A ceramic owl figurine",
-///     resolution: 256,
-///     numInferenceSteps: 50,
-///     guidanceScale: 7.5);
 /// </code>
 /// </example>
 [ModelDomain(ModelDomain.Vision)]
@@ -138,15 +137,19 @@ public partial class Wonder3DModel<T> : ThreeDDiffusionModelBase<T>
     /// <inheritdoc />
     public override int LatentChannels => LATENT_CHANNELS;
     /// <inheritdoc />
-    public override bool SupportsPointCloud => true;
+    public override bool SupportsPointCloud => false;
     /// <inheritdoc />
-    public override bool SupportsMesh => true;
+    public override bool SupportsMesh => false;
     /// <inheritdoc />
-    public override bool SupportsTexture => true;
+    public override bool SupportsTexture => false;
     /// <inheritdoc />
-    public override bool SupportsNovelView => true;
+    public override bool SupportsNovelView => false;
     /// <inheritdoc />
     public override bool SupportsScoreDistillation => false;
+
+    /// <inheritdoc />
+    private protected override string? MissingFor3D =>
+        "the normal maps, the cross-domain attention and the surface reconstruction";
 
 
     /// <summary>
@@ -198,20 +201,6 @@ public partial class Wonder3DModel<T> : ThreeDDiffusionModelBase<T>
             baseChannels: VaeSize.BaseChannels ?? 128, channelMultipliers: new[] { 1, 2, 4, 4 },
             numResBlocksPerLevel: VaeSize.NumResBlocksPerLevel ?? 2, latentScaleFactor: 0.18215);
     }
-
-    #endregion
-
-    #region Generation Methods
-
-    /// <inheritdoc />
-    public override Tensor<T> GeneratePointCloud(string prompt, string? negativePrompt = null,
-        int? numPoints = null, int? numInferenceSteps = null, double guidanceScale = 7.5, int? seed = null)
-        => new Tensor<T>(new[] { 1, numPoints ?? DefaultPointCount, 6 });
-
-    /// <inheritdoc />
-    public override Mesh3D<T> GenerateMesh(string prompt, string? negativePrompt = null,
-        int resolution = 256, int? numInferenceSteps = null, double guidanceScale = 7.5, int? seed = null)
-        => new() { Vertices = new Tensor<T>(new[] { 1, 3 }), Faces = new int[0, 3] };
 
     #endregion
 

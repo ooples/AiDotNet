@@ -19,6 +19,10 @@ namespace AiDotNet.Diffusion.ThreeD;
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
 /// <remarks>
 /// <para>
+/// <b>Not yet verified, and no 3D output yet:</b> The camera-conditioned views and the surface reconstruction are not implemented.
+/// <c>GeneratePointCloud</c> and <c>GenerateMesh</c> throw <see cref="NotSupportedException"/>.
+/// </para>
+/// <para>
 /// One-2-3-45 uses a two-stage pipeline: Zero123-based viewpoint diffusion generates
 /// multi-view images, then a SparseNeuS module reconstructs a textured 3D mesh from
 /// the sparse views without per-shape optimization.
@@ -78,11 +82,6 @@ namespace AiDotNet.Diffusion.ThreeD;
 /// <example>
 /// <code>
 /// var one2345 = new One2345Model&lt;float&gt;();
-/// var mesh = one2345.GenerateMesh(
-///     prompt: "A ceramic vase with floral patterns",
-///     resolution: 256,
-///     numInferenceSteps: 50,
-///     guidanceScale: 3.0);
 /// </code>
 /// </example>
 [ModelDomain(ModelDomain.Vision)]
@@ -134,15 +133,19 @@ public partial class One2345Model<T> : ThreeDDiffusionModelBase<T>
     /// <inheritdoc />
     public override int LatentChannels => LATENT_CHANNELS;
     /// <inheritdoc />
-    public override bool SupportsPointCloud => true;
+    public override bool SupportsPointCloud => false;
     /// <inheritdoc />
-    public override bool SupportsMesh => true;
+    public override bool SupportsMesh => false;
     /// <inheritdoc />
-    public override bool SupportsTexture => true;
+    public override bool SupportsTexture => false;
     /// <inheritdoc />
-    public override bool SupportsNovelView => true;
+    public override bool SupportsNovelView => false;
     /// <inheritdoc />
     public override bool SupportsScoreDistillation => false;
+
+    /// <inheritdoc />
+    private protected override string? MissingFor3D =>
+        "the camera-conditioned views and the surface reconstruction";
 
 
     #endregion
@@ -198,20 +201,6 @@ public partial class One2345Model<T> : ThreeDDiffusionModelBase<T>
             baseChannels: VaeSize.BaseChannels ?? 128, channelMultipliers: new[] { 1, 2, 4, 4 },
             numResBlocksPerLevel: VaeSize.NumResBlocksPerLevel ?? 2, latentScaleFactor: 0.18215);
     }
-
-    #endregion
-
-    #region Generation Methods
-
-    /// <inheritdoc />
-    public override Tensor<T> GeneratePointCloud(string prompt, string? negativePrompt = null,
-        int? numPoints = null, int? numInferenceSteps = null, double guidanceScale = 3.0, int? seed = null)
-        => new Tensor<T>(new[] { 1, numPoints ?? DefaultPointCount, 6 });
-
-    /// <inheritdoc />
-    public override Mesh3D<T> GenerateMesh(string prompt, string? negativePrompt = null,
-        int resolution = 256, int? numInferenceSteps = null, double guidanceScale = 3.0, int? seed = null)
-        => new() { Vertices = new Tensor<T>(new[] { 1, 3 }), Faces = new int[0, 3] };
 
     #endregion
 

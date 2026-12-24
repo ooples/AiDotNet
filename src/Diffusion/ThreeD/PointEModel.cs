@@ -621,40 +621,18 @@ public partial class PointEModel<T> : ThreeDDiffusionModelBase<T>
     }
 
     /// <summary>
-    /// Converts point cloud to mesh using marching cubes (simplified).
+    /// Not available: Point-E turns points into a mesh with a separately trained network that is not implemented here.
     /// </summary>
     /// <param name="pointCloud">Point cloud tensor [1, numPoints, 6].</param>
-    /// <param name="resolution">Grid resolution for marching cubes.</param>
-    /// <returns>Mesh data as (vertices, faces) tuple.</returns>
-    /// <remarks>
-    /// This is a simplified placeholder. Real mesh conversion would use
-    /// proper point cloud to mesh algorithms like Poisson reconstruction
-    /// or ball pivoting.
-    /// </remarks>
+    /// <param name="resolution">Grid resolution of the mesh extraction.</param>
+    /// <returns>Never returns.</returns>
+    /// <exception cref="NotSupportedException">Always; the message names a method that makes a mesh.</exception>
     public virtual (Tensor<T> Vertices, Tensor<T> Faces) ConvertToMesh(
         Tensor<T> pointCloud,
         int resolution = 64)
-    {
-        // Simplified: just return points as vertices with no faces
-        // Real implementation would use surface reconstruction
-        var vertices = new Tensor<T>(new[] { pointCloud.Shape[1], 3 });
-        var faces = new Tensor<T>(new[] { 0, 3 }); // Empty faces
-
-        var vertSpan = vertices.AsWritableSpan();
-        var pointSpan = pointCloud.AsSpan();
-
-        for (int i = 0; i < pointCloud.Shape[1]; i++)
-        {
-            for (int j = 0; j < 3; j++)
-            {
-                var srcIdx = i * POINTE_LATENT_CHANNELS + j;
-                var dstIdx = i * 3 + j;
-                vertSpan[dstIdx] = pointSpan[srcIdx];
-            }
-        }
-
-        return (vertices, faces);
-    }
+        => throw new NotSupportedException(
+            "PointEModel can't convert a point cloud to a mesh. Not implemented: Point-E's separate SDF regression model. " +
+            "Use ShapEModel.GenerateMesh or ShapEModel.ImageTo3D instead.");
 
     #endregion
 

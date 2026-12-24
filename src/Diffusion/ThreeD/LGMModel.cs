@@ -19,6 +19,10 @@ namespace AiDotNet.Diffusion.ThreeD;
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
 /// <remarks>
 /// <para>
+/// <b>Not yet verified, and no 3D output yet:</b> The four-view input and the Gaussian renderer are not implemented.
+/// <c>GeneratePointCloud</c> and <c>GenerateMesh</c> throw <see cref="NotSupportedException"/>.
+/// </para>
+/// <para>
 /// LGM uses a large asymmetric U-Net backbone to predict 3D Gaussians from multi-view images
 /// in a single forward pass, enabling real-time 3D generation without per-shape optimization.
 /// </para>
@@ -82,19 +86,6 @@ namespace AiDotNet.Diffusion.ThreeD;
 /// <code>
 /// // Create with industry-standard defaults
 /// var lgm = new LGMModel&lt;float&gt;();
-///
-/// // Generate 3D Gaussian point cloud from multi-view images
-/// var points = lgm.GeneratePointCloud(
-///     prompt: "A detailed chess piece",
-///     numPoints: 50000,
-///     numInferenceSteps: 1,
-///     guidanceScale: 1.0);
-///
-/// // Generate textured mesh
-/// var mesh = lgm.GenerateMesh(
-///     prompt: "A toy car",
-///     resolution: 256,
-///     numInferenceSteps: 1);
 /// </code>
 /// </example>
 [ModelDomain(ModelDomain.Vision)]
@@ -184,19 +175,23 @@ public partial class LGMModel<T> : ThreeDDiffusionModelBase<T>
     public override int LatentChannels => LATENT_CHANNELS;
 
     /// <inheritdoc />
-    public override bool SupportsPointCloud => true;
+    public override bool SupportsPointCloud => false;
 
     /// <inheritdoc />
-    public override bool SupportsMesh => true;
+    public override bool SupportsMesh => false;
 
     /// <inheritdoc />
-    public override bool SupportsTexture => true;
+    public override bool SupportsTexture => false;
 
     /// <inheritdoc />
-    public override bool SupportsNovelView => true;
+    public override bool SupportsNovelView => false;
 
     /// <inheritdoc />
     public override bool SupportsScoreDistillation => false;
+
+    /// <inheritdoc />
+    private protected override string? MissingFor3D =>
+        "the four-view input and the Gaussian renderer";
 
     /// <inheritdoc />
 
@@ -262,32 +257,6 @@ public partial class LGMModel<T> : ThreeDDiffusionModelBase<T>
             channelMultipliers: new[] { 1, 2, 4, 4 },
             numResBlocksPerLevel: VaeSize.NumResBlocksPerLevel ?? 2,
             latentScaleFactor: 0.18215);
-    }
-
-    #endregion
-
-    #region Generation Methods
-
-    /// <inheritdoc />
-    public override Tensor<T> GeneratePointCloud(
-        string prompt, string? negativePrompt = null,
-        int? numPoints = null, int? numInferenceSteps = null,
-        double guidanceScale = 1.0, int? seed = null)
-    {
-        return new Tensor<T>(new[] { 1, numPoints ?? DefaultPointCount, 6 });
-    }
-
-    /// <inheritdoc />
-    public override Mesh3D<T> GenerateMesh(
-        string prompt, string? negativePrompt = null,
-        int resolution = 256, int? numInferenceSteps = null,
-        double guidanceScale = 1.0, int? seed = null)
-    {
-        return new Mesh3D<T>
-        {
-            Vertices = new Tensor<T>(new[] { 1, 3 }),
-            Faces = new int[0, 3]
-        };
     }
 
     #endregion

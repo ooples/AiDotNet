@@ -19,6 +19,10 @@ namespace AiDotNet.Diffusion.ThreeD;
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
 /// <remarks>
 /// <para>
+/// <b>Not yet verified, and no 3D output yet:</b> The Gaussian renderer and the optimization of the Gaussians are not implemented.
+/// <c>GeneratePointCloud</c> and <c>GenerateMesh</c> throw <see cref="NotSupportedException"/>.
+/// </para>
+/// <para>
 /// DreamGaussian combines 3D Gaussian Splatting with Score Distillation Sampling (SDS)
 /// from a pretrained diffusion model for fast text-to-3D and image-to-3D generation.
 /// A second stage refines UV-space textures on the extracted mesh.
@@ -82,20 +86,6 @@ namespace AiDotNet.Diffusion.ThreeD;
 /// <code>
 /// // Create with industry-standard defaults
 /// var dreamGaussian = new DreamGaussianModel&lt;float&gt;();
-///
-/// // Generate 3D point cloud from text
-/// var points = dreamGaussian.GeneratePointCloud(
-///     prompt: "A detailed steampunk robot",
-///     numPoints: 10000,
-///     numInferenceSteps: 500,
-///     guidanceScale: 7.5);
-///
-/// // Generate textured mesh
-/// var mesh = dreamGaussian.GenerateMesh(
-///     prompt: "A cute corgi figurine",
-///     resolution: 256,
-///     numInferenceSteps: 500,
-///     guidanceScale: 7.5);
 /// </code>
 /// </example>
 [ModelDomain(ModelDomain.Vision)]
@@ -176,19 +166,23 @@ public partial class DreamGaussianModel<T> : ThreeDDiffusionModelBase<T>
     public override int LatentChannels => LATENT_CHANNELS;
 
     /// <inheritdoc />
-    public override bool SupportsPointCloud => true;
+    public override bool SupportsPointCloud => false;
 
     /// <inheritdoc />
-    public override bool SupportsMesh => true;
+    public override bool SupportsMesh => false;
 
     /// <inheritdoc />
-    public override bool SupportsTexture => true;
+    public override bool SupportsTexture => false;
 
     /// <inheritdoc />
-    public override bool SupportsNovelView => true;
+    public override bool SupportsNovelView => false;
 
     /// <inheritdoc />
     public override bool SupportsScoreDistillation => true;
+
+    /// <inheritdoc />
+    private protected override string? MissingFor3D =>
+        "the Gaussian renderer and the optimization of the Gaussians";
 
 
 
@@ -277,38 +271,6 @@ public partial class DreamGaussianModel<T> : ThreeDDiffusionModelBase<T>
             channelMultipliers: new[] { 1, 2, 4, 4 },
             numResBlocksPerLevel: VaeSize.NumResBlocksPerLevel ?? 2,
             latentScaleFactor: 0.18215);
-    }
-
-    #endregion
-
-    #region Generation Methods
-
-    /// <inheritdoc />
-    public override Tensor<T> GeneratePointCloud(
-        string prompt,
-        string? negativePrompt = null,
-        int? numPoints = null,
-        int? numInferenceSteps = null,
-        double guidanceScale = 7.5,
-        int? seed = null)
-    {
-        return new Tensor<T>(new[] { 1, numPoints ?? DefaultPointCount, 6 });
-    }
-
-    /// <inheritdoc />
-    public override Mesh3D<T> GenerateMesh(
-        string prompt,
-        string? negativePrompt = null,
-        int resolution = 256,
-        int? numInferenceSteps = null,
-        double guidanceScale = 7.5,
-        int? seed = null)
-    {
-        return new Mesh3D<T>
-        {
-            Vertices = new Tensor<T>(new[] { 1, 3 }),
-            Faces = new int[0, 3]
-        };
     }
 
     #endregion

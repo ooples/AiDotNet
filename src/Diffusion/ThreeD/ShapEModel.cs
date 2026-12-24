@@ -224,10 +224,10 @@ public partial class ShapEModel<T> : ThreeDDiffusionModelBase<T>
     public override bool SupportsTexture => true;
 
     /// <inheritdoc />
-    public override bool SupportsNovelView => true;
+    public override bool SupportsNovelView => false;
 
     /// <inheritdoc />
-    public override bool SupportsScoreDistillation => true;
+    public override bool SupportsScoreDistillation => false;
 
     /// <summary>
     /// Gets whether this model uses SDF mode.

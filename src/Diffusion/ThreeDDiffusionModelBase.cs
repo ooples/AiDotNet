@@ -85,6 +85,25 @@ public abstract partial class ThreeDDiffusionModelBase<T> : LatentDiffusionModel
         _defaultPointCount = defaultPointCount;
     }
 
+    /// <summary>
+    /// The parts a model still lacks before it can turn text or an image into a shape, or null when it has them all. While
+    /// parts are missing, the shared methods throw instead of returning an empty shape.
+    /// </summary>
+    private protected virtual string? MissingFor3D => null;
+
+    private const string ColoredPointsInstead = "PointEModel.GeneratePointCloud makes points that already have colors.";
+
+    private const string NewViewsInstead =
+        "Use Zero123Model.GenerateNovelView or MVDreamModel.GenerateNovelViewsFromImage instead.";
+
+    private void RequireSupport(bool supported, string operation, string instead)
+    {
+        if (supported) return;
+        string name = GetType().Name.Split('`')[0];
+        string reason = MissingFor3D is string missing ? $" Not implemented: {missing}." : string.Empty;
+        throw new NotSupportedException($"{name} can't {operation}.{reason} {instead}");
+    }
+
     #region I3DDiffusionModel<T> Implementation
 
     /// <inheritdoc />
@@ -96,8 +115,8 @@ public abstract partial class ThreeDDiffusionModelBase<T> : LatentDiffusionModel
         double guidanceScale = 3.0,
         int? seed = null)
     {
-        if (!SupportsPointCloud)
-            throw new NotSupportedException("This model does not support point cloud generation.");
+        RequireSupport(SupportsPointCloud && MissingFor3D is null, "generate a point cloud from text",
+            "Use PointEModel.GeneratePointCloud or ShapEModel.GeneratePointCloud instead.");
 
         if (Conditioner == null)
             throw new InvalidOperationException("Point cloud generation requires a conditioning module.");
@@ -168,8 +187,7 @@ public abstract partial class ThreeDDiffusionModelBase<T> : LatentDiffusionModel
         double guidanceScale = 3.0,
         int? seed = null)
     {
-        if (!SupportsMesh)
-            throw new NotSupportedException("This model does not support mesh generation.");
+        RequireSupport(SupportsMesh && MissingFor3D is null, "generate a mesh from text", "Use ShapEModel.GenerateMesh instead.");
 
         // Generate point cloud first
         var pointCloud = GeneratePointCloud(
@@ -192,6 +210,8 @@ public abstract partial class ThreeDDiffusionModelBase<T> : LatentDiffusionModel
         double guidanceScale = 3.0,
         int? seed = null)
     {
+        RequireSupport(MissingFor3D is null, "generate a mesh from an image", "Use ShapEModel.ImageTo3D instead.");
+
         // Generate novel views from input image
         var viewAngles = GenerateViewAngles(numViews);
         var novelViews = SynthesizeNovelViews(
@@ -213,8 +233,7 @@ public abstract partial class ThreeDDiffusionModelBase<T> : LatentDiffusionModel
         double guidanceScale = 3.0,
         int? seed = null)
     {
-        if (!SupportsNovelView)
-            throw new NotSupportedException("This model does not support novel view synthesis.");
+        RequireSupport(SupportsNovelView, "synthesize new views", NewViewsInstead);
 
         var novelViews = new Tensor<T>[targetAngles.Length];
         var rng = CreateInferenceRng(seed);
@@ -260,8 +279,7 @@ public abstract partial class ThreeDDiffusionModelBase<T> : LatentDiffusionModel
         int timestep,
         double guidanceScale = 100.0)
     {
-        if (!SupportsScoreDistillation)
-            throw new NotSupportedException("This model does not support score distillation.");
+        RequireSupport(SupportsScoreDistillation, "compute score distillation gradients", "Use DreamFusionModel.GenerateAsync instead, which optimizes a shape with them.");
 
         if (Conditioner == null)
             throw new InvalidOperationException("Score distillation requires a conditioning module.");
@@ -311,8 +329,7 @@ public abstract partial class ThreeDDiffusionModelBase<T> : LatentDiffusionModel
         int? numInferenceSteps = null,
         int? seed = null)
     {
-        if (!SupportsTexture)
-            throw new NotSupportedException("This model does not support texture/color generation.");
+        RequireSupport(SupportsTexture, "color a given point cloud", ColoredPointsInstead);
 
         if (Conditioner == null)
             throw new InvalidOperationException("Point cloud colorization requires a conditioning module.");
@@ -380,6 +397,11 @@ public abstract partial class ThreeDDiffusionModelBase<T> : LatentDiffusionModel
         // Combine image conditioning with view embedding
         var conditioning = CombineImageAndViewConditioning(imageLatent, viewEmbedding);
 
+        // A network of another width was not built to read the image and the camera.
+        RequireSupport(
+            NoisePredictor.InputChannels == latents.Shape[1] && NoisePredictor.ContextDimension == conditioning.Shape[^1],
+            "synthesize new views", NewViewsInstead);
+
         var condPred = NoisePredictor.PredictNoise(latents, timestep, conditioning);
 
         if (guidanceScale > 1.0 && NoisePredictor.SupportsCFG)
@@ -400,6 +422,10 @@ public abstract partial class ThreeDDiffusionModelBase<T> : LatentDiffusionModel
         Tensor<T> pointCloud,
         Tensor<T> promptEmbedding)
     {
+        // The network reads each point's position and noisy color (6 channels) and predicts its color noise (3 channels).
+        RequireSupport(NoisePredictor.InputChannels == 6 && NoisePredictor.OutputChannels == 3,
+            "color a given point cloud", ColoredPointsInstead);
+
         // Combine point positions with color predictions for conditioning
         var combined = ConcatenatePointsAndColors(pointCloud, colors);
         return NoisePredictor.PredictNoise(combined, timestep, promptEmbedding);

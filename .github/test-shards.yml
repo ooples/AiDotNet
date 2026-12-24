@@ -1899,6 +1899,7 @@ shard:
       FullyQualifiedName~AiDotNet.Tests.UnitTests.Diffusion.MVDreamCloneTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.Diffusion.Models.NoisePredictorWeightStreamingTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.Diffusion.Models.SDXLAddEmbeddingTests.|
+      FullyQualifiedName~AiDotNet.Tests.UnitTests.Diffusion.Models.ThreeDGeneratingMethodsTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.Diffusion.Models.ThreeDGeometryTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.Diffusion.Models.TimestepDependentLoraTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.Diffusion.StyleTransfer.UniVSTComponentTests.|

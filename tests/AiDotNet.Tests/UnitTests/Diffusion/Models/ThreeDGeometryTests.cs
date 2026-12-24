@@ -618,11 +618,11 @@ public class ThreeDGeometryTests
 
         var magic = Assert.Throws<NotSupportedException>(() => new Magic3DModel<double>().ImageTo3D(image));
         Assert.Equal(Magic3DModel<double>.ImageTo3DUnsupportedMessage, magic.Message);
-        Assert.Contains("GenerateMesh", magic.Message);
+        Assert.Contains("ShapEModel.ImageTo3D", magic.Message);
 
         var instant = Assert.Throws<NotSupportedException>(() => new Instant3DModel<double>().ImageTo3D(image));
         Assert.Equal(Instant3DModel<double>.ImageTo3DUnsupportedMessage, instant.Message);
-        Assert.Contains("GenerateMesh", instant.Message);
+        Assert.Contains("ShapEModel.ImageTo3D", instant.Message);
 
         var pointE = Assert.Throws<NotSupportedException>(() => new PointEModel<double>().ImageTo3D(image));
         Assert.Equal(PointEModel<double>.ImageTo3DUnsupportedMessage, pointE.Message);

@@ -19,6 +19,10 @@ namespace AiDotNet.Diffusion.ThreeD;
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
 /// <remarks>
 /// <para>
+/// <b>Not yet verified, and no 3D output yet:</b> The image encoder, the triplane decoder and the surface extraction are not implemented.
+/// <c>GeneratePointCloud</c> and <c>GenerateMesh</c> throw <see cref="NotSupportedException"/>.
+/// </para>
+/// <para>
 /// TripoSR uses a Large Reconstruction Model (LRM) architecture with a transformer backbone
 /// that predicts triplane features from a single image in ~0.5 seconds. The triplane
 /// representation is decoded into a textured 3D mesh via marching cubes.
@@ -85,11 +89,6 @@ namespace AiDotNet.Diffusion.ThreeD;
 /// <example>
 /// <code>
 /// var tripoSR = new TripoSRModel&lt;float&gt;();
-/// var mesh = tripoSR.GenerateMesh(
-///     prompt: "A wooden chair",
-///     resolution: 256,
-///     numInferenceSteps: 1,
-///     guidanceScale: 1.0);
 /// </code>
 /// </example>
 [ModelDomain(ModelDomain.Vision)]
@@ -142,15 +141,19 @@ public partial class TripoSRModel<T> : ThreeDDiffusionModelBase<T>
     /// <inheritdoc />
     public override int LatentChannels => LATENT_CHANNELS;
     /// <inheritdoc />
-    public override bool SupportsPointCloud => true;
+    public override bool SupportsPointCloud => false;
     /// <inheritdoc />
-    public override bool SupportsMesh => true;
+    public override bool SupportsMesh => false;
     /// <inheritdoc />
-    public override bool SupportsTexture => true;
+    public override bool SupportsTexture => false;
     /// <inheritdoc />
-    public override bool SupportsNovelView => true;
+    public override bool SupportsNovelView => false;
     /// <inheritdoc />
     public override bool SupportsScoreDistillation => false;
+
+    /// <inheritdoc />
+    private protected override string? MissingFor3D =>
+        "the image encoder, the triplane decoder and the surface extraction";
     /// <inheritdoc />
 
     #endregion
@@ -198,20 +201,6 @@ public partial class TripoSRModel<T> : ThreeDDiffusionModelBase<T>
             baseChannels: VaeSize.BaseChannels ?? 128, channelMultipliers: new[] { 1, 2, 4, 4 },
             numResBlocksPerLevel: VaeSize.NumResBlocksPerLevel ?? 2, latentScaleFactor: 0.18215);
     }
-
-    #endregion
-
-    #region Generation Methods
-
-    /// <inheritdoc />
-    public override Tensor<T> GeneratePointCloud(string prompt, string? negativePrompt = null,
-        int? numPoints = null, int? numInferenceSteps = null, double guidanceScale = 1.0, int? seed = null)
-        => new Tensor<T>(new[] { 1, numPoints ?? DefaultPointCount, 6 });
-
-    /// <inheritdoc />
-    public override Mesh3D<T> GenerateMesh(string prompt, string? negativePrompt = null,
-        int resolution = 256, int? numInferenceSteps = null, double guidanceScale = 1.0, int? seed = null)
-        => new() { Vertices = new Tensor<T>(new[] { 1, 3 }), Faces = new int[0, 3] };
 
     #endregion
 

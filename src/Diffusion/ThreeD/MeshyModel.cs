@@ -19,6 +19,10 @@ namespace AiDotNet.Diffusion.ThreeD;
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
 /// <remarks>
 /// <para>
+/// <b>Not yet verified, and no 3D output yet:</b> Meshy is a closed product and its network is not published.
+/// <c>GeneratePointCloud</c> and <c>GenerateMesh</c> throw <see cref="NotSupportedException"/>.
+/// </para>
+/// <para>
 /// Meshy combines multi-view generation with a dedicated PBR (Physically Based Rendering)
 /// texturing stage to produce game-engine-ready 3D assets with full material maps.
 /// </para>
@@ -77,11 +81,6 @@ namespace AiDotNet.Diffusion.ThreeD;
 /// <example>
 /// <code>
 /// var meshy = new MeshyModel&lt;float&gt;();
-/// var mesh = meshy.GenerateMesh(
-///     prompt: "A medieval shield with ornate engravings",
-///     resolution: 256,
-///     numInferenceSteps: 50,
-///     guidanceScale: 7.5);
 /// </code>
 /// </example>
 [ModelDomain(ModelDomain.Vision)]
@@ -133,13 +132,17 @@ public partial class MeshyModel<T> : ThreeDDiffusionModelBase<T>
     /// <inheritdoc />
     public override bool SupportsPointCloud => false;
     /// <inheritdoc />
-    public override bool SupportsMesh => true;
+    public override bool SupportsMesh => false;
     /// <inheritdoc />
-    public override bool SupportsTexture => true;
+    public override bool SupportsTexture => false;
     /// <inheritdoc />
-    public override bool SupportsNovelView => true;
+    public override bool SupportsNovelView => false;
     /// <inheritdoc />
     public override bool SupportsScoreDistillation => false;
+
+    /// <inheritdoc />
+    private protected override string? MissingFor3D =>
+        "the reconstruction; Meshy is a closed product and its network is not published";
     /// <inheritdoc />
 
     #endregion
@@ -197,20 +200,6 @@ public partial class MeshyModel<T> : ThreeDDiffusionModelBase<T>
             baseChannels: VaeSize.BaseChannels ?? 128, channelMultipliers: new[] { 1, 2, 4, 4 },
             numResBlocksPerLevel: VaeSize.NumResBlocksPerLevel ?? 2, latentScaleFactor: 0.18215);
     }
-
-    #endregion
-
-    #region Generation Methods
-
-    /// <inheritdoc />
-    public override Tensor<T> GeneratePointCloud(string prompt, string? negativePrompt = null,
-        int? numPoints = null, int? numInferenceSteps = null, double guidanceScale = 7.5, int? seed = null)
-        => new Tensor<T>(new[] { 1, numPoints ?? DefaultPointCount, 6 });
-
-    /// <inheritdoc />
-    public override Mesh3D<T> GenerateMesh(string prompt, string? negativePrompt = null,
-        int resolution = 256, int? numInferenceSteps = null, double guidanceScale = 7.5, int? seed = null)
-        => new() { Vertices = new Tensor<T>(new[] { 1, 3 }), Faces = new int[0, 3] };
 
     #endregion
 

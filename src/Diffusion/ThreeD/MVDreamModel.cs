@@ -19,6 +19,10 @@ namespace AiDotNet.Diffusion.ThreeD;
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
 /// <remarks>
 /// <para>
+/// <b>Not yet verified, and no 3D output yet:</b> The optimization of a shape against the multi-view prior is not implemented.
+/// <c>GeneratePointCloud</c> and <c>GenerateMesh</c> throw <see cref="NotSupportedException"/>.
+/// </para>
+/// <para>
 /// MVDream is a multi-view diffusion model that generates 3D-consistent images
 /// from multiple viewpoints simultaneously. It enables high-quality 3D generation
 /// by leveraging multi-view supervision during training.
@@ -177,19 +181,23 @@ public partial class MVDreamModel<T> : ThreeDDiffusionModelBase<T>
     public override int LatentChannels => MVDREAM_LATENT_CHANNELS;
 
     /// <inheritdoc />
-    public override bool SupportsPointCloud => true;
+    public override bool SupportsPointCloud => false;
 
     /// <inheritdoc />
     public override bool SupportsMesh => true;
 
     /// <inheritdoc />
-    public override bool SupportsTexture => true;
+    public override bool SupportsTexture => false;
 
     /// <inheritdoc />
     public override bool SupportsNovelView => true;
 
     /// <inheritdoc />
     public override bool SupportsScoreDistillation => true;
+
+    /// <inheritdoc />
+    private protected override string? MissingFor3D =>
+        "the optimization of a shape against the multi-view prior";
 
     /// <summary>
     /// Gets the image conditioner for image-to-3D tasks.
@@ -770,6 +778,10 @@ public partial class MVDreamModel<T> : ThreeDDiffusionModelBase<T>
                 }
             }
         }
+
+        if (allPoints.Count == 0)
+            throw new InvalidOperationException(
+                "MVDreamModel found no object in the generated views: no pixel stands out from the background, so there is no shape to build.");
 
         // Step 4: Filter and downsample point cloud
         var filteredPoints = FilterPointCloud(allPoints, targetCount: DefaultPointCount);
