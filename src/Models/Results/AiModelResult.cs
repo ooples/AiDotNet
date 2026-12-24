@@ -122,6 +122,21 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
             result.BindModelEngine(engine, !_trainingOnlyGpu);
     }
 
+    // Manually populated results and meta-learners can have a different or absent
+    // best solution. Keep their optimization history, but release any separate
+    // copy of that solution before installing the copy of the active model.
+    private OptimizationResult<T, TInput, TOutput> CopyOptimizationMetadata()
+    {
+        var copy = OptimizationResult.DeepCopy();
+        if (copy.BestSolution is { } unused && !ReferenceEquals(unused, OptimizationResult.BestSolution)
+            && !ReferenceEquals(unused, Model))
+        {
+            AiDotNet.Helpers.DisposeOnceGuard.TryDispose(unused);
+        }
+        copy.BestSolution = null;
+        return copy;
+    }
+
     /// <summary>
     /// Gets or sets the underlying model used for making predictions.
     /// </summary>
@@ -4303,12 +4318,18 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
             throw new InvalidOperationException("Model is not initialized.");
         }
 
-        var newModel = InterfaceGuard.Parameterizable(Model).WithParameters(parameters);
-
-        // Deep-copy OptimizationResult and update its BestSolution to reference newModel
-        // This ensures metadata consistency - BestSolution should always point to the current model
-        var updatedOptimizationResult = OptimizationResult.DeepCopy();
-        updatedOptimizationResult.BestSolution = newModel;
+        // WithParameters already creates the replacement model. A second DeepCopy
+        // would retain an unreachable engine lease when the model is itself a result.
+        OptimizationResult<T, TInput, TOutput> updatedOptimizationResult;
+        if (ReferenceEquals(OptimizationResult.BestSolution, Model))
+        {
+            updatedOptimizationResult = OptimizationResult.WithParameters(parameters);
+        }
+        else
+        {
+            updatedOptimizationResult = CopyOptimizationMetadata();
+            updatedOptimizationResult.BestSolution = InterfaceGuard.Parameterizable(Model).WithParameters(parameters);
+        }
 
         // Create new result with updated optimization result
         // Preserve all configuration properties to ensure deployment behavior, model adaptation,
@@ -6085,12 +6106,11 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
             throw new InvalidOperationException("Cannot deep copy AiModelResult with null Model.");
         }
 
-        var clonedModel = Model.DeepCopy();
-        var clonedOptimizationResult = OptimizationResult.DeepCopy();
-
-        // Update OptimizationResult.BestSolution to reference the cloned model
-        // This ensures metadata consistency across the deep copy
-        clonedOptimizationResult.BestSolution = clonedModel;
+        // DeepCopy already clones BestSolution. Do not clone the same model twice.
+        var clonedOptimizationResult = ReferenceEquals(OptimizationResult.BestSolution, Model)
+            ? OptimizationResult.DeepCopy()
+            : CopyOptimizationMetadata();
+        clonedOptimizationResult.BestSolution ??= Model.DeepCopy();
 
         // Preserve all configuration properties to ensure deployment behavior, model adaptation,
         // training history, and Graph RAG configuration are maintained across deep copy

@@ -693,6 +693,34 @@ public class ModelEngineLeaseTests
         Assert.Throws<ObjectDisposedException>(() => lease.Retain());
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void CopyingNestedResultsReleasesEveryRetainedEngine(bool replaceParameters)
+    {
+        var engine = new TrackingEngine();
+        using var lease = ModelEngineLease.Create(engine, ownsEngine: true);
+        using var inner = Bind(lease, () => Assert.Same(engine, AiDotNetEngine.Current));
+        using var result = new AiModelBuilder<double, Matrix<double>, Vector<double>>()
+            .ConfigureModel(inner)
+            .ConfigureGpuAcceleration(new GpuAccelerationConfig { UsageLevel = GpuUsageLevel.AlwaysCpu })
+            .BuildForInference();
+        var parameters = result.GetParameters();
+        if (replaceParameters) parameters[0] = 42;
+
+        using var copy = replaceParameters ? result.WithParameters(parameters) : result.Clone();
+        var facade = Assert.IsType<AiModelResult<double, Matrix<double>, Vector<double>>>(copy);
+        Assert.Same(facade.Model, facade.OptimizationResult.BestSolution);
+        Assert.NotSame(inner, facade.Model);
+        Assert.Equal(parameters[0], copy.GetParameters()[0]);
+        lease.Dispose();
+        result.Dispose();
+        Assert.Equal(0, engine.DisposeCount);
+        copy.Predict(new Matrix<double>(1, 5));
+        copy.Dispose();
+        Assert.Equal(1, engine.DisposeCount);
+    }
+
     [Fact]
     public void SequenceRetainsCleanupResourcesButCannotInvokeADisposedResult()
     {
@@ -742,6 +770,45 @@ public class ModelEngineLeaseTests
         active.Dispose();
         Assert.Equal(1, engine.DisposeCount);
         Assert.Equal(1, backend.DisposeCount);
+    }
+
+    [Fact]
+    public void VisionMambaUsesTheModelEngineAndHonorsCpuInference()
+    {
+        using var original = new TrackingEngine();
+        using var training = new TrackingEngine();
+        using var lease = ModelEngineLease.Create(training, ownsEngine: false);
+        using var result = new AiModelResult<float, Tensor<float>, Tensor<float>>();
+        result.BindModelEngine(lease, enableForInference: false);
+        var layers = new List<LayerBase<float>>();
+        var network = new VimNetwork<float>(original, layers, new VimConfiguration
+        {
+            ImageHeight = 4, ImageWidth = 4, PatchSize = 2, Stride = 2, Dim = 4, Depth = 1
+        });
+        try
+        {
+            Assert.Same(original, network.Engine);
+            using (result.EnterModelEngine(training: true))
+            {
+                Assert.Same(training, network.Engine);
+                using (result.EnterModelEngine())
+                {
+                    Assert.IsType<CpuEngine>(network.Engine);
+                    Assert.Same(AiDotNetEngine.Current, network.Engine);
+                    using var tokens = new Tensor<float>(new[] { 1, 5, 4 });
+                    tokens[0, 2, 1] = 7f;
+                    using var features = network.ClassFeatures(tokens);
+                    Assert.Equal(7f, features[0, 1]);
+                }
+                Assert.Same(training, network.Engine);
+            }
+            Assert.Same(original, network.Engine);
+        }
+        finally
+        {
+            foreach (var layer in layers)
+                (layer as IDisposable)?.Dispose();
+        }
     }
 
     [Fact]

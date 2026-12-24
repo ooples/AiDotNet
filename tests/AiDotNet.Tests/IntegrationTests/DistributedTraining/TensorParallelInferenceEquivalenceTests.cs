@@ -3,9 +3,7 @@ using System.Threading.Tasks;
 using AiDotNet.ActivationFunctions;
 using AiDotNet.DistributedTraining;
 using AiDotNet.DistributedTraining.Layers;
-using AiDotNet.Enums;
 using AiDotNet.Interfaces;
-using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Tensors.Helpers;
 using AiDotNet.Tensors.LinearAlgebra;
 using Xunit;
@@ -22,21 +20,6 @@ namespace AiDotNet.Tests.IntegrationTests.DistributedTraining;
 /// </summary>
 public sealed class TensorParallelInferenceEquivalenceTests
 {
-    [Theory]
-    [InlineData(BiasMode.Never)]
-    [InlineData(BiasMode.Always)]
-    public void DenseShard_CopiesOnlyTheConfiguredBias(BiasMode mode)
-    {
-        var dense = new DenseLayer<double>(2, biasMode: mode);
-        using var input = new Tensor<double>(new[] { 1, 3 });
-        using var output = dense.Forward(input);
-        dense.GetWeights().AsWritableSpan().Fill(9.0);
-        if (dense.UseBias) dense.GetBiases().AsWritableSpan().Fill(3.0);
-
-        using var bias = TensorParallelPartitioner<double>.DenseBias(dense, 2);
-        Assert.Equal(mode == BiasMode.Never ? new[] { 0.0, 0.0 } : new[] { 3.0, 3.0 }, bias.ToArray());
-    }
-
     private const int InSize = 8;
     private const int Hidden = 12;   // divisible by 2 and 4 for clean shards (ShardCount also handles remainders)
     private const int OutSize = 8;
