@@ -116,6 +116,9 @@ internal static class PaperOptimizerFactory
         if (recipe is not null && defaults is not null && !learningRateOverride.HasValue
             && double.IsNaN(recipe.LearningRate) && recipe.Schedule != LearningRateSchedulerType.Noam)
             learningRateOverride = defaults.DefaultLearningRate;
+        // Only AdamW has this model default. Other optimizers can turn decay into an L2 penalty.
+        if (recipe?.Optimizer == OptimizerKind.AdamW && defaults is not null && double.IsNaN(recipe.WeightDecay))
+            weightDecayOverride ??= defaults.DefaultWeightDecay;
         // A model whose own options configure a warmup (S4Options.WarmupSteps) applies it to its paper
         // recipe here, so the declared optimizer and the model's configuration agree rather than the
         // configured warmup reaching only the fallback optimizer.
@@ -1289,7 +1292,8 @@ internal static class PaperOptimizerFactory
         var type = options.GetType();
         if (type.GetProperty("EnableGradientClipping")?.GetValue(options) is not true) return null;
         return $"gradients are clipped at norm {type.GetProperty("MaxGradientNorm")?.GetValue(options):G6}, which the declared "
-            + "recipe does not state; set EnableGradientClipping = false on the optimizer's options to train without it";
+            + "recipe does not state. Setting EnableGradientClipping = false disables the optimizer's clip. "
+            + "The network can still apply its own gradient norm limit.";
     }
 
     /// <summary>
@@ -1399,12 +1403,14 @@ internal static class PaperOptimizerFactory
                 LearningRateSchedulerType.Noam when modelDimension > 0 && warmupSteps > 0
                     => new NoamSchedule(modelDimension, warmupSteps),
 
-                // The bounds are the declared rate and floor; StepSize is the half-cycle, scaled to
-                // the run when the published one would not fit inside it.
+                // Preserve the floor-to-peak ratio when batch scaling lowers the peak to or
+                // below the stated floor. Both bounds must remain positive and distinct.
                 LearningRateSchedulerType.Cyclic
                     when recipe.StepSize > 0 && !double.IsNaN(recipe.LearningRate)
                     => new CyclicLRScheduler(
-                           baseLearningRate: floor, maxLearningRate: baseRate,
+                           baseLearningRate: floor >= baseRate && floor < recipe.LearningRate
+                               ? baseRate * (floor / recipe.LearningRate) : floor,
+                           maxLearningRate: baseRate,
                            stepSizeUp: FittedHalfCycle(recipe.StepSize, totalSteps),
                            mode: recipe.CyclicPolicy,
                            gamma: double.IsNaN(recipe.DecayRate) ? 1.0 : recipe.DecayRate),

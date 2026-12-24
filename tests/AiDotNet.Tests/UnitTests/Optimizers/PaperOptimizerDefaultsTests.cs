@@ -59,7 +59,10 @@ public class PaperOptimizerDefaultsTests
         protected ClippingProbe() : base(new NeuralNetworkArchitecture<double>(
             InputType.OneDimensional, NeuralNetworkTaskType.Regression, NetworkComplexity.Simple, inputSize: 4, outputSize: 2)) { }
 
-        public void SetOwnNorm(double norm) => MaxGradNorm = norm;
+        public void SetOwnNorm(double norm) =>
+            Assert.IsType<AiDotNet.NeuralNetworks.Options.NeuralNetworkDefaultOptions>(GetOptions()).MaxGradNorm = norm;
+
+        public Vector<double> Clip(Vector<double> gradient) => ClipGradient(gradient);
     }
 
     [PaperOptimizer(OptimizerKind.Adam, MaxGradientNorm = 5.0, Source = "Synthetic fixture: clips at 5")]
@@ -70,6 +73,65 @@ public class PaperOptimizerDefaultsTests
 
     [PaperOptimizer(OptimizerKind.Adam, Source = "Synthetic fixture: says nothing about clipping")]
     private sealed class SilentOnClipping : ClippingProbe { }
+
+    [Fact]
+    public void DisabledNetworkClipping_PreservesTheGradientAndHonorsScopedOverrides()
+    {
+        var model = new DoesNotClip();
+        Assert.NotNull(PaperOptimizerFactory.CreateFor<double, Tensor<double>, Tensor<double>>(model));
+        var gradient = new Vector<double>(new[] { 3.0, 4.0 });
+        Assert.Equal(gradient.ToArray(), model.Clip(gradient).ToArray());
+        using (model.ScopeMaxGradNormOverride(2.5))
+        {
+            Assert.Equal(new[] { 1.5, 2.0 }, model.Clip(gradient).ToArray());
+        }
+        Assert.Equal(gradient.ToArray(), model.Clip(gradient).ToArray());
+    }
+
+    [PaperOptimizer(OptimizerKind.AdamW, LearningRate = 1e-4, Source = "Synthetic fixture: unstated decay")]
+    private sealed class EncoderDefaultsProbe : ClippingProbe
+    {
+        public AiDotNet.VisionLanguage.Encoders.ContrastiveEncoderOptions Defaults { get; } = new();
+        public override ModelOptions GetOptions() => Defaults;
+    }
+
+    [Theory]
+    [InlineData(null, null, 0.2)]
+    [InlineData(0.0, null, 0.0)]
+    [InlineData(0.1, 0.3, 0.3)]
+    public void AdamWUsesTheModelsDecayOnlyWhenNeitherCallerNorRecipeSpecifyIt(
+        double? configured, double? supplied, double expected)
+    {
+        var model = new EncoderDefaultsProbe();
+        model.Defaults.WeightDecay = configured;
+        var optimizer = Assert.IsType<AdamWOptimizer<double, Tensor<double>, Tensor<double>>>(
+            PaperOptimizerFactory.CreateFor<double, Tensor<double>, Tensor<double>>(model, weightDecayOverride: supplied));
+        var options = Assert.IsType<AdamWOptimizerOptions<double, Tensor<double>, Tensor<double>>>(optimizer.GetOptions());
+        Assert.Equal(expected, options.WeightDecay);
+    }
+
+    [Theory]
+    [InlineData(1, 1e-6)]
+    [InlineData(10, 1e-5)]
+    [InlineData(100, 1e-4)]
+    public void CyclicSchedule_KeepsTheFloorBelowTheScaledPeak(int batch, double expectedFloor)
+    {
+        var recipe = new PaperOptimizerAttribute(OptimizerKind.Adam)
+        {
+            LearningRate = 1e-3,
+            MinLearningRate = 1e-4,
+            ReferenceBatchSize = 100,
+            Schedule = LearningRateSchedulerType.Cyclic,
+            StepSize = 10
+        };
+        var model = new Mock<IFullModel<double, object, object>>().Object;
+        var optimizer = Assert.IsType<AdamOptimizer<double, object, object>>(
+            PaperOptimizerFactory.CreateFromRecipe(model, recipe, batchSizeOverride: batch));
+        var options = Assert.IsType<AdamOptimizerOptions<double, object, object>>(optimizer.GetOptions());
+        var scheduler = Assert.IsType<CyclicLRScheduler>(options.LearningRateScheduler);
+        Assert.Equal(expectedFloor, scheduler.BaseLearningRate, 12);
+        Assert.Equal(1e-3 * batch / 100, scheduler.MaxLearningRate, 12);
+    }
 
     /// <summary>The network and its optimizer both clip and the smaller norm wins, so both follow a stated norm.</summary>
     [Theory]

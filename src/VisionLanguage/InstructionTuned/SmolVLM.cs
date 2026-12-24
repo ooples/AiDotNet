@@ -117,8 +117,10 @@ public partial class SmolVLM<T> : VisionLanguageModelBase<T>, IInstructionTunedV
                 this,
                 new Models.Options.AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
                 {
-                    InitialLearningRate = _options.LearningRate ?? 5e-5,
-                    WeightDecay = _options.WeightDecay ?? 0.01,
+                    InitialLearningRate = _options.LearningRate.HasValue
+                        ? PaperOptimizerFactory.LearningRateFor(this, _options) : 5e-5,
+                    WeightDecay = _options.WeightDecay.HasValue
+                        ? PaperOptimizerFactory.WeightDecayFor(this, _options) : 0.01,
                 }
             );
         base.ImageSize = _options.ImageSize;

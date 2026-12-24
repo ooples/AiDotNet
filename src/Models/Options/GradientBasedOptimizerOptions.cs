@@ -362,20 +362,30 @@ public class GradientBasedOptimizerOptions<T, TInput, TOutput> : OptimizationAlg
     /// </remarks>
     public bool? ExcludeBiasAndNormFromWeightDecay { get; set; }
 
-    /// <summary>The decay the model's paper states; <see cref="LayerwiseLearningRateDecay"/> wins over it.</summary>
+    /// <summary>Stores the layer-wise learning rate decay from the model's paper.</summary>
+    /// <value>The multiplier per layer, or <see langword="null"/> when the paper gives no multiplier.</value>
+    /// <remarks>A multiplier below one lets earlier layers change more slowly. Set
+    /// <see cref="LayerwiseLearningRateDecay"/> to override the paper's choice.</remarks>
     [JsonProperty]
     internal double? PaperLayerwiseLearningRateDecay { get; set; }
 
-    /// <summary>Whether the paper exempts biases and norms; <see cref="ExcludeBiasAndNormFromWeightDecay"/> wins over it.</summary>
+    /// <summary>Stores the paper's weight decay rule for biases and normalization parameters.</summary>
+    /// <value>True to exempt them, false to include them, or <see langword="null"/> when unspecified.</value>
+    /// <remarks>Exempt parameters are not pulled toward zero by weight decay. Set
+    /// <see cref="ExcludeBiasAndNormFromWeightDecay"/> to override this rule.</remarks>
     [JsonProperty]
     internal bool? PaperExcludesBiasAndNormFromWeightDecay { get; set; }
 
-    /// <summary>The decay in force: the caller's, else the paper's, else 1 (none).</summary>
+    /// <summary>Gets the learning rate multiplier applied at each earlier layer.</summary>
+    /// <value>The caller's multiplier, then the paper's multiplier, or 1 if neither is set.</value>
+    /// <remarks>With a multiplier of 1, layer depth alone does not change the learning rate.</remarks>
     [JsonIgnore]
     internal double EffectiveLayerwiseLearningRateDecay
         => _layerwiseLearningRateDecay ?? PaperLayerwiseLearningRateDecay ?? 1.0;
 
-    /// <summary>The exemption in force: the caller's, else the paper's, else none.</summary>
+    /// <summary>Gets whether biases and normalization parameters are exempt from weight decay.</summary>
+    /// <value>The caller's choice, then the paper's choice, or false if neither is set.</value>
+    /// <remarks>By default, weight decay applies to these parameters just as it does to other weights.</remarks>
     [JsonIgnore]
     internal bool EffectiveExcludeBiasAndNormFromWeightDecay
         => ExcludeBiasAndNormFromWeightDecay ?? PaperExcludesBiasAndNormFromWeightDecay ?? false;

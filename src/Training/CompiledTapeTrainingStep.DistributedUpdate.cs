@@ -46,7 +46,7 @@ public static partial class CompiledTapeTrainingStep<T>
         internal DistributedTapeCoordinator<T> Coordinator = null!;
         internal ICompiledTrainingPlan<T>? Plan;
         internal FusedParameterGroups? Groups;
-        internal (double, bool, double, long)? GroupKey;
+        internal (double, bool, bool, double, long)? GroupKey;
         internal long LocalTokens;
         internal double GlobalLoss;
         internal bool Exchanged;

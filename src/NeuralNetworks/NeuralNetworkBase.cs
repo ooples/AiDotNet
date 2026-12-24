@@ -811,15 +811,11 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// <para><b>For Beginners:</b> Gradients whose overall size exceeds this value are scaled down to it before each
     /// update, which keeps a single bad batch from throwing the weights far off.</para>
     /// </remarks>
-    public virtual double MaxGradNormValue
-    {
-        get
-        {
-            if (ScopedMaxGradNormOverrideValue is { } scoped) return scoped;
-            double own = NumOps.ToDouble(MaxGradNorm);
-            return LeavesDefaultClippingToOptimizer && own == DefaultMaxGradNorm ? 0.0 : own;
-        }
-    }
+    public virtual double MaxGradNormValue => ResolveClippingNorm(NumOps.ToDouble(MaxGradNorm));
+
+    // Options-backed networks and field-backed networks must apply the same clipping policy.
+    internal double ResolveClippingNorm(double own)
+        => ScopedMaxGradNormOverrideValue ?? (LeavesDefaultClippingToOptimizer && own == DefaultMaxGradNorm ? 0.0 : own);
 
     /// <summary>The norm a network clips at when its model sets none.</summary>
     internal const double DefaultMaxGradNorm = 1.0;
@@ -1254,6 +1250,9 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// </remarks>
     private Tensor<T> ClipTensorGradient(Tensor<T> gradient, T maxNorm)
     {
+        // Zero delegates clipping to the optimizer and must leave the gradient intact.
+        if (!NumOps.GreaterThan(maxNorm, NumOps.Zero)) return gradient;
+
         // Compute L2 norm using vectorized operations: sqrt(sum(gradient^2))
         var gradSquared = Engine.TensorMultiply(gradient, gradient);
         T totalNormSquared = Engine.TensorSum(gradSquared);
@@ -20842,8 +20841,14 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         // fused-compiled training path was fixed; the EnableCompilation
         // gate is now the single supported way to bypass fused training.
         if (!SupportsFusedCompiledTraining || _parentOwnedTrainingGraph)
+        {
+            if (FusedSession.IsCommitted)
+                throw new InvalidOperationException(
+                    $"{GetType().Name} opted out of fused training after the plan had committed. The compiled plan's " +
+                    "optimizer moments cannot move to the eager optimizer. Configure training before the first Train call.");
             return EmitFusedMissAndFallback(
                 "model opts out of fused compiled training (dynamic/stateful forward)");
+        }
         if (TrainingForwardSkipsLayersPerStep)
             return EmitFusedMissAndFallback(PerStepLayerSkipReason);
         // The primary loss and every declared composite term (ComposeDeclaredObjective runs each term's tape loss).
