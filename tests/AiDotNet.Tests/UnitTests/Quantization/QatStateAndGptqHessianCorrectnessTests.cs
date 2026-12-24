@@ -379,9 +379,9 @@ public class QatStateAndGptqHessianCorrectnessTests
             new DenseLayer<double>(4, (IActivationFunction<double>)new IdentityActivation<double>())));
         Assert.True(GPTQQuantizer<double, Tensor<double>, Tensor<double>>.SupportsFullHessian(
             new FullyConnectedLayer<double>(4, 4, (IActivationFunction<double>)new IdentityActivation<double>())));
-        // Stores [in, out] weights and modulates its input before the product: matrix shape alone would misread it.
+        // Scales its input before the product: matrix shape alone would misread it.
         Assert.False(GPTQQuantizer<double, Tensor<double>, Tensor<double>>.SupportsFullHessian(
-            new BatchEnsembleLayer<double>(4, 4, 1)));
+            new TabMBackboneLayer<double>(4, 4, memberCount: 1, blockCount: 1, blockWidth: 4)));
     }
 
     [Fact]

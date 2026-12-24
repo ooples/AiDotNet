@@ -801,25 +801,6 @@ public static class DeserializationHelper
 
             instance = duelingCtor.Invoke(new object?[] { featureDim, actionSize, numAtoms, valueHidden, advantageHidden, null });
         }
-        else if (genericDef == typeof(TabMEnsembleLayer<>))
-        {
-            // TabMEnsembleLayer(numFeatures, int[] hiddenDimensions, outputDim, numMembers).
-            // numFeatures from input shape; the rest from the layer's GetMetadata.
-            int tmNumFeatures = inputShape.Length > 0 ? inputShape[inputShape.Length - 1]
-                : (TryGetInt(additionalParams, "NumFeatures") ?? 16);
-            int tmOutputDim = TryGetInt(additionalParams, "OutputDim")
-                ?? (outputShape.Length > 0 ? outputShape[outputShape.Length - 1] : 1);
-            int tmNumMembers = TryGetInt(additionalParams, "NumMembers") ?? 8;
-            int[] tmHidden = TryGetIntArray(additionalParams, "HiddenDimensions") ?? new[] { 256, 256 };
-
-            var tmCtor = type.GetConstructor(new[] { typeof(int), typeof(int[]), typeof(int), typeof(int) });
-            if (tmCtor is null)
-            {
-                throw new MissingLayerCtorException("Cannot find TabMEnsembleLayer(int, int[], int, int) constructor.");
-            }
-
-            instance = tmCtor.Invoke(new object[] { tmNumFeatures, tmHidden, tmOutputDim, tmNumMembers });
-        }
         else if (genericDef == typeof(FeatureTokenizerLayer<>))
         {
             // FeatureTokenizerLayer(int numFeatures, int embeddingDim) — both constructor dims are
@@ -5475,8 +5456,6 @@ public static class DeserializationHelper
         if (pNameLower.Contains("skipchannel")) return 64;
         // numChannels suffix matchers — covers any *Channels naming.
         if (pNameLower.EndsWith("channels", StringComparison.Ordinal)) return 64;
-        // numMembers (BatchEnsembleLayer ensemble size).
-        if (pNameLower.Contains("nummember")) return 4;
         // numSplits (SplitLayer).
         if (pNameLower.Contains("numsplit")) return 2;
         // chainLength (ChainLoRAAdapter), layerIndex (TiedLoRAAdapter),

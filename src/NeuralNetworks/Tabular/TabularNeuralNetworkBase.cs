@@ -154,8 +154,11 @@ public abstract class TabularNeuralNetworkBase<T> : NeuralNetworkBase<T>, IShape
     {
         base.DeserializeNetworkSpecificData(reader);
         if (Architecture.Layers is not { Count: > 0 } && HasOutdatedLayers)
-            throw new InvalidDataException(
-                $"This {GetType().Name.Split('`')[0]} was saved by an earlier version of AiDotNet, whose layers differ from the "
-                + "published model the network now follows. Its weights can't be used; train the network again.");
+            throw OutdatedFile();
     }
+
+    /// <summary>The error for a file of an earlier version whose layers were different.</summary>
+    private protected InvalidDataException OutdatedFile() => new(
+        $"This {GetType().Name.Split('`')[0]} was saved by an earlier version of AiDotNet, whose layers differ from the "
+        + "published model the network now follows. Its weights can't be used; train the network again.");
 }

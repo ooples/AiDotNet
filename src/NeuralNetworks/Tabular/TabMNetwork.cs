@@ -138,7 +138,12 @@ public partial class TabMNetwork<T> : TabularNeuralNetworkBase<T>
         }
     }
 
-    private protected override bool HasOutdatedLayers => Layers.Count > 0 && Layers[0] is TabMEnsembleLayer<T>;
+    /// <inheritdoc/>
+    private protected override void CheckSavedLayer(string layerType)
+    {
+        // The only layer of the earlier version, whose members were averaged before the loss.
+        if (layerType.StartsWith("TabMEnsembleLayer", StringComparison.Ordinal)) throw OutdatedFile();
+    }
 
     private TabMBackboneLayer<T>? Ensemble => Layers.OfType<TabMBackboneLayer<T>>().FirstOrDefault();
 
@@ -161,6 +166,9 @@ public partial class TabMNetwork<T> : TabularNeuralNetworkBase<T>
                     new[] { 1 }, keepDims: false);
         });
     }
+
+    /// <inheritdoc/>
+    private protected override bool AdaptsTrainingTarget => true;
 
     /// <inheritdoc/>
     /// <remarks>

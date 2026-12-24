@@ -33288,3 +33288,44 @@ override AiDotNet.NeuralNetworks.Layers.PiecewiseLinearEmbeddingLayer<T>.CanRest
 override AiDotNet.NeuralNetworks.Layers.PiecewiseLinearEmbeddingLayer<T>.GetRegisteredBuffers() -> System.Collections.Generic.IReadOnlyList<(string! Name, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! Tensor)>!
 override AiDotNet.NeuralNetworks.Layers.PiecewiseLinearEmbeddingLayer<T>.TryRestoreBufferField(string! name, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! tensor) -> bool
 AiDotNet.NeuralNetworks.Layers.PiecewiseLinearEmbeddingLayer<T>.InitializeFrom(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! numbers) -> void
+*REMOVED*AiDotNet.NeuralNetworks.Layers.BatchEnsembleLayer<T>
+*REMOVED*AiDotNet.NeuralNetworks.Layers.BatchEnsembleLayer<T>.AverageMembers(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! output) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.NeuralNetworks.Layers.BatchEnsembleLayer<T>.BatchEnsembleLayer(int inputDim, int outputDim, int numMembers, bool useBias = true, double rankInitScale = 0.5) -> void
+*REMOVED*AiDotNet.NeuralNetworks.Layers.BatchEnsembleLayer<T>.ForwardExpanded(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! expandedInput) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.NeuralNetworks.Layers.BatchEnsembleLayer<T>.GetRVectors() -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.NeuralNetworks.Layers.BatchEnsembleLayer<T>.GetSVectors() -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.NeuralNetworks.Layers.BatchEnsembleLayer<T>.InputDim.get -> int
+*REMOVED*AiDotNet.NeuralNetworks.Layers.BatchEnsembleLayer<T>.NumMembers.get -> int
+*REMOVED*AiDotNet.NeuralNetworks.Layers.BatchEnsembleLayer<T>.OutputAxesFor(int inputRank) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.OutputAxisContract>?
+*REMOVED*AiDotNet.NeuralNetworks.Layers.BatchEnsembleLayer<T>.OutputDim.get -> int
+*REMOVED*AiDotNet.NeuralNetworks.Layers.BatchEnsembleLayer<T>.ResetGradients() -> void
+*REMOVED*AiDotNet.NeuralNetworks.Layers.TabMEnsembleLayer<T>
+*REMOVED*AiDotNet.NeuralNetworks.Layers.TabMEnsembleLayer<T>.OutputAxesFor(int inputRank) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.OutputAxisContract>?
+*REMOVED*AiDotNet.NeuralNetworks.Layers.TabMEnsembleLayer<T>.TabMEnsembleLayer(int numFeatures, int[]! hiddenDimensions, int outputDim, int numMembers = 8) -> void
+*REMOVED*override AiDotNet.NeuralNetworks.Layers.BatchEnsembleLayer<T>.AppendDeclaredParameterComponents(System.Collections.Generic.List<AiDotNet.NeuralNetworks.Layers.LayerBase<T>.DeclaredParameterComponent>! components) -> void
+*REMOVED*override AiDotNet.NeuralNetworks.Layers.BatchEnsembleLayer<T>.DeclaredParameterTensors() -> System.Collections.Generic.IReadOnlyList<(AiDotNet.Tensors.LinearAlgebra.Tensor<T>? Tensor, AiDotNet.Tensors.Engines.PersistentTensorRole Role)>!
+*REMOVED*override AiDotNet.NeuralNetworks.Layers.BatchEnsembleLayer<T>.ForwardTraced(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.NeuralNetworks.Layers.BatchEnsembleLayer<T>.GetTrainableParameters() -> System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+*REMOVED*override AiDotNet.NeuralNetworks.Layers.BatchEnsembleLayer<T>.GetTrainableParametersUnmaterialized() -> System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+*REMOVED*override AiDotNet.NeuralNetworks.Layers.BatchEnsembleLayer<T>.GetWeights() -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>?
+*REMOVED*override AiDotNet.NeuralNetworks.Layers.BatchEnsembleLayer<T>.HasCompleteConstructionObjectState.get -> bool
+*REMOVED*override AiDotNet.NeuralNetworks.Layers.BatchEnsembleLayer<T>.ResetState() -> void
+*REMOVED*override AiDotNet.NeuralNetworks.Layers.BatchEnsembleLayer<T>.ReturnPooledParameters() -> void
+*REMOVED*override AiDotNet.NeuralNetworks.Layers.BatchEnsembleLayer<T>.SetTrainableParameters(System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! parameters) -> void
+*REMOVED*override AiDotNet.NeuralNetworks.Layers.BatchEnsembleLayer<T>.SupportsTraining.get -> bool
+*REMOVED*override AiDotNet.NeuralNetworks.Layers.BatchEnsembleLayer<T>.UpdateParameters(T learningRate) -> void
+*REMOVED*override AiDotNet.NeuralNetworks.Layers.BatchEnsembleLayer<T>.WriteConstructionObjects(System.Collections.Generic.Dictionary<string!, object!>! __values) -> void
+*REMOVED*override AiDotNet.NeuralNetworks.Layers.BatchEnsembleLayer<T>.WriteConstructionState(System.Collections.Generic.Dictionary<string!, string!>! __metadata) -> void
+*REMOVED*override AiDotNet.NeuralNetworks.Layers.BatchEnsembleLayer<T>.ZeroGrad() -> void
+*REMOVED*override AiDotNet.NeuralNetworks.Layers.TabMEnsembleLayer<T>.AppendDeclaredParameterComponents(System.Collections.Generic.List<AiDotNet.NeuralNetworks.Layers.LayerBase<T>.DeclaredParameterComponent>! components) -> void
+*REMOVED*override AiDotNet.NeuralNetworks.Layers.TabMEnsembleLayer<T>.EnsureInitialized() -> void
+*REMOVED*override AiDotNet.NeuralNetworks.Layers.TabMEnsembleLayer<T>.ForwardTraced(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.NeuralNetworks.Layers.TabMEnsembleLayer<T>.GetSubLayers() -> System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*override AiDotNet.NeuralNetworks.Layers.TabMEnsembleLayer<T>.HasCompleteConstructionObjectState.get -> bool
+*REMOVED*override AiDotNet.NeuralNetworks.Layers.TabMEnsembleLayer<T>.HasDeclaredSubLayerStructure.get -> bool
+*REMOVED*override AiDotNet.NeuralNetworks.Layers.TabMEnsembleLayer<T>.ResetState() -> void
+*REMOVED*override AiDotNet.NeuralNetworks.Layers.TabMEnsembleLayer<T>.SupportsTraining.get -> bool
+*REMOVED*override AiDotNet.NeuralNetworks.Layers.TabMEnsembleLayer<T>.UpdateParameters(T learningRate) -> void
+*REMOVED*override AiDotNet.NeuralNetworks.Layers.TabMEnsembleLayer<T>.WriteConstructionObjects(System.Collections.Generic.Dictionary<string!, object!>! __values) -> void
+*REMOVED*override AiDotNet.NeuralNetworks.Layers.TabMEnsembleLayer<T>.WriteConstructionState(System.Collections.Generic.Dictionary<string!, string!>! __metadata) -> void
+*REMOVED*virtual AiDotNet.NeuralNetworks.Layers.BatchEnsembleLayer<T>.GetParameterRoles() -> System.Collections.Generic.Dictionary<string!, string!>!

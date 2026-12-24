@@ -1,18 +1,19 @@
 using System;
 using System.IO;
 using System.Linq;
+using System.Text;
 using System.Text.Json;
 using System.Threading.Tasks;
-using AiDotNet.ActivationFunctions;
 using AiDotNet.Data.Loaders;
 using AiDotNet.Enums;
-using AiDotNet.Interfaces;
 using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.NeuralNetworks.Tabular;
 using AiDotNet.Optimizers;
+using AiDotNet.Tensors.Engines.Optimization;
 using AiDotNet.Tensors.LinearAlgebra;
+using AiDotNet.Training;
 using Xunit;
 using static AiDotNet.Tests.UnitTests.NeuralNetworks.TabularReference;
 
@@ -22,6 +23,7 @@ namespace AiDotNet.Tests.UnitTests.NeuralNetworks;
 /// TabMNetwork against the authors' packages: outputs, losses and weights over three steps of AdamW with clipped gradients, for
 /// every way of sharing weights and every number embedding. Fixture: tools/reference-data/tabm_reference.py.
 /// </summary>
+[Collection("FusedOptimizerGlobalState")]
 public class TabMNetworkPaperTests
 {
     private static readonly Lazy<JsonElement> Fixture = Load("tabm_reference.json");
@@ -48,6 +50,13 @@ public class TabMNetworkPaperTests
             y[i, i % 3] = 1;
         }
         return (x, y);
+    }
+
+    private static Tensor<double> Rows(Tensor<double> table, int from, int to)
+    {
+        int columns = table.Shape[1];
+        return new Tensor<double>([to - from, columns],
+            new Vector<double>(table.ToArray().Skip(from * columns).Take((to - from) * columns).ToArray()));
     }
 
     private static TabMNetwork<double> Classifier(TabMOptions<double>? options = null)
@@ -127,6 +136,47 @@ public class TabMNetworkPaperTests
         }
         AssertClose(Values(reference.GetProperty("after")), TrainedWeights(network), 1e-7, "weights after three steps");
         AssertClose(Values(reference.GetProperty("outputAfter")), network.Predict(x).ToVector().ToArray(), 1e-7, "output after three steps");
+    }
+
+    [Theory(Timeout = 120000)]
+    [InlineData("eager")]
+    [InlineData("compiled")]
+    [InlineData("streaming")]
+    [InlineData("accumulated")]
+    [InlineData("micro-batches")]
+    public async Task EveryTrainingPath_UsesTheMembersOwnLosses(string path)
+    {
+        await Task.Yield();
+        var reference = Fixture.Value.GetProperty("cases")[0];
+        var saved = TensorCodecOptions.Current;
+        try
+        {
+            TensorCodecOptions.SetCurrent(new TensorCodecOptions { EnableCompilation = path == "compiled" });
+            CompiledTapeTrainingStep<double>.Invalidate();
+            CompiledTapeTrainingStep<double>.ResetFusedStepCount();
+            var network = FromReference(reference, out var read);
+            if (path == "streaming") network.StreamingTraining = StreamingTrainingMode.ForceOn;
+            var x = read("x", reference.GetProperty("columns").GetInt32());
+            var target = read("target", reference.GetProperty("outputs").GetInt32());
+            foreach (double loss in Values(reference.GetProperty("losses")))
+            {
+                if (path == "accumulated") network.TrainWithGradientAccumulation(x, target, batchSize: 4);
+                else if (path == "micro-batches")
+                    network.TrainWithTapeAccumulated([(Rows(x, 0, 5), Rows(target, 0, 5)), (Rows(x, 5, 9), Rows(target, 5, 9))]);
+                else network.Train(x, target);
+                // The loss of the averaged prediction is lower.
+                Assert.Equal(loss, network.GetLastLoss(), 7);
+            }
+            if (path == "compiled") Assert.Equal(3, CompiledTapeTrainingStep<double>.GetFusedStepCount());
+            if (path == "eager") Assert.Equal("eager tape", network.LastTrainingRoute);
+            if (path == "streaming") Assert.Contains("streaming", network.LastTrainingRoute);
+            AssertClose(Values(reference.GetProperty("after")), TrainedWeights(network), 1e-6, "weights after three steps");
+        }
+        finally
+        {
+            TensorCodecOptions.SetCurrent(saved);
+            CompiledTapeTrainingStep<double>.Invalidate();
+        }
     }
 
     [Fact(Timeout = 60000)]
@@ -240,18 +290,12 @@ public class TabMNetworkPaperTests
     {
         await Task.Yield();
         var (x, y) = Table(9);
-        Tensor<double> Part(Tensor<double> table, int from, int to)
-        {
-            int columns = table.Shape[1];
-            return new Tensor<double>([to - from, columns],
-                new Vector<double>(table.ToArray().Skip(from * columns).Take((to - from) * columns).ToArray()));
-        }
         var whole = Classifier(Binned());
         var split = Classifier(Binned());
         for (int step = 0; step < 2; step++)
         {
             whole.Train(x, y);
-            if (streaming) split.TrainWithTapeAccumulated([(Part(x, 0, 5), Part(y, 0, 5)), (Part(x, 5, 9), Part(y, 5, 9))]);
+            if (streaming) split.TrainWithTapeAccumulated([(Rows(x, 0, 5), Rows(y, 0, 5)), (Rows(x, 5, 9), Rows(y, 5, 9))]);
             else split.TrainWithGradientAccumulation(x, y, batchSize: 4);
         }
         AssertClose(whole.GetParameters().ToArray(), split.GetParameters().ToArray(), 1e-9, "weights");
@@ -329,16 +373,11 @@ public class TabMNetworkPaperTests
     public async Task FileOfTheEarlierVersion_IsRefused()
     {
         await Task.Yield();
-        // The layers the network built before its members trained on their own losses.
-        var architecture = new NeuralNetworkArchitecture<double>(InputType.OneDimensional, NeuralNetworkTaskType.MultiClassClassification,
-            inputSize: 4, outputSize: 3, layers:
-            [
-                new TabMEnsembleLayer<double>(4, [8], 3, 2),
-                new ActivationLayer<double>((IActivationFunction<double>)new SoftmaxActivation<double>()),
-            ]);
-        var earlier = new TabMNetwork<double>(architecture, Small());
-        earlier.Predict(Table(4).X);
-        byte[] file = earlier.Serialize();
+        // An earlier file names a layer that is gone. The two names have the same length, so the rest of the file stays valid.
+        byte[] file = Classifier().Serialize();
+        byte[] now = Encoding.UTF8.GetBytes("TabMBackboneLayer"), then = Encoding.UTF8.GetBytes("TabMEnsembleLayer");
+        int found = Enumerable.Range(0, file.Length - now.Length).First(i => now.SequenceEqual(file.Skip(i).Take(now.Length)));
+        then.CopyTo(file, found);
         Assert.Contains("earlier version", Assert.Throws<InvalidDataException>(() => Classifier().Deserialize(file)).Message);
     }
 

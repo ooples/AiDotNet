@@ -10938,7 +10938,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                     : GuardedTrainingForward(contextInput = inp),
                 (pred, tgt) => AccumulatesDeclaredObjective
                     ? pred
-                    : ApplyCompositeObjective(loss.ComputeTapeLoss(pred, tgt), contextInput),
+                    : ApplyCompositeObjective(loss.ComputeTapeLoss(pred, AlignTargetToOutputShape(pred, tgt)), contextInput),
                 parameterBuffer: null);
             // Past the point of no return: weights are about to be written in place (#1624 OOM-retry gate).
             MarkTrainMutationStarted();
@@ -11707,7 +11707,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         if (!allowUninitialized && Layers[^1] is Layers.LayerBase<T> { IsInitialized: false }) return null;
         // A staged step compiles the model's own forward and loss, so a readout taken out of them would keep every step on
         // the eager tape. Its head scores a few classes per point: there is no vocabulary-sized output to avoid.
-        if (_weightLifetimeConfigured || this is ICompositeLoss<T> || AdaptsTrainingOutput || StagesCompiledTrainingStep)
+        if (_weightLifetimeConfigured || this is ICompositeLoss<T> || AdaptsTrainingOutput || AdaptsTrainingTarget || StagesCompiledTrainingStep)
             return null;
         if (_forwardForTrainingOverridden < 0)
         {
@@ -12006,8 +12006,16 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     private protected virtual Tensor<T> AdaptTrainingOutput(Tensor<T> input, Tensor<T> output) => output;
 
     /// <summary>
+    /// Whether <see cref="AdaptTrainingTarget"/> changes the target. Such a model trains without the fused readout loss, which
+    /// reads the caller's target directly.
+    /// </summary>
+    private protected virtual bool AdaptsTrainingTarget => false;
+
+    /// <summary>
     /// Maps the target to the layout of the training forward's output, before every loss: an ensemble that returns one row per
-    /// member repeats each target row, so that every member learns from its own error.
+    /// member repeats each target row, so that every member learns from its own error. Only called when
+    /// <see cref="AdaptsTrainingTarget"/>. A target that already has the output's layout must come back unchanged, because an
+    /// optimizer may evaluate the loss again.
     /// </summary>
     /// <param name="output">The training forward's output.</param>
     /// <param name="target">The target as the caller gave it.</param>
@@ -19428,17 +19436,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             Tensor<T> ComputeForward(Tensor<T> inp, Tensor<T> tgt) => GuardedTrainingForward(forwardInput = inp);
 
             Tensor<T> ComputeLossAligned(Tensor<T> pred, Tensor<T> tgt)
-            {
-                if (pred.Rank > tgt.Rank && pred.Shape[0] == 1 && pred.Length == tgt.Length)
-                {
-                    tgt = Engine.Reshape(tgt, pred._shape);
-                }
-                else if (tgt.Rank > pred.Rank && tgt.Shape[0] == 1 && tgt.Length == pred.Length)
-                {
-                    tgt = Engine.Reshape(tgt, pred._shape);
-                }
-                return ApplyCompositeObjective(loss.ComputeTapeLoss(pred, tgt), forwardInput);
-            }
+                => ApplyCompositeObjective(loss.ComputeTapeLoss(pred, AlignTargetToOutputShape(pred, tgt)), forwardInput);
 
             // ---------------- Mixed-precision (#1354) — unscale gradients + overflow check ----------------
             // (a) Divide every gradient (including those for extras) by
@@ -24423,6 +24421,15 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     }
 
     /// <summary>
+    /// Refuses a file by the name of a layer in it, before that layer is created: for a model whose earlier version used a
+    /// layer that no longer exists.
+    /// </summary>
+    /// <param name="layerType">The layer's name in the file, with its settings after a semicolon if it has any.</param>
+    private protected virtual void CheckSavedLayer(string layerType)
+    {
+    }
+
+    /// <summary>
     /// Internal, non-virtual, no-guard deserialization used by trusted
     /// framework call sites such as <see cref="DeepCopy"/>. Users cannot
     /// call this and cannot override it.
@@ -24474,6 +24481,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         {
             // Read layer type
             string layerType = reader.ReadString();
+            CheckSavedLayer(layerType);
 
             // Read input shape
             int inputShapeLength = reader.ReadInt32();
@@ -27064,7 +27072,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// </summary>
     private Tensor<T> AlignTargetToOutputShape(Tensor<T> output, Tensor<T> expected)
     {
-        expected = AdaptTrainingTarget(output, expected);
+        if (AdaptsTrainingTarget) expected = AdaptTrainingTarget(output, expected);
         if (output.Rank == expected.Rank || output.Length != expected.Length)
         {
             return expected;
