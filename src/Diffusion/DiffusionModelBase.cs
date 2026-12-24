@@ -860,7 +860,7 @@ public abstract partial class DiffusionModelBase<T> : IRecordsUsedSeed, IDiffusi
 
     /// <inheritdoc />
     public virtual Tensor<T> Generate(int[] shape, int? numInferenceSteps = null, int? seed = null)
-        => Generate(shape, InferenceSteps(numInferenceSteps), seed, initialSample: null);
+        => GenerateCore(shape, InferenceSteps(numInferenceSteps), seed, initialSample: null);
 
     /// <summary>
     /// Async overload of <see cref="Generate(int[], int?, int?)"/>. Returns a
@@ -1198,8 +1198,17 @@ public abstract partial class DiffusionModelBase<T> : IRecordsUsedSeed, IDiffusi
     /// </summary>
     private protected virtual int LatentPatchSize => 1;
 
-    protected virtual Tensor<T> Generate(int[] shape, int numInferenceSteps, int? seed, Vector<T>? initialSample)
-        => GenerateCore(shape, numInferenceSteps, seed, initialSample, conditionalPrediction: null);
+    /// <summary>Runs synchronous diffusion with an already resolved step count.</summary>
+    /// <param name="shape">The dimensions of the sample to denoise.</param>
+    /// <param name="numInferenceSteps">The number of denoising steps.</param>
+    /// <param name="seed">The optional seed for inference noise.</param>
+    /// <param name="initialSample">The noisy input supplied by prediction, or null to sample fresh noise.</param>
+    /// <returns>The denoised sample.</returns>
+    /// <remarks>Subclasses overriding the former four-argument Generate method must rename their
+    /// override and base calls to GenerateCore and recompile. The asynchronous counterpart is
+    /// <see cref="GenerateAsyncCore"/>.</remarks>
+    protected virtual Tensor<T> GenerateCore(int[] shape, int numInferenceSteps, int? seed, Vector<T>? initialSample)
+        => RunDenoisingLoop(shape, numInferenceSteps, seed, initialSample, conditionalPrediction: null);
 
     /// <summary>
     /// Samples with an explicit conditional predictor while retaining the shared scheduler,
@@ -1216,10 +1225,10 @@ public abstract partial class DiffusionModelBase<T> : IRecordsUsedSeed, IDiffusi
         Vector<T>? standardNoise, Func<Tensor<T>, int, Tensor<T>> conditionalPrediction)
     {
         if (conditionalPrediction is null) throw new ArgumentNullException(nameof(conditionalPrediction));
-        return GenerateCore(shape, numInferenceSteps, seed, standardNoise, conditionalPrediction);
+        return RunDenoisingLoop(shape, numInferenceSteps, seed, standardNoise, conditionalPrediction);
     }
 
-    private Tensor<T> GenerateCore(int[] shape, int numInferenceSteps, int? seed,
+    private Tensor<T> RunDenoisingLoop(int[] shape, int numInferenceSteps, int? seed,
         Vector<T>? initialSample, Func<Tensor<T>, int, Tensor<T>>? conditionalPrediction)
     {
         ValidateGenerateInputs(shape, numInferenceSteps, out long totalElements);
@@ -2127,7 +2136,7 @@ public abstract partial class DiffusionModelBase<T> : IRecordsUsedSeed, IDiffusi
         var src = input.AsSpan();
         var dst = initial.AsWritableSpan();
         src.CopyTo(dst);
-        return Generate(input._shape, PredictionSteps, seed: null, initialSample: initial);
+        return GenerateCore(input._shape, PredictionSteps, seed: null, initialSample: initial);
     }
 
     /// <inheritdoc />

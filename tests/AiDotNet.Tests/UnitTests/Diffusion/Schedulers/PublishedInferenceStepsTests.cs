@@ -111,6 +111,18 @@ public class PublishedInferenceStepsTests
     }
 
     [Fact]
+    public void GenerateAndPredictDispatchToTheProtectedCoreWithResolvedSteps()
+    {
+        using var model = new ThreeStepModel(new DiffusionModelOptions<double>(),
+            new DDIMScheduler<double>(SchedulerConfig<double>.CreateStableDiffusion()));
+        int[] shape = [1, 4, 4, 4];
+        model.Generate(shape, numInferenceSteps: 2);
+        model.Predict(new Tensor<double>(shape));
+
+        Assert.Equal(new[] { (2, false), (3, true) }, model.CoreCalls);
+    }
+
+    [Fact]
     public void GenerationHelpersLeaveOmittedCountsUnset()
     {
         // Optional arguments are compiled at the call site, including calls via interfaces.
@@ -287,8 +299,14 @@ public class PublishedInferenceStepsTests
             return noise;
         }
 
-        protected override Tensor<double> Generate(int[] shape, int numInferenceSteps, int? seed, Vector<double>? initialSample) =>
-            base.Generate(shape, numInferenceSteps, seed, ConstantStart ? new Vector<double>(Enumerable.Repeat(0.5, 64).ToArray()) : initialSample);
+        public List<(int Steps, bool HasInitialSample)> CoreCalls { get; } = new();
+
+        protected override Tensor<double> GenerateCore(int[] shape, int numInferenceSteps, int? seed, Vector<double>? initialSample)
+        {
+            CoreCalls.Add((numInferenceSteps, initialSample is not null));
+            return base.GenerateCore(shape, numInferenceSteps, seed,
+                ConstantStart ? new Vector<double>(Enumerable.Repeat(0.5, 64).ToArray()) : initialSample);
+        }
     }
 
     private sealed class FormulaPredictor : NoisePredictorBase<double>
