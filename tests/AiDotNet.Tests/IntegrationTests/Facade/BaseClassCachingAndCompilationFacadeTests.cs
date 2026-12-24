@@ -660,8 +660,11 @@ public sealed class BaseClassCachingAndCompilationFacadeTests
 
         // Sharpen the router so retained top-2 weights fall below the dense branch's 0.01 threshold. Device-predicated
         // routing skips the host index readback; its Top-K count must still see both selected experts on every token.
+        // Six inputs and the bias, all within 1, times weights of 5 keep two logits at most 70 apart, so no selected
+        // probability underflows to 0 (exp(-70) is 4e-31), which the count below could not tell from an unselected one.
         var routerParams = router.GetParameters();
-        for (int i = 0; i < routerParams.Length; i++) routerParams[i] *= 200f;
+        var routerRng = AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(1202);
+        for (int i = 0; i < routerParams.Length; i++) routerParams[i] = routerRng.NextDouble() < 0.5 ? -5f : 5f;
         router.SetParameters(routerParams);
 
         using (GraphCaptureCompatibility.Enter())
