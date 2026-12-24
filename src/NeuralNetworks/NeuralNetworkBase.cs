@@ -16402,11 +16402,26 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     {
     }
 
-    /// <summary>Runs <paramref name="step"/> between <see cref="OnOptimizerStepStarting"/> and <see cref="OnOptimizerStepEnded"/>.</summary>
+    // Whether RunWithOptimizerStepHooks is running a step. A model whose own Train calls a step method directly gets the
+    // hooks from that method, and the standard path, which opened them already, does not get them twice.
+    private bool _insideOptimizerStep;
+
+    private T RunLossStepWithOptimizerStepHooks(Func<T> step)
+    {
+        T loss = NumOps.Zero;
+        RunWithOptimizerStepHooks(() => { loss = step(); });
+        return loss;
+    }
+
+    /// <summary>
+    /// Runs <paramref name="step"/> between <see cref="OnOptimizerStepStarting"/> and <see cref="OnOptimizerStepEnded"/>, and
+    /// after it the layers' parameter constraints and the pruning schedule.
+    /// </summary>
     private void RunWithOptimizerStepHooks(Action step)
     {
         OnOptimizerStepStarting();
-        bool succeeded = false;
+        bool succeeded = false, outerStep = _insideOptimizerStep;
+        _insideOptimizerStep = true;
         try
         {
             step();
@@ -16418,6 +16433,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         }
         finally
         {
+            _insideOptimizerStep = outerStep;
             OnOptimizerStepEnded(succeeded);
         }
     }
@@ -18573,6 +18589,12 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         // sentinel on every return path — early returns, exceptions, normal
         // exit. See AcquireTrainSentinel for the contract.
         ThrowIfCannotTrain();
+        if (!_insideOptimizerStep)
+        {
+            RunWithOptimizerStepHooks(() => TrainWithTape(input, expected, optimizer));
+            return;
+        }
+
         using var __reentrancyGuard = AcquireTrainSentinel();
 
         // Each rank's forward sees its own slice of the global batch; every rank, idle or not, takes part in the count.
@@ -21404,6 +21426,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     {
         if (input is null) throw new ArgumentNullException(nameof(input));
         if (computeLoss is null) throw new ArgumentNullException(nameof(computeLoss));
+        if (!_insideOptimizerStep) return RunLossStepWithOptimizerStepHooks(() => TrainWithCustomLoss(input, computeLoss, optimizer));
 
         if (CustomObjectiveCanTryFused(optimizer))
             return TrainCustomObjectiveFused(input, input, (stepInput, _) => computeLoss(GuardedTrainingForward(stepInput)), optimizer,
@@ -21598,6 +21621,8 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         Guard.NotNull(expected);
         Guard.NotNull(objectives);
         if (objectives.Count == 0) throw new ArgumentException("Provide at least one loss term.", nameof(objectives));
+        if (!_insideOptimizerStep)
+            return RunLossStepWithOptimizerStepHooks(() => TrainWithSummedCustomObjectives(input, expected, objectives, optimizer));
         using var trainSentinel = AcquireTrainSentinel();
         SetTrainingMode(true);
         try
@@ -21777,6 +21802,8 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         if (input is null) throw new ArgumentNullException(nameof(input));
         if (expected is null) throw new ArgumentNullException(nameof(expected));
         if (computeObjective is null) throw new ArgumentNullException(nameof(computeObjective));
+        if (!_insideOptimizerStep)
+            return RunLossStepWithOptimizerStepHooks(() => TrainWithCustomObjective(input, expected, computeObjective, optimizer));
 
         if (CustomObjectiveCanTryFused(optimizer))
             return TrainCustomObjectiveFused(input, expected, computeObjective, optimizer, computeObjective.Method,
